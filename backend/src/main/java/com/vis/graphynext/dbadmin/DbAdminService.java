@@ -51,6 +51,12 @@ public class DbAdminService {
     private final SeriesRefsRelocator refsRelocator;
     /** 計算ジョブの台帳（無い構成では null）。消えたシリーズの UID を台帳から空にする。 */
     private com.vis.graphynext.compute.ComputeJobLedger computeLedger;
+    private com.vis.graphynext.dbadmin.hidden.StudyHiddenService hiddenStudies;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setHiddenStudies(com.vis.graphynext.dbadmin.hidden.StudyHiddenService hiddenStudies) {
+        this.hiddenStudies = hiddenStudies;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setComputeLedger(com.vis.graphynext.compute.ComputeJobLedger computeLedger) {
@@ -148,6 +154,7 @@ public class DbAdminService {
             }
         }
         repo.deleteAll(rows);
+        hiddenStudies.forgetDeleted(rows);
         forgetComputeInputs(rows);
         PatientRecordMover.Cleanup related = deleteFiles ? records.afterDelete(rows) : null;
         if (related != null) {
@@ -193,6 +200,7 @@ public class DbAdminService {
         PatientRecordMover.Cleanup cleanup = null;
         if (!removed.isEmpty()) {
             repo.deleteAll(removed);
+            hiddenStudies.forgetDeleted(removed);
             forgetComputeInputs(removed);
             cleanup = records.afterDelete(removed);
         }

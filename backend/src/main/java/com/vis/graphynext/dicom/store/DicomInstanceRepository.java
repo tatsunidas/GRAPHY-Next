@@ -50,6 +50,8 @@ public interface DicomInstanceRepository extends JpaRepository<DicomInstance, St
               and (:accessionNumber is null or i.accessionNumber = :accessionNumber)
               and (:onlyMissing = false or i.patientId is null or i.patientId = ''
                                         or i.patientName is null or i.patientName = '')
+              and (:excludeHidden = false
+                   or i.studyInstanceUid not in (select h.studyInstanceUid from StudyHidden h))
             group by i.studyInstanceUid, i.patientId
             order by max(i.studyDate) desc
             """)
@@ -60,7 +62,8 @@ public interface DicomInstanceRepository extends JpaRepository<DicomInstance, St
                                           @Param("filterModality") boolean filterModality,
                                           @Param("modalities") List<String> modalities,
                                           @Param("accessionNumber") String accessionNumber,
-                                          @Param("onlyMissing") boolean onlyMissing);
+                                          @Param("onlyMissing") boolean onlyMissing,
+                                          @Param("excludeHidden") boolean excludeHidden);
 
     /**
      * スタディごとの<b>重複なしモダリティ</b>。

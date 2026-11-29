@@ -358,6 +358,8 @@ function DbChangeNotice() {
 
   useEffect(() => {
     return subscribeDbChanged((detail) => {
+      // 非表示は一覧の表示だけの変更で、開いている画像は変わらない。
+      if (detail.reason === "study-hide" || detail.reason === "study-unhide") return;
       // 当該スタディが本ウィンドウで利用中かをベストエフォート判定（起動コンテキストと突き合わせ）。
       // マルチタイルで複数スタディを開いている場合があるため、判定不能時は安全側で通知する。
       let relevant = true;

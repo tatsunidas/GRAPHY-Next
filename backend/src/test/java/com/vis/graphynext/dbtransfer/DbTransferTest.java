@@ -86,6 +86,8 @@ class DbTransferTest {
     }
 
     @Autowired
+    com.vis.graphynext.dbadmin.hidden.StudyHiddenService hidden;
+    @Autowired
     DbTransferService transfer;
     @Autowired
     RelatedData related;
@@ -232,6 +234,7 @@ class DbTransferTest {
         settings.putAll(Map.of(RelatedData.calibrationKey("mv.a.se"), "0.3",
                 RelatedData.calibrationKey("mv.a.se9"), "0.9"));
         Path file = layout.resolveForRead(repo.findByStudyInstanceUid("mv.a").get(0));
+        hidden.set(List.of("mv.a", "mv.b"), true);
 
         var r = transfer.transfer(List.of("mv.a"), target.toString(), DbTransferService.Mode.move);
         assertTrue(r.sourceDeleted());
@@ -241,6 +244,8 @@ class DbTransferTest {
         assertNull(settings.getAll().get(RelatedData.calibrationKey("mv.a.se")));
         assertEquals("0.9", settings.getAll().get(RelatedData.calibrationKey("mv.a.se9")), "前方一致で消さない");
         assertTrue(rois.findById("MV1").isPresent(), "mv.b が残るので患者の ROI は残す（コピーに留める）");
+        assertFalse(hidden.list().contains("mv.a"), "移した検査の非表示の記録は消す");
+        assertTrue(hidden.list().contains("mv.b"), "負例: 残る検査の記録はそのまま");
 
         transfer.transfer(List.of("mv.b"), target.toString(), DbTransferService.Mode.move);
         assertTrue(rois.findById("MV1").isEmpty(), "患者の検査がすべて移ったら ROI も移す");

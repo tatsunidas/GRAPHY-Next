@@ -33,6 +33,8 @@ import type { ColumnCell } from "./api";
 import { DicomDate } from "./i18n/dateFormat";
 import { AlbumMissing, AlbumSelectionBar } from "./albums/AlbumSelectionBar";
 import { missingUids, type AlbumView } from "./albums/albumView";
+import { StudyActionsBar } from "./mainscreen/StudyActionsBar";
+import { fetchHiddenStudies } from "./dbadmin/hiddenApi";
 
 const PAGE_SIZE = 50;
 
@@ -65,6 +67,9 @@ export function StudyList({
   albumVersion = 0,
   onAlbumChanged,
   onBusyChange,
+  showHidden = false,
+  onShowHiddenChange,
+  onStudiesChanged,
 }: {
   filters?: StudyFilters | null;
   reloadKey?: number;
@@ -97,14 +102,39 @@ export function StudyList({
    * 親が、新しい検査が届いたときに自動で読み直してよいかを決めるために使う。
    */
   onBusyChange?: (busy: boolean) => void;
+  /** 検索の一覧に、非表示にした検査も出す（standalone のみ）。 */
+  showHidden?: boolean;
+  onShowHiddenChange?: (show: boolean) => void;
+  /** 一覧から削除・非表示などをした。親が一覧を読み直す。これが無ければ削除・非表示の操作を出さない。 */
+  onStudiesChanged?: () => void;
 }) {
   const { t } = useI18n();
   // 取得は hooks/useStudies に集約（モバイルシェルと共有。fw/mobile-ui-design.md §3.5）。
-  const { studies, reportCounts, error } = useStudies(connecting ? null : filters, { reloadKey, withReportCounts: true });
+  // UID を名指しした一覧（アルバム・取り込み直後）は、非表示の検査も出して印を付ける。
+  const manageable = mode === "standalone" && !!onStudiesChanged;
+  const namedList = !!filters?.studyInstanceUid;
+  const listFilters =
+    manageable && filters && !namedList && !showHidden ? { ...filters, excludeHidden: true } : filters;
+  const { studies, reportCounts, error } = useStudies(connecting ? null : listFilters, { reloadKey, withReportCounts: true });
   const [selectedStudy, setSelectedStudy] = useState<Study | null>(null);
   const [page, setPage] = useState(0);
   // アルバムに入れるためにチェックしたスタディ（行の選択とは別。検索条件・再読込で捨てる）。
   const [checked, setChecked] = useState<Set<string>>(new Set());
+  // 非表示の検査の UID。null は未取得か取得できない。
+  const [hiddenUids, setHiddenUids] = useState<Set<string> | null>(null);
+  useEffect(() => {
+    if (!manageable || connecting) {
+      setHiddenUids(null);
+      return;
+    }
+    let alive = true;
+    fetchHiddenStudies()
+      .then((u) => alive && setHiddenUids(new Set(u)))
+      .catch(() => alive && setHiddenUids(null));
+    return () => {
+      alive = false;
+    };
+  }, [manageable, connecting, reloadKey, showHidden, filters?.studyInstanceUid]);
   // 利用者が足したタグ列（PC・ブラウザごとの設定）。値は表示中のページのスタディのぶんだけ取り寄せる。
   const listColumns = useListColumns();
   const stColumns = studyColumns(listColumns);
@@ -129,7 +159,7 @@ export function StudyList({
   }, [listBusy]);
 
   // 検索条件・再読込キーが変わったら選択とページを初期化する（取得自体は useStudies が行う）。
-  const filterKey = JSON.stringify(filters ?? null);
+  const filterKey = JSON.stringify(listFilters ?? null);
   useEffect(() => {
     setSelectedStudy(null);
     setPage(0);
@@ -193,6 +223,17 @@ export function StudyList({
             </div>
           )}
           {studies && <span style={{ fontSize: 13, color: "#5a6672" }}>{t("study.list.total", { n: total })}</span>}
+          {manageable && onShowHiddenChange && !namedList && hiddenUids && (hiddenUids.size > 0 || showHidden) && (
+            <label style={{ fontSize: 13, color: "#5a6672", display: "flex", alignItems: "center", gap: 4 }}>
+              <input
+                type="checkbox"
+                data-testid="study-show-hidden"
+                checked={showHidden}
+                onChange={(e) => onShowHiddenChange(e.target.checked)}
+              />
+              {t("study.hidden.show", { n: hiddenUids.size })}
+            </label>
+          )}
           <button type="button" data-testid="list-columns-button" style={pageBtn} onClick={() => setColumnsOpen(true)}>
             {t("listCol.button")}
           </button>
@@ -214,6 +255,18 @@ export function StudyList({
           onAlbumChanged?.();
         }}
       />
+
+      {manageable && (
+        <StudyActionsBar
+          selected={sortedStudies.filter((s) => checked.has(s.studyInstanceUid))}
+          hiddenUids={hiddenUids}
+          onDone={() => {
+            setChecked(new Set());
+            handleSelectStudy(null); // 消えた・隠れた検査を選んだままにしない
+            onStudiesChanged?.();
+          }}
+        />
+      )}
 
       {studies && studies.length > 0 && (
         <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
@@ -243,12 +296,15 @@ export function StudyList({
           <tbody>
             {pageStudies.map((s) => {
               const selected = s.studyInstanceUid === selectedStudy?.studyInstanceUid;
+              const isHidden = !!hiddenUids?.has(s.studyInstanceUid);
               return (
                 <Fragment key={s.studyInstanceUid}>
                 <tr
                   data-testid={`study-row-${s.studyInstanceUid}`}
+                  data-hidden={isHidden || undefined}
                   onClick={() => handleSelectStudy(selected ? null : s)}
                   style={{
+                    color: isHidden ? "#8a949e" : undefined,
                     borderBottom: "1px solid #eee",
                     cursor: "pointer",
                     background: selected ? "#eaf3fb" : "transparent",
@@ -263,7 +319,10 @@ export function StudyList({
                       onChange={() => toggleChecked(s.studyInstanceUid)}
                     />
                   </td>
-                  <Td>{s.patientId || "—"}</Td>
+                  <Td>
+                    {isHidden && <span data-testid="study-hidden-badge" style={hiddenBadge}>{t("study.hidden.badge")}</span>}
+                    {s.patientId || "—"}
+                  </Td>
                   <Td>{s.patientName || "—"}</Td>
                   <Td>{s.studyDate ? <DicomDate value={s.studyDate} /> : "—"}</Td>
                   <Td>{s.studyDescription || "—"}</Td>
@@ -336,6 +395,17 @@ export function StudyList({
     </section>
   );
 }
+
+const hiddenBadge: React.CSSProperties = {
+  display: "inline-block",
+  marginRight: 6,
+  padding: "0 5px",
+  border: "1px solid #b8c0c9",
+  borderRadius: 4,
+  fontSize: 11,
+  color: "#5a6672",
+  background: "#f1f3f5",
+};
 
 const pageBtn: React.CSSProperties = {
   padding: "4px 12px",

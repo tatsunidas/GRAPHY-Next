@@ -104,6 +104,8 @@ export function MainScreen({
   // アルバムを表示中は、一覧をそのアルバムのスタディだけに絞る（検索・取り込み直後の絞り込みと排他）。
   const [albumView, setAlbumView] = useState<AlbumView | null>(null);
   const [albumVersion, setAlbumVersion] = useState(0);
+  // 非表示にした検査も一覧に出すか。窓を開き直すと「出さない」に戻る。
+  const [showHidden, setShowHidden] = useState(false);
   const onSearch = (f: StudyFilters) => {
     searchFiltersRef.current = f;
     setImportedView(null);
@@ -602,6 +604,9 @@ export function MainScreen({
             albumVersion={albumVersion}
             onAlbumChanged={onAlbumChanged}
             onBusyChange={setListBusy}
+            showHidden={showHidden}
+            onShowHiddenChange={setShowHidden}
+            onStudiesChanged={isDemo ? undefined : () => setReloadKey((k) => k + 1)}
           />
         </div>
         {isPaneLayout(listLayout) && (
