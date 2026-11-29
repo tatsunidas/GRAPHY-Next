@@ -67,6 +67,12 @@ public class DbTransferService {
     private final PluginRegistry pluginRegistry;
     private final Path currentFolder;
     private final ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+    private com.vis.graphynext.dbadmin.hidden.StudyHiddenService hiddenStudies;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setHiddenStudies(com.vis.graphynext.dbadmin.hidden.StudyHiddenService hiddenStudies) {
+        this.hiddenStudies = hiddenStudies;
+    }
 
     public DbTransferService(DicomInstanceRepository repo, StorageLayout layout, RelatedData related,
                              PluginRegistry pluginRegistry, @Value("${graphy.db.folder:}") String dbFolder) {
@@ -246,6 +252,9 @@ public class DbTransferService {
             patientKeys.put(RelatedData.patientKey(r), r.getPatientId() != null && !r.getPatientId().isEmpty());
         }
         repo.deleteAll(rows);
+        if (hiddenStudies != null) { // 手で組み立てた場合（テスト）には無い
+            hiddenStudies.forgetDeleted(rows);
+        }
         List<String> gone = new ArrayList<>();
         for (var e : patientKeys.entrySet()) {
             String pk = e.getKey();

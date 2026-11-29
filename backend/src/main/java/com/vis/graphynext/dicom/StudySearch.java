@@ -12,9 +12,17 @@ package com.vis.graphynext.dicom;
  * @param modality      モダリティ（カンマ区切りで複数可。例 "CT,MR"）
  * @param onlyMissingPatientInfo true で、患者 ID か氏名が空（null・空文字）のものだけ。匿名化などで空になった検査を
  *                      見つけるための条件で、部分一致の検索（空には何も一致しない）では拾えない
+ * @param excludeHidden true で、利用者が非表示にした検査を外す。メイン画面の検索の一覧だけが指定する
  */
 public record StudySearch(String patientId, String patientName, String studyDateFrom, String studyDateTo,
-                          String modality, String accessionNumber, boolean onlyMissingPatientInfo) {
+                          String modality, String accessionNumber, boolean onlyMissingPatientInfo,
+                          boolean excludeHidden) {
+
+    public StudySearch(String patientId, String patientName, String studyDateFrom, String studyDateTo,
+                       String modality, String accessionNumber, boolean onlyMissingPatientInfo) {
+        this(patientId, patientName, studyDateFrom, studyDateTo, modality, accessionNumber, onlyMissingPatientInfo,
+                false);
+    }
 
     public StudySearch(String patientId, String patientName, String studyDateFrom, String studyDateTo,
                        String modality, String accessionNumber) {
@@ -24,7 +32,8 @@ public record StudySearch(String patientId, String patientName, String studyDate
     /** null/空文字を null に正規化したコピー。 */
     public StudySearch normalized() {
         return new StudySearch(blankToNull(patientId), blankToNull(patientName), blankToNull(studyDateFrom),
-                blankToNull(studyDateTo), blankToNull(modality), blankToNull(accessionNumber), onlyMissingPatientInfo);
+                blankToNull(studyDateTo), blankToNull(modality), blankToNull(accessionNumber), onlyMissingPatientInfo,
+                excludeHidden);
     }
 
     private static String blankToNull(String s) {

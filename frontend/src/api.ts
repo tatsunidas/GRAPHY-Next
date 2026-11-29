@@ -81,6 +81,8 @@ export interface StudyFilters {
    * DICOMweb（QIDO-RS）には問い方が無く、Web モードでは効かない。
    */
   missingPatientInfo?: boolean;
+  /** 利用者が非表示にしたスタディを外す（standalone のみ）。UID の直接指定では効かない。 */
+  excludeHidden?: boolean;
 }
 
 export const fetchStatus = () => httpGet<AppStatus>("/api/status");

@@ -49,6 +49,7 @@ public class AutomatorService {
     private final SettingsService settings;
     private final ImportWatchRepository importWatchRepo;
     private final StorageLayout layout;
+    private final com.vis.graphynext.dbadmin.hidden.StudyHiddenRepository hiddenRepo;
 
     public AutomatorService(
             DicomInstanceRepository dicomRepo,
@@ -58,7 +59,9 @@ public class AutomatorService {
             PluginDocumentRepository pluginRepo,
             SettingsService settings,
             StorageLayout layout,
-            ImportWatchRepository importWatchRepo) {
+            ImportWatchRepository importWatchRepo,
+            com.vis.graphynext.dbadmin.hidden.StudyHiddenRepository hiddenRepo) {
+        this.hiddenRepo = hiddenRepo;
         this.layout = layout;
         this.importWatchRepo = importWatchRepo;
         this.dicomRepo = dicomRepo;
@@ -114,6 +117,7 @@ public class AutomatorService {
             }
         }
         dicomRepo.deleteAll(instances);
+        hiddenRepo.deleteAll();
 
         long reportCount = reportRepo.count();
         reportRepo.deleteAll();
