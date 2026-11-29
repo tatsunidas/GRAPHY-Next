@@ -8,6 +8,7 @@ import { useI18n } from "../i18n/i18n";
 import { usePluginMenu, runPluginBackend } from "../plugins/pluginRegistry";
 import { deletePluginStore, loadPluginStore, savePluginStore } from "../plugins/pluginStore";
 import { openPluginWindow } from "../plugins/pluginWindowApi";
+import { mainScreenVolumeApi } from "../plugins/pluginMainVolumeApi";
 import { openLogViewer } from "../system/LogViewer";
 import { openMemoryMonitor } from "../system/memoryMonitor";
 import { openUsersCommunity } from "../help/links";
@@ -75,6 +76,8 @@ export function MenuBar({
     notify: (msg) => window.alert(msg),
     runBackend: (payload) => runPluginBackend(m.id, payload),
     selectedStudyUid,
+    // H10: ボリュームの読み込み（タイルが無いので studyUid は必須）
+    ...mainScreenVolumeApi(isStandalone ? "standalone" : "web"),
     // H42: 窓と保存領域（2D ビューアの H30・H8 と同じ実装）。メイン画面には表示中の患者が無いので、
     // 保存領域の patientKey はプラグインが必ず渡す（型で必須にしてある）。
     openWindow: (opts) =>
