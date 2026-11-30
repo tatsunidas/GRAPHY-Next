@@ -16,6 +16,7 @@ import {
   type Instance,
   type LutData,
 } from "../api";
+import { blocksTextSelection } from "./shiftSelect";
 import { fetchStudiesOfNameWithoutId, fetchStudiesOfPatient } from "../patientStudies";
 import { SeriesViewer } from "../viewer/SeriesViewer";
 import { useToolPanelDefault } from "../viewer/toolPanelDefault";
@@ -3750,6 +3751,13 @@ function TileCell({
         position: "relative",
         ...(solo ? { position: "absolute", inset: 0, height: "auto", zIndex: 2 } : null),
         ...(hiddenBySolo ? { visibility: "hidden" } : null),
+      }}
+      // Shift+左クリックは選択に使うので、画面の文字がまとめて選ばれないように、押した時点で止める。
+      // preventDefault はイベントを止めないので、画像のツールには今までどおり届く。
+      onMouseDownCapture={(e) => {
+        if (!blocksTextSelection(e)) return;
+        e.preventDefault();
+        window.getSelection()?.removeAllRanges();
       }}
       // Shift+左クリックで選択トグル（W/L 等のツールは単純クリックでは実質無変化）。
       onClick={(e) => {
