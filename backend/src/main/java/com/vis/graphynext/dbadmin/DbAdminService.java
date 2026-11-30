@@ -169,6 +169,19 @@ public class DbAdminService {
     }
 
     /**
+     * 一括削除の 1 検査ぶん。ファイルも消す設定のときは {@link #deleteStudyForRetention} と同じく、
+     * <b>ファイルを消せた行だけ</b>索引から外す。ファイルを残す設定のときは {@link #deleteStudy} と同じ。
+     */
+    @Transactional
+    public RetentionDeleteResult deleteStudyKeepingFailed(String studyUid) {
+        if (boolSetting("data.deleteFilesOnDisk", true)) {
+            return deleteStudyForRetention(studyUid);
+        }
+        int n = deleteStudy(studyUid).deletedInstances();
+        return new RetentionDeleteResult(n, n, 0, 0, null);
+    }
+
+    /**
      * 自動削除: 検査 1 件を消す。{@link #deleteStudy} と違い、<b>ファイルを消せた行だけ</b>索引から外す
      * （消せなかった行は索引に残り、一覧から見えたまま、次の判定でもう一度消そうとする）。
      * 設定 {@code data.deleteFilesOnDisk} に関わらずファイルも消す（目的はディスクを空けること）。
@@ -186,7 +199,7 @@ public class DbAdminService {
                 Path file = layout.resolveForWrite(r);
                 if (file != null) {
                     final Path f = file;
-                    fileRetry.run("自動削除のファイル削除", f, () -> Files.deleteIfExists(f));
+                    fileRetry.run("検査の削除のファイル削除", f, () -> Files.deleteIfExists(f));
                     layout.pruneEmptyDirs(f);
                     layout.notifyChanged(f);
                 }
@@ -194,7 +207,7 @@ public class DbAdminService {
                 freed += r.getSizeBytes() == null ? 0 : r.getSizeBytes();
             } catch (IOException | RuntimeException e) {
                 failed++;
-                log.warn("自動削除: ファイルを消せなかったので索引に残す: study={} ({})", studyUid, e.toString());
+                log.warn("検査の削除: ファイルを消せなかったので索引に残す: study={} ({})", studyUid, e.toString());
             }
         }
         PatientRecordMover.Cleanup cleanup = null;

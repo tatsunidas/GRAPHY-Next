@@ -129,6 +129,17 @@ public class RetentionController {
         return bad(() -> service.lock(studyUid));
     }
 
+    public record LocksRequest(List<String> studyUids, boolean locked) {
+    }
+
+    @PostMapping("/holds")
+    public List<RetentionService.Hold> setLocks(@RequestBody LocksRequest req) {
+        return bad(() -> {
+            service.setLocks(req.studyUids(), req.locked());
+            return service.listHolds();
+        });
+    }
+
     @DeleteMapping("/holds/{studyUid}")
     public void unlock(@PathVariable String studyUid) {
         service.unlock(studyUid);
