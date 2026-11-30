@@ -368,7 +368,7 @@ class RetentionRunnerTest {
         String plain = ingest("RP", 100);
         service.saveConfig(new RetentionConfig(30, null, null));
         service.lock(locked);
-        inUse.register(List.of(open));
+        inUse.register(List.of(open), "w1");
         try {
             service.enable(service.previewWithId().previewId());
             runner.runNow();
@@ -376,7 +376,7 @@ class RetentionRunnerTest {
             assertTrue(exists(open));
             assertFalse(exists(plain));
         } finally {
-            inUse.release(List.of(open));
+            inUse.release(List.of(open), "w1");
         }
     }
 
@@ -392,7 +392,7 @@ class RetentionRunnerTest {
                 service.lock(uid);
             }
             if (uid.equals(open)) {
-                inUse.register(List.of(uid));
+                inUse.register(List.of(uid), "w1");
             }
         });
         try {
@@ -405,7 +405,7 @@ class RetentionRunnerTest {
                     .map(RetentionEvent::getErrorKind).toList();
             assertTrue(reasons.contains("lock") && reasons.contains("inUse"), reasons.toString());
         } finally {
-            inUse.release(List.of(open));
+            inUse.release(List.of(open), "w1");
         }
     }
 
@@ -420,9 +420,9 @@ class RetentionRunnerTest {
         service.lock(st);
         assertEquals("lock", runner.recheck(st, last + 1));
         service.unlock(st);
-        inUse.register(List.of(st));
+        inUse.register(List.of(st), "w1");
         assertEquals("inUse", runner.recheck(st, last + 1));
-        inUse.release(List.of(st));
+        inUse.release(List.of(st), "w1");
         DicomInstance r = repo.findByStudyInstanceUid(st).get(0);
         r.setReceivedAt(null);
         repo.save(r);

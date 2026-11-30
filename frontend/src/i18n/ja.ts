@@ -2739,6 +2739,7 @@ export const ja: Record<string, string> = {
   "dbTransfer.moveConfirm": "「{{desc}}」を {{target}} へ移動し、この DB から消します。よろしいですか？",
   "dbTransfer.doneCopy": "{{files}} 件（{{size}}）をコピーしました。移し先の DB に切り替えると取り込まれます。",
   "dbTransfer.doneMove": "{{files}} 件（{{size}}）を移動しました。移し先の DB に切り替えると取り込まれます。",
+  "dbTransfer.doneMovePartial": "移し先へのコピーは終わりましたが、移し元の {{remaining}} 件の画像はファイルを消せず、元の DB に残っています。",
   "dbTransfer.reason.targetMissing": "移し先を選んでください",
   "dbTransfer.reason.targetNotFound": "移し先のフォルダが見つかりません",
   "dbTransfer.reason.targetNotWritable": "移し先のフォルダに書き込めません",

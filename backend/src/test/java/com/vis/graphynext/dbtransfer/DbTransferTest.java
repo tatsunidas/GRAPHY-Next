@@ -252,6 +252,38 @@ class DbTransferTest {
     }
 
     @Test
+    void 移動で移し元を消せない画像は索引に残り_付随データも残す() throws Exception {
+        ingest("MP9", "mp.st", "mp.se", "mp.1");
+        ingest("MP9", "mp.st", "mp.se", "mp.2");
+        addReport("rep-mp", "MP9", "mp.st");
+        rois.save(new RoiDocument("MP9", "{}", 0));
+        settings.putAll(Map.of(RelatedData.calibrationKey("mp.se"), "0.3"));
+        Path keep = layout.resolveForRead(repo.findByStudyInstanceUid("mp.st").stream()
+                .filter(i -> i.getSopInstanceUid().equals("mp.2")).findFirst().orElseThrow());
+
+        DbTransferService.FileDeleter original = transfer.fileDeleter;
+        transfer.fileDeleter = f -> {
+            if (f.equals(keep)) {
+                throw new IOException("消せない（テスト）");
+            }
+            original.delete(f);
+        };
+        try {
+            var r = transfer.transfer(List.of("mp.st"), target.toString(), DbTransferService.Mode.move);
+            assertEquals(1, r.remainingFiles());
+            assertFalse(r.sourceDeleted(), "残ったのに「消した」とは言わない");
+        } finally {
+            transfer.fileDeleter = original;
+        }
+        assertEquals(List.of("mp.2"), repo.findByStudyInstanceUid("mp.st").stream()
+                .map(i -> i.getSopInstanceUid()).toList(), "消せた画像だけ索引から外す");
+        assertTrue(Files.exists(keep));
+        assertTrue(reports.findById("rep-mp").isPresent(), "検査が残るのでレポートは残す");
+        assertEquals("0.3", settings.getAll().get(RelatedData.calibrationKey("mp.se")));
+        assertTrue(rois.findById("MP9").isPresent());
+    }
+
+    @Test
     void ファイルが欠けていたら何も運ばず何も消さない() throws Exception {
         ingest("MS1", "ms.st", "ms.se", "ms.1");
         ingest("MS1", "ms.st", "ms.se", "ms.2");
