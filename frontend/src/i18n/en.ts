@@ -2750,6 +2750,7 @@ export const en: Record<string, string> = {
   "dbTransfer.moveConfirm": "Move \"{{desc}}\" to {{target}} and remove it from this database?",
   "dbTransfer.doneCopy": "Copied {{files}} files ({{size}}). They will be imported when you switch to the destination database.",
   "dbTransfer.doneMove": "Moved {{files}} files ({{size}}). They will be imported when you switch to the destination database.",
+  "dbTransfer.doneMovePartial": "The copy to the destination finished, but {{remaining}} image files could not be deleted and remain in the source database.",
   "dbTransfer.reason.targetMissing": "Choose a destination",
   "dbTransfer.reason.targetNotFound": "The destination folder was not found",
   "dbTransfer.reason.targetNotWritable": "The destination folder is not writable",

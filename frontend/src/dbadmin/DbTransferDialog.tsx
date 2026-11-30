@@ -86,10 +86,14 @@ export function DbTransferDialog({
 
         {done ? (
           <div data-testid="db-transfer-done" style={{ margin: "10px 0" }}>
-            {t(done.mode === "move" ? "dbTransfer.doneMove" : "dbTransfer.doneCopy", {
-              files: done.files,
-              size: formatBytes(done.bytes),
-            })}
+            {done.remainingFiles ? (
+              <span style={{ color: "#b00020" }}>{t("dbTransfer.doneMovePartial", { remaining: done.remainingFiles })}</span>
+            ) : (
+              t(done.mode === "move" ? "dbTransfer.doneMove" : "dbTransfer.doneCopy", {
+                files: done.files,
+                size: formatBytes(done.bytes),
+              })
+            )}
           </div>
         ) : (
           <>

@@ -302,7 +302,7 @@ class RetentionServiceTest {
 
     @Test
     void 開いている検査は消えない_閉じると外れる() throws Exception {
-        expectProtected("inuse", ProtectionReason.IN_USE, (st, sop, se) -> inUse.register(List.of(st)));
+        expectProtected("inuse", ProtectionReason.IN_USE, (st, sop, se) -> inUse.register(List.of(st), "w1"));
     }
 
     @Test
@@ -401,12 +401,20 @@ class RetentionServiceTest {
         assertEquals(files, filesUnder(tmp.resolve("store")));
         assertEquals(rows, repo.count());
         // 開いている検査の登録・解除（同じ検査を 2 つのウィンドウで開いても、片方を閉じただけでは外れない）
-        c.register(Map.of("studyUids", List.of("s.x")));
-        c.register(Map.of("studyUids", List.of("s.x")));
-        c.release(Map.of("studyUids", List.of("s.x")));
+        var w1 = new RetentionController.InUseRequest(List.of("s.x"), "w1");
+        var w2 = new RetentionController.InUseRequest(List.of("s.x"), "w2");
+        c.register(w1);
+        c.register(w2);
+        c.release(w1);
         assertTrue(inUse.snapshot().contains("s.x"));
-        c.release(Map.of("studyUids", List.of("s.x")));
+        c.release(w2);
         assertFalse(inUse.snapshot().contains("s.x"));
+        // 画面は一定間隔で登録を出し直す。何度出しても、閉じた 1 回の解除で外れる
+        for (int i = 0; i < 3; i++) {
+            c.register(w1);
+        }
+        c.release(w1);
+        assertFalse(inUse.snapshot().contains("s.x"), "出し直した後でも、閉じれば外れる");
     }
 
     @Test

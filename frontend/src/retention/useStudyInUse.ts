@@ -14,10 +14,13 @@ const HEARTBEAT_MS = 60_000;
 /** web モード（404）では以後呼ばない。 */
 let unsupported = false;
 
-async function call(fn: (uids: string[]) => Promise<unknown>, uids: string[]): Promise<boolean> {
+/** 登録する側の ID。画面（このフックの 1 つ分）ごとに違えばよい。http の配信でも使えるよう randomUUID に頼らない。 */
+const newHolderId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+async function call(fn: (uids: string[], holder: string) => Promise<unknown>, uids: string[], holder: string): Promise<boolean> {
   if (unsupported || uids.length === 0) return false;
   try {
-    await fn(uids);
+    await fn(uids, holder);
     return true;
   } catch (e) {
     if (e instanceof HttpError && e.status === 404) unsupported = true;
@@ -46,6 +49,8 @@ export function diffUids(held: ReadonlySet<string>, next: ReadonlySet<string>): 
 }
 
 export function useStudyInUse(studyUids: readonly string[]): void {
+  const holder = useRef("");
+  if (!holder.current) holder.current = newHolderId();
   const wanted = useRef<Set<string>>(new Set());
   const sent = useRef<Set<string>>(new Set());
   const key = [...new Set(studyUids.filter(Boolean))].sort().join("\n");
@@ -55,19 +60,19 @@ export function useStudyInUse(studyUids: readonly string[]): void {
     wanted.current = next;
     const { add, remove } = diffUids(sent.current, next);
     void (async () => {
-      if (await call(registerStudiesInUse, add)) add.forEach((u) => sent.current.add(u));
-      if (await call(releaseStudiesInUse, remove)) remove.forEach((u) => sent.current.delete(u));
+      if (await call(registerStudiesInUse, add, holder.current)) add.forEach((u) => sent.current.add(u));
+      if (await call(releaseStudiesInUse, remove, holder.current)) remove.forEach((u) => sent.current.delete(u));
     })();
   }, [key]);
 
   useEffect(() => {
     const beat = setInterval(() => {
       const all = [...wanted.current];
-      void call(registerStudiesInUse, all);
+      void call(registerStudiesInUse, all, holder.current);
     }, HEARTBEAT_MS);
     const releaseAll = () => {
       const all = [...new Set([...sent.current, ...wanted.current])];
-      if (all.length > 0 && !unsupported) releaseStudiesBeacon(all);
+      if (all.length > 0 && !unsupported) releaseStudiesBeacon(all, holder.current);
       sent.current.clear();
     };
     window.addEventListener("pagehide", releaseAll);

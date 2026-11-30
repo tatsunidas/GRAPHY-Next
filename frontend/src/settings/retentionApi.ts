@@ -36,22 +36,23 @@ export const lockStudy = (studyUid: string) =>
 export const unlockStudy = (studyUid: string) =>
   httpSend(`${BASE}/holds/${encodeURIComponent(studyUid)}`, "DELETE");
 
-export const registerStudiesInUse = (studyUids: string[]) =>
-  httpSend(`${BASE}/in-use/register`, "POST", { studyUids });
-export const releaseStudiesInUse = (studyUids: string[]) =>
-  httpSend(`${BASE}/in-use/release`, "POST", { studyUids });
+/** `holder` は登録する画面の ID。同じ ID で何度登録しても 1 つと数えられる。 */
+export const registerStudiesInUse = (studyUids: string[], holder: string) =>
+  httpSend(`${BASE}/in-use/register`, "POST", { studyUids, holder });
+export const releaseStudiesInUse = (studyUids: string[], holder: string) =>
+  httpSend(`${BASE}/in-use/release`, "POST", { studyUids, holder });
 
 /**
  * ウィンドウを閉じるとき用。`keepalive` の fetch は unload 中でも送れる。
  * （`sendBeacon` は JSON の Blob だと CORS の事前確認が要り、別オリジンの backend へは届かないことがある）
  * 失敗しても何もしない。
  */
-export function releaseStudiesBeacon(studyUids: string[]): void {
+export function releaseStudiesBeacon(studyUids: string[], holder: string): void {
   try {
     void fetch(`${apiBase()}${BASE}/in-use/release`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ studyUids }),
+      body: JSON.stringify({ studyUids, holder }),
       keepalive: true,
     }).catch(() => undefined);
   } catch {
