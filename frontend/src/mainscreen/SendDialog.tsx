@@ -8,7 +8,6 @@ import {
   fetchRemoteAes,
   fetchSendKeyImages,
   fetchSeries,
-  fetchStudies,
   sendDicom,
   type RemoteAe,
   type SendSelection,
@@ -16,6 +15,7 @@ import {
   type Series,
   type Study,
 } from "../api";
+import { fetchStudiesOfPatient } from "../patientStudies";
 import { useI18n } from "../i18n/i18n";
 import { selectionHasCfm } from "./cfmNotice";
 import { TriCheckbox } from "./TriCheckbox";
@@ -83,7 +83,7 @@ export function SendDialog({
     setInfo(null);
 
     let cancelled = false;
-    fetchStudies({ patientId })
+    fetchStudiesOfPatient(patientId)
       .then(async (sts) => {
         if (cancelled) return;
         setStudies(sts);

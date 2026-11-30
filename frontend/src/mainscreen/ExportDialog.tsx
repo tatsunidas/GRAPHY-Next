@@ -7,7 +7,6 @@ import {
   cancelExportJob,
   exportZip,
   fetchSeries,
-  fetchStudies,
   getExportJob,
   submitExportJob,
   type ExportJobStatus,
@@ -15,6 +14,7 @@ import {
   type Series,
   type Study,
 } from "../api";
+import { fetchStudiesOfPatient } from "../patientStudies";
 import { useI18n } from "../i18n/i18n";
 import { desktop } from "../desktopBridge";
 import { selectionHasCfm } from "./cfmNotice";
@@ -78,7 +78,7 @@ export function ExportDialog({
     setError(null);
 
     let cancelled = false;
-    fetchStudies({ patientId })
+    fetchStudiesOfPatient(patientId)
       .then(async (sts) => {
         if (cancelled) return;
         setStudies(sts);
