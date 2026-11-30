@@ -30,6 +30,14 @@ import java.util.List;
 @RequestMapping("/api/export")
 public class ExportController {
 
+    /** この処理が読んでいる検査（一括の削除・移動と、自動削除から守る）。手で組み立てた場合は自前の入れ物。 */
+    private com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBusyStudies(com.vis.graphynext.activity.BusyStudies busy) {
+        this.busy = busy;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(ExportController.class);
     private static final MediaType ZIP = MediaType.parseMediaType("application/zip");
 
@@ -54,7 +62,11 @@ public class ExportController {
         }
         ExportService.Options opts = new ExportService.Options(
                 req.includeDicomDir(), req.includePortableViewer(), req.includeReadme());
-        ExportService.BuildResult result = service.buildZip(req.selections(), opts);
+        ExportService.BuildResult result;
+        try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(
+                req.selections().stream().map(ExportService.Selection::studyUid).toList())) {
+            result = service.buildZip(req.selections(), opts);
+        }
         Path zip = result.zip();
         long size = Files.size(zip);
         String filename = exportFilename(result.patientIds());

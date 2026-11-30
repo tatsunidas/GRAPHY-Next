@@ -13,6 +13,7 @@ import { formatBytes } from "../charts";
 import { friendlyDbAdminError } from "../dbAdminErrors";
 import { transferReasonKey } from "../dbTransferView";
 import { TargetFolderPicker } from "../TargetFolderPicker";
+import { useModalEscape } from "../../ui/useModalEscape";
 import {
   cancelBulkJob,
   fetchBulkJob,
@@ -102,6 +103,11 @@ export function BulkOperationDialog({
   const blockedByCache = needsTarget && !!preview?.cacheMode;
   const running = starting || (!!status && (status.state === "QUEUED" || status.state === "RUNNING"));
   const finished = !!status && !running;
+
+  // 実行中の Esc は何もしない。それ以外は、この窓だけを閉じる
+  useModalEscape(() => {
+    if (!running) onClose();
+  });
 
   const run = async () => {
     if (!preview || !plan) return;

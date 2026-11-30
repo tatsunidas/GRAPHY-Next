@@ -41,7 +41,7 @@ import java.util.stream.Collectors;
  *
  * <ul>
  *   <li>対象は事前チェックの検査に固定する（確認した数より多く処理しない）。</li>
- *   <li>削除と移動は、ロック中と、ビューアで開いている検査を<b>必ず</b>除く。直前にもう一度確かめる。</li>
+ *   <li>削除と移動は、ロック中・ビューアで開いている・実行中の処理が読んでいる検査を<b>必ず</b>除く。直前にもう一度確かめる。</li>
  *   <li>ほかの記録（ROI・レポートなど）は、利用者が選んだ理由の検査を除く。確認のあとに新しい理由が付いた検査と、
  *       画像が増えた検査も処理しない。</li>
  *   <li>コピーは元が残るので、何も除かない。</li>
@@ -53,11 +53,22 @@ import java.util.stream.Collectors;
 @Profile("standalone")
 public class BulkOperationService implements ActiveWork {
 
+    /** この処理が読んでいる検査（一括の削除・移動と、自動削除から守る）。手で組み立てた場合は自前の入れ物。 */
+    private com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBusyStudies(com.vis.graphynext.activity.BusyStudies busy) {
+        this.busy = busy;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(BulkOperationService.class);
     private static final long FINISHED_TTL_MS = 60 * 60 * 1000L;
     private static final int MAX_PREVIEWS = 16;
     /** 利用者の選択によらず、削除・移動から除く理由。 */
-    private static final Set<String> FORCED = Set.of(ProtectionReason.LOCK.key(), ProtectionReason.IN_USE.key());
+    private static final List<ProtectionReason> FORCED_REASONS =
+            List.of(ProtectionReason.LOCK, ProtectionReason.IN_USE, ProtectionReason.BUSY);
+    private static final Set<String> FORCED = FORCED_REASONS.stream().map(ProtectionReason::key)
+            .collect(Collectors.toUnmodifiableSet());
 
     public enum Operation { delete, move, copy }
 
@@ -269,10 +280,8 @@ public class BulkOperationService implements ActiveWork {
             String skip = null;
             if (s == null) {
                 skip = "gone";
-            } else if (!copy && current.contains(ProtectionReason.LOCK.key())) {
-                skip = ProtectionReason.LOCK.key();
-            } else if (!copy && current.contains(ProtectionReason.IN_USE.key())) {
-                skip = ProtectionReason.IN_USE.key();
+            } else if (!copy && forcedIn(current) != null) {
+                skip = forcedIn(current);
             } else if (!copy && current.stream().anyMatch(excluded::contains)) {
                 skip = "excluded";
             } else if (!copy && current.stream().anyMatch(r -> !FORCED.contains(r) && !item.reasons().contains(r))) {
@@ -289,13 +298,27 @@ public class BulkOperationService implements ActiveWork {
         return out;
     }
 
-    /** 直前の確かめ。処理してはいけなくなった理由。よければ null。 */
-    private String lastCheck(Item item) {
-        if (holds.existsById(item.studyUid())) {
+    /** 必ず除く理由が含まれていれば、その 1 つ（ロック・使用中・処理中の順）。 */
+    private static String forcedIn(Set<String> reasons) {
+        return FORCED_REASONS.stream().map(ProtectionReason::key).filter(reasons::contains).findFirst().orElse(null);
+    }
+
+    /** いま、削除・移動してはいけない理由。よければ null。 */
+    private String guardedBy(String studyUid) {
+        if (holds.existsById(studyUid)) {
             return ProtectionReason.LOCK.key();
         }
-        if (inUse.isInUse(item.studyUid())) {
+        if (inUse.isInUse(studyUid)) {
             return ProtectionReason.IN_USE.key();
+        }
+        return busy.isBusy(studyUid) ? ProtectionReason.BUSY.key() : null;
+    }
+
+    /** 直前の確かめ。処理してはいけなくなった理由。よければ null。 */
+    private String lastCheck(Item item) {
+        String guard = guardedBy(item.studyUid());
+        if (guard != null) {
+            return guard;
         }
         long count = instances.countByStudyInstanceUid(item.studyUid());
         if (count == 0) {
@@ -363,9 +386,9 @@ public class BulkOperationService implements ActiveWork {
 
             @Override
             public boolean keepSource(String studyUid) {
-                // 運んでいる間にロックされた・開かれた検査は、元を消さない。画像が増えた分は元に残るので、ここでは見ない
-                String why = holds.existsById(studyUid) ? ProtectionReason.LOCK.key()
-                        : inUse.isInUse(studyUid) ? ProtectionReason.IN_USE.key() : null;
+                // 運んでいる間にロックされた・開かれた・処理が読み始めた検査は、元を消さない。
+                // 画像が増えた分は元に残るので、ここでは見ない
+                String why = guardedBy(studyUid);
                 if (why == null) {
                     return false;
                 }

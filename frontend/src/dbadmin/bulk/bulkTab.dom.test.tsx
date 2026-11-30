@@ -198,6 +198,41 @@ describe("検査の一括操作タブ", () => {
     expect(el("bulk-result")?.textContent).toContain("Nothing was transferred");
   });
 
+  it("Esc はアプリ全体の「閉じる」に渡さない。実行中は何もせず、確認の窓では窓だけを閉じる", async () => {
+    // アプリ全体の Esc（下の DB 管理の窓ごと閉じる）の代わり
+    const appClose = vi.fn();
+    const appListener = (e: KeyboardEvent) => { if (e.key === "Escape") appClose(); };
+    window.addEventListener("keydown", appListener);
+    const pressEscape = async () => {
+      await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+      await flush();
+    };
+    try {
+      await click("bulk-search-all");
+      await click("bulk-check-s000");
+      await click("bulk-delete");
+      await pressEscape();
+      expect(el("bulk-dialog")).toBeNull();
+      expect(appClose).not.toHaveBeenCalled();
+
+      polls = [{ state: "RUNNING", phase: "deleting", operation: "delete" }];
+      await click("bulk-delete");
+      await click("bulk-run");
+      await pressEscape();
+      expect(el("bulk-dialog")).not.toBeNull();
+      expect(appClose).not.toHaveBeenCalled();
+
+      polls = [{ state: "DONE", operation: "delete", doneStudies: 1 }];
+      await flush();
+      await pressEscape();
+      expect(el("bulk-dialog")).toBeNull();
+      await pressEscape(); // 窓が無ければ、Esc はアプリに届く
+      expect(appClose).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", appListener);
+    }
+  });
+
   it("確認の窓でキャンセルすれば、実行の要求を送らない", async () => {
     await click("bulk-search-all");
     await click("bulk-check-s000");

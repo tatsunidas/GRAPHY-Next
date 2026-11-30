@@ -1187,6 +1187,8 @@ export const readDicomSegSegments = (studyUid: string, seriesUid: string) =>
 
 export interface DeleteSeriesResult {
   deletedInstances: number;
+  /** ファイルを消せずに残った画像の数（古い backend には無い）。 */
+  failedFiles?: number;
 }
 /** シリーズを削除（standalone のローカル DB 管理専用。web モードでは索引が空で実質no-op）。 */
 export const deleteSeries = (studyUid: string, seriesUid: string) =>
