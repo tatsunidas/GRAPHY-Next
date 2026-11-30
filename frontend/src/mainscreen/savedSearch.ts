@@ -12,6 +12,7 @@
  * 🚨 患者ID・氏名も条件に入る。設定ストアは全キーを API で読め（プラグインからも）、web ではサーバー共有。
  */
 import type { StudyFilters } from "../api";
+import { toMatchMode } from "../patientMatch";
 
 export const SAVED_SEARCH_PREFIX = "search.saved.";
 export const SAVED_SEARCH_NAME_MAX = 100;
@@ -52,6 +53,11 @@ function pickFilters(src: StudyFilters, withDates: boolean): StudyFilters {
     if (typeof v === "string" && v !== "") f[k] = v;
   }
   if (src.missingPatientInfo === true) f.missingPatientInfo = true;
+  // 一致の方式は、対応する入力があって部分一致でないときだけ残す（以前の保存検索は部分一致になる）
+  for (const [k, field] of [["patientIdMatch", "patientId"], ["patientNameMatch", "patientName"]] as const) {
+    const v = toMatchMode(src[k]);
+    if (v !== "contains" && f[field]) f[k] = v;
+  }
   if (withDates) {
     for (const k of DATE_KEYS) {
       const v = src[k];

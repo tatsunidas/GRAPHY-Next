@@ -42,8 +42,8 @@ public interface DicomInstanceRepository extends JpaRepository<DicomInstance, St
                    sum(i.numberOfFrames) as framesSum,
                    count(i.numberOfFrames) as framesKnown
             from DicomInstance i
-            where (:patientId is null or lower(i.patientId) like lower(concat('%', :patientId, '%')))
-              and (:patientName is null or lower(i.patientName) like lower(concat('%', :patientName, '%')))
+            where (:patientIdPattern is null or lower(i.patientId) like lower(:patientIdPattern) escape '\\')
+              and (:patientNamePattern is null or lower(i.patientName) like lower(:patientNamePattern) escape '\\')
               and (:studyDateFrom is null or i.studyDate >= :studyDateFrom)
               and (:studyDateTo is null or i.studyDate <= :studyDateTo)
               and (:filterModality = false or i.modality in :modalities)
@@ -55,8 +55,8 @@ public interface DicomInstanceRepository extends JpaRepository<DicomInstance, St
             group by i.studyInstanceUid, i.patientId
             order by max(i.studyDate) desc
             """)
-    List<StudySummary> findStudySummaries(@Param("patientId") String patientId,
-                                          @Param("patientName") String patientName,
+    List<StudySummary> findStudySummaries(@Param("patientIdPattern") String patientIdPattern,
+                                          @Param("patientNamePattern") String patientNamePattern,
                                           @Param("studyDateFrom") String studyDateFrom,
                                           @Param("studyDateTo") String studyDateTo,
                                           @Param("filterModality") boolean filterModality,

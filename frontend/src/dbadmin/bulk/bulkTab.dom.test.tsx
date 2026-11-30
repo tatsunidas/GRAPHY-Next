@@ -79,6 +79,7 @@ const rowCount = () => host.querySelectorAll('[data-testid^="bulk-row-"]').lengt
 const sent = (path: string) => calls.filter((c) => c.method === "POST" && c.path === path);
 
 beforeEach(async () => {
+  localStorage.clear();
   locks = new Set();
   reasons = {};
   calls = [];
@@ -130,6 +131,22 @@ describe("検査の一括操作タブ", () => {
     await click("bulk-delete");
     expect(sent("/api/dbadmin/bulk/preflight")[0].body.studyUids.length).toBe(TOTAL);
     expect(el("bulk-summary")?.textContent).toBe(`Selected: ${TOTAL}. To be processed: ${TOTAL}`);
+  });
+
+  it("患者 ID の一致の方式を選ぶと、検索の要求に乗る", async () => {
+    const set = async (testid: string, proto: { prototype: object }, event: string, value: string) => {
+      const node = el(testid)!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(proto.prototype, "value")!.set!.call(node, value);
+        node.dispatchEvent(new Event(event, { bubbles: true }));
+      });
+      await flush();
+    };
+    await set("bulk-search-patientId", HTMLInputElement, "input", "P1");
+    await set("bulk-match-id", HTMLSelectElement, "change", "exact");
+    await click("bulk-search-submit");
+    const searched = calls.filter((c) => c.path.startsWith("/api/studies")).pop()!.path;
+    expect(searched).toBe("/api/studies?patientId=P1&patientIdMatch=exact");
   });
 
   it("ロックと解除をまとめてできる。解除は確認してから", async () => {

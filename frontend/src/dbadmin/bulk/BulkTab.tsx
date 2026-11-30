@@ -14,6 +14,8 @@ import { fetchRetentionHolds, fetchRetentionStatus, setStudyLocks } from "../../
 import { applySort, sortIndicator, useTableSort, type Accessor } from "../../tableSort";
 import { friendlyDbAdminError } from "../dbAdminErrors";
 import { fromDa, toDa } from "../DbScopePicker";
+import { usePatientMatch, withPatientMatch } from "../../patientMatch";
+import { MatchModeSelect } from "../../ui/MatchModeSelect";
 import { fetchHiddenStudies } from "../hiddenApi";
 import type { BulkOperation } from "./bulkApi";
 import { BulkOperationDialog } from "./BulkOperationDialog";
@@ -50,6 +52,7 @@ export function BulkTab({ onChanged, pollMs }: { onChanged?: () => void; pollMs?
   const [unlocking, setUnlocking] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const canTransfer = !!desktop()?.dbFoldersList;
+  const { match, choose } = usePatientMatch();
 
   const loadMarks = useCallback(async () => {
     // 取得できなければ（古い backend）印とロックの操作を出さない
@@ -84,13 +87,13 @@ export function BulkTab({ onChanged, pollMs }: { onChanged?: () => void; pollMs?
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const filters = cleanFilters(form);
+    const cleaned = cleanFilters(form);
     // 条件が空のまま全件を出さない（全件は専用のボタンで）
-    if (!filters) {
+    if (!cleaned) {
       setHint(t("dbadmin.bulk.search.needCondition"));
       return;
     }
-    void search(filters);
+    void search(withPatientMatch(cleaned, match));
   };
 
   const sorted = applySort(studies ?? [], sort, SORT);
@@ -135,6 +138,21 @@ export function BulkTab({ onChanged, pollMs }: { onChanged?: () => void; pollMs?
       />
     </label>
   );
+  const patientField = (key: "patientId" | "patientName", label: string, which: "id" | "name") => (
+    <div style={fieldStyle}>
+      <span style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
+        {label}
+        <MatchModeSelect value={match[which]} onChange={(m) => choose({ [which]: m })} label={label} testId={`bulk-match-${which}`} />
+      </span>
+      <input
+        data-testid={`bulk-search-${key}`}
+        aria-label={label}
+        style={{ ...input, width: 150 }}
+        value={form[key] ?? ""}
+        onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))}
+      />
+    </div>
+  );
   const dateField = (key: "studyDateFrom" | "studyDateTo", label: string) => (
     <label style={fieldStyle}>
       {label}
@@ -160,8 +178,8 @@ export function BulkTab({ onChanged, pollMs }: { onChanged?: () => void; pollMs?
   return (
     <div data-testid="dbadmin-bulk" style={{ display: "flex", flexDirection: "column", gap: 8, height: "100%" }}>
       <form onSubmit={submit} style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "flex-end" }}>
-        {field("patientId", t("dbadmin.bulk.search.patientId"))}
-        {field("patientName", t("dbadmin.bulk.search.patientName"))}
+        {patientField("patientId", t("field.patientId"), "id")}
+        {patientField("patientName", t("field.patientName"), "name")}
         {dateField("studyDateFrom", t("dbadmin.bulk.search.from"))}
         {dateField("studyDateTo", t("dbadmin.bulk.search.to"))}
         {field("modality", t("field.modality"))}
