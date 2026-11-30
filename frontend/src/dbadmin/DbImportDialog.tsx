@@ -8,6 +8,7 @@
  * <p>取り込み元のフォルダ選択と内容の確認は Electron main が出す。この画面はフォルダの場所を知らない。
  */
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useModalEscape } from "../ui/useModalEscape";
 import { useI18n } from "../i18n/i18n";
 import { desktop, type DbImportJob } from "../desktopBridge";
 import { backdropClose } from "../ui/backdropClose";
@@ -76,6 +77,10 @@ export function DbImportDialog({ onClose, onImported, pollMs = 1000 }: {
   };
 
   const busy = phase === "choosing" || phase === "running";
+  // 実行中の Esc で、下の DB 管理の窓ごと閉じない
+  useModalEscape(() => {
+    if (!busy) onClose();
+  });
   const warn = !!status && (status.state === "failed" || status.packages.some((p) => p.outcome !== "imported" || p.failed > 0 || p.conflicts > 0));
 
   return (

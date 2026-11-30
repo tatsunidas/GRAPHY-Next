@@ -6,7 +6,7 @@
 import type { BulkItem, BulkJobStatus } from "./bulkApi";
 
 /** 利用者の選択によらず、削除・移動から除く理由（backend と同じ）。 */
-export const FORCED_REASONS = ["lock", "inUse"];
+export const FORCED_REASONS = ["lock", "inUse", "busy"];
 
 export interface BulkPlan {
   /** 処理する検査。 */

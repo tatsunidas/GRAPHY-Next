@@ -202,8 +202,8 @@ export async function exportMaskAsSeg(
   let replacedPrevious = false;
   if (prev && prev.seriesUid !== result.seriesInstanceUid && opts.mode === "standalone") {
     try {
-      await deleteSeries(prev.studyUid, prev.seriesUid);
-      replacedPrevious = true;
+      const deleted = await deleteSeries(prev.studyUid, prev.seriesUid);
+      replacedPrevious = !deleted?.failedFiles; // ファイルが残った前のシリーズは、置き換えたことにしない
     } catch {
       // 削除失敗しても新規エクスポート自体は成功済みなので握りつぶす（旧シリーズが残るだけ）。
     }

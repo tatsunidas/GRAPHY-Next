@@ -73,6 +73,8 @@ class BulkOperationTest {
     @Autowired DicomStorageService storage;
     @Autowired DicomInstanceRepository repo;
     @Autowired ReportRepository reports;
+    @Autowired com.vis.graphynext.activity.BusyStudies busy;
+    @Autowired com.vis.graphynext.dbadmin.DbAdminService dbAdmin;
 
     private Path target;
     /** 検査の UID はテストごとに変える（同じコンテキストの DB を使い回すため）。 */
@@ -296,6 +298,57 @@ class BulkOperationTest {
         assertFalse(exists(b));
         assertFalse(r.sourceDeleted());
         assertEquals(0, r.remainingFiles());
+    }
+
+    @Test
+    void 実行中の処理が読んでいる検査は_削除と移動で除き_コピーと終了後は対象になる() throws Exception {
+        String busyStudy = ingest("busy", 1);
+        String plain = ingest("plain", 1);
+        var first = busy.hold(List.of(busyStudy));
+        var second = busy.hold(List.of(busyStudy)); // 2 つの処理が同じ検査を読む
+        var p = preflight(BulkOperationService.Operation.delete, busyStudy, plain);
+        assertEquals(List.of("busy"), reasons(p, busyStudy));
+        var s = runJob(p.previewId(), List.of());
+        assertEquals(Map.of(busyStudy, "busy"), skipped(s), s.toString());
+        assertTrue(exists(busyStudy));
+        assertFalse(exists(plain));
+        assertTrue(preflight(BulkOperationService.Operation.copy, busyStudy).items().get(0).reasons().isEmpty());
+
+        first.close();
+        first.close(); // 重ねて閉じても、もう 1 つの処理の分は外れない
+        assertTrue(busy.isBusy(busyStudy));
+        // 確認のあとに処理が読み始めた場合も、直前の確かめで除く
+        second.close();
+        var later = preflight(BulkOperationService.Operation.delete, busyStudy);
+        assertTrue(later.items().get(0).reasons().isEmpty());
+        try (var hold = busy.hold(List.of(busyStudy))) {
+            assertEquals(Map.of(busyStudy, "busy"), skipped(runJob(later.previewId(), List.of())));
+        }
+        assertEquals(1, runJob(preflight(BulkOperationService.Operation.delete, busyStudy).previewId(), List.of())
+                .doneStudies());
+    }
+
+    @Test
+    void 一件ずつの削除も_ファイルを消せない画像は索引に残して件数を返す() throws Exception {
+        String st = ingest("single", 2);
+        DicomInstance bad = repo.findByStudyInstanceUid(st).get(0);
+        Path dir = tmp.resolve("src/dicom").resolve(run + "single-bad");
+        Files.createDirectories(dir);
+        Files.writeString(dir.resolve("keep.txt"), "x");
+        bad.setUri(run + "single-bad"); // 中身のあるフォルダ → ファイルとして消せない
+        repo.save(bad);
+        addReport(st);
+
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/studies/" + st))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.failedFiles").value(1))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.deletedInstances").value(1));
+        assertEquals(1, repo.countByStudyInstanceUid(st), "消せなかった画像は一覧に残る");
+
+        Files.delete(dir.resolve("keep.txt"));
+        Files.delete(dir);
+        assertEquals(0, dbAdmin.deleteStudy(st).failedFiles(), "原因が無くなれば消える");
+        assertFalse(exists(st));
     }
 
     @Test

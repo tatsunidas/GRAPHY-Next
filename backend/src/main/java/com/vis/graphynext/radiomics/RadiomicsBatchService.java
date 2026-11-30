@@ -37,6 +37,14 @@ import java.util.function.Consumer;
 @Service
 public class RadiomicsBatchService {
 
+    /** この処理が読んでいる検査（一括の削除・移動と、自動削除から守る）。手で組み立てた場合は自前の入れ物。 */
+    private com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBusyStudies(com.vis.graphynext.activity.BusyStudies busy) {
+        this.busy = busy;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(RadiomicsBatchService.class);
 
     private static final int MAX_FINISHED_JOBS = 50;
@@ -322,7 +330,13 @@ public class RadiomicsBatchService {
         Job job = new Job(UUID.randomUUID().toString(), List.copyOf(req.pairs()));
         jobs.put(job.id, job);
         log.info("[roi-batch] job {} queued: {} pairs", job.id, job.pairs.size());
-        worker.submit(() -> run(job, req));
+        com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(job.pairs.stream()
+                .filter(p -> p.status() != BatchPair.Status.EXCLUDED).map(BatchPair::studyUid).toList());
+        worker.submit(() -> {
+            try (hold) {
+                run(job, req);
+            }
+        });
         return job.toStatus();
     }
 

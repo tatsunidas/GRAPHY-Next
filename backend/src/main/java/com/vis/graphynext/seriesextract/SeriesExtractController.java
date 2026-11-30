@@ -33,6 +33,14 @@ import java.util.List;
 @RequestMapping("/api/series-extract")
 public class SeriesExtractController {
 
+    /** この処理が読んでいる検査（一括の削除・移動と、自動削除から守る）。手で組み立てた場合は自前の入れ物。 */
+    private com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBusyStudies(com.vis.graphynext.activity.BusyStudies busy) {
+        this.busy = busy;
+    }
+
     private final SeriesExtractService service;
     private final SeriesExtractJobService jobs;
 
@@ -59,7 +67,10 @@ public class SeriesExtractController {
     @PostMapping("/verify")
     public SeriesExtractService.VerifyResult verify(@RequestBody ExtractReq req) {
         checkDuplicates(req);
-        return service.verify(resolve(req), conds(req), req.planes());
+        List<String> uids = resolve(req);
+        try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(uids)) {
+            return service.verify(uids, conds(req), req.planes());
+        }
     }
 
     /** 進捗付きの探索（検証）。{@code GET /jobs/{id}} をポーリングし、DONE で一致一覧が入る。 */
@@ -126,7 +137,11 @@ public class SeriesExtractController {
             }
         } else {
             checkDuplicates(req);
-            SeriesExtractService.VerifyResult vr = service.verify(resolve(req), conds(req), req.planes());
+            List<String> uids = resolve(req);
+            SeriesExtractService.VerifyResult vr;
+            try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(uids)) {
+                vr = service.verify(uids, conds(req), req.planes());
+            }
             if (vr.matched().isEmpty()) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "条件に一致するシリーズがありません");
             }
@@ -142,9 +157,10 @@ public class SeriesExtractController {
     @PostMapping("/copy")
     public ResponseEntity<SeriesExtractService.CopyResult> copy(@RequestBody ExtractReq req) {
         checkDuplicates(req);
-        try {
+        List<String> uids = resolve(req);
+        try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(uids)) {
             return ResponseEntity.ok(service.copyToFolder(
-                    resolve(req), conds(req), req.planes(), req.destination(), req.sequentialRename()));
+                    uids, conds(req), req.planes(), req.destination(), req.sequentialRename()));
         } catch (IllegalStateException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         } catch (Exception e) {
@@ -166,7 +182,7 @@ public class SeriesExtractController {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "条件に一致するシリーズがありません");
         }
         StreamingResponseBody body = out -> {
-            try {
+            try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(uids)) {
                 service.zipLocal(uids, conds(req), req.planes(), req.sequentialRename(), out);
             } catch (Exception e) {
                 throw new java.io.IOException(e);

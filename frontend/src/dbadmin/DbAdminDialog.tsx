@@ -28,7 +28,7 @@ import { useI18n } from "../i18n/i18n";
 import { desktop } from "../desktopBridge";
 import { DbTransferDialog } from "./DbTransferDialog";
 import { DbImportDialog } from "./DbImportDialog";
-import { deleteRelatedNote } from "./dbAdminApi";
+import { deleteRelatedNote, type DeleteResponse } from "./dbAdminApi";
 import { friendlyDbAdminError } from "./dbAdminErrors";
 import { SeriesExtractorPanel } from "../mainscreen/SeriesExtractorPanel";
 import { DbScopePicker } from "./DbScopePicker";
@@ -274,6 +274,12 @@ function PatientsTab({
     }
   };
 
+  // ファイルを消せなかった画像は一覧に残る。読み直したあとに知らせる（読み直しはエラー表示を消すので、順序を守る）。
+  const reloadAfterDelete = (r: DeleteResponse | undefined) => {
+    reload(q);
+    if (r?.failedFiles) setError(t("dbadmin.delete.filesRemain", { n: r.failedFiles }));
+  };
+
   const onDeletePatient = async (p: Patient) => {
     // ロック中の検査を含むときは、確認を省く設定でも確認する
     const locked = await lockedCountOf(p);
@@ -281,9 +287,9 @@ function PatientsTab({
     const full = locked > 0 ? `${msg}\n\n${t("dbadmin.delete.lockedPatientNote", { n: locked })}` : msg;
     if ((confirmDelete || locked > 0) && !window.confirm(full)) return;
     try {
-      await deletePatient(p.patientId);
+      const r = await deletePatient(p.patientId);
       notify({ reason: "patient-delete", patientId: p.patientId });
-      reload(q);
+      reloadAfterDelete(r);
     } catch (e) {
       setError(friendlyDbAdminError(e, t));
     }
@@ -295,10 +301,9 @@ function PatientsTab({
     const full = locked ? `${msg}\n\n${t("dbadmin.delete.lockedNote")}` : msg;
     if ((confirmDelete || locked) && !window.confirm(full)) return;
     try {
-      await deleteStudy(s.studyInstanceUid);
+      const r = await deleteStudy(s.studyInstanceUid);
       notify({ reason: "study-delete", patientId: p.patientId, studyUids: [s.studyInstanceUid] });
-      setStudiesByPatient((m) => new Map(m).set(p.patientId, (m.get(p.patientId) ?? []).filter((x) => x.studyInstanceUid !== s.studyInstanceUid)));
-      reload(q);
+      reloadAfterDelete(r);
     } catch (e) {
       setError(friendlyDbAdminError(e, t));
     }
@@ -327,10 +332,9 @@ function PatientsTab({
   const onDeleteSeries = async (p: Patient, s: Study, se: Series) => {
     if (confirmDelete && !window.confirm(withRelatedNote(t("dbadmin.delete.seriesConfirm", { desc: seriesLabel(se) })))) return;
     try {
-      await deleteSeries(s.studyInstanceUid, se.seriesInstanceUid);
+      const r = await deleteSeries(s.studyInstanceUid, se.seriesInstanceUid);
       notify({ reason: "series-delete", patientId: p.patientId, studyUids: [s.studyInstanceUid] });
-      setSeriesByStudy((m) => new Map(m).set(s.studyInstanceUid, (m.get(s.studyInstanceUid) ?? []).filter((x) => x.seriesInstanceUid !== se.seriesInstanceUid)));
-      reload(q);
+      reloadAfterDelete(r);
     } catch (e) {
       setError(friendlyDbAdminError(e, t));
     }
@@ -357,14 +361,9 @@ function PatientsTab({
   const onDeleteInstance = async (p: Patient, s: Study, se: Series, inst: Instance) => {
     if (confirmDelete && !window.confirm(withRelatedNote(t("dbadmin.delete.instanceConfirm", { desc: instanceLabel(inst) })))) return;
     try {
-      await deleteInstance(s.studyInstanceUid, se.seriesInstanceUid, inst.sopInstanceUid);
+      const r = await deleteInstance(s.studyInstanceUid, se.seriesInstanceUid, inst.sopInstanceUid);
       notify({ reason: "instance-delete", patientId: p.patientId, studyUids: [s.studyInstanceUid] });
-      // ローカル更新: 当該シリーズのインスタンス一覧から除去 → シリーズ件数（0なら消える）→ 患者件数。
-      setInstancesBySeries((m) =>
-        new Map(m).set(se.seriesInstanceUid, (m.get(se.seriesInstanceUid) ?? []).filter((x) => x.sopInstanceUid !== inst.sopInstanceUid)),
-      );
-      await reloadSeries(s.studyInstanceUid);
-      reload(q);
+      reloadAfterDelete(r);
     } catch (e) {
       setError(friendlyDbAdminError(e, t));
     }

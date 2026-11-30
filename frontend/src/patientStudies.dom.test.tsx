@@ -31,8 +31,9 @@ const json = (body: unknown, code = 200) =>
   new Response(JSON.stringify(body), { status: code, headers: { "content-type": "application/json" } });
 const contains = (v: string | null, q: string | null) => !q || (v ?? "").toLowerCase().includes(q.toLowerCase());
 
-function fakeHost(input: RequestInfo | URL): Promise<Response> {
+function fakeHost(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(String(input), "http://x");
+  if (init?.method === "DELETE") return Promise.resolve(json({ deletedInstances: 0, failedFiles: 2 }));
   if (url.pathname === "/api/studies")
     return Promise.resolve(json(stored.filter((s) =>
       contains(s.patientId, url.searchParams.get("patientId")) && contains(s.patientName, url.searchParams.get("patientName"))
@@ -88,6 +89,23 @@ describe("患者を 1 人に決めた画面は、ID が完全に同じ検査だ�
     expect(host.querySelector('[data-testid="dbadmin-study-edit-one"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="dbadmin-study-edit-ten"]')).toBeNull();
     expect(host.querySelector('[data-testid="dbadmin-study-edit-lower"]')).toBeNull();
+  });
+
+  it("1 件の削除でファイルが残ったら、件数を知らせる", async () => {
+    vi.stubGlobal("confirm", () => true);
+    await render(createElement(DbAdminDialog, { open: true, onClose: () => {} }));
+    const box = host.querySelector<HTMLInputElement>('[data-testid="dbadmin-search-input"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "P1");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click('[data-testid="dbadmin-search-button"]');
+    await click('[data-testid="dbadmin-patient-expand-P1"]');
+    const del = [...host.querySelectorAll("button")].filter((b) => b.textContent === "Delete");
+    expect(del.length).toBeGreaterThanOrEqual(2); // 患者の行と検査の行
+    await act(async () => { del[del.length - 1].click(); });
+    await flush();
+    expect(host.textContent).toContain("2 image files could not be deleted");
   });
 
   it("書き出し", async () => {

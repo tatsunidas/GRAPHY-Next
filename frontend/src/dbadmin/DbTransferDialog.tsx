@@ -13,6 +13,7 @@ import { formatBytes } from "./charts";
 import { transferStudies, type TransferMode, type TransferResult } from "./dbTransferApi";
 import { transferReasonKey } from "./dbTransferView";
 import { TargetFolderPicker } from "./TargetFolderPicker";
+import { useModalEscape } from "../ui/useModalEscape";
 
 import { backdropClose } from "../ui/backdropClose";
 export function DbTransferDialog({
@@ -36,6 +37,11 @@ export function DbTransferDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<TransferResult | null>(null);
+
+  // 実行中の Esc で、下の DB 管理の窓ごと閉じない
+  useModalEscape(() => {
+    if (!busy) onClose();
+  });
 
   const run = async () => {
     if (!target) return;

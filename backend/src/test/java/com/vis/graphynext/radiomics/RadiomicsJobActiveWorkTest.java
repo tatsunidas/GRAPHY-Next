@@ -43,26 +43,34 @@ class RadiomicsJobActiveWorkTest {
             return mock(TextureSeriesService.Result.class);
         });
         TextureJobService svc = new TextureJobService(service);
+        com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+        svc.setBusyStudies(busy);
         assertEquals("texture", svc.kind());
         assertTrue(svc.cancellable());
         assertEquals(0, svc.activeCount(), "何も無いとき");
         svc.cancelAll();
 
-        String id = svc.submit(mock(TextureSeriesRequest.class)).jobId();
+        TextureSeriesRequest request = mock(TextureSeriesRequest.class);
+        when(request.studyInstanceUid()).thenReturn("st-busy");
+        String id = svc.submit(request).jobId();
         assertTrue(entered.await(5, TimeUnit.SECONDS));
         assertEquals(TextureJobService.State.RUNNING, svc.get(id).state());
         assertEquals(1, svc.activeCount());
 
+        assertTrue(busy.isBusy("st-busy"), "実行中は処理中として守る");
         svc.cancelAll();
 
         waitUntil(() -> svc.get(id).state() == TextureJobService.State.CANCELLED, "CANCELLED になる");
         assertEquals(0, svc.activeCount());
 
+        waitUntil(() -> !busy.isBusy("st-busy"), "中止して止まれば外れる");
+
         // 負例: 完了したジョブは数えない
         block[0] = false;
-        String done = svc.submit(mock(TextureSeriesRequest.class)).jobId();
+        String done = svc.submit(request).jobId();
         waitUntil(() -> svc.get(done).state() == TextureJobService.State.DONE, "DONE になる");
         assertEquals(0, svc.activeCount());
+        waitUntil(() -> !busy.isBusy("st-busy"), "完了すれば外れる");
     }
 
     @Test
@@ -82,28 +90,36 @@ class RadiomicsJobActiveWorkTest {
             return mock(FilteredSeriesService.Result.class);
         });
         FilteredSeriesJobService svc = new FilteredSeriesJobService(service);
+        com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+        svc.setBusyStudies(busy);
         assertEquals("filteredSeries", svc.kind());
         assertTrue(svc.cancellable());
         assertEquals(0, svc.activeCount(), "何も無いとき");
         svc.cancelAll();
 
-        String id = svc.submit(mock(FilteredSeriesRequest.class)).jobId();
+        FilteredSeriesRequest request = mock(FilteredSeriesRequest.class);
+        when(request.studyInstanceUid()).thenReturn("st-busy");
+        String id = svc.submit(request).jobId();
         assertTrue(entered.await(5, TimeUnit.SECONDS));
         assertEquals(1, svc.activeCount());
 
+        assertTrue(busy.isBusy("st-busy"), "実行中は処理中として守る");
         svc.cancelAll();
 
         // 取り消した job の state は進まない（status は cancelled から CANCELLED を返す）ので、終わりは件数で見る
         waitUntil(() -> svc.activeCount() == 0, "止まって 0 になる");
         assertEquals(FilteredSeriesJobService.State.CANCELLED, svc.get(id).state());
 
+        waitUntil(() -> !busy.isBusy("st-busy"), "中止して止まれば外れる");
+
         // 負例: 完了したジョブは数えない
         block[0] = false;
-        String done = svc.submit(mock(FilteredSeriesRequest.class)).jobId();
+        String done = svc.submit(request).jobId();
         waitUntil(() -> svc.get(done).state() == FilteredSeriesJobService.State.DONE, "DONE になる");
         // state が DONE になってから finishedAt が入る（finally）までは一瞬ずれる。数え方が finishedAt なので、数える条件そのものを待つ
         waitUntil(() -> svc.activeCount() == 0, "完了したジョブは数えない（0 になる）");
         assertEquals(0, svc.activeCount());
+        waitUntil(() -> !busy.isBusy("st-busy"), "完了すれば外れる");
     }
 
     @Test
@@ -123,26 +139,34 @@ class RadiomicsJobActiveWorkTest {
             return mock(RoiFeatureResult.class);
         });
         RoiFeatureJobService svc = new RoiFeatureJobService(service);
+        com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+        svc.setBusyStudies(busy);
         assertEquals("roiFeature", svc.kind());
         assertTrue(svc.cancellable());
         assertEquals(0, svc.activeCount(), "何も無いとき");
         svc.cancelAll();
 
-        String id = svc.submit(mock(RoiFeatureRequest.class)).jobId();
+        RoiFeatureRequest request = mock(RoiFeatureRequest.class);
+        when(request.studyInstanceUid()).thenReturn("st-busy");
+        String id = svc.submit(request).jobId();
         assertTrue(entered.await(5, TimeUnit.SECONDS));
         assertEquals(1, svc.activeCount());
 
+        assertTrue(busy.isBusy("st-busy"), "実行中は処理中として守る");
         svc.cancelAll();
 
         waitUntil(() -> svc.activeCount() == 0, "止まって 0 になる");
         assertEquals(RoiFeatureJobService.State.CANCELLED, svc.get(id).state());
 
+        waitUntil(() -> !busy.isBusy("st-busy"), "中止して止まれば外れる");
+
         // 負例: 完了したジョブは数えない
         block[0] = false;
-        String done = svc.submit(mock(RoiFeatureRequest.class)).jobId();
+        String done = svc.submit(request).jobId();
         waitUntil(() -> svc.get(done).state() == RoiFeatureJobService.State.DONE, "DONE になる");
         // state が DONE になってから finishedAt が入る（finally）までは一瞬ずれる。数え方が finishedAt なので、数える条件そのものを待つ
         waitUntil(() -> svc.activeCount() == 0, "完了したジョブは数えない（0 になる）");
         assertEquals(0, svc.activeCount());
+        waitUntil(() -> !busy.isBusy("st-busy"), "完了すれば外れる");
     }
 }

@@ -35,6 +35,14 @@ import java.util.Map;
 @RequestMapping("/api/dicom")
 public class DicomController {
 
+    /** この処理が読んでいる検査（一括の削除・移動と、自動削除から守る）。手で組み立てた場合は自前の入れ物。 */
+    private com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBusyStudies(com.vis.graphynext.activity.BusyStudies busy) {
+        this.busy = busy;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(DicomController.class);
 
     /** Settings(H2) に送信先 Remote AE を JSON 配列で保存するキー。frontend と一致させること。 */
@@ -256,7 +264,10 @@ public class DicomController {
         }
         var options = new DicomSendService.Options(policy, req.keyImagesOnly(),
                 req.includeKeyObject() == null || req.includeKeyObject());
-        return send.send(selections, req.host(), req.port(), req.calledAet(), callingAet, req.tls(), options);
+        try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(
+                selections.stream().map(DicomSendService.Selection::studyUid).toList())) {
+            return send.send(selections, req.host(), req.port(), req.calledAet(), callingAet, req.tls(), options);
+        }
     }
 
     /** 「キー画像のみ」送信が使えるか: スタディの確定済みレポートが参照するキー画像の数と、KO の数。 */

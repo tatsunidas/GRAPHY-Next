@@ -78,20 +78,26 @@ export function recordsNotice(r: PatientEditResult | undefined, t: (k: string, v
   return t("dbadmin.edit.recordsKept", { plugins: rec.pluginDocsKept, overlaps: rec.roiOverlaps });
 }
 
+export interface DeleteResponse {
+  deletedInstances: number;
+  /** ファイルを消せずに残った画像の数（古い backend には無い）。 */
+  failedFiles?: number;
+}
+
 export const deletePatient = (patientId: string) =>
-  httpSend(patientTarget(patientId), "DELETE");
+  httpSend<DeleteResponse>(patientTarget(patientId), "DELETE");
 
 export const deleteStudy = (studyUid: string) =>
-  httpSend(`/api/studies/${encodeURIComponent(studyUid)}`, "DELETE");
+  httpSend<DeleteResponse>(`/api/studies/${encodeURIComponent(studyUid)}`, "DELETE");
 
 export const deleteSeries = (studyUid: string, seriesUid: string) =>
-  httpSend(
+  httpSend<DeleteResponse>(
     `/api/series/${encodeURIComponent(studyUid)}/${encodeURIComponent(seriesUid)}`,
     "DELETE",
   );
 
 export const deleteInstance = (studyUid: string, seriesUid: string, sopUid: string) =>
-  httpSend(
+  httpSend<DeleteResponse>(
     `/api/instances/${encodeURIComponent(studyUid)}/${encodeURIComponent(seriesUid)}/${encodeURIComponent(sopUid)}`,
     "DELETE",
   );

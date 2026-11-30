@@ -28,6 +28,14 @@ import java.util.List;
 @RequestMapping("/api/anonymizer")
 public class AnonymizeController {
 
+    /** この処理が読んでいる検査（一括の削除・移動と、自動削除から守る）。手で組み立てた場合は自前の入れ物。 */
+    private com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBusyStudies(com.vis.graphynext.activity.BusyStudies busy) {
+        this.busy = busy;
+    }
+
     private final AnonymizeService service;
     private final AnonymizeMaskStore maskStore;
 
@@ -95,7 +103,8 @@ public class AnonymizeController {
         }
         tmp.toFile().deleteOnExit();
         AnonymizeService.Result built;
-        try (java.io.OutputStream fo = java.nio.file.Files.newOutputStream(tmp)) {
+        try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(req.studyUids());
+                java.io.OutputStream fo = java.nio.file.Files.newOutputStream(tmp)) {
             built = service.anonymizeToZip(req.studyUids(), cfg, req.burnIn(), fo);
         } catch (Exception e) {
             deleteQuietly(tmp);
@@ -136,7 +145,7 @@ public class AnonymizeController {
         }
         AnonymizeConfig cfg = toConfig(req);
         requireBurnableIfCleanPixelData(cfg, req.burnIn(), req.studyUids());
-        try {
+        try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(req.studyUids())) {
             return service.anonymizeToFolder(req.studyUids(), cfg, req.burnIn(), req.destination());
         } catch (Exception e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, e.getMessage());
