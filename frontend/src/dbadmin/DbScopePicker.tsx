@@ -19,6 +19,9 @@ import {
   type ScopeSpec,
 } from "../mainscreen/seriesScopeUtil";
 
+import { usePatientMatch, withPatientMatch } from "../patientMatch";
+import { MatchModeSelect } from "../ui/MatchModeSelect";
+
 /** <input type=date> の "YYYY-MM-DD" ⇄ DICOM の "YYYYMMDD"。 */
 export const toDa = (v: string) => v.replace(/-/g, "");
 export const fromDa = (v: string | undefined) => (v && /^\d{8}$/.test(v) ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}` : "");
@@ -31,7 +34,11 @@ export const fromDa = (v: string | undefined) => (v && /^\d{8}$/.test(v) ? `${v.
 export function DbScopePicker({ onChange, active }: { onChange: (scope: ScopeSpec, key: string) => void; active: boolean }) {
   const { t } = useI18n();
   const [f, setF] = useState<StudyFilters>({});
-  const filters = useMemo(() => cleanFilters(f), [f]);
+  const { match, choose } = usePatientMatch();
+  const filters = useMemo(() => {
+    const cleaned = cleanFilters(f);
+    return cleaned && withPatientMatch(cleaned, match);
+  }, [f, match]);
 
   const [counts, setCounts] = useState<SeriesScopeCounts | null>(null);
   const [countsErr, setCountsErr] = useState<string | null>(null);
@@ -116,7 +123,9 @@ export function DbScopePicker({ onChange, active }: { onChange: (scope: ScopeSpe
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <span style={{ fontWeight: 700, fontSize: 13 }}>{t("seriesext.scope.title")}</span>
         <input data-testid="series-scope-patient-id" style={{ ...inp, width: 120 }} value={f.patientId ?? ""} onChange={(e) => set({ patientId: e.target.value })} placeholder={t("seriesext.scope.patientId")} spellCheck={false} />
+        <MatchModeSelect value={match.id} onChange={(id) => choose({ id })} label={t("field.patientId")} testId="series-scope-match-id" />
         <input data-testid="series-scope-patient-name" style={{ ...inp, width: 130 }} value={f.patientName ?? ""} onChange={(e) => set({ patientName: e.target.value })} placeholder={t("seriesext.scope.patientName")} spellCheck={false} />
+        <MatchModeSelect value={match.name} onChange={(name) => choose({ name })} label={t("field.patientName")} testId="series-scope-match-name" />
         <input style={{ ...inp, width: 132 }} type="date" value={fromDa(f.studyDateFrom)} onChange={(e) => set({ studyDateFrom: toDa(e.target.value) })} title={t("seriesext.scope.dateFrom")} />
         <span style={{ color: "#8a98a6" }}>〜</span>
         <input style={{ ...inp, width: 132 }} type="date" value={fromDa(f.studyDateTo)} onChange={(e) => set({ studyDateTo: toDa(e.target.value) })} title={t("seriesext.scope.dateTo")} />

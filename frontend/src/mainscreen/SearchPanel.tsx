@@ -5,6 +5,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type StudyFilters } from "../api";
 import { useI18n } from "../i18n/i18n";
+import { toMatchMode, usePatientMatch, withPatientMatch, type MatchMode } from "../patientMatch";
+import { MatchModeSelect } from "../ui/MatchModeSelect";
 import { fetchSettings, saveSettings } from "../settings/settingsApi";
 import {
   buildSavedSearch,
@@ -32,6 +34,7 @@ export function SearchPanel({
   onSearch,
   isDemo = false,
   missingSupported = true,
+  matchSupported = true,
   footer,
 }: {
   onSearch: (f: StudyFilters) => void;
@@ -39,6 +42,8 @@ export function SearchPanel({
   footer?: React.ReactNode;
   /** 「患者ID・氏名が未設定のみ」を出すか。DICOMweb（Web モード）には空を問う手段が無いので false。 */
   missingSupported?: boolean;
+  /** 患者の一致の方式を選べるか。Web モードは PACS の照合規則（完全一致と * ?）なので false。 */
+  matchSupported?: boolean;
   /** 公開デモ。初期検索条件を「今日のみ」ではなく全期間（1900/01/01〜今日）にする。 */
   isDemo?: boolean;
 }) {
@@ -58,6 +63,8 @@ export function SearchPanel({
   const [accession, setAccession] = useState("");
   const [onlyMissing, setOnlyMissing] = useState(false);
   const [showModalityGrid, setShowModalityGrid] = useState(false);
+  // 患者 ID・氏名の一致の方式（この PC に記憶。「クリア」では変えない）
+  const { match, choose, setMatch } = usePatientMatch();
 
   // 保存した検索（設定ストアの search.saved.<id>）
   const [savedList, setSavedList] = useState<SavedSearch[]>([]);
@@ -77,8 +84,8 @@ export function SearchPanel({
     if (modalities.length) f.modality = modalities.join(",");
     if (accession.trim()) f.accessionNumber = accession.trim();
     if (onlyMissing) f.missingPatientInfo = true;
-    return f;
-  }, [patientId, patientName, dateFrom, dateTo, modalities, accession, onlyMissing]);
+    return matchSupported ? withPatientMatch(f, match) : f;
+  }, [patientId, patientName, dateFrom, dateTo, modalities, accession, onlyMissing, match, matchSupported]);
 
   useEffect(() => {
     let alive = true;
@@ -191,6 +198,11 @@ export function SearchPanel({
     relRef.current = span >= 0 ? makeRel(-span, 0, now) : null;
     setPatientId(f.patientId ?? "");
     setPatientName(f.patientName ?? "");
+    // 保存した方式にする（記憶は書き換えない。入力の無い欄の方式は、いまのまま）
+    setMatch((cur) => ({
+      id: f.patientId ? toMatchMode(f.patientIdMatch) : cur.id,
+      name: f.patientName ? toMatchMode(f.patientNameMatch) : cur.name,
+    }));
     setDateFrom(f.studyDateFrom ?? "");
     setDateTo(f.studyDateTo ?? "");
     setModalities(f.modality ? f.modality.split(",") : []);
@@ -328,25 +340,38 @@ export function SearchPanel({
         )}
       </Field>
 
-      <Field label={t("field.patientId")}>
+      <PatientField
+        label={t("field.patientId")}
+        mode={matchSupported ? match.id : undefined}
+        onMode={(id) => choose({ id })}
+        modeTestId="search-patientid-match"
+      >
         <input
           data-testid="search-patientid-input"
+          aria-label={t("field.patientId")}
           value={patientId}
           onChange={(e) => setPatientId(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && runSearch()}
-          placeholder={t("main.search.partialHint")}
+          placeholder={matchSupported ? t(`patientMatch.hint.${match.id}`) : t("main.search.webExactHint")}
           style={input}
         />
-      </Field>
-      <Field label={t("field.patientName")}>
+      </PatientField>
+      <PatientField
+        label={t("field.patientName")}
+        mode={matchSupported ? match.name : undefined}
+        onMode={(name) => choose({ name })}
+        modeTestId="search-patientname-match"
+      >
         <input
+          data-testid="search-patientname-input"
+          aria-label={t("field.patientName")}
           value={patientName}
           onChange={(e) => setPatientName(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && runSearch()}
-          placeholder={t("main.search.partialHint")}
+          placeholder={matchSupported ? t(`patientMatch.hint.${match.name}`) : t("main.search.webExactHint")}
           style={input}
         />
-      </Field>
+      </PatientField>
 
       {missingSupported && <label style={{ display: "flex", alignItems: "center", gap: 6, margin: "0 0 10px", fontSize: 12 }}>
         <input
@@ -434,6 +459,32 @@ export function SearchPanel({
         </button>
       </div>
       {footer}
+    </div>
+  );
+}
+
+/** 患者の入力欄。見出しの右に一致の方式を置く（全体を label にすると、見出しのクリックが選択に向く）。 */
+function PatientField({
+  label,
+  mode,
+  onMode,
+  modeTestId,
+  children,
+}: {
+  label: string;
+  /** undefined なら方式の選択を出さない。 */
+  mode?: MatchMode;
+  onMode: (m: MatchMode) => void;
+  modeTestId: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div style={{ marginBottom: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 2 }}>
+        <span style={{ fontSize: 12, color: "#6b7785" }}>{label}</span>
+        {mode && <MatchModeSelect value={mode} onChange={onMode} label={label} testId={modeTestId} />}
+      </div>
+      {children}
     </div>
   );
 }
