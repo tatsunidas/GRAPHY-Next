@@ -7,61 +7,42 @@
  *
  * <p>移し先の索引には触れず、移し先の inbox に置くだけ。移し先の DB を次に開いたときに取り込まれる。
  */
-import { useEffect, useState, type CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 import { useI18n } from "../i18n/i18n";
-import { desktop, type DbFolderRow } from "../desktopBridge";
 import { formatBytes } from "./charts";
 import { transferStudies, type TransferMode, type TransferResult } from "./dbTransferApi";
-import { targetCandidates, transferReasonKey } from "./dbTransferView";
+import { transferReasonKey } from "./dbTransferView";
+import { TargetFolderPicker } from "./TargetFolderPicker";
 
 import { backdropClose } from "../ui/backdropClose";
 export function DbTransferDialog({
   studyUid,
   studyLabel,
+  locked = false,
   onClose,
   onMoved,
 }: {
   studyUid: string;
   studyLabel: string;
+  /** 自動削除から守るロックが付いている（1 件の移動はできるが、確認の文に添える）。 */
+  locked?: boolean;
   onClose: () => void;
   /** 移動して移し元から消えたとき（一覧を読み直す）。 */
   onMoved: () => void;
 }) {
   const { t } = useI18n();
-  const d = desktop();
-  const [targets, setTargets] = useState<DbFolderRow[]>([]);
   const [target, setTarget] = useState<string>("");
   const [mode, setMode] = useState<TransferMode>("copy");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<TransferResult | null>(null);
 
-  useEffect(() => {
-    if (!d?.dbFoldersList) return;
-    d.dbFoldersList()
-      .then((l) => {
-        const c = targetCandidates(l.folders);
-        setTargets(c);
-        setTarget((cur) => cur || c[0]?.path || "");
-      })
-      .catch((e: unknown) => setError(String(e)));
-  }, [d]);
-
-  const pick = async () => {
-    if (!d?.dbFoldersPick) return;
-    const r = await d.dbFoldersPick(t("dbTransfer.pickTitle"));
-    if (r.ok && r.folder) {
-      const folder = r.folder;
-      setTargets((ts) => (ts.some((x) => x.path === folder) ? ts : [...ts, { path: folder, isDefault: false, exists: true, active: false }]));
-      setTarget(folder);
-    } else if (!r.ok && !r.canceled) {
-      setError(t("settings.dbFolder.error", { reason: t("dbTransfer.reason.targetNotDbFolder"), code: r.reason ?? "?" }));
-    }
-  };
-
   const run = async () => {
     if (!target) return;
-    if (mode === "move" && !window.confirm(t("dbTransfer.moveConfirm", { desc: studyLabel, target }))) return;
+    if (mode === "move") {
+      const msg = t("dbTransfer.moveConfirm", { desc: studyLabel, target });
+      if (!window.confirm(locked ? `${msg}\n\n${t("dbadmin.delete.lockedNote")}` : msg)) return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -97,17 +78,7 @@ export function DbTransferDialog({
           </div>
         ) : (
           <>
-            <div style={label}>{t("dbTransfer.target")}</div>
-            {targets.length === 0 && <div style={note}>{t("dbTransfer.noTargets")}</div>}
-            {targets.map((f) => (
-              <label key={f.path} style={radioRow}>
-                <input type="radio" name="db-target" checked={target === f.path} onChange={() => setTarget(f.path)} />
-                <span style={{ wordBreak: "break-all" }}>{f.path}</span>
-              </label>
-            ))}
-            <button style={btn} disabled={busy} onClick={() => void pick()}>
-              {t("dbTransfer.pick")}
-            </button>
+            <TargetFolderPicker target={target} onTarget={setTarget} onError={setError} disabled={busy} />
 
             <div style={{ ...label, marginTop: 12 }}>{t("dbTransfer.mode")}</div>
             <label style={radioRow}>
