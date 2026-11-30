@@ -33,6 +33,9 @@ export const ackRetentionNotice = () => httpSend(`${BASE}/notice/ack`, "POST");
 export const fetchRetentionHolds = () => httpGet<RetentionHold[]>(`${BASE}/holds`);
 export const lockStudy = (studyUid: string) =>
   httpSend<RetentionHold>(`${BASE}/holds/${encodeURIComponent(studyUid)}`, "PUT");
+/** まとめてロック・解除する。返り値は反映後のロックの一覧。 */
+export const setStudyLocks = (studyUids: string[], locked: boolean) =>
+  httpSend<RetentionHold[]>(`${BASE}/holds`, "POST", { studyUids, locked });
 export const unlockStudy = (studyUid: string) =>
   httpSend(`${BASE}/holds/${encodeURIComponent(studyUid)}`, "DELETE");
 

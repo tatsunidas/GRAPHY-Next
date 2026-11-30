@@ -20,8 +20,8 @@ import {
 } from "../mainscreen/seriesScopeUtil";
 
 /** <input type=date> の "YYYY-MM-DD" ⇄ DICOM の "YYYYMMDD"。 */
-const toDa = (v: string) => v.replace(/-/g, "");
-const fromDa = (v: string | undefined) => (v && /^\d{8}$/.test(v) ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}` : "");
+export const toDa = (v: string) => v.replace(/-/g, "");
+export const fromDa = (v: string | undefined) => (v && /^\d{8}$/.test(v) ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}` : "");
 
 /**
  * DB 管理の「シリーズ抽出」タブの対象指定。患者・期間・モダリティで絞り、規模（スタディ/シリーズ/枚数）を

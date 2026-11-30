@@ -34,9 +34,10 @@ import { SeriesExtractorPanel } from "../mainscreen/SeriesExtractorPanel";
 import { DbScopePicker } from "./DbScopePicker";
 import type { ScopeSpec } from "../mainscreen/seriesScopeUtil";
 import { formatDicomDate } from "../i18n/dateFormat";
+import { BulkTab } from "./bulk/BulkTab";
 
 import { backdropClose } from "../ui/backdropClose";
-type Tab = "patients" | "series" | "stats";
+type Tab = "patients" | "bulk" | "series" | "stats";
 
 export function DbAdminDialog({
   open,
@@ -79,7 +80,7 @@ export function DbAdminDialog({
 
   return (
     <div style={overlay} {...backdropClose(onClose)}>
-      <div data-testid="dbadmin-dialog" style={tab === "series" ? { ...dialog, ...seriesDialog } : dialog} onClick={(e) => e.stopPropagation()}>
+      <div data-testid="dbadmin-dialog" style={tab === "series" || tab === "bulk" ? { ...dialog, ...seriesDialog } : dialog} onClick={(e) => e.stopPropagation()}>
         <div style={header}>
           <span style={{ fontWeight: 700 }}>{t("dbadmin.title")}</span>
           <button data-testid="dialog-close-button" style={closeBtn} onClick={onClose} aria-label={t("common.close")}>
@@ -90,6 +91,9 @@ export function DbAdminDialog({
         <div style={tabs}>
           <TabBtn active={tab === "patients"} onClick={() => setTab("patients")}>
             {t("dbadmin.tab.patients")}
+          </TabBtn>
+          <TabBtn active={tab === "bulk"} testId="dbadmin-tab-bulk" onClick={() => setTab("bulk")}>
+            {t("dbadmin.tab.bulk")}
           </TabBtn>
           <TabBtn
             active={tab === "series"}
@@ -108,6 +112,7 @@ export function DbAdminDialog({
 
         <div style={{ flex: 1, overflow: "auto", padding: "14px 18px" }}>
           {tab === "patients" && <PatientsTab confirmDelete={confirmDelete} deleteFiles={deleteFiles} notify={notify} />}
+          {tab === "bulk" && <BulkTab onChanged={onChanged} />}
           {tab === "stats" && <StatsTab />}
           {seriesOpened && (
             <div style={{ display: tab === "series" ? "block" : "none", height: "100%" }}>
@@ -260,8 +265,24 @@ function PatientsTab({
     setExpandedStudies(next);
   };
 
+  // その患者の検査のうち、ロックしている数。数えられなければ 0（確認の出し方は設定のまま）
+  const lockedCountOf = async (p: Patient): Promise<number> => {
+    if (!locks || locks.size === 0) return 0;
+    try {
+      const list = await fetchStudies(p.patientId ? { patientId: p.patientId } : { missingPatientInfo: true });
+      // 患者 ID の検索は部分一致なので、同じ ID の検査だけ数える
+      return list.filter((s) => (s.patientId ?? "") === p.patientId && locks.has(s.studyInstanceUid)).length;
+    } catch {
+      return 0;
+    }
+  };
+
   const onDeletePatient = async (p: Patient) => {
-    if (confirmDelete && !window.confirm(withRelatedNote(t("dbadmin.delete.confirm", { name: p.patientName || p.patientId })))) return;
+    // ロック中の検査を含むときは、確認を省く設定でも確認する
+    const locked = await lockedCountOf(p);
+    const msg = withRelatedNote(t("dbadmin.delete.confirm", { name: p.patientName || p.patientId }));
+    const full = locked > 0 ? `${msg}\n\n${t("dbadmin.delete.lockedPatientNote", { n: locked })}` : msg;
+    if ((confirmDelete || locked > 0) && !window.confirm(full)) return;
     try {
       await deletePatient(p.patientId);
       notify({ reason: "patient-delete", patientId: p.patientId });
@@ -272,7 +293,10 @@ function PatientsTab({
   };
 
   const onDeleteStudy = async (p: Patient, s: Study) => {
-    if (confirmDelete && !window.confirm(withRelatedNote(t("dbadmin.delete.studyConfirm", { desc: studyLabel(s) })))) return;
+    const locked = !!locks?.has(s.studyInstanceUid);
+    const msg = withRelatedNote(t("dbadmin.delete.studyConfirm", { desc: studyLabel(s) }));
+    const full = locked ? `${msg}\n\n${t("dbadmin.delete.lockedNote")}` : msg;
+    if ((confirmDelete || locked) && !window.confirm(full)) return;
     try {
       await deleteStudy(s.studyInstanceUid);
       notify({ reason: "study-delete", patientId: p.patientId, studyUids: [s.studyInstanceUid] });
@@ -600,6 +624,7 @@ function PatientsTab({
         <DbTransferDialog
           studyUid={transferring.study.studyInstanceUid}
           studyLabel={studyLabel(transferring.study)}
+          locked={!!locks?.has(transferring.study.studyInstanceUid)}
           onClose={() => setTransferring(null)}
           onMoved={() => {
             const { study: s, patient: p } = transferring;

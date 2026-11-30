@@ -17,6 +17,10 @@ import { StudyList } from "../StudyList";
 let stored: string[];
 let hidden: Set<string>;
 let failDelete: Set<string>;
+/** 事前チェックで返す保護の理由（検査ごと）。 */
+let protectedBy: Record<string, string[]>;
+let job: Record<string, unknown>;
+let pending: string[];
 let calls: { method: string; path: string; body?: unknown }[];
 
 const study = (uid: string) => ({
@@ -44,13 +48,28 @@ function fakeHost(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     }
     return Promise.resolve(json([...hidden]));
   }
-  const del = /^\/api\/studies\/([^/]+)$/.exec(url.pathname);
-  if (del && method === "DELETE") {
-    const uid = decodeURIComponent(del[1]);
-    if (failDelete.has(uid)) return Promise.resolve(json({ message: "disk-error-for-test" }, 500));
-    stored = stored.filter((u) => u !== uid);
-    hidden.delete(uid);
-    return Promise.resolve(json({ deletedInstances: 1 }));
+  if (url.pathname === "/api/dbadmin/bulk/preflight") {
+    const b = body as { operation: string; studyUids: string[] };
+    pending = b.studyUids;
+    return Promise.resolve(json({
+      previewId: "p1", operation: b.operation, deleteFiles: true, cacheMode: false,
+      items: b.studyUids.map((u) => ({ studyUid: u, patientId: `ID-${u}`, patientName: `Name-${u}`, studyDate: "20261129",
+        modality: "CT", instances: 1, sizeBytes: 10, reasons: protectedBy[u] ?? [] })),
+    }));
+  }
+  if (url.pathname === "/api/dbadmin/bulk/jobs" && method === "POST") {
+    const targets = pending.filter((u) => !(protectedBy[u] ?? []).some((r) => r === "lock" || r === "inUse"));
+    const failed = targets.filter((u) => failDelete.has(u));
+    const done = targets.filter((u) => !failDelete.has(u));
+    stored = stored.filter((u) => !done.includes(u));
+    done.forEach((u) => hidden.delete(u));
+    job = {
+      jobId: "j1", operation: "delete", state: "DONE", phase: "deleting", total: targets.length, processed: targets.length,
+      targetStudies: targets.length, doneStudies: done.length, error: null, copiedOnly: [],
+      failed: failed.map((u) => ({ studyUid: u, reason: "files-not-deleted", files: 3, message: null })),
+      skipped: pending.filter((u) => !targets.includes(u)).map((u) => ({ studyUid: u, reason: protectedBy[u][0], files: 0, message: null })),
+    };
+    return Promise.resolve(json(job));
   }
   if (url.pathname === "/api/albums" || url.pathname === "/api/reports/study-counts") return Promise.resolve(json([]));
   if (url.pathname === "/api/settings") return Promise.resolve(json({ "data.confirmBeforeDelete": "false" }));
@@ -86,12 +105,14 @@ const click = async (id: string) => {
   await flush();
 };
 const rows = () => stored.filter((u) => el(`study-row-${u}`));
-const deletes = () => calls.filter((c) => c.method === "DELETE");
+/** 削除を実行した要求（事前チェックは含まない）。 */
+const deletes = () => calls.filter((c) => c.method === "DELETE" || (c.method === "POST" && c.path === "/api/dbadmin/bulk/jobs"));
 
 beforeEach(() => {
   stored = ["a", "b", "c"];
   hidden = new Set();
   failDelete = new Set();
+  protectedBy = {};
   calls = [];
   selectedLog = [];
   vi.stubGlobal("fetch", fakeHost);
@@ -156,36 +177,50 @@ describe("検査一覧の非表示と削除", () => {
     await click("study-check-b");
     await click("study-delete");
 
-    expect(el("study-delete-message")?.textContent).toBe("Delete the selected studies (2)?");
-    expect(el("study-delete-dialog")?.textContent).toContain("Name-a");
-    expect(el("study-delete-dialog")?.textContent).toContain("Name-b");
-    expect(el("study-delete-dialog")?.textContent).not.toContain("Name-c");
-    await click("study-delete-cancel");
+    expect(el("bulk-summary")?.textContent).toBe("Selected: 2. To be processed: 2");
+    expect(el("bulk-targets")?.textContent).toContain("Name-a");
+    expect(el("bulk-targets")?.textContent).toContain("Name-b");
+    expect(el("bulk-targets")?.textContent).not.toContain("Name-c");
+    await click("bulk-close");
     expect(deletes()).toEqual([]);
+    expect(el("bulk-dialog")).toBeNull();
     expect(rows()).toEqual(["a", "b", "c"]);
 
     await click("study-delete");
-    await click("study-delete-confirm");
-    expect(deletes().map((c) => c.path)).toEqual(["/api/studies/a", "/api/studies/b"]);
-    expect(el("study-delete-dialog")).toBeNull();
-    expect(rows()).toEqual(["c"]);
-    expect(el("study-actions-result")?.textContent).toBe("Deleted studies: 2");
+    await click("bulk-run");
+    expect(deletes().map((c) => c.body)).toEqual([{ previewId: "p1", excludeReasons: [], targetFolder: null }]);
+    expect(el("bulk-result")?.textContent).toContain("Studies deleted: 2");
+    expect(rows()).toEqual(["c"]); // 結果の窓を開いたまま、一覧は読み直される
     expect(selectedLog[selectedLog.length - 1]).toBeNull(); // 消した検査を選んだままにしない
+    await click("bulk-close");
+    expect(el("bulk-dialog")).toBeNull();
   });
 
-  it("一部が失敗したら、成功と失敗の件数と理由を出し、失敗した検査は残る", async () => {
+  it("ロック中の検査は処理する数に入らず、消せなかった検査は理由つきで示す", async () => {
+    protectedBy = { a: ["lock"] };
     failDelete = new Set(["b"]);
     await render();
     await click("study-check-all");
     await click("study-delete");
-    await click("study-delete-confirm");
 
-    expect(deletes().length).toBe(3);
-    expect(rows()).toEqual(["b"]);
-    const text = el("study-actions-result")!.textContent!;
-    expect(text.startsWith("Deleted: 2. Could not delete: 1.")).toBe(true);
-    expect(text).toContain("Name-b: ");
-    expect(text).toContain("disk-error-for-test");
+    expect(el("bulk-summary")?.textContent).toBe("Selected: 3. To be processed: 2");
+    expect(el("bulk-forced")?.textContent).toContain("Name-a");
+    expect(el("bulk-run")?.textContent).toBe("Delete (2)");
+    await click("bulk-run");
+
+    expect(rows()).toEqual(["a", "b"]);
+    expect(el("bulk-result")?.textContent).toContain("Studies deleted: 1");
+    expect(el("bulk-result-failed")?.textContent).toContain("Name-b");
+    expect(el("bulk-result-failed")?.textContent).toContain("3 image files could not be deleted");
+    expect(el("bulk-result-skipped")?.textContent).toContain("Name-a");
+  });
+
+  it("全部がロック中なら、削除を実行できない", async () => {
+    protectedBy = { a: ["lock"] };
+    await render();
+    await click("study-check-a");
+    await click("study-delete");
+    expect(el<HTMLButtonElement>("bulk-run")?.disabled).toBe(true);
   });
 
   it("web モードでは、削除・非表示を出さず、非表示も問い合わせない", async () => {

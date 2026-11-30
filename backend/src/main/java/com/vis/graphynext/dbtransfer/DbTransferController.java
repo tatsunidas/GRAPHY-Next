@@ -68,7 +68,7 @@ public class DbTransferController {
      * 接続元がこの PC か。{@code forward-headers-strategy: framework} では外側の要求が
      * {@code X-Forwarded-For} で接続元を書き換えるので、ラッパーをはがした生の接続元で判定する。
      */
-    static void requireLoopback(HttpServletRequest http) {
+    public static void requireLoopback(HttpServletRequest http) {
         ServletRequest raw = RawRequest.unwrap(http);
         boolean loopback;
         try {
