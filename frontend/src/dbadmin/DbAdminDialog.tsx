@@ -21,7 +21,7 @@ import {
 } from "./dbAdminApi";
 import { fetchSettings } from "../settings/settingsApi";
 import { fetchRetentionHolds, lockStudy, unlockStudy } from "../settings/retentionApi";
-import { fetchInstances, fetchSeries, fetchStudies, type Instance, type Series, type Study } from "../api";
+import { fetchInstances, fetchSeries, type Instance, type Series, type Study } from "../api";
 import { emitDbChanged, type DbChangedDetail } from "../dbEvents";
 import { VBarChart, HBarChart, PieChart, formatBytes } from "./charts";
 import { useI18n } from "../i18n/i18n";
@@ -35,6 +35,7 @@ import { DbScopePicker } from "./DbScopePicker";
 import type { ScopeSpec } from "../mainscreen/seriesScopeUtil";
 import { formatDicomDate } from "../i18n/dateFormat";
 import { BulkTab } from "./bulk/BulkTab";
+import { fetchStudiesOfPatient } from "../patientStudies";
 
 import { backdropClose } from "../ui/backdropClose";
 type Tab = "patients" | "bulk" | "series" | "stats";
@@ -234,11 +235,8 @@ function PatientsTab({
       next.add(pid);
       if (!studiesByPatient.has(pid)) {
         try {
-          // 患者 ID が空のときは、fetchStudies が空文字を捨てて全スタディが返るので、
-          // 「未設定のみ」で取って患者 ID が空のものに絞る。
-          const studies = pid === ""
-            ? (await fetchStudies({ missingPatientInfo: true })).filter((s) => !s.patientId)
-            : await fetchStudies({ patientId: pid });
+          // 検索は部分一致なので、この患者の検査だけに絞る（別の患者の検査に、この患者の値を書き込まないように）
+          const studies = await fetchStudiesOfPatient(pid);
           setStudiesByPatient((m) => new Map(m).set(pid, studies));
         } catch (e) {
           setError(friendlyDbAdminError(e, t));
@@ -269,9 +267,8 @@ function PatientsTab({
   const lockedCountOf = async (p: Patient): Promise<number> => {
     if (!locks || locks.size === 0) return 0;
     try {
-      const list = await fetchStudies(p.patientId ? { patientId: p.patientId } : { missingPatientInfo: true });
-      // 患者 ID の検索は部分一致なので、同じ ID の検査だけ数える
-      return list.filter((s) => (s.patientId ?? "") === p.patientId && locks.has(s.studyInstanceUid)).length;
+      const list = await fetchStudiesOfPatient(p.patientId);
+      return list.filter((s) => locks.has(s.studyInstanceUid)).length;
     } catch {
       return 0;
     }

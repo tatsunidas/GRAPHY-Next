@@ -16,6 +16,7 @@ import {
   type Instance,
   type LutData,
 } from "../api";
+import { fetchStudiesOfNameWithoutId, fetchStudiesOfPatient } from "../patientStudies";
 import { SeriesViewer } from "../viewer/SeriesViewer";
 import { useToolPanelDefault } from "../viewer/toolPanelDefault";
 import { FusionImageViewer } from "../viewer/FusionOverlayViewer";
@@ -4531,7 +4532,8 @@ function StudyBrowser({
   const [studies, setStudies] = useState<Study[] | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   // 直近の検索フィルタと、ツリー再マウント用バージョン（新シリーズ生成後の再取得に使う）。
-  const lastFiltersRef = useRef<Parameters<typeof fetchStudies>[0] | null>(null);
+  // 最後に実行した取得（シリーズが増えたときに、同じ取り方でやり直す）。
+  const lastQueryRef = useRef<(() => Promise<Study[]>) | null>(null);
   const [treeVersion, setTreeVersion] = useState(0);
   // 連結して開くために選んだシリーズ（選んだ順）。
   const [picked, setPicked] = useState<ConcatPick[]>([]);
@@ -4550,22 +4552,24 @@ function StudyBrowser({
     return owner;
   }, [patients]);
 
-  const search = useCallback((filters: Parameters<typeof fetchStudies>[0]) => {
-    lastFiltersRef.current = filters;
+  const load = useCallback((query: () => Promise<Study[]>) => {
+    lastQueryRef.current = query;
     setStudies(null);
     setError(null);
-    fetchStudies(filters)
+    query()
       .then(setStudies)
       .catch((e: unknown) => setError(String(e)));
   }, []);
+  /** 利用者が打った条件の検索（部分一致）。 */
+  const search = useCallback((filters: Parameters<typeof fetchStudies>[0]) => load(() => fetchStudies(filters)), [load]);
 
   // 新シリーズ生成（SEG 書出など）後に検索ツリーを再取得（studies 再検索＋StudyNode 再マウントで series 再取得）。
   useEffect(() => subscribeSeriesRefresh(() => {
-    if (lastFiltersRef.current !== null) {
-      search(lastFiltersRef.current);
+    if (lastQueryRef.current !== null) {
+      load(lastQueryRef.current);
       setTreeVersion((v) => v + 1);
     }
-  }), [search]);
+  }), [load]);
 
   const searchManual = () => {
     const id = patientId.trim();
@@ -4591,17 +4595,18 @@ function StudyBrowser({
     if (prevCtxKey.current === key) return;
     prevCtxKey.current = key;
 
+    // 開いた患者の検査だけを出す。部分一致の検索をそのまま使うと、別の患者の検査が並ぶ。
     if (initialPatientId) {
       setPatientId(initialPatientId);
-      search({ patientId: initialPatientId }); // 日付フィルタなし（全過去スタディ）
+      load(() => fetchStudiesOfPatient(initialPatientId)); // 日付フィルタなし（全過去スタディ）
     } else if (initialPatientName) {
       setPatientName(initialPatientName);
-      search({ patientName: initialPatientName });
+      load(() => fetchStudiesOfNameWithoutId(initialPatientName));
     } else if (initialStudyUid) {
       search({ studyInstanceUid: initialStudyUid });
     }
     // コンテキストなし: 自動検索しない（ユーザーが検索条件を入力して実行する）
-  }, [initialPatientId, initialPatientName, initialStudyUid, search]);
+  }, [initialPatientId, initialPatientName, initialStudyUid, search, load]);
 
   const activePatient = patients.find((p) => p.patientKey === activeKey);
   // 「表示中」に出すタイル。全患者モードは全患者ぶん（色の点で誰のものか分かるようにする）。
