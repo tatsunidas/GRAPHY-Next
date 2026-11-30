@@ -23,7 +23,7 @@ import {
   type BulkOutcome,
   type BulkPreview,
 } from "./bulkApi";
-import { changedStudyUids, planOf, recordReasonCounts, type BulkPlan } from "./bulkView";
+import { changedStudyUids, FORCED_REASONS, planOf, recordReasonCounts, type BulkPlan } from "./bulkView";
 
 /** 確認に名前を並べる件数。残りは件数だけ出す。 */
 export const CONFIRM_LIST_LIMIT = 5;
@@ -181,7 +181,7 @@ export function BulkOperationDialog({
                 <ul style={ul}>
                   {plan.forced.slice(0, CONFIRM_LIST_LIMIT).map((i) => (
                     <li key={i.studyUid}>
-                      {line(i.studyUid)}（{i.reasons.filter((r) => r === "lock" || r === "inUse").map((r) => t(`dbadmin.bulk.reason.${r}`)).join("・")}）
+                      {line(i.studyUid)}: {i.reasons.filter((r) => FORCED_REASONS.includes(r)).map((r) => t(`dbadmin.bulk.reason.${r}`)).join(", ")}
                     </li>
                   ))}
                 </ul>

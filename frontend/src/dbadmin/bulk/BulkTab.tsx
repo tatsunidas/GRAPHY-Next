@@ -169,7 +169,10 @@ export function BulkTab({ onChanged, pollMs }: { onChanged?: () => void; pollMs?
         <button type="submit" data-testid="bulk-search-submit" style={primary} disabled={loading}>
           {t("dbadmin.bulk.search.run")}
         </button>
-        <button type="button" data-testid="bulk-search-all" style={btn} disabled={loading} onClick={() => void search({})}>
+        <button type="button" data-testid="bulk-search-all" style={btn} disabled={loading} onClick={() => {
+          setForm({}); // 全件の結果の上に、前の条件が残らないように
+          void search({});
+        }}>
           {t("dbadmin.bulk.search.all")}
         </button>
       </form>
@@ -200,7 +203,7 @@ export function BulkTab({ onChanged, pollMs }: { onChanged?: () => void; pollMs?
                 {t(`dbadmin.bulk.action.${op}`)}
               </button>
             ))}
-            <button type="button" data-testid="bulk-delete" style={{ ...btn, color: "#b00020" }} disabled={none}
+            <button type="button" data-testid="bulk-delete" style={{ ...btn, color: none ? "#aaa" : "#b00020", cursor: none ? "default" : "pointer" }} disabled={none}
               onClick={() => setDialog({ operation: "delete", studies: chosen })}>
               {t("dbadmin.bulk.action.delete")}
             </button>

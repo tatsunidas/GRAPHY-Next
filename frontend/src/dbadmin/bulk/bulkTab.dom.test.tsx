@@ -117,6 +117,16 @@ describe("検査の一括操作タブ", () => {
 
     await click("bulk-select-all");
     expect(el("bulk-count")?.textContent).toBe(`Selected ${TOTAL} of ${TOTAL} results`);
+    // 全件を出し直すと、条件欄に前の入力は残らない
+    const box = el<HTMLInputElement>("bulk-search-patientId")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "s0");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(box.value).toBe("s0");
+    await click("bulk-search-all");
+    expect(el<HTMLInputElement>("bulk-search-patientId")!.value).toBe("");
+    await click("bulk-select-all");
     await click("bulk-delete");
     expect(sent("/api/dbadmin/bulk/preflight")[0].body.studyUids.length).toBe(TOTAL);
     expect(el("bulk-summary")?.textContent).toBe(`Selected: ${TOTAL}. To be processed: ${TOTAL}`);
