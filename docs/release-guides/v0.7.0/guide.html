@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>GRAPHY-Next v0.7.0 操作ガイド — v0.6.8 からの変更</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="../guide.css">
+<style>
+  /* この版のための部品（共通の guide.css は変えない） */
+  .duo { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: start; }
+  .tri { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 40px; align-items: start; }
+  .tall { display: grid; grid-template-columns: 560px 1fr; gap: 72px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 18px; }
+  .col .explain { gap: 10px; }
+  .col .explain li p { font-size: 23px; line-height: 1.42; }
+  .col .explain li .num { margin-top: 2px; }
+  .tri .explain li p { font-size: 20px; line-height: 1.38; }
+  .duo .col .explain li p { font-size: 21px; }
+  .duo .shot { width: 92%; }
+  .note { font-size: 21px; }
+  .tri .shot, .duo .shot { width: 100%; }
+  .tall .explain li p { font-size: 25px; line-height: 1.45; }
+  .cover .steps li { padding: 14px 0; }
+  .others { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 72px; list-style: none; }
+  .others li { font-size: 25px; line-height: 1.5; padding-left: 28px; position: relative; }
+  .others li::before { content: ""; position: absolute; left: 0; top: 14px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+  .others b { color: var(--text); display: block; }
+  code { font-family: "IBM Plex Mono", monospace; font-size: 0.88em; color: var(--text); }
+  .others span { color: var(--sub); }
+  .alert { font-size: 27px; line-height: 1.65; max-width: 1700px; display: flex; flex-direction: column; gap: 24px; }
+  .duo.compact .shot { width: 84%; }
+  .duo.compact .col { gap: 12px; }
+  .duo.compact .col .explain li p { font-size: 20px; line-height: 1.34; }
+  .duo.compact + .note { font-size: 19px; }
+</style>
+</head>
+<body>
+
+<section class="page cover">
+  <div class="left">
+    <p class="eyebrow">GRAPHY-NEXT v0.7.0 / 操作ガイド</p>
+    <h1>v0.6.8 からの<br>変更</h1>
+    <p class="lead">重要な不具合の修正と、検査の削除・非表示・一括操作、患者検索、ハンギングプロトコルをまとめます。</p>
+    <div class="chips">
+      <span class="chip on">重要な修正</span>
+      <span class="chip">検査の整理</span>
+      <span class="chip">患者検索</span>
+      <span class="chip">ハンギングプロトコル</span>
+    </div>
+  </div>
+  <div class="panel">
+    <h3>この版の内容</h3>
+    <ol class="steps">
+      <li><span class="n">01</span><p>重要な不具合の修正<small>別の患者の検査が混ざる</small></p></li>
+      <li><span class="n">02</span><p>検査の削除・非表示と一括操作<small>デスクトップ版</small></p></li>
+      <li><span class="n">03</span><p>患者検索とハンギングプロトコル<small>一致の方式、並べ方の保存と適用</small></p></li>
+      <li><span class="n">04</span><p>そのほかの変更<small>不具合の修正、プラグイン向け API</small></p></li>
+    </ol>
+  </div>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>1 / 7</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">01 / 重要な不具合の修正</p>
+    <h2>別の患者の検査が混ざる不具合を直しました</h2>
+  </div>
+  <div class="alert">
+    <p>患者 ID が部分的に重なる患者がいると（例: <code>P1</code> と <code>P10</code>）、<code>P1</code> の患者を開いた画面に <code>P10</code> の検査が混ざりました。対象は、DB テーブル管理の患者タブ・書き出し・送信・2D ビューアの検査一覧です。v0.6.8 にも同じ処理があります。</p>
+    <p>DB テーブル管理で、混ざった検査の「患者編集」を保存すると、<b>別の患者の DICOM ファイルの生年月日・性別が書き換わりました</b>。欄を打ち替えずに保存した場合も同じです。書き出し・送信では、別の患者の検査を含められる状態でした。</p>
+    <p><b>書き換わったファイルは、この版にしても元に戻りません。</b>該当する操作をした可能性がある場合は、生年月日・性別と、書き出し・送信した内容を確かめてください。</p>
+  </div>
+  <p class="callout">この版では、患者を 1 人に決める画面は、患者 ID が完全に同じ（大文字・小文字も区別）検査だけを表示します。利用者が入力する検索は、今までどおり選んだ一致の方式で動きます。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>2 / 7</span></div>
+</section>
+<section class="page">
+  <div>
+    <p class="eyebrow">02 / メイン画面 ＞ スタディ一覧（デスクトップ版）</p>
+    <h2>検査一覧から、非表示と削除ができる</h2>
+  </div>
+  <div class="duo compact">
+    <div class="col">
+      <figure class="shot" data-shot="list-actions"><img src="shots/list-actions.png" alt="検査にチェックを入れたスタディ一覧と操作ボタン"></figure>
+      <ol class="explain">
+        <li><span class="num">1</span><p><b>操作</b>: 検査にチェックを入れると［非表示にする］［削除…］が出ます</p></li>
+        <li><span class="num">2</span><p><b>非表示の検査も表示</b>: 隠した検査も一覧に出します。そこから表示に戻せます</p></li>
+        <li><span class="num">3</span><p><b>非表示の印</b>: 非表示は検索の一覧から隠すだけで、画像は消えません</p></li>
+      </ol>
+    </div>
+    <div class="col">
+      <figure class="shot" data-shot="list-delete"><img src="shots/list-delete.png" alt="検査の削除の確認"></figure>
+    </div>
+  </div>
+  <p class="note">削除の前に、件数・対象の名前・一緒に消える記録を確かめる窓が出ます。削除は元に戻せません。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>3 / 7</span></div>
+</section>
+<section class="page">
+  <div>
+    <p class="eyebrow">02 / システム ＞ DB テーブル管理 ＞ 検査の一括操作</p>
+    <h2>多くの検査を、まとめて削除・移動・コピー・ロック</h2>
+  </div>
+  <div class="duo">
+    <div class="col">
+      <figure class="shot" data-shot="bulk-select"><img src="shots/bulk-select.png" alt="検査の一括操作タブで全件を選択"></figure>
+      <ol class="explain">
+        <li><span class="num">1</span><p><b>検査の一括操作</b>: 条件で検索するか、［すべての検査を表示］を使います</p></li>
+        <li><span class="num">2</span><p><b>全件の選択</b>: 見出しのチェックは、表示中の頁だけでなく検索結果の全件を選びます</p></li>
+        <li><span class="num">3</span><p><b>操作</b>: ロック・ロック解除・コピー・移動・削除</p></li>
+      </ol>
+    </div>
+    <div class="col">
+      <figure class="shot" data-shot="bulk-confirm"><img src="shots/bulk-confirm.png" alt="一括削除の確認。ロック中の検査は除外される"></figure>
+      <ol class="explain">
+        <li><span class="num">1</span><p><b>件数</b>: 選んだ件数と、実際に処理する件数を実行の前に示します</p></li>
+        <li><span class="num">2</span><p><b>必ず除外</b>: ロック中・ビューアで開いている・本体が処理中の検査は、削除と移動から除きます</p></li>
+      </ol>
+    </div>
+  </div>
+  <p class="note">プラグインが処理中の検査は、除外の対象になりません。レポート・ROI などの記録がある検査は、内訳を見て除けます。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>4 / 7</span></div>
+</section>
+<section class="page">
+  <div>
+    <p class="eyebrow">03 / メイン画面 ＞ 検索</p>
+    <h2>患者 ID と氏名の、一致の方式を選べる</h2>
+  </div>
+  <div class="tall" style="grid-template-columns: 1180px 1fr">
+    <figure class="shot" data-shot="match-exact"><img src="shots/match-exact.png" alt="患者 ID の一致の方式を完全にした検索"></figure>
+    <ol class="explain">
+        <li><span class="num">1</span><p><b>患者ID</b>: 部分・前方・完全から選びます。部分以外は欄の色が変わります。どれも大文字・小文字を区別しません</p></li>
+        <li><span class="num">2</span><p><b>患者名</b>: ID とは別に選べます。初期値は今までと同じ部分一致です</p></li>
+      </ol>
+  </div>
+  <p class="note">選んだ方式はこの PC に記憶し、保存した検索にも含めます。「クリア」では変わりません。Web モードには切り替えがありません。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>5 / 7</span></div>
+</section>
+<section class="page">
+  <div>
+    <p class="eyebrow">03 / 2D ビューア ＞ 表示 ＞ レイアウト</p>
+    <h2>ハンギングプロトコルで、シリーズを決まった並びにする</h2>
+  </div>
+  <div class="duo compact">
+    <div class="col">
+      <figure class="shot" data-shot="hanging-apply"><img src="shots/hanging-apply.png" alt="ハンギングプロトコルの適用の確認"></figure>
+      <ol class="explain">
+        <li><span class="num">1</span><p><b>規則</b>: JSON を貼るか、保存した規則を選びます</p></li>
+        <li><span class="num">2</span><p><b>確認</b>: 並ぶ順と行×列、置き換わるタイルを示します</p></li>
+        <li><span class="num">3</span><p><b>適用</b>: 押すまで画面は変わりません</p></li>
+      </ol>
+    </div>
+    <div class="col">
+      <figure class="shot" data-shot="hanging-result"><img src="shots/hanging-result.png" alt="T1・T2・FLAIR が 1 行 3 列に並んだ画面"></figure>
+      <ol class="explain">
+        <li><span class="num">1</span><p><b>結果</b>: 規則の順に並びます。直前の配置は「ハンギングプロトコルを元に戻す」で 1 回戻せます</p></li>
+      </ol>
+    </div>
+  </div>
+  <p class="note">［ハンギングプロトコルの管理…］で保存・書き出し・取り込みができます。自動適用は既定でオフです。一覧が上下・左右・ツリーの表示では、自動適用になりません。画像は合成データです。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>6 / 7</span></div>
+</section>
+<section class="page">
+  <div>
+    <p class="eyebrow">04 / そのほか</p>
+    <h2>そのほかの変更</h2>
+  </div>
+  <ul class="others">
+    <li><b>「使用中」が残る</b><span>ビューアを 60 秒より長く開くと、閉じても検査が使用中のまま残る不具合を直しました。</span></li>
+    <li><b>ファイルを消せないとき</b><span>検査の移動や削除で、ファイルを消せなくても成功と表示していた不具合を直しました。残った画像の件数を知らせます。</span></li>
+    <li><b>実行中の Esc</b><span>一括操作などの実行中に Esc を押すと、下の DB 管理の窓ごと閉じる不具合を直しました。</span></li>
+    <li><b>別の窓の File → Quit</b><span>Windows・Linux で本体ごと終了する不具合を直しました。別の窓は File → Close（Ctrl+W）で閉じます。</span></li>
+    <li><b>ローカル AI の音声入力</b><span>アプリの終了後に llama-server が残る不具合を直しました。</span></li>
+    <li><b>Shift+クリック</b><span>2D ビューアでタイルを選ぶとき、画面の文字が選択される不具合を直しました。</span></li>
+    <li><b>プラグイン向け API</b><span>メイン画面のプラグインでも、ボリュームの読み込みと中心線の抽出を使えます。</span></li>
+  </ul>
+  <p class="callout">詳しい変更の一覧は、リリースノート（GitHub の Releases）を参照してください。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>7 / 7</span></div>
+</section>
+
+<script src="shots/marks.js"></script>
+<script src="../guide.js"></script>
+</body>
+</html>
