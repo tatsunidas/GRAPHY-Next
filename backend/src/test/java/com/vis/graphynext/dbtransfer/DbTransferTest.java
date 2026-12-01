@@ -86,6 +86,8 @@ class DbTransferTest {
     }
 
     @Autowired
+    com.vis.graphynext.dbadmin.hidden.StudyHiddenService hidden;
+    @Autowired
     DbTransferService transfer;
     @Autowired
     RelatedData related;
@@ -232,6 +234,7 @@ class DbTransferTest {
         settings.putAll(Map.of(RelatedData.calibrationKey("mv.a.se"), "0.3",
                 RelatedData.calibrationKey("mv.a.se9"), "0.9"));
         Path file = layout.resolveForRead(repo.findByStudyInstanceUid("mv.a").get(0));
+        hidden.set(List.of("mv.a", "mv.b"), true);
 
         var r = transfer.transfer(List.of("mv.a"), target.toString(), DbTransferService.Mode.move);
         assertTrue(r.sourceDeleted());
@@ -241,9 +244,43 @@ class DbTransferTest {
         assertNull(settings.getAll().get(RelatedData.calibrationKey("mv.a.se")));
         assertEquals("0.9", settings.getAll().get(RelatedData.calibrationKey("mv.a.se9")), "前方一致で消さない");
         assertTrue(rois.findById("MV1").isPresent(), "mv.b が残るので患者の ROI は残す（コピーに留める）");
+        assertFalse(hidden.list().contains("mv.a"), "移した検査の非表示の記録は消す");
+        assertTrue(hidden.list().contains("mv.b"), "負例: 残る検査の記録はそのまま");
 
         transfer.transfer(List.of("mv.b"), target.toString(), DbTransferService.Mode.move);
         assertTrue(rois.findById("MV1").isEmpty(), "患者の検査がすべて移ったら ROI も移す");
+    }
+
+    @Test
+    void 移動で移し元を消せない画像は索引に残り_付随データも残す() throws Exception {
+        ingest("MP9", "mp.st", "mp.se", "mp.1");
+        ingest("MP9", "mp.st", "mp.se", "mp.2");
+        addReport("rep-mp", "MP9", "mp.st");
+        rois.save(new RoiDocument("MP9", "{}", 0));
+        settings.putAll(Map.of(RelatedData.calibrationKey("mp.se"), "0.3"));
+        Path keep = layout.resolveForRead(repo.findByStudyInstanceUid("mp.st").stream()
+                .filter(i -> i.getSopInstanceUid().equals("mp.2")).findFirst().orElseThrow());
+
+        DbTransferService.FileDeleter original = transfer.fileDeleter;
+        transfer.fileDeleter = f -> {
+            if (f.equals(keep)) {
+                throw new IOException("消せない（テスト）");
+            }
+            original.delete(f);
+        };
+        try {
+            var r = transfer.transfer(List.of("mp.st"), target.toString(), DbTransferService.Mode.move);
+            assertEquals(1, r.remainingFiles());
+            assertFalse(r.sourceDeleted(), "残ったのに「消した」とは言わない");
+        } finally {
+            transfer.fileDeleter = original;
+        }
+        assertEquals(List.of("mp.2"), repo.findByStudyInstanceUid("mp.st").stream()
+                .map(i -> i.getSopInstanceUid()).toList(), "消せた画像だけ索引から外す");
+        assertTrue(Files.exists(keep));
+        assertTrue(reports.findById("rep-mp").isPresent(), "検査が残るのでレポートは残す");
+        assertEquals("0.3", settings.getAll().get(RelatedData.calibrationKey("mp.se")));
+        assertTrue(rois.findById("MP9").isPresent());
     }
 
     @Test

@@ -129,21 +129,39 @@ public class RetentionController {
         return bad(() -> service.lock(studyUid));
     }
 
+    public record LocksRequest(List<String> studyUids, boolean locked) {
+    }
+
+    @PostMapping("/holds")
+    public List<RetentionService.Hold> setLocks(@RequestBody LocksRequest req) {
+        return bad(() -> {
+            service.setLocks(req.studyUids(), req.locked());
+            return service.listHolds();
+        });
+    }
+
     @DeleteMapping("/holds/{studyUid}")
     public void unlock(@PathVariable String studyUid) {
         service.unlock(studyUid);
     }
 
+    /** @param holder 登録した画面の ID。同じ画面が何度登録しても 1 つと数える。 */
+    public record InUseRequest(List<String> studyUids, String holder) {
+        List<String> uids() {
+            return studyUids == null ? List.of() : studyUids;
+        }
+    }
+
     /** ビューアが検査を開いたとき（sendBeacon でも呼べるよう POST）。 */
     @PostMapping("/in-use/register")
-    public void register(@RequestBody Map<String, List<String>> body) {
-        inUse.register(body.getOrDefault("studyUids", List.of()));
+    public void register(@RequestBody InUseRequest body) {
+        inUse.register(body.uids(), body.holder());
     }
 
     /** ビューアが検査を閉じたとき。 */
     @PostMapping("/in-use/release")
-    public void release(@RequestBody Map<String, List<String>> body) {
-        inUse.release(body.getOrDefault("studyUids", List.of()));
+    public void release(@RequestBody InUseRequest body) {
+        inUse.release(body.uids(), body.holder());
     }
 
     private static <T> T bad(java.util.function.Supplier<T> s) {

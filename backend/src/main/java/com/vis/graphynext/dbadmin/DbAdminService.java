@@ -51,6 +51,12 @@ public class DbAdminService {
     private final SeriesRefsRelocator refsRelocator;
     /** 計算ジョブの台帳（無い構成では null）。消えたシリーズの UID を台帳から空にする。 */
     private com.vis.graphynext.compute.ComputeJobLedger computeLedger;
+    private com.vis.graphynext.dbadmin.hidden.StudyHiddenService hiddenStudies;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setHiddenStudies(com.vis.graphynext.dbadmin.hidden.StudyHiddenService hiddenStudies) {
+        this.hiddenStudies = hiddenStudies;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setComputeLedger(com.vis.graphynext.compute.ComputeJobLedger computeLedger) {
@@ -97,8 +103,11 @@ public class DbAdminService {
                 repo.volumeBytesByModality().stream().map(kv -> new StatsDto.Bucket(orUnknown(kv.getK()), kv.getV())).toList());
     }
 
-    /** 削除の結果。related はファイルも消す設定のときに片付けた付随データ（そうでなければ null）。 */
-    public record DeleteResult(int deletedInstances, PatientRecordMover.Cleanup related) {
+    /**
+     * 削除の結果。related はファイルも消す設定のときに片付けた付随データ（そうでなければ null）。
+     * failedFiles は、ファイルを消せずに索引に残した画像の数。
+     */
+    public record DeleteResult(int deletedInstances, PatientRecordMover.Cleanup related, int failedFiles) {
     }
 
     /** 患者を削除（その患者の全インスタンス）。設定で実ファイルも削除。 */
@@ -129,36 +138,41 @@ public class DbAdminService {
     }
 
     /**
-     * 行とファイルを消す。ファイルも消す設定のときは、消えた画像に結び付いていた付随データ（ROI など）も片付ける。
+     * 行とファイルを消す。ファイルも消す設定のときは、<b>ファイルを消せた行だけ</b>索引から外し（消せなかった画像は
+     * 一覧に残る）、消えた画像に結び付いていた付随データ（ROI など）も片付ける。
      * ファイルを残す設定のときは付随データも残す（残したファイルを取り込み直せば元どおりになる）。
      * 🔴 レポートには触れない（画像とは別に管理し、消すのはレポート機能からだけ）。
      */
     private DeleteResult deleteAll(List<DicomInstance> rows) {
-        boolean deleteFiles = boolSetting("data.deleteFilesOnDisk", true);
-        for (DicomInstance r : rows) {
-            Path file = deleteFiles ? layout.resolveForWrite(r) : null;
-            if (file != null) {
-                try {
-                    Files.deleteIfExists(file);
-                    layout.pruneEmptyDirs(file);
-                    layout.notifyChanged(file);
-                } catch (Exception e) {
-                    log.warn("ファイル削除に失敗: {} ({})", r.getUri(), e.toString());
-                }
-            }
+        if (!boolSetting("data.deleteFilesOnDisk", true)) {
+            repo.deleteAll(rows);
+            hiddenStudies.forgetDeleted(rows);
+            forgetComputeInputs(rows);
+            return new DeleteResult(rows.size(), null, 0);
         }
-        repo.deleteAll(rows);
-        forgetComputeInputs(rows);
-        PatientRecordMover.Cleanup related = deleteFiles ? records.afterDelete(rows) : null;
-        if (related != null) {
-            log.info("削除に伴い付随データを片付けた: {}", related);
+        RetentionDeleteResult r = deleteFilesThenRows(rows);
+        if (r.cleanup() != null) {
+            log.info("削除に伴い付随データを片付けた: {}", r.cleanup());
         }
-        return new DeleteResult(rows.size(), related);
+        return new DeleteResult(r.removed(), r.cleanup(), r.failed());
     }
 
     /** 自動削除の 1 検査ぶんの結果。removed は索引から外した行、failed はファイルを消せず索引に残した行。 */
     public record RetentionDeleteResult(int rows, int removed, int failed, long bytesFreed,
                                         PatientRecordMover.Cleanup cleanup) {
+    }
+
+    /**
+     * 一括削除の 1 検査ぶん。ファイルも消す設定のときは {@link #deleteStudyForRetention} と同じく、
+     * <b>ファイルを消せた行だけ</b>索引から外す。ファイルを残す設定のときは {@link #deleteStudy} と同じ。
+     */
+    @Transactional
+    public RetentionDeleteResult deleteStudyKeepingFailed(String studyUid) {
+        if (boolSetting("data.deleteFilesOnDisk", true)) {
+            return deleteStudyForRetention(studyUid);
+        }
+        int n = deleteStudy(studyUid).deletedInstances();
+        return new RetentionDeleteResult(n, n, 0, 0, null);
     }
 
     /**
@@ -170,7 +184,11 @@ public class DbAdminService {
      */
     @Transactional
     public RetentionDeleteResult deleteStudyForRetention(String studyUid) {
-        List<DicomInstance> rows = repo.findByStudyInstanceUid(studyUid);
+        return deleteFilesThenRows(repo.findByStudyInstanceUid(studyUid));
+    }
+
+    /** ファイルを消し、消せた行だけを索引から外して、その分の付随データを片付ける。 */
+    private RetentionDeleteResult deleteFilesThenRows(List<DicomInstance> rows) {
         List<DicomInstance> removed = new ArrayList<>();
         int failed = 0;
         long freed = 0;
@@ -179,7 +197,7 @@ public class DbAdminService {
                 Path file = layout.resolveForWrite(r);
                 if (file != null) {
                     final Path f = file;
-                    fileRetry.run("自動削除のファイル削除", f, () -> Files.deleteIfExists(f));
+                    fileRetry.run("削除のファイル削除", f, () -> Files.deleteIfExists(f));
                     layout.pruneEmptyDirs(f);
                     layout.notifyChanged(f);
                 }
@@ -187,12 +205,13 @@ public class DbAdminService {
                 freed += r.getSizeBytes() == null ? 0 : r.getSizeBytes();
             } catch (IOException | RuntimeException e) {
                 failed++;
-                log.warn("自動削除: ファイルを消せなかったので索引に残す: study={} ({})", studyUid, e.toString());
+                log.warn("削除: ファイルを消せなかったので索引に残す: study={} ({})", r.getStudyInstanceUid(), e.toString());
             }
         }
         PatientRecordMover.Cleanup cleanup = null;
         if (!removed.isEmpty()) {
             repo.deleteAll(removed);
+            hiddenStudies.forgetDeleted(removed);
             forgetComputeInputs(removed);
             cleanup = records.afterDelete(removed);
         }

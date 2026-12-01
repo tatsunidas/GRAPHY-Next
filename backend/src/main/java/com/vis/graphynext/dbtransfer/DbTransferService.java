@@ -57,8 +57,56 @@ public class DbTransferService {
     public enum Mode { copy, move }
 
     /** {@code pluginVersions} は荷物に記録を入れたプラグインの、この PC の版。 */
+    /** {@code remainingFiles} は、移動で消せずに移し元に残した画像の数（索引にも残る）。 */
     public record TransferResult(String id, String mode, int studies, int files, long bytes, boolean sourceDeleted,
-                                 List<TransferManifest.PluginVersion> pluginVersions) {
+                                 List<TransferManifest.PluginVersion> pluginVersions, int remainingFiles) {
+    }
+
+    /** 長い転送を、進み具合を見ながら中止できるようにする口。 */
+    public interface Control {
+        /** {@code phase} は {@code copying} / {@code verifying} / {@code deleting}。数は画像の数。 */
+        default void progress(String phase, long processed, long total) {
+        }
+
+        /** 荷物が確定する前だけ効く。確定したあと（移し元の削除中）は止めない。 */
+        default boolean cancelled() {
+            return false;
+        }
+
+        /** 移動で、この検査の移し元を消さずに残すか。荷物が確定したあと、消す直前に聞く。 */
+        default boolean keepSource(String studyUid) {
+            return false;
+        }
+
+        /** 移動で、消せずに移し元に残った画像の数（検査ごと。残りがある検査だけ）。 */
+        default void remaining(java.util.Map<String, Integer> byStudy) {
+        }
+    }
+
+    /** 荷物が確定する前に中止した。何も運んでいない（書きかけは消してある）。 */
+    public static final class CancelledException extends RuntimeException {
+        CancelledException() {
+            super("cancelled");
+        }
+    }
+
+    private static void checkCancelled(Control control) {
+        if (control.cancelled()) {
+            throw new CancelledException();
+        }
+    }
+
+    /** 移し元のファイルの消し方（テストで失敗させるために差し替える）。 */
+    interface FileDeleter {
+        void delete(Path file) throws IOException;
+    }
+
+    FileDeleter fileDeleter = Files::deleteIfExists;
+    private com.vis.graphynext.compute.ComputeJobLedger computeLedger;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setComputeLedger(com.vis.graphynext.compute.ComputeJobLedger computeLedger) {
+        this.computeLedger = computeLedger;
     }
 
     private final DicomInstanceRepository repo;
@@ -67,6 +115,12 @@ public class DbTransferService {
     private final PluginRegistry pluginRegistry;
     private final Path currentFolder;
     private final ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+    private com.vis.graphynext.dbadmin.hidden.StudyHiddenService hiddenStudies;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setHiddenStudies(com.vis.graphynext.dbadmin.hidden.StudyHiddenService hiddenStudies) {
+        this.hiddenStudies = hiddenStudies;
+    }
 
     public DbTransferService(DicomInstanceRepository repo, StorageLayout layout, RelatedData related,
                              PluginRegistry pluginRegistry, @Value("${graphy.db.folder:}") String dbFolder) {
@@ -82,8 +136,13 @@ public class DbTransferService {
         return currentFolder;
     }
 
-    public synchronized TransferResult transfer(List<String> studyUids, String targetFolder, Mode mode)
-            throws IOException {
+    public TransferResult transfer(List<String> studyUids, String targetFolder, Mode mode) throws IOException {
+        return transfer(studyUids, targetFolder, mode, new Control() {
+        });
+    }
+
+    public synchronized TransferResult transfer(List<String> studyUids, String targetFolder, Mode mode,
+                                                Control control) throws IOException {
         if (studyUids == null || studyUids.isEmpty()) {
             throw new IllegalArgumentException("no-studies");
         }
@@ -129,6 +188,8 @@ public class DbTransferService {
         try {
             List<FileEntry> files = new ArrayList<>();
             for (int i = 0; i < rows.size(); i++) {
+                checkCancelled(control);
+                control.progress("copying", i, rows.size());
                 DicomInstance r = rows.get(i);
                 Path dest = pkgLayout.instancePath(r.getStudyInstanceUid(), r.getSeriesInstanceUid(),
                         r.getSopInstanceUid());
@@ -151,7 +212,9 @@ public class DbTransferService {
                     sourcePlugins);
             mapper.writeValue(partial.resolve("manifest.json").toFile(), manifest);
 
-            verify(partial, mapper.readValue(partial.resolve("manifest.json").toFile(), TransferManifest.class));
+            verify(partial, mapper.readValue(partial.resolve("manifest.json").toFile(), TransferManifest.class),
+                    control);
+            checkCancelled(control); // ここを過ぎたら荷物が確定する
             Files.move(partial, done, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException | RuntimeException e) {
             deleteTree(partial);
@@ -160,12 +223,20 @@ public class DbTransferService {
         log.info("[db-transfer] {} {} studies ({} files, {} bytes) -> {}", mode, studies.size(), rows.size(), bytes,
                 done);
 
+        int remaining = 0;
         boolean deleted = false;
         if (mode == Mode.move) {
-            deleteSource(studies, rows);
-            deleted = true;
+            Set<String> doomed = new LinkedHashSet<>(studies);
+            doomed.removeIf(control::keepSource);
+            List<DicomInstance> doomedRows = rows.stream()
+                    .filter(r -> doomed.contains(r.getStudyInstanceUid())).toList();
+            java.util.Map<String, Integer> left = deleteSource(doomed, doomedRows, control);
+            control.remaining(left);
+            remaining = left.values().stream().mapToInt(Integer::intValue).sum();
+            deleted = remaining == 0 && doomed.size() == studies.size();
         }
-        return new TransferResult(id, mode.name(), studies.size(), rows.size(), bytes, deleted, sourcePlugins);
+        return new TransferResult(id, mode.name(), studies.size(), rows.size(), bytes, deleted, sourcePlugins,
+                remaining);
     }
 
     /**
@@ -209,7 +280,15 @@ public class DbTransferService {
 
     /** 書いたものを読み直して、件数・サイズ・sha256 を目録と照合する。 */
     static void verify(Path pkg, TransferManifest m) throws IOException {
+        verify(pkg, m, new Control() {
+        });
+    }
+
+    private static void verify(Path pkg, TransferManifest m, Control control) throws IOException {
+        int n = 0;
         for (FileEntry f : m.files()) {
+            checkCancelled(control);
+            control.progress("verifying", n++, m.files().size());
             Path p = pkg.resolve(f.path());
             if (!p.normalize().startsWith(pkg) || !Files.isRegularFile(p) || Files.size(p) != f.size()
                     || !sha256(p).equals(f.sha256())) {
@@ -227,36 +306,67 @@ public class DbTransferService {
         }
     }
 
-    /** 移動: 確定後に移し元のファイル・索引・付随データを消す（設定の「ファイルも削除」によらず消す）。 */
-    private void deleteSource(Set<String> studies, List<DicomInstance> rows) {
-        Set<String> series = new LinkedHashSet<>();
-        /** 患者キー → PatientID から作ったか（それなら ID で引ける。名前・UID 由来は全件から探す）。 */
-        java.util.Map<String, Boolean> patientKeys = new java.util.LinkedHashMap<>();
+    /**
+     * 移動: 確定後に移し元のファイル・索引・付随データを消す（設定の「ファイルも削除」によらず消す）。
+     * ファイルを消せなかった画像は索引に残し、付随データは<b>画像が 1 つも残らなくなった</b>検査・シリーズ・患者の分だけ
+     * 片付ける。
+     *
+     * @return 消せずに残した画像の数（検査ごと。残りがある検査だけ）
+     */
+    private java.util.Map<String, Integer> deleteSource(Set<String> studies, List<DicomInstance> rows,
+                                                        Control control) {
+        List<DicomInstance> removed = new ArrayList<>();
+        java.util.Map<String, Integer> left = new java.util.LinkedHashMap<>();
+        int n = 0;
         for (DicomInstance r : rows) {
+            control.progress("deleting", n++, rows.size());
             Path f = layout.resolveForWrite(r);
             if (f != null) {
                 try {
-                    Files.deleteIfExists(f);
+                    fileDeleter.delete(f);
                     layout.pruneEmptyDirs(f);
-                } catch (IOException e) {
-                    log.warn("[db-transfer] 移し元のファイルを消せません: {} ({})", f, e.toString());
+                    layout.notifyChanged(f);
+                } catch (IOException | RuntimeException e) {
+                    log.warn("[db-transfer] 移し元のファイルを消せないので索引に残す: {} ({})", f, e.toString());
+                    left.merge(r.getStudyInstanceUid(), 1, Integer::sum);
+                    continue;
                 }
             }
-            series.add(r.getSeriesInstanceUid());
+            removed.add(r);
+        }
+        repo.deleteAll(removed);
+        if (hiddenStudies != null) { // 手で組み立てた場合（テスト）には無い
+            hiddenStudies.forgetDeleted(removed);
+        }
+        List<String> goneStudies = studies.stream().filter(s -> repo.countByStudyInstanceUid(s) == 0).toList();
+        Set<String> goneSeries = new LinkedHashSet<>();
+        /** 患者キー → PatientID から作ったか（それなら ID で引ける。名前・UID 由来は全件から探す）。 */
+        java.util.Map<String, Boolean> patientKeys = new java.util.LinkedHashMap<>();
+        for (DicomInstance r : removed) {
+            if (repo.findBySeries(r.getStudyInstanceUid(), r.getSeriesInstanceUid()).isEmpty()) {
+                goneSeries.add(r.getSeriesInstanceUid());
+            }
             patientKeys.put(RelatedData.patientKey(r), r.getPatientId() != null && !r.getPatientId().isEmpty());
         }
-        repo.deleteAll(rows);
-        List<String> gone = new ArrayList<>();
+        if (computeLedger != null) {
+            try {
+                computeLedger.clearSeries(goneSeries);
+            } catch (RuntimeException e) {
+                log.warn("[db-transfer] 計算ジョブの台帳から移したシリーズの UID を外せない: {}", e.toString());
+            }
+        }
+        List<String> gonePatients = new ArrayList<>();
         for (var e : patientKeys.entrySet()) {
             String pk = e.getKey();
             boolean remains = e.getValue()
                     ? !repo.findByPatientId(pk).isEmpty()
                     : repo.findAll().stream().anyMatch(i -> pk.equals(RelatedData.patientKey(i)));
             if (!remains) {
-                gone.add(pk);
+                gonePatients.add(pk);
             }
         }
-        related.deleteAfterMove(studies, series, gone);
+        related.deleteAfterMove(goneStudies, goneSeries, gonePatients);
+        return left;
     }
 
     static String copyWithDigest(Path src, Path dest) throws IOException {

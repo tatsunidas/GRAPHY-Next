@@ -1391,6 +1391,15 @@ export interface MainScreenPluginHost extends PluginHostBase {
   saveStore: (json: string, opts: { patientKey: string; version?: number | null }) => Promise<PluginStoreSaveResult>;
   /** 保存領域を消す（H42）。`patientKey` は必須。 */
   deleteStore: (patientKey: string) => Promise<boolean>;
+  /**
+   * シリーズ 1 本をボリュームとして読む（H10 と同じ実装・**次の本体の版以降**。古い本体には無いので、在るかを確かめて使う）。
+   * メイン画面には開いているタイルが無いので、🔴 **`ref.studyUid` は必須**（無ければ `null`）。
+   */
+  loadVolume: (ref: PluginSeriesRef, onProgress?: (loaded: number, total: number) => void) => Promise<PluginVolume | null>;
+  /** 読み込み前の大きさの見積り（H10 と同じ・**次の本体の版以降**）。`ref.studyUid` は必須。 */
+  estimateVolume: (ref: PluginSeriesRef) => Promise<PluginVolumeEstimate | null>;
+  /** マスクを 3D 細線化して中心線グラフにする（H41 と同じ・**次の本体の版以降**）。 */
+  extractCenterline: (mask: PluginMaskInput, opts?: PluginCenterlineOptions) => PluginCenterlineGraph | null;
 }
 
 /** {@link Viewer2DPluginHost.openTransientSeries} の引数。**次の本体の版以降**。 */

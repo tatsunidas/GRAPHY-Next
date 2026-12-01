@@ -21,22 +21,24 @@ import {
 } from "./dbAdminApi";
 import { fetchSettings } from "../settings/settingsApi";
 import { fetchRetentionHolds, lockStudy, unlockStudy } from "../settings/retentionApi";
-import { fetchInstances, fetchSeries, fetchStudies, type Instance, type Series, type Study } from "../api";
+import { fetchInstances, fetchSeries, type Instance, type Series, type Study } from "../api";
 import { emitDbChanged, type DbChangedDetail } from "../dbEvents";
 import { VBarChart, HBarChart, PieChart, formatBytes } from "./charts";
 import { useI18n } from "../i18n/i18n";
 import { desktop } from "../desktopBridge";
 import { DbTransferDialog } from "./DbTransferDialog";
 import { DbImportDialog } from "./DbImportDialog";
-import { deleteRelatedNote } from "./dbAdminApi";
+import { deleteRelatedNote, type DeleteResponse } from "./dbAdminApi";
 import { friendlyDbAdminError } from "./dbAdminErrors";
 import { SeriesExtractorPanel } from "../mainscreen/SeriesExtractorPanel";
 import { DbScopePicker } from "./DbScopePicker";
 import type { ScopeSpec } from "../mainscreen/seriesScopeUtil";
 import { formatDicomDate } from "../i18n/dateFormat";
+import { BulkTab } from "./bulk/BulkTab";
+import { fetchStudiesOfPatient } from "../patientStudies";
 
 import { backdropClose } from "../ui/backdropClose";
-type Tab = "patients" | "series" | "stats";
+type Tab = "patients" | "bulk" | "series" | "stats";
 
 export function DbAdminDialog({
   open,
@@ -79,7 +81,7 @@ export function DbAdminDialog({
 
   return (
     <div style={overlay} {...backdropClose(onClose)}>
-      <div data-testid="dbadmin-dialog" style={tab === "series" ? { ...dialog, ...seriesDialog } : dialog} onClick={(e) => e.stopPropagation()}>
+      <div data-testid="dbadmin-dialog" style={tab === "series" || tab === "bulk" ? { ...dialog, ...seriesDialog } : dialog} onClick={(e) => e.stopPropagation()}>
         <div style={header}>
           <span style={{ fontWeight: 700 }}>{t("dbadmin.title")}</span>
           <button data-testid="dialog-close-button" style={closeBtn} onClick={onClose} aria-label={t("common.close")}>
@@ -90,6 +92,9 @@ export function DbAdminDialog({
         <div style={tabs}>
           <TabBtn active={tab === "patients"} onClick={() => setTab("patients")}>
             {t("dbadmin.tab.patients")}
+          </TabBtn>
+          <TabBtn active={tab === "bulk"} testId="dbadmin-tab-bulk" onClick={() => setTab("bulk")}>
+            {t("dbadmin.tab.bulk")}
           </TabBtn>
           <TabBtn
             active={tab === "series"}
@@ -108,6 +113,7 @@ export function DbAdminDialog({
 
         <div style={{ flex: 1, overflow: "auto", padding: "14px 18px" }}>
           {tab === "patients" && <PatientsTab confirmDelete={confirmDelete} deleteFiles={deleteFiles} notify={notify} />}
+          {tab === "bulk" && <BulkTab onChanged={onChanged} />}
           {tab === "stats" && <StatsTab />}
           {seriesOpened && (
             <div style={{ display: tab === "series" ? "block" : "none", height: "100%" }}>
@@ -229,11 +235,8 @@ function PatientsTab({
       next.add(pid);
       if (!studiesByPatient.has(pid)) {
         try {
-          // 患者 ID が空のときは、fetchStudies が空文字を捨てて全スタディが返るので、
-          // 「未設定のみ」で取って患者 ID が空のものに絞る。
-          const studies = pid === ""
-            ? (await fetchStudies({ missingPatientInfo: true })).filter((s) => !s.patientId)
-            : await fetchStudies({ patientId: pid });
+          // 検索は部分一致なので、この患者の検査だけに絞る（別の患者の検査に、この患者の値を書き込まないように）
+          const studies = await fetchStudiesOfPatient(pid);
           setStudiesByPatient((m) => new Map(m).set(pid, studies));
         } catch (e) {
           setError(friendlyDbAdminError(e, t));
@@ -260,24 +263,47 @@ function PatientsTab({
     setExpandedStudies(next);
   };
 
-  const onDeletePatient = async (p: Patient) => {
-    if (confirmDelete && !window.confirm(withRelatedNote(t("dbadmin.delete.confirm", { name: p.patientName || p.patientId })))) return;
+  // その患者の検査のうち、ロックしている数。数えられなければ 0（確認の出し方は設定のまま）
+  const lockedCountOf = async (p: Patient): Promise<number> => {
+    if (!locks || locks.size === 0) return 0;
     try {
-      await deletePatient(p.patientId);
+      const list = await fetchStudiesOfPatient(p.patientId);
+      return list.filter((s) => locks.has(s.studyInstanceUid)).length;
+    } catch {
+      return 0;
+    }
+  };
+
+  // ファイルを消せなかった画像は一覧に残る。読み直したあとに知らせる（読み直しはエラー表示を消すので、順序を守る）。
+  const reloadAfterDelete = (r: DeleteResponse | undefined) => {
+    reload(q);
+    if (r?.failedFiles) setError(t("dbadmin.delete.filesRemain", { n: r.failedFiles }));
+  };
+
+  const onDeletePatient = async (p: Patient) => {
+    // ロック中の検査を含むときは、確認を省く設定でも確認する
+    const locked = await lockedCountOf(p);
+    const msg = withRelatedNote(t("dbadmin.delete.confirm", { name: p.patientName || p.patientId }));
+    const full = locked > 0 ? `${msg}\n\n${t("dbadmin.delete.lockedPatientNote", { n: locked })}` : msg;
+    if ((confirmDelete || locked > 0) && !window.confirm(full)) return;
+    try {
+      const r = await deletePatient(p.patientId);
       notify({ reason: "patient-delete", patientId: p.patientId });
-      reload(q);
+      reloadAfterDelete(r);
     } catch (e) {
       setError(friendlyDbAdminError(e, t));
     }
   };
 
   const onDeleteStudy = async (p: Patient, s: Study) => {
-    if (confirmDelete && !window.confirm(withRelatedNote(t("dbadmin.delete.studyConfirm", { desc: studyLabel(s) })))) return;
+    const locked = !!locks?.has(s.studyInstanceUid);
+    const msg = withRelatedNote(t("dbadmin.delete.studyConfirm", { desc: studyLabel(s) }));
+    const full = locked ? `${msg}\n\n${t("dbadmin.delete.lockedNote")}` : msg;
+    if ((confirmDelete || locked) && !window.confirm(full)) return;
     try {
-      await deleteStudy(s.studyInstanceUid);
+      const r = await deleteStudy(s.studyInstanceUid);
       notify({ reason: "study-delete", patientId: p.patientId, studyUids: [s.studyInstanceUid] });
-      setStudiesByPatient((m) => new Map(m).set(p.patientId, (m.get(p.patientId) ?? []).filter((x) => x.studyInstanceUid !== s.studyInstanceUid)));
-      reload(q);
+      reloadAfterDelete(r);
     } catch (e) {
       setError(friendlyDbAdminError(e, t));
     }
@@ -306,10 +332,9 @@ function PatientsTab({
   const onDeleteSeries = async (p: Patient, s: Study, se: Series) => {
     if (confirmDelete && !window.confirm(withRelatedNote(t("dbadmin.delete.seriesConfirm", { desc: seriesLabel(se) })))) return;
     try {
-      await deleteSeries(s.studyInstanceUid, se.seriesInstanceUid);
+      const r = await deleteSeries(s.studyInstanceUid, se.seriesInstanceUid);
       notify({ reason: "series-delete", patientId: p.patientId, studyUids: [s.studyInstanceUid] });
-      setSeriesByStudy((m) => new Map(m).set(s.studyInstanceUid, (m.get(s.studyInstanceUid) ?? []).filter((x) => x.seriesInstanceUid !== se.seriesInstanceUid)));
-      reload(q);
+      reloadAfterDelete(r);
     } catch (e) {
       setError(friendlyDbAdminError(e, t));
     }
@@ -336,14 +361,9 @@ function PatientsTab({
   const onDeleteInstance = async (p: Patient, s: Study, se: Series, inst: Instance) => {
     if (confirmDelete && !window.confirm(withRelatedNote(t("dbadmin.delete.instanceConfirm", { desc: instanceLabel(inst) })))) return;
     try {
-      await deleteInstance(s.studyInstanceUid, se.seriesInstanceUid, inst.sopInstanceUid);
+      const r = await deleteInstance(s.studyInstanceUid, se.seriesInstanceUid, inst.sopInstanceUid);
       notify({ reason: "instance-delete", patientId: p.patientId, studyUids: [s.studyInstanceUid] });
-      // ローカル更新: 当該シリーズのインスタンス一覧から除去 → シリーズ件数（0なら消える）→ 患者件数。
-      setInstancesBySeries((m) =>
-        new Map(m).set(se.seriesInstanceUid, (m.get(se.seriesInstanceUid) ?? []).filter((x) => x.sopInstanceUid !== inst.sopInstanceUid)),
-      );
-      await reloadSeries(s.studyInstanceUid);
-      reload(q);
+      reloadAfterDelete(r);
     } catch (e) {
       setError(friendlyDbAdminError(e, t));
     }
@@ -600,6 +620,7 @@ function PatientsTab({
         <DbTransferDialog
           studyUid={transferring.study.studyInstanceUid}
           studyLabel={studyLabel(transferring.study)}
+          locked={!!locks?.has(transferring.study.studyInstanceUid)}
           onClose={() => setTransferring(null)}
           onMoved={() => {
             const { study: s, patient: p } = transferring;

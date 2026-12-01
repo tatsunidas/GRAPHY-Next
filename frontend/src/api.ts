@@ -81,6 +81,11 @@ export interface StudyFilters {
    * DICOMweb（QIDO-RS）には問い方が無く、Web モードでは効かない。
    */
   missingPatientInfo?: boolean;
+  /** 患者 ID・氏名の一致の方式（無ければ部分一致）。standalone のみで、Web モードでは PACS の照合規則になる。 */
+  patientIdMatch?: "contains" | "prefix" | "exact";
+  patientNameMatch?: "contains" | "prefix" | "exact";
+  /** 利用者が非表示にしたスタディを外す（standalone のみ）。UID の直接指定では効かない。 */
+  excludeHidden?: boolean;
 }
 
 export const fetchStatus = () => httpGet<AppStatus>("/api/status");
@@ -1185,6 +1190,8 @@ export const readDicomSegSegments = (studyUid: string, seriesUid: string) =>
 
 export interface DeleteSeriesResult {
   deletedInstances: number;
+  /** ファイルを消せずに残った画像の数（古い backend には無い）。 */
+  failedFiles?: number;
 }
 /** シリーズを削除（standalone のローカル DB 管理専用。web モードでは索引が空で実質no-op）。 */
 export const deleteSeries = (studyUid: string, seriesUid: string) =>

@@ -147,6 +147,7 @@ public class DbAdminController {
     private static Map<String, Object> deleteResponse(DbAdminService.DeleteResult r) {
         Map<String, Object> m = new java.util.LinkedHashMap<>();
         m.put("deletedInstances", r.deletedInstances());
+        m.put("failedFiles", r.failedFiles());
         if (r.related() != null) {
             m.put("related", r.related());
         }

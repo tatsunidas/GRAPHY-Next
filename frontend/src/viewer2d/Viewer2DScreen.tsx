@@ -16,6 +16,8 @@ import {
   type Instance,
   type LutData,
 } from "../api";
+import { blocksTextSelection } from "./shiftSelect";
+import { fetchStudiesOfNameWithoutId, fetchStudiesOfPatient } from "../patientStudies";
 import { SeriesViewer } from "../viewer/SeriesViewer";
 import { useToolPanelDefault } from "../viewer/toolPanelDefault";
 import { FusionImageViewer } from "../viewer/FusionOverlayViewer";
@@ -123,7 +125,7 @@ import { layerWindow, singleColorLut } from "../viewer/filterLayers";
 import { layerProbeKey } from "../viewer/fusionProbe";
 import { WwWlAdjustDialog, type WlTarget } from "./WwWlAdjustDialog";
 import { WlPresetDialog } from "./WlPresetDialog";
-import { fetchSettings } from "../settings/settingsApi";
+import { fetchSettings, saveSettings } from "../settings/settingsApi";
 import { applyGlobalLabelmapStyle, applyGlobalAnnotationStyle } from "../viewer/cornerstoneSetup";
 import { parseRoiStatsDisplay, setRoiStatsDisplay } from "../viewer/roiStatsDisplay";
 import { installRoiStatsWatcher, invalidateAllRoiStats } from "../viewer/roiStatsStore";
@@ -148,6 +150,11 @@ import {
 import { emitDbChanged } from "../dbEvents";
 import { PluginSaveConfirmDialog, type PluginSaveRequest } from "./PluginSaveConfirmDialog";
 import { Viewer2DMenuBar } from "./Viewer2DMenuBar";
+import { HangingProtocolApplyDialog, type HangingApplyChoice } from "./HangingProtocolApplyDialog";
+import { HangingProtocolManageDialog } from "./HangingProtocolManageDialog";
+import { autoApplyDecision, chooseAutoProtocol, extractProtocols, isAutoApplyOn } from "./hangingProtocolStore";
+import { downloadText } from "../radiomics/downloadText";
+import { canApplyHanging, orderAfterApply, restoreSnapshot, takeSnapshot, type HangingSnapshot } from "./hangingApply";
 import { RoiManagerPanel } from "./RoiManagerPanel";
 import { GLAM_CTX_KEY } from "../radiomics/GlamAnalysisScreen";
 import { ROI_FEATURE_CTX_KEY } from "../radiomics/RoiFeatureScreen";
@@ -253,6 +260,16 @@ interface PatientSession {
   gridRows: number;   // 0 = 自動（列数から行が流れる）、>0 = 手動指定行数（Row×Col 固定レイアウト）
   /** ヘッダのダブルクリックで単独表示にしているタイルの ID。行×列・順序は書き換えない（soloTile.ts）。 */
   soloTileId?: string | null;
+}
+
+/** ハンギングプロトコルの操作。配置の写しはタブの切り替えをまたぐので、状態は画面側が持つ。 */
+interface HangingControls {
+  /** 適用できない状態（全患者の表示に複数の患者）。 */
+  blocked: boolean;
+  open: (study: Study) => void;
+  undo: () => void;
+  manage: () => void;
+  canUndo: boolean;
 }
 
 /** localStorage に保存するコンテキスト形式。MainScreen が書き込み、Viewer が読む。 */
@@ -806,6 +823,9 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
    * localStorage から ViewerContext を読み取って適用する。
    * patients に依存するため useCallback で再生成しつつ、ref 経由で常に最新版を呼ぶ。
    */
+  /** 自動適用の本体は後ろ（ハンギングプロトコルの節）にある。描画のたびに最新のものを入れる。 */
+  const autoApplyRef = useRef<(study: Study, ts: number) => Promise<void>>(async () => {});
+
   const applyCtx = useCallback(async () => {
     const raw = localStorage.getItem("graphy-viewer-ctx");
     if (!raw) return;
@@ -817,6 +837,7 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
     }
     if (ctx.ts <= processedCtxTs.current) return; // 処理済み
     processedCtxTs.current = ctx.ts;
+    setHangingNotice(""); // 前に開いた検査の知らせは残さない
 
     const { study, series } = ctx;
     const pKey = derivePatientKey(study);
@@ -833,6 +854,8 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
       if (patients.some((p) => p.patientKey === pKey)) {
         setActiveKey(pKey);
       }
+      // 自動適用（設定が入のときだけ。既定は切）。
+      await autoApplyRef.current(study, ctx.ts);
       return;
     }
 
@@ -908,6 +931,110 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
   // 全患者モードでは TileGrid の操作を、タイルの持ち主の患者へ振り分ける。
   const patientsRef = useRef(patients);
   patientsRef.current = patients;
+
+  // ── ハンギングプロトコル ─────────────────────────────────
+
+  const [hangingDlg, setHangingDlg] = useState<{ study: Study; patientKey: string } | null>(null);
+  /** 適用の直前の配置。持つのは 1 世代だけ（次の適用で上書きし、戻したら捨てる）。 */
+  const [hangingSnapshot, setHangingSnapshot] = useState<HangingSnapshot<Tile> | null>(null);
+  const globalViewRef = useRef({ order: orderPref, grid: globalGrid });
+  globalViewRef.current = { order: orderedIds, grid: globalGrid };
+
+  const openHanging = (study: Study) => {
+    setHangingDlg({ study, patientKey: derivePatientKey(study) });
+  };
+
+  const buildHangingTiles = (study: Study, list: Series[]): Promise<Tile[]> => Promise.all(list.map(async (series) => {
+    let instances: Instance[] = [];
+    try {
+      instances = await fetchInstances(study.studyInstanceUid, series.seriesInstanceUid);
+    } catch { /* addTile と同じく、取得できなくても空で並べる */ }
+    return { id: tileIdFor(study.studyInstanceUid, series.seriesInstanceUid), study, series, instances, syncEnabled: false };
+  }));
+
+  const [hangingManageOpen, setHangingManageOpen] = useState(false);
+  /** 自動適用の知らせ。トーストはタイル領域の中で受けるので、タイルが無いときや出た直後は届かない。画面側で出す。 */
+  const [hangingNotice, setHangingNotice] = useState("");
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
+
+  /** 検査だけを開いたときの自動適用。何も失わないときだけ行う（{@link autoApplyDecision}）。 */
+  const autoApplyHanging = async (study: Study, ts: number) => {
+    setHangingNotice("");
+    const patientKey = derivePatientKey(study);
+    // 待っている間に別の検査が開かれたら、何もしない。
+    const stale = () => processedCtxTs.current !== ts;
+    const decide = () => autoApplyDecision(
+      patientsRef.current.map((p) => p.patientKey), patientKey, viewModeRef.current === "global",
+    );
+    try {
+      const settings = await fetchSettings();
+      if (!isAutoApplyOn(settings)) return;
+      const protocols = extractProtocols(settings).items;
+      if (protocols.length === 0) return;
+      const list = await fetchSeries(study.studyInstanceUid);
+      const choice = chooseAutoProtocol(protocols, study, list, { portrait: window.innerHeight > window.innerWidth });
+      if (!choice || stale()) return;
+      const skip = (d: "has-tiles" | "other-patients") => setHangingNotice(
+        t(d === "has-tiles" ? "viewer2d.hanging.auto.hasTiles" : "viewer2d.hanging.auto.otherPatients", { name: choice.protocol.name }),
+      );
+      const first = decide();
+      if (first !== "apply") { skip(first); return; }
+      const tiles = await buildHangingTiles(study, choice.plan.series);
+      if (stale()) return;
+      const again = decide();
+      if (again !== "apply") { skip(again); return; }
+      const { rows, cols } = choice.plan;
+      setPatients((prev) => (prev.some((p) => p.patientKey === patientKey) ? prev : [
+        ...prev,
+        { patientKey, patientId: study.patientId, patientName: study.patientName ?? "", tiles, gridRows: rows, gridCols: cols },
+      ]));
+      setOrderPref(tiles.map((tl) => tl.id));
+      if (viewModeRef.current === "global") setGlobalGrid({ rows, cols, solo: null });
+      setActiveKey(patientKey);
+      setHangingNotice(t("viewer2d.hanging.auto.applied", { name: choice.protocol.name }));
+    } catch (e) {
+      setHangingNotice(t("viewer2d.hanging.auto.failed", { detail: e instanceof Error ? e.message : String(e) }));
+    }
+  };
+  autoApplyRef.current = autoApplyHanging;
+
+  const applyHanging = async (patientKey: string, study: Study, choice: HangingApplyChoice) => {
+    const next = await buildHangingTiles(study, choice.series);
+    // 取得を待つ間にタイルや患者が変わりうるので、写しと置き換えは待った後の状態に対して行う。
+    const patient = patientsRef.current.find((p) => p.patientKey === patientKey);
+    if (!patient) { emitToast(t("viewer2d.hanging.patientClosed")); return; }
+    const view = globalViewRef.current;
+    setHangingSnapshot(takeSnapshot(patient, view));
+    const nextIds = next.map((tl) => tl.id);
+    setPatients((prev) => prev.map((p) =>
+      p.patientKey === patientKey
+        ? { ...p, tiles: next, gridRows: choice.rows, gridCols: choice.cols, soloTileId: null }
+        : p));
+    setOrderPref(orderAfterApply(view.order, patient.tiles.map((tl) => tl.id), nextIds));
+    if (isGlobal) setGlobalGrid({ rows: choice.rows, cols: choice.cols, solo: null });
+  };
+
+  const undoHanging = () => {
+    const snap = hangingSnapshot;
+    if (!snap) return;
+    setHangingSnapshot(null);
+    if (!patientsRef.current.some((p) => p.patientKey === snap.patientKey)) {
+      emitToast(t("viewer2d.hanging.patientClosed"));
+      return;
+    }
+    setPatients((prev) => prev.map((p) => (p.patientKey === snap.patientKey ? restoreSnapshot(p, snap) : p)));
+    setOrderPref(snap.global.order);
+    setGlobalGrid(snap.global.grid);
+  };
+
+  const hangingControls: HangingControls = {
+    blocked: !canApplyHanging(isGlobal, patients.length),
+    open: openHanging,
+    undo: undoHanging,
+    manage: () => setHangingManageOpen(true),
+    canUndo: !!hangingSnapshot && (isGlobal || hangingSnapshot.patientKey === activeKey),
+  };
   const ownerOf = (tileId: string) => patientsRef.current.find((p) => p.tiles.some((tl) => tl.id === tileId))?.patientKey;
   const globalOps = {
     onRemoveTile: (_pk: string, tileId: string) => { const o = ownerOf(tileId); if (o) removeTile(o, tileId); },
@@ -1010,6 +1137,12 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
         />
 
         <div style={rightArea}>
+          {hangingNotice && (
+            <div style={hangingNoticeBar} data-testid="hanging-notice" role="status">
+              <span>{hangingNotice}</span>
+              <button type="button" style={hbtn} onClick={() => setHangingNotice("")} aria-label={t("common.close")}>×</button>
+            </div>
+          )}
           {patients.length === 0 ? (
             <div style={emptyMsg}>{t("viewer2d.empty")}</div>
           ) : (
@@ -1031,6 +1164,7 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
                   colors={colorMap}
                   onRemovePatient={removePatient}
                   onAddTransientTile={addTransientTile}
+                  hanging={hangingControls}
                   mode={mode}
                   isDemo={isDemo}
                   {...(isGlobal ? globalOps : tabOps)}
@@ -1041,6 +1175,30 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
         </div>
       </div>
       <CopyImageAskHost />
+      {hangingManageOpen && (
+        <HangingProtocolManageDialog
+          load={fetchSettings}
+          save={saveSettings}
+          download={downloadText}
+          onClose={() => setHangingManageOpen(false)}
+        />
+      )}
+      {hangingDlg && (
+        <HangingProtocolApplyDialog
+          study={hangingDlg.study}
+          loadSeries={fetchSeries}
+          loadSettings={fetchSettings}
+          closingCount={patients.find((p) => p.patientKey === hangingDlg.patientKey)?.tiles.length ?? 0}
+          transientCount={patients.find((p) => p.patientKey === hangingDlg.patientKey)?.tiles.filter((tl) => tl.transient).length ?? 0}
+          portrait={window.innerHeight > window.innerWidth}
+          onClose={() => setHangingDlg(null)}
+          onApply={(choice) => {
+            const d = hangingDlg;
+            setHangingDlg(null);
+            void applyHanging(d.patientKey, d.study, choice);
+          }}
+        />
+      )}
       {concatDlg && (
         <OpenConcatDialog
           mode={mode}
@@ -1198,6 +1356,7 @@ function TileGrid({
   onTileRangeEdit,
   onTileRangeClear,
   onAddTransientTile,
+  hanging,
 }: {
   /** 患者タブでは表示中の患者。全患者モードでは全タイルを並べた仮の患者（GLOBAL_KEY）。 */
   patient: PatientSession;
@@ -1219,6 +1378,7 @@ function TileGrid({
   onTileRangeClear: (patientKey: string, tileId: string) => void;
   /** プラグインが開いた一時タイルを患者のタイル列へ足す。 */
   onAddTransientTile: (tile: TransientTileInit) => void;
+  hanging: HangingControls;
 }) {
   const { t } = useI18n();
   const n = patient.tiles.length;
@@ -2694,6 +2854,18 @@ function TileGrid({
         gridRows={patient.gridRows}
         gridCols={patient.gridCols}
         isDemo={isDemo}
+        hanging={{
+          open: () => {
+            if (hanging.blocked) { emitToast(t("viewer2d.hanging.multiPatient")); return; }
+            // 対象（選択→無ければ先頭）タイルの検査に適用する。
+            const target = resolveTargets()[0];
+            const tile = patient.tiles.find((tl) => tl.id === target) ?? patient.tiles[0];
+            if (tile) hanging.open(tile.study);
+          },
+          undo: hanging.undo,
+          canUndo: hanging.canUndo,
+          manage: hanging.manage,
+        }}
         onClose={() => window.close()}
       />
       <Viewer2DToolbar
@@ -3580,6 +3752,13 @@ function TileCell({
         ...(solo ? { position: "absolute", inset: 0, height: "auto", zIndex: 2 } : null),
         ...(hiddenBySolo ? { visibility: "hidden" } : null),
       }}
+      // Shift+左クリックは選択に使うので、画面の文字がまとめて選ばれないように、押した時点で止める。
+      // preventDefault はイベントを止めないので、画像のツールには今までどおり届く。
+      onMouseDownCapture={(e) => {
+        if (!blocksTextSelection(e)) return;
+        e.preventDefault();
+        window.getSelection()?.removeAllRanges();
+      }}
       // Shift+左クリックで選択トグル（W/L 等のツールは単純クリックでは実質無変化）。
       onClick={(e) => {
         if (e.shiftKey && e.button === 0) {
@@ -4361,7 +4540,8 @@ function StudyBrowser({
   const [studies, setStudies] = useState<Study[] | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   // 直近の検索フィルタと、ツリー再マウント用バージョン（新シリーズ生成後の再取得に使う）。
-  const lastFiltersRef = useRef<Parameters<typeof fetchStudies>[0] | null>(null);
+  // 最後に実行した取得（シリーズが増えたときに、同じ取り方でやり直す）。
+  const lastQueryRef = useRef<(() => Promise<Study[]>) | null>(null);
   const [treeVersion, setTreeVersion] = useState(0);
   // 連結して開くために選んだシリーズ（選んだ順）。
   const [picked, setPicked] = useState<ConcatPick[]>([]);
@@ -4380,22 +4560,24 @@ function StudyBrowser({
     return owner;
   }, [patients]);
 
-  const search = useCallback((filters: Parameters<typeof fetchStudies>[0]) => {
-    lastFiltersRef.current = filters;
+  const load = useCallback((query: () => Promise<Study[]>) => {
+    lastQueryRef.current = query;
     setStudies(null);
     setError(null);
-    fetchStudies(filters)
+    query()
       .then(setStudies)
       .catch((e: unknown) => setError(String(e)));
   }, []);
+  /** 利用者が打った条件の検索（部分一致）。 */
+  const search = useCallback((filters: Parameters<typeof fetchStudies>[0]) => load(() => fetchStudies(filters)), [load]);
 
   // 新シリーズ生成（SEG 書出など）後に検索ツリーを再取得（studies 再検索＋StudyNode 再マウントで series 再取得）。
   useEffect(() => subscribeSeriesRefresh(() => {
-    if (lastFiltersRef.current !== null) {
-      search(lastFiltersRef.current);
+    if (lastQueryRef.current !== null) {
+      load(lastQueryRef.current);
       setTreeVersion((v) => v + 1);
     }
-  }), [search]);
+  }), [load]);
 
   const searchManual = () => {
     const id = patientId.trim();
@@ -4421,17 +4603,18 @@ function StudyBrowser({
     if (prevCtxKey.current === key) return;
     prevCtxKey.current = key;
 
+    // 開いた患者の検査だけを出す。部分一致の検索をそのまま使うと、別の患者の検査が並ぶ。
     if (initialPatientId) {
       setPatientId(initialPatientId);
-      search({ patientId: initialPatientId }); // 日付フィルタなし（全過去スタディ）
+      load(() => fetchStudiesOfPatient(initialPatientId)); // 日付フィルタなし（全過去スタディ）
     } else if (initialPatientName) {
       setPatientName(initialPatientName);
-      search({ patientName: initialPatientName });
+      load(() => fetchStudiesOfNameWithoutId(initialPatientName));
     } else if (initialStudyUid) {
       search({ studyInstanceUid: initialStudyUid });
     }
     // コンテキストなし: 自動検索しない（ユーザーが検索条件を入力して実行する）
-  }, [initialPatientId, initialPatientName, initialStudyUid, search]);
+  }, [initialPatientId, initialPatientName, initialStudyUid, search, load]);
 
   const activePatient = patients.find((p) => p.patientKey === activeKey);
   // 「表示中」に出すタイル。全患者モードは全患者ぶん（色の点で誰のものか分かるようにする）。
@@ -4695,6 +4878,11 @@ function StudyNode({
 }
 
 // ── スタイル ──────────────────────────────────────────────────
+
+const hangingNoticeBar: React.CSSProperties = {
+  display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8,
+  padding: "4px 10px", fontSize: 12, background: "#fff6d9", color: "#4a3b00", borderBottom: "1px solid #e8d48a",
+};
 
 const shell: React.CSSProperties = {
   position: "fixed",

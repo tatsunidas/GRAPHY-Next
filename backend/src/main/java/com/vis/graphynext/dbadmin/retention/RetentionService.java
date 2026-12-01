@@ -301,6 +301,19 @@ public class RetentionService {
         return new Hold(h.getStudyInstanceUid(), String.valueOf(h.getLockedAt()), true);
     }
 
+    /** まとめてロック・解除する。ロックは、保管庫に無い検査が 1 件でもあれば何も変えずに拒否する。 */
+    @Transactional
+    public void setLocks(List<String> studyUids, boolean locked) {
+        if (studyUids == null || studyUids.isEmpty()) {
+            throw new IllegalArgumentException("studyUids は必須です");
+        }
+        if (!locked) {
+            studyUids.forEach(holds::deleteById);
+            return;
+        }
+        studyUids.forEach(this::lock); // 途中で拒否されたら、このトランザクションごと取り消される
+    }
+
     @Transactional
     public void unlock(String studyUid) {
         holds.deleteById(studyUid);

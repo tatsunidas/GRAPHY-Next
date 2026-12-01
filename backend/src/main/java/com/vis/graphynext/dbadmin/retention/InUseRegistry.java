@@ -13,32 +13,48 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * ビューアで開いている検査（メモリのみ）。検査を開いたウィンドウが登録し、閉じるときに解除する。
- * 同じ検査を複数のウィンドウで開けるので数える。ウィンドウが落ちて解除し損ねた分は、backend の再起動まで
- * 守られたまま残る（安全側。時間切れの数字は置かない）。
+ * ビューアで開いている検査（メモリのみ）。検査を開いた画面が自分の ID を添えて登録し、閉じるときに解除する。
+ * 画面は backend の再起動に備えて一定間隔で登録を出し直すので、回数ではなく「開いている画面の ID の集合」で持つ
+ * （回数で数えると、出し直しの分だけ増え、閉じても使用中のまま残る）。ウィンドウが落ちて解除し損ねた分は、
+ * backend の再起動まで守られたまま残る（安全側。時間切れの数字は置かない）。
  */
 @Component
 public class InUseRegistry {
 
-    private final Map<String, Integer> counts = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> holders = new ConcurrentHashMap<>();
 
-    public void register(Collection<String> studyUids) {
+    public void register(Collection<String> studyUids, String holder) {
         for (String s : studyUids) {
             if (s != null && !s.isBlank()) {
-                counts.merge(s, 1, Integer::sum);
+                holders.compute(s, (k, v) -> {
+                    Set<String> set = v == null ? ConcurrentHashMap.newKeySet() : v;
+                    set.add(key(holder));
+                    return set;
+                });
             }
         }
     }
 
-    public void release(Collection<String> studyUids) {
+    public void release(Collection<String> studyUids, String holder) {
         for (String s : studyUids) {
             if (s != null) {
-                counts.computeIfPresent(s, (k, v) -> v <= 1 ? null : v - 1);
+                holders.computeIfPresent(s, (k, v) -> {
+                    v.remove(key(holder));
+                    return v.isEmpty() ? null : v;
+                });
             }
         }
     }
 
     public Set<String> snapshot() {
-        return new HashSet<>(counts.keySet());
+        return new HashSet<>(holders.keySet());
+    }
+
+    public boolean isInUse(String studyUid) {
+        return holders.containsKey(studyUid);
+    }
+
+    private static String key(String holder) {
+        return holder == null ? "" : holder;
     }
 }

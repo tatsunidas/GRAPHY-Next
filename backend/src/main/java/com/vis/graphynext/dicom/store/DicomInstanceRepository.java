@@ -42,25 +42,28 @@ public interface DicomInstanceRepository extends JpaRepository<DicomInstance, St
                    sum(i.numberOfFrames) as framesSum,
                    count(i.numberOfFrames) as framesKnown
             from DicomInstance i
-            where (:patientId is null or lower(i.patientId) like lower(concat('%', :patientId, '%')))
-              and (:patientName is null or lower(i.patientName) like lower(concat('%', :patientName, '%')))
+            where (:patientIdPattern is null or lower(i.patientId) like lower(:patientIdPattern) escape '\\')
+              and (:patientNamePattern is null or lower(i.patientName) like lower(:patientNamePattern) escape '\\')
               and (:studyDateFrom is null or i.studyDate >= :studyDateFrom)
               and (:studyDateTo is null or i.studyDate <= :studyDateTo)
               and (:filterModality = false or i.modality in :modalities)
               and (:accessionNumber is null or i.accessionNumber = :accessionNumber)
               and (:onlyMissing = false or i.patientId is null or i.patientId = ''
                                         or i.patientName is null or i.patientName = '')
+              and (:excludeHidden = false
+                   or i.studyInstanceUid not in (select h.studyInstanceUid from StudyHidden h))
             group by i.studyInstanceUid, i.patientId
             order by max(i.studyDate) desc
             """)
-    List<StudySummary> findStudySummaries(@Param("patientId") String patientId,
-                                          @Param("patientName") String patientName,
+    List<StudySummary> findStudySummaries(@Param("patientIdPattern") String patientIdPattern,
+                                          @Param("patientNamePattern") String patientNamePattern,
                                           @Param("studyDateFrom") String studyDateFrom,
                                           @Param("studyDateTo") String studyDateTo,
                                           @Param("filterModality") boolean filterModality,
                                           @Param("modalities") List<String> modalities,
                                           @Param("accessionNumber") String accessionNumber,
-                                          @Param("onlyMissing") boolean onlyMissing);
+                                          @Param("onlyMissing") boolean onlyMissing,
+                                          @Param("excludeHidden") boolean excludeHidden);
 
     /**
      * スタディごとの<b>重複なしモダリティ</b>。

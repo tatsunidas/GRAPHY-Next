@@ -34,6 +34,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Service
 public class TextureJobService implements ActiveWork {
 
+    /** この処理が読んでいる検査（一括の削除・移動と、自動削除から守る）。手で組み立てた場合は自前の入れ物。 */
+    private com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBusyStudies(com.vis.graphynext.activity.BusyStudies busy) {
+        this.busy = busy;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(TextureJobService.class);
 
     /** 終わったジョブを覚えておく上限。これを超えたら古い順に捨てる。 */
@@ -111,7 +119,12 @@ public class TextureJobService implements ActiveWork {
         Job job = new Job(id, req.feature());
         jobs.put(id, job);
         log.info("[texture] job {} queued: feature={} series={}", id, req.feature(), req.sourceSeriesUid());
-        worker.submit(() -> run(job, req));
+        com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(java.util.Collections.singletonList(req.studyInstanceUid()));
+        worker.submit(() -> {
+            try (hold) {
+                run(job, req);
+            }
+        });
         return job.toStatus();
     }
 

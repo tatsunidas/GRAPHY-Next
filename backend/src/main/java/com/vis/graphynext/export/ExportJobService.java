@@ -36,6 +36,14 @@ import java.util.zip.ZipOutputStream;
 @Profile("standalone")
 public class ExportJobService implements ActiveWork {
 
+    /** この処理が読んでいる検査（一括の削除・移動と、自動削除から守る）。手で組み立てた場合は自前の入れ物。 */
+    private com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBusyStudies(com.vis.graphynext.activity.BusyStudies busy) {
+        this.busy = busy;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(ExportJobService.class);
 
     private static final long FINISHED_TTL_MS = 60 * 60 * 1000L;
@@ -88,7 +96,12 @@ public class ExportJobService implements ActiveWork {
         Job job = new Job();
         jobs.put(job.id, job);
         List<ExportService.Selection> copy = List.copyOf(selections);
-        worker.submit(() -> run(job, copy, withViewer, zip, dest));
+        com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(copy.stream().map(ExportService.Selection::studyUid).toList());
+        worker.submit(() -> {
+            try (hold) {
+                run(job, copy, withViewer, zip, dest);
+            }
+        });
         return job.toStatus();
     }
 

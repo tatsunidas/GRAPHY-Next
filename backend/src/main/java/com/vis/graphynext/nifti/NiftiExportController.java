@@ -37,6 +37,14 @@ import java.util.Map;
 @RequestMapping("/api/nifti")
 public class NiftiExportController {
 
+    /** この処理が読んでいる検査（一括の削除・移動と、自動削除から守る）。手で組み立てた場合は自前の入れ物。 */
+    private com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBusyStudies(com.vis.graphynext.activity.BusyStudies busy) {
+        this.busy = busy;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(NiftiExportController.class);
     private static final MediaType GZIP = MediaType.parseMediaType("application/gzip");
 
@@ -86,7 +94,7 @@ public class NiftiExportController {
             throw new Refusal(HttpStatus.BAD_REQUEST, "bad-request");
         }
         ComputeDatasetService.Dataset d;
-        try {
+        try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(java.util.List.of(req.studyUid()))) {
             // localDestination=true: この PC の外へは出ない扱い（単純 X 線はマスク無しで通し、US・XA などはマスクが無ければ断る）
             d = datasets.create(req.studyUid(), req.seriesUid(), ComputeDatasetService.Format.NIFTI, true);
         } catch (ComputeDatasetService.DatasetRefused e) {

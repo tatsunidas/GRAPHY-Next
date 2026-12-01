@@ -48,6 +48,14 @@ import java.util.concurrent.locks.ReentrantLock;
 @Component
 public class RetentionRunner {
 
+    /** この処理が読んでいる検査（一括の削除・移動と、自動削除から守る）。手で組み立てた場合は自前の入れ物。 */
+    private com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBusyStudies(com.vis.graphynext.activity.BusyStudies busy) {
+        this.busy = busy;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(RetentionRunner.class);
 
     /** 自分（このスレッド）の削除が出したイベントを見分ける印。 */
@@ -309,6 +317,9 @@ public class RetentionRunner {
     String recheck(String studyUid, long planStart) {
         if (holds.existsById(studyUid)) {
             return "lock";
+        }
+        if (busy.isBusy(studyUid)) {
+            return ProtectionReason.BUSY.key();
         }
         if (inUse.snapshot().contains(studyUid)) {
             return "inUse";

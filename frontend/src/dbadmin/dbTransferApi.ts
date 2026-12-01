@@ -17,6 +17,8 @@ export interface TransferResult {
   files: number;
   bytes: number;
   sourceDeleted: boolean;
+  /** 移動で消せずに移し元に残した画像の数。 */
+  remainingFiles?: number;
 }
 
 export interface InboxPackageResult {

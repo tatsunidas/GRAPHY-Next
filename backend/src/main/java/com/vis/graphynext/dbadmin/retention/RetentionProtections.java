@@ -67,6 +67,12 @@ public class RetentionProtections {
     private final InUseRegistry inUse;
     private final PrefetchHoldRepository prefetchHolds;
     private final ObjectMapper mapper = new ObjectMapper();
+    private com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBusyStudies(com.vis.graphynext.activity.BusyStudies busy) {
+        this.busy = busy;
+    }
 
     public RetentionProtections(DicomInstanceRepository instances, StudyRetentionHoldRepository holds,
                                 ReportRepository reports, GlamAnalysisDocumentRepository glam,
@@ -98,6 +104,7 @@ public class RetentionProtections {
         reports.studiesWithReports().forEach(s -> add(out, known, s, ProtectionReason.REPORT));
         glam.studiesWithAnalyses().forEach(s -> add(out, known, s, ProtectionReason.GLAM));
         inUse.snapshot().forEach(s -> add(out, known, s, ProtectionReason.IN_USE));
+        busy.snapshot().forEach(s -> add(out, known, s, ProtectionReason.BUSY));
         prefetchHolds.activeStudyUids(System.currentTimeMillis())
                 .forEach(s -> add(out, known, s, ProtectionReason.PREFETCH_SCHEDULED));
 

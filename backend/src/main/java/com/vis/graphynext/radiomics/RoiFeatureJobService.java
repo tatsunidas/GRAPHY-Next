@@ -28,6 +28,14 @@ import java.util.concurrent.Executors;
 @Service
 public class RoiFeatureJobService implements ActiveWork {
 
+    /** この処理が読んでいる検査（一括の削除・移動と、自動削除から守る）。手で組み立てた場合は自前の入れ物。 */
+    private com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBusyStudies(com.vis.graphynext.activity.BusyStudies busy) {
+        this.busy = busy;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(RoiFeatureJobService.class);
 
     private static final int MAX_FINISHED_JOBS = 50;
@@ -91,7 +99,12 @@ public class RoiFeatureJobService implements ActiveWork {
         Job job = new Job(UUID.randomUUID().toString());
         jobs.put(job.id, job);
         log.info("[roi-features] job {} queued: series={}", job.id, req.sourceSeriesUid());
-        worker.submit(() -> run(job, req));
+        com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(java.util.Collections.singletonList(req.studyInstanceUid()));
+        worker.submit(() -> {
+            try (hold) {
+                run(job, req);
+            }
+        });
         return job.toStatus();
     }
 

@@ -214,6 +214,7 @@ const PROTECTIONS = [
   "unknownReceived",
   "nonImageDicom",
   "prefetchScheduled",
+  "busy",
 ];
 
 export function unitKey(u: DaysUnit): string {

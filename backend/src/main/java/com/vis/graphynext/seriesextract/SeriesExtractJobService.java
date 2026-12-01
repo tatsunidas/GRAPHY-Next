@@ -24,6 +24,14 @@ import java.util.concurrent.Executors;
 @Service
 public class SeriesExtractJobService implements ActiveWork {
 
+    /** この処理が読んでいる検査（一括の削除・移動と、自動削除から守る）。手で組み立てた場合は自前の入れ物。 */
+    private com.vis.graphynext.activity.BusyStudies busy = new com.vis.graphynext.activity.BusyStudies();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBusyStudies(com.vis.graphynext.activity.BusyStudies busy) {
+        this.busy = busy;
+    }
+
     private static final Logger log = LoggerFactory.getLogger(SeriesExtractJobService.class);
 
     private static final long FINISHED_TTL_MS = 60 * 60 * 1000L;
@@ -122,20 +130,20 @@ public class SeriesExtractJobService implements ActiveWork {
     public Status submitCopyVerified(String verifyJobId, String destination, boolean sequentialRename) {
         Job src = doneVerify(verifyJobId);
         Job job = new Job(Kind.COPY);
-        return enqueue(job, () -> job.copy = service.copyMatches(
-                src.verify, src.conditions, destination, sequentialRename, job));
+        return enqueue(job, src.verify.matched().stream().map(SeriesExtractService.SeriesMatch::studyUid).toList(),
+                () -> job.copy = service.copyMatches(src.verify, src.conditions, destination, sequentialRename, job));
     }
 
     public Status submitVerify(List<String> studyUids, List<SearchCondition> conditions, List<String> planes) {
         Job job = new Job(Kind.VERIFY);
         job.conditions = conditions == null ? List.of() : List.copyOf(conditions);
-        return enqueue(job, () -> job.verify = service.verify(studyUids, conditions, planes, job));
+        return enqueue(job, studyUids, () -> job.verify = service.verify(studyUids, conditions, planes, job));
     }
 
     public Status submitCopy(List<String> studyUids, List<SearchCondition> conditions, List<String> planes,
                              String destination, boolean sequentialRename) {
         Job job = new Job(Kind.COPY);
-        return enqueue(job, () -> {
+        return enqueue(job, studyUids, () -> {
             SeriesExtractService.CopyResult r = service.copyToFolder(
                     studyUids, conditions, planes, destination, sequentialRename, job);
             job.copy = r;
@@ -146,11 +154,12 @@ public class SeriesExtractJobService implements ActiveWork {
         void run() throws Exception;
     }
 
-    private Status enqueue(Job job, Body body) {
+    private Status enqueue(Job job, List<String> studyUids, Body body) {
         purgeOldJobs();
         jobs.put(job.id, job);
+        com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(studyUids);
         worker.submit(() -> {
-            try {
+            try (hold) {
                 if (job.cancelRequested) {
                     job.state = State.CANCELLED;
                     return;
