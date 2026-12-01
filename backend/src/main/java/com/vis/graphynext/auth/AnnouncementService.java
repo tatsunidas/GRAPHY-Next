@@ -13,6 +13,9 @@ import org.springframework.stereotype.Service;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * 新バージョン公開時に、その製品を購読している登録者へお知らせメールを送る。
@@ -64,15 +67,63 @@ public class AnnouncementService {
     }
 
     /**
+     * 送る相手の内訳。件数の確認（preview）と実際の送信で同じものを使う。
+     *
+     * @param matched    製品を購読している（配信停止していない）登録者の数
+     * @param recipients そのうち除外一覧に無い、実際に送る相手
+     */
+    public record Plan(int matched, List<MailingListSubscriber> recipients) {
+        public int excluded() {
+            return matched - recipients.size();
+        }
+    }
+
+    /**
+     * 除外一覧（Google Group のメンバーなど）を引いた宛先を決める。比較は前後の空白を除き、
+     * 大文字小文字を区別しない。除外一覧は保存せず、ログにも出さない。
+     */
+    public Plan plan(SubscriptionProduct product, Set<String> excludeEmails) {
+        Set<String> excluded = excludeEmails.stream()
+                .map(AnnouncementService::normalizeAddress)
+                .collect(Collectors.toSet());
+        List<MailingListSubscriber> all = subscriberRepository.findActiveByProduct(product);
+        return new Plan(all.size(), all.stream()
+                .filter(s -> !excluded.contains(normalizeAddress(s.getEmail())))
+                .toList());
+    }
+
+    private static String normalizeAddress(String address) {
+        return address.strip().toLowerCase(Locale.ROOT);
+    }
+
+    /** この製品・バージョンの配信が記録されているか。 */
+    public boolean alreadySent(SubscriptionProduct product, String version) {
+        return deliveryRepository.find(product, version).isPresent();
+    }
+
+    /** 購読者とは別に Google Group へ投稿する設定になっているか。 */
+    public boolean postsToGroup() {
+        String group = properties.getAnnounceGroupAddress();
+        return group != null && !group.isBlank();
+    }
+
+    /** 除外・注意書きなしで送る。 */
+    public void deliver(SubscriptionProduct product, String version, String releaseUrl, String guideUrl) {
+        deliver(product, version, releaseUrl, guideUrl, plan(product, Set.of()).recipients(), null);
+    }
+
+    /**
      * 実際に送る。{@link #claim} が {@link Acceptance#ACCEPTED} を返した後にのみ呼ぶ。
      *
      * @param releaseUrl リリースノートのURL（GitHub Releases）。null なら本文から省く
      * @param guideUrl   操作ガイド（PDF）のURL。null なら本文から省く
+     * @param recipients {@link #plan} で決めた宛先。件数を照合した一覧をそのまま渡す
+     * @param note       本文の冒頭に入れる注意書き。null・空なら入れない
      */
-    public void deliver(SubscriptionProduct product, String version, String releaseUrl, String guideUrl) {
-        List<MailingListSubscriber> recipients = subscriberRepository.findActiveByProduct(product);
+    public void deliver(SubscriptionProduct product, String version, String releaseUrl, String guideUrl,
+            List<MailingListSubscriber> recipients, String note) {
         String group = properties.getAnnounceGroupAddress();
-        boolean postToGroup = group != null && !group.isBlank();
+        boolean postToGroup = postsToGroup();
         if (recipients.isEmpty() && !postToGroup) {
             // 宛先0件で履歴を残すと「送信済み」と区別できず、登録者が増えてからの再送ができない。
             deliveryRepository.release(product, version);
@@ -86,7 +137,7 @@ public class AnnouncementService {
 
         if (postToGroup) {
             // Group は個人の購読ではないので配信停止リンクを付けない（解除は Group 側で行う）。
-            if (!mailerClient.send(group, subject, body(product, version, releaseUrl, guideUrl, null), null).success()) {
+            if (!mailerClient.send(group, subject, body(product, version, releaseUrl, guideUrl, note, null), null).success()) {
                 failed++;
                 log.warn("更新通知: Google Group への投稿に失敗しました");
             }
@@ -98,7 +149,7 @@ public class AnnouncementService {
         for (int i = 0; i < recipients.size(); i++) {
             MailingListSubscriber recipient = recipients.get(i);
             String unsubscribeUrl = unsubscribeUrl(recipient.getEmail());
-            String body = body(product, version, releaseUrl, guideUrl, unsubscribeUrl);
+            String body = body(product, version, releaseUrl, guideUrl, note, unsubscribeUrl);
 
             if (!mailerClient.send(recipient.getEmail(), subject, body, unsubscribeUrl).success()) {
                 failed++;
@@ -138,10 +189,13 @@ public class AnnouncementService {
     }
 
     private String body(SubscriptionProduct product, String version, String releaseUrl, String guideUrl,
-            String unsubscribeUrl) {
+            String note, String unsubscribeUrl) {
         StringBuilder sb = new StringBuilder();
         sb.append(displayName(product)).append(" の新しいバージョン v").append(version)
                 .append(" を公開しました。\n\n");
+        if (note != null && !note.isBlank()) {
+            sb.append(note.strip()).append("\n\n");
+        }
         sb.append("ダウンロード:\n").append(downloadUrl(product)).append("\n\n");
         if (releaseUrl != null && !releaseUrl.isBlank()) {
             sb.append("変更点:\n").append(releaseUrl).append("\n\n");
