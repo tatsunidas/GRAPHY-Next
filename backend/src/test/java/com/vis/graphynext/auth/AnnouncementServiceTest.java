@@ -206,6 +206,39 @@ class AnnouncementServiceTest {
                 "購読者・Group の両方にガイドのリンクが載ること"));
     }
 
+    /** 除外一覧にある登録者へは送らない。比較は大文字小文字と前後の空白を無視する。 */
+    @Test
+    void plan_excludesListedAddressesIgnoringCaseAndSpaces() {
+        subscribers.save(new MailingListSubscriber("Member@Example.com", SubscriptionProduct.all()));
+        subscribers.save(new MailingListSubscriber("outsider@example.com", SubscriptionProduct.all()));
+
+        AnnouncementService.Plan plan = service.plan(SubscriptionProduct.GRAPHY_NEXT,
+                java.util.Set.of("  member@example.COM ", "not-a-subscriber@example.com"));
+
+        assertEquals(2, plan.matched());
+        assertEquals(1, plan.excluded(), "登録者でないアドレスは除外数に数えない");
+        service.claim(SubscriptionProduct.GRAPHY_NEXT, "0.7.0");
+        service.deliver(SubscriptionProduct.GRAPHY_NEXT, "0.7.0", null, null, plan.recipients(), null);
+        assertEquals(List.of("outsider@example.com"), sentRecipients());
+        assertEquals(1, deliveries.find(SubscriptionProduct.GRAPHY_NEXT, "0.7.0").orElseThrow().recipientCount());
+    }
+
+    /** 注意書きは版の公開の行のすぐ後、ダウンロードの前に入る。 */
+    @Test
+    void deliver_putsTheNoteBeforeTheDownloadLink() {
+        subscribers.save(new MailingListSubscriber("next@example.com", SubscriptionProduct.all()));
+
+        service.claim(SubscriptionProduct.GRAPHY_NEXT, "0.7.0");
+        service.deliver(SubscriptionProduct.GRAPHY_NEXT, "0.7.0", null, null,
+                service.plan(SubscriptionProduct.GRAPHY_NEXT, java.util.Set.of()).recipients(),
+                "【重要】更新してください。\n");
+
+        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
+        verify(mailer).send(eq("next@example.com"), anyString(), body.capture(), any());
+        assertTrue(body.getValue().contains("を公開しました。\n\n【重要】更新してください。\n\nダウンロード:\n"),
+                body.getValue());
+    }
+
     private List<String> sentRecipients() {
         ArgumentCaptor<String> to = ArgumentCaptor.forClass(String.class);
         verify(mailer, org.mockito.Mockito.atLeast(0))
