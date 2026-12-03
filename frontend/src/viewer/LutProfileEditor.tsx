@@ -9,6 +9,9 @@
  *   `pixelCalibration` 経由で行う（ここは校正済みの値だけを扱う）。
  * - 編集中の LUT（draft）は常に絶対値。保存のときだけ、絶対値のまま／相対値（range を 0〜1）を選ぶ。
  * - 変更のたびに `onChange(draft)` を呼ぶ（呼び出し側がライブで反映する）。
+ * - プロファイルは常に 1 本の折れ線（自由点）。既定も恒等の折れ線。複数図形の保存済み LUT は、開くときに 1 本の折れ線にする。
+ * - 図形（三角・台形など）は「はめ込み型」: 図形の操作中は曲線を変えず（点線の重ね書き）、［はめ込む］で、図形の区間
+ *   （Lower〜Upper）の曲線を図形の値で置き換える。はめ込み後も図形は残り、別の図形を選ぶと置き換わる。
  * 図形の計算・直列化は `lutProfile.ts`、保存は `userLutStore.ts`。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -21,10 +24,11 @@ import {
   defaultLut,
   evalShape,
   fallWidth,
-  flattenShapes,
+  fitShapeIntoCurve,
   makeShape,
   moveBound,
   newLutId,
+  normalizeToPolyline,
   bandCenters,
   paletteFromLut,
   setSmooth,
@@ -42,6 +46,7 @@ import {
   shapeHeight,
   shapeLevel,
   shapeLower,
+  shapeExtent,
   shapeUpper,
   shiftBand,
   splitBand,
@@ -84,8 +89,9 @@ const HIT = 9;
 const HISTORY_MAX = 50;
 
 type Drag =
-  | { kind: "handle"; id: string; before: UserLut }
-  | { kind: "move"; startX: number; orig: Shape; before: UserLut }
+  | { kind: "handle"; id: string; before: UserLut } // 折れ線の点
+  | { kind: "sh"; id: string } // 図形（はめ込み前）の取っ手。曲線は変えない
+  | { kind: "sm"; startX: number; orig: TrapShape } // 図形の平行移動（◆・図形の線）。曲線は変えない
   | { kind: "bound"; index: number; before: UserLut }
   | { kind: "bandmove"; index: number; startX: number; orig: BandPalette; before: UserLut };
 
@@ -175,15 +181,14 @@ export function LutProfileEditor({
   const { t } = useI18n();
   const { lo, hi, unit } = range;
   const span = hi - lo > 0 ? hi - lo : 1;
-  const [draft, setDraft] = useState<UserLut>(
-    () => initial ?? defaultLut(t("lutEditor.defaultName"), lo, hi, { mode: "absolute", unit }, basePalette ?? WHITE_PALETTE),
+  const [draft, setDraft] = useState<UserLut>(() =>
+    normalizeToPolyline(initial ?? defaultLut(t("lutEditor.defaultName"), lo, hi, { mode: "absolute", unit }, basePalette ?? WHITE_PALETTE), lo, hi),
   );
   const [history, setHistory] = useState<UserLut[]>([]);
-  const [sel, setSel] = useState<number | null>(null);
+  const [tool, setTool] = useState<"curve" | "shape">("curve"); // 既定は折れ線
+  const [stamp, setStamp] = useState<TrapShape | null>(null); // はめ込み前の図形（曲線とは独立。draft に入らない）
   const [selBand, setSelBand] = useState(0); // 選択中の帯の番号
-  const [selPt, setSelPt] = useState(0); // 折れ線モードで選んでいる点
-  const [shapeSnapshot, setShapeSnapshot] = useState<Shape[] | null>(null); // 折れ線にする前の図形（図形へ戻す用）
-  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [selPt, setSelPt] = useState(0); // 折れ線で選んでいる点
   const [view, setView] = useState<[number, number]>([lo, hi]);
   const [logScale, setLogScale] = useState(true);
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
@@ -224,22 +229,19 @@ export function LutProfileEditor({
     if (pushHistory) setHistory((h) => [...h.slice(-(HISTORY_MAX - 1)), draftRef.current]);
     setDraft(next);
   }, []);
-  const editShapes = (fn: (s: Shape) => Shape, i = sel) => {
-    if (i === null) return;
-    edit({ ...draft, shapes: draft.shapes.map((s, k) => (k === i ? fn(s) : s)) });
-  };
+  /** 曲線（自由点 1 本）への編集。 */
+  const editCurve = (fn: (s: Shape) => Shape) => edit({ ...draft, shapes: [fn(draft.shapes[0])] });
+  /** 図形（はめ込み前）への編集。曲線は変えない。 */
+  const editStamp = (fn: (s: TrapShape) => Shape) => setStamp((cur) => (cur ? (fn(cur) as TrapShape) : cur));
   const undo = () => {
     if (history.length === 0) return;
     setDraft(history[history.length - 1]);
     setHistory(history.slice(0, -1));
   };
 
-  // 折れ線モード = 図形が「自由点 1 本」だけのとき。draft から導くので、元に戻すで図形へ戻れば自動で図形モードになる
-  const curveMode = draft.shapes.length === 1 && draft.shapes[0].kind === "points";
-  const activeIdx = curveMode ? 0 : sel;
-
-  const curveCache = useMemo(() => draft.shapes.map((s) => profilePoints([s], lo, hi)), [draft.shapes, lo, hi]);
   const composite = useMemo(() => profilePoints(draft.shapes, lo, hi), [draft.shapes, lo, hi]);
+  const stampExtent = useMemo(() => (stamp ? shapeExtent(stamp, lo, hi) : null), [stamp, lo, hi]);
+  const stampLine = useMemo(() => (stamp && stampExtent ? profilePoints([stamp], stampExtent[0], stampExtent[1]) : null), [stamp, stampExtent]);
 
   // ── 描画 ──
   useEffect(() => {
@@ -279,27 +281,35 @@ export function LutProfileEditor({
       ctx.stroke();
     };
     poly(composite, "#35d07f", 1.6);
-    if (activeIdx !== null && curveCache[activeIdx]) poly(curveCache[activeIdx], "#ffb454", 2);
-    if (activeIdx !== null && draft.shapes[activeIdx]) {
-      handlesOf(draft.shapes[activeIdx]).forEach((h) => {
-        const isSelPt = curveMode && h.id === `p${selPt}`;
-        ctx.fillStyle = isSelPt ? "#ffffff" : "#ffe0b0";
-        ctx.strokeStyle = "#b86a00";
-        ctx.lineWidth = isSelPt ? 2 : 1;
-        ctx.beginPath();
-        if (h.body) {
-          // 中央の移動の取っ手は菱形（◆）
-          const cx = toX(h.x);
-          const cy = toY(h.y);
-          ctx.moveTo(cx, cy - 7);
-          ctx.lineTo(cx + 7, cy);
-          ctx.lineTo(cx, cy + 7);
-          ctx.lineTo(cx - 7, cy);
-          ctx.closePath();
-        } else ctx.arc(toX(h.x), toY(h.y), isSelPt ? HANDLE_R + 2 : HANDLE_R, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      });
+    const drawHandle = (h: Handle, selected: boolean, orange: boolean) => {
+      ctx.fillStyle = selected ? "#ffffff" : orange ? "#ffe0b0" : "#c8f5de";
+      ctx.strokeStyle = orange ? "#b86a00" : "#1f7a4d";
+      ctx.lineWidth = selected ? 2 : 1;
+      ctx.beginPath();
+      if (h.body) {
+        // 中央の移動の取っ手は菱形（◆）
+        const cx = toX(h.x);
+        const cy = toY(h.y);
+        ctx.moveTo(cx, cy - 7);
+        ctx.lineTo(cx + 7, cy);
+        ctx.lineTo(cx, cy + 7);
+        ctx.lineTo(cx - 7, cy);
+        ctx.closePath();
+      } else ctx.arc(toX(h.x), toY(h.y), selected ? HANDLE_R + 2 : HANDLE_R, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    };
+    if (tool === "curve") {
+      // 折れ線の点
+      handlesOf(draft.shapes[0]).forEach((h) => drawHandle(h, h.id === `p${selPt}`, false));
+    } else if (stamp && stampExtent && stampLine) {
+      // 図形（はめ込み前）: はめ込む区間を薄く塗り、図形を点線で重ねる。曲線（緑）はそのまま
+      ctx.fillStyle = "#ffb45422";
+      ctx.fillRect(toX(stampExtent[0]), PAD_T, toX(stampExtent[1]) - toX(stampExtent[0]), PLOT_H);
+      ctx.setLineDash?.([5, 4]);
+      poly(stampLine, "#ffb454", 2);
+      ctx.setLineDash?.([]);
+      handlesOf(stamp).forEach((h) => drawHandle(h, false, true));
     }
     if (cursor) {
       ctx.strokeStyle = "#ffffff55";
@@ -308,7 +318,7 @@ export function LutProfileEditor({
       ctx.lineTo(toX(cursor.x), PAD_T + PLOT_H);
       ctx.stroke();
     }
-  }, [histogram, logScale, composite, curveCache, activeIdx, curveMode, selPt, draft.shapes, cursor, toX]);
+  }, [histogram, logScale, composite, tool, stamp, stampExtent, stampLine, selPt, draft.shapes, cursor, toX]);
 
   useEffect(() => {
     const cv = palRef.current;
@@ -398,28 +408,24 @@ export function LutProfileEditor({
     const r = el?.getBoundingClientRect();
     return [e.clientX - (r?.left ?? 0), e.clientY - (r?.top ?? 0)];
   };
+  /** 取っ手の当たり判定。折れ線の道具では折れ線の点、図形の道具では図形（はめ込み前）の取っ手。 */
   const hitHandle = (px: number, py: number): string | null => {
-    if (activeIdx === null || !draft.shapes[activeIdx]) return null;
-    for (const h of handlesOf(draft.shapes[activeIdx])) if (Math.hypot(toX(h.x) - px, toY(h.y) - py) <= HIT) return h.id;
+    const target = tool === "curve" ? draft.shapes[0] : stamp;
+    if (!target) return null;
+    for (const h of handlesOf(target)) if (Math.hypot(toX(h.x) - px, toY(h.y) - py) <= HIT) return h.id;
     return null;
   };
-  const hitCurve = (px: number, py: number): number | null => {
-    let best: number | null = null;
-    let bd = HIT;
-    curveCache.forEach((pts, i) => {
-      for (let k = 1; k < pts.length; k++) {
-        const d = distToSegment(px, py, toX(pts[k - 1].x), toY(pts[k - 1].y), toX(pts[k].x), toY(pts[k].y));
-        if (d < bd) {
-          bd = d;
-          best = i;
-        }
-      }
-    });
-    return best;
+  /** 線（曲線、図形の道具では図形の線）の近くか。 */
+  const hitLine = (px: number, py: number, pts: { x: number; y: number }[] | null): boolean => {
+    if (!pts) return false;
+    for (let k = 1; k < pts.length; k++) {
+      if (distToSegment(px, py, toX(pts[k - 1].x), toY(pts[k - 1].y), toX(pts[k].x), toY(pts[k].y)) < HIT) return true;
+    }
+    return false;
   };
   const clampY = (v: number) => Math.min(1, Math.max(0, v));
 
-  /** 折れ線モード: (x, y) に点を足す（x 順に並べる）。足した点の番号を返す。上限なら null。 */
+  /** 折れ線: (x, y) に点を足す（x 順に並べる）。足した点の番号を返す。上限なら null。 */
   const addPoint = (x: number, y: number): number | null => {
     const s0 = draftRef.current.shapes[0];
     if (!s0 || s0.kind !== "points" || s0.pts.length >= MAX_POINTS) return null;
@@ -433,63 +439,61 @@ export function LutProfileEditor({
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button === 2) return;
     const [px, py] = localPos(e, canvasRef.current);
+    const capture = () => canvasRef.current?.setPointerCapture?.(e.pointerId);
     const h = hitHandle(px, py);
+    if (tool === "shape") {
+      // 図形（はめ込み前）の操作。曲線は変えない
+      if (!stamp) return;
+      if (h === "body") dragRef.current = { kind: "sm", startX: fromX(px), orig: stamp };
+      else if (h !== null) dragRef.current = { kind: "sh", id: h };
+      else if (hitLine(px, py, stampLine)) dragRef.current = { kind: "sm", startX: fromX(px), orig: stamp };
+      else return;
+      capture();
+      return;
+    }
     if (h !== null) {
-      if (curveMode && h.startsWith("p")) setSelPt(Number(h.slice(1)));
-      const shape = activeIdx !== null ? draft.shapes[activeIdx] : null;
-      if (h === "body" && shape) {
-        // 中央の取っ手: 横のドラッグで図形ごと平行移動
-        dragRef.current = { kind: "move", startX: fromX(px), orig: shape, before: draft };
-      } else dragRef.current = { kind: "handle", id: h, before: draft };
-      canvasRef.current?.setPointerCapture?.(e.pointerId);
+      if (h.startsWith("p")) setSelPt(Number(h.slice(1)));
+      dragRef.current = { kind: "handle", id: h, before: draft };
+      capture();
       return;
     }
-    const c = hitCurve(px, py);
-    if (curveMode) {
-      // 折れ線モード: 曲線の線上を押すと、その位置に点を足して、そのままドラッグできる
-      if (c !== null) {
-        const x = Math.min(hi, Math.max(lo, fromX(px)));
-        const s0 = draft.shapes[0];
-        const idx = addPoint(x, evalShape(s0, x));
-        if (idx !== null) {
-          setSelPt(idx);
-          dragRef.current = { kind: "handle", id: `p${idx}`, before: draft };
-          canvasRef.current?.setPointerCapture?.(e.pointerId);
-        }
+    // 折れ線: 曲線の線上を押すと、その位置に点を足して、そのままドラッグできる
+    if (hitLine(px, py, composite)) {
+      const x = Math.min(hi, Math.max(lo, fromX(px)));
+      const idx = addPoint(x, evalShape(draft.shapes[0], x));
+      if (idx !== null) {
+        setSelPt(idx);
+        dragRef.current = { kind: "handle", id: `p${idx}`, before: draft };
+        capture();
       }
-      return;
     }
-    if (c !== null) {
-      setSel(c);
-      dragRef.current = { kind: "move", startX: fromX(px), orig: draft.shapes[c], before: draft };
-      canvasRef.current?.setPointerCapture?.(e.pointerId);
-    } else setSel(null);
   };
   const onPointerMove = (e: React.PointerEvent) => {
     const [px, py] = localPos(e, canvasRef.current);
     const x = fromX(px);
     setCursor({ x, y: profileAt(draft.shapes, x) });
     const d = dragRef.current;
-    if (!d || activeIdx === null) return;
-    const cur = draftRef.current;
-    if (d.kind === "move") {
-      const moved = translateShape(d.orig, x - d.startX);
-      setDraft({ ...cur, shapes: cur.shapes.map((s, i) => (i === activeIdx ? moved : s)) });
-    } else if (d.kind === "handle") {
-      const s = cur.shapes[activeIdx];
-      const hs = handlesOf(s).find((q) => q.id === d.id);
-      if (!hs) return;
-      let next: Shape = s;
-      if (s.kind === "points") {
-        const i = Number(d.id.slice(1));
-        const lx = i > 0 ? s.pts[i - 1].x : -Infinity;
-        const rx = i < s.pts.length - 1 ? s.pts[i + 1].x : Infinity;
-        next = { ...s, pts: s.pts.map((p, k) => (k === i ? { x: Math.min(rx, Math.max(lx, x)), y: clampY(fromY(py)) } : p)) };
-      } else {
-        next = moveTrapX(s, d.id, x);
+    if (!d) return;
+    if (d.kind === "sm") {
+      setStamp(translateShape(d.orig, x - d.startX) as TrapShape);
+    } else if (d.kind === "sh") {
+      setStamp((cur) => {
+        if (!cur) return cur;
+        const hs = handlesOf(cur).find((q) => q.id === d.id);
+        if (!hs) return cur;
+        let next: Shape = moveTrapX(cur, d.id, x);
         if (hs.height) next = setShapeHeight(next, clampY(fromY(py)));
-      }
-      setDraft({ ...cur, shapes: cur.shapes.map((q, i) => (i === activeIdx ? next : q)) });
+        return next as TrapShape;
+      });
+    } else if (d.kind === "handle") {
+      const cur = draftRef.current;
+      const s0 = cur.shapes[0];
+      if (s0.kind !== "points") return;
+      const i = Number(d.id.slice(1));
+      const lx = i > 0 ? s0.pts[i - 1].x : -Infinity;
+      const rx = i < s0.pts.length - 1 ? s0.pts[i + 1].x : Infinity;
+      const next: Shape = { ...s0, pts: s0.pts.map((p, k) => (k === i ? { x: Math.min(rx, Math.max(lx, x)), y: clampY(fromY(py)) } : p)) };
+      setDraft({ ...cur, shapes: [next] });
     }
   };
   const onPointerUp = (e: React.PointerEvent) => {
@@ -497,31 +501,17 @@ export function LutProfileEditor({
     if (!d) return;
     dragRef.current = null;
     canvasRef.current?.releasePointerCapture?.(e.pointerId);
-    if (d.kind === "move" || d.kind === "handle") setHistory((h) => [...h.slice(-(HISTORY_MAX - 1)), d.before]);
+    if (d.kind === "handle") setHistory((h) => [...h.slice(-(HISTORY_MAX - 1)), d.before]);
   };
   const onDoubleClick = (e: React.MouseEvent) => {
+    if (tool !== "curve") return;
     const [px, py] = localPos(e, canvasRef.current);
     if (hitHandle(px, py) !== null) return;
-    const x = Math.min(hi, Math.max(lo, fromX(px)));
-    if (curveMode) {
-      // 曲線から離れた所のダブルクリック = その位置に点を足す
-      if (hitCurve(px, py) === null) {
-        const idx = addPoint(x, fromY(py));
-        if (idx !== null) setSelPt(idx);
-      }
-      return;
+    // 曲線から離れた所のダブルクリック = その位置に点を足す
+    if (!hitLine(px, py, composite)) {
+      const idx = addPoint(Math.min(hi, Math.max(lo, fromX(px))), fromY(py));
+      if (idx !== null) setSelPt(idx);
     }
-    const s = sel !== null ? draft.shapes[sel] : null;
-    if (s && s.kind === "points" && hitCurve(px, py) === sel) {
-      const pts = [...s.pts, { x, y: clampY(fromY(py)) }].sort((a, b) => a.x - b.x);
-      editShapes(() => ({ ...s, pts }));
-      return;
-    }
-    // 何も無い所のダブルクリック = そこを中心に三角を足す
-    const w = span * 0.1;
-    const tri: TrapShape = { ...makeShape("triangle", lo, hi), x0: x - w, x1: x, x2: x, x3: x + w };
-    edit({ ...draft, shapes: [...draft.shapes, tri] });
-    setSel(draft.shapes.length);
   };
   const removePoint = (i: number) => {
     const s0 = draft.shapes[0];
@@ -531,9 +521,10 @@ export function LutProfileEditor({
   };
   const onContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
+    if (tool !== "curve") return;
     const [px, py] = localPos(e, canvasRef.current);
     const id = hitHandle(px, py);
-    if (curveMode && id !== null && id.startsWith("p")) removePoint(Number(id.slice(1)));
+    if (id !== null && id.startsWith("p")) removePoint(Number(id.slice(1)));
   };
 
   // ── ポインタ操作（色帯。段・なめらかで共通） ──
@@ -608,12 +599,12 @@ export function LutProfileEditor({
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
-      if ((e.key === "Delete" || e.key === "Backspace") && curveMode) {
+      if ((e.key === "Delete" || e.key === "Backspace") && tool === "curve") {
         e.preventDefault();
         removePoint(selPt);
-      } else if ((e.key === "Delete" || e.key === "Backspace") && sel !== null) {
+      } else if ((e.key === "Delete" || e.key === "Backspace") && tool === "shape" && stamp) {
         e.preventDefault();
-        removeShape();
+        setStamp(null);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         undo();
@@ -623,36 +614,14 @@ export function LutProfileEditor({
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const removeShape = () => {
-    if (sel === null) return;
-    edit({ ...draft, shapes: draft.shapes.filter((_, i) => i !== sel) });
-    setSel(null);
-  };
-  const addShape = (k: PresetKind) => {
-    // 表示中の範囲（ズームしていればその中）の中央に置く
-    const shape = makeShape(k, vlo, vhi);
-    edit({ ...draft, shapes: [...draft.shapes, shape] });
-    setSel(draft.shapes.length);
-  };
-  const toPoints = () => {
-    if (sel === null) return;
-    editShapes(() => flattenShapes([draft.shapes[sel]], lo, hi));
-  };
-  /** 全図形の合成を 1 本の折れ線にして、点を直接編集できるようにする（図形への復帰は「図形に戻す」か「元に戻す」）。 */
-  const enterCurve = () => {
-    if (curveMode) return;
-    setShapeSnapshot(draft.shapes);
-    edit({ ...draft, shapes: [flattenShapes(draft.shapes, lo, hi)] });
-    setSel(null);
-    setSelPt(0);
-    setConfirmLeave(false);
-  };
-  const leaveCurve = () => {
-    if (!shapeSnapshot) return;
-    edit({ ...draft, shapes: shapeSnapshot });
-    setShapeSnapshot(null);
-    setConfirmLeave(false);
-    setSel(null);
+  /** プリセットの図形を出す（いまの図形は置き換わる）。表示中の範囲の中央に置く。曲線は変えない。 */
+  const pickShape = (k: PresetKind) => setStamp(makeShape(k, vlo, vhi));
+  /** 図形の区間（Lower〜Upper）の曲線を、図形の値で置き換える。図形は残る（動かして別の区間にもはめ込める）。 */
+  const applyStamp = () => {
+    if (!stamp) return;
+    const c = draft.shapes[0];
+    if (c.kind !== "points") return;
+    edit({ ...draft, shapes: [fitShapeIntoCurve(c, stamp, lo, hi)] });
   };
   const setPoint = (i: number, patch: { x?: number; y?: number }) => {
     const s0 = draft.shapes[0];
@@ -666,10 +635,8 @@ export function LutProfileEditor({
   };
   const reset = () => {
     edit(defaultLut(draft.name, lo, hi, draft.axis.mode === "absolute" ? draft.axis : { mode: "absolute", unit }, basePalette ?? WHITE_PALETTE));
-    setSel(null);
     setSelBand(0);
-    setShapeSnapshot(null);
-    setConfirmLeave(false);
+    setSelPt(0);
   };
   const zoom = (f: number) => {
     const c = (vlo + vhi) / 2;
@@ -706,7 +673,6 @@ export function LutProfileEditor({
     }
   };
 
-  const s = sel !== null ? (draft.shapes[sel] ?? null) : null;
   const step = span / 200;
   const unitLabel = unit ? ` ${unit}` : "";
 
@@ -767,36 +733,25 @@ export function LutProfileEditor({
       <div
         data-testid="lut-editor-readout"
         style={{ ...muted, fontFamily: "ui-monospace, monospace", height: 16, lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
-        title={cursor ? undefined : t("lutEditor.hint")}
+        title={cursor ? undefined : tool === "shape" ? t("lutEditor.hintShape") : t("lutEditor.hint")}
       >
         {cursor
           ? `${nice(cursor.x)}${unitLabel} → ${mode === "tone" ? t("lutEditor.tone") : t("lutEditor.opacity")} ${cursor.y.toFixed(3)}`
-          : t("lutEditor.hint")}
+          : tool === "shape" ? t("lutEditor.hintShape") : t("lutEditor.hint")}
       </div>
 
-      {/* 編集の方式: 図形（三角など）／折れ線（点を直接）。折れ線は合成結果を 1 本にするので、図形へは「図形に戻す」か「元に戻す」で戻る */}
+      {/* 道具: 折れ線（既定。点を直接編集）／図形（はめ込み。図形を調整して、曲線の区間にはめ込む。操作中は曲線を変えない） */}
       <div style={row}>
         <span style={muted}>{t("lutEditor.editMode")}</span>
-        <button data-testid="lut-mode-shape" style={!curveMode ? btnOn : btn} disabled={curveMode && !shapeSnapshot} onClick={() => (curveMode ? setConfirmLeave(true) : undefined)}>
-          {t("lutEditor.modeShape")}
-        </button>
-        <button data-testid="lut-mode-curve" style={curveMode ? btnOn : btn} onClick={enterCurve}>
+        <button data-testid="lut-mode-curve" style={tool === "curve" ? btnOn : btn} onClick={() => setTool("curve")}>
           {t("lutEditor.modeCurve")}
         </button>
-        {confirmLeave && (
-          <span data-testid="lut-leave-confirm" style={{ ...muted, color: "#ffb454" }}>
-            {t("lutEditor.leaveConfirm")}{" "}
-            <button data-testid="lut-leave-yes" style={btn} onClick={leaveCurve}>
-              {t("lutEditor.leaveYes")}
-            </button>{" "}
-            <button data-testid="lut-leave-no" style={btn} onClick={() => setConfirmLeave(false)}>
-              {t("lutEditor.leaveNo")}
-            </button>
-          </span>
-        )}
+        <button data-testid="lut-mode-shape" style={tool === "shape" ? btnOn : btn} onClick={() => setTool("shape")}>
+          {t("lutEditor.modeShape")}
+        </button>
       </div>
 
-      {curveMode ? (
+      {tool === "curve" ? (
         <div data-testid="lut-curve-panel" style={panelBox}>
           {(() => {
             const s0 = draft.shapes[0];
@@ -823,7 +778,7 @@ export function LutProfileEditor({
                     data-testid="lut-curve-spline"
                     checked={s0.kind === "points" && !!s0.spline}
                     disabled={pts.length < 3}
-                    onChange={(e) => editShapes((q2) => (q2.kind === "points" ? { ...q2, spline: e.target.checked } : q2), 0)}
+                    onChange={(e) => editCurve((q2) => (q2.kind === "points" ? { ...q2, spline: e.target.checked } : q2))}
                   />{" "}
                   {t("lutEditor.spline")}
                 </label>
@@ -837,51 +792,47 @@ export function LutProfileEditor({
           <div style={row}>
             <span style={muted}>{t("lutEditor.addShape")}</span>
             {PRESET_KINDS.map((k) => (
-              <button key={k} data-testid={`lut-add-${k}`} style={btn} onClick={() => addShape(k)}>
+              <button key={k} data-testid={`lut-add-${k}`} style={btn} onClick={() => pickShape(k)}>
                 {t(`lutEditor.preset.${k}`)}
               </button>
             ))}
           </div>
 
-          {s ? (
+          {stamp && stampExtent ? (
             <div data-testid="lut-shape-panel" style={panelBox}>
               <div style={row}>
-                <NumField id="level" label="Level" value={shapeLevel(s)} step={step} onCommit={(v) => editShapes((q) => setShapeLevel(q, v))} />
-                <NumField id="lower" label="Lower" value={shapeLower(s)} step={step} onCommit={(v) => editShapes((q) => setShapeLower(q, v))} />
-                <NumField id="upper" label="Upper" value={shapeUpper(s)} step={step} onCommit={(v) => editShapes((q) => setShapeUpper(q, v))} />
-                <NumField id="height" label="Height" value={shapeHeight(s)} step={0.05} onCommit={(v) => editShapes((q) => setShapeHeight(q, v))} />
+                <NumField id="level" label="Level" value={shapeLevel(stamp)} step={step} onCommit={(v) => editStamp((q) => setShapeLevel(q, v))} />
+                <NumField id="lower" label="Lower" value={shapeLower(stamp)} step={step} onCommit={(v) => editStamp((q) => setShapeLower(q, v))} />
+                <NumField id="upper" label="Upper" value={shapeUpper(stamp)} step={step} onCommit={(v) => editStamp((q) => setShapeUpper(q, v))} />
+                <NumField id="height" label="Height" value={shapeHeight(stamp)} step={0.05} onCommit={(v) => editStamp((q) => setShapeHeight(q, v))} />
               </div>
               <div style={row}>
-                <NumField id="rise" label={t("lutEditor.riseWidth")} value={riseWidth(s)} step={step} onCommit={(v) => editShapes((q) => setRiseWidth(q, v))} />
-                <NumField id="fall" label={t("lutEditor.fallWidth")} value={fallWidth(s)} step={step} onCommit={(v) => editShapes((q) => setFallWidth(q, v))} />
-                {s.kind === "trap" ? (
-                  <>
-                    <select
-                      data-testid="lut-shape-edge"
-                      value={s.edge}
-                      style={input}
-                      onChange={(e) => editShapes((q) => (q.kind === "trap" ? { ...q, edge: e.target.value === "sigmoid" ? "sigmoid" : "linear" } : q))}
-                    >
-                      <option value="linear">{t("lutEditor.edgeLinear")}</option>
-                      <option value="sigmoid">{t("lutEditor.edgeSigmoid")}</option>
-                    </select>
-                    <label style={muted}>
-                      <input
-                        type="checkbox"
-                        data-testid="lut-shape-invert"
-                        checked={s.invert}
-                        onChange={(e) => editShapes((q) => (q.kind === "trap" ? { ...q, invert: e.target.checked } : q))}
-                      />{" "}
-                      {t("lutEditor.invert")}
-                    </label>
-                    <button data-testid="lut-shape-to-points" style={btn} onClick={toPoints}>
-                      {t("lutEditor.toPoints")}
-                    </button>
-                  </>
-                ) : null}
-                <button data-testid="lut-shape-delete" style={btn} onClick={removeShape}>
-                  {t("lutEditor.deleteShape")}
+                <NumField id="rise" label={t("lutEditor.riseWidth")} value={riseWidth(stamp)} step={step} onCommit={(v) => editStamp((q) => setRiseWidth(q, v))} />
+                <NumField id="fall" label={t("lutEditor.fallWidth")} value={fallWidth(stamp)} step={step} onCommit={(v) => editStamp((q) => setFallWidth(q, v))} />
+                <select
+                  data-testid="lut-shape-edge"
+                  value={stamp.edge}
+                  style={input}
+                  onChange={(e) => editStamp((q) => ({ ...q, edge: e.target.value === "sigmoid" ? "sigmoid" : "linear" }))}
+                >
+                  <option value="linear">{t("lutEditor.edgeLinear")}</option>
+                  <option value="sigmoid">{t("lutEditor.edgeSigmoid")}</option>
+                </select>
+                <label style={muted}>
+                  <input type="checkbox" data-testid="lut-shape-invert" checked={stamp.invert} onChange={(e) => editStamp((q) => ({ ...q, invert: e.target.checked }))} />{" "}
+                  {t("lutEditor.invert")}
+                </label>
+              </div>
+              <div style={row}>
+                <button data-testid="lut-stamp-apply" style={btnOn} onClick={applyStamp}>
+                  {t("lutEditor.stampApply")}
                 </button>
+                <button data-testid="lut-stamp-discard" style={btn} onClick={() => setStamp(null)}>
+                  {t("lutEditor.stampDiscard")}
+                </button>
+                <span style={muted} data-testid="lut-stamp-interval">
+                  {t("lutEditor.stampInterval", { from: nice(stampExtent[0]), to: nice(stampExtent[1]) })}
+                </span>
               </div>
             </div>
           ) : (
@@ -976,11 +927,12 @@ export function LutProfileEditor({
           palette: draft.palette.smooth ? "gradient" : "bands",
           bounds: draft.palette.bounds,
           colors: draft.palette.colors,
-          curve: curveMode,
+          curve: tool === "curve",
+          tool,
+          stamp: !!stamp,
           points: draft.shapes[0]?.kind === "points" ? draft.shapes[0].pts.length : 0,
           selPt,
           selBand,
-          sel,
           colorAtLo: colorAt(draft.palette, lo, lo, hi),
         })}
       </span>
