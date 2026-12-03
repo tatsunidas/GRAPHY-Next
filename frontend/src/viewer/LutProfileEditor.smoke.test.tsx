@@ -337,4 +337,23 @@ describe("LutProfileEditor（煙テスト）", () => {
     expect(state().curve).toBe(false);
     expect(state().shapes).toBe(2);
   });
+
+  it("グラデーション → 段 → グラデーションに戻しても色の点は増えず、つまみのドラッグは 1 つの点が動く（重なった組にならない）", async () => {
+    await open("HU", grayGradient(LO, HI));
+    await choose("lut-palette-mode", "bands");
+    expect(state().bands).toBe(16);
+    await choose("lut-palette-mode", "gradient");
+    expect(state().palette).toBe("gradient");
+    expect(state().bands).toBe(16); // 32 点にならない
+    const before = state().bounds.slice();
+    const i = 5;
+    const x0 = px(before[i]);
+    await pptr("pointerdown", x0);
+    await pptr("pointermove", x0 + 20);
+    await pptr("pointerup", x0 + 20);
+    const after = state().bounds;
+    expect(after.length).toBe(16); // 増えない
+    expect(after[i] - before[i]).toBeGreaterThan(100); // 20 px ≒ 148 動く
+    expect(after.filter((_, k) => k !== i)).toEqual(before.filter((_, k) => k !== i)); // 他の点は動かない
+  });
 });

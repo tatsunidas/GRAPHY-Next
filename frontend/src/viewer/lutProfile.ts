@@ -580,9 +580,19 @@ export function toBands(p: Palette, lo: number, hi: number, n = 16): BandPalette
   return { bounds, colors };
 }
 
-/** 帯 → グラデーション（見た目を保つ。帯の切れ目は急な変化になる）。グラデーションならそのまま。 */
+/**
+ * 帯 → グラデーション。**帯ごとに色の点を 1 つ**（帯の中央）置き、点の間をなめらかにつなぐ（帯の切れ目は混ざる）。
+ * 帯の切れ目に点を 2 つずつ置くと、重なった組が動かしにくい（動かしても増えたように見える）ので使わない。
+ * 帯が 32 を超えるときだけ、見た目を保つ間引きにする。グラデーションならそのまま。
+ */
 export function toGradient(p: Palette, lo: number, hi: number): GradientPalette {
   if (isGradient(p)) return p;
+  if (p.colors.length <= MAX_STOPS) {
+    const edges = [lo, ...p.bounds.map((b) => Math.min(hi, Math.max(lo, b))), hi];
+    const stops = p.colors.map((color, i) => ({ x: (edges[i] + edges[i + 1]) / 2, color }));
+    // 1 帯だけのときは、範囲の両端に同じ色の 2 点（点が 2 つ未満にならないように）
+    return stops.length >= 2 ? { mode: "gradient", stops } : { mode: "gradient", stops: [{ x: lo, color: p.colors[0] }, { x: hi, color: p.colors[0] }] };
+  }
   const eps = epsOf(lo, hi);
   const xs = uniqSorted([lo, hi, ...p.bounds.flatMap((b) => [b - eps, b]).filter((x) => x > lo && x < hi)]);
   return gradientFromSamples(xs.map((x) => ({ x, c: colorAt(p, x) })));
