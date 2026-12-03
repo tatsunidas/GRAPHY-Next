@@ -423,4 +423,98 @@ describe("LutProfileEditor（煙テスト）", () => {
     for (const x of [100, 300, 450, 700, 900]) expect(Math.abs(profileAt(last!.shapes, x) - profileAt(legacy.shapes, x))).toBeLessThan(0.01);
     expect(last!.id).toBe("legacy01"); // 同じ LUT として開く（保存し直すまで元の保存は変わらない）
   });
+
+  // ───────── 矩形: 左右の辺は垂直のまま、辺のドラッグで幅を決める ─────────
+
+  const field = (id: string) => Number((q(`lut-field-${id}`) as HTMLInputElement).value);
+  async function pickRect() {
+    await open();
+    await click("lut-mode-shape");
+    await click("lut-add-rectangle"); // 範囲の中央 1000 ± 800（辺 200 と 1800）、高さ 1
+  }
+
+  it("矩形: 右の辺の取っ手を動かすと Upper だけが変わり、辺は垂直のまま（立ち上がり幅・降下幅は 0）", async () => {
+    await pickRect();
+    expect([field("lower"), field("upper")]).toEqual([200, 1800]);
+    await ptr("pointerdown", px(1800), py(0.5));
+    await ptr("pointermove", px(2400), py(0.5));
+    await ptr("pointerup", px(2400), py(0.5));
+    expect(Math.abs(field("upper") - 2400)).toBeLessThan(8);
+    expect(field("lower")).toBe(200);
+    expect([field("rise"), field("fall")]).toEqual([0, 0]); // 垂直のまま
+    expect(field("height")).toBe(1);
+  });
+
+  it("矩形: 辺の線の途中（取っ手でない高さ）をつかんでも辺が動く。左右どちらの辺でも", async () => {
+    await pickRect();
+    await ptr("pointerdown", px(200), py(0.8)); // 左の辺の上のほう（取っ手は高さ 0.5）
+    await ptr("pointermove", px(-200), py(0.8));
+    await ptr("pointerup", px(-200), py(0.8));
+    expect(Math.abs(field("lower") - -200)).toBeLessThan(8);
+    expect(field("upper")).toBe(1800);
+    await ptr("pointerdown", px(1800), py(0.15)); // 右の辺の下のほう
+    await ptr("pointermove", px(2000), py(0.15));
+    await ptr("pointerup", px(2000), py(0.15));
+    expect(Math.abs(field("upper") - 2000)).toBeLessThan(8);
+    expect([field("rise"), field("fall")]).toEqual([0, 0]);
+  });
+
+  it("矩形: 左の辺を右の辺より右へ動かすと、幅 0 で止まる（辺は交差しない）。右の辺も同様", async () => {
+    await pickRect();
+    await ptr("pointerdown", px(200), py(0.5));
+    await ptr("pointermove", px(3000), py(0.5));
+    await ptr("pointerup", px(3000), py(0.5));
+    expect(field("lower")).toBe(1800);
+    expect(field("upper")).toBe(1800);
+  });
+
+  it("矩形: 右の辺を左の辺より左へ動かすと、幅 0 で止まる", async () => {
+    await pickRect();
+    await ptr("pointerdown", px(1800), py(0.5));
+    await ptr("pointermove", px(-900), py(0.5));
+    await ptr("pointerup", px(-900), py(0.5));
+    expect(field("upper")).toBe(200);
+    expect(field("lower")).toBe(200);
+  });
+
+  it("矩形: 上の中央の取っ手で高さが変わる。◆は平行移動（辺は垂直のまま）", async () => {
+    await pickRect();
+    await ptr("pointerdown", px(1000), py(1));
+    await ptr("pointermove", px(1000), py(0.4));
+    await ptr("pointerup", px(1000), py(0.4));
+    expect(Math.abs(field("height") - 0.4)).toBeLessThan(0.02);
+    const h = field("height");
+    await ptr("pointerdown", px(1000), py(h / 2)); // ◆
+    await ptr("pointermove", px(1500), py(h / 2));
+    await ptr("pointerup", px(1500), py(h / 2));
+    expect(Math.abs(field("lower") - 700)).toBeLessThan(8);
+    expect(Math.abs(field("upper") - 2300)).toBeLessThan(8);
+    expect([field("rise"), field("fall")]).toEqual([0, 0]);
+  });
+
+  it("矩形: 立ち上がり幅を入れると台形になり、取っ手は足・肩の取っ手に変わる（肩を動かすと立ち上がり幅が変わる）", async () => {
+    await pickRect();
+    await typeNumber("lut-field-rise", 100); // x0 = 200 - 100 = 100（x1 = 200 のまま）
+    expect(field("rise")).toBe(100);
+    await ptr("pointerdown", px(200), py(1)); // 左の肩（x1, 高さ 1）の取っ手
+    await ptr("pointermove", px(500), py(1));
+    await ptr("pointerup", px(500), py(1));
+    expect(field("rise")).toBeGreaterThan(250); // 肩が動いて、立ち上がり幅が広がった（矩形の辺の動きなら 0 のまま）
+  });
+
+  it("矩形: 辺を動かして［はめ込む］と、曲線の区間の端は垂直な段になる（区間の外は曲線のまま）", async () => {
+    await pickRect();
+    await ptr("pointerdown", px(1800), py(0.5));
+    await ptr("pointermove", px(2400), py(0.5));
+    await ptr("pointerup", px(2400), py(0.5));
+    const hiEdge = field("upper");
+    const loEdge = field("lower");
+    await click("lut-stamp-apply");
+    const f = (x: number) => profileAt(last!.shapes, x);
+    expect(f((loEdge + hiEdge) / 2)).toBeCloseTo(1, 6);
+    expect(f(hiEdge - 1)).toBeCloseTo(1, 6);
+    expect(f(hiEdge + 1)).toBeCloseTo((hiEdge + 1 + 1000) / 4000, 2); // 辺のすぐ外は曲線の値（段）
+    expect(f(loEdge - 1)).toBeCloseTo((loEdge - 1 + 1000) / 4000, 2);
+  });
 });
+

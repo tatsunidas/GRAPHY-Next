@@ -564,13 +564,21 @@ async function main(): Promise<void> {
         const dxv = (54 / 540) * span3;
         const lowerNow = Number(await v3d.getByTestId("lut-field-lower").inputValue());
         check(Math.abs(lowerNow - (L2 + dxv)) < dxv * 0.03, `◆の横ドラッグで図形が +10%（54 px）動いた（Lower ${lowerNow.toFixed(1)}、期待 ${(L2 + dxv).toFixed(1)}）`);
+        // 矩形の右の辺を、**線の途中（高さ 0.8。取っ手は 0.5）**でつかんで横へ動かす: 辺は垂直のまま、幅が広がる
+        const rEdge = U2 + dxv;
+        await dragOn(v3d, "lut-editor-canvas", [PX(rEdge, lo3, hi3), PY(0.8)], [PX(rEdge, lo3, hi3) + 27, PY(0.8)]);
+        await v3d.waitForTimeout(300);
+        const upperNow = Number(await v3d.getByTestId("lut-field-upper").inputValue());
+        const dEdge = (27 / 540) * span3;
+        check(Math.abs(upperNow - (rEdge + dEdge)) < dEdge * 0.05, `矩形: 右の辺（線の途中）のドラッグで Upper が +${dEdge.toFixed(1)}（実測 ${(upperNow - rEdge).toFixed(1)}）`);
+        check(Number(await v3d.getByTestId("lut-field-rise").inputValue()) === 0 && Number(await v3d.getByTestId("lut-field-fall").inputValue()) === 0, "矩形: 辺は垂直のまま（立ち上がり幅・降下幅は 0）");
         await v3d.screenshot({ path: path.join(OUT_DIR, "3d-stamp-before-apply.png") });
         const during = (await lut3d())!;
         check(JSON.stringify(during.rgba) === JSON.stringify(zeroed.rgba), "図形の操作中（選ぶ・数値・◆のドラッグ）は、曲線（3D の不透明度）は変わらない");
         await v3d.getByTestId("lut-stamp-apply").click();
         await raf(v3d);
         await v3d.waitForTimeout(400);
-        judgeAlpha("［はめ込む］で、動かした区間（+10%）だけが 255 になる（外は 0 のまま）", (await lut3d())!, L2 + dxv, U2 + dxv);
+        judgeAlpha("［はめ込む］で、動かした区間（+10%、右の辺を広げた幅）だけが 255 になる（外は 0 のまま）", (await lut3d())!, L2 + dxv, U2 + dxv + dEdge);
         await v3d.getByTestId("lut-mode-curve").click();
 
         // C. 色を「段」に切り替えても、境界・つまみは変わらない。帯の中央を横にドラッグすると、幅を保って動く
