@@ -356,4 +356,29 @@ describe("LutProfileEditor（煙テスト）", () => {
     expect(after[i] - before[i]).toBeGreaterThan(100); // 20 px ≒ 148 動く
     expect(after.filter((_, k) => k !== i)).toEqual(before.filter((_, k) => k !== i)); // 他の点は動かない
   });
+
+  it("グラデーションのつまみの上でダブルクリックしても点は増えない。点の無い所のダブルクリックは足す（従来どおり）", async () => {
+    await open("HU", grayGradient(LO, HI));
+    await choose("lut-palette-mode", "bands");
+    await choose("lut-palette-mode", "gradient");
+    const b = state().bounds.slice();
+    expect(state().bands).toBe(16);
+    await pdbl(px(b[5])); // つまみの真上
+    await pdbl(px(b[5]) + 6); // つまみの近く
+    expect(state().bands).toBe(16);
+    await pdbl(px((b[2] + b[3]) / 2)); // つまみの間
+    expect(state().bands).toBe(17);
+  });
+
+  it("つまみをドラッグした直後のダブルクリック（つかみ直し）でも、点は増えない", async () => {
+    await open("HU", grayGradient(LO, HI));
+    await pdbl(px(2000)); // 点を 3 つにする（真ん中）
+    expect(state().bands).toBe(3);
+    const x0 = px(state().bounds[1]);
+    await pptr("pointerdown", x0);
+    await pptr("pointermove", x0 + 30);
+    await pptr("pointerup", x0 + 30);
+    await pdbl(x0 + 200); // つまみから離れた所でも、ドラッグの直後のダブルクリックは足さない
+    expect(state().bands).toBe(3);
+  });
 });

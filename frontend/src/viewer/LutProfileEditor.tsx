@@ -201,6 +201,7 @@ export function LutProfileEditor({
   const dragRef = useRef<Drag | null>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const palDragAt = useRef(0); // 色の点・帯のドラッグを始めた時刻（つかみ直しのダブルクリックで、点を足さないため）
 
   const [vlo, vhi] = view;
   const vspan = vhi - vlo > 0 ? vhi - vlo : 1;
@@ -562,6 +563,7 @@ export function LutProfileEditor({
     const [px] = localPos(e, palRef.current);
     const p = draft.palette;
     const capture = () => {
+      palDragAt.current = Date.now();
       setHistory((h) => [...h.slice(-(HISTORY_MAX - 1)), draft]);
       palRef.current?.setPointerCapture?.(e.pointerId);
     };
@@ -619,6 +621,9 @@ export function LutProfileEditor({
     const [px] = localPos(e, palRef.current);
     const x = Math.min(hi, Math.max(lo, fromX(px)));
     const p = draft.palette;
+    // 点・境界をつかみ直すつもりのダブルクリック（ドラッグの直後・つまみの上）では、足さない（足すと、動かしたはずが増える）
+    if (Date.now() - palDragAt.current < 700) return;
+    if (isGradient(p) ? p.stops.some((q) => Math.abs(toX(q.x) - px) <= 10) : p.bounds.some((b) => Math.abs(toX(b) - px) <= 8)) return;
     if (isGradient(p)) {
       const next = addStop(p, x);
       if (next !== p) {
