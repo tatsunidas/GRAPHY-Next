@@ -594,13 +594,23 @@ describe("グラデーションの色", () => {
     p = removeStop(removeStop(p, 1), 0);
     expect(p.stops.length).toBe(2); // 2 点より減らない
   });
-  it("帯 ⇄ グラデーションの変換で、見た目（各位置の色）が近い。帯の切れ目は保たれる", () => {
+  it("帯 → グラデーション: 帯ごとに色の点が 1 つ（帯の中央）。重なった点の組にならない。帯の中央の色は保たれる", () => {
     const bands: BandPalette = { bounds: [100], colors: [[255, 0, 0], [0, 0, 255]] };
     const gr = toGradient(bands, 0, 200);
+    expect(gr.stops.map((q) => q.x)).toEqual([50, 150]);
     expect(colorAt(gr, 50)).toEqual([255, 0, 0]);
     expect(colorAt(gr, 150)).toEqual([0, 0, 255]);
-    expect(colorAt(gr, 99)).toEqual([255, 0, 0]);
-    expect(colorAt(gr, 101)).toEqual([0, 0, 255]);
+    expect(colorAt(gr, 100)).toEqual([128, 0, 128]); // 切れ目は混ざる
+    // 16 帯 → 16 点。点どうしの間隔が帯の幅（広がっていて、ほぼ重ならない）
+    const g16 = toBands(grayGradient(0, 1600), 0, 1600, 16);
+    const s16 = toGradient(g16, 0, 1600).stops;
+    expect(s16.length).toBe(16);
+    for (let i = 1; i < s16.length; i++) expect(s16[i].x - s16[i - 1].x).toBeCloseTo(100, 9);
+    // 帯 → グラデーション → 帯 → グラデーションを繰り返しても、点が増えない
+    let cur: Palette = g16;
+    for (let k = 0; k < 4; k++) cur = toBands(toGradient(cur, 0, 1600), 0, 1600, 16);
+    expect(toGradient(cur, 0, 1600).stops.length).toBe(16);
+    expect(toGradient({ bounds: [], colors: [[9, 9, 9]] }, 0, 10).stops.length).toBe(2); // 1 帯だけでも 2 点以上
     const back = toBands(grayGradient(0, 160), 0, 160, 16);
     expect(back.colors.length).toBe(16);
     expect(back.colors[0][0]).toBeLessThan(back.colors[15][0]);
