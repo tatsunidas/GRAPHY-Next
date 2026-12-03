@@ -683,6 +683,7 @@ export const en: Record<string, string> = {
   "viewer3d.transfer": "Transfer function",
   "viewer3d.lut": "LUT…",
   "viewer3d.opacityCurveBtn": "Opacity curve…",
+  "viewer3d.toneCurveBtn": "Tone curve…",
   "viewer3d.clip": "Clip box",
   "viewer3d.clipOn": "cropped",
   "viewer3d.clipApply": "Apply crop",

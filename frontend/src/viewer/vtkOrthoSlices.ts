@@ -33,6 +33,8 @@ export function createOrthoSlices(
   imageData: Any,
   render: () => void,
   opts: { center: number; width: number },
+  /** volume と共有する色関数。渡すと、W/L・組み込み LUT・自作 LUT がすべてこの色関数を通して Ortho にも効く（Slab と同じ）。 */
+  ctf?: Any,
 ): OrthoSlices {
   const dims = imageData.getDimensions() as number[];
   const mappers: Any[] = [];
@@ -49,6 +51,10 @@ export function createOrthoSlices(
     a.setMapper(m);
     a.getProperty().setColorWindow(opts.width);
     a.getProperty().setColorLevel(opts.center);
+    if (ctf) {
+      a.getProperty().setRGBTransferFunction(0, ctf);
+      a.getProperty().setUseLookupTableScalarRange(true);
+    }
     a.setVisibility(false);
     renderer.addActor(a);
     mappers.push(m);

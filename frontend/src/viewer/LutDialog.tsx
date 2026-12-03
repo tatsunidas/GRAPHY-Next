@@ -459,7 +459,7 @@ function LutRow({
 // ── スタイル定数 ────────────────────────────────────────────────
 
 const tabBase: React.CSSProperties = { padding: "3px 10px", fontSize: 11, borderRadius: 4, border: "1px solid #3a4252", cursor: "pointer" };
-const tabOn: React.CSSProperties = { ...tabBase, background: "#0b5cad", borderColor: "#0b5cad", color: "#fff" };
+const tabOn: React.CSSProperties = { ...tabBase, background: "#0b5cad", border: "1px solid #0b5cad", color: "#fff" };
 const tabOff: React.CSSProperties = { ...tabBase, background: "#2a3242", color: "#c0cad8" };
 
 const btnStyle: React.CSSProperties = {

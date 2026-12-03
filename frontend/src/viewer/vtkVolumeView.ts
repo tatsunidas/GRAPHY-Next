@@ -18,7 +18,7 @@
  * vtk.js の型宣言が無いモジュールは `viewer/vtkModules.d.ts` で ambient 宣言している（any 扱い）。
  */
 import type { UserLut } from "./lutProfile";
-import { ctfPoints3D, otfPoints3D } from "./lutProfile";
+import { ctfPoints3D, ctfPointsTone, otfPoints3D } from "./lutProfile";
 import { cache, CONSTANTS } from "@cornerstonejs/core";
 import vtkImageData from "@kitware/vtk.js/Common/DataModel/ImageData";
 import vtkPlane from "@kitware/vtk.js/Common/DataModel/Plane";
@@ -605,12 +605,22 @@ export function createVtkVolumeView(
   const rebuildUser = () => {
     if (!userLut) return;
     const [lo, hi] = range;
-    const c = ctfPoints3D(userLut, lo, hi);
-    ctf.removeAllPoints();
-    for (let i = 0; i < c.length; i += 4) ctf.addRGBPoint(c[i], c[i + 1], c[i + 2], c[i + 3]);
-    const o = otfPoints3D(userLut, lo, hi);
-    otf.removeAllPoints();
-    for (let i = 0; i < o.length; i += 2) otf.addPoint(o[i], Math.max(0, Math.min(1, o[i + 1] * opacityScale)));
+    if (mode === "VR") {
+      // VR: 色 = 色帯、不透明度 = カーブ
+      const c = ctfPoints3D(userLut, lo, hi);
+      ctf.removeAllPoints();
+      for (let i = 0; i < c.length; i += 4) ctf.addRGBPoint(c[i], c[i + 1], c[i + 2], c[i + 3]);
+      const o = otfPoints3D(userLut, lo, hi);
+      otf.removeAllPoints();
+      for (let i = 0; i < o.length; i += 2) otf.addPoint(o[i], Math.max(0, Math.min(1, o[i + 1] * opacityScale)));
+    } else {
+      // MIP・MinIP・Ortho・Slab: 不透明度を持たない画像。カーブは階調（輝度の変換）として働き、変換後の値で色を引く（2D と同じ）。
+      // 不透明度は各モードの従来の既定（MIP は全面不透明、MinIP は背景を透過）。
+      const c = ctfPointsTone(userLut, lo, hi);
+      ctf.removeAllPoints();
+      for (let i = 0; i < c.length; i += 4) ctf.addRGBPoint(c[i], c[i + 1], c[i + 2], c[i + 3]);
+      setModeOpacity(otf, mode, lo, hi, range, opacityScale);
+    }
   };
   const applyBlend = () => {
     if (mode === "MIP") mapper.setBlendModeToMaximumIntensity();
@@ -627,7 +637,7 @@ export function createVtkVolumeView(
   };
 
   // Ortho（3 直交スライス）。初期は非表示。VR/MIP/MinIP と排他で表示切替。
-  const ortho: OrthoSlices = createOrthoSlices(renderer, imageData, render, { center, width });
+  const ortho: OrthoSlices = createOrthoSlices(renderer, imageData, render, { center, width }, ctf);
 
   // SLAB（Slab MIP・カメラ固定スラブ）。初期は非表示。色 TF は volume と共有（W/L・LUT 追従）。
   const slabParams: VtkSlabParams = { thicknessMm: defaultSlabThickness("MIP"), projection: "MIP" };
@@ -677,11 +687,6 @@ export function createVtkVolumeView(
     if (stopSpinLoop()) notifyState();
     mode = next;
     customOpacity = null;
-    if (userLut) {
-      // 自作 LUT も手動の不透明度カーブと同じく、モード変更で解除する（MIP/MinIP の TF を正しく当てるため）
-      userLut = null;
-      presetActive = false;
-    }
     const isOrtho = next === "ORTHO";
     const isSlab = next === "SLAB";
     try {
@@ -703,6 +708,8 @@ export function createVtkVolumeView(
       /* ignore */
     }
     slab.setVisible(isSlab);
+    // 自作 LUT はモードを変えても外さない（モードごとの意味 — VR は色＋不透明度、他は階調＋色 — で組み直す）
+    rebuildUser();
     // SLAB は回転=カメラ周回に固定（Actor 回転だとスラブ面とボリュームの幾何がずれる）。
     installManipulators?.();
     if (isSlab) {

@@ -766,10 +766,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
   const onMode = (next: VtkRenderMode) => {
     setMode(next);
-    setUserLutName(null); // モード変更で自作 LUT（不透明度カーブ）は解除（view 側も applyPreset(null) で解除される）
     // VR プリセットは VR 専用。モード変更時は解除してから切替（MIP/MinIP の TF を正しく適用）。
+    // 自作 LUT は外さない（view 側がモードごとの意味で組み直す: VR は色＋不透明度、他は階調＋色）。
     setPresetName("none");
-    viewRef.current?.applyPreset(null);
+    if (!userLutName || presetName !== "none") viewRef.current?.applyPreset(null);
     viewRef.current?.setMode(next);
     if (next === "ORTHO") viewRef.current?.setOrthoPositions(orthoPos.x, orthoPos.y, orthoPos.z);
   };
@@ -980,7 +980,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             <div style={centerMark} data-testid="viewer3d-slab-center-mark" aria-hidden />
           )}
           {phase === "ready" && viewRef.current && (
-            <ViewInfoOverlay view={viewRef.current} lutName={lutName} />
+            <ViewInfoOverlay view={viewRef.current} lutName={userLutName ?? lutName} />
           )}
           {phase === "ready" && viewRef.current && (
             <Viewer3DCinematicOverlay
@@ -1175,7 +1175,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 {userLutName ? `: ${userLutName}` : lutName ? `: ${lutName.replace(/_/g, " ")}` : ""}
               </button>
               <button data-testid="viewer3d-opacity-curve-button" style={resetBtn} onClick={() => setLutOpen("advanced")}>
-                {t("viewer3d.opacityCurveBtn")}
+                {mode === "VR" ? t("viewer3d.opacityCurveBtn") : t("viewer3d.toneCurveBtn")}
               </button>
             </div>
 
@@ -1269,7 +1269,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           onClose={() => setLutOpen(false)}
           initialTab={lutOpen}
           advanced={{
-            mode: "opacity",
+            // VR は不透明度カーブ。MIP・MinIP・Ortho・Slab は不透明度を持たないので階調カーブ（2D と同じ）
+            mode: mode === "VR" ? "opacity" : "tone",
             // 開いただけでは見え方を変えない（適用中の LUT・プリセットを、既定の白い階調で上書きしない）。
             applyOnOpen: false,
             canSeries: false,

@@ -336,6 +336,10 @@ export function LutProfileEditor({
         ctx.fillStyle = toHex(p.colors[i]);
         ctx.fillRect(a, PAL_Y0, b - a, PAL_Y1 - PAL_Y0);
       }
+      // 帯の枠線（帯の色が背景と同じ（黒など）でも、帯の範囲が見えるように）
+      ctx.strokeStyle = "#7d8a97";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(a + 0.5, PAL_Y0 + 0.5, b - a - 1, PAL_Y1 - PAL_Y0 - 1);
       const cx = (a + b) / 2;
       if (i === selBand) {
         // 選択中: 二重枠（外が白・内が黒）と、上の▼
@@ -369,7 +373,8 @@ export function LutProfileEditor({
         const mx = toX(centers[i]);
         if (mx >= x0 - 4 && mx <= x1 + 4) {
           ctx.fillStyle = toHex(p.colors[i]);
-          ctx.strokeStyle = i === selBand ? "#ffffff" : "#0b0e11";
+          // 縁は常に明るい色（色が背景と同じでも、色の中心の目印が見える）。選択中は太いオレンジ
+          ctx.strokeStyle = i === selBand ? "#ffb454" : "#e6eaee";
           ctx.lineWidth = i === selBand ? 2 : 1;
           ctx.beginPath();
           ctx.moveTo(mx, PAL_Y1 + 1);
@@ -952,7 +957,7 @@ export function LutProfileEditor({
           <option value="absolute">{unit ? t("lutEditor.axisAbsoluteUnit", { unit }) : t("lutEditor.axisAbsolute")}</option>
           <option value="relative">{t("lutEditor.axisRelative")}</option>
         </select>
-        <button data-testid="lut-save" style={{ ...btn, background: "#0b5cad", borderColor: "#0b5cad", color: "#fff" }} disabled={draft.name.trim() === ""} onClick={() => void doSave(false)}>
+        <button data-testid="lut-save" style={{ ...btnOn }} disabled={draft.name.trim() === ""} onClick={() => void doSave(false)}>
           {t("lutEditor.save")}
         </button>
         <button data-testid="lut-save-as" style={btn} disabled={draft.name.trim() === ""} onClick={() => void doSave(true)}>
