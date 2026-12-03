@@ -1,0 +1,176 @@
+// @vitest-environment jsdom
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+// LUT ダイアログの DOM 煙テスト: 詳細設定の無い呼び出し（フュージョン等）はタブを出さない／詳細設定のタブで
+// 三角を足すと適用先へ絶対値の LUT と範囲が届く／自作 LUT の行を適用すると、適用先の範囲へ換算されて届く／削除。
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { I18nProvider } from "../i18n/i18n";
+import { defaultLut, toRelative, type TrapShape, type UserLut } from "./lutProfile";
+
+const deleted: string[] = [];
+const REL: UserLut = { ...toRelative(defaultLut("相対の LUT", 0, 100, { mode: "absolute", unit: "HU" }), 0, 100), id: "rel00001" };
+
+vi.mock("../api", () => ({
+  fetchLutNames: vi.fn(async () => ["Jet"]),
+  fetchLutData: vi.fn(async () => ({ name: "Jet", r: Array(256).fill(1), g: Array(256).fill(2), b: Array(256).fill(3) })),
+}));
+vi.mock("./userLutStore", () => ({
+  useUserLuts: (enabled = true) => (enabled ? [REL] : []),
+  saveUserLut: vi.fn(async () => undefined),
+  deleteUserLut: vi.fn(async (id: string) => {
+    deleted.push(id);
+  }),
+}));
+
+import { LutDialog } from "./LutDialog";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLElement;
+let root: Root;
+const q = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+const click = (el: Element | null) => act(async () => void el!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+const applied: { lut: UserLut; range: { lo: number; hi: number } }[] = [];
+const ctx = { lo: -200, hi: 800, unit: "HU", histogram: { counts: Array(256).fill(1), min: -200, max: 800 }, slices: 1 };
+
+async function open(withAdvanced: boolean) {
+  const onSelect = vi.fn();
+  const onClose = vi.fn();
+  await act(async () => {
+    root.render(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(LutDialog, {
+          currentLutName: null,
+          onSelect,
+          onClose,
+          advanced: withAdvanced
+            ? {
+                mode: "tone",
+                applyOnOpen: false,
+                canSeries: true,
+                loadContext: async () => ctx,
+                onApplyUserLut: (lut: UserLut, range: { lo: number; hi: number }) => void applied.push({ lut, range }),
+              }
+            : undefined,
+        }),
+      ),
+    );
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  return { onSelect, onClose };
+}
+
+beforeEach(() => {
+  applied.length = 0;
+  deleted.length = 0;
+  localStorage.setItem("graphy.locale", "ja");
+  // canvas の偽物: 描画の命令は何もしない。createImageData だけは data を持つ物を返す（ColorBar が使う）。
+  HTMLCanvasElement.prototype.getContext = (() =>
+    new Proxy({}, {
+      get: (_t, k) => (k === "createImageData" ? () => ({ data: new Uint8ClampedArray(1024) }) : () => undefined),
+      set: () => true,
+    })) as never;
+  (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = class {
+    observe() {}
+    disconnect() {}
+    unobserve() {}
+  };
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+describe("LutDialog の詳細設定", () => {
+  it("advanced を渡さない呼び出し（フュージョンなど）は、タブも自作 LUT の一覧も出ない（従来どおり）", async () => {
+    await open(false);
+    expect(q("lut-dialog")).not.toBeNull();
+    expect(q("lut-tab-advanced")).toBeNull();
+    expect(q("lut-user-group")).toBeNull();
+    expect(q("lut-apply-button")).not.toBeNull();
+  });
+
+  it("詳細設定のタブ: 開いただけでは適用されず、三角を足すと絶対値の LUT と範囲が届く。バックドロップは操作を通す", async () => {
+    await open(true);
+    expect(q("lut-tab-advanced")).not.toBeNull();
+    await click(q("lut-tab-advanced"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(q("lut-editor")).not.toBeNull();
+    expect(applied).toHaveLength(0); // applyOnOpen=false
+    expect((q("lut-dialog")!.parentElement as HTMLElement).style.pointerEvents).toBe("none");
+    await click(q("lut-add-triangle"));
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(() => r(null)));
+    });
+    expect(applied.length).toBeGreaterThan(0);
+    const last = applied[applied.length - 1];
+    expect(last.range).toEqual({ lo: -200, hi: 800 });
+    expect(last.lut.axis).toEqual({ mode: "absolute", unit: "HU" });
+    expect(last.lut.shapes).toHaveLength(2);
+    // 範囲（-200〜800）の中央 300 を中心に三角が置かれる
+    const t = last.lut.shapes[1] as TrapShape;
+    expect((t.x0 + t.x3) / 2).toBeCloseTo(300, 6);
+  });
+
+  it("自作 LUT（相対値）の行を適用すると、適用先の範囲（-200〜800）へ換算された絶対値の LUT が届き、ダイアログが閉じる", async () => {
+    const { onClose, onSelect } = await open(true);
+    expect(q("lut-user-group")).not.toBeNull();
+    await click(host.querySelector('[data-lut="user:rel00001"]'));
+    await click(q("lut-apply-button"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(onSelect).not.toHaveBeenCalled(); // 通常の LUT の経路には流れない
+    expect(applied).toHaveLength(1);
+    expect(applied[0].range).toEqual({ lo: -200, hi: 800 });
+    expect(applied[0].lut.axis).toEqual({ mode: "absolute", unit: "HU" });
+    // 相対 [0,1] の恒等の階調（x0=0, x1=1）は、-200〜800 に伸びる
+    const s = applied[0].lut.shapes[0] as TrapShape;
+    expect(s.x0).toBeCloseTo(-200, 6);
+    expect(s.x1).toBeCloseTo(800, 6);
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("自作 LUT の削除ボタンで削除が呼ばれる", async () => {
+    await open(true);
+    await click(q("lut-user-delete-rel00001"));
+    expect(deleted).toEqual(["rel00001"]);
+  });
+
+  it("範囲を読めないとき（画像が取れない）は、詳細設定がエラーを出し、エディタを出さない（負例）", async () => {
+    const onClose = vi.fn();
+    await act(async () => {
+      root.render(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(LutDialog, {
+            currentLutName: null,
+            onSelect: vi.fn(),
+            onClose,
+            advanced: { mode: "tone", applyOnOpen: false, canSeries: false, loadContext: async () => null, onApplyUserLut: () => undefined },
+          }),
+        ),
+      );
+    });
+    await click(q("lut-tab-advanced"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(q("lut-advanced-error")).not.toBeNull();
+    expect(q("lut-editor")).toBeNull();
+  });
+});
