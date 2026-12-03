@@ -106,6 +106,8 @@ import { ImageInfoPanel } from "./ImageInfoPanel";
 import { matchesCombo } from "../shortcuts/registry";
 import { useI18n } from "../i18n/i18n";
 import { LutDialog } from "./LutDialog";
+import { loadLutContext } from "./lutContext";
+import { rgbPoints2D, toLutData, type UserLut } from "./lutProfile";
 import {
   apiBase,
   createPluginAngioSr,
@@ -149,6 +151,8 @@ function isColorImage(inf: ImageInfo | null): boolean {
 const GRAY_COLORMAP = "graphy-gray";
 /** LUT を Cornerstone の colormap として登録するときの名前の接頭辞（`graphy-lut-<LUT 名>`）。 */
 const LUT_COLORMAP_PREFIX = "graphy-lut-";
+/** 自作 LUT の colormap 名 = prefix + LUT 名 + この印 + 版.連番。同名の古い登録を掴まないよう、適用のたびに変える。 */
+const USER_LUT_TAG = "~u";
 
 // 計測（ROI）ツール名。setActiveTool で左ドラッグに割り当てる。
 const MEASURE_TOOLS = [
@@ -933,6 +937,33 @@ export function Viewer2D({
     vp.render();
     setActiveLutName(lut.name);
     // シリーズ Sync 中は他シリーズへ LUT を伝播（colormap は global 登録済みなので名前で適用可能）。
+    if (viewSyncEnabledRef.current) {
+      broadcastSeriesProperties(viewportIdRef.current, { colormap: { name: colormapName } });
+    }
+  }, []);
+
+  const userLutSeq = useRef(0);
+  /** 自作 LUT（階調カーブ＋色帯）を適用する。W/L は LUT の横軸の範囲に合わせる（SUV は voiRange の単位へ戻す）。 */
+  const applyUserLut = useCallback((lut: UserLut, range: { lo: number; hi: number }) => {
+    const vp = viewportRef.current;
+    if (!vp || isColorImage(infoRef.current) || !(range.hi > range.lo)) return;
+    const imageId = imageIdsRef.current[indexRef.current];
+    const scale = (imageId ? suvForImageId(imageId)?.scale : undefined) || 1;
+    const colormapName = `${LUT_COLORMAP_PREFIX}${lut.name}${USER_LUT_TAG}${lut.rev}.${++userLutSeq.current}`;
+    utilities.colormap.registerColormap({
+      ColorSpace: "RGB",
+      Name: colormapName,
+      RGBPoints: rgbPoints2D(lut, range.lo, range.hi),
+    });
+    vp.setProperties({
+      colormap: { name: colormapName },
+      voiRange: { lower: range.lo / scale, upper: range.hi / scale },
+    });
+    vp.render();
+    const baked = toLutData(lut, range.lo, range.hi);
+    lutDataRef.current = baked;
+    setBarLut(baked);
+    setActiveLutName(lut.name);
     if (viewSyncEnabledRef.current) {
       broadcastSeriesProperties(viewportIdRef.current, { colormap: { name: colormapName } });
     }
@@ -1891,10 +1922,12 @@ export function Viewer2D({
 
   // colormap の内部登録名 → 公開する LUT 名。`graphy-lut-` は本体の実装詳細なので剥がす
   // （シリーズ Sync で他タイルから伝播した colormap も同じ規則の名前で来る）。
-  const lutNameForPlugins = (colormapName: string | null): string | null =>
-    colormapName?.startsWith(LUT_COLORMAP_PREFIX)
-      ? colormapName.slice(LUT_COLORMAP_PREFIX.length)
-      : colormapName;
+  const lutNameForPlugins = (colormapName: string | null): string | null => {
+    if (!colormapName?.startsWith(LUT_COLORMAP_PREFIX)) return colormapName;
+    const name = colormapName.slice(LUT_COLORMAP_PREFIX.length);
+    const tag = name.lastIndexOf(USER_LUT_TAG); // 自作 LUT は「名前~u版.連番」。連番は内部の都合なので剥がす
+    return tag >= 0 ? name.slice(0, tag) : name;
+  };
 
   // H2: いまの表示状態。W/L は getWindowState と同じ「voiRange → 無ければ DICOM 既定」で解決する。
   const getViewState = (): ViewerViewState | null => {
@@ -2888,7 +2921,7 @@ export function Viewer2D({
 
   // 画面メニュー/ツールバーからの一括コマンド。最新の実装を ref に保持し、登録は wrapper 経由で常に最新を呼ぶ。
   const commandsRef = useRef<ViewerCommands>({
-    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, getLutData, setWindowLevel, resetWindow,
+    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, setWindowLevel, resetWindow,
     getWindowState, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
@@ -2901,7 +2934,7 @@ export function Viewer2D({
     undo, redo,
   });
   commandsRef.current = {
-    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, getLutData, setWindowLevel, resetWindow,
+    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, setWindowLevel, resetWindow,
     getWindowState, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
@@ -2924,6 +2957,7 @@ export function Viewer2D({
       flipV: () => commandsRef.current.flipV(),
       invert: () => commandsRef.current.invert(),
       applyLut: (lut) => commandsRef.current.applyLut(lut),
+      applyUserLut: (lut, range) => commandsRef.current.applyUserLut(lut, range),
       getLutData: () => commandsRef.current.getLutData(),
       setWindowLevel: (c, w) => commandsRef.current.setWindowLevel(c, w),
       resetWindow: () => commandsRef.current.resetWindow(),
@@ -3248,6 +3282,17 @@ export function Viewer2D({
       currentLutName={activeLutName}
       onSelect={applyLut}
       onClose={() => setShowLutDialog(false)}
+      advanced={{
+        mode: "tone",
+        applyOnOpen: false,
+        canSeries: imageIdsRef.current.length > 1,
+        loadContext: (scope, onProgress) =>
+          loadLutContext(
+            scope === "series" ? [...imageIdsRef.current] : [imageIdsRef.current[indexRef.current]].filter(Boolean),
+            onProgress,
+          ),
+        onApplyUserLut: applyUserLut,
+      }}
     />
   ) : null;
 

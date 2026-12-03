@@ -93,9 +93,10 @@ export function subscribeUserLutsChanged(cb: () => void): () => void {
 }
 
 /** 保存済みの利用者 LUT を購読する React フック（変更通知で自動再読込）。読み込み失敗は空のまま。 */
-export function useUserLuts(): UserLut[] {
+export function useUserLuts(enabled = true): UserLut[] {
   const [luts, setLuts] = useState<UserLut[]>([]);
   useEffect(() => {
+    if (!enabled) return;
     let alive = true;
     const reload = () =>
       loadUserLuts()
@@ -111,6 +112,6 @@ export function useUserLuts(): UserLut[] {
       alive = false;
       unsub();
     };
-  }, []);
+  }, [enabled]);
   return luts;
 }

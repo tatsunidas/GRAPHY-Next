@@ -13,6 +13,7 @@ import {
   otfPoints3D,
   paletteFromLut,
   parseUserLut,
+  previewRange,
   profileAt,
   profilePoints,
   removeBand,
@@ -367,6 +368,21 @@ describe("絶対値と相対値", () => {
   it("絶対値の LUT は適用先が変わっても値を変えない", () => {
     const l = defaultLut("x", 0, 100, { mode: "absolute", unit: "HU" });
     expect(resolveAbsolute(l, -500, 500, "HU")).toBe(l);
+  });
+});
+
+describe("previewRange", () => {
+  const base = defaultLut("p", 0, 100, { mode: "absolute", unit: "HU" });
+  it("相対値は 0〜1、絶対値は図形と境界を含む範囲に 10% の余白", () => {
+    expect(previewRange(toRelative(base, 0, 100))).toEqual([0, 1]);
+    const l: UserLut = { ...base, shapes: [trap({ x0: 100, x1: 200, x2: 200, x3: 300 })], palette: { bounds: [500], colors: [[1, 1, 1], [2, 2, 2]] } };
+    const [lo, hi] = previewRange(l);
+    expect(lo).toBeCloseTo(100 - 40, 9);
+    expect(hi).toBeCloseTo(500 + 40, 9);
+  });
+  it("一点に潰れた LUT でも幅 1 を返す", () => {
+    const l: UserLut = { ...base, shapes: [trap({ x0: 5, x1: 5, x2: 5, x3: 5 })], palette: { bounds: [], colors: [[1, 1, 1]] } };
+    expect(previewRange(l)).toEqual([5, 6]);
   });
 });
 

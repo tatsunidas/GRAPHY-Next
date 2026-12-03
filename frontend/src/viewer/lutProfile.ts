@@ -455,6 +455,19 @@ export function setBandColor(p: Palette, i: number, c: RGB): Palette {
 
 // ───────── 軸の換算（絶対値 ⇄ 相対値） ─────────
 
+/** 一覧のプレビュー用の範囲。相対値は 0〜1、絶対値は図形と色帯の境界を含む範囲（両端に 10% の余白）。 */
+export function previewRange(lut: UserLut): [number, number] {
+  if (lut.axis.mode === "relative") return [0, 1];
+  const xs: number[] = [...lut.palette.bounds];
+  for (const s of lut.shapes) xs.push(...(s.kind === "points" ? s.pts.map((p) => p.x) : [s.x0, s.x1, s.x2, s.x3]));
+  if (xs.length === 0) return [0, 1];
+  const lo = Math.min(...xs);
+  const hi = Math.max(...xs);
+  if (!(hi > lo)) return [lo, lo + 1];
+  const pad = (hi - lo) * 0.1;
+  return [lo - pad, hi + pad];
+}
+
 const mapShapeX = (s: Shape, f: (x: number) => number): Shape =>
   s.kind === "points"
     ? { ...s, pts: s.pts.map((p) => ({ x: f(p.x), y: p.y })) }

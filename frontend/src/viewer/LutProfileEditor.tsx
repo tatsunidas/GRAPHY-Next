@@ -47,13 +47,10 @@ import {
   type TrapShape,
   type UserLut,
 } from "./lutProfile";
+import type { LutHistogram } from "./lutContext";
 import { saveUserLut } from "./userLutStore";
 
-export interface LutHistogram {
-  counts: number[];
-  min: number;
-  max: number;
-}
+export type { LutHistogram };
 
 export interface LutEditorRange {
   lo: number;
@@ -139,6 +136,7 @@ export function LutProfileEditor({
   histogram,
   initial,
   defaultAxis,
+  applyOnOpen = true,
   onChange,
   onSaved,
 }: {
@@ -150,6 +148,8 @@ export function LutProfileEditor({
   initial?: UserLut;
   /** 保存時の既定の軸。省略時は、単位があれば絶対値、無ければ相対値。 */
   defaultAxis?: "absolute" | "relative";
+  /** false なら、開いただけでは onChange を呼ばない（2D: 開いただけで画像の見え方を変えない）。 */
+  applyOnOpen?: boolean;
   onChange: (lut: UserLut) => void;
   onSaved?: (lut: UserLut) => void;
 }) {
@@ -188,9 +188,14 @@ export function LutProfileEditor({
   // 変更を通知（初回の描画でも 1 回呼ぶ。呼び出し側は「開いた時点の LUT を反映」として扱える）
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const firstRef = useRef(true);
   useEffect(() => {
+    if (firstRef.current) {
+      firstRef.current = false;
+      if (!applyOnOpen) return;
+    }
     onChangeRef.current(draft);
-  }, [draft]);
+  }, [draft, applyOnOpen]);
 
   const edit = useCallback((next: UserLut, pushHistory = true) => {
     if (pushHistory) setHistory((h) => [...h.slice(-(HISTORY_MAX - 1)), draftRef.current]);
