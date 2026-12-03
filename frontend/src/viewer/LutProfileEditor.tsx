@@ -17,22 +17,20 @@ import { useI18n } from "../i18n/i18n";
 import {
   PRESET_KINDS,
   WHITE_PALETTE,
-  addStop,
   colorAt,
   defaultLut,
   evalShape,
   fallWidth,
   flattenShapes,
-  isGradient,
   makeShape,
   moveBound,
-  moveStop,
   newLutId,
+  bandCenters,
   paletteFromLut,
+  setSmooth,
   profileAt,
   profilePoints,
   removeBand,
-  removeStop,
   riseWidth,
   setBandColor,
   setFallWidth,
@@ -41,15 +39,12 @@ import {
   setShapeLevel,
   setShapeLower,
   setShapeUpper,
-  setStopColor,
   shapeHeight,
   shapeLevel,
   shapeLower,
   shapeUpper,
   shiftBand,
   splitBand,
-  toBands,
-  toGradient,
   toRelative,
   translateShape,
   type BandPalette,
@@ -92,8 +87,7 @@ type Drag =
   | { kind: "handle"; id: string; before: UserLut }
   | { kind: "move"; startX: number; orig: Shape; before: UserLut }
   | { kind: "bound"; index: number; before: UserLut }
-  | { kind: "bandmove"; index: number; startX: number; orig: BandPalette; before: UserLut }
-  | { kind: "stop"; index: number; before: UserLut };
+  | { kind: "bandmove"; index: number; startX: number; orig: BandPalette; before: UserLut };
 
 interface Handle {
   id: string;
@@ -186,7 +180,7 @@ export function LutProfileEditor({
   );
   const [history, setHistory] = useState<UserLut[]>([]);
   const [sel, setSel] = useState<number | null>(null);
-  const [selBand, setSelBand] = useState(0); // 帯、またはグラデーションの停止点の番号
+  const [selBand, setSelBand] = useState(0); // 選択中の帯の番号
   const [selPt, setSelPt] = useState(0); // 折れ線モードで選んでいる点
   const [shapeSnapshot, setShapeSnapshot] = useState<Shape[] | null>(null); // 折れ線にする前の図形（図形へ戻す用）
   const [confirmLeave, setConfirmLeave] = useState(false);
@@ -325,46 +319,23 @@ export function LutProfileEditor({
     const p = draft.palette;
     const x0 = PAD_L;
     const x1 = PAD_L + PLOT_W;
-    if (isGradient(p)) {
-      // 色の線: 1 画素ずつ、その位置の色で塗る
+    const edges = [vlo, ...p.bounds, vhi];
+    if (p.smooth) {
+      // なめらか: 1 画素ずつ、その位置の色（各帯の中心の色の間を線形補間）
       for (let px = x0; px < x1; px++) {
-        ctx.fillStyle = toHex(colorAt(p, fromX(px + 0.5)));
+        ctx.fillStyle = toHex(colorAt(p, fromX(px + 0.5), lo, hi));
         ctx.fillRect(px, PAL_Y0, 1, PAL_Y1 - PAL_Y0);
       }
-      p.stops.forEach((q, i) => {
-        const x = toX(q.x);
-        if (x < x0 - 6 || x > x1 + 6) return;
-        const on = i === selBand;
-        const r = on ? 7 : 5;
-        ctx.fillStyle = toHex(q.color);
-        ctx.strokeStyle = on ? "#ffffff" : "#0b0e11";
-        ctx.lineWidth = on ? 2 : 1;
-        ctx.beginPath();
-        ctx.moveTo(x, PAL_Y1 + 1);
-        ctx.lineTo(x - r, PAL_H - 1);
-        ctx.lineTo(x + r, PAL_H - 1);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-        if (on) {
-          ctx.fillStyle = "#ffffff";
-          ctx.beginPath();
-          ctx.moveTo(x - 5, 3);
-          ctx.lineTo(x + 5, 3);
-          ctx.lineTo(x, PAL_Y0 - 1);
-          ctx.closePath();
-          ctx.fill();
-        }
-      });
-      return;
     }
-    const edges = [vlo, ...p.bounds, vhi];
+    const centers = bandCenters(p, lo, hi);
     for (let i = 0; i < p.colors.length; i++) {
       const a = Math.max(toX(edges[i]), x0);
       const b = Math.min(toX(edges[i + 1]), x1);
       if (b <= a) continue;
-      ctx.fillStyle = toHex(p.colors[i]);
-      ctx.fillRect(a, PAL_Y0, b - a, PAL_Y1 - PAL_Y0);
+      if (!p.smooth) {
+        ctx.fillStyle = toHex(p.colors[i]);
+        ctx.fillRect(a, PAL_Y0, b - a, PAL_Y1 - PAL_Y0);
+      }
       const cx = (a + b) / 2;
       if (i === selBand) {
         // 選択中: 二重枠（外が白・内が黒）と、上の▼
@@ -393,13 +364,29 @@ export function LutProfileEditor({
         ctx.fill();
         ctx.stroke();
       }
+      if (p.smooth) {
+        // 色の中心の目印: 帯の色の小さな▲（帯の中心の位置。両端の中心は範囲の端からの中点）
+        const mx = toX(centers[i]);
+        if (mx >= x0 - 4 && mx <= x1 + 4) {
+          ctx.fillStyle = toHex(p.colors[i]);
+          ctx.strokeStyle = i === selBand ? "#ffffff" : "#0b0e11";
+          ctx.lineWidth = i === selBand ? 2 : 1;
+          ctx.beginPath();
+          ctx.moveTo(mx, PAL_Y1 + 1);
+          ctx.lineTo(mx - 5, PAL_H - 1);
+          ctx.lineTo(mx + 5, PAL_H - 1);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
     }
     ctx.fillStyle = "#e6eaee";
     for (const b of p.bounds) {
       const x = toX(b);
       if (x >= x0 && x <= x1) ctx.fillRect(x - 1, PAL_Y0 - 3, 2, PAL_Y1 - PAL_Y0 + 6);
     }
-  }, [draft.palette, selBand, vlo, vhi, toX, fromX]);
+  }, [draft.palette, selBand, vlo, vhi, lo, hi, toX, fromX]);
 
   // ── ポインタ操作（プロファイル） ──
   const localPos = (e: { clientX: number; clientY: number }, el: HTMLElement | null): [number, number] => {
@@ -544,10 +531,9 @@ export function LutProfileEditor({
     if (curveMode && id !== null && id.startsWith("p")) removePoint(Number(id.slice(1)));
   };
 
-  // ── ポインタ操作（色帯・グラデーション） ──
+  // ── ポインタ操作（色帯。段・なめらかで共通） ──
   const bandAt = (x: number) => {
     const p = draft.palette;
-    if (isGradient(p)) return 0;
     let i = 0;
     while (i < p.bounds.length && p.bounds[i] <= x) i++;
     return i;
@@ -567,23 +553,6 @@ export function LutProfileEditor({
       setHistory((h) => [...h.slice(-(HISTORY_MAX - 1)), draft]);
       palRef.current?.setPointerCapture?.(e.pointerId);
     };
-    if (isGradient(p)) {
-      let best = -1;
-      let bd = 8;
-      p.stops.forEach((q, i) => {
-        const d = Math.abs(toX(q.x) - px);
-        if (d <= bd) {
-          bd = d;
-          best = i;
-        }
-      });
-      if (best >= 0) {
-        setSelBand(best);
-        dragRef.current = { kind: "stop", index: best, before: draft };
-        capture();
-      }
-      return;
-    }
     const bi = p.bounds.findIndex((b) => Math.abs(toX(b) - px) <= 5);
     if (bi >= 0) {
       dragRef.current = { kind: "bound", index: bi, before: draft };
@@ -606,13 +575,12 @@ export function LutProfileEditor({
     if (!d) return;
     const [px] = localPos(e, palRef.current);
     const cur = draftRef.current;
-    if (d.kind === "bound" && !isGradient(cur.palette)) setDraft({ ...cur, palette: moveBound(cur.palette, d.index, fromX(px)) });
+    if (d.kind === "bound") setDraft({ ...cur, palette: moveBound(cur.palette, d.index, fromX(px)) });
     else if (d.kind === "bandmove") setDraft({ ...cur, palette: shiftBand(d.orig, d.index, fromX(px) - d.startX) });
-    else if (d.kind === "stop" && isGradient(cur.palette)) setDraft({ ...cur, palette: moveStop(cur.palette, d.index, fromX(px)) });
   };
   const onPalUp = (e: React.PointerEvent) => {
     const k = dragRef.current?.kind;
-    if (k === "bound" || k === "bandmove" || k === "stop") {
+    if (k === "bound" || k === "bandmove") {
       dragRef.current = null;
       palRef.current?.releasePointerCapture?.(e.pointerId);
     }
@@ -621,17 +589,9 @@ export function LutProfileEditor({
     const [px] = localPos(e, palRef.current);
     const x = Math.min(hi, Math.max(lo, fromX(px)));
     const p = draft.palette;
-    // 点・境界をつかみ直すつもりのダブルクリック（ドラッグの直後・つまみの上）では、足さない（足すと、動かしたはずが増える）
+    // 境界をつかみ直すつもりのダブルクリック（ドラッグの直後・境界の上）では、帯を割らない（割ると、動かしたはずが増える）
     if (Date.now() - palDragAt.current < 700) return;
-    if (isGradient(p) ? p.stops.some((q) => Math.abs(toX(q.x) - px) <= 10) : p.bounds.some((b) => Math.abs(toX(b) - px) <= 8)) return;
-    if (isGradient(p)) {
-      const next = addStop(p, x);
-      if (next !== p) {
-        edit({ ...draft, palette: next });
-        setSelBand(next.stops.findIndex((q) => q.x === x));
-      }
-      return;
-    }
+    if (p.bounds.some((b) => Math.abs(toX(b) - px) <= 8)) return;
     const next = splitBand(p, x);
     if (next !== p) {
       edit({ ...draft, palette: next });
@@ -925,29 +885,19 @@ export function LutProfileEditor({
         </>
       )}
 
-      {/* 色: 帯（段）／グラデーション。選択中の帯・点を、文字と大きい色見本でも示す */}
+      {/* 色: 帯（段）／なめらか（各帯の中心に色を置き、中心の間をつなぐ）。選択中の帯を、文字と大きい色見本でも示す */}
       {(() => {
         const p = draft.palette;
-        const grad = isGradient(p);
-        const n = grad ? p.stops.length : p.colors.length;
+        const n = p.colors.length;
         const i = Math.min(selBand, n - 1);
-        const cur: RGB = grad ? p.stops[i].color : p.colors[i];
-        let label: string;
-        if (grad) label = t("lutEditor.stopSelected", { i: i + 1, n, x: nice(p.stops[i].x) });
-        else {
-          const left = i === 0 ? "−∞" : nice(p.bounds[i - 1]);
-          const right = i === n - 1 ? "+∞" : nice(p.bounds[i]);
-          label = t("lutEditor.bandSelected", { i: i + 1, n, from: left, to: right });
-        }
+        const cur: RGB = p.colors[i];
+        const left = i === 0 ? "−∞" : nice(p.bounds[i - 1]);
+        const right = i === n - 1 ? "+∞" : nice(p.bounds[i]);
+        const label = t("lutEditor.bandSelected", { i: i + 1, n, from: left, to: right });
         return (
           <div style={row}>
             <span style={muted}>{t("lutEditor.band")}</span>
-            <select data-testid="lut-palette-mode" style={input} value={grad ? "gradient" : "bands"} onChange={(e) => {
-              const want = e.target.value === "gradient";
-              if (want === grad) return;
-              edit({ ...draft, palette: want ? toGradient(p, lo, hi) : toBands(p, lo, hi) });
-              setSelBand(0);
-            }}>
+            <select data-testid="lut-palette-mode" style={input} value={p.smooth ? "gradient" : "bands"} onChange={(e) => edit({ ...draft, palette: setSmooth(p, e.target.value === "gradient") })}>
               <option value="bands">{t("lutEditor.paletteBands")}</option>
               <option value="gradient">{t("lutEditor.paletteGradient")}</option>
             </select>
@@ -955,24 +905,17 @@ export function LutProfileEditor({
             <span data-testid="lut-band-selected" style={{ ...muted, color: "#e0e6f0" }}>
               {label}
             </span>
-            <input
-              data-testid="lut-band-color"
-              type="color"
-              value={toHex(cur)}
-              onChange={(e) =>
-                edit({ ...draft, palette: grad ? setStopColor(p, i, fromHex(e.target.value)) : setBandColor(p, i, fromHex(e.target.value)) })
-              }
-            />
+            <input data-testid="lut-band-color" type="color" value={toHex(cur)} onChange={(e) => edit({ ...draft, palette: setBandColor(p, i, fromHex(e.target.value)) })} />
             <button
               data-testid="lut-band-remove"
               style={btn}
-              disabled={n <= (grad ? 2 : 1)}
+              disabled={n <= 1}
               onClick={() => {
-                edit({ ...draft, palette: grad ? removeStop(p, i) : removeBand(p, i) });
+                edit({ ...draft, palette: removeBand(p, i) });
                 setSelBand(0);
               }}
             >
-              {grad ? t("lutEditor.removeStop") : t("lutEditor.removeBand")}
+              {t("lutEditor.removeBand")}
             </button>
             <select data-testid="lut-palette-from" style={input} value="" onChange={(e) => void fromBuiltin(e.target.value)}>
               <option value="">{t("lutEditor.paletteFrom")}</option>
@@ -1024,15 +967,16 @@ export function LutProfileEditor({
       <span hidden data-testid="lut-editor-state">
         {JSON.stringify({
           shapes: draft.shapes.length,
-          bands: isGradient(draft.palette) ? draft.palette.stops.length : draft.palette.colors.length,
-          palette: isGradient(draft.palette) ? "gradient" : "bands",
-          bounds: isGradient(draft.palette) ? draft.palette.stops.map((q) => q.x) : draft.palette.bounds,
+          bands: draft.palette.colors.length,
+          palette: draft.palette.smooth ? "gradient" : "bands",
+          bounds: draft.palette.bounds,
+          colors: draft.palette.colors,
           curve: curveMode,
           points: draft.shapes[0]?.kind === "points" ? draft.shapes[0].pts.length : 0,
           selPt,
           selBand,
           sel,
-          colorAtLo: colorAt(draft.palette, lo),
+          colorAtLo: colorAt(draft.palette, lo, lo, hi),
         })}
       </span>
     </div>

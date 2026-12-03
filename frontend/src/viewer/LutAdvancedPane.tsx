@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { LutContext } from "./lutContext";
 import { LutProfileEditor } from "./LutProfileEditor";
-import { grayGradient, paletteFromLut, resolveAbsolute, type UserLut } from "./lutProfile";
+import { grayPalette, paletteFromLut, resolveAbsolute, type UserLut } from "./lutProfile";
 import { useUserLuts } from "./userLutStore";
 
 export interface LutAdvancedConfig {
@@ -85,7 +85,7 @@ export function LutAdvancedPane({ config }: { config: LutAdvancedConfig }) {
 
   // 色の既定 = 適用中の組み込み LUT（Grayscale なら黒→白のグラデーション）
   const basePalette = useMemo(
-    () => (ctx ? (ctx.baseLut ? paletteFromLut(ctx.baseLut, ctx.lo, ctx.hi) : grayGradient(ctx.lo, ctx.hi)) : undefined),
+    () => (ctx ? (ctx.baseLut ? paletteFromLut(ctx.baseLut, ctx.lo, ctx.hi) : grayPalette(ctx.lo, ctx.hi)) : undefined),
     [ctx],
   );
 
