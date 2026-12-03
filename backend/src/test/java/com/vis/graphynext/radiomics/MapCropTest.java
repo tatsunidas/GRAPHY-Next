@@ -156,27 +156,122 @@ class MapCropTest {
         same(tmp, TWO_BLOCKS, "GLAM_RDFPeakPosition_Mean", 7, 1, false, 3);
     }
 
+    /** 縁に届く ROI（x の左右・y の上下・z の前後・角）。 */
+    private static final Roi RIGHT_EDGE = (x, y, z) -> x >= W - 6 && x < W && y >= 14 && y < 21 && z >= 6 && z < 11;
+    private static final Roi TOP_EDGE = (x, y, z) -> x >= 15 && x < 23 && y >= 0 && y < 5 && z >= 6 && z < 11;
+    private static final Roi BOTTOM_EDGE = (x, y, z) -> x >= 15 && x < 23 && y >= H - 5 && y < H && z >= 6 && z < 11;
+    private static final Roi LAST_Z_EDGE = (x, y, z) -> x >= 15 && x < 23 && y >= 14 && y < 21 && z >= D - 4 && z < D;
+    private static final Roi CORNER = (x, y, z) -> x >= 0 && x < 6 && y >= 0 && y < 5 && z >= 0 && z < 4;
+    private static final Roi WHOLE_Z = (x, y, z) -> x >= 15 && x < 23 && y >= 14 && y < 21;
+
     @Test
-    void roiAtTheBorder_fallsBackAndStillMatches(@TempDir Path tmp) {
-        assertNotNull(MapCrop.plan(mask(LEFT_EDGE), 3, 7, false, 1).fallbackReason(), "縁に届く ROI は切り出さない");
-        assertNotNull(MapCrop.plan(mask(Z_EDGE), 3, 7, false, 1).fallbackReason(), "z の縁（3D）も同じ");
-        assertNull(MapCrop.plan(mask(Z_EDGE), 3, 7, true, 1).fallbackReason(), "2D では z の縁は縁ではない");
-        assertNull(MapCrop.plan(mask(LEFT_EDGE), 0, 7, false, 1).fallbackReason(), "余白 0 では縁の延長は走らない");
-        for (Roi roi : new Roi[]{LEFT_EDGE, Z_EDGE}) {
-            same(tmp, roi, "GLCM_JointEntropy", 7, 1, false, 3);
-            same(tmp, roi, "GLSZM_SmallZoneEmphasis", 5, 2, false, 1);
-            same(tmp, roi, "GLCM_JointEntropy", 7, 1, true, 3);
-            same(tmp, roi, "GLCM_JointEntropy", 7, 1, false, 0);
+    void roiAtTheBorder_isCroppedAfterPadding_andMatches(@TempDir Path tmp) {
+        // 縁に届く ROI も切り出す（延長してから切り出す）。2D の z の縁と、余白 0 は縁でない。
+        for (Roi roi : new Roi[]{LEFT_EDGE, Z_EDGE, RIGHT_EDGE, TOP_EDGE, BOTTOM_EDGE, LAST_Z_EDGE, CORNER, WHOLE_Z}) {
+            MapCrop plan = MapCrop.plan(mask(roi), 3, 7, false, 1);
+            assertNull(plan.fallbackReason(), "縁に届く ROI も切り出せる");
+            assertTrue(plan.padded(), "前提: 縁に届く ROI は延長する");
         }
+        assertFalse(MapCrop.plan(mask(Z_EDGE), 3, 7, true, 1).padded(), "2D では z の縁は縁ではない");
+        assertFalse(MapCrop.plan(mask(LEFT_EDGE), 0, 7, false, 1).padded(), "余白 0 では縁の延長は走らない");
+        for (Roi roi : new Roi[]{LEFT_EDGE, Z_EDGE, RIGHT_EDGE, TOP_EDGE, BOTTOM_EDGE, LAST_Z_EDGE, CORNER, WHOLE_Z}) {
+            for (boolean d2 : new boolean[]{false, true}) {
+                for (int margin : new int[]{0, 1, 3}) {
+                    for (int k : new int[]{3, 5, 7}) {
+                        same(tmp, roi, "GLCM_JointEntropy", k, 1, d2, margin);
+                    }
+                }
+            }
+            same(tmp, roi, "GLSZM_SmallZoneEmphasis", 5, 1, false, 3);
+            same(tmp, roi, "GLRLM_RunEntropy", 5, 1, false, 2);
+            same(tmp, roi, "FIRSTORDER_Mean", 5, 1, false, 3);
+        }
+        same(tmp, CORNER, "GLAM_RDFPeakPosition_Mean", 7, 1, false, 3);
+    }
+
+    @Test
+    void roiAtTheBorder_stride_matches(@TempDir Path tmp) {
+        // stride>1 では、元の原点が延長後の stride の倍数にならない（余白 1・3 と stride 2・3）。窓が縁の外を読むために
+        // 出力の格子に載る原点が取れないスライスだけ全ボリュームで計算し、どちらでも旧経路と一致する。
+        for (Roi roi : new Roi[]{LEFT_EDGE, RIGHT_EDGE, CORNER, Z_EDGE}) {
+            for (int stride : new int[]{2, 3}) {
+                for (int margin : new int[]{1, 3}) {
+                    same(tmp, roi, "GLCM_JointEntropy", 5, stride, false, margin);
+                    same(tmp, roi, "GLCM_JointEntropy", 5, stride, true, margin);
+                }
+            }
+        }
+        MapCrop plan = MapCrop.plan(mask(LEFT_EDGE), 3, 7, false, 2);
+        assertNull(plan.region(8), "前提: 余白 3・stride 2・左端の ROI では格子に載る原点が取れず、そのスライスは全ボリュームで計算する");
+        assertNotNull(MapCrop.plan(mask(LEFT_EDGE), 3, 7, false, 1).region(8), "stride 1 は常に切り出せる");
     }
 
     @Test
     void borderRule_matchesRadiomicsJ_atTheMarginBoundary() {
         // 縁からちょうど margin 離れている（x=3, margin=3）は縁でない。1 画素近い（x=2）は縁。
-        assertNull(MapCrop.plan(mask((x, y, z) -> x >= 3 && x < 9 && y >= 14 && y < 21 && z >= 6 && z < 11), 3, 7, false, 1).fallbackReason());
-        assertNotNull(MapCrop.plan(mask((x, y, z) -> x >= 2 && x < 9 && y >= 14 && y < 21 && z >= 6 && z < 11), 3, 7, false, 1).fallbackReason());
-        assertNull(MapCrop.plan(mask((x, y, z) -> x >= 15 && x < W - 3 && y >= 14 && y < 21 && z >= 6 && z < 11), 3, 7, false, 1).fallbackReason());
-        assertNotNull(MapCrop.plan(mask((x, y, z) -> x >= 15 && x < W - 2 && y >= 14 && y < 21 && z >= 6 && z < 11), 3, 7, false, 1).fallbackReason());
+        assertFalse(MapCrop.plan(mask((x, y, z) -> x >= 3 && x < 9 && y >= 14 && y < 21 && z >= 6 && z < 11), 3, 7, false, 1).padded());
+        assertTrue(MapCrop.plan(mask((x, y, z) -> x >= 2 && x < 9 && y >= 14 && y < 21 && z >= 6 && z < 11), 3, 7, false, 1).padded());
+        assertFalse(MapCrop.plan(mask((x, y, z) -> x >= 15 && x < W - 3 && y >= 14 && y < 21 && z >= 6 && z < 11), 3, 7, false, 1).padded());
+        assertTrue(MapCrop.plan(mask((x, y, z) -> x >= 15 && x < W - 2 && y >= 14 && y < 21 && z >= 6 && z < 11), 3, 7, false, 1).padded());
+    }
+
+    /** 切り出した呼び出しの中では、延長後の ROI が縁から margin 以上離れる（RadiomicsJ が二重に延長しない）。 */
+    @Test
+    void croppedCall_neverPadsAgain() {
+        int margin = 3, k = 7;
+        for (Roi roi : new Roi[]{LEFT_EDGE, Z_EDGE, RIGHT_EDGE, CORNER, LAST_Z_EDGE}) {
+            MapCrop plan = MapCrop.plan(mask(roi), margin, k, false, 1);
+            MapCrop.Source src = plan.source(phantom(), mask(roi));
+            for (int z = 0; z < D; z++) {
+                if (plan.emptySlice(z)) continue;
+                MapCrop.Region r = plan.region(z);
+                ImagePlus cm = MapCrop.cropMask(src.mask(), r);
+                int[][] box = new int[cm.getNSlices()][];
+                for (int zz = 0; zz < box.length; zz++) {
+                    float[] px = (float[]) cm.getStack().getProcessor(zz + 1).convertToFloatProcessor().getPixels();
+                    int x0 = cm.getWidth(), x1 = -1, y0 = cm.getHeight(), y1 = -1;
+                    for (int i = 0; i < px.length; i++) if (px[i] >= 1) {
+                        int x = i % cm.getWidth(), y = i / cm.getWidth();
+                        x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+                    }
+                    if (x1 >= 0) box[zz] = new int[]{x0, x1, y0, y1};
+                }
+                assertFalse(MapCrop.reachesBorder(box, cm.getWidth(), cm.getHeight(), cm.getNSlices(), margin, false),
+                        "切り出した中で縁に届くと RadiomicsJ が二重に延長する z=" + z);
+            }
+        }
+    }
+
+    /** 負例: 延長を 0 で埋めると（RadiomicsJ と違う延長）、縁に届く ROI の値が変わる。正しい延長では一致する。 */
+    @Test
+    void wrongPadding_isDetected() {
+        ImagePlus img = phantom();
+        ImagePlus m = mask(LEFT_EDGE);
+        int k = 7, margin = 3, z = 8;
+        MapCrop plan = MapCrop.plan(m, margin, k, false, 1);
+        TextureFeatureCatalog.BuiltFeature built = TextureFeatureCatalog.build("GLCM_JointEntropy", Map.of("MASK_LABEL_INT", "1"), k);
+        float[] whole = (float[]) FeatureVisualizationMap.generateFeatureMap(img, m, z + 1, built.calculator(), k, false, 1, margin)
+                .getStack().getProcessor(1).convertToFloatProcessor().getPixels();
+        MapCrop.Source good = plan.source(img, m);
+        MapCrop.Source bad = new MapCrop.Source(MapPad.padWithZero(img, margin, margin), good.mask());
+        assertEquals(0, mismatches(whole, plan, good, built, z, k, margin), "正しい延長は全画素一致する");
+        assertTrue(mismatches(whole, plan, bad, built, z, k, margin) > 0, "0 で埋めた延長は不一致になる");
+    }
+
+    private static int mismatches(float[] whole, MapCrop plan, MapCrop.Source src, TextureFeatureCatalog.BuiltFeature built,
+                                  int z, int k, int margin) {
+        MapCrop.Region r = plan.region(z);
+        ImagePlus out = FeatureVisualizationMap.generateFeatureMap(MapCrop.cropImage(src.img(), r), MapCrop.cropMask(src.mask(), r),
+                plan.cropSlice(r, z), built.calculator(), k, false, 1, margin);
+        float[] low = new float[W * H];
+        plan.place(r, (float[]) out.getStack().getProcessor(1).convertToFloatProcessor().getPixels(), out.getWidth(), out.getHeight(), low, W, H);
+        int bad = 0, nonZero = 0;
+        for (int i = 0; i < low.length; i++) {
+            if (Float.floatToRawIntBits(low[i]) != Float.floatToRawIntBits(whole[i])) bad++;
+            if (whole[i] != 0f) nonZero++;
+        }
+        assertTrue(nonZero > 0, "全 0 同士の一致は検査にならない");
+        return bad;
     }
 
     /** 負例: 切り出しを 1 画素小さくする（窓が読む範囲を削る）と、不一致が検出される。 */
