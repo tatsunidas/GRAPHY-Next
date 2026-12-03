@@ -79,7 +79,7 @@ import { getOrCreateCameraSync, getOrCreateVoiSync, getOrCreatePresentationSync,
 import { registerReferenceSource, bumpReference, subscribeReference, computeReferenceSegments, type RefSegment } from "./referenceLines";
 import { srMeasurementPayload } from "./srPayload";
 import { registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult } from "./viewerCommands";
-import { buildCreatedRoiMeta, buildPluginMeta, computeCalipers, hasShapeCalipers, pickPluginMeta, readRoiStats, roiPointsPx } from "./roiRead";
+import { buildCreatedRoiMeta, buildPluginMeta, computeCalipers, hasShapeCalipers, pickPluginMeta, planeHasGeometry, readRoiStats, roiPointsPx, roiVerticesLps } from "./roiRead";
 import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR, cancelContourDrawing } from "./roiContourTools";
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
 import { parsePluginVolumeImageId } from "../plugins/pluginVolumeScheme";
@@ -2407,6 +2407,8 @@ export function Viewer2D({
         t: ctx.t,
         // 契約（ViewerRoi.points）は可変タプルなので、readonly の内部表現から写して渡す。
         points: points.map((p) => [p[0], p[1]] as [number, number]),
+        // 患者 LPS（mm）の頂点。幾何の無い画像（XA など）は undefined（H82 の projectPoints へ渡す入力）。
+        verticesLps: roiVerticesLps(world, planeHasGeometry(metaData.get("imagePlaneModule", refId) as Parameters<typeof planeHasGeometry>[0])),
         spacing: [sx, sy],
         measurements: {
           length: toolMm ? stats.length : undefined,

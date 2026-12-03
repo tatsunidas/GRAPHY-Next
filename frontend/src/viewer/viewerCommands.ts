@@ -502,6 +502,12 @@ export interface ViewerRoi {
    * 例外: `getViewState().visibleRegion.corners` は画素の**中心**が整数（-0.5〜cols-0.5）。
    */
   points: Array<[number, number]>;
+  /**
+   * 頂点の**患者 LPS（mm）**（`points` と同じ頂点・同じ順）。位置合わせの結果で別の時点へ写す入力（`projectPoints`・H82）。
+   * **幾何（IPP・IOP）の無い画像（XA など）では `undefined`**——そこの world は画素×間隔で患者座標ではないので、
+   * LPS のふりをして渡さない。
+   */
+  verticesLps?: Array<[number, number, number]>;
   /** 面内画素間隔 [列方向(x), 行方向(y)] mm。不明な軸は null。 */
   spacing: [number | null, number | null];
   /** 計測値。 */

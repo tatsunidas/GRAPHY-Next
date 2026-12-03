@@ -46,6 +46,7 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   estimateVolume: "read",
   registerVolumes: "read",
   resampleVolume: "read",
+  projectPoints: "read",
   measureMask: "read",
   measureLabels: "read",
   extractCenterline: "read",

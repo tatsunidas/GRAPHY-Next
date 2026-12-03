@@ -198,6 +198,7 @@ export function Viewer2DMenuBar({
     readXaSeriesFrame: (ref, frameIndex) => liveActions.readXaSeriesFrame(ref, frameIndex),
     registerVolumes: (req, onProgress) => liveActions.registerVolumes(req, onProgress),
     resampleVolume: (source, transform, target) => liveActions.resampleVolume(source, transform, target),
+    projectPoints: (transform, points, target) => liveActions.projectPoints(transform, points, target),
     goTo: (tileId, dims) => liveActions.goTo(tileId, dims),
     selectRoi: (tileId, roiUid, exclusive) => liveActions.selectRoi(tileId, roiUid, exclusive),
     getRoiMeta: (roiUid) => liveActions.getRoiMeta(roiUid, m.id),
