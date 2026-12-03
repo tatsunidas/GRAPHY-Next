@@ -18,8 +18,8 @@
  * vtk.js の型宣言が無いモジュールは `viewer/vtkModules.d.ts` で ambient 宣言している（any 扱い）。
  */
 import type { UserLut } from "./lutProfile";
-import { ctfPoints3D, ctfPointsTone, otfPoints3D } from "./lutProfile";
-import { cache, CONSTANTS } from "@cornerstonejs/core";
+import { ctfPoints3D, ctfPointsTone, otfPoints3D, presetToUserLut } from "./lutProfile";
+import { cache } from "@cornerstonejs/core";
 import vtkImageData from "@kitware/vtk.js/Common/DataModel/ImageData";
 import vtkPlane from "@kitware/vtk.js/Common/DataModel/Plane";
 import vtkDataArray from "@kitware/vtk.js/Common/Core/DataArray";
@@ -40,6 +40,7 @@ import vtkImageCroppingWidget from "@kitware/vtk.js/Widgets/Widgets3D/ImageCropp
 import vtkOrientationMarkerWidget from "@kitware/vtk.js/Interaction/Widgets/OrientationMarkerWidget";
 import vtkAnnotatedCubeActor from "@kitware/vtk.js/Rendering/Core/AnnotatedCubeActor";
 import { Corners as OrientationCorners } from "@kitware/vtk.js/Interaction/Widgets/OrientationMarkerWidget/Constants";
+import { parseViewportPreset } from "./vrPreset";
 import { createOrthoSlices, type OrthoSlices } from "./vtkOrthoSlices";
 import { createSlabView } from "./vtkSlab";
 import {
@@ -210,6 +211,8 @@ export interface VtkVolumeView {
    * VR プリセットと同じく「W/L では上書きしない」状態になる。null で解除（グレースケール／W-L／モード既定へ戻る）。
    */
   setUserLut(lut: UserLut | null): void;
+  /** いま効いている LUT（VR プリセット・自作 LUT のどちらでも。無ければ null）。LUT 設定を開いたとき、これから編集を始める。 */
+  getUserLut(): UserLut | null;
   /**
    * 不透明度カーブ全体を一律スケール（0..1、既定 1=無効）。VR プリセット適用中は無効。
    * 仮想内視鏡 fly-through 中に生ボリュームを減光し、マスク由来のセグメンテーション表面を
@@ -346,52 +349,6 @@ function styleClipHandles(widget: Any, viewWidget: Any): void {
 }
 
 /** パース済み VR プリセット（色 TF・不透明度・陰影パラメータ）。 */
-interface ParsedPreset {
-  color: { x: number; r: number; g: number; b: number }[];
-  opacity: { x: number; o: number }[];
-  shade: boolean;
-  ambient: number;
-  diffuse: number;
-  specular: number;
-  specularPower: number;
-}
-
-/**
- * cornerstone `VIEWPORT_PRESETS` の 1 件（`colorTransfer`/`scalarOpacity` は "count v v v..." 文字列）を
- * パースする。colorTransfer は 4 値組（x,r,g,b）、scalarOpacity は 2 値組（x,o）。
- */
-function parseViewportPreset(name: string): ParsedPreset | null {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const presets: Any[] = (CONSTANTS as Any)?.VIEWPORT_PRESETS ?? [];
-    const p = presets.find((x) => x?.name === name);
-    if (!p) return null;
-    const nums = (s: string): number[] =>
-      String(s ?? "")
-        .trim()
-        .split(/\s+/)
-        .map(Number)
-        .filter((v) => !Number.isNaN(v));
-    const ct = nums(p.colorTransfer).slice(1); // 先頭は個数
-    const so = nums(p.scalarOpacity).slice(1);
-    const color: ParsedPreset["color"] = [];
-    for (let i = 0; i + 3 < ct.length; i += 4) color.push({ x: ct[i], r: ct[i + 1], g: ct[i + 2], b: ct[i + 3] });
-    const opacity: ParsedPreset["opacity"] = [];
-    for (let i = 0; i + 1 < so.length; i += 2) opacity.push({ x: so[i], o: so[i + 1] });
-    if (!color.length || !opacity.length) return null;
-    return {
-      color,
-      opacity,
-      shade: String(p.shade) === "1" || p.shade === 1,
-      ambient: Number(p.ambient) || 0.1,
-      diffuse: Number(p.diffuse) || 0.9,
-      specular: Number(p.specular) || 0.2,
-      specularPower: Number(p.specularPower) || 10,
-    };
-  } catch {
-    return null;
-  }
-}
 
 /** imageData の scalar 値域。 */
 function scalarRangeOf(imageData: Any): [number, number] {
@@ -576,7 +533,8 @@ export function createVtkVolumeView(
   let lut: { r: number[]; g: number[]; b: number[] } | null = null;
   let customOpacity: VtkOpacityPoint[] | null = null;
   let presetActive = false; // VR プリセット適用中は grayscale/W-L/opacity 既定で上書きしない
-  let userLut: UserLut | null = null; // 自作 LUT 適用中（presetActive も真）
+  let userLut: UserLut | null = null; // 自作 LUT・VR プリセットを LUT にしたもの（presetActive も真）
+  let userLutIsPreset = false; // VR プリセット由来（モードに依らず、色＝色帯・不透明度＝カーブで当てる。従来のプリセットと同じ）
   // 全域不透明度の一律減衰（既定 1=無効）。仮想内視鏡 fly-through 中に生ボリュームを減光し、
   // マスク由来のセグメンテーション表面を見せるために使う（`fw/mask-driven-pipelines-gap-analysis.md` 課題#6）。
   let opacityScale = 1;
@@ -605,7 +563,7 @@ export function createVtkVolumeView(
   const rebuildUser = () => {
     if (!userLut) return;
     const [lo, hi] = range;
-    if (mode === "VR") {
+    if (mode === "VR" || userLutIsPreset) {
       // VR: 色 = 色帯、不透明度 = カーブ
       const c = ctfPoints3D(userLut, lo, hi);
       ctf.removeAllPoints();
@@ -1208,6 +1166,7 @@ export function createVtkVolumeView(
     },
     setUserLut(next) {
       userLut = next;
+      userLutIsPreset = false;
       if (next) {
         presetActive = true;
         customOpacity = null;
@@ -1223,12 +1182,14 @@ export function createVtkVolumeView(
     setColorLut(next) {
       lut = next;
       userLut = null;
+      userLutIsPreset = false;
       presetActive = false; // LUT 指定は grayscale/LUT 経路（preset 解除）
       rebuildColor();
       render();
     },
     applyPreset(name) {
       userLut = null;
+      userLutIsPreset = false;
       if (!name) {
         presetActive = false;
         rebuildColor();
@@ -1238,13 +1199,13 @@ export function createVtkVolumeView(
       }
       const p = parseViewportPreset(name);
       if (!p) return;
-      ctf.removeAllPoints();
-      p.color.forEach((c) => ctf.addRGBPoint(c.x, c.r, c.g, c.b));
-      otf.removeAllPoints();
-      p.opacity.forEach((o) => otf.addPoint(o.x, o.o));
+      // 色・不透明度は LUT と同じ経路（プリセット → LUT → 色関数・不透明度関数）で当てる。LUT 設定でそのまま編集できる。
+      userLut = presetToUserLut(p.color, p.opacity, name);
+      userLutIsPreset = true;
       presetActive = true;
       customOpacity = null;
       lut = null;
+      rebuildUser();
       // 陰影をプリセットに合わせ、Cinematic 状態も同期。
       cinematic = {
         ...cinematic,
@@ -1257,9 +1218,13 @@ export function createVtkVolumeView(
       applyCinematic();
       render();
     },
+    getUserLut() {
+      return userLut;
+    },
     setOpacityPoints(points) {
       if (userLut) {
         userLut = null;
+        userLutIsPreset = false;
         presetActive = false;
         rebuildColor();
       }
