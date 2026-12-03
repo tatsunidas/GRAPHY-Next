@@ -1,0 +1,91 @@
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+package com.vis.graphynext.radiomics;
+
+/**
+ * マスク 1 枚（SEG の 1 フレームなど）を、対象画像の 1 枚の格子へ患者座標（LPS・mm）で写す純関数。
+ *
+ * <p>対象の画素 (i, j) の中心は {@code IPP + i·dx·行方向 + j·dy·列方向}。これをマスク側の画素座標
+ * {@code u = (P − IPP_m)·行方向_m / dx_m}、{@code v = (P − IPP_m)·列方向_m / dy_m} に直し、最近傍で採る
+ * （ラベルなので補間しない）。マスクの外は 0。面の法線方向のずれは見ない（スライスの選択は呼び出し側が法線射影で行う）。
+ *
+ * <p>同じ格子（向き・間隔・位置が一致）では u・v が整数に落ちる。浮動小数の誤差で 1 画素ずれないよう、
+ * 整数に近い値は丸めてから採る（{@link #SNAP}）。
+ */
+final class MaskGeometry {
+
+    /** 整数とみなす許容（画素単位）。0.5 画素の境界（最近傍の切り替わり）より十分小さい。 */
+    static final double SNAP = 1e-6;
+
+    private MaskGeometry() {}
+
+    /** 面内の写像に要る幾何。向き・間隔・位置のどれかが無い（または不正）なら使えない。 */
+    record Plane(double[] iop, double dx, double dy, double[] ipp) {
+        boolean usable() {
+            return iop != null && iop.length == 6 && ipp != null && ipp.length == 3 && dx > 0 && dy > 0;
+        }
+    }
+
+    /**
+     * @param src    マスクの画素（0 以外が内側）。大きさ {@code mw × mh}、行優先
+     * @param target 対象の格子（{@code w × h}）の幾何
+     * @param mask   マスクの格子の幾何
+     * @param value  内側に書く値
+     * @return {@code w × h} の画素（内側は {@code value}、外は 0）
+     */
+    static byte[] resample(byte[] src, int mw, int mh, Plane mask, Plane target, int w, int h, byte value) {
+        byte[] out = new byte[w * h];
+        double[] tr = {target.iop()[0], target.iop()[1], target.iop()[2]};
+        double[] tc = {target.iop()[3], target.iop()[4], target.iop()[5]};
+        double[] mr = {mask.iop()[0], mask.iop()[1], mask.iop()[2]};
+        double[] mc = {mask.iop()[3], mask.iop()[4], mask.iop()[5]};
+        double[] d0 = {target.ipp()[0] - mask.ipp()[0], target.ipp()[1] - mask.ipp()[1], target.ipp()[2] - mask.ipp()[2]};
+        // u(i, j) = (d0 + i·dxT·tr + j·dyT·tc)·mr / dxM = u0 + i·uI + j·uJ（v も同様）
+        double u0 = dot(d0, mr) / mask.dx(), uI = target.dx() * dot(tr, mr) / mask.dx(), uJ = target.dy() * dot(tc, mr) / mask.dx();
+        double v0 = dot(d0, mc) / mask.dy(), vI = target.dx() * dot(tr, mc) / mask.dy(), vJ = target.dy() * dot(tc, mc) / mask.dy();
+        for (int j = 0; j < h; j++) {
+            for (int i = 0; i < w; i++) {
+                int u = nearest(u0 + i * uI + j * uJ);
+                int v = nearest(v0 + i * vI + j * vJ);
+                if (u >= 0 && u < mw && v >= 0 && v < mh && src[v * mw + u] != 0) {
+                    out[j * w + i] = value;
+                }
+            }
+        }
+        return out;
+    }
+
+    /** 面内の格子が同じか（向き・間隔・面内の位置が一致し、画素数も同じ）。 */
+    static boolean sameGrid(Plane a, int aw, int ah, Plane b, int bw, int bh) {
+        if (aw != bw || ah != bh) {
+            return false;
+        }
+        for (int k = 0; k < 6; k++) {
+            if (Math.abs(a.iop()[k] - b.iop()[k]) > 1e-4) {
+                return false;
+            }
+        }
+        // 面内の位置だけ見る（法線方向は、スライスの選択でずれてよい）。
+        double[] d = {b.ipp()[0] - a.ipp()[0], b.ipp()[1] - a.ipp()[1], b.ipp()[2] - a.ipp()[2]};
+        double[] r = {a.iop()[0], a.iop()[1], a.iop()[2]};
+        double[] c = {a.iop()[3], a.iop()[4], a.iop()[5]};
+        if (Math.abs(dot(d, r)) > 1e-3 * a.dx() || Math.abs(dot(d, c)) > 1e-3 * a.dy()) {
+            return false;
+        }
+        return Math.abs(a.dx() - b.dx()) < 1e-6 && Math.abs(a.dy() - b.dy()) < 1e-6;
+    }
+
+    private static int nearest(double x) {
+        double r = Math.rint(x);
+        if (Math.abs(x - r) < SNAP) {
+            return (int) r;
+        }
+        return (int) Math.floor(x + 0.5);
+    }
+
+    private static double dot(double[] a, double[] b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    }
+}

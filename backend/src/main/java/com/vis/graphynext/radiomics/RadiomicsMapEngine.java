@@ -489,7 +489,8 @@ public class RadiomicsMapEngine {
         // マスク（任意）。無ければ全面マスク（LABEL で塗り）。ある場合は IOP/IPP で Z 整列。
         boolean hasMask = maskSeriesUid != null && !maskSeriesUid.isBlank();
         ImagePlus mask = buildMask(studyInstanceUid, maskSeriesUid, maskChannel, w, h, nZ, label,
-                layout.imageOrientationPatient(), ippByZ, targetLayout);
+                layout.imageOrientationPatient(), ippByZ, targetLayout,
+                layout.pixelSpacingCol(), layout.pixelSpacingRow());
 
         double[] rectifiedOrigin = null;
         if (rectify) {
@@ -885,7 +886,8 @@ public class RadiomicsMapEngine {
     private ImagePlus buildMask(String studyInstanceUid, String maskSeriesUid, int maskChannel,
                                int w, int h, int nZ, int label,
                                double[] targetIop, Map<Integer, double[]> targetIppByZ,
-                               SliceLayout targetLayout) throws IOException {
+                               SliceLayout targetLayout, double targetPixelCol, double targetPixelRow)
+            throws IOException {
         if (maskSeriesUid == null || maskSeriesUid.isBlank()) {
             log.info("[texture] mask: none specified -> full-face mask (label={})", label);
             return fullFaceMask(w, h, nZ, label);
@@ -918,12 +920,13 @@ public class RadiomicsMapEngine {
             log.info("[texture] mask channel selected: c={} of nC={} ({} slices, series={})", mCh, ml.nC(), mZ, maskSeriesUid);
         }
         double[][] maskIpp = new double[mZ][];
-        ByteProcessor[] maskSlices = new ByteProcessor[mZ];
+        // マスクは本来の大きさのまま持つ（対象の格子への写しは、スライスの対応が決まってから患者座標で行う）。
+        ByteProcessor[] maskRaw = new ByteProcessor[mZ];
         for (int k = 0; k < mZ; k++) {
             SeriesLayout.Cell c = mSel.get(k);
             maskIpp[k] = maskIppGlobal.get(c.z());
             Loaded l = openBySop(c.sopInstanceUid(), c.frame());
-            maskSlices[k] = (l != null) ? binarize(l.ip(), w, h, label) : null;
+            maskRaw[k] = (l != null) ? binarize(l.ip(), l.ip().getWidth(), l.ip().getHeight(), label) : null;
         }
 
         // 幾何整列の可否: ターゲット法線＋両者 IPP が揃うか。
@@ -954,7 +957,7 @@ public class RadiomicsMapEngine {
                 int best = -1;
                 double bestD = Double.MAX_VALUE;
                 for (int mz = 0; mz < mZ; mz++) {
-                    if (!mHas[mz] || maskSlices[mz] == null) continue;
+                    if (!mHas[mz] || maskRaw[mz] == null) continue;
                     double d = Math.abs(tPos - mProj[mz]);
                     if (d < bestD) { bestD = d; best = mz; }
                 }
@@ -970,15 +973,45 @@ public class RadiomicsMapEngine {
             log.info("[texture] mask: IOP/IPP-aligned (srcZ={}, maskZ={}, tol={}mm, outOfRange={} -> empty)",
                     nZ, mZ, String.format("%.3f", tol), outOfRange);
         } else {
-            for (int z = 0; z < nZ; z++) mapZ[z] = (z < mZ && maskSlices[z] != null) ? z : -1;
+            for (int z = 0; z < nZ; z++) mapZ[z] = (z < mZ && maskRaw[z] != null) ? z : -1;
             log.info("[texture] mask: geometry unknown (targetIOP={}, targetIPP={}, maskIPP={}) -> slice-order mapping (srcZ={}, maskZ={})",
                     normal != null, hasAllIpp(targetIppByZ, nZ), anyIpp(maskIpp), nZ, mZ);
         }
 
+        // 面内: 対象とマスクの向き・間隔・位置がそろえば患者座標で写す（SEG は元画像と IPP の面内の位置・間隔が違うことがある）。
+        // そろわなければ、従来どおり画素格子が同じとみなす（大きさが違うときだけ最近傍で拡縮）。
+        boolean inPlane = geomOk && ml.pixelSpacingCol() > 0 && ml.pixelSpacingRow() > 0 && targetPixelCol > 0
+                && targetPixelRow > 0 && ml.imageOrientationPatient() != null && targetIop != null;
+        int shifted = 0;
         ImageStack ms = new ImageStack(w, h);
         for (int z = 0; z < nZ; z++) {
             int mz = mapZ[z];
-            ms.addSlice((mz >= 0 && maskSlices[mz] != null) ? maskSlices[mz] : emptyMask(w, h));
+            if (mz < 0 || maskRaw[mz] == null) {
+                ms.addSlice(emptyMask(w, h));
+                continue;
+            }
+            ByteProcessor raw = maskRaw[mz];
+            MaskGeometry.Plane mp = new MaskGeometry.Plane(ml.imageOrientationPatient(), ml.pixelSpacingCol(),
+                    ml.pixelSpacingRow(), maskIpp[mz]);
+            MaskGeometry.Plane tp = new MaskGeometry.Plane(targetIop, targetPixelCol, targetPixelRow,
+                    targetIppByZ.get(z));
+            if (inPlane && mp.usable() && tp.usable()) {
+                if (!MaskGeometry.sameGrid(mp, raw.getWidth(), raw.getHeight(), tp, w, h)) shifted++;
+                ByteProcessor bp = new ByteProcessor(w, h,
+                        MaskGeometry.resample((byte[]) raw.getPixels(), raw.getWidth(), raw.getHeight(), mp, tp, w, h,
+                                (byte) Math.max(1, Math.min(255, label))));
+                ms.addSlice(bp);
+            } else if (raw.getWidth() == w && raw.getHeight() == h) {
+                ms.addSlice(raw);
+            } else {
+                ImageProcessor c = raw.duplicate();
+                c.setInterpolationMethod(ImageProcessor.NONE);
+                ms.addSlice(c.resize(w, h));
+            }
+        }
+        if (inPlane) {
+            log.info("[texture] mask: in-plane mapped by patient coordinates ({} of {} slices on a different grid than the target)",
+                    shifted, nZ);
         }
         ImagePlus out = new ImagePlus("texture-mask", ms);
         out.setProp(PROP_GEOMETRY_ALIGNED, geomOk ? "1" : "0");

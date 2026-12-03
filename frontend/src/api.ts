@@ -1290,6 +1290,25 @@ export interface TextureEstimate {
 export const estimateTextureMap = (req: TextureMapRequest) =>
   httpSend<TextureEstimate>("/api/series/texture/estimate", "POST", req);
 
+/** マスク（SEG）の参照元と、選んだ対象が合っているか（backend: MaskCheckService.Response）。 */
+export interface TextureMaskCheck {
+  status: "MATCH" | "PARTIAL" | "SPREAD" | "OTHER_TIMEPOINT" | "OTHER_SERIES" | "UNKNOWN";
+  /** SEG が参照する画像の数。 */
+  referenced: number;
+  /** そのうち、選んだ対象に含まれる数。 */
+  matched: number;
+  /** OTHER_TIMEPOINT のとき、参照が含まれる時間点。無ければ -1。 */
+  suggestedTimePoint: number;
+}
+/** マスクの参照元と選択の突き合わせ（画素は読まない）。 */
+export const checkTextureMask = (req: {
+  studyInstanceUid: string;
+  sourceSeriesUid: string;
+  maskSeriesUid: string;
+  channel: number;
+  timePoint: number;
+}) => httpSend<TextureMaskCheck>("/api/series/texture/mask-check", "POST", req);
+
 export type TextureJobState = "QUEUED" | "RUNNING" | "DONE" | "FAILED" | "CANCELLED";
 
 /** Texture 計算ジョブの状態（backend: TextureJobService.Status）。 */
