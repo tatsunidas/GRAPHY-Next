@@ -2430,6 +2430,16 @@ function TileGrid({
         if (toastTimer.current) window.clearTimeout(toastTimer.current);
         toastTimer.current = window.setTimeout(() => setToast(null), 2500);
       },
+      // 選択中の面 ROI（2 つ以上）の間のスライスへ、形状補間で ROI を作る。結果の通知は Viewer2D 側が出す。
+      interpolateRois: () => {
+        const uids = selectedAnnotations().map((a) => a.annotationUID as string | undefined).filter((u): u is string => !!u);
+        if (uids.length < 2) { notify(t("roi.interp.needTwo")); return; }
+        const owners = uids.map((u) => roiOwnerTile(u));
+        if (new Set(owners.filter(Boolean)).size > 1) { notify(t("roi.interp.crossTile")); return; }
+        const target = owners.find(Boolean) ?? resolveRoiEditTarget();
+        if (!target) { notify(t("roi.paste.noTile")); return; }
+        queryViewerCommand(target, (c) => c.interpolateRois(uids));
+      },
       // 選択中の開いたポリゴンライン 2 本を 1 本につなぐ。断るときは理由を出す。
       joinPolylines: () => {
         const r = joinPolylines(selectedAnnotations());
@@ -3051,6 +3061,19 @@ function TileGrid({
             >
               <span style={{ width: 14, display: "inline-block" }} />
               {t("viewer2d.roi.toRoi")}
+            </button>
+          )}
+          {!roiMenu.measure && (
+            <button
+              style={ctxMenuItem}
+              data-testid="roi-ctx-interpolate"
+              onClick={() => {
+                actions.interpolateRois();
+                setRoiMenu(null);
+              }}
+            >
+              <span style={{ width: 14, display: "inline-block" }} />
+              {t("viewer2d.roi.interpolate")}
             </button>
           )}
           {roiMenu.splineable && (
