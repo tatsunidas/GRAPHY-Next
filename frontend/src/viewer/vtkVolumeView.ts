@@ -17,6 +17,8 @@
  *
  * vtk.js の型宣言が無いモジュールは `viewer/vtkModules.d.ts` で ambient 宣言している（any 扱い）。
  */
+import type { UserLut } from "./lutProfile";
+import { ctfPoints3D, otfPoints3D } from "./lutProfile";
 import { cache, CONSTANTS } from "@cornerstonejs/core";
 import vtkImageData from "@kitware/vtk.js/Common/DataModel/ImageData";
 import vtkPlane from "@kitware/vtk.js/Common/DataModel/Plane";
@@ -203,6 +205,11 @@ export interface VtkVolumeView {
   applyPreset(name: string | null): void;
   /** 不透明度カーブ（HU 点）を適用。null でモード既定へ。 */
   setOpacityPoints(points: VtkOpacityPoint[] | null): void;
+  /**
+   * 自作 LUT（色帯＋プロファイル）を色関数・不透明度関数として適用する（絶対値の LUT。相対値は呼び出し側で換算済み）。
+   * VR プリセットと同じく「W/L では上書きしない」状態になる。null で解除（グレースケール／W-L／モード既定へ戻る）。
+   */
+  setUserLut(lut: UserLut | null): void;
   /**
    * 不透明度カーブ全体を一律スケール（0..1、既定 1=無効）。VR プリセット適用中は無効。
    * 仮想内視鏡 fly-through 中に生ボリュームを減光し、マスク由来のセグメンテーション表面を
@@ -569,6 +576,7 @@ export function createVtkVolumeView(
   let lut: { r: number[]; g: number[]; b: number[] } | null = null;
   let customOpacity: VtkOpacityPoint[] | null = null;
   let presetActive = false; // VR プリセット適用中は grayscale/W-L/opacity 既定で上書きしない
+  let userLut: UserLut | null = null; // 自作 LUT 適用中（presetActive も真）
   // 全域不透明度の一律減衰（既定 1=無効）。仮想内視鏡 fly-through 中に生ボリュームを減光し、
   // マスク由来のセグメンテーション表面を見せるために使う（`fw/mask-driven-pipelines-gap-analysis.md` 課題#6）。
   let opacityScale = 1;
@@ -593,6 +601,16 @@ export function createVtkVolumeView(
     } else {
       setModeOpacity(otf, mode, lo, hi, range, opacityScale);
     }
+  };
+  const rebuildUser = () => {
+    if (!userLut) return;
+    const [lo, hi] = range;
+    const c = ctfPoints3D(userLut, lo, hi);
+    ctf.removeAllPoints();
+    for (let i = 0; i < c.length; i += 4) ctf.addRGBPoint(c[i], c[i + 1], c[i + 2], c[i + 3]);
+    const o = otfPoints3D(userLut, lo, hi);
+    otf.removeAllPoints();
+    for (let i = 0; i < o.length; i += 2) otf.addPoint(o[i], Math.max(0, Math.min(1, o[i + 1] * opacityScale)));
   };
   const applyBlend = () => {
     if (mode === "MIP") mapper.setBlendModeToMaximumIntensity();
@@ -659,6 +677,11 @@ export function createVtkVolumeView(
     if (stopSpinLoop()) notifyState();
     mode = next;
     customOpacity = null;
+    if (userLut) {
+      // 自作 LUT も手動の不透明度カーブと同じく、モード変更で解除する（MIP/MinIP の TF を正しく当てるため）
+      userLut = null;
+      presetActive = false;
+    }
     const isOrtho = next === "ORTHO";
     const isSlab = next === "SLAB";
     try {
@@ -1176,13 +1199,29 @@ export function createVtkVolumeView(
     getClipPlanes() {
       return pluginClipPlanes.map((p) => ({ origin: [...p.origin] as [number, number, number], normal: [...p.normal] as [number, number, number] }));
     },
+    setUserLut(next) {
+      userLut = next;
+      if (next) {
+        presetActive = true;
+        customOpacity = null;
+        lut = null;
+        rebuildUser();
+      } else {
+        presetActive = false;
+        rebuildColor();
+        rebuildOpacity();
+      }
+      render();
+    },
     setColorLut(next) {
       lut = next;
+      userLut = null;
       presetActive = false; // LUT 指定は grayscale/LUT 経路（preset 解除）
       rebuildColor();
       render();
     },
     applyPreset(name) {
+      userLut = null;
       if (!name) {
         presetActive = false;
         rebuildColor();
@@ -1212,6 +1251,11 @@ export function createVtkVolumeView(
       render();
     },
     setOpacityPoints(points) {
+      if (userLut) {
+        userLut = null;
+        presetActive = false;
+        rebuildColor();
+      }
       customOpacity = points;
       rebuildOpacity();
       render();
@@ -1219,6 +1263,7 @@ export function createVtkVolumeView(
     setOpacityScale(factor) {
       opacityScale = Math.max(0, Math.min(1, factor));
       rebuildOpacity();
+      rebuildUser();
       render();
     },
     setClipEnabled(on) {

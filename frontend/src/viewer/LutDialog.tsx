@@ -61,6 +61,7 @@ export function LutDialog({
   onSelect,
   onClose,
   advanced,
+  initialTab = "presets",
 }: {
   /** 現在適用中の LUT 名（null = グレースケール）。 */
   currentLutName: string | null;
@@ -68,9 +69,11 @@ export function LutDialog({
   onClose: () => void;
   /** 渡すと「詳細設定」タブと、自作 LUT の一覧が出る（2D・3D の本体の画面だけ。フュージョン等では渡さない）。 */
   advanced?: LutAdvancedConfig;
+  /** 最初に開くタブ。advanced が無ければ無視される。 */
+  initialTab?: "presets" | "advanced";
 }) {
   const { t } = useI18n();
-  const [tab, setTab] = useState<"presets" | "advanced">("presets");
+  const [tab, setTab] = useState<"presets" | "advanced">(initialTab);
   const [selectedUser, setSelectedUser] = useState<string | null>(null);
   const [userError, setUserError] = useState(false);
   const userLuts = useUserLuts(!!advanced);
