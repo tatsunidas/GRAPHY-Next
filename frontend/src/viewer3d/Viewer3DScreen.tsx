@@ -42,7 +42,7 @@ import { SliceDuplicatesError, sopGridIndexMap, volumeDepthNote, type VolumeDept
 import { VolumeDepthChip } from "../viewer/VolumeDepthChip";
 import { loadRenderEnvSummary } from "../viewer/renderEnvReport";
 import { parseRenderQuality, type RenderKind, type RenderQuality } from "../viewer/renderEnv";
-import { installDebugApi, publishRender3dStats, publishViewer3dControl } from "../viewer/debugApi";
+import { installDebugApi, publishLut3dProbe, publishRender3dStats, publishViewer3dControl } from "../viewer/debugApi";
 import { requestOpenSettings } from "../settings/settingsOpenEvents";
 import {
   createVtkVolumeView,
@@ -163,6 +163,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   useEffect(() => {
     installDebugApi();
     publishRender3dStats(() => viewRef.current?.getRenderStats() ?? null);
+    publishLut3dProbe(() => {
+      const v = viewRef.current;
+      return v ? { rgba: Array.from(v.getLut256()), range: v.getScalarRange() } : null;
+    });
     // 視点・クリップ面を読み書きする口（dev のみ。視点の検査用。画面の挙動は変えない）。
     publishViewer3dControl({
       getState: () => {
@@ -192,6 +196,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     });
     return () => {
       publishRender3dStats(null);
+      publishLut3dProbe(null);
       publishViewer3dControl(null);
     };
   }, []);
@@ -200,6 +205,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [lutName, setLutName] = useState<string | null>(null);
   // 自作 LUT（色帯＋不透明度）を当てているときの名前。組み込み LUT の lutName とは別に持つ。
   const [userLutName, setUserLutName] = useState<string | null>(null);
+  const [userLut, setUserLut] = useState<UserLut | null>(null); // 開き直したとき、ここから編集を続ける
   const [clipOn, setClipOn] = useState(false);
   const [lutOpen, setLutOpen] = useState<false | "presets" | "advanced">(false);
   const [cinematicOpen, setCinematicOpen] = useState(false);
@@ -792,6 +798,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const onApplyUserLut = (lut: UserLut) => {
     setPresetName("none");
     setUserLutName(lut.name);
+    setUserLut(lut);
     viewRef.current?.setUserLut(lut);
   };
 
@@ -1258,6 +1265,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             canSeries: false,
             loadContext: loadLutContext,
             onApplyUserLut: onApplyUserLut,
+            current: userLutName ? userLut : null,
           }}
         />
       )}

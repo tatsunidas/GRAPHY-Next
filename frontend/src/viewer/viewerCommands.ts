@@ -682,6 +682,8 @@ export interface ViewerCommands {
    * range は LUT の横軸の範囲（校正輝度）で、W/L もこの範囲に合わせる。
    */
   applyUserLut(lut: UserLut, range: { lo: number; hi: number }): void;
+  /** いま適用中の自作 LUT と範囲（無ければ null。通常の LUT・グレースケールに戻すと null）。詳細設定を開き直したときの初期値に使う。 */
+  getUserLut(): { lut: UserLut; range: { lo: number; hi: number } } | null;
   /** 現在適用中の LUT データ（未適用/グレースケールは null）。Fusion への LUT 引き継ぎ用。 */
   getLutData(): LutData | null;
   /** W/L プリセット適用（windowCenter / windowWidth、モダリティ値=HU 等）。 */

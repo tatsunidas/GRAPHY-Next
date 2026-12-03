@@ -902,6 +902,7 @@ export function Viewer2D({
     // カラー(RGB)画像には LUT(カラーマップ)を適用しない。
     if (isColorImage(infoRef.current)) return;
     lutDataRef.current = lut; // Fusion への引き継ぎ用に保持。
+    userLutRef.current = null; // 通常の LUT・グレースケールに切り替えたら、自作 LUT の引き継ぎは外す
     setBarLut(lut);
     if (lut === null) {
       // グレースケールにリセット。Cornerstone は setProperties({colormap: undefined}) を no-op
@@ -943,6 +944,7 @@ export function Viewer2D({
   }, []);
 
   const userLutSeq = useRef(0);
+  const userLutRef = useRef<{ lut: UserLut; range: { lo: number; hi: number } } | null>(null);
   /** 自作 LUT（階調カーブ＋色帯）を適用する。W/L は LUT の横軸の範囲に合わせる（SUV は voiRange の単位へ戻す）。 */
   const applyUserLut = useCallback((lut: UserLut, range: { lo: number; hi: number }) => {
     const vp = viewportRef.current;
@@ -961,6 +963,7 @@ export function Viewer2D({
     });
     vp.render();
     const baked = toLutData(lut, range.lo, range.hi);
+    userLutRef.current = { lut, range };
     lutDataRef.current = baked;
     setBarLut(baked);
     setActiveLutName(lut.name);
@@ -982,6 +985,7 @@ export function Viewer2D({
 
   // 現在適用中の LUT データ（Fusion へ引き継ぐため）。
   const getLutData = (): LutData | null => lutDataRef.current;
+  const getUserLut = () => userLutRef.current;
 
   useEffect(() => {
     let disposed = false;
@@ -2921,7 +2925,7 @@ export function Viewer2D({
 
   // 画面メニュー/ツールバーからの一括コマンド。最新の実装を ref に保持し、登録は wrapper 経由で常に最新を呼ぶ。
   const commandsRef = useRef<ViewerCommands>({
-    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, setWindowLevel, resetWindow,
+    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow,
     getWindowState, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
@@ -2934,7 +2938,7 @@ export function Viewer2D({
     undo, redo,
   });
   commandsRef.current = {
-    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, setWindowLevel, resetWindow,
+    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow,
     getWindowState, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
@@ -2958,6 +2962,7 @@ export function Viewer2D({
       invert: () => commandsRef.current.invert(),
       applyLut: (lut) => commandsRef.current.applyLut(lut),
       applyUserLut: (lut, range) => commandsRef.current.applyUserLut(lut, range),
+      getUserLut: () => commandsRef.current.getUserLut(),
       getLutData: () => commandsRef.current.getLutData(),
       setWindowLevel: (c, w) => commandsRef.current.setWindowLevel(c, w),
       resetWindow: () => commandsRef.current.resetWindow(),
@@ -3292,6 +3297,7 @@ export function Viewer2D({
             onProgress,
           ),
         onApplyUserLut: applyUserLut,
+        current: userLutRef.current?.lut ?? null,
       }}
     />
   ) : null;

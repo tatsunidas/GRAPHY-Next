@@ -128,7 +128,7 @@ describe("LutDialog の詳細設定", () => {
   it("自作 LUT（相対値）の行を適用すると、適用先の範囲（-200〜800）へ換算された絶対値の LUT が届き、ダイアログが閉じる", async () => {
     const { onClose, onSelect } = await open(true);
     expect(q("lut-user-group")).not.toBeNull();
-    await click(host.querySelector('[data-lut="user:rel00001"]'));
+    await click(host.querySelector('[data-user-lut="rel00001"]'));
     await click(q("lut-apply-button"));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
@@ -142,6 +142,37 @@ describe("LutDialog の詳細設定", () => {
     expect(s.x0).toBeCloseTo(-200, 6);
     expect(s.x1).toBeCloseTo(800, 6);
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("適用中の自作 LUT（current）を渡すと、詳細設定を開き直したとき既定の LUT ではなくそこから続けられる", async () => {
+    const cur: UserLut = {
+      ...defaultLut("適用中", -200, 800, { mode: "absolute", unit: "HU" }),
+      shapes: [
+        { kind: "trap", x0: 0, x1: 100, x2: 100, x3: 200, height: 0.5, edge: "linear", invert: false, openLeft: false, openRight: false },
+        { kind: "trap", x0: 300, x1: 300, x2: 400, x3: 400, height: 1, edge: "linear", invert: false, openLeft: false, openRight: false },
+      ],
+    };
+    await act(async () => {
+      root.render(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(LutDialog, {
+            currentLutName: null,
+            onSelect: vi.fn(),
+            onClose: vi.fn(),
+            initialTab: "advanced",
+            advanced: { mode: "tone", applyOnOpen: false, canSeries: false, current: cur, loadContext: async () => ctx, onApplyUserLut: () => undefined },
+          }),
+        ),
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(q("lut-editor")).not.toBeNull();
+    expect(JSON.parse(q("lut-editor-state")!.textContent!).shapes).toBe(2); // 既定（図形 1 つ）ではなく、適用中の 2 つ
+    expect((q("lut-save-name") as HTMLInputElement).value).toBe("適用中");
   });
 
   it("自作 LUT の削除ボタンで削除が呼ばれる", async () => {

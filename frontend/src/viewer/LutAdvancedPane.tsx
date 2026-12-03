@@ -20,6 +20,8 @@ export interface LutAdvancedConfig {
   canSeries: boolean;
   /** 編集中の LUT（絶対値）を適用先へ反映する（ライブ）。 */
   onApplyUserLut: (lut: UserLut, range: { lo: number; hi: number }) => void;
+  /** いま適用中の自作 LUT（絶対値）。開き直したとき、既定の LUT ではなくこれから編集を始める。 */
+  current?: UserLut | null;
   /** 開いただけで適用するか（3D は既定のカーブを反映する従来の動き、2D は開いただけでは変えない）。 */
   applyOnOpen: boolean;
 }
@@ -76,7 +78,9 @@ export function LutAdvancedPane({ config }: { config: LutAdvancedConfig }) {
 
   const initial = useMemo(() => {
     const u = userLuts.find((l) => l.id === editId);
-    return u && ctx ? resolveAbsolute(u, ctx.lo, ctx.hi, ctx.unit) : undefined;
+    if (u && ctx) return resolveAbsolute(u, ctx.lo, ctx.hi, ctx.unit);
+    return editId === "" ? (config.current ?? undefined) : undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editId, userLuts, ctx]);
 
   return (

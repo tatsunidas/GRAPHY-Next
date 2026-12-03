@@ -2899,6 +2899,7 @@ function TileGrid({
               return ids.length ? loadLutContext(ids, onProgress) : Promise.resolve(null);
             },
             onApplyUserLut: (lut, range) => runViewerCommand(resolveTargets(), (c) => c.applyUserLut(lut, range)),
+            current: ((r) => (r ? (queryViewerCommand(r, (c) => c.getUserLut())?.lut ?? null) : null))(resolveTargets()[0]),
           }}
         />
       )}

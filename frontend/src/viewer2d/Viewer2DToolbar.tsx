@@ -393,7 +393,7 @@ export function Viewer2DToolbar({
       {/* 画像調整（対象タイル） */}
       <button data-testid="toolbar-invert" onClick={actions.invert} style={btn} title={t("viewer.invert")}><ToolIcon file={UI_ICON_FILES.invert} size={16} /></button>
       {/* LUT は適切なアイコンが無いためテキストを維持 */}
-      <button onClick={actions.openLut} style={btn} title={t("viewer.lut")}>{t("viewer.lut")}</button>
+      <button data-testid="toolbar-lut" onClick={actions.openLut} style={btn} title={t("viewer.lut")}>{t("viewer.lut")}</button>
       <button data-testid="toolbar-rotate" onClick={actions.rotate90} style={btn} title={t("viewer.rotate")}><ToolIcon file={UI_ICON_FILES.rotate} size={16} /></button>
       <button data-testid="toolbar-flip-h" onClick={actions.flipH} style={btn} title={t("viewer.flipH")}><ToolIcon file={UI_ICON_FILES.flipH} size={16} /></button>
       <button data-testid="toolbar-flip-v" onClick={actions.flipV} style={btn} title={t("viewer.flipV")}><ToolIcon file={UI_ICON_FILES.flipV} size={16} /></button>

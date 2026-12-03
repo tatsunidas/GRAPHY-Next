@@ -77,6 +77,9 @@ export function LutDialog({
   const [selectedUser, setSelectedUser] = useState<string | null>(null);
   const [userError, setUserError] = useState(false);
   const userLuts = useUserLuts(!!advanced);
+  // 詳細設定のタブは画像の変化を見ながら使うので、タイトルをつかんで動かせる（画像を覆う位置から退けられる）
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const dragStart = useRef<{ px: number; py: number; ox: number; oy: number } | null>(null);
   const [names, setNames] = useState<string[] | null>(null);
   const [selected, setSelected] = useState<string | null>(currentLutName);
   /** ロード済み LUT データのキャッシュ（ダイアログ内スコープ）。 */
@@ -175,6 +178,19 @@ export function LutDialog({
   }, [onClose]);
 
   const isAdv = !!advanced && tab === "advanced";
+  const onTitleDown = (e: React.PointerEvent) => {
+    if (!isAdv || (e.target as HTMLElement).closest("button")) return;
+    dragStart.current = { px: e.clientX, py: e.clientY, ox: offset.x, oy: offset.y };
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  };
+  const onTitleMove = (e: React.PointerEvent) => {
+    const d = dragStart.current;
+    if (d) setOffset({ x: d.ox + e.clientX - d.px, y: d.oy + e.clientY - d.py });
+  };
+  const onTitleUp = (e: React.PointerEvent) => {
+    dragStart.current = null;
+    (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+  };
 
   return (
     // バックドロップ。詳細設定のタブでは、画像の変化を見ながら調整できるよう、暗くせず・操作も通す。
@@ -205,6 +221,7 @@ export function LutDialog({
           width: isAdv ? 620 : 360,
           maxHeight: isAdv ? "92vh" : "80vh",
           margin: isAdv ? 12 : 0,
+          transform: isAdv ? `translate(${offset.x}px, ${offset.y}px)` : undefined,
           pointerEvents: "auto",
           display: "flex",
           flexDirection: "column",
@@ -222,7 +239,13 @@ export function LutDialog({
             display: "flex",
             alignItems: "center",
             gap: 8,
+            cursor: isAdv ? "move" : undefined,
+            userSelect: "none",
           }}
+          data-testid="lut-dialog-title"
+          onPointerDown={onTitleDown}
+          onPointerMove={onTitleMove}
+          onPointerUp={onTitleUp}
         >
           <span>{t("viewer.lut.title")}</span>
           {advanced && (
@@ -275,7 +298,8 @@ export function LutDialog({
                         <div key={u.id} style={{ display: "flex", alignItems: "center" }}>
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <LutRow
-                              name={`user:${u.id}`}
+                              name={u.id}
+                              userRow
                               label={u.name}
                               lut={toLutData(u, ...previewRange(u))}
                               selected={selectedUser === u.id}
@@ -365,6 +389,7 @@ export function LutDialog({
 
 function LutRow({
   name,
+  userRow = false,
   label,
   lut,
   selected,
@@ -372,6 +397,8 @@ function LutRow({
   onDoubleClick,
 }: {
   name: string | null;
+  /** 自作 LUT の行。`data-lut`（backend の LUT 名。遅延読み込みと検査が使う）には出さず、`data-user-lut` に id を出す。 */
+  userRow?: boolean;
   label: string;
   lut: LutData | null;
   selected: boolean;
@@ -380,7 +407,8 @@ function LutRow({
 }) {
   return (
     <div
-      data-lut={name ?? "__gray__"}
+      data-lut={userRow ? undefined : (name ?? "__gray__")}
+      data-user-lut={userRow ? (name ?? undefined) : undefined}
       onClick={onSelect}
       onDoubleClick={onDoubleClick}
       style={{

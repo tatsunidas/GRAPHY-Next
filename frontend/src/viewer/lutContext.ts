@@ -8,7 +8,7 @@
  * 値は `pixelCalibration`（`readModalitySlice`）経由の校正済みの値だけを使う（CLAUDE.md ルール 2。
  * `getPixelData()` に直接 slope/intercept を掛けない）。シリーズ全体は 2 回読む（1 回目で最小・最大、2 回目でヒストグラム）。
  */
-import { readModalitySlice } from "./pixelCalibration";
+import { readModalitySlice, resolveValueUnit } from "./pixelCalibration";
 
 export interface LutHistogram {
   counts: number[];
@@ -70,7 +70,7 @@ export async function loadLutContext(imageIds: string[], onProgress?: (done: num
     if (!mm) continue;
     min = Math.min(min, mm.min);
     max = Math.max(max, mm.max);
-    unit = s.unit;
+    if (slices === 0) unit = resolveValueUnit(imageIds[i]); // 単位は slice.unit ではなく、モダリティ既定まで解決した値（CT なら HU）
     slices++;
   }
   if (slices === 0) return null;
