@@ -317,7 +317,7 @@ describe("レンダラ向けの出力", () => {
     shapes: [trap({ x0: 4, x1: 143, x2: 143, x3: 283 })],
     palette: { bounds: [100], colors: [[255, 0, 0], [0, 255, 0]] },
   };
-  it("2D: 先頭が 0・末尾が 1 で厳密に増加し、各頂点の色 = 帯の色 × プロファイル / 255", () => {
+  it("2D: 先頭が 0・末尾が 1 で厳密に増加し、各頂点の色 = 色( lo + 階調(x) × 範囲 )（階調で輝度を変換してから色を引く）", () => {
     const a = rgbPoints2D(lut, -1000, 1000);
     expect(a.length % 4).toBe(0);
     expect(a[0]).toBe(0);
@@ -325,24 +325,32 @@ describe("レンダラ向けの出力", () => {
     for (let i = 4; i < a.length; i += 4) expect(a[i]).toBeGreaterThan(a[i - 4]);
     for (let i = 0; i < a.length; i += 4) {
       const x = -1000 + a[i] * 2000;
-      const t = profileAt(lut.shapes, x);
-      const c = colorAt(lut.palette, x);
-      expect(a[i + 1]).toBeCloseTo((c[0] * t) / 255, 9);
-      expect(a[i + 2]).toBeCloseTo((c[1] * t) / 255, 9);
-      expect(a[i + 3]).toBeCloseTo((c[2] * t) / 255, 9);
+      const c = colorAt(lut.palette, -1000 + profileAt(lut.shapes, x) * 2000);
+      expect(a[i + 1]).toBeCloseTo(c[0] / 255, 9);
+      expect(a[i + 2]).toBeCloseTo(c[1] / 255, 9);
+      expect(a[i + 3]).toBeCloseTo(c[2] / 255, 9);
     }
   });
-  it("2D: 山頂（143）で色が最大、窓の外では 0（黒）", () => {
+  it("2D: 山頂（階調 1 の所）は最後の帯の色（緑）、窓の外（階調 0）は最初の帯の色（赤）。階調が恒等でグレーの LUT ならグレースケールと同じ（2 乗にならない）", () => {
     const a = rgbPoints2D(lut, -1000, 1000);
-    const at = (x: number) => {
+    const at = (x: number, k: number) => {
       const t = (x + 1000) / 2000;
       const pts: { x: number; y: number }[] = [];
-      for (let i = 0; i < a.length; i += 4) pts.push({ x: a[i], y: a[i + 2] }); // G 成分（100 以上で緑）
+      for (let i = 0; i < a.length; i += 4) pts.push({ x: a[i], y: a[i + k] });
       return interp(pts, t);
     };
-    expect(at(143)).toBeCloseTo(1, 4);
-    expect(at(-500)).toBe(0);
-    expect(at(900)).toBe(0);
+    expect(at(143, 2)).toBeCloseTo(1, 2); // G
+    expect(at(143, 1)).toBeCloseTo(0, 2); // R
+    expect(at(-500, 1)).toBe(1);
+    expect(at(900, 1)).toBe(1);
+    expect(at(-500, 2)).toBe(0);
+    // グレースケールと同じ: 色が黒→白、階調が恒等 → 出力 = 入力の割合
+    const gray = defaultLut("g", 0, 1000, { mode: "absolute", unit: "" }, grayGradient(0, 1000));
+    const g = rgbPoints2D(gray, 0, 1000);
+    for (let i = 0; i < g.length; i += 4) {
+      expect(g[i + 1]).toBeCloseTo(g[i], 2);
+      expect(g[i + 2]).toBeCloseTo(g[i], 2);
+    }
   });
   it("3D: 色関数は帯の色だけ（プロファイルを含まない）、不透明度はプロファイル", () => {
     const c = ctfPoints3D(lut, -1000, 1000);
@@ -355,11 +363,14 @@ describe("レンダラ向けの出力", () => {
     expect(interp(pts, 143)).toBeCloseTo(1, 12);
     expect(interp(pts, 500)).toBe(0);
   });
-  it("256 段に焼く", () => {
+  it("256 段に焼く（2D と同じ合成）", () => {
     const d = toLutData(lut, -1000, 1000);
     expect(d.r.length).toBe(256);
-    expect(d.r[0]).toBe(0);
-    expect(Math.max(...d.r, ...d.g)).toBeGreaterThan(200);
+    expect(d.r[0]).toBe(255); // 階調 0 → 最初の帯（赤）
+    expect(d.g[0]).toBe(0);
+    const i143 = Math.round(((143 + 1000) / 2000) * 255);
+    expect(d.g[i143]).toBe(255); // 山頂 → 最後の帯（緑）
+    expect(d.r[i143]).toBe(0);
     expect(d.name).toBe("t");
   });
 });
@@ -561,16 +572,15 @@ describe("グラデーションの色", () => {
       expect(Math.abs(c[2] - jet.b[i])).toBeLessThanOrEqual(4);
     }
   });
-  it("3D の色関数は停止点どおり、2D の階調 LUT は 色×プロファイル の折れ線近似（誤差 < 0.01）", () => {
+  it("3D の色関数は停止点どおり、2D の階調 LUT は 色( 階調 ) の折れ線近似（誤差 < 0.02）", () => {
     const lut: UserLut = { ...defaultLut("g", 0, 200, { mode: "absolute", unit: "" }, g), shapes: [trap({ x0: 20, x1: 60, x2: 140, x3: 180 })] };
     const c = ctfPoints3D(lut, 0, 200);
     expect(c.filter((_, i) => i % 4 === 0)).toEqual([0, 100, 200]);
     const a = rgbPoints2D(lut, 0, 200);
     const pts = (k: number) => Array.from({ length: a.length / 4 }, (_, i) => ({ x: a[i * 4], y: a[i * 4 + k] }));
     for (let x = 0; x <= 200; x += 1.7) {
-      const t = profileAt(lut.shapes, x);
-      const col = colorAt(g, x);
-      for (let k = 0; k < 3; k++) expect(Math.abs(lerpAt(pts(k + 1), x / 200) - (col[k] * t) / 255)).toBeLessThan(0.01);
+      const col = colorAt(g, profileAt(lut.shapes, x) * 200);
+      for (let k = 0; k < 3; k++) expect(Math.abs(lerpAt(pts(k + 1), x / 200) - col[k] / 255)).toBeLessThan(0.02);
     }
   });
   it("停止点の追加・移動・色・削除（2 点は残す）。移動は両隣を越えない", () => {

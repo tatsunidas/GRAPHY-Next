@@ -3,7 +3,7 @@
 // - 横軸は校正輝度（pixelCalibration 経由の値）。絶対値（単位つき）か、適用先の最小〜最大を 0〜1 とする相対値で持つ。
 // - プロファイルは「図形」の最大値の合成（0〜1）。台形の一般形（三角・立ち上がり・谷・矩形など）と自由点の 2 種。
 // - 色帯は境界で区切った連続帯（最初の色は −∞ 側、最後の色は +∞ 側へ延びる）。
-// - 2D では 色帯 × プロファイル を階調として使い、3D ではプロファイルを不透明度、色帯を色として使う。
+// - 2D ではプロファイルを階調カーブ（入力の輝度の変換）として使い、変換後の値で色を引く。3D ではプロファイルを不透明度、色を色として使う。
 
 export type Edge = "linear" | "sigmoid";
 export type RGB = [number, number, number];
@@ -442,25 +442,21 @@ function paletteBreaks(p: Palette, lo: number, hi: number): number[] {
   return xs.filter((x) => x > lo && x < hi);
 }
 
-/** 色と図形の頂点を合わせた、2D の階調 LUT の頂点（x は 0〜1 に正規化）。色 = 色（帯・グラデーション）× プロファイル。 */
+/**
+ * 2D の階調 LUT の頂点（x は 0〜1 に正規化。窓 [lo,hi] に張る）。
+ * **階調カーブで入力の輝度を変換してから、色（LUT）を引く**: 出力 = 色( lo + 階調(x) × (hi−lo) )。
+ * 色が Grayscale（黒→白）で階調が恒等なら、普通のグレースケールと同じになる（階調を掛け算にすると 2 乗になってしまう）。
+ * 色が Jet なら、階調カーブはその LUT の当て方（コントラスト）を変える。
+ * 一様な標本（257 点）と階調の折れ目を使い、折れ線で近似する（階調と色の合成は区間内で曲がるため）。
+ */
 export function rgbPoints2D(lut: UserLut, lo: number, hi: number): number[] {
+  const N = 256;
   const prof = profilePoints(lut.shapes, lo, hi).map((p) => p.x);
-  let xs = uniqSorted([...prof, ...paletteBreaks(lut.palette, lo, hi)]);
-  if (isGradient(lut.palette)) {
-    // 色（線形）× 階調（線形）は区間内で 2 次になるので、区間を細かく分けて折れ線で近似する
-    const k = xs.length > 80 ? 2 : 4;
-    const fine: number[] = [];
-    for (let i = 0; i < xs.length; i++) {
-      fine.push(xs[i]);
-      if (i + 1 < xs.length) for (let j = 1; j < k; j++) fine.push(xs[i] + ((xs[i + 1] - xs[i]) * j) / k);
-    }
-    xs = fine;
-  }
+  const uniform = Array.from({ length: N + 1 }, (_, i) => lo + ((hi - lo) * i) / N);
   const out: number[] = [];
-  for (const x of xs) {
-    const t = profileAt(lut.shapes, x);
-    const c = colorAt(lut.palette, x);
-    out.push((x - lo) / (hi - lo), (c[0] * t) / 255, (c[1] * t) / 255, (c[2] * t) / 255);
+  for (const x of uniqSorted([...uniform, ...prof])) {
+    const c = colorAt(lut.palette, lo + profileAt(lut.shapes, x) * (hi - lo));
+    out.push((x - lo) / (hi - lo), c[0] / 255, c[1] / 255, c[2] / 255);
   }
   return out;
 }
@@ -486,18 +482,17 @@ export interface BakedLut {
   b: number[];
 }
 
-/** 256 段に焼く（フュージョン・プラグイン向けの LutData 互換）。色は帯の色 × プロファイル。 */
+/** 256 段に焼く（フュージョン・プラグイン・一覧のプレビュー向けの LutData 互換）。2D と同じ合成（色( 階調(x) )）。 */
 export function toLutData(lut: UserLut, lo: number, hi: number): BakedLut {
   const r: number[] = [];
   const g: number[] = [];
   const b: number[] = [];
   for (let i = 0; i < 256; i++) {
     const x = lo + ((hi - lo) * i) / 255;
-    const t = profileAt(lut.shapes, x);
-    const c = colorAt(lut.palette, x);
-    r.push(Math.round(c[0] * t));
-    g.push(Math.round(c[1] * t));
-    b.push(Math.round(c[2] * t));
+    const c = colorAt(lut.palette, lo + profileAt(lut.shapes, x) * (hi - lo));
+    r.push(c[0]);
+    g.push(c[1]);
+    b.push(c[2]);
   }
   return { name: lut.name, r, g, b };
 }
