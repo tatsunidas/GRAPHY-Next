@@ -252,6 +252,28 @@ async function main(): Promise<void> {
     console.log(`  toast: ${t3}`);
     check((await roiRowCount(viewer)) === 7, "ROI は増えない（7 行のまま）");
     check(/5 slice\(s\) skipped because they already have an ROI|5 枚は既に ROI/.test(t3), "「既に ROI があるため作らず」と 5 枚の理由が出る", t3);
+
+    // [4] 7 本（キー 2 ＋補間 5）を全部選び MERGE (OR) → 3D のマスクになる
+    console.log("\n[4] 7 本を選んで MERGE (OR)");
+    await openRoiManager(viewer);
+    const panelBefore = (await viewer.locator('[data-testid="roi-mgr-save"]').locator("xpath=ancestor::div[3]").textContent().catch(() => "")) ?? "";
+    console.log(`  panel(before): ${panelBefore.replace(/\s+/g, " ").slice(0, 300)}`);
+    await viewer.locator('[data-testid="roi-mgr-row"]').first().click({ position: { x: 2, y: 2 } });
+    for (let i = 1; i < 7; i++) {
+      await viewer.locator('[data-testid="roi-mgr-row"]').nth(i).click({ position: { x: 2, y: 2 }, modifiers: ["Control"] });
+      await viewer.waitForTimeout(200);
+    }
+    await viewer.waitForTimeout(600);
+    await viewer.screenshot({ path: path.join(OUT_DIR, "4-selected.png") });
+    await viewer.getByRole("button", { name: /MERGE \(OR\)/ }).first().click();
+    await viewer.waitForTimeout(4000);
+    await viewer.screenshot({ path: path.join(OUT_DIR, "4-merged.png") });
+    const panelAfter = (await viewer.locator('[data-testid="roi-mgr-save"]').locator("xpath=ancestor::div[3]").textContent().catch(() => "")) ?? "";
+    await viewer.getByText("Σ³").first().click();
+    await viewer.waitForTimeout(3000);
+    console.log(`  vol dialog: ${((await viewer.locator("body").innerText()).match(/(体積|Volume)[^\n]*\n?[^\n]*/gi) ?? []).slice(0, 6).join(" | ")}`);
+    await viewer.screenshot({ path: path.join(OUT_DIR, "4-volume.png") });
+    console.log(`  panel(after): ${panelAfter.replace(/\s+/g, " ").slice(0, 600)}`);
   } finally {
     await d.stop();
   }
