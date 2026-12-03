@@ -529,6 +529,39 @@ async function main(): Promise<void> {
         check(b1.every((v, k) => k === 7 || k === 8 || Math.abs(v - b0[k]) < 1e-9), "他の境界は動かない");
         check(((await v3d.getByTestId("lut-band-selected").textContent()) ?? "").includes("9/16"), "選択中の帯が文字で示される（帯 9/16）");
 
+        // C2. 段 → グラデーション（自動で割り当てられた点）を、続けて 2 回ドラッグしても、点は増えず、その 1 点だけが動く
+        await v3d.getByTestId("lut-palette-mode").selectOption("gradient");
+        await v3d.waitForTimeout(300);
+        st = await stateOf();
+        check(st.palette === "gradient" && st.bands === 16, "段 → グラデーション: 色の点が 16 個（帯ごとに 1 つ）", st.bands);
+        const gs0 = (st.bounds as number[]).slice();
+        const sx = PX(gs0[5], lo3, hi3);
+        // 続けて 2 回ドラッグ（2 回目の押下がダブルクリックになる）。10 px ずつ（隣の点 101 の手前で止まらない範囲）
+        await dragOn(v3d, "lut-editor-palette", [sx, 34], [sx + 10, 34]);
+        await dragOn(v3d, "lut-editor-palette", [sx + 10, 34], [sx + 20, 34]);
+        st = await stateOf();
+        const gs1 = st.bounds as number[];
+        const want = (20 / 540) * span3;
+        console.log(`  連続ドラッグ後: 点 ${st.bands} 個、点 5 の移動 ${(gs1[5] - gs0[5]).toFixed(1)}（期待 ${want.toFixed(1)}）`);
+        check(st.bands === 16, `グラデーションの点を続けて 2 回ドラッグしても、点は増えない（${st.bands} 個）`);
+        check(Math.abs(gs1[5] - gs0[5] - want) < want * 0.05 && gs1.every((v: number, k: number) => k === 5 || Math.abs(v - gs0[k]) < 1e-9), "動いたのは点 5 だけで、移動量が期待どおり");
+        // つまみの上でのダブルクリック（つまみを選び直すつもりの操作）で、点が増えない
+        const sx5 = PX(gs1[5], lo3, hi3);
+        const palBox = (await v3d.getByTestId("lut-editor-palette").boundingBox())!;
+        await v3d.mouse.dblclick(palBox.x + sx5, palBox.y + 34);
+        await raf(v3d);
+        st = await stateOf();
+        check(st.bands === 16, `つまみの上のダブルクリックでは点が増えない（${st.bands} 個）`);
+        // 点の無い所のダブルクリックは、従来どおり点を足す（正例。上の検査が「何もしない」だけで通っていないことの確認）
+        await v3d.waitForTimeout(900); // ドラッグ直後の「つかみ直し」の猶予（700 ms）が過ぎてから
+        const gap = PX((gs1[2] + gs1[3]) / 2, lo3, hi3);
+        await v3d.mouse.dblclick(palBox.x + gap, palBox.y + 20);
+        await raf(v3d);
+        st = await stateOf();
+        check(st.bands === 17, `点の無い所のダブルクリックは点を足す（${st.bands} 個）`);
+        await v3d.getByTestId("lut-undo").click();
+        await raf(v3d);
+
         // D. 折れ線モード: 上に張り付いた恒等ランプを、点で下げられる
         await v3d.getByTestId("lut-reset").click();
         await raf(v3d);
