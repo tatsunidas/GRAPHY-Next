@@ -376,7 +376,7 @@ export function Viewer2DMenuBar({
         { label: `${t("viewer2d.wl.adjust.title")}…`, onClick: () => actions.openWindowLevel(), testId: "menu-wl-adjust" },
         { label: `${t("suv.menu")}…`, onClick: () => actions.openSuv(), testId: "menu-suv" },
         { label: t("viewer.invert"), onClick: actions.invert },
-        { label: `${t("viewer.lut")}…`, onClick: actions.openLut },
+        { label: `${t("viewer.lut")}…`, onClick: actions.openLut, testId: "menu-lut" },
         { label: t("viewer.rotate"), onClick: actions.rotate90 },
         { label: t("viewer.flipH"), onClick: actions.flipH },
         { label: t("viewer.flipV"), onClick: actions.flipV },

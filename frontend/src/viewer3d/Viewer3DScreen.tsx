@@ -42,7 +42,7 @@ import { SliceDuplicatesError, sopGridIndexMap, volumeDepthNote, type VolumeDept
 import { VolumeDepthChip } from "../viewer/VolumeDepthChip";
 import { loadRenderEnvSummary } from "../viewer/renderEnvReport";
 import { parseRenderQuality, type RenderKind, type RenderQuality } from "../viewer/renderEnv";
-import { installDebugApi, publishRender3dStats, publishViewer3dControl } from "../viewer/debugApi";
+import { installDebugApi, publishLut3dProbe, publishRender3dStats, publishViewer3dControl } from "../viewer/debugApi";
 import { requestOpenSettings } from "../settings/settingsOpenEvents";
 import {
   createVtkVolumeView,
@@ -50,13 +50,14 @@ import {
   isWebGLContextUnavailable,
   type VtkVolumeView,
   type VtkRenderMode,
-  type VtkOpacityPoint,
 } from "../viewer/vtkVolumeView";
 import { presetLabel } from "../viewer2d/wlPresets";
 import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { presetsForModality } from "../viewer/transferFunction";
 import { LutDialog } from "../viewer/LutDialog";
-import { OpacityCurveDialog } from "./OpacityCurveDialog";
+import type { LutContext } from "../viewer/lutContext";
+import type { UserLut } from "../viewer/lutProfile";
+import { volumeHistogram } from "../viewer/volumeRender";
 import { SceneObjectPanel } from "./SceneObjectPanel";
 import { Viewer3DCutOverlay } from "./Viewer3DCutOverlay";
 import { Viewer3DMeasureOverlay } from "./Viewer3DMeasureOverlay";
@@ -162,6 +163,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   useEffect(() => {
     installDebugApi();
     publishRender3dStats(() => viewRef.current?.getRenderStats() ?? null);
+    publishLut3dProbe(() => {
+      const v = viewRef.current;
+      return v ? { rgba: Array.from(v.getLut256()), range: v.getScalarRange() } : null;
+    });
     // 視点・クリップ面を読み書きする口（dev のみ。視点の検査用。画面の挙動は変えない）。
     publishViewer3dControl({
       getState: () => {
@@ -191,16 +196,18 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     });
     return () => {
       publishRender3dStats(null);
+      publishLut3dProbe(null);
       publishViewer3dControl(null);
     };
   }, []);
   const [mode, setMode] = useState<VtkRenderMode>("VR");
   const [orthoPos, setOrthoPos] = useState<{ x: number; y: number; z: number }>({ x: 0.5, y: 0.5, z: 0.5 });
   const [lutName, setLutName] = useState<string | null>(null);
-  const [opacityPts, setOpacityPts] = useState<VtkOpacityPoint[]>([]);
+  // 自作 LUT（色帯＋不透明度）を当てているときの名前。組み込み LUT の lutName とは別に持つ。
+  const [userLutName, setUserLutName] = useState<string | null>(null);
+  const [userLut, setUserLut] = useState<UserLut | null>(null); // 開き直したとき、ここから編集を続ける
   const [clipOn, setClipOn] = useState(false);
-  const [lutOpen, setLutOpen] = useState(false);
-  const [curveOpen, setCurveOpen] = useState(false);
+  const [lutOpen, setLutOpen] = useState<false | "presets" | "advanced">(false);
   const [cinematicOpen, setCinematicOpen] = useState(false);
   // プラグインが指定した視点・クリップ面（札・［指定に戻す］・クリップ面の一覧）。
   const [pluginView, setPluginView] = useState<{
@@ -759,7 +766,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
   const onMode = (next: VtkRenderMode) => {
     setMode(next);
-    setOpacityPts([]); // モード変更で手動不透明度カーブは解除（view 側も解除される）
+    setUserLutName(null); // モード変更で自作 LUT（不透明度カーブ）は解除（view 側も applyPreset(null) で解除される）
     // VR プリセットは VR 専用。モード変更時は解除してから切替（MIP/MinIP の TF を正しく適用）。
     setPresetName("none");
     viewRef.current?.applyPreset(null);
@@ -770,6 +777,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   // VR プリセット（色/不透明度 TF）。"none" でグレースケール/W-L へ。
   const onPreset = (value: string) => {
     setPresetName(value);
+    setUserLutName(null);
     viewRef.current?.applyPreset(value === "none" ? null : value);
   };
 
@@ -782,12 +790,34 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
   const onSelectLut = (lut: LutData | null) => {
     setLutName(lut ? lut.name : null);
+    setUserLutName(null);
     viewRef.current?.setColorLut(lut ? { r: lut.r, g: lut.g, b: lut.b } : null);
   };
 
-  const onOpacityChange = (points: VtkOpacityPoint[]) => {
-    setOpacityPts(points);
-    viewRef.current?.setOpacityPoints(points);
+  // 自作 LUT（詳細設定）。色帯が色、プロファイルが不透明度。VR プリセットは外れる。
+  const onApplyUserLut = (lut: UserLut) => {
+    setPresetName("none");
+    setUserLutName(lut.name);
+    setUserLut(lut);
+    viewRef.current?.setUserLut(lut);
+  };
+
+  /** 詳細設定に渡す範囲とヒストグラム。範囲はボリュームのスカラー範囲（校正済み）、単位は凡例と同じ。 */
+  const loadLutContext = async (): Promise<LutContext | null> => {
+    const view = viewRef.current;
+    if (!view) return null;
+    const [lo0, hi0] = view.getScalarRange();
+    const h = volumeId ? volumeHistogram(volumeId, 256) : null;
+    const lo = Math.min(lo0, h?.min ?? lo0);
+    const hi = Math.max(hi0, h?.max ?? hi0);
+    if (!(hi > lo)) return null;
+    return {
+      lo,
+      hi,
+      unit: legendUnitText,
+      histogram: h ?? { counts: [], min: lo, max: hi },
+      slices: 1,
+    };
   };
 
   const onWlPreset = (value: string) => {
@@ -819,7 +849,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     view.setOpacityPoints(null);
     view.setClipEnabled(false);
     setLutName(null);
-    setOpacityPts([]);
+    setUserLutName(null);
     setClipOn(false);
   };
 
@@ -832,7 +862,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const onApplyReprState = (patch: { mode: VtkRenderMode; lutName: string | null }) => {
     if (patch.mode !== mode) {
       setMode(patch.mode);
-      setOpacityPts([]);
+      setUserLutName(null);
       viewRef.current?.setMode(patch.mode);
       if (patch.mode === "ORTHO") viewRef.current?.setOrthoPositions(orthoPos.x, orthoPos.y, orthoPos.z);
     }
@@ -1130,11 +1160,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
             <div style={panelSection}>
               <div style={panelLabel}>{t("viewer3d.transfer")}</div>
-              <button style={resetBtn} onClick={() => setLutOpen(true)}>
+              <button data-testid="viewer3d-lut-button" style={resetBtn} onClick={() => setLutOpen("presets")}>
                 {t("viewer3d.lut")}
-                {lutName ? `: ${lutName.replace(/_/g, " ")}` : ""}
+                {userLutName ? `: ${userLutName}` : lutName ? `: ${lutName.replace(/_/g, " ")}` : ""}
               </button>
-              <button style={resetBtn} onClick={() => setCurveOpen((v) => !v)}>
+              <button data-testid="viewer3d-opacity-curve-button" style={resetBtn} onClick={() => setLutOpen("advanced")}>
                 {t("viewer3d.opacityCurveBtn")}
               </button>
             </div>
@@ -1223,14 +1253,20 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         )}
       </div>
       {lutOpen && (
-        <LutDialog currentLutName={lutName} onSelect={onSelectLut} onClose={() => setLutOpen(false)} />
-      )}
-      {curveOpen && volumeId && (
-        <OpacityCurveDialog
-          volumeId={volumeId}
-          points={opacityPts}
-          onChange={onOpacityChange}
-          onClose={() => setCurveOpen(false)}
+        <LutDialog
+          currentLutName={lutName}
+          onSelect={onSelectLut}
+          onClose={() => setLutOpen(false)}
+          initialTab={lutOpen}
+          advanced={{
+            mode: "opacity",
+            // 開いただけでは見え方を変えない（適用中の LUT・プリセットを、既定の白い階調で上書きしない）。
+            applyOnOpen: false,
+            canSeries: false,
+            loadContext: loadLutContext,
+            onApplyUserLut: onApplyUserLut,
+            current: userLutName ? userLut : null,
+          }}
         />
       )}
       {cinematicOpen && viewRef.current && (

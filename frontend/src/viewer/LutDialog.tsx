@@ -5,6 +5,9 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { fetchLutNames, fetchLutData, type LutData } from "../api";
 import { useI18n } from "../i18n/i18n";
+import { LutAdvancedPane, type LutAdvancedConfig } from "./LutAdvancedPane";
+import { previewRange, resolveAbsolute, toLutData, type UserLut } from "./lutProfile";
+import { deleteUserLut, useUserLuts } from "./userLutStore";
 
 // ── カラーバーキャンバス ─────────────────────────────────────────
 
@@ -57,13 +60,26 @@ export function LutDialog({
   currentLutName,
   onSelect,
   onClose,
+  advanced,
+  initialTab = "presets",
 }: {
   /** 現在適用中の LUT 名（null = グレースケール）。 */
   currentLutName: string | null;
   onSelect: (lut: LutData | null) => void;
   onClose: () => void;
+  /** 渡すと「詳細設定」タブと、自作 LUT の一覧が出る（2D・3D の本体の画面だけ。フュージョン等では渡さない）。 */
+  advanced?: LutAdvancedConfig;
+  /** 最初に開くタブ。advanced が無ければ無視される。 */
+  initialTab?: "presets" | "advanced";
 }) {
   const { t } = useI18n();
+  const [tab, setTab] = useState<"presets" | "advanced">(initialTab);
+  const [selectedUser, setSelectedUser] = useState<string | null>(null);
+  const [userError, setUserError] = useState(false);
+  const userLuts = useUserLuts(!!advanced);
+  // 詳細設定のタブは画像の変化を見ながら使うので、タイトルをつかんで動かせる（画像を覆う位置から退けられる）
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const dragStart = useRef<{ px: number; py: number; ox: number; oy: number } | null>(null);
   const [names, setNames] = useState<string[] | null>(null);
   const [selected, setSelected] = useState<string | null>(currentLutName);
   /** ロード済み LUT データのキャッシュ（ダイアログ内スコープ）。 */
@@ -117,7 +133,25 @@ export function LutDialog({
     return () => observer.disconnect();
   }, [names, loadLutIfNeeded]);
 
+  /** 自作 LUT を、適用先の範囲（スライスの最小〜最大）に合わせて当てる。 */
+  const applyUser = async (lut: UserLut): Promise<boolean> => {
+    if (!advanced) return false;
+    const c = await advanced.loadContext("slice");
+    if (!c) {
+      setUserError(true);
+      return false;
+    }
+    advanced.onApplyUserLut(resolveAbsolute(lut, c.lo, c.hi, c.unit), { lo: c.lo, hi: c.hi });
+    return true;
+  };
+
   const handleApply = () => {
+    if (selectedUser !== null) {
+      const u = userLuts.find((l) => l.id === selectedUser);
+      if (!u) return;
+      void applyUser(u).then((ok) => ok && onClose());
+      return;
+    }
     if (selected === null) {
       onSelect(null);
     } else {
@@ -143,17 +177,33 @@ export function LutDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  const isAdv = !!advanced && tab === "advanced";
+  const onTitleDown = (e: React.PointerEvent) => {
+    if (!isAdv || (e.target as HTMLElement).closest("button")) return;
+    dragStart.current = { px: e.clientX, py: e.clientY, ox: offset.x, oy: offset.y };
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  };
+  const onTitleMove = (e: React.PointerEvent) => {
+    const d = dragStart.current;
+    if (d) setOffset({ x: d.ox + e.clientX - d.px, y: d.oy + e.clientY - d.py });
+  };
+  const onTitleUp = (e: React.PointerEvent) => {
+    dragStart.current = null;
+    (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+  };
+
   return (
-    // バックドロップ
+    // バックドロップ。詳細設定のタブでは、画像の変化を見ながら調整できるよう、暗くせず・操作も通す。
     <div
       style={{
         position: "fixed",
         inset: 0,
         zIndex: 2000,
         display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        background: "rgba(0,0,0,0.45)",
+        alignItems: isAdv ? "flex-end" : "center",
+        justifyContent: isAdv ? "flex-end" : "center",
+        background: isAdv ? "transparent" : "rgba(0,0,0,0.45)",
+        pointerEvents: isAdv ? "none" : "auto",
       }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -168,8 +218,11 @@ export function LutDialog({
           border: "1px solid #3a4252",
           borderRadius: 8,
           padding: "16px 0 12px",
-          width: 360,
-          maxHeight: "80vh",
+          width: isAdv ? 620 : 360,
+          maxHeight: isAdv ? "92vh" : "80vh",
+          margin: isAdv ? 12 : 0,
+          transform: isAdv ? `translate(${offset.x}px, ${offset.y}px)` : undefined,
+          pointerEvents: "auto",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 8px 32px rgba(0,0,0,0.6)",
@@ -183,78 +236,150 @@ export function LutDialog({
             fontWeight: 600,
             fontSize: 13,
             borderBottom: "1px solid #3a4252",
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            cursor: isAdv ? "move" : undefined,
+            userSelect: "none",
           }}
+          data-testid="lut-dialog-title"
+          onPointerDown={onTitleDown}
+          onPointerMove={onTitleMove}
+          onPointerUp={onTitleUp}
         >
-          {t("viewer.lut.title")}
-        </div>
-
-        {/* LUT リスト */}
-        <div
-          ref={listRef}
-          style={{ flex: 1, overflowY: "auto", padding: "4px 0" }}
-        >
-          {names === null ? (
-            <div style={{ padding: "12px 16px", color: "#8a9bb2", fontSize: 12 }}>
-              {t("viewer.lut.loading")}
-            </div>
-          ) : (
+          <span>{t("viewer.lut.title")}</span>
+          {advanced && (
             <>
-              {/* グレースケール（リセット）行 */}
-              <LutRow
-                name={null}
-                label={t("viewer.lut.none")}
-                lut={GRAY_LUT}
-                selected={selected === null}
-                onSelect={() => setSelected(null)}
-                onDoubleClick={() => { setSelected(null); onSelect(null); onClose(); }}
-              />
-              {/* LUT 一覧 */}
-              {names.map((name) => (
-                <LutRow
-                  key={name}
-                  name={name}
-                  label={name.replace(/_/g, " ")}
-                  lut={lutCache.get(name) ?? null}
-                  selected={selected === name}
-                  onSelect={() => { setSelected(name); loadLutIfNeeded(name); }}
-                  onDoubleClick={() => {
-                    const d = lutCache.get(name);
-                    if (d) { onSelect(d); onClose(); }
-                    else {
-                      fetchLutData(name).then((dd) => { onSelect(dd); onClose(); }).catch(() => {});
-                    }
-                  }}
-                />
-              ))}
+              <span style={{ flex: 1 }} />
+              <button data-testid="lut-tab-presets" style={tab === "presets" ? tabOn : tabOff} onClick={() => setTab("presets")}>
+                {t("lutEditor.tabPresets")}
+              </button>
+              <button data-testid="lut-tab-advanced" style={tab === "advanced" ? tabOn : tabOff} onClick={() => setTab("advanced")}>
+                {t("lutEditor.tabAdvanced")}
+              </button>
             </>
           )}
         </div>
 
-        {/* ボタン行 */}
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "flex-end",
-            gap: 8,
-            padding: "12px 16px 0",
-            borderTop: "1px solid #3a4252",
-          }}
-        >
-          <button
-            data-testid="lut-cancel-button"
-            style={btnStyle}
-            onClick={onClose}
-          >
-            {t("common.cancel")}
-          </button>
-          <button
-            data-testid="lut-apply-button"
-            style={{ ...btnStyle, background: "#0b5cad", color: "#fff", borderColor: "#0b5cad" }}
-            onClick={handleApply}
-          >
-            {t("viewer.lut.apply")}
-          </button>
-        </div>
+        {isAdv && advanced ? (
+          <>
+            <LutAdvancedPane config={advanced} />
+            <div style={{ display: "flex", justifyContent: "flex-end", padding: "8px 16px 0", borderTop: "1px solid #3a4252" }}>
+              <button data-testid="lut-advanced-close" style={btnStyle} onClick={onClose}>
+                {t("lutEditor.close")}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            {/* LUT リスト */}
+            <div ref={listRef} style={{ flex: 1, overflowY: "auto", padding: "4px 0" }}>
+              {names === null ? (
+                <div style={{ padding: "12px 16px", color: "#8a9bb2", fontSize: 12 }}>{t("viewer.lut.loading")}</div>
+              ) : (
+                <>
+                  {/* グレースケール（リセット）行 */}
+                  <LutRow
+                    name={null}
+                    label={t("viewer.lut.none")}
+                    lut={GRAY_LUT}
+                    selected={selected === null && selectedUser === null}
+                    onSelect={() => {
+                      setSelected(null);
+                      setSelectedUser(null);
+                    }}
+                    onDoubleClick={() => { setSelected(null); onSelect(null); onClose(); }}
+                  />
+                  {/* 自作の LUT（2D・3D で共有） */}
+                  {advanced && userLuts.length > 0 && (
+                    <div data-testid="lut-user-group">
+                      <div style={{ padding: "6px 16px 2px", fontSize: 11, color: "#8a9bb2" }}>{t("lutEditor.userGroup")}</div>
+                      {userLuts.map((u) => (
+                        <div key={u.id} style={{ display: "flex", alignItems: "center" }}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <LutRow
+                              name={u.id}
+                              userRow
+                              label={u.name}
+                              lut={toLutData(u, ...previewRange(u))}
+                              selected={selectedUser === u.id}
+                              onSelect={() => {
+                                setSelectedUser(u.id);
+                                setSelected(null);
+                              }}
+                              onDoubleClick={() => void applyUser(u).then((ok) => ok && onClose())}
+                            />
+                          </div>
+                          <button
+                            data-testid={`lut-user-delete-${u.id}`}
+                            title={t("lutEditor.userDelete")}
+                            style={{ ...btnStyle, padding: "1px 7px", marginRight: 10 }}
+                            onClick={() => {
+                              if (selectedUser === u.id) setSelectedUser(null);
+                              void deleteUserLut(u.id);
+                            }}
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {/* LUT 一覧 */}
+                  {names.map((name) => (
+                    <LutRow
+                      key={name}
+                      name={name}
+                      label={name.replace(/_/g, " ")}
+                      lut={lutCache.get(name) ?? null}
+                      selected={selected === name && selectedUser === null}
+                      onSelect={() => {
+                        setSelected(name);
+                        setSelectedUser(null);
+                        loadLutIfNeeded(name);
+                      }}
+                      onDoubleClick={() => {
+                        const d = lutCache.get(name);
+                        if (d) { onSelect(d); onClose(); }
+                        else {
+                          fetchLutData(name).then((dd) => { onSelect(dd); onClose(); }).catch(() => {});
+                        }
+                      }}
+                    />
+                  ))}
+                </>
+              )}
+            </div>
+
+            {userError && (
+              <div data-testid="lut-user-error" style={{ padding: "4px 16px", fontSize: 11, color: "#ff8a80" }}>
+                {t("lutEditor.userApplyFailed")}
+              </div>
+            )}
+
+            {/* ボタン行 */}
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "flex-end",
+                gap: 8,
+                padding: "12px 16px 0",
+                borderTop: "1px solid #3a4252",
+              }}
+            >
+              <button data-testid="lut-cancel-button" style={btnStyle} onClick={onClose}>
+                {t("common.cancel")}
+              </button>
+              <button
+                data-testid="lut-apply-button"
+                style={{ ...btnStyle, background: "#0b5cad", color: "#fff", borderColor: "#0b5cad" }}
+                onClick={handleApply}
+              >
+                {t("viewer.lut.apply")}
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
@@ -264,6 +389,7 @@ export function LutDialog({
 
 function LutRow({
   name,
+  userRow = false,
   label,
   lut,
   selected,
@@ -271,6 +397,8 @@ function LutRow({
   onDoubleClick,
 }: {
   name: string | null;
+  /** 自作 LUT の行。`data-lut`（backend の LUT 名。遅延読み込みと検査が使う）には出さず、`data-user-lut` に id を出す。 */
+  userRow?: boolean;
   label: string;
   lut: LutData | null;
   selected: boolean;
@@ -279,7 +407,8 @@ function LutRow({
 }) {
   return (
     <div
-      data-lut={name ?? "__gray__"}
+      data-lut={userRow ? undefined : (name ?? "__gray__")}
+      data-user-lut={userRow ? (name ?? undefined) : undefined}
       onClick={onSelect}
       onDoubleClick={onDoubleClick}
       style={{
@@ -327,6 +456,10 @@ function LutRow({
 }
 
 // ── スタイル定数 ────────────────────────────────────────────────
+
+const tabBase: React.CSSProperties = { padding: "3px 10px", fontSize: 11, borderRadius: 4, border: "1px solid #3a4252", cursor: "pointer" };
+const tabOn: React.CSSProperties = { ...tabBase, background: "#0b5cad", borderColor: "#0b5cad", color: "#fff" };
+const tabOff: React.CSSProperties = { ...tabBase, background: "#2a3242", color: "#c0cad8" };
 
 const btnStyle: React.CSSProperties = {
   padding: "5px 16px",

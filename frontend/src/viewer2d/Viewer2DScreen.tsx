@@ -35,6 +35,7 @@ import type { RenderOverlay } from "../viewer/Viewer2D";
 import { OverflowRow } from "../viewer/OverflowRow";
 import { buildSeriesLayout, type SeriesLayout } from "../viewer/seriesLayout";
 import { LutDialog, ColorBar } from "../viewer/LutDialog";
+import { loadLutContext } from "../viewer/lutContext";
 import { eventTarget, getEnabledElement } from "@cornerstonejs/core";
 import { Enums as csToolsEnums, annotation as csAnnotation } from "@cornerstonejs/tools";
 import {
@@ -2882,6 +2883,24 @@ function TileGrid({
           currentLutName={null}
           onSelect={(lut) => { runViewerCommand(resolveTargets(), (c) => c.applyLut(lut)); setLutOpen(false); }}
           onClose={() => setLutOpen(false)}
+          advanced={{
+            mode: "tone",
+            applyOnOpen: false,
+            canSeries: true,
+            // 範囲とヒストグラムは、対象タイルの先頭（複数ならその 1 枚目）の表示中スライス／シリーズから読む。
+            // 適用は対象タイル全部へ同じ絶対値の LUT・同じ範囲で送る。
+            loadContext: (scope, onProgress) => {
+              const ref = resolveTargets()[0];
+              if (!ref) return Promise.resolve(null);
+              const ids =
+                scope === "series"
+                  ? (queryViewerCommand(ref, (c) => c.getStackImageIds()) ?? [])
+                  : [queryViewerCommand(ref, (c) => c.getWindowState())?.imageId].filter((v): v is string => !!v);
+              return ids.length ? loadLutContext(ids, onProgress) : Promise.resolve(null);
+            },
+            onApplyUserLut: (lut, range) => runViewerCommand(resolveTargets(), (c) => c.applyUserLut(lut, range)),
+            current: ((r) => (r ? (queryViewerCommand(r, (c) => c.getUserLut())?.lut ?? null) : null))(resolveTargets()[0]),
+          }}
         />
       )}
       <WlPresetDialog open={presetsOpen} onClose={() => setPresetsOpen(false)} />

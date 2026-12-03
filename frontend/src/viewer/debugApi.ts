@@ -544,6 +544,18 @@ function getRender3dStats(): VtkRenderStats | null {
   return render3dProbe ? render3dProbe() : null;
 }
 
+/** 開いている 3D の色関数・不透明度関数を 256 段に焼いたもの（RGBA の並び・値域は全範囲）。LUT の検査用（dev のみ）。 */
+let lut3dProbe: (() => { rgba: number[]; range: [number, number] } | null) | null = null;
+
+export function publishLut3dProbe(fn: (() => { rgba: number[]; range: [number, number] } | null) | null): void {
+  if (!import.meta.env.DEV) return;
+  lut3dProbe = fn;
+}
+
+function getLut3d(): { rgba: number[]; range: [number, number] } | null {
+  return lut3dProbe ? lut3dProbe() : null;
+}
+
 /**
  * 開いている 3D（vtk）の視点・クリップ面を読み、当てるための口（dev のみ・automator 用）。
  * 視点は視線・上・注視点・距離（患者 LPS mm）で返す。当てる側は `VtkVolumeView.applyCamera`・`setClipPlanes` と同じ入力。
@@ -1119,6 +1131,7 @@ declare global {
       getImagePixelRange: typeof getImagePixelRange;
       getPixelStats: typeof getPixelStats;
       getRender3dStats: typeof getRender3dStats;
+      getLut3d: typeof getLut3d;
       getViewer3dState: typeof getViewer3dState;
       /** シネマティックの 3D テクスチャの状態（大きさ・予算・失敗）。動いていなければ null。 */
       cine2Stats: () => CinematicTexStats | null;
@@ -1322,6 +1335,7 @@ export function installDebugApi(): void {
     getImagePixelRange,
     getPixelStats,
     getRender3dStats,
+    getLut3d,
     getViewer3dState,
     cine2Stats: () => cinematicTex?.stats() ?? null,
     cine2SetBudget: (bytes) => {

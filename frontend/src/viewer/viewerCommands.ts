@@ -24,6 +24,7 @@ import type { XaFpsSource } from "./xaCineTiming";
 import type { XaViewGeometry } from "./xaGeometry";
 import type { XaGeometryMissing } from "./xaViewGeometryProvider";
 import type { PluginSegment, PluginSegmentMask } from "./segmentMask";
+import type { UserLut } from "./lutProfile";
 
 /**
  * タイル 1 枚が「いま何を表示しているか」（プラグイン host API の H1・fw/plugin-architecture.md §7）。
@@ -676,6 +677,13 @@ export interface ViewerCommands {
   invert(): void;
   /** LUT 適用（null でグレースケールに戻す）。 */
   applyLut(lut: LutData | null): void;
+  /**
+   * 自作 LUT（階調カーブ＋色帯）の適用。lut は絶対値（相対値は呼び出し側で range に合わせて換算済み）。
+   * range は LUT の横軸の範囲（校正輝度）で、W/L もこの範囲に合わせる。
+   */
+  applyUserLut(lut: UserLut, range: { lo: number; hi: number }): void;
+  /** いま適用中の自作 LUT と範囲（無ければ null。通常の LUT・グレースケールに戻すと null）。詳細設定を開き直したときの初期値に使う。 */
+  getUserLut(): { lut: UserLut; range: { lo: number; hi: number } } | null;
   /** 現在適用中の LUT データ（未適用/グレースケールは null）。Fusion への LUT 引き継ぎ用。 */
   getLutData(): LutData | null;
   /** W/L プリセット適用（windowCenter / windowWidth、モダリティ値=HU 等）。 */
