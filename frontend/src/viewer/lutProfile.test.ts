@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   PRESET_KINDS,
+  addCenter,
+  autoCenters,
   bandCenters,
+  centersOf,
+  moveCenter,
+  removeCenter,
   ctfPointsTone,
   flattenShapes,
   grayPalette,
@@ -838,6 +843,82 @@ describe("normalizeToPolyline（エディタは常に 1 本の折れ線）", () 
     }
     const d = defaultLut("d", 0, 10, { mode: "relative" });
     expect(normalizeToPolyline(d, 0, 10)).toBe(d);
+  });
+});
+
+describe("色の中心の位置を直接持つ（centers）", () => {
+  const lo = 0;
+  const hi = 1000;
+  // 不均等な 3 点: 100（黒）・200（赤）・900（白）。境界は中点 [150, 550]
+  const base: BandPalette = {
+    bounds: [150, 550],
+    colors: [[0, 0, 0], [255, 0, 0], [255, 255, 255]],
+    smooth: true,
+    centers: [100, 200, 900],
+  };
+  it("色は中心の位置で決まる（帯の中点ではない）。中心の外側は一定", () => {
+    expect(centersOf(base, lo, hi)).toEqual([100, 200, 900]);
+    expect(colorAt(base, 100, lo, hi)).toEqual([0, 0, 0]);
+    expect(colorAt(base, 200, lo, hi)).toEqual([255, 0, 0]);
+    expect(colorAt(base, 150, lo, hi)).toEqual([128, 0, 0]); // 100〜200 の中点
+    expect(colorAt(base, 550, lo, hi)).toEqual([255, 128, 128]); // 200〜900 の中点
+    expect(colorAt(base, 50, lo, hi)).toEqual([0, 0, 0]);
+    expect(colorAt(base, 990, lo, hi)).toEqual([255, 255, 255]);
+    // 中心を持たなければ、帯の中点（[0,150]→75、[150,550]→350、[550,1000]→775）
+    expect(centersOf(autoCenters(base), lo, hi)).toEqual([75, 350, 775]);
+  });
+  it("3D の色関数は中心の位置に点を置く", () => {
+    const lut: UserLut = { ...defaultLut("c", lo, hi, { mode: "absolute", unit: "" }, base) };
+    expect(ctfPoints3D(lut, lo, hi).filter((_, i) => i % 4 === 0)).toEqual([0, 100, 200, 900, 1000]);
+  });
+  it("中心の移動: 両隣を越えず、境界は中点に追従。色は変わらない", () => {
+    const m = moveCenter(base, 1, 400, lo, hi);
+    expect(m.centers).toEqual([100, 400, 900]);
+    expect(m.bounds).toEqual([250, 650]);
+    expect(m.colors).toBe(base.colors);
+    expect(moveCenter(base, 1, 5000, lo, hi).centers).toEqual([100, 900, 900]);
+    expect(moveCenter(base, 1, -5000, lo, hi).centers).toEqual([100, 100, 900]);
+  });
+  it("中心を持たない帯で動かすと、いまの帯の中心から始まり、中心を持つ形になる", () => {
+    const plain: BandPalette = { bounds: [500], colors: [[0, 0, 0], [255, 255, 255]], smooth: true };
+    const m = moveCenter(plain, 0, 100, lo, hi); // 帯 0 の中心は 250 → 100
+    expect(m.centers).toEqual([100, 750]);
+    expect(m.bounds).toEqual([425]);
+  });
+  it("色の点を足す: その位置の色（見え方は変わらない）。削除", () => {
+    const a = addCenter(base, 150, lo, hi);
+    expect(a.centers).toEqual([100, 150, 200, 900]);
+    expect(a.colors[1]).toEqual(colorAt(base, 150, lo, hi));
+    expect(a.bounds).toEqual([125, 175, 550]);
+    for (const x of [50, 120, 150, 170, 300, 800]) expect(colorAt(a, x, lo, hi)).toEqual(colorAt(base, x, lo, hi));
+    expect(addCenter(base, 200, lo, hi)).toBe(base); // 同じ位置には足さない
+    const r = removeCenter(a, 1, lo, hi);
+    expect(r.centers).toEqual([100, 200, 900]);
+    expect(removeCenter({ bounds: [], colors: [[1, 1, 1]], smooth: true, centers: [5] }, 0, lo, hi).colors).toHaveLength(1); // 最後の 1 点は消さない
+  });
+  it("帯の方式の操作（境界の移動・帯の平行移動・分割・削除）は中心を捨てる。段 ⇄ なめらかは中心を保つ", () => {
+    for (const q of [moveBound(base, 0, 160), shiftBand(base, 1, 10), splitBand(base, 300), removeBand(base, 1)]) expect(q.centers).toBeUndefined();
+    expect(setSmooth(setSmooth(base, false), true).centers).toEqual([100, 200, 900]);
+    expect(setBandColor(base, 0, [9, 9, 9]).centers).toEqual([100, 200, 900]);
+  });
+  it("書き出して読み戻せる。長さ違い・降順は null（負例）", () => {
+    const l: UserLut = { ...defaultLut("c", lo, hi, { mode: "absolute", unit: "" }, base), id: "abcd1234" };
+    const text = serializeUserLut(l);
+    expect(parseUserLut(text)!.palette.centers).toEqual([100, 200, 900]);
+    const bad = (mut: (o: any) => void) => {
+      const o = JSON.parse(text);
+      mut(o);
+      return parseUserLut(JSON.stringify(o));
+    };
+    expect(bad(() => {})).not.toBeNull();
+    expect(bad((o) => (o.ce = [100, 200]))).toBeNull();
+    expect(bad((o) => (o.ce = [300, 200, 900]))).toBeNull();
+    expect(bad((o) => (o.ce = [100, null, 900]))).toBeNull();
+  });
+  it("絶対⇄相対の換算が中心にも効く", () => {
+    const l: UserLut = { ...defaultLut("c", lo, hi, { mode: "absolute", unit: "HU" }, base) };
+    const rel = toRelative(l, 0, 1000);
+    expect(rel.palette.centers).toEqual([0.1, 0.2, 0.9]);
   });
 });
 

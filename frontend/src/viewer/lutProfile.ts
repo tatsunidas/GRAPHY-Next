@@ -48,6 +48,12 @@ export interface BandPalette {
   bounds: number[];
   colors: RGB[];
   smooth?: boolean;
+  /**
+   * 色の中心の位置を直接持つ（なめらかのときだけ有効。colors[i] が centers[i] に位置する。昇順）。
+   * 省略時は、各帯の中点が中心（従来）。VR プリセットのように、不均等な位置に色の点を持つものを正確に表すためのもの。
+   * このとき bounds は、中心どうしの中点（表示のための帯の範囲。色には影響しない）。
+   */
+  centers?: number[];
 }
 
 export type Palette = BandPalette;
@@ -172,13 +178,18 @@ export function bandCenters(p: Palette, lo: number, hi: number): number[] {
   return p.colors.map((_, i) => (edges[i] + edges[i + 1]) / 2);
 }
 
+/** 色の中心の位置。中心を直接持っていればそれ、無ければ各帯の中点（`bandCenters`）。 */
+export function centersOf(p: Palette, lo: number, hi: number): number[] {
+  return p.smooth && p.centers && p.centers.length === p.colors.length ? p.centers : bandCenters(p, lo, hi);
+}
+
 /**
  * x の色。段（`smooth` が偽）は帯の色。なめらかは中心の間を線形補間（両端の中心より外は一定）。
  * なめらかのときは範囲 lo／hi が要る（省略すると段として扱う）。
  */
 export function colorAt(p: Palette, x: number, lo?: number, hi?: number): RGB {
   if (p.smooth && lo !== undefined && hi !== undefined && p.colors.length >= 2) {
-    const c = bandCenters(p, lo, hi);
+    const c = centersOf(p, lo, hi);
     const n = c.length;
     if (x <= c[0]) return p.colors[0];
     if (x >= c[n - 1]) return p.colors[n - 1];
@@ -443,7 +454,7 @@ export function profilePoints(shapes: Shape[], lo: number, hi: number): { x: num
 /** 3D の色関数の頂点の x: 段は境界の前後、なめらかは各帯の中心。範囲 [lo,hi] の内側だけ。 */
 function paletteBreaks(p: Palette, lo: number, hi: number): number[] {
   const eps = epsOf(lo, hi);
-  const xs = p.smooth ? bandCenters(p, lo, hi) : p.bounds.flatMap((b) => [b - eps, b]);
+  const xs = p.smooth ? centersOf(p, lo, hi) : p.bounds.flatMap((b) => [b - eps, b]);
   return xs.filter((x) => x > lo && x < hi);
 }
 
@@ -517,7 +528,56 @@ export function toLutData(lut: UserLut, lo: number, hi: number): BakedLut {
 
 export const WHITE_PALETTE: BandPalette = { bounds: [], colors: [[255, 255, 255]] };
 
-/** 段 ⇄ なめらかの切り替え。境界・色（つまみ）は変えない。 */
+/** 色の中心の位置の指定を捨てる（帯の中点の方式に戻す）。帯の方式の操作（境界の移動など）は、矛盾しないよう中心を捨てる。 */
+export function noCenters(p: Palette): Palette {
+  if (!p.centers) return p;
+  const { centers: _drop, ...rest } = p;
+  void _drop;
+  return rest;
+}
+/** ［帯として扱う］: 中心を捨てる（中心は帯の中点になるので、色の位置は近似になる）。 */
+export const autoCenters = noCenters;
+
+/** 中心どうしの中点（帯の境界）。 */
+const boundsFromCenters = (c: number[]): number[] => c.slice(1).map((x, i) => (x + c[i]) / 2);
+
+/**
+ * 色の中心を直接持つ形にして、i 番目の中心を x へ動かす（両隣の中心を越えない。境界は中点で追従）。
+ * 中心を持っていなければ、いまの帯の中心から始める。
+ */
+export function moveCenter(p: Palette, i: number, x: number, lo: number, hi: number): Palette {
+  if (i < 0 || i >= p.colors.length) return p;
+  const c = [...centersOf({ ...p, smooth: true }, lo, hi)];
+  const l = i > 0 ? c[i - 1] : -Infinity;
+  const r = i < c.length - 1 ? c[i + 1] : Infinity;
+  c[i] = Math.min(r, Math.max(l, x));
+  return { ...p, smooth: true, centers: c, bounds: boundsFromCenters(c) };
+}
+
+/** 色の点（中心）を x に足す。色はその位置の色（見え方は変わらない）。 */
+export function addCenter(p: Palette, x: number, lo: number, hi: number): Palette {
+  if (p.colors.length >= MAX_BANDS) return p;
+  const q = { ...p, smooth: true };
+  const c = [...centersOf(q, lo, hi)];
+  if (c.includes(x)) return p;
+  const color = colorAt(q, x, lo, hi);
+  let k = c.findIndex((v) => v > x);
+  if (k < 0) k = c.length;
+  c.splice(k, 0, x);
+  const colors = [...p.colors];
+  colors.splice(k, 0, color);
+  return { ...q, centers: c, colors, bounds: boundsFromCenters(c) };
+}
+
+/** 色の点（中心）を消す（最後の 1 点は消さない）。 */
+export function removeCenter(p: Palette, i: number, lo: number, hi: number): Palette {
+  if (p.colors.length <= 1 || i < 0 || i >= p.colors.length) return p;
+  const c = centersOf({ ...p, smooth: true }, lo, hi).filter((_, k) => k !== i);
+  const colors = p.colors.filter((_, k) => k !== i);
+  return { ...p, smooth: true, centers: c, colors, bounds: boundsFromCenters(c) };
+}
+
+/** 段 ⇄ なめらかの切り替え。境界・色（つまみ）・色の中心の指定は変えない。 */
 export function setSmooth(p: Palette, smooth: boolean): Palette {
   return { ...p, smooth };
 }
@@ -538,6 +598,37 @@ export function paletteFromLut(lut: { r: number[]; g: number[]; b: number[] }, l
   return { bounds, colors, smooth: true };
 }
 
+/**
+ * VR プリセット（Cornerstone の `VIEWPORT_PRESETS`: 色の点 (x, r, g, b 0〜1)・不透明度の点 (x, o)）を LUT に変換する。
+ * 不透明度の点 → 折れ線、色の点 → **色の中心の位置をそのまま持つ**なめらかな帯（等幅の帯で近似すると、不均等な点のプリセットは大きくずれる）。
+ * 色の x が増加しない（同じ位置が続く）ものは、境界が潰れないよう微小量ずらす。陰影のパラメータは LUT の外（呼び出し側）。
+ */
+export function presetToUserLut(
+  color: { x: number; r: number; g: number; b: number }[],
+  opacity: { x: number; o: number }[],
+  name: string,
+): UserLut {
+  const cs = color.map((q) => ({ ...q }));
+  for (let i = 1; i < cs.length; i++) if (!(cs[i].x > cs[i - 1].x)) cs[i].x = cs[i - 1].x + 1e-3;
+  const centers = cs.map((q) => q.x);
+  const palette: Palette = {
+    bounds: boundsFromCenters(centers),
+    colors: cs.map((q) => [Math.round(q.r * 255), Math.round(q.g * 255), Math.round(q.b * 255)] as RGB),
+    smooth: true,
+    centers,
+  };
+  const pts = opacity.map((q) => ({ x: q.x, y: clamp01(q.o) }));
+  for (let i = 1; i < pts.length; i++) if (pts[i].x < pts[i - 1].x) pts[i].x = pts[i - 1].x;
+  return {
+    id: newLutId(),
+    name,
+    rev: 1,
+    axis: { mode: "absolute", unit: "" },
+    shapes: [{ kind: "points", pts }],
+    palette,
+  };
+}
+
 const GRAY_RAMP = Array.from({ length: 256 }, (_, i) => i);
 /** 黒→白（8 帯のなめらか）。LUT が Grayscale のときの色の既定。 */
 export const grayPalette = (lo: number, hi: number): Palette => paletteFromLut({ r: GRAY_RAMP, g: GRAY_RAMP, b: GRAY_RAMP }, lo, hi);
@@ -551,7 +642,7 @@ export function splitBand(p: Palette, x: number): Palette {
   const colors = [...p.colors];
   bounds.splice(i, 0, x);
   colors.splice(i, 0, p.colors[i]);
-  return { ...p, bounds, colors };
+  return { ...noCenters(p), bounds, colors };
 }
 
 /** i 番目の帯を消す（境界を 1 つ減らし、隣の帯が広がる）。最後の 1 帯は消さない。 */
@@ -561,7 +652,7 @@ export function removeBand(p: Palette, i: number): Palette {
   const colors = [...p.colors];
   bounds.splice(i === 0 ? 0 : i - 1, 1);
   colors.splice(i, 1);
-  return { ...p, bounds, colors };
+  return { ...noCenters(p), bounds, colors };
 }
 
 /** i 番目の境界を動かす（両隣を越えない）。 */
@@ -571,7 +662,7 @@ export function moveBound(p: Palette, i: number, x: number): Palette {
   const hi = i < p.bounds.length - 1 ? p.bounds[i + 1] : Infinity;
   const bounds = [...p.bounds];
   bounds[i] = Math.min(hi, Math.max(lo, x));
-  return { ...p, bounds };
+  return { ...noCenters(p), bounds };
 }
 
 /**
@@ -591,7 +682,7 @@ export function shiftBand(p: Palette, i: number, dx: number): Palette {
   const d = Math.min(maxDx, Math.max(minDx, dx));
   bounds[L] += d;
   bounds[R] += d;
-  return { ...p, bounds };
+  return { ...noCenters(p), bounds };
 }
 
 export function setBandColor(p: Palette, i: number, c: RGB): Palette {
@@ -606,7 +697,7 @@ export function setBandColor(p: Palette, i: number, c: RGB): Palette {
 /** 一覧のプレビュー用の範囲。相対値は 0〜1、絶対値は図形と色帯の境界を含む範囲（両端に 10% の余白）。 */
 export function previewRange(lut: UserLut): [number, number] {
   if (lut.axis.mode === "relative") return [0, 1];
-  const xs: number[] = [...lut.palette.bounds];
+  const xs: number[] = [...lut.palette.bounds, ...(lut.palette.centers ?? [])];
   for (const s of lut.shapes) xs.push(...(s.kind === "points" ? s.pts.map((p) => p.x) : [s.x0, s.x1, s.x2, s.x3]));
   if (xs.length === 0) return [0, 1];
   const lo = Math.min(...xs);
@@ -626,7 +717,7 @@ function mapX(lut: UserLut, axis: LutAxis, f: (x: number) => number): UserLut {
     ...lut,
     axis,
     shapes: lut.shapes.map((s) => mapShapeX(s, f)),
-    palette: { ...lut.palette, bounds: lut.palette.bounds.map(f) },
+    palette: { ...lut.palette, bounds: lut.palette.bounds.map(f), ...(lut.palette.centers ? { centers: lut.palette.centers.map(f) } : {}) },
   };
 }
 
@@ -760,6 +851,7 @@ export function serializeUserLut(lut: UserLut): string {
     b: lut.palette.bounds.map(r6),
     c: lut.palette.colors,
     ...(lut.palette.smooth ? { sm: 1 } : {}),
+    ...(lut.palette.centers ? { ce: lut.palette.centers.map(r6) } : {}),
   };
   const text = JSON.stringify(o);
   if (text.length > MAX_SERIALIZED_CHARS) {
@@ -856,5 +948,11 @@ export function parseUserLut(text: string): UserLut | null {
   for (let i = 1; i < bounds.length; i++) if (!((bounds[i] as number) > (bounds[i - 1] as number))) return null;
   const palette: Palette = { bounds: bounds as number[], colors: colors as RGB[] };
   if (j.sm === 1) palette.smooth = true;
+  if (j.ce !== undefined) {
+    const ce = j.ce;
+    if (!Array.isArray(ce) || ce.length !== colors.length || !ce.every(isNum)) return null;
+    for (let i = 1; i < ce.length; i++) if (ce[i] < ce[i - 1]) return null;
+    palette.centers = ce as number[];
+  }
   return { id: j.id, name: j.n, rev: j.r, axis, shapes, palette };
 }

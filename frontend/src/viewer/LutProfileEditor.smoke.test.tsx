@@ -9,7 +9,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n/i18n";
-import { evalShape, grayPalette, profileAt, type BandPalette, type Palette, type PointsShape, type UserLut } from "./lutProfile";
+import { evalShape, grayPalette, presetToUserLut, profileAt, type BandPalette, type Palette, type PointsShape, type UserLut } from "./lutProfile";
 
 const saved: UserLut[] = [];
 
@@ -515,6 +515,93 @@ describe("LutProfileEditor（煙テスト）", () => {
     expect(f(hiEdge - 1)).toBeCloseTo(1, 6);
     expect(f(hiEdge + 1)).toBeCloseTo((hiEdge + 1 + 1000) / 4000, 2); // 辺のすぐ外は曲線の値（段）
     expect(f(loEdge - 1)).toBeCloseTo((loEdge - 1 + 1000) / 4000, 2);
+  });
+
+  // ───────── 色の中心の位置を直接持つ色（VR プリセットを LUT にしたもの） ─────────
+
+  // CT-Bone の実データ（Cornerstone の VIEWPORT_PRESETS）: 色の点 4 つ・不透明度の点 4 つ
+  const boneLut = () =>
+    presetToUserLut(
+      [
+        { x: -3024, r: 0, g: 0, b: 0 },
+        { x: -16.4458, r: 0.729412, g: 0.254902, b: 0.301961 },
+        { x: 641.385, r: 0.905882, g: 0.815686, b: 0.552941 },
+        { x: 3071, r: 1, g: 1, b: 1 },
+      ],
+      [
+        { x: -3024, o: 0 },
+        { x: -16.4458, o: 0 },
+        { x: 641.385, o: 0.715686 },
+        { x: 3071, o: 0.705882 },
+      ],
+      "CT-Bone",
+    );
+
+  it("プリセット由来の LUT を開く: 色の点 4 つ・不透明度の折れ線 4 点がそのまま出る。開いただけでは見え方が変わらない（onChange なし）", async () => {
+    await open("HU", undefined, boneLut());
+    const st = state();
+    expect(st).toMatchObject({ bands: 4, palette: "gradient", points: 4, shapes: 1 });
+    expect((st as unknown as { centers: number[] }).centers).toEqual([-3024, -16.4458, 641.385, 3071]);
+    expect(st.colors[1]).toEqual([186, 65, 77]);
+    expect(q("lut-palette-auto")).not.toBeNull();
+    expect(q("lut-band-selected").textContent).toContain("色の点 1/4");
+  });
+
+  it("色の点（中心）のつまみをドラッグすると、その中心だけが動く（色は変わらない・点は増えない）", async () => {
+    await open("HU", undefined, boneLut());
+    const before = (state() as unknown as { centers: number[] }).centers.slice();
+    // 範囲外の中心（-3024・3071）はつかめないので、範囲内の 2 番目（-16.4458）を +20 px
+    const x0 = px(before[1]);
+    await pptr("pointerdown", x0);
+    await pptr("pointermove", x0 + 20);
+    await pptr("pointerup", x0 + 20);
+    const after = (state() as unknown as { centers: number[] }).centers;
+    expect(after.length).toBe(4);
+    expect(after[1] - before[1]).toBeGreaterThan(100); // 20 px ≒ 148
+    expect(after.filter((_, k) => k !== 1)).toEqual(before.filter((_, k) => k !== 1));
+    expect(state().colors[1]).toEqual([186, 65, 77]);
+    expect(state().bands).toBe(4);
+    // 色の中心を持つ色では、境界は表示だけ: 境界の位置（中点）をつかんでも何も動かない
+    const b = state().bounds.slice();
+    await pptr("pointerdown", px(b[1]));
+    await pptr("pointermove", px(b[1]) + 30);
+    await pptr("pointerup", px(b[1]) + 30);
+    expect(state().bounds).toEqual(b);
+  });
+
+  it("ダブルクリックで色の点を足す（色はその位置の色）。中心のつまみの近くでは足さない。［この色の点を削除］", async () => {
+    await open("HU", undefined, boneLut());
+    await pdbl(px(1000)); // 範囲内の何も無い所
+    const st = state() as unknown as { centers: number[]; bands: number };
+    expect(st.bands).toBe(5);
+    expect(st.centers).toContain(1000 - ((1000 - 1000) % 1)); // 足した位置に中心がある（px→値の丸めの範囲内）
+    const cNew = st.centers.find((c) => Math.abs(c - 1000) < 8)!;
+    expect(cNew).toBeDefined();
+    await pdbl(px(cNew) + 3); // 中心のつまみの近く → 足さない
+    expect(state().bands).toBe(5);
+    await click("lut-band-remove"); // 選択中（足した点）を削除
+    expect(state().bands).toBe(4);
+  });
+
+  it("［帯として扱う］で中心の指定を捨てる（帯の中点の方式。色は同じで、位置は近似）。元に戻す", async () => {
+    await open("HU", undefined, boneLut());
+    await click("lut-palette-auto");
+    expect((state() as unknown as { centers: unknown }).centers).toBeNull();
+    expect(q("lut-palette-auto")).toBeNull();
+    expect(state().bands).toBe(4);
+    await click("lut-undo");
+    expect((state() as unknown as { centers: unknown }).centers).not.toBeNull();
+  });
+
+  it("不透明度の点を動かしても、色（中心の位置）はプリセットのまま", async () => {
+    await open("HU", undefined, boneLut());
+    const pre = JSON.stringify(state().colors) + JSON.stringify((state() as unknown as { centers: number[] }).centers);
+    // 不透明度の折れ線の点 3（641.385, 0.715686）を y=0.2 へ
+    await ptr("pointerdown", px(641.385), py(0.715686));
+    await ptr("pointermove", px(641.385), py(0.2));
+    await ptr("pointerup", px(641.385), py(0.2));
+    expect(profileAt(last!.shapes, 641.385)).toBeCloseTo(0.2, 1);
+    expect(JSON.stringify(state().colors) + JSON.stringify((state() as unknown as { centers: number[] }).centers)).toBe(pre);
   });
 });
 

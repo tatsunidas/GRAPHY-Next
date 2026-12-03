@@ -56,7 +56,7 @@ import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { presetsForModality } from "../viewer/transferFunction";
 import { LutDialog } from "../viewer/LutDialog";
 import type { LutContext } from "../viewer/lutContext";
-import type { UserLut } from "../viewer/lutProfile";
+import { paletteFromLut, type UserLut } from "../viewer/lutProfile";
 import { volumeHistogram } from "../viewer/volumeRender";
 import { SceneObjectPanel } from "./SceneObjectPanel";
 import { Viewer3DCutOverlay } from "./Viewer3DCutOverlay";
@@ -205,7 +205,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [lutName, setLutName] = useState<string | null>(null);
   // 自作 LUT（色帯＋不透明度）を当てているときの名前。組み込み LUT の lutName とは別に持つ。
   const [userLutName, setUserLutName] = useState<string | null>(null);
-  const [userLut, setUserLut] = useState<UserLut | null>(null); // 開き直したとき、ここから編集を続ける
+  // VR プリセットを編集した（LUT 設定で色・不透明度を変えた）か。選択欄に「編集済み」と出す。
+  const [presetEdited, setPresetEdited] = useState(false);
   const [clipOn, setClipOn] = useState(false);
   const [lutOpen, setLutOpen] = useState<false | "presets" | "advanced">(false);
   const [cinematicOpen, setCinematicOpen] = useState(false);
@@ -769,6 +770,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     // VR プリセットは VR 専用。モード変更時は解除してから切替（MIP/MinIP の TF を正しく適用）。
     // 自作 LUT は外さない（view 側がモードごとの意味で組み直す: VR は色＋不透明度、他は階調＋色）。
     setPresetName("none");
+    setPresetEdited(false);
     if (!userLutName || presetName !== "none") viewRef.current?.applyPreset(null);
     viewRef.current?.setMode(next);
     if (next === "ORTHO") viewRef.current?.setOrthoPositions(orthoPos.x, orthoPos.y, orthoPos.z);
@@ -777,7 +779,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   // VR プリセット（色/不透明度 TF）。"none" でグレースケール/W-L へ。
   const onPreset = (value: string) => {
     setPresetName(value);
+    setPresetEdited(false);
     setUserLutName(null);
+    setLutName(null); // プリセットの色は LUT になる。前に選んだ組み込み LUT の名前は残さない
     viewRef.current?.applyPreset(value === "none" ? null : value);
   };
 
@@ -790,15 +794,30 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
   const onSelectLut = (lut: LutData | null) => {
     setLutName(lut ? lut.name : null);
+    const view = viewRef.current;
+    const cur = view?.getUserLut();
+    if (view && cur && lut) {
+      // VR プリセット・自作 LUT が効いているときに、組み込み LUT を選んだら、色だけ差し替える（不透明度・陰影はそのまま）。
+      // LUT 設定を開くと、その色（なめらかな 8 帯）と、不透明度の折れ線がそのまま編集できる。
+      const [lo, hi] = view.getScalarRange();
+      view.setUserLut({ ...cur, palette: paletteFromLut(lut, lo, hi) });
+      if (presetName !== "none") setPresetEdited(true);
+      return;
+    }
+    // 「グレースケール（リセット）」（lut が null）は、プリセット・自作 LUT も含めて初期状態へ戻す（従来どおり）
+    if (!lut) {
+      setPresetName("none");
+      setPresetEdited(false);
+    }
     setUserLutName(null);
-    viewRef.current?.setColorLut(lut ? { r: lut.r, g: lut.g, b: lut.b } : null);
+    view?.setColorLut(lut ? { r: lut.r, g: lut.g, b: lut.b } : null);
   };
 
   // 自作 LUT（詳細設定）。色帯が色、プロファイルが不透明度。VR プリセットは外れる。
   const onApplyUserLut = (lut: UserLut) => {
-    setPresetName("none");
-    setUserLutName(lut.name);
-    setUserLut(lut);
+    // VR プリセットを選んでいるときは、その編集として扱う（プリセットの選択は保つ。陰影もプリセットのまま）
+    if (presetName !== "none") setPresetEdited(true);
+    else setUserLutName(lut.name);
     viewRef.current?.setUserLut(lut);
   };
 
@@ -860,6 +879,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     view.setClipEnabled(false);
     setLutName(null);
     setUserLutName(null);
+    setPresetName("none");
+    setPresetEdited(false);
     setClipOn(false);
   };
 
@@ -980,7 +1001,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             <div style={centerMark} data-testid="viewer3d-slab-center-mark" aria-hidden />
           )}
           {phase === "ready" && viewRef.current && (
-            <ViewInfoOverlay view={viewRef.current} lutName={userLutName ?? lutName} />
+            <ViewInfoOverlay view={viewRef.current} lutName={userLutName ?? (presetName !== "none" ? presetName : lutName)} />
           )}
           {phase === "ready" && viewRef.current && (
             <Viewer3DCinematicOverlay
@@ -1086,11 +1107,12 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             {mode === "VR" && (
               <div style={panelSection}>
                 <div style={panelLabel}>{t("viewer3d.preset")}</div>
-                <select style={select} value={presetName} onChange={(e) => onPreset(e.target.value)}>
+                <select data-testid="viewer3d-vr-preset" style={select} value={presetName} onChange={(e) => onPreset(e.target.value)}>
                   <option value="none">{t("viewer3d.presetNone")}</option>
                   {presetsForModality(modalityRef.current).map((n) => (
                     <option key={n} value={n}>
                       {n.replace(/_/g, " ")}
+                      {n === presetName && presetEdited ? t("viewer3d.presetEdited") : ""}
                     </option>
                   ))}
                 </select>
@@ -1172,7 +1194,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               <div style={panelLabel}>{t("viewer3d.transfer")}</div>
               <button data-testid="viewer3d-lut-button" style={resetBtn} onClick={() => setLutOpen("presets")}>
                 {t("viewer3d.lut")}
-                {userLutName ? `: ${userLutName}` : lutName ? `: ${lutName.replace(/_/g, " ")}` : ""}
+                {userLutName ? `: ${userLutName}` : presetName !== "none" ? `: ${presetName}` : lutName ? `: ${lutName.replace(/_/g, " ")}` : ""}
               </button>
               <button data-testid="viewer3d-opacity-curve-button" style={resetBtn} onClick={() => setLutOpen("advanced")}>
                 {mode === "VR" ? t("viewer3d.opacityCurveBtn") : t("viewer3d.toneCurveBtn")}
@@ -1276,7 +1298,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             canSeries: false,
             loadContext: loadLutContext,
             onApplyUserLut: onApplyUserLut,
-            current: userLutName ? userLut : null,
+            // いま効いている LUT（VR プリセットでも自作 LUT でも）から編集を続ける
+            current: viewRef.current?.getUserLut() ?? null,
           }}
         />
       )}
