@@ -667,6 +667,11 @@ export interface ViewerTileXaState extends ViewerXaState {
   tileId: string;
 }
 
+/** `interpolateRois` の結果。 */
+export type InterpolateRoisResult =
+  | { ok: true; created: number; skippedExisting: number; empty: number; holes: number; duplicateSlices: number; failed: number }
+  | { ok: false; reason: "no-keys" | "need-two" | "thick-slab" | "no-geometry" | "no-image" };
+
 export interface ViewerCommands {
   fit(): void;
   reset(): void;
@@ -849,6 +854,11 @@ export interface ViewerCommands {
   pasteRoi(): string[];
   /** ROI をその場で複製する（クリップボードの中身は変えない）。 */
   duplicateRoi(roiUid: string): string | null;
+  /**
+   * 選択した面 ROI（2 つ以上）の**間のスライス**に、形状補間で閉じた ROI（フリーハンド）を作る（`viewer/roiInterpolate.ts`）。
+   * 結果の通知（トースト）はここで出す。⚠ プラグインには出していない（ROI は読影医の計測という既存の方針）。
+   */
+  interpolateRois(roiUids: string[]): InterpolateRoisResult;
   /**
    * プラグインが ROI（楕円・矩形）を、**現在表示中のスライス**へ作る。中心は患者座標 LPS（mm）、半径は表示の水平・垂直方向の mm。
    * 作った ROI には出自の印（`plugin.<pluginId>.created`）とラベルが付き、本体が保存を予約する。

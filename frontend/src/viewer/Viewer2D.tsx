@@ -47,7 +47,8 @@ import { getScissors, setScissorsActive, subscribeScissors, scissorsToolName, sc
 import { setViewerContext, clearViewerContext, getViewerContext, type ViewerContext } from "./viewerContext";
 import { deleteRoiMaskMeta, getRoiMaskMeta, setRoiMaskMeta, subscribeRoiMaskStore } from "./roiMaskStore";
 import { noteFocusedTile } from "./focusedTile";
-import { type PasteContext, copyRoisToClipboard, duplicateRoi as duplicateRoiEntry, hasClipboardRoi, makePixelToWorld, ownsImage, pasteRoisInto } from "./roiClipboard";
+import { type PasteContext, type RoiClipboardEntry, copyRoisToClipboard, duplicateRoi as duplicateRoiEntry, hasClipboardRoi, imageGridOf, makePixelToWorld, ownsImage, pasteRoisInto, placeMoved } from "./roiClipboard";
+import { interpolateShape, planInterpolation, type InterpKey } from "./roiInterpolate";
 import { emitRoiReveal } from "./roiReveal";
 import { reconcileGlobalAnnotations } from "./globalRoiSync";
 import { loadRoisCached, scheduleRoiSave } from "./roiSaveStore";
@@ -129,7 +130,8 @@ import { calibrationForImageId } from "./xaCalibrationProvider";
 import { toViewerSpatialCalibration } from "./xaCalibration";
 import { dsaNativeImageId, dsaStateForImageId, readXaDsaTags } from "./dsaLoader";
 import { readXaViewGeometry } from "./xaViewGeometryProvider";
-import type { ViewerXaGeometry } from "./viewerCommands";
+import type { InterpolateRoisResult, ViewerXaGeometry } from "./viewerCommands";
+import { isAreaRoi, rasterizeRoi } from "./roiBooleanOps";
 // H40: シネの時間軸。**決定そのものは既存の単一入口に委譲する**（規則を 2 か所に持たない）。
 import { readXaCineSource } from "./xaCine";
 import { frameStartTimesMs, isUniformFrameTime, resolveXaFps } from "./xaCineTiming";
@@ -2711,6 +2713,108 @@ export function Viewer2D({
     return res.uids;
   };
 
+  /**
+   * 選択した面 ROI の間のスライスへ、形状補間した閉じた ROI（フリーハンド）を作る。
+   * キーの ROI は変えない。既に ROI があるスライスは上書きも追加もしない。補間は形の推定で測定ではないので、通知でそう伝える。
+   */
+  const interpolateRois = (roiUids: string[]): InterpolateRoisResult => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    type Any = any;
+    if (thickSlabRef.current) {
+      emitToast(t("series.thickSlab.roiBlocked"));
+      return { ok: false, reason: "thick-slab" };
+    }
+    const ids = imageIdsRef.current;
+    const state = csAnnotation.state as unknown as { getAnnotation(uid: string): Any; getAllAnnotations(): Any[] };
+    if (!ids.length) return { ok: false, reason: "no-image" };
+    const grid = imageGridOf(ids[0]);
+    const cols = grid.cols, rows = grid.rows;
+    if (!cols || !rows) return { ok: false, reason: "no-image" };
+    // キー: このタイルのスタック上の面 ROI で、画素に塗れるもの
+    const keys: InterpKey[] = [];
+    const masks = new Map<string, Uint8Array>();
+    const annOf = new Map<string, Any>();
+    for (const uid of roiUids) {
+      const ann = state.getAnnotation(uid);
+      const refId = ann?.metadata?.referencedImageId as string | undefined;
+      const si = refId ? ids.indexOf(refId) : -1;
+      if (si < 0 || !isAreaRoi(ann?.metadata?.toolName)) continue;
+      const m = rasterizeRoi(ann, cols, rows, refId!);
+      if (!m) continue;
+      keys.push({ id: uid, sliceIndex: si });
+      masks.set(uid, m);
+      annOf.set(uid, ann);
+    }
+    if (keys.length === 0) { emitToast(t("roi.interp.noKeys")); return { ok: false, reason: "no-keys" }; }
+    if (keys.length < 2) { emitToast(t("roi.interp.needTwo")); return { ok: false, reason: "need-two" }; }
+    // 各スライスの法線方向の位置（mm）。t は番号ではなくこの距離の比で決める（間隔が不均一でも正しい）。
+    const planeOf = (id: string) => metaData.get("imagePlaneModule", id) as
+      | { imagePositionPatient?: number[]; rowCosines?: number[]; columnCosines?: number[] } | undefined;
+    const p0 = planeOf(ids[0]);
+    const rc = p0?.rowCosines, cc = p0?.columnCosines;
+    if (!rc || !cc || rc.length < 3 || cc.length < 3) { emitToast(t("roi.interp.noGeometry")); return { ok: false, reason: "no-geometry" }; }
+    const nrm = [rc[1] * cc[2] - rc[2] * cc[1], rc[2] * cc[0] - rc[0] * cc[2], rc[0] * cc[1] - rc[1] * cc[0]];
+    const sliceZ = ids.map((id) => {
+      const o = planeOf(id)?.imagePositionPatient;
+      return o && o.length >= 3 ? o[0] * nrm[0] + o[1] * nrm[1] + o[2] * nrm[2] : NaN;
+    });
+    // 既に面 ROI があるスライス（キー以外）
+    const occupied = new Set<number>();
+    for (const a of state.getAllAnnotations()) {
+      const si = ids.indexOf(a?.metadata?.referencedImageId);
+      if (si >= 0 && isAreaRoi(a?.metadata?.toolName)) occupied.add(si);
+    }
+    const plan = planInterpolation(keys, sliceZ, (s) => occupied.has(s));
+    if (plan.targets.length === 0 && plan.skippedExisting === 0) {
+      emitToast(t(plan.duplicateSlices.length ? "roi.interp.duplicate" : "roi.interp.nothingBetween"));
+      return { ok: true, created: 0, skippedExisting: 0, empty: 0, holes: 0, duplicateSlices: plan.duplicateSlices.length, failed: 0 };
+    }
+    const groupId = (utilities as unknown as { uuidv4: () => string }).uuidv4();
+    const firstLabel = getRoiMaskMeta(plan.targets[0]?.a.id ?? keys[0].id)?.label
+      || (annOf.get(keys[0].id)?.metadata?.toolName as string);
+    const label = `${firstLabel} ${t("roi.interp.suffix")}`;
+    const created: string[] = [];
+    let empty = 0, holes = 0, failed = 0, firstImageId: string | undefined;
+    for (const tg of plan.targets) {
+      const shape = interpolateShape(masks.get(tg.a.id)!, masks.get(tg.b.id)!, cols, rows, tg.t);
+      holes += shape.holes;
+      if (shape.contours.length === 0) { empty++; continue; }
+      const ctx = pasteContext(tg.sliceIndex);
+      if (!ctx) { failed++; continue; }
+      for (const contour of shape.contours) {
+        const entry: RoiClipboardEntry = {
+          tool: CONTOUR_TOOL_NAMES.freehand,
+          pointsPx: [],
+          polylinePx: contour,
+          isOpenContour: false,
+          label,
+          custom: { interpolated: "true" },
+          source: imageGridOf(ctx.imageId),
+        };
+        const r = placeMoved(entry, ctx);
+        if (r.uid) {
+          created.push(r.uid);
+          setRoiMaskMeta(r.uid, { groupId, groupName: label });
+          firstImageId ??= ctx.imageId;
+        } else failed++;
+      }
+    }
+    if (created.length && firstImageId) afterPaste(created, firstImageId);
+    const res: InterpolateRoisResult = {
+      ok: true, created: created.length, skippedExisting: plan.skippedExisting, empty, holes,
+      duplicateSlices: plan.duplicateSlices.length, failed,
+    };
+    // 結果の通知。作った数に加え、作らなかった理由（既存・空・穴・同じスライスに複数）を必ず出す（黙って減らさない）
+    const notes: string[] = [];
+    if (res.skippedExisting) notes.push(t("roi.interp.note.existing", { n: res.skippedExisting }));
+    if (res.empty) notes.push(t("roi.interp.note.empty", { n: res.empty }));
+    if (res.holes) notes.push(t("roi.interp.note.holes", { n: res.holes }));
+    if (res.duplicateSlices) notes.push(t("roi.interp.note.duplicate", { n: res.duplicateSlices }));
+    if (res.failed) notes.push(t("roi.interp.note.failed", { n: res.failed }));
+    emitToast(`${t("roi.interp.done", { n: res.created })}${notes.length ? `（${notes.join(" / ")}）` : ""} ${t("roi.interp.estimate")}`);
+    return res;
+  };
+
   /** ROI をその場で複製する（クリップボードの中身を壊さない）。 */
   const duplicateRoi = (roiUid: string): string | null => {
     if (roiEditBlocked()) return null;
@@ -2934,7 +3038,7 @@ export function Viewer2D({
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, interpolateRois, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   });
   commandsRef.current = {
@@ -2948,7 +3052,7 @@ export function Viewer2D({
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, interpolateRois, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   };
   useEffect(() => {
@@ -3003,6 +3107,7 @@ export function Viewer2D({
       ownsRoi: (u) => commandsRef.current.ownsRoi(u),
       pasteRoi: () => commandsRef.current.pasteRoi(),
       duplicateRoi: (u) => commandsRef.current.duplicateRoi(u),
+      interpolateRois: (u) => commandsRef.current.interpolateRois(u),
       createRoi: (r, b) => commandsRef.current.createRoi(r, b),
       removeCreatedRoi: (u, p) => commandsRef.current.removeCreatedRoi(u, p),
       removeLabelVolume: (s, p) => commandsRef.current.removeLabelVolume(s, p),

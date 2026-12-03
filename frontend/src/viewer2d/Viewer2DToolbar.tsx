@@ -234,6 +234,8 @@ export interface ViewerActions {
    * 描画モードではないので ROI Tools 側に置いている。
    */
   splineFitSelection(): void;
+  /** 選択中の面 ROI（2 つ以上）の間のスライスへ、形状補間で ROI を作る。 */
+  interpolateRois(): void;
   /** 選択中の開いたポリゴンライン 2 本を 1 本につなぐ。 */
   joinPolylines(): void;
   /** ROI マネージャ（右パネル）の表示切替。 */

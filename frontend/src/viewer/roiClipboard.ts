@@ -405,8 +405,8 @@ function placeEntry(source: RoiClipboardEntry, ctx: PasteContext): PasteResult {
   return placeMoved(moved, ctx);
 }
 
-/** 貼り付け先の画像へ写し終えた ROI を、その画像に置く。 */
-function placeMoved(entry: RoiClipboardEntry, ctx: PasteContext): PasteResult {
+/** 貼り付け先の画像へ写し終えた ROI を、その画像に置く。補間で作った ROI の配置にも使う（新しい幾何・登録の経路を作らない）。 */
+export function placeMoved(entry: RoiClipboardEntry, ctx: PasteContext): PasteResult {
   const failed: PasteResult = { uid: null, reason: "failed" };
   const sop = sopOfImageId(ctx.imageId);
   if (!sop) {
