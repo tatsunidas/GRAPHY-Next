@@ -19,6 +19,7 @@ import type {
   PluginSeriesPanelOptions,
   PluginVolume,
   PluginVolumeEstimate,
+  PluginProjectedPoint,
   PluginVolumeGrid,
   PluginSegmentationRequest,
   PluginSegmentationResult,
@@ -112,6 +113,12 @@ export interface ViewerActions {
   ): Promise<PluginRegistrationResult | null>;
   /** 位置合わせの結果でリサンプルする（H21）。範囲外は NaN。 */
   resampleVolume(source: PluginVolume, transform: unknown | null, target: PluginVolumeGrid): PluginVolume;
+  /** 位置合わせの結果で患者 LPS の点列を写す（H82）。fixed→moving。 */
+  projectPoints(
+    transform: unknown | null,
+    points: ReadonlyArray<readonly [number, number, number]>,
+    target?: PluginVolumeGrid,
+  ): PluginProjectedPoint[];
   /**
    * **表示位置を移動する**（H14）。結果の行から該当スライスへ飛ぶ用途。
    * 範囲外は端に丸める。読み出し（getPixelData）とは別にしてある。

@@ -284,6 +284,37 @@ export function roiPointsPx(
   return points;
 }
 
+/** 画像面の幾何（IPP・IOP）が揃っているか（9 個の成分がすべて有限）。XA などは揃わない。 */
+export function planeHasGeometry(
+  plane: { imagePositionPatient?: ArrayLike<number>; rowCosines?: ArrayLike<number>; columnCosines?: ArrayLike<number> } | null | undefined,
+): boolean {
+  if (!plane) return false;
+  for (const v of [plane.imagePositionPatient, plane.rowCosines, plane.columnCosines]) {
+    if (!v || v.length < 3) return false;
+    for (let i = 0; i < 3; i++) if (!Number.isFinite(v[i])) return false;
+  }
+  return true;
+}
+
+/**
+ * ROI の頂点を**患者 LPS（mm）**で返す。純関数。`world`（`contour.polyline` / `handles.points`）は幾何のある画像では
+ * すでに患者座標なので**新しい変換は掛けず**そのまま写す。**幾何の無い画像（XA など）の world は
+ * 画素×間隔で患者座標ではない**ので、`undefined` を返す（LPS のふりをして渡さない・0 で埋めない）。
+ * 有限でない頂点が 1 つでもあれば全体を `undefined`（一部だけ落とすと頂点の対応が崩れる）。
+ */
+export function roiVerticesLps(
+  world: ReadonlyArray<ArrayLike<number>>,
+  hasGeometry: boolean,
+): Array<[number, number, number]> | undefined {
+  if (!hasGeometry || world.length === 0) return undefined;
+  const out: Array<[number, number, number]> = [];
+  for (const w of world) {
+    if (!w || w.length < 3 || !Number.isFinite(w[0]) || !Number.isFinite(w[1]) || !Number.isFinite(w[2])) return undefined;
+    out.push([w[0], w[1], w[2]]);
+  }
+  return out;
+}
+
 /**
  * ROI に紐付くプラグイン属性のキー接頭辞。
  *

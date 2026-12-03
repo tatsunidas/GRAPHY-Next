@@ -138,7 +138,7 @@ import {
   loadPluginVolume,
   registerPluginVolumes,
 } from "../plugins/pluginVolumeApi";
-import { resamplePluginVolume } from "../plugins/pluginResample";
+import { projectPluginPoints, resamplePluginVolume } from "../plugins/pluginResample";
 import { readXaSeriesFrame, readXaSeriesInfo } from "../plugins/pluginXaSeriesApi";
 import { openCurvedMprFromPlugin } from "../plugins/pluginCurvedMprApi";
 import { openViewer3dFromPlugin } from "../plugins/pluginViewer3dApi";
@@ -1937,6 +1937,7 @@ function TileGrid({
       registerVolumes: (req, onProgress) =>
         registerPluginVolumes(mode, studyUidOfSeries, req, onProgress),
       resampleVolume: (source, transform, target) => resamplePluginVolume(source, transform, target),
+      projectPoints: (transform, points, target) => projectPluginPoints(transform, points, target),
       // H34: シリーズビューパネルごと貸す（フュージョン重畳込み）。
       // 実シリーズしか出せないので、値ボリュームは H31（mountViewport）を使う。
       mountSeriesPanel: (el, series, opts) =>
