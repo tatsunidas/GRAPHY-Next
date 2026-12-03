@@ -236,6 +236,134 @@ public class RadiomicsMapEngine {
         return out;
     }
 
+    /** 他の計算が RadiomicsJ を使っていて、見積もりのための試し計算ができない。 */
+    public static final class EstimateBusyException extends RuntimeException {
+        EstimateBusyException() {
+            super("別の Radiomics 計算が実行中のため、見積もりできません");
+        }
+    }
+
+    /**
+     * 実行前の見積もり。本番と同じ読み込み（マスクの Z 整列・リサンプリング込み）をし、窓数を数え、
+     * 同じ特徴量・カーネルで少数の窓を試し計算して 1 窓あたりの時間を測る。結果は保存しない。
+     * 他の計算が RadiomicsJ を使っているときは待たずに {@link EstimateBusyException}。
+     */
+    public TextureEstimate estimate(TextureSeriesRequest req) throws IOException {
+        long t0 = System.nanoTime();
+        LoadedVolume vol = load(req.studyInstanceUid(), req.sourceSeriesUid(), req.channel(), req.timePoint(),
+                req.maskSeriesUid(), req.maskChannel(), parseLabel(req), req.settings());
+        return estimateFrom(req, vol, (System.nanoTime() - t0) / 1e6);
+    }
+
+    /** {@link #estimate} の、読み込み済みボリュームからの部分（試験で合成ボリュームを渡せるように分けてある）。 */
+    TextureEstimate estimateFrom(TextureSeriesRequest req, LoadedVolume vol, double loadMs) {
+        ImagePlus img = vol.image();
+        ImagePlus mask = vol.mask();
+        int nZ = vol.slices();
+        int label = vol.label();
+        int filterSize = req.filterSize() > 0 ? oddUp(req.filterSize()) : 7;
+        int stride = Math.max(1, req.stride());
+        boolean d2 = req.force2D();
+        int margin = req.margin() != null ? Math.max(0, req.margin()) : FeatureVisualizationMap.DEFAULT_MARGIN;
+        boolean glam = GlamMapSupport.isGlam(req.feature());
+        if (glam) {
+            GlamMapSupport.validate(req, nZ, vol.hasMask(), isotropyWarning(vol.calibration()));
+        }
+        // スライスごとの窓数（本番と同じ stride の数え方）。
+        int v = Math.max(1, Math.min(255, label));
+        int w = vol.width();
+        int h = vol.height();
+        ImageStack ms = mask.getStack();
+        long[] perSlice = new long[nZ];
+        long windows = 0;
+        for (int z = 0; z < nZ; z++) {
+            ImageProcessor ip = ms.getProcessor(z + 1);
+            long n = 0;
+            for (int y = 0; y < h; y += stride) {
+                for (int x = 0; x < w; x += stride) {
+                    if (ip.getf(x, y) >= v) n++;
+                }
+            }
+            perSlice[z] = n;
+            windows += n;
+        }
+        if (windows == 0) {
+            return new TextureEstimate(0, nZ, 0, 0);
+        }
+
+        TextureFeatureCatalog.BuiltFeature built =
+                TextureFeatureCatalog.build(req.feature(), req.settings(), filterSize);
+
+        // 本番と同じ呼び出し（本物のマスク・同じ stride）で、窓がいちばん多いスライスと少ないスライスを 1 枚ずつ測る。
+        // 1 枚の時間 = 固定分 + 窓数 × 窓あたり、の 2 点から両方を出す。窓が 0 のスライスがあればそれも測る。
+        int heavy = 0, light = -1, empty = -1;
+        for (int z = 0; z < nZ; z++) {
+            if (perSlice[z] > perSlice[heavy]) heavy = z;
+        }
+        for (int z = 0; z < nZ; z++) {
+            if (perSlice[z] == 0) { if (empty < 0) empty = z; continue; }
+            if (light < 0 || perSlice[z] < perSlice[light]) light = z;
+        }
+        // 本番（computePerSlice）と同じ切り出し: マスクがあれば ROI の外接箱へ切って 1 枚ずつ計算する。
+        MapCrop plan = vol.hasMask() && cropEnabled ? MapCrop.plan(mask, margin, filterSize, d2, stride) : null;
+        final MapCrop cropPlan = plan != null && plan.fallbackReason() == null ? plan : null;
+        final int hz = heavy, lz = light; // 切り出すとき、窓の無いスライスは本番でも計算しない（時間 0）
+        double[] t = new double[3]; // heavy, light, empty
+        Runnable trial = () -> {
+            if (lz >= 0 && lz != hz) {
+                timeOnce(img, mask, cropPlan, lz, built, filterSize, d2, stride, margin); // 初回（JIT・確保）を捨てる
+                t[1] = timeOnce(img, mask, cropPlan, lz, built, filterSize, d2, stride, margin);
+            } else {
+                timeOnce(img, mask, cropPlan, hz, built, filterSize, d2, stride, margin);
+            }
+            t[0] = timeOnce(img, mask, cropPlan, hz, built, filterSize, d2, stride, margin);
+        };
+        Boolean ran = RadiomicsLock.tryGet(() -> {
+            try {
+                if (glam) {
+                    GlamMapSupport.runWithSettings(req.settings(), () -> { trial.run(); return null; });
+                } else {
+                    trial.run();
+                }
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            return Boolean.TRUE;
+        });
+        if (ran == null) {
+            throw new EstimateBusyException();
+        }
+        boolean twoPoints = lz >= 0 && lz != hz && perSlice[hz] != perSlice[lz];
+        long estMs = TextureEstimate.estimateMs(loadMs, perSlice, perSlice[hz], t[0],
+                twoPoints ? perSlice[lz] : 0, twoPoints ? t[1] : 0, cropPlan != null ? 0 : -1);
+        log.info("[texture] estimate: {} windows, {} slices; heavy slice {} windows {} ms, light slice {} windows {} ms, {} -> {} ms (load {} ms)",
+                windows, nZ, perSlice[hz], Math.round(t[0]), twoPoints ? perSlice[lz] : 0, Math.round(t[1]),
+                cropPlan != null ? "cropped" : "whole", estMs, Math.round(loadMs));
+        return new TextureEstimate(windows, nZ, (int) Math.min(Integer.MAX_VALUE, perSlice[hz] + (twoPoints ? perSlice[lz] : 0)), estMs);
+    }
+
+    /** {@link #computePerSlice} の 1 枚ぶん（切り出しあり・なしの両方）と同じ呼び出しの所要 ms。 */
+    private static double timeOnce(ImagePlus img, ImagePlus mask, MapCrop cropPlan, int z,
+                                   TextureFeatureCatalog.BuiltFeature built, int filterSize, boolean d2, int stride,
+                                   int margin) {
+        long t0 = System.nanoTime();
+        if (cropPlan != null) {
+            if (!cropPlan.emptySlice(z)) {
+                MapCrop.Region r = cropPlan.region(z);
+                ImagePlus cImg = MapCrop.cropImage(img, r);
+                ImagePlus cMask = MapCrop.cropMask(mask, r);
+                FeatureVisualizationMap.generateFeatureMap(cImg, cMask, z - r.z0() + 1, built.calculator(), filterSize,
+                        d2, stride, margin, (done, total) -> { });
+            }
+        } else {
+            FeatureVisualizationMap.generateFeatureMap(img, mask, z + 1, built.calculator(), filterSize, d2, stride,
+                    margin, (done, total) -> { });
+        }
+        return (System.nanoTime() - t0) / 1e6;
+    }
+
     /** 取り込みが済んだ計算の途中結果を消す。 */
     public void discardCheckpoints(Computed c) {
         checkpoints.clear(c.checkpointKey(), c.checkpointSlices());
