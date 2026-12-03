@@ -147,6 +147,22 @@ async function selectShape(p: Page, lo: number, hi: number, x: number, y: number
   await p.getByTestId("lut-shape-panel").waitFor({ state: "visible", timeout: 5000 });
 }
 
+/** ページのスクリーンショットのうち、左の 3D 表示の領域（x<1250・y≥60）で、色付き（r・g・b の差が 40 超）の画素の割合。 */
+async function coloredFraction(p: Page): Promise<number> {
+  const buf = await p.screenshot();
+  const expr = `(async () => {
+    const img = new Image();
+    await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = "data:image/png;base64,${buf.toString("base64")}"; });
+    const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+    const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0);
+    const w = Math.min(1250, img.width), h = img.height - 60;
+    const d = ctx.getImageData(0, 60, w, h).data;
+    let n = 0; for (let k = 0; k < d.length; k += 4) { const r = d[k], g = d[k+1], b = d[k+2]; if (Math.max(r,g,b) - Math.min(r,g,b) > 40) n++; }
+    return n / (w * h);
+  })()`;
+  return (await p.evaluate(expr)) as number;
+}
+
 /** canvas 上（要素の左上が原点）で、押す → 動かす → 離す。 */
 async function dragOn(p: Page, testid: string, from: [number, number], to: [number, number]): Promise<void> {
   const box = await p.getByTestId(testid).boundingBox();
@@ -167,6 +183,8 @@ async function deleteIdentityShape(p: Page, lo: number, hi: number): Promise<voi
   await p.getByTestId("lut-shape-delete").click();
   await raf(p);
 }
+
+const styleWarnings: string[] = [];
 
 async function main(): Promise<void> {
   fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -377,6 +395,9 @@ async function main(): Promise<void> {
     try {
       v3d = await driver.waitForNewPage(() => main.locator('button[title="3D Viewer"]').click(), (u) => u.includes("viewer3d"));
       v3d.on("pageerror", (e) => console.log(`  [3d pageerror] ${String(e).slice(0, 200)}`));
+      v3d.on("console", (m) => {
+        if (/Removing a style property during rerender/.test(m.text())) styleWarnings.push(m.text().slice(0, 160));
+      });
       await v3d.getByTestId("viewer3d-mode-slab").waitFor({ timeout: 180_000 });
       await v3d.waitForTimeout(6000);
     } catch (e) {
@@ -639,6 +660,71 @@ async function main(): Promise<void> {
         for (let i = 1; i < 256; i++) if (alphaAt(spl, i) < alphaAt(spl, i - 1) - 1) monotone = false;
         check(monotone && spl.rgba.every((v, i) => i % 4 !== 3 || (v >= 0 && v <= 255)), "スプライン: 単調な制御点なら曲線も単調で、0〜1 をはみ出さない");
         await v3d.screenshot({ path: path.join(OUT_DIR, "3d-spline.png") });
+
+        // ───────── VR 以外のモード（MIP・MinIP・Slab・Ortho）にも LUT が効く ─────────
+        console.log("\n[3D: VR 以外のモード]");
+        // 自作 LUT を作る: Jet の 8 帯（なめらか）× 矩形の階調 [L3, U3]
+        await v3d.getByTestId("lut-reset").click();
+        await v3d.getByTestId("lut-palette-from").selectOption("Jet");
+        await deleteIdentityShape(v3d, lo3, hi3);
+        await v3d.getByTestId("lut-add-rectangle").click();
+        const L3 = lo3 + 0.3 * span3;
+        const U3 = lo3 + 0.5 * span3;
+        await setField(v3d, "lower", L3);
+        await setField(v3d, "upper", U3);
+        await v3d.getByTestId("lut-advanced-close").click();
+        await v3d.getByTestId("lut-dialog").waitFor({ state: "hidden", timeout: 5000 });
+        await v3d.waitForTimeout(500);
+        const jetFirst = jet.r ? [jet.r[0], jet.g[0], jet.b[0]] : [0, 0, 0];
+        const jetLast = [jet.r[255], jet.g[255], jet.b[255]];
+        const near = (a: number[], b: number[], tol = 2) => a.every((v, k) => Math.abs(v - b[k]) <= tol);
+        const checkTone = (label: string, a: { rgba: number[] }) => {
+          let ok = 0, n = 0;
+          for (let i = 0; i < 256; i++) {
+            const bf = ((L3 - lo3) / span3) * 255;
+            const bt = ((U3 - lo3) / span3) * 255;
+            if (Math.abs(i - bf) <= 1.5 || Math.abs(i - bt) <= 1.5) continue;
+            const inside = i >= bf && i <= bt;
+            n++;
+            if (near([a.rgba[i * 4], a.rgba[i * 4 + 1], a.rgba[i * 4 + 2]], inside ? jetLast : jetFirst)) ok++;
+          }
+          check(ok === n && n > 200, `${label}: 色が「階調で変換してから色を引く」の手計算（範囲内 = Jet の末尾の色、範囲外 = 先頭の色）と一致（${ok}/${n}）`);
+        };
+        for (const m of ["mip", "minip", "slab", "ortho"] as const) {
+          await v3d.getByTestId(`viewer3d-mode-${m}`).click();
+          await v3d.waitForTimeout(1200);
+          const a = (await lut3d())!;
+          checkTone(`${m.toUpperCase()}: 自作 LUT が外れない`, a);
+          if (m === "mip") check([20, 100, 200, 250].every((i) => alphaAt(a, i) === 255), "MIP: 不透明度は全面不透明（従来の既定）");
+          if (m === "minip") check([0, 1, 2, 3, 4].every((i) => alphaAt(a, i) === 0) && [14, 100, 250].every((i) => alphaAt(a, i) === 255), "MinIP: 不透明度は従来の既定（背景付近を透過、その上は不透明）");
+          const btn = (await v3d.getByTestId("viewer3d-opacity-curve-button").textContent()) ?? "";
+          const lutBtn = (await v3d.getByTestId("viewer3d-lut-button").textContent()) ?? "";
+          check(/Tone curve/.test(btn) && /New LUT/.test(lutBtn), `${m.toUpperCase()}: ボタンの表示が「階調カーブ」・LUT 名が残る`, { btn, lutBtn });
+          if (m === "slab" || m === "ortho") {
+            const f = await coloredFraction(v3d);
+            console.log(`  ${m.toUpperCase()}: 色付きの画素 ${(f * 100).toFixed(2)}%`);
+            check(f > 0.01, `${m.toUpperCase()}: 画面に色が付く（色付きの画素 ${(f * 100).toFixed(2)}% > 1%）`);
+            await v3d.screenshot({ path: path.join(OUT_DIR, `3d-${m}-user.png`) });
+          }
+        }
+        // Ortho: 組み込み LUT も効く。負例: Grayscale では色付きの画素が 0（旧挙動と同じ）
+        await v3d.getByTestId("viewer3d-lut-button").click();
+        await v3d.locator('[data-lut="__gray__"]').click();
+        await v3d.getByTestId("lut-apply-button").click();
+        await v3d.waitForTimeout(800);
+        const fGray = await coloredFraction(v3d);
+        check(fGray < 0.001, `Ortho の負例: Grayscale に戻すと色付きの画素は 0 に近い（${(fGray * 100).toFixed(3)}%）`);
+        await v3d.getByTestId("viewer3d-lut-button").click();
+        await v3d.locator('[data-lut="Jet"]').click();
+        await v3d.getByTestId("lut-apply-button").click();
+        await v3d.waitForTimeout(800);
+        const fJet = await coloredFraction(v3d);
+        check(fJet > 0.01, `Ortho: 組み込み LUT（Jet）が効く（色付きの画素 ${(fJet * 100).toFixed(2)}% > 1%）`);
+        await v3d.screenshot({ path: path.join(OUT_DIR, "3d-ortho-jet.png") });
+        // VR に戻ると、カーブは不透明度として働く（自作 LUT を当て直す）
+        await v3d.getByTestId("viewer3d-mode-vr").click();
+        await v3d.waitForTimeout(800);
+        check(styleWarnings.length === 0, `3D の操作中にコンソールの React 警告（style の併用）が出ない（${styleWarnings.length} 件）`, styleWarnings.slice(0, 2));
       }
     }
   } finally {

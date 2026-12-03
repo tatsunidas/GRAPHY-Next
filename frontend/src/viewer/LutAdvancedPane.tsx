@@ -141,6 +141,6 @@ export function LutAdvancedPane({ config }: { config: LutAdvancedConfig }) {
 
 const muted: React.CSSProperties = { color: "#8a9bb2", fontSize: 11 };
 const base: React.CSSProperties = { padding: "3px 8px", fontSize: 11, borderRadius: 4, border: "1px solid #3a4252", cursor: "pointer" };
-const on: React.CSSProperties = { ...base, background: "#0b5cad", color: "#fff", borderColor: "#0b5cad" };
+const on: React.CSSProperties = { ...base, background: "#0b5cad", color: "#fff", border: "1px solid #0b5cad" };
 const off: React.CSSProperties = { ...base, background: "#2a3242", color: "#c0cad8" };
 const sel: React.CSSProperties = { padding: "3px 6px", fontSize: 11, borderRadius: 4, border: "1px solid #3a4252", background: "#10151b", color: "#e0e6f0" };

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   PRESET_KINDS,
   bandCenters,
+  ctfPointsTone,
   flattenShapes,
   grayPalette,
   setSmooth,
@@ -712,3 +713,36 @@ describe("defaultLut の色", () => {
     expect(defaultLut("a", 0, 10, { mode: "relative" }).palette).toEqual({ bounds: [], colors: [[255, 255, 255]] });
   });
 });
+
+describe("ctfPointsTone（3D の VR 以外: 階調で輝度を変換してから色を引く）", () => {
+  const lo = -1000;
+  const hi = 3000;
+  const lut: UserLut = {
+    ...defaultLut("t", lo, hi, { mode: "absolute", unit: "HU" }, { bounds: [1000], colors: [[0, 0, 255], [255, 0, 0]] }),
+    shapes: [trap({ x0: 500, x1: 500, x2: 1500, x3: 1500 })], // 矩形（500〜1500 で 1、他は 0）
+  };
+  it("x は絶対値で昇順、2D の rgbPoints2D と同じ色", () => {
+    const a = ctfPointsTone(lut, lo, hi);
+    const b = rgbPoints2D(lut, lo, hi);
+    expect(a.length).toBe(b.length);
+    expect(a[0]).toBe(lo);
+    expect(a[a.length - 4]).toBeCloseTo(hi, 6);
+    for (let i = 0; i < a.length; i += 4) {
+      expect(a[i]).toBeCloseTo(lo + b[i] * (hi - lo), 6);
+      expect([a[i + 1], a[i + 2], a[i + 3]]).toEqual([b[i + 1], b[i + 2], b[i + 3]]);
+      if (i >= 4) expect(a[i]).toBeGreaterThan(a[i - 4]);
+    }
+  });
+  it("手計算: 階調 0（範囲外）は最初の帯の色（青）、階調 1（範囲内）は最後の帯の色（赤）", () => {
+    const a = ctfPointsTone(lut, lo, hi);
+    const at = (x: number, k: number) => {
+      const pts: { x: number; y: number }[] = [];
+      for (let i = 0; i < a.length; i += 4) pts.push({ x: a[i], y: a[i + k] });
+      return lerpAt(pts, x);
+    };
+    expect([at(0, 1), at(0, 2), at(0, 3)]).toEqual([0, 0, 1]); // 範囲外 → 青
+    expect([at(1000, 1), at(1000, 2), at(1000, 3)]).toEqual([1, 0, 0]); // 範囲内 → 赤
+    expect(at(2500, 3)).toBe(1); // 範囲外 → 青
+  });
+});
+

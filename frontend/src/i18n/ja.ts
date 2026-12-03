@@ -683,6 +683,7 @@ export const ja: Record<string, string> = {
   "viewer3d.transfer": "転送関数",
   "viewer3d.lut": "LUT…",
   "viewer3d.opacityCurveBtn": "不透明度カーブ…",
+  "viewer3d.toneCurveBtn": "階調カーブ…",
   "viewer3d.clip": "クリップボックス",
   "viewer3d.clipOn": "クロップ中",
   "viewer3d.clipApply": "クロップ適用",

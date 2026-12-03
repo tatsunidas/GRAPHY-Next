@@ -466,6 +466,17 @@ export function rgbPoints2D(lut: UserLut, lo: number, hi: number): number[] {
   return out;
 }
 
+/**
+ * 色関数の頂点 [x, r, g, b]（0〜1。x は絶対値）。**階調で輝度を変換してから色を引く**（2D の `rgbPoints2D` と同じ合成）。
+ * 3D の VR 以外（MIP・MinIP・Ortho・Slab）は不透明度を持たない画像なので、カーブをこの階調として使う。
+ */
+export function ctfPointsTone(lut: UserLut, lo: number, hi: number): number[] {
+  const a = rgbPoints2D(lut, lo, hi);
+  const out: number[] = [];
+  for (let i = 0; i < a.length; i += 4) out.push(lo + a[i] * (hi - lo), a[i + 1], a[i + 2], a[i + 3]);
+  return out;
+}
+
 /** 3D の色関数の頂点 [x, r, g, b]（0〜1）。色だけで、プロファイルは含めない。 */
 export function ctfPoints3D(lut: UserLut, lo: number, hi: number): number[] {
   const xs = uniqSorted([lo, hi, ...paletteBreaks(lut.palette, lo, hi)]);
