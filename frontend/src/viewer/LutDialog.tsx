@@ -200,7 +200,8 @@ export function LutDialog({
         inset: 0,
         zIndex: 2000,
         display: "flex",
-        alignItems: isAdv ? "flex-end" : "center",
+        // 詳細設定は上端に固定する。下端に固定すると、図形の選択（数値欄の出入り）や読み出し欄の行数の変化で、キャンバスの位置が動いてしまう
+        alignItems: isAdv ? "flex-start" : "center",
         justifyContent: isAdv ? "flex-end" : "center",
         background: isAdv ? "transparent" : "rgba(0,0,0,0.45)",
         pointerEvents: isAdv ? "none" : "auto",

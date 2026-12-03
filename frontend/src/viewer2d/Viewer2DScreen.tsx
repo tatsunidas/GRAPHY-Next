@@ -2896,7 +2896,8 @@ function TileGrid({
                 scope === "series"
                   ? (queryViewerCommand(ref, (c) => c.getStackImageIds()) ?? [])
                   : [queryViewerCommand(ref, (c) => c.getWindowState())?.imageId].filter((v): v is string => !!v);
-              return ids.length ? loadLutContext(ids, onProgress) : Promise.resolve(null);
+              const base = queryViewerCommand(ref, (c) => c.getLutData());
+              return ids.length ? loadLutContext(ids, onProgress).then((c) => (c ? { ...c, baseLut: base } : c)) : Promise.resolve(null);
             },
             onApplyUserLut: (lut, range) => runViewerCommand(resolveTargets(), (c) => c.applyUserLut(lut, range)),
             current: ((r) => (r ? (queryViewerCommand(r, (c) => c.getUserLut())?.lut ?? null) : null))(resolveTargets()[0]),

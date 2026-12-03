@@ -147,6 +147,18 @@ async function selectShape(p: Page, lo: number, hi: number, x: number, y: number
   await p.getByTestId("lut-shape-panel").waitFor({ state: "visible", timeout: 5000 });
 }
 
+/** canvas 上（要素の左上が原点）で、押す → 動かす → 離す。 */
+async function dragOn(p: Page, testid: string, from: [number, number], to: [number, number]): Promise<void> {
+  const box = await p.getByTestId(testid).boundingBox();
+  if (!box) throw new Error(`${testid} の位置を取れない`);
+  await p.mouse.move(box.x + from[0], box.y + from[1]);
+  await p.mouse.down();
+  await p.mouse.move(box.x + (from[0] + to[0]) / 2, box.y + (from[1] + to[1]) / 2);
+  await p.mouse.move(box.x + to[0], box.y + to[1]);
+  await p.mouse.up();
+  await raf(p);
+}
+
 /** 「何も選ばれていない」状態で、恒等の階調の線（範囲の中央）をクリックして選び、削除する。 */
 async function deleteIdentityShape(p: Page, lo: number, hi: number): Promise<void> {
   const cv = p.getByTestId("lut-editor-canvas");
@@ -289,7 +301,8 @@ async function main(): Promise<void> {
     // 既存 LUT から色帯を取る
     await main.getByTestId("lut-palette-from").selectOption("Jet");
     await main.waitForTimeout(500);
-    check((await main.getByTestId("lut-band-count").innerText()) === "16", "既存の LUT（Jet）から色帯を取ると 16 帯になる");
+    const nStops = Number(await main.getByTestId("lut-band-count").innerText());
+    check((await main.getByTestId("lut-editor-state").textContent())?.includes('"palette":"gradient"') === true && nStops >= 4 && nStops <= 32, `既存の LUT（Jet）から色を取ると、なめらかなグラデーション（色の点 ${nStops} 個、32 以内）になる`);
     await main.getByTestId("lut-advanced-close").click();
     await main.getByTestId("lut-dialog").waitFor({ state: "hidden", timeout: 5000 });
 
@@ -317,6 +330,19 @@ async function main(): Promise<void> {
     await main.waitForTimeout(500);
     const pg = await readProps(main);
     check(pg[0]?.colormapName === "graphy-gray", "グレースケール（リセット）で colormap が戻る", pg[0]);
+
+    // 色の既定は適用中の LUT（Grayscale → 黒→白）。恒等の階調と合わせて、普通のグレースケールと同じ見た目になる（2 乗にならない）
+    const refGray = await scan(main);
+    await openAdv(main, "viewer-lut-button");
+    check((await main.getByTestId("lut-editor-state").textContent())?.includes('"palette":"gradient"') === true, "2D: 適用中が Grayscale なら、色の既定は黒→白のグラデーション");
+    await main.getByTestId("lut-add-rectangle").click();
+    await main.getByTestId("lut-shape-delete").click(); // 編集を 1 回入れて適用（図形は恒等のランプだけに戻る）
+    await closeAdv(main);
+    const idGray = await scan(main);
+    let worstDiff = 0;
+    for (let c = 3; c <= 124; c++) worstDiff = Math.max(worstDiff, Math.abs(idGray[c] - refGray[c]));
+    console.log(`  恒等の階調＋Grayscale の色 vs 普通のグレースケール: 最大差 ${worstDiff.toFixed(1)}（c=32: ${refGray[32].toFixed(0)}/${idGray[32].toFixed(0)}、c=100: ${refGray[100].toFixed(0)}/${idGray[100].toFixed(0)}）`);
+    check(worstDiff <= 8 && refGray[100] > 150, "2D: 恒等の階調＋Grayscale の色は、普通のグレースケールと同じ（最大差 ≤ 8。2 乗にすると c=100 で約 100 ずれる）", { worstDiff });
 
     // ───────── 2D（画面のツールバー・メニュー） ─────────
     console.log("\n[2D 画面（ツールバー・メニュー）]");
@@ -394,22 +420,19 @@ async function main(): Promise<void> {
         check(nOut > 100 && okOut === nOut, `3D: 範囲外の階級の不透明度が 0（${okOut}/${nOut}）`);
         await v3d.screenshot({ path: path.join(OUT_DIR, "3d-rect.png") });
 
-        // 色帯: Jet から 16 帯。期待は .lut ファイルの値（API 経由）から、帯 k の色 = Jet[round((k+0.5)/16×255)]
+        // 色: Jet から取ったグラデーション。期待は .lut ファイル（API）の値そのもの（256 段 → 32 点以内に間引いた折れ線なので ±5 まで）
         await v3d.getByTestId("lut-palette-from").selectOption("Jet");
         await v3d.waitForTimeout(800);
         const jet = await api("/api/luts/Jet");
         const t2 = (await lut3d())!;
-        let okC = 0, nC = 0;
+        let okC = 0;
+        let worst = 0;
         for (let i = 0; i < 256; i++) {
-          const v = lo3 + ((hi3 - lo3) * i) / 255;
-          const k = Math.min(15, Math.floor(((v - lo3) / (hi3 - lo3)) * 16));
-          const edge = Math.abs(((v - lo3) / (hi3 - lo3)) * 16 - Math.round(((v - lo3) / (hi3 - lo3)) * 16)) < 0.1;
-          if (edge) continue; // 帯の境界の近くは除く
-          const idx = Math.round(((k + 0.5) / 16) * 255);
-          nC++;
-          if (Math.abs(t2.rgba[i * 4] - jet.r[idx]) <= 1 && Math.abs(t2.rgba[i * 4 + 1] - jet.g[idx]) <= 1 && Math.abs(t2.rgba[i * 4 + 2] - jet.b[idx]) <= 1) okC++;
+          const d = Math.max(Math.abs(t2.rgba[i * 4] - jet.r[i]), Math.abs(t2.rgba[i * 4 + 1] - jet.g[i]), Math.abs(t2.rgba[i * 4 + 2] - jet.b[i]));
+          worst = Math.max(worst, d);
+          if (d <= 5) okC++;
         }
-        check(nC > 150 && okC === nC, `3D: 色帯の色が Jet.lut の値と一致（${okC}/${nC}）`);
+        check(okC === 256, `3D: 色が Jet.lut の値と一致（各成分の誤差 ≤ 5、${okC}/256。最大 ${worst}）`);
         await v3d.screenshot({ path: path.join(OUT_DIR, "3d-jet.png") });
 
         // 負例: 高さ 0 → 不透明度が全部 0
@@ -438,6 +461,118 @@ async function main(): Promise<void> {
         }
         check(nR > 200 && okR === nR, `3D: 相対値の LUT が 3D の範囲へ換算されて当たる（${okR}/${nR}）`);
         await v3d.screenshot({ path: path.join(OUT_DIR, "3d-rel.png") });
+
+        // ───────── 2026-12-03 追加（3D）─────────
+        console.log("\n[3D 追加: 色の既定・移動の取っ手・帯の移動・折れ線・スプライン]");
+        const span3 = hi3 - lo3;
+        const openAdv3 = async () => {
+          await v3d.getByTestId("viewer3d-opacity-curve-button").click();
+          await v3d.getByTestId("lut-editor").waitFor({ state: "visible", timeout: 15_000 });
+          await v3d.waitForTimeout(400);
+        };
+        const stateOf = async () => JSON.parse((await v3d.getByTestId("lut-editor-state").textContent()) ?? "{}");
+        const alphaAt = (a: { rgba: number[] }, i: number) => a.rgba[i * 4 + 3];
+        const judgeAlpha = (label: string, a: { rgba: number[] }, from: number, to: number) => {
+          let okIn = 0, nIn = 0, okOut = 0, nOut = 0;
+          for (let i = 0; i < 256; i++) {
+            const bf = ((from - lo3) / span3) * 255;
+            const bt = ((to - lo3) / span3) * 255;
+            if (Math.abs(i - bf) <= 1.5 || Math.abs(i - bt) <= 1.5) continue;
+            if (i >= bf && i <= bt) { nIn++; if (alphaAt(a, i) === 255) okIn++; } else { nOut++; if (alphaAt(a, i) === 0) okOut++; }
+          }
+          check(nIn > 10 && okIn === nIn && nOut > 100 && okOut === nOut, `${label}（範囲内 ${okIn}/${nIn}・範囲外 ${okOut}/${nOut}）`);
+        };
+
+        // A. 適用中の LUT を Grayscale に戻す → 色の既定は黒→白。恒等の階調と合わせると、色も不透明度もなだらかな増加
+        await v3d.getByTestId("viewer3d-lut-button").click();
+        await v3d.locator('[data-lut="__gray__"]').click();
+        await v3d.getByTestId("lut-apply-button").click();
+        await v3d.waitForTimeout(600);
+        await openAdv3();
+        let st = await stateOf();
+        check(st.palette === "gradient" && st.bands === 2, "色の既定: 適用中が Grayscale なら、色は黒→白のグラデーション（2 点）", st);
+        await v3d.getByTestId("lut-add-rectangle").click();
+        await v3d.getByTestId("lut-shape-delete").click();
+        await raf(v3d);
+        await v3d.waitForTimeout(400);
+        const g1 = (await lut3d())!;
+        let okGray = 0;
+        for (let i = 0; i < 256; i++) if (Math.abs(g1.rgba[i * 4] - i) <= 2 && Math.abs(g1.rgba[i * 4 + 1] - i) <= 2 && Math.abs(g1.rgba[i * 4 + 2] - i) <= 2) okGray++;
+        check(okGray === 256, `3D: 色が黒→白のなだらかな増加（r=g=b≈i、${okGray}/256）。真っ白（旧挙動）なら落ちる`);
+        check(g1.rgba[64 * 4] < 100 && Math.abs(alphaAt(g1, 128) - 128) <= 3, "3D: 色は i=64 で灰色（真っ白ではない）、不透明度は恒等のランプ");
+
+        // B. 中央の取っ手（◆）を横にドラッグ: 図形が形を保って動く
+        await deleteIdentityShape(v3d, lo3, hi3);
+        await v3d.getByTestId("lut-add-rectangle").click();
+        const L2 = lo3 + 0.3 * span3;
+        const U2 = lo3 + 0.5 * span3;
+        await setField(v3d, "lower", L2);
+        await setField(v3d, "upper", U2);
+        const lvl = (L2 + U2) / 2;
+        await dragOn(v3d, "lut-editor-canvas", [PX(lvl, lo3, hi3), PY(0.5)], [PX(lvl, lo3, hi3) + 54, PY(0.5)]);
+        await v3d.waitForTimeout(400);
+        const dxv = (54 / 540) * span3;
+        judgeAlpha("中央の取っ手の横ドラッグ: 矩形が +10%（54 px）動く（形は保つ）", (await lut3d())!, L2 + dxv, U2 + dxv);
+
+        // C. 色帯を「段」にして、帯の中央を横にドラッグ: 幅を保って動く
+        await v3d.getByTestId("lut-palette-mode").selectOption("bands");
+        await v3d.waitForTimeout(300);
+        const b0 = (await stateOf()).bounds as number[];
+        check(b0.length === 15, "グラデーション → 段: 16 帯になる", b0.length);
+        const cx = PX(lo3 + (span3 * 8.5) / 16, lo3, hi3); // 帯 9（bounds[7]〜bounds[8]）の中央
+        await dragOn(v3d, "lut-editor-palette", [cx, 20], [cx + 30, 20]);
+        st = await stateOf();
+        const b1 = st.bounds as number[];
+        const move = (30 / 540) * span3;
+        check(Math.abs(b1[7] - b0[7] - move) < move * 0.02 && Math.abs(b1[8] - b0[8] - move) < move * 0.02, `帯の中央のドラッグ: 両側の境界が同じだけ動く（+${move.toFixed(1)}）`, { b0: [b0[7], b0[8]], b1: [b1[7], b1[8]] });
+        check(Math.abs(b1[8] - b1[7] - (b0[8] - b0[7])) < 1e-6, "帯の幅が保たれる");
+        check(b1.every((v, k) => k === 7 || k === 8 || Math.abs(v - b0[k]) < 1e-9), "他の境界は動かない");
+        check(((await v3d.getByTestId("lut-band-selected").textContent()) ?? "").includes("9/16"), "選択中の帯が文字で示される（帯 9/16）");
+
+        // D. 折れ線モード: 上に張り付いた恒等ランプを、点で下げられる
+        await v3d.getByTestId("lut-reset").click();
+        await raf(v3d);
+        await v3d.waitForTimeout(300);
+        const stuck = (await lut3d())!;
+        check(alphaAt(stuck, 255) === 255, "前提: リセット直後は右端が 1 に張り付いている（図形では下げられない）");
+        await v3d.getByTestId("lut-mode-curve").click();
+        check((await stateOf()).curve === true, "「折れ線で編集」に切り替わる");
+        const mid = (lo3 + hi3) / 2;
+        // 線上（x=中央, y=0.5）を押す → 点が増え、そのまま y=1 までドラッグ
+        const n0 = (await stateOf()).points as number;
+        await dragOn(v3d, "lut-editor-canvas", [PX(mid, lo3, hi3), PY(0.5)], [PX(mid, lo3, hi3), PY(1)]);
+        check(((await stateOf()).points as number) === n0 + 1, "曲線の線上を押すと点が 1 つ増える");
+        // 右端の点（hi, 1）を y=0 へ
+        await dragOn(v3d, "lut-editor-canvas", [PX(hi3, lo3, hi3), PY(1)], [PX(hi3, lo3, hi3), PY(0)]);
+        await v3d.waitForTimeout(400);
+        const tri = (await lut3d())!;
+        console.log(`  折れ線（0,0）→（中央,1）→（右端,0）: i=64:${alphaAt(tri, 64)} 128:${alphaAt(tri, 128)} 191:${alphaAt(tri, 191)} 255:${alphaAt(tri, 255)}`);
+        check(alphaAt(tri, 255) === 0, "折れ線: 右端の点を下げると、右端の不透明度が 0 になる（張り付きが解ける）");
+        check(Math.abs(alphaAt(tri, 64) - 127.5) <= 4 && Math.abs(alphaAt(tri, 191) - 127.5) <= 4 && alphaAt(tri, 128) >= 250, "折れ線: 山（中央）が 1、両側が直線で手計算（i=64・191 で ≈127.5）と一致");
+
+        // E. スプライン: 3 点 (lo,0)・(中央,0.2)・(hi,1) の PCHIP。手計算では x=lo+範囲×64/255 で 0.0603（折れ線なら 0.1004）
+        await dragOn(v3d, "lut-editor-canvas", [PX(mid, lo3, hi3), PY(1)], [PX(mid, lo3, hi3), PY(1)]); // 中央の点を選ぶ（動かさない）
+        await setField(v3d, "point-y", 0.2);
+        await dragOn(v3d, "lut-editor-canvas", [PX(hi3, lo3, hi3), PY(0)], [PX(hi3, lo3, hi3), PY(0)]); // 右端の点を選ぶ
+        await setField(v3d, "point-y", 1);
+        await v3d.waitForTimeout(400);
+        const lin = (await lut3d())!;
+        const u = (2 * 64) / 255;
+        const linExp = 0.2 * u * 255;
+        check(Math.abs(alphaAt(lin, 64) - linExp) <= 2.5, `折れ線のとき i=64 は ${linExp.toFixed(1)}（実測 ${alphaAt(lin, 64)}）`);
+        await v3d.getByTestId("lut-curve-spline").click();
+        await v3d.waitForTimeout(500);
+        const spl = (await lut3d())!;
+        const h01 = -2 * u ** 3 + 3 * u ** 2;
+        const h11 = u ** 3 - u ** 2;
+        const splExp = (h01 * 0.2 + h11 * 0.32) * 255; // m0=0（端は単調性のため 0）、m1=0.32（調和平均）
+        console.log(`  スプライン i=64: 実測 ${alphaAt(spl, 64)} / 手計算 ${splExp.toFixed(1)}（折れ線 ${linExp.toFixed(1)}）`);
+        check(Math.abs(alphaAt(spl, 64) - splExp) <= 2.5 && Math.abs(alphaAt(spl, 64) - linExp) > 5, "スプライン（PCHIP）: 手計算の値と一致し、折れ線とは違う");
+        check(Math.abs(alphaAt(spl, 128) - alphaAt(lin, 128)) <= 6, "スプライン: 制御点（中央 0.2）の近くでは折れ線とほぼ同じ（点を通る）");
+        let monotone = true;
+        for (let i = 1; i < 256; i++) if (alphaAt(spl, i) < alphaAt(spl, i - 1) - 1) monotone = false;
+        check(monotone && spl.rgba.every((v, i) => i % 4 !== 3 || (v >= 0 && v <= 255)), "スプライン: 単調な制御点なら曲線も単調で、0〜1 をはみ出さない");
+        await v3d.screenshot({ path: path.join(OUT_DIR, "3d-spline.png") });
       }
     }
   } finally {

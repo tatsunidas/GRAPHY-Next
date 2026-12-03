@@ -24,6 +24,8 @@ export interface LutContext {
   histogram: LutHistogram;
   /** 何枚から作ったか。 */
   slices: number;
+  /** いま適用中の組み込み LUT（256 段）。null・省略は Grayscale。色帯の初期値に使う（既定が真っ白にならないように）。 */
+  baseLut?: { r: number[]; g: number[]; b: number[] } | null;
 }
 
 export const LUT_HIST_BINS = 256;

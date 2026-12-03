@@ -811,12 +811,22 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     const lo = Math.min(lo0, h?.min ?? lo0);
     const hi = Math.max(hi0, h?.max ?? hi0);
     if (!(hi > lo)) return null;
+    // 色の既定は適用中の組み込み LUT（無ければ Grayscale）
+    let baseLut: LutData | null = null;
+    if (lutName) {
+      try {
+        baseLut = await fetchLutData(lutName);
+      } catch {
+        baseLut = null;
+      }
+    }
     return {
       lo,
       hi,
       unit: legendUnitText,
       histogram: h ?? { counts: [], min: lo, max: hi },
       slices: 1,
+      baseLut,
     };
   };
 

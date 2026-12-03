@@ -3,7 +3,7 @@
 // - 横軸は校正輝度（pixelCalibration 経由の値）。絶対値（単位つき）か、適用先の最小〜最大を 0〜1 とする相対値で持つ。
 // - プロファイルは「図形」の最大値の合成（0〜1）。台形の一般形（三角・立ち上がり・谷・矩形など）と自由点の 2 種。
 // - 色帯は境界で区切った連続帯（最初の色は −∞ 側、最後の色は +∞ 側へ延びる）。
-// - 2D では 色帯 × プロファイル を階調として使い、3D ではプロファイルを不透明度、色帯を色として使う。
+// - 2D ではプロファイルを階調カーブ（入力の輝度の変換）として使い、変換後の値で色を引く。3D ではプロファイルを不透明度、色を色として使う。
 
 export type Edge = "linear" | "sigmoid";
 export type RGB = [number, number, number];
@@ -30,15 +30,30 @@ export interface PointsShape {
   kind: "points";
   /** x 昇順・2 点以上。両端の外側は端の値を保つ。 */
   pts: { x: number; y: number }[];
+  /** true なら点の間を単調 3 次補間（PCHIP）でなめらかにつなぐ（制御点は必ず通る）。 */
+  spline?: boolean;
 }
 
 export type Shape = TrapShape | PointsShape;
 
-export interface Palette {
+/** 段（帯）の色: 境界で区切った連続帯。 */
+export interface BandPalette {
+  mode?: "bands";
   /** 昇順の境界。colors.length === bounds.length + 1。境界の値ちょうどは上側の帯に属する。 */
   bounds: number[];
   colors: RGB[];
 }
+
+/** なめらかな色: 色の点（停止点）の間を線形補間。両端の外は端の色。 */
+export interface GradientPalette {
+  mode: "gradient";
+  /** x 昇順（同じ x は段差）・2 点以上。 */
+  stops: { x: number; color: RGB }[];
+}
+
+export type Palette = BandPalette | GradientPalette;
+
+export const isGradient = (p: Palette): p is GradientPalette => p.mode === "gradient";
 
 export type LutAxis = { mode: "absolute"; unit: string } | { mode: "relative" };
 
@@ -68,6 +83,8 @@ export const MAX_SERIALIZED_CHARS = 4000; // 設定 API の 1 キーの上限（
 const MAX_SHAPES = 32;
 const MAX_POINTS = 64;
 const MAX_BANDS = 64;
+const MAX_STOPS = 32;
+const SPLINE_TARGET = 128; // スプラインを焼く折れ線の点数の目安（描画側は線形補間）
 const SIGMOID_STEPS = 16;
 
 // ───────── 評価 ─────────
@@ -76,9 +93,62 @@ function edgeFn(t: number, kind: Edge): number {
   return kind === "sigmoid" ? t * t * (3 - 2 * t) : t;
 }
 
+/** 端の傾き（Fritsch–Carlson の形を保つ 3 点式）。 */
+function pchipEnd(h0: number, h1: number, d0: number, d1: number): number {
+  if (h0 <= 0 || h1 <= 0) return d0;
+  let m = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1);
+  if (Math.sign(m) !== Math.sign(d0)) m = 0;
+  else if (Math.sign(d0) !== Math.sign(d1) && Math.abs(m) > 3 * Math.abs(d0)) m = 3 * d0;
+  return m;
+}
+
+/** 単調 3 次補間（PCHIP）の各点の傾き。同じ x の点（段差）をまたぐ区間は傾き 0 として扱う。 */
+export function pchipSlopes(pts: { x: number; y: number }[]): number[] {
+  const n = pts.length;
+  const m = new Array<number>(n).fill(0);
+  if (n < 2) return m;
+  const h: number[] = [];
+  const d: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    h.push(pts[i + 1].x - pts[i].x);
+    d.push(h[i] > 0 ? (pts[i + 1].y - pts[i].y) / h[i] : 0);
+  }
+  if (n === 2) return [d[0], d[0]];
+  for (let i = 1; i < n - 1; i++) {
+    if (h[i - 1] <= 0 || h[i] <= 0 || d[i - 1] * d[i] <= 0) m[i] = 0;
+    else {
+      const w1 = 2 * h[i] + h[i - 1];
+      const w2 = h[i] + 2 * h[i - 1];
+      m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+    }
+  }
+  m[0] = pchipEnd(h[0], h[1], d[0], d[1]);
+  m[n - 1] = pchipEnd(h[n - 2], h[n - 3], d[n - 2], d[n - 3]);
+  return m;
+}
+
+function pchipEval(pts: { x: number; y: number }[], x: number): number {
+  const n = pts.length;
+  if (x <= pts[0].x) return pts[0].y;
+  if (x >= pts[n - 1].x) return pts[n - 1].y;
+  let i = 1;
+  while (pts[i].x < x) i++;
+  const a = pts[i - 1];
+  const b = pts[i];
+  const h = b.x - a.x;
+  if (h <= 0) return b.y;
+  const m = pchipSlopes(pts);
+  const t = (x - a.x) / h;
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const y = (2 * t3 - 3 * t2 + 1) * a.y + (t3 - 2 * t2 + t) * h * m[i - 1] + (-2 * t3 + 3 * t2) * b.y + (t3 - t2) * h * m[i];
+  return Math.min(1, Math.max(0, y));
+}
+
 export function evalShape(s: Shape, x: number): number {
   if (s.kind === "points") {
     const p = s.pts;
+    if (s.spline && p.length >= 3) return pchipEval(p, x);
     if (x <= p[0].x) return p[0].y;
     if (x >= p[p.length - 1].x) return p[p.length - 1].y;
     let i = 1;
@@ -101,6 +171,18 @@ export function profileAt(shapes: Shape[], x: number): number {
 }
 
 export function colorAt(p: Palette, x: number): RGB {
+  if (isGradient(p)) {
+    const st = p.stops;
+    if (x <= st[0].x) return st[0].color;
+    if (x >= st[st.length - 1].x) return st[st.length - 1].color;
+    let i = 1;
+    while (st[i].x < x) i++;
+    const a = st[i - 1];
+    const b = st[i];
+    if (b.x <= a.x) return b.color;
+    const t = (x - a.x) / (b.x - a.x);
+    return [0, 1, 2].map((k) => Math.round(a.color[k] + (b.color[k] - a.color[k]) * t)) as RGB;
+  }
   let i = 0;
   while (i < p.bounds.length && p.bounds[i] <= x) i++;
   return p.colors[i];
@@ -285,7 +367,14 @@ export function setFallWidth(s: Shape, w: number): Shape {
 // ───────── サンプル点（折れ線）の生成 ─────────
 
 function breakpoints(s: Shape): number[] {
-  if (s.kind === "points") return s.pts.map((p) => p.x);
+  if (s.kind === "points") {
+    const xs = s.pts.map((p) => p.x);
+    if (s.spline && s.pts.length >= 3) {
+      const k = Math.min(16, Math.max(2, Math.ceil(SPLINE_TARGET / (s.pts.length - 1))));
+      for (let i = 1; i < s.pts.length; i++) for (let j = 1; j < k; j++) xs.push(s.pts[i - 1].x + ((s.pts[i].x - s.pts[i - 1].x) * j) / k);
+    }
+    return xs;
+  }
   const xs: number[] = [];
   const add = (a: number, b: number) => {
     xs.push(a, b);
@@ -346,24 +435,35 @@ export function profilePoints(shapes: Shape[], lo: number, hi: number): { x: num
     .map((x) => ({ x, y: profileAt(shapes, x) }));
 }
 
-/** 色帯と図形の頂点を合わせた、2D の階調 LUT の頂点（x は 0〜1 に正規化）。色は帯の色 × プロファイル。 */
-export function rgbPoints2D(lut: UserLut, lo: number, hi: number): number[] {
+/** 色の切れ目（帯の境界の前後・グラデーションの停止点）の x。 */
+function paletteBreaks(p: Palette, lo: number, hi: number): number[] {
   const eps = epsOf(lo, hi);
+  const xs = isGradient(p) ? p.stops.map((q) => q.x) : p.bounds.flatMap((b) => [b - eps, b]);
+  return xs.filter((x) => x > lo && x < hi);
+}
+
+/**
+ * 2D の階調 LUT の頂点（x は 0〜1 に正規化。窓 [lo,hi] に張る）。
+ * **階調カーブで入力の輝度を変換してから、色（LUT）を引く**: 出力 = 色( lo + 階調(x) × (hi−lo) )。
+ * 色が Grayscale（黒→白）で階調が恒等なら、普通のグレースケールと同じになる（階調を掛け算にすると 2 乗になってしまう）。
+ * 色が Jet なら、階調カーブはその LUT の当て方（コントラスト）を変える。
+ * 一様な標本（257 点）と階調の折れ目を使い、折れ線で近似する（階調と色の合成は区間内で曲がるため）。
+ */
+export function rgbPoints2D(lut: UserLut, lo: number, hi: number): number[] {
+  const N = 256;
   const prof = profilePoints(lut.shapes, lo, hi).map((p) => p.x);
-  const edges = lut.palette.bounds.flatMap((b) => [b - eps, b]).filter((x) => x > lo && x < hi);
+  const uniform = Array.from({ length: N + 1 }, (_, i) => lo + ((hi - lo) * i) / N);
   const out: number[] = [];
-  for (const x of uniqSorted([...prof, ...edges])) {
-    const t = profileAt(lut.shapes, x);
-    const c = colorAt(lut.palette, x);
-    out.push((x - lo) / (hi - lo), (c[0] * t) / 255, (c[1] * t) / 255, (c[2] * t) / 255);
+  for (const x of uniqSorted([...uniform, ...prof])) {
+    const c = colorAt(lut.palette, lo + profileAt(lut.shapes, x) * (hi - lo));
+    out.push((x - lo) / (hi - lo), c[0] / 255, c[1] / 255, c[2] / 255);
   }
   return out;
 }
 
-/** 3D の色関数の頂点 [x, r, g, b]（0〜1）。色帯だけで、プロファイルは含めない。 */
+/** 3D の色関数の頂点 [x, r, g, b]（0〜1）。色だけで、プロファイルは含めない。 */
 export function ctfPoints3D(lut: UserLut, lo: number, hi: number): number[] {
-  const eps = epsOf(lo, hi);
-  const xs = uniqSorted([lo, hi, ...lut.palette.bounds.flatMap((b) => [b - eps, b]).filter((x) => x > lo && x < hi)]);
+  const xs = uniqSorted([lo, hi, ...paletteBreaks(lut.palette, lo, hi)]);
   return xs.flatMap((x) => {
     const c = colorAt(lut.palette, x);
     return [x, c[0] / 255, c[1] / 255, c[2] / 255];
@@ -382,28 +482,82 @@ export interface BakedLut {
   b: number[];
 }
 
-/** 256 段に焼く（フュージョン・プラグイン向けの LutData 互換）。色は帯の色 × プロファイル。 */
+/** 256 段に焼く（フュージョン・プラグイン・一覧のプレビュー向けの LutData 互換）。2D と同じ合成（色( 階調(x) )）。 */
 export function toLutData(lut: UserLut, lo: number, hi: number): BakedLut {
   const r: number[] = [];
   const g: number[] = [];
   const b: number[] = [];
   for (let i = 0; i < 256; i++) {
     const x = lo + ((hi - lo) * i) / 255;
-    const t = profileAt(lut.shapes, x);
-    const c = colorAt(lut.palette, x);
-    r.push(Math.round(c[0] * t));
-    g.push(Math.round(c[1] * t));
-    b.push(Math.round(c[2] * t));
+    const c = colorAt(lut.palette, lo + profileAt(lut.shapes, x) * (hi - lo));
+    r.push(c[0]);
+    g.push(c[1]);
+    b.push(c[2]);
   }
   return { name: lut.name, r, g, b };
 }
 
 // ───────── 色帯の操作 ─────────
 
-export const WHITE_PALETTE: Palette = { bounds: [], colors: [[255, 255, 255]] };
+export const WHITE_PALETTE: BandPalette = { bounds: [], colors: [[255, 255, 255]] };
+
+/** 黒→白の完全な階調（2 点）。LUT が Grayscale のときの色の既定。 */
+export const grayGradient = (lo: number, hi: number): GradientPalette => ({
+  mode: "gradient",
+  stops: [
+    { x: lo, color: [0, 0, 0] },
+    { x: hi, color: [255, 255, 255] },
+  ],
+});
+
+type Sample = { x: number; c: RGB };
+
+/** 色の折れ線を、各成分の誤差が tol 以内になるよう間引く（Ramer–Douglas–Peucker）。 */
+function simplifySamples(smp: Sample[], tol: number): Sample[] {
+  const keep = new Array<boolean>(smp.length).fill(false);
+  keep[0] = keep[smp.length - 1] = true;
+  const rec = (i0: number, i1: number) => {
+    let worst = -1;
+    let wi = -1;
+    for (let i = i0 + 1; i < i1; i++) {
+      const t = smp[i1].x === smp[i0].x ? 0 : (smp[i].x - smp[i0].x) / (smp[i1].x - smp[i0].x);
+      let e = 0;
+      for (let k = 0; k < 3; k++) e = Math.max(e, Math.abs(smp[i].c[k] - (smp[i0].c[k] + (smp[i1].c[k] - smp[i0].c[k]) * t)));
+      if (e > worst) {
+        worst = e;
+        wi = i;
+      }
+    }
+    if (wi >= 0 && worst > tol) {
+      keep[wi] = true;
+      rec(i0, wi);
+      rec(wi, i1);
+    }
+  };
+  rec(0, smp.length - 1);
+  return smp.filter((_, i) => keep[i]);
+}
+
+/** 色の標本から、32 点以内のグラデーションを作る（許容誤差 3/255 から始め、収まるまで広げる）。 */
+function gradientFromSamples(smp: Sample[]): GradientPalette {
+  let tol = 3;
+  let out = simplifySamples(smp, tol);
+  while (out.length > MAX_STOPS) {
+    tol *= 1.5;
+    out = simplifySamples(smp, tol);
+  }
+  return { mode: "gradient", stops: out.map((q) => ({ x: q.x, color: q.c })) };
+}
+
+/** 既存の 256 段 LUT から、なめらかなグラデーションを作る（各成分の誤差 ≤ 3/255 程度。Grayscale は 2 点）。 */
+export function paletteFromLut(lut: { r: number[]; g: number[]; b: number[] }, lo: number, hi: number): GradientPalette {
+  const smp: Sample[] = [];
+  for (let i = 0; i < 256; i++) smp.push({ x: lo + ((hi - lo) * i) / 255, c: [lut.r[i], lut.g[i], lut.b[i]] });
+  return gradientFromSamples(smp);
+}
 
 /** 既存の 256 段 LUT から、等幅の n 帯（帯の中央の色）を作る。不可逆（滑らかな色は階段になる）。 */
-export function paletteFromLut(lut: { r: number[]; g: number[]; b: number[] }, lo: number, hi: number, n = 16): Palette {
+export function bandsFromLut(lut: { r: number[]; g: number[]; b: number[] }, lo: number, hi: number, n = 16): BandPalette {
   const colors: RGB[] = [];
   const bounds: number[] = [];
   for (let i = 0; i < n; i++) {
@@ -414,8 +568,50 @@ export function paletteFromLut(lut: { r: number[]; g: number[]; b: number[] }, l
   return { bounds, colors };
 }
 
+/** グラデーション → 等幅の n 帯（各帯の中央の色）。帯ならそのまま。 */
+export function toBands(p: Palette, lo: number, hi: number, n = 16): BandPalette {
+  if (!isGradient(p)) return p;
+  const colors: RGB[] = [];
+  const bounds: number[] = [];
+  for (let i = 0; i < n; i++) {
+    colors.push(colorAt(p, lo + ((hi - lo) * (i + 0.5)) / n));
+    if (i > 0) bounds.push(lo + ((hi - lo) * i) / n);
+  }
+  return { bounds, colors };
+}
+
+/** 帯 → グラデーション（見た目を保つ。帯の切れ目は急な変化になる）。グラデーションならそのまま。 */
+export function toGradient(p: Palette, lo: number, hi: number): GradientPalette {
+  if (isGradient(p)) return p;
+  const eps = epsOf(lo, hi);
+  const xs = uniqSorted([lo, hi, ...p.bounds.flatMap((b) => [b - eps, b]).filter((x) => x > lo && x < hi)]);
+  return gradientFromSamples(xs.map((x) => ({ x, c: colorAt(p, x) })));
+}
+
+// グラデーションの停止点の操作
+export function addStop(p: GradientPalette, x: number): GradientPalette {
+  if (p.stops.length >= MAX_STOPS) return p;
+  const stops = [...p.stops, { x, color: colorAt(p, x) }].sort((a, b) => a.x - b.x);
+  return { mode: "gradient", stops };
+}
+export function removeStop(p: GradientPalette, i: number): GradientPalette {
+  if (p.stops.length <= 2 || i < 0 || i >= p.stops.length) return p;
+  return { mode: "gradient", stops: p.stops.filter((_, k) => k !== i) };
+}
+/** i 番目の停止点を動かす（両隣を越えない）。 */
+export function moveStop(p: GradientPalette, i: number, x: number): GradientPalette {
+  if (i < 0 || i >= p.stops.length) return p;
+  const lo = i > 0 ? p.stops[i - 1].x : -Infinity;
+  const hi = i < p.stops.length - 1 ? p.stops[i + 1].x : Infinity;
+  return { mode: "gradient", stops: p.stops.map((q, k) => (k === i ? { x: Math.min(hi, Math.max(lo, x)), color: q.color } : q)) };
+}
+export function setStopColor(p: GradientPalette, i: number, c: RGB): GradientPalette {
+  if (i < 0 || i >= p.stops.length) return p;
+  return { mode: "gradient", stops: p.stops.map((q, k) => (k === i ? { x: q.x, color: c } : q)) };
+}
+
 /** x で帯を 2 つに分ける（分けた右側は元の帯と同じ色）。既存の境界と同じ位置なら何もしない。 */
-export function splitBand(p: Palette, x: number): Palette {
+export function splitBand(p: BandPalette, x: number): BandPalette {
   if (p.bounds.includes(x) || p.bounds.length + 1 >= MAX_BANDS) return p;
   let i = 0;
   while (i < p.bounds.length && p.bounds[i] < x) i++;
@@ -427,7 +623,7 @@ export function splitBand(p: Palette, x: number): Palette {
 }
 
 /** i 番目の帯を消す（境界を 1 つ減らし、隣の帯が広がる）。最後の 1 帯は消さない。 */
-export function removeBand(p: Palette, i: number): Palette {
+export function removeBand(p: BandPalette, i: number): BandPalette {
   if (p.colors.length <= 1 || i < 0 || i >= p.colors.length) return p;
   const bounds = [...p.bounds];
   const colors = [...p.colors];
@@ -437,7 +633,7 @@ export function removeBand(p: Palette, i: number): Palette {
 }
 
 /** i 番目の境界を動かす（両隣を越えない）。 */
-export function moveBound(p: Palette, i: number, x: number): Palette {
+export function moveBound(p: BandPalette, i: number, x: number): BandPalette {
   if (i < 0 || i >= p.bounds.length) return p;
   const lo = i > 0 ? p.bounds[i - 1] : -Infinity;
   const hi = i < p.bounds.length - 1 ? p.bounds[i + 1] : Infinity;
@@ -446,7 +642,27 @@ export function moveBound(p: Palette, i: number, x: number): Palette {
   return { bounds, colors: p.colors };
 }
 
-export function setBandColor(p: Palette, i: number, c: RGB): Palette {
+/**
+ * i 番目の帯を、幅を保ったまま dx だけ動かす（両側の境界を同じだけ動かす。隣の帯が伸び縮みし、隣の境界は越えない）。
+ * 端の帯は境界が 1 つしか無いので、その境界だけを動かす。
+ */
+export function shiftBand(p: BandPalette, i: number, dx: number): BandPalette {
+  const n = p.colors.length;
+  if (n <= 1 || i < 0 || i >= n) return p;
+  const bounds = [...p.bounds];
+  if (i === 0) return moveBound(p, 0, bounds[0] + dx);
+  if (i === n - 1) return moveBound(p, n - 2, bounds[n - 2] + dx);
+  const L = i - 1;
+  const R = i;
+  const minDx = L > 0 ? bounds[L - 1] - bounds[L] : -Infinity;
+  const maxDx = R < bounds.length - 1 ? bounds[R + 1] - bounds[R] : Infinity;
+  const d = Math.min(maxDx, Math.max(minDx, dx));
+  bounds[L] += d;
+  bounds[R] += d;
+  return { bounds, colors: p.colors };
+}
+
+export function setBandColor(p: BandPalette, i: number, c: RGB): BandPalette {
   if (i < 0 || i >= p.colors.length) return p;
   const colors = [...p.colors];
   colors[i] = c;
@@ -458,7 +674,7 @@ export function setBandColor(p: Palette, i: number, c: RGB): Palette {
 /** 一覧のプレビュー用の範囲。相対値は 0〜1、絶対値は図形と色帯の境界を含む範囲（両端に 10% の余白）。 */
 export function previewRange(lut: UserLut): [number, number] {
   if (lut.axis.mode === "relative") return [0, 1];
-  const xs: number[] = [...lut.palette.bounds];
+  const xs: number[] = isGradient(lut.palette) ? lut.palette.stops.map((q) => q.x) : [...lut.palette.bounds];
   for (const s of lut.shapes) xs.push(...(s.kind === "points" ? s.pts.map((p) => p.x) : [s.x0, s.x1, s.x2, s.x3]));
   if (xs.length === 0) return [0, 1];
   const lo = Math.min(...xs);
@@ -478,7 +694,9 @@ function mapX(lut: UserLut, axis: LutAxis, f: (x: number) => number): UserLut {
     ...lut,
     axis,
     shapes: lut.shapes.map((s) => mapShapeX(s, f)),
-    palette: { bounds: lut.palette.bounds.map(f), colors: lut.palette.colors },
+    palette: isGradient(lut.palette)
+      ? { mode: "gradient", stops: lut.palette.stops.map((q) => ({ x: f(q.x), color: q.color })) }
+      : { bounds: lut.palette.bounds.map(f), colors: lut.palette.colors },
   };
 }
 
@@ -500,15 +718,53 @@ export function newLutId(): string {
   return Date.now().toString(36) + Math.floor(Math.random() * 36 ** 3).toString(36).padStart(3, "0");
 }
 
-/** 既定の LUT: 白の 1 帯 × 範囲全体を恒等に立ち上げるプロファイル。 */
-export function defaultLut(name: string, lo: number, hi: number, axis: LutAxis): UserLut {
-  return { id: newLutId(), name, rev: 1, axis, shapes: [identityShape(lo, hi)], palette: WHITE_PALETTE };
+/** 既定の LUT: 範囲全体を恒等に立ち上げるプロファイル × 色（省略時は白の 1 帯。適用中の LUT の色を渡すとそれになる）。 */
+export function defaultLut(name: string, lo: number, hi: number, axis: LutAxis, palette: Palette = WHITE_PALETTE): UserLut {
+  return { id: newLutId(), name, rev: 1, axis, shapes: [identityShape(lo, hi)], palette };
+}
+
+/**
+ * 全図形の合成を 1 本の折れ線（自由点）にする。共線の点は除き、max 点を超えるときは許容誤差を広げて収める
+ * （段差・急な折れは残る）。折れ線モードの入口。
+ */
+export function flattenShapes(shapes: Shape[], lo: number, hi: number, max = MAX_POINTS): PointsShape {
+  const dense = profilePoints(shapes, lo, hi);
+  let tol = 0.002;
+  const simplify = (t: number) => {
+    const keep = new Array<boolean>(dense.length).fill(false);
+    keep[0] = keep[dense.length - 1] = true;
+    const rec = (i0: number, i1: number) => {
+      let worst = -1;
+      let wi = -1;
+      for (let i = i0 + 1; i < i1; i++) {
+        const u = (dense[i].x - dense[i0].x) / (dense[i1].x - dense[i0].x);
+        const e = Math.abs(dense[i].y - (dense[i0].y + (dense[i1].y - dense[i0].y) * u));
+        if (e > worst) {
+          worst = e;
+          wi = i;
+        }
+      }
+      if (wi >= 0 && worst > t) {
+        keep[wi] = true;
+        rec(i0, wi);
+        rec(wi, i1);
+      }
+    };
+    rec(0, dense.length - 1);
+    return dense.filter((_, i) => keep[i]);
+  };
+  let pts = simplify(tol);
+  while (pts.length > max) {
+    tol *= 1.5;
+    pts = simplify(tol);
+  }
+  return { kind: "points", pts };
 }
 
 const r6 = (v: number): number => Number(v.toPrecision(6));
 
 function compactShape(s: Shape): unknown {
-  if (s.kind === "points") return { k: "p", p: s.pts.map((q) => [r6(q.x), r6(q.y)]) };
+  if (s.kind === "points") return { k: "p", p: s.pts.map((q) => [r6(q.x), r6(q.y)]), ...(s.spline ? { sp: 1 } : {}) };
   return {
     k: "t",
     x: [r6(s.x0), r6(s.x1), r6(s.x2), r6(s.x3)],
@@ -528,8 +784,9 @@ export function serializeUserLut(lut: UserLut): string {
     r: lut.rev,
     a: lut.axis.mode === "absolute" ? { u: lut.axis.unit } : {},
     s: lut.shapes.map(compactShape),
-    b: lut.palette.bounds.map(r6),
-    c: lut.palette.colors,
+    ...(isGradient(lut.palette)
+      ? { g: lut.palette.stops.map((q) => [r6(q.x), q.color[0], q.color[1], q.color[2]]) }
+      : { b: lut.palette.bounds.map(r6), c: lut.palette.colors }),
   };
   const text = JSON.stringify(o);
   if (text.length > MAX_SERIALIZED_CHARS) {
@@ -555,7 +812,7 @@ function parseShape(o: unknown): Shape | null {
       if (pts.length > 0 && q[0] < pts[pts.length - 1].x) return null;
       pts.push({ x: q[0], y: q[1] });
     }
-    return { kind: "points", pts };
+    return s.sp === 1 ? { kind: "points", pts, spline: true } : { kind: "points", pts };
   }
   if (s.k === "t") {
     const x = s.x;
@@ -601,6 +858,17 @@ export function parseUserLut(text: string): UserLut | null {
     const sh = parseShape(q);
     if (!sh) return null;
     shapes.push(sh);
+  }
+  if (j.g !== undefined) {
+    const g = j.g;
+    if (!Array.isArray(g) || g.length < 2 || g.length > MAX_STOPS) return null;
+    const stops: { x: number; color: RGB }[] = [];
+    for (const q of g) {
+      if (!Array.isArray(q) || q.length !== 4 || !isNum(q[0]) || !isRgb([q[1], q[2], q[3]])) return null;
+      if (stops.length > 0 && q[0] < stops[stops.length - 1].x) return null;
+      stops.push({ x: q[0], color: [q[1], q[2], q[3]] });
+    }
+    return { id: j.id, name: j.n, rev: j.r, axis, shapes, palette: { mode: "gradient", stops } };
   }
   if (!Array.isArray(j.b) || !Array.isArray(j.c)) return null;
   const bounds = j.b as unknown[];
