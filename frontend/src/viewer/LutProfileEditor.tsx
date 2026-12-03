@@ -794,7 +794,11 @@ export function LutProfileEditor({
         onPointerUp={onPalUp}
         onDoubleClick={onPalDouble}
       />
-      <div data-testid="lut-editor-readout" style={{ ...muted, fontFamily: "ui-monospace, monospace", minHeight: 16 }}>
+      <div
+        data-testid="lut-editor-readout"
+        style={{ ...muted, fontFamily: "ui-monospace, monospace", height: 16, lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+        title={cursor ? undefined : t("lutEditor.hint")}
+      >
         {cursor
           ? `${nice(cursor.x)}${unitLabel} → ${mode === "tone" ? t("lutEditor.tone") : t("lutEditor.opacity")} ${cursor.y.toFixed(3)}`
           : t("lutEditor.hint")}
