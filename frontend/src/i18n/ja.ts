@@ -2718,8 +2718,6 @@ export const ja: Record<string, string> = {
   "lutEditor.tabAdvanced": "詳細設定",
   "lutEditor.close": "閉じる",
   "lutEditor.userApplyFailed": "この LUT を適用できません",
-  "lutEditor.centerSelected": "選択中: 色の点 {{i}}/{{n}}（{{x}}）",
-  "lutEditor.removeCenter": "この色の点を削除",
   "lutEditor.paletteAuto": "帯として扱う",
   "lutEditor.paletteAutoHint": "色の点の位置を捨てて、帯の中点が色の中心になる方式に戻します（色の位置は近似になります）",
   "lutEditor.stampInterval": "はめ込む区間: {{from}} 〜 {{to}}",

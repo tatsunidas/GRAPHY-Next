@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   PRESET_KINDS,
-  addCenter,
   autoCenters,
   bandCenters,
   centersOf,
   moveCenter,
-  removeCenter,
   ctfPointsTone,
   flattenShapes,
   grayPalette,
@@ -871,35 +869,67 @@ describe("色の中心の位置を直接持つ（centers）", () => {
     const lut: UserLut = { ...defaultLut("c", lo, hi, { mode: "absolute", unit: "" }, base) };
     expect(ctfPoints3D(lut, lo, hi).filter((_, i) => i % 4 === 0)).toEqual([0, 100, 200, 900, 1000]);
   });
-  it("中心の移動: 両隣を越えず、境界は中点に追従。色は変わらない", () => {
+  it("中心の移動: 境界は変えず、中心は自分の帯の中に収まる。色は変わらない", () => {
+    // base: bounds [150, 550]、centers [100, 200, 900]（帯 1 は 150〜550）
     const m = moveCenter(base, 1, 400, lo, hi);
     expect(m.centers).toEqual([100, 400, 900]);
-    expect(m.bounds).toEqual([250, 650]);
+    expect(m.bounds).toEqual([150, 550]);
     expect(m.colors).toBe(base.colors);
-    expect(moveCenter(base, 1, 5000, lo, hi).centers).toEqual([100, 900, 900]);
-    expect(moveCenter(base, 1, -5000, lo, hi).centers).toEqual([100, 100, 900]);
+    expect(moveCenter(base, 1, 5000, lo, hi).centers).toEqual([100, 550, 900]);
+    expect(moveCenter(base, 1, -5000, lo, hi).centers).toEqual([100, 150, 900]);
+    expect(moveCenter(base, 0, -5000, lo, hi).centers).toEqual([-5000, 200, 900]); // 端の帯の外側は制限なし
   });
-  it("中心を持たない帯で動かすと、いまの帯の中心から始まり、中心を持つ形になる", () => {
+  it("中心を持たない帯で▲を動かすと、いまの帯の中心から始まり、中心を持つ形になる", () => {
     const plain: BandPalette = { bounds: [500], colors: [[0, 0, 0], [255, 255, 255]], smooth: true };
     const m = moveCenter(plain, 0, 100, lo, hi); // 帯 0 の中心は 250 → 100
     expect(m.centers).toEqual([100, 750]);
-    expect(m.bounds).toEqual([425]);
+    expect(m.bounds).toEqual([500]);
   });
-  it("色の点を足す: その位置の色（見え方は変わらない）。削除", () => {
-    const a = addCenter(base, 150, lo, hi);
-    expect(a.centers).toEqual([100, 150, 200, 900]);
-    expect(a.colors[1]).toEqual(colorAt(base, 150, lo, hi));
-    expect(a.bounds).toEqual([125, 175, 550]);
-    for (const x of [50, 120, 150, 170, 300, 800]) expect(colorAt(a, x, lo, hi)).toEqual(colorAt(base, x, lo, hi));
-    expect(addCenter(base, 200, lo, hi)).toBe(base); // 同じ位置には足さない
-    const r = removeCenter(a, 1, lo, hi);
-    expect(r.centers).toEqual([100, 200, 900]);
-    expect(removeCenter({ bounds: [], colors: [[1, 1, 1]], smooth: true, centers: [5] }, 0, lo, hi).colors).toHaveLength(1); // 最後の 1 点は消さない
+  it("境界を動かす: 隣の 2 帯の中心が、帯の中の相対位置を保って追従する。範囲外の中心は動かない", () => {
+    // 帯 0 = [0,150]（中心 100 → 相対 2/3）、帯 1 = [150,550]（中心 200 → 相対 0.125）。境界 150 → 250
+    const m = moveBound(base, 0, 250, lo, hi);
+    expect(m.bounds).toEqual([250, 550]);
+    expect(m.centers![0]).toBeCloseTo((2 / 3) * 250, 9);
+    expect(m.centers![1]).toBeCloseTo(250 + 0.125 * 300, 9);
+    expect(m.centers![2]).toBe(900);
+    expect(m.colors).toBe(base.colors);
+    // 範囲外の中心（-3024 側）は、外側の縁（=中心）と一緒なので動かない
+    const out: BandPalette = { bounds: [-1000, 500], colors: [[0, 0, 0], [255, 0, 0], [255, 255, 255]], smooth: true, centers: [-3024, 100, 3071] };
+    const o = moveBound(out, 0, -500, -1024, 3000);
+    expect(o.centers![0]).toBe(-3024);
+    expect(o.centers![2]).toBe(3071);
+    expect(o.centers![1]).toBeGreaterThan(-500);
+    expect(o.centers![1]).toBeLessThan(500);
   });
-  it("帯の方式の操作（境界の移動・帯の平行移動・分割・削除）は中心を捨てる。段 ⇄ なめらかは中心を保つ", () => {
-    for (const q of [moveBound(base, 0, 160), shiftBand(base, 1, 10), splitBand(base, 300), removeBand(base, 1)]) expect(q.centers).toBeUndefined();
+  it("帯の平行移動: 中心も幅を保って動く（両隣の帯の中心は追従）。順序は保たれる", () => {
+    const m = shiftBand(base, 1, 100, lo, hi); // 境界 [150,550] → [250,650]
+    expect(m.bounds).toEqual([250, 650]);
+    const c = m.centers!;
+    for (let k = 1; k < c.length; k++) expect(c[k]).toBeGreaterThanOrEqual(c[k - 1]);
+    expect(c[1]).toBeGreaterThan(200);
+  });
+  it("帯を割る: 見え方が変わらない（中心を持つ色）。色の点が 1 つ増える", () => {
+    const sp = splitBand(base, 700, lo, hi); // 帯 2 [550,1000]・中心 900 を、700 で割る
+    expect(sp.colors).toHaveLength(4);
+    expect(sp.centers).toHaveLength(4);
+    expect(sp.centers![2]).toBe(625); // 左半分 [550,700] の中点
+    for (const x of [-10, 50, 100, 150, 200, 400, 560, 625, 700, 800, 900, 990]) expect(colorAt(sp, x, lo, hi)).toEqual(colorAt(base, x, lo, hi));
+    const sp2 = splitBand(base, 300, lo, hi); // 帯 1 [150,550]・中心 200 ≦ 300 → 右半分 [300,550] の中点 425 に足す
+    expect(sp2.centers).toEqual([100, 200, 425, 900]);
+    for (const x of [100, 150, 200, 300, 425, 500, 800]) expect(colorAt(sp2, x, lo, hi)).toEqual(colorAt(base, x, lo, hi));
+  });
+  it("帯の削除: 中心も同じ番号が消える", () => {
+    const r = removeBand(base, 1);
+    expect(r.colors).toHaveLength(2);
+    expect(r.centers).toEqual([100, 900]);
+  });
+  it("帯の方式の操作は、中心を持たない色では従来と同じ結果（中心を持たないまま）", () => {
+    const plain: BandPalette = { bounds: [200, 600], colors: [[0, 0, 0], [255, 0, 0], [255, 255, 255]], smooth: true };
+    for (const q of [moveBound(plain, 0, 300), shiftBand(plain, 1, 10), splitBand(plain, 300), removeBand(plain, 1)]) expect(q.centers).toBeUndefined();
+    expect(moveBound(plain, 0, 300).bounds).toEqual([300, 600]);
     expect(setSmooth(setSmooth(base, false), true).centers).toEqual([100, 200, 900]);
     expect(setBandColor(base, 0, [9, 9, 9]).centers).toEqual([100, 200, 900]);
+    expect(autoCenters(base).centers).toBeUndefined();
   });
   it("書き出して読み戻せる。長さ違い・降順は null（負例）", () => {
     const l: UserLut = { ...defaultLut("c", lo, hi, { mode: "absolute", unit: "" }, base), id: "abcd1234" };
