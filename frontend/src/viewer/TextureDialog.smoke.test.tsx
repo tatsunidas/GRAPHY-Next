@@ -13,12 +13,15 @@ import { I18nProvider } from "../i18n/i18n";
 const submitted: Record<string, unknown>[] = [];
 // 見積もりの偽物。既定は短い（確認なしで始まる）。テストごとに差し替える。
 const est = { ms: 30_000, fail409: false, calls: 0 };
+// マスクの参照元の突き合わせの偽物。SEG は時間点 1 の画像に付いている（C-A-P と同じ形）。
+const maskCalls: Record<string, unknown>[] = [];
 
 vi.mock("../api", () => ({
   fetchSeries: vi.fn(async () => [
     { seriesInstanceUid: "1.PET", seriesNumber: 1, modality: "PT", seriesDescription: "PET" },
     { seriesInstanceUid: "1.CT", seriesNumber: 2, modality: "CT", seriesDescription: "CT" },
     { seriesInstanceUid: "1.SUVPM", seriesNumber: 3, modality: "PT", seriesDescription: "SUV map", sopClassUid: "1.2.840.10008.5.1.4.1.1.30" },
+    { seriesInstanceUid: "1.SEG", seriesNumber: 5, modality: "SEG", seriesDescription: "Liver SEG" },
     { seriesInstanceUid: "1.PETIMG", seriesNumber: 4, modality: "PT", seriesDescription: "PET", sopClassUid: "1.2.840.10008.5.1.4.1.1.128" },
   ]),
   fetchSeriesLayout: vi.fn(async () => ({ nC: 1, nT: 1 })),
@@ -29,6 +32,12 @@ vi.mock("../api", () => ({
       throw new HttpError("busy", 409);
     }
     return { windows: 481874, slices: 43, sampleWindows: 80, estimatedMs: est.ms };
+  }),
+  checkTextureMask: vi.fn(async (req: Record<string, unknown>) => {
+    maskCalls.push(req);
+    return req.timePoint === 1
+      ? { status: "MATCH", referenced: 36, matched: 36, suggestedTimePoint: -1 }
+      : { status: "OTHER_TIMEPOINT", referenced: 36, matched: 0, suggestedTimePoint: 1 };
   }),
   submitTextureJob: vi.fn(async (req: Record<string, unknown>) => {
     submitted.push(req);
@@ -73,6 +82,7 @@ async function open(modality: string, uid: string) {
 
 beforeEach(() => {
   submitted.length = 0;
+  maskCalls.length = 0;
   est.ms = 30_000;
   est.fail409 = false;
   est.calls = 0;
@@ -203,5 +213,42 @@ describe("テクスチャのマップのダイアログ: 実行前の見積も�
     await run();
     expect(submitted).toHaveLength(1);
     expect(q("texture-confirm-long")).toBeNull();
+  });
+});
+
+describe("テクスチャのマップのダイアログ: SEG の参照元の警告", () => {
+  it("マスク未選択: 突き合わせず、警告なし", async () => {
+    await open("CT", "1.CT");
+    expect(maskCalls).toHaveLength(0);
+    expect(q("texture-mask-check")).toBeNull();
+  });
+
+  it("別の時間点の SEG: 警告と切り替えボタンが出て、押すと T=1 になり警告が消え、T=1 で投入する", async () => {
+    await open("CT", "1.CT");
+    const sels = host.querySelectorAll("select");
+    const maskSel = Array.from(sels).find((e) => e.options[0]?.value === "" && Array.from(e.options).some((o) => o.value === "1.SEG")) as HTMLSelectElement;
+    await choose(maskSel, "1.SEG");
+    await act(async () => { await Promise.resolve(); }); // 突き合わせの応答
+    const box = q("texture-mask-check");
+    expect(box).not.toBeNull();
+    expect(box!.textContent).toContain("T=1");
+    expect(maskCalls[maskCalls.length - 1]).toMatchObject({ maskSeriesUid: "1.SEG", timePoint: 0, sourceSeriesUid: "1.CT" });
+    await act(async () => { q("texture-mask-check-switch")!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => { await Promise.resolve(); });
+    expect(q("texture-mask-check")).toBeNull(); // T=1 は MATCH
+    expect(maskCalls[maskCalls.length - 1]).toMatchObject({ timePoint: 1 });
+    await run();
+    expect(submitted[0].timePoint).toBe(1);
+  });
+
+  it("警告が出ていても実行は止まらない（T=0 のまま投入できる）", async () => {
+    await open("CT", "1.CT");
+    const maskSel = Array.from(host.querySelectorAll("select")).find((e) => e.options[0]?.value === "" && Array.from(e.options).some((o) => o.value === "1.SEG")) as HTMLSelectElement;
+    await choose(maskSel, "1.SEG");
+    await act(async () => { await Promise.resolve(); }); // 突き合わせの応答
+    expect(q("texture-mask-check")).not.toBeNull();
+    await run();
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0].timePoint).toBe(0);
   });
 });

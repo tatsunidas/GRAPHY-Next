@@ -18,6 +18,8 @@ import {
   fetchSeriesLayout,
   submitTextureJob,
   estimateTextureMap,
+  checkTextureMask,
+  type TextureMaskCheck,
   getTextureJob,
   cancelTextureJob,
   type Series,
@@ -192,6 +194,24 @@ export function TextureDialog({
       cancelled = true;
     };
   }, [study.studyInstanceUid, maskSeriesUid]);
+
+  // SEG の参照元と、選んだ対象（シリーズ・C・T）が合っているか。合わなくても実行は止めない（知らせるだけ）。
+  const [maskCheck, setMaskCheck] = useState<TextureMaskCheck | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setMaskCheck(null);
+    if (!maskSeriesUid || !targetSeriesUid) return;
+    void checkTextureMask({
+      studyInstanceUid: study.studyInstanceUid, sourceSeriesUid: targetSeriesUid, maskSeriesUid, channel, timePoint,
+    })
+      .then((r) => {
+        if (!cancelled) setMaskCheck(r);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [study.studyInstanceUid, targetSeriesUid, maskSeriesUid, channel, timePoint]);
 
   // ファミリー変更で特徴を先頭にリセット。GLAM は行列×統計なので features は空。
   useEffect(() => {
@@ -384,6 +404,20 @@ export function TextureDialog({
             ))}
           </select>
         </Field>
+
+        {maskCheck && maskCheck.status !== "MATCH" && maskCheck.status !== "UNKNOWN" && (
+          <div data-testid="texture-mask-check" style={{ color: "#b45309", fontSize: 12, margin: "2px 0 8px" }}>
+            {t(`texture.maskCheck.${maskCheck.status}`, {
+              n: maskCheck.matched, total: maskCheck.referenced, t: maskCheck.suggestedTimePoint,
+            })}
+            {maskCheck.status === "OTHER_TIMEPOINT" && maskCheck.suggestedTimePoint >= 0 && (
+              <button type="button" data-testid="texture-mask-check-switch" disabled={busy}
+                onClick={() => setTimePoint(maskCheck.suggestedTimePoint)} style={{ marginLeft: 8 }}>
+                {t("texture.maskCheck.switch", { t: maskCheck.suggestedTimePoint })}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* マスクがマルチチャンネル（DICOM SEG マルチセグメント等）のときのみ選択可能に。 */}
         {maskSeriesUid !== "" && maskNC > 1 && (
