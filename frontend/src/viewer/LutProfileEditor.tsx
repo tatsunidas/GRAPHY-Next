@@ -29,7 +29,11 @@ import {
   moveBound,
   newLutId,
   normalizeToPolyline,
-  bandCenters,
+  addCenter,
+  autoCenters,
+  centersOf,
+  moveCenter,
+  removeCenter,
   paletteFromLut,
   setSmooth,
   profileAt,
@@ -93,7 +97,8 @@ type Drag =
   | { kind: "sh"; id: string } // 図形（はめ込み前）の取っ手。曲線は変えない
   | { kind: "sm"; startX: number; orig: TrapShape } // 図形の平行移動（◆・図形の線）。曲線は変えない
   | { kind: "bound"; index: number; before: UserLut }
-  | { kind: "bandmove"; index: number; startX: number; orig: BandPalette; before: UserLut };
+  | { kind: "bandmove"; index: number; startX: number; orig: BandPalette; before: UserLut }
+  | { kind: "cmove"; index: number; before: UserLut }; // 色の中心（色の点）の移動（中心を直接持つ色）
 
 interface Handle {
   id: string;
@@ -356,7 +361,8 @@ export function LutProfileEditor({
         ctx.fillRect(px, PAL_Y0, 1, PAL_Y1 - PAL_Y0);
       }
     }
-    const centers = bandCenters(p, lo, hi);
+    const centers = centersOf(p, lo, hi);
+    const explicit = !!(p.smooth && p.centers); // 色の中心の位置を直接持つ（VR プリセットなど）
     for (let i = 0; i < p.colors.length; i++) {
       const a = Math.max(toX(edges[i]), x0);
       const b = Math.min(toX(edges[i + 1]), x1);
@@ -369,7 +375,7 @@ export function LutProfileEditor({
       ctx.strokeStyle = "#7d8a97";
       ctx.lineWidth = 1;
       ctx.strokeRect(a + 0.5, PAL_Y0 + 0.5, b - a - 1, PAL_Y1 - PAL_Y0 - 1);
-      const cx = (a + b) / 2;
+      const cx = explicit ? toX(centers[i]) : (a + b) / 2;
       if (i === selBand) {
         // 選択中: 二重枠（外が白・内が黒）と、上の▼
         ctx.strokeStyle = "#ffffff";
@@ -415,7 +421,8 @@ export function LutProfileEditor({
         }
       }
     }
-    ctx.fillStyle = "#e6eaee";
+    // 境界の線。色の中心を直接持つ色では、境界は表示だけ（中心どうしの中点。つかめない）なので薄く描く
+    ctx.fillStyle = explicit ? "#5a6672" : "#e6eaee";
     for (const b of p.bounds) {
       const x = toX(b);
       if (x >= x0 && x <= x1) ctx.fillRect(x - 1, PAL_Y0 - 3, 2, PAL_Y1 - PAL_Y0 + 6);
@@ -580,6 +587,24 @@ export function LutProfileEditor({
       setHistory((h) => [...h.slice(-(HISTORY_MAX - 1)), draft]);
       palRef.current?.setPointerCapture?.(e.pointerId);
     };
+    if (p.smooth && p.centers) {
+      // 色の中心を直接持つ色: 色の中心のつまみ（▲・つかみ）をドラッグして、中心を動かす。境界は表示だけ
+      let best = -1;
+      let bd = 9;
+      p.centers.forEach((c, i) => {
+        const d = Math.abs(toX(c) - px);
+        if (d <= bd) {
+          bd = d;
+          best = i;
+        }
+      });
+      if (best >= 0) {
+        setSelBand(best);
+        dragRef.current = { kind: "cmove", index: best, before: draft };
+        capture();
+      } else setSelBand(bandAt(fromX(px)));
+      return;
+    }
     const bi = p.bounds.findIndex((b) => Math.abs(toX(b) - px) <= 5);
     if (bi >= 0) {
       dragRef.current = { kind: "bound", index: bi, before: draft };
@@ -604,10 +629,11 @@ export function LutProfileEditor({
     const cur = draftRef.current;
     if (d.kind === "bound") setDraft({ ...cur, palette: moveBound(cur.palette, d.index, fromX(px)) });
     else if (d.kind === "bandmove") setDraft({ ...cur, palette: shiftBand(d.orig, d.index, fromX(px) - d.startX) });
+    else if (d.kind === "cmove") setDraft({ ...cur, palette: moveCenter(cur.palette, d.index, fromX(px), lo, hi) });
   };
   const onPalUp = (e: React.PointerEvent) => {
     const k = dragRef.current?.kind;
-    if (k === "bound" || k === "bandmove") {
+    if (k === "bound" || k === "bandmove" || k === "cmove") {
       dragRef.current = null;
       palRef.current?.releasePointerCapture?.(e.pointerId);
     }
@@ -618,6 +644,16 @@ export function LutProfileEditor({
     const p = draft.palette;
     // 境界をつかみ直すつもりのダブルクリック（ドラッグの直後・境界の上）では、帯を割らない（割ると、動かしたはずが増える）
     if (Date.now() - palDragAt.current < 700) return;
+    if (p.smooth && p.centers) {
+      // 色の中心を直接持つ色: 色の点を足す（色はその位置の色。見え方は変わらない）。中心のつまみの近くでは足さない
+      if (p.centers.some((c) => Math.abs(toX(c) - px) <= 10)) return;
+      const q = addCenter(p, x, lo, hi);
+      if (q !== p) {
+        edit({ ...draft, palette: q });
+        setSelBand((q.centers ?? []).findIndex((c) => c === x));
+      }
+      return;
+    }
     if (p.bounds.some((b) => Math.abs(toX(b) - px) <= 8)) return;
     const next = splitBand(p, x);
     if (next !== p) {
@@ -880,7 +916,10 @@ export function LutProfileEditor({
         const cur: RGB = p.colors[i];
         const left = i === 0 ? "−∞" : nice(p.bounds[i - 1]);
         const right = i === n - 1 ? "+∞" : nice(p.bounds[i]);
-        const label = t("lutEditor.bandSelected", { i: i + 1, n, from: left, to: right });
+        const explicit = !!(p.smooth && p.centers);
+        const label = explicit
+          ? t("lutEditor.centerSelected", { i: i + 1, n, x: nice(p.centers![i]) })
+          : t("lutEditor.bandSelected", { i: i + 1, n, from: left, to: right });
         return (
           <div style={row}>
             <span style={muted}>{t("lutEditor.band")}</span>
@@ -898,12 +937,17 @@ export function LutProfileEditor({
               style={btn}
               disabled={n <= 1}
               onClick={() => {
-                edit({ ...draft, palette: removeBand(p, i) });
+                edit({ ...draft, palette: explicit ? removeCenter(p, i, lo, hi) : removeBand(p, i) });
                 setSelBand(0);
               }}
             >
-              {t("lutEditor.removeBand")}
+              {explicit ? t("lutEditor.removeCenter") : t("lutEditor.removeBand")}
             </button>
+            {explicit && (
+              <button data-testid="lut-palette-auto" style={btn} title={t("lutEditor.paletteAutoHint")} onClick={() => edit({ ...draft, palette: autoCenters(p) })}>
+                {t("lutEditor.paletteAuto")}
+              </button>
+            )}
             <select data-testid="lut-palette-from" style={input} value="" onChange={(e) => void fromBuiltin(e.target.value)}>
               <option value="">{t("lutEditor.paletteFrom")}</option>
               {lutNames.map((nm) => (
@@ -958,6 +1002,7 @@ export function LutProfileEditor({
           palette: draft.palette.smooth ? "gradient" : "bands",
           bounds: draft.palette.bounds,
           colors: draft.palette.colors,
+          centers: draft.palette.centers ?? null,
           curve: tool === "curve",
           tool,
           stamp: !!stamp,
