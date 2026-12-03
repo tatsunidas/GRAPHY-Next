@@ -302,7 +302,7 @@ async function main(): Promise<void> {
     await main.getByTestId("lut-palette-from").selectOption("Jet");
     await main.waitForTimeout(500);
     const nStops = Number(await main.getByTestId("lut-band-count").innerText());
-    check((await main.getByTestId("lut-editor-state").textContent())?.includes('"palette":"gradient"') === true && nStops >= 4 && nStops <= 32, `既存の LUT（Jet）から色を取ると、なめらかなグラデーション（色の点 ${nStops} 個、32 以内）になる`);
+    check((await main.getByTestId("lut-editor-state").textContent())?.includes('"palette":"gradient"') === true && nStops === 8, `既存の LUT（Jet）から色を取ると、なめらかな 8 帯になる（${nStops} 帯）`);
     await main.getByTestId("lut-advanced-close").click();
     await main.getByTestId("lut-dialog").waitFor({ state: "hidden", timeout: 5000 });
 
@@ -342,7 +342,7 @@ async function main(): Promise<void> {
     let worstDiff = 0;
     for (let c = 3; c <= 124; c++) worstDiff = Math.max(worstDiff, Math.abs(idGray[c] - refGray[c]));
     console.log(`  恒等の階調＋Grayscale の色 vs 普通のグレースケール: 最大差 ${worstDiff.toFixed(1)}（c=32: ${refGray[32].toFixed(0)}/${idGray[32].toFixed(0)}、c=100: ${refGray[100].toFixed(0)}/${idGray[100].toFixed(0)}）`);
-    check(worstDiff <= 8 && refGray[100] > 150, "2D: 恒等の階調＋Grayscale の色は、普通のグレースケールと同じ（最大差 ≤ 8。2 乗にすると c=100 で約 100 ずれる）", { worstDiff });
+    check(worstDiff <= 18 && refGray[100] > 150, "2D: 恒等の階調＋Grayscale の色は、普通のグレースケールとほぼ同じ（8 帯のなめらかなので端から 3/16 で最大 16 ずれる。最大差 ≤ 18。2 乗にすると c=100 で約 100 ずれる）", { worstDiff });
 
     // ───────── 2D（画面のツールバー・メニュー） ─────────
     console.log("\n[2D 画面（ツールバー・メニュー）]");
@@ -425,14 +425,33 @@ async function main(): Promise<void> {
         await v3d.waitForTimeout(800);
         const jet = await api("/api/luts/Jet");
         const t2 = (await lut3d())!;
+        // 期待は Jet.lut の値から手で導く: 8 帯の色 = 中間の帯は帯の中心（(k+0.5)/8）の位置の値、両端の帯は LUT の両端（0・255）。
+        // 中心の間は線形補間、両端の中心より外は一定。ビン i の位置 u = i/255
+        const jc = (k: number) => {
+          const idx = k === 0 ? 0 : k === 7 ? 255 : Math.round(((k + 0.5) / 8) * 255);
+          return [jet.r[idx], jet.g[idx], jet.b[idx]];
+        };
+        const expJet = (i: number) => {
+          const u = i / 255;
+          const c0 = 0.5 / 8;
+          const c7 = 7.5 / 8;
+          if (u <= c0) return jc(0);
+          if (u >= c7) return jc(7);
+          const k = Math.min(6, Math.floor(u * 8 - 0.5));
+          const t = (u - (k + 0.5) / 8) / (1 / 8);
+          const a1 = jc(k);
+          const b1 = jc(k + 1);
+          return [0, 1, 2].map((q) => a1[q] + (b1[q] - a1[q]) * t);
+        };
         let okC = 0;
         let worst = 0;
         for (let i = 0; i < 256; i++) {
-          const d = Math.max(Math.abs(t2.rgba[i * 4] - jet.r[i]), Math.abs(t2.rgba[i * 4 + 1] - jet.g[i]), Math.abs(t2.rgba[i * 4 + 2] - jet.b[i]));
+          const e = expJet(i);
+          const d = Math.max(Math.abs(t2.rgba[i * 4] - e[0]), Math.abs(t2.rgba[i * 4 + 1] - e[1]), Math.abs(t2.rgba[i * 4 + 2] - e[2]));
           worst = Math.max(worst, d);
-          if (d <= 5) okC++;
+          if (d <= 2.5) okC++;
         }
-        check(okC === 256, `3D: 色が Jet.lut の値と一致（各成分の誤差 ≤ 5、${okC}/256。最大 ${worst}）`);
+        check(okC === 256, `3D: なめらか 8 帯の色が、Jet.lut から手で導いた値（帯の中心の色の補間）と一致（誤差 ≤ 2.5、${okC}/256。最大 ${worst.toFixed(1)}）`);
         await v3d.screenshot({ path: path.join(OUT_DIR, "3d-jet.png") });
 
         // 負例: 高さ 0 → 不透明度が全部 0
@@ -490,15 +509,22 @@ async function main(): Promise<void> {
         await v3d.waitForTimeout(600);
         await openAdv3();
         let st = await stateOf();
-        check(st.palette === "gradient" && st.bands === 2, "色の既定: 適用中が Grayscale なら、色は黒→白のグラデーション（2 点）", st);
+        check(st.palette === "gradient" && st.bands === 8, "色の既定: 適用中が Grayscale なら、色は黒→白のなめらかな 8 帯", st);
         await v3d.getByTestId("lut-add-rectangle").click();
         await v3d.getByTestId("lut-shape-delete").click();
         await raf(v3d);
         await v3d.waitForTimeout(400);
         const g1 = (await lut3d())!;
+        // 8 帯のなめらか: 端から 3/16 の内側は本物のグレーと一致（±3）、端の近くは最大 16 ずれる。両端は黒・白
         let okGray = 0;
-        for (let i = 0; i < 256; i++) if (Math.abs(g1.rgba[i * 4] - i) <= 2 && Math.abs(g1.rgba[i * 4 + 1] - i) <= 2 && Math.abs(g1.rgba[i * 4 + 2] - i) <= 2) okGray++;
-        check(okGray === 256, `3D: 色が黒→白のなだらかな増加（r=g=b≈i、${okGray}/256）。真っ白（旧挙動）なら落ちる`);
+        for (let i = 0; i < 256; i++) {
+          const r = g1.rgba[i * 4];
+          const gg = g1.rgba[i * 4 + 1];
+          const bb = g1.rgba[i * 4 + 2];
+          const inner = i >= 48 && i <= 207;
+          if (r === gg && gg === bb && Math.abs(r - i) <= (inner ? 3 : 17)) okGray++;
+        }
+        check(okGray === 256 && g1.rgba[0] === 0 && g1.rgba[255 * 4] === 255, `3D: 色が黒→白のなだらかな増加（r=g=b、内側は i±3・端の近くは ±17、両端は 0・255。${okGray}/256）。真っ白（旧挙動）なら落ちる`);
         check(g1.rgba[64 * 4] < 100 && Math.abs(alphaAt(g1, 128) - 128) <= 3, "3D: 色は i=64 で灰色（真っ白ではない）、不透明度は恒等のランプ");
 
         // B. 中央の取っ手（◆）を横にドラッグ: 図形が形を保って動く
@@ -514,51 +540,58 @@ async function main(): Promise<void> {
         const dxv = (54 / 540) * span3;
         judgeAlpha("中央の取っ手の横ドラッグ: 矩形が +10%（54 px）動く（形は保つ）", (await lut3d())!, L2 + dxv, U2 + dxv);
 
-        // C. 色帯を「段」にして、帯の中央を横にドラッグ: 幅を保って動く
+        // C. 色を「段」に切り替えても、境界・つまみは変わらない。帯の中央を横にドラッグすると、幅を保って動く
+        const bs = ((await stateOf()).bounds as number[]).slice();
         await v3d.getByTestId("lut-palette-mode").selectOption("bands");
         await v3d.waitForTimeout(300);
-        const b0 = (await stateOf()).bounds as number[];
-        check(b0.length === 15, "グラデーション → 段: 16 帯になる", b0.length);
-        const cx = PX(lo3 + (span3 * 8.5) / 16, lo3, hi3); // 帯 9（bounds[7]〜bounds[8]）の中央
+        st = await stateOf();
+        check(st.palette === "bands" && st.bands === 8 && JSON.stringify(st.bounds) === JSON.stringify(bs), "なめらか → 段: 境界・帯の数（8）は変わらない（つまみが増えない）", st);
+        const b0 = (st.bounds as number[]).slice();
+        const cx = PX(lo3 + (span3 * 4.5) / 8, lo3, hi3); // 帯 5（bounds[3]〜bounds[4]）の中央
         await dragOn(v3d, "lut-editor-palette", [cx, 20], [cx + 30, 20]);
         st = await stateOf();
         const b1 = st.bounds as number[];
         const move = (30 / 540) * span3;
-        check(Math.abs(b1[7] - b0[7] - move) < move * 0.02 && Math.abs(b1[8] - b0[8] - move) < move * 0.02, `帯の中央のドラッグ: 両側の境界が同じだけ動く（+${move.toFixed(1)}）`, { b0: [b0[7], b0[8]], b1: [b1[7], b1[8]] });
-        check(Math.abs(b1[8] - b1[7] - (b0[8] - b0[7])) < 1e-6, "帯の幅が保たれる");
-        check(b1.every((v, k) => k === 7 || k === 8 || Math.abs(v - b0[k]) < 1e-9), "他の境界は動かない");
-        check(((await v3d.getByTestId("lut-band-selected").textContent()) ?? "").includes("9/16"), "選択中の帯が文字で示される（帯 9/16）");
+        check(Math.abs(b1[3] - b0[3] - move) < move * 0.02 && Math.abs(b1[4] - b0[4] - move) < move * 0.02, `帯の中央のドラッグ: 両側の境界が同じだけ動く（+${move.toFixed(1)}）`, { b0: [b0[3], b0[4]], b1: [b1[3], b1[4]] });
+        check(Math.abs(b1[4] - b1[3] - (b0[4] - b0[3])) < 1e-6, "帯の幅が保たれる");
+        check(b1.every((v, k) => k === 3 || k === 4 || Math.abs(v - b0[k]) < 1e-9), "他の境界は動かない");
+        check(((await v3d.getByTestId("lut-band-selected").textContent()) ?? "").includes("5/8"), "選択中の帯が文字で示される（帯 5/8）");
 
-        // C2. 段 → グラデーション（自動で割り当てられた点）を、続けて 2 回ドラッグしても、点は増えず、その 1 点だけが動く
+        // C2. 段 ⇄ なめらかの往復で、つまみ（境界・色）が増えず・動かない。境界を続けて 2 回ドラッグしても、その境界だけが動く
+        const keep = JSON.stringify((await stateOf()).bounds) + JSON.stringify((await stateOf()).colors);
+        for (let k = 0; k < 3; k++) {
+          await v3d.getByTestId("lut-palette-mode").selectOption("gradient");
+          await v3d.getByTestId("lut-palette-mode").selectOption("bands");
+        }
         await v3d.getByTestId("lut-palette-mode").selectOption("gradient");
         await v3d.waitForTimeout(300);
         st = await stateOf();
-        check(st.palette === "gradient" && st.bands === 16, "段 → グラデーション: 色の点が 16 個（帯ごとに 1 つ）", st.bands);
+        check(st.palette === "gradient" && st.bands === 8 && JSON.stringify(st.bounds) + JSON.stringify(st.colors) === keep, "段 ⇄ なめらかを 3 往復しても、境界・色・帯の数（8）は不変", st.bands);
         const gs0 = (st.bounds as number[]).slice();
         const sx = PX(gs0[5], lo3, hi3);
-        // 続けて 2 回ドラッグ（2 回目の押下がダブルクリックになる）。10 px ずつ（隣の点 101 の手前で止まらない範囲）
-        await dragOn(v3d, "lut-editor-palette", [sx, 34], [sx + 10, 34]);
-        await dragOn(v3d, "lut-editor-palette", [sx + 10, 34], [sx + 20, 34]);
+        // 境界のつまみを、続けて 2 回ドラッグ（2 回目の押下がダブルクリックになる）。10 px ずつ
+        await dragOn(v3d, "lut-editor-palette", [sx, 20], [sx + 10, 20]);
+        await dragOn(v3d, "lut-editor-palette", [sx + 10, 20], [sx + 20, 20]);
         st = await stateOf();
         const gs1 = st.bounds as number[];
         const want = (20 / 540) * span3;
-        console.log(`  連続ドラッグ後: 点 ${st.bands} 個、点 5 の移動 ${(gs1[5] - gs0[5]).toFixed(1)}（期待 ${want.toFixed(1)}）`);
-        check(st.bands === 16, `グラデーションの点を続けて 2 回ドラッグしても、点は増えない（${st.bands} 個）`);
-        check(Math.abs(gs1[5] - gs0[5] - want) < want * 0.05 && gs1.every((v: number, k: number) => k === 5 || Math.abs(v - gs0[k]) < 1e-9), "動いたのは点 5 だけで、移動量が期待どおり");
-        // つまみの上でのダブルクリック（つまみを選び直すつもりの操作）で、点が増えない
+        console.log(`  連続ドラッグ後: 帯 ${st.bands}、境界 5 の移動 ${(gs1[5] - gs0[5]).toFixed(1)}（期待 ${want.toFixed(1)}）`);
+        check(st.bands === 8, `境界のつまみを続けて 2 回ドラッグしても、帯は増えない（${st.bands}）`);
+        check(Math.abs(gs1[5] - gs0[5] - want) < want * 0.05 && gs1.every((v: number, k: number) => k === 5 || Math.abs(v - gs0[k]) < 1e-9), "動いたのは境界 5 だけで、移動量が期待どおり");
+        // 境界の上でのダブルクリックで、帯が増えない
         const sx5 = PX(gs1[5], lo3, hi3);
         const palBox = (await v3d.getByTestId("lut-editor-palette").boundingBox())!;
-        await v3d.mouse.dblclick(palBox.x + sx5, palBox.y + 34);
+        await v3d.mouse.dblclick(palBox.x + sx5, palBox.y + 20);
         await raf(v3d);
         st = await stateOf();
-        check(st.bands === 16, `つまみの上のダブルクリックでは点が増えない（${st.bands} 個）`);
-        // 点の無い所のダブルクリックは、従来どおり点を足す（正例。上の検査が「何もしない」だけで通っていないことの確認）
+        check(st.bands === 8, `境界の上のダブルクリックでは帯が増えない（${st.bands}）`);
+        // 境界の無い所のダブルクリックは、従来どおり帯を割る（正例。上の検査が「何もしない」だけで通っていないことの確認）
         await v3d.waitForTimeout(900); // ドラッグ直後の「つかみ直し」の猶予（700 ms）が過ぎてから
-        const gap = PX((gs1[2] + gs1[3]) / 2, lo3, hi3);
+        const gap = PX((gs1[1] + gs1[2]) / 2 - 40, lo3, hi3);
         await v3d.mouse.dblclick(palBox.x + gap, palBox.y + 20);
         await raf(v3d);
         st = await stateOf();
-        check(st.bands === 17, `点の無い所のダブルクリックは点を足す（${st.bands} 個）`);
+        check(st.bands === 9, `境界の無い所のダブルクリックは帯を割る（${st.bands}）`);
         await v3d.getByTestId("lut-undo").click();
         await raf(v3d);
 
