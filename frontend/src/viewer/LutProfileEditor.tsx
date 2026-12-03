@@ -109,8 +109,25 @@ const toHex = (c: RGB): string => "#" + c.map((v) => v.toString(16).padStart(2, 
 const fromHex = (h: string): RGB => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 const nice = (v: number): string => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
 
+/**
+ * 矩形（左右の辺が垂直: x0 == x1 かつ x2 == x3。開いていない台形）。矩形は左右の辺を垂直のまま、辺のドラッグで幅を決める
+ * （足・肩の取っ手を別々に動かすと辺が斜めになり、矩形でなくなるため、矩形では足・肩の取っ手を出さない）。
+ */
+export function isRectShape(s: Shape): boolean {
+  return s.kind === "trap" && !s.openLeft && !s.openRight && s.x0 === s.x1 && s.x2 === s.x3;
+}
+
 /** 選択中の図形の取っ手。台形: 足（x0・x3）と肩（x1・x2）。x1==x2 は 1 つの「山」。中央に移動の取っ手（◆）。自由点: 各点。 */
 function handlesOf(s: Shape): Handle[] {
+  if (s.kind === "trap" && isRectShape(s)) {
+    // 左右の辺（辺の中央の高さ。横のドラッグで辺が垂直のまま動く）・上の中央（縦のドラッグで高さ）・◆（平行移動）
+    return [
+      { id: "re-l", x: s.x0, y: s.height / 2, height: false },
+      { id: "re-r", x: s.x2, y: s.height / 2, height: false },
+      { id: "re-top", x: (s.x0 + s.x2) / 2, y: s.height, height: true },
+      { id: "body", x: (s.x0 + s.x3) / 2, y: s.height / 2, height: false, body: true },
+    ];
+  }
   if (s.kind === "points") return s.pts.map((p, i) => ({ id: `p${i}`, x: p.x, y: p.y, height: false }));
   const hs: Handle[] = [];
   const foot = s.invert ? s.height : 0;
@@ -130,7 +147,9 @@ function handlesOf(s: Shape): Handle[] {
 /** 台形の 1 つの x を動かす（順序 x0 ≤ x1 ≤ x2 ≤ x3 を保つ）。 */
 function moveTrapX(s: TrapShape, id: string, v: number): TrapShape {
   const t = { ...s };
-  if (id === "x0") t.x0 = Math.min(v, t.x1);
+  if (id === "re-l") t.x0 = t.x1 = Math.min(v, t.x2); // 矩形の左の辺: 垂直のまま。右の辺より右へは動かせない（幅 0 で止まる）
+  else if (id === "re-r") t.x2 = t.x3 = Math.max(v, t.x1);
+  else if (id === "x0") t.x0 = Math.min(v, t.x1);
   else if (id === "x3") t.x3 = Math.max(v, t.x2);
   else if (id === "x1") {
     t.x1 = Math.min(Math.max(v, t.x0), t.x2);
@@ -415,6 +434,15 @@ export function LutProfileEditor({
     for (const h of handlesOf(target)) if (Math.hypot(toX(h.x) - px, toY(h.y) - py) <= HIT) return h.id;
     return null;
   };
+  /** 矩形の左右の辺の線の近く（辺の x に近く、高さが 0〜height の間）なら、その辺の id。 */
+  const rectEdgeAt = (r: TrapShape, px: number, py: number): "re-l" | "re-r" | null => {
+    const inY = py >= toY(r.height) - HIT && py <= toY(0) + HIT;
+    if (!inY) return null;
+    const dl = Math.abs(toX(r.x0) - px);
+    const dr = Math.abs(toX(r.x2) - px);
+    if (Math.min(dl, dr) > HIT) return null;
+    return dl <= dr ? "re-l" : "re-r";
+  };
   /** 線（曲線、図形の道具では図形の線）の近くか。 */
   const hitLine = (px: number, py: number, pts: { x: number; y: number }[] | null): boolean => {
     if (!pts) return false;
@@ -444,8 +472,11 @@ export function LutProfileEditor({
     if (tool === "shape") {
       // 図形（はめ込み前）の操作。曲線は変えない
       if (!stamp) return;
+      // 矩形の辺の線そのもの（高さ 0〜height の間）をつかんでも、辺が動く
+      const edge = h === null && isRectShape(stamp) ? rectEdgeAt(stamp, px, py) : null;
       if (h === "body") dragRef.current = { kind: "sm", startX: fromX(px), orig: stamp };
       else if (h !== null) dragRef.current = { kind: "sh", id: h };
+      else if (edge) dragRef.current = { kind: "sh", id: edge };
       else if (hitLine(px, py, stampLine)) dragRef.current = { kind: "sm", startX: fromX(px), orig: stamp };
       else return;
       capture();
