@@ -56,7 +56,7 @@ import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { presetsForModality } from "../viewer/transferFunction";
 import { LutDialog } from "../viewer/LutDialog";
 import type { LutContext } from "../viewer/lutContext";
-import { grayPalette, paletteFromLut, type UserLut } from "../viewer/lutProfile";
+import { paletteFromLut, type UserLut } from "../viewer/lutProfile";
 import { volumeHistogram } from "../viewer/volumeRender";
 import { SceneObjectPanel } from "./SceneObjectPanel";
 import { Viewer3DCutOverlay } from "./Viewer3DCutOverlay";
@@ -781,6 +781,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     setPresetName(value);
     setPresetEdited(false);
     setUserLutName(null);
+    setLutName(null); // プリセットの色は LUT になる。前に選んだ組み込み LUT の名前は残さない
     viewRef.current?.applyPreset(value === "none" ? null : value);
   };
 
@@ -795,12 +796,18 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     setLutName(lut ? lut.name : null);
     const view = viewRef.current;
     const cur = view?.getUserLut();
-    if (view && cur) {
-      // VR プリセット・自作 LUT が効いているときは、色だけ差し替える（不透明度・陰影はそのまま）。LUT 設定でそのまま編集できる
+    if (view && cur && lut) {
+      // VR プリセット・自作 LUT が効いているときに、組み込み LUT を選んだら、色だけ差し替える（不透明度・陰影はそのまま）。
+      // LUT 設定を開くと、その色（なめらかな 8 帯）と、不透明度の折れ線がそのまま編集できる。
       const [lo, hi] = view.getScalarRange();
-      view.setUserLut({ ...cur, palette: lut ? paletteFromLut(lut, lo, hi) : grayPalette(lo, hi) });
+      view.setUserLut({ ...cur, palette: paletteFromLut(lut, lo, hi) });
       if (presetName !== "none") setPresetEdited(true);
       return;
+    }
+    // 「グレースケール（リセット）」（lut が null）は、プリセット・自作 LUT も含めて初期状態へ戻す（従来どおり）
+    if (!lut) {
+      setPresetName("none");
+      setPresetEdited(false);
     }
     setUserLutName(null);
     view?.setColorLut(lut ? { r: lut.r, g: lut.g, b: lut.b } : null);
@@ -994,7 +1001,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             <div style={centerMark} data-testid="viewer3d-slab-center-mark" aria-hidden />
           )}
           {phase === "ready" && viewRef.current && (
-            <ViewInfoOverlay view={viewRef.current} lutName={userLutName ?? lutName} />
+            <ViewInfoOverlay view={viewRef.current} lutName={userLutName ?? (presetName !== "none" ? presetName : lutName)} />
           )}
           {phase === "ready" && viewRef.current && (
             <Viewer3DCinematicOverlay
@@ -1187,7 +1194,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               <div style={panelLabel}>{t("viewer3d.transfer")}</div>
               <button data-testid="viewer3d-lut-button" style={resetBtn} onClick={() => setLutOpen("presets")}>
                 {t("viewer3d.lut")}
-                {userLutName ? `: ${userLutName}` : lutName ? `: ${lutName.replace(/_/g, " ")}` : ""}
+                {userLutName ? `: ${userLutName}` : presetName !== "none" ? `: ${presetName}` : lutName ? `: ${lutName.replace(/_/g, " ")}` : ""}
               </button>
               <button data-testid="viewer3d-opacity-curve-button" style={resetBtn} onClick={() => setLutOpen("advanced")}>
                 {mode === "VR" ? t("viewer3d.opacityCurveBtn") : t("viewer3d.toneCurveBtn")}

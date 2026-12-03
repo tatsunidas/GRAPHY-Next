@@ -742,6 +742,104 @@ async function main(): Promise<void> {
         // VR に戻ると、カーブは不透明度として働く（自作 LUT を当て直す）
         await v3d.getByTestId("viewer3d-mode-vr").click();
         await v3d.waitForTimeout(800);
+
+        // ───────── VR プリセットと LUT の共通化 ─────────
+        console.log("\n[3D: VR プリセット ⇄ LUT]");
+        // CT-Bone の実データ（Cornerstone の VIEWPORT_PRESETS）。期待は、点どうしの線形補間（vtk と同じ）から手で導く
+        const boneColor = [
+          { x: -3024, c: [0, 0, 0] },
+          { x: -16.4458, c: [0.729412, 0.254902, 0.301961] },
+          { x: 641.385, c: [0.905882, 0.815686, 0.552941] },
+          { x: 3071, c: [1, 1, 1] },
+        ];
+        const boneOpacity = [
+          { x: -3024, o: 0 },
+          { x: -16.4458, o: 0 },
+          { x: 641.385, o: 0.715686 },
+          { x: 3071, o: 0.705882 },
+        ];
+        const interp = (pts: { x: number; v: number[] }[], x: number) => {
+          if (x <= pts[0].x) return pts[0].v;
+          if (x >= pts[pts.length - 1].x) return pts[pts.length - 1].v;
+          let i = 1;
+          while (pts[i].x < x) i++;
+          const t = (x - pts[i - 1].x) / (pts[i].x - pts[i - 1].x);
+          return pts[i - 1].v.map((q, k) => q + (pts[i].v[k] - q) * t);
+        };
+        const expBone = (i: number) => {
+          const x = lo3 + (span3 * i) / 255;
+          const c = interp(boneColor.map((q) => ({ x: q.x, v: q.c })), x).map((v) => v * 255);
+          const a = interp(boneOpacity.map((q) => ({ x: q.x, v: [q.o] })), x)[0] * 255;
+          return { c, a };
+        };
+        const matchBone = (label: string, a: { rgba: number[] }, colorToo = true, alphaToo = true) => {
+          let ok = 0;
+          for (let i = 0; i < 256; i++) {
+            const e = expBone(i);
+            const dc = Math.max(...[0, 1, 2].map((k) => Math.abs(a.rgba[i * 4 + k] - e.c[k])));
+            const da = Math.abs(a.rgba[i * 4 + 3] - e.a);
+            if ((!colorToo || dc <= 2.5) && (!alphaToo || da <= 2.5)) ok++;
+          }
+          check(ok === 256, `${label}（${ok}/256）`);
+        };
+        await v3d.getByTestId("viewer3d-vr-preset").selectOption("CT-Bone");
+        await v3d.waitForTimeout(800);
+        const boneA = (await lut3d())!;
+        matchBone("プリセット CT-Bone を選ぶと、色・不透明度がプリセットのデータの手計算（点どうしの線形補間）と一致（旧経路と同じ）", boneA);
+
+        // LUT 設定を開く → プリセットの LUT がそのまま出る（色の点 4・折れ線 4 点）。開いただけでは見え方が変わらない
+        await v3d.getByTestId("viewer3d-opacity-curve-button").click();
+        await v3d.getByTestId("lut-editor").waitFor({ state: "visible", timeout: 15_000 });
+        await v3d.waitForTimeout(400);
+        st = await stateOf();
+        check(st.bands === 4 && st.points === 4 && st.palette === "gradient" && Array.isArray(st.centers) && st.centers.length === 4, "プリセット → LUT 設定を開くと、色の点 4・不透明度の折れ線 4 点がそのまま出る", st);
+        check(JSON.stringify((await lut3d())!.rgba) === JSON.stringify(boneA.rgba), "開いただけでは、3D の見え方（色・不透明度）は変わらない");
+
+        // 不透明度の点（641.385, 0.7157）を 0.2 へ → 不透明度だけが変わり、色はプリセットのまま
+        await dragOn(v3d, "lut-editor-canvas", [PX(641.385, lo3, hi3), PY(0.715686)], [PX(641.385, lo3, hi3), PY(0.2)]);
+        await v3d.waitForTimeout(500);
+        const boneB = (await lut3d())!;
+        matchBone("不透明度の点を動かしても、色はプリセットのまま（手計算と一致）", boneB, true, false);
+        const iAt = Math.round(((641.385 - lo3) / span3) * 255);
+        check(Math.abs(alphaAt(boneB, iAt) - 0.2 * 255) <= 4 && Math.abs(alphaAt(boneB, iAt) - alphaAt(boneA, iAt)) > 80, `不透明度は動いた（i=${iAt}: ${alphaAt(boneA, iAt)} → ${alphaAt(boneB, iAt)}、期待 51）`);
+        await v3d.getByTestId("lut-advanced-close").click();
+        await v3d.waitForTimeout(400);
+        check(((await v3d.getByTestId("viewer3d-vr-preset").locator("option:checked").textContent()) ?? "").includes("edited"), "編集すると、プリセットの選択欄に「編集済み」と出る（選択は CT-Bone のまま）");
+
+        // 組み込み LUT（Jet）を選ぶ → 色だけ差し替わり、不透明度（編集後のプリセット）はそのまま
+        await v3d.getByTestId("viewer3d-lut-button").click();
+        await v3d.locator('[data-lut="Jet"]').click();
+        await v3d.getByTestId("lut-apply-button").click();
+        await v3d.waitForTimeout(800);
+        const boneJ = (await lut3d())!;
+        let okA = 0;
+        let okJ = 0;
+        for (let i = 0; i < 256; i++) {
+          if (Math.abs(alphaAt(boneJ, i) - alphaAt(boneB, i)) <= 1) okA++;
+          const e = expJet(i);
+          if (Math.max(...[0, 1, 2].map((k) => Math.abs(boneJ.rgba[i * 4 + k] - e[k]))) <= 2.5) okJ++;
+        }
+        check(okA === 256, `プリセット選択中に組み込み LUT（Jet）を選んでも、不透明度はプリセット（編集後）のまま（${okA}/256）`);
+        check(okJ === 256, `色は Jet のなめらか 8 帯（Jet.lut から手で導いた値）に差し替わる（${okJ}/256）`);
+        // その状態で LUT 設定を開く → Jet の 8 帯と、プリセットの不透明度の折れ線 4 点が編集できる
+        await v3d.getByTestId("viewer3d-opacity-curve-button").click();
+        await v3d.getByTestId("lut-editor").waitFor({ state: "visible", timeout: 15_000 });
+        await v3d.waitForTimeout(400);
+        st = await stateOf();
+        check(st.bands === 8 && st.points === 4, "その状態で LUT 設定を開くと、Jet の 8 帯と、プリセットの不透明度の折れ線 4 点が編集できる", st);
+        await v3d.getByTestId("lut-advanced-close").click();
+        await v3d.waitForTimeout(300);
+        // 別のプリセット（CT-Fat）: 色の点 9・不透明度の点 7
+        await v3d.getByTestId("viewer3d-vr-preset").selectOption("CT-Fat");
+        await v3d.waitForTimeout(800);
+        await v3d.getByTestId("viewer3d-opacity-curve-button").click();
+        await v3d.getByTestId("lut-editor").waitFor({ state: "visible", timeout: 15_000 });
+        await v3d.waitForTimeout(400);
+        st = await stateOf();
+        check(st.bands === 9 && st.points === 7, "CT-Fat を選ぶと、LUT 設定に色の点 9・不透明度の点 7（プリセットのデータどおり）が出る", st);
+        await v3d.screenshot({ path: path.join(OUT_DIR, "3d-preset-fat-editor.png") });
+        await v3d.getByTestId("lut-advanced-close").click();
+        await v3d.waitForTimeout(300);
         check(styleWarnings.length === 0, `3D の操作中にコンソールの React 警告（style の併用）が出ない（${styleWarnings.length} 件）`, styleWarnings.slice(0, 2));
       }
     }
