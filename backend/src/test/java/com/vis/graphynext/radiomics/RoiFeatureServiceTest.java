@@ -476,7 +476,12 @@ class RoiFeatureServiceTest {
                 (done, total) -> slicesDone.set(done), vol).map().data()));
         mapper.start();
         Thread.sleep(800);
-        assertEquals(0, slicesDone.get(), "ロックを握られている間、マップはスライスを進めない");
+        // マスクの無い先頭のスライスは RadiomicsJ を呼ばずに進む（切り出しの計画が空のスライスを飛ばす）。
+        // マスクのある最初のスライスはロックが要るので、そこから先へは進まない。
+        MapCrop plan = MapCrop.plan(vol.mask(), 0, 5, false, 1);
+        int leadingEmpty = 0;
+        while (leadingEmpty < vol.mask().getNSlices() && plan.emptySlice(leadingEmpty)) leadingEmpty++;
+        assertEquals(leadingEmpty, slicesDone.get(), "ロックを握られている間、マップはマスクのあるスライスを進めない");
         release.countDown();
         holder.join(60_000);
         mapper.join(120_000);

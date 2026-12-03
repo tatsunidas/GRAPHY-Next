@@ -307,16 +307,17 @@ public class RadiomicsMapEngine {
         // 本番（computePerSlice）と同じ切り出し: マスクがあれば ROI の外接箱へ切って 1 枚ずつ計算する。
         MapCrop plan = vol.hasMask() && cropEnabled ? MapCrop.plan(mask, margin, filterSize, d2, stride) : null;
         final MapCrop cropPlan = plan != null && plan.fallbackReason() == null ? plan : null;
+        final MapCrop.Source cropSrc = cropPlan != null ? cropPlan.source(img, mask) : null; // 縁に届くときの延長（本番と同じ）
         final int hz = heavy, lz = light; // 切り出すとき、窓の無いスライスは本番でも計算しない（時間 0）
         double[] t = new double[3]; // heavy, light, empty
         Runnable trial = () -> {
             if (lz >= 0 && lz != hz) {
-                timeOnce(img, mask, cropPlan, lz, built, filterSize, d2, stride, margin); // 初回（JIT・確保）を捨てる
-                t[1] = timeOnce(img, mask, cropPlan, lz, built, filterSize, d2, stride, margin);
+                timeOnce(img, mask, cropPlan, cropSrc, lz, built, filterSize, d2, stride, margin); // 初回（JIT・確保）を捨てる
+                t[1] = timeOnce(img, mask, cropPlan, cropSrc, lz, built, filterSize, d2, stride, margin);
             } else {
-                timeOnce(img, mask, cropPlan, hz, built, filterSize, d2, stride, margin);
+                timeOnce(img, mask, cropPlan, cropSrc, hz, built, filterSize, d2, stride, margin);
             }
-            t[0] = timeOnce(img, mask, cropPlan, hz, built, filterSize, d2, stride, margin);
+            t[0] = timeOnce(img, mask, cropPlan, cropSrc, hz, built, filterSize, d2, stride, margin);
         };
         Boolean ran = RadiomicsLock.tryGet(() -> {
             try {
@@ -345,17 +346,17 @@ public class RadiomicsMapEngine {
     }
 
     /** {@link #computePerSlice} の 1 枚ぶん（切り出しあり・なしの両方）と同じ呼び出しの所要 ms。 */
-    private static double timeOnce(ImagePlus img, ImagePlus mask, MapCrop cropPlan, int z,
+    private static double timeOnce(ImagePlus img, ImagePlus mask, MapCrop cropPlan, MapCrop.Source cropSrc, int z,
                                    TextureFeatureCatalog.BuiltFeature built, int filterSize, boolean d2, int stride,
                                    int margin) {
         long t0 = System.nanoTime();
-        if (cropPlan != null) {
-            if (!cropPlan.emptySlice(z)) {
-                MapCrop.Region r = cropPlan.region(z);
-                ImagePlus cImg = MapCrop.cropImage(img, r);
-                ImagePlus cMask = MapCrop.cropMask(mask, r);
-                FeatureVisualizationMap.generateFeatureMap(cImg, cMask, z - r.z0() + 1, built.calculator(), filterSize,
-                        d2, stride, margin, (done, total) -> { });
+        MapCrop.Region region = cropPlan != null && !cropPlan.emptySlice(z) ? cropPlan.region(z) : null;
+        if (cropPlan != null && (cropPlan.emptySlice(z) || region != null)) {
+            if (region != null) {
+                ImagePlus cImg = MapCrop.cropImage(cropSrc.img(), region);
+                ImagePlus cMask = MapCrop.cropMask(cropSrc.mask(), region);
+                FeatureVisualizationMap.generateFeatureMap(cImg, cMask, cropPlan.cropSlice(region, z), built.calculator(),
+                        filterSize, d2, stride, margin, (done, total) -> { });
             }
         } else {
             FeatureVisualizationMap.generateFeatureMap(img, mask, z + 1, built.calculator(), filterSize, d2, stride,
@@ -793,13 +794,16 @@ public class RadiomicsMapEngine {
         if (crop) {
             plan = MapCrop.plan(mask, margin, filterSize, d2, stride);
             if (plan.fallbackReason() == null) {
-                log.info("[texture] cropped per slice: {}", plan.describe());
+                log.info("[texture] cropped per slice{}: {}", plan.padded() ? " (ROI reaches the image border: padded as RadiomicsJ does)" : "",
+                        plan.describe());
             } else {
                 log.info("[texture] not cropped, whole volume {}x{}x{}: {}", w, h, s, plan.fallbackReason());
                 plan = null;
             }
         }
         final MapCrop cropPlan = plan;
+        final MapCrop.Source cropSrc = cropPlan != null ? cropPlan.source(img, mask) : null;
+        boolean misaligned = false;
         float[][] full = new float[s][];
         int restored = 0;
         progress.update(0, s);
@@ -812,21 +816,21 @@ public class RadiomicsMapEngine {
                 if (cropPlan != null && cropPlan.emptySlice(z)) {
                     // マスクの無いスライスは窓が 1 つも無い（RadiomicsJ は ROI の外に 0f を書く）
                     low = new float[outW * outH];
-                } else if (cropPlan != null) {
+                } else if (cropPlan != null && cropPlan.region(z) != null) {
                     MapCrop.Region r = cropPlan.region(z);
-                    ImagePlus cImg = MapCrop.cropImage(img, r);
-                    ImagePlus cMask = MapCrop.cropMask(mask, r);
-                    int cSlice = z - r.z0() + 1;
+                    ImagePlus cImg = MapCrop.cropImage(cropSrc.img(), r);
+                    ImagePlus cMask = MapCrop.cropMask(cropSrc.mask(), r);
+                    int cSlice = cropPlan.cropSlice(r, z);
                     ImagePlus one = RadiomicsLock.get(() -> FeatureVisualizationMap.generateFeatureMap(cImg, cMask, cSlice,
                             built.calculator(), filterSize, d2, stride, margin, (done, total) -> { }));
                     float[] part = (float[]) one.getStack().getProcessor(1).convertToFloatProcessor().getPixels();
-                    int pw = one.getWidth();
                     low = new float[outW * outH];
-                    int ox = r.x0() / stride, oy = r.y0() / stride;
-                    for (int j = 0; j < one.getHeight(); j++) {
-                        System.arraycopy(part, j * pw, low, (oy + j) * outW + ox, pw);
-                    }
+                    cropPlan.place(r, part, one.getWidth(), one.getHeight(), low, outW, outH);
                 } else {
+                    if (cropPlan != null && !misaligned) {
+                        misaligned = true;
+                        log.info("[texture] slice {}: no crop origin on the output grid (stride {}), computed on the whole volume", z, stride);
+                    }
                     // 抽出がスライスの切れ目で割り込めるよう、1 枚ずつ取る（RadiomicsLock）。
                     ImagePlus one = RadiomicsLock.get(() -> FeatureVisualizationMap.generateFeatureMap(img, mask, slice,
                             built.calculator(), filterSize, d2, stride, margin, (done, total) -> { }));
