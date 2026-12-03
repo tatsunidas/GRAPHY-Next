@@ -46,6 +46,16 @@ function check(cond: boolean, label: string, detail?: unknown): void {
   }
 }
 
+/**
+ * フッタの ROI 件数を取り出す。**表示言語に依存しない**（日本語 `ROI N 件` ／ 英語 `N ROI(s)`。
+ * 言語は本体の設定に従うので、文言の一致で判定すると言語が変わっただけで落ちる）。
+ * 数字の位置で取り、取れなければ null。
+ */
+function footerRoiCount(footer: string): number | null {
+  const m = /ROI\s+(\d+)\s*件/.exec(footer) ?? /(\d+)\s+ROI\(s\)/.exec(footer);
+  return m ? Number(m[1]) : null;
+}
+
 /** プラグインを backend の plugins フォルダへ置く（第三者プラグインの手置きと同じ形）。 */
 function installPlugin(): void {
   const uiJs = path.join(PLUGIN_REPO, "ui.js");
@@ -218,7 +228,7 @@ async function main(): Promise<void> {
       baseline?.sld,
     );
     check(panel.warnings.length === 0, "警告が出ていない（欠損なし）", panel.warnings);
-    check(panel.footer.includes("ROI 1 件"), "フッタが ROI 件数を示す", panel.footer);
+    check(footerRoiCount(panel.footer) === 1, "フッタが ROI 件数を示す", panel.footer);
 
     // 保存が本当に行われたかを backend で確認する（復元失敗の切り分けに要る）。
     await viewer.waitForTimeout(2500); // 自動保存のデバウンス待ち
@@ -259,7 +269,7 @@ async function main(): Promise<void> {
       // 別のスタディが開いた場合、その ROI は**このスタックに属さない**ので復元されないのが正しい
       // （別シリーズへ載せると座標の意味が壊れる）。検証としては成立しないのでスキップする。
       console.log(`  [skip] 1 回目と別のスタディが開いた（${openedDate} → ${nowDate}）ため復元の検査はスキップ`);
-      check(panel.footer.includes("ROI 0 件"), "別スタディでは ROI を復元しない（別シリーズへ載せない）", panel.footer);
+      check(footerRoiCount(panel.footer) === 0, "別スタディでは ROI を復元しない（別シリーズへ載せない）", panel.footer);
     } else {
       const b1 = firstPanel.rows[0];
       const b2 = panel.rows[0];
@@ -268,7 +278,7 @@ async function main(): Promise<void> {
         after: b2?.sld,
       });
       check(!!b2 && b2.date === b1.date, "再起動後も検査日が同じ", { before: b1?.date, after: b2?.date });
-      check(panel.footer.includes("ROI 1 件"), "再起動後も ROI が 1 件見えている", panel.footer);
+      check(footerRoiCount(panel.footer) === 1, "再起動後も ROI が 1 件見えている", panel.footer);
     }
 
     await viewer.close().catch(() => {});
