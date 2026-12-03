@@ -9,7 +9,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n/i18n";
-import { profileAt, type TrapShape, type UserLut } from "./lutProfile";
+import { profileAt, type BandPalette, type TrapShape, type UserLut } from "./lutProfile";
 
 const saved: UserLut[] = [];
 
@@ -38,7 +38,10 @@ let host: HTMLElement;
 let root: Root;
 let last: UserLut | null;
 const q = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
-const state = () => JSON.parse(q("lut-editor-state").textContent!) as { shapes: number; bands: number; sel: number | null };
+const state = () =>
+  JSON.parse(q("lut-editor-state").textContent!) as {
+    shapes: number; bands: number; sel: number | null; palette: string; bounds: number[]; curve: boolean; points: number; selPt: number; selBand: number;
+  };
 // プロットの横位置（コンポーネントの定数と同じ: 幅 560・左右の余白 10）
 const px = (v: number) => 10 + ((v - LO) / (HI - LO)) * 540;
 const py = (o: number) => 10 + (1 - o) * 204;
@@ -153,7 +156,7 @@ describe("LutProfileEditor（煙テスト）", () => {
     const pal = q("lut-editor-palette");
     await act(async () => void pal.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: px(500), clientY: 5 })));
     expect(state().bands).toBe(2);
-    expect(last!.palette.bounds[0]).toBeCloseTo(500, 0);
+    expect((last!.palette as BandPalette).bounds[0]).toBeCloseTo(500, 0);
     await click("lut-band-remove");
     expect(state().bands).toBe(1);
   });
@@ -189,9 +192,12 @@ describe("LutProfileEditor（煙テスト）", () => {
     expect((q("lut-save-axis") as HTMLSelectElement).value).toBe("relative");
   });
 
-  it("既存の LUT から色帯を取る（16 帯）", async () => {
+  it("既存の LUT から色を取ると、なめらかなグラデーション（階段ではない）になる", async () => {
     await open();
     await choose("lut-palette-from", "Jet");
-    expect(state().bands).toBe(16);
+    const st = state();
+    expect(st.palette).toBe("gradient");
+    expect(st.bands).toBeGreaterThanOrEqual(2);
+    expect(st.bands).toBeLessThanOrEqual(32);
   });
 });
