@@ -141,12 +141,6 @@ async function closeAdv(p: Page): Promise<void> {
   await p.getByTestId("lut-dialog").waitFor({ state: "hidden", timeout: 5000 });
   await p.waitForTimeout(700);
 }
-/** 曲線の上（lo〜hi の x・高さ y）をクリックして図形を選ぶ。 */
-async function selectShape(p: Page, lo: number, hi: number, x: number, y: number): Promise<void> {
-  await p.getByTestId("lut-editor-canvas").click({ position: { x: PX(x, lo, hi), y: PY(y) } });
-  await p.getByTestId("lut-shape-panel").waitFor({ state: "visible", timeout: 5000 });
-}
-
 /** ページのスクリーンショットのうち、左の 3D 表示の領域（x<1250・y≥60）で、色付き（r・g・b の差が 40 超）の画素の割合。 */
 async function coloredFraction(p: Page): Promise<number> {
   const buf = await p.screenshot();
@@ -175,12 +169,23 @@ async function dragOn(p: Page, testid: string, from: [number, number], to: [numb
   await raf(p);
 }
 
-/** 「何も選ばれていない」状態で、恒等の階調の線（範囲の中央）をクリックして選び、削除する。 */
-async function deleteIdentityShape(p: Page, lo: number, hi: number): Promise<void> {
-  const cv = p.getByTestId("lut-editor-canvas");
-  await cv.click({ position: { x: PX((lo + hi) / 2, lo, hi), y: PY(0.5) } });
-  await p.getByTestId("lut-shape-panel").waitFor({ state: "visible", timeout: 5000 });
-  await p.getByTestId("lut-shape-delete").click();
+/** 図形（はめ込み）の道具で、図形を選び、数値を入れ、［はめ込む］。曲線の道具に戻る。 */
+async function fitStamp(p: Page, o: { kind?: string; lower?: number; upper?: number; height?: number; rise?: number; keepTool?: boolean }): Promise<void> {
+  await p.getByTestId("lut-mode-shape").click();
+  await p.getByTestId(`lut-add-${o.kind ?? "rectangle"}`).click();
+  if (o.lower !== undefined) await setField(p, "lower", o.lower);
+  if (o.upper !== undefined) await setField(p, "upper", o.upper);
+  if (o.height !== undefined) await setField(p, "height", o.height);
+  if (o.rise !== undefined) await setField(p, "rise", o.rise);
+  await p.getByTestId("lut-stamp-apply").click();
+  await raf(p);
+  if (!o.keepTool) await p.getByTestId("lut-mode-curve").click();
+}
+/** 曲線を全範囲で 0 にする（全範囲に高さ 0 の矩形をはめ込む）。 */
+const zeroCurve = (p: Page, lo: number, hi: number) => fitStamp(p, { lower: lo, upper: hi, height: 0 });
+/** 曲線の線上（中央）を押して離す = 点を 1 つ足す（形は変わらないが、編集として適用される）。 */
+async function touchCurve(p: Page, lo: number, hi: number): Promise<void> {
+  await p.getByTestId("lut-editor-canvas").click({ position: { x: PX((lo + hi) / 2, lo, hi), y: PY(0.5) } });
   await raf(p);
 }
 
@@ -238,10 +243,10 @@ async function main(): Promise<void> {
     check(/HU/.test(await main.getByTestId("lut-editor").innerText()), "単位が HU と出る（RescaleType の無い CT はモダリティ既定で解決）");
     check((await main.getByTestId("lut-save-axis").inputValue()) === "absolute", "保存の既定は絶対値（単位があるので）");
 
-    await deleteIdentityShape(main, lo, hi);
-    await main.getByTestId("lut-add-rectangle").click();
-    await setField(main, "lower", lo + 300);
-    await setField(main, "upper", lo + 700);
+    // 既定は折れ線（恒等の 2 点）。曲線を 0 にしてから、矩形 [lo+300, lo+700] をはめ込む
+    check((await main.getByTestId("lut-editor-state").textContent())?.includes('"tool":"curve"') === true, "既定の道具は折れ線");
+    await zeroCurve(main, lo, hi);
+    await fitStamp(main, { lower: lo + 300, upper: lo + 700, height: 1 });
     await main.waitForTimeout(600);
     const p1 = await readProps(main);
     const cm = p1[0]?.colormapName ?? "";
@@ -258,41 +263,39 @@ async function main(): Promise<void> {
 
     // 開き直すと、いま適用中の LUT から編集を続けられる（既定の LUT に戻らない）
     await openAdv(main, "viewer-lut-button");
-    check(JSON.parse(await main.getByTestId("lut-editor-state").textContent() ?? "{}").shapes === 1, "開き直すと、適用中の LUT（図形 1 つ）から続けられる");
-    await selectShape(main, lo, hi, lo + 500, 1);
-    check(Math.abs(Number(await main.getByTestId("lut-field-lower").inputValue()) - (lo + 300)) < 0.01, "開き直した図形の Lower が lo+300 のまま");
-    // 負例: 高さ 0 → 全部暗い
-    await setField(main, "height", 0);
+    const st0 = JSON.parse((await main.getByTestId("lut-editor-state").textContent()) ?? "{}");
+    check(st0.shapes === 1 && st0.points >= 4 && st0.tool === "curve", "開き直すと、適用中の LUT（段のある折れ線）から続けられる", st0);
+    // 負例: 曲線を全部 0 にすると、明るかった列も含めて全部暗い
+    await zeroCurve(main, lo, hi);
     await closeAdv(main);
     const b0 = await scan(main);
-    console.log(`  高さ 0: 最大 ${Math.max(...b0).toFixed(0)}`);
-    check(b0.every((v) => v <= 25), "負例: 高さ 0 にすると、明るかった列も含めて全部暗くなる", Math.max(...b0));
+    console.log(`  曲線を 0 に: 最大 ${Math.max(...b0).toFixed(0)}`);
+    check(b0.every((v) => v <= 25), "負例: 曲線を 0 にすると、明るかった列も含めて全部暗くなる", Math.max(...b0));
     await openAdv(main, "viewer-lut-button");
-    await selectShape(main, lo, hi, lo + 500, 0);
-    await setField(main, "height", 1);
+    await fitStamp(main, { lower: lo + 300, upper: lo + 700, height: 1 });
     await closeAdv(main);
-    judgeBand("高さを 1 に戻す", await scan(main), 38, 87);
+    judgeBand("矩形をはめ込み直す", await scan(main), 38, 87);
 
-    // 区間の平行移動: Level を +80（= 10 列分）→ 8x ∈ [380,780] → 列 48〜97
+    // 区間の平行移動（はめ込む区間を動かす）: 曲線を 0 にして、[380,780] にはめ込む → 8x ∈ [380,780] → 列 48〜97
     await openAdv(main, "viewer-lut-button");
-    await selectShape(main, lo, hi, lo + 500, 1);
-    await setField(main, "level", lo + 500 + 80);
+    await zeroCurve(main, lo, hi);
+    await fitStamp(main, { lower: lo + 380, upper: lo + 780, height: 1 });
     await closeAdv(main);
-    judgeBand("Level +80（平行移動）", await scan(main), 48, 97);
-    // 立ち上がりの角度: 立ち上がり幅 160 にすると、左の足が x1 の手前 160 → 値 220〜380 で傾く（x1=380 の列 47.5 で 1）
+    judgeBand("はめ込む区間を +80 動かす", await scan(main), 48, 97);
+    // 立ち上がりの角度: 同じ区間に、立ち上がり幅 160 の図形をはめ込む（左の足が 380 の手前 160 → 値 220〜380 で傾く）
     await openAdv(main, "viewer-lut-button");
-    await selectShape(main, lo, hi, lo + 580, 1);
-    await setField(main, "rise", 160);
+    await zeroCurve(main, lo, hi);
+    await fitStamp(main, { lower: lo + 380, upper: lo + 780, height: 1, rise: 160 });
     await closeAdv(main);
     const sl = await scan(main);
     const at = (c: number) => sl[c];
     console.log(`  立ち上がり幅 160: 27:${at(27).toFixed(0)} 35:${at(35).toFixed(0)} 40:${at(40).toFixed(0)} 47:${at(47).toFixed(0)} 60:${at(60).toFixed(0)}`);
     // 値 8x の位置 t=(8x-220)/160 → 列 35（280）で 0.375、列 40（320）で 0.625、列 47（376）で ≈1。階調の明るさは t に比例（手で導出）
     check(Math.abs(at(35) / 255 - 0.375) < 0.1 && Math.abs(at(40) / 255 - 0.625) < 0.1 && at(47) >= 230 && at(27) <= 25 && at(60) >= 230, "立ち上がりの角度: 傾きの途中の列が、手で導いた割合（0.375・0.625）の明るさになる", [at(27), at(35), at(40), at(47), at(60)]);
+    // 元の矩形 [lo+300, lo+700] に戻して保存する
     await openAdv(main, "viewer-lut-button");
-    await selectShape(main, lo, hi, lo + 580, 1);
-    await setField(main, "rise", 0);
-    await setField(main, "level", lo + 500);
+    await zeroCurve(main, lo, hi);
+    await fitStamp(main, { lower: lo + 300, upper: lo + 700, height: 1 });
 
     // 保存（既定のまま = 単位あり → 絶対値）
     await main.getByTestId("lut-save-name").fill("spike-abs");
@@ -303,7 +306,8 @@ async function main(): Promise<void> {
     check(keys.length === 1, "保存すると設定 API に 1 件入る", keys);
     const saved1 = JSON.parse(settings[keys[0]]);
     check(saved1.n === "spike-abs" && saved1.a?.u === "HU" && saved1.r === 2, "名前・絶対値（HU）・版 2 で保存された", saved1);
-    check(saved1.s.length === 1 && Math.abs(saved1.s[0].x[0] - (lo + 300)) < 0.01 && Math.abs(saved1.s[0].x[3] - (lo + 700)) < 0.01, "保存された図形の足が lo+300・lo+700", saved1.s);
+    const near = (arr: number[][], x: number, y: number, tol: number) => arr.some((q) => Math.abs(q[0] - x) < tol && Math.abs(q[1] - y) < 1e-6);
+    check(saved1.s.length === 1 && saved1.s[0].k === "p" && near(saved1.s[0].p, lo + 300, 1, 0.5) && near(saved1.s[0].p, lo + 700, 1, 0.5), "保存された折れ線に、区間の端 lo+300・lo+700 の点（高さ 1）がある", saved1.s);
 
     // 相対値で別名保存
     await main.getByTestId("lut-save-axis").selectOption("relative");
@@ -314,7 +318,7 @@ async function main(): Promise<void> {
     keys = Object.keys(settings).filter((k) => k.startsWith("lut.user.") && settings[k] !== "");
     check(keys.length === 2, "別名で保存すると 2 件になる", keys);
     const rel = keys.map((k) => JSON.parse(settings[k])).find((v) => v.n === "spike-rel");
-    check(!!rel && rel.a?.u === undefined && Math.abs(rel.s[0].x[0] - 300 / 1016) < 1e-4 && Math.abs(rel.s[0].x[3] - 700 / 1016) < 1e-4, "相対値の保存: 足が 300/1016・700/1016（0〜1）", rel?.s);
+    check(!!rel && rel.a?.u === undefined && near(rel.s[0].p, 300 / 1016, 1, 1e-3) && near(rel.s[0].p, 700 / 1016, 1, 1e-3), "相対値の保存: 区間の端が 300/1016・700/1016（0〜1）", rel?.s);
 
     // 既存 LUT から色帯を取る
     await main.getByTestId("lut-palette-from").selectOption("Jet");
@@ -353,8 +357,7 @@ async function main(): Promise<void> {
     const refGray = await scan(main);
     await openAdv(main, "viewer-lut-button");
     check((await main.getByTestId("lut-editor-state").textContent())?.includes('"palette":"gradient"') === true, "2D: 適用中が Grayscale なら、色の既定は黒→白のグラデーション");
-    await main.getByTestId("lut-add-rectangle").click();
-    await main.getByTestId("lut-shape-delete").click(); // 編集を 1 回入れて適用（図形は恒等のランプだけに戻る）
+    await touchCurve(main, lo, hi); // 曲線の線上に点を 1 つ足す（形は恒等のまま。編集として適用される）
     await closeAdv(main);
     const idGray = await scan(main);
     let worstDiff = 0;
@@ -421,12 +424,10 @@ async function main(): Promise<void> {
         const same = await lut3d();
         check(JSON.stringify(same!.rgba) === JSON.stringify(base.rgba), "開いただけでは 3D の見え方（色・不透明度）は変わらない");
 
-        await deleteIdentityShape(v3d, rg.lo, rg.hi);
-        await v3d.getByTestId("lut-add-rectangle").click();
         const L = lo3 + 300;
         const U = lo3 + 700;
-        await setField(v3d, "lower", L);
-        await setField(v3d, "upper", U);
+        await zeroCurve(v3d, rg.lo, rg.hi);
+        await fitStamp(v3d, { lower: L, upper: U, height: 1 });
         await v3d.waitForTimeout(500);
         const t1 = (await lut3d())!;
         const binOf = (v: number) => ((v - lo3) / (hi3 - lo3)) * 255;
@@ -475,11 +476,11 @@ async function main(): Promise<void> {
         check(okC === 256, `3D: なめらか 8 帯の色が、Jet.lut から手で導いた値（帯の中心の色の補間）と一致（誤差 ≤ 2.5、${okC}/256。最大 ${worst.toFixed(1)}）`);
         await v3d.screenshot({ path: path.join(OUT_DIR, "3d-jet.png") });
 
-        // 負例: 高さ 0 → 不透明度が全部 0
-        await setField(v3d, "height", 0);
+        // 負例: 曲線を 0 にする → 不透明度が全部 0
+        await zeroCurve(v3d, lo3, hi3);
         await v3d.waitForTimeout(500);
         const t3 = (await lut3d())!;
-        check(t3.rgba.every((_, i) => i % 4 !== 3 || t3.rgba[i] === 0), "負例: 高さ 0 にすると不透明度が全階級で 0");
+        check(t3.rgba.every((_, i) => i % 4 !== 3 || t3.rgba[i] === 0), "負例: 曲線を 0 にすると不透明度が全階級で 0");
 
         // 保存した自作 LUT が 3D の一覧にも出る（2D で保存したもの）
         await v3d.getByTestId("lut-tab-presets").click();
@@ -531,8 +532,7 @@ async function main(): Promise<void> {
         await openAdv3();
         let st = await stateOf();
         check(st.palette === "gradient" && st.bands === 8, "色の既定: 適用中が Grayscale なら、色は黒→白のなめらかな 8 帯", st);
-        await v3d.getByTestId("lut-add-rectangle").click();
-        await v3d.getByTestId("lut-shape-delete").click();
+        await touchCurve(v3d, lo3, hi3);
         await raf(v3d);
         await v3d.waitForTimeout(400);
         const g1 = (await lut3d())!;
@@ -548,8 +548,11 @@ async function main(): Promise<void> {
         check(okGray === 256 && g1.rgba[0] === 0 && g1.rgba[255 * 4] === 255, `3D: 色が黒→白のなだらかな増加（r=g=b、内側は i±3・端の近くは ±17、両端は 0・255。${okGray}/256）。真っ白（旧挙動）なら落ちる`);
         check(g1.rgba[64 * 4] < 100 && Math.abs(alphaAt(g1, 128) - 128) <= 3, "3D: 色は i=64 で灰色（真っ白ではない）、不透明度は恒等のランプ");
 
-        // B. 中央の取っ手（◆）を横にドラッグ: 図形が形を保って動く
-        await deleteIdentityShape(v3d, lo3, hi3);
+        // B. 図形（はめ込み前）の操作中は曲線を変えない。中央の取っ手（◆）の横ドラッグで図形が動き、［はめ込む］で初めて曲線が変わる
+        await zeroCurve(v3d, lo3, hi3);
+        const zeroed = (await lut3d())!;
+        check([0, 64, 128, 192, 255].every((i) => alphaAt(zeroed, i) === 0), "前提: 曲線を 0 にした（不透明度が全部 0）");
+        await v3d.getByTestId("lut-mode-shape").click();
         await v3d.getByTestId("lut-add-rectangle").click();
         const L2 = lo3 + 0.3 * span3;
         const U2 = lo3 + 0.5 * span3;
@@ -559,7 +562,16 @@ async function main(): Promise<void> {
         await dragOn(v3d, "lut-editor-canvas", [PX(lvl, lo3, hi3), PY(0.5)], [PX(lvl, lo3, hi3) + 54, PY(0.5)]);
         await v3d.waitForTimeout(400);
         const dxv = (54 / 540) * span3;
-        judgeAlpha("中央の取っ手の横ドラッグ: 矩形が +10%（54 px）動く（形は保つ）", (await lut3d())!, L2 + dxv, U2 + dxv);
+        const lowerNow = Number(await v3d.getByTestId("lut-field-lower").inputValue());
+        check(Math.abs(lowerNow - (L2 + dxv)) < dxv * 0.03, `◆の横ドラッグで図形が +10%（54 px）動いた（Lower ${lowerNow.toFixed(1)}、期待 ${(L2 + dxv).toFixed(1)}）`);
+        await v3d.screenshot({ path: path.join(OUT_DIR, "3d-stamp-before-apply.png") });
+        const during = (await lut3d())!;
+        check(JSON.stringify(during.rgba) === JSON.stringify(zeroed.rgba), "図形の操作中（選ぶ・数値・◆のドラッグ）は、曲線（3D の不透明度）は変わらない");
+        await v3d.getByTestId("lut-stamp-apply").click();
+        await raf(v3d);
+        await v3d.waitForTimeout(400);
+        judgeAlpha("［はめ込む］で、動かした区間（+10%）だけが 255 になる（外は 0 のまま）", (await lut3d())!, L2 + dxv, U2 + dxv);
+        await v3d.getByTestId("lut-mode-curve").click();
 
         // C. 色を「段」に切り替えても、境界・つまみは変わらない。帯の中央を横にドラッグすると、幅を保って動く
         const bs = ((await stateOf()).bounds as number[]).slice();
@@ -623,7 +635,7 @@ async function main(): Promise<void> {
         const stuck = (await lut3d())!;
         check(alphaAt(stuck, 255) === 255, "前提: リセット直後は右端が 1 に張り付いている（図形では下げられない）");
         await v3d.getByTestId("lut-mode-curve").click();
-        check((await stateOf()).curve === true, "「折れ線で編集」に切り替わる");
+        check((await stateOf()).curve === true, "折れ線の道具に切り替わる（既定）");
         const mid = (lo3 + hi3) / 2;
         // 線上（x=中央, y=0.5）を押す → 点が増え、そのまま y=1 までドラッグ
         const n0 = (await stateOf()).points as number;
@@ -666,12 +678,10 @@ async function main(): Promise<void> {
         // 自作 LUT を作る: Jet の 8 帯（なめらか）× 矩形の階調 [L3, U3]
         await v3d.getByTestId("lut-reset").click();
         await v3d.getByTestId("lut-palette-from").selectOption("Jet");
-        await deleteIdentityShape(v3d, lo3, hi3);
-        await v3d.getByTestId("lut-add-rectangle").click();
         const L3 = lo3 + 0.3 * span3;
         const U3 = lo3 + 0.5 * span3;
-        await setField(v3d, "lower", L3);
-        await setField(v3d, "upper", U3);
+        await zeroCurve(v3d, lo3, hi3);
+        await fitStamp(v3d, { lower: L3, upper: U3, height: 1 });
         await v3d.getByTestId("lut-advanced-close").click();
         await v3d.getByTestId("lut-dialog").waitFor({ state: "hidden", timeout: 5000 });
         await v3d.waitForTimeout(500);
