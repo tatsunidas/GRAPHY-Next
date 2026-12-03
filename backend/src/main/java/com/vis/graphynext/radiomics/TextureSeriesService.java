@@ -63,6 +63,13 @@ public class TextureSeriesService {
         return create(req, TextureProgress.NONE);
     }
 
+    /** 実行前の見積もり（保存しない）。 */
+    public TextureEstimate estimate(TextureSeriesRequest req) throws IOException {
+        mode.require("テクスチャ可視化マップ");
+        validate(req);
+        return engine.estimate(req);
+    }
+
     /** マップを計算し派生シリーズとして保存する。 */
     public Result create(TextureSeriesRequest req, TextureProgress progress) throws IOException {
         mode.require("テクスチャ可視化マップ");

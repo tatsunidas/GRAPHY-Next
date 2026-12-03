@@ -1276,6 +1276,20 @@ export interface TextureMapResult {
 export const createTextureMap = (req: TextureMapRequest) =>
   httpSend<TextureMapResult>("/api/series/texture", "POST", req);
 
+/** 実行前の見積もり（backend: TextureEstimate）。 */
+export interface TextureEstimate {
+  /** 計算する窓の数。 */
+  windows: number;
+  slices: number;
+  /** 試し計算に使った窓の数。 */
+  sampleWindows: number;
+  /** 見積もり所要時間（ms）。 */
+  estimatedMs: number;
+}
+/** 窓数と所要時間を見積もる（保存しない）。別の計算が実行中なら 409。 */
+export const estimateTextureMap = (req: TextureMapRequest) =>
+  httpSend<TextureEstimate>("/api/series/texture/estimate", "POST", req);
+
 export type TextureJobState = "QUEUED" | "RUNNING" | "DONE" | "FAILED" | "CANCELLED";
 
 /** Texture 計算ジョブの状態（backend: TextureJobService.Status）。 */

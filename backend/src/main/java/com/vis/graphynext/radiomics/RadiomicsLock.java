@@ -40,4 +40,16 @@ final class RadiomicsLock {
             LOCK.unlock();
         }
     }
+
+    /** ロックが空いているときだけ本体を走らせる。他の計算が RadiomicsJ を使っていれば待たず {@code null}（見積もり用）。 */
+    static <T> T tryGet(java.util.function.Supplier<T> body) {
+        if (!LOCK.tryLock()) {
+            return null;
+        }
+        try {
+            return body.get();
+        } finally {
+            LOCK.unlock();
+        }
+    }
 }

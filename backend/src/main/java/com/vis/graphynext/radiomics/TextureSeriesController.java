@@ -61,6 +61,22 @@ public class TextureSeriesController {
         return jobs.submit(req);
     }
 
+    /** 実行前の見積もり（窓数と所要時間）。結果は保存しない。 */
+    @PostMapping("/texture/estimate")
+    public TextureEstimate estimate(@RequestBody TextureSeriesRequest req) {
+        try {
+            return service.estimate(req);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
+        } catch (IllegalStateException e) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, e.getMessage(), e);
+        } catch (RadiomicsMapEngine.EstimateBusyException e) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, e.getMessage(), e);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Texture estimate failed", e);
+        }
+    }
+
     /** 進み具合と、終わっていれば結果。 */
     @GetMapping("/texture/jobs/{jobId}")
     public TextureJobService.Status status(@PathVariable String jobId) {

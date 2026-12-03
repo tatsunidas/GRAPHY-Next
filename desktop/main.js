@@ -3581,6 +3581,8 @@ function applyRenderPrefsAtStartup() {
   }
 }
 if (!secondaryInstance) applyRenderPrefsAtStartup();
+// GPU プロセスの異常が重なると Chromium は WebGL を再起動まで止める（3D Viewer を開き直しても戻らない）。止めさせない。
+app.disableDomainBlockingFor3DAPIs();
 
 // GPU を付けて起動したあとの見張り（フェイルセーフ）。軽い処理だけ行う（状態ファイルを書いて起動し直すだけ）。
 //   - GPU プロセスが使えなくなったら、failed を書いて 1 回だけ OS の既定で起動し直す（起動し直した側は failed を見て付けない）

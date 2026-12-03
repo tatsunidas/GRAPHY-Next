@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n/i18n";
 
 const submitted: Record<string, unknown>[] = [];
+// 見積もりの偽物。既定は短い（確認なしで始まる）。テストごとに差し替える。
+const est = { ms: 30_000, fail409: false, calls: 0 };
 
 vi.mock("../api", () => ({
   fetchSeries: vi.fn(async () => [
@@ -20,6 +22,14 @@ vi.mock("../api", () => ({
     { seriesInstanceUid: "1.PETIMG", seriesNumber: 4, modality: "PT", seriesDescription: "PET", sopClassUid: "1.2.840.10008.5.1.4.1.1.128" },
   ]),
   fetchSeriesLayout: vi.fn(async () => ({ nC: 1, nT: 1 })),
+  estimateTextureMap: vi.fn(async () => {
+    est.calls++;
+    if (est.fail409) {
+      const { HttpError } = await import("../http");
+      throw new HttpError("busy", 409);
+    }
+    return { windows: 481874, slices: 43, sampleWindows: 80, estimatedMs: est.ms };
+  }),
   submitTextureJob: vi.fn(async (req: Record<string, unknown>) => {
     submitted.push(req);
     return { jobId: "j1", state: "QUEUED", slicesDone: 0, slicesTotal: 0, elapsedMs: 0 };
@@ -63,6 +73,9 @@ async function open(modality: string, uid: string) {
 
 beforeEach(() => {
   submitted.length = 0;
+  est.ms = 30_000;
+  est.fail409 = false;
+  est.calls = 0;
   localStorage.setItem("graphy.locale", "ja");
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -130,5 +143,65 @@ describe("テクスチャのマップのダイアログ: PET の校正", () => {
     await run();
     expect(submitted[0].sourceSeriesUid).toBe("1.CT");
     expect(submitted[0].calibration).toBe("auto");
+  });
+});
+
+describe("テクスチャのマップのダイアログ: 実行前の見積もり", () => {
+  it("短い見積もり（既定）: 確認なしでそのまま投入する", async () => {
+    await open("CT", "1.CT");
+    await run();
+    expect(est.calls).toBe(1);
+    expect(q("texture-confirm-long")).toBeNull();
+    expect(submitted).toHaveLength(1);
+  });
+
+  it("長い見積もり: 確認欄に窓数と分数が出て、投入していない。［やめる］で投入されない", async () => {
+    est.ms = 90_000;
+    await open("CT", "1.CT");
+    await run();
+    const box = q("texture-confirm-long");
+    expect(box).not.toBeNull();
+    expect(box!.textContent).toContain("481,874");
+    expect(box!.textContent).toContain("約 2 分"); // 90 秒 → 四捨五入で 2 分
+    expect(submitted).toHaveLength(0);
+    await act(async () => { q("texture-confirm-cancel")!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(q("texture-confirm-long")).toBeNull();
+    expect(submitted).toHaveLength(0);
+  });
+
+  it("長い見積もり: ［この条件で開始］で同じ要求を投入する", async () => {
+    est.ms = 90_000;
+    await open("CT", "1.CT");
+    await run();
+    await act(async () => { q("texture-confirm-start")!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0].sourceSeriesUid).toBe("1.CT");
+    expect(q("texture-confirm-long")).toBeNull();
+  });
+
+  it("ちょうど 60 秒は確認しない（超えたときだけ）", async () => {
+    est.ms = 60_000;
+    await open("CT", "1.CT");
+    await run();
+    expect(q("texture-confirm-long")).toBeNull();
+    expect(submitted).toHaveLength(1);
+  });
+
+  it("確認欄が出たあとに条件を変えると、確認欄が消える（古い見積もりで始めない）", async () => {
+    est.ms = 90_000;
+    await open("CT", "1.CT");
+    await run();
+    expect(q("texture-confirm-long")).not.toBeNull();
+    const target = host.querySelector("select") as HTMLSelectElement;
+    await choose(target, "1.PET");
+    expect(q("texture-confirm-long")).toBeNull();
+  });
+
+  it("409（別の計算が実行中）: 見積もりなしで投入する", async () => {
+    est.fail409 = true;
+    await open("CT", "1.CT");
+    await run();
+    expect(submitted).toHaveLength(1);
+    expect(q("texture-confirm-long")).toBeNull();
   });
 });

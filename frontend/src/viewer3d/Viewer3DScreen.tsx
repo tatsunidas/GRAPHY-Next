@@ -1000,7 +1000,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 {busy ? t("viewer3d.loading") : message}
                 {phase === "error" && (
                   <div style={{ marginTop: 12 }}>
-                    <button style={modeBtn} onClick={retry}>
+                    <button style={modeBtn} onClick={retry} data-testid="viewer3d-retry">
                       {t("viewer3d.retry")}
                     </button>
                   </div>
