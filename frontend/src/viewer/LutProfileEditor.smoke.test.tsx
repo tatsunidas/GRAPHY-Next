@@ -9,7 +9,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n/i18n";
-import { evalShape, grayGradient, profileAt, type BandPalette, type Palette, type PointsShape, type TrapShape, type UserLut } from "./lutProfile";
+import { evalShape, grayPalette, profileAt, type BandPalette, type Palette, type PointsShape, type TrapShape, type UserLut } from "./lutProfile";
 
 const saved: UserLut[] = [];
 
@@ -40,7 +40,7 @@ let last: UserLut | null;
 const q = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
 const state = () =>
   JSON.parse(q("lut-editor-state").textContent!) as {
-    shapes: number; bands: number; sel: number | null; palette: string; bounds: number[]; curve: boolean; points: number; selPt: number; selBand: number;
+    shapes: number; bands: number; sel: number | null; palette: string; bounds: number[]; colors: number[][]; curve: boolean; points: number; selPt: number; selBand: number;
   };
 // プロットの横位置（コンポーネントの定数と同じ: 幅 560・左右の余白 10）
 const px = (v: number) => 10 + ((v - LO) / (HI - LO)) * 540;
@@ -196,27 +196,29 @@ describe("LutProfileEditor（煙テスト）", () => {
     expect((q("lut-save-axis") as HTMLSelectElement).value).toBe("relative");
   });
 
-  it("既存の LUT から色を取ると、なめらかなグラデーション（階段ではない）になる", async () => {
+  it("既存の LUT から色を取ると、なめらかな 8 帯になる（両端の帯は LUT の両端の色）", async () => {
     await open();
     await choose("lut-palette-from", "Jet");
     const st = state();
     expect(st.palette).toBe("gradient");
-    expect(st.bands).toBeGreaterThanOrEqual(2);
-    expect(st.bands).toBeLessThanOrEqual(32);
+    expect(st.bands).toBe(8);
+    expect(st.colors[0]).toEqual([0, 0, 255]); // モックの LUT: r=i, g=0, b=255-i
+    expect(st.colors[7]).toEqual([255, 0, 0]);
   });
 
   // ───────── 2026-12-03 追加 ─────────
 
-  it("色の既定: 適用中の LUT が Grayscale なら黒→白のグラデーション（真っ白ではない）。省略すれば従来どおり白の 1 帯", async () => {
-    await open("HU", grayGradient(LO, HI));
+  it("色の既定: 適用中の LUT が Grayscale なら、黒→白のなめらかな 8 帯（真っ白ではない）。省略すれば従来どおり白の 1 帯", async () => {
+    await open("HU", grayPalette(LO, HI));
     expect(state().palette).toBe("gradient");
-    expect(state().bands).toBe(2);
-    const c0 = last ? last.palette : null; // applyOnOpen=true の既定の呼び出しで届く
-    expect(c0 && "stops" in c0 ? c0.stops[0].color : null).toEqual([0, 0, 0]);
+    expect(state().bands).toBe(8);
+    expect(state().colors[0]).toEqual([0, 0, 0]);
+    expect(state().colors[7]).toEqual([255, 255, 255]);
     await act(async () => root.unmount());
     root = createRoot(host);
     await open("HU");
     expect(state().palette).toBe("bands");
+    expect(state().bands).toBe(1);
   });
 
   it("中央の取っ手（◆）の横ドラッグで、形を保ったまま図形が動く", async () => {
@@ -256,7 +258,7 @@ describe("LutProfileEditor（煙テスト）", () => {
     expect(q("lut-band-selected").textContent).toContain("2/3");
   });
 
-  it("色のモード: 帯 → グラデーションに切り替えても、見た目の色が近い", async () => {
+  it("色のモード: 段 ⇄ なめらかの切り替えで、境界・色（つまみ）は変わらず、何度往復しても増えない", async () => {
     await open();
     await pdbl(px(1000));
     await act(async () => {
@@ -264,12 +266,17 @@ describe("LutProfileEditor（煙テスト）", () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, "#ff0000");
       el.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await choose("lut-palette-mode", "gradient");
-    expect(state().palette).toBe("gradient");
-    expect(last!.palette && "stops" in last!.palette).toBe(true);
-    await choose("lut-palette-mode", "bands");
-    expect(state().palette).toBe("bands");
-    expect(state().bands).toBe(16);
+    const before = { b: state().bounds.slice(), c: JSON.stringify(state().colors), n: state().bands };
+    for (let k = 0; k < 3; k++) {
+      await choose("lut-palette-mode", "gradient");
+      expect(state().palette).toBe("gradient");
+      expect(last!.palette.smooth).toBe(true);
+      await choose("lut-palette-mode", "bands");
+      expect(state().palette).toBe("bands");
+    }
+    expect(state().bounds).toEqual(before.b);
+    expect(JSON.stringify(state().colors)).toBe(before.c);
+    expect(state().bands).toBe(before.n);
   });
 
   it("折れ線モード: 上に張り付いた恒等ランプの右端を、点のドラッグで下げられる（図形では下げられなかった）", async () => {
@@ -338,47 +345,57 @@ describe("LutProfileEditor（煙テスト）", () => {
     expect(state().shapes).toBe(2);
   });
 
-  it("グラデーション → 段 → グラデーションに戻しても色の点は増えず、つまみのドラッグは 1 つの点が動く（重なった組にならない）", async () => {
-    await open("HU", grayGradient(LO, HI));
-    await choose("lut-palette-mode", "bands");
-    expect(state().bands).toBe(16);
-    await choose("lut-palette-mode", "gradient");
-    expect(state().palette).toBe("gradient");
-    expect(state().bands).toBe(16); // 32 点にならない
+  it("なめらか 8 帯: 境界のつまみをドラッグすると、その境界だけが動く（つまみは増えない・重ならない）", async () => {
+    await open("HU", grayPalette(LO, HI));
     const before = state().bounds.slice();
-    const i = 5;
+    expect(before.length).toBe(7);
+    const i = 3;
     const x0 = px(before[i]);
     await pptr("pointerdown", x0);
     await pptr("pointermove", x0 + 20);
     await pptr("pointerup", x0 + 20);
     const after = state().bounds;
-    expect(after.length).toBe(16); // 増えない
-    expect(after[i] - before[i]).toBeGreaterThan(100); // 20 px ≒ 148 動く
-    expect(after.filter((_, k) => k !== i)).toEqual(before.filter((_, k) => k !== i)); // 他の点は動かない
+    expect(after.length).toBe(7);
+    expect(after[i] - before[i]).toBeGreaterThan(100); // 20 px ≒ 148
+    expect(after.filter((_, k) => k !== i)).toEqual(before.filter((_, k) => k !== i));
+    expect(state().bands).toBe(8);
   });
 
-  it("グラデーションのつまみの上でダブルクリックしても点は増えない。点の無い所のダブルクリックは足す（従来どおり）", async () => {
-    await open("HU", grayGradient(LO, HI));
-    await choose("lut-palette-mode", "bands");
-    await choose("lut-palette-mode", "gradient");
+  it("なめらか: 帯の中央のつかみのドラッグで、帯が幅を保って動く。色（中心の色）はその帯のまま", async () => {
+    await open("HU", grayPalette(LO, HI));
+    const before = state().bounds.slice();
+    const colors = JSON.stringify(state().colors);
+    // 帯 4 = [bounds[3], bounds[4]]。中央をつかんで +20 px
+    const cx = px((before[3] + before[4]) / 2);
+    await pptr("pointerdown", cx);
+    await pptr("pointermove", cx + 20);
+    await pptr("pointerup", cx + 20);
+    const after = state().bounds;
+    const dx = after[3] - before[3];
+    expect(dx).toBeGreaterThan(100);
+    expect(after[4] - before[4]).toBeCloseTo(dx, 6);
+    expect(after[4] - after[3]).toBeCloseTo(before[4] - before[3], 6);
+    expect(JSON.stringify(state().colors)).toBe(colors);
+    expect(state().bands).toBe(8);
+  });
+
+  it("境界の上・近くでダブルクリックしても帯は増えない。境界の無い所のダブルクリックは帯を割る（従来どおり）", async () => {
+    await open("HU", grayPalette(LO, HI));
     const b = state().bounds.slice();
-    expect(state().bands).toBe(16);
-    await pdbl(px(b[5])); // つまみの真上
-    await pdbl(px(b[5]) + 6); // つまみの近く
-    expect(state().bands).toBe(16);
-    await pdbl(px((b[2] + b[3]) / 2)); // つまみの間
-    expect(state().bands).toBe(17);
+    await pdbl(px(b[2])); // 境界の真上
+    await pdbl(px(b[2]) + 6); // 境界の近く
+    expect(state().bands).toBe(8);
+    await pdbl(px((b[2] + b[3]) / 2) - 15); // 帯の中（境界から 8 px 以上離れた所）
+    expect(state().bands).toBe(9);
   });
 
-  it("つまみをドラッグした直後のダブルクリック（つかみ直し）でも、点は増えない", async () => {
-    await open("HU", grayGradient(LO, HI));
-    await pdbl(px(2000)); // 点を 3 つにする（真ん中）
-    expect(state().bands).toBe(3);
-    const x0 = px(state().bounds[1]);
+  it("境界をドラッグした直後のダブルクリック（つかみ直し）でも、帯は増えない", async () => {
+    await open("HU", grayPalette(LO, HI));
+    const x0 = px(state().bounds[3]);
     await pptr("pointerdown", x0);
     await pptr("pointermove", x0 + 30);
     await pptr("pointerup", x0 + 30);
-    await pdbl(x0 + 200); // つまみから離れた所でも、ドラッグの直後のダブルクリックは足さない
-    expect(state().bands).toBe(3);
+    await pdbl(px(HI - 200)); // 境界から離れた所でも、ドラッグの直後のダブルクリックは割らない
+    expect(state().bands).toBe(8);
   });
 });

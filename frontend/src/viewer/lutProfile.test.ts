@@ -1,21 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   PRESET_KINDS,
-  addStop,
-  bandsFromLut,
+  bandCenters,
   flattenShapes,
-  grayGradient,
-  isGradient,
-  moveStop,
+  grayPalette,
+  setSmooth,
   pchipSlopes,
-  removeStop,
-  setStopColor,
   shiftBand,
-  toBands,
-  toGradient,
   type BandPalette,
-  type GradientPalette,
-  type Palette,
   MAX_SERIALIZED_CHARS,
   colorAt,
   ctfPoints3D,
@@ -294,17 +286,19 @@ describe("色帯", () => {
     expect(p.colors.length).toBe(2);
     expect(removeBand(p0, 0)).toBe(p0);
   });
-  it("256 段の LUT から n 帯を作る", () => {
+  it("256 段の LUT から 8 帯のなめらかな色を作る: 中間の帯は中心の値、両端の帯は LUT の両端", () => {
     const lut = {
       r: Array.from({ length: 256 }, (_, i) => i),
       g: Array.from({ length: 256 }, () => 0),
-      b: Array.from({ length: 256 }, () => 255),
+      b: Array.from({ length: 256 }, (_, i) => 255 - i),
     };
-    const p = bandsFromLut(lut, 0, 1600, 16);
-    expect(p.colors.length).toBe(16);
-    expect(p.bounds.length).toBe(15);
-    expect(p.bounds[0]).toBe(100);
-    expect(p.colors[15][0]).toBeGreaterThan(p.colors[0][0]);
+    const p = paletteFromLut(lut, 0, 1600);
+    expect(p.smooth).toBe(true);
+    expect(p.colors.length).toBe(8);
+    expect(p.bounds).toEqual([200, 400, 600, 800, 1000, 1200, 1400]);
+    expect(p.colors[0]).toEqual([0, 0, 255]); // 両端の帯は LUT の両端（0・255）
+    expect(p.colors[7]).toEqual([255, 0, 0]);
+    expect(p.colors[3]).toEqual([Math.round((3.5 / 8) * 255), 0, 255 - Math.round((3.5 / 8) * 255)]); // 帯の中心の位置の値
   });
 });
 
@@ -345,11 +339,11 @@ describe("レンダラ向けの出力", () => {
     expect(at(900, 1)).toBe(1);
     expect(at(-500, 2)).toBe(0);
     // グレースケールと同じ: 色が黒→白、階調が恒等 → 出力 = 入力の割合
-    const gray = defaultLut("g", 0, 1000, { mode: "absolute", unit: "" }, grayGradient(0, 1000));
+    const gray = defaultLut("g", 0, 1000, { mode: "absolute", unit: "" }, grayPalette(0, 1000));
     const g = rgbPoints2D(gray, 0, 1000);
     for (let i = 0; i < g.length; i += 4) {
-      expect(g[i + 1]).toBeCloseTo(g[i], 2);
-      expect(g[i + 2]).toBeCloseTo(g[i], 2);
+      expect(Math.abs(g[i + 1] - g[i])).toBeLessThanOrEqual(0.063); // 8 帯の近似（端から 3/16 で最大 16/255）。2 乗なら 0.25 ずれる
+      expect(g[i + 2]).toBeCloseTo(g[i + 1], 9);
     }
   });
   it("3D: 色関数は帯の色だけ（プロファイルを含まない）、不透明度はプロファイル", () => {
@@ -544,100 +538,109 @@ describe("スプライン（PCHIP）", () => {
   });
 });
 
-describe("グラデーションの色", () => {
-  const g: GradientPalette = { mode: "gradient", stops: [{ x: 0, color: [0, 0, 0] }, { x: 100, color: [200, 100, 0] }, { x: 200, color: [200, 100, 255] }] };
-  it("停止点の間を線形補間し、両端の外は端の色", () => {
-    expect(colorAt(g, -50)).toEqual([0, 0, 0]);
-    expect(colorAt(g, 50)).toEqual([100, 50, 0]);
-    expect(colorAt(g, 150)).toEqual([200, 100, 128]);
-    expect(colorAt(g, 999)).toEqual([200, 100, 255]);
+describe("なめらかな色（各帯の中心に色を置き、中心の間をつなぐ）", () => {
+  // 範囲 0〜800、境界 [200, 600]: 帯 0=[0,200]・帯 1=[200,600]・帯 2=[600,800]。中心は 100・400・700
+  const lo = 0;
+  const hi = 800;
+  const sm: BandPalette = { bounds: [200, 600], colors: [[0, 0, 0], [200, 100, 0], [200, 100, 255]], smooth: true };
+  it("帯の中心 = 左右の端の中点（両端の帯は範囲の端が外側の端）", () => {
+    expect(bandCenters(sm, lo, hi)).toEqual([100, 400, 700]);
+    expect(bandCenters({ bounds: [], colors: [[1, 1, 1]] }, 10, 50)).toEqual([30]);
+    expect(bandCenters({ bounds: [-5, 999], colors: [[1, 1, 1], [2, 2, 2], [3, 3, 3]] }, 0, 100)).toEqual([0, 50, 100]); // 範囲外の境界は端へ丸める
   });
-  it("Grayscale の LUT は 2 点（黒→白）のグラデーションになる。Jet 風の折れ線は 32 点以内で、各成分の誤差が小さい", () => {
-    const ramp = Array.from({ length: 256 }, (_, i) => i);
-    const gray = paletteFromLut({ r: ramp, g: ramp, b: ramp }, -1000, 3000);
-    expect(isGradient(gray)).toBe(true);
-    expect(gray.stops.length).toBe(2);
-    expect(gray.stops[0]).toEqual({ x: -1000, color: [0, 0, 0] });
-    expect(gray.stops[1]).toEqual({ x: 3000, color: [255, 255, 255] });
-    // 青→シアン→緑→黄→赤（Jet 風）
-    const tri = (i: number, c: number) => Math.round(255 * Math.max(0, Math.min(1, 1.5 - Math.abs(4 * (i / 255) - c))));
-    const jet = { r: ramp.map((i) => tri(i, 3)), g: ramp.map((i) => tri(i, 2)), b: ramp.map((i) => tri(i, 1)) };
-    const p = paletteFromLut(jet, 0, 255);
-    expect(p.stops.length).toBeGreaterThan(4);
-    expect(p.stops.length).toBeLessThanOrEqual(32);
-    for (let i = 0; i < 256; i++) {
-      const c = colorAt(p, i);
-      expect(Math.abs(c[0] - jet.r[i])).toBeLessThanOrEqual(4);
-      expect(Math.abs(c[1] - jet.g[i])).toBeLessThanOrEqual(4);
-      expect(Math.abs(c[2] - jet.b[i])).toBeLessThanOrEqual(4);
-    }
+  it("中心の色は帯の色。中心の間は線形補間。両端の中心より外は一定", () => {
+    expect(colorAt(sm, 100, lo, hi)).toEqual([0, 0, 0]);
+    expect(colorAt(sm, 400, lo, hi)).toEqual([200, 100, 0]);
+    expect(colorAt(sm, 700, lo, hi)).toEqual([200, 100, 255]);
+    expect(colorAt(sm, 250, lo, hi)).toEqual([100, 50, 0]); // 100〜400 の中点
+    expect(colorAt(sm, 550, lo, hi)).toEqual([200, 100, 128]); // 400〜700 の中点
+    expect(colorAt(sm, -50, lo, hi)).toEqual([0, 0, 0]); // 両端の中心より外は一定
+    expect(colorAt(sm, 50, lo, hi)).toEqual([0, 0, 0]);
+    expect(colorAt(sm, 799, lo, hi)).toEqual([200, 100, 255]);
   });
-  it("3D の色関数は停止点どおり、2D の階調 LUT は 色( 階調 ) の折れ線近似（誤差 < 0.02）", () => {
-    const lut: UserLut = { ...defaultLut("g", 0, 200, { mode: "absolute", unit: "" }, g), shapes: [trap({ x0: 20, x1: 60, x2: 140, x3: 180 })] };
-    const c = ctfPoints3D(lut, 0, 200);
-    expect(c.filter((_, i) => i % 4 === 0)).toEqual([0, 100, 200]);
-    const a = rgbPoints2D(lut, 0, 200);
+  it("段のとき（smooth が偽）は帯ごとに一定。範囲を渡さないなめらかは段として扱う", () => {
+    const step = setSmooth(sm, false);
+    expect(colorAt(step, 150, lo, hi)).toEqual([0, 0, 0]);
+    expect(colorAt(step, 250, lo, hi)).toEqual([200, 100, 0]);
+    expect(colorAt(sm, 250)).toEqual([200, 100, 0]);
+  });
+  it("段 ⇄ なめらかの切り替えは、境界・色（つまみ）を変えない（何度往復しても）", () => {
+    let p: BandPalette = sm;
+    for (let k = 0; k < 5; k++) p = setSmooth(setSmooth(p, false), true);
+    expect(p).toEqual(sm);
+    expect(setSmooth(sm, false).bounds).toBe(sm.bounds);
+    expect(setSmooth(sm, false).colors).toBe(sm.colors);
+  });
+  it("帯を動かすと中心が動き、色がそれに追従する。分割・削除・境界の移動・色の変更でもなめらかのまま", () => {
+    const moved = shiftBand(sm, 1, 100) as BandPalette; // 帯 1 = [200,600] → [300,700]
+    expect(moved.smooth).toBe(true);
+    expect(bandCenters(moved, lo, hi)).toEqual([150, 500, 750]);
+    expect(colorAt(moved, 500, lo, hi)).toEqual([200, 100, 0]); // 中心が動いた先で、その帯の色
+    for (const q of [splitBand(sm, 300), removeBand(sm, 1), moveBound(sm, 0, 250), setBandColor(sm, 0, [9, 9, 9])]) expect(q.smooth).toBe(true);
+  });
+  it("3D の色関数は帯の中心に点を置く（vtk の線形補間と一致）。2D の階調 LUT は 色( 階調 ) の折れ線近似（誤差 < 0.02）", () => {
+    const lut: UserLut = { ...defaultLut("g", lo, hi, { mode: "absolute", unit: "" }, sm), shapes: [trap({ x0: 80, x1: 240, x2: 560, x3: 720 })] };
+    const c = ctfPoints3D(lut, lo, hi);
+    expect(c.filter((_, i) => i % 4 === 0)).toEqual([0, 100, 400, 700, 800]);
+    const a = rgbPoints2D(lut, lo, hi);
     const pts = (k: number) => Array.from({ length: a.length / 4 }, (_, i) => ({ x: a[i * 4], y: a[i * 4 + k] }));
-    for (let x = 0; x <= 200; x += 1.7) {
-      const col = colorAt(g, profileAt(lut.shapes, x) * 200);
-      for (let k = 0; k < 3; k++) expect(Math.abs(lerpAt(pts(k + 1), x / 200) - col[k] / 255)).toBeLessThan(0.02);
+    for (let x = 0; x <= hi; x += 1.7) {
+      const col = colorAt(sm, profileAt(lut.shapes, x) * hi, lo, hi);
+      for (let k = 0; k < 3; k++) expect(Math.abs(lerpAt(pts(k + 1), x / hi) - col[k] / 255)).toBeLessThan(0.02);
     }
   });
-  it("停止点の追加・移動・色・削除（2 点は残す）。移動は両隣を越えない", () => {
-    let p = grayGradient(0, 100);
-    p = addStop(p, 50);
-    expect(p.stops.map((q) => q.x)).toEqual([0, 50, 100]);
-    expect(p.stops[1].color).toEqual([128, 128, 128]); // 追加した所の色は、その位置の色
-    expect(moveStop(p, 1, 500).stops[1].x).toBe(100);
-    expect(moveStop(p, 1, -500).stops[1].x).toBe(0);
-    expect(setStopColor(p, 1, [1, 2, 3]).stops[1].color).toEqual([1, 2, 3]);
-    p = removeStop(removeStop(p, 1), 0);
-    expect(p.stops.length).toBe(2); // 2 点より減らない
+  it("Grayscale（恒等の階調）: 本物のグレースケールとの差は、端から 1.5/n の範囲だけ。両端は黒・白のまま", () => {
+    const g = grayPalette(0, 1000);
+    expect(colorAt(g, 0, 0, 1000)).toEqual([0, 0, 0]);
+    expect(colorAt(g, 1000, 0, 1000)).toEqual([255, 255, 255]);
+    let worst = 0;
+    let worstInner = 0;
+    for (let x = 0; x <= 1000; x += 5) {
+      const d = Math.abs(colorAt(g, x, 0, 1000)[0] - (x / 1000) * 255);
+      worst = Math.max(worst, d);
+      if (x >= 3 * (1000 / 16) + 1 && x <= 1000 - 3 * (1000 / 16) - 1) worstInner = Math.max(worstInner, d);
+    }
+    expect(worst).toBeLessThanOrEqual(16.1); // 8 帯で最大 16/255
+    expect(worstInner).toBeLessThanOrEqual(1); // 端から 3/16 より内側は、ほぼ一致（丸め）
   });
-  it("帯 → グラデーション: 帯ごとに色の点が 1 つ（帯の中央）。重なった点の組にならない。帯の中央の色は保たれる", () => {
-    const bands: BandPalette = { bounds: [100], colors: [[255, 0, 0], [0, 0, 255]] };
-    const gr = toGradient(bands, 0, 200);
-    expect(gr.stops.map((q) => q.x)).toEqual([50, 150]);
-    expect(colorAt(gr, 50)).toEqual([255, 0, 0]);
-    expect(colorAt(gr, 150)).toEqual([0, 0, 255]);
-    expect(colorAt(gr, 100)).toEqual([128, 0, 128]); // 切れ目は混ざる
-    // 16 帯 → 16 点。点どうしの間隔が帯の幅（広がっていて、ほぼ重ならない）
-    const g16 = toBands(grayGradient(0, 1600), 0, 1600, 16);
-    const s16 = toGradient(g16, 0, 1600).stops;
-    expect(s16.length).toBe(16);
-    for (let i = 1; i < s16.length; i++) expect(s16[i].x - s16[i - 1].x).toBeCloseTo(100, 9);
-    // 帯 → グラデーション → 帯 → グラデーションを繰り返しても、点が増えない
-    let cur: Palette = g16;
-    for (let k = 0; k < 4; k++) cur = toBands(toGradient(cur, 0, 1600), 0, 1600, 16);
-    expect(toGradient(cur, 0, 1600).stops.length).toBe(16);
-    expect(toGradient({ bounds: [], colors: [[9, 9, 9]] }, 0, 10).stops.length).toBe(2); // 1 帯だけでも 2 点以上
-    const back = toBands(grayGradient(0, 160), 0, 160, 16);
-    expect(back.colors.length).toBe(16);
-    expect(back.colors[0][0]).toBeLessThan(back.colors[15][0]);
-    expect(toBands(bands, 0, 200)).toBe(bands);
-    expect(toGradient(gr, 0, 200)).toBe(gr);
-  });
-  it("書き出して読み戻せる。壊れたグラデーションは null（負例）", () => {
-    const l: UserLut = { ...defaultLut("gr", 0, 100, { mode: "absolute", unit: "HU" }, grayGradient(0, 100)), id: "abcd1234" };
+  it("書き出して読み戻せる（smooth の印）。段は印が付かない。壊れた値は null", () => {
+    const l: UserLut = { ...defaultLut("sm", 0, 100, { mode: "absolute", unit: "HU" }, grayPalette(0, 100)), id: "abcd1234" };
     const text = serializeUserLut(l);
-    expect(JSON.parse(text).b).toBeUndefined();
+    expect(JSON.parse(text).sm).toBe(1);
     expect(parseUserLut(text)!.palette).toEqual(l.palette);
+    const step = serializeUserLut({ ...l, palette: setSmooth(l.palette, false) });
+    expect(JSON.parse(step).sm).toBeUndefined();
+    expect(parseUserLut(step)!.palette.smooth).toBeUndefined();
     const bad = (mut: (o: any) => void) => {
       const o = JSON.parse(text);
       mut(o);
       return parseUserLut(JSON.stringify(o));
     };
     expect(bad(() => {})).not.toBeNull();
-    expect(bad((o) => (o.g = [[0, 0, 0, 0]]))).toBeNull(); // 1 点
-    expect(bad((o) => (o.g = [[5, 0, 0, 0], [1, 1, 1, 1]]))).toBeNull(); // x が逆順
-    expect(bad((o) => (o.g[0][1] = 300))).toBeNull(); // 色が範囲外
-    expect(bad((o) => (o.g = Array.from({ length: 33 }, (_, i) => [i, 0, 0, 0])))).toBeNull(); // 多すぎる
+    expect(bad((o) => (o.c = o.c.slice(1)))).toBeNull();
+    expect(bad((o) => (o.b = [200, 100]))).toBeNull();
   });
-  it("絶対⇄相対の換算がグラデーションの停止点にも効く", () => {
-    const l = defaultLut("r", 0, 1000, { mode: "absolute", unit: "HU" }, grayGradient(0, 1000));
+  it("旧形式（#812 のグラデーションの色の点 `g`）は、点の中間を境界にした、なめらかな帯として読める", () => {
+    const l = defaultLut("old", 0, 100, { mode: "absolute", unit: "HU" });
+    const o = JSON.parse(serializeUserLut({ ...l, id: "abcd1234" }));
+    delete o.b;
+    delete o.c;
+    o.g = [[0, 0, 0, 0], [50, 100, 100, 100], [100, 255, 255, 255]];
+    const p = parseUserLut(JSON.stringify(o))!.palette;
+    expect(p.smooth).toBe(true);
+    expect(p.bounds).toEqual([25, 75]);
+    expect(p.colors).toEqual([[0, 0, 0], [100, 100, 100], [255, 255, 255]]);
+    o.g = [[0, 0, 0, 0]];
+    expect(parseUserLut(JSON.stringify(o))).toBeNull(); // 1 点は不正
+    o.g = [[5, 0, 0, 0], [1, 1, 1, 1]];
+    expect(parseUserLut(JSON.stringify(o))).toBeNull(); // 逆順
+  });
+  it("絶対⇄相対の換算がなめらかの境界にも効き、印は保たれる", () => {
+    const l = defaultLut("r", 0, 1000, { mode: "absolute", unit: "HU" }, grayPalette(0, 1000));
     const rel = toRelative(l, 0, 1000);
-    expect((rel.palette as GradientPalette).stops.map((q) => q.x)).toEqual([0, 1]);
-    expect(previewRange(l)).toEqual([-100, 1100]);
+    expect(rel.palette.smooth).toBe(true);
+    expect(rel.palette.bounds[0]).toBeCloseTo(0.125, 12);
+    expect(previewRange(l)).toEqual([-100, 1100]); // 図形（0〜1000）と境界を含む範囲に 10% の余白
   });
 });
 
@@ -705,7 +708,7 @@ describe("flattenShapes（折れ線化）", () => {
 
 describe("defaultLut の色", () => {
   it("色を渡すとそれになり、省略すると白の 1 帯", () => {
-    expect((defaultLut("a", 0, 10, { mode: "relative" }, grayGradient(0, 10)).palette as Palette).mode).toBe("gradient");
+    expect(defaultLut("a", 0, 10, { mode: "relative" }, grayPalette(0, 10)).palette.smooth).toBe(true);
     expect(defaultLut("a", 0, 10, { mode: "relative" }).palette).toEqual({ bounds: [], colors: [[255, 255, 255]] });
   });
 });
