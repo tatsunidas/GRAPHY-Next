@@ -3295,7 +3295,7 @@ export function Viewer2D({
           loadLutContext(
             scope === "series" ? [...imageIdsRef.current] : [imageIdsRef.current[indexRef.current]].filter(Boolean),
             onProgress,
-          ),
+          ).then((c) => (c ? { ...c, baseLut: lutDataRef.current } : c)),
         onApplyUserLut: applyUserLut,
         current: userLutRef.current?.lut ?? null,
       }}

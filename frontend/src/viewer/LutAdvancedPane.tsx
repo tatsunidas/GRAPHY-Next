@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { LutContext } from "./lutContext";
 import { LutProfileEditor } from "./LutProfileEditor";
-import { resolveAbsolute, type UserLut } from "./lutProfile";
+import { grayGradient, paletteFromLut, resolveAbsolute, type UserLut } from "./lutProfile";
 import { useUserLuts } from "./userLutStore";
 
 export interface LutAdvancedConfig {
@@ -83,6 +83,12 @@ export function LutAdvancedPane({ config }: { config: LutAdvancedConfig }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editId, userLuts, ctx]);
 
+  // 色の既定 = 適用中の組み込み LUT（Grayscale なら黒→白のグラデーション）
+  const basePalette = useMemo(
+    () => (ctx ? (ctx.baseLut ? paletteFromLut(ctx.baseLut, ctx.lo, ctx.hi) : grayGradient(ctx.lo, ctx.hi)) : undefined),
+    [ctx],
+  );
+
   return (
     <div data-testid="lut-advanced" style={{ padding: "8px 16px", overflowY: "auto" }}>
       <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 6, flexWrap: "wrap" }}>
@@ -124,6 +130,7 @@ export function LutAdvancedPane({ config }: { config: LutAdvancedConfig }) {
           range={{ lo: ctx.lo, hi: ctx.hi, unit: ctx.unit }}
           histogram={ctx.histogram}
           initial={initial}
+          basePalette={basePalette}
           applyOnOpen={config.applyOnOpen}
           onChange={onChange}
         />

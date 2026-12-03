@@ -9,7 +9,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n/i18n";
-import { profileAt, type BandPalette, type TrapShape, type UserLut } from "./lutProfile";
+import { evalShape, grayGradient, profileAt, type BandPalette, type Palette, type PointsShape, type TrapShape, type UserLut } from "./lutProfile";
 
 const saved: UserLut[] = [];
 
@@ -46,6 +46,9 @@ const state = () =>
 const px = (v: number) => 10 + ((v - LO) / (HI - LO)) * 540;
 const py = (o: number) => 10 + (1 - o) * 204;
 
+const pptr = (type: string, x: number) =>
+  act(async () => void q("lut-editor-palette").dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: 20, button: 0 })));
+const pdbl = (x: number) => act(async () => void q("lut-editor-palette").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: x, clientY: 20 })));
 const click = (id: string) => act(async () => void q(id).dispatchEvent(new MouseEvent("click", { bubbles: true })));
 const ptr = (type: string, x: number, y: number) =>
   act(async () => void q("lut-editor-canvas").dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 })));
@@ -65,7 +68,7 @@ async function choose(id: string, value: string) {
   });
 }
 
-async function open(unit = "HU") {
+async function open(unit = "HU", basePalette?: Palette) {
   last = null;
   await act(async () => {
     root.render(
@@ -75,6 +78,7 @@ async function open(unit = "HU") {
         createElement(LutProfileEditor, {
           mode: "tone",
           range: { lo: LO, hi: HI, unit },
+          basePalette,
           histogram: { counts: Array.from({ length: 64 }, (_, i) => i * i), min: LO, max: HI },
           onChange: (l: UserLut) => {
             last = l;
@@ -199,5 +203,138 @@ describe("LutProfileEditor（煙テスト）", () => {
     expect(st.palette).toBe("gradient");
     expect(st.bands).toBeGreaterThanOrEqual(2);
     expect(st.bands).toBeLessThanOrEqual(32);
+  });
+
+  // ───────── 2026-12-03 追加 ─────────
+
+  it("色の既定: 適用中の LUT が Grayscale なら黒→白のグラデーション（真っ白ではない）。省略すれば従来どおり白の 1 帯", async () => {
+    await open("HU", grayGradient(LO, HI));
+    expect(state().palette).toBe("gradient");
+    expect(state().bands).toBe(2);
+    const c0 = last ? last.palette : null; // applyOnOpen=true の既定の呼び出しで届く
+    expect(c0 && "stops" in c0 ? c0.stops[0].color : null).toEqual([0, 0, 0]);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await open("HU");
+    expect(state().palette).toBe("bands");
+  });
+
+  it("中央の取っ手（◆）の横ドラッグで、形を保ったまま図形が動く", async () => {
+    await open();
+    await click("lut-add-triangle"); // 山 1000・足 200〜1800
+    await ptr("pointerdown", px(1000), py(0.5));
+    await ptr("pointermove", px(1500), py(0.5));
+    await ptr("pointerup", px(1500), py(0.5));
+    const t = last!.shapes[1] as TrapShape;
+    expect(t.x1).toBeCloseTo(1500, 0);
+    expect(t.x0).toBeCloseTo(700, 0);
+    expect(t.x3).toBeCloseTo(2300, 0);
+    expect(t.height).toBe(1); // 縦には動かさない
+  });
+
+  it("選択中の帯が文字で分かる。帯の中央のドラッグで、幅を保って左右に動く", async () => {
+    await open();
+    await pdbl(px(300));
+    await pdbl(px(800));
+    expect(state().bands).toBe(3);
+    await pptr("pointerdown", px(1500)); // 帯 3 を選ぶ（中央のつかみから離れた位置）
+    await pptr("pointerup", px(1500));
+    expect(q("lut-band-selected").textContent).toContain("3/3");
+    await pptr("pointerdown", px(100));
+    await pptr("pointerup", px(100));
+    expect(q("lut-band-selected").textContent).toContain("1/3");
+    // 帯 2 = [300,800]。中央（550）をつかんで +20 px 動かす
+    const before = (last!.palette as BandPalette).bounds.slice();
+    await pptr("pointerdown", px(550));
+    await pptr("pointermove", px(550) + 20);
+    await pptr("pointerup", px(550) + 20);
+    const after = (last!.palette as BandPalette).bounds;
+    const dx = after[0] - before[0];
+    expect(dx).toBeGreaterThan(100); // 20 px ≒ 148（4000 ÷ 540 × 20）
+    expect(after[1] - before[1]).toBeCloseTo(dx, 6); // 両側の境界が同じだけ動く
+    expect(after[1] - after[0]).toBeCloseTo(before[1] - before[0], 6); // 幅が保たれる
+    expect(q("lut-band-selected").textContent).toContain("2/3");
+  });
+
+  it("色のモード: 帯 → グラデーションに切り替えても、見た目の色が近い", async () => {
+    await open();
+    await pdbl(px(1000));
+    await act(async () => {
+      const el = q("lut-band-color") as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, "#ff0000");
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await choose("lut-palette-mode", "gradient");
+    expect(state().palette).toBe("gradient");
+    expect(last!.palette && "stops" in last!.palette).toBe(true);
+    await choose("lut-palette-mode", "bands");
+    expect(state().palette).toBe("bands");
+    expect(state().bands).toBe(16);
+  });
+
+  it("折れ線モード: 上に張り付いた恒等ランプの右端を、点のドラッグで下げられる（図形では下げられなかった）", async () => {
+    await open();
+    expect(profileAt(last!.shapes, HI)).toBe(1); // 右端は 1 に張り付いている
+    await click("lut-mode-curve");
+    expect(state().curve).toBe(true);
+    expect(q("lut-curve-panel")).not.toBeNull();
+    expect((host.querySelector('[data-testid="lut-add-triangle"]'))).toBeNull(); // 図形の追加は出ない
+    expect(state().points).toBeGreaterThanOrEqual(2);
+    // 右端の点（HI, 1）を y=0 までドラッグ
+    await ptr("pointerdown", px(HI), py(1));
+    await ptr("pointermove", px(HI), py(0));
+    await ptr("pointerup", px(HI), py(0));
+    expect(profileAt(last!.shapes, HI)).toBeCloseTo(0, 6);
+    // 反対の端（LO, 0）は変わらない
+    expect(profileAt(last!.shapes, LO)).toBeCloseTo(0, 6);
+  });
+
+  it("折れ線モード: 曲線の線上を押すと点が増え、そのままドラッグで動く。右クリックで削除。スプラインに切り替えられる", async () => {
+    await open();
+    await click("lut-mode-curve");
+    const n0 = state().points;
+    // 線上（x=1000, y=0.5）を押して、y=0.9 までドラッグ
+    await ptr("pointerdown", px(1000), py(0.5));
+    expect(state().points).toBe(n0 + 1);
+    await ptr("pointermove", px(1000), py(0.9));
+    await ptr("pointerup", px(1000), py(0.9));
+    expect(profileAt(last!.shapes, 1000)).toBeCloseTo(0.9, 1);
+    // スプライン
+    expect((q("lut-curve-spline") as HTMLInputElement).disabled).toBe(false);
+    await click("lut-curve-spline");
+    expect((last!.shapes[0] as PointsShape).spline).toBe(true);
+    // 制御点は必ず通る
+    expect(evalShape(last!.shapes[0], 1000)).toBeCloseTo(0.9, 1);
+    // 右クリックで削除（その点の上で）
+    const ctxmenu = (x: number, y: number) =>
+      act(async () => void q("lut-editor-canvas").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 2 })));
+    await ctxmenu(px(1000), py(0.9));
+    expect(state().points).toBe(n0);
+    // 曲線から離れた所のダブルクリックで、その位置に点を足す
+    const dbl = (x: number, y: number) => act(async () => void q("lut-editor-canvas").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: x, clientY: y })));
+    await dbl(px(2500), py(0.1));
+    expect(state().points).toBe(n0 + 1);
+  });
+
+  it("折れ線モード: 点の数値（x・y）で編集でき、図形に戻すと切替前の図形になる。元に戻すでも図形に戻る", async () => {
+    await open();
+    await click("lut-add-triangle");
+    expect(state().shapes).toBe(2);
+    await click("lut-mode-curve");
+    expect(state().shapes).toBe(1);
+    await typeNumber("lut-field-point-y", 0.5);
+    expect((last!.shapes[0] as PointsShape).pts[0].y).toBeCloseTo(0.5, 9);
+    // 図形に戻す（確認 → はい）
+    await click("lut-mode-shape");
+    expect(q("lut-leave-confirm")).not.toBeNull();
+    await click("lut-leave-yes");
+    expect(state().curve).toBe(false);
+    expect(state().shapes).toBe(2);
+    // もう一度折れ線にして、元に戻す
+    await click("lut-mode-curve");
+    expect(state().curve).toBe(true);
+    await click("lut-undo");
+    expect(state().curve).toBe(false);
+    expect(state().shapes).toBe(2);
   });
 });
