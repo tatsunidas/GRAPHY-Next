@@ -2729,8 +2729,6 @@ export const en: Record<string, string> = {
   "lutEditor.tabAdvanced": "Advanced",
   "lutEditor.close": "Close",
   "lutEditor.userApplyFailed": "Cannot apply this LUT",
-  "lutEditor.centerSelected": "Selected: color point {{i}}/{{n}} ({{x}})",
-  "lutEditor.removeCenter": "Delete this color point",
   "lutEditor.paletteAuto": "Treat as bands",
   "lutEditor.paletteAutoHint": "Drop the exact color positions and use band midpoints as the color centers (positions become approximate)",
   "lutEditor.stampInterval": "Interval: {{from}} – {{to}}",

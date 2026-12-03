@@ -49,6 +49,9 @@ const py = (o: number) => 10 + (1 - o) * 204;
 
 const pptr = (type: string, x: number) =>
   act(async () => void q("lut-editor-palette").dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: 20, button: 0 })));
+// 色の中心の▲の行（帯の下）
+const pptrTri = (type: string, x: number) =>
+  act(async () => void q("lut-editor-palette").dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: 36, button: 0 })));
 const pdbl = (x: number) => act(async () => void q("lut-editor-palette").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: x, clientY: 20 })));
 const click = (id: string) => act(async () => void q(id).dispatchEvent(new MouseEvent("click", { bubbles: true })));
 const ptr = (type: string, x: number, y: number) =>
@@ -544,43 +547,77 @@ describe("LutProfileEditor（煙テスト）", () => {
     expect((st as unknown as { centers: number[] }).centers).toEqual([-3024, -16.4458, 641.385, 3071]);
     expect(st.colors[1]).toEqual([186, 65, 77]);
     expect(q("lut-palette-auto")).not.toBeNull();
-    expect(q("lut-band-selected").textContent).toContain("色の点 1/4");
+    expect(q("lut-band-selected").textContent).toContain("1/4");
   });
 
-  it("色の点（中心）のつまみをドラッグすると、その中心だけが動く（色は変わらない・点は増えない）", async () => {
+  it("プリセット由来の色（なめらかのまま）でも、いつもの帯の操作ができる: 境界のドラッグで幅が変わり、中心が追従する", async () => {
     await open("HU", undefined, boneLut());
-    const before = (state() as unknown as { centers: number[] }).centers.slice();
-    // 範囲外の中心（-3024・3071）はつかめないので、範囲内の 2 番目（-16.4458）を +20 px
-    const x0 = px(before[1]);
+    const st0 = state() as unknown as { centers: number[]; bounds: number[] };
+    const c0 = st0.centers.slice();
+    const b0 = st0.bounds.slice();
+    expect(state().palette).toBe("gradient");
+    // 境界 1（-16.4458 と 641.385 の中点 ≒ 312.5）を +20 px
+    const x0 = px(b0[1]);
     await pptr("pointerdown", x0);
     await pptr("pointermove", x0 + 20);
     await pptr("pointerup", x0 + 20);
-    const after = (state() as unknown as { centers: number[] }).centers;
-    expect(after.length).toBe(4);
-    expect(after[1] - before[1]).toBeGreaterThan(100); // 20 px ≒ 148
-    expect(after.filter((_, k) => k !== 1)).toEqual(before.filter((_, k) => k !== 1));
+    const st1 = state() as unknown as { centers: number[]; bounds: number[]; bands: number };
+    expect(st1.bands).toBe(4);
+    expect(st1.bounds[1] - b0[1]).toBeGreaterThan(100); // 20 px ≒ 148
+    expect(st1.bounds[0]).toBe(b0[0]);
+    expect(st1.bounds[2]).toBe(b0[2]);
+    expect(st1.centers[0]).toBe(c0[0]); // 範囲外の中心は動かない
+    expect(st1.centers[3]).toBe(c0[3]);
+    expect(st1.centers[1]).toBeGreaterThan(c0[1]); // 隣の帯の中心は、帯の中の相対位置を保って追従
+    expect(st1.centers[2]).toBeGreaterThan(c0[2]);
     expect(state().colors[1]).toEqual([186, 65, 77]);
-    expect(state().bands).toBe(4);
-    // 色の中心を持つ色では、境界は表示だけ: 境界の位置（中点）をつかんでも何も動かない
-    const b = state().bounds.slice();
-    await pptr("pointerdown", px(b[1]));
-    await pptr("pointermove", px(b[1]) + 30);
-    await pptr("pointerup", px(b[1]) + 30);
-    expect(state().bounds).toEqual(b);
   });
 
-  it("ダブルクリックで色の点を足す（色はその位置の色）。中心のつまみの近くでは足さない。［この色の点を削除］", async () => {
+  it("帯の中央のつかみで、帯が幅を保って動く（中心も一緒に）。つかみは範囲内の帯の中央にある", async () => {
     await open("HU", undefined, boneLut());
-    await pdbl(px(1000)); // 範囲内の何も無い所
+    const st0 = state() as unknown as { centers: number[]; bounds: number[] };
+    // 帯 1 = [bounds[0], bounds[1]]。中央をつかんで +20 px
+    const cx = px((Math.max(LO, st0.bounds[0]) + st0.bounds[1]) / 2); // 見えている範囲の中央（左の境界は範囲の外）
+    await pptr("pointerdown", cx);
+    await pptr("pointermove", cx + 20);
+    await pptr("pointerup", cx + 20);
+    const st1 = state() as unknown as { centers: number[]; bounds: number[]; bands: number };
+    const dx = st1.bounds[0] - st0.bounds[0];
+    expect(dx).toBeGreaterThan(100);
+    expect(st1.bounds[1] - st0.bounds[1]).toBeCloseTo(dx, 6);
+    expect(st1.centers[1] - st0.centers[1]).toBeCloseTo(dx, 6);
+    expect(st1.bands).toBe(4);
+  });
+
+  it("▲（色の中心）のドラッグ: 中心だけが動く（境界は動かない・帯の中に収まる・色は変わらない）", async () => {
+    await open("HU", undefined, boneLut());
+    const st0 = state() as unknown as { centers: number[]; bounds: number[] };
+    const x0 = px(st0.centers[1]); // -16.4458
+    await pptrTri("pointerdown", x0);
+    await pptrTri("pointermove", x0 + 20);
+    await pptrTri("pointerup", x0 + 20);
+    const st1 = state() as unknown as { centers: number[]; bounds: number[]; bands: number };
+    expect(st1.bounds).toEqual(st0.bounds);
+    expect(st1.centers[1] - st0.centers[1]).toBeGreaterThan(100);
+    expect(st1.centers[1]).toBeLessThanOrEqual(st0.bounds[1]);
+    expect(st1.centers.filter((_, k) => k !== 1)).toEqual(st0.centers.filter((_, k) => k !== 1));
+    expect(state().colors[1]).toEqual([186, 65, 77]);
+    // 帯の外へは出ない
+    await pptrTri("pointerdown", px(st1.centers[1]));
+    await pptrTri("pointermove", px(st1.centers[1]) + 300);
+    await pptrTri("pointerup", px(st1.centers[1]) + 300);
+    expect((state() as unknown as { centers: number[] }).centers[1]).toBeLessThanOrEqual(st0.bounds[1]);
+  });
+
+  it("ダブルクリックで帯を割る（見え方は変わらない・色の点が 1 つ増える）。［この帯を削除］で戻る", async () => {
+    await open("HU", undefined, boneLut());
+    await pdbl(px(1500)); // 帯 2（中心 641.385）と帯 3 の境界は 1856 付近。1500 は帯 2 の中
     const st = state() as unknown as { centers: number[]; bands: number };
     expect(st.bands).toBe(5);
-    expect(st.centers).toContain(1000 - ((1000 - 1000) % 1)); // 足した位置に中心がある（px→値の丸めの範囲内）
-    const cNew = st.centers.find((c) => Math.abs(c - 1000) < 8)!;
-    expect(cNew).toBeDefined();
-    await pdbl(px(cNew) + 3); // 中心のつまみの近く → 足さない
-    expect(state().bands).toBe(5);
-    await click("lut-band-remove"); // 選択中（足した点）を削除
+    expect(st.centers.length).toBe(5);
+    await click("lut-band-remove");
     expect(state().bands).toBe(4);
+    expect((state() as unknown as { centers: number[] }).centers.length).toBe(4);
   });
 
   it("［帯として扱う］で中心の指定を捨てる（帯の中点の方式。色は同じで、位置は近似）。元に戻す", async () => {

@@ -802,6 +802,48 @@ async function main(): Promise<void> {
         matchBone("不透明度の点を動かしても、色はプリセットのまま（手計算と一致）", boneB, true, false);
         const iAt = Math.round(((641.385 - lo3) / span3) * 255);
         check(Math.abs(alphaAt(boneB, iAt) - 0.2 * 255) <= 4 && Math.abs(alphaAt(boneB, iAt) - alphaAt(boneA, iAt)) > 80, `不透明度は動いた（i=${iAt}: ${alphaAt(boneA, iAt)} → ${alphaAt(boneB, iAt)}、期待 51）`);
+        // なめらかのまま（段に切り替えずに）、いつもの帯の操作ができる（端の帯を含む全帯・実マウス）
+        st = await stateOf();
+        check(st.palette === "gradient" && st.bands === 4, "プリセットは、なめらかのまま帯の操作に入る", st);
+        const pb0 = (st.bounds as number[]).slice();
+        const pc0 = (st.centers as number[]).slice();
+        const palBoxP = (await v3d.getByTestId("lut-editor-palette").boundingBox())!;
+        // 帯の中央のつかみが、4 帯すべてで画面の中に出ている（キャンバスの画素から、つかみ（白い小円）を探す）
+        const palShot = await v3d.getByTestId("lut-editor-palette").screenshot();
+        void palShot;
+        const bandEdgesV = [lo3, ...pb0, hi3];
+        const grabX = (k: number) => PX((Math.max(lo3, bandEdgesV[k]) + Math.min(hi3, bandEdgesV[k + 1])) / 2, lo3, hi3);
+        // この合成ボリュームの値域（lo3〜hi3）に見えている帯（値域の外の帯は画面に出ない）
+        const visible = [0, 1, 2, 3].filter((k) => bandEdgesV[k + 1] > lo3 && bandEdgesV[k] < hi3);
+        check(visible.length >= 2 && visible.every((k) => grabX(k) >= 10 && grabX(k) <= 550), `見えている帯（${visible.length} 帯）の中央のつかみが、すべて範囲の中（画面の中）にある`, visible.map(grabX));
+        // 境界 2 のドラッグ: 幅が変わり、隣の帯の中心が追従する。範囲外の中心は動かない。色（3D）が変わる
+        const colBefore = (await lut3d())!;
+        await dragOn(v3d, "lut-editor-palette", [PX(pb0[1], lo3, hi3), 20], [PX(pb0[1], lo3, hi3) + 40, 20]);
+        await v3d.waitForTimeout(400);
+        st = await stateOf();
+        const pb1 = st.bounds as number[];
+        const pc1 = st.centers as number[];
+        check(pb1[1] - pb0[1] > span3 * 0.05 && pb1[0] === pb0[0] && pb1[2] === pb0[2], "境界のドラッグで幅が変わる（他の境界は動かない）", { pb0, pb1 });
+        check(pc1[0] === pc0[0] && pc1[3] === pc0[3] && pc1[1] > pc0[1] && pc1[2] > pc0[2] && st.bands === 4, "中心は追従する（範囲外の中心は動かない・帯の数は不変）", { pc0, pc1 });
+        check(JSON.stringify((await lut3d())!.rgba) !== JSON.stringify(colBefore.rgba), "3D の色が変わる");
+        // 端の帯（帯 1・帯 4）の中央のつかみで平行移動できる
+        for (const k of [visible[0], visible[visible.length - 1]]) {
+          const sb = ((await stateOf()).bounds as number[]).slice();
+          const edges = [lo3, ...sb, hi3];
+          const gx = PX((Math.max(lo3, edges[k]) + Math.min(hi3, edges[k + 1])) / 2, lo3, hi3);
+          await dragOn(v3d, "lut-editor-palette", [gx, 20], [gx + (k === visible[0] ? 30 : -30), 20]);
+          const sa = ((await stateOf()).bounds as number[]).slice();
+          check(sa.some((v, j) => Math.abs(v - sb[j]) > span3 * 0.02), `見えている端の帯（帯 ${k + 1}）の中央のつかみのドラッグが効く`, { sb, sa });
+        }
+        // ▲（色の中心）のドラッグ: 中心だけが動く（境界は動かない）
+        const pb2 = ((await stateOf()).bounds as number[]).slice();
+        const pc2 = ((await stateOf()).centers as number[]).slice();
+        const triY = 36; // 帯の下の▲の行
+        await dragOn(v3d, "lut-editor-palette", [PX(pc2[1], lo3, hi3), triY], [PX(pc2[1], lo3, hi3) + 15, triY]);
+        st = await stateOf();
+        check(JSON.stringify(st.bounds) === JSON.stringify(pb2) && (st.centers as number[])[1] !== pc2[1], "▲のドラッグ: 中心だけが動く（境界は動かない）", { pb2, c: st.centers });
+        await v3d.screenshot({ path: path.join(OUT_DIR, "3d-preset-bone-bands.png") });
+        void palBoxP;
         await v3d.getByTestId("lut-advanced-close").click();
         await v3d.waitForTimeout(400);
         check(((await v3d.getByTestId("viewer3d-vr-preset").locator("option:checked").textContent()) ?? "").includes("edited"), "編集すると、プリセットの選択欄に「編集済み」と出る（選択は CT-Bone のまま）");

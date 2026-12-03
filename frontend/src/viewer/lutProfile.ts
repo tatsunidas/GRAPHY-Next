@@ -541,40 +541,41 @@ export const autoCenters = noCenters;
 /** 中心どうしの中点（帯の境界）。 */
 const boundsFromCenters = (c: number[]): number[] => c.slice(1).map((x, i) => (x + c[i]) / 2);
 
+/** 帯の縁（両端は、範囲の端と中心の外側の方）。中心を持つ色で、帯の中の中心の相対位置を決めるのに使う。 */
+function bandEdges(bounds: number[], c: number[], lo: number | undefined, hi: number | undefined): number[] {
+  const n = c.length;
+  return [Math.min(lo ?? c[0], c[0]), ...bounds, Math.max(hi ?? c[n - 1], c[n - 1])];
+}
+
 /**
- * 色の中心を直接持つ形にして、i 番目の中心を x へ動かす（両隣の中心を越えない。境界は中点で追従）。
- * 中心を持っていなければ、いまの帯の中心から始める。
+ * 境界を newBounds に変えたとき、中心を「帯の中の相対位置」を保って追従させる（範囲外の中心は、外側の縁と一緒に動かない）。
+ * 中心を持たない色は、境界だけを置き換える。
+ */
+function withBounds(p: Palette, newBounds: number[], lo?: number, hi?: number): Palette {
+  if (!p.centers || p.centers.length !== p.colors.length) return { ...noCenters(p), bounds: newBounds };
+  const c = p.centers;
+  const n = c.length;
+  const e0 = bandEdges(p.bounds, c, lo, hi);
+  const e1 = [e0[0], ...newBounds, e0[n]];
+  const nc = c.map((x, i) => {
+    const w = e0[i + 1] - e0[i];
+    const t = w > 0 ? (x - e0[i]) / w : 0;
+    return e1[i] + t * (e1[i + 1] - e1[i]);
+  });
+  return { ...p, bounds: newBounds, centers: nc };
+}
+
+/**
+ * i 番目の色の中心を x へ動かす。境界は変えない。中心は、その帯の中に収める（両端の帯の外側は制限なし）。
+ * 中心を持っていなければ、いまの帯の中心から始めて、中心を持つ形にする。
  */
 export function moveCenter(p: Palette, i: number, x: number, lo: number, hi: number): Palette {
   if (i < 0 || i >= p.colors.length) return p;
   const c = [...centersOf({ ...p, smooth: true }, lo, hi)];
-  const l = i > 0 ? c[i - 1] : -Infinity;
-  const r = i < c.length - 1 ? c[i + 1] : Infinity;
+  const l = i > 0 ? p.bounds[i - 1] : -Infinity;
+  const r = i < p.bounds.length ? p.bounds[i] : Infinity;
   c[i] = Math.min(r, Math.max(l, x));
-  return { ...p, smooth: true, centers: c, bounds: boundsFromCenters(c) };
-}
-
-/** 色の点（中心）を x に足す。色はその位置の色（見え方は変わらない）。 */
-export function addCenter(p: Palette, x: number, lo: number, hi: number): Palette {
-  if (p.colors.length >= MAX_BANDS) return p;
-  const q = { ...p, smooth: true };
-  const c = [...centersOf(q, lo, hi)];
-  if (c.includes(x)) return p;
-  const color = colorAt(q, x, lo, hi);
-  let k = c.findIndex((v) => v > x);
-  if (k < 0) k = c.length;
-  c.splice(k, 0, x);
-  const colors = [...p.colors];
-  colors.splice(k, 0, color);
-  return { ...q, centers: c, colors, bounds: boundsFromCenters(c) };
-}
-
-/** 色の点（中心）を消す（最後の 1 点は消さない）。 */
-export function removeCenter(p: Palette, i: number, lo: number, hi: number): Palette {
-  if (p.colors.length <= 1 || i < 0 || i >= p.colors.length) return p;
-  const c = centersOf({ ...p, smooth: true }, lo, hi).filter((_, k) => k !== i);
-  const colors = p.colors.filter((_, k) => k !== i);
-  return { ...p, smooth: true, centers: c, colors, bounds: boundsFromCenters(c) };
+  return { ...p, smooth: true, centers: c };
 }
 
 /** 段 ⇄ なめらかの切り替え。境界・色（つまみ）・色の中心の指定は変えない。 */
@@ -634,47 +635,52 @@ const GRAY_RAMP = Array.from({ length: 256 }, (_, i) => i);
 export const grayPalette = (lo: number, hi: number): Palette => paletteFromLut({ r: GRAY_RAMP, g: GRAY_RAMP, b: GRAY_RAMP }, lo, hi);
 
 /** x で帯を 2 つに分ける（分けた右側は元の帯と同じ色）。既存の境界と同じ位置なら何もしない。 */
-export function splitBand(p: Palette, x: number): Palette {
+export function splitBand(p: Palette, x: number, lo?: number, hi?: number): Palette {
   if (p.bounds.includes(x) || p.bounds.length + 1 >= MAX_BANDS) return p;
   let i = 0;
   while (i < p.bounds.length && p.bounds[i] < x) i++;
   const bounds = [...p.bounds];
   const colors = [...p.colors];
   bounds.splice(i, 0, x);
-  colors.splice(i, 0, p.colors[i]);
-  return { ...noCenters(p), bounds, colors };
+  if (!p.centers || p.centers.length !== p.colors.length) {
+    colors.splice(i, 0, p.colors[i]);
+    return { ...noCenters(p), bounds, colors };
+  }
+  // 中心を持つ色: 元の中心を含む側はそのまま、もう一方の半分は、その半分の中点に（その位置の色で）中心を足す。見え方は変わらない
+  const e = bandEdges(p.bounds, p.centers, lo, hi);
+  const c = [...p.centers];
+  if (c[i] <= x) {
+    c.splice(i + 1, 0, (x + e[i + 1]) / 2);
+    colors.splice(i + 1, 0, colorAt({ ...p, smooth: true }, c[i + 1], lo ?? c[0], hi ?? c[c.length - 1]));
+  } else {
+    c.splice(i, 0, (e[i] + x) / 2);
+    colors.splice(i, 0, colorAt({ ...p, smooth: true }, c[i], lo ?? c[0], hi ?? c[c.length - 1]));
+  }
+  return { ...p, bounds, colors, centers: c };
 }
-
-/** i 番目の帯を消す（境界を 1 つ減らし、隣の帯が広がる）。最後の 1 帯は消さない。 */
 export function removeBand(p: Palette, i: number): Palette {
   if (p.colors.length <= 1 || i < 0 || i >= p.colors.length) return p;
   const bounds = [...p.bounds];
   const colors = [...p.colors];
   bounds.splice(i === 0 ? 0 : i - 1, 1);
   colors.splice(i, 1);
-  return { ...noCenters(p), bounds, colors };
+  const centers = p.centers && p.centers.length === p.colors.length ? p.centers.filter((_, k) => k !== i) : undefined;
+  return centers ? { ...p, bounds, colors, centers } : { ...noCenters(p), bounds, colors };
 }
-
-/** i 番目の境界を動かす（両隣を越えない）。 */
-export function moveBound(p: Palette, i: number, x: number): Palette {
+export function moveBound(p: Palette, i: number, x: number, lo?: number, hi?: number): Palette {
   if (i < 0 || i >= p.bounds.length) return p;
-  const lo = i > 0 ? p.bounds[i - 1] : -Infinity;
-  const hi = i < p.bounds.length - 1 ? p.bounds[i + 1] : Infinity;
+  const l = i > 0 ? p.bounds[i - 1] : -Infinity;
+  const h = i < p.bounds.length - 1 ? p.bounds[i + 1] : Infinity;
   const bounds = [...p.bounds];
-  bounds[i] = Math.min(hi, Math.max(lo, x));
-  return { ...noCenters(p), bounds };
+  bounds[i] = Math.min(h, Math.max(l, x));
+  return withBounds(p, bounds, lo, hi);
 }
-
-/**
- * i 番目の帯を、幅を保ったまま dx だけ動かす（両側の境界を同じだけ動かす。隣の帯が伸び縮みし、隣の境界は越えない）。
- * 端の帯は境界が 1 つしか無いので、その境界だけを動かす。
- */
-export function shiftBand(p: Palette, i: number, dx: number): Palette {
+export function shiftBand(p: Palette, i: number, dx: number, lo?: number, hi?: number): Palette {
   const n = p.colors.length;
   if (n <= 1 || i < 0 || i >= n) return p;
   const bounds = [...p.bounds];
-  if (i === 0) return moveBound(p, 0, bounds[0] + dx);
-  if (i === n - 1) return moveBound(p, n - 2, bounds[n - 2] + dx);
+  if (i === 0) return moveBound(p, 0, bounds[0] + dx, lo, hi);
+  if (i === n - 1) return moveBound(p, n - 2, bounds[n - 2] + dx, lo, hi);
   const L = i - 1;
   const R = i;
   const minDx = L > 0 ? bounds[L - 1] - bounds[L] : -Infinity;
@@ -682,7 +688,7 @@ export function shiftBand(p: Palette, i: number, dx: number): Palette {
   const d = Math.min(maxDx, Math.max(minDx, dx));
   bounds[L] += d;
   bounds[R] += d;
-  return { ...noCenters(p), bounds };
+  return withBounds(p, bounds, lo, hi);
 }
 
 export function setBandColor(p: Palette, i: number, c: RGB): Palette {

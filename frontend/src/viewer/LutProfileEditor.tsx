@@ -29,11 +29,9 @@ import {
   moveBound,
   newLutId,
   normalizeToPolyline,
-  addCenter,
   autoCenters,
   centersOf,
   moveCenter,
-  removeCenter,
   paletteFromLut,
   setSmooth,
   profileAt,
@@ -362,7 +360,6 @@ export function LutProfileEditor({
       }
     }
     const centers = centersOf(p, lo, hi);
-    const explicit = !!(p.smooth && p.centers); // 色の中心の位置を直接持つ（VR プリセットなど）
     for (let i = 0; i < p.colors.length; i++) {
       const a = Math.max(toX(edges[i]), x0);
       const b = Math.min(toX(edges[i + 1]), x1);
@@ -375,7 +372,7 @@ export function LutProfileEditor({
       ctx.strokeStyle = "#7d8a97";
       ctx.lineWidth = 1;
       ctx.strokeRect(a + 0.5, PAL_Y0 + 0.5, b - a - 1, PAL_Y1 - PAL_Y0 - 1);
-      const cx = explicit ? toX(centers[i]) : (a + b) / 2;
+      const cx = (a + b) / 2;
       if (i === selBand) {
         // 選択中: 二重枠（外が白・内が黒）と、上の▼
         ctx.strokeStyle = "#ffffff";
@@ -422,7 +419,7 @@ export function LutProfileEditor({
       }
     }
     // 境界の線。色の中心を直接持つ色では、境界は表示だけ（中心どうしの中点。つかめない）なので薄く描く
-    ctx.fillStyle = explicit ? "#5a6672" : "#e6eaee";
+    ctx.fillStyle = "#e6eaee";
     for (const b of p.bounds) {
       const x = toX(b);
       if (x >= x0 && x <= x1) ctx.fillRect(x - 1, PAL_Y0 - 3, 2, PAL_Y1 - PAL_Y0 + 6);
@@ -580,18 +577,19 @@ export function LutProfileEditor({
     return b > a ? (a + b) / 2 : null;
   };
   const onPalDown = (e: React.PointerEvent) => {
-    const [px] = localPos(e, palRef.current);
+    const [px, py] = localPos(e, palRef.current);
     const p = draft.palette;
     const capture = () => {
       palDragAt.current = Date.now();
       setHistory((h) => [...h.slice(-(HISTORY_MAX - 1)), draft]);
       palRef.current?.setPointerCapture?.(e.pointerId);
     };
-    if (p.smooth && p.centers) {
-      // 色の中心を直接持つ色: 色の中心のつまみ（▲・つかみ）をドラッグして、中心を動かす。境界は表示だけ
+    if (p.smooth && py > PAL_Y1) {
+      // 色の中心の▲（帯の下の行）をドラッグして、中心だけを動かす（境界は動かない。中心は帯の中に収まる）
+      const cs = centersOf(p, lo, hi);
       let best = -1;
       let bd = 9;
-      p.centers.forEach((c, i) => {
+      cs.forEach((c, i) => {
         const d = Math.abs(toX(c) - px);
         if (d <= bd) {
           bd = d;
@@ -602,8 +600,8 @@ export function LutProfileEditor({
         setSelBand(best);
         dragRef.current = { kind: "cmove", index: best, before: draft };
         capture();
-      } else setSelBand(bandAt(fromX(px)));
-      return;
+        return;
+      }
     }
     const bi = p.bounds.findIndex((b) => Math.abs(toX(b) - px) <= 5);
     if (bi >= 0) {
@@ -627,8 +625,8 @@ export function LutProfileEditor({
     if (!d) return;
     const [px] = localPos(e, palRef.current);
     const cur = draftRef.current;
-    if (d.kind === "bound") setDraft({ ...cur, palette: moveBound(cur.palette, d.index, fromX(px)) });
-    else if (d.kind === "bandmove") setDraft({ ...cur, palette: shiftBand(d.orig, d.index, fromX(px) - d.startX) });
+    if (d.kind === "bound") setDraft({ ...cur, palette: moveBound(cur.palette, d.index, fromX(px), lo, hi) });
+    else if (d.kind === "bandmove") setDraft({ ...cur, palette: shiftBand(d.orig, d.index, fromX(px) - d.startX, lo, hi) });
     else if (d.kind === "cmove") setDraft({ ...cur, palette: moveCenter(cur.palette, d.index, fromX(px), lo, hi) });
   };
   const onPalUp = (e: React.PointerEvent) => {
@@ -644,18 +642,8 @@ export function LutProfileEditor({
     const p = draft.palette;
     // 境界をつかみ直すつもりのダブルクリック（ドラッグの直後・境界の上）では、帯を割らない（割ると、動かしたはずが増える）
     if (Date.now() - palDragAt.current < 700) return;
-    if (p.smooth && p.centers) {
-      // 色の中心を直接持つ色: 色の点を足す（色はその位置の色。見え方は変わらない）。中心のつまみの近くでは足さない
-      if (p.centers.some((c) => Math.abs(toX(c) - px) <= 10)) return;
-      const q = addCenter(p, x, lo, hi);
-      if (q !== p) {
-        edit({ ...draft, palette: q });
-        setSelBand((q.centers ?? []).findIndex((c) => c === x));
-      }
-      return;
-    }
     if (p.bounds.some((b) => Math.abs(toX(b) - px) <= 8)) return;
-    const next = splitBand(p, x);
+    const next = splitBand(p, x, lo, hi);
     if (next !== p) {
       edit({ ...draft, palette: next });
       setSelBand(bandAt(x) + 1);
@@ -916,10 +904,8 @@ export function LutProfileEditor({
         const cur: RGB = p.colors[i];
         const left = i === 0 ? "−∞" : nice(p.bounds[i - 1]);
         const right = i === n - 1 ? "+∞" : nice(p.bounds[i]);
-        const explicit = !!(p.smooth && p.centers);
-        const label = explicit
-          ? t("lutEditor.centerSelected", { i: i + 1, n, x: nice(p.centers![i]) })
-          : t("lutEditor.bandSelected", { i: i + 1, n, from: left, to: right });
+        const explicit = !!(p.smooth && p.centers); // 色の中心の位置を直接持つ（VR プリセットなど）。［帯として扱う］を出す
+        const label = t("lutEditor.bandSelected", { i: i + 1, n, from: left, to: right });
         return (
           <div style={row}>
             <span style={muted}>{t("lutEditor.band")}</span>
@@ -937,11 +923,11 @@ export function LutProfileEditor({
               style={btn}
               disabled={n <= 1}
               onClick={() => {
-                edit({ ...draft, palette: explicit ? removeCenter(p, i, lo, hi) : removeBand(p, i) });
+                edit({ ...draft, palette: removeBand(p, i) });
                 setSelBand(0);
               }}
             >
-              {explicit ? t("lutEditor.removeCenter") : t("lutEditor.removeBand")}
+              {t("lutEditor.removeBand")}
             </button>
             {explicit && (
               <button data-testid="lut-palette-auto" style={btn} title={t("lutEditor.paletteAutoHint")} onClick={() => edit({ ...draft, palette: autoCenters(p) })}>
