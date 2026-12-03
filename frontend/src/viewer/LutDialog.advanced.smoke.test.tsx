@@ -9,7 +9,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n/i18n";
-import { defaultLut, toRelative, type TrapShape, type UserLut } from "./lutProfile";
+import { defaultLut, toRelative, type PointsShape, type UserLut } from "./lutProfile";
 
 const deleted: string[] = [];
 const REL: UserLut = { ...toRelative(defaultLut("相対の LUT", 0, 100, { mode: "absolute", unit: "HU" }), 0, 100), id: "rel00001" };
@@ -101,7 +101,7 @@ describe("LutDialog の詳細設定", () => {
     expect(q("lut-apply-button")).not.toBeNull();
   });
 
-  it("詳細設定のタブ: 開いただけでは適用されず、三角を足すと絶対値の LUT と範囲が届く。バックドロップは操作を通す", async () => {
+  it("詳細設定のタブ: 開いただけでは適用されず、曲線の線上を押して点を足すと、絶対値の LUT と範囲が届く。バックドロップは操作を通す", async () => {
     await open(true);
     expect(q("lut-tab-advanced")).not.toBeNull();
     await click(q("lut-tab-advanced"));
@@ -111,7 +111,10 @@ describe("LutDialog の詳細設定", () => {
     expect(q("lut-editor")).not.toBeNull();
     expect(applied).toHaveLength(0); // applyOnOpen=false
     expect((q("lut-dialog")!.parentElement as HTMLElement).style.pointerEvents).toBe("none");
-    await click(q("lut-add-triangle"));
+    // 範囲 -200〜800 の中央（300）の、恒等の線上（y=0.5）を押す → 点が増える
+    const cv = q("lut-editor-canvas")!;
+    await act(async () => void cv.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 10 + 0.5 * 540, clientY: 10 + 0.5 * 204, button: 0 })));
+    await act(async () => void cv.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 10 + 0.5 * 540, clientY: 10 + 0.5 * 204, button: 0 })));
     await act(async () => {
       await new Promise((r) => requestAnimationFrame(() => r(null)));
     });
@@ -119,10 +122,11 @@ describe("LutDialog の詳細設定", () => {
     const last = applied[applied.length - 1];
     expect(last.range).toEqual({ lo: -200, hi: 800 });
     expect(last.lut.axis).toEqual({ mode: "absolute", unit: "HU" });
-    expect(last.lut.shapes).toHaveLength(2);
-    // 範囲（-200〜800）の中央 300 を中心に三角が置かれる
-    const t = last.lut.shapes[1] as TrapShape;
-    expect((t.x0 + t.x3) / 2).toBeCloseTo(300, 6);
+    expect(last.lut.shapes).toHaveLength(1); // 折れ線 1 本（既定）
+    const pts = (last.lut.shapes[0] as PointsShape).pts;
+    expect(pts).toHaveLength(3);
+    expect(pts[1].x).toBeCloseTo(300, 6); // 範囲（-200〜800）の中央
+    expect(pts[1].y).toBeCloseTo(0.5, 6);
   });
 
   it("自作 LUT（相対値）の行を適用すると、適用先の範囲（-200〜800）へ換算された絶対値の LUT が届き、ダイアログが閉じる", async () => {
@@ -137,10 +141,10 @@ describe("LutDialog の詳細設定", () => {
     expect(applied).toHaveLength(1);
     expect(applied[0].range).toEqual({ lo: -200, hi: 800 });
     expect(applied[0].lut.axis).toEqual({ mode: "absolute", unit: "HU" });
-    // 相対 [0,1] の恒等の階調（x0=0, x1=1）は、-200〜800 に伸びる
-    const s = applied[0].lut.shapes[0] as TrapShape;
-    expect(s.x0).toBeCloseTo(-200, 6);
-    expect(s.x1).toBeCloseTo(800, 6);
+    // 相対 [0,1] の恒等の折れ線（0→1）は、-200〜800 に伸びる
+    const pts = (applied[0].lut.shapes[0] as PointsShape).pts;
+    expect(pts[0].x).toBeCloseTo(-200, 6);
+    expect(pts[pts.length - 1].x).toBeCloseTo(800, 6);
     expect(onClose).toHaveBeenCalled();
   });
 
@@ -171,7 +175,9 @@ describe("LutDialog の詳細設定", () => {
       await new Promise((r) => setTimeout(r, 0));
     });
     expect(q("lut-editor")).not.toBeNull();
-    expect(JSON.parse(q("lut-editor-state")!.textContent!).shapes).toBe(2); // 既定（図形 1 つ）ではなく、適用中の 2 つ
+    const st = JSON.parse(q("lut-editor-state")!.textContent!);
+    expect(st.shapes).toBe(1); // 複数図形の LUT は、開くと 1 本の折れ線になる
+    expect(st.points).toBeGreaterThan(2); // 既定（2 点）ではなく、適用中の LUT の形（図形の合成）
     expect((q("lut-save-name") as HTMLInputElement).value).toBe("適用中");
   });
 

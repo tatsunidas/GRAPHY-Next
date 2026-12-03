@@ -648,17 +648,22 @@ export function newLutId(): string {
   return Date.now().toString(36) + Math.floor(Math.random() * 36 ** 3).toString(36).padStart(3, "0");
 }
 
-/** 既定の LUT: 範囲全体を恒等に立ち上げるプロファイル × 色（省略時は白の 1 帯。適用中の LUT の色を渡すとそれになる）。 */
+/** 既定の LUT: 範囲全体を恒等に立ち上げる折れ線（自由点 2 点）× 色（省略時は白の 1 帯。適用中の LUT の色を渡すとそれになる）。 */
 export function defaultLut(name: string, lo: number, hi: number, axis: LutAxis, palette: Palette = WHITE_PALETTE): UserLut {
-  return { id: newLutId(), name, rev: 1, axis, shapes: [identityShape(lo, hi)], palette };
+  return {
+    id: newLutId(),
+    name,
+    rev: 1,
+    axis,
+    shapes: [{ kind: "points", pts: [{ x: lo, y: 0 }, { x: hi, y: 1 }] }],
+    palette,
+  };
 }
 
-/**
- * 全図形の合成を 1 本の折れ線（自由点）にする。共線の点は除き、max 点を超えるときは許容誤差を広げて収める
- * （段差・急な折れは残る）。折れ線モードの入口。
- */
-export function flattenShapes(shapes: Shape[], lo: number, hi: number, max = MAX_POINTS): PointsShape {
-  const dense = profilePoints(shapes, lo, hi);
+type Pt = { x: number; y: number };
+
+/** 折れ線を、共線の点を除き（許容誤差 tol から始め、max 点に収まるまで広げて）間引く。段差・急な折れは残る。 */
+function thinPoints(dense: Pt[], max: number): Pt[] {
   let tol = 0.002;
   const simplify = (t: number) => {
     const keep = new Array<boolean>(dense.length).fill(false);
@@ -688,7 +693,45 @@ export function flattenShapes(shapes: Shape[], lo: number, hi: number, max = MAX
     tol *= 1.5;
     pts = simplify(tol);
   }
-  return { kind: "points", pts };
+  return pts;
+}
+
+/**
+ * 全図形の合成を 1 本の折れ線（自由点）にする。共線の点は除き、max 点を超えるときは許容誤差を広げて収める
+ * （段差・急な折れは残る）。複数図形の保存済み LUT を、エディタ（折れ線が既定）で開くときの入口。
+ */
+export function flattenShapes(shapes: Shape[], lo: number, hi: number, max = MAX_POINTS): PointsShape {
+  return { kind: "points", pts: thinPoints(profilePoints(shapes, lo, hi), max) };
+}
+
+/** プロファイルが「自由点 1 本」でなければ、1 本の折れ線にする（エディタは常に 1 本の折れ線を編集する）。 */
+export function normalizeToPolyline(lut: UserLut, lo: number, hi: number): UserLut {
+  if (lut.shapes.length === 1 && lut.shapes[0].kind === "points") return lut;
+  return { ...lut, shapes: [flattenShapes(lut.shapes, lo, hi)] };
+}
+
+/** 図形がはめ込む区間 [a,b]。台形は [x0,x3]。左が開いた図形は左端が lo、右が開いた図形は右端が hi（範囲の端まで）。 */
+export function shapeExtent(s: Shape, lo: number, hi: number): [number, number] {
+  if (s.kind === "points") return [Math.max(lo, s.pts[0].x), Math.min(hi, s.pts[s.pts.length - 1].x)];
+  return [s.openLeft ? lo : Math.max(lo, s.x0), s.openRight ? hi : Math.min(hi, s.x3)];
+}
+
+/**
+ * 曲線の、図形の区間 [a,b] の中を**図形の値で置き換える**（区間の外は変えない。足の高さが違うと端に段差ができる）。
+ * 区間の中は図形、外は曲線の関数を、曲線の点・区間の端（±ε）・図形の折れ目で標本化し、max 点以内に間引く。
+ * 曲線がスプラインのときは、標本化した折れ線になる（`spline` は外れる）。
+ */
+export function fitShapeIntoCurve(curve: PointsShape, stamp: Shape, lo: number, hi: number, max = MAX_POINTS): PointsShape {
+  const [a, b] = shapeExtent(stamp, lo, hi);
+  if (!(b > a)) return curve;
+  const first = curve.pts[0].x;
+  const last = curve.pts[curve.pts.length - 1].x;
+  const eps = epsOf(lo, hi);
+  const xs = uniqSorted(
+    [...breakpoints(curve), ...profilePoints([stamp], a, b).map((p) => p.x), a - eps, a, b, b + eps, first, last].filter((x) => x >= first && x <= last),
+  );
+  const dense = xs.map((x) => ({ x, y: x >= a && x <= b ? evalShape(stamp, x) : evalShape(curve, x) }));
+  return { kind: "points", pts: thinPoints(dense, max) };
 }
 
 const r6 = (v: number): number => Number(v.toPrecision(6));

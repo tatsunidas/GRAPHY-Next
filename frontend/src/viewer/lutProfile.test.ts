@@ -14,6 +14,9 @@ import {
   ctfPoints3D,
   defaultLut,
   evalShape,
+  fitShapeIntoCurve,
+  normalizeToPolyline,
+  shapeExtent,
   fallWidth,
   identityShape,
   makeShape,
@@ -473,7 +476,8 @@ describe("直列化", () => {
     expect(profileAt(d.shapes, -10)).toBe(0);
     expect(profileAt(d.shapes, 40)).toBeCloseTo(0.5, 12);
     expect(profileAt(d.shapes, 90)).toBe(1);
-    expect(d.shapes[0]).toEqual(identityShape(-10, 90));
+    expect(d.shapes[0]).toEqual({ kind: "points", pts: [{ x: -10, y: 0 }, { x: 90, y: 1 }] }); // 既定は折れ線（自由点 2 点）
+    expect(d.shapes).toHaveLength(1);
   });
 });
 
@@ -743,6 +747,97 @@ describe("ctfPointsTone（3D の VR 以外: 階調で輝度を変換してから
     expect([at(0, 1), at(0, 2), at(0, 3)]).toEqual([0, 0, 1]); // 範囲外 → 青
     expect([at(1000, 1), at(1000, 2), at(1000, 3)]).toEqual([1, 0, 0]); // 範囲内 → 赤
     expect(at(2500, 3)).toBe(1); // 範囲外 → 青
+  });
+});
+
+describe("図形のはめ込み（fitShapeIntoCurve）", () => {
+  const lo = 0;
+  const hi = 1000;
+  const ramp: PointsShape = { kind: "points", pts: [{ x: 0, y: 0 }, { x: 1000, y: 1 }] }; // 曲線 y = x/1000
+  const tri = trap({ x0: 200, x1: 400, x2: 400, x3: 600 });
+  const val = (c: PointsShape, x: number) => evalShape(c, x);
+  it("区間の extent: 台形は [x0,x3]、右が開いた図形は右端が範囲の端、左が開いた図形は左端が範囲の端", () => {
+    expect(shapeExtent(tri, lo, hi)).toEqual([200, 600]);
+    expect(shapeExtent(makeShape("rampUp", lo, hi), lo, hi)[1]).toBe(hi);
+    expect(shapeExtent(makeShape("rampDown", lo, hi), lo, hi)[0]).toBe(lo);
+    expect(shapeExtent(trap({ x0: -500, x1: 0, x2: 0, x3: 5000 }), lo, hi)).toEqual([0, 1000]); // 範囲へ丸める
+  });
+  it("区間の中は図形の値、外は曲線の値のまま（手計算）", () => {
+    const r = fitShapeIntoCurve(ramp, tri, lo, hi);
+    expect(r.kind).toBe("points");
+    expect(r.pts.length).toBeLessThanOrEqual(64);
+    expect(val(r, 100)).toBeCloseTo(0.1, 6); // 区間の外（左）= 曲線
+    expect(val(r, 700)).toBeCloseTo(0.7, 6); // 区間の外（右）= 曲線
+    expect(val(r, 900)).toBeCloseTo(0.9, 6);
+    expect(val(r, 300)).toBeCloseTo(0.5, 3); // 三角の斜面の中点
+    expect(val(r, 400)).toBeCloseTo(1, 6); // 山頂（曲線なら 0.4）
+    expect(val(r, 500)).toBeCloseTo(0.5, 3);
+    expect(val(r, 200)).toBeCloseTo(0, 3); // 足（曲線なら 0.2）= 区間の端に段差
+    expect(val(r, 600)).toBeCloseTo(0, 3);
+    expect(val(r, 199.9)).toBeCloseTo(0.1999, 2); // 段差のすぐ外は曲線の値
+    expect(val(r, 600.1)).toBeCloseTo(0.6001, 2);
+  });
+  it("元の曲線は変えない（新しい折れ線を返す）。区間が空なら同じ曲線", () => {
+    const before = JSON.stringify(ramp);
+    fitShapeIntoCurve(ramp, tri, lo, hi);
+    expect(JSON.stringify(ramp)).toBe(before);
+    expect(fitShapeIntoCurve(ramp, trap({ x0: 500, x1: 500, x2: 500, x3: 500 }), lo, hi)).toBe(ramp);
+  });
+  it("開いた図形: 立ち上がり型は右端まで、立ち下がり型は左端から置き換わる", () => {
+    const up = fitShapeIntoCurve(ramp, trap({ x0: 300, x1: 500, x2: 500, x3: 500, openRight: true }), lo, hi);
+    expect(val(up, 400)).toBeCloseTo(0.5, 3);
+    expect(val(up, 900)).toBeCloseTo(1, 6); // 曲線なら 0.9
+    expect(val(up, 100)).toBeCloseTo(0.1, 6);
+    const down = fitShapeIntoCurve(ramp, trap({ x0: 300, x1: 300, x2: 300, x3: 500, openLeft: true }), lo, hi);
+    expect(val(down, 100)).toBeCloseTo(1, 6); // 曲線なら 0.1
+    expect(val(down, 400)).toBeCloseTo(0.5, 3);
+    expect(val(down, 700)).toBeCloseTo(0.7, 6);
+  });
+  it("全範囲に高さ 0 の矩形をはめ込むと、曲線は全部 0。続けて [L,U] に高さ 1 をはめ込むと、その区間だけ 1", () => {
+    const zero = fitShapeIntoCurve(ramp, trap({ x0: 0, x1: 0, x2: 1000, x3: 1000, height: 0 }), lo, hi);
+    for (let x = 0; x <= 1000; x += 37) expect(val(zero, x)).toBeCloseTo(0, 6);
+    const rect = fitShapeIntoCurve(zero, trap({ x0: 300, x1: 300, x2: 700, x3: 700, height: 1 }), lo, hi);
+    expect(val(rect, 299)).toBeCloseTo(0, 6);
+    expect(val(rect, 300)).toBeCloseTo(1, 6);
+    expect(val(rect, 700)).toBeCloseTo(1, 6);
+    expect(val(rect, 701)).toBeCloseTo(0, 6);
+    expect(val(rect, 500)).toBe(1);
+  });
+  it("2 回はめ込める（別の区間）。先のはめ込みは残る", () => {
+    const one = fitShapeIntoCurve(ramp, tri, lo, hi);
+    const two = fitShapeIntoCurve(one, trap({ x0: 800, x1: 800, x2: 900, x3: 900, height: 0.2 }), lo, hi);
+    expect(val(two, 400)).toBeCloseTo(1, 6);
+    expect(val(two, 850)).toBeCloseTo(0.2, 6);
+    expect(val(two, 100)).toBeCloseTo(0.1, 6);
+  });
+  it("スプラインの曲線: 区間の外は元のスプラインの値のまま（0.01 以内）。結果はスプラインではなく標本化した折れ線", () => {
+    const spl: PointsShape = { kind: "points", pts: [{ x: 0, y: 0 }, { x: 500, y: 0.2 }, { x: 1000, y: 1 }], spline: true };
+    const r = fitShapeIntoCurve(spl, trap({ x0: 400, x1: 400, x2: 600, x3: 600, height: 0.9 }), lo, hi);
+    expect(r.spline).toBeUndefined();
+    for (const x of [50, 150, 250, 350, 700, 800, 950]) expect(Math.abs(val(r, x) - evalShape(spl, x))).toBeLessThan(0.01);
+    expect(val(r, 500)).toBeCloseTo(0.9, 6);
+  });
+  it("点数が 64 を超えない（細かい S 字をはめ込んでも）", () => {
+    const r = fitShapeIntoCurve(ramp, makeShape("sigmoidUp", lo, hi), lo, hi);
+    expect(r.pts.length).toBeLessThanOrEqual(64);
+  });
+});
+
+describe("normalizeToPolyline（エディタは常に 1 本の折れ線）", () => {
+  it("複数図形・台形の LUT は、合成と一致する 1 本の折れ線になる。折れ線 1 本ならそのまま", () => {
+    const l: UserLut = {
+      ...defaultLut("n", 0, 1000, { mode: "absolute", unit: "HU" }),
+      shapes: [trap({ x0: 0, x1: 300, x2: 300, x3: 600, height: 0.7 }), trap({ x0: 500, x1: 700, x2: 800, x3: 1000 })],
+    };
+    const n = normalizeToPolyline(l, 0, 1000);
+    expect(n.shapes).toHaveLength(1);
+    expect(n.shapes[0].kind).toBe("points");
+    for (let x = 0; x <= 1000; x += 13.7) {
+      const near = Math.abs(profileAt(l.shapes, x - 0.4) - profileAt(l.shapes, x + 0.4)) > 0.2;
+      if (!near) expect(Math.abs(profileAt(n.shapes, x) - profileAt(l.shapes, x))).toBeLessThan(0.01);
+    }
+    const d = defaultLut("d", 0, 10, { mode: "relative" });
+    expect(normalizeToPolyline(d, 0, 10)).toBe(d);
   });
 });
 
