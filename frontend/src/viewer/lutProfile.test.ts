@@ -1121,3 +1121,46 @@ describe("作成した範囲（range）と、単位が違う LUT の適用", () 
   });
 });
 
+describe("MONOCHROME1: 出力の白黒を反転する（rgbPoints2D の invert）", () => {
+  const ax = { mode: "absolute", unit: "" } as const;
+  const at = (a: number[], t: number): number => {
+    let i = 0;
+    while (i < a.length - 4 && a[i + 4] < t) i += 4;
+    const j = Math.min(i + 4, a.length - 4);
+    const f = a[j] > a[i] ? (t - a[i]) / (a[j] - a[i]) : 0;
+    return a[i + 1] + (a[j + 1] - a[i + 1]) * f;
+  };
+  const rect = (a: number, b: number): UserLut => ({
+    ...defaultLut("r", 0, 1000, ax, grayPalette(0, 1000)),
+    shapes: [{ kind: "points", pts: [{ x: 0, y: 0 }, { x: a, y: 0 }, { x: a, y: 1 }, { x: b, y: 1 }, { x: b, y: 0 }, { x: 1000, y: 0 }] }],
+  });
+  it("恒等のカーブ＋Grayscale: 従来の「x を反転」（reverseRgbPoints）と同じ（組み込み LUT の経路と見え方がそろう）", () => {
+    const l = defaultLut("i", 0, 1000, ax, grayPalette(0, 1000));
+    const inv = rgbPoints2D(l, 0, 1000, { invert: true });
+    const rev = reverseRgbPoints(rgbPoints2D(l, 0, 1000));
+    for (const t of [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1]) expect(Math.abs(at(inv, t) - at(rev, t))).toBeLessThan(0.01);
+    expect(at(inv, 0)).toBeCloseTo(1, 2); // 低い値が白
+    expect(at(inv, 1)).toBeCloseTo(0, 2);
+  });
+  it("非対称な帯 [100,300]: 帯の位置は x のまま（0.1〜0.3 で切り替わる）。出力だけが反転する（帯は黒・外は白）", () => {
+    const l = rect(100, 300);
+    const n = rgbPoints2D(l, 0, 1000);
+    const v = rgbPoints2D(l, 0, 1000, { invert: true });
+    expect(at(n, 0.2)).toBeCloseTo(1, 2); // 通常: 帯は白
+    expect(at(n, 0.5)).toBeCloseTo(0, 2);
+    expect(at(v, 0.2)).toBeCloseTo(0, 2); // MONOCHROME1: 帯は黒（値の位置は同じ）
+    expect(at(v, 0.5)).toBeCloseTo(1, 2); // 帯の外は白
+    expect(at(v, 0.8)).toBeCloseTo(1, 2);
+    // 負例: x を反転する旧方式なら、帯が 0.7〜0.9 に出てしまう（0.2 は帯の外になる）
+    const old = reverseRgbPoints(n);
+    expect(at(old, 0.2)).toBeCloseTo(0, 2); // 帯の位置は旧方式でも黒…
+    expect(at(old, 0.8)).toBeCloseTo(1, 2); // …だが帯は 0.8（反対側）で白になっていた
+  });
+  it("表示中の窓のカーブ（窓の位置 0.4〜0.6）: 反転しても、窓の位置は変わらない", () => {
+    const l = windowCurveLut("w", 0, 1000, ax, grayPalette(0, 1000), { lo: 400, hi: 600 });
+    const n = rgbPoints2D(l, 0, 1000);
+    const v = rgbPoints2D(l, 0, 1000, { invert: true });
+    for (const t of [0.2, 0.4, 0.45, 0.5, 0.55, 0.6, 0.8]) expect(Math.abs(at(n, t) + at(v, t) - 1)).toBeLessThan(0.01); // 通常 + 反転 = 1（出力だけが反転）
+  });
+});
+
