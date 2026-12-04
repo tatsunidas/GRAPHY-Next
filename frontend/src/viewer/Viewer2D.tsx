@@ -995,7 +995,8 @@ export function Viewer2D({
     utilities.colormap.registerColormap({
       ColorSpace: "RGB",
       Name: colormapName,
-      RGBPoints: mono1 ? reverseRgbPoints(rgbPoints2D(lut, range.lo, range.hi)) : rgbPoints2D(lut, range.lo, range.hi),
+      // MONOCHROME1 は出力の白黒だけを反転する（x を反転すると、帯の位置がエディタの値と左右反対に出る）
+      RGBPoints: rgbPoints2D(lut, range.lo, range.hi, { invert: mono1 }),
     });
     vp.setProperties({
       colormap: { name: colormapName },

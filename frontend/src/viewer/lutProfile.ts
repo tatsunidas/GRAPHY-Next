@@ -470,14 +470,16 @@ function paletteBreaks(p: Palette, lo: number, hi: number): number[] {
  * 色が Jet なら、階調カーブはその LUT の当て方（コントラスト）を変える。
  * 一様な標本（257 点）と階調の折れ目を使い、折れ線で近似する（階調と色の合成は区間内で曲がるため）。
  */
-export function rgbPoints2D(lut: UserLut, lo: number, hi: number): number[] {
+export function rgbPoints2D(lut: UserLut, lo: number, hi: number, opts?: { invert?: boolean }): number[] {
   const N = 256;
   const prof = profilePoints(lut.shapes, lo, hi).map((p) => p.x);
   const uniform = Array.from({ length: N + 1 }, (_, i) => lo + ((hi - lo) * i) / N);
   const out: number[] = [];
   const [r0, r1] = colorRangeOf(lut, lo, hi);
+  const inv = opts?.invert === true; // MONOCHROME1: 出力の白黒（色帯の位置 y → 1−y）を反転する。帯の位置（x）はそのまま
   for (const x of uniqSorted([...uniform, ...prof])) {
-    const c = colorAt(lut.palette, r0 + profileAt(lut.shapes, x) * (r1 - r0), r0, r1);
+    const y = profileAt(lut.shapes, x);
+    const c = colorAt(lut.palette, r0 + (inv ? 1 - y : y) * (r1 - r0), r0, r1);
     out.push((x - lo) / (hi - lo), c[0] / 255, c[1] / 255, c[2] / 255);
   }
   return out;

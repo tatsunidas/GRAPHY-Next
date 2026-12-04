@@ -557,6 +557,8 @@ async function runCrossCase(driver: DesktopDriver): Promise<void> {
       const mp = picks("relmirror", bs.a, bs.b);
       const mm = await measure(mp);
       observe(`${tg.label} 相対値の LUT（MONOCHROME1）`, { 帯そのまま: { 中: fmt(rm.bi), 外: fmt(rm.bo) }, 左右反転の帯: { 中: fmt(mm.bi), 外: fmt(mm.bo) } });
+      // MONOCHROME1: 帯の位置は値のまま（エディタと同じ位置）で、出力の白黒だけが反転する = 帯は暗く、外は明るい
+      check(most(rm.bi, (v) => v <= 30) && most(rm.bo, (v) => v >= 200), `${tg.label}: 相対値の LUT（範囲の ${bs.a}〜${bs.b}）は、帯の位置が値のまま・出力だけ反転（帯の中は暗く、外は明るい。中 ${fmt(rm.bi)} / 外 ${fmt(rm.bo)}）`);
       // 非対称な帯 [0.1,0.3] を当てて、帯の外（割合 0.4〜0.6）の画素を見る:
       //   A（色帯の x を左右反転）→ 帯が [0.7,0.9] に出て、0.4〜0.6 は暗い／ B（出力の白黒を反転）→ 帯は暗く、その外（0.4〜0.6）は明るい
       await applyFromList("x-rel-mono1-b");
@@ -565,6 +567,7 @@ async function runCrossCase(driver: DesktopDriver): Promise<void> {
       const pb = picks("rel", 0.1, 0.3);
       const pbm = await measure(pb);
       const bright = nbm.bi.length ? nbm.bi.reduce((t, v) => t + v, 0) / nbm.bi.length : NaN;
+      check(most(nbm.bi, (v) => v >= 200) && most(pbm.bi, (v) => v <= 30), `${tg.label}: 非対称な帯 [0.1,0.3] の LUT: 帯は暗く（${fmt(pbm.bi)}）、帯の外の割合 0.4〜0.6 は明るい（${fmt(nbm.bi)}）。帯が反対側に出ない`);
       observe(`${tg.label} 非対称な帯 [0.1,0.3] の LUT（MONOCHROME1）`, {
         割合0_4から0_6の画素の明るさ: fmt(nbm.bi),
         帯0_1から0_3の画素の明るさ: fmt(pbm.bi),
@@ -784,6 +787,7 @@ async function runCase(driver: DesktopDriver, c: Case): Promise<void> {
   const zero = await viewportStats(main, dims);
   if (zero) {
     if (c.colorImage) observe(`${c.name} カーブ 0 の画面`, { mean: zero.mean.toFixed(1) });
+    else if (c.synth === "m1") chk(zero.mean >= 250, `${c.name}: MONOCHROME1: カーブを 0 にすると全部白（出力の白黒が反転。平均 ${zero.mean.toFixed(1)} ≥ 250）`);
     else chk(zero.mean <= 5, `${c.name}: カーブを 0 にすると全部暗い（平均 ${zero.mean.toFixed(1)} ≤ 5）`);
   }
   await fitStamp(main, { lower: lo, upper: hi, height: 1 });
@@ -792,6 +796,7 @@ async function runCase(driver: DesktopDriver, c: Case): Promise<void> {
   const one = await viewportStats(main, dims);
   if (one) {
     if (c.colorImage) observe(`${c.name} カーブ 1 の画面`, { mean: one.mean.toFixed(1) });
+    else if (c.synth === "m1") chk(one.mean <= 5, `${c.name}: MONOCHROME1: カーブを 1 にすると全部黒（出力の白黒が反転。平均 ${one.mean.toFixed(1)} ≤ 5）`);
     else chk(one.mean >= 200, `${c.name}: カーブを 1 にすると全部明るい（色帯の上端＝白。平均 ${one.mean.toFixed(1)} ≥ 200）`);
   }
   // 既存 LUT（Jet）から色帯 → 色が付く
