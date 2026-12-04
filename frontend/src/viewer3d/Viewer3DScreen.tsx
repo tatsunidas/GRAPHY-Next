@@ -11,6 +11,7 @@
  * interactor でウィジェット操作不可 / 回転後 worldToCanvas 不正確）を回避し、**ドラッグ可能なクリップ箱**・
  * 真の MIP/MinIP・座標整合を得る。2D/MPR/Slicer は現状維持。
  */
+import { resolveSchemeFor } from "../viewer/orientationSchemeIo";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   fetchSeries,
@@ -493,7 +494,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       const wl = defaultWl(series.modality, range);
       wlDefaultRef.current = wl;
 
+      const scheme = await resolveSchemeFor(built.sortedImageIds?.[0] ?? imageIds[0]);
+      if (!vpRef.current) return;
       const view = createVtkVolumeView(vpRef.current, imageData, {
+        scheme,
         mode: "VR",
         center: wl.center,
         width: wl.width,

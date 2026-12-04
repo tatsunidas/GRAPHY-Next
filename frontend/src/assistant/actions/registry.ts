@@ -313,6 +313,7 @@ export interface RawTileState {
   reformatAvailable?: boolean;
   /** 断面を作成中か。 */
   reformatLoading?: boolean;
+  labelScheme?: string;
   seriesLabel?: string;
   windowCenter?: number;
   windowWidth?: number;
@@ -353,6 +354,7 @@ export function projectState(raw: RawViewerState, opts: { includeLabels: boolean
     set("orientation", typeof t.orientation === "string" && (ORIENTATIONS as readonly string[]).includes(t.orientation) ? t.orientation : undefined);
     set("reformatAvailable", bool(t.reformatAvailable));
     set("reformatLoading", bool(t.reformatLoading));
+    set("orientationScheme", t.labelScheme === "biped" || t.labelScheme === "quadruped" ? t.labelScheme : undefined);
     set("windowCenter", num(t.windowCenter));
     set("windowWidth", num(t.windowWidth));
     set("unit", str(t.unit, 16));

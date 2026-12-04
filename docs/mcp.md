@@ -83,7 +83,7 @@ AI クライアントには、次のツールが見えます。ツールの使�
 | `get_series_layout` | シリーズの 5D（Z/C/T）の配置 |
 | `get_tags` | 画像の DICOM タグ（撮像条件など。患者情報のタグは、設定がオンのときだけ） |
 | `list_compute_jobs` | 計算ジョブの一覧と状態 |
-| `get_viewer_state` | 開いている 2D ビューアの表示状態（モダリティ・スライス位置・窓幅/窓位・向き・倍率）。2D ビューアが開いていないときは `no-viewer` |
+| `get_viewer_state` | 開いている 2D ビューアの表示状態（モダリティ・スライス位置・窓幅/窓位・向き・倍率・方位ラベルの表記 `orientationScheme`＝`biped`/`quadruped`）。2D ビューアが開いていないときは `no-viewer` |
 | `get_measurements` | 2D ビューアに描いた ROI の計測値（最大 50 件）。AI クライアントごとに、最初の 1 回、アプリが確認を出します |
 | `radiomics_submit` / `radiomics_status` | Radiomics の特徴量の計算を投入し、状態と結果を見る（**解析の実行（Radiomics の特徴量の計算）を許可する**{.ui} がオンのときだけ） |
 | `set_window_level` / `reset_window` / `apply_window_preset` | 2D ビューアの窓位・窓幅の設定／既定へ戻す／名前つきの窓条件（brain・soft・lung・bone・abdomen・liver、または利用者のプリセット）（**2D ビューアの表示操作を許可する**{.ui} がオンのときだけ） |
