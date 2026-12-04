@@ -67,6 +67,8 @@ export interface ViewerActions {
   /** 対象タイルの XA 表示状態（DSA・フレーム軸）（H36）。XA / XRF でなければ null。 */
   getXaState(tileId?: string): ViewerTileXaState | null;
   getXaCine(tileId?: string): ViewerTileXaCine | null;
+  /** アンギオ解析のレポート出力で受け付ける拡張の一覧（`getAngioReportFeatures`）。 */
+  getAngioReportFeatures(): string[];
   /** 対象タイルの XA 投影幾何（H41）。XA / XRF でなければ null。 */
   getXaGeometry(tileId?: string): ViewerTileXaGeometry | null;
   /**
