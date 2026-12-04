@@ -376,6 +376,18 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             helpKey: "settings.field.showOverlay.help",
           },
           {
+            key: "viewer.anatomicalOrientation",
+            labelKey: "settings.field.anatomicalOrientation",
+            type: "select",
+            default: "auto",
+            helpKey: "settings.field.anatomicalOrientation.help",
+            options: [
+              { value: "auto", labelKey: "settings.opt.anatomicalOrientation.auto" },
+              { value: "biped", labelKey: "settings.opt.anatomicalOrientation.biped" },
+              { value: "quadruped", labelKey: "settings.opt.anatomicalOrientation.quadruped" },
+            ],
+          },
+          {
             key: "viewer.toolPanelDefault",
             labelKey: "settings.field.toolPanelDefault",
             type: "toggle",

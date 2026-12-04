@@ -24,6 +24,8 @@ export interface OrientationState {
   reason?: ReformatBlockReason;
   /** 表示中の向きの枚数（原画像のときは原画像の枚数）。 */
   sliceCount: number;
+  /** 方位ラベルの表記（人／四足）。文字の表記だけで、画素・幾何は変わらない。 */
+  labelScheme?: "biped" | "quadruped";
 }
 
 export interface SeriesCommands {

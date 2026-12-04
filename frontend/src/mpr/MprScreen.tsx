@@ -56,6 +56,8 @@ import { presetLabel } from "../viewer2d/wlPresets";
 import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { useI18n } from "../i18n/i18n";
 import { fetchSettings } from "../settings/settingsApi";
+import { relabel, type OrientationScheme } from "../viewer/orientationScheme";
+import { resolveSchemeFor } from "../viewer/orientationSchemeIo";
 import { hexToRgb255 } from "../viewer/hexColor";
 import {
   SLAB_PROJECTIONS,
@@ -115,6 +117,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   const [tilt, setTilt] = useState<number | null>(null);
   const [depthNote, setDepthNote] = useState<VolumeDepthNote | null>(null);
   const [overlays, setOverlays] = useState<Record<string, MprOverlay>>({});
+  const [scheme, setScheme] = useState<OrientationScheme>("biped");
   const [probe, setProbe] = useState<MprProbe | null>(null);
   // Slab MIP（fw/slab-mip-design.md §B）。null=通常 MPR。厚みは全幅 mm。
   const [slabProj, setSlabProj] = useState<SlabProjection | null>(null);
@@ -285,6 +288,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       });
       setTilt(built.corrected ? (built.tiltAngleDeg ?? null) : null);
       setDepthNote(volumeDepthNote(built.geometry, built.grid));
+      setScheme(await resolveSchemeFor(built.sortedImageIds?.[0] ?? imageIds[0]));
 
       const els = axialRef.current && sagittalRef.current && coronalRef.current;
       if (!els) {
@@ -582,15 +586,15 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         <Cell label={t("mpr.axial")} color="#00dc00" refEl={axialRef} overlay={overlays[VIEWPORT_IDS.axial]}
           stacked={singlePane} hidden={singlePane && activePane !== "axial"}
           onMove={(e) => onCellMove(VIEWPORT_IDS.axial, e)} onLeave={() => setProbe(null)}
-          onKey={(e) => onCellKey(VIEWPORT_IDS.axial, e)} />
+          onKey={(e) => onCellKey(VIEWPORT_IDS.axial, e)} scheme={scheme} />
         <Cell label={t("mpr.sagittal")} color="#dcdc00" refEl={sagittalRef} overlay={overlays[VIEWPORT_IDS.sagittal]}
           stacked={singlePane} hidden={singlePane && activePane !== "sagittal"}
           onMove={(e) => onCellMove(VIEWPORT_IDS.sagittal, e)} onLeave={() => setProbe(null)}
-          onKey={(e) => onCellKey(VIEWPORT_IDS.sagittal, e)} />
+          onKey={(e) => onCellKey(VIEWPORT_IDS.sagittal, e)} scheme={scheme} />
         <Cell label={t("mpr.coronal")} color="#00a0ff" refEl={coronalRef} overlay={overlays[VIEWPORT_IDS.coronal]}
           stacked={singlePane} hidden={singlePane && activePane !== "coronal"}
           onMove={(e) => onCellMove(VIEWPORT_IDS.coronal, e)} onLeave={() => setProbe(null)}
-          onKey={(e) => onCellKey(VIEWPORT_IDS.coronal, e)} />
+          onKey={(e) => onCellKey(VIEWPORT_IDS.coronal, e)} scheme={scheme} />
         {phase !== "ready" && (
           <div style={overlay}>
             <div style={overlayBox}>{busy ? t("mpr.loading") : message}</div>
@@ -610,6 +614,7 @@ function Cell({
   hidden = false,
   onMove,
   onLeave,
+  scheme = "biped",
   onKey,
 }: {
   label: string;
@@ -624,7 +629,10 @@ function Cell({
   onLeave?: () => void;
   /** キーボードのスライス送り（↑↓ / テンキー 8・2）。面をクリックしてフォーカスしてから効く。 */
   onKey?: (e: React.KeyboardEvent<HTMLDivElement>) => void;
+  /** 方位ラベルの表記（四足なら文字を置き換える）。 */
+  scheme?: OrientationScheme;
 }) {
+  const { t } = useI18n();
   const m = overlay?.markers ?? null;
   return (
     <div
@@ -646,6 +654,11 @@ function Cell({
         onKeyDown={onKey}
       />
       <span style={{ ...cellLabel, color }}>{label}</span>
+      {scheme === "quadruped" && (
+        <span data-testid="orientation-scheme-badge" title={t("series.orientationScheme.badgeHelp")} style={{ ...cellLabel, color: "#ffd54f", top: 22 }}>
+          {t("series.orientationScheme.badge")}
+        </span>
+      )}
       {overlay && overlay.total > 0 && (
         <span style={sliceLabel}>
           {overlay.slice + 1} / {overlay.total}
@@ -653,10 +666,10 @@ function Cell({
       )}
       {m && (
         <>
-          <span style={{ ...markTop }}>{m.top}</span>
-          <span style={{ ...markBottom }}>{m.bottom}</span>
-          <span style={{ ...markLeft }}>{m.left}</span>
-          <span style={{ ...markRight }}>{m.right}</span>
+          <span data-testid="mpr-marker-top" style={{ ...markTop }}>{relabel(m.top, scheme)}</span>
+          <span data-testid="mpr-marker-bottom" style={{ ...markBottom }}>{relabel(m.bottom, scheme)}</span>
+          <span data-testid="mpr-marker-left" style={{ ...markLeft }}>{relabel(m.left, scheme)}</span>
+          <span data-testid="mpr-marker-right" style={{ ...markRight }}>{relabel(m.right, scheme)}</span>
         </>
       )}
     </div>

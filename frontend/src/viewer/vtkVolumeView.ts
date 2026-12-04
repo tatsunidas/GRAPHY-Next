@@ -58,6 +58,7 @@ import { geomFromImageData, worldToVoxel } from "./labelVolume";
 import { makeUnprojector } from "../viewer3d/measure3d";
 import { defaultSlabThickness, type SlabProjection } from "./slabPresets";
 import actorRotateManipulator from "./actorRotateManipulator";
+import { cubeFaceLabels, type OrientationScheme } from "./orientationScheme";
 import { STILL_MS_STORAGE_KEY, interactionScaleForQuality, type RenderQuality } from "./renderEnv";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -449,7 +450,7 @@ function forceLoseContext(glLike: Any): void {
 export function createVtkVolumeView(
   container: HTMLDivElement,
   imageData: Any,
-  opts: { mode: VtkRenderMode; center: number; width: number },
+  opts: { mode: VtkRenderMode; center: number; width: number; scheme?: OrientationScheme },
 ): VtkVolumeView {
   const range = scalarRangeOf(imageData);
 
@@ -889,22 +890,24 @@ export function createVtkVolumeView(
   // 旧 GRAPHY `AxesGizmo` を vtk.js 標準の OrientationMarkerWidget で代替（設計 §6.5）。
   // DICOM 患者 LPS: +X=Left(L) / +Y=Posterior(P) / +Z=Superior(S)。裏面は R/A/I。
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const faces = cubeFaceLabels(opts.scheme ?? "biped"); // 人は L/R/P/A/S/I（従来どおり）、四足は LE/RT/D/V/CR/CD
   const axesCube: Any = vtkAnnotatedCubeActor.newInstance();
   axesCube.setDefaultStyle({
     fontColor: "white",
     fontStyle: "bold",
-    fontSizeScale: (res: number) => res / 2,
+    // 2 文字の面（LE/RT/CR/CD）は 1 文字より小さくして面に収める。
+    fontSizeScale: (res: number) => (Object.values(faces).some((f) => f.length > 1) ? res / 3 : res / 2),
     faceColor: "#2b333b",
     edgeThickness: 0.1,
     edgeColor: "#8b97a3",
     resolution: 400,
   });
-  axesCube.setXPlusFaceProperty({ text: "L", faceColor: "#5b3a3a" });
-  axesCube.setXMinusFaceProperty({ text: "R", faceColor: "#5b3a3a" });
-  axesCube.setYPlusFaceProperty({ text: "P", faceColor: "#3a5b3a" });
-  axesCube.setYMinusFaceProperty({ text: "A", faceColor: "#3a5b3a" });
-  axesCube.setZPlusFaceProperty({ text: "S", faceColor: "#3a3a5b" });
-  axesCube.setZMinusFaceProperty({ text: "I", faceColor: "#3a3a5b" });
+  axesCube.setXPlusFaceProperty({ text: faces.xp, faceColor: "#5b3a3a" });
+  axesCube.setXMinusFaceProperty({ text: faces.xm, faceColor: "#5b3a3a" });
+  axesCube.setYPlusFaceProperty({ text: faces.yp, faceColor: "#3a5b3a" });
+  axesCube.setYMinusFaceProperty({ text: faces.ym, faceColor: "#3a5b3a" });
+  axesCube.setZPlusFaceProperty({ text: faces.zp, faceColor: "#3a3a5b" });
+  axesCube.setZMinusFaceProperty({ text: faces.zm, faceColor: "#3a3a5b" });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let axesWidget: Any = null;
   try {

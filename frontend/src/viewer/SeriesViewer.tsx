@@ -81,7 +81,8 @@ import {
 import { useReformatTile } from "./useReformatTile";
 import type { Vec3 } from "./reslice";
 import { emitToast } from "./toast";
-import { metaData } from "@cornerstonejs/core";
+import { imageLoader, metaData } from "@cornerstonejs/core";
+import { ensureCornerstoneInitialized } from "./cornerstoneSetup";
 import { registerSegGeometryFromLayout } from "./segMetadata";
 import { registerSliceSync, publishSlice, setSliceSyncConfig, type SliceSyncState } from "./sliceSync";
 import { registerCrossPointTile, bumpCrossPoint } from "./crossPoint";
@@ -119,6 +120,8 @@ import { classifySeriesDisplay, isVideoInstance } from "./seriesRenderable";
 import { isUsCine } from "./cineKind";
 import { registerViewerTargetInfo } from "./viewerCommands";
 import { fetchSettings } from "../settings/settingsApi";
+import { parseSchemeSetting, resolveScheme, type OrientationSchemeSetting } from "./orientationScheme";
+import { readAnatomicalOrientationType } from "./orientationSchemeIo";
 import { useI18n } from "../i18n/i18n";
 import { LoadingSpinner } from "./LoadingSpinner";
 import { IndexJump } from "./IndexJump";
@@ -343,9 +346,12 @@ export function SeriesViewer({
   const [playT, setPlayT] = useState(false);
   // シネ速度は環境設定 viewer.cineFps から（既定 10）。
   const [fps, setFps] = useState(10);
+  // 方位ラベルの表記（人／四足）。設定 viewer.anatomicalOrientation（既定 auto＝タグに従う）。
+  const [schemeSetting, setSchemeSetting] = useState<OrientationSchemeSetting>("auto");
   useEffect(() => {
     fetchSettings()
       .then((m) => {
+        setSchemeSetting(parseSchemeSetting(m["viewer.anatomicalOrientation"]));
         const v = Number(m["viewer.cineFps"]);
         if (Number.isFinite(v) && v >= 1) setFps(v);
         // シリーズ Sync の方式（座標/単純）と許容半径(mm)をグローバル coordinator に反映。
@@ -382,6 +388,30 @@ export function SeriesViewer({
   // zStack は layout.zStack が毎レンダ新配列を返すため、依存キーは (layout, cc, tc/otherIdx) で安定化する。
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const zStackKey = useMemo(() => zStack.join("|"), [layout, cc, tc, otherIdx, isFrameStack]);
+  // AnatomicalOrientationType（0010,2210）。画像を 1 枚読んでからでないとデータセットが無いので、読み込みを待つ。
+  // 断面・ThickSlab の合成 imageId からは読めないので、必ず元の（ネイティブの）先頭画像から読む。
+  const nativeFirstId = zStack[0] ?? null;
+  const [anatTag, setAnatTag] = useState<string | null>(null);
+  useEffect(() => {
+    setAnatTag(null);
+    if (!nativeFirstId) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        await ensureCornerstoneInitialized();
+        await imageLoader.loadAndCacheImage(nativeFirstId);
+      } catch {
+        /* 読めなければタグ無し（人の語） */
+      }
+      if (!cancelled) setAnatTag(readAnatomicalOrientationType(nativeFirstId));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [nativeFirstId]);
+  const orientationScheme = resolveScheme(schemeSetting, anatTag);
+  const orientationSchemeRef = useRef(orientationScheme);
+  orientationSchemeRef.current = orientationScheme;
 
   // マルチチャンネル / 動画(ビデオ UID) / スライス1枚 では GridView を無効化。
   // XA シネはスタック＝フレームなので Grid は「フレーム一覧」として意味が通る（無効化しない）。
@@ -1182,6 +1212,7 @@ export function SeriesViewer({
           available: av.ok,
           reason: av.ok ? undefined : av.reason,
           sliceCount: st.count,
+          labelScheme: orientationSchemeRef.current,
         };
       },
     });
@@ -1679,6 +1710,7 @@ export function SeriesViewer({
               <div key={id} data-testid="grid-cell" style={cellBox}>
                 <div style={cellCaption}>{i + 1}</div>
                 <Viewer2D
+                  orientationScheme={orientationScheme}
                   imageIds={[id]}
                   imageIndex={0}
                   overlays={overlays}
@@ -1696,7 +1728,7 @@ export function SeriesViewer({
             {t("series.reformat.badge", { o: t(`series.reformat.${orientation}`), k: String(zc + 1), n: String(activeCount) })}
           </div>
         )}
-        <Viewer2D imageIds={displayImageIds} imageIndex={zc} overlays={overlays} fill={fillHeight} chrome={chrome} viewSyncEnabled={syncOn} scaleBar={scaleBar} referenceLinesEnabled={referenceLinesEnabled} crossPointTileId={crossPointEligible ? sliceSyncId : undefined} referenceLabel={referenceLabel} commandKey={commandKey} roiContext={roiContext} renderOverlay={renderFusionOverlay} thickSlab={effectiveThick} reformat={reformatOn} presentationKey={reformat.shownKey} refreshKey={calibVersion} pendingImages={!xaReady} frameStack={!spatialStack} />
+        <Viewer2D orientationScheme={orientationScheme} imageIds={displayImageIds} imageIndex={zc} overlays={overlays} fill={fillHeight} chrome={chrome} viewSyncEnabled={syncOn} crossPointTileId={crossPointEligible ? sliceSyncId : undefined} scaleBar={scaleBar} referenceLinesEnabled={referenceLinesEnabled} referenceLabel={referenceLabel} commandKey={commandKey} roiContext={roiContext} renderOverlay={renderFusionOverlay} thickSlab={effectiveThick} reformat={reformatOn} presentationKey={reformat.shownKey} refreshKey={calibVersion} pendingImages={!xaReady} frameStack={!spatialStack} />
       </>)}
 
       {layoutReady && chrome && (
