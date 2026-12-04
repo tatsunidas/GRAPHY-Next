@@ -36,5 +36,24 @@ public record QcaSrRequest(
         double rvd,
         double percentDiameterStenosis,
         double percentAreaStenosis,
-        double lesionLength) {
+        double lesionLength,
+        /*
+         * 区間の中の病変の一覧（任意。null・空なら従来どおり主病変 1 つ分の SR）。
+         * あれば、既存の枠はそのままに、末尾へ病変の一覧の枠を足す。
+         */
+        java.util.List<QcaLesion> lesions,
+        /** 病変の検出の条件（任意）。一覧の枠に文字で残す。 */
+        LesionDetection lesionDetection) {
+
+    /**
+     * 病変の検出の条件。
+     *
+     * @param alpha         検出の係数
+     * @param threshold     しきい値
+     * @param n             検出に使う点数
+     * @param dist          隣り合う病変を分ける最小の距離
+     * @param removedByUser 利用者が外した病変の数
+     */
+    public record LesionDetection(Double alpha, Double threshold, Integer n, Double dist, Integer removedByUser) {
+    }
 }

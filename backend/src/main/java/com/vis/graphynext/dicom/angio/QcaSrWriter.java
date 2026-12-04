@@ -13,6 +13,7 @@ import org.dcm4che3.data.VR;
 import org.dcm4che3.util.UIDUtils;
 
 import java.util.Date;
+import java.util.List;
 
 /**
  * QCA 解析結果を Comprehensive SR として組み立てる（{@code fw/angio-design.md} §14.2 / A10）。純関数。
@@ -44,6 +45,28 @@ final class QcaSrWriter {
     private static final Code MANUAL = new Code("MANUAL", "99GRAPHYNEXT", null, "Manual Correction");
     private static final Code DIAMETER_METHOD =
             new Code("DIAMMETHOD", "99GRAPHYNEXT", null, "Diameter Measurement Method");
+    private static final Code LESIONS_CONTAINER = new Code("QCALESIONS", "99GRAPHYNEXT", null, "QCA Lesion List");
+    private static final Code LESION_CONTAINER = new Code("QCALESION", "99GRAPHYNEXT", null, "QCA Lesion");
+    private static final Code LESION_DETECTION =
+            new Code("LESDETECT", "99GRAPHYNEXT", null, "Lesion Detection Settings");
+    private static final Code LESION_NUMBER = new Code("LESNO", "99GRAPHYNEXT", null, "Lesion Number");
+    private static final Code LESION_PRIMARY = new Code("PRIMARY", "99GRAPHYNEXT", null, "Primary Lesion");
+    private static final Code LESION_SIGNIFICANCE =
+            new Code("SIGNIF", "99GRAPHYNEXT", null, "Lesion Significance");
+    private static final Code LESION_ORIGIN = new Code("ORIGIN", "99GRAPHYNEXT", null, "Lesion Origin");
+    private static final Code LESION_TOUCHES_END =
+            new Code("TOUCHEND", "99GRAPHYNEXT", null, "Touches Segment End");
+    private static final Code PROXIMAL_POSITION =
+            new Code("PPOS", "99GRAPHYNEXT", null, "Proximal End Position");
+    private static final Code DISTAL_POSITION = new Code("DPOS", "99GRAPHYNEXT", null, "Distal End Position");
+    private static final Code MINIMUM_POSITION =
+            new Code("OPOS", "99GRAPHYNEXT", null, "Minimum Diameter Position");
+    private static final Code PROXIMAL_IMAGE = new Code("PPOSXY", "99GRAPHYNEXT", null, "Proximal End Image Location");
+    private static final Code DISTAL_IMAGE = new Code("DPOSXY", "99GRAPHYNEXT", null, "Distal End Image Location");
+    private static final Code MINIMUM_IMAGE =
+            new Code("OPOSXY", "99GRAPHYNEXT", null, "Minimum Diameter Image Location");
+    private static final Code MINIMUM_SOURCE =
+            new Code("OSOURCE", "99GRAPHYNEXT", null, "Minimum Diameter Point Source");
     /** キー画像と同じ概念（report/SrCodes と揃える）。 */
     private static final Code OF_INTEREST = new Code("113000", "DCM", null, "Of Interest");
 
@@ -144,7 +167,166 @@ final class QcaSrWriter {
                         + (mm ? "" : " NOT SPATIALLY CALIBRATED: lengths are in pixels.")));
         root.add(group);
 
+        // 病変の一覧は、既存の 2 項目（IMAGE・QCA の枠）の**後ろ**に兄弟として足す。
+        // 既存の項目の書き方・並びは変えない（lesions なしの SR と、この 2 項目がバイト列で一致する）。
+        if (req.lesions() != null && !req.lesions().isEmpty()) {
+            root.add(lesionList(referenceTemplate, req, mm));
+        }
+
         return new Result(ds, seriesUid, sopUid);
+    }
+
+    private static Attributes lesionList(Attributes referenceTemplate, QcaSrRequest req, boolean mm) {
+        Attributes list = new Attributes();
+        list.setString(Tag.RelationshipType, VR.CS, "CONTAINS");
+        list.setString(Tag.ValueType, VR.CS, "CONTAINER");
+        list.setString(Tag.ContinuityOfContent, VR.CS, "SEPARATE");
+        list.newSequence(Tag.ConceptNameCodeSequence, 1).add(codeItem(LESIONS_CONTAINER));
+        List<QcaLesion> lesions = req.lesions();
+        Sequence items = list.newSequence(Tag.ContentSequence, lesions.size() + 2);
+
+        QcaSrRequest.LesionDetection d = req.lesionDetection();
+        items.add(text(LESION_DETECTION, d == null
+                ? "Not recorded"
+                : "alpha=" + d.alpha() + ", threshold=" + d.threshold() + ", n=" + d.n() + ", dist=" + d.dist()));
+        int removed = d == null || d.removedByUser() == null ? 0 : d.removedByUser();
+        items.add(text(MANUAL, removed > 0
+                ? "Lesions removed by the user: " + removed
+                : "None (no lesion removed by the user)"));
+        for (QcaLesion l : lesions) {
+            items.add(lesion(referenceTemplate, req, l, mm));
+        }
+        return list;
+    }
+
+    private static Attributes lesion(Attributes referenceTemplate, QcaSrRequest req, QcaLesion l, boolean mm) {
+        Attributes group = new Attributes();
+        group.setString(Tag.RelationshipType, VR.CS, "CONTAINS");
+        group.setString(Tag.ValueType, VR.CS, "CONTAINER");
+        group.setString(Tag.ContinuityOfContent, VR.CS, "SEPARATE");
+        group.newSequence(Tag.ConceptNameCodeSequence, 1).add(codeItem(LESION_CONTAINER));
+        Sequence items = group.newSequence(Tag.ContentSequence, 20);
+        String unit = mm ? "mm" : "px";
+        items.add(text(LESION_NUMBER, Integer.toString(l.number())));
+        items.add(text(LESION_PRIMARY, l.primary() ? "Yes" : "No"));
+        items.add(text(LESION_SIGNIFICANCE, l.significance() == null ? "" : l.significance()));
+        items.add(text(LESION_ORIGIN, l.origin() == null ? "" : l.origin()));
+        items.add(text(LESION_TOUCHES_END, l.touchesEnd() ? "Yes" : "No"));
+        items.add(num(MLD, l.mld(), unit, mm));
+        items.add(num(RVD, l.rvd(), unit, mm));
+        items.add(num(PCT_DS, l.pds(), "%", true));
+        items.add(num(PCT_AS, l.pas(), "%", true));
+        items.add(num(LESION_LENGTH, l.lesionLength(), unit, mm));
+        items.add(position(referenceTemplate, req, PROXIMAL_POSITION, PROXIMAL_IMAGE, l.proximal(), unit, mm));
+        items.add(position(referenceTemplate, req, DISTAL_POSITION, DISTAL_IMAGE, l.distal(), unit, mm));
+        items.add(position(referenceTemplate, req, MINIMUM_POSITION, MINIMUM_IMAGE, l.minimum(), unit, mm));
+        if (l.minimumSource() != null && !l.minimumSource().isBlank()) {
+            items.add(text(MINIMUM_SOURCE, l.minimumSource()));
+        }
+        items.add(text(MANUAL,
+                l.manualCorrection() != null && !l.manualCorrection().isBlank()
+                        ? l.manualCorrection()
+                        : "None (fully automatic)"));
+        return group;
+    }
+
+    /**
+     * 弧長の NUM →INFERRED FROM→ 画像上の点（SCOORD。POINT）→SELECTED FROM→ 解析した画像（フレーム付き）。
+     * SCOORD の GraphicData は左上の画素の左上の角が (0, 0)、画素の幅 1。0 起点の画素 index に
+     * 0.5 を足すと画素の中心になる（GSPS の writer と同じ規約）。
+     */
+    private static Attributes position(Attributes referenceTemplate, QcaSrRequest req, Code positionCode,
+            Code imageCode, QcaLesion.Mark mark, String unit, boolean mm) {
+        Attributes n = num(positionCode, mark.position(), unit, mm);
+
+        Attributes sc = new Attributes();
+        sc.setString(Tag.RelationshipType, VR.CS, "INFERRED FROM");
+        sc.setString(Tag.ValueType, VR.CS, "SCOORD");
+        sc.newSequence(Tag.ConceptNameCodeSequence, 1).add(codeItem(imageCode));
+        sc.setString(Tag.GraphicType, VR.CS, "POINT");
+        sc.setFloat(Tag.GraphicData, VR.FL, (float) (mark.column() + 0.5), (float) (mark.row() + 0.5));
+
+        Attributes img = new Attributes();
+        img.setString(Tag.RelationshipType, VR.CS, "SELECTED FROM");
+        img.setString(Tag.ValueType, VR.CS, "IMAGE");
+        img.newSequence(Tag.ReferencedSOPSequence, 1).add(imageReference(referenceTemplate, req));
+        sc.newSequence(Tag.ContentSequence, 1).add(img);
+
+        n.newSequence(Tag.ContentSequence, 1).add(sc);
+        return n;
+    }
+
+    private static Attributes imageReference(Attributes referenceTemplate, QcaSrRequest req) {
+        Attributes sopRef = new Attributes();
+        sopRef.setString(Tag.ReferencedSOPClassUID, VR.UI,
+                referenceTemplate == null ? "1.2.840.10008.5.1.4.1.1.12.1"
+                        : referenceTemplate.getString(Tag.SOPClassUID, "1.2.840.10008.5.1.4.1.1.12.1"));
+        sopRef.setString(Tag.ReferencedSOPInstanceUID, VR.UI, req.sopInstanceUid());
+        if (req.frameNumber() != null) {
+            sopRef.setInt(Tag.ReferencedFrameNumber, VR.IS, req.frameNumber());
+        }
+        return sopRef;
+    }
+
+    /**
+     * 病変の一覧の検査。主病変がちょうど 1 つ・番号が 1 から連番・主病変の値が要求本体の値と
+     * 小数 3 桁で一致・単位が要求本体と同じ。違えば拒否する（SR を作らない）。
+     * 一覧と QCA の枠で値が食い違う SR は、読む側がどちらを信じてよいか決められない。
+     *
+     * @throws IllegalArgumentException 上のどれかを満たさないとき
+     */
+    static void validateLesions(QcaSrRequest req) {
+        List<QcaLesion> lesions = req.lesions();
+        if (lesions == null || lesions.isEmpty()) {
+            return;
+        }
+        String unit = "px".equalsIgnoreCase(req.unit()) ? "px" : "mm";
+        QcaLesion primary = null;
+        int primaries = 0;
+        int expected = 1;
+        for (QcaLesion l : lesions) {
+            if (l == null) {
+                throw new IllegalArgumentException("lesions に空の要素があります");
+            }
+            if (l.number() != expected) {
+                throw new IllegalArgumentException(
+                        "病変の番号が 1 からの連番ではありません（" + expected + " 番目が " + l.number() + "）");
+            }
+            expected++;
+            if (l.proximal() == null || l.distal() == null || l.minimum() == null) {
+                throw new IllegalArgumentException("病変 " + l.number() + " の位置（近位・遠位・最狭窄点）が欠けています");
+            }
+            String lu = l.unit() == null ? unit : ("px".equalsIgnoreCase(l.unit()) ? "px" : "mm");
+            if (!lu.equals(unit)) {
+                throw new IllegalArgumentException(
+                        "病変 " + l.number() + " の単位（" + lu + "）が要求の単位（" + unit + "）と違います");
+            }
+            for (double v : new double[] {l.mld(), l.rvd(), l.pds(), l.pas(), l.lesionLength(),
+                    l.proximal().position(), l.distal().position(), l.minimum().position()}) {
+                if (!Double.isFinite(v)) {
+                    throw new IllegalArgumentException("病変 " + l.number() + " に有限でない数値があります");
+                }
+            }
+            if (l.primary()) {
+                primaries++;
+                primary = l;
+            }
+        }
+        if (primaries != 1) {
+            throw new IllegalArgumentException("主病変はちょうど 1 つ必要です（" + primaries + " 個）");
+        }
+        same("MLD", primary.mld(), req.mld());
+        same("RVD", primary.rvd(), req.rvd());
+        same("%DS", primary.pds(), req.percentDiameterStenosis());
+        same("%AS", primary.pas(), req.percentAreaStenosis());
+        same("病変長", primary.lesionLength(), req.lesionLength());
+    }
+
+    private static void same(String name, double lesionValue, double requestValue) {
+        if (round3(lesionValue) != round3(requestValue)) {
+            throw new IllegalArgumentException(
+                    "主病変の " + name + "（" + lesionValue + "）が QCA の値（" + requestValue + "）と一致しません");
+        }
     }
 
     private static Attributes codeItem(Code code) {
