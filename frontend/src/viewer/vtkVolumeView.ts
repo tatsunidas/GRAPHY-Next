@@ -17,7 +17,9 @@
  *
  * vtk.js の型宣言が無いモジュールは `viewer/vtkModules.d.ts` で ambient 宣言している（any 扱い）。
  */
-import { cache, CONSTANTS } from "@cornerstonejs/core";
+import type { UserLut } from "./lutProfile";
+import { ctfPoints3D, ctfPointsTone, otfPoints3D, presetToUserLut } from "./lutProfile";
+import { cache } from "@cornerstonejs/core";
 import vtkImageData from "@kitware/vtk.js/Common/DataModel/ImageData";
 import vtkPlane from "@kitware/vtk.js/Common/DataModel/Plane";
 import vtkDataArray from "@kitware/vtk.js/Common/Core/DataArray";
@@ -38,6 +40,7 @@ import vtkImageCroppingWidget from "@kitware/vtk.js/Widgets/Widgets3D/ImageCropp
 import vtkOrientationMarkerWidget from "@kitware/vtk.js/Interaction/Widgets/OrientationMarkerWidget";
 import vtkAnnotatedCubeActor from "@kitware/vtk.js/Rendering/Core/AnnotatedCubeActor";
 import { Corners as OrientationCorners } from "@kitware/vtk.js/Interaction/Widgets/OrientationMarkerWidget/Constants";
+import { parseViewportPreset } from "./vrPreset";
 import { createOrthoSlices, type OrthoSlices } from "./vtkOrthoSlices";
 import { createSlabView } from "./vtkSlab";
 import {
@@ -55,6 +58,7 @@ import { geomFromImageData, worldToVoxel } from "./labelVolume";
 import { makeUnprojector } from "../viewer3d/measure3d";
 import { defaultSlabThickness, type SlabProjection } from "./slabPresets";
 import actorRotateManipulator from "./actorRotateManipulator";
+import { cubeFaceLabels, type OrientationScheme } from "./orientationScheme";
 import { STILL_MS_STORAGE_KEY, interactionScaleForQuality, type RenderQuality } from "./renderEnv";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -204,6 +208,13 @@ export interface VtkVolumeView {
   /** 不透明度カーブ（HU 点）を適用。null でモード既定へ。 */
   setOpacityPoints(points: VtkOpacityPoint[] | null): void;
   /**
+   * 自作 LUT（色帯＋プロファイル）を色関数・不透明度関数として適用する（絶対値の LUT。相対値は呼び出し側で換算済み）。
+   * VR プリセットと同じく「W/L では上書きしない」状態になる。null で解除（グレースケール／W-L／モード既定へ戻る）。
+   */
+  setUserLut(lut: UserLut | null): void;
+  /** いま効いている LUT（VR プリセット・自作 LUT のどちらでも。無ければ null）。LUT 設定を開いたとき、これから編集を始める。 */
+  getUserLut(): UserLut | null;
+  /**
    * 不透明度カーブ全体を一律スケール（0..1、既定 1=無効）。VR プリセット適用中は無効。
    * 仮想内視鏡 fly-through 中に生ボリュームを減光し、マスク由来のセグメンテーション表面を
    * 見せるために使う（`viewer3d/scene3d.ts` の `startEndoscopy`）。
@@ -339,52 +350,6 @@ function styleClipHandles(widget: Any, viewWidget: Any): void {
 }
 
 /** パース済み VR プリセット（色 TF・不透明度・陰影パラメータ）。 */
-interface ParsedPreset {
-  color: { x: number; r: number; g: number; b: number }[];
-  opacity: { x: number; o: number }[];
-  shade: boolean;
-  ambient: number;
-  diffuse: number;
-  specular: number;
-  specularPower: number;
-}
-
-/**
- * cornerstone `VIEWPORT_PRESETS` の 1 件（`colorTransfer`/`scalarOpacity` は "count v v v..." 文字列）を
- * パースする。colorTransfer は 4 値組（x,r,g,b）、scalarOpacity は 2 値組（x,o）。
- */
-function parseViewportPreset(name: string): ParsedPreset | null {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const presets: Any[] = (CONSTANTS as Any)?.VIEWPORT_PRESETS ?? [];
-    const p = presets.find((x) => x?.name === name);
-    if (!p) return null;
-    const nums = (s: string): number[] =>
-      String(s ?? "")
-        .trim()
-        .split(/\s+/)
-        .map(Number)
-        .filter((v) => !Number.isNaN(v));
-    const ct = nums(p.colorTransfer).slice(1); // 先頭は個数
-    const so = nums(p.scalarOpacity).slice(1);
-    const color: ParsedPreset["color"] = [];
-    for (let i = 0; i + 3 < ct.length; i += 4) color.push({ x: ct[i], r: ct[i + 1], g: ct[i + 2], b: ct[i + 3] });
-    const opacity: ParsedPreset["opacity"] = [];
-    for (let i = 0; i + 1 < so.length; i += 2) opacity.push({ x: so[i], o: so[i + 1] });
-    if (!color.length || !opacity.length) return null;
-    return {
-      color,
-      opacity,
-      shade: String(p.shade) === "1" || p.shade === 1,
-      ambient: Number(p.ambient) || 0.1,
-      diffuse: Number(p.diffuse) || 0.9,
-      specular: Number(p.specular) || 0.2,
-      specularPower: Number(p.specularPower) || 10,
-    };
-  } catch {
-    return null;
-  }
-}
 
 /** imageData の scalar 値域。 */
 function scalarRangeOf(imageData: Any): [number, number] {
@@ -485,7 +450,7 @@ function forceLoseContext(glLike: Any): void {
 export function createVtkVolumeView(
   container: HTMLDivElement,
   imageData: Any,
-  opts: { mode: VtkRenderMode; center: number; width: number },
+  opts: { mode: VtkRenderMode; center: number; width: number; scheme?: OrientationScheme },
 ): VtkVolumeView {
   const range = scalarRangeOf(imageData);
 
@@ -569,6 +534,7 @@ export function createVtkVolumeView(
   let lut: { r: number[]; g: number[]; b: number[] } | null = null;
   let customOpacity: VtkOpacityPoint[] | null = null;
   let presetActive = false; // VR プリセット適用中は grayscale/W-L/opacity 既定で上書きしない
+  let userLut: UserLut | null = null; // 自作 LUT・VR プリセットを LUT にしたもの（presetActive も真）
   // 全域不透明度の一律減衰（既定 1=無効）。仮想内視鏡 fly-through 中に生ボリュームを減光し、
   // マスク由来のセグメンテーション表面を見せるために使う（`fw/mask-driven-pipelines-gap-analysis.md` 課題#6）。
   let opacityScale = 1;
@@ -594,6 +560,26 @@ export function createVtkVolumeView(
       setModeOpacity(otf, mode, lo, hi, range, opacityScale);
     }
   };
+  const rebuildUser = () => {
+    if (!userLut) return;
+    const [lo, hi] = range;
+    if (mode === "VR") {
+      // VR: 色 = 色帯、不透明度 = カーブ
+      const c = ctfPoints3D(userLut, lo, hi);
+      ctf.removeAllPoints();
+      for (let i = 0; i < c.length; i += 4) ctf.addRGBPoint(c[i], c[i + 1], c[i + 2], c[i + 3]);
+      const o = otfPoints3D(userLut, lo, hi);
+      otf.removeAllPoints();
+      for (let i = 0; i < o.length; i += 2) otf.addPoint(o[i], Math.max(0, Math.min(1, o[i + 1] * opacityScale)));
+    } else {
+      // MIP・MinIP・Ortho・Slab: 不透明度を持たない画像。カーブは階調（輝度の変換）として働き、変換後の値で色を引く（2D と同じ）。
+      // 不透明度は各モードの従来の既定（MIP は全面不透明、MinIP は背景を透過）。
+      const c = ctfPointsTone(userLut, lo, hi);
+      ctf.removeAllPoints();
+      for (let i = 0; i < c.length; i += 4) ctf.addRGBPoint(c[i], c[i + 1], c[i + 2], c[i + 3]);
+      setModeOpacity(otf, mode, lo, hi, range, opacityScale);
+    }
+  };
   const applyBlend = () => {
     if (mode === "MIP") mapper.setBlendModeToMaximumIntensity();
     else if (mode === "MINIP") mapper.setBlendModeToMinimumIntensity();
@@ -609,7 +595,7 @@ export function createVtkVolumeView(
   };
 
   // Ortho（3 直交スライス）。初期は非表示。VR/MIP/MinIP と排他で表示切替。
-  const ortho: OrthoSlices = createOrthoSlices(renderer, imageData, render, { center, width });
+  const ortho: OrthoSlices = createOrthoSlices(renderer, imageData, render, { center, width }, ctf);
 
   // SLAB（Slab MIP・カメラ固定スラブ）。初期は非表示。色 TF は volume と共有（W/L・LUT 追従）。
   const slabParams: VtkSlabParams = { thicknessMm: defaultSlabThickness("MIP"), projection: "MIP" };
@@ -680,6 +666,8 @@ export function createVtkVolumeView(
       /* ignore */
     }
     slab.setVisible(isSlab);
+    // 自作 LUT はモードを変えても外さない（モードごとの意味 — VR は色＋不透明度、他は階調＋色 — で組み直す）
+    rebuildUser();
     // SLAB は回転=カメラ周回に固定（Actor 回転だとスラブ面とボリュームの幾何がずれる）。
     installManipulators?.();
     if (isSlab) {
@@ -902,22 +890,24 @@ export function createVtkVolumeView(
   // 旧 GRAPHY `AxesGizmo` を vtk.js 標準の OrientationMarkerWidget で代替（設計 §6.5）。
   // DICOM 患者 LPS: +X=Left(L) / +Y=Posterior(P) / +Z=Superior(S)。裏面は R/A/I。
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const faces = cubeFaceLabels(opts.scheme ?? "biped"); // 人は L/R/P/A/S/I（従来どおり）、四足は LE/RT/D/V/CR/CD
   const axesCube: Any = vtkAnnotatedCubeActor.newInstance();
   axesCube.setDefaultStyle({
     fontColor: "white",
     fontStyle: "bold",
-    fontSizeScale: (res: number) => res / 2,
+    // 2 文字の面（LE/RT/CR/CD）は 1 文字より小さくして面に収める。
+    fontSizeScale: (res: number) => (Object.values(faces).some((f) => f.length > 1) ? res / 3 : res / 2),
     faceColor: "#2b333b",
     edgeThickness: 0.1,
     edgeColor: "#8b97a3",
     resolution: 400,
   });
-  axesCube.setXPlusFaceProperty({ text: "L", faceColor: "#5b3a3a" });
-  axesCube.setXMinusFaceProperty({ text: "R", faceColor: "#5b3a3a" });
-  axesCube.setYPlusFaceProperty({ text: "P", faceColor: "#3a5b3a" });
-  axesCube.setYMinusFaceProperty({ text: "A", faceColor: "#3a5b3a" });
-  axesCube.setZPlusFaceProperty({ text: "S", faceColor: "#3a3a5b" });
-  axesCube.setZMinusFaceProperty({ text: "I", faceColor: "#3a3a5b" });
+  axesCube.setXPlusFaceProperty({ text: faces.xp, faceColor: "#5b3a3a" });
+  axesCube.setXMinusFaceProperty({ text: faces.xm, faceColor: "#5b3a3a" });
+  axesCube.setYPlusFaceProperty({ text: faces.yp, faceColor: "#3a5b3a" });
+  axesCube.setYMinusFaceProperty({ text: faces.ym, faceColor: "#3a5b3a" });
+  axesCube.setZPlusFaceProperty({ text: faces.zp, faceColor: "#3a3a5b" });
+  axesCube.setZMinusFaceProperty({ text: faces.zm, faceColor: "#3a3a5b" });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let axesWidget: Any = null;
   try {
@@ -1176,13 +1166,29 @@ export function createVtkVolumeView(
     getClipPlanes() {
       return pluginClipPlanes.map((p) => ({ origin: [...p.origin] as [number, number, number], normal: [...p.normal] as [number, number, number] }));
     },
+    setUserLut(next) {
+      userLut = next;
+      if (next) {
+        presetActive = true;
+        customOpacity = null;
+        lut = null;
+        rebuildUser();
+      } else {
+        presetActive = false;
+        rebuildColor();
+        rebuildOpacity();
+      }
+      render();
+    },
     setColorLut(next) {
       lut = next;
+      userLut = null;
       presetActive = false; // LUT 指定は grayscale/LUT 経路（preset 解除）
       rebuildColor();
       render();
     },
     applyPreset(name) {
+      userLut = null;
       if (!name) {
         presetActive = false;
         rebuildColor();
@@ -1192,13 +1198,12 @@ export function createVtkVolumeView(
       }
       const p = parseViewportPreset(name);
       if (!p) return;
-      ctf.removeAllPoints();
-      p.color.forEach((c) => ctf.addRGBPoint(c.x, c.r, c.g, c.b));
-      otf.removeAllPoints();
-      p.opacity.forEach((o) => otf.addPoint(o.x, o.o));
+      // 色・不透明度は LUT と同じ経路（プリセット → LUT → 色関数・不透明度関数）で当てる。LUT 設定でそのまま編集できる。
+      userLut = presetToUserLut(p.color, p.opacity, name);
       presetActive = true;
       customOpacity = null;
       lut = null;
+      rebuildUser();
       // 陰影をプリセットに合わせ、Cinematic 状態も同期。
       cinematic = {
         ...cinematic,
@@ -1211,7 +1216,15 @@ export function createVtkVolumeView(
       applyCinematic();
       render();
     },
+    getUserLut() {
+      return userLut;
+    },
     setOpacityPoints(points) {
+      if (userLut) {
+        userLut = null;
+        presetActive = false;
+        rebuildColor();
+      }
       customOpacity = points;
       rebuildOpacity();
       render();
@@ -1219,6 +1232,7 @@ export function createVtkVolumeView(
     setOpacityScale(factor) {
       opacityScale = Math.max(0, Math.min(1, factor));
       rebuildOpacity();
+      rebuildUser();
       render();
     },
     setClipEnabled(on) {

@@ -198,6 +198,7 @@ export function Viewer2DMenuBar({
     readXaSeriesFrame: (ref, frameIndex) => liveActions.readXaSeriesFrame(ref, frameIndex),
     registerVolumes: (req, onProgress) => liveActions.registerVolumes(req, onProgress),
     resampleVolume: (source, transform, target) => liveActions.resampleVolume(source, transform, target),
+    projectPoints: (transform, points, target) => liveActions.projectPoints(transform, points, target),
     goTo: (tileId, dims) => liveActions.goTo(tileId, dims),
     selectRoi: (tileId, roiUid, exclusive) => liveActions.selectRoi(tileId, roiUid, exclusive),
     getRoiMeta: (roiUid) => liveActions.getRoiMeta(roiUid, m.id),
@@ -376,7 +377,7 @@ export function Viewer2DMenuBar({
         { label: `${t("viewer2d.wl.adjust.title")}…`, onClick: () => actions.openWindowLevel(), testId: "menu-wl-adjust" },
         { label: `${t("suv.menu")}…`, onClick: () => actions.openSuv(), testId: "menu-suv" },
         { label: t("viewer.invert"), onClick: actions.invert },
-        { label: `${t("viewer.lut")}…`, onClick: actions.openLut },
+        { label: `${t("viewer.lut")}…`, onClick: actions.openLut, testId: "menu-lut" },
         { label: t("viewer.rotate"), onClick: actions.rotate90 },
         { label: t("viewer.flipH"), onClick: actions.flipH },
         { label: t("viewer.flipV"), onClick: actions.flipV },
@@ -436,6 +437,8 @@ export function Viewer2DMenuBar({
         { label: t("roiMgr.title"), onClick: actions.toggleRoiManager },
         // スプライン Fit は**描画モードではなく選択中 ROI への操作**なので ROI Tools 側に置く。
         { label: t("viewer2d.roi.splineFit"), onClick: actions.splineFitSelection },
+        // 選択した ROI（2 つ以上・別のスライス）の間のスライスへ、形状補間で ROI を作る。
+        { label: t("viewer2d.roi.interpolate"), onClick: actions.interpolateRois },
         { label: t("viewer2d.roi.join"), onClick: actions.joinPolylines },
         // 複製（同じ形の ROI をもう 1 つ）。貼り付け先は**現在表示中のスライス**。
         // 対象が無いときは実行側が理由をトーストで出す（項目を隠して迷わせない）。

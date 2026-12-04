@@ -11,6 +11,22 @@
  */
 import { type SortMode } from "./seriesSort";
 import type { SlabProjection } from "./slabPresets";
+import type { ReformatBlockReason, ReformatOrientation } from "./reformat";
+
+/** 断面の向きの現在の状態（読み取り）。`orientation` は**実際に表示している**向き。 */
+export interface OrientationState {
+  /** 表示している向き（構築中は原画像のまま）。 */
+  orientation: ReformatOrientation;
+  /** 断面の構築中か。 */
+  loading: boolean;
+  /** 向きの切替が使えるか。使えないときの理由。 */
+  available: boolean;
+  reason?: ReformatBlockReason;
+  /** 表示中の向きの枚数（原画像のときは原画像の枚数）。 */
+  sliceCount: number;
+  /** 方位ラベルの表記（人／四足）。文字の表記だけで、画素・幾何は変わらない。 */
+  labelScheme?: "biped" | "quadruped";
+}
 
 export interface SeriesCommands {
   /** Z 並べ替えを適用（動画/IPP 不在などは実装側でブロック＋トースト）。 */
@@ -27,6 +43,13 @@ export interface SeriesCommands {
    * 投影方式の既定厚（slabPresets.defaultSlabThickness）で ON にする。
    */
   setSlab(projection: SlabProjection | null): void;
+  /**
+   * 断面の向き（原画像・軸位・冠状・矢状）を切り替える。使えない形式・排他のときは何もせず理由を toast で出す。
+   * `interactive=false`（AI クライアント経由）は、メモリの予算を超えるボリュームを**確認なしで拒否**する。
+   */
+  setOrientation(orientation: ReformatOrientation, opts?: { interactive?: boolean }): void;
+  /** 断面の向きの状態を読む（表示は変えない）。 */
+  getOrientationState(): OrientationState;
 }
 
 const registry = new Map<string, SeriesCommands>();
@@ -37,6 +60,11 @@ export function registerSeriesCommands(key: string, cmds: SeriesCommands): () =>
   return () => {
     if (registry.get(key) === cmds) registry.delete(key);
   };
+}
+
+/** 登録済みのコマンドを 1 つ取り出す（読み取り用）。無ければ null。 */
+export function getSeriesCommands(key: string): SeriesCommands | null {
+  return registry.get(key) ?? null;
 }
 
 /** 対象 tileId 群へ同一コマンドを送出する（未登録キーは無視）。 */

@@ -18,6 +18,7 @@ import { resolveVolumeBudgetMb } from "./volumeMemoryGuard";
 import { registerSegMetadataProvider } from "./segMetadata";
 import { setSpacingBetweenSlicesReader } from "./sliceInfoMeta";
 import { registerThickSlabLoader } from "./thickSlab";
+import { registerReformatLoader } from "./reformat";
 import { registerPluginVolumeLoader } from "../plugins/pluginVolumeScheme";
 import { loaderSpacingFor, registerXaCalibrationProvider } from "./xaCalibrationProvider";
 import { registerLoaderSpacing } from "./roiRestore";
@@ -211,6 +212,7 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       registerSegMetadataProvider();
       // ThickSlab（デジタルスライス厚）: graphy-thickslab: スキームの合成スライスローダ＋メタデータ委譲。
       registerThickSlabLoader();
+      registerReformatLoader();
       // プラグインが作った値ボリュームを表示する合成ローダ（H31/H32）。
       registerPluginVolumeLoader();
       // XA/XRF の空間校正: PixelSpacing / ImagerPixelSpacing / SID・SOD から mm/px を解決して

@@ -47,7 +47,8 @@ import { getScissors, setScissorsActive, subscribeScissors, scissorsToolName, sc
 import { setViewerContext, clearViewerContext, getViewerContext, type ViewerContext } from "./viewerContext";
 import { deleteRoiMaskMeta, getRoiMaskMeta, setRoiMaskMeta, subscribeRoiMaskStore } from "./roiMaskStore";
 import { noteFocusedTile } from "./focusedTile";
-import { type PasteContext, copyRoisToClipboard, duplicateRoi as duplicateRoiEntry, hasClipboardRoi, makePixelToWorld, ownsImage, pasteRoisInto } from "./roiClipboard";
+import { type PasteContext, type RoiClipboardEntry, copyRoisToClipboard, duplicateRoi as duplicateRoiEntry, hasClipboardRoi, imageGridOf, makePixelToWorld, ownsImage, pasteRoisInto, placeMoved } from "./roiClipboard";
+import { interpolateShape, planInterpolation, type InterpKey } from "./roiInterpolate";
 import { emitRoiReveal } from "./roiReveal";
 import { reconcileGlobalAnnotations } from "./globalRoiSync";
 import { loadRoisCached, scheduleRoiSave } from "./roiSaveStore";
@@ -73,12 +74,13 @@ import { visibleImageRegion, type VisibleRegion } from "./visibleRegion";
 // 配置の純関数は overlayPlacement.ts が正。ここは既存の import 元との互換のため再輸出する。
 export { overlayPlacement, type ImageRect } from "./overlayPlacement";
 import { computeOrientationMarkers, type OrientationMarkers } from "./orientation";
+import { relabel, type OrientationScheme } from "./orientationScheme";
 import { computeScaleBar, type ScaleBar } from "./scaleBar";
 import { getOrCreateCameraSync, getOrCreateVoiSync, getOrCreatePresentationSync, getOrCreateSeriesVoiSync, broadcastSeriesProperties, captureVoiBaseline, clearVoiBaseline } from "./sync";
 import { registerReferenceSource, bumpReference, subscribeReference, computeReferenceSegments, type RefSegment } from "./referenceLines";
 import { srMeasurementPayload } from "./srPayload";
 import { registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult } from "./viewerCommands";
-import { buildCreatedRoiMeta, buildPluginMeta, computeCalipers, hasShapeCalipers, pickPluginMeta, readRoiStats, roiPointsPx } from "./roiRead";
+import { buildCreatedRoiMeta, buildPluginMeta, computeCalipers, hasShapeCalipers, pickPluginMeta, planeHasGeometry, readRoiStats, roiPointsPx, roiVerticesLps } from "./roiRead";
 import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR, cancelContourDrawing } from "./roiContourTools";
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
 import { parsePluginVolumeImageId } from "../plugins/pluginVolumeScheme";
@@ -106,6 +108,8 @@ import { ImageInfoPanel } from "./ImageInfoPanel";
 import { matchesCombo } from "../shortcuts/registry";
 import { useI18n } from "../i18n/i18n";
 import { LutDialog } from "./LutDialog";
+import { loadLutContext } from "./lutContext";
+import { reverseRgbPoints, rgbPoints2D, toLutData, type UserLut } from "./lutProfile";
 import {
   apiBase,
   createPluginAngioSr,
@@ -127,7 +131,8 @@ import { calibrationForImageId } from "./xaCalibrationProvider";
 import { toViewerSpatialCalibration } from "./xaCalibration";
 import { dsaNativeImageId, dsaStateForImageId, readXaDsaTags } from "./dsaLoader";
 import { readXaViewGeometry } from "./xaViewGeometryProvider";
-import type { ViewerXaGeometry } from "./viewerCommands";
+import type { InterpolateRoisResult, ViewerXaGeometry } from "./viewerCommands";
+import { isAreaRoi, rasterizeRoi } from "./roiBooleanOps";
 // H40: シネの時間軸。**決定そのものは既存の単一入口に委譲する**（規則を 2 か所に持たない）。
 import { readXaCineSource } from "./xaCine";
 import { frameStartTimesMs, isUniformFrameTime, resolveXaFps } from "./xaCineTiming";
@@ -147,8 +152,15 @@ function isColorImage(inf: ImageInfo | null): boolean {
 // LUT 解除（グレースケール復帰）用の線形グレースケール colormap 名。
 // Cornerstone は colormap の明示「解除」手段を公開しないため、これを適用して戻す。
 const GRAY_COLORMAP = "graphy-gray";
+/** MONOCHROME1（低い値が白）の画像用。colormap は DICOM の反転表示を引き継がないので、色の並びを反転して登録する。 */
+const MONO1_TAG = "~m1";
+const GRAY_COLORMAP_M1 = `${GRAY_COLORMAP}${MONO1_TAG}`;
+/** MONOCHROME1 か（LUT を当てるときに色の並びを反転するかの判定）。 */
+const isMono1 = (inf: ImageInfo | null): boolean => /MONOCHROME1/i.test(inf?.photometricInterpretation ?? "");
 /** LUT を Cornerstone の colormap として登録するときの名前の接頭辞（`graphy-lut-<LUT 名>`）。 */
 const LUT_COLORMAP_PREFIX = "graphy-lut-";
+/** 自作 LUT の colormap 名 = prefix + LUT 名 + この印 + 版.連番。同名の古い登録を掴まないよう、適用のたびに変える。 */
+const USER_LUT_TAG = "~u";
 
 // 計測（ROI）ツール名。setActiveTool で左ドラッグに割り当てる。
 const MEASURE_TOOLS = [
@@ -494,9 +506,12 @@ export function Viewer2D({
   roiContext,
   renderOverlay,
   thickSlab,
+  reformat,
+  presentationKey,
   refreshKey,
   pendingImages = false,
   frameStack = false,
+  orientationScheme = "biped",
   scaleBar: valueScaleBar = false,
 }: {
   imageIds: string[];
@@ -531,6 +546,16 @@ export function Viewer2D({
    *  ROI・計測の新規作成/編集ツールをブロックする（本家 Praparat 準拠）。 */
   thickSlab?: boolean;
   /**
+   * 断面の向き切替（軸位・冠状・矢状）で表示中か。断面も単一 SOP に紐づかないので、ThickSlab と同じく
+   * ROI・計測の新規作成/編集ツールをブロックする。
+   */
+  reformat?: boolean;
+  /**
+   * 表示の幾何の鍵。変わったら（向きが変わった）スタックの再構築をまたいだ表示状態（zoom/pan/回転/反転）を引き継がない
+   * （行列数が偶然同じでも別の面なので Fit に戻す）。W/L は値空間が同じなので引き継ぐ。
+   */
+  presentationKey?: string;
+  /**
    * imageId は同じままメタデータ（空間校正など）が変わったときに値を変えると、
    * スタックを初期化し直してメタデータを読み直す。
    */
@@ -546,6 +571,8 @@ export function Viewer2D({
   pendingImages?: boolean;
   /** スタックが時間方向のフレーム（XA・US のシネ）か。3D Wand を弾くのに使う（z を空間とみなせない）。 */
   frameStack?: boolean;
+  /** 方位ラベルの表記（既定 biped）。四足は QUADRUPED の検査（または設定）で、文字だけを置き換える。 */
+  orientationScheme?: OrientationScheme;
   /** true で画像の右に固定幅の値スケールバー（現在の W/L 窓のカラーバー）を出す。画像領域の幅を揃えるため、ON のタイルは常に同じ幅を確保する。 */
   scaleBar?: boolean;
 }) {
@@ -553,6 +580,13 @@ export function Viewer2D({
   // 合成スライス上でのアノテーション作成をブロックする判定を、setActiveTool から最新参照する。
   const thickSlabRef = useRef(thickSlab);
   thickSlabRef.current = thickSlab;
+  const reformatRef = useRef(reformat);
+  reformatRef.current = reformat;
+  const presentationKeyRef = useRef(presentationKey);
+  presentationKeyRef.current = presentationKey;
+  /** 合成画像（ThickSlab・断面）で注釈をブロックするときの種別。無ければ null。 */
+  const annotationBlockKind = (): "thickSlab" | "reformat" | null =>
+    thickSlabRef.current ? "thickSlab" : reformatRef.current ? "reformat" : null;
   const ov = { text: true, caliper: true, orientation: true, ...overlays };
   const elementRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<Types.IStackViewport | null>(null);
@@ -669,6 +703,8 @@ export function Viewer2D({
     rows?: number;
     cols?: number;
     modality?: string;
+    /** 表示の幾何の鍵（`presentationKey`）。違えば引き継がない。 */
+    presentationKey?: string;
     /** DICOM 既定ウィンドウ（＝画素の値空間の指紋）。VOI を引き継いでよいかの判定に使う。 */
     defaultWindow?: { center?: number; width?: number };
   } | null>(null);
@@ -779,6 +815,15 @@ export function Viewer2D({
     recomputeRoiStatRows();
     return subscribeRoiStats(() => recomputeRoiStatRowsRef.current());
   }, [recomputeRoiStatRows, statsDisplay, imageIndex, stackKey]);
+
+  // （未検証: ThickSlab も同じ構造で、すでに選択中の ROI ツールが残る可能性がある。ここでは断面だけを扱う。）
+  // 断面（再構成）に入った時点で、選択中の ROI・計測・ブラシ系ツールを W/L に戻す。
+  // 「ツールを選ぶ」操作は断面中ブロックされるが、すでに選ばれているツールは残り、断面の上に ROI が作れてしまう
+  // （実機で 2 件作れた）。画面のツールバーの強調も揃うよう、Pan と同じく requestTool 経由で切り替える。
+  useEffect(() => {
+    if (!reformat || !BLOCKING_TOOLS.has(activeToolRef.current)) return;
+    if (!requestTool(WindowLevelTool.toolName)) setActiveToolRef.current?.(WindowLevelTool.toolName);
+  }, [reformat]);
 
   /** 左ドラッグの割り当てを Pan↔W/L で切り替える。 */
   const togglePan = () => {
@@ -898,26 +943,30 @@ export function Viewer2D({
     // カラー(RGB)画像には LUT(カラーマップ)を適用しない。
     if (isColorImage(infoRef.current)) return;
     lutDataRef.current = lut; // Fusion への引き継ぎ用に保持。
+    userLutRef.current = null; // 通常の LUT・グレースケールに切り替えたら、自作 LUT の引き継ぎは外す
     setBarLut(lut);
     if (lut === null) {
       // グレースケールにリセット。Cornerstone は setProperties({colormap: undefined}) を no-op
       // とするため解除できない。そこで**線形グレースケール colormap を明示適用**して戻す。
       // （スライス変更時の colormap 再適用・シリーズ Sync とも整合する。）
-      if (!utilities.colormap.getColormap(GRAY_COLORMAP)) {
+      const mono1 = isMono1(infoRef.current);
+      const grayName = mono1 ? GRAY_COLORMAP_M1 : GRAY_COLORMAP;
+      if (!utilities.colormap.getColormap(grayName)) {
         const grayPoints: number[] = [];
         for (let i = 0; i < 256; i++) grayPoints.push(i / 255, i / 255, i / 255, i / 255);
-        utilities.colormap.registerColormap({ ColorSpace: "RGB", Name: GRAY_COLORMAP, RGBPoints: grayPoints });
+        utilities.colormap.registerColormap({ ColorSpace: "RGB", Name: grayName, RGBPoints: mono1 ? reverseRgbPoints(grayPoints) : grayPoints });
       }
-      vp.setProperties({ colormap: { name: GRAY_COLORMAP } });
+      vp.setProperties({ colormap: { name: grayName } });
       vp.render();
       setActiveLutName(null);
       if (viewSyncEnabledRef.current) {
-        broadcastSeriesProperties(viewportIdRef.current, { colormap: { name: GRAY_COLORMAP } });
+        broadcastSeriesProperties(viewportIdRef.current, { colormap: { name: grayName } });
       }
       return;
     }
-    const colormapName = `${LUT_COLORMAP_PREFIX}${lut.name}`;
-    // まだ登録されていなければ登録する
+    const mono1 = isMono1(infoRef.current);
+    const colormapName = `${LUT_COLORMAP_PREFIX}${lut.name}${mono1 ? MONO1_TAG : ""}`;
+    // まだ登録されていなければ登録する（MONOCHROME1 は色の並びを反転）
     if (!utilities.colormap.getColormap(colormapName)) {
       const rgbPoints: number[] = [];
       for (let i = 0; i < 256; i++) {
@@ -926,13 +975,44 @@ export function Viewer2D({
       utilities.colormap.registerColormap({
         ColorSpace: "RGB",
         Name: colormapName,
-        RGBPoints: rgbPoints,
+        RGBPoints: mono1 ? reverseRgbPoints(rgbPoints) : rgbPoints,
       });
     }
     vp.setProperties({ colormap: { name: colormapName } });
     vp.render();
     setActiveLutName(lut.name);
     // シリーズ Sync 中は他シリーズへ LUT を伝播（colormap は global 登録済みなので名前で適用可能）。
+    if (viewSyncEnabledRef.current) {
+      broadcastSeriesProperties(viewportIdRef.current, { colormap: { name: colormapName } });
+    }
+  }, []);
+
+  const userLutSeq = useRef(0);
+  const userLutRef = useRef<{ lut: UserLut; range: { lo: number; hi: number } } | null>(null);
+  /** 自作 LUT（階調カーブ＋色帯）を適用する。W/L は LUT の横軸の範囲に合わせる（SUV は voiRange の単位へ戻す）。 */
+  const applyUserLut = useCallback((lut: UserLut, range: { lo: number; hi: number }) => {
+    const vp = viewportRef.current;
+    if (!vp || isColorImage(infoRef.current) || !(range.hi > range.lo)) return;
+    const imageId = imageIdsRef.current[indexRef.current];
+    const scale = (imageId ? suvForImageId(imageId)?.scale : undefined) || 1;
+    const mono1 = isMono1(infoRef.current);
+    const colormapName = `${LUT_COLORMAP_PREFIX}${lut.name}${USER_LUT_TAG}${lut.rev}.${++userLutSeq.current}${mono1 ? MONO1_TAG : ""}`;
+    utilities.colormap.registerColormap({
+      ColorSpace: "RGB",
+      Name: colormapName,
+      // MONOCHROME1 は出力の白黒だけを反転する（x を反転すると、帯の位置がエディタの値と左右反対に出る）
+      RGBPoints: rgbPoints2D(lut, range.lo, range.hi, { invert: mono1 }),
+    });
+    vp.setProperties({
+      colormap: { name: colormapName },
+      voiRange: { lower: range.lo / scale, upper: range.hi / scale },
+    });
+    vp.render();
+    const baked = toLutData(lut, range.lo, range.hi);
+    userLutRef.current = { lut, range };
+    lutDataRef.current = baked;
+    setBarLut(baked);
+    setActiveLutName(lut.name);
     if (viewSyncEnabledRef.current) {
       broadcastSeriesProperties(viewportIdRef.current, { colormap: { name: colormapName } });
     }
@@ -951,6 +1031,7 @@ export function Viewer2D({
 
   // 現在適用中の LUT データ（Fusion へ引き継ぐため）。
   const getLutData = (): LutData | null => lutDataRef.current;
+  const getUserLut = () => userLutRef.current;
 
   useEffect(() => {
     let disposed = false;
@@ -1067,6 +1148,7 @@ export function Viewer2D({
           rows: infoRef.current?.rows,
           cols: infoRef.current?.columns,
           modality: infoRef.current?.modality,
+          presentationKey: presentationKeyRef.current,
           defaultWindow: {
             center: infoRef.current?.windowCenter,
             width: infoRef.current?.windowWidth,
@@ -1186,7 +1268,10 @@ export function Viewer2D({
           prevView.cols === inf.columns &&
           prevView.modality === inf.modality
         ) {
-          try { viewport.setViewPresentation(prevView.pres); } catch { /* ignore */ }
+          // 向きが変わったら（presentationKey が違う）、行列数が偶然同じでも別の面なので zoom/pan/回転/反転は引き継がない。
+          if (prevView.presentationKey === presentationKeyRef.current) {
+            try { viewport.setViewPresentation(prevView.pres); } catch { /* ignore */ }
+          }
           // 🚨 **VOI は「値空間が同じとき」だけ引き継ぐ**。
           // ThickSlab（近傍スライスの平均）は値空間が変わらないので引き継いでよいが、
           // DSA（差分）は 0..255 の生画素から対数差分 ±0.7 へ**値空間そのものが変わる**。
@@ -1348,7 +1433,7 @@ export function Viewer2D({
           wireTools(ToolGroupManager.getToolGroup(toolGroupId) ?? ToolGroupManager.createToolGroup(toolGroupId));
           // 作り直したツールグループへ、選んでいたツールを戻す（上の setActiveToolRef 参照）。
           const remembered = activeToolRef.current;
-          if (remembered && remembered !== WindowLevelTool.toolName && !thickSlabRef.current) {
+          if (remembered && remembered !== WindowLevelTool.toolName && !annotationBlockKind()) {
             queueMicrotask(() => setActiveToolRef.current?.(remembered));
           }
           element.addEventListener(EVENTS.VOI_MODIFIED, onVoiModified);
@@ -1749,6 +1834,14 @@ export function Viewer2D({
     return { imageId, center: 0, width: 1 };
   };
 
+  /** いま表示している窓 [lo, hi]（校正値の単位。voiRange は値 / SUV 係数の空間なので、係数を掛けて戻す）。無ければ null。 */
+  const currentWindowValues = (): { lo: number; hi: number } | null => {
+    const w = getWindowState();
+    if (!w || !(w.width > 0)) return null;
+    const scale = suvForImageId(w.imageId)?.scale || 1;
+    return { lo: (w.center - w.width / 2) * scale, hi: (w.center + w.width / 2) * scale };
+  };
+
   // SUV 校正ダイアログ用コンテキスト（表示中スライスの imageId・SeriesUID・モダリティ）。
   const getSuvContext = (): { imageId: string; seriesUid: string; modality: string } | null => {
     const imageId = imageIdsRef.current[indexRef.current];
@@ -1891,10 +1984,12 @@ export function Viewer2D({
 
   // colormap の内部登録名 → 公開する LUT 名。`graphy-lut-` は本体の実装詳細なので剥がす
   // （シリーズ Sync で他タイルから伝播した colormap も同じ規則の名前で来る）。
-  const lutNameForPlugins = (colormapName: string | null): string | null =>
-    colormapName?.startsWith(LUT_COLORMAP_PREFIX)
-      ? colormapName.slice(LUT_COLORMAP_PREFIX.length)
-      : colormapName;
+  const lutNameForPlugins = (colormapName: string | null): string | null => {
+    if (!colormapName?.startsWith(LUT_COLORMAP_PREFIX)) return colormapName;
+    const name = colormapName.slice(LUT_COLORMAP_PREFIX.length);
+    const tag = name.lastIndexOf(USER_LUT_TAG); // 自作 LUT は「名前~u版.連番」。連番は内部の都合なので剥がす
+    return tag >= 0 ? name.slice(0, tag) : name;
+  };
 
   // H2: いまの表示状態。W/L は getWindowState と同じ「voiRange → 無ければ DICOM 既定」で解決する。
   const getViewState = (): ViewerViewState | null => {
@@ -1912,7 +2007,7 @@ export function Viewer2D({
       unit: calibratedUnit(infoRef.current),
       // 内部のグレースケール colormap は「LUT 未適用」として畳み、LUT は
       // 内部の登録名ではなく**ユーザーが選んだ LUT 名**（"10_Percent" 等）で返す。
-      colormap: lutNameForPlugins(readColormapName(v, GRAY_COLORMAP)),
+      colormap: lutNameForPlugins(readColormapName(v, [GRAY_COLORMAP, GRAY_COLORMAP_M1])),
       invert: readInvert(v),
       flipH: tr.flipHorizontal,
       flipV: tr.flipVertical,
@@ -2368,6 +2463,8 @@ export function Viewer2D({
         t: ctx.t,
         // 契約（ViewerRoi.points）は可変タプルなので、readonly の内部表現から写して渡す。
         points: points.map((p) => [p[0], p[1]] as [number, number]),
+        // 患者 LPS（mm）の頂点。幾何の無い画像（XA など）は undefined（H82 の projectPoints へ渡す入力）。
+        verticesLps: roiVerticesLps(world, planeHasGeometry(metaData.get("imagePlaneModule", refId) as Parameters<typeof planeHasGeometry>[0])),
         spacing: [sx, sy],
         measurements: {
           length: toolMm ? stats.length : undefined,
@@ -2441,8 +2538,9 @@ export function Viewer2D({
     // ThickSlab（合成スライス）有効中は ROI・計測・ブラシ・Wand・Level Sets の作成/編集をブロックする。
     // 合成画像は単一の実スライス(SOP)に一意対応せず、描いた注釈を安全に保存できないため。
     const isAnnotationTool = MEASURE_TOOLS.includes(toolName) || isBrush || isEraser || isWand || isLevelSet || isScissors;
-    if (thickSlabRef.current && isAnnotationTool) {
-      emitToast(t("series.thickSlab.roiBlocked"));
+    const blockKind = annotationBlockKind();
+    if (blockKind && isAnnotationTool) {
+      emitToast(t(`series.${blockKind}.roiBlocked`));
       return;
     }
     const primary = physicalPrimaryTool(toolName);
@@ -2642,8 +2740,9 @@ export function Viewer2D({
    * 合成スライスは単一の実スライス(SOP)に一意対応せず、置いた ROI を安全に保存できない。
    */
   const roiEditBlocked = (): boolean => {
-    if (!thickSlabRef.current) return false;
-    emitToast(t("series.thickSlab.roiBlocked"));
+    const blockKind = annotationBlockKind();
+    if (!blockKind) return false;
+    emitToast(t(`series.${blockKind}.roiBlocked`));
     return true;
   };
 
@@ -2674,6 +2773,109 @@ export function Viewer2D({
     return res.uids;
   };
 
+  /**
+   * 選択した面 ROI の間のスライスへ、形状補間した閉じた ROI（フリーハンド）を作る。
+   * キーの ROI は変えない。既に ROI があるスライスは上書きも追加もしない。補間は形の推定で測定ではないので、通知でそう伝える。
+   */
+  const interpolateRois = (roiUids: string[]): InterpolateRoisResult => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    type Any = any;
+    const blockKind = annotationBlockKind();
+    if (blockKind) {
+      emitToast(t(`series.${blockKind}.roiBlocked`));
+      return { ok: false, reason: blockKind === "reformat" ? "reformat" : "thick-slab" };
+    }
+    const ids = imageIdsRef.current;
+    const state = csAnnotation.state as unknown as { getAnnotation(uid: string): Any; getAllAnnotations(): Any[] };
+    if (!ids.length) return { ok: false, reason: "no-image" };
+    const grid = imageGridOf(ids[0]);
+    const cols = grid.cols, rows = grid.rows;
+    if (!cols || !rows) return { ok: false, reason: "no-image" };
+    // キー: このタイルのスタック上の面 ROI で、画素に塗れるもの
+    const keys: InterpKey[] = [];
+    const masks = new Map<string, Uint8Array>();
+    const annOf = new Map<string, Any>();
+    for (const uid of roiUids) {
+      const ann = state.getAnnotation(uid);
+      const refId = ann?.metadata?.referencedImageId as string | undefined;
+      const si = refId ? ids.indexOf(refId) : -1;
+      if (si < 0 || !isAreaRoi(ann?.metadata?.toolName)) continue;
+      const m = rasterizeRoi(ann, cols, rows, refId!);
+      if (!m) continue;
+      keys.push({ id: uid, sliceIndex: si });
+      masks.set(uid, m);
+      annOf.set(uid, ann);
+    }
+    if (keys.length === 0) { emitToast(t("roi.interp.noKeys")); return { ok: false, reason: "no-keys" }; }
+    if (keys.length < 2) { emitToast(t("roi.interp.needTwo")); return { ok: false, reason: "need-two" }; }
+    // 各スライスの法線方向の位置（mm）。t は番号ではなくこの距離の比で決める（間隔が不均一でも正しい）。
+    const planeOf = (id: string) => metaData.get("imagePlaneModule", id) as
+      | { imagePositionPatient?: number[]; rowCosines?: number[]; columnCosines?: number[] } | undefined;
+    const p0 = planeOf(ids[0]);
+    const rc = p0?.rowCosines, cc = p0?.columnCosines;
+    if (!rc || !cc || rc.length < 3 || cc.length < 3) { emitToast(t("roi.interp.noGeometry")); return { ok: false, reason: "no-geometry" }; }
+    const nrm = [rc[1] * cc[2] - rc[2] * cc[1], rc[2] * cc[0] - rc[0] * cc[2], rc[0] * cc[1] - rc[1] * cc[0]];
+    const sliceZ = ids.map((id) => {
+      const o = planeOf(id)?.imagePositionPatient;
+      return o && o.length >= 3 ? o[0] * nrm[0] + o[1] * nrm[1] + o[2] * nrm[2] : NaN;
+    });
+    // 既に面 ROI があるスライス（キー以外）
+    const occupied = new Set<number>();
+    for (const a of state.getAllAnnotations()) {
+      const si = ids.indexOf(a?.metadata?.referencedImageId);
+      if (si >= 0 && isAreaRoi(a?.metadata?.toolName)) occupied.add(si);
+    }
+    const plan = planInterpolation(keys, sliceZ, (s) => occupied.has(s));
+    if (plan.targets.length === 0 && plan.skippedExisting === 0) {
+      emitToast(t(plan.duplicateSlices.length ? "roi.interp.duplicate" : "roi.interp.nothingBetween"));
+      return { ok: true, created: 0, skippedExisting: 0, empty: 0, holes: 0, duplicateSlices: plan.duplicateSlices.length, failed: 0 };
+    }
+    const groupId = (utilities as unknown as { uuidv4: () => string }).uuidv4();
+    const firstLabel = getRoiMaskMeta(plan.targets[0]?.a.id ?? keys[0].id)?.label
+      || (annOf.get(keys[0].id)?.metadata?.toolName as string);
+    const label = `${firstLabel} ${t("roi.interp.suffix")}`;
+    const created: string[] = [];
+    let empty = 0, holes = 0, failed = 0, firstImageId: string | undefined;
+    for (const tg of plan.targets) {
+      const shape = interpolateShape(masks.get(tg.a.id)!, masks.get(tg.b.id)!, cols, rows, tg.t);
+      holes += shape.holes;
+      if (shape.contours.length === 0) { empty++; continue; }
+      const ctx = pasteContext(tg.sliceIndex);
+      if (!ctx) { failed++; continue; }
+      for (const contour of shape.contours) {
+        const entry: RoiClipboardEntry = {
+          tool: CONTOUR_TOOL_NAMES.freehand,
+          pointsPx: [],
+          polylinePx: contour,
+          isOpenContour: false,
+          label,
+          custom: { interpolated: "true" },
+          source: imageGridOf(ctx.imageId),
+        };
+        const r = placeMoved(entry, ctx);
+        if (r.uid) {
+          created.push(r.uid);
+          setRoiMaskMeta(r.uid, { groupId, groupName: label });
+          firstImageId ??= ctx.imageId;
+        } else failed++;
+      }
+    }
+    if (created.length && firstImageId) afterPaste(created, firstImageId);
+    const res: InterpolateRoisResult = {
+      ok: true, created: created.length, skippedExisting: plan.skippedExisting, empty, holes,
+      duplicateSlices: plan.duplicateSlices.length, failed,
+    };
+    // 結果の通知。作った数に加え、作らなかった理由（既存・空・穴・同じスライスに複数）を必ず出す（黙って減らさない）
+    const notes: string[] = [];
+    if (res.skippedExisting) notes.push(t("roi.interp.note.existing", { n: res.skippedExisting }));
+    if (res.empty) notes.push(t("roi.interp.note.empty", { n: res.empty }));
+    if (res.holes) notes.push(t("roi.interp.note.holes", { n: res.holes }));
+    if (res.duplicateSlices) notes.push(t("roi.interp.note.duplicate", { n: res.duplicateSlices }));
+    if (res.failed) notes.push(t("roi.interp.note.failed", { n: res.failed }));
+    emitToast(`${t("roi.interp.done", { n: res.created })}${notes.length ? `（${notes.join(" / ")}）` : ""} ${t("roi.interp.estimate")}`);
+    return res;
+  };
+
   /** ROI をその場で複製する（クリップボードの中身を壊さない）。 */
   const duplicateRoi = (roiUid: string): string | null => {
     if (roiEditBlocked()) return null;
@@ -2695,7 +2897,8 @@ export function Viewer2D({
    */
   const createRoi: ViewerCommands["createRoi"] = (req, by) => {
     if (!isValidShowStats(req?.showStats)) return { ok: false, reason: "bad-request" };
-    if (thickSlabRef.current) return { ok: false, reason: "thick-slab" };
+    const blockKind = annotationBlockKind();
+    if (blockKind) return { ok: false, reason: blockKind === "reformat" ? "reformat" : "thick-slab" };
     const v = vp();
     const ctx = pasteContext();
     if (!v || !ctx) return { ok: false, reason: "no-image" };
@@ -2888,7 +3091,7 @@ export function Viewer2D({
 
   // 画面メニュー/ツールバーからの一括コマンド。最新の実装を ref に保持し、登録は wrapper 経由で常に最新を呼ぶ。
   const commandsRef = useRef<ViewerCommands>({
-    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, getLutData, setWindowLevel, resetWindow,
+    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow,
     getWindowState, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
@@ -2897,11 +3100,11 @@ export function Viewer2D({
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, interpolateRois, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   });
   commandsRef.current = {
-    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, getLutData, setWindowLevel, resetWindow,
+    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow,
     getWindowState, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
@@ -2911,7 +3114,7 @@ export function Viewer2D({
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, interpolateRois, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   };
   useEffect(() => {
@@ -2924,6 +3127,8 @@ export function Viewer2D({
       flipV: () => commandsRef.current.flipV(),
       invert: () => commandsRef.current.invert(),
       applyLut: (lut) => commandsRef.current.applyLut(lut),
+      applyUserLut: (lut, range) => commandsRef.current.applyUserLut(lut, range),
+      getUserLut: () => commandsRef.current.getUserLut(),
       getLutData: () => commandsRef.current.getLutData(),
       setWindowLevel: (c, w) => commandsRef.current.setWindowLevel(c, w),
       resetWindow: () => commandsRef.current.resetWindow(),
@@ -2964,6 +3169,7 @@ export function Viewer2D({
       ownsRoi: (u) => commandsRef.current.ownsRoi(u),
       pasteRoi: () => commandsRef.current.pasteRoi(),
       duplicateRoi: (u) => commandsRef.current.duplicateRoi(u),
+      interpolateRois: (u) => commandsRef.current.interpolateRois(u),
       createRoi: (r, b) => commandsRef.current.createRoi(r, b),
       removeCreatedRoi: (u, p) => commandsRef.current.removeCreatedRoi(u, p),
       removeLabelVolume: (s, p) => commandsRef.current.removeLabelVolume(s, p),
@@ -3145,10 +3351,15 @@ export function Viewer2D({
           {/* 患者の向き（A/P・R/L・H/F）。四辺に表示。pointer-events:none。 */}
           {ov.orientation && markers && (
             <>
-              <div data-testid="orientation-marker-top" style={{ ...markerBase, top: 4, left: "50%", transform: "translateX(-50%)" }}>{markers.top}</div>
-              <div data-testid="orientation-marker-bottom" style={{ ...markerBase, bottom: 4, left: "50%", transform: "translateX(-50%)" }}>{markers.bottom}</div>
-              <div data-testid="orientation-marker-left" style={{ ...markerBase, left: 6, top: "50%", transform: "translateY(-50%)" }}>{markers.left}</div>
-              <div data-testid="orientation-marker-right" style={{ ...markerBase, right: 6, top: "50%", transform: "translateY(-50%)" }}>{markers.right}</div>
+              <div data-testid="orientation-marker-top" style={{ ...markerBase, top: 4, left: "50%", transform: "translateX(-50%)" }}>{relabel(markers.top, orientationScheme)}</div>
+              <div data-testid="orientation-marker-bottom" style={{ ...markerBase, bottom: 4, left: "50%", transform: "translateX(-50%)" }}>{relabel(markers.bottom, orientationScheme)}</div>
+              <div data-testid="orientation-marker-left" style={{ ...markerBase, left: 6, top: "50%", transform: "translateY(-50%)" }}>{relabel(markers.left, orientationScheme)}</div>
+              <div data-testid="orientation-marker-right" style={{ ...markerBase, right: 6, top: "50%", transform: "translateY(-50%)" }}>{relabel(markers.right, orientationScheme)}</div>
+              {orientationScheme === "quadruped" && (
+                <div data-testid="orientation-scheme-badge" title={t("series.orientationScheme.badgeHelp")} style={{ ...markerBase, top: 22, left: "50%", transform: "translateX(-50%)", fontSize: 10, fontWeight: 600, opacity: 0.85 }}>
+                  {t("series.orientationScheme.badge")}
+                </div>
+              )}
             </>
           )}
           {/* スケールバー（Caliper）。校正あり=黄/mm・cm、なし=グレー/px。バー右端隅に単位。 */}
@@ -3248,6 +3459,18 @@ export function Viewer2D({
       currentLutName={activeLutName}
       onSelect={applyLut}
       onClose={() => setShowLutDialog(false)}
+      advanced={{
+        mode: "tone",
+        applyOnOpen: false,
+        canSeries: imageIdsRef.current.length > 1,
+        loadContext: (scope, onProgress) =>
+          loadLutContext(
+            scope === "series" ? [...imageIdsRef.current] : [imageIdsRef.current[indexRef.current]].filter(Boolean),
+            onProgress,
+          ).then((c) => (c ? { ...c, baseLut: lutDataRef.current, window: currentWindowValues() } : c)),
+        onApplyUserLut: applyUserLut,
+        current: userLutRef.current?.lut ?? null,
+      }}
     />
   ) : null;
 

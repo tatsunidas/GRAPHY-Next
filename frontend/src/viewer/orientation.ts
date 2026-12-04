@@ -4,6 +4,7 @@
  */
 import { type Types } from "@cornerstonejs/core";
 import { utilities as csToolsUtilities } from "@cornerstonejs/tools";
+import { relabel, type OrientationScheme } from "./orientationScheme";
 
 // Cornerstone3D の実装を利用（LPS ベクトル → 向き文字列）。
 // 規約: +X=L/−X=R, +Y=P/−Y=A, +Z=H/−Z=F（DICOM 患者座標 LPS）。
@@ -33,6 +34,7 @@ function dirTo(center: Types.Point3, edge: Types.Point3): Types.Point3 {
 export function computeOrientationMarkers(
   viewport: Types.IStackViewport,
   element: HTMLElement,
+  scheme: OrientationScheme = "biped",
 ): OrientationMarkers | null {
   try {
     const w = element.clientWidth;
@@ -44,7 +46,12 @@ export function computeOrientationMarkers(
     const top = getOrientationStringLPS(dirTo(center, viewport.canvasToWorld([w / 2, 0])));
     const bottom = getOrientationStringLPS(dirTo(center, viewport.canvasToWorld([w / 2, h])));
     if (![top, bottom, left, right].some(Boolean)) return null;
-    return { top, bottom, left, right };
+    return {
+      top: relabel(top, scheme),
+      bottom: relabel(bottom, scheme),
+      left: relabel(left, scheme),
+      right: relabel(right, scheme),
+    };
   } catch {
     return null;
   }

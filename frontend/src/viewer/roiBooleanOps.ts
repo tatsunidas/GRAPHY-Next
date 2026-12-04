@@ -212,7 +212,7 @@ export function isAreaRoi(toolName: string | undefined): boolean {
  * 統計では「面積を出した多角形」と「値を拾った画素」が同じ図形でないと数字が食い違うため
  * （`fw/roi-stats-design.md` §4.2）。こちらは Mask 化（ブール演算の入口）専用。
  */
-function rasterizeRoi(
+export function rasterizeRoi(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ann: any,
   cols: number,

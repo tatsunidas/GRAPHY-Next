@@ -69,7 +69,7 @@ export interface CreateRoiRequest {
 /** `showStats` の検査（省略か boolean）。 */
 export const isValidShowStats = (v: unknown): boolean => v === undefined || typeof v === "boolean";
 
-export type CreateRoiFailure = "bad-request" | "off-slice" | "no-geometry" | "too-large" | "no-image" | "thick-slab" | "self-intersecting" | "degenerate" | "bad-axes" | "failed";
+export type CreateRoiFailure = "bad-request" | "off-slice" | "no-geometry" | "too-large" | "no-image" | "thick-slab" | "reformat" | "self-intersecting" | "degenerate" | "bad-axes" | "failed";
 
 export interface RoiCreateGeometry {
   worldToCanvas(p: number[]): [number, number] | null;

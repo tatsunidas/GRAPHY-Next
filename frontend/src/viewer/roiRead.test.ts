@@ -12,13 +12,15 @@ import {
   distanceMm,
   hasShapeCalipers,
   pickPluginMeta,
+  planeHasGeometry,
   pluginMetaPrefix,
   readRoiStats,
   roiPointsPx,
+  roiVerticesLps,
   worldToPixelOnPlane,
   type PointPx,
 } from "./roiRead";
-import { worldToImageOnPlane } from "./imageCoords";
+import { imageToWorldOnPlane, worldToImageOnPlane } from "./imageCoords";
 
 /** 中心 (cx,cy)・半径 r(px) の円を n 点で近似（RECIST 検証用のデジタルファントムと同じ形）。 */
 function circlePx(cx: number, cy: number, r: number, n: number): PointPx[] {
@@ -500,5 +502,54 @@ describe("isStatsOff（createRoi が付ける、統計の文字を出さない�
   it("保存・復元で往復する（保存形の文字列 custom のまま読める）", () => {
     const stored = JSON.parse(JSON.stringify(buildCreatedRoiMeta("dental", false)));
     expect(isStatsOff(stored)).toBe(true);
+  });
+});
+
+describe("roiVerticesLps / planeHasGeometry（ROI の患者 LPS 頂点）", () => {
+  // 斜位の面（行方向が x から 20° 回り、IPP は原点でない）。
+  const c = Math.cos(Math.PI / 9), sn = Math.sin(Math.PI / 9);
+  const plane = {
+    imagePositionPatient: [-120.5, 33.25, 71.75],
+    rowCosines: [c, sn, 0],
+    columnCosines: [-sn, c, 0],
+    rowPixelSpacing: 0.7,
+    columnPixelSpacing: 0.9,
+  };
+
+  it("幾何が揃う面では true、IPP・IOP のどれかが欠ける・NaN なら false（XA など）", () => {
+    expect(planeHasGeometry(plane)).toBe(true);
+    expect(planeHasGeometry(null)).toBe(false);
+    expect(planeHasGeometry({ ...plane, imagePositionPatient: undefined })).toBe(false);
+    expect(planeHasGeometry({ ...plane, rowCosines: [NaN, NaN, NaN] })).toBe(false);
+    expect(planeHasGeometry({ ...plane, columnCosines: [1, 0] })).toBe(false);
+  });
+
+  it("★ 幾何ありなら world をそのまま返し（新しい変換を掛けない）、画素へ戻すと points と一致する（往復）", () => {
+    const px: Array<[number, number]> = [[10, 20], [100.5, 7.25], [0, 0]];
+    const world = px.map((p) => imageToWorldOnPlane(plane, p) as unknown as number[]);
+    const lps = roiVerticesLps(world, true)!;
+    expect(lps).toEqual(world.map((w) => [w[0], w[1], w[2]]));
+    lps.forEach((w, i) => {
+      const back = worldToImageOnPlane(plane, w);
+      expect(back[0]).toBeCloseTo(px[i][0], 9);
+      expect(back[1]).toBeCloseTo(px[i][1], 9);
+    });
+  });
+
+  it("★ 幾何なし（XA）は undefined。LPS のふりをして world を渡さない・0 で埋めない", () => {
+    expect(roiVerticesLps([[1, 2, 0], [3, 4, 0]], false)).toBeUndefined();
+  });
+
+  it("空・NaN を含む頂点は全体を undefined（一部だけ落とすと頂点の対応が崩れる）", () => {
+    expect(roiVerticesLps([], true)).toBeUndefined();
+    expect(roiVerticesLps([[1, 2, 3], [NaN, 2, 3]], true)).toBeUndefined();
+    expect(roiVerticesLps([[1, 2]], true)).toBeUndefined();
+  });
+
+  it("返す配列は入力と別物（呼び出し側が書き換えても本体の ROI は変わらない）", () => {
+    const world = [[1, 2, 3]];
+    const lps = roiVerticesLps(world, true)!;
+    lps[0][0] = 99;
+    expect(world[0][0]).toBe(1);
   });
 });

@@ -109,12 +109,12 @@ describe("患者を 1 人に決めた画面は、ID が完全に同じ検査だ�
   });
 
   it("書き出し", async () => {
-    await render(createElement(ExportDialog, { open: true, onClose: () => {}, study: STUDIES[0] as unknown as Study }));
+    await render(createElement(ExportDialog, { open: true, onClose: () => {}, studies: [STUDIES[0] as unknown as Study] }));
     expect(shown()).toEqual(["one"]);
   });
 
   it("送信", async () => {
-    await render(createElement(SendDialog, { open: true, onClose: () => {}, study: STUDIES[0] as unknown as Study }));
+    await render(createElement(SendDialog, { open: true, onClose: () => {}, studies: [STUDIES[0] as unknown as Study] }));
     expect(shown()).toEqual(["one"]);
   });
 });

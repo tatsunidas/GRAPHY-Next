@@ -28,7 +28,7 @@ import java.nio.charset.StandardCharsets;
  * （前者は配信停止導線、後者はXserver側subscribe.phpからのサーバー間呼び出しで、
  * どちらもセッションCookieを持たない）。
  *
- * <p>{@code /admin/announce}（更新通知の一斉配信の起動）も同様に許可する。製品サイトの
+ * <p>{@code /admin/announce}（更新通知の一斉配信の起動）と {@code /admin/announce/preview}（件数の確認）も同様に許可する。製品サイトの
  * auto-deploy.sh からのサーバー間呼び出しで、セッションCookieを持たないため。
  * ログイン不要にしているだけで無防備という意味ではなく、{@code /subscribe} と
  * {@code /admin/announce} はそれぞれ別の共有鍵（{@code Authorization: Bearer}）で保護されており、
@@ -77,6 +77,7 @@ public class AuthFilter extends OncePerRequestFilter {
                 || path.equals("/unsubscribe")
                 || path.equals("/subscribe")
                 || path.equals("/admin/announce")
+                || path.equals("/admin/announce/preview")
                 || path.equals("/actuator/health")
                 || path.equals("/actuator/info");
     }

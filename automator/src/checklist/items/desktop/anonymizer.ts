@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ChecklistItem, RunContext } from "../../types.js";
-import { selectFirstStudy } from "../shared/helpers.js";
+import { checkFirstStudy, selectFirstStudy } from "../shared/helpers.js";
 import { AUTOMATOR_ROOT } from "../../../fixtures/manifest.js";
 import { waitForAnyFile } from "../../../common/waitForFile.js";
 import { importPaths } from "../../../fixtures/importFixtures.js";
@@ -15,7 +15,7 @@ import { importPaths } from "../../../fixtures/importFixtures.js";
  * （2026-08-20 に発覚）。実際に画面に出ている値を検証の基準にする。
  */
 async function firstStudyPatientId(page: import("@playwright/test").Page): Promise<string> {
-  const cell = page.locator('[data-testid^="study-row-"]').first().locator("td").first();
+  const cell = page.locator('[data-testid^="study-row-"]').first().locator("td").nth(1); // 0 列目は行頭のチェックボックス
   const text = (await cell.textContent()) ?? "";
   return text.trim();
 }
@@ -97,6 +97,7 @@ export const anonymizerItems: ChecklistItem[] = [
     async run(ctx: RunContext) {
       const { recorder } = ctx;
       await selectFirstStudy(ctx.driver.page, recorder);
+      await checkFirstStudy(ctx.driver.page, recorder);
 
       const originalPatientId = await firstStudyPatientId(ctx.driver.page);
       recorder.step("匿名化前の先頭スタディの PatientID を記録", { originalPatientId });
@@ -106,7 +107,12 @@ export const anonymizerItems: ChecklistItem[] = [
 
       const newId = "ANON_ITEM01";
       const destDir = path.join(AUTOMATOR_ROOT, ".results", `anon-out-${Date.now()}`);
-      await runAnonymizeCopy(ctx, newId, destDir);
+      // 既定は RetainUIDs ON（外部へ渡す運用向け）。UID の一貫置換を見るこの項目では OFF にする
+      // （ON のまま同じ保管庫へ再取込みすると、UID が同じで元のスタディが上書きされる）。
+      await runAnonymizeCopy(ctx, newId, destDir, async (page) => {
+        const retain = page.getByTestId("anon-opt-RetainUIDs");
+        if (await retain.isChecked()) await retain.uncheck();
+      });
 
       const imported = await importPaths(ctx.driver.ports.http, [destDir]);
       recorder.step("匿名化出力を再取込み", { imported });
@@ -140,6 +146,7 @@ export const anonymizerItems: ChecklistItem[] = [
     async run(ctx: RunContext) {
       const { recorder } = ctx;
       await selectFirstStudy(ctx.driver.page, recorder);
+      await checkFirstStudy(ctx.driver.page, recorder);
 
       const newId = "ANON_ITEM02";
       const destDir = path.join(AUTOMATOR_ROOT, ".results", `anon-out-${Date.now()}`);
@@ -174,6 +181,7 @@ export const anonymizerItems: ChecklistItem[] = [
       const { driver, recorder } = ctx;
       const page = driver.page;
       await selectFirstStudy(page, recorder);
+      await checkFirstStudy(page, recorder);
 
       await page.getByTestId("toolbar-anonymizer-btn").click();
       const dialog = page.getByTestId("anonymizer-dialog");

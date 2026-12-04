@@ -35,6 +35,7 @@ import type { RenderOverlay } from "../viewer/Viewer2D";
 import { OverflowRow } from "../viewer/OverflowRow";
 import { buildSeriesLayout, type SeriesLayout } from "../viewer/seriesLayout";
 import { LutDialog, ColorBar } from "../viewer/LutDialog";
+import { loadLutContext } from "../viewer/lutContext";
 import { eventTarget, getEnabledElement } from "@cornerstonejs/core";
 import { Enums as csToolsEnums, annotation as csAnnotation } from "@cornerstonejs/tools";
 import {
@@ -137,7 +138,7 @@ import {
   loadPluginVolume,
   registerPluginVolumes,
 } from "../plugins/pluginVolumeApi";
-import { resamplePluginVolume } from "../plugins/pluginResample";
+import { projectPluginPoints, resamplePluginVolume } from "../plugins/pluginResample";
 import { readXaSeriesFrame, readXaSeriesInfo } from "../plugins/pluginXaSeriesApi";
 import { openCurvedMprFromPlugin } from "../plugins/pluginCurvedMprApi";
 import { openViewer3dFromPlugin } from "../plugins/pluginViewer3dApi";
@@ -1936,6 +1937,7 @@ function TileGrid({
       registerVolumes: (req, onProgress) =>
         registerPluginVolumes(mode, studyUidOfSeries, req, onProgress),
       resampleVolume: (source, transform, target) => resamplePluginVolume(source, transform, target),
+      projectPoints: (transform, points, target) => projectPluginPoints(transform, points, target),
       // H34: シリーズビューパネルごと貸す（フュージョン重畳込み）。
       // 実シリーズしか出せないので、値ボリュームは H31（mountViewport）を使う。
       mountSeriesPanel: (el, series, opts) =>
@@ -2429,6 +2431,16 @@ function TileGrid({
         if (toastTimer.current) window.clearTimeout(toastTimer.current);
         toastTimer.current = window.setTimeout(() => setToast(null), 2500);
       },
+      // 選択中の面 ROI（2 つ以上）の間のスライスへ、形状補間で ROI を作る。結果の通知は Viewer2D 側が出す。
+      interpolateRois: () => {
+        const uids = selectedAnnotations().map((a) => a.annotationUID as string | undefined).filter((u): u is string => !!u);
+        if (uids.length < 2) { notify(t("roi.interp.needTwo")); return; }
+        const owners = uids.map((u) => roiOwnerTile(u));
+        if (new Set(owners.filter(Boolean)).size > 1) { notify(t("roi.interp.crossTile")); return; }
+        const target = owners.find(Boolean) ?? resolveRoiEditTarget();
+        if (!target) { notify(t("roi.paste.noTile")); return; }
+        queryViewerCommand(target, (c) => c.interpolateRois(uids));
+      },
       // 選択中の開いたポリゴンライン 2 本を 1 本につなぐ。断るときは理由を出す。
       joinPolylines: () => {
         const r = joinPolylines(selectedAnnotations());
@@ -2882,6 +2894,25 @@ function TileGrid({
           currentLutName={null}
           onSelect={(lut) => { runViewerCommand(resolveTargets(), (c) => c.applyLut(lut)); setLutOpen(false); }}
           onClose={() => setLutOpen(false)}
+          advanced={{
+            mode: "tone",
+            applyOnOpen: false,
+            canSeries: true,
+            // 範囲とヒストグラムは、対象タイルの先頭（複数ならその 1 枚目）の表示中スライス／シリーズから読む。
+            // 適用は対象タイル全部へ同じ絶対値の LUT・同じ範囲で送る。
+            loadContext: (scope, onProgress) => {
+              const ref = resolveTargets()[0];
+              if (!ref) return Promise.resolve(null);
+              const ids =
+                scope === "series"
+                  ? (queryViewerCommand(ref, (c) => c.getStackImageIds()) ?? [])
+                  : [queryViewerCommand(ref, (c) => c.getWindowState())?.imageId].filter((v): v is string => !!v);
+              const base = queryViewerCommand(ref, (c) => c.getLutData());
+              return ids.length ? loadLutContext(ids, onProgress).then((c) => (c ? { ...c, baseLut: base } : c)) : Promise.resolve(null);
+            },
+            onApplyUserLut: (lut, range) => runViewerCommand(resolveTargets(), (c) => c.applyUserLut(lut, range)),
+            current: ((r) => (r ? (queryViewerCommand(r, (c) => c.getUserLut())?.lut ?? null) : null))(resolveTargets()[0]),
+          }}
         />
       )}
       <WlPresetDialog open={presetsOpen} onClose={() => setPresetsOpen(false)} />
@@ -3031,6 +3062,19 @@ function TileGrid({
             >
               <span style={{ width: 14, display: "inline-block" }} />
               {t("viewer2d.roi.toRoi")}
+            </button>
+          )}
+          {!roiMenu.measure && (
+            <button
+              style={ctxMenuItem}
+              data-testid="roi-ctx-interpolate"
+              onClick={() => {
+                actions.interpolateRois();
+                setRoiMenu(null);
+              }}
+            >
+              <span style={{ width: 14, display: "inline-block" }} />
+              {t("viewer2d.roi.interpolate")}
             </button>
           )}
           {roiMenu.splineable && (

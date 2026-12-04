@@ -19,6 +19,7 @@ import type {
   PluginSeriesPanelOptions,
   PluginVolume,
   PluginVolumeEstimate,
+  PluginProjectedPoint,
   PluginVolumeGrid,
   PluginSegmentationRequest,
   PluginSegmentationResult,
@@ -112,6 +113,12 @@ export interface ViewerActions {
   ): Promise<PluginRegistrationResult | null>;
   /** 位置合わせの結果でリサンプルする（H21）。範囲外は NaN。 */
   resampleVolume(source: PluginVolume, transform: unknown | null, target: PluginVolumeGrid): PluginVolume;
+  /** 位置合わせの結果で患者 LPS の点列を写す（H82）。fixed→moving。 */
+  projectPoints(
+    transform: unknown | null,
+    points: ReadonlyArray<readonly [number, number, number]>,
+    target?: PluginVolumeGrid,
+  ): PluginProjectedPoint[];
   /**
    * **表示位置を移動する**（H14）。結果の行から該当スライスへ飛ぶ用途。
    * 範囲外は端に丸める。読み出し（getPixelData）とは別にしてある。
@@ -234,6 +241,8 @@ export interface ViewerActions {
    * 描画モードではないので ROI Tools 側に置いている。
    */
   splineFitSelection(): void;
+  /** 選択中の面 ROI（2 つ以上）の間のスライスへ、形状補間で ROI を作る。 */
+  interpolateRois(): void;
   /** 選択中の開いたポリゴンライン 2 本を 1 本につなぐ。 */
   joinPolylines(): void;
   /** ROI マネージャ（右パネル）の表示切替。 */
@@ -393,7 +402,7 @@ export function Viewer2DToolbar({
       {/* 画像調整（対象タイル） */}
       <button data-testid="toolbar-invert" onClick={actions.invert} style={btn} title={t("viewer.invert")}><ToolIcon file={UI_ICON_FILES.invert} size={16} /></button>
       {/* LUT は適切なアイコンが無いためテキストを維持 */}
-      <button onClick={actions.openLut} style={btn} title={t("viewer.lut")}>{t("viewer.lut")}</button>
+      <button data-testid="toolbar-lut" onClick={actions.openLut} style={btn} title={t("viewer.lut")}>{t("viewer.lut")}</button>
       <button data-testid="toolbar-rotate" onClick={actions.rotate90} style={btn} title={t("viewer.rotate")}><ToolIcon file={UI_ICON_FILES.rotate} size={16} /></button>
       <button data-testid="toolbar-flip-h" onClick={actions.flipH} style={btn} title={t("viewer.flipH")}><ToolIcon file={UI_ICON_FILES.flipH} size={16} /></button>
       <button data-testid="toolbar-flip-v" onClick={actions.flipV} style={btn} title={t("viewer.flipV")}><ToolIcon file={UI_ICON_FILES.flipV} size={16} /></button>

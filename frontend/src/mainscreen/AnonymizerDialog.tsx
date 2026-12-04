@@ -34,6 +34,7 @@ import { desktop } from "../desktopBridge";
 import { useI18n } from "../i18n/i18n";
 import { dictMap, ggggeeee, normHex } from "./tagPathUtil";
 import { CLEAN_OPTS, DEFAULT_ANON_OPTIONS, RETAIN_OPTS, sanitizeAnonOptions, toggleAnonOption } from "./anonDefaults";
+import { resolveAnonScope } from "./anonScope";
 import { loadAnonRoiCandidates, type AnonRoiCandidate, type AnonRoiSkip } from "./anonRoiCandidates";
 import { exportPercent, isExportFinished, runExportJob } from "./exportJob";
 import { buildJobRequest, groupRoiPolygons, jobNotes, jobOutcome, roiMasksForJob, stowBlockedByOptions } from "./anonWebJob";
@@ -65,13 +66,19 @@ export function AnonymizerDialog({
   open,
   onClose,
   study,
+  checkedUids,
   filters,
   mode,
 }: {
   open: boolean;
   onClose: () => void;
-  /** 匿名化の対象スタディ（MainScreen で選択中の 1 件）。未選択なら null。 */
+  /**
+   * MainScreen で選択中（クリック）のスタディ。**匿名化の対象ではない**。焼き込みの
+   * シリーズ・ROI の候補を出す元にだけ使う（マスクはシリーズ UID 単位で登録される）。
+   */
   study: Study | null;
+  /** 一覧の行頭でチェックしたスタディの UID。「検索結果全体」が OFF のとき、これだけが匿名化の対象。 */
+  checkedUids: string[];
   filters: StudyFilters | null;
   mode: string;
 }) {
@@ -96,7 +103,7 @@ export function AnonymizerDialog({
    * ON にすると全フレームを覆えないため Clean Pixel Data は申告されない。
    */
   const [drawnFrameOnly, setDrawnFrameOnly] = useState(false);
-  // 既定は「選択中のスタディ 1 件」。検索結果全体を一括で処理したいときだけ明示的に ON にする。
+  // 既定は「一覧でチェックしたスタディ」。検索結果全体を一括で処理したいときだけ明示的に ON にする。
   const [wholeList, setWholeList] = useState(false);
   const [destination, setDestination] = useState<string | null>(null);
   /**
@@ -253,25 +260,24 @@ export function AnonymizerDialog({
   });
 
   /**
-   * 匿名化の対象 studyUid を決める。
+   * 匿名化の対象 studyUid を決める（判断は `anonScope.ts`）。
    *
-   * 🔴 既定は**選択中のスタディ 1 件だけ**（2026-08-20 に変更）。
-   * それ以前は常に「検索結果全体」で、スタディを 1 件選んで開いても**リスト全部**が
-   * 出力されていた（実測で 6170 インスタンス／83MB が一度に出た）。選択したものだけが
-   * 処理されると誤解しやすく、意図しない症例まで書き出す事故につながるため既定を変えた。
-   * 一括処理は `wholeList` を明示的に ON にしたときだけ。
+   * 🔴 既定は**一覧の行頭でチェックしたスタディだけ**（2026-12-04 に変更）。行を選択（クリック）
+   * しただけでは対象にならない。2026-08-20 に「常に検索結果全体」から「選択中の 1 件」へ変えたが、
+   * 選択は強調表示にすぎず、書き出す件数を決める操作として気づきにくいため、明示のチェックに限った。
+   * 検索結果全体の一括処理は `wholeList` を明示的に ON にしたときだけ。
    */
   const resolveStudyUids = async (): Promise<string[] | null> => {
-    if (!wholeList) {
-      if (!study) { setError(t("anon.err.noStudy")); return null; }
-      return [study.studyInstanceUid];
-    }
+    const scope = resolveAnonScope(wholeList, checkedUids);
+    if (scope.kind === "none") { setError(t("anon.err.noChecked")); return null; }
+    if (scope.kind === "checked") return scope.uids;
     if (!filters) { setError(t("tagext.err.noSearch")); return null; }
     const studies = await fetchStudies(filters);
     if (studies.length === 0) { setError(t("tagext.err.noStudies")); return null; }
     return studies.map((s) => s.studyInstanceUid);
   };
 
+  const scope = resolveAnonScope(wholeList, checkedUids);
   const maskCount = masks.reduce((n, m) => n + (m.polygons?.length ?? 0) + (m.rects?.length ?? 0), 0);
 
   /** マスクのシリーズを人が読める形に（UID だけでは対象が分からない）。 */
@@ -500,11 +506,8 @@ export function AnonymizerDialog({
             <div data-testid="anon-scope-text">
               {wholeList
                 ? t("anon.scope.wholeList")
-                : study
-                  ? t("anon.scope.study", {
-                      patientId: study.patientId || "—",
-                      description: study.studyDescription || study.studyDate || study.studyInstanceUid,
-                    })
+                : scope.kind === "checked"
+                  ? t("anon.scope.checked", { count: scope.uids.length })
                   : t("anon.scope.none")}
             </div>
             <label style={{ ...opt, marginTop: 4 }}>

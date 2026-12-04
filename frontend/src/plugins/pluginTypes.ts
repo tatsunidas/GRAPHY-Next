@@ -511,6 +511,17 @@ export interface PluginVolumeGrid {
   worldToIndex: number[];
 }
 
+/** `projectPoints`（H82）が返す 1 点。 */
+export interface PluginProjectedPoint {
+  /** 写した先の患者 LPS（mm）。変換が点を返せなければ NaN（**0 や端へ丸めない**）。 */
+  lps: [number, number, number];
+  /**
+   * `target` 格子（ボクセル中心の外側 0.5 まで＝ボクセルの外縁）の外か。`target` を渡さなかったときは判定しないので省略する
+   * （`false` の「内側」と区別するため）。座標が NaN のときは `true`。
+   */
+  outOfFov?: boolean;
+}
+
 /** H10 が返すボリューム。値は**校正済みモダリティ値**（HU / Bq/mL / SUV）。 */
 export interface PluginVolume extends PluginVolumeGrid {
   /** z-major のフラット配列（長さ = nx·ny·nz）。 */
@@ -1103,6 +1114,22 @@ export interface Viewer2DPluginHost extends PluginHostBase {
     transform: unknown | null,
     target: PluginVolumeGrid,
   ) => PluginVolume;
+  /**
+   * 位置合わせの結果で、**患者 LPS（mm）の点列を写す**（H82）。ROI の頂点や重心を別の時点の画像上へ投影する用途。
+   *
+   * <p>向きは `resampleVolume` と同じ **fixed world → moving world**。**前の時点を fixed、今の時点を moving** にして
+   * `registerVolumes` を実行すると、前の時点の点が今の時点の画像上の位置へ写る。**逆変換は提供しない**
+   * （変形場には逆が無い。fixed・moving の選び方で足りる）。`transform` が `null` なら恒等。
+   *
+   * <p>`target`（今の時点の格子）を渡すと、各点に `outOfFov`（格子の外か）が付く。座標は**丸めず**、変換が
+   * 返せなければ NaN（0 で埋めない）。**結果は「候補位置」で、位置合わせの精度（mm）は保証しない**
+   * （返るのは `registerVolumes` の類似度と最大変位だけ）。確定は読影者が画像で確かめる。
+   */
+  projectPoints: (
+    transform: unknown | null,
+    points: ReadonlyArray<readonly [number, number, number]>,
+    target?: PluginVolumeGrid,
+  ) => PluginProjectedPoint[];
   /**
    * マスクを **DICOM SEG** として保存する（H22）。
    *

@@ -17,12 +17,18 @@ import {
   fetchSeries,
   fetchSeriesLayout,
   submitTextureJob,
+  estimateTextureMap,
+  checkTextureMask,
+  type TextureMaskCheck,
   getTextureJob,
   cancelTextureJob,
   type Series,
   type Study,
+  type TextureEstimate,
   type TextureJobStatus,
+  type TextureMapRequest,
 } from "../api";
+import { HttpError } from "../http";
 import { fetchSettings } from "../settings/settingsApi";
 import { CalibratedSeriesNote, PetCalibrationField, calibrationToSend, isCalibratedParametricMap, isPetModality, showsPetCalibration } from "../radiomics/PetCalibrationField";
 import type { CalibrationChoice } from "../radiomics/roiFeatureSettings";
@@ -38,6 +44,8 @@ import {
 
 /** ジョブの進み具合を見に行く間隔。 */
 const POLL_INTERVAL_MS = 700;
+/** 見積もりがこれを超えたら、始める前に確認する（利用者の決定・2026-12-03: 1 分）。 */
+export const CONFIRM_OVER_MS = 60_000;
 
 export function TextureDialog({
   study,
@@ -69,6 +77,11 @@ export function TextureDialog({
   const [nT, setNT] = useState(1);
   /** PET の校正。既定 auto（PET は SUVbw）。欄はターゲットが PET のときだけ出す。 */
   const [calibration, setCalibration] = useState<CalibrationChoice>("auto");
+  /** 見積もりが長いときの確認待ち。条件を変えたら消える（古い見積もりで始めない）。 */
+  const [confirm, setConfirm] = useState<{ est: TextureEstimate; req: TextureMapRequest } | null>(null);
+  const [estimating, setEstimating] = useState(false);
+  /** 見積もり中の［やめる］用。増えたら、返ってきた見積もりを捨てる。 */
+  const estimateSeq = useRef(0);
 
   // GLAM は 19 行列 × 8 統計。1 本のドロップダウンでは選べないので、行列と統計を別々に選ばせる。
   const [glamMatrixName, setGlamMatrixName] = useState(GLAM_MATRICES[0].name);
@@ -182,6 +195,24 @@ export function TextureDialog({
     };
   }, [study.studyInstanceUid, maskSeriesUid]);
 
+  // SEG の参照元と、選んだ対象（シリーズ・C・T）が合っているか。合わなくても実行は止めない（知らせるだけ）。
+  const [maskCheck, setMaskCheck] = useState<TextureMaskCheck | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setMaskCheck(null);
+    if (!maskSeriesUid || !targetSeriesUid) return;
+    void checkTextureMask({
+      studyInstanceUid: study.studyInstanceUid, sourceSeriesUid: targetSeriesUid, maskSeriesUid, channel, timePoint,
+    })
+      .then((r) => {
+        if (!cancelled) setMaskCheck(r);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [study.studyInstanceUid, targetSeriesUid, maskSeriesUid, channel, timePoint]);
+
   // ファミリー変更で特徴を先頭にリセット。GLAM は行列×統計なので features は空。
   useEffect(() => {
     setFeature(family.features[0] ?? "");
@@ -240,33 +271,14 @@ export function TextureDialog({
     ? glamFeatureString(glamMatrixName, glamStatistic)
     : `${family.key}_${feature}`;
 
-  const onRun = async () => {
-    setError(null);
-    if (!(kernel >= minKernel && kernel <= 99)) {
-      return setError(isGlam ? t("texture.err.kernelGlam", { min: minKernel }) : t("texture.err.kernel"));
-    }
-    if (!(stride >= 1 && stride <= 32)) return setError(t("texture.err.stride"));
-    // GLAM を全面マスクで回すと窓数が桁違いになる（backend も拒否する）。先に UI で止める。
-    if (isGlam && !maskSeriesUid) return setError(t("texture.err.glamNeedsMask"));
+  useEffect(() => {
+    setConfirm(null);
+  }, [targetSeriesUid, maskSeriesUid, maskChannel, featureString, kernel, stride, force2D, channel, timePoint, settings, calibration]);
+
+  const startJob = async (req: TextureMapRequest) => {
     setBusy(true);
     try {
-      const status = await submitTextureJob({
-        studyInstanceUid: study.studyInstanceUid,
-        sourceSeriesUid: targetSeriesUid,
-        maskSeriesUid: maskSeriesUid || null,
-        maskChannel,
-        feature: featureString,
-        filterSize: kernel,
-        stride,
-        force2D: isGlam ? false : force2D,
-        channel,
-        timePoint,
-        settings,
-        margin: null,
-        seriesDescription: null,
-        seriesNumber: null,
-        calibration: calibrationToSend(targetModality, calibration, targetSopClassUid),
-      });
+      const status = await submitTextureJob(req);
       jobIdRef.current = status.jobId;
       setJob(status);
     } catch (e) {
@@ -275,7 +287,63 @@ export function TextureDialog({
     }
   };
 
+  const onRun = async () => {
+    setError(null);
+    if (!(kernel >= minKernel && kernel <= 99)) {
+      return setError(isGlam ? t("texture.err.kernelGlam", { min: minKernel }) : t("texture.err.kernel"));
+    }
+    if (!(stride >= 1 && stride <= 32)) return setError(t("texture.err.stride"));
+    // GLAM を全面マスクで回すと窓数が桁違いになる（backend も拒否する）。先に UI で止める。
+    if (isGlam && !maskSeriesUid) return setError(t("texture.err.glamNeedsMask"));
+    const req: TextureMapRequest = {
+      studyInstanceUid: study.studyInstanceUid,
+      sourceSeriesUid: targetSeriesUid,
+      maskSeriesUid: maskSeriesUid || null,
+      maskChannel,
+      feature: featureString,
+      filterSize: kernel,
+      stride,
+      force2D: isGlam ? false : force2D,
+      channel,
+      timePoint,
+      settings,
+      margin: null,
+      seriesDescription: null,
+      seriesNumber: null,
+      calibration: calibrationToSend(targetModality, calibration, targetSopClassUid),
+    };
+    // 先に窓数と所要時間を見積もる。長いときだけ確認を挟む。
+    const seq = ++estimateSeq.current;
+    setEstimating(true);
+    setBusy(true);
+    try {
+      const est = await estimateTextureMap(req);
+      if (seq !== estimateSeq.current) return;
+      setEstimating(false);
+      if (est.estimatedMs > CONFIRM_OVER_MS) {
+        setBusy(false);
+        setConfirm({ est, req });
+        return;
+      }
+    } catch (e) {
+      if (seq !== estimateSeq.current) return;
+      setEstimating(false);
+      // 別の計算が実行中で見積もれないときだけ、見積もりなしで始める。それ以外（入力の誤りなど）は始めない。
+      if (!(e instanceof HttpError && e.status === 409)) {
+        setBusy(false);
+        return setError(t("common.fetchError", { error: String(e) }));
+      }
+    }
+    await startJob(req);
+  };
+
   const onCancelJob = () => {
+    if (estimating) {
+      estimateSeq.current++;
+      setEstimating(false);
+      setBusy(false);
+      return;
+    }
     const id = jobIdRef.current;
     if (!id) return;
     void cancelTextureJob(id)
@@ -336,6 +404,20 @@ export function TextureDialog({
             ))}
           </select>
         </Field>
+
+        {maskCheck && maskCheck.status !== "MATCH" && maskCheck.status !== "UNKNOWN" && (
+          <div data-testid="texture-mask-check" style={{ color: "#b45309", fontSize: 12, margin: "2px 0 8px" }}>
+            {t(`texture.maskCheck.${maskCheck.status}`, {
+              n: maskCheck.matched, total: maskCheck.referenced, t: maskCheck.suggestedTimePoint,
+            })}
+            {maskCheck.status === "OTHER_TIMEPOINT" && maskCheck.suggestedTimePoint >= 0 && (
+              <button type="button" data-testid="texture-mask-check-switch" disabled={busy}
+                onClick={() => setTimePoint(maskCheck.suggestedTimePoint)} style={{ marginLeft: 8 }}>
+                {t("texture.maskCheck.switch", { t: maskCheck.suggestedTimePoint })}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* マスクがマルチチャンネル（DICOM SEG マルチセグメント等）のときのみ選択可能に。 */}
         {maskSeriesUid !== "" && maskNC > 1 && (
@@ -430,18 +512,39 @@ export function TextureDialog({
                     total: job.slicesTotal,
                     seconds: Math.round(job.elapsedMs / 1000),
                   })
-                : t("texture.progress.starting")}
+                : estimating ? t("texture.estimate.running") : t("texture.progress.starting")}
             </div>
           </>
         )}
 
+        {confirm && (
+          <div style={{ ...note, border: "1px solid #FF6900", borderRadius: 4, padding: 8, marginTop: 8 }} data-testid="texture-confirm-long">
+            <div style={warnText}>
+              {t("texture.estimate.long", {
+                windows: confirm.est.windows.toLocaleString(),
+                slices: confirm.est.slices,
+                minutes: Math.max(1, Math.round(confirm.est.estimatedMs / 60000)),
+              })}
+            </div>
+            <div style={{ marginTop: 4 }}>{t("texture.estimate.shorten")}</div>
+            <div style={{ display: "flex", gap: 6, marginTop: 8, justifyContent: "flex-end" }}>
+              <button onClick={() => setConfirm(null)} style={btn} data-testid="texture-confirm-cancel">{t("texture.estimate.back")}</button>
+              <button
+                onClick={() => { const r = confirm.req; setConfirm(null); void startJob(r); }}
+                style={btnPrimary}
+                data-testid="texture-confirm-start"
+              >{t("texture.estimate.start")}</button>
+            </div>
+          </div>
+        )}
+
         <div style={{ display: "flex", gap: 6, marginTop: 12, justifyContent: "flex-end" }}>
           {busy ? (
-            <button onClick={onCancelJob} style={btn}>{t("texture.cancelJob")}</button>
+            <button onClick={onCancelJob} style={btn}>{estimating ? t("texture.estimate.back") : t("texture.cancelJob")}</button>
           ) : (
             <button onClick={onClose} style={btn}>{t("common.cancel")}</button>
           )}
-          <button onClick={onRun} disabled={busy} style={{ ...btnPrimary, opacity: busy ? 0.6 : 1 }}>
+          <button onClick={onRun} disabled={busy || confirm !== null} style={{ ...btnPrimary, opacity: busy || confirm ? 0.6 : 1 }}>
             {busy ? t("texture.running") : t("texture.run")}
           </button>
         </div>

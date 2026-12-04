@@ -732,6 +732,11 @@ export interface ViewerRoi {
   t: number;
   /** 頂点（画像画素座標。x=列, y=行, 0 始まり・サブピクセル可）。 */
   points: Array<[number, number]>;
+  /**
+   * 頂点の**患者 LPS（mm）**（`points` と同じ頂点・同じ順）。位置合わせの結果で別の時点へ写す入力（`projectPoints`）。
+   * **幾何（IPP・IOP）の無い画像（XA など）では `undefined`**（そこの world は患者座標ではない）。
+   */
+  verticesLps?: Array<[number, number, number]>;
   /** 面内画素間隔 [列方向(x), 行方向(y)] mm。不明な軸は null。 */
   spacing: [number | null, number | null];
   measurements: ViewerRoiMeasurements;
@@ -760,6 +765,14 @@ export interface PluginVolumeGrid {
   indexToWorld: number[];
   /** その逆行列。 */
   worldToIndex: number[];
+}
+
+/** `projectPoints` が返す 1 点。 */
+export interface PluginProjectedPoint {
+  /** 写した先の患者 LPS（mm）。変換が点を返せなければ NaN（0 や端へ丸めない）。 */
+  lps: [number, number, number];
+  /** `target` 格子の外か。`target` を渡さなかったときは省略。座標が NaN のときは `true`。 */
+  outOfFov?: boolean;
 }
 
 /**
@@ -1273,6 +1286,19 @@ export interface Viewer2DPluginHost extends PluginHostBase {
     transform: unknown | null,
     target: PluginVolumeGrid,
   ) => PluginVolume;
+  /**
+   * 位置合わせの結果で、**患者 LPS（mm）の点列を写す**。ROI の頂点や重心を別の時点の画像上へ投影する用途。
+   *
+   * <p>向きは `resampleVolume` と同じ **fixed world → moving world**。**前の時点を fixed、今の時点を moving** にして
+   * `registerVolumes` を実行すると、前の時点の点が今の時点の画像上の位置へ写る。**逆変換は提供しない**。
+   * `transform` が `null` なら恒等。`target`（今の時点の格子）を渡すと各点に `outOfFov` が付く。
+   * 座標は丸めず、変換が返せなければ NaN（0 で埋めない）。**結果は「候補位置」で、位置合わせの精度（mm）は保証しない**。
+   */
+  projectPoints: (
+    transform: unknown | null,
+    points: ReadonlyArray<readonly [number, number, number]>,
+    target?: PluginVolumeGrid,
+  ) => PluginProjectedPoint[];
   /**
    * **表示位置を移動する**。結果の一覧から「その ROI のスライス」へ飛ぶ用途。**0.1.13 以降**。
    *

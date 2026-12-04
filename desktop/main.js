@@ -908,7 +908,7 @@ async function mcpPluginEntries() {
 // 「チャット窓だけ」の関門は ipcMain の handler にあり、そのまま。2D 窓への送信 graphy:viewer-cmd は main→窓の一方向）。
 // kind は mcpTools.VIEWER_KINDS（getState・getMeasurements・action・undo）だけ。ジャーナルの sessionId は `mcp:<クライアント名>`。
 // ラベル（SeriesDescription など自由記述）は、患者情報を返す設定のときだけ。画素（captureView）・プラグインの pluginTool は中継しない。
-// 表示操作（action）は mcpTools.VIEWER_ACTIONS（元に戻せる display の 10 種）と、allowViewerEdit のときだけ VIEWER_WRITE_ACTIONS（ROI の作成・計測の全削除。
+// 表示操作（action）は mcpTools.VIEWER_ACTIONS（元に戻せる display の 11 種）と、allowViewerEdit のときだけ VIEWER_WRITE_ACTIONS（ROI の作成・計測の全削除。
 // 実行のたびに利用者へ確認。承認の印 approved は viewerRelay が付ける）。逆操作の履歴（undo）は main だけが持つ（mcpViewerControl）。
 let mcpControlInst = null;
 function mcpControl() {
@@ -3581,6 +3581,8 @@ function applyRenderPrefsAtStartup() {
   }
 }
 if (!secondaryInstance) applyRenderPrefsAtStartup();
+// GPU プロセスの異常が重なると Chromium は WebGL を再起動まで止める（3D Viewer を開き直しても戻らない）。止めさせない。
+app.disableDomainBlockingFor3DAPIs();
 
 // GPU を付けて起動したあとの見張り（フェイルセーフ）。軽い処理だけ行う（状態ファイルを書いて起動し直すだけ）。
 //   - GPU プロセスが使えなくなったら、failed を書いて 1 回だけ OS の既定で起動し直す（起動し直した側は failed を見て付けない）

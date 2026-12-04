@@ -143,7 +143,7 @@ export function MenuBar({
     },
     {
       id: "image",
-      label: t("main.menu.image"),
+      label: t("main.menu.view"),
       items: [
         { label: t("main.toolbar.viewer2d"), onClick: () => onOpenViewer("2d") },
         { label: t("main.toolbar.viewer3d"), onClick: () => onOpenViewer("3d") },

@@ -24,6 +24,7 @@ import type { XaFpsSource } from "./xaCineTiming";
 import type { XaViewGeometry } from "./xaGeometry";
 import type { XaGeometryMissing } from "./xaViewGeometryProvider";
 import type { PluginSegment, PluginSegmentMask } from "./segmentMask";
+import type { UserLut } from "./lutProfile";
 
 /**
  * タイル 1 枚が「いま何を表示しているか」（プラグイン host API の H1・fw/plugin-architecture.md §7）。
@@ -501,6 +502,12 @@ export interface ViewerRoi {
    * 例外: `getViewState().visibleRegion.corners` は画素の**中心**が整数（-0.5〜cols-0.5）。
    */
   points: Array<[number, number]>;
+  /**
+   * 頂点の**患者 LPS（mm）**（`points` と同じ頂点・同じ順）。位置合わせの結果で別の時点へ写す入力（`projectPoints`・H82）。
+   * **幾何（IPP・IOP）の無い画像（XA など）では `undefined`**——そこの world は画素×間隔で患者座標ではないので、
+   * LPS のふりをして渡さない。
+   */
+  verticesLps?: Array<[number, number, number]>;
   /** 面内画素間隔 [列方向(x), 行方向(y)] mm。不明な軸は null。 */
   spacing: [number | null, number | null];
   /** 計測値。 */
@@ -666,6 +673,11 @@ export interface ViewerTileXaState extends ViewerXaState {
   tileId: string;
 }
 
+/** `interpolateRois` の結果。 */
+export type InterpolateRoisResult =
+  | { ok: true; created: number; skippedExisting: number; empty: number; holes: number; duplicateSlices: number; failed: number }
+  | { ok: false; reason: "no-keys" | "need-two" | "thick-slab" | "reformat" | "no-geometry" | "no-image" };
+
 export interface ViewerCommands {
   fit(): void;
   reset(): void;
@@ -676,6 +688,13 @@ export interface ViewerCommands {
   invert(): void;
   /** LUT 適用（null でグレースケールに戻す）。 */
   applyLut(lut: LutData | null): void;
+  /**
+   * 自作 LUT（階調カーブ＋色帯）の適用。lut は絶対値（相対値は呼び出し側で range に合わせて換算済み）。
+   * range は LUT の横軸の範囲（校正輝度）で、W/L もこの範囲に合わせる。
+   */
+  applyUserLut(lut: UserLut, range: { lo: number; hi: number }): void;
+  /** いま適用中の自作 LUT と範囲（無ければ null。通常の LUT・グレースケールに戻すと null）。詳細設定を開き直したときの初期値に使う。 */
+  getUserLut(): { lut: UserLut; range: { lo: number; hi: number } } | null;
   /** 現在適用中の LUT データ（未適用/グレースケールは null）。Fusion への LUT 引き継ぎ用。 */
   getLutData(): LutData | null;
   /** W/L プリセット適用（windowCenter / windowWidth、モダリティ値=HU 等）。 */
@@ -841,6 +860,11 @@ export interface ViewerCommands {
   pasteRoi(): string[];
   /** ROI をその場で複製する（クリップボードの中身は変えない）。 */
   duplicateRoi(roiUid: string): string | null;
+  /**
+   * 選択した面 ROI（2 つ以上）の**間のスライス**に、形状補間で閉じた ROI（フリーハンド）を作る（`viewer/roiInterpolate.ts`）。
+   * 結果の通知（トースト）はここで出す。⚠ プラグインには出していない（ROI は読影医の計測という既存の方針）。
+   */
+  interpolateRois(roiUids: string[]): InterpolateRoisResult;
   /**
    * プラグインが ROI（楕円・矩形）を、**現在表示中のスライス**へ作る。中心は患者座標 LPS（mm）、半径は表示の水平・垂直方向の mm。
    * 作った ROI には出自の印（`plugin.<pluginId>.created`）とラベルが付き、本体が保存を予約する。

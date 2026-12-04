@@ -83,10 +83,11 @@ AI クライアントには、次のツールが見えます。ツールの使�
 | `get_series_layout` | シリーズの 5D（Z/C/T）の配置 |
 | `get_tags` | 画像の DICOM タグ（撮像条件など。患者情報のタグは、設定がオンのときだけ） |
 | `list_compute_jobs` | 計算ジョブの一覧と状態 |
-| `get_viewer_state` | 開いている 2D ビューアの表示状態（モダリティ・スライス位置・窓幅/窓位・向き・倍率）。2D ビューアが開いていないときは `no-viewer` |
+| `get_viewer_state` | 開いている 2D ビューアの表示状態（モダリティ・スライス位置・窓幅/窓位・向き・倍率・方位ラベルの表記 `orientationScheme`＝`biped`/`quadruped`）。2D ビューアが開いていないときは `no-viewer` |
 | `get_measurements` | 2D ビューアに描いた ROI の計測値（最大 50 件）。AI クライアントごとに、最初の 1 回、アプリが確認を出します |
 | `radiomics_submit` / `radiomics_status` | Radiomics の特徴量の計算を投入し、状態と結果を見る（**解析の実行（Radiomics の特徴量の計算）を許可する**{.ui} がオンのときだけ） |
 | `set_window_level` / `reset_window` / `apply_window_preset` | 2D ビューアの窓位・窓幅の設定／既定へ戻す／名前つきの窓条件（brain・soft・lung・bone・abdomen・liver、または利用者のプリセット）（**2D ビューアの表示操作を許可する**{.ui} がオンのときだけ） |
+| `set_viewer_orientation` | 表示中の面を、原画像（`native`）と、ボリュームから補間して作る断面（`axial`＝軸位・`coronal`＝冠状・`sagittal`＝矢状）で切り替える。CT/MR のスライス群だけ。使えないときは `reformat-unavailable`（可否は `get_viewer_state` の `reformatAvailable`）。断面の作成には時間がかかります（作成中は `reformatLoading`）。断面では計測できません。メモリの上限を超える断面は作りません（同じく表示操作を許可したときだけ） |
 | `go_to_slice` / `rotate_view` / `flip_horizontal` / `flip_vertical` / `invert_colors` / `set_layout` / `set_tool` | スライス移動（0 始まり）・90 度回転・左右反転・上下反転・白黒反転・列数・左ボタンのツール（表示用のものだけ）（同じく表示操作を許可したときだけ） |
 | `capture_viewer_image` | 2D ビューアの、利用者が今選んでいるタイルの表示中の画像を取る（読み取りだけ）。`withRoi` で ROI などの注釈を重ね、`crop` で選択中の ROI の外接矩形で切り出す。**実行のたびに**、アプリが画像を示して確認します（**2D ビューアの表示中の画像（画素）を返すことを許可する**{.ui} がオンのときだけ） |
 | `db_copy_submit` / `db_import_submit` / `db_transfer_status` | 検査のコピー（別の PC へ運ぶ荷物の書き出し）の依頼／荷物の取り込みの依頼／状況の確認（**検査のコピー（別の PC への書き出し）と荷物の取り込みの依頼を許可する**{.ui} がオンのときだけ） |
@@ -173,6 +174,7 @@ AI クライアントには、次のツールが見えます。ツールの使�
 | プラグインのツールが見えない | **公開するプラグイン**{.ui} で、そのプラグインを選んでいるか確かめます。データを変更するツールは、**ROI の作成・計測の全削除を許可する**{.ui} もオンにします。 |
 | `effect-violation` と返る | プラグインが、宣言した効果（読み取りなど）を超える操作をしようとして、アプリが止めました。 |
 | `plugin-error` と返る | プラグインの中でエラーが起きました（本文は返しません）。 |
+| `reformat-unavailable` と返る | そのシリーズは断面を切り替えられません（動画・XA・複数時相・カラー・向きの情報がない画像など）。理由は 2D ビューアの「断面」の欄に出ます。 |
 | `rate-limited` と返る | 表示操作が短時間に多すぎます（10 秒に 20 回まで）。少し待ってからやり直します。 |
 | `nothing-to-undo` と返る | この接続が行った（元に戻せる）表示操作の履歴がありません。2D ビューアを閉じたときも履歴は消えます。 |
 | `radiomics_submit` が見えない | **解析の実行（Radiomics の特徴量の計算）を許可する**{.ui} をオンにします。 |

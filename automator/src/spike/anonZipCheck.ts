@@ -80,7 +80,7 @@ async function main(): Promise<void> {
     recorder.step("will-download を横取りして保存先を固定", { savePath });
 
     // ── 検索（PatientID で絞ると ZIP の対象が決定的になる。Anonymizer は
-    //    「選択したスタディ」ではなく「検索結果全体」を対象にするため）。
+    //    「行頭でチェックしたスタディ」だけを対象にするため、B では全行をチェックする）。
     const dateInputs = page.locator('input[type="date"]');
     await dateInputs.nth(0).fill("");
     await dateInputs.nth(1).fill("");
@@ -116,6 +116,8 @@ async function main(): Promise<void> {
     recorder.step("A: REST 直叩きの ZIP", { http: restRes.status, studyUids: studyUids.length, ...a });
 
     // ── B: 実機のボタンで落とす。
+    // 対象は行頭でチェックしたスタディだけ（2026-12-04）。検索結果の全行をチェックする。
+    await page.getByTestId("study-check-all").check();
     await page.getByTestId("toolbar-anonymizer-btn").click();
     await page.getByTestId("anonymizer-dialog").waitFor({ state: "visible", timeout: 10_000 });
     await page.getByTestId("anon-new-id-input").fill("ANON_ZIPCHK");

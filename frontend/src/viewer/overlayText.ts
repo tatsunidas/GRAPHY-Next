@@ -14,7 +14,7 @@ import {
 
 /** 表示中 imageId の dicom-parser DataSet（wadouri キャッシュ）。 */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function dataSetOf(imageId: string): any | null {
+export function dataSetOf(imageId: string): any | null {
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const wadouri = (dicomImageLoader as any).wadouri;

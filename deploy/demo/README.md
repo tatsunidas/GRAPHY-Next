@@ -16,6 +16,16 @@
 **旧DBに残っている登録者の移行を、次の 0:00 の夜間リセットより前に行う必要がある**
 （`./migrate-subscribers-to-own-db.sh`）。リセットが走ると旧DB側は失われる。
 
+## 更新通知の宛先（Google Group のメンバーを除く）
+
+- `.env` の `GRAPHY_AUTH_ANNOUNCE_GROUP_ADDRESS` は**空にする**。Group には別に手書きの告知を送るため、
+  自動の投稿はしない。
+- `POST /admin/announce/preview`（同じ共有鍵）は、何も送らずに件数だけを返す。
+- `POST /admin/announce` は `excludeEmails`（改行区切り）・`note`（本文の冒頭の注意書き、2000 字まで）・
+  `expectedRecipients`（送る数。違えば 409 で何も送らない）を受ける。除外一覧は保存しない。
+- 呼び出しは vis-ionary-web の `graphy-site/auto-deploy.sh`。**古いサーバーは知らないパラメータを無視して
+  全員へ送る**ので、スクリプトは preview が返ることを確かめてから送る。
+
 ## ファイル
 
 | ファイル | 用途 |

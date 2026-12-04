@@ -34,10 +34,24 @@ public class TextureSeriesController {
 
     private final TextureSeriesService service;
     private final TextureJobService jobs;
+    private final MaskCheckService maskCheck;
 
-    public TextureSeriesController(TextureSeriesService service, TextureJobService jobs) {
+    public TextureSeriesController(TextureSeriesService service, TextureJobService jobs, MaskCheckService maskCheck) {
         this.service = service;
         this.jobs = jobs;
+        this.maskCheck = maskCheck;
+    }
+
+    /** マスク（SEG）の参照元と、選んだ対象（シリーズ・チャンネル・時間点）が合っているか。画素は読まない。 */
+    @PostMapping("/texture/mask-check")
+    public MaskCheckService.Response maskCheck(@RequestBody TextureSeriesRequest req) {
+        try {
+            return maskCheck.check(req);
+        } catch (IllegalStateException e) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, e.getMessage(), e);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Mask check failed", e);
+        }
     }
 
     /** 終わるまで待つ経路。 */
@@ -59,6 +73,22 @@ public class TextureSeriesController {
     @PostMapping("/texture/jobs")
     public TextureJobService.Status submit(@RequestBody TextureSeriesRequest req) {
         return jobs.submit(req);
+    }
+
+    /** 実行前の見積もり（窓数と所要時間）。結果は保存しない。 */
+    @PostMapping("/texture/estimate")
+    public TextureEstimate estimate(@RequestBody TextureSeriesRequest req) {
+        try {
+            return service.estimate(req);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
+        } catch (IllegalStateException e) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, e.getMessage(), e);
+        } catch (RadiomicsMapEngine.EstimateBusyException e) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, e.getMessage(), e);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Texture estimate failed", e);
+        }
     }
 
     /** 進み具合と、終わっていれば結果。 */
