@@ -767,11 +767,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
   const onMode = (next: VtkRenderMode) => {
     setMode(next);
-    // VR プリセットは VR 専用。モード変更時は解除してから切替（MIP/MinIP の TF を正しく適用）。
-    // 自作 LUT は外さない（view 側がモードごとの意味で組み直す: VR は色＋不透明度、他は階調＋色）。
-    setPresetName("none");
-    setPresetEdited(false);
-    if (!userLutName || presetName !== "none") viewRef.current?.applyPreset(null);
+    // 自作 LUT も VR プリセット（とその編集）も外さない。view 側がモードごとの意味で組み直す（VR は色＋不透明度、他は階調カーブ＋色）。
+    // プリセットの選択欄は VR のときだけ出る。VR に戻ると、同じプリセット（編集後）に戻る。
     viewRef.current?.setMode(next);
     if (next === "ORTHO") viewRef.current?.setOrthoPositions(orthoPos.x, orthoPos.y, orthoPos.z);
   };
