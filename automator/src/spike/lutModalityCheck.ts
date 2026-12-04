@@ -12,6 +12,7 @@
  *
  * データはリポジトリに入れない（利用許諾のあるデータ＝ADNI・LGG を含む。ローカル専用。CI では動かさない）。
  * 画素・患者情報は出力しない（範囲・単位・モダリティなどの性質と、画面の統計だけ）。
+ * 画面の明るさは、詳細設定のダイアログ（画像に重なる）を**閉じて**測る（開いたままだと、画素の位置にダイアログの背景（≈30）を拾う）。
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -61,10 +62,12 @@ interface Case {
   threeD: boolean;
   colorImage?: boolean; // RGB（LUT が効くかを観察する）
   synth?: "m1" | "neg" | "bits"; // 実データが無い条件の合成（画素 = 列の式。左右の明るさの向きを測る）
+  suv?: boolean; // PT を SUV 校正してから測る（runSuvCase）
   observeOnly?: boolean; // 4D など、期待をこちらで決められない（範囲・画面の判定を観察に回す）
 }
 const CASES: Case[] = [
   { name: "CT", src: "../graphy-workspace/GRAPHY-Next/automator/fixtures/ct-basic", modality: "CT", n: 24, unitRe: /HU/, threeD: true },
+  { name: "PT-SUV", src: "PSMA_0198cdca94fbb95f", modality: "PT", n: 24, unitRe: /suv/i, threeD: true, suv: true },
   { name: "PT", src: "PSMA_0198cdca94fbb95f", modality: "PT", n: 24, unitRe: /bq|suv/i, threeD: true },
   { name: "MR12", src: "013_S_7097_DO NOT USE_LISENCE LIMITED", modality: "MR", n: 24, seriesContains: "3D FLAIR", unitRe: null, threeD: true },
   // 4D（時間 × スライス）: 5D（Z・C・T）の扱いで、範囲の「現在のスライス／シリーズ全体」がどうなるかを観察する（期待は決めない）
@@ -204,7 +207,227 @@ function sampleCase(c: Case): { json: any; dir: string } | null {
   return { json: JSON.parse(r.stdout), dir };
 }
 
+/** 画像の画素 [列,行] の描画された明るさ（R、3×3 の平均）。 */
+async function pixelBrightness(p: Page, pts: [number, number][]): Promise<number[]> {
+  const info = (await p.evaluate((points) => {
+    const g = (window as unknown as { __graphyDebug: { imagePixelsToCanvasFraction(p: [number, number][]): { fx: number; fy: number }[] | null } }).__graphyDebug;
+    const fr = g.imagePixelsToCanvasFraction(points);
+    const cv = document.querySelector("canvas.cornerstone-canvas") as HTMLCanvasElement | null;
+    if (!fr || !cv) return null;
+    const r = cv.getBoundingClientRect();
+    return { fr, rect: { x: r.x, y: r.y, width: r.width, height: r.height } };
+  }, pts)) as { fr: { fx: number; fy: number }[]; rect: { x: number; y: number; width: number; height: number } } | null;
+  if (!info) throw new Error("画像の位置を取れない");
+  const buf = await p.screenshot({ clip: info.rect });
+  const expr = `(async () => {
+    const img = new Image();
+    await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = "data:image/png;base64,${buf.toString("base64")}"; });
+    const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+    const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0);
+    return ${JSON.stringify(info.fr)}.map((f) => { const x = Math.round(f.fx * img.width), y = Math.round(f.fy * img.height); const d = ctx.getImageData(Math.max(0, x - 1), Math.max(0, y - 1), 3, 3).data; let s = 0; for (let k = 0; k < d.length; k += 4) s += d[k]; return s / (d.length / 4); });
+  })()`;
+  return (await p.evaluate(expr)) as number[];
+}
+
+/** PET を SUV 校正してから、LUT の詳細設定（範囲・単位・既定のカーブ＝表示中の窓・colormap の voiRange・3D）を測る。 */
+async function runSuvCase(driver: DesktopDriver, c: Case): Promise<void> {
+  console.log(`\n===== ${c.name}（SUV 校正後の PET）=====`);
+  const smp = sampleCase(c);
+  if (!smp) {
+    notReached(`${c.name}: データを用意できた`, `${c.src} が無い・読めない`);
+    return;
+  }
+  const J = smp.json;
+  const dims = { cols: J.props.cols as number, rows: J.props.rows as number };
+  const ex = JSON.parse(spawnSync("python3", ["-I", path.join(import.meta.dirname, "lutSuvExpected.py"), "scale", smp.dir], { encoding: "utf8" }).stdout) as { scale?: number; deltaSec: number; injTime: string; serTime: string; weightKg: number; doseBq: number; halfLifeSec: number };
+  if (!ex.scale) {
+    notReached(`${c.name}: 期待の SUV 係数を独立に導けた`, JSON.stringify(ex));
+    return;
+  }
+  const scale = ex.scale;
+  observe(`${c.name} 期待の SUVbw 係数（独立に導出）`, { scale, deltaSec: ex.deltaSec });
+  const recorder = createStepRecorder();
+  await resetDb(driver.ports.http);
+  const imp = await importPaths(driver.ports.http, [smp.dir]);
+  check(imp.imported === J.count && imp.failed === 0, `${c.name}: 取り込めた（${J.count} 枚）`, imp);
+  const main = driver.page;
+  await main.reload({ waitUntil: "domcontentloaded" });
+  await main.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });
+  await selectFirstStudy(main, recorder);
+  const row = main.locator('[data-testid^="series-row-"]').first();
+  await row.waitFor({ state: "visible", timeout: 15_000 });
+  await row.click();
+  await main.getByTestId("series-viewer-root").waitFor({ state: "visible", timeout: 15_000 });
+  await main.waitForTimeout(3000);
+
+  // ── 校正前（Bq/ml） ──
+  await openAdv(main, "viewer-lut-button");
+  const r0 = await readRangeUnit(main);
+  observe(`${c.name} 校正前のエディタの範囲`, r0.text);
+  check(/bq/i.test(r0.unit), `${c.name}: 校正前の単位は Bq/ml 系（実際: "${r0.unit}"）`);
+  await closeAdv(main);
+
+  // ── SUV 校正（実マウス） ──
+  // 本体の画面（シリーズビュー）には 2D ビューアのメニューが無いので、2D ビューアの窓を開く
+  const v2d = await driver.waitForNewPage(() => main.locator('button[title="2D Viewer"]').click(), (u) => u.includes("2dviewer"));
+  v2d.on("pageerror", (e) => console.log(`  [2d pageerror] ${String(e).slice(0, 200)}`));
+  await v2d.waitForTimeout(5000);
+  await v2d.getByTestId("viewer2d-menu-image").click();
+  await v2d.getByTestId("menu-suv").click();
+  await v2d.getByTestId("suv-dialog").waitFor({ state: "visible", timeout: 10_000 });
+  const fields = {
+    weight: await v2d.getByTestId("suv-weight").inputValue(),
+    dose: await v2d.getByTestId("suv-dose").inputValue(),
+    halfLife: await v2d.getByTestId("suv-half-life").inputValue(),
+    inj: await v2d.getByTestId("suv-inj-time").inputValue(),
+    ser: await v2d.getByTestId("suv-ser-time").inputValue(),
+  };
+  observe(`${c.name} 校正ダイアログに自動で入った値`, fields);
+  // ダイアログの単位: 体重 kg・投与量 MBq・半減期 分・時刻 HH:mm:ss
+  const hms = (t: string) => Number(t.slice(0, 2)) * 3600 + Number(t.slice(2, 4)) * 60 + Number(t.slice(4, 6));
+  const fhms = (t: string) => t.split(":").reduce((acc, v) => acc * 60 + Number(v), 0);
+  check(
+    Math.abs(Number(fields.weight) - ex.weightKg) < 0.01 && Math.abs(Number(fields.dose) * 1e6 - ex.doseBq) < 1e4 && Math.abs(Number(fields.halfLife) * 60 - ex.halfLifeSec) < 1 && fhms(fields.inj) === hms(ex.injTime) && fhms(fields.ser) === hms(ex.serTime),
+    `${c.name}: 体重(kg)・投与量(MBq)・半減期(分)・投与時刻・シリーズ時刻が、DICOM のタグと一致`,
+    { fields, ex },
+  );
+  await v2d.getByTestId("suv-apply").click();
+  await v2d.getByTestId("suv-dialog").waitFor({ state: "hidden", timeout: 10_000 });
+  await v2d.waitForTimeout(1500);
+
+  // ── 校正後の LUT（2D ビューアの窓で） ──
+  const propsAfter = await readProps(v2d);
+  observe(`${c.name} 校正後のビューポートの窓（voiRange の中心・幅）`, propsAfter[0]?.windowLevel);
+  const base = await viewportStats(v2d, dims); // ダイアログは画像に重なるので、閉じた状態で測る
+  await openAdv(v2d, "viewer-lut-button");
+  const r1 = await readRangeUnit(v2d);
+  observe(`${c.name} 校正後のエディタの範囲（現在のスライス）`, r1.text);
+  const sliceMax = J.slices.map((x: { max: number }) => x.max);
+  // 表示中のスライス = 範囲の上限に最も近い最大を持つスライス（画面の数値は 3 桁に丸めてあるので、最近傍で選び、2 番目との差も見る）
+  const dist: number[] = sliceMax.map((m: number) => Math.abs(m * scale - r1.hi));
+  const sIdx = dist.indexOf(Math.min(...dist));
+  const second = [...dist].sort((a, b) => a - b)[1] ?? Infinity;
+  observe(`${c.name} 表示中のスライス（範囲の上限から特定）`, { sIdx, d: dist[sIdx]?.toFixed(3), next: second.toFixed(3) });
+  check(sIdx >= 0 && dist[sIdx] <= Math.max(0.06, r1.hi * 0.0008) && Math.abs(r1.lo) <= 0.01, `${c.name}: 範囲が「校正値 × SUV 係数」に換算されている（${r1.lo} … ${r1.hi}。期待 0 … 各スライスの最大 × ${scale.toExponential(4)}）`, { r1, sliceMax: sliceMax.slice(0, 3) });
+  check(/suv/i.test(r1.unit), `${c.name}: 単位が SUV 系（実際: "${r1.unit}"）`);
+  await v2d.getByTestId("lut-scope-series").click();
+  await v2d.waitForTimeout(2500);
+  const r2 = await readRangeUnit(v2d);
+  observe(`${c.name} 校正後のエディタの範囲（シリーズ全体）`, r2.text);
+  check(Math.abs(r2.hi - J.max * scale) <= Math.max(0.6, r2.hi * 0.003), `${c.name}: 範囲（シリーズ全体）の上限 = 校正値の最大 × SUV 係数（期待 ${(J.max * scale).toFixed(2)}、実際 ${r2.hi}）`);
+  await v2d.getByTestId("lut-scope-slice").click();
+  await v2d.waitForTimeout(1500);
+  const st = JSON.parse((await v2d.getByTestId("lut-editor-state").textContent()) ?? "{}");
+  observe(`${c.name} 既定のカーブの点の数（窓 0〜7 なら 3 点）`, st.points);
+  // 窓: 画面の窓（voiRange×係数）から期待を導く
+  const w = propsAfter[0]?.windowLevel;
+  if (w) {
+    const wl = (w.center - w.width / 2) * scale;
+    const wh = (w.center + w.width / 2) * scale;
+    observe(`${c.name} 表示中の窓（SUV 換算）`, { wl, wh });
+  }
+  // 最初の編集の前後で画面が変わらない（ダイアログを閉じて測る）
+  await v2d.getByTestId("lut-reset").click();
+  await raf(v2d);
+  await v2d.waitForTimeout(800);
+  await closeAdv(v2d);
+  const idn = await viewportStats(v2d, dims);
+  const nm1 = (await readProps(v2d))[0]?.colormapName ?? "";
+  check(/~u/.test(nm1), `${c.name}: ［リセット］で LUT が適用された（${nm1}）`);
+  if (base && idn) {
+    const d = gridDiff(base.grid, idn.grid);
+    check(d <= 6, `${c.name}: SUV 校正後の最初の編集（既定のカーブ＝表示中の窓）の前後で、画面が変わらない（差 ${d.toFixed(2)} ≤ 6。平均 ${idn.mean.toFixed(1)} / ${base.mean.toFixed(1)}）`);
+  }
+  await openAdv(v2d, "viewer-lut-button");
+  // colormap の voiRange: [lo/係数, hi/係数]（Bq/mL 空間）
+  const p2 = (await readProps(v2d))[0]?.windowLevel;
+  if (p2) {
+    const hiRaw = r1.hi / scale;
+    check(Math.abs(p2.center - hiRaw / 2) <= Math.max(1, hiRaw * 0.003) && Math.abs(p2.width - hiRaw) <= Math.max(1, hiRaw * 0.003), `${c.name}: colormap の voiRange が [lo/係数, hi/係数]（Bq/mL 空間: 中心 ${p2.center.toFixed(0)} 幅 ${p2.width.toFixed(0)}。期待 中心 ${(hiRaw / 2).toFixed(0)} 幅 ${hiRaw.toFixed(0)}）`, { p2, hiRaw });
+  }
+  // 係数の向き（掛け戻しが逆でないこと）: SUV [1,3] の矩形 → その SUV の画素だけが明るい
+  const lo1 = r1.lo;
+  const hi1 = r1.hi;
+  await fitStamp(v2d, { lower: lo1, upper: hi1, height: 0 });
+  await fitStamp(v2d, { lower: 1, upper: 3, height: 1 });
+  await v2d.waitForTimeout(800);
+  await v2d.screenshot({ path: path.join(OUT_DIR, `${c.name}-2d-suv.png`) });
+  await closeAdv(v2d); // 画素の明るさは、ダイアログを閉じて測る
+  const file = J.slices[sIdx]?.file as string | undefined;
+  if (file) {
+    const px = JSON.parse(spawnSync("python3", ["-I", path.join(import.meta.dirname, "lutSuvExpected.py"), "pixels", smp.dir, file, String(scale), "1", "3", "12"], { encoding: "utf8" }).stdout) as { inside: number[][]; outside: number[][] };
+    observe(`${c.name} 選んだ画素（帯の中 / 外）`, { inside: px.inside.length, outside: px.outside.length });
+    if (px.inside.length >= 3 && px.outside.length >= 3) {
+      const bi = await pixelBrightness(v2d, px.inside.map((q) => [q[0], q[1]] as [number, number]));
+      const bo = await pixelBrightness(v2d, px.outside.map((q) => [q[0], q[1]] as [number, number]));
+      check(bi.every((v) => v >= 200) && bo.every((v) => v <= 30), `${c.name}: SUV [1,3] の矩形で、SUV が帯の中の画素は明るく（≥200）、外は暗い（≤30）（中 ${bi.map((v) => v.toFixed(0)).join(",")} / 外 ${bo.map((v) => v.toFixed(0)).join(",")}）`);
+    } else notReached(`${c.name}: 帯の中・外の画素を選べた`, JSON.stringify({ i: px.inside.length, o: px.outside.length }));
+  } else notReached(`${c.name}: 表示中のスライスを特定できた`, "範囲の上限に一致するスライスが無い");
+  await v2d.screenshot({ path: path.join(OUT_DIR, `${c.name}-2d-suv-closed.png`) });
+  await openAdv(v2d, "viewer-lut-button");
+  // 保存（絶対値）→ 単位
+  await v2d.getByTestId("lut-save-name").fill("mod-pt-suv");
+  const axisSel = await v2d.getByTestId("lut-save-axis").inputValue();
+  observe(`${c.name} 保存の既定の軸`, axisSel);
+  await v2d.getByTestId("lut-save-as").click();
+  await v2d.getByTestId("lut-save-msg").waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
+  const settings = (await (await fetch(`http://localhost:${driver.ports.http}/api/settings`)).json()) as Record<string, string>;
+  const key = Object.keys(settings).find((k) => k.startsWith("lut.user.") && settings[k].includes("mod-pt-suv"));
+  observe(`${c.name} 保存された LUT の単位`, key ? (/"u":"[^"]*"/.exec(settings[key])?.[0] ?? "(単位なし・相対値)") : "保存されていない");
+  await closeAdv(v2d);
+
+  // ── 校正の解除 → 範囲・単位が Bq/ml へ戻る ──
+  await v2d.getByTestId("viewer2d-menu-image").click();
+  await v2d.getByTestId("menu-suv").click();
+  await v2d.getByTestId("suv-dialog").waitFor({ state: "visible", timeout: 10_000 });
+  await v2d.getByRole("button", { name: /SUV 解除|Clear SUV/ }).click();
+  await v2d.waitForTimeout(1500);
+  await openAdv(v2d, "viewer-lut-button");
+  const r3 = await readRangeUnit(v2d);
+  observe(`${c.name} 校正解除後のエディタの範囲`, r3.text);
+  check(/bq/i.test(r3.unit) && Math.abs(r3.hi - sliceMax[sIdx >= 0 ? sIdx : 0]) <= Math.max(0.6, r3.hi * 0.003), `${c.name}: 校正を解除すると、範囲・単位が Bq/ml に戻る（${r3.lo} … ${r3.hi} ${r3.unit}）`);
+  await closeAdv(v2d);
+  const afterClear = (await readProps(v2d))[0];
+  observe(`${c.name} 校正解除後の colormap・窓（SUV 空間の LUT が残っていないか）`, afterClear);
+  await v2d.screenshot({ path: path.join(OUT_DIR, `${c.name}-2d-cleared.png`) });
+
+  // ── 再び校正して、3D ──
+  await v2d.getByTestId("viewer2d-menu-image").click();
+  await v2d.getByTestId("menu-suv").click();
+  await v2d.getByTestId("suv-dialog").waitFor({ state: "visible", timeout: 10_000 });
+  await v2d.getByTestId("suv-apply").click();
+  await v2d.getByTestId("suv-dialog").waitFor({ state: "hidden", timeout: 10_000 });
+  await v2d.waitForTimeout(1000);
+  await v2d.evaluate(() => window.close());
+  console.log(`  [3D ${c.name}]`);
+  let v3d: Page | null = null;
+  try {
+    v3d = await driver.waitForNewPage(() => main.locator('button[title="3D Viewer"]').click(), (u) => u.includes("viewer3d"));
+    await v3d.getByTestId("viewer3d-mode-slab").waitFor({ timeout: 180_000 });
+    await v3d.waitForTimeout(6000);
+  } catch (e) {
+    notReached(`${c.name}: 3D を開けた`, String(e).slice(0, 160));
+    return;
+  }
+  const lut3d = () => v3d!.evaluate(() => (window as unknown as { __graphyDebug: { getLut3d(): { rgba: number[]; range: [number, number] } | null } }).__graphyDebug.getLut3d());
+  const b3 = await lut3d();
+  if (b3) {
+    observe(`${c.name} 3D のスカラー範囲（SUV 校正済みの系列）`, b3.range);
+    await v3d.getByTestId("viewer3d-opacity-curve-button").click();
+    await v3d.getByTestId("lut-editor").waitFor({ state: "visible", timeout: 15_000 });
+    const r4 = await readRangeUnit(v3d);
+    observe(`${c.name} 3D の詳細設定の範囲・単位`, r4.text);
+    const inSuv = Math.abs(b3.range[1] - J.max * scale) <= Math.max(0.6, b3.range[1] * 0.003);
+    const inBq = Math.abs(b3.range[1] - J.max) <= Math.max(0.6, b3.range[1] * 0.003);
+    observe(`${c.name} 3D のスカラー範囲は`, inSuv ? "SUV 空間" : inBq ? "Bq/ml 空間（校正が 3D に反映されていない）" : "どちらでもない");
+    check(Math.abs(r4.hi - b3.range[1]) <= Math.max(0.6, r4.hi * 0.003), `${c.name}: 3D のエディタの範囲 = ボリュームのスカラー範囲`, { r4, range: b3.range });
+    await v3d.getByTestId("lut-advanced-close").click();
+  } else notReached(`${c.name}: 3D の LUT を読めた`, "getLut3d() が null");
+  await v3d.evaluate(() => window.close());
+}
+
 async function runCase(driver: DesktopDriver, c: Case): Promise<void> {
+  if (c.suv) return runSuvCase(driver, c);
   console.log(`\n===== ${c.name}（${c.modality}）=====`);
   const smp = sampleCase(c);
   if (!smp) {
@@ -454,7 +677,7 @@ async function main(): Promise<void> {
     }
     if (!want.length || want.includes("SYN-MONO1")) notReached("MONOCHROME1 の実データ", "この機械に無い（合成 SYN-MONO1 で代替して測った）");
     notReached("NIfTI（浮動小数）", "取り込みの権利・空きを未確認");
-    notReached("PET の SUV 校正後（SUV 空間の範囲・カーブ・colormap）", "SUV 校正ダイアログの実マウス操作が未実装（この版のスパイクは Bq/ml の素の状態まで）");
+    if (want.length && !want.includes("PT-SUV")) notReached("PET の SUV 校正後（SUV 空間の範囲・カーブ・colormap）", "このケースを指定していない（PT-SUV）");
     notReached("保存した LUT を、別のモダリティ・単位のシリーズへ適用（換算・警告）", "未実装（この版のスパイクは保存まで）");
   } finally {
     try {
