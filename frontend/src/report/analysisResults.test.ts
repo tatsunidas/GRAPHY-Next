@@ -17,6 +17,9 @@ import {
   assertHasCaveats,
   buildPluginAnalysisRecord,
   formatAnalysisBlock,
+  MAX_TABLES,
+  MAX_TABLE_COLUMNS,
+  MAX_TABLE_ROWS,
 } from "./analysisResults";
 import { clearAnalysisResults, listAnalysisResults, publishAnalysisResult, useAnalysisResults } from "./analysisResultStore";
 
@@ -212,5 +215,83 @@ describe("★buildPluginAnalysisRecord — プラグインの結果をレポー�
     const r = buildPluginAnalysisRecord(input, context, producer, labels, 1000);
     if (!r.ok) throw new Error("built failed");
     expect(() => assertHasCaveats(r.record)).not.toThrow();
+  });
+});
+
+describe("tables（多列の表）", () => {
+  const T = { title: "病変の表（2 件）", columns: ["番号", "MLD (mm)", "備考"], rows: [["1", "2.00", "主病変"], ["2", "2.80", "参考"]] };
+
+  it("tables が無い・空なら出力は変更前と同じ（metrics の後ろに何も足さない）", () => {
+    const base = formatAnalysisBlock(record(), LABELS);
+    expect(formatAnalysisBlock(record({ tables: undefined }), LABELS)).toBe(base);
+    expect(formatAnalysisBlock(record({ tables: [] }), LABELS)).toBe(base);
+    expect(base).not.toContain("病変");
+  });
+
+  it("metrics の後ろ・出自の前に、太字の見出しと Markdown の表を出す", () => {
+    const md = formatAnalysisBlock(record({ tables: [T] }), LABELS);
+    expect(md).toContain("**病変の表（2 件）**\n\n| 番号 | MLD (mm) | 備考 |\n| :- | :- | :- |\n| 1 | 2.00 | 主病変 |\n| 2 | 2.80 | 参考 |\n");
+    expect(md.indexOf("| %DS |")).toBeLessThan(md.indexOf("**病変の表（2 件）**"));
+    expect(md.indexOf("**病変の表（2 件）**")).toBeLessThan(md.indexOf("**出自**"));
+    expect(md.indexOf("| 2 | 2.80 | 参考 |")).toBeLessThan(md.indexOf("> 径は半値法"));
+  });
+
+  it("セルの | は \\| に、改行は空白にする（列がずれない）", () => {
+    const md = formatAnalysisBlock(
+      record({ tables: [{ title: "t|1", columns: ["a|b", "c"], rows: [["x|y", "l1\nl2\r\nl3"]] }] }),
+      LABELS,
+    );
+    expect(md).toContain("**t\\|1**");
+    expect(md).toContain("| a\\|b | c |");
+    expect(md).toContain("| x\\|y | l1 l2 l3 |");
+  });
+
+  const labels = { pluginLabel: "プラグイン", researchOnly: "研究用の解析であり、単独で診断に用いないこと。" };
+  const ctx = { studyUid: "1.2.study", seriesUid: "1.2.series" };
+  const prod = { id: "angio-quant", name: "Angio Quant", version: "0.1.0" };
+  const input = {
+    id: "qca-1", kind: "plugin" as const, frameLabel: "フレーム 12", title: "QCA",
+    metrics: [{ label: "MLD", value: "1.47", unit: "mm" }],
+    provenance: [{ label: "空間校正", value: "カテーテル 6Fr" }],
+    caveats: ["径は密度計測で測っています。"],
+  };
+
+  it("buildPluginAnalysisRecord: tables を記録へ複製して渡し、登録簿からも読める", () => {
+    clearAnalysisResults();
+    const r = buildPluginAnalysisRecord({ ...input, tables: [T] }, ctx, prod, labels, 1);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.record.tables).toEqual([T]);
+    expect(r.record.tables?.[0].rows).not.toBe(T.rows); // 元の配列を共有しない
+    publishAnalysisResult(r.record);
+    expect(listAnalysisResults()[0].tables).toEqual([T]);
+    clearAnalysisResults();
+  });
+
+  it("buildPluginAnalysisRecord: tables が無ければ記録に tables のキーも付かない", () => {
+    const r = buildPluginAnalysisRecord(input, ctx, prod, labels, 1);
+    if (!r.ok) throw new Error(r.error);
+    expect("tables" in r.record).toBe(false);
+  });
+
+  it("🔴 列数と行の長さの不一致・空の列名・空の見出しを拒否する", () => {
+    const bad = (t: unknown) => buildPluginAnalysisRecord({ ...input, tables: [t as typeof T] }, ctx, prod, labels, 1);
+    expect(bad({ ...T, rows: [["1", "2.00"]] }).ok).toBe(false); // 行が短い
+    expect(bad({ ...T, rows: [["1", "2.00", "a", "b"]] }).ok).toBe(false); // 行が長い
+    expect(bad({ ...T, columns: ["番号", "  ", "備考"] }).ok).toBe(false); // 空の列名
+    expect(bad({ ...T, columns: [] , rows: []}).ok).toBe(false); // 列なし
+    expect(bad({ ...T, title: " " }).ok).toBe(false);
+    expect(bad({ ...T, rows: [["1", 2, "a"]] }).ok).toBe(false); // 文字列でないセル
+  });
+
+  it("🔴 表の数・行数・列数の上限を超えたら拒否し、上限ちょうどは通す", () => {
+    const row = (n: number) => Array.from({ length: n }, (_, i) => `c${i}`);
+    const table = (cols: number, rows: number) => ({ title: "t", columns: row(cols), rows: Array.from({ length: rows }, () => row(cols)) });
+    const run = (tables: ReturnType<typeof table>[]) => buildPluginAnalysisRecord({ ...input, tables }, ctx, prod, labels, 1).ok;
+    expect(run(Array.from({ length: MAX_TABLES }, () => table(2, 1)))).toBe(true);
+    expect(run(Array.from({ length: MAX_TABLES + 1 }, () => table(2, 1)))).toBe(false);
+    expect(run([table(2, MAX_TABLE_ROWS)])).toBe(true);
+    expect(run([table(2, MAX_TABLE_ROWS + 1)])).toBe(false);
+    expect(run([table(MAX_TABLE_COLUMNS, 1)])).toBe(true);
+    expect(run([table(MAX_TABLE_COLUMNS + 1, 1)])).toBe(false);
   });
 });

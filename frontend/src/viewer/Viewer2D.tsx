@@ -30,6 +30,9 @@ import {
 } from "@cornerstonejs/tools";
 import { ensureStackSegmentation, disposeViewportSegmentation, noteSegViewport } from "./segmentation";
 import { WandTool, commitWand } from "./wandTool";
+import { CrossPointTool, CROSS_POINT_TOOL_NAME } from "./crossPointTool";
+import { crossPointForTile, bindCrossPointViewport, getCrossPoint, subscribeCrossPoint, tileStatusFor, type TileStatus } from "./crossPoint";
+import { CrossPointMarker } from "./CrossPointMarker";
 import { LevelSetTool, commitLevelSet } from "./levelSetsTool";
 import { TOOL_IDS } from "./toolIds";
 import { OverflowRow } from "./OverflowRow";
@@ -181,7 +184,7 @@ const MEASURE_TOOLS = [
   POINT_ROI_TOOL_NAME,
 ];
 // 左ドラッグに割り当て可能なツール一覧（操作＋計測＋ブラシ＋3D Wand＋Level Sets）。
-const PRIMARY_TOOLS = [WindowLevelTool.toolName, PanTool.toolName, ZoomTool.toolName, MagnifyTool.toolName, ...MEASURE_TOOLS, BrushTool.toolName, WandTool.toolName, LevelSetTool.toolName, ...SCISSORS_TOOL_NAMES];
+const PRIMARY_TOOLS = [WindowLevelTool.toolName, PanTool.toolName, ZoomTool.toolName, MagnifyTool.toolName, ...MEASURE_TOOLS, BrushTool.toolName, WandTool.toolName, LevelSetTool.toolName, CrossPointTool.toolName, ...SCISSORS_TOOL_NAMES];
 /** 論理ツール ID（Eraser・Wand 2D/3D・Level Sets・Scissors を含む）→ 左ドラッグに付ける Cornerstone のツール名。 */
 function physicalPrimaryTool(toolName: string): string {
   if (toolName === ERASER_TOOL_ID) return BrushTool.toolName;
@@ -192,7 +195,7 @@ function physicalPrimaryTool(toolName: string): string {
 }
 // 描画/計測/セグメンテーション系ツール（左ドラッグ占有）。これらが有効な間は per-tile の Pan↔W/L 切替を抑止し、
 // 先にツールバーで解除するよう促す（グローバルツールが優先＝ナビ切替が黙って効かないのを避ける）。
-const BLOCKING_TOOLS = new Set<string>([...MEASURE_TOOLS, BrushTool.toolName, ERASER_TOOL_ID, WAND2D_TOOL_ID, WAND3D_TOOL_ID, LEVELSET2D_TOOL_ID, SCISSORS_TOOL_ID]);
+const BLOCKING_TOOLS = new Set<string>([...MEASURE_TOOLS, BrushTool.toolName, ERASER_TOOL_ID, WAND2D_TOOL_ID, WAND3D_TOOL_ID, LEVELSET2D_TOOL_ID, SCISSORS_TOOL_ID, CROSS_POINT_TOOL_NAME]);
 
 // 単一の RenderingEngine を全ビューポートで共有する（WebGL コンテキストを 1 つに保つ＝省メモリ）。
 export const ENGINE_ID = "graphy-engine";
@@ -501,6 +504,7 @@ export function Viewer2D({
   syncGroupId,
   viewSyncEnabled,
   referenceLinesEnabled,
+  crossPointTileId,
   referenceLabel,
   commandKey,
   roiContext,
@@ -534,6 +538,8 @@ export function Viewer2D({
   viewSyncEnabled?: boolean;
   /** リファレンスライン: true で他シリーズの現在スライス面が交差する線をこのビューに描画する。 */
   referenceLinesEnabled?: boolean;
+  /** 3D ポイントの登録名（SeriesViewer のタイル ID）。無ければ点を示さない。 */
+  crossPointTileId?: string;
   /** リファレンスラインのラベル（このシリーズ名。他ビューに描かれる線の凡例に使う）。 */
   referenceLabel?: string;
   /** 指定すると、この tileId をキーに画面メニュー/ツールバーからの一括コマンドに参加する（base のみ）。 */
@@ -767,6 +773,49 @@ export function Viewer2D({
     applyRefSegments(computeReferenceSegments(viewportIdRef.current, v));
   }, []);
   recomputeRefLinesRef.current = recomputeRefLines;
+
+  // 3D ポイント: このタイルに描く印（画面座標）。状態は crossPoint.tileStatusFor（患者座標の判定）。
+  const [crossMarker, setCrossMarker] = useState<{ status: TileStatus; x: number; y: number } | null>(null);
+  const crossTileIdRef = useRef(crossPointTileId);
+  crossTileIdRef.current = crossPointTileId;
+  const recomputeCrossRef = useRef<() => void>(() => {});
+  const recomputeCross = useCallback(() => {
+    const v = viewportRef.current;
+    const tid = crossTileIdRef.current;
+    const cp = getCrossPoint();
+    if (!v || !tid || !cp) {
+      setCrossMarker((m) => (m === null ? m : null));
+      return;
+    }
+    const status = tileStatusFor(tid);
+    if (status.kind === "none" || status.kind === "nogeom" || (status.kind === "foreign" && !status.samePatient)) {
+      setCrossMarker((m) => (m === null ? m : null));
+      return;
+    }
+    let x = 0;
+    let y = 0;
+    if (status.kind === "on") {
+      try {
+        const wp = crossPointForTile(tid) ?? cp.p;
+        const c = v.worldToCanvas(wp as unknown as Types.Point3);
+        x = c[0];
+        y = c[1];
+      } catch {
+        setCrossMarker((m) => (m === null ? m : null));
+        return;
+      }
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        setCrossMarker((m) => (m === null ? m : null));
+        return;
+      }
+    }
+    setCrossMarker((m) => {
+      if (m && m.status.kind === status.kind && Math.abs(m.x - x) < 0.01 && Math.abs(m.y - y) < 0.01
+        && (m.status.kind !== "off" || (status.kind === "off" && Math.abs(m.status.distMm - status.distMm) < 0.05))) return m;
+      return { status, x, y };
+    });
+  }, []);
+  recomputeCrossRef.current = recomputeCross;
 
   // パラメトリック 3D 球のライブ断面円プレビュー（現在スライス/scope で交差する円）。
   const [sphereCircles, setSphereCircles] = useState<SphereCanvasCircle[]>([]);
@@ -1173,6 +1222,7 @@ export function Viewer2D({
       if (!compact && !syncGroupId) {
         bumpReference();
         recomputeRefLinesRef.current();
+        recomputeCrossRef.current();
         recomputeSpheresRef.current(); // 球プレビューも zoom/pan/回転に追従
       }
       if (!compact) scheduleCapture(); // Undo/Redo 履歴（操作確定後にデバウンス）
@@ -1412,6 +1462,9 @@ export function Viewer2D({
             // Level Sets（対話型・Fast Marching、L1 時点）。passive で追加、setActiveTool で Primary 割当。
             tg.addTool(LevelSetTool.toolName);
             tg.setToolPassive(LevelSetTool.toolName);
+            // 3D ポイント（指した点を全 2D タイルへ示す）。passive で追加、setActiveTool で Primary 割当。
+            tg.addTool(CrossPointTool.toolName);
+            tg.setToolPassive(CrossPointTool.toolName);
             // Scissors（矩形・円・球）。3 種とも passive で追加、setActiveTool で形に応じた 1 つを Primary 割当。
             for (const tn of SCISSORS_TOOL_NAMES) {
               tg.addTool(tn);
@@ -1569,6 +1622,7 @@ export function Viewer2D({
         if (!compact && !syncGroupId) {
           bumpReference();
           recomputeRefLinesRef.current();
+          recomputeCrossRef.current();
           recomputeSpheresRef.current(); // 球断面円もスライス追従
         }
       } catch {
@@ -1698,6 +1752,18 @@ export function Viewer2D({
     const unsub = subscribeReference(() => recomputeRefLinesRef.current());
     return unsub;
   }, [compact, syncGroupId]);
+
+  // 3D ポイント: ツールが知っているのはビューポート ID だけなので、タイル ID と結ぶ。点・他タイルの変化を購読して印を更新する。
+  useEffect(() => {
+    if (compact || syncGroupId || !crossPointTileId) return;
+    const unbind = bindCrossPointViewport(viewportIdRef.current, crossPointTileId);
+    const unsub = subscribeCrossPoint(() => recomputeCrossRef.current());
+    recomputeCrossRef.current();
+    return () => {
+      unbind();
+      unsub();
+    };
+  }, [compact, syncGroupId, crossPointTileId, loading, stackKey]);
 
   // リファレンスライン: トグル変化・初期化完了で再計算（自分が target としての描画）。
   useEffect(() => {
@@ -3336,6 +3402,8 @@ export function Viewer2D({
               })}
             </svg>
           )}
+          {/* 3D ポイント: 指した点の印。表示面にあれば十字、面外なら距離、範囲外・座標系違いは理由。 */}
+          {crossMarker && <CrossPointMarker status={crossMarker.status} x={crossMarker.x} y={crossMarker.y} t={t} style={refLineSvg} />}
           {/* パラメトリック 3D 球のライブ断面円プレビュー。 */}
           {sphereCircles.length > 0 && (
             <svg style={refLineSvg}>

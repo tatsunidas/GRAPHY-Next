@@ -35,6 +35,8 @@ export interface PluginSaveRequest {
    * 意味があるのは件数ではなく「QCA の結果が保管庫に入る」という事実のほうなので。
    */
   analysisKind?: "qca" | "qva" | "qlv" | "qca3d";
+  /** アンギオ解析 SR に病変の一覧が入るとき: その件数（印の位置を含む）。無ければ行を出さない。 */
+  lesionCount?: number;
   /** SEG のとき: 保存されるセグメント数（前景ゼロは除いた数）。 */
   segmentCount?: number;
   /** RTDOSE のとき: フレーム数・最大線量 [Gy]・背景で埋めたボクセル数。 */
@@ -94,12 +96,22 @@ export function PluginSaveConfirmDialog({
                   <td style={td} data-testid="plugin-save-ps">{t("viewer2d.plugin.ps.containsValue")}</td>
                 </tr>
               ) : isAngio ? (
-                <tr>
-                  <th style={th}>{t("viewer2d.plugin.sr.analysis")}</th>
-                  <td style={td} data-testid="plugin-save-analysis">
-                    {t(ANALYSIS_LABEL[request.analysisKind ?? "qca"])}
-                  </td>
-                </tr>
+                <>
+                  <tr>
+                    <th style={th}>{t("viewer2d.plugin.sr.analysis")}</th>
+                    <td style={td} data-testid="plugin-save-analysis">
+                      {t(ANALYSIS_LABEL[request.analysisKind ?? "qca"])}
+                    </td>
+                  </tr>
+                  {request.lesionCount !== undefined ? (
+                    <tr>
+                      <th style={th}>{t("viewer2d.plugin.sr.lesions")}</th>
+                      <td style={td} data-testid="plugin-save-lesions">
+                        {t("viewer2d.plugin.sr.lesionsValue", { count: request.lesionCount })}
+                      </td>
+                    </tr>
+                  ) : null}
+                </>
               ) : isSr ? (
                 <>
                   <tr>

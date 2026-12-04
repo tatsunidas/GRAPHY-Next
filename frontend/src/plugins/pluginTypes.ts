@@ -767,6 +767,17 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    */
   getXaCine: (tileId?: string) => ViewerTileXaCine | null;
   /**
+   * **アンギオ解析のレポート出力で、この本体が受け付ける拡張の一覧**。固定の文字列の配列で、読むだけ。
+   *
+   * <p>`"qca.lesions"` … `saveAngioReport` の `qca` に `lesions`・`lesionDetection`（病変の一覧と印の位置）を渡せる。
+   * <p>`"analysis.tables"` … `publishAnalysisResult` の入力に `tables`（多列の表）を渡せる。
+   *
+   * <p>古い本体にはこのメンバ自体が無い（`undefined`）。その場合、プラグインは拡張の欄を付けず
+   * 従来の要求を送り、「この本体では病変の表を SR・レポートに入れられない」ことを利用者に見せること。
+   * 未知の欄は本体の側が黙って捨てうるので、**一覧に無い欄を送って保存したことにしない**。
+   */
+  getAngioReportFeatures: () => string[];
+  /**
    * 対象タイルの **XA 投影幾何**（撮影角度・SID・SOD・検出器のピクセル間隔・主点）（H41）。
    * XA / XRF でなければ null。`tileId` 省略時は対象の先頭タイル。
    *

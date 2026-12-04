@@ -67,6 +67,8 @@ export interface ViewerActions {
   /** 対象タイルの XA 表示状態（DSA・フレーム軸）（H36）。XA / XRF でなければ null。 */
   getXaState(tileId?: string): ViewerTileXaState | null;
   getXaCine(tileId?: string): ViewerTileXaCine | null;
+  /** アンギオ解析のレポート出力で受け付ける拡張の一覧（`getAngioReportFeatures`）。 */
+  getAngioReportFeatures(): string[];
   /** 対象タイルの XA 投影幾何（H41）。XA / XRF でなければ null。 */
   getXaGeometry(tileId?: string): ViewerTileXaGeometry | null;
   /**
@@ -353,6 +355,7 @@ export function Viewer2DToolbar({
       <button onClick={() => actions.setSyncTargets(true)} style={{ ...btn, display: "inline-flex", alignItems: "center", gap: 3 }} title={t("viewer2d.tb.syncOn")}><ToolIcon file={UI_ICON_FILES.sync} size={14} />ON</button>
       <button onClick={() => actions.setSyncTargets(false)} style={{ ...btn, display: "inline-flex", alignItems: "center", gap: 3 }} title={t("viewer2d.tb.syncOff")}><ToolIcon file={UI_ICON_FILES.sync} size={14} />OFF</button>
       <button onClick={actions.toggleRefLines} style={{ ...btn, ...(refLines ? on : null) }} title={t("viewer2d.refLines.toggle")}><ToolIcon file={UI_ICON_FILES.refLines} size={16} style={refLines ? activeIcon : undefined} /></button>
+      <button onClick={() => actions.setTool(TOOL_IDS.crossPoint)} style={{ ...btn, ...(activeTool === TOOL_IDS.crossPoint ? on : null) }} title={t("viewer2d.crossPoint.hint")} data-testid="tool-cross-point">✛</button>
 
       <Sep />
       {/* 操作ツール（ラジオ・全タイルに適用） */}

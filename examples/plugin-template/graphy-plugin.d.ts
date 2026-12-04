@@ -194,6 +194,18 @@ export interface AnalysisResultInput {
   title: string;
   /** 計測値。**丸めは渡す側の責任**（表示と保存でずれないように）。 */
   metrics: { label: string; value: string; unit?: string }[];
+  /**
+   * 多列の表（病変ごとの 1 行など。2 列の `metrics` では比べにくいもの）。`metrics` の後ろに、
+   * 表ごとに太字の見出しと Markdown の表で出る。**セルの文字列は渡す側が整える**（画面の表と同じ文字列を渡す）。
+   *
+   * <p>host は、各行の長さが `columns` と同じか・列名が空でないか、を検査して拒否する。
+   * 上限は表 8 個・1 表 100 行・20 列（本文を埋め尽くさないための枠）。セルの `|` は host が `\|` に、
+   * 改行は空白にする。
+   *
+   * <p>🔴 **古い本体は `tables` を黙って捨てる**。`host.getAngioReportFeatures?.()` に `"analysis.tables"` が
+   * 含まれるときだけ付けること（無ければ付けず、表が入らないことを利用者に見せる）。
+   */
+  tables?: { title: string; columns: string[]; rows: string[][] }[];
   /** 出自（校正の経路・手修正・アルゴリズム）。 */
   provenance: { label: string; value: string }[];
   /** 限界・注意。**1 つ以上必須**。 */
@@ -283,6 +295,56 @@ export interface AngioQcaReport {
   percentDiameterStenosis: number;
   percentAreaStenosis: number;
   lesionLength: number;
+  /**
+   * 区間の中の病変の一覧（任意）。あれば SR の末尾に「病変の一覧」の枠が足される
+   * （上の MLD などの既存の枠は変わらない）。病変ごとに値・有意性・由来と、近位端・遠位端・最狭窄点の
+   * 位置（弧長と、画像上の点）が入る。画像上の点は 0 起点の画素 index で渡す（本体が画素の中心にして書く）。
+   *
+   * <p>🔴 本体は次を**検査して拒否する**（400。SR は作られない）: 主病変（`primary`）がちょうど 1 つ／
+   * 主病変の `mld`・`rvd`・`pds`・`pas`・`lesionLength` が上の値と小数 3 桁で一致／`number` が 1 からの連番／
+   * `unit` が上の `unit` と同じ。
+   *
+   * <p>🔴 **古い本体は `lesions` を黙って捨てる**。`host.getAngioReportFeatures?.()` に `"qca.lesions"` が
+   * 含まれるときだけ付けること。
+   */
+  lesions?: AngioQcaLesion[] | null;
+  /** 病変の検出の条件（任意）。一覧の枠に文字で残る。 */
+  lesionDetection?: {
+    alpha?: number | null;
+    threshold?: number | null;
+    n?: number | null;
+    dist?: number | null;
+    /** 利用者が外した病変の数。 */
+    removedByUser?: number | null;
+  } | null;
+}
+
+/** 病変 1 つ分（`AngioQcaReport.lesions` の要素）。数値の意味と単位は `AngioQcaReport` と同じ。 */
+export interface AngioQcaLesion {
+  /** 近位から 1 始まりの連番。 */
+  number: number;
+  primary: boolean;
+  /** `"significant"`（有意）または `"reference"`（参考）。 */
+  significance: string;
+  /** `"Automatic"` / `"User-specified"` / `"User-modified automatic"` など。 */
+  origin: string;
+  touchesEnd: boolean;
+  /** `"mm"` または `"px"`。省略は `AngioQcaReport.unit` と同じ。違う単位は拒否される。 */
+  unit?: string | null;
+  mld: number;
+  rvd: number;
+  /** %DS。 */
+  pds: number;
+  /** %AS。 */
+  pas: number;
+  lesionLength: number;
+  /** `position` は中心線に沿った弧長（`unit` と同じ）、`column`・`row` は 0 起点の画素 index。 */
+  proximal: { position: number; column: number; row: number };
+  distal: { position: number; column: number; row: number };
+  minimum: { position: number; column: number; row: number };
+  /** 最狭窄点の決め方（利用者が指定した点なら、その旨と区間の最小）。 */
+  minimumSource?: string | null;
+  manualCorrection?: string | null;
 }
 
 /** QVA（末梢・脳血管）。狭窄に加えて拡張（瘤）を持てる。 */
@@ -2336,6 +2398,17 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    * 🔴 **`fpsSource` を必ず見ること**——`"default"` は測定値ではない。
    */
   getXaCine: (tileId?: string) => XaCine | null;
+  /**
+   * **アンギオ解析のレポート出力で、この本体が受け付ける拡張の一覧**。読むだけ。
+   *
+   * <p>`"qca.lesions"` … `saveAngioReport` の `qca` に `lesions`・`lesionDetection` を渡せる。
+   * <p>`"analysis.tables"` … `publishAnalysisResult` の入力に `tables` を渡せる。
+   *
+   * <p>🔴 古い本体にはこの口自体が無い。**`host.getAngioReportFeatures?.() ?? []` のように
+   * 無いことを許して読み**、一覧に無い欄は付けない（古い本体は未知の欄を黙って捨て、
+   * 保存したつもりの病変の表が出力物に入らない）。
+   */
+  getAngioReportFeatures?: () => string[];
   /**
    * 対象タイルの **XA 投影幾何**（撮影角度・SID・SOD・検出器のピクセル間隔・主点）（**H41**）。
    * XA / XRF でなければ null。読めないときは `geometry` が null で理由が `missing` に入る。

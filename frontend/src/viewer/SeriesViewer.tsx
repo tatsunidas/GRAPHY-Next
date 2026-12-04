@@ -84,7 +84,8 @@ import { emitToast } from "./toast";
 import { imageLoader, metaData } from "@cornerstonejs/core";
 import { ensureCornerstoneInitialized } from "./cornerstoneSetup";
 import { registerSegGeometryFromLayout } from "./segMetadata";
-import { registerSliceSync, publishSlice, setSliceSyncConfig } from "./sliceSync";
+import { registerSliceSync, publishSlice, setSliceSyncConfig, type SliceSyncState } from "./sliceSync";
+import { registerCrossPointTile, bumpCrossPoint } from "./crossPoint";
 import { computeSliceSpacing } from "./imageInfo";
 import {
   thickSlabThicknessesFor,
@@ -390,10 +391,13 @@ export function SeriesViewer({
   // AnatomicalOrientationType（0010,2210）。画像を 1 枚読んでからでないとデータセットが無いので、読み込みを待つ。
   // 断面・ThickSlab の合成 imageId からは読めないので、必ず元の（ネイティブの）先頭画像から読む。
   const nativeFirstId = zStack[0] ?? null;
+  // 動画（ビデオの転送構文）は画像として読めない。読もうとすると Cornerstone の内部で未捕捉の拒否（{error, dataSet}）が出る
+  // （配布物の「画面に未捕捉エラーが出ていない」検査が落ちた）ので、画像としては読まない。
+  const firstIsVideo = instances.length > 0 && isVideoInstance(instances[0]);
   const [anatTag, setAnatTag] = useState<string | null>(null);
   useEffect(() => {
     setAnatTag(null);
-    if (!nativeFirstId) return;
+    if (!nativeFirstId || firstIsVideo) return;
     let cancelled = false;
     void (async () => {
       try {
@@ -407,7 +411,7 @@ export function SeriesViewer({
     return () => {
       cancelled = true;
     };
-  }, [nativeFirstId]);
+  }, [nativeFirstId, firstIsVideo]);
   const orientationScheme = resolveScheme(schemeSetting, anatTag);
   const orientationSchemeRef = useRef(orientationScheme);
   orientationSchemeRef.current = orientationScheme;
@@ -1432,26 +1436,32 @@ export function SeriesViewer({
   // 投影像には患者座標の断面が無く、他シリーズと突き合わせる意味がないため。
   // 断面の表示中も同期に参加しない（座標同期は原画像の法線方向の位置で突き合わせるため）。
   const syncOn = syncEnabled && !gridOn && spatialStack && !reformatOn;
+  // 3D ポイントは Sync の ON/OFF に関係なく、空間スタックのタイルなら参加する（印は全タイルに出す。スライスを動かすのは Sync ON のみ）。
+  const crossPointEligible = !gridOn && spatialStack && !reformatOn;
+  const syncOnRef = useRef(syncOn); syncOnRef.current = syncOn;
+  /** 座標同期・3D ポイントが使う、このタイルの現在のスライス状態（ThickSlab はデジタル Z）。 */
+  const getSliceSyncState = (): SliceSyncState => {
+    const lay = layoutRef.current;
+    // ThickSlab ON はデジタル枚数＋各デジタル Z→ネイティブ IPP 写像で座標同期する
+    // （他シリーズはテーブル位置 mm で一致判定するため native と整合）。
+    if (effectiveThickRef.current) {
+      const dc = activeCountRef.current;
+      const s = slicesPerStepRef.current;
+      const nn = nZNativeRef.current;
+      const ipps = Array.from({ length: dc }, (_, dz) => lay.ippAt?.(digitalToNativeZ(dz, s, nn)) ?? null);
+      return { index: zcRef.current, nZ: dc, ipps, normal: lay.normal ?? null };
+    }
+    const n = nZNativeRef.current;
+    const ipps = Array.from({ length: n }, (_, z2) => lay.ippAt?.(z2) ?? null);
+    return { index: zcRef.current, nZ: n, ipps, normal: lay.normal ?? null };
+  };
+  const getSliceSyncStateRef = useRef(getSliceSyncState); getSliceSyncStateRef.current = getSliceSyncState;
   useEffect(() => {
     if (!syncOn) return;
     const unregister = registerSliceSync({
       id: sliceSyncId,
       group: patientKey ?? "",
-      getState: () => {
-        const lay = layoutRef.current;
-        // ThickSlab ON はデジタル枚数＋各デジタル Z→ネイティブ IPP 写像で座標同期する
-        // （他シリーズはテーブル位置 mm で一致判定するため native と整合）。
-        if (effectiveThickRef.current) {
-          const dc = activeCountRef.current;
-          const s = slicesPerStepRef.current;
-          const nn = nZNativeRef.current;
-          const ipps = Array.from({ length: dc }, (_, dz) => lay.ippAt?.(digitalToNativeZ(dz, s, nn)) ?? null);
-          return { index: zcRef.current, nZ: dc, ipps, normal: lay.normal ?? null };
-        }
-        const n = nZNativeRef.current;
-        const ipps = Array.from({ length: n }, (_, z2) => lay.ippAt?.(z2) ?? null);
-        return { index: zcRef.current, nZ: n, ipps, normal: lay.normal ?? null };
-      },
+      getState: () => getSliceSyncStateRef.current(),
       applyIndex: (z) => {
         syncDrivenRef.current = true;
         setZ(z);
@@ -1459,6 +1469,27 @@ export function SeriesViewer({
     });
     return unregister;
   }, [syncOn, sliceSyncId, patientKey]);
+  useEffect(() => {
+    if (!crossPointEligible) return;
+    return registerCrossPointTile({
+      id: sliceSyncId,
+      group: patientKey ?? "",
+      forUid: layoutRef.current.frameOfReferenceUid ?? "",
+      getState: () => getSliceSyncStateRef.current(),
+      applyIndex: (z) => {
+        syncDrivenRef.current = true;
+        setZ(z);
+      },
+      syncOn: () => syncOnRef.current,
+      studyUid,
+      seriesUid,
+    });
+    // layout が変わる（別シリーズ）と FoR も変わるので再登録する。
+  }, [crossPointEligible, sliceSyncId, patientKey, layout, studyUid, seriesUid]);
+  // 表示中のスライスが変わったら、印（面内か・面外の距離）を各タイルで更新する。
+  useEffect(() => {
+    bumpCrossPoint();
+  }, [zc, activeCount]);
 
   // 別ウィンドウ（ROI 特徴量の画面）からの「見せて」を受けるため、自分のシリーズを登録する。
   useEffect(() => {
@@ -1702,7 +1733,7 @@ export function SeriesViewer({
             {t("series.reformat.badge", { o: t(`series.reformat.${orientation}`), k: String(zc + 1), n: String(activeCount) })}
           </div>
         )}
-        <Viewer2D orientationScheme={orientationScheme} imageIds={displayImageIds} imageIndex={zc} overlays={overlays} fill={fillHeight} chrome={chrome} viewSyncEnabled={syncOn} scaleBar={scaleBar} referenceLinesEnabled={referenceLinesEnabled} referenceLabel={referenceLabel} commandKey={commandKey} roiContext={roiContext} renderOverlay={renderFusionOverlay} thickSlab={effectiveThick} reformat={reformatOn} presentationKey={reformat.shownKey} refreshKey={calibVersion} pendingImages={!xaReady} frameStack={!spatialStack} />
+        <Viewer2D orientationScheme={orientationScheme} imageIds={displayImageIds} imageIndex={zc} overlays={overlays} fill={fillHeight} chrome={chrome} viewSyncEnabled={syncOn} crossPointTileId={crossPointEligible ? sliceSyncId : undefined} scaleBar={scaleBar} referenceLinesEnabled={referenceLinesEnabled} referenceLabel={referenceLabel} commandKey={commandKey} roiContext={roiContext} renderOverlay={renderFusionOverlay} thickSlab={effectiveThick} reformat={reformatOn} presentationKey={reformat.shownKey} refreshKey={calibVersion} pendingImages={!xaReady} frameStack={!spatialStack} />
       </>)}
 
       {layoutReady && chrome && (
