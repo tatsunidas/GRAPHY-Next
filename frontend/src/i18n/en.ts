@@ -90,6 +90,7 @@ export const en: Record<string, string> = {
   "main.menu.file": "File",
   "main.menu.function": "Function",
   "main.menu.image": "Image",
+  "main.menu.view": "View",
   "main.menu.system": "System",
   "main.menu.tools": "Tools",
   "main.menu.plugins": "Plug-ins",

@@ -90,6 +90,7 @@ export const ja: Record<string, string> = {
   "main.menu.file": "ファイル",
   "main.menu.function": "機能",
   "main.menu.image": "画像",
+  "main.menu.view": "表示",
   "main.menu.system": "システム",
   "main.menu.tools": "ツール",
   "main.menu.plugins": "プラグイン",
