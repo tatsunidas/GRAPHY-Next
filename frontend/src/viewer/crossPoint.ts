@@ -1,0 +1,278 @@
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+/**
+ * 3D ポイント — 指した 1 点（患者座標 LPS・mm）を、同じ患者・同じ座標系の全 2D タイルへ示す。
+ *
+ * - 保持するのは**患者 LPS の 1 点だけ**（一時的な表示用。ROI ではなく、保存・Undo・統計には載らない）。
+ * - 各タイルは**そのシリーズ自身の法線**へ点を射影して最近傍のスライスを求める。向きが違う組
+ *   （軸位×冠状×矢状）でも成り立つ（{@link ./sliceSync} の座標同期は法線が平行な組だけ）。
+ * - **Sync の ON/OFF に関係なく**全タイルに印を出す。スライスを動かすのは Sync ON のタイルだけ。
+ * - 座標系（FrameOfReferenceUID）が違う、または不明のタイルには出さない（違う座標系で数値が一致しても
+ *   別の場所を指す偽の一致になるため）。患者が違うタイルにも出さない。
+ *
+ * 画面（canvas）の座標はここに持ち込まない。画面への写像は各タイルの描画層（Viewer2D）が行う。
+ * Cornerstone に依存しない純ロジックなので、そのまま単体テストできる。
+ */
+import type { SliceSyncState } from "./sliceSync";
+
+export type Vec3 = readonly [number, number, number];
+
+export interface CrossPoint {
+  /** 患者座標 LPS（mm）。 */
+  readonly p: Vec3;
+  /** 点を指したタイルの FrameOfReferenceUID と患者の鍵。 */
+  readonly forUid: string;
+  readonly patientKey: string;
+  /** 点を指したタイル。 */
+  readonly sourceId: string;
+}
+
+/** タイルの参加登録。Sync の ON/OFF に関係なく、空間スタックのタイルは全部参加する。 */
+export interface CrossPointTile {
+  id: string;
+  /** 患者の鍵（{@link ./sliceSync} の group と同じ）。 */
+  group: string;
+  /** FrameOfReferenceUID。不明は空文字。 */
+  forUid: string;
+  getState: () => SliceSyncState;
+  /** スライスを動かす（Sync ON のタイルでだけ呼ばれる）。 */
+  applyIndex: (z: number) => void;
+  /** 今、シリーズ Sync が ON か。 */
+  syncOn: () => boolean;
+}
+
+export interface NearestSlice {
+  /** 点に最も近いスライスの z。 */
+  z: number;
+  /** その面から点までの距離（mm、絶対値）。 */
+  distMm: number;
+  /** 範囲内か。端のスライスから隣までの間隔の半分を超えて外にあれば false。 */
+  inRange: boolean;
+}
+
+/** 面と同一とみなす許容（mm）。スライスが 1 枚だけのシリーズで、隣が無く範囲を決められないときだけ使う。 */
+const SINGLE_SLICE_EPS_MM = 1e-3;
+
+function dot(a: Vec3, b: Vec3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+/**
+ * 点 p に最も近いスライスを、そのシリーズ自身の法線で求める。
+ * IPP が 1 つも無い・法線が無いなら null（幾何なし＝動画・投影像など）。
+ *
+ * 範囲の判定: 最近傍のスライスが両端のとき、点が端から隣までの間隔の半分より外ならば範囲外。
+ * 間隔が不等でも、各スライスは自分の両隣までの間隔の半分を担当するとみなす。
+ */
+export function nearestSliceForPoint(st: SliceSyncState, p: Vec3): NearestSlice | null {
+  const n = st.normal;
+  if (!n) return null;
+  const target = dot(p, n);
+  const pos: (number | null)[] = st.ipps.map((q) => (q ? dot(q, n) : null));
+  let best = -1;
+  let bestD = Infinity;
+  for (let z = 0; z < pos.length; z++) {
+    const s = pos[z];
+    if (s == null) continue;
+    const d = Math.abs(s - target);
+    if (d < bestD) {
+      bestD = d;
+      best = z;
+    }
+  }
+  if (best < 0) return null;
+  // 担当範囲 = 両隣（IPP のあるもの）までの間隔の半分のうち大きい方。端は片側だけ。
+  const s0 = pos[best] as number;
+  const gaps: number[] = [];
+  for (const nz of [best - 1, best + 1]) {
+    const s = pos[nz];
+    if (s != null) gaps.push(Math.abs(s - s0));
+  }
+  const half = gaps.length > 0 ? Math.max(...gaps) / 2 : null;
+  const inRange = half == null ? bestD <= SINGLE_SLICE_EPS_MM : bestD <= half + 1e-9;
+  return { z: best, distMm: bestD, inRange };
+}
+
+/** 点 p を、いま表示中のスライスの面へ垂直に落とした点（自前の幾何で確定する。表示系の座標は使わない）。 */
+export function projectOntoSlice(st: SliceSyncState, p: Vec3): Vec3 | null {
+  const n = st.normal;
+  const ipp = st.ipps[st.index] ?? null;
+  if (!n || !ipp) return null;
+  const off = dot(p, n) - dot(ipp, n);
+  return [p[0] - off * n[0], p[1] - off * n[1], p[2] - off * n[2]];
+}
+
+export type TileStatus =
+  | { kind: "none" } // 点が無い
+  | { kind: "on" } // 表示中のスライスが点を含む
+  | { kind: "off"; distMm: number } // 面外（表示中の面から点までの距離）
+  | { kind: "out" } // シリーズの範囲外
+  | { kind: "foreign"; samePatient: boolean } // 別の患者、または座標系が違う・不明
+  | { kind: "nogeom" }; // 幾何が無い（動画・投影像など）
+
+const tiles = new Map<string, CrossPointTile>();
+const viewportToTile = new Map<string, string>();
+const listeners = new Set<() => void>();
+let current: CrossPoint | null = null;
+
+function notify(): void {
+  for (const l of [...listeners]) {
+    try {
+      l();
+    } catch {
+      /* リスナ例外は無視 */
+    }
+  }
+}
+
+export function registerCrossPointTile(t: CrossPointTile): () => void {
+  tiles.set(t.id, t);
+  notify();
+  return () => {
+    // 別のタイルが同じ id で登録し直した後に、古い解除で消さない。
+    if (tiles.get(t.id) === t) tiles.delete(t.id);
+    if (current?.sourceId === t.id) current = null;
+    notify();
+  };
+}
+
+/** Cornerstone のビューポート ID とタイルの結び付け（ツールはビューポート ID しか知らない）。 */
+export function bindCrossPointViewport(viewportId: string, tileId: string): () => void {
+  viewportToTile.set(viewportId, tileId);
+  return () => {
+    if (viewportToTile.get(viewportId) === tileId) viewportToTile.delete(viewportId);
+  };
+}
+
+export function subscribeCrossPoint(l: () => void): () => void {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+}
+
+/** 表示中スライスなどが変わったことを、各タイルの再描画のために知らせる。 */
+export function bumpCrossPoint(): void {
+  if (current) notify();
+}
+
+export function getCrossPoint(): CrossPoint | null {
+  return current;
+}
+
+export function clearCrossPoint(): void {
+  if (!current) return;
+  current = null;
+  notify();
+}
+
+function sameSpace(t: CrossPointTile, cp: CrossPoint): boolean {
+  // 患者の鍵と座標系の両方が一致したときだけ。点を指すタイルの FoR が不明なら、点そのものを作らない
+  // （pickCrossPoint）ので、ここで空文字どうしが一致することは無い。
+  return t.group === cp.patientKey && t.forUid === cp.forUid;
+}
+
+/**
+ * ビューポート上で指した点（そのタイルの画像面上の世界座標）を確定し、他のタイルへ伝える。
+ * 点はそのタイルの表示中のスライスの面へ落として（自前の幾何）確定する。
+ * タイルが空間スタックでない・FoR が不明なら何もしない（false）。
+ */
+export function pickCrossPoint(viewportId: string, world: Vec3): boolean {
+  const tileId = viewportToTile.get(viewportId);
+  const src = tileId ? tiles.get(tileId) : undefined;
+  if (!src || src.forUid === "") return false;
+  let st: SliceSyncState;
+  try {
+    st = src.getState();
+  } catch {
+    return false;
+  }
+  const p = projectOntoSlice(st, world);
+  if (!p) return false;
+  current = { p, forUid: src.forUid, patientKey: src.group, sourceId: src.id };
+  // スライスを動かす: 同じ患者・同じ座標系で、Sync ON のタイルだけ。範囲外は動かさない。
+  for (const t of tiles.values()) {
+    if (t.id === src.id || !sameSpace(t, current) || !t.syncOn()) continue;
+    let ts: SliceSyncState;
+    try {
+      ts = t.getState();
+    } catch {
+      continue;
+    }
+    const r = nearestSliceForPoint(ts, p);
+    if (!r || !r.inRange || r.z === ts.index) continue;
+    try {
+      t.applyIndex(r.z);
+    } catch {
+      /* ビューポート破棄途中などは無視 */
+    }
+  }
+  notify();
+  return true;
+}
+
+/** このタイルの印の状態。 */
+export function tileStatusFor(tileId: string): TileStatus {
+  const cp = current;
+  if (!cp) return { kind: "none" };
+  const t = tiles.get(tileId);
+  if (!t) return { kind: "none" };
+  if (!sameSpace(t, cp)) return { kind: "foreign", samePatient: t.group === cp.patientKey };
+  let st: SliceSyncState;
+  try {
+    st = t.getState();
+  } catch {
+    return { kind: "nogeom" };
+  }
+  const r = nearestSliceForPoint(st, cp.p);
+  if (!r) return { kind: "nogeom" };
+  if (!r.inRange) return { kind: "out" };
+  if (r.z === st.index) return { kind: "on" };
+  const n = st.normal as Vec3;
+  const here = st.ipps[st.index];
+  if (!here) return { kind: "nogeom" };
+  return { kind: "off", distMm: Math.abs(dot(here, n) - dot(cp.p, n)) };
+}
+
+/** 診断用（自動検査が各タイルの幾何を読む）: 登録済みタイルの状態と、いまの点に対する判定。 */
+export function debugCrossPointTiles(): {
+  id: string;
+  group: string;
+  forUid: string;
+  nZ: number;
+  index: number;
+  normal: Vec3 | null;
+  firstIpp: Vec3 | null;
+  lastIpp: Vec3 | null;
+  nullIpps: number;
+  nearest: NearestSlice | null;
+  status: TileStatus;
+}[] {
+  return [...tiles.values()].map((t) => {
+    const st = t.getState();
+    const ipps = st.ipps.filter((q): q is Vec3 => q != null);
+    return {
+      id: t.id,
+      group: t.group,
+      forUid: t.forUid,
+      nZ: st.nZ,
+      index: st.index,
+      normal: st.normal,
+      firstIpp: ipps[0] ?? null,
+      lastIpp: ipps[ipps.length - 1] ?? null,
+      nullIpps: st.ipps.length - ipps.length,
+      nearest: current ? nearestSliceForPoint(st, current.p) : null,
+      status: tileStatusFor(t.id),
+    };
+  });
+}
+
+/** テスト用: 登録簿と点を空にする。 */
+export function resetCrossPointForTest(): void {
+  tiles.clear();
+  viewportToTile.clear();
+  listeners.clear();
+  current = null;
+}

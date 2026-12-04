@@ -70,6 +70,8 @@ export interface SeriesLayout {
   ippAt?(z: number): [number, number, number] | null;
   /** スライス法線（IOP 外積・正規化）。座標同期で IPP をテーブル位置(mm)へ投影するのに使う。 */
   normal?: [number, number, number] | null;
+  /** FrameOfReferenceUID。3D ポイントが「同じ座標系」かを判定するのに使う。不明は null/未設定。 */
+  frameOfReferenceUid?: string | null;
 }
 
 /** 単一次元フォールバック（nC=nT=1, nZ=スライス数）。backend 未取得時に使用。 */
@@ -163,6 +165,7 @@ export function buildLayoutFromDto(
     loaderFrames: dto.axes?.loaderFrames === true,
     ippAt: (z) => ippByZ.get(z) ?? null,
     normal,
+    frameOfReferenceUid: dto.frameOfReferenceUID ?? null,
   };
 }
 
