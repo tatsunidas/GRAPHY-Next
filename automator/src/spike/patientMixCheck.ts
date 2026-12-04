@@ -79,6 +79,8 @@ async function main(): Promise<void> {
     await page.waitForTimeout(1500);
     check((await page.locator('[data-testid^="study-row-"]').count()) === 2, "前提: 部分一致の検索には 2 患者とも出る");
     await page.locator(`[data-testid="study-row-${one.studyUid}"]`).click();
+    // 書き出し・送信の対象は行頭でチェックしたスタディ（MIX1 の行だけ。MIX10 はチェックしない）。
+    await page.getByTestId(`study-check-${one.studyUid}`).check();
 
     console.log("\n[1] 書き出し・送信");
     for (const [label, menu, dialogId] of [["書き出し", "Export", "export-run"], ["送信", "Send", "send-dialog"]] as const) {

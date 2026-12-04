@@ -2,7 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { exportSeriesNifti, exportSeriesNiftiWeb, cancelImportJob, deleteUrlImportFile, getImportJob, submitImportJob, type AppStatus, type ImportJobStatus, type ImportResult, type Study, type Series, type StudyFilters } from "../api";
 import { desktop } from "../desktopBridge";
 import { droppedPaths, hasDroppedFiles } from "./droppedPaths";
@@ -143,7 +143,8 @@ export function MainScreen({
   const niftiAbort = useRef<AbortController | null>(null);
   const [selectedStudy, setSelectedStudy] = useState<Study | null>(null);
   // 一覧の行頭でチェックしたスタディ（行の選択とは別）。匿名化はこれだけを対象にする。
-  const [checkedStudyUids, setCheckedStudyUids] = useState<string[]>([]);
+  const [checkedStudies, setCheckedStudies] = useState<Study[]>([]);
+  const checkedStudyUids = useMemo(() => checkedStudies.map((s) => s.studyInstanceUid), [checkedStudies]);
   const [selectedSeries, setSelectedSeries] = useState<Series | null>(null);
   // 受信・事前取得・削除で保管庫が変わったら、待機中は一覧を自動で読み直し、操作中は状態バーで知らせる。
   const [listBusy, setListBusy] = useState(false);
@@ -354,9 +355,9 @@ export function MainScreen({
       return;
     }
     if (kind === "export") {
-      if (!selectedStudy) {
-        // MainScreen でスタディ未選択のときは患者を特定できないため、選択を促す。
-        window.alert(t("export.noSelection"));
+      if (checkedStudies.length === 0) {
+        // 対象は一覧の行頭でチェックしたスタディだけ（行を選択しただけでは対象にならない）。
+        window.alert(t("export.noChecked"));
         return;
       }
       setOpenTool("export");
@@ -598,7 +599,7 @@ export function MainScreen({
             mode={isStandalone ? "standalone" : "web"}
             onSelectStudy={(s) => { setSelectedStudy(s); setSelectedSeries(null); }}
             onSelectSeries={setSelectedSeries}
-            onCheckedChange={setCheckedStudyUids}
+            onCheckedChange={setCheckedStudies}
             previewHost={dockHost}
             layout={listLayout}
             onLayoutChange={changeListLayout}
@@ -656,7 +657,7 @@ export function MainScreen({
         filters={filters}
         mode={isStandalone ? "standalone" : "web"}
       />
-      <ExportDialog open={openTool === "export"} onClose={() => setOpenTool(null)} study={selectedStudy} />
+      <ExportDialog open={openTool === "export"} onClose={() => setOpenTool(null)} studies={checkedStudies} />
       <SendDialog open={openTool === "send"} onClose={() => setOpenTool(null)} study={selectedStudy} />
       <TagViewerDialog
         open={openTool === "tagViewer"}

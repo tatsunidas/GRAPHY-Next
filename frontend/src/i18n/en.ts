@@ -3962,6 +3962,9 @@ export const en: Record<string, string> = {
   "export.failed": "Export failed: {{error}}",
   "export.notify.title": "GRAPHY Export",
   "export.selectedCount": "Selected series: {{count}}",
+  "export.targetCount": "Target — studies: {{studies}} / series: {{count}}",
+  "export.patients": "Patients: {{patients}} / studies: {{studies}}",
+  "export.noChecked": "No study to export. Tick the checkbox at the left of the studies to export in the list (selecting a row alone does not make it a target; the select-all box covers only the page shown).",
   "export.run": "Export",
   "export.running": "Exporting…",
 

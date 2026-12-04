@@ -106,6 +106,7 @@ async function main(): Promise<void> {
     await dates.nth(1).fill("");
     await page.getByTestId("search-submit-button").click();
     await page.locator(`[data-testid="study-row-${study}"]`).click();
+    await page.getByTestId(`study-check-${study}`).check(); // エクスポートの対象は行頭でチェックしたスタディ
     await page.locator(`[data-testid="series-row-${series[0]}"]`).click();
 
     // 書き出し: CFM を含むので規格外の確認が出る（閉じる＝取り消し）
