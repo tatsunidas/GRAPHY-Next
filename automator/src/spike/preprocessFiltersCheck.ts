@@ -277,6 +277,8 @@ async function main(): Promise<void> {
 
     const dimDefault = await overlay.getByTestId("pf-dim").inputValue();
     check(dimDefault === "2d", "次元の既定は 2D（ダイアログを開いたままの状態）", dimDefault);
+    check(await overlay.getByTestId("pf-live").isChecked(), "ライブ表示は既定で ON（ダイアログを開いたままの状態）");
+    await overlay.getByTestId("pf-live").uncheck(); // 以降の保存の検査はライブ表示 OFF で行う（ライブの検査は後段で ON にする）
 
     const known = new Set<string>((await listSeries(http, studyUid)).map((x) => x.seriesInstanceUid));
     const savedByName = new Map<string, Map<string, Slice>>();
@@ -426,11 +428,11 @@ async function main(): Promise<void> {
     };
     const liveStatus = async (): Promise<{ k: number; n: number }> => {
       await viewer.waitForFunction(
-        () => /ライブ表示中: スライス \d+ \/ \d+/.test(document.querySelector('[data-testid="preprocess-status"]')?.textContent ?? ""),
+        () => /ライブ表示中: スライス \d+ \/ \d+/.test(document.querySelector('[data-testid="pf-live-status"]')?.textContent ?? ""),
         undefined,
         { timeout: 180_000 },
       );
-      const t = (await overlay.getByTestId("preprocess-status").textContent()) ?? "";
+      const t = (await overlay.getByTestId("pf-live-status").textContent()) ?? "";
       const m = /スライス (\d+) \/ (\d+)/.exec(t)!;
       return { k: Number(m[1]), n: Number(m[2]) };
     };
@@ -464,7 +466,7 @@ async function main(): Promise<void> {
         await viewer.mouse.wheel(0, 120);
         await viewer.waitForFunction(
           (k: number) => {
-            const m = /ライブ表示中: スライス (\d+)/.exec(document.querySelector('[data-testid="preprocess-status"]')?.textContent ?? "");
+            const m = /ライブ表示中: スライス (\d+)/.exec(document.querySelector('[data-testid="pf-live-status"]')?.textContent ?? "");
             return !!m && Number(m[1]) !== k;
           },
           s1.k,
