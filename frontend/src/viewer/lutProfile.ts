@@ -68,6 +68,11 @@ export interface UserLut {
   axis: LutAxis;
   shapes: Shape[];
   palette: Palette;
+  /**
+   * 作成した範囲 [lo, hi]（絶対値の LUT だけ。エディタが描いたときの範囲）。2D の色は `色帯(lo + y × (hi − lo))` で引く。
+   * 別の範囲のシリーズに当てても、色帯が全域に使われる（階調カーブの x は絶対値のまま）。無い（古い LUT・相対値）なら適用先の範囲。
+   */
+  range?: [number, number];
 }
 
 export const PRESET_KINDS = [
@@ -470,11 +475,18 @@ export function rgbPoints2D(lut: UserLut, lo: number, hi: number): number[] {
   const prof = profilePoints(lut.shapes, lo, hi).map((p) => p.x);
   const uniform = Array.from({ length: N + 1 }, (_, i) => lo + ((hi - lo) * i) / N);
   const out: number[] = [];
+  const [r0, r1] = colorRangeOf(lut, lo, hi);
   for (const x of uniqSorted([...uniform, ...prof])) {
-    const c = colorAt(lut.palette, lo + profileAt(lut.shapes, x) * (hi - lo), lo, hi);
+    const c = colorAt(lut.palette, r0 + profileAt(lut.shapes, x) * (r1 - r0), r0, r1);
     out.push((x - lo) / (hi - lo), c[0] / 255, c[1] / 255, c[2] / 255);
   }
   return out;
+}
+
+/** 2D で色帯を引く範囲。作成した範囲があればそれ（別の範囲に当てても色帯が全域）、無ければ適用先の範囲。 */
+function colorRangeOf(lut: UserLut, lo: number, hi: number): [number, number] {
+  const r = lut.range;
+  return lut.axis.mode === "absolute" && r && r[1] > r[0] ? r : [lo, hi];
 }
 
 /**
@@ -516,7 +528,8 @@ export function toLutData(lut: UserLut, lo: number, hi: number): BakedLut {
   const b: number[] = [];
   for (let i = 0; i < 256; i++) {
     const x = lo + ((hi - lo) * i) / 255;
-    const c = colorAt(lut.palette, lo + profileAt(lut.shapes, x) * (hi - lo), lo, hi);
+    const [r0, r1] = colorRangeOf(lut, lo, hi);
+    const c = colorAt(lut.palette, r0 + profileAt(lut.shapes, x) * (r1 - r0), r0, r1);
     r.push(c[0]);
     g.push(c[1]);
     b.push(c[2]);
@@ -727,8 +740,10 @@ const mapShapeX = (s: Shape, f: (x: number) => number): Shape =>
     : { ...s, x0: f(s.x0), x1: f(s.x1), x2: f(s.x2), x3: f(s.x3) };
 
 function mapX(lut: UserLut, axis: LutAxis, f: (x: number) => number): UserLut {
+  const { range: _drop, ...rest } = lut;
+  void _drop; // 範囲は、換算後の軸に合わせて呼び出し側が付け直す（相対値は持たない）
   return {
-    ...lut,
+    ...rest,
     axis,
     shapes: lut.shapes.map((s) => mapShapeX(s, f)),
     palette: { ...lut.palette, bounds: lut.palette.bounds.map(f), ...(lut.palette.centers ? { centers: lut.palette.centers.map(f) } : {}) },
@@ -738,7 +753,39 @@ function mapX(lut: UserLut, axis: LutAxis, f: (x: number) => number): UserLut {
 /** 適用先の [lo,hi] に合わせた絶対値の LUT にする（相対値なら lo〜hi へ伸ばす。絶対値ならそのまま）。 */
 export function resolveAbsolute(lut: UserLut, lo: number, hi: number, unit: string): UserLut {
   if (lut.axis.mode === "absolute") return lut;
-  return mapX(lut, { mode: "absolute", unit }, (x) => lo + x * (hi - lo));
+  return { ...mapX(lut, { mode: "absolute", unit }, (x) => lo + x * (hi - lo)), range: [lo, hi] };
+}
+
+/** 単位が同じか。空・"raw"（未校正の印）は「単位なし」として同じ扱い。大文字小文字は問わない。 */
+export function sameUnit(a: string | undefined, b: string | undefined): boolean {
+  const n = (u: string | undefined) => {
+    const t = (u ?? "").trim().toLowerCase();
+    return t === "raw" ? "" : t;
+  };
+  return n(a) === n(b);
+}
+
+/** LUT の作ったときの範囲。保存してあればそれ、無ければ（古い LUT）カーブの端の点・図形の端。 */
+export function lutSourceRange(lut: UserLut): [number, number] {
+  if (lut.range && lut.range[1] > lut.range[0]) return lut.range;
+  const xs: number[] = [];
+  for (const s of lut.shapes) xs.push(...(s.kind === "points" ? [s.pts[0].x, s.pts[s.pts.length - 1].x] : [s.x0, s.x3]));
+  const lo = Math.min(...xs);
+  const hi = Math.max(...xs);
+  return hi > lo ? [lo, hi] : [lo, lo + 1];
+}
+
+/**
+ * 適用先（範囲 [lo,hi]・単位 unit）へ当てる LUT にする。
+ * 相対値: 適用先の範囲へ伸ばす。絶対値: 単位が同じならそのまま（値の帯がそのまま当たる）、**単位が違えば相対値として**
+ * （作った範囲 → 適用先の範囲へ線形に伸ばす。HU の数値を Bq/ml の数値として当てると意味が変わるため）。
+ * converted は、単位が違うために換算したか。
+ */
+export function resolveForTarget(lut: UserLut, lo: number, hi: number, unit: string): { lut: UserLut; converted: boolean } {
+  if (lut.axis.mode === "relative") return { lut: resolveAbsolute(lut, lo, hi, unit), converted: false };
+  if (sameUnit(lut.axis.unit, unit)) return { lut: lut.range ? lut : { ...lut, range: [lo, hi] }, converted: false };
+  const [s0, s1] = lutSourceRange(lut);
+  return { lut: resolveAbsolute(toRelative(lut, s0, s1), lo, hi, unit), converted: true };
 }
 
 /** 絶対値の LUT を、[lo,hi] を 0〜1 とする相対値にする。 */
@@ -762,6 +809,7 @@ export function defaultLut(name: string, lo: number, hi: number, axis: LutAxis, 
     axis,
     shapes: [{ kind: "points", pts: [{ x: lo, y: 0 }, { x: hi, y: 1 }] }],
     palette,
+    ...(axis.mode === "absolute" ? { range: [lo, hi] as [number, number] } : {}),
   };
 }
 
@@ -894,6 +942,7 @@ export function serializeUserLut(lut: UserLut): string {
     c: lut.palette.colors,
     ...(lut.palette.smooth ? { sm: 1 } : {}),
     ...(lut.palette.centers ? { ce: lut.palette.centers.map(r6) } : {}),
+    ...(lut.axis.mode === "absolute" && lut.range ? { rg: [r6(lut.range[0]), r6(lut.range[1])] } : {}),
   };
   const text = JSON.stringify(o);
   if (text.length > MAX_SERIALIZED_CHARS) {
@@ -980,7 +1029,7 @@ export function parseUserLut(text: string): UserLut | null {
     }
     const bounds = xs.slice(1).map((x, i) => (x + xs[i]) / 2);
     for (let i = 1; i < bounds.length; i++) if (!(bounds[i] > bounds[i - 1])) return null;
-    return { id: j.id, name: j.n, rev: j.r, axis, shapes, palette: { bounds, colors: cols, smooth: true } };
+    return withRange({ id: j.id, name: j.n, rev: j.r, axis, shapes, palette: { bounds, colors: cols, smooth: true } }, j.rg);
   }
   if (!Array.isArray(j.b) || !Array.isArray(j.c)) return null;
   const bounds = j.b as unknown[];
@@ -996,5 +1045,11 @@ export function parseUserLut(text: string): UserLut | null {
     for (let i = 1; i < ce.length; i++) if (ce[i] < ce[i - 1]) return null;
     palette.centers = ce as number[];
   }
-  return { id: j.id, name: j.n, rev: j.r, axis, shapes, palette };
+  return withRange({ id: j.id, name: j.n, rev: j.r, axis, shapes, palette }, j.rg);
+}
+
+/** 作成した範囲（`rg`）を付ける（絶対値だけ。不正な値は無視して、範囲なし＝従来の動き）。 */
+function withRange(l: UserLut, rg: unknown): UserLut {
+  if (l.axis.mode !== "absolute" || !Array.isArray(rg) || rg.length !== 2 || !isNum(rg[0]) || !isNum(rg[1]) || !(rg[1] > rg[0])) return l;
+  return { ...l, range: [rg[0], rg[1]] };
 }

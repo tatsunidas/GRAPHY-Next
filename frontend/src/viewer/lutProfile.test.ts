@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   PRESET_KINDS,
   autoCenters,
+  lutSourceRange,
+  resolveForTarget,
+  sameUnit,
   reverseRgbPoints,
   windowCurveLut,
   bandCenters,
@@ -1017,6 +1020,104 @@ describe("reverseRgbPoints（MONOCHROME1 の反転表示）", () => {
     const r = reverseRgbPoints(g);
     expect(r[1]).toBe(1);
     expect(r[r.length - 3]).toBe(0);
+  });
+});
+
+describe("作成した範囲（range）と、単位が違う LUT の適用", () => {
+  const abs = (unit: string) => ({ mode: "absolute", unit }) as const;
+  const gray = (lo: number, hi: number) => defaultLut("g", lo, hi, abs("HU"), grayPalette(lo, hi));
+  const lastColor = (a: number[]) => a[a.length - 3]; // 最後の点の R（0〜1）
+  const colorAtX = (a: number[], t: number) => {
+    let i = 0;
+    while (i < a.length - 4 && a[i + 4] < t) i += 4;
+    const j = Math.min(i + 4, a.length - 4);
+    const f = a[j] > a[i] ? (t - a[i]) / (a[j] - a[i]) : 0;
+    return a[i + 1] + (a[j + 1] - a[i + 1]) * f;
+  };
+  it("defaultLut: 絶対値は範囲を持ち、相対値は持たない", () => {
+    expect(gray(0, 1000).range).toEqual([0, 1000]);
+    expect(defaultLut("r", 0, 1, { mode: "relative" }, grayPalette(0, 1)).range).toBeUndefined();
+  });
+  it("作成した範囲と同じ範囲に当てるときは、従来（適用先の範囲）と全く同じ（回帰）", () => {
+    const l = gray(0, 1000);
+    const legacy: UserLut = { ...l, range: undefined };
+    expect(rgbPoints2D(l, 0, 1000)).toEqual(rgbPoints2D(legacy, 0, 1000));
+  });
+  it("別の範囲に当てると、色帯は作成した範囲の全域を使う（MR の 0〜393 に、CT の 0〜1000 の灰色: 上端が白）。範囲を持たない古い LUT は従来どおり", () => {
+    const l = gray(0, 1000);
+    // 階調の x は絶対値: 恒等（0〜1000）のカーブで、値 393 の階調は 0.393。色帯は作成範囲 0〜1000 → 灰色 0.393
+    const a = rgbPoints2D(l, 0, 393);
+    expect(lastColor(a)).toBeCloseTo(0.393, 2);
+    expect(colorAtX(a, 0.5)).toBeCloseTo(0.1965, 2); // 値 196.5 → 階調 0.1965
+    // 範囲を持たない古い LUT: 色帯の位置 = 適用先の下限 + 階調 × 幅 = 0.393 × 393 = 154.4 → 灰色 0.154（色帯の一部しか使わない）
+    const legacy = rgbPoints2D({ ...l, range: undefined }, 0, 393);
+    expect(lastColor(legacy)).toBeCloseTo(0.154, 2);
+    // 矩形（値 100〜200 だけ階調 1）: 旧: 帯の中は適用先の上端 = 白、外は適用先の下端 = 黒 → 同じ。コントラストが消える例は、色帯が作成範囲の中央にあるときの下限
+    const shifted = defaultLut("s", -2048, 1303, abs("HU"), grayPalette(-2048, 1303));
+    const rect: UserLut = { ...shifted, shapes: [{ kind: "points", pts: [{ x: -2048, y: 0 }, { x: -160, y: 0 }, { x: -160, y: 1 }, { x: 240, y: 1 }, { x: 240, y: 0 }, { x: 1303, y: 0 }] }] };
+    const full = rgbPoints2D(rect, 0, 393); // 作成範囲を使う
+    const old = rgbPoints2D({ ...rect, range: undefined }, 0, 393); // 適用先の範囲で引く（古い動き）
+    const rOf = (a: number[], x: number) => colorAtX(a, x / 393) * 255;
+    expect(rOf(full, 100)).toBeGreaterThan(250); // 値 100（帯の中）→ 階調 1 → 白
+    expect(rOf(full, 300)).toBeLessThan(5); // 値 300（帯の外）→ 階調 0 → 黒（コントラスト全域）
+    expect(rOf(old, 300)).toBeGreaterThan(100); // 古い動き: 帯の外でも、色帯の途中の灰色（コントラスト不足）
+  });
+  it("sameUnit: 空と raw は同じ。大文字小文字は問わない。違う単位は違う", () => {
+    expect(sameUnit("", "raw")).toBe(true);
+    expect(sameUnit(undefined, "")).toBe(true);
+    expect(sameUnit("HU", "hu")).toBe(true);
+    expect(sameUnit("HU", "BQML")).toBe(false);
+    expect(sameUnit("HU", "")).toBe(false);
+  });
+  it("resolveForTarget: 相対値は範囲へ伸ばす。単位が同じ絶対値はそのまま。単位が違う絶対値は相対値として範囲へ伸ばす", () => {
+    const rel = defaultLut("r", 0, 1, { mode: "relative" }, grayPalette(0, 1));
+    const r1 = resolveForTarget(rel, 0, 393, "");
+    expect(r1.converted).toBe(false);
+    expect(r1.lut.axis).toEqual({ mode: "absolute", unit: "" });
+    expect(r1.lut.range).toEqual([0, 393]);
+    const hu = defaultLut("a", -2048, 1303, abs("HU"), grayPalette(-2048, 1303));
+    const r2 = resolveForTarget(hu, -500, 3000, "HU"); // 単位が同じ → そのまま（値の帯が当たる）
+    expect(r2.converted).toBe(false);
+    expect((r2.lut.shapes[0] as PointsShape).pts[0].x).toBe(-2048);
+    const r3 = resolveForTarget(hu, 0, 393, ""); // HU → 単位なし（MR）→ 相対値として
+    expect(r3.converted).toBe(true);
+    expect(r3.lut.axis).toEqual({ mode: "absolute", unit: "" });
+    expect(r3.lut.range).toEqual([0, 393]);
+    const pts = (r3.lut.shapes[0] as PointsShape).pts;
+    expect(pts[0].x).toBeCloseTo(0, 9);
+    expect(pts[pts.length - 1].x).toBeCloseTo(393, 9);
+    // 点の途中: HU の 0 → 割合 2048/3351 → 393 の 0.611
+    const mid = resolveForTarget({ ...hu, shapes: [{ kind: "points", pts: [{ x: -2048, y: 0 }, { x: 0, y: 0.5 }, { x: 1303, y: 1 }] }] }, 0, 393, "BQML");
+    expect((mid.lut.shapes[0] as PointsShape).pts[1].x).toBeCloseTo((2048 / 3351) * 393, 6);
+  });
+  it("lutSourceRange: 保存した範囲。無い古い LUT はカーブの端", () => {
+    const l = defaultLut("a", 10, 90, abs("HU"));
+    expect(lutSourceRange(l)).toEqual([10, 90]);
+    expect(lutSourceRange({ ...l, range: undefined })).toEqual([10, 90]);
+  });
+  it("書き出して読み戻せる（rg）。相対値は持たない。不正な範囲は捨てる（負例）", () => {
+    const l: UserLut = { ...defaultLut("a", -2048, 1303, abs("HU"), grayPalette(-2048, 1303)), id: "abcd1234" };
+    const text = serializeUserLut(l);
+    expect(JSON.parse(text).rg).toEqual([-2048, 1303]);
+    expect(parseUserLut(text)!.range).toEqual([-2048, 1303]);
+    const relText = serializeUserLut(toRelative(l, -2048, 1303));
+    expect(JSON.parse(relText).rg).toBeUndefined();
+    expect(parseUserLut(relText)!.range).toBeUndefined();
+    for (const bad of [[5, 5], [9, 3], [null, 1], "x", [1]]) {
+      const o = JSON.parse(text);
+      o.rg = bad;
+      const p = parseUserLut(JSON.stringify(o));
+      expect(p).not.toBeNull();
+      expect(p!.range).toBeUndefined(); // 古い LUT と同じ動きに落ちる
+    }
+    const legacy = JSON.parse(text);
+    delete legacy.rg;
+    expect(parseUserLut(JSON.stringify(legacy))!.range).toBeUndefined();
+  });
+  it("toLutData（スケールバー）も作成した範囲で色を引く", () => {
+    const l = gray(0, 1000);
+    expect(Math.abs(toLutData(l, 0, 393).r[255] - 100)).toBeLessThanOrEqual(1); // 0.393 × 255
+    expect(Math.abs(toLutData({ ...l, range: undefined }, 0, 393).r[255] - 39)).toBeLessThanOrEqual(1); // 古い LUT: 0.154 × 255
   });
 });
 

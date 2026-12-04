@@ -112,6 +112,11 @@ const toHex = (c: RGB): string => "#" + c.map((v) => v.toString(16).padStart(2, 
 const fromHex = (h: string): RGB => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 const nice = (v: number): string => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
 
+/** 絶対値の LUT に、描いた範囲（エディタの範囲）を持たせる（無い古い LUT は、いまの範囲を作成範囲とする＝従来と同じ見え方）。 */
+function withAuthoringRange(l: UserLut, lo: number, hi: number): UserLut {
+  return l.axis.mode === "absolute" && !l.range ? { ...l, range: [lo, hi] } : l;
+}
+
 /**
  * 矩形（左右の辺が垂直: x0 == x1 かつ x2 == x3。開いていない台形）。矩形は左右の辺を垂直のまま、辺のドラッグで幅を決める
  * （足・肩の取っ手を別々に動かすと辺が斜めになり、矩形でなくなるため、矩形では足・肩の取っ手を出さない）。
@@ -207,8 +212,12 @@ export function LutProfileEditor({
   const { lo, hi, unit } = range;
   const span = hi - lo > 0 ? hi - lo : 1;
   const [draft, setDraft] = useState<UserLut>(() =>
-    normalizeToPolyline(
-      initial ?? windowCurveLut(t("lutEditor.defaultName"), lo, hi, { mode: "absolute", unit }, basePalette ?? WHITE_PALETTE, mode === "tone" ? defaultWindow : null),
+    withAuthoringRange(
+      normalizeToPolyline(
+        initial ?? windowCurveLut(t("lutEditor.defaultName"), lo, hi, { mode: "absolute", unit }, basePalette ?? WHITE_PALETTE, mode === "tone" ? defaultWindow : null),
+        lo,
+        hi,
+      ),
       lo,
       hi,
     ),
