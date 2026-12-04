@@ -54,6 +54,39 @@ def write(out: Path, patient, study_uid, number, desc, imgs, iop, ipps, px_row, 
     return series_uid
 
 
+# 向きが見た目で分かる「三脚」。中心から +x（患者の左 L）へ太い棒＋大きい球、+y（後方 P）へ棒＋中くらいの球、
+# +z（頭側 H）へ長い棒＋小さい球と、12mm ごとの目盛り（スライス位置の目安）。−x・−y・−z には何も出ない。
+# 反転・入れ替え・切り上げ/切り下げの取り違えが、画像を見るだけで分かる。HU 150 は窓 40/400 で灰白色（球の 900 は白）。
+TRIPOD_C = (0.0, -0.8, 42.0)  # 格子上（x=0 は i=40、y は j=28、z は k=14）
+TRIPOD_HU = 150.0
+
+
+def add_orientation_tripod(vol: np.ndarray) -> None:
+    z = np.arange(rg.NZ) * rg.DZ
+    y = rg.Y0 + np.arange(rg.ROWS) * rg.PS_ROW
+    x = rg.X0 + np.arange(rg.COLS) * rg.PS_COL
+    Z, Y, X = np.meshgrid(z, y, x, indexing="ij")
+    cx, cy, cz = TRIPOD_C
+    dx, dy, dz = X - cx, Y - cy, Z - cz
+    R = 1.6  # 棒の半径 mm
+
+    def rod(along, lo, hi):
+        axes = {"x": (dx, dy, dz), "y": (dy, dx, dz), "z": (dz, dx, dy)}[along]
+        t, u, v = axes
+        return (t >= lo) & (t <= hi) & (u * u + v * v <= R * R)
+
+    def ball(c, r):
+        return (X - c[0]) ** 2 + (Y - c[1]) ** 2 + (Z - c[2]) ** 2 <= r * r
+
+    m = rod("x", 0, 20) | ball((cx + 20, cy, cz), 4.0)
+    m |= rod("y", 0, 17) | ball((cx, cy + 17, cz), 3.0)
+    m |= rod("z", 0, 30) | ball((cx, cy, cz + 30), 2.4)
+    for k in range(1, 3):  # 12mm ごとの目盛り（z 方向の棒を横切る短い線、±4mm）
+        zz = cz + 12 * k
+        m |= (abs(Z - zz) <= 0.8) & (abs(dy) <= 0.8) & (abs(dx) <= 4.0)
+    vol[m] = TRIPOD_HU
+
+
 def main() -> None:
     out = Path(sys.argv[1])
     manifest_path = Path(sys.argv[2])
@@ -61,6 +94,7 @@ def main() -> None:
     patient = {"name": "CPTEST^POINT", "id": f"CP{int(time.time())}", "for": rg.new_uid()}
     study_uid = rg.new_uid()
     vol = rg.build_volume()  # [z, row(y), col(x)]
+    add_orientation_tripod(vol)
     NZ, ROWS, COLS = rg.NZ, rg.ROWS, rg.COLS
     X0, Y0, DZ, PSR, PSC = rg.X0, rg.Y0, rg.DZ, rg.PS_ROW, rg.PS_COL
     ztop = (NZ - 1) * DZ

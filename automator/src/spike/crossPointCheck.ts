@@ -253,6 +253,41 @@ async function main(): Promise<void> {
     }
     await v.screenshot({ path: path.join(OUT_DIR, "1-after.png") });
 
+    console.log("\n[1b] 指す側を全部替える（軸位・冠状・矢状の全 6 組）。球 S2 も指す");
+    const all = [["軸位", ax], ["冠状", cor], ["矢状", sag]] as const;
+    for (const sph of M.spheres) {
+      // 球 sph の面へ 3 タイルを揃える（Sync ON なので軸位で点を指して揃える）
+      await setZ(v, ax.root, Math.round(sph.c[2] / G.dz));
+      const ba = await blobCentroid(v, ax.root);
+      await v.mouse.click(ba!.x, ba!.y);
+      await v.waitForTimeout(900);
+      for (const [sn, st] of all) {
+        const bs = await blobCentroid(v, st.root);
+        check(!!bs && bs.n > 60, `${sph.name}: 指す側（${sn}）に球が写っている`, bs);
+        if (!bs) continue;
+        await v.mouse.click(bs.x, bs.y);
+        await v.waitForTimeout(900);
+        const q = await getPoint(v);
+        check(!!q && dist(q.p, sph.c) <= 1.5, `${sph.name}: ${sn}で指す → 点が球の中心に ±1.5mm`, { q, c: sph.c });
+        {
+          const msrc = await markerOf(st.root);
+          const bsrc = await blobCentroid(v, st.root);
+          const zs = await Promise.all(all.map(([, t]) => getZ(t.root)));
+          console.log(`  診断 ${sph.name} ${sn}: click=(${bs.x.toFixed(1)},${bs.y.toFixed(1)}) 指した側の印=(${msrc?.x?.toFixed(1)},${msrc?.y?.toFixed(1)}) 球=(${bsrc?.x.toFixed(1)},${bsrc?.y.toFixed(1)}) p=${JSON.stringify(q?.p.map((x) => +x.toFixed(2)))} 正解=${JSON.stringify(sph.c)} z(ax,cor,sag)=${zs}`);
+        }
+        for (const [tn, tt] of all) {
+          if (tt === st) continue;
+          const mk = await markerOf(tt.root);
+          const bt = await blobCentroid(v, tt.root);
+          const err = mk && mk.x != null && bt ? Math.hypot(mk.x - bt.x, mk.y! - bt.y) : NaN;
+          // 別の向きのタイルで指すと、指す側の画面 1px（このタイルでは約 1mm）が精度の限界になる。
+          // さらに点の x が 1 スライス分ずれた隣のスライスが選ばれることがある（診断: 冠状の click が x を 1mm 外し、矢状が隣の面へ移った）。
+          // そこで許容は、実座標で 1.5mm ≒ 軸位の画面で 6px とする（同じタイルで指す [1] は 3px のまま）。
+          check(!!mk && mk.status === "on" && err <= 6, `${sph.name}: ${sn}→${tn} 印が球に重なる（誤差 ${err.toFixed(2)}px。許容 6px ≒ 1.5mm）`, { mk, bt });
+        }
+      }
+    }
+
     console.log("\n[2] ドラッグで点を動かすと、冠状・矢状の印が追従する（所要時間も測る）");
     const m0 = await markerOf(cor.root);
     const steps = 20;
