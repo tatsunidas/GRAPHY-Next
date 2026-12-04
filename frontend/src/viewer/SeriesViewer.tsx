@@ -391,10 +391,13 @@ export function SeriesViewer({
   // AnatomicalOrientationType（0010,2210）。画像を 1 枚読んでからでないとデータセットが無いので、読み込みを待つ。
   // 断面・ThickSlab の合成 imageId からは読めないので、必ず元の（ネイティブの）先頭画像から読む。
   const nativeFirstId = zStack[0] ?? null;
+  // 動画（ビデオの転送構文）は画像として読めない。読もうとすると Cornerstone の内部で未捕捉の拒否（{error, dataSet}）が出る
+  // （配布物の「画面に未捕捉エラーが出ていない」検査が落ちた）ので、画像としては読まない。
+  const firstIsVideo = instances.length > 0 && isVideoInstance(instances[0]);
   const [anatTag, setAnatTag] = useState<string | null>(null);
   useEffect(() => {
     setAnatTag(null);
-    if (!nativeFirstId) return;
+    if (!nativeFirstId || firstIsVideo) return;
     let cancelled = false;
     void (async () => {
       try {
@@ -408,7 +411,7 @@ export function SeriesViewer({
     return () => {
       cancelled = true;
     };
-  }, [nativeFirstId]);
+  }, [nativeFirstId, firstIsVideo]);
   const orientationScheme = resolveScheme(schemeSetting, anatTag);
   const orientationSchemeRef = useRef(orientationScheme);
   orientationSchemeRef.current = orientationScheme;
