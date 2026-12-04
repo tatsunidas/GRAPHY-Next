@@ -62,11 +62,13 @@ interface Case {
   threeD: boolean;
   colorImage?: boolean; // RGB（LUT が効くかを観察する）
   synth?: "m1" | "neg" | "bits"; // 実データが無い条件の合成（画素 = 列の式。左右の明るさの向きを測る）
+  cross?: boolean; // 保存した LUT を各モダリティへ適用する（runCrossCase。ケース名 CROSS の 1 本だけ）
   suv?: boolean; // PT を SUV 校正してから測る（runSuvCase）
   observeOnly?: boolean; // 4D など、期待をこちらで決められない（範囲・画面の判定を観察に回す）
 }
 const CASES: Case[] = [
   { name: "CT", src: "../graphy-workspace/GRAPHY-Next/automator/fixtures/ct-basic", modality: "CT", n: 24, unitRe: /HU/, threeD: true },
+  { name: "CROSS", src: "", modality: "", n: 0, unitRe: null, threeD: false, cross: true },
   { name: "PT-SUV", src: "PSMA_0198cdca94fbb95f", modality: "PT", n: 24, unitRe: /suv/i, threeD: true, suv: true },
   { name: "PT", src: "PSMA_0198cdca94fbb95f", modality: "PT", n: 24, unitRe: /bq|suv/i, threeD: true },
   { name: "MR12", src: "013_S_7097_DO NOT USE_LISENCE LIMITED", modality: "MR", n: 24, seriesContains: "3D FLAIR", unitRe: null, threeD: true },
@@ -426,7 +428,238 @@ async function runSuvCase(driver: DesktopDriver, c: Case): Promise<void> {
   await v3d.evaluate(() => window.close());
 }
 
+// ───────── 保存した LUT を別のモダリティ・単位のシリーズへ適用する ─────────
+
+const GRAY8 = (): { b: number[]; c: number[][]; ce: number[] } => {
+  // 既定の Grayscale の色帯（8 帯・なめらか。両端の中心は範囲の端）を、相対値（0〜1）で
+  const ce = Array.from({ length: 8 }, (_, i) => (i === 0 ? 0 : i === 7 ? 1 : (i + 0.5) / 8));
+  const b = ce.slice(1).map((x, i) => (x + ce[i]) / 2);
+  return { b, c: ce.map((x) => [Math.round(255 * x), Math.round(255 * x), Math.round(255 * x)]), ce };
+};
+/** 矩形（帯 [a,b] だけ 1）の LUT の保存形式（serializeUserLut と同じ）。axis: "rel" か、絶対値の単位。 */
+function rectLutJson(id: string, name: string, axis: "rel" | { unit: string }, a: number, b: number, srcRange: [number, number]): string {
+  const g = GRAY8();
+  // 絶対値の LUT は、保存元（CT）の範囲 [lo, hi] に、カーブも色帯も置く（CT のスライスで保存した LUT と同じ作り）
+  const lo = axis === "rel" ? 0 : srcRange[0];
+  const hi = axis === "rel" ? 1 : srcRange[1];
+  const centers = axis === "rel" ? g.ce : g.ce.map((x) => lo + x * (hi - lo)); // 絶対値は色帯の位置を仮の広い範囲に置く（適用時は範囲に切られる）
+  const bounds = axis === "rel" ? g.b : g.b.map((x) => lo + x * (hi - lo));
+  return JSON.stringify({
+    v: 1, id, n: name, r: 1, a: axis === "rel" ? {} : { u: axis.unit },
+    s: [{ k: "p", p: [[lo, 0], [a, 0], [a, 1], [b, 1], [b, 0], [hi, 0]] }],
+    b: bounds.map((x) => Math.round(x * 1e6) / 1e6), c: g.c, sm: 1, ce: centers.map((x) => Math.round(x * 1e6) / 1e6),
+  });
+}
+const putSettings = (driver: DesktopDriver, u: Record<string, string>) =>
+  fetch(`http://localhost:${driver.ports.http}/api/settings`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(u) });
+
+interface CrossTarget { c: Case; label: string }
+async function runCrossCase(driver: DesktopDriver): Promise<void> {
+  console.log("\n===== CROSS（保存した LUT を別のモダリティへ適用）=====");
+  const NAMES = (process.env.LUT_CROSS_TARGETS ?? "PT,MR12,MR16,XA,DX,MG,SYN-MONO1").split(",");
+  const targets: CrossTarget[] = NAMES.map((n) => ({ c: CASES.find((x) => x.name === n)!, label: n }));
+  const ABS_HU = { a: -160, b: 240 };
+  const CT_RANGE: [number, number] = [-2048, 1303]; // ct-basic のシリーズ全体の範囲（保存元の範囲として使う）
+  const grayAt = (x: number) => Math.round(255 * Math.min(1, Math.max(0, (x - CT_RANGE[0]) / (CT_RANGE[1] - CT_RANGE[0]))));
+  for (const tg of targets) {
+    const c = tg.c;
+    console.log(`\n  --- 適用先: ${tg.label} ---`);
+    const smp = sampleCase(c);
+    if (!smp) {
+      notReached(`${tg.label}: データを用意できた`, "元のデータが無い");
+      continue;
+    }
+    const J = smp.json;
+    const dims = { cols: J.props.cols as number, rows: J.props.rows as number };
+    const recorder = createStepRecorder();
+    await resetDb(driver.ports.http);
+    await importPaths(driver.ports.http, [smp.dir]);
+    const main = driver.page;
+    await main.reload({ waitUntil: "domcontentloaded" });
+    await main.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });
+    await selectFirstStudy(main, recorder);
+    const row = main.locator('[data-testid^="series-row-"]').first();
+    await row.waitFor({ state: "visible", timeout: 15_000 });
+    await row.click();
+    await main.getByTestId("series-viewer-root").waitFor({ state: "visible", timeout: 15_000 });
+    await main.waitForTimeout(3000);
+    // 表示中のスライス（フレーム）を、エディタの範囲から特定
+    await openAdv(main, "viewer-lut-button");
+    const rg = await readRangeUnit(main);
+    await closeAdv(main);
+    const sl = (J.slices as { file: string; frame: number; min: number; max: number }[]);
+    const dist = sl.map((x) => Math.abs(x.min - rg.lo) + Math.abs(x.max - rg.hi));
+    const sIdx = dist.indexOf(Math.min(...dist));
+    const sel = sl[sIdx];
+    observe(`${tg.label} 適用先の範囲・表示中のスライス`, { range: rg.text, file: sel.file, frame: sel.frame });
+    // 描画は縮小・拡大されるので、画素の周り（半径 r）が同じ側のものだけを選ぶ。r は、画像 1 画素が画面で何画素に当たるかから決める
+    const vs0 = await viewportStats(main, dims);
+    const rad = Math.max(2, Math.ceil((dims.cols / Math.max(1, vs0?.w ?? dims.cols)) * 1.5));
+    observe(`${tg.label} 画像の表示の大きさ・近傍の半径`, { 画面の幅: vs0?.w, 列: dims.cols, 半径: rad });
+    const bs = JSON.parse(spawnSync("python3", ["-I", path.join(import.meta.dirname, "lutSuvExpected.py"), "bandsearch", smp.dir, sel.file, String(sel.frame), String(rad)], { encoding: "utf8", maxBuffer: 1 << 26 }).stdout) as { a: number; b: number; inside: number; outside: number };
+    observe(`${tg.label} 相対値の帯（画素が取れる帯を探した）`, bs);
+    const relId = `xrel${tg.label}`.toLowerCase().replace(/[^a-z0-9]/g, "").padEnd(8, "0").slice(0, 12);
+    const absId = `xabshu${tg.label}`.toLowerCase().replace(/[^a-z0-9]/g, "").padEnd(8, "0").slice(0, 12);
+    await putSettings(driver, {
+      [`lut.user.${relId}`]: rectLutJson(relId, `x-rel-${tg.label}`, "rel", bs.a, bs.b, CT_RANGE),
+      [`lut.user.${absId}`]: rectLutJson(absId, `x-abs-hu-${tg.label}`, { unit: "HU" }, ABS_HU.a, ABS_HU.b, CT_RANGE),
+      // MONOCHROME1 用: 帯が補集合にならない非対称な帯 [0.1, 0.3]（左右反転か、出力の白黒反転かを見分ける）
+      "lut.user.xrelmono1b": rectLutJson("xrelmono1b", "x-rel-mono1-b", "rel", 0.1, 0.3, CT_RANGE),
+    });
+    await main.reload({ waitUntil: "domcontentloaded" });
+    await main.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });
+    await selectFirstStudy(main, recorder);
+    await main.locator('[data-testid^="series-row-"]').first().click();
+    await main.getByTestId("series-viewer-root").waitFor({ state: "visible", timeout: 15_000 });
+    await main.waitForTimeout(2500);
+
+    const applyFromList = async (name: string): Promise<void> => {
+      await main.getByTestId("viewer-lut-button").click();
+      await main.getByTestId("lut-dialog").waitFor({ state: "visible", timeout: 10_000 });
+      await main.getByTestId("lut-user-group").waitFor({ state: "visible", timeout: 10_000 });
+      await main.locator("[data-user-lut]", { hasText: name }).first().click();
+      await main.getByTestId("lut-apply-button").click();
+      await main.getByTestId("lut-dialog").waitFor({ state: "hidden", timeout: 8000 });
+      await main.waitForTimeout(900);
+    };
+    const picks = (kind: string, a: number, b: number) =>
+      JSON.parse(spawnSync("python3", ["-I", path.join(import.meta.dirname, "lutSuvExpected.py"), "pixels2", smp.dir, sel.file, String(sel.frame), kind, String(a), String(b), "10", String(rad)], { encoding: "utf8", maxBuffer: 1 << 26 }).stdout) as { inside: number[][]; outside: number[][]; band: number[] };
+    const measure = async (pk: { inside: number[][]; outside: number[][] }) => {
+      const bi = pk.inside.length ? await pixelBrightness(main, pk.inside.map((q) => [q[0], q[1]] as [number, number])) : [];
+      const bo = pk.outside.length ? await pixelBrightness(main, pk.outside.map((q) => [q[0], q[1]] as [number, number])) : [];
+      return { bi, bo };
+    };
+    const fmt = (v: number[]) => v.map((x) => x.toFixed(0)).join(",");
+    // 描画は拡大・補間されるので、1 画素だけ外れることがある。10 個のうち 9 個以上が期待どおりなら合格（外れた個数も出す）
+    const most = (v: number[], ok: (x: number) => boolean): boolean => v.length >= 3 && v.filter(ok).length >= Math.ceil(v.length * 0.9);
+    const mono1 = c.synth === "m1";
+
+    // 1. 相対値: 適用先の範囲の [a,b] の割合の画素だけが明るい
+    await applyFromList(`x-rel-${tg.label}`);
+    const rp = picks("rel", bs.a, bs.b);
+    const rm = await measure(rp);
+    if (!mono1) {
+      check(most(rm.bi, (v) => v >= 200) && most(rm.bo, (v) => v <= 30), `${tg.label}: 相対値の LUT（範囲の ${bs.a}〜${bs.b}）→ 適用先の範囲へ換算され、その割合の画素だけが明るい（中 ${fmt(rm.bi)} / 外 ${fmt(rm.bo)}）`);
+    } else {
+      // MONOCHROME1: 帯の位置がそのままか、左右反転（1−b〜1−a）かを測る（どちらが正しいかは設計の判断）
+      const mp = picks("relmirror", bs.a, bs.b);
+      const mm = await measure(mp);
+      observe(`${tg.label} 相対値の LUT（MONOCHROME1）`, { 帯そのまま: { 中: fmt(rm.bi), 外: fmt(rm.bo) }, 左右反転の帯: { 中: fmt(mm.bi), 外: fmt(mm.bo) } });
+      // 非対称な帯 [0.1,0.3] を当てて、帯の外（割合 0.4〜0.6）の画素を見る:
+      //   A（色帯の x を左右反転）→ 帯が [0.7,0.9] に出て、0.4〜0.6 は暗い／ B（出力の白黒を反転）→ 帯は暗く、その外（0.4〜0.6）は明るい
+      await applyFromList("x-rel-mono1-b");
+      const nb = picks("rel", 0.4, 0.6);
+      const nbm = await measure(nb);
+      const pb = picks("rel", 0.1, 0.3);
+      const pbm = await measure(pb);
+      const bright = nbm.bi.length ? nbm.bi.reduce((t, v) => t + v, 0) / nbm.bi.length : NaN;
+      observe(`${tg.label} 非対称な帯 [0.1,0.3] の LUT（MONOCHROME1）`, {
+        割合0_4から0_6の画素の明るさ: fmt(nbm.bi),
+        帯0_1から0_3の画素の明るさ: fmt(pbm.bi),
+        判定: bright >= 200 ? "B（出力の白黒を反転: 帯は暗く、その外は明るい）" : bright <= 55 ? "A（色帯の x を左右反転: 帯が反対側に出る）" : "どちらでもない",
+      });
+    }
+    await main.screenshot({ path: path.join(OUT_DIR, `CROSS-${tg.label}-rel.png`) });
+    // 2. 絶対値（HU）: そのままの数値で当たる（単位の照合・警告は無い見込み）
+    await applyFromList(`x-abs-hu-${tg.label}`);
+    const ap = picks("abs", ABS_HU.a, ABS_HU.b);
+    const am = await measure(ap);
+    // 期待（数値のまま当てる = 現状の設計どおり）: 画素の出力 = 色帯(適用先の下限 + 階調 × 適用先の幅)。色帯は CT の範囲に置いたまま。
+    //   階調 1（帯の中）→ 色帯の位置 = 適用先の上限、階調 0（帯の外）→ 適用先の下限
+    const expIn = grayAt(rg.hi);
+    const expOut = grayAt(rg.lo);
+    observe(`${tg.label} 絶対値（HU）の LUT の期待（数値のまま）`, { 帯の中: expIn, 帯の外: expOut, コントラスト: expIn - expOut });
+    if (!mono1) {
+      if (ap.inside.length >= 3 && ap.outside.length >= 3)
+        check(most(am.bi, (v) => Math.abs(v - expIn) <= 10) && most(am.bo, (v) => Math.abs(v - expOut) <= 10), `${tg.label}: 絶対値（HU −160〜240）の LUT は、数値のまま（単位・色帯の換算なし）当たる（中 ${fmt(am.bi)}（期待 ${expIn}）/ 外 ${fmt(am.bo)}（期待 ${expOut}））`);
+      else observe(`${tg.label} 絶対値（HU）の LUT: 帯の中・外の画素`, { 中: ap.inside.length, 外: ap.outside.length, band: ap.band });
+    } else observe(`${tg.label} 絶対値（HU）の LUT（MONOCHROME1）`, { 中: fmt(am.bi), 外: fmt(am.bo) });
+    await main.screenshot({ path: path.join(OUT_DIR, `CROSS-${tg.label}-abs.png`) });
+    // 適用時に、単位の違いを知らせる表示があるか（ダイアログ・メッセージ）
+    const warn = await main.locator('[data-testid="lut-user-error"], [role="alert"], [data-testid*="unit-warn"]').count();
+    observe(`${tg.label} 単位の違い（HU の LUT を ${tg.label} へ）の警告表示`, warn > 0 ? "あり" : "なし");
+
+    // 3. 3D（PT・MR12）
+    if (tg.label === "PT" || tg.label === "MR12") {
+      let v3d: Page | null = null;
+      try {
+        v3d = await driver.waitForNewPage(() => main.locator('button[title="3D Viewer"]').click(), (u) => u.includes("viewer3d"));
+        await v3d.getByTestId("viewer3d-mode-slab").waitFor({ timeout: 180_000 });
+        await v3d.waitForTimeout(6000);
+      } catch (e) {
+        notReached(`${tg.label}: 3D を開けた`, String(e).slice(0, 120));
+      }
+      if (v3d) {
+        const lut3d = () => v3d!.evaluate(() => (window as unknown as { __graphyDebug: { getLut3d(): { rgba: number[]; range: [number, number] } | null } }).__graphyDebug.getLut3d());
+        const b3 = await lut3d();
+        if (b3) {
+          const [lo3, hi3] = b3.range;
+          const apply3d = async (name: string) => {
+            await v3d!.getByTestId("viewer3d-lut-button").click();
+            await v3d!.getByTestId("lut-dialog").waitFor({ state: "visible", timeout: 10_000 });
+            await v3d!.getByTestId("lut-user-group").waitFor({ state: "visible", timeout: 10_000 });
+            await v3d!.locator("[data-user-lut]", { hasText: name }).first().click();
+            await v3d!.getByTestId("lut-apply-button").click();
+            await v3d!.getByTestId("lut-dialog").waitFor({ state: "hidden", timeout: 8000 });
+            await v3d!.waitForTimeout(900);
+            return (await lut3d())!;
+          };
+          // 3D のボリュームの範囲に対する割合の帯（相対）。PT は 3D の帯を別に選ぶ必要は無い（α の表で判定）
+          const a3 = await apply3d(`x-rel-${tg.label}`);
+          let okIn = 0, nIn = 0, okOut = 0, nOut = 0;
+          for (let i = 0; i < 256; i++) {
+            const f = i / 255;
+            const al = a3.rgba[i * 4 + 3];
+            if (f >= bs.a + 0.02 && f <= bs.b - 0.02) { nIn++; if (al >= 250) okIn++; }
+            else if (f < bs.a - 0.02 || f > bs.b + 0.02) { nOut++; if (al <= 5) okOut++; }
+          }
+          check(nIn > 0 ? okIn === nIn && okOut === nOut : okOut === nOut, `${tg.label} 3D（VR）: 相対値の LUT → ボリュームの範囲の ${bs.a}〜${bs.b} でだけ不透明（中 ${okIn}/${nIn}・外 ${okOut}/${nOut}）`);
+          const h3 = await apply3d(`x-abs-hu-${tg.label}`);
+          let lit = 0, nlit = 0;
+          for (let i = 0; i < 256; i++) {
+            const x = lo3 + ((hi3 - lo3) * i) / 255;
+            const exp = x >= ABS_HU.a + 20 && x <= ABS_HU.b - 20 ? 255 : x < ABS_HU.a - 20 || x > ABS_HU.b + 20 ? 0 : -1;
+            if (exp < 0) continue;
+            nlit++;
+            if (Math.abs(h3.rgba[i * 4 + 3] - exp) <= 5) lit++;
+          }
+          check(lit === nlit, `${tg.label} 3D（VR）: 絶対値（HU −160〜240）の LUT は、数値のまま当たる（不透明度の段 ${lit}/${nlit}。範囲 ${lo3.toFixed(0)}…${hi3.toFixed(0)}）`);
+          await v3d.screenshot({ path: path.join(OUT_DIR, `CROSS-${tg.label}-3d.png`) });
+        } else notReached(`${tg.label}: 3D の LUT を読めた`, "getLut3d() が null");
+        await v3d.evaluate(() => window.close());
+      }
+    }
+
+    // 4. PT: エディタで別の単位（HU）の LUT を開いて、別名で保存 → 単位・数値の付け替え
+    if (tg.label === "PT") {
+      await openAdv(main, "viewer-lut-button");
+      const optVal = await main.getByTestId("lut-edit-select").locator("option", { hasText: `x-abs-hu-${tg.label}` }).first().getAttribute("value");
+      if (optVal) {
+        await main.getByTestId("lut-edit-select").selectOption(optVal);
+        await main.waitForTimeout(800);
+        const r = await readRangeUnit(main);
+        const st = JSON.parse((await main.getByTestId("lut-editor-state").textContent()) ?? "{}");
+        observe(`${tg.label} HU の LUT を PET のエディタで開く`, { 範囲: r.text, 点の数: st.points });
+        await main.getByTestId("lut-save-name").fill("x-abs-hu-edited");
+        await main.getByTestId("lut-save-as").click();
+        await main.getByTestId("lut-save-msg").waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
+        const settings = (await (await fetch(`http://localhost:${driver.ports.http}/api/settings`)).json()) as Record<string, string>;
+        const key = Object.keys(settings).find((k) => k.startsWith("lut.user.") && settings[k].includes("x-abs-hu-edited"));
+        if (key) {
+          const o = JSON.parse(settings[key]);
+          const xs = (o.s?.[0]?.p ?? []).map((q: number[]) => q[0]);
+          observe(`${tg.label} 別名で保存した LUT（HU の LUT を PET で編集）`, { 単位: o.a?.u ?? "(相対)", 点のx: xs.slice(0, 6) });
+          const relabeled = (o.a?.u ?? "") !== "HU";
+          observe(`${tg.label} 単位の付け替え`, relabeled ? "単位ラベルだけ BQML 等に付け替わる（数値は換算されない）" : "HU のまま");
+        } else check(false, `${tg.label}: 別名で保存した LUT が設定に入る`);
+      } else notReached(`${tg.label}: 編集する LUT に HU の LUT が出る`, "option が無い");
+      await closeAdv(main);
+    }
+  }
+}
+
 async function runCase(driver: DesktopDriver, c: Case): Promise<void> {
+  if (c.cross) return runCrossCase(driver);
   if (c.suv) return runSuvCase(driver, c);
   console.log(`\n===== ${c.name}（${c.modality}）=====`);
   const smp = sampleCase(c);
