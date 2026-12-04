@@ -261,6 +261,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [legendUnitText, setLegendUnitText] = useState("");
   // Cinematic v2（パストレース）オーバーレイ表示。
   const [pathTraceOn, setPathTraceOn] = useState(false);
+  // パストレースは VR のボリューム描画の置き換え。VR 以外のモード（MIP・MinIP・Ortho・Slab）に切り替えたら Off にして、
+  // 選んだモードの表示に戻す（モード変更の経路が複数あるので、ここで一括して受ける）。VR に戻っても Off のまま（重い GPU 処理を黙って再開しない）。
+  useEffect(() => {
+    if (mode !== "VR") setPathTraceOn(false);
+  }, [mode]);
 
   // カット/計測/経路編集は排他（同時にオーバーレイがクリックを奪い合わないように）。
   const startCut = useCallback((id: string) => {
@@ -1003,7 +1008,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           {phase === "ready" && viewRef.current && (
             <Viewer3DCinematicOverlay
               view={viewRef.current}
-              active={pathTraceOn}
+              active={pathTraceOn && mode === "VR"}
               renderKind={renderKind}
               quality={renderQuality}
               gpuMemoryMb={gpuMemoryMb}
@@ -1245,7 +1250,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                * どちらも既定 OFF の opt-in で、`viewer/cinematicPathTracer.ts` に
                * 「standalone(Electron) 前提」と明記されている重い機能。
                */}
-              {!narrow && (
+              {!narrow && mode === "VR" && (
                 <button
                   style={pathTraceOn ? modeBtnActive : resetBtn}
                   title={t("cine2.hint")}
