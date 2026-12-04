@@ -369,9 +369,9 @@ export function MainScreen({
         window.alert(t("common.standaloneOnlyFeature"));
         return;
       }
-      if (!selectedStudy) {
-        // 送信は患者特定が必要なため、スタディ選択を促す（Export と同じ）。
-        window.alert(t("export.noSelection"));
+      if (checkedStudies.length === 0) {
+        // 対象は一覧の行頭でチェックしたスタディだけ（行を選択しただけでは対象にならない。Export と同じ）。
+        window.alert(t("send.noChecked"));
         return;
       }
       setOpenTool("send");
@@ -658,7 +658,7 @@ export function MainScreen({
         mode={isStandalone ? "standalone" : "web"}
       />
       <ExportDialog open={openTool === "export"} onClose={() => setOpenTool(null)} studies={checkedStudies} />
-      <SendDialog open={openTool === "send"} onClose={() => setOpenTool(null)} study={selectedStudy} />
+      <SendDialog open={openTool === "send"} onClose={() => setOpenTool(null)} studies={checkedStudies} />
       <TagViewerDialog
         open={openTool === "tagViewer"}
         onClose={() => setOpenTool(null)}

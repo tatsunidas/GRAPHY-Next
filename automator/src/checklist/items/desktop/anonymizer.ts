@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { ChecklistItem, RunContext, StepRecorder } from "../../types.js";
-import { selectFirstStudy } from "../shared/helpers.js";
+import type { ChecklistItem, RunContext } from "../../types.js";
+import { checkFirstStudy, selectFirstStudy } from "../shared/helpers.js";
 import { AUTOMATOR_ROOT } from "../../../fixtures/manifest.js";
 import { waitForAnyFile } from "../../../common/waitForFile.js";
 import { importPaths } from "../../../fixtures/importFixtures.js";
@@ -75,17 +75,6 @@ async function runAnonymizeCopy(
 
   await page.getByTestId("dialog-close-button").click();
   await dialog.waitFor({ state: "hidden", timeout: 5_000 });
-}
-
-/**
- * 匿名化の対象は一覧の行頭で**チェックしたスタディだけ**（2026-12-04）。行を選択（クリック）しただけでは
- * 対象にならないので、先頭スタディの行頭をチェックする。
- */
-async function checkFirstStudy(page: import("@playwright/test").Page, recorder: StepRecorder): Promise<void> {
-  const testId = await page.locator('[data-testid^="study-row-"]').first().getAttribute("data-testid");
-  const uid = (testId ?? "").replace("study-row-", "");
-  await page.getByTestId(`study-check-${uid}`).check();
-  recorder.step("先頭スタディの行頭をチェック（匿名化の対象）");
 }
 
 /** 指定PatientIDで検索し、対応するスタディ行が見つかるかを返す。 */
