@@ -99,6 +99,7 @@ export function collectRawState(deps: BridgeDeps): RawViewerState {
       orientation: ori?.orientation,
       reformatAvailable: ori?.available,
       reformatLoading: ori?.loading,
+      labelScheme: ori?.labelScheme,
       seriesLabel: info?.seriesLabel,
       windowCenter: view?.windowCenter,
       windowWidth: view?.windowWidth,

@@ -163,6 +163,13 @@ describe("executeCommand", () => {
     expect(r.state.tiles[0]).toMatchObject({ orientation: "coronal", reformatAvailable: true, reformatLoading: true });
     expect(JSON.stringify(r.state)).not.toMatch(/PID123|YAMADA|1\.2\.3/);
   });
+  it("getState に orientationScheme（人／四足の符号だけ）が出る。不正な値は出ない", () => {
+    const mk = (v: unknown) => makeDeps({ readOrientation: () => ({ orientation: "native", loading: false, available: true, sliceCount: 5, labelScheme: v as never }) }).deps;
+    type R = { state: { tiles: Record<string, unknown>[] } };
+    expect((executeCommand(mk("quadruped"), { kind: "getState" }) as unknown as R).state.tiles[0]).toMatchObject({ orientationScheme: "quadruped" });
+    expect((executeCommand(mk("biped"), { kind: "getState" }) as unknown as R).state.tiles[0]).toMatchObject({ orientationScheme: "biped" });
+    expect((executeCommand(mk("<script>"), { kind: "getState" }) as unknown as R).state.tiles[0]).not.toHaveProperty("orientationScheme");
+  });
   it("goToSlice inverse returns to the previous slice", () => {
     const { deps, calls } = makeDeps();
     const r = executeCommand(deps, { kind: "action", id: "goToSlice", params: { index: 20 } });

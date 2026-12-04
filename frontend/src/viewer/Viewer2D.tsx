@@ -74,6 +74,7 @@ import { visibleImageRegion, type VisibleRegion } from "./visibleRegion";
 // 配置の純関数は overlayPlacement.ts が正。ここは既存の import 元との互換のため再輸出する。
 export { overlayPlacement, type ImageRect } from "./overlayPlacement";
 import { computeOrientationMarkers, type OrientationMarkers } from "./orientation";
+import { relabel, type OrientationScheme } from "./orientationScheme";
 import { computeScaleBar, type ScaleBar } from "./scaleBar";
 import { getOrCreateCameraSync, getOrCreateVoiSync, getOrCreatePresentationSync, getOrCreateSeriesVoiSync, broadcastSeriesProperties, captureVoiBaseline, clearVoiBaseline } from "./sync";
 import { registerReferenceSource, bumpReference, subscribeReference, computeReferenceSegments, type RefSegment } from "./referenceLines";
@@ -510,6 +511,7 @@ export function Viewer2D({
   refreshKey,
   pendingImages = false,
   frameStack = false,
+  orientationScheme = "biped",
   scaleBar: valueScaleBar = false,
 }: {
   imageIds: string[];
@@ -569,6 +571,8 @@ export function Viewer2D({
   pendingImages?: boolean;
   /** スタックが時間方向のフレーム（XA・US のシネ）か。3D Wand を弾くのに使う（z を空間とみなせない）。 */
   frameStack?: boolean;
+  /** 方位ラベルの表記（既定 biped）。四足は QUADRUPED の検査（または設定）で、文字だけを置き換える。 */
+  orientationScheme?: OrientationScheme;
   /** true で画像の右に固定幅の値スケールバー（現在の W/L 窓のカラーバー）を出す。画像領域の幅を揃えるため、ON のタイルは常に同じ幅を確保する。 */
   scaleBar?: boolean;
 }) {
@@ -3347,10 +3351,15 @@ export function Viewer2D({
           {/* 患者の向き（A/P・R/L・H/F）。四辺に表示。pointer-events:none。 */}
           {ov.orientation && markers && (
             <>
-              <div data-testid="orientation-marker-top" style={{ ...markerBase, top: 4, left: "50%", transform: "translateX(-50%)" }}>{markers.top}</div>
-              <div data-testid="orientation-marker-bottom" style={{ ...markerBase, bottom: 4, left: "50%", transform: "translateX(-50%)" }}>{markers.bottom}</div>
-              <div data-testid="orientation-marker-left" style={{ ...markerBase, left: 6, top: "50%", transform: "translateY(-50%)" }}>{markers.left}</div>
-              <div data-testid="orientation-marker-right" style={{ ...markerBase, right: 6, top: "50%", transform: "translateY(-50%)" }}>{markers.right}</div>
+              <div data-testid="orientation-marker-top" style={{ ...markerBase, top: 4, left: "50%", transform: "translateX(-50%)" }}>{relabel(markers.top, orientationScheme)}</div>
+              <div data-testid="orientation-marker-bottom" style={{ ...markerBase, bottom: 4, left: "50%", transform: "translateX(-50%)" }}>{relabel(markers.bottom, orientationScheme)}</div>
+              <div data-testid="orientation-marker-left" style={{ ...markerBase, left: 6, top: "50%", transform: "translateY(-50%)" }}>{relabel(markers.left, orientationScheme)}</div>
+              <div data-testid="orientation-marker-right" style={{ ...markerBase, right: 6, top: "50%", transform: "translateY(-50%)" }}>{relabel(markers.right, orientationScheme)}</div>
+              {orientationScheme === "quadruped" && (
+                <div data-testid="orientation-scheme-badge" title={t("series.orientationScheme.badgeHelp")} style={{ ...markerBase, top: 22, left: "50%", transform: "translateX(-50%)", fontSize: 10, fontWeight: 600, opacity: 0.85 }}>
+                  {t("series.orientationScheme.badge")}
+                </div>
+              )}
             </>
           )}
           {/* スケールバー（Caliper）。校正あり=黄/mm・cm、なし=グレー/px。バー右端隅に単位。 */}
