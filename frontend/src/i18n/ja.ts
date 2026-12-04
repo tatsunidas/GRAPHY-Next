@@ -2749,6 +2749,7 @@ export const ja: Record<string, string> = {
   "lutEditor.userGroup": "自作の LUT",
   "lutEditor.userNoUnit": "単位なし",
   "lutEditor.userRelative": "相対",
+  "lutEditor.unitConvertedNote": "単位が違う LUT なので、作った範囲からいまの範囲へ換算して開きました（値は範囲の割合を保ちます）",
   "lutEditor.userDelete": "削除",
   "lutEditor.tabPresets": "プリセット",
   "lutEditor.tabAdvanced": "詳細設定",

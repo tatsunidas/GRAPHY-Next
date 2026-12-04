@@ -664,6 +664,7 @@ async function runCrossCase(driver: DesktopDriver): Promise<void> {
         const r = await readRangeUnit(main);
         const st = JSON.parse((await main.getByTestId("lut-editor-state").textContent()) ?? "{}");
         observe(`${tg.label} HU の LUT を PET のエディタで開く`, { 範囲: r.text, 点の数: st.points });
+        check((await main.getByTestId("lut-edit-converted-note").count()) === 1, `${tg.label}: 単位が違う LUT を開くと、換算した旨の注記が出る`);
         await main.getByTestId("lut-save-name").fill("x-abs-hu-edited");
         await main.getByTestId("lut-save-as").click();
         await main.getByTestId("lut-save-msg").waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
@@ -673,8 +674,13 @@ async function runCrossCase(driver: DesktopDriver): Promise<void> {
           const o = JSON.parse(settings[key]);
           const xs = (o.s?.[0]?.p ?? []).map((q: number[]) => q[0]);
           observe(`${tg.label} 別名で保存した LUT（HU の LUT を PET で編集）`, { 単位: o.a?.u ?? "(相対)", 点のx: xs.slice(0, 6) });
-          const relabeled = (o.a?.u ?? "") !== "HU";
-          observe(`${tg.label} 単位の付け替え`, relabeled ? "単位ラベルだけ BQML 等に付け替わる（数値は換算されない）" : "HU のまま");
+          // 期待: 作った範囲（CT −2048〜1303）→ PET の範囲（rg.lo〜rg.hi）へ換算され、単位 BQML と整合する
+          const first = xs[0] as number;
+          const last = xs[xs.length - 1] as number;
+          check((o.a?.u ?? "") === "BQML" && Math.abs(first - rg.lo) <= Math.max(0.6, rg.hi * 0.003) && Math.abs(last - rg.hi) <= Math.max(0.6, rg.hi * 0.003), `${tg.label}: HU の LUT を PET で開いて保存すると、点の x が PET の範囲へ換算され（${first.toFixed(1)}〜${last.toFixed(1)}。期待 ${rg.lo}〜${rg.hi}）、単位 BQML と整合する`, { 単位: o.a?.u, first, last, range: [rg.lo, rg.hi] });
+          // 帯の上端（点 3）: HU の上端 huB は作った範囲の割合 bs.b → PET の範囲の割合 bs.b
+          const frac = (xs[3] - first) / (last - first);
+          check(Math.abs(frac - bs.b) < 0.002, `${tg.label}: 点の位置も割合を保つ（帯の上端 = 範囲の ${bs.b}。実際 ${frac.toFixed(4)}）`);
         } else check(false, `${tg.label}: 別名で保存した LUT が設定に入る`);
       } else notReached(`${tg.label}: 編集する LUT に HU の LUT が出る`, "option が無い");
       await closeAdv(main);
