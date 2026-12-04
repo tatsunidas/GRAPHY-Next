@@ -228,6 +228,16 @@ export function LutProfileEditor({
   const vspan = vhi - vlo > 0 ? vhi - vlo : 1;
   const toX = useCallback((v: number) => PAD_L + ((v - vlo) / vspan) * PLOT_W, [vlo, vspan]);
   const fromX = useCallback((px: number) => vlo + ((px - PAD_L) / PLOT_W) * vspan, [vlo, vspan]);
+  // 色帯。トーンカーブでは縦（カーブの縦軸と同じ高さ。常に全範囲）、不透明度カーブでは横（見えている範囲）。
+  // 帯に沿った位置を u、横切る位置を w とし、描画・当たり判定・操作は向きに依らず (u, w) で書く。
+  const vert = mode === "tone";
+  const pLo = vert ? lo : vlo;
+  const pHi = vert ? hi : vhi;
+  const pOff = vert ? 0 : PAD_L;
+  const pLen = vert ? PLOT_H : PLOT_W;
+  const pSpan = pHi - pLo > 0 ? pHi - pLo : 1;
+  const toP = useCallback((v: number) => pOff + ((v - pLo) / pSpan) * pLen, [pOff, pLo, pSpan, pLen]);
+  const fromP = useCallback((u: number) => pLo + ((u - pOff) / pLen) * pSpan, [pOff, pLo, pSpan, pLen]);
   const toY = (o: number) => PAD_T + (1 - o) * PLOT_H;
   const fromY = (py: number) => 1 - (py - PAD_T) / PLOT_H;
 
@@ -346,23 +356,26 @@ export function LutProfileEditor({
     const cv = palRef.current;
     const ctx = cv?.getContext("2d");
     if (!cv || !ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = "#0b0e11";
-    ctx.fillRect(0, 0, W, PAL_H);
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    // 縦: (u, w) → 画面 (x = w, y = PAD_T + PLOT_H − u)。回転だけ（拡大しない）。u = 0 がカーブの縦軸の 0
+    if (vert) ctx.setTransform(0, -1, 1, 0, 0, PAD_T + PLOT_H);
     const p = draft.palette;
-    const x0 = PAD_L;
-    const x1 = PAD_L + PLOT_W;
-    const edges = [vlo, ...p.bounds, vhi];
+    const x0 = pOff;
+    const x1 = pOff + pLen;
+    const edges = [pLo, ...p.bounds, pHi];
     if (p.smooth) {
       // なめらか: 1 画素ずつ、その位置の色（各帯の中心の色の間を線形補間）
       for (let px = x0; px < x1; px++) {
-        ctx.fillStyle = toHex(colorAt(p, fromX(px + 0.5), lo, hi));
+        ctx.fillStyle = toHex(colorAt(p, fromP(px + 0.5), lo, hi));
         ctx.fillRect(px, PAL_Y0, 1, PAL_Y1 - PAL_Y0);
       }
     }
     const centers = centersOf(p, lo, hi);
     for (let i = 0; i < p.colors.length; i++) {
-      const a = Math.max(toX(edges[i]), x0);
-      const b = Math.min(toX(edges[i + 1]), x1);
+      const a = Math.max(toP(edges[i]), x0);
+      const b = Math.min(toP(edges[i + 1]), x1);
       if (b <= a) continue;
       if (!p.smooth) {
         ctx.fillStyle = toHex(p.colors[i]);
@@ -402,7 +415,7 @@ export function LutProfileEditor({
       }
       if (p.smooth) {
         // 色の中心の目印: 帯の色の小さな▲（帯の中心の位置。両端の中心は範囲の端からの中点）
-        const mx = toX(centers[i]);
+        const mx = toP(centers[i]);
         if (mx >= x0 - 4 && mx <= x1 + 4) {
           ctx.fillStyle = toHex(p.colors[i]);
           // 縁は常に明るい色（色が背景と同じでも、色の中心の目印が見える）。選択中は太いオレンジ
@@ -421,10 +434,10 @@ export function LutProfileEditor({
     // 境界の線。色の中心を直接持つ色では、境界は表示だけ（中心どうしの中点。つかめない）なので薄く描く
     ctx.fillStyle = "#e6eaee";
     for (const b of p.bounds) {
-      const x = toX(b);
+      const x = toP(b);
       if (x >= x0 && x <= x1) ctx.fillRect(x - 1, PAL_Y0 - 3, 2, PAL_Y1 - PAL_Y0 + 6);
     }
-  }, [draft.palette, selBand, vlo, vhi, lo, hi, toX, fromX]);
+  }, [draft.palette, selBand, vert, pLo, pHi, lo, hi, toP, fromP]);
 
   // ── ポインタ操作（プロファイル） ──
   const localPos = (e: { clientX: number; clientY: number }, el: HTMLElement | null): [number, number] => {
@@ -563,6 +576,11 @@ export function LutProfileEditor({
   };
 
   // ── ポインタ操作（色帯。段・なめらかで共通） ──
+  /** 色帯上のイベント位置 → [帯に沿った位置 u, 横切る位置 w]。 */
+  const palEvt = (e: { clientX: number; clientY: number }): [number, number] => {
+    const [x, y] = localPos(e, palRef.current);
+    return vert ? [PAD_T + PLOT_H - y, x] : [x, y];
+  };
   const bandAt = (x: number) => {
     const p = draft.palette;
     let i = 0;
@@ -571,13 +589,13 @@ export function LutProfileEditor({
   };
   /** 帯の中央のつかみの横位置（見えている範囲の中央）。見えていなければ null。 */
   const bandCenterPx = (p: BandPalette, i: number): number | null => {
-    const edges = [vlo, ...p.bounds, vhi];
-    const a = Math.max(toX(edges[i]), PAD_L);
-    const b = Math.min(toX(edges[i + 1]), PAD_L + PLOT_W);
+    const edges = [pLo, ...p.bounds, pHi];
+    const a = Math.max(toP(edges[i]), pOff);
+    const b = Math.min(toP(edges[i + 1]), pOff + pLen);
     return b > a ? (a + b) / 2 : null;
   };
   const onPalDown = (e: React.PointerEvent) => {
-    const [px, py] = localPos(e, palRef.current);
+    const [px, py] = palEvt(e);
     const p = draft.palette;
     const capture = () => {
       palDragAt.current = Date.now();
@@ -590,7 +608,7 @@ export function LutProfileEditor({
       let best = -1;
       let bd = 9;
       cs.forEach((c, i) => {
-        const d = Math.abs(toX(c) - px);
+        const d = Math.abs(toP(c) - px);
         if (d <= bd) {
           bd = d;
           best = i;
@@ -603,7 +621,7 @@ export function LutProfileEditor({
         return;
       }
     }
-    const bi = p.bounds.findIndex((b) => Math.abs(toX(b) - px) <= 5);
+    const bi = p.bounds.findIndex((b) => Math.abs(toP(b) - px) <= 5);
     if (bi >= 0) {
       dragRef.current = { kind: "bound", index: bi, before: draft };
       capture();
@@ -613,21 +631,21 @@ export function LutProfileEditor({
       const c = bandCenterPx(p, i);
       if (c !== null && Math.abs(px - c) <= 9) {
         setSelBand(i);
-        dragRef.current = { kind: "bandmove", index: i, startX: fromX(px), orig: p, before: draft };
+        dragRef.current = { kind: "bandmove", index: i, startX: fromP(px), orig: p, before: draft };
         capture();
         return;
       }
     }
-    setSelBand(bandAt(fromX(px)));
+    setSelBand(bandAt(fromP(px)));
   };
   const onPalMove = (e: React.PointerEvent) => {
     const d = dragRef.current;
     if (!d) return;
-    const [px] = localPos(e, palRef.current);
+    const [px] = palEvt(e);
     const cur = draftRef.current;
-    if (d.kind === "bound") setDraft({ ...cur, palette: moveBound(cur.palette, d.index, fromX(px), lo, hi) });
-    else if (d.kind === "bandmove") setDraft({ ...cur, palette: shiftBand(d.orig, d.index, fromX(px) - d.startX, lo, hi) });
-    else if (d.kind === "cmove") setDraft({ ...cur, palette: moveCenter(cur.palette, d.index, fromX(px), lo, hi) });
+    if (d.kind === "bound") setDraft({ ...cur, palette: moveBound(cur.palette, d.index, fromP(px), lo, hi) });
+    else if (d.kind === "bandmove") setDraft({ ...cur, palette: shiftBand(d.orig, d.index, fromP(px) - d.startX, lo, hi) });
+    else if (d.kind === "cmove") setDraft({ ...cur, palette: moveCenter(cur.palette, d.index, fromP(px), lo, hi) });
   };
   const onPalUp = (e: React.PointerEvent) => {
     const k = dragRef.current?.kind;
@@ -637,12 +655,12 @@ export function LutProfileEditor({
     }
   };
   const onPalDouble = (e: React.MouseEvent) => {
-    const [px] = localPos(e, palRef.current);
-    const x = Math.min(hi, Math.max(lo, fromX(px)));
+    const [px] = palEvt(e);
+    const x = Math.min(hi, Math.max(lo, fromP(px)));
     const p = draft.palette;
     // 境界をつかみ直すつもりのダブルクリック（ドラッグの直後・境界の上）では、帯を割らない（割ると、動かしたはずが増える）
     if (Date.now() - palDragAt.current < 700) return;
-    if (p.bounds.some((b) => Math.abs(toX(b) - px) <= 8)) return;
+    if (p.bounds.some((b) => Math.abs(toP(b) - px) <= 8)) return;
     const next = splitBand(p, x, lo, hi);
     if (next !== p) {
       edit({ ...draft, palette: next });
@@ -731,6 +749,21 @@ export function LutProfileEditor({
   const step = span / 200;
   const unitLabel = unit ? ` ${unit}` : "";
 
+  const paletteCanvas = (
+    <canvas
+      ref={palRef}
+      data-testid="lut-editor-palette"
+      data-axis={vert ? "vertical" : "horizontal"}
+      width={vert ? PAL_H : W}
+      height={vert ? H : PAL_H}
+      style={{ ...canvasStyle, width: vert ? PAL_H : W, height: vert ? H : PAL_H, cursor: vert ? "row-resize" : "col-resize", flex: "none" }}
+      onPointerDown={onPalDown}
+      onPointerMove={onPalMove}
+      onPointerUp={onPalUp}
+      onDoubleClick={onPalDouble}
+    />
+  );
+
   return (
     <div data-testid="lut-editor" style={root}>
       <div style={row}>
@@ -750,19 +783,27 @@ export function LutProfileEditor({
           ＋
         </button>
       </div>
-      <canvas
-        ref={canvasRef}
-        data-testid="lut-editor-canvas"
-        width={W}
-        height={H}
-        style={{ ...canvasStyle, height: H }}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerLeave={() => setCursor(null)}
-        onDoubleClick={onDoubleClick}
-        onContextMenu={onContextMenu}
-      />
+      {vert && (
+        <div data-testid="lut-palette-vhint" style={{ ...muted, fontSize: 11 }}>
+          {t("lutEditor.paletteVertHint")}
+        </div>
+      )}
+      <div style={{ display: "flex", alignItems: "flex-start", gap: 4 }}>
+        {vert && paletteCanvas}
+        <canvas
+          ref={canvasRef}
+          data-testid="lut-editor-canvas"
+          width={W}
+          height={H}
+          style={{ ...canvasStyle, height: H }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerLeave={() => setCursor(null)}
+          onDoubleClick={onDoubleClick}
+          onContextMenu={onContextMenu}
+        />
+      </div>
       <input
         data-testid="lut-pan"
         type="range"
@@ -772,19 +813,9 @@ export function LutProfileEditor({
         disabled={vhi - vlo >= span}
         value={span - (vhi - vlo) > 0 ? (vlo - lo) / (span - (vhi - vlo)) : 0}
         onChange={(e) => pan(Number(e.target.value))}
-        style={{ width: W }}
+        style={{ width: W, marginLeft: vert ? PAL_H + 4 : 0 }}
       />
-      <canvas
-        ref={palRef}
-        data-testid="lut-editor-palette"
-        width={W}
-        height={PAL_H}
-        style={{ ...canvasStyle, height: PAL_H, cursor: "col-resize" }}
-        onPointerDown={onPalDown}
-        onPointerMove={onPalMove}
-        onPointerUp={onPalUp}
-        onDoubleClick={onPalDouble}
-      />
+      {!vert && paletteCanvas}
       <div
         data-testid="lut-editor-readout"
         style={{ ...muted, fontFamily: "ui-monospace, monospace", height: 16, lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
@@ -989,6 +1020,7 @@ export function LutProfileEditor({
           bounds: draft.palette.bounds,
           colors: draft.palette.colors,
           centers: draft.palette.centers ?? null,
+          paletteAxis: vert ? "vertical" : "horizontal",
           curve: tool === "curve",
           tool,
           stamp: !!stamp,

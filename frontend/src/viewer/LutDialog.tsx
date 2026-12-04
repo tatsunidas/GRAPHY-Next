@@ -219,7 +219,7 @@ export function LutDialog({
           border: "1px solid #3a4252",
           borderRadius: 8,
           padding: "16px 0 12px",
-          width: isAdv ? 620 : 360,
+          width: isAdv ? 668 : 360,
           maxHeight: isAdv ? "92vh" : "80vh",
           margin: isAdv ? 12 : 0,
           transform: isAdv ? `translate(${offset.x}px, ${offset.y}px)` : undefined,

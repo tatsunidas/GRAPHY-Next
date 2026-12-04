@@ -52,6 +52,12 @@ const pptr = (type: string, x: number) =>
 // 色の中心の▲の行（帯の下）
 const pptrTri = (type: string, x: number) =>
   act(async () => void q("lut-editor-palette").dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: 36, button: 0 })));
+// 縦の色帯（トーンカーブ）: 値 → 画面の高さ（カーブの縦軸と同じ。上が高い）。w は帯を横切る位置
+const vy = (v: number) => 10 + 204 - ((v - LO) / (HI - LO)) * 204;
+const vptr = (type: string, v: number, w = 20) =>
+  act(async () => void q("lut-editor-palette").dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: w, clientY: vy(v), button: 0 })));
+const vtri = (type: string, v: number) => vptr(type, v, 36); // ▲ の列（帯の右側）
+const vdbl = (v: number) => act(async () => void q("lut-editor-palette").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 20, clientY: vy(v) })));
 const pdbl = (x: number) => act(async () => void q("lut-editor-palette").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: x, clientY: 20 })));
 const click = (id: string) => act(async () => void q(id).dispatchEvent(new MouseEvent("click", { bubbles: true })));
 const ptr = (type: string, x: number, y: number) =>
@@ -72,6 +78,7 @@ async function choose(id: string, value: string) {
   });
 }
 
+let editorMode: "tone" | "opacity" = "opacity"; // 既存の色帯のテストは横向き（不透明度カーブ）。縦向き（トーンカーブ）は個別のテストで "tone" にする
 async function open(unit = "HU", basePalette?: Palette, initial?: UserLut) {
   last = null;
   changes = 0;
@@ -81,7 +88,7 @@ async function open(unit = "HU", basePalette?: Palette, initial?: UserLut) {
         I18nProvider,
         null,
         createElement(LutProfileEditor, {
-          mode: "tone",
+          mode: editorMode,
           range: { lo: LO, hi: HI, unit },
           basePalette,
           initial,
@@ -100,6 +107,7 @@ async function open(unit = "HU", basePalette?: Palette, initial?: UserLut) {
 }
 
 beforeEach(() => {
+  editorMode = "opacity";
   saved.length = 0;
   localStorage.setItem("graphy.locale", "ja");
   HTMLCanvasElement.prototype.getContext = (() =>
@@ -639,6 +647,123 @@ describe("LutProfileEditor（煙テスト）", () => {
     await ptr("pointerup", px(641.385), py(0.2));
     expect(profileAt(last!.shapes, 641.385)).toBeCloseTo(0.2, 1);
     expect(JSON.stringify(state().colors) + JSON.stringify((state() as unknown as { centers: number[] }).centers)).toBe(pre);
+  });
+
+  // ───────── 縦向きの色帯（トーンカーブ）: 色帯はカーブの縦軸と同じ高さ。上が高い ─────────
+
+  it("トーンカーブでは色帯が縦（data-axis=vertical）、不透明度カーブでは横。ヒントは縦のときだけ出る", async () => {
+    editorMode = "tone";
+    await open("HU", grayPalette(LO, HI));
+    expect(q("lut-editor-palette").getAttribute("data-axis")).toBe("vertical");
+    expect(q("lut-palette-vhint").textContent).toContain("カーブの高さ");
+    expect((state() as unknown as { paletteAxis: string }).paletteAxis).toBe("vertical");
+    const cv = q("lut-editor-palette") as HTMLCanvasElement;
+    expect(cv.height).toBe(220); // カーブの canvas と同じ高さ（縦軸の 0〜1 とそろえる）
+    expect(cv.width).toBeLessThan(60);
+    await act(async () => root.render(createElement(I18nProvider, null)));
+    editorMode = "opacity";
+    await open("HU", grayPalette(LO, HI));
+    expect(q("lut-editor-palette").getAttribute("data-axis")).toBe("horizontal");
+    expect(host.querySelector('[data-testid="lut-palette-vhint"]')).toBeNull();
+  });
+
+  it("縦: 境界のドラッグ（上へ動かすと値が増える）。他の境界は動かない・つまみは増えない", async () => {
+    editorMode = "tone";
+    await open("HU", grayPalette(LO, HI));
+    const before = state().bounds.slice();
+    expect(before.length).toBe(7);
+    const i = 3;
+    const v0 = before[i];
+    await vptr("pointerdown", v0);
+    await vptr("pointermove", v0 + 300); // 値で +300 = 画面で上へ
+    await vptr("pointerup", v0 + 300);
+    const after = state().bounds;
+    expect(after.length).toBe(7);
+    expect(after[i] - before[i]).toBeGreaterThan(250); // 上へ = 増える
+    expect(after[i] - before[i]).toBeLessThan(350);
+    expect(after.filter((_, k) => k !== i)).toEqual(before.filter((_, k) => k !== i));
+    // 下へ動かすと減る
+    await vptr("pointerdown", after[i]);
+    await vptr("pointermove", after[i] - 200);
+    await vptr("pointerup", after[i] - 200);
+    expect(state().bounds[i]).toBeLessThan(after[i]);
+  });
+
+  it("縦: 横のドラッグ（帯を横切る向き）では、値は変わらない（負例）", async () => {
+    editorMode = "tone";
+    await open("HU", grayPalette(LO, HI));
+    const before = state().bounds.slice();
+    const down = vy(before[3]);
+    await act(async () => void q("lut-editor-palette").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 20, clientY: down, button: 0 })));
+    await act(async () => void q("lut-editor-palette").dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 35, clientY: down, button: 0 })));
+    await act(async () => void q("lut-editor-palette").dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 35, clientY: down, button: 0 })));
+    expect(state().bounds).toEqual(before); // 同じ高さのまま横にずらしただけ
+  });
+
+  it("縦: 帯の中央のつかみで、帯が幅を保って動く（色は同じ）。端の帯（下端）も", async () => {
+    editorMode = "tone";
+    await open("HU", grayPalette(LO, HI));
+    const before = state().bounds.slice();
+    const colors = JSON.stringify(state().colors);
+    const mid = (before[3] + before[4]) / 2;
+    await vptr("pointerdown", mid);
+    await vptr("pointermove", mid + 150);
+    await vptr("pointerup", mid + 150);
+    const after = state().bounds;
+    const dv = after[3] - before[3];
+    expect(dv).toBeGreaterThan(100);
+    expect(after[4] - before[4]).toBeCloseTo(dv, 6);
+    expect(JSON.stringify(state().colors)).toBe(colors);
+    expect(state().bands).toBe(8);
+    // 下端の帯（帯 1 = LO〜bounds[0]）の中央
+    const b1 = state().bounds.slice();
+    const lowMid = (LO + b1[0]) / 2;
+    await vptr("pointerdown", lowMid);
+    await vptr("pointermove", lowMid + 100);
+    await vptr("pointerup", lowMid + 100);
+    expect(state().bounds[0]).toBeGreaterThan(b1[0]);
+  });
+
+  it("縦: ダブルクリックで帯を割る・［この帯を削除］で戻る。選択中の帯が文字で出る", async () => {
+    editorMode = "tone";
+    await open("HU", grayPalette(LO, HI));
+    const before = state().bounds.slice();
+    await vdbl((before[1] + before[2]) / 2 + 20);
+    expect(state().bands).toBe(9);
+    await click("lut-band-remove");
+    expect(state().bands).toBe(8);
+  });
+
+  it("縦: ▲（色の中心）のドラッグで中心だけが動く（境界は動かない）。プリセット由来の色（中心を持つ）でも", async () => {
+    editorMode = "tone";
+    const lut = presetToUserLut(
+      [
+        { x: -3024, r: 0, g: 0, b: 0 },
+        { x: -16.4458, r: 0.729412, g: 0.254902, b: 0.301961 },
+        { x: 641.385, r: 0.905882, g: 0.815686, b: 0.552941 },
+        { x: 3071, r: 1, g: 1, b: 1 },
+      ],
+      [{ x: -3024, o: 0 }, { x: 3071, o: 1 }],
+      "CT-Bone",
+    );
+    await open("HU", undefined, lut);
+    const st0 = state() as unknown as { centers: number[]; bounds: number[] };
+    expect(q("lut-editor-palette").getAttribute("data-axis")).toBe("vertical");
+    await vtri("pointerdown", st0.centers[1]);
+    await vtri("pointermove", st0.centers[1] + 100);
+    await vtri("pointerup", st0.centers[1] + 100);
+    const st1 = state() as unknown as { centers: number[]; bounds: number[] };
+    expect(st1.bounds).toEqual(st0.bounds);
+    expect(st1.centers[1] - st0.centers[1]).toBeGreaterThan(50);
+    expect(st1.centers.filter((_, k) => k !== 1)).toEqual(st0.centers.filter((_, k) => k !== 1));
+    // 境界のドラッグで幅が変わり、中心が追従（縦でも）
+    await vptr("pointerdown", st1.bounds[1]);
+    await vptr("pointermove", st1.bounds[1] + 200);
+    await vptr("pointerup", st1.bounds[1] + 200);
+    const st2 = state() as unknown as { centers: number[]; bounds: number[] };
+    expect(st2.bounds[1] - st1.bounds[1]).toBeGreaterThan(100);
+    expect(st2.centers[0]).toBe(st1.centers[0]);
+    expect(st2.centers[3]).toBe(st1.centers[3]);
   });
 });
 
