@@ -70,10 +70,11 @@ export function readVoiWindow(vp: PropertiesSource): VoiWindow | null {
  * （Cornerstone が `colormap: undefined` を no-op にするため）。その内部名は
  * 呼び出し側にとって「LUT 未適用」と同義なので、`grayName` を渡して null に畳む。
  */
-export function readColormapName(vp: PropertiesSource, grayName?: string): string | null {
+export function readColormapName(vp: PropertiesSource, grayName?: string | readonly string[]): string | null {
   const cm = properties(vp).colormap as { name?: string } | undefined;
   const name = cm?.name ?? null;
-  if (!name || (grayName && name === grayName)) return null;
+  const grays = grayName === undefined ? [] : typeof grayName === "string" ? [grayName] : grayName;
+  if (!name || grays.includes(name)) return null;
   return name;
 }
 

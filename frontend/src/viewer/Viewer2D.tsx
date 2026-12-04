@@ -108,7 +108,7 @@ import { matchesCombo } from "../shortcuts/registry";
 import { useI18n } from "../i18n/i18n";
 import { LutDialog } from "./LutDialog";
 import { loadLutContext } from "./lutContext";
-import { rgbPoints2D, toLutData, type UserLut } from "./lutProfile";
+import { reverseRgbPoints, rgbPoints2D, toLutData, type UserLut } from "./lutProfile";
 import {
   apiBase,
   createPluginAngioSr,
@@ -151,6 +151,11 @@ function isColorImage(inf: ImageInfo | null): boolean {
 // LUT 解除（グレースケール復帰）用の線形グレースケール colormap 名。
 // Cornerstone は colormap の明示「解除」手段を公開しないため、これを適用して戻す。
 const GRAY_COLORMAP = "graphy-gray";
+/** MONOCHROME1（低い値が白）の画像用。colormap は DICOM の反転表示を引き継がないので、色の並びを反転して登録する。 */
+const MONO1_TAG = "~m1";
+const GRAY_COLORMAP_M1 = `${GRAY_COLORMAP}${MONO1_TAG}`;
+/** MONOCHROME1 か（LUT を当てるときに色の並びを反転するかの判定）。 */
+const isMono1 = (inf: ImageInfo | null): boolean => /MONOCHROME1/i.test(inf?.photometricInterpretation ?? "");
 /** LUT を Cornerstone の colormap として登録するときの名前の接頭辞（`graphy-lut-<LUT 名>`）。 */
 const LUT_COLORMAP_PREFIX = "graphy-lut-";
 /** 自作 LUT の colormap 名 = prefix + LUT 名 + この印 + 版.連番。同名の古い登録を掴まないよう、適用のたびに変える。 */
@@ -910,21 +915,24 @@ export function Viewer2D({
       // グレースケールにリセット。Cornerstone は setProperties({colormap: undefined}) を no-op
       // とするため解除できない。そこで**線形グレースケール colormap を明示適用**して戻す。
       // （スライス変更時の colormap 再適用・シリーズ Sync とも整合する。）
-      if (!utilities.colormap.getColormap(GRAY_COLORMAP)) {
+      const mono1 = isMono1(infoRef.current);
+      const grayName = mono1 ? GRAY_COLORMAP_M1 : GRAY_COLORMAP;
+      if (!utilities.colormap.getColormap(grayName)) {
         const grayPoints: number[] = [];
         for (let i = 0; i < 256; i++) grayPoints.push(i / 255, i / 255, i / 255, i / 255);
-        utilities.colormap.registerColormap({ ColorSpace: "RGB", Name: GRAY_COLORMAP, RGBPoints: grayPoints });
+        utilities.colormap.registerColormap({ ColorSpace: "RGB", Name: grayName, RGBPoints: mono1 ? reverseRgbPoints(grayPoints) : grayPoints });
       }
-      vp.setProperties({ colormap: { name: GRAY_COLORMAP } });
+      vp.setProperties({ colormap: { name: grayName } });
       vp.render();
       setActiveLutName(null);
       if (viewSyncEnabledRef.current) {
-        broadcastSeriesProperties(viewportIdRef.current, { colormap: { name: GRAY_COLORMAP } });
+        broadcastSeriesProperties(viewportIdRef.current, { colormap: { name: grayName } });
       }
       return;
     }
-    const colormapName = `${LUT_COLORMAP_PREFIX}${lut.name}`;
-    // まだ登録されていなければ登録する
+    const mono1 = isMono1(infoRef.current);
+    const colormapName = `${LUT_COLORMAP_PREFIX}${lut.name}${mono1 ? MONO1_TAG : ""}`;
+    // まだ登録されていなければ登録する（MONOCHROME1 は色の並びを反転）
     if (!utilities.colormap.getColormap(colormapName)) {
       const rgbPoints: number[] = [];
       for (let i = 0; i < 256; i++) {
@@ -933,7 +941,7 @@ export function Viewer2D({
       utilities.colormap.registerColormap({
         ColorSpace: "RGB",
         Name: colormapName,
-        RGBPoints: rgbPoints,
+        RGBPoints: mono1 ? reverseRgbPoints(rgbPoints) : rgbPoints,
       });
     }
     vp.setProperties({ colormap: { name: colormapName } });
@@ -953,11 +961,12 @@ export function Viewer2D({
     if (!vp || isColorImage(infoRef.current) || !(range.hi > range.lo)) return;
     const imageId = imageIdsRef.current[indexRef.current];
     const scale = (imageId ? suvForImageId(imageId)?.scale : undefined) || 1;
-    const colormapName = `${LUT_COLORMAP_PREFIX}${lut.name}${USER_LUT_TAG}${lut.rev}.${++userLutSeq.current}`;
+    const mono1 = isMono1(infoRef.current);
+    const colormapName = `${LUT_COLORMAP_PREFIX}${lut.name}${USER_LUT_TAG}${lut.rev}.${++userLutSeq.current}${mono1 ? MONO1_TAG : ""}`;
     utilities.colormap.registerColormap({
       ColorSpace: "RGB",
       Name: colormapName,
-      RGBPoints: rgbPoints2D(lut, range.lo, range.hi),
+      RGBPoints: mono1 ? reverseRgbPoints(rgbPoints2D(lut, range.lo, range.hi)) : rgbPoints2D(lut, range.lo, range.hi),
     });
     vp.setProperties({
       colormap: { name: colormapName },
@@ -1786,6 +1795,14 @@ export function Viewer2D({
     return { imageId, center: 0, width: 1 };
   };
 
+  /** いま表示している窓 [lo, hi]（校正値の単位。voiRange は値 / SUV 係数の空間なので、係数を掛けて戻す）。無ければ null。 */
+  const currentWindowValues = (): { lo: number; hi: number } | null => {
+    const w = getWindowState();
+    if (!w || !(w.width > 0)) return null;
+    const scale = suvForImageId(w.imageId)?.scale || 1;
+    return { lo: (w.center - w.width / 2) * scale, hi: (w.center + w.width / 2) * scale };
+  };
+
   // SUV 校正ダイアログ用コンテキスト（表示中スライスの imageId・SeriesUID・モダリティ）。
   const getSuvContext = (): { imageId: string; seriesUid: string; modality: string } | null => {
     const imageId = imageIdsRef.current[indexRef.current];
@@ -1951,7 +1968,7 @@ export function Viewer2D({
       unit: calibratedUnit(infoRef.current),
       // 内部のグレースケール colormap は「LUT 未適用」として畳み、LUT は
       // 内部の登録名ではなく**ユーザーが選んだ LUT 名**（"10_Percent" 等）で返す。
-      colormap: lutNameForPlugins(readColormapName(v, GRAY_COLORMAP)),
+      colormap: lutNameForPlugins(readColormapName(v, [GRAY_COLORMAP, GRAY_COLORMAP_M1])),
       invert: readInvert(v),
       flipH: tr.flipHorizontal,
       flipV: tr.flipVertical,
@@ -3402,7 +3419,7 @@ export function Viewer2D({
           loadLutContext(
             scope === "series" ? [...imageIdsRef.current] : [imageIdsRef.current[indexRef.current]].filter(Boolean),
             onProgress,
-          ).then((c) => (c ? { ...c, baseLut: lutDataRef.current } : c)),
+          ).then((c) => (c ? { ...c, baseLut: lutDataRef.current, window: currentWindowValues() } : c)),
         onApplyUserLut: applyUserLut,
         current: userLutRef.current?.lut ?? null,
       }}

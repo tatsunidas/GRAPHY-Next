@@ -131,6 +131,7 @@ export function LutAdvancedPane({ config }: { config: LutAdvancedConfig }) {
           histogram={ctx.histogram}
           initial={initial}
           basePalette={basePalette}
+          defaultWindow={config.mode === "tone" ? ctx.window : null}
           applyOnOpen={config.applyOnOpen}
           onChange={onChange}
         />

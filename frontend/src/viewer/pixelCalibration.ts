@@ -57,7 +57,7 @@ export function getModalityCalibration(img: any, imageId: string): ModalityCalib
   const intercept = Number(lut.rescaleIntercept ?? img?.intercept ?? 0);
   const calibrated = preScaled || lut.rescaleSlope !== undefined || lut.rescaleIntercept !== undefined;
   const unit = calibrated
-    ? typeof lut.rescaleType === "string" && lut.rescaleType.trim()
+    ? typeof lut.rescaleType === "string" && lut.rescaleType.trim() && lut.rescaleType.trim().toUpperCase() !== "US" // "US" は「未指定」（単位ではない）
       ? lut.rescaleType
       : ""
     : "raw";

@@ -9,7 +9,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n/i18n";
-import { evalShape, grayPalette, presetToUserLut, profileAt, type BandPalette, type Palette, type PointsShape, type UserLut } from "./lutProfile";
+import { defaultLut, evalShape, grayPalette, presetToUserLut, profileAt, type BandPalette, type Palette, type PointsShape, type UserLut } from "./lutProfile";
 
 const saved: UserLut[] = [];
 
@@ -78,6 +78,7 @@ async function choose(id: string, value: string) {
   });
 }
 
+let editorWindow: { lo: number; hi: number } | null = null; // 表示中の窓（トーンカーブの初期値）
 let editorMode: "tone" | "opacity" = "opacity"; // 既存の色帯のテストは横向き（不透明度カーブ）。縦向き（トーンカーブ）は個別のテストで "tone" にする
 async function open(unit = "HU", basePalette?: Palette, initial?: UserLut) {
   last = null;
@@ -89,6 +90,7 @@ async function open(unit = "HU", basePalette?: Palette, initial?: UserLut) {
         null,
         createElement(LutProfileEditor, {
           mode: editorMode,
+          defaultWindow: editorWindow,
           range: { lo: LO, hi: HI, unit },
           basePalette,
           initial,
@@ -108,6 +110,7 @@ async function open(unit = "HU", basePalette?: Palette, initial?: UserLut) {
 
 beforeEach(() => {
   editorMode = "opacity";
+  editorWindow = null;
   saved.length = 0;
   localStorage.setItem("graphy.locale", "ja");
   HTMLCanvasElement.prototype.getContext = (() =>
@@ -764,6 +767,36 @@ describe("LutProfileEditor（煙テスト）", () => {
     expect(st2.bounds[1] - st1.bounds[1]).toBeGreaterThan(100);
     expect(st2.centers[0]).toBe(st1.centers[0]);
     expect(st2.centers[3]).toBe(st1.centers[3]);
+  });
+
+  // ───────── 表示中の窓をトーンカーブの初期値にする ─────────
+
+  const winPts = () => (last!.shapes[0] as { pts: { x: number; y: number }[] }).pts;
+
+  it("トーンカーブで defaultWindow を渡すと、既定のカーブは窓の形（4 点）。［リセット］も同じ形へ戻る", async () => {
+    editorMode = "tone";
+    editorWindow = { lo: 400, hi: 1600 }; // 範囲 LO=-1000〜HI=3000 の中の窓
+    await open("HU");
+    expect(state().points).toBe(4);
+    await click("lut-reset"); // 反映して形を読む
+    expect(winPts()).toEqual([{ x: LO, y: 0 }, { x: 400, y: 0 }, { x: 1600, y: 1 }, { x: HI, y: 1 }]);
+    // 点を 1 つ足してから戻す → 窓の形へ
+    await ptr("pointerdown", px(2000), py(1));
+    await ptr("pointerup", px(2000), py(1));
+    expect(state().points).toBeGreaterThanOrEqual(4);
+    await click("lut-reset");
+    expect(winPts()).toEqual([{ x: LO, y: 0 }, { x: 400, y: 0 }, { x: 1600, y: 1 }, { x: HI, y: 1 }]);
+  });
+
+  it("適用中の LUT（initial）があるときは窓を使わない。不透明度カーブ（VR）でも窓を使わず、恒等のまま（負例）", async () => {
+    editorMode = "tone";
+    editorWindow = { lo: 400, hi: 1600 };
+    const ini = defaultLut("既存", LO, HI, { mode: "absolute", unit: "HU" }, grayPalette(LO, HI));
+    await open("HU", undefined, ini);
+    expect(state().points).toBe(2); // 既存の LUT（恒等）から始まる
+    editorMode = "opacity";
+    await open("HU");
+    expect(state().points).toBe(2);
   });
 });
 
