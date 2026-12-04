@@ -360,6 +360,54 @@ export interface QcaSrRequest {
   percentDiameterStenosis: number;
   percentAreaStenosis: number;
   lesionLength: number;
+  /**
+   * 区間の中の病変の一覧（任意）。あれば SR の末尾に病変の一覧の枠が足される（既存の枠は変わらない）。
+   * 主病変はちょうど 1 つで、その値は上の `mld` などと小数 3 桁で一致しなければならない（違えば 400）。
+   */
+  lesions?: QcaLesion[] | null;
+  /** 病変の検出の条件（任意）。一覧の枠に文字で残る。 */
+  lesionDetection?: QcaLesionDetection | null;
+}
+
+/** 印の位置。`position` は中心線に沿った弧長（`unit` と同じ）、`column`・`row` は 0 起点の画素 index。 */
+export interface QcaLesionMark {
+  position: number;
+  column: number;
+  row: number;
+}
+
+/** 病変 1 つ分（`QcaSrRequest.lesions` の要素）。数値の意味と単位は `QcaSrRequest` と同じ。 */
+export interface QcaLesion {
+  /** 近位から 1 始まりの連番。 */
+  number: number;
+  primary: boolean;
+  /** "significant"（有意）または "reference"（参考）。 */
+  significance: string;
+  /** "Automatic" / "User-specified" / "User-modified automatic" など。 */
+  origin: string;
+  touchesEnd: boolean;
+  /** "mm" または "px"。省略時は `QcaSrRequest.unit` とみなす。違う単位は 400。 */
+  unit?: string | null;
+  mld: number;
+  rvd: number;
+  pds: number;
+  pas: number;
+  lesionLength: number;
+  proximal: QcaLesionMark;
+  distal: QcaLesionMark;
+  minimum: QcaLesionMark;
+  /** 最狭窄点の決め方（例: "User-specified (segment minimum 2.800 mm at 28.0 mm)"）。 */
+  minimumSource?: string | null;
+  manualCorrection?: string | null;
+}
+
+export interface QcaLesionDetection {
+  alpha?: number | null;
+  threshold?: number | null;
+  n?: number | null;
+  dist?: number | null;
+  /** 利用者が外した病変の数。 */
+  removedByUser?: number | null;
 }
 
 export interface AngioCreated {

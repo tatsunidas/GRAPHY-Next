@@ -33,6 +33,7 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   getSpatialCalibration: "read",
   getXaState: "read",
   getXaCine: "read",
+  getAngioReportFeatures: "read",
   getXaGeometry: "read",
   readXaSeries: "read",
   readXaSeriesFrame: "read",

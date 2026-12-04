@@ -480,6 +480,12 @@ const ANGIO_SR_DESCRIPTION: Record<"qca" | "qlv" | "qca3d", string> = {
   qca3d: "QCA 3D",
 };
 
+/**
+ * `getAngioReportFeatures` が返す、アンギオのレポート出力の拡張。**実装が無い欄を名乗らない**
+ * （backend が受ける `qca.lesions`、レポートが受ける `analysis.tables` に対応する）。
+ */
+const ANGIO_REPORT_FEATURES: readonly string[] = ["qca.lesions", "analysis.tables"];
+
 /** ツールの切り替えキー（`shortcuts/registry.ts` の id）と、選ぶツール。 */
 const TOOL_KEYS: ReadonlyArray<readonly [string, string]> = [
   ["tool-wl", TOOL_IDS.windowLevel],
@@ -1994,6 +2000,8 @@ function TileGrid({
         const c = queryViewerCommand(id, (cmd) => cmd.getXaCine());
         return c ? { tileId: id, ...c } : null;
       },
+      // アンギオのレポート出力の拡張（病変の一覧・多列の表）。受け付ける欄を本体が名指しする。
+      getAngioReportFeatures: () => [...ANGIO_REPORT_FEATURES],
       // H41: 投影幾何（撮影角度・SID・SOD）。2 方向の対応付けに要る。読めない理由も渡す。
       getXaGeometry: (tileId) => {
         const id = tileId ?? pluginTargets()[0];
@@ -2247,6 +2255,10 @@ function TileGrid({
               // backend の *SrWriter が付ける SeriesDescription と同じものを見せる。
               seriesDescription: ANGIO_SR_DESCRIPTION[req.kind],
               instanceCount: 1,
+              // 病変の一覧（と印の位置）が入るときだけ、その件数を見せる。空の一覧は「無し」と同じ。
+              ...(req.kind === "qca" && req.qca.lesions && req.qca.lesions.length > 0
+                ? { lesionCount: req.qca.lesions.length }
+                : {}),
               mode,
             },
             onDecide: async (accepted) => {

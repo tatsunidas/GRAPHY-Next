@@ -146,6 +146,7 @@ export function Viewer2DMenuBar({
     getSpatialCalibration: (tileId) => liveActions.getSpatialCalibration(tileId),
     getXaState: (tileId) => liveActions.getXaState(tileId),
     getXaCine: (tileId) => liveActions.getXaCine(tileId),
+    getAngioReportFeatures: () => liveActions.getAngioReportFeatures(),
     getXaGeometry: (tileId) => liveActions.getXaGeometry(tileId),
     // H11 / H12: 3D 血管モデルの受け渡しと、解析値の書き戻し（A7）。
     // タイルに紐付かない（再構成はセッション単位の登録簿）ので liveActions を経由しない。

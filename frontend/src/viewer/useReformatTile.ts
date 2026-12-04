@@ -98,7 +98,8 @@ export function useReformatTile(a: UseReformatTileArgs): UseReformatTile {
   const [fmt, setFmt] = useState<{ modality: string | null; photometric: string | null; hasGeometry: boolean | null }>({ modality: null, photometric: null, hasGeometry: null });
   useEffect(() => {
     setFmt({ modality: null, photometric: null, hasGeometry: null });
-    if (!firstReal) return;
+    // 画像として表示しない系列（動画など）は読まない（画像として読むと、未捕捉の拒否が出る）。
+    if (!firstReal || a.display !== "image") return;
     let cancelled = false;
     void (async () => {
       try {
@@ -126,7 +127,7 @@ export function useReformatTile(a: UseReformatTileArgs): UseReformatTile {
     return () => {
       cancelled = true;
     };
-  }, [firstReal, seriesUid]);
+  }, [firstReal, seriesUid, a.display]);
 
   const availability = useMemo(
     () =>
