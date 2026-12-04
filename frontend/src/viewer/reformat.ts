@@ -47,6 +47,7 @@ export type ReformatBlockReason =
   | "multiPhase"
   | "singleSlice"
   | "unknownFormat"
+  | "noGeometry"
   | "modality"
   | "loaderFrames"
   | "concat"
@@ -82,6 +83,11 @@ export interface ReformatAvailabilityInput {
   modality: string | null;
   /** `imagePixelModule.photometricInterpretation`。未取得は null（不明＝無効）。 */
   photometric: string | null;
+  /**
+   * 向き・位置の情報（IOP・IPP）があるか。Cornerstone 標準のメタデータにも、レイアウトにも向きが無い形式
+   * （Enhanced の機能グループの中にだけ幾何がある 1 フレーム SOP など）は断面を作れない。未取得は null（不明＝無効）。
+   */
+  hasGeometry: boolean | null;
   concat: boolean;
   range: boolean;
   /** プラグインの一時シリーズ（仮想レイアウト）。 */
@@ -114,6 +120,8 @@ export function reformatAvailability(i: ReformatAvailabilityInput): ReformatAvai
   if (i.modality == null || i.photometric == null) return no("unknownFormat");
   if (!ALLOWED_MODALITIES.has(i.modality.trim().toUpperCase())) return no("modality");
   if (i.photometric.trim().toUpperCase() !== "MONOCHROME2") return no("modality");
+  if (i.hasGeometry == null) return no("unknownFormat");
+  if (!i.hasGeometry) return no("noGeometry");
   if (i.thickSlab) return no("thickSlab");
   if (i.grid) return no("grid");
   if (i.fusion) return no("fusion");

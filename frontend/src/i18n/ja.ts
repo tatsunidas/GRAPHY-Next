@@ -2137,6 +2137,7 @@ export const ja: Record<string, string> = {
   "series.reformat.off.multiChannel": "複数チャンネルのシリーズは、いまは断面を切り替えられません。",
   "series.reformat.off.multiPhase": "複数の時相があるシリーズは、いまは断面を切り替えられません。",
   "series.reformat.off.singleSlice": "スライスが 1 枚（または 1 枚分）しかないため、断面を作れません。",
+  "series.reformat.off.noGeometry": "画像に向き・位置の情報が読み取れないため、断面を作れません。",
   "series.reformat.off.unknownFormat": "画像の形式を確認できないため、断面を切り替えられません。",
   "series.reformat.off.modality": "このモダリティ・画像形式では、いまは断面を切り替えられません（CT/MR のモノクロのみ）。",
   "series.reformat.off.loaderFrames": "マルチフレームの画像は、いまは断面を切り替えられません。",

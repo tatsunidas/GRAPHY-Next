@@ -812,6 +812,14 @@ export function Viewer2D({
     return subscribeRoiStats(() => recomputeRoiStatRowsRef.current());
   }, [recomputeRoiStatRows, statsDisplay, imageIndex, stackKey]);
 
+  // 断面（再構成）に入った時点で、選択中の ROI・計測・ブラシ系ツールを W/L に戻す。
+  // 「ツールを選ぶ」操作は断面中ブロックされるが、すでに選ばれているツールは残り、断面の上に ROI が作れてしまう
+  // （実機で 2 件作れた）。画面のツールバーの強調も揃うよう、Pan と同じく requestTool 経由で切り替える。
+  useEffect(() => {
+    if (!reformat || !BLOCKING_TOOLS.has(activeToolRef.current)) return;
+    if (!requestTool(WindowLevelTool.toolName)) setActiveToolRef.current?.(WindowLevelTool.toolName);
+  }, [reformat]);
+
   /** 左ドラッグの割り当てを Pan↔W/L で切り替える。 */
   const togglePan = () => {
     // ROI/描画/セグメンテーション系ツールが有効な間は、画面のツールバーで Pan を選んだのと同じに

@@ -2135,6 +2135,7 @@ export const en: Record<string, string> = {
   "series.reformat.off.multiChannel": "Multi-channel series are not supported for plane switching yet.",
   "series.reformat.off.multiPhase": "Series with several phases are not supported for plane switching yet.",
   "series.reformat.off.singleSlice": "There is only one slice, so no plane can be built.",
+  "series.reformat.off.noGeometry": "The image orientation/position could not be read, so planes cannot be built.",
   "series.reformat.off.unknownFormat": "The image format could not be confirmed, so planes cannot be switched.",
   "series.reformat.off.modality": "Plane switching is only available for monochrome CT/MR for now.",
   "series.reformat.off.loaderFrames": "Multi-frame images are not supported for plane switching yet.",

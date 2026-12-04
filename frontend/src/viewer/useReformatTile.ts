@@ -12,6 +12,8 @@
 import { imageLoader, metaData } from "@cornerstonejs/core";
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import type { SeriesLayoutDto } from "../api";
+import { ensureCornerstoneInitialized } from "./cornerstoneSetup";
+import { registerSegGeometryFromLayout } from "./segMetadata";
 import {
   makeReformatGeom,
   purgeReformatSession,
@@ -93,13 +95,15 @@ export function useReformatTile(a: UseReformatTileArgs): UseReformatTile {
   const firstReal = realIds[0] ?? null;
 
   // 画素の形式（モダリティ・光度表現）は、画像を 1 枚読んでからでないと分からない。未取得は null＝無効。
-  const [fmt, setFmt] = useState<{ modality: string | null; photometric: string | null }>({ modality: null, photometric: null });
+  const [fmt, setFmt] = useState<{ modality: string | null; photometric: string | null; hasGeometry: boolean | null }>({ modality: null, photometric: null, hasGeometry: null });
   useEffect(() => {
-    setFmt({ modality: null, photometric: null });
+    setFmt({ modality: null, photometric: null, hasGeometry: null });
     if (!firstReal) return;
     let cancelled = false;
     void (async () => {
       try {
+        // ローダの登録（wadouri など）が済む前に読み込むと失敗し、形式が「不明」のまま無効になる。
+        await ensureCornerstoneInitialized();
         await imageLoader.loadAndCacheImage(firstReal);
       } catch {
         /* 読めなければ不明のまま（無効） */
@@ -109,9 +113,14 @@ export function useReformatTile(a: UseReformatTileArgs): UseReformatTile {
       const gsm: any = metaData.get("generalSeriesModule", firstReal) ?? {};
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const pix: any = metaData.get("imagePixelModule", firstReal) ?? {};
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const pl: any = metaData.get("imagePlaneModule", firstReal) ?? {};
+      const dtoIop = a.getLayoutDto()?.imageOrientationPatient;
       setFmt({
         modality: typeof gsm.modality === "string" ? gsm.modality : null,
         photometric: typeof pix.photometricInterpretation === "string" ? pix.photometricInterpretation : null,
+        // 向きは Cornerstone 標準のメタデータか、レイアウト（バックエンド）のどちらかにあればよい（後者は構築前に登録する）。
+        hasGeometry: (pl.imageOrientationPatient?.length ?? 0) >= 6 || (dtoIop?.length ?? 0) >= 6,
       });
     })();
     return () => {
@@ -133,6 +142,7 @@ export function useReformatTile(a: UseReformatTileArgs): UseReformatTile {
         loaderFrames: layout.loaderFrames === true,
         modality: fmt.modality,
         photometric: fmt.photometric,
+        hasGeometry: fmt.hasGeometry,
         concat: a.concat,
         range: a.range,
         virtualLayout: a.virtualLayout,
@@ -160,17 +170,31 @@ export function useReformatTile(a: UseReformatTileArgs): UseReformatTile {
     let held = false;
     const key = reformatVolumeKey(seriesUid, cc, tc);
     setLoading(true);
-    void acquireReformatVolume(
-      {
-        key,
-        imageIds: realIds,
-        modality: fmt.modality,
-        layoutDto: a.getLayoutDto(),
-        interactive: a.interactiveRef.current,
-        t18n: a.t18n,
-      },
-      () => cancelled,
-    ).then((r) => {
+    // Cornerstone 標準のメタデータに向き（IOP）が無い形式（Enhanced MR の 1 SOP＝1 フレームなど）は、ボリュームを作れない。
+    // 向き・位置・間隔はバックエンドのレイアウトが持つので、足りないときだけ、それを imageId のメタデータとして登録してから作る
+    // （常には登録しない: 向きのある通常の CT/MR の表示経路には触れない）。登録しても足りなければ「作れない」とする。
+    const ensureGeometry = (): boolean => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const hasIop = (): boolean => (metaData.get("imagePlaneModule", realIds[0]) as any)?.imageOrientationPatient?.length >= 6;
+      if (hasIop()) return true;
+      registerSegGeometryFromLayout(a.getLayoutDto(), layout, seriesUid, fmt.modality);
+      return hasIop();
+    };
+    const run = async () => {
+      if (!ensureGeometry()) return { ok: false as const, reason: "failed" as const };
+      return acquireReformatVolume(
+        {
+          key,
+          imageIds: realIds,
+          modality: fmt.modality,
+          layoutDto: a.getLayoutDto(),
+          interactive: a.interactiveRef.current,
+          t18n: a.t18n,
+        },
+        () => cancelled,
+      );
+    };
+    void run().then((r) => {
       if (cancelled) {
         if (r.ok) releaseReformatVolume(key); // 取り消された後に参照を得た分は即返す
         return;

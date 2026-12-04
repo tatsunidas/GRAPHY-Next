@@ -64,6 +64,7 @@ const OK: ReformatAvailabilityInput = {
   loaderFrames: false,
   modality: "CT",
   photometric: "MONOCHROME2",
+  hasGeometry: true,
   concat: false,
   range: false,
   virtualLayout: false,
@@ -113,6 +114,9 @@ describe("reformatAvailability（許可リスト方式）", () => {
   it("モダリティ・画素の形式が未取得（null）は不明＝無効。許可リスト外も無効", () => {
     expect(reason({ modality: null })).toBe("unknownFormat");
     expect(reason({ photometric: null })).toBe("unknownFormat");
+    expect(reason({ hasGeometry: null })).toBe("unknownFormat");
+    // 向き・位置が読めない形式（Enhanced の機能グループの中にだけ幾何がある 1 フレーム SOP など）は、押す前に理由つきで無効。
+    expect(reason({ hasGeometry: false })).toBe("noGeometry");
     expect(reason({ modality: "PT" })).toBe("modality");
     expect(reason({ modality: "XA" })).toBe("modality");
     expect(reason({ photometric: "RGB" })).toBe("modality");

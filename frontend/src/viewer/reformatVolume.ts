@@ -172,6 +172,8 @@ async function build(req: ReformatVolumeRequest): Promise<ReformatVolumeResult> 
     deps.removeVolume(volumeId);
     if (err instanceof SliceDuplicatesError) return { ok: false, reason: "duplicates" };
     if (err instanceof VolumeMemoryExceededError || isCacheSizeExceeded(err)) return { ok: false, reason: "memory" };
+    // 原因の分からない失敗は、利用者には「作れませんでした」としか出ないので、診断のためコンソールに残す。
+    console.warn("[reformat] volume build failed:", err instanceof Error ? `${err.message} @ ${(err.stack ?? "").split("\n").slice(1, 5).join(" / ")}` : String(err));
     return { ok: false, reason: "failed" };
   }
 }
