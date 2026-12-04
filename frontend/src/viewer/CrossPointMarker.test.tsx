@@ -10,7 +10,11 @@ import type { TileStatus } from "./crossPoint";
 const dict: Record<string, string> = {
   "viewer2d.crossPoint.off": "◎ {{mm}} mm",
   "viewer2d.crossPoint.out": "範囲外",
-  "viewer2d.crossPoint.foreign": "座標系が異なる",
+  "viewer2d.crossPoint.foreignNone": "座標系が異なる",
+  "viewer2d.crossPoint.foreignStale": "記録が古い",
+  "viewer2d.crossPoint.foreignNoInverse": "逆向き不可",
+  "viewer2d.crossPoint.viaRecord": "位置合わせに基づく",
+  "viewer2d.crossPoint.viaSro": "SRO に基づく",
 };
 const t = (k: string, p?: Record<string, string | number>) => (dict[k] ?? k).replace("{{mm}}", String(p?.mm ?? ""));
 
@@ -44,5 +48,23 @@ describe("CrossPointMarker（既定のまま描く）", () => {
   it("none・nogeom: 何も描かない（負例）", () => {
     expect(render({ kind: "none" }).querySelector("svg")).toBeNull();
     expect(render({ kind: "nogeom" }).querySelector("svg")).toBeNull();
+  });
+  it("位置合わせを通した印は破線で、基づく元の注記が付く（実線の同じ座標系とは区別できる）", () => {
+    const plain = render({ kind: "on" }, 10, 20).querySelector("g")!;
+    expect(plain.getAttribute("stroke-dasharray")).toBeNull();
+    const h = render({ kind: "on", via: "record" }, 10, 20);
+    expect(h.querySelector("g")!.getAttribute("stroke-dasharray")).toBe("3 2");
+    expect(h.querySelector("svg")!.getAttribute("data-via")).toBe("record");
+    expect(h.textContent).toBe("位置合わせに基づく");
+    expect(render({ kind: "on", via: "sro" }).textContent).toBe("SRO に基づく");
+  });
+  it("面外・範囲外でも、位置合わせに基づくなら注記が付く", () => {
+    expect(render({ kind: "off", distMm: 3.0, via: "record" }).textContent).toBe("◎ 3.0 mm　位置合わせに基づく");
+    expect(render({ kind: "out", via: "sro" }).textContent).toBe("範囲外　SRO に基づく");
+  });
+  it("写せない理由（none・stale・noInverse）ごとに違う文を出す", () => {
+    expect(render({ kind: "foreign", samePatient: true, reason: "none" }).textContent).toBe("座標系が異なる");
+    expect(render({ kind: "foreign", samePatient: true, reason: "stale" }).textContent).toBe("記録が古い");
+    expect(render({ kind: "foreign", samePatient: true, reason: "noInverse" }).textContent).toBe("逆向き不可");
   });
 });

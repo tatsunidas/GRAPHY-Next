@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { SliceSyncState } from "./sliceSync";
+import { replaceRegistry, resetRegistryForTest } from "./crossPointRegistry";
+import { composeTransforms, dvfTransform, linearTransform } from "./regTransform";
 import {
   clearCrossPoint,
   getCrossPoint,
@@ -42,7 +44,10 @@ function bruteNearest(st: SliceSyncState, p: Vec3): number {
   return best;
 }
 
-afterEach(() => resetCrossPointForTest());
+afterEach(() => {
+  resetCrossPointForTest();
+  resetRegistryForTest();
+});
 
 describe("nearestSliceForPoint", () => {
   it("AX・COR・SAG のどれでも、自分の法線で最近傍を選ぶ（全探索と一致）", () => {
@@ -182,8 +187,8 @@ describe("pickCrossPoint（点の確定と他タイルへの伝播）", () => {
     pickCrossPoint("vp-ax", [7, 14, 8]);
     expect(diff.applied).toEqual([]);
     expect(unknown.applied).toEqual([]);
-    expect(tileStatusFor("cor")).toEqual({ kind: "foreign", samePatient: true });
-    expect(tileStatusFor("sag")).toEqual({ kind: "foreign", samePatient: true });
+    expect(tileStatusFor("cor")).toEqual({ kind: "foreign", samePatient: true, reason: "none" });
+    expect(tileStatusFor("sag")).toEqual({ kind: "foreign", samePatient: true, reason: "none" });
   });
 
   it("指したタイルの FrameOfReference が不明なら、点を作らない", () => {
@@ -227,5 +232,72 @@ describe("pickCrossPoint（点の確定と他タイルへの伝播）", () => {
     pickCrossPoint("vp-ax", [7, 14, 8]);
     ax.unregister();
     expect(getCrossPoint()).toBeNull();
+  });
+});
+
+/** 並進だけの変換 fixed → moving（z に +dz）。 */
+const shiftZ = (dz: number) =>
+  linearTransform(Float64Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, dz, 0, 0, 0, 1]));
+
+describe("位置合わせをまたぐ点（段 2）", () => {
+  it("fixed（FOR1）で指すと、moving（FOR2）は変換後の座標のスライスへ移り、印は via=record の on", () => {
+    replaceRegistry([{ fixedFor: "FOR1", movingFor: "FOR2", transform: shiftZ(10), source: "record", stamp: "2026" }]);
+    tile("ax", "P1", "FOR1", axial(20, 0, 2, 4), true); // 表示は z=8
+    const mv = tile("mv", "P1", "FOR2", axial(30, 0, 2, 0), true);
+    pickCrossPoint("vp-ax", [3, 4, 8]);
+    expect(getCrossPoint()!.p).toEqual([3, 4, 8]); // 保持する点は指したタイルの座標系のまま
+    expect(mv.applied).toEqual([9]); // z=8+10=18 → 添字 9（独立計算）
+    expect(tileStatusFor("mv")).toEqual({ kind: "on", via: "record" });
+    expect(tileStatusFor("ax")).toEqual({ kind: "on" }); // 同じ座標系の印は via が付かない
+  });
+  it("moving で指すと、fixed へは逆変換で写る（向きの取り違えがあれば添字が変わる）", () => {
+    replaceRegistry([{ fixedFor: "FOR1", movingFor: "FOR2", transform: shiftZ(10), source: "sro", stamp: "2026" }]);
+    const fx = tile("fx", "P1", "FOR1", axial(20, 0, 2, 0), true);
+    tile("mv", "P1", "FOR2", axial(30, 0, 2, 9), true); // 表示は z=18
+    pickCrossPoint("vp-mv", [0, 0, 18]);
+    expect(fx.applied).toEqual([4]); // 18−10=8 → 添字 4
+    expect(tileStatusFor("fx")).toEqual({ kind: "on", via: "sro" });
+  });
+  it("Sync OFF の moving は動かず、面外の距離が via つきで出る", () => {
+    replaceRegistry([{ fixedFor: "FOR1", movingFor: "FOR2", transform: shiftZ(10), source: "record", stamp: "2026" }]);
+    tile("ax", "P1", "FOR1", axial(20, 0, 2, 4), true);
+    const mv = tile("mv", "P1", "FOR2", axial(30, 0, 2, 0), false);
+    pickCrossPoint("vp-ax", [0, 0, 8]);
+    expect(mv.applied).toEqual([]);
+    const s = tileStatusFor("mv");
+    expect(s.kind === "off" && s.via === "record" && Math.abs(s.distMm - 18) < 1e-9).toBe(true);
+  });
+  it("変換後の点が moving の範囲外なら動かず out（via つき）", () => {
+    replaceRegistry([{ fixedFor: "FOR1", movingFor: "FOR2", transform: shiftZ(100), source: "record", stamp: "2026" }]);
+    tile("ax", "P1", "FOR1", axial(20, 0, 2, 4), true);
+    const mv = tile("mv", "P1", "FOR2", axial(30, 0, 2, 0), true); // z=0..58
+    pickCrossPoint("vp-ax", [0, 0, 8]);
+    expect(mv.applied).toEqual([]);
+    expect(tileStatusFor("mv")).toEqual({ kind: "out", via: "record" });
+  });
+  it("負例: 位置合わせが無い組・記録が古い組・非剛体の逆向き・別の患者は、動かず理由つき", () => {
+    const dvf = dvfTransform(new Float32Array(24), [2, 2, 2], [0, 0, 0], [10, 10, 10]);
+    replaceRegistry(
+      [
+        { fixedFor: "FOR1", movingFor: "FOR3", transform: composeTransforms(dvf, shiftZ(0)), source: "record", stamp: "2026" },
+      ],
+      [{ fixedFor: "FOR1", movingFor: "FOR4" }],
+    );
+    const ax = tile("ax", "P1", "FOR1", axial(20, 0, 2, 4), true);
+    const none = tile("none", "P1", "FOR2", axial(20, 0, 2, 0), true);
+    const stale = tile("stale", "P1", "FOR4", axial(20, 0, 2, 0), true);
+    const dv = tile("dv", "P1", "FOR3", axial(20, 0, 2, 0), true);
+    const other = tile("other", "P2", "FOR1", axial(20, 0, 2, 0), true);
+    pickCrossPoint("vp-ax", [0, 0, 8]);
+    expect([none.applied, stale.applied, other.applied]).toEqual([[], [], []]);
+    expect(tileStatusFor("none")).toEqual({ kind: "foreign", samePatient: true, reason: "none" });
+    expect(tileStatusFor("stale")).toEqual({ kind: "foreign", samePatient: true, reason: "stale" });
+    expect(tileStatusFor("other")).toEqual({ kind: "foreign", samePatient: false });
+    expect(dv.applied).toEqual([4]); // 順方向（FOR1 → FOR3）は写せる（変位 0 なので同じ z）
+    // 逆向き: FOR3 側で指すと FOR1 へは写せない
+    ax.applied.length = 0;
+    pickCrossPoint("vp-dv", [0, 0, 8]);
+    expect(ax.applied).toEqual([]);
+    expect(tileStatusFor("ax")).toEqual({ kind: "foreign", samePatient: true, reason: "noInverse" });
   });
 });
