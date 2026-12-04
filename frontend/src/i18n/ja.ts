@@ -2720,6 +2720,7 @@ export const ja: Record<string, string> = {
   "lutEditor.userApplyFailed": "この LUT を適用できません",
   "lutEditor.paletteAuto": "帯として扱う",
   "lutEditor.paletteAutoHint": "色の点の位置を捨てて、帯の中点が色の中心になる方式に戻します（色の位置は近似になります）",
+  "lutEditor.paletteVertHint": "左の色帯: カーブの高さ → 色（カーブの縦軸と同じ高さ。上が高い）",
   "lutEditor.stampInterval": "はめ込む区間: {{from}} 〜 {{to}}",
   "lutEditor.stampDiscard": "破棄",
   "lutEditor.stampApply": "はめ込む",

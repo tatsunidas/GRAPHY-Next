@@ -243,6 +243,29 @@ async function main(): Promise<void> {
     check(/HU/.test(await main.getByTestId("lut-editor").innerText()), "単位が HU と出る（RescaleType の無い CT はモダリティ既定で解決）");
     check((await main.getByTestId("lut-save-axis").inputValue()) === "absolute", "保存の既定は絶対値（単位があるので）");
 
+    // ── 縦の色帯（トーンカーブ）: カーブの縦軸と同じ高さに並ぶ。上が高い。操作は実マウス ──
+    {
+      const pal = main.getByTestId("lut-editor-palette");
+      const cvs = main.getByTestId("lut-editor-canvas");
+      const pb = (await pal.boundingBox())!;
+      const cb = (await cvs.boundingBox())!;
+      check((await pal.getAttribute("data-axis")) === "vertical", "2D（トーンカーブ）: 色帯は縦");
+      check(Math.abs(pb.y - cb.y) < 1 && Math.abs(pb.height - cb.height) < 1 && pb.x + pb.width <= cb.x + 1, "縦の色帯は、カーブの canvas の左隣で、同じ高さに並ぶ", { pb, cb });
+      await main.screenshot({ path: path.join(OUT_DIR, "2d-vertical-palette.png") });
+      const st2d = async () => JSON.parse((await main.getByTestId("lut-editor-state").textContent()) ?? "{}");
+      const s0 = await st2d();
+      const b0v = (s0.bounds as number[]).slice();
+      // 値 v の画面の高さ: カーブの縦軸（PY）と同じ。y = 0..1 ↔ lo..hi
+      const vyPx = (v: number) => PY((v - lo) / (hi - lo));
+      const k = 3;
+      await dragOn(main, "lut-editor-palette", [20, vyPx(b0v[k])], [20, vyPx(b0v[k]) - 15]); // 画面で 15px 上へ（隣の境界までは 127 = 約 26px）
+      const s1 = await st2d();
+      const moveV = (15 / 204) * (hi - lo);
+      check(Math.abs((s1.bounds[k] as number) - b0v[k] - moveV) < moveV * 0.05 && (s1.bounds as number[]).every((v, j) => j === k || Math.abs(v - b0v[j]) < 1e-9), `縦の色帯の境界を上へドラッグすると、その境界だけが増える（+${moveV.toFixed(1)}）`, { b0: b0v[k], b1: s1.bounds[k] });
+      await main.getByTestId("lut-undo").click();
+      const s2 = await st2d();
+      check(JSON.stringify(s2.bounds) === JSON.stringify(b0v), "元に戻す（以降の検査のため）");
+    }
     // 既定は折れ線（恒等の 2 点）。曲線を 0 にしてから、矩形 [lo+300, lo+700] をはめ込む
     check((await main.getByTestId("lut-editor-state").textContent())?.includes('"tool":"curve"') === true, "既定の道具は折れ線");
     await zeroCurve(main, lo, hi);

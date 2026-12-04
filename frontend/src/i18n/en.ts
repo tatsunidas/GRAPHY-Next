@@ -2731,6 +2731,7 @@ export const en: Record<string, string> = {
   "lutEditor.userApplyFailed": "Cannot apply this LUT",
   "lutEditor.paletteAuto": "Treat as bands",
   "lutEditor.paletteAutoHint": "Drop the exact color positions and use band midpoints as the color centers (positions become approximate)",
+  "lutEditor.paletteVertHint": "Left strip: curve height → color (aligned with the curve's vertical axis; top = high)",
   "lutEditor.stampInterval": "Interval: {{from}} – {{to}}",
   "lutEditor.stampDiscard": "Discard",
   "lutEditor.stampApply": "Fit in",
