@@ -267,5 +267,32 @@ describe("LutDialog の詳細設定", () => {
     expect((same.lut.shapes[0] as PointsShape).pts[0].x).toBe(-1000); // 数値のまま
     expect((same.lut.shapes[0] as PointsShape).pts[1].x).toBe(3000);
   });
+
+  it("エディタで別の単位の LUT を開く: 作った範囲 → いまの範囲（-200〜800）へ換算して開き、注記が出る。単位が同じ・相対値は注記なし", async () => {
+    await open(true);
+    await click(q("lut-tab-advanced"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    const sel = q("lut-edit-select") as HTMLSelectElement;
+    const choose = async (v: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(sel, v);
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    };
+    await choose("abs00001"); // BQML（作成した範囲 0〜90000）→ 適用先は HU（-200〜800）
+    expect(q("lut-edit-converted-note")).not.toBeNull();
+    expect((q("lut-field-point-x") as HTMLInputElement).value).toBe("-200"); // 先頭の点（作成範囲の下端）→ 適用先の下端
+    await choose("abs00002"); // HU（作成した範囲 -1000〜3000）: 同じ単位 → そのまま（-1000）
+    expect(q("lut-edit-converted-note")).toBeNull();
+    expect((q("lut-field-point-x") as HTMLInputElement).value).toBe("-1000");
+    await choose("rel00001"); // 相対値 → 範囲（-200）へ伸ばす。注記なし
+    expect(q("lut-edit-converted-note")).toBeNull();
+    expect((q("lut-field-point-x") as HTMLInputElement).value).toBe("-200");
+  });
 });
 

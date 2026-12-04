@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { LutContext } from "./lutContext";
 import { LutProfileEditor } from "./LutProfileEditor";
-import { grayPalette, paletteFromLut, resolveAbsolute, type UserLut } from "./lutProfile";
+import { grayPalette, paletteFromLut, resolveForTarget, type UserLut } from "./lutProfile";
 import { useUserLuts } from "./userLutStore";
 
 export interface LutAdvancedConfig {
@@ -76,10 +76,15 @@ export function LutAdvancedPane({ config }: { config: LutAdvancedConfig }) {
     [],
   );
 
-  const initial = useMemo(() => {
+  // 編集する LUT を、いまの範囲・単位に合わせて開く。単位が違う絶対値の LUT は、作った範囲 → いまの範囲へ換算して開く
+  // （換算しないと、HU の値が Bq/ml の値として開かれ、別名で保存すると単位ラベルだけが付け替わる）
+  const { initial, converted } = useMemo(() => {
     const u = userLuts.find((l) => l.id === editId);
-    if (u && ctx) return resolveAbsolute(u, ctx.lo, ctx.hi, ctx.unit);
-    return editId === "" ? (config.current ?? undefined) : undefined;
+    if (u && ctx) {
+      const r = resolveForTarget(u, ctx.lo, ctx.hi, ctx.unit);
+      return { initial: r.lut, converted: r.converted };
+    }
+    return { initial: editId === "" ? (config.current ?? undefined) : undefined, converted: false };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editId, userLuts, ctx]);
 
@@ -112,6 +117,11 @@ export function LutAdvancedPane({ config }: { config: LutAdvancedConfig }) {
           ))}
         </select>
       </div>
+      {converted && (
+        <div data-testid="lut-edit-converted-note" style={{ ...muted, marginBottom: 6 }}>
+          {t("lutEditor.unitConvertedNote")}
+        </div>
+      )}
       {state === "loading" && (
         <div style={muted} data-testid="lut-advanced-loading">
           {t("lutEditor.loading")}

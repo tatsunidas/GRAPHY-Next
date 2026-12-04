@@ -2760,6 +2760,7 @@ export const en: Record<string, string> = {
   "lutEditor.userGroup": "My LUTs",
   "lutEditor.userNoUnit": "no unit",
   "lutEditor.userRelative": "relative",
+  "lutEditor.unitConvertedNote": "This LUT has a different unit, so it was rescaled from its original range to the current range (positions keep their fraction of the range).",
   "lutEditor.userDelete": "Delete",
   "lutEditor.tabPresets": "Presets",
   "lutEditor.tabAdvanced": "Advanced",
