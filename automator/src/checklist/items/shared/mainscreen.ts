@@ -1,5 +1,5 @@
 import type { ChecklistItem } from "../../types.js";
-import { waitForMainScreenReady, selectFirstStudy } from "./helpers.js";
+import { waitForMainScreenReady, selectFirstStudy, checkFirstStudy } from "./helpers.js";
 
 export const mainscreenItems: ChecklistItem[] = [
   {
@@ -45,12 +45,13 @@ export const mainscreenItems: ChecklistItem[] = [
     category: "02-mainscreen",
     modes: ["desktop", "web"],
     requiresHuman: false,
-    // File > Send はスタディ未選択だと window.alert で拒否される仕様のため、事前選択が要る。
+    // File > Send はスタディ未チェックだと window.alert で拒否される仕様のため、事前にチェックが要る。
     dependsOnFixtures: ["ct-basic"],
     async run(ctx) {
       const { driver, recorder } = ctx;
       const page = driver.page;
       await selectFirstStudy(page, recorder);
+      await checkFirstStudy(page, recorder); // 送信の対象は行頭でチェックしたスタディ（選択だけでは開かない）
 
       // 各トップレベルメニューが開き、1件以上の項目を持つことを確認する（土台検証）。
       const menuIds = ["file", "function", "image", "system", "help"];

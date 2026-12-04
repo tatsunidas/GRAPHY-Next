@@ -23,8 +23,10 @@ import { DicomDate } from "../i18n/dateFormat";
 
 import { backdropClose } from "../ui/backdropClose";
 /**
- * DICOM Send: MainScreen で選択中のスタディ<b>の患者</b>のスタディ/シリーズをツリー表示し、
- * 選択シリーズをリモート AE へ C-STORE（DICOM Send）する。
+ * DICOM Send: MainScreen の一覧で行頭を<b>チェックしたスタディ</b>の患者の過去の全スタディ/シリーズをツリー表示し、
+ * 選択シリーズをリモート AE へ C-STORE（DICOM Send）する。行を選択（クリック）しただけでは対象にならない。
+ * 開いた時に選択済みなのは、チェックしたスタディの全シリーズだけ。過去分やほかのシリーズはツリーで足し引きできる
+ * （Export と同じ。チェックが 0 件のときは MainScreen 側で案内を出し、本ダイアログを開かない）。
  *
  * 送信先は設定済みリモート AE（{@code graphy.dicom.remote-aes}）からの選択、または手動入力
  * （AE タイトル / ホスト / ポート / TLS）。送信前に C-ECHO で疎通確認できる。
@@ -33,16 +35,18 @@ import { backdropClose } from "../ui/backdropClose";
 export function SendDialog({
   open,
   onClose,
-  study,
+  studies: targets,
 }: {
   open: boolean;
   onClose: () => void;
-  study: Study | null;
+  /** 一覧でチェックしたスタディ。 */
+  studies: Study[];
 }) {
   const { t } = useI18n();
 
   // 対象患者のスタディ/シリーズツリー（ExportDialog と同構造）
   const [studies, setStudies] = useState<Study[] | null>(null);
+  const [seriesLoading, setSeriesLoading] = useState(false);
   const [seriesByStudy, setSeriesByStudy] = useState<Map<string, Series[]>>(new Map());
   const [expandedStudies, setExpandedStudies] = useState<Set<string>>(new Set());
   const [checkedSeries, setCheckedSeries] = useState<Set<string>>(new Set());
@@ -66,57 +70,80 @@ export function SendDialog({
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
-  const patientId = study?.patientId ?? null;
-  const patientName = study?.patientName ?? null;
+  const patientKeys = new Set(targets.map((s) => `${s.patientId ?? ""}\u0000${s.patientName ?? ""}`));
+  const patientId = targets[0]?.patientId ?? null;
+  const patientName = targets[0]?.patientName ?? null;
+  const targetKey = targets.map((s) => s.studyInstanceUid).join("|");
 
-  // 開いた時／対象患者が変わった時にツリーを初期化し、選択スタディの患者の全スタディを読み込む。
+  // 開いた時／対象が変わった時にツリーを初期化する。ツリーには、チェックしたスタディの患者の過去の全スタディを並べ、
+  // チェックしたスタディの全シリーズだけを選択済みにする（Export と同じ）。
   useEffect(() => {
-    if (!open || !patientId) return;
-    setStudies(null);
+    if (!open || targets.length === 0) return;
+    setStudies(targets);
     setSeriesByStudy(new Map());
-    setExpandedStudies(new Set());
+    setExpandedStudies(new Set(targets.length === 1 ? [targets[0].studyInstanceUid] : []));
     setCheckedSeries(new Set());
     setKeyImageCounts(new Map());
     setKeyImagesOnly(false);
     seriesStudy.current = new Map();
     setError(null);
     setInfo(null);
+    setSeriesLoading(true);
 
     let cancelled = false;
-    fetchStudiesOfPatient(patientId)
-      .then(async (sts) => {
-        if (cancelled) return;
-        setStudies(sts);
-        Promise.all(
-          sts.map((s) =>
-            fetchSendKeyImages(s.studyInstanceUid)
-              .then((r) => [s.studyInstanceUid, r.keyImages] as const)
-              .catch(() => [s.studyInstanceUid, 0] as const),
-          ),
-        ).then((rows) => {
-          if (!cancelled) setKeyImageCounts(new Map(rows));
-        });
-        // 選択中スタディは展開＋全シリーズ初期チェック（その場で送信できる状態にする）。
-        if (study) {
-          try {
-            const series = await fetchSeries(study.studyInstanceUid);
-            if (cancelled) return;
-            for (const s of series) seriesStudy.current.set(s.seriesInstanceUid, study.studyInstanceUid);
-            setSeriesByStudy((m) => new Map(m).set(study.studyInstanceUid, series));
-            setExpandedStudies(new Set([study.studyInstanceUid]));
-            setCheckedSeries(new Set(series.map((s) => s.seriesInstanceUid)));
-          } catch {
-            // 先読み失敗は無視（展開時に再取得される）
-          }
+    void (async () => {
+      const errors: string[] = [];
+      const patientIds = Array.from(new Set(targets.map((s) => s.patientId ?? "")));
+      const found = await Promise.allSettled(patientIds.map((pid) => fetchStudiesOfPatient(pid)));
+      if (cancelled) return;
+      const all = new Map<string, Study>();
+      for (const st of targets) all.set(st.studyInstanceUid, st);
+      found.forEach((r, i) => {
+        if (r.status === "fulfilled") {
+          for (const st of r.value) if (!all.has(st.studyInstanceUid)) all.set(st.studyInstanceUid, st);
+        } else {
+          errors.push(`${patientIds[i] || "—"}: ${String(r.reason)}`);
         }
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) setError(String(e));
       });
+      const list = Array.from(all.values()).sort((a, b) => (b.studyDate ?? "").localeCompare(a.studyDate ?? ""));
+      setStudies(list);
+      // 「キー画像のみ」を選べるかの判定用に、ツリーに並べた全スタディの数を取る（過去分を選んだときも効く）。
+      void Promise.all(
+        list.map((s) =>
+          fetchSendKeyImages(s.studyInstanceUid)
+            .then((r) => [s.studyInstanceUid, r.keyImages] as const)
+            .catch(() => [s.studyInstanceUid, 0] as const),
+        ),
+      ).then((rows) => {
+        if (!cancelled) setKeyImageCounts(new Map(rows));
+      });
+
+      const results = await Promise.allSettled(targets.map((st) => fetchSeries(st.studyInstanceUid)));
+      if (cancelled) return;
+      const byStudy = new Map<string, Series[]>();
+      const checkedAll = new Set<string>();
+      results.forEach((r, i) => {
+        const uid = targets[i].studyInstanceUid;
+        if (r.status === "fulfilled") {
+          byStudy.set(uid, r.value);
+          for (const se of r.value) {
+            seriesStudy.current.set(se.seriesInstanceUid, uid);
+            checkedAll.add(se.seriesInstanceUid);
+          }
+        } else {
+          errors.push(`${targets[i].patientId ?? ""} ${targets[i].studyDescription ?? uid}: ${String(r.reason)}`);
+        }
+      });
+      setSeriesByStudy(byStudy);
+      setCheckedSeries(checkedAll);
+      if (errors.length > 0) setError(errors.join("\n"));
+      setSeriesLoading(false);
+    })();
     return () => {
       cancelled = true;
     };
-  }, [open, patientId, study]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, targetKey]);
 
   // 設定済みリモート AE の読み込み（ダイアログを開くたび）。
   useEffect(() => {
@@ -295,10 +322,16 @@ export function SendDialog({
           </button>
         </div>
 
-        {/* 対象患者ヘッダ */}
-        <div style={patientBar}>
-          <span style={{ fontWeight: 700 }}>{patientName || "—"}</span>
-          <span style={{ color: "#8a98a6", fontSize: 12 }}> {patientId}</span>
+        {/* 対象ヘッダ（患者が 1 人なら名前と ID、複数なら件数） */}
+        <div style={patientBar} data-testid="send-target-header">
+          {patientKeys.size <= 1 ? (
+            <>
+              <span style={{ fontWeight: 700 }}>{patientName || "—"}</span>
+              <span style={{ color: "#8a98a6", fontSize: 12 }}> {patientId}</span>
+            </>
+          ) : (
+            <span style={{ fontWeight: 700 }}>{t("export.patients", { patients: patientKeys.size, studies: studies?.length ?? targets.length })}</span>
+          )}
         </div>
 
         {/* スタディ/シリーズツリー */}
@@ -315,7 +348,7 @@ export function SendDialog({
                   <button style={expander} onClick={() => void toggleExpand(st.studyInstanceUid)} aria-label="expand">
                     {expanded ? "▾" : "▸"}
                   </button>
-                  <TriCheckbox state={cstate} onChange={() => void toggleStudy(st.studyInstanceUid)} />
+                  <TriCheckbox state={cstate} onChange={() => void toggleStudy(st.studyInstanceUid)} testId={`send-study-check-${st.studyInstanceUid}`} />
                   <span style={{ cursor: "pointer" }} onClick={() => void toggleExpand(st.studyInstanceUid)}>
                     {st.studyDate ? <DicomDate value={st.studyDate} /> : "—"} / {st.studyDescription || "—"}
                     <span style={{ color: "#8a98a6", fontSize: 11 }}>
@@ -363,11 +396,11 @@ export function SendDialog({
           </div>
           <div style={destRow}>
             <label style={destLabel}>{t("send.aeTitle")}</label>
-            <input value={aeTitle} onChange={(e) => { setAeTitle(e.target.value); setSelectedAe(""); }} style={input} placeholder="AET" />
+            <input data-testid="send-ae-title" value={aeTitle} onChange={(e) => { setAeTitle(e.target.value); setSelectedAe(""); }} style={input} placeholder="AET" />
             <label style={{ ...destLabel, marginLeft: 8 }}>{t("send.host")}</label>
-            <input value={host} onChange={(e) => { setHost(e.target.value); setSelectedAe(""); }} style={{ ...input, flex: 2 }} placeholder="host" />
+            <input data-testid="send-host" value={host} onChange={(e) => { setHost(e.target.value); setSelectedAe(""); }} style={{ ...input, flex: 2 }} placeholder="host" />
             <label style={{ ...destLabel, marginLeft: 8 }}>{t("send.port")}</label>
-            <input value={port} onChange={(e) => { setPort(e.target.value); setSelectedAe(""); }} style={{ ...input, width: 70, flex: "none" }} placeholder="104" />
+            <input data-testid="send-port" value={port} onChange={(e) => { setPort(e.target.value); setSelectedAe(""); }} style={{ ...input, width: 70, flex: "none" }} placeholder="104" />
             <label style={{ ...opt, marginLeft: 8 }}>
               <input type="checkbox" checked={tls} onChange={(e) => setTls(e.target.checked)} />
               {t("send.tls")}
@@ -419,11 +452,12 @@ export function SendDialog({
             {info && <div style={{ color: "#2e5d27", fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{info}</div>}
             {error && <div style={{ color: "#b00020", fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{error}</div>}
           </div>
-          <span style={{ fontSize: 12, color: "#556" }}>{t("export.selectedCount", { count: selectedSeriesCount })}</span>
+          <span style={{ fontSize: 12, color: "#556" }}>{seriesLoading ? t("common.loading") : t("export.targetCount", { studies: checkedStudies.size, count: selectedSeriesCount })}</span>
           <button onClick={onClose} style={btn}>
             {t("common.close")}
           </button>
           <button
+            data-testid="send-run"
             onClick={run}
             disabled={!canSend}
             style={{

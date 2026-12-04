@@ -55,3 +55,14 @@ export async function openFirstSeriesInViewer(page: Page, recorder: StepRecorder
   // cornerstone のレンダリング完了を待つ（初期ロード猶予）。
   await page.waitForTimeout(1500);
 }
+
+/**
+ * 先頭スタディの行頭をチェックする。匿名化・エクスポート・送信の対象は、一覧で**チェックしたスタディ**だけ
+ * （2026-12-04。行を選択しただけでは対象にならず、開けない）。`selectFirstStudy` のあとに呼ぶ。
+ */
+export async function checkFirstStudy(page: Page, recorder: StepRecorder): Promise<void> {
+  const testId = await page.locator('[data-testid^="study-row-"]').first().getAttribute("data-testid");
+  const uid = (testId ?? "").replace("study-row-", "");
+  await page.getByTestId(`study-check-${uid}`).check();
+  recorder.step("先頭スタディの行頭をチェック（匿名化・エクスポート・送信の対象）");
+}

@@ -1,0 +1,104 @@
+// @vitest-environment jsdom
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+// 送信画面の DOM の煙テスト: 対象は「一覧でチェックしたスタディ」。チェックした分の全シリーズが選択済みで、
+// 過去分は未選択のまま並び、足し引きできる。本体の API は fetch の偽物で渡す。
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { I18nProvider } from "../i18n/i18n";
+import type { Study } from "../api";
+import { SendDialog } from "./SendDialog";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const STUDY = {
+  studyInstanceUid: "1.2.3", patientId: "P1", patientName: "N", studyDate: "20261122",
+  studyDescription: null, modality: "CT", numberOfInstances: 1,
+} as unknown as Study;
+const STUDY_OLD = { ...STUDY, studyInstanceUid: "1.2.0", studyDate: "20251122" } as unknown as Study; // P1 の 1 年前
+const STUDY_B = { ...STUDY, studyInstanceUid: "1.2.4", patientId: "P2", patientName: "M" } as unknown as Study;
+
+let host: HTMLElement;
+let root: Root;
+let posted: { selections: { studyUid: string; seriesUids: string[] }[] } | null = null;
+
+const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code, headers: { "content-type": "application/json" } });
+function fakeHost(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const url = new URL(String(input), "http://x");
+  if (url.pathname === "/api/studies") return Promise.resolve(json([STUDY, STUDY_B, STUDY_OLD]));
+  if (/^\/api\/studies\/[^/]+\/series$/.test(url.pathname))
+    return Promise.resolve(json([
+      { seriesInstanceUid: `${url.pathname.split("/")[3]}.1`, modality: "CT", seriesNumber: 1, seriesDescription: "a", numberOfInstances: 1 },
+      { seriesInstanceUid: `${url.pathname.split("/")[3]}.2`, modality: "CT", seriesNumber: 2, seriesDescription: "b", numberOfInstances: 1 },
+    ]));
+  if (url.pathname === "/api/dicom/remote-aes") return Promise.resolve(json([{ aeTitle: "DEST", host: "127.0.0.1", port: 11112, tls: false }]));
+  if (url.pathname === "/api/dicom/send/key-images") return Promise.resolve(json({ keyImages: 0, keyObjects: 0 }));
+  if (url.pathname === "/api/dicom/send" && init?.method === "POST") {
+    posted = JSON.parse(String(init.body));
+    return Promise.resolve(json({ total: 1, sent: 1, failed: 0, messages: [] }));
+  }
+  return Promise.resolve(json({ message: "unexpected " + url.pathname }, 404));
+}
+
+const render = (studies: Study[]) =>
+  act(async () => {
+    root.render(createElement(I18nProvider, null, createElement(SendDialog, { open: true, onClose: () => {}, studies })));
+  });
+const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+const run = async () => {
+  await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="send-run"]')!.click(); });
+  await flush();
+};
+
+beforeEach(() => {
+  posted = null;
+  vi.stubGlobal("fetch", fakeHost);
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+describe("SendDialog の対象", () => {
+  it("チェックした 2 スタディ（2 患者）の全シリーズが選択済みで、両方が送られる", async () => {
+    await render([STUDY, STUDY_B]);
+    await flush();
+    expect(host.querySelector('[data-testid="send-target-header"]')?.textContent).toContain("Patients: 2 / studies: 3");
+    expect(host.textContent).toContain("Target — studies: 2 / series: 4");
+    await run();
+    expect(posted?.selections.map((x) => x.studyUid).sort()).toEqual(["1.2.3", "1.2.4"]);
+    expect(posted?.selections.every((x) => x.seriesUids.length === 2)).toBe(true);
+  });
+
+  it("過去分は既定で未選択で並び、チェックを入れると送られる", async () => {
+    await render([STUDY]);
+    await flush();
+    const old = host.querySelector<HTMLInputElement>('[data-testid="send-study-check-1.2.0"]');
+    expect(old).not.toBeNull();
+    expect(old!.checked).toBe(false);
+    expect(host.querySelector<HTMLInputElement>('[data-testid="send-study-check-1.2.3"]')!.checked).toBe(true);
+    await act(async () => { old!.click(); });
+    await flush();
+    expect(host.textContent).toContain("Target — studies: 2 / series: 4");
+    await run();
+    expect(posted?.selections.map((x) => x.studyUid).sort()).toEqual(["1.2.0", "1.2.3"]);
+  });
+
+  it("シリーズを 1 つ外すと、その分だけ送られない", async () => {
+    await render([STUDY]); // 1 件なら展開済み
+    await flush();
+    const seriesBox = Array.from(host.querySelectorAll<HTMLInputElement>("label input[type=checkbox]")).find((b) => b.checked && !b.disabled && b.closest("label")?.textContent?.includes("#1"))!;
+    await act(async () => { seriesBox.click(); });
+    expect(host.textContent).toContain("Target — studies: 1 / series: 1");
+    await run();
+    expect(posted?.selections).toEqual([{ studyUid: "1.2.3", seriesUids: ["1.2.3.2"] }]);
+  });
+});

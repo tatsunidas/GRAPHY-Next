@@ -3952,7 +3952,7 @@ export const ja: Record<string, string> = {
   "export.cancelled": "中止しました。書きかけの出力は削除しました。",
   "export.failed": "エクスポートに失敗しました: {{error}}",
   "export.notify.title": "GRAPHY エクスポート",
-  "export.selectedCount": "選択シリーズ: {{count}}",
+  "send.noChecked": "対象のスタディがありません。一覧の左端のチェックボックスで送信するスタディを選んでください（行を選択しただけでは対象になりません。一覧の全選択は表示中の頁の分だけです）。",
   "export.targetCount": "対象: {{studies}} スタディ / {{count}} シリーズ",
   "export.patients": "{{patients}} 患者・{{studies}} スタディ",
   "export.noChecked": "対象のスタディがありません。一覧の左端のチェックボックスでエクスポートするスタディを選んでください（行を選択しただけでは対象になりません。一覧の全選択は表示中の頁の分だけです）。",
