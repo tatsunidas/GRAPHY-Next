@@ -442,6 +442,31 @@ async function main(): Promise<void> {
         await v3d.getByTestId("lut-dialog").waitFor({ state: "visible", timeout: 10_000 });
         await v3d.getByTestId("lut-editor").waitFor({ state: "visible", timeout: 15_000 });
         check(true, "「不透明度カーブ…」から詳細設定のエディタが直接開く");
+        // 詳細設定から開いたあと Presets タブへ切り替えても、各行のカラーバーが出る（遅延ロードの observer が張られる）
+        {
+          await v3d.getByTestId("lut-tab-presets").click();
+          await v3d.locator('[data-lut="Jet"] canvas').first().waitFor({ state: "attached", timeout: 15_000 }).catch(() => undefined);
+          await v3d.waitForTimeout(1500);
+          const names: string[] = await (await fetch(`http://localhost:${driver.ports.http}/api/luts`)).json();
+          const pick = ["Jet", names.find((n) => n !== "Jet" && n !== "Grayscale") ?? "Jet", names[names.length - 1]];
+          for (const nm of [...new Set(pick)]) {
+            const want = await (await fetch(`http://localhost:${driver.ports.http}/api/luts/${encodeURIComponent(nm)}`)).json();
+            // 一覧は遅延ロード（見えた行だけ）。その行までスクロールして、読まれるのを待つ
+            await v3d.evaluate((n) => document.querySelector(`[data-lut="${n}"]`)?.scrollIntoView({ block: "center" }), nm);
+            await v3d.waitForTimeout(1200);
+            const got: number[] | null = await v3d.evaluate((n) => {
+              const c = document.querySelector(`[data-lut="${n}"] canvas`) as HTMLCanvasElement | null;
+              if (!c) return null;
+              const d = c.getContext("2d")!.getImageData(0, 0, 256, 1).data;
+              return Array.from(d);
+            }, nm);
+            let ok = 0;
+            if (got) for (let i = 0; i < 256; i++) if (got[i * 4] === want.r[i] && got[i * 4 + 1] === want.g[i] && got[i * 4 + 2] === want.b[i] && got[i * 4 + 3] === 255) ok++;
+            check(ok === 256, `詳細設定から開いて Presets へ切り替えても、「${nm}」のカラーバーが LUT のデータどおりに出る（${ok}/256）`, { hasCanvas: !!got });
+          }
+          await v3d.getByTestId("lut-tab-advanced").click();
+          await v3d.getByTestId("lut-editor").waitFor({ state: "visible", timeout: 15_000 });
+        }
         const rg = await readRange(v3d);
         check(Math.abs(rg.lo - lo3) < 1 && Math.abs(rg.hi - hi3) < 1, "エディタの範囲 = ボリュームのスカラー範囲", { rg, lo3, hi3 });
         const same = await lut3d();

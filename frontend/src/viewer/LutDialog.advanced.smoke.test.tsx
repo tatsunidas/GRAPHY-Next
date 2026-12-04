@@ -34,10 +34,11 @@ let host: HTMLElement;
 let root: Root;
 const q = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 const click = (el: Element | null) => act(async () => void el!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+const observed: string[] = []; // 遅延ロードの observer に登録された行（data-lut）
 const applied: { lut: UserLut; range: { lo: number; hi: number } }[] = [];
 const ctx = { lo: -200, hi: 800, unit: "HU", histogram: { counts: Array(256).fill(1), min: -200, max: 800 }, slices: 1 };
 
-async function open(withAdvanced: boolean) {
+async function open(withAdvanced: boolean, initialTab?: "presets" | "advanced") {
   const onSelect = vi.fn();
   const onClose = vi.fn();
   await act(async () => {
@@ -47,6 +48,7 @@ async function open(withAdvanced: boolean) {
         null,
         createElement(LutDialog, {
           currentLutName: null,
+          initialTab,
           onSelect,
           onClose,
           advanced: withAdvanced
@@ -78,8 +80,11 @@ beforeEach(() => {
       get: (_t, k) => (k === "createImageData" ? () => ({ data: new Uint8ClampedArray(1024) }) : () => undefined),
       set: () => true,
     })) as never;
+  observed.length = 0;
   (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = class {
-    observe() {}
+    observe(el: Element) {
+      observed.push((el as HTMLElement).dataset.lut ?? "");
+    }
     disconnect() {}
     unobserve() {}
   };
@@ -210,4 +215,22 @@ describe("LutDialog の詳細設定", () => {
     expect(q("lut-advanced-error")).not.toBeNull();
     expect(q("lut-editor")).toBeNull();
   });
+
+  it("詳細設定のタブで開いてから Presets へ切り替えると、一覧の行が遅延ロードの observer に登録される（カラーバーが空のままにならない）", async () => {
+    await open(true, "advanced");
+    expect(q("lut-editor")).not.toBeNull();
+    expect(observed).toHaveLength(0); // 詳細設定のタブには一覧が無い
+    await click(q("lut-tab-presets"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(observed).toContain("Jet");
+    expect(observed).toContain("__gray__");
+  });
+
+  it("Presets で開く（従来）も登録される", async () => {
+    await open(true);
+    expect(observed).toContain("Jet");
+  });
 });
+
