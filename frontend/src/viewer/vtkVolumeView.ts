@@ -534,7 +534,6 @@ export function createVtkVolumeView(
   let customOpacity: VtkOpacityPoint[] | null = null;
   let presetActive = false; // VR プリセット適用中は grayscale/W-L/opacity 既定で上書きしない
   let userLut: UserLut | null = null; // 自作 LUT・VR プリセットを LUT にしたもの（presetActive も真）
-  let userLutIsPreset = false; // VR プリセット由来（モードに依らず、色＝色帯・不透明度＝カーブで当てる。従来のプリセットと同じ）
   // 全域不透明度の一律減衰（既定 1=無効）。仮想内視鏡 fly-through 中に生ボリュームを減光し、
   // マスク由来のセグメンテーション表面を見せるために使う（`fw/mask-driven-pipelines-gap-analysis.md` 課題#6）。
   let opacityScale = 1;
@@ -563,7 +562,7 @@ export function createVtkVolumeView(
   const rebuildUser = () => {
     if (!userLut) return;
     const [lo, hi] = range;
-    if (mode === "VR" || userLutIsPreset) {
+    if (mode === "VR") {
       // VR: 色 = 色帯、不透明度 = カーブ
       const c = ctfPoints3D(userLut, lo, hi);
       ctf.removeAllPoints();
@@ -1166,7 +1165,6 @@ export function createVtkVolumeView(
     },
     setUserLut(next) {
       userLut = next;
-      userLutIsPreset = false;
       if (next) {
         presetActive = true;
         customOpacity = null;
@@ -1182,14 +1180,12 @@ export function createVtkVolumeView(
     setColorLut(next) {
       lut = next;
       userLut = null;
-      userLutIsPreset = false;
       presetActive = false; // LUT 指定は grayscale/LUT 経路（preset 解除）
       rebuildColor();
       render();
     },
     applyPreset(name) {
       userLut = null;
-      userLutIsPreset = false;
       if (!name) {
         presetActive = false;
         rebuildColor();
@@ -1201,7 +1197,6 @@ export function createVtkVolumeView(
       if (!p) return;
       // 色・不透明度は LUT と同じ経路（プリセット → LUT → 色関数・不透明度関数）で当てる。LUT 設定でそのまま編集できる。
       userLut = presetToUserLut(p.color, p.opacity, name);
-      userLutIsPreset = true;
       presetActive = true;
       customOpacity = null;
       lut = null;
@@ -1224,7 +1219,6 @@ export function createVtkVolumeView(
     setOpacityPoints(points) {
       if (userLut) {
         userLut = null;
-        userLutIsPreset = false;
         presetActive = false;
         rebuildColor();
       }

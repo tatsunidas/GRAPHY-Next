@@ -882,6 +882,81 @@ async function main(): Promise<void> {
         await v3d.screenshot({ path: path.join(OUT_DIR, "3d-preset-fat-editor.png") });
         await v3d.getByTestId("lut-advanced-close").click();
         await v3d.waitForTimeout(300);
+        // ───────── VR プリセットは、モードを切り替えても外れない（VR=色＋不透明度、他=階調カーブ＋色） ─────────
+        console.log("\n[3D: プリセット × モード切替]");
+        const toneExp = (i: number, table: { x: number; c: number[] }[]) => {
+          const x = lo3 + (span3 * i) / 255;
+          const t = interp(boneOpacity.map((q) => ({ x: q.x, v: [q.o] })), x)[0]; // プリセットの不透明度カーブ = 階調カーブ
+          return interp(table.map((q) => ({ x: q.x, v: q.c })), lo3 + t * span3).map((v) => v * 255);
+        };
+        const matchTone = (label: string, a: { rgba: number[] }, table: { x: number; c: number[] }[]) => {
+          let ok = 0;
+          let worst = 0;
+          for (let i = 0; i < 256; i++) {
+            const e = toneExp(i, table);
+            const d = Math.max(...[0, 1, 2].map((k) => Math.abs(a.rgba[i * 4 + k] - e[k])));
+            worst = Math.max(worst, d);
+            if (d <= 4) ok++;
+          }
+          check(ok === 256, `${label}（${ok}/256、最大差 ${worst.toFixed(1)}）`);
+        };
+        await v3d.getByTestId("viewer3d-mode-vr").click();
+        await v3d.waitForTimeout(500);
+        await v3d.getByTestId("viewer3d-vr-preset").selectOption("CT-Bone");
+        await v3d.waitForTimeout(800);
+        const boneTable = boneColor.map((q) => ({ x: q.x, c: q.c }));
+        for (const m of ["mip", "minip", "slab", "ortho"] as const) {
+          await v3d.getByTestId(`viewer3d-mode-${m}`).click();
+          await v3d.waitForTimeout(1000);
+          matchTone(`${m.toUpperCase()}: プリセット（CT-Bone）の色が外れない（階調カーブ＝プリセットの不透明度 → プリセットの色の手計算と一致）`, (await lut3d())!, boneTable);
+          const f = await coloredFraction(v3d);
+          check(f > 0.01, `${m.toUpperCase()}: 画面に色が付く（色付きの画素 ${(f * 100).toFixed(2)}% > 1%）`);
+        }
+        await v3d.getByTestId("viewer3d-mode-vr").click();
+        await v3d.waitForTimeout(1000);
+        matchBone("VR に戻すと、プリセットの色・不透明度が手計算と一致（元に戻る）", (await lut3d())!);
+        check((await v3d.getByTestId("viewer3d-vr-preset").inputValue()) === "CT-Bone", "選択欄は CT-Bone のまま");
+
+        // 詳細設定で帯の色を変える → 3D の色が変わる（帯 2 = 中心 -16.4458 の色を緑にする。x=lo3 の色は、緑と帯 3 の補間）
+        await v3d.getByTestId("viewer3d-opacity-curve-button").click();
+        await v3d.getByTestId("lut-editor").waitFor({ state: "visible", timeout: 15_000 });
+        const palB = (await v3d.getByTestId("lut-editor-palette").boundingBox())!;
+        await v3d.mouse.click(palB.x + PX(100, lo3, hi3), palB.y + 20); // 見えている帯 2（-1520〜432）の、つかみから外れた所
+        await v3d.waitForTimeout(300);
+        check(((await v3d.getByTestId("lut-band-selected").textContent()) ?? "").includes("2/4"), "帯 2/4 が選択された");
+        await v3d.getByTestId("lut-band-color").evaluate((el) => {
+          const input = el as HTMLInputElement;
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "#00ff00");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        await v3d.waitForTimeout(600);
+        const greenTable = boneColor.map((q, k) => ({ x: q.x, c: k === 1 ? [0, 1, 0] : q.c }));
+        {
+          const a = (await lut3d())!;
+          let ok = 0;
+          for (let i = 0; i < 256; i++) {
+            const x = lo3 + (span3 * i) / 255;
+            const e = interp(greenTable.map((q) => ({ x: q.x, v: q.c })), x).map((v) => v * 255);
+            if (Math.max(...[0, 1, 2].map((k) => Math.abs(a.rgba[i * 4 + k] - e[k]))) <= 2.5) ok++;
+          }
+          check(ok === 256, `VR: 帯の色を緑に変えると、3D の色が手計算（緑の点を含む線形補間）と一致（${ok}/256）`);
+        }
+        await v3d.getByTestId("lut-advanced-close").click();
+        await v3d.waitForTimeout(300);
+        for (const m of ["mip", "slab", "ortho"] as const) {
+          await v3d.getByTestId(`viewer3d-mode-${m}`).click();
+          await v3d.waitForTimeout(1000);
+          matchTone(`${m.toUpperCase()}: 変えた色（緑）が、モードを切り替えても残る`, (await lut3d())!, greenTable);
+        }
+        // 負例: 「グレースケール（リセット）」で、色が外れる
+        await v3d.getByTestId("viewer3d-lut-button").click();
+        await v3d.locator('[data-lut="__gray__"]').click();
+        await v3d.getByTestId("lut-apply-button").click();
+        await v3d.waitForTimeout(800);
+        check((await coloredFraction(v3d)) < 0.001, "負例: グレースケール（リセット）で、色付きの画素は 0 に近い");
+        await v3d.getByTestId("viewer3d-mode-vr").click();
+        await v3d.waitForTimeout(500);
         check(styleWarnings.length === 0, `3D の操作中にコンソールの React 警告（style の併用）が出ない（${styleWarnings.length} 件）`, styleWarnings.slice(0, 2));
       }
     }
