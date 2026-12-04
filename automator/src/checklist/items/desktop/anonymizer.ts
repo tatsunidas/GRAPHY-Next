@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { ChecklistItem, RunContext } from "../../types.js";
+import type { ChecklistItem, RunContext, StepRecorder } from "../../types.js";
 import { selectFirstStudy } from "../shared/helpers.js";
 import { AUTOMATOR_ROOT } from "../../../fixtures/manifest.js";
 import { waitForAnyFile } from "../../../common/waitForFile.js";
@@ -77,6 +77,17 @@ async function runAnonymizeCopy(
   await dialog.waitFor({ state: "hidden", timeout: 5_000 });
 }
 
+/**
+ * 匿名化の対象は一覧の行頭で**チェックしたスタディだけ**（2026-12-04）。行を選択（クリック）しただけでは
+ * 対象にならないので、先頭スタディの行頭をチェックする。
+ */
+async function checkFirstStudy(page: import("@playwright/test").Page, recorder: StepRecorder): Promise<void> {
+  const testId = await page.locator('[data-testid^="study-row-"]').first().getAttribute("data-testid");
+  const uid = (testId ?? "").replace("study-row-", "");
+  await page.getByTestId(`study-check-${uid}`).check();
+  recorder.step("先頭スタディの行頭をチェック（匿名化の対象）");
+}
+
 /** 指定PatientIDで検索し、対応するスタディ行が見つかるかを返す。 */
 async function findStudyByPatientId(ctx: RunContext, patientId: string): Promise<boolean> {
   const page = ctx.driver.page;
@@ -97,6 +108,7 @@ export const anonymizerItems: ChecklistItem[] = [
     async run(ctx: RunContext) {
       const { recorder } = ctx;
       await selectFirstStudy(ctx.driver.page, recorder);
+      await checkFirstStudy(ctx.driver.page, recorder);
 
       const originalPatientId = await firstStudyPatientId(ctx.driver.page);
       recorder.step("匿名化前の先頭スタディの PatientID を記録", { originalPatientId });
@@ -140,6 +152,7 @@ export const anonymizerItems: ChecklistItem[] = [
     async run(ctx: RunContext) {
       const { recorder } = ctx;
       await selectFirstStudy(ctx.driver.page, recorder);
+      await checkFirstStudy(ctx.driver.page, recorder);
 
       const newId = "ANON_ITEM02";
       const destDir = path.join(AUTOMATOR_ROOT, ".results", `anon-out-${Date.now()}`);
@@ -174,6 +187,7 @@ export const anonymizerItems: ChecklistItem[] = [
       const { driver, recorder } = ctx;
       const page = driver.page;
       await selectFirstStudy(page, recorder);
+      await checkFirstStudy(page, recorder);
 
       await page.getByTestId("toolbar-anonymizer-btn").click();
       const dialog = page.getByTestId("anonymizer-dialog");

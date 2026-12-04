@@ -71,6 +71,8 @@ async function openDialog(page: Page, sourceUid: string): Promise<void> {
   await dates.nth(1).fill("");
   await page.getByTestId("search-submit-button").click();
   await page.getByTestId(`study-row-${sourceUid}`).click();
+  // 匿名化の対象は行頭でチェックしたスタディだけ（2026-12-04。選択しただけでは対象にならない）。
+  await page.getByTestId(`study-check-${sourceUid}`).check();
   await page.getByRole("button", { name: "匿名化", exact: true }).click();
   await page.getByTestId("anonymizer-dialog").waitFor({ state: "visible", timeout: 15_000 });
 }
