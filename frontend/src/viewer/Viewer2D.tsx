@@ -812,6 +812,7 @@ export function Viewer2D({
     return subscribeRoiStats(() => recomputeRoiStatRowsRef.current());
   }, [recomputeRoiStatRows, statsDisplay, imageIndex, stackKey]);
 
+  // （未検証: ThickSlab も同じ構造で、すでに選択中の ROI ツールが残る可能性がある。ここでは断面だけを扱う。）
   // 断面（再構成）に入った時点で、選択中の ROI・計測・ブラシ系ツールを W/L に戻す。
   // 「ツールを選ぶ」操作は断面中ブロックされるが、すでに選ばれているツールは残り、断面の上に ROI が作れてしまう
   // （実機で 2 件作れた）。画面のツールバーの強調も揃うよう、Pan と同じく requestTool 経由で切り替える。

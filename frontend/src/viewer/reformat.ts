@@ -23,6 +23,15 @@
  * <h3>可否</h3>
  * {@link reformatAvailability} は**許可リスト方式**（確認済みの形だけ有効、不明は無効＋理由）。
  * 断面を黙って誤って出すより、出さない方が安全なため（`seriesRenderable` の fail-open と逆）。
+ *
+ * <h3>未決・未達（段 1 時点）</h3>
+ * - 【未決】向き・位置（IPP・IOP）が Enhanced の機能グループの中にしか無い、1 SOP＝1 フレームの 3D 撮像は、
+ *   バックエンドの従来経路（`SeriesLayoutAssembler`）が最上位のタグしか読まず、レイアウトにも Cornerstone の
+ *   メタデータにも向きが入らないため `noGeometry` で無効にしている。バックエンドで機能グループの幾何を読ませるかは
+ *   スタックの並び・座標同期にも効くので別件で判断する。最上位にも IPP・IOP がある同形式は有効（実アプリで検査済み）。
+ * - 【対象外】時相（T）・チャンネル（C）が複数のシリーズ、Enhanced の `&frame=` 経路、PET の SUV（段 2・3）。
+ * - 【未検査】斜位取得の実データ、Windows・macOS の実機、参照線（他タイルとの両方向）、
+ *   構築中にタイルを閉じる／シリーズを替える操作、画像情報パネルへの向きの行。
  */
 import { cache, metaData, registerImageLoader, utilities as csUtils } from "@cornerstonejs/core";
 import { computePanelLayout, panelPixelToWorld, volumeCorners, type OrthoAxis, type PanelLayout } from "./orthoMpr";
@@ -121,6 +130,7 @@ export function reformatAvailability(i: ReformatAvailabilityInput): ReformatAvai
   if (!ALLOWED_MODALITIES.has(i.modality.trim().toUpperCase())) return no("modality");
   if (i.photometric.trim().toUpperCase() !== "MONOCHROME2") return no("modality");
   if (i.hasGeometry == null) return no("unknownFormat");
+  // 未決: 機能グループにだけ幾何を持つ Enhanced はここで落ちる（上の「未決・未達」を参照）。
   if (!i.hasGeometry) return no("noGeometry");
   if (i.thickSlab) return no("thickSlab");
   if (i.grid) return no("grid");
