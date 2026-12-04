@@ -69,7 +69,19 @@ import {
   type SortMode,
 } from "./seriesSort";
 import { registerSeriesCommands } from "./seriesCommands";
+import {
+  kForPoint,
+  kToDepth,
+  nativeSliceCenter,
+  nearestNativeZ,
+  pointWithDepth,
+  REFORMAT_ORIENTATIONS,
+  type ReformatOrientation,
+} from "./reformat";
+import { useReformatTile } from "./useReformatTile";
+import type { Vec3 } from "./reslice";
 import { emitToast } from "./toast";
+import { metaData } from "@cornerstonejs/core";
 import { registerSegGeometryFromLayout } from "./segMetadata";
 import { registerSliceSync, publishSlice, setSliceSyncConfig } from "./sliceSync";
 import { computeSliceSpacing } from "./imageInfo";
@@ -101,7 +113,7 @@ import { resolveImageId, sopIndex } from "./roiRestore";
 import { isInsideViewerOverlay } from "./viewerOverlay";
 import { installDebugApi, countStackSwap } from "./debugApi";
 import { matchesCombo, matchesShortcut } from "../shortcuts/registry";
-import { apiBase, fetchSeriesLayout, type Instance } from "../api";
+import { apiBase, fetchSeriesLayout, type Instance, type SeriesLayoutDto } from "../api";
 import { classifySeriesDisplay, isVideoInstance } from "./seriesRenderable";
 import { isUsCine } from "./cineKind";
 import { registerViewerTargetInfo } from "./viewerCommands";
@@ -242,6 +254,8 @@ export function SeriesViewer({
   // instances 数に依らず解決待ちにする。レイアウトはメタデータのみで高速（実測 ~45ms）なので、
   // 通常シリーズも Viewer 自身の初期ロード内に収まり体感差はほぼ無い。ハング対策に安全タイムアウトあり。
   const [layoutReady, setLayoutReady] = useState(false);
+  // 断面の向き切替のメモリ予測用（構築の前に必要量を見積もる）。取得できなければ null（予測せず二段目だけで守る）。
+  const layoutDtoRef = useRef<SeriesLayoutDto | null>(null);
   // Z 並べ替え（InstanceNumber / IPP, 昇順・降順）。null=backend 既定順（IPP 昇順）。
   const [sortMode, setSortMode] = useState<SortMode | null>(null);
   const [sortMeta, setSortMeta] = useState<SortMeta | null>(null);
@@ -269,6 +283,7 @@ export function SeriesViewer({
         if (cancelled) return;
         const built = buildLayoutFromDto(dto, mode, studyUid, seriesUid);
         if (built) {
+          layoutDtoRef.current = dto;
           setBaseLayout(built);
           setSortMeta(buildSortMeta(dto, instances, built.normal ?? null));
           // セグメンテーション labelmap 生成の画素プリロード撤廃用に、backend 幾何を
@@ -429,18 +444,124 @@ export function SeriesViewer({
     thickSlabOn && thickAvailable && spacingZ != null && spacingZ > 0 && thickSlabMm > 0 && !thickOriginal;
   const slicesPerStep = effectiveThick ? slicesPerStepOf(thickSlabMm, spacingZ!) : 1;
   const digitalCount = effectiveThick ? digitalCountOf(nZ, slicesPerStep) : nZ;
-  // 送り(スライダー/キー/ホイール/シネ/同期)の母数。ThickSlab ON はデジタル枚数、OFF はネイティブ枚数。
-  const activeCount = effectiveThick ? digitalCount : nZ;
+
+  // ── 断面の向き（軸位・冠状・矢状。fw/reformat-tile-design.md）────────────────────
+  // 要求した向き（orientation）と、実際に表示している向き（reformat.shown）は別: 構築が済むまでは原画像を出し続ける。
+  const [orientation, setOrientation] = useState<ReformatOrientation>("native");
+  /** 利用者の操作か（true なら予算超過で確認を出す。AI 経由は false＝確認なしで拒否）。 */
+  const interactiveRef = useRef(true);
+  const reformat = useReformatTile({
+    orientation,
+    seriesUid,
+    mode,
+    display,
+    layout,
+    cc,
+    tc,
+    zStack,
+    zStackKey,
+    thickSlab: effectiveThick,
+    grid: gridOn,
+    // Fusion・フィルタ層・プラグインのオーバーレイは原画像の面に合わせて描くので、断面とは重ねられない。
+    overlay: renderFusionOverlay != null,
+    concat: concat != null,
+    range: range != null,
+    virtualLayout: layoutOverride != null,
+    getLayoutDto: () => layoutDtoRef.current,
+    interactiveRef,
+    t18n: t,
+    onFailure: (reason) => {
+      setOrientation("native");
+      emitToast(t(`series.reformat.fail.${reason}`));
+    },
+  });
+  const reformatOn = reformat.shown;
+  /** 断面の表示中は ThickSlab・Grid を使わせない（排他）。 */
+  const thickUiAvailable = thickAvailable && !reformatOn;
+  // 送り(スライダー/キー/ホイール/シネ/同期)の母数。断面はその向きの枚数、ThickSlab ON はデジタル枚数、OFF はネイティブ枚数。
+  const activeCount = reformatOn ? reformat.geom!.count : effectiveThick ? digitalCount : nZ;
 
   // T/C に欠けた位置（刻みの違う相など）があるシリーズは、送り・再生・スライダーを実画像のある Z だけで巡る
   // （ブランクを挟むとちらつく）。ThickSlab・frame-stack は従来どおり全 Z。null = 従来どおり。
   const realList = useMemo(
-    () => (isFrameStack || effectiveThick ? null : realZs(layout, cc, tc)),
-    [layout, cc, tc, isFrameStack, effectiveThick],
+    () => (isFrameStack || effectiveThick || reformatOn ? null : realZs(layout, cc, tc)),
+    [layout, cc, tc, isFrameStack, effectiveThick, reformatOn],
   );
   const zc = Math.min(Math.max(0, z), activeCount - 1);
   // 現在位置に対応するネイティブ Z（currentImageId・ippAt・onDimChange・参照線に使う）。
-  const nativeZ = effectiveThick ? digitalToNativeZ(zc, slicesPerStep, nZ) : zc;
+  // 断面の表示中は z が断面の番号なので、原画像の Z は切り替えた時点のものを保つ（断面の番号と取り違えない）。
+  const [heldNativeZ, setHeldNativeZ] = useState(0);
+  const nativeZ = reformatOn ? Math.min(Math.max(0, heldNativeZ), Math.max(0, nZ - 1)) : effectiveThick ? digitalToNativeZ(zc, slicesPerStep, nZ) : zc;
+
+  // 位置の持ち方: 表示位置は患者座標の 1 点 P（LPS mm）。向きを替えるときは法線方向の成分（深さ）だけを面ごとに入れ替え、
+  // スライス番号は持ち越さない。原画像へ戻るときは、P に最も近いスライスへ戻る。
+  const viewPointRef = useRef<Vec3 | null>(null);
+  const zRawRef = useRef(z); zRawRef.current = z;
+  const prevShownRef = useRef<{ key: string; geom: import("./reformat").ReformatGeom | null }>({ key: "native", geom: null });
+  const nativeCenterAt = (zn: number): Vec3 | null => {
+    const ipp = layout.ippAt?.(zn);
+    if (!ipp) return null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const pl: any = zStack[zn] ? metaData.get("imagePlaneModule", zStack[zn]) : null;
+    if (!pl) return ipp;
+    const rowPs = Number(pl.rowPixelSpacing ?? pl.pixelSpacing?.[0] ?? 1);
+    const colPs = Number(pl.columnPixelSpacing ?? pl.pixelSpacing?.[1] ?? 1);
+    return nativeSliceCenter(ipp, pl.imageOrientationPatient, Number(pl.rows ?? 1), Number(pl.columns ?? 1), [rowPs, colPs]);
+  };
+  useEffect(() => {
+    const prev = prevShownRef.current;
+    const key = reformat.shownKey;
+    if (key === prev.key) return;
+    const g = reformat.geom;
+    let p: Vec3 | null;
+    if (prev.geom) {
+      const base = viewPointRef.current ?? nativeCenterAt(heldNativeZ);
+      p = base ? pointWithDepth(base, prev.geom.layout.normal, kToDepth(prev.geom, zRawRef.current)) : null;
+    } else {
+      p = nativeCenterAt(zRawRef.current);
+    }
+    if (!prev.geom && g) setHeldNativeZ(zRawRef.current);
+    viewPointRef.current = p;
+    prevShownRef.current = { key, geom: g };
+    if (g) {
+      setZ(p ? kForPoint(g, p) : Math.floor(g.count / 2));
+    } else {
+      const n = layout.normal;
+      const ipps = Array.from({ length: nZ }, (_, zn) => layout.ippAt?.(zn) ?? null);
+      const back = p && n ? nearestNativeZ(ipps, n, p) : null;
+      setZ(back ?? heldNativeZ);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reformat.shownKey]);
+  // シリーズが替わったら原画像へ戻す。使えなくなった（ThickSlab・Grid を入れた等）ときも戻す。
+  useEffect(() => {
+    setOrientation("native");
+    viewPointRef.current = null;
+  }, [seriesUid]);
+  useEffect(() => {
+    if (orientation !== "native" && !reformat.availability.ok) setOrientation("native");
+  }, [orientation, reformat.availability]);
+  const requestOrientation = (o: ReformatOrientation, interactive: boolean): void => {
+    if (o === orientationRef.current) return;
+    if (o !== "native") {
+      const av = reformatAvailRef.current;
+      if (!av.ok) {
+        emitToast(t(`series.reformat.off.${av.reason}`));
+        return;
+      }
+    }
+    interactiveRef.current = interactive;
+    setOrientation(o);
+  };
+  const orientationRef = useRef(orientation); orientationRef.current = orientation;
+  const reformatAvailRef = useRef(reformat.availability); reformatAvailRef.current = reformat.availability;
+  const reformatStateRef = useRef({ shown: false, orientation: "native" as ReformatOrientation, loading: false, count: 0 });
+  reformatStateRef.current = {
+    shown: reformatOn,
+    orientation: reformatOn ? orientation : "native",
+    loading: reformat.loading,
+    count: reformatOn ? reformat.geom!.count : nZ,
+  };
 
   // ThickSlab セッション登録 → 合成 imageId 配列（graphy-thickslab:）。パラメータが同じなら
   // 同一トークン＝配列安定＝StackViewport を再初期化しない。
@@ -595,7 +716,7 @@ export function SeriesViewer({
     return zStack.map((_id, t) => dsaImageId(dsaToken, t, dsaVersion));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dsaToken, dsaVersion, zStackKey]);
-  const rawDisplayImageIds = dsaImageIds ?? thickImageIds ?? zStack;
+  const rawDisplayImageIds = reformat.imageIds ?? dsaImageIds ?? thickImageIds ?? zStack;
 
   // ── XA シネ: dataSet を先に温めてから表示する（fw/angio-design.md §5.5）──────────────
   // 🚨 プリウォームは必須。dicom-image-loader は「dataSet 未キャッシュの初回だけ 1 origin の
@@ -984,7 +1105,7 @@ export function SeriesViewer({
   // 表示中の画像（imageId）を追従させて同じスライスを保つ。
   const currentImageId = zStack[nativeZ];
   const hasVideoRef = useRef(hasVideo); hasVideoRef.current = hasVideo;
-  const thickAvailableRef = useRef(thickAvailable); thickAvailableRef.current = thickAvailable;
+  const thickAvailableRef = useRef(thickUiAvailable); thickAvailableRef.current = thickUiAvailable;
   const gappedConcatRef = useRef(gappedConcat); gappedConcatRef.current = gappedConcat;
   const sortMetaRef = useRef<SortMeta | null>(sortMeta); sortMetaRef.current = sortMeta;
   const currentImageIdRef = useRef(currentImageId); currentImageIdRef.current = currentImageId;
@@ -1049,6 +1170,18 @@ export function SeriesViewer({
         setThickSlabProj(projection);
         setThickSlabMm(defaultSlabThickness(projection));
         setThickSlabOn(true);
+      },
+      setOrientation: (o, opts) => requestOrientation(o, opts?.interactive !== false),
+      getOrientationState: () => {
+        const av = reformatAvailRef.current;
+        const st = reformatStateRef.current;
+        return {
+          orientation: st.orientation,
+          loading: st.loading,
+          available: av.ok,
+          reason: av.ok ? undefined : av.reason,
+          sliceCount: st.count,
+        };
       },
     });
   }, [commandKey, t]);
@@ -1266,7 +1399,8 @@ export function SeriesViewer({
 
   // スタックが空間スライスでない（XA のフレーム軸など）シリーズは同期に参加しない。
   // 投影像には患者座標の断面が無く、他シリーズと突き合わせる意味がないため。
-  const syncOn = syncEnabled && !gridOn && spatialStack;
+  // 断面の表示中も同期に参加しない（座標同期は原画像の法線方向の位置で突き合わせるため）。
+  const syncOn = syncEnabled && !gridOn && spatialStack && !reformatOn;
   useEffect(() => {
     if (!syncOn) return;
     const unregister = registerSliceSync({
@@ -1530,9 +1664,14 @@ export function SeriesViewer({
             ))}
           </div>
         </div>
-      ) : (
-        <Viewer2D imageIds={displayImageIds} imageIndex={zc} overlays={overlays} fill={fillHeight} chrome={chrome} viewSyncEnabled={syncOn} scaleBar={scaleBar} referenceLinesEnabled={referenceLinesEnabled} referenceLabel={referenceLabel} commandKey={commandKey} roiContext={roiContext} renderOverlay={renderFusionOverlay} thickSlab={effectiveThick} refreshKey={calibVersion} pendingImages={!xaReady} frameStack={!spatialStack} />
-      )}
+      ) : (<>
+        {reformatOn && (
+          <div style={reformatBadge} data-testid="reformat-badge">
+            {t("series.reformat.badge", { o: t(`series.reformat.${orientation}`), k: String(zc + 1), n: String(activeCount) })}
+          </div>
+        )}
+        <Viewer2D imageIds={displayImageIds} imageIndex={zc} overlays={overlays} fill={fillHeight} chrome={chrome} viewSyncEnabled={syncOn} scaleBar={scaleBar} referenceLinesEnabled={referenceLinesEnabled} referenceLabel={referenceLabel} commandKey={commandKey} roiContext={roiContext} renderOverlay={renderFusionOverlay} thickSlab={effectiveThick} reformat={reformatOn} presentationKey={reformat.shownKey} refreshKey={calibVersion} pendingImages={!xaReady} frameStack={!spatialStack} />
+      </>)}
 
       {layoutReady && chrome && (
         <button
@@ -2012,6 +2151,45 @@ export function SeriesViewer({
                 )}
               </>
             )}
+            {/* 断面の向き（原画像・軸位・冠状・矢状）。使えない形式は無効＋理由。 */}
+            {spatialStack && (
+              <div style={row} data-testid="reformat-row">
+                <span style={hint}>{t("series.reformat.label")}</span>
+                {REFORMAT_ORIENTATIONS.map((o) => {
+                  const off = o !== "native" && !reformat.availability.ok;
+                  const active = (reformatOn ? orientation : "native") === o;
+                  return (
+                    <button
+                      key={o}
+                      type="button"
+                      data-testid={`reformat-${o}`}
+                      aria-pressed={active}
+                      disabled={off}
+                      title={off && !reformat.availability.ok ? t(`series.reformat.off.${reformat.availability.reason}`) : t(`series.reformat.tip.${o}`)}
+                      onClick={() => requestOrientation(o, true)}
+                      style={{
+                        ...selectBox,
+                        cursor: off ? "not-allowed" : "pointer",
+                        fontWeight: active ? 700 : 400,
+                        background: active ? "#FF6900" : undefined,
+                        color: active ? "#fff" : undefined,
+                        opacity: off ? 0.5 : 1,
+                      }}
+                    >
+                      {t(`series.reformat.${o}`)}
+                    </button>
+                  );
+                })}
+                {reformat.loading && (
+                  <span style={hint} data-testid="reformat-loading">{t("series.reformat.loading")}</span>
+                )}
+                {!reformat.availability.ok && (
+                  <span style={hint} data-testid="reformat-unavailable">
+                    {t(`series.reformat.off.${reformat.availability.reason}`)}
+                  </span>
+                )}
+              </div>
+            )}
             {/* ThickSlab（デジタルスライス厚）: On/Off ＋ 厚み選択。SliderView かつ空間スライス軸のみ。 */}
             {spatialStack && (
             <div style={row}>
@@ -2019,11 +2197,11 @@ export function SeriesViewer({
                 label={t("series.thickSlab")}
                 checked={thickSlabOn}
                 onChange={() => setThickSlabOn((v) => !v)}
-                disabled={!thickAvailable}
+                disabled={!thickUiAvailable}
               />
               <select
                 value={thickSlabMm}
-                disabled={!thickSlabOn || !thickAvailable}
+                disabled={!thickSlabOn || !thickUiAvailable}
                 onChange={(e) => setThickSlabMm(Number(e.target.value))}
                 style={selectBox}
                 title={t("series.thickSlab.title")}
@@ -2037,7 +2215,7 @@ export function SeriesViewer({
               </select>
               <select
                 value={thickSlabProj}
-                disabled={!thickSlabOn || !thickAvailable}
+                disabled={!thickSlabOn || !thickUiAvailable}
                 onChange={(e) => {
                   const p = e.target.value as SlabProjection;
                   setThickSlabProj(p);
@@ -2076,7 +2254,7 @@ export function SeriesViewer({
           <select
             data-testid="grid-columns-select"
             value={gridOn ? gridCols : 0}
-            disabled={gridDisabled}
+            disabled={gridDisabled || reformatOn}
             onChange={(e) => switchMode(Number(e.target.value))}
             style={selectBox}
           >
@@ -2298,6 +2476,17 @@ function Check({
 }
 
 const root: React.CSSProperties = { outline: "none" };
+// 断面（再構成）の表示中であることを常に示す帯。原画像と取り違えて計測・診断しないため。
+const reformatBadge: React.CSSProperties = {
+  alignSelf: "flex-start",
+  fontSize: 12,
+  fontWeight: 600,
+  color: "#fff",
+  background: "#FF6900",
+  borderRadius: 4,
+  padding: "2px 8px",
+  marginBottom: 4,
+};
 // ツールパネル（スライダー群）の開閉バー。画像・ツールボタン群の下に全幅で置く。
 const controlsToggle: React.CSSProperties = {
   marginTop: 6,

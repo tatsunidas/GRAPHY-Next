@@ -505,6 +505,8 @@ export function Viewer2D({
   roiContext,
   renderOverlay,
   thickSlab,
+  reformat,
+  presentationKey,
   refreshKey,
   pendingImages = false,
   frameStack = false,
@@ -542,6 +544,16 @@ export function Viewer2D({
    *  ROI・計測の新規作成/編集ツールをブロックする（本家 Praparat 準拠）。 */
   thickSlab?: boolean;
   /**
+   * 断面の向き切替（軸位・冠状・矢状）で表示中か。断面も単一 SOP に紐づかないので、ThickSlab と同じく
+   * ROI・計測の新規作成/編集ツールをブロックする。
+   */
+  reformat?: boolean;
+  /**
+   * 表示の幾何の鍵。変わったら（向きが変わった）スタックの再構築をまたいだ表示状態（zoom/pan/回転/反転）を引き継がない
+   * （行列数が偶然同じでも別の面なので Fit に戻す）。W/L は値空間が同じなので引き継ぐ。
+   */
+  presentationKey?: string;
+  /**
    * imageId は同じままメタデータ（空間校正など）が変わったときに値を変えると、
    * スタックを初期化し直してメタデータを読み直す。
    */
@@ -564,6 +576,13 @@ export function Viewer2D({
   // 合成スライス上でのアノテーション作成をブロックする判定を、setActiveTool から最新参照する。
   const thickSlabRef = useRef(thickSlab);
   thickSlabRef.current = thickSlab;
+  const reformatRef = useRef(reformat);
+  reformatRef.current = reformat;
+  const presentationKeyRef = useRef(presentationKey);
+  presentationKeyRef.current = presentationKey;
+  /** 合成画像（ThickSlab・断面）で注釈をブロックするときの種別。無ければ null。 */
+  const annotationBlockKind = (): "thickSlab" | "reformat" | null =>
+    thickSlabRef.current ? "thickSlab" : reformatRef.current ? "reformat" : null;
   const ov = { text: true, caliper: true, orientation: true, ...overlays };
   const elementRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<Types.IStackViewport | null>(null);
@@ -680,6 +699,8 @@ export function Viewer2D({
     rows?: number;
     cols?: number;
     modality?: string;
+    /** 表示の幾何の鍵（`presentationKey`）。違えば引き継がない。 */
+    presentationKey?: string;
     /** DICOM 既定ウィンドウ（＝画素の値空間の指紋）。VOI を引き継いでよいかの判定に使う。 */
     defaultWindow?: { center?: number; width?: number };
   } | null>(null);
@@ -790,6 +811,14 @@ export function Viewer2D({
     recomputeRoiStatRows();
     return subscribeRoiStats(() => recomputeRoiStatRowsRef.current());
   }, [recomputeRoiStatRows, statsDisplay, imageIndex, stackKey]);
+
+  // 断面（再構成）に入った時点で、選択中の ROI・計測・ブラシ系ツールを W/L に戻す。
+  // 「ツールを選ぶ」操作は断面中ブロックされるが、すでに選ばれているツールは残り、断面の上に ROI が作れてしまう
+  // （実機で 2 件作れた）。画面のツールバーの強調も揃うよう、Pan と同じく requestTool 経由で切り替える。
+  useEffect(() => {
+    if (!reformat || !BLOCKING_TOOLS.has(activeToolRef.current)) return;
+    if (!requestTool(WindowLevelTool.toolName)) setActiveToolRef.current?.(WindowLevelTool.toolName);
+  }, [reformat]);
 
   /** 左ドラッグの割り当てを Pan↔W/L で切り替える。 */
   const togglePan = () => {
@@ -1113,6 +1142,7 @@ export function Viewer2D({
           rows: infoRef.current?.rows,
           cols: infoRef.current?.columns,
           modality: infoRef.current?.modality,
+          presentationKey: presentationKeyRef.current,
           defaultWindow: {
             center: infoRef.current?.windowCenter,
             width: infoRef.current?.windowWidth,
@@ -1232,7 +1262,10 @@ export function Viewer2D({
           prevView.cols === inf.columns &&
           prevView.modality === inf.modality
         ) {
-          try { viewport.setViewPresentation(prevView.pres); } catch { /* ignore */ }
+          // 向きが変わったら（presentationKey が違う）、行列数が偶然同じでも別の面なので zoom/pan/回転/反転は引き継がない。
+          if (prevView.presentationKey === presentationKeyRef.current) {
+            try { viewport.setViewPresentation(prevView.pres); } catch { /* ignore */ }
+          }
           // 🚨 **VOI は「値空間が同じとき」だけ引き継ぐ**。
           // ThickSlab（近傍スライスの平均）は値空間が変わらないので引き継いでよいが、
           // DSA（差分）は 0..255 の生画素から対数差分 ±0.7 へ**値空間そのものが変わる**。
@@ -1394,7 +1427,7 @@ export function Viewer2D({
           wireTools(ToolGroupManager.getToolGroup(toolGroupId) ?? ToolGroupManager.createToolGroup(toolGroupId));
           // 作り直したツールグループへ、選んでいたツールを戻す（上の setActiveToolRef 参照）。
           const remembered = activeToolRef.current;
-          if (remembered && remembered !== WindowLevelTool.toolName && !thickSlabRef.current) {
+          if (remembered && remembered !== WindowLevelTool.toolName && !annotationBlockKind()) {
             queueMicrotask(() => setActiveToolRef.current?.(remembered));
           }
           element.addEventListener(EVENTS.VOI_MODIFIED, onVoiModified);
@@ -2499,8 +2532,9 @@ export function Viewer2D({
     // ThickSlab（合成スライス）有効中は ROI・計測・ブラシ・Wand・Level Sets の作成/編集をブロックする。
     // 合成画像は単一の実スライス(SOP)に一意対応せず、描いた注釈を安全に保存できないため。
     const isAnnotationTool = MEASURE_TOOLS.includes(toolName) || isBrush || isEraser || isWand || isLevelSet || isScissors;
-    if (thickSlabRef.current && isAnnotationTool) {
-      emitToast(t("series.thickSlab.roiBlocked"));
+    const blockKind = annotationBlockKind();
+    if (blockKind && isAnnotationTool) {
+      emitToast(t(`series.${blockKind}.roiBlocked`));
       return;
     }
     const primary = physicalPrimaryTool(toolName);
@@ -2700,8 +2734,9 @@ export function Viewer2D({
    * 合成スライスは単一の実スライス(SOP)に一意対応せず、置いた ROI を安全に保存できない。
    */
   const roiEditBlocked = (): boolean => {
-    if (!thickSlabRef.current) return false;
-    emitToast(t("series.thickSlab.roiBlocked"));
+    const blockKind = annotationBlockKind();
+    if (!blockKind) return false;
+    emitToast(t(`series.${blockKind}.roiBlocked`));
     return true;
   };
 
@@ -2739,9 +2774,10 @@ export function Viewer2D({
   const interpolateRois = (roiUids: string[]): InterpolateRoisResult => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     type Any = any;
-    if (thickSlabRef.current) {
-      emitToast(t("series.thickSlab.roiBlocked"));
-      return { ok: false, reason: "thick-slab" };
+    const blockKind = annotationBlockKind();
+    if (blockKind) {
+      emitToast(t(`series.${blockKind}.roiBlocked`));
+      return { ok: false, reason: blockKind === "reformat" ? "reformat" : "thick-slab" };
     }
     const ids = imageIdsRef.current;
     const state = csAnnotation.state as unknown as { getAnnotation(uid: string): Any; getAllAnnotations(): Any[] };
@@ -2855,7 +2891,8 @@ export function Viewer2D({
    */
   const createRoi: ViewerCommands["createRoi"] = (req, by) => {
     if (!isValidShowStats(req?.showStats)) return { ok: false, reason: "bad-request" };
-    if (thickSlabRef.current) return { ok: false, reason: "thick-slab" };
+    const blockKind = annotationBlockKind();
+    if (blockKind) return { ok: false, reason: blockKind === "reformat" ? "reformat" : "thick-slab" };
     const v = vp();
     const ctx = pasteContext();
     if (!v || !ctx) return { ok: false, reason: "no-image" };

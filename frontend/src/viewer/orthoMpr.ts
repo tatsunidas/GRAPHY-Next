@@ -65,7 +65,7 @@ export interface PanelLayout {
 }
 
 /** ボリューム 8 隅の world 座標。 */
-function volumeCorners(vol: ResliceVolume): Vec3[] {
+export function volumeCorners(vol: ResliceVolume): Vec3[] {
   const [W, H, D] = vol.dimensions;
   const [sx, sy, sz] = vol.spacing;
   const d = vol.direction;

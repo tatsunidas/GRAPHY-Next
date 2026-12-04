@@ -676,7 +676,7 @@ export interface ViewerTileXaState extends ViewerXaState {
 /** `interpolateRois` の結果。 */
 export type InterpolateRoisResult =
   | { ok: true; created: number; skippedExisting: number; empty: number; holes: number; duplicateSlices: number; failed: number }
-  | { ok: false; reason: "no-keys" | "need-two" | "thick-slab" | "no-geometry" | "no-image" };
+  | { ok: false; reason: "no-keys" | "need-two" | "thick-slab" | "reformat" | "no-geometry" | "no-image" };
 
 export interface ViewerCommands {
   fit(): void;

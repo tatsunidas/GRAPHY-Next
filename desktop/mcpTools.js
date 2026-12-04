@@ -65,7 +65,7 @@ const VIEWER_KINDS = ["getState", "getMeasurements", "action", "undo", "pluginTo
  * 🔴 データを変える write は入れない（下の VIEWER_WRITE_ACTIONS）。アシスタント専用の removeAssistantRoi は UNDO_ONLY_ACTIONS。
  *    frontend/src/assistant/actions/registry.ts の display の action（removeAssistantRoi を除く）と一致することを mcp.test.js が検査する。
  */
-const VIEWER_ACTIONS = ["setWindowLevel", "resetWindow", "applyWlPreset", "rotate90", "flipH", "flipV", "invert", "goToSlice", "setLayout", "setTool"];
+const VIEWER_ACTIONS = ["setWindowLevel", "resetWindow", "applyWlPreset", "rotate90", "flipH", "flipV", "invert", "goToSlice", "setOrientation", "setLayout", "setTool"];
 /**
  * データを変える操作（allowViewerEdit のときだけ。2D 窓の dryRun で検査してから、main が利用者に**毎回**確認する）。
  * registry.ts の `effect: "write"` と一致することを mcp.test.js が検査する。clearMeasurements は元に戻せない。
@@ -153,6 +153,15 @@ const TOOLS = [
     viewerAction: "goToSlice",
     description: `指定のスライスへ移動する。index は 0 始まり（N 枚目は N-1、最初は 0、最後は sliceCount-1。sliceCount は get_viewer_state）。範囲外は端に寄せる。${CONTROL_NOTE}`,
     inputSchema: obj({ index: int("0 始まりのスライス番号", 0, 1_000_000) }, ["index"]),
+  },
+  {
+    name: "set_viewer_orientation",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "action",
+    viewerAction: "setOrientation",
+    description: `表示中の面を、原画像（native）と、ボリュームから補間して作る断面（axial=軸位・coronal=冠状・sagittal=矢状）で切り替える。CT/MR のスライス群だけ（使えないときは reformat-unavailable。可否は get_viewer_state の reformatAvailable）。断面の作成には時間がかかる（作成中は reformatLoading）。断面では計測できない。メモリの予算を超える断面は作らない。${CONTROL_NOTE}`,
+    inputSchema: obj({ orientation: oneOf("面の向き", ["native", "axial", "coronal", "sagittal"]) }, ["orientation"]),
   },
   {
     name: "set_layout",

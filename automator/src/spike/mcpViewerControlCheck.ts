@@ -1,5 +1,5 @@
 /*
- * MCP の 2D ビューアの表示操作（set_window_level・go_to_slice など 10 種と undo_viewer_action）の実機検証（段 4c-1。
+ * MCP の 2D ビューアの表示操作（set_window_level・go_to_slice など 11 種と undo_viewer_action）の実機検証（段 4c-1。
  * roadmap fw/mcp-server-design.md §6）。実際の中継（desktop/mcpCli.js、stdio）から操作し、**画面**（W/L の表示・スクリーンショット）と
  * get_viewer_state を突き合わせる。
  *
@@ -105,7 +105,7 @@ async function main(): Promise<void> {
     mcp = McpStdio.fromRepo(endpoint, "claude-control-check");
     await mcp.init();
     const toolNames = async (m: McpStdio) => (((await m.request("tools/list")).result as { tools: { name: string }[] }).tools ?? []).map((t) => t.name);
-    const CONTROL = ["set_window_level", "reset_window", "apply_window_preset", "rotate_view", "flip_horizontal", "flip_vertical", "invert_colors", "go_to_slice", "set_layout", "set_tool", "undo_viewer_action"];
+    const CONTROL = ["set_window_level", "reset_window", "apply_window_preset", "rotate_view", "flip_horizontal", "flip_vertical", "invert_colors", "go_to_slice", "set_viewer_orientation", "set_layout", "set_tool", "undo_viewer_action"];
 
     console.log("\n[1] 既定（表示操作の許可がオフ）");
     const off = await toolNames(mcp);
@@ -118,7 +118,7 @@ async function main(): Promise<void> {
     console.log("\n[2] 表示操作をオン: 画面と状態の一致");
     prefs(true);
     const on = await toolNames(mcp);
-    check(CONTROL.every((n) => on.includes(n)), "オンで制御ツール 11 個が出る", CONTROL.filter((n) => !on.includes(n)));
+    check(CONTROL.every((n) => on.includes(n)), "オンで制御ツール 12 個が出る", CONTROL.filter((n) => !on.includes(n)));
     const S0 = await state(mcp);
     const t0 = S0.tiles[0];
     console.log(`  初期: slice ${t0.sliceIndex}/${t0.sliceCount} W/L ${t0.windowCenter}/${t0.windowWidth} cols ${S0.layoutCols} tool ${S0.activeTool}`);

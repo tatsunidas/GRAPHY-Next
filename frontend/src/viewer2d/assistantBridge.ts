@@ -5,9 +5,10 @@
 // 2D ビューア窓でアシスタントの表示操作を実行する薄い実行器。
 // main が中継してきた命令を**もう一度検証**してから、既存の ViewerCommands / SeriesCommands を呼ぶ
 // （送信側の検証は信用しない）。registry に載っていない操作は実行できない。
+import type { ReformatOrientation } from "../viewer/reformat";
 import type { ViewerCommands, ViewerTargetInfo, ViewerViewState } from "../viewer/viewerCommands";
 import type { CreateRoiRequest } from "../viewer/roiCreate";
-import type { SeriesCommands } from "../viewer/seriesCommands";
+import type { OrientationState, SeriesCommands } from "../viewer/seriesCommands";
 import {
   DISPLAY_TOOLS,
   GET_STATE_TOOL,
@@ -44,6 +45,8 @@ export interface BridgeDeps {
   allTiles(): string[];
   readInfo(id: string): ViewerTargetInfo | null;
   readView(id: string): ViewerViewState | null;
+  /** タイルの断面の向きの状態（原画像のままのときも返る）。取れなければ null。 */
+  readOrientation(id: string): OrientationState | null;
   /** 全タイルの ROI（識別子・座標を含み得る生の値）。必ず projectRois を通してから外へ出す。 */
   readRois(): RawRoi[];
   /** タイルの表示画像（縮小済み）。ROI を重ねるか選べる。取れなければ null。 */
@@ -88,10 +91,14 @@ export function collectRawState(deps: BridgeDeps): RawViewerState {
   const tiles = deps.allTiles().map((id) => {
     const info = deps.readInfo(id);
     const view = deps.readView(id);
+    const ori = deps.readOrientation(id);
     return {
       modality: info?.modality,
       sliceIndex: info?.sliceIndex,
       sliceCount: info?.sliceCount,
+      orientation: ori?.orientation,
+      reformatAvailable: ori?.available,
+      reformatLoading: ori?.loading,
       seriesLabel: info?.seriesLabel,
       windowCenter: view?.windowCenter,
       windowWidth: view?.windowWidth,
@@ -193,6 +200,16 @@ export function executeCommand(deps: BridgeDeps, cmd: BridgeCommand): ActionResu
       const idx = p.index as number;
       if (info && Number.isInteger(info.sliceIndex)) inverse.push({ id: "goToSlice", params: { index: info.sliceIndex } });
       deps.runSeries(targets, (x) => x.goTo({ z: idx }));
+      break;
+    }
+    case "setOrientation": {
+      const o = p.orientation as ReformatOrientation;
+      const cur = deps.readOrientation(first);
+      // 使えないタイルへは何もせず理由を返す（画面の toast だけで済ませず、呼び出し側にも分かるように）。
+      if (o !== "native" && cur && !cur.available) return { ok: false, error: "reformat-unavailable" };
+      inverse.push({ id: "setOrientation", params: { orientation: cur?.orientation ?? "native" } });
+      // 外部クライアント経由は確認のダイアログを出せないので、メモリの予算を超える断面は作らない（interactive:false）。
+      deps.runSeries(targets, (x) => x.setOrientation(o, { interactive: false }));
       break;
     }
     case "setLayout": {

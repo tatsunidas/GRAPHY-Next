@@ -178,6 +178,92 @@ function getViewportProperties(): ViewportProperties[] {
   return out;
 }
 
+/** 表示中の画像の幾何と画素の要約（断面の向き切替の実機検査用。読み取りだけ）。 */
+export interface DisplayedImageProbe {
+  imageId: string;
+  /** 断面（graphy-reformat:）か。 */
+  reformatted: boolean;
+  rows: number;
+  columns: number;
+  ipp: number[] | null;
+  iop: number[] | null;
+  rowPixelSpacing: number | null;
+  columnPixelSpacing: number | null;
+  /** 画素の最小・最大・平均（校正後の値）。 */
+  min: number;
+  max: number;
+  mean: number;
+  /** `threshold` を超える画素の数と、その重心の患者座標（LPS mm。IPP＋IOP＋画素間隔から。画素中心基準）。 */
+  hotCount: number;
+  hotCentroidWorld: number[] | null;
+  /** 画像の左上の 4x4 の平均（背景の値）。 */
+  corner: number;
+}
+
+function getDisplayedImageProbe(threshold: number, viewportIndex = 0): DisplayedImageProbe | null {
+  const engine = getRenderingEngine(ENGINE_ID);
+  const vp = engine?.getViewports()[viewportIndex];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const imageId: string | undefined = (vp as any)?.getCurrentImageId?.();
+  if (!imageId) return null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const img = cache.getImage(imageId) as any;
+  const data = img?.voxelManager?.getScalarData?.() as ArrayLike<number> | undefined;
+  if (!img || !data) return null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const pl: any = metaData.get("imagePlaneModule", imageId) ?? {};
+  const rows = Number(img.rows);
+  const cols = Number(img.columns);
+  const ipp: number[] | null = pl.imagePositionPatient ? Array.from(pl.imagePositionPatient as ArrayLike<number>) : null;
+  const iop: number[] | null = pl.imageOrientationPatient ? Array.from(pl.imageOrientationPatient as ArrayLike<number>) : null;
+  const rowPs = Number(pl.rowPixelSpacing ?? pl.pixelSpacing?.[0]);
+  const colPs = Number(pl.columnPixelSpacing ?? pl.pixelSpacing?.[1]);
+  let min = Infinity;
+  let max = -Infinity;
+  let sum = 0;
+  let hot = 0;
+  let hr = 0;
+  let hc = 0;
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < cols; i++) {
+      const v = data[j * cols + i];
+      if (v < min) min = v;
+      if (v > max) max = v;
+      sum += v;
+      if (v > threshold) {
+        hot++;
+        hr += j;
+        hc += i;
+      }
+    }
+  }
+  let corner = 0;
+  for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) corner += data[j * cols + i];
+  let world: number[] | null = null;
+  if (hot > 0 && ipp && iop && Number.isFinite(rowPs) && Number.isFinite(colPs)) {
+    const r = hr / hot; // 行（画素の縦）
+    const c = hc / hot; // 列（画素の横）
+    // 行方向の余弦 = iop[0..2]（列の増える向き）、列方向の余弦 = iop[3..5]（行の増える向き）。
+    world = [0, 1, 2].map((k) => ipp[k] + iop[k] * c * colPs + iop[3 + k] * r * rowPs);
+  }
+  return {
+    imageId,
+    reformatted: imageId.startsWith("graphy-reformat:"),
+    rows,
+    columns: cols,
+    ipp,
+    iop,
+    rowPixelSpacing: Number.isFinite(rowPs) ? rowPs : null,
+    columnPixelSpacing: Number.isFinite(colPs) ? colPs : null,
+    min,
+    max,
+    mean: sum / (rows * cols),
+    hotCount: hot,
+    hotCentroidWorld: world,
+    corner: corner / 16,
+  };
+}
+
 /**
  * XA シネ再生の実測値（automator の受け入れ条件 §5.8-2 / §5.8-7 用）。
  *
@@ -1173,6 +1259,7 @@ declare global {
       getSegSlicePixels: typeof getSegSlicePixels;
       getCanvasPxPerMm: typeof getCanvasPxPerMm;
       getViewportProperties: typeof getViewportProperties;
+      getDisplayedImageProbe: typeof getDisplayedImageProbe;
       getXaCineStats: typeof getXaCineStats;
       getQlvState: typeof getQlvState;
       getIvusSyncState: typeof getIvusSyncState;
@@ -1378,6 +1465,7 @@ export function installDebugApi(): void {
     getSegSlicePixels,
     getCanvasPxPerMm,
     getViewportProperties,
+    getDisplayedImageProbe,
     getXaCineStats,
     getQlvState,
     getIvusSyncState,
