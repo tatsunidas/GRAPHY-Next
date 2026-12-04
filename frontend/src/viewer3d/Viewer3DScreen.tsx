@@ -841,9 +841,13 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         baseLut = null;
       }
     }
+    // 階調カーブのモード（MIP・MinIP・Ortho・Slab）は、いまの W/L をカーブの初期値にする（最初の編集で窓が置き換わらないように）
+    const st = view.getState();
+    const win = mode !== "VR" && st.width > 0 ? { lo: st.center - st.width / 2, hi: st.center + st.width / 2 } : null;
     return {
       lo,
       hi,
+      window: win,
       unit: legendUnitText,
       histogram: h ?? { counts: [], min: lo, max: hi },
       slices: 1,

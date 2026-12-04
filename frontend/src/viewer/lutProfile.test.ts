@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   PRESET_KINDS,
   autoCenters,
+  reverseRgbPoints,
+  windowCurveLut,
   bandCenters,
   centersOf,
   moveCenter,
@@ -597,19 +599,17 @@ describe("なめらかな色（各帯の中心に色を置き、中心の間を�
       for (let k = 0; k < 3; k++) expect(Math.abs(lerpAt(pts(k + 1), x / hi) - col[k] / 255)).toBeLessThan(0.02);
     }
   });
-  it("Grayscale（恒等の階調）: 本物のグレースケールとの差は、端から 1.5/n の範囲だけ。両端は黒・白のまま", () => {
+  it("Grayscale（恒等の階調）: 本物のグレースケールと全域で一致（誤差は丸めの 1 以内）。両端は黒・白。8 帯のまま", () => {
     const g = grayPalette(0, 1000);
     expect(colorAt(g, 0, 0, 1000)).toEqual([0, 0, 0]);
     expect(colorAt(g, 1000, 0, 1000)).toEqual([255, 255, 255]);
+    expect(g.colors).toHaveLength(8);
+    expect(g.bounds).toHaveLength(7);
+    expect(g.centers![0]).toBe(0);
+    expect(g.centers![7]).toBe(1000);
     let worst = 0;
-    let worstInner = 0;
-    for (let x = 0; x <= 1000; x += 5) {
-      const d = Math.abs(colorAt(g, x, 0, 1000)[0] - (x / 1000) * 255);
-      worst = Math.max(worst, d);
-      if (x >= 3 * (1000 / 16) + 1 && x <= 1000 - 3 * (1000 / 16) - 1) worstInner = Math.max(worstInner, d);
-    }
-    expect(worst).toBeLessThanOrEqual(16.1); // 8 帯で最大 16/255
-    expect(worstInner).toBeLessThanOrEqual(1); // 端から 3/16 より内側は、ほぼ一致（丸め）
+    for (let x = 0; x <= 1000; x += 5) worst = Math.max(worst, Math.abs(colorAt(g, x, 0, 1000)[0] - (x / 1000) * 255));
+    expect(worst).toBeLessThanOrEqual(1);
   });
   it("書き出して読み戻せる（smooth の印）。段は印が付かない。壊れた値は null", () => {
     const l: UserLut = { ...defaultLut("sm", 0, 100, { mode: "absolute", unit: "HU" }, grayPalette(0, 100)), id: "abcd1234" };
@@ -647,7 +647,9 @@ describe("なめらかな色（各帯の中心に色を置き、中心の間を�
     const l = defaultLut("r", 0, 1000, { mode: "absolute", unit: "HU" }, grayPalette(0, 1000));
     const rel = toRelative(l, 0, 1000);
     expect(rel.palette.smooth).toBe(true);
-    expect(rel.palette.bounds[0]).toBeCloseTo(0.125, 12);
+    expect(rel.palette.bounds[0]).toBeCloseTo(0.09375, 12); // 中心 0 と 0.1875 の中点（両端の中心は範囲の端）
+    expect(rel.palette.centers![0]).toBe(0);
+    expect(rel.palette.centers![7]).toBe(1);
     expect(previewRange(l)).toEqual([-100, 1100]); // 図形（0〜1000）と境界を含む範囲に 10% の余白
   });
 });
@@ -949,6 +951,72 @@ describe("色の中心の位置を直接持つ（centers）", () => {
     const l: UserLut = { ...defaultLut("c", lo, hi, { mode: "absolute", unit: "HU" }, base) };
     const rel = toRelative(l, 0, 1000);
     expect(rel.palette.centers).toEqual([0.1, 0.2, 0.9]);
+  });
+});
+
+describe("表示中の窓をトーンカーブの初期値にする（windowCurveLut）", () => {
+  const ax = { mode: "absolute", unit: "HU" } as const;
+  const pal = grayPalette(-1024, 3071);
+  const pts = (l: UserLut) => (l.shapes[0] as PointsShape).pts;
+  it("CT の窓 W400 / L40（−160〜240）を範囲 −1024〜3071 に当てる: 4 点。窓の中で 0→1 の直線、外は 0 と 1", () => {
+    const l = windowCurveLut("w", -1024, 3071, ax, pal, { lo: -160, hi: 240 });
+    expect(pts(l)).toEqual([{ x: -1024, y: 0 }, { x: -160, y: 0 }, { x: 240, y: 1 }, { x: 3071, y: 1 }]);
+    expect(profileAt(l.shapes, 40)).toBeCloseTo(0.5, 9); // 窓の中心
+    expect(profileAt(l.shapes, -500)).toBe(0);
+    expect(profileAt(l.shapes, 1500)).toBe(1);
+  });
+  it("窓が範囲と同じなら、従来の恒等（2 点）", () => {
+    const l = windowCurveLut("w", 0, 100, ax, pal, { lo: 0, hi: 100 });
+    expect(pts(l)).toEqual([{ x: 0, y: 0 }, { x: 100, y: 1 }]);
+  });
+  it("窓が範囲からはみ出すとき: 範囲に切り、端の高さは窓の途中の値（XA: 範囲 0〜744・窓 0〜1023 → 右端 744/1023）", () => {
+    const l = windowCurveLut("w", 0, 744, ax, pal, { lo: 0, hi: 1023 });
+    expect(pts(l)).toHaveLength(2);
+    expect(pts(l)[1].y).toBeCloseTo(744 / 1023, 9);
+    const r = windowCurveLut("w", 100, 200, ax, pal, { lo: 50, hi: 250 }); // 窓が範囲を覆う
+    expect(pts(r)[0].y).toBeCloseTo(0.25, 9);
+    expect(pts(r)[1].y).toBeCloseTo(0.75, 9);
+  });
+  it("窓が範囲の外・無い・不正（幅 0 以下・非有限）: 恒等のまま（負例）", () => {
+    for (const w of [null, undefined, { lo: 5, hi: 5 }, { lo: 9, hi: 3 }, { lo: NaN, hi: 1 }]) {
+      expect(pts(windowCurveLut("w", 0, 100, ax, pal, w as never))).toEqual([{ x: 0, y: 0 }, { x: 100, y: 1 }]);
+    }
+    // 窓が範囲の完全に上（全部 0）
+    const above = windowCurveLut("w", 0, 100, ax, pal, { lo: 500, hi: 600 });
+    expect(pts(above).every((p) => p.y === 0)).toBe(true);
+  });
+  it("Grayscale で、窓のカーブを当てた 2D の色（rgbPoints2D）が、窓の表示（線形の窓）と一致する", () => {
+    const l = windowCurveLut("w", -1024, 3071, ax, pal, { lo: -160, hi: 240 });
+    const rgb = rgbPoints2D(l, -1024, 3071);
+    const at = (x: number) => {
+      const t = (x + 1024) / (3071 + 1024);
+      let i = 0;
+      while (i < rgb.length - 4 && rgb[i + 4] < t) i += 4;
+      const j = Math.min(i + 4, rgb.length - 4);
+      const f = rgb[j] > rgb[i] ? (t - rgb[i]) / (rgb[j] - rgb[i]) : 0;
+      return (rgb[i + 1] + (rgb[j + 1] - rgb[i + 1]) * f) * 255;
+    };
+    for (const x of [-500, -160, -60, 40, 140, 240, 1000]) {
+      const want = Math.min(255, Math.max(0, ((x + 160) / 400) * 255));
+      expect(Math.abs(at(x) - want)).toBeLessThan(2.5);
+    }
+  });
+});
+
+describe("reverseRgbPoints（MONOCHROME1 の反転表示）", () => {
+  it("x を 1−x にして並べ直す。端の色が入れ替わる。2 回で元に戻る", () => {
+    const p = [0, 0, 0, 0, 0.25, 1, 0, 0, 1, 1, 1, 1];
+    const r = reverseRgbPoints(p);
+    expect(r).toEqual([0, 1, 1, 1, 0.75, 1, 0, 0, 1, 0, 0, 0]);
+    expect(reverseRgbPoints(r)).toEqual(p);
+    for (let i = 4; i < r.length; i += 4) expect(r[i]).toBeGreaterThan(r[i - 4]); // x は昇順のまま
+  });
+  it("恒等の Grayscale を反転すると、低い値が白・高い値が黒（MONOCHROME1 の見え方）", () => {
+    const g: number[] = [];
+    for (let i = 0; i < 256; i++) g.push(i / 255, i / 255, i / 255, i / 255);
+    const r = reverseRgbPoints(g);
+    expect(r[1]).toBe(1);
+    expect(r[r.length - 3]).toBe(0);
   });
 });
 

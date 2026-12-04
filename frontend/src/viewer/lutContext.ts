@@ -26,6 +26,8 @@ export interface LutContext {
   slices: number;
   /** いま適用中の組み込み LUT（256 段）。null・省略は Grayscale。色帯の初期値に使う（既定が真っ白にならないように）。 */
   baseLut?: { r: number[]; g: number[]; b: number[] } | null;
+  /** いま表示している窓 [lo, hi]（校正値の単位。範囲と同じ）。トーンカーブの初期値にする（最初の編集で窓が置き換わらないように）。 */
+  window?: { lo: number; hi: number } | null;
 }
 
 export const LUT_HIST_BINS = 256;

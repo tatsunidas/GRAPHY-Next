@@ -21,7 +21,7 @@ import {
   PRESET_KINDS,
   WHITE_PALETTE,
   colorAt,
-  defaultLut,
+  windowCurveLut,
   evalShape,
   fallWidth,
   fitShapeIntoCurve,
@@ -180,6 +180,7 @@ export function LutProfileEditor({
   histogram,
   initial,
   basePalette,
+  defaultWindow,
   defaultAxis,
   applyOnOpen = true,
   onChange,
@@ -193,6 +194,8 @@ export function LutProfileEditor({
   initial?: UserLut;
   /** 色の既定（適用中の LUT の色。Grayscale なら黒→白のグラデーション）。省略時は白の 1 帯。リセットにも使う。 */
   basePalette?: Palette;
+  /** トーンカーブの初期値（と［リセット］の戻り先）にする、いま表示している窓（校正値）。無ければ恒等。不透明度カーブでは使わない。 */
+  defaultWindow?: { lo: number; hi: number } | null;
   /** 保存時の既定の軸。省略時は、単位があれば絶対値、無ければ相対値。 */
   defaultAxis?: "absolute" | "relative";
   /** false なら、開いただけでは onChange を呼ばない（2D: 開いただけで画像の見え方を変えない）。 */
@@ -204,7 +207,11 @@ export function LutProfileEditor({
   const { lo, hi, unit } = range;
   const span = hi - lo > 0 ? hi - lo : 1;
   const [draft, setDraft] = useState<UserLut>(() =>
-    normalizeToPolyline(initial ?? defaultLut(t("lutEditor.defaultName"), lo, hi, { mode: "absolute", unit }, basePalette ?? WHITE_PALETTE), lo, hi),
+    normalizeToPolyline(
+      initial ?? windowCurveLut(t("lutEditor.defaultName"), lo, hi, { mode: "absolute", unit }, basePalette ?? WHITE_PALETTE, mode === "tone" ? defaultWindow : null),
+      lo,
+      hi,
+    ),
   );
   const [history, setHistory] = useState<UserLut[]>([]);
   const [tool, setTool] = useState<"curve" | "shape">("curve"); // 既定は折れ線
@@ -707,7 +714,13 @@ export function LutProfileEditor({
     edit({ ...draft, shapes: [{ ...s0, pts }] });
   };
   const reset = () => {
-    edit(defaultLut(draft.name, lo, hi, draft.axis.mode === "absolute" ? draft.axis : { mode: "absolute", unit }, basePalette ?? WHITE_PALETTE));
+    edit(
+      normalizeToPolyline(
+        windowCurveLut(draft.name, lo, hi, draft.axis.mode === "absolute" ? draft.axis : { mode: "absolute", unit }, basePalette ?? WHITE_PALETTE, mode === "tone" ? defaultWindow : null),
+        lo,
+        hi,
+      ),
+    );
     setSelBand(0);
     setSelPt(0);
   };

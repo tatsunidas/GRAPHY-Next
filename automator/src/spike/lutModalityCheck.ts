@@ -64,6 +64,7 @@ interface Case {
   observeOnly?: boolean; // 4D など、期待をこちらで決められない（範囲・画面の判定を観察に回す）
 }
 const CASES: Case[] = [
+  { name: "CT", src: "../graphy-workspace/GRAPHY-Next/automator/fixtures/ct-basic", modality: "CT", n: 24, unitRe: /HU/, threeD: true },
   { name: "PT", src: "PSMA_0198cdca94fbb95f", modality: "PT", n: 24, unitRe: /bq|suv/i, threeD: true },
   { name: "MR12", src: "013_S_7097_DO NOT USE_LISENCE LIMITED", modality: "MR", n: 24, seriesContains: "3D FLAIR", unitRe: null, threeD: true },
   // 4D（時間 × スライス）: 5D（Z・C・T）の扱いで、範囲の「現在のスライス／シリーズ全体」がどうなるかを観察する（期待は決めない）
@@ -96,7 +97,7 @@ async function readRangeUnit(p: Page): Promise<{ lo: number; hi: number; unit: s
 }
 
 /** ビューポート（cornerstone の canvas）の画面の統計: 平均の明るさ・色付きの割合・明るい画素の割合。 */
-async function viewportStats(p: Page, dims: { cols: number; rows: number }): Promise<{ mean: number; colored: number; bright: number; w: number; h: number } | null> {
+async function viewportStats(p: Page, dims: { cols: number; rows: number }): Promise<{ mean: number; colored: number; bright: number; w: number; h: number; grid: number[] } | null> {
   // 画像の範囲だけを測る（ビューポートの背景＝黒は含めない）。画素 (0,0)〜(cols,rows) を画面の位置へ引く
   const rect = await p.evaluate((d) => {
     const cv = document.querySelector("canvas.cornerstone-canvas") as HTMLCanvasElement | null;
@@ -118,11 +119,19 @@ async function viewportStats(p: Page, dims: { cols: number; rows: number }): Pro
     const d = ctx.getImageData(0, 0, img.width, img.height).data;
     let s = 0, col = 0, br = 0; const n = d.length / 4;
     for (let k = 0; k < d.length; k += 4) { const r = d[k], g = d[k+1], b = d[k+2]; s += (r + g + b) / 3; if (Math.max(r,g,b) - Math.min(r,g,b) > 40) col++; if (Math.max(r,g,b) > 200) br++; }
-    return { mean: s / n, colored: col / n, bright: br / n, w: img.width, h: img.height };
+    const G = 16, grid = [];
+    for (let gy = 0; gy < G; gy++) for (let gx = 0; gx < G; gx++) {
+      const x0 = Math.floor(gx * img.width / G), x1 = Math.max(x0 + 1, Math.floor((gx + 1) * img.width / G));
+      const y0 = Math.floor(gy * img.height / G), y1 = Math.max(y0 + 1, Math.floor((gy + 1) * img.height / G));
+      const dd = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data; let t = 0;
+      for (let k = 0; k < dd.length; k += 4) t += (dd[k] + dd[k+1] + dd[k+2]) / 3;
+      grid.push(t / (dd.length / 4));
+    }
+    return { mean: s / n, colored: col / n, bright: br / n, w: img.width, h: img.height, grid };
   })()`;
-  return (await p.evaluate(expr)) as { mean: number; colored: number; bright: number; w: number; h: number };
+  return (await p.evaluate(expr)) as { mean: number; colored: number; bright: number; w: number; h: number; grid: number[] };
 }
-
+const gridDiff = (a: number[], b: number[]): number => a.reduce((t, v, i) => t + Math.abs(v - b[i]), 0) / a.length;
 /** 画像の左端・右端の列の、描画された明るさ（R の平均）。左右の向き（MONOCHROME1 の反転が二重にならないか）を見る。 */
 async function lrBrightness(p: Page, dims: { cols: number; rows: number }): Promise<{ left: number; right: number } | null> {
   const mid = Math.floor(dims.rows / 2);
@@ -266,13 +275,19 @@ async function runCase(driver: DesktopDriver, c: Case): Promise<void> {
 
   // 階調カーブ: 触る（恒等）→ 画面が既定とほぼ同じ。0 → 暗い。1 → 明るい
   const { lo, hi } = await readRangeUnit(main);
-  await main.getByTestId("lut-editor-canvas").click({ position: { x: 10 + 270, y: 10 + 102 } });
+  // ［リセット］= 既定のカーブ（表示中の窓の形）を反映する。最初の編集の前後で、画面が変わらないこと（窓が置き換わらない）
+  await main.getByTestId("lut-reset").click();
   await raf(main);
-  await main.waitForTimeout(600);
+  await main.waitForTimeout(700);
   const idn = await viewportStats(main, dims);
+  const appliedName = (await readProps(main))[0]?.colormapName ?? "";
+  chk(/~u/.test(appliedName), `${c.name}: ［リセット］で LUT が実際に適用された（colormap ${appliedName}）`);
   if (base && idn) {
-    if (c.colorImage) observe(`${c.name} 恒等のカーブ適用後の画面`, { mean: idn.mean.toFixed(1), base: base.mean.toFixed(1) });
-    else chk(Math.abs(idn.mean - base.mean) <= 25, `${c.name}: 恒等のカーブ＋Grayscale は、既定の画面とほぼ同じ明るさ（平均 ${idn.mean.toFixed(1)} / 既定 ${base.mean.toFixed(1)}）`);
+    if (c.colorImage) observe(`${c.name} 既定のカーブ適用後の画面`, { mean: idn.mean.toFixed(1), base: base.mean.toFixed(1) });
+    else {
+      const d = gridDiff(base.grid, idn.grid);
+      chk(d <= 6, `${c.name}: 最初の編集（既定のカーブ＝表示中の窓）の前後で、画面が変わらない（16×16 の平均の差 ${d.toFixed(2)} ≤ 6。平均 ${idn.mean.toFixed(1)} / 既定 ${base.mean.toFixed(1)}）`);
+    }
   }
   if (trend0) {
     const t1 = await lrBrightness(main, dims);
@@ -327,6 +342,22 @@ async function runCase(driver: DesktopDriver, c: Case): Promise<void> {
     check(saved.length <= 4000, `${c.name}: 保存した LUT は 4000 字以内（${saved.length}）`);
   } else check(false, `${c.name}: 保存した LUT が設定に入る`);
   await closeAdv(main);
+  if (c.synth === "m1" && trend0) {
+    // 組み込み LUT 経路: 「グレースケール（リセット）」を選んでも、MONOCHROME1 の向きが既定と同じ（反転が失われない）
+    await main.getByTestId("viewer-lut-button").click();
+    await main.getByTestId("lut-dialog").waitFor({ state: "visible", timeout: 10_000 });
+    await main.locator('[data-lut="__gray__"]').click();
+    await main.getByTestId("lut-apply-button").click();
+    await main.waitForTimeout(800);
+    const tg = await lrBrightness(main, dims);
+    if (tg) check(Math.sign(tg.right - tg.left) === Math.sign(trend0.right - trend0.left) && Math.abs(tg.right - tg.left) > 60, `${c.name}: 組み込みの「グレースケール（リセット）」でも、左右の向きが既定と同じ（${trend0.left.toFixed(0)}→${trend0.right.toFixed(0)} / ${tg.left.toFixed(0)}→${tg.right.toFixed(0)}）`);
+    await main.getByTestId("viewer-lut-button").click();
+    await main.locator('[data-lut="Jet"]').click();
+    await main.getByTestId("lut-apply-button").click();
+    await main.waitForTimeout(800);
+    const nm = (await readProps(main))[0]?.colormapName ?? "";
+    check(/~m1$/.test(nm), `${c.name}: 組み込み LUT（Jet）は、MONOCHROME1 用の反転した colormap で適用される（${nm}）`);
+  }
 
   // ── 3D ──
   if (!c.threeD) return;
@@ -370,6 +401,34 @@ async function runCase(driver: DesktopDriver, c: Case): Promise<void> {
       if (a) for (let i = 0; i < 256; i++) sp = Math.max(sp, Math.max(a.rgba[i * 4], a.rgba[i * 4 + 1], a.rgba[i * 4 + 2]) - Math.min(a.rgba[i * 4], a.rgba[i * 4 + 1], a.rgba[i * 4 + 2]));
       check(sp > 100, `${c.name}: ${m.toUpperCase()} でも色が外れない（色の広がり ${sp}）`);
     }
+    // 階調カーブのモード（MIP）: 右ドラッグで W/L を変えたあと、最初の編集（［リセット］＝窓の形）の前後で、色関数が変わらない
+    await v3d.getByTestId("viewer3d-mode-mip").click();
+    await v3d.waitForTimeout(800);
+    // ここまでで適用した自作 LUT（Jet）を外し、素のグレースケール（W/L だけ）から始める
+    await v3d.getByTestId("viewer3d-lut-button").click();
+    await v3d.locator('[data-lut="__gray__"]').click();
+    await v3d.getByTestId("lut-apply-button").click();
+    await v3d.waitForTimeout(700);
+    const cvs = (await v3d.locator("canvas").first().boundingBox())!;
+    await v3d.mouse.move(cvs.x + cvs.width / 2, cvs.y + cvs.height / 2);
+    await v3d.mouse.down({ button: "right" });
+    await v3d.mouse.move(cvs.x + cvs.width / 2 + 60, cvs.y + cvs.height / 2 - 40, { steps: 6 });
+    await v3d.mouse.up({ button: "right" });
+    await v3d.waitForTimeout(600);
+    const wA = await lut3d();
+    await v3d.getByTestId("viewer3d-opacity-curve-button").click();
+    await v3d.getByTestId("lut-editor").waitFor({ state: "visible", timeout: 15_000 });
+    await v3d.getByTestId("lut-reset").click();
+    await v3d.waitForTimeout(700);
+    const wB = await lut3d();
+    if (wA && wB) {
+      let worst = 0;
+      for (let i = 0; i < 256; i++) for (let k = 0; k < 3; k++) worst = Math.max(worst, Math.abs(wA.rgba[i * 4 + k] - wB.rgba[i * 4 + k]));
+      const flat = wA.rgba.every((v, i) => i % 4 === 3 || v === wA.rgba[0]);
+      // 既定の色帯 = Grayscale の 8 帯（なめらか）は、両端から 3/16 の範囲で元の線形グレーと最大 16/255 ずれる（既知の近似。lutProfileCheck と同じ許容 ≤ 18）
+      check(!flat && worst <= 16, `${c.name}: MIP で W/L を変えたあと、最初の編集の前後で色関数がほぼ変わらない（最大差 ${worst} ≤ 16。変えていなければ全部同じ値＝検査が空振り: ${flat}）`);
+    }
+    await v3d.getByTestId("lut-advanced-close").click();
     await v3d.getByTestId("viewer3d-mode-vr").click();
     await v3d.waitForTimeout(800);
     await v3d.screenshot({ path: path.join(OUT_DIR, `${c.name}-3d.png`) });
@@ -401,6 +460,12 @@ async function main(): Promise<void> {
     try {
       const left = Object.keys((await (await fetch(`http://localhost:${driver.ports.http}/api/settings`)).json()) as Record<string, string>).filter((k) => k.startsWith("lut.user."));
       await fetch(`http://localhost:${driver.ports.http}/api/settings`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.fromEntries(left.map((k) => [k, ""]))) });
+    } catch {
+      /* 後片付けの失敗は結果に含めない */
+    }
+    // 検査用の取り込みを残さない（次の検査・チェックリストが、最後のケース＝カラー画像などを先頭の検査として拾わないように）
+    try {
+      await resetDb(driver.ports.http);
     } catch {
       /* 後片付けの失敗は結果に含めない */
     }

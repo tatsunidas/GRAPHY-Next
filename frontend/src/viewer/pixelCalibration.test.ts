@@ -94,4 +94,18 @@ describe("getModalityCalibration", () => {
     metaGet.mockReturnValue({ rescaleSlope: 1, rescaleIntercept: 0, rescaleType: "BQML" });
     expect(getModalityCalibration(null, IMAGE_ID).unit).toBe("BQML");
   });
+
+  it('RescaleType の "US"（未指定）は単位にしない（MG で "US" と出ていた）。BQML・未校正（raw）は従来どおり', () => {
+    metaGet.mockReturnValue({ rescaleSlope: 1, rescaleIntercept: 0, rescaleType: "US" });
+    expect(getModalityCalibration(undefined, IMAGE_ID).unit).toBe("");
+    metaGet.mockReturnValue({ rescaleSlope: 1, rescaleIntercept: 0, rescaleType: " us " });
+    expect(getModalityCalibration(undefined, IMAGE_ID).unit).toBe("");
+    metaGet.mockReturnValue({ rescaleSlope: 6.4, rescaleIntercept: 0, rescaleType: "BQML" });
+    expect(getModalityCalibration(undefined, IMAGE_ID).unit).toBe("BQML");
+    metaGet.mockReturnValue({ rescaleSlope: 1, rescaleIntercept: -1024, rescaleType: "HU" });
+    expect(getModalityCalibration(undefined, IMAGE_ID).unit).toBe("HU");
+    metaGet.mockReturnValue(undefined);
+    expect(getModalityCalibration(undefined, IMAGE_ID).unit).toBe("raw");
+  });
 });
+

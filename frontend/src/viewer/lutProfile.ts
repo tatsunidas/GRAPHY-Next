@@ -630,9 +630,17 @@ export function presetToUserLut(
   };
 }
 
-const GRAY_RAMP = Array.from({ length: 256 }, (_, i) => i);
 /** 黒→白（8 帯のなめらか）。LUT が Grayscale のときの色の既定。 */
-export const grayPalette = (lo: number, hi: number): Palette => paletteFromLut({ r: GRAY_RAMP, g: GRAY_RAMP, b: GRAY_RAMP }, lo, hi);
+export const grayPalette = (lo: number, hi: number, n = 8): Palette => {
+  // 両端の色の中心を範囲の端 lo・hi に置き、間は等幅の帯の中心に置く。どの点も y = x の直線上なので、なめらかな補間は本物の線形グレースケールと一致する
+  // （帯の中点を中心にすると、両端から 1/(2n) の範囲が黒・白で一定になり、最大 16/255 暗く・明るくずれて、表示中の窓の再現（最初の編集の前後で見え方が変わらない）を損なう）。
+  const centers = Array.from({ length: n }, (_, i) => (i === 0 ? lo : i === n - 1 ? hi : lo + ((hi - lo) * (i + 0.5)) / n));
+  const colors = centers.map((c) => {
+    const v = Math.round((255 * (c - lo)) / (hi - lo));
+    return [v, v, v] as RGB;
+  });
+  return { bounds: boundsFromCenters(centers), colors, smooth: true, centers };
+};
 
 /** x で帯を 2 つに分ける（分けた右側は元の帯と同じ色）。既存の境界と同じ位置なら何もしない。 */
 export function splitBand(p: Palette, x: number, lo?: number, hi?: number): Palette {
@@ -755,6 +763,34 @@ export function defaultLut(name: string, lo: number, hi: number, axis: LutAxis, 
     shapes: [{ kind: "points", pts: [{ x: lo, y: 0 }, { x: hi, y: 1 }] }],
     palette,
   };
+}
+
+/**
+ * 表示中の窓 [wl, wh]（校正値）を、トーンカーブの初期値にした LUT。出力 y = clamp((x − wl) / (wh − wl))。
+ * 範囲 [lo, hi] の外にはみ出す窓は範囲に切る。窓が無い・不正（幅が 0 以下）・範囲と同じなら、従来の恒等 `defaultLut`。
+ * LUT は範囲の全域に色帯を引くので、これで「最初の編集で窓が置き換わる」ことがなくなる（Grayscale なら、窓の表示と同じ見え方）。
+ */
+export function windowCurveLut(
+  name: string,
+  lo: number,
+  hi: number,
+  axis: LutAxis,
+  palette: Palette,
+  window?: { lo: number; hi: number } | null,
+): UserLut {
+  const base = defaultLut(name, lo, hi, axis, palette);
+  if (!window || !(window.hi > window.lo) || !Number.isFinite(window.lo) || !Number.isFinite(window.hi)) return base;
+  const y = (x: number) => Math.min(1, Math.max(0, (x - window.lo) / (window.hi - window.lo)));
+  const xs = uniqSorted([lo, Math.min(hi, Math.max(lo, window.lo)), Math.min(hi, Math.max(lo, window.hi)), hi]);
+  const pts = xs.map((x) => ({ x, y: y(x) }));
+  return { ...base, shapes: [{ kind: "points", pts }] };
+}
+
+/** colormap の点（[x, r, g, b] の並び。x は 0〜1）の並びを反転する（x → 1−x。MONOCHROME1 の反転表示に合わせる）。 */
+export function reverseRgbPoints(points: number[]): number[] {
+  const out: number[] = [];
+  for (let i = points.length - 4; i >= 0; i -= 4) out.push(1 - points[i], points[i + 1], points[i + 2], points[i + 3]);
+  return out;
 }
 
 type Pt = { x: number; y: number };
