@@ -175,7 +175,7 @@ test("control(write): clearMeasurements は元に戻せない（履歴に積ま�
   assert.deepEqual(await c.run("a", { kind: "undo" }), { ok: false, error: "nothing-to-undo" });
 });
 
-test("control(write): 逆操作の履歴に入れてよいのは表示の 10 種と removeAssistantRoi だけ（createRoi など write を undo で再実行しない）", async () => {
+test("control(write): 逆操作の履歴に入れてよいのは表示の 11 種と removeAssistantRoi だけ（createRoi など write を undo で再実行しない）", async () => {
   const bad = fakeViewer({ reply: () => ({ ok: true, inverse: [{ id: "createRoi", params: {} }, { id: "clearMeasurements", params: {} }, { id: "removeAssistantRoi", params: { roiUid: "r1" } }, { id: "flipH", params: {} }] }) });
   const c = createViewerControl({ relay: bad.relay });
   await c.run("a", act("flipH"));

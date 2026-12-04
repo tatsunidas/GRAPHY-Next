@@ -94,6 +94,8 @@ interface Entry {
 }
 
 const entries = new Map<string, Entry>();
+/** reset のたびに進める世代。構築の途中で reset されたら、遅れて終わった結果は登録せず捨てる。 */
+let epoch = 0;
 const inflight = new Map<string, Promise<ReformatVolumeResult>>();
 
 const volumeIdOf = (key: string): string => `graphy-reformat-vol:${key}`;
@@ -108,6 +110,7 @@ function evict(key: string): void {
 
 /** すべて破棄する（シリーズを閉じる・テスト）。参照中のものも捨てる。 */
 export function resetReformatVolumes(): void {
+  epoch++;
   for (const key of [...entries.keys()]) evict(key);
   inflight.clear();
 }
@@ -117,6 +120,7 @@ export const reformatVolumeCount = (): number => entries.size;
 
 async function build(req: ReformatVolumeRequest): Promise<ReformatVolumeResult> {
   const sliceCount = req.imageIds.length;
+  const myEpoch = epoch;
   // メモリの予測。利用者の操作なら超過で確認、そうでなければ超過は拒否（確認を出せない）。
   let enforceMaxBytes: number | undefined;
   if (req.interactive) {
@@ -128,6 +132,7 @@ async function build(req: ReformatVolumeRequest): Promise<ReformatVolumeResult> 
       t18n: req.t18n,
     });
     if (!d.proceed) return { ok: false, reason: "declined" };
+    if (myEpoch !== epoch) return { ok: false, reason: "cancelled" };
     enforceMaxBytes = d.enforceMaxBytes;
   } else {
     const budgetMb = getAppliedVolumeMaxMb();
@@ -149,6 +154,10 @@ async function build(req: ReformatVolumeRequest): Promise<ReformatVolumeResult> 
   const volumeId = volumeIdOf(req.key);
   try {
     const built = await deps.build(req.imageIds, req.modality, volumeId, { maxBytes: enforceMaxBytes });
+    if (myEpoch !== epoch) {
+      deps.removeVolume(volumeId);
+      return { ok: false, reason: "cancelled" };
+    }
     const vol = deps.toReslice(volumeId);
     if (!vol) {
       deps.removeVolume(volumeId);

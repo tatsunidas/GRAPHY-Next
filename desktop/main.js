@@ -908,7 +908,7 @@ async function mcpPluginEntries() {
 // 「チャット窓だけ」の関門は ipcMain の handler にあり、そのまま。2D 窓への送信 graphy:viewer-cmd は main→窓の一方向）。
 // kind は mcpTools.VIEWER_KINDS（getState・getMeasurements・action・undo）だけ。ジャーナルの sessionId は `mcp:<クライアント名>`。
 // ラベル（SeriesDescription など自由記述）は、患者情報を返す設定のときだけ。画素（captureView）・プラグインの pluginTool は中継しない。
-// 表示操作（action）は mcpTools.VIEWER_ACTIONS（元に戻せる display の 10 種）と、allowViewerEdit のときだけ VIEWER_WRITE_ACTIONS（ROI の作成・計測の全削除。
+// 表示操作（action）は mcpTools.VIEWER_ACTIONS（元に戻せる display の 11 種）と、allowViewerEdit のときだけ VIEWER_WRITE_ACTIONS（ROI の作成・計測の全削除。
 // 実行のたびに利用者へ確認。承認の印 approved は viewerRelay が付ける）。逆操作の履歴（undo）は main だけが持つ（mcpViewerControl）。
 let mcpControlInst = null;
 function mcpControl() {

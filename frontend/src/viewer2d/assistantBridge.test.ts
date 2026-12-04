@@ -11,6 +11,7 @@ function makeDeps(over: Partial<BridgeDeps> = {}) {
     readInfo: () =>
       ({ sliceIndex: 7, sliceCount: 50, modality: "CT", patientKey: "PID123", studyUid: "1.2.3", seriesUid: "1.2.4", imageId: "wadouri:http://x/1.2.3", apiBase: "http://localhost:1", seriesLabel: "TARO YAMADA CT" }) as never,
     readView: () => ({ windowCenter: 40, windowWidth: 400, unit: "HU", colormap: null, invert: false, flipH: false, flipV: false, rotation: 0, zoom: 1 }) as never,
+    readOrientation: () => ({ orientation: "native", loading: false, available: true, sliceCount: 50 }),
     readRois: () => [],
     captureTile: async () => null,
     run: (_ids, fn) => fn(cmds as never),
@@ -132,6 +133,35 @@ describe("executeCommand", () => {
     const r = executeCommand(deps, { kind: "action", id: "rotate90", params: { times: 3 } });
     expect(calls.filter((c) => c.startsWith("rotate90")).length).toBe(3);
     expect(r).toMatchObject({ inverse: [{ id: "rotate90", params: { times: 1 } }] });
+  });
+  it("setOrientation: 非対話（interactive:false）で依頼し、逆操作は今の向きに戻す。値の範囲外は検証で落ちる", () => {
+    const calls: string[] = [];
+    const { deps } = makeDeps({
+      readOrientation: () => ({ orientation: "axial", loading: false, available: true, sliceCount: 80 }),
+      runSeries: (_ids, fn) => fn({ setOrientation: (o: string, opts: unknown) => calls.push(`setOrientation(${o},${JSON.stringify(opts)})`) } as never),
+    });
+    const r = executeCommand(deps, { kind: "action", id: "setOrientation", params: { orientation: "coronal" } });
+    expect(calls).toEqual(['setOrientation(coronal,{"interactive":false})']);
+    expect(r).toMatchObject({ ok: true, inverse: [{ id: "setOrientation", params: { orientation: "axial" } }] });
+    expect(validateAction("setOrientation", { orientation: "oblique" }).ok).toBe(false);
+    expect(validateAction("setOrientation", {}).ok).toBe(false);
+  });
+  it("setOrientation: 使えないタイルには何も依頼せず reformat-unavailable（原画像へ戻す操作は常に通る）", () => {
+    const calls: string[] = [];
+    const { deps } = makeDeps({
+      readOrientation: () => ({ orientation: "native", loading: false, available: false, reason: "modality", sliceCount: 1 }),
+      runSeries: (_ids, fn) => fn({ setOrientation: (o: string) => calls.push(o) } as never),
+    });
+    expect(executeCommand(deps, { kind: "action", id: "setOrientation", params: { orientation: "sagittal" } })).toEqual({ ok: false, error: "reformat-unavailable" });
+    expect(calls).toEqual([]);
+    expect(executeCommand(deps, { kind: "action", id: "setOrientation", params: { orientation: "native" } }).ok).toBe(true);
+    expect(calls).toEqual(["native"]);
+  });
+  it("getState に orientation / reformatAvailable が出て、理由や患者情報は出ない", () => {
+    const { deps } = makeDeps({ readOrientation: () => ({ orientation: "coronal", loading: true, available: true, sliceCount: 64 }) });
+    const r = executeCommand(deps, { kind: "getState" }) as { ok: true; state: { tiles: Record<string, unknown>[] } };
+    expect(r.state.tiles[0]).toMatchObject({ orientation: "coronal", reformatAvailable: true, reformatLoading: true });
+    expect(JSON.stringify(r.state)).not.toMatch(/PID123|YAMADA|1\.2\.3/);
   });
   it("goToSlice inverse returns to the previous slice", () => {
     const { deps, calls } = makeDeps();

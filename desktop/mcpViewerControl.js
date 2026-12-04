@@ -2,8 +2,8 @@
 // 設計: roadmap fw/mcp-server-design.md §6（段 4c-1・4c-2a）。electron に依存しない純モジュール（`node --test` で検査する）。
 //
 // 🔴 履歴（逆操作）は main だけが持つ。クライアントへは `inverse` を返さない（偽の逆操作を送らせない）。undo は履歴の逆操作だけを再実行する。
-// 🔴 操作できる id は `mcpTools.VIEWER_ACTIONS`（表示の 10 種）と、allowViewerEdit のときだけ `VIEWER_WRITE_ACTIONS`（ROI の作成・計測の全削除。
-//    **実行のたびに利用者へ確認**する）。履歴の逆操作の id もここで再び絞る（表示の 10 種と、ROI を消す removeAssistantRoi だけ。ツールとしては呼べない）。
+// 🔴 操作できる id は `mcpTools.VIEWER_ACTIONS`（表示の 11 種）と、allowViewerEdit のときだけ `VIEWER_WRITE_ACTIONS`（ROI の作成・計測の全削除。
+//    **実行のたびに利用者へ確認**する）。履歴の逆操作の id もここで再び絞る（表示の 11 種と、ROI を消す removeAssistantRoi だけ。ツールとしては呼べない）。
 // 🔴 計測の全削除（clearMeasurements）は元に戻せない。履歴に積まず、結果に irreversible を付ける。
 // 🔴 窓からの失敗は、符号の許可リストだけ素通しする（`exec-failed:<例外の文>` など本文を含み得るものは viewer-failed に丸める）。
 // 2D 窓は毎回 validateAction で再検証する（ここの検査は二重の備え）。
@@ -17,8 +17,8 @@ const MAX_HISTORY = 20;
 const RATE = { max: 20, windowMs: 10_000 };
 
 /** 2D 窓の ROI の作成の失敗の理由（frontend/src/viewer/roiCreate.ts の CreateRoiFailure。固定）。 */
-const ROI_REASONS = "bad-request|off-slice|no-geometry|too-large|no-image|thick-slab|self-intersecting|degenerate|bad-axes|failed";
-const SAFE_ERROR = new RegExp(`^(no-viewer|timeout|declined|no-tile|unknown-preset|not-removable|capture-failed|no-selected-roi|roi-not-visible|plugin-error|effect-violation|unknown-tool|bad-command|bad-result|roi-(${ROI_REASONS})|(bad-param|out-of-range|missing-param|unknown-param|degenerate|self-intersecting):[A-Za-z]{1,24})$`);
+const ROI_REASONS = "bad-request|off-slice|no-geometry|too-large|no-image|thick-slab|reformat|self-intersecting|degenerate|bad-axes|failed";
+const SAFE_ERROR = new RegExp(`^(no-viewer|timeout|declined|no-tile|unknown-preset|not-removable|capture-failed|no-selected-roi|roi-not-visible|reformat-unavailable|plugin-error|effect-violation|unknown-tool|bad-command|bad-result|roi-(${ROI_REASONS})|(bad-param|out-of-range|missing-param|unknown-param|degenerate|self-intersecting):[A-Za-z]{1,24})$`);
 /** main 自身が返す符号（履歴の空・連打）。窓の本文ではない。 */
 const OWN_ERRORS = new Set(["rate-limited", "nothing-to-undo", "edit-disabled"]);
 /** クライアントへ返してよい失敗の符号（許可リスト）。それ以外は viewer-failed。mcpBridge も使う。 */
@@ -51,7 +51,7 @@ function createViewerControl({ relay, now = Date.now, maxHistory = MAX_HISTORY, 
   }
 
   const INVERSE_IDS = [...VIEWER_ACTIONS, ...UNDO_ONLY_ACTIONS];
-  /** 結果の inverse（配列）から、許可リストの id だけ残す（表示の 10 種と、ROI を消す removeAssistantRoi）。 */
+  /** 結果の inverse（配列）から、許可リストの id だけ残す（表示の 11 種と、ROI を消す removeAssistantRoi）。 */
   function cleanInverse(inv) {
     return (Array.isArray(inv) ? inv : []).filter((s) => s && typeof s.id === "string" && INVERSE_IDS.includes(s.id)).map((s) => ({ id: s.id, params: s.params && typeof s.params === "object" ? s.params : {} }));
   }

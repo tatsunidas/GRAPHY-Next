@@ -46,12 +46,17 @@ export type ActionId =
   | "flipV"
   | "invert"
   | "goToSlice"
+  | "setOrientation"
   | "setLayout"
   | "setTool"
   | "clearMeasurements"
   | "createRoi"
   | "createContourRoi"
   | "removeAssistantRoi";
+
+/** `setOrientation` で選べる向き（原画像・軸位・冠状・矢状）。viewer/reformat.ts の REFORMAT_ORIENTATIONS と一致させる。 */
+export const ORIENTATIONS = ["native", "axial", "coronal", "sagittal"] as const;
+export type OrientationSymbol = (typeof ORIENTATIONS)[number];
 
 /** `createRoi` で作れる形（シンボル名。実ツールへの写像は 2D 窓の実行器が持つ）。 */
 export const ROI_SHAPES = ["ellipse", "rectangle"] as const;
@@ -93,6 +98,12 @@ export const ACTIONS: readonly ActionDef[] = [
     description: "Jump to a slice. `index` is 0-based: the Nth slice (N枚目) is index N-1, the first is 0, the last is sliceCount-1 (see getState for sliceCount); out-of-range values are clamped.",
     params: { index: { type: "integer", min: 0, max: 1_000_000, description: "0-based slice index." } },
     required: ["index"],
+  },
+  {
+    id: "setOrientation",
+    description: "Switch the displayed plane of the selected tiles between the original images (native) and a plane reformatted from the volume (axial, coronal, sagittal; 軸位・冠状・矢状). The reformatted plane is interpolated and cannot be measured on. It works only for CT/MR slice stacks; getState reports orientation and reformatAvailable per tile. Building the plane takes a moment (getState shows reformatLoading).",
+    params: { orientation: { type: "enum", values: ORIENTATIONS, description: "native, axial, coronal or sagittal." } },
+    required: ["orientation"],
   },
   {
     id: "setLayout",
@@ -296,6 +307,12 @@ export interface RawTileState {
   modality?: string;
   sliceIndex?: number;
   sliceCount?: number;
+  /** 表示中の断面の向き（native / axial / coronal / sagittal）。 */
+  orientation?: string;
+  /** 断面の向きを切り替えられるか。 */
+  reformatAvailable?: boolean;
+  /** 断面を作成中か。 */
+  reformatLoading?: boolean;
   seriesLabel?: string;
   windowCenter?: number;
   windowWidth?: number;
@@ -333,6 +350,9 @@ export function projectState(raw: RawViewerState, opts: { includeLabels: boolean
     set("modality", str(t.modality, 16));
     set("sliceIndex", num(t.sliceIndex));
     set("sliceCount", num(t.sliceCount));
+    set("orientation", typeof t.orientation === "string" && (ORIENTATIONS as readonly string[]).includes(t.orientation) ? t.orientation : undefined);
+    set("reformatAvailable", bool(t.reformatAvailable));
+    set("reformatLoading", bool(t.reformatLoading));
     set("windowCenter", num(t.windowCenter));
     set("windowWidth", num(t.windowWidth));
     set("unit", str(t.unit, 16));
