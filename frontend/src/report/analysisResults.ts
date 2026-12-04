@@ -40,6 +40,19 @@ export interface AnalysisMetric {
   unit?: string;
 }
 
+/**
+ * 多列の表（病変ごとの 1 行など。`metrics` の 2 列では比べにくいもの）。
+ * セルの文字列の整形は呼び出し側の責任（**画面の表と同じ文字列**を渡す）。
+ */
+export interface AnalysisTable {
+  /** 表の見出し（太字で出す）。 */
+  title: string;
+  /** 列名。空の列名は拒否される。 */
+  columns: string[];
+  /** 行。各行の長さは `columns` と同じ。 */
+  rows: string[][];
+}
+
 /** 出自の 1 行（校正・手修正・アルゴリズムなど）。 */
 export interface AnalysisProvenanceItem {
   label: string;
@@ -59,6 +72,8 @@ export interface AnalysisResultRecord {
   /** ブロックの見出し。 */
   title: string;
   metrics: AnalysisMetric[];
+  /** 任意の多列の表。`metrics` の後ろに出す。無ければ出力は従来と同じ。 */
+  tables?: AnalysisTable[];
   provenance: AnalysisProvenanceItem[];
   /** 限界・注意（i18n 済みの文）。**空にしない**（下記）。 */
   caveats: string[];
@@ -91,6 +106,15 @@ export function formatAnalysisBlock(r: AnalysisResultRecord, labels: BlockLabels
     lines.push("");
   }
 
+  for (const t of r.tables ?? []) {
+    lines.push(`**${mdCell(t.title)}**`);
+    lines.push("");
+    lines.push(`| ${t.columns.map(mdCell).join(" | ")} |`);
+    lines.push(`| ${t.columns.map(() => ":-").join(" | ")} |`);
+    for (const row of t.rows) lines.push(`| ${row.map(mdCell).join(" | ")} |`);
+    lines.push("");
+  }
+
   if (r.provenance.length > 0) {
     lines.push(`**${labels.provenance}**`);
     lines.push("");
@@ -103,6 +127,60 @@ export function formatAnalysisBlock(r: AnalysisResultRecord, labels: BlockLabels
   if (r.caveats.length > 0) lines.push("");
 
   return lines.join("\n");
+}
+
+/** Markdown の表のセル。`|` は列の区切りと取り違えられるので `\|`、改行は行を割るので空白にする。 */
+function mdCell(v: string): string {
+  return v.replace(/\r\n|\r|\n/g, " ").replace(/\|/g, "\\|");
+}
+
+/**
+ * 表の数・行数・列数の上限。レポートの本文は人が読む Markdown で、暴走したプラグインが
+ * 本文を埋め尽くすのを防ぐための**数の枠**（臨床や計測の意味から導いた値ではない）。
+ * 1 区間の病変は多くても数個、病変の表は 1 つ・10 列前後が実際の使い方なので、
+ * その十分な余裕（表 8・行 100・列 20）を置いている。
+ */
+export const MAX_TABLES = 8;
+export const MAX_TABLE_ROWS = 100;
+export const MAX_TABLE_COLUMNS = 20;
+
+/** `tables` を検査して複製を返す。拒否理由は文字列で返す。 */
+function checkTables(tables: AnalysisTable[]): { ok: true; tables: AnalysisTable[] } | { ok: false; error: string } {
+  if (tables.length > MAX_TABLES) {
+    return { ok: false, error: `tables は ${MAX_TABLES} 個までです（${tables.length} 個）` };
+  }
+  const out: AnalysisTable[] = [];
+  for (const [i, t] of tables.entries()) {
+    const at = `tables[${i}]`;
+    if (!t || typeof t.title !== "string" || !t.title.trim()) {
+      return { ok: false, error: `${at}.title is required` };
+    }
+    if (!Array.isArray(t.columns) || t.columns.length === 0) {
+      return { ok: false, error: `${at}.columns is required` };
+    }
+    if (t.columns.length > MAX_TABLE_COLUMNS) {
+      return { ok: false, error: `${at}.columns は ${MAX_TABLE_COLUMNS} 列までです（${t.columns.length} 列）` };
+    }
+    if (t.columns.some((c) => typeof c !== "string" || !c.trim())) {
+      return { ok: false, error: `${at}.columns に空の列名があります` };
+    }
+    if (!Array.isArray(t.rows) || t.rows.length > MAX_TABLE_ROWS) {
+      return { ok: false, error: `${at}.rows は ${MAX_TABLE_ROWS} 行までです` };
+    }
+    for (const [j, row] of t.rows.entries()) {
+      if (!Array.isArray(row) || row.length !== t.columns.length) {
+        return {
+          ok: false,
+          error: `${at}.rows[${j}] の長さ（${Array.isArray(row) ? row.length : "?"}）が列数（${t.columns.length}）と違います`,
+        };
+      }
+      if (row.some((c) => typeof c !== "string")) {
+        return { ok: false, error: `${at}.rows[${j}] に文字列でないセルがあります` };
+      }
+    }
+    out.push({ title: t.title, columns: [...t.columns], rows: t.rows.map((r) => [...r]) });
+  }
+  return { ok: true, tables: out };
 }
 
 export interface BlockLabels {
@@ -156,6 +234,13 @@ export function buildPluginAnalysisRecord(
   if (!labels.researchOnly.trim()) {
     return { ok: false, error: "researchOnly label is empty" };
   }
+  let tables: AnalysisTable[] | undefined;
+  if (input.tables !== undefined) {
+    const checked = checkTables(input.tables);
+    if (!checked.ok) return checked;
+    // 空の配列は「表なし」と同じに扱う（出力を変えない）。
+    tables = checked.tables.length > 0 ? checked.tables : undefined;
+  }
   const withResearchOnly = caveats.includes(labels.researchOnly)
     ? caveats
     : [...caveats, labels.researchOnly];
@@ -171,6 +256,7 @@ export function buildPluginAnalysisRecord(
       frameLabel: input.frameLabel,
       title: input.title,
       metrics: input.metrics.map((m) => ({ ...m })),
+      ...(tables ? { tables } : {}),
       provenance: [
         ...input.provenance.map((p) => ({ ...p })),
         { label: labels.pluginLabel, value: `${producer.name} ${producer.version}`.trim() },
@@ -190,6 +276,8 @@ export interface PluginAnalysisInput {
   frameLabel: string;
   title: string;
   metrics: AnalysisMetric[];
+  /** 任意の多列の表（病変ごとの 1 行など）。`metrics` の後ろに Markdown の表で出る。 */
+  tables?: AnalysisTable[];
   provenance: AnalysisProvenanceItem[];
   /** **1 つ以上必須**（空文字は数えない）。 */
   caveats: string[];

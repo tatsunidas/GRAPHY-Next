@@ -79,6 +79,7 @@ public class AngioStoreService {
 
     /** QCA 結果の SR を作って保存する。 */
     public Created createQcaSr(QcaSrRequest req) throws IOException {
+        QcaSrWriter.validateLesions(req);
         Attributes tmpl = readTemplate(req.sopInstanceUid());
         QcaSrWriter.Result r = QcaSrWriter.build(tmpl, req);
         store(r.dataset());
@@ -133,6 +134,7 @@ public class AngioStoreService {
         switch (kind) {
             case "qca" -> {
                 require(req.qca() != null, "qca");
+                QcaSrWriter.validateLesions(req.qca());
                 QcaSrWriter.Result r = QcaSrWriter.build(readTemplate(req.qca().sopInstanceUid()), req.qca());
                 ds = r.dataset();
                 seriesUid = r.seriesInstanceUid();
