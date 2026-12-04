@@ -38,29 +38,42 @@ export function CrossPointMarker({
   if (status.kind === "none" || status.kind === "nogeom") return null;
   const arm = 12;
   const gap = 4;
+  const viaKey = (v?: "record" | "sro") => (v === "sro" ? "viewer2d.crossPoint.viaSro" : "viewer2d.crossPoint.viaRecord");
   if (status.kind === "on") {
+    // 位置合わせを通した印は破線にして、同じ座標系の印（実線）と見分けられるようにする。
+    const dash = status.via ? "3 2" : undefined;
     return (
-      <svg style={style} data-testid="cross-point-marker" data-status="on" data-x={x.toFixed(2)} data-y={y.toFixed(2)}>
-        <g stroke={CROSS_POINT_COLOR} strokeWidth={1.5} fill="none">
+      <svg style={style} data-testid="cross-point-marker" data-status="on" data-via={status.via ?? ""} data-x={x.toFixed(2)} data-y={y.toFixed(2)}>
+        <g stroke={CROSS_POINT_COLOR} strokeWidth={1.5} fill="none" strokeDasharray={dash}>
           <line x1={x - arm} y1={y} x2={x - gap} y2={y} />
           <line x1={x + gap} y1={y} x2={x + arm} y2={y} />
           <line x1={x} y1={y - arm} x2={x} y2={y - gap} />
           <line x1={x} y1={y + gap} x2={x} y2={y + arm} />
           <circle cx={x} cy={y} r={1.5} fill={CROSS_POINT_COLOR} stroke="none" />
         </g>
+        {status.via && (
+          <text x="100%" y="100%" dx={-8} dy={-8} textAnchor="end" fill={CROSS_POINT_COLOR} fontSize={11} style={textStyle}>
+            {t(viaKey(status.via))}
+          </text>
+        )}
       </svg>
     );
   }
-  const text =
+  const main =
     status.kind === "off"
       ? t("viewer2d.crossPoint.off", { mm: status.distMm.toFixed(1) })
       : status.kind === "out"
         ? t("viewer2d.crossPoint.out")
-        : t("viewer2d.crossPoint.foreign");
+        : status.reason === "stale"
+          ? t("viewer2d.crossPoint.foreignStale")
+          : status.reason === "noInverse"
+            ? t("viewer2d.crossPoint.foreignNoInverse")
+            : t("viewer2d.crossPoint.foreignNone");
+  const via = status.kind === "off" || status.kind === "out" ? status.via : undefined;
   return (
-    <svg style={style} data-testid="cross-point-marker" data-status={status.kind}>
+    <svg style={style} data-testid="cross-point-marker" data-status={status.kind} data-via={via ?? ""}>
       <text x="100%" y="100%" dx={-8} dy={-8} textAnchor="end" fill={CROSS_POINT_COLOR} fontSize={11} style={textStyle}>
-        {text}
+        {via ? `${main}　${t(viaKey(via))}` : main}
       </text>
     </svg>
   );

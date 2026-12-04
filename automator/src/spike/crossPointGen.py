@@ -12,6 +12,7 @@ reformatGen.py と同じ 3D 形状（患者座標 LPS mm の球 2 個）から�
   CP-SAG       3  矢状。IOP [0,1,0, 0,0,-1]。法線 -x。
   CP-COR-PART  4  冠状の一部（y が球 S1 の手前で終わる）。範囲外の検査用。
   CP-AX-OFOR   5  軸位。FrameOfReferenceUID だけ別。座標系違いの負例。
+  CP-REG       6  軸位 26 枚。別の座標系で、固定側の座標を R(z 軸まわり 10°)·p+(6,-4,9) で写した先に置く（位置合わせの正解が厳密）。
 """
 import importlib.util
 import json
@@ -121,6 +122,31 @@ def main() -> None:
     series["CP-AX-OFOR"] = write(out, patient, study_uid, 5, "CP-AX-OFOR", ax, [1, 0, 0, 0, 1, 0],
                                  [(X0, Y0, k * DZ) for k in range(NZ)], PSR, PSC, DZ, for_uid=other_for)
 
+    # 位置合わせ済みの動く側（moving）。座標系が別で、固定側の点 p を T(p)=R·p+t へ写す剛体変換の先に置く。
+    # 画素はそのまま、向き（IOP）を R で回し、位置（IPP）を T で動かして作るので、変換の正解は厳密（固定側の球が
+    # 同じ画素のまま、動く側の患者座標では T(球の中心) にある）。先頭 2 枚と末尾 2 枚を除いた 26 枚（添字の取り違えを検出するため）。
+    import math
+
+    deg, tvec = 10.0, (6.0, -4.0, 9.0)
+    th = math.radians(deg)
+    cs, sn = math.cos(th), math.sin(th)
+    rot = [[cs, -sn, 0.0], [sn, cs, 0.0], [0.0, 0.0, 1.0]]
+
+    def move(pt):
+        return tuple(sum(rot[i][j] * pt[j] for j in range(3)) + tvec[i] for i in range(3))
+
+    first, count = 2, 26
+    reg_for = rg.new_uid()
+    reg_ipps = [move((X0, Y0, k * DZ)) for k in range(first, first + count)]
+    series["CP-REG"] = write(out, patient, study_uid, 6, "CP-REG", ax[first:first + count],
+                             [cs, sn, 0, -sn, cs, 0], reg_ipps, PSR, PSC, DZ, for_uid=reg_for)
+    reg = {
+        "fixedFor": patient["for"], "movingFor": reg_for, "rotDeg": deg, "t": list(tvec),
+        "matrix": [rot[0][0], rot[0][1], rot[0][2], tvec[0], rot[1][0], rot[1][1], rot[1][2], tvec[1],
+                   rot[2][0], rot[2][1], rot[2][2], tvec[2], 0, 0, 0, 1],
+        "firstSlice": first, "count": count,
+    }
+
     manifest = {
         "patientId": patient["id"],
         "studyUid": study_uid,
@@ -128,6 +154,7 @@ def main() -> None:
         "grid": {"cols": COLS, "rows": ROWS, "nz": NZ, "psCol": PSC, "psRow": PSR, "dz": DZ, "x0": X0, "y0": Y0},
         "spheres": rg.SPHERES,
         "corPartSlices": part,
+        "reg": reg,
     }
     manifest_path.write_text(json.dumps(manifest, indent=2))
     # 向きの目視確認用: 各向きの球 S1 を通る 1 枚の画素（確認は別の描画で行う）

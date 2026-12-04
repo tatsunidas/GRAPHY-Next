@@ -31,7 +31,7 @@ import {
 import { ensureStackSegmentation, disposeViewportSegmentation, noteSegViewport } from "./segmentation";
 import { WandTool, commitWand } from "./wandTool";
 import { CrossPointTool, CROSS_POINT_TOOL_NAME } from "./crossPointTool";
-import { bindCrossPointViewport, getCrossPoint, subscribeCrossPoint, tileStatusFor, type TileStatus } from "./crossPoint";
+import { crossPointForTile, bindCrossPointViewport, getCrossPoint, subscribeCrossPoint, tileStatusFor, type TileStatus } from "./crossPoint";
 import { CrossPointMarker } from "./CrossPointMarker";
 import { LevelSetTool, commitLevelSet } from "./levelSetsTool";
 import { TOOL_IDS } from "./toolIds";
@@ -796,7 +796,8 @@ export function Viewer2D({
     let y = 0;
     if (status.kind === "on") {
       try {
-        const c = v.worldToCanvas(cp.p as unknown as Types.Point3);
+        const wp = crossPointForTile(tid) ?? cp.p;
+        const c = v.worldToCanvas(wp as unknown as Types.Point3);
         x = c[0];
         y = c[1];
       } catch {

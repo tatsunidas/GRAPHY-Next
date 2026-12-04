@@ -1481,9 +1481,11 @@ export function SeriesViewer({
         setZ(z);
       },
       syncOn: () => syncOnRef.current,
+      studyUid,
+      seriesUid,
     });
     // layout が変わる（別シリーズ）と FoR も変わるので再登録する。
-  }, [crossPointEligible, sliceSyncId, patientKey, layout]);
+  }, [crossPointEligible, sliceSyncId, patientKey, layout, studyUid, seriesUid]);
   // 表示中のスライスが変わったら、印（面内か・面外の距離）を各タイルで更新する。
   useEffect(() => {
     bumpCrossPoint();

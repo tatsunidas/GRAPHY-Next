@@ -16,6 +16,8 @@
  * Cornerstone に依存しない純ロジックなので、そのまま単体テストできる。
  */
 import type { SliceSyncState } from "./sliceSync";
+import { mapPointBetween, subscribeRegistry, type RegSource } from "./crossPointRegistry";
+import { refreshRegistryFor } from "./crossPointRegistrySource";
 
 export type Vec3 = readonly [number, number, number];
 
@@ -41,6 +43,9 @@ export interface CrossPointTile {
   applyIndex: (z: number) => void;
   /** 今、シリーズ Sync が ON か。 */
   syncOn: () => boolean;
+  /** 位置合わせ（段 2）の記録・SRO を引くための識別子。無ければ座標系をまたぐ写像は使わない。 */
+  studyUid?: string;
+  seriesUid?: string;
 }
 
 export interface NearestSlice {
@@ -104,18 +109,38 @@ export function projectOntoSlice(st: SliceSyncState, p: Vec3): Vec3 | null {
   return [p[0] - off * n[0], p[1] - off * n[1], p[2] - off * n[2]];
 }
 
+/** 座標系をまたぐ印で、何に基づくか（位置合わせの記録 or SRO）。同じ座標系なら付かない。 */
 export type TileStatus =
   | { kind: "none" } // 点が無い
-  | { kind: "on" } // 表示中のスライスが点を含む
-  | { kind: "off"; distMm: number } // 面外（表示中の面から点までの距離）
-  | { kind: "out" } // シリーズの範囲外
-  | { kind: "foreign"; samePatient: boolean } // 別の患者、または座標系が違う・不明
+  | { kind: "on"; via?: RegSource } // 表示中のスライスが点を含む
+  | { kind: "off"; distMm: number; via?: RegSource } // 面外（表示中の面から点までの距離）
+  | { kind: "out"; via?: RegSource } // シリーズの範囲外
+  // 別の患者／座標系が違い写せない。reason: none＝位置合わせが無い、stale＝記録が古い、noInverse＝非剛体の逆向き
+  | { kind: "foreign"; samePatient: boolean; reason?: "none" | "stale" | "noInverse" }
   | { kind: "nogeom" }; // 幾何が無い（動画・投影像など）
 
 const tiles = new Map<string, CrossPointTile>();
 const viewportToTile = new Map<string, string>();
 const listeners = new Set<() => void>();
 let current: CrossPoint | null = null;
+
+let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+/** タイルの並びが変わったら、位置合わせの表を作り直す（段 2）。識別子を持つタイルが 2 枚以上あるときだけ。 */
+function scheduleRegistryRefresh(): void {
+  if (refreshTimer) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    const list = [...tiles.values()].filter((t) => t.studyUid && t.seriesUid && t.forUid);
+    if (list.length < 2) return;
+    void refreshRegistryFor(
+      list.map((t) => ({ studyUid: t.studyUid as string, seriesUid: t.seriesUid as string, group: t.group, forUid: t.forUid })),
+    );
+  }, 0);
+}
+// 表が更新されたら、印を描き直す。
+subscribeRegistry(() => {
+  if (current) notify();
+});
 
 function notify(): void {
   for (const l of [...listeners]) {
@@ -129,11 +154,13 @@ function notify(): void {
 
 export function registerCrossPointTile(t: CrossPointTile): () => void {
   tiles.set(t.id, t);
+  scheduleRegistryRefresh();
   notify();
   return () => {
     // 別のタイルが同じ id で登録し直した後に、古い解除で消さない。
     if (tiles.get(t.id) === t) tiles.delete(t.id);
     if (current?.sourceId === t.id) current = null;
+    scheduleRegistryRefresh();
     notify();
   };
 }
@@ -168,10 +195,17 @@ export function clearCrossPoint(): void {
   notify();
 }
 
-function sameSpace(t: CrossPointTile, cp: CrossPoint): boolean {
-  // 患者の鍵と座標系の両方が一致したときだけ。点を指すタイルの FoR が不明なら、点そのものを作らない
-  // （pickCrossPoint）ので、ここで空文字どうしが一致することは無い。
-  return t.group === cp.patientKey && t.forUid === cp.forUid;
+/** このタイルで使う点（そのタイルの座標系の患者座標）。同じ座標系はそのまま、違えば位置合わせで写す。 */
+type PointForTile =
+  | { kind: "ok"; p: Vec3; via?: RegSource }
+  | { kind: "foreign"; samePatient: boolean; reason?: "none" | "stale" | "noInverse" };
+
+function pointForTile(t: CrossPointTile, cp: CrossPoint): PointForTile {
+  if (t.group !== cp.patientKey) return { kind: "foreign", samePatient: false };
+  if (t.forUid === cp.forUid) return { kind: "ok", p: cp.p };
+  const r = mapPointBetween(cp.p, cp.forUid, t.forUid);
+  if (!r.ok) return { kind: "foreign", samePatient: true, reason: r.reason };
+  return { kind: "ok", p: r.p, via: r.source };
 }
 
 /**
@@ -194,14 +228,16 @@ export function pickCrossPoint(viewportId: string, world: Vec3): boolean {
   current = { p, forUid: src.forUid, patientKey: src.group, sourceId: src.id };
   // スライスを動かす: 同じ患者・同じ座標系で、Sync ON のタイルだけ。範囲外は動かさない。
   for (const t of tiles.values()) {
-    if (t.id === src.id || !sameSpace(t, current) || !t.syncOn()) continue;
+    if (t.id === src.id || !t.syncOn()) continue;
+    const pt = pointForTile(t, current);
+    if (pt.kind !== "ok") continue;
     let ts: SliceSyncState;
     try {
       ts = t.getState();
     } catch {
       continue;
     }
-    const r = nearestSliceForPoint(ts, p);
+    const r = nearestSliceForPoint(ts, pt.p);
     if (!r || !r.inRange || r.z === ts.index) continue;
     try {
       t.applyIndex(r.z);
@@ -213,27 +249,38 @@ export function pickCrossPoint(viewportId: string, world: Vec3): boolean {
   return true;
 }
 
+/** このタイルの座標系での点（患者座標 mm）。写せない・点が無いなら null。印の画面位置はこれから求める。 */
+export function crossPointForTile(tileId: string): Vec3 | null {
+  const cp = current;
+  const t = tiles.get(tileId);
+  if (!cp || !t) return null;
+  const pt = pointForTile(t, cp);
+  return pt.kind === "ok" ? pt.p : null;
+}
+
 /** このタイルの印の状態。 */
 export function tileStatusFor(tileId: string): TileStatus {
   const cp = current;
   if (!cp) return { kind: "none" };
   const t = tiles.get(tileId);
   if (!t) return { kind: "none" };
-  if (!sameSpace(t, cp)) return { kind: "foreign", samePatient: t.group === cp.patientKey };
+  const pt = pointForTile(t, cp);
+  if (pt.kind !== "ok") return { kind: "foreign", samePatient: pt.samePatient, ...(pt.reason ? { reason: pt.reason } : {}) };
+  const via = pt.via ? { via: pt.via } : {};
   let st: SliceSyncState;
   try {
     st = t.getState();
   } catch {
     return { kind: "nogeom" };
   }
-  const r = nearestSliceForPoint(st, cp.p);
+  const r = nearestSliceForPoint(st, pt.p);
   if (!r) return { kind: "nogeom" };
-  if (!r.inRange) return { kind: "out" };
-  if (r.z === st.index) return { kind: "on" };
+  if (!r.inRange) return { kind: "out", ...via };
+  if (r.z === st.index) return { kind: "on", ...via };
   const n = st.normal as Vec3;
   const here = st.ipps[st.index];
   if (!here) return { kind: "nogeom" };
-  return { kind: "off", distMm: Math.abs(dot(here, n) - dot(cp.p, n)) };
+  return { kind: "off", distMm: Math.abs(dot(here, n) - dot(pt.p, n)), ...via };
 }
 
 /** 診断用（自動検査が各タイルの幾何を読む）: 登録済みタイルの状態と、いまの点に対する判定。 */
@@ -263,7 +310,10 @@ export function debugCrossPointTiles(): {
       firstIpp: ipps[0] ?? null,
       lastIpp: ipps[ipps.length - 1] ?? null,
       nullIpps: st.ipps.length - ipps.length,
-      nearest: current ? nearestSliceForPoint(st, current.p) : null,
+      nearest: (() => {
+        const q = crossPointForTile(t.id);
+        return q ? nearestSliceForPoint(st, q) : null;
+      })(),
       status: tileStatusFor(t.id),
     };
   });
