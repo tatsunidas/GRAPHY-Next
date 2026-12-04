@@ -112,7 +112,7 @@ export function StudyList({
    * 行頭のチェックが変わった（検索条件・再読込で捨てられたときは空）。親が、匿名化など
    * 「チェックしたスタディ」を対象にする操作へ渡すために使う。行の選択（クリック）とは別。
    */
-  onCheckedChange?: (studyUids: string[]) => void;
+  onCheckedChange?: (checkedStudies: Study[]) => void;
 }) {
   const { t } = useI18n();
   // 取得は hooks/useStudies に集約（モバイルシェルと共有。fw/mobile-ui-design.md §3.5）。
@@ -164,9 +164,9 @@ export function StudyList({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listBusy]);
   useEffect(() => {
-    onCheckedChange?.(Array.from(checked));
+    onCheckedChange?.((studies ?? []).filter((s) => checked.has(s.studyInstanceUid)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [checked]);
+  }, [checked, studies]);
 
   // 検索条件・再読込キーが変わったら選択とページを初期化する（取得自体は useStudies が行う）。
   const filterKey = JSON.stringify(listFilters ?? null);

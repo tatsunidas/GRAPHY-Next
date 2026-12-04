@@ -21,6 +21,7 @@ import type { Page } from "@playwright/test";
 
 import { DesktopDriver } from "../driver/desktopDriver.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
+import { resetDb } from "../backend/dbReset.js";
 import { importFixtureCategory, importPaths } from "../fixtures/importFixtures.js";
 import { waitForMainScreenReady } from "../checklist/items/shared/helpers.js";
 
@@ -92,6 +93,8 @@ async function main(): Promise<void> {
   await driver.start();
   const page = driver.page;
   try {
+    // 前回の実行の残り（匿名化の再取込みなど）が一覧に混ざらないよう、先に空にする。
+    console.log("reset-db:", JSON.stringify(await resetDb(driver.ports.http)));
     for (const c of CATEGORIES) {
       const r = await importFixtureCategory(driver.ports.http, c);
       console.log(`import ${c}:`, JSON.stringify(r));
