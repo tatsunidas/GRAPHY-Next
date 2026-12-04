@@ -18,6 +18,7 @@ import { calibrationForImageId, loaderSpacingFor, setXaUserCalibration } from ".
 import { getViewerContext } from "./viewerContext";
 import { addSphere3D } from "./sphere3dStore";
 import { worldToImageCoords } from "./imageCoords";
+import { getCrossPoint, debugCrossPointTiles } from "./crossPoint";
 import type { Geometry3DPixelStats } from "./vtkGeometryView";
 import type { VtkRenderStats } from "./vtkVolumeView";
 import { getFusionResampleStats, resetFusionResampleStats } from "./gpuResample/fusionResampleStats";
@@ -1260,6 +1261,10 @@ declare global {
       getCanvasPxPerMm: typeof getCanvasPxPerMm;
       getViewportProperties: typeof getViewportProperties;
       getDisplayedImageProbe: typeof getDisplayedImageProbe;
+      /** 3D ポイントの現在の点（患者 LPS mm）。無ければ null。 */
+      getCrossPoint: typeof getCrossPoint;
+      /** 3D ポイントの各タイルの幾何と判定（診断用）。 */
+      debugCrossPointTiles: typeof debugCrossPointTiles;
       getXaCineStats: typeof getXaCineStats;
       getQlvState: typeof getQlvState;
       getIvusSyncState: typeof getIvusSyncState;
@@ -1466,6 +1471,8 @@ export function installDebugApi(): void {
     getCanvasPxPerMm,
     getViewportProperties,
     getDisplayedImageProbe,
+    getCrossPoint,
+    debugCrossPointTiles,
     getXaCineStats,
     getQlvState,
     getIvusSyncState,

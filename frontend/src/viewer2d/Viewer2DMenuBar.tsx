@@ -9,6 +9,7 @@ import { spansPatients } from "./tileScope";
 import { presetLabel } from "./wlPresets";
 import { useWlPresets } from "./wlPresetStore";
 import { TOOL_IDS } from "../viewer/toolIds";
+import { clearCrossPoint } from "../viewer/crossPoint";
 import { changeRoiStatsDisplay, useRoiStatsDisplay } from "../viewer/roiStatsDisplay";
 import { usePluginMenu, runPluginBackend } from "../plugins/pluginRegistry";
 import { setPluginToolHostSeed } from "../plugins/pluginToolHost";
@@ -305,6 +306,8 @@ export function Viewer2DMenuBar({
       label: t("viewer2d.menu.view"),
       items: [
         { label: t("viewer2d.refLines.label"), onClick: actions.toggleRefLines, checked: refLines },
+        { label: t("viewer2d.crossPoint.tool"), onClick: () => actions.setTool(TOOL_IDS.crossPoint), checked: activeTool === TOOL_IDS.crossPoint },
+        { label: t("viewer2d.crossPoint.clear"), onClick: () => clearCrossPoint() },
         { label: t("viewer2d.toolPanel.label"), onClick: actions.toggleToolPanel, checked: panelVisible },
         { label: t("viewer2d.scaleBar.label"), onClick: actions.toggleScaleBar, checked: scaleBarOn, testId: "menu-scalebar" },
         {

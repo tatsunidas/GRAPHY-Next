@@ -4,6 +4,7 @@
  */
 import { FUSION_BLENDS, fusionBlendCss, type FusionBlend } from "../viewer/fusionBlend";
 import { deselectAllRois } from "../viewer/roiInteriorGrab";
+import { clearCrossPoint } from "../viewer/crossPoint";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchStudies,
@@ -2836,6 +2837,7 @@ function TileGrid({
       } else if (matchesShortcut("roi-deselect", e)) {
         // preventDefault しない（同じ Esc でダイアログやメニューも閉じる）。
         deselectAllRois();
+        clearCrossPoint(); // 3D ポイントも消す（点が無ければ何もしない）
       } else {
         const tool = TOOL_KEYS.find(([id]) => matchesShortcut(id, e));
         if (tool) {
