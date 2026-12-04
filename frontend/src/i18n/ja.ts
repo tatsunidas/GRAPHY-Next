@@ -2747,6 +2747,8 @@ export const ja: Record<string, string> = {
   "lutEditor.loading": "範囲を読み込み中…",
   "lutEditor.loadFailed": "画像の値を読めないため、詳細設定は使えません。",
   "lutEditor.userGroup": "自作の LUT",
+  "lutEditor.userNoUnit": "単位なし",
+  "lutEditor.userRelative": "相対",
   "lutEditor.userDelete": "削除",
   "lutEditor.tabPresets": "プリセット",
   "lutEditor.tabAdvanced": "詳細設定",

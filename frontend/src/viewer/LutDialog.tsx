@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { fetchLutNames, fetchLutData, type LutData } from "../api";
 import { useI18n } from "../i18n/i18n";
 import { LutAdvancedPane, type LutAdvancedConfig } from "./LutAdvancedPane";
-import { previewRange, resolveAbsolute, toLutData, type UserLut } from "./lutProfile";
+import { previewRange, resolveForTarget, toLutData, type UserLut } from "./lutProfile";
 import { deleteUserLut, useUserLuts } from "./userLutStore";
 
 // ── カラーバーキャンバス ─────────────────────────────────────────
@@ -143,7 +143,8 @@ export function LutDialog({
       setUserError(true);
       return false;
     }
-    advanced.onApplyUserLut(resolveAbsolute(lut, c.lo, c.hi, c.unit), { lo: c.lo, hi: c.hi });
+    // 単位が同じ絶対値はそのまま、相対値は範囲へ伸ばす。単位が違う絶対値は、相対値として範囲へ伸ばす（数値の意味が変わるため）
+    advanced.onApplyUserLut(resolveForTarget(lut, c.lo, c.hi, c.unit).lut, { lo: c.lo, hi: c.hi });
     return true;
   };
 
@@ -302,7 +303,7 @@ export function LutDialog({
                             <LutRow
                               name={u.id}
                               userRow
-                              label={u.name}
+                              label={`${u.name} · ${u.axis.mode === "absolute" ? (u.axis.unit || t("lutEditor.userNoUnit")) : t("lutEditor.userRelative")}`}
                               lut={toLutData(u, ...previewRange(u))}
                               selected={selectedUser === u.id}
                               onSelect={() => {

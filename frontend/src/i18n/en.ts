@@ -2758,6 +2758,8 @@ export const en: Record<string, string> = {
   "lutEditor.loading": "Reading range…",
   "lutEditor.loadFailed": "Cannot read image values; advanced settings are unavailable.",
   "lutEditor.userGroup": "My LUTs",
+  "lutEditor.userNoUnit": "no unit",
+  "lutEditor.userRelative": "relative",
   "lutEditor.userDelete": "Delete",
   "lutEditor.tabPresets": "Presets",
   "lutEditor.tabAdvanced": "Advanced",

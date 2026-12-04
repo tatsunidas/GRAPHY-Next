@@ -13,13 +13,17 @@ import { defaultLut, toRelative, type PointsShape, type UserLut } from "./lutPro
 
 const deleted: string[] = [];
 const REL: UserLut = { ...toRelative(defaultLut("相対の LUT", 0, 100, { mode: "absolute", unit: "HU" }), 0, 100), id: "rel00001" };
+// 絶対値（Bq/ml・作成した範囲 0〜90000）。適用先の単位（HU）と違うので、範囲（-200〜800）へ相対値として当たる
+const ABSBQ: UserLut = { ...defaultLut("絶対の LUT", 0, 90000, { mode: "absolute", unit: "BQML" }), id: "abs00001" };
+// 絶対値（HU）。適用先の単位と同じなので、そのまま当たる
+const ABSHU: UserLut = { ...defaultLut("HU の LUT", -1000, 3000, { mode: "absolute", unit: "HU" }), id: "abs00002" };
 
 vi.mock("../api", () => ({
   fetchLutNames: vi.fn(async () => ["Jet"]),
   fetchLutData: vi.fn(async () => ({ name: "Jet", r: Array(256).fill(1), g: Array(256).fill(2), b: Array(256).fill(3) })),
 }));
 vi.mock("./userLutStore", () => ({
-  useUserLuts: (enabled = true) => (enabled ? [REL] : []),
+  useUserLuts: (enabled = true) => (enabled ? [REL, ABSBQ, ABSHU] : []),
   saveUserLut: vi.fn(async () => undefined),
   deleteUserLut: vi.fn(async (id: string) => {
     deleted.push(id);
@@ -231,6 +235,37 @@ describe("LutDialog の詳細設定", () => {
   it("Presets で開く（従来）も登録される", async () => {
     await open(true);
     expect(observed).toContain("Jet");
+  });
+
+  it("一覧の行に、単位（相対・絶対の単位）が出る", async () => {
+    await open(true);
+    expect(host.querySelector('[data-user-lut="rel00001"]')!.textContent).toContain("相対の LUT · 相対");
+    expect(host.querySelector('[data-user-lut="abs00001"]')!.textContent).toContain("絶対の LUT · BQML");
+  });
+
+  it("単位が違う絶対値の LUT（BQML → HU の適用先）は、作成した範囲から適用先の範囲（-200〜800）へ換算して当たる。単位が同じ（HU）はそのまま", async () => {
+    await open(true);
+    await click(host.querySelector('[data-user-lut="abs00001"]'));
+    await click(q("lut-apply-button"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    const conv = applied[applied.length - 1];
+    expect(conv.lut.axis).toEqual({ mode: "absolute", unit: "HU" });
+    expect(conv.lut.range).toEqual([-200, 800]);
+    const pts = (conv.lut.shapes[0] as PointsShape).pts;
+    expect(pts[0].x).toBeCloseTo(-200, 9);
+    expect(pts[pts.length - 1].x).toBeCloseTo(800, 9);
+    applied.length = 0;
+    await open(true);
+    await click(host.querySelector('[data-user-lut="abs00002"]'));
+    await click(q("lut-apply-button"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    const same = applied[applied.length - 1];
+    expect((same.lut.shapes[0] as PointsShape).pts[0].x).toBe(-1000); // 数値のまま
+    expect((same.lut.shapes[0] as PointsShape).pts[1].x).toBe(3000);
   });
 });
 

@@ -448,6 +448,7 @@ function rectLutJson(id: string, name: string, axis: "rel" | { unit: string }, a
     v: 1, id, n: name, r: 1, a: axis === "rel" ? {} : { u: axis.unit },
     s: [{ k: "p", p: [[lo, 0], [a, 0], [a, 1], [b, 1], [b, 0], [hi, 0]] }],
     b: bounds.map((x) => Math.round(x * 1e6) / 1e6), c: g.c, sm: 1, ce: centers.map((x) => Math.round(x * 1e6) / 1e6),
+    ...(axis === "rel" ? {} : { rg: srcRange }), // 絶対値の LUT は、作成した範囲を持つ（エディタで保存したものと同じ）
   });
 }
 const putSettings = (driver: DesktopDriver, u: Record<string, string>) =>
@@ -458,7 +459,6 @@ async function runCrossCase(driver: DesktopDriver): Promise<void> {
   console.log("\n===== CROSS（保存した LUT を別のモダリティへ適用）=====");
   const NAMES = (process.env.LUT_CROSS_TARGETS ?? "PT,MR12,MR16,XA,DX,MG,SYN-MONO1").split(",");
   const targets: CrossTarget[] = NAMES.map((n) => ({ c: CASES.find((x) => x.name === n)!, label: n }));
-  const ABS_HU = { a: -160, b: 240 };
   const CT_RANGE: [number, number] = [-2048, 1303]; // ct-basic のシリーズ全体の範囲（保存元の範囲として使う）
   const grayAt = (x: number) => Math.round(255 * Math.min(1, Math.max(0, (x - CT_RANGE[0]) / (CT_RANGE[1] - CT_RANGE[0]))));
   for (const tg of targets) {
@@ -494,15 +494,25 @@ async function runCrossCase(driver: DesktopDriver): Promise<void> {
     observe(`${tg.label} 適用先の範囲・表示中のスライス`, { range: rg.text, file: sel.file, frame: sel.frame });
     // 描画は縮小・拡大されるので、画素の周り（半径 r）が同じ側のものだけを選ぶ。r は、画像 1 画素が画面で何画素に当たるかから決める
     const vs0 = await viewportStats(main, dims);
-    const rad = Math.max(2, Math.ceil((dims.cols / Math.max(1, vs0?.w ?? dims.cols)) * 1.5));
+    let rad = Math.max(2, Math.ceil((dims.cols / Math.max(1, vs0?.w ?? dims.cols)) * 1.5));
     observe(`${tg.label} 画像の表示の大きさ・近傍の半径`, { 画面の幅: vs0?.w, 列: dims.cols, 半径: rad });
-    const bs = JSON.parse(spawnSync("python3", ["-I", path.join(import.meta.dirname, "lutSuvExpected.py"), "bandsearch", smp.dir, sel.file, String(sel.frame), String(rad)], { encoding: "utf8", maxBuffer: 1 << 26 }).stdout) as { a: number; b: number; inside: number; outside: number };
+    let bs = { score: 0, a: 0, b: 0.5, inside: 0, outside: 0 };
+    for (const r of [rad, Math.ceil(rad / 2), 2]) {
+      bs = JSON.parse(spawnSync("python3", ["-I", path.join(import.meta.dirname, "lutSuvExpected.py"), "bandsearch", smp.dir, sel.file, String(sel.frame), String(r)], { encoding: "utf8", maxBuffer: 1 << 26 }).stdout) as typeof bs;
+      rad = r;
+      if (bs.score >= 6) break;
+    }
     observe(`${tg.label} 相対値の帯（画素が取れる帯を探した）`, bs);
     const relId = `xrel${tg.label}`.toLowerCase().replace(/[^a-z0-9]/g, "").padEnd(8, "0").slice(0, 12);
     const absId = `xabshu${tg.label}`.toLowerCase().replace(/[^a-z0-9]/g, "").padEnd(8, "0").slice(0, 12);
+    // 絶対値（HU）の LUT の帯は、相対値の帯と同じ割合になる HU に置く（単位が違うので、割合として当たるはず）
+    const huA = CT_RANGE[0] + bs.a * (CT_RANGE[1] - CT_RANGE[0]);
+    const huB = CT_RANGE[0] + bs.b * (CT_RANGE[1] - CT_RANGE[0]);
     await putSettings(driver, {
       [`lut.user.${relId}`]: rectLutJson(relId, `x-rel-${tg.label}`, "rel", bs.a, bs.b, CT_RANGE),
-      [`lut.user.${absId}`]: rectLutJson(absId, `x-abs-hu-${tg.label}`, { unit: "HU" }, ABS_HU.a, ABS_HU.b, CT_RANGE),
+      [`lut.user.${absId}`]: rectLutJson(absId, `x-abs-hu-${tg.label}`, { unit: "HU" }, huA, huB, CT_RANGE),
+      // 単位なし（MR・XA・DX と同じ単位）の絶対値の LUT: 範囲 0〜1000 で作り、値 200〜500 を明るくする（別の範囲に当てても、色帯は全域）
+      "lut.user.xabssame": rectLutJson("xabssame", "x-abs-same", { unit: "" }, 200, 500, [0, 1000]),
       // MONOCHROME1 用: 帯が補集合にならない非対称な帯 [0.1, 0.3]（左右反転か、出力の白黒反転かを見分ける）
       "lut.user.xrelmono1b": rectLutJson("xrelmono1b", "x-rel-mono1-b", "rel", 0.1, 0.3, CT_RANGE),
     });
@@ -538,7 +548,9 @@ async function runCrossCase(driver: DesktopDriver): Promise<void> {
     await applyFromList(`x-rel-${tg.label}`);
     const rp = picks("rel", bs.a, bs.b);
     const rm = await measure(rp);
-    if (!mono1) {
+    if (!mono1 && (rm.bi.length < 3 || rm.bo.length < 3)) {
+      notReached(`${tg.label}: 相対値の LUT の画素の判定`, `帯の中・外の画素が取れない（中 ${rm.bi.length}・外 ${rm.bo.length}）`);
+    } else if (!mono1) {
       check(most(rm.bi, (v) => v >= 200) && most(rm.bo, (v) => v <= 30), `${tg.label}: 相対値の LUT（範囲の ${bs.a}〜${bs.b}）→ 適用先の範囲へ換算され、その割合の画素だけが明るい（中 ${fmt(rm.bi)} / 外 ${fmt(rm.bo)}）`);
     } else {
       // MONOCHROME1: 帯の位置がそのままか、左右反転（1−b〜1−a）かを測る（どちらが正しいかは設計の判断）
@@ -562,18 +574,27 @@ async function runCrossCase(driver: DesktopDriver): Promise<void> {
     await main.screenshot({ path: path.join(OUT_DIR, `CROSS-${tg.label}-rel.png`) });
     // 2. 絶対値（HU）: そのままの数値で当たる（単位の照合・警告は無い見込み）
     await applyFromList(`x-abs-hu-${tg.label}`);
-    const ap = picks("abs", ABS_HU.a, ABS_HU.b);
-    const am = await measure(ap);
-    // 期待（数値のまま当てる = 現状の設計どおり）: 画素の出力 = 色帯(適用先の下限 + 階調 × 適用先の幅)。色帯は CT の範囲に置いたまま。
-    //   階調 1（帯の中）→ 色帯の位置 = 適用先の上限、階調 0（帯の外）→ 適用先の下限
-    const expIn = grayAt(rg.hi);
-    const expOut = grayAt(rg.lo);
-    observe(`${tg.label} 絶対値（HU）の LUT の期待（数値のまま）`, { 帯の中: expIn, 帯の外: expOut, コントラスト: expIn - expOut });
+    // 期待: 単位が違う（HU → このモダリティ）ので、相対値として当たる = 作った範囲（CT）の割合 → 適用先の範囲の割合。
+    //   帯 HU −160〜240 → 割合 (−160−lo)/(hi−lo)〜(240−lo)/(hi−lo)。帯の中は 255、外は 0（色帯は全域）
+    const fa = bs.a;
+    const fb = bs.b;
+    observe(`${tg.label} 絶対値（HU ${huA.toFixed(0)}〜${huB.toFixed(0)}）の LUT → 単位が違うので相対値として当たる（割合）`, { a: fa.toFixed(4), b: fb.toFixed(4) });
+    const rp2 = picks("rel", fa, fb);
+    const am = await measure(rp2);
     if (!mono1) {
-      if (ap.inside.length >= 3 && ap.outside.length >= 3)
-        check(most(am.bi, (v) => Math.abs(v - expIn) <= 10) && most(am.bo, (v) => Math.abs(v - expOut) <= 10), `${tg.label}: 絶対値（HU −160〜240）の LUT は、数値のまま（単位・色帯の換算なし）当たる（中 ${fmt(am.bi)}（期待 ${expIn}）/ 外 ${fmt(am.bo)}（期待 ${expOut}））`);
-      else observe(`${tg.label} 絶対値（HU）の LUT: 帯の中・外の画素`, { 中: ap.inside.length, 外: ap.outside.length, band: ap.band });
+      if (rp2.inside.length >= 3 && rp2.outside.length >= 3)
+        check(most(am.bi, (v) => v >= 200) && most(am.bo, (v) => v <= 30), `${tg.label}: 絶対値（HU）の LUT は、単位が違うので範囲に合わせて当たり、色帯は全域（中 ${fmt(am.bi)} / 外 ${fmt(am.bo)}）`);
+      else observe(`${tg.label} 絶対値（HU）の LUT: 帯の中・外の画素（取れた数）`, { 中: rp2.inside.length, 外: rp2.outside.length });
     } else observe(`${tg.label} 絶対値（HU）の LUT（MONOCHROME1）`, { 中: fmt(am.bi), 外: fmt(am.bo) });
+    // 単位が同じ（単位なし）の絶対値の LUT: 値の帯がそのまま当たり、色帯は全域
+    if (rg.unit === "" || rg.unit === "raw") {
+      await applyFromList("x-abs-same");
+      const sp = picks("abs", 200, 500);
+      const sm = await measure(sp);
+      if (!mono1 && sp.inside.length >= 3 && sp.outside.length >= 3)
+        check(most(sm.bi, (v) => v >= 200) && most(sm.bo, (v) => v <= 30), `${tg.label}: 単位が同じ絶対値の LUT（値 200〜500）は、数値のまま当たり、色帯は全域（中 ${fmt(sm.bi)} / 外 ${fmt(sm.bo)}）`);
+      else observe(`${tg.label} 単位が同じ絶対値の LUT（値 200〜500）`, { 中: sp.inside.length, 外: sp.outside.length, 中の明るさ: fmt(sm.bi), 外の明るさ: fmt(sm.bo) });
+    }
     await main.screenshot({ path: path.join(OUT_DIR, `CROSS-${tg.label}-abs.png`) });
     // 適用時に、単位の違いを知らせる表示があるか（ダイアログ・メッセージ）
     const warn = await main.locator('[data-testid="lut-user-error"], [role="alert"], [data-testid*="unit-warn"]').count();
@@ -615,15 +636,18 @@ async function runCrossCase(driver: DesktopDriver): Promise<void> {
           }
           check(nIn > 0 ? okIn === nIn && okOut === nOut : okOut === nOut, `${tg.label} 3D（VR）: 相対値の LUT → ボリュームの範囲の ${bs.a}〜${bs.b} でだけ不透明（中 ${okIn}/${nIn}・外 ${okOut}/${nOut}）`);
           const h3 = await apply3d(`x-abs-hu-${tg.label}`);
+          // 単位が違う（HU → 3D の単位）ので、相対値として当たる: 作った範囲の割合 fa〜fb → ボリュームの範囲の割合
+          const fa3 = bs.a;
+          const fb3 = bs.b;
           let lit = 0, nlit = 0;
           for (let i = 0; i < 256; i++) {
-            const x = lo3 + ((hi3 - lo3) * i) / 255;
-            const exp = x >= ABS_HU.a + 20 && x <= ABS_HU.b - 20 ? 255 : x < ABS_HU.a - 20 || x > ABS_HU.b + 20 ? 0 : -1;
+            const f = i / 255;
+            const exp = f >= fa3 + 0.02 && f <= fb3 - 0.02 ? 255 : f < fa3 - 0.02 || f > fb3 + 0.02 ? 0 : -1;
             if (exp < 0) continue;
             nlit++;
             if (Math.abs(h3.rgba[i * 4 + 3] - exp) <= 5) lit++;
           }
-          check(lit === nlit, `${tg.label} 3D（VR）: 絶対値（HU −160〜240）の LUT は、数値のまま当たる（不透明度の段 ${lit}/${nlit}。範囲 ${lo3.toFixed(0)}…${hi3.toFixed(0)}）`);
+          check(lit === nlit, `${tg.label} 3D（VR）: 絶対値（HU ${huA.toFixed(0)}〜${huB.toFixed(0)}）の LUT は、単位が違うので相対値として当たる（割合 ${fa3.toFixed(3)}〜${fb3.toFixed(3)}。不透明度の段 ${lit}/${nlit}。範囲 ${lo3.toFixed(0)}…${hi3.toFixed(0)}）`);
           await v3d.screenshot({ path: path.join(OUT_DIR, `CROSS-${tg.label}-3d.png`) });
         } else notReached(`${tg.label}: 3D の LUT を読めた`, "getLut3d() が null");
         await v3d.evaluate(() => window.close());
