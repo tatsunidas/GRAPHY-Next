@@ -74,6 +74,7 @@ export function LutDialog({
 }) {
   const { t } = useI18n();
   const [tab, setTab] = useState<"presets" | "advanced">(initialTab);
+  const isAdv = !!advanced && tab === "advanced";
   const [selectedUser, setSelectedUser] = useState<string | null>(null);
   const [userError, setUserError] = useState(false);
   const userLuts = useUserLuts(!!advanced);
@@ -131,7 +132,8 @@ export function LutDialog({
     const items = listRef.current.querySelectorAll("[data-lut]");
     items.forEach((el) => observer.observe(el));
     return () => observer.disconnect();
-  }, [names, loadLutIfNeeded]);
+    // isAdv: 詳細設定のタブで開くと一覧が無い。Presets に切り替えて一覧が出たときに張り直す（張らないとカラーバーが空のまま）
+  }, [names, loadLutIfNeeded, isAdv]);
 
   /** 自作 LUT を、適用先の範囲（スライスの最小〜最大）に合わせて当てる。 */
   const applyUser = async (lut: UserLut): Promise<boolean> => {
@@ -177,7 +179,6 @@ export function LutDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const isAdv = !!advanced && tab === "advanced";
   const onTitleDown = (e: React.PointerEvent) => {
     if (!isAdv || (e.target as HTMLElement).closest("button")) return;
     dragStart.current = { px: e.clientX, py: e.clientY, ox: offset.x, oy: offset.y };
