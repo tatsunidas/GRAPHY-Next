@@ -142,6 +142,8 @@ export function MainScreen({
   const [niftiBusy, setNiftiBusy] = useState(false);
   const niftiAbort = useRef<AbortController | null>(null);
   const [selectedStudy, setSelectedStudy] = useState<Study | null>(null);
+  // 一覧の行頭でチェックしたスタディ（行の選択とは別）。匿名化はこれだけを対象にする。
+  const [checkedStudyUids, setCheckedStudyUids] = useState<string[]>([]);
   const [selectedSeries, setSelectedSeries] = useState<Series | null>(null);
   // 受信・事前取得・削除で保管庫が変わったら、待機中は一覧を自動で読み直し、操作中は状態バーで知らせる。
   const [listBusy, setListBusy] = useState(false);
@@ -596,6 +598,7 @@ export function MainScreen({
             mode={isStandalone ? "standalone" : "web"}
             onSelectStudy={(s) => { setSelectedStudy(s); setSelectedSeries(null); }}
             onSelectSeries={setSelectedSeries}
+            onCheckedChange={setCheckedStudyUids}
             previewHost={dockHost}
             layout={listLayout}
             onLayoutChange={changeListLayout}
@@ -649,6 +652,7 @@ export function MainScreen({
         open={openTool === "anonymizer"}
         onClose={() => setOpenTool(null)}
         study={selectedStudy}
+        checkedUids={checkedStudyUids}
         filters={filters}
         mode={isStandalone ? "standalone" : "web"}
       />
