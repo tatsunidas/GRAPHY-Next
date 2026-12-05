@@ -5,7 +5,7 @@
 import { FUSION_BLENDS, fusionBlendCss, type FusionBlend } from "../viewer/fusionBlend";
 import { deselectAllRois } from "../viewer/roiInteriorGrab";
 import { clearCrossPoint } from "../viewer/crossPoint";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   fetchStudies,
   fetchSeries,
@@ -99,6 +99,8 @@ import { emitToast, subscribeToast } from "../viewer/toast";
 import { composeTileWithAnnotations, cropDataUrl, cropRect, downscaleDataUrl, roiBoundsFromCanvasPoints, visibleRoiCount } from "../viewer/tileCapture";
 import { askCopyWithRoi, CopyImageAskHost } from "./CopyImageAsk";
 import { classifySeriesRenderability } from "../viewer/seriesRenderable";
+import { subscribeFocusedTile } from "../viewer/focusedTile";
+import { SeriesThumb } from "./SeriesThumb";
 import { subscribeSeriesRefresh } from "../viewer/viewerRefresh";
 import { WandDialog } from "./WandDialog";
 import { ScissorsDialog } from "./ScissorsDialog";
@@ -1139,6 +1141,7 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
           global={isGlobal}
           colors={colorMap}
           onRemoveTile={removeTile}
+          viewerMode={mode}
           initialPatientId={initialPatientId}
           initialPatientName={initialPatientName}
           initialStudyUid={initialStudyUid}
@@ -4562,6 +4565,8 @@ function AdjustNumber({
  * - initialStudyUid が設定されると対応するスタディノードを自動展開する。
  * - 手動検索フォームで別患者のスタディを追加検索することもできる。
  */
+const THUMBS_KEY = "graphy-series-thumbs";
+
 function StudyBrowser({
   patients,
   onAdd,
@@ -4572,6 +4577,7 @@ function StudyBrowser({
   global,
   colors,
   onRemoveTile,
+  viewerMode,
   initialPatientId,
   initialPatientName,
   initialStudyUid,
@@ -4587,11 +4593,22 @@ function StudyBrowser({
   global: boolean;
   colors: PatientColorMap;
   onRemoveTile: (patientKey: string, tileId: string) => void;
+  viewerMode: "standalone" | "web";
   initialPatientId?: string | null;
   initialPatientName?: string | null;
   initialStudyUid?: string | null;
 }) {
   const { t } = useI18n();
+  // シリーズ行のサムネイル（既定 ON。OFF なら従来の文字だけの行）。
+  const [thumbs, setThumbs] = useState<boolean>(() => {
+    try { return localStorage.getItem(THUMBS_KEY) !== "0"; } catch { return true; }
+  });
+  const toggleThumbs = useCallback(() => {
+    setThumbs((v) => {
+      try { localStorage.setItem(THUMBS_KEY, v ? "0" : "1"); } catch { /* 保存できなくても動く */ }
+      return !v;
+    });
+  }, []);
   const [patientId, setPatientId] = useState("");
   const [patientName, setPatientName] = useState("");
   // undefined = 未検索, null = 検索中, Study[] = 結果（空配列含む）
@@ -4720,6 +4737,10 @@ function StudyBrowser({
           );
         })}
       </details>
+      <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, color: "#33404d" }} title={t("viewer2d.leftPanel.thumbsHelp")}>
+        <input type="checkbox" data-testid="series-thumbs-toggle" checked={thumbs} onChange={toggleThumbs} />
+        {t("viewer2d.leftPanel.thumbs")}
+      </label>
       <details open style={listBox} data-testid="left-picked-list">
         <summary style={listHead}>{t("viewer2d.leftPanel.picked", { count: picked.length })}</summary>
         {picked.map((p) => (
@@ -4758,6 +4779,8 @@ function StudyBrowser({
             key={`${s.studyInstanceUid}:${treeVersion}`}
             study={s}
             tileOwner={tileOwner}
+            thumbs={thumbs}
+            viewerMode={viewerMode}
             dot={(() => {
               const pk = derivePatientKey(s);
               return colors.has(pk) ? patientColorOf(colors, pk) : undefined;
@@ -4779,6 +4802,8 @@ function StudyBrowser({
 function StudyNode({
   study,
   tileOwner,
+  thumbs,
+  viewerMode,
   dot,
   onRemoveTile,
   onAdd,
@@ -4789,6 +4814,9 @@ function StudyNode({
 }: {
   study: Study;
   tileOwner: Map<string, string>;
+  /** シリーズ行にサムネイルを出すか。 */
+  thumbs: boolean;
+  viewerMode: "standalone" | "web";
   /** この患者が表示中ならその色（検索結果のどれが開いている患者かを色で示す）。 */
   dot?: PatientColor;
   onRemoveTile: (patientKey: string, tileId: string) => void;
@@ -4802,6 +4830,8 @@ function StudyNode({
   const { t } = useI18n();
   const [open, setOpen] = useState(autoOpen);
   const [series, setSeries] = useState<Series[] | null>(null);
+  // いま操作中のタイル（サムネイルの橙の枠）。
+  const focusedTile = useSyncExternalStore(subscribeFocusedTile, getFocusedTile);
 
   // autoOpen の場合はマウント時にシリーズを自動ロード。
   useEffect(() => {
@@ -4884,6 +4914,15 @@ function StudyNode({
                 _resetDragState();
               }}
             >
+              {thumbs && (
+                <SeriesThumb
+                  mode={viewerMode}
+                  studyUid={study.studyInstanceUid}
+                  series={se}
+                  loaded={loaded}
+                  focused={focusedTile === tileId}
+                />
+              )}
               <input
                 type="checkbox"
                 data-testid="series-concat-pick"
