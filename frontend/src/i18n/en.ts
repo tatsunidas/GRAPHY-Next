@@ -2059,6 +2059,8 @@ export const en: Record<string, string> = {
   "viewer2d.leftPanel.picked": "Checked ({{count}})",
   "viewer2d.leftPanel.concat": "Concat",
   "viewer2d.leftPanel.unpick": "Uncheck",
+  "viewer2d.leftPanel.thumbs": "Thumbnails",
+  "viewer2d.leftPanel.thumbsHelp": "Thumbnails are for browsing only (DICOM default window). Gray = not shown / Blue + ✓ = shown / Orange + ● = active tile / Dashed = not an image series",
   "viewer2d.leftPanel.closeSeries": "Close (shown)",
   "openConcat.menu": "Open concatenated… ({{count}})",
   "openConcat.clear": "Clear selection",

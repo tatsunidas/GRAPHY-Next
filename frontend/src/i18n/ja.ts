@@ -2061,6 +2061,8 @@ export const ja: Record<string, string> = {
   "viewer2d.leftPanel.picked": "チェック済み（{{count}}）",
   "viewer2d.leftPanel.concat": "連結",
   "viewer2d.leftPanel.unpick": "チェックを外す",
+  "viewer2d.leftPanel.thumbs": "サムネイル",
+  "viewer2d.leftPanel.thumbsHelp": "サムネイルは表示専用（DICOM 既定の窓）です。灰＝未表示／青＋✓＝表示中／橙＋●＝操作中のタイル／破線＝画像でないシリーズ",
   "viewer2d.leftPanel.closeSeries": "閉じる（表示中）",
   "openConcat.menu": "連結して開く… ({{count}} 本)",
   "openConcat.clear": "選択を解除",
