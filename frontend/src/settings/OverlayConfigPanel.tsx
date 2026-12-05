@@ -5,13 +5,16 @@
 import { useState } from "react";
 import { fetchTagInfo } from "../api";
 import {
-  loadOverlayConfig,
-  saveOverlayConfig,
-  resetOverlayConfig,
-  DEFAULT_OVERLAY_CONFIG,
+  loadOverlayConfigSet,
+  saveOverlayConfigSet,
+  resetOverlayConfigSet,
+  defaultOverlayConfigSet,
+  normalizeModality,
   MAX_FIELDS_PER_CORNER,
+  MAX_LABEL_CHARS,
   MAX_VALUE_CHARS,
   type OverlayConfig,
+  type OverlayConfigSet,
   type OverlayCorner,
 } from "../viewer/overlayConfig";
 import { useI18n } from "../i18n/i18n";
@@ -23,6 +26,10 @@ const CORNERS: { id: OverlayCorner; labelKey: string }[] = [
   { id: "bottomRight", labelKey: "overlay.corner.br" },
 ];
 const ALL: OverlayCorner[] = ["topLeft", "topRight", "bottomLeft", "bottomRight"];
+/** 選択肢に出すモダリティ。ここに無いものは「その他」で入力する。 */
+const MODALITIES = ["CT", "MR", "CR", "DX", "US", "XA", "NM", "PT", "MG"];
+const COMMON = "";
+const OTHER = "__other__";
 
 /** "0010,0010" → "00100010"、"age" → "AGE"。最大8桁hex。 */
 function normalizeTag(input: string): string {
@@ -39,32 +46,66 @@ function cleaned(config: OverlayConfig): OverlayConfig {
   return out;
 }
 
-/** 環境設定の「画像オーバーレイ」カスタムパネル。4 隅×最大5項目をタグ番号で設定。 */
+/**
+ * 環境設定の「画像オーバーレイ」カスタムパネル。4 隅×最大5項目をタグ番号で設定し、
+ * 項目ごとに見出しを付けられる。モダリティごとに専用の設定を持てる（専用は 4 隅を丸ごと置き換える）。
+ */
 export function OverlayConfigPanel() {
   const { t } = useI18n();
-  const [config, setConfig] = useState<OverlayConfig>(() => loadOverlayConfig());
+  const [set, setSet] = useState<OverlayConfigSet>(() => loadOverlayConfigSet());
+  /** 編集の対象: "" = 共通、それ以外はモダリティ。 */
+  const [target, setTarget] = useState<string>(COMMON);
+  const [otherMode, setOtherMode] = useState(false);
 
-  const apply = (next: OverlayConfig) => {
-    setConfig(next);
-    saveOverlayConfig(cleaned(next));
+  const modality = normalizeModality(target);
+  const dedicated = modality != null && set.enabled[modality] === true && !!set.byModality[modality];
+  /** いま画面に出している設定（専用が無効なモダリティでは共通を読み取り専用で見せる）。 */
+  const shown: OverlayConfig = dedicated && modality ? set.byModality[modality] : set.default;
+  const readOnly = modality != null && !dedicated;
+
+  const persist = (next: OverlayConfigSet) => {
+    setSet(next);
+    const byModality: Record<string, OverlayConfig> = {};
+    for (const [k, v] of Object.entries(next.byModality)) byModality[k] = cleaned(v);
+    saveOverlayConfigSet({ default: cleaned(next.default), byModality, enabled: next.enabled });
   };
 
-  const updateField = (corner: OverlayCorner, idx: number, rawTag: string) => {
-    const tag = normalizeTag(rawTag);
-    const arr = [...config[corner]];
-    while (arr.length <= idx) arr.push({ tag: "" });
-    arr[idx] = { tag, keyword: tag === "AGE" ? "Age" : "", vr: "" };
-    apply({ ...config, [corner]: arr });
+  /** 編集中の設定を差し替える（共通か、専用か）。 */
+  const replaceShown = (config: OverlayConfig, base: OverlayConfigSet = set): OverlayConfigSet =>
+    dedicated && modality
+      ? { ...base, byModality: { ...base.byModality, [modality]: config } }
+      : { ...base, default: config };
 
-    if (tag.length === 8) {
-      fetchTagInfo(tag)
+  const updateField = (corner: OverlayCorner, idx: number, patch: { tag?: string; label?: string }) => {
+    if (readOnly) return;
+    const arr = [...shown[corner]];
+    while (arr.length <= idx) arr.push({ tag: "" });
+    const prev = arr[idx];
+    const nextTag = patch.tag !== undefined ? normalizeTag(patch.tag) : prev.tag;
+    const tagChanged = nextTag !== prev.tag;
+    arr[idx] = {
+      tag: nextTag,
+      keyword: tagChanged ? (nextTag === "AGE" ? "Age" : "") : prev.keyword,
+      vr: tagChanged ? "" : prev.vr,
+      label: patch.label !== undefined ? patch.label.slice(0, MAX_LABEL_CHARS) : prev.label,
+    };
+    persist(replaceShown({ ...shown, [corner]: arr }));
+
+    if (tagChanged && nextTag.length === 8) {
+      const where = dedicated && modality ? modality : null;
+      fetchTagInfo(nextTag)
         .then((info) => {
-          setConfig((prev) => {
-            const a = [...prev[corner]];
-            if (a[idx]?.tag !== tag) return prev;
-            a[idx] = { tag, keyword: info.keyword, vr: info.vr };
-            const next = { ...prev, [corner]: a };
-            saveOverlayConfig(cleaned(next));
+          setSet((cur) => {
+            const base = where ? cur.byModality[where] : cur.default;
+            if (!base) return cur;
+            const a = [...base[corner]];
+            if (a[idx]?.tag !== nextTag) return cur;
+            a[idx] = { ...a[idx], keyword: info.keyword, vr: info.vr };
+            const cfg = { ...base, [corner]: a };
+            const next = where ? { ...cur, byModality: { ...cur.byModality, [where]: cfg } } : { ...cur, default: cfg };
+            const byModality: Record<string, OverlayConfig> = {};
+            for (const [k, v] of Object.entries(next.byModality)) byModality[k] = cleaned(v);
+            saveOverlayConfigSet({ default: cleaned(next.default), byModality, enabled: next.enabled });
             return next;
           });
         })
@@ -74,32 +115,112 @@ export function OverlayConfigPanel() {
     }
   };
 
-  const reset = () => {
-    resetOverlayConfig();
-    setConfig(JSON.parse(JSON.stringify(DEFAULT_OVERLAY_CONFIG)));
+  const toggleDedicated = (on: boolean) => {
+    if (!modality) return;
+    // 初めてオンにするときは、共通の内容を複写して編集を始める。オフにしても専用の内容は残す。
+    const byModality = set.byModality[modality]
+      ? set.byModality
+      : { ...set.byModality, [modality]: JSON.parse(JSON.stringify(set.default)) as OverlayConfig };
+    persist({ ...set, byModality, enabled: { ...set.enabled, [modality]: on } });
   };
+
+  const onTargetSelect = (v: string) => {
+    if (v === OTHER) {
+      setOtherMode(true);
+      setTarget("");
+      return;
+    }
+    setOtherMode(false);
+    setTarget(v);
+  };
+
+  const reset = () => {
+    resetOverlayConfigSet();
+    setSet(defaultOverlayConfigSet());
+    setTarget(COMMON);
+    setOtherMode(false);
+  };
+
+  const customized = Object.keys(set.enabled).filter((m) => set.enabled[m] && set.byModality[m]);
+  const selectValue = otherMode ? OTHER : MODALITIES.includes(target) || target === COMMON ? target : OTHER;
 
   return (
     <div>
       <p style={{ fontSize: 13, color: "#6b7785", marginTop: 0 }}>
-        {t("overlay.help", { max: MAX_VALUE_CHARS })}
+        {t("overlay.help", { max: MAX_VALUE_CHARS, label: String(MAX_LABEL_CHARS) })}
       </p>
+      <div style={targetRow}>
+        <label style={targetLabel}>
+          {t("overlay.target")}{" "}
+          <select
+            value={selectValue}
+            onChange={(e) => onTargetSelect(e.target.value)}
+            data-testid="overlay-target"
+            style={targetSelect}
+          >
+            <option value={COMMON}>{t("overlay.target.common")}</option>
+            {MODALITIES.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+            <option value={OTHER}>{t("overlay.target.other")}</option>
+          </select>
+        </label>
+        {selectValue === OTHER && (
+          <input
+            value={target}
+            onChange={(e) => setTarget(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "").slice(0, 16))}
+            placeholder="OT"
+            spellCheck={false}
+            data-testid="overlay-target-custom"
+            style={{ ...tagInput, width: 70 }}
+          />
+        )}
+        {modality && (
+          <label style={targetLabel}>
+            <input
+              type="checkbox"
+              checked={dedicated}
+              onChange={(e) => toggleDedicated(e.target.checked)}
+              data-testid="overlay-modality-enable"
+            />{" "}
+            {t("overlay.modalityEnable", { modality })}
+          </label>
+        )}
+      </div>
+      {customized.length > 0 && (
+        <div style={{ fontSize: 12, color: "#5a6672", marginBottom: 8 }} data-testid="overlay-customized">
+          {t("overlay.customized", { list: customized.sort().join(", ") })}
+        </div>
+      )}
       <div style={grid}>
         {CORNERS.map(({ id, labelKey }) => (
-          <div key={id} style={cornerBox}>
+          <div key={id} style={{ ...cornerBox, opacity: readOnly ? 0.6 : 1 }}>
             <div style={cornerTitle}>{t(labelKey)}</div>
             {Array.from({ length: MAX_FIELDS_PER_CORNER }).map((_, i) => {
-              const f = config[id][i];
+              const f = shown[id][i];
               return (
                 <div key={i} style={fieldRow}>
                   <input
                     value={f?.tag ?? ""}
-                    onChange={(e) => updateField(id, i, e.target.value)}
-                    placeholder="00100010 / AGE"
+                    onChange={(e) => updateField(id, i, { tag: e.target.value })}
+                    placeholder="00100010"
                     spellCheck={false}
+                    readOnly={readOnly}
+                    data-testid={`overlay-tag-${id}-${i}`}
                     style={tagInput}
                   />
-                  <span style={keyword} title={f?.vr ? `VR: ${f.vr}` : undefined}>
+                  <input
+                    value={f?.label ?? ""}
+                    onChange={(e) => updateField(id, i, { label: e.target.value })}
+                    placeholder={t("overlay.label")}
+                    maxLength={MAX_LABEL_CHARS}
+                    readOnly={readOnly}
+                    data-testid={`overlay-label-${id}-${i}`}
+                    style={labelInput}
+                  />
+                  <span style={keyword} title={[f?.keyword, f?.vr ? `VR: ${f.vr}` : ""].filter(Boolean).join("  ") || undefined}>
                     {f?.keyword || ""}
                   </span>
                 </div>
@@ -108,7 +229,7 @@ export function OverlayConfigPanel() {
           </div>
         ))}
       </div>
-      <button onClick={reset} style={resetBtn}>
+      <button onClick={reset} style={resetBtn} data-testid="overlay-reset">
         {t("overlay.reset")}
       </button>
     </div>
@@ -117,7 +238,7 @@ export function OverlayConfigPanel() {
 
 const grid: React.CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "1fr 1fr",
+  gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
   gap: 14,
 };
 const cornerBox: React.CSSProperties = {
@@ -127,17 +248,22 @@ const cornerBox: React.CSSProperties = {
   background: "#fafbfc",
 };
 const cornerTitle: React.CSSProperties = { fontSize: 12, fontWeight: 600, color: "#33404d", marginBottom: 6 };
-const fieldRow: React.CSSProperties = { display: "flex", alignItems: "center", gap: 8, marginBottom: 4 };
+const fieldRow: React.CSSProperties = { display: "flex", alignItems: "center", gap: 6, marginBottom: 4, minWidth: 0 };
 const tagInput: React.CSSProperties = {
-  width: 110,
+  width: 92,
   flex: "none",
+  minWidth: 0,
   padding: "4px 6px",
   border: "1px solid #cdd5de",
   borderRadius: 5,
   fontSize: 12,
   fontFamily: "monospace",
 };
-const keyword: React.CSSProperties = { fontSize: 12, color: "#5a6672", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+const labelInput: React.CSSProperties = { ...tagInput, width: 58, fontFamily: "inherit" };
+const targetRow: React.CSSProperties = { display: "flex", alignItems: "center", gap: 14, marginBottom: 10, flexWrap: "wrap" };
+const targetLabel: React.CSSProperties = { fontSize: 13, color: "#33404d" };
+const targetSelect: React.CSSProperties = { padding: "3px 6px", fontSize: 13 };
+const keyword: React.CSSProperties = { fontSize: 12, color: "#5a6672", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, flex: 1 };
 const resetBtn: React.CSSProperties = {
   marginTop: 14,
   padding: "6px 14px",
