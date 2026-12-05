@@ -400,32 +400,71 @@ async function runSuvCase(driver: DesktopDriver, c: Case): Promise<void> {
   await v2d.getByTestId("suv-apply").click();
   await v2d.getByTestId("suv-dialog").waitFor({ state: "hidden", timeout: 10_000 });
   await v2d.waitForTimeout(1000);
-  await v2d.evaluate(() => window.close());
-  console.log(`  [3D ${c.name}]`);
+  // 3D は 2D のメニューから開く（校正は 2D の窓にあり、起動コンテキストで 3D へ渡る。メイン画面からの起動は校正を持たない）。
+  const open3dFrom2d = async (): Promise<Page> => {
+    const p3 = await driver.waitForNewPage(
+      async () => {
+        await v2d.getByTestId("viewer2d-menu-view").click();
+        await v2d.getByTestId("menu-viewer3d").click();
+      },
+      (u) => u.includes("viewer3d"),
+    );
+    await p3.getByTestId("viewer3d-mode-slab").waitFor({ timeout: 180_000 });
+    await p3.waitForTimeout(6000);
+    return p3;
+  };
+  const lut3dOf = (pg: Page) => pg.evaluate(() => (window as unknown as { __graphyDebug: { getLut3d(): { rgba: number[]; range: [number, number] } | null } }).__graphyDebug.getLut3d());
+  const tol = (x: number) => Math.max(0.6, x * 0.003);
+
+  // ── 正例: SUV 校正して 2D から開く ──
+  console.log(`  [3D ${c.name}・校正あり（2D から）]`);
   let v3d: Page | null = null;
   try {
-    v3d = await driver.waitForNewPage(() => main.locator('button[title="3D Viewer"]').click(), (u) => u.includes("viewer3d"));
-    await v3d.getByTestId("viewer3d-mode-slab").waitFor({ timeout: 180_000 });
-    await v3d.waitForTimeout(6000);
+    v3d = await open3dFrom2d();
   } catch (e) {
     notReached(`${c.name}: 3D を開けた`, String(e).slice(0, 160));
     return;
   }
-  const lut3d = () => v3d!.evaluate(() => (window as unknown as { __graphyDebug: { getLut3d(): { rgba: number[]; range: [number, number] } | null } }).__graphyDebug.getLut3d());
-  const b3 = await lut3d();
+  const b3 = await lut3dOf(v3d);
   if (b3) {
-    observe(`${c.name} 3D のスカラー範囲（SUV 校正済みの系列）`, b3.range);
+    observe(`${c.name} 3D のスカラー範囲（SUV 校正あり）`, b3.range);
+    const want = J.max * scale; // 独立に導いた期待（pydicom の生バイトの最大 × 係数）
+    check(Math.abs(b3.range[1] - want) <= tol(want), `${c.name}: 3D のスカラー範囲の上限 = 校正値の最大 × SUV 係数（期待 ${want.toFixed(2)}、実際 ${b3.range[1]}）`);
+    check(Math.abs(b3.range[1] - J.max) > tol(want), `${c.name}: 3D の範囲は Bq/mL のまま（${J.max}）ではない`);
+    check(Math.abs(b3.range[0]) <= 0.01, `${c.name}: 3D のスカラー範囲の下限が 0（実際 ${b3.range[0]}）`);
     await v3d.getByTestId("viewer3d-opacity-curve-button").click();
     await v3d.getByTestId("lut-editor").waitFor({ state: "visible", timeout: 15_000 });
     const r4 = await readRangeUnit(v3d);
     observe(`${c.name} 3D の詳細設定の範囲・単位`, r4.text);
-    const inSuv = Math.abs(b3.range[1] - J.max * scale) <= Math.max(0.6, b3.range[1] * 0.003);
-    const inBq = Math.abs(b3.range[1] - J.max) <= Math.max(0.6, b3.range[1] * 0.003);
-    observe(`${c.name} 3D のスカラー範囲は`, inSuv ? "SUV 空間" : inBq ? "Bq/ml 空間（校正が 3D に反映されていない）" : "どちらでもない");
-    check(Math.abs(r4.hi - b3.range[1]) <= Math.max(0.6, r4.hi * 0.003), `${c.name}: 3D のエディタの範囲 = ボリュームのスカラー範囲`, { r4, range: b3.range });
+    check(Math.abs(r4.hi - b3.range[1]) <= tol(r4.hi), `${c.name}: 3D のエディタの範囲 = ボリュームのスカラー範囲`, { r4, range: b3.range });
+    check(/suv/i.test(r4.unit), `${c.name}: 3D の詳細設定の単位が SUV 系（実際: "${r4.unit}"）`);
     await v3d.getByTestId("lut-advanced-close").click();
+    const note = await v3d.getByTestId("viewer3d-cal-note").textContent().catch(() => null);
+    check(!!note && /suv/i.test(note), `${c.name}: 3D に校正の印が出る（"${note}"）`);
+    await v3d.screenshot({ path: path.join(OUT_DIR, `${c.name}-3d-suv.png`) });
   } else notReached(`${c.name}: 3D の LUT を読めた`, "getLut3d() が null");
   await v3d.evaluate(() => window.close());
+
+  // ── 既定のまま（校正なし）: 2D の校正を解除して、同じ経路で開く ──
+  await v2d.getByTestId("viewer2d-menu-image").click();
+  await v2d.getByTestId("menu-suv").click();
+  await v2d.getByTestId("suv-dialog").waitFor({ state: "visible", timeout: 10_000 });
+  await v2d.getByRole("button", { name: /SUV 解除|Clear SUV/ }).click();
+  await v2d.getByTestId("suv-dialog").waitFor({ state: "hidden", timeout: 10_000 }).catch(() => undefined);
+  await v2d.waitForTimeout(1000);
+  console.log(`  [3D ${c.name}・校正なし（回帰）]`);
+  try {
+    v3d = await open3dFrom2d();
+    const n3 = await lut3dOf(v3d);
+    if (n3) {
+      observe(`${c.name} 3D のスカラー範囲（校正なし）`, n3.range);
+      check(Math.abs(n3.range[1] - J.max) <= tol(J.max), `${c.name}: 校正なしの 3D は従来どおり Bq/mL の範囲（期待 ${J.max}、実際 ${n3.range[1]}）`);
+      check((await v3d.getByTestId("viewer3d-cal-note").count()) === 0, `${c.name}: 校正なしの 3D に校正の印が出ない`);
+    } else notReached(`${c.name}: 校正なしの 3D の LUT を読めた`, "getLut3d() が null");
+    await v3d.evaluate(() => window.close());
+  } catch (e) {
+    notReached(`${c.name}: 校正なしの 3D を開けた`, String(e).slice(0, 160));
+  }
 }
 
 // ───────── 保存した LUT を別のモダリティ・単位のシリーズへ適用する ─────────

@@ -50,12 +50,21 @@ export interface Viewer3DCtxLike {
   concat?: { parts: Array<{ study: { studyInstanceUid: string }; series: { seriesInstanceUid: string } }> };
   /** プラグインが指定する視点・クリップ面。**同一性の判定（読み直すか）には使わない。** */
   pluginView?: Viewer3DPluginView;
+  /** 2D で掛けている校正（SUV など）。3D のボリュームの値をこの単位へ換算する。違えば別の内容として読み直す。 */
+  cal?: Viewer3DCal;
+}
+
+/** 2D から 3D 窓へ渡す校正。`値 = モダリティ値 × scale`（2D の `SuvCalibration` の必要な部分だけ）。 */
+export interface Viewer3DCal {
+  scale: number;
+  unit: string;
+  type?: string;
 }
 
 export function viewer3dCtxKey(ctx: Viewer3DCtxLike | null | undefined): string | null {
   const study = ctx?.study?.studyInstanceUid;
   if (!study) return null;
-  return `${study}|${ctx?.series?.seriesInstanceUid ?? ""}|${ctx?.c ?? 0}|${ctx?.t ?? 0}${ctx?.range ? `|${rangeKey(ctx.range)}` : ""}${ctx?.concat ? `|${concatTileId(ctx.concat.parts.map((p) => ({ study: p.study.studyInstanceUid, series: p.series.seriesInstanceUid })))}` : ""}`;
+  return `${study}|${ctx?.series?.seriesInstanceUid ?? ""}|${ctx?.c ?? 0}|${ctx?.t ?? 0}${ctx?.range ? `|${rangeKey(ctx.range)}` : ""}${ctx?.concat ? `|${concatTileId(ctx.concat.parts.map((p) => ({ study: p.study.studyInstanceUid, series: p.series.seriesInstanceUid })))}` : ""}${ctx?.cal ? `|cal:${ctx.cal.scale}:${ctx.cal.unit}` : ""}`;
 }
 
 /** 現在のコンテキストと、新しく書かれたコンテキストが（読み込み直すべきほど）違うか。 */

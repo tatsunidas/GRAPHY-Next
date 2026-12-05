@@ -68,6 +68,7 @@ import { CenterlineDialog } from "./CenterlineDialog";
 import { MeshRepairDialog } from "./MeshRepairDialog";
 import { ColorLegend } from "./ColorLegend";
 import { legendUnit } from "./legendUnit";
+import { scaleHistogram, scaleScalars } from "../viewer/volumeCalibration";
 import { resolveValueUnit } from "../viewer/pixelCalibration";
 import { Viewer3DMenuBar } from "./Viewer3DMenuBar";
 import { CinematicSettingsDialog } from "./CinematicSettingsDialog";
@@ -80,7 +81,7 @@ import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
 import { useI18n } from "../i18n/i18n";
 import { fetchSettings } from "../settings/settingsApi";
 import { hexToRgb01 } from "../viewer/hexColor";
-import { VIEWER3D_CTX_KEY, parseViewer3dCtx, shouldApplyPluginView, subscribeViewer3dContext, viewer3dCtxChanged, type Viewer3DPluginView } from "./viewer3dCtx";
+import { VIEWER3D_CTX_KEY, parseViewer3dCtx, shouldApplyPluginView, subscribeViewer3dContext, viewer3dCtxChanged, type Viewer3DPluginView, type Viewer3DCal } from "./viewer3dCtx";
 import { cameraFromView, validateClipPlanes } from "../viewer/viewer3dCamera";
 import { concatFailureMessage, resolveConcatStack } from "../viewer/concatVolume";
 import { buildConcatResampledVolume, ConcatResampleError, concatResampleErrorMessage, confirmConcatResampleMemory } from "../viewer/concatResample";
@@ -99,6 +100,8 @@ interface Viewer3DContext {
   concat?: { parts: ConcatOpened["parts"]; labels: string[] };
   /** プラグインが指定する視点・クリップ面。読み直し（再読込）の判定には使わない。 */
   pluginView?: Viewer3DPluginView;
+  /** 2D で掛けている校正。ボリュームの値をこの単位へ換算する。 */
+  cal?: Viewer3DCal;
   ts: number;
 }
 
@@ -260,6 +263,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [legendOn, setLegendOn] = useState(false);
   // 凡例の単位（3D のボリュームの実際の単位）。ボリュームを作ったあとに決める。
   const [legendUnitText, setLegendUnitText] = useState("");
+  // 2D の校正を掛けて開いたときの単位（空なら校正なし）と係数。ヒストグラム（キャッシュはモダリティ値）の換算に使う。
+  const [calNote, setCalNote] = useState("");
+  const calScaleRef = useRef(1);
   // Cinematic v2（パストレース）オーバーレイ表示。
   const [pathTraceOn, setPathTraceOn] = useState(false);
   // パストレースは VR のボリューム描画の置き換え。VR 以外のモード（MIP・MinIP・Ortho・Slab）に切り替えたら Off にして、
@@ -459,7 +465,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       setVolumeId(volId);
       // 先頭スライスのメタデータ（RescaleType）から単位を決める。imageId が無い連結の再サンプルはモダリティ既定。
       const firstId = built.sortedImageIds?.[0];
-      setLegendUnitText(legendUnit(firstId ? resolveValueUnit(firstId) : undefined, series.modality));
+      // 2D で校正（SUV など）を掛けていれば、その単位が 3D の値の単位（値は下で換算する）。
+      const cal = rs ? undefined : ctx.cal;
+      calScaleRef.current = cal?.scale ?? 1;
+      setCalNote(cal ? cal.unit : "");
+      setLegendUnitText(cal?.unit ?? legendUnit(firstId ? resolveValueUnit(firstId) : undefined, series.modality));
 
       // Cornerstone が構築したボリュームから scalar 付き vtkImageData を組み立てて pure vtk へ渡す
       // （streaming volume の imageData は scalar を pointData に持たないため作り直す）。
@@ -468,6 +478,14 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         setPhase("error");
         setMessage(t("viewer3d.error"));
         return;
+      }
+      // 校正値の空間へ換算する（W/L の既定・凡例・不透明度・計測はすべてこの画素を読む）。
+      if (cal && cal.scale !== 1) {
+        const sc = imageData.getPointData().getScalars();
+        const converted = scaleScalars(sc.getData() as ArrayLike<number>, cal.scale);
+        sc.setData(converted as Float32Array);
+        sc.modified();
+        imageData.modified();
       }
 
       // GPU の 3D テクスチャ寸法上限を超えるボリュームは、続行してもテクスチャ確保に失敗して
@@ -832,7 +850,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     const view = viewRef.current;
     if (!view) return null;
     const [lo0, hi0] = view.getScalarRange();
-    const h = volumeId ? volumeHistogram(volumeId, 256) : null;
+    const h = volumeId ? scaleHistogram(volumeHistogram(volumeId, 256), calScaleRef.current) : null;
     const lo = Math.min(lo0, h?.min ?? lo0);
     const hi = Math.max(hi0, h?.max ?? hi0);
     if (!(hi > lo)) return null;
@@ -1012,6 +1030,14 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           )}
           {phase === "ready" && viewRef.current && (
             <ViewInfoOverlay view={viewRef.current} lutName={userLutName ?? (presetName !== "none" ? presetName : lutName)} />
+          )}
+          {phase === "ready" && calNote && (
+            <div
+              data-testid="viewer3d-cal-note"
+              style={{ position: "absolute", top: 8, right: 8, padding: "2px 8px", borderRadius: 4, fontSize: 12, color: "#ddd", background: "rgba(0,0,0,0.55)", pointerEvents: "none" }}
+            >
+              {t("viewer3d.calNote", { unit: calNote })}
+            </div>
           )}
           {phase === "ready" && viewRef.current && (
             <Viewer3DCinematicOverlay
