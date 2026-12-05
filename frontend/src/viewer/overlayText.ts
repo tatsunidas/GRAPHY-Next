@@ -6,10 +6,12 @@ import dicomImageLoader from "@cornerstonejs/dicom-image-loader";
 import { readDicomString } from "./dicomText";
 import { formatDicomDate, formatDicomTime } from "../i18n/dateFormat";
 import {
-  type OverlayConfig,
+  type OverlayConfigSet,
   type OverlayCorner,
   type OverlayField,
+  MAX_LABEL_CHARS,
   MAX_VALUE_CHARS,
+  pickOverlayConfig,
 } from "./overlayConfig";
 
 /** 表示中 imageId の dicom-parser DataSet（wadouri キャッシュ）。 */
@@ -80,17 +82,21 @@ function resolveField(field: OverlayField, ds: any): string | null {
     }
   }
   if (value == null || value === "") return null;
-  return truncate(value);
+  const label = field.label?.trim();
+  const shown = truncate(value);
+  return label ? `${label.slice(0, MAX_LABEL_CHARS)}: ${shown}` : shown;
 }
 
 /** 4 隅ぶんの表示行（空項目は除外）。 */
 export type ResolvedOverlay = Record<OverlayCorner, string[]>;
 
-export function resolveOverlay(config: OverlayConfig, imageId: string | undefined): ResolvedOverlay {
+export function resolveOverlay(set: OverlayConfigSet, imageId: string | undefined): ResolvedOverlay {
   const empty: ResolvedOverlay = { topLeft: [], topRight: [], bottomLeft: [], bottomRight: [] };
   if (!imageId) return empty;
   const ds = dataSetOf(imageId);
   if (!ds) return empty;
+  // 表示中の画像のモダリティで設定を選ぶ（専用が無ければ共通）。
+  const config = pickOverlayConfig(set, rawValue(ds, "00080060"));
   const corners: OverlayCorner[] = ["topLeft", "topRight", "bottomLeft", "bottomRight"];
   for (const corner of corners) {
     for (const field of config[corner]) {
