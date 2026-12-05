@@ -106,7 +106,7 @@ import {
   type FusionProbeSample,
 } from "./fusionProbe";
 import { resolveOverlay } from "./overlayText";
-import { useOverlayConfig } from "./overlayConfig";
+import { useOverlayConfigSet } from "./overlayConfig";
 import { ImageInfoPanel } from "./ImageInfoPanel";
 import { matchesCombo } from "../shortcuts/registry";
 import { useI18n } from "../i18n/i18n";
@@ -3324,7 +3324,7 @@ export function Viewer2D({
   const barLabels = voi ? scaleBarLabels(voi.wc, voi.ww) : { max: "—", min: "—" };
 
   // DICOM 属性テキストオーバーレイ（4 隅、設定可能）。設定 or スライス変化(info)で再解決。
-  const overlayCfg = useOverlayConfig();
+  const overlayCfg = useOverlayConfigSet();
   const dateFmt = useDateFormat(); // 日付・時刻の書式が変わったら再解決する
   const dicomText = useMemo(
     () => (ov.text ? resolveOverlay(overlayCfg, imageIds[imageIndex]) : null),

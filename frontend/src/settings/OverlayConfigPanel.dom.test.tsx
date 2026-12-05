@@ -1,0 +1,85 @@
+// @vitest-environment jsdom
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+// 「画像オーバーレイ」設定パネルの DOM の煙テスト。タグ名の問い合わせ（fetchTagInfo）は偽物で渡す。
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../api", () => ({
+  fetchTagInfo: vi.fn(async (tag: string) => ({ keyword: tag === "00180060" ? "KVP" : "X", vr: "DS" })),
+}));
+
+import { I18nProvider } from "../i18n/i18n";
+import { OverlayConfigPanel } from "./OverlayConfigPanel";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement;
+let root: Root;
+const q = <T extends HTMLElement>(id: string): T => host.querySelector(`[data-testid="${id}"]`) as T;
+const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+/** React の制御入力へ値を入れる（value のセッタを通して input イベントを送る）。 */
+async function type(el: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await flush();
+}
+const stored = () => JSON.parse(localStorage.getItem("graphy.overlayConfig.v2") ?? "null");
+
+beforeEach(async () => {
+  localStorage.clear();
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => root.render(createElement(I18nProvider, null, createElement(OverlayConfigPanel))));
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+describe("OverlayConfigPanel", () => {
+  it("既定のまま開くと共通の 4 隅（左上 1 行目は PatientName）が出る。専用のチェックは出ない", () => {
+    expect(q<HTMLInputElement>("overlay-tag-topLeft-0").value).toBe("00100010");
+    expect(q("overlay-modality-enable")).toBeNull();
+  });
+
+  it("CT を選び専用をオン→タグと見出しを入れると、保存に byModality.CT と label が入り、共通は変わらない", async () => {
+    const sel = q<HTMLSelectElement>("overlay-target");
+    await act(async () => {
+      sel.value = "CT";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    // オンにする前は共通を読み取り専用で見せる
+    expect(q<HTMLInputElement>("overlay-tag-topLeft-0").readOnly).toBe(true);
+    await act(async () => { q<HTMLInputElement>("overlay-modality-enable").click(); });
+    expect(q<HTMLInputElement>("overlay-tag-topLeft-0").readOnly).toBe(false);
+    await type(q("overlay-tag-topLeft-0"), "0018,0060");
+    await type(q("overlay-label-topLeft-0"), "kV");
+    const s = stored();
+    expect(s.enabled.CT).toBe(true);
+    expect(s.byModality.CT.topLeft[0]).toMatchObject({ tag: "00180060", label: "kV", keyword: "KVP" });
+    expect(s.default.topLeft[0].tag).toBe("00100010");
+    expect(q("overlay-customized").textContent).toContain("CT");
+  });
+
+  it("オフにしても専用の内容は残り、オンに戻すと復帰する。リセットで全部消える", async () => {
+    const sel = q<HTMLSelectElement>("overlay-target");
+    await act(async () => { sel.value = "MR"; sel.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { q<HTMLInputElement>("overlay-modality-enable").click(); });
+    await type(q("overlay-label-topLeft-0"), "名");
+    await act(async () => { q<HTMLInputElement>("overlay-modality-enable").click(); });
+    expect(stored().enabled.MR).toBe(false);
+    expect(stored().byModality.MR.topLeft[0].label).toBe("名");
+    await act(async () => { q<HTMLInputElement>("overlay-modality-enable").click(); });
+    expect(q<HTMLInputElement>("overlay-label-topLeft-0").value).toBe("名");
+    await act(async () => { q<HTMLButtonElement>("overlay-reset").click(); });
+    expect(localStorage.getItem("graphy.overlayConfig.v2")).toBeNull();
+    expect(q<HTMLSelectElement>("overlay-target").value).toBe("");
+  });
+});
