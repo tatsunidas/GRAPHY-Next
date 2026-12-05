@@ -355,7 +355,7 @@ export function Viewer2DMenuBar({
         },
         { label: t("viewer2d.tb.syncOn"), onClick: () => actions.setSyncTargets(true) },
         { label: t("viewer2d.tb.syncOff"), onClick: () => actions.setSyncTargets(false) },
-        { label: `${t("main.toolbar.viewer3d")}…`, onClick: () => actions.launchViewer3D() },
+        { label: `${t("main.toolbar.viewer3d")}…`, onClick: () => actions.launchViewer3D(), testId: "menu-viewer3d" },
         { label: `${t("main.toolbar.mpr")}…`, onClick: () => actions.launchMpr() },
         { label: `${t("main.toolbar.slicer")}…`, onClick: () => actions.launchSlicer() },
         { label: `${t("curvedMpr.title")}…`, onClick: () => actions.launchCurvedMpr() },
