@@ -2508,7 +2508,9 @@ function TileGrid({
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
         if (tile.concat) { void openConcatWindow(tile.concat, mode, "viewer3d", { c: 0, t: 0 }, t, notify); return; }
         const dims = tileDimsRef.current.get(tile.id);
-        const ctx = { study: tile.study, series: tile.series, c: dims?.c ?? 0, t: dims?.t ?? 0, range: tile.range, ts: Date.now() };
+        const suv = getSuv(tile.series.seriesInstanceUid);
+        const cal = suv ? { scale: suv.scale, unit: suv.unit, type: suv.type } : undefined;
+        const ctx = { study: tile.study, series: tile.series, c: dims?.c ?? 0, t: dims?.t ?? 0, range: tile.range, cal, ts: Date.now() };
         localStorage.setItem("graphy-viewer3d-ctx", JSON.stringify(ctx));
         const d = desktop();
         if (d?.openViewer) void d.openViewer("viewer3d");
