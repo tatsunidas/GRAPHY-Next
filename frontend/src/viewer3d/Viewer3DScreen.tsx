@@ -69,6 +69,7 @@ import { MeshRepairDialog } from "./MeshRepairDialog";
 import { ColorLegend } from "./ColorLegend";
 import { legendUnit } from "./legendUnit";
 import { scaleHistogram, scaleScalars } from "../viewer/volumeCalibration";
+import { parseInitialWindowMode, resolveInitialWindow, seriesTagWindow, type InitialWindowMode } from "../viewer/autoWindow";
 import { resolveValueUnit } from "../viewer/pixelCalibration";
 import { Viewer3DMenuBar } from "./Viewer3DMenuBar";
 import { CinematicSettingsDialog } from "./CinematicSettingsDialog";
@@ -102,6 +103,8 @@ interface Viewer3DContext {
   pluginView?: Viewer3DPluginView;
   /** 2D で掛けている校正。ボリュームの値をこの単位へ換算する。 */
   cal?: Viewer3DCal;
+  /** 2D で利用者が調整した窓（校正値の空間）。初期窓に使う。窓だけの違いでは読み直さない。 */
+  win?: { center: number; width: number };
   ts: number;
 }
 
@@ -124,14 +127,6 @@ function imageIdsForCT(
 }
 
 const MODES: VtkRenderMode[] = ["VR", "MIP", "MINIP", "ORTHO", "SLAB"];
-
-/** モダリティ既定の W/L（CT=40/400、他は scalar 範囲）。 */
-function defaultWl(modality: string | null, range: [number, number]): { center: number; width: number } {
-  if ((modality ?? "").toUpperCase() === "CT") return { center: 40, width: 400 };
-  const [mn, mx] = range;
-  // 幅を 1 以上にすると、値域 0.001 の ADC（Parametric Map）が一様に潰れる。
-  return { center: (mn + mx) / 2, width: mx > mn ? mx - mn : 1 };
-}
 
 export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const isDemo = status?.demo === true;
@@ -169,7 +164,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     publishRender3dStats(() => viewRef.current?.getRenderStats() ?? null);
     publishLut3dProbe(() => {
       const v = viewRef.current;
-      return v ? { rgba: Array.from(v.getLut256()), range: v.getScalarRange() } : null;
+      return v ? { rgba: Array.from(v.getLut256()), range: v.getScalarRange(), window: { center: v.getState().center, width: v.getState().width } } : null;
     });
     // 視点・クリップ面を読み書きする口（dev のみ。視点の検査用。画面の挙動は変えない）。
     publishViewer3dControl({
@@ -509,7 +504,28 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       } catch {
         /* ignore */
       }
-      const wl = defaultWl(series.modality, range);
+      // 初期窓: 2D で調整した窓 ＞ DICOM の窓タグ ＞ 自動窓（設定が「全範囲」なら常に全範囲）。リセットも同じ窓へ戻す。
+      let initialMode: InitialWindowMode = "auto";
+      try {
+        initialMode = parseInitialWindowMode((await fetchSettings())["viewer3d.initialWindow"]);
+      } catch {
+        /* 設定が読めなければ自動 */
+      }
+      const calScale = cal?.scale ?? 1;
+      const sorted = built.sortedImageIds;
+      const tagWindow = sorted?.length
+        ? seriesTagWindow(
+            [sorted[0], sorted[Math.floor(sorted.length / 2)], sorted[sorted.length - 1]].map((id) => metaData.get("voiLutModule", id)),
+            calScale,
+          )
+        : null;
+      const { win: wl } = resolveInitialWindow({
+        mode: initialMode,
+        ctxWindow: rs ? null : ctx.win,
+        tagWindow,
+        scalars: imageData.getPointData().getScalars().getData() as ArrayLike<number>,
+        range,
+      });
       wlDefaultRef.current = wl;
 
       const scheme = await resolveSchemeFor(built.sortedImageIds?.[0] ?? imageIds[0]);
@@ -1217,7 +1233,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             <div style={panelSection}>
               <div style={panelLabel}>{mode === "VR" ? t("viewer3d.wlPresetVr") : t("viewer2d.wl.preset")}</div>
               <select style={select} defaultValue="default" onChange={(e) => onWlPreset(e.target.value)}>
-                <option value="default">{t("viewer2d.wl.default")}</option>
+                <option value="default">{t("viewer3d.wl.default")}</option>
                 {presets.map((p) => (
                   <option key={p.key} value={p.key}>
                     {presetLabel(p, t)}
@@ -1273,7 +1289,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             )}
 
             <div style={panelSection}>
-              <button style={resetBtn} onClick={onResetView}>
+              <button data-testid="viewer3d-reset-view" style={resetBtn} onClick={onResetView}>
                 {t("viewer3d.resetView")}
               </button>
               <button style={resetBtn} onClick={() => setLegendOn((v) => !v)}>
