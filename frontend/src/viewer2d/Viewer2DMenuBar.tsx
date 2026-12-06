@@ -479,6 +479,17 @@ export function Viewer2DMenuBar({
               checked: statsDisplay.detail === "full",
             },
             {
+              label: t("viewer2d.roi.stats.nameOnly"),
+              onClick: () => changeRoiStatsDisplay({ detail: "nameOnly" }),
+              checked: statsDisplay.detail === "nameOnly",
+            },
+            {
+              label: t("viewer2d.roi.stats.showName"),
+              onClick: () => changeRoiStatsDisplay({ showName: !statsDisplay.showName }),
+              checked: statsDisplay.showName,
+              separatorBefore: true,
+            },
+            {
               label: t("viewer2d.roi.stats.selectedOnly"),
               onClick: () => changeRoiStatsDisplay({ selectedOnly: !statsDisplay.selectedOnly }),
               checked: statsDisplay.selectedOnly,

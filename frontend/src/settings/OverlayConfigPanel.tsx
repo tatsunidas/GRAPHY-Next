@@ -16,6 +16,8 @@ import {
   type OverlayConfig,
   type OverlayConfigSet,
   type OverlayCorner,
+  OVERLAY_FONT_SIZE,
+  normalizeOverlayFontSize,
 } from "../viewer/overlayConfig";
 import { useI18n } from "../i18n/i18n";
 import { OverlayTagPicker } from "./OverlayTagPicker";
@@ -70,7 +72,7 @@ export function OverlayConfigPanel() {
     setSet(next);
     const byModality: Record<string, OverlayConfig> = {};
     for (const [k, v] of Object.entries(next.byModality)) byModality[k] = cleaned(v);
-    saveOverlayConfigSet({ default: cleaned(next.default), byModality, enabled: next.enabled });
+    saveOverlayConfigSet({ default: cleaned(next.default), byModality, enabled: next.enabled, fontSize: next.fontSize });
   };
 
   /** 編集中の設定を差し替える（共通か、専用か）。 */
@@ -108,7 +110,7 @@ export function OverlayConfigPanel() {
             const next = where ? { ...cur, byModality: { ...cur.byModality, [where]: cfg } } : { ...cur, default: cfg };
             const byModality: Record<string, OverlayConfig> = {};
             for (const [k, v] of Object.entries(next.byModality)) byModality[k] = cleaned(v);
-            saveOverlayConfigSet({ default: cleaned(next.default), byModality, enabled: next.enabled });
+            saveOverlayConfigSet({ default: cleaned(next.default), byModality, enabled: next.enabled, fontSize: next.fontSize });
             return next;
           });
         })
@@ -163,6 +165,22 @@ export function OverlayConfigPanel() {
       <p style={{ fontSize: 13, color: "#6b7785", marginTop: 0 }}>
         {t("overlay.help", { max: MAX_VALUE_CHARS, label: String(MAX_LABEL_CHARS) })}
       </p>
+      <div style={targetRow}>
+        <label style={targetLabel} title={t("overlay.fontSize.help")}>
+          {t("overlay.fontSize")}{" "}
+          <input
+            type="number"
+            min={OVERLAY_FONT_SIZE.min}
+            max={OVERLAY_FONT_SIZE.max}
+            value={set.fontSize ?? ""}
+            placeholder={String(OVERLAY_FONT_SIZE.default)}
+            onChange={(e) => persist({ ...set, fontSize: normalizeOverlayFontSize(e.target.value) })}
+            data-testid="overlay-font-size"
+            style={{ ...tagInput, width: 64 }}
+          />{" "}
+          px
+        </label>
+      </div>
       <div style={targetRow}>
         <label style={targetLabel}>
           {t("overlay.target")}{" "}

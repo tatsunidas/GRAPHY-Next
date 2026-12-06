@@ -200,3 +200,34 @@ describe("formatPixelCoord", () => {
     expect(formatPixelCoord({ kind: "point", centroidPx: [3.7, 8.2], sampleCount: 1, spatiallyCalibrated: true })).toBeNull();
   });
 });
+
+describe("roiStatsTextLines: ROI 名（名前のみ・名前を表示）", () => {
+  it("名前のみ: 名前の 1 行だけで、数値の行は 0（正例）", () => {
+    expect(roiStatsTextLines(result(), "nameOnly", t, "肝右葉")).toEqual(["肝右葉"]);
+  });
+
+  it("名前のみ: 名前が空・空白だけなら枠を出さない（負例。空行や undefined を作らない）", () => {
+    expect(roiStatsTextLines(result(), "nameOnly", t, "")).toEqual([]);
+    expect(roiStatsTextLines(result(), "nameOnly", t, "   ")).toEqual([]);
+    expect(roiStatsTextLines(result(), "nameOnly", t, undefined)).toEqual([]);
+  });
+
+  it("名前のみ: 統計がまだ無くても名前は出る（数値を待たない）", () => {
+    expect(roiStatsTextLines(undefined, "nameOnly", t, "肝")).toEqual(["肝"]);
+  });
+
+  it("要約・詳細: 名前があれば先頭に足し、残りは名前無しと同じ", () => {
+    for (const d of ["compact", "full"] as const) {
+      const base = roiStatsTextLines(result(), d, t);
+      expect(roiStatsTextLines(result(), d, t, "肝")).toEqual(["肝", ...base]);
+    }
+  });
+
+  it("要約・詳細: 名前が空なら現状と同一（回帰）", () => {
+    for (const d of ["compact", "full"] as const) {
+      const base = roiStatsTextLines(result(), d, t);
+      expect(roiStatsTextLines(result(), d, t, "")).toEqual(base);
+      expect(roiStatsTextLines(result(), d, t, "  ")).toEqual(base);
+    }
+  });
+});
