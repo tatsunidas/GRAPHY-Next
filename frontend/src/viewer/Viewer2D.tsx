@@ -3431,17 +3431,27 @@ export function Viewer2D({
               )}
             </>
           )}
-          {/* スケールバー（Caliper）。校正あり=黄/mm・cm、なし=グレー/px。バー右端隅に単位。 */}
-          {ov.caliper && scaleBar && (
-            <div data-testid="scale-bar" style={{ ...scaleWrap, width: scaleBar.lengthPx }}>
-              <div style={{ ...scaleLabel, color: scaleBar.calibrated ? CAL_COLOR : UNCAL_COLOR }}>
-                {scaleBar.label}
-              </div>
-              <div style={{ position: "relative", height: 8 }}>
-                <div style={{ ...scaleLine, borderBottomColor: scaleBar.calibrated ? CAL_COLOR : UNCAL_COLOR }} />
-                <div style={{ ...scaleTickL, background: scaleBar.calibrated ? CAL_COLOR : UNCAL_COLOR }} />
-                <div style={{ ...scaleTickR, background: scaleBar.calibrated ? CAL_COLOR : UNCAL_COLOR }} />
-              </div>
+          {/* 左下の積み上げ枠: スケールバー（Caliper）を上、DICOM 属性テキストの左下を下に積む。
+              以前は別々の絶対配置で、左下に文字を設定するとバーが最下行に重なっていた。
+              校正あり=黄/mm・cm、なし=グレー/px。 */}
+          {((ov.caliper && scaleBar) || (dicomText && dicomText.bottomLeft.length > 0)) && (
+            <div data-testid="bottom-left-stack" style={bottomLeftStack}>
+              {ov.caliper && scaleBar && (
+                <div
+                  data-testid="scale-bar"
+                  style={{ ...scaleWrap, width: scaleBar.lengthPx, marginBottom: dicomText && dicomText.bottomLeft.length > 0 ? 4 : 8 }}
+                >
+                  <div style={{ ...scaleLabel, color: scaleBar.calibrated ? CAL_COLOR : UNCAL_COLOR }}>
+                    {scaleBar.label}
+                  </div>
+                  <div style={{ position: "relative", height: 8 }}>
+                    <div style={{ ...scaleLine, borderBottomColor: scaleBar.calibrated ? CAL_COLOR : UNCAL_COLOR }} />
+                    <div style={{ ...scaleTickL, background: scaleBar.calibrated ? CAL_COLOR : UNCAL_COLOR }} />
+                    <div style={{ ...scaleTickR, background: scaleBar.calibrated ? CAL_COLOR : UNCAL_COLOR }} />
+                  </div>
+                </div>
+              )}
+              {dicomText && <CornerText lines={dicomText.bottomLeft} style={dicomStyle.blStacked} testId="corner-text-bl" />}
             </div>
           )}
           {/* ROI 統計の隅一覧（placement="corner"）＋ ROI 脇の #n バッジ。
@@ -3484,7 +3494,6 @@ export function Viewer2D({
             <>
               <CornerText lines={dicomText.topLeft} style={dicomStyle.tl} testId="corner-text-tl" />
               <CornerText lines={dicomText.topRight} style={dicomStyle.tr} testId="corner-text-tr" />
-              <CornerText lines={dicomText.bottomLeft} style={dicomStyle.bl} testId="corner-text-bl" />
               <CornerText lines={dicomText.bottomRight} style={dicomStyle.br} testId="corner-text-br" />
             </>
           )}
@@ -3715,7 +3724,7 @@ const roiStatsCornerBox: React.CSSProperties = {
 };
 
 /** 4 隅の文字（`fontSize` は環境設定の文字サイズ。既定 12px）。 */
-function dicomStyles(fontSize: number): Record<"tl" | "tr" | "bl" | "br", React.CSSProperties> {
+function dicomStyles(fontSize: number): Record<"tl" | "tr" | "bl" | "br" | "blStacked", React.CSSProperties> {
   const base: React.CSSProperties = {
     position: "absolute",
     display: "flex",
@@ -3735,6 +3744,8 @@ function dicomStyles(fontSize: number): Record<"tl" | "tr" | "bl" | "br", React.
     // 下の隅も設定画面と同じ上からの順（1 行目が上）。下端に寄せ、行が増えると上へ伸びる。
     bl: { ...base, bottom: 4, left: 6, alignItems: "flex-start", textAlign: "left" },
     br: { ...base, bottom: 4, right: 6, alignItems: "flex-end", textAlign: "right" },
+    // 左下の積み上げ枠（`bottomLeftStack`）の中で使う。位置は枠が決める。
+    blStacked: { ...base, position: "static", maxWidth: "100%", alignItems: "flex-start", textAlign: "left" },
   };
 }
 
@@ -3918,10 +3929,20 @@ const panBadge: React.CSSProperties = {
 // スケールバー色: 校正あり=黄、校正なし(px)=グレー。
 const CAL_COLOR = "#ffeb3b";
 const UNCAL_COLOR = "#9e9e9e";
-const scaleWrap: React.CSSProperties = {
+/** 左下の積み上げ枠（バーが上・文字が下端）。文字の行数が増えると、バーはそのぶん上へ押し上がる。 */
+const bottomLeftStack: React.CSSProperties = {
   position: "absolute",
-  left: 12,
-  bottom: 12,
+  left: 6,
+  bottom: 4,
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  maxWidth: "46%",
+  pointerEvents: "none",
+};
+// 枠の左端から 6px 内側へ寄せて、見た目の左 12px を保つ（左下が空のときは従来と同じ位置）。
+const scaleWrap: React.CSSProperties = {
+  marginLeft: 6,
   pointerEvents: "none",
 };
 const scaleLabel: React.CSSProperties = {
