@@ -21,7 +21,7 @@ import { contourToolConfig, renderAnnotations } from "./roiContourTools";
 import { getRoiMaskMeta, subscribeRoiMaskChanged } from "./roiMaskStore";
 import { isStatsOff } from "./roiRead";
 import { getRoiStatsDisplay, subscribeRoiStatsDisplay } from "./roiStatsDisplay";
-import { getRoiStatsByData, scheduleRoiStatsSweep } from "./roiStatsStore";
+import { getRoiStatsByData, getRoiUidByData, scheduleRoiStatsSweep } from "./roiStatsStore";
 import { pickSampleKind, type RoiStatsResult } from "./roiStats";
 import { roiStatsTextLines } from "./roiStatsText";
 
@@ -42,7 +42,17 @@ export function graphyGetTextLines(data: unknown): string[] {
     return [];
   }
   if (!canPlaceTextBox(data, stats)) return [];
-  return roiStatsTextLines(stats, display.detail, tOutsideReact);
+  return roiStatsTextLines(stats, display.detail, tOutsideReact, nameFor(data, display));
+}
+
+/**
+ * ROI 脇に足す名前。出すのは `nameOnly` か「ROI 名を表示」が ON のときだけ。
+ * `getTextLines` に UID は渡らない（§4.6）ので、統計ストアの data → UID の対応で引く。
+ */
+function nameFor(data: unknown, display: { detail: string; showName: boolean }): string | undefined {
+  if (display.detail !== "nameOnly" && !display.showName) return undefined;
+  const uid = getRoiUidByData(data);
+  return uid ? getRoiMaskMeta(uid)?.label : undefined;
 }
 
 /**
@@ -156,6 +166,12 @@ function allAnnotationUids(): string[] {
   }
 }
 
+/** いま名前を枠に出すモードか（名前の変更で再描画が要るか）。 */
+function namesShown(): boolean {
+  const d = getRoiStatsDisplay();
+  return d.detail === "nameOnly" || d.showName;
+}
+
 let watching = false;
 
 /**
@@ -173,8 +189,9 @@ export function installRoiStatsDisplayWatcher(): () => void {
   // ANNOTATION_ADDED は注釈の追加の最中に飛び、ROI の出自の印（custom）はその直後に入る（復元・createRoi）。
   // 追加の時点では印が読めないので、印が入ったときに、その ROI だけ消し直す。
   const offMeta = subscribeRoiMaskChanged((uid) => {
-    if (!statsOff(uid)) return;
-    setTextBoxVisible(uid, false);
+    if (statsOff(uid)) setTextBoxVisible(uid, false);
+    else if (!namesShown()) return;
+    // 名前を出しているときは、名前の変更を枠へ即時に反映する。
     renderAnnotations();
   });
   const E = csToolsEnums.Events;

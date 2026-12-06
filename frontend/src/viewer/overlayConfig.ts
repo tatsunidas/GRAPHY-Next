@@ -34,6 +34,24 @@ export interface OverlayConfigSet {
   default: OverlayConfig;
   byModality: Record<string, OverlayConfig>;
   enabled: Record<string, boolean>;
+  /** 4 隅の文字サイズ（px）。無ければ既定（{@link OVERLAY_FONT_SIZE}.default）。全モダリティ共通。 */
+  fontSize?: number;
+}
+
+/** 4 隅の文字サイズ（px）の範囲と既定。既定は従来の固定値 12。 */
+export const OVERLAY_FONT_SIZE = { min: 8, max: 32, default: 12 } as const;
+
+/** 範囲内の整数だけを受け付ける（範囲外・非数・未設定は undefined＝既定）。純関数。 */
+export function normalizeOverlayFontSize(v: unknown): number | undefined {
+  const n = typeof v === "string" ? (v.trim() === "" ? NaN : Number(v)) : v;
+  if (typeof n !== "number" || !Number.isFinite(n)) return undefined;
+  if (n < OVERLAY_FONT_SIZE.min || n > OVERLAY_FONT_SIZE.max) return undefined;
+  return Math.round(n);
+}
+
+/** 表示に使う文字サイズ（px）。 */
+export function overlayFontSizeOf(set: OverlayConfigSet): number {
+  return set.fontSize ?? OVERLAY_FONT_SIZE.default;
 }
 
 /** 既定: 左上=患者情報、右上=シリーズ情報。下段は空。 */
@@ -99,7 +117,7 @@ export function loadOverlayConfigSet(): OverlayConfigSet {
         const mod = normalizeModality(k);
         if (mod) enabled[mod] = v === true;
       }
-      return { default: normalizeConfig(p.default), byModality, enabled };
+      return { default: normalizeConfig(p.default), byModality, enabled, fontSize: normalizeOverlayFontSize(p.fontSize) };
     }
     const legacy = localStorage.getItem(LEGACY_KEY);
     if (legacy) return { default: normalizeConfig(JSON.parse(legacy)), byModality: {}, enabled: {} };

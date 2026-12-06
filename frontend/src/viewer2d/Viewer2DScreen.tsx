@@ -131,6 +131,7 @@ import { WwWlAdjustDialog, type WlTarget } from "./WwWlAdjustDialog";
 import { WlPresetDialog } from "./WlPresetDialog";
 import { fetchSettings, saveSettings } from "../settings/settingsApi";
 import { applyGlobalLabelmapStyle, applyGlobalAnnotationStyle } from "../viewer/cornerstoneSetup";
+import { parseAnnotationFont } from "../viewer/annotationFont";
 import { parseRoiStatsDisplay, setRoiStatsDisplay } from "../viewer/roiStatsDisplay";
 import { installRoiStatsWatcher, invalidateAllRoiStats } from "../viewer/roiStatsStore";
 import { subscribeXaCalibration } from "../viewer/xaCalibrationProvider";
@@ -1832,28 +1833,38 @@ function TileGrid({
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 3000);
   }), []);
-  // マスク（labelmap）の既定スタイル（塗り不透明度・アウトライン幅）を環境設定から適用。
+  // マスク（labelmap）の既定スタイル・計測 ROI の既定スタイル・ROI 統計の表示モードを環境設定から適用。
+  // 環境設定はメイン画面で変わり、この窓は別の窓なので、**開いたときと、窓がフォーカスを得たとき**に読み直す
+  // （再読み込みなしで文字サイズなどが変わる）。
   useEffect(() => {
-    fetchSettings()
-      .then((m) => {
-        const op = Number(m["viewer.maskFillOpacity"]);
-        const ow = Number(m["viewer.maskOutlineWidth"]);
-        applyGlobalLabelmapStyle({
-          fillAlpha: Number.isFinite(op) ? Math.min(1, Math.max(0, op / 100)) : 0.5,
-          outlineWidth: Number.isFinite(ow) ? ow : 1,
+    const apply = () => {
+      fetchSettings()
+        .then((m) => {
+          const op = Number(m["viewer.maskFillOpacity"]);
+          const ow = Number(m["viewer.maskOutlineWidth"]);
+          applyGlobalLabelmapStyle({
+            fillAlpha: Number.isFinite(op) ? Math.min(1, Math.max(0, op / 100)) : 0.5,
+            outlineWidth: Number.isFinite(ow) ? ow : 1,
+          });
+          // 計測 ROI（annotation）の既定色・線幅・文字サイズ・書体。
+          const lw = Number(m["roi.defaultLineWidth"]);
+          applyGlobalAnnotationStyle({
+            colorHex: m["roi.defaultColor"] || "#ffff00",
+            lineWidth: Number.isFinite(lw) && lw > 0 ? lw : 1,
+            ...parseAnnotationFont(m),
+          });
+          // ROI 統計の表示モード（出す場所・詳しさ・選択中のみ・名前）。
+          setRoiStatsDisplay(parseRoiStatsDisplay(m));
+          // すでに描かれている注釈にも文字の変更を効かせる。
+          renderAnnotations();
+        })
+        .catch(() => {
+          /* 既定のまま */
         });
-        // 計測 ROI（annotation）の既定色・線幅。
-        const lw = Number(m["roi.defaultLineWidth"]);
-        applyGlobalAnnotationStyle({
-          colorHex: m["roi.defaultColor"] || "#ffff00",
-          lineWidth: Number.isFinite(lw) && lw > 0 ? lw : 1,
-        });
-        // ROI 統計の表示モード（出す場所・詳しさ・選択中のみ）。
-        setRoiStatsDisplay(parseRoiStatsDisplay(m));
-      })
-      .catch(() => {
-        /* 既定のまま */
-      });
+    };
+    apply();
+    window.addEventListener("focus", apply);
+    return () => window.removeEventListener("focus", apply);
   }, []);
   // 別ウィンドウ（ROI 特徴量の画面）からの「このスライスを見せて」を受ける。
   useEffect(() => installRoiRevealReceiver(), []);

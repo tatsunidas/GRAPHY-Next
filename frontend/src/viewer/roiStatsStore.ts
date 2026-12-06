@@ -52,6 +52,8 @@ interface Entry {
 
 const byUid = new Map<string, Entry>();
 const byData = new WeakMap<object, Entry>();
+/** `getTextLines` は UID を受け取らない（§4.6）ので、名前を引くための data → UID。`annotation.data` には書かない。 */
+const uidByData = new WeakMap<object, string>();
 const listeners = new Set<() => void>();
 
 /** 校正（SUV / 空間）の世代。上げると全 ROI の署名が変わり、再計算される。 */
@@ -192,7 +194,16 @@ function storeUnresolved(uid: string, ann: Any): void {
 
 function store(uid: string, data: object | undefined, entry: Entry): void {
   byUid.set(uid, entry);
-  if (data) byData.set(data, entry);
+  if (data) {
+    byData.set(data, entry);
+    uidByData.set(data, uid);
+  }
+}
+
+/** `annotation.data` から annotationUID を引く（統計を保存した ROI だけ）。 */
+export function getRoiUidByData(data: unknown): string | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  return uidByData.get(data as object);
 }
 
 // ───────────────────────── 計算 ─────────────────────────

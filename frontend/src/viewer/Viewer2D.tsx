@@ -106,7 +106,7 @@ import {
   type FusionProbeSample,
 } from "./fusionProbe";
 import { resolveOverlay } from "./overlayText";
-import { useOverlayConfigSet } from "./overlayConfig";
+import { overlayFontSizeOf, useOverlayConfigSet } from "./overlayConfig";
 import { ImageInfoPanel } from "./ImageInfoPanel";
 import { matchesCombo } from "../shortcuts/registry";
 import { useI18n } from "../i18n/i18n";
@@ -3325,6 +3325,7 @@ export function Viewer2D({
 
   // DICOM 属性テキストオーバーレイ（4 隅、設定可能）。設定 or スライス変化(info)で再解決。
   const overlayCfg = useOverlayConfigSet();
+  const dicomStyle = useMemo(() => dicomStyles(overlayFontSizeOf(overlayCfg)), [overlayCfg]);
   const dateFmt = useDateFormat(); // 日付・時刻の書式が変わったら再解決する
   const dicomText = useMemo(
     () => (ov.text ? resolveOverlay(overlayCfg, imageIds[imageIndex]) : null),
@@ -3481,10 +3482,10 @@ export function Viewer2D({
           {/* DICOM 属性テキスト（4 隅・設定可能）。viewer 状態行(zoom/WL,cursor)の下に重ねる。 */}
           {dicomText && (
             <>
-              <CornerText lines={dicomText.topLeft} style={dicomTL} testId="corner-text-tl" />
-              <CornerText lines={dicomText.topRight} style={dicomTR} testId="corner-text-tr" />
-              <CornerText lines={dicomText.bottomLeft} style={dicomBL} testId="corner-text-bl" />
-              <CornerText lines={dicomText.bottomRight} style={dicomBR} testId="corner-text-br" />
+              <CornerText lines={dicomText.topLeft} style={dicomStyle.tl} testId="corner-text-tl" />
+              <CornerText lines={dicomText.topRight} style={dicomStyle.tr} testId="corner-text-tr" />
+              <CornerText lines={dicomText.bottomLeft} style={dicomStyle.bl} testId="corner-text-bl" />
+              <CornerText lines={dicomText.bottomRight} style={dicomStyle.br} testId="corner-text-br" />
             </>
           )}
       {/* 🔴 まだ来ていない（`pendingImages`）なら読み込み中。**そもそも無い**なら
@@ -3713,37 +3714,28 @@ const roiStatsCornerBox: React.CSSProperties = {
   pointerEvents: "none",
 };
 
-const dicomBase: React.CSSProperties = {
-  position: "absolute",
-  display: "flex",
-  flexDirection: "column",
-  gap: 1,
-  color: "#e8eef3",
-  fontSize: 12,
-  lineHeight: 1.35,
-  textShadow: "0 0 3px #000, 0 0 2px #000",
-  pointerEvents: "none",
-  maxWidth: "46%",
-  whiteSpace: "nowrap",
-};
-const dicomTL: React.CSSProperties = { ...dicomBase, top: 4, left: 6, alignItems: "flex-start", textAlign: "left" };
-const dicomTR: React.CSSProperties = { ...dicomBase, top: 4, right: 6, alignItems: "flex-end", textAlign: "right" };
-const dicomBL: React.CSSProperties = {
-  ...dicomBase,
-  bottom: 4,
-  left: 6,
-  flexDirection: "column-reverse",
-  alignItems: "flex-start",
-  textAlign: "left",
-};
-const dicomBR: React.CSSProperties = {
-  ...dicomBase,
-  bottom: 4,
-  right: 6,
-  flexDirection: "column-reverse",
-  alignItems: "flex-end",
-  textAlign: "right",
-};
+/** 4 隅の文字（`fontSize` は環境設定の文字サイズ。既定 12px）。 */
+function dicomStyles(fontSize: number): Record<"tl" | "tr" | "bl" | "br", React.CSSProperties> {
+  const base: React.CSSProperties = {
+    position: "absolute",
+    display: "flex",
+    flexDirection: "column",
+    gap: 1,
+    color: "#e8eef3",
+    fontSize,
+    lineHeight: 1.35,
+    textShadow: "0 0 3px #000, 0 0 2px #000",
+    pointerEvents: "none",
+    maxWidth: "46%",
+    whiteSpace: "nowrap",
+  };
+  return {
+    tl: { ...base, top: 4, left: 6, alignItems: "flex-start", textAlign: "left" },
+    tr: { ...base, top: 4, right: 6, alignItems: "flex-end", textAlign: "right" },
+    bl: { ...base, bottom: 4, left: 6, flexDirection: "column-reverse", alignItems: "flex-start", textAlign: "left" },
+    br: { ...base, bottom: 4, right: 6, flexDirection: "column-reverse", alignItems: "flex-end", textAlign: "right" },
+  };
+}
 
 /** 状態バーがこの幅（px）未満なら詰めて表示する（文字 11px・間隔 8px・Info を「i」）。 */
 const STATUS_BAR_COMPACT_BELOW_PX = 460;
