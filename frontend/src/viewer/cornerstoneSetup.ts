@@ -14,7 +14,7 @@ import {
   setAppliedVolumeMaxMb,
   volumeMaxBytes,
 } from "./volumeMemory";
-import { mergeAnnotationFont } from "./annotationFont";
+import { mergeAnnotationDefaults } from "./annotationFont";
 import { resolveVolumeBudgetMb } from "./volumeMemoryGuard";
 import { registerSegMetadataProvider } from "./segMetadata";
 import { setSpacingBetweenSlicesReader } from "./sliceInfoMeta";
@@ -98,13 +98,6 @@ export function applyGlobalLabelmapStyle(style: { outlineWidth?: number; fillAlp
   }
 }
 
-/** "#rrggbb" → "rgb(r, g, b)"（Cornerstone annotation の色は rgb 文字列）。不正入力は null。 */
-function hexToRgbStr(hex: string): string | null {
-  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
-  if (!m) return null;
-  return `rgb(${parseInt(m[1], 16)}, ${parseInt(m[2], 16)}, ${parseInt(m[3], 16)})`;
-}
-
 /**
  * 計測 ROI（annotation）のグローバル既定スタイルを適用する。新規に描く注釈の色・線幅・文字の既定になる
  * （描画のたびに既定が読まれるので、すでにある注釈にも再描画で効く）。
@@ -120,17 +113,9 @@ export function applyGlobalAnnotationStyle(style: {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const cfg = csAnnotation.config.style as any;
     const cur = cfg.getDefaultToolStyles?.() ?? {};
-    const next = { ...cur };
-    if (style.colorHex) {
-      const rgb = hexToRgbStr(style.colorHex);
-      if (rgb) next.color = rgb;
-    }
-    if (typeof style.lineWidth === "number" && style.lineWidth > 0) {
-      next.lineWidth = String(style.lineWidth);
-    }
-    const g = mergeAnnotationFont((cur as { global?: Record<string, unknown> }).global, style);
-    if (g) next.global = g;
-    cfg.setDefaultToolStyles?.(next);
+    // 上流は既定の `global`（とツール名の下）だけを読む。最上位へ書いても効かない（色・線幅が効かなかった原因）。
+    const g = mergeAnnotationDefaults((cur as { global?: Record<string, unknown> }).global, style);
+    if (g) cfg.setDefaultToolStyles?.({ ...cur, global: g });
   } catch {
     /* ignore */
   }
