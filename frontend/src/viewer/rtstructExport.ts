@@ -185,7 +185,7 @@ export async function exportRoisAsRtStruct(uids: string[], masks: RtStructMaskRe
     const tool = String(ann.metadata?.toolName ?? "");
     // 計測（Length/Angle/Probe 等）は書き出さない。ROI は面→CLOSED_PLANAR・線→OPEN_PLANAR・点→POINT。
     const kind = roiKindOf(tool, ann.data?.contour?.closed as boolean | undefined);
-    if (!kind || kind === "measure") continue;
+    if (!kind || kind === "measure" || kind === "text") continue;
     const isEllipse = /^ellipticalroi$/i.test(tool);
     const isCircle = /^circleroi$/i.test(tool);
     const isRect = /^rectangleroi/i.test(tool);

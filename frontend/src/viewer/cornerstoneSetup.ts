@@ -43,6 +43,8 @@ import {
   CircleROITool,
   RectangleROITool,
   ProbeTool,
+  LabelTool,
+  ArrowAnnotateTool,
   PlanarFreehandROITool,
   BrushTool,
   PaintFillTool,
@@ -174,6 +176,9 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       addTool(CircleROITool);
       addTool(RectangleROITool);
       addTool(ProbeTool);
+      // テキスト注釈（文字だけ／矢印付き）。文字の入力は本体の入力欄（viewer/textAnnotationTools.ts）。
+      addTool(LabelTool);
+      addTool(ArrowAnnotateTool);
       // ImageJ 由来の polygon/freehand ROI 描画用（インポート再構築の受け皿）。
       addTool(PlanarFreehandROITool);
       // 輪郭系 ROI（ポリゴン/フリーハンド × 閉じる/閉じない）。同じクラスを別名で登録して

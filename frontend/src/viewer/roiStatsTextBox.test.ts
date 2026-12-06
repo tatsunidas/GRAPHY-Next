@@ -172,6 +172,16 @@ describe("統計の文字を出さない印（createRoi の showStats: false）"
     expect(st.getStyleProperty("textBoxVisibility", { toolName: "RectangleROI" })).toBe(true);
   });
 
+  it("文字注釈（矢印付き）は、統計を出さない設定でも文字が出る（ROI は従来どおり消える）", () => {
+    setup();
+    setRoiStatsDisplay({ placement: "off" });
+    applyTextBoxVisibility();
+    const st = csAnnotation.config.style as unknown as { getStyleProperty: (p: string, s: { toolName: string }) => unknown };
+    expect(st.getStyleProperty("textBoxVisibility", { toolName: "ArrowAnnotate" })).toBe(true);
+    expect(st.getStyleProperty("textBoxVisibility", { toolName: "Label" })).toBe(true);
+    expect(st.getStyleProperty("textBoxVisibility", { toolName: "RectangleROI" })).toBe(false);
+  });
+
   it("選択中のみ表示: 選択されていても印のある ROI は出ない。選択された印の無い ROI は出て、未選択は出ない", () => {
     const styles = setup([OFF, PLAIN]);
     setRoiStatsDisplay({ selectedOnly: true });

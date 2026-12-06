@@ -15,7 +15,7 @@
  * `tg.addTool(name, measureToolConfig(name))` が唯一の適用点。
  */
 import { eventTarget } from "@cornerstonejs/core";
-import { annotation as csAnnotation, Enums as csToolsEnums } from "@cornerstonejs/tools";
+import { annotation as csAnnotation, ArrowAnnotateTool, Enums as csToolsEnums, LabelTool } from "@cornerstonejs/tools";
 import { tOutsideReact } from "../i18n/i18n";
 import { contourToolConfig, renderAnnotations } from "./roiContourTools";
 import { getRoiMaskMeta, subscribeRoiMaskChanged } from "./roiMaskStore";
@@ -24,6 +24,9 @@ import { getRoiStatsDisplay, subscribeRoiStatsDisplay } from "./roiStatsDisplay"
 import { getRoiStatsByData, getRoiUidByData, scheduleRoiStatsSweep } from "./roiStatsStore";
 import { pickSampleKind, type RoiStatsResult } from "./roiStats";
 import { roiStatsTextLines } from "./roiStatsText";
+
+/** 文字を持つ注釈ツール（Label・ArrowAnnotate）。統計の表示設定とは無関係に文字を出す。 */
+const TEXT_TOOL_NAMES: string[] = [LabelTool.toolName, ArrowAnnotateTool.toolName];
 
 /**
  * ROI 脇に出す行。**描画ループから毎フレーム呼ばれる**ので、ここでは計算しない。
@@ -117,7 +120,10 @@ export function applyTextBoxVisibility(): void {
     const cfg = csAnnotation.config.style as any;
     // 上流は既定の `global` だけを読む（最上位へ書いても効かない）。
     const cur = cfg.getDefaultToolStyles?.() ?? {};
-    cfg.setDefaultToolStyles?.({ ...cur, global: { ...(cur.global ?? {}), textBoxVisibility: on } });
+    // 文字注釈（矢印付きは文字を textBoxVisibility で出す）は、統計の表示設定に関係なく常に出す。
+    // ツール名の既定は global より優先される。
+    const textTools = Object.fromEntries(TEXT_TOOL_NAMES.map((n) => [n, { ...(cur[n] ?? {}), textBoxVisibility: true }]));
+    cfg.setDefaultToolStyles?.({ ...cur, ...textTools, global: { ...(cur.global ?? {}), textBoxVisibility: on } });
   } catch {
     /* 既定のまま */
   }
@@ -150,6 +156,9 @@ function statsOff(uid: string): boolean {
 
 function setTextBoxVisible(uid: string, visible: boolean): void {
   try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const tool = (csAnnotation.state as any).getAnnotation?.(uid)?.metadata?.toolName as string | undefined;
+    if (tool && TEXT_TOOL_NAMES.includes(tool)) visible = true;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (csAnnotation.config.style as any).setAnnotationStyles(uid, { textBoxVisibility: visible });
   } catch {

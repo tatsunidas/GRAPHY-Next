@@ -26,7 +26,7 @@ describe("roiKindOf", () => {
     ["GraphyFreeLineROI", undefined, "line"],
     ["GraphyPointROI", undefined, "point"],
     ["graphypointroi", undefined, "point"],
-    ["ArrowAnnotate", undefined, null],
+    ["SomeFutureTool", undefined, null],
     ["", undefined, null],
   ];
   for (const [tool, closed, want] of cases) {
@@ -70,5 +70,16 @@ describe("nextPointName", () => {
   it("手で付けた別の名前・空・未設定は数えない（P1 を使い回さない＝手で P1 と付けた点があれば P2）", () => {
     expect(nextPointName(["病変A", "PV", "P", "P1x", "", undefined, " "])).toBe("P1");
     expect(nextPointName(["病変A", " P1 "])).toBe("P2");
+  });
+});
+
+describe("テキスト注釈の種別", () => {
+  it("Label・ArrowAnnotate は text。ROI・計測・面ではない", () => {
+    expect(roiKindOf("Label")).toBe("text");
+    expect(roiKindOf("ArrowAnnotate")).toBe("text");
+    expect(roiKindOf("arrowannotate")).toBe("text");
+    expect(annotationRoiKind({ metadata: { toolName: "Label" } })).toBe("text");
+    expect(isAreaRoi("Label")).toBe(false);
+    expect(isAreaRoi("ArrowAnnotate")).toBe(false);
   });
 });

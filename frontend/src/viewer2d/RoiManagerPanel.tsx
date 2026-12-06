@@ -674,6 +674,9 @@ export function RoiManagerPanel({
   const paintedRows = focusRois.filter((r): r is PaintedRoiRow => r.rowKind === "painted");
   const shapeCount = shapeRows.length;
   // IJ RoiSet に書ける annotation（形の ROI と計測。Length 等は線として書き出せる）。
+  // テキスト注釈（Label・ArrowAnnotate）は計測と別の見出しに出す（統計・→ROI の対象ではない）。
+  const measureOnly = model.measures.filter((m) => m.kind !== "text");
+  const textOnly = model.measures.filter((m) => m.kind === "text");
   const annotationUids = [...shapeRows.map((r) => r.uid), ...model.measures.filter(ofFocus).map((m) => m.uid)];
 
   // 行の**余白**を押したら「この ROI を見せる」。
@@ -1243,9 +1246,15 @@ export function RoiManagerPanel({
         </div>
       )}
 
-      <div style={section} title={t("roiMgr.measuresNote")}>{t("roiMgr.measures")} ({model.measures.length})</div>
-      {model.measures.length === 0 && <div style={empty}>{t("roiMgr.empty")}</div>}
-      {renderGrouped<MeasureRow>(model.measures, renderMeasureRow, () => [], (ms) => ms, "meas")}
+      <div style={section} title={t("roiMgr.measuresNote")}>{t("roiMgr.measures")} ({measureOnly.length})</div>
+      {measureOnly.length === 0 && <div style={empty}>{t("roiMgr.empty")}</div>}
+      {renderGrouped<MeasureRow>(measureOnly, renderMeasureRow, () => [], (ms) => ms, "meas")}
+      {textOnly.length > 0 && (
+        <>
+          <div style={section} data-testid="roi-text-section">{t("roiMgr.texts")} ({textOnly.length})</div>
+          {renderGrouped<MeasureRow>(textOnly, renderMeasureRow, () => [], (ms) => ms, "text")}
+        </>
+      )}
 
       <div style={note}>{t("roiMgr.m1note")}</div>
       {editId && <RoiMetaEditDialog itemId={editId} onClose={() => { setEditId(null); refresh(); }} />}

@@ -665,3 +665,38 @@ describe("worldSpacing — IPP の無い画像の world の基準（校正で変
     expect(rescaleRoiToSpacing(withWs, [0.214, 0.214])).toBe(withWs);
   });
 });
+
+describe("テキスト注釈の保存・復元", () => {
+  const label = (text: string | undefined): AnnotationLike => ({
+    annotationUID: "t-1",
+    metadata: { toolName: "Label", referencedImageId: IMAGE_ID },
+    data: { text, handles: { points: [[1, 2, 3]] } },
+  });
+
+  it("文字（日本語・改行）を保存し、書き出して読み戻しても同じ", () => {
+    const text = "肝右葉に 2 cm の低吸収域\n要経過観察";
+    const saved = toSavedRoi(label(text), ctx())!;
+    expect(saved.text).toBe(text);
+    const file = JSON.parse(JSON.stringify(buildSaveFile([saved])));
+    const back = parseSaveFile(JSON.stringify(file)).rois[0];
+    expect(back.text).toBe(text);
+    const data = buildAnnotationData(back) as { text?: string; label?: string };
+    expect(data.text).toBe(text);
+    expect(data.label).toBe(text);
+  });
+
+  it("文字が空・空白だけ・無いテキスト注釈は保存しない（負例）", () => {
+    expect(toSavedRoi(label(""), ctx())).toBeNull();
+    expect(toSavedRoi(label("   "), ctx())).toBeNull();
+    expect(toSavedRoi(label(undefined), ctx())).toBeNull();
+  });
+
+  it("文字ツール以外には text を付けない・読み戻さない", () => {
+    const withText = { ...bidirectional, data: { ...bidirectional.data, text: "x" } } as AnnotationLike;
+    expect(toSavedRoi(withText, ctx())!.text).toBeUndefined();
+    const saved = { ...toSavedRoi(bidirectional, ctx())!, text: "x" };
+    const back = parseSaveFile(JSON.stringify(buildSaveFile([saved]))).rois[0];
+    expect(back.text).toBeUndefined();
+  });
+});
+
