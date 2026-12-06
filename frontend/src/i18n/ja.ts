@@ -1553,6 +1553,7 @@ export const ja: Record<string, string> = {
   "viewer2d.roi.arrowAnnotate": "テキスト（矢印付き）",
   "textAnnotation.title": "注釈の文字",
   "textAnnotation.hint": "Enter で確定・Esc で取り消し。空のまま確定すると注釈は作られません。",
+  "textAnnotation.hint.arrow": "Enter で確定・Esc で取り消し。空のまま確定すると、文字なしの矢だけが残ります。",
   "textAnnotation.ok": "OK",
   "textAnnotation.cancel": "キャンセル",
   "roiMgr.texts": "テキスト",

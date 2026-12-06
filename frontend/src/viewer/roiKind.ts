@@ -15,6 +15,9 @@
 import { CONTOUR_TOOL_NAMES } from "./roiContourTools";
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
 
+/** 矢印を「文字なし」で残すとき、上流の「文字が空なら矢を消す」を通すだけの目印（ZWSP）。保存には残さない（`toSavedRoi` が取り除く）。 */
+export const ARROW_ONLY_MARK = "\u200b";
+
 export type RoiKind = "area" | "line" | "point" | "measure" | "text";
 
 const MEASURE = new Set(["length", "bidirectional", "angle", "cobbangle", "probe", "dragprobe"]);

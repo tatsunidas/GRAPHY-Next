@@ -16,6 +16,7 @@
 import { ArrowAnnotateTool, LabelTool, annotation as csAnnotation } from "@cornerstonejs/tools";
 import { triggerAnnotationRenderForViewportIds } from "@cornerstonejs/tools/utilities";
 import { promptAnnotationText } from "./textAnnotationPrompt";
+import { ARROW_ONLY_MARK } from "./roiKind";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -96,5 +97,38 @@ export function installLabelEdit(instance: Any): void {
   instance.touchTapCallback = (evt: Any) => {
     if (evt?.detail?.taps === 2) edit(evt);
     else if (typeof tap === "function") tap.call(instance, evt);
+  };
+}
+
+/**
+ * 矢印注釈を「文字を空で決定したら矢だけ残す」にする。取り消し・Esc は従来どおり矢ごと消す。
+ *
+ * <p>上流の `_endCallback` は `getTextCallback` が空を返すと矢を消す（描画は文字が空でも矢を描く）。
+ * 空の決定のときだけ、上流の `!text` を通す目印（{@link ARROW_ONLY_MARK}）を渡し、すぐ空へ戻す。
+ * 🔴 `_endCallback` は `getTextCallback` を呼んだ直後に `editData` を捨てる（入力欄は非同期）ので、
+ * 矢は**呼ばれた瞬間に**控える。`@cornerstonejs/tools` を上げたら `textAnnotationTools.test.ts` と実機スパイクを回す。
+ */
+
+export function installArrowOnly(instance: Any): void {
+  if (!instance || instance.__graphyArrowOnly) return;
+  instance.__graphyArrowOnly = true;
+  instance.configuration.getTextCallback = (done: (t: string) => void) => {
+    const ann = instance.editData?.annotation as Any;
+    const viewportIds = (instance.editData?.viewportIdsToRender ?? []) as string[];
+    void promptAnnotationText("", { hintKey: "textAnnotation.hint.arrow" }).then((v) => {
+      if (v === null) return done(""); // 取り消し・Esc: 上流が矢を消す
+      if (v !== "" || !ann) return done(v ?? "");
+      done(ARROW_ONLY_MARK); // 空の決定: 上流の「文字が空なら消す」を通し、すぐ空へ戻す（同期）
+      if (ann.data) {
+        ann.data.text = "";
+        ann.data.label = "";
+      }
+      ann.invalidated = true;
+      try {
+        triggerAnnotationRenderForViewportIds(viewportIds);
+      } catch {
+        /* 再描画に失敗しても文字は空に戻っている */
+      }
+    });
   };
 }
