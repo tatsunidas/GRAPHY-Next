@@ -365,8 +365,12 @@ export function Viewer2DMenuBar({
       id: "image",
       label: t("main.menu.image"),
       items: [
+        { label: `${t("keyImage.toggle")}`, onClick: () => actions.toggleKeyImage(), testId: "viewer2d-image-keyimage-toggle" },
+        { label: `${t("keyImage.next")}`, onClick: () => actions.goKeyImage(1), testId: "viewer2d-image-keyimage-next" },
+        { label: `${t("keyImage.prev")}`, onClick: () => actions.goKeyImage(-1), testId: "viewer2d-image-keyimage-prev" },
         {
           label: t("viewer2d.wl.preset"),
+          separatorBefore: true,
           testId: "viewer2d-menu-wl-preset",
           submenu: [
             { label: t("viewer2d.wl.default"), onClick: actions.resetWindow, testId: "wl-preset-default" },

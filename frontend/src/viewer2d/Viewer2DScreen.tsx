@@ -90,7 +90,8 @@ import { canConvertMeasureToRoi } from "../viewer/measureToRoi";
 import { isTextEntryTarget, matchesShortcut } from "../shortcuts/registry";
 import { isInsideViewerOverlay } from "../viewer/viewerOverlay";
 import { registerMouseCommandHandler, runMouseCommand } from "../viewer/mouseBindings";
-import { runSeriesCommand } from "../viewer/seriesCommands";
+import { getSeriesCommands, runSeriesCommand } from "../viewer/seriesCommands";
+import { toggleKeyImage } from "../viewer/keyImageStore";
 import { TOOL_IDS } from "../viewer/toolIds";
 import { useAssistantBridge } from "./useAssistantBridge";
 import { useWlPresets } from "./wlPresetStore";
@@ -2761,6 +2762,24 @@ function TileGrid({
         if (!tid) return;
         void copyTileImageAsking(tid, t);
       },
+      // キー画像: 対象（選択→無ければ先頭）タイルの表示中の画像を、スタディの下書きレポートへ登録／解除する。
+      toggleKeyImage: () => {
+        const tid = resolveTargets()[0];
+        const tile = patient.tiles.find((tl) => tl.id === tid);
+        if (!tid || !tile) return;
+        const ref = getSeriesCommands(tid)?.currentKeyRef() ?? null;
+        if (!ref) { notify(t("keyImage.unavailable")); return; }
+        void toggleKeyImage(tile.study, ref).then((r) => {
+          if (r.kind === "added") notify(t("keyImage.added", { n: r.count }));
+          else if (r.kind === "removed") notify(t("keyImage.removed", { n: r.count }));
+          else if (r.kind === "final-only") notify(t("keyImage.finalOnly"));
+          else notify(t("keyImage.failed", { msg: r.message }));
+        });
+      },
+      goKeyImage: (dir) => {
+        const tid = resolveTargets()[0];
+        if (tid) getSeriesCommands(tid)?.goToKeyImage(dir);
+      },
       openReport: () => {
         const tid = resolveTargets()[0];
         const tile = patient.tiles.find((tl) => tl.id === tid);
@@ -2887,6 +2906,15 @@ function TileGrid({
       } else if (matchesShortcut("roi-paste", e)) {
         e.preventDefault();
         actionsRef.current.pasteRoi();
+      } else if (matchesShortcut("keyimage-toggle", e)) {
+        e.preventDefault();
+        actionsRef.current.toggleKeyImage();
+      } else if (matchesShortcut("keyimage-next", e)) {
+        e.preventDefault();
+        actionsRef.current.goKeyImage(1);
+      } else if (matchesShortcut("keyimage-prev", e)) {
+        e.preventDefault();
+        actionsRef.current.goKeyImage(-1);
       } else if (matchesShortcut("roi-deselect", e)) {
         // preventDefault しない（同じ Esc でダイアログやメニューも閉じる）。
         deselectAllRois();
