@@ -17,6 +17,7 @@
  *
  * vtk.js の型宣言が無いモジュールは `viewer/vtkModules.d.ts` で ambient 宣言している（any 扱い）。
  */
+import { rescaleValueSpaceState } from "./viewValueScale";
 import type { UserLut } from "./lutProfile";
 import { ctfPoints3D, ctfPointsTone, otfPoints3D, presetToUserLut } from "./lutProfile";
 import { cache } from "@cornerstonejs/core";
@@ -245,6 +246,12 @@ export interface VtkVolumeView {
   /** scalar 値域 [min,max]。 */
   getScalarRange(): [number, number];
   /**
+   * 呼び出し側が imageData のスカラーを**同じ配列の入れ替えで**換算し直したあと（値の空間が `ratio` 倍になったあと）に呼ぶ。
+   * 範囲を取り直し、W/L・不透明度の点・勾配不透明度を同じ倍率で換算する（見た目は変わらず数値だけ新しい単位になる）。
+   * 絶対値の LUT・VR プリセットは値の意味が変わるので外す（戻り値 true）。視点・クリップ・モードには触れない。
+   */
+  rescaleValues(ratio: number): { droppedLut: boolean };
+  /**
    * シーン重畳用: 内部 vtk renderer / render 関数 / 表示 imageData を返す。
    * mesh・3D ROI 表面アクターを同一 LPS シーンへ `renderer.addActor` するために使う（`viewer3d/scene3d.ts`）。
    */
@@ -452,7 +459,7 @@ export function createVtkVolumeView(
   imageData: Any,
   opts: { mode: VtkRenderMode; center: number; width: number; scheme?: OrientationScheme },
 ): VtkVolumeView {
-  const range = scalarRangeOf(imageData);
+  let range = scalarRangeOf(imageData);
 
   // ── レンダーウィンドウ（オンスクリーン＋本物の interactor）──
   const grw = vtkGenericRenderWindow.newInstance({ background: [0, 0, 0] });
@@ -1313,6 +1320,36 @@ export function createVtkVolumeView(
     render,
     getScalarRange() {
       return range;
+    },
+    rescaleValues(ratio) {
+      const next = rescaleValueSpaceState(
+        { center, width, opacity: customOpacity, gradientOpacityMin: cinematic.gradientOpacityMin, gradientOpacityMax: cinematic.gradientOpacityMax },
+        ratio,
+      );
+      range = scalarRangeOf(imageData);
+      center = next.center;
+      width = Math.max(1e-3, next.width);
+      customOpacity = next.opacity;
+      cinematic = { ...cinematic, gradientOpacityMin: next.gradientOpacityMin, gradientOpacityMax: next.gradientOpacityMax };
+      let droppedLut = false;
+      if (userLut && userLut.axis.mode === "absolute") {
+        userLut = null;
+        presetActive = false;
+        droppedLut = true;
+      }
+      const rspan2 = range[1] - range[0] || 1;
+      wlManip.setHorizontalListener(range[0], range[1], rspan2 / 500, () => center, (v: number) => applyWL(v, width));
+      wlManip.setVerticalListener(1, rspan2 * 2, rspan2 / 500, () => width, (v: number) => applyWL(center, v));
+      if (userLut) rebuildUser();
+      else {
+        rebuildColor();
+        rebuildOpacity();
+      }
+      applyCinematic();
+      ortho.setWindowLevel(center, width);
+      render();
+      notifyState();
+      return { droppedLut };
     },
     getSceneParts() {
       return { renderer, render, imageData };

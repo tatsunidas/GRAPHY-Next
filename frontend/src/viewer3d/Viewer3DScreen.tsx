@@ -82,7 +82,7 @@ import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
 import { useI18n } from "../i18n/i18n";
 import { fetchSettings } from "../settings/settingsApi";
 import { hexToRgb01 } from "../viewer/hexColor";
-import { VIEWER3D_CTX_KEY, parseViewer3dCtx, shouldApplyPluginView, subscribeViewer3dContext, viewer3dCtxChanged, type Viewer3DPluginView, type Viewer3DCal } from "./viewer3dCtx";
+import { VIEWER3D_CTX_KEY, parseViewer3dCtx, shouldApplyPluginView, subscribeViewer3dContext, viewer3dCalChanged, viewer3dCtxChanged, type Viewer3DPluginView, type Viewer3DCal } from "./viewer3dCtx";
 import { cameraFromView, validateClipPlanes } from "../viewer/viewer3dCamera";
 import { concatFailureMessage, resolveConcatStack } from "../viewer/concatVolume";
 import { buildConcatResampledVolume, ConcatResampleError, concatResampleErrorMessage, confirmConcatResampleMemory } from "../viewer/concatResample";
@@ -103,6 +103,8 @@ interface Viewer3DContext {
   pluginView?: Viewer3DPluginView;
   /** 2D で掛けている校正。ボリュームの値をこの単位へ換算する。 */
   cal?: Viewer3DCal;
+  /** 校正の出所（"launch"＝利用者が開き直した→すぐ反映、"sync"＝開いたまま変わった→帯）。 */
+  calOrigin?: "launch" | "sync";
   /** 2D で利用者が調整した窓（校正値の空間）。初期窓に使う。窓だけの違いでは読み直さない。 */
   win?: { center: number; width: number };
   ts: number;
@@ -261,6 +263,14 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   // 2D の校正を掛けて開いたときの単位（空なら校正なし）と係数。ヒストグラム（キャッシュはモダリティ値）の換算に使う。
   const [calNote, setCalNote] = useState("");
   const calScaleRef = useRef(1);
+  // 開いたあとに 2D の校正が変わったときの扱い（画素だけを換算し直す。置いた計測・メッシュ・視点は消さない）。
+  const appliedCalRef = useRef<Viewer3DCal | undefined>(undefined);
+  const calSyncableRef = useRef(false); // 再サンプル（連結）は元の画素を作り直せないので、帯だけ出して「開き直すと反映」にする
+  const baseLegendUnitRef = useRef("");
+  const volIdRef = useRef("");
+  const [pendingCal, setPendingCal] = useState<{ cal: Viewer3DCal | undefined; canApply: boolean } | null>(null);
+  const [calBusy, setCalBusy] = useState(false);
+  const [calMsg, setCalMsg] = useState("");
   // Cinematic v2（パストレース）オーバーレイ表示。
   const [pathTraceOn, setPathTraceOn] = useState(false);
   // パストレースは VR のボリューム描画の置き換え。VR 以外のモード（MIP・MinIP・Ortho・Slab）に切り替えたら Off にして、
@@ -458,13 +468,17 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         kind: built.geometry.kind,
       });
       setVolumeId(volId);
+      volIdRef.current = volId;
       // 先頭スライスのメタデータ（RescaleType）から単位を決める。imageId が無い連結の再サンプルはモダリティ既定。
       const firstId = built.sortedImageIds?.[0];
       // 2D で校正（SUV など）を掛けていれば、その単位が 3D の値の単位（値は下で換算する）。
       const cal = rs ? undefined : ctx.cal;
       calScaleRef.current = cal?.scale ?? 1;
+      appliedCalRef.current = cal;
+      calSyncableRef.current = !rs;
+      baseLegendUnitRef.current = legendUnit(firstId ? resolveValueUnit(firstId) : undefined, series.modality);
       setCalNote(cal ? cal.unit : "");
-      setLegendUnitText(cal?.unit ?? legendUnit(firstId ? resolveValueUnit(firstId) : undefined, series.modality));
+      setLegendUnitText(cal?.unit ?? baseLegendUnitRef.current);
 
       // Cornerstone が構築したボリュームから scalar 付き vtkImageData を組み立てて pure vtk へ渡す
       // （streaming volume の imageData は scalar を pointData に持たないため作り直す）。
@@ -597,6 +611,77 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, []);
+
+  // 開いたまま 2D の校正が変わったとき: 帯で知らせ、［読み直す］で画素だけを換算し直す（ページは読み直さない）。
+  // 校正は同一性キーに入れていない（入れると置いた計測・メッシュ・視点まで消える）。
+  const calCtxRef = useRef<(next: Viewer3DContext | null) => void>(() => undefined);
+  calCtxRef.current = (next) => {
+    if (!next || phaseRef.current !== "ready") return;
+    if (viewer3dCtxChanged(ctxRef.current, next)) return; // 別のシリーズ・範囲は、既存の再読込に任せる
+    if (!viewer3dCalChanged(appliedCalRef.current, next.cal)) {
+      setPendingCal(null);
+      return;
+    }
+    if (calSyncableRef.current && next.calOrigin === "launch") {
+      void applyCalSync(next.cal); // 利用者が明示して開き直した: 帯なしですぐ反映
+      return;
+    }
+    setPendingCal({ cal: next.cal, canApply: calSyncableRef.current });
+  };
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === VIEWER3D_CTX_KEY) calCtxRef.current(parseViewer3dCtx<Viewer3DContext>(e.newValue));
+    };
+    window.addEventListener("storage", onStorage);
+    const off = subscribeViewer3dContext(() => calCtxRef.current(parseViewer3dCtx<Viewer3DContext>(localStorage.getItem(VIEWER3D_CTX_KEY))));
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      off();
+    };
+  }, []);
+
+  /** 2D の校正に合わせて、ボリュームの画素と値の空間にある表示の状態だけを換算し直す。シーン・視点・クリップ・モードには触れない。 */
+  const applyCalSync = async (nextCal: Viewer3DCal | undefined) => {
+    const view = viewRef.current;
+    const vid = volIdRef.current;
+    if (!view || !vid || calBusy) return;
+    setCalBusy(true);
+    setCalMsg("");
+    try {
+      // キャッシュのモダリティ値から作り直す（換算の誤差を積み重ねない）。
+      const fresh = vtkImageDataFromVolume(vid);
+      if (!fresh) throw new Error("volume");
+      const newScale = nextCal?.scale ?? 1;
+      const oldScale = calScaleRef.current;
+      const converted = scaleScalars(fresh.getPointData().getScalars().getData() as ArrayLike<number>, newScale);
+      const dst = view.getSceneParts().imageData;
+      const sc = dst.getPointData().getScalars();
+      sc.setData(converted as Float32Array);
+      sc.modified();
+      dst.modified();
+      const ratio = newScale / oldScale;
+      const { droppedLut } = view.rescaleValues(ratio);
+      wlDefaultRef.current = { center: wlDefaultRef.current.center * ratio, width: wlDefaultRef.current.width * ratio };
+      calScaleRef.current = newScale;
+      appliedCalRef.current = nextCal;
+      setCalNote(nextCal ? nextCal.unit : "");
+      setLegendUnitText(nextCal?.unit ?? baseLegendUnitRef.current);
+      if (droppedLut) {
+        setUserLutName(null);
+        setPresetName("none");
+      }
+      setCalMsg(
+        droppedLut
+          ? t("viewer3d.calApplied.lutDropped", { unit: nextCal?.unit ?? baseLegendUnitRef.current })
+          : t("viewer3d.calApplied", { unit: nextCal?.unit ?? baseLegendUnitRef.current }),
+      );
+      setPendingCal(null);
+    } catch {
+      setCalMsg(t("viewer3d.calApplyFailed"));
+    } finally {
+      setCalBusy(false);
+    }
+  };
 
   // プラグインが指定した視点・クリップ面。開いた直後（ready 後）と、開いたまま更新されたとき（通知）に適用する。
   // 同じシリーズのままなら読み直さず、視点と札だけが変わる（置いた計測・メッシュは残る）。
@@ -1046,6 +1131,31 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           )}
           {phase === "ready" && viewRef.current && (
             <ViewInfoOverlay view={viewRef.current} lutName={userLutName ?? (presetName !== "none" ? presetName : lutName)} />
+          )}
+          {phase === "ready" && (pendingCal || calMsg) && (
+            <div
+              data-testid="viewer3d-cal-changed"
+              style={{ position: "absolute", top: 8, left: "50%", transform: "translateX(-50%)", zIndex: 5, display: "flex", gap: 8, alignItems: "center", padding: "4px 10px", borderRadius: 4, fontSize: 12, color: "#fff", background: "rgba(255,105,0,0.9)" }}
+            >
+              {pendingCal ? (
+                <>
+                  <span>
+                    {t("viewer3d.calChanged", { to: pendingCal.cal ? pendingCal.cal.unit : t("viewer3d.calNone") })}
+                    {!pendingCal.canApply && ` ${t("viewer3d.calReopen")}`}
+                  </span>
+                  {pendingCal.canApply && (
+                    <button data-testid="viewer3d-cal-reload" disabled={calBusy} onClick={() => void applyCalSync(pendingCal.cal)}>
+                      {calBusy ? t("viewer3d.calApplying") : t("viewer3d.calReload")}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <span data-testid="viewer3d-cal-result">{calMsg}</span>
+                  <button onClick={() => setCalMsg("")}>{t("common.close")}</button>
+                </>
+              )}
+            </div>
           )}
           {phase === "ready" && calNote && (
             <div
