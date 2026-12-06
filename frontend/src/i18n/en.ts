@@ -1585,6 +1585,8 @@ export const en: Record<string, string> = {
   "roiStats.n": "Pixels",
   "roiStats.axes": "Long x short",
   "roiStats.coord": "Coord",
+  "roiStats.lps": "Patient LPS",
+  "roiStats.planePos": "In-plane position",
   "roiStats.unit.raw": " (uncalibrated)",
   "roiStats.title": "ROI measurements",
   "roiStats.empty": "No measurement ROIs.",

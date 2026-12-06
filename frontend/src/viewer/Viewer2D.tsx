@@ -87,7 +87,7 @@ import { buildCreatedRoiMeta, buildPluginMeta, computeCalipers, hasShapeCalipers
 import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR, cancelContourDrawing } from "./roiContourTools";
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
 import { parsePluginVolumeImageId } from "../plugins/pluginVolumeScheme";
-import { annotationRoiKind } from "./roiKind";
+import { annotationRoiKind, nextPointName } from "./roiKind";
 import { convertMeasureToRoi } from "./measureToRoi";
 import { installInteriorGrab, installSelectionGestures } from "./roiInteriorGrab";
 import { measureToolConfig } from "./roiStatsTextBox";
@@ -1146,7 +1146,16 @@ export function Viewer2D({
       if (!ctx) return;
       const src = ctx.sourceAt?.(ctx.z);
       const sc = { studyUid: src?.studyUid ?? ctx.studyUid, seriesUid: src?.seriesUid ?? ctx.seriesUid, z: ctx.z, c: ctx.c, t: ctx.t };
+      // 作った直後の点 ROI（このハンドラの初回）だけ、名前が空なら P1, P2… を付ける（編集の完了では付けない・手で付けた名前は上書きしない）。
+      const firstCompletion = getRoiMaskMeta(uid)?.scope === undefined;
       setRoiMaskMeta(uid, { patientKey: ctx.patientKey, seriesLabel: ctx.seriesLabel, scope: sc, origin: sc });
+      if (firstCompletion && ann?.metadata?.toolName === POINT_ROI_TOOL_NAME && !getRoiMaskMeta(uid)?.label?.trim()) {
+        const mine = new Set(imageIdsRef.current);
+        const labels = (csAnnotation.state.getAllAnnotations() as Array<{ annotationUID?: string; metadata?: { toolName?: string; referencedImageId?: string } }>)
+          .filter((a) => a.annotationUID !== uid && a.metadata?.toolName === POINT_ROI_TOOL_NAME && !!a.metadata.referencedImageId && mine.has(a.metadata.referencedImageId))
+          .map((a) => getRoiMaskMeta(a.annotationUID ?? "")?.label);
+        setRoiMaskMeta(uid, { label: nextPointName(labels) });
+      }
       // 描き終えた ROI を選択する（選択中の ROI は内側のドラッグで移動できる＝作る→動かすが続けて行える）。
       try {
         csAnnotation.selection.setAnnotationSelected(uid, true, false);

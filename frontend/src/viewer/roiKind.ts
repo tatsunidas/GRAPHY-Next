@@ -54,3 +54,16 @@ export function annotationRoiKind(ann: unknown): RoiKind | null {
   const a = ann as { metadata?: { toolName?: string }; data?: { contour?: { closed?: boolean } } } | null | undefined;
   return roiKindOf(a?.metadata?.toolName, a?.data?.contour?.closed);
 }
+
+/**
+ * 点 ROI の既定の名前（`P1`, `P2`…）。同じシリーズの点 ROI の既存の名前のうち `P<数字>` の最大＋1。
+ * 手で付けた別の名前（`PV` や `病変A`）は数えない。空き番号は埋めない（消した後に同じ名前が別の点へ付くのを避ける）。
+ */
+export function nextPointName(existingLabels: ReadonlyArray<string | undefined>): string {
+  let max = 0;
+  for (const l of existingLabels) {
+    const m = /^P(\d+)$/.exec((l ?? "").trim());
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return `P${max + 1}`;
+}
