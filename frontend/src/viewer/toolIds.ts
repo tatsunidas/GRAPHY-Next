@@ -17,6 +17,8 @@ import {
   RectangleROITool,
   ProbeTool,
   BrushTool,
+  LabelTool,
+  ArrowAnnotateTool,
 } from "@cornerstonejs/tools";
 import { CONTOUR_TOOL_NAMES } from "./roiContourTools";
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
@@ -44,6 +46,10 @@ export const TOOL_IDS = {
   cobbAngle: CobbAngleTool.toolName,
   /** 拡大レンズ（押している間だけカーソルのまわりを拡大。ROI にはならない）。 */
   magnify: MagnifyTool.toolName,
+  /** テキスト注釈（文字だけ）。文字は本体の入力欄で受ける（viewer/textAnnotationTools.ts）。 */
+  label: LabelTool.toolName,
+  /** テキスト注釈（矢印付き）。 */
+  arrowAnnotate: ArrowAnnotateTool.toolName,
   ellipse: EllipticalROITool.toolName,
   /** 円 ROI（中心＋半径）。◎ でパラメトリック球、⬤ で塗りの球にできる。 */
   circle: CircleROITool.toolName,

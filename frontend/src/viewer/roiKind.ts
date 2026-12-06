@@ -15,9 +15,12 @@
 import { CONTOUR_TOOL_NAMES } from "./roiContourTools";
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
 
-export type RoiKind = "area" | "line" | "point" | "measure";
+export type RoiKind = "area" | "line" | "point" | "measure" | "text";
 
 const MEASURE = new Set(["length", "bidirectional", "angle", "cobbangle", "probe", "dragprobe"]);
+
+/** テキスト注釈（Label・ArrowAnnotate）。ROI でも計測でもない。 */
+const TEXT = new Set(["label", "arrowannotate"]);
 
 const lc = (s: string) => s.toLowerCase();
 const AREA = new Set([
@@ -37,6 +40,7 @@ export function roiKindOf(toolName: string | undefined, closed?: boolean): RoiKi
   const t = lc((toolName ?? "").trim());
   if (!t) return null;
   if (MEASURE.has(t)) return "measure";
+  if (TEXT.has(t)) return "text";
   if (t === lc(POINT_ROI_TOOL_NAME)) return "point";
   if (AREA.has(t)) return "area";
   if (LINE.has(t)) return "line";

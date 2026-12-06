@@ -26,7 +26,7 @@ describe("roiKindOf", () => {
     ["GraphyFreeLineROI", undefined, "line"],
     ["GraphyPointROI", undefined, "point"],
     ["graphypointroi", undefined, "point"],
-    ["ArrowAnnotate", undefined, null],
+    ["SomeFutureTool", undefined, null],
     ["", undefined, null],
   ];
   for (const [tool, closed, want] of cases) {
@@ -57,5 +57,16 @@ describe("roiKindOf", () => {
     expect(isAreaRoi("GraphyPolylineROI")).toBe(false);
     expect(isAreaRoi("GraphyPointROI")).toBe(false);
     expect(isAreaRoi("Length")).toBe(false);
+  });
+});
+
+describe("テキスト注釈の種別", () => {
+  it("Label・ArrowAnnotate は text。ROI・計測・面ではない", () => {
+    expect(roiKindOf("Label")).toBe("text");
+    expect(roiKindOf("ArrowAnnotate")).toBe("text");
+    expect(roiKindOf("arrowannotate")).toBe("text");
+    expect(annotationRoiKind({ metadata: { toolName: "Label" } })).toBe("text");
+    expect(isAreaRoi("Label")).toBe(false);
+    expect(isAreaRoi("ArrowAnnotate")).toBe(false);
   });
 });

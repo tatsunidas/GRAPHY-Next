@@ -32,9 +32,15 @@ describe("buildRoiPanelModel", () => {
   });
 
   it("種別不明のツールは落とさず計測の区画に出す", () => {
-    const m = buildRoiPanelModel([ann("x", "ArrowAnnotate")], [], [], env(), () => [1]);
+    const m = buildRoiPanelModel([ann("x", "SomeFutureTool")], [], [], env(), () => [1]);
     expect(m.rois).toHaveLength(0);
     expect(m.measures.map((r) => [r.uid, r.kind])).toEqual([["x", null]]);
+  });
+
+  it("テキスト注釈（Label・ArrowAnnotate）は ROI にならず、種別 text で一覧に出る", () => {
+    const m = buildRoiPanelModel([ann("l", "Label"), ann("a", "ArrowAnnotate"), ann("r", "RectangleROI")], [], [], env(), () => [1]);
+    expect(m.rois.map((r) => r.key)).toEqual(["r"]);
+    expect(m.measures.map((r) => [r.uid, r.kind])).toEqual([["l", "text"], ["a", "text"]]);
   });
 
   it("塗りの ROI は segment ごとに 1 行で、キーが一意", () => {
