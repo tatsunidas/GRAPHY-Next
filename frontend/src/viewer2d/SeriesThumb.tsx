@@ -16,7 +16,7 @@ import {
   thumbState,
   type ThumbJob,
   type ThumbState,
-} from "./seriesThumb";
+} from "./seriesThumbModel";
 
 /** 左パネルのシリーズ行の代表画像。表示専用（DICOM 既定の窓。計測・診断には使わない）。 */
 export const THUMB_SIZE = 48;
