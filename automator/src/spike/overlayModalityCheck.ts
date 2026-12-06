@@ -222,18 +222,47 @@ async function main(): Promise<void> {
     const t2 = await waitTl(vct, CTT, (t) => t.includes("kV: 120"));
     check(t2 === "kV: 120\nmA: 250", "CT の左上が「kV: 120」「mA: 250」（この 2 行だけ）", t2);
     // 隅の並び: DOM の順と、画面上の y 座標の順の両方が「上から A・B」。下端寄せ（最後の行がタイルの下端に近い）
+    // 画像の枠の下端は、位置が変わらない右下の文字の親で測る（左下はスケールバーと同じ積み上げ枠に入りうる）
+    const frameBottom = await vct.getByTestId("corner-text-br").nth(CTT).evaluate((el) => el.parentElement!.getBoundingClientRect().bottom);
     for (const [corner, a, b] of [["bl", "A: 120", "B: 250"], ["br", "C: 120", "D: 250"], ["tl", "kV: 120", "mA: 250"]] as const) {
-      const g = await vct.getByTestId(`corner-text-${corner}`).nth(CTT).evaluate((el) => {
+      const g = await vct.getByTestId(`corner-text-${corner}`).nth(CTT).evaluate((el, frameBottom) => {
         const rows = Array.from(el.children) as HTMLElement[];
-        const tileBottom = el.parentElement!.getBoundingClientRect().bottom;
+        const tileBottom = frameBottom;
         return { texts: rows.map((r) => r.textContent), ys: rows.map((r) => r.getBoundingClientRect().top), lastBottom: rows.length ? rows[rows.length - 1].getBoundingClientRect().bottom : -1, tileBottom };
-      });
+      }, frameBottom);
       check(g.texts[0] === a && g.texts[1] === b && g.ys[0] < g.ys[1], `${corner}: 上から「${a}」「${b}」の順（DOM も画面の y も）`, g);
       if (corner !== "tl") check(g.tileBottom - g.lastBottom < 40 && g.tileBottom - g.lastBottom >= 0, `${corner}: 最後の行が下端に寄っている（余白 ${(g.tileBottom - g.lastBottom).toFixed(1)}px）`, g);
     }
+    // スケールバーと左下の文字: 重ならない（矩形が交わらない）／バーが文字より上／左下と右下の最下行の下端がそろう
+    type Rc = { l: number; t: number; r: number; b: number };
+    type Geo = { bar: Rc | null; rowsBl: Rc[]; lastBr: Rc | null; frame: Rc | null };
+    // 文字列で渡す（tsx の変換がページ内の関数に __name を足して、ページ側で未定義になるため）
+    const geo = async (idx: number): Promise<Geo> =>
+      vct.evaluate(`(() => {
+        var idx = ${idx};
+        function q(id) { return document.querySelectorAll('[data-testid="' + id + '"]')[idx]; }
+        function r(e) { var b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; }
+        var bar = q("scale-bar"), bl = q("corner-text-bl"), br = q("corner-text-br"), tl = q("corner-text-tl");
+        return {
+          bar: bar ? r(bar) : null,
+          rowsBl: bl ? Array.prototype.map.call(bl.children, r) : [],
+          lastBr: br && br.lastElementChild ? r(br.lastElementChild) : null,
+          frame: tl ? r(tl.parentElement) : null,
+        };
+      })()`) as Promise<Geo>;
+    const gct = await geo(CTT);
+    const hit = (a: { l: number; t: number; r: number; b: number }, b: { l: number; t: number; r: number; b: number }) => a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b;
+    check(!!gct.bar && gct.rowsBl.length === 2, "CT: スケールバーと左下 2 行が出ている", gct);
+    check(!!gct.bar && gct.rowsBl.every((rw) => !hit(gct.bar!, rw)), "CT: スケールバーが左下のどの行とも重ならない", gct);
+    check(!!gct.bar && gct.rowsBl.length > 0 && gct.bar.b <= gct.rowsBl[0].t + 0.5, "CT: スケールバーが左下の文字より上", gct);
+    check(!!gct.lastBr && gct.rowsBl.length > 0 && Math.abs(gct.lastBr.b - gct.rowsBl[gct.rowsBl.length - 1].b) <= 1, "CT: 左下と右下の最下行の下端がそろう", gct);
     await shot(vct, "02-ct-dedicated");
     const t2m = await tlText(vct, MRT);
     check(t2m === truth.mr.desc && !t2m.includes("kV"), "MR は共通のまま（kV が出ない＝負例）", t2m);
+    const gmr = await geo(MRT);
+    console.log("  MR 左下が空のときのスケールバー位置:", JSON.stringify(gmr.bar && gmr.frame ? { left: gmr.bar.l - gmr.frame.l, bottom: gmr.frame.b - gmr.bar.b } : null));
+    check(gmr.rowsBl.length === 0 && !!gmr.bar && !!gmr.frame, "MR: 左下は空でスケールバーは出ている", gmr);
+    check(!!gmr.bar && !!gmr.frame && Math.abs(gmr.bar.l - gmr.frame.l - 12) <= 1 && Math.abs(gmr.frame.b - gmr.bar.b - 12) <= 1, "MR: 左下が空のとき、スケールバーは枠の左 12px・下 12px（従来どおり）", gmr);
     await shot(vct, "02-ct-and-mr-tiles");
 
     console.log("\n[3] 専用をオフ→共通に戻る／オンに戻すと専用が復帰（内容は保持）");
