@@ -26,6 +26,7 @@ import { KeyImageGrid } from "./KeyImageGrid";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { ParticipantsPanel } from "./ParticipantsPanel";
 import { resolveDefaultReportType } from "./reportDefaults";
+import { refreshKeyImages } from "../viewer/keyImageStore";
 import type { ViewerMode } from "../viewer/imageId";
 
 const REPORT_TYPES: ReportType[] = ["GENERAL", "IMAGING_DIAGNOSTIC", "TECHNOLOGIST", "MEASUREMENT"];
@@ -184,6 +185,8 @@ export function ReportEditorDialog({
         // クローズ時のアンロック失敗は無視（サーバー側のタイムアウトで解消される）
       });
     }
+    // ビューアの ★・キー画像間の移動が、ここでの変更（追加・削除・確定）に追従するよう読み直す。
+    if (study) refreshKeyImages(study.studyInstanceUid);
     onClose();
   };
 
