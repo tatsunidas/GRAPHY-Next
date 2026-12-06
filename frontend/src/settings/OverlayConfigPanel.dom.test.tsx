@@ -10,7 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../api", () => ({
   fetchTagInfo: vi.fn(async (tag: string) => ({ keyword: tag === "00180060" ? "KVP" : "X", vr: "DS" })),
+  fetchTagDictionary: vi.fn(async () => [
+    { tag: "00180060", keyword: "KVP", vr: "DS" },
+    { tag: "00181151", keyword: "XRayTubeCurrent", vr: "IS" },
+  ]),
 }));
+import { fetchTagInfo } from "../api";
 
 import { I18nProvider } from "../i18n/i18n";
 import { OverlayConfigPanel } from "./OverlayConfigPanel";
@@ -81,5 +86,27 @@ describe("OverlayConfigPanel", () => {
     await act(async () => { q<HTMLButtonElement>("overlay-reset").click(); });
     expect(localStorage.getItem("graphy.overlayConfig.v2")).toBeNull();
     expect(q<HTMLSelectElement>("overlay-target").value).toBe("");
+  });
+
+  it("［🔍］でタグを検索して選ぶと、タグ・名前・VR が入り保存される（名前の問い合わせは不要）。名前は全文が出る", async () => {
+    vi.mocked(fetchTagInfo).mockClear();
+    await act(async () => { q<HTMLButtonElement>("overlay-tag-pick-topLeft-2").click(); });
+    await flush();
+    await type(q("overlay-tag-search"), "tubecur");
+    await act(async () => { q<HTMLButtonElement>("overlay-tag-result-00181151").click(); });
+    await flush();
+    expect(q("overlay-tag-picker")).toBeNull(); // 選んだら閉じる
+    expect(q<HTMLInputElement>("overlay-tag-topLeft-2").value).toBe("00181151");
+    expect(q("overlay-keyword-topLeft-2").textContent).toContain("XRayTubeCurrent");
+    expect(stored().default.topLeft[2]).toMatchObject({ tag: "00181151", keyword: "XRayTubeCurrent", vr: "IS" });
+    expect(fetchTagInfo).not.toHaveBeenCalled();
+  });
+
+  it("専用が無効なモダリティ（読み取り専用）では［🔍］を押せない（負例）", async () => {
+    const sel = q<HTMLSelectElement>("overlay-target");
+    await act(async () => { sel.value = "CT"; sel.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(q<HTMLButtonElement>("overlay-tag-pick-topLeft-0").disabled).toBe(true);
+    await act(async () => { q<HTMLInputElement>("overlay-modality-enable").click(); });
+    expect(q<HTMLButtonElement>("overlay-tag-pick-topLeft-0").disabled).toBe(false);
   });
 });
