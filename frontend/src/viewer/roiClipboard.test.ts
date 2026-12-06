@@ -26,6 +26,14 @@ const entry = (over: Partial<RoiClipboardEntry> = {}): RoiClipboardEntry => ({
 
 const target = { roiUid: "new-uid", sopInstanceUid: "1.2.3.4", frame: null as number | null };
 
+describe("テキスト注釈の貼り付け", () => {
+  it("文字を貼り付け先の保存形へ持ち越す（文字ツールだけ・空は付けない）", () => {
+    const toW = (p: PointPx) => [p[0], p[1], 0];
+    expect(entryToSavedRoi(entry({ tool: "Label", text: "所見" }), target, toW)!.text).toBe("所見");
+    expect(entryToSavedRoi(entry({ tool: "Label" }), target, toW)!.text).toBeUndefined();
+  });
+});
+
 describe("entryToSavedRoi", () => {
   it("画素座標を貼り付け先の world へ載せ替える（面内の位置は同じ）", () => {
     const saved = entryToSavedRoi(entry(), target, toWorld);

@@ -19,6 +19,7 @@
  */
 import type { DimScope, RoiScope } from "./roiMaskStore";
 import { isContourTool } from "./roiContourTools";
+import { roiKindOf } from "./roiKind";
 
 /** 保存フォーマットの版。互換性を壊す変更をしたら上げ、読み込み側で分岐する。 */
 export const ROI_SCHEMA_VERSION = 1;
@@ -60,6 +61,8 @@ export interface SavedRoi {
   worldSpacing?: [number, number];
   /** ハンドル座標（患者座標 LPS mm）。 */
   points: number[][];
+  /** テキスト注釈（Label・ArrowAnnotate）の文字（改行を含みうる UTF-8）。文字ツール以外には付かない。 */
+  text?: string;
   /** 輪郭系ツールの polyline（患者座標 LPS mm）。無いツールでは省略。 */
   polyline?: number[][];
   /** 開いた輪郭か（PlanarFreehandROI 等）。 */
@@ -179,6 +182,7 @@ export interface AnnotationLike {
     contour?: { polyline?: number[][]; closed?: boolean };
     polyline?: number[][];
     isOpenContour?: boolean;
+    text?: string;
   };
 }
 
@@ -256,6 +260,10 @@ export function toSavedRoi(ann: AnnotationLike, ctx: RoiSaveContext): SavedRoi |
   const points = points3(ann.data?.handles?.points);
   const polyline = points3(ann.data?.contour?.polyline ?? ann.data?.polyline);
   if (!points.length && !polyline.length) return null;
+  // テキスト注釈は文字が空のものを保存しない（入力欄の確定前の作りかけ・文字の無い注釈を残さない）。
+  const isText = roiKindOf(tool) === "text";
+  const text = isText && typeof ann.data?.text === "string" ? ann.data.text : "";
+  if (isText && !text.trim()) return null;
 
   const meta = ctx.metaOf(roiUid);
   const out: SavedRoi = {
@@ -265,6 +273,7 @@ export function toSavedRoi(ann: AnnotationLike, ctx: RoiSaveContext): SavedRoi |
     points,
   };
   if (polyline.length) out.polyline = polyline;
+  if (isText) out.text = text;
   // マルチフレームの復元先。**その ROI 自身の imageId** から取る（表示中の値ではない）。
   const frame = ctx.frameOf?.(refId);
   if (typeof frame === "number" && Number.isFinite(frame) && frame >= 0) out.frame = frame;
@@ -366,6 +375,7 @@ export function parseSaveFile(json: string | null | undefined): ParsedRoiFile {
     if (!points.length && !polyline.length) continue;
     const item: SavedRoi = { roiUid: s.roiUid, tool: s.tool, sopInstanceUid: s.sopInstanceUid, points };
     if (polyline.length) item.polyline = polyline;
+    if (typeof s.text === "string" && s.text && roiKindOf(s.tool) === "text") item.text = s.text;
     if (typeof s.isOpenContour === "boolean") item.isOpenContour = s.isOpenContour;
     // スプライン Fit の状態。落とすと再読み込みで直線に戻る（そのための保存項目）。
     if (typeof s.splineType === "string" && s.splineType) item.splineType = s.splineType;
@@ -514,6 +524,11 @@ export function buildAnnotationData(roi: SavedRoi): Record<string, unknown> {
     // 実際の輪郭は制御点から再計算される。
     data.contour = { polyline: [], closed: !roi.isOpenContour };
     data.isOpenContour = !!roi.isOpenContour;
+  }
+  if (roi.text !== undefined && roiKindOf(roi.tool) === "text") {
+    // テキスト注釈。Label は data.label にも同じ文字を持つ（上流の形）。
+    data.text = roi.text;
+    data.label = roi.text;
   }
   if (roi.splineType) {
     // インスタンスはここでは作らない（ツールに作らせる＝ roiRestore の ensureSplineInstance）。
