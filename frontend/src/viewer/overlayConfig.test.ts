@@ -27,6 +27,9 @@ import {
   saveOverlayConfigSet,
   type OverlayConfig,
   type OverlayConfigSet,
+  OVERLAY_FONT_SIZE,
+  normalizeOverlayFontSize,
+  overlayFontSizeOf,
 } from "./overlayConfig";
 import { resolveOverlay } from "./overlayText";
 
@@ -115,5 +118,28 @@ describe("resolveOverlay（見出しとモダリティ別）", () => {
   });
   it("dataset が無ければ空（今のまま）", () => {
     expect(resolveOverlay(set, "nothing").topLeft).toEqual([]);
+  });
+});
+
+describe("4 隅の文字サイズ", () => {
+  it("既定は従来の 12px（設定しなければ見た目は変わらない）", () => {
+    expect(OVERLAY_FONT_SIZE.default).toBe(12);
+    expect(overlayFontSizeOf(defaultOverlayConfigSet())).toBe(12);
+  });
+
+  it("範囲内の整数だけ受け付け、範囲外・非数・空は未設定（負例）", () => {
+    expect(normalizeOverlayFontSize(20)).toBe(20);
+    expect(normalizeOverlayFontSize("24")).toBe(24);
+    for (const bad of [7, 33, 0, -1, NaN, "abc", "", "  ", null, undefined]) {
+      expect(normalizeOverlayFontSize(bad), String(bad)).toBeUndefined();
+    }
+  });
+
+  it("保存して読み戻す（書き出してから読む）。壊れた値は既定", () => {
+    localStorage.clear();
+    saveOverlayConfigSet({ ...defaultOverlayConfigSet(), fontSize: 18 });
+    expect(overlayFontSizeOf(loadOverlayConfigSet())).toBe(18);
+    localStorage.setItem("graphy.overlayConfig.v2", JSON.stringify({ version: 2, default: {}, fontSize: 999 }));
+    expect(overlayFontSizeOf(loadOverlayConfigSet())).toBe(12);
   });
 });

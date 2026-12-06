@@ -48,6 +48,25 @@ afterEach(async () => {
   host.remove();
 });
 
+describe("OverlayConfigPanel: 文字サイズ", () => {
+  it("既定は空欄（既定 12px）。入れると保存され、タグを編集しても文字サイズは消えない", async () => {
+    expect(q<HTMLInputElement>("overlay-font-size").value).toBe("");
+    await type(q<HTMLInputElement>("overlay-font-size"), "20");
+    expect(stored().fontSize).toBe(20);
+    await type(q<HTMLInputElement>("overlay-tag-topLeft-0"), "00180060");
+    expect(stored().fontSize).toBe(20);
+  });
+
+  it("範囲外・空は既定へ戻る（保存に fontSize が無い）", async () => {
+    await type(q<HTMLInputElement>("overlay-font-size"), "20");
+    await type(q<HTMLInputElement>("overlay-font-size"), "99");
+    expect(stored().fontSize).toBeUndefined();
+    await type(q<HTMLInputElement>("overlay-font-size"), "20");
+    await type(q<HTMLInputElement>("overlay-font-size"), "");
+    expect(stored().fontSize).toBeUndefined();
+  });
+});
+
 describe("OverlayConfigPanel", () => {
   it("既定のまま開くと共通の 4 隅（左上 1 行目は PatientName）が出る。専用のチェックは出ない", () => {
     expect(q<HTMLInputElement>("overlay-tag-topLeft-0").value).toBe("00100010");

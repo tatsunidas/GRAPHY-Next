@@ -3312,6 +3312,8 @@ export const en: Record<string, string> = {
   "settings.field.webMoveDestAet": "Web retrieve C-MOVE destination AE (dcm4chee)",
   "settings.field.webMoveDestAet.help": "In web mode, the AE the source PACS C-MOVEs to (dcm4chee's AE title). Not needed for standalone.",
   "overlay.help": "Set up to 5 attributes per corner by DICOM tag (e.g. 00100010, or AGE). The tag name fills in automatically. Each value is truncated to {{max}} chars. Missing attributes are hidden. An item can have a label (up to {{label}} chars), shown as \"label: value\". A modality-specific setting replaces all four corners for images of that modality.",
+  "overlay.fontSize": "Font size (all corners)",
+  "overlay.fontSize.help": "Size of the four-corner text on the image (8–32 px). Empty uses the default 12 px.",
   "overlay.target": "Applies to",
   "overlay.target.common": "Common (default)",
   "overlay.target.other": "Other…",

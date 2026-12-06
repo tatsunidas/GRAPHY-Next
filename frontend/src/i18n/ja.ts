@@ -3301,6 +3301,8 @@ export const ja: Record<string, string> = {
   "settings.field.webMoveDestAet": "Web取得の C-MOVE 宛先 AE（dcm4chee）",
   "settings.field.webMoveDestAet.help": "web モードで Retrieve したときに、ソース PACS から C-MOVE で送らせる先（dcm4chee の AE タイトル）。standalone では不要。",
   "overlay.help": "各隅に最大5項目を DICOM タグ番号で設定します（例 00100010、または AGE）。タグ名は自動表示されます。各値は最大{{max}}文字に切り詰めます。属性が無い項目は非表示になります。項目には見出し（最大{{label}}文字）を付けられ、「見出し: 値」で表示します。モダリティごとの専用設定を作ると、そのモダリティの画像では 4 隅が専用の設定に置き換わります。",
+  "overlay.fontSize": "文字サイズ（全体）",
+  "overlay.fontSize.help": "画像の四隅の文字の大きさ（8〜32px）。空欄なら既定の 12px。",
   "overlay.target": "対象",
   "overlay.target.common": "共通（既定）",
   "overlay.target.other": "その他…",
