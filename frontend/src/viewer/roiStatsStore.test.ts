@@ -54,7 +54,7 @@ function slice() {
   return { values: new Float32Array(32 * 32).fill(70), width: 32, height: 32, unit: "HU" };
 }
 
-import { buildRoiPixelDumpAsync, computeRoiStatsAsync, computeRoiStatsNow, getRoiStats, invalidateAllRoiStats } from "./roiStatsStore";
+import { buildRoiPixelDumpAsync, computeRoiStatsAsync, computeRoiStatsNow, getRoiStats, getRoiUidByData, invalidateAllRoiStats } from "./roiStatsStore";
 
 function rect(uid: string, x0: number, y0: number, x1: number, y1: number) {
   return {
@@ -90,6 +90,16 @@ describe("計算とキャッシュ", () => {
     expect(r.geometry.areaMm2).toBeCloseTo(25, 6); // 100 px² × 0.25
     expect(r.values?.mean).toBeCloseTo(70, 6);
     expect(getRoiStats(id)).toBe(r);
+  });
+
+  it("annotation.data から UID を引ける（名前の表示用）。別の data では引けない", () => {
+    const id = uid();
+    const ann = rect(id, 4, 4, 14, 14);
+    annotations.push(ann);
+    computeRoiStatsNow(id);
+    expect(getRoiUidByData(ann.data)).toBe(id);
+    expect(getRoiUidByData({})).toBeUndefined();
+    expect(getRoiUidByData(undefined)).toBeUndefined();
   });
 
   it("形を変えたら作り直す（annotation.invalidated に頼らない）", () => {

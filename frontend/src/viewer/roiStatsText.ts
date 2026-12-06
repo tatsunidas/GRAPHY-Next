@@ -102,9 +102,13 @@ export function roiStatsTextLines(
   r: RoiStatsResult | undefined,
   detail: RoiStatsDetail,
   t: TFn,
+  name?: string,
 ): string[] {
+  const nm = name?.trim() ?? "";
+  // 名前のみ: 数値の行は作らない（名前が空なら枠ごと出さない）。
+  if (detail === "nameOnly") return nm ? [nm] : [];
   if (!r || r.geometry.kind === "none") return [];
-  const lines: string[] = [];
+  const lines: string[] = nm ? [nm] : [];
   const g = r.geometry;
   const v = r.values;
 

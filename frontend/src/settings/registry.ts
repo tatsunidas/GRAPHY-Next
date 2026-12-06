@@ -469,8 +469,16 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             options: [
               { value: "compact", labelKey: "settings.opt.roiStats.compact" },
               { value: "full", labelKey: "settings.opt.roiStats.full" },
+              { value: "nameOnly", labelKey: "settings.opt.roiStats.nameOnly" },
             ],
             helpKey: "settings.field.roiStatsDetail.help",
+          },
+          {
+            key: "roi.showName",
+            labelKey: "settings.field.roiShowName",
+            type: "toggle",
+            default: false,
+            helpKey: "settings.field.roiShowName.help",
           },
           {
             key: "roi.statsSelectedOnly",
