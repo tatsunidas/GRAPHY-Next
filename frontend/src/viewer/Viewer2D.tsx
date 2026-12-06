@@ -62,7 +62,7 @@ import { restoreSpheresIntoStack } from "./sphereRestore";
 import { restoreMasks } from "./maskSaveStore";
 import { listSpheres3D, sphereCanvasCircle, subscribeSphere3D, type SphereCanvasCircle } from "./sphere3dStore";
 import { ensureCornerstoneInitialized } from "./cornerstoneSetup";
-import { applyTransform, isPanned, readTransform, type ViewTransform, FIT_TRANSFORM } from "./transform";
+import { applyTransform, hasDrawableSize, hasFiniteScale, isFinitePresentation, isPanned, readTransform, refitWithPresentation, type ViewTransform, FIT_TRANSFORM } from "./transform";
 import { fmtValue, scaleBarColors, scaleBarLabels, SCALE_BAR_WIDTH } from "./valueScaleBar";
 import { readImageInfo, sampleAtCanvas, computeSliceSpacing, calibratedUnit, type ImageInfo, type PixelSample } from "./imageInfo";
 import { dicomDateToIso, readColormapName, readInvert, resolveSliceIndex } from "./viewportRead";
@@ -242,15 +242,9 @@ export function scheduleEngineResize(engine: RenderingEngine): void {
       engine.resize(true, true); // canvas のみ新サイズへ（カメラ維持＝自動再フィットしない）
       for (const { vp, pres } of snaps) {
         try {
-          vp.resetCamera(); // 各 viewport を現在の要素サイズへ正しくフィット（＝Fit 基準を更新）
-          const fitScale = vp.getCamera().parallelScale ?? 0;
-          try { vp.setViewPresentation(pres); } catch { /* 相対 zoom/pan/rotation/flip を再適用 */ }
-          // 妥当性ガード: 再適用が異常な巨大/極小スケールを生んだらクリーンなフィットへ戻す。
-          // 50倍/1/50 は通常の深いズームを許容しつつ暴走のみ捕捉。
-          const afterScale = vp.getCamera().parallelScale ?? 0;
-          if (fitScale > 0 && afterScale > 0 && (afterScale > fitScale * 50 || afterScale < fitScale / 50)) {
-            vp.resetCamera();
-          }
+          // 各 viewport を現在の要素サイズへ再フィットし、有限な退避だけ再適用する（NaN は再適用しない）。
+          // 暴走（50倍/1/50 超・NaN）はクリーンなフィットへ戻す。寸法 0 では何もしない。
+          refitWithPresentation(vp, pres);
           vp.render();
         } catch { /* 破棄済み viewport は無視 */ }
       }
@@ -1170,7 +1164,15 @@ export function Viewer2D({
     const sanitizeCamera = (vp: Types.IStackViewport): void => {
       if (healing) return;
       const ps = (vp.getCamera() as { parallelScale?: number })?.parallelScale;
-      if (!ps || !Number.isFinite(ps) || ps <= 0) return;
+      if (!hasFiniteScale(vp)) {
+        // NaN・0 以下は、描画面に寸法があるときだけ Fit で復帰する（寸法 0 の間は resetCamera が NaN を作る）。
+        if (healAttempts >= 3 || !hasDrawableSize(vp as unknown as { sWidth?: number; sHeight?: number })) return;
+        healAttempts++;
+        healing = true;
+        try { vp.resetCamera(); vp.render(); } catch { /* ignore */ } finally { healing = false; }
+        return;
+      }
+      if (!ps) return;
       const inf = infoRef.current;
       const hWorld = (inf?.rows ?? 512) * (inf?.rowPixelSpacing ?? inf?.pixelAspect ?? 1);
       const wWorld = (inf?.columns ?? 512) * (inf?.columnPixelSpacing ?? 1);
@@ -1196,8 +1198,11 @@ export function Viewer2D({
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const range = (vp.getProperties() as any)?.voiRange ?? null;
+        const presNow = vp.getViewPresentation();
+        // NaN の表示状態は保存しない（保存すると再構築・リサイズのたびに再適用されて直らない）。
+        if (!isFinitePresentation(presNow)) throw new Error("non-finite presentation");
         lastViewRef.current = {
-          pres: vp.getViewPresentation(),
+          pres: presNow,
           voi: range,
           rows: infoRef.current?.rows,
           cols: infoRef.current?.columns,
@@ -1311,7 +1316,10 @@ export function Viewer2D({
         // 極小）・focalPoint がズレ（隅寄り）になることがある。しかも誤差が ResizeObserver の暴走ガード
         // （50倍）未満だと setViewPresentation 再適用で保持され、リサイズしても直らない。ここで現フレーム
         // へ明示的に resetCamera し、正しいフィットを土台にする（通常画像は setStack と同一フィットで無害）。
-        try { viewport.resetCamera(); } catch { /* ignore */ }
+        try {
+          // 寸法 0（レイアウト途中）で resetCamera すると parallelScale が NaN になる。寸法が出たときの ResizeObserver で Fit する。
+          if (hasDrawableSize(viewport as unknown as { sWidth?: number; sHeight?: number })) viewport.resetCamera();
+        } catch { /* ignore */ }
 
         // スタック再構築（C/T・ThickSlab 切替）前の表示状態を、同一シリーズ幾何なら再適用する。
         // これにより「デフォルトでない表示状態のまま ThickSlab を ON にしても、その状態で表示」される。
@@ -1324,7 +1332,7 @@ export function Viewer2D({
           prevView.modality === inf.modality
         ) {
           // 向きが変わったら（presentationKey が違う）、行列数が偶然同じでも別の面なので zoom/pan/回転/反転は引き継がない。
-          if (prevView.presentationKey === presentationKeyRef.current) {
+          if (prevView.presentationKey === presentationKeyRef.current && isFinitePresentation(prevView.pres)) {
             try { viewport.setViewPresentation(prevView.pres); } catch { /* ignore */ }
           }
           // 🚨 **VOI は「値空間が同じとき」だけ引き継ぐ**。
