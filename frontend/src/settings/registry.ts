@@ -447,6 +447,27 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             max: 10,
             helpKey: "settings.field.roiDefaultLineWidth.help",
           },
+          {
+            key: "roi.annotationFontSize",
+            labelKey: "settings.field.roiAnnotationFontSize",
+            type: "number",
+            default: 14,
+            min: 8,
+            max: 48,
+            helpKey: "settings.field.roiAnnotationFontSize.help",
+          },
+          {
+            key: "roi.annotationFontFamily",
+            labelKey: "settings.field.roiAnnotationFontFamily",
+            type: "select",
+            default: "default",
+            options: [
+              { value: "default", labelKey: "settings.opt.annotFont.default" },
+              { value: "gothic", labelKey: "settings.opt.annotFont.gothic" },
+              { value: "mincho", labelKey: "settings.opt.annotFont.mincho" },
+              { value: "mono", labelKey: "settings.opt.annotFont.mono" },
+            ],
+          },
           // ROI 統計の表示（fw/roi-stats-design.md §5・§8）。
           // 1 本の列挙にせず 3 つの独立した軸にしてある（組み合わせで欲しい状態が全部作れる）。
           {

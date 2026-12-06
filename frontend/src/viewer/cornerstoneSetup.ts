@@ -14,6 +14,7 @@ import {
   setAppliedVolumeMaxMb,
   volumeMaxBytes,
 } from "./volumeMemory";
+import { mergeAnnotationFont } from "./annotationFont";
 import { resolveVolumeBudgetMb } from "./volumeMemoryGuard";
 import { registerSegMetadataProvider } from "./segMetadata";
 import { setSpacingBetweenSlicesReader } from "./sliceInfoMeta";
@@ -105,10 +106,16 @@ function hexToRgbStr(hex: string): string | null {
 }
 
 /**
- * 計測 ROI（annotation）のグローバル既定スタイルを適用する。新規に描く注釈の色・線幅の既定になる。
+ * 計測 ROI（annotation）のグローバル既定スタイルを適用する。新規に描く注釈の色・線幅・文字の既定になる
+ * （描画のたびに既定が読まれるので、すでにある注釈にも再描画で効く）。
  * `setDefaultToolStyles` は既定を丸ごと置換するため、既存既定にマージする。
  */
-export function applyGlobalAnnotationStyle(style: { colorHex?: string; lineWidth?: number }): void {
+export function applyGlobalAnnotationStyle(style: {
+  colorHex?: string;
+  lineWidth?: number;
+  fontSizePx?: number;
+  fontFamilyKey?: string;
+}): void {
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const cfg = csAnnotation.config.style as any;
@@ -121,6 +128,8 @@ export function applyGlobalAnnotationStyle(style: { colorHex?: string; lineWidth
     if (typeof style.lineWidth === "number" && style.lineWidth > 0) {
       next.lineWidth = String(style.lineWidth);
     }
+    const g = mergeAnnotationFont((cur as { global?: Record<string, unknown> }).global, style);
+    if (g) next.global = g;
     cfg.setDefaultToolStyles?.(next);
   } catch {
     /* ignore */
