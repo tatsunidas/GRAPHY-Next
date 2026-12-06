@@ -20,7 +20,8 @@ const oneLine = (v: string): string => v.replace(/\s*[\r\n]+\s*/g, " ").trim();
 
 let current: { close: (v: string | null) => void } | null = null;
 
-export function promptAnnotationText(initial = ""): Promise<string | null> {
+/** `hintKey`: 下の説明文の i18n キー（既定は「空のまま確定すると注釈は作られません」）。矢印は「空のままなら矢だけ残る」を出す。 */
+export function promptAnnotationText(initial = "", opts: { hintKey?: string } = {}): Promise<string | null> {
   // 2 つ同時には開かない（前のものは取り消す）。
   current?.close(null);
   return new Promise<string | null>((resolve) => {
@@ -42,7 +43,7 @@ export function promptAnnotationText(initial = ""): Promise<string | null> {
     input.value = initial;
     input.style.cssText = "width:100%;box-sizing:border-box;font:14px sans-serif;padding:6px;border:1px solid #cdd5de;border-radius:5px;";
     const hint = document.createElement("div");
-    hint.textContent = t("textAnnotation.hint");
+    hint.textContent = t(opts.hintKey ?? "textAnnotation.hint");
     hint.style.cssText = "color:#667;font-size:11px;margin:4px 0 10px;";
     const row = document.createElement("div");
     row.style.cssText = "display:flex;justify-content:flex-end;gap:8px;";

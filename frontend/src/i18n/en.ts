@@ -1551,6 +1551,7 @@ export const en: Record<string, string> = {
   "viewer2d.roi.arrowAnnotate": "Text (with arrow)",
   "textAnnotation.title": "Annotation text",
   "textAnnotation.hint": "Enter to confirm, Esc to cancel. Confirming with empty text creates no annotation.",
+  "textAnnotation.hint.arrow": "Enter to confirm, Esc to cancel. Confirming with empty text keeps the arrow without a label.",
   "textAnnotation.ok": "OK",
   "textAnnotation.cancel": "Cancel",
   "roiMgr.texts": "Text",
