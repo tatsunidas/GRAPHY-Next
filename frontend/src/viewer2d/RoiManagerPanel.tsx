@@ -744,11 +744,12 @@ export function RoiManagerPanel({
         <input type="checkbox" checked={selUids.has(r.uid)} onClick={(e) => e.stopPropagation()} onChange={() => toggleRoiSelection(r.uid)} title={t("roiMgr.select")} data-testid="roi-row-select" />
         <span title={t("roiMgr.iconShape")} style={{ color: "#5a6672" }}>{r.kind === "area" ? "▭" : r.kind === "line" ? "╱" : "•"}</span>
         <SyncedNameInput
-          style={name} title={r.tool}
+          style={nameInRow} title={getRoiMaskMeta(r.uid)?.label || r.tool}
           value={getRoiMaskMeta(r.uid)?.label ?? r.tool}
           onClick={(e) => e.stopPropagation()}
           onValueChange={(v) => renameAnnotation(r.uid, v)}
         />
+        <span style={lineBreak} />
         <input type="color" defaultValue="#ffff00" onClick={(e) => e.stopPropagation()} onChange={(e) => setRoiStyle(r.uid, { color: hexToRgb(e.target.value) })} title={t("roiMgr.color")} style={colorInput} />
         <input type="number" min={1} max={10} defaultValue={1} onClick={(e) => e.stopPropagation()} onChange={(e) => setRoiStyle(r.uid, { lineWidth: String(e.target.value) })} title={t("roiMgr.lineWidth")} style={numInput} />
         <input type="checkbox" onClick={(e) => e.stopPropagation()} onChange={(e) => setRoiStyle(r.uid, { fillOpacity: e.target.checked ? 0.3 : 0 })} title={t("roiMgr.fill")} />
@@ -797,11 +798,12 @@ export function RoiManagerPanel({
     >
       {annotationBasics(m)}
       <input
-        type="text" style={name} title={m.tool}
+        type="text" style={nameInRow} title={getRoiMaskMeta(m.uid)?.label || m.tool}
         defaultValue={getRoiMaskMeta(m.uid)?.label ?? m.tool}
         onClick={(e) => e.stopPropagation()}
         onChange={(e) => renameAnnotation(m.uid, e.target.value)}
       />
+      <span style={lineBreak} />
       <input type="color" defaultValue="#ffff00" onClick={(e) => e.stopPropagation()} onChange={(e) => setRoiStyle(m.uid, { color: hexToRgb(e.target.value) })} title={t("roiMgr.color")} style={colorInput} />
       {onDuplicateRoi && (
         <button
@@ -1310,6 +1312,8 @@ const name: React.CSSProperties = {
 // マスク行では名前だけ幅いっぱいの専用行にする（flexBasis 指定で強制的に単独行にする）。
 // 塗りの行: 名前は 1 行目の残り幅に収め、🗑 を同じ行の右端に置く。
 const nameInRow: React.CSSProperties = { ...name, minWidth: 80 };
+// 形の ROI・計測の行: 名前の後で折り返し、色・ボタン群を 2 行目に回す。
+const lineBreak: React.CSSProperties = { flexBasis: "100%", height: 0 };
 const delBtn: React.CSSProperties = { border: "1px solid #e3c2c2", borderRadius: 5, background: "#fff", cursor: "pointer", fontSize: 12, padding: "1px 6px" };
 const editBtn: React.CSSProperties = { border: "1px solid #cdd5de", borderRadius: 5, background: "#fff", cursor: "pointer", fontSize: 12, padding: "1px 6px" };
 const eyeBtn: React.CSSProperties = { border: "none", background: "transparent", cursor: "pointer", fontSize: 13, padding: 0, lineHeight: 1 };
