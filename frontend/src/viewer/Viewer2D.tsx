@@ -92,7 +92,7 @@ import { parsePluginVolumeImageId } from "../plugins/pluginVolumeScheme";
 import { annotationRoiKind } from "./roiKind";
 import { convertMeasureToRoi } from "./measureToRoi";
 import { installInteriorGrab, installSelectionGestures } from "./roiInteriorGrab";
-import { installLabelEdit, textAnnotationConfig } from "./textAnnotationTools";
+import { installArrowOnly, installLabelEdit, textAnnotationConfig } from "./textAnnotationTools";
 import { measureToolConfig } from "./roiStatsTextBox";
 import { useRoiStatsDisplay } from "./roiStatsDisplay";
 import { ensureMouseBindingsLoaded, getMouseBindings, subscribeMouseBindings } from "./mouseBindings";
@@ -1451,6 +1451,7 @@ export function Viewer2D({
               tg.setToolPassive(tn);
             }
             installLabelEdit(tg.getToolInstance(LabelTool.toolName));
+            installArrowOnly(tg.getToolInstance(ArrowAnnotateTool.toolName));
             // ImageJ インポートの polygon/freehand ROI 描画用（メニューには出さず passive で追加）。
             tg.addTool(PlanarFreehandROITool.toolName, measureToolConfig(PlanarFreehandROITool.toolName));
             tg.setToolPassive(PlanarFreehandROITool.toolName);

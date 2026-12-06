@@ -19,7 +19,7 @@
  */
 import type { DimScope, RoiScope } from "./roiMaskStore";
 import { isContourTool } from "./roiContourTools";
-import { roiKindOf } from "./roiKind";
+import { ARROW_ONLY_MARK, roiKindOf } from "./roiKind";
 
 /** 保存フォーマットの版。互換性を壊す変更をしたら上げ、読み込み側で分岐する。 */
 export const ROI_SCHEMA_VERSION = 1;
@@ -261,9 +261,11 @@ export function toSavedRoi(ann: AnnotationLike, ctx: RoiSaveContext): SavedRoi |
   const polyline = points3(ann.data?.contour?.polyline ?? ann.data?.polyline);
   if (!points.length && !polyline.length) return null;
   // テキスト注釈は文字が空のものを保存しない（入力欄の確定前の作りかけ・文字の無い注釈を残さない）。
+  // 矢印だけは文字が空でも保存する（文字なしの矢。目印の ZWSP は上流を通すためだけのもので、保存に残さない）。
   const isText = roiKindOf(tool) === "text";
-  const text = isText && typeof ann.data?.text === "string" ? ann.data.text : "";
-  if (isText && !text.trim()) return null;
+  const isArrow = tool.toLowerCase() === "arrowannotate";
+  const text = isText && typeof ann.data?.text === "string" ? ann.data.text.split(ARROW_ONLY_MARK).join("") : "";
+  if (isText && !isArrow && !text.trim()) return null;
 
   const meta = ctx.metaOf(roiUid);
   const out: SavedRoi = {
@@ -273,7 +275,7 @@ export function toSavedRoi(ann: AnnotationLike, ctx: RoiSaveContext): SavedRoi |
     points,
   };
   if (polyline.length) out.polyline = polyline;
-  if (isText) out.text = text;
+  if (isText && text) out.text = text;
   // マルチフレームの復元先。**その ROI 自身の imageId** から取る（表示中の値ではない）。
   const frame = ctx.frameOf?.(refId);
   if (typeof frame === "number" && Number.isFinite(frame) && frame >= 0) out.frame = frame;
