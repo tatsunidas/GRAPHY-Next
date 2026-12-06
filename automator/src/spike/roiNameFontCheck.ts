@@ -9,6 +9,7 @@
  *   [3] 「名前のみ」（メニューから）: 枠の text が名前の 1 行だけで、数値の行は 0。
  *   [4] 名前を空にすると枠が消え、名前を変えると再読み込みなしで枠の名前が変わる。
  *   [5] 注釈の文字サイズ 24px・書体: 環境設定（API）→ 窓のフォーカスで、枠の font-size が 24px（既存の注釈も）。
+ *   [7] 既定色・既定線幅（環境設定）: 赤・3px を入れて窓のフォーカス後に新しく描く ROI の線が赤・3px になる。
  *   [6] 四隅の文字サイズ 20px: corner-text-* の計算後の font-size が 20px。
  * 画面（DOM の text と計算後のスタイル）から読む。内部のストアは見ない。
  * 未検証: タイル画像の保存（ROI 込み）に名前が写ること（SVG の複製なので同じはずだが、操作していない）。
@@ -224,6 +225,46 @@ async function main(): Promise<void> {
     await viewer.screenshot({ path: path.join(OUT_DIR, "6-corner20.png") });
     await setCorner(99);
     check((await cornerSize()) === 12, "範囲外（99）は既定 12px へ倒れる（負例）", await cornerSize());
+
+    // ── [7] 既定色・既定線幅 ─────────────────────────────────────
+    console.log("\n[7] 既定色（赤）・既定線幅（3px）が新しく描く ROI に効く");
+    const strokes = async (): Promise<Array<{ stroke: string; width: string }>> =>
+      viewer.evaluate(`
+        (function () {
+          var host = document.querySelector('[data-testid="${HOST}"]');
+          var out = [];
+          if (!host) return out;
+          host.querySelectorAll("svg path, svg rect, svg ellipse, svg polyline, svg line").forEach(function (e) {
+            var s = e.getAttribute("stroke");
+            if (s && s !== "none") out.push({ stroke: s.replace(/\\s/g, ""), width: e.getAttribute("stroke-width") || "" });
+          });
+          return out;
+        })()
+      `) as Promise<Array<{ stroke: string; width: string }>>;
+    await putSettings(port, { "roi.defaultColor": "#ff0000", "roi.defaultLineWidth": "3", "roi.statsDetail": "compact", "roi.showName": "false" });
+    await focusViewer(viewer);
+    await viewer.getByTestId("viewer2d-menu-roi").click();
+    await viewer.getByRole("button", { name: /矩形 ROI|Rectangle ROI/ }).first().click();
+    await viewer.waitForTimeout(250);
+    await dragOnCanvasHost(viewer, HOST, 120, 90, 0, 10, { fracX: 0.62, fracY: 0.40 });
+    await viewer.waitForTimeout(1200);
+    await viewer.keyboard.press("Escape");
+    // 選択色・ハイライト色（緑）は既定色より優先されるので、マウスを ROI から離し、空き地をクリックして選択を外す。
+    const hostBox = await viewer.getByTestId(HOST).boundingBox();
+    if (hostBox) {
+      await viewer.mouse.move(hostBox.x + hostBox.width * 0.9, hostBox.y + hostBox.height * 0.85);
+      await viewer.mouse.click(hostBox.x + hostBox.width * 0.9, hostBox.y + hostBox.height * 0.85);
+    }
+    await viewer.waitForTimeout(800);
+    const red = await strokes();
+    console.log(`  strokes: ${JSON.stringify(red)}`);
+    check(red.some((x) => x.stroke === "rgb(255,0,0)"), "新しく描いた ROI の線が赤になる（既定色が効く）", red);
+    check(red.some((x) => x.stroke === "rgb(255,0,0)" && x.width === "3"), "線幅が 3px になる（既定線幅が効く）", red);
+    await viewer.screenshot({ path: path.join(OUT_DIR, "7-default-red.png") });
+    await putSettings(port, { "roi.defaultColor": "#ffff00", "roi.defaultLineWidth": "1" });
+    await focusViewer(viewer);
+    const yellow = await strokes();
+    check(!yellow.some((x) => x.stroke === "rgb(255,0,0)"), "既定へ戻すと赤が残らない（負例）", yellow);
 
     await viewer.close().catch(() => {});
   } finally {

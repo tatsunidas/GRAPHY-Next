@@ -38,9 +38,8 @@ export function parseAnnotationFont(settings: Record<string, string> | undefined
 
 /**
  * 上流の既定の `global` に文字の既定をマージして返す（変えるものが無ければ undefined）。
- * ⚠ 上流の既定は `{ global: {...} }` の形で、読まれるのは `global`（とツール名の下）だけ。
- * 色・線幅の既定（`applyGlobalAnnotationStyle`）は最上位に書いており、この形では読まれない
- * （ToolStyle 単体で確認。実アプリでの効き方は未確認）。文字は読まれる位置へ書く。
+ * ⚠ 上流の既定は `{ global: {...} }` の形で、読まれるのは `global`（とツール名の下）だけ。最上位へ書いても効かない
+ * （以前、色・線幅の既定を最上位へ書いていて効かなかった。`mergeAnnotationDefaults` で `global` へ直した）。
  */
 export function mergeAnnotationFont(
   global: Record<string, unknown> | undefined,
@@ -61,5 +60,37 @@ export function mergeAnnotationFont(
     g.textBoxFontFamily = ANNOTATION_FONT_FAMILIES[style.fontFamilyKey] ?? UPSTREAM_FONT_FAMILY;
     changed = true;
   }
+  return changed ? g : undefined;
+}
+
+/** "#rrggbb" → "rgb(r, g, b)"（Cornerstone annotation の色は rgb 文字列）。不正入力は null。 */
+export function hexToRgbStr(hex: string): string | null {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  if (!m) return null;
+  return `rgb(${parseInt(m[1], 16)}, ${parseInt(m[2], 16)}, ${parseInt(m[3], 16)})`;
+}
+
+/**
+ * 上流の既定の `global` に、色・線幅（と文字）の既定をマージして返す（変えるものが無ければ undefined）。
+ * 色は線（`color`）と文字（`textBoxColor`）をそろえる。選択・ハイライトの色は変えない。
+ * 不正な色・0 以下の線幅は無視する。
+ */
+export function mergeAnnotationDefaults(
+  global: Record<string, unknown> | undefined,
+  style: { colorHex?: string; lineWidth?: number; fontSizePx?: number; fontFamilyKey?: string },
+): Record<string, unknown> | undefined {
+  let g: Record<string, unknown> | undefined = global;
+  let changed = false;
+  const rgb = style.colorHex ? hexToRgbStr(style.colorHex) : null;
+  if (rgb) {
+    g = { ...(g ?? {}), color: rgb, textBoxColor: rgb };
+    changed = true;
+  }
+  if (typeof style.lineWidth === "number" && style.lineWidth > 0) {
+    g = { ...(g ?? {}), lineWidth: String(style.lineWidth) };
+    changed = true;
+  }
+  const f = mergeAnnotationFont(g, style);
+  if (f) return f;
   return changed ? g : undefined;
 }

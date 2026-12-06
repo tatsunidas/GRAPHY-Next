@@ -115,7 +115,9 @@ export function applyTextBoxVisibility(): void {
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const cfg = csAnnotation.config.style as any;
-    cfg.setDefaultToolStyles?.({ ...(cfg.getDefaultToolStyles?.() ?? {}), textBoxVisibility: on });
+    // 上流は既定の `global` だけを読む（最上位へ書いても効かない）。
+    const cur = cfg.getDefaultToolStyles?.() ?? {};
+    cfg.setDefaultToolStyles?.({ ...cur, global: { ...(cur.global ?? {}), textBoxVisibility: on } });
   } catch {
     /* 既定のまま */
   }
