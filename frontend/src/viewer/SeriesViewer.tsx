@@ -100,7 +100,8 @@ import {
   thickSlabImageId,
 } from "./thickSlab";
 import { SLAB_PROJECTIONS, defaultSlabThickness, type SlabProjection } from "./slabPresets";
-import { imageIdForInstance, sopUidFromImageId, xaSourceUrlOf, type ViewerMode } from "./imageId";
+import { frameOfImageId, imageIdForInstance, sopFromImageId, sopUidFromImageId, xaSourceUrlOf, type ViewerMode } from "./imageId";
+import { getCachedKeyImages, isKey, keyIndices, loadKeyImages, neighborIndex, subscribeKeyImages } from "./keyImageStore";
 import { XaPresentationDialog } from "./XaPresentationDialog";
 import type { PresentationPlan } from "./xaPresentationApply";
 import {
@@ -1206,6 +1207,41 @@ export function SeriesViewer({
         setThickSlabOn(true);
       },
       setOrientation: (o, opts) => requestOrientation(o, opts?.interactive !== false),
+      currentKeyRef: () => {
+        const k = keyNavRef.current;
+        if (k.hasVideo || k.reformatOn || k.effectiveThick) return null;
+        const id = k.zStack[k.nativeZ];
+        const sop = id ? sopFromImageId(id) : null;
+        if (!id || !sop) return null;
+        const inst = k.instances.find((i) => i.sopInstanceUid === sop);
+        return {
+          sopInstanceUid: sop,
+          seriesInstanceUid: k.seriesUid,
+          frame0: frameOfImageId(id),
+          label: t("report.keyImages.instance", { number: inst?.instanceNumber ?? "?" }),
+        };
+      },
+      goToKeyImage: (dir) => {
+        const k = keyNavRef.current;
+        if (k.hasVideo || k.reformatOn || k.effectiveThick) {
+          emitToast(t("keyImage.unavailable"));
+          return;
+        }
+        const idx = keyIndices(getCachedKeyImages(k.studyUid), k.zStack, (id) => {
+          const sop = sopFromImageId(id);
+          return sop ? { sop, frame0: frameOfImageId(id) } : null;
+        });
+        if (idx.length === 0) {
+          emitToast(t("keyImage.none"));
+          return;
+        }
+        const to = neighborIndex(idx, k.nativeZ, dir);
+        if (to === null) {
+          emitToast(t(dir === 1 ? "keyImage.noNext" : "keyImage.noPrev"));
+          return;
+        }
+        setZ(to);
+      },
       getOrientationState: () => {
         const av = reformatAvailRef.current;
         const st = reformatStateRef.current;
@@ -1431,6 +1467,19 @@ export function SeriesViewer({
   const nZNativeRef = useRef(nZ); nZNativeRef.current = nZ;
   const effectiveThickRef = useRef(effectiveThick); effectiveThickRef.current = effectiveThick;
   const slicesPerStepRef = useRef(slicesPerStep); slicesPerStepRef.current = slicesPerStep;
+  // キー画像の登録・移動が、最新の表示状態を引くためのリーフ。
+  const keyNavRef = useRef({ zStack, nativeZ, reformatOn, effectiveThick, hasVideo, instances, studyUid, seriesUid });
+  keyNavRef.current = { zStack, nativeZ, reformatOn, effectiveThick, hasVideo, instances, studyUid, seriesUid };
+  // このスタディのキー画像（レポートの下書き）。登録・解除・レポート編集画面での変更を ★ に反映する。
+  const [keyList, setKeyList] = useState(() => getCachedKeyImages(studyUid));
+  useEffect(() => {
+    setKeyList(getCachedKeyImages(studyUid));
+    const off = subscribeKeyImages(studyUid, () => setKeyList(getCachedKeyImages(studyUid)));
+    void loadKeyImages(studyUid).catch(() => undefined);
+    return off;
+  }, [studyUid]);
+  const markedSop = currentImageId && !hasVideo && !reformatOn && !effectiveThick ? sopFromImageId(currentImageId) : null;
+  const keyMarked = !!markedSop && isKey(keyList, markedSop, frameOfImageId(currentImageId!));
 
   // スタックが空間スライスでない（XA のフレーム軸など）シリーズは同期に参加しない。
   // 投影像には患者座標の断面が無く、他シリーズと突き合わせる意味がないため。
@@ -1733,7 +1782,7 @@ export function SeriesViewer({
             {t("series.reformat.badge", { o: t(`series.reformat.${orientation}`), k: String(zc + 1), n: String(activeCount) })}
           </div>
         )}
-        <Viewer2D orientationScheme={orientationScheme} imageIds={displayImageIds} imageIndex={zc} overlays={overlays} fill={fillHeight} chrome={chrome} viewSyncEnabled={syncOn} crossPointTileId={crossPointEligible ? sliceSyncId : undefined} scaleBar={scaleBar} referenceLinesEnabled={referenceLinesEnabled} referenceLabel={referenceLabel} commandKey={commandKey} roiContext={roiContext} renderOverlay={renderFusionOverlay} thickSlab={effectiveThick} reformat={reformatOn} presentationKey={reformat.shownKey} refreshKey={calibVersion} pendingImages={!xaReady} frameStack={!spatialStack} />
+        <Viewer2D orientationScheme={orientationScheme} imageIds={displayImageIds} imageIndex={zc} overlays={overlays} fill={fillHeight} chrome={chrome} viewSyncEnabled={syncOn} crossPointTileId={crossPointEligible ? sliceSyncId : undefined} scaleBar={scaleBar} referenceLinesEnabled={referenceLinesEnabled} referenceLabel={referenceLabel} commandKey={commandKey} roiContext={roiContext} renderOverlay={renderFusionOverlay} thickSlab={effectiveThick} reformat={reformatOn} presentationKey={reformat.shownKey} refreshKey={calibVersion} pendingImages={!xaReady} frameStack={!spatialStack} keyImageMarked={keyMarked} />
       </>)}
 
       {layoutReady && chrome && (

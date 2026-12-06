@@ -520,6 +520,7 @@ export function Viewer2D({
   refreshKey,
   pendingImages = false,
   frameStack = false,
+  keyImageMarked = false,
   orientationScheme = "biped",
   scaleBar: valueScaleBar = false,
 }: {
@@ -582,6 +583,8 @@ export function Viewer2D({
   pendingImages?: boolean;
   /** スタックが時間方向のフレーム（XA・US のシネ）か。3D Wand を弾くのに使う（z を空間とみなせない）。 */
   frameStack?: boolean;
+  /** 表示中の画像がキー画像として登録済みか。状態バーに ★ を出す（画像の上には重ねない）。 */
+  keyImageMarked?: boolean;
   /** 方位ラベルの表記（既定 biped）。四足は QUADRUPED の検査（または設定）で、文字だけを置き換える。 */
   orientationScheme?: OrientationScheme;
   /** true で画像の右に固定幅の値スケールバー（現在の W/L 窓のカラーバー）を出す。画像領域の幅を揃えるため、ON のタイルは常に同じ幅を確保する。 */
@@ -3644,6 +3647,9 @@ export function Viewer2D({
           )}
           <StatusItem testId="status-xy" label={t("viewer.status.xy")} value={cursorXY} minWidth="12ch" />
           </div>
+          {keyImageMarked && (
+            <span data-testid="keyimage-badge" title={t("keyImage.badge")} style={keyImageBadge}>★</span>
+          )}
           {/* 必須情報ラベル横の Info ボタン（右の情報パネルの On/Off）。常に右端に固定。 */}
           <button
             onClick={() => setShowInfo((v) => !v)}
@@ -3771,6 +3777,8 @@ function dicomStyles(fontSize: number): Record<"tl" | "tr" | "bl" | "br" | "blSt
     blStacked: { ...base, position: "static", maxWidth: "100%", alignItems: "flex-start", textAlign: "left" },
   };
 }
+
+const keyImageBadge: React.CSSProperties = { color: "#ff6900", fontSize: 16, lineHeight: 1, marginRight: 6, flexShrink: 0 };
 
 /** 状態バーがこの幅（px）未満なら詰めて表示する（文字 11px・間隔 8px・Info を「i」）。 */
 const STATUS_BAR_COMPACT_BELOW_PX = 460;
