@@ -128,6 +128,13 @@ async function main(): Promise<void> {
     await page.getByTestId("overlay-label-topLeft-0").fill("kV");
     await page.getByTestId("overlay-tag-topLeft-1").fill("00181151");
     await page.getByTestId("overlay-label-topLeft-1").fill("mA");
+    // 下の隅の並び（設定画面の上から順＝画像でも上から順）を見るため、左下・右下に 2 行ずつ入れる
+    for (const [c, a, b] of [["bottomLeft", "A", "B"], ["bottomRight", "C", "D"]] as const) {
+      await page.getByTestId(`overlay-tag-${c}-0`).fill("00180060");
+      await page.getByTestId(`overlay-label-${c}-0`).fill(a);
+      await page.getByTestId(`overlay-tag-${c}-1`).fill("00181151");
+      await page.getByTestId(`overlay-label-${c}-1`).fill(b);
+    }
     await page.waitForTimeout(500);
     await shot(page, "01-settings-ct");
     // 見出し欄を足しても 4 隅の欄がダイアログからはみ出さない（右の隅が切れる・横スクロールが出る不具合の再発防止）
@@ -214,6 +221,16 @@ async function main(): Promise<void> {
     console.log("\n[2] CT は専用、MR は共通（開いている窓にも即時に効く）");
     const t2 = await waitTl(vct, CTT, (t) => t.includes("kV: 120"));
     check(t2 === "kV: 120\nmA: 250", "CT の左上が「kV: 120」「mA: 250」（この 2 行だけ）", t2);
+    // 隅の並び: DOM の順と、画面上の y 座標の順の両方が「上から A・B」。下端寄せ（最後の行がタイルの下端に近い）
+    for (const [corner, a, b] of [["bl", "A: 120", "B: 250"], ["br", "C: 120", "D: 250"], ["tl", "kV: 120", "mA: 250"]] as const) {
+      const g = await vct.getByTestId(`corner-text-${corner}`).nth(CTT).evaluate((el) => {
+        const rows = Array.from(el.children) as HTMLElement[];
+        const tileBottom = el.parentElement!.getBoundingClientRect().bottom;
+        return { texts: rows.map((r) => r.textContent), ys: rows.map((r) => r.getBoundingClientRect().top), lastBottom: rows.length ? rows[rows.length - 1].getBoundingClientRect().bottom : -1, tileBottom };
+      });
+      check(g.texts[0] === a && g.texts[1] === b && g.ys[0] < g.ys[1], `${corner}: 上から「${a}」「${b}」の順（DOM も画面の y も）`, g);
+      if (corner !== "tl") check(g.tileBottom - g.lastBottom < 40 && g.tileBottom - g.lastBottom >= 0, `${corner}: 最後の行が下端に寄っている（余白 ${(g.tileBottom - g.lastBottom).toFixed(1)}px）`, g);
+    }
     await shot(vct, "02-ct-dedicated");
     const t2m = await tlText(vct, MRT);
     check(t2m === truth.mr.desc && !t2m.includes("kV"), "MR は共通のまま（kV が出ない＝負例）", t2m);

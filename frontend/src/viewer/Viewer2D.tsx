@@ -3732,8 +3732,9 @@ function dicomStyles(fontSize: number): Record<"tl" | "tr" | "bl" | "br", React.
   return {
     tl: { ...base, top: 4, left: 6, alignItems: "flex-start", textAlign: "left" },
     tr: { ...base, top: 4, right: 6, alignItems: "flex-end", textAlign: "right" },
-    bl: { ...base, bottom: 4, left: 6, flexDirection: "column-reverse", alignItems: "flex-start", textAlign: "left" },
-    br: { ...base, bottom: 4, right: 6, flexDirection: "column-reverse", alignItems: "flex-end", textAlign: "right" },
+    // 下の隅も設定画面と同じ上からの順（1 行目が上）。下端に寄せ、行が増えると上へ伸びる。
+    bl: { ...base, bottom: 4, left: 6, alignItems: "flex-start", textAlign: "left" },
+    br: { ...base, bottom: 4, right: 6, alignItems: "flex-end", textAlign: "right" },
   };
 }
 
