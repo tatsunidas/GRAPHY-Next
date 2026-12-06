@@ -1594,6 +1594,8 @@ export const ja: Record<string, string> = {
   "roiStats.n": "画素数",
   "roiStats.axes": "長径×短径",
   "roiStats.coord": "座標",
+  "roiStats.lps": "患者座標 LPS",
+  "roiStats.planePos": "画像面の位置",
   "roiStats.unit.raw": "（未校正）",
   "roiStats.title": "ROI 計測結果",
   "roiStats.empty": "計測 ROI がありません。",

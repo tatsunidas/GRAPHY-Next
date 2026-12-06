@@ -37,7 +37,7 @@ import {
   resolveValueUnit,
   type ModalitySlice,
 } from "./pixelCalibration";
-import { roiPointsPx, type PointPx } from "./roiRead";
+import { planeHasGeometry, roiPointsPx, roiVerticesLps, type PointPx } from "./roiRead";
 import { buildRoiMesh, computeRoiStatsFrom, pickSampleKind, type RoiStatsResult } from "./roiStats";
 import { buildRoiPixelDump, type RoiPixelDumpRow } from "./roiPixelDump";
 import { worldSpacingOf, worldToImageCoords } from "./imageCoords";
@@ -104,6 +104,8 @@ interface Resolved {
   pixelAspect: number | null;
   /** world ↔ 画素の基準間隔（円の形）。校正値とは別。 */
   worldBasis: { col: number; row: number };
+  /** 点の患者座標 LPS（mm）。幾何（IPP・IOP）のある画像の最初の頂点だけ。無ければ null（XA など）。 */
+  pointLps: [number, number, number] | null;
   unit: string;
 }
 
@@ -143,6 +145,7 @@ function resolveInputs(ann: Any): Resolved | null {
     spacingY,
     pixelAspect,
     worldBasis: { col: basis.col, row: basis.row },
+    pointLps: roiVerticesLps(world, planeHasGeometry(plane))?.[0] ?? null,
     unit: resolveValueUnit(refImageId),
   };
 }
@@ -232,6 +235,7 @@ function computeWithSlice(
     spacingY: r.spacingY,
     pixelAspect: r.pixelAspect ?? undefined,
     worldBasis: r.worldBasis,
+    pointLps: r.pointLps ?? undefined,
     withProfile: !!detail.withProfile,
     withHistogram: !!detail.withHistogram,
   });

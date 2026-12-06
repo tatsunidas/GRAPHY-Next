@@ -75,6 +75,26 @@ export function formatPixelCoord(g: RoiGeometryStats): string | null {
   return `(${p[0]}, ${p[1]})`;
 }
 
+/**
+ * 点の**患者座標 LPS（mm）**。向き・位置（IPP・IOP）の無い画像（XA など）は null（画素×間隔を LPS のふりで出さない）。
+ */
+export function formatLps(g: RoiGeometryStats): string | null {
+  const p = g.positionLps;
+  if (!p || !p.every((x) => Number.isFinite(x))) return null;
+  return `(${formatNumber(p[0])}, ${formatNumber(p[1])}, ${formatNumber(p[2])}) mm`;
+}
+
+/**
+ * 点の**画像面の位置（画像の左上隅を原点にした x, y mm）**。画素間隔が取れた画像だけ（取れなければ null）。
+ * 後ろの校正の種別は長さと同じ規則（`User`・`Proj` など。DICOM の PixelSpacing なら無し）。
+ * 患者座標ではない（XA はこちらだけが出る）。
+ */
+export function formatPlanePos(r: RoiStatsResult): string | null {
+  const p = r.geometry.planePosMm;
+  if (!p || !p.every((x) => Number.isFinite(x))) return null;
+  return `(${formatNumber(p[0])}, ${formatNumber(p[1])}) mm${calibSuffix(r)}`;
+}
+
 /** mm の後ろに付ける空間校正の種別（例 " User"）。DICOM の PixelSpacing なら空。 */
 function calibSuffix(r: RoiStatsResult): string {
   return r.spatialCalibration ? ` ${r.spatialCalibration}` : "";
@@ -137,6 +157,12 @@ export function roiStatsTextLines(
 
   if (detail === "compact") return lines;
 
+  if (g.kind === "point") {
+    const lps = formatLps(g);
+    if (lps) lines.push(`${t("roiStats.lps")}: ${lps}`);
+    const pl = formatPlanePos(r);
+    if (pl) lines.push(`${t("roiStats.planePos")}: ${pl}`);
+  }
   if (v && g.kind !== "point") {
     lines.push(`${t("roiStats.min")}: ${formatValue(v.min, v.unit, t)}`);
     lines.push(`${t("roiStats.max")}: ${formatValue(v.max, v.unit, t)}`);

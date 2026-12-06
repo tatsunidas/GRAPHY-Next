@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { roiKindOf, annotationRoiKind, type RoiKind } from "./roiKind";
+import { roiKindOf, annotationRoiKind, nextPointName, type RoiKind } from "./roiKind";
 import { isAreaRoi } from "./roiBooleanOps";
 
 describe("roiKindOf", () => {
@@ -57,6 +57,19 @@ describe("roiKindOf", () => {
     expect(isAreaRoi("GraphyPolylineROI")).toBe(false);
     expect(isAreaRoi("GraphyPointROI")).toBe(false);
     expect(isAreaRoi("Length")).toBe(false);
+  });
+});
+
+describe("nextPointName", () => {
+  it("名前が無ければ P1、P<数字> の最大＋1（空き番号は埋めない）", () => {
+    expect(nextPointName([])).toBe("P1");
+    expect(nextPointName(["P1", "P2"])).toBe("P3");
+    expect(nextPointName(["P2"])).toBe("P3");
+    expect(nextPointName(["P1", "P5", "P3"])).toBe("P6");
+  });
+  it("手で付けた別の名前・空・未設定は数えない（P1 を使い回さない＝手で P1 と付けた点があれば P2）", () => {
+    expect(nextPointName(["病変A", "PV", "P", "P1x", "", undefined, " "])).toBe("P1");
+    expect(nextPointName(["病変A", " P1 "])).toBe("P2");
   });
 });
 

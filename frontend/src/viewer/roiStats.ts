@@ -81,6 +81,16 @@ export interface RoiGeometryStats {
    * 他のツールと突き合わせた人が原因の分からない差を追うことになる。
    */
   samplePx?: [number, number];
+  /**
+   * 点型だけ。点の**患者座標 LPS（mm）**。向き・位置（IPP・IOP）のある画像だけ（XA などは `undefined`＝
+   * 画素×間隔を LPS のふりをして出さない。0 で埋めない）。
+   */
+  positionLps?: [number, number, number];
+  /**
+   * 点型だけ。**画像の左上隅を原点にした面内の位置 [x, y]（mm）**＝連続画素座標 × 画素間隔。
+   * 画素間隔が取れた（`spatiallyCalibrated`）ときだけ。患者座標ではない（XA はこちらだけが出る）。
+   */
+  planePosMm?: [number, number];
   /** **統計に使った画素（サンプル）の数**。面積とは別物（上記「面積はメッシュで統一する」）。 */
   sampleCount: number;
   /** 面内の画素間隔が取れたか。false なら mm 系は全部 `undefined`。 */
@@ -598,6 +608,8 @@ export interface RoiStatsInput {
   spacingY: number | null | undefined;
   /** world ↔ 画素の基準間隔（円の形に使う）。省略は等方。校正値（spacingX/Y）とは別。 */
   worldBasis?: WorldBasis;
+  /** 点型の患者座標 LPS（mm）。幾何の無い画像は渡さない（`roiRead.roiVerticesLps` の先頭）。 */
+  pointLps?: readonly [number, number, number];
   /**
    * 縦横比だけの画像（PixelAspectRatio。mm の寸法は無い）の比（垂直 ÷ 水平）。未校正のとき、px の値（面積・周長）を
    * 「水平方向の画素」単位で比を反映して出す。校正済みの mm の計算は変えない。
@@ -667,6 +679,12 @@ export function computeRoiStatsFrom(input: RoiStatsInput): RoiStatsResult {
       geometry.longAxisMm = cal.longAxisMm;
       geometry.shortAxisMm = cal.shortAxisMm;
     }
+  }
+
+  if (kind === "point") {
+    const p0 = mesh.pointsPx[0];
+    if (input.pointLps && input.pointLps.every((x) => Number.isFinite(x))) geometry.positionLps = [input.pointLps[0], input.pointLps[1], input.pointLps[2]];
+    if (calibrated && Number.isFinite(p0[0]) && Number.isFinite(p0[1])) geometry.planePosMm = [p0[0] * (spacingX as number), p0[1] * (spacingY as number)];
   }
 
   if (!slice || !slice.width || !slice.height) {

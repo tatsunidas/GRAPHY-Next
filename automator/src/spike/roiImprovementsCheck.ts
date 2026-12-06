@@ -107,7 +107,7 @@ async function clearRois(page: Page): Promise<void> {
 async function openRoiManager(page: Page): Promise<void> {
   if (await page.getByTestId("roi-mgr-save").isVisible().catch(() => false)) return;
   await page.getByTestId("viewer2d-menu-roiTools").click();
-  await page.getByRole("button", { name: /ROI マネージャ|ROI manager/ }).first().click();
+  await page.getByRole("button", { name: /ROI マネージャ|ROI manager/i }).first().click();
   await page.getByTestId("roi-mgr-save").waitFor({ state: "visible", timeout: 10_000 });
 }
 

@@ -504,6 +504,81 @@ describe("computeRoiStatsFrom", () => {
     expect(r.geometry.samplePx).toEqual([5, 5]);
   });
 
+  it("点の位置: 患者座標 LPS はそのまま写し、画像面の位置は 連続画素座標 × 画素間隔 (mm)", () => {
+    const r = computeRoiStatsFrom({
+      roiUid: "p1",
+      tool: "GraphyPointROI",
+      imageId: "wadouri:x",
+      pointsPx: [[10.5, 4.25]],
+      slice: { values: rampX(32, 32), width: 32, height: 32 },
+      unit: "HU",
+      spacingX: 0.5,
+      spacingY: 0.25,
+      pointLps: [-31.2, 14.8, 102.5],
+    });
+    expect(r.geometry.positionLps).toEqual([-31.2, 14.8, 102.5]);
+    expect(r.geometry.planePosMm![0]).toBeCloseTo(5.25, 9);
+    expect(r.geometry.planePosMm![1]).toBeCloseTo(1.0625, 9);
+  });
+
+  it("点の位置: 幾何の無い画像（LPS を渡されない）は positionLps を作らず、画素間隔が無ければ planePosMm も作らない", () => {
+    const noLps = computeRoiStatsFrom({
+      roiUid: "p2",
+      tool: "GraphyPointROI",
+      imageId: "wadouri:x",
+      pointsPx: [[10.5, 4.25]],
+      slice: { values: rampX(32, 32), width: 32, height: 32 },
+      unit: "raw",
+      spacingX: 0.3,
+      spacingY: 0.3,
+    });
+    expect(noLps.geometry.positionLps).toBeUndefined();
+    expect(noLps.geometry.planePosMm).toBeDefined(); // XA: 患者座標は無いが、画素間隔があれば画像面の位置は出る
+    const noSpacing = computeRoiStatsFrom({
+      roiUid: "p3",
+      tool: "GraphyPointROI",
+      imageId: "wadouri:x",
+      pointsPx: [[10.5, 4.25]],
+      slice: { values: rampX(32, 32), width: 32, height: 32 },
+      unit: "raw",
+      spacingX: null,
+      spacingY: null,
+      pointLps: [1, 2, 3],
+    });
+    expect(noSpacing.geometry.planePosMm).toBeUndefined(); // mm を作らない
+    expect(noSpacing.geometry.positionLps).toEqual([1, 2, 3]);
+    // 面・線には付かない
+    const area = computeRoiStatsFrom({
+      roiUid: "p4",
+      tool: "RectangleROI",
+      imageId: "wadouri:x",
+      pointsPx: [[4, 4], [14, 4], [14, 12], [4, 12]],
+      closed: true,
+      slice: { values: rampX(32, 32), width: 32, height: 32 },
+      unit: "HU",
+      spacingX: 1,
+      spacingY: 1,
+      pointLps: [1, 2, 3],
+    });
+    expect(area.geometry.positionLps).toBeUndefined();
+    expect(area.geometry.planePosMm).toBeUndefined();
+  });
+
+  it("点の位置: 画素が読めなくても（slice なし）位置は出る", () => {
+    const r = computeRoiStatsFrom({
+      roiUid: "p5",
+      tool: "GraphyPointROI",
+      imageId: "wadouri:x",
+      pointsPx: [[2, 3]],
+      unit: "HU",
+      spacingX: 1,
+      spacingY: 2,
+      pointLps: [0, 0, 0],
+    });
+    expect(r.geometry.planePosMm).toEqual([2, 6]);
+    expect(r.geometry.positionLps).toEqual([0, 0, 0]);
+  });
+
   it("画像の外に置いたプローブは端の画素を読み、座標もその端を指す", () => {
     const r = computeRoiStatsFrom({
       roiUid: "c-out",

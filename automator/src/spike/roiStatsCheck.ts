@@ -234,7 +234,7 @@ async function openStatsDialog(page: Page): Promise<void> {
   const sigma = page.getByTitle(/計測結果を一覧|Show measurements for all/);
   if (!(await sigma.isVisible().catch(() => false))) {
     await page.getByTestId("viewer2d-menu-roiTools").click();
-    await page.getByRole("button", { name: /ROI マネージャ|ROI manager/ }).first().click();
+    await page.getByRole("button", { name: /ROI マネージャ|ROI manager/i }).first().click();
     await page.waitForTimeout(500);
   }
   await page.getByTitle(/計測結果を一覧|Show measurements for all/).first().click();
