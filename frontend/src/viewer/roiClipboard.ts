@@ -26,6 +26,7 @@
  * </ul>
  */
 import { annotation as csAnnotation } from "@cornerstonejs/tools";
+import { roiKindOf } from "./roiKind";
 import { metaData, utilities as csCoreUtilities } from "@cornerstonejs/core";
 import { roiPointsPx, type PointPx } from "./roiRead";
 import { getRoiMaskMeta, type RoiScope } from "./roiMaskStore";
@@ -50,6 +51,8 @@ export interface RoiClipboardEntry {
   pointsPx: PointPx[];
   /** `contour.polyline` を画素座標にしたもの。輪郭系以外では空。 */
   polylinePx: PointPx[];
+  /** テキスト注釈の文字（Label・ArrowAnnotate）。ほかのツールには付かない。 */
+  text?: string;
   isOpenContour?: boolean;
   splineType?: string;
   isLocked?: boolean;
@@ -217,6 +220,7 @@ export function entryToSavedRoi(
     points,
   };
   if (polyline.length) out.polyline = polyline;
+  if (entry.text) out.text = entry.text;
   if (target.frame !== null) out.frame = target.frame;
   if (entry.isOpenContour !== undefined) out.isOpenContour = entry.isOpenContour;
   if (entry.splineType) out.splineType = entry.splineType;
@@ -314,6 +318,7 @@ function readRoiAsEntry(roiUid: string): RoiClipboardEntry | null {
     style: readAnnotationStyle(roiUid),
     source: imageGridOf(refId),
   };
+  if (roiKindOf(tool) === "text" && typeof ann.data?.text === "string" && ann.data.text) entry.text = ann.data.text;
   return entry;
 }
 

@@ -21,6 +21,8 @@ import {
   CircleROITool,
   RectangleROITool,
   ProbeTool,
+  LabelTool,
+  ArrowAnnotateTool,
   PlanarFreehandROITool,
   BrushTool,
   annotation as csAnnotation,
@@ -90,6 +92,7 @@ import { parsePluginVolumeImageId } from "../plugins/pluginVolumeScheme";
 import { annotationRoiKind } from "./roiKind";
 import { convertMeasureToRoi } from "./measureToRoi";
 import { installInteriorGrab, installSelectionGestures } from "./roiInteriorGrab";
+import { installLabelEdit, textAnnotationConfig } from "./textAnnotationTools";
 import { measureToolConfig } from "./roiStatsTextBox";
 import { useRoiStatsDisplay } from "./roiStatsDisplay";
 import { ensureMouseBindingsLoaded, getMouseBindings, subscribeMouseBindings } from "./mouseBindings";
@@ -183,8 +186,10 @@ const MEASURE_TOOLS = [
   // 点 ROI（Probe と同じ操作。計測ではなく ROI として扱う）。viewer/pointRoiTool.ts
   POINT_ROI_TOOL_NAME,
 ];
+// テキスト注釈（文字だけ／矢印付き）。計測ではない（統計の差し替え・閉じた ROI の内側ドラッグ移動は受けない）。
+const TEXT_TOOLS = [LabelTool.toolName, ArrowAnnotateTool.toolName];
 // 左ドラッグに割り当て可能なツール一覧（操作＋計測＋ブラシ＋3D Wand＋Level Sets）。
-const PRIMARY_TOOLS = [WindowLevelTool.toolName, PanTool.toolName, ZoomTool.toolName, MagnifyTool.toolName, ...MEASURE_TOOLS, BrushTool.toolName, WandTool.toolName, LevelSetTool.toolName, CrossPointTool.toolName, ...SCISSORS_TOOL_NAMES];
+const PRIMARY_TOOLS = [WindowLevelTool.toolName, PanTool.toolName, ZoomTool.toolName, MagnifyTool.toolName, ...MEASURE_TOOLS, ...TEXT_TOOLS, BrushTool.toolName, WandTool.toolName, LevelSetTool.toolName, CrossPointTool.toolName, ...SCISSORS_TOOL_NAMES];
 /** 論理ツール ID（Eraser・Wand 2D/3D・Level Sets・Scissors を含む）→ 左ドラッグに付ける Cornerstone のツール名。 */
 function physicalPrimaryTool(toolName: string): string {
   if (toolName === ERASER_TOOL_ID) return BrushTool.toolName;
@@ -195,7 +200,7 @@ function physicalPrimaryTool(toolName: string): string {
 }
 // 描画/計測/セグメンテーション系ツール（左ドラッグ占有）。これらが有効な間は per-tile の Pan↔W/L 切替を抑止し、
 // 先にツールバーで解除するよう促す（グローバルツールが優先＝ナビ切替が黙って効かないのを避ける）。
-const BLOCKING_TOOLS = new Set<string>([...MEASURE_TOOLS, BrushTool.toolName, ERASER_TOOL_ID, WAND2D_TOOL_ID, WAND3D_TOOL_ID, LEVELSET2D_TOOL_ID, SCISSORS_TOOL_ID, CROSS_POINT_TOOL_NAME]);
+const BLOCKING_TOOLS = new Set<string>([...MEASURE_TOOLS, ...TEXT_TOOLS, BrushTool.toolName, ERASER_TOOL_ID, WAND2D_TOOL_ID, WAND3D_TOOL_ID, LEVELSET2D_TOOL_ID, SCISSORS_TOOL_ID, CROSS_POINT_TOOL_NAME]);
 
 // 単一の RenderingEngine を全ビューポートで共有する（WebGL コンテキストを 1 つに保つ＝省メモリ）。
 export const ENGINE_ID = "graphy-engine";
@@ -1440,6 +1445,12 @@ export function Viewer2D({
               tg.addTool(tn, measureToolConfig(tn));
               tg.setToolPassive(tn);
             }
+            // テキスト注釈。文字は本体の入力欄で受ける（Electron は prompt() が無い）。Label は編集の経路を足す。
+            for (const tn of TEXT_TOOLS) {
+              tg.addTool(tn, textAnnotationConfig());
+              tg.setToolPassive(tn);
+            }
+            installLabelEdit(tg.getToolInstance(LabelTool.toolName));
             // ImageJ インポートの polygon/freehand ROI 描画用（メニューには出さず passive で追加）。
             tg.addTool(PlanarFreehandROITool.toolName, measureToolConfig(PlanarFreehandROITool.toolName));
             tg.setToolPassive(PlanarFreehandROITool.toolName);
@@ -2603,7 +2614,7 @@ export function Viewer2D({
     const scissors = getScissors();
     // ThickSlab（合成スライス）有効中は ROI・計測・ブラシ・Wand・Level Sets の作成/編集をブロックする。
     // 合成画像は単一の実スライス(SOP)に一意対応せず、描いた注釈を安全に保存できないため。
-    const isAnnotationTool = MEASURE_TOOLS.includes(toolName) || isBrush || isEraser || isWand || isLevelSet || isScissors;
+    const isAnnotationTool = MEASURE_TOOLS.includes(toolName) || TEXT_TOOLS.includes(toolName) || isBrush || isEraser || isWand || isLevelSet || isScissors;
     const blockKind = annotationBlockKind();
     if (blockKind && isAnnotationTool) {
       emitToast(t(`series.${blockKind}.roiBlocked`));
@@ -3108,6 +3119,8 @@ export function Viewer2D({
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const uids = (csAnnotation.state.getAllAnnotations() as any[])
+        // テキスト注釈は ROI の全消去にも計測の全消去にも巻き込まない。
+        .filter((a) => annotationRoiKind(a) !== "text")
         .filter((a) => (annotationRoiKind(a) === "measure") === (scope === "measure"))
         .map((a) => a?.annotationUID as string | undefined)
         .filter((u): u is string => !!u);
