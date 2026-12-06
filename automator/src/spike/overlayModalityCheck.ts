@@ -8,6 +8,7 @@
  * 合成の同一患者の CT 検査（KVP=120・XRayTubeCurrent=250）と MR 検査（TR=500・TE=15）を使う。
  *   [0] 旧の保存（共通 1 設定）だけの状態では、CT・MR とも旧の設定で出る（移行・表示は変わらない）
  *   [1] 設定画面を実際に操作して、CT 専用（見出し kV・mA）を作る
+ *   [1b] タグ検索（dcm4che の辞書）で選べる／辞書でもっとも長い 0018 のタグ名が見切れない
  *   [2] CT のタイルは「kV: 120」「mA: 250」、同じウィンドウの MR のタイルは共通のまま（負例: MR に kV が出ない）
  *   [3] 専用をオフにすると CT が共通に戻り、オンに戻すと専用が復帰する（内容は保持）。開いている窓にも即時に効く
  *   [4] リセットで専用ごと初期状態に戻る
@@ -140,6 +141,74 @@ async function main(): Promise<void> {
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("graphy.overlayConfig.v2") ?? "null"));
     check(saved?.enabled?.CT === true && saved?.byModality?.CT?.topLeft?.[0]?.label === "kV", "保存に CT 専用と見出し kV が入った", saved);
     check(saved?.default?.topLeft?.[0]?.tag === "00081030", "共通（旧の設定）は変わらない", saved?.default?.topLeft?.[0]);
+
+    console.log("\n[1b] タグを検索して選ぶ（dcm4che の辞書）／タグ名が見切れない");
+    // 右上の欄を使う（左上の kV・mA の検査を乱さない）。使い終わったら空に戻す。
+    await page.getByTestId("overlay-tag-pick-topRight-0").click();
+    await page.getByTestId("overlay-tag-picker").waitFor({ state: "visible", timeout: 5_000 });
+    await page.getByTestId("overlay-tag-search").fill("tubecur");
+    await page.getByTestId("overlay-tag-result-00181151").waitFor({ state: "visible", timeout: 5_000 });
+    const nShown = await page.locator('[data-testid^="overlay-tag-result-"]').count();
+    // 期待値は辞書 API（backend）から独立に数える（検索の実装と同じ式で作らない: 名前に含む語を小文字で数える）
+    const dictRes0 = await fetch(`http://127.0.0.1:${driver.ports.http}/api/dicom/tags`);
+    check(dictRes0.ok, "辞書 API（/api/dicom/tags）が 2xx", dictRes0.status);
+    const dict0 = (await dictRes0.json()) as { tag: string; keyword: string; vr: string }[];
+    const expectTags = dict0.filter((e) => e.keyword.toLowerCase().includes("tubecur")).map((e) => e.tag).sort();
+    const gotTags = (await page.locator('[data-testid^="overlay-tag-result-"]').evaluateAll((els) => els.map((e) => (e.getAttribute("data-testid") ?? "").replace("overlay-tag-result-", "")))).sort();
+    check(expectTags.length >= 1 && expectTags.includes("00181151"), "測る相手: 辞書に XRayTubeCurrent（00181151）がある", expectTags);
+    check(JSON.stringify(gotTags) === JSON.stringify(expectTags), `「tubecur」の結果が辞書から数えた期待（${expectTags.length} 件）と一致し、無関係なタグ（KVP など）は出ない`, { nShown, gotTags, expectTags });
+    const top = await page.evaluate(() => {
+      const c = document.querySelector('[data-testid="overlay-tag-picker"]')!.getBoundingClientRect();
+      const el = document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2);
+      return !!el?.closest('[data-testid="overlay-tag-picker"]');
+    });
+    check(top, "検索の窓が設定ダイアログの上に重なっている");
+    await shot(page, "01b-tag-picker");
+    await page.getByTestId("overlay-tag-result-00181151").click();
+    await page.getByTestId("overlay-tag-picker").waitFor({ state: "hidden", timeout: 5_000 });
+    check((await page.getByTestId("overlay-tag-topRight-0").inputValue()) === "00181151", "選ぶと右上 1 行目のタグが 00181151 になった");
+    check((await page.getByTestId("overlay-keyword-topRight-0").innerText()).includes("XRayTubeCurrent"), "タグ名 XRayTubeCurrent が表示された");
+    const saved2 = await page.evaluate(() => JSON.parse(localStorage.getItem("graphy.overlayConfig.v2") ?? "null"));
+    check(saved2?.byModality?.CT?.topRight?.[0]?.keyword === "XRayTubeCurrent" && saved2?.byModality?.CT?.topRight?.[0]?.vr === "IS", "保存にも名前と VR（辞書のもの）が入った", saved2?.byModality?.CT?.topRight?.[0]);
+
+    // 辞書でもっとも長い 0018 のキーワードを実行時に引き、その行で全文が読めるか測る
+    const longest = dict0.filter((e) => e.tag.startsWith("0018")).sort((a, b) => b.keyword.length - a.keyword.length)[0];
+    check(longest.keyword.length >= 30, `測る相手が十分長い（${longest.keyword.length} 文字: ${longest.keyword}）`, longest);
+    await page.getByTestId("overlay-tag-pick-topRight-1").click();
+    await page.getByTestId("overlay-tag-search").fill(longest.keyword);
+    await page.getByTestId(`overlay-tag-result-${longest.tag}`).click();
+    const kw = page.getByTestId("overlay-keyword-topRight-1");
+    await kw.waitFor({ state: "visible", timeout: 5_000 });
+    await shot(page, "01c-long-keyword");
+    const fitKw = await kw.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const dlg = document.querySelector('[data-testid="settings-dialog"]')!.getBoundingClientRect();
+      const e = el as HTMLElement;
+      return { text: e.textContent ?? "", clipped: e.scrollWidth > e.clientWidth + 1, right: r.right, dlgRight: dlg.right, h: r.height, ws: getComputedStyle(e).whiteSpace, to: getComputedStyle(e).textOverflow };
+    });
+    check(fitKw.text.startsWith(longest.keyword), "長いタグ名が全文表示されている（省略されない）", fitKw);
+    check(!fitKw.clipped && fitKw.right <= fitKw.dlgRight && fitKw.h > 0, "長いタグ名が行の外・ダイアログの外にはみ出さず、横にも切れない", fitKw);
+    // どの隅も、行の部品（タグ欄・見出し欄・［🔍］）が枠の外へはみ出さない
+    const spill = await page.evaluate(() => {
+      const out: string[] = [];
+      for (const c of ["topLeft", "topRight", "bottomLeft", "bottomRight"]) {
+        const box = document.querySelector(`[data-testid="overlay-corner-${c}"]`)?.getBoundingClientRect();
+        if (!box) { out.push(`${c}: 枠が無い`); continue; }
+        for (let i = 0; i < 5; i++) {
+          for (const id of [`overlay-tag-${c}-${i}`, `overlay-label-${c}-${i}`, `overlay-tag-pick-${c}-${i}`]) {
+            const r = document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect();
+            if (!r) out.push(`${id}: 無い`);
+            else if (r.right > box.right + 0.5 || r.left < box.left - 0.5) out.push(`${id}: right ${r.right} > ${box.right}`);
+          }
+        }
+      }
+      return out;
+    });
+    check(spill.length === 0, "4 隅すべてで、タグ欄・見出し欄・［🔍］が隅の枠の内側に収まる", spill);
+    // 使った欄を空に戻す（以降の検査は左上だけを見る）
+    await page.getByTestId("overlay-tag-topRight-0").fill("");
+    await page.getByTestId("overlay-tag-topRight-1").fill("");
+    await page.waitForTimeout(300);
     await closeSettings(page);
 
     console.log("\n[2] CT は専用、MR は共通（開いている窓にも即時に効く）");
@@ -175,6 +244,22 @@ async function main(): Promise<void> {
     await shot(vct, "04-reset-ct");
     check((await tlText(vct, MRT)).includes("OVL SYNTH") && !(await tlText(vct, MRT)).includes("kV"), "MR のタイルも既定（患者名など）", await tlText(vct, MRT));
     await vct.close({ runBeforeUnload: true });
+
+    console.log("\n[5] 回帰: タグビューワの検索ハイライト（強調の部品を共有したため）");
+    await page.locator(`[data-testid="study-row-${truth.ct.studyUid}"]`).click();
+    await page.locator(`[data-testid="series-row-${truth.ct.seriesUid}"]`).click();
+    await page.getByTestId("toolbar-tag-viewer-btn").click();
+    const tv = page.getByTestId("tag-viewer-dialog");
+    await tv.waitFor({ state: "visible", timeout: 10_000 });
+    const tvTable = page.getByTestId("tag-viewer-table");
+    await tvTable.waitFor({ state: "visible", timeout: 15_000 });
+    const tvRows = await tvTable.locator("tbody tr").count();
+    check(tvRows > 10, "タグビューワに属性の行が出る", tvRows);
+    await page.getByTestId("tag-viewer-search-input").fill("PatientName");
+    await page.waitForTimeout(300);
+    const marks = await tvTable.locator("tbody tr mark").evaluateAll((els) => els.map((e) => e.textContent));
+    check(marks.length >= 1 && marks.every((m) => m?.toLowerCase() === "patientname"), "「PatientName」の一致箇所が強調される（<mark> の中身が検索語どおり）", marks);
+    await shot(page, "05-tag-viewer-highlight");
     // 撮影一式の画像の大きさ（窓ごとに 1 種類であること。途中でモニター構成が変わると 2 倍の画像が混ざる）
     for (const w of ["main", "viewer"]) {
       const n = [...sizes].filter((x) => x.startsWith(w + ":")).length;

@@ -12,6 +12,7 @@ import { applyTagEdit, previewTagEdit, TagEditInvalid, type TagEditPreview, type
 import { addedKey, affectsRouting, buildEdits, rowKey, rowLock, type AddedRow, type Built, type Draft } from "./tagEditModel";
 
 import { backdropClose } from "../ui/backdropClose";
+import { Highlight } from "./Highlight";
 /**
  * TagViewer: MainScreen で表示中の画像（＝選択中シリーズの代表インスタンス）の DICOM 属性ダンプを表示する。
  * GRAPHY の DicomTagsViewer を踏襲。
@@ -593,30 +594,6 @@ function rowMatches(r: TagDumpRow, qLower: string): boolean {
   );
 }
 
-/** text 内の q 一致部分を <mark> でハイライト（大文字小文字無視）。 */
-function Highlight({ text, q }: { text: string; q: string }) {
-  if (!q || !text) return <>{text}</>;
-  const lower = text.toLowerCase();
-  const ql = q.toLowerCase();
-  const parts: React.ReactNode[] = [];
-  let i = 0;
-  let key = 0;
-  for (;;) {
-    const idx = lower.indexOf(ql, i);
-    if (idx < 0) {
-      parts.push(text.slice(i));
-      break;
-    }
-    if (idx > i) parts.push(text.slice(i, idx));
-    parts.push(
-      <mark key={key++} style={markStyle}>
-        {text.slice(idx, idx + ql.length)}
-      </mark>,
-    );
-    i = idx + ql.length;
-  }
-  return <>{parts}</>;
-}
 
 function Th({ children, w }: { children: React.ReactNode; w?: number }) {
   return (
@@ -657,7 +634,6 @@ function Td({ children, mono }: { children: React.ReactNode; mono?: boolean }) {
 
 const treeBox: React.CSSProperties = { width: 220, flex: "none", overflow: "auto", borderRight: "1px solid #e3e8ee", background: "#fafbfc" };
 const treeRow: React.CSSProperties = { padding: "3px 10px", fontSize: 12, cursor: "pointer", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" };
-const markStyle: React.CSSProperties = { background: "#ffe27a", color: "inherit", padding: 0 };
 const overlay: React.CSSProperties = {
   position: "fixed",
   inset: 0,

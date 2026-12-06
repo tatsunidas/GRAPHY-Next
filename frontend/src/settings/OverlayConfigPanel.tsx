@@ -3,7 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 import { useState } from "react";
-import { fetchTagInfo } from "../api";
+import { fetchTagInfo, type TagDictEntry } from "../api";
 import {
   loadOverlayConfigSet,
   saveOverlayConfigSet,
@@ -18,6 +18,7 @@ import {
   type OverlayCorner,
 } from "../viewer/overlayConfig";
 import { useI18n } from "../i18n/i18n";
+import { OverlayTagPicker } from "./OverlayTagPicker";
 
 const CORNERS: { id: OverlayCorner; labelKey: string }[] = [
   { id: "topLeft", labelKey: "overlay.corner.tl" },
@@ -56,6 +57,8 @@ export function OverlayConfigPanel() {
   /** 編集の対象: "" = 共通、それ以外はモダリティ。 */
   const [target, setTarget] = useState<string>(COMMON);
   const [otherMode, setOtherMode] = useState(false);
+  /** タグ検索を開いている行。 */
+  const [pickerAt, setPickerAt] = useState<{ corner: OverlayCorner; idx: number } | null>(null);
 
   const modality = normalizeModality(target);
   const dedicated = modality != null && set.enabled[modality] === true && !!set.byModality[modality];
@@ -113,6 +116,17 @@ export function OverlayConfigPanel() {
           /* 名前解決失敗は無視（タグ番号だけで表示は可能） */
         });
     }
+  };
+
+  /** 検索で選んだ辞書の項目を、その行に入れる（名前・VR も辞書のものをそのまま入れる）。 */
+  const pickFromDict = (e: TagDictEntry) => {
+    const at = pickerAt;
+    setPickerAt(null);
+    if (!at || readOnly) return;
+    const arr = [...shown[at.corner]];
+    while (arr.length <= at.idx) arr.push({ tag: "" });
+    arr[at.idx] = { ...arr[at.idx], tag: e.tag, keyword: e.keyword, vr: e.vr };
+    persist(replaceShown({ ...shown, [at.corner]: arr }));
   };
 
   const toggleDedicated = (on: boolean) => {
@@ -196,33 +210,50 @@ export function OverlayConfigPanel() {
       )}
       <div style={grid}>
         {CORNERS.map(({ id, labelKey }) => (
-          <div key={id} style={{ ...cornerBox, opacity: readOnly ? 0.6 : 1 }}>
+          <div key={id} style={{ ...cornerBox, opacity: readOnly ? 0.6 : 1 }} data-testid={`overlay-corner-${id}`}>
             <div style={cornerTitle}>{t(labelKey)}</div>
             {Array.from({ length: MAX_FIELDS_PER_CORNER }).map((_, i) => {
               const f = shown[id][i];
               return (
-                <div key={i} style={fieldRow}>
-                  <input
-                    value={f?.tag ?? ""}
-                    onChange={(e) => updateField(id, i, { tag: e.target.value })}
-                    placeholder="00100010"
-                    spellCheck={false}
-                    readOnly={readOnly}
-                    data-testid={`overlay-tag-${id}-${i}`}
-                    style={tagInput}
-                  />
-                  <input
-                    value={f?.label ?? ""}
-                    onChange={(e) => updateField(id, i, { label: e.target.value })}
-                    placeholder={t("overlay.label")}
-                    maxLength={MAX_LABEL_CHARS}
-                    readOnly={readOnly}
-                    data-testid={`overlay-label-${id}-${i}`}
-                    style={labelInput}
-                  />
-                  <span style={keyword} title={[f?.keyword, f?.vr ? `VR: ${f.vr}` : ""].filter(Boolean).join("  ") || undefined}>
-                    {f?.keyword || ""}
-                  </span>
+                <div key={i} style={fieldBlock}>
+                  <div style={fieldRow}>
+                    <input
+                      value={f?.tag ?? ""}
+                      onChange={(e) => updateField(id, i, { tag: e.target.value })}
+                      placeholder="00100010"
+                      spellCheck={false}
+                      readOnly={readOnly}
+                      data-testid={`overlay-tag-${id}-${i}`}
+                      style={tagInput}
+                    />
+                    <input
+                      value={f?.label ?? ""}
+                      onChange={(e) => updateField(id, i, { label: e.target.value })}
+                      placeholder={t("overlay.label")}
+                      maxLength={MAX_LABEL_CHARS}
+                      readOnly={readOnly}
+                      data-testid={`overlay-label-${id}-${i}`}
+                      style={labelInput}
+                    />
+                    <button
+                      type="button"
+                      disabled={readOnly}
+                      onClick={() => setPickerAt({ corner: id, idx: i })}
+                      title={t("overlay.tagPick")}
+                      aria-label={t("overlay.tagPick")}
+                      data-testid={`overlay-tag-pick-${id}-${i}`}
+                      style={{ ...pickBtn, opacity: readOnly ? 0.5 : 1, cursor: readOnly ? "default" : "pointer" }}
+                    >
+                      🔍
+                    </button>
+                  </div>
+                  {/* タグ名は折り返して全文を出す（幅に依存して見切れない）。 */}
+                  {f?.keyword && (
+                    <div style={keywordLine} data-testid={`overlay-keyword-${id}-${i}`}>
+                      {f.keyword}
+                      {f.vr && <span style={vrNote}> {f.vr}</span>}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -232,6 +263,7 @@ export function OverlayConfigPanel() {
       <button onClick={reset} style={resetBtn} data-testid="overlay-reset">
         {t("overlay.reset")}
       </button>
+      {pickerAt && <OverlayTagPicker onPick={pickFromDict} onClose={() => setPickerAt(null)} />}
     </div>
   );
 }
@@ -248,9 +280,13 @@ const cornerBox: React.CSSProperties = {
   background: "#fafbfc",
 };
 const cornerTitle: React.CSSProperties = { fontSize: 12, fontWeight: 600, color: "#33404d", marginBottom: 6 };
-const fieldRow: React.CSSProperties = { display: "flex", alignItems: "center", gap: 6, marginBottom: 4, minWidth: 0 };
+const fieldBlock: React.CSSProperties = { marginBottom: 6, minWidth: 0 };
+const fieldRow: React.CSSProperties = { display: "flex", alignItems: "center", gap: 6, minWidth: 0 };
+const pickBtn: React.CSSProperties = { flex: "none", border: "1px solid #cdd5de", borderRadius: 5, background: "#fff", padding: "2px 6px", fontSize: 12 };
+const keywordLine: React.CSSProperties = { fontSize: 12, color: "#5a6672", margin: "2px 0 0 2px", overflowWrap: "anywhere", lineHeight: 1.3 };
+const vrNote: React.CSSProperties = { fontFamily: "monospace", fontSize: 11, color: "#8a95a0" };
 const tagInput: React.CSSProperties = {
-  width: 92,
+  width: 82,
   flex: "none",
   minWidth: 0,
   padding: "4px 6px",
@@ -259,11 +295,10 @@ const tagInput: React.CSSProperties = {
   fontSize: 12,
   fontFamily: "monospace",
 };
-const labelInput: React.CSSProperties = { ...tagInput, width: 58, fontFamily: "inherit" };
+const labelInput: React.CSSProperties = { ...tagInput, width: 52, fontFamily: "inherit" };
 const targetRow: React.CSSProperties = { display: "flex", alignItems: "center", gap: 14, marginBottom: 10, flexWrap: "wrap" };
 const targetLabel: React.CSSProperties = { fontSize: 13, color: "#33404d" };
 const targetSelect: React.CSSProperties = { padding: "3px 6px", fontSize: 13 };
-const keyword: React.CSSProperties = { fontSize: 12, color: "#5a6672", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, flex: 1 };
 const resetBtn: React.CSSProperties = {
   marginTop: 14,
   padding: "6px 14px",
