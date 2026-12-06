@@ -16,7 +16,7 @@ vi.mock("../viewer/cornerstoneSetup", () => ({ ensureCornerstoneInitialized: asy
 vi.mock("../api", () => ({ fetchInstances }));
 
 import { SeriesThumb } from "./SeriesThumb";
-import { resetThumbCacheForTest } from "./seriesThumb";
+import { resetThumbCacheForTest } from "./seriesThumbModel";
 import type { Series } from "../api";
 
 const CT = "1.2.840.10008.5.1.4.1.1.2";

@@ -10,7 +10,7 @@ import {
   resetThumbCacheForTest,
   thumbState,
   type ThumbInstance,
-} from "./seriesThumb";
+} from "./seriesThumbModel";
 
 const ins = (uid: string, n: number | null): ThumbInstance => ({ sopInstanceUid: uid, instanceNumber: n });
 
