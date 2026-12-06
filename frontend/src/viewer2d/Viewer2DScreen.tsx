@@ -37,7 +37,7 @@ import { OverflowRow } from "../viewer/OverflowRow";
 import { buildSeriesLayout, type SeriesLayout } from "../viewer/seriesLayout";
 import { LutDialog, ColorBar } from "../viewer/LutDialog";
 import { loadLutContext } from "../viewer/lutContext";
-import { eventTarget, getEnabledElement } from "@cornerstonejs/core";
+import { eventTarget, getEnabledElement, metaData } from "@cornerstonejs/core";
 import { Enums as csToolsEnums, annotation as csAnnotation } from "@cornerstonejs/tools";
 import {
   runViewerCommand,
@@ -116,6 +116,7 @@ import { StitchDialog } from "./StitchDialog";
 import { FourierDialog } from "./FourierDialog";
 import { SUVCalibrationDialog, type SuvSaveContext } from "../viewer/SUVCalibrationDialog";
 import { getSuv, subscribeSuvStore } from "../viewer/suvStore";
+import { adjustedWindowForViewer3d, tagWindowFromVoiLut } from "../viewer/autoWindow";
 import { TagViewerDialog } from "../mainscreen/TagViewerDialog";
 import { ReportEditorDialog } from "../report/ReportEditorDialog";
 // H39 を動画タイルでも通すために使う（2D ビューアと同じ器・同じ規則で積む）。
@@ -2510,7 +2511,16 @@ function TileGrid({
         const dims = tileDimsRef.current.get(tile.id);
         const suv = getSuv(tile.series.seriesInstanceUid);
         const cal = suv ? { scale: suv.scale, unit: suv.unit, type: suv.type } : undefined;
-        const ctx = { study: tile.study, series: tile.series, c: dims?.c ?? 0, t: dims?.t ?? 0, range: tile.range, cal, ts: Date.now() };
+        // 2D で利用者が窓を調整していれば、3D の初期窓に使う（タグと同じなら渡さない。校正値の空間へ換算して渡す）。
+        const ws = queryViewerCommand(tile.id, (c) => c.getWindowState());
+        const win = ws
+          ? adjustedWindowForViewer3d(
+              { center: ws.center, width: ws.width },
+              tagWindowFromVoiLut(metaData.get("voiLutModule", ws.imageId)),
+              suv?.scale ?? 1,
+            )
+          : undefined;
+        const ctx = { study: tile.study, series: tile.series, c: dims?.c ?? 0, t: dims?.t ?? 0, range: tile.range, cal, win, ts: Date.now() };
         localStorage.setItem("graphy-viewer3d-ctx", JSON.stringify(ctx));
         const d = desktop();
         if (d?.openViewer) void d.openViewer("viewer3d");

@@ -618,6 +618,17 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             ],
           },
           {
+            key: "viewer3d.initialWindow",
+            labelKey: "settings.field.viewer3dInitialWindow",
+            type: "select",
+            default: "auto",
+            helpKey: "settings.field.viewer3dInitialWindow.help",
+            options: [
+              { value: "auto", labelKey: "settings.opt.viewer3dInitialWindow.auto" },
+              { value: "full", labelKey: "settings.opt.viewer3dInitialWindow.full" },
+            ],
+          },
+          {
             key: "viewer3d.gpuMemoryMb",
             labelKey: "settings.field.viewer3dGpuMemoryMb",
             type: "number",
