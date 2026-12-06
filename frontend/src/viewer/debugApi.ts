@@ -8,6 +8,10 @@ import { readCamera, readColormapName, readInvert, readVoiWindow } from "./viewp
 import { annotation as csAnnotation, segmentation as csSegmentation, utilities as csToolsUtilities } from "@cornerstonejs/tools";
 import { getRoiStats, getRoiStatsByData } from "./roiStatsStore";
 import { getRoiMaskMeta } from "./roiMaskStore";
+import { getMeasurements } from "../viewer3d/measureStore";
+import { getSceneObjects } from "../viewer3d/scene3dStore";
+import { addMeasurement3D, addMeshObject } from "../viewer3d/scene3d";
+import vtkSphereSource from "@kitware/vtk.js/Filters/Sources/SphereSource";
 import { isStatsOff } from "./roiRead";
 import {
   getVesselModel,
@@ -639,6 +643,20 @@ export function publishLut3dProbe(fn: (() => { rgba: number[]; range: [number, n
   lut3dProbe = fn;
 }
 
+/** 3D のシーン（置いた計測・メッシュ）の中身。校正の同期で消えないことを見る（dev のみ・automator 用）。 */
+function getScene3d(): { measurements: { a: number[]; b: number[]; distMm: number }[]; objects: { name: string; volumeMm3?: number }[] } {
+  return {
+    measurements: getMeasurements().map((m) => ({ a: [...m.a], b: [...m.b], distMm: m.distMm })),
+    objects: getSceneObjects().map((o) => ({ name: o.name, volumeMm3: o.volumeMm3 })),
+  };
+}
+/** 3D に計測 1 本とメッシュ（球）1 つを置く（dev のみ・automator 用）。 */
+function addSceneForTest3d(a: [number, number, number], b: [number, number, number], center: [number, number, number], radiusMm: number): void {
+  addMeasurement3D(a, b);
+  const sp = vtkSphereSource.newInstance({ radius: radiusMm, center, thetaResolution: 24, phiResolution: 24 }).getOutputData();
+  addMeshObject(sp, { name: "test-sphere" });
+}
+
 function getLut3d(): { rgba: number[]; range: [number, number]; window: { center: number; width: number } } | null {
   return lut3dProbe ? lut3dProbe() : null;
 }
@@ -1219,6 +1237,8 @@ declare global {
       getPixelStats: typeof getPixelStats;
       getRender3dStats: typeof getRender3dStats;
       getLut3d: typeof getLut3d;
+      getScene3d: typeof getScene3d;
+      addSceneForTest3d: typeof addSceneForTest3d;
       getViewer3dState: typeof getViewer3dState;
       /** シネマティックの 3D テクスチャの状態（大きさ・予算・失敗）。動いていなければ null。 */
       cine2Stats: () => CinematicTexStats | null;
@@ -1428,6 +1448,8 @@ export function installDebugApi(): void {
     getPixelStats,
     getRender3dStats,
     getLut3d,
+    getScene3d,
+    addSceneForTest3d,
     getViewer3dState,
     cine2Stats: () => cinematicTex?.stats() ?? null,
     cine2SetBudget: (bytes) => {

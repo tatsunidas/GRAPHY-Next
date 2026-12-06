@@ -116,6 +116,7 @@ import { StitchDialog } from "./StitchDialog";
 import { FourierDialog } from "./FourierDialog";
 import { SUVCalibrationDialog, type SuvSaveContext } from "../viewer/SUVCalibrationDialog";
 import { getSuv, subscribeSuvStore } from "../viewer/suvStore";
+import { VIEWER3D_CTX_KEY, parseViewer3dCtx, viewer3dCalChanged, writeViewer3dContext, type Viewer3DCtxLike } from "../viewer3d/viewer3dCtx";
 import { adjustedWindowForViewer3d, tagWindowFromVoiLut } from "../viewer/autoWindow";
 import { TagViewerDialog } from "../mainscreen/TagViewerDialog";
 import { ReportEditorDialog } from "../report/ReportEditorDialog";
@@ -1882,6 +1883,20 @@ function TileGrid({
   // 校正が変われば統計は嘘になる。SUV 校正の変更で全 ROI を再計算させる
   // （`roiPersistence.ts` の「古い統計を持ち回らない」と同じ方針）。
   useEffect(() => subscribeSuvStore(() => invalidateAllRoiStats()), []);
+  // 3D を開いたまま校正が変わったら、3D のコンテキストの校正だけを書き換えて知らせる（3D は帯で知らせ、［読み直す］で画素だけ換算し直す）。
+  useEffect(
+    () =>
+      subscribeSuvStore(() => {
+        const ctx = parseViewer3dCtx<Viewer3DCtxLike>(localStorage.getItem(VIEWER3D_CTX_KEY));
+        const uid = ctx?.series?.seriesInstanceUid;
+        if (!ctx || !uid || ctx.concat) return;
+        const suv = getSuv(uid);
+        const cal = suv ? { scale: suv.scale, unit: suv.unit, type: suv.type } : undefined;
+        if (!viewer3dCalChanged(ctx.cal, cal)) return;
+        writeViewer3dContext({ ...ctx, cal, calOrigin: "sync" });
+      }),
+    [],
+  );
   // XA の空間校正（カテーテル・定規）が変わったら ROI の統計も作り直す（長さ・面積の単位と値が変わる）
   useEffect(() => subscribeXaCalibration(() => invalidateAllRoiStats()), []);
   /**
@@ -2531,7 +2546,7 @@ function TileGrid({
               suv?.scale ?? 1,
             )
           : undefined;
-        const ctx = { study: tile.study, series: tile.series, c: dims?.c ?? 0, t: dims?.t ?? 0, range: tile.range, cal, win, ts: Date.now() };
+        const ctx = { study: tile.study, series: tile.series, c: dims?.c ?? 0, t: dims?.t ?? 0, range: tile.range, cal, calOrigin: "launch", win, ts: Date.now() };
         localStorage.setItem("graphy-viewer3d-ctx", JSON.stringify(ctx));
         const d = desktop();
         if (d?.openViewer) void d.openViewer("viewer3d");
