@@ -143,6 +143,7 @@ describe("ExportDialog のログ", () => {
     await flush();
     const key = host.querySelector<HTMLInputElement>('[data-testid="export-key-only"]')!;
     expect(key.disabled).toBe(false);
+    expect(host.querySelector<HTMLInputElement>('[data-testid="export-key-ko"]')?.checked).toBe(true); // 対照: あれば出る・既定 ON
     expect(host.querySelector('[data-testid="export-key-count"]')?.textContent).toContain("2"); // 件数は API の images の数
     await act(async () => { key.click(); });
     expect(host.querySelector('[data-testid="export-key-note"]')?.textContent).toContain("1 studies without key images");
@@ -166,6 +167,7 @@ describe("ExportDialog のログ", () => {
     await render(true, [STUDY_B]);
     await flush();
     expect(host.querySelector<HTMLInputElement>('[data-testid="export-key-only"]')!.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="export-key-ko"]')).toBeNull(); // キー画像が無いときは KO の選択を出さない
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="export-run"]')!.click(); });
     await flush();
     expect(posted?.selections).toEqual([{ studyUid: "1.2.4", seriesUids: ["1.2.4.1", "1.2.4.2"] }]);

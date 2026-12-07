@@ -169,6 +169,7 @@ async function main(): Promise<void> {
     const countText = (await page.getByTestId("export-key-count").textContent()) ?? "";
     ok(new RegExp(`\\b${keySops.length}\\b`).test(countText), "K3: 画面の件数が API の件数（2）と一致", countText);
     ok(await keyBox.isEnabled(), "K3: 下書きだけでも「キー画像のみ」が押せる");
+    ok(await page.getByTestId("export-key-ko").isChecked(), "K3: キー画像があれば「キーオブジェクトも含める」が出て既定 ON");
     await keyBox.check();
     await page.screenshot({ path: path.join(OUT_DIR, "k3-export-dialog.png") });
     const out3 = await runExport();
@@ -180,6 +181,8 @@ async function main(): Promise<void> {
     await chk(mg.studyInstanceUid).check();
     await openExport();
     ok(await page.getByTestId("export-key-only").isDisabled(), "K4: キー画像の無いスタディだけなら「キー画像のみ」は押せない（負例）");
+    ok((await page.getByTestId("export-key-ko").count()) === 0, "K4: キー画像が無いときは「キーオブジェクトも含める」を出さない（負例）");
+    await page.screenshot({ path: path.join(OUT_DIR, "k4-export-no-key.png") });
     await closeExport();
     await chk(ct.studyInstanceUid).check();
     await openExport();
@@ -220,6 +223,7 @@ async function main(): Promise<void> {
     await chk(mg.studyInstanceUid).check();
     await openSend();
     ok(await sendKeyBox().isDisabled(), "K6: キー画像の無いスタディだけなら送信の「キー画像のみ」は押せない（負例）");
+    ok((await page.getByTestId("send-key-ko").count()) === 0, "K6: キー画像が無いときは「キーオブジェクトも送る」を出さない（負例）");
     ok(sopsIn(recv).length === 0, "K6: 受け手は空のまま");
     await page.getByTestId("dialog-close-button").click();
 
