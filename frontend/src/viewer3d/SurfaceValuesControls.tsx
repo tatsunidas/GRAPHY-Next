@@ -10,7 +10,7 @@
  */
 import { useEffect, useState } from "react";
 import { useI18n } from "../i18n/i18n";
-import { applySurfaceValues, canApplySurfaceValues, clearSurfaceValues } from "./scene3d";
+import { applySurfaceValues, canApplyPluginValues, canApplySurfaceValues, clearSurfaceValues } from "./scene3d";
 import type { SceneObject } from "./scene3dStore";
 import { cssRgb, legendStops, NO_VALUE_RGB } from "./vesselColorMap";
 import { isUsableRange } from "./surfaceValues";
@@ -33,6 +33,9 @@ export function SurfaceValuesControls({ obj }: { obj: SceneObject }) {
   if (obj.kind !== "roi" && obj.kind !== "mesh") return null;
 
   const can = canApplySurfaceValues(obj.id);
+  const pv = obj.pluginValues;
+  const canPlugin = !!pv && canApplyPluginValues(obj.id);
+  const src = sv?.source ?? "image";
   const commit = (): void => {
     const a = Number(lo);
     const b = Number(hi);
@@ -40,7 +43,7 @@ export function SurfaceValuesControls({ obj }: { obj: SceneObject }) {
       setMsg(t("scene3d.values.rangeInvalid"));
       return;
     }
-    setMsg(applySurfaceValues(obj.id, [a, b]) ? "" : t("scene3d.values.failed"));
+    setMsg(applySurfaceValues(obj.id, [a, b], src) ? "" : t("scene3d.values.failed"));
   };
   const sw = (on: boolean): React.CSSProperties => (on ? btnActive : btn);
   const none = sv ? sv.count - sv.finiteCount : 0;
@@ -64,13 +67,24 @@ export function SurfaceValuesControls({ obj }: { obj: SceneObject }) {
         </button>
         <button
           data-testid="scene3d-color-values"
-          style={{ ...sw(!!sv), opacity: can || sv ? 1 : 0.5, cursor: can || sv ? "pointer" : "not-allowed" }}
-          disabled={!can && !sv}
-          title={can || sv ? t("scene3d.values.image.hint") : t("scene3d.values.unavailable")}
+          style={{ ...sw(src === "image" && !!sv), opacity: can ? 1 : 0.5, cursor: can ? "pointer" : "not-allowed" }}
+          disabled={!can}
+          title={can ? t("scene3d.values.image.hint") : t("scene3d.values.unavailable")}
           onClick={() => setMsg(applySurfaceValues(obj.id) ? "" : t("scene3d.values.failed"))}
         >
           {t("scene3d.values.image")}
         </button>
+        {pv && (
+          <button
+            data-testid="scene3d-color-plugin"
+            style={{ ...sw(src === "plugin" && !!sv), opacity: canPlugin ? 1 : 0.5, cursor: canPlugin ? "pointer" : "not-allowed" }}
+            disabled={!canPlugin}
+            title={t("scene3d.values.plugin.hint", { name: pv.producer.name })}
+            onClick={() => setMsg(applySurfaceValues(obj.id, pv.range, "plugin") ? "" : t("scene3d.values.failed"))}
+          >
+            {t("scene3d.values.plugin", { name: pv.producer.name })}
+          </button>
+        )}
       </div>
       {sv && (
         <>
@@ -78,7 +92,7 @@ export function SurfaceValuesControls({ obj }: { obj: SceneObject }) {
             <input data-testid="scene3d-values-min" style={numInput} value={lo} onChange={(e) => setLo(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()} aria-label={t("scene3d.values.min")} />
             <span style={label}>–</span>
             <input data-testid="scene3d-values-max" style={numInput} value={hi} onChange={(e) => setHi(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()} aria-label={t("scene3d.values.max")} />
-            <button data-testid="scene3d-values-auto" style={sw(sv.auto)} title={t("scene3d.values.auto.hint")} onClick={() => setMsg(applySurfaceValues(obj.id) ? "" : t("scene3d.values.failed"))}>
+            <button data-testid="scene3d-values-auto" style={sw(sv.auto)} title={t("scene3d.values.auto.hint")} onClick={() => setMsg(applySurfaceValues(obj.id, undefined, src) ? "" : t("scene3d.values.failed"))}>
               {t("scene3d.values.auto")}
             </button>
           </div>
@@ -97,6 +111,12 @@ export function SurfaceValuesControls({ obj }: { obj: SceneObject }) {
             </div>
           )}
         </>
+      )}
+      {pv && (
+        <div style={{ fontSize: 11, color: "#8b97a3", lineHeight: 1.4 }} data-testid="scene3d-values-provenance">
+          <div>{t("scene3d.values.plugin.from", { name: pv.producer.name, version: pv.producer.version, label: pv.label })}</div>
+          {pv.disclaimer && <div data-testid="scene3d-values-disclaimer" style={{ color: "#c7d0d8", whiteSpace: "pre-wrap" }}>{pv.disclaimer}</div>}
+        </div>
       )}
       {msg && <div style={{ fontSize: 11, color: "#ff9b9b" }} data-testid="scene3d-values-msg">{msg}</div>}
     </div>

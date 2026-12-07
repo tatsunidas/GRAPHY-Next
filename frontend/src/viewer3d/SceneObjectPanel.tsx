@@ -513,16 +513,21 @@ export function SceneObjectPanel({
         <div style={detailBox}>
           <div style={modeRow}>
             <span style={modeLabel}>{t("scene3d.displayMode")}</span>
-            {(["float", "embedded"] as SceneDisplayMode[]).map((m) => (
+            {(["float", "embedded"] as SceneDisplayMode[]).map((m) => {
+              const locked = m === "embedded" && selected.surfaceValues?.source === "plugin";
+              return (
               <button
                 key={m}
-                style={selected.displayMode === m ? modeBtnActive : modeBtn}
-                title={t(`scene3d.displayMode.${m}.hint`)}
+                data-testid={`scene3d-displaymode-${m}`}
+                disabled={locked}
+                style={{ ...(selected.displayMode === m ? modeBtnActive : modeBtn), ...(locked ? { opacity: 0.5, cursor: "not-allowed" } : {}) }}
+                title={locked ? t("scene3d.values.plugin.noEmbed") : t(`scene3d.displayMode.${m}.hint`)}
                 onClick={() => setObjectDisplayMode(selected.id, m)}
               >
                 {t(`scene3d.displayMode.${m}`)}
               </button>
-            ))}
+              );
+            })}
           </div>
           <div style={modeRow}>
             <span style={modeLabel}>{t("scene3d.representation")}</span>
