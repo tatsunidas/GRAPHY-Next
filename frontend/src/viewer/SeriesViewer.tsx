@@ -1218,6 +1218,7 @@ export function SeriesViewer({
           sopInstanceUid: sop,
           seriesInstanceUid: k.seriesUid,
           frame0: frameOfImageId(id),
+          instanceNumber: inst?.instanceNumber ?? null,
           label: t("report.keyImages.instance", { number: inst?.instanceNumber ?? "?" }),
         };
       },
