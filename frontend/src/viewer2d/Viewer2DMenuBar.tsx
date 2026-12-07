@@ -419,6 +419,7 @@ export function Viewer2DMenuBar({
       items: [
         // ROI は面（楕円・円・矩形・ポリゴン・フリーハンド）・線（ポリゴンライン・フリーライン）・点。
         // 計測（長さ・角度など）は「計測」メニュー。計測はマスクにも RTSTRUCT にもならない。
+        { label: t("viewer2d.roi.range"), onClick: () => actions.setTool(TOOL_IDS.roiRange), checked: activeTool === TOOL_IDS.roiRange },
         { label: t("viewer2d.roi.ellipse"), onClick: () => actions.setTool(TOOL_IDS.ellipse), checked: activeTool === TOOL_IDS.ellipse },
         { label: t("viewer2d.roi.circle"), onClick: () => actions.setTool(TOOL_IDS.circle), checked: activeTool === TOOL_IDS.circle },
         { label: t("viewer2d.roi.rect"), onClick: () => actions.setTool(TOOL_IDS.rect), checked: activeTool === TOOL_IDS.rect },
