@@ -44,6 +44,53 @@ export function readTransform(vp: Types.IStackViewport): ViewTransform {
 }
 
 /**
+ * ViewPresentation が再適用してよい有限値か。cornerstone の setViewPresentation は NaN の zoom を
+ * そのまま setZoom に通すので、一度 NaN を保存すると再適用のたびにカメラが壊れ直る。
+ */
+export function isFinitePresentation(p: {
+  zoom?: number;
+  pan?: number[];
+  rotation?: number;
+} | null | undefined): boolean {
+  if (!p) return false;
+  if (p.zoom !== undefined && !(Number.isFinite(p.zoom) && p.zoom > 0)) return false;
+  if (p.pan !== undefined && !p.pan.every((v) => Number.isFinite(v))) return false;
+  if (p.rotation !== undefined && !Number.isFinite(p.rotation)) return false;
+  return true;
+}
+
+/** 描画面の寸法が正か。0×0 で resetCamera すると aspect が 0/0 = NaN になり parallelScale が壊れる。 */
+export function hasDrawableSize(vp: { sWidth?: number; sHeight?: number }): boolean {
+  return Number.isFinite(vp.sWidth) && Number.isFinite(vp.sHeight) && (vp.sWidth ?? 0) > 0 && (vp.sHeight ?? 0) > 0;
+}
+
+/** カメラの parallelScale が有限で正か。 */
+export function hasFiniteScale(vp: Types.IStackViewport): boolean {
+  const ps = (vp.getCamera() as { parallelScale?: number })?.parallelScale;
+  return typeof ps === "number" && Number.isFinite(ps) && ps > 0;
+}
+
+/**
+ * リサイズ後に 1 ビューポートを再 Fit し、退避した表示状態を重ねる（scheduleEngineResize の 1 件分）。
+ * 寸法 0 なら何もしない（NaN を作らない）。退避が非有限なら再適用せず Fit のままにする。
+ * 再適用後に scale が NaN・暴走（Fit の 50 倍／1/50 超）なら Fit に戻す。
+ */
+export function refitWithPresentation(
+  vp: Types.IStackViewport,
+  pres: ReturnType<Types.IStackViewport["getViewPresentation"]> | null,
+): void {
+  if (!hasDrawableSize(vp as unknown as { sWidth?: number; sHeight?: number })) return;
+  vp.resetCamera(); // 現在の要素サイズへフィット（＝Fit 基準を更新）
+  const fitScale = vp.getCamera().parallelScale ?? 0;
+  if (isFinitePresentation(pres)) {
+    try { vp.setViewPresentation(pres!); } catch { /* 相対 zoom/pan/rotation/flip を再適用 */ }
+  }
+  const afterScale = vp.getCamera().parallelScale ?? 0;
+  const runaway = fitScale > 0 && afterScale > 0 && (afterScale > fitScale * 50 || afterScale < fitScale / 50);
+  if (!Number.isFinite(afterScale) || runaway) vp.resetCamera();
+}
+
+/**
  * 部分更新を現在状態にマージして適用する。
  *
  * <p>flip は `setViewPresentation` 経由だと <b>OFF にできない</b>（Cornerstone の既知挙動:
