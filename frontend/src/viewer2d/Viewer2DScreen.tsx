@@ -77,7 +77,7 @@ import { installRoiRevealReceiver } from "../viewer/roiRevealBridge";
 import { MaxSectionDialog } from "./MaxSectionDialog";
 import { frameOfImageId, sopFromImageId } from "../viewer/imageId";
 import { derivePatientKey } from "../viewer/patientKey";
-import { getFocusedTile } from "../viewer/focusedTile";
+import { getFocusedTile, noteFocusedTile } from "../viewer/focusedTile";
 import { VIEW_MODE_KEY, parseViewMode, type ViewMode } from "./viewMode";
 import { SCALE_BAR_KEY, parseScaleBarSetting, serializeScaleBarSetting } from "../viewer/valueScaleBar";
 import {
@@ -1838,8 +1838,8 @@ function TileGrid({
   // 開き終わる前に「見せて」を送ると受け手がおらず黙って消える（SeriesViewer のスタックも未構築のことがある）ので、
   // 表示中の画像が狙いの SOP・フレームになるまで送り直す（最長 KEY_OPEN_TIMEOUT_MS）。
   const keyJumpBusy = useRef(false);
-  const keyJumpLatest = useRef({ onInsertAdjacent, onToggleSolo, soloTileId, notify, t });
-  keyJumpLatest.current = { onInsertAdjacent, onToggleSolo, soloTileId, notify, t };
+  const keyJumpLatest = useRef({ onInsertAdjacent, onToggleSolo, soloTileId, hasSelection: selectedIds.size > 0, notify, t });
+  keyJumpLatest.current = { onInsertAdjacent, onToggleSolo, soloTileId, hasSelection: selectedIds.size > 0, notify, t };
   const goKeySeries = useCallback(async (tile: Tile, dir: 1 | -1) => {
     if (keyJumpBusy.current) return;
     keyJumpBusy.current = true;
@@ -1862,7 +1862,11 @@ function TileGrid({
         target = { id: tileIdFor(studyUid, nextUid) } as Tile;
       }
       const tileId = target.id;
-      setSelectedIds(new Set([tileId]));
+      // 以降の ] [ K の宛先を移った先のタイルにする（宛先は resolveRoiEditTarget: 選択が 1 つ → 最後に触ったタイル）。
+      // 選択があるときだけ選択を移す（選択が無い利用者に、新しく選択状態を作らない）。
+      noteFocusedTile(tileId);
+      setFocusedTileId(tileId);
+      if (keyJumpLatest.current.hasSelection) setSelectedIds(new Set([tileId]));
       const solo = keyJumpLatest.current.soloTileId;
       if (solo && solo !== tileId) keyJumpLatest.current.onToggleSolo(pk, tileId);
       const frame0 = key.frameNumber == null ? null : key.frameNumber - 1;
@@ -2821,10 +2825,12 @@ function TileGrid({
         void copyTileImageAsking(tid, t);
       },
       // キー画像: 対象（選択→無ければ先頭）タイルの表示中の画像を、スタディの下書きレポートへ登録／解除する。
+      // 宛先は ROI の貼り付けと同じ規則（選択が 1 つ／タイルが 1 つ／最後に触ったタイル）。`resolveTargets()[0]` だと、
+      // 選択なしのとき全タイルの先頭＝常に 1 枚目のタイルに効いてしまい、2 枚目以降のシリーズに登録できない。
       toggleKeyImage: () => {
-        const tid = resolveTargets()[0];
+        const tid = resolveRoiEditTarget();
         const tile = patient.tiles.find((tl) => tl.id === tid);
-        if (!tid || !tile) return;
+        if (!tid || !tile) { notify(t("keyImage.pickTile")); return; }
         const ref = getSeriesCommands(tid)?.currentKeyRef() ?? null;
         if (!ref) { notify(t("keyImage.unavailable")); return; }
         void toggleKeyImage(tile.study, ref).then((r) => {
@@ -2835,9 +2841,9 @@ function TileGrid({
         });
       },
       goKeyImage: (dir) => {
-        const tid = resolveTargets()[0];
+        const tid = resolveRoiEditTarget();
         const tile = tid ? tilesRef.current.find((tl) => tl.id === tid) : undefined;
-        if (!tid || !tile) return;
+        if (!tid || !tile) { notify(t("keyImage.pickTile")); return; }
         const r = getSeriesCommands(tid)?.goToKeyImage(dir);
         if (!r || r === "moved") return;
         if (r === "unavailable") { notify(t("keyImage.unavailable")); return; }

@@ -3769,6 +3769,7 @@ export const en: Record<string, string> = {
   "keyImage.unavailable": "Key images are not available in this view (video, reformat, or ThickSlab).",
   "keyImage.none": "This study has no key images.",
   "keyImage.noNext": "No more key images ahead.",
+  "keyImage.pickTile": "Click the tile (its image or header) you want to use for key images.",
   "keyImage.movedSeries": "Key image: moved to series {{name}}.",
   "keyImage.openTimeout": "Opening the next series is taking too long. Please try again.",
   "keyImage.noPrev": "No more key images behind.",
