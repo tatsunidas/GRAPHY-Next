@@ -41,6 +41,8 @@ import { emitSeriesRefresh } from "../viewer/viewerRefresh";
 import { exportRoisAsGsps } from "../viewer/gspsExport";
 import { emitDbChanged } from "../dbEvents";
 import { combineRois, splitMask, roiToMask, withTempMask, isAreaRoi, resolveRoiStack, type BoolOp, type RoiOperand, type SplitConnectivity } from "../viewer/roiBooleanOps";
+import { MorphologyDialog } from "./MorphologyDialog";
+import type { MorphTarget } from "../viewer/roiMorphology";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
 import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow } from "../viewer/roiRows";
 import { sphereFromCircleRoi, createSphere3DFromCircleRoi, bakeSphere3D, splitMaskToSlices, maskVolumeStats, maskSliceSummary, type MaskVolumeStats, type MaskSliceSummary } from "../viewer/roi3d";
@@ -179,6 +181,7 @@ export function RoiManagerPanel({
   const [spheres, setSpheres] = useState<Sphere3D[]>([]);
   // Split の 3D 連結性（6=面/18=面+辺/26=全て）。既定 26＝斜め接続もつなぎ過分割を抑える。
   const [splitConn, setSplitConn] = useState<SplitConnectivity>(26);
+  const [morph, setMorph] = useState<{ target: MorphTarget; name: string; viewportIds: string[] } | null>(null);
   // マスク行の初期値（環境設定 viewer.maskFillOpacity / maskOutlineWidth に追従）。
   const [maskDefaults, setMaskDefaults] = useState({ fillOpacity: 0.5, outlineWidth: 1 });
   useEffect(() => {
@@ -1368,12 +1371,35 @@ export function RoiManagerPanel({
           <button onClick={() => runCombine("and")} disabled={busy || operands.length < 2} style={opBtn} title={t("roiMgr.opAnd")}>AND</button>
           <button onClick={() => runCombine("xor")} disabled={busy || operands.length < 2} style={opBtn} title={t("roiMgr.opXor")}>XOR</button>
           <button onClick={runSplit} disabled={busy || operands.length !== 1 || operands[0].kind !== "painted"} style={opBtn} title={t("roiMgr.opSplit")}>{t("roiMgr.split")}</button>
+          <button
+            onClick={() => {
+              const r = selectedRows[0];
+              if (r?.rowKind !== "painted") return;
+              setMorph({ target: { maskId: r.maskId, segIndex: segFilterOf(r), writeIndex: r.segIndex }, name: r.name, viewportIds: viewportsForOperands(operands) });
+            }}
+            disabled={busy || operands.length !== 1 || operands[0].kind !== "painted"}
+            style={opBtn} title={t("roiMgr.opMorph")} data-testid="roi-mgr-morph"
+          >{t("roiMgr.morph")}</button>
           <select value={splitConn} onChange={(e) => setSplitConn(Number(e.target.value) as SplitConnectivity)} title={t("roiMgr.splitConn")} style={{ ...opBtn, padding: "2px 4px" }}>
             <option value={26}>26</option>
             <option value={18}>18</option>
             <option value={6}>6</option>
           </select>
         </div>
+      )}
+
+      {morph && (
+        <MorphologyDialog
+          {...morph}
+          onDone={(segId) => {
+            if (segId !== morph.target.maskId) {
+              setSelected(new Set());
+              activateMask(segId);
+            }
+            refresh();
+          }}
+          onClose={() => setMorph(null)}
+        />
       )}
 
       <div style={section} title={t("roiMgr.measuresNote")}>{t("roiMgr.measures")} ({measureOnly.length})</div>

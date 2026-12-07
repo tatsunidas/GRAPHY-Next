@@ -40,7 +40,7 @@ function img(id: string): any {
 }
 
 /** Mask の labelmap/ソース imageId 列を取得（取得不能なら null）。 */
-function readMask(segId: string): MaskData | null {
+export function readMask(segId: string): MaskData | null {
   let labelmapIds: string[];
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
