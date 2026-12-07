@@ -24,6 +24,7 @@ import {
 import { CONTOUR_TOOL_NAMES } from "./roiContourTools";
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
 import { CROSS_POINT_TOOL_NAME } from "./crossPointTool";
+import { ROI_RANGE_TOOL_NAME } from "./roiRangeSelect";
 
 /** 消しゴムの合成ツール ID（BrushTool の ERASE ストラテジに対応する内部値）。 */
 export const ERASER_TOOL_ID = "__graphy_eraser__";
@@ -80,4 +81,5 @@ export const TOOL_IDS = {
   scissors: SCISSORS_TOOL_ID,
   /** 3D ポイント（指した点を同じ患者・座標系の全 2D タイルに示す。ROI ではない）。 */
   crossPoint: CROSS_POINT_TOOL_NAME,
+  roiRange: ROI_RANGE_TOOL_NAME,
 } as const;
