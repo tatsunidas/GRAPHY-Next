@@ -18,6 +18,7 @@ import {
   annotation as csAnnotation,
   segmentation as csSeg,
   Enums as csToolsEnums,
+  utilities as csToolsUtilities,
 } from "@cornerstonejs/tools";
 import { ENGINE_ID } from "../viewer/Viewer2D";
 import { formatScope, getRoiMaskMeta, setRoiMaskMeta, deleteRoiMaskMeta, subscribeRoiMaskStore, getSegEditTarget, getMaskSegments } from "../viewer/roiMaskStore";
@@ -60,13 +61,27 @@ import { NumField } from "./WandDialog";
 import { formatNumber, valueUnitLabel } from "../viewer/roiStatsText";
 import { meanTimesVolumeLabelKey } from "../viewer/maskStatsCore";
 import { EyeIcon } from "./EyeIcon";
+import { FillToggle } from "./FillToggle";
+import { installRoiFill, roiFillOpacity } from "../viewer/roiFill";
 import { foldKey, toggleFold, type FoldList } from "./roiFold";
 
 const LABELMAP = csToolsEnums.SegmentationRepresentations.Labelmap;
 
-/** 全ビューポートを再描画（スタイル変更の即時反映）。 */
+/**
+ * 全ビューポートを再描画（スタイル変更の即時反映）。画像の再描画だけでは、図形 ROI（SVG の層）と塗り ROI の見た目は
+ * 変わらない（スタイルの書き込みは再描画を起こさない）ので、注釈と塗りの再描画も指示する。
+ */
 function renderAll(): void {
-  try { getRenderingEngine(ENGINE_ID)?.render(); } catch { /* ignore */ }
+  try {
+    const engine = getRenderingEngine(ENGINE_ID);
+    if (!engine) return;
+    engine.render();
+    const ids = engine.getViewports().map((v) => v.id);
+    csToolsUtilities.triggerAnnotationRenderForViewportIds(ids);
+    for (const id of ids) csToolsUtilities.segmentation.triggerSegmentationRender(id);
+  } catch {
+    /* ignore */
+  }
 }
 
 /** #rrggbb → "rgb(r,g,b)"。 */
@@ -669,6 +684,15 @@ export function RoiManagerPanel({
       refresh();
     }
   };
+  // 塗りつぶしの今の状態は、実際のスタイルから読む（行が作り直されてもボタンと画像がずれない）。
+  const maskFilled = (maskId: string, segIndex: number): boolean => {
+    try {
+      const st = csSeg.segmentationStyle.getStyle({ type: LABELMAP, segmentationId: maskId, segmentIndex: segIndex }) as { renderFill?: boolean } | undefined;
+      return st?.renderFill !== false;
+    } catch {
+      return true;
+    }
+  };
   // 塗りの ROI の不透明度・塗りは segment 単位。輪郭の太さは Cornerstone がマスク単位でしか持てない。
   const setSegmentStyle = (maskId: string, segIndex: number, style: { fillAlpha?: number; renderFill?: boolean }) => {
     try {
@@ -786,7 +810,8 @@ export function RoiManagerPanel({
         <span style={lineBreak} />
         <input type="color" defaultValue="#ffff00" onClick={(e) => e.stopPropagation()} onChange={(e) => setRoiStyle(r.uid, { color: hexToRgb(e.target.value) })} title={t("roiMgr.color")} style={colorInput} />
         <input type="number" min={1} max={10} defaultValue={1} onClick={(e) => e.stopPropagation()} onChange={(e) => setRoiStyle(r.uid, { lineWidth: String(e.target.value) })} title={t("roiMgr.lineWidth")} style={numInput} />
-        <input type="checkbox" onClick={(e) => e.stopPropagation()} onChange={(e) => setRoiStyle(r.uid, { fillOpacity: e.target.checked ? 0.3 : 0 })} title={t("roiMgr.fill")} />
+        {/* 塗れるのは閉じた面だけ（開いた線・点には出さない） */}
+        {r.kind === "area" && <FillToggle value={roiFillOpacity(r.uid) > 0} title={t("roiMgr.fill")} onChange={(on) => { installRoiFill(); setRoiStyle(r.uid, { fillOpacity: on ? 0.3 : 0 }); }} />}
         {r.scope && <button onClick={(e) => { e.stopPropagation(); toggleScopeZ(r.uid); }} style={scopeChip} title={t("roiMgr.scopeToggle")}>{r.scope}</button>}
         {isAreaRoi(r.tool) && <button onClick={(e) => { e.stopPropagation(); runRoiToMask(r.uid); }} disabled={busy} style={editBtn} title={t("roiMgr.toMask")}>▦</button>}
         {r.kind === "area" && (
@@ -949,7 +974,7 @@ export function RoiManagerPanel({
             style={{ width: 56 }} title={t("roiMgr.opacity")}
           />
           <input type="number" min={0} max={10} defaultValue={maskDefaults.outlineWidth} onChange={(e) => setMaskOutline(r.maskId, Number(e.target.value))} title={t("roiMgr.lineWidth")} style={numInput} />
-          <input type="checkbox" defaultChecked onChange={(e) => setSegmentStyle(r.maskId, r.segIndex, { renderFill: e.target.checked })} title={t("roiMgr.fill")} />
+          <FillToggle value={maskFilled(r.maskId, r.segIndex)} title={t("roiMgr.fill")} onChange={(on) => setSegmentStyle(r.maskId, r.segIndex, { renderFill: on })} />
           {/* 範囲は中身（塗ったスライス）で決まる。メタを書き換えても中身は変わらないので押せない表示にする */}
           {r.scope && <span style={scopeChipStatic} title={t("roiMgr.scopeToggleMask")} data-testid="mask-scope">{r.scope}</span>}
         </div>

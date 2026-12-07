@@ -1533,6 +1533,7 @@ export const ja: Record<string, string> = {
   "viewer2d.roi.freehand": "フリーハンド ROI（閉）",
   "viewer2d.roi.polyline": "ポリゴンライン（開）",
   "viewer2d.roi.freeLine": "フリーライン（開）",
+  "viewer2d.roi.sculptor": "輪郭を押し整え",
   "viewer2d.roi.splineFit": "スプライン Fit（選択中の ROI）",
   "viewer2d.roi.splineFit.noTarget": "スプライン Fit を適用できる ROI が選択されていません（ポリゴン ROI / ポリゴンラインを選んでください）。",
   "viewer2d.roi.splineFit.applied": "スプライン Fit を適用しました（{{count}} 件）。",

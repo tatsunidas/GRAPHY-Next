@@ -48,6 +48,7 @@ import {
   LabelTool,
   ArrowAnnotateTool,
   PlanarFreehandROITool,
+  SculptorTool,
   BrushTool,
   PaintFillTool,
   RegionSegmentTool,
@@ -190,6 +191,8 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       addTool(PolylineRoiTool);
       addTool(FreehandRoiTool);
       addTool(FreeLineRoiTool);
+      // 輪郭の押し整え（上流の SculptorTool。対象はフリーハンド・フリーライン。viewer/roiContourTools.ts）。
+      addTool(SculptorTool);
       addTool(PointRoiTool);
       // セグメンテーション（Mask）編集: ROI ブラシ/消しゴム（2D 円 / 3D 球ストラテジ）。
       addTool(BrushTool);
