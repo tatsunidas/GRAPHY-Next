@@ -554,7 +554,7 @@ public class DerivedSeriesService {
             try (DicomOutputStream dos = new DicomOutputStream(tmp.toFile())) {
                 dos.writeDataset(fmi, attrs);
             }
-            storage.ingest(tmp); // 成功時 tmp は正規パスへ移動
+            storage.ingest(tmp, true); // 成功時 tmp は正規パスへ移動
             consumed = true;
         } finally {
             if (!consumed) {
