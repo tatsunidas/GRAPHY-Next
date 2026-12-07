@@ -31,6 +31,7 @@ import { hasPlaneMetadata } from "./segMetadata";
 import { nextDefaultRoiNumber } from "./roiRows";
 import { tOutsideReact } from "../i18n/i18n";
 import { isEditAllowedOnViewport } from "./editTargetGate";
+import { getRoiDefaultName } from "./roiDefaultName";
 
 const LABELMAP = csToolsEnums.SegmentationRepresentations.Labelmap;
 
@@ -147,7 +148,8 @@ async function createStackSeg(viewportId: string, sourceImageIds: string[], stac
   const existing = (
     ((csSeg.state as unknown as { getSegmentations?: () => { segmentationId: string }[] }).getSegmentations?.() ?? [])
   ).map((s) => getRoiMaskMeta(s.segmentationId)?.label);
-  const defaultName = tOutsideReact("roi.defaultName", { n: nextDefaultRoiNumber(existing) });
+  // 設定の既定名があればそれ（連番なし＝複数のスライスに描いた輪郭が同名になる）。空なら従来どおり「ROI n」。
+  const defaultName = getRoiDefaultName() || tOutsideReact("roi.defaultName", { n: nextDefaultRoiNumber(existing) });
   const meta: Parameters<typeof setRoiMaskMeta>[1] = { segments: [1], label: defaultName, segmentLabels: { "1": defaultName } };
   if (ctx) {
     const sc = { studyUid: ctx.studyUid, seriesUid: ctx.seriesUid, z: "all" as const, c: ctx.c, t: ctx.t };

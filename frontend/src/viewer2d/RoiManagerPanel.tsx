@@ -33,6 +33,8 @@ import { emitToast } from "../viewer/toast";
 import { isRoiLocked, setRoiLocked } from "../viewer/roiLock";
 import { planDelete, sameNameRows } from "../viewer/roiBulkDelete";
 import { RoiBulkBar } from "./RoiBulkBar";
+import { RoiRenameDialog } from "./RoiRenameDialog";
+import { planRename } from "../viewer/roiRename";
 import { ToolIcon } from "../icons/ToolIcon";
 import { TOOL_IDS } from "../viewer/toolIds";
 import { emitSeriesRefresh } from "../viewer/viewerRefresh";
@@ -143,6 +145,7 @@ export function RoiManagerPanel({
   const fusionMeasure = useFusionMeasure();
   const [model, setModel] = useState<RoiPanelModel>({ rois: [], measures: [] });
   const [editId, setEditId] = useState<string | null>(null);
+  const [renameOpen, setRenameOpen] = useState(false);
   // 計測結果ダイアログ。null=閉。{focus} は開いた直後に詳細を出す ROI（ヘッダから開くと未指定）。
   // section は一覧の見出し（患者 `p:<患者>` / シリーズ `s:<患者>|<シリーズ>`）。指定があればその見出し配下の ROI だけを集計する。
   const [statsOpen, setStatsOpen] = useState<{ focus?: string; section?: string } | null>(null);
@@ -717,6 +720,11 @@ export function RoiManagerPanel({
     setFocusedRoi(uid); onRevealRoi?.(uid);
   };
   const renameAnnotation = (uid: string, value: string) => setRoiMaskMeta(uid, { label: value });
+  const renamePainted = (r: PaintedRoiRow, value: string) => {
+    const cur = getRoiMaskMeta(r.maskId)?.segmentLabels ?? {};
+    // segment が 1 つだけなら、✎ 属性編集や SEG 書き出しが見る `label` も同じ名前にそろえる。
+    setRoiMaskMeta(r.maskId, { segmentLabels: { ...cur, [String(r.segIndex)]: value }, ...(r.single ? { label: value } : {}) });
+  };
   const annotationBasics = (r: { uid: string; tool: string; visible: boolean; locked: boolean }) => (
     <>
       <button onClick={(e) => { e.stopPropagation(); toggleRoi(r.uid, !r.visible); }} style={eyeBtn} title={t("roiMgr.visible")} data-testid="roi-row-visible"><EyeIcon open={r.visible} /></button>
@@ -835,11 +843,11 @@ export function RoiManagerPanel({
       data-roi-uid={m.uid}
     >
       {annotationBasics(m)}
-      <input
-        type="text" style={nameInRow} title={getRoiMaskMeta(m.uid)?.label || m.tool}
-        defaultValue={getRoiMaskMeta(m.uid)?.label ?? m.tool}
+      <SyncedNameInput
+        style={nameInRow} title={getRoiMaskMeta(m.uid)?.label || m.tool}
+        value={getRoiMaskMeta(m.uid)?.label ?? m.tool}
         onClick={(e) => e.stopPropagation()}
-        onChange={(e) => renameAnnotation(m.uid, e.target.value)}
+        onValueChange={(v) => renameAnnotation(m.uid, v)}
       />
       <span style={lineBreak} />
       <input type="color" defaultValue="#ffff00" onClick={(e) => e.stopPropagation()} onChange={(e) => setRoiStyle(m.uid, { color: hexToRgb(e.target.value) })} title={t("roiMgr.color")} style={colorInput} />
@@ -890,11 +898,7 @@ export function RoiManagerPanel({
     const isActive = target.segmentationId === r.maskId && target.segmentIndex === r.segIndex;
     const col = segColorHex(r.maskId, r.segIndex);
     const st = stats[r.key];
-    const rename = (value: string) => {
-      const cur = getRoiMaskMeta(r.maskId)?.segmentLabels ?? {};
-      // segment が 1 つだけなら、✎ 属性編集や SEG 書き出しが見る `label` も同じ名前にそろえる。
-      setRoiMaskMeta(r.maskId, { segmentLabels: { ...cur, [String(r.segIndex)]: value }, ...(r.single ? { label: value } : {}) });
-    };
+    const rename = (value: string) => renamePainted(r, value);
     return (
       <div
         key={r.key}
@@ -1003,7 +1007,7 @@ export function RoiManagerPanel({
         <button onClick={() => updateSphere3D(s.id, { visible: !s.visible })} style={eyeBtn} title={t("roiMgr.visible")} data-testid="roi-row-visible"><EyeIcon open={s.visible} /></button>
         <input type="checkbox" checked={selected.has(s.id)} onChange={() => toggleSelect(s.id)} title={t("roiMgr.select")} data-testid="roi-row-select" />
         <span title={t("roiMgr.iconSphere")} style={{ color: s.color }}>◍</span>
-        <input type="text" style={name} defaultValue={s.label ?? "Sphere"} onChange={(e) => updateSphere3D(s.id, { label: e.target.value })} />
+        <SyncedNameInput style={name} value={s.label ?? "Sphere"} onValueChange={(v) => updateSphere3D(s.id, { label: v })} />
         <input type="color" defaultValue={s.color} onChange={(e) => updateSphere3D(s.id, { color: e.target.value })} title={t("roiMgr.color")} style={colorInput} />
         <input type="number" min={0.1} step={0.5} defaultValue={Number(s.radiusMm.toFixed(1))} onChange={(e) => { const v = Number(e.target.value); if (v > 0) updateSphere3D(s.id, { radiusMm: v }); }} title={t("roiMgr.radiusMm")} style={numInput} data-testid="sphere-radius" />
         <span style={{ color: "#9aa6b2", fontSize: 10 }}>mm</span>
@@ -1126,6 +1130,27 @@ export function RoiManagerPanel({
   const deleteSelectedRows = () => {
     const b = bulkSelected();
     deleteRows(b.rois, b.measures, (n) => t("roiMgr.bulk.deleteConfirm", { n }));
+  };
+  // 名前の一括変更: 表示順（ROI → 計測）に並べて、行の種類ごとの既存の書き込みへ流す。計測の文字（text）の行も名前を持つので含める。
+  const renameRows = (name: string, numbered: boolean) => {
+    const b = bulkSelected();
+    const targets: Array<{ key: string; row: RoiRow | MeasureRow }> = [
+      ...b.rois.map((r) => ({ key: r.key, row: r as RoiRow | MeasureRow })),
+      ...b.measures.map((m) => ({ key: m.key, row: m as RoiRow | MeasureRow })),
+    ];
+    const plan = planRename(targets, name, numbered);
+    const byKey = new Map(targets.map((x) => [x.key, x.row]));
+    for (const { key, name: nm } of plan) {
+      const r = byKey.get(key)!;
+      if ("rowKind" in r) {
+        if (r.rowKind === "shape") renameAnnotation(r.uid, nm);
+        else if (r.rowKind === "painted") renamePainted(r, nm);
+        else updateSphere3D(r.id, { label: nm });
+      } else renameAnnotation(r.uid, nm);
+    }
+    setRenameOpen(false);
+    refresh();
+    emitToast(t("roiMgr.bulk.renamed", { n: plan.length }));
   };
   const rowName = (r: RoiRow | MeasureRow): string =>
     "rowKind" in r
@@ -1321,7 +1346,7 @@ export function RoiManagerPanel({
       </div>
       <div style={{ ...row, justifyContent: "flex-start" }}>
         <button onClick={makeGroup} disabled={selectedMembers.length < 2} style={editBtn} title={t("roiMgr.group.make")} data-testid="roi-group-make">🗂 {t("roiMgr.groupPrefix")} ({selectedMembers.length})</button>
-        <RoiBulkBar selectedCount={bulkCount} canSelectSameName={sameNameBase !== null} onSelectSameName={selectSameName} onDeleteSelected={deleteSelectedRows} />
+        <RoiBulkBar selectedCount={bulkCount} canSelectSameName={sameNameBase !== null} onSelectSameName={selectSameName} onDeleteSelected={deleteSelectedRows} onRenameSelected={() => setRenameOpen(true)} />
       </div>
       {model.rois.length === 0 && <div style={empty}>{t("roiMgr.empty")}</div>}
       {renderGrouped<RoiRow>(
@@ -1362,6 +1387,7 @@ export function RoiManagerPanel({
       )}
 
       <div style={note}>{t("roiMgr.m1note")}</div>
+      {renameOpen && <RoiRenameDialog count={bulkCount} onApply={renameRows} onClose={() => setRenameOpen(false)} />}
       {editId && <RoiMetaEditDialog itemId={editId} onClose={() => { setEditId(null); refresh(); }} />}
       {statsOpen && (
         <RoiStatsDialog
