@@ -263,21 +263,26 @@ public class DicomController {
                     org.springframework.http.HttpStatus.BAD_REQUEST, "transferSyntax が不正です: " + req.transferSyntax());
         }
         var options = new DicomSendService.Options(policy, req.keyImagesOnly(),
-                req.includeKeyObject() == null || req.includeKeyObject());
+                req.includeKeyObject() == null || req.includeKeyObject(),
+                req.includeDraftKeyImages() == null || req.includeDraftKeyImages());
         try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(
                 selections.stream().map(DicomSendService.Selection::studyUid).toList())) {
             return send.send(selections, req.host(), req.port(), req.calledAet(), callingAet, req.tls(), options);
         }
     }
 
-    /** 「キー画像のみ」送信が使えるか: スタディの確定済みレポートが参照するキー画像の数と、KO の数。 */
+    /**
+     * 「キー画像のみ」送信が使えるか: スタディのレポート（確定済み＋既定では下書き）が参照するキー画像の数と、
+     * KO の数、特定フレームを指すキー画像の数（インスタンス全体を送るので利用者へ注記する）。
+     */
     @GetMapping("/send/key-images")
-    public KeyImageAvailability sendKeyImages(@org.springframework.web.bind.annotation.RequestParam String studyUid) {
-        var ki = send.sendableKeyImages(studyUid);
-        return new KeyImageAvailability(ki.imageSopUids().size(), ki.koSopUids().size());
+    public KeyImageAvailability sendKeyImages(@org.springframework.web.bind.annotation.RequestParam String studyUid,
+                                              @org.springframework.web.bind.annotation.RequestParam(defaultValue = "true") boolean includeDraft) {
+        var ki = send.sendableKeyImages(studyUid, includeDraft);
+        return new KeyImageAvailability(ki.imageSopUids().size(), ki.koSopUids().size(), ki.frameRefSopUids().size());
     }
 
-    public record KeyImageAvailability(int keyImages, int keyObjects) {
+    public record KeyImageAvailability(int keyImages, int keyObjects, int frameRefs) {
     }
 
     public record EchoRequest(String host, int port, String calledAet, String callingAet, boolean tls) {
@@ -298,7 +303,7 @@ public class DicomController {
 
     public record SendRequest(List<SendSelection> selections, String host, int port, String calledAet,
                               String callingAet, boolean tls, String transferSyntax, boolean keyImagesOnly,
-                              Boolean includeKeyObject) {
+                              Boolean includeKeyObject, Boolean includeDraftKeyImages) {
     }
 
     public record ProbeRunRequest(String stepId, String host, int port, String calledAet, boolean tls,

@@ -5,6 +5,7 @@
 package com.vis.graphynext.export;
 
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -26,9 +27,11 @@ public class ExportJobController {
                              String destination) {}
 
     private final ExportJobService service;
+    private final ExportService export;
 
-    public ExportJobController(ExportJobService service) {
+    public ExportJobController(ExportJobService service, ExportService export) {
         this.service = service;
+        this.export = export;
     }
 
     @PostMapping
@@ -36,6 +39,11 @@ public class ExportJobController {
         if (req == null || req.selections() == null || req.selections().isEmpty()
                 || req.selections().stream().allMatch(s -> s == null || s.seriesUids() == null || s.seriesUids().isEmpty())) {
             return ResponseEntity.badRequest().build();
+        }
+        // 書き出す前に 0 件を弾く（0 件でも「正常な空の出力」ができてしまうのを防ぐ。件数はヘッダでも返す）。
+        long total = export.countInstances(req.selections());
+        if (total == 0) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).header("X-Export-Count", "0").build();
         }
         try {
             return ResponseEntity.ok(service.submit(req.selections(), req.includePortableViewer(), req.zip(), req.destination()));

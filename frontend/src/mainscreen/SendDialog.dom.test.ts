@@ -23,7 +23,8 @@ const STUDY_B = { ...STUDY, studyInstanceUid: "1.2.4", patientId: "P2", patientN
 
 let host: HTMLElement;
 let root: Root;
-let posted: { selections: { studyUid: string; seriesUids: string[] }[] } | null = null;
+let posted: { selections: { studyUid: string; seriesUids: string[] }[]; keyImagesOnly?: boolean } | null = null;
+let frameRefs = 0;
 
 const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code, headers: { "content-type": "application/json" } });
 function fakeHost(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -35,7 +36,7 @@ function fakeHost(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
       { seriesInstanceUid: `${url.pathname.split("/")[3]}.2`, modality: "CT", seriesNumber: 2, seriesDescription: "b", numberOfInstances: 1 },
     ]));
   if (url.pathname === "/api/dicom/remote-aes") return Promise.resolve(json([{ aeTitle: "DEST", host: "127.0.0.1", port: 11112, tls: false }]));
-  if (url.pathname === "/api/dicom/send/key-images") return Promise.resolve(json({ keyImages: 0, keyObjects: 0 }));
+  if (url.pathname === "/api/dicom/send/key-images") return Promise.resolve(json(frameRefs > 0 ? { keyImages: 2, keyObjects: 0, frameRefs } : { keyImages: 0, keyObjects: 0, frameRefs: 0 }));
   if (url.pathname === "/api/dicom/send" && init?.method === "POST") {
     posted = JSON.parse(String(init.body));
     return Promise.resolve(json({ total: 1, sent: 1, failed: 0, messages: [] }));
@@ -55,6 +56,7 @@ const run = async () => {
 
 beforeEach(() => {
   posted = null;
+  frameRefs = 0;
   vi.stubGlobal("fetch", fakeHost);
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -100,5 +102,19 @@ describe("SendDialog の対象", () => {
     expect(host.textContent).toContain("Target — studies: 1 / series: 1");
     await run();
     expect(posted?.selections).toEqual([{ studyUid: "1.2.3", seriesUids: ["1.2.3.2"] }]);
+  });
+
+  it("キー画像のみ: フレーム指定のキー画像があると、全体を送る注記が出る（無ければ出ない）", async () => {
+    frameRefs = 1;
+    await render([STUDY]);
+    await flush();
+    expect(host.querySelector('[data-testid="send-key-frame-note"]')).toBeNull(); // OFF の間は出ない
+    const box = Array.from(host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
+      .find((b) => b.closest("label")?.textContent?.includes("key images only"))!;
+    expect(box.disabled).toBe(false);
+    await act(async () => { box.click(); });
+    expect(host.querySelector('[data-testid="send-key-frame-note"]')?.textContent).toContain("(1)");
+    await run();
+    expect(posted?.keyImagesOnly).toBe(true);
   });
 });

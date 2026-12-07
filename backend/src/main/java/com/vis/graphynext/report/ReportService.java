@@ -214,8 +214,7 @@ public class ReportService {
     }
 
     /**
-     * DICOM 送信の「キー画像のみ」用: スタディの確定済み（FINAL／ADDENDUM）レポートが参照するキー画像と KO。
-     * 下書きは含めない（KO はまだ作られておらず、参照も編集中）。
+     * 「キー画像のみ」の送信・書き出し用: スタディのレポートが参照するキー画像と KO。
      *
      * @param imageSopUids    キー画像の SOP Instance UID（重複なし、レポートの並び順）
      * @param frameRefSopUids imageSopUids のうち、特定フレームを指すもの（インスタンス全体を送るので、利用者へ注記する）
@@ -224,26 +223,55 @@ public class ReportService {
     public record SendableKeyImages(List<String> imageSopUids, List<String> frameRefSopUids, List<String> koSopUids) {
     }
 
+    /** SOP Instance UID とそのシリーズ（書き出しがシリーズ単位で引くために要る）。 */
+    public record SopSeries(String sop, String series) {
+    }
+
+    /** {@link SendableKeyImages} にシリーズ UID を添えたもの（書き出しダイアログ用）。 */
+    public record KeyImageSet(List<SopSeries> images, List<SopSeries> kos, List<String> frameRefSops) {
+    }
+
+    /**
+     * 確定済み（FINAL／ADDENDUM）レポートのキー画像と KO。下書きは含めない（従来の呼び出しの意味）。
+     */
     @Transactional(readOnly = true)
     public SendableKeyImages sendableKeyImages(String studyUid) {
-        java.util.Set<String> images = new java.util.LinkedHashSet<>();
+        return sendableKeyImages(studyUid, false);
+    }
+
+    /**
+     * @param includeDraft true なら下書きのキー画像も含める。下書きには KO が無い（確定時にだけ作られる）ので、
+     *                     KO は確定済みのものだけが入る。
+     */
+    @Transactional(readOnly = true)
+    public SendableKeyImages sendableKeyImages(String studyUid, boolean includeDraft) {
+        KeyImageSet set = keyImageSet(studyUid, includeDraft);
+        return new SendableKeyImages(
+                set.images().stream().map(SopSeries::sop).toList(),
+                set.frameRefSops(),
+                set.kos().stream().map(SopSeries::sop).toList());
+    }
+
+    @Transactional(readOnly = true)
+    public KeyImageSet keyImageSet(String studyUid, boolean includeDraft) {
+        java.util.Map<String, SopSeries> images = new java.util.LinkedHashMap<>();
         java.util.Set<String> frames = new java.util.LinkedHashSet<>();
-        java.util.Set<String> kos = new java.util.LinkedHashSet<>();
+        java.util.Map<String, SopSeries> kos = new java.util.LinkedHashMap<>();
         for (Report r : repo.findByStudyInstanceUidOrderByCreatedAtDesc(studyUid)) {
-            if (r.getStatus() == ReportStatus.DRAFT) {
+            if (r.getStatus() == ReportStatus.DRAFT && !includeDraft) {
                 continue;
             }
             for (KeyImageRef k : r.getKeyImages()) {
-                images.add(k.getSopInstanceUid());
+                images.putIfAbsent(k.getSopInstanceUid(), new SopSeries(k.getSopInstanceUid(), k.getSeriesInstanceUid()));
                 if (k.getFrameNumber() != null) {
                     frames.add(k.getSopInstanceUid());
                 }
             }
             if (!isBlank(r.getKoSopInstanceUid())) {
-                kos.add(r.getKoSopInstanceUid());
+                kos.putIfAbsent(r.getKoSopInstanceUid(), new SopSeries(r.getKoSopInstanceUid(), r.getKoSeriesInstanceUid()));
             }
         }
-        return new SendableKeyImages(List.copyOf(images), List.copyOf(frames), List.copyOf(kos));
+        return new KeyImageSet(List.copyOf(images.values()), List.copyOf(kos.values()), List.copyOf(frames));
     }
 
     @Transactional(readOnly = true)

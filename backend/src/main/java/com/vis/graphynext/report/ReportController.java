@@ -70,6 +70,15 @@ public class ReportController {
         return service.studyCounts(ids);
     }
 
+    /**
+     * 「キー画像のみ」の書き出し・送信の対象（SOP とシリーズ）。確定済みと、既定では下書きのキー画像の和集合。
+     */
+    @GetMapping("/key-images")
+    public ReportService.KeyImageSet keyImages(@RequestParam String studyUid,
+                                               @RequestParam(defaultValue = "true") boolean includeDraft) {
+        return service.keyImageSet(studyUid, includeDraft);
+    }
+
     @GetMapping("/{id}")
     public ReportDto get(@PathVariable String id) {
         return service.get(id);
