@@ -72,7 +72,7 @@ import { subscribeSphere3D } from "../viewer/sphere3dStore";
 import { isMaskId, startMaskPersistence } from "../viewer/maskSaveStore";
 import { startUnloadFlush } from "../viewer/unloadFlush";
 import { collectRoisForPatient, sopOfImageId } from "../viewer/roiRestore";
-import { emitRoiReveal } from "../viewer/roiReveal";
+import { emitRoiReveal, hasRevealSeries } from "../viewer/roiReveal";
 import { installRoiRevealReceiver } from "../viewer/roiRevealBridge";
 import { MaxSectionDialog } from "./MaxSectionDialog";
 import { frameOfImageId, sopFromImageId } from "../viewer/imageId";
@@ -92,7 +92,7 @@ import { isTextEntryTarget, matchesShortcut } from "../shortcuts/registry";
 import { isInsideViewerOverlay } from "../viewer/viewerOverlay";
 import { registerMouseCommandHandler, runMouseCommand } from "../viewer/mouseBindings";
 import { getSeriesCommands, runSeriesCommand } from "../viewer/seriesCommands";
-import { toggleKeyImage } from "../viewer/keyImageStore";
+import { getCachedKeyImages, nextKeySeries, orderSeriesUids, pickKeyInSeries, toggleKeyImage } from "../viewer/keyImageStore";
 import { TOOL_IDS } from "../viewer/toolIds";
 import { useAssistantBridge } from "./useAssistantBridge";
 import { useWlPresets } from "./wlPresetStore";
@@ -1757,6 +1757,8 @@ function TileGrid({
     return true;
   };
   const lastAmbiguousToast = useRef(0);
+  /** 他シリーズのキー画像へ進んだとき、新しいタイルが開いて狙いの画像を出すまで待つ上限（実測の根拠は無い経験値）。 */
+  const KEY_OPEN_TIMEOUT_MS = 5000;
   const resolveTargets = useCallback(() => {
     if (selectedIds.size > 0) return [...selectedIds];
     // 全患者モードでは、全患者に一斉に効かせない。最後に触ったタイルの患者のタイルだけ。
@@ -1830,6 +1832,54 @@ function TileGrid({
     setToast(msg);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 2500);
+  }, []);
+  // ── キー画像: 表示中のシリーズに次（前）が無いとき、スタディ内の次（前）のシリーズのキー画像へ進む ──
+  // 進み先のシリーズがすでにタイルにあればそれを選択し、無ければ現在のタイルの隣に足して開く。
+  // 開き終わる前に「見せて」を送ると受け手がおらず黙って消える（SeriesViewer のスタックも未構築のことがある）ので、
+  // 表示中の画像が狙いの SOP・フレームになるまで送り直す（最長 KEY_OPEN_TIMEOUT_MS）。
+  const keyJumpBusy = useRef(false);
+  const keyJumpLatest = useRef({ onInsertAdjacent, onToggleSolo, soloTileId, notify, t });
+  keyJumpLatest.current = { onInsertAdjacent, onToggleSolo, soloTileId, notify, t };
+  const goKeySeries = useCallback(async (tile: Tile, dir: 1 | -1) => {
+    if (keyJumpBusy.current) return;
+    keyJumpBusy.current = true;
+    const { notify: say, t: tr } = keyJumpLatest.current;
+    try {
+      const studyUid = tile.study.studyInstanceUid;
+      if (isVirtualTile(tile)) { say(tr("keyImage.unavailable")); return; }
+      const entries = getCachedKeyImages(studyUid);
+      const list = await fetchSeries(studyUid);
+      const nextUid = nextKeySeries(entries, orderSeriesUids(list), tile.series.seriesInstanceUid, dir);
+      const nextSeries = list.find((s) => s.seriesInstanceUid === nextUid);
+      if (!nextUid || !nextSeries) { say(tr(entries.length === 0 ? "keyImage.none" : dir === 1 ? "keyImage.noNext" : "keyImage.noPrev")); return; }
+      const insts = await fetchInstances(studyUid, nextUid);
+      const key = pickKeyInSeries(entries, nextUid, new Map(insts.map((i) => [i.sopInstanceUid, i.instanceNumber])), dir);
+      if (!key) return;
+      const pk = derivePatientKey(tile.study);
+      let target = tilesRef.current.find((tl) => !isVirtualTile(tl) && tl.study.studyInstanceUid === studyUid && tl.series.seriesInstanceUid === nextUid);
+      if (!target) {
+        await keyJumpLatest.current.onInsertAdjacent(pk, tile.id, dir === -1, tile.study, nextSeries);
+        target = { id: tileIdFor(studyUid, nextUid) } as Tile;
+      }
+      const tileId = target.id;
+      setSelectedIds(new Set([tileId]));
+      const solo = keyJumpLatest.current.soloTileId;
+      if (solo && solo !== tileId) keyJumpLatest.current.onToggleSolo(pk, tileId);
+      const frame0 = key.frameNumber == null ? null : key.frameNumber - 1;
+      const deadline = Date.now() + KEY_OPEN_TIMEOUT_MS;
+      for (;;) {
+        if (hasRevealSeries(nextUid)) emitRoiReveal({ sopInstanceUid: key.sopInstanceUid, frame: frame0, seriesUid: nextUid });
+        const shown = getSeriesCommands(tileId)?.currentKeyRef() ?? null;
+        if (shown && shown.sopInstanceUid === key.sopInstanceUid && shown.frame0 === frame0) break;
+        if (Date.now() > deadline) { say(tr("keyImage.openTimeout")); return; }
+        await new Promise((r) => window.setTimeout(r, 150));
+      }
+      say(tr("keyImage.movedSeries", { name: nextSeries.seriesDescription || `#${nextSeries.seriesNumber ?? ""}` }));
+    } catch (e) {
+      say(tr("keyImage.failed", { msg: String(e) }));
+    } finally {
+      keyJumpBusy.current = false;
+    }
   }, []);
   // ビューポート側（Viewer2D）からの理由トースト（例: 非規則ボリュームで 3D ツール不可）。
   useEffect(() => subscribeToast((msg) => {
@@ -2786,7 +2836,12 @@ function TileGrid({
       },
       goKeyImage: (dir) => {
         const tid = resolveTargets()[0];
-        if (tid) getSeriesCommands(tid)?.goToKeyImage(dir);
+        const tile = tid ? tilesRef.current.find((tl) => tl.id === tid) : undefined;
+        if (!tid || !tile) return;
+        const r = getSeriesCommands(tid)?.goToKeyImage(dir);
+        if (!r || r === "moved") return;
+        if (r === "unavailable") { notify(t("keyImage.unavailable")); return; }
+        void goKeySeries(tile, dir); // このシリーズに次（前）が無い（end）・キー画像が無い（none）→ 他のシリーズを探す
       },
       openReport: () => {
         const tid = resolveTargets()[0];
@@ -2795,7 +2850,7 @@ function TileGrid({
         setReportTarget(tile);
       },
     }),
-    [resolveTargets, pluginTargets, resolveRoiEditTarget, notify, onSetGrid, onSetSync, onSetFusion, onAddTransientTile, onRemoveTile, patient.patientKey, patient.tiles, comingSoon, t],
+    [resolveTargets, pluginTargets, resolveRoiEditTarget, notify, goKeySeries, onSetGrid, onSetSync, onSetFusion, onAddTransientTile, onRemoveTile, patient.patientKey, patient.tiles, comingSoon, t],
   );
 
   // AI アシスタント窓からの表示操作（main 中継）。許可リストの操作だけを受け、引数は実行器が再検証する。

@@ -57,10 +57,12 @@ export interface SeriesCommands {
    */
   currentKeyRef(): KeyImageRef | null;
   /**
-   * 表示中のシリーズの次（1）・前（-1）のキー画像へスライスを移す。端・0 件では動かさず通知だけ出す
-   * （折り返さない）。他のシリーズのキー画像へは移らない。
+   * 表示中のシリーズの次（1）・前（-1）のキー画像へスライスを移す。他のシリーズのキー画像へは移らない
+   * （他シリーズへ進むかは呼び出し側が結果を見て決める）。通知も出さない。
+   * `moved`＝動いた／`end`＝このシリーズには次（前）が無いが、シリーズ内にキー画像はある／
+   * `none`＝このシリーズにキー画像が無い／`unavailable`＝動画・断面再構成・ThickSlab 中で使えない。
    */
-  goToKeyImage(dir: 1 | -1): void;
+  goToKeyImage(dir: 1 | -1): "moved" | "end" | "none" | "unavailable";
 }
 
 const registry = new Map<string, SeriesCommands>();

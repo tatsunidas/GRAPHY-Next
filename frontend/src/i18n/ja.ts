@@ -3752,6 +3752,8 @@ export const ja: Record<string, string> = {
   "keyImage.unavailable": "この表示ではキー画像を扱えません（動画・断面・ThickSlab 中）。",
   "keyImage.none": "このスタディにキー画像はありません。",
   "keyImage.noNext": "これ以上、次のキー画像はありません。",
+  "keyImage.movedSeries": "キー画像: シリーズ「{{name}}」へ移りました。",
+  "keyImage.openTimeout": "次のシリーズを開くのに時間がかかっています。もう一度お試しください。",
   "keyImage.noPrev": "これ以上、前のキー画像はありません。",
   "sc.keyImageToggle": "表示中の画像をキー画像に登録／解除",
   "sc.keyImageNext": "次のキー画像へ移動",

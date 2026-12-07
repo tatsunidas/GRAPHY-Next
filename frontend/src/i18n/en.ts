@@ -3761,6 +3761,8 @@ export const en: Record<string, string> = {
   "keyImage.unavailable": "Key images are not available in this view (video, reformat, or ThickSlab).",
   "keyImage.none": "This study has no key images.",
   "keyImage.noNext": "No more key images ahead.",
+  "keyImage.movedSeries": "Key image: moved to series {{name}}.",
+  "keyImage.openTimeout": "Opening the next series is taking too long. Please try again.",
   "keyImage.noPrev": "No more key images behind.",
   "sc.keyImageToggle": "Mark / unmark the shown image as a key image",
   "sc.keyImageNext": "Go to the next key image",
