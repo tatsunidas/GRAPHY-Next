@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
@@ -56,7 +57,7 @@ class SegExportPixelMeasuresTest {
         doAnswer(inv -> {
             Files.copy((Path) inv.getArgument(0), stored);
             return null;
-        }).when(storage).ingest(any(Path.class));
+        }).when(storage).ingest(any(Path.class), anyBoolean());
         @SuppressWarnings("unchecked")
         ObjectProvider<WebDicomDataService> web = mock(ObjectProvider.class);
         new SegExportService(storage, web).export(req);

@@ -15,6 +15,7 @@ import { KeyboardHelp } from "./shortcuts/KeyboardHelp";
 import { useGlobalShortcuts } from "./shortcuts/useGlobalShortcuts";
 import { MainScreen } from "./mainscreen/MainScreen";
 import { InboxNotice } from "./dbadmin/InboxNotice";
+import { AutoSendNotice } from "./dbadmin/AutoSendNotice";
 import { RetentionNotice } from "./dbadmin/RetentionNotice";
 import { useCtxWindowInUse } from "./retention/useStudyInUse";
 import { Viewer2DScreen } from "./viewer2d/Viewer2DScreen";
@@ -272,6 +273,8 @@ export function App() {
         {status?.mode === "standalone" && <InboxNotice onImported={() => setDbVersion((v) => v + 1)} />}
         {/* 自動削除が動いたあとの知らせ（見ていない実行があるとき・閉じるまで） */}
         {status?.mode === "standalone" && <RetentionNotice onChanged={() => setDbVersion((v) => v + 1)} />}
+        {/* 自動返送で送れていない DICOM があるときの知らせ（standalone のみ） */}
+        {status?.mode === "standalone" && <AutoSendNotice />}
         </>
       )}
       <SettingsDialog

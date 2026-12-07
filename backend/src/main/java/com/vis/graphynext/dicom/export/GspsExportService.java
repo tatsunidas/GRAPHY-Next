@@ -327,7 +327,7 @@ public class GspsExportService {
             try (DicomOutputStream dos = new DicomOutputStream(tmp.toFile())) {
                 dos.writeDataset(fmi, attrs);
             }
-            storage.ingest(tmp);
+            storage.ingest(tmp, true);
             consumed = true;
         } finally {
             if (!consumed) {

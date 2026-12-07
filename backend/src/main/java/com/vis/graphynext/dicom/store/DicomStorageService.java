@@ -68,6 +68,16 @@ public class DicomStorageService {
      */
     @Transactional
     public DicomInstance ingest(Path tempFile) throws IOException {
+        return ingest(tempFile, false);
+    }
+
+    /**
+     * @param generated true なら、GRAPHY が新しく作った DICOM（SR・GSPS・SEG・派生シリーズなど）。
+     *                  保存後に {@link com.vis.graphynext.dicom.autosend.GeneratedDicomStored} を発行する
+     *                  （自動返送が拾う）。受信・取り込み・同期は false（外から来たものは送り返さない）。
+     */
+    @Transactional
+    public DicomInstance ingest(Path tempFile, boolean generated) throws IOException {
         Attributes fmi;
         Attributes ds;
         try (DicomInputStream in = new DicomInputStream(tempFile.toFile())) {
@@ -154,6 +164,9 @@ public class DicomStorageService {
         }
         if (events != null) {
             events.publishEvent(new com.vis.graphynext.gdrive.StorageChanged(layout.toStored(dest)));
+        }
+        if (generated && events != null) {
+            events.publishEvent(new com.vis.graphynext.dicom.autosend.GeneratedDicomStored(iuid, studyUid, seriesUid));
         }
         log.debug("indexed sop={} study={} -> {}", iuid, studyUid, dest); // 検証済み: 大量取込で冗長なため DEBUG
         return saved;

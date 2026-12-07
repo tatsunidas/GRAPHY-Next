@@ -6,6 +6,7 @@ package com.vis.graphynext.dicom.sr;
 
 import com.vis.graphynext.dicom.Utf8Output;
 import com.vis.graphynext.dicom.store.DicomStorageService;
+import com.vis.graphynext.dicom.web.WebDicomDataService;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Sequence;
 import org.dcm4che3.data.Tag;
@@ -17,6 +18,8 @@ import org.dcm4che3.io.DicomOutputStream;
 import org.dcm4che3.util.UIDUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -66,9 +69,17 @@ public class MeasurementReportService {
     private static final DateTimeFormatter TM = DateTimeFormatter.ofPattern("HHmmss");
 
     private final DicomStorageService storage;
+    /** web モードのときだけ有る。web では保管庫に画像が無いので、雛形の取得も保存も PACS（QIDO・STOW-RS）で行う。 */
+    private final ObjectProvider<WebDicomDataService> webProvider;
 
     public MeasurementReportService(DicomStorageService storage) {
+        this(storage, null);
+    }
+
+    @Autowired
+    public MeasurementReportService(DicomStorageService storage, ObjectProvider<WebDicomDataService> webProvider) {
         this.storage = storage;
+        this.webProvider = webProvider;
     }
 
     /** 生成結果。 */
@@ -77,14 +88,15 @@ public class MeasurementReportService {
     public Result create(MeasurementReportRequest req) throws IOException {
         validate(req);
 
-        List<Path> files = storage.resolveFiles(req.studyInstanceUid(), null);
-        if (files.isEmpty()) {
-            throw new IllegalArgumentException("スタディが見つかりません: " + req.studyInstanceUid());
-        }
-        Attributes tmpl = readHeader(files.get(0));
+        WebDicomDataService web = webProvider != null ? webProvider.getIfAvailable() : null;
+        Attributes tmpl = web != null ? webTemplate(web, req.studyInstanceUid()) : localTemplate(req.studyInstanceUid());
 
         Attributes sr = build(tmpl, req, LocalDateTime.now());
-        ingest(sr);
+        if (web != null) {
+            web.storeDatasets(List.of(sr)); // STOW-RS で PACS へ保存（保管庫へは入れない）
+        } else {
+            ingest(sr);
+        }
         log.info("SR created: study={} series={} sop={} groups={} findings={}",
                 req.studyInstanceUid(),
                 sr.getString(Tag.SeriesInstanceUID),
@@ -522,6 +534,29 @@ public class MeasurementReportService {
         }
     }
 
+    private Attributes localTemplate(String studyUid) throws IOException {
+        List<Path> files = storage.resolveFiles(studyUid, null);
+        if (files.isEmpty()) {
+            throw new IllegalArgumentException("スタディが見つかりません: " + studyUid);
+        }
+        return readHeader(files.get(0));
+    }
+
+    /** web: スタディの最初のシリーズの最初のインスタンスのメタデータを、患者・検査のタグの雛形にする。 */
+    private static Attributes webTemplate(WebDicomDataService web, String studyUid) {
+        for (Attributes se : web.searchSeries(studyUid, java.util.Map.of())) {
+            String seriesUid = se.getString(Tag.SeriesInstanceUID);
+            if (seriesUid == null) {
+                continue;
+            }
+            List<Attributes> metas = web.seriesMetadata(studyUid, seriesUid);
+            if (!metas.isEmpty()) {
+                return metas.get(0);
+            }
+        }
+        throw new IllegalArgumentException("スタディが見つかりません (web): " + studyUid);
+    }
+
     private Attributes readHeader(Path p) throws IOException {
         try (DicomInputStream in = new DicomInputStream(p.toFile())) {
             in.setIncludeBulkData(IncludeBulkData.NO);
@@ -538,7 +573,7 @@ public class MeasurementReportService {
             try (DicomOutputStream dos = new DicomOutputStream(tmp.toFile())) {
                 dos.writeDataset(fmi, attrs);
             }
-            storage.ingest(tmp);
+            storage.ingest(tmp, true);
             consumed = true;
         } finally {
             if (!consumed) {
