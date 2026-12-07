@@ -219,6 +219,8 @@ export interface ViewerActions {
   setTool(toolName: string): void;
   /** ROI ブラシ径(px)。 */
   setBrushSize(size: number): void;
+  /** 新しい塗り ROI を作って編集対象にする（直近に触ったタイル。ブラシ選択中のツールバーから）。 */
+  newPaintedRoi(): void;
   /** 2D Wand のトレランス（シード輝度からの許容差）。 */
   setWandTolerance(tol: number): void;
   /** ROI（面・線・点）を全消去（対象タイル）。計測は残す。 */
@@ -366,6 +368,11 @@ export function Viewer2DToolbar({
       <button data-testid="toolbar-tool-wl" onClick={() => actions.setTool(TOOL_IDS.windowLevel)} style={{ ...btn, ...(activeTool === TOOL_IDS.windowLevel ? on : null) }} title={t("viewer.status.wl")}><ToolIcon id={TOOL_IDS.windowLevel} size={16} style={activeTool === TOOL_IDS.windowLevel ? activeIcon : undefined} /></button>
       <button data-testid="toolbar-tool-pan" onClick={() => actions.setTool(TOOL_IDS.pan)} style={{ ...btn, ...(activeTool === TOOL_IDS.pan ? on : null) }} title={t("viewer.pan")}><ToolIcon id={TOOL_IDS.pan} size={16} style={activeTool === TOOL_IDS.pan ? activeIcon : undefined} /></button>
       <button data-testid="toolbar-tool-zoom" onClick={() => actions.setTool(TOOL_IDS.zoom)} style={{ ...btn, ...(activeTool === TOOL_IDS.zoom ? on : null) }} title={t("viewer.zoomIn")}><ToolIcon id={TOOL_IDS.zoom} size={16} style={activeTool === TOOL_IDS.zoom ? activeIcon : undefined} /></button>
+      {activeTool === TOOL_IDS.brush && (
+        <button onClick={actions.newPaintedRoi} style={btn} title={t("viewer2d.tool.newPainted.title")} data-testid="tool-new-painted">
+          {t("viewer2d.tool.newPainted")}
+        </button>
+      )}
       {(activeTool === TOOL_IDS.brush || activeTool === TOOL_IDS.eraser) && (
         <label style={{ fontSize: 11, color: "#33404d", display: "inline-flex", alignItems: "center", gap: 3 }} title={t("viewer2d.tool.brushSize")}>
           <ToolIcon id={TOOL_IDS.brush} size={16} />

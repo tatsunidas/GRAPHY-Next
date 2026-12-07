@@ -1117,6 +1117,16 @@ export function Viewer2D({
       setSample(null);
       setFgSample(null);
       setLayerSamples([]);
+      // ブラシ（消しゴム）の円は上流が最後のマウス位置に残す。別のタイル・別のシリーズへ移ったら消す。
+      try {
+        const brush = ToolGroupManager.getToolGroup(`${viewportIdRef.current}-tg`)?.getToolInstance(BrushTool.toolName) as { disableCursor?: () => void } | undefined;
+        if (brush?.disableCursor) {
+          brush.disableCursor();
+          csToolsUtilities.triggerAnnotationRenderForViewportIds([viewportIdRef.current]);
+        }
+      } catch {
+        /* ツールグループ未準備・破棄済みなら何もしない */
+      }
     };
     // フォーカス中タイルを記録（ROI マネージャの「＋新規マスク」対象）。
     const onFocusPointerDown = () => {
