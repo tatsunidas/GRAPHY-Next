@@ -2854,14 +2854,16 @@ function TileGrid({
         const ref = getSeriesCommands(tid)?.currentKeyRef() ?? null;
         if (!ref) { notify(t("keyImage.unavailable")); return; }
         void toggleKeyImage(tile.study, ref).then((r) => {
-          if (r.kind === "added") {
+          // 登録・解除の通知は、どのシリーズのどの画像かを同じ形で示す。
+          const at = (key: "added" | "removed", n: number) => {
             const series = tile.series.seriesDescription || `#${tile.series.seriesNumber ?? "?"}`;
             const number = ref.instanceNumber ?? "?";
-            notify(ref.frame0 != null
-              ? t("keyImage.addedAtFrame", { series, number, frame: ref.frame0 + 1, n: r.count })
-              : t("keyImage.addedAt", { series, number, n: r.count }));
-          }
-          else if (r.kind === "removed") notify(t("keyImage.removed", { n: r.count }));
+            return ref.frame0 != null
+              ? t(`keyImage.${key}AtFrame`, { series, number, frame: ref.frame0 + 1, n })
+              : t(`keyImage.${key}At`, { series, number, n });
+          };
+          if (r.kind === "added") notify(at("added", r.count));
+          else if (r.kind === "removed") notify(at("removed", r.count));
           else if (r.kind === "final-only") notify(t("keyImage.finalOnly"));
           else notify(t("keyImage.failed", { msg: r.message }));
         });
