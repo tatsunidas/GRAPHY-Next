@@ -435,7 +435,7 @@ const scenario: Scenario = async ({ shot }) => {
 
     // 7d. ROI マネージャ（「ROI」と「計測」の 2 欄。塗りの ROI も ROI の行）
     await shot(viewer, "roipanel", [
-      { at: viewer.getByTestId("roi-new-painted"), side: "left" },
+      { at: viewer.locator('[data-testid="roi-row"][data-kind="painted"]').first().getByTestId("roi-active-brush"), side: "left" },
       { at: viewer.locator('[data-testid="roi-row"][data-kind="painted"]').first(), side: "left" },
       { at: viewer.getByTestId("measure-row").first(), side: "left" },
     ]);
