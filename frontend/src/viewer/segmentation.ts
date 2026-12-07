@@ -83,6 +83,14 @@ function editTargetViewportIds(): string[] | null {
   return [...ids];
 }
 
+/** マスクを載せているタイル（最後に触ったタイルがあれば先頭）。 */
+export function viewportIdsOfMask(segmentationId: string): string[] {
+  const ids = new Set(viewportIdsOf(segmentationId));
+  for (const [vp, entry] of byViewport) if (entry.segIds.includes(segmentationId)) ids.add(vp);
+  const last = lastSegViewport?.viewportId;
+  return [...ids].sort((a, b) => (a === last ? -1 : b === last ? 1 : 0));
+}
+
 /** このタイルで塗り系ツールを使ってよいか（○がこのタイルにある・または○が無い）。 */
 export function isEditTargetOnViewport(viewportId: string): boolean {
   return isEditAllowedOnViewport(editTargetViewportIds(), viewportId);
