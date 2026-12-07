@@ -3760,6 +3760,7 @@ export const ja: Record<string, string> = {
   "keyImage.unavailable": "この表示ではキー画像を扱えません（動画・断面・ThickSlab 中）。",
   "keyImage.none": "このスタディにキー画像はありません。",
   "keyImage.noNext": "これ以上、次のキー画像はありません。",
+  "keyImage.pickTile": "キー画像を使うタイルを（画像か見出しを）クリックして選んでください。",
   "keyImage.movedSeries": "キー画像: シリーズ「{{name}}」へ移りました。",
   "keyImage.openTimeout": "次のシリーズを開くのに時間がかかっています。もう一度お試しください。",
   "keyImage.noPrev": "これ以上、前のキー画像はありません。",
