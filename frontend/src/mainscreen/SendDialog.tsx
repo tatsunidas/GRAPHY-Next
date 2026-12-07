@@ -437,15 +437,18 @@ export function SendDialog({
               />
               {t("send.keyOnly")}
             </label>
-            <label style={{ ...opt, marginLeft: 8 }}>
-              <input
-                type="checkbox"
-                checked={includeKeyObject}
-                disabled={!keyImagesOnly || !keyImagesAvailable}
-                onChange={(e) => setIncludeKeyObject(e.target.checked)}
-              />
-              {t("send.keyOnly.ko")}
-            </label>
+            {keyImagesAvailable && (
+              <label style={{ ...opt, marginLeft: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={includeKeyObject}
+                  disabled={!keyImagesOnly}
+                  onChange={(e) => setIncludeKeyObject(e.target.checked)}
+                  data-testid="send-key-ko"
+                />
+                {t("send.keyOnly.ko")}
+              </label>
+            )}
             {!keyImagesAvailable && <span style={{ fontSize: 11, color: "#8a98a6" }}>{t("send.keyOnly.unavailable")}</span>}
             {keyImagesOnly && keyImagesAvailable && keyFrameTotal > 0 && (
               <span data-testid="send-key-frame-note" style={{ fontSize: 11, color: "#8a98a6" }}>

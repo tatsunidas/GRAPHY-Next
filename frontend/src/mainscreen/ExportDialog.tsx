@@ -453,16 +453,18 @@ export function ExportDialog({
               />
               <span data-testid="export-key-count">{t("export.opt.keyOnly", { n: keyImageTotal })}</span>
             </label>
-            <label style={opt}>
-              <input
-                type="checkbox"
-                checked={includeKo}
-                disabled={busy || !keyActive}
-                onChange={(e) => setIncludeKo(e.target.checked)}
-                data-testid="export-key-ko"
-              />
-              {t("export.opt.keyOnly.ko")}
-            </label>
+            {keyAvailable && (
+              <label style={opt}>
+                <input
+                  type="checkbox"
+                  checked={includeKo}
+                  disabled={busy || !keyActive}
+                  onChange={(e) => setIncludeKo(e.target.checked)}
+                  data-testid="export-key-ko"
+                />
+                {t("export.opt.keyOnly.ko")}
+              </label>
+            )}
             {!keyAvailable && <span style={{ fontSize: 11, color: "#8a98a6" }}>{t("export.opt.keyOnly.none")}</span>}
             {keyActive && (
               <span data-testid="export-key-note" style={{ fontSize: 11, color: "#8a98a6" }}>

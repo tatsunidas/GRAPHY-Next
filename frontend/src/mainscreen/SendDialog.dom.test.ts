@@ -112,9 +112,16 @@ describe("SendDialog の対象", () => {
     const box = Array.from(host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
       .find((b) => b.closest("label")?.textContent?.includes("key images only"))!;
     expect(box.disabled).toBe(false);
+    expect(host.querySelector('[data-testid="send-key-ko"]')).not.toBeNull(); // キー画像があれば KO の選択が出る
     await act(async () => { box.click(); });
     expect(host.querySelector('[data-testid="send-key-frame-note"]')?.textContent).toContain("(1)");
     await run();
     expect(posted?.keyImagesOnly).toBe(true);
+  });
+
+  it("負例: キー画像が無いスタディでは「キーオブジェクトも送る」を出さない", async () => {
+    await render([STUDY]);
+    await flush();
+    expect(host.querySelector('[data-testid="send-key-ko"]')).toBeNull();
   });
 });
