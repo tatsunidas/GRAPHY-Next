@@ -101,7 +101,7 @@ function ensureStyles(): void {
   background:#2a2a2a;border-bottom:1px solid #555;cursor:move;user-select:none}
 .${CLASS}__title{font-weight:600;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .${CLASS}__origin{color:#8ab4f8;font-size:11px;white-space:nowrap}
-.${CLASS}[data-maximized="true"]{resize:none}
+.${CLASS}[data-maximized="true"]{resize:none;box-sizing:border-box}
 .${CLASS}__btn{background:none;border:0;color:#aaa;font-size:15px;line-height:1;cursor:pointer;padding:0 2px}
 .${CLASS}__btn:hover{color:#fff}
 .${CLASS}-tray{position:fixed;left:8px;bottom:8px;z-index:8001;display:flex;gap:6px;flex-wrap:wrap;max-width:calc(100vw - 16px)}
