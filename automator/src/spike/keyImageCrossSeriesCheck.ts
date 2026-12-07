@@ -236,6 +236,14 @@ print(json.dumps(out))
     ok(ks2.some((k) => k.sop === C.sops[5] && k.series === C.uid), "R3: C を触り直して K → また C に登録される", ks2.length);
     await viewer.screenshot({ path: path.join(OUT_DIR, "r3-register-second-tile.png") });
 
+    // R4: 解除の通知も、シリーズ名とインスタンス番号を出す（R3 で登録した C の画像をもう一度 K）
+    const nBefore = (await keysOf()).length;
+    const km4 = parseMsg(await press("k"));
+    ks2 = await keysOf();
+    ok(ks2.length === nBefore - 1 && !ks2.some((k) => k.sop === C.sops[5]), "R4: 同じ画像で K → API から外れる（1 件減る）", { before: nBefore, after: ks2.length });
+    ok(km4?.series === "KSC" && km4.no === (await instNo(C, C.sops[5])), "R4 通知: 解除でもシリーズ名 KSC と、外した画像のインスタンス番号（API の値）が出る", km4);
+    await viewer.screenshot({ path: path.join(OUT_DIR, "r4-removed-toast.png") });
+
     ok(fs.existsSync(path.join(OUT_DIR, "x1-moved.png")), "撮影した");
   } finally {
     console.log(`\n結果: 合格 ${pass} / 失敗 ${fail} / 未達 ${pending}`);
