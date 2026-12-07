@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { showSurfaceValuesFromPlugin } from "../plugins/pluginSurfaceValuesApi";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import { type ViewerActions } from "./Viewer2DToolbar";
@@ -266,6 +267,11 @@ export function Viewer2DMenuBar({
     // H73: 出所（id/name/version）は host がマニフェストから入れる。
     openCurvedMpr: (spec) => liveActions.openCurvedMpr(spec, { id: m.id, name: m.name, version: m.version }),
     openViewer3d: (spec) => liveActions.openViewer3d(spec, { id: m.id, name: m.name, version: m.version }),
+    // 出自は host が入れる。3D 窓を開く（シリーズの解決・一時／連結の拒否）は openViewer3d と同じ経路。
+    showSurfaceValues: (spec) => {
+      const producer = { id: m.id, name: m.name, version: m.version };
+      return showSurfaceValuesFromPlugin(spec, producer, (s) => liveActions.openViewer3d(s, producer));
+    },
     // 出所（id/name）は host が入れる。一時タイルの見出しにプラグイン名が必ず出る。
     openTransientSeries: (spec) => liveActions.openTransientSeries(spec, { id: m.id, name: m.name }),
     mountSeriesPanel: (el, series, opts) => liveActions.mountSeriesPanel(el, series, opts),

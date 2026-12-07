@@ -54,6 +54,20 @@ export interface SurfaceValuesState {
   /** 頂点数と、そのうち値が取れた（有限の）数。差は「値なし」（グレー）。 */
   count: number;
   finiteCount: number;
+  /** 値の出どころ。省略は "image"（表示中の画像）。"plugin" は物体が持つ頂点ごとの値（`SceneObject.pluginValues`）。 */
+  source?: "image" | "plugin";
+}
+
+/** プラグインが頂点ごとの値を渡した物体の付帯情報（出自と注記はプラグインのものを、本体は書き換えずに出す）。 */
+export interface PluginValuesInfo {
+  label: string;
+  unit: string;
+  producer: { id: string; name: string; version: string };
+  disclaimer?: string;
+  /** プラグインが指定した範囲（無ければ自動）。 */
+  range?: [number, number];
+  /** 呼び出しの key（同じ key は置き換え）。 */
+  key: string;
 }
 
 /** シーンオブジェクトのメタデータ（描画データは持たない）。 */
@@ -75,6 +89,8 @@ export interface SceneObject {
   source?: SceneObjectSource;
   /** 表面に画像の値を色で貼っているとき（無ければ単色）。値の配列は持たない（表示用の色は scene3d 側）。 */
   surfaceValues?: SurfaceValuesState;
+  /** プラグインが頂点ごとの値を渡した物体のとき。 */
+  pluginValues?: PluginValuesInfo;
   // ── 計測サマリ（患者 LPS mm）──
   volumeMm3?: number;
   /** 表示をなめらかにするか（ROI のみ。体積は平滑化前の形で求める）。既定 false（階段状）。 */

@@ -36,6 +36,7 @@ import vtkPolyData from "@kitware/vtk.js/Common/DataModel/PolyData";
 import vtkTubeFilter from "@kitware/vtk.js/Filters/General/TubeFilter";
 import vtkDataArray from "@kitware/vtk.js/Common/Core/DataArray";
 import { resampleColorsNearest, valuesToRgb } from "./vesselColorMap";
+import type { PluginValuesInfo } from "./scene3dStore";
 import { autoRange, countFinite, isUsableRange, sampleSurfaceValues, type SurfaceValueSource } from "./surfaceValues";
 import { activateTubeColors, TUBE_COLOR_ARRAY } from "./tubeColors";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -97,6 +98,8 @@ interface SceneData {
   labelVolume?: LabelVolume; // ROI のマスク本体
   centerline?: Centerline3D; // 中心線（内視鏡 fly-through と共通の親パス）
   ma?: MeshActor;
+  /** プラグインが渡した頂点ごとの値（基準メッシュ `polydata` の頂点順）。 */
+  externalValues?: Float32Array;
 }
 
 let renderer: Any = null;
@@ -528,6 +531,27 @@ export function canApplySurfaceValues(id: string): boolean {
   return (k === "roi" || k === "mesh") && !!dataById.get(id)?.polydata && !!valueSourceFn?.();
 }
 
+/** プラグインが渡した頂点ごとの値を貼れるか（値が基準メッシュの頂点数と合っている）。 */
+export function canApplyPluginValues(id: string): boolean {
+  const d = dataById.get(id);
+  const pts = d?.polydata ? polyPoints(d.polydata) : null;
+  return !!d?.externalValues && !!pts && d.externalValues.length === pts.length / 3 && !!getSceneObject(id)?.pluginValues;
+}
+
+type ValuesWant = { auto: boolean; range?: [number, number]; source?: "image" | "plugin" };
+
+/** 頂点ごとの値（NaN＝値なし）と単位。出どころが取れなければ null。 */
+function valuesFor(id: string, pts: Float32Array, source: "image" | "plugin"): { vals: Float32Array; unit: string } | null {
+  if (source === "plugin") {
+    const ev = dataById.get(id)?.externalValues;
+    const info = getSceneObject(id)?.pluginValues;
+    // 頂点数が合わない（クリップの切り口など）なら貼らない。補間も推測もしない。
+    return ev && info && ev.length === pts.length / 3 ? { vals: ev, unit: info.unit } : null;
+  }
+  const src = valueSourceFn?.();
+  return src ? { vals: sampleSurfaceValues(pts, src), unit: src.unit } : null;
+}
+
 function polyPoints(pd: Any): Float32Array | null {
   const arr = pd?.getPoints?.()?.getData?.();
   return arr && arr.length >= 3 ? (arr as Float32Array) : null;
@@ -543,10 +567,10 @@ function paintSurfaceValues(id: string, pd: Any): boolean {
     mapper.setScalarVisibility(false);
     return true;
   }
-  const src = valueSourceFn?.();
   const pts = polyPoints(pd);
-  if (!src || !pts) return false;
-  const rgb = valuesToRgb(sampleSurfaceValues(pts, src), sv.range);
+  const v = pts ? valuesFor(id, pts, sv.source ?? "image") : null;
+  if (!v) return false;
+  const rgb = valuesToRgb(v.vals, sv.range);
   pd.getPointData().setScalars(
     vtkDataArray.newInstance({ name: SURFACE_VALUE_COLORS, numberOfComponents: 3, values: rgb }),
   );
@@ -572,7 +596,7 @@ function paintIfValueObject(id: string, pd: Any): void {
  * 色は {@link applyObjectClip} がその時に mapper へ渡す polydata へ貼る。
  * 供給元が無い・値が 1 つも取れない・範囲が退化のとき、色分けを外して false（黙って古い色を残さない）。
  */
-function refreshSurfaceValuesInternal(id: string, want: { auto: boolean; range?: [number, number] } | null): boolean {
+function refreshSurfaceValuesInternal(id: string, want: ValuesWant | null): boolean {
   const d = dataById.get(id);
   if (!d?.ma) return false;
   const off = (): false => {
@@ -582,15 +606,17 @@ function refreshSurfaceValuesInternal(id: string, want: { auto: boolean; range?:
     return false;
   };
   if (!want) return off();
-  const src = valueSourceFn?.();
   const pts = d.polydata ? polyPoints(d.polydata) : null;
-  if (!src || !pts) return off();
-  const vals = sampleSurfaceValues(pts, src);
+  const source = want.source ?? "image";
+  const v = pts ? valuesFor(id, pts, source) : null;
+  if (!v) return off();
+  const vals = v.vals;
   const range = want.auto ? autoRange(vals) : want.range && isUsableRange(want.range) ? want.range : null;
   if (!range) return off();
   updateSceneObject(id, {
     surfaceValues: {
-      unit: src.unit,
+      source,
+      unit: v.unit,
       range: [range[0], range[1]],
       auto: want.auto,
       count: vals.length,
@@ -609,8 +635,8 @@ function refreshOrClip(id: string): void {
   else applyObjectClip(id);
 }
 
-function wantOf(sv: SurfaceValuesStateLike | undefined): { auto: boolean; range?: [number, number] } | null {
-  return sv ? { auto: sv.auto, range: sv.range } : null;
+function wantOf(sv: SurfaceValuesStateLike | undefined): ValuesWant | null {
+  return sv ? { auto: sv.auto, range: sv.range, source: sv.source ?? "image" } : null;
 }
 type SurfaceValuesStateLike = NonNullable<SceneObject["surfaceValues"]>;
 
@@ -618,11 +644,11 @@ type SurfaceValuesStateLike = NonNullable<SceneObject["surfaceValues"]>;
  * 表面に画像の値を色で貼る（`range` を省略すると自動＝標本の有限値の最小〜最大）。貼れたら true。
  * 範囲だけ変えるときも同じ関数（連続操作は 1 つの undo にまとめる）。
  */
-export function applySurfaceValues(id: string, range?: [number, number]): boolean {
-  if (!canApplySurfaceValues(id)) return false;
+export function applySurfaceValues(id: string, range?: [number, number], source: "image" | "plugin" = "image"): boolean {
+  if (!(source === "plugin" ? canApplyPluginValues(id) : canApplySurfaceValues(id))) return false;
   if (range && !isUsableRange(range)) return false; // 手入力が使えない値なら、いまの色分けを変えない
   const prev = getSceneObject(id)?.surfaceValues;
-  const want = range ? { auto: false, range } : { auto: true };
+  const want: ValuesWant = range ? { auto: false, range, source } : { auto: true, source };
   if (!refreshSurfaceValuesInternal(id, want)) {
     // 値が 1 つも取れない・範囲が退化など: 貼れなかった。直前に貼っていたなら、そのまま戻す（黙って単色にしない）。
     if (prev) refreshSurfaceValuesInternal(id, wantOf(prev));
@@ -650,22 +676,31 @@ export function clearSurfaceValues(id: string): void {
   });
 }
 
-/** dev・検査用: 物体の頂点から n 点を等間隔に取り、座標（LPS mm）と、いま貼っている色の元の値（標本化し直し）を返す。 */
+/** dev・検査用: 物体の頂点から n 点を等間隔に取り、座標（LPS mm）と、いま貼っている色の元の値（画像なら標本化し直し・プラグインなら渡された値）を返す。 */
 export function readSurfaceValueSamples(id: string, n: number): { points: [number, number, number][]; values: number[]; colors: number[][] } | null {
   const d = dataById.get(id);
-  const src = valueSourceFn?.();
   const pts = d?.polydata ? polyPoints(d.polydata) : null;
-  if (!d || !src || !pts) return null;
+  if (!d || !pts) return null;
   const count = pts.length / 3;
   const step = Math.max(1, Math.floor(count / Math.max(1, n)));
   const idx: number[] = [];
   for (let i = 0; i < count && idx.length < n; i += step) idx.push(i);
-  const sub = new Float32Array(idx.length * 3);
-  idx.forEach((v, i) => { sub[i * 3] = pts[v * 3]; sub[i * 3 + 1] = pts[v * 3 + 1]; sub[i * 3 + 2] = pts[v * 3 + 2]; });
+  let values: number[];
+  if (getSceneObject(id)?.surfaceValues?.source === "plugin") {
+    const ev = d.externalValues;
+    if (!ev) return null;
+    values = idx.map((v) => ev[v]);
+  } else {
+    const src = valueSourceFn?.();
+    if (!src) return null;
+    const sub = new Float32Array(idx.length * 3);
+    idx.forEach((v, i) => { sub[i * 3] = pts[v * 3]; sub[i * 3 + 1] = pts[v * 3 + 1]; sub[i * 3 + 2] = pts[v * 3 + 2]; });
+    values = Array.from(sampleSurfaceValues(sub, src));
+  }
   const arr = d.polydata.getPointData().getArrayByName?.(SURFACE_VALUE_COLORS)?.getData?.() as ArrayLike<number> | undefined;
   return {
-    points: idx.map((_, i) => [sub[i * 3], sub[i * 3 + 1], sub[i * 3 + 2]] as [number, number, number]),
-    values: Array.from(sampleSurfaceValues(sub, src)),
+    points: idx.map((v) => [pts[v * 3], pts[v * 3 + 1], pts[v * 3 + 2]] as [number, number, number]),
+    values,
     colors: idx.map((v) => (arr ? [arr[v * 3], arr[v * 3 + 1], arr[v * 3 + 2]] : [])),
   };
 }
@@ -844,6 +879,8 @@ export function readSceneActorStates(): {
 export function setObjectDisplayMode(id: string, mode: "float" | "embedded"): void {
   const old = getSceneObject(id)?.displayMode ?? "float";
   if (old === mode) return;
+  // プラグインの頂点ごとの値は、クリップの切り口の頂点には無い。埋め込みにはしない（値を推測で埋めない）。
+  if (mode === "embedded" && getSceneObject(id)?.surfaceValues?.source === "plugin") return;
   applyDisplayModeInternal(id, mode);
   record({
     label: `Display: ${mode}`,
@@ -906,6 +943,55 @@ export function removeObject(id: string): void {
     undo: () => attachObjectInternal(id, obj, d),
     redo: () => detachObjectInternal(id),
   });
+}
+
+export interface PluginSurfaceInput {
+  /** 基準メッシュ（LPS mm の vtkPolyData）。 */
+  polydata: Any;
+  /** 頂点ごとの値（頂点数と同じ長さ・NaN＝値なし）。"image" は表示中の画像の値を貼る。 */
+  values: Float32Array | "image";
+  info: PluginValuesInfo;
+}
+
+/**
+ * プラグインが渡したメッシュを、頂点ごとの値の色つきで足す。同じ `info.key` の物体があれば先に外して置き換える。
+ * 追加した id。値が使えない（頂点数の不一致・有限値が無い・範囲が退化）ときは物体を足さず null（黙って単色で出さない）。
+ */
+export function addPluginSurfaceObject(input: PluginSurfaceInput): string | null {
+  const { polydata, values, info } = input;
+  const n = polydata?.getNumberOfPoints?.() ?? 0;
+  if (!n) return null;
+  if (values !== "image") {
+    if (values.length !== n) return null;
+    // 範囲を指定せず有限値も無い、または指定の範囲が使えない: 置き換える前に断る（いまの物体を壊さない）。
+    if (info.range ? !isUsableRange(info.range) : !autoRange(values)) return null;
+  } else if (!valueSourceFn?.()) {
+    return null;
+  }
+  const old = findPluginSurfaceByKey(info.key);
+  if (old) removeObject(old);
+  const id = addMeshObject(polydata, { name: info.label });
+  if (!id) return null;
+  updateSceneObject(id, { pluginValues: info });
+  const d = dataById.get(id);
+  let ok: boolean;
+  if (values === "image") {
+    ok = applySurfaceValues(id, info.range);
+  } else {
+    if (d) d.externalValues = values;
+    ok = applySurfaceValues(id, info.range, "plugin");
+  }
+  if (!ok) {
+    // 事前の検査をすり抜けて貼れなかった物体は残さない（単色で黙って出さない）。
+    detachObjectInternal(id);
+    return null;
+  }
+  return id;
+}
+
+/** 同じ key で足したプラグインの物体の id（無ければ undefined）。 */
+export function findPluginSurfaceByKey(key: string): string | undefined {
+  return getSceneObjects().find((o) => o.pluginValues?.key === key)?.id;
 }
 
 /** ROI → メッシュ（新規メッシュオブジェクトを生成）。生成した id か null。 */

@@ -25,6 +25,7 @@ describe("minEffectOf / HOST_EFFECTS", () => {
     expect(minEffectOf("getRois")).toBe("read");
     expect(minEffectOf("showOverlay")).toBe("display");
     expect(minEffectOf("createRoi")).toBe("write");
+    expect(minEffectOf("showSurfaceValues")).toBe("display"); // 表示だけ（保存しない）。表に無いと write になり display の権限で止まる
     expect(minEffectOf("db")).toBe("write");
     expect(minEffectOf("notInTheTable")).toBe("write");
     expect(minEffectOf("toString")).toBe("write"); // Object.prototype のメンバ名でも表を素通りしない

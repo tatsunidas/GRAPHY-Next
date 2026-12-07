@@ -78,6 +78,8 @@ import { RepresentationStateDialog } from "./RepresentationStateDialog";
 import { ViewInfoOverlay } from "./ViewInfoOverlay";
 import { fetchLutData } from "../api";
 import { attachSceneRenderer, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource } from "./scene3d";
+import { applyPluginSurfaces } from "./pluginSurfaceScene";
+import { subscribePluginSurfaces } from "./pluginSurfaceStore";
 import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
 import { useI18n } from "../i18n/i18n";
 import { fetchSettings } from "../settings/settingsApi";
@@ -710,6 +712,17 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       }
     });
   }, []);
+
+  // プラグインが渡した頂点ごとの値つきのメッシュ。このシリーズ向けの新しいものだけを足す（同じ key は置き換え）。
+  // 窓が後から開いた分は、購読の開始時にストアが過去の分を受け取って通知する。
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const uid = seriesRef.current?.seriesUid;
+    if (!uid) return; // 連結ボリュームは対象外
+    const applied = new Map<string, number>();
+    applyPluginSurfaces(uid, applied);
+    return subscribePluginSurfaces(() => void applyPluginSurfaces(uid, applied));
+  }, [phase]);
 
   // 適用のあとに視点が動いたら（向きスナップ・Reset View・マウス操作）札に「離れた」印を付ける。
   useEffect(() => {

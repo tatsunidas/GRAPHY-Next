@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { VolumeGeom } from "../viewer/labelVolume";
 import { I18nProvider } from "../i18n/i18n";
 import { SceneObjectPanel } from "./SceneObjectPanel";
-import { addMeshObject, readSceneActorStates, resetScene, setSurfaceValueSource } from "./scene3d";
+import { addMeshObject, addPluginSurfaceObject, readSceneActorStates, resetScene, setSurfaceValueSource } from "./scene3d";
 import { clearSceneObjects, getSceneObject } from "./scene3dStore";
 import { clearUndo } from "./undoStore";
 
@@ -115,5 +115,34 @@ describe("SurfaceValuesControls（煙テスト）", () => {
     const values = q("scene3d-color-values") as HTMLButtonElement;
     expect(values.disabled).toBe(true);
     expect(values.title).toContain("貼れません");
+  });
+
+  it("プラグインの値の物体: 既定のまま選ぶと［値（プラグイン名）］が押され、出自・注記・単位が出る。［値（画像）］へ切り替え→戻せる。埋め込みは押せない", async () => {
+    setSurfaceValueSource(() => ({ scalars, geom, unit: "HU" }));
+    const pd = sphere();
+    const p = pd.getPoints().getData() as Float32Array;
+    const vals = Float32Array.from({ length: p.length / 3 }, (_, i) => p[i * 3 + 1]);
+    const id = addPluginSurfaceObject({
+      polydata: pd,
+      values: vals,
+      info: { key: "k", label: "骨の厚さ", unit: "mm", producer: { id: "p", name: "厚みプラグイン", version: "1.2" }, disclaimer: "研究用の参考値です" },
+    })!;
+    await mount();
+    await click(q(`scene3d-row-${id}`)!);
+    const plug = q("scene3d-color-plugin") as HTMLButtonElement;
+    expect(plug.textContent).toContain("厚みプラグイン");
+    expect(plug.style.background).not.toBe(q("scene3d-color-values")!.style.background); // 押されているのはプラグインの値の方
+    expect(q("scene3d-values-legend-max")!.textContent).toContain("mm");
+    expect(q("scene3d-values-provenance")!.textContent).toContain("厚みプラグイン 1.2");
+    expect(q("scene3d-values-disclaimer")!.textContent).toBe("研究用の参考値です");
+    const embedded = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.title.includes("埋め込み（クリップ）にできません"));
+    expect(embedded?.disabled).toBe(true);
+    await click(q("scene3d-color-values")!);
+    expect(getSceneObject(id)!.surfaceValues!.source).toBe("image");
+    expect(q("scene3d-values-legend-max")!.textContent).toContain("HU");
+    expect(q("scene3d-values-provenance")).not.toBeNull(); // 出自は切り替えても残る
+    await click(q("scene3d-color-plugin")!);
+    expect(getSceneObject(id)!.surfaceValues!.source).toBe("plugin");
+    expect(q("scene3d-values-legend-max")!.textContent).toContain("mm");
   });
 });
