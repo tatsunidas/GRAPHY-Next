@@ -36,6 +36,7 @@ import { RoiBulkBar } from "./RoiBulkBar";
 import { ToolIcon } from "../icons/ToolIcon";
 import { TOOL_IDS } from "../viewer/toolIds";
 import { emitSeriesRefresh } from "../viewer/viewerRefresh";
+import { exportRoisAsGsps } from "../viewer/gspsExport";
 import { emitDbChanged } from "../dbEvents";
 import { combineRois, splitMask, roiToMask, withTempMask, isAreaRoi, resolveRoiStack, type BoolOp, type RoiOperand, type SplitConnectivity } from "../viewer/roiBooleanOps";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
@@ -502,6 +503,30 @@ export function RoiManagerPanel({
       setBusy(false);
     }
   };
+  // ROI・注釈を DICOM GSPS（PR シリーズ）として保存。全ツール（面・線・点・計測・文字・矢印）が対象。`uids` はその注釈だけ。
+  const runExportGsps = async (uids: string[]) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const out = await exportRoisAsGsps(uids);
+      if (!out) {
+        window.alert(t("roiMgr.exportGspsNone"));
+        return;
+      }
+      emitToast(
+        out.skipped > 0
+          ? t("roiMgr.exportGspsDoneSkipped", { n: out.written, m: out.skipped })
+          : t("roiMgr.exportGspsDone", { n: out.written }),
+      );
+      emitSeriesRefresh();
+      const studyUids = [...new Set(uids.map((u) => getRoiMaskMeta(u)?.scope?.studyUid).filter((v): v is string => !!v))];
+      emitDbChanged({ reason: "series-create", studyUids });
+    } catch {
+      window.alert(t("roiMgr.exportGspsFail"));
+    } finally {
+      setBusy(false);
+    }
+  };
   // 表示中スタディの RTSTRUCT を読み込み、表示中シリーズへ ROI を復元。
   const runImportRtStruct = async () => {
     if (busy) return;
@@ -775,6 +800,7 @@ export function RoiManagerPanel({
           </button>
         )}
         {copyButton(r.uid)}
+        {!isDemo && <button onClick={(e) => { e.stopPropagation(); runExportGsps([r.uid]); }} disabled={busy} style={editBtn} title={t("roiMgr.exportGspsOne")} data-testid="roi-row-export-gsps">GSPS ⬇</button>}
         {/circle/i.test(r.tool) && <button onClick={(e) => { e.stopPropagation(); runDefineSphere(r.uid); }} disabled={busy} style={editBtn} title={t("roiMgr.defineSphere")} data-testid="roi-mgr-define-sphere">◎</button>}
         {/circle/i.test(r.tool) && <button onClick={(e) => { e.stopPropagation(); runSphere(r.uid); }} disabled={busy} style={editBtn} title={t("roiMgr.toSphere")}>⬤</button>}
         <button onClick={(e) => { e.stopPropagation(); setStatsOpen({ focus: r.uid }); }} style={editBtn} title={t("roiMgr.statsRoi")}>Σ</button>
@@ -814,6 +840,7 @@ export function RoiManagerPanel({
         </button>
       )}
       {copyButton(m.uid)}
+      {!isDemo && <button onClick={(e) => { e.stopPropagation(); runExportGsps([m.uid]); }} disabled={busy} style={editBtn} title={t("roiMgr.exportGspsOne")} data-testid="roi-row-export-gsps">GSPS ⬇</button>}
       {onConvertToRoi && canConvertMeasureToRoi(m.tool) && (
         <button
           onClick={(e) => { e.stopPropagation(); setFocusedRoi(m.uid); onConvertToRoi(m.uid); }}
@@ -1261,6 +1288,7 @@ export function RoiManagerPanel({
         )}
         {!isDemo && annotationUids.length > 0 && <button onClick={runExportRois} disabled={busy} style={opBtn} title={t("roiMgr.exportIJ")}>IJ ⬇</button>}
         {!isDemo && shapeCount + paintedRows.length > 0 && <button onClick={() => runExportRtStruct()} disabled={busy} style={opBtn} title={t("roiMgr.exportRt")} data-testid="roi-mgr-export-rt">RT ⬇</button>}
+        {!isDemo && annotationUids.length > 0 && <button onClick={() => runExportGsps(annotationUids)} disabled={busy} style={opBtn} title={t("roiMgr.exportGsps")} data-testid="roi-mgr-export-gsps">GSPS ⬇</button>}
       </div>
       <div style={{ ...row, justifyContent: "flex-start" }}>
         <button onClick={makeGroup} disabled={selectedMembers.length < 2} style={editBtn} title={t("roiMgr.group.make")} data-testid="roi-group-make">🗂 {t("roiMgr.groupPrefix")} ({selectedMembers.length})</button>

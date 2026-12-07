@@ -1194,6 +1194,33 @@ export interface RtStructExportRequest {
 export const exportDicomRtStruct = (req: RtStructExportRequest) =>
   httpSend<SegExportResult>("/api/dicom/rtstruct", "POST", req);
 
+// --- GSPS 書き出し（2D の ROI・注釈 → Grayscale Softcopy Presentation State）---
+export interface GspsGraphic {
+  sopInstanceUid: string;
+  /** 多フレーム画像のフレーム番号（1 始まり）。単フレームは省略。 */
+  frameNumber?: number | null;
+  type: "POINT" | "POLYLINE";
+  /** [x,y,x,y,...] 画素座標（DICOM PIXEL の規約。左上隅が (0,0)）。backend はそのまま書く。 */
+  points: number[];
+}
+export interface GspsText {
+  sopInstanceUid: string;
+  frameNumber?: number | null;
+  text: string;
+  anchorX: number;
+  anchorY: number;
+}
+export interface GspsExportRequest {
+  studyInstanceUid: string;
+  seriesInstanceUid: string;
+  label?: string | null;
+  graphics: GspsGraphic[];
+  texts: GspsText[];
+}
+/** 2D の ROI・注釈を DICOM GSPS（PR シリーズ）として保存し、新シリーズ UID を返す。 */
+export const exportDicomGsps = (req: GspsExportRequest) =>
+  httpSend<SegExportResult>("/api/dicom/gsps", "POST", req);
+
 // --- RTSTRUCT 読込（S3: 輪郭→ROI 復元）---
 export interface RtStructImportContour {
   referencedSopInstanceUid: string | null;
