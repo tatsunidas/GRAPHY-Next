@@ -46,10 +46,17 @@ public class DicomSendService {
      * 送信の付加指定。
      *
      * @param tsPolicy         転送構文の方針
-     * @param keyImagesOnly    true なら、選択スタディの確定済みレポートのキー画像だけを送る（シリーズの選択は問わない）
+     * @param keyImagesOnly    true なら、選択スタディのレポートのキー画像だけを送る（シリーズの選択は問わない）
      * @param includeKeyObject keyImagesOnly のとき、確定時に作られた KO も送るか
+     * @param includeDraftKeyImages keyImagesOnly のとき、下書きのキー画像も送るか（確定前の登録も送れる）
      */
-    public record Options(DicomStoreScu.TsPolicy tsPolicy, boolean keyImagesOnly, boolean includeKeyObject) {
+    public record Options(DicomStoreScu.TsPolicy tsPolicy, boolean keyImagesOnly, boolean includeKeyObject,
+                          boolean includeDraftKeyImages) {
+        /** 下書きのキー画像も含める（既定）。 */
+        public Options(DicomStoreScu.TsPolicy tsPolicy, boolean keyImagesOnly, boolean includeKeyObject) {
+            this(tsPolicy, keyImagesOnly, includeKeyObject, true);
+        }
+
         public static Options defaults() {
             return new Options(DicomStoreScu.TsPolicy.STORED, false, true);
         }
@@ -91,7 +98,7 @@ public class DicomSendService {
                 continue;
             }
             if (options.keyImagesOnly()) {
-                unresolved += resolveKeyImages(sel.studyUid(), options.includeKeyObject(), files, notes);
+                unresolved += resolveKeyImages(sel.studyUid(), options.includeKeyObject(), options.includeDraftKeyImages(), files, notes);
             } else {
                 files.addAll(storage.resolveFiles(sel.studyUid(), sel.seriesUids()));
             }
@@ -111,19 +118,19 @@ public class DicomSendService {
         return new SendSummary(r.total() + unresolved, r.sent(), r.failed() + unresolved, msgs);
     }
 
-    /** 「キー画像のみ」で送れるキー画像と KO（確定済みレポートが参照するもの）。 */
-    public ReportService.SendableKeyImages sendableKeyImages(String studyUid) {
-        return reports.sendableKeyImages(studyUid);
+    /** 「キー画像のみ」で送れるキー画像と KO（確定済みレポートが参照するもの。下書きは {@code includeDraft} で足す）。 */
+    public ReportService.SendableKeyImages sendableKeyImages(String studyUid, boolean includeDraft) {
+        return reports.sendableKeyImages(studyUid, includeDraft);
     }
 
     /**
      * 1 スタディ分のキー画像（と KO）のファイルを files へ足す。保管庫に無いものは足さず、その数を返す（失敗として数える）。
      * キー画像の無いスタディは notes に理由を書くだけで、送信対象にしない。
      */
-    private int resolveKeyImages(String studyUid, boolean includeKo, List<Path> files, List<String> notes) {
-        ReportService.SendableKeyImages ki = reports.sendableKeyImages(studyUid);
+    private int resolveKeyImages(String studyUid, boolean includeKo, boolean includeDraft, List<Path> files, List<String> notes) {
+        ReportService.SendableKeyImages ki = reports.sendableKeyImages(studyUid, includeDraft);
         if (ki.imageSopUids().isEmpty()) {
-            notes.add("キー画像がないため送りません（確定済みレポートが無いか、キー画像が未選択）: " + studyUid);
+            notes.add("キー画像がないため送りません（キー画像が未登録）: " + studyUid);
             return 0;
         }
         Set<String> sops = new LinkedHashSet<>(ki.imageSopUids());

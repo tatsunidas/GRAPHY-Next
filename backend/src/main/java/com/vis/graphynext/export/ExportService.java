@@ -49,8 +49,30 @@ public class ExportService {
 
     private static final Logger log = LoggerFactory.getLogger(ExportService.class);
 
-    /** エクスポート対象（スタディと、その中で選択されたシリーズ）。 */
-    public record Selection(String studyUid, List<String> seriesUids) {}
+    /**
+     * エクスポート対象（スタディと、その中で選択されたシリーズ）。
+     *
+     * @param sopUids 任意。あれば、選択したシリーズの中の**この SOP のインスタンスだけ**を対象にする
+     *                （「キー画像のみ」）。null は従来どおりシリーズ全体。
+     */
+    public record Selection(String studyUid, List<String> seriesUids, List<String> sopUids) {
+        public Selection(String studyUid, List<String> seriesUids) {
+            this(studyUid, seriesUids, null);
+        }
+    }
+
+    /**
+     * 選択 1 件・シリーズ 1 つ分のインスタンス。{@code sopUids} があれば絞る。
+     * 件数・見積り・出力名・書き出しの 4 か所が同じ集合を見るよう、引き方はここ 1 つにする。
+     */
+    private List<DicomInstance> instancesOf(Selection sel, String seriesUid) {
+        List<DicomInstance> all = repo.findBySeries(sel.studyUid(), seriesUid);
+        if (sel.sopUids() == null) {
+            return all;
+        }
+        java.util.Set<String> keep = new java.util.HashSet<>(sel.sopUids());
+        return all.stream().filter(i -> keep.contains(i.getSopInstanceUid())).toList();
+    }
 
     /** 同梱オプション。 */
     public record Options(boolean includeDicomDir, boolean includePortableViewer, boolean includeReadme) {
@@ -212,7 +234,7 @@ public class ExportService {
                 continue;
             }
             for (String seriesUid : sel.seriesUids()) {
-                n += repo.findBySeries(sel.studyUid(), seriesUid).size();
+                n += instancesOf(sel, seriesUid).size();
             }
         }
         return n;
@@ -227,7 +249,7 @@ public class ExportService {
                 continue;
             }
             for (String seriesUid : sel.seriesUids()) {
-                List<DicomInstance> insts = repo.findBySeries(sel.studyUid(), seriesUid);
+                List<DicomInstance> insts = instancesOf(sel, seriesUid);
                 if (!insts.isEmpty() && insts.get(0).getPatientId() != null && !insts.get(0).getPatientId().isEmpty()) {
                     ids.add(insts.get(0).getPatientId());
                 }
@@ -245,7 +267,7 @@ public class ExportService {
                 continue;
             }
             for (String seriesUid : sel.seriesUids()) {
-                for (DicomInstance inst : repo.findBySeries(sel.studyUid(), seriesUid)) {
+                for (DicomInstance inst : instancesOf(sel, seriesUid)) {
                     Path src = resolveFile(inst);
                     try {
                         if (src != null) {
@@ -309,7 +331,7 @@ public class ExportService {
                     continue;
                 }
                 for (String seriesUid : sel.seriesUids()) {
-                    List<DicomInstance> insts = repo.findBySeries(sel.studyUid(), seriesUid);
+                    List<DicomInstance> insts = instancesOf(sel, seriesUid);
                     if (insts.isEmpty()) {
                         continue;
                     }

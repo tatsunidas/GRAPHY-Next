@@ -21,7 +21,7 @@ import {
 } from "@cornerstonejs/tools";
 import { ENGINE_ID } from "../viewer/Viewer2D";
 import { formatScope, getRoiMaskMeta, setRoiMaskMeta, deleteRoiMaskMeta, subscribeRoiMaskStore, getSegEditTarget, getMaskSegments } from "../viewer/roiMaskStore";
-import { createNewMask, activateMask, getLastSegViewport, getSegmentVisible, setSegmentVisible, removeMaskSegment } from "../viewer/segmentation";
+import { activateMask, getSegmentVisible, setSegmentVisible, removeMaskSegment } from "../viewer/segmentation";
 import { fetchSettings } from "../settings/settingsApi";
 import { exportMaskAsSeg } from "../viewer/segExport";
 import { canConvertMeasureToRoi } from "../viewer/measureToRoi";
@@ -356,14 +356,7 @@ export function RoiManagerPanel({
   };
 
   // ── アクティブ編集対象（D2: モードレス）──
-  // 「＋新規 ROI（塗り）」= 直近でセグメンテーションツールを使ったタイルに新規マスク（segment 1）を作成しアクティブ化。
-  const addNewPainted = async () => {
-    const vp = getLastSegViewport();
-    if (!vp) { window.alert(t("roiMgr.needSegViewport")); return; }
-    setBusy(true);
-    try { await createNewMask(vp.viewportId, vp.imageIds); } finally { setBusy(false); }
-    refresh();
-  };
+  // 新しい塗り ROI は、ROI メニューでブラシを選ぶと自動で作られる。2 つ目以降はツールバーの［＋新規 ROI］（ブラシ選択中だけ出る）。
   const toggleSelect = (id: string) =>
     setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   // 演算結果を表示するビューポート: 選択 ROI を表示中のもの（union）。無ければエンジン全 viewport。
@@ -1288,7 +1281,6 @@ export function RoiManagerPanel({
         {!isDemo && annotationUids.length > 0 && <button onClick={() => runExportGsps(annotationUids)} disabled={busy} style={opBtn} title={t("roiMgr.exportGsps")} data-testid="roi-mgr-export-gsps">GSPS ⬇</button>}
       </div>
       <div style={{ ...row, justifyContent: "flex-start" }}>
-        <button onClick={addNewPainted} disabled={busy} style={editBtn} title={t("roiMgr.newMask")} data-testid="roi-new-painted">＋{t("roiMgr.newMaskShort")}</button>
         <button onClick={makeGroup} disabled={selectedMembers.length < 2} style={editBtn} title={t("roiMgr.group.make")} data-testid="roi-group-make">🗂 {t("roiMgr.groupPrefix")} ({selectedMembers.length})</button>
         <RoiBulkBar selectedCount={bulkCount} canSelectSameName={sameNameBase !== null} onSelectSameName={selectSameName} onDeleteSelected={deleteSelectedRows} />
       </div>
