@@ -198,26 +198,33 @@ print(json.dumps(out))
     // 以前は選択なしのとき常に先頭（1 枚目）のタイルに登録された。触ったタイルに効くこと、先頭に流れないことを API で見る。
     const keysOf = async () => (await J<{ images: { sop: string; series: string }[] }>(`/api/reports/key-images?studyUid=${S1}`)).images;
     const clickTile = async (desc: string) => { const t = await tileByDesc(viewer, desc); await t.root.locator("canvas").first().click({ position: { x: 40, y: 40 } }); await viewer.waitForTimeout(400); return t; };
-    const menuToggle = async () => {
-      await viewer.getByTestId("viewer2d-menu-image").click();
-      const item = viewer.getByTestId("viewer2d-image-keyimage-toggle");
-      if (!(await item.isVisible({ timeout: 1500 }).catch(() => false))) await viewer.getByTestId("viewer2d-menu-image").click();
-      await item.click();
-      await viewer.waitForTimeout(1200);
+    const instNo = async (ser: { uid: string; sops: string[] }, sop: string): Promise<number | null> => {
+      const ins = await J<{ sopInstanceUid: string; instanceNumber: number | null }[]>(`/api/studies/${S1}/series/${ser.uid}/instances`);
+      return ins.find((i) => i.sopInstanceUid === sop)?.instanceNumber ?? null;
     };
+    const parseMsg = (m: string) => { const x = /: (\S+) \/ (?:Instance|インスタンス) #(\d+)/.exec(m); return x ? { series: x[1], no: Number(x[2]) } : null; };
     const before = (await keysOf()).length; // A 2 枚＋C 1 枚
     // 2 枚目（C）のタイルを触って K → C のシリーズに登録される
     const tcc = await clickTile("KSC");
     await setZ(viewer, tcc.root, 1);
-    await viewer.keyboard.press("k");
-    await viewer.waitForTimeout(1500);
+    const km1 = parseMsg(await press("k"));
     let ks2 = await keysOf();
+    ok(km1?.series === "KSC" && km1.no === (await instNo(C, C.sops[1])), "R1 通知: シリーズ名 KSC と、登録した画像のインスタンス番号（API の値）が出る", km1);
     ok(ks2.length === before + 1 && ks2.some((k) => k.sop === C.sops[1] && k.series === C.uid), "R1: 2 枚目のタイル（C）を触って K → C のシリーズに登録される", ks2.length);
     ok(ks2.filter((k) => k.series === A.uid).length === 2, "R1 負例: 先頭（A）には登録されない（A は 2 枚のまま）", ks2.filter((k) => k.series === A.uid).length);
     // 1 枚目（A）のタイルを触って、メニューから登録 → A のシリーズ
     const taa = await clickTile("KSA");
     await setZ(viewer, taa.root, 7);
-    await menuToggle();
+    await viewer.getByTestId("viewer2d-menu-image").click();
+    const itm = viewer.getByTestId("viewer2d-image-keyimage-toggle");
+    if (!(await itm.isVisible({ timeout: 1500 }).catch(() => false))) await viewer.getByTestId("viewer2d-menu-image").click();
+    await itm.click();
+    let m2txt = "";
+    for (let i = 0; i < 28 && !m2txt; i++) { await viewer.waitForTimeout(250); m2txt = (await viewer.getByTestId("viewer2d-toast").textContent({ timeout: 300 }).catch(() => "")) ?? ""; }
+    const km2 = parseMsg(m2txt);
+    ok(km2?.series === "KSA" && km2.no === (await instNo(A, A.sops[7])), "R2 通知: メニュー経由でも KSA とインスタンス番号が出る（先頭タイルの名前ではなく触ったタイル）", km2);
+    await viewer.screenshot({ path: path.join(OUT_DIR, "r2-toast.png") });
+    await viewer.waitForTimeout(1500);
     ks2 = await keysOf();
     ok(ks2.some((k) => k.sop === A.sops[7] && k.series === A.uid) && ks2.filter((k) => k.series === C.uid).length === 2, "R2: 1 枚目（A）を触ってメニューから登録 → A のシリーズ（C は 2 枚のまま）", { total: ks2.length });
     // 触ったタイルが C に戻れば K は C へ（先頭固定でないことの確認）

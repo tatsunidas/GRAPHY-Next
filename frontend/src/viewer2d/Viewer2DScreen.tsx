@@ -2834,7 +2834,13 @@ function TileGrid({
         const ref = getSeriesCommands(tid)?.currentKeyRef() ?? null;
         if (!ref) { notify(t("keyImage.unavailable")); return; }
         void toggleKeyImage(tile.study, ref).then((r) => {
-          if (r.kind === "added") notify(t("keyImage.added", { n: r.count }));
+          if (r.kind === "added") {
+            const series = tile.series.seriesDescription || `#${tile.series.seriesNumber ?? "?"}`;
+            const number = ref.instanceNumber ?? "?";
+            notify(ref.frame0 != null
+              ? t("keyImage.addedAtFrame", { series, number, frame: ref.frame0 + 1, n: r.count })
+              : t("keyImage.addedAt", { series, number, n: r.count }));
+          }
           else if (r.kind === "removed") notify(t("keyImage.removed", { n: r.count }));
           else if (r.kind === "final-only") notify(t("keyImage.finalOnly"));
           else notify(t("keyImage.failed", { msg: r.message }));

@@ -37,6 +37,8 @@ export interface KeyImageRef {
   sopInstanceUid: string;
   seriesInstanceUid: string;
   frame0: number | null;
+  /** 通知用。インスタンスが引けないときは null。 */
+  instanceNumber: number | null;
   label: string;
 }
 
