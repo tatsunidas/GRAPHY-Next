@@ -240,6 +240,8 @@ export interface ViewerActions {
   pasteRoi(): void;
   /** ROI をその場で複製する（クリップボードの中身は変えない）。 */
   duplicateRoi(roiUid: string): void;
+  /** ROI を別シリーズ（同じ患者の別タイル）へ患者座標で写す。宛先の選択ダイアログを開く。 */
+  transferRoi(roiUid: string): void;
   /**
    * **選択中の ROI** にスプライン Fit を適用/解除する（ポリゴン系のみ。複数可）。
    * 描画モードではないので ROI Tools 側に置いている。

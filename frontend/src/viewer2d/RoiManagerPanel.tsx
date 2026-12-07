@@ -111,6 +111,7 @@ export function RoiManagerPanel({
   mode,
   onRevealRoi,
   onDuplicateRoi,
+  onTransferRoi,
   onCopyRoi,
   onConvertToRoi,
   onClose,
@@ -129,6 +130,8 @@ export function RoiManagerPanel({
   onRevealRoi?: (roiUid: string) => void;
   /** ROI を複製する（貼り付け先は現在表示中のスライス）。 */
   onDuplicateRoi?: (roiUid: string) => void;
+  /** ROI を別シリーズへ（患者座標で）写す。 */
+  onTransferRoi?: (roiUid: string) => void;
   /** ROI をコピーする（貼り付けは対象タイルを選んでから）。 */
   onCopyRoi?: (roiUid: string) => void;
   /** 計測（Length / Probe）を ROI に変える。 */
@@ -800,6 +803,17 @@ export function RoiManagerPanel({
             ⧉
           </button>
         )}
+        {onTransferRoi && (
+          <button
+            onClick={(e) => { e.stopPropagation(); setFocusedRoi(r.uid); onTransferRoi(r.uid); }}
+            disabled={busy}
+            style={editBtn}
+            title={t("roiMgr.transfer")}
+            data-testid="roi-mgr-transfer"
+          >
+            ⇄
+          </button>
+        )}
         {copyButton(r.uid)}
         {!isDemo && <button onClick={(e) => { e.stopPropagation(); runExportGsps([r.uid]); }} disabled={busy} style={editBtn} title={t("roiMgr.exportGspsOne")} data-testid="roi-row-export-gsps">GSPS ⬇</button>}
         {/circle/i.test(r.tool) && <button onClick={(e) => { e.stopPropagation(); runDefineSphere(r.uid); }} disabled={busy} style={editBtn} title={t("roiMgr.defineSphere")} data-testid="roi-mgr-define-sphere">◎</button>}
@@ -838,6 +852,17 @@ export function RoiManagerPanel({
           data-testid="roi-mgr-duplicate"
         >
           ⧉
+        </button>
+      )}
+      {onTransferRoi && (
+        <button
+          onClick={(e) => { e.stopPropagation(); setFocusedRoi(m.uid); onTransferRoi(m.uid); }}
+          disabled={busy}
+          style={editBtn}
+          title={t("roiMgr.transfer")}
+          data-testid="roi-mgr-transfer"
+        >
+          ⇄
         </button>
       )}
       {copyButton(m.uid)}

@@ -165,6 +165,7 @@ import { autoApplyDecision, chooseAutoProtocol, extractProtocols, isAutoApplyOn 
 import { downloadText } from "../radiomics/downloadText";
 import { canApplyHanging, orderAfterApply, restoreSnapshot, takeSnapshot, type HangingSnapshot } from "./hangingApply";
 import { RoiManagerPanel } from "./RoiManagerPanel";
+import { RoiTransferDialog, type RoiTransferCandidate } from "./RoiTransferDialog";
 import { GLAM_CTX_KEY } from "../radiomics/GlamAnalysisScreen";
 import { ROI_FEATURE_CTX_KEY } from "../radiomics/RoiFeatureScreen";
 import { useI18n } from "../i18n/i18n";
@@ -1519,6 +1520,8 @@ function TileGrid({
     /** 選択中の開いたポリゴンラインがちょうど 2 本（「つなぐ」を有効にする）。 */
     joinable: boolean;
   } | null>(null);
+  // ROI を別シリーズへ写す宛先の選択（ダイアログ）。
+  const [transferDlg, setTransferDlg] = useState<{ uid: string; src: string; name: string; candidates: RoiTransferCandidate[] } | null>(null);
   // 右クリックした ROI を描いているキャンバス（点の追加・削除・続きを描くで使う）。
   const roiMenuHostRef = useRef<HTMLDivElement | null>(null);
   const openFrameMenu = useCallback((e: React.MouseEvent, tileId: string) => {
@@ -2520,6 +2523,21 @@ function TileGrid({
         if (!target) { notify(t("roi.paste.noTile")); return; }
         if (!queryViewerCommand(target, (c) => c.duplicateRoi(roiUid))) return;
       },
+      transferRoi: (roiUid) => {
+        const src = roiOwnerTile(roiUid);
+        if (!src) { notify(t("roi.paste.noTile")); return; }
+        // 宛先: 同じ患者の、ソース以外の実在するシリーズのタイル（一時・連結の合成タイルは保管庫のシリーズでないので除く）。
+        const candidates = patient.tiles
+          .filter((tl) => tl.id !== src && !isVirtualTile(tl))
+          .map((tl) => ({
+            id: tl.id,
+            label: `${tl.series.seriesNumber ?? ""}${tl.series.seriesNumber != null ? ": " : ""}${tl.series.seriesDescription || tl.series.seriesInstanceUid}`,
+            modality: tl.series.modality ?? undefined,
+          }));
+        if (candidates.length === 0) { notify(t("roi.transfer.noTarget")); return; }
+        const meta = getRoiMaskMeta(roiUid);
+        setTransferDlg({ uid: roiUid, src, name: meta?.label || roiUid, candidates });
+      },
       toggleRoiManager: () => setShowRoiMgr((v) => !v),
       // 選択中の ROI（複数可）へスプライン Fit。対象が無ければ理由を出す（黙って何もしない、を避ける）。
       splineFitSelection: () => {
@@ -3075,6 +3093,24 @@ function TileGrid({
       )}
       <WlPresetDialog open={presetsOpen} onClose={() => setPresetsOpen(false)} />
       {/* プラグインの派生シリーズ保存の確認（H4b・抑止不可）。 */}
+      {transferDlg && (
+        <RoiTransferDialog
+          roiName={transferDlg.name}
+          candidates={transferDlg.candidates}
+          onClose={() => setTransferDlg(null)}
+          onConfirm={(destId) => {
+            const dlg = transferDlg;
+            setTransferDlg(null);
+            // ソースの ROI を患者座標のまま読み、宛先タイルで最も近いスライスへ置く。置けなければ何も作らず理由を出す。
+            const entry = queryViewerCommand(dlg.src, (c) => c.getRoiWorldEntry(dlg.uid));
+            if (!entry) { notify(t("roi.transfer.fail.read")); return; }
+            const res = queryViewerCommand(destId, (c) => c.placeRoiByWorld(entry));
+            if (!res) { notify(t("roi.transfer.fail.noTile")); return; }
+            if (!res.ok) { notify(t(`roi.transfer.fail.${res.reason}`)); return; }
+            notify(t("roi.transfer.done", { k: res.sliceIndex + 1, n: res.sliceCount, d: res.distMm.toFixed(2) }));
+          }}
+        />
+      )}
       {pluginSave && (
         <PluginSaveConfirmDialog
           request={pluginSave.request}
@@ -3207,6 +3243,17 @@ function TileGrid({
             <span style={{ width: 14, display: "inline-block" }} />
             {t("viewer2d.roi.copy")}
           </button>
+          <button
+            style={ctxMenuItem}
+            data-testid="roi-ctx-transfer"
+            onClick={() => {
+              actions.transferRoi(roiMenu.uid);
+              setRoiMenu(null);
+            }}
+          >
+            <span style={{ width: 14, display: "inline-block" }} />
+            {t("viewer2d.roi.transfer")}
+          </button>
           {roiMenu.measure && (
             <button
               style={roiMenu.convertible ? ctxMenuItem : { ...ctxMenuItem, opacity: 0.4, cursor: "not-allowed" }}
@@ -3327,6 +3374,7 @@ function TileGrid({
           mode={mode}
           onRevealRoi={revealRoi}
           onDuplicateRoi={(uid) => actions.duplicateRoi(uid)}
+          onTransferRoi={(uid) => actions.transferRoi(uid)}
           onCopyRoi={(uid) => actions.copyRoi(uid)}
           onConvertToRoi={(uid) => actions.convertMeasureToRoi(uid)}
           onClose={() => setShowRoiMgr(false)}
