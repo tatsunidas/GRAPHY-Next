@@ -31,11 +31,13 @@ import { importSegForCurrentView } from "../viewer/segImport";
 import { LoadingSpinner } from "../viewer/LoadingSpinner";
 import { emitToast } from "../viewer/toast";
 import { isRoiLocked, setRoiLocked } from "../viewer/roiLock";
+import { planDelete, sameNameRows } from "../viewer/roiBulkDelete";
+import { RoiBulkBar } from "./RoiBulkBar";
 import { emitSeriesRefresh } from "../viewer/viewerRefresh";
 import { emitDbChanged } from "../dbEvents";
 import { combineRois, splitMask, roiToMask, withTempMask, isAreaRoi, resolveRoiStack, type BoolOp, type RoiOperand, type SplitConnectivity } from "../viewer/roiBooleanOps";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
-import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow, type SphereRoiRow } from "../viewer/roiRows";
+import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow } from "../viewer/roiRows";
 import { sphereFromCircleRoi, createSphere3DFromCircleRoi, bakeSphere3D, splitMaskToSlices, maskVolumeStats, type MaskVolumeStats } from "../viewer/roi3d";
 import { listSpheres3D, updateSphere3D, deleteSphere3D, subscribeSphere3D, type Sphere3D } from "../viewer/sphere3dStore";
 import { annotationsToImageJDtos } from "../viewer/imagejExport";
@@ -1027,24 +1029,64 @@ export function RoiManagerPanel({
     selectRois(groupAnnUids(gid));
     setSelected(new Set(g.rois.filter((r) => r.rowKind !== "shape").map((r) => r.key)));
   };
-  const deleteGroup = (gid: string, name: string) => {
-    const g = groupRowsOf(gid);
-    const uids = groupAnnUids(gid).filter((u) => !isRoiLocked(u));
-    const painted = g.rois.filter((r): r is PaintedRoiRow => r.rowKind === "painted");
-    const sphereRows = g.rois.filter((r): r is SphereRoiRow => r.rowKind === "sphere");
-    const n = uids.length + painted.length + sphereRows.length;
-    if (n === 0) return;
-    if (!window.confirm(t("roiMgr.group.deleteConfirm", { name, n }))) return;
-    const owners = new Set(uids.map((u) => getRoiMaskMeta(u)?.patientKey || activePatientKey));
-    for (const u of uids) {
+  // 一括削除の共通部分（グループ・選択・見出し）。ロック中の形の ROI・計測は残し、塗り ROI・球はロックの対象外。
+  const deleteRows = (rois: RoiRow[], measures: MeasureRow[], confirmText: (n: number) => string) => {
+    const plan = planDelete(rois, measures, isRoiLocked);
+    if (plan.total === 0) {
+      if (plan.keptLocked > 0) emitToast(t("roi.keptLocked", { n: plan.keptLocked }));
+      return;
+    }
+    const lockedNote = plan.keptLocked > 0 ? ` ${t("roiMgr.bulk.lockedKept", { n: plan.keptLocked })}` : "";
+    if (!window.confirm(confirmText(plan.total) + lockedNote)) return;
+    const owners = new Set(plan.annUids.map((u) => getRoiMaskMeta(u)?.patientKey || activePatientKey));
+    for (const u of plan.annUids) {
+      // 上流は削除しても選択集合から外さない。残骸の uid が後の選択操作を壊すので先に外す。
+      try { csAnnotation.selection.setAnnotationSelected(u, false); } catch { /* ignore */ }
       try { csAnnotation.state.removeAnnotation(u); } catch { /* ignore */ }
       deleteRoiMaskMeta(u);
     }
-    for (const r of painted) removeMaskSegment(r.maskId, r.segIndex);
-    for (const r of sphereRows) deleteSphere3D(r.id);
+    for (const r of plan.painted) removeMaskSegment(r.maskId, r.segIndex);
+    for (const r of plan.spheres) deleteSphere3D(r.id);
+    const gone = new Set([...plan.painted.map((r) => r.key), ...plan.spheres.map((r) => r.key)]);
+    if (gone.size > 0) setSelected((s) => new Set([...s].filter((k) => !gone.has(k))));
     for (const pk of owners) scheduleRoiSave(pk);
+    if (plan.keptLocked > 0) emitToast(t("roi.keptLocked", { n: plan.keptLocked }));
     renderAll();
     refresh();
+  };
+  const deleteGroup = (gid: string, name: string) => {
+    const g = groupRowsOf(gid);
+    deleteRows(g.rois, g.measures, (n) => t("roiMgr.group.deleteConfirm", { name, n }));
+  };
+  // 一括操作の対象: 形の ROI・計測は画像上・行のチェックで選んだ注釈、塗り ROI・球は行のチェック。
+  const bulkSelected = (): { rois: RoiRow[]; measures: MeasureRow[] } => ({
+    rois: model.rois.filter((r) => (r.rowKind === "shape" ? selUids.has(r.uid) : selected.has(r.key))),
+    measures: model.measures.filter((m) => selUids.has(m.uid)),
+  });
+  const bulkCount = (() => { const b = bulkSelected(); return b.rois.length + b.measures.length; })();
+  const deleteSelectedRows = () => {
+    const b = bulkSelected();
+    deleteRows(b.rois, b.measures, (n) => t("roiMgr.bulk.deleteConfirm", { n }));
+  };
+  const rowName = (r: RoiRow | MeasureRow): string =>
+    "rowKind" in r
+      ? r.rowKind === "shape" ? (getRoiMaskMeta(r.uid)?.label ?? r.tool)
+        : r.rowKind === "painted" ? r.name
+          : (spheres.find((x) => x.id === r.id)?.label ?? "Sphere")
+      : (getRoiMaskMeta(r.uid)?.label ?? r.tool);
+  const sameNameBase = (() => {
+    const b = bulkSelected();
+    const all = [...b.rois, ...b.measures.filter((m) => m.kind !== "text")];
+    return all.length === 1 ? all[0] : null;
+  })();
+  const selectSameName = () => {
+    if (!sameNameBase) return;
+    const pool: Array<RoiRow | MeasureRow> = [...model.rois, ...model.measures.filter((m) => m.kind !== "text")];
+    const hit = sameNameRows<RoiRow | MeasureRow>(pool, sameNameBase, rowName);
+    const uids = hit.flatMap((r) => ("rowKind" in r ? (r.rowKind === "shape" ? [r.uid] : []) : [r.uid]));
+    selectRois(uids);
+    setSelected(new Set(hit.flatMap((r) => ("rowKind" in r && r.rowKind !== "shape" ? [r.key] : []))));
+    emitToast(t("roiMgr.bulk.sameNameSelected", { name: rowName(sameNameBase).trim(), n: hit.length }));
   };
   const groupHead = (gid: string, name: string, list: FoldList) => {
     const g = groupRowsOf(gid);
@@ -1116,6 +1158,7 @@ export function RoiManagerPanel({
               <EyeIcon open={anyVisible} />
             </button>
             <button onClick={() => setStatsOpen({ section: sec })} style={editBtn} title={t("roiMgr.sectionStats")} data-testid="roi-section-stats">Σ</button>
+            <button onClick={() => deleteRows(rois, measures, (c) => t("roiMgr.bulk.sectionDeleteConfirm", { name: title, n: c }))} style={delBtn} title={t("roiMgr.bulk.sectionDelete")} data-testid="roi-section-delete">🗑</button>
           </>
         )}
       </div>
@@ -1219,6 +1262,7 @@ export function RoiManagerPanel({
       <div style={{ ...row, justifyContent: "flex-start" }}>
         <button onClick={addNewPainted} disabled={busy} style={editBtn} title={t("roiMgr.newMask")} data-testid="roi-new-painted">＋{t("roiMgr.newMaskShort")}</button>
         <button onClick={makeGroup} disabled={selectedMembers.length < 2} style={editBtn} title={t("roiMgr.group.make")} data-testid="roi-group-make">🗂 {t("roiMgr.groupPrefix")} ({selectedMembers.length})</button>
+        <RoiBulkBar selectedCount={bulkCount} canSelectSameName={sameNameBase !== null} onSelectSameName={selectSameName} onDeleteSelected={deleteSelectedRows} />
       </div>
       {model.rois.length === 0 && <div style={empty}>{t("roiMgr.empty")}</div>}
       {renderGrouped<RoiRow>(
