@@ -33,6 +33,8 @@ import { emitToast } from "../viewer/toast";
 import { isRoiLocked, setRoiLocked } from "../viewer/roiLock";
 import { planDelete, sameNameRows } from "../viewer/roiBulkDelete";
 import { RoiBulkBar } from "./RoiBulkBar";
+import { ToolIcon } from "../icons/ToolIcon";
+import { TOOL_IDS } from "../viewer/toolIds";
 import { emitSeriesRefresh } from "../viewer/viewerRefresh";
 import { emitDbChanged } from "../dbEvents";
 import { combineRois, splitMask, roiToMask, withTempMask, isAreaRoi, resolveRoiStack, type BoolOp, type RoiOperand, type SplitConnectivity } from "../viewer/roiBooleanOps";
@@ -855,7 +857,15 @@ export function RoiManagerPanel({
         data-seg-index={r.segIndex}
       >
         <div style={row}>
-          <input type="radio" name="graphy-active-mask" checked={isActive} onChange={() => { activateMask(r.maskId, r.segIndex); refresh(); }} title={t("roiMgr.activeMask")} />
+          {/* 編集対象（ブラシ・Wand の塗り先）。ラジオはそのまま（キーボード・読み上げ）、見た目は筆のマーク。 */}
+          <label style={isActive ? brushRadioOn : brushRadio} title={t("roiMgr.activeMask")} data-testid="roi-active-brush" data-active={isActive ? "1" : "0"}>
+            <input
+              type="radio" name="graphy-active-mask" checked={isActive} aria-label={t("roiMgr.activeMask")}
+              onChange={() => { activateMask(r.maskId, r.segIndex); refresh(); }}
+              style={{ position: "absolute", opacity: 0, width: "100%", height: "100%", margin: 0, cursor: "pointer" }}
+            />
+            <ToolIcon id={TOOL_IDS.brush} size={14} style={isActive ? { filter: "invert(1) brightness(2)" } : { opacity: 0.55 }} />
+          </label>
           <button
             onClick={() => { setSegmentVisible(r.maskId, r.segIndex, !r.visible); renderAll(); refresh(); }}
             style={eyeBtn} title={t("roiMgr.visible")} data-testid="roi-row-visible"
@@ -1370,4 +1380,9 @@ const note: React.CSSProperties = { marginTop: "auto", padding: 8, color: "#9aa6
 // アクティブ編集対象（D2）のハイライト。
 const activeMaskBox: React.CSSProperties = { background: "#eef7ff", borderLeft: "3px solid #2b8aef" };
 // 一覧で選んでいる ROI の行。マスクのアクティブ表示と同じ見た目に揃える（別の意味に見せない）。
+const brushRadio: React.CSSProperties = {
+  position: "relative", display: "inline-flex", alignItems: "center", justifyContent: "center", width: 22, height: 22, flex: "none",
+  border: "1px solid #cdd5de", borderRadius: 5, background: "#fff", boxSizing: "border-box",
+};
+const brushRadioOn: React.CSSProperties = { ...brushRadio, background: "#0b5cad", border: "1px solid #0b5cad" };
 const focusedRowBox: React.CSSProperties = { background: "#eef7ff", borderLeft: "3px solid #2b8aef" };

@@ -30,6 +30,7 @@ import {
 import { hasPlaneMetadata } from "./segMetadata";
 import { nextDefaultRoiNumber } from "./roiRows";
 import { tOutsideReact } from "../i18n/i18n";
+import { isEditAllowedOnViewport } from "./editTargetGate";
 
 const LABELMAP = csToolsEnums.SegmentationRepresentations.Labelmap;
 
@@ -68,6 +69,23 @@ function viewportIdsOf(segmentationId: string): string[] {
   } catch {
     return [];
   }
+}
+
+/**
+ * ○（編集対象）のマスクを載せているタイル。○が無い・マスクが消えている場合は null。
+ * 作りたてで `getViewportIdsWithSegmentation` がまだ空でも、`byViewport`（作成時に登録）で拾う。
+ */
+function editTargetViewportIds(): string[] | null {
+  const target = getSegEditTarget();
+  if (!target.segmentationId || !segExists(target.segmentationId)) return null;
+  const ids = new Set(viewportIdsOf(target.segmentationId));
+  for (const [vp, entry] of byViewport) if (entry.segIds.includes(target.segmentationId)) ids.add(vp);
+  return [...ids];
+}
+
+/** このタイルで塗り系ツールを使ってよいか（○がこのタイルにある・または○が無い）。 */
+export function isEditTargetOnViewport(viewportId: string): boolean {
+  return isEditAllowedOnViewport(editTargetViewportIds(), viewportId);
 }
 
 /** アクティブ segment index を Cornerstone とストア双方へ設定。 */
@@ -142,6 +160,7 @@ async function createStackSeg(viewportId: string, sourceImageIds: string[], stac
 export async function ensureStackSegmentation(
   viewportId: string,
   sourceImageIds: string[],
+  opts: { keepTarget?: boolean } = {},
 ): Promise<string | null> {
   if (!sourceImageIds.length) return null;
   const stackKey = sourceImageIds.join("|");
@@ -175,14 +194,27 @@ export async function ensureStackSegmentation(
   }
 
   // このスタックに既存マスクがあれば先頭をアクティブ化、無ければ新規作成。
+  // keepTarget: ○が別のタイルに有効にあるときは、このタイルのマスクを用意するだけで○（全体の編集対象）は動かさない。
+  const settle = (id: string, segmentIndex?: number): void => {
+    const elsewhere = editTargetViewportIds();
+    if (opts.keepTarget && elsewhere && elsewhere.length > 0 && !elsewhere.includes(viewportId)) {
+      try {
+        csSeg.activeSegmentation.setActiveSegmentation(viewportId, id);
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    activateMask(id, segmentIndex, viewportId);
+  };
   try {
     const reuse = entry?.segIds.find((id) => segExists(id));
     if (reuse) {
-      activateMask(reuse, undefined, viewportId);
+      settle(reuse);
       return reuse;
     }
     const created = await createStackSeg(viewportId, sourceImageIds, stackKey);
-    if (created) activateMask(created, 1, viewportId);
+    if (created) settle(created, 1);
     return created;
   } catch (e) {
     console.warn("[segmentation] ensureStackSegmentation failed", e);

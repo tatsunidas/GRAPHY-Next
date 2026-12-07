@@ -5,7 +5,7 @@
 import { importLabelVolume } from "./maskFrames";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { prepareScalarsForRender, scalarsOf } from "./scalarRange";
-import { RenderingEngine, Enums, EVENTS, eventTarget, metaData, utilities, type Types } from "@cornerstonejs/core";
+import { RenderingEngine, Enums, EVENTS, eventTarget, metaData, utilities, getEnabledElement, type Types } from "@cornerstonejs/core";
 import { sliceIppOf } from "./sliceIpp";
 import {
   ToolGroupManager,
@@ -30,7 +30,7 @@ import {
   utilities as csToolsUtilities,
   Enums as csToolsEnums,
 } from "@cornerstonejs/tools";
-import { ensureStackSegmentation, disposeViewportSegmentation, noteSegViewport } from "./segmentation";
+import { ensureStackSegmentation, disposeViewportSegmentation, noteSegViewport, isEditTargetOnViewport } from "./segmentation";
 import { WandTool, commitWand } from "./wandTool";
 import { CrossPointTool, CROSS_POINT_TOOL_NAME } from "./crossPointTool";
 import { crossPointForTile, bindCrossPointViewport, getCrossPoint, subscribeCrossPoint, tileStatusFor, type TileStatus } from "./crossPoint";
@@ -200,6 +200,9 @@ function physicalPrimaryTool(toolName: string): string {
 }
 // 描画/計測/セグメンテーション系ツール（左ドラッグ占有）。これらが有効な間は per-tile の Pan↔W/L 切替を抑止し、
 // 先にツールバーで解除するよう促す（グローバルツールが優先＝ナビ切替が黙って効かないのを避ける）。
+/** 塗り先（編集対象の○）を使うツール。○が別のタイルにあるタイルでは使わせない（viewer/editTargetGate.ts）。 */
+const SEG_EDIT_TOOLS = new Set<string>([BrushTool.toolName, ERASER_TOOL_ID, WAND2D_TOOL_ID, WAND3D_TOOL_ID, LEVELSET2D_TOOL_ID, SCISSORS_TOOL_ID]);
+let lastEditGateToastAt = 0;
 const BLOCKING_TOOLS = new Set<string>([...MEASURE_TOOLS, ...TEXT_TOOLS, BrushTool.toolName, ERASER_TOOL_ID, WAND2D_TOOL_ID, WAND3D_TOOL_ID, LEVELSET2D_TOOL_ID, SCISSORS_TOOL_ID, CROSS_POINT_TOOL_NAME]);
 
 // 単一の RenderingEngine を全ビューポートで共有する（WebGL コンテキストを 1 つに保つ＝省メモリ）。
@@ -1128,6 +1131,17 @@ export function Viewer2D({
         /* ツールグループ未準備・破棄済みなら何もしない */
       }
     };
+    // 塗り系ツールは、○（編集対象）の ROI を載せているタイルでだけ使える。別のタイルの左ボタンは上流へ渡さない。
+    const onEditGate = (e: MouseEvent) => {
+      if (e.button !== 0 || !SEG_EDIT_TOOLS.has(activeToolRef.current ?? "")) return;
+      if (isEditTargetOnViewport(viewportIdRef.current)) return;
+      e.stopPropagation();
+      const now = Date.now();
+      if (now - lastEditGateToastAt > 2500) {
+        lastEditGateToastAt = now;
+        emitToast(t("viewer2d.tool.editTargetElsewhere"));
+      }
+    };
     // フォーカス中タイルを記録（ROI マネージャの「＋新規マスク」対象）。
     const onFocusPointerDown = () => {
       noteSegViewport(viewportIdRef.current, imageIdsRef.current);
@@ -1498,6 +1512,18 @@ export function Viewer2D({
             // ROI ブラシ（セグメンテーション編集）。passive で追加。
             tg.addTool(BrushTool.toolName);
             tg.setToolPassive(BrushTool.toolName);
+            // ○（編集対象）が別のタイルにあるタイルでは、ブラシの円を出さない（出ると塗れるように見える）。
+            const brush = tg.getToolInstance(BrushTool.toolName) as unknown as { updateCursor?: (evt: { detail: { element: HTMLDivElement } }) => void; disableCursor?: () => void };
+            const updateCursor = brush.updateCursor?.bind(brush);
+            brush.updateCursor = (evt) => {
+              const vpId = getEnabledElement(evt.detail.element)?.viewport?.id;
+              if (vpId && !isEditTargetOnViewport(vpId)) {
+                brush.disableCursor?.();
+                csToolsUtilities.triggerAnnotationRenderForViewportIds([vpId]);
+                return;
+              }
+              updateCursor?.(evt);
+            };
             // 3D Wand（ワンクリック growCut 領域成長）。passive で追加、setActiveTool で Primary 割当。
             // Wand（対話型リージョングロー: 2D/3D）。passive で追加、setActiveTool で mode 設定＋Primary 割当。
             tg.addTool(WandTool.toolName);
@@ -1535,6 +1561,7 @@ export function Viewer2D({
           element.addEventListener(EVENTS.VOI_MODIFIED, onVoiModified);
           element.addEventListener("mousemove", onMove);
           element.addEventListener("mouseleave", onLeave);
+          element.addEventListener("mousedown", onEditGate, true);
           onVoiModified();
         }
         onCameraModified();
@@ -1590,6 +1617,7 @@ export function Viewer2D({
       element.removeEventListener(EVENTS.VOI_MODIFIED, onVoiModified);
       element.removeEventListener("mousemove", onMove);
       element.removeEventListener("mouseleave", onLeave);
+      element.removeEventListener("mousedown", onEditGate, true);
       eventTarget.removeEventListener(csToolsEnums.Events.ANNOTATION_COMPLETED, onAnnotationDone as EventListener);
       if (!compact && !syncGroupId) {
         disposeViewportSegmentation(viewportId);
@@ -2699,7 +2727,7 @@ export function Viewer2D({
     activeToolRef.current = toolName; // per-tile Pan↔W/L 切替の抑止判定＋スタック再構築時の復元に使う。
     if (isBrush || isEraser || isWand || isLevelSet || isScissors) {
       // Mask(labelmap) を現在スタックに対し保証してからブラシ/Wand/Level Sets を有効化。
-      void ensureStackSegmentation(viewportIdRef.current, imageIdsRef.current).then(applyBindings);
+      void ensureStackSegmentation(viewportIdRef.current, imageIdsRef.current, { keepTarget: true }).then(applyBindings);
     } else {
       applyBindings();
     }

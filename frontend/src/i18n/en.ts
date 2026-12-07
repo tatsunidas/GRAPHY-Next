@@ -1644,6 +1644,7 @@ export const en: Record<string, string> = {
   "viewer2d.tool.newPainted": "+ New ROI",
   "viewer2d.tool.newPainted.title": "Create a new painted ROI and make it the brush target",
   "viewer2d.tool.newPainted.made": "Created ROI \"{{name}}\". The brush now paints into it.",
+  "viewer2d.tool.editTargetElsewhere": "The edit target (brush mark) is an ROI of another series. In the ROI manager, choose the brush mark of an ROI in this series.",
   "viewer2d.tool.eraser": "Eraser",
   "viewer2d.tool.region3d": "3D Wand (region grow)",
   "viewer2d.tool.wand2d": "2D Wand (intensity grow)",
