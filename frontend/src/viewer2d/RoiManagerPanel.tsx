@@ -829,11 +829,11 @@ export function RoiManagerPanel({
       data-roi-uid={m.uid}
     >
       {annotationBasics(m)}
-      <input
-        type="text" style={nameInRow} title={getRoiMaskMeta(m.uid)?.label || m.tool}
-        defaultValue={getRoiMaskMeta(m.uid)?.label ?? m.tool}
+      <SyncedNameInput
+        style={nameInRow} title={getRoiMaskMeta(m.uid)?.label || m.tool}
+        value={getRoiMaskMeta(m.uid)?.label ?? m.tool}
         onClick={(e) => e.stopPropagation()}
-        onChange={(e) => renameAnnotation(m.uid, e.target.value)}
+        onValueChange={(v) => renameAnnotation(m.uid, v)}
       />
       <span style={lineBreak} />
       <input type="color" defaultValue="#ffff00" onClick={(e) => e.stopPropagation()} onChange={(e) => setRoiStyle(m.uid, { color: hexToRgb(e.target.value) })} title={t("roiMgr.color")} style={colorInput} />
