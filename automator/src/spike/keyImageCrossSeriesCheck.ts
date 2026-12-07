@@ -1,5 +1,5 @@
 /*
- * キー画像の「他のシリーズへの移動」（`]`・`[`）の実機検証スパイク（OX-ANN-006 段 2）。
+ * キー画像の「他のシリーズへの移動」（`]`・`[`）の実機検証スパイク。
  *
  * 実行（専用ポート・前景）:
  *   cd automator && GRAPHY_AUTOMATOR_HTTP_PORT=18960 GRAPHY_AUTOMATOR_SCP_PORT=18961 GRAPHY_AUTOMATOR_VITE_PORT=18963 \
