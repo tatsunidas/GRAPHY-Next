@@ -504,6 +504,7 @@ const TOOL_KEYS: ReadonlyArray<readonly [string, string]> = [
   ["tool-angle", TOOL_IDS.angle],
   ["tool-roi-rect", TOOL_IDS.rect],
   ["tool-roi-ellipse", TOOL_IDS.ellipse],
+  ["tool-roi-range", TOOL_IDS.roiRange],
 ];
 
 export function Viewer2DScreen({ status }: { status: AppStatus | null }) {

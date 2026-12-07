@@ -27,6 +27,7 @@ import { registerLoaderSpacing } from "./roiRestore";
 import { registerDsaLoader } from "./dsaLoader";
 import { WandTool } from "./wandTool";
 import { CrossPointTool } from "./crossPointTool";
+import { RoiRangeTool } from "./roiRangeSelect";
 import { LevelSetTool } from "./levelSetsTool";
 import { installSegDebug } from "./segDebug";
 import {
@@ -203,6 +204,7 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       addTool(SphereScissorsTool); // 3D 球で fill/erase
       addTool(RectangleROIThresholdTool); // しきい値塗り
       addTool(CrossPointTool); // 3D ポイント（指した点を全 2D タイルに示す）
+      addTool(RoiRangeTool); // ROI の範囲選択（左ドラッグを占有）
       addTool(WandTool); // Wand（対話型リージョングロー: 2D/3D 輝度 flood, ダイアログ駆動）
       addTool(LevelSetTool); // Level Sets（対話型・Fast Marching。L1 時点、fw/level-sets-design.md）
       // MPR（VolumeViewport）: 連動十字線・ボリュームスライス送り。

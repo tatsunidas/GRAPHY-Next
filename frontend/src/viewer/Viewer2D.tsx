@@ -93,6 +93,7 @@ import { annotationRoiKind, nextPointName } from "./roiKind";
 import { getRoiDefaultName } from "./roiDefaultName";
 import { convertMeasureToRoi } from "./measureToRoi";
 import { installInteriorGrab, installSelectionGestures } from "./roiInteriorGrab";
+import { installRangeSelect, RoiRangeTool, ROI_RANGE_TOOL_NAME } from "./roiRangeSelect";
 import { installArrowName, installArrowOnly, installLabelEdit, textAnnotationConfig } from "./textAnnotationTools";
 import { measureToolConfig } from "./roiStatsTextBox";
 import { useRoiStatsDisplay } from "./roiStatsDisplay";
@@ -192,7 +193,7 @@ const MEASURE_TOOLS = [
 // テキスト注釈（文字だけ／矢印付き）。計測ではない（統計の差し替え・閉じた ROI の内側ドラッグ移動は受けない）。
 const TEXT_TOOLS = [LabelTool.toolName, ArrowAnnotateTool.toolName];
 // 左ドラッグに割り当て可能なツール一覧（操作＋計測＋ブラシ＋3D Wand＋Level Sets）。
-const PRIMARY_TOOLS = [WindowLevelTool.toolName, PanTool.toolName, ZoomTool.toolName, MagnifyTool.toolName, ...MEASURE_TOOLS, ...TEXT_TOOLS, BrushTool.toolName, WandTool.toolName, LevelSetTool.toolName, CrossPointTool.toolName, ...SCISSORS_TOOL_NAMES];
+const PRIMARY_TOOLS = [WindowLevelTool.toolName, PanTool.toolName, ZoomTool.toolName, MagnifyTool.toolName, ...MEASURE_TOOLS, ...TEXT_TOOLS, BrushTool.toolName, WandTool.toolName, LevelSetTool.toolName, CrossPointTool.toolName, RoiRangeTool.toolName, ...SCISSORS_TOOL_NAMES];
 /** 論理ツール ID（Eraser・Wand 2D/3D・Level Sets・Scissors を含む）→ 左ドラッグに付ける Cornerstone のツール名。 */
 function physicalPrimaryTool(toolName: string): string {
   if (toolName === ERASER_TOOL_ID) return BrushTool.toolName;
@@ -206,7 +207,7 @@ function physicalPrimaryTool(toolName: string): string {
 /** 塗り先（編集対象の○）を使うツール。○が別のタイルにあるタイルでは使わせない（viewer/editTargetGate.ts）。 */
 const SEG_EDIT_TOOLS = new Set<string>([BrushTool.toolName, ERASER_TOOL_ID, WAND2D_TOOL_ID, WAND3D_TOOL_ID, LEVELSET2D_TOOL_ID, SCISSORS_TOOL_ID]);
 let lastEditGateToastAt = 0;
-const BLOCKING_TOOLS = new Set<string>([...MEASURE_TOOLS, ...TEXT_TOOLS, BrushTool.toolName, ERASER_TOOL_ID, WAND2D_TOOL_ID, WAND3D_TOOL_ID, LEVELSET2D_TOOL_ID, SCISSORS_TOOL_ID, CROSS_POINT_TOOL_NAME]);
+const BLOCKING_TOOLS = new Set<string>([...MEASURE_TOOLS, ...TEXT_TOOLS, BrushTool.toolName, ERASER_TOOL_ID, WAND2D_TOOL_ID, WAND3D_TOOL_ID, LEVELSET2D_TOOL_ID, SCISSORS_TOOL_ID, CROSS_POINT_TOOL_NAME, ROI_RANGE_TOOL_NAME]);
 
 // 単一の RenderingEngine を全ビューポートで共有する（WebGL コンテキストを 1 つに保つ＝省メモリ）。
 export const ENGINE_ID = "graphy-engine";
@@ -1477,7 +1478,12 @@ export function Viewer2D({
         // フォーカス中タイルを記録（ROI マネージャの「＋新規マスク」対象）。base ビューポートのみ。
         if (!compact) element.addEventListener("pointerdown", onFocusPointerDown);
         // Ctrl/⌘＋クリックで ROI の選択を足す・外す、押した瞬間の選択を控える（viewer/roiInteriorGrab.ts）。
-        removeSelectionGestures = installSelectionGestures(element);
+        const offSelection = installSelectionGestures(element);
+        const offRange = installRangeSelect(element, {
+          isActive: () => activeToolRef.current === ROI_RANGE_TOOL_NAME,
+          onSelected: (n) => emitToast(t("roi.range.selected", { n })),
+        });
+        removeSelectionGestures = () => { offRange(); offSelection(); };
 
         const wireTools = (tg: ReturnType<typeof ToolGroupManager.createToolGroup>) => {
           if (!tg) return;
@@ -1511,7 +1517,11 @@ export function Viewer2D({
             tg.setToolPassive(PlanarFreehandROITool.toolName);
             // 選択中の閉じた ROI は内側のドラッグで移動、選択中の ROI はまとめて移動（viewer/roiInteriorGrab.ts）。
             // 判定はツールグループ単位（GridView リンクでは複数タイルで共有）なので、このグループの左ドラッグを見る。
-            const measureActive = () => MEASURE_TOOLS.includes(tg.getActivePrimaryMouseButtonTool());
+            // 範囲選択ツールでも、選択中の ROI は内側を掴んでまとめて動かせる。
+            const measureActive = () => {
+              const primary = tg.getActivePrimaryMouseButtonTool();
+              return primary === ROI_RANGE_TOOL_NAME || MEASURE_TOOLS.includes(primary);
+            };
             for (const tn of [...MEASURE_TOOLS, PlanarFreehandROITool.toolName]) {
               installInteriorGrab(tg.getToolInstance(tn), {
                 isMeasureToolActive: measureActive,
@@ -1543,6 +1553,8 @@ export function Viewer2D({
             // 3D ポイント（指した点を全 2D タイルへ示す）。passive で追加、setActiveTool で Primary 割当。
             tg.addTool(CrossPointTool.toolName);
             tg.setToolPassive(CrossPointTool.toolName);
+            tg.addTool(RoiRangeTool.toolName);
+            tg.setToolPassive(RoiRangeTool.toolName);
             // Scissors（矩形・円・球）。3 種とも passive で追加、setActiveTool で形に応じた 1 つを Primary 割当。
             for (const tn of SCISSORS_TOOL_NAMES) {
               tg.addTool(tn);

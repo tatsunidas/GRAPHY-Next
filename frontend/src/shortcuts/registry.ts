@@ -45,6 +45,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "tool-angle", combo: "A", descriptionKey: "sc.toolAngle", group: "tools" },
   { id: "tool-roi-rect", combo: "R", descriptionKey: "sc.toolRoiRect", group: "tools" },
   { id: "tool-roi-ellipse", combo: "E", descriptionKey: "sc.toolRoiEllipse", group: "tools" },
+  { id: "tool-roi-range", combo: "S", descriptionKey: "sc.toolRoiRange", group: "tools" },
   { id: "tool-crosshairs", combo: "C", descriptionKey: "sc.toolCrosshairs", group: "tools", planned: true },
 
   // --- 画像ナビゲーション ---
