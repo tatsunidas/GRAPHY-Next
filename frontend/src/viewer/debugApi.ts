@@ -28,7 +28,7 @@ import type { VtkRenderStats } from "./vtkVolumeView";
 import { getFusionResampleStats, resetFusionResampleStats } from "./gpuResample/fusionResampleStats";
 import { probeFusionParity, resetFusionGpuForDebug, setFusionGpuFault, setFusionResampleModeForDebug } from "./gpuResample/fusionResampler";
 import type { CinematicStats } from "./cinematicScale";
-import { readSceneActorStates } from "../viewer3d/scene3d";
+import { readSceneActorStates, readSurfaceValueSamples } from "../viewer3d/scene3d";
 
 /**
  * automator（自律検証ツール）専用のデバッグAPI。`window.__graphyDebug` として公開し、
@@ -1259,6 +1259,8 @@ declare global {
       cine2PrimarySteps: () => number | null;
       /** 3D シーンの各物体の描き方（store とアクターから読んだ値）・色・不透明度・可視。 */
       getScene3dState: typeof readSceneActorStates;
+      /** 3D 物体の頂点から n 点の座標・標本化し直した値・いま貼っている色（値の色分けの検査用）。 */
+      getSurfaceValueSamples: typeof readSurfaceValueSamples;
       setViewer3dPluginView: typeof setViewer3dPluginView;
       renderViewer3d: typeof renderViewer3d;
       applyViewer3dCamera: typeof applyViewer3dCamera;
@@ -1471,6 +1473,7 @@ export function installDebugApi(): void {
     cine2OpacityCorrection: (on) => cinematicTex?.setOpacityCorrection(on),
     cine2PrimarySteps: () => cinematicTex?.primarySteps() ?? null,
     getScene3dState: readSceneActorStates,
+    getSurfaceValueSamples: readSurfaceValueSamples,
     setViewer3dPluginView,
     renderViewer3d,
     applyViewer3dCamera,

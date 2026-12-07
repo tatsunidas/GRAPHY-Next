@@ -77,7 +77,7 @@ import { SlabPanel } from "./SlabPanel";
 import { RepresentationStateDialog } from "./RepresentationStateDialog";
 import { ViewInfoOverlay } from "./ViewInfoOverlay";
 import { fetchLutData } from "../api";
-import { attachSceneRenderer, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes } from "./scene3d";
+import { attachSceneRenderer, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource } from "./scene3d";
 import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
 import { useI18n } from "../i18n/i18n";
 import { fetchSettings } from "../settings/settingsApi";
@@ -260,6 +260,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [legendOn, setLegendOn] = useState(false);
   // 凡例の単位（3D のボリュームの実際の単位）。ボリュームを作ったあとに決める。
   const [legendUnitText, setLegendUnitText] = useState("");
+  const legendUnitRef = useRef("");
+  legendUnitRef.current = legendUnitText;
   // 2D の校正を掛けて開いたときの単位（空なら校正なし）と係数。ヒストグラム（キャッシュはモダリティ値）の換算に使う。
   const [calNote, setCalNote] = useState("");
   const calScaleRef = useRef(1);
@@ -576,6 +578,13 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         // クリップ箱（埋め込み表示）の基準幾何を設定し、クロップ変化を購読して
         // 埋め込みオブジェクトをボリュームと一緒にカットする。
         setClipContext(geom);
+        // 表面の値の色分けの元＝表示中のボリューム。校正の切替（in-place の換算）に追随するよう、呼ぶたびに今の値と単位を返す。
+        setSurfaceValueSource(() => {
+          const g = geomFromImageData(view.getSceneParts().imageData);
+          const sc = view.getSceneParts().imageData?.getPointData?.()?.getScalars?.();
+          const data = sc?.getData?.() as ArrayLike<number> | undefined;
+          return g && data ? { scalars: data, geom: g, unit: legendUnitRef.current } : null;
+        });
         view.subscribeClip((extent) => updateClip(extent));
       } catch {
         /* シーン重畳が使えなくてもボリューム表示は継続 */

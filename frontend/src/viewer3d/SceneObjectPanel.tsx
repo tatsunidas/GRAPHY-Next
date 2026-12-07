@@ -41,6 +41,7 @@ import {
   stopEndoscopy,
 } from "./scene3d";
 import { EndoscopyControls } from "./EndoscopyControls";
+import { SurfaceValuesControls } from "./SurfaceValuesControls";
 import type { EndoController } from "../viewer/endoscopy";
 import { removeMeasurement3D } from "./scene3d";
 import { useMeasurements } from "./measureStore";
@@ -537,6 +538,7 @@ export function SceneObjectPanel({
               </button>
             ))}
           </div>
+          <SurfaceValuesControls obj={selected} />
           {selected.kind === "roi" && (
             <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, margin: "4px 0" }} title={t("scene3d.smoothHint")}>
               <input
@@ -694,6 +696,7 @@ function SceneRow({
   onDelete: () => void;
   kindLabel: string;
 }) {
+  const { t } = useI18n();
   return (
     <div style={o.selected ? rowSel : row}>
       <div style={rowTop}>
@@ -706,8 +709,9 @@ function SceneRow({
         <input
           type="color"
           value={rgbToHex(o.color)}
-          title="color"
-          style={colorInput}
+          title={o.surfaceValues ? t("scene3d.values.colorLocked") : "color"}
+          disabled={!!o.surfaceValues}
+          style={o.surfaceValues ? { ...colorInput, opacity: 0.4 } : colorInput}
           onChange={(e) => onColor(e.target.value)}
         />
         <span style={rowName} onClick={onSelect} title={o.name} data-testid={`scene3d-row-${o.id}`}>

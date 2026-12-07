@@ -44,6 +44,18 @@ export function sceneSourceKey(s: SceneObjectSource | undefined): string | null 
   return null;
 }
 
+/** 表面の値の色分けの状態。範囲の下端が赤・上端が青（`vesselColorMap`）。 */
+export interface SurfaceValuesState {
+  /** 値の単位（凡例に出す。校正済みなら SUV など）。 */
+  unit: string;
+  range: [number, number];
+  /** true なら範囲は標本の有限値の最小〜最大（再標本化のたびに取り直す）。 */
+  auto: boolean;
+  /** 頂点数と、そのうち値が取れた（有限の）数。差は「値なし」（グレー）。 */
+  count: number;
+  finiteCount: number;
+}
+
 /** シーンオブジェクトのメタデータ（描画データは持たない）。 */
 export interface SceneObject {
   id: string;
@@ -61,6 +73,8 @@ export interface SceneObject {
   representation: SceneRepresentation;
   /** 取り込み元（2D の ROI 等）。メッシュ単体などは持たない。 */
   source?: SceneObjectSource;
+  /** 表面に画像の値を色で貼っているとき（無ければ単色）。値の配列は持たない（表示用の色は scene3d 側）。 */
+  surfaceValues?: SurfaceValuesState;
   // ── 計測サマリ（患者 LPS mm）──
   volumeMm3?: number;
   /** 表示をなめらかにするか（ROI のみ。体積は平滑化前の形で求める）。既定 false（階段状）。 */
