@@ -43,8 +43,23 @@ export interface PluginWindowHandle {
    * （null なら確認なしで閉じる）。長い処理の途中で誤って閉じないために使う。`close()` を直接呼んだときは効かない。
    */
   setCloseGuard(fn: (() => string | null) | null): void;
-  /** H52: この窓を最前面へ出す（同じものを 2 枚開かず、開いている窓を見せるときなど）。 */
+  /** H52: この窓を最前面へ出す（同じものを 2 枚開かず、開いている窓を見せるときなど）。最小化されていれば元に戻す。 */
   focus(): void;
+  /**
+   * 窓を画面いっぱいに広げる（**本体 0.6.9 以降**。古い本体には無い＝呼ぶ前に有無を確かめること）。
+   * 最小化中なら先に戻す。すでに最大なら何もしない。タイトルバーのボタン・ダブルクリックでも同じ状態になる。
+   */
+  maximize(): void;
+  /** 最大化・最小化を解いて、元の位置と大きさに戻す。通常の状態なら何もしない。 */
+  restore(): void;
+  /** 窓を隠し、画面の下端に札（タイトルだけ）を出す。札を押すと戻る。窓の DOM・状態は保たれる（処理は止まらない）。 */
+  minimize(): void;
+  /** いま最大化されているか。 */
+  readonly maximized: boolean;
+  /** いま最小化されているか。 */
+  readonly minimized: boolean;
+  /** 最大化・解除のたびに呼ばれる（利用者がタイトルバーで操作したときも）。引数は変化後の最大化の状態。 */
+  onMaximizedChange(listener: (maximized: boolean) => void): void;
 }
 
 export interface PluginWindowOptions {
@@ -58,6 +73,10 @@ export interface PluginWindowOptions {
   originLabel?: string;
   /** 閉じるボタンの説明（本体が `common.close` を渡す）。 */
   closeLabel?: string;
+  /** 最小化・最大化・元に戻すボタンの説明（本体が渡す）。 */
+  minimizeLabel?: string;
+  maximizeLabel?: string;
+  restoreLabel?: string;
   /** H52 の確認で「閉じない」ボタンの文言（本体が渡す）。 */
   keepOpenLabel?: string;
 }
@@ -82,6 +101,14 @@ function ensureStyles(): void {
   background:#2a2a2a;border-bottom:1px solid #555;cursor:move;user-select:none}
 .${CLASS}__title{font-weight:600;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .${CLASS}__origin{color:#8ab4f8;font-size:11px;white-space:nowrap}
+.${CLASS}[data-maximized="true"]{resize:none}
+.${CLASS}__btn{background:none;border:0;color:#aaa;font-size:15px;line-height:1;cursor:pointer;padding:0 2px}
+.${CLASS}__btn:hover{color:#fff}
+.${CLASS}-tray{position:fixed;left:8px;bottom:8px;z-index:8001;display:flex;gap:6px;flex-wrap:wrap;max-width:calc(100vw - 16px)}
+.${CLASS}-chip{display:flex;align-items:center;gap:6px;max-width:260px;padding:4px 10px;background:#2a2a2a;color:#ddd;
+  border:1px solid #555;border-radius:4px;box-shadow:0 4px 14px rgba(0,0,0,.5);cursor:pointer;font:12px system-ui,"Segoe UI",sans-serif}
+.${CLASS}-chip:hover{background:#383838;color:#fff}
+.${CLASS}-chip span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .${CLASS}__close{background:none;border:0;color:#aaa;font-size:18px;line-height:1;cursor:pointer}
 .${CLASS}__close:hover{color:#fff}
 .${CLASS}__body{flex:1 1 auto;min-height:0;overflow:auto;position:relative}
@@ -97,7 +124,7 @@ function ensureStyles(): void {
 }
 
 /** タイトルバーを掴んで動かす。画面外へ完全に逃がさない。 */
-function makeDraggable(root: HTMLElement, bar: HTMLElement): void {
+function makeDraggable(root: HTMLElement, bar: HTMLElement, enabled: () => boolean = () => true): void {
   let startX = 0;
   let startY = 0;
   let baseLeft = 0;
@@ -114,7 +141,7 @@ function makeDraggable(root: HTMLElement, bar: HTMLElement): void {
     window.removeEventListener("pointerup", onUp);
   };
   bar.addEventListener("pointerdown", (e: PointerEvent) => {
-    if ((e.target as HTMLElement)?.tagName === "BUTTON") return;
+    if ((e.target as HTMLElement)?.tagName === "BUTTON" || !enabled()) return;
     startX = e.clientX;
     startY = e.clientY;
     baseLeft = root.offsetLeft;
@@ -170,16 +197,126 @@ export function openPluginWindow(
   const body = document.createElement("div");
   body.className = `${CLASS}__body`;
 
-  bar.append(title, origin, closeButton);
+  const mkBtn = (glyph: string, label: string, testid: string): HTMLButtonElement => {
+    const b = document.createElement("button");
+    b.className = `${CLASS}__btn`;
+    b.type = "button";
+    b.textContent = glyph;
+    b.title = label;
+    b.setAttribute("aria-label", label);
+    b.setAttribute("data-testid", testid);
+    return b;
+  };
+  const minButton = mkBtn("\u2012", opts.minimizeLabel ?? "Minimize", "plugin-window-minimize");
+  const maxButton = mkBtn("\u25A1", opts.maximizeLabel ?? "Maximize", "plugin-window-maximize");
+
+  bar.append(title, origin, minButton, maxButton, closeButton);
   root.append(bar, body);
   document.body.appendChild(root);
-  makeDraggable(root, bar);
+  let maximized = false;
+  let minimized = false;
+  makeDraggable(root, bar, () => !maximized);
 
   const listeners: Array<() => void> = [];
   let closed = false;
+  // ---- 最大化・最小化（本体 0.6.9 以降） ----
+  const maxListeners: Array<(m: boolean) => void> = [];
+  let saved: { left: string; top: string; width: string; height: string } | null = null;
+  let chip: HTMLButtonElement | null = null;
+  const fitMax = () => {
+    root.style.left = "8px";
+    root.style.top = "8px";
+    root.style.width = `${Math.max(320, window.innerWidth - 16)}px`;
+    root.style.height = `${Math.max(200, window.innerHeight - 16)}px`;
+  };
+  const emitMax = () => {
+    maxButton.textContent = maximized ? "\u2750" : "\u25A1";
+    const label = maximized ? (opts.restoreLabel ?? "Restore") : (opts.maximizeLabel ?? "Maximize");
+    maxButton.title = label;
+    maxButton.setAttribute("aria-label", label);
+    root.setAttribute("data-maximized", String(maximized));
+    for (const l of maxListeners) {
+      try {
+        l(maximized);
+      } catch (e) {
+        console.error("[plugin-window] onMaximizedChange listener failed", e);
+      }
+    }
+  };
+  const onViewportResize = () => {
+    if (maximized) fitMax();
+  };
+  const unminimize = () => {
+    if (!minimized) return;
+    minimized = false;
+    root.style.display = "";
+    chip?.remove();
+    chip = null;
+    const tray = document.querySelector(`.${CLASS}-tray`);
+    if (tray && tray.childElementCount === 0) tray.remove();
+    document.body.appendChild(root); // 最前面へ
+  };
+  const maximize = () => {
+    if (closed) return;
+    unminimize();
+    if (maximized) return;
+    saved = { left: root.style.left, top: root.style.top, width: root.style.width, height: root.style.height };
+    maximized = true;
+    fitMax();
+    window.addEventListener("resize", onViewportResize);
+    emitMax();
+  };
+  const restore = () => {
+    if (closed) return;
+    if (minimized) return unminimize();
+    if (!maximized) return;
+    maximized = false;
+    window.removeEventListener("resize", onViewportResize);
+    if (saved) {
+      root.style.left = saved.left;
+      root.style.top = saved.top;
+      root.style.width = saved.width;
+      root.style.height = saved.height;
+    }
+    saved = null;
+    emitMax();
+  };
+  const minimize = () => {
+    if (closed || minimized) return;
+    minimized = true;
+    root.style.display = "none";
+    let tray = document.querySelector<HTMLElement>(`.${CLASS}-tray`);
+    if (!tray) {
+      tray = document.createElement("div");
+      tray.className = `${CLASS}-tray`;
+      document.body.appendChild(tray);
+    }
+    chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = `${CLASS}-chip`;
+    chip.setAttribute("data-testid", "plugin-window-chip");
+    chip.title = opts.restoreLabel ?? "Restore";
+    const t = document.createElement("span");
+    t.textContent = title.textContent;
+    chip.appendChild(t);
+    chip.addEventListener("click", unminimize);
+    tray.appendChild(chip);
+  };
+  minButton.addEventListener("click", minimize);
+  maxButton.addEventListener("click", () => (maximized ? restore() : maximize()));
+  bar.addEventListener("dblclick", (e) => {
+    if ((e.target as HTMLElement)?.tagName === "BUTTON") return;
+    if (maximized) restore();
+    else maximize();
+  });
+
   const close = () => {
     if (closed) return;
     closed = true;
+    window.removeEventListener("resize", onViewportResize);
+    chip?.remove();
+    const tray0 = document.querySelector(`.${CLASS}-tray`);
+    if (tray0 && tray0.childElementCount === 0) tray0.remove();
     open.delete(entry);
     root.remove();
     for (const listener of listeners) {
@@ -253,8 +390,20 @@ export function openPluginWindow(
       guard = fn;
     },
     focus: () => {
-      if (!closed) document.body.appendChild(root); // 同じ z-index の中で最後に置いたものが上に出る
+      if (closed) return;
+      unminimize();
+      document.body.appendChild(root); // 同じ z-index の中で最後に置いたものが上に出る
     },
+    maximize,
+    restore,
+    minimize,
+    get maximized() {
+      return maximized;
+    },
+    get minimized() {
+      return minimized;
+    },
+    onMaximizedChange: (listener) => maxListeners.push(listener),
   };
 }
 
