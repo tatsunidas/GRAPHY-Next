@@ -1223,24 +1223,16 @@ export function SeriesViewer({
       },
       goToKeyImage: (dir) => {
         const k = keyNavRef.current;
-        if (k.hasVideo || k.reformatOn || k.effectiveThick) {
-          emitToast(t("keyImage.unavailable"));
-          return;
-        }
+        if (k.hasVideo || k.reformatOn || k.effectiveThick) return "unavailable";
         const idx = keyIndices(getCachedKeyImages(k.studyUid), k.zStack, (id) => {
           const sop = sopFromImageId(id);
           return sop ? { sop, frame0: frameOfImageId(id) } : null;
         });
-        if (idx.length === 0) {
-          emitToast(t("keyImage.none"));
-          return;
-        }
+        if (idx.length === 0) return "none";
         const to = neighborIndex(idx, k.nativeZ, dir);
-        if (to === null) {
-          emitToast(t(dir === 1 ? "keyImage.noNext" : "keyImage.noPrev"));
-          return;
-        }
+        if (to === null) return "end";
         setZ(to);
+        return "moved";
       },
       getOrientationState: () => {
         const av = reformatAvailRef.current;

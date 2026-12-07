@@ -98,6 +98,51 @@ export function neighborIndex(indices: readonly number[], current: number, dir: 
   return null;
 }
 
+/** スタディのシリーズを `seriesNumber` の順に並べた UID（番号の無いものは最後。同順位は元の並びを保つ）。 */
+export function orderSeriesUids(series: ReadonlyArray<{ seriesInstanceUid: string; seriesNumber: number | null }>): string[] {
+  return series
+    .map((s, i) => ({ uid: s.seriesInstanceUid, n: s.seriesNumber ?? Number.POSITIVE_INFINITY, i }))
+    .sort((a, b) => (a.n === b.n ? a.i - b.i : a.n < b.n ? -1 : 1))
+    .map((x) => x.uid);
+}
+
+/**
+ * 現在のシリーズの次（1）・前（-1）で、キー画像を持つ最初のシリーズ。キー画像の無いシリーズは飛ばす。
+ * 端・現在のシリーズが一覧に無いときは null（折り返さない）。`entries` は 1 スタディの分だけ渡す。
+ */
+export function nextKeySeries(
+  entries: readonly KeyImageEntry[],
+  seriesOrder: readonly string[],
+  currentSeriesUid: string,
+  dir: 1 | -1,
+): string | null {
+  const at = seriesOrder.indexOf(currentSeriesUid);
+  if (at < 0) return null;
+  const has = new Set(entries.map((e) => e.seriesInstanceUid));
+  for (let i = at + dir; i >= 0 && i < seriesOrder.length; i += dir) {
+    if (has.has(seriesOrder[i])) return seriesOrder[i];
+  }
+  return null;
+}
+
+/**
+ * シリーズの中のキー画像のうち、進む向きの入口（次なら先頭・前なら末尾）。
+ * 順は `instanceNumber`（無いものは最後）→ フレーム。そのシリーズに無ければ null。
+ */
+export function pickKeyInSeries(
+  entries: readonly KeyImageEntry[],
+  seriesUid: string,
+  instanceNumberBySop: ReadonlyMap<string, number | null>,
+  dir: 1 | -1,
+): KeyImageEntry | null {
+  const own = entries
+    .filter((e) => e.seriesInstanceUid === seriesUid)
+    .map((e, i) => ({ e, n: instanceNumberBySop.get(e.sopInstanceUid) ?? Number.POSITIVE_INFINITY, f: e.frameNumber ?? 0, i }))
+    .sort((a, b) => (a.n !== b.n ? (a.n < b.n ? -1 : 1) : a.f !== b.f ? a.f - b.f : a.i - b.i));
+  if (own.length === 0) return null;
+  return (dir === 1 ? own[0] : own[own.length - 1]).e;
+}
+
 // ── スタディ単位の写しと通知 ─────────────────────────────────────
 
 const cache = new Map<string, KeyImageEntry[]>();

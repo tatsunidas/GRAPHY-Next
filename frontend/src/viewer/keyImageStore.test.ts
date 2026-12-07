@@ -22,6 +22,9 @@ import {
   keyIndices,
   loadKeyImages,
   neighborIndex,
+  nextKeySeries,
+  orderSeriesUids,
+  pickKeyInSeries,
   removeKey,
   toggleKeyImage,
   type KeyImageEntry,
@@ -165,5 +168,54 @@ describe("loadKeyImages", () => {
     api.listReportsByStudy.mockRejectedValueOnce(new Error("down"));
     await expect(loadKeyImages("S3")).rejects.toThrow("down");
     expect(getCachedKeyImages("S3")).toHaveLength(1);
+  });
+});
+
+describe("他シリーズへの移動（段 2）", () => {
+  const e = (sop: string, series: string, frame: number | null = null): KeyImageEntry => ({ sopInstanceUid: sop, seriesInstanceUid: series, frameNumber: frame });
+  const order = orderSeriesUids([
+    { seriesInstanceUid: "C", seriesNumber: null },
+    { seriesInstanceUid: "B", seriesNumber: 2 },
+    { seriesInstanceUid: "A", seriesNumber: 1 },
+    { seriesInstanceUid: "D", seriesNumber: null },
+  ]);
+
+  it("シリーズの順は seriesNumber の昇順・番号なしは最後（同順位は元の並び）", () => {
+    expect(order).toEqual(["A", "B", "C", "D"]);
+  });
+
+  it("次（前）のシリーズは、キー画像の無いシリーズを飛ばして引く", () => {
+    const keys = [e("a1", "A"), e("c1", "C")]; // B・D には無い
+    expect(nextKeySeries(keys, order, "A", 1)).toBe("C");
+    expect(nextKeySeries(keys, order, "C", -1)).toBe("A");
+  });
+
+  it("負例: 端・一覧に無いシリーズ・キー画像の無い向きは null（折り返さない）", () => {
+    const keys = [e("a1", "A"), e("c1", "C")];
+    expect(nextKeySeries(keys, order, "C", 1)).toBeNull(); // D には無い
+    expect(nextKeySeries(keys, order, "A", -1)).toBeNull();
+    expect(nextKeySeries(keys, order, "ZZ", 1)).toBeNull();
+    expect(nextKeySeries([], order, "A", 1)).toBeNull();
+  });
+
+  it("キー画像の無いシリーズ（現在地）からでも、向こうのシリーズへ引ける", () => {
+    expect(nextKeySeries([e("c1", "C")], order, "B", 1)).toBe("C");
+    expect(nextKeySeries([e("a1", "A")], order, "B", -1)).toBe("A");
+  });
+
+  it("入口は、次なら instanceNumber が最小・前なら最大のキー画像（同じ SOP はフレーム順・番号なしは最後）", () => {
+    const keys = [e("s3", "B"), e("s1", "B"), e("s2", "B", 4), e("s2", "B", 2), e("x", "A"), e("sn", "B")];
+    const nums = new Map<string, number | null>([["s1", 1], ["s2", 2], ["s3", 3], ["sn", null], ["x", 1]]);
+    expect(pickKeyInSeries(keys, "B", nums, 1)).toMatchObject({ sopInstanceUid: "s1" });
+    expect(pickKeyInSeries(keys, "B", nums, -1)).toMatchObject({ sopInstanceUid: "sn" });
+    const noNull = keys.filter((k) => k.sopInstanceUid !== "sn");
+    expect(pickKeyInSeries(noNull, "B", nums, -1)).toMatchObject({ sopInstanceUid: "s3" });
+    const two = [e("s2", "B", 4), e("s2", "B", 2)];
+    expect(pickKeyInSeries(two, "B", nums, 1)).toMatchObject({ frameNumber: 2 });
+    expect(pickKeyInSeries(two, "B", nums, -1)).toMatchObject({ frameNumber: 4 });
+  });
+
+  it("負例: そのシリーズにキー画像が無ければ null（他シリーズのものを返さない）", () => {
+    expect(pickKeyInSeries([e("x", "A")], "B", new Map(), 1)).toBeNull();
   });
 });
