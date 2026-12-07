@@ -439,6 +439,13 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             helpKey: "settings.field.roiDefaultColor.help",
           },
           {
+            key: "roi.defaultName",
+            labelKey: "settings.field.roiDefaultName",
+            type: "text",
+            default: "",
+            helpKey: "settings.field.roiDefaultName.help",
+          },
+          {
             key: "roi.defaultLineWidth",
             labelKey: "settings.field.roiDefaultLineWidth",
             type: "number",

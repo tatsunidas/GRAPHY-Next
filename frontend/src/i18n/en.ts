@@ -3461,6 +3461,8 @@ export const en: Record<string, string> = {
   "settings.sec.roiMeasure": "Measurement ROI (annotations)",
   "settings.field.roiDefaultColor": "Default color",
   "settings.field.roiDefaultColor.help": "Default color for newly drawn measurement ROIs (line/ellipse/rectangle/freehand, etc.).",
+  "settings.field.roiDefaultName": "Default name for new ROIs",
+  "settings.field.roiDefaultName.help": "Name given to newly drawn area/line ROIs and new painted ROIs. While empty, behaves as before (painted: \"ROI 1\" numbering; drawn ROIs show the tool name). When set, no numbers are added, so ROIs share the name. Existing ROIs are unchanged. Measurements and points (P1, P2…) are not affected.",
   "settings.field.roiDefaultLineWidth": "Default line width (px)",
   "settings.field.roiDefaultLineWidth.help": "Default line width (px) for newly drawn measurement ROIs.",
   "settings.field.roiStatsPlacement": "Statistics placement",

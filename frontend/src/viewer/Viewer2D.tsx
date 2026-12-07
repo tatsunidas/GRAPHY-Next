@@ -90,6 +90,7 @@ import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR, cancelContourDrawing } from "./
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
 import { parsePluginVolumeImageId } from "../plugins/pluginVolumeScheme";
 import { annotationRoiKind, nextPointName } from "./roiKind";
+import { getRoiDefaultName } from "./roiDefaultName";
 import { convertMeasureToRoi } from "./measureToRoi";
 import { installInteriorGrab, installSelectionGestures } from "./roiInteriorGrab";
 import { installArrowName, installArrowOnly, installLabelEdit, textAnnotationConfig } from "./textAnnotationTools";
@@ -1181,6 +1182,12 @@ export function Viewer2D({
           .filter((a) => a.annotationUID !== uid && a.metadata?.toolName === POINT_ROI_TOOL_NAME && !!a.metadata.referencedImageId && mine.has(a.metadata.referencedImageId))
           .map((a) => getRoiMaskMeta(a.annotationUID ?? "")?.label);
         setRoiMaskMeta(uid, { label: nextPointName(labels) });
+      }
+      // 設定の既定名: 作った直後の面・線の ROI（計測・点は対象外。点は P1, P2…）で、名前が空のときだけ付ける。既存の ROI は変えない。
+      if (firstCompletion && !getRoiMaskMeta(uid)?.label?.trim()) {
+        const dn = getRoiDefaultName();
+        const k = annotationRoiKind(ann);
+        if (dn && (k === "area" || k === "line")) setRoiMaskMeta(uid, { label: dn });
       }
       // 描き終えた ROI を選択する（選択中の ROI は内側のドラッグで移動できる＝作る→動かすが続けて行える）。
       try {

@@ -137,6 +137,7 @@ import { fetchSettings, saveSettings } from "../settings/settingsApi";
 import { applyGlobalLabelmapStyle, applyGlobalAnnotationStyle } from "../viewer/cornerstoneSetup";
 import { parseAnnotationFont } from "../viewer/annotationFont";
 import { parseRoiStatsDisplay, setRoiStatsDisplay } from "../viewer/roiStatsDisplay";
+import { setRoiDefaultName } from "../viewer/roiDefaultName";
 import { installRoiStatsWatcher, invalidateAllRoiStats } from "../viewer/roiStatsStore";
 import { subscribeXaCalibration } from "../viewer/xaCalibrationProvider";
 import { installRoiStatsDisplayWatcher } from "../viewer/roiStatsTextBox";
@@ -1911,6 +1912,7 @@ function TileGrid({
             lineWidth: Number.isFinite(lw) && lw > 0 ? lw : 1,
             ...parseAnnotationFont(m),
           });
+          setRoiDefaultName(m["roi.defaultName"]);
           // ROI 統計の表示モード（出す場所・詳しさ・選択中のみ・名前）。
           setRoiStatsDisplay(parseRoiStatsDisplay(m));
           // すでに描かれている注釈にも文字の変更を効かせる。

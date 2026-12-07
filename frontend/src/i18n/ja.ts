@@ -3450,6 +3450,8 @@ export const ja: Record<string, string> = {
   "settings.sec.roiMeasure": "計測 ROI（注釈）",
   "settings.field.roiDefaultColor": "既定色",
   "settings.field.roiDefaultColor.help": "新規に描く計測 ROI（線/楕円/矩形/自由曲線など）の既定の色。",
+  "settings.field.roiDefaultName": "新規 ROI の既定名",
+  "settings.field.roiDefaultName.help": "新しく描く面・線の ROI と、新しい塗り ROI の名前。空のあいだは従来どおり（塗りは「ROI 1」の連番、描いた ROI はツール名）。入れると連番を付けず同じ名前になる。既存の ROI は変わらない。計測と点（P1、P2…）には付かない。",
   "settings.field.roiDefaultLineWidth": "既定線幅(px)",
   "settings.field.roiDefaultLineWidth.help": "新規に描く計測 ROI の既定の線の太さ（px）。",
   "settings.field.roiStatsPlacement": "統計の表示位置",
