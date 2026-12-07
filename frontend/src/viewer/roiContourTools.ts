@@ -118,6 +118,50 @@ export const SPLINE_FIT_TOOLS: readonly string[] = [
 ];
 
 /**
+ * 輪郭の押し整え（上流 `SculptorTool`）が対象にするツール名。
+ *
+ * <p>上流は `contour.polyline` だけを動かす。ポリゴン系（`SplineROITool`）は**制御点 `handles.points` が本体**で
+ * polyline は制御点から導かれる線なので、含めない。上流の既定名（`PlanarFreehandROI`）では本体の
+ * 別名登録（`FreehandRoiTool`・`FreeLineRoiTool`）に効かないので、ここで名前を渡す。
+ */
+export const SCULPT_REFERENCED_TOOL_NAMES: readonly string[] = [
+  CONTOUR_TOOL_NAMES.freehand,
+  CONTOUR_TOOL_NAMES.freeLine,
+  PlanarFreehandROITool.toolName,
+];
+
+/** `SculptorTool` を ToolGroup へ登録するときの設定（登録は 1 回きりなので、ここで渡す）。 */
+export function sculptorToolConfig(): { referencedToolNames: string[]; referencedToolName: string } {
+  return { referencedToolNames: [...SCULPT_REFERENCED_TOOL_NAMES], referencedToolName: CONTOUR_TOOL_NAMES.freehand };
+}
+
+/**
+ * 上流 `SculptorTool.preMouseDownCallback` を、例外を握って「このツールは掴まなかった」（false）に替える。
+ *
+ * <p>上流は、対象の輪郭がすべて**ロック中（または非表示）**だと、最寄りの注釈が決まらないまま
+ * `annotations[undefined].data` を読んで TypeError を投げる（実機で確認）。例外はイベントの処理を途中で打ち切るので、
+ * ロックした ROI の上でドラッグしただけで、ほかのツールの処理まで巻き込みかねない。
+ *
+ * <p>もう 1 つ: 上流は**前回掴んだ注釈の UID を持ち越す**（`commonData.activeAnnotationUID`）。その ROI を消したあと、
+ * 対象が無い所で押しても「掴んだ」ことになり、ドラッグのたびに `annotations.find` で TypeError を投げる（実機で確認）。
+ * 押すたびに UID を空にして、掴めたときだけ上流が入れ直す。
+ */
+export function guardSculptorPreMouseDown(
+  tool: { preMouseDownCallback?: (evt: never) => boolean | undefined; commonData?: { activeAnnotationUID: string | null } } | undefined,
+): void {
+  const orig = tool?.preMouseDownCallback;
+  if (!tool || typeof orig !== "function") return;
+  tool.preMouseDownCallback = ((evt: never) => {
+    if (tool.commonData) tool.commonData.activeAnnotationUID = null;
+    try {
+      return orig.call(tool, evt);
+    } catch {
+      return false;
+    }
+  }) as typeof orig;
+}
+
+/**
  * ツールを ToolGroup へ登録するときの設定。純関数（テスト対象）。
  *
  * <p>⚠ **登録は 1 回きり**（Cornerstone は 2 度目の `addTool` を警告して無視する）ので、

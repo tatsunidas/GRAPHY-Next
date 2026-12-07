@@ -1531,6 +1531,7 @@ export const en: Record<string, string> = {
   "viewer2d.roi.freehand": "Freehand ROI (closed)",
   "viewer2d.roi.polyline": "Polyline (open)",
   "viewer2d.roi.freeLine": "Free line (open)",
+  "viewer2d.roi.sculptor": "Sculpt contour",
   "viewer2d.roi.splineFit": "Spline fit (selected ROIs)",
   "viewer2d.roi.splineFit.noTarget": "No ROI that supports spline fit is selected (select a polygon ROI or polyline).",
   "viewer2d.roi.splineFit.applied": "Spline fit applied ({{count}}).",

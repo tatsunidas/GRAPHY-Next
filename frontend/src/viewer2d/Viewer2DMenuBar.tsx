@@ -428,6 +428,7 @@ export function Viewer2DMenuBar({
         { label: t("viewer2d.roi.freehand"), onClick: () => actions.setTool(TOOL_IDS.freehand), checked: activeTool === TOOL_IDS.freehand },
         { label: t("viewer2d.roi.polyline"), onClick: () => actions.setTool(TOOL_IDS.polyline), checked: activeTool === TOOL_IDS.polyline },
         { label: t("viewer2d.roi.freeLine"), onClick: () => actions.setTool(TOOL_IDS.freeLine), checked: activeTool === TOOL_IDS.freeLine },
+        { label: t("viewer2d.roi.sculptor"), onClick: () => actions.setTool(TOOL_IDS.sculptor), checked: activeTool === TOOL_IDS.sculptor, separatorBefore: true },
         { label: t("viewer2d.roi.point"), onClick: () => actions.setTool(TOOL_IDS.point), checked: activeTool === TOOL_IDS.point },
         // テキスト注釈（所見名などの文字）。ROI ではないので統計・マスクの対象にならない。
         { label: t("viewer2d.roi.label"), onClick: () => actions.setTool(TOOL_IDS.label), checked: activeTool === TOOL_IDS.label, separatorBefore: true },
