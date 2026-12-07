@@ -35,7 +35,8 @@ import { createEndoController, type EndoController } from "../viewer/endoscopy";
 import vtkPolyData from "@kitware/vtk.js/Common/DataModel/PolyData";
 import vtkTubeFilter from "@kitware/vtk.js/Filters/General/TubeFilter";
 import vtkDataArray from "@kitware/vtk.js/Common/Core/DataArray";
-import { resampleColorsNearest } from "./vesselColorMap";
+import { resampleColorsNearest, valuesToRgb } from "./vesselColorMap";
+import { autoRange, countFinite, isUsableRange, sampleSurfaceValues, type SurfaceValueSource } from "./surfaceValues";
 import { activateTubeColors, TUBE_COLOR_ARRAY } from "./tubeColors";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 import vtkClipClosedSurface from "@kitware/vtk.js/Filters/General/ClipClosedSurface";
@@ -167,6 +168,7 @@ export function resetScene(): void {
   fullExtent = null;
   orthoActive = false;
   orthoSliceIdx = null;
+  valueSourceFn = null;
 }
 
 /** クリップ箱の幾何（表示ボリュームの実空間幾何）を設定する（埋め込み表示の基準）。 */
@@ -350,6 +352,7 @@ function applyObjectClip(id: string): void {
   if (!(obj?.displayMode === "embedded" && embeddedClipEngaged())) {
     try {
       mapper.setInputData(d.polydata);
+      paintIfValueObject(id, d.polydata);
     } catch {
       /* ignore */
     }
@@ -366,16 +369,21 @@ function applyObjectClip(id: string): void {
     try {
       if (orthoActive) {
         const merged = buildOrthoEmbeddedGeometry(dd.polydata);
-        mm.setInputData(merged ? withNormals(merged) : vtkPolyData.newInstance());
+        const out = merged ? withNormals(merged) : vtkPolyData.newInstance();
+        mm.setInputData(out);
+        paintIfValueObject(id, out);
       } else {
         const clip: Any = vtkClipClosedSurface.newInstance({
           clippingPlanes: computeClipPlanes(),
         });
         clip.setInputData(dd.polydata);
-        mm.setInputData(withNormals(clip.getOutputData()));
+        const out = withNormals(clip.getOutputData());
+        mm.setInputData(out);
+        paintIfValueObject(id, out);
       }
     } catch {
       mm.setInputData(dd.polydata);
+      paintIfValueObject(id, dd.polydata);
     }
     render();
   }, CLIP_RECOMPUTE_DEBOUNCE_MS);
@@ -503,6 +511,165 @@ export function setVolumeDepth(c: VolumeDepthContext | null): void {
   volumeDepth = c;
 }
 
+// ── 表面の値の色分け（画像の値を頂点ごとに貼る）────────────────────
+// 値の元は表示中のボリューム。色は**いま mapper に渡す polydata の頂点**から標本化し直して貼る（位置の関数なので、
+// クリップ後の切り口の頂点・なめらか表示で作り直した頂点にも、点データの受け渡しに頼らず正しく乗る）。
+export const SURFACE_VALUE_COLORS = "SurfaceValueColors";
+let valueSourceFn: (() => SurfaceValueSource | null) | null = null;
+
+/** 値の供給元（表示中のボリューム）を設定する。窓を閉じる・ボリュームが無いときは null。呼ぶたびに最新の値と単位を返す関数を渡す。 */
+export function setSurfaceValueSource(fn: (() => SurfaceValueSource | null) | null): void {
+  valueSourceFn = fn;
+}
+
+/** 画像の値を貼れるか（供給元があり、この物体がメッシュを持つ ROI・メッシュ）。 */
+export function canApplySurfaceValues(id: string): boolean {
+  const k = getSceneObject(id)?.kind;
+  return (k === "roi" || k === "mesh") && !!dataById.get(id)?.polydata && !!valueSourceFn?.();
+}
+
+function polyPoints(pd: Any): Float32Array | null {
+  const arr = pd?.getPoints?.()?.getData?.();
+  return arr && arr.length >= 3 ? (arr as Float32Array) : null;
+}
+
+/** mapper に渡す polydata へ色を貼り（または単色へ戻し）、mapper を切り替える。供給元が無くなっていたら false。 */
+function paintSurfaceValues(id: string, pd: Any): boolean {
+  const d = dataById.get(id);
+  const sv = getSceneObject(id)?.surfaceValues;
+  const mapper = d?.ma?.mapper;
+  if (!mapper) return false;
+  if (!sv) {
+    mapper.setScalarVisibility(false);
+    return true;
+  }
+  const src = valueSourceFn?.();
+  const pts = polyPoints(pd);
+  if (!src || !pts) return false;
+  const rgb = valuesToRgb(sampleSurfaceValues(pts, src), sv.range);
+  pd.getPointData().setScalars(
+    vtkDataArray.newInstance({ name: SURFACE_VALUE_COLORS, numberOfComponents: 3, values: rgb }),
+  );
+  mapper.setScalarVisibility(true);
+  mapper.setColorModeToDirectScalars?.();
+  mapper.setScalarModeToUsePointData?.();
+  return true;
+}
+
+/** ROI・メッシュだけ、mapper に渡す polydata へ値の色（または単色）を反映する（中心線の点ごとの色には触れない）。 */
+function paintIfValueObject(id: string, pd: Any): void {
+  const k = getSceneObject(id)?.kind;
+  if (k !== "roi" && k !== "mesh") return;
+  if (!paintSurfaceValues(id, pd)) {
+    // 供給元が無くなった・点が取れない: 古い色を残さず単色へ戻す。
+    dataById.get(id)?.ma?.mapper.setScalarVisibility(false);
+    if (getSceneObject(id)?.surfaceValues) updateSceneObject(id, { surfaceValues: undefined });
+  }
+}
+
+/**
+ * 値の色分けの状態を（再）計算する。基準メッシュ（`d.polydata`）を標本化して、頂点数・値が取れた数・自動の範囲を求め、
+ * 色は {@link applyObjectClip} がその時に mapper へ渡す polydata へ貼る。
+ * 供給元が無い・値が 1 つも取れない・範囲が退化のとき、色分けを外して false（黙って古い色を残さない）。
+ */
+function refreshSurfaceValuesInternal(id: string, want: { auto: boolean; range?: [number, number] } | null): boolean {
+  const d = dataById.get(id);
+  if (!d?.ma) return false;
+  const off = (): false => {
+    updateSceneObject(id, { surfaceValues: undefined });
+    applyObjectClip(id);
+    render();
+    return false;
+  };
+  if (!want) return off();
+  const src = valueSourceFn?.();
+  const pts = d.polydata ? polyPoints(d.polydata) : null;
+  if (!src || !pts) return off();
+  const vals = sampleSurfaceValues(pts, src);
+  const range = want.auto ? autoRange(vals) : want.range && isUsableRange(want.range) ? want.range : null;
+  if (!range) return off();
+  updateSceneObject(id, {
+    surfaceValues: {
+      unit: src.unit,
+      range: [range[0], range[1]],
+      auto: want.auto,
+      count: vals.length,
+      finiteCount: countFinite(vals),
+    },
+  });
+  applyObjectClip(id);
+  render();
+  return true;
+}
+
+/** メッシュが作り直された後: 値の色分け中なら再標本化（頂点数・自動の範囲も取り直す）、そうでなければ通常のクリップ反映。 */
+function refreshOrClip(id: string): void {
+  const sv = getSceneObject(id)?.surfaceValues;
+  if (sv) refreshSurfaceValuesInternal(id, wantOf(sv));
+  else applyObjectClip(id);
+}
+
+function wantOf(sv: SurfaceValuesStateLike | undefined): { auto: boolean; range?: [number, number] } | null {
+  return sv ? { auto: sv.auto, range: sv.range } : null;
+}
+type SurfaceValuesStateLike = NonNullable<SceneObject["surfaceValues"]>;
+
+/**
+ * 表面に画像の値を色で貼る（`range` を省略すると自動＝標本の有限値の最小〜最大）。貼れたら true。
+ * 範囲だけ変えるときも同じ関数（連続操作は 1 つの undo にまとめる）。
+ */
+export function applySurfaceValues(id: string, range?: [number, number]): boolean {
+  if (!canApplySurfaceValues(id)) return false;
+  if (range && !isUsableRange(range)) return false; // 手入力が使えない値なら、いまの色分けを変えない
+  const prev = getSceneObject(id)?.surfaceValues;
+  const want = range ? { auto: false, range } : { auto: true };
+  if (!refreshSurfaceValuesInternal(id, want)) {
+    // 値が 1 つも取れない・範囲が退化など: 貼れなかった。直前に貼っていたなら、そのまま戻す（黙って単色にしない）。
+    if (prev) refreshSurfaceValuesInternal(id, wantOf(prev));
+    return false;
+  }
+  const next = getSceneObject(id)?.surfaceValues;
+  record({
+    label: "表面の値の色分け",
+    coalesceKey: `values:${id}`,
+    undo: () => void refreshSurfaceValuesInternal(id, wantOf(prev)),
+    redo: () => void refreshSurfaceValuesInternal(id, wantOf(next)),
+  });
+  return true;
+}
+
+/** 値の色分けをやめて単色へ戻す。 */
+export function clearSurfaceValues(id: string): void {
+  const prev = getSceneObject(id)?.surfaceValues;
+  if (!prev) return;
+  refreshSurfaceValuesInternal(id, null);
+  record({
+    label: "表面の値の色分け: 単色",
+    undo: () => void refreshSurfaceValuesInternal(id, wantOf(prev)),
+    redo: () => void refreshSurfaceValuesInternal(id, null),
+  });
+}
+
+/** dev・検査用: 物体の頂点から n 点を等間隔に取り、座標（LPS mm）と、いま貼っている色の元の値（標本化し直し）を返す。 */
+export function readSurfaceValueSamples(id: string, n: number): { points: [number, number, number][]; values: number[]; colors: number[][] } | null {
+  const d = dataById.get(id);
+  const src = valueSourceFn?.();
+  const pts = d?.polydata ? polyPoints(d.polydata) : null;
+  if (!d || !src || !pts) return null;
+  const count = pts.length / 3;
+  const step = Math.max(1, Math.floor(count / Math.max(1, n)));
+  const idx: number[] = [];
+  for (let i = 0; i < count && idx.length < n; i += step) idx.push(i);
+  const sub = new Float32Array(idx.length * 3);
+  idx.forEach((v, i) => { sub[i * 3] = pts[v * 3]; sub[i * 3 + 1] = pts[v * 3 + 1]; sub[i * 3 + 2] = pts[v * 3 + 2]; });
+  const arr = d.polydata.getPointData().getArrayByName?.(SURFACE_VALUE_COLORS)?.getData?.() as ArrayLike<number> | undefined;
+  return {
+    points: idx.map((_, i) => [sub[i * 3], sub[i * 3 + 1], sub[i * 3 + 2]] as [number, number, number]),
+    values: Array.from(sampleSurfaceValues(sub, src)),
+    colors: idx.map((v) => (arr ? [arr[v * 3], arr[v * 3 + 1], arr[v * 3 + 2]] : [])),
+  };
+}
+
 /** ROI の表示用メッシュ。体積と同じく、元スライスの位置と幅で立ち上げた形にする。 */
 function roiSurface(lv: LabelVolume, smooth = false): Any | null {
   const c = volumeDepth;
@@ -532,7 +699,7 @@ export function setRoiSmooth(id: string, smooth: boolean): void {
     diameters: m?.diameters ?? [0, 0, 0],
     numTriangles: m?.numTriangles ?? 0,
   });
-  applyObjectClip(id);
+  refreshOrClip(id);
   render();
 }
 
@@ -641,10 +808,21 @@ export function setObjectRepresentation(id: string, representation: SceneReprese
   });
 }
 
+function mapperValueColorCount(id: string): number {
+  const input = dataById.get(id)?.ma?.mapper.getInputData?.();
+  return input?.getPointData?.()?.getArrayByName?.(SURFACE_VALUE_COLORS)?.getNumberOfTuples?.() ?? 0;
+}
+
 /** dev・検査用: 各物体の store の描き方と、アクターから読んだ値（食い違いを拾う）。 */
 export function readSceneActorStates(): {
   id: string; kind: string; storeRepresentation: SceneRepresentation; actorRepresentation: number | null;
   color: [number, number, number] | null; opacity: number | null; visible: boolean | null;
+  /** mapper が点データの色を使っているか（値の色分け中）。 */
+  scalarVisibility: boolean | null;
+  /** 色の配列の数（mapper が今使っている polydata の点データ。無ければ 0）。 */
+  valueColorCount: number;
+  /** mapper が今使っている polydata の点の数（クリップ後は基準メッシュと違う）。 */
+  inputPointCount: number;
 }[] {
   return getSceneObjects().map((o) => {
     const p = dataById.get(o.id)?.ma?.actor.getProperty();
@@ -655,6 +833,9 @@ export function readSceneActorStates(): {
       color: p ? (p.getColor() as [number, number, number]) : null,
       opacity: p ? p.getOpacity() : null,
       visible: actor ? actor.getVisibility() : null,
+      scalarVisibility: dataById.get(o.id)?.ma ? !!dataById.get(o.id)?.ma?.mapper.getScalarVisibility() : null,
+      valueColorCount: mapperValueColorCount(o.id),
+      inputPointCount: dataById.get(o.id)?.ma?.mapper.getInputData?.()?.getNumberOfPoints?.() ?? 0,
     };
   });
 }
@@ -786,7 +967,7 @@ function applyRoiVolumeInternal(id: string, data: Uint8Array): void {
     diameters: m?.diameters ?? [0, 0, 0],
     numTriangles: m?.numTriangles ?? 0,
   });
-  applyObjectClip(id);
+  refreshOrClip(id);
   render();
 }
 
