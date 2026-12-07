@@ -409,7 +409,10 @@ export function toggleRoiSelection(uid: string): void {
 export function selectRois(uids: readonly string[]): void {
   try {
     for (const u of csAnnotation.selection.getAnnotationsSelected() ?? []) {
-      if (!uids.includes(u)) csAnnotation.selection.setAnnotationSelected(u, false);
+      if (uids.includes(u)) continue;
+      // 消えた注釈の uid が選択集合に残ることがある（上流は削除時に外さず、外そうとすると例外になる）。
+      // 1 件の失敗で以降の選択まで止めない。
+      try { csAnnotation.selection.setAnnotationSelected(u, false); } catch { /* 残骸は無視 */ }
     }
     for (const u of uids) {
       if (csAnnotation.state.getAnnotation(u)) csAnnotation.selection.setAnnotationSelected(u, true, true);
