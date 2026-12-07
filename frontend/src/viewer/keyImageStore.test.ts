@@ -32,6 +32,7 @@ import {
 } from "./keyImageStore";
 
 const ref = (sop: string, frame0: number | null = null): KeyImageRef => ({
+  instanceNumber: null,
   sopInstanceUid: sop, seriesInstanceUid: "S", frame0, label: `L-${sop}`,
 });
 const dto = (sop: string, frameNumber: number | null = null) => ({
