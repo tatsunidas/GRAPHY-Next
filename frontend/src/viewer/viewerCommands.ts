@@ -10,6 +10,7 @@
  * Viewer2D 内部の命令的操作（Fit/回転/Invert/LUT…）を外から起動するための薄い仲介。
  * referenceLines/sliceSync と同じモジュールレベル・レジストリ方式。
  */
+import type { RoiWorldEntry, TransferFailure } from "./roiTransfer";
 import { useSyncExternalStore } from "react";
 import type { PluginAnalysisInput } from "../report/analysisResults";
 import type { VisibleRegion } from "./visibleRegion";
@@ -678,6 +679,11 @@ export type InterpolateRoisResult =
   | { ok: true; created: number; skippedExisting: number; empty: number; holes: number; duplicateSlices: number; failed: number }
   | { ok: false; reason: "no-keys" | "need-two" | "thick-slab" | "reformat" | "no-geometry" | "no-image" };
 
+/** {@link ViewerCommands.placeRoiByWorld} の結果。 */
+export type PlaceRoiByWorldResult =
+  | { ok: true; uid: string; sliceIndex: number; sliceCount: number; distMm: number }
+  | { ok: false; reason: TransferFailure | "blocked" | "noViewport" };
+
 export interface ViewerCommands {
   fit(): void;
   reset(): void;
@@ -860,6 +866,10 @@ export interface ViewerCommands {
   pasteRoi(): string[];
   /** ROI をその場で複製する（クリップボードの中身は変えない）。 */
   duplicateRoi(roiUid: string): string | null;
+  /** ROI を患者座標のまま読む（別シリーズへ写す元）。読めなければ null。 */
+  getRoiWorldEntry(roiUid: string): RoiWorldEntry | null;
+  /** 別シリーズの ROI を、このタイルのシリーズの最も近いスライスへ患者座標で置く。写せなければ理由を返し、何も作らない。 */
+  placeRoiByWorld(entry: RoiWorldEntry): PlaceRoiByWorldResult;
   /**
    * 選択した面 ROI（2 つ以上）の**間のスライス**に、形状補間で閉じた ROI（フリーハンド）を作る（`viewer/roiInterpolate.ts`）。
    * 結果の通知（トースト）はここで出す。⚠ プラグインには出していない（ROI は読影医の計測という既存の方針）。

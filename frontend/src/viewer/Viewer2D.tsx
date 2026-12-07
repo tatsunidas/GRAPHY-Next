@@ -52,7 +52,7 @@ import { getScissors, setScissorsActive, subscribeScissors, scissorsToolName, sc
 import { setViewerContext, clearViewerContext, getViewerContext, type ViewerContext } from "./viewerContext";
 import { deleteRoiMaskMeta, getRoiMaskMeta, setRoiMaskMeta, subscribeRoiMaskStore } from "./roiMaskStore";
 import { noteFocusedTile } from "./focusedTile";
-import { type PasteContext, type RoiClipboardEntry, copyRoisToClipboard, duplicateRoi as duplicateRoiEntry, hasClipboardRoi, imageGridOf, makePixelToWorld, ownsImage, pasteRoisInto, placeMoved } from "./roiClipboard";
+import { type PasteContext, type RoiClipboardEntry, copyRoisToClipboard, readRoiWorldEntry, duplicateRoi as duplicateRoiEntry, hasClipboardRoi, imageGridOf, makePixelToWorld, ownsImage, pasteRoisInto, placeMoved } from "./roiClipboard";
 import { interpolateShape, planInterpolation, type InterpKey } from "./roiInterpolate";
 import { emitRoiReveal } from "./roiReveal";
 import { reconcileGlobalAnnotations } from "./globalRoiSync";
@@ -143,6 +143,8 @@ import { isAreaRoi, rasterizeRoi } from "./roiBooleanOps";
 import { readXaCineSource } from "./xaCine";
 import { frameStartTimesMs, isUniformFrameTime, resolveXaFps } from "./xaCineTiming";
 import { worldSpacingOf, worldToImageCoords } from "./imageCoords";
+import { transferEntryToStack, type RoiWorldEntry } from "./roiTransfer";
+import type { PlaceRoiByWorldResult } from "./viewerCommands";
 import { useDateFormat } from "../i18n/dateFormat";
 import { listSegmentsForStack, readSegmentMask, type PluginSegment, type PluginSegmentMask } from "./segmentMask";
 import { cornerstoneSegmentAccess } from "./segmentAccess";
@@ -3013,6 +3015,52 @@ export function Viewer2D({
     return res;
   };
 
+  /** ROI を患者座標のまま読む（別シリーズへ写す元）。 */
+  const getRoiWorldEntry = (roiUid: string): RoiWorldEntry | null =>
+    readRoiWorldEntry(roiUid, roiContextRef.current?.patientKey);
+
+  /**
+   * 別シリーズの ROI を、このシリーズの**最も近いスライス**へ患者座標で置く。写せなければ何も作らず理由を返す。
+   * 置く直前までの判断は純関数 `transferEntryToStack`。ここは宛先の幾何を読んで、置いて、後始末をするだけ。
+   */
+  const placeRoiByWorld = (entry: RoiWorldEntry): PlaceRoiByWorldResult => {
+    if (annotationBlockKind()) return { ok: false, reason: "blocked" }; // 理由はつなぎ役（画面）が出す
+    if (!vp()) return { ok: false, reason: "noViewport" };
+    const ids = imageIdsRef.current;
+    const planes = ids.map((id) => metaData.get("imagePlaneModule", id) as Parameters<typeof planeHasGeometry>[0] & { frameOfReferenceUID?: string; rowCosines?: number[]; columnCosines?: number[] });
+    const ipps = planes.map((pl) => (planeHasGeometry(pl) ? ([pl!.imagePositionPatient![0], pl!.imagePositionPatient![1], pl!.imagePositionPatient![2]] as [number, number, number]) : null));
+    const firstGeo = planes.find((pl) => planeHasGeometry(pl));
+    let normal: [number, number, number] | null = null;
+    if (firstGeo) {
+      const rc = firstGeo.rowCosines as number[];
+      const cc = firstGeo.columnCosines as number[];
+      const n = [rc[1] * cc[2] - rc[2] * cc[1], rc[2] * cc[0] - rc[0] * cc[2], rc[0] * cc[1] - rc[1] * cc[0]];
+      const len = Math.hypot(n[0], n[1], n[2]);
+      if (len > 0) normal = [n[0] / len, n[1] / len, n[2] / len];
+    }
+    const forUid = planes.map((pl) => pl?.frameOfReferenceUID).find((u) => typeof u === "string" && u) ?? null;
+    const r = transferEntryToStack(entry, {
+      imageIds: ids,
+      ipps,
+      normal,
+      frameOfReferenceUid: forUid,
+      toPx: (imageId, w) => {
+        try {
+          return worldToImageCoords(imageId, w as unknown as Types.Point3) as [number, number];
+        } catch {
+          return null;
+        }
+      },
+    });
+    if (!r.ok) return { ok: false, reason: r.reason };
+    const ctx = pasteContext(r.sliceIndex);
+    // 同一患者のタイルへ写すので、説明・custom も持ち越す。ラベルには「写し」を付ける（元と区別できるように）。
+    const res = ctx ? placeMoved(r.entry, { ...ctx, labelFor: (label, tool) => `${label || tool} ${t("roi.transfer.suffix")}` }) : null;
+    if (!res?.uid || !ctx) return { ok: false, reason: "unmappable" };
+    afterPaste([res.uid], ctx.imageId);
+    return { ok: true, uid: res.uid, sliceIndex: r.sliceIndex, sliceCount: ids.length, distMm: r.distMm };
+  };
+
   /** ROI をその場で複製する（クリップボードの中身を壊さない）。 */
   const duplicateRoi = (roiUid: string): string | null => {
     if (roiEditBlocked()) return null;
@@ -3239,7 +3287,7 @@ export function Viewer2D({
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, interpolateRois, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   });
   commandsRef.current = {
@@ -3253,7 +3301,7 @@ export function Viewer2D({
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, interpolateRois, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   };
   useEffect(() => {
@@ -3308,6 +3356,8 @@ export function Viewer2D({
       ownsRoi: (u) => commandsRef.current.ownsRoi(u),
       pasteRoi: () => commandsRef.current.pasteRoi(),
       duplicateRoi: (u) => commandsRef.current.duplicateRoi(u),
+      getRoiWorldEntry: (u) => commandsRef.current.getRoiWorldEntry(u),
+      placeRoiByWorld: (e) => commandsRef.current.placeRoiByWorld(e),
       interpolateRois: (u) => commandsRef.current.interpolateRois(u),
       createRoi: (r, b) => commandsRef.current.createRoi(r, b),
       removeCreatedRoi: (u, p) => commandsRef.current.removeCreatedRoi(u, p),

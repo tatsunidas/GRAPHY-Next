@@ -866,6 +866,19 @@ function getAnnotationCanvasPoints(): Array<{
   });
 }
 
+/** 各注釈の頂点を**患者座標（world・mm）**のまま返す（別シリーズへ写した位置を式と突き合わせる口。`roiTransferCheck.ts`）。 */
+function getAnnotationWorldPoints(): Array<{ uid: string; tool: string; refImageId: string | null; points: number[][]; polyline: number[][] }> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const anns = ((csAnnotation.state as any).getAllAnnotations?.() ?? []) as any[];
+  return anns.map((a) => ({
+    uid: (a?.annotationUID as string) ?? "",
+    tool: (a?.metadata?.toolName as string) ?? "",
+    refImageId: (a?.metadata?.referencedImageId as string | undefined) ?? null,
+    points: ((a?.data?.handles?.points ?? []) as number[][]).map((p) => [p[0], p[1], p[2]]),
+    polyline: ((a?.data?.contour?.polyline ?? []) as number[][]).map((p) => [p[0], p[1], p[2]]),
+  }));
+}
+
 /**
  * ROI 統計の**同じ ROI に対する 2 つの読み口**を並べて返す（automator の切り分け用）。
  *
@@ -1232,6 +1245,7 @@ declare global {
       getRoiTextBoxVisibility: typeof getRoiTextBoxVisibility;
       addPlainRoiForTest: typeof addPlainRoiForTest;
       getAnnotationCanvasPoints: typeof getAnnotationCanvasPoints;
+      getAnnotationWorldPoints: typeof getAnnotationWorldPoints;
       getSegmentationIds: typeof getSegmentationIds;
       getImagePixelRange: typeof getImagePixelRange;
       getPixelStats: typeof getPixelStats;
@@ -1445,6 +1459,7 @@ export function installDebugApi(): void {
     getRoiTextBoxVisibility,
     addPlainRoiForTest,
     getAnnotationCanvasPoints,
+    getAnnotationWorldPoints,
     getSegmentationIds,
     getImagePixelRange,
     getPixelStats,

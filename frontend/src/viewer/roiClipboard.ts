@@ -28,7 +28,8 @@
 import { annotation as csAnnotation } from "@cornerstonejs/tools";
 import { roiKindOf } from "./roiKind";
 import { metaData, utilities as csCoreUtilities } from "@cornerstonejs/core";
-import { roiPointsPx, type PointPx } from "./roiRead";
+import { planeHasGeometry, roiPointsPx, type PointPx } from "./roiRead";
+import type { RoiWorldEntry } from "./roiTransfer";
 import { getRoiMaskMeta, type RoiScope } from "./roiMaskStore";
 import { addSavedRoiToViewport, sopOfImageId, type RestoreViewport } from "./roiRestore";
 import { frameOfImageId } from "./imageId";
@@ -317,6 +318,40 @@ function readRoiAsEntry(roiUid: string): RoiClipboardEntry | null {
     custom: meta?.custom ? { ...meta.custom } : undefined,
     style: readAnnotationStyle(roiUid),
     source: imageGridOf(refId),
+  };
+  if (roiKindOf(tool) === "text" && typeof ann.data?.text === "string" && ann.data.text) entry.text = ann.data.text;
+  return entry;
+}
+
+/**
+ * ROI を**患者座標のまま**読む（別シリーズへ写す用。`roiTransfer`）。画像が幾何（IPP・IOP）を持たなければ
+ * `hasGeometry: false`（その world は患者座標ではない）。読めなければ null。
+ */
+export function readRoiWorldEntry(roiUid: string, sourcePatientKey?: string): RoiWorldEntry | null {
+  const ann = (csAnnotation.state as Any).getAnnotation(roiUid);
+  const tool = ann?.metadata?.toolName as string | undefined;
+  const refId = ann?.metadata?.referencedImageId as string | undefined;
+  if (!ann || !tool || !refId) return null;
+  const plane = metaData.get("imagePlaneModule", refId) as Any;
+  const pointsWorld = ((ann.data?.handles?.points ?? []) as number[][]).map((p) => [p[0], p[1], p[2]]);
+  const polylineWorld = ((ann.data?.contour?.polyline ?? ann.data?.polyline ?? []) as number[][]).map((p) => [p[0], p[1], p[2]]);
+  if (!pointsWorld.length && !polylineWorld.length) return null;
+  const meta = getRoiMaskMeta(roiUid);
+  const forUid = plane?.frameOfReferenceUID;
+  const entry: RoiWorldEntry = {
+    tool,
+    pointsWorld,
+    polylineWorld,
+    frameOfReferenceUid: typeof forUid === "string" && forUid ? forUid : null,
+    hasGeometry: planeHasGeometry(plane),
+    isOpenContour: ann.data?.isOpenContour ?? (ann.data?.contour?.closed === false ? true : undefined),
+    splineType: ann.data?.spline?.type,
+    isLocked: ann.isLocked === true,
+    label: meta?.label,
+    description: meta?.description,
+    custom: meta?.custom ? { ...meta.custom } : undefined,
+    style: readAnnotationStyle(roiUid),
+    sourcePatientKey,
   };
   if (roiKindOf(tool) === "text" && typeof ann.data?.text === "string" && ann.data.text) entry.text = ann.data.text;
   return entry;
