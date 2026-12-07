@@ -394,6 +394,42 @@ export function maskVolumeStats(segmentationId: string, segmentIndex?: number): 
   return out;
 }
 
+/** 行の要約: どのスライスに塗ってあるか＋体積。画素値は読まない（Σ³ より軽い）。体積は Σ³ と同じ計算。 */
+export interface MaskSliceSummary {
+  /** 前景のあるスライスの添字（元画像の並び・昇順）。 */
+  paintedZ: number[];
+  /** 添字に対応する元画像の imageId。 */
+  sourceIds: string[];
+  volumeMm3?: number;
+  warnings: string[];
+}
+
+export function maskSliceSummary(segmentationId: string, segmentIndex?: number): MaskSliceSummary | null {
+  const grid = maskGrid(segmentationId);
+  if (!grid) return null;
+  const fg = (v: number) => (segmentIndex === undefined ? v > 0 : v === segmentIndex);
+  const paintedZ: number[] = [];
+  const volSlices: Array<{ sourceId: string; labels: ArrayLike<number>; width: number; height: number }> = [];
+  for (let z = 0; z < grid.labelmapIds.length; z++) {
+    const vm = img(grid.labelmapIds[z])?.voxelManager;
+    if (!vm) continue;
+    const len = vm.getScalarDataLength();
+    const labels = new Int32Array(len);
+    let any = false;
+    for (let i = 0; i < len; i++) {
+      const v = vm.getAtIndex(i);
+      labels[i] = v;
+      if (!any && fg(v)) any = true;
+    }
+    if (!any) continue;
+    paintedZ.push(z);
+    const pl = grid.planes[z];
+    if (grid.sourceIds[z] && pl) volSlices.push({ sourceId: grid.sourceIds[z], labels, width: pl.cols, height: pl.rows });
+  }
+  const mv = meshVolumeOf(grid, volSlices, segmentIndex);
+  return { paintedZ, sourceIds: grid.sourceIds, volumeMm3: mv.volumeMm3, warnings: mv.warnings };
+}
+
 /** ROI 計測結果ダイアログに出すマスクの統計（`fw/roi-stats-design.md` §6.3）。 */
 export interface MaskStatsResult {
   maskId: string;

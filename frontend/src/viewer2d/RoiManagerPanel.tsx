@@ -41,7 +41,8 @@ import { emitDbChanged } from "../dbEvents";
 import { combineRois, splitMask, roiToMask, withTempMask, isAreaRoi, resolveRoiStack, type BoolOp, type RoiOperand, type SplitConnectivity } from "../viewer/roiBooleanOps";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
 import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow } from "../viewer/roiRows";
-import { sphereFromCircleRoi, createSphere3DFromCircleRoi, bakeSphere3D, splitMaskToSlices, maskVolumeStats, type MaskVolumeStats } from "../viewer/roi3d";
+import { sphereFromCircleRoi, createSphere3DFromCircleRoi, bakeSphere3D, splitMaskToSlices, maskVolumeStats, maskSliceSummary, type MaskVolumeStats, type MaskSliceSummary } from "../viewer/roi3d";
+import { revealNearestPainted, stepToPainted } from "../viewer/maskReveal";
 import { listSpheres3D, updateSphere3D, deleteSphere3D, subscribeSphere3D, type Sphere3D } from "../viewer/sphere3dStore";
 import { annotationsToImageJDtos } from "../viewer/imagejExport";
 import { importImageJDtos } from "../viewer/imagejImport";
@@ -876,6 +877,8 @@ export function RoiManagerPanel({
         onClick={(e) => {
           if ((e.target as HTMLElement).closest("button,input,select")) return;
           activateMask(r.maskId, r.segIndex); refresh();
+          const sum = maskSliceSummary(r.maskId, r.segIndex);
+          if (sum) revealNearestPainted(r.maskId, sum);
         }}
         data-testid="roi-row"
         data-kind="painted"
@@ -908,6 +911,7 @@ export function RoiManagerPanel({
           />
           <button onClick={() => deletePainted(r)} style={delBtn} title={t("common.delete")} data-testid="roi-row-delete">🗑</button>
         </div>
+        <PaintedSummary maskId={r.maskId} segIndex={r.segIndex} />
         <div style={row}>
           <input type="color" value={col ?? "#ff0000"} onChange={(e) => { setMaskColor(r.maskId, e.target.value, r.segIndex); refresh(); }} title={t("roiMgr.color")} style={colorInput} />
           <input
@@ -1408,6 +1412,45 @@ const note: React.CSSProperties = { marginTop: "auto", padding: 8, color: "#9aa6
 // アクティブ編集対象（D2）のハイライト。
 const activeMaskBox: React.CSSProperties = { background: "#eef7ff", borderLeft: "3px solid #2b8aef" };
 // 一覧で選んでいる ROI の行。マスクのアクティブ表示と同じ見た目に揃える（別の意味に見せない）。
+/**
+ * 塗り ROI の要約行。塗り ROI はシリーズ全体の 3D マスクなので、「いくつのスライスに塗ってあるか・体積」を常に見せ、
+ * ◀ ▶ で前後の塗ったスライスへ移れるようにする。塗るたびに計算し直す（400ms 待って 1 回にまとめる）。
+ */
+function PaintedSummary({ maskId, segIndex }: { maskId: string; segIndex: number }) {
+  const { t } = useI18n();
+  const [sum, setSum] = useState<MaskSliceSummary | null>(null);
+  useEffect(() => {
+    let timer: number | undefined;
+    const compute = () => setSum(maskSliceSummary(maskId, segIndex));
+    compute();
+    const ev = csToolsEnums.Events.SEGMENTATION_DATA_MODIFIED;
+    const onData = (e: Event) => {
+      const id = (e as CustomEvent<{ segmentationId?: string }>).detail?.segmentationId;
+      if (id && id !== maskId) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(compute, 400);
+    };
+    if (ev) eventTarget.addEventListener(ev, onData);
+    return () => {
+      window.clearTimeout(timer);
+      if (ev) eventTarget.removeEventListener(ev, onData);
+    };
+  }, [maskId, segIndex]);
+  const n = sum?.paintedZ.length ?? 0;
+  const vol = sum?.volumeMm3 === undefined ? "—" : `${(sum.volumeMm3 / 1000).toFixed(2)} mL`;
+  const step = (dir: -1 | 1) => {
+    const fresh = maskSliceSummary(maskId, segIndex);
+    if (fresh) stepToPainted(maskId, fresh, dir);
+  };
+  return (
+    <div style={{ ...row, fontSize: 11, color: "#5a6672" }} data-testid="mask-summary" data-slices={n}>
+      <span>{n === 0 ? t("roiMgr.unpainted") : t("roiMgr.maskSummary", { n, vol })}</span>
+      <button style={editBtn} disabled={n === 0} onClick={(e) => { e.stopPropagation(); step(-1); }} title={t("roiMgr.prevPaintedSlice")} data-testid="mask-slice-prev">◀</button>
+      <button style={editBtn} disabled={n === 0} onClick={(e) => { e.stopPropagation(); step(1); }} title={t("roiMgr.nextPaintedSlice")} data-testid="mask-slice-next">▶</button>
+    </div>
+  );
+}
+
 const brushRadio: React.CSSProperties = {
   position: "relative", display: "inline-flex", alignItems: "center", justifyContent: "center", width: 22, height: 22, flex: "none",
   border: "1px solid #cdd5de", borderRadius: 5, background: "#fff", boxSizing: "border-box",
