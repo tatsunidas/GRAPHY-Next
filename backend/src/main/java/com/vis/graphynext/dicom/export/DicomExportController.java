@@ -27,13 +27,15 @@ public class DicomExportController {
 
     private final SegExportService segService;
     private final RtStructExportService rtStructService;
+    private final GspsExportService gspsService;
     private final RtStructReadService rtStructReadService;
     private final SegReadService segReadService;
     private final RtDoseExportService rtDoseService;
 
     public DicomExportController(SegExportService segService, RtStructExportService rtStructService,
             RtStructReadService rtStructReadService, SegReadService segReadService,
-            RtDoseExportService rtDoseService) {
+            RtDoseExportService rtDoseService, GspsExportService gspsService) {
+        this.gspsService = gspsService;
         this.segService = segService;
         this.rtStructService = rtStructService;
         this.rtStructReadService = rtStructReadService;
@@ -64,6 +66,19 @@ public class DicomExportController {
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                     "RTSTRUCT の保存に失敗しました: " + e.getMessage(), e);
+        }
+    }
+
+    /** 2D の ROI・注釈を DICOM GSPS（PR シリーズ）として保存し、新 Series/SOP UID を返す。 */
+    @PostMapping("/gsps")
+    public GspsExportService.Result exportGsps(@RequestBody GspsExportRequest req) {
+        try {
+            return gspsService.export(req);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "GSPS の保存に失敗しました: " + e.getMessage(), e);
         }
     }
 
