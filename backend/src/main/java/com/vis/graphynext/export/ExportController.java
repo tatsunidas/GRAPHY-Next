@@ -60,6 +60,10 @@ public class ExportController {
                 || req.selections().stream().allMatch(s -> s.seriesUids() == null || s.seriesUids().isEmpty())) {
             return ResponseEntity.badRequest().build();
         }
+        // ストリーミングは 1 バイト流したらステータスを変えられず、0 件でも「正常な空 ZIP」が返る。先に数えて弾く。
+        if (service.countInstances(req.selections()) == 0) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.CONFLICT).header("X-Export-Count", "0").build();
+        }
         ExportService.Options opts = new ExportService.Options(
                 req.includeDicomDir(), req.includePortableViewer(), req.includeReadme());
         ExportService.BuildResult result;
