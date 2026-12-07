@@ -8,6 +8,7 @@
 //   CSP は wasm-unsafe-eval / worker-src blob: を許可済み（圧縮 TS はワーカ＋WASM でデコード）。
 import { init as coreInit, cache } from "@cornerstonejs/core";
 import dicomImageLoader from "@cornerstonejs/dicom-image-loader";
+import { installXaLoaderGuard } from "./xaLoaderGuard";
 import {
   DEFAULT_VOLUME_MAX_MB,
   normalizeVolumeMaxMb,
@@ -159,6 +160,7 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       // メインスレッドを塞がないようワーカ数は CPU-1（最大 4）に抑える。
       const maxWebWorkers = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1));
       dicomImageLoader.init({ maxWebWorkers });
+      installXaLoaderGuard();
       // ツール基盤と、affine 変換（Pan/Zoom）を担うツールをグローバル登録（1 回だけ）。
       toolsInit();
       addTool(PanTool);
