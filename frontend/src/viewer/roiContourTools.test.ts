@@ -4,6 +4,9 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  SCULPT_REFERENCED_TOOL_NAMES,
+  guardSculptorPreMouseDown,
+  sculptorToolConfig,
   canSplineFit,
   contourToolConfig,
   ensureSplineInstance,
@@ -461,5 +464,49 @@ describe("ビューポートを壊す前の描画中ツールの後始末", () =
     cancelContourDrawing(group({ [CONTOUR_TOOL_NAMES.polyline]: tool }), "vp1", {} as HTMLDivElement);
     expect(tool.isDrawing).toBe(false);
     expect(tool.editData).toBeNull();
+  });
+});
+
+describe("輪郭の押し整えの対象", () => {
+  it("フリーハンド・フリーライン・取り込みの PlanarFreehand を含み、ポリゴン系（制御点が本体）を含まない", () => {
+    expect(SCULPT_REFERENCED_TOOL_NAMES).toContain(CONTOUR_TOOL_NAMES.freehand);
+    expect(SCULPT_REFERENCED_TOOL_NAMES).toContain(CONTOUR_TOOL_NAMES.freeLine);
+    expect(SCULPT_REFERENCED_TOOL_NAMES).toContain("PlanarFreehandROI");
+    expect(SCULPT_REFERENCED_TOOL_NAMES).not.toContain(CONTOUR_TOOL_NAMES.polygon);
+    expect(SCULPT_REFERENCED_TOOL_NAMES).not.toContain(CONTOUR_TOOL_NAMES.polyline);
+  });
+  it("設定は呼ぶたびに別の配列（登録後の書き換えが定数へ及ばない）", () => {
+    const a = sculptorToolConfig();
+    a.referencedToolNames.push("X");
+    expect(sculptorToolConfig().referencedToolNames).not.toContain("X");
+    expect(sculptorToolConfig().referencedToolName).toBe(CONTOUR_TOOL_NAMES.freehand);
+  });
+});
+
+describe("guardSculptorPreMouseDown", () => {
+  it("上流が例外を投げても false を返す（掴まなかった扱い）", () => {
+    const tool: { preMouseDownCallback: (e?: unknown) => unknown } = { preMouseDownCallback: () => { throw new TypeError("Cannot read properties of undefined (reading 'data')"); } };
+    guardSculptorPreMouseDown(tool as never);
+    expect(tool.preMouseDownCallback(undefined)).toBe(false);
+  });
+  it("正常なときは上流の戻り値をそのまま返す", () => {
+    const t1: { preMouseDownCallback: (e?: unknown) => unknown } = { preMouseDownCallback: () => true };
+    guardSculptorPreMouseDown(t1 as never);
+    expect(t1.preMouseDownCallback(undefined)).toBe(true);
+    const t2: { preMouseDownCallback: (e?: unknown) => unknown } = { preMouseDownCallback: () => undefined };
+    guardSculptorPreMouseDown(t2 as never);
+    expect(t2.preMouseDownCallback(undefined)).toBeUndefined();
+  });
+  it("前回掴んだ注釈の UID を、押すたびに空にする（消した ROI を掴んだ扱いにしない）", () => {
+    const tool = { commonData: { activeAnnotationUID: "old" as string | null }, preMouseDownCallback: (_e?: unknown) => undefined as boolean | undefined };
+    let seen: string | null = "unset";
+    tool.preMouseDownCallback = () => { seen = tool.commonData.activeAnnotationUID; return undefined; };
+    guardSculptorPreMouseDown(tool as never);
+    tool.preMouseDownCallback(undefined);
+    expect(seen).toBeNull();
+  });
+  it("コールバックの無いツール・未定義でも落ちない", () => {
+    expect(() => guardSculptorPreMouseDown({} as never)).not.toThrow();
+    expect(() => guardSculptorPreMouseDown(undefined)).not.toThrow();
   });
 });

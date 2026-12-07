@@ -24,6 +24,7 @@ import {
   LabelTool,
   ArrowAnnotateTool,
   PlanarFreehandROITool,
+  SculptorTool,
   BrushTool,
   annotation as csAnnotation,
   segmentation as csSeg,
@@ -86,7 +87,7 @@ import { registerReferenceSource, bumpReference, subscribeReference, computeRefe
 import { srMeasurementPayload } from "./srPayload";
 import { registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult } from "./viewerCommands";
 import { buildCreatedRoiMeta, buildPluginMeta, computeCalipers, hasShapeCalipers, pickPluginMeta, planeHasGeometry, readRoiStats, roiPointsPx, roiVerticesLps } from "./roiRead";
-import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR, cancelContourDrawing } from "./roiContourTools";
+import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR, cancelContourDrawing, guardSculptorPreMouseDown, sculptorToolConfig } from "./roiContourTools";
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
 import { parsePluginVolumeImageId } from "../plugins/pluginVolumeScheme";
 import { annotationRoiKind, nextPointName } from "./roiKind";
@@ -192,7 +193,7 @@ const MEASURE_TOOLS = [
 // テキスト注釈（文字だけ／矢印付き）。計測ではない（統計の差し替え・閉じた ROI の内側ドラッグ移動は受けない）。
 const TEXT_TOOLS = [LabelTool.toolName, ArrowAnnotateTool.toolName];
 // 左ドラッグに割り当て可能なツール一覧（操作＋計測＋ブラシ＋3D Wand＋Level Sets）。
-const PRIMARY_TOOLS = [WindowLevelTool.toolName, PanTool.toolName, ZoomTool.toolName, MagnifyTool.toolName, ...MEASURE_TOOLS, ...TEXT_TOOLS, BrushTool.toolName, WandTool.toolName, LevelSetTool.toolName, CrossPointTool.toolName, ...SCISSORS_TOOL_NAMES];
+const PRIMARY_TOOLS = [WindowLevelTool.toolName, PanTool.toolName, ZoomTool.toolName, MagnifyTool.toolName, ...MEASURE_TOOLS, ...TEXT_TOOLS, SculptorTool.toolName, BrushTool.toolName, WandTool.toolName, LevelSetTool.toolName, CrossPointTool.toolName, ...SCISSORS_TOOL_NAMES];
 /** 論理ツール ID（Eraser・Wand 2D/3D・Level Sets・Scissors を含む）→ 左ドラッグに付ける Cornerstone のツール名。 */
 function physicalPrimaryTool(toolName: string): string {
   if (toolName === ERASER_TOOL_ID) return BrushTool.toolName;
@@ -206,7 +207,7 @@ function physicalPrimaryTool(toolName: string): string {
 /** 塗り先（編集対象の○）を使うツール。○が別のタイルにあるタイルでは使わせない（viewer/editTargetGate.ts）。 */
 const SEG_EDIT_TOOLS = new Set<string>([BrushTool.toolName, ERASER_TOOL_ID, WAND2D_TOOL_ID, WAND3D_TOOL_ID, LEVELSET2D_TOOL_ID, SCISSORS_TOOL_ID]);
 let lastEditGateToastAt = 0;
-const BLOCKING_TOOLS = new Set<string>([...MEASURE_TOOLS, ...TEXT_TOOLS, BrushTool.toolName, ERASER_TOOL_ID, WAND2D_TOOL_ID, WAND3D_TOOL_ID, LEVELSET2D_TOOL_ID, SCISSORS_TOOL_ID, CROSS_POINT_TOOL_NAME]);
+const BLOCKING_TOOLS = new Set<string>([...MEASURE_TOOLS, ...TEXT_TOOLS, SculptorTool.toolName, BrushTool.toolName, ERASER_TOOL_ID, WAND2D_TOOL_ID, WAND3D_TOOL_ID, LEVELSET2D_TOOL_ID, SCISSORS_TOOL_ID, CROSS_POINT_TOOL_NAME]);
 
 // 単一の RenderingEngine を全ビューポートで共有する（WebGL コンテキストを 1 つに保つ＝省メモリ）。
 export const ENGINE_ID = "graphy-engine";
@@ -1509,6 +1510,10 @@ export function Viewer2D({
             // ImageJ インポートの polygon/freehand ROI 描画用（メニューには出さず passive で追加）。
             tg.addTool(PlanarFreehandROITool.toolName, measureToolConfig(PlanarFreehandROITool.toolName));
             tg.setToolPassive(PlanarFreehandROITool.toolName);
+            // 輪郭の押し整え（上流 SculptorTool）。MEASURE_TOOLS には入れない（統計の差し替え・内側移動を掛けない）。
+            tg.addTool(SculptorTool.toolName, sculptorToolConfig());
+            guardSculptorPreMouseDown(tg.getToolInstance(SculptorTool.toolName));
+            tg.setToolPassive(SculptorTool.toolName);
             // 選択中の閉じた ROI は内側のドラッグで移動、選択中の ROI はまとめて移動（viewer/roiInteriorGrab.ts）。
             // 判定はツールグループ単位（GridView リンクでは複数タイルで共有）なので、このグループの左ドラッグを見る。
             const measureActive = () => MEASURE_TOOLS.includes(tg.getActivePrimaryMouseButtonTool());
@@ -2683,7 +2688,7 @@ export function Viewer2D({
     const scissors = getScissors();
     // ThickSlab（合成スライス）有効中は ROI・計測・ブラシ・Wand・Level Sets の作成/編集をブロックする。
     // 合成画像は単一の実スライス(SOP)に一意対応せず、描いた注釈を安全に保存できないため。
-    const isAnnotationTool = MEASURE_TOOLS.includes(toolName) || TEXT_TOOLS.includes(toolName) || isBrush || isEraser || isWand || isLevelSet || isScissors;
+    const isAnnotationTool = MEASURE_TOOLS.includes(toolName) || toolName === SculptorTool.toolName || TEXT_TOOLS.includes(toolName) || isBrush || isEraser || isWand || isLevelSet || isScissors;
     const blockKind = annotationBlockKind();
     if (blockKind && isAnnotationTool) {
       emitToast(t(`series.${blockKind}.roiBlocked`));
