@@ -17,6 +17,7 @@ import {
   RectangleROITool,
   ProbeTool,
   BrushTool,
+  SculptorTool,
   LabelTool,
   ArrowAnnotateTool,
 } from "@cornerstonejs/tools";
@@ -63,6 +64,8 @@ export const TOOL_IDS = {
   freehand: CONTOUR_TOOL_NAMES.freehand,
   /** フリーライン（開）。ドラッグで描き、閉じない。 */
   freeLine: CONTOUR_TOOL_NAMES.freeLine,
+  /** 輪郭の押し整え（フリーハンド・フリーラインの輪郭を、円で押して整える）。ROI を作らず、既存の輪郭を変える。 */
+  sculptor: SculptorTool.toolName,
   /** 点 ROI（Probe は計測、こちらは ROI）。 */
   point: POINT_ROI_TOOL_NAME,
   brush: BrushTool.toolName,
