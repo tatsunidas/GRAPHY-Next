@@ -1646,6 +1646,7 @@ export const ja: Record<string, string> = {
   "viewer2d.tool.newPainted": "＋新規 ROI",
   "viewer2d.tool.newPainted.title": "新しい塗り ROI を作って、ブラシの塗り先（編集対象）にする",
   "viewer2d.tool.newPainted.made": "新しい ROI「{{name}}」を作りました。ブラシはこの ROI に塗ります。",
+  "viewer2d.tool.editTargetElsewhere": "編集対象（筆のマーク）は別のシリーズの ROI です。ROI マネージャで、このシリーズの ROI の筆のマークを選んでください。",
   "viewer2d.tool.eraser": "消しゴム",
   "viewer2d.tool.region3d": "3D Wand（領域成長）",
   "viewer2d.tool.wand2d": "2D Wand（輝度領域成長）",
