@@ -1132,6 +1132,10 @@ export interface SurfaceHit {
  * `RayMeshIntersector`（Möller-Trumbore）を全可視表面に適用。ヒットなしは null。
  * actor 回転モードで蓄積した向きは各オブジェクトのアクター行列で反映（頂点を rendered-world へ）。
  */
+export function surfaceTransformOf(objectId: string) {
+  return makeActorTransform(dataById.get(objectId)?.ma?.actor);
+}
+
 export function pickSurfacePoint(ray: Ray): SurfaceHit | null {
   let best: SurfaceHit | null = null;
   for (const [id, d] of dataById) {

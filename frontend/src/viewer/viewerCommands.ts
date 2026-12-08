@@ -895,6 +895,8 @@ export interface ViewerCommands {
   getRoiWorldEntry(roiUid: string): RoiWorldEntry | null;
   /** 別シリーズの ROI を、このタイルのシリーズの最も近いスライスへ患者座標で置く。写せなければ理由を返し、何も作らない。 */
   placeRoiByWorld(entry: RoiWorldEntry): PlaceRoiByWorldResult;
+  /** 点の ROI を、患者座標のまま最寄りのスライスに置く。このタイルがそのシリーズ・C/T を出していなければ `series-not-open`。 */
+  placePointRoiAtWorld(ctx: import("./pointBridge").PointContext, lps: [number, number, number]): import("./pointBridge").AddPointResult;
   /**
    * 選択した面 ROI（2 つ以上）の**間のスライス**に、形状補間で閉じた ROI（フリーハンド）を作る（`viewer/roiInterpolate.ts`）。
    * 結果の通知（トースト）はここで出す。⚠ プラグインには出していない（ROI は読影医の計測という既存の方針）。
