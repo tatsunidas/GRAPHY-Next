@@ -3037,7 +3037,8 @@ export function Viewer2D({
           custom: { interpolated: "true" },
           source: imageGridOf(ctx.imageId),
         };
-        const r = placeMoved(entry, ctx);
+        // pasteContext の labelFor は貼り付け用で「(コピー)」を足す。
+        const r = placeMoved(entry, { ...ctx, labelFor: () => label });
         if (r.uid) {
           created.push(r.uid);
           setRoiMaskMeta(r.uid, { groupId, groupName: label });
