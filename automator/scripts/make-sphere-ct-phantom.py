@@ -5,7 +5,7 @@
 立方体は 1 mm 等方、中心が LPS の原点。向きは IOP が単位行列・IPP が z 方向に等間隔（LPS）。
 
 使い方:
-  python3 make-sphere-ct-phantom.py <出力フォルダ> --spheres '[{"c":[x,y,z],"r":6},…]' [--n 160] [--patient-id PH-SPH]
+  python3 make-sphere-ct-phantom.py <出力フォルダ> --spheres '[{"c":[x,y,z],"r":6,"v":1000},…]' [--n 160] [--bg -1000] [--patient-id PH-SPH]
 出力: <出力フォルダ>/z001.dcm …
 """
 import argparse
@@ -23,6 +23,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--spheres", required=True)
     ap.add_argument("--n", type=int, default=160)
+    ap.add_argument("--bg", type=float, default=-1000.0, help="背景の HU（既定 -1000＝空気）")
     ap.add_argument("--patient-id", default="PH-SPH")
     a = ap.parse_args()
     spheres = json.loads(a.spheres)
@@ -33,7 +34,7 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     for k in range(n):
         z = coords[k]
-        hu = np.full((n, n), -1000.0)
+        hu = np.full((n, n), a.bg)
         for s in spheres:
             cx, cy, cz = s["c"]
             d2 = (xx - cx) ** 2 + (yy - cy) ** 2 + (z - cz) ** 2

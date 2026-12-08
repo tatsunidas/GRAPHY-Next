@@ -10,6 +10,7 @@
  * ボリューム構築・チルト補正・ビューポート配線は `viewer/mpr.ts`。
  */
 import { observeResize } from "./mprResize";
+import { installDebugApi, publishMprControl } from "../viewer/debugApi";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MIN_SLAB_MM, finestVoxelMm, tooFineForVolumeRendering } from "../viewer/volumeScale";
 import { RenderingEngine, Enums, eventTarget } from "@cornerstonejs/core";
@@ -403,6 +404,13 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       if (p) applyMprWl(engine, viewportIds, p.center, p.width);
     }
   };
+
+  // automator 用（dev ビルドのみ）: 3 面の描画の実測と、VR スラブの可否の測定口。
+  useEffect(() => {
+    installDebugApi();
+    publishMprControl(ENGINE_ID);
+    return () => publishMprControl(null);
+  }, []);
 
   // スラブ設定の変更を 3 面へ反映（ready 後のみ）。
   useEffect(() => {
