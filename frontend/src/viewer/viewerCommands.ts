@@ -681,14 +681,28 @@ export type InterpolateRoisResult =
   | { ok: true; created: number; skippedExisting: number; empty: number; holes: number; duplicateSlices: number; failed: number }
   | { ok: false; reason: "no-keys" | "need-two" | "thick-slab" | "reformat" | "no-geometry" | "no-image" };
 
-/** `maskToContours` の結果。`not-here` は、このタイルがその塗りの元画像を表示していない。 */
+/** `getMaskReplaceContext` の結果。 */
 export type MaskReplaceContextResult =
   | { ok: true; context: MaskReplaceContext }
   | { ok: false; reason: "not-here" | "thickSlab" | "reformat" };
 
+/** `maskToContours` の結果。`not-here` は、このタイルがその塗りの元画像を表示していない。 */
 export type MaskToContoursResult =
-  | { ok: true; created: number; slices: number; holes: number; failed: number }
+  | { ok: true; created: number; slices: number; holes: number; failed: number; uids: string[] }
   | { ok: false; reason: "not-here" | "empty" | "thick-slab" | "reformat" };
+
+/** このタイルに出ている塗りの ROI（segment ごと）。 */
+export interface PaintedRoiInfo {
+  maskId: string;
+  segIndex: number;
+  /** ROI マネージャの行と同じ名前。 */
+  name: string;
+  /** 前景のあるスライスの数（このタイルのスタック上）。 */
+  slices: number;
+  visible: boolean;
+  /** 形の ROI を置けない表示（ThickSlab・断面の組み直し）なら、その理由。 */
+  blocked: "thick-slab" | "reformat" | null;
+}
 
 /** {@link ViewerCommands.placeRoiByWorld} の結果。 */
 export type PlaceRoiByWorldResult =
@@ -890,7 +904,8 @@ export interface ViewerCommands {
    * 塗りの ROI を、スライスごと・塊ごとの閉じた ROI（フリーハンド）にする（`viewer/maskToContour.ts`）。塗りは変えない。
    * 結果の通知（トースト）はここで出す（`not-here` は出さない。呼ぶ側が別のタイルを試す）。
    */
-  maskToContours(maskId: string, segIndex: number | undefined, name: string): MaskToContoursResult;
+  maskToContours(maskId: string, segIndex: number | undefined, name: string, by?: { pluginId: string }): MaskToContoursResult;
+  listPaintedRois(): PaintedRoiInfo[];
   /** 選んだ ROI を持つ表示中のスタックの素性（ROI の内外の置き換え用）。このタイルに無ければ not-here。 */
   getMaskReplaceContext(operands: ReadonlyArray<RoiOperand>): MaskReplaceContextResult;
   /**

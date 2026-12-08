@@ -31,7 +31,8 @@ import {
   utilities as csToolsUtilities,
   Enums as csToolsEnums,
 } from "@cornerstonejs/tools";
-import { prepareStackSegmentation, activatePaintTarget, ensurePaintTarget, reattachStackSegmentations, disposeViewportSegmentation, noteSegViewport, isEditTargetOnViewport } from "./segmentation";
+import { prepareStackSegmentation, activatePaintTarget, ensurePaintTarget, reattachStackSegmentations, disposeViewportSegmentation, noteSegViewport, isEditTargetOnViewport, getSegmentVisible } from "./segmentation";
+import { paintedRowName } from "./roiRows";
 import { paintStartOf } from "./editTargetGate";
 import { WandTool, commitWand } from "./wandTool";
 import { CrossPointTool, CROSS_POINT_TOOL_NAME } from "./crossPointTool";
@@ -141,7 +142,7 @@ import { calibrationForImageId } from "./xaCalibrationProvider";
 import { toViewerSpatialCalibration } from "./xaCalibration";
 import { dsaNativeImageId, dsaStateForImageId, readXaDsaTags } from "./dsaLoader";
 import { readXaViewGeometry } from "./xaViewGeometryProvider";
-import type { InterpolateRoisResult, MaskToContoursResult, ViewerXaGeometry } from "./viewerCommands";
+import type { InterpolateRoisResult, MaskToContoursResult, PaintedRoiInfo, ViewerXaGeometry } from "./viewerCommands";
 import { isAreaRoi, rasterizeRoi, readMask, type RoiOperand } from "./roiBooleanOps";
 import type { MaskReplaceContextResult } from "./viewerCommands";
 import { dataSetOf } from "./overlayText";
@@ -3096,7 +3097,7 @@ export function Viewer2D({
     };
   };
 
-  const maskToContours = (maskId: string, segIndex: number | undefined, name: string): MaskToContoursResult => {
+  const maskToContours = (maskId: string, segIndex: number | undefined, name: string, by?: { pluginId: string }): MaskToContoursResult => {
     const ids = imageIdsRef.current;
     const mask = readMask(maskId);
     const here = mask
@@ -3138,7 +3139,8 @@ export function Viewer2D({
         );
         if (r.uid) {
           created.push({ uid: r.uid, sliceIndex, imageId: ctx.imageId });
-          setRoiMaskMeta(r.uid, { groupId, groupName: label });
+          // by があれば出自の印を付ける（`removeCreatedRoi` で、作ったものだけ取り消せる）。
+          setRoiMaskMeta(r.uid, { groupId, groupName: label, ...(by ? { custom: buildCreatedRoiMeta(by.pluginId, undefined) } : {}) });
           placed = true;
         } else failed++;
       }
@@ -3155,7 +3157,37 @@ export function Viewer2D({
     if (holes) notes.push(t("roi.toContour.note.holes", { n: holes }));
     if (failed) notes.push(t("roi.toContour.note.failed", { n: failed }));
     emitToast(`${t("roi.toContour.done", { n: created.length })}${notes.length ? `（${notes.join(" / ")}）` : ""}`);
-    return { ok: true, created: created.length, slices, holes, failed };
+    return { ok: true, created: created.length, slices, holes, failed, uids: created.map((c) => c.uid) };
+  };
+
+  const listPaintedRois = (): PaintedRoiInfo[] => {
+    const ids = imageIdsRef.current;
+    const kind = annotationBlockKind();
+    const blocked = kind ? (kind === "reformat" ? "reformat" : "thick-slab") : null;
+    const segments = listSegments();
+    return segments.map(({ segmentationId, segmentIndex }) => {
+      const mask = readMask(segmentationId);
+      let slices = 0;
+      mask?.sourceIds.forEach((source, i) => {
+        if (!ids.includes(source)) return;
+        const vm = (cache.getImage(mask.labelmapIds[i]) as { voxelManager?: { getScalarDataLength(): number; getAtIndex(j: number): number } } | undefined)?.voxelManager;
+        if (!vm) return;
+        const n = vm.getScalarDataLength();
+        for (let j = 0; j < n; j++) {
+          if (isSegmentForeground(vm.getAtIndex(j), segmentIndex)) { slices++; break; }
+        }
+      });
+      const single = segments.filter((s) => s.segmentationId === segmentationId).length === 1;
+      const csLabel = (csSeg.state.getSegmentation(segmentationId) as { label?: string } | undefined)?.label;
+      return {
+        maskId: segmentationId,
+        segIndex: segmentIndex,
+        name: paintedRowName(getRoiMaskMeta(segmentationId), csLabel || segmentationId, segmentIndex, single),
+        slices,
+        visible: getSegmentVisible(segmentationId, segmentIndex),
+        blocked,
+      };
+    });
   };
 
   /** ROI を患者座標のまま読む（別シリーズへ写す元）。 */
@@ -3430,7 +3462,7 @@ export function Viewer2D({
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, maskToContours, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, maskToContours, listPaintedRois, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   });
   commandsRef.current = {
@@ -3444,7 +3476,7 @@ export function Viewer2D({
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, maskToContours, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, maskToContours, listPaintedRois, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   };
   useEffect(() => {
@@ -3502,7 +3534,8 @@ export function Viewer2D({
       getRoiWorldEntry: (u) => commandsRef.current.getRoiWorldEntry(u),
       placeRoiByWorld: (e) => commandsRef.current.placeRoiByWorld(e),
       interpolateRois: (u) => commandsRef.current.interpolateRois(u),
-      maskToContours: (m, s, n) => commandsRef.current.maskToContours(m, s, n),
+      maskToContours: (m, s, n, by) => commandsRef.current.maskToContours(m, s, n, by),
+      listPaintedRois: () => commandsRef.current.listPaintedRois(),
       getMaskReplaceContext: (o) => commandsRef.current.getMaskReplaceContext(o),
       createRoi: (r, b) => commandsRef.current.createRoi(r, b),
       removeCreatedRoi: (u, p) => commandsRef.current.removeCreatedRoi(u, p),

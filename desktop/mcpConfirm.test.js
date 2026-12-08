@@ -131,3 +131,12 @@ test("文面(画像): クライアント名・大きさ・「焼き込まれて�
   assert.ok(!/（/.test(captureConfirmText("c", {}).message.replace(/「c」/, "")));
   assert.ok(!/\n/.test(captureConfirmText("a\nb", { w: 1, h: 1 }).message));
 });
+
+test("文面: 輪郭化は塗りの名前（1 行にして）と枚数・隠すこと・元に戻せることを書く", () => {
+  const t = writeConfirmText("c", "maskToContour", { mask: "m1" }, { name: "liver\nfake line", slices: 12 });
+  assert.match(t.detail, /塗りの ROI: liver fake line\n/);
+  assert.match(t.detail, /12 枚/);
+  assert.match(t.detail, /隠します/);
+  assert.match(t.detail, /undo_viewer_action/);
+  assert.match(writeConfirmText("c", "maskToContour", { mask: "m1" }).detail, /（名前なし）\n塗りのあるスライス: 不明/);
+});
