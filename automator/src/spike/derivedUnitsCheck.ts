@@ -140,13 +140,13 @@ try {
     await g.getByTestId("suv-type").selectOption(type);
     await g.getByTestId("suv-apply").click();
     await g.waitForTimeout(800);
-    check((await dialog.isVisible()) && /Units = NONE/.test(await dialog.innerText()), `Gy のシリーズに ${type} は理由を出して適用しない`, await dialog.innerText().catch(() => "closed"));
+    check((await dialog.isVisible()) && /Bq\/mL.*計算できません/.test(await dialog.innerText()), `Gy のシリーズに ${type} は理由を出して適用しない`, await dialog.innerText().catch(() => "closed"));
   }
   await g.screenshot({ path: path.join(OUT, "gy-suv.png") });
   await g.close();
 
   // Units が CNTS（装置の係数あり）と GML（SUV 化済み）。元の値の最大は 2000
-  for (const [units, expected] of [["CNTS", 2000 * 0.0005], ["GML", 2000]] as const) {
+  for (const [units, expected] of [["CNTS", 2000 * 0.0005], ["GML", 2000], ["CPS", 2000]] as const) {
     const dir = path.join(OUT, units);
     python(`
 import glob,os,sys,pydicom
@@ -179,6 +179,15 @@ for p in glob.glob(sys.argv[1]+"/*.dcm"):
       check(await p.getByTestId("suv-apply").isDisabled(), "GML: 適用が押せない（SUV 化済み）");
       await p.screenshot({ path: path.join(OUT, "gml-locked.png") });
       await p.getByTestId("suv-dialog").getByRole("button", { name: /キャンセル/ }).click();
+    } else if (units === "CPS") {
+      // 放射能濃度でない単位: 理由を出して適用しない（値はそのまま）
+      await p.getByTestId("suv-type").selectOption("bw");
+      await p.getByTestId("suv-apply").click();
+      await p.waitForTimeout(1_500);
+      const text = await p.getByTestId("suv-dialog").innerText();
+      check(/CNTS/.test(text) && /計算できません/.test(text), "CPS: 理由を出して適用しない", text.slice(0, 300));
+      await p.screenshot({ path: path.join(OUT, "cps-refused.png") });
+      await p.getByTestId("suv-dialog").getByRole("button", { name: /キャンセル/ }).click();
     } else {
       await p.getByTestId("suv-type").selectOption("bw");
       await p.getByTestId("suv-apply").click();
@@ -186,7 +195,7 @@ for p in glob.glob(sys.argv[1]+"/*.dcm"):
     }
     await p.waitForTimeout(1_500);
     const read = await run(p, "read");
-    check((units === "GML" || read.readUnit === "SUVbw") && Math.abs(read.max! - expected) < expected * 1e-3, `${units}: 画面の値の最大は ${expected}`, read);
+    check((units !== "CNTS" || read.readUnit === "SUVbw") && Math.abs(read.max! - expected) < expected * 1e-3, `${units}: 画面の値の最大は ${expected}`, read);
     await p.close();
   }
 } finally {

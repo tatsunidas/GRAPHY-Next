@@ -249,6 +249,11 @@ public final class PetSuvCalibration {
             return new Outcome(1.0, type.unit(), type, warnings, null);
         }
 
+        // Bq/mL（未記入を含む）と Philips の CNTS 以外は、放射能濃度として扱わない（CPS・PROPCNTS・CM2ML・NONE など）
+        if (!units.isEmpty() && !"BQML".equals(units) && !"CNTS".equals(units)) {
+            return Outcome.failure("notActivity");
+        }
+
         if ("CNTS".equals(units)) {
             if (p.philipsSuvScaleFactor() != null && p.philipsSuvScaleFactor() > 0) {
                 if (type != Type.BW) {
@@ -331,6 +336,7 @@ public final class PetSuvCalibration {
             case "missingSex" -> "性別（PatientSex）が M・F ではありません（SUL には必要です。SUVbw なら不要です）";
             case "invalidNormBase" -> "体重・身長から求めた正規化の基準が正になりません";
             case "philipsInvalid" -> "Philips の単位（CNTS）の換算係数（7053,1000・7053,1009）がありません";
+            case "notActivity" -> "Units が Bq/mL（またはカウント CNTS）ではないため、SUV を計算できません";
             default -> error;
         };
     }

@@ -719,6 +719,135 @@
    }
   },
   {
+   "name": "Units の欠損は Bq/mL とみなす",
+   "type": "bw",
+   "params": {
+    "patientWeight": 70.0,
+    "patientHeight": 1.75,
+    "patientSex": "M",
+    "totalDoseBq": 370000000.0,
+    "halfLifeSec": 6586.2,
+    "injectionTimeMs": 1785142800000,
+    "scanTimeMs": 1785146400000,
+    "units": null,
+    "decayCorrection": "START",
+    "alreadySuv": false,
+    "philipsSuvScaleFactor": null,
+    "philipsActivityConcScaleFactor": null
+   },
+   "expected": {
+    "scale": 0.00027633668171764324,
+    "unit": "SUVbw",
+    "type": "bw",
+    "warnings": []
+   }
+  },
+  {
+   "name": "Units=NONE は放射能濃度でない（負例）",
+   "type": "bw",
+   "params": {
+    "patientWeight": 70.0,
+    "patientHeight": 1.75,
+    "patientSex": "M",
+    "totalDoseBq": 370000000.0,
+    "halfLifeSec": 6586.2,
+    "injectionTimeMs": 1785142800000,
+    "scanTimeMs": 1785146400000,
+    "units": "NONE",
+    "decayCorrection": "START",
+    "alreadySuv": false,
+    "philipsSuvScaleFactor": null,
+    "philipsActivityConcScaleFactor": null
+   },
+   "expected": {
+    "error": "notActivity"
+   }
+  },
+  {
+   "name": "Units=CPS は放射能濃度でない（負例）",
+   "type": "bw",
+   "params": {
+    "patientWeight": 70.0,
+    "patientHeight": 1.75,
+    "patientSex": "M",
+    "totalDoseBq": 370000000.0,
+    "halfLifeSec": 6586.2,
+    "injectionTimeMs": 1785142800000,
+    "scanTimeMs": 1785146400000,
+    "units": "CPS",
+    "decayCorrection": "START",
+    "alreadySuv": false,
+    "philipsSuvScaleFactor": null,
+    "philipsActivityConcScaleFactor": null
+   },
+   "expected": {
+    "error": "notActivity"
+   }
+  },
+  {
+   "name": "Units=PROPCNTS は放射能濃度でない（負例）",
+   "type": "bw",
+   "params": {
+    "patientWeight": 70.0,
+    "patientHeight": 1.75,
+    "patientSex": "M",
+    "totalDoseBq": 370000000.0,
+    "halfLifeSec": 6586.2,
+    "injectionTimeMs": 1785142800000,
+    "scanTimeMs": 1785146400000,
+    "units": "PROPCNTS",
+    "decayCorrection": "START",
+    "alreadySuv": false,
+    "philipsSuvScaleFactor": null,
+    "philipsActivityConcScaleFactor": null
+   },
+   "expected": {
+    "error": "notActivity"
+   }
+  },
+  {
+   "name": "Units=PROPCPS は放射能濃度でない（負例）",
+   "type": "bw",
+   "params": {
+    "patientWeight": 70.0,
+    "patientHeight": 1.75,
+    "patientSex": "M",
+    "totalDoseBq": 370000000.0,
+    "halfLifeSec": 6586.2,
+    "injectionTimeMs": 1785142800000,
+    "scanTimeMs": 1785146400000,
+    "units": "PROPCPS",
+    "decayCorrection": "START",
+    "alreadySuv": false,
+    "philipsSuvScaleFactor": null,
+    "philipsActivityConcScaleFactor": null
+   },
+   "expected": {
+    "error": "notActivity"
+   }
+  },
+  {
+   "name": "Units=CM2ML は放射能濃度でない（負例）",
+   "type": "bw",
+   "params": {
+    "patientWeight": 70.0,
+    "patientHeight": 1.75,
+    "patientSex": "M",
+    "totalDoseBq": 370000000.0,
+    "halfLifeSec": 6586.2,
+    "injectionTimeMs": 1785142800000,
+    "scanTimeMs": 1785146400000,
+    "units": "CM2ML",
+    "decayCorrection": "START",
+    "alreadySuv": false,
+    "philipsSuvScaleFactor": null,
+    "philipsActivityConcScaleFactor": null
+   },
+   "expected": {
+    "error": "notActivity"
+   }
+  },
+  {
    "name": "F-18 以外（Ga-68、20 分後）",
    "type": "bw",
    "params": {
