@@ -142,7 +142,10 @@ import { toViewerSpatialCalibration } from "./xaCalibration";
 import { dsaNativeImageId, dsaStateForImageId, readXaDsaTags } from "./dsaLoader";
 import { readXaViewGeometry } from "./xaViewGeometryProvider";
 import type { InterpolateRoisResult, MaskToContoursResult, ViewerXaGeometry } from "./viewerCommands";
-import { isAreaRoi, rasterizeRoi, readMask } from "./roiBooleanOps";
+import { isAreaRoi, rasterizeRoi, readMask, type RoiOperand } from "./roiBooleanOps";
+import type { MaskReplaceContextResult } from "./viewerCommands";
+import { dataSetOf } from "./overlayText";
+import { readDicomString } from "./dicomText";
 import { contoursOfMask } from "./maskToContour";
 import { isSegmentForeground } from "./maskStatsCore";
 // H40: シネの時間軸。**決定そのものは既存の単一入口に委譲する**（規則を 2 か所に持たない）。
@@ -3061,6 +3064,33 @@ export function Viewer2D({
     return res;
   };
 
+  const getMaskReplaceContext = (operands: ReadonlyArray<RoiOperand>): MaskReplaceContextResult => {
+    const ids = imageIdsRef.current;
+    const ctx = roiContextRef.current;
+    const here = operands.some((o) => {
+      if (o.kind === "painted") return readMask(o.maskId)?.sourceIds.some((id) => ids.includes(id)) ?? false;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const ref = (csAnnotation.state as any).getAnnotation(o.uid)?.metadata?.referencedImageId as string | undefined;
+      return !!ref && ids.includes(ref);
+    });
+    const blocked = annotationBlockKind();
+    if (blocked) return { ok: false, reason: blocked };
+    if (!here || !ctx) return { ok: false, reason: "not-here" };
+    const first = ids.find((id) => sopFromImageId(id)) ?? ids[0];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const series = (metaData.get("generalSeriesModule", first) ?? {}) as any;
+    return {
+      ok: true,
+      context: {
+        studyUid: ctx.studyUid,
+        seriesUid: ctx.seriesUid,
+        seriesDescription: (dataSetOf(first) ? readDicomString(dataSetOf(first), "0008103e") : null) ?? "",
+        modality: String(series.modality ?? dataSetOf(first)?.string?.("x00080060") ?? ""),
+        imageIds: [...ids],
+      },
+    };
+  };
+
   const maskToContours = (maskId: string, segIndex: number | undefined, name: string): MaskToContoursResult => {
     const ids = imageIdsRef.current;
     const mask = readMask(maskId);
@@ -3395,7 +3425,7 @@ export function Viewer2D({
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, maskToContours, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, maskToContours, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   });
   commandsRef.current = {
@@ -3409,7 +3439,7 @@ export function Viewer2D({
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, maskToContours, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, maskToContours, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   };
   useEffect(() => {
@@ -3468,6 +3498,7 @@ export function Viewer2D({
       placeRoiByWorld: (e) => commandsRef.current.placeRoiByWorld(e),
       interpolateRois: (u) => commandsRef.current.interpolateRois(u),
       maskToContours: (m, s, n) => commandsRef.current.maskToContours(m, s, n),
+      getMaskReplaceContext: (o) => commandsRef.current.getMaskReplaceContext(o),
       createRoi: (r, b) => commandsRef.current.createRoi(r, b),
       removeCreatedRoi: (u, p) => commandsRef.current.removeCreatedRoi(u, p),
       removeLabelVolume: (s, p) => commandsRef.current.removeLabelVolume(s, p),

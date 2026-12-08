@@ -43,6 +43,8 @@ import { exportRoisAsGsps } from "../viewer/gspsExport";
 import { emitDbChanged } from "../dbEvents";
 import { combineRois, splitMask, roiToMask, withTempMask, isAreaRoi, resolveRoiStack, type BoolOp, type RoiOperand, type SplitConnectivity } from "../viewer/roiBooleanOps";
 import { MorphologyDialog } from "./MorphologyDialog";
+import { MaskReplaceDialog } from "./MaskReplaceDialog";
+import type { MaskReplaceContext, ReplaceRoi } from "../viewer/maskReplaceSource";
 import type { MorphTarget } from "../viewer/roiMorphology";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
 import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow } from "../viewer/roiRows";
@@ -64,7 +66,7 @@ import { formatNumber, valueUnitLabel } from "../viewer/roiStatsText";
 import { meanTimesVolumeLabelKey } from "../viewer/maskStatsCore";
 import { EyeIcon } from "./EyeIcon";
 import { MaskToContourButton } from "./MaskToContourButton";
-import type { MaskToContoursResult } from "../viewer/viewerCommands";
+import type { MaskReplaceContextResult, MaskToContoursResult } from "../viewer/viewerCommands";
 import { FillToggle } from "./FillToggle";
 import { installRoiFill, roiFillOpacity } from "../viewer/roiFill";
 import { foldKey, toggleFold, type FoldList } from "./roiFold";
@@ -134,6 +136,7 @@ export function RoiManagerPanel({
   onDuplicateRoi,
   onTransferRoi,
   onMaskToContour,
+  onMaskReplaceContext,
   onCopyRoi,
   onConvertToRoi,
   onClose,
@@ -156,6 +159,8 @@ export function RoiManagerPanel({
   onTransferRoi?: (roiUid: string) => void;
   /** 塗りの ROI を輪郭にする。その塗りを表示しているタイルが無ければ null。 */
   onMaskToContour?: (maskId: string, segIndex: number, name: string) => MaskToContoursResult | null;
+  /** 画素置換の対象になる表示中のスタックを、ROI を持つタイルに問い合わせる。 */
+  onMaskReplaceContext?: (operands: RoiOperand[]) => MaskReplaceContextResult;
   /** ROI をコピーする（貼り付けは対象タイルを選んでから）。 */
   onCopyRoi?: (roiUid: string) => void;
   /** 計測（Length / Probe）を ROI に変える。 */
@@ -422,6 +427,21 @@ export function RoiManagerPanel({
   const operands: RoiOperand[] = selectedRows.map((r) =>
     r.rowKind === "painted" ? { kind: "painted", maskId: r.maskId, segIndex: segFilterOf(r) } : { kind: "shape", uid: (r as { uid: string }).uid },
   );
+  const [replace, setReplace] = useState<{ context: MaskReplaceContext; rois: ReplaceRoi[] } | null>(null);
+  const canReplace = selectedRows.length > 0 && selectedRows.every((r) => r.rowKind === "painted" || (r.rowKind === "shape" && r.kind === "area"));
+  const openReplace = () => {
+    if (!onMaskReplaceContext) return;
+    const res = onMaskReplaceContext(operands);
+    if (!res.ok) {
+      window.alert(t(`roiMgr.replace.refuse.${res.reason}`));
+      return;
+    }
+    const rois = selectedRows.map((r, i) => ({
+      operand: operands[i],
+      name: r.rowKind === "painted" ? r.name : getRoiMaskMeta((r as { uid: string }).uid)?.label || (r as { tool: string }).tool,
+    }));
+    setReplace({ context: res.context, rois });
+  };
   // ブール演算（or/and/xor/merge）。merge=OR。選択 2 件以上で実行。形の ROI は一時的にラスタ化して計算し、結果だけを残す。
   const runCombine = async (op: BoolOp) => {
     if (operands.length < 2 || busy) return;
@@ -1428,6 +1448,9 @@ export function RoiManagerPanel({
             disabled={busy || operands.length !== 1 || operands[0].kind !== "painted"}
             style={opBtn} title={t("roiMgr.opMorph")} data-testid="roi-mgr-morph"
           >{t("roiMgr.morph")}</button>
+          {!isDemo && onMaskReplaceContext && (
+            <button onClick={openReplace} disabled={busy || !canReplace} style={opBtn} title={t("roiMgr.replace.hint")} data-testid="roi-mgr-replace">{t("roiMgr.replace.button")}</button>
+          )}
           <select value={splitConn} onChange={(e) => setSplitConn(Number(e.target.value) as SplitConnectivity)} title={t("roiMgr.splitConn")} style={{ ...opBtn, padding: "2px 4px" }}>
             <option value={26}>26</option>
             <option value={18}>18</option>
@@ -1436,6 +1459,7 @@ export function RoiManagerPanel({
         </div>
       )}
 
+      {replace && <MaskReplaceDialog {...replace} onClose={() => setReplace(null)} />}
       {morph && (
         <MorphologyDialog
           {...morph}

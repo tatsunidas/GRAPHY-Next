@@ -2,6 +2,8 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import type { RoiOperand } from "../viewer/roiBooleanOps";
+import type { MaskReplaceContextResult } from "../viewer/viewerCommands";
 import { FUSION_BLENDS, fusionBlendCss, type FusionBlend } from "../viewer/fusionBlend";
 import { deselectAllRois } from "../viewer/roiInteriorGrab";
 import { clearCrossPoint } from "../viewer/crossPoint";
@@ -1819,6 +1821,17 @@ function TileGrid({
     notify(t("roi.toContour.noTile"));
     return null;
   };
+  // ROI の内外の置き換え: 選んだ ROI を持つタイルを探す。
+  const maskReplaceContext = (operands: RoiOperand[]): MaskReplaceContextResult => {
+    let blocked: MaskReplaceContextResult = { ok: false, reason: "not-here" };
+    for (const tile of patient.tiles) {
+      if (isTransientTileId(tile.id)) continue;
+      const res = queryViewerCommand(tile.id, (c) => c.getMaskReplaceContext(operands));
+      if (res?.ok) return res;
+      if (res && res.reason !== "not-here") blocked = res;
+    }
+    return blocked;
+  };
   // プラグインの派生シリーズ保存の確認（H4b）。保存は同意が取れてから実行する。
   const [pluginSave, setPluginSave] = useState<{
     request: PluginSaveRequest;
@@ -3382,6 +3395,7 @@ function TileGrid({
           onDuplicateRoi={(uid) => actions.duplicateRoi(uid)}
           onTransferRoi={(uid) => actions.transferRoi(uid)}
           onMaskToContour={maskToContour}
+          onMaskReplaceContext={maskReplaceContext}
           onCopyRoi={(uid) => actions.copyRoi(uid)}
           onConvertToRoi={(uid) => actions.convertMeasureToRoi(uid)}
           onClose={() => setShowRoiMgr(false)}

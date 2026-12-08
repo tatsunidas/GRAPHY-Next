@@ -10,6 +10,8 @@
  * Viewer2D 内部の命令的操作（Fit/回転/Invert/LUT…）を外から起動するための薄い仲介。
  * referenceLines/sliceSync と同じモジュールレベル・レジストリ方式。
  */
+import type { MaskReplaceContext } from "./maskReplaceSource";
+import type { RoiOperand } from "./roiBooleanOps";
 import type { RoiWorldEntry, TransferFailure } from "./roiTransfer";
 import { useSyncExternalStore } from "react";
 import type { PluginAnalysisInput } from "../report/analysisResults";
@@ -680,6 +682,10 @@ export type InterpolateRoisResult =
   | { ok: false; reason: "no-keys" | "need-two" | "thick-slab" | "reformat" | "no-geometry" | "no-image" };
 
 /** `maskToContours` の結果。`not-here` は、このタイルがその塗りの元画像を表示していない。 */
+export type MaskReplaceContextResult =
+  | { ok: true; context: MaskReplaceContext }
+  | { ok: false; reason: "not-here" | "thickSlab" | "reformat" };
+
 export type MaskToContoursResult =
   | { ok: true; created: number; slices: number; holes: number; failed: number }
   | { ok: false; reason: "not-here" | "empty" | "thick-slab" | "reformat" };
@@ -885,6 +891,8 @@ export interface ViewerCommands {
    * 結果の通知（トースト）はここで出す（`not-here` は出さない。呼ぶ側が別のタイルを試す）。
    */
   maskToContours(maskId: string, segIndex: number | undefined, name: string): MaskToContoursResult;
+  /** 選んだ ROI を持つ表示中のスタックの素性（ROI の内外の置き換え用）。このタイルに無ければ not-here。 */
+  getMaskReplaceContext(operands: ReadonlyArray<RoiOperand>): MaskReplaceContextResult;
   /**
    * プラグインが ROI（楕円・矩形）を、**現在表示中のスライス**へ作る。中心は患者座標 LPS（mm）、半径は表示の水平・垂直方向の mm。
    * 作った ROI には出自の印（`plugin.<pluginId>.created`）とラベルが付き、本体が保存を予約する。
