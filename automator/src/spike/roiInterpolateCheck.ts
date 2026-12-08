@@ -224,6 +224,11 @@ async function main(): Promise<void> {
     const zs = texts.map((x) => /z(\d+) c/.exec(x)?.[1]).map(Number);
     check(JSON.stringify([...zs].sort((p, q) => p - q)) === JSON.stringify([11, 12, 13, 14, 15, 16, 17]), "行の ZCT scope が 11〜17（1 始まり）＝キーの間の 5 枚に作られた", zs);
 
+    const names = await viewer.locator('[data-testid="roi-mgr-row"] input:not([type="checkbox"]):not([type="color"]):not([type="number"])')
+      .evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value));
+    const made = names.filter((n) => /\((補間|interpolated)\)$/.test(n));
+    check(made.length === 5 && !names.some((n) => /コピー|\(copy\)/i.test(n)), "補間で作った 5 行の名前は「元の名前 (補間)」で、「コピー」は付かない", names);
+
     // 画面の値: 各スライスの面積が A と B の間で単調に変わる
     const areas: Array<number | null> = [];
     for (let z = 10; z <= 16; z++) {
@@ -274,6 +279,15 @@ async function main(): Promise<void> {
     console.log(`  vol dialog: ${((await viewer.locator("body").innerText()).match(/(体積|Volume)[^\n]*\n?[^\n]*/gi) ?? []).slice(0, 6).join(" | ")}`);
     await viewer.screenshot({ path: path.join(OUT_DIR, "4-volume.png") });
     console.log(`  panel(after): ${panelAfter.replace(/\s+/g, " ").slice(0, 600)}`);
+
+    // 貼り付け・複製の「(コピー)」は変わらない
+    await openRoiManager(viewer);
+    const before = await roiRowCount(viewer);
+    await viewer.locator('[data-testid="roi-mgr-row"]').first().getByTestId("roi-mgr-duplicate").click();
+    await viewer.waitForTimeout(1200);
+    const dup = await viewer.locator('[data-testid="roi-mgr-row"] input:not([type="checkbox"]):not([type="color"]):not([type="number"])')
+      .evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value));
+    check((await roiRowCount(viewer)) === before + 1 && dup.filter((n) => /コピー|\(copy\)/i.test(n)).length === 1, "複製した ROI には、これまでどおり「コピー」が付く", dup);
   } finally {
     await d.stop();
   }
