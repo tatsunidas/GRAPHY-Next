@@ -5,7 +5,7 @@
 import { importLabelVolume } from "./maskFrames";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { prepareScalarsForRender, scalarsOf } from "./scalarRange";
-import { RenderingEngine, Enums, EVENTS, eventTarget, metaData, utilities, getEnabledElement, type Types } from "@cornerstonejs/core";
+import { RenderingEngine, Enums, EVENTS, cache, eventTarget, metaData, utilities, getEnabledElement, type Types } from "@cornerstonejs/core";
 import { sliceIppOf } from "./sliceIpp";
 import {
   ToolGroupManager,
@@ -140,8 +140,10 @@ import { calibrationForImageId } from "./xaCalibrationProvider";
 import { toViewerSpatialCalibration } from "./xaCalibration";
 import { dsaNativeImageId, dsaStateForImageId, readXaDsaTags } from "./dsaLoader";
 import { readXaViewGeometry } from "./xaViewGeometryProvider";
-import type { InterpolateRoisResult, ViewerXaGeometry } from "./viewerCommands";
-import { isAreaRoi, rasterizeRoi } from "./roiBooleanOps";
+import type { InterpolateRoisResult, MaskToContoursResult, ViewerXaGeometry } from "./viewerCommands";
+import { isAreaRoi, rasterizeRoi, readMask } from "./roiBooleanOps";
+import { contoursOfMask } from "./maskToContour";
+import { isSegmentForeground } from "./maskStatsCore";
 // H40: シネの時間軸。**決定そのものは既存の単一入口に委譲する**（規則を 2 か所に持たない）。
 import { readXaCineSource } from "./xaCine";
 import { frameStartTimesMs, isUniformFrameTime, resolveXaFps } from "./xaCineTiming";
@@ -3039,6 +3041,68 @@ export function Viewer2D({
     return res;
   };
 
+  const maskToContours = (maskId: string, segIndex: number | undefined, name: string): MaskToContoursResult => {
+    const ids = imageIdsRef.current;
+    const mask = readMask(maskId);
+    const here = mask
+      ? mask.sourceIds
+          .map((source, i) => ({ labelmapId: mask.labelmapIds[i], sliceIndex: ids.indexOf(source) }))
+          .filter((s) => s.sliceIndex >= 0)
+          .sort((a, b) => a.sliceIndex - b.sliceIndex)
+      : [];
+    if (!here.length) return { ok: false, reason: "not-here" };
+    const blockKind = annotationBlockKind();
+    if (blockKind) {
+      emitToast(t(`series.${blockKind}.roiBlocked`));
+      return { ok: false, reason: blockKind === "reformat" ? "reformat" : "thick-slab" };
+    }
+    const groupId = (utilities as unknown as { uuidv4: () => string }).uuidv4();
+    const label = `${name} ${t("roi.toContour.suffix")}`;
+    const created: { uid: string; sliceIndex: number; imageId: string }[] = [];
+    let holes = 0, failed = 0, slices = 0, filled = 0;
+    for (const { labelmapId, sliceIndex } of here) {
+      const vm = (cache.getImage(labelmapId) as { voxelManager?: { getScalarDataLength(): number; getAtIndex(i: number): number } } | undefined)?.voxelManager;
+      const ctx = pasteContext(sliceIndex);
+      if (!vm || !ctx) { failed++; continue; }
+      const source = imageGridOf(ctx.imageId);
+      const fg = new Uint8Array(vm.getScalarDataLength());
+      let any = false;
+      for (let i = 0; i < fg.length; i++) {
+        if (isSegmentForeground(vm.getAtIndex(i), segIndex)) { fg[i] = 1; any = true; }
+      }
+      if (!any) continue;
+      filled++;
+      if (!source.cols || !source.rows) { failed++; continue; }
+      const shape = contoursOfMask(fg, source.cols, source.rows);
+      holes += shape.holes;
+      let placed = false;
+      for (const contour of shape.contours) {
+        const r = placeMoved(
+          { tool: CONTOUR_TOOL_NAMES.freehand, pointsPx: [], polylinePx: contour, isOpenContour: false, label, source },
+          { ...ctx, labelFor: () => label },
+        );
+        if (r.uid) {
+          created.push({ uid: r.uid, sliceIndex, imageId: ctx.imageId });
+          setRoiMaskMeta(r.uid, { groupId, groupName: label });
+          placed = true;
+        } else failed++;
+      }
+      if (placed) slices++;
+    }
+    if (!filled && !failed) {
+      emitToast(t("roi.toContour.empty"));
+      return { ok: false, reason: "empty" };
+    }
+    // 見ているスライスに輪郭があれば、そこから動かさない。
+    const show = created.find((c) => c.sliceIndex === indexRef.current) ?? created[0];
+    if (show) afterPaste(created.map((c) => c.uid), show.imageId);
+    const notes: string[] = [];
+    if (holes) notes.push(t("roi.toContour.note.holes", { n: holes }));
+    if (failed) notes.push(t("roi.toContour.note.failed", { n: failed }));
+    emitToast(`${t("roi.toContour.done", { n: created.length })}${notes.length ? `（${notes.join(" / ")}）` : ""}`);
+    return { ok: true, created: created.length, slices, holes, failed };
+  };
+
   /** ROI を患者座標のまま読む（別シリーズへ写す元）。 */
   const getRoiWorldEntry = (roiUid: string): RoiWorldEntry | null =>
     readRoiWorldEntry(roiUid, roiContextRef.current?.patientKey);
@@ -3311,7 +3375,7 @@ export function Viewer2D({
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, maskToContours, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   });
   commandsRef.current = {
@@ -3325,7 +3389,7 @@ export function Viewer2D({
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, maskToContours, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   };
   useEffect(() => {
@@ -3383,6 +3447,7 @@ export function Viewer2D({
       getRoiWorldEntry: (u) => commandsRef.current.getRoiWorldEntry(u),
       placeRoiByWorld: (e) => commandsRef.current.placeRoiByWorld(e),
       interpolateRois: (u) => commandsRef.current.interpolateRois(u),
+      maskToContours: (m, s, n) => commandsRef.current.maskToContours(m, s, n),
       createRoi: (r, b) => commandsRef.current.createRoi(r, b),
       removeCreatedRoi: (u, p) => commandsRef.current.removeCreatedRoi(u, p),
       removeLabelVolume: (s, p) => commandsRef.current.removeLabelVolume(s, p),
