@@ -13,6 +13,10 @@
  *   投影された円の半径 = √(9 − (6 − T/2)²)（T=8: 2.24、T=10: 2.83、T≥18: 3 mm）→ 面積比 T=8 : 10 : 20 = 5 : 8 : 9。
  * 画素は、要素のスクリーンショットを復号して**同じカメラの状態どうしの差**で見る（十字線・文字は差で消える）。
  * 結果は 合格 / 失敗 / 未達。
+ *
+ * 経路: ui = 画面の select で選ぶ（製品の操作）／ fix = cornerstone へ「全幅の半分」を直接渡す（正しい意味）／
+ *       dir = cornerstone へ「全幅」を直接渡す（**修正前の本体の挙動の再現**。スラブが約 2 倍で描かれる＝既知の不一致）。
+ * ui と fix は全項目が合格するべき。dir の失敗は「既知の不一致」として別に数える（合格に書き換えない）。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -255,7 +259,8 @@ async function main(): Promise<void> {
       const rb = readback[s.name] as { blend: number; thicknessMm: number | null }[] | null;
       const got = rb?.map((x) => x.thicknessMm) ?? [];
       info(`${s.name}: 厚み ${JSON.stringify(got.map((v) => (v === null ? null : Math.round(v * 100) / 100)))} ブレンド ${JSON.stringify(rb?.map((x) => x.blend))}`);
-      if (s.via === "ui") ok(got.length === 3 && got.every((v) => v !== null && Math.abs(v - s.mm) < 0.05), `rb:${s.name}`, `${s.name}: 画面で選んだ厚み ${s.mm} mm が 3 面に届いている`, got);
+      // cornerstone は片側の幅として持つので、全幅 T の選択は T/2 で届くのが正しい
+      if (s.via === "ui") ok(got.length === 3 && got.every((v) => v !== null && Math.abs(v - s.mm / 2) < 0.05), `rb:${s.name}`, `${s.name}: 画面で選んだ全幅 ${s.mm} mm が、片側 ${s.mm / 2} mm として 3 面に届いている`, got);
     }
 
     const D: Record<string, Diff[]> = {};
@@ -357,12 +362,17 @@ async function main(): Promise<void> {
     fs.writeFileSync(path.join(OUT_DIR, NEG ? "results-neg.json" : "results.json"), JSON.stringify(items, null, 1));
   }
   const n = (s: string) => items.filter((i) => i.status === s).length;
-  console.log(`\n合格 ${n("合格")} / 失敗 ${n("失敗")} / 未達 ${n("未達")}`);
-  for (const i of items.filter((x) => x.status === "失敗")) console.log(`  失敗: ${i.label} — 実測 ${JSON.stringify(i.measured)}`);
+  // dir 経路（修正前の挙動の再現）の失敗は「既知の不一致」。負例の実行では区別せず、すべて失敗として数える。
+  const known = (x: Res) => !NEG && x.status === "失敗" && /^dir-|:dir$/.test(x.id);
+  const failures = items.filter((x) => x.status === "失敗" && !known(x));
+  const knownMis = items.filter(known);
+  console.log(`\n合格 ${n("合格")} / 失敗 ${failures.length} / 未達 ${n("未達")} / 既知の不一致（dir＝修正前の挙動の再現） ${knownMis.length}`);
+  for (const i of failures) console.log(`  失敗: ${i.label} — 実測 ${JSON.stringify(i.measured)}`);
   exitWithSummary({
     name: NEG ? "MprSlabNeg" : "MprSlab",
     passed: n("合格"),
-    failures: items.filter((x) => x.status === "失敗").map((x) => x.id),
+    failures: failures.map((x) => x.id),
+    info: knownMis.length,
     unreached: items.filter((x) => x.status === "未達").map((x) => x.id),
     neg: NEG,
   });
