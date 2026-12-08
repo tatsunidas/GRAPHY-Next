@@ -90,6 +90,9 @@ import { hasClipboardRoi } from "../viewer/roiClipboard";
 import { annotationRoiKind } from "../viewer/roiKind";
 import { canConvertMeasureToRoi } from "../viewer/measureToRoi";
 import { isTextEntryTarget, matchesShortcut } from "../shortcuts/registry";
+import { isRoiLocked } from "../viewer/roiLock";
+import { installRoiDeleteKey } from "../viewer/roiDelete";
+import { RoiSelectionBadge } from "./RoiSelectionBadge";
 import { isInsideViewerOverlay } from "../viewer/viewerOverlay";
 import { registerMouseCommandHandler, runMouseCommand } from "../viewer/mouseBindings";
 import { getSeriesCommands, runSeriesCommand } from "../viewer/seriesCommands";
@@ -2558,9 +2561,9 @@ function TileGrid({
       toggleRoiManager: () => setShowRoiMgr((v) => !v),
       // 選択中の ROI（複数可）へスプライン Fit。対象が無ければ理由を出す（黙って何もしない、を避ける）。
       splineFitSelection: () => {
-        const { applied, enabled } = toggleSplineFit(selectedAnnotations());
+        const { applied, enabled, locked } = toggleSplineFit(selectedAnnotations());
         if (enabled === null) {
-          setToast(t("viewer2d.roi.splineFit.noTarget"));
+          setToast(t(locked ? "viewer2d.roi.lockedNoChange" : "viewer2d.roi.splineFit.noTarget"));
           if (toastTimer.current) window.clearTimeout(toastTimer.current);
           toastTimer.current = window.setTimeout(() => setToast(null), 2500);
           return;
@@ -2585,7 +2588,7 @@ function TileGrid({
       // 選択中の開いたポリゴンライン 2 本を 1 本につなぐ。断るときは理由を出す。
       joinPolylines: () => {
         const r = joinPolylines(selectedAnnotations());
-        notify(t(r === "ok" ? "viewer2d.roi.join.done" : r === "image" ? "viewer2d.roi.join.image" : "viewer2d.roi.join.hint"));
+        notify(t(r === "ok" ? "viewer2d.roi.join.done" : r === "locked" ? "viewer2d.roi.lockedNoChange" : r === "image" ? "viewer2d.roi.join.image" : "viewer2d.roi.join.hint"));
       },
       openLut: () => setLutOpen(true),
       // コントラスト調整（W/L）: 対象タイル群の現在 VOI を先頭タイルから読み、ダイアログを開く。
@@ -2993,6 +2996,8 @@ function TileGrid({
   actionsRef.current = actions;
   // タイル下の操作バーからのツール切替の依頼（ROI・描画ツール有効中のパンなど）を、画面のツールバーと同じ setTool へ通す。
   useEffect(() => registerToolRequestHandler((name) => actionsRef.current.setTool(name)), []);
+  // グリッド表示だけの画面でも Delete が効くように（リスナは 1 本）。
+  useEffect(() => installRoiDeleteKey(), []);
   // 戻る・進むボタンのクリックに割り当てた操作（設定。viewer/mouseBindings.ts）。ツールバーの同じ操作を呼ぶだけ。
   // 文字入力欄・解析ダイアログなどの上のクリックは、キー操作と同じく実行しない。
   useEffect(
@@ -3161,6 +3166,7 @@ function TileGrid({
       <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
       {/* 単独表示のタイルは、このグリッドの外枠いっぱいに重ねる（他のタイルの大きさは変えない）。 */}
       <div style={{ position: "relative", flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column" }}>
+        <RoiSelectionBadge />
       <div
         data-testid="viewer2d-tile-grid"
         data-grid-rows={rows}
@@ -3307,7 +3313,8 @@ function TileGrid({
               data-testid="roi-ctx-spline-fit"
               onClick={() => {
                 const ann = annotationByUid(roiMenu.uid);
-                if (ann && setSplineFitOn(ann, !roiMenu.fitted)) renderAnnotations();
+                if (ann && isRoiLocked(roiMenu.uid)) notify(t("viewer2d.roi.lockedNoChange"));
+                else if (ann && setSplineFitOn(ann, !roiMenu.fitted)) renderAnnotations();
                 setRoiMenu(null);
               }}
             >

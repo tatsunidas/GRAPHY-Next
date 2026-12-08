@@ -34,6 +34,7 @@ import {
 import { prepareStackSegmentation, activatePaintTarget, ensurePaintTarget, reattachStackSegmentations, disposeViewportSegmentation, noteSegViewport, isEditTargetOnViewport, getSegmentVisible } from "./segmentation";
 import { paintedRowName } from "./roiRows";
 import { paintStartOf } from "./editTargetGate";
+import { installRoiDeleteKey, removeRois } from "./roiDelete";
 import { WandTool, commitWand } from "./wandTool";
 import { CrossPointTool, CROSS_POINT_TOOL_NAME } from "./crossPointTool";
 import { crossPointForTile, bindCrossPointViewport, getCrossPoint, subscribeCrossPoint, tileStatusFor, type TileStatus } from "./crossPoint";
@@ -1561,6 +1562,11 @@ export function Viewer2D({
               installInteriorGrab(tg.getToolInstance(tn), {
                 isMeasureToolActive: measureActive,
                 onCrossPatientSelection: () => emitToast(t("roi.move.crossPatient")),
+                onGroupMoved: (anns) => {
+                  const owners = new Set(anns.map((a) => getRoiMaskMeta(a.annotationUID)?.patientKey || roiContextRef.current?.patientKey));
+                  for (const pk of owners) if (pk) scheduleRoiSave(pk);
+                },
+                onSkipped: (n) => emitToast(t("roi.move.skipped", { n })),
               });
             }
             // ROI ブラシ（セグメンテーション編集）。passive で追加。
@@ -1927,6 +1933,9 @@ export function Viewer2D({
     };
   }, [viewSyncEnabled, loading, compact, syncGroupId, stackKey]);
 
+  // 選択した ROI の削除（Delete / Backspace）。タイルの数に関係なくリスナは 1 本。
+  useEffect(() => (compact || syncGroupId ? undefined : installRoiDeleteKey()), [compact, syncGroupId]);
+
   // 画像表示用キーボード（スライダー単独表示のみ）: I=階調反転, Mod+Z=Undo, Mod+Shift+Z=Redo。
   useEffect(() => {
     if (compact || syncGroupId) return;
@@ -1942,18 +1951,6 @@ export function Viewer2D({
       } else if (matchesCombo("I", e)) {
         e.preventDefault();
         toggleInvert();
-      } else if (e.key === "Delete" || e.key === "Backspace") {
-        // 選択中の ROI（計測注釈）を 1 つずつ削除。ROI をクリックで選択 → Delete/Backspace。ロック中は消さない。
-        const sel = csAnnotation.selection.getAnnotationsSelected();
-        if (sel.length) {
-          e.preventDefault();
-          const { removable, kept } = partitionByLock(sel);
-          for (const uid of removable) {
-            try { csAnnotation.state.removeAnnotation(uid); } catch { /* ignore */ }
-          }
-          if (kept.length) emitToast(t("roi.keptLocked", { n: kept.length }));
-          viewportRef.current?.render();
-        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -3400,17 +3397,22 @@ export function Viewer2D({
   const clearAnnotations = (scope: "roi" | "measure") => {
     const v = vp();
     try {
+      // このタイルのシリーズのものだけ（そのシリーズの全スライス）。
+      const stack = new Set(imageIdsRef.current);
+      const series = new Set(imageIdsRef.current.map((id) => seriesUidOf(id)).filter(Boolean));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const uids = (csAnnotation.state.getAllAnnotations() as any[])
+        .filter((a) => {
+          const ref = a?.metadata?.referencedImageId as string | undefined;
+          return !!ref && (stack.has(ref) || series.has(seriesUidOf(ref)));
+        })
         // テキスト注釈は ROI の全消去にも計測の全消去にも巻き込まない。
         .filter((a) => annotationRoiKind(a) !== "text")
         .filter((a) => (annotationRoiKind(a) === "measure") === (scope === "measure"))
         .map((a) => a?.annotationUID as string | undefined)
         .filter((u): u is string => !!u);
       const { removable, kept } = partitionByLock(uids);
-      for (const uid of removable) {
-        try { csAnnotation.state.removeAnnotation(uid); } catch { /* ignore */ }
-      }
+      removeRois(removable, roiContextRef.current?.patientKey);
       if (kept.length) emitToast(t("roi.keptLocked", { n: kept.length }));
       if (v) v.render();
     } catch {

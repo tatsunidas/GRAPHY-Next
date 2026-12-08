@@ -99,6 +99,10 @@ export interface InteriorGrabOptions {
    * 黙って一部だけ動かすのでなく、理由を出して何も動かさない。
    */
   onCrossPatientSelection?: () => void;
+  /** 別スライスを含めてまとめて動かし終えた（画面外の注釈も保存するため）。 */
+  onGroupMoved?: (annotations: Any[]) => void;
+  /** 選択中だが動かさなかった件数（別シリーズ・向き違い・ロック・非表示）。 */
+  onSkipped?: (n: number) => void;
 }
 
 /** 選択が 2 人以上の患者にまたがっているか（患者不明の ROI は数えない）。純関数。 */
@@ -134,17 +138,30 @@ export function interiorHit(
   return isInsideClosedRoi(annotation, toCanvas, p);
 }
 
+/** 面の向きが同じか（法線が平行）。向きを持たない注釈は同じとみなす。 */
+function samePlane(a: Any, normal: readonly number[] | undefined): boolean {
+  const n = a?.metadata?.viewPlaneNormal as readonly number[] | undefined;
+  if (!n || !normal) return true;
+  return Math.abs(n[0] * normal[0] + n[1] * normal[1] + n[2] * normal[2]) > 0.999;
+}
+
 /**
- * まとめて動かす注釈（純関数）。押した時点で選択中で、**表示中の画像に属し**、ロック・非表示でないもの。
- * 別スライスの ROI は、見えないまま動くと気付けないので含めない。
+ * まとめて動かす注釈（純関数）。押した時点で選択中で、**掴んだタイルのスタックの画像に属し**（別スライスを含む）、
+ * 掴んだ注釈と面の向きが同じで、ロック・非表示でないもの。向きが違う面へ同じ量を足すと面から外れるため含めない。
  */
-export function groupMembers(selectedUids: readonly string[], annotations: readonly Any[], displayedImageId: string | undefined): Any[] {
-  if (!displayedImageId) return [];
+export function groupMembers(
+  selectedUids: readonly string[],
+  annotations: readonly Any[],
+  stackImageIds: readonly string[],
+  normal?: readonly number[],
+): Any[] {
+  const stack = new Set(stackImageIds);
   const sel = new Set(selectedUids);
   return annotations.filter(
     (a) =>
       sel.has(a?.annotationUID) &&
-      a?.metadata?.referencedImageId === displayedImageId &&
+      stack.has(a?.metadata?.referencedImageId) &&
+      samePlane(a, normal) &&
       !a?.isLocked &&
       a?.isVisible !== false,
   );
@@ -251,10 +268,16 @@ export function installInteriorGrab(tool: Any, opts: InteriorGrabOptions): void 
         return;
       }
       if (wasSelected) {
-        const vp = getEnabledElement(element)?.viewport;
-        const group = groupMembers(selectionAtPress, allAnnotations(), vp?.getCurrentImageId?.());
-        if (group.length >= 2 && group.includes(annotation)) {
-          startDrag(element, group, "shape");
+        const vp = getEnabledElement(element)?.viewport as Any;
+        const all = allAnnotations();
+        const group = groupMembers(selectionAtPress, all, vp?.getImageIds?.() ?? [], annotation?.metadata?.viewPlaneNormal);
+        const selectedCount = all.filter((a) => selectionAtPress.includes(a?.annotationUID)).length;
+        if (selectedCount >= 2 && group.includes(annotation)) {
+          const skipped = selectedCount - group.length;
+          startDrag(element, group, "shape", undefined, () => {
+            opts.onGroupMoved?.(group);
+            if (skipped > 0) opts.onSkipped?.(skipped);
+          });
           evt.preventDefault();
           return;
         }
@@ -296,7 +319,7 @@ export function installInteriorGrab(tool: Any, opts: InteriorGrabOptions): void 
  * world 差分で動かすドラッグを始める。`shape` は注釈全体（{@link shiftAnnotation}）、`textBox` は文字ボックスだけ。
  * Undo は上流の履歴に積む。1 つなら掴んだツールの memo、複数ならグループ記録で 1 段にまとめる。
  */
-function startDrag(element: HTMLDivElement, annotations: Any[], what: "shape" | "textBox", tool?: Any): void {
+function startDrag(element: HTMLDivElement, annotations: Any[], what: "shape" | "textBox", tool?: Any, onMoved?: () => void): void {
   const E = csToolsEnums.Events;
   const viewportIds = [getEnabledElement(element)?.viewport?.id].filter(Boolean) as string[];
   for (const a of annotations) a.highlighted = true;
@@ -338,6 +361,7 @@ function startDrag(element: HTMLDivElement, annotations: Any[], what: "shape" | 
     csToolsState.isInteractingWithTool = false;
     if (memoStarted && annotations.length === 1 && typeof tool?.doneEditMemo === "function") tool.doneEditMemo();
     triggerAnnotationRenderForViewportIds(viewportIds);
+    if (memoStarted) onMoved?.();
   };
   csToolsState.isInteractingWithTool = true;
   element.addEventListener(E.MOUSE_DRAG, onDrag as EventListener);
@@ -437,7 +461,10 @@ export function deselectAllRois(): void {
   try {
     const selected = csAnnotation.selection.getAnnotationsSelected() ?? [];
     if (selected.length === 0) return;
-    for (const uid of selected) csAnnotation.selection.setAnnotationSelected(uid, false);
+    // 消えた注釈の uid が残っていると外すときに例外になる。1 件の失敗で残りを止めない。
+    for (const uid of [...selected]) {
+      try { csAnnotation.selection.setAnnotationSelected(uid, false); } catch { /* 残骸は無視 */ }
+    }
     const ids = (getRenderingEngines() ?? []).flatMap((re) => re.getViewports().map((v) => v.id));
     triggerAnnotationRenderForViewportIds(ids);
   } catch {
