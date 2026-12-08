@@ -26,6 +26,8 @@ export interface Mpr3dPanelProps {
   voi: { lower: number; upper: number } | null;
   /** 目印の X・Y・Z 軸の線の色。 */
   colors: readonly (readonly [number, number, number])[];
+  /** ダブルクリックで指した位置（患者 LPS mm）。 */
+  onPick: (point: Vec3) => void;
 }
 
 const SNAPS: { kind: SnapKind; id: string; labelKey: string }[] = [
@@ -39,7 +41,7 @@ const toWindow = (voi: { lower: number; upper: number }) => ({
   width: voi.upper - voi.lower,
 });
 
-export function Mpr3dPanel({ volumeId, scheme, point, voi, colors }: Mpr3dPanelProps) {
+export function Mpr3dPanel({ volumeId, scheme, point, voi, colors, onPick }: Mpr3dPanelProps) {
   const { t } = useI18n();
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<VtkVolumeView | null>(null);
@@ -109,10 +111,18 @@ export function Mpr3dPanel({ volumeId, scheme, point, voi, colors }: Mpr3dPanelP
     viewRef.current?.setWindowLevel(w.center, w.width);
   }, [voi]);
 
+  const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const picked = viewRef.current?.pickMipPointAt(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height, latest.current.point);
+    if (picked) onPick(picked);
+  };
+
   return (
     <div style={panel} data-testid="mpr-3d-panel">
-      <div ref={hostRef} style={host3d} data-testid="mpr-3d-view" onContextMenu={(e) => e.preventDefault()} />
+      <div ref={hostRef} style={host3d} data-testid="mpr-3d-view" onDoubleClick={onDoubleClick} onContextMenu={(e) => e.preventDefault()} />
       <span style={label}>{t("mpr.view3d.title")}</span>
+      {!error && <span style={hint}>{t("mpr.view3d.pickHint")}</span>}
       {error ? (
         <div style={errorBox} data-testid="mpr-3d-error">{error}</div>
       ) : (
@@ -145,6 +155,7 @@ const label: React.CSSProperties = {
   textShadow: "0 0 3px #000",
   pointerEvents: "none",
 };
+const hint: React.CSSProperties = { ...label, top: "auto", bottom: 6, fontWeight: 400, fontSize: 11, color: "#9aa6b2" };
 const snaps: React.CSSProperties = { position: "absolute", top: 4, right: 6, display: "flex", gap: 4 };
 const snapBtn: React.CSSProperties = {
   background: "#1b2126",

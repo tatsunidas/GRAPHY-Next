@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { intersectThreePlanes } from "./mprCrossPoint";
+import { intersectThreePlanes, shiftToPoint } from "./mprCrossPoint";
 
 const close = (a: number[] | null, b: number[]) => {
   expect(a).not.toBeNull();
@@ -37,5 +37,16 @@ describe("intersectThreePlanes", () => {
   it("面が 3 つでない・法線が 0 なら null", () => {
     expect(intersectThreePlanes([])).toBeNull();
     expect(intersectThreePlanes([0, 1, 2].map(() => ({ point: [0, 0, 0], normal: [0, 0, 0] })))).toBeNull();
+  });
+});
+
+describe("shiftToPoint", () => {
+  it("法線方向にだけ動かし、面内のずれ（パン）は保つ", () => {
+    const r = shiftToPoint({ focalPoint: [5, 6, 7], position: [5, 6, 107], viewPlaneNormal: [0, 0, 2] }, [-30, 40, 22])!;
+    expect(r.focalPoint).toEqual([5, 6, 22]);
+    expect(r.position).toEqual([5, 6, 122]);
+  });
+  it("法線が 0 なら null", () => {
+    expect(shiftToPoint({ focalPoint: [0, 0, 0], position: [0, 0, 1], viewPlaneNormal: [0, 0, 0] }, [1, 1, 1])).toBeNull();
   });
 });

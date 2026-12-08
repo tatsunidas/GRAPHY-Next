@@ -74,7 +74,7 @@ import {
 } from "../viewer/slabPresets";
 import { presetsForModality } from "../viewer/transferFunction";
 import { Mpr3dPanel } from "./Mpr3dPanel";
-import { intersectThreePlanes, type Vec3 } from "../viewer/mprCrossPoint";
+import { intersectThreePlanes, shiftToPoint, type Vec3 } from "../viewer/mprCrossPoint";
 
 const ENGINE_ID = "graphy-mpr-engine";
 const TOOL_GROUP_ID = "graphy-mpr-tg";
@@ -443,6 +443,24 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     };
   }, [phase, show3d, elFor]);
 
+  // 3D で指した位置へ 3 面を移す。各面は法線方向にだけ動くので、ズームとパンは変わらない。
+  const moveTo = useCallback((point: Vec3) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    for (const id of Object.values(VIEWPORT_IDS)) {
+      const viewport = engine.getViewport(id);
+      const camera = viewport?.getCamera();
+      if (!camera?.focalPoint || !camera.position || !camera.viewPlaneNormal) continue;
+      const next = shiftToPoint(
+        { focalPoint: camera.focalPoint, position: camera.position, viewPlaneNormal: camera.viewPlaneNormal },
+        point,
+      );
+      if (!next) continue;
+      viewport.setCamera(next);
+      viewport.render();
+    }
+  }, []);
+
   const toggle3d = async () => {
     if (show3d) {
       setShow3d(false);
@@ -753,6 +771,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
             point={cross3d}
             voi={voi3d}
             colors={mprPlaneColors(VIEWPORT_IDS)}
+            onPick={moveTo}
           />
         )}
         {phase !== "ready" && (

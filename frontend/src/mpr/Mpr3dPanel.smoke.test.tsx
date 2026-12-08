@@ -10,6 +10,7 @@ const view = {
   setWindowLevel: vi.fn(),
   getSceneParts: vi.fn(() => ({})),
   getState: vi.fn(),
+  pickMipPointAt: vi.fn((): number[] | null => null),
   resize: vi.fn(),
   destroy: vi.fn(),
 };
@@ -47,8 +48,9 @@ describe("Mpr3dPanel", () => {
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
+    const onPick = vi.fn();
     const render = (point: [number, number, number], voi: { lower: number; upper: number }) =>
-      act(() => root.render(<Mpr3dPanel volumeId="v" scheme="biped" point={point} voi={voi} colors={colors} />));
+      act(() => root.render(<Mpr3dPanel volumeId="v" scheme="biped" point={point} voi={voi} colors={colors} onPick={onPick} />));
 
     render([1, 2, 3], { lower: 0, upper: 100 });
     expect(view.snapOrientation).toHaveBeenLastCalledWith("COR");
@@ -61,6 +63,13 @@ describe("Mpr3dPanel", () => {
     act(() => (host.querySelector('[data-testid="mpr-3d-snap-sag"]') as HTMLButtonElement).click());
     expect(view.snapOrientation).toHaveBeenLastCalledWith("SAG");
     expect(view.destroy).not.toHaveBeenCalled();
+
+    const dblclick = () => act(() => void host.querySelector('[data-testid="mpr-3d-view"]')!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    dblclick();
+    expect(onPick).not.toHaveBeenCalled();
+    view.pickMipPointAt.mockReturnValueOnce([7, 8, 9]);
+    dblclick();
+    expect(onPick).toHaveBeenLastCalledWith([7, 8, 9]);
 
     act(() => root.unmount());
     expect(marker.destroy).toHaveBeenCalledTimes(1);

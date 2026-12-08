@@ -57,6 +57,7 @@ import { snapCamera, type SnapKind } from "./cameraSnap";
 import { cameraFromView, validateClipPlanes, type ClipPlaneInput, type ViewRequest } from "./viewer3dCamera";
 import { geomFromImageData, worldToVoxel } from "./labelVolume";
 import { makeUnprojector } from "../viewer3d/measure3d";
+import { pickMipPoint } from "./mipPick";
 import { defaultSlabThickness, type SlabProjection } from "./slabPresets";
 import actorRotateManipulator from "./actorRotateManipulator";
 import { cubeFaceLabels, type OrientationScheme } from "./orientationScheme";
@@ -171,6 +172,17 @@ export interface VtkVolumeView {
    * 回転中心にする。移動したら true。
    */
   pickSlabCenterAt(cssX: number, cssY: number, cssWidth: number, cssHeight: number): boolean;
+  /**
+   * CSS 座標の視線上で最も明るい所（患者 LPS mm）。今の窓で黒になる所・ボリュームの外は null。カメラは動かさない。
+   * 同じ明るさの区間が複数あれば `near` に近いほう。
+   */
+  pickMipPointAt(
+    cssX: number,
+    cssY: number,
+    cssWidth: number,
+    cssHeight: number,
+    near: [number, number, number] | null,
+  ): [number, number, number] | null;
   /** 回転中心まわりの自動回転シネ。マウス押下・モード切替で止まる。 */
   startSpin(opts: SpinOptions): void;
   stopSpin(): void;
@@ -981,6 +993,22 @@ export function createVtkVolumeView(
     /* ignore */
   }
 
+  /** world（LPS mm）の最近傍ボクセルの値。ボリュームの外は null。 */
+  const worldSampler = (): ((w: [number, number, number]) => number | null) | null => {
+    const geom = geomFromImageData(imageData);
+    const data = imageData.getPointData().getScalars()?.getData() as ArrayLike<number> | undefined;
+    if (!geom || !data) return null;
+    const [nx, ny, nz] = geom.dims;
+    return (w) => {
+      const v = worldToVoxel(geom, w);
+      const i = Math.round(v[0]);
+      const j = Math.round(v[1]);
+      const k = Math.round(v[2]);
+      if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) return null;
+      return data[(k * ny + j) * nx + i];
+    };
+  };
+
   return {
     setBackground(rgb) {
       renderer.setBackground(rgb[0], rgb[1], rgb[2]);
@@ -1048,22 +1076,31 @@ export function createVtkVolumeView(
     centerRotation() {
       moveFocalTo(volCenter);
     },
+    pickMipPointAt(cssX, cssY, cssW, cssH, near) {
+      try {
+        const ray = makeUnprojector(renderer, cssW, cssH)?.(cssX, cssY);
+        const sample = worldSampler();
+        if (!ray || !sample) return null;
+        const b = imageData.getBounds() as number[];
+        return pickMipPoint({
+          ray,
+          sample,
+          center: [(b[0] + b[1]) / 2, (b[2] + b[3]) / 2, (b[4] + b[5]) / 2],
+          radiusMm: Math.hypot(b[1] - b[0], b[3] - b[2], b[5] - b[4]) / 2 + fine,
+          stepMm: fine / 2,
+          floor: center - width / 2,
+          near,
+        });
+      } catch {
+        return null;
+      }
+    },
     pickSlabCenterAt(cssX, cssY, cssW, cssH) {
       try {
         const unproject = makeUnprojector(renderer, cssW, cssH);
         const ray = unproject?.(cssX, cssY);
-        const geom = geomFromImageData(imageData);
-        const data = imageData.getPointData().getScalars()?.getData() as ArrayLike<number> | undefined;
-        if (!ray || !geom || !data) return false;
-        const [nx, ny, nz] = geom.dims;
-        const sample = (w: [number, number, number]): number | null => {
-          const v = worldToVoxel(geom, w);
-          const i = Math.round(v[0]);
-          const j = Math.round(v[1]);
-          const k = Math.round(v[2]);
-          if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) return null;
-          return data[(k * ny + j) * nx + i];
-        };
+        const sample = worldSampler();
+        if (!ray || !sample) return false;
         const cam: Any = renderer.getActiveCamera();
         const pt = pickSlabPoint(
           ray,

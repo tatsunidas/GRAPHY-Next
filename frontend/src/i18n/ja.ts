@@ -637,6 +637,7 @@ export const ja: Record<string, string> = {
   "mpr.view3d.toggle": "3D",
   "mpr.view3d.toggleHint": "3D MIP パネルを開く／閉じる（3 面の交点を目印で表示）",
   "mpr.view3d.title": "3D MIP",
+  "mpr.view3d.pickHint": "ダブルクリックで 3 面を移動",
   "mpr.view3d.snap.cor": "正面",
   "mpr.view3d.snap.sag": "側面",
   "mpr.view3d.snap.ax": "横断",
