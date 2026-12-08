@@ -150,7 +150,7 @@ export function groupMembers(selectedUids: readonly string[], annotations: reado
   );
 }
 
-function shiftPoints(pts: Vec3[] | undefined, d: Vec3): void {
+function shiftPoints(pts: Iterable<Vec3> | undefined, d: Vec3): void {
   for (const q of pts ?? []) {
     q[0] += d[0];
     q[1] += d[1];
@@ -166,10 +166,12 @@ function shiftPoints(pts: Vec3[] | undefined, d: Vec3): void {
 export function shiftAnnotation(annotation: Any, d: Vec3): void {
   const data = annotation?.data;
   if (!data) return;
-  shiftPoints(data.contour?.polyline, d);
-  shiftPoints(data.handles?.points, d);
+  // 描いた直後の開いたフリーハンドは、両端のハンドルが輪郭の点と同じ配列（上流の作り）。2 回ずらすと両端だけ 2 倍動くので、
+  // 同じ点は 1 回だけ。
+  const points = new Set<Vec3>([...(data.contour?.polyline ?? []), ...(data.handles?.points ?? [])]);
   const tb = data.handles?.textBox;
-  if (tb?.hasMoved && tb.worldPosition) shiftPoints([tb.worldPosition], d);
+  if (tb?.hasMoved && tb.worldPosition) points.add(tb.worldPosition);
+  shiftPoints(points, d);
   annotation.invalidated = true;
 }
 
@@ -240,8 +242,9 @@ export function installInteriorGrab(tool: Any, opts: InteriorGrabOptions): void 
       const canvas = currentPoints?.canvas as Vec2 | undefined;
       const onLine = canvas ? originalNear.call(tool, element, annotation, canvas, 6, "mouse") : true;
       const wasSelected = keepSelectionIfGrabbedSelected(annotation?.annotationUID);
-      // フリーハンドの線を掴んだら、従来どおり描き直し編集（上流 `PlanarFreehandROITool.toolSelectedCallback`）。
-      if (isFreehand && onLine) return originalSelected.call(tool, evt, annotation, ...rest);
+      // 閉じたフリーハンドの線を 1 つだけ掴んだら、従来どおり描き直し編集（上流 `PlanarFreehandROITool.toolSelectedCallback`）。
+      // 開いた線は内側が無いので線のドラッグを移動にする（形の手直しは「輪郭を押し整え」）。複数選択中は変形させずにまとめて移動。
+      const isOpen = annotation?.data?.contour?.closed === false;
       if (wasSelected && spansPatients(selectionAtPress, (u) => getRoiMaskMeta(u)?.patientKey)) {
         opts.onCrossPatientSelection?.();
         evt.preventDefault();
@@ -256,8 +259,9 @@ export function installInteriorGrab(tool: Any, opts: InteriorGrabOptions): void 
           return;
         }
       }
-      // フリーハンドは上流に移動の手段が無いので、内側を掴んだら自前で平行移動する。
-      if (isFreehand && canvas && insideFor(element, annotation, canvas)) {
+      if (isFreehand && onLine && !isOpen) return originalSelected.call(tool, evt, annotation, ...rest);
+      // フリーハンドは上流に移動の手段が無いので、内側（開いた線は線）を掴んだら自前で平行移動する。
+      if (isFreehand && canvas && (isOpen ? onLine : insideFor(element, annotation, canvas))) {
         startDrag(element, [annotation], "shape", tool);
         evt.preventDefault();
         return;
@@ -271,6 +275,10 @@ export function installInteriorGrab(tool: Any, opts: InteriorGrabOptions): void 
     tool.handleSelectedCallback = (evt: Any, annotation: Any, handle: Any, ...rest: unknown[]) => {
       // ハンドルで形を変えるのは掴んだ 1 つだけ。ただし複数選択は外さない。
       keepSelectionIfGrabbedSelected(annotation?.annotationUID);
+      // 文字注釈（Label）の位置の点は、上流ではハンドル扱いになる。形を持たないので、掴んだら注釈の移動（まとめて移動）にする。
+      if (annotation?.metadata?.toolName === "Label" && handle !== annotation?.data?.handles?.textBox && tool.toolSelectedCallback) {
+        return tool.toolSelectedCallback(evt, annotation);
+      }
       // 上流のフリーハンドは統計の文字ボックスを掴むと「開いた輪郭の端の編集」に入り、閉じた輪郭では何も起きない。
       // 文字ボックスは ROI の内側に大きく重なって置かれるので、そこを掴んだ内側のドラッグが黙って効かなくなる
       // （実機スパイクで発覚）。ほかの ROI と同じく、文字ボックスのドラッグは文字ボックスの移動にする。
