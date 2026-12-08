@@ -205,3 +205,12 @@ describe("spansPatients（患者をまたぐ選択）", () => {
     expect(spansPatients([], of)).toBe(false);
   });
 });
+
+describe("両端が輪郭と同じ点の開いた線の平行移動", () => {
+  it("同じ配列は 1 回だけずらす（両端が 2 倍動かない）", () => {
+    const polyline = [[0, 0, 0], [5, 5, 0], [10, 0, 0]] as [number, number, number][];
+    const a = { data: { contour: { polyline, closed: false }, handles: { points: [polyline[0], polyline[2]] } } };
+    shiftAnnotation(a, [1, 2, 0]);
+    expect(polyline).toEqual([[1, 2, 0], [6, 7, 0], [11, 2, 0]]);
+  });
+});

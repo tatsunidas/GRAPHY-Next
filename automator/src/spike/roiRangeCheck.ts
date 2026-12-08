@@ -102,6 +102,10 @@ async function drawRoi(page: Page, toolRe: RegExp, from: number[], d: number[]):
   return added[0];
 }
 
+async function click(page: Page, p: number[], mods: Mods = {}): Promise<void> {
+  await dragPath(page, [p], 0, mods);
+}
+
 const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
 
 async function pickTool(page: Page, labelRe: RegExp): Promise<void> {
@@ -288,6 +292,126 @@ async function main(): Promise<void> {
     await area(at(0.15, 0.80), at(0.35, 0.90));
     const wl2 = await windowLevel(v);
     check(JSON.stringify(wl1) !== JSON.stringify(wl2) && (await v.getByTestId("roi-range-frame").count()) === 0, "W に戻すと同じドラッグで W/L が変わる", { wl1, wl2 });
+
+    // 7. 線・矢印・文字を含めてまとめて動かす（どれを掴んでも全部が同じ量動き、変形しない）
+    await setSlice(v, 20); // 前の節の ROI が重ならない、別のスライスで
+    const base = new Set((await anns(v)).map((a) => a.uid));
+    const added = async (): Promise<Ann> => {
+      const now = (await anns(v)).filter((a) => !base.has(a.uid));
+      if (now.length !== 1) throw new Error(`1 つ描けなかった: ${now.map((a) => a.tool).join(",")}`);
+      base.add(now[0].uid);
+      await v.keyboard.press("Escape");
+      return now[0];
+    };
+    const typeText = async (text: string) => {
+      await v.getByTestId("text-annotation-dialog").waitFor({ state: "visible", timeout: 5000 });
+      await v.getByTestId("text-annotation-input").fill(text);
+      await v.getByTestId("text-annotation-ok").click();
+      await v.waitForTimeout(700);
+    };
+    const made: Record<string, Ann> = {};
+    await pickTool(v, /矩形 ROI|Rectangle ROI/);
+    await drag(v, at(0.14, 0.22), [60, 45]);
+    made.rect = await added();
+    await v.keyboard.press("l");
+    await drag(v, at(0.34, 0.22), [90, 50]);
+    made.length = await added();
+    await pickTool(v, /(テキスト（矢印付き）|Text \(with arrow\))$/);
+    await drag(v, at(0.54, 0.22), [90, 50]);
+    await typeText("a1");
+    made.arrow = await added();
+    await pickTool(v, /(テキスト|Text)$/);
+    await click(v, at(0.18, 0.55));
+    await typeText("t1");
+    made.label = await added();
+    await pickTool(v, /ポリゴンライン（開）|Polyline \(open\)|Polygon line \(open\)/);
+    {
+      const pts = [at(0.32, 0.55), at(0.38, 0.62), at(0.44, 0.55)];
+      for (const q of pts) await click(v, q);
+      await v.evaluate(`(function(){var c=document.querySelector('[data-testid="${HOST}"] canvas');var r=c.getBoundingClientRect();
+        var o={bubbles:true,cancelable:true,composed:true,clientX:r.left+${pts[2][0]},clientY:r.top+${pts[2][1]},button:0,detail:2};
+        c.dispatchEvent(new MouseEvent("mousedown",Object.assign({buttons:1},o)));c.dispatchEvent(new MouseEvent("mouseup",o));c.dispatchEvent(new MouseEvent("dblclick",o));})()`);
+      await v.waitForTimeout(800);
+    }
+    made.polyline = await added();
+    await pickTool(v, /フリーライン|Free line \(open\)/);
+    await dragPath(v, [at(0.54, 0.55), at(0.58, 0.63), at(0.63, 0.56), at(0.67, 0.62)], 10);
+    made.freeline = await added();
+    await pickTool(v, /(テキスト（矢印付き）|Text \(with arrow\))$/);
+    await drag(v, at(0.84, 0.84), [70, 30]);
+    await typeText("far");
+    made.far = await added();
+    await v.screenshot({ path: path.join(OUT_DIR, "lines-before.png") });
+
+    const targets = ["rect", "length", "arrow", "label", "polyline", "freeline"];
+    const ids = targets.map((k) => made[k].uid);
+    const selectAll = async () => {
+      await v.keyboard.press("Escape");
+      await v.keyboard.press("s");
+      await v.waitForTimeout(200);
+      await area(at(0.07, 0.10), at(0.80, 0.80));
+    };
+    const mid = (p: number[], q: number[], f = 0.5) => [Math.round(p[0] + (q[0] - p[0]) * f), Math.round(p[1] + (q[1] - p[1]) * f)];
+    /** 線の上の点のうち、頂点（ハンドル）からも、どの文字ボックスからも離れたもの。そこを掴めば「線を掴む」になる。 */
+    const onLine = (a: Ann, all: Ann[], path: number[][]): number[] => {
+      for (let k = 0; k < path.length - 1; k++) {
+        for (const f of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+          const p = mid(path[k], path[k + 1], f);
+          const nearHandle = a.points.some((h) => Math.hypot(h[0] - p[0], h[1] - p[1]) < 14);
+          const inText = all.some((x) => x.textBox && p[0] >= x.textBox[0][0] - 8 && p[0] <= x.textBox[1][0] + 8 && p[1] >= x.textBox[0][1] - 8 && p[1] <= x.textBox[1][1] + 8);
+          if (!nearHandle && !inText) return p;
+        }
+      }
+      throw new Error(`線の上に掴める点が無い: ${a.tool}`);
+    };
+    const grabOf: Record<string, (a: Ann, all: Ann[]) => number[]> = {
+      rect: (a) => grabPoint(a) ?? centroid(a.points).map(Math.round),
+      length: (a, all) => onLine(a, all, a.points),
+      arrow: (a, all) => onLine(a, all, a.points),
+      label: (a) => a.points[0].map(Math.round),
+      polyline: (a, all) => onLine(a, all, a.points),
+      freeline: (a, all) => onLine(a, all, a.polyline),
+    };
+    /** 点（ハンドル）と輪郭の全点が dd だけ動いたかの、最大の食い違い。 */
+    const shapeErr = (a: Ann, b: Ann | undefined, dd: number[]) =>
+      !b ? Infinity : Math.max(a.points.length ? maxShiftError(a.points, b.points, dd) : 0, a.polyline.length && a.tool !== "GraphyPolylineROI" ? maxShiftError(a.polyline, b.polyline, dd) : 0);
+    const round1 = (n: number) => Math.round(n * 10) / 10;
+
+    await selectAll();
+    check(sameSet(await selected(v), ids), "前提: 矩形・長さ・矢印・文字・折れ線・フリーラインの 6 つを選べる", (await selected(v)).length);
+    for (const key of targets) {
+      await selectAll();
+      const b = await anns(v);
+      const g = grabOf[key](b.find((x) => x.uid === made[key].uid)!, b);
+      await drag(v, g, [14, 10]);
+      await v.waitForTimeout(500);
+      const af = await anns(v);
+      const errs = Object.fromEntries(targets.map((k) => [k, round1(shapeErr(b.find((x) => x.uid === made[k].uid)!, af.find((x) => x.uid === made[k].uid), [14, 10]))]));
+      check(af.length === b.length && Object.values(errs).every((e) => e <= TOL), `${key} を掴む → 6 つが同じ量動き、変形しない`, errs);
+      check(shapeErr(b.find((x) => x.uid === made.far.uid)!, af.find((x) => x.uid === made.far.uid), [0, 0]) <= TOL, `${key} を掴んでも、選んでいない矢印は動かない`);
+    }
+    await v.screenshot({ path: path.join(OUT_DIR, "lines-moved.png") });
+
+    // 1 つだけ選んだフリーラインの線は移動、矢印の端はその 1 本だけ変わる
+    await v.keyboard.press("Escape");
+    {
+      let b = await anns(v);
+      const f = b.find((x) => x.uid === made.freeline.uid)!;
+      const gf = grabOf.freeline(f, b);
+      await click(v, gf);
+      check(sameSet(await selected(v), [f.uid]), "フリーラインの線をクリックして 1 つだけ選ぶ", await selected(v));
+      await drag(v, gf, [20, 12]);
+      let af = await anns(v);
+      check(shapeErr(f, af.find((x) => x.uid === f.uid), [20, 12]) <= TOL, "1 つだけのフリーラインも、線のドラッグで移動（変形しない）", round1(shapeErr(f, af.find((x) => x.uid === f.uid), [20, 12])));
+      await selectAll();
+      b = await anns(v);
+      const ar = b.find((x) => x.uid === made.arrow.uid)!;
+      await drag(v, ar.points[1].map(Math.round), [18, -14]);
+      af = await anns(v);
+      const ar2 = af.find((x) => x.uid === ar.uid)!;
+      check(Math.hypot(ar2.points[0][0] - ar.points[0][0], ar2.points[0][1] - ar.points[0][1]) <= TOL && Math.hypot(ar2.points[1][0] - ar.points[1][0], ar2.points[1][1] - ar.points[1][1]) > 10, "矢印の端のドラッグは、向き・長さだけが変わる");
+      check(targets.filter((k) => k !== "arrow").every((k) => shapeErr(b.find((x) => x.uid === made[k].uid)!, af.find((x) => x.uid === made[k].uid), [0, 0]) <= TOL), "そのとき他の 5 つは動かない");
+    }
   } finally {
     await d.stop();
   }
