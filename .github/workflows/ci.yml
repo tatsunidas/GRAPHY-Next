@@ -6,8 +6,35 @@ on:
   pull_request:
 
 jobs:
+  # PR の短縮: backend/ と この workflow を変えない PR では、3 OS のバックエンドの試験（約 15 分）を飛ばす。
+  # main への push では必ず回す。判定できないときは回す側に倒す（出力が 'false' のときだけ飛ばす）。
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      backend: ${{ steps.detect.outputs.backend }}
+    steps:
+      - id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          backend=true
+          if [ -n "$PR" ] && files="$(gh api --paginate "repos/${REPO}/pulls/${PR}/files" --jq '.[] | .filename, (.previous_filename // empty)')"; then
+            if [ -n "$files" ] && [ "$(printf '%s\n' "$files" | wc -l)" -lt 300 ] \
+              && ! printf '%s\n' "$files" | grep -qE '^(backend/|\.github/workflows/ci\.yml$)'; then
+              backend=false
+            fi
+          fi
+          echo "backend=${backend}" | tee -a "$GITHUB_OUTPUT"
+
   backend:
     name: Backend (${{ matrix.os }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.backend != 'false' }}
     strategy:
       fail-fast: false
       matrix:
