@@ -224,11 +224,11 @@ describe("両端が輪郭と同じ点の開いた線の平行移動", () => {
 });
 
 describe("フリーラインの線のドラッグの扱い", () => {
-  it("既定は描き直し。移動に切り替えて戻せる", () => {
-    expect(getFreeLineDragMode()).toBe("redraw");
-    setFreeLineDragMode("move");
+  it("既定は移動。描き直しに切り替えて戻せる", () => {
     expect(getFreeLineDragMode()).toBe("move");
     setFreeLineDragMode("redraw");
+    expect(getFreeLineDragMode()).toBe("redraw");
+    setFreeLineDragMode("move");
   });
   it("対象は開いたフリーハンドだけ（閉じた輪郭・折れ線は含めない）", () => {
     expect(isOpenFreehandLine({ data: { contour: { closed: false, polyline: [] } } })).toBe(true);

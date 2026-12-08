@@ -226,9 +226,9 @@ function allAnnotations(): Any[] {
   }
 }
 
-/** フリーライン（開いたフリーハンドの線）の線をドラッグしたときの扱い。右クリックで切り替える。保存しない。 */
+/** フリーライン（開いたフリーハンドの線）の線をドラッグしたときの扱い。既定は移動で、右クリックで描き直しに切り替える。保存しない。 */
 export type FreeLineDragMode = "redraw" | "move";
-let freeLineDragMode: FreeLineDragMode = "redraw";
+let freeLineDragMode: FreeLineDragMode = "move";
 export const getFreeLineDragMode = (): FreeLineDragMode => freeLineDragMode;
 export function setFreeLineDragMode(mode: FreeLineDragMode): void {
   freeLineDragMode = mode;
