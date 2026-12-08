@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import {
   SCULPT_REFERENCED_TOOL_NAMES,
-  guardSculptorPreMouseDown,
+  guardSculptor,
   sculptorToolConfig,
   canSplineFit,
   contourToolConfig,
@@ -483,30 +483,75 @@ describe("輪郭の押し整えの対象", () => {
   });
 });
 
-describe("guardSculptorPreMouseDown", () => {
-  it("上流が例外を投げても false を返す（掴まなかった扱い）", () => {
-    const tool: { preMouseDownCallback: (e?: unknown) => unknown } = { preMouseDownCallback: () => { throw new TypeError("Cannot read properties of undefined (reading 'data')"); } };
-    guardSculptorPreMouseDown(tool as never);
+describe("guardSculptor", () => {
+  type Ann = { invalidated?: boolean };
+  const mkDeps = (store: Record<string, Ann> = {}) => {
+    const notified: Ann[] = [];
+    return { notified, deps: { getAnnotation: (u: string) => store[u], notifyModified: (a: Ann) => notified.push(a) } };
+  };
+  type Cb = (e?: unknown) => unknown;
+
+  it("押下: 上流が例外を投げても false を返す（掴まなかった扱い）", () => {
+    const tool: { preMouseDownCallback: Cb } = { preMouseDownCallback: () => { throw new TypeError("x"); } };
+    guardSculptor(tool as never, mkDeps().deps);
     expect(tool.preMouseDownCallback(undefined)).toBe(false);
   });
-  it("正常なときは上流の戻り値をそのまま返す", () => {
-    const t1: { preMouseDownCallback: (e?: unknown) => unknown } = { preMouseDownCallback: () => true };
-    guardSculptorPreMouseDown(t1 as never);
+  it("押下: 正常なときは上流の戻り値をそのまま返す", () => {
+    const t1: { preMouseDownCallback: Cb } = { preMouseDownCallback: () => true };
+    guardSculptor(t1 as never, mkDeps().deps);
     expect(t1.preMouseDownCallback(undefined)).toBe(true);
-    const t2: { preMouseDownCallback: (e?: unknown) => unknown } = { preMouseDownCallback: () => undefined };
-    guardSculptorPreMouseDown(t2 as never);
+    const t2: { preMouseDownCallback: Cb } = { preMouseDownCallback: () => undefined };
+    guardSculptor(t2 as never, mkDeps().deps);
     expect(t2.preMouseDownCallback(undefined)).toBeUndefined();
   });
-  it("前回掴んだ注釈の UID を、押すたびに空にする（消した ROI を掴んだ扱いにしない）", () => {
+  it("押下: 前回掴んだ注釈の UID を、押すたびに空にする", () => {
     const tool = { commonData: { activeAnnotationUID: "old" as string | null }, preMouseDownCallback: (_e?: unknown) => undefined as boolean | undefined };
     let seen: string | null = "unset";
     tool.preMouseDownCallback = () => { seen = tool.commonData.activeAnnotationUID; return undefined; };
-    guardSculptorPreMouseDown(tool as never);
+    guardSculptor(tool as never, mkDeps().deps);
     tool.preMouseDownCallback(undefined);
     expect(seen).toBeNull();
   });
+  it("離す: 上流が例外でも、注釈が在れば invalidated を立てて変更を 1 回通知する", () => {
+    const store: Record<string, Ann> = { u1: {} };
+    const { deps, notified } = mkDeps(store);
+    const tool: { commonData: { activeAnnotationUID: string | null }; endCallback: Cb } = {
+      commonData: { activeAnnotationUID: "u1" },
+      endCallback: () => { throw new TypeError("Cannot set properties of undefined (setting 'invalidated')"); },
+    };
+    guardSculptor(tool as never, deps);
+    expect(() => tool.endCallback({ detail: { element: {} } })).not.toThrow();
+    expect(notified).toEqual([store.u1]);
+    expect(store.u1.invalidated).toBe(true);
+  });
+  it("離す: 注釈が無い（消えた）・UID が無いときは通知しない（例外は握る）", () => {
+    const { deps, notified } = mkDeps({});
+    const tool: { commonData: { activeAnnotationUID: string | null }; endCallback: Cb } = {
+      commonData: { activeAnnotationUID: "gone" },
+      endCallback: () => { throw new TypeError("x"); },
+    };
+    guardSculptor(tool as never, deps);
+    expect(() => tool.endCallback({})).not.toThrow();
+    tool.commonData.activeAnnotationUID = null;
+    expect(() => tool.endCallback({})).not.toThrow();
+    expect(notified).toEqual([]);
+  });
+  it("離す: 正常なときは上流だけが走り、自前の通知は飛ばさない（二重にしない）", () => {
+    const { deps, notified } = mkDeps({ u1: {} });
+    let called = 0;
+    const tool: { commonData: { activeAnnotationUID: string | null }; endCallback: Cb } = { commonData: { activeAnnotationUID: "u1" }, endCallback: () => { called++; } };
+    guardSculptor(tool as never, deps);
+    tool.endCallback({});
+    expect(called).toBe(1);
+    expect(notified).toEqual([]);
+  });
+  it("動かす: 上流が例外を投げても握る", () => {
+    const tool: { dragCallback: Cb } = { dragCallback: () => { throw new TypeError("x"); } };
+    guardSculptor(tool as never, mkDeps().deps);
+    expect(() => tool.dragCallback({})).not.toThrow();
+  });
   it("コールバックの無いツール・未定義でも落ちない", () => {
-    expect(() => guardSculptorPreMouseDown({} as never)).not.toThrow();
-    expect(() => guardSculptorPreMouseDown(undefined)).not.toThrow();
+    expect(() => guardSculptor({} as never, mkDeps().deps)).not.toThrow();
+    expect(() => guardSculptor(undefined, mkDeps().deps)).not.toThrow();
   });
 });

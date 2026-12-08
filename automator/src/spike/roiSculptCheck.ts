@@ -68,6 +68,20 @@ async function dragPath(page: Page, pts: number[][], steps = 8): Promise<void> {
   `);
   await page.waitForTimeout(800);
 }
+/** ドラッグを段階に分けて送る（押す／動かす／離す）。途中で別の操作（スライス送りなど）を挟むため。 */
+async function pointer(page: Page, type: "pointerdown" | "pointermove" | "pointerup", x: number, y: number): Promise<void> {
+  await page.evaluate(`
+    (function () {
+      var canvas = document.querySelector('[data-testid="${HOST}"] canvas');
+      var r = canvas.getBoundingClientRect();
+      var type = "${type}", btns = type === "pointerup" ? 0 : 1;
+      var c = { bubbles: true, cancelable: true, composed: true, clientX: r.left + ${x}, clientY: r.top + ${y}, button: 0, buttons: btns };
+      canvas.dispatchEvent(new PointerEvent(type, Object.assign({}, c, { pointerId: 1, pointerType: "mouse", isPrimary: true })));
+      canvas.dispatchEvent(new MouseEvent(type.replace("pointer", "mouse"), c));
+    })()
+  `);
+  await page.waitForTimeout(60);
+}
 async function pickTool(page: Page, labelRe: RegExp): Promise<void> {
   await page.getByTestId("viewer2d-menu-roi").click();
   const item = page.getByRole("button", { name: labelRe }).first();
@@ -269,6 +283,45 @@ async function main(): Promise<void> {
     } else {
       check(false, "ThickSlab を有効にできなかった（未達として扱う）");
     }
+
+    // ── 8. 押している最中にスライスが変わっても、離したときに例外が出ず、そこまでの形が保存される ──
+    console.log("\n[8] 押し整えの途中でスライスを送って離す／ぐりぐり");
+    await regeom();
+    await v.getByTestId("toolbar-tool-wl").click();
+    await clearRois(v);
+    const slider = v.getByTestId("dim-slider-z");
+    if (!(await slider.isVisible().catch(() => false))) await v.getByTestId("series-controls-toggle").click().catch(() => {});
+    const z0 = Number(await slider.inputValue());
+    await pickTool(v, FREEHAND);
+    await dragPath(v, circlePts(cx, cy, R), 1);
+    const o = (await canv(v)).at(-1)!;
+    const o0 = o.polyline;
+    await pickTool(v, SCULPT);
+    const e8 = pageErrors;
+    await pointer(v, "pointerdown", cx + R - 15, cy);
+    for (let i = 1; i <= 6; i++) await pointer(v, "pointermove", cx + R - 15 + i * 6, cy);
+    await slider.fill(String(z0 + 1));
+    await v.waitForTimeout(500);
+    await pointer(v, "pointermove", cx + R + 30, cy + 5);
+    await pointer(v, "pointerup", cx + R + 30, cy + 5);
+    await v.waitForTimeout(600);
+    check(pageErrors === e8, "押している途中でスライスが変わっても、離したとき例外が出ない", pageErrors - e8);
+    await slider.fill(String(z0));
+    await v.waitForTimeout(700);
+    const o1 = (await canv(v)).find((a) => a.uid === o.uid)?.polyline ?? [];
+    check(movedCount(o0, o1) >= 1, `スライスを戻すと、途中までの押し整えが残っている（動いた頂点 ${movedCount(o0, o1)}）`);
+    const sv = await stats(v, o.uid);
+    check(!!sv && sv.byUidMean === sv.byDataMean, "統計の 2 つの読み口が一致する（modified が飛んだ）", sv);
+
+    // ぐりぐり: 短い往復を 30 回連続（ROI のまわりを円状に）
+    const e9 = pageErrors;
+    for (let k = 0; k < 30; k++) {
+      const a = (k / 30) * 2 * Math.PI;
+      const sx = cx + (R - 12) * Math.cos(a), sy = cy + (R - 12) * Math.sin(a);
+      await dragPath(v, [[sx, sy], [cx + (R + 25) * Math.cos(a), cy + (R + 25) * Math.sin(a)], [sx, sy]], 2);
+    }
+    check(pageErrors === e9, "ぐりぐり（30 回の往復）で例外が出ない", pageErrors - e9);
+    await v.screenshot({ path: path.join(OUT_DIR, "8-scribble.png") });
   } finally {
     await d.stop();
   }
