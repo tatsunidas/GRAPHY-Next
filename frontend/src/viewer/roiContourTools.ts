@@ -75,9 +75,28 @@ export class PolylineRoiTool extends SplineROITool {
   }
 }
 
+/**
+ * 閉じた輪郭の描き直しで、つなぐ先が見つからないと、上流は点の列が無いまま確定しようとして例外になる。
+ * 点の列が無いときは確定しない。
+ */
+export function skipEmptyContourEdit(tool: unknown): void {
+  const t = tool as { finishEditAndStartNewEdit?: (evt: unknown) => void; editData?: { fusedCanvasPoints?: unknown } };
+  const finish = t.finishEditAndStartNewEdit;
+  if (!finish) return;
+  t.finishEditAndStartNewEdit = (evt) => {
+    if (t.editData?.fusedCanvasPoints) finish.call(t, evt);
+  };
+}
+
 /** フリーハンド（閉）。ドラッグで描き、離した時点で必ず閉じる。 */
 export class FreehandRoiTool extends PlanarFreehandROITool {
   static override toolName = "GraphyFreehandROI";
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  constructor(toolProps: any = {}, defaultToolProps?: any) {
+    super(toolProps, defaultToolProps);
+    skipEmptyContourEdit(this);
+  }
 }
 
 /** フリーライン（開）。ドラッグで描き、閉じない（始点付近で離しても開いたまま）。 */

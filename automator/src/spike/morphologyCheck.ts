@@ -80,7 +80,9 @@ async function gotoSlice(p: Page, k: number): Promise<void> {
 const rows = (p: Page) => p.locator('[data-testid="roi-row"][data-kind="painted"]');
 
 async function activate(p: Page, i: number): Promise<number> {
-  await rows(p).nth(i).getByTestId("roi-active-brush").click();
+  const brush = rows(p).nth(i).getByTestId("roi-active-brush");
+  // 点いている筆を押すと編集モードが切れるので、点いていないときだけ押す。
+  if ((await brush.getAttribute("data-active")) !== "1") await brush.click();
   await p.waitForTimeout(1_000);
   return total1(p);
 }

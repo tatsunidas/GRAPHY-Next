@@ -76,7 +76,18 @@ async function main(): Promise<void> {
     await v.waitForTimeout(1500);
 
     const A = 10, B = 30;
-    check((await v.getByTestId("mask-summary").count()) === 1, "ブラシを選ぶと、塗り ROI の行に要約が出る");
+    check((await v.getByTestId("mask-summary").count()) === 0, "ブラシを選んだだけでは塗り ROI はできない");
+    // しきい値を空のまま閉じる代わりに、塗ってから消して「未塗り」の行を作る。
+    await setSlice(v, A);
+    await stroke(v, 0.4, 0.5);
+    await v.getByTestId("viewer2d-menu-roiTools").click();
+    await v.getByRole("button", { name: /消しゴム|Eraser/ }).first().click();
+    await v.waitForTimeout(1500);
+    await stroke(v, 0.4, 0.5);
+    await v.getByTestId("viewer2d-menu-roiTools").click();
+    await v.getByRole("button", { name: /ROI ブラシ|ROI Brush/ }).first().click();
+    await v.waitForTimeout(1500);
+    check((await v.getByTestId("mask-summary").count()) === 1, "塗ると、塗り ROI の行に要約が出る");
     check(/未塗り|Not painted/.test(await summaryText(v)), "塗る前は「未塗り」", await summaryText(v));
     check((await v.getByTestId("mask-slice-next").first().isDisabled()) && (await v.getByTestId("mask-slice-prev").first().isDisabled()), "塗る前は ◀ ▶ が押せない");
 
