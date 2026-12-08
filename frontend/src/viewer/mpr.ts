@@ -48,7 +48,7 @@ import { VolumeMemoryExceededError } from "./volumeMemory";
 import { regularGrid, sliceGeometry, type SliceGeometry } from "./sliceGeometry";
 import { sliceInfosOf } from "./sliceInfoMeta";
 import { interpolateToGrid, SliceDuplicatesError } from "./depthVolume";
-import type { SlabProjection } from "./slabPresets";
+import { cornerstoneSlabThickness, type SlabProjection } from "./slabPresets";
 
 /** MPR の VOI(W/L) 同期 ID。3 面は同一ボリュームを見るため VOI は絶対値同期でよい。 */
 export const MPR_VOI_SYNC_ID = "graphy-mpr-voi";
@@ -580,7 +580,7 @@ export function applyMprSlab(engine: RenderingEngine, viewportIds: string[], sla
     try {
       const vp = engine.getViewport(id) as Types.IVolumeViewport;
       vp.setBlendMode(mprBlendModeFor(slab.projection));
-      if (slab.projection) vp.setSlabThickness(slab.thicknessMm);
+      if (slab.projection) vp.setSlabThickness(cornerstoneSlabThickness(slab.thicknessMm));
       else vp.resetSlabThickness();
       vp.render();
     } catch {
