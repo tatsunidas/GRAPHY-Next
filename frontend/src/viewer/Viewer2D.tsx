@@ -88,7 +88,7 @@ import { registerReferenceSource, bumpReference, subscribeReference, computeRefe
 import { srMeasurementPayload } from "./srPayload";
 import { registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult } from "./viewerCommands";
 import { buildCreatedRoiMeta, buildPluginMeta, computeCalipers, hasShapeCalipers, pickPluginMeta, planeHasGeometry, readRoiStats, roiPointsPx, roiVerticesLps } from "./roiRead";
-import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR, cancelContourDrawing, guardSculptorPreMouseDown, sculptorToolConfig } from "./roiContourTools";
+import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR, cancelContourDrawing, guardSculptor, sculptorToolConfig } from "./roiContourTools";
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
 import { parsePluginVolumeImageId } from "../plugins/pluginVolumeScheme";
 import { annotationRoiKind, nextPointName } from "./roiKind";
@@ -1540,7 +1540,11 @@ export function Viewer2D({
             tg.setToolPassive(PlanarFreehandROITool.toolName);
             // 輪郭の押し整え（上流 SculptorTool）。MEASURE_TOOLS には入れない（統計の差し替え・内側移動を掛けない）。
             tg.addTool(SculptorTool.toolName, sculptorToolConfig());
-            guardSculptorPreMouseDown(tg.getToolInstance(SculptorTool.toolName));
+            guardSculptor(tg.getToolInstance(SculptorTool.toolName) as never, {
+              getAnnotation: (uid) => (csAnnotation.state as unknown as { getAnnotation(u: string): { invalidated?: boolean } | undefined }).getAnnotation(uid),
+              notifyModified: (ann, el) =>
+                (csAnnotation.state as unknown as { triggerAnnotationModified?: (a: unknown, e?: HTMLDivElement, c?: unknown) => void }).triggerAnnotationModified?.(ann, el, csToolsEnums.ChangeTypes.HandlesUpdated),
+            });
             tg.setToolPassive(SculptorTool.toolName);
             // 選択中の閉じた ROI は内側のドラッグで移動、選択中の ROI はまとめて移動（viewer/roiInteriorGrab.ts）。
             // 判定はツールグループ単位（GridView リンクでは複数タイルで共有）なので、このグループの左ドラッグを見る。

@@ -154,30 +154,75 @@ export function sculptorToolConfig(): { referencedToolNames: string[]; reference
   return { referencedToolNames: [...SCULPT_REFERENCED_TOOL_NAMES], referencedToolName: CONTOUR_TOOL_NAMES.freehand };
 }
 
+/** ガードが触る `SculptorTool` の中身（上流の private を含む。型を緩めて受ける）。 */
+export interface SculptorLike {
+  preMouseDownCallback?: (evt: never) => boolean | undefined;
+  endCallback?: (evt: never) => void;
+  dragCallback?: (evt: never) => void;
+  commonData?: { activeAnnotationUID: string | null };
+}
+
+/** ガードが外へ求める 2 つの口（注釈の取得・変更の通知）。本番は `annotation.state`。 */
+export interface SculptorGuardDeps {
+  getAnnotation(uid: string): { invalidated?: boolean } | undefined;
+  notifyModified(annotation: { invalidated?: boolean }, element: HTMLDivElement | undefined): void;
+}
+
 /**
- * 上流 `SculptorTool.preMouseDownCallback` を、例外を握って「このツールは掴まなかった」（false）に替える。
+ * 上流 `SculptorTool` の 3 つの入口（押す・動かす・離す）を、例外で止まらないよう包む。
  *
- * <p>上流は、対象の輪郭がすべて**ロック中（または非表示）**だと、最寄りの注釈が決まらないまま
- * `annotations[undefined].data` を読んで TypeError を投げる（実機で確認）。例外はイベントの処理を途中で打ち切るので、
- * ロックした ROI の上でドラッグしただけで、ほかのツールの処理まで巻き込みかねない。
- *
- * <p>もう 1 つ: 上流は**前回掴んだ注釈の UID を持ち越す**（`commonData.activeAnnotationUID`）。その ROI を消したあと、
- * 対象が無い所で押しても「掴んだ」ことになり、ドラッグのたびに `annotations.find` で TypeError を投げる（実機で確認）。
- * 押すたびに UID を空にして、掴めたときだけ上流が入れ直す。
+ * <p>実機で確認した上流の欠陥（いずれも `annotations.find(...)` が掴んだ注釈を見つけられない場合）:
+ * <ol>
+ *   <li>押下: 対象の輪郭がすべて**ロック中（または非表示）**だと、最寄りの注釈が決まらず
+ *       `annotations[undefined].data` で TypeError。例外はイベントの処理を途中で打ち切るので、他のツールまで巻き込みかねない。
+ *       → 握って「掴まなかった」（false）にする。</li>
+ *   <li>押下: 前回掴んだ注釈の UID（`commonData.activeAnnotationUID`）を持ち越し、その ROI を消した後も「掴んだ」扱いになり、
+ *       ドラッグのたびに TypeError。→ 押すたびに UID を空にし、掴めたときだけ上流が入れ直す。</li>
+ *   <li>離す／動かす: 押している間にスライスが変わる（ホイール・キー・同期）と、掴んだ注釈が「表示中の画像の対象」から外れ、
+ *       `endCallback` が `activeAnnotation.invalidated = true` で TypeError（利用者の報告と同じ）。上流は例外より前に
+ *       状態を戻しているが、**変更の通知（統計・保存）は飛ばない**。→ 握り、注釈がまだ在れば自前で `invalidated` を立てて通知する。
+ *       頂点は上流がその場で書き換え済みなので、通知さえ飛べば統計・保存が追従する。</li>
+ * </ol>
  */
-export function guardSculptorPreMouseDown(
-  tool: { preMouseDownCallback?: (evt: never) => boolean | undefined; commonData?: { activeAnnotationUID: string | null } } | undefined,
-): void {
-  const orig = tool?.preMouseDownCallback;
-  if (!tool || typeof orig !== "function") return;
-  tool.preMouseDownCallback = ((evt: never) => {
-    if (tool.commonData) tool.commonData.activeAnnotationUID = null;
-    try {
-      return orig.call(tool, evt);
-    } catch {
-      return false;
-    }
-  }) as typeof orig;
+export function guardSculptor(tool: SculptorLike | undefined, deps: SculptorGuardDeps): void {
+  if (!tool) return;
+  const down = tool.preMouseDownCallback;
+  if (typeof down === "function") {
+    tool.preMouseDownCallback = ((evt: never) => {
+      if (tool.commonData) tool.commonData.activeAnnotationUID = null;
+      try {
+        return down.call(tool, evt);
+      } catch {
+        return false;
+      }
+    }) as typeof down;
+  }
+  const end = tool.endCallback;
+  if (typeof end === "function") {
+    tool.endCallback = ((evt: never) => {
+      const uid = tool.commonData?.activeAnnotationUID ?? null;
+      try {
+        end.call(tool, evt);
+      } catch {
+        const ann = uid ? deps.getAnnotation(uid) : undefined;
+        if (ann) {
+          ann.invalidated = true;
+          const element = (evt as { detail?: { element?: HTMLDivElement } } | undefined)?.detail?.element;
+          deps.notifyModified(ann, element);
+        }
+      }
+    }) as typeof end;
+  }
+  const drag = tool.dragCallback;
+  if (typeof drag === "function") {
+    tool.dragCallback = ((evt: never) => {
+      try {
+        drag.call(tool, evt);
+      } catch {
+        /* 掴んだ注釈が表示外になった（スライス変更など）。離したときの endCallback が後始末する。 */
+      }
+    }) as typeof drag;
+  }
 }
 
 /**
