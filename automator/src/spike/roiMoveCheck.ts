@@ -516,6 +516,31 @@ async function main(): Promise<void> {
       await setSlice(v, 12);
     }
 
+    // ── 10. 入力欄・選択欄を触った後でも、画像で選んで Delete が効く ─
+    console.log("\n[10] 入力欄・選択欄に焦点がある状態からの範囲選択と Delete");
+    {
+      const focusTag = () => v.evaluate(() => document.activeElement?.tagName ?? "");
+      for (const [name, target, tag] of [
+        ["患者検索の入力欄", v.locator('input[type="text"], input:not([type])').first(), "INPUT"],
+        ["W/L の選択欄", v.locator("select").nth(1), "SELECT"],
+      ] as const) {
+        await clearRois(v);
+        await drawRoi(v, /矩形 ROI|Rectangle ROI/, at(0.3, 0.3), [100, 70]);
+        await drawRoi(v, /矩形 ROI|Rectangle ROI/, at(0.5, 0.3), [100, 70]);
+        await v.getByTestId("tool-roi-range").click();
+        await target.focus();
+        check((await focusTag()) === tag, `${name}に焦点がある`, await focusTag());
+        await v.keyboard.press("Delete");
+        await v.waitForTimeout(600);
+        check((await anns(v)).length === 2, `${name}の上の Delete は ROI を消さない`, (await anns(v)).length);
+        await drag(v, at(0.2, 0.2), [at(0.8, 0.6)[0] - at(0.2, 0.2)[0], at(0.8, 0.6)[1] - at(0.2, 0.2)[1]]);
+        check((await selected(v)).length === 2, `${name}の後、範囲選択で 2 件選べる`, await selected(v));
+        await v.keyboard.press("Delete");
+        await v.waitForTimeout(800);
+        check((await anns(v)).length === 0, `${name}の後でも Delete で消える`, (await anns(v)).length);
+      }
+    }
+
     // ── 6. W/L ツールでは内側を掴まない ─────────────────────────────
     console.log("\n[6] W/L ツールでは、選択中の ROI の内側をドラッグしても ROI は動かない");
     await clearRois(v);
