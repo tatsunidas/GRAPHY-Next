@@ -1549,7 +1549,7 @@ export function Viewer2D({
               const primary = tg.getActivePrimaryMouseButtonTool();
               return primary === ROI_RANGE_TOOL_NAME || MEASURE_TOOLS.includes(primary);
             };
-            for (const tn of [...MEASURE_TOOLS, PlanarFreehandROITool.toolName]) {
+            for (const tn of [...MEASURE_TOOLS, ...TEXT_TOOLS, PlanarFreehandROITool.toolName]) {
               installInteriorGrab(tg.getToolInstance(tn), {
                 isMeasureToolActive: measureActive,
                 onCrossPatientSelection: () => emitToast(t("roi.move.crossPatient")),
