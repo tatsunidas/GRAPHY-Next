@@ -255,7 +255,7 @@ export interface VtkVolumeView {
    * シーン重畳用: 内部 vtk renderer / render 関数 / 表示 imageData を返す。
    * mesh・3D ROI 表面アクターを同一 LPS シーンへ `renderer.addActor` するために使う（`viewer3d/scene3d.ts`）。
    */
-  getSceneParts(): { renderer: Any; render: () => void; imageData: Any };
+  getSceneParts(): { renderer: Any; render: () => void; imageData: Any; volumeActor?: Any };
   /**
    * クロップ箱（index extent [i0,i1,j0,j1,k0,k1]）変化を購読する。
    * 埋め込み(embedded)な mesh/3D ROI をボリュームと同じ範囲でカットするのに使う（`viewer3d/scene3d.ts`）。
@@ -1352,7 +1352,7 @@ export function createVtkVolumeView(
       return { droppedLut };
     },
     getSceneParts() {
-      return { renderer, render, imageData };
+      return { renderer, render, imageData, volumeActor: actor };
     },
     subscribeClip(cb) {
       clipListeners.add(cb);
