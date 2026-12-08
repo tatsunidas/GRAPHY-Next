@@ -679,6 +679,11 @@ export type InterpolateRoisResult =
   | { ok: true; created: number; skippedExisting: number; empty: number; holes: number; duplicateSlices: number; failed: number }
   | { ok: false; reason: "no-keys" | "need-two" | "thick-slab" | "reformat" | "no-geometry" | "no-image" };
 
+/** `maskToContours` の結果。`not-here` は、このタイルがその塗りの元画像を表示していない。 */
+export type MaskToContoursResult =
+  | { ok: true; created: number; slices: number; holes: number; failed: number }
+  | { ok: false; reason: "not-here" | "empty" | "thick-slab" | "reformat" };
+
 /** {@link ViewerCommands.placeRoiByWorld} の結果。 */
 export type PlaceRoiByWorldResult =
   | { ok: true; uid: string; sliceIndex: number; sliceCount: number; distMm: number }
@@ -875,6 +880,11 @@ export interface ViewerCommands {
    * 結果の通知（トースト）はここで出す。⚠ プラグインには出していない（ROI は読影医の計測という既存の方針）。
    */
   interpolateRois(roiUids: string[]): InterpolateRoisResult;
+  /**
+   * 塗りの ROI を、スライスごと・塊ごとの閉じた ROI（フリーハンド）にする（`viewer/maskToContour.ts`）。塗りは変えない。
+   * 結果の通知（トースト）はここで出す（`not-here` は出さない。呼ぶ側が別のタイルを試す）。
+   */
+  maskToContours(maskId: string, segIndex: number | undefined, name: string): MaskToContoursResult;
   /**
    * プラグインが ROI（楕円・矩形）を、**現在表示中のスライス**へ作る。中心は患者座標 LPS（mm）、半径は表示の水平・垂直方向の mm。
    * 作った ROI には出自の印（`plugin.<pluginId>.created`）とラベルが付き、本体が保存を予約する。
