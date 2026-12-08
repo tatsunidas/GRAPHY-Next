@@ -435,18 +435,21 @@ async function main(): Promise<void> {
       const items = () => v.locator('[data-testid^="roi-ctx-freeline-"]');
 
       await pickTool(v, /フリーライン|Free line \(open\)/);
-      const r1 = await reshape();
-      check(r1.gap > 10 && r1.ends <= 2, "フリーラインのツール中、既定のまま線をドラッグ → 描き直し（形が変わる）", r1);
+      const e0 = await moves([18, 10]);
+      check(e0 <= TOL, "フリーラインのツール中、既定のまま線をドラッグ → 移動（変形しない）", e0);
       await openMenu(grabOf.freeline(await line(), await anns(v)));
-      check((await items().count()) === 2 && (await v.getByTestId("roi-ctx-freeline-redraw").innerText()).includes("✓"), "右クリックに 2 項目が出て、✓ は描き直し");
-      await v.getByTestId("roi-ctx-freeline-move").click();
-      const e1 = await moves([20, 12]);
-      check(e1 <= TOL, "「移動」にすると、線のドラッグで移動（変形しない）", e1);
-      await openMenu(grabOf.freeline(await line(), await anns(v)));
-      check((await v.getByTestId("roi-ctx-freeline-move").innerText()).includes("✓"), "✓ が移動に移る");
+      check((await items().count()) === 2 && (await v.getByTestId("roi-ctx-freeline-move").innerText()).includes("✓"), "右クリックに 2 項目が出て、✓ は移動");
       await v.getByTestId("roi-ctx-freeline-redraw").click();
-      const r2 = await reshape();
-      check(r2.gap > 10, "「描き直し」に戻すと、また形を直せる", r2);
+      const r1 = await reshape();
+      check(r1.gap > 10 && r1.ends <= 2, "「描き直し」にすると、線のドラッグで形を直せる", r1);
+      await openMenu(grabOf.freeline(await line(), await anns(v)));
+      check((await v.getByTestId("roi-ctx-freeline-redraw").innerText()).includes("✓"), "✓ が描き直しに移る");
+      await v.getByTestId("roi-ctx-freeline-move").click();
+      const e1 = await moves([-12, 8]);
+      check(e1 <= TOL, "「移動」に戻すと、また移動", e1);
+      // 範囲選択中の確認は「描き直し」にしてから
+      await openMenu(grabOf.freeline(await line(), await anns(v)));
+      await v.getByTestId("roi-ctx-freeline-redraw").click();
       await v.keyboard.press("Escape");
       await click(v, grabOf.freeline(await line(), await anns(v)));
       await v.keyboard.press("s");
