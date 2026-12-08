@@ -40,6 +40,8 @@ def reference(p, typ):
     units = (p.get("units") or "").upper()
     if units == "GML" or p.get("alreadySuv"):
         return {"scale": 1.0, "unit": UNIT[typ], "type": typ, "warnings": ["alreadySuv"]}
+    if units not in ("", "BQML", "CNTS"):
+        return {"error": "notActivity"}
     if units == "CNTS":
         f = p.get("philipsSuvScaleFactor")
         if f and f > 0:
@@ -137,6 +139,8 @@ CASES = [
     ("性別なしの SUL James（負例）", base(patientSex=None), "sul-james"),
     ("性別なしでも SUVbsa は計算できる", base(patientSex=None), "bsa"),
     ("除脂肪体重が負になる（負例）", base(patientWeight=200.0, patientHeight=1.0), "sul-james"),
+    ("Units の欠損は Bq/mL とみなす", base(units=None), "bw"),
+    *[(f"Units={u} は放射能濃度でない（負例）", base(units=u), "bw") for u in ("NONE", "CPS", "PROPCNTS", "PROPCPS", "CM2ML")],
     ("F-18 以外（Ga-68、20 分後）", base(halfLifeSec=4062.6, totalDoseBq=150e6, scanTimeMs=utc(2026, 7, 27, 9, 20, 0)), "bw"),
 ]
 

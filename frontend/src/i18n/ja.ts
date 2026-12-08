@@ -4653,7 +4653,7 @@ export const ja: Record<string, string> = {
   "suv.type.suvr": "SUVR（参照領域比）",
   "suv.field.reference": "参照領域",
   "suv.ref.mean": "参照の平均",
-  "suv.err.notActivity": "このシリーズは放射能濃度の画像ではない（Units = NONE）ため、SUV を計算できません。",
+  "suv.err.notActivity": "このシリーズの Units は Bq/mL（またはカウント CNTS）ではないため、SUV を計算できません。",
   "suv.err.refNone": "このシリーズに、参照にできる ROI・VOI がありません。先に参照領域を描いてください。",
   "suv.err.refNoPixels": "参照の画素値を読めないスライスがあります（読み込み後にもう一度）。",
   "suv.err.refMixedUnits": "グループの中で単位が混ざっているため、平均を出せません。",
