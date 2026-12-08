@@ -38,10 +38,11 @@ const el = <T extends HTMLElement = HTMLElement>(id: string) => host.querySelect
 const wait = () => act(async () => { await new Promise((r) => setTimeout(r, 60)); });
 const click = async (id: string) => { act(() => el(id)!.click()); await wait(); };
 
-async function open() {
+const ONE = [{ kind: "painted" as const, maskId: "m1", writeIndex: 1 }];
+async function open(operands: Parameters<typeof MorphologyDialog>[0]["operands"] = ONE, locked = false) {
   act(() => {
     root.render(createElement(I18nProvider, null, createElement(MorphologyDialog, {
-      target: { maskId: "m1", writeIndex: 1 }, name: "liver", viewportIds: ["v1"], onDone, onClose: vi.fn(),
+      operands, locked, name: "liver", viewportIds: ["v1"], onDone, onClose: vi.fn(),
     })));
   });
   await wait();
@@ -116,5 +117,36 @@ describe("MorphologyDialog: 凸包", () => {
     await click("morph-run");
     expect(runMorph.mock.calls[1][1]).toMatchObject({ perObject: true });
     localStorage.removeItem("graphy.morph.hullPerObject");
+  });
+});
+
+describe("MorphologyDialog: 複数の対象", () => {
+  const MANY = [...ONE, { kind: "shape" as const, uid: "a1" }, { kind: "shape" as const, uid: "a2" }];
+
+  it("shows the breakdown, and replace needs a confirmation", async () => {
+    await open(MANY);
+    expect(el("morph-inputs")!.textContent).toMatch(/1.+2/);
+    expect(el("morph-out-overwrite")).toBeNull();
+    await click("morph-out-replace");
+    await click("morph-run");
+    expect(runMorph).not.toHaveBeenCalled();
+    await click("morph-confirm");
+    expect(runMorph.mock.calls[0][1]).toMatchObject({ output: "replace" });
+    expect(runMorph.mock.calls[0][1].name).toMatch(/^liver .*2.* \(/);
+    expect(el<HTMLButtonElement>("morph-run")!.disabled).toBe(true);
+  });
+
+  it("a locked shape disables replace; a single shape offers replace, not overwrite", async () => {
+    await open([{ kind: "shape", uid: "a1" }], true);
+    expect(el<HTMLInputElement>("morph-out-replace")!.disabled).toBe(true);
+    expect(el("morph-locked")).not.toBeNull();
+    expect(el("morph-out-overwrite")).toBeNull();
+  });
+
+  it("says why it cannot run for another series", async () => {
+    loadMorphSource.mockResolvedValue("series");
+    await open(MANY);
+    expect(el<HTMLButtonElement>("morph-run")!.disabled).toBe(true);
+    expect(el("morph-result")!.textContent).toBeTruthy();
   });
 });

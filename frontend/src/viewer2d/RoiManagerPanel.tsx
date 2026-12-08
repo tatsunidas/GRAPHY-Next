@@ -47,7 +47,7 @@ import { combineRois, splitMask, roiToMask, withTempMask, isAreaRoi, resolveRoiS
 import { MorphologyDialog } from "./MorphologyDialog";
 import { MaskReplaceDialog } from "./MaskReplaceDialog";
 import type { MaskReplaceContext, ReplaceRoi } from "../viewer/maskReplaceSource";
-import type { MorphTarget } from "../viewer/roiMorphology";
+import type { MorphOperand } from "../viewer/roiMorphology";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
 import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow } from "../viewer/roiRows";
 import { sphereFromCircleRoi, createSphere3DFromCircleRoi, bakeSphere3D, splitMaskToSlices, maskVolumeStats, maskSliceSummary, type MaskVolumeStats, type MaskSliceSummary } from "../viewer/roi3d";
@@ -208,7 +208,7 @@ export function RoiManagerPanel({
   const [spheres, setSpheres] = useState<Sphere3D[]>([]);
   // Split の 3D 連結性（6=面/18=面+辺/26=全て）。既定 26＝斜め接続もつなぎ過分割を抑える。
   const [splitConn, setSplitConn] = useState<SplitConnectivity>(26);
-  const [morph, setMorph] = useState<{ target: MorphTarget; name: string; viewportIds: string[] } | null>(null);
+  const [morph, setMorph] = useState<{ operands: MorphOperand[]; locked: boolean; name: string; viewportIds: string[] } | null>(null);
   // マスク行の初期値（環境設定 viewer.maskFillOpacity / maskOutlineWidth に追従）。
   const [maskDefaults, setMaskDefaults] = useState({ fillOpacity: 0.5, outlineWidth: 1 });
   useEffect(() => {
@@ -439,6 +439,22 @@ export function RoiManagerPanel({
       name: r.rowKind === "painted" ? r.name : getRoiMaskMeta((r as { uid: string }).uid)?.label || (r as { tool: string }).tool,
     }));
     setReplace({ context: res.context, rois });
+  };
+  // 整形: 画素置換と同じく、塗りと面の図形（開いた線・点・球は不可）を 1 件以上。
+  const openMorph = () => {
+    const shapeUids = selectedRows.flatMap((r) => (r.rowKind === "shape" ? [r.uid] : []));
+    const ids = selectedRows.map((r) => (r.rowKind === "painted" ? r.maskId : (r as { uid: string }).uid));
+    if (spansPatients(ids, (u) => getRoiMaskMeta(u)?.patientKey)) { window.alert(t("roiMgr.morphPatients")); return; }
+    const first = selectedRows[0];
+    setMorph({
+      operands: selectedRows.map((r): MorphOperand =>
+        r.rowKind === "painted"
+          ? { kind: "painted", maskId: r.maskId, segIndex: segFilterOf(r), writeIndex: r.segIndex }
+          : { kind: "shape", uid: (r as { uid: string }).uid }),
+      locked: shapeUids.some((u) => isRoiLocked(u)),
+      name: first.rowKind === "painted" ? first.name : getRoiMaskMeta((first as { uid: string }).uid)?.label || (first as { tool: string }).tool,
+      viewportIds: viewportsForOperands(operands),
+    });
   };
   // ブール演算（or/and/xor/merge）。merge=OR。選択 2 件以上で実行。形の ROI は一時的にラスタ化して計算し、結果だけを残す。
   const runCombine = async (op: BoolOp) => {
@@ -1433,12 +1449,8 @@ export function RoiManagerPanel({
           <button onClick={() => runCombine("xor")} disabled={busy || operands.length < 2} style={opBtn} title={t("roiMgr.opXor")}>XOR</button>
           <button onClick={runSplit} disabled={busy || operands.length !== 1 || operands[0].kind !== "painted"} style={opBtn} title={t("roiMgr.opSplit")}>{t("roiMgr.split")}</button>
           <button
-            onClick={() => {
-              const r = selectedRows[0];
-              if (r?.rowKind !== "painted") return;
-              setMorph({ target: { maskId: r.maskId, segIndex: segFilterOf(r), writeIndex: r.segIndex }, name: r.name, viewportIds: viewportsForOperands(operands) });
-            }}
-            disabled={busy || operands.length !== 1 || operands[0].kind !== "painted"}
+            onClick={openMorph}
+            disabled={busy || !canReplace}
             style={opBtn} title={t("roiMgr.opMorph")} data-testid="roi-mgr-morph"
           >{t("roiMgr.morph")}</button>
           {!isDemo && onMaskReplaceContext && (
@@ -1457,7 +1469,8 @@ export function RoiManagerPanel({
         <MorphologyDialog
           {...morph}
           onDone={(segId) => {
-            if (segId !== morph.target.maskId) {
+            const only = morph.operands.length === 1 ? morph.operands[0] : null;
+            if (only?.kind !== "painted" || only.maskId !== segId) {
               setSelected(new Set());
               activateMask(segId);
             }
