@@ -42,6 +42,9 @@ import java.util.List;
  *                            <b>producer（プラグイン出力）のときだけ有効</b>。本体の機能による派生は元の窓を引き継ぐ。
  *                            windowWidth と<b>両方</b>必要。16bit 経路のみ（Parametric Map は窓を書かない）
  * @param windowWidth         WindowWidth(0028,1051)（0 より大きい有限値）。windowCenter とセット
+ * @param imageType           ImageType(0008,0008) の値の並び。null/空 なら従来どおり（幾何ありの本体の派生は
+ *                            {@code DERIVED\SECONDARY\RESLICE}）。リスライスでない派生（画素の置き換えなど）が指定する。
+ *                            値 1 は ORIGINAL/DERIVED、値 2 は PRIMARY/SECONDARY。Parametric Map の経路では使わない
  * @param producer            プラグイン由来の場合の出所（null なら本体の機能による生成）
  * @param parametricMap       null でなければ **Parametric Map（Float Pixel Data・Modality=OT）として保存**する。
  *                            画素は {@code frames[].pixels} の Float32 リトルエンディアン（rows*columns*4 バイト）で、
@@ -76,6 +79,7 @@ public record DerivedSeriesRequest(
         Double diffusionBValue,
         Double windowCenter,
         Double windowWidth,
+        List<String> imageType,
         Producer producer,
         ParametricMap parametricMap,
         List<Frame> frames) {
@@ -111,6 +115,16 @@ public record DerivedSeriesRequest(
      * @param instanceNumber       InstanceNumber（1 始まり）
      * @param imagePositionPatient IPP [x,y,z]（mm, LPS）。null/空 なら IPP タグを書かない（Curved MPR 等）
      * @param pixels               Base64 の Int16 リトルエンディアン画素（長さ = rows*columns*2 バイト）
+     * @param sourceSopInstanceUid このスライスの元になったインスタンス。sourceSopClassUid と両方あれば
+     *                             SourceImageSequence に書く。無ければ属性テンプレート（元シリーズの代表）を指す
+     * @param sourceSopClassUid    元インスタンスの SOP Class
+     * @param sourceFrameNumber    元が多フレームのときのフレーム番号（1 始まり。ReferencedFrameNumber）
      */
-    public record Frame(int instanceNumber, double[] imagePositionPatient, String pixels) {}
+    public record Frame(int instanceNumber, double[] imagePositionPatient, String pixels,
+                        String sourceSopInstanceUid, String sourceSopClassUid, Integer sourceFrameNumber) {
+
+        public Frame(int instanceNumber, double[] imagePositionPatient, String pixels) {
+            this(instanceNumber, imagePositionPatient, pixels, null, null, null);
+        }
+    }
 }
