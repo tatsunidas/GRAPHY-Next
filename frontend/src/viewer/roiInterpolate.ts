@@ -245,7 +245,9 @@ export function simplifyWithin(loop: ReadonlyArray<PointPx>, tol = SIMPLIFY_TOLE
  * 2 枚の断面（cols×rows の 0/1）から、位置 t（0=a、1=b）の断面の輪郭を作る。
  * どちらかが空なら空を返す（形が無いので補間できない）。
  */
-export function interpolateShape(a: Uint8Array, b: Uint8Array, cols: number, rows: number, t: number): InterpolatedShape {
+export function interpolateShape(
+  a: Uint8Array, b: Uint8Array, cols: number, rows: number, t: number, tolerancePx = SIMPLIFY_TOLERANCE_PX,
+): InterpolatedShape {
   let x0 = cols, y0 = rows, x1 = -1, y1 = -1;
   let na = 0, nb = 0;
   for (let y = 0; y < rows; y++) {
@@ -283,7 +285,7 @@ export function interpolateShape(a: Uint8Array, b: Uint8Array, cols: number, row
     else holes++;
   }
   outers.sort((p, q) => q.area - p.area);
-  return { contours: outers.map((o) => simplifyWithin(o.loop)), holes };
+  return { contours: outers.map((o) => simplifyWithin(o.loop, tolerancePx)), holes };
 }
 
 // ── 計画（どのスライスを、どのキーの組から、どの t で作るか） ────────────

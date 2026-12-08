@@ -1799,6 +1799,15 @@ function TileGrid({
       ownerTileOf(patient.tiles.map((tl) => tl.id), (id) => queryViewerCommand(id, (c) => c.ownsRoi(uid)) === true),
     [patient.tiles],
   );
+  // 塗りを輪郭にするのは、その塗りの元画像を表示しているタイル。
+  const maskToContour = (maskId: string, segIndex: number, name: string) => {
+    for (const tile of patient.tiles) {
+      const res = queryViewerCommand(tile.id, (c) => c.maskToContours(maskId, segIndex, name));
+      if (res && !(res.ok === false && res.reason === "not-here")) return res;
+    }
+    notify(t("roi.toContour.noTile"));
+    return null;
+  };
   // プラグインの派生シリーズ保存の確認（H4b）。保存は同意が取れてから実行する。
   const [pluginSave, setPluginSave] = useState<{
     request: PluginSaveRequest;
@@ -3203,6 +3212,7 @@ function TileGrid({
           mode={mode}
           onRevealRoi={revealRoi}
           onDuplicateRoi={(uid) => actions.duplicateRoi(uid)}
+          onMaskToContour={maskToContour}
           onCopyRoi={(uid) => actions.copyRoi(uid)}
           onConvertToRoi={(uid) => actions.convertMeasureToRoi(uid)}
           onClose={() => setShowRoiMgr(false)}

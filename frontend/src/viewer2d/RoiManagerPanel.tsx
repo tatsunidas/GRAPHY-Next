@@ -57,6 +57,8 @@ import { NumField } from "./WandDialog";
 import { formatNumber, valueUnitLabel } from "../viewer/roiStatsText";
 import { meanTimesVolumeLabelKey } from "../viewer/maskStatsCore";
 import { EyeIcon } from "./EyeIcon";
+import { MaskToContourButton } from "./MaskToContourButton";
+import type { MaskToContoursResult } from "../viewer/viewerCommands";
 import { FillToggle } from "./FillToggle";
 import { installRoiFill, roiFillOpacity } from "../viewer/roiFill";
 import { foldKey, toggleFold, type FoldList } from "./roiFold";
@@ -124,6 +126,7 @@ export function RoiManagerPanel({
   mode,
   onRevealRoi,
   onDuplicateRoi,
+  onMaskToContour,
   onCopyRoi,
   onConvertToRoi,
   onClose,
@@ -142,6 +145,8 @@ export function RoiManagerPanel({
   onRevealRoi?: (roiUid: string) => void;
   /** ROI を複製する（貼り付け先は現在表示中のスライス）。 */
   onDuplicateRoi?: (roiUid: string) => void;
+  /** 塗りの ROI を輪郭にする。その塗りを表示しているタイルが無ければ null。 */
+  onMaskToContour?: (maskId: string, segIndex: number, name: string) => MaskToContoursResult | null;
   /** ROI をコピーする（貼り付けは対象タイルを選んでから）。 */
   onCopyRoi?: (roiUid: string) => void;
   /** 計測（Length / Probe）を ROI に変える。 */
@@ -922,6 +927,13 @@ export function RoiManagerPanel({
           <button onClick={() => runStats(r)} data-testid="mask-stats-run" style={editBtn} title={t("roiMgr.stats")}>Σ³</button>
           <button onClick={() => setStatsOpen({ focus: r.key })} data-testid="mask-stats-dialog" style={editBtn} title={t("roiMgr.statsMask")}>Σ</button>
           <button onClick={() => runSplitToSlices(r)} disabled={busy} style={editBtn} title={t("roiMgr.toSlices")}>⬚</button>
+          {onMaskToContour && (
+            <MaskToContourButton
+              title={t("roiMgr.toContour")} disabled={busy} style={editBtn}
+              convert={() => onMaskToContour(r.maskId, r.segIndex, r.name)}
+              hideSource={() => { setSegmentVisible(r.maskId, r.segIndex, false); renderAll(); refresh(); }}
+            />
+          )}
           {/* SEG書き出しは毎晩の自動リストアで確実に消えるため、他の持ち出し系と異なりデモでも許可
              （backend DemoModeFilter・fw/web-demo-hosting.md 参照）。マスク全体（同じマスクの ROI すべて）を書く。 */}
           <button onClick={() => runExportSeg(r.maskId)} disabled={busy} style={editBtn} title={mode === "standalone" ? t("roiMgr.exportSegStandalone") : t("roiMgr.exportSeg")}>SEG ⬇</button>
