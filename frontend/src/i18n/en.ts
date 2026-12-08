@@ -637,6 +637,7 @@ export const en: Record<string, string> = {
   "mpr.view3d.toggle": "3D",
   "mpr.view3d.toggleHint": "Show or hide the 3D MIP panel (marks where the three planes meet)",
   "mpr.view3d.title": "3D MIP",
+  "mpr.view3d.pickHint": "Double-click to move the three planes",
   "mpr.view3d.snap.cor": "Front",
   "mpr.view3d.snap.sag": "Side",
   "mpr.view3d.snap.ax": "Axial",

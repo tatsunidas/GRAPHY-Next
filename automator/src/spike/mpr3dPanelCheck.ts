@@ -201,6 +201,74 @@ async function main(): Promise<void> {
     await mpr.waitForTimeout(800);
     await mpr.screenshot({ path: path.join(OUT_DIR, "screen-open.png") });
 
+    console.log("\n[6] 3D のダブルクリックで 3 面が移る");
+    // 3 軸とも球から離す（奥行きが、今の位置の残りでなく視線上の画素から決まることを見る）
+    const away = async () => {
+      for (const i of [0, 1, 2]) {
+        const b = (await mpr.getByTestId("mpr-viewport").nth(i).boundingBox())!;
+        await mpr.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+        for (let n = 0; n < 12; n++) { await mpr.mouse.wheel(0, 120); await mpr.waitForTimeout(80); }
+      }
+      await mpr.waitForTimeout(600);
+    };
+    const scales = () => mpr.evaluate(`window.__graphyDebug.getMprCamerasForTest()`) as Promise<(Camera & { parallelScale?: number })[]>;
+    const lineAt = async () =>
+      (await mpr.evaluate(`window.__graphyDebug.mprWorldToCanvasForTest(${JSON.stringify(TARGET)})`)) as Record<string, number[]>;
+    const targetLabel = String(61 - TARGET[2]);
+    for (const [id, name] of [["cor", "正面"], ["sag", "側面"], ["ax", "横断"], ["rot", "回転後"]] as const) {
+      await mpr.getByTestId(`mpr-3d-snap-${id === "rot" ? "cor" : id}`).click();
+      const b = (await mpr.getByTestId("mpr-3d-view").boundingBox())!;
+      if (id === "rot") {
+        await mpr.mouse.move(b.x + b.width * 0.6, b.y + b.height * 0.6);
+        await mpr.mouse.down();
+        await mpr.mouse.move(b.x + b.width * 0.6 + 70, b.y + b.height * 0.6 - 30, { steps: 6 });
+        await mpr.mouse.up();
+      }
+      // 目印を球へ合わせたときの投影位置を、ダブルクリックする場所にする
+      await clickWorld(2, "mpr-coronal", [10, TARGET[1], TARGET[2]]);
+      await clickWorld(0, "mpr-axial", TARGET);
+      const at = (await state(mpr))!.screen!;
+      await away();
+      const from = (await state(mpr))!.center!;
+      ok(dist(from, TARGET) > 8, `pick-away-${id}`, `${name}: 先に交点を球から離した`, from);
+      await mpr.mouse.dblclick(b.x + at[0], b.y + at[1]);
+      await mpr.waitForTimeout(1000);
+      const s = await check(`pick-cross-${id}`, `${name}: ダブルクリック後`);
+      ok(!!s?.center && dist(s.center, TARGET) <= 1.5, `pick-target-${id}`, `${name}: 交点が球の中心へ（1.5 mm 以内）`, s?.center);
+      const text = await mpr.getByText(/^\d+ \/ \d+$/).first().textContent();
+      ok(Math.abs(Number(text!.split("/")[0]) - Number(targetLabel)) <= 1, `pick-slice-${id}`, `${name}: 軸位のスライス番号が球の枚になる`, text);
+    }
+    // 十字線の線も移る: 軸位の交点の位置で線を撮る
+    const lines = (await mpr.evaluate(`[...document.querySelectorAll('[data-testid="mpr-viewport"]')[0].querySelectorAll("line")].map((l) => [l.x1.baseVal.value, l.y1.baseVal.value, l.x2.baseVal.value, l.y2.baseVal.value])`)) as number[][];
+    const want = (await lineAt())["mpr-axial"];
+    const vertical = lines.filter((l) => Math.abs(l[0] - l[2]) < 0.5 && Math.abs(l[0] - want[0]) <= 4);
+    const horizontal = lines.filter((l) => Math.abs(l[1] - l[3]) < 0.5 && Math.abs(l[1] - want[1]) <= 4);
+    ok(vertical.length > 0 && horizontal.length > 0, "pick-lines", "軸位の十字線が球の位置へ移る", { want, lines: lines.slice(0, 6) });
+    await mpr.screenshot({ path: path.join(OUT_DIR, "screen-picked.png") });
+
+    const b6 = (await mpr.getByTestId("mpr-3d-view").boundingBox())!;
+    await away();
+    const kept = (await state(mpr))!.center!;
+    const camsKept = JSON.stringify(await scales());
+    await mpr.mouse.dblclick(b6.x + 30, b6.y + b6.height / 2);
+    await mpr.waitForTimeout(800);
+    ok(dist((await state(mpr))!.center!, kept) < 0.01, "pick-outside", "何も無い所のダブルクリックでは動かない");
+    await mpr.mouse.move(b6.x + b6.width / 2, b6.y + b6.height / 2);
+    await mpr.mouse.down();
+    await mpr.mouse.move(b6.x + b6.width / 2 + 50, b6.y + b6.height / 2, { steps: 5 });
+    await mpr.mouse.up();
+    await mpr.waitForTimeout(600);
+    ok(JSON.stringify(await scales()) === camsKept, "pick-drag", "左ドラッグ（回転）では 3 面は動かない");
+    const zoomBefore = (await mpr.evaluate(`window.__graphyDebug.mprWorldToCanvasForTest([0,0,0])`)) as Record<string, number[]>;
+    const zoomX = (await mpr.evaluate(`window.__graphyDebug.mprWorldToCanvasForTest([10,0,0])`)) as Record<string, number[]>;
+    await mpr.getByTestId("mpr-3d-snap-cor").click();
+    await mpr.mouse.dblclick(b6.x + b6.width / 2, b6.y + b6.height / 2);
+    await mpr.waitForTimeout(800);
+    const zoomAfter = (await mpr.evaluate(`window.__graphyDebug.mprWorldToCanvasForTest([10,0,0])`)) as Record<string, number[]>;
+    const zoomAfter0 = (await mpr.evaluate(`window.__graphyDebug.mprWorldToCanvasForTest([0,0,0])`)) as Record<string, number[]>;
+    const px = (a: Record<string, number[]>, o: Record<string, number[]>) => a["mpr-axial"][0] - o["mpr-axial"][0];
+    ok(Math.abs(px(zoomX, zoomBefore) - px(zoomAfter, zoomAfter0)) < 0.01, "pick-zoom", "3 面のズームは変わらない", [px(zoomX, zoomBefore), px(zoomAfter, zoomAfter0)]);
+
     console.log("\n[5] 閉じると元に戻る・開き直せる");
     await mpr.getByTestId("mpr-3d-toggle").click();
     await mpr.waitForTimeout(2000);

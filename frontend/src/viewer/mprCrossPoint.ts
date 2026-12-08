@@ -35,3 +35,15 @@ export function intersectThreePlanes(planes: readonly PlaneLike[]): Vec3 | null 
   const out = [0, 1, 2].map((i) => (d[0] * bc[i] + d[1] * ca[i] + d[2] * ab[i]) / det) as Vec3;
   return out.every(Number.isFinite) ? out : null;
 }
+
+/** 面が `point` を通るように、カメラを法線方向にだけ動かす（ズーム・パンは変わらない）。 */
+export function shiftToPoint(
+  camera: { focalPoint: ArrayLike<number>; position: ArrayLike<number>; viewPlaneNormal: ArrayLike<number> },
+  point: ArrayLike<number>,
+): { focalPoint: Vec3; position: Vec3 } | null {
+  const n = unit(camera.viewPlaneNormal);
+  if (!n) return null;
+  const d = dot(n, [point[0] - camera.focalPoint[0], point[1] - camera.focalPoint[1], point[2] - camera.focalPoint[2]]);
+  const move = (p: ArrayLike<number>): Vec3 => [p[0] + n[0] * d, p[1] + n[1] * d, p[2] + n[2] * d];
+  return { focalPoint: move(camera.focalPoint), position: move(camera.position) };
+}
