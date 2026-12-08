@@ -755,13 +755,15 @@ export function publishMprControl(engineId: string | null): void {
 }
 
 /** MPR 窓の 3 面の、今のブレンドとスラブ厚（cornerstone が持っている値）。画面操作の結果が実際に届いたかの読み戻し用。 */
-function getMprSlabStateForTest(): { blend: number; thicknessMm: number | null }[] | null {
+function getMprSlabStateForTest(): { blend: number; thicknessMm: number | null; voiLower: number | null; voiUpper: number | null }[] | null {
   if (!import.meta.env.DEV) return null;
   const engine = mprDebugEngineId ? getRenderingEngine(mprDebugEngineId) : undefined;
   if (!engine) return null;
   return (engine.getViewports() as unknown as Array<Record<string, any>>).map((vp) => ({
     blend: vp.getBlendMode?.() ?? -1,
     thicknessMm: vp.getSlabThickness?.() ?? null,
+    voiLower: vp.getProperties?.()?.voiRange?.lower ?? null,
+    voiUpper: vp.getProperties?.()?.voiRange?.upper ?? null,
   }));
 }
 

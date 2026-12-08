@@ -43,6 +43,11 @@ import {
   applyMprWl,
   resetMprWl,
   applyMprSlab,
+  readMprVrShade,
+  setMprWlEnabled,
+  mprVrAllowed,
+  MPR_VR_DEFAULT_PRESET,
+  type MprProjection,
   readMprOverlay,
   probeMpr,
   setMprTouchTool,
@@ -66,8 +71,8 @@ import {
   SLAB_THICKNESS_PRESETS_MM,
   clampSlabThickness,
   defaultSlabThickness,
-  type SlabProjection,
 } from "../viewer/slabPresets";
+import { presetsForModality } from "../viewer/transferFunction";
 import { Mpr3dPanel } from "./Mpr3dPanel";
 import { intersectThreePlanes, type Vec3 } from "../viewer/mprCrossPoint";
 
@@ -129,8 +134,16 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   const [scheme, setScheme] = useState<OrientationScheme>("biped");
   const [probe, setProbe] = useState<MprProbe | null>(null);
   // Slab MIP（fw/slab-mip-design.md §B）。null=通常 MPR。厚みは全幅 mm。
-  const [slabProj, setSlabProj] = useState<SlabProjection | null>(null);
+  const [slabProj, setSlabProj] = useState<MprProjection | null>(null);
   const [slabMm, setSlabMm] = useState<number>(5);
+  // VR（厚板のボリュームレンダリング）: CT だけ。プリセットと陰影。shade=null はプリセットの既定のまま。
+  const [modality, setModality] = useState<string>("");
+  const [vrPreset, setVrPreset] = useState<string>(MPR_VR_DEFAULT_PRESET);
+  const [vrShade, setVrShade] = useState<boolean | null>(null);
+  const [vrShadeDefault, setVrShadeDefault] = useState<boolean | null>(null);
+  const prevVrRef = useRef(false);
+  const vrAllowed = mprVrAllowed(modality);
+  const vrOn = slabProj === "VR";
 
   const mode = status?.mode === "standalone" ? "standalone" : "web";
 
@@ -217,6 +230,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       }
       // 面内の格子が違う連結: 元のスライスを並べず、共通の格子へ再サンプルしたメモリ内ボリュームにする。
       const rs = cc?.ok && cc.kind === "resample" ? cc : null;
+      setModality(series.modality ?? "");
       setTitle(ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid);
 
       // レイアウトのセル（c=0・t=0）から組む。インスタンスから組むと、フレームを持つシリーズ
@@ -459,7 +473,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     if (value === "default") {
       resetMprWl(engine, viewportIds);
       // resetProperties はスラブ厚も既定へ戻すので、選択中のスラブを掛け直す。
-      applyMprSlab(engine, viewportIds, { projection: slabProj, thicknessMm: slabMm });
+      applyMprSlab(engine, viewportIds, { projection: slabProj, thicknessMm: slabMm, vrPreset, shade: vrShade ?? undefined });
     } else {
       const p = presets.find((x) => x.key === value);
       if (p) applyMprWl(engine, viewportIds, p.center, p.width);
@@ -477,16 +491,33 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   useEffect(() => {
     const engine = engineRef.current;
     if (phase !== "ready" || !engine) return;
-    applyMprSlab(engine, [VIEWPORT_IDS.axial, VIEWPORT_IDS.sagittal, VIEWPORT_IDS.coronal], {
+    const ids = [VIEWPORT_IDS.axial, VIEWPORT_IDS.sagittal, VIEWPORT_IDS.coronal];
+    const wasVr = prevVrRef.current;
+    applyMprSlab(engine, ids, {
       projection: slabProj,
       thicknessMm: slabMm,
+      vrPreset,
+      shade: vrShade ?? undefined,
     });
-  }, [phase, slabProj, slabMm]);
+    if (wasVr && !vrOn) {
+      // VR を抜けたら、W/L ツールを戻し、既定の W/L（グレースケール）へ戻す。
+      setMprWlEnabled(TOOL_GROUP_ID, true, touchTool);
+      resetMprWl(engine, ids);
+      applyMprSlab(engine, ids, { projection: slabProj, thicknessMm: slabMm });
+    }
+    if (!wasVr && vrOn) {
+      setMprWlEnabled(TOOL_GROUP_ID, false, touchTool);
+      // 陰影の初期表示はプリセットの値
+      if (vrShade === null) setVrShadeDefault(readMprVrShade(engine, ids));
+    }
+    prevVrRef.current = vrOn;
+  }, [phase, slabProj, slabMm, vrPreset, vrShade, vrOn, touchTool]);
 
   const onSlabProj = (value: string) => {
-    const next = value === "OFF" ? null : (value as SlabProjection);
+    const next = value === "OFF" ? null : (value as MprProjection);
+    if (next === "VR" && !vrAllowed) return;
     // OFF から入るときだけ投影方式の既定厚にする（利用者が選んだ厚みは保つ）。
-    if (next && !slabProj) setSlabMm(defaultSlabThickness(next));
+    if (next && !slabProj) setSlabMm(next === "VR" ? 5 : defaultSlabThickness(next));
     setSlabProj(next);
   };
 
@@ -511,7 +542,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         {phase === "ready" && (
           <label style={wlWrap}>
             <span style={wlLabel}>{t("viewer2d.wl.preset")}</span>
-            <select style={wlSelect} defaultValue="default" onChange={(e) => onPreset(e.target.value)}>
+            <select style={wlSelect} defaultValue="default" disabled={vrOn} onChange={(e) => onPreset(e.target.value)}>
               <option value="default">{t("viewer2d.wl.default")}</option>
               {presets.map((p) => (
                 <option key={p.key} value={p.key}>
@@ -536,6 +567,9 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
                   {t(`series.thickSlab.proj.${p.toLowerCase()}`)}
                 </option>
               ))}
+              <option value="VR" disabled={!vrAllowed} title={vrAllowed ? undefined : t("mpr.slab.vr.ctOnly")} data-testid="mpr-slab-vr-option">
+                {t("mpr.slab.vr")}
+              </option>
             </select>
             <select
               style={wlSelect}
@@ -577,6 +611,38 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
               data-testid="mpr-slab-thickness-input"
             />
             <span style={wlLabel}>mm</span>
+          </label>
+        )}
+        {phase === "ready" && vrOn && (
+          <label style={wlWrap}>
+            <span style={wlLabel}>{t("mpr.slab.vr.preset")}</span>
+            <select
+              style={wlSelect}
+              value={vrPreset}
+              onChange={(e) => {
+                setVrPreset(e.target.value);
+                setVrShade(null);
+              }}
+              data-testid="mpr-slab-vr-preset"
+            >
+              {presetsForModality("CT").map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+            <label style={wlLabel}>
+              <input
+                type="checkbox"
+                checked={vrShade ?? vrShadeDefault ?? true}
+                onChange={(e) => setVrShade(e.target.checked)}
+                data-testid="mpr-slab-vr-shade"
+              />{" "}
+              {t("mpr.slab.vr.shade")}
+            </label>
+            <span style={wlLabel} data-testid="mpr-slab-vr-wl-locked">
+              {t("mpr.slab.vr.wlLocked")}
+            </span>
           </label>
         )}
         {phase === "ready" && !singlePane && (
