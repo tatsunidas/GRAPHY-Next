@@ -101,7 +101,10 @@ export function SceneObjectPanel({
   ctxC,
   ctxT,
   isDemo,
+  pointSection,
 }: {
+  /** 目印（2D の点の ROI）の欄。 */
+  pointSection?: React.ReactNode;
   geom: VolumeGeom | null;
   /** 体積のスライス順の SOP → k。2D の ROI を、描かれている画像と同じスライスに載せる。 */
   sopToK?: ReadonlyMap<string, number>;
@@ -646,6 +649,8 @@ export function SceneObjectPanel({
           </dl>
         </div>
       )}
+
+      {pointSection}
 
       {/* 3D 計測（ルーラー）: 表面 2 点間の実 mm 距離 */}
       {onToggleMeasure && (

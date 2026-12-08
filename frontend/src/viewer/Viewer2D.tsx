@@ -3213,9 +3213,8 @@ export function Viewer2D({
    * 別シリーズの ROI を、このシリーズの**最も近いスライス**へ患者座標で置く。写せなければ何も作らず理由を返す。
    * 置く直前までの判断は純関数 `transferEntryToStack`。ここは宛先の幾何を読んで、置いて、後始末をするだけ。
    */
-  const placeRoiByWorld = (entry: RoiWorldEntry): PlaceRoiByWorldResult => {
-    if (annotationBlockKind()) return { ok: false, reason: "blocked" }; // 理由はつなぎ役（画面）が出す
-    if (!vp()) return { ok: false, reason: "noViewport" };
+  /** このタイルのスタックの幾何で、患者座標の ROI をどのスライスに置くかを決める（純関数 `transferEntryToStack`）。 */
+  const transferToThisStack = (entry: RoiWorldEntry) => {
     const ids = imageIdsRef.current;
     const planes = ids.map((id) => metaData.get("imagePlaneModule", id) as Parameters<typeof planeHasGeometry>[0] & { frameOfReferenceUID?: string; rowCosines?: number[]; columnCosines?: number[] });
     const ipps = planes.map((pl) => (planeHasGeometry(pl) ? ([pl!.imagePositionPatient![0], pl!.imagePositionPatient![1], pl!.imagePositionPatient![2]] as [number, number, number]) : null));
@@ -3229,7 +3228,7 @@ export function Viewer2D({
       if (len > 0) normal = [n[0] / len, n[1] / len, n[2] / len];
     }
     const forUid = planes.map((pl) => pl?.frameOfReferenceUID).find((u) => typeof u === "string" && u) ?? null;
-    const r = transferEntryToStack(entry, {
+    return transferEntryToStack(entry, {
       imageIds: ids,
       ipps,
       normal,
@@ -3242,13 +3241,43 @@ export function Viewer2D({
         }
       },
     });
+  };
+
+  const placeRoiByWorld = (entry: RoiWorldEntry): PlaceRoiByWorldResult => {
+    if (annotationBlockKind()) return { ok: false, reason: "blocked" }; // 理由はつなぎ役（画面）が出す
+    if (!vp()) return { ok: false, reason: "noViewport" };
+    const r = transferToThisStack(entry);
     if (!r.ok) return { ok: false, reason: r.reason };
     const ctx = pasteContext(r.sliceIndex);
     // 同一患者のタイルへ写すので、説明・custom も持ち越す。ラベルには「写し」を付ける（元と区別できるように）。
     const res = ctx ? placeMoved(r.entry, { ...ctx, labelFor: (label, tool) => `${label || tool} ${t("roi.transfer.suffix")}` }) : null;
     if (!res?.uid || !ctx) return { ok: false, reason: "unmappable" };
     afterPaste([res.uid], ctx.imageId);
-    return { ok: true, uid: res.uid, sliceIndex: r.sliceIndex, sliceCount: ids.length, distMm: r.distMm };
+    return { ok: true, uid: res.uid, sliceIndex: r.sliceIndex, sliceCount: imageIdsRef.current.length, distMm: r.distMm };
+  };
+
+  const placePointRoiAtWorld: ViewerCommands["placePointRoiAtWorld"] = (target, lps) => {
+    const here = getViewerContext(viewportIdRef.current);
+    if (!here || here.seriesUid !== target.seriesUid || here.c !== target.c || here.t !== target.t || roiContextRef.current?.patientKey !== target.patientKey) {
+      return { ok: false, reason: "series-not-open" };
+    }
+    if (annotationBlockKind()) return { ok: false, reason: "blocked" };
+    if (!vp()) return { ok: false, reason: "failed" };
+    const r = transferToThisStack({ tool: POINT_ROI_TOOL_NAME, pointsWorld: [lps], polylineWorld: [], frameOfReferenceUid: target.forUid, hasGeometry: true, isLocked: false });
+    if (!r.ok) return { ok: false, reason: r.reason === "outOfRange" || r.reason === "forMismatch" ? r.reason : "failed" };
+    const ctx = pasteContext(r.sliceIndex);
+    if (!ctx) return { ok: false, reason: "failed" };
+    // 名前は 2D で打った点と同じ数え方（このスタックの点の続き番号）。
+    const mine = new Set(imageIdsRef.current);
+    const label = nextPointName(
+      (csAnnotation.state.getAllAnnotations() as Array<{ annotationUID?: string; metadata?: { toolName?: string; referencedImageId?: string } }>)
+        .filter((a) => a.metadata?.toolName === POINT_ROI_TOOL_NAME && !!a.metadata.referencedImageId && mine.has(a.metadata.referencedImageId))
+        .map((a) => getRoiMaskMeta(a.annotationUID ?? "")?.label),
+    );
+    const res = placeMoved(r.entry, { ...ctx, labelFor: () => label }, [lps]);
+    if (!res.uid) return { ok: false, reason: "failed" };
+    afterPaste([res.uid], ctx.imageId);
+    return { ok: true, uid: res.uid, label };
   };
 
   /** ROI をその場で複製する（クリップボードの中身を壊さない）。 */
@@ -3482,7 +3511,7 @@ export function Viewer2D({
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, maskToContours, listPaintedRois, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, placePointRoiAtWorld, interpolateRois, maskToContours, listPaintedRois, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   });
   commandsRef.current = {
@@ -3496,7 +3525,7 @@ export function Viewer2D({
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, interpolateRois, maskToContours, listPaintedRois, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, placePointRoiAtWorld, interpolateRois, maskToContours, listPaintedRois, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   };
   useEffect(() => {
@@ -3553,6 +3582,7 @@ export function Viewer2D({
       duplicateRoi: (u) => commandsRef.current.duplicateRoi(u),
       getRoiWorldEntry: (u) => commandsRef.current.getRoiWorldEntry(u),
       placeRoiByWorld: (e) => commandsRef.current.placeRoiByWorld(e),
+      placePointRoiAtWorld: (c, p) => commandsRef.current.placePointRoiAtWorld(c, p),
       interpolateRois: (u) => commandsRef.current.interpolateRois(u),
       maskToContours: (m, s, n, by) => commandsRef.current.maskToContours(m, s, n, by),
       listPaintedRois: () => commandsRef.current.listPaintedRois(),

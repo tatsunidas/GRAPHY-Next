@@ -75,6 +75,7 @@ import { startUnloadFlush } from "../viewer/unloadFlush";
 import { collectRoisForPatient, sopOfImageId } from "../viewer/roiRestore";
 import { emitRoiReveal, hasRevealSeries } from "../viewer/roiReveal";
 import { installRoiRevealReceiver } from "../viewer/roiRevealBridge";
+import { installPointHost } from "./pointHost";
 import { MaxSectionDialog } from "./MaxSectionDialog";
 import { frameOfImageId, sopFromImageId } from "../viewer/imageId";
 import { derivePatientKey } from "../viewer/patientKey";
@@ -1959,6 +1960,25 @@ function TileGrid({
   }, []);
   // 別ウィンドウ（ROI 特徴量の画面）からの「このスライスを見せて」を受ける。
   useEffect(() => installRoiRevealReceiver(), []);
+  // 目印（点の ROI）を 3D ビューアから使う橋。タイルの一覧は呼ばれた時点のものを使う。
+  const pointHostRef = useRef<ReturnType<typeof installPointHost> | null>(null);
+  const pointTilesRef = useRef<string[]>([]);
+  pointTilesRef.current = patient.tiles.map((tl) => tl.id);
+  useEffect(() => {
+    const h = installPointHost(
+      () => pointTilesRef.current,
+      (uid) => {
+        const refId = annotationByUid(uid)?.metadata?.referencedImageId as string | undefined;
+        const sop = refId ? sopOfImageId(refId) : undefined;
+        if (refId && sop) emitRoiReveal({ sopInstanceUid: sop, frame: frameOfImageId(refId) });
+      },
+    );
+    pointHostRef.current = h;
+    return () => {
+      pointHostRef.current = null;
+      h.dispose();
+    };
+  }, []);
 
   // ROI 統計: 計算のイベント購読と、表示モード/選択に追従する textBox の出し分け。
   useEffect(() => {
@@ -2980,6 +3000,7 @@ function TileGrid({
    */
   const revealRoi = useCallback((roiUid: string) => {
     runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.selectRoi(roiUid, true));
+    pointHostRef.current?.announce(roiUid); // 点の ROI なら 3D の印も強調する
     const ann = annotationByUid(roiUid);
     const refId = ann?.metadata?.referencedImageId as string | undefined;
     if (!refId) return;

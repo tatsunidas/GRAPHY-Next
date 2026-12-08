@@ -62,6 +62,11 @@ import { volumeHistogram } from "../viewer/volumeRender";
 import { SceneObjectPanel } from "./SceneObjectPanel";
 import { Viewer3DCutOverlay } from "./Viewer3DCutOverlay";
 import { Viewer3DMeasureOverlay } from "./Viewer3DMeasureOverlay";
+import { Viewer3DPointOverlay } from "./Viewer3DPointOverlay";
+import { RefPointSection } from "./RefPointSection";
+import { useRefPoints } from "./useRefPoints";
+import type { PointContext } from "../viewer/pointBridge";
+import { derivePatientKey } from "../viewer/patientKey";
 import { Viewer3DEndoPathOverlay } from "./Viewer3DEndoPathOverlay";
 import { Viewer3DCinematicOverlay } from "./Viewer3DCinematicOverlay";
 import { CenterlineDialog } from "./CenterlineDialog";
@@ -250,6 +255,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [cutTargetId, setCutTargetId] = useState<string | null>(null);
   // 3D 計測（ルーラー）モード。
   const [measureMode, setMeasureMode] = useState(false);
+  // 目印（2D の点の ROI）。座標系が分からない・連結ボリュームでは文脈を持たない。
+  const [pointMode, setPointMode] = useState(false);
+  const [pointCtx, setPointCtx] = useState<PointContext | null>(null);
+  const refPoints = useRefPoints(pointCtx);
   // 向きスナップの「反対側から」トグル（全モード共通）。
   const [snapFlip, setSnapFlip] = useState(false);
   // 手動内視鏡経路 編集モード。
@@ -285,21 +294,31 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
   // カット/計測/経路編集は排他（同時にオーバーレイがクリックを奪い合わないように）。
   const startCut = useCallback((id: string) => {
+    setPointMode(false);
     setMeasureMode(false);
     setEndoPathMode(false);
     setCutTargetId(id);
   }, []);
+  const togglePoint = useCallback(() => {
+    setCutTargetId(null);
+    setEndoPathMode(false);
+    setMeasureMode(false);
+    setPointMode((v) => !v);
+  }, []);
   const toggleMeasure = useCallback(() => {
+    setPointMode(false);
     setCutTargetId(null);
     setEndoPathMode(false);
     setMeasureMode((v) => !v);
   }, []);
   const toggleEndoPath = useCallback(() => {
+    setPointMode(false);
     setCutTargetId(null);
     setMeasureMode(false);
     setEndoPathMode((v) => !v);
   }, []);
   const analyzeCenterline = useCallback((id: string, name: string) => {
+    setPointMode(false);
     setMeasureMode(false);
     setEndoPathMode(false);
     setCutTargetId(null);
@@ -374,6 +393,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         const t0 = Math.min(Math.max(0, ctx.t ?? 0), Math.max(0, layout.nT - 1));
         guardLayout = layout;
         if (seriesRef.current) seriesRef.current = { ...seriesRef.current, c: c0, t: t0 };
+        const sr = seriesRef.current;
+        if (sr && layout.frameOfReferenceUID) {
+          setPointCtx({ patientKey: derivePatientKey(ctx.study), forUid: layout.frameOfReferenceUID, studyUid: sr.studyUid, seriesUid: sr.seriesUid, c: c0, t: t0 });
+        }
         if (ctx.range) {
           // 範囲つき: 全体に黙って戻さない（フォールバックもしない）。
           const ranged = rangedStackIds(layout, mode2, ctx.study.studyInstanceUid, series.seriesInstanceUid, c0, t0, ctx.range);
@@ -1142,7 +1165,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             onContextMenu={(e) => e.preventDefault()}
             onDoubleClick={(e) => {
               // Slab: ダブルクリックした構造（MIP=最大/MinIP=最小の深さ）を回転中心＝スラブ中心に。
-              if (mode !== "SLAB" || measureMode || !viewRef.current) return;
+              if (mode !== "SLAB" || measureMode || pointMode || !viewRef.current) return;
               const r = e.currentTarget.getBoundingClientRect();
               viewRef.current.pickSlabCenterAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
             }}
@@ -1199,6 +1222,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           )}
           {phase === "ready" && viewRef.current && (
             <Viewer3DMeasureOverlay view={viewRef.current} active={measureMode} />
+          )}
+          {phase === "ready" && viewRef.current && (
+            <Viewer3DPointOverlay view={viewRef.current} active={pointMode} mode={mode} refPoints={refPoints} />
           )}
           {phase === "ready" && viewRef.current && (
             <Viewer3DEndoPathOverlay
@@ -1446,6 +1472,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
             <div style={panelSection}>
               <SceneObjectPanel
+                pointSection={<RefPointSection refPoints={refPoints} active={pointMode} onToggle={togglePoint} />}
                 geom={sceneGeom}
                 sopToK={sopToK}
                 onStartCut={startCut}

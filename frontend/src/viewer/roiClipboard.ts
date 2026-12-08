@@ -446,7 +446,7 @@ function placeEntry(source: RoiClipboardEntry, ctx: PasteContext): PasteResult {
 }
 
 /** 貼り付け先の画像へ写し終えた ROI を、その画像に置く。補間で作った ROI の配置にも使う（新しい幾何・登録の経路を作らない）。 */
-export function placeMoved(entry: RoiClipboardEntry, ctx: PasteContext): PasteResult {
+export function placeMoved(entry: RoiClipboardEntry, ctx: PasteContext, exactPoints?: [number, number, number][]): PasteResult {
   const failed: PasteResult = { uid: null, reason: "failed" };
   const sop = sopOfImageId(ctx.imageId);
   if (!sop) {
@@ -464,6 +464,8 @@ export function placeMoved(entry: RoiClipboardEntry, ctx: PasteContext): PasteRe
     log.warn("roi paste: could not map points onto", ctx.imageId);
     return failed;
   }
+  // 面に落とさず、渡された患者座標のまま置く（3D で打った目印。スライスの間でも座標を丸めない）。
+  if (exactPoints) saved.points = exactPoints;
   const ok = addSavedRoiToViewport(saved, ctx.imageId, ctx.viewport, {
     sliceIndex: ctx.sliceIndex,
     patientKey: ctx.patientKey,
