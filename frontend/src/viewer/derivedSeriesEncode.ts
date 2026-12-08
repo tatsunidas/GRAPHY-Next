@@ -147,3 +147,26 @@ export function framePixelsBase64(pixels: Int16Array): string {
   }
   return btoa(s);
 }
+
+/** 校正（SUV など）が掛かっているシリーズから作った値を、どの単位で保存するか。 */
+export type StoredUnit =
+  /** `divide` で割って保存し、`rescaleType` を書く（null なら backend が元の単位を書く）。 */
+  | { ok: true; divide: number; rescaleType: string | null }
+  | { ok: false; error: string };
+
+/**
+ * 校正中の画素は `値 × scale` で渡っている。その単位のまま返された値は元の単位へ戻し、別の単位（Gy・比など）は
+ * そのまま保存する。単位の指定が無いと区別できないので拒否する（校正値を元の単位の値として残さない）。
+ */
+export function storedUnitOf(unit: string | undefined, calibration: { scale: number; unit: string } | undefined): StoredUnit {
+  const given = unit?.trim() ? unit : null;
+  if (!calibration) return { ok: true, divide: 1, rescaleType: given };
+  if (!given) {
+    return {
+      ok: false,
+      error: `the source series is calibrated (${calibration.unit}); specify \`unit\` ("${calibration.unit}" if the values are in that unit)`,
+    };
+  }
+  if (given === calibration.unit) return { ok: true, divide: calibration.scale, rescaleType: null };
+  return { ok: true, divide: 1, rescaleType: given };
+}
