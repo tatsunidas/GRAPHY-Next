@@ -41,7 +41,7 @@
     <tr><td><code>BQML</code>（Bq/mL）</td><td>正しい</td><td>変わりません</td></tr>
     <tr><td><code>CNTS</code>（カウント。Philips など）</td><td><b>誤った SUV</b></td><td>装置の係数を使います。係数が無ければ適用しません</td></tr>
     <tr><td><code>GML</code>（SUV 化済み）</td><td>もう一度換算できてしまい、<b>誤った SUV</b> になることがありました</td><td>SUV 化済みとして、値はそのままです</td></tr>
-    <tr><td><code>NONE</code></td><td>適用できてしまいました</td><td>理由を表示して適用しません</td></tr>
+    <tr><td>そのほか（<code>CPS</code>・<code>PROPCNTS</code>・<code>PROPCPS</code>・<code>CM2ML</code>・<code>NONE</code> など）</td><td>Bq/mL とみなして<b>誤った SUV</b></td><td>理由を表示して適用しません（Radiomics の SUV 化も同じ）</td></tr>
   </table>
   <div class="alert">
     <p><b>確かめてください。</b>以前の版で <code>BQML</code> 以外の PET に SUV 校正を使い、数値を記録した、または校正値をシリーズとして保存した場合、<b>記録や保存したものは更新しても直りません。</b></p>
