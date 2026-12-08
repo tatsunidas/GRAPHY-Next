@@ -283,7 +283,7 @@ export function extractSuvParams(imageId: string): SuvParams {
   }
 
   // --- Units / 検証系 / 私設 ---
-  const units = (dsStr(ds, "x00540001") ?? "").toUpperCase() || undefined;
+  const units = (dsStr(ds, "x00541001") ?? "").toUpperCase() || undefined;
   const correctedImage = (dsStr(ds, "x00280051") ?? "")
     .split("\\")
     .map((s) => s.trim().toUpperCase())
@@ -388,6 +388,9 @@ export function computeSuvScale(p: SuvParams, type: SuvType): SuvResult | SuvErr
     return { scale: 1, unit: suvUnitLabel(type), type, warnings: ["alreadySuv"] };
   }
 
+  // 放射能濃度ではないと明示された画像（線量などの派生）。BQML とみなすと意味の無い SUV が出る。
+  if (units === "NONE") return { error: "notActivity" };
+
   // Philips CNTS: 私設スケールファクタで直接 SUVbw 化。
   if (units === "CNTS") {
     if (p.philipsSuvScaleFactor && p.philipsSuvScaleFactor > 0) {
@@ -485,7 +488,8 @@ export interface SuvError {
     | "invalidNormBase"
     | "philipsInvalid"
     | "philipsPidUnsupported"
-    | "alreadySuvNoPid";
+    | "alreadySuvNoPid"
+    | "notActivity";
 }
 
 /** 型ガード。 */

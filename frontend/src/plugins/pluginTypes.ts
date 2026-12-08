@@ -913,6 +913,10 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    * （`sliceIndex`）だけを申告し、IPP / IOP / PixelSpacing / スライス厚は本体が元シリーズから
    * 引き継ぐ。`rows`/`cols` は元スライスと一致していること。
    *
+   * <p>**単位**: 校正（SUV・%ID/cc・SUVR）が掛かったシリーズでは `unit` が必須（無いと拒否）。`getPixelData().unit` と
+   * 同じ単位を渡すと、値・`background`・`window` を元の単位（Bq/mL など）へ戻して保存する。別の単位（Gy など）はそのまま
+   * 保存し、元が PET なら `Units` は `NONE` になる。
+   *
    * <p>画素は Float32 → 16bit signed ＋ Rescale で保存される（HU のような整数はそのまま、
    * 確率マップのような小さい実数は値域から係数を決めて量子化）。**`NaN` を含むなら `background`
    * が必須**（未指定は拒否。指定値は `PixelPaddingValue` にも書かれる）。
