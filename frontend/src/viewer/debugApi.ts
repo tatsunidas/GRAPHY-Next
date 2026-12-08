@@ -631,6 +631,24 @@ export function publishRender3dStats(fn: (() => VtkRenderStats | null) | null): 
   render3dProbe = fn;
 }
 
+/** 3D の表示中の配列と、キャッシュ側の元の配列（切り取りの検査用・dev のみ）。 */
+export interface Viewer3dVolumeProbe {
+  dims: number[];
+  spacing: number[];
+  origin: number[];
+  direction: number[];
+  data: ArrayLike<number>;
+  cache: ArrayLike<number>;
+}
+let volume3dProbe: (() => Viewer3dVolumeProbe | null) | null = null;
+export function publishViewer3dVolume(fn: (() => Viewer3dVolumeProbe | null) | null): void {
+  if (!import.meta.env.DEV) return;
+  volume3dProbe = fn;
+}
+function getViewer3dVolume(): Viewer3dVolumeProbe | null {
+  return volume3dProbe ? volume3dProbe() : null;
+}
+
 function getRender3dStats(): VtkRenderStats | null {
   return render3dProbe ? render3dProbe() : null;
 }
@@ -1348,6 +1366,7 @@ declare global {
       getImagePixelRange: typeof getImagePixelRange;
       getPixelStats: typeof getPixelStats;
       getRender3dStats: typeof getRender3dStats;
+      getViewer3dVolume: typeof getViewer3dVolume;
       getLut3d: typeof getLut3d;
       getScene3d: typeof getScene3d;
       addSceneForTest3d: typeof addSceneForTest3d;
@@ -1567,6 +1586,7 @@ export function installDebugApi(): void {
     getImagePixelRange,
     getPixelStats,
     getRender3dStats,
+    getViewer3dVolume,
     getLut3d,
     getScene3d,
     addSceneForTest3d,

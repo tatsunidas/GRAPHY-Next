@@ -43,7 +43,7 @@ import { SliceDuplicatesError, sopGridIndexMap, volumeDepthNote, type VolumeDept
 import { VolumeDepthChip } from "../viewer/VolumeDepthChip";
 import { loadRenderEnvSummary } from "../viewer/renderEnvReport";
 import { parseRenderQuality, type RenderKind, type RenderQuality } from "../viewer/renderEnv";
-import { installDebugApi, publishLut3dProbe, publishRender3dStats, publishViewer3dControl } from "../viewer/debugApi";
+import { installDebugApi, publishLut3dProbe, publishRender3dStats, publishViewer3dVolume, publishViewer3dControl } from "../viewer/debugApi";
 import { requestOpenSettings } from "../settings/settingsOpenEvents";
 import {
   createVtkVolumeView,
@@ -82,6 +82,8 @@ import { SlabPanel } from "./SlabPanel";
 import { RepresentationStateDialog } from "./RepresentationStateDialog";
 import { ViewInfoOverlay } from "./ViewInfoOverlay";
 import { fetchLutData } from "../api";
+import { createVolumeCut, useVolumeCutState, Viewer3DVolumeCutPanel, volumeCuttable } from "./Viewer3DVolumeCutPanel";
+import type { VolumeCutController } from "./volumeCutController";
 import { attachSceneRenderer, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource } from "./scene3d";
 import { applyPluginSurfaces } from "./pluginSurfaceScene";
 import { subscribePluginSurfaces } from "./pluginSurfaceStore";
@@ -171,6 +173,19 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   useEffect(() => {
     installDebugApi();
     publishRender3dStats(() => viewRef.current?.getRenderStats() ?? null);
+    publishViewer3dVolume(() => {
+      const image = viewRef.current?.getSceneParts().imageData;
+      const src = vtkImageDataFromVolume(volIdRef.current);
+      if (!image || !src) return null;
+      return {
+        dims: [...image.getDimensions()],
+        spacing: [...image.getSpacing()],
+        origin: [...image.getOrigin()],
+        direction: [...image.getDirection()],
+        data: image.getPointData().getScalars().getData(),
+        cache: src.getPointData().getScalars().getData(),
+      };
+    });
     publishLut3dProbe(() => {
       const v = viewRef.current;
       return v ? { rgba: Array.from(v.getLut256()), range: v.getScalarRange(), window: { center: v.getState().center, width: v.getState().width } } : null;
@@ -204,6 +219,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     });
     return () => {
       publishRender3dStats(null);
+      publishViewer3dVolume(null);
       publishLut3dProbe(null);
       publishViewer3dControl(null);
     };
@@ -253,6 +269,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [sceneGeom, setSceneGeom] = useState<VolumeGeom | null>(null);
   // 3D Cut（lasso）対象 ROI の id（null=カット非アクティブ）。
   const [cutTargetId, setCutTargetId] = useState<string | null>(null);
+  // ボリューム本体の投げ縄切り取り。
+  const [volumeCut, setVolumeCut] = useState<VolumeCutController | null>(null);
+  const volumeCutRef = useRef<VolumeCutController | null>(null);
+  const [volumeCutOn, setVolumeCutOn] = useState(false);
+  const volumeCutState = useVolumeCutState(volumeCut);
   // 3D 計測（ルーラー）モード。
   const [measureMode, setMeasureMode] = useState(false);
   // 目印（2D の点の ROI）。座標系が分からない・連結ボリュームでは文脈を持たない。
@@ -297,24 +318,28 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     setPointMode(false);
     setMeasureMode(false);
     setEndoPathMode(false);
+    setVolumeCutOn(false);
     setCutTargetId(id);
   }, []);
   const togglePoint = useCallback(() => {
     setCutTargetId(null);
     setEndoPathMode(false);
     setMeasureMode(false);
+    setVolumeCutOn(false);
     setPointMode((v) => !v);
   }, []);
   const toggleMeasure = useCallback(() => {
     setPointMode(false);
     setCutTargetId(null);
     setEndoPathMode(false);
+    setVolumeCutOn(false);
     setMeasureMode((v) => !v);
   }, []);
   const toggleEndoPath = useCallback(() => {
     setPointMode(false);
     setCutTargetId(null);
     setMeasureMode(false);
+    setVolumeCutOn(false);
     setEndoPathMode((v) => !v);
   }, []);
   const analyzeCenterline = useCallback((id: string, name: string) => {
@@ -322,8 +347,18 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     setMeasureMode(false);
     setEndoPathMode(false);
     setCutTargetId(null);
+    setVolumeCutOn(false);
     setAnalyzeTarget({ id, name });
   }, []);
+
+  // 最小値投影では切った所に最大値を書く（最小値のままだと切った所が投影に残る）。
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !volumeCut) return;
+    const sync = () => volumeCut.setFill(mode === "MINIP" ? "max" : "min");
+    sync();
+    return view.onStateChanged(sync);
+  }, [mode, volumeCut]);
 
   const mode2 = status?.mode === "standalone" ? "standalone" : "web";
 
@@ -578,6 +613,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         width: wl.width,
       });
       viewRef.current = view;
+      const ctl = createVolumeCut(view, volId, () => calScaleRef.current);
+      volumeCutRef.current = ctl;
+      setVolumeCut(ctl);
       // 背景色（環境設定）。読めなければ黒のまま。設定を変えたら開き直すと反映する（2D と同じ）。
       fetchSettings()
         .then((m) => {
@@ -607,7 +645,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         setSurfaceValueSource(() => {
           const g = geomFromImageData(view.getSceneParts().imageData);
           const sc = view.getSceneParts().imageData?.getPointData?.()?.getScalars?.();
-          const data = sc?.getData?.() as ArrayLike<number> | undefined;
+          // 色分けは切る前の値で。
+          const data = (volumeCutRef.current?.uncutData() ?? sc?.getData?.()) as ArrayLike<number> | undefined;
           return g && data ? { scalars: data, geom: g, unit: legendUnitRef.current } : null;
         });
         view.subscribeClip((extent) => updateClip(extent));
@@ -698,6 +737,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       wlDefaultRef.current = { center: wlDefaultRef.current.center * ratio, width: wlDefaultRef.current.width * ratio };
       calScaleRef.current = newScale;
       appliedCalRef.current = nextCal;
+      volumeCutRef.current?.refill();
       setCalNote(nextCal ? nextCal.unit : "");
       setLegendUnitText(nextCal?.unit ?? baseLegendUnitRef.current);
       if (droppedLut) {
@@ -1218,6 +1258,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               quality={renderQuality}
               gpuMemoryMb={gpuMemoryMb}
               onCancel={() => setPathTraceOn(false)}
+              dataVersion={volumeCutState?.version}
             />
           )}
           {phase === "ready" && viewRef.current && (
@@ -1239,6 +1280,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               targetId={cutTargetId}
               onDone={() => setCutTargetId(null)}
             />
+          )}
+          {phase === "ready" && viewRef.current && volumeCut && volumeCutOn && volumeCuttable(mode) && (
+            <Viewer3DCutOverlay view={viewRef.current} volume={volumeCut} onDone={() => setVolumeCutOn(false)} />
           )}
           {phase === "ready" && viewRef.current && analyzeTarget && volumeId && seriesRef.current && (
             <CenterlineDialog
@@ -1417,6 +1461,20 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 {clipOn ? t("viewer3d.clipOnBtn") : t("viewer3d.clipOffBtn")}
               </button>
               {clipOn && <div style={hint}>{t("viewer3d.clipDragHint")}</div>}
+              {volumeCut && (
+                <Viewer3DVolumeCutPanel
+                  controller={volumeCut}
+                  usable={volumeCuttable(mode)}
+                  active={volumeCutOn}
+                  onToggle={() => {
+                    setPointMode(false);
+                    setMeasureMode(false);
+                    setEndoPathMode(false);
+                    setCutTargetId(null);
+                    setVolumeCutOn((v) => !v);
+                  }}
+                />
+              )}
             </div>
 
             {pluginView?.view.clipPlanes && pluginView.view.clipPlanes.length > 0 && (
