@@ -58,7 +58,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -206,6 +206,24 @@ const TOOLS = [
     description: `左ボタンのツールを選ぶ（表示・計測表示用のツールだけ）。${CONTROL_NOTE}`,
     inputSchema: obj({ tool: oneOf("ツール名", DISPLAY_TOOLS) }, ["tool"]),
   },
+  { name: "get_3d_state", effect: "read", via: "viewer", viewerKind: "get3dState", description: "開いている 3D ビューアの状態: ボリュームの範囲 boundsMm（患者座標 LPS の [L の最小・最大, P, S]・mm）、表示モード、切り取りの回数・消えたボクセル数・体積。3D ビューアは利用者が開く。", inputSchema: obj({}) },
+  {
+    name: "cut_3d_volume",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "cut3d",
+    description: "3D ビューアのボリュームを、多角形の形に奥まで抜いて切り取る（表示だけ。元の画像は変わらず、undo_3d_cut で戻せる）。axis は抜く向き（LR=左右、AP=前後、SI=頭尾）。polygon は残り 2 軸の患者座標 LPS（mm）の点列で、LR は [P, S]、AP は [L, S]、SI は [L, P]。mode は inside=内側を消す、outside=内側だけ残す。範囲は get_3d_state の boundsMm を参照。",
+    inputSchema: obj(
+      {
+        axis: oneOf("抜く向き", ["LR", "AP", "SI"]),
+        polygon: { type: "array", description: "多角形の点（3〜200 点。各点は残り 2 軸の mm）", minItems: 3, maxItems: 200, items: { type: "array", minItems: 2, maxItems: 2, items: { type: "number", minimum: -100000, maximum: 100000 } } },
+        mode: oneOf("切り方", ["inside", "outside"]),
+      },
+      ["axis", "polygon", "mode"],
+    ),
+  },
+  { name: "undo_3d_cut", effect: "control", via: "viewer", viewerKind: "undo3d", description: "3D ビューアの直近の操作がボリュームの切り取り（または全部戻す）なら、1 つ戻す。そうでなければ nothing-to-undo。", inputSchema: obj({}) },
+  { name: "reset_3d_cuts", effect: "control", via: "viewer", viewerKind: "reset3d", description: "3D ビューアのボリュームの切り取りをすべて戻す。", inputSchema: obj({}) },
   {
     name: "undo_viewer_action",
     effect: "control",
@@ -381,6 +399,7 @@ function buildRequest(name, args, { projector, prefs }) {
       return { viewer: { kind: "action", id: tool.viewerAction, params: { ...a } } };
     }
     if (tool.viewerKind === "captureView") return { viewer: { kind: "captureView", withRoi: a.withRoi === true, crop: a.crop === true } };
+    if (tool.viewerKind === "cut3d") return { viewer: { kind: "cut3d", params: { ...a } } };
     return { viewer: { kind: tool.viewerKind } };
   }
   const uid = (kind, v) => projector.resolve(kind, v);

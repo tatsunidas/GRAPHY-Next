@@ -84,6 +84,8 @@ import { ViewInfoOverlay } from "./ViewInfoOverlay";
 import { fetchLutData } from "../api";
 import { createVolumeCut, useVolumeCutState, Viewer3DVolumeCutPanel, volumeCuttable } from "./Viewer3DVolumeCutPanel";
 import type { VolumeCutController } from "./volumeCutController";
+import { executeVolumeCutCommand } from "./volumeCutCommands";
+import { desktop } from "../desktopBridge";
 import { attachSceneRenderer, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource } from "./scene3d";
 import { applyPluginSurfaces } from "./pluginSurfaceScene";
 import { subscribePluginSurfaces } from "./pluginSurfaceStore";
@@ -349,6 +351,19 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     setCutTargetId(null);
     setVolumeCutOn(false);
     setAnalyzeTarget({ id, name });
+  }, []);
+
+  // 外部（main の中継）からの切り取り。画面の操作と同じ入口（VolumeCutController）を使う。
+  useEffect(() => {
+    const d = desktop();
+    if (!d?.onViewerCmd || !d.viewerCmdResult) return;
+    return d.onViewerCmd((cmd) => {
+      const image = viewRef.current?.getSceneParts().imageData;
+      const deps = { controller: volumeCutRef.current, geom: image ? geomFromImageData(image) : null, mode: modeRef.current };
+      void executeVolumeCutCommand(deps, cmd)
+        .catch(() => ({ ok: false, error: "viewer-failed" }))
+        .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+    });
   }, []);
 
   // 最小値投影では切った所に最大値を書く（最小値のままだと切った所が投影に残る）。

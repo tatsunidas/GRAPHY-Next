@@ -8,7 +8,7 @@
  * <p>表示用の画素の配列だけを書き換える。元の値はキャッシュ側から読み、校正の倍率を掛けて戻す。
  * 切った所には元の値域の端を書く（既定は最小値。最小値投影のときは最大値）。
  */
-import { record } from "./undoStore";
+import { getUndoSnapshot, record, undo } from "./undoStore";
 import { makeLassoTest, type CutMode, type ScreenMap } from "./volumeCut";
 import { fillRuns, restoreRuns, runsVoxels, VolumeSculpt, type Runs } from "./volumeSculpt";
 
@@ -40,6 +40,9 @@ export interface VolumeCutState {
 }
 
 export type CutFill = "min" | "max";
+
+/** 履歴の見出し。ROI のカットなど、ほかの操作と区別できる名前にする。 */
+const LABEL = { inside: "Volume cut (inside)", outside: "Volume cut (outside)", reset: "Volume cuts reset" } as const;
 
 export class VolumeCutController {
   private sculpt: VolumeSculpt;
@@ -89,7 +92,7 @@ export class VolumeCutController {
       const n = runsVoxels(runs);
       if (n === 0) return 0;
       this.apply(runs, true, 1);
-      record({ label: `Cut ${mode}`, undo: () => this.apply(runs, false, -1), redo: () => this.apply(runs, true, 1) });
+      record({ label: LABEL[mode], undo: () => this.apply(runs, false, -1), redo: () => this.apply(runs, true, 1) });
       return n;
     } finally {
       this.publish({ progress: null });
@@ -102,7 +105,15 @@ export class VolumeCutController {
     const runs = this.sculpt.removedRuns();
     const cuts = this.state.cuts;
     this.apply(runs, false, -cuts);
-    record({ label: "Reset cuts", undo: () => this.apply(runs, true, cuts), redo: () => this.apply(runs, false, -cuts) });
+    record({ label: LABEL.reset, undo: () => this.apply(runs, true, cuts), redo: () => this.apply(runs, false, -cuts) });
+  }
+
+  /** 直近の操作がボリュームの切り取り（またはすべて戻す）のときだけ、1 手戻す。 */
+  undoLast(): boolean {
+    const label = getUndoSnapshot().undoLabel;
+    if (this.state.progress !== null || !Object.values(LABEL).some((l) => l === label)) return false;
+    undo();
+    return true;
   }
 
   setFill(fill: CutFill): void {
