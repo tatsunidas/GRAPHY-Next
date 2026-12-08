@@ -18,7 +18,7 @@ function volume(cols: number, rows: number, z: number[], on: (x: number, y: numb
 const MARGIN = 8;
 
 /** 総当たりの膨張・収縮。画像の外（余白 MARGIN 点ぶん）は背景。 */
-function brute(src: MorphInput, op: MorphOp, dim: MorphDim, r: number): Uint8Array {
+function brute(src: MorphInput, op: Exclude<MorphOp, "hull">, dim: MorphDim, r: number): Uint8Array {
   const { cols, rows, depth } = src;
   const z = src.zPositions as number[];
   const sorted = [...z].sort((a, b) => a - b);

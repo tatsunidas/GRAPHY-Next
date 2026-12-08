@@ -91,3 +91,30 @@ describe("MorphologyDialog", () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 });
+
+describe("MorphologyDialog: 凸包", () => {
+  const choose = (value: string) => {
+    const select = el<HTMLSelectElement>("morph-op")!;
+    act(() => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  };
+
+  it("has no radius, and remembers the per-object checkbox", async () => {
+    localStorage.removeItem("graphy.morph.hullPerObject");
+    await open();
+    expect(el("morph-hull-per-object")).toBeNull();
+    choose("hull");
+    expect(el("morph-radius")).toBeNull();
+    expect(el<HTMLInputElement>("morph-hull-per-object")!.checked).toBe(false);
+    await click("morph-run");
+    expect(runMorph.mock.calls[0][1]).toMatchObject({ op: "hull", dim: "3d", perObject: false });
+    await click("morph-hull-per-object");
+    act(() => root.unmount());
+    root = createRoot(host);
+    await open();
+    choose("hull");
+    expect(el<HTMLInputElement>("morph-hull-per-object")!.checked).toBe(true);
+    await click("morph-run");
+    expect(runMorph.mock.calls[1][1]).toMatchObject({ perObject: true });
+    localStorage.removeItem("graphy.morph.hullPerObject");
+  });
+});
