@@ -261,6 +261,129 @@ try {
   check(restored.includes(expDil), "膨張の結果が残っている", restored);
   check(restored.filter((c) => c === expEro).length === 2, "収縮の結果と、上書きした元が残っている", restored);
   await v.screenshot({ path: path.join(OUT, "05-restored.png") });
+  // 6. 塗りと面の図形をまとめて。図形の画素は、患者座標の矩形に画素中心が入るかで数える（アプリの画素化と別）。
+  const origin = JSON.parse(execFileSync("python3", ["-c",
+    "import sys,json,pathlib,pydicom;d=[pydicom.dcmread(p) for p in pathlib.Path(sys.argv[1]).rglob('*') if p.is_file() and p.suffix!='.json'];print(json.dumps(min((list(map(float,x.ImagePositionPatient)) for x in d),key=lambda q:q[2])))",
+    CASE]).toString()) as number[];
+  type World = { uid: string; tool: string; points: number[][] };
+  const world = async (): Promise<World[]> => (await v.evaluate("window.__graphyDebug.getAnnotationWorldPoints()")) as World[];
+  const box = (await v.locator('[data-testid="viewer2d-canvas-host"] canvas').first().boundingBox())!;
+  const at = (fx: number, fy: number) => ({ x: box.x + box.width * fx, y: box.y + box.height * fy });
+  const draw = async (label: RegExp, z: number, a: { x: number; y: number }, b: { x: number; y: number }) => {
+    await v.getByTestId("dim-slider-z").fill(String(z));
+    await v.waitForTimeout(900);
+    await v.getByTestId("viewer2d-menu-roi").click();
+    await v.getByRole("button", { name: label }).first().click();
+    await v.mouse.move(a.x, a.y);
+    await v.mouse.down();
+    await v.mouse.move(b.x, b.y, { steps: 8 });
+    await v.mouse.up();
+    await v.waitForTimeout(900);
+  };
+  await draw(/矩形 ROI/, 5, at(0.4, 0.4), at(0.48, 0.503));
+  await draw(/矩形 ROI/, 15, at(0.46, 0.55), at(0.56, 0.62));
+  const rects = (await world()).filter((a) => a.tool === "RectangleROI");
+  check(rects.length === 2, "矩形を 2 つ描けた", rects.length);
+  const voxels = new Set<string>();
+  const slicesOfRects: number[] = [];
+  for (const r of rects) {
+    const xs = r.points.map((q) => (q[0] - origin[0]) / COL), ys = r.points.map((q) => (q[1] - origin[1]) / ROW);
+    const k = Math.round((r.points[0][2] - origin[2]) / DZ);
+    slicesOfRects.push(k);
+    // 辺が画素の中心に乗ると、期待値の数え方が境界の扱いに依存する。乗っていないことを確かめる。
+    check([...xs, ...ys].every((u) => Math.abs(u - Math.round(u)) > 0.01), "矩形の辺は画素の中心に乗っていない", { xs, ys });
+    for (let y = Math.ceil(Math.min(...ys)); y <= Math.floor(Math.max(...ys)); y++)
+      for (let x = Math.ceil(Math.min(...xs)); x <= Math.floor(Math.max(...xs)); x++) voxels.add(`${k},${y},${x}`);
+  }
+  check(new Set(slicesOfRects).size === 2 && voxels.size > 100, "2 つは別のスライスで、画素がある", { slicesOfRects, n: voxels.size });
+  const inEroded = (k: number, y: number, x: number) => BOXES.some((b) => k >= b.k[0] && k <= b.k[1] && y >= b.y[0] && y <= b.y[1] && x >= b.x[0] && x <= b.x[1]
+    && Math.min((x - b.x[0] + 1) * COL, (b.x[1] - x + 1) * COL, (y - b.y[0] + 1) * ROW, (b.y[1] - y + 1) * ROW) > 2);
+  const expUnion = expEro + [...voxels].filter((s) => !inEroded(...(s.split(",").map(Number) as [number, number, number]))).length;
+
+  const shapeRows = v.locator('[data-testid="roi-row"][data-kind="shape"]');
+  const pick = async (paintedRow: number | null, shapes: boolean) => {
+    for (let j = 0; j < (await rows(v).count()); j++) await rows(v).nth(j).getByTestId("roi-row-select").setChecked(j === paintedRow);
+    for (let j = 0; j < (await shapeRows.count()); j++) await shapeRows.nth(j).getByTestId("roi-row-select").setChecked(shapes);
+  };
+  const open = async () => {
+    await v.getByTestId("roi-mgr-morph").click();
+    await v.getByTestId("morph-dialog").waitFor();
+    await v.waitForTimeout(1_500);
+  };
+  let src = -1;
+  for (let i = 0; i < (await rows(v).count()) && src < 0; i++) if ((await activate(v, i)) === expEro) src = i;
+  check(src >= 0, "元に使う塗りがある", src);
+  const painted0 = await rows(v).count();
+  await pick(src, true);
+  await open();
+  check(/塗り 1 件・図形 2 件/.test(await v.getByTestId("morph-inputs").innerText()), "対象の内訳が出る", await v.getByTestId("morph-inputs").innerText());
+  check((await v.getByTestId("morph-out-overwrite").count()) === 0 && (await v.getByTestId("morph-out-new").isChecked()), "複数では上書きは無く、既定は新規");
+  await v.screenshot({ path: path.join(OUT, "09-multi-dialog.png") });
+  await v.getByTestId("morph-op").selectOption("fill");
+  await runAndRead(v);
+  await v.getByTestId("morph-close").click();
+  check((await total1(v)) === expUnion, `塗り＋矩形 2 つの和 = ${expUnion} 画素`, await total1(v));
+  check((await rows(v).count()) === painted0 + 1 && (await shapeRows.count()) === 2, "元は残り、結果が 1 件増える");
+
+  // 矩形だけの凸包 3D。期待値は scikit-image。
+  const expHull = Number(execFileSync("python3", ["-c",
+    "import sys,json,numpy as np;from skimage.morphology import convex_hull_image as h;a=np.zeros((40,112,128),bool)\nfor k,y,x in json.loads(sys.argv[1]): a[k,y,x]=True\nprint(int(h(a).sum()))",
+    JSON.stringify([...voxels].map((s) => s.split(",").map(Number)))]).toString());
+  await pick(null, true);
+  await open();
+  await v.getByTestId("morph-op").selectOption("hull");
+  await v.getByTestId("morph-dim-3d").check();
+  await v.getByTestId("morph-hull-per-object").setChecked(false);
+  await runAndRead(v);
+  await v.getByTestId("morph-close").click();
+  check(expHull > voxels.size && (await total1(v)) === expHull, `矩形 2 つの凸包 3D = ${expHull} 画素（間も埋まる、元 ${voxels.size}）`, await total1(v));
+  await v.getByTestId("dim-slider-z").fill("10");
+  await v.waitForTimeout(1_200);
+  await v.screenshot({ path: path.join(OUT, "10-hull-between.png") });
+
+  // 置き換え: 確認の前は何も変わらず、承諾で元が消える。
+  const painted1 = await rows(v).count();
+  await pick(src, true);
+  await open();
+  await v.getByTestId("morph-op").selectOption("fill");
+  await v.getByTestId("morph-out-replace").check();
+  await v.getByTestId("morph-run").click();
+  await v.getByTestId("morph-confirm").waitFor();
+  await v.getByTestId("morph-close").click();
+  check((await rows(v).count()) === painted1 && (await shapeRows.count()) === 2, "確認で閉じると何も変わらない");
+  await pick(src, true);
+  await open();
+  await v.getByTestId("morph-op").selectOption("fill");
+  await v.getByTestId("morph-out-replace").check();
+  await v.getByTestId("morph-run").click();
+  await runAndRead(v, "morph-confirm");
+  await v.getByTestId("morph-close").click();
+  check((await total1(v)) === expUnion, `置き換えの結果 = ${expUnion} 画素`, await total1(v));
+  check((await rows(v).count()) === painted1 && (await shapeRows.count()) === 0, "元の塗り・矩形が消え、結果 1 件になる", { painted: await rows(v).count(), shapes: await shapeRows.count() });
+  await v.screenshot({ path: path.join(OUT, "11-replaced.png") });
+  await v.waitForTimeout(3_000);
+  await v.close();
+  v = await openViewer(driver, main);
+  await openRoiManager(v);
+  await v.waitForTimeout(5_000);
+  const kept: number[] = [];
+  for (let i = 0; i < (await rows(v).count()); i++) kept.push(await activate(v, i));
+  check(kept.length === painted1 && kept.filter((c) => c === expEro).length === 1 && kept.filter((c) => c === expUnion).length === 2
+    && (await v.locator('[data-testid="roi-row"][data-kind="shape"]').count()) === 0, "開き直しても置き換わったまま", kept);
+
+  // 点の ROI を混ぜると押せない
+  await v.getByTestId("viewer2d-menu-roi").click();
+  await v.getByRole("button", { name: /^点 ROI/ }).first().click();
+  const box2 = (await v.locator('[data-testid="viewer2d-canvas-host"] canvas').first().boundingBox())!;
+  await v.mouse.click(box2.x + box2.width * 0.5, box2.y + box2.height * 0.5);
+  await v.waitForTimeout(1_500);
+  // 描いた点 ROI は自動で選択されるので、先に外す。
+  const point = v.locator('[data-testid="roi-row"][data-kind="shape"]').first().getByTestId("roi-row-select");
+  await point.setChecked(false);
+  await rows(v).first().getByTestId("roi-row-select").setChecked(true);
+  check(await v.getByTestId("roi-mgr-morph").isEnabled(), "塗りだけなら押せる");
+  await point.setChecked(true);
+  check(await v.getByTestId("roi-mgr-morph").isDisabled(), "点の ROI を混ぜると押せない");
   console.log("未達: Windows・macOS、実データ、不等間隔・傾斜の実画像（単体テストのみ）");
 } finally {
   const failed = summary();
