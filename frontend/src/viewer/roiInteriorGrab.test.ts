@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { LengthTool, RectangleROITool } from "@cornerstonejs/tools";
-import { spansPatients, groupMembers, interiorHit, installInteriorGrab, isInsideClosedRoi, pointInPolygon, shiftAnnotation } from "./roiInteriorGrab";
+import { spansPatients, groupMembers, interiorHit, installInteriorGrab, isInsideClosedRoi, pointInPolygon, shiftAnnotation, getFreeLineDragMode, setFreeLineDragMode, isOpenFreehandLine } from "./roiInteriorGrab";
 import { CONTOUR_TOOL_NAMES, FreehandRoiTool } from "./roiContourTools";
 
 // world の x,y をそのまま canvas とみなす（z は捨てる）。
@@ -212,5 +212,19 @@ describe("両端が輪郭と同じ点の開いた線の平行移動", () => {
     const a = { data: { contour: { polyline, closed: false }, handles: { points: [polyline[0], polyline[2]] } } };
     shiftAnnotation(a, [1, 2, 0]);
     expect(polyline).toEqual([[1, 2, 0], [6, 7, 0], [11, 2, 0]]);
+  });
+});
+
+describe("フリーラインの線のドラッグの扱い", () => {
+  it("既定は描き直し。移動に切り替えて戻せる", () => {
+    expect(getFreeLineDragMode()).toBe("redraw");
+    setFreeLineDragMode("move");
+    expect(getFreeLineDragMode()).toBe("move");
+    setFreeLineDragMode("redraw");
+  });
+  it("対象は開いたフリーハンドだけ（閉じた輪郭・折れ線は含めない）", () => {
+    expect(isOpenFreehandLine({ data: { contour: { closed: false, polyline: [] } } })).toBe(true);
+    expect(isOpenFreehandLine({ data: { contour: { closed: true, polyline: [] } } })).toBe(false);
+    expect(isOpenFreehandLine({ data: { spline: {}, contour: { closed: false, polyline: [] } } })).toBe(false);
   });
 });
