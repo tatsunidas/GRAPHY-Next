@@ -25,6 +25,7 @@ def main():
     ap.add_argument("--n", type=int, default=160)
     ap.add_argument("--bg", type=float, default=-1000.0, help="背景の HU（既定 -1000＝空気）")
     ap.add_argument("--patient-id", default="PH-SPH")
+    ap.add_argument("--modality", default="CT", help="Modality タグ（既定 CT。MR などの分岐の検査用）")
     a = ap.parse_args()
     spheres = json.loads(a.spheres)
     n = a.n
@@ -57,7 +58,7 @@ def main():
         ds.SeriesInstanceUID = series_uid
         ds.SeriesNumber = 1
         ds.SeriesDescription = "Spheres"
-        ds.Modality = "CT"
+        ds.Modality = a.modality
         ds.ImageType = ["ORIGINAL", "PRIMARY", "AXIAL"]
         ds.FrameOfReferenceUID = for_uid
         ds.InstanceNumber = k + 1

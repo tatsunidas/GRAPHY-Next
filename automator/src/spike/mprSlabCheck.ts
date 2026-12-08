@@ -49,8 +49,8 @@ function ok(cond: boolean, id: string, label: string, measured?: unknown): void 
 const info = (s: string) => console.log(`  ${s}`);
 
 // ───────── ファントム ─────────
-function makePhantom(): string {
-  const dir = path.join(OUT_DIR, "phantom");
+function makePhantom(modality = "CT"): string {
+  const dir = path.join(OUT_DIR, modality === "CT" ? "phantom" : `phantom-${modality}`);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
   // 面内 (−30,−30) に明るい球、(+30,+30) に暗い球。法線方向 +6 mm。軸位は z、冠状は y、矢状は x が法線。
@@ -63,7 +63,7 @@ function makePhantom(): string {
     { c: [-30, 0, 30], r: 3, v: 1000 }, { c: [30, 0, -30], r: 3, v: -1000 }, // 冠状
     { c: [0, 30, -30], r: 3, v: 1000 }, { c: [0, -30, 30], r: 3, v: -1000 }, // 矢状
   ];
-  const r = spawnSync(process.env.GRAPHY_TEST_PYTHON ?? "python3", ["-I", path.join(AUTOMATOR_ROOT, "scripts", "make-sphere-ct-phantom.py"), dir, "--spheres", JSON.stringify(spheres), "--n", "121", "--bg", "0", "--patient-id", `PH-SLAB-${Date.now() % 100000}`], { encoding: "utf8" });
+  const r = spawnSync(process.env.GRAPHY_TEST_PYTHON ?? "python3", ["-I", path.join(AUTOMATOR_ROOT, "scripts", "make-sphere-ct-phantom.py"), dir, "--spheres", JSON.stringify(spheres), "--n", "121", "--bg", "0", "--patient-id", `PH-SLAB-${Date.now() % 100000}`, "--modality", modality], { encoding: "utf8" });
   if (r.status !== 0) throw new Error(`ファントム生成に失敗: ${r.stderr}`);
   return dir;
 }
@@ -112,9 +112,9 @@ async function snap(page: Page, name: string): Promise<void> {
 }
 
 /** OFF の画像から、中心面上の球（明＝輝度>200、暗＝輝度<55）の位置を検出する。画像の矩形（背景の灰色）の内側だけを見る。 */
-async function findCenterSpheres(page: Page, idx: number): Promise<{ bright: [number, number] | null; dark: [number, number] | null; rect: number[] }> {
+async function findCenterSpheres(page: Page, idx: number, snapName = "off"): Promise<{ bright: [number, number] | null; dark: [number, number] | null; rect: number[] }> {
   return (await page.evaluate(`(function(){
-    var A=window.__snaps["off:"+${idx}]; var W=A.W,H=A.H;
+    var A=window.__snaps[${JSON.stringify(snapName)}+":"+${idx}]; var W=A.W,H=A.H;
     var rc=new Float32Array(H), cc=new Float32Array(W);
     for(var p=0;p<W*H;p++){ if(A.lum[p]>=120&&A.lum[p]<=136){var x=p%W,y=(p-x)/W; rc[y]++; cc[x]++;} }
     var mr=0,mc=0; for(var y=0;y<H;y++) if(rc[y]>mr)mr=rc[y]; for(var x=0;x<W;x++) if(cc[x]>mc)mc=cc[x];
@@ -164,6 +164,12 @@ async function diff(page: Page, a: string, b: string, idx: number): Promise<Diff
   })()`)) as Diff | null;
   if (!r) throw new Error(`diff: ${a} と ${b} の ${idx} 番の画像の大きさが違う、または撮れていない`);
   return r;
+}
+
+/** 2 枚の輝度の差の絶対値の平均（全画素）。W/L のような小さな一様の変化を、画素数のしきい値では見落とさないために使う。 */
+async function meanAbs(page: Page, a: string, b: string, idx: number): Promise<number> {
+  return (await page.evaluate(`(function(){var A=window.__snaps[${JSON.stringify(a)}+":"+${idx}],B=window.__snaps[${JSON.stringify(b)}+":"+${idx}];
+    var s=0;for(var p=0;p<A.lum.length;p++)s+=Math.abs(B.lum[p]-A.lum[p]);return s/A.lum.length;})()`)) as number;
 }
 
 // ───────── 操作 ─────────
@@ -356,7 +362,173 @@ async function main(): Promise<void> {
       const th = await diff(mpr, "vr10", "vr20", i);
       ok(th.changed >= 20, `vr-thick:${p}`, `${p}: 厚み 10→20 mm で画素が変わる（${th.changed} 画素）`, th.changed);
     }
+
+    // ── 画面の操作だけで VR を通す（新しいページ。検査口で触った状態を持ち込まない）
     await mpr.close().catch(() => {});
+    styleAdded = false;
+    const u = await openMpr(mainPage);
+    console.log("\n[5] 画面の操作だけで VR（既定のプリセット・陰影のまま）");
+    const setMask = async (name: string) => {
+      const m: number[][][] = [];
+      for (let i = 0; i < 3; i++) {
+        const c = await findCenterSpheres(u, i, name);
+        m.push([c.bright, c.dark].filter((q): q is [number, number] => q !== null).map((q) => [q[0], q[1], i === 0 ? 100 : 28]));
+      }
+      await u.evaluate(`window.__mask=${JSON.stringify(m)}`);
+      info(`マスク（${name}）: ${JSON.stringify(m)}`);
+    };
+    const proj = u.getByTestId("mpr-slab-projection");
+    await uiSlab(u, "OFF");
+    await snap(u, "u-off");
+    await setMask("u-off");
+    await uiSlab(u, "MIP", 20);
+    await snap(u, "u-mip20");
+    await uiSlab(u, "MIP", 10);
+    await snap(u, "u-mip10");
+    await uiSlab(u, "OFF");
+    await snap(u, "u-off-b");
+    for (let i = 0; i < 3; i++) {
+      const d = await diff(u, "u-off", "u-off-b", i);
+      ok(d.changed <= 5, `u-base:${PLANES[i]}`, `${PLANES[i]}: OFF→MIP→OFF で元の画像に戻る（変化 ${d.changed} 画素）`, d);
+    }
+    const box = (await u.getByTestId("mpr-viewport").nth(0).boundingBox())!;
+    const drag = async () => {
+      await u.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await u.mouse.down({ button: "right" });
+      await u.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2 - 80, { steps: 12 });
+      await u.mouse.up({ button: "right" });
+      await u.waitForTimeout(1200);
+    };
+    // 正例: VR を使う前の OFF で、右ドラッグの W/L が効く（以降の「効かない」「効く」の前提）
+    const voi0 = await (async () => (await u.evaluate(`window.__graphyDebug?.getMprSlabStateForTest()`)) as { voiLower: number | null }[])();
+    await drag();
+    const voi1 = (await u.evaluate(`window.__graphyDebug?.getMprSlabStateForTest()`)) as { voiLower: number | null }[];
+    ok(voi0[0].voiLower !== null && voi0[0].voiLower !== voi1[0].voiLower, "u-voi-moves-before", "OFF の右ドラッグで窓（voiRange）が動く（VR 中に動かないことの前提）", { voi0, voi1 });
+    await snap(u, "u-off-wl0");
+    const pw0 = await meanAbs(u, "u-off", "u-off-wl0", 0);
+    ok(pw0 >= 0.5, "u-wl-works-before", `OFF で右ドラッグの W/L が効く（軸位面の輝度の平均変化 ${pw0.toFixed(2)}）`, pw0);
+    await u.locator('select:has(option[value="default"])').first().selectOption("default");
+    await u.waitForTimeout(1500);
+    await snap(u, "u-off-wlreset");
+    for (let i = 0; i < 3; i++) {
+      const r = await diff(u, "u-off", "u-off-wlreset", i);
+      ok(r.changed <= 5, `u-wl-reset:${PLANES[i]}`, `${PLANES[i]}: W/L プリセット「既定」で OFF の画像へ戻る（変化 ${r.changed} 画素）`, r.changed);
+    }
+    const vrOpt = u.getByTestId("mpr-slab-vr-option");
+    ok(await vrOpt.isEnabled(), "u-vr-enabled", "CT では VR の項目が選べる", null);
+    ok((await u.getByTestId("mpr-slab-vr-preset").count()) === 0, "u-vr-hidden", "VR 以外ではプリセット・陰影が出ていない", null);
+    await proj.selectOption("VR");
+    await u.waitForTimeout(1500);
+    ok(await u.getByTestId("mpr-slab-vr-preset").isVisible(), "u-vr-preset-visible", "VR を選ぶとプリセット select が出る", null);
+    ok((await u.getByTestId("mpr-slab-vr-preset").inputValue()) === "CT-Bone", "u-vr-default-preset", "既定のプリセットが骨（CT-Bone）", await u.getByTestId("mpr-slab-vr-preset").inputValue());
+    ok(await u.getByTestId("mpr-slab-vr-shade").isVisible(), "u-vr-shade-visible", "陰影のチェックが出る", null);
+    ok(await u.getByTestId("mpr-slab-vr-wl-locked").isVisible(), "u-vr-lock-note", "W/L ロックの理由が出る", null);
+    ok(await u.locator('select:has(option[value="default"])').first().isDisabled(), "u-vr-wlpreset-disabled", "VR 中は W/L プリセットの select が無効", null);
+    await snap(u, "u-vr");
+    for (let i = 0; i < 3; i++) {
+      const p: Plane = PLANES[i];
+      const vr = await diff(u, "u-off", "u-vr", i);
+      ok(vr.nonBlack > 0.001, `u-vr-drawn:${p}`, `${p}: VR が描かれている（非黒 ${(vr.nonBlack * 100).toFixed(1)}%）`, vr.nonBlack);
+      const mp = await diff(u, "u-mip10", "u-vr", i);
+      ok(mp.changed >= 20, `u-vr-vs-mip:${p}`, `${p}: VR の画素が MIP と違う（${mp.changed} 画素）`, mp.changed);
+    }
+    // 陰影・厚み・プリセット
+    await u.getByTestId("mpr-slab-vr-shade").click();
+    await u.waitForTimeout(1200);
+    await snap(u, "u-vr-shadeflip");
+    await u.getByTestId("mpr-slab-vr-shade").click();
+    await u.waitForTimeout(1200);
+    await snap(u, "u-vr-shadeback");
+    await u.getByTestId("mpr-slab-thickness").selectOption("20");
+    await u.waitForTimeout(1500);
+    await snap(u, "u-vr20");
+    await u.getByTestId("mpr-slab-vr-preset").selectOption("CT-Soft-Tissue");
+    await u.waitForTimeout(1500);
+    await snap(u, "u-vr20-soft");
+    for (let i = 0; i < 3; i++) {
+      const p: Plane = PLANES[i];
+      const sh = await diff(u, "u-vr", "u-vr-shadeflip", i);
+      ok(sh.changed >= 20, `u-vr-shade:${p}`, `${p}: 陰影の ON/OFF で画素が変わる（${sh.changed} 画素）`, sh.changed);
+      const sb = await diff(u, "u-vr", "u-vr-shadeback", i);
+      ok(sb.changed <= 5, `u-vr-shade-back:${p}`, `${p}: 陰影を戻すと元の画素に戻る（変化 ${sb.changed} 画素）`, sb.changed);
+      const th = await diff(u, "u-vr", "u-vr20", i);
+      ok(th.changed >= 20, `u-vr-thick:${p}`, `${p}: 厚み 5→20 mm で画素が変わる（${th.changed} 画素）`, th.changed);
+      const ps = await diff(u, "u-vr20", "u-vr20-soft", i);
+      ok(ps.changed >= 20, `u-vr-preset:${p}`, `${p}: プリセット変更で画素が変わる（${ps.changed} 画素）`, ps.changed);
+    }
+    await u.getByTestId("mpr-slab-vr-preset").selectOption("CT-Bone");
+    await u.waitForTimeout(1500);
+    await snap(u, "u-vr20-bone");
+    // 色と球の位置（厚み 20 mm の骨プリセット。球は中心面から 6 mm なので 5 mm の VR には入らない）
+    for (let i = 0; i < 3; i++) {
+      const p: Plane = PLANES[i];
+      const vr = await diff(u, "u-off", "u-vr20-bone", i);
+      ok(vr.newChroma >= 20, `u-vr-chroma:${p}`, `${p}: VR で有彩色の画素が出る（${vr.newChroma} 画素）`, vr.newChroma);
+      const dm = await diff(u, "u-off", "u-mip20", i);
+      const c = await findCenterSpheres(u, i, "u-off");
+      if (dm.brightCx !== null && c.rect[0] >= 0) {
+        const sphere = await lumAt(u, "u-vr20-bone", i, dm.brightCx, dm.brightCy ?? 0);
+        const bg = await lumAt(u, "u-vr20-bone", i, c.rect[0] + 15, c.rect[1] + 15);
+        ok(Math.abs(sphere - bg) >= 20, `u-vr-sphere:${p}`, `${p}: VR で明球の位置が背景と区別できる（球 ${sphere.toFixed(0)}・背景 ${bg.toFixed(0)}）`, { sphere, bg });
+      } else ok(false, `u-vr-sphere:${p}`, `${p}: 明球の位置を MIP の差から得られた`, dm);
+    }
+    // W/L ロック（負例）: VR 中の右ドラッグで画素が変わらない
+    const voiOf = async () => (await u.evaluate(`window.__graphyDebug?.getMprSlabStateForTest()`)) as { voiLower: number | null; voiUpper: number | null }[];
+    const voiBefore = await voiOf();
+    await drag();
+    const voiAfter = await voiOf();
+    ok(voiBefore.length === 3 && voiBefore.every((v, i) => v.voiLower !== null && v.voiLower === voiAfter[i].voiLower && v.voiUpper === voiAfter[i].voiUpper), "u-vr-voi-locked", "VR 中の右ドラッグで、3 面の窓（voiRange）が変わらない", { voiBefore, voiAfter });
+    await snap(u, "u-vr20-wl");
+    for (let i = 0; i < 3; i++) {
+      const w = await meanAbs(u, "u-vr20-bone", "u-vr20-wl", i);
+      ok(w < 0.05, `u-vr-wl-lock:${PLANES[i]}`, `${PLANES[i]}: VR 中の右ドラッグ（W/L）で画素が変わらない（輝度の平均変化 ${w.toFixed(3)}）`, w);
+    }
+    // スライス送り（VR 中も効く）: 軸位面でホイール
+    await u.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (let k = 0; k < 15; k++) await u.mouse.wheel(0, 100);
+    await u.waitForTimeout(1500);
+    await snap(u, "u-vr20-scroll");
+    const sc = await diff(u, "u-vr20-wl", "u-vr20-scroll", 0);
+    ok(sc.changed >= 20, "u-vr-scroll", `VR 中もホイールでスライスが送れる（軸位面の画素 ${sc.changed} 変化）`, sc.changed);
+    for (let k = 0; k < 15; k++) await u.mouse.wheel(0, -100);
+    await u.waitForTimeout(1500);
+    // VR → MIP / OFF の戻し
+    await uiSlab(u, "MIP", 10);
+    await snap(u, "u-back-mip10");
+    ok(!(await u.locator('select:has(option[value="default"])').first().isDisabled()), "u-wl-reenabled", "VR を抜けると W/L プリセットの select が有効に戻る", null);
+    for (let i = 0; i < 3; i++) {
+      const r = await diff(u, "u-mip10", "u-back-mip10", i);
+      ok(r.changed <= 5, `u-vr-to-mip:${PLANES[i]}`, `${PLANES[i]}: VR→MIP で、VR の前の MIP と同じ画素（変化 ${r.changed} 画素）`, r.changed);
+    }
+    await uiSlab(u, "OFF");
+    await snap(u, "u-back-off");
+    for (let i = 0; i < 3; i++) {
+      const r = await diff(u, "u-off", "u-back-off", i);
+      ok(r.changed <= 5, `u-vr-to-off:${PLANES[i]}`, `${PLANES[i]}: VR→OFF で、VR の前の OFF と同じ画素（変化 ${r.changed} 画素）`, r.changed);
+    }
+    // W/L が VR を抜けた後に効く（正例）
+    await drag();
+    await snap(u, "u-off-wl");
+    const pw = await meanAbs(u, "u-back-off", "u-off-wl", 0);
+    ok(pw >= 0.5, "u-wl-works-after", `VR を抜けると右ドラッグの W/L が効く（軸位面の輝度の平均変化 ${pw.toFixed(2)}）`, pw);
+    await u.close().catch(() => {});
+
+    // ── CT 以外では VR が選べない
+    console.log("\n[6] MR では VR が選べない");
+    await resetDb(drv.ports.http);
+    const mrDir = makePhantom("MR");
+    const mrFiles = fs.readdirSync(mrDir).filter((f) => f.endsWith(".dcm")).sort().map((f) => path.join(mrDir, f));
+    const imp2 = await importPaths(drv.ports.http, mrFiles);
+    ok(imp2.imported === mrFiles.length && imp2.failed === 0, "mr-import", `MR ファントム ${mrFiles.length} 枚を取り込めた`, imp2);
+    for (let n = 1; n <= 3; n++) {
+      await mainPage.reload().catch(() => {});
+      try { await mainPage.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 40_000 }); break; } catch (e) { if (n === 3) throw e; }
+    }
+    await openFirstSeriesInViewer(mainPage, createStepRecorder());
+    const mr = await openMpr(mainPage);
+    const mrInfo = await mr.evaluate(`(function(){var o=document.querySelector('[data-testid="mpr-slab-vr-option"]');return o?{disabled:o.disabled,title:o.title}:null})()`);
+    ok((mrInfo as { disabled?: boolean } | null)?.disabled === true, "mr-vr-disabled", "MR では VR の項目が無効", mrInfo);
+    await mr.close().catch(() => {});
   } finally {
     await drv.stop().catch(() => {});
     fs.writeFileSync(path.join(OUT_DIR, NEG ? "results-neg.json" : "results.json"), JSON.stringify(items, null, 1));
