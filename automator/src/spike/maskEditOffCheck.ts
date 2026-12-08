@@ -125,13 +125,37 @@ try {
     return out;
   };
 
+  /** 移動しない 1 回の押下。 */
+  const click = async (fx: number, fy: number) => {
+    const b = await box();
+    await v.mouse.move(b.x + b.width * fx, b.y + b.height * fy);
+    await v.mouse.down();
+    await v.waitForTimeout(120);
+    await v.mouse.up();
+    await v.waitForTimeout(1_500);
+  };
   await gotoSlice(v, 12);
   await openRoiManager(v);
   await tool(/ROI ブラシ/);
   check((await rows(v).count()) === 0, "ブラシを選んだだけでは塗り ROI はできない", await rows(v).count());
   check((await v.getByTestId("tool-new-painted").count()) === 0, "ツールバーに［＋新規 ROI］が無い");
 
+  // 移動しない 1 回の押下（塗り ROI がまだ無い状態から）
+  await click(0.45, 0.4);
+  const tap = await total1(v);
+  check((await rows(v).count()) === 1 && tap > 0, "1 回のクリックで ROI ができ、塗られる", { rows: await rows(v).count(), tap });
+  await rows(v).first().getByTestId("roi-row-delete").click();
+  await v.waitForTimeout(1_500);
+  check((await rows(v).count()) === 0, "前提: 消して 0 件に戻した", await rows(v).count());
+
   await drag(0.45, 0.4);
+  // 作ったばかりの ROI への 1 回目のドラッグは、同じドラッグを別のスライスでもう一度した分と同じ画素数（押した点が欠けない）
+  const onFirst = await total1(v);
+  await gotoSlice(v, 14);
+  await drag(0.45, 0.4);
+  const onBoth = await total1(v);
+  check(onFirst > 0 && onBoth === onFirst * 2, "1 回目のドラッグは押した点から塗られる", { onFirst, onBoth });
+  await gotoSlice(v, 12);
   const first = await counts();
   check(first.length === 1 && first[0] > 0, "1 回目のドラッグで ROI ができ、その 1 回目から塗られる", first);
   check((await onCount()) === 1, "できた ROI が編集対象");
@@ -217,6 +241,20 @@ try {
   const afterSwap = await counts();
   check(afterSwap.length === beforeSwap.length && afterSwap[0] > beforeSwap[0] && afterSwap.slice(1).join() === beforeSwap.slice(1).join(), "冠状から戻っても、同じ ROI に塗れて、他の塗りは残る", { beforeSwap, afterSwap });
   await v.screenshot({ path: path.join(OUT, "03-painted-after.png") });
+
+  // 切った後の 1 クリック、塗り先を切り替えた直後の消しゴム 1 クリック
+  await turnOff();
+  const n = await rows(v).count();
+  await click(0.7, 0.7);
+  check((await rows(v).count()) === n + 1 && (await total1(v)) > 0, "切った後の 1 回のクリックで、新しい ROI に塗られる", { rows: await rows(v).count(), px: await total1(v) });
+  await tool(/消しゴム/);
+  const own = await total1(v);
+  await click(0.7, 0.7);
+  check((await total1(v)) < own, "消しゴムも 1 回のクリックで消える", { own, now: await total1(v) });
+  await click(0.45, 0.72);
+  const kept = await activate(v, 0);
+  await click(0.45, 0.72);
+  check((await total1(v)) < kept, "塗り先を切り替えた直後の 1 クリックは、切り替えた先を消す", { kept, now: await total1(v) });
 
   check(errors.length === 0, "操作全体で例外が出ない", errors);
   console.log("未達: Level Sets、2 タイル（editTargetGateCheck で確認）、フリーハンドの描き直し（単体テストのみ）、Windows・macOS");
