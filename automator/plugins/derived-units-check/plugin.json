@@ -1,0 +1,23 @@
+{
+  "id": "derived-units-check",
+  "name": "Derived Units Check",
+  "version": "0.1.0",
+  "engines": {
+    "graphy": ">=0.3.0",
+    "os": [
+      "win32",
+      "darwin",
+      "linux"
+    ]
+  },
+  "description": "Verifies the unit handling of saveDerivedSeries() on calibrated series.",
+  "author": "automator",
+  "license": "MIT",
+  "contributes": [
+    "viewer2d.menu"
+  ],
+  "ui": "ui.js",
+  "permissions": [
+    "read-pixels"
+  ]
+}

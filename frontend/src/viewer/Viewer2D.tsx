@@ -74,7 +74,7 @@ import { flatSliceGuardRange, refineFlatSliceWindow, type VoiRange } from "./fla
 import { defaultCalibratedWindow } from "./calibratedWindow";
 import type { SuvType } from "./suv";
 import { autoWindow, rasterizeOverlay, type OverlayWindow } from "./overlayRaster";
-import { encodeFrames, framePixelsBase64, hasNonFinite } from "./derivedSeriesEncode";
+import { encodeFrames, framePixelsBase64, hasNonFinite, storedUnitOf } from "./derivedSeriesEncode";
 import { httpSend } from "../http";
 import { emitDbChanged } from "../dbEvents";
 import { overlayPlacement, type ImageRect } from "./overlayPlacement";
@@ -2287,7 +2287,8 @@ export function Viewer2D({
     if (req.window !== undefined && !(Number.isFinite(req.window.center) && Number.isFinite(req.window.width) && req.window.width > 0)) {
       return "window must have a finite center and a finite width > 0";
     }
-    return null;
+    const stored = storedUnitOf(req.unit, suvForImageId(ids[resolveSliceIndex(req.frames[0].sliceIndex, indexRef.current, ids.length)!]));
+    return stored.ok ? null : stored.error;
   };
 
   const saveDerivedSeries = async (
@@ -2311,7 +2312,11 @@ export function Viewer2D({
       inf?.rowPixelSpacing ?? p0?.rowPixelSpacing ?? 1,
       inf?.columnPixelSpacing ?? p0?.columnPixelSpacing ?? 1,
     ];
-    const encoded = encodeFrames(req.frames.map((f) => f.data), req.background);
+    const stored = storedUnitOf(req.unit, suvForImageId(ids[req.frames[0].sliceIndex]));
+    if (!stored.ok) return { ok: false, error: stored.error };
+    const { divide } = stored;
+    const data = divide === 1 ? req.frames.map((f) => f.data) : req.frames.map((f) => f.data.map((v) => v / divide));
+    const encoded = encodeFrames(data, req.background === undefined ? undefined : req.background / divide);
     const frames = req.frames.map((f, k) => ({
       instanceNumber: k + 1,
       imagePositionPatient: (plane(ids[f.sliceIndex])?.imagePositionPatient as number[] | undefined) ?? null,
@@ -2336,13 +2341,13 @@ export function Viewer2D({
           // 量子化した場合は係数を渡す（backend 既定は恒等）。
           rescaleSlope: encoded.slope,
           rescaleIntercept: encoded.intercept,
-          rescaleType: req.unit ?? null,
+          rescaleType: stored.rescaleType,
           // 背景（NaN 埋め）は DICOM のパディング値として明示する。
           pixelPaddingValue: encoded.paddingStored,
           diffusionBValue: req.diffusionBValue ?? null,
           // 保存する値の単位での窓。無ければ backend は窓を書かない（元の窓も引き継がない）。
-          windowCenter: req.window?.center ?? null,
-          windowWidth: req.window?.width ?? null,
+          windowCenter: req.window ? req.window.center / divide : null,
+          windowWidth: req.window ? req.window.width / divide : null,
           producer,
           frames,
         },

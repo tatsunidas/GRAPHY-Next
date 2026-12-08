@@ -411,6 +411,14 @@ public class DerivedSeriesService {
                     a, Tag.RescaleType, VR.LO,
                     ModalityAttributeInheritance.defaultRescaleType(modality, tmpl));
         }
+        // プラグインが元と違う量（線量など）を指定した PET は、元の Units（BQML など）を残すと
+        // 画素が放射能濃度だと偽ることになる。単位は RescaleType に残る。
+        String sourceUnits = tmpl.getString(Tag.Units);
+        if (req.producer() != null && "PT".equals(modality) && req.rescaleType() != null
+                && !req.rescaleType().isBlank() && !req.rescaleType().equalsIgnoreCase(sourceUnits)) {
+            a.setString(Tag.Units, VR.CS, "NONE");
+            a.remove(Tag.SUVType);
+        }
         // 「データ無し」を埋めた背景値をパディングとして明示する（VR は signed 画素なので SS）。
         // これがあると、ビューア側は W/L 自動計算や統計から背景を除外できる。
         if (req.pixelPaddingValue() != null) {

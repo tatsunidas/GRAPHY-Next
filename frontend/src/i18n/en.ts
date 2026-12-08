@@ -4623,6 +4623,7 @@ export const en: Record<string, string> = {
   "suv.type.suvr": "SUVR (reference region ratio)",
   "suv.field.reference": "Reference region",
   "suv.ref.mean": "Reference mean",
+  "suv.err.notActivity": "SUV cannot be computed: this series is not an activity concentration image (Units = NONE).",
   "suv.err.refNone": "This series has no ROI/VOI to use as a reference. Draw the reference region first.",
   "suv.err.refNoPixels": "Some slices of the reference cannot be read (try again after loading).",
   "suv.err.refMixedUnits": "Units are mixed within the group, so the mean cannot be computed.",

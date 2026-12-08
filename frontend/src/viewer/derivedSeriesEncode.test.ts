@@ -3,7 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 import { describe, expect, it } from "vitest";
-import { chooseRescale, encodeFrames, finiteRange, framePixelsBase64, hasNonFinite } from "./derivedSeriesEncode";
+import { chooseRescale, encodeFrames, finiteRange, framePixelsBase64, hasNonFinite, storedUnitOf } from "./derivedSeriesEncode";
 
 describe("finiteRange", () => {
   it("NaN / Infinity を無視して値域を出す", () => {
@@ -132,5 +132,20 @@ describe("framePixelsBase64", () => {
     const bytes = Uint8Array.from(atob(framePixelsBase64(px)), (c) => c.charCodeAt(0));
     expect(bytes).toHaveLength(px.length * 2);
     expect(new Int16Array(bytes.buffer)[px.length - 1]).toBe(1234);
+  });
+});
+
+describe("storedUnitOf", () => {
+  const cal = { scale: 0.002, unit: "SUVbw" };
+  it("校正の単位で返した値は元の単位へ戻す", () => {
+    expect(storedUnitOf("SUVbw", cal)).toEqual({ ok: true, divide: 0.002, rescaleType: null });
+  });
+  it("校正中に単位が無ければ拒否する", () => {
+    for (const unit of [undefined, "", "  "]) expect(storedUnitOf(unit, cal).ok).toBe(false);
+  });
+  it("別の単位、校正なしは、そのまま", () => {
+    expect(storedUnitOf("Gy", cal)).toEqual({ ok: true, divide: 1, rescaleType: "Gy" });
+    expect(storedUnitOf(undefined, undefined)).toEqual({ ok: true, divide: 1, rescaleType: null });
+    expect(storedUnitOf("SUVbw", undefined)).toEqual({ ok: true, divide: 1, rescaleType: "SUVbw" });
   });
 });
