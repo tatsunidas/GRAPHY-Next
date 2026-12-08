@@ -420,7 +420,7 @@ public class DerivedSeriesService {
             a.remove(Tag.SUVType);
         }
         // 「データ無し」を埋めた背景値をパディングとして明示する（VR は signed 画素なので SS）。
-        // これがあると、ビューア側は W/L 自動計算や統計から背景を除外できる。
+        // 受け取る側が背景を区別できるようにするため（本体の W/L や統計は、いまはこの値を除外しない）。
         if (req.pixelPaddingValue() != null) {
             a.setInt(Tag.PixelPaddingValue, VR.SS, req.pixelPaddingValue());
         }

@@ -3905,7 +3905,9 @@ export function Viewer2D({
             value={
               voi
                 ? suvScale
-                  ? `${(voi.wc * suvScale).toFixed(2)}/${(voi.ww * suvScale).toFixed(2)}`
+                  ? voi.ww * suvScale >= 1
+                    ? `${(voi.wc * suvScale).toFixed(2)}/${(voi.ww * suvScale).toFixed(2)}`
+                    : `${fmtValue(voi.wc * suvScale)}/${fmtValue(voi.ww * suvScale)}` // %ID/cc など小さい値を 0.00 に潰さない
                   : voi.ww >= 10
                     ? `${Math.round(voi.wc)}/${Math.round(voi.ww)}`
                     : `${fmtValue(voi.wc)}/${fmtValue(voi.ww)}` // ADC など値域の小さい画像を 0/0 に潰さない
