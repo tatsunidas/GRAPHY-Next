@@ -13,11 +13,10 @@ import { emitDbChanged } from "../dbEvents";
 import { sopFromImageId } from "./imageId";
 import { readModalitySlice } from "./pixelCalibration";
 import { suvForImageId } from "./suvStore";
-import { rasterizeRoi, readMask, type RoiOperand } from "./roiBooleanOps";
+import { rasterizeRoiOnStack, readMask, type RoiOperand } from "./roiBooleanOps";
 import { alignToStack } from "./maskScope";
 import { isSegmentForeground } from "./maskStatsCore";
 import { ensureStackMetadata, maskDepthContext } from "./maskVolume";
-import { getRoiMaskMeta } from "./roiMaskStore";
 import { dataSetOf } from "./overlayText";
 import {
   addToStats, buildMaskedRequest, fillGaps, findGaps, frameIndexOf, maskDerivationText, replaceValues, toModalityValue,
@@ -160,11 +159,9 @@ export async function loadMaskReplaceSource(
       const refId = ann?.metadata?.referencedImageId as string | undefined;
       const home = refId ? ids.indexOf(refId) : -1;
       if (!refId || home < 0) return "other-stack";
-      const raster = rasterizeRoi(ann, cols, rows, refId);
-      if (!raster) return "not-area";
-      // 全スライスの ROI は、どのスライスでも同じ画素に出る。
-      const targets = getRoiMaskMeta(operand.uid)?.scope?.z === "all" ? ids.map((_, s) => s) : [home];
-      for (const s of targets) for (let i = 0; i < len; i++) if (raster[i]) shapes[s * len + i] = 1;
+      const rasters = rasterizeRoiOnStack(operand.uid, ids, home, cols, rows);
+      if (!rasters.size) return "not-area";
+      for (const [s, raster] of rasters) for (let i = 0; i < len; i++) if (raster[i]) shapes[s * len + i] = 1;
       shapeNames.push(name);
     }
   }

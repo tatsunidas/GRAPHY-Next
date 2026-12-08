@@ -363,8 +363,8 @@ export interface ViewerDerivedSeriesRequest {
    * 「何も無い場所」が骨と同程度の値を持つ誤ったシリーズが出来た。何を背景と呼ぶかは
    * プラグインしか知らないので、**明示させて拒否する**方針にした。
    *
-   * <p>この値は DICOM の `PixelPaddingValue` としても書かれるので、ビューア側は
-   * 「データ無し」として扱える（W/L の自動計算からも外れる）。CT のマスクなら空気の −1000 が素直。
+   * <p>この値は DICOM の `PixelPaddingValue` としても書かれ、受け取る側が背景を区別できる（本体の W/L や統計は、
+   * いまはこの値を除外しない）。CT のマスクなら空気の −1000 が素直。
    */
   background?: number;
   /**
