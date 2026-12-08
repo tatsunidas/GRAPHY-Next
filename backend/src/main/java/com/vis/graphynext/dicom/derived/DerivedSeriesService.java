@@ -32,13 +32,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * 派生（セカンダリ）シリーズ生成サービス。Slicer のリスライス結果を、元シリーズ属性を引き継ぎつつ
  * 新シリーズとして保管庫へ取り込む（設計 {@code fw/slicer-design.md} §7）。
  *
  * <p>元 Study/FrameOfReferenceUID/患者・検査属性・Modality/SOPClassUID/Rescale/VOI は維持。
- * SeriesInstanceUID/SOPInstanceUID を新規採番、ImageType=DERIVED\SECONDARY\RESLICE、
+ * SeriesInstanceUID/SOPInstanceUID を新規採番、ImageType は要求の指定（無ければ DERIVED\SECONDARY\RESLICE）、
  * IOP/IPP/PixelSpacing/SliceThickness/SpacingBetweenSlices を再構成値で更新する。
  * 画素は 16bit signed（MONOCHROME2, RescaleSlope=1/Intercept=0：フロントの volume 値がそのまま
  * 表示値＝CT は HU）。保存は {@link DicomStorageService#ingest(Path)}（トランザクション＋孤児回避）。
@@ -169,7 +170,7 @@ public class DerivedSeriesService {
         return used;
     }
 
-    private void validate(DerivedSeriesRequest req) {
+    void validate(DerivedSeriesRequest req) {
         if (req.studyInstanceUid() == null || req.studyInstanceUid().isBlank()
                 || req.seriesInstanceUid() == null || req.seriesInstanceUid().isBlank()) {
             throw new IllegalArgumentException("studyInstanceUid / seriesInstanceUid は必須です");
@@ -188,6 +189,7 @@ public class DerivedSeriesService {
         if (req.pixelSpacing() == null || req.pixelSpacing().length != 2) {
             throw new IllegalArgumentException("pixelSpacing は 2 要素が必要です");
         }
+        validateImageType(req.imageType());
         if (req.diffusionBValue() != null
                 && (!Double.isFinite(req.diffusionBValue()) || req.diffusionBValue() < 0)) {
             throw new IllegalArgumentException("diffusionBValue は 0 以上の有限値が必要です");
@@ -234,14 +236,46 @@ public class DerivedSeriesService {
         }
     }
 
+    private static final Pattern CS_VALUE = Pattern.compile("[A-Z0-9_ ]{1,16}");
+
+    private static void validateImageType(List<String> values) {
+        if (values == null || values.isEmpty()) {
+            return;
+        }
+        if (values.size() < 2
+                || !("ORIGINAL".equals(values.get(0)) || "DERIVED".equals(values.get(0)))
+                || !("PRIMARY".equals(values.get(1)) || "SECONDARY".equals(values.get(1)))) {
+            throw new IllegalArgumentException(
+                    "imageType は ORIGINAL/DERIVED と PRIMARY/SECONDARY で始めてください");
+        }
+        for (String v : values) {
+            if (v == null || !CS_VALUE.matcher(v).matches()) {
+                throw new IllegalArgumentException("imageType の値が CS の形式ではありません: " + v);
+            }
+        }
+    }
+
     /**
-     * 派生シリーズの SOP Class。元のものを引き継ぐが、元が Parametric Map なら画像の SOP にする
-     * （ここが書くのは 16 bit の PixelData とトップレベルの幾何なので、Parametric Map のままだと
-     * Functional Groups も Float Pixel Data も無い不正なインスタンスになる）。
+     * 派生シリーズの SOP Class。元のものを引き継ぐが、元が Parametric Map や Enhanced 形式なら画像の SOP にする
+     * （ここが書くのは 16 bit・単一フレームの PixelData とトップレベルの幾何なので、そのままの SOP Class だと
+     * Functional Groups も無い不正なインスタンスになる）。
      */
     static String derivedSopClass(String srcSopClass, String modality) {
         if (srcSopClass == null) {
             return UID.SecondaryCaptureImageStorage;
+        }
+        switch (srcSopClass) {
+            case UID.EnhancedCTImageStorage, UID.LegacyConvertedEnhancedCTImageStorage -> {
+                return UID.CTImageStorage;
+            }
+            case UID.EnhancedMRImageStorage, UID.LegacyConvertedEnhancedMRImageStorage -> {
+                return UID.MRImageStorage;
+            }
+            case UID.EnhancedPETImageStorage, UID.LegacyConvertedEnhancedPETImageStorage -> {
+                return UID.PositronEmissionTomographyImageStorage;
+            }
+            default -> {
+            }
         }
         if (!UID.ParametricMapStorage.equals(srcSopClass)) {
             return srcSopClass;
@@ -253,6 +287,15 @@ public class DerivedSeriesService {
             case "NM" -> UID.NuclearMedicineImageStorage;
             default -> UID.SecondaryCaptureImageStorage;
         };
+    }
+
+    private static void copyLossyImageCompression(Attributes tmpl, Attributes a) {
+        a.setString(Tag.LossyImageCompression, VR.CS, "01");
+        for (int tag : new int[] { Tag.LossyImageCompressionRatio, Tag.LossyImageCompressionMethod }) {
+            if (tmpl.containsValue(tag)) {
+                a.setValue(tag, tmpl.getVR(tag), tmpl.getValue(tag));
+            }
+        }
     }
 
     /** 1 スライスの Attributes を構築する（属性引き継ぎ＋幾何/画素更新）。 */
@@ -318,7 +361,9 @@ public class DerivedSeriesService {
         // 幾何ありは平面リスライス（RESLICE）、幾何なしは曲面/平坦化再構成（DERIVED\SECONDARY のみ）。
         // プラグイン出力は幾何があってもリスライスではないので RESLICE を付けない
         // （マスクや解析マップに RESLICE と書くと他システムを誤らせる）。
-        if (hasGeom && req.producer() == null) {
+        if (req.imageType() != null && !req.imageType().isEmpty()) {
+            a.setString(Tag.ImageType, VR.CS, req.imageType().toArray(String[]::new));
+        } else if (hasGeom && req.producer() == null) {
             a.setString(Tag.ImageType, VR.CS, "DERIVED", "SECONDARY", "RESLICE");
         } else {
             a.setString(Tag.ImageType, VR.CS, "DERIVED", "SECONDARY");
@@ -389,12 +434,23 @@ public class DerivedSeriesService {
         a.setDouble(Tag.PixelSpacing, VR.DS, req.pixelSpacing());
         a.setDouble(Tag.SliceThickness, VR.DS, req.sliceThickness());
 
-        // トレーサビリティ: 元インスタンスへの参照。
-        String srcSop = tmpl.getString(Tag.SOPInstanceUID);
-        if (srcSopClass != null && srcSop != null) {
-            Attributes ref = new Attributes(2);
-            ref.setString(Tag.ReferencedSOPClassUID, VR.UI, srcSopClass);
-            ref.setString(Tag.ReferencedSOPInstanceUID, VR.UI, srcSop);
+        // 非可逆圧縮を経た画素から作ったことは、非圧縮で書き出しても消えない。
+        if ("01".equals(tmpl.getString(Tag.LossyImageCompression))) {
+            copyLossyImageCompression(tmpl, a);
+        }
+
+        // トレーサビリティ: 元インスタンスへの参照。スライスごとの指定が無ければテンプレートを指す。
+        boolean perFrame = f.sourceSopInstanceUid() != null && !f.sourceSopInstanceUid().isBlank()
+                && f.sourceSopClassUid() != null && !f.sourceSopClassUid().isBlank();
+        String refSopClass = perFrame ? f.sourceSopClassUid() : srcSopClass;
+        String refSop = perFrame ? f.sourceSopInstanceUid() : tmpl.getString(Tag.SOPInstanceUID);
+        if (refSopClass != null && refSop != null) {
+            Attributes ref = new Attributes(3);
+            ref.setString(Tag.ReferencedSOPClassUID, VR.UI, refSopClass);
+            ref.setString(Tag.ReferencedSOPInstanceUID, VR.UI, refSop);
+            if (perFrame && f.sourceFrameNumber() != null) {
+                ref.setInt(Tag.ReferencedFrameNumber, VR.IS, f.sourceFrameNumber());
+            }
             Sequence seq = a.newSequence(Tag.SourceImageSequence, 1);
             seq.add(ref);
         }
@@ -445,13 +501,9 @@ public class DerivedSeriesService {
         a.setString(Tag.BurnedInAnnotation, VR.CS, "NO");
         a.setString(Tag.RecognizableVisualFeatures, VR.CS, "YES");
         boolean lossy = "01".equals(tmpl.getString(Tag.LossyImageCompression));
-        a.setString(Tag.LossyImageCompression, VR.CS, lossy ? "01" : "00");
+        a.setString(Tag.LossyImageCompression, VR.CS, "00");
         if (lossy) {
-            for (int tag : new int[] { Tag.LossyImageCompressionRatio, Tag.LossyImageCompressionMethod }) {
-                if (tmpl.containsValue(tag)) {
-                    a.setValue(tag, tmpl.getVR(tag), tmpl.getValue(tag));
-                }
-            }
+            copyLossyImageCompression(tmpl, a);
         }
         a.newSequence(Tag.AcquisitionContextSequence, 0);
 
