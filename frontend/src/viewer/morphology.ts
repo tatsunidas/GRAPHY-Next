@@ -13,8 +13,9 @@
  * </ul>
  */
 import type { SliceGeometry } from "./sliceGeometry";
+import { convexHull } from "./convexHull";
 
-export type MorphOp = "dilate" | "erode" | "open" | "close" | "fill";
+export type MorphOp = "dilate" | "erode" | "open" | "close" | "fill" | "hull";
 export type MorphDim = "2d" | "3d";
 
 export interface MorphInput {
@@ -173,6 +174,7 @@ function apply(g: Grid, op: MorphOp, r: number): Grid {
     case "open": return dilate(erode(g, r), r);
     case "close": return erode(dilate(g, r), r);
     case "fill": return fill(g);
+    case "hull": throw new Error("hull is handled by convexHull");
   }
 }
 
@@ -261,8 +263,12 @@ function runBlock(
   }
 }
 
-/** 整形した前景（0/1）を返す。入力は変えない。`radius` は間隔と同じ単位（穴埋めでは使わない）。 */
-export function morphology(src: MorphInput, op: MorphOp, dim: MorphDim, radius: number): Uint8Array {
+/**
+ * 整形した前景（0/1）を返す。入力は変えない。`radius` は間隔と同じ単位（穴埋め・凸包では使わない）。
+ * `perObject` は凸包だけで使う（つながった塊ごとに囲む）。
+ */
+export function morphology(src: MorphInput, op: MorphOp, dim: MorphDim, radius: number, perObject = false): Uint8Array {
+  if (op === "hull") return convexHull(src, dim, perObject);
   const out = new Uint8Array(src.fg.length);
   const index = Array.from({ length: src.depth }, (_, i) => i);
   if (dim === "2d") {

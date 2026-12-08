@@ -187,6 +187,48 @@ try {
     await activate(v, 0);
   }
 
+  // 3b. 凸包。期待値は同じファントムを scikit-image で数えたもの（アプリと別の実装）。
+  const hull = JSON.parse(execFileSync("python3", [path.join(AUTOMATOR_ROOT, "scripts", "hull-expect.py"), CASE]).toString()) as Record<string, number>;
+  console.log("hull expect", hull);
+  check(hull.source === SOURCE && hull.all2d > SOURCE && hull.all3d > hull.all2d, "期待値の前提（全体の凸包は元より大きい）", hull);
+  const runHull = async (row: number, dim: "2d" | "3d", each: boolean, overwrite = false): Promise<void> => {
+    await openMorph(v, row);
+    await v.getByTestId("morph-op").selectOption("hull");
+    check((await v.getByTestId("morph-radius").count()) === 0, "凸包に半径の欄は無い");
+    await v.getByTestId(`morph-dim-${dim}`).check();
+    await v.getByTestId("morph-hull-per-object").setChecked(each);
+    if (overwrite) {
+      await v.getByTestId("morph-out-overwrite").check();
+      await v.getByTestId("morph-run").click();
+      await runAndRead(v, "morph-confirm");
+    } else {
+      await runAndRead(v);
+    }
+  };
+  for (const [dim, each, key] of [["2d", false, "all2d"], ["3d", false, "all3d"], ["3d", true, "each3d"], ["2d", true, "each2d"]] as const) {
+    const t = Date.now();
+    await runHull(0, dim, each);
+    console.log(`hull ${key}: ${Date.now() - t} ms（操作の待ちを含む）`);
+    check((await total1(v)) === hull[key], `凸包 ${dim}${each ? "・塊ごと" : ""} = ${hull[key]} 画素`, await total1(v));
+    if (key === "all3d") await v.screenshot({ path: path.join(OUT, "06-hull-3d.png") });
+    await v.getByTestId("morph-close").click();
+    if (key === "all2d") await v.screenshot({ path: path.join(OUT, "07-hull-2d.png") });
+    await activate(v, 0);
+  }
+  // チェックは開き直しても残る（直前はオン）。
+  await openMorph(v, 0);
+  await v.getByTestId("morph-op").selectOption("hull");
+  check(await v.getByTestId("morph-hull-per-object").isChecked(), "［塊ごとに処理する］は開き直しても残る");
+  await v.screenshot({ path: path.join(OUT, "08-hull-dialog.png") });
+  await v.getByTestId("morph-close").click();
+  // 上書き（塊ごとの結果＝元と同じ塗りを、全体の凸包で置き換える）
+  const last = (await rows(v).count()) - 1;
+  check((await activate(v, last)) === hull.each2d, "最後の行は 2D・塊ごとの結果", hull.each2d);
+  await runHull(last, "2d", false, true);
+  await v.getByTestId("morph-close").click();
+  check((await total1(v)) === hull.all2d, `上書きの凸包も ${hull.all2d} 画素`, await total1(v));
+  await activate(v, 0);
+
   // 4. 上書き
   const before = await rows(v).count();
   await openMorph(v, 0);

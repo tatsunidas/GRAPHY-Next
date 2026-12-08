@@ -102,9 +102,9 @@ function amountOf(src: MorphSource, fg: Uint8Array): MorphAmount {
 
 export async function runMorph(
   src: MorphSource,
-  opts: { op: MorphOp; dim: MorphDim; radius: number; output: "new" | "overwrite"; name: string; viewportIds: string[] },
+  opts: { op: MorphOp; dim: MorphDim; radius: number; perObject?: boolean; output: "new" | "overwrite"; name: string; viewportIds: string[] },
 ): Promise<MorphResult> {
-  const res = morphology(src.input, opts.op, opts.dim, opts.radius);
+  const res = morphology(src.input, opts.op, opts.dim, opts.radius, opts.perObject);
   if (!res.includes(1)) return { status: "empty" };
   const before = amountOf(src, src.input.fg);
   const len = src.input.cols * src.input.rows;
