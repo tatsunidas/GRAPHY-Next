@@ -21,7 +21,7 @@ import {
   utilities as csToolsUtilities,
 } from "@cornerstonejs/tools";
 import { ENGINE_ID } from "../viewer/Viewer2D";
-import { formatScope, getRoiMaskMeta, setRoiMaskMeta, deleteRoiMaskMeta, subscribeRoiMaskStore, getSegEditTarget, getMaskSegments } from "../viewer/roiMaskStore";
+import { formatScope, getRoiMaskMeta, setRoiMaskMeta, deleteRoiMaskMeta, subscribeRoiMaskStore, getSegEditTarget, getMaskSegments, isEditOff, setEditOff } from "../viewer/roiMaskStore";
 import { activateMask, getSegmentVisible, setSegmentVisible, removeMaskSegment } from "../viewer/segmentation";
 import { fetchSettings } from "../settings/settingsApi";
 import { exportMaskAsSeg } from "../viewer/segExport";
@@ -383,7 +383,7 @@ export function RoiManagerPanel({
   };
 
   // ── アクティブ編集対象（D2: モードレス）──
-  // 新しい塗り ROI は、ROI メニューでブラシを選ぶと自動で作られる。2 つ目以降はツールバーの［＋新規 ROI］（ブラシ選択中だけ出る）。
+  // 新しい塗り ROI は、編集対象が無い状態（筆を切った・まだ 1 つも無い）で塗り始めると作られる。
   const toggleSelect = (id: string) =>
     setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   // 演算結果を表示するビューポート: 選択 ROI を表示中のもの（union）。無ければエンジン全 viewport。
@@ -679,7 +679,10 @@ export function RoiManagerPanel({
     try {
       const res = await splitMask(r.maskId, viewportsForOperands(operands), splitConn, segFilterOf(r));
       if (!res) { window.alert(t("roiMgr.opFailed")); return; }
+      // 分割は元を結果に置き換える操作なので、編集モードの入り切りは変えない。
+      const wasOff = isEditOff();
       removeMaskSegment(r.maskId, r.segIndex);
+      setEditOff(wasOff);
       setSelected(new Set());
       activateMask(res);
     } finally {
@@ -933,7 +936,9 @@ export function RoiManagerPanel({
         style={isActive ? activeMaskBox : undefined}
         onClick={(e) => {
           if ((e.target as HTMLElement).closest("button,input,select")) return;
-          activateMask(r.maskId, r.segIndex); refresh();
+          // 編集モードを切っている間の行クリックは、スライスへの移動だけ（筆でだけ戻す）。
+          if (!isEditOff()) activateMask(r.maskId, r.segIndex);
+          refresh();
           const sum = maskSliceSummary(r.maskId, r.segIndex);
           if (sum) revealNearestPainted(r.maskId, sum);
         }}
@@ -944,15 +949,21 @@ export function RoiManagerPanel({
         data-seg-index={r.segIndex}
       >
         <div style={row}>
-          {/* 編集対象（ブラシ・Wand の塗り先）。ラジオはそのまま（キーボード・読み上げ）、見た目は筆のマーク。 */}
-          <label style={isActive ? brushRadioOn : brushRadio} title={t("roiMgr.activeMask")} data-testid="roi-active-brush" data-active={isActive ? "1" : "0"}>
-            <input
-              type="radio" name="graphy-active-mask" checked={isActive} aria-label={t("roiMgr.activeMask")}
-              onChange={() => { activateMask(r.maskId, r.segIndex); refresh(); }}
-              style={{ position: "absolute", opacity: 0, width: "100%", height: "100%", margin: 0, cursor: "pointer" }}
-            />
+          {/* 編集対象（ブラシ・Wand の塗り先）。全体で多くても 1 つ。点いている筆をもう一度押すと消える。 */}
+          <button
+            type="button" style={isActive ? brushRadioOn : brushRadio} title={t("roiMgr.activeMask")} aria-label={t("roiMgr.activeMask")}
+            aria-pressed={isActive} data-testid="roi-active-brush" data-active={isActive ? "1" : "0"}
+            onClick={() => {
+              if (isActive) setEditOff(true);
+              else {
+                setEditOff(false);
+                activateMask(r.maskId, r.segIndex);
+              }
+              refresh();
+            }}
+          >
             <ToolIcon id={TOOL_IDS.brush} size={14} style={isActive ? { filter: "invert(1) brightness(2)" } : { opacity: 0.55 }} />
-          </label>
+          </button>
           <button
             onClick={() => { setSegmentVisible(r.maskId, r.segIndex, !r.visible); renderAll(); refresh(); }}
             style={eyeBtn} title={t("roiMgr.visible")} data-testid="roi-row-visible"

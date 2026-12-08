@@ -63,7 +63,6 @@ import {
   setSplineFitOn,
   toggleSplineFit,
 } from "../viewer/roiContourTools";
-import { createNewMask, getLastSegViewport } from "../viewer/segmentation";
 import { getRoiMaskMeta, subscribeRoiMaskChanged, subscribeRoiMaskStore } from "../viewer/roiMaskStore";
 import { markLabelVolume } from "../viewer/labelVolumeOrigin";
 import { getLoadedRois, getLoadedSpheres, registerRoiCollector, scheduleRoiSave } from "../viewer/roiSaveStore";
@@ -2462,13 +2461,6 @@ function TileGrid({
         runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.setActiveTool(toolName));
       },
       setBrushSize: (size) => runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.setBrushSize(size)),
-      newPaintedRoi: () => {
-        const vp = getLastSegViewport();
-        if (!vp) { emitToast(t("roiMgr.needSegViewport")); return; }
-        void createNewMask(vp.viewportId, vp.imageIds).then((id) => {
-          if (id) emitToast(t("viewer2d.tool.newPainted.made", { name: getRoiMaskMeta(id)?.label ?? "" }));
-        });
-      },
       setWandTolerance: (tol) => runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.setWandTolerance(tol)),
       clearRois: () => {
         // 全消去は破壊的なので確認する。

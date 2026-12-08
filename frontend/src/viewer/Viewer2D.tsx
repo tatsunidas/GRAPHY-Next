@@ -31,7 +31,8 @@ import {
   utilities as csToolsUtilities,
   Enums as csToolsEnums,
 } from "@cornerstonejs/tools";
-import { ensureStackSegmentation, disposeViewportSegmentation, noteSegViewport, isEditTargetOnViewport } from "./segmentation";
+import { prepareStackSegmentation, activatePaintTarget, ensurePaintTarget, reattachStackSegmentations, disposeViewportSegmentation, noteSegViewport, isEditTargetOnViewport } from "./segmentation";
+import { paintStartOf } from "./editTargetGate";
 import { WandTool, commitWand } from "./wandTool";
 import { CrossPointTool, CROSS_POINT_TOOL_NAME } from "./crossPointTool";
 import { crossPointForTile, bindCrossPointViewport, getCrossPoint, subscribeCrossPoint, tileStatusFor, type TileStatus } from "./crossPoint";
@@ -1138,8 +1139,21 @@ export function Viewer2D({
     };
     // 塗り系ツールは、○（編集対象）の ROI を載せているタイルでだけ使える。別のタイルの左ボタンは上流へ渡さない。
     const onEditGate = (e: MouseEvent) => {
-      if (e.button !== 0 || !SEG_EDIT_TOOLS.has(activeToolRef.current ?? "")) return;
-      if (isEditTargetOnViewport(viewportIdRef.current)) return;
+      const tool = activeToolRef.current ?? "";
+      if (e.button !== 0 || !SEG_EDIT_TOOLS.has(tool)) return;
+      if (isEditTargetOnViewport(viewportIdRef.current)) {
+        // 塗り先は、上流が mousedown を受ける前にここで決める（ブラシと Scissors は押した瞬間に読む）。
+        const kind = tool === BrushTool.toolName ? "brush" : tool === ERASER_TOOL_ID ? "eraser"
+          : tool === SCISSORS_TOOL_ID ? "scissors" : tool === LEVELSET2D_TOOL_ID ? "levelset" : "wand";
+        const start = paintStartOf(kind, getScissors().op);
+        if (start === "self") return;
+        const ready = start === "paint"
+          ? ensurePaintTarget(viewportIdRef.current, imageIdsRef.current)
+          : activatePaintTarget(viewportIdRef.current, imageIdsRef.current);
+        // 消す相手が無いときは上流へ渡さない（Scissors は塗り先が無いと例外のあと描けなくなる）。
+        if (!ready) e.stopPropagation();
+        return;
+      }
       e.stopPropagation();
       const now = Date.now();
       if (now - lastEditGateToastAt > 2500) {
@@ -1426,6 +1440,12 @@ export function Viewer2D({
             await viewport.setStack(imageIdsRef.current, indexRef.current);
             if (cancelled) return;
             applyLoadedStack(viewport, () => cancelled);
+            if (!compact && !syncGroupId) {
+              reattachStackSegmentations(viewportId, imageIdsRef.current);
+              // 塗りツールを選んだままの差し替え（シリーズ内の C/T 切替など）は、新しいスタックへ準備し直す。
+              const tool = activeToolRef.current;
+              if (SEG_EDIT_TOOLS.has(tool) && !annotationBlockKind()) setActiveToolRef.current?.(tool);
+            }
             // 差し替え中に z が動いていたら追いつく（スライス送り effect は差し替え中は手を出さない）。
             if (viewport.getCurrentImageIdIndex() !== indexRef.current) {
               await viewport.setImageIdIndex(indexRef.current);
@@ -2752,8 +2772,8 @@ export function Viewer2D({
     if (!isLevelSet) commitLevelSet();
     activeToolRef.current = toolName; // per-tile Pan↔W/L 切替の抑止判定＋スタック再構築時の復元に使う。
     if (isBrush || isEraser || isWand || isLevelSet || isScissors) {
-      // Mask(labelmap) を現在スタックに対し保証してからブラシ/Wand/Level Sets を有効化。
-      void ensureStackSegmentation(viewportIdRef.current, imageIdsRef.current, { keepTarget: true }).then(applyBindings);
+      // 現在スタックの塗り先を準備してからブラシ/Wand/Level Sets を有効化する（ROI は描き始めるまで作らない）。
+      void prepareStackSegmentation(viewportIdRef.current, imageIdsRef.current, { keepTarget: true }).then(applyBindings);
     } else {
       applyBindings();
     }
