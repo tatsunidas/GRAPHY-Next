@@ -710,6 +710,45 @@ export interface MprSlabDebugRequest {
 }
 let mprDebugEngineId: string | null = null;
 
+/** MPR 画面の 3D パネルの目印の読み出し（dev のみ・automator 用）。パネルが閉じていれば null。 */
+export interface Mpr3dControl {
+  getState(): {
+    center: number[] | null;
+    /** 目印のパネル内の CSS 座標（左上原点）。 */
+    screen: number[] | null;
+    window: { center: number; width: number } | null;
+  };
+  /** 目印の下の画素を読むときに隠す。 */
+  setMarkerVisible(on: boolean): void;
+}
+let mpr3dControl: Mpr3dControl | null = null;
+
+export function publishMpr3dControl(c: Mpr3dControl | null): void {
+  if (!import.meta.env.DEV) return;
+  mpr3dControl = c;
+}
+
+/** 患者座標の点が、MPR の各面の要素内のどこに出るか（CSS 座標）。 */
+function mprWorldToCanvasForTest(world: [number, number, number]): Record<string, number[]> | null {
+  if (!import.meta.env.DEV) return null;
+  const engine = mprDebugEngineId ? getRenderingEngine(mprDebugEngineId) : undefined;
+  if (!engine) return null;
+  return Object.fromEntries(
+    (engine.getViewports() as unknown as Array<Record<string, any>>).map((vp) => [vp.id, [...vp.worldToCanvas(world)]]),
+  );
+}
+
+/** MPR の 3 面の今のカメラ（焦点・法線）。 */
+function getMprCamerasForTest(): { id: string; focalPoint: number[]; viewPlaneNormal: number[] }[] | null {
+  if (!import.meta.env.DEV) return null;
+  const engine = mprDebugEngineId ? getRenderingEngine(mprDebugEngineId) : undefined;
+  if (!engine) return null;
+  return (engine.getViewports() as unknown as Array<Record<string, any>>).map((vp) => {
+    const c = vp.getCamera();
+    return { id: vp.id, focalPoint: [...c.focalPoint], viewPlaneNormal: [...c.viewPlaneNormal] };
+  });
+}
+
 export function publishMprControl(engineId: string | null): void {
   if (!import.meta.env.DEV) return;
   mprDebugEngineId = engineId;
@@ -1338,6 +1377,9 @@ declare global {
       setViewer3dClipPlanes: typeof setViewer3dClipPlanes;
       setMprSlabForTest: typeof setMprSlabForTest;
       getMprSlabStateForTest: typeof getMprSlabStateForTest;
+      getMprCamerasForTest: typeof getMprCamerasForTest;
+      mprWorldToCanvasForTest: typeof mprWorldToCanvasForTest;
+      mpr3d(): Mpr3dControl | null;
       getFusionResampleStats: typeof getFusionResampleStats;
       resetFusionResampleStats: typeof resetFusionResampleStats;
       probeFusionParity: typeof probeFusionParity;
@@ -1554,6 +1596,9 @@ export function installDebugApi(): void {
     setViewer3dClipPlanes,
     setMprSlabForTest,
     getMprSlabStateForTest,
+    getMprCamerasForTest,
+    mprWorldToCanvasForTest,
+    mpr3d: () => mpr3dControl,
     getFusionResampleStats,
     resetFusionResampleStats,
     probeFusionParity,
