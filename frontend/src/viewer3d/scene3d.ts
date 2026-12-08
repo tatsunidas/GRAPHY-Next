@@ -58,7 +58,7 @@ import {
 import { record, clearUndo } from "./undoStore";
 import {
   makeActorTransform,
-  pointInPolygon,
+  makeLassoTest,
   type CutMode,
   type Projector,
 } from "./volumeCut";
@@ -1087,6 +1087,7 @@ export function cutRoiLasso(
   const xform = makeActorTransform(d.ma.actor);
   const next = src.slice();
   let removed = 0;
+  const inLasso = makeLassoTest(polygon);
   for (let k = 0; k < nz; k++) {
     const kBase = k * frame;
     for (let j = 0; j < ny; j++) {
@@ -1096,7 +1097,7 @@ export function cutRoiLasso(
         if (src[idx] === 0) continue;
         const world = xform(voxelToWorld(lv.geom, i, j, k));
         const css = project(world);
-        const inside = css ? pointInPolygon(css, polygon) : false;
+        const inside = css ? inLasso(css[0], css[1]) : false;
         const remove = mode === "inside" ? inside : !inside;
         if (remove) {
           next[idx] = 0;
