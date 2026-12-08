@@ -178,7 +178,7 @@ function createMcpBridge({ prefs, audit, backend, confirmClient, discoveryFile, 
         const dim = (n) => (Number.isInteger(n) && n > 0 && n <= 16384 ? n : 0);
         return { ok: true, result: { image: { mimeType: im.mimeType, data: im.base64, width: dim(im.w), height: dim(im.h) } } };
       }
-      data = req.viewer.kind === "getState" ? v.state : req.viewer.kind === "getMeasurements" ? v.measurements : req.viewer.kind === "pluginTool" ? v.plugin : v.control; // action・undo は main が作った小さな結果。plugin は {untrusted, source, data, truncated?}
+      data = req.viewer.kind === "getState" ? v.state : req.viewer.kind === "getMeasurements" ? v.measurements : req.viewer.kind === "getPaintedRois" ? v.painted : req.viewer.kind === "pluginTool" ? v.plugin : v.control; // action・undo は main が作った小さな結果。plugin は {untrusted, source, data, truncated?}
     } else {
       let r;
       try {

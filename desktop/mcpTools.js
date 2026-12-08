@@ -58,7 +58,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "action", "undo", "pluginTool", "captureView"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "action", "undo", "pluginTool", "captureView"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -70,9 +70,9 @@ const VIEWER_ACTIONS = ["setWindowLevel", "resetWindow", "applyWlPreset", "rotat
  * データを変える操作（allowViewerEdit のときだけ。2D 窓の dryRun で検査してから、main が利用者に**毎回**確認する）。
  * registry.ts の `effect: "write"` と一致することを mcp.test.js が検査する。clearMeasurements は元に戻せない。
  */
-const VIEWER_WRITE_ACTIONS = ["createRoi", "createContourRoi", "clearMeasurements"];
-/** 逆操作（undo）でだけ main が再実行する。ツールとしては出さない（ROI は createRoi で作った出自のものだけ消せる）。 */
-const UNDO_ONLY_ACTIONS = ["removeAssistantRoi"];
+const VIEWER_WRITE_ACTIONS = ["createRoi", "createContourRoi", "clearMeasurements", "maskToContour"];
+/** 逆操作（undo）でだけ main が再実行する。ツールとしては出さない（アシスタントの出自の印がある ROI だけ消せる）。 */
+const UNDO_ONLY_ACTIONS = ["removeAssistantRoi", "undoMaskContours"];
 /** setTool に渡せるツール（registry.ts の DISPLAY_TOOLS と一致させる）。 */
 const DISPLAY_TOOLS = ["windowLevel", "pan", "zoom", "magnify", "length", "angle"];
 
@@ -112,6 +112,14 @@ const TOOLS = [
     via: "viewer",
     viewerKind: "getMeasurements",
     description: "2D ビューアに描かれた ROI の計測値（長さ・面積・平均・標準偏差など。頂点や UID は返さない。最大 50 件）。クライアントごとに最初の 1 回、利用者の確認が出る。",
+    inputSchema: obj({}),
+  },
+  {
+    name: "list_painted_rois",
+    effect: "read",
+    via: "viewer",
+    viewerKind: "getPaintedRois",
+    description: "2D ビューアの塗りの ROI（マスク）の一覧。mask（roi_mask_to_contour に渡す符号）・タイル・segment・塗りのあるスライス数・表示中か。名前は患者情報を返す設定のときだけ。内部の ID・画素は返さない。クライアントごとに最初の 1 回、利用者の確認が出る。",
     inputSchema: obj({}),
   },
   {
@@ -225,6 +233,15 @@ const TOOLS = [
     viewerAction: "clearMeasurements",
     description: `2D ビューアの計測（長さ・角度など）をすべて消す。**元に戻せない**（undo_viewer_action でも戻らない）。ロックされた計測は残る。利用者が明示的に頼んだときだけ使う。${EDIT_NOTE}`,
     inputSchema: obj({}),
+  },
+  {
+    name: "roi_mask_to_contour",
+    effect: "edit",
+    via: "viewer",
+    viewerKind: "action",
+    viewerAction: "maskToContour",
+    description: "塗りの ROI を、スライスごと・塊ごとの閉じた ROI にする。穴は輪郭にしない（数を返す）。塗りは消さずに隠す。mask は list_painted_rois の値。undo_viewer_action で、作った輪郭を消して塗りを表示に戻せる。実行のたびに、アプリが利用者に確認する（拒否されると declined）。2D ビューアが開いていなければ no-viewer。",
+    inputSchema: obj({ mask: str("list_painted_rois の mask（例 m1）", 12) }, ["mask"]),
   },
   {
     name: "capture_viewer_image",
