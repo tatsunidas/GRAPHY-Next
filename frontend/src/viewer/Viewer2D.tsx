@@ -1158,6 +1158,18 @@ export function Viewer2D({
           : activatePaintTarget(viewportIdRef.current, imageIdsRef.current);
         // 消す相手が無いときは上流へ渡さない（Scissors は塗り先が無いと例外のあと描けなくなる）。
         if (!ready) e.stopPropagation();
+        else if (kind === "brush" || kind === "eraser") {
+          // 上流のブラシは、押した瞬間の 1 打に「マウスを乗せた時の塗り先」を使う。いま決めた塗り先で作り直す
+          // （しないと、塗り ROI を作った回・塗り先が変わった回の 1 打が黙って捨てられる）。
+          const brush = ToolGroupManager.getToolGroup(`${viewportIdRef.current}-tg`)?.getToolInstance(tool) as
+            | { updateCursor?: (evt: unknown) => void }
+            | undefined;
+          const shown = vp();
+          const rect = shown?.getCanvas().getBoundingClientRect();
+          if (brush?.updateCursor && rect) {
+            brush.updateCursor({ detail: { element: shown?.element, currentPoints: { canvas: [e.clientX - rect.left, e.clientY - rect.top] } } });
+          }
+        }
         return;
       }
       e.stopPropagation();
