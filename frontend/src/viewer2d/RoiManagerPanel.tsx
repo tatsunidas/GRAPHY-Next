@@ -21,7 +21,9 @@ import {
   utilities as csToolsUtilities,
 } from "@cornerstonejs/tools";
 import { ENGINE_ID } from "../viewer/Viewer2D";
-import { formatScope, getRoiMaskMeta, setRoiMaskMeta, deleteRoiMaskMeta, subscribeRoiMaskStore, getSegEditTarget, getMaskSegments, isEditOff, setEditOff } from "../viewer/roiMaskStore";
+import { formatScope, getRoiMaskMeta, setRoiMaskMeta, subscribeRoiMaskStore, getSegEditTarget, getMaskSegments, isEditOff, setEditOff } from "../viewer/roiMaskStore";
+import { spansPatients } from "../viewer/roiInteriorGrab";
+import { removeRois } from "../viewer/roiDelete";
 import { activateMask, getSegmentVisible, setSegmentVisible, removeMaskSegment } from "../viewer/segmentation";
 import { fetchSettings } from "../settings/settingsApi";
 import { exportMaskAsSeg } from "../viewer/segExport";
@@ -54,7 +56,7 @@ import { listSpheres3D, updateSphere3D, deleteSphere3D, subscribeSphere3D, type 
 import { annotationsToImageJDtos } from "../viewer/imagejExport";
 import { importImageJDtos } from "../viewer/imagejImport";
 import { exportImageJRoiSet, importImageJRoiSet } from "../api";
-import { saveRoiNow, scheduleRoiSave, subscribeRoiSave } from "../viewer/roiSaveStore";
+import { saveRoiNow, subscribeRoiSave } from "../viewer/roiSaveStore";
 import { RoiMetaEditDialog } from "./RoiMetaEditDialog";
 import { SyncedNameInput } from "./SyncedNameInput";
 import { RoiStatsDialog, type RoiStatsTarget } from "./RoiStatsDialog";
@@ -326,11 +328,7 @@ export function RoiManagerPanel({
   const deleteRoi = (uid: string) => {
     if (isRoiLocked(uid)) return;
     // 全患者表示では、消す ROI の持ち主の患者へ保存を予約する（フォーカス患者とは限らない）。
-    const owner = getRoiMaskMeta(uid)?.patientKey || activePatientKey;
-    try { csAnnotation.state.removeAnnotation(uid); } catch { /* ignore */ }
-    deleteRoiMaskMeta(uid);
-    // 削除も保存対象。イベント購読でも拾えるが、経路ごとの発火差に依存しないよう明示的に予約する。
-    scheduleRoiSave(owner);
+    removeRois([uid], activePatientKey);
     refresh();
   };
   // マスク色: そのセグメンテーションを表示中の全ビューポートで、対象 segment の色を変更。
@@ -1172,18 +1170,11 @@ export function RoiManagerPanel({
     }
     const lockedNote = plan.keptLocked > 0 ? ` ${t("roiMgr.bulk.lockedKept", { n: plan.keptLocked })}` : "";
     if (!window.confirm(confirmText(plan.total) + lockedNote)) return;
-    const owners = new Set(plan.annUids.map((u) => getRoiMaskMeta(u)?.patientKey || activePatientKey));
-    for (const u of plan.annUids) {
-      // 上流は削除しても選択集合から外さない。残骸の uid が後の選択操作を壊すので先に外す。
-      try { csAnnotation.selection.setAnnotationSelected(u, false); } catch { /* ignore */ }
-      try { csAnnotation.state.removeAnnotation(u); } catch { /* ignore */ }
-      deleteRoiMaskMeta(u);
-    }
+    removeRois(plan.annUids, activePatientKey);
     for (const r of plan.painted) removeMaskSegment(r.maskId, r.segIndex);
     for (const r of plan.spheres) deleteSphere3D(r.id);
     const gone = new Set([...plan.painted.map((r) => r.key), ...plan.spheres.map((r) => r.key)]);
     if (gone.size > 0) setSelected((s) => new Set([...s].filter((k) => !gone.has(k))));
-    for (const pk of owners) scheduleRoiSave(pk);
     if (plan.keptLocked > 0) emitToast(t("roi.keptLocked", { n: plan.keptLocked }));
     renderAll();
     refresh();
@@ -1200,6 +1191,8 @@ export function RoiManagerPanel({
   const bulkCount = (() => { const b = bulkSelected(); return b.rois.length + b.measures.length; })();
   const deleteSelectedRows = () => {
     const b = bulkSelected();
+    const uids = [...b.rois.map((r) => (r.rowKind === "shape" ? r.uid : r.rowKind === "painted" ? r.maskId : "")), ...b.measures.map((m) => m.uid)];
+    if (spansPatients(uids, (u) => getRoiMaskMeta(u)?.patientKey)) { emitToast(t("roi.delete.crossPatient")); return; }
     deleteRows(b.rois, b.measures, (n) => t("roiMgr.bulk.deleteConfirm", { n }));
   };
   // 名前の一括変更: 表示順（ROI → 計測）に並べて、行の種類ごとの既存の書き込みへ流す。計測の文字（text）の行も名前を持つので含める。

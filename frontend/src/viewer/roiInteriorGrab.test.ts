@@ -146,14 +146,22 @@ describe("まとめて動かす注釈の選び方", () => {
     ann("e", "img10", { isLocked: true }),
     ann("f", "img10", { isVisible: false }),
   ];
-  it("選択中・表示中のスライス・ロックも非表示もないものだけ", () => {
-    expect(groupMembers(["a", "b", "d", "e", "f"], all, "img10").map((a) => a.annotationUID)).toEqual(["a", "b"]);
+  const uids = (list: ReturnType<typeof groupMembers>) => list.map((a) => a.annotationUID);
+  it("同じスタックなら別スライスの選択も含む。ロック・非表示は含まない", () => {
+    expect(uids(groupMembers(["a", "b", "d", "e", "f"], all, ["img10", "img11"]))).toEqual(["a", "b", "d"]);
   });
-  it("別スライスを表示していれば、そちらの選択だけ", () => {
-    expect(groupMembers(["a", "b", "d"], all, "img11").map((a) => a.annotationUID)).toEqual(["d"]);
+  it("スタックに無い画像（別シリーズ）の選択は含まない", () => {
+    expect(uids(groupMembers(["a", "b", "d"], all, ["img10"]))).toEqual(["a", "b"]);
+    expect(groupMembers(["a", "b"], all, [])).toEqual([]);
   });
-  it("表示中の画像が分からなければ何も動かさない", () => {
-    expect(groupMembers(["a", "b"], all, undefined)).toEqual([]);
+  it("面の向きが違うものは含まない。向きを持たないものは含む", () => {
+    const planes = [
+      { annotationUID: "ax", metadata: { referencedImageId: "i", viewPlaneNormal: [0, 0, 1] } },
+      { annotationUID: "flip", metadata: { referencedImageId: "i", viewPlaneNormal: [0, 0, -1] } },
+      { annotationUID: "cor", metadata: { referencedImageId: "i", viewPlaneNormal: [0, 1, 0] } },
+      { annotationUID: "none", metadata: { referencedImageId: "i" } },
+    ];
+    expect(uids(groupMembers(["ax", "flip", "cor", "none"], planes, ["i"], [0, 0, 1]))).toEqual(["ax", "flip", "none"]);
   });
 });
 

@@ -23,6 +23,7 @@
  * 効き、制御点はそのままで補間だけ直線 ↔ Catmull-Rom に張り替える。
  * 描くときのモードにすると「この輪郭はどちらで描いたか」が後から分からなくなる。
  */
+import { isRoiLocked } from "./roiLock";
 import {
   PlanarFreehandROITool,
   SplineROITool,
@@ -364,6 +365,11 @@ export function setSplineFitOn(annotation: any, enabled: boolean, resolveTool = 
   return true;
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function isLockedAnnotation(a: any): boolean {
+  return a?.isLocked === true || isRoiLocked(a?.annotationUID);
+}
+
 /**
  * 複数 ROI へのスプライン Fit のトグル。
  *
@@ -373,13 +379,16 @@ export function setSplineFitOn(annotation: any, enabled: boolean, resolveTool = 
  * @returns 適用した件数と、適用後の状態（対象が無ければ `enabled: null`）
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function toggleSplineFit(annotations: any[]): { applied: number; enabled: boolean | null } {
-  const targets = annotations.filter(canSplineFit);
-  if (targets.length === 0) return { applied: 0, enabled: null };
+export function toggleSplineFit(annotations: any[]): { applied: number; enabled: boolean | null; locked: number } {
+  const fittable = annotations.filter(canSplineFit);
+  // ロックした ROI は形を変えない。
+  const targets = fittable.filter((a) => !isLockedAnnotation(a));
+  const locked = fittable.length - targets.length;
+  if (targets.length === 0) return { applied: 0, enabled: null, locked };
   const enabled = !targets.every(isSplineFitted);
   let applied = 0;
   for (const ann of targets) if (setSplineFitOn(ann, enabled)) applied++;
-  return { applied, enabled };
+  return { applied, enabled, locked };
 }
 
 /** いま選択されている ROI（Cornerstone の annotation selection）。 */
@@ -864,7 +873,7 @@ export function cancelContourDrawing(toolGroup: any, viewportId: string, element
 }
 
 /** つなぐの結果。 */
-export type JoinResult = "ok" | "count" | "kind" | "image";
+export type JoinResult = "ok" | "count" | "kind" | "image" | "locked";
 
 /**
  * 選択中の開いたポリゴンライン 2 本を 1 本につなぐ。1 本目へ点を集め、2 本目は消す。
@@ -876,6 +885,7 @@ export function joinPolylines(annotations: any[]): JoinResult {
   const [a, b] = annotations;
   if (!isOpenPolyline(a) || !isOpenPolyline(b)) return "kind";
   if (a.metadata?.referencedImageId !== b.metadata?.referencedImageId) return "image";
+  if (isLockedAnnotation(a) || isLockedAnnotation(b)) return "locked";
   a.data.handles.points = mergeOpenPolylines(a.data.handles.points, b.data.handles.points);
   a.invalidated = true;
   csAnnotation.state.removeAnnotation(b.annotationUID);
