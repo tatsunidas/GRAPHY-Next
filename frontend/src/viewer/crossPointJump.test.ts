@@ -32,6 +32,16 @@ describe("jumpToWorld", () => {
     expect(crossPointForTile("idle")).toEqual([1, 1, 6]);
   });
 
+  it("動かしたタイルを元のスライスへ戻せる", () => {
+    const own = tile("own", { seriesUid: "S" });
+    const idle = tile("idle");
+    const r = jumpToWorld([0, 0, 6], "F", "P", "S");
+    expect(r.moved).toBe(1);
+    r.restore();
+    expect(own).toHaveBeenLastCalledWith(0);
+    expect(idle).not.toHaveBeenCalled();
+  });
+
   it("別の患者・別の座標系・範囲外は動かさない", () => {
     const otherPatient = tile("a", { group: "Q", seriesUid: "S" });
     const otherFor = tile("b", { forUid: "G", seriesUid: "S" });

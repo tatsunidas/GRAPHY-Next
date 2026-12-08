@@ -44,6 +44,34 @@ export function listRefPoints(ctx: Pick<PointContext, "patientKey" | "forUid">):
   return out.sort((x, y) => x.label.localeCompare(y.label, undefined, { numeric: true }));
 }
 
+export interface TilePoint extends RefPoint {
+  patientKey: string;
+  forUid: string;
+  seriesUid: string;
+  tileIndex: number;
+}
+
+/** 開いているタイルが出している点（AI のクライアント向け）。持ち主のタイルが無い点は含めない。 */
+export function listTilePoints(tileIds: readonly string[]): TilePoint[] {
+  const out: TilePoint[] = [];
+  const seen = new Set<string>();
+  for (const a of (csAnnotation.state.getAllAnnotations() as Ann[]) ?? []) {
+    const uid = a.annotationUID;
+    const refId = a.metadata?.referencedImageId;
+    if (!uid || !refId || a.metadata?.toolName !== POINT_ROI_TOOL_NAME) continue;
+    const meta = getRoiMaskMeta(uid);
+    const forUid = (metaData.get("imagePlaneModule", refId) as { frameOfReferenceUID?: string } | undefined)?.frameOfReferenceUID;
+    const tileIndex = tileIds.findIndex((id) => queryViewerCommand(id, (c) => c.ownsRoi(uid)) === true);
+    if (!meta?.patientKey || !forUid || tileIndex < 0) continue;
+    for (const p of listRefPoints({ patientKey: meta.patientKey, forUid })) {
+      if (p.uid !== uid || seen.has(uid)) continue;
+      seen.add(uid);
+      out.push({ ...p, patientKey: meta.patientKey, forUid, seriesUid: meta.scope?.seriesUid ?? "", tileIndex });
+    }
+  }
+  return out;
+}
+
 /** `tileIds` は呼ぶたびに今のタイルを返す。返り値の後始末を画面の破棄で呼ぶ。 */
 export function installPointHost(
   tileIds: () => string[],

@@ -27,6 +27,9 @@ import { utilities as csToolsUtilities } from "@cornerstonejs/tools";
 import { setSegmentVisible } from "../viewer/segmentation";
 import { setRoiMaskMeta } from "../viewer/roiMaskStore";
 import { createPaintedHandles } from "./paintedHandles";
+import { listTilePoints } from "./pointHost";
+import { jumpToWorld } from "../viewer/crossPoint";
+import { isSliceNavigationLocked } from "../viewer/sliceNavigationLock";
 /** アシスタントが作った ROI の出自。プラグイン用の印と同じ仕組みを使う（`removeCreatedRoi` が他の ROI を消さない）。 */
 const ASSISTANT_ROI_ORIGIN = { pluginId: "graphy-assistant", pluginName: "AI アシスタント" };
 
@@ -82,6 +85,13 @@ export function useAssistantBridge(input: AssistantBridgeInput): void {
       createRoi: (id, req) => queryViewerCommand(id, (c) => c.createRoi(req, ASSISTANT_ROI_ORIGIN)),
       removeAssistantRoi: (uid) => ref.current.tileIds.some((id) => queryViewerCommand(id, (c) => c.removeCreatedRoi(uid, ASSISTANT_ROI_ORIGIN.pluginId)) === true),
       handles,
+      readPoints: () => listTilePoints(ref.current.tileIds),
+      goToPoint: (p) => {
+        if (isSliceNavigationLocked()) return null;
+        const r = jumpToWorld(p.lps, p.forUid, p.patientKey, p.seriesUid);
+        runViewerCommand(ref.current.tileIds, (c) => c.selectRoi(p.uid, true));
+        return r;
+      },
       readPainted: (id) => queryViewerCommand(id, (c) => c.listPaintedRois()),
       maskToContours: (id, maskId, segIndex, name) => queryViewerCommand(id, (c) => c.maskToContours(maskId, segIndex, name, ASSISTANT_ROI_ORIGIN)),
       setMaskVisible: (maskId, segIndex, visible) => {

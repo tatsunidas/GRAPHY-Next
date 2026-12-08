@@ -14,6 +14,7 @@ import {
   GET_STATE_TOOL,
   isWriteAction,
   projectPainted,
+  projectRefPoints,
   projectRois,
   projectState,
   validateAction,
@@ -76,10 +77,14 @@ export interface BridgeDeps {
   readPainted(tileId: string): PaintedRoiInfo[] | null;
   maskToContours(tileId: string, maskId: string, segIndex: number, name: string): MaskToContoursResult | null;
   setMaskVisible(maskId: string, segIndex: number, visible: boolean): void;
+  /** 開いているタイルが出している点の ROI。 */
+  readPoints(): { uid: string; tileIndex: number; lps: [number, number, number]; visible: boolean; label: string; patientKey: string; forUid: string; seriesUid: string }[];
+  /** 点へ移る。スライスの切り替えが固定されていれば null。 */
+  goToPoint(point: { uid: string; lps: [number, number, number]; patientKey: string; forUid: string; seriesUid: string }): { moved: number; restore: () => void } | null;
 }
 
 export interface BridgeCommand {
-  kind: "action" | "getState" | "getMeasurements" | "getPaintedRois" | "captureView";
+  kind: "action" | "getState" | "getMeasurements" | "getPaintedRois" | "getRefPoints" | "captureView";
   id?: string;
   params?: unknown;
   /** ローカル宛のときだけ true（seriesLabel を含める）。 */
@@ -198,6 +203,18 @@ function runUndoMaskContours(deps: BridgeDeps, token: string): ActionResult {
   return removed > 0 ? { ok: true } : { ok: false, error: "not-removable" };
 }
 
+const collectPoints = (deps: BridgeDeps) => deps.readPoints().map((p) => ({ ...p, handle: deps.handles.pointHandleOf(p.uid) }));
+
+function runGoToRefPoint(deps: BridgeDeps, point: string | undefined): ActionResult {
+  const all = collectPoints(deps);
+  if (point === undefined && all.length > 1) return { ok: false, error: "point-ambiguous" };
+  const target = point === undefined ? all[0] : all.find((p) => p.handle === point);
+  if (!target) return { ok: false, error: "point-not-found" };
+  const r = deps.goToPoint(target);
+  if (!r) return { ok: false, error: "slice-locked" };
+  return { ok: true, inverse: [{ id: "restoreSlices", params: { token: deps.handles.keepRestore(r.restore) } }], result: { moved: r.moved } };
+}
+
 export function executeCommand(deps: BridgeDeps, cmd: BridgeCommand): ActionResult {
   if (cmd.kind === "getState") {
     return { ok: true, state: projectState(collectRawState(deps), { includeLabels: cmd.includeLabels === true }) };
@@ -207,6 +224,9 @@ export function executeCommand(deps: BridgeDeps, cmd: BridgeCommand): ActionResu
   }
   if (cmd.kind === "getPaintedRois") {
     return { ok: true, painted: projectPainted(collectPainted(deps, deps.allTiles()), { includeLabels: cmd.includeLabels === true }) };
+  }
+  if (cmd.kind === "getRefPoints") {
+    return { ok: true, points: projectRefPoints(collectPoints(deps), { includeLabels: cmd.includeLabels === true }) };
   }
   if (cmd.id === GET_STATE_TOOL) return { ok: false, error: "unknown-action" };
   const v = validateAction(cmd.id, cmd.params);
@@ -223,6 +243,14 @@ export function executeCommand(deps: BridgeDeps, cmd: BridgeCommand): ActionResu
   // 塗りの操作の対象は「塗りを出しているタイル」で、選んでいるタイルとは限らない。
   if (cmd.id === "maskToContour") return runMaskToContour(deps, v.params.mask as string | undefined);
   if (cmd.id === "undoMaskContours") return runUndoMaskContours(deps, v.params.token as string);
+  // 点の操作の対象は点を出しているタイルで、選んでいるタイルとは限らない。
+  if (cmd.id === "goToRefPoint") return runGoToRefPoint(deps, v.params.point as string | undefined);
+  if (cmd.id === "restoreSlices") {
+    const restore = deps.handles.takeRestore(v.params.token as string);
+    if (!restore) return { ok: false, error: "not-removable" };
+    restore();
+    return { ok: true };
+  }
   const targets = deps.targets();
   if (targets.length === 0) return { ok: false, error: "no-tile" };
   const first = targets[0];

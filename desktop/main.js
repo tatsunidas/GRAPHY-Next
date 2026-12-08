@@ -827,7 +827,7 @@ async function mcpConfirmClient(client) {
 
 // ROI の計測値を外部 AI クライアントへ返す前の確認（クライアントごと・起動ごとに最初の 1 回。viewerRelay が数える）。
 async function mcpConfirmMeasurements(client, preview, kind) {
-  const what = kind === "getPaintedRois" ? "塗りの ROI の一覧" : "ROI の計測値";
+  const what = kind === "getPaintedRois" ? "塗りの ROI の一覧" : kind === "getRefPoints" ? "点の ROI の一覧" : "ROI の計測値";
   const r = await mcpDialogs.ask({
     type: "warning",
     buttons: ["返す", "取り消す"],
@@ -940,7 +940,7 @@ function mcpViewer(kind, { client, includePhi, allowViewerEdit }, desc) {
       .then((r) => (r && r.ok === true ? { ok: true, plugin: { untrusted: true, source: r.source, data: r.data, ...(r.truncated ? { truncated: true } : {}) } } : r));
   }
   if (kind === "action" || kind === "undo") return mcpControl().run(client, desc, { allowEdit: allowViewerEdit === true, confirm: (id, params, info) => mcpConfirmViewerWrite(client, id, params, info) });
-  const opts = kind === "getMeasurements" || kind === "getPaintedRois" ? { measurements: { external: true, confirmSend: (preview, k) => mcpConfirmMeasurements(client, preview, k) } } : {};
+  const opts = kind === "getMeasurements" || kind === "getPaintedRois" || kind === "getRefPoints" ? { measurements: { external: true, confirmSend: (preview, k) => mcpConfirmMeasurements(client, preview, k) } } : {};
   return viewerRelay.relay(`mcp:${client}`, { kind, includeLabels: includePhi === true }, opts);
 }
 

@@ -220,7 +220,7 @@ test("tools: checkBackendCall — 許可リストの外・拒否リスト・経�
 test("tools: すべてのツールが、組み立てた要求を checkBackendCall に通す（登録表と許可リストの食い違いを検出）", () => {
   const P = createProjector({ includePhi: true });
   const U = "1.2.840.1.2.3.4";
-  const args = { study: U, series: U, instance: U, sourceSeries: U, maskSeries: U, albumId: 1, jobId: "j1", center: 40, width: 400, name: "lung", index: 3, cols: 2, tool: "zoom", orientation: "coronal", shape: "ellipse", u: 0.5, v: 0.5, radiusXmm: 20, radiusYmm: 10, points: [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]], mask: "m1" };
+  const args = { study: U, series: U, instance: U, sourceSeries: U, maskSeries: U, albumId: 1, jobId: "j1", center: 40, width: 400, name: "lung", index: 3, cols: 2, tool: "zoom", orientation: "coronal", shape: "ellipse", u: 0.5, v: 0.5, radiusXmm: 20, radiusYmm: 10, points: [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]], mask: "m1", point: "p1" };
   for (const t of T.TOOLS) {
     const a = {};
     for (const k of t.inputSchema.required) a[k] = args[k];
@@ -243,9 +243,9 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系（読み取り 3 つ）— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "captureView", "getMeasurements", "getPaintedRois", "getState", "pluginTool", "undo"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "captureView", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "pluginTool", "undo"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
-  assert.deepEqual(read.map((t) => t.name).sort(), ["get_measurements", "get_viewer_state", "list_painted_rois"]);
+  assert.deepEqual(read.map((t) => t.name).sort(), ["get_measurements", "get_viewer_state", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
     assert.deepEqual(t.inputSchema.properties, {}, t.name);
     assert.ok(T.VIEWER_KINDS.includes(t.viewerKind), t.name);
@@ -269,7 +269,7 @@ test("tools: 操作の固定リストは registry.ts と一致する（表示 = 
   assert.ok(writes.includes("createRoi") && writes.includes("clearMeasurements") && writes.includes("createContourRoi")); // 先に: write が見つかっている（検査が空振りでない）
   assert.deepEqual([...T.VIEWER_ACTIONS].sort(), display.filter((id) => !T.UNDO_ONLY_ACTIONS.includes(id)).sort());
   assert.deepEqual([...T.VIEWER_WRITE_ACTIONS].sort(), [...writes].sort());
-  assert.deepEqual([...T.UNDO_ONLY_ACTIONS], ["removeAssistantRoi", "undoMaskContours"]);
+  assert.deepEqual([...T.UNDO_ONLY_ACTIONS], ["removeAssistantRoi", "undoMaskContours", "restoreSlices"]);
   const all = [...T.VIEWER_ACTIONS, ...T.VIEWER_WRITE_ACTIONS, ...T.UNDO_ONLY_ACTIONS];
   assert.equal(new Set(all).size, all.length, "互いに素");
   // ツールが指す操作は固定リストにあり、undo 専用の操作を指すツールは無い
@@ -302,7 +302,7 @@ test("tools: 表示操作の引数の範囲・ツール名は registry.ts（2D �
 test("tools: 制御ツールは allowViewerControl がオンのときだけ一覧に出て、オフなら control-disabled。解析の許可とは独立", () => {
   const P = createProjector({ includePhi: false });
   const control = T.TOOLS.filter((t) => t.effect === "control");
-  assert.equal(control.length, 12); // 表示操作 11 + undo
+  assert.equal(control.length, 13); // 表示操作 12 + undo
   const none = T.listTools({ allowAnalysis: true, includePhi: false, allowViewerControl: false }).map((t) => t.name);
   const on = T.listTools({ allowAnalysis: false, includePhi: false, allowViewerControl: true }).map((t) => t.name);
   for (const t of control) {

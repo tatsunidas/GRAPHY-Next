@@ -54,7 +54,9 @@ export type ActionId =
   | "createContourRoi"
   | "removeAssistantRoi"
   | "maskToContour"
-  | "undoMaskContours";
+  | "undoMaskContours"
+  | "goToRefPoint"
+  | "restoreSlices";
 
 /** `setOrientation` で選べる向き（原画像・軸位・冠状・矢状）。viewer/reformat.ts の REFORMAT_ORIENTATIONS と一致させる。 */
 export const ORIENTATIONS = ["native", "axial", "coronal", "sagittal"] as const;
@@ -171,6 +173,18 @@ export const ACTIONS: readonly ActionDef[] = [
     id: "undoMaskContours",
     description: "Remove the contours made by one maskToContour call and show the painted ROI again. Used by the undo button.",
     params: { token: { type: "string", maxLength: 12, description: "Token returned by maskToContour." } },
+    required: ["token"],
+  },
+  {
+    id: "goToRefPoint",
+    description: "Move the viewer to a point ROI (marker): the tiles showing its series, and synced tiles, jump to the nearest slice. Omit point only when there is exactly one point ROI.",
+    params: { point: { type: "string", maxLength: 12, description: "Handle of the point, such as p1." } },
+    required: [],
+  },
+  {
+    id: "restoreSlices",
+    description: "Return the tiles moved by one goToRefPoint call to their previous slices. Used by the undo button.",
+    params: { token: { type: "string", maxLength: 12, description: "Token returned by goToRefPoint." } },
     required: ["token"],
   },
 ];
@@ -474,6 +488,30 @@ export function projectPainted(raw: readonly RawPainted[], opts: { includeLabels
   return { painted, ...(raw.length > MAX_LISTED_PAINTED ? { truncated: true } : {}) };
 }
 
+const MAX_LISTED_POINTS = 50;
+
+export interface RawRefPoint {
+  handle: string;
+  tileIndex: number;
+  lps: readonly number[];
+  visible: boolean;
+  label: string;
+}
+
+/** 点の ROI の一覧。内部の ID は出さない。名前は患者情報を返すときだけ。 */
+export function projectRefPoints(raw: readonly RawRefPoint[], opts: { includeLabels: boolean }): Record<string, unknown> {
+  const points = raw.slice(0, MAX_LISTED_POINTS).map((r) => ({
+    point: r.handle,
+    tile: `tile${r.tileIndex + 1}`,
+    x: Math.round(r.lps[0] * 100) / 100,
+    y: Math.round(r.lps[1] * 100) / 100,
+    z: Math.round(r.lps[2] * 100) / 100,
+    visible: r.visible,
+    ...(opts.includeLabels && r.label ? { label: r.label.slice(0, 80) } : {}),
+  }));
+  return { points, coordinates: "patient LPS, mm", ...(raw.length > MAX_LISTED_POINTS ? { truncated: true } : {}) };
+}
+
 // ---- 実行結果 ----
 
 export interface InverseStep {
@@ -498,6 +536,7 @@ export type ActionResult =
       state?: Record<string, unknown>;
       measurements?: Record<string, unknown>;
       painted?: Record<string, unknown>;
+      points?: Record<string, unknown>;
       /** 操作の件数（数値だけ）。 */
       result?: Record<string, number>;
       /** 事前検査の結果。main の確認の文面にだけ使い、AI へは返さない。 */

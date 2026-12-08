@@ -35,7 +35,7 @@ const MAX_PLUGIN_ARGS_BYTES = 2000;
 /** 書き込みの確認ダイアログに出す引数の長さ。 */
 const MAX_WRITE_ARGS_PREVIEW = 300;
 
-const KINDS = new Set(["action", "getState", "getMeasurements", "getPaintedRois", "captureView", "pluginTool"]);
+const KINDS = new Set(["action", "getState", "getMeasurements", "getPaintedRois", "getRefPoints", "captureView", "pluginTool"]);
 
 /** 表示画像の base64 の上限（desktop/aiGateway.js MAX_IMAGE_BYTES と同じ。1 枚）。 */
 const MAX_CAPTURE_B64 = 8 * 1024 * 1024;
@@ -143,7 +143,7 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
    */
   async function relay(sessionId, cmd, opts = {}) {
     if (cmd && typeof cmd === "object" && cmd.kind === "pluginTool") return relayPluginTool(sessionId, cmd, opts);
-    if (cmd && typeof cmd === "object" && (cmd.kind === "getMeasurements" || cmd.kind === "getPaintedRois")) return relayMeasurements(sessionId, cmd, opts);
+    if (cmd && typeof cmd === "object" && (cmd.kind === "getMeasurements" || cmd.kind === "getPaintedRois" || cmd.kind === "getRefPoints")) return relayMeasurements(sessionId, cmd, opts);
     if (cmd && typeof cmd === "object" && cmd.kind === "captureView") return relayCapture(sessionId, cmd, opts);
     if (cmd && typeof cmd === "object" && cmd.kind === "action" && WRITE_ACTIONS.has(cmd.id)) {
       // 検証を先に行う: 2D 窓が引数と対象を確かめ（何も実行しない）、通らなければ確認を出さずに返す。
@@ -243,7 +243,7 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
   async function relayMeasurements(sessionId, cmd, opts) {
     const sid = String(sessionId || "").slice(0, 64);
     const kind = cmd.kind;
-    const field = kind === "getPaintedRois" ? "painted" : "measurements"; // 塗りの一覧も同じ扱い（許可は種類ごと）
+    const field = kind === "getPaintedRois" ? "painted" : kind === "getRefPoints" ? "points" : "measurements"; // 塗りの一覧も同じ扱い（許可は種類ごと）
     const res = await relayInner(sid, { kind, includeLabels: cmd.includeLabels === true }, false);
     if (!res || res.ok !== true) {
       const error = typeof (res && res.error) === "string" ? res.error.slice(0, 80) : "no-viewer";

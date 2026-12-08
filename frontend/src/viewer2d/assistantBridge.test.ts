@@ -38,6 +38,8 @@ function makeDeps(over: Partial<BridgeDeps> = {}) {
       return { ok: true, created: 2, slices: 2, holes: 1, failed: 0, uids: ["uid-1", "uid-2"] };
     },
     setMaskVisible: (maskId, segIndex, visible) => calls.push(`setMaskVisible(${maskId},${segIndex},${visible})`),
+    readPoints: () => [],
+    goToPoint: () => ({ moved: 1, restore: () => calls.push("restore") }),
     ...over,
   };
   return { deps, calls };
@@ -498,5 +500,36 @@ describe("塗りの ROI の一覧と輪郭化", () => {
     const { deps, calls } = makeDeps(byTile({ t1: [painted()] }));
     expect(run(deps, { mask: "m9" }, { dryRun: true })).toEqual({ ok: false, error: "mask-not-found" });
     expect(calls).toEqual([]);
+  });
+});
+
+describe("点の ROI（目印）", () => {
+  const point = (uid: string, label: string) => ({ uid, tileIndex: 0, lps: [1.234, -2, 3] as [number, number, number], visible: true, label, patientKey: "TARO", forUid: "F", seriesUid: "S" });
+  const make = (n: number, over: Record<string, unknown> = {}) => makeDeps({ readPoints: () => [point("uid-a", "SECRET-A"), point("uid-b", "SECRET-B")].slice(0, n), ...over });
+
+  it("一覧は符号と座標。内部の ID は出さず、名前は許したときだけ", () => {
+    const { deps } = make(2);
+    const off = JSON.stringify(executeCommand(deps, { kind: "getRefPoints" }));
+    expect(off).toContain('"point":"p1","tile":"tile1","x":1.23,"y":-2,"z":3');
+    expect(off).not.toMatch(/uid-|SECRET|TARO/);
+    expect(JSON.stringify(executeCommand(deps, { kind: "getRefPoints", includeLabels: true }))).toContain("SECRET-B");
+  });
+
+  it("移動して、取り消すと戻る（2 度目は戻せない）", () => {
+    const { deps, calls } = make(2);
+    executeCommand(deps, { kind: "getRefPoints" });
+    const r = executeCommand(deps, { kind: "action", id: "goToRefPoint", params: { point: "p2" } });
+    expect(r).toEqual({ ok: true, inverse: [{ id: "restoreSlices", params: { token: "r1" } }], result: { moved: 1 } });
+    expect(executeCommand(deps, { kind: "action", id: "restoreSlices", params: { token: "r1" } })).toEqual({ ok: true });
+    expect(calls).toEqual(["restore"]);
+    expect(executeCommand(deps, { kind: "action", id: "restoreSlices", params: { token: "r1" } })).toEqual({ ok: false, error: "not-removable" });
+  });
+
+  it("無い・決められない・固定中は理由を返す", () => {
+    const go = (n: number, params: Record<string, unknown>, over: Record<string, unknown> = {}) => executeCommand(make(n, over).deps, { kind: "action", id: "goToRefPoint", params });
+    expect(go(2, {})).toEqual({ ok: false, error: "point-ambiguous" });
+    expect(go(0, {})).toEqual({ ok: false, error: "point-not-found" });
+    expect(go(1, { point: "p9" })).toEqual({ ok: false, error: "point-not-found" });
+    expect(go(1, {}, { goToPoint: () => null })).toEqual({ ok: false, error: "slice-locked" });
   });
 });

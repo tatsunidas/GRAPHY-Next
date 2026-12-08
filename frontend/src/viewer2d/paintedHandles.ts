@@ -19,13 +19,38 @@ export interface PaintedHandles {
   handleOf(maskId: string, segIndex: number): string;
   keepUndo(record: ContourUndo): string;
   takeUndo(token: string): ContourUndo | undefined;
+  /** 点の ROI の符号（`p1` …）。 */
+  pointHandleOf(uid: string): string;
+  keepRestore(restore: () => void): string;
+  takeRestore(token: string): (() => void) | undefined;
 }
 
 export function createPaintedHandles(): PaintedHandles {
   const handles = new Map<string, string>();
   const undos = new Map<string, ContourUndo>();
   let nextUndo = 0;
+  const points = new Map<string, string>();
+  const restores = new Map<string, () => void>();
+  let nextRestore = 0;
   return {
+    pointHandleOf(uid) {
+      let h = points.get(uid);
+      if (!h) {
+        h = `p${points.size + 1}`;
+        points.set(uid, h);
+      }
+      return h;
+    },
+    keepRestore(restore) {
+      const token = `r${++nextRestore}`;
+      restores.set(token, restore);
+      return token;
+    },
+    takeRestore(token) {
+      const r = restores.get(token);
+      restores.delete(token);
+      return r;
+    },
     handleOf(maskId, segIndex) {
       const key = `${segIndex}:${maskId}`;
       let h = handles.get(key);
