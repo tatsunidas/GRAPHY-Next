@@ -94,6 +94,8 @@ export function isInsideClosedRoi(annotation: Any, toCanvas: (w: Vec3) => Vec2, 
 export interface InteriorGrabOptions {
   /** 左ドラッグに計測・ROI 系のツールが割り当たっているか。W/L・Pan 中は内側を掴まない。 */
   isMeasureToolActive: () => boolean;
+  /** 範囲選択ツールが主ツールか（このときフリーラインの線のドラッグは移動）。 */
+  isRangeToolActive?: () => boolean;
   /**
    * 選択が複数の患者にまたがったまま掴まれたとき（移動はしない）。別の患者の ROI は動かせないので、
    * 黙って一部だけ動かすのでなく、理由を出して何も動かさない。
@@ -207,6 +209,18 @@ function allAnnotations(): Any[] {
   }
 }
 
+/** フリーライン（開いたフリーハンドの線）の線をドラッグしたときの扱い。右クリックで切り替える。保存しない。 */
+export type FreeLineDragMode = "redraw" | "move";
+let freeLineDragMode: FreeLineDragMode = "redraw";
+export const getFreeLineDragMode = (): FreeLineDragMode => freeLineDragMode;
+export function setFreeLineDragMode(mode: FreeLineDragMode): void {
+  freeLineDragMode = mode;
+}
+/** 開いたフリーハンドの線か（折れ線などのスプライン系は含めない）。 */
+export function isOpenFreehandLine(annotation: Any): boolean {
+  return annotation?.data?.contour?.closed === false && !annotation?.data?.spline && Array.isArray(annotation?.data?.contour?.polyline);
+}
+
 /**
  * ツールのインスタンスに、内側掴み・まとめて移動・選択の保持を入れる。二重にはかけない。
  * 閉じた ROI 以外（Length など）にかけても、内側判定は常に偽なので線の掴みだけが対象になる。
@@ -242,8 +256,8 @@ export function installInteriorGrab(tool: Any, opts: InteriorGrabOptions): void 
       const canvas = currentPoints?.canvas as Vec2 | undefined;
       const onLine = canvas ? originalNear.call(tool, element, annotation, canvas, 6, "mouse") : true;
       const wasSelected = keepSelectionIfGrabbedSelected(annotation?.annotationUID);
-      // 閉じたフリーハンドの線を 1 つだけ掴んだら、従来どおり描き直し編集（上流 `PlanarFreehandROITool.toolSelectedCallback`）。
-      // 開いた線は内側が無いので線のドラッグを移動にする（形の手直しは「輪郭を押し整え」）。複数選択中は変形させずにまとめて移動。
+      // フリーハンドの線を 1 つだけ掴んだら描き直し編集（上流 `PlanarFreehandROITool.toolSelectedCallback`）。
+      // 開いた線は内側が無いので、範囲選択ツール中か「移動」モードのときは線のドラッグを移動にする。複数選択中は変形させずにまとめて移動。
       const isOpen = annotation?.data?.contour?.closed === false;
       if (wasSelected && spansPatients(selectionAtPress, (u) => getRoiMaskMeta(u)?.patientKey)) {
         opts.onCrossPatientSelection?.();
@@ -259,9 +273,10 @@ export function installInteriorGrab(tool: Any, opts: InteriorGrabOptions): void 
           return;
         }
       }
-      if (isFreehand && onLine && !isOpen) return originalSelected.call(tool, evt, annotation, ...rest);
+      const moveLine = isOpen && (freeLineDragMode === "move" || !!opts.isRangeToolActive?.());
+      if (isFreehand && onLine && !moveLine) return originalSelected.call(tool, evt, annotation, ...rest);
       // フリーハンドは上流に移動の手段が無いので、内側（開いた線は線）を掴んだら自前で平行移動する。
-      if (isFreehand && canvas && (isOpen ? onLine : insideFor(element, annotation, canvas))) {
+      if (isFreehand && canvas && (moveLine ? onLine : !isOpen && insideFor(element, annotation, canvas))) {
         startDrag(element, [annotation], "shape", tool);
         evt.preventDefault();
         return;

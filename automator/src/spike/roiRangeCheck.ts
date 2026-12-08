@@ -400,9 +400,67 @@ async function main(): Promise<void> {
       const gf = grabOf.freeline(f, b);
       await click(v, gf);
       check(sameSet(await selected(v), [f.uid]), "フリーラインの線をクリックして 1 つだけ選ぶ", await selected(v));
-      await drag(v, gf, [20, 12]);
-      let af = await anns(v);
-      check(shapeErr(f, af.find((x) => x.uid === f.uid), [20, 12]) <= TOL, "1 つだけのフリーラインも、線のドラッグで移動（変形しない）", round1(shapeErr(f, af.find((x) => x.uid === f.uid), [20, 12])));
+      // 線のドラッグの扱い: 既定は描き直し／右クリックで移動へ／範囲選択ツール中は移動
+      const line = async () => (await anns(v)).find((x) => x.uid === f.uid)!;
+      const reshape = async () => {
+        const before = await line();
+        const P = before.polyline;
+        const at2 = (k: number) => P[Math.round((P.length - 1) * k)].map(Math.round);
+        const m = at2(0.5);
+        // 統計の文字ボックスの上は文字の移動になるので、避けて掴む
+        const boxes = (await anns(v)).flatMap((x) => (x.textBox ? [x.textBox] : []));
+        const free = (p: number[]) => !boxes.some((t) => p[0] >= t[0][0] - 3 && p[0] <= t[1][0] + 3 && p[1] >= t[0][1] - 3 && p[1] <= t[1][1] + 3);
+        const k0 = [0.15, 0.1, 0.2, 0.06, 0.25, 0.3, 0.35, 0.03].find((k) => free(at2(k)));
+        if (k0 === undefined) throw new Error(`文字ボックスを避けて掴める点が無い ${JSON.stringify({ boxes, P: [at2(0.03), at2(0.15), at2(0.35)] })}`);
+        await dragPath(v, [at2(k0), [m[0], m[1] - 34], at2(0.85)], 14);
+        await v.waitForTimeout(700);
+        const after = await line();
+        // 形が変わった＝元の中央の点の近くに線が無くなった。両端はそのまま
+        const gap = Math.min(...after.polyline.map((q) => Math.hypot(q[0] - m[0], q[1] - m[1])));
+        const ends = Math.hypot(after.polyline[0][0] - P[0][0], after.polyline[0][1] - P[0][1]);
+        return { gap: round1(gap), ends: round1(ends) };
+      };
+      const moves = async (dd: number[]) => {
+        const before = await line();
+        const g = grabOf.freeline(before, await anns(v));
+        await drag(v, g, dd);
+        await v.waitForTimeout(500);
+        return round1(shapeErr(before, await line(), dd));
+      };
+      const openMenu = async (a: number[]) => {
+        const box = (await v.getByTestId(HOST).locator("canvas").first().boundingBox())!;
+        await v.mouse.click(box.x + a[0], box.y + a[1], { button: "right" });
+        await v.getByTestId("roi-ctx-duplicate").waitFor({ state: "visible", timeout: 5000 });
+      };
+      const items = () => v.locator('[data-testid^="roi-ctx-freeline-"]');
+
+      await pickTool(v, /フリーライン|Free line \(open\)/);
+      const r1 = await reshape();
+      check(r1.gap > 10 && r1.ends <= 2, "フリーラインのツール中、既定のまま線をドラッグ → 描き直し（形が変わる）", r1);
+      await openMenu(grabOf.freeline(await line(), await anns(v)));
+      check((await items().count()) === 2 && (await v.getByTestId("roi-ctx-freeline-redraw").innerText()).includes("✓"), "右クリックに 2 項目が出て、✓ は描き直し");
+      await v.getByTestId("roi-ctx-freeline-move").click();
+      const e1 = await moves([20, 12]);
+      check(e1 <= TOL, "「移動」にすると、線のドラッグで移動（変形しない）", e1);
+      await openMenu(grabOf.freeline(await line(), await anns(v)));
+      check((await v.getByTestId("roi-ctx-freeline-move").innerText()).includes("✓"), "✓ が移動に移る");
+      await v.getByTestId("roi-ctx-freeline-redraw").click();
+      const r2 = await reshape();
+      check(r2.gap > 10, "「描き直し」に戻すと、また形を直せる", r2);
+      await v.keyboard.press("Escape");
+      await click(v, grabOf.freeline(await line(), await anns(v)));
+      await v.keyboard.press("s");
+      await v.waitForTimeout(300);
+      const e2 = await moves([-16, 10]);
+      check(e2 <= TOL, "範囲選択ツール中は、「描き直し」のままでも移動", e2);
+      {
+        const all = await anns(v);
+        const rect = all.find((x) => x.uid === made.rect.uid)!;
+        await openMenu(mid(rect.points[0], rect.points[1], 0.5));
+        check((await items().count()) === 0, "矩形の右クリックには出ない");
+        await v.keyboard.press("Escape");
+      }
+      let af: Ann[];
       await selectAll();
       b = await anns(v);
       const ar = b.find((x) => x.uid === made.arrow.uid)!;

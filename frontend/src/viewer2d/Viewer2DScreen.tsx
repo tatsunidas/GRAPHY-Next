@@ -5,7 +5,7 @@
 import type { RoiOperand } from "../viewer/roiBooleanOps";
 import type { MaskReplaceContextResult } from "../viewer/viewerCommands";
 import { FUSION_BLENDS, fusionBlendCss, type FusionBlend } from "../viewer/fusionBlend";
-import { deselectAllRois } from "../viewer/roiInteriorGrab";
+import { deselectAllRois, getFreeLineDragMode, isOpenFreehandLine, setFreeLineDragMode } from "../viewer/roiInteriorGrab";
 import { clearCrossPoint } from "../viewer/crossPoint";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
@@ -1520,6 +1520,8 @@ function TileGrid({
     atPoint: boolean;
     /** 開いたポリゴンライン（「続きを描く」の対象）。 */
     openLine: boolean;
+    /** フリーライン（線のドラッグの扱いを選ぶ項目を出す）。 */
+    freeLine: boolean;
     /** 選択中の開いたポリゴンラインがちょうど 2 本（「つなぐ」を有効にする）。 */
     joinable: boolean;
   } | null>(null);
@@ -1550,6 +1552,7 @@ function TileGrid({
           editable: canEditPoints(hit),
           atPoint: host ? hasPointAt(hit, host, e.clientX, e.clientY) : false,
           openLine: isOpenPolyline(hit),
+          freeLine: isOpenFreehandLine(hit),
           joinable: selected.length === 2 && selected.every(isOpenPolyline),
         });
         return;
@@ -3240,6 +3243,22 @@ function TileGrid({
       {/* ROI の上での右クリック: 複製・コピーと、（ポリゴン系なら）スプライン Fit。 */}
       {roiMenu && (
         <div style={{ ...ctxMenuBox, left: roiMenu.x, top: roiMenu.y }} onClick={(e) => e.stopPropagation()}>
+          {roiMenu.freeLine &&
+            (["redraw", "move"] as const).map((mode) => (
+              <button
+                key={mode}
+                style={ctxMenuItem}
+                data-testid={`roi-ctx-freeline-${mode}`}
+                onClick={() => {
+                  setFreeLineDragMode(mode);
+                  emitToast(t(mode === "move" ? "roi.freeLine.mode.move" : "roi.freeLine.mode.redraw"));
+                  setRoiMenu(null);
+                }}
+              >
+                <span style={{ width: 14, display: "inline-block" }}>{getFreeLineDragMode() === mode ? "✓" : ""}</span>
+                {t(mode === "move" ? "roi.freeLine.drag.move" : "roi.freeLine.drag.redraw")}
+              </button>
+            ))}
           <button
             style={ctxMenuItem}
             data-testid="roi-ctx-duplicate"
