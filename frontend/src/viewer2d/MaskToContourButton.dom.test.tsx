@@ -29,12 +29,12 @@ const press = async (result: MaskToContoursResult | null) => {
 
 describe("MaskToContourButton", () => {
   it("輪郭ができたら元を隠す", async () => {
-    const r = await press({ ok: true, created: 3, slices: 3, holes: 0, failed: 0 });
+    const r = await press({ ok: true, created: 3, slices: 3, holes: 0, failed: 0, uids: [] });
     expect(r.convert).toHaveBeenCalledTimes(1);
     expect(r.hideSource).toHaveBeenCalledTimes(1);
   });
   it.each<[string, MaskToContoursResult | null]>([
-    ["0 件", { ok: true, created: 0, slices: 0, holes: 0, failed: 0 }],
+    ["0 件", { ok: true, created: 0, slices: 0, holes: 0, failed: 0, uids: [] }],
     ["失敗", { ok: false, reason: "thick-slab" }],
     ["対象を表示するタイルが無い", null],
   ])("%s なら元を隠さない", async (_n, result) => {

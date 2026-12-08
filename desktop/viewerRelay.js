@@ -35,7 +35,7 @@ const MAX_PLUGIN_ARGS_BYTES = 2000;
 /** 書き込みの確認ダイアログに出す引数の長さ。 */
 const MAX_WRITE_ARGS_PREVIEW = 300;
 
-const KINDS = new Set(["action", "getState", "getMeasurements", "captureView", "pluginTool"]);
+const KINDS = new Set(["action", "getState", "getMeasurements", "getPaintedRois", "captureView", "pluginTool"]);
 
 /** 表示画像の base64 の上限（desktop/aiGateway.js MAX_IMAGE_BYTES と同じ。1 枚）。 */
 const MAX_CAPTURE_B64 = 8 * 1024 * 1024;
@@ -68,7 +68,7 @@ const MAX_MEASUREMENTS_BYTES = 20000;
  * 🔴 実行のたびに main が利用者の承認を取る。承認の関門は**ここ（main の描くダイアログ）**で、レンダラが渡す値は信用しない:
  *    承認フラグ `approved` は main が承認後にだけ付け、レンダラが付けてきた値は捨てる。
  */
-const WRITE_ACTIONS = new Set(["clearMeasurements", "createRoi", "createContourRoi"]);
+const WRITE_ACTIONS = new Set(["clearMeasurements", "createRoi", "createContourRoi", "maskToContour"]);
 
 /** ジャーナルの上限。1 世代だけ残して上書きする。暫定値（利用実績で見直す）。 */
 const DEFAULT_JOURNAL_MAX_BYTES = 1024 * 1024;
@@ -143,7 +143,7 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
    */
   async function relay(sessionId, cmd, opts = {}) {
     if (cmd && typeof cmd === "object" && cmd.kind === "pluginTool") return relayPluginTool(sessionId, cmd, opts);
-    if (cmd && typeof cmd === "object" && cmd.kind === "getMeasurements") return relayMeasurements(sessionId, cmd, opts);
+    if (cmd && typeof cmd === "object" && (cmd.kind === "getMeasurements" || cmd.kind === "getPaintedRois")) return relayMeasurements(sessionId, cmd, opts);
     if (cmd && typeof cmd === "object" && cmd.kind === "captureView") return relayCapture(sessionId, cmd, opts);
     if (cmd && typeof cmd === "object" && cmd.kind === "action" && WRITE_ACTIONS.has(cmd.id)) {
       // 検証を先に行う: 2D 窓が引数と対象を確かめ（何も実行しない）、通らなければ確認を出さずに返す。
@@ -155,7 +155,8 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
       }
       let approved = false;
       try {
-        approved = typeof opts.confirm === "function" && (await opts.confirm(cmd.id)) === true;
+        // pre.confirm は 2D 窓の事前検査が返す確認用の値（名前など）。ダイアログにだけ使い、履歴にも結果にも残さない
+        approved = typeof opts.confirm === "function" && (await opts.confirm(cmd.id, pre.confirm)) === true;
       } catch {
         approved = false;
       }
@@ -241,33 +242,35 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
    */
   async function relayMeasurements(sessionId, cmd, opts) {
     const sid = String(sessionId || "").slice(0, 64);
-    const res = await relayInner(sid, { kind: "getMeasurements", includeLabels: cmd.includeLabels === true }, false);
+    const kind = cmd.kind;
+    const field = kind === "getPaintedRois" ? "painted" : "measurements"; // 塗りの一覧も同じ扱い（許可は種類ごと）
+    const res = await relayInner(sid, { kind, includeLabels: cmd.includeLabels === true }, false);
     if (!res || res.ok !== true) {
       const error = typeof (res && res.error) === "string" ? res.error.slice(0, 80) : "no-viewer";
-      journal({ sessionId: sid, kind: "getMeasurements", id: "getMeasurements", ok: false, error });
+      journal({ sessionId: sid, kind, id: kind, ok: false, error });
       return { ok: false, error };
     }
-    const r = sanitizeResult(res.measurements, MAX_MEASUREMENTS_BYTES);
+    const r = sanitizeResult(res[field], MAX_MEASUREMENTS_BYTES);
     const m = opts.measurements;
     if (!m || m.external !== false) {
       // 既定は外部扱い（ローカルと判定できたときだけ省く）
-      const key = `${sid}|measurements`;
+      const key = `${sid}|${field}`;
       if (!granted.has(key)) {
         let ok = false;
         try {
-          ok = typeof m?.confirmSend === "function" && (await m.confirmSend(r.preview.slice(0, 200))) === true;
+          ok = typeof m?.confirmSend === "function" && (await m.confirmSend(r.preview.slice(0, 200), kind)) === true;
         } catch {
           ok = false;
         }
         if (!ok) {
-          journal({ sessionId: sid, kind: "getMeasurements", id: "getMeasurements", ok: false, error: "declined" });
+          journal({ sessionId: sid, kind, id: kind, ok: false, error: "declined" });
           return { ok: false, error: "declined" };
         }
         granted.add(key);
       }
     }
-    journal({ sessionId: sid, kind: "getMeasurements", id: "getMeasurements", ok: true });
-    return { ok: true, untrusted: true, measurements: r.data, ...(r.truncated ? { truncated: true } : {}) };
+    journal({ sessionId: sid, kind, id: kind, ok: true });
+    return { ok: true, untrusted: true, [field]: r.data, ...(r.truncated ? { truncated: true } : {}) };
   }
 
   /**

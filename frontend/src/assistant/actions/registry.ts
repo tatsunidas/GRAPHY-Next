@@ -52,7 +52,9 @@ export type ActionId =
   | "clearMeasurements"
   | "createRoi"
   | "createContourRoi"
-  | "removeAssistantRoi";
+  | "removeAssistantRoi"
+  | "maskToContour"
+  | "undoMaskContours";
 
 /** `setOrientation` で選べる向き（原画像・軸位・冠状・矢状）。viewer/reformat.ts の REFORMAT_ORIENTATIONS と一致させる。 */
 export const ORIENTATIONS = ["native", "axial", "coronal", "sagittal"] as const;
@@ -156,6 +158,20 @@ export const ACTIONS: readonly ActionDef[] = [
       "Remove a ROI that the assistant itself created with createRoi (by the roiUid it returned). Hand-drawn ROIs, plugin ROIs and locked ROIs are never removed. Mainly used by the undo button.",
     params: { roiUid: { type: "string", maxLength: 80, description: "roiUid returned by createRoi." } },
     required: ["roiUid"],
+  },
+  {
+    id: "maskToContour",
+    description:
+      "Turn a painted ROI (mask) into closed contour ROIs, one per slice and per connected part. Holes are not turned into contours. The painted ROI is hidden, not deleted. Omit mask only when the selected tile has exactly one painted ROI.",
+    params: { mask: { type: "string", maxLength: 12, description: "Handle of the painted ROI, such as m1." } },
+    required: [],
+    effect: "write",
+  },
+  {
+    id: "undoMaskContours",
+    description: "Remove the contours made by one maskToContour call and show the painted ROI again. Used by the undo button.",
+    params: { token: { type: "string", maxLength: 12, description: "Token returned by maskToContour." } },
+    required: ["token"],
   },
 ];
 
@@ -432,6 +448,32 @@ export function projectRois(raw: readonly RawRoi[], opts: { includeLabels: boole
   return { rois, ...(raw.length > MAX_MEASURED_ROIS ? { truncated: true } : {}) };
 }
 
+// ---- 塗りの ROI の一覧（許可リスト射影） ----
+
+export const MAX_LISTED_PAINTED = 50;
+
+export interface RawPainted {
+  handle: string;
+  tileIndex: number;
+  segIndex: number;
+  name: string;
+  slices: number;
+  visible: boolean;
+}
+
+/** 内部の ID は出さない。名前は利用者の自由記述（氏名が入る事故がある）なので、`includeLabels` のときだけ。 */
+export function projectPainted(raw: readonly RawPainted[], opts: { includeLabels: boolean }): Record<string, unknown> {
+  const painted = raw.slice(0, MAX_LISTED_PAINTED).map((r) => ({
+    mask: r.handle,
+    tile: `tile${r.tileIndex + 1}`,
+    segment: r.segIndex,
+    slices: r.slices,
+    visible: r.visible,
+    ...(opts.includeLabels && r.name ? { label: r.name.slice(0, 80) } : {}),
+  }));
+  return { painted, ...(raw.length > MAX_LISTED_PAINTED ? { truncated: true } : {}) };
+}
+
 // ---- 実行結果 ----
 
 export interface InverseStep {
@@ -450,5 +492,17 @@ export interface CapturedImageResult {
 
 /** 2D 窓から返る実行結果。`inverse` を順に実行すると元に戻る。 */
 export type ActionResult =
-  | { ok: true; inverse?: InverseStep[]; state?: Record<string, unknown>; measurements?: Record<string, unknown>; image?: CapturedImageResult; note?: string }
+  | {
+      ok: true;
+      inverse?: InverseStep[];
+      state?: Record<string, unknown>;
+      measurements?: Record<string, unknown>;
+      painted?: Record<string, unknown>;
+      /** 操作の件数（数値だけ）。 */
+      result?: Record<string, number>;
+      /** 事前検査の結果。main の確認の文面にだけ使い、AI へは返さない。 */
+      confirm?: { name: string; slices: number };
+      image?: CapturedImageResult;
+      note?: string;
+    }
   | { ok: false; error: string };

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { executeCaptureView, executeCommand, type BridgeDeps } from "./assistantBridge";
+import { createPaintedHandles } from "./paintedHandles";
 import { buildTools, projectState, validateAction, validateProposal } from "../assistant/actions/registry";
 
 function makeDeps(over: Partial<BridgeDeps> = {}) {
@@ -30,6 +31,13 @@ function makeDeps(over: Partial<BridgeDeps> = {}) {
       calls.push(`removeAssistantRoi(${uid})`);
       return uid === "uid-1";
     },
+    handles: createPaintedHandles(),
+    readPainted: () => [],
+    maskToContours: (id, maskId, segIndex, name) => {
+      calls.push(`maskToContours(${id},${maskId},${segIndex},${name})`);
+      return { ok: true, created: 2, slices: 2, holes: 1, failed: 0, uids: ["uid-1", "uid-2"] };
+    },
+    setMaskVisible: (maskId, segIndex, visible) => calls.push(`setMaskVisible(${maskId},${segIndex},${visible})`),
     ...over,
   };
   return { deps, calls };
@@ -429,5 +437,66 @@ describe("createContourRoi（多角形・自由曲線）", () => {
   it("作成の失敗理由をそのまま返す", () => {
     const { deps } = makeDeps({ createRoi: () => ({ ok: false, reason: "off-slice" }) });
     expect(executeCommand(deps, { kind: "action", id: "createContourRoi", params: ok, approved: true })).toEqual({ ok: false, error: "roi-off-slice" });
+  });
+});
+
+describe("塗りの ROI の一覧と輪郭化", () => {
+  const painted = (over: Record<string, unknown> = {}) => ({ maskId: "graphy-seg-secret-1", segIndex: 1, name: "TARO YAMADA liver", slices: 2, visible: true, blocked: null, ...over });
+  const byTile = (map: Record<string, ReturnType<typeof painted>[]>) => ({ readPainted: (id: string) => (map[id] ?? []) as never });
+  const run = (deps: BridgeDeps, params: object, extra: object = { approved: true }) => executeCommand(deps, { kind: "action", id: "maskToContour", params, ...extra });
+
+  it("一覧は符号だけを出し、内部の ID は出さない。名前は includeLabels のときだけ。符号は塗りが増減しても変わらない", () => {
+    const map = { t1: [painted()], t2: [painted({ maskId: "graphy-seg-secret-2", segIndex: 3 })] };
+    const { deps } = makeDeps(byTile(map));
+    const off = executeCommand(deps, { kind: "getPaintedRois" });
+    expect(off).toEqual({ ok: true, painted: { painted: [
+      { mask: "m1", tile: "tile1", segment: 1, slices: 2, visible: true },
+      { mask: "m2", tile: "tile2", segment: 3, slices: 2, visible: true },
+    ] } });
+    expect(JSON.stringify(off)).not.toMatch(/secret|YAMADA/);
+    expect(JSON.stringify(executeCommand(deps, { kind: "getPaintedRois", includeLabels: true }))).toContain("TARO YAMADA liver");
+    map.t1 = [];
+    expect(executeCommand(deps, { kind: "getPaintedRois" })).toMatchObject({ painted: { painted: [{ mask: "m2" }] } });
+  });
+
+  it("事前検査は何も作らず、確認用の名前と枚数を返す。承認が無ければ実行しない", () => {
+    const { deps, calls } = makeDeps(byTile({ t2: [painted()] }));
+    expect(run(deps, { mask: "m1" }, { dryRun: true })).toEqual({ ok: true, confirm: { name: "TARO YAMADA liver", slices: 2 } });
+    expect(run(deps, { mask: "m1" }, {})).toEqual({ ok: false, error: "approval-required" });
+    expect(calls).toEqual([]);
+  });
+
+  it("実行は塗りを出しているタイルで行い、元を隠す。取り消しは作った輪郭だけ消して表示に戻し、2 回は効かない", () => {
+    const { deps, calls } = makeDeps(byTile({ t2: [painted()] }));
+    const r = run(deps, { mask: "m1" });
+    expect(r).toEqual({ ok: true, inverse: [{ id: "undoMaskContours", params: { token: "u1" } }], result: { created: 2, slices: 2, holes: 1, failed: 0 } });
+    expect(calls).toEqual(["maskToContours(t2,graphy-seg-secret-1,1,TARO YAMADA liver)", "setMaskVisible(graphy-seg-secret-1,1,false)"]);
+    calls.length = 0;
+    expect(executeCommand(deps, { kind: "action", id: "undoMaskContours", params: { token: "u1" } })).toEqual({ ok: true });
+    expect(calls).toEqual(["removeAssistantRoi(uid-1)", "removeAssistantRoi(uid-2)", "setMaskVisible(graphy-seg-secret-1,1,true)"]);
+    expect(executeCommand(deps, { kind: "action", id: "undoMaskContours", params: { token: "u1" } })).toEqual({ ok: false, error: "not-removable" });
+  });
+
+  it("符号を省くと、選んだタイルの塗りが 1 つのときだけ対象にする", () => {
+    expect(run(makeDeps(byTile({ t1: [painted()] })).deps, {})).toMatchObject({ ok: true });
+    expect(run(makeDeps(byTile({ t1: [painted(), painted({ segIndex: 2 })] })).deps, {})).toEqual({ ok: false, error: "mask-ambiguous" });
+    expect(run(makeDeps(byTile({ t2: [painted()] })).deps, {})).toEqual({ ok: false, error: "mask-not-found" });
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ["空の塗り", { slices: 0 }, "mask-empty"],
+    ["ThickSlab", { blocked: "thick-slab" }, "roi-thick-slab"],
+    ["断面の組み直し", { blocked: "reformat" }, "roi-reformat"],
+  ])("%s は事前検査で断り、何も呼ばない", (_n, over, error) => {
+    const { deps, calls } = makeDeps(byTile({ t1: [painted(over)] }));
+    executeCommand(deps, { kind: "getPaintedRois" });
+    expect(run(deps, { mask: "m1" }, { dryRun: true })).toEqual({ ok: false, error });
+    expect(calls).toEqual([]);
+  });
+
+  it("知らない符号は断る", () => {
+    const { deps, calls } = makeDeps(byTile({ t1: [painted()] }));
+    expect(run(deps, { mask: "m9" }, { dryRun: true })).toEqual({ ok: false, error: "mask-not-found" });
+    expect(calls).toEqual([]);
   });
 });
