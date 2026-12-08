@@ -388,8 +388,8 @@ export function computeSuvScale(p: SuvParams, type: SuvType): SuvResult | SuvErr
     return { scale: 1, unit: suvUnitLabel(type), type, warnings: ["alreadySuv"] };
   }
 
-  // 放射能濃度ではないと明示された画像（線量などの派生）。BQML とみなすと意味の無い SUV が出る。
-  if (units === "NONE") return { error: "notActivity" };
+  // Bq/mL（未記入を含む）と Philips の CNTS 以外は、放射能濃度として扱わない（CPS・PROPCNTS・CM2ML・NONE など）。
+  if (units !== "" && units !== "BQML" && units !== "CNTS") return { error: "notActivity" };
 
   // Philips CNTS: 私設スケールファクタで直接 SUVbw 化。
   if (units === "CNTS") {
