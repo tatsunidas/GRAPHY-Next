@@ -135,6 +135,14 @@ export function setMprCrosshairColors(mode: string | undefined, single: [number,
   crosshairSingleColor = single ?? [255, 255, 255];
 }
 
+/** 3D の目印などに使う、今の設定での面ごとの十字線の色。 */
+export function mprPlaneColors(ids: MprViewportIds): [number, number, number][] {
+  return [ids.sagittal, ids.coronal, ids.axial].map((id) => {
+    const c = crosshairColorFor(id, ids, crosshairColorMode, crosshairSingleColor);
+    return [c[0], c[1], c[2]];
+  });
+}
+
 export interface MprViewportIds {
   axial: string;
   sagittal: string;

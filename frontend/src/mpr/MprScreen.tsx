@@ -51,6 +51,7 @@ import {
   readMprOverlay,
   probeMpr,
   setMprTouchTool,
+  mprPlaneColors,
   type MprViewportIds,
   type MprOverlay,
   type MprProbe,
@@ -72,6 +73,8 @@ import {
   defaultSlabThickness,
 } from "../viewer/slabPresets";
 import { presetsForModality } from "../viewer/transferFunction";
+import { Mpr3dPanel } from "./Mpr3dPanel";
+import { intersectThreePlanes, type Vec3 } from "../viewer/mprCrossPoint";
 
 const ENGINE_ID = "graphy-mpr-engine";
 const TOOL_GROUP_ID = "graphy-mpr-tg";
@@ -116,6 +119,11 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   const coronalRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<RenderingEngine | null>(null);
   const startedRef = useRef(false);
+  // 3D パネルが使うボリュームと、開くときのメモリ予測の材料。
+  const volume3dRef = useRef<{ volumeId: string; guard: Parameters<typeof confirmVolumeMemory>[0] } | null>(null);
+  const [show3d, setShow3d] = useState(false);
+  const [cross3d, setCross3d] = useState<Vec3 | null>(null);
+  const [voi3d, setVoi3d] = useState<{ lower: number; upper: number } | null>(null);
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [message, setMessage] = useState<string>("");
@@ -326,6 +334,10 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         volumeId,
         TOOL_GROUP_ID,
       );
+      volume3dRef.current = {
+        volumeId,
+        guard: { layout: guardLayout, sliceCount: imageIds.length, modality: series.modality, target: "viewer3d", t18n: t },
+      };
       setPhase("ready");
       // 初回オーバーレイ計算（レイアウト確定後に読む）。
       requestAnimationFrame(() => refreshOverlays());
@@ -388,6 +400,55 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     eventTarget.addEventListener(Enums.Events.CAMERA_MODIFIED, onCam);
     return () => eventTarget.removeEventListener(Enums.Events.CAMERA_MODIFIED, onCam);
   }, [phase, refreshOverlays]);
+
+  // 3D パネル: 3 面の交点と窓を追う。cornerstone はカメラと窓の変化を各ビューポートの要素へ出す。
+  useEffect(() => {
+    if (phase !== "ready" || !show3d) return;
+    const ids = [VIEWPORT_IDS.axial, VIEWPORT_IDS.sagittal, VIEWPORT_IDS.coronal];
+    const readPoint = () => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      const planes = ids.flatMap((id) => {
+        const camera = engine.getViewport(id)?.getCamera();
+        return camera?.focalPoint && camera.viewPlaneNormal
+          ? [{ point: camera.focalPoint, normal: camera.viewPlaneNormal }]
+          : [];
+      });
+      setCross3d(intersectThreePlanes(planes));
+    };
+    const readVoi = (e?: Event) => {
+      const fromEvent = (e as CustomEvent | undefined)?.detail?.range;
+      const vp = engineRef.current?.getViewport(VIEWPORT_IDS.axial) as
+        | { getProperties?: () => { voiRange?: { lower: number; upper: number } } }
+        | undefined;
+      const range = fromEvent ?? vp?.getProperties?.().voiRange;
+      if (range) setVoi3d({ lower: range.lower, upper: range.upper });
+    };
+    readPoint();
+    readVoi();
+    const elements = ids.map(elFor).filter((el): el is HTMLDivElement => !!el);
+    for (const el of elements) {
+      el.addEventListener(Enums.Events.CAMERA_MODIFIED, readPoint);
+      el.addEventListener(Enums.Events.VOI_MODIFIED, readVoi);
+    }
+    return () => {
+      for (const el of elements) {
+        el.removeEventListener(Enums.Events.CAMERA_MODIFIED, readPoint);
+        el.removeEventListener(Enums.Events.VOI_MODIFIED, readVoi);
+      }
+    };
+  }, [phase, show3d, elFor]);
+
+  const toggle3d = async () => {
+    if (show3d) {
+      setShow3d(false);
+      return;
+    }
+    const source = volume3dRef.current;
+    if (!source) return;
+    // 3D はボリュームをもう 1 本持つので、開く前に予測して確認する。
+    if ((await confirmVolumeMemory(source.guard)).proceed) setShow3d(true);
+  };
 
   // モバイル(singlePane)のみ: 1 本指タッチのツールをトグルに追従（ピンチ Zoom は常時）。
   // desktop では呼ばない（Crosshairs を Active Primary のまま保つ）。ツールグループ生成後にのみ効く。
@@ -584,6 +645,18 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
             </span>
           </label>
         )}
+        {phase === "ready" && !singlePane && (
+          <button
+            type="button"
+            style={show3d ? toggleOn : toggleOff}
+            aria-pressed={show3d}
+            title={t("mpr.view3d.toggleHint")}
+            onClick={() => void toggle3d()}
+            data-testid="mpr-3d-toggle"
+          >
+            {t("mpr.view3d.toggle")}
+          </button>
+        )}
         <VolumeDepthChip note={depthNote} style={tiltChip} />
         {tilt !== null && (
           <span style={tiltChip} title={t("mpr.tiltCorrectedHint")}>
@@ -651,7 +724,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
           ))}
         </div>
       )}
-      <div style={singlePane ? bodyStacked : body}>
+      <div style={singlePane ? bodyStacked : show3d ? bodyGrid : body}>
         {/*
          * ⚠️ 1 面表示でも 3 つのビューポートは**必ずマウントしたまま**にする。
          * Crosshairs は 3 面が揃って初めて連動し、要素を外す/サイズ 0 にすると
@@ -669,6 +742,15 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
           stacked={singlePane} hidden={singlePane && activePane !== "coronal"}
           onMove={(e) => onCellMove(VIEWPORT_IDS.coronal, e)} onLeave={() => setProbe(null)}
           onKey={(e) => onCellKey(VIEWPORT_IDS.coronal, e)} scheme={scheme} />
+        {show3d && !singlePane && volume3dRef.current && (
+          <Mpr3dPanel
+            volumeId={volume3dRef.current.volumeId}
+            scheme={scheme}
+            point={cross3d}
+            voi={voi3d}
+            colors={mprPlaneColors(VIEWPORT_IDS)}
+          />
+        )}
         {phase !== "ready" && (
           <div style={overlay}>
             <div style={overlayBox}>{busy ? t("mpr.loading") : message}</div>
@@ -781,6 +863,8 @@ const wlSelect: React.CSSProperties = {
   fontSize: 12,
   padding: "2px 6px",
 };
+const toggleOff: React.CSSProperties = { ...wlSelect, marginLeft: 8, cursor: "pointer", padding: "2px 12px" };
+const toggleOn: React.CSSProperties = { ...toggleOff, background: "#0b5cad", border: "1px solid #2f6db5", color: "#fff" };
 const tiltChip: React.CSSProperties = {
   marginLeft: "auto",
   fontSize: 11,
@@ -807,12 +891,25 @@ const roKey: React.CSSProperties = { color: "#7f8b96", fontWeight: 600, margin: 
 const roUnit: React.CSSProperties = { color: "#7f8b96", marginLeft: 4 };
 const roHint: React.CSSProperties = { color: "#5a6672" };
 const body: React.CSSProperties = { position: "relative", flex: 1, display: "flex", minHeight: 0 };
+/** 3D パネルを開いたとき: 3 面と 3D の 2×2。 */
+const bodyGrid: React.CSSProperties = {
+  position: "relative",
+  flex: 1,
+  display: "grid",
+  gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
+  gridTemplateRows: "minmax(0, 1fr) minmax(0, 1fr)",
+  gap: 1,
+  background: "#23292f",
+  minHeight: 0,
+};
 /** 1 面表示: 3 面を同じ場所に重ねる（display:flex にしない）。 */
 const bodyStacked: React.CSSProperties = { position: "relative", flex: 1, minHeight: 0 };
 const cell: React.CSSProperties = {
   position: "relative",
   flex: 1,
   minWidth: 0,
+  minHeight: 0,
+  background: "#000",
   borderRight: "1px solid #23292f",
 };
 /** 重ね配置のセル。**寸法は常に全面**（0 にすると cornerstone のリサイズが壊れる）。 */
