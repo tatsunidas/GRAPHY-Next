@@ -264,3 +264,4 @@ try {
   await driver.stop();
   process.exitCode = failed ? 1 : 0;
 }
+// CI の短縮の確認用（マージしない）
