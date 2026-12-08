@@ -48,6 +48,7 @@ import { VolumeMemoryExceededError } from "./volumeMemory";
 import { regularGrid, sliceGeometry, type SliceGeometry } from "./sliceGeometry";
 import { sliceInfosOf } from "./sliceInfoMeta";
 import { interpolateToGrid, SliceDuplicatesError } from "./depthVolume";
+import { unifyPixelTypes } from "./uniformPixelType";
 import { cornerstoneSlabThickness, type SlabProjection } from "./slabPresets";
 
 /** MPR の VOI(W/L) 同期 ID。3 面は同一ボリュームを見るため VOI は絶対値同期でよい。 */
@@ -397,6 +398,8 @@ export async function buildMprVolume(
   const isCT = (modality ?? "").toUpperCase() === "CT";
   // 奥行きの決定と CrosshairsTool（getClosestImageId）の IPP 参照のため、メタデータを先に揃える。
   await Promise.all(imageIds.map((id) => imageLoader.loadAndCacheImage(id).catch(() => null)));
+  // 画像ごとに型が違うと、ボリュームの値が切られる。組む前にそろえる。
+  unifyPixelTypes(imageIds);
   const geometry = sliceGeometry(sliceInfosOf(imageIds));
   if (geometry.kind === "duplicates") throw new SliceDuplicatesError();
   if (isCT) {

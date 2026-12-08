@@ -13,7 +13,7 @@ import { observeResize } from "./mprResize";
 import { installDebugApi, publishMprControl } from "../viewer/debugApi";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MIN_SLAB_MM, finestVoxelMm, tooFineForVolumeRendering } from "../viewer/volumeScale";
-import { RenderingEngine, Enums, eventTarget } from "@cornerstonejs/core";
+import { RenderingEngine, Enums } from "@cornerstonejs/core";
 import {
   fetchSeries,
   fetchInstances,
@@ -396,10 +396,14 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   // カメラ変更（Crosshairs ジャンプ・スライス送り・pan/zoom）でオーバーレイを追従。
   useEffect(() => {
     if (phase !== "ready") return;
+    // cornerstone はカメラの変化を各ビューポートの要素へ出す（eventTarget には来ない）。
     const onCam = () => refreshOverlays();
-    eventTarget.addEventListener(Enums.Events.CAMERA_MODIFIED, onCam);
-    return () => eventTarget.removeEventListener(Enums.Events.CAMERA_MODIFIED, onCam);
-  }, [phase, refreshOverlays]);
+    const elements = Object.values(VIEWPORT_IDS).map(elFor).filter((el): el is HTMLDivElement => !!el);
+    for (const el of elements) el.addEventListener(Enums.Events.CAMERA_MODIFIED, onCam);
+    return () => {
+      for (const el of elements) el.removeEventListener(Enums.Events.CAMERA_MODIFIED, onCam);
+    };
+  }, [phase, elFor, refreshOverlays]);
 
   // 3D パネル: 3 面の交点と窓を追う。cornerstone はカメラと窓の変化を各ビューポートの要素へ出す。
   useEffect(() => {
