@@ -27,6 +27,7 @@ import { AnnotationTool, Enums as csToolsEnums, annotation as csAnnotation, stat
 import { getAnnotationNearPoint, triggerAnnotationRenderForViewportIds } from "@cornerstonejs/tools/utilities";
 import { getEnabledElement, getRenderingEngines } from "@cornerstonejs/core";
 import { getRoiMaskMeta } from "./roiMaskStore";
+import { isTextEntryTarget } from "../shortcuts/registry";
 
 type Vec2 = [number, number] | number[];
 type Vec3 = [number, number, number] | number[];
@@ -395,6 +396,15 @@ function canvasBoxArea(annotation: Any, toCanvas: (w: Vec3) => Vec2): number {
 }
 
 /**
+ * 画像の外の文字入力欄・選択欄に残った焦点を外す。画像側の処理が mousedown の既定動作を止めるので、
+ * 画像を押しても焦点が移らず、Delete などのキー操作が入力欄に取られたままになる。
+ */
+export function releaseOutsideFocus(element: HTMLElement): void {
+  const active = document.activeElement as HTMLElement | null;
+  if (active && !element.contains(active) && isTextEntryTarget(active)) active.blur();
+}
+
+/**
  * ビューポートの element に、選択まわりの押下の扱いを付ける。戻り値で外す。
  *
  * <ul>
@@ -409,6 +419,7 @@ function canvasBoxArea(annotation: Any, toCanvas: (w: Vec3) => Vec2): number {
  */
 export function installSelectionGestures(element: HTMLDivElement): () => void {
   const onDown = (e: MouseEvent) => {
+    releaseOutsideFocus(element);
     selectionAtPress = currentSelection();
     if (e.button !== 0 || !(e.ctrlKey || e.metaKey)) return;
     const vp = getEnabledElement(element)?.viewport as Any;
