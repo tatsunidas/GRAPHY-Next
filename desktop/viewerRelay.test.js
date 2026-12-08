@@ -495,3 +495,15 @@ test("塗りの一覧: 最初の 1 回は確認し、拒否なら返さない。
   assert.deepStrictEqual(asked, ["getPaintedRois", "getPaintedRois"]);
   assert.ok(!JSON.stringify(log).includes("SECRET"));
 });
+
+test("3D の命令は kind で選んだ窓へ送る", async () => {
+  const sent = { two: [], three: [] };
+  const win = (k) => ({ send: (_ch, p) => sent[k].push(p), isDestroyed: () => false });
+  const three = win("three");
+  const relay = createRelay({ resolveTarget: (kind) => (kind === "cut3d" ? three : win("two")), newId: () => "r1" });
+  const done = relay.relay("s", { kind: "cut3d", params: { axis: "SI" } });
+  assert.equal(sent.two.length, 0);
+  assert.deepEqual(sent.three[0].params, { axis: "SI" });
+  relay.handleResult(three, "r1", { ok: true, data: {} });
+  assert.deepEqual(await done, { ok: true, data: {} });
+});

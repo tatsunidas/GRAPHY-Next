@@ -91,6 +91,8 @@ AI クライアントには、次のツールが見えます。ツールの使�
 | `set_window_level` / `reset_window` / `apply_window_preset` | 2D ビューアの窓位・窓幅の設定／既定へ戻す／名前つきの窓条件（brain・soft・lung・bone・abdomen・liver、または利用者のプリセット）（**2D ビューアの表示操作を許可する**{.ui} がオンのときだけ） |
 | `set_viewer_orientation` | 表示中の面を、原画像（`native`）と、ボリュームから補間して作る断面（`axial`＝軸位・`coronal`＝冠状・`sagittal`＝矢状）で切り替える。CT/MR のスライス群だけ。使えないときは `reformat-unavailable`（可否は `get_viewer_state` の `reformatAvailable`）。断面の作成には時間がかかります（作成中は `reformatLoading`）。断面では計測できません。メモリの上限を超える断面は作りません（同じく表示操作を許可したときだけ） |
 | `go_to_slice` / `rotate_view` / `flip_horizontal` / `flip_vertical` / `invert_colors` / `set_layout` / `set_tool` | スライス移動（0 始まり）・90 度回転・左右反転・上下反転・白黒反転・列数・左ボタンのツール（表示用のものだけ）（同じく表示操作を許可したときだけ） |
+| `get_3d_state` | 開いている 3D ビューアの範囲（患者座標 mm）・表示モード・ボリュームの切り取りの状態（読み取り。数値だけ） |
+| `cut_3d_volume` / `undo_3d_cut` / `reset_3d_cuts` | 3D ビューアのボリュームを、患者座標（LPS・mm）の多角形で左右・前後・頭尾のいずれかの向きに抜く・1 つ戻す・すべて戻す。表示だけで元の画像は変わらない（表示操作を許可したときだけ）。3D ビューアは利用者が開く |
 | `capture_viewer_image` | 2D ビューアの、利用者が今選んでいるタイルの表示中の画像を取る（読み取りだけ）。`withRoi` で ROI などの注釈を重ね、`crop` で選択中の ROI の外接矩形で切り出す。**実行のたびに**、アプリが画像を示して確認します（**2D ビューアの表示中の画像（画素）を返すことを許可する**{.ui} がオンのときだけ） |
 | `db_copy_submit` / `db_import_submit` / `db_transfer_status` | 検査のコピー（別の PC へ運ぶ荷物の書き出し）の依頼／荷物の取り込みの依頼／状況の確認（**検査のコピー（別の PC への書き出し）と荷物の取り込みの依頼を許可する**{.ui} がオンのときだけ） |
 | `undo_viewer_action` | この接続が行った表示操作・ROI の作成を、直近のものから 1 つずつ元に戻す（履歴は最大 20 件。アプリが持つ）。ROI は、この接続が作ったものだけ消えます |

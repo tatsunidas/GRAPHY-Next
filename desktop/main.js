@@ -60,7 +60,7 @@ const secretStore = require("./secretStore");
 const aiGateway = require("./aiGateway");
 const { isAssistantSender } = require("./assistantSender");
 const pdfRender = require("./pdfRender");
-const { createRelay, createJournal, readJournal } = require("./viewerRelay");
+const { createRelay, createJournal, readJournal, KINDS_3D } = require("./viewerRelay");
 const { createRequestLog, createEvalStore } = require("./aiRequestLog");
 const { createStore: createMacroStore } = require("./assistantMacros");
 const { createStore: createSkillStore } = require("./assistantSkills");
@@ -939,6 +939,7 @@ function mcpViewer(kind, { client, includePhi, allowViewerEdit }, desc) {
       })
       .then((r) => (r && r.ok === true ? { ok: true, plugin: { untrusted: true, source: r.source, data: r.data, ...(r.truncated ? { truncated: true } : {}) } } : r));
   }
+  if (kind === "cut3d" || kind === "undo3d" || kind === "reset3d") return mcpControl().run3d(client, desc);
   if (kind === "action" || kind === "undo") return mcpControl().run(client, desc, { allowEdit: allowViewerEdit === true, confirm: (id, params, info) => mcpConfirmViewerWrite(client, id, params, info) });
   const opts = kind === "getMeasurements" || kind === "getPaintedRois" || kind === "getRefPoints" ? { measurements: { external: true, confirmSend: (preview, k) => mcpConfirmMeasurements(client, preview, k) } } : {};
   return viewerRelay.relay(`mcp:${client}`, { kind, includeLabels: includePhi === true }, opts);
@@ -2066,8 +2067,8 @@ const WRITE_CONFIRM_TEXT = {
   },
 };
 const viewerRelay = createRelay({
-  resolveTarget: () => {
-    const w = viewerWins.get("2dviewer");
+  resolveTarget: (kind) => {
+    const w = viewerWins.get(KINDS_3D.has(kind) ? "viewer3d" : "2dviewer");
     return w && !w.isDestroyed() ? w.webContents : null;
   },
   journal: (entry) => createJournal({ file: path.join(app.getPath("userData"), "assistant-journal.jsonl") })(entry),

@@ -202,3 +202,17 @@ test("control: 輪郭化は件数の数値だけを返し、確認には事前�
   assert.deepEqual(calls.at(-1), { kind: "action", id: "undoMaskContours", params: { token: "u1" } });
   for (const e of ["mask-not-found", "mask-ambiguous", "mask-empty", "roi-thick-slab"]) assert.equal(safeError(e), e);
 });
+
+test("3D の切り取り: 数値だけを返し、失敗の符号は許可リストに丸め、連打は止める", async () => {
+  let answer = { ok: true, data: { cuts: 1, removedVoxels: 5, removedMl: 0.01, removedNow: 5, seriesDescription: "x" } };
+  const sent = [];
+  const c = createViewerControl({ relay: async (_sid, cmd) => (sent.push(cmd), answer) });
+  assert.deepEqual(await c.run3d("a", { kind: "cut3d", params: { axis: "SI" } }), { ok: true, control: { cuts: 1, removedVoxels: 5, removedMl: 0.01, removedNow: 5 } });
+  assert.deepEqual(sent, [{ kind: "cut3d", params: { axis: "SI" } }]);
+  answer = { ok: false, error: "no-volume" };
+  assert.deepEqual(await c.run3d("a", { kind: "undo3d" }), { ok: false, error: "no-volume" });
+  answer = { ok: false, error: "TypeError: secret" };
+  assert.deepEqual(await c.run3d("a", { kind: "reset3d" }), { ok: false, error: "viewer-failed" });
+  for (let i = 0; i < RATE.max; i++) await c.run3d("b", { kind: "reset3d" });
+  assert.deepEqual(await c.run3d("b", { kind: "reset3d" }), { ok: false, error: "rate-limited" });
+});

@@ -35,7 +35,11 @@ const MAX_PLUGIN_ARGS_BYTES = 2000;
 /** 書き込みの確認ダイアログに出す引数の長さ。 */
 const MAX_WRITE_ARGS_PREVIEW = 300;
 
-const KINDS = new Set(["action", "getState", "getMeasurements", "getPaintedRois", "getRefPoints", "captureView", "pluginTool"]);
+const KINDS = new Set(["action", "getState", "getMeasurements", "getPaintedRois", "getRefPoints", "captureView", "pluginTool", "get3dState", "cut3d", "undo3d", "reset3d"]);
+/** 3D ビューア窓へ送る kind。 */
+const KINDS_3D = new Set(["get3dState", "cut3d", "undo3d", "reset3d"]);
+/** 大きなボリュームの切り取りは数秒かかる（512³ の実測 2.5 秒）。余裕を見た暫定値。 */
+const CUT_3D_TIMEOUT_MS = 60000;
 
 /** 表示画像の base64 の上限（desktop/aiGateway.js MAX_IMAGE_BYTES と同じ。1 枚）。 */
 const MAX_CAPTURE_B64 = 8 * 1024 * 1024;
@@ -132,7 +136,7 @@ function readJournal({ file, limit = 50 }) {
 
 /**
  * @param {object} o
- * @param {() => ({send: (ch: string, p: unknown) => void, isDestroyed: () => boolean}|null)} o.resolveTarget 2D 窓の webContents（無ければ null）
+ * @param {(kind: string) => ({send: (ch: string, p: unknown) => void, isDestroyed: () => boolean}|null)} o.resolveTarget kind を受ける窓（3D の kind は 3D 窓、他は 2D 窓）の webContents（無ければ null）
  * @param {(entry: object) => void} [o.journal]
  */
 function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TIMEOUT_MS, newId = () => crypto.randomBytes(12).toString("hex") }) {
@@ -145,6 +149,7 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
     if (cmd && typeof cmd === "object" && cmd.kind === "pluginTool") return relayPluginTool(sessionId, cmd, opts);
     if (cmd && typeof cmd === "object" && (cmd.kind === "getMeasurements" || cmd.kind === "getPaintedRois" || cmd.kind === "getRefPoints")) return relayMeasurements(sessionId, cmd, opts);
     if (cmd && typeof cmd === "object" && cmd.kind === "captureView") return relayCapture(sessionId, cmd, opts);
+    if (cmd && typeof cmd === "object" && KINDS_3D.has(cmd.kind)) return relayInner(sessionId, cmd, false, CUT_3D_TIMEOUT_MS);
     if (cmd && typeof cmd === "object" && cmd.kind === "action" && WRITE_ACTIONS.has(cmd.id)) {
       // 検証を先に行う: 2D 窓が引数と対象を確かめ（何も実行しない）、通らなければ確認を出さずに返す。
       const pre = await relayInner(sessionId, cmd, false, timeoutMs, true);
@@ -307,7 +312,7 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
   function relayInner(sessionId, cmd, approved, timeout = timeoutMs, dryRun = false) {
     if (!cmd || typeof cmd !== "object" || !KINDS.has(cmd.kind)) return Promise.resolve({ ok: false, error: "bad-command" });
     if (cmd.kind === "action" && (typeof cmd.id !== "string" || cmd.id.length > 64)) return Promise.resolve({ ok: false, error: "bad-command" });
-    const target = resolveTarget();
+    const target = resolveTarget(cmd.kind);
     const log = (res) => {
       if (dryRun) return res; // 検証だけの往復は記録しない（本実行か、検証失敗の 1 件だけ残す）
       if (cmd.kind === "action") {
@@ -315,6 +320,9 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
       } else if (cmd.kind === "pluginTool") {
         // 結果の中身は残さない（ok と error だけ）
         journal({ sessionId: String(sessionId || "").slice(0, 64), kind: "pluginTool", id: `${cmd.pluginId}:${cmd.tool}`, params: journalParams(cmd.params), ok: !!(res && res.ok), error: res && res.ok ? undefined : res && res.error });
+      }
+      else if (cmd.kind === "cut3d" || cmd.kind === "undo3d" || cmd.kind === "reset3d") {
+        journal({ sessionId: String(sessionId || "").slice(0, 64), kind: cmd.kind, id: cmd.kind, params: journalParams(cmd.params), ok: !!(res && res.ok), error: res && res.ok ? undefined : res && res.error });
       }
       return res;
     };
@@ -359,4 +367,4 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
   return { relay, handleResult, pendingCount: () => pending.size };
 }
 
-module.exports = { pluginToolTimeoutMs, sanitizeCapturedImage, WRITE_ACTIONS, createRelay, createJournal, journalParams, readJournal, DEFAULT_TIMEOUT_MS };
+module.exports = { KINDS_3D, pluginToolTimeoutMs, sanitizeCapturedImage, WRITE_ACTIONS, createRelay, createJournal, journalParams, readJournal, DEFAULT_TIMEOUT_MS };
