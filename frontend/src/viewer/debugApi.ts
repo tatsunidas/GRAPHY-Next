@@ -2,7 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
-import { cache, getRenderingEngine, metaData } from "@cornerstonejs/core";
+import { cache, Enums as csEnums, getRenderingEngine, metaData } from "@cornerstonejs/core";
 import { ENGINE_ID } from "./Viewer2D";
 import { readCamera, readColormapName, readInvert, readVoiWindow } from "./viewportRead";
 import { annotation as csAnnotation, segmentation as csSegmentation, utilities as csToolsUtilities } from "@cornerstonejs/tools";
@@ -696,6 +696,63 @@ export function publishViewer3dControl(c: Viewer3dControl | null): void {
 }
 
 /**
+ * 開いている MPR 窓の 3 面へ、スラブのブレンド・厚み・VR プリセット・陰影を直接掛ける口（dev のみ・automator 用）。
+ * 画面の操作（`applyMprSlab`）を通さず、cornerstone の `VolumeViewport` が VR スラブ（COMPOSITE＋厚み＋プリセット＋陰影）を描けるかを測る。
+ * 製品の UI には出ない。MPR 窓が開いていなければ null。
+ */
+export interface MprSlabDebugRequest {
+  blend: "COMPOSITE" | "MIP" | "MINIP" | "AVG";
+  thicknessMm: number;
+  /** cornerstone VR プリセット名（例 "CT-Bone"）。省略で触らない。 */
+  preset?: string;
+  /** 陰影（プリセット適用後に上書き）。省略で触らない。 */
+  shade?: boolean;
+}
+let mprDebugEngineId: string | null = null;
+
+export function publishMprControl(engineId: string | null): void {
+  if (!import.meta.env.DEV) return;
+  mprDebugEngineId = engineId;
+}
+
+/** MPR 窓の 3 面の、今のブレンドとスラブ厚（cornerstone が持っている値）。画面操作の結果が実際に届いたかの読み戻し用。 */
+function getMprSlabStateForTest(): { blend: number; thicknessMm: number | null }[] | null {
+  if (!import.meta.env.DEV) return null;
+  const engine = mprDebugEngineId ? getRenderingEngine(mprDebugEngineId) : undefined;
+  if (!engine) return null;
+  return (engine.getViewports() as unknown as Array<Record<string, any>>).map((vp) => ({
+    blend: vp.getBlendMode?.() ?? -1,
+    thicknessMm: vp.getSlabThickness?.() ?? null,
+  }));
+}
+
+function setMprSlabForTest(req: MprSlabDebugRequest): { ok: boolean; reason?: string; viewports?: number; shade?: boolean[] } {
+  if (!import.meta.env.DEV) return { ok: false, reason: "dev-only" };
+  const engine = mprDebugEngineId ? getRenderingEngine(mprDebugEngineId) : undefined;
+  if (!engine) return { ok: false, reason: "no-mpr-engine" };
+  const blend =
+    req.blend === "MIP"
+      ? csEnums.BlendModes.MAXIMUM_INTENSITY_BLEND
+      : req.blend === "MINIP"
+        ? csEnums.BlendModes.MINIMUM_INTENSITY_BLEND
+        : req.blend === "AVG"
+          ? csEnums.BlendModes.AVERAGE_INTENSITY_BLEND
+          : csEnums.BlendModes.COMPOSITE;
+  const shade: boolean[] = [];
+  let n = 0;
+  for (const vp of engine.getViewports() as unknown as Array<Record<string, any>>) {
+    vp.setBlendMode(blend);
+    vp.setSlabThickness(req.thicknessMm);
+    if (req.preset) vp.setProperties({ preset: req.preset });
+    if (req.shade !== undefined) vp.getDefaultActor?.()?.actor?.getProperty?.()?.setShade?.(req.shade);
+    shade.push(!!vp.getDefaultActor?.()?.actor?.getProperty?.()?.getShade?.());
+    vp.render();
+    n++;
+  }
+  return { ok: n > 0, viewports: n, shade };
+}
+
+/**
  * 開いている 3D 窓へ「プラグインが指定した視点・クリップ面」を書き込む（dev のみ・検査用）。
  * 起動コンテキストの `pluginView` を書き換えて知らせる。host API（出所を host が入れる）と同じ経路で窓に届く。
  */
@@ -1279,6 +1336,8 @@ declare global {
       renderViewer3d: typeof renderViewer3d;
       applyViewer3dCamera: typeof applyViewer3dCamera;
       setViewer3dClipPlanes: typeof setViewer3dClipPlanes;
+      setMprSlabForTest: typeof setMprSlabForTest;
+      getMprSlabStateForTest: typeof getMprSlabStateForTest;
       getFusionResampleStats: typeof getFusionResampleStats;
       resetFusionResampleStats: typeof resetFusionResampleStats;
       probeFusionParity: typeof probeFusionParity;
@@ -1493,6 +1552,8 @@ export function installDebugApi(): void {
     renderViewer3d,
     applyViewer3dCamera,
     setViewer3dClipPlanes,
+    setMprSlabForTest,
+    getMprSlabStateForTest,
     getFusionResampleStats,
     resetFusionResampleStats,
     probeFusionParity,
