@@ -58,21 +58,21 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "action", "undo", "pluginTool", "captureView"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
  * 🔴 データを変える write は入れない（下の VIEWER_WRITE_ACTIONS）。アシスタント専用の removeAssistantRoi は UNDO_ONLY_ACTIONS。
  *    frontend/src/assistant/actions/registry.ts の display の action（removeAssistantRoi を除く）と一致することを mcp.test.js が検査する。
  */
-const VIEWER_ACTIONS = ["setWindowLevel", "resetWindow", "applyWlPreset", "rotate90", "flipH", "flipV", "invert", "goToSlice", "setOrientation", "setLayout", "setTool"];
+const VIEWER_ACTIONS = ["setWindowLevel", "resetWindow", "applyWlPreset", "rotate90", "flipH", "flipV", "invert", "goToSlice", "setOrientation", "setLayout", "setTool", "goToRefPoint"];
 /**
  * データを変える操作（allowViewerEdit のときだけ。2D 窓の dryRun で検査してから、main が利用者に**毎回**確認する）。
  * registry.ts の `effect: "write"` と一致することを mcp.test.js が検査する。clearMeasurements は元に戻せない。
  */
 const VIEWER_WRITE_ACTIONS = ["createRoi", "createContourRoi", "clearMeasurements", "maskToContour"];
 /** 逆操作（undo）でだけ main が再実行する。ツールとしては出さない（アシスタントの出自の印がある ROI だけ消せる）。 */
-const UNDO_ONLY_ACTIONS = ["removeAssistantRoi", "undoMaskContours"];
+const UNDO_ONLY_ACTIONS = ["removeAssistantRoi", "undoMaskContours", "restoreSlices"];
 /** setTool に渡せるツール（registry.ts の DISPLAY_TOOLS と一致させる）。 */
 const DISPLAY_TOOLS = ["windowLevel", "pan", "zoom", "magnify", "length", "angle"];
 
@@ -121,6 +121,23 @@ const TOOLS = [
     viewerKind: "getPaintedRois",
     description: "2D ビューアの塗りの ROI（マスク）の一覧。mask（roi_mask_to_contour に渡す符号）・タイル・segment・塗りのあるスライス数・表示中か。名前は患者情報を返す設定のときだけ。内部の ID・画素は返さない。クライアントごとに最初の 1 回、利用者の確認が出る。",
     inputSchema: obj({}),
+  },
+  {
+    name: "list_reference_points",
+    effect: "read",
+    via: "viewer",
+    viewerKind: "getRefPoints",
+    description: "2D ビューアの点の ROI（目印）の一覧。point（go_to_reference_point に渡す符号）・タイル・患者座標（LPS、mm）・表示中か。名前は患者情報を返す設定のときだけ。内部の ID は返さない。クライアントごとに最初の 1 回、利用者の確認が出る。",
+    inputSchema: obj({}),
+  },
+  {
+    name: "go_to_reference_point",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "action",
+    viewerAction: "goToRefPoint",
+    description: `点の ROI（目印）の位置へ移る。その点のシリーズを出しているタイルと Sync がオンのタイルが、最寄りのスライスになる。point は list_reference_points の値。undo_viewer_action で元のスライスに戻る。${CONTROL_NOTE}`,
+    inputSchema: obj({ point: str("list_reference_points の point（例 p1）", 12) }, ["point"]),
   },
   {
     name: "set_window_level",

@@ -253,8 +253,22 @@ export function pickCrossPoint(viewportId: string, world: Vec3): boolean {
  * 患者座標の点へ移る（起点のタイルが無い版。3D ビューアや一覧から）。印は全タイルに出し、
  * スライスを動かすのは、その点のシリーズを出しているタイルと Sync ON のタイル。範囲外は動かさない。
  */
-export function jumpToWorld(p: Vec3, forUid: string, patientKey: string, seriesUid: string): void {
-  if (!forUid || !patientKey) return;
+export function jumpToWorld(p: Vec3, forUid: string, patientKey: string, seriesUid: string): { moved: number; restore: () => void } {
+  const undo: (() => void)[] = [];
+  const result = () => ({
+    moved: undo.length,
+    restore: () => {
+      for (const u of undo) {
+        try {
+          u();
+        } catch {
+          /* 閉じたタイルは戻せない */
+        }
+      }
+      clearCrossPoint();
+    },
+  });
+  if (!forUid || !patientKey) return result();
   current = { p, forUid, patientKey, sourceId: "" };
   for (const t of tiles.values()) {
     if (!t.syncOn() && t.seriesUid !== seriesUid) continue;
@@ -263,12 +277,17 @@ export function jumpToWorld(p: Vec3, forUid: string, patientKey: string, seriesU
     try {
       const st = t.getState();
       const r = nearestSliceForPoint(st, pt.p);
-      if (r && r.inRange && r.z !== st.index) t.applyIndex(r.z);
+      if (r && r.inRange && r.z !== st.index) {
+        const from = st.index;
+        t.applyIndex(r.z);
+        undo.push(() => t.applyIndex(from));
+      }
     } catch {
       /* ビューポート破棄途中などは無視 */
     }
   }
   notify();
+  return result();
 }
 
 /** このタイルの座標系での点（患者座標 mm）。写せない・点が無いなら null。印の画面位置はこれから求める。 */
