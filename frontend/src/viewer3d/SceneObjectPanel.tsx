@@ -90,6 +90,7 @@ export function SceneObjectPanel({
   geom,
   sopToK,
   onStartCut,
+  onCreateSurface,
   onAnalyzeCenterline,
   onRepairMesh,
   measureMode,
@@ -109,6 +110,8 @@ export function SceneObjectPanel({
   /** 体積のスライス順の SOP → k。2D の ROI を、描かれている画像と同じスライスに載せる。 */
   sopToK?: ReadonlyMap<string, number>;
   onStartCut?: (id: string) => void;
+  /** しきい値で面を作るダイアログを開く。 */
+  onCreateSurface?: () => void;
   onAnalyzeCenterline?: (id: string, name: string) => void;
   onRepairMesh?: (id: string, name: string) => void;
   measureMode?: boolean;
@@ -467,6 +470,11 @@ export function SceneObjectPanel({
         {studyUid && geom && (
           <button style={btn} disabled={busy} title={t("scene3d.fetchServerMasks.hint")} onClick={onFetchServerMasks}>
             {t("scene3d.fetchServerMasks")}
+          </button>
+        )}
+        {onCreateSurface && geom && (
+          <button style={btn} disabled={busy} onClick={onCreateSurface} data-testid="scene3d-threshold-surface">
+            {t("viewer3d.surface.open")}
           </button>
         )}
         {!isDemo && (

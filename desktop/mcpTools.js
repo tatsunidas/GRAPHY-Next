@@ -58,7 +58,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "maskReplace"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "create3dThresholdSurface", "remove3dThresholdSurface", "maskReplace"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -247,6 +247,31 @@ const TOOLS = [
     viewerKind: "set3dSmoothing",
     description: "開いている 3D ビューアの VR・MIP・MINIP の描画に、ガウス平滑化（σ・mm）を掛ける（表示だけ。元の画像・計測値・切り取りは変わらない。スラブ・直交断面には掛からない）。0 で元に戻す。計算の完了は待たずに返すので、get_3d_state の smoothingComputing が false になるのを確かめる。",
     inputSchema: obj({ sigmaMm: num("σ（mm）。0〜3。0 は平滑化なし", 0, 3) }, ["sigmaMm"]),
+  },
+  {
+    name: "create_3d_threshold_surface",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "create3dThresholdSurface",
+    description: "開いている 3D ビューアに、ボリュームの画素のしきい値（表示単位。HU・SUV など）の面（サーフェス）を 1 つ足す（元の画像は変わらない。足した面は 3D のオブジェクト一覧に入り、色・透明度・計測・STL 書き出しが使える）。画素の値がしきい値以上の領域の境界を面にする。完了を待って、面の三角形の数・面積（mm²）・閉じているか（ボリュームの端に触れると開く）を返す。しきい値が画素の範囲の外なら empty-surface。足せる面は 4 個まで（limit）。",
+    inputSchema: obj(
+      {
+        threshold: { type: "number", description: "しきい値（表示単位。HU・SUV など）" },
+        color: { type: "array", description: "面の色 [r, g, b]（各 0〜1）。省略時は肌色", minItems: 3, maxItems: 3, items: { type: "number", minimum: 0, maximum: 1 } },
+        opacity: num("透明度（不透明度）0〜1。既定 1", 0, 1),
+        largestOnly: { type: "boolean", description: "最大の連結成分だけを残す（寝台・雑音の破片を除く）。既定 false" },
+        smooth: { type: "boolean", description: "面をなめらかにする（15 回）。既定 true" },
+      },
+      ["threshold"],
+    ),
+  },
+  {
+    name: "remove_3d_threshold_surface",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "remove3dThresholdSurface",
+    description: "create_3d_threshold_surface で足した面を 1 つ消す（objectId はその結果の値）。利用者の ROI・読み込んだメッシュなど、しきい値で作った面でないものは消せない（not-threshold-surface）。",
+    inputSchema: obj({ objectId: str("create_3d_threshold_surface が返した objectId", 40) }, ["objectId"]),
   },
   { name: "undo_3d_cut", effect: "control", via: "viewer", viewerKind: "undo3d", description: "3D ビューアの直近の操作がボリュームの切り取り（または全部戻す）なら、1 つ戻す。そうでなければ nothing-to-undo。", inputSchema: obj({}) },
   { name: "reset_3d_cuts", effect: "control", via: "viewer", viewerKind: "reset3d", description: "3D ビューアのボリュームの切り取りをすべて戻す。", inputSchema: obj({}) },
@@ -446,6 +471,29 @@ function buildRequest(name, args, { projector, prefs }) {
     if (tool.viewerKind === "set3dSmoothing") {
       if (!Number.isFinite(a.sigmaMm) || a.sigmaMm < 0 || a.sigmaMm > 3) return { error: "bad-arg:sigmaMm" };
       return { viewer: { kind: "set3dSmoothing", params: { sigmaMm: a.sigmaMm } } };
+    }
+    if (tool.viewerKind === "create3dThresholdSurface") {
+      if (!Number.isFinite(a.threshold)) return { error: "bad-arg:threshold" };
+      const params = { threshold: a.threshold };
+      if (a.color !== undefined) {
+        if (!Array.isArray(a.color) || a.color.length !== 3 || !a.color.every((v) => Number.isFinite(v) && v >= 0 && v <= 1)) return { error: "bad-arg:color" };
+        params.color = a.color.slice();
+      }
+      if (a.opacity !== undefined) {
+        if (!Number.isFinite(a.opacity) || a.opacity < 0 || a.opacity > 1) return { error: "bad-arg:opacity" };
+        params.opacity = a.opacity;
+      }
+      for (const k of ["largestOnly", "smooth"]) {
+        if (a[k] !== undefined) {
+          if (typeof a[k] !== "boolean") return { error: `bad-arg:${k}` };
+          params[k] = a[k];
+        }
+      }
+      return { viewer: { kind: "create3dThresholdSurface", params } };
+    }
+    if (tool.viewerKind === "remove3dThresholdSurface") {
+      if (typeof a.objectId !== "string" || !/^[a-z]+-[0-9]{1,6}$/.test(a.objectId)) return { error: "bad-arg:objectId" };
+      return { viewer: { kind: "remove3dThresholdSurface", params: { objectId: a.objectId } } };
     }
     if (tool.viewerKind === "apply3dShading") {
       // id か name のどちらか 1 つだけ。id は保存時の形（小文字英数 4〜24）、name は 1〜60 文字。

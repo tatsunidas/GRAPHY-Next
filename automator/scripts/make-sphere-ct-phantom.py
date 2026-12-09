@@ -27,18 +27,26 @@ def main():
     ap.add_argument("--patient-id", default="PH-SPH")
     ap.add_argument("--modality", default="CT", help="Modality タグ（既定 CT。MR などの分岐の検査用）")
     ap.add_argument("--noise-sd", type=float, default=0.0, help="白色ノイズの標準偏差（HU。既定 0＝無し。種は固定）")
+    ap.add_argument("--nz", type=int, default=0, help="スライス数（既定 0＝--n と同じ立方体）。性能の検査で 512×512×300 のような箱を作る用")
     ap.add_argument("--shift", default="0,0,0", help="立方体と球をまとめて動かす量（LPS・mm）")
+    ap.add_argument("--tilt-deg", default="0,0", help="立方体の向きを R=Rz(A)·Rx(B) で傾ける角（度。A,B）。立方体の中心（--shift の位置）まわりに球ごと回す。IOP・IPP は斜位で書く")
     a = ap.parse_args()
     shift = [float(v) for v in a.shift.split(",")]
+    ta, tb = [np.deg2rad(float(v)) for v in a.tilt_deg.split(",")]
+    rz = np.array([[np.cos(ta), -np.sin(ta), 0], [np.sin(ta), np.cos(ta), 0], [0, 0, 1]])
+    rx = np.array([[1, 0, 0], [0, np.cos(tb), -np.sin(tb)], [0, np.sin(tb), np.cos(tb)]])
+    rot = rz @ rx  # 列＝行方向・列方向・スライス法線の LPS 成分（単位ベクトルで直交）
     spheres = json.loads(a.spheres)
     n = a.n
+    nz = a.nz or n
     coords = np.arange(n) - (n - 1) / 2.0  # 立方体の中心が LPS の原点（mm）
+    zcoords = np.arange(nz) - (nz - 1) / 2.0
     yy, xx = np.meshgrid(coords, coords, indexing="ij")
     study_uid, series_uid, for_uid = generate_uid(), generate_uid(), generate_uid()
     os.makedirs(a.out, exist_ok=True)
     rng = np.random.default_rng(20261209)
-    for k in range(n):
-        z = coords[k]
+    for k in range(nz):
+        z = zcoords[k]
         hu = np.full((n, n), a.bg)
         for s in spheres:
             cx, cy, cz = s["c"]
@@ -72,8 +80,9 @@ def main():
         ds.PixelSpacing = [1.0, 1.0]
         ds.SliceThickness = 1.0
         ds.SpacingBetweenSlices = 1.0
-        ds.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
-        ds.ImagePositionPatient = [float(coords[0]) + shift[0], float(coords[0]) + shift[1], float(z) + shift[2]]
+        ds.ImageOrientationPatient = [float(v) for v in (rot[:, 0].tolist() + rot[:, 1].tolist())]
+        ipp = np.array(shift) + rot @ np.array([coords[0], coords[0], z])
+        ds.ImagePositionPatient = [float(v) for v in ipp]
         ds.SamplesPerPixel = 1
         ds.PhotometricInterpretation = "MONOCHROME2"
         ds.BitsAllocated = 16

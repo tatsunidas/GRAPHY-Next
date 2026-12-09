@@ -35,11 +35,11 @@ const MAX_PLUGIN_ARGS_BYTES = 2000;
 /** 書き込みの確認ダイアログに出す引数の長さ。 */
 const MAX_WRITE_ARGS_PREVIEW = 300;
 
-const KINDS = new Set(["action", "getState", "getMeasurements", "getPaintedRois", "getRefPoints", "captureView", "pluginTool", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "maskReplace"]);
+const KINDS = new Set(["action", "getState", "getMeasurements", "getPaintedRois", "getRefPoints", "captureView", "pluginTool", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "create3dThresholdSurface", "remove3dThresholdSurface", "maskReplace"]);
 /** 画素置換の窓は、利用者の操作（最長 120 秒）と作成の完了を待つ。 */
 const MASK_REPLACE_TIMEOUT_MS = 10 * 60 * 1000;
 /** 3D ビューア窓へ送る kind。 */
-const KINDS_3D = new Set(["get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing"]);
+const KINDS_3D = new Set(["get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "create3dThresholdSurface", "remove3dThresholdSurface"]);
 /** 大きなボリュームの切り取りは数秒かかる（512³ の実測 2.5 秒）。余裕を見た暫定値。 */
 const CUT_3D_TIMEOUT_MS = 60000;
 
@@ -324,7 +324,7 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
         // 結果の中身は残さない（ok と error だけ）
         journal({ sessionId: String(sessionId || "").slice(0, 64), kind: "pluginTool", id: `${cmd.pluginId}:${cmd.tool}`, params: journalParams(cmd.params), ok: !!(res && res.ok), error: res && res.ok ? undefined : res && res.error });
       }
-      else if (cmd.kind === "cut3d" || cmd.kind === "undo3d" || cmd.kind === "reset3d" || cmd.kind === "apply3dShading" || cmd.kind === "set3dSmoothing" || cmd.kind === "maskReplace") {
+      else if (cmd.kind === "cut3d" || cmd.kind === "undo3d" || cmd.kind === "reset3d" || cmd.kind === "apply3dShading" || cmd.kind === "set3dSmoothing" || cmd.kind === "create3dThresholdSurface" || cmd.kind === "remove3dThresholdSurface" || cmd.kind === "maskReplace") {
         journal({ sessionId: String(sessionId || "").slice(0, 64), kind: cmd.kind, id: cmd.kind, params: journalParams(cmd.params), ok: !!(res && res.ok), error: res && res.ok ? undefined : res && res.error });
       }
       return res;

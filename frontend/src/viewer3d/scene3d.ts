@@ -10,6 +10,7 @@
  * 重い vtk データ（`vtkPolyData` / `LabelVolume` / `vtkActor`）はここで非リアクティブに保持し、
  * 軽量メタは `scene3dStore.ts`（React 購読）に反映する。
  */
+import { validateMesh } from "../viewer/meshRepair";
 import vtkPlane from "@kitware/vtk.js/Common/DataModel/Plane";
 import {
   type LabelVolume,
@@ -758,6 +759,8 @@ export function addMeshObject(polydata: Any, opts: AddOptions = {}): string | nu
   const ma = makeSurfaceActor(polydata, { color, opacity, visible: true });
   const data: SceneData = { polydata, ma };
   const m = measureMesh(polydata);
+  // 開いた面（ボリュームの端に触れる等値面など）の体積は、符号付き四面体の和では意味を持たない。出さない。
+  const closed = validateMesh(polydata).isClosed;
   const obj: SceneObject = {
     id,
     kind: "mesh",
@@ -767,8 +770,9 @@ export function addMeshObject(polydata: Any, opts: AddOptions = {}): string | nu
     visible: true,
     displayMode: "float",
     representation: "surface",
-    volumeMm3: m.volumeMm3,
-    volumeMl: m.volumeMl,
+    source: opts.source,
+    volumeMm3: closed ? m.volumeMm3 : undefined,
+    volumeMl: closed ? m.volumeMl : undefined,
     surfaceAreaMm2: m.surfaceAreaMm2,
     diameters: m.diameters,
     numTriangles: m.numTriangles,

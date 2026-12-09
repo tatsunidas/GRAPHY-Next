@@ -28,7 +28,7 @@ import type { VtkRenderStats } from "./vtkVolumeView";
 import { getFusionResampleStats, resetFusionResampleStats } from "./gpuResample/fusionResampleStats";
 import { probeFusionParity, resetFusionGpuForDebug, setFusionGpuFault, setFusionResampleModeForDebug } from "./gpuResample/fusionResampler";
 import type { CinematicStats } from "./cinematicScale";
-import { readSceneActorStates, readSurfaceValueSamples } from "../viewer3d/scene3d";
+import { getObjectPolyData, readSceneActorStates, readSurfaceValueSamples } from "../viewer3d/scene3d";
 
 /**
  * automator（自律検証ツール）専用のデバッグAPI。`window.__graphyDebug` として公開し、
@@ -865,6 +865,64 @@ function getViewer3dMapperInput(extent: Parameters<Viewer3dControl["getMapperInp
   return viewer3dControl ? viewer3dControl.getMapperInputStats(extent) : null;
 }
 
+/**
+ * シーンの物体ごとの面の統計（検査用）。center を渡すと、頂点の中心からの距離（最小・最大・平均）も返す。
+ * 頂点そのものは大きいので返さず、ページ内で集計する。
+ */
+function getSceneMeshStats(center?: [number, number, number]): {
+  id: string;
+  name: string;
+  kind: string;
+  origin: string | null;
+  threshold: number | null;
+  opacity: number;
+  color: [number, number, number];
+  visible: boolean;
+  volumeMm3: number | null;
+  surfaceAreaMm2: number | null;
+  numTriangles: number | null;
+  r: { min: number; max: number; mean: number } | null;
+  centroid: [number, number, number] | null;
+}[] {
+  return getSceneObjects().map((o) => {
+    const pd = getObjectPolyData(o.id);
+    const pts = pd?.getPoints?.()?.getData?.() as ArrayLike<number> | undefined;
+    let r: { min: number; max: number; mean: number } | null = null;
+    let centroid: [number, number, number] | null = null;
+    if (pts && pts.length >= 3) {
+      const n = pts.length / 3;
+      const c: [number, number, number] = [0, 0, 0];
+      for (let i = 0; i < pts.length; i += 3) for (let a = 0; a < 3; a++) c[a] += pts[i + a] / n;
+      centroid = c;
+      if (center) {
+        let mn = Infinity, mx = -Infinity, sum = 0;
+        for (let i = 0; i < pts.length; i += 3) {
+          const d = Math.hypot(pts[i] - center[0], pts[i + 1] - center[1], pts[i + 2] - center[2]);
+          if (d < mn) mn = d;
+          if (d > mx) mx = d;
+          sum += d;
+        }
+        r = { min: mn, max: mx, mean: sum / n };
+      }
+    }
+    return {
+      id: o.id,
+      name: o.name,
+      kind: o.kind,
+      origin: o.source?.origin ?? null,
+      threshold: o.source?.threshold?.value ?? null,
+      opacity: o.opacity,
+      color: o.color,
+      visible: o.visible,
+      volumeMm3: o.volumeMm3 ?? null,
+      surfaceAreaMm2: o.surfaceAreaMm2 ?? null,
+      numTriangles: o.numTriangles ?? null,
+      r,
+      centroid,
+    };
+  });
+}
+
 function setViewer3dCropExtent(extent: number[]): void {
   viewer3dControl?.setCropExtent(extent);
 }
@@ -1422,6 +1480,7 @@ declare global {
       getViewer3dSmoothing: typeof getViewer3dSmoothing;
       setViewer3dSmoothing: typeof setViewer3dSmoothing;
       getViewer3dMapperInput: typeof getViewer3dMapperInput;
+      getSceneMeshStats: typeof getSceneMeshStats;
       applyViewer3dCamera: typeof applyViewer3dCamera;
       setViewer3dClipPlanes: typeof setViewer3dClipPlanes;
       setViewer3dCropExtent: typeof setViewer3dCropExtent;
@@ -1647,6 +1706,7 @@ export function installDebugApi(): void {
     getViewer3dSmoothing,
     setViewer3dSmoothing,
     getViewer3dMapperInput,
+    getSceneMeshStats,
     applyViewer3dCamera,
     setViewer3dClipPlanes,
     setViewer3dCropExtent,

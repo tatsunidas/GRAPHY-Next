@@ -93,10 +93,21 @@ import type { VolumeCutController } from "./volumeCutController";
 import { executeVolumeCutCommand } from "./volumeCutCommands";
 import { executeShadingCommand } from "./shadingPresetCommands";
 import { executeSmoothingCommand } from "./smoothingCommands";
+import { ThresholdSurfaceDialog } from "./ThresholdSurfaceDialog";
+import {
+  abortSurfaceCreation,
+  createThresholdSurfaces,
+  executeThresholdSurfaceCommand,
+  type CreateDeps,
+  type SurfaceSource,
+} from "./thresholdSurfaceCommands";
+import { runSurfaceInWorker } from "../viewer/thresholdSurfaceClient";
+import { defaultThresholds, surfaceFits } from "../viewer/thresholdSurface";
 import { extractCinematicPresets, extractDefaultPresetId } from "../viewer/cinematicPresetStore";
 import { clampPresetToRange } from "../viewer/cinematicPreset";
 import { desktop } from "../desktopBridge";
-import { attachSceneRenderer, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource } from "./scene3d";
+import { addMeshObject, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource } from "./scene3d";
+import { getSceneObjects } from "./scene3dStore";
 import { applyPluginSurfaces } from "./pluginSurfaceScene";
 import { subscribePluginSurfaces } from "./pluginSurfaceStore";
 import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
@@ -150,6 +161,28 @@ function imageIdsForCT(
 }
 
 const MODES: VtkRenderMode[] = ["VR", "MIP", "MINIP", "ORTHO", "SLAB"];
+
+
+/** しきい値サーフェスの入力（画素・幾何・単位・値域）と、シーンへの足し先。ダイアログと MCP で共用。 */
+function surfaceDepsFor(view: VtkVolumeView | null, unit: string): CreateDeps & { listObjects: typeof getSceneObjects; removeObject: (id: string) => void } {
+  const getSource = (): SurfaceSource | null => {
+    const image = view?.getSceneParts().imageData;
+    const sc = image?.getPointData?.()?.getScalars?.();
+    const data = sc?.getData?.();
+    const geom = image ? geomFromImageData(image) : null;
+    if (!data || !geom || !ArrayBuffer.isView(data)) return null;
+    const range = sc.getRange() as [number, number];
+    return { data: data as unknown as SurfaceSource["data"], geom, unit, range: [range[0], range[1]] };
+  };
+  return {
+    getSource,
+    runner: runSurfaceInWorker,
+    budgetMb: getAppliedVolumeMaxMb(),
+    addMesh: (pd, o) => addMeshObject(pd, o),
+    listObjects: getSceneObjects,
+    removeObject: removeSceneObject,
+  };
+}
 
 export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const isDemo = status?.demo === true;
@@ -255,6 +288,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [lutOpen, setLutOpen] = useState<false | "presets" | "advanced">(false);
   const [cinematicOpen, setCinematicOpen] = useState(false);
   const [smoothingOpen, setSmoothingOpen] = useState(false);
+  const [surfaceOpen, setSurfaceOpen] = useState(false);
   // プラグインが指定した視点・クリップ面（札・［指定に戻す］・クリップ面の一覧）。
   const [pluginView, setPluginView] = useState<{
     view: Viewer3DPluginView;
@@ -397,6 +431,12 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       }
       if (cmd.kind === "set3dSmoothing") {
         void executeSmoothingCommand({ view: viewRef.current }, cmd)
+          .catch(() => ({ ok: false, error: "viewer-failed" }))
+          .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      if (cmd.kind === "create3dThresholdSurface" || cmd.kind === "remove3dThresholdSurface") {
+        void executeThresholdSurfaceCommand(surfaceDepsFor(viewRef.current, legendUnitRef.current), cmd)
           .catch(() => ({ ok: false, error: "viewer-failed" }))
           .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
         return;
@@ -1697,6 +1737,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 geom={sceneGeom}
                 sopToK={sopToK}
                 onStartCut={startCut}
+                onCreateSurface={() => setSurfaceOpen(true)}
                 onAnalyzeCenterline={analyzeCenterline}
                 onRepairMesh={(id, name) => setRepairTarget({ id, name })}
                 measureMode={measureMode}
@@ -1754,6 +1795,24 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       {cinematicOpen && viewRef.current && (
         <CinematicSettingsDialog view={viewRef.current} onClose={() => setCinematicOpen(false)} />
       )}
+      {surfaceOpen && viewRef.current && (() => {
+        const deps = surfaceDepsFor(viewRef.current, legendUnitRef.current);
+        const src = deps.getSource();
+        if (!src) return null;
+        const st = viewRef.current.getState();
+        const bpe = (src.data as unknown as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 4;
+        return (
+          <ThresholdSurfaceDialog
+            initial={defaultThresholds(st.center, st.width, src.range)}
+            range={src.range}
+            unit={src.unit}
+            memory={surfaceFits(src.data.length, bpe, deps.budgetMb)}
+            onCreate={(rows, opts, onProgress) => createThresholdSurfaces(deps, rows, opts, onProgress)}
+            onAbort={abortSurfaceCreation}
+            onClose={() => setSurfaceOpen(false)}
+          />
+        );
+      })()}
       {smoothingOpen && viewRef.current && <SmoothingDialog view={viewRef.current} onClose={() => setSmoothingOpen(false)} />}
       {reprOpen && viewRef.current && (
         <RepresentationStateDialog
