@@ -10,13 +10,15 @@
 import { useMemo, useState, type CSSProperties } from "react";
 import { openExternal } from "../help/links";
 import { useI18n } from "../i18n/i18n";
-import type { FacilityGroup, FacilityItem } from "../settings/facilityView";
+import type { FacilityGroup, FacilityItem, FacilityResponse } from "../settings/facilityView";
 import { contactUrl, loadOpen, saveOpen, SECTION_ID, sanitizeFacilityConfig } from "./resourcePanelView";
 import { useFacilityConfig } from "./useFacilityConfig";
 
-export function ResourcePanel({ enabled = true }: { enabled?: boolean }) {
+/** `res` を渡すと、呼ぶ側の問い合わせ結果を使う（掲示の帯と 1 本にする）。 */
+export function ResourcePanel({ enabled = true, res: shared }: { enabled?: boolean; res?: FacilityResponse | null }) {
   const { t } = useI18n();
-  const res = useFacilityConfig(enabled);
+  const own = useFacilityConfig(enabled && shared === undefined);
+  const res = shared === undefined ? own : shared;
   const [open, setOpen] = useState<Set<string>>(() => loadOpen());
   const config = useMemo(() => (res ? sanitizeFacilityConfig(res.config) : null), [res]);
 

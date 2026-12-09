@@ -17,6 +17,8 @@ import { MenuBar } from "./MenuBar";
 import { downloadBlob, niftiExportAvailability, runNiftiExport } from "./niftiExport";
 import { Toolbar, type ToolKind } from "./Toolbar";
 import { ResourcePanel } from "./ResourcePanel";
+import { NoticeBanner } from "./NoticeBanner";
+import { useFacilityConfig } from "./useFacilityConfig";
 import { SearchPanel } from "./SearchPanel";
 import { StatusBar } from "./StatusBar";
 import { useImportWatchStatus } from "./useImportWatchStatus";
@@ -74,6 +76,8 @@ export function MainScreen({
   // null = まだ検索していない。SearchPanel が初期条件(今日)で onSearch を呼ぶと埋まる。
   const [filters, setFilters] = useState<StudyFilters | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  // 施設の資料と掲示は同じ問い合わせを使う
+  const facility = useFacilityConfig();
   // 下部のプレビュー枠の DOM。閉じている間は null（StudyList はプレビューを描かない）。
   const [dockHost, setDockHost] = useState<HTMLElement | null>(null);
   // 一覧の表示形式（table=従来 / split=上下 2 ペイン / side=左右 2 ペイン / tree=選んだ検査の直下にシリーズ）。選択は保存する。
@@ -546,6 +550,7 @@ export function MainScreen({
         onOpenHelp={onOpenHelp}
         emrOpen={emrOpenProps}
       />
+      <NoticeBanner res={facility} />
       {importJob && (
         <ImportProgressBanner
           status={importJob}
@@ -569,7 +574,7 @@ export function MainScreen({
       <div style={middle}>
         {/* status（isDemo）は非同期取得のため、確定後に isDemo が変わったら SearchPanel を
             再マウントして初期日付(1900/01/01〜当日)を再計算させる。 */}
-        <SearchPanel key={String(isDemo)} onSearch={onSearch} isDemo={isDemo} missingSupported={status?.mode !== "web"} matchSupported={status?.mode !== "web"} footer={<ResourcePanel />} />
+        <SearchPanel key={String(isDemo)} onSearch={onSearch} isDemo={isDemo} missingSupported={status?.mode !== "web"} matchSupported={status?.mode !== "web"} footer={<ResourcePanel res={facility} />} />
         <div style={centerColumn}>
         <div style={listArea(listLayout)}>
         <div style={treeArea}>
