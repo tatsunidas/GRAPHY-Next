@@ -107,7 +107,8 @@ import { presetLabel } from "./wlPresets";
 import { emitToast, subscribeToast } from "../viewer/toast";
 import { composeTileWithAnnotations, cropDataUrl, cropRect, downscaleDataUrl, roiBoundsFromCanvasPoints, visibleRoiCount } from "../viewer/tileCapture";
 import { askCopyWithRoi, CopyImageAskHost } from "./CopyImageAsk";
-import { SaveScDialog, type ScreenSnapshot } from "./SaveScDialog";
+import { SaveScDialog } from "./SaveScDialog";
+import { captureTileSnapshot, type TileSnapshot } from "../viewer/screenCaptureCompose";
 import { postScreenCapture, screenCaptureDestination, screenCaptureMeta } from "./screenCaptureSave";
 import { classifySeriesRenderability, isVideoInstance } from "../viewer/seriesRenderable";
 import { subscribeFocusedTile } from "../viewer/focusedTile";
@@ -418,23 +419,10 @@ async function captureTileImage(tileId: string, withRoi: boolean): Promise<strin
   return composeTileWithAnnotations(canvas, svg).catch(() => null);
 }
 
-/**
- * 保存用に、表示中の画像をいまの 1 枚に固定して撮る（シネ中でも、プレビュー・保存・参照が同じ画像になるように）。
- * canvas の写しと注釈の複製は、await より前に済ませる。
- */
-async function snapshotTile(tileId: string): Promise<ScreenSnapshot | null> {
+/** 保存用に、表示中のタイルをいまの見えのまま固定して撮る（シネ中でも、プレビュー・保存・参照が同じ 1 枚になる）。 */
+function snapshotTile(tileId: string, modality: string | null | undefined): TileSnapshot | null {
   const element = tileViewportElement(tileId);
-  const canvas = element?.querySelector("canvas") as HTMLCanvasElement | null;
-  if (!element || !canvas || !canvas.width || !canvas.height) return null;
-  const frozen = document.createElement("canvas");
-  frozen.width = canvas.width;
-  frozen.height = canvas.height;
-  frozen.getContext("2d")?.drawImage(canvas, 0, 0);
-  const roiCount = tileVisibleRoiCount(tileId);
-  const svg = element.querySelector(".svg-layer") as SVGSVGElement | null;
-  const composed = roiCount > 0 && svg ? composeTileWithAnnotations(frozen, svg).catch(() => null) : Promise.resolve(null);
-  const plain = frozen.toDataURL("image/png");
-  return { plain, roiCount, withRoi: await composed };
+  return element ? captureTileSnapshot(element, { modality, roiCount: tileVisibleRoiCount(tileId) }) : null;
 }
 
 /** 指定タイルの画像をクリップボードへコピーする。withRoi なら ROI の線と計測の文字を重ねる（四隅の文字は含まない）。 */
@@ -1506,7 +1494,7 @@ function TileGrid({
   const [tagTarget, setTagTarget] = useState<{ tile: Tile; sop: string | null } | null>(null);
   const [reportTarget, setReportTarget] = useState<Tile | null>(null);
   // SC 保存ダイアログ（開いた時点で撮った画像と参照を持つ）。
-  const [saveSc, setSaveSc] = useState<{ tile: Tile; ref: KeyImageRef | null; snapshot: ScreenSnapshot } | null>(null);
+  const [saveSc, setSaveSc] = useState<{ tile: Tile; ref: KeyImageRef | null; snapshot: TileSnapshot } | null>(null);
   const [maxSectionTarget, setMaxSectionTarget] = useState<Tile | null>(null);
   const [textureTarget, setTextureTarget] = useState<Tile | null>(null);
   const [filterImageTarget, setFilterImageTarget] = useState<Tile | null>(null);
@@ -2920,14 +2908,12 @@ function TileGrid({
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tid || !tile) { notify(t("saveSc.pickTile")); return; }
         if (isVirtualTile(tile)) { notify(t(virtualDisabledKey(tile))); return; }
-        if (tile.fusion) { notify(t("saveSc.fusion")); return; }
         if (tile.instances.some(isVideoInstance)) { notify(t("saveSc.video")); return; }
         // 参照は画像を撮るのと同じ時点の値にする。
         const ref = getSeriesCommands(tid)?.currentKeyRef() ?? null;
-        void snapshotTile(tid).then((snapshot) => {
-          if (!snapshot) { notify(t("saveSc.captureFailed")); return; }
-          setSaveSc({ tile, ref, snapshot });
-        });
+        const snapshot = snapshotTile(tid, tile.series.modality);
+        if (!snapshot) { notify(t("saveSc.captureFailed")); return; }
+        setSaveSc({ tile, ref, snapshot });
       },
       toggleKeyImage: () => {
         const tid = resolveRoiEditTarget();
@@ -3586,12 +3572,13 @@ function TileGrid({
         <SaveScDialog
           snapshot={saveSc.snapshot}
           destination={screenCaptureDestination}
-          save={(png, description) => postScreenCapture(screenCaptureMeta({
+          save={(png, description, extra) => postScreenCapture(screenCaptureMeta({
             studyInstanceUid: saveSc.tile.study.studyInstanceUid,
             seriesInstanceUid: saveSc.tile.series.seriesInstanceUid,
             description,
             ref: saveSc.ref,
             instances: saveSc.tile.instances,
+            ...extra,
           }), png)}
           onSaved={(result) => {
             emitDbChanged({ reason: "series-create", studyUids: [saveSc.tile.study.studyInstanceUid] });

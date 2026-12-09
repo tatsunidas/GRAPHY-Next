@@ -16,6 +16,8 @@ export interface ScreenCaptureMeta {
   seriesDescription: string;
   derivationDescription: string;
   containsPatientText: boolean;
+  /** [縦, 横] mm/画素。書いてよいと分かっているときだけ。 */
+  pixelSpacing?: [number, number];
   sourceSopClassUid?: string;
   sourceSopInstanceUid?: string;
   sourceFrameNumber?: number;
@@ -29,7 +31,7 @@ export interface ScreenCaptureResult {
 
 /**
  * 保存の指定を組み立てる。元画像の参照は、表示中の画像を特定でき（`ref`）、SOP Class が分かるときだけ付ける。
- * `containsPatientText` は false 固定（四隅の文字はまだ画像に入らない）。
+ * `containsPatientText` は四隅の文字を画像に入れたときだけ true（患者情報が画素に残る）。
  */
 export function screenCaptureMeta(args: {
   studyInstanceUid: string;
@@ -37,14 +39,17 @@ export function screenCaptureMeta(args: {
   description: string;
   ref: Pick<KeyImageRef, "sopInstanceUid" | "seriesInstanceUid" | "frame0"> | null;
   instances: readonly Pick<Instance, "sopInstanceUid" | "sopClassUid">[];
+  containsPatientText?: boolean;
+  pixelSpacing?: [number, number] | null;
 }): ScreenCaptureMeta {
   const meta: ScreenCaptureMeta = {
     studyInstanceUid: args.studyInstanceUid,
     seriesInstanceUid: args.seriesInstanceUid,
     seriesDescription: args.description.trim() || DEFAULT_SC_DESCRIPTION,
     derivationDescription: "Screen capture of the 2D view (GRAPHY-Next)",
-    containsPatientText: false,
+    containsPatientText: args.containsPatientText ?? false,
   };
+  if (args.pixelSpacing) meta.pixelSpacing = args.pixelSpacing;
   const ref = args.ref;
   if (!ref || ref.seriesInstanceUid !== args.seriesInstanceUid) return meta;
   const sopClass = args.instances.find((i) => i.sopInstanceUid === ref.sopInstanceUid)?.sopClassUid;
