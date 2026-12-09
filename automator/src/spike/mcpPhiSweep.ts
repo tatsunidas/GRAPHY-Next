@@ -1,6 +1,8 @@
 /*
  * MCP の患者情報の扱いを、実データ（実名入りの検査）で全ツールについて確かめる実機検証（roadmap fw/mcp-server-design.md §9 の合格条件）。
  *
+ * UID が `2.25.<数>` の場合は `python3 -I src/spike/uid225.py <検査のフォルダ> <出力先>` の出力を引数にする。
+ *
  * 実行:  cd automator && GRAPHY_AUTOMATOR_HTTP_PORT=19540 GRAPHY_AUTOMATOR_SCP_PORT=19541 GRAPHY_AUTOMATOR_VITE_PORT=19543 \
  *          npx tsx src/spike/mcpPhiSweep.ts [検査のフォルダ（既定 ~/graphy-demo-samples/HCC_001。CT と SEG を含むこと）]
  *
@@ -205,6 +207,9 @@ async function main(): Promise<void> {
     const leaks: string[] = [];
     for (const c of off) for (const [k, v] of truth) if (c.text.includes(v)) leaks.push(`${c.tool}: ${k}`);
     check(leaks.length === 0, "オフで全ツールの出力に真値が 0 件", leaks);
+    // 本体が作る UID の形（区切りが 2 つ）は、判定から漏れやすい。真値に無いもの（FrameOfReference など）も含めて見る
+    const raw225 = off.filter((c) => /2\.25\.\d{10,}/.test(c.text)).map((c) => c.tool);
+    check(raw225.length === 0, "オフで全ツールの出力に 2.25 形式の生の UID が 0 件", [...new Set(raw225)]);
     check(off.filter((c) => c.isError && c.tool !== "radiomics_submit").every((c) => c.tool === "get_viewer_state" || c.tool === "get_measurements" || c.tool === "list_painted_rois" || c.tool === "list_reference_points" || c.tool === "create_masked_series" || /3d/.test(c.tool)), "オフで（2D 窓の無いビューア系と、元シリーズの試行を除き）全ツールが成功する", off.filter((c) => c.isError).map((c) => `${c.tool}:${c.text.slice(0, 80)}`));
     const audit = fs.readFileSync(path.join(userData, "mcp-audit.jsonl"), "utf8");
     const auditLeaks = [...truth.entries()].filter(([, v]) => audit.includes(v)).map(([k]) => k);
