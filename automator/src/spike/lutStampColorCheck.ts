@@ -72,10 +72,8 @@ async function open3d(main: Page): Promise<Page> {
 }
 async function stamp(v: Page, b: (typeof BANDS)[number], paint: boolean): Promise<void> {
   await v.getByTestId("lut-add-rectangle").click();
-  // Lower は今の Upper を超えて入れられないので、右へ動かすときは Upper を先に入れる
-  const upperFirst = b.lo > Number(await v.getByTestId("lut-field-upper").inputValue());
-  const ends = [["lower", b.lo], ["upper", b.hi]] as const;
-  for (const [id, val] of [...(upperFirst ? [ends[1], ends[0]] : ends), ["height", b.height] as const]) {
+  // Lower から入れる（今の Upper より右の値でも、図形ごと動いて形が保たれる）
+  for (const [id, val] of [["lower", b.lo], ["upper", b.hi], ["height", b.height]] as const) {
     await v.getByTestId(`lut-field-${id}`).fill(String(val));
     await v.getByTestId(`lut-field-${id}`).press("Enter");
   }

@@ -232,10 +232,14 @@ describe("区間の操作", () => {
     expect(up.x0).toBe(0);
     expect(up.x1).toBeCloseTo((100 * 200) / 300, 9);
   });
-  it("Lower を Upper より右へは動かせない（逆転しない）", () => {
-    const s = setShapeLower(trap(), 999) as TrapShape;
-    expect(s.x0).toBe(300);
-    expect(s.x0).toBeLessThanOrEqual(s.x3);
+  it("反対側の端より先の値は、形と幅を保って図形ごと動く（台形・自由点）", () => {
+    const lo = setShapeLower(trap(), 999) as TrapShape; // 0,100,100,300 → 999 から
+    expect([lo.x0, lo.x1, lo.x2, lo.x3]).toEqual([999, 1099, 1099, 1299]);
+    const up = setShapeUpper(trap(), -50) as TrapShape;
+    expect([up.x0, up.x1, up.x2, up.x3]).toEqual([-350, -250, -250, -50]);
+    const pts = { kind: "points" as const, pts: [{ x: 0, y: 0 }, { x: 10, y: 1 }, { x: 40, y: 0 }] };
+    expect((setShapeLower(pts, 100) as typeof pts).pts).toEqual([{ x: 100, y: 0 }, { x: 110, y: 1 }, { x: 140, y: 0 }]);
+    expect((setShapeUpper(pts, 0) as typeof pts).pts).toEqual([{ x: -40, y: 0 }, { x: -30, y: 1 }, { x: 0, y: 0 }]);
   });
 });
 

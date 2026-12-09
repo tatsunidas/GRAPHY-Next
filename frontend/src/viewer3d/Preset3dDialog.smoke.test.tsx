@@ -34,7 +34,6 @@ const lut = presetToUserLut(
 let cine = { ...CINE_PARAM_FALLBACK };
 const view = { getUserLut: () => lut, getCinematic: () => ({ ...cine }) } as unknown as VtkVolumeView;
 const onSaved = vi.fn();
-const onDeleted = vi.fn();
 
 let host: HTMLDivElement;
 let root: Root;
@@ -50,7 +49,7 @@ const type = async (id: string, v: string) => {
 const render = async (mode: "save" | "manage") => {
   await act(async () => {
     root.render(
-      createElement(I18nProvider, null, createElement(Preset3dDialog, { view, modality: "CT", mode, onClose: () => {}, onSaved, onDeleted })),
+      createElement(I18nProvider, null, createElement(Preset3dDialog, { view, modality: "CT", mode, onClose: () => {}, onSaved })),
     );
   });
   await flush();
@@ -93,6 +92,5 @@ describe("Preset3dDialog", () => {
     expect(extractPresets3d(store).items).toHaveLength(1);
     await click("preset3d-delete");
     expect(extractPresets3d(store).items).toHaveLength(0);
-    expect(onDeleted).toHaveBeenCalledWith(items[0].id);
   });
 });

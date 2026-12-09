@@ -1107,7 +1107,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
   /** 選択欄・凡例に出す名前。 */
   const preset3dLabel = (value: string) =>
-    value.startsWith("user:") ? (presets3d.items.find((p) => `user:${p.id}` === value)?.name ?? "") : value;
+    value.startsWith("user:") ? (presets3d.items.find((p) => `user:${p.id}` === value)?.name ?? t("viewer3d.preset3d.deleted")) : value;
+  // 使用中のプリセットが削除されても色は残るので、選択は変えずに「削除済み」と出す（「なし」にはしない）。
+  const presetGone = presetName.startsWith("user:") && !presets3d.items.some((p) => `user:${p.id}` === presetName);
 
   // Ortho の各軸スライス位置（0..1）。
   const onOrthoChange = (axis: "x" | "y" | "z", val: number) => {
@@ -1478,6 +1480,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 <div style={panelLabel}>{t("viewer3d.preset")}</div>
                 <select data-testid="viewer3d-vr-preset" style={select} value={presetName} onChange={(e) => onPreset(e.target.value)}>
                   <option value="none">{t("viewer3d.presetNone")}</option>
+                  {presetGone && (
+                    <option value={presetName} disabled>
+                      {t("viewer3d.preset3d.deleted")}
+                    </option>
+                  )}
                   {presetsForModality(modalityRef.current).map((n) => (
                     <option key={n} value={n}>
                       {n.replace(/_/g, " ")}
@@ -1741,13 +1748,6 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             setPresetEdited(false);
             setUserLutName(null);
             setLutName(null);
-          }}
-          onDeleted={(id) => {
-            if (presetName === `user:${id}`) {
-              setPresetName("none");
-              setPresetEdited(false);
-              setUserLutName(viewRef.current?.getUserLut()?.name ?? null);
-            }
           }}
         />
       )}

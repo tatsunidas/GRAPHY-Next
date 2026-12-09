@@ -29,7 +29,6 @@ export function Preset3dDialog({
   mode,
   onClose,
   onSaved,
-  onDeleted,
 }: {
   view: VtkVolumeView;
   modality: string | null;
@@ -37,7 +36,6 @@ export function Preset3dDialog({
   onClose: () => void;
   /** 新しく保存した・上書きしたもの（画面の選択を合わせる）。 */
   onSaved: (preset: Preset3d) => void;
-  onDeleted: (id: string) => void;
 }) {
   const { t } = useI18n();
   const store = usePresets3d();
@@ -121,7 +119,6 @@ export function Preset3dDialog({
     try {
       await deletePreset3d(id);
       store.reload();
-      onDeleted(id);
       setNote("");
     } catch {
       setNote(t("viewer3d.preset3d.saveFailed"));
