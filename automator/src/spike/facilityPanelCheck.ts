@@ -11,6 +11,8 @@
  *   [5] 壊す → 警告が出て、直前の内容は残る。直すと戻る
  *   [6] リンクを押す → main の shell.openExternal に、設定の URL が完全一致で届く（http:・javascript: のリンクは節に出ない）
  *   [7] 通信: この間、本体（localhost）以外へのリクエストが 0 件
+ *   [8] 掲示: 20 秒後に始まり 40 秒後に終わる掲示が、ファイルを触らずに出て消える。forced は出て、外すと消える
+ *   [9] 掲示: 書き間違いの掲示だけが出ず、設定画面に理由が出る。帯のリンクは設定の URL で開く
  *
  * 結果は 合格・失敗・未達 に分けて数える。
  */
@@ -20,6 +22,7 @@ import path from "node:path";
 
 import { DesktopDriver } from "../driver/desktopDriver.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
+import { settingsTab } from "../guide/setupLab/cdp.js";
 import { createChecker } from "./computeSpikeShared.js";
 
 const { check, summary } = createChecker();
@@ -136,6 +139,44 @@ async function main(): Promise<number> {
     check(opened[1] === "https://intra.example.org/peds/sedation", "入れ子のグループのリンクも同じ", opened[1]);
     check(/^mailto:rad-info@example\.org\?subject=/.test(opened[2] ?? ""), "「管理者に連絡」は設定の mailto に件名だけ足して届く", opened[2]);
     check(opened.length === 3, "押していない間に、勝手に外へ開かれていない", opened.length);
+
+    console.log("\n[8] 掲示の出入り");
+    const withNotices = (notices: unknown[]) => fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(cfg("")), notices }), "utf8");
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const link = [{ title: "ダウンタイム手順書", url: "https://intra.example.org/downtime" }];
+    const start = Date.now() + 20_000;
+    const end = start + 20_000;
+    const timed = { id: "maint", severity: "maintenance", title: "PACS 保守のお知らせ", body: "停止中は代替手順を使ってください。", start: iso(start), end: iso(end), links: link };
+    const forced = { id: "outage", severity: "outage", forced: true, title: "システム障害", body: "復旧まで紙運用です。", links: link };
+    const later = { id: "later", severity: "info", title: "先の予定", start: iso(end + 3_600_000), end: iso(end + 7_200_000) };
+    withNotices([timed, forced, later]);
+    const has = async (id: string) => (await page.getByTestId(`notice-banner-${id}`).count()) === 1;
+    check((await waitFor(async () => has("outage"), 10_000)).value === true, "forced の掲示はすぐ出る");
+    check(!(await has("maint")) && Date.now() < start, "開始前の掲示は出ていない");
+    check(!(await has("later")), "時間外の掲示は出ない");
+    check((await page.getByTestId("notice-banner-close-outage").count()) === 0, "outage は閉じられない");
+    await waitFor(async () => has("maint"), 30_000, 100);
+    const onLag = Date.now() - start;
+    check((await has("maint")) && onLag >= -200 && onLag <= 1500, "ファイルを触らず、開始の時刻に出る", onLag);
+    await page.screenshot({ path: path.join(OUT, "5-notices.png") });
+    await waitFor(async () => !(await has("maint")), 30_000, 100);
+    const offLag = Date.now() - end;
+    check(!(await has("maint")) && offLag >= -200 && offLag <= 1500, "終了の時刻に消える", offLag);
+    withNotices([{ ...forced, forced: false, start: later.start, end: later.end }]);
+    check((await waitFor(async () => !(await has("outage")), 10_000)).value === true, "forced を外すと消える");
+
+    console.log("\n[9] 書き間違いとリンク");
+    withNotices([{ ...timed, id: "bad", start: "2026-12-01T22:00:00" }, forced]);
+    check((await waitFor(async () => has("outage"), 10_000)).value === true, "正しい掲示は出る");
+    check(!(await has("bad")), "オフセットの無い掲示は出ない");
+    await page.getByTestId("notice-banner-link-outage").click();
+    const after = (await driver.app.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened)) as string[];
+    check(after.length === 4 && after[3] === link[0].url, "帯のリンクは設定の URL で開く", after.slice(3));
+    await settingsTab(page, "施設の資料");
+    const issues = page.getByTestId("facility-notice-issues");
+    await issues.waitFor({ timeout: 10_000 });
+    check((await issues.locator('li[data-code="time"]').count()) === 1, "設定画面に理由が出る", await issues.innerText());
+    await page.screenshot({ path: path.join(OUT, "6-issues.png") });
 
     console.log("\n[7] 通信");
     const hosts = new Set(requests.map((u) => { try { return new URL(u).host; } catch { return u; } }));

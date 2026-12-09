@@ -26,6 +26,19 @@ export interface FacilityConfig {
   updatedAt: string | null;
   contact: string | null;
   groups: FacilityGroup[];
+  notices?: FacilityNotice[];
+  noticeIssues?: { code: string; path: string }[];
+}
+
+export interface FacilityNotice {
+  id: string;
+  severity: "outage" | "maintenance" | "info";
+  title: string;
+  body: string | null;
+  startMs: number | null;
+  endMs: number | null;
+  forced: boolean;
+  links: { title: string; url: string }[];
 }
 
 /** state: missing / ok / error（未設定は 204 で本文なし）。source: server / setting。 */
@@ -61,6 +74,8 @@ const ERROR_CODES = [
   "limit",
   "url",
   "id-duplicate",
+  "time",
+  "time-order",
   "not-a-file",
   "extension-not-allowed",
   "file-too-large",
