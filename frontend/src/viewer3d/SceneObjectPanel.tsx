@@ -90,6 +90,7 @@ export function SceneObjectPanel({
   geom,
   sopToK,
   onStartCut,
+  onCreateSurface,
   onCutByRoi,
   cutByRoiState,
   onAnalyzeCenterline,
@@ -111,6 +112,8 @@ export function SceneObjectPanel({
   /** 体積のスライス順の SOP → k。2D の ROI を、描かれている画像と同じスライスに載せる。 */
   sopToK?: ReadonlyMap<string, number>;
   onStartCut?: (id: string) => void;
+  /** しきい値で面を作るダイアログを開く。 */
+  onCreateSurface?: () => void;
   /** ROI の内側／外側でボリュームを切る。消えたボクセル数（0 なら何も変わらず）。失敗は null。 */
   onCutByRoi?: (id: string, mode: "inside" | "outside") => Promise<number | null>;
   /** usable: 表示がボリュームを切れるモードか。busy: 切り取りの実行中。 */
@@ -474,6 +477,11 @@ export function SceneObjectPanel({
         {studyUid && geom && (
           <button style={btn} disabled={busy} title={t("scene3d.fetchServerMasks.hint")} onClick={onFetchServerMasks}>
             {t("scene3d.fetchServerMasks")}
+          </button>
+        )}
+        {onCreateSurface && geom && (
+          <button style={btn} disabled={busy} onClick={onCreateSurface} data-testid="scene3d-threshold-surface">
+            {t("viewer3d.surface.open")}
           </button>
         )}
         {!isDemo && (

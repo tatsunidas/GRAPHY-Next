@@ -203,6 +203,26 @@ test("control: 輪郭化は件数の数値だけを返し、確認には事前�
   for (const e of ["mask-not-found", "mask-ambiguous", "mask-empty", "roi-thick-slab"]) assert.equal(safeError(e), e);
 });
 
+test("3D のしきい値サーフェス: id・数値・真偽だけを返し、失敗の符号は許可リストに丸める", async () => {
+  let answer = { ok: true, data: { objectId: "mesh-3", triangles: 1234, areaMm2: 56.5, closed: false, name: "Surface 300 HU", patientName: "YAMADA^TARO" } };
+  const sent = [];
+  const c = createViewerControl({ relay: async (_sid, cmd) => (sent.push(cmd), answer) });
+  const params = { threshold: 300 };
+  assert.deepEqual(await c.run3d("a", { kind: "create3dThresholdSurface", params }), { ok: true, control: { objectId: "mesh-3", triangles: 1234, areaMm2: 56.5, closed: false } });
+  assert.deepEqual(sent, [{ kind: "create3dThresholdSurface", params }]);
+  // objectId が想定の形でなければ写さない
+  answer = { ok: true, data: { objectId: "../../etc", triangles: 1, areaMm2: 2, closed: true } };
+  assert.deepEqual(await c.run3d("a", { kind: "create3dThresholdSurface", params }), { ok: true, control: { triangles: 1, areaMm2: 2, closed: true } });
+  answer = { ok: true, data: { removed: true, name: "x" } };
+  assert.deepEqual(await c.run3d("a", { kind: "remove3dThresholdSurface", params: { objectId: "mesh-3" } }), { ok: true, control: { removed: true } });
+  for (const e of ["empty-surface", "surface-unavailable", "not-threshold-surface", "not-found", "limit", "busy", "aborted", "no-volume"]) {
+    answer = { ok: false, error: e };
+    assert.deepEqual(await c.run3d("a", { kind: "create3dThresholdSurface", params }), { ok: false, error: e }, e);
+  }
+  answer = { ok: false, error: "Error: C:\\Users\\x\\secret" };
+  assert.deepEqual(await c.run3d("a", { kind: "create3dThresholdSurface", params }), { ok: false, error: "viewer-failed" });
+});
+
 test("3D の切り取り: 数値だけを返し、失敗の符号は許可リストに丸め、連打は止める", async () => {
   let answer = { ok: true, data: { cuts: 1, removedVoxels: 5, removedMl: 0.01, removedNow: 5, seriesDescription: "x" } };
   const sent = [];

@@ -220,7 +220,7 @@ test("tools: checkBackendCall — 許可リストの外・拒否リスト・経�
 test("tools: すべてのツールが、組み立てた要求を checkBackendCall に通す（登録表と許可リストの食い違いを検出）", () => {
   const P = createProjector({ includePhi: true });
   const U = "1.2.840.1.2.3.4";
-  const args = { sigmaMm: 1, study: U, series: U, instance: U, sourceSeries: U, maskSeries: U, albumId: 1, jobId: "j1", center: 40, width: 400, name: "lung", index: 3, cols: 2, tool: "zoom", orientation: "coronal", shape: "ellipse", u: 0.5, v: 0.5, radiusXmm: 20, radiusYmm: 10, points: [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]], mask: "m1", point: "p1", side: "outside", value: -1000, axis: "SI", polygon: [[0, 0], [10, 0], [10, 10]], mode: "inside" };
+  const args = { sigmaMm: 1, threshold: 300, objectId: "mesh-3", study: U, series: U, instance: U, sourceSeries: U, maskSeries: U, albumId: 1, jobId: "j1", center: 40, width: 400, name: "lung", index: 3, cols: 2, tool: "zoom", orientation: "coronal", shape: "ellipse", u: 0.5, v: 0.5, radiusXmm: 20, radiusYmm: 10, points: [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]], mask: "m1", point: "p1", side: "outside", value: -1000, axis: "SI", polygon: [[0, 0], [10, 0], [10, 10]], mode: "inside" };
   for (const t of T.TOOLS) {
     const a = {};
     for (const k of t.inputSchema.required) a[k] = args[k];
@@ -244,7 +244,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系の読み取り— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "reset3d", "saveSc", "set3dSmoothing", "undo", "undo3d"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "saveSc", "set3dSmoothing", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
   assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_measurements", "get_viewer_state", "list_3d_presets", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
@@ -303,7 +303,7 @@ test("tools: 表示操作の引数の範囲・ツール名は registry.ts（2D �
 test("tools: 制御ツールは allowViewerControl がオンのときだけ一覧に出て、オフなら control-disabled。解析の許可とは独立", () => {
   const P = createProjector({ includePhi: false });
   const control = T.TOOLS.filter((t) => t.effect === "control");
-  assert.equal(control.length, 20); // 表示操作 13（時相移動を含む） + undo + 3D の切り取り 3 + 3D の陰影プリセット 1 + 3D の VR プリセット 1 + 3D の平滑化 1
+  assert.equal(control.length, 22); // 表示操作 13（時相移動を含む） + undo + 3D の切り取り 3 + 3D の陰影プリセット 1 + 3D の VR プリセット 1 + 3D の平滑化 1 + 3D のしきい値サーフェス 2
   const none = T.listTools({ allowAnalysis: true, includePhi: false, allowViewerControl: false }).map((t) => t.name);
   const on = T.listTools({ allowAnalysis: false, includePhi: false, allowViewerControl: true }).map((t) => t.name);
   for (const t of control) {
@@ -587,6 +587,25 @@ test("tools: create_masked_series の引数の検査と、結果の射影（名�
   assert.equal(hidden.extra, undefined);
   assert.equal(hidden.instanceCount, 20);
   assert.equal(T.projectResult("create_masked_series", data, createProjector({ includePhi: true })).seriesDescription, "YAMADA TARO liver");
+});
+
+test("3D のしきい値サーフェス: 引数の検査・許可の区分・結果の写し", () => {
+  const off = createProjector({ includePhi: false });
+  const on = { includePhi: false, allowViewerControl: true };
+  const mk = (a, prefs = on) => T.buildRequest("create_3d_threshold_surface", a, { projector: off, prefs });
+  assert.deepEqual(mk({ threshold: 300 }), { viewer: { kind: "create3dThresholdSurface", params: { threshold: 300 } } });
+  assert.deepEqual(mk({ threshold: -350.5, color: [1, 0.5, 0], opacity: 0.4, largestOnly: true, smooth: false }), {
+    viewer: { kind: "create3dThresholdSurface", params: { threshold: -350.5, color: [1, 0.5, 0], opacity: 0.4, largestOnly: true, smooth: false } },
+  });
+  for (const bad of [{}, { threshold: "1" }, { threshold: NaN }, { threshold: 1, color: [1, 1] }, { threshold: 1, color: [1, 2, 0] }, { threshold: 1, opacity: 1.1 }, { threshold: 1, largestOnly: "yes" }, { threshold: 1, smooth: 1 }, { threshold: 1, extra: 1 }]) {
+    assert.ok(mk(bad).error, JSON.stringify(bad));
+  }
+  assert.equal(mk({ threshold: 1 }, { includePhi: false }).error, "control-disabled");
+  const rm = (a, prefs = on) => T.buildRequest("remove_3d_threshold_surface", a, { projector: off, prefs });
+  assert.deepEqual(rm({ objectId: "mesh-3" }), { viewer: { kind: "remove3dThresholdSurface", params: { objectId: "mesh-3" } } });
+  for (const bad of [{}, { objectId: "../x" }, { objectId: 3 }, { objectId: "mesh-3", extra: 1 }]) assert.ok(rm(bad).error, JSON.stringify(bad));
+  assert.equal(rm({ objectId: "mesh-3" }, { includePhi: false }).error, "control-disabled");
+  assert.equal(T.TOOLS.find((x) => x.name === "create_3d_threshold_surface").effect, "control");
 });
 
 test("tools: save_view_as_sc の引数の検査・許可・結果の射影（説明は患者情報を返す設定のときだけ。画素は返さない）", () => {
