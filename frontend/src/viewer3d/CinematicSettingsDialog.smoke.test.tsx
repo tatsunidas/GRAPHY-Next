@@ -64,6 +64,9 @@ const choose = async (id: string) => {
   await act(async () => { set.call(el, id); el.dispatchEvent(new Event("change", { bubbles: true })); });
   await flush();
 };
+/** 「陰影を有効化」のチェック（プリセット行の外の最初のチェック）。 */
+const shade = () =>
+  Array.from(host.querySelectorAll('input[type="checkbox"]')).filter((i) => !i.closest('[data-testid="cine-preset-row"]'))[0] as HTMLInputElement;
 const options = () => Array.from((q("cine-preset-select") as HTMLSelectElement).options).map((o) => o.textContent);
 
 beforeEach(() => {
@@ -102,7 +105,7 @@ describe("CinematicSettingsDialog のプリセット", () => {
     expect(Object.keys(store).filter((k) => k.startsWith("cine.preset.")).length).toBe(1);
 
     // 値を変えると「変更あり」。fakeView 側の値を変えて再描画させるため、チェックボックスを押す
-    const chk = host.querySelector('input[type="checkbox"]') as HTMLInputElement; // 陰影を有効化
+    const chk = shade(); // 陰影を有効化
     await act(async () => { chk.click(); });
     expect(fv.cur.enabled).toBe(true);
     expect(q("cine-preset-dirty")).not.toBeNull();
@@ -121,10 +124,10 @@ describe("CinematicSettingsDialog のプリセット", () => {
     expect(options()).not.toContain("施設A");
 
     // 上書き（陰影 ON で保存 → 選び直しても ON）
-    await act(async () => { (host.querySelector('input[type="checkbox"]') as HTMLInputElement).click(); });
+    await act(async () => { (shade()).click(); });
     await click("cine-preset-overwrite");
     await choose("");
-    await act(async () => { (host.querySelector('input[type="checkbox"]') as HTMLInputElement).click(); }); // 今は OFF にしておく
+    await act(async () => { (shade()).click(); }); // 今は OFF にしておく
     await choose(id);
     expect(fv.cur.enabled).toBe(true);
 
@@ -144,12 +147,64 @@ describe("CinematicSettingsDialog のプリセット", () => {
     await click("cine-preset-name-ok");
     const id = (q("cine-preset-select") as HTMLSelectElement).value;
     await choose("");
-    expect((host.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(false);
+    expect((shade()).checked).toBe(false);
     await act(async () => { emitShadingApplied({ id, params: { ...INIT, enabled: true, ambient: 0.9 }, clamped: false }); });
     await flush();
     expect((q("cine-preset-select") as HTMLSelectElement).value).toBe(id);
-    expect((host.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(true);
+    expect((shade()).checked).toBe(true);
     expect(host.textContent).toContain("0.90");
+  });
+
+  it("既定のプリセット: 決める→（既定）が付く→外す→削除すると既定も外れる。見つからない既定は知らせる。開いたとき今の値と一致するものが選ばれる", async () => {
+    const fv = fakeView();
+    await open(fv);
+    await click("cine-preset-save");
+    await typeName("施設A");
+    await click("cine-preset-name-ok");
+    const id = (q("cine-preset-select") as HTMLSelectElement).value;
+    expect((q("cine-preset-default") as HTMLInputElement).checked).toBe(false);
+    await click("cine-preset-default");
+    expect(store["cine.defaultPreset"]).toBe(id);
+    expect(options().some((o) => (o ?? "").includes("施設A") && (o ?? "").includes("(default)"))).toBe(true);
+    expect((q("cine-preset-default") as HTMLInputElement).checked).toBe(true);
+    await click("cine-preset-default");
+    expect(store["cine.defaultPreset"]).toBe("");
+
+    // 削除すると既定も外れる
+    await click("cine-preset-default");
+    expect(store["cine.defaultPreset"]).toBe(id);
+    await click("cine-preset-delete");
+    await click("cine-preset-delete");
+    expect(store["cine.defaultPreset"]).toBe("");
+
+    // 見つからない既定は知らせる（黙って捨てない）
+    store["cine.defaultPreset"] = "gone9999";
+    act(() => root.unmount());
+    root = createRoot(host);
+    await open(fakeView());
+    expect(q("cine-preset-default-missing")).not.toBeNull();
+  });
+
+  it("開いたとき、今の 3D の値と一致するプリセットが選択状態になる（一致しなければ（なし））", async () => {
+    const fv = fakeView();
+    await open(fv);
+    await click("cine-preset-save");
+    await typeName("施設A");
+    await click("cine-preset-name-ok");
+    const id = (q("cine-preset-select") as HTMLSelectElement).value;
+    // 3D の値がプリセットと同じまま、ダイアログを開き直す
+    act(() => root.unmount());
+    root = createRoot(host);
+    await open(fv);
+    expect((q("cine-preset-select") as HTMLSelectElement).value).toBe(id);
+    expect(q("cine-preset-dirty")).toBeNull();
+    // 3D の値が違えば選ばない
+    act(() => root.unmount());
+    root = createRoot(host);
+    const other = fakeView();
+    other.view.setCinematic({ ...INIT, ambient: 0.99 });
+    await open(other);
+    expect((q("cine-preset-select") as HTMLSelectElement).value).toBe("");
   });
 
   it("値域外の勾配不透明度は丸めて適用し、通知を出す", async () => {

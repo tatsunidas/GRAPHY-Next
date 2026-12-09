@@ -18,6 +18,9 @@ import {
 } from "./cinematicPreset";
 
 export const CINE_PRESET_PREFIX = "cine.preset.";
+/** 3D を開いたときに自動で使うプリセットの id（`cine.preset.` の外に置く。中だと一覧が「壊れた値」と数える）。空文字＝なし。 */
+export const CINE_DEFAULT_KEY = "cine.defaultPreset";
+const ID_RE = /^[a-z0-9]{4,24}$/;
 const CHANNEL = "graphy-cine-presets";
 const LS_KEY = "graphy-cine-presets-changed";
 
@@ -45,13 +48,26 @@ export function extractCinematicPresets(settings: Record<string, string>): {
   return { items: items.sort(byName), broken };
 }
 
+/** 設定の全キーから既定のプリセットの id を取り出す（形式が違えば空）。 */
+export function extractDefaultPresetId(settings: Record<string, string>): string {
+  const v = (settings[CINE_DEFAULT_KEY] ?? "").trim();
+  return ID_RE.test(v) ? v : "";
+}
+
 export const toStoreUpdate = (p: CinematicPreset): Record<string, string> => ({
   [CINE_PRESET_PREFIX + p.id]: serializeCinematicPreset(p),
 });
 export const toDeleteUpdate = (id: string): Record<string, string> => ({ [CINE_PRESET_PREFIX + id]: "" });
 
-export async function loadCinematicPresets(): Promise<{ items: CinematicPreset[]; broken: BrokenCinematicPreset[] }> {
-  return extractCinematicPresets(await fetchSettings());
+export async function loadCinematicPresets(): Promise<{ items: CinematicPreset[]; broken: BrokenCinematicPreset[]; defaultId: string }> {
+  const s = await fetchSettings();
+  return { ...extractCinematicPresets(s), defaultId: extractDefaultPresetId(s) };
+}
+
+/** 既定のプリセットを決める（空文字で外す）。 */
+export async function setDefaultCinematicPreset(id: string): Promise<void> {
+  await saveSettings({ [CINE_DEFAULT_KEY]: id });
+  emitCinematicPresetsChanged();
 }
 
 /** 保存。新規（id が未保存）で上限を超えるときは例外。 */
@@ -63,8 +79,10 @@ export async function saveCinematicPreset(p: CinematicPreset): Promise<void> {
   emitCinematicPresetsChanged();
 }
 
+/** 削除。既定のプリセットだったら、既定も外す（同じ保存で）。 */
 export async function deleteCinematicPreset(id: string): Promise<void> {
-  await saveSettings(toDeleteUpdate(id));
+  const wasDefault = extractDefaultPresetId(await fetchSettings()) === id;
+  await saveSettings({ ...toDeleteUpdate(id), ...(wasDefault ? { [CINE_DEFAULT_KEY]: "" } : {}) });
   emitCinematicPresetsChanged();
 }
 
@@ -123,12 +141,17 @@ export function subscribeShadingApplied(cb: (a: ShadingApplied) => void): () => 
 export function useCinematicPresets(): {
   items: CinematicPreset[];
   broken: BrokenCinematicPreset[];
+  defaultId: string;
+  /** 最初の読み込みが済んだ。 */
+  loaded: boolean;
   error: boolean;
   reload: () => void;
 } {
-  const [state, setState] = useState<{ items: CinematicPreset[]; broken: BrokenCinematicPreset[]; error: boolean }>({
+  const [state, setState] = useState<{ items: CinematicPreset[]; broken: BrokenCinematicPreset[]; defaultId: string; loaded: boolean; error: boolean }>({
     items: [],
     broken: [],
+    defaultId: "",
+    loaded: false,
     error: false,
   });
   const [tick, setTick] = useState(0);
@@ -137,7 +160,7 @@ export function useCinematicPresets(): {
     const reload = () =>
       loadCinematicPresets()
         .then((r) => {
-          if (alive) setState({ ...r, error: false });
+          if (alive) setState({ ...r, loaded: true, error: false });
         })
         .catch(() => {
           if (alive) setState((s) => ({ ...s, error: true }));

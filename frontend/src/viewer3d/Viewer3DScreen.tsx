@@ -59,7 +59,6 @@ import { presetsForModality } from "../viewer/transferFunction";
 import { Preset3dDialog } from "./Preset3dDialog";
 import { usePresets3d } from "./preset3dStore";
 import { arrangePresets3d, type Preset3d } from "./preset3d";
-import { clampPresetToRange } from "../viewer/cinematicPreset";
 import { LutDialog } from "../viewer/LutDialog";
 import type { LutContext } from "../viewer/lutContext";
 import { paletteFromLut, type UserLut } from "../viewer/lutProfile";
@@ -91,6 +90,8 @@ import { createVolumeCut, useVolumeCutState, Viewer3DVolumeCutPanel, volumeCutta
 import type { VolumeCutController } from "./volumeCutController";
 import { executeVolumeCutCommand } from "./volumeCutCommands";
 import { executeShadingCommand } from "./shadingPresetCommands";
+import { extractCinematicPresets, extractDefaultPresetId } from "../viewer/cinematicPresetStore";
+import { clampPresetToRange } from "../viewer/cinematicPreset";
 import { desktop } from "../desktopBridge";
 import { attachSceneRenderer, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource } from "./scene3d";
 import { applyPluginSurfaces } from "./pluginSurfaceScene";
@@ -664,6 +665,14 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           const quality = parseRenderQuality(m["viewer3d.renderQuality"]);
           view.setRenderQuality(quality);
           setRenderQuality(quality);
+          // 既定のプリセット（Cinematic）があれば、開いたときに 1 回だけ適用する。見つからない・適用できないときは既定の見た目のまま開く。
+          try {
+            const defId = extractDefaultPresetId(m);
+            const pr = defId ? extractCinematicPresets(m).items.find((x) => x.id === defId) : undefined;
+            if (pr) view.setCinematic(clampPresetToRange(pr.params, view.getScalarRange()).params);
+          } catch {
+            /* 既定の見た目のまま */
+          }
         })
         .catch(() => undefined);
       // mesh / 3D ROI アクターを同一 vtk シーンへ重畳するため renderer を接続。

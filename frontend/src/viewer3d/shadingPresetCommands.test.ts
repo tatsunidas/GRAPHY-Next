@@ -8,7 +8,7 @@ const mk = (id: string, name: string, over: Partial<CinematicPreset["params"]> =
   name,
   params: { ...CINE_PARAM_FALLBACK, enabled: true, ambient: 0.4, ...over },
 });
-const store = (items: CinematicPreset[], broken = 0) => ({ load: async () => ({ items, broken: Array(broken).fill({}) }) });
+const store = (items: CinematicPreset[], broken = 0, defaultId = "") => ({ load: async () => ({ items, broken: Array(broken).fill({}), defaultId }) });
 const fakeView = (range: [number, number] = [-1000, 3000]) => ({ setCinematic: vi.fn(), getScalarRange: () => range });
 
 describe("executeShadingCommand", () => {
@@ -22,6 +22,11 @@ describe("executeShadingCommand", () => {
     expect(d.presets.map((x) => x.id)).toEqual(["aaaa1111", "bbbb2222", "cccc3333"]);
     expect(d.broken).toBe(2);
     expect(v.setCinematic).not.toHaveBeenCalled();
+  });
+  it("list: 既定のプリセットに isDefault が付く", async () => {
+    const r = await executeShadingCommand({ view: null, ...store(items, 0, "bbbb2222") }, { kind: "list3dShading" });
+    const d = r.data as { presets: { id: string; isDefault: boolean }[] };
+    expect(d.presets.filter((x) => x.isDefault).map((x) => x.id)).toEqual(["bbbb2222"]);
   });
   it("list: 3D が無くても読める", async () => {
     expect((await executeShadingCommand({ view: null, ...store(items) }, { kind: "list3dShading" })).ok).toBe(true);
