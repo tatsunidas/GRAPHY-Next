@@ -9,11 +9,27 @@ import { useI18n } from "../i18n/i18n";
 import { geomFromImageData } from "../viewer/labelVolume";
 import { downloadBytes } from "../viewer/xaFrameExport";
 import { vtkImageDataFromVolume, type VtkRenderMode, type VtkVolumeView } from "../viewer/vtkVolumeView";
+import { maskToDisplayGrid } from "./maskToDisplayGrid";
+import { getObjectLabelVolume } from "./scene3d";
 import { VolumeCutController, type VolumeCutState } from "./volumeCutController";
-import { buildCutSet, MAX_SET_BYTES, opsFor, parseCutSet, sameGeom, type CutSet } from "./volumeCutSet";
+import { buildCutSet, isLassoOp, MAX_SET_BYTES, opsFor, parseCutSet, sameGeom, type CutSet } from "./volumeCutSet";
 
 /** 投げ縄で切れる表示。直交断面・スラブでは使わない（切った結果は反映される）。 */
 export const volumeCuttable = (mode: VtkRenderMode): boolean => mode === "VR" || mode === "MIP" || mode === "MINIP";
+
+/**
+ * 3D の ROI の内側／外側でボリュームを切る。消えたボクセル数（何も消えなければ 0）。
+ * ROI が無い・切り取りが使えない・別の操作が割り込んだときは null。
+ */
+export async function cutVolumeByRoi(controller: VolumeCutController | null, roiId: string, how: "inside" | "outside"): Promise<number | null> {
+  const lv = getObjectLabelVolume(roiId);
+  if (!controller || !lv) return null;
+  try {
+    return await controller.cutMask(maskToDisplayGrid(lv, controller.geom), how, "roi");
+  } catch {
+    return null;
+  }
+}
 
 /** 表示中のボリュームに切り取りをつなぐ。元の値が読めないボリュームは null（切り取りを出さない）。 */
 export function createVolumeCut(view: VtkVolumeView, volumeId: string, scale: () => number): VolumeCutController | null {
@@ -68,6 +84,10 @@ export function Viewer3DVolumeCutPanel({
   const [align, setAlign] = useState<"center" | "patient">("center");
   const [message, setMessage] = useState("");
 
+  // 書き出せるのは投げ縄だけ。ROI による切り取りはファイルに含まれない。
+  const ops = controller.getOps();
+  const lassoCount = ops.filter(isLassoOp).length;
+  const maskCount = ops.length - lassoCount;
   const exportSet = () => {
     const text = JSON.stringify(buildCutSet(controller.geom, controller.getOps()));
     downloadBytes(new TextEncoder().encode(text), "3d-cut.json", "application/json");
@@ -106,7 +126,7 @@ export function Viewer3DVolumeCutPanel({
         <button style={btn} disabled={state.voxels === 0 || busy} onClick={() => controller.reset()} data-testid="viewer3d-vcut-reset">
           {t("vcut.reset")}
         </button>
-        <button style={btn} disabled={state.cuts === 0 || busy} onClick={exportSet} data-testid="viewer3d-vcut-export">
+        <button style={btn} disabled={lassoCount === 0 || busy} onClick={exportSet} data-testid="viewer3d-vcut-export">
           {t("vcut.export")}
         </button>
         <button style={btn} disabled={busy} onClick={() => fileRef.current?.click()} data-testid="viewer3d-vcut-import">
@@ -155,6 +175,11 @@ export function Viewer3DVolumeCutPanel({
           <div style={note} data-testid="viewer3d-vcut-count" data-cuts={state.cuts} data-voxels={state.voxels}>
             {t("vcut.count", { n: state.cuts, ml: state.volumeMl.toFixed(1) })}
           </div>
+          {maskCount > 0 && (
+            <div style={note} data-testid="viewer3d-vcut-mask-note" data-mask-cuts={maskCount}>
+              {t("vcut.roiNotExported", { n: maskCount })}
+            </div>
+          )}
           <div style={note}>{t("vcut.note")}</div>
         </>
       )}

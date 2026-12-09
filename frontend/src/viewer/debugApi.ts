@@ -10,7 +10,8 @@ import { getRoiStats, getRoiStatsByData } from "./roiStatsStore";
 import { getRoiMaskMeta } from "./roiMaskStore";
 import { getMeasurements } from "../viewer3d/measureStore";
 import { getSceneObjects } from "../viewer3d/scene3dStore";
-import { addMeasurement3D, addMeshObject } from "../viewer3d/scene3d";
+import { addMeasurement3D, addMeshObject, addRoiObject, getObjectLabelVolume } from "../viewer3d/scene3d";
+import type { VolumeGeom } from "./labelVolume";
 import vtkSphereSource from "@kitware/vtk.js/Filters/Sources/SphereSource";
 import { isStatsOff } from "./roiRead";
 import {
@@ -673,6 +674,34 @@ function addSceneForTest3d(a: [number, number, number], b: [number, number, numb
   addMeasurement3D(a, b);
   const sp = vtkSphereSource.newInstance({ radius: radiusMm, center, thetaResolution: 24, phiResolution: 24 }).getOutputData();
   addMeshObject(sp, { name: "test-sphere" });
+}
+
+/** 3D のシーンの ROI（名前・id・格子・前景ボクセル数）。ROI で切る検査用（dev のみ）。 */
+function listRoisForTest3d(): { id: string; name: string; geom: VolumeGeom; count: number }[] {
+  return getSceneObjects()
+    .filter((o) => o.kind === "roi")
+    .flatMap((o) => {
+      const lv = getObjectLabelVolume(o.id);
+      if (!lv) return [];
+      let count = 0;
+      for (let i = 0; i < lv.data.length; i++) if (lv.data[i] !== 0) count++;
+      return [{ id: o.id, name: o.name, geom: lv.geom, count }];
+    });
+}
+/** ROI の前景のボクセル添字（z-major）。 */
+function roiMaskForTest3d(id: string): number[] | null {
+  const lv = getObjectLabelVolume(id);
+  if (!lv) return null;
+  const out: number[] = [];
+  for (let i = 0; i < lv.data.length; i++) if (lv.data[i] !== 0) out.push(i);
+  return out;
+}
+/** 任意の格子の直方体 ROI（添字 [i0,i1] [j0,j1] [k0,k1] を含む）を 3D に足す。表示の格子と違う格子の検査用（dev のみ）。 */
+function addRoiBoxForTest3d(geom: VolumeGeom, box: [number, number, number, number, number, number], name: string): string | null {
+  const [nx, ny, nz] = geom.dims;
+  const data = new Uint8Array(nx * ny * nz);
+  for (let k = box[4]; k <= box[5]; k++) for (let j = box[2]; j <= box[3]; j++) for (let i = box[0]; i <= box[1]; i++) data[(k * ny + j) * nx + i] = 1;
+  return addRoiObject({ geom, data, voxelMm3: geom.spacing[0] * geom.spacing[1] * geom.spacing[2] }, { name });
 }
 
 function getLut3d(): { rgba: number[]; range: [number, number]; window: { center: number; width: number }; cine?: unknown } | null {
@@ -1395,6 +1424,9 @@ declare global {
       getLut3d: typeof getLut3d;
       getScene3d: typeof getScene3d;
       addSceneForTest3d: typeof addSceneForTest3d;
+      listRoisForTest3d: typeof listRoisForTest3d;
+      roiMaskForTest3d: typeof roiMaskForTest3d;
+      addRoiBoxForTest3d: typeof addRoiBoxForTest3d;
       getViewer3dState: typeof getViewer3dState;
       /** シネマティックの 3D テクスチャの状態（大きさ・予算・失敗）。動いていなければ null。 */
       cine2Stats: () => CinematicTexStats | null;
@@ -1620,6 +1652,9 @@ export function installDebugApi(): void {
     getLut3d,
     getScene3d,
     addSceneForTest3d,
+    listRoisForTest3d,
+    roiMaskForTest3d,
+    addRoiBoxForTest3d,
     getViewer3dState,
     cine2Stats: () => cinematicTex?.stats() ?? null,
     cine2SetBudget: (bytes) => {

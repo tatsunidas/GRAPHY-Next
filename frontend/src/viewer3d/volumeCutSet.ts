@@ -11,12 +11,25 @@
 import type { VolumeGeom } from "../viewer/labelVolume";
 import type { CutMode, ScreenMap } from "./volumeCut";
 
-export interface CutOp {
+/** 投げ縄の切り取り。ファイルに書き出せるのはこれだけ。`kind` の無い旧い記録も投げ縄として読む。 */
+export interface LassoOp {
+  kind?: "lasso";
   mode: CutMode;
   /** 患者座標 (L,P,S,1) → 画面の同次座標。 */
   map: ScreenMap;
   polygon: [number, number][];
 }
+
+/** 3D の ROI（マスク）による切り取り。マスクの本体は持たない（ファイルには書き出さない）。 */
+export interface MaskOp {
+  kind: "mask";
+  source: "roi";
+  mode: CutMode;
+}
+
+export type CutOp = LassoOp | MaskOp;
+
+export const isLassoOp = (op: CutOp): op is LassoOp => op.kind !== "mask";
 
 export interface CutSet {
   format: "graphy-3d-cut";
@@ -24,7 +37,7 @@ export interface CutSet {
   geom: VolumeGeom;
   /** 保存したときのボリュームの中心（LPS・mm）。 */
   center: [number, number, number];
-  cuts: CutOp[];
+  cuts: LassoOp[];
 }
 
 export const MAX_SET_BYTES = 2 * 1024 * 1024;
@@ -63,7 +76,7 @@ export function sameGeom(a: VolumeGeom, b: VolumeGeom): boolean {
 }
 
 /** 当てる先の患者座標で使える行列にする。`center` は中心どうしを重ねる（平行移動だけ）。 */
-export function opsFor(set: CutSet, target: VolumeGeom, align: "center" | "patient"): CutOp[] {
+export function opsFor(set: CutSet, target: VolumeGeom, align: "center" | "patient"): LassoOp[] {
   if (align === "patient") return set.cuts;
   const dst = volumeCenter(target);
   const shift = axes.map((a) => set.center[a] - dst[a]);
@@ -73,15 +86,16 @@ export function opsFor(set: CutSet, target: VolumeGeom, align: "center" | "patie
   }));
 }
 
+/** 投げ縄だけを書き出す（ROI による切り取りは含めない）。 */
 export function buildCutSet(geom: VolumeGeom, cuts: CutOp[]): CutSet {
-  return { format: "graphy-3d-cut", version: 1, geom, center: volumeCenter(geom), cuts };
+  return { format: "graphy-3d-cut", version: 1, geom, center: volumeCenter(geom), cuts: cuts.filter(isLassoOp) };
 }
 
 const numbers = (v: unknown, n: number): v is number[] => Array.isArray(v) && v.length === n && v.every((x) => Number.isFinite(x));
 
-function validOp(v: unknown): v is CutOp {
-  const op = v as Partial<CutOp> | null;
-  if (!op || (op.mode !== "inside" && op.mode !== "outside")) return false;
+function validOp(v: unknown): v is LassoOp {
+  const op = v as Partial<LassoOp> | null;
+  if (!op || (op.kind !== undefined && op.kind !== "lasso") || (op.mode !== "inside" && op.mode !== "outside")) return false;
   if (!op.map || !numbers(op.map.x, 4) || !numbers(op.map.y, 4) || !numbers(op.map.w, 4)) return false;
   const p = op.polygon;
   return Array.isArray(p) && p.length >= 3 && p.length <= MAX_POINTS && p.every((q) => numbers(q, 2));

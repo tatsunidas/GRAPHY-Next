@@ -27,6 +27,7 @@ def main():
     ap.add_argument("--patient-id", default="PH-SPH")
     ap.add_argument("--modality", default="CT", help="Modality タグ（既定 CT。MR などの分岐の検査用）")
     ap.add_argument("--noise-sd", type=float, default=0.0, help="白色ノイズの標準偏差（HU。既定 0＝無し。種は固定）")
+    ap.add_argument("--drop-every", type=int, default=0, help="M 枚ごとに 1 枚（k % M == M-1）を作らず、スライス間隔を不等間隔にする（既定 0＝作らない）")
     ap.add_argument("--shift", default="0,0,0", help="立方体と球をまとめて動かす量（LPS・mm）")
     a = ap.parse_args()
     shift = [float(v) for v in a.shift.split(",")]
@@ -38,6 +39,8 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     rng = np.random.default_rng(20261209)
     for k in range(n):
+        if a.drop_every > 0 and k % a.drop_every == a.drop_every - 1:
+            continue
         z = coords[k]
         hu = np.full((n, n), a.bg)
         for s in spheres:

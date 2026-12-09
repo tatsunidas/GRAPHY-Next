@@ -69,6 +69,33 @@ export class VolumeSculpt {
     return Int32Array.from(runs);
   }
 
+  /**
+   * マスク（表示格子と同じ並び・0 以外が内側）の内側または外側で、まだ切っていない区間を求める（状態は変えない）。
+   * 進み具合の返し方は `plan` と同じ。
+   */
+  *planMask(mask: ArrayLike<number>, mode: CutMode, slicesPerStep = 8): Generator<number, Runs> {
+    const [nx, ny, nz] = this.dims;
+    const wantInside = mode === "inside";
+    const runs: number[] = [];
+    let index = 0;
+    for (let k = 0; k < nz; k++) {
+      for (let j = 0; j < ny; j++) {
+        let start = -1;
+        for (let i = 0; i < nx; i++, index++) {
+          if ((mask[index] !== 0) === wantInside && !this.isRemoved(index)) {
+            if (start < 0) start = index;
+          } else if (start >= 0) {
+            runs.push(start, index - start);
+            start = -1;
+          }
+        }
+        if (start >= 0) runs.push(start, index - start);
+      }
+      if ((k + 1) % slicesPerStep === 0 && k + 1 < nz) yield (k + 1) / nz;
+    }
+    return Int32Array.from(runs);
+  }
+
   /** 区間を切った状態にする／戻した状態にする。 */
   mark(runs: Runs, removed: boolean): void {
     for (let r = 0; r < runs.length; r += 2) {

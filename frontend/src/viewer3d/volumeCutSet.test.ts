@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { voxelToWorld, type VolumeGeom } from "../viewer/labelVolume";
 import type { ScreenMap } from "./volumeCut";
-import { buildCutSet, opsFor, parseCutSet, sameGeom, toLpsMap, toVoxelMap, volumeCenter, type CutOp } from "./volumeCutSet";
+import { buildCutSet, opsFor, parseCutSet, sameGeom, toLpsMap, toVoxelMap, volumeCenter, type LassoOp } from "./volumeCutSet";
 
 // 斜め（z まわりに 30°）で、軸ごとに間隔が違う。
 const [c, s] = [Math.cos(Math.PI / 6), Math.sin(Math.PI / 6)];
 const GEOM: VolumeGeom = { dims: [11, 21, 5], spacing: [0.5, 2, 3], origin: [10, -20, 30], direction: [c, -s, 0, s, c, 0, 0, 0, 1] };
 const MAP: ScreenMap = { x: [2, 1, 0, 7], y: [0, 3, 1, -4], w: [0, 0, 0.01, 1] };
 const at = (r: number[], p: number[]) => r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3];
-const OP: CutOp = { mode: "inside", map: toLpsMap(MAP, GEOM), polygon: [[0, 0], [10, 0], [0, 10]] };
+const OP: LassoOp = { mode: "inside", map: toLpsMap(MAP, GEOM), polygon: [[0, 0], [10, 0], [0, 10]] };
 
 describe("volumeCutSet", () => {
   it("患者座標の行列は、同じボクセルを同じ画面の点へ写す", () => {
@@ -42,5 +42,14 @@ describe("volumeCutSet", () => {
     expect(parseCutSet(JSON.stringify({ ...set, cuts: [] }))).toBeNull();
     expect(parseCutSet(JSON.stringify({ ...set, cuts: [{ ...OP, polygon: [[0, 0], [1, 1]] }] }))).toBeNull();
     expect(parseCutSet(JSON.stringify({ ...set, cuts: [{ ...OP, map: { ...OP.map, x: [1, 2, 3, null] } }] }))).toBeNull();
+  });
+
+  it("書き出すのは投げ縄だけ（ROI による切り取りは含めない）。kind の無い旧い記録も読める", () => {
+    const set = buildCutSet(GEOM, [{ kind: "mask", source: "roi", mode: "inside" }, OP, { kind: "mask", source: "roi", mode: "outside" }]);
+    expect(set.cuts).toEqual([OP]);
+    expect(parseCutSet(JSON.stringify(set))).toEqual(set);
+    expect(OP.kind).toBeUndefined();
+    expect(parseCutSet(JSON.stringify({ ...set, cuts: [{ ...OP, kind: "lasso" }] }))).not.toBeNull();
+    expect(parseCutSet(JSON.stringify({ ...set, cuts: [{ kind: "mask", source: "roi", mode: "inside" }] }))).toBeNull();
   });
 });
