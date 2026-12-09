@@ -220,6 +220,46 @@ async function main(): Promise<void> {
     const opts = await v3d.getByTestId("cine-preset-select").locator("option").allTextContents();
     ok(opts.includes("施設A 軟部 改") && !opts.includes("施設A 軟部"), "renamed", "名前変更が効く", opts);
 
+    // ── 既定のプリセット
+    console.log("\n[2b] 既定のプリセット（3D を開いたとき自動で使う）");
+    const id0 = (await live())[0].slice("cine.preset.".length);
+    const defCheck = async (v: Page): Promise<boolean> => (await v.getByTestId("cine-preset-default").isChecked());
+    await closeDialog(v3d);
+    await v3d.close().catch(() => {});
+    v3d = await open3d(main);
+    await openDialog(v3d);
+    await v3d.getByTestId("cine-preset-select").selectOption({ value: id0 });
+    await v3d.waitForTimeout(500);
+    ok(!(await defCheck(v3d)), "default-off", "（前提）最初は既定ではない");
+    await v3d.getByTestId("cine-preset-default").click();
+    await v3d.waitForTimeout(800);
+    ok((await settings())["cine.defaultPreset"] === id0, "default-stored", "既定にすると設定ストアへ保存される");
+    ok((await v3d.getByTestId("cine-preset-select").locator("option").allTextContents()).some((o) => o.includes("既定")), "default-mark", "一覧に（既定）が付く");
+    await closeDialog(v3d);
+    await v3d.close().catch(() => {});
+    v3d = await open3d(main); // ダイアログを開かない
+    const sAuto = await shot(v3d, "03c-default-auto");
+    const dAuto = (await pngDiff(v3d, sSaved, sAuto)).mean;
+    const dAutoDef = (await pngDiff(v3d, sDefault, sAuto)).mean;
+    ok(dAuto <= floor.mean * 1.5 + 0.02 && dAuto < dAutoDef / 3, "default-applied", `3D を開くだけで既定のプリセットの描画になる（保存時との差 ${dAuto.toFixed(3)}・床 ${floor.mean.toFixed(3)}・既定の見た目との差 ${dAutoDef.toFixed(3)}）`, { dAuto, dAutoDef, floor });
+    await openDialog(v3d);
+    ok((await v3d.getByTestId("cine-preset-select").inputValue()) === id0 && (await defCheck(v3d)), "default-selected", "ダイアログを開くと、そのプリセットが選択済みで既定にチェックが付いている");
+    await shot(v3d, "03d-dialog-default");
+    await v3d.getByTestId("cine-preset-default").click(); // 外す
+    await v3d.waitForTimeout(800);
+    ok((await settings())["cine.defaultPreset"] === "", "default-cleared", "外すと既定が空になる");
+    await closeDialog(v3d);
+    await v3d.close().catch(() => {});
+    v3d = await open3d(main);
+    const sOff = await shot(v3d, "03e-default-off");
+    const dOff = (await pngDiff(v3d, sDefault, sOff)).mean;
+    ok(dOff <= floor.mean * 1.5 + 0.02, "default-off-render", `既定を外すと、開いたときは通常の見た目に戻る（差 ${dOff.toFixed(3)}）`, { dOff, floor });
+    await openDialog(v3d);
+    ok((await v3d.getByTestId("cine-preset-select").inputValue()) === "", "default-off-select", "ダイアログは（なし）のまま");
+    await v3d.getByTestId("cine-preset-select").selectOption({ value: id0 });
+    await v3d.getByTestId("cine-preset-default").click(); // 削除の検査のため、もう一度既定にする
+    await v3d.waitForTimeout(800);
+
     // ── 値域外・壊れた値
     console.log("\n[3] 値域外・壊れた保存値");
     const id = (await live())[0].slice("cine.preset.".length);
@@ -249,13 +289,14 @@ async function main(): Promise<void> {
 
     // ── 削除（2 度押し）
     console.log("\n[4] 削除");
-    await v3d.getByTestId("cine-preset-select").selectOption({ label: "施設A 軟部 改" });
+    await v3d.getByTestId("cine-preset-select").selectOption({ value: id });
     await v3d.getByTestId("cine-preset-delete").click();
-    ok((await v3d.getByTestId("cine-preset-select").locator("option").allTextContents()).includes("施設A 軟部 改"), "delete-needs-confirm", "1 度押しでは消えない");
+    ok((await v3d.getByTestId("cine-preset-select").locator("option").allTextContents()).some((o) => o.includes("施設A 軟部 改")), "delete-needs-confirm", "1 度押しでは消えない");
     await v3d.getByTestId("cine-preset-delete").click();
     await v3d.waitForTimeout(800);
     ok(!(await v3d.getByTestId("cine-preset-select").locator("option").allTextContents()).includes("施設A 軟部 改"), "deleted", "2 度押しで消える");
     ok((await settings())["cine.preset." + id] === "", "deleted-store", "設定ストアでは空文字になっている");
+    ok((await settings())["cine.defaultPreset"] === "", "deleted-default", "既定のプリセットを削除すると既定も空になる");
     await closeDialog(v3d);
     await v3d.close().catch(() => {});
 

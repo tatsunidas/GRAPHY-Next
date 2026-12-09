@@ -10,7 +10,7 @@ import {
   serializeCinematicPreset,
   type CinematicPreset,
 } from "./cinematicPreset";
-import { CINE_PRESET_PREFIX, extractCinematicPresets, toDeleteUpdate, toStoreUpdate } from "./cinematicPresetStore";
+import { CINE_DEFAULT_KEY, CINE_PRESET_PREFIX, extractCinematicPresets, extractDefaultPresetId, toDeleteUpdate, toStoreUpdate } from "./cinematicPresetStore";
 
 const P: CinematicPreset = {
   id: "abcd1234",
@@ -125,5 +125,16 @@ describe("設定ストアの取り出し", () => {
   });
   it("削除は空文字の上書き", () => {
     expect(toDeleteUpdate("abcd1234")).toEqual({ [CINE_PRESET_PREFIX + "abcd1234"]: "" });
+  });
+});
+
+describe("既定のプリセット", () => {
+  it("既定の id の取り出し: 形式が違う・空は「なし」。プリセットの一覧には数えない", () => {
+    expect(extractDefaultPresetId({ [CINE_DEFAULT_KEY]: "abcd1234" })).toBe("abcd1234");
+    for (const bad of ["", "ABC", "a/b/c/d/e", "x", " "]) expect(extractDefaultPresetId({ [CINE_DEFAULT_KEY]: bad })).toBe("");
+    expect(extractDefaultPresetId({})).toBe("");
+    const out = extractCinematicPresets({ ...toStoreUpdate(P), [CINE_DEFAULT_KEY]: "abcd1234" });
+    expect(out.items.length).toBe(1);
+    expect(out.broken).toEqual([]); // 既定のキーを「壊れたプリセット」と数えない
   });
 });

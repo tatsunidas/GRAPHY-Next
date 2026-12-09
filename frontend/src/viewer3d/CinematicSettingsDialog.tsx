@@ -7,7 +7,7 @@
  * lit-VR（`vtkVolumeProperty.setShade` ＋アンビエント/ディフューズ/スペキュラ＋勾配不透明度）を
  * リアルタイム調整する。値は `VtkVolumeView.setCinematic` 経由で即反映。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { VtkVolumeView, VtkCinematicParams } from "../viewer/vtkVolumeView";
 import {
@@ -18,7 +18,7 @@ import {
   sameCinematicParams,
   type CinematicPreset,
 } from "../viewer/cinematicPreset";
-import { deleteCinematicPreset, saveCinematicPreset, subscribeShadingApplied, useCinematicPresets } from "../viewer/cinematicPresetStore";
+import { deleteCinematicPreset, saveCinematicPreset, setDefaultCinematicPreset, subscribeShadingApplied, useCinematicPresets } from "../viewer/cinematicPresetStore";
 
 export function CinematicSettingsDialog({
   view,
@@ -42,6 +42,31 @@ export function CinematicSettingsDialog({
   const [note, setNote] = useState<string>("");
   const selected: CinematicPreset | undefined = store.items.find((x) => x.id === selId);
   const dirty = !!selected && !!baseline && !sameCinematicParams(p, baseline);
+
+  // 開いたとき、今の 3D の値と一致するプリセットがあれば選択状態にする（既定の自動適用や、前回選んだ状態に追従する）。最初の読み込みの 1 回だけ。
+  const initSel = useRef(false);
+  useEffect(() => {
+    if (initSel.current || !store.loaded) return;
+    initSel.current = true;
+    const cur = view.getCinematic();
+    const hit = store.items.find((x) => sameCinematicParams(clampPresetToRange(x.params, range).params, cur));
+    if (hit) {
+      setSelId(hit.id);
+      setBaseline(cur);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.loaded]);
+
+  const defaultMissing = store.loaded && store.defaultId !== "" && !store.items.some((x) => x.id === store.defaultId);
+  const toggleDefault = async (on: boolean) => {
+    if (!selected) return;
+    try {
+      await setDefaultCinematicPreset(on ? selected.id : "");
+      store.reload();
+    } catch {
+      setNote(t("viewer3d.cine.preset.saveFailed"));
+    }
+  };
 
   // 外部（MCP）が適用したときは、開いているダイアログの値と選択も追従させる。
   useEffect(
@@ -167,6 +192,7 @@ export function CinematicSettingsDialog({
               {store.items.map((x) => (
                 <option key={x.id} value={x.id}>
                   {x.name}
+                  {x.id === store.defaultId ? ` ${t("viewer3d.cine.preset.defaultMark")}` : ""}
                 </option>
               ))}
             </select>
@@ -225,6 +251,21 @@ export function CinematicSettingsDialog({
               <button style={btn} disabled={!selected} onClick={() => void doDelete()} data-testid="cine-preset-delete">
                 {confirmDel ? t("viewer3d.cine.preset.deleteConfirm") : t("viewer3d.cine.preset.delete")}
               </button>
+            </div>
+          )}
+          <label style={rowChk}>
+            <input
+              type="checkbox"
+              disabled={!selected}
+              checked={!!selected && selected.id === store.defaultId}
+              onChange={(e) => void toggleDefault(e.target.checked)}
+              data-testid="cine-preset-default"
+            />
+            <span>{t("viewer3d.cine.preset.default")}</span>
+          </label>
+          {defaultMissing && (
+            <div style={hint} data-testid="cine-preset-default-missing">
+              {t("viewer3d.cine.preset.defaultMissing")}
             </div>
           )}
           <div style={hint}>{t("viewer3d.cine.preset.nameNote")}</div>

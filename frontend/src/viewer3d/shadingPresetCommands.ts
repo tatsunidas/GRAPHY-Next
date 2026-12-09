@@ -17,7 +17,7 @@ export interface ShadingView {
 
 export interface ShadingCommandDeps {
   view: ShadingView | null;
-  load?: () => Promise<{ items: CinematicPreset[]; broken: unknown[] }>;
+  load?: () => Promise<{ items: CinematicPreset[]; broken: unknown[]; defaultId?: string }>;
 }
 
 export interface ShadingCommand {
@@ -30,7 +30,7 @@ export async function executeShadingCommand(
   cmd: ShadingCommand,
 ): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
   const load = deps.load ?? loadCinematicPresets;
-  let store: { items: CinematicPreset[]; broken: unknown[] };
+  let store: { items: CinematicPreset[]; broken: unknown[]; defaultId?: string };
   try {
     store = await load();
   } catch {
@@ -40,7 +40,7 @@ export async function executeShadingCommand(
     return {
       ok: true,
       data: {
-        presets: store.items.map((p) => ({ id: p.id, name: p.name, params: p.params, isDefault: false })),
+        presets: store.items.map((p) => ({ id: p.id, name: p.name, params: p.params, isDefault: !!store.defaultId && p.id === store.defaultId })),
         broken: store.broken.length,
       },
     };
