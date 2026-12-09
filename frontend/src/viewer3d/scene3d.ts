@@ -22,7 +22,6 @@ import {
   updateActorAppearance,
   measureMesh,
   getMeshArrays,
-  withNormals,
   type MeshActor,
 } from "../viewer/mesh3d";
 import { labelVolumeToSlabSurface, meshToLabelVolume } from "../viewer/roiMesh";
@@ -372,7 +371,7 @@ function applyObjectClip(id: string): void {
     try {
       if (orthoActive) {
         const merged = buildOrthoEmbeddedGeometry(dd.polydata);
-        const out = merged ? withNormals(merged) : vtkPolyData.newInstance();
+        const out = merged ?? vtkPolyData.newInstance();
         mm.setInputData(out);
         paintIfValueObject(id, out);
       } else {
@@ -380,7 +379,7 @@ function applyObjectClip(id: string): void {
           clippingPlanes: computeClipPlanes(),
         });
         clip.setInputData(dd.polydata);
-        const out = withNormals(clip.getOutputData());
+        const out = clip.getOutputData();
         mm.setInputData(out);
         paintIfValueObject(id, out);
       }
