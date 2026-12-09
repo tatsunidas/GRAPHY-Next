@@ -56,7 +56,7 @@ describe("ボリュームの切り取り", () => {
     let data = Float32Array.from({ length: 32 }, (_, i) => i);
     const original = data.slice();
     const ctl = new VolumeCutController({
-      dims: [4, 4, 2], voxelMm3: 1000,
+      geom: { dims: [4, 4, 2], spacing: [1, 1, 1], origin: [-1.5, -1.5, 0], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] }, voxelMm3: 1000,
       getData: () => data as never, setData: (d) => (data = d as never),
       original: (i) => original[i], sourceArray: () => null, scale: () => 1, commit: () => undefined,
     });
@@ -81,8 +81,49 @@ describe("ボリュームの切り取り", () => {
     expect(el("viewer3d-vcut-count")).toBeNull();
     expect(data).toEqual(original);
     await act(async () => redo());
+
+    // 書き出し → すべて戻す → 同じファイルを読み込むと、同じ状態になる
+    const blobs: Blob[] = [];
+    URL.createObjectURL = (b: Blob) => (blobs.push(b), "blob:x");
+    URL.revokeObjectURL = () => undefined;
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    await act(async () => el<HTMLButtonElement>("viewer3d-vcut-export")!.click());
+    const cut = data.slice();
+    const saved = await new Promise<string>((r) => {
+      const reader = new FileReader();
+      reader.onload = () => r(reader.result as string);
+      reader.readAsText(blobs[0]);
+    });
     await act(async () => el<HTMLButtonElement>("viewer3d-vcut-reset")!.click());
     expect(el("viewer3d-vcut-count")).toBeNull();
     expect(data).toEqual(original);
+    expect(el<HTMLButtonElement>("viewer3d-vcut-export")!.disabled).toBe(true);
+
+    const load = async (text: string) => {
+      const input = el<HTMLInputElement>("viewer3d-vcut-import-input")!;
+      const file = new File([text], "3d-cut.json");
+      file.text = async () => text;
+      Object.defineProperty(input, "files", { configurable: true, value: [file] });
+      await act(async () => void input.dispatchEvent(new Event("change", { bubbles: true })));
+      await act(() => new Promise((r) => setTimeout(r, 30)));
+    };
+    await load("{}");
+    expect(el("viewer3d-vcut-message")!.textContent).not.toBe("");
+    expect(data).toEqual(original);
+    await load(saved);
+    expect(el("viewer3d-vcut-align")).toBeNull();
+    expect(data).toEqual(cut);
+
+    // 形の違うボリュームの切り方は、位置合わせを聞いてから当てる
+    await act(async () => undo());
+    const parsed = JSON.parse(saved);
+    parsed.geom.origin = [100, 0, 0];
+    await load(JSON.stringify(parsed));
+    expect(el("viewer3d-vcut-align")).not.toBeNull();
+    expect(data).toEqual(original);
+    await act(async () => el<HTMLInputElement>("viewer3d-vcut-align-patient")!.click());
+    await act(async () => el<HTMLButtonElement>("viewer3d-vcut-align-apply")!.click());
+    await act(() => new Promise((r) => setTimeout(r, 30)));
+    expect(data).toEqual(cut);
   });
 });

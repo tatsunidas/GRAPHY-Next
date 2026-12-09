@@ -3,11 +3,14 @@
  * Author: Tatsuaki Kobayashi
  */
 /** 3D 窓の右パネルの「切り取り（ボリューム）」と、表示中のボリュームへの接続。 */
-import { useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { cache } from "@cornerstonejs/core";
 import { useI18n } from "../i18n/i18n";
+import { geomFromImageData } from "../viewer/labelVolume";
+import { downloadBytes } from "../viewer/xaFrameExport";
 import { vtkImageDataFromVolume, type VtkRenderMode, type VtkVolumeView } from "../viewer/vtkVolumeView";
 import { VolumeCutController, type VolumeCutState } from "./volumeCutController";
+import { buildCutSet, MAX_SET_BYTES, opsFor, parseCutSet, sameGeom, type CutSet } from "./volumeCutSet";
 
 /** 投げ縄で切れる表示。直交断面・スラブでは使わない（切った結果は反映される）。 */
 export const volumeCuttable = (mode: VtkRenderMode): boolean => mode === "VR" || mode === "MIP" || mode === "MINIP";
@@ -20,10 +23,11 @@ export function createVolumeCut(view: VtkVolumeView, volumeId: string, scale: ()
   const image = parts.imageData;
   if (!vm?.getAtIndex || !image) return null;
   const scalars = () => image.getPointData().getScalars();
-  const dims = image.getDimensions() as number[];
-  const sp = image.getSpacing() as number[];
+  const geom = geomFromImageData(image);
+  if (!geom) return null;
+  const sp = geom.spacing;
   return new VolumeCutController({
-    dims: [dims[0], dims[1], dims[2]],
+    geom,
     voxelMm3: sp[0] * sp[1] * sp[2],
     getData: () => scalars().getData(),
     setData: (d) => scalars().setData(d),
@@ -59,6 +63,39 @@ export function Viewer3DVolumeCutPanel({
   const { t } = useI18n();
   const state = useVolumeCutState(controller)!;
   const busy = state.progress !== null;
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [pending, setPending] = useState<CutSet | null>(null);
+  const [align, setAlign] = useState<"center" | "patient">("center");
+  const [message, setMessage] = useState("");
+
+  const exportSet = () => {
+    const text = JSON.stringify(buildCutSet(controller.geom, controller.getOps()));
+    downloadBytes(new TextEncoder().encode(text), "3d-cut.json", "application/json");
+  };
+
+  const applySet = async (set: CutSet, how: "center" | "patient") => {
+    setPending(null);
+    try {
+      const n = await controller.applySet(opsFor(set, controller.geom, how));
+      setMessage(n === null ? t("cut.failed") : n === 0 ? t("cut.none") : t("vcut.removed", { n: n.toLocaleString() }));
+    } catch {
+      setMessage(t("cut.failed"));
+    }
+  };
+
+  const importSet = async (file: File | undefined) => {
+    if (!file) return;
+    setPending(null);
+    setMessage("");
+    const set = file.size <= MAX_SET_BYTES ? parseCutSet(await file.text()) : null;
+    if (!set) setMessage(t("vcut.badFile"));
+    // 同じ形のボリュームなら位置合わせは要らない。
+    else if (sameGeom(set.geom, controller.geom)) await applySet(set, "patient");
+    else {
+      setAlign("center");
+      setPending(set);
+    }
+  };
   return (
     <div data-testid="viewer3d-vcut-panel">
       <div style={label}>{t("vcut.title")}</div>
@@ -69,7 +106,49 @@ export function Viewer3DVolumeCutPanel({
         <button style={btn} disabled={state.voxels === 0 || busy} onClick={() => controller.reset()} data-testid="viewer3d-vcut-reset">
           {t("vcut.reset")}
         </button>
+        <button style={btn} disabled={state.cuts === 0 || busy} onClick={exportSet} data-testid="viewer3d-vcut-export">
+          {t("vcut.export")}
+        </button>
+        <button style={btn} disabled={busy} onClick={() => fileRef.current?.click()} data-testid="viewer3d-vcut-import">
+          {t("vcut.import")}
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".json,application/json"
+          style={{ display: "none" }}
+          data-testid="viewer3d-vcut-import-input"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            void importSet(file);
+          }}
+        />
       </div>
+      {pending && (
+        <div data-testid="viewer3d-vcut-align">
+          <div style={note}>{t("vcut.alignAsk")}</div>
+          {(["center", "patient"] as const).map((how) => (
+            <label key={how} style={choice}>
+              <input type="radio" checked={align === how} onChange={() => setAlign(how)} data-testid={`viewer3d-vcut-align-${how}`} />
+              {t(how === "center" ? "vcut.alignCenter" : "vcut.alignPatient")}
+            </label>
+          ))}
+          <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
+            <button style={btnActive} disabled={busy} onClick={() => void applySet(pending, align)} data-testid="viewer3d-vcut-align-apply">
+              {t("vcut.apply")}
+            </button>
+            <button style={btn} onClick={() => setPending(null)} data-testid="viewer3d-vcut-align-cancel">
+              {t("vcut.cancel")}
+            </button>
+          </div>
+        </div>
+      )}
+      {message && (
+        <div style={note} data-testid="viewer3d-vcut-message">
+          {message}
+        </div>
+      )}
       {!usable && <div style={note}>{t("vcut.modeOnly")}</div>}
       {state.voxels > 0 && (
         <>
@@ -86,4 +165,5 @@ export function Viewer3DVolumeCutPanel({
 const label: React.CSSProperties = { fontSize: 11, color: "#8b97a2", margin: "10px 0 4px" };
 const btn: React.CSSProperties = { padding: "4px 8px", background: "#1b2126", color: "#c7d0d8", border: "1px solid #2c343b", borderRadius: 5, cursor: "pointer", fontSize: 11 };
 const btnActive: React.CSSProperties = { ...btn, background: "#0b5cad", color: "#fff", border: "1px solid #0b5cad" };
+const choice: React.CSSProperties = { display: "flex", alignItems: "center", gap: 4, fontSize: 11, color: "#c7d0d8" };
 const note: React.CSSProperties = { fontSize: 10, color: "#8b97a2", marginTop: 4, lineHeight: 1.4 };

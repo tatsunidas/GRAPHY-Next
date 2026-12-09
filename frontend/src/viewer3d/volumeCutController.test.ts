@@ -6,6 +6,7 @@ import { VolumeCutController, type VolumeCutHost } from "./volumeCutController";
 const MAP = { x: [10, 0, 0, 5], y: [0, 10, 0, 5], w: [0, 0, 0, 1] };
 const LEFT: [number, number][] = [[0, 0], [20, 0], [20, 40], [0, 40]]; // i=0,1
 const N = 4 * 4 * 2;
+const GEOM = { dims: [4, 4, 2] as [number, number, number], spacing: [1, 1, 1] as [number, number, number], origin: [-1.5, -1.5, 0] as [number, number, number], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
 
 function make(opts: { shared?: boolean; scale?: number } = {}) {
   const cacheArray = Int16Array.from({ length: N }, (_, i) => i * 3 - 10);
@@ -13,7 +14,7 @@ function make(opts: { shared?: boolean; scale?: number } = {}) {
   let data: Int16Array | Float32Array = opts.shared ? cacheArray : Float32Array.from(cacheArray, (v) => v * scale);
   let commits = 0;
   const host: VolumeCutHost = {
-    dims: [4, 4, 2],
+    geom: GEOM,
     voxelMm3: 500,
     getData: () => data as never,
     setData: (d) => (data = d as never),
@@ -89,5 +90,33 @@ describe("VolumeCutController", () => {
     expect(await t.c.cut(MAP, [[200, 200], [210, 200], [205, 210]], "inside")).toBe(0);
     expect(t.commits()).toBe(0);
     expect(t.c.getState().cuts).toBe(0);
+  });
+});
+
+describe("保存した切り取りの適用", () => {
+  beforeEach(() => clearUndo());
+
+  it("列は元に戻す・やり直しに追従し、適用は 1 手で戻る", async () => {
+    const t = make();
+    await t.c.cut(MAP, LEFT, "inside");
+    const ops = t.c.getOps();
+    expect(ops).toHaveLength(1);
+    undo();
+    expect(t.c.getOps()).toHaveLength(0);
+    redo();
+    expect(t.c.getOps()).toEqual(ops);
+
+    const other = make();
+    clearUndo();
+    expect(await other.c.applySet([...ops, ...ops])).toBe(16);
+    expect(other.view()).toEqual(cutLeft);
+    expect(other.c.getState()).toMatchObject({ cuts: 2, voxels: 16 });
+    undo();
+    expect(other.view()).toEqual(original);
+    expect(other.c.getState()).toMatchObject({ cuts: 0, voxels: 0 });
+    redo();
+    expect(other.view()).toEqual(cutLeft);
+    expect(other.c.undoLast()).toBe(true);
+    expect(other.view()).toEqual(original);
   });
 });
