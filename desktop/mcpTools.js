@@ -58,7 +58,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -221,6 +221,15 @@ const TOOLS = [
       },
       ["axis", "polygon", "mode"],
     ),
+  },
+  { name: "list_3d_shading_presets", effect: "read", via: "viewer", viewerKind: "list3dShading", description: "利用者が 3D ビューアの陰影（Cinematic）設定に保存した名前付きプリセットの一覧: id・名前・12 個の値・isDefault（3D を開いたときに自動で使うもの）。読めない保存値の件数 broken も返す。3D ビューアが開いていなくても、開いていれば読める（3D ビューアは利用者が開く）。", inputSchema: obj({}) },
+  {
+    name: "apply_3d_shading_preset",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "apply3dShading",
+    description: "開いている 3D ビューアの陰影（Cinematic）設定へ、保存済みプリセットを適用する（表示だけ。元の画像・保存済みプリセットは変わらない）。id か name のどちらか 1 つを渡す（list_3d_shading_presets の値）。名前が重複するときは id で指定する。画像の値域の外の勾配不透明度は値域内へ丸め、clamped=true で返す。MCP から元の設定へ戻す操作は無い（利用者がダイアログで選び直す）。3D ビューアが開いていなければ no-viewer。",
+    inputSchema: obj({ id: str("プリセットの id（list_3d_shading_presets）", 24), name: str("プリセットの名前（1〜60 文字）", 60) }),
   },
   { name: "undo_3d_cut", effect: "control", via: "viewer", viewerKind: "undo3d", description: "3D ビューアの直近の操作がボリュームの切り取り（または全部戻す）なら、1 つ戻す。そうでなければ nothing-to-undo。", inputSchema: obj({}) },
   { name: "reset_3d_cuts", effect: "control", via: "viewer", viewerKind: "reset3d", description: "3D ビューアのボリュームの切り取りをすべて戻す。", inputSchema: obj({}) },
@@ -400,6 +409,13 @@ function buildRequest(name, args, { projector, prefs }) {
     }
     if (tool.viewerKind === "captureView") return { viewer: { kind: "captureView", withRoi: a.withRoi === true, crop: a.crop === true } };
     if (tool.viewerKind === "cut3d") return { viewer: { kind: "cut3d", params: { ...a } } };
+    if (tool.viewerKind === "apply3dShading") {
+      // id か name のどちらか 1 つだけ。id は保存時の形（小文字英数 4〜24）、name は 1〜60 文字。
+      if ((a.id === undefined) === (a.name === undefined)) return { error: "bad-arg:id" };
+      if (a.id !== undefined && !/^[a-z0-9]{4,24}$/.test(a.id)) return { error: "bad-arg:id" };
+      if (a.name !== undefined && (a.name.trim().length < 1 || a.name.length > 60)) return { error: "bad-arg:name" };
+      return { viewer: { kind: "apply3dShading", params: a.id !== undefined ? { id: a.id } : { name: a.name } } };
+    }
     return { viewer: { kind: tool.viewerKind } };
   }
   const uid = (kind, v) => projector.resolve(kind, v);
@@ -506,6 +522,23 @@ function projectTransfer(d, P) {
 }
 
 /** backend の応答 → クライアントへ返す内容（射影）。患者情報なしでは最後に guard を通す。 */
+/** 3D の陰影プリセットの一覧。`name` は利用者が付けた名前（深い射影の患者キー `name` と別物）なので、項目を決め打ちで写す。 */
+const SHADING_PARAM_KEYS = ["enabled", "ambient", "diffuse", "specular", "specularPower", "gradientOpacity", "gradientOpacityMin", "gradientOpacityMax", "computeNormalFromOpacity", "scattering", "giReach", "anisotropy", "ambientOcclusion"];
+function projectShadingPresets(data) {
+  const list = Array.isArray(data && data.presets) ? data.presets.slice(0, 100) : [];
+  const presets = [];
+  for (const p of list) {
+    if (!p || typeof p.id !== "string" || !/^[a-z0-9]{4,24}$/.test(p.id) || typeof p.name !== "string") continue;
+    const params = {};
+    for (const k of SHADING_PARAM_KEYS) {
+      const v = p.params && p.params[k];
+      if (typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))) params[k] = v;
+    }
+    presets.push({ id: p.id, name: p.name.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 60), params, isDefault: p.isDefault === true });
+  }
+  return { presets, broken: Number.isInteger(data && data.broken) && data.broken >= 0 ? data.broken : 0 };
+}
+
 function projectResult(name, data, projector) {
   const P = projector;
   let out;
@@ -535,6 +568,9 @@ function projectResult(name, data, projector) {
     case "db_import_submit":
     case "db_transfer_status":
       out = projectTransfer(data, P);
+      break;
+    case "list_3d_shading_presets":
+      out = projectShadingPresets(data);
       break;
     default:
       out = P.deep(data); // get_series_layout・list_compute_jobs・radiomics_*・get_viewer_state・get_measurements：形が一定でないので構造ごと射影

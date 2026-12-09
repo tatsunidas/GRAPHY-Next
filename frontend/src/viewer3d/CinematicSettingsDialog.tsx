@@ -7,7 +7,7 @@
  * lit-VR（`vtkVolumeProperty.setShade` ＋アンビエント/ディフューズ/スペキュラ＋勾配不透明度）を
  * リアルタイム調整する。値は `VtkVolumeView.setCinematic` 経由で即反映。
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { VtkVolumeView, VtkCinematicParams } from "../viewer/vtkVolumeView";
 import {
@@ -18,7 +18,7 @@ import {
   sameCinematicParams,
   type CinematicPreset,
 } from "../viewer/cinematicPreset";
-import { deleteCinematicPreset, saveCinematicPreset, useCinematicPresets } from "../viewer/cinematicPresetStore";
+import { deleteCinematicPreset, saveCinematicPreset, subscribeShadingApplied, useCinematicPresets } from "../viewer/cinematicPresetStore";
 
 export function CinematicSettingsDialog({
   view,
@@ -31,7 +31,7 @@ export function CinematicSettingsDialog({
   const [p, setP] = useState<VtkCinematicParams>(() => view.getCinematic());
   const range = view.getScalarRange();
 
-  // ── 名前付きプリセット（OX: 保存は設定ストア `cine.preset.<id>`）──
+  // ── 名前付きプリセット（保存は設定ストア `cine.preset.<id>`）──
   const store = useCinematicPresets();
   const [selId, setSelId] = useState<string>("");
   /** 選んだときに実際に適用した値（値域へ丸めた後）。「変更あり」の比較元。 */
@@ -42,6 +42,20 @@ export function CinematicSettingsDialog({
   const [note, setNote] = useState<string>("");
   const selected: CinematicPreset | undefined = store.items.find((x) => x.id === selId);
   const dirty = !!selected && !!baseline && !sameCinematicParams(p, baseline);
+
+  // 外部（MCP）が適用したときは、開いているダイアログの値と選択も追従させる。
+  useEffect(
+    () =>
+      subscribeShadingApplied((a) => {
+        setSelId(a.id);
+        setP(a.params);
+        setBaseline(a.params);
+        setNaming(null);
+        setConfirmDel(false);
+        setNote(a.clamped ? t("viewer3d.cine.preset.clamped") : "");
+      }),
+    [t],
+  );
 
   const applyPreset = (id: string) => {
     setSelId(id);

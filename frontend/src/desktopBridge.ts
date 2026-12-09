@@ -651,7 +651,7 @@ export interface GraphyDesktop {
   onViewerCmd?: (
     cb: (cmd: {
       reqId: string;
-      kind: "action" | "getState" | "getMeasurements" | "captureView" | "pluginTool" | "get3dState" | "cut3d" | "undo3d" | "reset3d";
+      kind: "action" | "getState" | "getMeasurements" | "captureView" | "pluginTool" | "get3dState" | "cut3d" | "undo3d" | "reset3d" | "list3dShading" | "apply3dShading";
       id?: string;
       withRoi?: boolean;
       crop?: boolean;

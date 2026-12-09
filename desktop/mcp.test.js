@@ -224,6 +224,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
   for (const t of T.TOOLS) {
     const a = {};
     for (const k of t.inputSchema.required) a[k] = args[k];
+    if (t.name === "apply_3d_shading_preset") a.id = "abcd1234"; // id か name のどちらか 1 つが要る
     if (t.name === "create_contour_roi") a.shape = "polygon"; // shape の enum がツールごとに違う
     if (t.name === "db_copy_submit") a.studies = [U];
     if (t.name === "db_transfer_status") a.jobId = `dbj_${"0".repeat(32)}`;
@@ -243,9 +244,9 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系の読み取り— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "captureView", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "pluginTool", "reset3d", "undo", "undo3d"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dShading", "captureView", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dShading", "pluginTool", "reset3d", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
-  assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_measurements", "get_viewer_state", "list_painted_rois", "list_reference_points"]);
+  assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_measurements", "get_viewer_state", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
     assert.deepEqual(t.inputSchema.properties, {}, t.name);
     assert.ok(T.VIEWER_KINDS.includes(t.viewerKind), t.name);
@@ -302,7 +303,7 @@ test("tools: 表示操作の引数の範囲・ツール名は registry.ts（2D �
 test("tools: 制御ツールは allowViewerControl がオンのときだけ一覧に出て、オフなら control-disabled。解析の許可とは独立", () => {
   const P = createProjector({ includePhi: false });
   const control = T.TOOLS.filter((t) => t.effect === "control");
-  assert.equal(control.length, 16); // 表示操作 12 + undo + 3D の切り取り 3
+  assert.equal(control.length, 17); // 表示操作 12 + undo + 3D の切り取り 3 + 3D の陰影プリセット 1
   const none = T.listTools({ allowAnalysis: true, includePhi: false, allowViewerControl: false }).map((t) => t.name);
   const on = T.listTools({ allowAnalysis: false, includePhi: false, allowViewerControl: true }).map((t) => t.name);
   for (const t of control) {
@@ -534,4 +535,36 @@ test("3D の切り取り: 引数の検査と、中継への要求", () => {
     assert.ok(T.buildRequest("cut_3d_volume", bad, { projector: P, prefs }).error, JSON.stringify(bad));
   }
   assert.equal(T.buildRequest("cut_3d_volume", { axis: "SI", polygon, mode: "inside" }, { projector: P, prefs: { includePhi: false } }).error, "control-disabled");
+});
+
+test("3D の陰影プリセット: 引数の検査と、中継への要求・許可の区分", () => {
+  const P = createProjector ? createProjector({ includePhi: false }) : undefined;
+  const on = { includePhi: false, allowViewerControl: true };
+  assert.deepEqual(T.buildRequest("apply_3d_shading_preset", { id: "abcd1234" }, { projector: P, prefs: on }), { viewer: { kind: "apply3dShading", params: { id: "abcd1234" } } });
+  assert.deepEqual(T.buildRequest("apply_3d_shading_preset", { name: "施設A 軟部" }, { projector: P, prefs: on }), { viewer: { kind: "apply3dShading", params: { name: "施設A 軟部" } } });
+  for (const bad of [{}, { id: "abcd1234", name: "x" }, { id: "ABC" }, { id: "a/b/c/d/e" }, { name: "" }, { name: "x".repeat(61) }, { id: "abcd1234", extra: 1 }]) {
+    assert.ok(T.buildRequest("apply_3d_shading_preset", bad, { projector: P, prefs: on }).error, JSON.stringify(bad));
+  }
+  // 適用は allowViewerControl がオンのときだけ。一覧（読み取り）はオフでも出る。
+  assert.equal(T.buildRequest("apply_3d_shading_preset", { id: "abcd1234" }, { projector: P, prefs: { includePhi: false } }).error, "control-disabled");
+  assert.deepEqual(T.buildRequest("list_3d_shading_presets", {}, { projector: P, prefs: { includePhi: false } }), { viewer: { kind: "list3dShading" } });
+  assert.ok(T.buildRequest("list_3d_shading_presets", { id: "x" }, { projector: P, prefs: on }).error);
+  // 保存・削除・既定の設定はツールにしない
+  assert.equal(T.TOOLS.filter((t) => /shading/.test(t.name)).map((t) => t.name).sort().join(), "apply_3d_shading_preset,list_3d_shading_presets");
+});
+
+test("3D の陰影プリセットの一覧: 名前（利用者の入力）は残し、決め打ちの項目だけを写す。余計な項目・不正な id は落とす", () => {
+  const P = createProjector({ includePhi: false });
+  const data = {
+    presets: [
+      { id: "aaaa1111", name: "施設A 軟部", params: { enabled: true, ambient: 0.5, gradientOpacityMin: -20, evil: "x", diffuse: "n" }, isDefault: true, patientName: "山田" },
+      { id: "BAD", name: "x", params: {} },
+      { id: "bbbb2222", name: 5, params: {} },
+    ],
+    broken: 2,
+    secret: "s",
+  };
+  const out = T.projectResult("list_3d_shading_presets", data, P);
+  assert.deepEqual(out, { presets: [{ id: "aaaa1111", name: "施設A 軟部", params: { enabled: true, ambient: 0.5, gradientOpacityMin: -20 }, isDefault: true }], broken: 2 });
+  assert.deepEqual(T.projectResult("list_3d_shading_presets", null, P), { presets: [], broken: 0 });
 });

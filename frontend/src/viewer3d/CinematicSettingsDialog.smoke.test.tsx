@@ -25,6 +25,7 @@ vi.mock("../settings/settingsApi", () => ({
 }));
 
 import { CinematicSettingsDialog } from "./CinematicSettingsDialog";
+import { emitShadingApplied } from "../viewer/cinematicPresetStore";
 
 const INIT: VtkCinematicParams = {
   enabled: false, ambient: 0.2, diffuse: 0.7, specular: 0.3, specularPower: 8,
@@ -133,6 +134,22 @@ describe("CinematicSettingsDialog のプリセット", () => {
     await click("cine-preset-delete");
     expect(options().length).toBe(1);
     expect(store["cine.preset." + id]).toBe("");
+  });
+
+  it("外部（MCP）の適用に、開いているダイアログの選択と値が追従する", async () => {
+    const fv = fakeView();
+    await open(fv);
+    await click("cine-preset-save");
+    await typeName("施設A");
+    await click("cine-preset-name-ok");
+    const id = (q("cine-preset-select") as HTMLSelectElement).value;
+    await choose("");
+    expect((host.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(false);
+    await act(async () => { emitShadingApplied({ id, params: { ...INIT, enabled: true, ambient: 0.9 }, clamped: false }); });
+    await flush();
+    expect((q("cine-preset-select") as HTMLSelectElement).value).toBe(id);
+    expect((host.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(true);
+    expect(host.textContent).toContain("0.90");
   });
 
   it("値域外の勾配不透明度は丸めて適用し、通知を出す", async () => {
