@@ -11,7 +11,7 @@ function make() {
   const original = Float32Array.from({ length: 24 }, (_, i) => i + 1);
   let data = original.slice();
   const controller = new VolumeCutController({
-    dims: geom.dims, voxelMm3: 6,
+    geom, voxelMm3: 6,
     getData: () => data as never, setData: (d) => (data = d as never),
     original: (i) => original[i], sourceArray: () => null, scale: () => 1, commit: () => undefined,
   });

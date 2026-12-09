@@ -39,7 +39,8 @@ function check(cond: boolean, label: string, detail?: unknown): void {
 
 // 投げ縄（患者座標の X・Z、mm）。左の球を含み、右の球を含まない、凹んだ形。
 const LASSO: [number, number][] = [[-62.3, -30.2], [-10.4, -30.2], [-30.1, 0.3], [-10.4, 30.4], [-62.3, 30.4]];
-const SPHERES = [{ c: [-35, 0, 0], r: 8 }, { c: [35, 0, 0], r: 8 }];
+// 隅の小さな球は背景より低い値。切った所の埋め値（最小値）が背景と違う値になり、消えた集合を画素で比べられる。
+const SPHERES = [{ c: [-35, 0, 0], r: 8 }, { c: [35, 0, 0], r: 8 }, { c: [75, 75, 75], r: 2, v: -1024 }];
 
 /** 画面内の関数（文字列で渡す。tsx の変換の影響を受けないように）。 */
 const IN_PAGE = `
@@ -102,10 +103,32 @@ async function voxelCount(page: Page): Promise<number> {
   return (await el.count()) ? Number(await el.getAttribute("data-voxels")) : 0;
 }
 
+/** 消えているボクセルの数と、その番号の並びのハッシュ。 */
+const removedHash = (page: Page): Promise<{ n: number; h: number }> =>
+  page.evaluate(`(() => { const d = __cut.vol().data; let n = 0, h = 0; for (let i = 0; i < d.length; i++) if (d[i] !== __cut.orig[i]) { n++; h = (Math.imul(h, 31) + i) | 0; } return { n, h }; })()`) as Promise<{ n: number; h: number }>;
+
+async function loadCutFile(page: Page, text: string): Promise<void> {
+  await page.getByTestId("viewer3d-vcut-import-input").setInputFiles({ name: "3d-cut.json", mimeType: "application/json", buffer: Buffer.from(text) });
+  await page.waitForTimeout(2500);
+}
+
+async function openViewer3d(driver: DesktopDriver): Promise<Page> {
+  const page = driver.page;
+  const v3d = await driver.waitForNewPage(() => page.locator('button[title="3D Viewer"]').click(), (url) => url.includes("viewer3d"));
+  v3d.on("pageerror", (e) => console.log(`  [3d pageerror] ${e.message.slice(0, 200)}`));
+  await v3d.locator('[data-testid="viewer3d-mode-mip"]').waitFor({ timeout: 300_000 });
+  await v3d.locator('[data-testid="viewer3d-mode-mip"]').click();
+  await v3d.waitForTimeout(3000);
+  await v3d.evaluate(IN_PAGE);
+  await cutCall(v3d, "snap()");
+  return v3d;
+}
+
 async function main(): Promise<void> {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "v3d-cut-"));
   const driver = new DesktopDriver();
+  let exported: { file: string; saved: { n: number; h: number } } | null = null;
   try {
     execFileSync("python3", ["-I", path.join(AUTOMATOR_ROOT, "scripts", "make-sphere-ct-phantom.py"), path.join(work, "ct"), "--spheres", JSON.stringify(SPHERES), "--n", String(N)], { stdio: "inherit" });
     await driver.start();
@@ -117,12 +140,7 @@ async function main(): Promise<void> {
     check(imp.imported === N && imp.failed === 0, `（前提）合成 CT ${N} 枚を取り込めた`, imp);
     await page.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 120_000 });
     await openFirstSeriesInViewer(page, createStepRecorder());
-    const v3d = await driver.waitForNewPage(() => page.locator('button[title="3D Viewer"]').click(), (url) => url.includes("viewer3d"));
-    v3d.on("pageerror", (e) => console.log(`  [3d pageerror] ${e.message.slice(0, 200)}`));
-    await v3d.locator('[data-testid="viewer3d-mode-mip"]').waitFor({ timeout: 300_000 });
-    await v3d.locator('[data-testid="viewer3d-mode-mip"]').click();
-    await v3d.waitForTimeout(3000);
-    await v3d.evaluate(IN_PAGE);
+    let v3d = await openViewer3d(driver);
 
     const SPOTS = "[[-35,0],[35,0]]";
     const before = await cutCall<number[]>(v3d, `lit(${SPOTS}, ${PS})`);
@@ -156,6 +174,37 @@ async function main(): Promise<void> {
       check((await cutCall<number>(v3d, "diff()")) === changed && (await voxelCount(v3d)) === count, "やり直すと同じ状態");
       await v3d.getByTestId("viewer3d-vcut-reset").click();
       check((await cutCall<number>(v3d, "diff()")) === 0 && (await voxelCount(v3d)) === 0, "［すべて戻す］で元の配列に戻る");
+
+      console.log("\n[2b] 書き出し → 窓を開き直す → 大きさと向きを変えて読み込む");
+      await v3d.evaluate("URL.__orig = URL.createObjectURL; URL.createObjectURL = (b) => { window.__blob = b; return URL.__orig(b); }");
+      await drawLasso(v3d, LASSO);
+      const saved = await removedHash(v3d);
+      await v3d.getByTestId("viewer3d-vcut-export").click();
+      const file = (await v3d.evaluate("window.__blob.text()")) as string;
+      check(saved.n > 100_000 && JSON.parse(file).cuts.length === 1 && !/PHANTOM|PH-SPH|1\.2\.|2\.25\./.test(file), "1 回分が書き出され、患者の情報や UID を含まない", { saved, size: file.length });
+      await v3d.close();
+      await page.waitForTimeout(1000);
+      v3d = await openViewer3d(driver);
+      await v3d.setViewportSize({ width: 900, height: 620 });
+      await v3d.evaluate("window.__graphyDebug.applyViewer3dCamera({ direction: [0.5, 0.7, -0.5], up: [0, 0, 1], focalPoint: [10, 0, 5], projection: 'parallel', parallelScaleMm: 160 })");
+      await v3d.waitForTimeout(1000);
+      check((await removedHash(v3d)).n === 0, "（前提）開き直すと切り取りは無い");
+      await loadCutFile(v3d, "{}");
+      check((await removedHash(v3d)).n === 0 && !!(await v3d.getByTestId("viewer3d-vcut-message").textContent()), "別の形式のファイルは理由を出して何も変えない");
+      await loadCutFile(v3d, file);
+      const loaded = await removedHash(v3d);
+      check((await v3d.getByTestId("viewer3d-vcut-align").count()) === 0 && loaded.n === saved.n && loaded.h === saved.h, "同じボリュームは聞かずに当たり、消えた集合が保存前と一致", { saved, loaded });
+      await v3d.screenshot({ path: path.join(OUT_DIR, "7-loaded.png") });
+      await v3d.keyboard.press("Control+z");
+      await v3d.waitForTimeout(500);
+      check((await removedHash(v3d)).n === 0 && (await voxelCount(v3d)) === 0, "適用は元に戻す 1 回で戻る");
+      await v3d.close();
+      await page.waitForTimeout(1000);
+      v3d = await openViewer3d(driver);
+      fs.writeFileSync(path.join(OUT_DIR, "3d-cut.json"), file);
+      exported = { file, saved };
+      await cutCall(v3d, `lit(${SPOTS}, ${PS})`); // 以降の節が使う正面の平行投影に戻す
+      await v3d.getByTestId("viewer3d-vcut-start").click();
 
       console.log("\n[3] 何も囲まない投げ縄");
       await drawLasso(v3d, [[70, 90], [85, 90], [78, 96]]);
@@ -194,6 +243,33 @@ async function main(): Promise<void> {
       await v3d.waitForTimeout(8000);
       const cineBack = await screenSpots(v3d, "6-cine-undone.png");
       check(cineBack[0] > 40 && cineBack[1] > 40 && cineBack[2] < 30 && (await v3d.getByTestId("cine2-lost").count()) === 0, "元に戻すと、シネマティックにも右の球が戻る", cineBack);
+
+      console.log("\n[7] 位置のずれた同じ形のボリュームに当てる");
+      await v3d.close();
+      execFileSync("python3", ["-I", path.join(AUTOMATOR_ROOT, "scripts", "make-sphere-ct-phantom.py"), path.join(work, "moved"), "--spheres", JSON.stringify(SPHERES), "--n", String(N), "--shift", "40,-25,30"], { stdio: "inherit" });
+      await resetDb(driver.ports.http);
+      await importPaths(driver.ports.http, [path.join(work, "moved")]);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 120_000 });
+      await openFirstSeriesInViewer(page, createStepRecorder());
+      v3d = await openViewer3d(driver);
+      const origin = (await v3d.evaluate("__cut.vol().origin")) as number[];
+      check(Math.abs(origin[0] - (-(N - 1) / 2 + 40)) < 0.01, "（前提）ずれたボリュームが開いている", origin);
+      await loadCutFile(v3d, exported!.file);
+      check((await v3d.getByTestId("viewer3d-vcut-align").count()) === 1 && (await removedHash(v3d)).n === 0, "位置の合わせ方を聞くまで何も変えない");
+      await v3d.screenshot({ path: path.join(OUT_DIR, "8-ask.png") });
+      await v3d.getByTestId("viewer3d-vcut-align-apply").click();
+      await v3d.waitForTimeout(2500);
+      const centered = await removedHash(v3d);
+      check(centered.n === exported!.saved.n && centered.h === exported!.saved.h, "中心合わせでは、立体の中の同じ位置が消える", { want: exported!.saved, centered });
+      await v3d.keyboard.press("Control+z");
+      await v3d.waitForTimeout(500);
+      await loadCutFile(v3d, exported!.file);
+      await v3d.getByTestId("viewer3d-vcut-align-patient").check();
+      await v3d.getByTestId("viewer3d-vcut-align-apply").click();
+      await v3d.waitForTimeout(2500);
+      const asIs = await removedHash(v3d);
+      check(asIs.h !== exported!.saved.h && Math.abs(asIs.n - exported!.saved.n) > 1000, "患者座標のままでは、ずれた量だけ違う所が消える", { want: exported!.saved, asIs });
     }
   } finally {
     await driver.stop();

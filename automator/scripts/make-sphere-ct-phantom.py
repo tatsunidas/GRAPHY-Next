@@ -26,7 +26,9 @@ def main():
     ap.add_argument("--bg", type=float, default=-1000.0, help="背景の HU（既定 -1000＝空気）")
     ap.add_argument("--patient-id", default="PH-SPH")
     ap.add_argument("--modality", default="CT", help="Modality タグ（既定 CT。MR などの分岐の検査用）")
+    ap.add_argument("--shift", default="0,0,0", help="立方体と球をまとめて動かす量（LPS・mm）")
     a = ap.parse_args()
+    shift = [float(v) for v in a.shift.split(",")]
     spheres = json.loads(a.spheres)
     n = a.n
     coords = np.arange(n) - (n - 1) / 2.0  # 立方体の中心が LPS の原点（mm）
@@ -67,7 +69,7 @@ def main():
         ds.SliceThickness = 1.0
         ds.SpacingBetweenSlices = 1.0
         ds.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
-        ds.ImagePositionPatient = [float(coords[0]), float(coords[0]), float(z)]
+        ds.ImagePositionPatient = [float(coords[0]) + shift[0], float(coords[0]) + shift[1], float(z) + shift[2]]
         ds.SamplesPerPixel = 1
         ds.PhotometricInterpretation = "MONOCHROME2"
         ds.BitsAllocated = 16

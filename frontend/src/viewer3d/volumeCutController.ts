@@ -8,14 +8,16 @@
  * <p>表示用の画素の配列だけを書き換える。元の値はキャッシュ側から読み、校正の倍率を掛けて戻す。
  * 切った所には元の値域の端を書く（既定は最小値。最小値投影のときは最大値）。
  */
+import type { VolumeGeom } from "../viewer/labelVolume";
 import { getUndoSnapshot, record, undo } from "./undoStore";
 import { makeLassoTest, type CutMode, type ScreenMap } from "./volumeCut";
 import { fillRuns, restoreRuns, runsVoxels, VolumeSculpt, type Runs } from "./volumeSculpt";
+import { toLpsMap, toVoxelMap, type CutOp } from "./volumeCutSet";
 
 type Data = { length: number; [i: number]: number; slice(): Data };
 
 export interface VolumeCutHost {
-  dims: [number, number, number];
+  geom: VolumeGeom;
   voxelMm3: number;
   /** いま描画に使っている配列。 */
   getData(): Data;
@@ -42,7 +44,7 @@ export interface VolumeCutState {
 export type CutFill = "min" | "max";
 
 /** 履歴の見出し。ROI のカットなど、ほかの操作と区別できる名前にする。 */
-const LABEL = { inside: "Volume cut (inside)", outside: "Volume cut (outside)", reset: "Volume cuts reset" } as const;
+const LABEL = { inside: "Volume cut (inside)", outside: "Volume cut (outside)", reset: "Volume cuts reset", applied: "Volume cuts applied" } as const;
 
 export class VolumeCutController {
   private sculpt: VolumeSculpt;
@@ -50,15 +52,23 @@ export class VolumeCutController {
   /** 元の値域（校正の倍率を掛ける前）。最初の切り取りの前に読む。 */
   private range: [number, number] | null = null;
   private fill: CutFill = "min";
+  /** いまかかっている切り取り（患者座標）。元に戻した分は含まない。 */
+  private ops: CutOp[] = [];
   private listeners = new Set<() => void>();
   private revision = 0;
   private state: VolumeCutState = { cuts: 0, voxels: 0, volumeMl: 0, progress: null, version: 0 };
 
   constructor(private host: VolumeCutHost) {
-    this.sculpt = new VolumeSculpt(host.dims);
+    this.sculpt = new VolumeSculpt(host.geom.dims);
   }
 
   getState = (): VolumeCutState => this.state;
+
+  get geom(): VolumeGeom {
+    return this.host.geom;
+  }
+
+  getOps = (): CutOp[] => this.ops;
 
   subscribe = (l: () => void): (() => void) => {
     this.listeners.add(l);
@@ -67,7 +77,7 @@ export class VolumeCutController {
 
   private publish(patch: Partial<VolumeCutState>): void {
     const voxels = this.sculpt.removedCount;
-    this.state = { ...this.state, voxels, volumeMl: (voxels * this.host.voxelMm3) / 1000, ...patch };
+    this.state = { ...this.state, voxels, volumeMl: (voxels * this.host.voxelMm3) / 1000, cuts: this.ops.length, ...patch };
     this.listeners.forEach((l) => l());
   }
 
@@ -91,9 +101,55 @@ export class VolumeCutController {
       const runs = step.value;
       const n = runsVoxels(runs);
       if (n === 0) return 0;
-      this.apply(runs, true, 1);
-      record({ label: LABEL[mode], undo: () => this.apply(runs, false, -1), redo: () => this.apply(runs, true, 1) });
+      const before = this.ops;
+      const after = [...before, { mode, map: toLpsMap(map, this.host.geom), polygon }];
+      this.apply(runs, true, after);
+      record({ label: LABEL[mode], undo: () => this.apply(runs, false, before), redo: () => this.apply(runs, true, after) });
       return n;
+    } finally {
+      this.publish({ progress: null });
+    }
+  }
+
+  /**
+   * 保存してあった切り取りを順にかける（今の切り取りに足す）。履歴は 1 手。戻り値は新しく消えたボクセル数。
+   * 途中で別の操作が入ったら、かけた分を戻して null。
+   */
+  async applySet(cuts: CutOp[]): Promise<number | null> {
+    if (this.state.progress !== null || cuts.length === 0) return null;
+    this.publish({ progress: 0 });
+    const done: Runs[] = [];
+    const rollback = () => done.forEach((runs) => this.sculpt.mark(runs, false));
+    try {
+      const start = this.revision;
+      for (let n = 0; n < cuts.length; n++) {
+        const steps = this.sculpt.plan(toVoxelMap(cuts[n].map, this.host.geom), makeLassoTest(cuts[n].polygon), cuts[n].mode);
+        let step = steps.next();
+        while (!step.done) {
+          this.publish({ progress: (n + step.value) / cuts.length });
+          await new Promise((r) => setTimeout(r, 0));
+          if (this.revision !== start) {
+            // 画素はまだ書いていないので、印を外すだけでよい。
+            rollback();
+            return null;
+          }
+          step = steps.next();
+        }
+        // 次の切り取りが同じボクセルを数えないように、印だけ先に付ける。
+        this.sculpt.mark(step.value, true);
+        done.push(step.value);
+      }
+      const runs = concatRuns(done);
+      const count = runsVoxels(runs);
+      if (count === 0) return 0;
+      const before = this.ops;
+      const after = [...before, ...cuts];
+      this.apply(runs, true, after);
+      record({ label: LABEL.applied, undo: () => this.apply(runs, false, before), redo: () => this.apply(runs, true, after) });
+      return count;
+    } catch (e) {
+      rollback();
+      throw e;
     } finally {
       this.publish({ progress: null });
     }
@@ -103,9 +159,9 @@ export class VolumeCutController {
   reset(): void {
     if (this.state.progress !== null || this.sculpt.removedCount === 0) return;
     const runs = this.sculpt.removedRuns();
-    const cuts = this.state.cuts;
-    this.apply(runs, false, -cuts);
-    record({ label: LABEL.reset, undo: () => this.apply(runs, true, cuts), redo: () => this.apply(runs, false, -cuts) });
+    const before = this.ops;
+    this.apply(runs, false, []);
+    record({ label: LABEL.reset, undo: () => this.apply(runs, true, before), redo: () => this.apply(runs, false, []) });
   }
 
   /** 直近の操作がボリュームの切り取り（またはすべて戻す）のときだけ、1 手戻す。 */
@@ -138,7 +194,8 @@ export class VolumeCutController {
     return copy;
   }
 
-  private apply(runs: Runs, removed: boolean, cutsDelta: number): void {
+  private apply(runs: Runs, removed: boolean, ops: CutOp[]): void {
+    this.ops = ops;
     const data = this.ownData();
     if (removed) {
       const value = this.fillValue();
@@ -149,7 +206,7 @@ export class VolumeCutController {
       this.sculpt.mark(runs, false);
       restoreRuns(runs, data, (i) => this.host.original(i) * scale);
     }
-    this.committed({ cuts: this.state.cuts + cutsDelta });
+    this.committed({});
   }
 
   private committed(patch: Partial<VolumeCutState>): void {
@@ -182,4 +239,14 @@ export class VolumeCutController {
     }
     return this.range[this.fill === "max" ? 1 : 0] * this.host.scale();
   }
+}
+
+function concatRuns(list: Runs[]): Runs {
+  const out = new Int32Array(list.reduce((n, r) => n + r.length, 0));
+  let at = 0;
+  for (const r of list) {
+    out.set(r, at);
+    at += r.length;
+  }
+  return out;
 }
