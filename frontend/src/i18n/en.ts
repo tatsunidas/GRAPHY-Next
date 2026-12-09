@@ -1971,6 +1971,7 @@ export const en: Record<string, string> = {
   "roiMgr.opMorph": "Morphology (dilate, erode, open, close, fill holes or convex hull of the selected painted ROIs and area shapes)",
   "roiMgr.replace.button": "Replace pixels…",
   "roiMgr.replace.hint": "Create a new series with the pixels inside or outside the selected ROIs replaced",
+  "roiMgr.replace.requester": "Requested by the external AI client \"{{client}}\". Check the settings and press Create (nothing is saved otherwise; closes after 120 s).",
   "roiMgr.replace.title": "New series with pixels replaced by ROI",
   "roiMgr.replace.loading": "Loading pixels…",
   "roiMgr.replace.side": "Replace",

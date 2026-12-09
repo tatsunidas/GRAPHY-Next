@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { executeMaskReplace, type MaskReplaceDeps } from "./assistantBridge";
+import { describe, expect, it, vi } from "vitest";
 import { executeCaptureView, executeCommand, type BridgeDeps } from "./assistantBridge";
 import { createPaintedHandles } from "./paintedHandles";
 import { buildTools, projectState, validateAction, validateProposal } from "../assistant/actions/registry";
@@ -531,5 +532,37 @@ describe("点の ROI（目印）", () => {
     expect(go(0, {})).toEqual({ ok: false, error: "point-not-found" });
     expect(go(1, { point: "p9" })).toEqual({ ok: false, error: "point-not-found" });
     expect(go(1, {}, { goToPoint: () => null })).toEqual({ ok: false, error: "slice-locked" });
+  });
+});
+
+describe("executeMaskReplace", () => {
+  const bridge = { targets: () => ["tile1"] } as unknown as BridgeDeps;
+  const context = { ok: true as const, context: { studyUid: "1", seriesUid: "2", seriesDescription: "x", modality: "CT", imageIds: [] } };
+  const data = { seriesInstanceUid: "9", instanceCount: 3, side: "outside" as const, value: 0, gapSlices: 0, gapFill: null, seriesDescription: "x", roiNames: ["liver"] };
+  const make = (over: Partial<MaskReplaceDeps> = {}) => {
+    const open = vi.fn(async () => ({ ok: true as const, data }));
+    const replace: MaskReplaceDeps = { selectedRoiUids: () => ["a"], roisOf: () => [{ roiUid: "a", tool: "Ellipse", label: "liver" }], context: () => context, isOpen: () => false, open, ...over };
+    return { replace, open };
+  };
+  const cmd = { params: { side: "outside", value: 0 }, client: "c" };
+
+  it("選んでいる図形 ROI で窓を開き、名前は指定が無ければ落とす", async () => {
+    const { replace, open } = make();
+    const r = await executeMaskReplace(bridge, replace, cmd);
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ client: "c", side: "outside", value: 0, rois: [{ operand: { kind: "shape", uid: "a" }, name: "liver" }] }));
+    expect(r).toMatchObject({ ok: true, data: { seriesDescription: "", roiNames: [] } });
+    expect(await executeMaskReplace(bridge, replace, { ...cmd, includeLabels: true })).toMatchObject({ data: { roiNames: ["liver"] } });
+  });
+
+  it("対象が無い・窓が開いている・置けないときは、窓を開かない", async () => {
+    for (const [over, error] of [
+      [{ selectedRoiUids: () => [] }, "no-selected-roi"],
+      [{ isOpen: () => true }, "busy"],
+      [{ context: () => ({ ok: false as const, reason: "thick-slab" as const }) }, "replace-thick-slab"],
+    ] as Array<[Partial<MaskReplaceDeps>, string]>) {
+      const { replace, open } = make(over);
+      expect(await executeMaskReplace(bridge, replace, cmd)).toEqual({ ok: false, error });
+      expect(open).not.toHaveBeenCalled();
+    }
   });
 });

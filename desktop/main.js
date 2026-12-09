@@ -939,6 +939,15 @@ function mcpViewer(kind, { client, includePhi, allowViewerEdit }, desc) {
       })
       .then((r) => (r && r.ok === true ? { ok: true, plugin: { untrusted: true, source: r.source, data: r.data, ...(r.truncated ? { truncated: true } : {}) } } : r));
   }
+  if (kind === "maskReplace") {
+    // 画素置換: 確認は 2D 窓の画素置換の窓（利用者が［作成］を押したときだけ保存する）。
+    if (allowViewerEdit !== true) return Promise.resolve({ ok: false, error: "edit-disabled" });
+    const w = viewerWins.get("2dviewer");
+    if (w && !w.isDestroyed()) w.focus(); // 利用者が答える窓を前に出す
+    return viewerRelay
+      .relay(`mcp:${client}`, { kind: "maskReplace", client, params: desc.params, includeLabels: includePhi === true })
+      .then((r) => (r && r.ok === true ? { ok: true, data: r.data } : r));
+  }
   if (kind === "cut3d" || kind === "undo3d" || kind === "reset3d" || kind === "apply3dShading" || kind === "apply3dPreset") return mcpControl().run3d(client, desc);
   if (kind === "action" || kind === "undo") return mcpControl().run(client, desc, { allowEdit: allowViewerEdit === true, confirm: (id, params, info) => mcpConfirmViewerWrite(client, id, params, info) });
   const opts = kind === "getMeasurements" || kind === "getPaintedRois" || kind === "getRefPoints" ? { measurements: { external: true, confirmSend: (preview, k) => mcpConfirmMeasurements(client, preview, k) } } : {};
