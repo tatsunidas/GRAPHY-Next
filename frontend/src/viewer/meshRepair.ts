@@ -16,7 +16,7 @@
  * 全て患者 LPS mm。表示≠確定計算の二層（設計 §3.2）に沿い、修復結果は新規メッシュとして扱う。
  */
 import vtkPolyData from "@kitware/vtk.js/Common/DataModel/PolyData";
-import { getMeshArrays, withNormals } from "./mesh3d";
+import { getMeshArrays } from "./mesh3d";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -239,7 +239,7 @@ export function repairMesh(polydata: Any, opts: RepairOptions = {}): RepairResul
   const pd: Any = vtkPolyData.newInstance();
   pd.getPoints().setData(Float32Array.from(outPoints), 3);
   pd.getPolys().setData(polys);
-  const out = withNormals(pd);
+  const out = pd;
 
   const after = validateMesh(out, tol);
   return {

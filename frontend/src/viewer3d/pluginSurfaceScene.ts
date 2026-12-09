@@ -4,7 +4,6 @@
  */
 /** ストアのプラグインのメッシュを、3D 窓のシーンへ足す（自分のシリーズ向けの新しいものだけ）。 */
 import vtkPolyData from "@kitware/vtk.js/Common/DataModel/PolyData";
-import { withNormals } from "../viewer/mesh3d";
 import { listPluginSurfaces, type PluginSurfaceEntry } from "./pluginSurfaceStore";
 import { addPluginSurfaceObject } from "./scene3d";
 
@@ -24,8 +23,7 @@ export function polydataFromEntry(e: Pick<PluginSurfaceEntry, "points" | "triang
     cells[i * 4 + 3] = e.triangles[i * 3 + 2];
   }
   pd.getPolys().setData(cells);
-  const withN = withNormals(pd);
-  return withN?.getNumberOfPoints?.() === e.points.length / 3 ? withN : pd;
+  return pd;
 }
 
 /**
