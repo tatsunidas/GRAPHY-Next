@@ -4050,6 +4050,7 @@ export const ja: Record<string, string> = {
   "saveSc.includeOrient": "方位文字・スケールバーを含める",
   "saveSc.includeColorbar": "カラーバーを含める",
   "saveSc.textWarn": "患者情報などが画素として画像に残ります。匿名化では消えません。",
+  "saveSc.requester": "外部の AI クライアント（{{client}}）の依頼です。内容を確かめて、よければ［保存］を押してください。",
   "saveSc.rendering": "画像を作っています…",
   "saveSc.dest.autoSend": "保存すると、同時に {{ae}} へも送られます（自動返送がオン）。",
   "saveSc.dest.web": "PACS に保存します。",

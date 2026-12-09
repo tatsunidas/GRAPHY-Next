@@ -125,6 +125,7 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
   await call("undo_3d_cut");
   await call("reset_3d_cuts");
   await call("create_masked_series", { side: "outside", value: 0 });
+  await call("save_view_as_sc", { description: "sweep" });
   // SEG が参照する元シリーズが分からない（オフでは説明が見えない）ので、通るまで CT を順に試す
   let jobId: string | undefined;
   for (const c of cts) {
@@ -199,7 +200,7 @@ async function main(): Promise<void> {
     console.log(`  オンで出た真値: ${shownOn.join(", ")}`);
     for (const k of ["patientName", "patientId", "studyUid", "albumName"]) check(truth.has(k) ? shownOn.includes(k) : true, `オンで ${k} が出る`);
     check(shownOn.some((k) => k.startsWith("seriesUid")) && shownOn.includes("sopUid"), "オンで Series・SOP の UID が出る");
-    check(on.filter((c) => c.isError && c.tool !== "radiomics_submit").every((c) => c.tool === "get_viewer_state" || c.tool === "get_measurements" || c.tool === "list_painted_rois" || c.tool === "list_reference_points" || c.tool === "create_masked_series" || /3d/.test(c.tool)), "オンで（2D 窓の無いビューア系と、元シリーズの試行を除き）全ツールが成功する", on.filter((c) => c.isError).map((c) => `${c.tool}:${c.text.slice(0, 60)}`));
+    check(on.filter((c) => c.isError && c.tool !== "radiomics_submit").every((c) => c.tool === "get_viewer_state" || c.tool === "get_measurements" || c.tool === "list_painted_rois" || c.tool === "list_reference_points" || c.tool === "create_masked_series" || c.tool === "save_view_as_sc" || /3d/.test(c.tool)), "オンで（2D 窓の無いビューア系と、元シリーズの試行を除き）全ツールが成功する", on.filter((c) => c.isError).map((c) => `${c.tool}:${c.text.slice(0, 60)}`));
 
     console.log("\n[3] 患者情報オフ: 全ツールの出力・監査ログ・stderr に真値が 0 件");
     prefs(false);
@@ -210,7 +211,7 @@ async function main(): Promise<void> {
     // 本体が作る UID の形（区切りが 2 つ）は、判定から漏れやすい。真値に無いもの（FrameOfReference など）も含めて見る
     const raw225 = off.filter((c) => /2\.25\.\d{10,}/.test(c.text)).map((c) => c.tool);
     check(raw225.length === 0, "オフで全ツールの出力に 2.25 形式の生の UID が 0 件", [...new Set(raw225)]);
-    check(off.filter((c) => c.isError && c.tool !== "radiomics_submit").every((c) => c.tool === "get_viewer_state" || c.tool === "get_measurements" || c.tool === "list_painted_rois" || c.tool === "list_reference_points" || c.tool === "create_masked_series" || /3d/.test(c.tool)), "オフで（2D 窓の無いビューア系と、元シリーズの試行を除き）全ツールが成功する", off.filter((c) => c.isError).map((c) => `${c.tool}:${c.text.slice(0, 80)}`));
+    check(off.filter((c) => c.isError && c.tool !== "radiomics_submit").every((c) => c.tool === "get_viewer_state" || c.tool === "get_measurements" || c.tool === "list_painted_rois" || c.tool === "list_reference_points" || c.tool === "create_masked_series" || c.tool === "save_view_as_sc" || /3d/.test(c.tool)), "オフで（2D 窓の無いビューア系と、元シリーズの試行を除き）全ツールが成功する", off.filter((c) => c.isError).map((c) => `${c.tool}:${c.text.slice(0, 80)}`));
     const audit = fs.readFileSync(path.join(userData, "mcp-audit.jsonl"), "utf8");
     const auditLeaks = [...truth.entries()].filter(([, v]) => audit.includes(v)).map(([k]) => k);
     check(auditLeaks.length === 0, "監査ログに真値が 0 件", auditLeaks);

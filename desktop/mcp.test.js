@@ -244,7 +244,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系の読み取り— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "reset3d", "set3dSmoothing", "undo", "undo3d"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "reset3d", "saveSc", "set3dSmoothing", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
   assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_measurements", "get_viewer_state", "list_3d_presets", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
@@ -345,7 +345,7 @@ test("tools: 表示操作の要求 — 引数を検査して { viewer: { kind: a
 test("tools: データを変える操作（ROI の作成・計測の全削除）は allowViewerEdit がオンのときだけ。表示操作の許可とは独立。undo は両方で出る", () => {
   const P = createProjector({ includePhi: false });
   const edit = T.TOOLS.filter((t) => t.effect === "edit");
-  assert.deepEqual(edit.map((t) => t.name).sort(), ["clear_measurements", "create_contour_roi", "create_masked_series", "create_roi", "roi_mask_to_contour"]);
+  assert.deepEqual(edit.map((t) => t.name).sort(), ["clear_measurements", "create_contour_roi", "create_masked_series", "create_roi", "roi_mask_to_contour", "save_view_as_sc"]);
   const base = { includePhi: false, allowAnalysis: false };
   const names = (extra) => T.listTools({ ...base, ...extra }).map((t) => t.name);
   for (const t of edit) {
@@ -585,6 +585,28 @@ test("tools: create_masked_series の引数の検査と、結果の射影（名�
   assert.equal(hidden.extra, undefined);
   assert.equal(hidden.instanceCount, 20);
   assert.equal(T.projectResult("create_masked_series", data, createProjector({ includePhi: true })).seriesDescription, "YAMADA TARO liver");
+});
+
+test("tools: save_view_as_sc の引数の検査・許可・結果の射影（説明は患者情報を返す設定のときだけ。画素は返さない）", () => {
+  const P = createProjector({ includePhi: false });
+  const prefs = { includePhi: false, allowViewerEdit: true };
+  const build = (a, p = prefs) => T.buildRequest("save_view_as_sc", a, { projector: P, prefs: p });
+  assert.deepEqual(build({}), { viewer: { kind: "saveSc", params: {} } });
+  assert.deepEqual(build({ text: false, description: "肝臓" }), { viewer: { kind: "saveSc", params: { text: false, description: "肝臓" } } });
+  assert.equal(build({}, { includePhi: false, allowViewerControl: true }).error, "edit-disabled"); // 表示操作の許可では足りない
+  assert.equal(build({ text: "no" }).error, "bad-arg:text");
+  assert.equal(build({ description: "x".repeat(65) }).error, "bad-arg:description");
+  assert.equal(build({ description: "a\nb" }).error, "bad-arg:description");
+  assert.equal(build({ image: "x" }).error, "unknown-arg:image");
+  const data = { seriesInstanceUid: "1.2.840.1.2.3", seriesNumber: 1003, roi: true, text: true, orient: true, colorbar: false, containsPatientText: true, pixelSpacingWritten: true, seriesDescription: "YAMADA TARO", png: "AAAA", extra: "x" };
+  const hidden = T.projectResult("save_view_as_sc", data, P);
+  assert.equal(JSON.stringify(hidden).includes("YAMADA"), false);
+  assert.equal(JSON.stringify(hidden).includes("1.2.840"), false);
+  assert.equal(hidden.png, undefined);
+  assert.equal(hidden.extra, undefined);
+  assert.equal(hidden.containsPatientText, true);
+  assert.equal(hidden.seriesNumber, 1003);
+  assert.equal(T.projectResult("save_view_as_sc", data, createProjector({ includePhi: true })).seriesDescription, "YAMADA TARO");
 });
 
 test("3D の平滑化: 引数の検査・許可の区分・get_3d_state の説明", () => {

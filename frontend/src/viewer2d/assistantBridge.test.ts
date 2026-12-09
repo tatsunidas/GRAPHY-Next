@@ -1,4 +1,4 @@
-import { executeMaskReplace, type MaskReplaceDeps } from "./assistantBridge";
+import { executeMaskReplace, executeSaveSc, type MaskReplaceDeps, type SaveScReply } from "./assistantBridge";
 import { describe, expect, it, vi } from "vitest";
 import { executeCaptureView, executeCommand, type BridgeDeps } from "./assistantBridge";
 import { createPaintedHandles } from "./paintedHandles";
@@ -564,5 +564,35 @@ describe("executeMaskReplace", () => {
       expect(await executeMaskReplace(bridge, replace, cmd)).toEqual({ ok: false, error });
       expect(open).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe("executeSaveSc", () => {
+  const ok: SaveScReply = { ok: true, data: { seriesInstanceUid: "1.2", seriesNumber: 1003, roi: true, text: true, orient: true, colorbar: false, containsPatientText: true, pixelSpacingWritten: true, seriesDescription: "YAMADA" } };
+  const run = (cmd: Parameters<typeof executeSaveSc>[1], isOpen = false) => {
+    const open = vi.fn(async () => ok);
+    return executeSaveSc({ isOpen: () => isOpen, open }, cmd).then((r) => ({ r, open }));
+  };
+
+  it("検査を通った依頼だけ窓を開く。引数はそのまま初期値になる", async () => {
+    const { r, open } = await run({ client: "c", params: { text: false, description: "記録" }, includeLabels: true });
+    expect(open).toHaveBeenCalledWith({ client: "c", description: "記録", init: { roi: undefined, text: false, orient: undefined, colorbar: undefined } });
+    expect(r).toEqual(ok);
+  });
+
+  it("不正な引数・窓が既に開いているときは、窓を開かずに失敗を返す", async () => {
+    for (const [params, error] of [[{ text: "no" }, "bad-param:text"], [{ description: "a\nb" }, "bad-param:description"], [{ description: "x".repeat(65) }, "bad-param:description"], [{ image: "x" }, "unknown-param:image"]] as const) {
+      const { r, open } = await run({ params });
+      expect(r, JSON.stringify(params)).toEqual({ ok: false, error });
+      expect(open).not.toHaveBeenCalled();
+    }
+    const busy = await run({ params: {} }, true);
+    expect(busy.r).toEqual({ ok: false, error: "busy" });
+    expect(busy.open).not.toHaveBeenCalled();
+  });
+
+  it("患者情報を返さない設定では、説明を空にして返す", async () => {
+    const { r } = await run({ params: {}, includeLabels: false });
+    expect(r.ok && r.data.seriesDescription).toBe("");
   });
 });
