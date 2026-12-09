@@ -58,7 +58,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "maskReplace"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "maskReplace"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -230,6 +230,15 @@ const TOOLS = [
     viewerKind: "apply3dShading",
     description: "開いている 3D ビューアの陰影（Cinematic）設定へ、保存済みプリセットを適用する（表示だけ。元の画像・保存済みプリセットは変わらない）。id か name のどちらか 1 つを渡す（list_3d_shading_presets の値）。名前が重複するときは id で指定する。画像の値域の外の勾配不透明度は値域内へ丸め、clamped=true で返す。MCP から元の設定へ戻す操作は無い（利用者がダイアログで選び直す）。3D ビューアが開いていなければ no-viewer。",
     inputSchema: obj({ id: str("プリセットの id（list_3d_shading_presets）", 24), name: str("プリセットの名前（1〜60 文字）", 60) }),
+  },
+  { name: "list_3d_presets", effect: "read", via: "viewer", viewerKind: "list3dPresets", description: "3D ビューアの VR プリセット（色・不透明度・陰影）の一覧: builtin（開いている検査で選べる組み込みの名前）と presets（利用者が保存したもの。id・グループの番号 group・保存時のモダリティ）。保存したものの名前 name とグループ名 groupName は、患者情報の設定がオンのときだけ返す。3D ビューアは利用者が開く。", inputSchema: obj({}) },
+  {
+    name: "apply_3d_preset",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "apply3dPreset",
+    description: "開いている 3D ビューアに VR プリセットを適用する（表示だけ。元の画像・保存したプリセットは変わらない）。id（list_3d_presets の保存したものの id、組み込みの名前、または none=グレースケールに戻す）か、name（利用者が保存したプリセットの名前。利用者が名前を言ったとき）のどちらか 1 つ。VR 以外の表示モードでは not-vr-mode。",
+    inputSchema: obj({ id: str("保存したものの id、組み込みの名前、または none", 40), name: str("保存したプリセットの名前（1〜60 文字）", 60) }),
   },
   { name: "undo_3d_cut", effect: "control", via: "viewer", viewerKind: "undo3d", description: "3D ビューアの直近の操作がボリュームの切り取り（または全部戻す）なら、1 つ戻す。そうでなければ nothing-to-undo。", inputSchema: obj({}) },
   { name: "reset_3d_cuts", effect: "control", via: "viewer", viewerKind: "reset3d", description: "3D ビューアのボリュームの切り取りをすべて戻す。", inputSchema: obj({}) },
@@ -433,6 +442,13 @@ function buildRequest(name, args, { projector, prefs }) {
       if (a.name !== undefined && (a.name.trim().length < 1 || a.name.length > 60)) return { error: "bad-arg:name" };
       return { viewer: { kind: "apply3dShading", params: a.id !== undefined ? { id: a.id } : { name: a.name } } };
     }
+    if (tool.viewerKind === "apply3dPreset") {
+      // id か name のどちらか 1 つだけ。id は保存時の形・組み込みの名前・none（英数と - _ だけ）。
+      if ((a.id === undefined) === (a.name === undefined)) return { error: "bad-arg:id" };
+      if (a.id !== undefined && !/^[A-Za-z0-9_-]{1,40}$/.test(a.id)) return { error: "bad-arg:id" };
+      if (a.name !== undefined && (a.name.trim().length < 1 || a.name.length > 60)) return { error: "bad-arg:name" };
+      return { viewer: { kind: "apply3dPreset", params: a.id !== undefined ? { id: a.id } : { name: a.name } } };
+    }
     return { viewer: { kind: tool.viewerKind } };
   }
   const uid = (kind, v) => projector.resolve(kind, v);
@@ -573,6 +589,26 @@ function projectMaskedSeries(d, P) {
   return { ...out, seriesDescription: text(d?.seriesDescription), roiNames: (Array.isArray(d?.roiNames) ? d.roiNames : []).slice(0, 50).map(text) };
 }
 
+/** 3D プリセット（VR）の一覧。保存したものの名前・グループ名は利用者の入力なので、患者情報の設定がオンのときだけ写す。 */
+function projectPresets3d(data, includePhi) {
+  const text = (v, max) => String(v).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, max);
+  const list = Array.isArray(data && data.presets) ? data.presets.slice(0, 100) : [];
+  const groups = [...new Set(list.map((p) => p && p.groupName).filter((g) => typeof g === "string" && g !== ""))].sort();
+  const presets = [];
+  for (const p of list) {
+    if (!p || typeof p.id !== "string" || !/^[a-z0-9]{4,24}$/.test(p.id)) continue;
+    const g = groups.indexOf(p.groupName);
+    presets.push({
+      id: p.id,
+      group: g < 0 ? null : `g${g + 1}`,
+      modality: typeof p.modality === "string" && /^[A-Z0-9]{1,16}$/.test(p.modality) ? p.modality : null,
+      ...(includePhi && typeof p.name === "string" ? { name: text(p.name, 60), groupName: g < 0 ? "" : text(p.groupName, 40) } : {}),
+    });
+  }
+  const builtin = (Array.isArray(data && data.builtin) ? data.builtin : []).filter((n) => typeof n === "string" && /^[A-Za-z0-9_-]{1,40}$/.test(n)).slice(0, 60);
+  return { builtin, presets, broken: Number.isInteger(data && data.broken) && data.broken >= 0 ? data.broken : 0 };
+}
+
 function projectResult(name, data, projector) {
   const P = projector;
   let out;
@@ -602,6 +638,9 @@ function projectResult(name, data, projector) {
     case "db_import_submit":
     case "db_transfer_status":
       out = projectTransfer(data, P);
+      break;
+    case "list_3d_presets":
+      out = projectPresets3d(data, P.includePhi === true);
       break;
     case "list_3d_shading_presets":
       out = projectShadingPresets(data);
