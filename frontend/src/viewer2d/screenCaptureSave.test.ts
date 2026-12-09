@@ -21,6 +21,12 @@ describe("screenCaptureMeta", () => {
     }
   });
 
+  it("四隅の文字を入れたときだけ患者情報ありにし、画素間隔は渡されたときだけ付ける", () => {
+    expect(screenCaptureMeta({ ...base, ref: null })).toMatchObject({ containsPatientText: false });
+    expect(screenCaptureMeta({ ...base, ref: null })).not.toHaveProperty("pixelSpacing");
+    expect(screenCaptureMeta({ ...base, ref: null, containsPatientText: true, pixelSpacing: [0.5, 0.5] })).toMatchObject({ containsPatientText: true, pixelSpacing: [0.5, 0.5] });
+  });
+
   it("入力した説明を使う", () => {
     expect(screenCaptureMeta({ ...base, description: " 計測 ", ref: null }).seriesDescription).toBe("計測");
   });

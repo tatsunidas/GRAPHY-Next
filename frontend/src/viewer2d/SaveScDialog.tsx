@@ -4,40 +4,47 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
+import type { CaptureOptions, TileSnapshot } from "../viewer/screenCaptureCompose";
 import { DEFAULT_SC_DESCRIPTION, type ScreenCaptureDestination, type ScreenCaptureResult } from "./screenCaptureSave";
 
-/** 開いた時点で撮った画像（保存するものそのもの）。 */
-export interface ScreenSnapshot {
-  /** 画像だけ。 */
-  plain: string;
-  /** 表示中の画像に描かれている ROI・計測の数。 */
-  roiCount: number;
-  /** ROI・計測を重ねた画像。ROI が無い、または作れなかったら null。 */
-  withRoi: string | null;
+/** 保存で一緒に送る、画像以外の指定。 */
+export interface SaveExtra {
+  containsPatientText: boolean;
+  pixelSpacing: [number, number] | null;
 }
 
 export function SaveScDialog({ snapshot, destination, save, onSaved, onClose }: {
-  snapshot: ScreenSnapshot;
+  snapshot: TileSnapshot;
   destination: () => Promise<ScreenCaptureDestination>;
-  save: (pngDataUrl: string, description: string) => Promise<ScreenCaptureResult>;
+  save: (pngDataUrl: string, description: string, extra: SaveExtra) => Promise<ScreenCaptureResult>;
   onSaved: (result: ScreenCaptureResult) => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const hasRoi = snapshot.roiCount > 0;
-  const [includeRoi, setIncludeRoi] = useState(hasRoi);
+  const av = snapshot.available;
+  // 画面に出ている種類は既定でオン（カラーバーだけオフ）。画面に無い種類は選べず、入らない。
+  const [opts, setOpts] = useState<CaptureOptions>({ roi: av.roi, text: av.text, orient: av.orient, colorbar: false });
   const [description, setDescription] = useState(DEFAULT_SC_DESCRIPTION);
   const [dest, setDest] = useState<ScreenCaptureDestination | null>(null);
+  const [image, setImage] = useState<string | null>(null);
+  const [rendering, setRendering] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const savingRef = useRef(false);
-  const image = includeRoi ? snapshot.withRoi : snapshot.plain;
 
   useEffect(() => {
     let alive = true;
     void destination().then((d) => { if (alive) setDest(d); });
     return () => { alive = false; };
   }, [destination]);
+  // 選択のたびに作り直す。保存するのは、いま見えているプレビューそのもの。
+  useEffect(() => {
+    let alive = true;
+    setRendering(true);
+    snapshot.render(opts).then((url) => { if (alive) { setImage(url); setRendering(false); } })
+      .catch(() => { if (alive) { setImage(null); setRendering(false); } });
+    return () => { alive = false; };
+  }, [snapshot, opts]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !savingRef.current) onClose();
@@ -47,18 +54,25 @@ export function SaveScDialog({ snapshot, destination, save, onSaved, onClose }: 
   }, [onClose]);
 
   const submit = async () => {
-    if (savingRef.current || !image || !dest) return;
+    if (savingRef.current || rendering || !image || !dest) return;
     savingRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      onSaved(await save(image, description));
+      onSaved(await save(image, description, { containsPatientText: opts.text, pixelSpacing: snapshot.pixelSpacing }));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       savingRef.current = false;
       setBusy(false);
     }
   };
+  const check = (key: keyof CaptureOptions, label: string, testId: string) => (
+    <label style={row}>
+      <input type="checkbox" checked={opts[key]} disabled={!av[key] || busy}
+        onChange={(e) => setOpts((o) => ({ ...o, [key]: e.target.checked }))} data-testid={testId} />
+      {label}
+    </label>
+  );
 
   const notice = dest?.kind === "auto-send" ? t("saveSc.dest.autoSend", { ae: dest.aeTitle })
     : dest?.kind === "web" ? t("saveSc.dest.web")
@@ -71,23 +85,23 @@ export function SaveScDialog({ snapshot, destination, save, onSaved, onClose }: 
         <div style={titleBar}>{t("saveSc.title")}</div>
         {image
           ? <img src={image} alt="" style={preview} data-testid="save-sc-preview" />
-          : <div style={errorBox} data-testid="save-sc-roi-failed">{t("saveSc.roiFailed")}</div>}
-        <label style={row}>
-          <input type="checkbox" checked={includeRoi} disabled={!hasRoi || busy}
-            onChange={(e) => setIncludeRoi(e.target.checked)} data-testid="save-sc-include-roi" />
-          {t("saveSc.includeRoi", { n: snapshot.roiCount })}
-        </label>
+          : <div style={rendering ? note : errorBox} data-testid={rendering ? "save-sc-rendering" : "save-sc-roi-failed"}>{rendering ? t("saveSc.rendering") : t("saveSc.roiFailed")}</div>}
+        {check("roi", t("saveSc.includeRoi", { n: snapshot.roiCount }), "save-sc-include-roi")}
+        {check("text", t("saveSc.includeText"), "save-sc-include-text")}
+        {check("orient", t("saveSc.includeOrient"), "save-sc-include-orient")}
+        {check("colorbar", t("saveSc.includeColorbar"), "save-sc-include-colorbar")}
+        {opts.text && <div style={warn} data-testid="save-sc-text-warn">{t("saveSc.textWarn")}</div>}
         <label style={row}>
           {t("saveSc.description")}
           <input type="text" value={description} maxLength={64} disabled={busy}
             onChange={(e) => setDescription(e.target.value)} style={{ flex: 1 }} data-testid="save-sc-description" />
         </label>
-        <div style={note}>{t("saveSc.notYet")}</div>
+        <div style={note}>{t("saveSc.paintNote")}</div>
         {notice && <div style={warn} data-testid="save-sc-destination">{notice}</div>}
         {error && <div style={errorBox} data-testid="save-sc-error">{t("saveSc.failed", { msg: error })}</div>}
         <div style={buttons}>
           <button type="button" onClick={onClose} disabled={busy} data-testid="save-sc-cancel">{t("common.cancel")}</button>
-          <button type="button" style={primary} onClick={() => void submit()} disabled={busy || !image || !dest} data-testid="save-sc-save">
+          <button type="button" style={primary} onClick={() => void submit()} disabled={busy || rendering || !image || !dest} data-testid="save-sc-save">
             {busy ? t("saveSc.saving") : t("saveSc.save")}
           </button>
         </div>
