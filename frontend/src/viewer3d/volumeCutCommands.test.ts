@@ -37,6 +37,14 @@ describe("executeVolumeCutCommand", () => {
     expect(r).toMatchObject({ ok: true, data: { cuts: 1, removedVoxels: expected.length, removedNow: expected.length } });
   });
 
+  it("get3dState は平滑化の σ と計算中かを載せる（平滑化の取得口が無いときは載せない）", async () => {
+    const t = make();
+    const none = await executeVolumeCutCommand(t.deps, { kind: "get3dState" });
+    expect(none.data).not.toHaveProperty("smoothingSigmaMm");
+    const r = await executeVolumeCutCommand({ ...t.deps, smoothing: () => ({ sigmaMm: 1.5, computing: true }) }, { kind: "get3dState" });
+    expect(r.data).toMatchObject({ smoothingSigmaMm: 1.5, smoothingComputing: true });
+  });
+
   it("状態は範囲と件数を返し、元に戻すは切り取りだけを戻す", async () => {
     const t = make();
     expect(await executeVolumeCutCommand(t.deps, { kind: "get3dState" })).toMatchObject({ ok: true, data: { boundsMm: [[10, 11], [20, 24], [30, 39]], mode: "VR", cuts: 0 } });

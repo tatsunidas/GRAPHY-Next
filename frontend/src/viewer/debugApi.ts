@@ -706,6 +706,11 @@ export interface Viewer3dControl {
   setShading(on: boolean): void;
   /** 今の状態のまま 1 回描く（画素を読む直前に呼ぶ。視点は変えない）。 */
   render(): void;
+  /** 平滑化の状態と、描画（マッパー）の入力の指定範囲の平均・標準偏差（平滑化の検査用）。 */
+  getSmoothing(): { sigmaMm: number; computing: boolean; progress: number; unavailable?: unknown };
+  getMapperInputStats(extent: [number, number, number, number, number, number]): { mean: number; std: number; smoothed: boolean } | null;
+  /** 平滑化の要求（画面のスライダーと同じ入口）。 */
+  setSmoothing(sigmaMm: number): boolean;
 }
 
 let viewer3dControl: Viewer3dControl | null = null;
@@ -848,6 +853,16 @@ function renderViewer3d(): void {
 
 function setViewer3dShading(on: boolean): void {
   viewer3dControl?.setShading(on);
+}
+
+function getViewer3dSmoothing(): ReturnType<Viewer3dControl["getSmoothing"]> | null {
+  return viewer3dControl ? viewer3dControl.getSmoothing() : null;
+}
+function setViewer3dSmoothing(sigmaMm: number): boolean {
+  return viewer3dControl ? viewer3dControl.setSmoothing(sigmaMm) : false;
+}
+function getViewer3dMapperInput(extent: Parameters<Viewer3dControl["getMapperInputStats"]>[0]): ReturnType<Viewer3dControl["getMapperInputStats"]> {
+  return viewer3dControl ? viewer3dControl.getMapperInputStats(extent) : null;
 }
 
 function setViewer3dCropExtent(extent: number[]): void {
@@ -1404,6 +1419,9 @@ declare global {
       getSurfaceValueSamples: typeof readSurfaceValueSamples;
       setViewer3dPluginView: typeof setViewer3dPluginView;
       renderViewer3d: typeof renderViewer3d;
+      getViewer3dSmoothing: typeof getViewer3dSmoothing;
+      setViewer3dSmoothing: typeof setViewer3dSmoothing;
+      getViewer3dMapperInput: typeof getViewer3dMapperInput;
       applyViewer3dCamera: typeof applyViewer3dCamera;
       setViewer3dClipPlanes: typeof setViewer3dClipPlanes;
       setViewer3dCropExtent: typeof setViewer3dCropExtent;
@@ -1626,6 +1644,9 @@ export function installDebugApi(): void {
     getSurfaceValueSamples: readSurfaceValueSamples,
     setViewer3dPluginView,
     renderViewer3d,
+    getViewer3dSmoothing,
+    setViewer3dSmoothing,
+    getViewer3dMapperInput,
     applyViewer3dCamera,
     setViewer3dClipPlanes,
     setViewer3dCropExtent,

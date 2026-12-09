@@ -56,6 +56,8 @@ import {
 import { snapCamera, type SnapKind } from "./cameraSnap";
 import { cameraFromView, validateClipPlanes, type ClipPlaneInput, type ViewRequest } from "./viewer3dCamera";
 import { geomFromImageData, worldToVoxel } from "./labelVolume";
+import { bytesPerVoxelOf, isValidSigmaMm, runSmoothing, smoothingFits } from "./volumeSmoothing";
+import { getAppliedVolumeMaxMb } from "./volumeMemory";
 import { makeUnprojector } from "../viewer3d/measure3d";
 import { pickMipPoint } from "./mipPick";
 import { defaultSlabThickness, type SlabProjection } from "./slabPresets";
@@ -152,6 +154,17 @@ export type ApplyCameraResult =
   | { ok: false; reason: string };
 
 /** pure-vtk 3D ビューのコントローラ。 */
+/** 平滑化の状態（{@link VtkVolumeView.getSmoothing}）。 */
+export interface VtkSmoothingState {
+  /** いま要求している σ（mm）。0 は平滑化なし。 */
+  sigmaMm: number;
+  computing: boolean;
+  /** 計算の進み具合（0〜1）。 */
+  progress: number;
+  /** 適用できなかった理由（メモリ不足など）。なければ undefined。 */
+  unavailable?: { reason: "memory" | "failed"; neededMb?: number };
+}
+
 export interface VtkVolumeView {
   setMode(mode: VtkRenderMode): void;
   setWindowLevel(center: number, width: number): void;
@@ -267,6 +280,20 @@ export interface VtkVolumeView {
    * 絶対値の LUT・VR プリセットは値の意味が変わるので外す（戻り値 true）。視点・クリップ・モードには触れない。
    */
   rescaleValues(ratio: number): { droppedLut: boolean };
+  /**
+   * 平滑化（表示だけ）。σ（mm）でガウス平滑化したコピーを作り、VR・MIP・MINIP の入力にだけ使う。
+   * 元の `imageData` の画素・切り取り・計測は変わらない。0 で元に戻す。値が不正なら false。
+   * 計算は非同期（`getSmoothing().computing`）。メモリが足りなければ `unavailable` を立てて適用しない。
+   */
+  setSmoothing(sigmaMm: number): boolean;
+  /** 計算中の平滑化を中止し、直前に表示していた状態へ戻す（切り取りで古くなっていれば 0）。 */
+  cancelSmoothing(): void;
+  /** 切り取りや値の換算で元の画素が変わったあと、平滑化したコピーを作り直す。0 のときは何もしない。 */
+  refreshSmoothing(): void;
+  getSmoothing(): VtkSmoothingState;
+  onSmoothingChanged(cb: () => void): () => void;
+  /** 描画（マッパー）の入力の、指定範囲（index extent）の平均と標準偏差。検査用。 */
+  getMapperInputStats(extent: [number, number, number, number, number, number]): { mean: number; std: number; smoothed: boolean } | null;
   /**
    * シーン重畳用: 内部 vtk renderer / render 関数 / 表示 imageData を返す。
    * mesh・3D ROI 表面アクターを同一 LPS シーンへ `renderer.addActor` するために使う（`viewer3d/scene3d.ts`）。
@@ -1013,6 +1040,96 @@ export function createVtkVolumeView(
     };
   };
 
+
+  // ── 平滑化（表示だけ。マッパーの入力を別の imageData に差し替える）──
+  let smoothSigma = 0; // 要求している σ
+  let appliedSigma = 0; // いまマッパーに入っている平滑化の σ
+  let smoothedImage: Any = null;
+  let smoothInputStale = false; // 切り取りなどで、入っているコピーが元と食い違っている
+  let smoothGen = 0;
+  let smoothComputing = false;
+  let smoothProgress = 0;
+  let smoothUnavailable: VtkSmoothingState["unavailable"];
+  const smoothListeners = new Set<() => void>();
+  const emitSmooth = () => smoothListeners.forEach((l) => l());
+  const restoreOriginalInput = () => {
+    cropFilter.setInputData(imageData);
+    smoothedImage = null;
+    appliedSigma = 0;
+    smoothInputStale = false;
+  };
+  const startSmoothing = () => {
+    const gen = ++smoothGen;
+    smoothUnavailable = undefined;
+    if (smoothSigma === 0) {
+      restoreOriginalInput();
+      smoothComputing = false;
+      smoothProgress = 0;
+      emitSmooth();
+      render();
+      return;
+    }
+    const src = imageData.getPointData().getScalars()?.getData() as ArrayLike<number> | undefined;
+    const dims = imageData.getDimensions() as [number, number, number];
+    const spacing = imageData.getSpacing() as [number, number, number];
+    if (!src || !src.length) {
+      smoothSigma = appliedSigma;
+      smoothUnavailable = { reason: "failed" };
+      emitSmooth();
+      return;
+    }
+    const fit = smoothingFits(src.length, bytesPerVoxelOf(src), getAppliedVolumeMaxMb());
+    if (!fit.fits) {
+      smoothSigma = appliedSigma;
+      smoothUnavailable = { reason: "memory", neededMb: fit.neededMb };
+      emitSmooth();
+      return;
+    }
+    smoothComputing = true;
+    smoothProgress = 0;
+    emitSmooth();
+    const sigma = smoothSigma;
+    void runSmoothing(src, dims, spacing, sigma, {
+      isStale: () => gen !== smoothGen,
+      onProgress: (p) => {
+        if (gen !== smoothGen) return;
+        smoothProgress = p;
+        emitSmooth();
+      },
+    })
+      .then((result) => {
+        if (gen !== smoothGen || !result) return;
+        // 元と同じ幾何の別 imageData。画素だけが違う（座標・向き・間隔は共通）。
+        const out: Any = vtkImageData.newInstance();
+        out.setDimensions(dims);
+        out.setSpacing(spacing);
+        out.setOrigin(imageData.getOrigin());
+        out.setDirection(imageData.getDirection());
+        out.getPointData().setScalars(vtkDataArray.newInstance({ numberOfComponents: 1, values: result as never }));
+        cropFilter.setInputData(out);
+        smoothedImage = out;
+        appliedSigma = sigma;
+        smoothInputStale = false;
+        smoothComputing = false;
+        smoothProgress = 1;
+        emitSmooth();
+        render();
+      })
+      .catch(() => {
+        if (gen !== smoothGen) return;
+        smoothComputing = false;
+        smoothSigma = appliedSigma;
+        smoothUnavailable = { reason: "failed" };
+        emitSmooth();
+      });
+  };
+
+  const refreshSmoothing = () => {
+    if (smoothSigma === 0 && appliedSigma === 0) return;
+    smoothInputStale = true;
+    startSmoothing();
+  };
+
   return {
     setBackground(rgb) {
       renderer.setBackground(rgb[0], rgb[1], rgb[2]);
@@ -1388,9 +1505,62 @@ export function createVtkVolumeView(
       }
       applyCinematic();
       ortho.setWindowLevel(center, width);
+      refreshSmoothing();
       render();
       notifyState();
       return { droppedLut };
+    },
+    setSmoothing(sigmaMm) {
+      if (!isValidSigmaMm(sigmaMm)) return false;
+      smoothSigma = sigmaMm;
+      startSmoothing();
+      return true;
+    },
+    cancelSmoothing() {
+      if (!smoothComputing) return;
+      smoothGen++;
+      smoothComputing = false;
+      if (smoothInputStale) {
+        smoothSigma = 0;
+        restoreOriginalInput();
+      } else {
+        smoothSigma = appliedSigma;
+      }
+      emitSmooth();
+      render();
+    },
+    refreshSmoothing,
+    getSmoothing() {
+      return { sigmaMm: smoothSigma, computing: smoothComputing, progress: smoothProgress, unavailable: smoothUnavailable };
+    },
+    onSmoothingChanged(cb) {
+      smoothListeners.add(cb);
+      return () => {
+        smoothListeners.delete(cb);
+      };
+    },
+    getMapperInputStats(extent) {
+      const img: Any = smoothedImage ?? imageData;
+      const data = img.getPointData().getScalars()?.getData() as ArrayLike<number> | undefined;
+      const d = img.getDimensions() as number[];
+      if (!data) return null;
+      const [i0, i1, j0, j1, k0, k1] = extent;
+      let n = 0;
+      let sum = 0;
+      let sum2 = 0;
+      for (let k = Math.max(0, k0); k <= Math.min(d[2] - 1, k1); k++) {
+        for (let j = Math.max(0, j0); j <= Math.min(d[1] - 1, j1); j++) {
+          for (let i = Math.max(0, i0); i <= Math.min(d[0] - 1, i1); i++) {
+            const v = data[(k * d[1] + j) * d[0] + i];
+            n++;
+            sum += v;
+            sum2 += v * v;
+          }
+        }
+      }
+      if (n === 0) return null;
+      const mean = sum / n;
+      return { mean, std: Math.sqrt(Math.max(0, sum2 / n - mean * mean)), smoothed: smoothedImage !== null };
     },
     getSceneParts() {
       return { renderer, render, imageData, volumeActor: actor };
@@ -1567,6 +1737,8 @@ export function createVtkVolumeView(
       return out;
     },
     destroy() {
+      smoothGen++;
+      smoothListeners.clear();
       try {
         axesWidget?.setEnabled(false);
         axesWidget?.delete?.();
