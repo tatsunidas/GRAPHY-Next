@@ -90,6 +90,7 @@ AI クライアントには、次のツールが見えます。ツールの使�
 | `radiomics_submit` / `radiomics_status` | Radiomics の特徴量の計算を投入し、状態と結果を見る（**解析の実行（Radiomics の特徴量の計算）を許可する**{.ui} がオンのときだけ） |
 | `set_window_level` / `reset_window` / `apply_window_preset` | 2D ビューアの窓位・窓幅の設定／既定へ戻す／名前つきの窓条件（brain・soft・lung・bone・abdomen・liver、または利用者のプリセット）（**2D ビューアの表示操作を許可する**{.ui} がオンのときだけ） |
 | `set_viewer_orientation` | 表示中の面を、原画像（`native`）と、ボリュームから補間して作る断面（`axial`＝軸位・`coronal`＝冠状・`sagittal`＝矢状）で切り替える。CT/MR のスライス群だけ。使えないときは `reformat-unavailable`（可否は `get_viewer_state` の `reformatAvailable`）。断面の作成には時間がかかります（作成中は `reformatLoading`）。断面では計測できません。メモリの上限を超える断面は作りません（同じく表示操作を許可したときだけ） |
+| `go_to_phase` | 時相へ移動（0 始まり、範囲外は端に寄せる）。複数のシリーズを時間方向に連結したものや、時相の複数あるシリーズ用。時相数・表示中の時相は `get_viewer_state` の `phaseCount`・`phase`（チャンネル数・番号は `channelCount`・`channel`。チャンネルを送るツールはありません）（同じく表示操作を許可したときだけ） |
 | `go_to_slice` / `rotate_view` / `flip_horizontal` / `flip_vertical` / `invert_colors` / `set_layout` / `set_tool` | スライス移動（0 始まり）・90 度回転・左右反転・上下反転・白黒反転・列数・左ボタンのツール（表示用のものだけ）（同じく表示操作を許可したときだけ） |
 | `get_3d_state` | 開いている 3D ビューアの範囲（患者座標 mm）・表示モード・ボリュームの切り取りの状態・平滑化の σ（`smoothingSigmaMm`）と計算中か（`smoothingComputing`）（読み取り。数値だけ） |
 | `cut_3d_volume` / `undo_3d_cut` / `reset_3d_cuts` | 3D ビューアのボリュームを、患者座標（LPS・mm）の多角形で左右・前後・頭尾のいずれかの向きに抜く・1 つ戻す・すべて戻す。表示だけで元の画像は変わらない（表示操作を許可したときだけ）。3D ビューアは利用者が開く |

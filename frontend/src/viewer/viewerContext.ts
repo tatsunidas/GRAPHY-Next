@@ -16,8 +16,12 @@ export interface ViewerContext {
   c: number;
   t: number;
   z: number;
-  /** 連結表示のとき、連結後の Z の番号 → そのスライスの元のスタディ・シリーズ。ROI の紐付け先を元のシリーズにする。 */
-  sourceAt?: (z: number) => { studyUid: string; seriesUid: string } | undefined;
+  /** チャンネル数・時相数と表示中の時相の名前（MCP の状態・時相移動用）。 */
+  cCount?: number;
+  tCount?: number;
+  tLabel?: string;
+  /** 連結表示のとき、連結後の (Z, T) → その画像の元のスタディ・シリーズ。ROI の紐付け先を元のシリーズにする。 */
+  sourceAt?: (z: number, t: number) => { studyUid: string; seriesUid: string } | undefined;
 }
 
 const byViewport = new Map<string, ViewerContext>();

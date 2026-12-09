@@ -11,7 +11,7 @@ function makeDeps(over: Partial<BridgeDeps> = {}) {
     targets: () => ["t1"],
     allTiles: () => ["t1", "t2"],
     readInfo: () =>
-      ({ sliceIndex: 7, sliceCount: 50, modality: "CT", patientKey: "PID123", studyUid: "1.2.3", seriesUid: "1.2.4", imageId: "wadouri:http://x/1.2.3", apiBase: "http://localhost:1", seriesLabel: "TARO YAMADA CT" }) as never,
+      ({ sliceIndex: 7, sliceCount: 50, modality: "CT", patientKey: "PID123", studyUid: "1.2.3", seriesUid: "1.2.4", imageId: "wadouri:http://x/1.2.3", apiBase: "http://localhost:1", seriesLabel: "TARO YAMADA CT", t: 1, tCount: 3, c: 0, cCount: 2, tLabel: "TARO PHASE" }) as never,
     readView: () => ({ windowCenter: 40, windowWidth: 400, unit: "HU", colormap: null, invert: false, flipH: false, flipV: false, rotation: 0, zoom: 1 }) as never,
     readOrientation: () => ({ orientation: "native", loading: false, available: true, sliceCount: 50 }),
     readRois: () => [],
@@ -186,6 +186,23 @@ describe("executeCommand", () => {
     const r = executeCommand(deps, { kind: "action", id: "goToSlice", params: { index: 20 } });
     expect(calls).toContain('goTo({"z":20})');
     expect(r).toMatchObject({ inverse: [{ id: "goToSlice", params: { index: 7 } }] });
+  });
+  it("goToPhase: validates, moves T, and the inverse returns to the previous phase", () => {
+    expect(validateAction("goToPhase", { index: 0 }).ok).toBe(true);
+    expect(validateAction("goToPhase", { index: -1 }).ok).toBe(false);
+    expect(validateAction("goToPhase", { index: 1.5 }).ok).toBe(false);
+    const { deps, calls } = makeDeps();
+    const r = executeCommand(deps, { kind: "action", id: "goToPhase", params: { index: 2 } });
+    expect(calls).toContain('goTo({"t":2})');
+    expect(r).toMatchObject({ inverse: [{ id: "goToPhase", params: { index: 1 } }] });
+  });
+  it("getState reports phase/channel counts; the phase label only with labels", () => {
+    type R = { state: { tiles: Array<Record<string, unknown>> } };
+    const { deps } = makeDeps();
+    const s = (executeCommand(deps, { kind: "getState" }) as unknown as R).state.tiles[0];
+    expect(s).toMatchObject({ phaseCount: 3, phase: 1, channelCount: 2, channel: 0 });
+    expect(JSON.stringify(s)).not.toContain("TARO");
+    expect(s).not.toHaveProperty("phaseLabel");
   });
   it("setLayout: the inverse restores the previous layout, including automatic (0), and 0 is accepted", () => {
     expect(validateAction("setLayout", { cols: 0 }).ok).toBe(true);

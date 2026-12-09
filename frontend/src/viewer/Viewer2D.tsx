@@ -1208,7 +1208,7 @@ export function Viewer2D({
       if (!uid || !refId || !imageIdsRef.current.includes(refId)) return;
       const ctx = getViewerContext(viewportIdRef.current);
       if (!ctx) return;
-      const src = ctx.sourceAt?.(ctx.z);
+      const src = ctx.sourceAt?.(ctx.z, ctx.t);
       const sc = { studyUid: src?.studyUid ?? ctx.studyUid, seriesUid: src?.seriesUid ?? ctx.seriesUid, z: ctx.z, c: ctx.c, t: ctx.t };
       // 作った直後の点 ROI（このハンドラの初回）だけ、名前が空なら P1, P2… を付ける（編集の完了では付けない・手で付けた名前は上書きしない）。
       const firstCompletion = getRoiMaskMeta(uid)?.scope === undefined;
@@ -2087,6 +2087,9 @@ export function Viewer2D({
       sliceCount: imageIdsRef.current.length,
       c: ctx.c,
       t: ctx.t,
+      cCount: ctx.cCount,
+      tCount: ctx.tCount,
+      tLabel: ctx.tLabel,
       modality: infoRef.current?.modality ?? "",
     };
   };

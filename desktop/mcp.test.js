@@ -303,7 +303,7 @@ test("tools: 表示操作の引数の範囲・ツール名は registry.ts（2D �
 test("tools: 制御ツールは allowViewerControl がオンのときだけ一覧に出て、オフなら control-disabled。解析の許可とは独立", () => {
   const P = createProjector({ includePhi: false });
   const control = T.TOOLS.filter((t) => t.effect === "control");
-  assert.equal(control.length, 19); // 表示操作 12 + undo + 3D の切り取り 3 + 3D の陰影プリセット 1 + 3D の VR プリセット 1 + 3D の平滑化 1
+  assert.equal(control.length, 20); // 表示操作 13（時相移動を含む） + undo + 3D の切り取り 3 + 3D の陰影プリセット 1 + 3D の VR プリセット 1 + 3D の平滑化 1
   const none = T.listTools({ allowAnalysis: true, includePhi: false, allowViewerControl: false }).map((t) => t.name);
   const on = T.listTools({ allowAnalysis: false, includePhi: false, allowViewerControl: true }).map((t) => t.name);
   for (const t of control) {
@@ -320,6 +320,8 @@ test("tools: 表示操作の要求 — 引数を検査して { viewer: { kind: a
   const build = (n, a) => T.buildRequest(n, a, { projector: P, prefs });
   assert.deepEqual(build("set_window_level", { center: 40, width: 400 }), { viewer: { kind: "action", id: "setWindowLevel", params: { center: 40, width: 400 } } });
   assert.deepEqual(build("go_to_slice", { index: 7 }), { viewer: { kind: "action", id: "goToSlice", params: { index: 7 } } });
+  assert.deepEqual(build("go_to_phase", { index: 2 }), { viewer: { kind: "action", id: "goToPhase", params: { index: 2 } } });
+  assert.equal(build("go_to_phase", { index: -1 }).error, "bad-arg:index");
   assert.deepEqual(build("flip_horizontal", {}), { viewer: { kind: "action", id: "flipH", params: {} } });
   assert.deepEqual(build("set_viewer_orientation", { orientation: "sagittal" }), { viewer: { kind: "action", id: "setOrientation", params: { orientation: "sagittal" } } });
   assert.equal(build("set_viewer_orientation", { orientation: "oblique" }).error, "bad-arg:orientation");

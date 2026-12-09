@@ -65,7 +65,7 @@ const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPo
  * 🔴 データを変える write は入れない（下の VIEWER_WRITE_ACTIONS）。アシスタント専用の removeAssistantRoi は UNDO_ONLY_ACTIONS。
  *    frontend/src/assistant/actions/registry.ts の display の action（removeAssistantRoi を除く）と一致することを mcp.test.js が検査する。
  */
-const VIEWER_ACTIONS = ["setWindowLevel", "resetWindow", "applyWlPreset", "rotate90", "flipH", "flipV", "invert", "goToSlice", "setOrientation", "setLayout", "setTool", "goToRefPoint"];
+const VIEWER_ACTIONS = ["setWindowLevel", "resetWindow", "applyWlPreset", "rotate90", "flipH", "flipV", "invert", "goToSlice", "goToPhase", "setOrientation", "setLayout", "setTool", "goToRefPoint"];
 /**
  * データを変える操作（allowViewerEdit のときだけ。2D 窓の dryRun で検査してから、main が利用者に**毎回**確認する）。
  * registry.ts の `effect: "write"` と一致することを mcp.test.js が検査する。clearMeasurements は元に戻せない。
@@ -178,6 +178,15 @@ const TOOLS = [
     viewerAction: "goToSlice",
     description: `指定のスライスへ移動する。index は 0 始まり（N 枚目は N-1、最初は 0、最後は sliceCount-1。sliceCount は get_viewer_state）。範囲外は端に寄せる。${CONTROL_NOTE}`,
     inputSchema: obj({ index: int("0 始まりのスライス番号", 0, 1_000_000) }, ["index"]),
+  },
+  {
+    name: "go_to_phase",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "action",
+    viewerAction: "goToPhase",
+    description: `指定の時相へ移動する（複数のシリーズを時間方向に連結したもの、時相の複数あるシリーズ）。index は 0 始まり（N 番目は N-1。時相数は get_viewer_state の phaseCount、いま表示中は phase）。範囲外は端に寄せる。時相が 1 つのシリーズでは何も起きない。${CONTROL_NOTE}`,
+    inputSchema: obj({ index: int("0 始まりの時相番号", 0, 1_000_000) }, ["index"]),
   },
   {
     name: "set_viewer_orientation",
