@@ -374,6 +374,7 @@ export function Viewer2DMenuBar({
         { label: `${t("keyImage.toggle")}`, onClick: () => actions.toggleKeyImage(), testId: "viewer2d-image-keyimage-toggle" },
         { label: `${t("keyImage.next")}`, onClick: () => actions.goKeyImage(1), testId: "viewer2d-image-keyimage-next" },
         { label: `${t("keyImage.prev")}`, onClick: () => actions.goKeyImage(-1), testId: "viewer2d-image-keyimage-prev" },
+        { label: `${t("saveSc.menu")}…`, separatorBefore: true, onClick: () => actions.saveScreenCapture(), testId: "viewer2d-image-save-sc" },
         {
           label: t("viewer2d.wl.preset"),
           separatorBefore: true,
