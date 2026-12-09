@@ -86,6 +86,10 @@ export interface ViewerTargetInfo {
   /** ZCT モデルのチャンネル / 時相（多次元でないシリーズは 0）。 */
   c: number;
   t: number;
+  /** チャンネル数・時相数（多次元でないシリーズは 1）。`tLabel` は表示中の時相の名前（連結したシリーズ名など）。 */
+  cCount?: number;
+  tCount?: number;
+  tLabel?: string;
   modality: string;
 }
 

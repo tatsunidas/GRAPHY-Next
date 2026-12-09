@@ -46,6 +46,7 @@ export type ActionId =
   | "flipV"
   | "invert"
   | "goToSlice"
+  | "goToPhase"
   | "setOrientation"
   | "setLayout"
   | "setTool"
@@ -101,6 +102,12 @@ export const ACTIONS: readonly ActionDef[] = [
     id: "goToSlice",
     description: "Jump to a slice. `index` is 0-based: the Nth slice (N枚目) is index N-1, the first is 0, the last is sliceCount-1 (see getState for sliceCount); out-of-range values are clamped.",
     params: { index: { type: "integer", min: 0, max: 1_000_000, description: "0-based slice index." } },
+    required: ["index"],
+  },
+  {
+    id: "goToPhase",
+    description: "Jump to a time phase (時相) of a series that has several (for example series joined along time, or a multi-phase series). `index` is 0-based: the Nth phase is index N-1; out-of-range values are clamped. getState reports phaseCount and phase per tile; a tile with one phase has nothing to move to.",
+    params: { index: { type: "integer", min: 0, max: 1_000_000, description: "0-based phase index." } },
     required: ["index"],
   },
   {
@@ -337,6 +344,11 @@ export interface RawTileState {
   modality?: string;
   sliceIndex?: number;
   sliceCount?: number;
+  phaseCount?: number;
+  phase?: number;
+  channelCount?: number;
+  channel?: number;
+  phaseLabel?: string;
   /** 表示中の断面の向き（native / axial / coronal / sagittal）。 */
   orientation?: string;
   /** 断面の向きを切り替えられるか。 */
@@ -381,6 +393,10 @@ export function projectState(raw: RawViewerState, opts: { includeLabels: boolean
     set("modality", str(t.modality, 16));
     set("sliceIndex", num(t.sliceIndex));
     set("sliceCount", num(t.sliceCount));
+    set("phaseCount", num(t.phaseCount));
+    set("phase", num(t.phase));
+    set("channelCount", num(t.channelCount));
+    set("channel", num(t.channel));
     set("orientation", typeof t.orientation === "string" && (ORIENTATIONS as readonly string[]).includes(t.orientation) ? t.orientation : undefined);
     set("reformatAvailable", bool(t.reformatAvailable));
     set("reformatLoading", bool(t.reformatLoading));
@@ -395,6 +411,7 @@ export function projectState(raw: RawViewerState, opts: { includeLabels: boolean
     set("rotation", num(t.rotation));
     set("zoom", num(t.zoom));
     if (opts.includeLabels) set("seriesLabel", str(t.seriesLabel, 80));
+    if (opts.includeLabels) set("phaseLabel", str(t.phaseLabel, 80));
     return o;
   });
   return { tiles, activeTool: str(raw.activeTool), layoutCols: num(raw.layoutCols) };

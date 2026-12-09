@@ -11,7 +11,7 @@ import { ToolIcon } from "../icons/ToolIcon";
 import { UI_ICON_FILES } from "../icons/toolIcons";
 import { buildSeriesLayout, buildLayoutFromDto, DEFAULT_AXES, type AxisSpec, type SeriesLayout } from "./seriesLayout";
 import { nearestReal, nextRealLoop, realZs, stepReal } from "./realSlices";
-import { concatHasGap, describeKept, restrictLayout, type ConcatOpened, type ZRange } from "./virtualLayout";
+import { concatHasGap, concatSourceAt, describeKept, restrictLayout, type ConcatOpened, type ZRange } from "./virtualLayout";
 import CineControls from "./CineControls";
 import { VideoViewer } from "./VideoViewer";
 import { SrViewer } from "./SrViewer";
@@ -1602,9 +1602,10 @@ export function SeriesViewer({
   const roiContext = useMemo(
     () => ({
       patientKey: patientKey ?? "", studyUid, seriesUid, seriesLabel: seriesLabel ?? "", c: cc, t: tc,
-      ...(concat ? { sourceAt: (zi: number) => concat.cells[zi] && { studyUid: concat.cells[zi].study, seriesUid: concat.cells[zi].series } } : {}),
+      cCount: layout.nC, tCount: layout.nT, ...(layout.tLabels?.[tc] ? { tLabel: layout.tLabels[tc] } : {}),
+      ...(concat ? { sourceAt: (zi: number, ti: number) => concatSourceAt(concat, zi, ti) } : {}),
     }),
-    [patientKey, studyUid, seriesUid, seriesLabel, cc, tc, concat],
+    [patientKey, studyUid, seriesUid, seriesLabel, cc, tc, concat, layout],
   );
 
   /**
@@ -1715,9 +1716,14 @@ export function SeriesViewer({
     >
       {concat && (
         <div data-testid="series-concat-banner" style={rangeBanner}>
-          <span>{t("series.concat.banner", { parts: concat.labels.join(" + "), count: concat.layout.nZ })}</span>
+          <span>
+            {concat.axis === "t"
+              ? t("series.concat.timeBanner", { parts: concat.labels.join(" → "), phases: concat.layout.nT })
+              : t("series.concat.banner", { parts: concat.labels.join(" + "), count: concat.layout.nZ })}
+          </span>
           <span data-testid="series-concat-current">
             {(() => {
+              if (concat.axis === "t") return t("series.concat.timeCurrent", { part: concat.labels[tc] ?? "", n: tc + 1, total: concat.layout.nT });
               const cell = concat.cells[zc];
               if (!cell) return "";
               const joint = concat.joints.find((j) => j.index === zc);
@@ -1800,7 +1806,7 @@ export function SeriesViewer({
         const slider = otherCount > 1 ? (
           <DimSlider
             label={axisLabel(t, otherAxisSpec)}
-            dim={otherAxisSpec.dim}
+            dim={layout.tLabels?.[otherIdx] ?? otherAxisSpec.dim}
             idx={otherIdx}
             count={otherCount}
             onChange={setTIdx}
@@ -1877,7 +1883,7 @@ export function SeriesViewer({
             {otherCount > 1 && (
               <DimSlider
                 label={axisLabel(t, otherAxisSpec)}
-                dim={otherAxisSpec.dim}
+                dim={layout.tLabels?.[otherIdx] ?? otherAxisSpec.dim}
                 idx={otherIdx}
                 count={otherCount}
                 onChange={setTIdx}

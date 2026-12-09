@@ -346,6 +346,21 @@ export interface ConcatOpened {
   joints: ConcatJoint[];
   /** `parts` の添字ごとの短い名前（例: 「#2 CT HeadNeck」）。 */
   labels: string[];
+  /**
+   * つなぐ方向。無ければ "z"（空間: 法線方向に並べる）。"t"（時間）は、`parts` が時相の順で、`cells[t]` が t 番目の時相の
+   * 出どころ（z は 0 で意味を持たない）、`joints` は空。出どころは {@link concatSourceAt} で引く。
+   */
+  axis?: "z" | "t";
+}
+
+/** 連結タイルの表示中の (z, t) の元のスタディ・シリーズ。軸ごとの引き方をここに 1 つにする。 */
+export function concatSourceAt(
+  opened: Pick<ConcatOpened, "cells" | "axis">,
+  z: number,
+  t: number,
+): { studyUid: string; seriesUid: string } | undefined {
+  const cell = opened.axis === "t" ? opened.cells[t] : opened.cells[z];
+  return cell ? { studyUid: cell.study, seriesUid: cell.series } : undefined;
 }
 
 /** 隙間のある継ぎ目を含むか。含む連結では、スライスをまとめる処理（Slab）が撮っていない範囲を含んだ厚みになる。 */
@@ -354,8 +369,8 @@ export function concatHasGap(joints: ReadonlyArray<Pick<ConcatJoint, "gapMm">> |
 }
 
 /** 連結タイルの ID。選んだ順の各部分（範囲つきも）をそのままつなぐ。同じ組み合わせ・同じ順なら同じ ID。 */
-export function concatTileId(parts: ReadonlyArray<{ study: string; series: string; range?: ZRange }>): string {
-  return `concat|${parts.map((p) => tileIdFor(p.study, p.series, p.range)).join("+")}`;
+export function concatTileId(parts: ReadonlyArray<{ study: string; series: string; range?: ZRange }>, axis: "z" | "t" = "z"): string {
+  return `${axis === "t" ? "concatT" : "concat"}|${parts.map((p) => tileIdFor(p.study, p.series, p.range)).join("+")}`;
 }
 
 export type InplaneGridResult =

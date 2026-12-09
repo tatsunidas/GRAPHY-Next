@@ -610,8 +610,10 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
   }, []);
 
   /** 連結タイルを追加する。各シリーズのレイアウトは連結ダイアログで取得・連結済み。 */
-  const addConcatTile = useCallback(async (picks: ConcatPick[], opened: ConcatOpened) => {
-    const tileId = concatTileId(picks.map((p) => ({ study: p.study.studyInstanceUid, series: p.series.seriesInstanceUid })));
+  const addConcatTile = useCallback(async (opened: ConcatOpened) => {
+    // 時間方向は並び（時相の順）が意味を持つので、ダイアログで決めた順（opened.parts）から ID を作る。
+    const picks = opened.parts;
+    const tileId = concatTileId(picks.map((p) => ({ study: p.study.studyInstanceUid, series: p.series.seriesInstanceUid })), opened.axis ?? "z");
     const first = picks[0];
     const pKey = derivePatientKey(first.study);
     let instances: Instance[] = [];
@@ -1240,9 +1242,8 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
           picks={concatDlg}
           onClose={() => setConcatDlg(null)}
           onOpen={(opened) => {
-            const picks = concatDlg;
             setConcatDlg(null);
-            void addConcatTile(picks, opened);
+            void addConcatTile(opened);
           }}
         />
       )}
@@ -2685,7 +2686,7 @@ function TileGrid({
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.viewer3d")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { void openConcatWindow(tile.concat, mode, "viewer3d", { c: 0, t: 0 }, t, notify); return; }
+        if (tile.concat) { if (tile.concat.axis === "t") { notify(t("series.concat.timeWindowDisabled")); return; } void openConcatWindow(tile.concat, mode, "viewer3d", { c: 0, t: 0 }, t, notify); return; }
         const dims = tileDimsRef.current.get(tile.id);
         const suv = getSuv(tile.series.seriesInstanceUid);
         const cal = suv ? { scale: suv.scale, unit: suv.unit, type: suv.type } : undefined;
@@ -2710,7 +2711,7 @@ function TileGrid({
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.mpr")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { void openConcatWindow(tile.concat, mode, "mpr", {}, t, notify); return; }
+        if (tile.concat) { if (tile.concat.axis === "t") { notify(t("series.concat.timeWindowDisabled")); return; } void openConcatWindow(tile.concat, mode, "mpr", {}, t, notify); return; }
         const ctx = { study: tile.study, series: tile.series, range: tile.range, ts: Date.now() };
         localStorage.setItem("graphy-mpr-ctx", JSON.stringify(ctx));
         const d = desktop();
@@ -2723,7 +2724,7 @@ function TileGrid({
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.slicer")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { void openConcatWindow(tile.concat, mode, "slicer", { c: 0, t: 0 }, t, notify); return; }
+        if (tile.concat) { if (tile.concat.axis === "t") { notify(t("series.concat.timeWindowDisabled")); return; } void openConcatWindow(tile.concat, mode, "slicer", { c: 0, t: 0 }, t, notify); return; }
         const ctx = { study: tile.study, series: tile.series, range: tile.range, ts: Date.now() };
         localStorage.setItem("graphy-slicer-ctx", JSON.stringify(ctx));
         const d = desktop();
@@ -3855,7 +3856,9 @@ function TileCell({
   }, [tile.fusion?.series.seriesInstanceUid]);
 
   const seriesLabel = tile.concat
-    ? t("series.concat.heading", { parts: tile.concat.labels.join(" + "), count: tile.concat.layout.nZ })
+    ? tile.concat.axis === "t"
+      ? t("series.concat.timeHeading", { parts: tile.concat.labels.join(" → "), phases: tile.concat.layout.nT })
+      : t("series.concat.heading", { parts: tile.concat.labels.join(" + "), count: tile.concat.layout.nZ })
     : tile.series.seriesDescription ||
       `#${tile.series.seriesNumber ?? "?"} ${tile.series.modality ?? ""}`.trim();
   const dateFmt = useDateFormat(); // 書式が変わったら見出しを描き直す

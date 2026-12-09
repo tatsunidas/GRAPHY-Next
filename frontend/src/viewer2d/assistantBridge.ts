@@ -112,6 +112,11 @@ export function collectRawState(deps: BridgeDeps): RawViewerState {
       modality: info?.modality,
       sliceIndex: info?.sliceIndex,
       sliceCount: info?.sliceCount,
+      phaseCount: info?.tCount,
+      phase: info?.t,
+      channelCount: info?.cCount,
+      channel: info?.c,
+      phaseLabel: info?.tLabel,
       orientation: ori?.orientation,
       reformatAvailable: ori?.available,
       reformatLoading: ori?.loading,
@@ -307,6 +312,12 @@ export function executeCommand(deps: BridgeDeps, cmd: BridgeCommand): ActionResu
       const idx = p.index as number;
       if (info && Number.isInteger(info.sliceIndex)) inverse.push({ id: "goToSlice", params: { index: info.sliceIndex } });
       deps.runSeries(targets, (x) => x.goTo({ z: idx }));
+      break;
+    }
+    case "goToPhase": {
+      const idx = p.index as number;
+      if (info && Number.isInteger(info.t)) inverse.push({ id: "goToPhase", params: { index: info.t } });
+      deps.runSeries(targets, (x) => x.goTo({ t: idx }));
       break;
     }
     case "setOrientation": {
