@@ -50,11 +50,16 @@ import {
   vtkImageDataFromVolume,
   isWebGLContextUnavailable,
   type VtkVolumeView,
+  type VtkCinematicParams,
   type VtkRenderMode,
 } from "../viewer/vtkVolumeView";
 import { presetLabel } from "../viewer2d/wlPresets";
 import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { presetsForModality } from "../viewer/transferFunction";
+import { Preset3dDialog } from "./Preset3dDialog";
+import { usePresets3d } from "./preset3dStore";
+import { arrangePresets3d, type Preset3d } from "./preset3d";
+import { clampPresetToRange } from "../viewer/cinematicPreset";
 import { LutDialog } from "../viewer/LutDialog";
 import type { LutContext } from "../viewer/lutContext";
 import { paletteFromLut, type UserLut } from "../viewer/lutProfile";
@@ -190,7 +195,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     });
     publishLut3dProbe(() => {
       const v = viewRef.current;
-      return v ? { rgba: Array.from(v.getLut256()), range: v.getScalarRange(), window: { center: v.getState().center, width: v.getState().width } } : null;
+      return v ? { rgba: Array.from(v.getLut256()), range: v.getScalarRange(), window: { center: v.getState().center, width: v.getState().width }, cine: v.getCinematic() } : null;
     });
     // 視点・クリップ面を読み書きする口（dev のみ。視点の検査用。画面の挙動は変えない）。
     publishViewer3dControl({
@@ -267,6 +272,12 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [rotateMode, setRotateMode] = useState<"camera" | "actor">("camera");
   const [presetName, setPresetName] = useState<string>("none");
   const modalityRef = useRef<string | null>(null);
+  // 自作の 3D プリセット。選択欄の値は `user:<id>`。
+  const presets3d = usePresets3d();
+  const [preset3dDialog, setPreset3dDialog] = useState<"save" | "manage" | null>(null);
+  const [preset3dNote, setPreset3dNote] = useState("");
+  /** 自作を当てる前の陰影。自作から離れるときに戻す（組み込みが当て直さない項目に、自作の値を残さないため）。 */
+  const cineBeforeUserRef = useRef<VtkCinematicParams | null>(null);
   // 派生シリーズ保存（CPR/ストレート化）用の study/series 識別子。
   const seriesRef = useRef<{ studyUid: string; seriesUid: string; seriesDesc: string; c: number; t: number } | null>(null);
   // 起動時に読んだコンテキスト。別シリーズ/C/T で 2D から再起動されたかの判定に使う。
@@ -1008,12 +1019,36 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
   // VR プリセット（色/不透明度 TF）。"none" でグレースケール/W-L へ。
   const onPreset = (value: string) => {
+    const view = viewRef.current;
     setPresetName(value);
     setPresetEdited(false);
     setUserLutName(null);
     setLutName(null); // プリセットの色は LUT になる。前に選んだ組み込み LUT の名前は残さない
-    viewRef.current?.applyPreset(value === "none" ? null : value);
+    setPreset3dNote("");
+    if (!view) return;
+    if (value.startsWith("user:")) {
+      const preset = presets3d.items.find((p) => `user:${p.id}` === value);
+      if (preset) applyPreset3d(view, preset);
+      return;
+    }
+    if (cineBeforeUserRef.current) {
+      view.setCinematic(cineBeforeUserRef.current);
+      cineBeforeUserRef.current = null;
+    }
+    view.applyPreset(value === "none" ? null : value);
   };
+
+  const applyPreset3d = (view: VtkVolumeView, preset: Preset3d) => {
+    cineBeforeUserRef.current ??= view.getCinematic();
+    view.setUserLut(preset.lut);
+    const r = clampPresetToRange(preset.cine, view.getScalarRange());
+    view.setCinematic(r.params);
+    setPreset3dNote(r.changed ? t("viewer3d.cine.preset.clamped") : "");
+  };
+
+  /** 選択欄・凡例に出す名前。 */
+  const preset3dLabel = (value: string) =>
+    value.startsWith("user:") ? (presets3d.items.find((p) => `user:${p.id}` === value)?.name ?? "") : value;
 
   // Ortho の各軸スライス位置（0..1）。
   const onOrthoChange = (axis: "x" | "y" | "z", val: number) => {
@@ -1235,7 +1270,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             <div style={centerMark} data-testid="viewer3d-slab-center-mark" aria-hidden />
           )}
           {phase === "ready" && viewRef.current && (
-            <ViewInfoOverlay view={viewRef.current} lutName={userLutName ?? (presetName !== "none" ? presetName : lutName)} />
+            <ViewInfoOverlay view={viewRef.current} lutName={userLutName ?? (presetName !== "none" ? preset3dLabel(presetName) : lutName)} />
           )}
           {phase === "ready" && (pendingCal || calMsg) && (
             <div
@@ -1389,7 +1424,48 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                       {n === presetName && presetEdited ? t("viewer3d.presetEdited") : ""}
                     </option>
                   ))}
+                  {(() => {
+                    const arranged = arrangePresets3d(presets3d.items, modalityRef.current);
+                    const option = (p: Preset3d) => (
+                      <option key={p.id} value={`user:${p.id}`}>
+                        {p.name}
+                        {`user:${p.id}` === presetName && presetEdited ? t("viewer3d.presetEdited") : ""}
+                      </option>
+                    );
+                    return (
+                      <>
+                        {arranged.groups.map((g) => (
+                          <optgroup key={g.group} label={g.group ? t("viewer3d.preset3d.userGroup", { group: g.group }) : t("viewer3d.preset3d.user")}>
+                            {g.items.map(option)}
+                          </optgroup>
+                        ))}
+                        {arranged.other.length > 0 && <optgroup label={t("viewer3d.preset3d.other")}>{arranged.other.map(option)}</optgroup>}
+                      </>
+                    );
+                  })()}
                 </select>
+                <div style={{ display: "flex", gap: 4, marginTop: 4, flexWrap: "wrap" }}>
+                  <button
+                    style={preset3dBtn}
+                    onClick={() => {
+                      if (viewRef.current?.getUserLut()) {
+                        setPreset3dNote("");
+                        setPreset3dDialog("save");
+                      } else setPreset3dNote(t("viewer3d.preset3d.noLut"));
+                    }}
+                    data-testid="viewer3d-preset-save"
+                  >
+                    {t("viewer3d.preset3d.saveCurrent")}
+                  </button>
+                  <button style={preset3dBtn} onClick={() => setPreset3dDialog("manage")} data-testid="viewer3d-preset-manage">
+                    {t("viewer3d.preset3d.manage")}
+                  </button>
+                </div>
+                {preset3dNote && (
+                  <div style={{ fontSize: 11, color: "#9aa6b2", marginTop: 4 }} data-testid="viewer3d-preset-note">
+                    {preset3dNote}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1468,7 +1544,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               <div style={panelLabel}>{t("viewer3d.transfer")}</div>
               <button data-testid="viewer3d-lut-button" style={resetBtn} onClick={() => setLutOpen("presets")}>
                 {t("viewer3d.lut")}
-                {userLutName ? `: ${userLutName}` : presetName !== "none" ? `: ${presetName}` : lutName ? `: ${lutName.replace(/_/g, " ")}` : ""}
+                {userLutName ? `: ${userLutName}` : presetName !== "none" ? `: ${preset3dLabel(presetName)}` : lutName ? `: ${lutName.replace(/_/g, " ")}` : ""}
               </button>
               <button data-testid="viewer3d-opacity-curve-button" style={resetBtn} onClick={() => setLutOpen("advanced")}>
                 {mode === "VR" ? t("viewer3d.opacityCurveBtn") : t("viewer3d.toneCurveBtn")}
@@ -1589,6 +1665,29 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             onApplyUserLut: onApplyUserLut,
             // いま効いている LUT（VR プリセットでも自作 LUT でも）から編集を続ける
             current: viewRef.current?.getUserLut() ?? null,
+          }}
+        />
+      )}
+      {preset3dDialog && viewRef.current && (
+        <Preset3dDialog
+          view={viewRef.current}
+          modality={modalityRef.current}
+          mode={preset3dDialog}
+          onClose={() => setPreset3dDialog(null)}
+          onSaved={(p) => {
+            // いま画面にあるものを保存したので、見え方は変えず選択だけ合わせる
+            presets3d.reload();
+            setPresetName(`user:${p.id}`);
+            setPresetEdited(false);
+            setUserLutName(null);
+            setLutName(null);
+          }}
+          onDeleted={(id) => {
+            if (presetName === `user:${id}`) {
+              setPresetName("none");
+              setPresetEdited(false);
+              setUserLutName(viewRef.current?.getUserLut()?.name ?? null);
+            }
           }}
         />
       )}
@@ -1811,3 +1910,5 @@ const overlayBox: React.CSSProperties = {
   maxWidth: "80%",
   textAlign: "center",
 };
+
+const preset3dBtn: React.CSSProperties = { padding: "3px 8px", background: "#1b2126", color: "#e6eaee", border: "1px solid #2c343b", borderRadius: 5, cursor: "pointer", fontSize: 11 };
