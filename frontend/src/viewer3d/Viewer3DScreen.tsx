@@ -194,6 +194,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     });
     // 視点・クリップ面を読み書きする口（dev のみ。視点の検査用。画面の挙動は変えない）。
     publishViewer3dControl({
+      setShading: (on) => {
+        const v = viewRef.current;
+        if (v) v.setCinematic({ ...v.getCinematic(), enabled: on });
+      },
+      setCropExtent: (extent) => viewRef.current?.setCropExtentForTest(extent),
       getState: () => {
         const v = viewRef.current;
         if (!v) throw new Error("3D is not ready");
@@ -1277,7 +1282,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             />
           )}
           {phase === "ready" && viewRef.current && (
-            <Viewer3DMeasureOverlay view={viewRef.current} active={measureMode} />
+            <Viewer3DMeasureOverlay view={viewRef.current} active={measureMode} mode={mode} />
           )}
           {phase === "ready" && viewRef.current && (
             <Viewer3DPointOverlay view={viewRef.current} active={pointMode} mode={mode} refPoints={refPoints} />

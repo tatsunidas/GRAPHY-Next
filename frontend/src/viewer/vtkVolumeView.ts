@@ -252,6 +252,10 @@ export interface VtkVolumeView {
    * パストレーサの歩幅の補正の基準。読めなければ 1.0（vtk の既定）。
    */
   getOpacityUnitDistance(): number;
+  /** 点を拾うための、いまの描画の設定（`viewer3d/volumePick.ts`）とクロップ箱。 */
+  /** クロップ箱を index extent で直接置く（実機検査用）。 */
+  setCropExtentForTest(extent: number[]): void;
+  getPickState(): { model: import("../viewer3d/volumePick").PickModel; clipExtent: number[] };
   resetView(): void;
   resize(): void;
   render(): void;
@@ -1515,6 +1519,28 @@ export function createVtkVolumeView(
       } catch {
         return 1.0;
       }
+    },
+    setCropExtentForTest(extent) {
+      setCropExtent(extent);
+      render();
+    },
+    getPickState() {
+      let unitDistance = 1;
+      try {
+        const u = Number(prop.getScalarOpacityUnitDistance(0));
+        if (Number.isFinite(u) && u > 0) unitDistance = u;
+      } catch {
+        /* vtk の既定 */
+      }
+      return {
+        model: {
+          opacity: (v: number) => Number((otf as Any).getValue(v)) || 0,
+          sampleDistance: mapper.getSampleDistance(),
+          unitDistance,
+          gradient: cinematic.enabled && cinematic.gradientOpacity ? { min: cinematic.gradientOpacityMin, max: cinematic.gradientOpacityMax } : null,
+        },
+        clipExtent: currentClipExtent.slice(),
+      };
     },
     getLut256() {
       const out = new Uint8Array(256 * 4);
