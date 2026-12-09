@@ -99,7 +99,7 @@ import { RoiSelectionBadge } from "./RoiSelectionBadge";
 import { isInsideViewerOverlay } from "../viewer/viewerOverlay";
 import { registerMouseCommandHandler, runMouseCommand } from "../viewer/mouseBindings";
 import { getSeriesCommands, runSeriesCommand } from "../viewer/seriesCommands";
-import { getCachedKeyImages, nextKeySeries, orderSeriesUids, pickKeyInSeries, toggleKeyImage } from "../viewer/keyImageStore";
+import { getCachedKeyImages, nextKeySeries, orderSeriesUids, pickKeyInSeries, toggleKeyImage, type KeyImageRef } from "../viewer/keyImageStore";
 import { TOOL_IDS } from "../viewer/toolIds";
 import { useAssistantBridge } from "./useAssistantBridge";
 import { useWlPresets } from "./wlPresetStore";
@@ -107,7 +107,9 @@ import { presetLabel } from "./wlPresets";
 import { emitToast, subscribeToast } from "../viewer/toast";
 import { composeTileWithAnnotations, cropDataUrl, cropRect, downscaleDataUrl, roiBoundsFromCanvasPoints, visibleRoiCount } from "../viewer/tileCapture";
 import { askCopyWithRoi, CopyImageAskHost } from "./CopyImageAsk";
-import { classifySeriesRenderability } from "../viewer/seriesRenderable";
+import { SaveScDialog, type ScreenSnapshot } from "./SaveScDialog";
+import { postScreenCapture, screenCaptureDestination, screenCaptureMeta } from "./screenCaptureSave";
+import { classifySeriesRenderability, isVideoInstance } from "../viewer/seriesRenderable";
 import { subscribeFocusedTile } from "../viewer/focusedTile";
 import { SeriesThumb } from "./SeriesThumb";
 import { subscribeSeriesRefresh } from "../viewer/viewerRefresh";
@@ -414,6 +416,25 @@ async function captureTileImage(tileId: string, withRoi: boolean): Promise<strin
   const svg = element?.querySelector(".svg-layer") as SVGSVGElement | null;
   if (!canvas || !svg) return null;
   return composeTileWithAnnotations(canvas, svg).catch(() => null);
+}
+
+/**
+ * 保存用に、表示中の画像をいまの 1 枚に固定して撮る（シネ中でも、プレビュー・保存・参照が同じ画像になるように）。
+ * canvas の写しと注釈の複製は、await より前に済ませる。
+ */
+async function snapshotTile(tileId: string): Promise<ScreenSnapshot | null> {
+  const element = tileViewportElement(tileId);
+  const canvas = element?.querySelector("canvas") as HTMLCanvasElement | null;
+  if (!element || !canvas || !canvas.width || !canvas.height) return null;
+  const frozen = document.createElement("canvas");
+  frozen.width = canvas.width;
+  frozen.height = canvas.height;
+  frozen.getContext("2d")?.drawImage(canvas, 0, 0);
+  const roiCount = tileVisibleRoiCount(tileId);
+  const svg = element.querySelector(".svg-layer") as SVGSVGElement | null;
+  const composed = roiCount > 0 && svg ? composeTileWithAnnotations(frozen, svg).catch(() => null) : Promise.resolve(null);
+  const plain = frozen.toDataURL("image/png");
+  return { plain, roiCount, withRoi: await composed };
 }
 
 /** 指定タイルの画像をクリップボードへコピーする。withRoi なら ROI の線と計測の文字を重ねる（四隅の文字は含まない）。 */
@@ -1484,6 +1505,8 @@ function TileGrid({
   const [suvTarget, setSuvTarget] = useState<{ imageId: string; seriesUid: string; save?: SuvSaveContext } | null>(null);
   const [tagTarget, setTagTarget] = useState<{ tile: Tile; sop: string | null } | null>(null);
   const [reportTarget, setReportTarget] = useState<Tile | null>(null);
+  // SC 保存ダイアログ（開いた時点で撮った画像と参照を持つ）。
+  const [saveSc, setSaveSc] = useState<{ tile: Tile; ref: KeyImageRef | null; snapshot: ScreenSnapshot } | null>(null);
   const [maxSectionTarget, setMaxSectionTarget] = useState<Tile | null>(null);
   const [textureTarget, setTextureTarget] = useState<Tile | null>(null);
   const [filterImageTarget, setFilterImageTarget] = useState<Tile | null>(null);
@@ -2892,6 +2915,20 @@ function TileGrid({
       // キー画像: 対象（選択→無ければ先頭）タイルの表示中の画像を、スタディの下書きレポートへ登録／解除する。
       // 宛先は ROI の貼り付けと同じ規則（選択が 1 つ／タイルが 1 つ／最後に触ったタイル）。`resolveTargets()[0]` だと、
       // 選択なしのとき全タイルの先頭＝常に 1 枚目のタイルに効いてしまい、2 枚目以降のシリーズに登録できない。
+      saveScreenCapture: () => {
+        const tid = resolveRoiEditTarget();
+        const tile = patient.tiles.find((tl) => tl.id === tid);
+        if (!tid || !tile) { notify(t("saveSc.pickTile")); return; }
+        if (isVirtualTile(tile)) { notify(t(virtualDisabledKey(tile))); return; }
+        if (tile.fusion) { notify(t("saveSc.fusion")); return; }
+        if (tile.instances.some(isVideoInstance)) { notify(t("saveSc.video")); return; }
+        // 参照は画像を撮るのと同じ時点の値にする。
+        const ref = getSeriesCommands(tid)?.currentKeyRef() ?? null;
+        void snapshotTile(tid).then((snapshot) => {
+          if (!snapshot) { notify(t("saveSc.captureFailed")); return; }
+          setSaveSc({ tile, ref, snapshot });
+        });
+      },
       toggleKeyImage: () => {
         const tid = resolveRoiEditTarget();
         const tile = patient.tiles.find((tl) => tl.id === tid);
@@ -3543,6 +3580,25 @@ function TileGrid({
           studyUid={maxSectionTarget.study.studyInstanceUid}
           seriesUid={maxSectionTarget.series.seriesInstanceUid}
           onClose={() => setMaxSectionTarget(null)}
+        />
+      )}
+      {saveSc && (
+        <SaveScDialog
+          snapshot={saveSc.snapshot}
+          destination={screenCaptureDestination}
+          save={(png, description) => postScreenCapture(screenCaptureMeta({
+            studyInstanceUid: saveSc.tile.study.studyInstanceUid,
+            seriesInstanceUid: saveSc.tile.series.seriesInstanceUid,
+            description,
+            ref: saveSc.ref,
+            instances: saveSc.tile.instances,
+          }), png)}
+          onSaved={(result) => {
+            emitDbChanged({ reason: "series-create", studyUids: [saveSc.tile.study.studyInstanceUid] });
+            setSaveSc(null);
+            emitToast(t("saveSc.done", { n: result.seriesNumber }));
+          }}
+          onClose={() => setSaveSc(null)}
         />
       )}
       {reportTarget && (

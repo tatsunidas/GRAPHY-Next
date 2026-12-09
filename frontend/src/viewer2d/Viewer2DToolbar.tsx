@@ -314,6 +314,8 @@ export interface ViewerActions {
   openReport(): void;
   /** 対象タイルの表示中の画像を、レポートのキー画像へ登録／解除する（登録済みなら解除）。 */
   toggleKeyImage(): void;
+  /** 対象タイルの表示中の画像を Secondary Capture として保存するダイアログを開く。 */
+  saveScreenCapture(): void;
   /** 対象タイルのシリーズ内で次（1）・前（-1）のキー画像へ移す。 */
   goKeyImage(dir: 1 | -1): void;
   /** 対象タイルの画像をクリップボードへコピーする（ROI・文字の重ね描きは含まない）。 */
