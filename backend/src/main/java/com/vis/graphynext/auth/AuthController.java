@@ -20,10 +20,14 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
@@ -42,6 +46,11 @@ import java.util.regex.Pattern;
 public class AuthController {
 
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
+
+    private static final Duration UNSUBSCRIBE_MAIL_INTERVAL = Duration.ofMinutes(10);
+
+    /** 登録中のアドレスしか入らないので、件数は登録者数を超えない。 */
+    private final Map<String, Instant> unsubscribeMailedAt = new ConcurrentHashMap<>();
 
     private final AuthProperties properties;
     private final MailerClient mailerClient;
@@ -163,26 +172,76 @@ public class AuthController {
      * {@link #unsubscribeConfirm} 側（POST）でのみ行う。
      */
     @GetMapping(value = "/unsubscribe", produces = MediaType.TEXT_HTML_VALUE)
-    public ResponseEntity<String> unsubscribePage(@RequestParam(required = false) String email) {
-        return htmlResponse(renderUnsubscribePage(email, null));
+    public ResponseEntity<String> unsubscribePage(@RequestParam(required = false) String email,
+            @RequestParam(name = "t", required = false) String signature) {
+        boolean signed = email != null && sessionTokenService.isUnsubscribeSignature(email, signature);
+        return htmlResponse(renderUnsubscribePage(email, signed ? signature : null, null));
     }
 
+    /**
+     * 署名が正しいときだけ停止する。署名が無い・違うときは、アドレスを知っているだけの他人かもしれないので、
+     * そのアドレス宛に署名付きのリンクを送る。
+     */
     @PostMapping(value = "/unsubscribe", produces = MediaType.TEXT_HTML_VALUE)
-    public ResponseEntity<String> unsubscribeConfirm(@RequestParam String email) {
+    public ResponseEntity<String> unsubscribeConfirm(@RequestParam String email,
+            @RequestParam(name = "t", required = false) String signature) {
         if (!EMAIL_PATTERN.matcher(email).matches()) {
-            return htmlResponse(renderUnsubscribePage(email, "メールアドレスの形式が正しくありません"));
+            return htmlResponse(renderUnsubscribePage(email, null, "メールアドレスの形式が正しくありません"));
         }
+        Optional<MailingListSubscriber> active = subscriberRepository.findByEmail(email)
+                .filter(subscriber -> !subscriber.isUnsubscribed());
 
-        subscriberRepository.findByEmail(email).ifPresent(subscriber -> {
-            if (!subscriber.isUnsubscribed()) {
+        if (sessionTokenService.isUnsubscribeSignature(email, signature)) {
+            active.ifPresent(subscriber -> {
                 subscriber.unsubscribe();
                 subscriberRepository.save(subscriber);
+            });
+            return htmlResponse(renderUnsubscribedPage());
+        }
+
+        active.ifPresent(subscriber -> sendUnsubscribeLink(subscriber.getEmail()));
+        // 登録の有無を外部に漏らさないため、常に同じ画面を返す（メールアドレス列挙対策）。
+        return htmlResponse(renderUnsubscribeMailedPage());
+    }
+
+    /** 応答時間から登録の有無が分からないよう別スレッドで送る。連打でメールが増えないよう間隔を空ける。 */
+    private void sendUnsubscribeLink(String email) {
+        Instant now = Instant.now();
+        Instant last = unsubscribeMailedAt.get(email);
+        if (last != null && now.isBefore(last.plus(UNSUBSCRIBE_MAIL_INTERVAL))) {
+            return;
+        }
+        unsubscribeMailedAt.put(email, now);
+        String text = "お知らせメールの配信停止を受け付けました。\n"
+                + "停止するには、次のリンクを開いて「配信を停止する」を押してください。\n\n"
+                + sessionTokenService.unsubscribeUrl(email) + "\n\n"
+                + "心当たりがなければ、このメールは破棄してください。配信は停止されません。\n";
+        CompletableFuture.runAsync(() -> {
+            if (!mailerClient.send(email, "お知らせメールの配信停止の確認", text).success()) {
+                unsubscribeMailedAt.remove(email);
             }
         });
+    }
 
-        // リストに存在しない/既に停止済みのメールアドレスでも、内部の登録有無を外部に漏らさないため
-        // 常に同じ「完了」画面を返す（メールアドレス列挙対策）。
-        return htmlResponse(renderUnsubscribedPage());
+    private String renderUnsubscribeMailedPage() {
+        return """
+                <!doctype html>
+                <html lang="ja">
+                <head>
+                <meta charset="utf-8">
+                <meta name="viewport" content="width=device-width, initial-scale=1">
+                <title>確認メールをご覧ください - GRAPHY-Next デモ</title>
+                <style>
+                  body { font-family: system-ui, sans-serif; max-width: 420px; margin: 10vh auto; padding: 0 1.5rem; color: #1a1a1a; }
+                </style>
+                </head>
+                <body>
+                <h1>まだ停止していません</h1>
+                <p>入力されたアドレスが登録されていれば、配信停止のリンクをメールでお送りします。
+                メールのリンクを開いて、停止を完了してください。</p>
+                </body>
+                </html>
+                """;
     }
 
     /**
@@ -326,11 +385,15 @@ public class AuthController {
                 """.formatted(escapedEmail, properties.getTokenTtlMinutes());
     }
 
-    private String renderUnsubscribePage(String email, String error) {
+    private String renderUnsubscribePage(String email, String signature, String error) {
         String errorHtml = (error == null || error.isBlank())
                 ? ""
                 : "<p class=\"error\">" + escapeHtml(error) + "</p>";
         String safeEmail = email == null ? "" : escapeHtml(email);
+        // 署名はアドレスごとなので、署名付きのときはアドレスを書き換えさせない。
+        String hidden = signature == null ? "" : "<input type=\"hidden\" name=\"t\" value=\"" + escapeHtml(signature) + "\">";
+        String readOnly = signature == null ? "" : " readonly";
+        String button = signature == null ? "確認メールを送る" : "配信を停止する";
         return """
                 <!doctype html>
                 <html lang="ja">
@@ -352,12 +415,13 @@ public class AuthController {
                 %s
                 <form method="post" action="/unsubscribe">
                   <label for="email">メールアドレス</label>
-                  <input type="email" id="email" name="email" value="%s" required autofocus>
-                  <button type="submit">配信を停止する</button>
+                  <input type="email" id="email" name="email" value="%s"%s required autofocus>
+                  %s
+                  <button type="submit">%s</button>
                 </form>
                 </body>
                 </html>
-                """.formatted(errorHtml, safeEmail);
+                """.formatted(errorHtml, safeEmail, readOnly, hidden, button);
     }
 
     private String renderUnsubscribedPage() {
