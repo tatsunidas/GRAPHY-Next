@@ -35,9 +35,9 @@ const MAX_PLUGIN_ARGS_BYTES = 2000;
 /** 書き込みの確認ダイアログに出す引数の長さ。 */
 const MAX_WRITE_ARGS_PREVIEW = 300;
 
-const KINDS = new Set(["action", "getState", "getMeasurements", "getPaintedRois", "getRefPoints", "captureView", "pluginTool", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading"]);
+const KINDS = new Set(["action", "getState", "getMeasurements", "getPaintedRois", "getRefPoints", "captureView", "pluginTool", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset"]);
 /** 3D ビューア窓へ送る kind。 */
-const KINDS_3D = new Set(["get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading"]);
+const KINDS_3D = new Set(["get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset"]);
 /** 大きなボリュームの切り取りは数秒かかる（512³ の実測 2.5 秒）。余裕を見た暫定値。 */
 const CUT_3D_TIMEOUT_MS = 60000;
 

@@ -224,7 +224,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
   for (const t of T.TOOLS) {
     const a = {};
     for (const k of t.inputSchema.required) a[k] = args[k];
-    if (t.name === "apply_3d_shading_preset") a.id = "abcd1234"; // id か name のどちらか 1 つが要る
+    if (t.name === "apply_3d_shading_preset" || t.name === "apply_3d_preset") a.id = "abcd1234"; // id か name のどちらか 1 つが要る
     if (t.name === "create_contour_roi") a.shape = "polygon"; // shape の enum がツールごとに違う
     if (t.name === "db_copy_submit") a.studies = [U];
     if (t.name === "db_transfer_status") a.jobId = `dbj_${"0".repeat(32)}`;
@@ -244,9 +244,9 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系の読み取り— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dShading", "captureView", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dShading", "pluginTool", "reset3d", "undo", "undo3d"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dPresets", "list3dShading", "pluginTool", "reset3d", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
-  assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_measurements", "get_viewer_state", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
+  assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_measurements", "get_viewer_state", "list_3d_presets", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
     assert.deepEqual(t.inputSchema.properties, {}, t.name);
     assert.ok(T.VIEWER_KINDS.includes(t.viewerKind), t.name);
@@ -303,7 +303,7 @@ test("tools: 表示操作の引数の範囲・ツール名は registry.ts（2D �
 test("tools: 制御ツールは allowViewerControl がオンのときだけ一覧に出て、オフなら control-disabled。解析の許可とは独立", () => {
   const P = createProjector({ includePhi: false });
   const control = T.TOOLS.filter((t) => t.effect === "control");
-  assert.equal(control.length, 17); // 表示操作 12 + undo + 3D の切り取り 3 + 3D の陰影プリセット 1
+  assert.equal(control.length, 18); // 表示操作 12 + undo + 3D の切り取り 3 + 3D の陰影プリセット 1 + 3D の VR プリセット 1
   const none = T.listTools({ allowAnalysis: true, includePhi: false, allowViewerControl: false }).map((t) => t.name);
   const on = T.listTools({ allowAnalysis: false, includePhi: false, allowViewerControl: true }).map((t) => t.name);
   for (const t of control) {
@@ -567,4 +567,28 @@ test("3D の陰影プリセットの一覧: 名前（利用者の入力）は残
   const out = T.projectResult("list_3d_shading_presets", data, P);
   assert.deepEqual(out, { presets: [{ id: "aaaa1111", name: "施設A 軟部", params: { enabled: true, ambient: 0.5, gradientOpacityMin: -20 }, isDefault: true }], broken: 2 });
   assert.deepEqual(T.projectResult("list_3d_shading_presets", null, P), { presets: [], broken: 0 });
+});
+
+test("3D の VR プリセット: 引数・許可の区分と、名前を患者情報の設定でだけ返す射影", () => {
+  const off = createProjector({ includePhi: false });
+  const on = { includePhi: false, allowViewerControl: true };
+  const req = (a, prefs = on) => T.buildRequest("apply_3d_preset", a, { projector: off, prefs });
+  assert.deepEqual(req({ id: "CT-Bone" }), { viewer: { kind: "apply3dPreset", params: { id: "CT-Bone" } } });
+  assert.deepEqual(req({ name: "胸部" }), { viewer: { kind: "apply3dPreset", params: { name: "胸部" } } });
+  for (const bad of [{}, { id: "none", name: "x" }, { id: "a/b" }, { name: " " }, { id: "none", extra: 1 }]) assert.ok(req(bad).error, JSON.stringify(bad));
+  assert.equal(req({ id: "none" }, { includePhi: false }).error, "control-disabled");
+  const data = {
+    builtin: ["CT-Bone", "<x>"],
+    presets: [
+      { id: "aaaa1111", name: "山田さんの胸部", groupName: "胸部グループ", modality: "CT", lut: "x" },
+      { id: "bbbb2222", name: "素の設定", groupName: "", modality: "" },
+      { id: "BAD", name: "x", groupName: "", modality: "CT" },
+    ],
+    broken: 1,
+  };
+  const hidden = T.projectResult("list_3d_presets", data, off);
+  assert.deepEqual(hidden, { builtin: ["CT-Bone"], presets: [{ id: "aaaa1111", group: "g1", modality: "CT" }, { id: "bbbb2222", group: null, modality: null }], broken: 1 });
+  assert.doesNotMatch(JSON.stringify(hidden), /山田|胸部|素の/);
+  const shown = T.projectResult("list_3d_presets", data, createProjector({ includePhi: true }));
+  assert.deepEqual([shown.presets[0].name, shown.presets[0].groupName, shown.presets[1].groupName], ["山田さんの胸部", "胸部グループ", ""]);
 });
