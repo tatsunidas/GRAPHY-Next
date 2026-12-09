@@ -44,14 +44,19 @@ export function parseViewportPreset(name: string): ParsedPreset | null {
     const opacity: ParsedPreset["opacity"] = [];
     for (let i = 0; i + 1 < so.length; i += 2) opacity.push({ x: so[i], o: so[i + 1] });
     if (!color.length || !opacity.length) return null;
+    // 定義の 0 はそのまま使う（`||` だと 0 が既定値に化ける）。読めないときだけ既定値。
+    const num = (v: unknown, fallback: number): number => {
+      const n = parseFloat(String(v ?? ""));
+      return Number.isFinite(n) ? n : fallback;
+    };
     return {
       color,
       opacity,
       shade: String(p.shade) === "1" || p.shade === 1,
-      ambient: Number(p.ambient) || 0.1,
-      diffuse: Number(p.diffuse) || 0.9,
-      specular: Number(p.specular) || 0.2,
-      specularPower: Number(p.specularPower) || 10,
+      ambient: num(p.ambient, 0.1),
+      diffuse: num(p.diffuse, 0.9),
+      specular: num(p.specular, 0.2),
+      specularPower: num(p.specularPower, 10),
     };
   } catch {
     return null;
