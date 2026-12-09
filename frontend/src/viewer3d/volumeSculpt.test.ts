@@ -119,4 +119,29 @@ describe("VolumeSculpt", () => {
     expect(runsExtent(new Int32Array(0), GEOM.dims)).toBeNull();
     expect(runsExtent(Int32Array.of(nx * ny * 2 + nx * 3 + 4, 5, nx * 7 + 1, 2), GEOM.dims)).toEqual([1, 8, 3, 7, 0, 2]);
   });
+
+  describe("planMask", () => {
+    const total = nx * ny * nz;
+    const mask = Uint8Array.from({ length: total }, (_, i) => (i % 7 === 0 || i % 11 === 0 ? 1 : 0));
+    const want = (mode: CutMode) => Array.from(mask, (m) => (m !== 0) === (mode === "inside"));
+
+    it.each(["inside", "outside"] as const)("%s: 総当たりと同じボクセルを切る", (mode) => {
+      const s = new VolumeSculpt(GEOM.dims);
+      const { runs, steps } = drain(s.planMask(mask, mode, 4));
+      expect(steps).toBe(3);
+      s.mark(runs, true);
+      const w = want(mode);
+      expect(w.some(Boolean) && !w.every(Boolean)).toBe(true);
+      expect(w.map((_, i) => s.isRemoved(i))).toEqual(w);
+      expect(runsVoxels(runs)).toBe(w.filter(Boolean).length);
+    });
+
+    it("既に切った所は数えない", () => {
+      const s = new VolumeSculpt(GEOM.dims);
+      const first = drain(s.planMask(mask, "inside")).runs;
+      s.mark(first, true);
+      expect(runsVoxels(drain(s.planMask(mask, "inside")).runs)).toBe(0);
+      expect(runsVoxels(drain(s.planMask(mask, "outside")).runs)).toBe(total - runsVoxels(first));
+    });
+  });
 });

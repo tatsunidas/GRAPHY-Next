@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { clearUndo, redo, undo } from "./undoStore";
+import { isLassoOp } from "./volumeCutSet";
 import { VolumeCutController, type VolumeCutHost } from "./volumeCutController";
 
 // i を画面の x、j を y にそのまま写す。
@@ -99,7 +100,7 @@ describe("保存した切り取りの適用", () => {
   it("列は元に戻す・やり直しに追従し、適用は 1 手で戻る", async () => {
     const t = make();
     await t.c.cut(MAP, LEFT, "inside");
-    const ops = t.c.getOps();
+    const ops = t.c.getOps().filter(isLassoOp);
     expect(ops).toHaveLength(1);
     undo();
     expect(t.c.getOps()).toHaveLength(0);
@@ -118,5 +119,51 @@ describe("保存した切り取りの適用", () => {
     expect(other.view()).toEqual(cutLeft);
     expect(other.c.undoLast()).toBe(true);
     expect(other.view()).toEqual(original);
+  });
+});
+
+describe("ROI（マスク）による切り取り", () => {
+  beforeEach(() => clearUndo());
+  // i が 0,1 の列がマスク（LEFT と同じ範囲）。
+  const mask = Uint8Array.from({ length: N }, (_, i) => (i % 4 < 2 ? 1 : 0));
+
+  it("内側を切る・戻す・やり直す。履歴は 1 手で、見出しは undoLast の対象", async () => {
+    const t = make();
+    expect(await t.c.cutMask(mask, "inside", "roi")).toBe(16);
+    expect(t.view()).toEqual(cutLeft);
+    expect(t.c.getOps()).toEqual([{ kind: "mask", source: "roi", mode: "inside" }]);
+    expect(t.c.getState()).toMatchObject({ cuts: 1, voxels: 16 });
+    expect(t.c.undoLast()).toBe(true);
+    expect(t.view()).toEqual(original);
+    expect(t.c.getOps()).toHaveLength(0);
+    redo();
+    expect(t.view()).toEqual(cutLeft);
+  });
+
+  it("外側を切ると内側だけが残る", async () => {
+    const t = make();
+    expect(await t.c.cutMask(mask, "outside", "roi")).toBe(16);
+    expect(t.view()).toEqual(original.map((v, i) => (i % 4 < 2 ? v : -10)));
+    undo();
+    expect(t.view()).toEqual(original);
+  });
+
+  it("何も消えなければ積まない。大きさの違うマスクは受けない", async () => {
+    const t = make();
+    await t.c.cutMask(mask, "inside", "roi");
+    const commits = t.commits();
+    expect(await t.c.cutMask(mask, "inside", "roi")).toBe(0);
+    expect(t.commits()).toBe(commits);
+    expect(t.c.getState().cuts).toBe(1);
+    expect(await t.c.cutMask(new Uint8Array(3), "inside", "roi")).toBeNull();
+  });
+
+  it("投げ縄と混ぜても 1 手ずつ戻る", async () => {
+    const t = make();
+    await t.c.cut(MAP, [[0, 0], [10, 0], [10, 40], [0, 40]], "inside"); // i=0 の列
+    await t.c.cutMask(mask, "inside", "roi"); // i=1 だけが新しく消える
+    expect(t.c.getState()).toMatchObject({ cuts: 2, voxels: 16 });
+    t.c.undoLast();
+    expect(t.c.getState()).toMatchObject({ cuts: 1, voxels: 8 });
   });
 });

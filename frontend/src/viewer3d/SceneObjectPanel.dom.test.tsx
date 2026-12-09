@@ -8,11 +8,14 @@ import vtkSphereSource from "@kitware/vtk.js/Filters/Sources/SphereSource";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { LabelVolume } from "../viewer/labelVolume";
 import { I18nProvider } from "../i18n/i18n";
 import { SceneObjectPanel } from "./SceneObjectPanel";
-import { addMeshObject, readSceneActorStates } from "./scene3d";
+import { addMeshObject, addRoiObject, readSceneActorStates } from "./scene3d";
 import { clearSceneObjects, getSceneObject } from "./scene3dStore";
-import { clearUndo } from "./undoStore";
+import { clearUndo, undo } from "./undoStore";
+import { cutVolumeByRoi } from "./Viewer3DVolumeCutPanel";
+import { VolumeCutController } from "./volumeCutController";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -81,5 +84,40 @@ describe("SceneObjectPanel の描き方（煙テスト）", () => {
     expect(actorRep(b)).toBe(2);
     expect(q("scene3d-repr-surface")!.style.background).not.toBe(q("scene3d-repr-wireframe")!.style.background);
     expect(getSceneObject(b)!.representation).toBe("surface");
+  });
+
+  it("ROI を選ぶと［内側を切る］［外側を切る］が出る。既定のまま押すと切れて、文の件数が配列と一致し、Ctrl+Z 相当で戻る", async () => {
+    const dims: [number, number, number] = [8, 8, 8];
+    const geom = { dims, spacing: [1, 1, 1] as [number, number, number], origin: [0, 0, 0] as [number, number, number], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
+    const data = new Uint8Array(512);
+    let roiVoxels = 0;
+    for (let k = 2; k < 6; k++) for (let j = 2; j < 6; j++) for (let i = 2; i < 6; i++) { data[(k * 8 + j) * 8 + i] = 1; roiVoxels++; }
+    const lv: LabelVolume = { geom, data, voxelMm3: 1 };
+    const id = addRoiObject(lv)!;
+    let view = Float32Array.from({ length: 512 }, (_, i) => i + 5);
+    const src = view.slice();
+    const controller = new VolumeCutController({
+      geom, voxelMm3: 1, getData: () => view as never, setData: (d) => (view = d as never),
+      original: (i) => src[i], sourceArray: () => src, scale: () => 1, commit: () => undefined,
+    });
+    await act(async () => {
+      root.render(createElement(I18nProvider, null, createElement(SceneObjectPanel, {
+        geom: null,
+        onCutByRoi: (rid: string, how: "inside" | "outside") => cutVolumeByRoi(controller, rid, how),
+        cutByRoiState: { usable: true, busy: false },
+      })));
+    });
+    expect(q("scene3d-cut-roi-inside")).toBeNull();
+    await click(q(`scene3d-row-${id}`)!);
+    expect(q("scene3d-cut-roi-outside")).not.toBeNull();
+    await click(q("scene3d-cut-roi-inside")!);
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    const n = Number(q("scene3d-cut-roi-message")!.textContent!.match(/^([\d,]+) /)![1].replace(/,/g, ""));
+    expect(n).toBe(roiVoxels);
+    expect(Array.from(view).filter((v, i) => v !== src[i])).toHaveLength(roiVoxels);
+    expect(view[(3 * 8 + 3) * 8 + 3]).toBe(Math.min(...src));
+    expect(view[0]).toBe(src[0]);
+    undo();
+    expect(Array.from(view)).toEqual(Array.from(src));
   });
 });
