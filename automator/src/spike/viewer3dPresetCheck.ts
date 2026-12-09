@@ -270,8 +270,18 @@ async function main(): Promise<void> {
     console.log("\n[5] 患者の情報");
     const stored = JSON.stringify(await live()) + text;
     ok(stored.length > 200 && !stored.includes(PID) && !/\b[12]\.\d+\.\d+\.\d+/.test(stored), "phi", "保存値とファイルに患者 ID・UID が無い");
+    const used = await sel(v).inputValue();
+    const beforeDel = await lut3d(v);
     await v.getByTestId("viewer3d-preset-manage").click();
     await deleteAll(v);
+    await v.getByTestId("preset3d-close").click();
+    await v.waitForTimeout(800);
+    const shown = (await sel(v).locator("option:checked").innerText()).trim();
+    ok(used.startsWith("user:") && shown === "（削除済み）", "gone-label", "使用中のプリセットを削除すると、選択欄は「（削除済み）」になる", { used, shown });
+    ok(maxAlpha(beforeDel) > 0 && sameRgba(beforeDel, await lut3d(v)), "gone-lut", "削除しても色と不透明度は変わらない");
+    await v.screenshot({ path: path.join(OUT, "deleted.png") });
+    await choose(v, "none");
+    ok((await sel(v).locator("option").allInnerTexts()).every((x) => x.trim() !== "（削除済み）"), "gone-clear", "別のものを選ぶと「（削除済み）」は消える");
   } finally {
     await drv.stop();
   }

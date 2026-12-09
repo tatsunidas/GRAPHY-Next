@@ -35,6 +35,11 @@ describe("i18n のプレースホルダ", () => {
     });
   }
 
+  // `{{{unit}}}` は内側だけが置換され、画面に `{HU}` と波かっこが残る。
+  it.each(LOCALES)("%s: 三重の波括弧を含まない", (_name, dict) => {
+    expect(Object.entries(dict).filter(([, v]) => typeof v === "string" && v.includes("{{{")).map(([k]) => k)).toEqual([]);
+  });
+
   it("ja と en が同じキー集合を持つ", () => {
     // 片方だけに訳を足すのはレビュー差し戻し対象（CLAUDE.md ルール 5）なので、ここでも押さえる。
     const jaKeys = Object.keys(ja as Record<string, string>).sort();

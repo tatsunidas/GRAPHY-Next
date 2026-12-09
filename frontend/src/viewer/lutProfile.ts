@@ -305,7 +305,9 @@ export function setShapeLevel(s: Shape, level: number): Shape {
 export function setShapeLower(s: Shape, v: number): Shape {
   const up = shapeUpper(s);
   const lo = shapeLower(s);
-  const nv = Math.min(v, up);
+  // 反対側の端より先の値は、形と幅を保って図形ごと動かす（端で止めると幅 0 に潰れて、形が戻らない）
+  if (v >= up) return translateShape(s, v - lo);
+  const nv = v;
   const k = up - lo > 0 ? (up - nv) / (up - lo) : 1;
   const m = (x: number) => up - (up - x) * k;
   if (s.kind === "points") return { ...s, pts: s.pts.map((p, i) => ({ x: i === 0 ? nv : m(p.x), y: p.y })) };
@@ -316,7 +318,8 @@ export function setShapeLower(s: Shape, v: number): Shape {
 export function setShapeUpper(s: Shape, v: number): Shape {
   const lo = shapeLower(s);
   const up = shapeUpper(s);
-  const nv = Math.max(v, lo);
+  if (v <= lo) return translateShape(s, v - up);
+  const nv = v;
   const k = up - lo > 0 ? (nv - lo) / (up - lo) : 1;
   const m = (x: number) => lo + (x - lo) * k;
   if (s.kind === "points") {

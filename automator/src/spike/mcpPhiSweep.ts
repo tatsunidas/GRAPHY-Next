@@ -224,7 +224,7 @@ async function main(): Promise<void> {
     const H = (extra: Record<string, string> = {}) => ({ authorization: `Bearer ${tok.token}`, "x-graphy-mcp-client": "claude-phi-sweep", ...extra });
     check((await rawRequest(tok.port, { headers: H() })) === 200, "正例: 正しいトークンは 200");
     check((await rawRequest(tok.port, { headers: {} })) === 404, "トークン無しは 404");
-    check((await rawRequest(tok.port, { headers: H({ authorization: `Bearer ${tok.token.slice(0, -1)}0` }) })) === 404, "トークン 1 字違いは 404");
+    check((await rawRequest(tok.port, { headers: H({ authorization: `Bearer ${tok.token.slice(0, -1)}${tok.token.endsWith("0") ? "1" : "0"}` }) })) === 404, "トークン 1 字違いは 404");
     check((await rawRequest(tok.port, { headers: H({ origin: "http://evil.example" }) })) === 404, "Origin 付きは 404");
     check((await rawRequest(tok.port, { headers: H({ host: "evil.example" }) })) === 404, "Host 違いは 404");
     for (const tool of ["delete_study", "send_to_pacs", "export_study", "get_settings"]) {
