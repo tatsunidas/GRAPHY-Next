@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>GRAPHY-Next v0.8.1 操作ガイド — 重要な修正</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="../guide.css">
+<style>
+  .alert { font-size: 27px; line-height: 1.65; max-width: 1700px; display: flex; flex-direction: column; gap: 24px; }
+  code { font-family: "IBM Plex Mono", monospace; font-size: 0.88em; color: var(--text); }
+</style>
+</head>
+<body>
+
+<section class="page cover">
+  <div class="left">
+    <p class="eyebrow">GRAPHY-NEXT v0.8.1 / 操作ガイド</p>
+    <h1>重要な<br>修正</h1>
+    <p class="lead">PET の SUV と、多フレームのアンギオで、誤った値が出る不具合を直しました。</p>
+    <div class="chips"><span class="chip on">重要な修正</span><span class="chip">SUV</span><span class="chip">多フレーム XA</span></div>
+  </div>
+  <div class="panel">
+    <h3>この版の内容</h3>
+    <ol class="steps">
+      <li><span class="n">01</span><p>SUV の値の誤り<small>対象になる画像と、確かめること</small></p></li>
+      <li><span class="n">02</span><p>修正後の SUV 校正の画面<small>カウントの画像、SUV 化済みの画像</small></p></li>
+      <li><span class="n">03</span><p>多フレーム XA と、派生保存の単位<small>先頭フレーム、プラグインの保存</small></p></li>
+    </ol>
+  </div>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>1 / 5</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">01 / SUV の値の誤り</p>
+    <h2>Bq/mL ではない PET の SUV が誤っていました</h2>
+  </div>
+  <p class="callout">SUV 校正が DICOM の <code>Units</code> (0054,1001) を読めておらず、すべての PET を Bq/mL として計算していました。</p>
+  <table class="ops">
+    <tr><th>画像の Units</th><th>v0.8.0 まで</th><th>v0.8.1</th></tr>
+    <tr><td><code>BQML</code>（Bq/mL）</td><td>正しい</td><td>変わりません</td></tr>
+    <tr><td><code>CNTS</code>（カウント。Philips など）</td><td><b>誤った SUV</b></td><td>装置の係数を使います。係数が無ければ適用しません</td></tr>
+    <tr><td><code>GML</code>（SUV 化済み）</td><td>もう一度換算できてしまい、<b>誤った SUV</b> になることがありました</td><td>SUV 化済みとして、値はそのままです</td></tr>
+    <tr><td>そのほか（<code>CPS</code>・<code>PROPCNTS</code>・<code>PROPCPS</code>・<code>CM2ML</code>・<code>NONE</code> など）</td><td>Bq/mL とみなして<b>誤った SUV</b></td><td>理由を表示して適用しません（Radiomics の SUV 化も同じ）</td></tr>
+  </table>
+  <div class="alert">
+    <p><b>確かめてください。</b>以前の版で <code>BQML</code> 以外の PET に SUV 校正を使い、数値を記録した、または校正値をシリーズとして保存した場合、<b>記録や保存したものは更新しても直りません。</b></p>
+    <p>画像の <code>Units</code> は、DICOM タグの一覧で (0054,1001) を見ると分かります。SUV 校正は保存されないので、更新後に校正し直すと正しい値になります。</p>
+  </div>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>2 / 5</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">02 / 2D ビューア ＞ 画像 ＞ SUV 校正</p>
+    <h2>修正後の画面</h2>
+  </div>
+  <div style="display:grid;grid-template-columns:440px 440px;gap:140px;align-items:start;justify-content:center">
+    <div>
+      <figure class="shot"><img src="shots/suv-cnts.png" alt="カウントの PET の SUV 校正"></figure>
+      <p class="note" style="margin-top:18px"><b>CNTS の画像</b>: 装置の係数を見つけると、青い帯で知らせて、その係数を使います。</p>
+    </div>
+    <div>
+      <figure class="shot"><img src="shots/suv-gml.png" alt="SUV 化済みの PET の SUV 校正"></figure>
+      <p class="note" style="margin-top:18px"><b>GML の画像</b>: すでに SUV 化されているので、SUV の再計算はできません（参照領域との比 SUVR は作れます）。</p>
+    </div>
+  </div>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>3 / 5</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">03 / 多フレーム XA と、派生保存の単位</p>
+    <h2>そのほかの修正</h2>
+  </div>
+  <div class="alert">
+    <p><b>大きな多フレームのアンギオ（20MB 級）で、先頭フレームが 2 枚目の画像になることがありました。</b>表示と ROI の信号値の両方です。先頭フレームで測った値を使った場合は、確かめてください。</p>
+    <p><b>SUV 校正中のシリーズをプラグインが保存するとき</b>は、単位の指定が必要になりました。校正と同じ単位なら元の単位へ戻して保存し、指定が無ければ理由を出して保存しません。</p>
+    <p>PET を元にした別の量（線量など）は、<code>Units=NONE</code> で保存します。</p>
+  </div>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>4 / 5</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">確認した範囲</p>
+    <h2>この版の確認</h2>
+  </div>
+  <div class="alert">
+    <p>SUV の修正は、<b>合成した PET</b> で確かめました。実機の Philips の画像や、装置が SUV 化した画像では確かめていません。</p>
+    <p>お手元の装置の値と違う場合は、お知らせください。</p>
+  </div>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>5 / 5</span></div>
+</section>
+
+<script src="../guide.js"></script>
+</body>
+</html>
