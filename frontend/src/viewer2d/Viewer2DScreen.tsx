@@ -2967,6 +2967,9 @@ function TileGrid({
 
   const wlPresets = useWlPresets();
   useAssistantBridge({
+    maskReplaceContext,
+    canSaveSeries: mode === "standalone" && !isDemo,
+    t,
     tileIds: patient.tiles.map((tl) => tl.id),
     resolveTargets,
     activeTool,

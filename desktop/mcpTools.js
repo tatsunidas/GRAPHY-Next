@@ -68,9 +68,9 @@ const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPo
 const VIEWER_ACTIONS = ["setWindowLevel", "resetWindow", "applyWlPreset", "rotate90", "flipH", "flipV", "invert", "goToSlice", "setOrientation", "setLayout", "setTool", "goToRefPoint"];
 /**
  * データを変える操作（allowViewerEdit のときだけ。2D 窓の dryRun で検査してから、main が利用者に**毎回**確認する）。
- * registry.ts の `effect: "write"` と一致することを mcp.test.js が検査する。clearMeasurements は元に戻せない。
+ * registry.ts の `effect: "write"` と一致することを mcp.test.js が検査する。clearMeasurements と createMaskedSeries は元に戻せない。
  */
-const VIEWER_WRITE_ACTIONS = ["createRoi", "createContourRoi", "clearMeasurements", "maskToContour"];
+const VIEWER_WRITE_ACTIONS = ["createRoi", "createContourRoi", "clearMeasurements", "maskToContour", "createMaskedSeries"];
 /** 逆操作（undo）でだけ main が再実行する。ツールとしては出さない（アシスタントの出自の印がある ROI だけ消せる）。 */
 const UNDO_ONLY_ACTIONS = ["removeAssistantRoi", "undoMaskContours", "restoreSlices"];
 /** setTool に渡せるツール（registry.ts の DISPLAY_TOOLS と一致させる）。 */
@@ -286,6 +286,16 @@ const TOOLS = [
     viewerAction: "maskToContour",
     description: "塗りの ROI を、スライスごと・塊ごとの閉じた ROI にする。穴は輪郭にしない（数を返す）。塗りは消さずに隠す。mask は list_painted_rois の値。undo_viewer_action で、作った輪郭を消して塗りを表示に戻せる。実行のたびに、アプリが利用者に確認する（拒否されると declined）。2D ビューアが開いていなければ no-viewer。",
     inputSchema: obj({ mask: str("list_painted_rois の mask（例 m1）", 12) }, ["mask"]),
+  },
+  {
+    name: "create_masked_series",
+    effect: "edit",
+    via: "viewer",
+    viewerKind: "action",
+    viewerAction: "createMaskedSeries",
+    description:
+      "利用者が 2D ビューアの ROI マネージャで選んでいる面の ROI（塗り・面の図形。複数は和集合）の内側（inside）か外側（outside）の画素値を value にした新しいシリーズを、同じ検査に作る（CT・MR・PET）。value は画面の単位（CT は HU、SUV 校正中は SUV）。元の画像・ROI は変えない。**元に戻せない**（undo_viewer_action でも消えない。不要なシリーズは利用者がデータベースから削除する）。実行のたびに、アプリが利用者に確認する（拒否されると declined）。ROI の範囲内に ROI の無いスライスがあるとき、埋め方は利用者が確認で選ぶ。大きなシリーズでは数分かかる。ROI マネージャが閉じているか何も選んでいなければ no-selected-roi。返る series は list_instances などに渡せる。",
+    inputSchema: obj({ side: oneOf("置き換える側", ["inside", "outside"]), value: num("置換値（画面の単位）", -1_000_000, 1_000_000) }, ["side", "value"]),
   },
   {
     name: "capture_viewer_image",
@@ -539,6 +549,14 @@ function projectShadingPresets(data) {
   return { presets, broken: Number.isInteger(data && data.broken) && data.broken >= 0 ? data.broken : 0 };
 }
 
+/** 画素置換の結果。UID は list_instances などに渡せる札にする。説明と ROI 名は患者情報を返す設定のときだけ。 */
+function projectMaskedSeries(d, P) {
+  const out = { study: P.ref("study", d.studyUid), series: P.ref("series", d.seriesUid) };
+  for (const k of ["instances", "roiSlices", "gapSlices", "gapFill", "side", "storedValue", "unit", "exact", "errorBound", "irreversible", "applied", "undoDepth"]) if (d[k] !== undefined) out[k] = d[k];
+  if (P.includePhi) Object.assign(out, { seriesDescription: d.seriesDescription, roiNames: d.roiNames });
+  return out;
+}
+
 function projectResult(name, data, projector) {
   const P = projector;
   let out;
@@ -568,6 +586,9 @@ function projectResult(name, data, projector) {
     case "db_import_submit":
     case "db_transfer_status":
       out = projectTransfer(data, P);
+      break;
+    case "create_masked_series":
+      out = projectMaskedSeries(data, P);
       break;
     case "list_3d_shading_presets":
       out = projectShadingPresets(data);

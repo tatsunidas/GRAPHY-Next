@@ -5,7 +5,7 @@
 /** ROI マネージャ ▸ 画素置換…: 選んだ ROI の内側か外側を指定値にした新しいシリーズを作る。 */
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useI18n } from "../i18n/i18n";
-import { checkValue, frameIndexOf, toModalityValue, type GapFill, type ReplaceSide } from "../viewer/maskReplace";
+import { checkValue, frameIndexOf, maskedSeriesName, toModalityValue, type GapFill, type ReplaceSide } from "../viewer/maskReplace";
 import {
   filledMaskOf, loadMaskReplaceSource, saveMaskedSeries,
   type MaskReplaceContext, type MaskReplaceSource, type ReplaceRoi,
@@ -64,7 +64,7 @@ export function MaskReplaceDialog({ context, rois, onClose }: Props) {
 
   const unit = source?.unit ?? "";
   const withUnit = (v: string | number) => (unit ? `${v} ${unit}` : String(v));
-  const autoName = `${context.seriesDescription} (${t(`roiMgr.replace.name.${side}`, { value: withUnit(valueText.trim() || "?") })})`.trim();
+  const autoName = maskedSeriesName(context.seriesDescription, side, valueText.trim() || "?", unit, t);
   const name = (nameText ?? autoName).slice(0, 64);
 
   const needsFill = gapSlices.length > 0 && !gapFill;

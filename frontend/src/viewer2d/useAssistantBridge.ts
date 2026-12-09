@@ -9,7 +9,11 @@ import { queryViewerCommand, runViewerCommand } from "../viewer/viewerCommands";
 import { getSeriesCommands, runSeriesCommand } from "../viewer/seriesCommands";
 import { TOOL_IDS } from "../viewer/toolIds";
 import type { DisplayTool } from "../assistant/actions/registry";
+import type { MaskReplaceContextResult } from "../viewer/viewerCommands";
+import type { RoiOperand } from "../viewer/roiBooleanOps";
 import { executeCaptureView, executeCommand, type BridgeDeps, type CapturedImage, type CaptureRefusal, type WlPresetLite } from "./assistantBridge";
+import { createMaskReplaceRunner } from "./mcpMaskReplace";
+import { getRoiSelection } from "./roiSelectionStore";
 import { executePluginTool, type PluginToolDeps } from "./pluginToolBridge";
 import { loadPluginAiTool, loadPluginManifests } from "../plugins/pluginRegistry";
 import { getPluginToolHostSeed } from "../plugins/pluginToolHost";
@@ -54,6 +58,11 @@ export interface AssistantBridgeInput {
   setLayoutCols: (n: number) => void;
   presets: WlPresetLite[];
   captureTile: (tileId: string, withRoi: boolean, crop: boolean) => Promise<CapturedImage | CaptureRefusal | null>;
+  /** 画面の［画素置換…］と同じ、対象のスタックの問い合わせ。 */
+  maskReplaceContext: (operands: RoiOperand[]) => MaskReplaceContextResult;
+  /** 派生シリーズを保存できる環境か（デスクトップの単独運用で、公開デモでない）。 */
+  canSaveSeries: boolean;
+  t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
 /** 最新の入力を ref で持ち、購読は 1 回だけ張る（命令のたびに外れて取りこぼさない）。 */
@@ -104,6 +113,12 @@ export function useAssistantBridge(input: AssistantBridgeInput): void {
         }
       },
     };
+    const maskReplace = createMaskReplaceRunner({
+      allowed: () => ref.current.canSaveSeries,
+      selection: getRoiSelection,
+      context: (operands) => ref.current.maskReplaceContext(operands),
+      t: (key, vars) => ref.current.t(key, vars),
+    });
     return d.onViewerCmd((cmd) => {
       if (cmd.kind === "pluginTool") {
         // プラグインのコードは非同期。結果は命令を送った窓（main）へだけ返る。
@@ -114,6 +129,10 @@ export function useAssistantBridge(input: AssistantBridgeInput): void {
         void executeCaptureView(deps, { kind: "captureView", withRoi: cmd.withRoi === true, crop: cmd.crop === true })
           .catch(() => ({ ok: false as const, error: "capture-failed" }))
           .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      if (cmd.kind === "action" && cmd.id === "createMaskedSeries") {
+        void maskReplace({ params: cmd.params, dryRun: cmd.dryRun === true, approved: cmd.approved === true, choice: cmd.choice }).then((r) => d.viewerCmdResult?.(cmd.reqId, r));
         return;
       }
       // 3D の命令は 3D 窓へ送られる。2D 窓では受けない。

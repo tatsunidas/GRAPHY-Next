@@ -659,6 +659,7 @@ export interface GraphyDesktop {
       includeLabels?: boolean;
       approved?: boolean;
       dryRun?: boolean;
+      choice?: "shape" | "or" | "none";
       pluginId?: string;
       tool?: string;
     }) => void,

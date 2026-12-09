@@ -60,6 +60,8 @@ export interface MaskReplaceSource {
   suvScale: number;
   /** 画面で値を入れるときの単位。分からなければ空。 */
   unit: string;
+  /** 保存する値（モダリティ値）の単位。分からなければ空。 */
+  storedUnit: string;
   window: { center: number; width: number };
   pixelSpacing: [number, number];
   sliceThickness: number;
@@ -176,6 +178,7 @@ export async function loadMaskReplaceSource(
     : { center: (stats.min + stats.max) / 2, width: Math.max(1e-6, stats.max - stats.min) };
   const units = (first.ds?.string?.("x00541001") as string | undefined)?.trim() ?? "";
   const modality = context.modality.toUpperCase();
+  const storedUnit = modality === "CT" ? "HU" : modality === "PT" ? units : "";
 
   return {
     context,
@@ -186,7 +189,8 @@ export async function loadMaskReplaceSource(
     slices,
     stats,
     suvScale,
-    unit: suvForImageId(ids[0])?.unit ?? (modality === "CT" ? "HU" : modality === "PT" ? units : ""),
+    unit: suvForImageId(ids[0])?.unit ?? storedUnit,
+    storedUnit,
     window,
     pixelSpacing: [Number(plane.rowPixelSpacing), Number(plane.columnPixelSpacing)],
     sliceThickness: Number(plane.sliceThickness) || g.nominalSpacing,

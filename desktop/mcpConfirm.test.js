@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { createDialogQueue, writeConfirmText } = require("./mcpConfirm");
+const { createDialogQueue, writeConfirmText, writeConfirmAnswer } = require("./mcpConfirm");
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
@@ -139,4 +139,27 @@ test("文面: 輪郭化は塗りの名前（1 行にして）と枚数・隠す�
   assert.match(t.detail, /隠します/);
   assert.match(t.detail, /undo_viewer_action/);
   assert.match(writeConfirmText("c", "maskToContour", { mask: "m1" }).detail, /（名前なし）\n塗りのあるスライス: 不明/);
+});
+
+const maskedInfo = { sourceName: "胸部", modality: "CT", seriesName: "胸部 (ROI 外 = -1000 HU)", roiNames: ["肝"], side: "outside", value: -1000, unit: "HU", storedUnit: "HU", calibrated: false, roundedValue: null, errorBound: null, instances: 20, roiSliceCount: 10, roiFirst: 5, roiLast: 15, restCount: 9, gaps: [], emptyShape: [] };
+
+test("画素置換の確認: 欠けが無ければ 2 択、欠けがあれば埋め方のボタン。最後は取り消し", () => {
+  const plain = writeConfirmText("c", "createMaskedSeries", {}, maskedInfo);
+  assert.deepEqual(plain.buttons, ["作成する", "取り消す"]);
+  assert.match(plain.detail, /ROI のあるスライス: 10 枚（#5〜#15）/);
+  assert.match(plain.detail, /元に戻せません/);
+  assert.deepEqual([writeConfirmAnswer(plain, 0), writeConfirmAnswer(plain, 1)], [{ approved: true }, false]);
+
+  const gaps = writeConfirmText("c", "createMaskedSeries", {}, { ...maskedInfo, gaps: [10] });
+  assert.match(gaps.detail, /ROI の無いスライスが 1 枚あります: #10/);
+  assert.equal(gaps.buttons.length, 4);
+  assert.deepEqual([0, 1, 2, 3].map((i) => writeConfirmAnswer(gaps, i)), [{ approved: true, choice: "shape" }, { approved: true, choice: "or" }, { approved: true, choice: "none" }, false]);
+
+  const noShape = writeConfirmText("c", "createMaskedSeries", {}, { ...maskedInfo, gaps: [10], emptyShape: [10] });
+  assert.deepEqual(noShape.choices, ["or", "none"]);
+  assert.equal(noShape.buttons.some((b) => b.startsWith("形状補間")), false);
+  assert.equal(writeConfirmAnswer(noShape, 2), false);
+
+  for (const bad of [undefined, {}, { ...maskedInfo, gaps: "x" }, { ...maskedInfo, side: "both" }, { ...maskedInfo, instances: -1 }]) assert.equal(writeConfirmText("c", "createMaskedSeries", {}, bad), null);
+  assert.deepEqual([writeConfirmAnswer({}, 0), writeConfirmAnswer({}, 1)], [true, false]);
 });

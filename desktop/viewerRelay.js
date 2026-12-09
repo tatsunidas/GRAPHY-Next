@@ -41,6 +41,13 @@ const KINDS_3D = new Set(["get3dState", "cut3d", "undo3d", "reset3d", "list3dSha
 /** 大きなボリュームの切り取りは数秒かかる（512³ の実測 2.5 秒）。余裕を見た暫定値。 */
 const CUT_3D_TIMEOUT_MS = 60000;
 
+/**
+ * 画素置換の派生シリーズは、全スライスの読み込みと保存を待つ（512×512×300 の実測: 事前検査 約 6 秒・作成 約 14 秒。画面の機能では作成 約 45 秒の記録もある）。
+ * 余裕を見た設計上の値で、統計的に導いたものではない。
+ */
+const MASKED_SERIES_TIMEOUT_MS = 300_000;
+const GAP_FILLS = new Set(["shape", "or", "none"]);
+
 /** 表示画像の base64 の上限（desktop/aiGateway.js MAX_IMAGE_BYTES と同じ。1 枚）。 */
 const MAX_CAPTURE_B64 = 8 * 1024 * 1024;
 /** 画像取得は描画の合成を待つので、表示操作より少し長く待つ。暫定値。 */
@@ -72,7 +79,7 @@ const MAX_MEASUREMENTS_BYTES = 20000;
  * 🔴 実行のたびに main が利用者の承認を取る。承認の関門は**ここ（main の描くダイアログ）**で、レンダラが渡す値は信用しない:
  *    承認フラグ `approved` は main が承認後にだけ付け、レンダラが付けてきた値は捨てる。
  */
-const WRITE_ACTIONS = new Set(["clearMeasurements", "createRoi", "createContourRoi", "maskToContour"]);
+const WRITE_ACTIONS = new Set(["clearMeasurements", "createRoi", "createContourRoi", "maskToContour", "createMaskedSeries"]);
 
 /** ジャーナルの上限。1 世代だけ残して上書きする。暫定値（利用実績で見直す）。 */
 const DEFAULT_JOURNAL_MAX_BYTES = 1024 * 1024;
@@ -152,16 +159,22 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
     if (cmd && typeof cmd === "object" && KINDS_3D.has(cmd.kind)) return relayInner(sessionId, cmd, false, CUT_3D_TIMEOUT_MS);
     if (cmd && typeof cmd === "object" && cmd.kind === "action" && WRITE_ACTIONS.has(cmd.id)) {
       // 検証を先に行う: 2D 窓が引数と対象を確かめ（何も実行しない）、通らなければ確認を出さずに返す。
-      const pre = await relayInner(sessionId, cmd, false, timeoutMs, true);
+      const masked = cmd.id === "createMaskedSeries";
+      const wait = masked ? MASKED_SERIES_TIMEOUT_MS : timeoutMs;
+      const pre = await relayInner(sessionId, cmd, false, wait, true);
       if (!pre || pre.ok !== true) {
         const error = typeof (pre && pre.error) === "string" ? pre.error.slice(0, 80) : "no-viewer";
         journal({ sessionId: String(sessionId || "").slice(0, 64), kind: "action", id: cmd.id, params: journalParams(cmd.params), ok: false, error });
         return { ok: false, error };
       }
       let approved = false;
+      let choice;
       try {
         // pre.confirm は 2D 窓の事前検査が返す確認用の値（名前など）。ダイアログにだけ使い、履歴にも結果にも残さない
-        approved = typeof opts.confirm === "function" && (await opts.confirm(cmd.id, pre.confirm)) === true;
+        const answer = typeof opts.confirm === "function" ? await opts.confirm(cmd.id, pre.confirm) : false;
+        approved = answer === true || (masked && !!answer && answer.approved === true);
+        // 欠けの埋め方は、確認の答えからだけ作る（呼び出し側の cmd からは取らない）
+        if (masked && approved && GAP_FILLS.has(answer.choice)) choice = answer.choice;
       } catch {
         approved = false;
       }
@@ -169,7 +182,7 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
         journal({ sessionId: String(sessionId || "").slice(0, 64), kind: "action", id: cmd.id, params: journalParams(cmd.params), ok: false, error: "declined" });
         return { ok: false, error: "declined" };
       }
-      return relayInner(sessionId, cmd, true);
+      return relayInner(sessionId, cmd, true, wait, false, choice);
     }
     return relayInner(sessionId, cmd, false);
   }
@@ -309,7 +322,7 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
     return { ok: true, image };
   }
 
-  function relayInner(sessionId, cmd, approved, timeout = timeoutMs, dryRun = false) {
+  function relayInner(sessionId, cmd, approved, timeout = timeoutMs, dryRun = false, choice = undefined) {
     if (!cmd || typeof cmd !== "object" || !KINDS.has(cmd.kind)) return Promise.resolve({ ok: false, error: "bad-command" });
     if (cmd.kind === "action" && (typeof cmd.id !== "string" || cmd.id.length > 64)) return Promise.resolve({ ok: false, error: "bad-command" });
     const target = resolveTarget(cmd.kind);
@@ -344,7 +357,7 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
         const payload =
           cmd.kind === "pluginTool"
             ? { reqId, kind: cmd.kind, pluginId: cmd.pluginId, tool: cmd.tool, params: cmd.params, approved: approved === true }
-            : { reqId, kind: cmd.kind, id: cmd.id, params: cmd.params, includeLabels: cmd.includeLabels === true, withRoi: cmd.withRoi === true, ...(cmd.crop === true ? { crop: true } : {}), approved: approved === true, ...(dryRun ? { dryRun: true } : {}) };
+            : { reqId, kind: cmd.kind, id: cmd.id, params: cmd.params, includeLabels: cmd.includeLabels === true, withRoi: cmd.withRoi === true, ...(cmd.crop === true ? { crop: true } : {}), approved: approved === true, ...(dryRun ? { dryRun: true } : {}), ...(choice ? { choice } : {}) };
         target.send("graphy:viewer-cmd", payload);
       } catch {
         pending.delete(reqId);
@@ -367,4 +380,4 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
   return { relay, handleResult, pendingCount: () => pending.size };
 }
 
-module.exports = { KINDS_3D, pluginToolTimeoutMs, sanitizeCapturedImage, WRITE_ACTIONS, createRelay, createJournal, journalParams, readJournal, DEFAULT_TIMEOUT_MS };
+module.exports = { MASKED_SERIES_TIMEOUT_MS, KINDS_3D, pluginToolTimeoutMs, sanitizeCapturedImage, WRITE_ACTIONS, createRelay, createJournal, journalParams, readJournal, DEFAULT_TIMEOUT_MS };

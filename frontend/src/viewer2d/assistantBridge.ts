@@ -95,6 +95,8 @@ export interface BridgeCommand {
   crop?: boolean;
   /** main が利用者の承認を取ったあとにだけ付ける。データを変える操作はこれが無いと実行しない。 */
   approved?: boolean;
+  /** createMaskedSeries の欠けの埋め方。main が利用者の確認の答えから付ける。 */
+  choice?: "shape" | "or" | "none";
   /** main が確認の前に付ける。検証（引数・対象）だけして何も実行しない。write 操作にだけ使える。 */
   dryRun?: boolean;
 }
@@ -231,6 +233,7 @@ export function executeCommand(deps: BridgeDeps, cmd: BridgeCommand): ActionResu
   if (cmd.id === GET_STATE_TOOL) return { ok: false, error: "unknown-action" };
   const v = validateAction(cmd.id, cmd.params);
   if (!v.ok) return v;
+  if (cmd.id === "createMaskedSeries") return { ok: false, error: "bad-command" }; // 非同期。mcpMaskReplace.ts が実行する
   if (cmd.dryRun === true) {
     if (!isWriteAction(cmd.id)) return { ok: false, error: "bad-command" };
     if (cmd.id === "maskToContour") {

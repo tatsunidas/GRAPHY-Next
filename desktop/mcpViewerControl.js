@@ -2,9 +2,9 @@
 // 設計: roadmap fw/mcp-server-design.md §6（段 4c-1・4c-2a）。electron に依存しない純モジュール（`node --test` で検査する）。
 //
 // 🔴 履歴（逆操作）は main だけが持つ。クライアントへは `inverse` を返さない（偽の逆操作を送らせない）。undo は履歴の逆操作だけを再実行する。
-// 🔴 操作できる id は `mcpTools.VIEWER_ACTIONS`（表示の 11 種）と、allowViewerEdit のときだけ `VIEWER_WRITE_ACTIONS`（ROI の作成・計測の全削除。
+// 🔴 操作できる id は `mcpTools.VIEWER_ACTIONS`（表示の 11 種）と、allowViewerEdit のときだけ `VIEWER_WRITE_ACTIONS`（ROI の作成・派生シリーズの作成・計測の全削除。
 //    **実行のたびに利用者へ確認**する）。履歴の逆操作の id もここで再び絞る（表示の 11 種と、ROI を消す removeAssistantRoi だけ。ツールとしては呼べない）。
-// 🔴 計測の全削除（clearMeasurements）は元に戻せない。履歴に積まず、結果に irreversible を付ける。
+// 🔴 計測の全削除（clearMeasurements）と派生シリーズの作成は元に戻せない。履歴に積まず、結果に irreversible を付ける。
 // 🔴 窓からの失敗は、符号の許可リストだけ素通しする（`exec-failed:<例外の文>` など本文を含み得るものは viewer-failed に丸める）。
 // 2D 窓は毎回 validateAction で再検証する（ここの検査は二重の備え）。
 const { VIEWER_ACTIONS, VIEWER_WRITE_ACTIONS, UNDO_ONLY_ACTIONS } = require("./mcpTools");
@@ -18,11 +18,38 @@ const RATE = { max: 20, windowMs: 10_000 };
 
 /** 2D 窓の ROI の作成の失敗の理由（frontend/src/viewer/roiCreate.ts の CreateRoiFailure。固定）。 */
 const ROI_REASONS = "bad-request|off-slice|no-geometry|too-large|no-image|thick-slab|reformat|self-intersecting|degenerate|bad-axes|failed";
-const SAFE_ERROR = new RegExp(`^(no-viewer|timeout|declined|no-tile|unknown-preset|not-removable|capture-failed|no-selected-roi|roi-not-visible|mask-not-found|mask-ambiguous|mask-empty|point-not-found|point-ambiguous|no-volume|preset-not-found|preset-ambiguous|busy|slice-locked|reformat-unavailable|plugin-error|effect-violation|unknown-tool|bad-command|bad-result|roi-(${ROI_REASONS})|(bad-param|out-of-range|missing-param|unknown-param|degenerate|self-intersecting):[A-Za-z]{1,24})$`);
+const SAFE_ERROR = new RegExp(`^(no-viewer|timeout|declined|no-tile|unknown-preset|not-removable|capture-failed|no-selected-roi|roi-not-visible|mask-not-found|mask-ambiguous|mask-empty|point-not-found|point-ambiguous|no-volume|preset-not-found|preset-ambiguous|busy|slice-locked|reformat-unavailable|plugin-error|effect-violation|unknown-tool|bad-command|bad-result|roi-(${ROI_REASONS})|replace-(modality|color|other-stack|not-area|empty|geometry|load|not-here|thickSlab|reformat|mode)|value-(not-a-number|integer-range)|fill-required|selection-changed|save-failed|(bad-param|out-of-range|missing-param|unknown-param|degenerate|self-intersecting):[A-Za-z]{1,24})$`);
 /** main 自身が返す符号（履歴の空・連打）。窓の本文ではない。 */
 const OWN_ERRORS = new Set(["rate-limited", "nothing-to-undo", "edit-disabled"]);
 /** クライアントへ返してよい失敗の符号（許可リスト）。それ以外は viewer-failed。mcpBridge も使う。 */
 const safeError = (e) => (typeof e === "string" && (SAFE_ERROR.test(e) || OWN_ERRORS.has(e)) ? e : "viewer-failed");
+
+/** DICOM の UID の形。本体が作るシリーズは `2.25.<数>`（区切りが 2 つ）なので、区切りの数は問わない。 */
+const DICOM_UID_RE = /^[0-9]+(\.[0-9]+)+$/;
+
+/** 画素置換の結果は、項目ごとに型を確かめて写す。形が違えば null。 */
+function maskedResult(m) {
+  const uid = (v) => typeof v === "string" && v.length <= 64 && DICOM_UID_RE.test(v);
+  const count = (v) => Number.isInteger(v) && v >= 0;
+  if (!m || !uid(m.studyUid) || !uid(m.seriesUid) || !["instances", "roiSlices", "gapSlices"].every((k) => count(m[k]))) return null;
+  if (!["inside", "outside"].includes(m.side) || ![null, "shape", "or", "none"].includes(m.gapFill) || !Number.isFinite(m.storedValue)) return null;
+  const text = (v) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 80) : "");
+  return {
+    studyUid: m.studyUid,
+    seriesUid: m.seriesUid,
+    instances: m.instances,
+    roiSlices: m.roiSlices,
+    gapSlices: m.gapSlices,
+    gapFill: m.gapFill,
+    side: m.side,
+    storedValue: m.storedValue,
+    unit: typeof m.unit === "string" && /^[A-Za-z0-9]{0,16}$/.test(m.unit) ? m.unit : "",
+    exact: m.exact === true,
+    ...(Number.isFinite(m.errorBound) ? { errorBound: m.errorBound } : {}),
+    seriesDescription: text(m.seriesDescription),
+    roiNames: (Array.isArray(m.roiNames) ? m.roiNames : []).slice(0, 32).map(text),
+  };
+}
 
 /**
  * @param {object} o
@@ -97,6 +124,10 @@ function createViewerControl({ relay, now = Date.now, maxHistory = MAX_HISTORY, 
     if (!r || r.ok !== true) {
       if (r && r.error === "no-viewer") history.delete(client); // 窓が閉じた。履歴は今の画面と合わない
       return { ok: false, error: safeError(r && r.error) };
+    }
+    if (desc.id === "createMaskedSeries") {
+      const masked = maskedResult(r.masked);
+      return masked ? { ok: true, control: { ...masked, applied: desc.id, undoDepth: stack.length, irreversible: true } } : { ok: false, error: "viewer-failed" };
     }
     if (desc.id === "clearMeasurements") return { ok: true, control: { applied: desc.id, undoDepth: stack.length, irreversible: true } };
     const inv = cleanInverse(r.inverse);

@@ -46,6 +46,61 @@ const mm = (v) => `${Number(v).toFixed(1)} mm`;
 
 const SELF_REPORTED = "クライアント名は相手の自己申告で、確認できません。";
 
+const SLICE_LIST_MAX = 40;
+const sliceList = (list) => {
+  const shown = list.slice(0, SLICE_LIST_MAX).map((n) => `#${n}`).join(" ");
+  return list.length > SLICE_LIST_MAX ? `${shown} ほか ${list.length - SLICE_LIST_MAX} 枚` : shown;
+};
+const sliceNumbers = (v) => (Array.isArray(v) && v.every((n) => Number.isInteger(n) && n > 0) ? v : null);
+const FILL_BUTTONS = [["shape", "形状補間で埋めて作成"], ["or", "前後の和（OR）で埋めて作成"], ["none", "埋めずに作成"]];
+
+/**
+ * ROI の画素置換（派生シリーズの作成）の確認。値は 2D 窓の事前検査の結果。欠けがあれば、埋め方はここで選んだボタンだけで決まる。
+ * 内容が読めなければ null（確認を出さずに取り消し）。
+ */
+function maskedSeriesConfirmText(who, info) {
+  const gaps = sliceNumbers(info && info.gaps);
+  const emptyShape = sliceNumbers(info && info.emptyShape);
+  if (!gaps || !emptyShape || !["inside", "outside"].includes(info.side) || !Number.isFinite(info.value)) return null;
+  if (!["instances", "roiSliceCount", "roiFirst", "roiLast", "restCount"].every((k) => Number.isInteger(info[k]) && info[k] >= 0)) return null;
+  const unit = oneLine(info.unit, 16);
+  const withUnit = (v) => (unit ? `${v} ${unit}` : String(v));
+  const side = info.side === "outside" ? "外側" : "内側";
+  const lines = [
+    `元のシリーズ: ${oneLine(info.sourceName, 80) || "（名前なし）"}（${oneLine(info.modality, 16)}・${info.instances} 枚）`,
+    `ROI: ${(Array.isArray(info.roiNames) ? info.roiNames : []).slice(0, 8).map((n) => oneLine(n, 40)).join(" + ")}`,
+    `置き換える側: ROI の${side}`,
+    `置換値: ${withUnit(info.value)}`,
+  ];
+  if (Number.isFinite(info.roundedValue)) lines.push(`保存する単位に丸めるため、値は ${withUnit(info.roundedValue)} になります。`);
+  if (info.calibrated === true) lines.push(`保存するのは元の単位（${oneLine(info.storedUnit, 16) || "不明"}）の値です。`);
+  if (Number.isFinite(info.errorBound)) lines.push(`値を量子化して保存します（誤差は最大 ${withUnit(info.errorBound)}）。`);
+  lines.push(`ROI のあるスライス: ${info.roiSliceCount} 枚（#${info.roiFirst}〜#${info.roiLast}）`);
+  lines.push(`その他のスライス: ${info.restCount} 枚（${info.side === "outside" ? "全体が置換値になります" : "元のままです"}）`);
+  const fills = gaps.length ? FILL_BUTTONS.filter(([id]) => id !== "shape" || emptyShape.length === 0) : [];
+  if (gaps.length) {
+    lines.push(`ROI の範囲内に、ROI の無いスライスが ${gaps.length} 枚あります: ${sliceList(gaps)}`);
+    lines.push("埋め方をボタンで選んでください。埋めた形を見るには［取り消す］を選び、ROI マネージャの［画素置換…］を使います。");
+    if (emptyShape.length) lines.push(`形状補間は使えません（形が空になるスライス: ${sliceList(emptyShape)}）。`);
+  }
+  lines.push(`作るシリーズ: ${oneLine(info.seriesName, 64)}（同じ検査）`);
+  lines.push("", "元の画像と ROI は変えません。作ったシリーズは元に戻せません（不要ならデータベースから削除してください）。", `${SELF_REPORTED}作成しますか？`);
+  return {
+    message: `${who}が、ROI の${side}の画素値を置き換えた新しいシリーズを作ります。`,
+    detail: lines.join("\n"),
+    buttons: [...(gaps.length ? fills.map(([, label]) => label) : ["作成する"]), "取り消す"],
+    choices: fills.map(([id]) => id),
+  };
+}
+
+/** 押されたボタン → relay への答え。最後のボタンは取り消し。 */
+function writeConfirmAnswer(text, response) {
+  const n = text.buttons ? text.buttons.length : 2;
+  if (!Number.isInteger(response) || response < 0 || response >= n - 1) return false;
+  if (!text.choices) return true;
+  return text.choices.length ? { approved: true, choice: text.choices[response] } : { approved: true };
+}
+
 /** write（ROI の作成・計測の全削除）を実行する前の確認の文面。値は 2D 窓の検査（dryRun）を通った引数だけが来る。 */
 function writeConfirmText(client, id, params = {}, info = {}) {
   const who = `外部 AI クライアント「${oneLine(client, 64)}」`;
@@ -55,6 +110,7 @@ function writeConfirmText(client, id, params = {}, info = {}) {
       detail: `元に戻せません。ロックされた計測は残ります。\n対象: 2D ビューアで選んでいるタイル\n\n${SELF_REPORTED}実行しますか？`,
     };
   }
+  if (id === "createMaskedSeries") return maskedSeriesConfirmText(who, info);
   if (id === "maskToContour") {
     const slices = Number.isInteger(info.slices) ? `${info.slices} 枚` : "不明";
     return {
@@ -115,7 +171,7 @@ function pluginExposeConfirmText(pluginId, entries) {
   const hasWrite = mine.some((e) => e.effect === "write");
   return {
     message: `外部 AI クライアントへ、プラグイン「${name}」のツールを公開します。`,
-    detail: `公開されるツール:\n${list || "（ツールが見つかりません）"}\n\nプラグインのコードは、2D ビューアの中で動き、画像の画素や患者に関わる値に触れ得ます。結果は、最初に返すとき、内容を示して確認します。${hasWrite ? "\nデータを変更するツールは、さらに「ROI の作成・計測の全削除を許可する」がオンのときだけ使え、実行のたびに確認します。" : ""}`,
+    detail: `公開されるツール:\n${list || "（ツールが見つかりません）"}\n\nプラグインのコードは、2D ビューアの中で動き、画像の画素や患者に関わる値に触れ得ます。結果は、最初に返すとき、内容を示して確認します。${hasWrite ? "\nデータを変更するツールは、さらに「ROI・派生シリーズの作成と計測の全削除を許可する」がオンのときだけ使え、実行のたびに確認します。" : ""}`,
   };
 }
 
@@ -134,4 +190,4 @@ function captureConfirmText(client, image = {}) {
   };
 }
 
-module.exports = { createDialogQueue, writeConfirmText, captureConfirmText, pluginWriteConfirmText, pluginSendConfirmText, pluginExposeConfirmText, CONFIRM_TIMEOUT_MS };
+module.exports = { createDialogQueue, writeConfirmText, writeConfirmAnswer, captureConfirmText, pluginWriteConfirmText, pluginSendConfirmText, pluginExposeConfirmText, CONFIRM_TIMEOUT_MS };

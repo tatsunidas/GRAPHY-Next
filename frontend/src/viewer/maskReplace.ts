@@ -260,6 +260,18 @@ export function buildMaskedRequest(input: MaskedSeriesInput) {
   };
 }
 
+/** 派生シリーズの既定の名前（SeriesDescription は 64 文字まで）。 */
+export function maskedSeriesName(
+  description: string,
+  side: ReplaceSide,
+  valueText: string,
+  unit: string,
+  t: (key: string, vars: { value: string }) => string,
+): string {
+  const value = unit ? `${valueText} ${unit}` : valueText;
+  return `${description} (${t(`roiMgr.replace.name.${side}`, { value })})`.trim().slice(0, 64);
+}
+
 /** DerivationDescription（英文）。 */
 export function maskDerivationText(o: {
   side: ReplaceSide;

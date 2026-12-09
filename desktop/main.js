@@ -743,7 +743,7 @@ const { createMcpPrefs, confirmationsFor, pluginAdditions } = require("./mcpPref
 const { createMcpAudit } = require("./mcpAudit");
 const { createMcpBridge } = require("./mcpBridge");
 const { createViewerControl } = require("./mcpViewerControl");
-const { createDialogQueue, writeConfirmText, captureConfirmText, pluginWriteConfirmText, pluginSendConfirmText, pluginExposeConfirmText, CONFIRM_TIMEOUT_MS } = require("./mcpConfirm");
+const { createDialogQueue, writeConfirmText, writeConfirmAnswer, captureConfirmText, pluginWriteConfirmText, pluginSendConfirmText, pluginExposeConfirmText, CONFIRM_TIMEOUT_MS } = require("./mcpConfirm");
 let mcpPrefsStore = null;
 let mcpBridgeInst = null;
 function mcpPrefs() {
@@ -766,7 +766,7 @@ const MCP_ENABLE_TEXT = {
   },
   allowViewerControl: {
     message: "AI クライアントが、2D ビューアの表示（窓幅・窓位・スライス・向き・レイアウト・ツール）を操作できるようにします。",
-    detail: "いま見ている画面が動きます（対象は、2D ビューアで選んでいるタイル）。元に戻せる操作だけです。ROI の作成・削除は、別の許可（「ROI の作成・計測の全削除を許可する」）が要ります。AI クライアントの「元に戻す」で、行った操作を 1 つずつ戻せます。",
+    detail: "いま見ている画面が動きます（対象は、2D ビューアで選んでいるタイル）。元に戻せる操作だけです。ROI の作成・削除は、別の許可（「ROI・派生シリーズの作成と計測の全削除を許可する」）が要ります。AI クライアントの「元に戻す」で、行った操作を 1 つずつ戻せます。",
   },
   allowViewerCapture: {
     message: "AI クライアントが、2D ビューアの表示中の画像（画素）を受け取れるようにします。",
@@ -777,8 +777,8 @@ const MCP_ENABLE_TEXT = {
     detail: "別の PC の GRAPHY-Next へ移行するための操作です。依頼のたびに、アプリが内容を示して確認し（答えなければ取り消し）、フォルダはあなたが選びます。AI クライアントへフォルダの場所は伝えません。書き出す DICOM には患者情報が含まれ、書き出し先は暗号化されません。移し元のデータは消しません。取り込みは、今の DB のデータを上書きしません。",
   },
   allowViewerEdit: {
-    message: "AI クライアントが、2D ビューアに ROI を作成し（塗りの輪郭化を含む）、計測をすべて削除できるようにします。",
-    detail: "データ（ROI・計測）を変える操作です。実行のたびに、アプリが内容を示して確認します（答えなければ取り消し）。ROI の作成と塗りの輪郭化は、AI クライアントの「元に戻す」で追加した ROI だけ消せます。計測の全削除は元に戻せません（ロックされた計測は残ります）。",
+    message: "AI クライアントが、2D ビューアに ROI を作成し（塗りの輪郭化を含む）、ROI の内外の画素値を置き換えた新しいシリーズを作り、計測をすべて削除できるようにします。",
+    detail: "データ（ROI・計測・シリーズ）を変える操作です。実行のたびに、アプリが内容を示して確認します（答えなければ取り消し）。ROI の作成と塗りの輪郭化は、AI クライアントの「元に戻す」で追加した ROI だけ消せます。計測の全削除は元に戻せません（ロックされた計測は残ります）。作った派生シリーズは「元に戻す」では消えません（元の画像は変えません）。",
   },
 };
 
@@ -820,7 +820,7 @@ async function mcpConfirmClient(client) {
     cancelId: 1,
     title: "外部 AI クライアントの接続",
     message: `外部 AI クライアント「${client}」が、GRAPHY-Next への接続を求めています。`,
-    detail: `クライアント名は相手の自己申告で、確認できません。心当たりがなければ［拒否］を選んでください（拒否すると、アプリを再起動するまで受け付けません）。\n現在の設定: 患者情報 = ${p.includePhi ? "返す" : "伏せる"} ／ 解析の実行 = ${p.allowAnalysis ? "許可" : "許可しない"} ／ 2D ビューアの表示操作 = ${p.allowViewerControl ? "許可" : "許可しない"} ／ ROI の作成・計測の全削除 = ${p.allowViewerEdit ? "許可（実行のたびに確認）" : "許可しない"} ／ 画像（画素）を返す = ${p.allowViewerCapture ? "許可（実行のたびに確認）" : "許可しない"} ／ 検査のコピー・荷物の取り込み = ${p.allowDbTransfer ? "依頼を許可（実行のたびに確認）" : "許可しない"}`,
+    detail: `クライアント名は相手の自己申告で、確認できません。心当たりがなければ［拒否］を選んでください（拒否すると、アプリを再起動するまで受け付けません）。\n現在の設定: 患者情報 = ${p.includePhi ? "返す" : "伏せる"} ／ 解析の実行 = ${p.allowAnalysis ? "許可" : "許可しない"} ／ 2D ビューアの表示操作 = ${p.allowViewerControl ? "許可" : "許可しない"} ／ ROI・派生シリーズの作成と計測の全削除 = ${p.allowViewerEdit ? "許可（実行のたびに確認）" : "許可しない"} ／ 画像（画素）を返す = ${p.allowViewerCapture ? "許可（実行のたびに確認）" : "許可しない"} ／ 検査のコピー・荷物の取り込み = ${p.allowDbTransfer ? "依頼を許可（実行のたびに確認）" : "許可しない"}`,
   });
   return r.response === 0;
 }
@@ -845,16 +845,17 @@ async function mcpConfirmMeasurements(client, preview, kind) {
 async function mcpConfirmViewerWrite(client, id, params, info) {
   const t = writeConfirmText(client, id, params, info);
   if (!t) return false;
+  const buttons = t.buttons ?? [id === "clearMeasurements" ? "削除する" : id === "maskToContour" ? "実行する" : "追加する", "取り消す"];
   const r = await mcpDialogs.ask({
     type: "warning",
-    buttons: [id === "clearMeasurements" ? "削除する" : id === "maskToContour" ? "実行する" : "追加する", "取り消す"],
-    defaultId: 1,
-    cancelId: 1,
+    buttons,
+    defaultId: buttons.length - 1,
+    cancelId: buttons.length - 1,
     title: "外部 AI クライアントの操作の確認",
     message: t.message,
     detail: t.detail,
   }, { timeoutMs: CONFIRM_TIMEOUT_MS });
-  return r.response === 0;
+  return writeConfirmAnswer(t, r.response);
 }
 
 // 2D ビューアの表示中の画像（画素）を外部 AI クライアントへ返す前の確認（**実行のたびに**。サムネイルつき）。焼き込みの患者情報は検出できないので、

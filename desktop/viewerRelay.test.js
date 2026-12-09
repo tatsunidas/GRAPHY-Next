@@ -3,7 +3,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { WRITE_ACTIONS, createRelay, createJournal, journalParams, readJournal } = require("./viewerRelay");
+const { WRITE_ACTIONS, createRelay, createJournal, journalParams, readJournal, MASKED_SERIES_TIMEOUT_MS, DEFAULT_TIMEOUT_MS } = require("./viewerRelay");
 
 function fakeTarget() {
   const sent = [];
@@ -506,4 +506,47 @@ test("3D の命令は kind で選んだ窓へ送る", async () => {
   assert.deepEqual(sent.three[0].params, { axis: "SI" });
   relay.handleResult(three, "r1", { ok: true, data: {} });
   assert.deepEqual(await done, { ok: true, data: {} });
+});
+
+test("createMaskedSeries: 埋め方は確認の答えからだけ payload に載る。cmd の choice は捨てる", async () => {
+  const run = async (answer, cmdExtra = {}) => {
+    const sent = [];
+    let relay;
+    const target = {
+      isDestroyed: () => false,
+      send: (_ch, p) => {
+        sent.push(p);
+        queueMicrotask(() => relay.handleResult(target, p.reqId, p.dryRun ? { ok: true, confirm: { gaps: [2] } } : { ok: true }));
+      },
+    };
+    relay = createRelay({ resolveTarget: () => target });
+    const r = await relay.relay("s", { kind: "action", id: "createMaskedSeries", params: { side: "outside", value: 0 }, ...cmdExtra }, answer === undefined ? {} : { confirm: async () => answer });
+    return { r, sent };
+  };
+  const ok = await run({ approved: true, choice: "or" });
+  assert.equal(ok.r.ok, true);
+  assert.deepEqual(ok.sent.map((p) => [p.dryRun === true, p.approved, p.choice]), [[true, false, undefined], [false, true, "or"]]);
+  const forged = await run(true, { choice: "shape", approved: true });
+  assert.deepEqual(forged.sent.map((p) => [p.approved, "choice" in p]), [[false, false], [true, false]]);
+  assert.equal((await run({ approved: true, choice: "x" })).sent[1].choice, undefined);
+  for (const answer of [false, undefined, { choice: "or" }]) {
+    const no = await run(answer);
+    assert.deepEqual([no.r.error, no.sent.length], ["declined", 1]);
+  }
+});
+
+test("createMaskedSeries: 事前検査と本実行は 5 分まで待つ", async () => {
+  const delays = [];
+  const real = global.setTimeout;
+  let relay;
+  const target = { isDestroyed: () => false, send: (_ch, p) => queueMicrotask(() => relay.handleResult(target, p.reqId, { ok: true })) };
+  relay = createRelay({ resolveTarget: () => target });
+  global.setTimeout = (fn, ms) => (delays.push(ms), real(fn, ms));
+  try {
+    await relay.relay("s", { kind: "action", id: "createMaskedSeries", params: {} }, { confirm: async () => true });
+    await relay.relay("s", { kind: "action", id: "createRoi", params: {} }, { confirm: async () => true });
+  } finally {
+    global.setTimeout = real;
+  }
+  assert.deepEqual(delays, [MASKED_SERIES_TIMEOUT_MS, MASKED_SERIES_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, DEFAULT_TIMEOUT_MS]);
 });

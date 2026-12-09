@@ -17,6 +17,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import type { Page } from "@playwright/test";
 
 import { DesktopDriver } from "../driver/desktopDriver.js";
 import { resetDb } from "../backend/dbReset.js";
@@ -28,6 +29,7 @@ const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "mcp-phi-sweep");
 const SAMPLE = process.argv[2] ?? path.join(os.homedir(), "graphy-demo-samples", "HCC_001");
 
 const failures: string[] = [];
+const unmet: string[] = [];
 let passed = 0;
 function check(cond: boolean, label: string, detail?: unknown): void {
   if (cond) {
@@ -141,6 +143,43 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
   return out;
 }
 
+/** 2D ビューアで CT を開き、SEG を読み込んで塗りの ROI を 1 つ選ぶ。できなければ null。 */
+async function openViewerWithSeg(d: DesktopDriver): Promise<Page | null> {
+  const main = d.page;
+  await main.evaluate("localStorage.setItem('graphy.locale', 'ja')");
+  await main.reload();
+  await main.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });
+  await main.waitForTimeout(1500);
+  const later = main.getByRole("button", { name: /^(後で|Later)$/ });
+  if (await later.isVisible().catch(() => false)) await later.click();
+  main.on("dialog", (x) => void x.accept().catch(() => {}));
+  await main.getByTestId("search-allperiod-chip").click();
+  await main.getByTestId("search-submit-button").click();
+  await main.locator('[data-testid^="study-row-"]').first().click({ timeout: 20_000 });
+  const cts = main.locator('[data-testid^="series-row-"]');
+  await cts.first().waitFor({ timeout: 20_000 });
+  for (let i = 0; i < (await cts.count()); i++) {
+    await cts.nth(i).click();
+    const v = await d.waitForNewPage(() => main.getByTestId("viewer2d-toolbar-button").click(), (u) => u.includes("2dviewer"));
+    v.on("dialog", (x) => void x.accept().catch(() => {}));
+    await v.getByTestId("series-viewer-root").first().waitFor({ state: "visible", timeout: 30_000 });
+    await v.waitForTimeout(5000);
+    await v.getByTestId("viewer2d-menu-roiTools").click();
+    await v.getByRole("button", { name: /ROI マネージャ/ }).first().click();
+    await v.waitForTimeout(1500);
+    await v.getByRole("button", { name: /SEG\s*⬆/ }).first().click();
+    const row = v.locator('[data-testid="roi-row"][data-kind="painted"]').first();
+    if (await row.waitFor({ timeout: 60_000 }).then(() => true, () => false)) {
+      await v.waitForTimeout(3000);
+      await row.getByTestId("roi-row-select").check();
+      await v.screenshot({ path: path.join(OUT_DIR, "seg-selected.png") });
+      return v;
+    }
+    await v.close();
+  }
+  return null;
+}
+
 function rawRequest(port: number, opts: { method?: string; path?: string; headers?: Record<string, string>; body?: string }): Promise<number> {
   return new Promise((resolve) => {
     const req = http.request({ host: "127.0.0.1", port, method: opts.method ?? "GET", path: opts.path ?? "/v1/tools", headers: opts.headers }, (res) => {
@@ -215,6 +254,24 @@ async function main(): Promise<void> {
     const tagsOff = off.find((c) => c.tool === "get_tags");
     check(!!tagsOff && !/\\"?(0010|00100010)/.test(tagsOff.text) && !/PatientName/i.test(tagsOff.text), "オフのタグに患者情報のタグが無い");
 
+    console.log("\n[3b] 画素置換（2D ビューアで塗りを選んだ状態）");
+    fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled: true, includePhi: false, allowAnalysis: true, allowViewerControl: true, allowViewerEdit: true }));
+    if (!(await openViewerWithSeg(d))) {
+      unmet.push("画素置換: SEG を表示中の CT に読み込めず、create_masked_series を掃引できていない");
+    } else {
+      const hidden = await mcp.call("create_masked_series", { side: "outside", value: -1000 }, 400_000);
+      check(!hidden.isError && /"series":"se_/.test(hidden.text), "オフ: 画素置換が成功し、札が返る", hidden.text.slice(0, 80));
+      const read = (f: string) => fs.readFileSync(path.join(userData, f), "utf8");
+      const seen = [hidden.text, read("mcp-audit.jsonl"), read("assistant-journal.jsonl"), mcp.stderr].join("\n");
+      const leaked = [...truth.entries()].filter(([, v]) => seen.includes(v)).map(([k]) => k);
+      check(leaked.length === 0, "オフ: 応答・監査・履歴・stderr に真値が 0 件", leaked);
+      fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled: true, includePhi: true, allowAnalysis: true, allowViewerControl: true, allowViewerEdit: true }));
+      const shown = await mcp.call("create_masked_series", { side: "outside", value: -1000 }, 400_000);
+      const out = [...truth.entries()].filter(([, v]) => shown.text.includes(v)).map(([k]) => k);
+      check(!shown.isError && /"seriesDescription"/.test(shown.text) && out.length > 0, "オン: 説明と真値が出る（検査が空振りでない）", out);
+    }
+    prefs(false);
+
     console.log("\n[4] 受け口と中継の拒否（実 Electron）");
     const tok = (JSON.parse(fs.readFileSync(endpoint, "utf8")) as { port: number; token: string });
     const H = (extra: Record<string, string> = {}) => ({ authorization: `Bearer ${tok.token}`, "x-graphy-mcp-client": "claude-phi-sweep", ...extra });
@@ -241,7 +298,8 @@ async function main(): Promise<void> {
     if (albumId !== null) await fetch(`${base}/api/albums/${albumId}`, { method: "DELETE" }).catch(() => {});
     await d.stop();
   }
-  console.log(`\n=== ${passed} 件合格 / ${failures.length} 件失敗 ===`);
+  console.log(`\n=== ${passed} 件合格 / ${failures.length} 件失敗 / ${unmet.length} 件未達 ===`);
+  for (const u of unmet) console.log(`  - 未達: ${u}`);
   if (failures.length) {
     for (const f of failures) console.log(`  - ${f}`);
     process.exit(1);

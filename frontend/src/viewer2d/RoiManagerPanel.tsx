@@ -46,6 +46,8 @@ import { emitDbChanged } from "../dbEvents";
 import { combineRois, splitMask, roiToMask, withTempMask, isAreaRoi, resolveRoiStack, type BoolOp, type RoiOperand, type SplitConnectivity } from "../viewer/roiBooleanOps";
 import { MorphologyDialog } from "./MorphologyDialog";
 import { MaskReplaceDialog } from "./MaskReplaceDialog";
+import { replaceTargets, segFilterOf } from "./replaceTargets";
+import { setRoiSelection } from "./roiSelectionStore";
 import type { MaskReplaceContext, ReplaceRoi } from "../viewer/maskReplaceSource";
 import type { MorphOperand } from "../viewer/roiMorphology";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
@@ -97,11 +99,6 @@ function hexToRgb(hex: string): string {
   const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
   if (!m) return "rgb(255,255,0)";
   return `rgb(${parseInt(m[1], 16)},${parseInt(m[2], 16)},${parseInt(m[3], 16)})`;
-}
-
-/** 塗りの ROI の統計・演算が対象にする segment。segment が 1 つだけなら行＝マスク全体（従来どおり非ゼロすべて）。 */
-function segFilterOf(r: Pick<PaintedRoiRow, "single" | "segIndex">): number | undefined {
-  return r.single ? undefined : r.segIndex;
 }
 
 /** scope メタ → 表示文字列（1 始まり）。 */
@@ -422,11 +419,13 @@ export function RoiManagerPanel({
   );
   // 形の行は注釈の選択（画像上・Ctrl+クリック・描画直後と同じ）、塗り ROI は行のチェックで選ぶ。
   const selectedRows = model.rois.filter((r) => (r.rowKind === "shape" ? selUids.has(r.uid) : selected.has(r.key)) && r.rowKind !== "sphere");
-  const operands: RoiOperand[] = selectedRows.map((r) =>
-    r.rowKind === "painted" ? { kind: "painted", maskId: r.maskId, segIndex: segFilterOf(r) } : { kind: "shape", uid: (r as { uid: string }).uid },
-  );
+  const targets = replaceTargets(selectedRows, (uid) => getRoiMaskMeta(uid)?.label);
+  const operands: RoiOperand[] = targets.rois.map((r) => r.operand);
   const [replace, setReplace] = useState<{ context: MaskReplaceContext; rois: ReplaceRoi[] } | null>(null);
-  const canReplace = selectedRows.length > 0 && selectedRows.every((r) => r.rowKind === "painted" || (r.rowKind === "shape" && r.kind === "area"));
+  const canReplace = targets.canReplace;
+  // 塗りの ROI の選択はこの部品の中にしか無いので、外部からの画素置換が読めるように置く。
+  useEffect(() => setRoiSelection(targets));
+  useEffect(() => () => setRoiSelection(null), []);
   const openReplace = () => {
     if (!onMaskReplaceContext) return;
     const res = onMaskReplaceContext(operands);
@@ -434,11 +433,7 @@ export function RoiManagerPanel({
       window.alert(t(`roiMgr.replace.refuse.${res.reason}`));
       return;
     }
-    const rois = selectedRows.map((r, i) => ({
-      operand: operands[i],
-      name: r.rowKind === "painted" ? r.name : getRoiMaskMeta((r as { uid: string }).uid)?.label || (r as { tool: string }).tool,
-    }));
-    setReplace({ context: res.context, rois });
+    setReplace({ context: res.context, rois: targets.rois });
   };
   // 整形: 画素置換と同じく、塗りと面の図形（開いた線・点・球は不可）を 1 件以上。
   const openMorph = () => {

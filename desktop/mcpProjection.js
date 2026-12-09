@@ -8,6 +8,8 @@
 const crypto = require("node:crypto");
 
 const UID_RE = /^[0-9]+(\.[0-9]+){3,}$/;
+/** 本体が作る派生シリーズの UID（`2.25.<数>`）。区切りが 2 つなので UID_RE に合わない。 */
+const UUID_UID_RE = /^2\.25\.[0-9]+$/;
 const MAX_STRING = 512;
 const MAX_DEPTH = 8;
 const PREFIX = { study: "st", series: "se", instance: "so", uid: "ui" };
@@ -54,7 +56,7 @@ function createProjector({ includePhi, key = crypto.randomBytes(32) }) {
   /** クライアントから来た値を生の UID に戻す。解決できなければ null。 */
   function resolve(kind, v) {
     if (typeof v !== "string") return null;
-    if (phi) return UID_RE.test(v) && v.length <= 64 ? v : null;
+    if (phi) return (UID_RE.test(v) || UUID_UID_RE.test(v)) && v.length <= 64 ? v : null;
     return toUid.get(v) ?? null;
   }
 

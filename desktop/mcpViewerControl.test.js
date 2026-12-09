@@ -216,3 +216,29 @@ test("3D の切り取り: 数値だけを返し、失敗の符号は許可リス
   for (let i = 0; i < RATE.max; i++) await c.run3d("b", { kind: "reset3d" });
   assert.deepEqual(await c.run3d("b", { kind: "reset3d" }), { ok: false, error: "rate-limited" });
 });
+
+test("画素置換: 確認の答えを中継へ渡し、結果は項目を検査して返す。履歴に積まない", async () => {
+  const masked = { studyUid: "1.2.3.4", seriesUid: "2.25.123456789012345678901234567890", instances: 4, roiSlices: 1, gapSlices: 0, gapFill: null, side: "outside", storedValue: -1000, unit: "HU", exact: true, seriesDescription: "d", roiNames: ["r"], extra: "SECRET" };
+  let result = masked;
+  let answered;
+  const c = createViewerControl({
+    relay: async (_sid, _cmd, opts) => {
+      answered = await opts.confirm("createMaskedSeries", { gaps: [] });
+      return { ok: true, masked: result };
+    },
+  });
+  const desc = { kind: "action", id: "createMaskedSeries", params: { side: "outside", value: -1000 } };
+  assert.equal((await c.run("a", desc, {})).error, "edit-disabled");
+  const r = await c.run("a", desc, { allowEdit: true, confirm: async () => ({ approved: true, choice: "or" }) });
+  assert.deepEqual(answered, { approved: true, choice: "or" });
+  assert.equal(r.control.irreversible, true);
+  assert.equal(r.control.undoDepth, 0);
+  assert.equal("extra" in r.control, false);
+  result = { ...masked, seriesUid: "SECRET" };
+  assert.equal((await c.run("a", desc, { allowEdit: true, confirm: async () => true })).error, "viewer-failed");
+});
+
+test("画素置換の失敗の符号は素通しし、本文は丸める", () => {
+  for (const e of ["no-selected-roi", "replace-thickSlab", "replace-mode", "value-integer-range", "fill-required", "selection-changed", "save-failed", "busy"]) assert.equal(safeError(e), e);
+  assert.equal(safeError("replace-SECRET"), "viewer-failed");
+});

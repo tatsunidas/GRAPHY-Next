@@ -220,7 +220,7 @@ test("tools: checkBackendCall — 許可リストの外・拒否リスト・経�
 test("tools: すべてのツールが、組み立てた要求を checkBackendCall に通す（登録表と許可リストの食い違いを検出）", () => {
   const P = createProjector({ includePhi: true });
   const U = "1.2.840.1.2.3.4";
-  const args = { study: U, series: U, instance: U, sourceSeries: U, maskSeries: U, albumId: 1, jobId: "j1", center: 40, width: 400, name: "lung", index: 3, cols: 2, tool: "zoom", orientation: "coronal", shape: "ellipse", u: 0.5, v: 0.5, radiusXmm: 20, radiusYmm: 10, points: [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]], mask: "m1", point: "p1", axis: "SI", polygon: [[0, 0], [10, 0], [10, 10]], mode: "inside" };
+  const args = { study: U, series: U, instance: U, sourceSeries: U, maskSeries: U, albumId: 1, jobId: "j1", center: 40, width: 400, name: "lung", index: 3, cols: 2, tool: "zoom", orientation: "coronal", shape: "ellipse", u: 0.5, v: 0.5, radiusXmm: 20, radiusYmm: 10, points: [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]], mask: "m1", point: "p1", side: "outside", value: 0, axis: "SI", polygon: [[0, 0], [10, 0], [10, 10]], mode: "inside" };
   for (const t of T.TOOLS) {
     const a = {};
     for (const k of t.inputSchema.required) a[k] = args[k];
@@ -345,7 +345,7 @@ test("tools: 表示操作の要求 — 引数を検査して { viewer: { kind: a
 test("tools: データを変える操作（ROI の作成・計測の全削除）は allowViewerEdit がオンのときだけ。表示操作の許可とは独立。undo は両方で出る", () => {
   const P = createProjector({ includePhi: false });
   const edit = T.TOOLS.filter((t) => t.effect === "edit");
-  assert.deepEqual(edit.map((t) => t.name).sort(), ["clear_measurements", "create_contour_roi", "create_roi", "roi_mask_to_contour"]);
+  assert.deepEqual(edit.map((t) => t.name).sort(), ["clear_measurements", "create_contour_roi", "create_masked_series", "create_roi", "roi_mask_to_contour"]);
   const base = { includePhi: false, allowAnalysis: false };
   const names = (extra) => T.listTools({ ...base, ...extra }).map((t) => t.name);
   for (const t of edit) {
@@ -567,4 +567,33 @@ test("3D の陰影プリセットの一覧: 名前（利用者の入力）は残
   const out = T.projectResult("list_3d_shading_presets", data, P);
   assert.deepEqual(out, { presets: [{ id: "aaaa1111", name: "施設A 軟部", params: { enabled: true, ambient: 0.5, gradientOpacityMin: -20 }, isDefault: true }], broken: 2 });
   assert.deepEqual(T.projectResult("list_3d_shading_presets", null, P), { presets: [], broken: 0 });
+});
+
+test("tools: create_masked_series は allowViewerEdit のときだけ。引数は side と value だけ。結果の説明と ROI 名は患者情報の設定のときだけ", () => {
+  const P = createProjector({ includePhi: false });
+  const off = { includePhi: false, allowViewerControl: true, allowViewerEdit: false };
+  const on = { ...off, allowViewerEdit: true };
+  const names = (p) => T.listTools(p).map((t) => t.name);
+  assert.equal(names(off).includes("create_masked_series"), false);
+  assert.equal(names(on).includes("create_masked_series"), true);
+  const args = { side: "outside", value: -1000 };
+  assert.equal(T.buildRequest("create_masked_series", args, { projector: P, prefs: off }).error, "edit-disabled");
+  assert.deepEqual(T.buildRequest("create_masked_series", args, { projector: P, prefs: on }).viewer, { kind: "action", id: "createMaskedSeries", params: args });
+  for (const k of ["gapFill", "seriesDescription", "roi", "choice"]) assert.equal(T.buildRequest("create_masked_series", { ...args, [k]: "x" }, { projector: P, prefs: on }).error, `unknown-arg:${k}`);
+  assert.equal(T.buildRequest("create_masked_series", { side: "both", value: 0 }, { projector: P, prefs: on }).error, "bad-arg:side");
+
+  const data = { studyUid: "1.2.3.4", seriesUid: "1.2.3.5", instances: 4, irreversible: true, storedValue: 0, seriesDescription: "SECRET-DESC", roiNames: ["SECRET-ROI"] };
+  const hidden = T.projectResult("create_masked_series", data, P);
+  assert.equal(JSON.stringify(hidden).includes("SECRET"), false);
+  assert.equal(JSON.stringify(hidden).includes("1.2.3"), false);
+  assert.equal(P.resolve("series", hidden.series), "1.2.3.5");
+  assert.equal(P.resolve("study", hidden.study), "1.2.3.4");
+  const shown = T.projectResult("create_masked_series", data, createProjector({ includePhi: true }));
+  assert.deepEqual([shown.seriesDescription, shown.roiNames, shown.series], ["SECRET-DESC", ["SECRET-ROI"], "1.2.3.5"]);
+  // 本体が作るシリーズの UID（2.25.<数>）も、返した値をそのまま次のツールに渡せる
+  for (const includePhi of [true, false]) {
+    const Q = createProjector({ includePhi });
+    const made = T.projectResult("create_masked_series", { ...data, seriesUid: "2.25.987654321" }, Q);
+    assert.equal(Q.resolve("series", made.series), "2.25.987654321");
+  }
 });

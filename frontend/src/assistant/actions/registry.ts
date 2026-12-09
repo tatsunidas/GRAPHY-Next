@@ -56,11 +56,15 @@ export type ActionId =
   | "maskToContour"
   | "undoMaskContours"
   | "goToRefPoint"
-  | "restoreSlices";
+  | "restoreSlices"
+  | "createMaskedSeries";
 
 /** `setOrientation` で選べる向き（原画像・軸位・冠状・矢状）。viewer/reformat.ts の REFORMAT_ORIENTATIONS と一致させる。 */
 export const ORIENTATIONS = ["native", "axial", "coronal", "sagittal"] as const;
 export type OrientationSymbol = (typeof ORIENTATIONS)[number];
+
+/** `createMaskedSeries` で置き換える側。 */
+export const REPLACE_SIDES = ["inside", "outside"] as const;
 
 /** `createRoi` で作れる形（シンボル名。実ツールへの写像は 2D 窓の実行器が持つ）。 */
 export const ROI_SHAPES = ["ellipse", "rectangle"] as const;
@@ -167,6 +171,17 @@ export const ACTIONS: readonly ActionDef[] = [
       "Turn a painted ROI (mask) into closed contour ROIs, one per slice and per connected part. Holes are not turned into contours. The painted ROI is hidden, not deleted. Omit mask only when the selected tile has exactly one painted ROI.",
     params: { mask: { type: "string", maxLength: 12, description: "Handle of the painted ROI, such as m1." } },
     required: [],
+    effect: "write",
+  },
+  {
+    id: "createMaskedSeries",
+    description:
+      "Create a new series in the same study in which the pixels inside or outside the ROI selected in the ROI manager are replaced with one value. Source images and ROIs are unchanged. Cannot be undone.",
+    params: {
+      side: { type: "enum", values: REPLACE_SIDES, description: "inside or outside." },
+      value: { type: "number", min: -1_000_000, max: 1_000_000, description: "Replacement value in the displayed unit." },
+    },
+    required: ["side", "value"],
     effect: "write",
   },
   {
@@ -528,6 +543,45 @@ export interface CapturedImageResult {
   h: number;
 }
 
+/** createMaskedSeries の事前検査の結果（main の確認の文面にだけ使う）。スライス番号は 1 始まり。 */
+export interface MaskedSeriesConfirm {
+  sourceName: string;
+  modality: string;
+  seriesName: string;
+  roiNames: string[];
+  side: "inside" | "outside";
+  value: number;
+  unit: string;
+  storedUnit: string;
+  /** 画面の単位が保存の単位と違う（SUV 校正中）。 */
+  calibrated: boolean;
+  roundedValue: number | null;
+  errorBound: number | null;
+  instances: number;
+  roiSliceCount: number;
+  roiFirst: number;
+  roiLast: number;
+  restCount: number;
+  gaps: number[];
+  emptyShape: number[];
+}
+
+export interface MaskedSeriesOutcome {
+  studyUid: string;
+  seriesUid: string;
+  instances: number;
+  roiSlices: number;
+  gapSlices: number;
+  gapFill: "shape" | "or" | "none" | null;
+  side: "inside" | "outside";
+  storedValue: number;
+  unit: string;
+  exact: boolean;
+  errorBound?: number;
+  seriesDescription: string;
+  roiNames: string[];
+}
+
 /** 2D 窓から返る実行結果。`inverse` を順に実行すると元に戻る。 */
 export type ActionResult =
   | {
@@ -540,7 +594,9 @@ export type ActionResult =
       /** 操作の件数（数値だけ）。 */
       result?: Record<string, number>;
       /** 事前検査の結果。main の確認の文面にだけ使い、AI へは返さない。 */
-      confirm?: { name: string; slices: number };
+      confirm?: { name: string; slices: number } | MaskedSeriesConfirm;
+      /** createMaskedSeries の結果。main が項目ごとに検査して返す。 */
+      masked?: MaskedSeriesOutcome;
       image?: CapturedImageResult;
       note?: string;
     }
