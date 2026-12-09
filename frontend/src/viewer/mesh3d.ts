@@ -20,7 +20,6 @@ import vtkSTLReader from "@kitware/vtk.js/IO/Geometry/STLReader";
 import vtkSTLWriter from "@kitware/vtk.js/IO/Geometry/STLWriter";
 import vtkOBJReader from "@kitware/vtk.js/IO/Misc/OBJReader";
 import vtkTriangleFilter from "@kitware/vtk.js/Filters/General/TriangleFilter";
-import vtkPolyDataNormals from "@kitware/vtk.js/Filters/Core/PolyDataNormals";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -255,20 +254,6 @@ export function updateActorAppearance(
   if (opts.visible != null) ma.actor.setVisibility(opts.visible);
 }
 
-/** 法線を計算した polydata を返す（表示の陰影用）。 */
-export function withNormals(polydata: Any): Any {
-  try {
-    const nrm: Any = vtkPolyDataNormals.newInstance();
-    nrm.setInputData(polydata);
-    nrm.setComputePointNormals(true);
-    nrm.setComputeCellNormals(false);
-    nrm.setSplitting(false);
-    return nrm.getOutputData();
-  } catch {
-    return polydata;
-  }
-}
-
 /** 三角形のみに整える（STL 出力/ボクセル化前）。 */
 export function triangulate(polydata: Any): Any {
   try {
@@ -288,7 +273,12 @@ export function importStl(buffer: ArrayBuffer): Any | null {
     const reader: Any = vtkSTLReader.newInstance();
     reader.parseAsArrayBuffer(buffer);
     const pd = reader.getOutputData();
-    return pd ? withNormals(pd) : null;
+    if (!pd) return null;
+    // STL の面法線はファイルの値で、0 や誤った向きがありえる（0 だと黒く描かれる）。外すと、描画が三角形の頂点から向きを決める。
+    const cellData = pd.getCellData();
+    const fileNormals = cellData.getNormals();
+    if (fileNormals) cellData.removeArray(fileNormals.getName());
+    return pd;
   } catch {
     return null;
   }
@@ -300,7 +290,7 @@ export function importObj(text: string): Any | null {
     const reader: Any = vtkOBJReader.newInstance();
     reader.parseAsText(text);
     const pd = reader.getOutputData(0) ?? reader.getOutputData();
-    return pd ? withNormals(triangulate(pd)) : null;
+    return pd ? triangulate(pd) : null;
   } catch {
     return null;
   }
