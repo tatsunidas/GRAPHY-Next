@@ -43,6 +43,7 @@ class AnnouncementServiceTest {
         properties = new AuthProperties();
         properties.setSubscriberDbUrl(
                 "jdbc:h2:mem:announce-" + System.nanoTime() + ";DB_CLOSE_DELAY=-1");
+        properties.setSessionSecret("test-secret");
         properties.setPublicBaseUrl("https://demo.example.com");
         properties.setSiteBaseUrl("https://site.example.com");
         // テストを待たせないため間隔なし。実環境では既定の30通/分を使う。
@@ -55,7 +56,7 @@ class AnnouncementServiceTest {
         when(mailer.send(anyString(), anyString(), anyString(), any()))
                 .thenReturn(new MailerClient.SendResult(true));
 
-        service = new AnnouncementService(properties, mailer, subscribers, deliveries);
+        service = new AnnouncementService(properties, mailer, subscribers, deliveries, new SessionTokenService(properties));
     }
 
     @AfterEach
@@ -119,7 +120,8 @@ class AnnouncementServiceTest {
         verify(mailer).send(eq("a+tag@example.com"), anyString(), body.capture(),
                 listUnsubscribe.capture());
 
-        String expected = "https://demo.example.com/unsubscribe?email=a%2Btag%40example.com";
+        String expected = new SessionTokenService(properties).unsubscribeUrl("a+tag@example.com");
+        assertTrue(expected.startsWith("https://demo.example.com/unsubscribe?email=a%2Btag%40example.com&t="));
         assertEquals(expected, listUnsubscribe.getValue());
         assertTrue(body.getValue().contains(expected), "本文にも配信停止リンクがあること");
         assertTrue(body.getValue().contains("https://site.example.com/next/download"),

@@ -41,6 +41,7 @@ class AnnouncementControllerTest {
         AuthProperties properties = new AuthProperties();
         properties.setSubscriberDbUrl(
                 "jdbc:h2:mem:announce-web-" + System.nanoTime() + ";DB_CLOSE_DELAY=-1");
+        properties.setSessionSecret("test-secret");
         properties.setPublicBaseUrl("https://demo.example.com");
         properties.setSiteBaseUrl("https://site.example.com");
         properties.setAnnounceRatePerMinute(0);
@@ -56,7 +57,7 @@ class AnnouncementControllerTest {
                 .thenReturn(new MailerClient.SendResult(true));
 
         controller = new AnnouncementController(properties,
-                new AnnouncementService(properties, mailer, subscribers, deliveries));
+                new AnnouncementService(properties, mailer, subscribers, deliveries, new SessionTokenService(properties)));
         mvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
 

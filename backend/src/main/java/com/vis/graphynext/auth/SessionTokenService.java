@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -93,6 +94,21 @@ public class SessionTokenService {
             return Optional.empty();
         }
         return Optional.of(email);
+    }
+
+    /**
+     * 配信停止リンク（本人のメールにだけ届く署名付き URL）。古いメールからも止められるよう期限は付けない。
+     * 署名対象の接頭辞の {@code :} は Base64url に現れないので、セッションの署名とは取り違えない。
+     */
+    public String unsubscribeUrl(String email) {
+        return properties.getPublicBaseUrl() + "/unsubscribe?email="
+                + URLEncoder.encode(email, StandardCharsets.UTF_8) + "&t=" + sign("unsubscribe:" + email);
+    }
+
+    public boolean isUnsubscribeSignature(String email, String signature) {
+        return signature != null && MessageDigest.isEqual(
+                signature.getBytes(StandardCharsets.UTF_8),
+                sign("unsubscribe:" + email).getBytes(StandardCharsets.US_ASCII));
     }
 
     public int sessionMaxAgeSeconds() {

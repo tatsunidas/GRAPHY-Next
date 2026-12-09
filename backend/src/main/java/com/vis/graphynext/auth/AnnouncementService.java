@@ -10,8 +10,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -40,9 +38,12 @@ public class AnnouncementService {
     private final MailingListSubscriberRepository subscriberRepository;
     private final AnnouncementDeliveryRepository deliveryRepository;
 
+    private final SessionTokenService sessionTokenService;
+
     public AnnouncementService(AuthProperties properties, MailerClient mailerClient,
             MailingListSubscriberRepository subscriberRepository,
-            AnnouncementDeliveryRepository deliveryRepository) {
+            AnnouncementDeliveryRepository deliveryRepository, SessionTokenService sessionTokenService) {
+        this.sessionTokenService = sessionTokenService;
         this.properties = properties;
         this.mailerClient = mailerClient;
         this.subscriberRepository = subscriberRepository;
@@ -148,7 +149,7 @@ public class AnnouncementService {
 
         for (int i = 0; i < recipients.size(); i++) {
             MailingListSubscriber recipient = recipients.get(i);
-            String unsubscribeUrl = unsubscribeUrl(recipient.getEmail());
+            String unsubscribeUrl = sessionTokenService.unsubscribeUrl(recipient.getEmail());
             String body = body(product, version, releaseUrl, guideUrl, note, unsubscribeUrl);
 
             if (!mailerClient.send(recipient.getEmail(), subject, body, unsubscribeUrl).success()) {
@@ -177,11 +178,6 @@ public class AnnouncementService {
     private long intervalMillis() {
         int perMinute = properties.getAnnounceRatePerMinute();
         return perMinute <= 0 ? 0 : 60_000L / perMinute;
-    }
-
-    private String unsubscribeUrl(String email) {
-        return properties.getPublicBaseUrl() + "/unsubscribe?email="
-                + URLEncoder.encode(email, StandardCharsets.UTF_8);
     }
 
     private static String subject(SubscriptionProduct product, String version) {
