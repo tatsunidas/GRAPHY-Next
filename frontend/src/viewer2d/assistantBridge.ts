@@ -431,3 +431,48 @@ export async function executeMaskReplace(
   if (reply.ok && cmd.includeLabels !== true) return { ok: true, data: { ...reply.data, seriesDescription: "", roiNames: [] } };
   return reply;
 }
+
+/** 外部 AI クライアントが開く SC 保存の窓の依頼。チェックの初期値と説明だけで、保存は窓の［保存］だけが行う。 */
+export interface SaveScRequest {
+  client: string;
+  description?: string;
+  init: { roi?: boolean; text?: boolean; orient?: boolean; colorbar?: boolean };
+}
+
+export interface SaveScOutcome {
+  seriesInstanceUid: string;
+  seriesNumber: number;
+  roi: boolean;
+  text: boolean;
+  orient: boolean;
+  colorbar: boolean;
+  containsPatientText: boolean;
+  pixelSpacingWritten: boolean;
+  seriesDescription: string;
+}
+
+export type SaveScReply = { ok: true; data: SaveScOutcome } | { ok: false; error: string };
+
+export interface SaveScDeps {
+  isOpen: () => boolean;
+  open: (request: SaveScRequest) => Promise<SaveScReply>;
+}
+
+/** 引数を検査して SC 保存の窓を開く。保存は窓の［保存］だけが行う。 */
+export async function executeSaveSc(
+  save: SaveScDeps,
+  cmd: { params?: unknown; client?: string; includeLabels?: boolean },
+): Promise<SaveScReply> {
+  const p = (cmd.params ?? {}) as Record<string, unknown>;
+  for (const k of Object.keys(p)) if (!["description", "roi", "text", "orient", "colorbar"].includes(k)) return { ok: false, error: `unknown-param:${k.replace(/[^A-Za-z]/g, "").slice(0, 24)}` };
+  for (const k of ["roi", "text", "orient", "colorbar"] as const) if (p[k] !== undefined && typeof p[k] !== "boolean") return { ok: false, error: `bad-param:${k}` };
+  if (p.description !== undefined && (typeof p.description !== "string" || p.description.length > 64 || /[\u0000-\u001f\u007f]/.test(p.description))) return { ok: false, error: "bad-param:description" };
+  if (save.isOpen()) return { ok: false, error: "busy" };
+  const reply = await save.open({
+    client: cmd.client ?? "",
+    description: p.description as string | undefined,
+    init: { roi: p.roi as boolean | undefined, text: p.text as boolean | undefined, orient: p.orient as boolean | undefined, colorbar: p.colorbar as boolean | undefined },
+  });
+  if (reply.ok && cmd.includeLabels !== true) return { ok: true, data: { ...reply.data, seriesDescription: "" } };
+  return reply;
+}
