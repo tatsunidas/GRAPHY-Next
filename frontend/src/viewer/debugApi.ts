@@ -702,6 +702,8 @@ export interface Viewer3dControl {
     parallelScaleMm?: number;
   }): { ok: boolean; reason?: string; applied?: unknown };
   setClipPlanes(planes: { origin: [number, number, number]; normal: [number, number, number] }[]): { ok: boolean; reason?: string };
+  setCropExtent(extent: number[]): void;
+  setShading(on: boolean): void;
   /** 今の状態のまま 1 回描く（画素を読む直前に呼ぶ。視点は変えない）。 */
   render(): void;
 }
@@ -842,6 +844,14 @@ function applyViewer3dCamera(req: Parameters<Viewer3dControl["applyCamera"]>[0])
 
 function renderViewer3d(): void {
   viewer3dControl?.render();
+}
+
+function setViewer3dShading(on: boolean): void {
+  viewer3dControl?.setShading(on);
+}
+
+function setViewer3dCropExtent(extent: number[]): void {
+  viewer3dControl?.setCropExtent(extent);
 }
 
 function setViewer3dClipPlanes(planes: Parameters<Viewer3dControl["setClipPlanes"]>[0]): ReturnType<Viewer3dControl["setClipPlanes"]> | null {
@@ -1396,6 +1406,8 @@ declare global {
       renderViewer3d: typeof renderViewer3d;
       applyViewer3dCamera: typeof applyViewer3dCamera;
       setViewer3dClipPlanes: typeof setViewer3dClipPlanes;
+      setViewer3dCropExtent: typeof setViewer3dCropExtent;
+      setViewer3dShading: typeof setViewer3dShading;
       setMprSlabForTest: typeof setMprSlabForTest;
       getMprSlabStateForTest: typeof getMprSlabStateForTest;
       getMprCamerasForTest: typeof getMprCamerasForTest;
@@ -1616,6 +1628,8 @@ export function installDebugApi(): void {
     renderViewer3d,
     applyViewer3dCamera,
     setViewer3dClipPlanes,
+    setViewer3dCropExtent,
+    setViewer3dShading,
     setMprSlabForTest,
     getMprSlabStateForTest,
     getMprCamerasForTest,

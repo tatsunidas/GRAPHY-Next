@@ -10,24 +10,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { VtkRenderMode, VtkVolumeView } from "../viewer/vtkVolumeView";
-import { geomFromImageData } from "../viewer/labelVolume";
-import { pickSurfacePoint, surfaceTransformOf } from "./scene3d";
-import { makeActorTransform, makeCameraProjector } from "./volumeCut";
-import { makeUnprojector, pickVolumeSurface, type Ray } from "./measure3d";
-import { rayToPatient, rigidInverse, type Transform } from "./pointPick";
+import { makeCameraProjector } from "./volumeCut";
+import { makeUnprojector } from "./measure3d";
+import { pickPatientPoint, volumeTransformOf } from "./pickInView";
 import type { RefPoints } from "./useRefPoints";
 
-type V3 = [number, number, number];
 const HIT_PX = 9;
-/** 物体とボリュームの回転がこれ以上違えば、印がクリックした所に出ないので打たせない（mm）。 */
-const SAME_ROTATION_MM = 0.01;
-
-const sameTransform = (a: Transform, b: Transform) =>
-  ([[0, 0, 0], [100, 0, 0], [0, 100, 0]] as V3[]).every((p) => {
-    const x = a(p);
-    const y = b(p);
-    return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]) < SAME_ROTATION_MM;
-  });
 
 export function Viewer3DPointOverlay({ view, active, mode, refPoints }: { view: VtkVolumeView; active: boolean; mode: VtkRenderMode; refPoints: RefPoints }) {
   const { t } = useI18n();
@@ -53,7 +41,7 @@ export function Viewer3DPointOverlay({ view, active, mode, refPoints }: { view: 
 
   const rect = svgRef.current?.getBoundingClientRect();
   const parts = view.getSceneParts();
-  const volumeTransform = makeActorTransform(parts.renderer?.getVolumes?.()?.[0]);
+  const volumeTransform = volumeTransformOf(view);
   const project = rect ? makeCameraProjector(parts.renderer, rect.width, rect.height) : null;
   const shown = refPoints.points
     .filter((p) => p.visible)
@@ -61,21 +49,6 @@ export function Viewer3DPointOverlay({ view, active, mode, refPoints }: { view: 
     .filter((x): x is { p: (typeof x)["p"]; at: [number, number] } => !!x.at);
 
   const blocked = !refPoints.ctx ? "refPoint.noSpace" : refPoints.connected === false ? "refPoint.no2d" : mode !== "VR" ? "refPoint.vrOnly" : null;
-
-  const pick = (ray: Ray): V3 | "rotated" | null => {
-    const hit = pickSurfacePoint(ray);
-    if (hit) {
-      const own = surfaceTransformOf(hit.objectId);
-      return sameTransform(own, volumeTransform) ? rigidInverse(own)(hit.point) : "rotated";
-    }
-    const img = parts.imageData;
-    const geom = geomFromImageData(img);
-    const scalars = img?.getPointData?.().getScalars();
-    const data = scalars?.getData() as ArrayLike<number> | undefined;
-    const range = scalars?.getRange?.() as [number, number] | undefined;
-    if (!geom || !data || !range) return null;
-    return pickVolumeSurface(rayToPatient(ray, volumeTransform), data, geom, range, view.getLut256());
-  };
 
   const onDown = (e: React.PointerEvent) => {
     if (!active || e.button !== 0 || !rect) return;
@@ -90,7 +63,7 @@ export function Viewer3DPointOverlay({ view, active, mode, refPoints }: { view: 
     }
     if (blocked) return;
     const ray = makeUnprojector(parts.renderer, rect.width, rect.height)?.(x, y);
-    const point = ray ? pick(ray) : null;
+    const point = ray ? pickPatientPoint(view, ray, mode) : null;
     if (!point || point === "rotated") {
       setStatus(t(point === "rotated" ? "refPoint.rotatedObject" : "measure.miss"));
       return;

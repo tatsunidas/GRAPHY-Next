@@ -13,12 +13,13 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
-import type { VtkVolumeView } from "../viewer/vtkVolumeView";
-import { addMeasurement3D, applyMeasurement, commitMeasurement, pickSurfacePoint } from "./scene3d";
+import type { VtkRenderMode, VtkVolumeView } from "../viewer/vtkVolumeView";
+import { addMeasurement3D, applyMeasurement, commitMeasurement } from "./scene3d";
 import { getMeasurements, setMeasureSelected, useMeasurements, useMeasureSelected } from "./measureStore";
 import { makeCameraProjector } from "./volumeCut";
-import { makeUnprojector, pickVolumeSurface, rayPlaneIntersect, type Ray } from "./measure3d";
-import { geomFromImageData } from "../viewer/labelVolume";
+import { makeUnprojector, rayPlaneIntersect, type Ray } from "./measure3d";
+import { pickPatientPoint, volumeTransformOf } from "./pickInView";
+import { rayToPatient } from "./pointPick";
 
 type V3 = [number, number, number];
 type Pt2 = [number, number];
@@ -49,9 +50,11 @@ type DragState = {
 export function Viewer3DMeasureOverlay({
   view,
   active,
+  mode,
 }: {
   view: VtkVolumeView;
   active: boolean;
+  mode: VtkRenderMode;
 }) {
   const { t } = useI18n();
   const measures = useMeasurements();
@@ -95,26 +98,20 @@ export function Viewer3DMeasureOverlay({
   const parts = view.getSceneParts();
   const project = rect ? makeCameraProjector(parts.renderer, rect.width, rect.height) : null;
 
-  // 表示ボリューム表面のピック（メッシュ/ROI が無いモード用フォールバック）。
-  const pickVolumeSurfaceAt = (ray: Ray): V3 | null => {
-    try {
-      const img = parts.imageData;
-      const geom = geomFromImageData(img);
-      const scalars = img.getPointData().getScalars();
-      const data = scalars?.getData() as ArrayLike<number> | undefined;
-      const range = scalars?.getRange?.() as [number, number] | undefined;
-      if (!geom || !data || !range) return null;
-      return pickVolumeSurface(ray, data, geom, range, view.getLut256());
-    } catch {
-      return null;
-    }
+  // 保存する座標は患者座標。「物体を回す」の回転は、拾うときに戻し、描くときに掛ける。
+  const forward = volumeTransformOf(view);
+  const toScreen = (p: V3) => project?.(forward(p)) ?? null;
+  const pickPoint = (ray: Ray): V3 | null => {
+    const p = pickPatientPoint(view, ray, mode);
+    return p === "rotated" ? null : p;
+  };
+  /** 画面の視線方向を患者座標で。 */
+  const patientViewDirection = (): V3 | null => {
+    const d = parts.renderer?.getActiveCamera?.()?.getDirectionOfProjection?.() as V3 | undefined;
+    return d ? rayToPatient({ origin: [0, 0, 0], dir: d }, forward).dir : null;
   };
 
-  // まずシーン表面（メッシュ/ROI/中心線）を拾い、無ければ表示ボリューム表面を拾う
-  // （どの表示モードでも計測できるよう＝現在の LUT/不透明度に従って最初の不透明ボクセルへ）。
-  const pickPoint = (ray: Ray): V3 | null => pickSurfacePoint(ray)?.point ?? pickVolumeSurfaceAt(ray);
-
-  const projected = measures.map((m) => ({ id: m.id, pa: project?.(m.a) ?? null, pb: project?.(m.b) ?? null }));
+  const projected = measures.map((m) => ({ id: m.id, pa: toScreen(m.a), pb: toScreen(m.b) }));
 
   const hitTest = (cx: number, cy: number): { id: string; mode: "a" | "b" | "line" } | null => {
     for (const p of projected) {
@@ -145,9 +142,8 @@ export function Viewer3DMeasureOverlay({
           setStatus("");
           const before = { a: m.a, b: m.b };
           if (hit.mode === "line" && ray) {
-            const cam = parts.renderer?.getActiveCamera?.();
-            const normal = (cam?.getDirectionOfProjection?.() as V3 | undefined) ?? null;
-            const anchor = normal ? rayPlaneIntersect(ray, m.a, normal) : null;
+            const normal = patientViewDirection();
+            const anchor = normal ? rayPlaneIntersect(rayToPatient(ray, forward), m.a, normal) : null;
             if (normal && anchor) {
               drag.current = { id: hit.id, mode: "line", before, moved: false, anchor, planeNormal: normal, startA: m.a, startB: m.b };
               setDragging(true);
@@ -184,7 +180,7 @@ export function Viewer3DMeasureOverlay({
     const ray = unproj?.(e.clientX - rect.left, e.clientY - rect.top);
     if (!ray) return;
     if (d.mode === "line" && d.anchor && d.planeNormal && d.startA && d.startB) {
-      const cur = rayPlaneIntersect(ray, d.anchor, d.planeNormal);
+      const cur = rayPlaneIntersect(rayToPatient(ray, forward), d.anchor, d.planeNormal);
       if (!cur) return;
       d.moved = true;
       const dx = cur[0] - d.anchor[0], dy = cur[1] - d.anchor[1], dz = cur[2] - d.anchor[2];
@@ -236,8 +232,8 @@ export function Viewer3DMeasureOverlay({
         onContextMenu={onCancel}
       >
         {measures.map((m) => {
-          const pa = project?.(m.a);
-          const pb = project?.(m.b);
+          const pa = toScreen(m.a);
+          const pb = toScreen(m.b);
           if (!pa || !pb) return null;
           const mid: [number, number] = [(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2];
           const isSel = m.id === selected;
@@ -261,7 +257,7 @@ export function Viewer3DMeasureOverlay({
         })}
         {pending &&
           (() => {
-            const p = project?.(pending);
+            const p = toScreen(pending);
             if (!p) return null;
             return <circle cx={p[0]} cy={p[1]} r={4} fill="none" stroke="#ffd24a" strokeWidth={1.5} />;
           })()}
