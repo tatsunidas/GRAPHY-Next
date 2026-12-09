@@ -2,7 +2,7 @@
 /*
  * SC 保存ダイアログの DOM 煙テスト: 既定のまま保存まで通る（四隅の文字つき）／選択で画像が変わる／失敗で閉じない／連打で 1 回／送り先の注意。
  */
-import { act, createElement } from "react";
+import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n/i18n";
@@ -37,11 +37,11 @@ function fakeSnapshot(over: Partial<TileSnapshot> = {}): TileSnapshot {
   const render = vi.fn((o: CaptureOptions) => Promise.resolve(`img:${[o.roi, o.text, o.orient, o.colorbar].map(Number).join("")}`));
   return { available: { roi: true, text: true, orient: true, colorbar: true }, roiCount: 2, pixelSpacing: [0.7, 0.7], render, ...over };
 }
-async function open(snapshot: TileSnapshot, dest: ScreenCaptureDestination = { kind: "local" }) {
+async function open(snapshot: TileSnapshot, dest: ScreenCaptureDestination = { kind: "local" }, request?: ComponentProps<typeof SaveScDialog>["request"]) {
   const destination = () => Promise.resolve(dest);
   await act(async () => {
     root.render(createElement(I18nProvider, null,
-      createElement(SaveScDialog, { snapshot, destination, save, onSaved, onClose })));
+      createElement(SaveScDialog, { snapshot, destination, save, onSaved, onClose, request })));
   });
 }
 const click = async (id: string) => { await act(async () => { q<HTMLElement>(id)!.click(); }); };
@@ -106,5 +106,44 @@ describe("SaveScDialog", () => {
       await open(fakeSnapshot(), { kind });
       expect(q("save-sc-destination"), kind).not.toBeNull();
     }
+  });
+
+  describe("外部 AI クライアントの依頼", () => {
+    const onResult = vi.fn();
+    beforeEach(() => onResult.mockReset());
+    const req = (init: { text?: boolean; colorbar?: boolean } = {}, description?: string) => ({ client: "tester", init, description, onResult });
+
+    it("依頼元を表示し、チェックの初期値と説明を反映する。保存すると使った内容を返す", async () => {
+      await open(fakeSnapshot(), { kind: "local" }, req({ text: false, colorbar: true }, "肝臓の記録"));
+      expect(q("save-sc-requester")!.textContent).toContain("tester");
+      expect(src()).toBe("img:1011");
+      expect(q<HTMLInputElement>("save-sc-description")!.value).toBe("肝臓の記録");
+      await click("save-sc-save");
+      expect(onResult).toHaveBeenCalledTimes(1);
+      expect(onResult.mock.calls[0][0]).toMatchObject({ ok: true, data: { seriesNumber: 1003, text: false, colorbar: true, containsPatientText: false, pixelSpacingWritten: true, seriesDescription: "肝臓の記録" } });
+    });
+
+    it("画面に無い要素は、依頼されても入らない", async () => {
+      await open(fakeSnapshot({ available: { roi: true, text: false, orient: true, colorbar: false } }), { kind: "local" }, req({ text: true, colorbar: true }));
+      expect(src()).toBe("img:1010");
+    });
+
+    it("保存せずに閉じると declined を 1 回だけ返す", async () => {
+      await open(fakeSnapshot(), { kind: "local" }, req());
+      act(() => root.unmount());
+      expect(onResult).toHaveBeenCalledTimes(1);
+      expect(onResult).toHaveBeenCalledWith({ ok: false, error: "declined" });
+      root = createRoot(host);
+    });
+
+    it("120 秒、押されなければ declined で閉じる", async () => {
+      vi.useFakeTimers();
+      try {
+        await open(fakeSnapshot(), { kind: "local" }, req());
+        await act(async () => { await vi.advanceTimersByTimeAsync(120_001); });
+        expect(onResult).toHaveBeenCalledWith({ ok: false, error: "declined" });
+        expect(onClose).toHaveBeenCalled();
+      } finally { vi.useRealTimers(); }
+    });
   });
 });

@@ -244,7 +244,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系の読み取り— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "set3dSmoothing", "undo", "undo3d"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "saveSc", "set3dSmoothing", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
   assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_measurements", "get_viewer_state", "list_3d_presets", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
@@ -303,7 +303,7 @@ test("tools: 表示操作の引数の範囲・ツール名は registry.ts（2D �
 test("tools: 制御ツールは allowViewerControl がオンのときだけ一覧に出て、オフなら control-disabled。解析の許可とは独立", () => {
   const P = createProjector({ includePhi: false });
   const control = T.TOOLS.filter((t) => t.effect === "control");
-  assert.equal(control.length, 21); // 表示操作 12 + undo + 3D の切り取り 3 + 3D の陰影プリセット 1 + 3D の VR プリセット 1 + 3D の平滑化 1 + 3D のしきい値サーフェス 2
+  assert.equal(control.length, 22); // 表示操作 13（時相移動を含む） + undo + 3D の切り取り 3 + 3D の陰影プリセット 1 + 3D の VR プリセット 1 + 3D の平滑化 1 + 3D のしきい値サーフェス 2
   const none = T.listTools({ allowAnalysis: true, includePhi: false, allowViewerControl: false }).map((t) => t.name);
   const on = T.listTools({ allowAnalysis: false, includePhi: false, allowViewerControl: true }).map((t) => t.name);
   for (const t of control) {
@@ -320,6 +320,8 @@ test("tools: 表示操作の要求 — 引数を検査して { viewer: { kind: a
   const build = (n, a) => T.buildRequest(n, a, { projector: P, prefs });
   assert.deepEqual(build("set_window_level", { center: 40, width: 400 }), { viewer: { kind: "action", id: "setWindowLevel", params: { center: 40, width: 400 } } });
   assert.deepEqual(build("go_to_slice", { index: 7 }), { viewer: { kind: "action", id: "goToSlice", params: { index: 7 } } });
+  assert.deepEqual(build("go_to_phase", { index: 2 }), { viewer: { kind: "action", id: "goToPhase", params: { index: 2 } } });
+  assert.equal(build("go_to_phase", { index: -1 }).error, "bad-arg:index");
   assert.deepEqual(build("flip_horizontal", {}), { viewer: { kind: "action", id: "flipH", params: {} } });
   assert.deepEqual(build("set_viewer_orientation", { orientation: "sagittal" }), { viewer: { kind: "action", id: "setOrientation", params: { orientation: "sagittal" } } });
   assert.equal(build("set_viewer_orientation", { orientation: "oblique" }).error, "bad-arg:orientation");
@@ -345,7 +347,7 @@ test("tools: 表示操作の要求 — 引数を検査して { viewer: { kind: a
 test("tools: データを変える操作（ROI の作成・計測の全削除）は allowViewerEdit がオンのときだけ。表示操作の許可とは独立。undo は両方で出る", () => {
   const P = createProjector({ includePhi: false });
   const edit = T.TOOLS.filter((t) => t.effect === "edit");
-  assert.deepEqual(edit.map((t) => t.name).sort(), ["clear_measurements", "create_contour_roi", "create_masked_series", "create_roi", "roi_mask_to_contour"]);
+  assert.deepEqual(edit.map((t) => t.name).sort(), ["clear_measurements", "create_contour_roi", "create_masked_series", "create_roi", "roi_mask_to_contour", "save_view_as_sc"]);
   const base = { includePhi: false, allowAnalysis: false };
   const names = (extra) => T.listTools({ ...base, ...extra }).map((t) => t.name);
   for (const t of edit) {
@@ -604,6 +606,28 @@ test("3D のしきい値サーフェス: 引数の検査・許可の区分・結
   for (const bad of [{}, { objectId: "../x" }, { objectId: 3 }, { objectId: "mesh-3", extra: 1 }]) assert.ok(rm(bad).error, JSON.stringify(bad));
   assert.equal(rm({ objectId: "mesh-3" }, { includePhi: false }).error, "control-disabled");
   assert.equal(T.TOOLS.find((x) => x.name === "create_3d_threshold_surface").effect, "control");
+});
+
+test("tools: save_view_as_sc の引数の検査・許可・結果の射影（説明は患者情報を返す設定のときだけ。画素は返さない）", () => {
+  const P = createProjector({ includePhi: false });
+  const prefs = { includePhi: false, allowViewerEdit: true };
+  const build = (a, p = prefs) => T.buildRequest("save_view_as_sc", a, { projector: P, prefs: p });
+  assert.deepEqual(build({}), { viewer: { kind: "saveSc", params: {} } });
+  assert.deepEqual(build({ text: false, description: "肝臓" }), { viewer: { kind: "saveSc", params: { text: false, description: "肝臓" } } });
+  assert.equal(build({}, { includePhi: false, allowViewerControl: true }).error, "edit-disabled"); // 表示操作の許可では足りない
+  assert.equal(build({ text: "no" }).error, "bad-arg:text");
+  assert.equal(build({ description: "x".repeat(65) }).error, "bad-arg:description");
+  assert.equal(build({ description: "a\nb" }).error, "bad-arg:description");
+  assert.equal(build({ image: "x" }).error, "unknown-arg:image");
+  const data = { seriesInstanceUid: "1.2.840.1.2.3", seriesNumber: 1003, roi: true, text: true, orient: true, colorbar: false, containsPatientText: true, pixelSpacingWritten: true, seriesDescription: "YAMADA TARO", png: "AAAA", extra: "x" };
+  const hidden = T.projectResult("save_view_as_sc", data, P);
+  assert.equal(JSON.stringify(hidden).includes("YAMADA"), false);
+  assert.equal(JSON.stringify(hidden).includes("1.2.840"), false);
+  assert.equal(hidden.png, undefined);
+  assert.equal(hidden.extra, undefined);
+  assert.equal(hidden.containsPatientText, true);
+  assert.equal(hidden.seriesNumber, 1003);
+  assert.equal(T.projectResult("save_view_as_sc", data, createProjector({ includePhi: true })).seriesDescription, "YAMADA TARO");
 });
 
 test("3D の平滑化: 引数の検査・許可の区分・get_3d_state の説明", () => {

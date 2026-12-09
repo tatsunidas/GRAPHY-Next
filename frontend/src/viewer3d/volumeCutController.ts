@@ -12,7 +12,7 @@ import type { VolumeGeom } from "../viewer/labelVolume";
 import { getUndoSnapshot, record, undo } from "./undoStore";
 import { makeLassoTest, type CutMode, type ScreenMap } from "./volumeCut";
 import { fillRuns, restoreRuns, runsVoxels, VolumeSculpt, type Runs } from "./volumeSculpt";
-import { toLpsMap, toVoxelMap, type CutOp } from "./volumeCutSet";
+import { toLpsMap, toVoxelMap, type CutOp, type LassoOp } from "./volumeCutSet";
 
 type Data = { length: number; [i: number]: number; slice(): Data };
 
@@ -44,7 +44,13 @@ export interface VolumeCutState {
 export type CutFill = "min" | "max";
 
 /** 履歴の見出し。ROI のカットなど、ほかの操作と区別できる名前にする。 */
-const LABEL = { inside: "Volume cut (inside)", outside: "Volume cut (outside)", reset: "Volume cuts reset", applied: "Volume cuts applied" } as const;
+const LABEL = {
+  inside: "Volume cut (inside)",
+  outside: "Volume cut (outside)",
+  maskInside: "Volume cut (mask inside)",
+  maskOutside: "Volume cut (mask outside)",
+  reset: "Volume cuts reset", applied: "Volume cuts applied",
+} as const;
 
 export class VolumeCutController {
   private sculpt: VolumeSculpt;
@@ -102,9 +108,40 @@ export class VolumeCutController {
       const n = runsVoxels(runs);
       if (n === 0) return 0;
       const before = this.ops;
-      const after = [...before, { mode, map: toLpsMap(map, this.host.geom), polygon }];
+      const after: CutOp[] = [...before, { mode, map: toLpsMap(map, this.host.geom), polygon }];
       this.apply(runs, true, after);
       record({ label: LABEL[mode], undo: () => this.apply(runs, false, before), redo: () => this.apply(runs, true, after) });
+      return n;
+    } finally {
+      this.publish({ progress: null });
+    }
+  }
+
+  /**
+   * 3D の ROI（表示格子に引き直したマスク）の内側または外側を切る。戻り値は新しく消えたボクセル数。
+   * 計算の途中で別の操作が入ったら null。何も消えなければ履歴に積まない。
+   */
+  async cutMask(mask: ArrayLike<number>, mode: CutMode, source: "roi"): Promise<number | null> {
+    const [nx, ny, nz] = this.host.geom.dims;
+    if (this.state.progress !== null || mask.length !== nx * ny * nz) return null;
+    this.publish({ progress: 0 });
+    try {
+      const start = this.revision;
+      const steps = this.sculpt.planMask(mask, mode);
+      let step = steps.next();
+      while (!step.done) {
+        this.publish({ progress: step.value });
+        await new Promise((r) => setTimeout(r, 0));
+        if (this.revision !== start) return null;
+        step = steps.next();
+      }
+      const runs = step.value;
+      const n = runsVoxels(runs);
+      if (n === 0) return 0;
+      const before = this.ops;
+      const after: CutOp[] = [...before, { kind: "mask", source, mode }];
+      this.apply(runs, true, after);
+      record({ label: mode === "inside" ? LABEL.maskInside : LABEL.maskOutside, undo: () => this.apply(runs, false, before), redo: () => this.apply(runs, true, after) });
       return n;
     } finally {
       this.publish({ progress: null });
@@ -115,7 +152,7 @@ export class VolumeCutController {
    * 保存してあった切り取りを順にかける（今の切り取りに足す）。履歴は 1 手。戻り値は新しく消えたボクセル数。
    * 途中で別の操作が入ったら、かけた分を戻して null。
    */
-  async applySet(cuts: CutOp[]): Promise<number | null> {
+  async applySet(cuts: LassoOp[]): Promise<number | null> {
     if (this.state.progress !== null || cuts.length === 0) return null;
     this.publish({ progress: 0 });
     const done: Runs[] = [];

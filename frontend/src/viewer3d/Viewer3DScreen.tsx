@@ -88,7 +88,7 @@ import { SlabPanel } from "./SlabPanel";
 import { RepresentationStateDialog } from "./RepresentationStateDialog";
 import { ViewInfoOverlay } from "./ViewInfoOverlay";
 import { fetchLutData } from "../api";
-import { createVolumeCut, useVolumeCutState, Viewer3DVolumeCutPanel, volumeCuttable } from "./Viewer3DVolumeCutPanel";
+import { createVolumeCut, cutVolumeByRoi, useVolumeCutState, Viewer3DVolumeCutPanel, volumeCuttable } from "./Viewer3DVolumeCutPanel";
 import type { VolumeCutController } from "./volumeCutController";
 import { executeVolumeCutCommand } from "./volumeCutCommands";
 import { executeShadingCommand } from "./shadingPresetCommands";
@@ -388,6 +388,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     setVolumeCutOn(false);
     setCutTargetId(id);
   }, []);
+  // ROI の内側／外側でボリュームを切る（ROI の格子を表示の格子に引き直してから切る）。
+  const cutByRoi = useCallback((id: string, how: "inside" | "outside") => cutVolumeByRoi(volumeCutRef.current, id, how), []);
   const togglePoint = useCallback(() => {
     setCutTargetId(null);
     setEndoPathMode(false);
@@ -1738,6 +1740,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 sopToK={sopToK}
                 onStartCut={startCut}
                 onCreateSurface={() => setSurfaceOpen(true)}
+                onCutByRoi={cutByRoi}
+                cutByRoiState={{ usable: !!volumeCut && volumeCuttable(mode), busy: volumeCutState?.progress != null }}
                 onAnalyzeCenterline={analyzeCenterline}
                 onRepairMesh={(id, name) => setRepairTarget({ id, name })}
                 measureMode={measureMode}

@@ -3,7 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 import { MaskReplaceDialog } from "./MaskReplaceDialog";
-import type { MaskReplaceReply, MaskReplaceRequest } from "./assistantBridge";
+import type { MaskReplaceReply, MaskReplaceRequest, SaveScReply, SaveScRequest } from "./assistantBridge";
 import type { RoiOperand } from "../viewer/roiBooleanOps";
 import type { MaskReplaceContextResult } from "../viewer/viewerCommands";
 import { FUSION_BLENDS, fusionBlendCss, type FusionBlend } from "../viewer/fusionBlend";
@@ -610,8 +610,10 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
   }, []);
 
   /** 連結タイルを追加する。各シリーズのレイアウトは連結ダイアログで取得・連結済み。 */
-  const addConcatTile = useCallback(async (picks: ConcatPick[], opened: ConcatOpened) => {
-    const tileId = concatTileId(picks.map((p) => ({ study: p.study.studyInstanceUid, series: p.series.seriesInstanceUid })));
+  const addConcatTile = useCallback(async (opened: ConcatOpened) => {
+    // 時間方向は並び（時相の順）が意味を持つので、ダイアログで決めた順（opened.parts）から ID を作る。
+    const picks = opened.parts;
+    const tileId = concatTileId(picks.map((p) => ({ study: p.study.studyInstanceUid, series: p.series.seriesInstanceUid })), opened.axis ?? "z");
     const first = picks[0];
     const pKey = derivePatientKey(first.study);
     let instances: Instance[] = [];
@@ -1240,9 +1242,8 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
           picks={concatDlg}
           onClose={() => setConcatDlg(null)}
           onOpen={(opened) => {
-            const picks = concatDlg;
             setConcatDlg(null);
-            void addConcatTile(picks, opened);
+            void addConcatTile(opened);
           }}
         />
       )}
@@ -1494,7 +1495,7 @@ function TileGrid({
   const [tagTarget, setTagTarget] = useState<{ tile: Tile; sop: string | null } | null>(null);
   const [reportTarget, setReportTarget] = useState<Tile | null>(null);
   // SC 保存ダイアログ（開いた時点で撮った画像と参照を持つ）。
-  const [saveSc, setSaveSc] = useState<{ tile: Tile; ref: KeyImageRef | null; snapshot: TileSnapshot } | null>(null);
+  const [saveSc, setSaveSc] = useState<{ tile: Tile; ref: KeyImageRef | null; snapshot: TileSnapshot; request?: SaveScRequest & { onResult: (r: SaveScReply) => void } } | null>(null);
   const [maxSectionTarget, setMaxSectionTarget] = useState<Tile | null>(null);
   const [textureTarget, setTextureTarget] = useState<Tile | null>(null);
   const [filterImageTarget, setFilterImageTarget] = useState<Tile | null>(null);
@@ -1851,6 +1852,19 @@ function TileGrid({
       if (res && res.reason !== "not-here") blocked = res;
     }
     return blocked;
+  };
+  // SC 保存の対象（選んだタイル）を決めて、いまの見えを撮る。画面の操作と外部 AI クライアントの依頼が共用する。
+  const prepareSaveSc = (): { ok: true; tile: Tile; ref: KeyImageRef | null; snapshot: TileSnapshot } | { ok: false; key: string; reason: string } => {
+    const tid = resolveRoiEditTarget();
+    const tile = patient.tiles.find((tl) => tl.id === tid);
+    if (!tid || !tile) return { ok: false, key: "saveSc.pickTile", reason: "no-tile" };
+    if (isVirtualTile(tile)) return { ok: false, key: virtualDisabledKey(tile), reason: "sc-virtual" };
+    if (tile.instances.some(isVideoInstance)) return { ok: false, key: "saveSc.video", reason: "sc-video" };
+    // 参照は画像を撮るのと同じ時点の値にする。
+    const ref = getSeriesCommands(tid)?.currentKeyRef() ?? null;
+    const snapshot = snapshotTile(tid, tile.series.modality);
+    if (!snapshot) return { ok: false, key: "saveSc.captureFailed", reason: "sc-capture" };
+    return { ok: true, tile, ref, snapshot };
   };
   // 外部 AI クライアントが依頼した画素置換の窓。
   const [mcpReplace, setMcpReplace] = useState<(MaskReplaceRequest & { onResult: (r: MaskReplaceReply) => void }) | null>(null);
@@ -2672,7 +2686,7 @@ function TileGrid({
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.viewer3d")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { void openConcatWindow(tile.concat, mode, "viewer3d", { c: 0, t: 0 }, t, notify); return; }
+        if (tile.concat) { if (tile.concat.axis === "t") { notify(t("series.concat.timeWindowDisabled")); return; } void openConcatWindow(tile.concat, mode, "viewer3d", { c: 0, t: 0 }, t, notify); return; }
         const dims = tileDimsRef.current.get(tile.id);
         const suv = getSuv(tile.series.seriesInstanceUid);
         const cal = suv ? { scale: suv.scale, unit: suv.unit, type: suv.type } : undefined;
@@ -2697,7 +2711,7 @@ function TileGrid({
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.mpr")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { void openConcatWindow(tile.concat, mode, "mpr", {}, t, notify); return; }
+        if (tile.concat) { if (tile.concat.axis === "t") { notify(t("series.concat.timeWindowDisabled")); return; } void openConcatWindow(tile.concat, mode, "mpr", {}, t, notify); return; }
         const ctx = { study: tile.study, series: tile.series, range: tile.range, ts: Date.now() };
         localStorage.setItem("graphy-mpr-ctx", JSON.stringify(ctx));
         const d = desktop();
@@ -2710,7 +2724,7 @@ function TileGrid({
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.slicer")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { void openConcatWindow(tile.concat, mode, "slicer", { c: 0, t: 0 }, t, notify); return; }
+        if (tile.concat) { if (tile.concat.axis === "t") { notify(t("series.concat.timeWindowDisabled")); return; } void openConcatWindow(tile.concat, mode, "slicer", { c: 0, t: 0 }, t, notify); return; }
         const ctx = { study: tile.study, series: tile.series, range: tile.range, ts: Date.now() };
         localStorage.setItem("graphy-slicer-ctx", JSON.stringify(ctx));
         const d = desktop();
@@ -2904,16 +2918,9 @@ function TileGrid({
       // 宛先は ROI の貼り付けと同じ規則（選択が 1 つ／タイルが 1 つ／最後に触ったタイル）。`resolveTargets()[0]` だと、
       // 選択なしのとき全タイルの先頭＝常に 1 枚目のタイルに効いてしまい、2 枚目以降のシリーズに登録できない。
       saveScreenCapture: () => {
-        const tid = resolveRoiEditTarget();
-        const tile = patient.tiles.find((tl) => tl.id === tid);
-        if (!tid || !tile) { notify(t("saveSc.pickTile")); return; }
-        if (isVirtualTile(tile)) { notify(t(virtualDisabledKey(tile))); return; }
-        if (tile.instances.some(isVideoInstance)) { notify(t("saveSc.video")); return; }
-        // 参照は画像を撮るのと同じ時点の値にする。
-        const ref = getSeriesCommands(tid)?.currentKeyRef() ?? null;
-        const snapshot = snapshotTile(tid, tile.series.modality);
-        if (!snapshot) { notify(t("saveSc.captureFailed")); return; }
-        setSaveSc({ tile, ref, snapshot });
+        const r = prepareSaveSc();
+        if (r.ok) setSaveSc({ tile: r.tile, ref: r.ref, snapshot: r.snapshot });
+        else notify(t(r.key));
       },
       toggleKeyImage: () => {
         const tid = resolveRoiEditTarget();
@@ -2997,6 +3004,11 @@ function TileGrid({
     tileIds: patient.tiles.map((tl) => tl.id),
     resolveTargets,
     openMaskReplace: (request) => new Promise((resolve) => setMcpReplace({ ...request, onResult: resolve })),
+    openSaveSc: (request) => new Promise((resolve) => {
+      const r = prepareSaveSc();
+      if (!r.ok) { resolve({ ok: false, error: r.reason }); return; }
+      setSaveSc({ tile: r.tile, ref: r.ref, snapshot: r.snapshot, request: { ...request, onResult: resolve } });
+    }),
     activeTool,
     layoutCols: cols,
     layoutSetting: patient.gridCols, // 0 = 自動。元に戻すとき自動を固定の列数にしない
@@ -3571,6 +3583,7 @@ function TileGrid({
       {saveSc && (
         <SaveScDialog
           snapshot={saveSc.snapshot}
+          request={saveSc.request}
           destination={screenCaptureDestination}
           save={(png, description, extra) => postScreenCapture(screenCaptureMeta({
             studyInstanceUid: saveSc.tile.study.studyInstanceUid,
@@ -3843,7 +3856,9 @@ function TileCell({
   }, [tile.fusion?.series.seriesInstanceUid]);
 
   const seriesLabel = tile.concat
-    ? t("series.concat.heading", { parts: tile.concat.labels.join(" + "), count: tile.concat.layout.nZ })
+    ? tile.concat.axis === "t"
+      ? t("series.concat.timeHeading", { parts: tile.concat.labels.join(" → "), phases: tile.concat.layout.nT })
+      : t("series.concat.heading", { parts: tile.concat.labels.join(" + "), count: tile.concat.layout.nZ })
     : tile.series.seriesDescription ||
       `#${tile.series.seriesNumber ?? "?"} ${tile.series.modality ?? ""}`.trim();
   const dateFmt = useDateFormat(); // 書式が変わったら見出しを描き直す

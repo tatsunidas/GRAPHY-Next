@@ -58,14 +58,14 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "create3dThresholdSurface", "remove3dThresholdSurface", "maskReplace"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "create3dThresholdSurface", "remove3dThresholdSurface", "maskReplace", "saveSc"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
  * 🔴 データを変える write は入れない（下の VIEWER_WRITE_ACTIONS）。アシスタント専用の removeAssistantRoi は UNDO_ONLY_ACTIONS。
  *    frontend/src/assistant/actions/registry.ts の display の action（removeAssistantRoi を除く）と一致することを mcp.test.js が検査する。
  */
-const VIEWER_ACTIONS = ["setWindowLevel", "resetWindow", "applyWlPreset", "rotate90", "flipH", "flipV", "invert", "goToSlice", "setOrientation", "setLayout", "setTool", "goToRefPoint"];
+const VIEWER_ACTIONS = ["setWindowLevel", "resetWindow", "applyWlPreset", "rotate90", "flipH", "flipV", "invert", "goToSlice", "goToPhase", "setOrientation", "setLayout", "setTool", "goToRefPoint"];
 /**
  * データを変える操作（allowViewerEdit のときだけ。2D 窓の dryRun で検査してから、main が利用者に**毎回**確認する）。
  * registry.ts の `effect: "write"` と一致することを mcp.test.js が検査する。clearMeasurements は元に戻せない。
@@ -178,6 +178,15 @@ const TOOLS = [
     viewerAction: "goToSlice",
     description: `指定のスライスへ移動する。index は 0 始まり（N 枚目は N-1、最初は 0、最後は sliceCount-1。sliceCount は get_viewer_state）。範囲外は端に寄せる。${CONTROL_NOTE}`,
     inputSchema: obj({ index: int("0 始まりのスライス番号", 0, 1_000_000) }, ["index"]),
+  },
+  {
+    name: "go_to_phase",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "action",
+    viewerAction: "goToPhase",
+    description: `指定の時相へ移動する（複数のシリーズを時間方向に連結したもの、時相の複数あるシリーズ）。index は 0 始まり（N 番目は N-1。時相数は get_viewer_state の phaseCount、いま表示中は phase）。範囲外は端に寄せる。時相が 1 つのシリーズでは何も起きない。${CONTROL_NOTE}`,
+    inputSchema: obj({ index: int("0 始まりの時相番号", 0, 1_000_000) }, ["index"]),
   },
   {
     name: "set_viewer_orientation",
@@ -346,6 +355,21 @@ const TOOLS = [
     ),
   },
   {
+    name: "save_view_as_sc",
+    effect: "edit",
+    via: "viewer",
+    viewerKind: "saveSc",
+    description:
+      "2D ビューアの、利用者が今選んでいるタイルの表示（ウィンドウ・色・回転・拡大のまま）を、同じ検査の**新しい Secondary Capture シリーズ**として保存する（元の画像は変えない）。アプリが SC 保存の窓を前に出し、利用者がプレビューを確かめて［保存］を押したときだけ保存する（閉じるか、120 秒押されなければ declined）。roi・text・orient・colorbar は窓の初期のチェック（省略時は、カラーバー以外オン。利用者が窓で変えることがある）。**text（四隅の文字）を含めると患者名・ID などが画素として残り、匿名化では消えない**（結果の containsPatientText で確かめる）。自動返送がオンなら保存と同時に PACS へ送られる。画像のデータは返さない（見せるには capture_viewer_image）。動画・連結・一時表示は保存できない。**undo_viewer_action では戻せない**（作ったシリーズは利用者がデータベースから消す）。2D ビューアが開いていなければ no-viewer、SC 保存の窓が既に開いていれば busy。",
+    inputSchema: obj({
+      description: str("シリーズ説明（既定 GRAPHY SC）", 64),
+      roi: { type: "boolean", description: "ROI・計測を含める（既定 true）" },
+      text: { type: "boolean", description: "四隅の文字を含める（既定 true。患者情報が画素に残る）" },
+      orient: { type: "boolean", description: "方位文字・スケールバーを含める（既定 true）" },
+      colorbar: { type: "boolean", description: "カラーバーを含める（既定 false）" },
+    }),
+  },
+  {
     name: "capture_viewer_image",
     effect: "capture",
     via: "viewer",
@@ -467,6 +491,10 @@ function buildRequest(name, args, { projector, prefs }) {
     }
     if (tool.viewerKind === "captureView") return { viewer: { kind: "captureView", withRoi: a.withRoi === true, crop: a.crop === true } };
     if (tool.viewerKind === "maskReplace") return { viewer: { kind: "maskReplace", params: { ...a } } };
+    if (tool.viewerKind === "saveSc") {
+      if (a.description !== undefined && /[\u0000-\u001f\u007f\\]/.test(a.description)) return { error: "bad-arg:description" };
+      return { viewer: { kind: "saveSc", params: { ...a } } };
+    }
     if (tool.viewerKind === "cut3d") return { viewer: { kind: "cut3d", params: { ...a } } };
     if (tool.viewerKind === "set3dSmoothing") {
       if (!Number.isFinite(a.sigmaMm) || a.sigmaMm < 0 || a.sigmaMm > 3) return { error: "bad-arg:sigmaMm" };
@@ -649,6 +677,24 @@ function projectMaskedSeries(d, P) {
   return { ...out, seriesDescription: text(d?.seriesDescription), roiNames: (Array.isArray(d?.roiNames) ? d.roiNames : []).slice(0, 50).map(text) };
 }
 
+/** SC 保存の結果。決めた項目だけを写す。説明は患者情報を返す設定のときだけ。 */
+function projectSavedSc(d, P) {
+  const bool = (v) => v === true;
+  const out = {
+    created: true,
+    series: P.ref("series", d?.seriesInstanceUid),
+    seriesNumber: Number.isInteger(d?.seriesNumber) && d.seriesNumber >= 0 ? d.seriesNumber : null,
+    roi: bool(d?.roi),
+    text: bool(d?.text),
+    orient: bool(d?.orient),
+    colorbar: bool(d?.colorbar),
+    containsPatientText: bool(d?.containsPatientText),
+    pixelSpacingWritten: bool(d?.pixelSpacingWritten),
+  };
+  if (!P.includePhi) return out;
+  return { ...out, seriesDescription: typeof d?.seriesDescription === "string" ? d.seriesDescription.slice(0, 64) : null };
+}
+
 /** 3D プリセット（VR）の一覧。保存したものの名前・グループ名は利用者の入力なので、患者情報の設定がオンのときだけ写す。 */
 function projectPresets3d(data, includePhi) {
   const text = (v, max) => String(v).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, max);
@@ -707,6 +753,9 @@ function projectResult(name, data, projector) {
       break;
     case "create_masked_series":
       out = projectMaskedSeries(data, P);
+      break;
+    case "save_view_as_sc":
+      out = projectSavedSc(data, P);
       break;
     default:
       out = P.deep(data); // get_series_layout・list_compute_jobs・radiomics_*・get_viewer_state・get_measurements：形が一定でないので構造ごと射影

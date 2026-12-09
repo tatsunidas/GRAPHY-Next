@@ -91,6 +91,8 @@ export function SceneObjectPanel({
   sopToK,
   onStartCut,
   onCreateSurface,
+  onCutByRoi,
+  cutByRoiState,
   onAnalyzeCenterline,
   onRepairMesh,
   measureMode,
@@ -112,6 +114,10 @@ export function SceneObjectPanel({
   onStartCut?: (id: string) => void;
   /** しきい値で面を作るダイアログを開く。 */
   onCreateSurface?: () => void;
+  /** ROI の内側／外側でボリュームを切る。消えたボクセル数（0 なら何も変わらず）。失敗は null。 */
+  onCutByRoi?: (id: string, mode: "inside" | "outside") => Promise<number | null>;
+  /** usable: 表示がボリュームを切れるモードか。busy: 切り取りの実行中。 */
+  cutByRoiState?: { usable: boolean; busy: boolean };
   onAnalyzeCenterline?: (id: string, name: string) => void;
   onRepairMesh?: (id: string, name: string) => void;
   measureMode?: boolean;
@@ -135,6 +141,7 @@ export function SceneObjectPanel({
   const fileRef = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<string>("");
   const [busy, setBusy] = useState(false);
+  const [cutMsg, setCutMsg] = useState("");
   const [endoCtrl, setEndoCtrl] = useState<EndoController | null>(null);
   const undoState = useUndoState();
 
@@ -592,6 +599,35 @@ export function SceneObjectPanel({
             >
               {t("scene3d.cut")}
             </button>
+          )}
+          {selected.kind === "roi" && onCutByRoi && (
+            <div data-testid="scene3d-cut-roi">
+              <div style={{ display: "flex", gap: 4 }}>
+                {(["inside", "outside"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    style={{ ...wideBtn, flex: 1 }}
+                    data-testid={`scene3d-cut-roi-${mode}`}
+                    disabled={busy || !cutByRoiState?.usable || cutByRoiState.busy}
+                    title={t("scene3d.cutRoi.hint")}
+                    onClick={() => {
+                      setCutMsg("");
+                      void onCutByRoi(selected.id, mode).then((n) =>
+                        setCutMsg(n === null ? t("cut.failed") : n === 0 ? t("scene3d.cutRoi.none") : t("vcut.removed", { n: n.toLocaleString() })),
+                      );
+                    }}
+                  >
+                    {t(`scene3d.cutRoi.${mode}`)}
+                  </button>
+                ))}
+              </div>
+              {cutByRoiState && !cutByRoiState.usable && <div style={hint}>{t("scene3d.cutRoi.modeOnly")}</div>}
+              {cutMsg && (
+                <div style={hint} data-testid="scene3d-cut-roi-message">
+                  {cutMsg}
+                </div>
+              )}
+            </div>
           )}
           {(selected.kind === "roi" || selected.kind === "mesh") && (
             <button
