@@ -33,6 +33,8 @@ export interface VolumeCutCommandDeps {
   controller: VolumeCutController | null;
   geom: VolumeGeom | null;
   mode: string;
+  /** 平滑化の状態（get_3d_state に載せる）。 */
+  smoothing?: () => { sigmaMm: number; computing: boolean } | null;
 }
 
 export interface VolumeCutCommand {
@@ -52,7 +54,16 @@ export async function executeVolumeCutCommand(
   const { controller, geom } = deps;
   if (!controller || !geom) return { ok: false, error: "no-volume" };
   if (cmd.kind === "get3dState") {
-    return { ok: true, data: state(controller, { mode: deps.mode, boundsMm: boundsMm(geom), busy: controller.getState().progress !== null }) };
+    const sm = deps.smoothing?.() ?? null;
+    return {
+      ok: true,
+      data: state(controller, {
+        mode: deps.mode,
+        boundsMm: boundsMm(geom),
+        busy: controller.getState().progress !== null,
+        ...(sm ? { smoothingSigmaMm: sm.sigmaMm, smoothingComputing: sm.computing } : {}),
+      }),
+    };
   }
   if (controller.getState().progress !== null) return { ok: false, error: "busy" };
   if (cmd.kind === "undo3d") return controller.undoLast() ? { ok: true, data: state(controller) } : { ok: false, error: "nothing-to-undo" };

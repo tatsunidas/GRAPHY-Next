@@ -26,6 +26,7 @@ def main():
     ap.add_argument("--bg", type=float, default=-1000.0, help="背景の HU（既定 -1000＝空気）")
     ap.add_argument("--patient-id", default="PH-SPH")
     ap.add_argument("--modality", default="CT", help="Modality タグ（既定 CT。MR などの分岐の検査用）")
+    ap.add_argument("--noise-sd", type=float, default=0.0, help="白色ノイズの標準偏差（HU。既定 0＝無し。種は固定）")
     ap.add_argument("--shift", default="0,0,0", help="立方体と球をまとめて動かす量（LPS・mm）")
     a = ap.parse_args()
     shift = [float(v) for v in a.shift.split(",")]
@@ -35,6 +36,7 @@ def main():
     yy, xx = np.meshgrid(coords, coords, indexing="ij")
     study_uid, series_uid, for_uid = generate_uid(), generate_uid(), generate_uid()
     os.makedirs(a.out, exist_ok=True)
+    rng = np.random.default_rng(20261209)
     for k in range(n):
         z = coords[k]
         hu = np.full((n, n), a.bg)
@@ -42,6 +44,8 @@ def main():
             cx, cy, cz = s["c"]
             d2 = (xx - cx) ** 2 + (yy - cy) ** 2 + (z - cz) ** 2
             hu = np.where(d2 <= s["r"] ** 2, s.get("v", 1000.0), hu)
+        if a.noise_sd > 0:
+            hu = hu + rng.normal(0.0, a.noise_sd, hu.shape)
         pix = np.clip(np.rint(hu + 1024), 0, 65535).astype("<u2")
         sop = generate_uid()
         meta = FileMetaDataset()

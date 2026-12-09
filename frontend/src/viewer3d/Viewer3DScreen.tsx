@@ -83,6 +83,7 @@ import { parseInitialWindowMode, resolveInitialWindow, seriesTagWindow, type Ini
 import { resolveValueUnit } from "../viewer/pixelCalibration";
 import { Viewer3DMenuBar } from "./Viewer3DMenuBar";
 import { CinematicSettingsDialog } from "./CinematicSettingsDialog";
+import { SmoothingDialog } from "./SmoothingDialog";
 import { SlabPanel } from "./SlabPanel";
 import { RepresentationStateDialog } from "./RepresentationStateDialog";
 import { ViewInfoOverlay } from "./ViewInfoOverlay";
@@ -91,6 +92,7 @@ import { createVolumeCut, useVolumeCutState, Viewer3DVolumeCutPanel, volumeCutta
 import type { VolumeCutController } from "./volumeCutController";
 import { executeVolumeCutCommand } from "./volumeCutCommands";
 import { executeShadingCommand } from "./shadingPresetCommands";
+import { executeSmoothingCommand } from "./smoothingCommands";
 import { extractCinematicPresets, extractDefaultPresetId } from "../viewer/cinematicPresetStore";
 import { clampPresetToRange } from "../viewer/cinematicPreset";
 import { desktop } from "../desktopBridge";
@@ -231,6 +233,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         return v ? v.setClipPlanes(planes) : { ok: false, reason: "3D is not ready" };
       },
       render: () => viewRef.current?.render(),
+      getSmoothing: () => viewRef.current?.getSmoothing() ?? { sigmaMm: 0, computing: false, progress: 0 },
+      getMapperInputStats: (extent) => viewRef.current?.getMapperInputStats(extent) ?? null,
+      setSmoothing: (sigmaMm) => viewRef.current?.setSmoothing(sigmaMm) ?? false,
     });
     return () => {
       publishRender3dStats(null);
@@ -249,6 +254,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [clipOn, setClipOn] = useState(false);
   const [lutOpen, setLutOpen] = useState<false | "presets" | "advanced">(false);
   const [cinematicOpen, setCinematicOpen] = useState(false);
+  const [smoothingOpen, setSmoothingOpen] = useState(false);
   // プラグインが指定した視点・クリップ面（札・［指定に戻す］・クリップ面の一覧）。
   const [pluginView, setPluginView] = useState<{
     view: Viewer3DPluginView;
@@ -296,6 +302,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const volumeCutRef = useRef<VolumeCutController | null>(null);
   const [volumeCutOn, setVolumeCutOn] = useState(false);
   const volumeCutState = useVolumeCutState(volumeCut);
+  // 切り取りの実行・取消・適用で元の画素が変わったら、平滑化したコピーを作り直す（切った所が表示に反映されるように）。
+  const cutVersion = volumeCutState?.version ?? 0;
+  useEffect(() => {
+    viewRef.current?.refreshSmoothing();
+  }, [cutVersion]);
   // 3D 計測（ルーラー）モード。
   const [measureMode, setMeasureMode] = useState(false);
   // 目印（2D の点の ROI）。座標系が分からない・連結ボリュームでは文脈を持たない。
@@ -384,6 +395,12 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
         return;
       }
+      if (cmd.kind === "set3dSmoothing") {
+        void executeSmoothingCommand({ view: viewRef.current }, cmd)
+          .catch(() => ({ ok: false, error: "viewer-failed" }))
+          .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
       if (cmd.kind === "list3dPresets" || cmd.kind === "apply3dPreset") {
         const preset3dDeps = {
           ready: !!viewRef.current,
@@ -397,7 +414,15 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         return;
       }
       const image = viewRef.current?.getSceneParts().imageData;
-      const deps = { controller: volumeCutRef.current, geom: image ? geomFromImageData(image) : null, mode: modeRef.current };
+      const deps = {
+        controller: volumeCutRef.current,
+        geom: image ? geomFromImageData(image) : null,
+        mode: modeRef.current,
+        smoothing: () => {
+          const sm = viewRef.current?.getSmoothing();
+          return sm ? { sigmaMm: sm.sigmaMm, computing: sm.computing } : null;
+        },
+      };
       void executeVolumeCutCommand(deps, cmd)
         .catch(() => ({ ok: false, error: "viewer-failed" }))
         .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
@@ -1281,6 +1306,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       {phase === "ready" && (
         <Viewer3DMenuBar
           onOpenCinematic={() => setCinematicOpen(true)}
+          onOpenSmoothing={() => setSmoothingOpen(true)}
           onOpenReprState={() => setReprOpen(true)}
           rotateMode={rotateMode}
           onSetRotate={onSetRotate}
@@ -1728,6 +1754,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       {cinematicOpen && viewRef.current && (
         <CinematicSettingsDialog view={viewRef.current} onClose={() => setCinematicOpen(false)} />
       )}
+      {smoothingOpen && viewRef.current && <SmoothingDialog view={viewRef.current} onClose={() => setSmoothingOpen(false)} />}
       {reprOpen && viewRef.current && (
         <RepresentationStateDialog
           view={viewRef.current}

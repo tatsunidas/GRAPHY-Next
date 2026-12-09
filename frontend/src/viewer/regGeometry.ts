@@ -228,11 +228,31 @@ export function gaussianSmooth(
   dims: readonly [number, number, number],
   sigmaVox: readonly [number, number, number],
 ): Float32Array {
+  const it = gaussianSmoothSteps(data, dims, sigmaVox);
+  let step = it.next();
+  while (!step.done) step = it.next();
+  return step.value;
+}
+
+/** {@link gaussianSmoothSteps} が 1 回の yield までに進める線の本数。 */
+const LINES_PER_STEP = 256;
+
+/**
+ * {@link gaussianSmooth} と同じ計算を、線の束ごとに区切って進める版（UI を止めずに回すため）。
+ * 値は yield のたびに進み具合（0〜1）を返し、最後の戻り値が結果。入力は書き換えない。
+ * 入力は整数型の配列でもよい（Float32 の作業配列へ読み込みながら 1 軸目を計算する）。
+ */
+export function* gaussianSmoothSteps(
+  data: ArrayLike<number>,
+  dims: readonly [number, number, number],
+  sigmaVox: readonly [number, number, number],
+): Generator<number, Float32Array, void> {
   const [nx, ny, nz] = dims;
-  let src = data;
-  for (let axis = 0; axis < 3; axis++) {
+  let src: ArrayLike<number> = data;
+  const active = [0, 1, 2].filter((a) => sigmaVox[a] > 1e-3);
+  let done = 0;
+  for (const axis of active) {
     const sigma = sigmaVox[axis];
-    if (!(sigma > 1e-3)) continue;
     const radius = Math.max(1, Math.ceil(3 * sigma));
     const kernel = new Float64Array(2 * radius + 1);
     let sum = 0;
@@ -270,12 +290,14 @@ export function gaussianSmooth(
         }
         dst[base + t * stride] = acc;
       }
+      if (line % LINES_PER_STEP === LINES_PER_STEP - 1) yield (done + (line + 1) / nLines) / active.length;
     }
     src = dst;
+    done++;
   }
   // 平滑が一度も走らなければ入力をそのまま返さずコピーを返す（呼び出し側が
   // 返り値を書き換えても入力が壊れないようにする）。
-  return src === data ? Float32Array.from(data) : src;
+  return src === data ? Float32Array.from(data as ArrayLike<number>) : (src as Float32Array);
 }
 
 // ── ピラミッド ───────────────────────────────────────────────────────────
