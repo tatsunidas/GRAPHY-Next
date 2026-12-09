@@ -57,6 +57,7 @@ import { presetLabel } from "../viewer2d/wlPresets";
 import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { presetsForModality } from "../viewer/transferFunction";
 import { Preset3dDialog } from "./Preset3dDialog";
+import { executePreset3dCommand } from "./preset3dCommands";
 import { usePresets3d } from "./preset3dStore";
 import { arrangePresets3d, type Preset3d } from "./preset3d";
 import { LutDialog } from "../viewer/LutDialog";
@@ -280,6 +281,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [preset3dNote, setPreset3dNote] = useState("");
   /** 自作を当てる前の陰影。自作から離れるときに戻す（組み込みが当て直さない項目に、自作の値を残さないため）。 */
   const cineBeforeUserRef = useRef<VtkCinematicParams | null>(null);
+  const onPresetRef = useRef<(value: string, loaded?: Preset3d) => boolean>(() => false);
   // 派生シリーズ保存（CPR/ストレート化）用の study/series 識別子。
   const seriesRef = useRef<{ studyUid: string; seriesUid: string; seriesDesc: string; c: number; t: number } | null>(null);
   // 起動時に読んだコンテキスト。別シリーズ/C/T で 2D から再起動されたかの判定に使う。
@@ -378,6 +380,18 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     return d.onViewerCmd((cmd) => {
       if (cmd.kind === "list3dShading" || cmd.kind === "apply3dShading") {
         void executeShadingCommand({ view: viewRef.current }, cmd)
+          .catch(() => ({ ok: false, error: "viewer-failed" }))
+          .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      if (cmd.kind === "list3dPresets" || cmd.kind === "apply3dPreset") {
+        const preset3dDeps = {
+          ready: !!viewRef.current,
+          mode: modeRef.current,
+          modality: modalityRef.current,
+          select: (value: string, preset?: Preset3d) => onPresetRef.current(value, preset),
+        };
+        void executePreset3dCommand(preset3dDeps, cmd)
           .catch(() => ({ ok: false, error: "viewer-failed" }))
           .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
         return;
@@ -1034,32 +1048,36 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   };
 
   // VR プリセット（色/不透明度 TF）。"none" でグレースケール/W-L へ。
-  const onPreset = (value: string) => {
+  const onPreset = (value: string, loaded?: Preset3d): boolean => {
     const view = viewRef.current;
     setPresetName(value);
     setPresetEdited(false);
     setUserLutName(null);
     setLutName(null); // プリセットの色は LUT になる。前に選んだ組み込み LUT の名前は残さない
     setPreset3dNote("");
-    if (!view) return;
+    if (!view) return false;
     if (value.startsWith("user:")) {
-      const preset = presets3d.items.find((p) => `user:${p.id}` === value);
-      if (preset) applyPreset3d(view, preset);
-      return;
+      const preset = loaded ?? presets3d.items.find((p) => `user:${p.id}` === value);
+      return preset ? applyPreset3d(view, preset) : false;
     }
     if (cineBeforeUserRef.current) {
       view.setCinematic(cineBeforeUserRef.current);
       cineBeforeUserRef.current = null;
     }
     view.applyPreset(value === "none" ? null : value);
+    return false;
   };
+  // 外部からの適用は、登録が 1 回の受け口から呼ぶので ref で最新の関数を指す。
+  onPresetRef.current = onPreset;
 
-  const applyPreset3d = (view: VtkVolumeView, preset: Preset3d) => {
+  /** 戻り値は、勾配の値を値域へ丸めたか。 */
+  const applyPreset3d = (view: VtkVolumeView, preset: Preset3d): boolean => {
     cineBeforeUserRef.current ??= view.getCinematic();
     view.setUserLut(preset.lut);
     const r = clampPresetToRange(preset.cine, view.getScalarRange());
     view.setCinematic(r.params);
     setPreset3dNote(r.changed ? t("viewer3d.cine.preset.clamped") : "");
+    return r.changed;
   };
 
   /** 選択欄・凡例に出す名前。 */
