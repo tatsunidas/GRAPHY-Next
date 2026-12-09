@@ -33,6 +33,7 @@ import {
   centersOf,
   moveCenter,
   paletteFromLut,
+  paintInterval,
   setSmooth,
   profileAt,
   profilePoints,
@@ -225,6 +226,9 @@ export function LutProfileEditor({
   const [history, setHistory] = useState<UserLut[]>([]);
   const [tool, setTool] = useState<"curve" | "shape">("curve"); // 既定は折れ線
   const [stamp, setStamp] = useState<TrapShape | null>(null); // はめ込み前の図形（曲線とは独立。draft に入らない）
+  const [paint, setPaint] = useState(false); // はめ込みで区間の色も塗る
+  const [paintColor, setPaintColor] = useState<RGB>([255, 255, 255]);
+  const [paintFull, setPaintFull] = useState(false); // 帯の上限で塗れなかった
   const [selBand, setSelBand] = useState(0); // 選択中の帯の番号
   const [selPt, setSelPt] = useState(0); // 折れ線で選んでいる点
   const [view, setView] = useState<[number, number]>([lo, hi]);
@@ -710,7 +714,16 @@ export function LutProfileEditor({
     if (!stamp) return;
     const c = draft.shapes[0];
     if (c.kind !== "points") return;
-    edit({ ...draft, shapes: [fitShapeIntoCurve(c, stamp, lo, hi)] });
+    let palette = draft.palette;
+    if (paint) {
+      const [a, b] = shapeExtent(stamp, lo, hi);
+      const next = paintInterval(palette, a, b, paintColor, lo, hi);
+      setPaintFull(!next);
+      if (!next) return; // 曲線だけ変わって色が変わらない、にしない
+      palette = next;
+      setSelBand(0);
+    }
+    edit({ ...draft, palette, shapes: [fitShapeIntoCurve(c, stamp, lo, hi)] });
   };
   const setPoint = (i: number, patch: { x?: number; y?: number }) => {
     const s0 = draft.shapes[0];
@@ -930,6 +943,18 @@ export function LutProfileEditor({
                   <input type="checkbox" data-testid="lut-shape-invert" checked={stamp.invert} onChange={(e) => editStamp((q) => ({ ...q, invert: e.target.checked }))} />{" "}
                   {t("lutEditor.invert")}
                 </label>
+              </div>
+              <div style={row}>
+                <label style={muted}>
+                  <input type="checkbox" data-testid="lut-stamp-paint" checked={paint} onChange={(e) => (setPaint(e.target.checked), setPaintFull(false))} />{" "}
+                  {t("lutEditor.stampPaint")}
+                </label>
+                <input data-testid="lut-stamp-color" type="color" value={toHex(paintColor)} disabled={!paint} onChange={(e) => setPaintColor(fromHex(e.target.value))} />
+                {paintFull && (
+                  <span style={muted} data-testid="lut-stamp-full">
+                    {t("lutEditor.stampFull")}
+                  </span>
+                )}
               </div>
               <div style={row}>
                 <button data-testid="lut-stamp-apply" style={btnOn} onClick={applyStamp}>
