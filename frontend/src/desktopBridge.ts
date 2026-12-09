@@ -651,8 +651,8 @@ export interface GraphyDesktop {
   onViewerCmd?: (
     cb: (cmd: {
       reqId: string;
-      kind: "action" | "getState" | "getMeasurements" | "captureView" | "pluginTool" | "get3dState" | "cut3d" | "undo3d" | "reset3d" | "list3dShading" | "apply3dShading" | "list3dPresets" | "apply3dPreset" | "set3dSmoothing" | "maskReplace";
-      /** maskReplace: 依頼した外部 AI クライアントの名前。 */
+      kind: "action" | "getState" | "getMeasurements" | "captureView" | "pluginTool" | "get3dState" | "cut3d" | "undo3d" | "reset3d" | "list3dShading" | "apply3dShading" | "list3dPresets" | "apply3dPreset" | "set3dSmoothing" | "maskReplace" | "saveSc";
+      /** maskReplace・saveSc: 依頼した外部 AI クライアントの名前。 */
       client?: string;
       id?: string;
       withRoi?: boolean;

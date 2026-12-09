@@ -5,6 +5,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { CaptureOptions, TileSnapshot } from "../viewer/screenCaptureCompose";
+import type { SaveScReply, SaveScRequest } from "./assistantBridge";
+import { REQUEST_TIMEOUT_MS } from "./MaskReplaceDialog";
 import { DEFAULT_SC_DESCRIPTION, type ScreenCaptureDestination, type ScreenCaptureResult } from "./screenCaptureSave";
 
 /** 保存で一緒に送る、画像以外の指定。 */
@@ -13,8 +15,10 @@ export interface SaveExtra {
   pixelSpacing: [number, number] | null;
 }
 
-export function SaveScDialog({ snapshot, destination, save, onSaved, onClose }: {
+export function SaveScDialog({ snapshot, destination, save, onSaved, onClose, request }: {
   snapshot: TileSnapshot;
+  /** 外部 AI クライアントの依頼で開いたとき。チェックの初期値・説明・結果の返却先。 */
+  request?: SaveScRequest & { onResult: (r: SaveScReply) => void };
   destination: () => Promise<ScreenCaptureDestination>;
   save: (pngDataUrl: string, description: string, extra: SaveExtra) => Promise<ScreenCaptureResult>;
   onSaved: (result: ScreenCaptureResult) => void;
@@ -23,14 +27,38 @@ export function SaveScDialog({ snapshot, destination, save, onSaved, onClose }: 
   const { t } = useI18n();
   const av = snapshot.available;
   // 画面に出ている種類は既定でオン（カラーバーだけオフ）。画面に無い種類は選べず、入らない。
-  const [opts, setOpts] = useState<CaptureOptions>({ roi: av.roi, text: av.text, orient: av.orient, colorbar: false });
-  const [description, setDescription] = useState(DEFAULT_SC_DESCRIPTION);
+  const init = request?.init;
+  const [opts, setOpts] = useState<CaptureOptions>({ roi: av.roi && (init?.roi ?? true), text: av.text && (init?.text ?? true), orient: av.orient && (init?.orient ?? true), colorbar: av.colorbar && (init?.colorbar ?? false) });
+  const [description, setDescription] = useState(request?.description?.trim() || DEFAULT_SC_DESCRIPTION);
   const [dest, setDest] = useState<ScreenCaptureDestination | null>(null);
   const [image, setImage] = useState<string | null>(null);
   const [rendering, setRendering] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const savingRef = useRef(false);
+  // 依頼への返事は 1 回だけ。保存されないまま閉じた・時間切れなら declined。
+  const repliedRef = useRef(false);
+  const reply = (r: SaveScReply) => {
+    if (repliedRef.current) return;
+    repliedRef.current = true;
+    request?.onResult(r);
+  };
+  const latest = useRef({ reply, onClose });
+  latest.current = { reply, onClose };
+  useEffect(() => {
+    if (!request) return;
+    const timer = setTimeout(() => {
+      if (savingRef.current || repliedRef.current) return;
+      latest.current.reply({ ok: false, error: "declined" });
+      latest.current.onClose();
+    }, REQUEST_TIMEOUT_MS);
+    return () => {
+      clearTimeout(timer);
+      if (!savingRef.current) latest.current.reply({ ok: false, error: "declined" });
+    };
+    // 窓を開いた時点の依頼を使う。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -59,7 +87,9 @@ export function SaveScDialog({ snapshot, destination, save, onSaved, onClose }: 
     setBusy(true);
     setError(null);
     try {
-      onSaved(await save(image, description, { containsPatientText: opts.text, pixelSpacing: snapshot.pixelSpacing }));
+      const result = await save(image, description, { containsPatientText: opts.text, pixelSpacing: snapshot.pixelSpacing });
+      reply({ ok: true, data: { seriesInstanceUid: result.seriesInstanceUid, seriesNumber: result.seriesNumber, roi: opts.roi, text: opts.text, orient: opts.orient, colorbar: opts.colorbar, containsPatientText: opts.text, pixelSpacingWritten: snapshot.pixelSpacing !== null, seriesDescription: description.trim() || DEFAULT_SC_DESCRIPTION } });
+      onSaved(result);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       savingRef.current = false;
@@ -83,6 +113,7 @@ export function SaveScDialog({ snapshot, destination, save, onSaved, onClose }: 
     <div style={backdrop} data-testid="save-sc-dialog">
       <div style={card} role="dialog" aria-label={t("saveSc.title")}>
         <div style={titleBar}>{t("saveSc.title")}</div>
+        {request && <div style={warn} data-testid="save-sc-requester">{t("saveSc.requester", { client: request.client })}</div>}
         {image
           ? <img src={image} alt="" style={preview} data-testid="save-sc-preview" />
           : <div style={rendering ? note : errorBox} data-testid={rendering ? "save-sc-rendering" : "save-sc-roi-failed"}>{rendering ? t("saveSc.rendering") : t("saveSc.roiFailed")}</div>}

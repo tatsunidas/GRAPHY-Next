@@ -4053,6 +4053,7 @@ export const en: Record<string, string> = {
   "saveSc.includeOrient": "Include orientation letters and scale bar",
   "saveSc.includeColorbar": "Include color bar",
   "saveSc.textWarn": "Patient information stays in the image as pixels. Anonymization cannot remove it.",
+  "saveSc.requester": "Requested by an external AI client ({{client}}). Check the content and press Save if it looks right.",
   "saveSc.rendering": "Rendering the image…",
   "saveSc.dest.autoSend": "Saving will also send it to {{ae}} (auto-send is on).",
   "saveSc.dest.web": "It will be stored on the PACS.",

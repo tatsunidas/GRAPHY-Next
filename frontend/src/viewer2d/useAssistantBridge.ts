@@ -9,7 +9,7 @@ import { queryViewerCommand, runViewerCommand } from "../viewer/viewerCommands";
 import { getSeriesCommands, runSeriesCommand } from "../viewer/seriesCommands";
 import { TOOL_IDS } from "../viewer/toolIds";
 import type { DisplayTool } from "../assistant/actions/registry";
-import { executeCaptureView, executeCommand, executeMaskReplace, type BridgeDeps, type MaskReplaceReply, type MaskReplaceRequest, type CapturedImage, type CaptureRefusal, type WlPresetLite } from "./assistantBridge";
+import { executeCaptureView, executeCommand, executeMaskReplace, executeSaveSc, type BridgeDeps, type SaveScReply, type SaveScRequest, type MaskReplaceReply, type MaskReplaceRequest, type CapturedImage, type CaptureRefusal, type WlPresetLite } from "./assistantBridge";
 import { executePluginTool, type PluginToolDeps } from "./pluginToolBridge";
 import { loadPluginAiTool, loadPluginManifests } from "../plugins/pluginRegistry";
 import { getPluginToolHostSeed } from "../plugins/pluginToolHost";
@@ -55,6 +55,7 @@ export interface AssistantBridgeInput {
   presets: WlPresetLite[];
   captureTile: (tileId: string, withRoi: boolean, crop: boolean) => Promise<CapturedImage | CaptureRefusal | null>;
   openMaskReplace: (request: MaskReplaceRequest) => Promise<MaskReplaceReply>;
+  openSaveSc: (request: SaveScRequest) => Promise<SaveScReply>;
 }
 
 /** 最新の入力を ref で持ち、購読は 1 回だけ張る（命令のたびに外れて取りこぼさない）。 */
@@ -124,6 +125,15 @@ export function useAssistantBridge(input: AssistantBridgeInput): void {
           context: (id, operands) => queryViewerCommand(id, (c) => c.getMaskReplaceContext(operands)),
           isOpen: () => !!document.querySelector('[data-testid="replace-dialog"]'),
           open: (request) => ref.current.openMaskReplace(request),
+        }, { params: cmd.params, client: cmd.client, includeLabels: cmd.includeLabels === true })
+          .catch(() => ({ ok: false as const, error: "bad-result" }))
+          .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      if (cmd.kind === "saveSc") {
+        void executeSaveSc({
+          isOpen: () => !!document.querySelector('[data-testid="save-sc-dialog"]'),
+          open: (request) => ref.current.openSaveSc(request),
         }, { params: cmd.params, client: cmd.client, includeLabels: cmd.includeLabels === true })
           .catch(() => ({ ok: false as const, error: "bad-result" }))
           .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
