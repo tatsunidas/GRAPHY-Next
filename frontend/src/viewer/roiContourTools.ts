@@ -23,6 +23,7 @@
  * 効き、制御点はそのままで補間だけ直線 ↔ Catmull-Rom に張り替える。
  * 描くときのモードにすると「この輪郭はどちらで描いたか」が後から分からなくなる。
  */
+import { isRoiLocked } from "./roiLock";
 import {
   PlanarFreehandROITool,
   SplineROITool,
@@ -75,9 +76,28 @@ export class PolylineRoiTool extends SplineROITool {
   }
 }
 
+/**
+ * 閉じた輪郭の描き直しで、つなぐ先が見つからないと、上流は点の列が無いまま確定しようとして例外になる。
+ * 点の列が無いときは確定しない。
+ */
+export function skipEmptyContourEdit(tool: unknown): void {
+  const t = tool as { finishEditAndStartNewEdit?: (evt: unknown) => void; editData?: { fusedCanvasPoints?: unknown } };
+  const finish = t.finishEditAndStartNewEdit;
+  if (!finish) return;
+  t.finishEditAndStartNewEdit = (evt) => {
+    if (t.editData?.fusedCanvasPoints) finish.call(t, evt);
+  };
+}
+
 /** フリーハンド（閉）。ドラッグで描き、離した時点で必ず閉じる。 */
 export class FreehandRoiTool extends PlanarFreehandROITool {
   static override toolName = "GraphyFreehandROI";
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  constructor(toolProps: any = {}, defaultToolProps?: any) {
+    super(toolProps, defaultToolProps);
+    skipEmptyContourEdit(this);
+  }
 }
 
 /** フリーライン（開）。ドラッグで描き、閉じない（始点付近で離しても開いたまま）。 */
@@ -116,6 +136,95 @@ export const SPLINE_FIT_TOOLS: readonly string[] = [
   CONTOUR_TOOL_NAMES.polygon,
   CONTOUR_TOOL_NAMES.polyline,
 ];
+
+/**
+ * 輪郭の押し整え（上流 `SculptorTool`）が対象にするツール名。
+ *
+ * <p>上流は `contour.polyline` だけを動かす。ポリゴン系（`SplineROITool`）は**制御点 `handles.points` が本体**で
+ * polyline は制御点から導かれる線なので、含めない。上流の既定名（`PlanarFreehandROI`）では本体の
+ * 別名登録（`FreehandRoiTool`・`FreeLineRoiTool`）に効かないので、ここで名前を渡す。
+ */
+export const SCULPT_REFERENCED_TOOL_NAMES: readonly string[] = [
+  CONTOUR_TOOL_NAMES.freehand,
+  CONTOUR_TOOL_NAMES.freeLine,
+  PlanarFreehandROITool.toolName,
+];
+
+/** `SculptorTool` を ToolGroup へ登録するときの設定（登録は 1 回きりなので、ここで渡す）。 */
+export function sculptorToolConfig(): { referencedToolNames: string[]; referencedToolName: string } {
+  return { referencedToolNames: [...SCULPT_REFERENCED_TOOL_NAMES], referencedToolName: CONTOUR_TOOL_NAMES.freehand };
+}
+
+/** ガードが触る `SculptorTool` の中身（上流の private を含む。型を緩めて受ける）。 */
+export interface SculptorLike {
+  preMouseDownCallback?: (evt: never) => boolean | undefined;
+  endCallback?: (evt: never) => void;
+  dragCallback?: (evt: never) => void;
+  commonData?: { activeAnnotationUID: string | null };
+}
+
+/** ガードが外へ求める 2 つの口（注釈の取得・変更の通知）。本番は `annotation.state`。 */
+export interface SculptorGuardDeps {
+  getAnnotation(uid: string): { invalidated?: boolean } | undefined;
+  notifyModified(annotation: { invalidated?: boolean }, element: HTMLDivElement | undefined): void;
+}
+
+/**
+ * 上流 `SculptorTool` の 3 つの入口（押す・動かす・離す）を、例外で止まらないよう包む。
+ *
+ * <p>実機で確認した上流の欠陥（いずれも `annotations.find(...)` が掴んだ注釈を見つけられない場合）:
+ * <ol>
+ *   <li>押下: 対象の輪郭がすべて**ロック中（または非表示）**だと、最寄りの注釈が決まらず
+ *       `annotations[undefined].data` で TypeError。例外はイベントの処理を途中で打ち切るので、他のツールまで巻き込みかねない。
+ *       → 握って「掴まなかった」（false）にする。</li>
+ *   <li>押下: 前回掴んだ注釈の UID（`commonData.activeAnnotationUID`）を持ち越し、その ROI を消した後も「掴んだ」扱いになり、
+ *       ドラッグのたびに TypeError。→ 押すたびに UID を空にし、掴めたときだけ上流が入れ直す。</li>
+ *   <li>離す／動かす: 押している間にスライスが変わる（ホイール・キー・同期）と、掴んだ注釈が「表示中の画像の対象」から外れ、
+ *       `endCallback` が `activeAnnotation.invalidated = true` で TypeError（利用者の報告と同じ）。上流は例外より前に
+ *       状態を戻しているが、**変更の通知（統計・保存）は飛ばない**。→ 握り、注釈がまだ在れば自前で `invalidated` を立てて通知する。
+ *       頂点は上流がその場で書き換え済みなので、通知さえ飛べば統計・保存が追従する。</li>
+ * </ol>
+ */
+export function guardSculptor(tool: SculptorLike | undefined, deps: SculptorGuardDeps): void {
+  if (!tool) return;
+  const down = tool.preMouseDownCallback;
+  if (typeof down === "function") {
+    tool.preMouseDownCallback = ((evt: never) => {
+      if (tool.commonData) tool.commonData.activeAnnotationUID = null;
+      try {
+        return down.call(tool, evt);
+      } catch {
+        return false;
+      }
+    }) as typeof down;
+  }
+  const end = tool.endCallback;
+  if (typeof end === "function") {
+    tool.endCallback = ((evt: never) => {
+      const uid = tool.commonData?.activeAnnotationUID ?? null;
+      try {
+        end.call(tool, evt);
+      } catch {
+        const ann = uid ? deps.getAnnotation(uid) : undefined;
+        if (ann) {
+          ann.invalidated = true;
+          const element = (evt as { detail?: { element?: HTMLDivElement } } | undefined)?.detail?.element;
+          deps.notifyModified(ann, element);
+        }
+      }
+    }) as typeof end;
+  }
+  const drag = tool.dragCallback;
+  if (typeof drag === "function") {
+    tool.dragCallback = ((evt: never) => {
+      try {
+        drag.call(tool, evt);
+      } catch {
+        /* 掴んだ注釈が表示外になった（スライス変更など）。離したときの endCallback が後始末する。 */
+      }
+    }) as typeof drag;
+  }
+}
 
 /**
  * ツールを ToolGroup へ登録するときの設定。純関数（テスト対象）。
@@ -256,6 +365,11 @@ export function setSplineFitOn(annotation: any, enabled: boolean, resolveTool = 
   return true;
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function isLockedAnnotation(a: any): boolean {
+  return a?.isLocked === true || isRoiLocked(a?.annotationUID);
+}
+
 /**
  * 複数 ROI へのスプライン Fit のトグル。
  *
@@ -265,13 +379,16 @@ export function setSplineFitOn(annotation: any, enabled: boolean, resolveTool = 
  * @returns 適用した件数と、適用後の状態（対象が無ければ `enabled: null`）
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function toggleSplineFit(annotations: any[]): { applied: number; enabled: boolean | null } {
-  const targets = annotations.filter(canSplineFit);
-  if (targets.length === 0) return { applied: 0, enabled: null };
+export function toggleSplineFit(annotations: any[]): { applied: number; enabled: boolean | null; locked: number } {
+  const fittable = annotations.filter(canSplineFit);
+  // ロックした ROI は形を変えない。
+  const targets = fittable.filter((a) => !isLockedAnnotation(a));
+  const locked = fittable.length - targets.length;
+  if (targets.length === 0) return { applied: 0, enabled: null, locked };
   const enabled = !targets.every(isSplineFitted);
   let applied = 0;
   for (const ann of targets) if (setSplineFitOn(ann, enabled)) applied++;
-  return { applied, enabled };
+  return { applied, enabled, locked };
 }
 
 /** いま選択されている ROI（Cornerstone の annotation selection）。 */
@@ -756,7 +873,7 @@ export function cancelContourDrawing(toolGroup: any, viewportId: string, element
 }
 
 /** つなぐの結果。 */
-export type JoinResult = "ok" | "count" | "kind" | "image";
+export type JoinResult = "ok" | "count" | "kind" | "image" | "locked";
 
 /**
  * 選択中の開いたポリゴンライン 2 本を 1 本につなぐ。1 本目へ点を集め、2 本目は消す。
@@ -768,6 +885,7 @@ export function joinPolylines(annotations: any[]): JoinResult {
   const [a, b] = annotations;
   if (!isOpenPolyline(a) || !isOpenPolyline(b)) return "kind";
   if (a.metadata?.referencedImageId !== b.metadata?.referencedImageId) return "image";
+  if (isLockedAnnotation(a) || isLockedAnnotation(b)) return "locked";
   a.data.handles.points = mergeOpenPolylines(a.data.handles.points, b.data.handles.points);
   a.invalidated = true;
   csAnnotation.state.removeAnnotation(b.annotationUID);

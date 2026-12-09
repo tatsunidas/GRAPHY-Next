@@ -1489,6 +1489,36 @@ export interface PluginViewer3dSpec {
   title?: string;
 }
 
+/** {@link Viewer2DPluginHost.showSurfaceValues} の引数（**次の本体の版以降**）。患者座標は LPS・mm。 */
+export interface PluginSurfaceValuesSpec {
+  /** 3D 窓のボリュームになるシリーズ（開いているタイルのもの）。 */
+  source: PluginSeriesRef;
+  /** 同じ key は置き換える。 */
+  key: string;
+  /** 3D 窓の物体の名前。 */
+  label: string;
+  /** 値の単位（凡例に出す）。 */
+  unit?: string;
+  /** 結果の注記。本体はそのまま凡例の脇に出す。 */
+  disclaimer?: string;
+  mesh: {
+    /** x,y,z の並び（LPS mm）。 */
+    points: ArrayLike<number>;
+    /** 3 つ組の頂点番号。 */
+    triangles: ArrayLike<number>;
+  };
+  /** 頂点ごとの値（NaN＝値なし）。"image" は表示中の画像の値を頂点で読む。 */
+  values: ArrayLike<number> | "image";
+  /** 色の範囲 [下端＝赤, 上端＝青]。省略は有限値の最小〜最大。 */
+  range?: [number, number];
+}
+
+export interface PluginSurfaceValuesResult {
+  ok: boolean;
+  error?: string;
+  objectKey?: string;
+}
+
 export interface PluginViewer3dResult {
   ok: boolean;
   error?: string;
@@ -2822,6 +2852,13 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    * シネマティック（パストレーサ）の表示中はクリップ面を表示できない（札に出る）。
    */
   openViewer3d: (spec: PluginViewer3dSpec) => Promise<PluginViewer3dResult>;
+  /**
+   * 頂点ごとの値つきのメッシュを 3D 窓の物体として出す（**次の本体の版以降**）。値は赤（範囲の下端）→青（上端）、値なしはグレー。
+   * 戻りは検証と起動要求まで（頂点数と値の数の不一致・範囲外の頂点番号・非有限・有限値なし・範囲が退化・上限超え
+   * （頂点 1,000,000・三角形 2,000,000）は `ok:false`）。同じ `key` は置き換える。出自と `disclaimer` は本体がそのまま出す。
+   * 物体は埋め込み（クリップ）にできない。メッシュは保存されない。
+   */
+  showSurfaceValues: (spec: PluginSurfaceValuesSpec) => Promise<PluginSurfaceValuesResult>;
   /**
    * **プラグインが計算した値の画像を、2D ビューアの普通のタイルとして開く**（**次の本体の版以降**）。
    * ADC・cDWI のような float のボリュームを、**マップを C 次元にして 1 枚のタイル**に出す。

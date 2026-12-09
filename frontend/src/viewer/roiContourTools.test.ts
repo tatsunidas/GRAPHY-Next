@@ -4,6 +4,9 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  SCULPT_REFERENCED_TOOL_NAMES,
+  guardSculptor,
+  sculptorToolConfig,
   canSplineFit,
   contourToolConfig,
   ensureSplineInstance,
@@ -123,20 +126,20 @@ describe("スプライン Fit（選択中の ROI への操作）", () => {
   it("複数選択: 全部が曲線なら解除、そうでなければ適用する", () => {
     const a = polygonAnnotation("CATMULLROM");
     const b = polygonAnnotation("CATMULLROM");
-    expect(toggleSplineFit([a, b])).toEqual({ applied: 2, enabled: false });
+    expect(toggleSplineFit([a, b])).toEqual({ applied: 2, enabled: false, locked: 0 });
     expect(a.data.spline.type).toBe("LINEAR");
 
     const c = polygonAnnotation("LINEAR");
     const d = polygonAnnotation("CATMULLROM");
     // 混在は曲線に揃える（d は既に曲線なので変更は 1 件）
-    expect(toggleSplineFit([c, d])).toEqual({ applied: 1, enabled: true });
+    expect(toggleSplineFit([c, d])).toEqual({ applied: 1, enabled: true, locked: 0 });
     expect(c.data.spline.type).toBe("CATMULLROM");
   });
 
   it("対象が 1 つも無ければ enabled=null（呼び出し側が理由を出せる）", () => {
     const ellipse = { metadata: { toolName: "EllipticalROI" }, data: {} };
-    expect(toggleSplineFit([ellipse])).toEqual({ applied: 0, enabled: null });
-    expect(toggleSplineFit([])).toEqual({ applied: 0, enabled: null });
+    expect(toggleSplineFit([ellipse])).toEqual({ applied: 0, enabled: null, locked: 0 });
+    expect(toggleSplineFit([])).toEqual({ applied: 0, enabled: null, locked: 0 });
   });
 });
 
@@ -461,5 +464,94 @@ describe("ビューポートを壊す前の描画中ツールの後始末", () =
     cancelContourDrawing(group({ [CONTOUR_TOOL_NAMES.polyline]: tool }), "vp1", {} as HTMLDivElement);
     expect(tool.isDrawing).toBe(false);
     expect(tool.editData).toBeNull();
+  });
+});
+
+describe("輪郭の押し整えの対象", () => {
+  it("フリーハンド・フリーライン・取り込みの PlanarFreehand を含み、ポリゴン系（制御点が本体）を含まない", () => {
+    expect(SCULPT_REFERENCED_TOOL_NAMES).toContain(CONTOUR_TOOL_NAMES.freehand);
+    expect(SCULPT_REFERENCED_TOOL_NAMES).toContain(CONTOUR_TOOL_NAMES.freeLine);
+    expect(SCULPT_REFERENCED_TOOL_NAMES).toContain("PlanarFreehandROI");
+    expect(SCULPT_REFERENCED_TOOL_NAMES).not.toContain(CONTOUR_TOOL_NAMES.polygon);
+    expect(SCULPT_REFERENCED_TOOL_NAMES).not.toContain(CONTOUR_TOOL_NAMES.polyline);
+  });
+  it("設定は呼ぶたびに別の配列（登録後の書き換えが定数へ及ばない）", () => {
+    const a = sculptorToolConfig();
+    a.referencedToolNames.push("X");
+    expect(sculptorToolConfig().referencedToolNames).not.toContain("X");
+    expect(sculptorToolConfig().referencedToolName).toBe(CONTOUR_TOOL_NAMES.freehand);
+  });
+});
+
+describe("guardSculptor", () => {
+  type Ann = { invalidated?: boolean };
+  const mkDeps = (store: Record<string, Ann> = {}) => {
+    const notified: Ann[] = [];
+    return { notified, deps: { getAnnotation: (u: string) => store[u], notifyModified: (a: Ann) => notified.push(a) } };
+  };
+  type Cb = (e?: unknown) => unknown;
+
+  it("押下: 上流が例外を投げても false を返す（掴まなかった扱い）", () => {
+    const tool: { preMouseDownCallback: Cb } = { preMouseDownCallback: () => { throw new TypeError("x"); } };
+    guardSculptor(tool as never, mkDeps().deps);
+    expect(tool.preMouseDownCallback(undefined)).toBe(false);
+  });
+  it("押下: 正常なときは上流の戻り値をそのまま返す", () => {
+    const t1: { preMouseDownCallback: Cb } = { preMouseDownCallback: () => true };
+    guardSculptor(t1 as never, mkDeps().deps);
+    expect(t1.preMouseDownCallback(undefined)).toBe(true);
+    const t2: { preMouseDownCallback: Cb } = { preMouseDownCallback: () => undefined };
+    guardSculptor(t2 as never, mkDeps().deps);
+    expect(t2.preMouseDownCallback(undefined)).toBeUndefined();
+  });
+  it("押下: 前回掴んだ注釈の UID を、押すたびに空にする", () => {
+    const tool = { commonData: { activeAnnotationUID: "old" as string | null }, preMouseDownCallback: (_e?: unknown) => undefined as boolean | undefined };
+    let seen: string | null = "unset";
+    tool.preMouseDownCallback = () => { seen = tool.commonData.activeAnnotationUID; return undefined; };
+    guardSculptor(tool as never, mkDeps().deps);
+    tool.preMouseDownCallback(undefined);
+    expect(seen).toBeNull();
+  });
+  it("離す: 上流が例外でも、注釈が在れば invalidated を立てて変更を 1 回通知する", () => {
+    const store: Record<string, Ann> = { u1: {} };
+    const { deps, notified } = mkDeps(store);
+    const tool: { commonData: { activeAnnotationUID: string | null }; endCallback: Cb } = {
+      commonData: { activeAnnotationUID: "u1" },
+      endCallback: () => { throw new TypeError("Cannot set properties of undefined (setting 'invalidated')"); },
+    };
+    guardSculptor(tool as never, deps);
+    expect(() => tool.endCallback({ detail: { element: {} } })).not.toThrow();
+    expect(notified).toEqual([store.u1]);
+    expect(store.u1.invalidated).toBe(true);
+  });
+  it("離す: 注釈が無い（消えた）・UID が無いときは通知しない（例外は握る）", () => {
+    const { deps, notified } = mkDeps({});
+    const tool: { commonData: { activeAnnotationUID: string | null }; endCallback: Cb } = {
+      commonData: { activeAnnotationUID: "gone" },
+      endCallback: () => { throw new TypeError("x"); },
+    };
+    guardSculptor(tool as never, deps);
+    expect(() => tool.endCallback({})).not.toThrow();
+    tool.commonData.activeAnnotationUID = null;
+    expect(() => tool.endCallback({})).not.toThrow();
+    expect(notified).toEqual([]);
+  });
+  it("離す: 正常なときは上流だけが走り、自前の通知は飛ばさない（二重にしない）", () => {
+    const { deps, notified } = mkDeps({ u1: {} });
+    let called = 0;
+    const tool: { commonData: { activeAnnotationUID: string | null }; endCallback: Cb } = { commonData: { activeAnnotationUID: "u1" }, endCallback: () => { called++; } };
+    guardSculptor(tool as never, deps);
+    tool.endCallback({});
+    expect(called).toBe(1);
+    expect(notified).toEqual([]);
+  });
+  it("動かす: 上流が例外を投げても握る", () => {
+    const tool: { dragCallback: Cb } = { dragCallback: () => { throw new TypeError("x"); } };
+    guardSculptor(tool as never, mkDeps().deps);
+    expect(() => tool.dragCallback({})).not.toThrow();
+  });
+  it("コールバックの無いツール・未定義でも落ちない", () => {
+    expect(() => guardSculptor({} as never, mkDeps().deps)).not.toThrow();
+    expect(() => guardSculptor(undefined, mkDeps().deps)).not.toThrow();
   });
 });

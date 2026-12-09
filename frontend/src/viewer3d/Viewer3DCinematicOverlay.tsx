@@ -123,7 +123,9 @@ export function Viewer3DCinematicOverlay({
   quality,
   gpuMemoryMb,
   onCancel,
+  dataVersion = 0,
 }: {
+  dataVersion?: number;
   view: VtkVolumeView;
   active: boolean;
   /** 描画の種別。null（検出中）の間は始めない。software のときだけ開始前に確認を出す。 */
@@ -155,6 +157,14 @@ export function Viewer3DCinematicOverlay({
   const onCancelRef = useRef(onCancel);
   onCancelRef.current = onCancel;
   const decisionRef = useRef<"start" | "cancel" | null>(null);
+
+  // ボリュームの画素が書き換わったら（切り取り）作り直す。破棄したコンテキストは使い回せないので、再開と同じく canvas ごと。
+  const builtVersionRef = useRef(dataVersion);
+  useEffect(() => {
+    if (builtVersionRef.current === dataVersion) return;
+    builtVersionRef.current = dataVersion;
+    setAttempt((a) => a + 1);
+  }, [dataVersion]);
 
   /** 開始の直前に取った、描画に使っている NVIDIA の空き（バイト。無ければ null）。attempt ごとに取り直す。 */
   const [nvFree, setNvFree] = useState<{ attempt: number; bytes: number | null } | null>(null);

@@ -12,6 +12,7 @@
 import { type SortMode } from "./seriesSort";
 import type { SlabProjection } from "./slabPresets";
 import type { ReformatBlockReason, ReformatOrientation } from "./reformat";
+import type { KeyImageRef } from "./keyImageStore";
 
 /** 断面の向きの現在の状態（読み取り）。`orientation` は**実際に表示している**向き。 */
 export interface OrientationState {
@@ -50,6 +51,18 @@ export interface SeriesCommands {
   setOrientation(orientation: ReformatOrientation, opts?: { interactive?: boolean }): void;
   /** 断面の向きの状態を読む（表示は変えない）。 */
   getOrientationState(): OrientationState;
+  /**
+   * キー画像の登録に使う「いま表示中の画像」の参照。動画・断面再構成・ThickSlab 中など、
+   * 1 枚の実画像に決まらないときは null（登録しない）。表示は変えない。
+   */
+  currentKeyRef(): KeyImageRef | null;
+  /**
+   * 表示中のシリーズの次（1）・前（-1）のキー画像へスライスを移す。他のシリーズのキー画像へは移らない
+   * （他シリーズへ進むかは呼び出し側が結果を見て決める）。通知も出さない。
+   * `moved`＝動いた／`end`＝このシリーズには次（前）が無いが、シリーズ内にキー画像はある／
+   * `none`＝このシリーズにキー画像が無い／`unavailable`＝動画・断面再構成・ThickSlab 中で使えない。
+   */
+  goToKeyImage(dir: 1 | -1): "moved" | "end" | "none" | "unavailable";
 }
 
 const registry = new Map<string, SeriesCommands>();

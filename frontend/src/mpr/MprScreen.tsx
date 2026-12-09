@@ -10,9 +10,10 @@
  * ボリューム構築・チルト補正・ビューポート配線は `viewer/mpr.ts`。
  */
 import { observeResize } from "./mprResize";
+import { installDebugApi, publishMprControl } from "../viewer/debugApi";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MIN_SLAB_MM, finestVoxelMm, tooFineForVolumeRendering } from "../viewer/volumeScale";
-import { RenderingEngine, Enums, eventTarget } from "@cornerstonejs/core";
+import { RenderingEngine, Enums } from "@cornerstonejs/core";
 import {
   fetchSeries,
   fetchInstances,
@@ -42,9 +43,15 @@ import {
   applyMprWl,
   resetMprWl,
   applyMprSlab,
+  readMprVrShade,
+  setMprWlEnabled,
+  mprVrAllowed,
+  MPR_VR_DEFAULT_PRESET,
+  type MprProjection,
   readMprOverlay,
   probeMpr,
   setMprTouchTool,
+  mprPlaneColors,
   type MprViewportIds,
   type MprOverlay,
   type MprProbe,
@@ -64,8 +71,10 @@ import {
   SLAB_THICKNESS_PRESETS_MM,
   clampSlabThickness,
   defaultSlabThickness,
-  type SlabProjection,
 } from "../viewer/slabPresets";
+import { presetsForModality } from "../viewer/transferFunction";
+import { Mpr3dPanel } from "./Mpr3dPanel";
+import { intersectThreePlanes, shiftToPoint, type Vec3 } from "../viewer/mprCrossPoint";
 
 const ENGINE_ID = "graphy-mpr-engine";
 const TOOL_GROUP_ID = "graphy-mpr-tg";
@@ -110,6 +119,11 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   const coronalRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<RenderingEngine | null>(null);
   const startedRef = useRef(false);
+  // 3D パネルが使うボリュームと、開くときのメモリ予測の材料。
+  const volume3dRef = useRef<{ volumeId: string; guard: Parameters<typeof confirmVolumeMemory>[0] } | null>(null);
+  const [show3d, setShow3d] = useState(false);
+  const [cross3d, setCross3d] = useState<Vec3 | null>(null);
+  const [voi3d, setVoi3d] = useState<{ lower: number; upper: number } | null>(null);
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [message, setMessage] = useState<string>("");
@@ -120,8 +134,16 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   const [scheme, setScheme] = useState<OrientationScheme>("biped");
   const [probe, setProbe] = useState<MprProbe | null>(null);
   // Slab MIP（fw/slab-mip-design.md §B）。null=通常 MPR。厚みは全幅 mm。
-  const [slabProj, setSlabProj] = useState<SlabProjection | null>(null);
+  const [slabProj, setSlabProj] = useState<MprProjection | null>(null);
   const [slabMm, setSlabMm] = useState<number>(5);
+  // VR（厚板のボリュームレンダリング）: CT だけ。プリセットと陰影。shade=null はプリセットの既定のまま。
+  const [modality, setModality] = useState<string>("");
+  const [vrPreset, setVrPreset] = useState<string>(MPR_VR_DEFAULT_PRESET);
+  const [vrShade, setVrShade] = useState<boolean | null>(null);
+  const [vrShadeDefault, setVrShadeDefault] = useState<boolean | null>(null);
+  const prevVrRef = useRef(false);
+  const vrAllowed = mprVrAllowed(modality);
+  const vrOn = slabProj === "VR";
 
   const mode = status?.mode === "standalone" ? "standalone" : "web";
 
@@ -208,6 +230,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       }
       // 面内の格子が違う連結: 元のスライスを並べず、共通の格子へ再サンプルしたメモリ内ボリュームにする。
       const rs = cc?.ok && cc.kind === "resample" ? cc : null;
+      setModality(series.modality ?? "");
       setTitle(ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid);
 
       // レイアウトのセル（c=0・t=0）から組む。インスタンスから組むと、フレームを持つシリーズ
@@ -311,6 +334,10 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         volumeId,
         TOOL_GROUP_ID,
       );
+      volume3dRef.current = {
+        volumeId,
+        guard: { layout: guardLayout, sliceCount: imageIds.length, modality: series.modality, target: "viewer3d", t18n: t },
+      };
       setPhase("ready");
       // 初回オーバーレイ計算（レイアウト確定後に読む）。
       requestAnimationFrame(() => refreshOverlays());
@@ -369,10 +396,81 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   // カメラ変更（Crosshairs ジャンプ・スライス送り・pan/zoom）でオーバーレイを追従。
   useEffect(() => {
     if (phase !== "ready") return;
+    // cornerstone はカメラの変化を各ビューポートの要素へ出す（eventTarget には来ない）。
     const onCam = () => refreshOverlays();
-    eventTarget.addEventListener(Enums.Events.CAMERA_MODIFIED, onCam);
-    return () => eventTarget.removeEventListener(Enums.Events.CAMERA_MODIFIED, onCam);
-  }, [phase, refreshOverlays]);
+    const elements = Object.values(VIEWPORT_IDS).map(elFor).filter((el): el is HTMLDivElement => !!el);
+    for (const el of elements) el.addEventListener(Enums.Events.CAMERA_MODIFIED, onCam);
+    return () => {
+      for (const el of elements) el.removeEventListener(Enums.Events.CAMERA_MODIFIED, onCam);
+    };
+  }, [phase, elFor, refreshOverlays]);
+
+  // 3D パネル: 3 面の交点と窓を追う。cornerstone はカメラと窓の変化を各ビューポートの要素へ出す。
+  useEffect(() => {
+    if (phase !== "ready" || !show3d) return;
+    const ids = [VIEWPORT_IDS.axial, VIEWPORT_IDS.sagittal, VIEWPORT_IDS.coronal];
+    const readPoint = () => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      const planes = ids.flatMap((id) => {
+        const camera = engine.getViewport(id)?.getCamera();
+        return camera?.focalPoint && camera.viewPlaneNormal
+          ? [{ point: camera.focalPoint, normal: camera.viewPlaneNormal }]
+          : [];
+      });
+      setCross3d(intersectThreePlanes(planes));
+    };
+    const readVoi = (e?: Event) => {
+      const fromEvent = (e as CustomEvent | undefined)?.detail?.range;
+      const vp = engineRef.current?.getViewport(VIEWPORT_IDS.axial) as
+        | { getProperties?: () => { voiRange?: { lower: number; upper: number } } }
+        | undefined;
+      const range = fromEvent ?? vp?.getProperties?.().voiRange;
+      if (range) setVoi3d({ lower: range.lower, upper: range.upper });
+    };
+    readPoint();
+    readVoi();
+    const elements = ids.map(elFor).filter((el): el is HTMLDivElement => !!el);
+    for (const el of elements) {
+      el.addEventListener(Enums.Events.CAMERA_MODIFIED, readPoint);
+      el.addEventListener(Enums.Events.VOI_MODIFIED, readVoi);
+    }
+    return () => {
+      for (const el of elements) {
+        el.removeEventListener(Enums.Events.CAMERA_MODIFIED, readPoint);
+        el.removeEventListener(Enums.Events.VOI_MODIFIED, readVoi);
+      }
+    };
+  }, [phase, show3d, elFor]);
+
+  // 3D で指した位置へ 3 面を移す。各面は法線方向にだけ動くので、ズームとパンは変わらない。
+  const moveTo = useCallback((point: Vec3) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    for (const id of Object.values(VIEWPORT_IDS)) {
+      const viewport = engine.getViewport(id);
+      const camera = viewport?.getCamera();
+      if (!camera?.focalPoint || !camera.position || !camera.viewPlaneNormal) continue;
+      const next = shiftToPoint(
+        { focalPoint: camera.focalPoint, position: camera.position, viewPlaneNormal: camera.viewPlaneNormal },
+        point,
+      );
+      if (!next) continue;
+      viewport.setCamera(next);
+      viewport.render();
+    }
+  }, []);
+
+  const toggle3d = async () => {
+    if (show3d) {
+      setShow3d(false);
+      return;
+    }
+    const source = volume3dRef.current;
+    if (!source) return;
+    // 3D はボリュームをもう 1 本持つので、開く前に予測して確認する。
+    if ((await confirmVolumeMemory(source.guard)).proceed) setShow3d(true);
+  };
 
   // モバイル(singlePane)のみ: 1 本指タッチのツールをトグルに追従（ピンチ Zoom は常時）。
   // desktop では呼ばない（Crosshairs を Active Primary のまま保つ）。ツールグループ生成後にのみ効く。
@@ -397,27 +495,51 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     if (value === "default") {
       resetMprWl(engine, viewportIds);
       // resetProperties はスラブ厚も既定へ戻すので、選択中のスラブを掛け直す。
-      applyMprSlab(engine, viewportIds, { projection: slabProj, thicknessMm: slabMm });
+      applyMprSlab(engine, viewportIds, { projection: slabProj, thicknessMm: slabMm, vrPreset, shade: vrShade ?? undefined });
     } else {
       const p = presets.find((x) => x.key === value);
       if (p) applyMprWl(engine, viewportIds, p.center, p.width);
     }
   };
 
+  // automator 用（dev ビルドのみ）: 3 面の描画の実測と、VR スラブの可否の測定口。
+  useEffect(() => {
+    installDebugApi();
+    publishMprControl(ENGINE_ID);
+    return () => publishMprControl(null);
+  }, []);
+
   // スラブ設定の変更を 3 面へ反映（ready 後のみ）。
   useEffect(() => {
     const engine = engineRef.current;
     if (phase !== "ready" || !engine) return;
-    applyMprSlab(engine, [VIEWPORT_IDS.axial, VIEWPORT_IDS.sagittal, VIEWPORT_IDS.coronal], {
+    const ids = [VIEWPORT_IDS.axial, VIEWPORT_IDS.sagittal, VIEWPORT_IDS.coronal];
+    const wasVr = prevVrRef.current;
+    applyMprSlab(engine, ids, {
       projection: slabProj,
       thicknessMm: slabMm,
+      vrPreset,
+      shade: vrShade ?? undefined,
     });
-  }, [phase, slabProj, slabMm]);
+    if (wasVr && !vrOn) {
+      // VR を抜けたら、W/L ツールを戻し、既定の W/L（グレースケール）へ戻す。
+      setMprWlEnabled(TOOL_GROUP_ID, true, touchTool);
+      resetMprWl(engine, ids);
+      applyMprSlab(engine, ids, { projection: slabProj, thicknessMm: slabMm });
+    }
+    if (!wasVr && vrOn) {
+      setMprWlEnabled(TOOL_GROUP_ID, false, touchTool);
+      // 陰影の初期表示はプリセットの値
+      if (vrShade === null) setVrShadeDefault(readMprVrShade(engine, ids));
+    }
+    prevVrRef.current = vrOn;
+  }, [phase, slabProj, slabMm, vrPreset, vrShade, vrOn, touchTool]);
 
   const onSlabProj = (value: string) => {
-    const next = value === "OFF" ? null : (value as SlabProjection);
+    const next = value === "OFF" ? null : (value as MprProjection);
+    if (next === "VR" && !vrAllowed) return;
     // OFF から入るときだけ投影方式の既定厚にする（利用者が選んだ厚みは保つ）。
-    if (next && !slabProj) setSlabMm(defaultSlabThickness(next));
+    if (next && !slabProj) setSlabMm(next === "VR" ? 5 : defaultSlabThickness(next));
     setSlabProj(next);
   };
 
@@ -442,7 +564,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         {phase === "ready" && (
           <label style={wlWrap}>
             <span style={wlLabel}>{t("viewer2d.wl.preset")}</span>
-            <select style={wlSelect} defaultValue="default" onChange={(e) => onPreset(e.target.value)}>
+            <select style={wlSelect} defaultValue="default" disabled={vrOn} onChange={(e) => onPreset(e.target.value)}>
               <option value="default">{t("viewer2d.wl.default")}</option>
               {presets.map((p) => (
                 <option key={p.key} value={p.key}>
@@ -467,6 +589,9 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
                   {t(`series.thickSlab.proj.${p.toLowerCase()}`)}
                 </option>
               ))}
+              <option value="VR" disabled={!vrAllowed} title={vrAllowed ? undefined : t("mpr.slab.vr.ctOnly")} data-testid="mpr-slab-vr-option">
+                {t("mpr.slab.vr")}
+              </option>
             </select>
             <select
               style={wlSelect}
@@ -509,6 +634,50 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
             />
             <span style={wlLabel}>mm</span>
           </label>
+        )}
+        {phase === "ready" && vrOn && (
+          <label style={wlWrap}>
+            <span style={wlLabel}>{t("mpr.slab.vr.preset")}</span>
+            <select
+              style={wlSelect}
+              value={vrPreset}
+              onChange={(e) => {
+                setVrPreset(e.target.value);
+                setVrShade(null);
+              }}
+              data-testid="mpr-slab-vr-preset"
+            >
+              {presetsForModality("CT").map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+            <label style={wlLabel}>
+              <input
+                type="checkbox"
+                checked={vrShade ?? vrShadeDefault ?? true}
+                onChange={(e) => setVrShade(e.target.checked)}
+                data-testid="mpr-slab-vr-shade"
+              />{" "}
+              {t("mpr.slab.vr.shade")}
+            </label>
+            <span style={wlLabel} data-testid="mpr-slab-vr-wl-locked">
+              {t("mpr.slab.vr.wlLocked")}
+            </span>
+          </label>
+        )}
+        {phase === "ready" && !singlePane && (
+          <button
+            type="button"
+            style={show3d ? toggleOn : toggleOff}
+            aria-pressed={show3d}
+            title={t("mpr.view3d.toggleHint")}
+            onClick={() => void toggle3d()}
+            data-testid="mpr-3d-toggle"
+          >
+            {t("mpr.view3d.toggle")}
+          </button>
         )}
         <VolumeDepthChip note={depthNote} style={tiltChip} />
         {tilt !== null && (
@@ -577,7 +746,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
           ))}
         </div>
       )}
-      <div style={singlePane ? bodyStacked : body}>
+      <div style={singlePane ? bodyStacked : show3d ? bodyGrid : body}>
         {/*
          * ⚠️ 1 面表示でも 3 つのビューポートは**必ずマウントしたまま**にする。
          * Crosshairs は 3 面が揃って初めて連動し、要素を外す/サイズ 0 にすると
@@ -595,6 +764,16 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
           stacked={singlePane} hidden={singlePane && activePane !== "coronal"}
           onMove={(e) => onCellMove(VIEWPORT_IDS.coronal, e)} onLeave={() => setProbe(null)}
           onKey={(e) => onCellKey(VIEWPORT_IDS.coronal, e)} scheme={scheme} />
+        {show3d && !singlePane && volume3dRef.current && (
+          <Mpr3dPanel
+            volumeId={volume3dRef.current.volumeId}
+            scheme={scheme}
+            point={cross3d}
+            voi={voi3d}
+            colors={mprPlaneColors(VIEWPORT_IDS)}
+            onPick={moveTo}
+          />
+        )}
         {phase !== "ready" && (
           <div style={overlay}>
             <div style={overlayBox}>{busy ? t("mpr.loading") : message}</div>
@@ -707,6 +886,8 @@ const wlSelect: React.CSSProperties = {
   fontSize: 12,
   padding: "2px 6px",
 };
+const toggleOff: React.CSSProperties = { ...wlSelect, marginLeft: 8, cursor: "pointer", padding: "2px 12px" };
+const toggleOn: React.CSSProperties = { ...toggleOff, background: "#0b5cad", border: "1px solid #2f6db5", color: "#fff" };
 const tiltChip: React.CSSProperties = {
   marginLeft: "auto",
   fontSize: 11,
@@ -733,12 +914,25 @@ const roKey: React.CSSProperties = { color: "#7f8b96", fontWeight: 600, margin: 
 const roUnit: React.CSSProperties = { color: "#7f8b96", marginLeft: 4 };
 const roHint: React.CSSProperties = { color: "#5a6672" };
 const body: React.CSSProperties = { position: "relative", flex: 1, display: "flex", minHeight: 0 };
+/** 3D パネルを開いたとき: 3 面と 3D の 2×2。 */
+const bodyGrid: React.CSSProperties = {
+  position: "relative",
+  flex: 1,
+  display: "grid",
+  gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
+  gridTemplateRows: "minmax(0, 1fr) minmax(0, 1fr)",
+  gap: 1,
+  background: "#23292f",
+  minHeight: 0,
+};
 /** 1 面表示: 3 面を同じ場所に重ねる（display:flex にしない）。 */
 const bodyStacked: React.CSSProperties = { position: "relative", flex: 1, minHeight: 0 };
 const cell: React.CSSProperties = {
   position: "relative",
   flex: 1,
   minWidth: 0,
+  minHeight: 0,
+  background: "#000",
   borderRight: "1px solid #23292f",
 };
 /** 重ね配置のセル。**寸法は常に全面**（0 にすると cornerstone のリサイズが壊れる）。 */

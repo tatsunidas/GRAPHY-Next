@@ -10,6 +10,9 @@
  * Viewer2D 内部の命令的操作（Fit/回転/Invert/LUT…）を外から起動するための薄い仲介。
  * referenceLines/sliceSync と同じモジュールレベル・レジストリ方式。
  */
+import type { MaskReplaceContext } from "./maskReplaceSource";
+import type { RoiOperand } from "./roiBooleanOps";
+import type { RoiWorldEntry, TransferFailure } from "./roiTransfer";
 import { useSyncExternalStore } from "react";
 import type { PluginAnalysisInput } from "../report/analysisResults";
 import type { VisibleRegion } from "./visibleRegion";
@@ -360,8 +363,8 @@ export interface ViewerDerivedSeriesRequest {
    * 「何も無い場所」が骨と同程度の値を持つ誤ったシリーズが出来た。何を背景と呼ぶかは
    * プラグインしか知らないので、**明示させて拒否する**方針にした。
    *
-   * <p>この値は DICOM の `PixelPaddingValue` としても書かれるので、ビューア側は
-   * 「データ無し」として扱える（W/L の自動計算からも外れる）。CT のマスクなら空気の −1000 が素直。
+   * <p>この値は DICOM の `PixelPaddingValue` としても書かれ、受け取る側が背景を区別できる（本体の W/L や統計は、
+   * いまはこの値を除外しない）。CT のマスクなら空気の −1000 が素直。
    */
   background?: number;
   /**
@@ -678,6 +681,34 @@ export type InterpolateRoisResult =
   | { ok: true; created: number; skippedExisting: number; empty: number; holes: number; duplicateSlices: number; failed: number }
   | { ok: false; reason: "no-keys" | "need-two" | "thick-slab" | "reformat" | "no-geometry" | "no-image" };
 
+/** `getMaskReplaceContext` の結果。 */
+export type MaskReplaceContextResult =
+  | { ok: true; context: MaskReplaceContext }
+  | { ok: false; reason: "not-here" | "thickSlab" | "reformat" };
+
+/** `maskToContours` の結果。`not-here` は、このタイルがその塗りの元画像を表示していない。 */
+export type MaskToContoursResult =
+  | { ok: true; created: number; slices: number; holes: number; failed: number; uids: string[] }
+  | { ok: false; reason: "not-here" | "empty" | "thick-slab" | "reformat" };
+
+/** このタイルに出ている塗りの ROI（segment ごと）。 */
+export interface PaintedRoiInfo {
+  maskId: string;
+  segIndex: number;
+  /** ROI マネージャの行と同じ名前。 */
+  name: string;
+  /** 前景のあるスライスの数（このタイルのスタック上）。 */
+  slices: number;
+  visible: boolean;
+  /** 形の ROI を置けない表示（ThickSlab・断面の組み直し）なら、その理由。 */
+  blocked: "thick-slab" | "reformat" | null;
+}
+
+/** {@link ViewerCommands.placeRoiByWorld} の結果。 */
+export type PlaceRoiByWorldResult =
+  | { ok: true; uid: string; sliceIndex: number; sliceCount: number; distMm: number }
+  | { ok: false; reason: TransferFailure | "blocked" | "noViewport" };
+
 export interface ViewerCommands {
   fit(): void;
   reset(): void;
@@ -860,11 +891,25 @@ export interface ViewerCommands {
   pasteRoi(): string[];
   /** ROI をその場で複製する（クリップボードの中身は変えない）。 */
   duplicateRoi(roiUid: string): string | null;
+  /** ROI を患者座標のまま読む（別シリーズへ写す元）。読めなければ null。 */
+  getRoiWorldEntry(roiUid: string): RoiWorldEntry | null;
+  /** 別シリーズの ROI を、このタイルのシリーズの最も近いスライスへ患者座標で置く。写せなければ理由を返し、何も作らない。 */
+  placeRoiByWorld(entry: RoiWorldEntry): PlaceRoiByWorldResult;
+  /** 点の ROI を、患者座標のまま最寄りのスライスに置く。このタイルがそのシリーズ・C/T を出していなければ `series-not-open`。 */
+  placePointRoiAtWorld(ctx: import("./pointBridge").PointContext, lps: [number, number, number]): import("./pointBridge").AddPointResult;
   /**
    * 選択した面 ROI（2 つ以上）の**間のスライス**に、形状補間で閉じた ROI（フリーハンド）を作る（`viewer/roiInterpolate.ts`）。
    * 結果の通知（トースト）はここで出す。⚠ プラグインには出していない（ROI は読影医の計測という既存の方針）。
    */
   interpolateRois(roiUids: string[]): InterpolateRoisResult;
+  /**
+   * 塗りの ROI を、スライスごと・塊ごとの閉じた ROI（フリーハンド）にする（`viewer/maskToContour.ts`）。塗りは変えない。
+   * 結果の通知（トースト）はここで出す（`not-here` は出さない。呼ぶ側が別のタイルを試す）。
+   */
+  maskToContours(maskId: string, segIndex: number | undefined, name: string, by?: { pluginId: string }): MaskToContoursResult;
+  listPaintedRois(): PaintedRoiInfo[];
+  /** 選んだ ROI を持つ表示中のスタックの素性（ROI の内外の置き換え用）。このタイルに無ければ not-here。 */
+  getMaskReplaceContext(operands: ReadonlyArray<RoiOperand>): MaskReplaceContextResult;
   /**
    * プラグインが ROI（楕円・矩形）を、**現在表示中のスライス**へ作る。中心は患者座標 LPS（mm）、半径は表示の水平・垂直方向の mm。
    * 作った ROI には出自の印（`plugin.<pluginId>.created`）とラベルが付き、本体が保存を予約する。

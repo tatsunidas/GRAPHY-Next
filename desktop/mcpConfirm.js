@@ -47,12 +47,19 @@ const mm = (v) => `${Number(v).toFixed(1)} mm`;
 const SELF_REPORTED = "クライアント名は相手の自己申告で、確認できません。";
 
 /** write（ROI の作成・計測の全削除）を実行する前の確認の文面。値は 2D 窓の検査（dryRun）を通った引数だけが来る。 */
-function writeConfirmText(client, id, params = {}) {
+function writeConfirmText(client, id, params = {}, info = {}) {
   const who = `外部 AI クライアント「${oneLine(client, 64)}」`;
   if (id === "clearMeasurements") {
     return {
       message: `${who}が、2D ビューアの計測線（長さ・角度など）をすべて消します。`,
       detail: `元に戻せません。ロックされた計測は残ります。\n対象: 2D ビューアで選んでいるタイル\n\n${SELF_REPORTED}実行しますか？`,
+    };
+  }
+  if (id === "maskToContour") {
+    const slices = Number.isInteger(info.slices) ? `${info.slices} 枚` : "不明";
+    return {
+      message: `${who}が、塗りの ROI を輪郭の ROI にします。`,
+      detail: `塗りの ROI: ${oneLine(info.name, 80) || "（名前なし）"}\n塗りのあるスライス: ${slices}\nスライスごと・塊ごとに閉じた ROI を追加し、元の塗りは消さずに隠します。\n\nAI クライアントの「元に戻す」（undo_viewer_action）で、追加した輪郭を消して塗りを表示に戻せます。\n${SELF_REPORTED}実行しますか？`,
     };
   }
   const undo = "追加した ROI は、AI クライアントの「元に戻す」（undo_viewer_action）で、この ROI だけ消せます（手で描いた ROI・プラグインの ROI は消えません）。";

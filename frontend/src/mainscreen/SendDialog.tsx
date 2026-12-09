@@ -64,6 +64,7 @@ export function SendDialog({
   const [includeKeyObject, setIncludeKeyObject] = useState(true);
   // スタディごとの、確定済みレポートのキー画像の数（「キー画像のみ」を選べるかの判定に使う）。
   const [keyImageCounts, setKeyImageCounts] = useState<Map<string, number>>(new Map());
+  const [keyFrameCounts, setKeyFrameCounts] = useState<Map<string, number>>(new Map());
 
   const [busy, setBusy] = useState(false);
   const [echoing, setEchoing] = useState(false);
@@ -111,11 +112,13 @@ export function SendDialog({
       void Promise.all(
         list.map((s) =>
           fetchSendKeyImages(s.studyInstanceUid)
-            .then((r) => [s.studyInstanceUid, r.keyImages] as const)
-            .catch(() => [s.studyInstanceUid, 0] as const),
+            .then((r) => [s.studyInstanceUid, r.keyImages, r.frameRefs ?? 0] as const)
+            .catch(() => [s.studyInstanceUid, 0, 0] as const),
         ),
       ).then((rows) => {
-        if (!cancelled) setKeyImageCounts(new Map(rows));
+        if (cancelled) return;
+        setKeyImageCounts(new Map(rows.map((r) => [r[0], r[1]] as const)));
+        setKeyFrameCounts(new Map(rows.map((r) => [r[0], r[2]] as const)));
       });
 
       const results = await Promise.allSettled(targets.map((st) => fetchSeries(st.studyInstanceUid)));
@@ -310,6 +313,7 @@ export function SendDialog({
   // 「キー画像のみ」は、チェックしたシリーズのあるスタディのどれかに、確定済みレポートのキー画像がある時だけ選べる。
   const checkedStudies = new Set([...checkedSeries].map((s) => seriesStudy.current.get(s)).filter((s): s is string => !!s));
   const keyImagesAvailable = [...checkedStudies].some((s) => (keyImageCounts.get(s) ?? 0) > 0);
+  const keyFrameTotal = [...checkedStudies].reduce((n, s) => n + (keyFrameCounts.get(s) ?? 0), 0);
   const canSend = !busy && selectedSeriesCount > 0 && destReady;
 
   return (
@@ -433,16 +437,24 @@ export function SendDialog({
               />
               {t("send.keyOnly")}
             </label>
-            <label style={{ ...opt, marginLeft: 8 }}>
-              <input
-                type="checkbox"
-                checked={includeKeyObject}
-                disabled={!keyImagesOnly || !keyImagesAvailable}
-                onChange={(e) => setIncludeKeyObject(e.target.checked)}
-              />
-              {t("send.keyOnly.ko")}
-            </label>
+            {keyImagesAvailable && (
+              <label style={{ ...opt, marginLeft: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={includeKeyObject}
+                  disabled={!keyImagesOnly}
+                  onChange={(e) => setIncludeKeyObject(e.target.checked)}
+                  data-testid="send-key-ko"
+                />
+                {t("send.keyOnly.ko")}
+              </label>
+            )}
             {!keyImagesAvailable && <span style={{ fontSize: 11, color: "#8a98a6" }}>{t("send.keyOnly.unavailable")}</span>}
+            {keyImagesOnly && keyImagesAvailable && keyFrameTotal > 0 && (
+              <span data-testid="send-key-frame-note" style={{ fontSize: 11, color: "#8a98a6" }}>
+                {t("send.keyOnly.frameNote", { n: keyFrameTotal })}
+              </span>
+            )}
           </div>
         </div>
 

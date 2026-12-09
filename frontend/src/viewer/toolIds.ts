@@ -17,10 +17,14 @@ import {
   RectangleROITool,
   ProbeTool,
   BrushTool,
+  SculptorTool,
+  LabelTool,
+  ArrowAnnotateTool,
 } from "@cornerstonejs/tools";
 import { CONTOUR_TOOL_NAMES } from "./roiContourTools";
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
 import { CROSS_POINT_TOOL_NAME } from "./crossPointTool";
+import { ROI_RANGE_TOOL_NAME } from "./roiRangeSelect";
 
 /** 消しゴムの合成ツール ID（BrushTool の ERASE ストラテジに対応する内部値）。 */
 export const ERASER_TOOL_ID = "__graphy_eraser__";
@@ -44,6 +48,10 @@ export const TOOL_IDS = {
   cobbAngle: CobbAngleTool.toolName,
   /** 拡大レンズ（押している間だけカーソルのまわりを拡大。ROI にはならない）。 */
   magnify: MagnifyTool.toolName,
+  /** テキスト注釈（文字だけ）。文字は本体の入力欄で受ける（viewer/textAnnotationTools.ts）。 */
+  label: LabelTool.toolName,
+  /** テキスト注釈（矢印付き）。 */
+  arrowAnnotate: ArrowAnnotateTool.toolName,
   ellipse: EllipticalROITool.toolName,
   /** 円 ROI（中心＋半径）。◎ でパラメトリック球、⬤ で塗りの球にできる。 */
   circle: CircleROITool.toolName,
@@ -57,6 +65,8 @@ export const TOOL_IDS = {
   freehand: CONTOUR_TOOL_NAMES.freehand,
   /** フリーライン（開）。ドラッグで描き、閉じない。 */
   freeLine: CONTOUR_TOOL_NAMES.freeLine,
+  /** 輪郭の押し整え（フリーハンド・フリーラインの輪郭を、円で押して整える）。ROI を作らず、既存の輪郭を変える。 */
+  sculptor: SculptorTool.toolName,
   /** 点 ROI（Probe は計測、こちらは ROI）。 */
   point: POINT_ROI_TOOL_NAME,
   brush: BrushTool.toolName,
@@ -71,4 +81,5 @@ export const TOOL_IDS = {
   scissors: SCISSORS_TOOL_ID,
   /** 3D ポイント（指した点を同じ患者・座標系の全 2D タイルに示す。ROI ではない）。 */
   crossPoint: CROSS_POINT_TOOL_NAME,
+  roiRange: ROI_RANGE_TOOL_NAME,
 } as const;

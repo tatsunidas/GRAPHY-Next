@@ -23,12 +23,15 @@ import { useSyncExternalStore } from "react";
 import { saveSettings } from "../settings/settingsApi";
 
 export type RoiStatsPlacement = "off" | "beside" | "corner";
-export type RoiStatsDetail = "compact" | "full";
+/** `nameOnly` は ROI 名だけを出す（数値は出さない。計算・保存は変えない）。 */
+export type RoiStatsDetail = "compact" | "full" | "nameOnly";
 
 export interface RoiStatsDisplay {
   placement: RoiStatsPlacement;
   detail: RoiStatsDetail;
   selectedOnly: boolean;
+  /** 要約・詳細でも、先頭行に ROI 名を足すか（`nameOnly` では常に出る）。 */
+  showName: boolean;
 }
 
 /** 既定＝**今までと同じ見え方**（ROI 脇・要約・全 ROI）。既存利用者の画面をいきなり変えない。 */
@@ -36,16 +39,29 @@ export const DEFAULT_ROI_STATS_DISPLAY: RoiStatsDisplay = {
   placement: "beside",
   detail: "compact",
   selectedOnly: false,
+  showName: false,
 };
 
 export const ROI_STATS_PLACEMENTS: RoiStatsPlacement[] = ["off", "beside", "corner"];
-export const ROI_STATS_DETAILS: RoiStatsDetail[] = ["compact", "full"];
+export const ROI_STATS_DETAILS: RoiStatsDetail[] = ["compact", "full", "nameOnly"];
+
+/**
+ * ROI 脇に名前を出すか、出すなら何を（純関数）。出すのは「ROI 脇（beside）」で、`nameOnly` か「ROI 名を表示」が ON のときだけ。
+ * 名前が空なら undefined（何も出さない）。統計のツールも矢印（文字なし）も同じ規則を使う。
+ */
+export function nameToShow(display: Pick<RoiStatsDisplay, "placement" | "detail" | "showName">, label: string | undefined): string | undefined {
+  if (display.placement !== "beside") return undefined;
+  if (display.detail !== "nameOnly" && !display.showName) return undefined;
+  const n = (label ?? "").trim();
+  return n ? label : undefined;
+}
 
 /** 設定値（文字列・未知の値・undefined）を安全に解釈する。純関数。 */
 export function parseRoiStatsDisplay(settings: Record<string, string> | undefined): RoiStatsDisplay {
   const p = settings?.["roi.statsPlacement"];
   const d = settings?.["roi.statsDetail"];
   const s = settings?.["roi.statsSelectedOnly"];
+  const n = settings?.["roi.showName"];
   return {
     placement: ROI_STATS_PLACEMENTS.includes(p as RoiStatsPlacement)
       ? (p as RoiStatsPlacement)
@@ -54,6 +70,7 @@ export function parseRoiStatsDisplay(settings: Record<string, string> | undefine
       ? (d as RoiStatsDetail)
       : DEFAULT_ROI_STATS_DISPLAY.detail,
     selectedOnly: s === "true" || s === "1" ? true : DEFAULT_ROI_STATS_DISPLAY.selectedOnly,
+    showName: n === "true" || n === "1" ? true : DEFAULT_ROI_STATS_DISPLAY.showName,
   };
 }
 
@@ -70,7 +87,8 @@ export function setRoiStatsDisplay(next: Partial<RoiStatsDisplay>): void {
   if (
     merged.placement === current.placement &&
     merged.detail === current.detail &&
-    merged.selectedOnly === current.selectedOnly
+    merged.selectedOnly === current.selectedOnly &&
+    merged.showName === current.showName
   ) {
     return;
   }
@@ -107,6 +125,7 @@ export function changeRoiStatsDisplay(next: Partial<RoiStatsDisplay>): void {
     "roi.statsPlacement": d.placement,
     "roi.statsDetail": d.detail,
     "roi.statsSelectedOnly": String(d.selectedOnly),
+    "roi.showName": String(d.showName),
   }).catch(() => {
     /* 保存できなくてもランタイムには効いている */
   });

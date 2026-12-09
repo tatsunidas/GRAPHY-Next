@@ -27,6 +27,7 @@ import type { CrossSectionOptions, CrossSectionResult, OrientResult } from "./pl
 import type { Vec3 } from "../viewer/reslice";
 import type { PluginCurvedMprResult, PluginCurvedMprSpec } from "./pluginCurvedMprApi";
 import type { PluginViewer3dResult, PluginViewer3dSpec } from "./pluginViewer3dApi";
+import type { PluginSurfaceValuesResult, PluginSurfaceValuesSpec } from "./pluginSurfaceValuesApi";
 import type { PluginSeriesPanelHandle, PluginSeriesPanelOptions } from "./pluginSeriesPanelApi";
 import type { PluginSegmentMask } from "../viewer/segmentMask";
 export type { PluginSegment, PluginSegmentMask, PluginSegmentSlice } from "../viewer/segmentMask";
@@ -1379,6 +1380,17 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    * `applied` は検証・正規化した値。シネマティック（パストレーサ）の表示中はクリップ面を表示できない（札に出る）。
    */
   openViewer3d: (spec: PluginViewer3dSpec) => Promise<PluginViewer3dResult>;
+  /**
+   * **頂点ごとの値つきのメッシュを、3D 窓の物体として出す**（**次の本体の版以降**）。骨の厚さ・線量・誤差など、
+   * プラグインが計算した値を表面の色（赤＝範囲の下端 → 青＝上端、値なしはグレー）で見せる。
+   * `values` に `"image"` を渡すと、表示中の画像の値を頂点で読んで貼る（本体の［値（画像）］と同じ）。
+   *
+   * <p>🔴 戻りは**検証と起動要求まで**（頂点数と値の数の不一致・範囲外の頂点番号・非有限・有限値なし・範囲が退化・
+   * 上限超え（頂点 1,000,000・三角形 2,000,000）・開いていないシリーズは `ok:false` で何も出さない）。同じ `key` は置き換える。
+   * 出自（プラグイン名・版）と `disclaimer` は本体がそのまま凡例の脇に出す。物体は「埋め込み（クリップ）」にできない
+   * （切り口の頂点に値が無いため）。メッシュは保存されない（セッションの間だけ）。
+   */
+  showSurfaceValues: (spec: PluginSurfaceValuesSpec) => Promise<PluginSurfaceValuesResult>;
   /**
    * **プラグインが計算した値の画像を、2D ビューアの普通のタイルとして開く**（**次の本体の版以降**）。
    * ADC・cDWI のような float のボリュームを、**マップを C 次元にして 1 枚のタイル**に出す。

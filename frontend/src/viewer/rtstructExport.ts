@@ -22,7 +22,7 @@ type V3 = [number, number, number];
 
 const CIRCLE_SAMPLES = 72;
 
-function sopOf(imageId: string): string | null {
+export function sopOf(imageId: string): string | null {
   const m = /\/instances\/([^/]+)\//.exec(imageId);
   if (m) return decodeURIComponent(m[1]);
   const sc = metaData.get("sopCommonModule", imageId) as { sopInstanceUID?: string } | undefined;
@@ -45,7 +45,7 @@ function flatten(pts: V3[]): number[] {
 }
 
 /** 楕円: 4 handle（両軸端）→ 中心＋2 半軸でポリゴン近似。 */
-function ellipsePolygon(h: V3[]): V3[] {
+export function ellipsePolygon(h: V3[]): V3[] {
   if (h.length < 4) return h;
   const c = mean(h);
   const v1 = sub(h[0], c);
@@ -59,7 +59,7 @@ function ellipsePolygon(h: V3[]): V3[] {
 }
 
 /** 円: [中心, 端] ＋スライス IOP 基底でポリゴン近似。 */
-function circlePolygon(h: V3[], rowCos: V3, colCos: V3): V3[] {
+export function circlePolygon(h: V3[], rowCos: V3, colCos: V3): V3[] {
   if (h.length < 2) return h;
   const c = h[0];
   const r = Math.hypot(h[1][0] - c[0], h[1][1] - c[1], h[1][2] - c[2]);
@@ -72,7 +72,7 @@ function circlePolygon(h: V3[], rowCos: V3, colCos: V3): V3[] {
 }
 
 /** 矩形: 4 隅を中心角でソートして閉環にする（handle 順が対角でも破綻しない）。 */
-function rectPolygon(h: V3[], rowCos: V3, colCos: V3): V3[] {
+export function rectPolygon(h: V3[], rowCos: V3, colCos: V3): V3[] {
   if (h.length < 3) return h;
   const c = mean(h);
   return [...h].sort((p, q) => {
@@ -185,7 +185,7 @@ export async function exportRoisAsRtStruct(uids: string[], masks: RtStructMaskRe
     const tool = String(ann.metadata?.toolName ?? "");
     // 計測（Length/Angle/Probe 等）は書き出さない。ROI は面→CLOSED_PLANAR・線→OPEN_PLANAR・点→POINT。
     const kind = roiKindOf(tool, ann.data?.contour?.closed as boolean | undefined);
-    if (!kind || kind === "measure") continue;
+    if (!kind || kind === "measure" || kind === "text") continue;
     const isEllipse = /^ellipticalroi$/i.test(tool);
     const isCircle = /^circleroi$/i.test(tool);
     const isRect = /^rectangleroi/i.test(tool);

@@ -15,15 +15,18 @@
  * `tg.addTool(name, measureToolConfig(name))` が唯一の適用点。
  */
 import { eventTarget } from "@cornerstonejs/core";
-import { annotation as csAnnotation, Enums as csToolsEnums } from "@cornerstonejs/tools";
+import { annotation as csAnnotation, ArrowAnnotateTool, Enums as csToolsEnums, LabelTool } from "@cornerstonejs/tools";
 import { tOutsideReact } from "../i18n/i18n";
 import { contourToolConfig, renderAnnotations } from "./roiContourTools";
 import { getRoiMaskMeta, subscribeRoiMaskChanged } from "./roiMaskStore";
 import { isStatsOff } from "./roiRead";
-import { getRoiStatsDisplay, subscribeRoiStatsDisplay } from "./roiStatsDisplay";
-import { getRoiStatsByData, scheduleRoiStatsSweep } from "./roiStatsStore";
+import { getRoiStatsDisplay, nameToShow, subscribeRoiStatsDisplay } from "./roiStatsDisplay";
+import { getRoiStatsByData, getRoiUidByData, scheduleRoiStatsSweep } from "./roiStatsStore";
 import { pickSampleKind, type RoiStatsResult } from "./roiStats";
 import { roiStatsTextLines } from "./roiStatsText";
+
+/** 文字を持つ注釈ツール（Label・ArrowAnnotate）。統計の表示設定とは無関係に文字を出す。 */
+const TEXT_TOOL_NAMES: string[] = [LabelTool.toolName, ArrowAnnotateTool.toolName];
 
 /**
  * ROI 脇に出す行。**描画ループから毎フレーム呼ばれる**ので、ここでは計算しない。
@@ -42,7 +45,16 @@ export function graphyGetTextLines(data: unknown): string[] {
     return [];
   }
   if (!canPlaceTextBox(data, stats)) return [];
-  return roiStatsTextLines(stats, display.detail, tOutsideReact);
+  return roiStatsTextLines(stats, display.detail, tOutsideReact, nameFor(data, display));
+}
+
+/**
+ * ROI 脇に足す名前。出すのは `nameOnly` か「ROI 名を表示」が ON のときだけ。
+ * `getTextLines` に UID は渡らない（§4.6）ので、統計ストアの data → UID の対応で引く。
+ */
+function nameFor(data: unknown, display: { placement: "off" | "beside" | "corner"; detail: "compact" | "full" | "nameOnly"; showName: boolean }): string | undefined {
+  const uid = getRoiUidByData(data);
+  return uid ? nameToShow(display, getRoiMaskMeta(uid)?.label) : undefined;
 }
 
 /**
@@ -105,7 +117,12 @@ export function applyTextBoxVisibility(): void {
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const cfg = csAnnotation.config.style as any;
-    cfg.setDefaultToolStyles?.({ ...(cfg.getDefaultToolStyles?.() ?? {}), textBoxVisibility: on });
+    // 上流は既定の `global` だけを読む（最上位へ書いても効かない）。
+    const cur = cfg.getDefaultToolStyles?.() ?? {};
+    // 文字注釈（矢印付きは文字を textBoxVisibility で出す）は、統計の表示設定に関係なく常に出す。
+    // ツール名の既定は global より優先される。
+    const textTools = Object.fromEntries(TEXT_TOOL_NAMES.map((n) => [n, { ...(cur[n] ?? {}), textBoxVisibility: true }]));
+    cfg.setDefaultToolStyles?.({ ...cur, ...textTools, global: { ...(cur.global ?? {}), textBoxVisibility: on } });
   } catch {
     /* 既定のまま */
   }
@@ -139,6 +156,9 @@ function statsOff(uid: string): boolean {
 function setTextBoxVisible(uid: string, visible: boolean): void {
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const tool = (csAnnotation.state as any).getAnnotation?.(uid)?.metadata?.toolName as string | undefined;
+    if (tool && TEXT_TOOL_NAMES.includes(tool)) visible = true;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (csAnnotation.config.style as any).setAnnotationStyles(uid, { textBoxVisibility: visible });
   } catch {
     /* 消えた ROI は無視 */
@@ -154,6 +174,12 @@ function allAnnotationUids(): string[] {
   } catch {
     return [];
   }
+}
+
+/** いま名前を枠に出すモードか（名前の変更で再描画が要るか）。 */
+function namesShown(): boolean {
+  const d = getRoiStatsDisplay();
+  return d.detail === "nameOnly" || d.showName;
 }
 
 let watching = false;
@@ -173,8 +199,9 @@ export function installRoiStatsDisplayWatcher(): () => void {
   // ANNOTATION_ADDED は注釈の追加の最中に飛び、ROI の出自の印（custom）はその直後に入る（復元・createRoi）。
   // 追加の時点では印が読めないので、印が入ったときに、その ROI だけ消し直す。
   const offMeta = subscribeRoiMaskChanged((uid) => {
-    if (!statsOff(uid)) return;
-    setTextBoxVisible(uid, false);
+    if (statsOff(uid)) setTextBoxVisible(uid, false);
+    else if (!namesShown()) return;
+    // 名前を出しているときは、名前の変更を枠へ即時に反映する。
     renderAnnotations();
   });
   const E = csToolsEnums.Events;

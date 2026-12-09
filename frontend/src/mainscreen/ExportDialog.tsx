@@ -6,11 +6,13 @@ import { useEffect, useRef, useState } from "react";
 import {
   cancelExportJob,
   exportZip,
+  fetchReportKeyImages,
   fetchSeries,
   getExportJob,
   submitExportJob,
   type ExportJobStatus,
   type ExportSelection,
+  type KeyImageSet,
   type Series,
   type Study,
 } from "../api";
@@ -59,6 +61,10 @@ export function ExportDialog({
   // オプション
   const [includePortable, setIncludePortable] = useState(false);
   const [zip, setZip] = useState(false);
+  // 「キー画像のみ」: チェックしたスタディごとのキー画像（確定済み＋下書き）。シリーズの選択は使わない。
+  const [keyOnly, setKeyOnly] = useState(false);
+  const [includeKo, setIncludeKo] = useState(true);
+  const [keySets, setKeySets] = useState<Map<string, KeyImageSet>>(new Map());
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,8 +90,22 @@ export function ExportDialog({
     seriesStudy.current = new Map();
     setError(null);
     setSeriesLoading(true);
+    setKeySets(new Map());
 
     let cancelled = false;
+    void Promise.all(
+      targets.map((st) =>
+        fetchReportKeyImages(st.studyInstanceUid)
+          .then((r): [string, KeyImageSet] => [
+            st.studyInstanceUid,
+            // 古い backend（この API が無い）などで形が違っても画面を落とさず、「キー画像なし」として扱う
+            { images: r?.images ?? [], kos: r?.kos ?? [], frameRefSops: r?.frameRefSops ?? [] },
+          ])
+          .catch((): [string, KeyImageSet] => [st.studyInstanceUid, { images: [], kos: [], frameRefSops: [] }]),
+      ),
+    ).then((rows) => {
+      if (!cancelled) setKeySets(new Map(rows));
+    });
     void (async () => {
       const errors: string[] = [];
       // 患者ごとの全スタディ（取れなかった患者は、チェックしたスタディだけを出して理由を表示する）
@@ -207,7 +227,24 @@ export function ExportDialog({
     setCheckedSeries(cs);
   };
 
+  /** 「キー画像のみ」の選択: キー画像のあるスタディだけ。シリーズごとに、そのキー画像（＋KO）の SOP を渡す。 */
+  const buildKeySelections = (): ExportSelection[] => {
+    const out: ExportSelection[] = [];
+    for (const st of targets) {
+      const set = keySets.get(st.studyInstanceUid);
+      if (!set || set.images.length === 0) continue;
+      const refs = includeKo ? [...set.images, ...set.kos] : set.images;
+      out.push({
+        studyUid: st.studyInstanceUid,
+        seriesUids: [...new Set(refs.map((r) => r.series))],
+        sopUids: [...new Set(refs.map((r) => r.sop))],
+      });
+    }
+    return out;
+  };
+
   const buildSelections = (): ExportSelection[] => {
+    if (keyActive) return buildKeySelections();
     const byStudy = new Map<string, string[]>();
     for (const seriesUid of checkedSeries) {
       const studyUid = seriesStudy.current.get(seriesUid);
@@ -269,6 +306,10 @@ export function ExportDialog({
 
   const run = async () => {
     const selections = buildSelections();
+    if (selections.length === 0 && keyActive) {
+      setError(t("export.empty"));
+      return;
+    }
     // 本体が作る CFM は 32 ビット（規格外）。相手が受け付けないことがあるので、黙って出さない（fw/microscopy-cfm.md）
     if (selections.length > 0 && selectionHasCfm(seriesByStudy, checkedSeries) && !window.confirm(t("cfm.nonStandardConfirm"))) return;
     if (selections.length === 0) return;
@@ -303,6 +344,11 @@ export function ExportDialog({
     }
   };
 
+  const keyImageTotal = targets.reduce((n, st) => n + (keySets.get(st.studyInstanceUid)?.images.length ?? 0), 0);
+  const keyStudiesWithout = targets.filter((st) => (keySets.get(st.studyInstanceUid)?.images.length ?? 0) === 0).length;
+  const keyFrameTotal = targets.reduce((n, st) => n + (keySets.get(st.studyInstanceUid)?.frameRefSops.length ?? 0), 0);
+  const keyAvailable = keyImageTotal > 0;
+  const keyActive = keyOnly && keyAvailable;
   const selectedSeriesCount = checkedSeries.size;
   const selectedStudyCount = new Set(Array.from(checkedSeries, (u) => seriesStudy.current.get(u))).size;
   const isDesktop = !!desktop()?.pickDirectory;
@@ -334,7 +380,7 @@ export function ExportDialog({
         </div>
 
         {/* スタディ/シリーズツリー */}
-        <div style={treePane}>
+        <div style={{ ...treePane, ...(keyActive ? { opacity: 0.45, pointerEvents: "none" as const } : {}) }}>
           {!studies && <div style={{ color: "#888" }}>{t("common.loading")}</div>}
           {studies?.length === 0 && <div style={{ color: "#888" }}>{t("study.empty")}</div>}
           {studies?.map((st) => {
@@ -397,6 +443,36 @@ export function ExportDialog({
               {t("export.opt.portable")}
               <span style={{ color: "#8a98a6", fontSize: 11 }}>{t("export.opt.portableHint")}</span>
             </label>
+            <label style={opt} title={keyAvailable ? undefined : t("export.opt.keyOnly.none")}>
+              <input
+                type="checkbox"
+                checked={keyActive}
+                disabled={busy || !keyAvailable}
+                onChange={(e) => setKeyOnly(e.target.checked)}
+                data-testid="export-key-only"
+              />
+              <span data-testid="export-key-count">{t("export.opt.keyOnly", { n: keyImageTotal })}</span>
+            </label>
+            {keyAvailable && (
+              <label style={opt}>
+                <input
+                  type="checkbox"
+                  checked={includeKo}
+                  disabled={busy || !keyActive}
+                  onChange={(e) => setIncludeKo(e.target.checked)}
+                  data-testid="export-key-ko"
+                />
+                {t("export.opt.keyOnly.ko")}
+              </label>
+            )}
+            {!keyAvailable && <span style={{ fontSize: 11, color: "#8a98a6" }}>{t("export.opt.keyOnly.none")}</span>}
+            {keyActive && (
+              <span data-testid="export-key-note" style={{ fontSize: 11, color: "#8a98a6" }}>
+                {t("export.opt.keyOnly.note")}
+                {keyStudiesWithout > 0 && ` ${t("export.opt.keyOnly.skipped", { n: keyStudiesWithout })}`}
+                {keyFrameTotal > 0 && ` ${t("export.opt.keyOnly.frameNote", { n: keyFrameTotal })}`}
+              </span>
+            )}
             {isDesktop && (
               <label style={opt}>
                 <input type="checkbox" checked={zip} disabled={busy} onChange={(e) => setZip(e.target.checked)} data-testid="export-zip" />
@@ -414,12 +490,12 @@ export function ExportDialog({
             <button
               onClick={run}
               data-testid="export-run"
-              disabled={busy || selectedSeriesCount === 0}
+              disabled={busy || (keyActive ? false : selectedSeriesCount === 0)}
               style={{
                 ...btn,
-                background: busy || selectedSeriesCount === 0 ? "#9fb6cf" : "#0b5cad",
+                background: busy || (!keyActive && selectedSeriesCount === 0) ? "#9fb6cf" : "#0b5cad",
                 color: "#fff",
-                cursor: busy || selectedSeriesCount === 0 ? "default" : "pointer",
+                cursor: busy || (!keyActive && selectedSeriesCount === 0) ? "default" : "pointer",
               }}
             >
               {busy ? t("export.running") : t("export.run")}

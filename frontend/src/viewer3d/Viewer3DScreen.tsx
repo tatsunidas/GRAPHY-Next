@@ -43,7 +43,7 @@ import { SliceDuplicatesError, sopGridIndexMap, volumeDepthNote, type VolumeDept
 import { VolumeDepthChip } from "../viewer/VolumeDepthChip";
 import { loadRenderEnvSummary } from "../viewer/renderEnvReport";
 import { parseRenderQuality, type RenderKind, type RenderQuality } from "../viewer/renderEnv";
-import { installDebugApi, publishLut3dProbe, publishRender3dStats, publishViewer3dControl } from "../viewer/debugApi";
+import { installDebugApi, publishLut3dProbe, publishRender3dStats, publishViewer3dVolume, publishViewer3dControl } from "../viewer/debugApi";
 import { requestOpenSettings } from "../settings/settingsOpenEvents";
 import {
   createVtkVolumeView,
@@ -62,12 +62,19 @@ import { volumeHistogram } from "../viewer/volumeRender";
 import { SceneObjectPanel } from "./SceneObjectPanel";
 import { Viewer3DCutOverlay } from "./Viewer3DCutOverlay";
 import { Viewer3DMeasureOverlay } from "./Viewer3DMeasureOverlay";
+import { Viewer3DPointOverlay } from "./Viewer3DPointOverlay";
+import { RefPointSection } from "./RefPointSection";
+import { useRefPoints } from "./useRefPoints";
+import type { PointContext } from "../viewer/pointBridge";
+import { derivePatientKey } from "../viewer/patientKey";
 import { Viewer3DEndoPathOverlay } from "./Viewer3DEndoPathOverlay";
 import { Viewer3DCinematicOverlay } from "./Viewer3DCinematicOverlay";
 import { CenterlineDialog } from "./CenterlineDialog";
 import { MeshRepairDialog } from "./MeshRepairDialog";
 import { ColorLegend } from "./ColorLegend";
 import { legendUnit } from "./legendUnit";
+import { scaleHistogram, scaleScalars } from "../viewer/volumeCalibration";
+import { parseInitialWindowMode, resolveInitialWindow, seriesTagWindow, type InitialWindowMode } from "../viewer/autoWindow";
 import { resolveValueUnit } from "../viewer/pixelCalibration";
 import { Viewer3DMenuBar } from "./Viewer3DMenuBar";
 import { CinematicSettingsDialog } from "./CinematicSettingsDialog";
@@ -75,12 +82,18 @@ import { SlabPanel } from "./SlabPanel";
 import { RepresentationStateDialog } from "./RepresentationStateDialog";
 import { ViewInfoOverlay } from "./ViewInfoOverlay";
 import { fetchLutData } from "../api";
-import { attachSceneRenderer, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes } from "./scene3d";
+import { createVolumeCut, useVolumeCutState, Viewer3DVolumeCutPanel, volumeCuttable } from "./Viewer3DVolumeCutPanel";
+import type { VolumeCutController } from "./volumeCutController";
+import { executeVolumeCutCommand } from "./volumeCutCommands";
+import { desktop } from "../desktopBridge";
+import { attachSceneRenderer, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource } from "./scene3d";
+import { applyPluginSurfaces } from "./pluginSurfaceScene";
+import { subscribePluginSurfaces } from "./pluginSurfaceStore";
 import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
 import { useI18n } from "../i18n/i18n";
 import { fetchSettings } from "../settings/settingsApi";
 import { hexToRgb01 } from "../viewer/hexColor";
-import { VIEWER3D_CTX_KEY, parseViewer3dCtx, shouldApplyPluginView, subscribeViewer3dContext, viewer3dCtxChanged, type Viewer3DPluginView } from "./viewer3dCtx";
+import { VIEWER3D_CTX_KEY, parseViewer3dCtx, shouldApplyPluginView, subscribeViewer3dContext, viewer3dCalChanged, viewer3dCtxChanged, type Viewer3DPluginView, type Viewer3DCal } from "./viewer3dCtx";
 import { cameraFromView, validateClipPlanes } from "../viewer/viewer3dCamera";
 import { concatFailureMessage, resolveConcatStack } from "../viewer/concatVolume";
 import { buildConcatResampledVolume, ConcatResampleError, concatResampleErrorMessage, confirmConcatResampleMemory } from "../viewer/concatResample";
@@ -99,6 +112,12 @@ interface Viewer3DContext {
   concat?: { parts: ConcatOpened["parts"]; labels: string[] };
   /** プラグインが指定する視点・クリップ面。読み直し（再読込）の判定には使わない。 */
   pluginView?: Viewer3DPluginView;
+  /** 2D で掛けている校正。ボリュームの値をこの単位へ換算する。 */
+  cal?: Viewer3DCal;
+  /** 校正の出所（"launch"＝利用者が開き直した→すぐ反映、"sync"＝開いたまま変わった→帯）。 */
+  calOrigin?: "launch" | "sync";
+  /** 2D で利用者が調整した窓（校正値の空間）。初期窓に使う。窓だけの違いでは読み直さない。 */
+  win?: { center: number; width: number };
   ts: number;
 }
 
@@ -121,14 +140,6 @@ function imageIdsForCT(
 }
 
 const MODES: VtkRenderMode[] = ["VR", "MIP", "MINIP", "ORTHO", "SLAB"];
-
-/** モダリティ既定の W/L（CT=40/400、他は scalar 範囲）。 */
-function defaultWl(modality: string | null, range: [number, number]): { center: number; width: number } {
-  if ((modality ?? "").toUpperCase() === "CT") return { center: 40, width: 400 };
-  const [mn, mx] = range;
-  // 幅を 1 以上にすると、値域 0.001 の ADC（Parametric Map）が一様に潰れる。
-  return { center: (mn + mx) / 2, width: mx > mn ? mx - mn : 1 };
-}
 
 export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const isDemo = status?.demo === true;
@@ -164,9 +175,22 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   useEffect(() => {
     installDebugApi();
     publishRender3dStats(() => viewRef.current?.getRenderStats() ?? null);
+    publishViewer3dVolume(() => {
+      const image = viewRef.current?.getSceneParts().imageData;
+      const src = vtkImageDataFromVolume(volIdRef.current);
+      if (!image || !src) return null;
+      return {
+        dims: [...image.getDimensions()],
+        spacing: [...image.getSpacing()],
+        origin: [...image.getOrigin()],
+        direction: [...image.getDirection()],
+        data: image.getPointData().getScalars().getData(),
+        cache: src.getPointData().getScalars().getData(),
+      };
+    });
     publishLut3dProbe(() => {
       const v = viewRef.current;
-      return v ? { rgba: Array.from(v.getLut256()), range: v.getScalarRange() } : null;
+      return v ? { rgba: Array.from(v.getLut256()), range: v.getScalarRange(), window: { center: v.getState().center, width: v.getState().width } } : null;
     });
     // 視点・クリップ面を読み書きする口（dev のみ。視点の検査用。画面の挙動は変えない）。
     publishViewer3dControl({
@@ -197,6 +221,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     });
     return () => {
       publishRender3dStats(null);
+      publishViewer3dVolume(null);
       publishLut3dProbe(null);
       publishViewer3dControl(null);
     };
@@ -246,8 +271,17 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [sceneGeom, setSceneGeom] = useState<VolumeGeom | null>(null);
   // 3D Cut（lasso）対象 ROI の id（null=カット非アクティブ）。
   const [cutTargetId, setCutTargetId] = useState<string | null>(null);
+  // ボリューム本体の投げ縄切り取り。
+  const [volumeCut, setVolumeCut] = useState<VolumeCutController | null>(null);
+  const volumeCutRef = useRef<VolumeCutController | null>(null);
+  const [volumeCutOn, setVolumeCutOn] = useState(false);
+  const volumeCutState = useVolumeCutState(volumeCut);
   // 3D 計測（ルーラー）モード。
   const [measureMode, setMeasureMode] = useState(false);
+  // 目印（2D の点の ROI）。座標系が分からない・連結ボリュームでは文脈を持たない。
+  const [pointMode, setPointMode] = useState(false);
+  const [pointCtx, setPointCtx] = useState<PointContext | null>(null);
+  const refPoints = useRefPoints(pointCtx);
   // 向きスナップの「反対側から」トグル（全モード共通）。
   const [snapFlip, setSnapFlip] = useState(false);
   // 手動内視鏡経路 編集モード。
@@ -260,6 +294,19 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [legendOn, setLegendOn] = useState(false);
   // 凡例の単位（3D のボリュームの実際の単位）。ボリュームを作ったあとに決める。
   const [legendUnitText, setLegendUnitText] = useState("");
+  const legendUnitRef = useRef("");
+  legendUnitRef.current = legendUnitText;
+  // 2D の校正を掛けて開いたときの単位（空なら校正なし）と係数。ヒストグラム（キャッシュはモダリティ値）の換算に使う。
+  const [calNote, setCalNote] = useState("");
+  const calScaleRef = useRef(1);
+  // 開いたあとに 2D の校正が変わったときの扱い（画素だけを換算し直す。置いた計測・メッシュ・視点は消さない）。
+  const appliedCalRef = useRef<Viewer3DCal | undefined>(undefined);
+  const calSyncableRef = useRef(false); // 再サンプル（連結）は元の画素を作り直せないので、帯だけ出して「開き直すと反映」にする
+  const baseLegendUnitRef = useRef("");
+  const volIdRef = useRef("");
+  const [pendingCal, setPendingCal] = useState<{ cal: Viewer3DCal | undefined; canApply: boolean } | null>(null);
+  const [calBusy, setCalBusy] = useState(false);
+  const [calMsg, setCalMsg] = useState("");
   // Cinematic v2（パストレース）オーバーレイ表示。
   const [pathTraceOn, setPathTraceOn] = useState(false);
   // パストレースは VR のボリューム描画の置き換え。VR 以外のモード（MIP・MinIP・Ortho・Slab）に切り替えたら Off にして、
@@ -270,26 +317,63 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
   // カット/計測/経路編集は排他（同時にオーバーレイがクリックを奪い合わないように）。
   const startCut = useCallback((id: string) => {
+    setPointMode(false);
     setMeasureMode(false);
     setEndoPathMode(false);
+    setVolumeCutOn(false);
     setCutTargetId(id);
   }, []);
-  const toggleMeasure = useCallback(() => {
+  const togglePoint = useCallback(() => {
     setCutTargetId(null);
     setEndoPathMode(false);
+    setMeasureMode(false);
+    setVolumeCutOn(false);
+    setPointMode((v) => !v);
+  }, []);
+  const toggleMeasure = useCallback(() => {
+    setPointMode(false);
+    setCutTargetId(null);
+    setEndoPathMode(false);
+    setVolumeCutOn(false);
     setMeasureMode((v) => !v);
   }, []);
   const toggleEndoPath = useCallback(() => {
+    setPointMode(false);
     setCutTargetId(null);
     setMeasureMode(false);
+    setVolumeCutOn(false);
     setEndoPathMode((v) => !v);
   }, []);
   const analyzeCenterline = useCallback((id: string, name: string) => {
+    setPointMode(false);
     setMeasureMode(false);
     setEndoPathMode(false);
     setCutTargetId(null);
+    setVolumeCutOn(false);
     setAnalyzeTarget({ id, name });
   }, []);
+
+  // 外部（main の中継）からの切り取り。画面の操作と同じ入口（VolumeCutController）を使う。
+  useEffect(() => {
+    const d = desktop();
+    if (!d?.onViewerCmd || !d.viewerCmdResult) return;
+    return d.onViewerCmd((cmd) => {
+      const image = viewRef.current?.getSceneParts().imageData;
+      const deps = { controller: volumeCutRef.current, geom: image ? geomFromImageData(image) : null, mode: modeRef.current };
+      void executeVolumeCutCommand(deps, cmd)
+        .catch(() => ({ ok: false, error: "viewer-failed" }))
+        .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+    });
+  }, []);
+
+  // 最小値投影では切った所に最大値を書く（最小値のままだと切った所が投影に残る）。
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !volumeCut) return;
+    const sync = () => volumeCut.setFill(mode === "MINIP" ? "max" : "min");
+    sync();
+    return view.onStateChanged(sync);
+  }, [mode, volumeCut]);
 
   const mode2 = status?.mode === "standalone" ? "standalone" : "web";
 
@@ -359,6 +443,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         const t0 = Math.min(Math.max(0, ctx.t ?? 0), Math.max(0, layout.nT - 1));
         guardLayout = layout;
         if (seriesRef.current) seriesRef.current = { ...seriesRef.current, c: c0, t: t0 };
+        const sr = seriesRef.current;
+        if (sr && layout.frameOfReferenceUID) {
+          setPointCtx({ patientKey: derivePatientKey(ctx.study), forUid: layout.frameOfReferenceUID, studyUid: sr.studyUid, seriesUid: sr.seriesUid, c: c0, t: t0 });
+        }
         if (ctx.range) {
           // 範囲つき: 全体に黙って戻さない（フォールバックもしない）。
           const ranged = rangedStackIds(layout, mode2, ctx.study.studyInstanceUid, series.seriesInstanceUid, c0, t0, ctx.range);
@@ -457,9 +545,17 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         kind: built.geometry.kind,
       });
       setVolumeId(volId);
+      volIdRef.current = volId;
       // 先頭スライスのメタデータ（RescaleType）から単位を決める。imageId が無い連結の再サンプルはモダリティ既定。
       const firstId = built.sortedImageIds?.[0];
-      setLegendUnitText(legendUnit(firstId ? resolveValueUnit(firstId) : undefined, series.modality));
+      // 2D で校正（SUV など）を掛けていれば、その単位が 3D の値の単位（値は下で換算する）。
+      const cal = rs ? undefined : ctx.cal;
+      calScaleRef.current = cal?.scale ?? 1;
+      appliedCalRef.current = cal;
+      calSyncableRef.current = !rs;
+      baseLegendUnitRef.current = legendUnit(firstId ? resolveValueUnit(firstId) : undefined, series.modality);
+      setCalNote(cal ? cal.unit : "");
+      setLegendUnitText(cal?.unit ?? baseLegendUnitRef.current);
 
       // Cornerstone が構築したボリュームから scalar 付き vtkImageData を組み立てて pure vtk へ渡す
       // （streaming volume の imageData は scalar を pointData に持たないため作り直す）。
@@ -468,6 +564,14 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         setPhase("error");
         setMessage(t("viewer3d.error"));
         return;
+      }
+      // 校正値の空間へ換算する（W/L の既定・凡例・不透明度・計測はすべてこの画素を読む）。
+      if (cal && cal.scale !== 1) {
+        const sc = imageData.getPointData().getScalars();
+        const converted = scaleScalars(sc.getData() as ArrayLike<number>, cal.scale);
+        sc.setData(converted as Float32Array);
+        sc.modified();
+        imageData.modified();
       }
 
       // GPU の 3D テクスチャ寸法上限を超えるボリュームは、続行してもテクスチャ確保に失敗して
@@ -491,7 +595,28 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       } catch {
         /* ignore */
       }
-      const wl = defaultWl(series.modality, range);
+      // 初期窓: 2D で調整した窓 ＞ DICOM の窓タグ ＞ 自動窓（設定が「全範囲」なら常に全範囲）。リセットも同じ窓へ戻す。
+      let initialMode: InitialWindowMode = "auto";
+      try {
+        initialMode = parseInitialWindowMode((await fetchSettings())["viewer3d.initialWindow"]);
+      } catch {
+        /* 設定が読めなければ自動 */
+      }
+      const calScale = cal?.scale ?? 1;
+      const sorted = built.sortedImageIds;
+      const tagWindow = sorted?.length
+        ? seriesTagWindow(
+            [sorted[0], sorted[Math.floor(sorted.length / 2)], sorted[sorted.length - 1]].map((id) => metaData.get("voiLutModule", id)),
+            calScale,
+          )
+        : null;
+      const { win: wl } = resolveInitialWindow({
+        mode: initialMode,
+        ctxWindow: rs ? null : ctx.win,
+        tagWindow,
+        scalars: imageData.getPointData().getScalars().getData() as ArrayLike<number>,
+        range,
+      });
       wlDefaultRef.current = wl;
 
       const scheme = await resolveSchemeFor(built.sortedImageIds?.[0] ?? imageIds[0]);
@@ -503,6 +628,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         width: wl.width,
       });
       viewRef.current = view;
+      const ctl = createVolumeCut(view, volId, () => calScaleRef.current);
+      volumeCutRef.current = ctl;
+      setVolumeCut(ctl);
       // 背景色（環境設定）。読めなければ黒のまま。設定を変えたら開き直すと反映する（2D と同じ）。
       fetchSettings()
         .then((m) => {
@@ -528,6 +656,14 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         // クリップ箱（埋め込み表示）の基準幾何を設定し、クロップ変化を購読して
         // 埋め込みオブジェクトをボリュームと一緒にカットする。
         setClipContext(geom);
+        // 表面の値の色分けの元＝表示中のボリューム。校正の切替（in-place の換算）に追随するよう、呼ぶたびに今の値と単位を返す。
+        setSurfaceValueSource(() => {
+          const g = geomFromImageData(view.getSceneParts().imageData);
+          const sc = view.getSceneParts().imageData?.getPointData?.()?.getScalars?.();
+          // 色分けは切る前の値で。
+          const data = (volumeCutRef.current?.uncutData() ?? sc?.getData?.()) as ArrayLike<number> | undefined;
+          return g && data ? { scalars: data, geom: g, unit: legendUnitRef.current } : null;
+        });
         view.subscribeClip((extent) => updateClip(extent));
       } catch {
         /* シーン重畳が使えなくてもボリューム表示は継続 */
@@ -564,6 +700,78 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
+  // 開いたまま 2D の校正が変わったとき: 帯で知らせ、［読み直す］で画素だけを換算し直す（ページは読み直さない）。
+  // 校正は同一性キーに入れていない（入れると置いた計測・メッシュ・視点まで消える）。
+  const calCtxRef = useRef<(next: Viewer3DContext | null) => void>(() => undefined);
+  calCtxRef.current = (next) => {
+    if (!next || phaseRef.current !== "ready") return;
+    if (viewer3dCtxChanged(ctxRef.current, next)) return; // 別のシリーズ・範囲は、既存の再読込に任せる
+    if (!viewer3dCalChanged(appliedCalRef.current, next.cal)) {
+      setPendingCal(null);
+      return;
+    }
+    if (calSyncableRef.current && next.calOrigin === "launch") {
+      void applyCalSync(next.cal); // 利用者が明示して開き直した: 帯なしですぐ反映
+      return;
+    }
+    setPendingCal({ cal: next.cal, canApply: calSyncableRef.current });
+  };
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === VIEWER3D_CTX_KEY) calCtxRef.current(parseViewer3dCtx<Viewer3DContext>(e.newValue));
+    };
+    window.addEventListener("storage", onStorage);
+    const off = subscribeViewer3dContext(() => calCtxRef.current(parseViewer3dCtx<Viewer3DContext>(localStorage.getItem(VIEWER3D_CTX_KEY))));
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      off();
+    };
+  }, []);
+
+  /** 2D の校正に合わせて、ボリュームの画素と値の空間にある表示の状態だけを換算し直す。シーン・視点・クリップ・モードには触れない。 */
+  const applyCalSync = async (nextCal: Viewer3DCal | undefined) => {
+    const view = viewRef.current;
+    const vid = volIdRef.current;
+    if (!view || !vid || calBusy) return;
+    setCalBusy(true);
+    setCalMsg("");
+    try {
+      // キャッシュのモダリティ値から作り直す（換算の誤差を積み重ねない）。
+      const fresh = vtkImageDataFromVolume(vid);
+      if (!fresh) throw new Error("volume");
+      const newScale = nextCal?.scale ?? 1;
+      const oldScale = calScaleRef.current;
+      const converted = scaleScalars(fresh.getPointData().getScalars().getData() as ArrayLike<number>, newScale);
+      const dst = view.getSceneParts().imageData;
+      const sc = dst.getPointData().getScalars();
+      sc.setData(converted as Float32Array);
+      sc.modified();
+      dst.modified();
+      const ratio = newScale / oldScale;
+      const { droppedLut } = view.rescaleValues(ratio);
+      wlDefaultRef.current = { center: wlDefaultRef.current.center * ratio, width: wlDefaultRef.current.width * ratio };
+      calScaleRef.current = newScale;
+      appliedCalRef.current = nextCal;
+      volumeCutRef.current?.refill();
+      setCalNote(nextCal ? nextCal.unit : "");
+      setLegendUnitText(nextCal?.unit ?? baseLegendUnitRef.current);
+      if (droppedLut) {
+        setUserLutName(null);
+        setPresetName("none");
+      }
+      setCalMsg(
+        droppedLut
+          ? t("viewer3d.calApplied.lutDropped", { unit: nextCal?.unit ?? baseLegendUnitRef.current })
+          : t("viewer3d.calApplied", { unit: nextCal?.unit ?? baseLegendUnitRef.current }),
+      );
+      setPendingCal(null);
+    } catch {
+      setCalMsg(t("viewer3d.calApplyFailed"));
+    } finally {
+      setCalBusy(false);
+    }
+  };
+
   // プラグインが指定した視点・クリップ面。開いた直後（ready 後）と、開いたまま更新されたとき（通知）に適用する。
   // 同じシリーズのままなら読み直さず、視点と札だけが変わる（置いた計測・メッシュは残る）。
   useEffect(() => {
@@ -582,6 +790,17 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       }
     });
   }, []);
+
+  // プラグインが渡した頂点ごとの値つきのメッシュ。このシリーズ向けの新しいものだけを足す（同じ key は置き換え）。
+  // 窓が後から開いた分は、購読の開始時にストアが過去の分を受け取って通知する。
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const uid = seriesRef.current?.seriesUid;
+    if (!uid) return; // 連結ボリュームは対象外
+    const applied = new Map<string, number>();
+    applyPluginSurfaces(uid, applied);
+    return subscribePluginSurfaces(() => void applyPluginSurfaces(uid, applied));
+  }, [phase]);
 
   // 適用のあとに視点が動いたら（向きスナップ・Reset View・マウス操作）札に「離れた」印を付ける。
   useEffect(() => {
@@ -832,7 +1051,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     const view = viewRef.current;
     if (!view) return null;
     const [lo0, hi0] = view.getScalarRange();
-    const h = volumeId ? volumeHistogram(volumeId, 256) : null;
+    const h = volumeId ? scaleHistogram(volumeHistogram(volumeId, 256), calScaleRef.current) : null;
     const lo = Math.min(lo0, h?.min ?? lo0);
     const hi = Math.max(hi0, h?.max ?? hi0);
     if (!(hi > lo)) return null;
@@ -1001,7 +1220,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             onContextMenu={(e) => e.preventDefault()}
             onDoubleClick={(e) => {
               // Slab: ダブルクリックした構造（MIP=最大/MinIP=最小の深さ）を回転中心＝スラブ中心に。
-              if (mode !== "SLAB" || measureMode || !viewRef.current) return;
+              if (mode !== "SLAB" || measureMode || pointMode || !viewRef.current) return;
               const r = e.currentTarget.getBoundingClientRect();
               viewRef.current.pickSlabCenterAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
             }}
@@ -1013,6 +1232,39 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           {phase === "ready" && viewRef.current && (
             <ViewInfoOverlay view={viewRef.current} lutName={userLutName ?? (presetName !== "none" ? presetName : lutName)} />
           )}
+          {phase === "ready" && (pendingCal || calMsg) && (
+            <div
+              data-testid="viewer3d-cal-changed"
+              style={{ position: "absolute", top: 8, left: "50%", transform: "translateX(-50%)", zIndex: 5, display: "flex", gap: 8, alignItems: "center", padding: "4px 10px", borderRadius: 4, fontSize: 12, color: "#fff", background: "rgba(255,105,0,0.9)" }}
+            >
+              {pendingCal ? (
+                <>
+                  <span>
+                    {t("viewer3d.calChanged", { to: pendingCal.cal ? pendingCal.cal.unit : t("viewer3d.calNone") })}
+                    {!pendingCal.canApply && ` ${t("viewer3d.calReopen")}`}
+                  </span>
+                  {pendingCal.canApply && (
+                    <button data-testid="viewer3d-cal-reload" disabled={calBusy} onClick={() => void applyCalSync(pendingCal.cal)}>
+                      {calBusy ? t("viewer3d.calApplying") : t("viewer3d.calReload")}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <span data-testid="viewer3d-cal-result">{calMsg}</span>
+                  <button onClick={() => setCalMsg("")}>{t("common.close")}</button>
+                </>
+              )}
+            </div>
+          )}
+          {phase === "ready" && calNote && (
+            <div
+              data-testid="viewer3d-cal-note"
+              style={{ position: "absolute", top: 8, right: 8, padding: "2px 8px", borderRadius: 4, fontSize: 12, color: "#ddd", background: "rgba(0,0,0,0.55)", pointerEvents: "none" }}
+            >
+              {t("viewer3d.calNote", { unit: calNote })}
+            </div>
+          )}
           {phase === "ready" && viewRef.current && (
             <Viewer3DCinematicOverlay
               view={viewRef.current}
@@ -1021,10 +1273,14 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               quality={renderQuality}
               gpuMemoryMb={gpuMemoryMb}
               onCancel={() => setPathTraceOn(false)}
+              dataVersion={volumeCutState?.version}
             />
           )}
           {phase === "ready" && viewRef.current && (
             <Viewer3DMeasureOverlay view={viewRef.current} active={measureMode} />
+          )}
+          {phase === "ready" && viewRef.current && (
+            <Viewer3DPointOverlay view={viewRef.current} active={pointMode} mode={mode} refPoints={refPoints} />
           )}
           {phase === "ready" && viewRef.current && (
             <Viewer3DEndoPathOverlay
@@ -1039,6 +1295,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               targetId={cutTargetId}
               onDone={() => setCutTargetId(null)}
             />
+          )}
+          {phase === "ready" && viewRef.current && volumeCut && volumeCutOn && volumeCuttable(mode) && (
+            <Viewer3DCutOverlay view={viewRef.current} volume={volumeCut} onDone={() => setVolumeCutOn(false)} />
           )}
           {phase === "ready" && viewRef.current && analyzeTarget && volumeId && seriesRef.current && (
             <CenterlineDialog
@@ -1191,7 +1450,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             <div style={panelSection}>
               <div style={panelLabel}>{mode === "VR" ? t("viewer3d.wlPresetVr") : t("viewer2d.wl.preset")}</div>
               <select style={select} defaultValue="default" onChange={(e) => onWlPreset(e.target.value)}>
-                <option value="default">{t("viewer2d.wl.default")}</option>
+                <option value="default">{t("viewer3d.wl.default")}</option>
                 {presets.map((p) => (
                   <option key={p.key} value={p.key}>
                     {presetLabel(p, t)}
@@ -1217,6 +1476,20 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 {clipOn ? t("viewer3d.clipOnBtn") : t("viewer3d.clipOffBtn")}
               </button>
               {clipOn && <div style={hint}>{t("viewer3d.clipDragHint")}</div>}
+              {volumeCut && (
+                <Viewer3DVolumeCutPanel
+                  controller={volumeCut}
+                  usable={volumeCuttable(mode)}
+                  active={volumeCutOn}
+                  onToggle={() => {
+                    setPointMode(false);
+                    setMeasureMode(false);
+                    setEndoPathMode(false);
+                    setCutTargetId(null);
+                    setVolumeCutOn((v) => !v);
+                  }}
+                />
+              )}
             </div>
 
             {pluginView?.view.clipPlanes && pluginView.view.clipPlanes.length > 0 && (
@@ -1247,7 +1520,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             )}
 
             <div style={panelSection}>
-              <button style={resetBtn} onClick={onResetView}>
+              <button data-testid="viewer3d-reset-view" style={resetBtn} onClick={onResetView}>
                 {t("viewer3d.resetView")}
               </button>
               <button style={resetBtn} onClick={() => setLegendOn((v) => !v)}>
@@ -1272,6 +1545,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
             <div style={panelSection}>
               <SceneObjectPanel
+                pointSection={<RefPointSection refPoints={refPoints} active={pointMode} onToggle={togglePoint} />}
                 geom={sceneGeom}
                 sopToK={sopToK}
                 onStartCut={startCut}

@@ -35,6 +35,12 @@ function fakeHost(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
       { seriesInstanceUid: `${url.pathname.split("/")[3]}.1`, modality: "CT", seriesNumber: 1, seriesDescription: "a", numberOfInstances: 1 },
       { seriesInstanceUid: `${url.pathname.split("/")[3]}.2`, modality: "CT", seriesNumber: 2, seriesDescription: "b", numberOfInstances: 1 },
     ]));
+  if (url.pathname === "/api/reports/key-images") {
+    // 1.2.3 だけキー画像がある（確定済み 1 枚＋下書き 1 枚、別シリーズ。KO 1 件。うち 1 枚はフレーム指定）。1.2.4 は無し。
+    return Promise.resolve(json(url.searchParams.get("studyUid") === "1.2.3"
+      ? { images: [{ sop: "k1", series: "1.2.3.1" }, { sop: "k2", series: "1.2.3.2" }], kos: [{ sop: "ko1", series: "1.2.3.1" }], frameRefSops: ["k2"] }
+      : { images: [], kos: [], frameRefSops: [] }));
+  }
   if (url.pathname === "/api/export/jobs" && init?.method === "POST") {
     posted = JSON.parse(String(init.body));
     return Promise.resolve(json({ jobId: "j1", state: failJob ? "FAILED" : "DONE", total: 1, processed: 1, outputPath: "/out/exp", error: failJob ? "boom" : null }));
@@ -130,5 +136,40 @@ describe("ExportDialog のログ", () => {
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="export-run"]')!.click(); });
     await flush();
     expect(posted?.selections.map((x) => x.studyUid).sort()).toEqual(["1.2.0", "1.2.3"]);
+  });
+
+  it("キー画像のみ: ON でシリーズの選択を無視して sopUids つきで送り、キー画像の無いスタディは出さない", async () => {
+    await render(true, [STUDY, STUDY_B]);
+    await flush();
+    const key = host.querySelector<HTMLInputElement>('[data-testid="export-key-only"]')!;
+    expect(key.disabled).toBe(false);
+    expect(host.querySelector<HTMLInputElement>('[data-testid="export-key-ko"]')?.checked).toBe(true); // 対照: あれば出る・既定 ON
+    expect(host.querySelector('[data-testid="export-key-count"]')?.textContent).toContain("2"); // 件数は API の images の数
+    await act(async () => { key.click(); });
+    expect(host.querySelector('[data-testid="export-key-note"]')?.textContent).toContain("1 studies without key images");
+    expect(host.querySelector('[data-testid="export-key-note"]')?.textContent).toContain("(1)"); // フレーム指定 1 枚
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="export-run"]')!.click(); });
+    await flush();
+    expect(posted?.selections).toEqual([{ studyUid: "1.2.3", seriesUids: ["1.2.3.1", "1.2.3.2"], sopUids: ["k1", "k2", "ko1"] }]);
+  });
+
+  it("キー画像のみ: KO を外すと KO は含まれない", async () => {
+    await render(true, [STUDY]);
+    await flush();
+    await act(async () => { host.querySelector<HTMLInputElement>('[data-testid="export-key-only"]')!.click(); });
+    await act(async () => { host.querySelector<HTMLInputElement>('[data-testid="export-key-ko"]')!.click(); });
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="export-run"]')!.click(); });
+    await flush();
+    expect(posted?.selections).toEqual([{ studyUid: "1.2.3", seriesUids: ["1.2.3.1", "1.2.3.2"], sopUids: ["k1", "k2"] }]);
+  });
+
+  it("負例: キー画像が 1 件も無ければ「キー画像のみ」は押せず、通常どおり全シリーズが送られる（sopUids なし）", async () => {
+    await render(true, [STUDY_B]);
+    await flush();
+    expect(host.querySelector<HTMLInputElement>('[data-testid="export-key-only"]')!.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="export-key-ko"]')).toBeNull(); // キー画像が無いときは KO の選択を出さない
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="export-run"]')!.click(); });
+    await flush();
+    expect(posted?.selections).toEqual([{ studyUid: "1.2.4", seriesUids: ["1.2.4.1", "1.2.4.2"] }]);
   });
 });

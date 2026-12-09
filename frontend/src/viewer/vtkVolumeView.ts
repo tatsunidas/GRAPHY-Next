@@ -17,6 +17,7 @@
  *
  * vtk.js の型宣言が無いモジュールは `viewer/vtkModules.d.ts` で ambient 宣言している（any 扱い）。
  */
+import { rescaleValueSpaceState } from "./viewValueScale";
 import type { UserLut } from "./lutProfile";
 import { ctfPoints3D, ctfPointsTone, otfPoints3D, presetToUserLut } from "./lutProfile";
 import { cache } from "@cornerstonejs/core";
@@ -56,6 +57,7 @@ import { snapCamera, type SnapKind } from "./cameraSnap";
 import { cameraFromView, validateClipPlanes, type ClipPlaneInput, type ViewRequest } from "./viewer3dCamera";
 import { geomFromImageData, worldToVoxel } from "./labelVolume";
 import { makeUnprojector } from "../viewer3d/measure3d";
+import { pickMipPoint } from "./mipPick";
 import { defaultSlabThickness, type SlabProjection } from "./slabPresets";
 import actorRotateManipulator from "./actorRotateManipulator";
 import { cubeFaceLabels, type OrientationScheme } from "./orientationScheme";
@@ -170,6 +172,17 @@ export interface VtkVolumeView {
    * 回転中心にする。移動したら true。
    */
   pickSlabCenterAt(cssX: number, cssY: number, cssWidth: number, cssHeight: number): boolean;
+  /**
+   * CSS 座標の視線上で最も明るい所（患者 LPS mm）。今の窓で黒になる所・ボリュームの外は null。カメラは動かさない。
+   * 同じ明るさの区間が複数あれば `near` に近いほう。
+   */
+  pickMipPointAt(
+    cssX: number,
+    cssY: number,
+    cssWidth: number,
+    cssHeight: number,
+    near: [number, number, number] | null,
+  ): [number, number, number] | null;
   /** 回転中心まわりの自動回転シネ。マウス押下・モード切替で止まる。 */
   startSpin(opts: SpinOptions): void;
   stopSpin(): void;
@@ -245,10 +258,16 @@ export interface VtkVolumeView {
   /** scalar 値域 [min,max]。 */
   getScalarRange(): [number, number];
   /**
+   * 呼び出し側が imageData のスカラーを**同じ配列の入れ替えで**換算し直したあと（値の空間が `ratio` 倍になったあと）に呼ぶ。
+   * 範囲を取り直し、W/L・不透明度の点・勾配不透明度を同じ倍率で換算する（見た目は変わらず数値だけ新しい単位になる）。
+   * 絶対値の LUT・VR プリセットは値の意味が変わるので外す（戻り値 true）。視点・クリップ・モードには触れない。
+   */
+  rescaleValues(ratio: number): { droppedLut: boolean };
+  /**
    * シーン重畳用: 内部 vtk renderer / render 関数 / 表示 imageData を返す。
    * mesh・3D ROI 表面アクターを同一 LPS シーンへ `renderer.addActor` するために使う（`viewer3d/scene3d.ts`）。
    */
-  getSceneParts(): { renderer: Any; render: () => void; imageData: Any };
+  getSceneParts(): { renderer: Any; render: () => void; imageData: Any; volumeActor?: Any };
   /**
    * クロップ箱（index extent [i0,i1,j0,j1,k0,k1]）変化を購読する。
    * 埋め込み(embedded)な mesh/3D ROI をボリュームと同じ範囲でカットするのに使う（`viewer3d/scene3d.ts`）。
@@ -452,7 +471,7 @@ export function createVtkVolumeView(
   imageData: Any,
   opts: { mode: VtkRenderMode; center: number; width: number; scheme?: OrientationScheme },
 ): VtkVolumeView {
-  const range = scalarRangeOf(imageData);
+  let range = scalarRangeOf(imageData);
 
   // ── レンダーウィンドウ（オンスクリーン＋本物の interactor）──
   const grw = vtkGenericRenderWindow.newInstance({ background: [0, 0, 0] });
@@ -974,6 +993,22 @@ export function createVtkVolumeView(
     /* ignore */
   }
 
+  /** world（LPS mm）の最近傍ボクセルの値。ボリュームの外は null。 */
+  const worldSampler = (): ((w: [number, number, number]) => number | null) | null => {
+    const geom = geomFromImageData(imageData);
+    const data = imageData.getPointData().getScalars()?.getData() as ArrayLike<number> | undefined;
+    if (!geom || !data) return null;
+    const [nx, ny, nz] = geom.dims;
+    return (w) => {
+      const v = worldToVoxel(geom, w);
+      const i = Math.round(v[0]);
+      const j = Math.round(v[1]);
+      const k = Math.round(v[2]);
+      if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) return null;
+      return data[(k * ny + j) * nx + i];
+    };
+  };
+
   return {
     setBackground(rgb) {
       renderer.setBackground(rgb[0], rgb[1], rgb[2]);
@@ -1041,22 +1076,31 @@ export function createVtkVolumeView(
     centerRotation() {
       moveFocalTo(volCenter);
     },
+    pickMipPointAt(cssX, cssY, cssW, cssH, near) {
+      try {
+        const ray = makeUnprojector(renderer, cssW, cssH)?.(cssX, cssY);
+        const sample = worldSampler();
+        if (!ray || !sample) return null;
+        const b = imageData.getBounds() as number[];
+        return pickMipPoint({
+          ray,
+          sample,
+          center: [(b[0] + b[1]) / 2, (b[2] + b[3]) / 2, (b[4] + b[5]) / 2],
+          radiusMm: Math.hypot(b[1] - b[0], b[3] - b[2], b[5] - b[4]) / 2 + fine,
+          stepMm: fine / 2,
+          floor: center - width / 2,
+          near,
+        });
+      } catch {
+        return null;
+      }
+    },
     pickSlabCenterAt(cssX, cssY, cssW, cssH) {
       try {
         const unproject = makeUnprojector(renderer, cssW, cssH);
         const ray = unproject?.(cssX, cssY);
-        const geom = geomFromImageData(imageData);
-        const data = imageData.getPointData().getScalars()?.getData() as ArrayLike<number> | undefined;
-        if (!ray || !geom || !data) return false;
-        const [nx, ny, nz] = geom.dims;
-        const sample = (w: [number, number, number]): number | null => {
-          const v = worldToVoxel(geom, w);
-          const i = Math.round(v[0]);
-          const j = Math.round(v[1]);
-          const k = Math.round(v[2]);
-          if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) return null;
-          return data[(k * ny + j) * nx + i];
-        };
+        const sample = worldSampler();
+        if (!ray || !sample) return false;
         const cam: Any = renderer.getActiveCamera();
         const pt = pickSlabPoint(
           ray,
@@ -1314,8 +1358,38 @@ export function createVtkVolumeView(
     getScalarRange() {
       return range;
     },
+    rescaleValues(ratio) {
+      const next = rescaleValueSpaceState(
+        { center, width, opacity: customOpacity, gradientOpacityMin: cinematic.gradientOpacityMin, gradientOpacityMax: cinematic.gradientOpacityMax },
+        ratio,
+      );
+      range = scalarRangeOf(imageData);
+      center = next.center;
+      width = Math.max(1e-3, next.width);
+      customOpacity = next.opacity;
+      cinematic = { ...cinematic, gradientOpacityMin: next.gradientOpacityMin, gradientOpacityMax: next.gradientOpacityMax };
+      let droppedLut = false;
+      if (userLut && userLut.axis.mode === "absolute") {
+        userLut = null;
+        presetActive = false;
+        droppedLut = true;
+      }
+      const rspan2 = range[1] - range[0] || 1;
+      wlManip.setHorizontalListener(range[0], range[1], rspan2 / 500, () => center, (v: number) => applyWL(v, width));
+      wlManip.setVerticalListener(1, rspan2 * 2, rspan2 / 500, () => width, (v: number) => applyWL(center, v));
+      if (userLut) rebuildUser();
+      else {
+        rebuildColor();
+        rebuildOpacity();
+      }
+      applyCinematic();
+      ortho.setWindowLevel(center, width);
+      render();
+      notifyState();
+      return { droppedLut };
+    },
     getSceneParts() {
-      return { renderer, render, imageData };
+      return { renderer, render, imageData, volumeActor: actor };
     },
     subscribeClip(cb) {
       clipListeners.add(cb);

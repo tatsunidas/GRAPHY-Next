@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { showSurfaceValuesFromPlugin } from "../plugins/pluginSurfaceValuesApi";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import { type ViewerActions } from "./Viewer2DToolbar";
@@ -266,6 +267,11 @@ export function Viewer2DMenuBar({
     // H73: 出所（id/name/version）は host がマニフェストから入れる。
     openCurvedMpr: (spec) => liveActions.openCurvedMpr(spec, { id: m.id, name: m.name, version: m.version }),
     openViewer3d: (spec) => liveActions.openViewer3d(spec, { id: m.id, name: m.name, version: m.version }),
+    // 出自は host が入れる。3D 窓を開く（シリーズの解決・一時／連結の拒否）は openViewer3d と同じ経路。
+    showSurfaceValues: (spec) => {
+      const producer = { id: m.id, name: m.name, version: m.version };
+      return showSurfaceValuesFromPlugin(spec, producer, (s) => liveActions.openViewer3d(s, producer));
+    },
     // 出所（id/name）は host が入れる。一時タイルの見出しにプラグイン名が必ず出る。
     openTransientSeries: (spec) => liveActions.openTransientSeries(spec, { id: m.id, name: m.name }),
     mountSeriesPanel: (el, series, opts) => liveActions.mountSeriesPanel(el, series, opts),
@@ -355,7 +361,7 @@ export function Viewer2DMenuBar({
         },
         { label: t("viewer2d.tb.syncOn"), onClick: () => actions.setSyncTargets(true) },
         { label: t("viewer2d.tb.syncOff"), onClick: () => actions.setSyncTargets(false) },
-        { label: `${t("main.toolbar.viewer3d")}…`, onClick: () => actions.launchViewer3D() },
+        { label: `${t("main.toolbar.viewer3d")}…`, onClick: () => actions.launchViewer3D(), testId: "menu-viewer3d" },
         { label: `${t("main.toolbar.mpr")}…`, onClick: () => actions.launchMpr() },
         { label: `${t("main.toolbar.slicer")}…`, onClick: () => actions.launchSlicer() },
         { label: `${t("curvedMpr.title")}…`, onClick: () => actions.launchCurvedMpr() },
@@ -365,8 +371,12 @@ export function Viewer2DMenuBar({
       id: "image",
       label: t("main.menu.image"),
       items: [
+        { label: `${t("keyImage.toggle")}`, onClick: () => actions.toggleKeyImage(), testId: "viewer2d-image-keyimage-toggle" },
+        { label: `${t("keyImage.next")}`, onClick: () => actions.goKeyImage(1), testId: "viewer2d-image-keyimage-next" },
+        { label: `${t("keyImage.prev")}`, onClick: () => actions.goKeyImage(-1), testId: "viewer2d-image-keyimage-prev" },
         {
           label: t("viewer2d.wl.preset"),
+          separatorBefore: true,
           testId: "viewer2d-menu-wl-preset",
           submenu: [
             { label: t("viewer2d.wl.default"), onClick: actions.resetWindow, testId: "wl-preset-default" },
@@ -409,6 +419,7 @@ export function Viewer2DMenuBar({
       items: [
         // ROI は面（楕円・円・矩形・ポリゴン・フリーハンド）・線（ポリゴンライン・フリーライン）・点。
         // 計測（長さ・角度など）は「計測」メニュー。計測はマスクにも RTSTRUCT にもならない。
+        { label: t("viewer2d.roi.range"), onClick: () => actions.setTool(TOOL_IDS.roiRange), checked: activeTool === TOOL_IDS.roiRange },
         { label: t("viewer2d.roi.ellipse"), onClick: () => actions.setTool(TOOL_IDS.ellipse), checked: activeTool === TOOL_IDS.ellipse },
         { label: t("viewer2d.roi.circle"), onClick: () => actions.setTool(TOOL_IDS.circle), checked: activeTool === TOOL_IDS.circle },
         { label: t("viewer2d.roi.rect"), onClick: () => actions.setTool(TOOL_IDS.rect), checked: activeTool === TOOL_IDS.rect },
@@ -418,7 +429,11 @@ export function Viewer2DMenuBar({
         { label: t("viewer2d.roi.freehand"), onClick: () => actions.setTool(TOOL_IDS.freehand), checked: activeTool === TOOL_IDS.freehand },
         { label: t("viewer2d.roi.polyline"), onClick: () => actions.setTool(TOOL_IDS.polyline), checked: activeTool === TOOL_IDS.polyline },
         { label: t("viewer2d.roi.freeLine"), onClick: () => actions.setTool(TOOL_IDS.freeLine), checked: activeTool === TOOL_IDS.freeLine },
+        { label: t("viewer2d.roi.sculptor"), onClick: () => actions.setTool(TOOL_IDS.sculptor), checked: activeTool === TOOL_IDS.sculptor, separatorBefore: true },
         { label: t("viewer2d.roi.point"), onClick: () => actions.setTool(TOOL_IDS.point), checked: activeTool === TOOL_IDS.point },
+        // テキスト注釈（所見名などの文字）。ROI ではないので統計・マスクの対象にならない。
+        { label: t("viewer2d.roi.label"), onClick: () => actions.setTool(TOOL_IDS.label), checked: activeTool === TOOL_IDS.label, separatorBefore: true },
+        { label: t("viewer2d.roi.arrowAnnotate"), onClick: () => actions.setTool(TOOL_IDS.arrowAnnotate), checked: activeTool === TOOL_IDS.arrowAnnotate },
         { label: t("viewer2d.roi.clear"), onClick: actions.clearRois, separatorBefore: true },
       ],
     },
@@ -477,6 +492,17 @@ export function Viewer2DMenuBar({
               label: t("viewer2d.roi.stats.full"),
               onClick: () => changeRoiStatsDisplay({ detail: "full" }),
               checked: statsDisplay.detail === "full",
+            },
+            {
+              label: t("viewer2d.roi.stats.nameOnly"),
+              onClick: () => changeRoiStatsDisplay({ detail: "nameOnly" }),
+              checked: statsDisplay.detail === "nameOnly",
+            },
+            {
+              label: t("viewer2d.roi.stats.showName"),
+              onClick: () => changeRoiStatsDisplay({ showName: !statsDisplay.showName }),
+              checked: statsDisplay.showName,
+              separatorBefore: true,
             },
             {
               label: t("viewer2d.roi.stats.selectedOnly"),

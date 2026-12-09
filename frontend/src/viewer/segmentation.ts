@@ -15,13 +15,15 @@
  *
  * 設計: `fw/roi-mask-model.md` / `fw/segmentation-tools-design.md`。
  */
-import { imageLoader } from "@cornerstonejs/core";
+import { cache, imageLoader } from "@cornerstonejs/core";
 import { segmentation as csSeg, Enums as csToolsEnums } from "@cornerstonejs/tools";
 import { getViewerContext } from "./viewerContext";
 import {
   setRoiMaskMeta,
   getSegEditTarget,
   setActiveSegmentationId,
+  isEditOff,
+  setEditOff,
   setActiveSegmentIndexStore,
   getMaskSegments,
   getRoiMaskMeta,
@@ -30,6 +32,8 @@ import {
 import { hasPlaneMetadata } from "./segMetadata";
 import { nextDefaultRoiNumber } from "./roiRows";
 import { tOutsideReact } from "../i18n/i18n";
+import { isEditAllowedOnViewport } from "./editTargetGate";
+import { getRoiDefaultName } from "./roiDefaultName";
 
 const LABELMAP = csToolsEnums.SegmentationRepresentations.Labelmap;
 
@@ -70,6 +74,31 @@ function viewportIdsOf(segmentationId: string): string[] {
   }
 }
 
+/**
+ * ○（編集対象）のマスクを載せているタイル。○が無い・マスクが消えている場合は null。
+ * 作りたてで `getViewportIdsWithSegmentation` がまだ空でも、`byViewport`（作成時に登録）で拾う。
+ */
+function editTargetViewportIds(): string[] | null {
+  const target = getSegEditTarget();
+  if (!target.segmentationId || !segExists(target.segmentationId)) return null;
+  const ids = new Set(viewportIdsOf(target.segmentationId));
+  for (const [vp, entry] of byViewport) if (entry.segIds.includes(target.segmentationId)) ids.add(vp);
+  return [...ids];
+}
+
+/** マスクを載せているタイル（最後に触ったタイルがあれば先頭）。 */
+export function viewportIdsOfMask(segmentationId: string): string[] {
+  const ids = new Set(viewportIdsOf(segmentationId));
+  for (const [vp, entry] of byViewport) if (entry.segIds.includes(segmentationId)) ids.add(vp);
+  const last = lastSegViewport?.viewportId;
+  return [...ids].sort((a, b) => (a === last ? -1 : b === last ? 1 : 0));
+}
+
+/** このタイルで塗り系ツールを使ってよいか（○がこのタイルにある・または○が無い）。 */
+export function isEditTargetOnViewport(viewportId: string): boolean {
+  return isEditAllowedOnViewport(editTargetViewportIds(), viewportId);
+}
+
 /** アクティブ segment index を Cornerstone とストア双方へ設定。 */
 function applyActiveSegmentIndex(segmentationId: string, index: number): void {
   try {
@@ -100,15 +129,12 @@ export function activateMask(segmentationId: string, segmentIndex?: number, view
   applyActiveSegmentIndex(segmentationId, idx);
 }
 
-/** 現在 Z スタックに対応する新規 labelmap マスクを生成・登録し、segmentationId を返す（画素プリロード不要）。 */
-async function createStackSeg(viewportId: string, sourceImageIds: string[], stackKey: string): Promise<string | null> {
+/**
+ * 現在 Z スタックに対応する新規 labelmap マスクを生成・登録し、segmentationId を返す（画素プリロード不要）。
+ * 呼ぶ前に {@link loadMissingPlanes} で幾何を揃えておく。
+ */
+function createStackSeg(viewportId: string, sourceImageIds: string[], stackKey: string): string {
   const segmentationId = `graphy-seg-${viewportId}-${stackKey.length}-${seq++}`;
-  // 派生 labelmap は各スライスの `imagePlaneModule`（rows/cols）だけを要し、**source 画素は不要**。
-  // 幾何が未登録の imageId（レイアウト未取得の非空間シリーズ等）のみ、その 1 枚を遅延ロードして補う。
-  const missing = sourceImageIds.filter((id) => !hasPlaneMetadata(id));
-  if (missing.length) {
-    await Promise.all(missing.map((id) => imageLoader.loadAndCacheImage(id).catch(() => null)));
-  }
   const labelmaps = imageLoader.createAndCacheDerivedLabelmapImages(sourceImageIds);
   const labelmapImageIds = labelmaps.map((i) => i.imageId);
   csSeg.addSegmentations([
@@ -121,7 +147,8 @@ async function createStackSeg(viewportId: string, sourceImageIds: string[], stac
   const existing = (
     ((csSeg.state as unknown as { getSegmentations?: () => { segmentationId: string }[] }).getSegmentations?.() ?? [])
   ).map((s) => getRoiMaskMeta(s.segmentationId)?.label);
-  const defaultName = tOutsideReact("roi.defaultName", { n: nextDefaultRoiNumber(existing) });
+  // 設定の既定名があればそれ（連番なし＝複数のスライスに描いた輪郭が同名になる）。空なら従来どおり「ROI n」。
+  const defaultName = getRoiDefaultName() || tOutsideReact("roi.defaultName", { n: nextDefaultRoiNumber(existing) });
   const meta: Parameters<typeof setRoiMaskMeta>[1] = { segments: [1], label: defaultName, segmentLabels: { "1": defaultName } };
   if (ctx) {
     const sc = { studyUid: ctx.studyUid, seriesUid: ctx.seriesUid, z: "all" as const, c: ctx.c, t: ctx.t };
@@ -134,19 +161,10 @@ async function createStackSeg(viewportId: string, sourceImageIds: string[], stac
   return segmentationId;
 }
 
-/**
- * 塗りツール起動時に呼ぶ。**アクティブ編集対象**を現在スタックに対して保証し、segmentationId を返す。
- * - アクティブマスクが既にこのビューポート＋スタックに存在 → それをアクティブ化して返す。
- * - このスタックにマスクがあれば先頭を、無ければ新規作成してアクティブ化。
- */
-export async function ensureStackSegmentation(
-  viewportId: string,
-  sourceImageIds: string[],
-): Promise<string | null> {
-  if (!sourceImageIds.length) return null;
+/** 表示中のスタックが変わっていたら、前のスタックの representation を外す。 */
+function syncStack(viewportId: string, sourceImageIds: string[]): string {
   const stackKey = sourceImageIds.join("|");
   lastSegViewport = { viewportId, imageIds: sourceImageIds };
-
   const existing = byViewport.get(viewportId);
   if (existing && existing.stackKey !== stackKey) {
     // スタックが変わった: 旧 representation を外す。segIds はリセット（別スタックの labelmap は非対応）。
@@ -157,52 +175,121 @@ export async function ensureStackSegmentation(
     }
     byViewport.delete(viewportId);
   }
+  return stackKey;
+}
 
-  const entry = byViewport.get(viewportId);
-  const target = getSegEditTarget();
+/**
+ * いまの編集対象がこの viewport に属するか（representation を持つ or byViewport 登録済み）。
+ * byViewport 管理下に限定しない（Split/ブール演算/ROI→Mask の結果マスクは createResultSeg 経由で
+ * byViewport 未登録だが、パネルの筆で対象にされる）。
+ */
+function targetOnViewport(viewportId: string): string | null {
+  const id = getSegEditTarget().segmentationId;
+  if (!id || !segExists(id)) return null;
+  return viewportIdsOf(id).includes(viewportId) || byViewport.get(viewportId)?.segIds.includes(id) ? id : null;
+}
 
-  // アクティブ対象がこの viewport に属する（representation を持つ or byViewport 登録済み）なら、それを使う。
-  // ※ byViewport 管理下に限定しない（Split/ブール演算/ROI→Mask の結果マスクは createResultSeg 経由で
-  //   byViewport 未登録だが、パネル ◉ でアクティブ化される）。逆に「+新規マスク」直後は getViewportIds が
-  //   まだ空でも byViewport には登録済みなので、そちらでも拾う（アクティブが旧マスクへズレるのを防ぐ）。
-  if (
-    target.segmentationId &&
-    segExists(target.segmentationId) &&
-    (viewportIdsOf(target.segmentationId).includes(viewportId) || !!entry?.segIds.includes(target.segmentationId))
-  ) {
-    activateMask(target.segmentationId, target.segmentIndex, viewportId);
-    return target.segmentationId;
+/** このスタックで塗り始められる状態にする。塗り先があればアクティブ化して返し、無ければ null（作らない）。 */
+export function activatePaintTarget(viewportId: string, sourceImageIds: string[]): string | null {
+  if (!sourceImageIds.length) return null;
+  syncStack(viewportId, sourceImageIds);
+  if (isEditOff()) return null;
+  const target = targetOnViewport(viewportId);
+  if (target) {
+    activateMask(target, getSegEditTarget().segmentIndex, viewportId);
+    return target;
   }
+  const reuse = byViewport.get(viewportId)?.segIds.find((id) => segExists(id));
+  if (reuse) activateMask(reuse, undefined, viewportId);
+  return reuse ?? null;
+}
 
-  // このスタックに既存マスクがあれば先頭をアクティブ化、無ければ新規作成。
+/**
+ * 塗る直前に呼ぶ。塗り先があればそれを、無い（編集モードを切っている・まだ 1 つも無い）なら
+ * 新しい塗り ROI を作ってアクティブ化する。同期（描き始めの mousedown の中で使う）。
+ */
+export function ensurePaintTarget(viewportId: string, sourceImageIds: string[]): { id: string; created: boolean } | null {
+  const found = activatePaintTarget(viewportId, sourceImageIds);
+  if (found) return { id: found, created: false };
+  if (!sourceImageIds.length) return null;
   try {
-    const reuse = entry?.segIds.find((id) => segExists(id));
-    if (reuse) {
-      activateMask(reuse, undefined, viewportId);
-      return reuse;
-    }
-    const created = await createStackSeg(viewportId, sourceImageIds, stackKey);
-    if (created) activateMask(created, 1, viewportId);
-    return created;
+    const created = createStackSeg(viewportId, sourceImageIds, sourceImageIds.join("|"));
+    setEditOff(false);
+    activateMask(created, 1, viewportId);
+    return { id: created, created: true };
   } catch (e) {
-    console.warn("[segmentation] ensureStackSegmentation failed", e);
+    console.warn("[segmentation] ensurePaintTarget failed", e);
     return null;
   }
 }
 
-/** 明示的に新規マスクを作成してアクティブ化（パネルの「＋新規 ROI（塗り）」）。 */
-export async function createNewMask(viewportId: string, sourceImageIds: string[]): Promise<string | null> {
-  if (!sourceImageIds.length) return null;
-  const stackKey = sourceImageIds.join("|");
-  lastSegViewport = { viewportId, imageIds: sourceImageIds };
-  try {
-    const created = await createStackSeg(viewportId, sourceImageIds, stackKey);
-    if (created) activateMask(created, 1, viewportId);
-    return created;
-  } catch (e) {
-    console.warn("[segmentation] createNewMask failed", e);
-    return null;
+/**
+ * 派生 labelmap は各スライスの `imagePlaneModule`（rows/cols）だけを要し、**source 画素は不要**。
+ * 幾何が未登録の imageId（レイアウト未取得の非空間シリーズ等）だけを遅延ロードして補う。
+ */
+export async function loadMissingPlanes(sourceImageIds: string[]): Promise<void> {
+  const missing = sourceImageIds.filter((id) => !hasPlaneMetadata(id));
+  if (missing.length) await Promise.all(missing.map((id) => imageLoader.loadAndCacheImage(id).catch(() => null)));
+}
+
+/**
+ * 塗りツールを選んだときに呼ぶ（ROI は作らない）。
+ * `keepTarget`: 編集対象が別のタイルに有効にあるときは、このタイルのマスクを表示上アクティブにするだけで、
+ * 全体の編集対象は動かさない。
+ */
+export async function prepareStackSegmentation(
+  viewportId: string,
+  sourceImageIds: string[],
+  opts: { keepTarget?: boolean } = {},
+): Promise<void> {
+  if (!sourceImageIds.length) return;
+  await loadMissingPlanes(sourceImageIds);
+  syncStack(viewportId, sourceImageIds);
+  const elsewhere = editTargetViewportIds();
+  if (opts.keepTarget && elsewhere && elsewhere.length > 0 && !elsewhere.includes(viewportId)) {
+    const own = byViewport.get(viewportId)?.segIds.find((id) => segExists(id));
+    if (own) {
+      try {
+        csSeg.activeSegmentation.setActiveSegmentation(viewportId, own);
+      } catch {
+        /* ignore */
+      }
+    }
+    return;
   }
+  activatePaintTarget(viewportId, sourceImageIds);
+}
+
+/**
+ * スタックを差し替えた後に、そのスタックの画像を元にした塗りを付け直す（差し替えで全部外れるため）。
+ */
+export function reattachStackSegmentations(viewportId: string, sourceImageIds: string[]): void {
+  if (!sourceImageIds.length) return;
+  const stackKey = syncStack(viewportId, sourceImageIds);
+  const stack = new Set(sourceImageIds);
+  const all = ((segState.getSegmentations?.() ?? []) as { segmentationId: string }[]).map((s) => s.segmentationId);
+  for (const segmentationId of all) {
+    let labelmaps: string[] = [];
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      labelmaps = ((csSeg as any).getLabelmapImageIds(segmentationId) as string[] | undefined) ?? [];
+    } catch {
+      continue;
+    }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    if (!labelmaps.length || !labelmaps.every((id) => stack.has((cache.getImage(id) as any)?.referencedImageId))) continue;
+    try {
+      csSeg.addLabelmapRepresentationToViewport(viewportId, [{ segmentationId, type: LABELMAP }]);
+    } catch {
+      continue;
+    }
+    // ブラシで作ったものは、このタイルの塗り先の候補に戻す。
+    if (!segmentationId.startsWith("graphy-seg-")) continue;
+    const entry = byViewport.get(viewportId);
+    if (entry) entry.segIds.push(segmentationId);
+    else byViewport.set(viewportId, { stackKey, segIds: [segmentationId] });
+  }
+  activatePaintTarget(viewportId, sourceImageIds);
 }
 
 const csVisibility = csSeg.config.visibility as any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -252,6 +339,10 @@ export function setSegmentVisible(segmentationId: string, segmentIndex: number, 
  */
 export function removeMaskSegment(segmentationId: string, segmentIndex: number): "segment" | "mask" {
   const remaining = getMaskSegments(segmentationId).filter((i) => i !== segmentIndex);
+  // 編集対象を消したら編集モードを切る（別の ROI が黙って塗り先にならないように）。
+  const t = getSegEditTarget();
+  const wasTarget = t.segmentationId === segmentationId && (remaining.length === 0 || t.segmentIndex === segmentIndex);
+  if (wasTarget) setEditOff(true);
   if (remaining.length === 0) {
     try { csSeg.removeSegmentation(segmentationId); } catch { /* ignore */ }
     deleteRoiMaskMeta(segmentationId);
@@ -261,8 +352,7 @@ export function removeMaskSegment(segmentationId: string, segmentIndex: number):
   const labels = { ...(getRoiMaskMeta(segmentationId)?.segmentLabels ?? {}) };
   delete labels[String(segmentIndex)];
   setRoiMaskMeta(segmentationId, { segments: remaining, segmentLabels: labels });
-  const t = getSegEditTarget();
-  if (t.segmentationId === segmentationId && t.segmentIndex === segmentIndex) activateMask(segmentationId, remaining[0]);
+  if (wasTarget) activateMask(segmentationId, remaining[0]);
   return "segment";
 }
 

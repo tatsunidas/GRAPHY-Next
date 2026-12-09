@@ -15,6 +15,7 @@ import { KeyboardHelp } from "./shortcuts/KeyboardHelp";
 import { useGlobalShortcuts } from "./shortcuts/useGlobalShortcuts";
 import { MainScreen } from "./mainscreen/MainScreen";
 import { InboxNotice } from "./dbadmin/InboxNotice";
+import { AutoSendNotice } from "./dbadmin/AutoSendNotice";
 import { RetentionNotice } from "./dbadmin/RetentionNotice";
 import { useCtxWindowInUse } from "./retention/useStudyInUse";
 import { Viewer2DScreen } from "./viewer2d/Viewer2DScreen";
@@ -22,6 +23,7 @@ import { MprScreen } from "./mpr/MprScreen";
 import { Viewer3DScreen } from "./viewer3d/Viewer3DScreen";
 import { Geometry3DScreen } from "./viewer3d/Geometry3DScreen";
 import { ensureVesselModelChannel } from "./viewer/xaVesselModelStore";
+import { ensurePluginSurfaceChannel } from "./viewer3d/pluginSurfaceStore";
 import { ensureAnalysisResultChannel } from "./report/analysisResultStore";
 import { SlicerScreen } from "./slicer/SlicerScreen";
 import { CurvedMprScreen } from "./curvedmpr/CurvedMprScreen";
@@ -159,6 +161,8 @@ export function App() {
   useEffect(() => {
     // A7: 血管モデルと解析値を中継する。
     ensureVesselModelChannel();
+    // プラグインが 3D 窓へ渡す頂点ごとの値つきメッシュも、プラグインの窓が閉じても覚えておく。
+    ensurePluginSurfaceChannel();
     // レポートへ差し込む解析結果も、解析するウィンドウとレポートを書くウィンドウが別なので
     // 同じく中継する（A14）。
     ensureAnalysisResultChannel();
@@ -269,6 +273,8 @@ export function App() {
         {status?.mode === "standalone" && <InboxNotice onImported={() => setDbVersion((v) => v + 1)} />}
         {/* 自動削除が動いたあとの知らせ（見ていない実行があるとき・閉じるまで） */}
         {status?.mode === "standalone" && <RetentionNotice onChanged={() => setDbVersion((v) => v + 1)} />}
+        {/* 自動返送で送れていない DICOM があるときの知らせ（standalone のみ） */}
+        {status?.mode === "standalone" && <AutoSendNotice />}
         </>
       )}
       <SettingsDialog

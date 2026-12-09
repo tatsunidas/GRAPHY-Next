@@ -26,8 +26,10 @@
  * </ul>
  */
 import { annotation as csAnnotation } from "@cornerstonejs/tools";
+import { roiKindOf } from "./roiKind";
 import { metaData, utilities as csCoreUtilities } from "@cornerstonejs/core";
-import { roiPointsPx, type PointPx } from "./roiRead";
+import { planeHasGeometry, roiPointsPx, type PointPx } from "./roiRead";
+import type { RoiWorldEntry } from "./roiTransfer";
 import { getRoiMaskMeta, type RoiScope } from "./roiMaskStore";
 import { addSavedRoiToViewport, sopOfImageId, type RestoreViewport } from "./roiRestore";
 import { frameOfImageId } from "./imageId";
@@ -50,6 +52,8 @@ export interface RoiClipboardEntry {
   pointsPx: PointPx[];
   /** `contour.polyline` を画素座標にしたもの。輪郭系以外では空。 */
   polylinePx: PointPx[];
+  /** テキスト注釈の文字（Label・ArrowAnnotate）。ほかのツールには付かない。 */
+  text?: string;
   isOpenContour?: boolean;
   splineType?: string;
   isLocked?: boolean;
@@ -217,6 +221,7 @@ export function entryToSavedRoi(
     points,
   };
   if (polyline.length) out.polyline = polyline;
+  if (entry.text) out.text = entry.text;
   if (target.frame !== null) out.frame = target.frame;
   if (entry.isOpenContour !== undefined) out.isOpenContour = entry.isOpenContour;
   if (entry.splineType) out.splineType = entry.splineType;
@@ -314,6 +319,41 @@ function readRoiAsEntry(roiUid: string): RoiClipboardEntry | null {
     style: readAnnotationStyle(roiUid),
     source: imageGridOf(refId),
   };
+  if (roiKindOf(tool) === "text" && typeof ann.data?.text === "string" && ann.data.text) entry.text = ann.data.text;
+  return entry;
+}
+
+/**
+ * ROI を**患者座標のまま**読む（別シリーズへ写す用。`roiTransfer`）。画像が幾何（IPP・IOP）を持たなければ
+ * `hasGeometry: false`（その world は患者座標ではない）。読めなければ null。
+ */
+export function readRoiWorldEntry(roiUid: string, sourcePatientKey?: string): RoiWorldEntry | null {
+  const ann = (csAnnotation.state as Any).getAnnotation(roiUid);
+  const tool = ann?.metadata?.toolName as string | undefined;
+  const refId = ann?.metadata?.referencedImageId as string | undefined;
+  if (!ann || !tool || !refId) return null;
+  const plane = metaData.get("imagePlaneModule", refId) as Any;
+  const pointsWorld = ((ann.data?.handles?.points ?? []) as number[][]).map((p) => [p[0], p[1], p[2]]);
+  const polylineWorld = ((ann.data?.contour?.polyline ?? ann.data?.polyline ?? []) as number[][]).map((p) => [p[0], p[1], p[2]]);
+  if (!pointsWorld.length && !polylineWorld.length) return null;
+  const meta = getRoiMaskMeta(roiUid);
+  const forUid = plane?.frameOfReferenceUID;
+  const entry: RoiWorldEntry = {
+    tool,
+    pointsWorld,
+    polylineWorld,
+    frameOfReferenceUid: typeof forUid === "string" && forUid ? forUid : null,
+    hasGeometry: planeHasGeometry(plane),
+    isOpenContour: ann.data?.isOpenContour ?? (ann.data?.contour?.closed === false ? true : undefined),
+    splineType: ann.data?.spline?.type,
+    isLocked: ann.isLocked === true,
+    label: meta?.label,
+    description: meta?.description,
+    custom: meta?.custom ? { ...meta.custom } : undefined,
+    style: readAnnotationStyle(roiUid),
+    sourcePatientKey,
+  };
+  if (roiKindOf(tool) === "text" && typeof ann.data?.text === "string" && ann.data.text) entry.text = ann.data.text;
   return entry;
 }
 
@@ -406,7 +446,7 @@ function placeEntry(source: RoiClipboardEntry, ctx: PasteContext): PasteResult {
 }
 
 /** 貼り付け先の画像へ写し終えた ROI を、その画像に置く。補間で作った ROI の配置にも使う（新しい幾何・登録の経路を作らない）。 */
-export function placeMoved(entry: RoiClipboardEntry, ctx: PasteContext): PasteResult {
+export function placeMoved(entry: RoiClipboardEntry, ctx: PasteContext, exactPoints?: [number, number, number][]): PasteResult {
   const failed: PasteResult = { uid: null, reason: "failed" };
   const sop = sopOfImageId(ctx.imageId);
   if (!sop) {
@@ -424,6 +464,8 @@ export function placeMoved(entry: RoiClipboardEntry, ctx: PasteContext): PasteRe
     log.warn("roi paste: could not map points onto", ctx.imageId);
     return failed;
   }
+  // 面に落とさず、渡された患者座標のまま置く（3D で打った目印。スライスの間でも座標を丸めない）。
+  if (exactPoints) saved.points = exactPoints;
   const ok = addSavedRoiToViewport(saved, ctx.imageId, ctx.viewport, {
     sliceIndex: ctx.sliceIndex,
     patientKey: ctx.patientKey,

@@ -58,21 +58,21 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "action", "undo", "pluginTool", "captureView"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
  * 🔴 データを変える write は入れない（下の VIEWER_WRITE_ACTIONS）。アシスタント専用の removeAssistantRoi は UNDO_ONLY_ACTIONS。
  *    frontend/src/assistant/actions/registry.ts の display の action（removeAssistantRoi を除く）と一致することを mcp.test.js が検査する。
  */
-const VIEWER_ACTIONS = ["setWindowLevel", "resetWindow", "applyWlPreset", "rotate90", "flipH", "flipV", "invert", "goToSlice", "setOrientation", "setLayout", "setTool"];
+const VIEWER_ACTIONS = ["setWindowLevel", "resetWindow", "applyWlPreset", "rotate90", "flipH", "flipV", "invert", "goToSlice", "setOrientation", "setLayout", "setTool", "goToRefPoint"];
 /**
  * データを変える操作（allowViewerEdit のときだけ。2D 窓の dryRun で検査してから、main が利用者に**毎回**確認する）。
  * registry.ts の `effect: "write"` と一致することを mcp.test.js が検査する。clearMeasurements は元に戻せない。
  */
-const VIEWER_WRITE_ACTIONS = ["createRoi", "createContourRoi", "clearMeasurements"];
-/** 逆操作（undo）でだけ main が再実行する。ツールとしては出さない（ROI は createRoi で作った出自のものだけ消せる）。 */
-const UNDO_ONLY_ACTIONS = ["removeAssistantRoi"];
+const VIEWER_WRITE_ACTIONS = ["createRoi", "createContourRoi", "clearMeasurements", "maskToContour"];
+/** 逆操作（undo）でだけ main が再実行する。ツールとしては出さない（アシスタントの出自の印がある ROI だけ消せる）。 */
+const UNDO_ONLY_ACTIONS = ["removeAssistantRoi", "undoMaskContours", "restoreSlices"];
 /** setTool に渡せるツール（registry.ts の DISPLAY_TOOLS と一致させる）。 */
 const DISPLAY_TOOLS = ["windowLevel", "pan", "zoom", "magnify", "length", "angle"];
 
@@ -113,6 +113,31 @@ const TOOLS = [
     viewerKind: "getMeasurements",
     description: "2D ビューアに描かれた ROI の計測値（長さ・面積・平均・標準偏差など。頂点や UID は返さない。最大 50 件）。クライアントごとに最初の 1 回、利用者の確認が出る。",
     inputSchema: obj({}),
+  },
+  {
+    name: "list_painted_rois",
+    effect: "read",
+    via: "viewer",
+    viewerKind: "getPaintedRois",
+    description: "2D ビューアの塗りの ROI（マスク）の一覧。mask（roi_mask_to_contour に渡す符号）・タイル・segment・塗りのあるスライス数・表示中か。名前は患者情報を返す設定のときだけ。内部の ID・画素は返さない。クライアントごとに最初の 1 回、利用者の確認が出る。",
+    inputSchema: obj({}),
+  },
+  {
+    name: "list_reference_points",
+    effect: "read",
+    via: "viewer",
+    viewerKind: "getRefPoints",
+    description: "2D ビューアの点の ROI（目印）の一覧。point（go_to_reference_point に渡す符号）・タイル・患者座標（LPS、mm）・表示中か。名前は患者情報を返す設定のときだけ。内部の ID は返さない。クライアントごとに最初の 1 回、利用者の確認が出る。",
+    inputSchema: obj({}),
+  },
+  {
+    name: "go_to_reference_point",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "action",
+    viewerAction: "goToRefPoint",
+    description: `点の ROI（目印）の位置へ移る。その点のシリーズを出しているタイルと Sync がオンのタイルが、最寄りのスライスになる。point は list_reference_points の値。undo_viewer_action で元のスライスに戻る。${CONTROL_NOTE}`,
+    inputSchema: obj({ point: str("list_reference_points の point（例 p1）", 12) }, ["point"]),
   },
   {
     name: "set_window_level",
@@ -181,6 +206,24 @@ const TOOLS = [
     description: `左ボタンのツールを選ぶ（表示・計測表示用のツールだけ）。${CONTROL_NOTE}`,
     inputSchema: obj({ tool: oneOf("ツール名", DISPLAY_TOOLS) }, ["tool"]),
   },
+  { name: "get_3d_state", effect: "read", via: "viewer", viewerKind: "get3dState", description: "開いている 3D ビューアの状態: ボリュームの範囲 boundsMm（患者座標 LPS の [L の最小・最大, P, S]・mm）、表示モード、切り取りの回数・消えたボクセル数・体積。3D ビューアは利用者が開く。", inputSchema: obj({}) },
+  {
+    name: "cut_3d_volume",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "cut3d",
+    description: "3D ビューアのボリュームを、多角形の形に奥まで抜いて切り取る（表示だけ。元の画像は変わらず、undo_3d_cut で戻せる）。axis は抜く向き（LR=左右、AP=前後、SI=頭尾）。polygon は残り 2 軸の患者座標 LPS（mm）の点列で、LR は [P, S]、AP は [L, S]、SI は [L, P]。mode は inside=内側を消す、outside=内側だけ残す。範囲は get_3d_state の boundsMm を参照。",
+    inputSchema: obj(
+      {
+        axis: oneOf("抜く向き", ["LR", "AP", "SI"]),
+        polygon: { type: "array", description: "多角形の点（3〜200 点。各点は残り 2 軸の mm）", minItems: 3, maxItems: 200, items: { type: "array", minItems: 2, maxItems: 2, items: { type: "number", minimum: -100000, maximum: 100000 } } },
+        mode: oneOf("切り方", ["inside", "outside"]),
+      },
+      ["axis", "polygon", "mode"],
+    ),
+  },
+  { name: "undo_3d_cut", effect: "control", via: "viewer", viewerKind: "undo3d", description: "3D ビューアの直近の操作がボリュームの切り取り（または全部戻す）なら、1 つ戻す。そうでなければ nothing-to-undo。", inputSchema: obj({}) },
+  { name: "reset_3d_cuts", effect: "control", via: "viewer", viewerKind: "reset3d", description: "3D ビューアのボリュームの切り取りをすべて戻す。", inputSchema: obj({}) },
   {
     name: "undo_viewer_action",
     effect: "control",
@@ -225,6 +268,15 @@ const TOOLS = [
     viewerAction: "clearMeasurements",
     description: `2D ビューアの計測（長さ・角度など）をすべて消す。**元に戻せない**（undo_viewer_action でも戻らない）。ロックされた計測は残る。利用者が明示的に頼んだときだけ使う。${EDIT_NOTE}`,
     inputSchema: obj({}),
+  },
+  {
+    name: "roi_mask_to_contour",
+    effect: "edit",
+    via: "viewer",
+    viewerKind: "action",
+    viewerAction: "maskToContour",
+    description: "塗りの ROI を、スライスごと・塊ごとの閉じた ROI にする。穴は輪郭にしない（数を返す）。塗りは消さずに隠す。mask は list_painted_rois の値。undo_viewer_action で、作った輪郭を消して塗りを表示に戻せる。実行のたびに、アプリが利用者に確認する（拒否されると declined）。2D ビューアが開いていなければ no-viewer。",
+    inputSchema: obj({ mask: str("list_painted_rois の mask（例 m1）", 12) }, ["mask"]),
   },
   {
     name: "capture_viewer_image",
@@ -347,6 +399,7 @@ function buildRequest(name, args, { projector, prefs }) {
       return { viewer: { kind: "action", id: tool.viewerAction, params: { ...a } } };
     }
     if (tool.viewerKind === "captureView") return { viewer: { kind: "captureView", withRoi: a.withRoi === true, crop: a.crop === true } };
+    if (tool.viewerKind === "cut3d") return { viewer: { kind: "cut3d", params: { ...a } } };
     return { viewer: { kind: tool.viewerKind } };
   }
   const uid = (kind, v) => projector.resolve(kind, v);

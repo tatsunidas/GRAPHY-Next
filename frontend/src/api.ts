@@ -970,7 +970,20 @@ export const fetchSeriesColumns = (studyUid: string, columns: ColumnRequest[]) =
 export interface ExportSelection {
   studyUid: string;
   seriesUids: string[];
+  /** 省略は選んだシリーズ全体。あれば、その中のこの SOP のインスタンスだけを書き出す（キー画像のみ）。 */
+  sopUids?: string[];
 }
+
+/** スタディのキー画像・KO（SOP とシリーズ）。確定済みと、既定では下書きの和集合。 */
+export interface KeyImageSet {
+  images: { sop: string; series: string }[];
+  kos: { sop: string; series: string }[];
+  /** images のうち、特定フレームを指すもの（インスタンス全体を出す）。 */
+  frameRefSops: string[];
+}
+
+export const fetchReportKeyImages = (studyUid: string) =>
+  httpGet<KeyImageSet>(`/api/reports/key-images?studyUid=${encodeURIComponent(studyUid)}`);
 
 /** デスクトップのフォルダ出力ジョブ（POST /api/export/jobs）。Viewer 同梱時だけ DICOMDIR・README も付く。 */
 export interface ExportJobRequest {
@@ -1180,6 +1193,33 @@ export interface RtStructExportRequest {
 /** 2D ベクタ ROI 群を DICOM RTSTRUCT として保存し、新シリーズ UID を返す。 */
 export const exportDicomRtStruct = (req: RtStructExportRequest) =>
   httpSend<SegExportResult>("/api/dicom/rtstruct", "POST", req);
+
+// --- GSPS 書き出し（2D の ROI・注釈 → Grayscale Softcopy Presentation State）---
+export interface GspsGraphic {
+  sopInstanceUid: string;
+  /** 多フレーム画像のフレーム番号（1 始まり）。単フレームは省略。 */
+  frameNumber?: number | null;
+  type: "POINT" | "POLYLINE";
+  /** [x,y,x,y,...] 画素座標（DICOM PIXEL の規約。左上隅が (0,0)）。backend はそのまま書く。 */
+  points: number[];
+}
+export interface GspsText {
+  sopInstanceUid: string;
+  frameNumber?: number | null;
+  text: string;
+  anchorX: number;
+  anchorY: number;
+}
+export interface GspsExportRequest {
+  studyInstanceUid: string;
+  seriesInstanceUid: string;
+  label?: string | null;
+  graphics: GspsGraphic[];
+  texts: GspsText[];
+}
+/** 2D の ROI・注釈を DICOM GSPS（PR シリーズ）として保存し、新シリーズ UID を返す。 */
+export const exportDicomGsps = (req: GspsExportRequest) =>
+  httpSend<SegExportResult>("/api/dicom/gsps", "POST", req);
 
 // --- RTSTRUCT 読込（S3: 輪郭→ROI 復元）---
 export interface RtStructImportContour {
@@ -1966,7 +2006,7 @@ export interface SendRequest {
   tls?: boolean;
   /** 送るときの転送構文。省略は保存どおり（STORED）。指定した構文を相手が受けないと、その画像は失敗として数える。 */
   transferSyntax?: SendTransferSyntax;
-  /** true なら、選択スタディの確定済みレポートのキー画像だけを送る（シリーズの選択は問わない）。 */
+  /** true なら、選択スタディのキー画像（確定済み＋下書き）だけを送る（シリーズの選択は問わない）。 */
   keyImagesOnly?: boolean;
   /** keyImagesOnly のとき、確定時に作られたキーオブジェクト（KO）も送るか。省略は送る。 */
   includeKeyObject?: boolean;
@@ -1996,9 +2036,9 @@ export const sendDicom = (req: SendRequest) =>
     includeKeyObject: req.includeKeyObject ?? true,
   });
 
-/** 「キー画像のみ」で送れるキー画像・KO の数（確定済みレポートが参照するもの）。 */
+/** 「キー画像のみ」で送れるキー画像・KO の数（確定済み＋下書き）と、フレーム指定のキー画像の数。 */
 export const fetchSendKeyImages = (studyUid: string) =>
-  httpGet<{ keyImages: number; keyObjects: number }>(`/api/dicom/send/key-images?studyUid=${encodeURIComponent(studyUid)}`);
+  httpGet<{ keyImages: number; keyObjects: number; frameRefs: number }>(`/api/dicom/send/key-images?studyUid=${encodeURIComponent(studyUid)}`);
 
 // ── Query/Retrieve（QR ウィンドウ） ────────────────────────────
 

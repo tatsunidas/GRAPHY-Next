@@ -48,7 +48,8 @@ import { VolumeMemoryExceededError } from "./volumeMemory";
 import { regularGrid, sliceGeometry, type SliceGeometry } from "./sliceGeometry";
 import { sliceInfosOf } from "./sliceInfoMeta";
 import { interpolateToGrid, SliceDuplicatesError } from "./depthVolume";
-import type { SlabProjection } from "./slabPresets";
+import { unifyPixelTypes } from "./uniformPixelType";
+import { cornerstoneSlabThickness, type SlabProjection } from "./slabPresets";
 
 /** MPR の VOI(W/L) 同期 ID。3 面は同一ボリュームを見るため VOI は絶対値同期でよい。 */
 export const MPR_VOI_SYNC_ID = "graphy-mpr-voi";
@@ -133,6 +134,14 @@ let crosshairSingleColor: [number, number, number] = [255, 255, 255];
 export function setMprCrosshairColors(mode: string | undefined, single: [number, number, number] | null): void {
   crosshairColorMode = mode === "single" ? "single" : "perPlane";
   crosshairSingleColor = single ?? [255, 255, 255];
+}
+
+/** 3D の目印などに使う、今の設定での面ごとの十字線の色。 */
+export function mprPlaneColors(ids: MprViewportIds): [number, number, number][] {
+  return [ids.sagittal, ids.coronal, ids.axial].map((id) => {
+    const c = crosshairColorFor(id, ids, crosshairColorMode, crosshairSingleColor);
+    return [c[0], c[1], c[2]];
+  });
 }
 
 export interface MprViewportIds {
@@ -389,6 +398,8 @@ export async function buildMprVolume(
   const isCT = (modality ?? "").toUpperCase() === "CT";
   // 奥行きの決定と CrosshairsTool（getClosestImageId）の IPP 参照のため、メタデータを先に揃える。
   await Promise.all(imageIds.map((id) => imageLoader.loadAndCacheImage(id).catch(() => null)));
+  // 画像ごとに型が違うと、ボリュームの値が切られる。組む前にそろえる。
+  unifyPixelTypes(imageIds);
   const geometry = sliceGeometry(sliceInfosOf(imageIds));
   if (geometry.kind === "duplicates") throw new SliceDuplicatesError();
   if (isCT) {
@@ -554,39 +565,154 @@ export function applyMprWl(
   }
 }
 
-/** MPR のスラブ設定。projection=null で通常の薄い MPR（COMPOSITE・最小厚）。厚みは全幅 mm。 */
-export interface MprSlab {
-  projection: SlabProjection | null;
-  thicknessMm: number;
+/** MPR のスラブの投影方式。VR（ボリュームレンダリングの厚板）は MPR だけの選択肢（2D ThickSlab・3D Slab とは共有しない）。 */
+export type MprProjection = SlabProjection | "VR";
+
+/** VR の既定のプリセット（骨。最初に出す画が確実に中身を持つ）。 */
+export const MPR_VR_DEFAULT_PRESET = "CT-Bone";
+
+/** VR（色・不透明度の伝達関数）は CT の値域が前提。CT だけ選べる。 */
+export function mprVrAllowed(modality: string | null | undefined): boolean {
+  return (modality ?? "").toUpperCase() === "CT";
 }
 
-/** 投影方式 → cornerstone の BlendMode。 */
-export function mprBlendModeFor(projection: SlabProjection | null): Enums.BlendModes {
+/**
+ * MPR のスラブ設定。projection=null で通常の薄い MPR（COMPOSITE・最小厚）。厚みは全幅 mm。
+ * VR のときだけ vrPreset・shade を使う。
+ */
+export interface MprSlab {
+  projection: MprProjection | null;
+  thicknessMm: number;
+  vrPreset?: string;
+  shade?: boolean;
+}
+
+/** 投影方式 → cornerstone の BlendMode。VR は COMPOSITE（不透明度の伝達関数で合成する）。 */
+export function mprBlendModeFor(projection: MprProjection | null): Enums.BlendModes {
   if (projection === "MIP") return Enums.BlendModes.MAXIMUM_INTENSITY_BLEND;
   if (projection === "MINIP") return Enums.BlendModes.MINIMUM_INTENSITY_BLEND;
   if (projection === "AVG") return Enums.BlendModes.AVERAGE_INTENSITY_BLEND;
   return Enums.BlendModes.COMPOSITE;
 }
 
+/** VR への遷移: enter=入る（伝達関数を控える）／leave=抜ける（控えを戻す）／stay=VR のまま／none=VR と無関係。 */
+export function vrTransition(prev: MprProjection | null, next: MprProjection | null): "enter" | "leave" | "stay" | "none" {
+  if (prev !== "VR" && next === "VR") return "enter";
+  if (prev === "VR" && next !== "VR") return "leave";
+  if (prev === "VR" && next === "VR") return "stay";
+  return "none";
+}
+
+/** VR のプリセットが差し替える vtk の表示特性（色・不透明度の伝達関数と陰影）。 */
+type VrSaved = {
+  rgb: unknown;
+  opacity: unknown;
+  gradient: boolean;
+  shade: boolean;
+  ambient: number;
+  diffuse: number;
+  specular: number;
+  specularPower: number;
+};
+/** viewportId → VR に入る直前の表示特性。applyPreset は伝達関数を新しく作って差し替えるので、参照を控えれば戻せる。 */
+const vrSaved = new Map<string, VrSaved>();
+const lastProjection = new Map<string, MprProjection | null>();
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const vrProperty = (vp: any): any => vp.getDefaultActor?.()?.actor?.getProperty?.();
+
 /**
- * 3 面へスラブ投影（Slab MIP/MinIP/AvgIP）を一括適用する（fw/slab-mip-design.md §B）。
+ * 3 面へスラブ投影（Slab MIP/MinIP/AvgIP と VR）を一括適用する（fw/slab-mip-design.md §B）。
  *
  * <p>ORTHOGRAPHIC の `VolumeViewport` では cornerstone が焦点面 ±厚/2 のクリップ面で切り出し、
  * vtk の VolumeMapper を MIP 等のブレンドで描く（OHIF と同方式）。表示専用であり、確定計算
  * （probe の値など）には使わない（fw/cornerstone-3d-geometry-caveat.md）。
+ *
+ * <p>VR は COMPOSITE＋VR プリセット（色・不透明度・陰影）。VR に入る前の伝達関数を控え、抜けるときに戻す
+ * （プリセットは伝達関数を差し替えるので、そのままだと MIP などに色が残る）。
  */
 export function applyMprSlab(engine: RenderingEngine, viewportIds: string[], slab: MprSlab): void {
   for (const id of viewportIds) {
     try {
       const vp = engine.getViewport(id) as Types.IVolumeViewport;
+      const tr = vrTransition(lastProjection.get(id) ?? null, slab.projection);
+      lastProjection.set(id, slab.projection);
+      const prop = vrProperty(vp);
+      if (tr === "enter" && prop) {
+        vrSaved.set(id, {
+          rgb: prop.getRGBTransferFunction(0),
+          opacity: prop.getScalarOpacity(0),
+          gradient: !!prop.getUseGradientOpacity(0),
+          shade: !!prop.getShade(),
+          ambient: prop.getAmbient(),
+          diffuse: prop.getDiffuse(),
+          specular: prop.getSpecular(),
+          specularPower: prop.getSpecularPower(),
+        });
+      }
+      if (tr === "leave" && prop) {
+        const sv = vrSaved.get(id);
+        if (sv) {
+          prop.setRGBTransferFunction(0, sv.rgb);
+          prop.setScalarOpacity(0, sv.opacity);
+          prop.setUseGradientOpacity(0, sv.gradient);
+          prop.setShade(sv.shade);
+          prop.setAmbient(sv.ambient);
+          prop.setDiffuse(sv.diffuse);
+          prop.setSpecular(sv.specular);
+          prop.setSpecularPower(sv.specularPower);
+          vrSaved.delete(id);
+        }
+      }
       vp.setBlendMode(mprBlendModeFor(slab.projection));
-      if (slab.projection) vp.setSlabThickness(slab.thicknessMm);
+      if (slab.projection) vp.setSlabThickness(cornerstoneSlabThickness(slab.thicknessMm));
       else vp.resetSlabThickness();
+      if (slab.projection === "VR") {
+        // プリセットの適用は入るとき・プリセットを変えたときだけ（陰影の個別指定を毎回上書きしない）。
+        const preset = slab.vrPreset ?? MPR_VR_DEFAULT_PRESET;
+        if (tr === "enter" || vrPresetApplied.get(id) !== preset) {
+          vp.setProperties({ preset } as Types.VolumeViewportProperties);
+          vrPresetApplied.set(id, preset);
+        }
+        if (slab.shade !== undefined) prop?.setShade(slab.shade);
+      } else {
+        vrPresetApplied.delete(id);
+      }
       vp.render();
     } catch {
       /* ignore */
     }
   }
+}
+const vrPresetApplied = new Map<string, string>();
+
+/**
+ * 現在のプリセットが持つ陰影の既定値（ON/OFF の初期表示用）。3 面のうち最初の 1 面から読む。読めなければ null。
+ */
+export function readMprVrShade(engine: RenderingEngine, viewportIds: string[]): boolean | null {
+  for (const id of viewportIds) {
+    try {
+      const prop = vrProperty(engine.getViewport(id));
+      if (prop) return !!prop.getShade();
+    } catch {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+/**
+ * W/L ツール（右ドラッグ・タッチの W/L）の有効／無効。VR 中は伝達関数を W/L で上書きすると色が壊れるので無効にする。
+ * 無効にしても他のツールのバインド（スライス送り・Pan・Zoom・十字線）は触らない。
+ */
+export function setMprWlEnabled(toolGroupId: string, enabled: boolean, touchTool: MprTouchTool): void {
+  const tg = ToolGroupManager.getToolGroup(toolGroupId);
+  if (!tg) return;
+  if (!enabled) {
+    tg.setToolPassive(WindowLevelTool.toolName, { removeAllBindings: true });
+    return;
+  }
+  applyMprTouchTool(tg, touchTool);
 }
 
 /** VOI を各面の既定（ボリューム metadata の VOI）へ戻す。 */

@@ -151,8 +151,17 @@ public class DicomStoreScu {
      * @param sent     C-STORE 成功（警告ステータス含む）数
      * @param failed   失敗数（読込失敗・PC 不受理・非成功ステータス・例外）
      * @param messages 失敗/警告の人間可読メッセージ（先頭から最大数件）
+     * @param sentSops 送れた SOP UID（自動返送が、送れたものを待ちから外すのに使う）
+     * @param permanentFailedSops 相手が受け付けなかった SOP UID（再送しても同じ結果になるもの。
+     *                            警告以外の失敗ステータス・提示した転送構文が受理されない・復号できない。
+     *                            Out of Resources 0xA7xx は一時的とみなして含めない）
+     * @param connectFailed アソシエーションを確立できなかった（相手の停止・ネットワーク・AE タイトル違い。再試行の対象）
      */
-    public record BatchResult(int total, int sent, int failed, List<String> messages) {
+    public record BatchResult(int total, int sent, int failed, List<String> messages,
+                              List<String> sentSops, List<String> permanentFailedSops, boolean connectFailed) {
+        public BatchResult(int total, int sent, int failed, List<String> messages) {
+            this(total, sent, failed, messages, List.of(), List.of(), false);
+        }
     }
 
     public StoreResult store(String host, int port, String calledAet, String callingAet, Path dicomFile) {
@@ -284,6 +293,8 @@ public class DicomStoreScu {
         Set<String> pcKeys = new LinkedHashSet<>(); // "cuid\tsuid" の重複排除
         Map<String, String[]> pcPairs = new LinkedHashMap<>();
         int failed = 0;
+        List<String> sentSops = new ArrayList<>();
+        List<String> permanentSops = new ArrayList<>();
         for (Path f : files) {
             String cuid;
             String iuid;
@@ -384,6 +395,7 @@ public class DicomStoreScu {
                             ? chooseTs(as, it.cuid(), it.tsuid()) : chooseTs(as, it.cuid(), policy);
                     if (sendTs == null) {
                         failed++;
+                        permanentSops.add(it.iuid());
                         addMessage(messages, policy == TsPolicy.STORED
                                 ? "相手が転送構文 " + it.tsuid() + " も Explicit VR Little Endian も受け付けません: " + it.iuid()
                                 : "相手が指定の転送構文 " + policy.uid() + " を受け付けません: " + it.iuid());
@@ -392,6 +404,7 @@ public class DicomStoreScu {
                     Attributes dataset = datasetFor(it.file(), it.tsuid(), sendTs);
                     if (dataset == null) {
                         failed++;
+                        permanentSops.add(it.iuid());
                         addMessage(messages, "圧縮画像を復号できないため送れません: " + it.iuid());
                         continue;
                     }
@@ -400,29 +413,38 @@ public class DicomStoreScu {
                     int status = rsp.getCommand().getInt(Tag.Status, -1);
                     if (status == 0) {
                         sent++;
+                        sentSops.add(it.iuid());
                     } else if ((status & 0xF000) == 0xB000) {
                         // 警告（例: Coercion / Elements Discarded）。受理されているので成功として数える。
                         sent++;
+                        sentSops.add(it.iuid());
                         addMessage(messages, "警告 0x" + Integer.toHexString(status) + ": " + it.iuid());
                     } else {
                         failed++;
+                        if ((status & 0xFF00) != 0xA700) { // Out of Resources は相手の一時的な状態
+                            permanentSops.add(it.iuid());
+                        }
                         addMessage(messages, "status 0x" + Integer.toHexString(status) + ": " + it.iuid());
                     }
                 } catch (Exception e) {
                     failed++;
+                    if (e instanceof org.dcm4che3.net.NoPresentationContextException) {
+                        // 相手がこの SOP クラスの提示文脈を受理していない。何度送っても同じ（再試行しても無駄）
+                        permanentSops.add(it.iuid());
+                    }
                     addMessage(messages, e.getClass().getSimpleName() + " " + it.file().getFileName() + ": " + e.getMessage());
                 }
             }
             log.info("C-STORE batch: {} 件中 {} 送信 / {} 失敗 -> {}@{}:{}",
                     total, sent, failed, calledAet, host, port);
-            return new BatchResult(total, sent, failed, messages);
+            return new BatchResult(total, sent, failed, messages, sentSops, permanentSops, false);
         } catch (Exception e) {
             // アソシエーション確立失敗: 未送信は全て失敗扱い。
             int notSent = items.size();
             failed += notSent;
             addMessage(messages, "接続失敗: " + e.getClass().getSimpleName() + ": " + e.getMessage());
             log.warn("C-STORE batch 接続失敗 {}@{}:{}: {}", calledAet, host, port, e.toString());
-            return new BatchResult(total, sent, failed, messages);
+            return new BatchResult(total, sent, failed, messages, sentSops, permanentSops, true);
         } finally {
             if (as != null) {
                 try {

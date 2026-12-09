@@ -40,7 +40,7 @@ function img(id: string): any {
 }
 
 /** Mask の labelmap/ソース imageId 列を取得（取得不能なら null）。 */
-function readMask(segId: string): MaskData | null {
+export function readMask(segId: string): MaskData | null {
   let labelmapIds: string[];
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -244,6 +244,30 @@ export function rasterizeRoi(
   );
 }
 
+/**
+ * 面積型の ROI が効くスライス（スタックの番号 → 前景）。全スライス指定（scope の z="all"）は各スライス、
+ * それ以外は `home` だけ。作成スライスの画素を写さず、スライスごとに患者座標から塗る（表示と同じ位置になる）。
+ * 画像は読み込み済みであること。塗れなければ空。
+ */
+export function rasterizeRoiOnStack(
+  annotationUid: string,
+  sourceIds: ReadonlyArray<string>,
+  home: number,
+  cols: number,
+  rows: number,
+): Map<number, Uint8Array> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const ann = (csAnnotation.state as any).getAnnotation(annotationUid);
+  const targets = getRoiMaskMeta(annotationUid)?.scope?.z === "all" ? sourceIds.map((_, z) => z) : [home];
+  const out = new Map<number, Uint8Array>();
+  for (const z of targets) {
+    if (!img(sourceIds[z])) continue;
+    const fg = rasterizeRoi(ann, cols, rows, sourceIds[z]);
+    if (fg) out.set(z, fg);
+  }
+  return out;
+}
+
 /** ROI の referencedImageId を含む stack viewport を探し、source スタックと表示先を返す。 */
 export function resolveRoiStack(refImageId: string): { sourceIds: string[]; viewportIds: string[] } | null {
   for (const engine of getRenderingEngines() ?? []) {
@@ -257,7 +281,7 @@ export function resolveRoiStack(refImageId: string): { sourceIds: string[]; view
 }
 
 /**
- * ベクタ ROI（エリア型）を作成スライスへラスタ化し**新規 Mask** に変換する（ROI を演算対象化する橋渡し）。
+ * ベクタ ROI（エリア型）を作成スライス（全スライス指定なら全部）へラスタ化し**新規 Mask** に変換する（ROI を演算対象化する橋渡し）。
  * source スタックと cols/rows は ROI を表示中の stack viewport から解決する。非エリア/解決不能なら null。
  */
 export async function roiToMask(annotationUid: string): Promise<string | null> {
@@ -273,16 +297,21 @@ export async function roiToMask(annotationUid: string): Promise<string | null> {
   const cols = (src?.columns ?? src?.width) as number;
   const rows = (src?.rows ?? src?.height) as number;
   if (!cols || !rows) return null;
-  const fg = rasterizeRoi(ann, cols, rows, refId);
-  if (!fg) return null;
+  if (!rasterizeRoi(ann, cols, rows, refId)) return null;
 
   const res = await createResultSeg(stack.sourceIds, stack.viewportIds, getRoiMaskMeta(annotationUid)?.label || "ROI", annotationUid);
   if (!res) return null;
-  const vm = img(res.labelmapIds[homeZ])?.voxelManager;
-  if (!vm) return null;
-  for (let i = 0; i < fg.length; i++) if (fg[i]) vm.setAtIndex(i, 1);
-  csSeg.triggerSegmentationEvents.triggerSegmentationDataModified(res.segId, [homeZ], 1);
-  setScopeZFromForeground(res.segId, stack.sourceIds, [homeZ]);
+  const slices = rasterizeRoiOnStack(annotationUid, stack.sourceIds, homeZ, cols, rows);
+  const written: number[] = [];
+  for (const [z, fg] of slices) {
+    const vm = img(res.labelmapIds[z])?.voxelManager;
+    if (!vm) continue;
+    for (let i = 0; i < fg.length; i++) if (fg[i]) vm.setAtIndex(i, 1);
+    written.push(z);
+  }
+  if (!written.length) return null;
+  csSeg.triggerSegmentationEvents.triggerSegmentationDataModified(res.segId, written, 1);
+  setScopeZFromForeground(res.segId, stack.sourceIds, written);
   return res.segId;
 }
 

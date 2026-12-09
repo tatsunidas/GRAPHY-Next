@@ -15,6 +15,7 @@ import {
   setAppliedVolumeMaxMb,
   volumeMaxBytes,
 } from "./volumeMemory";
+import { mergeAnnotationDefaults } from "./annotationFont";
 import { resolveVolumeBudgetMb } from "./volumeMemoryGuard";
 import { registerSegMetadataProvider } from "./segMetadata";
 import { setSpacingBetweenSlicesReader } from "./sliceInfoMeta";
@@ -26,6 +27,7 @@ import { registerLoaderSpacing } from "./roiRestore";
 import { registerDsaLoader } from "./dsaLoader";
 import { WandTool } from "./wandTool";
 import { CrossPointTool } from "./crossPointTool";
+import { RoiRangeTool } from "./roiRangeSelect";
 import { LevelSetTool } from "./levelSetsTool";
 import { installSegDebug } from "./segDebug";
 import {
@@ -43,7 +45,10 @@ import {
   CircleROITool,
   RectangleROITool,
   ProbeTool,
+  LabelTool,
+  ArrowAnnotateTool,
   PlanarFreehandROITool,
+  SculptorTool,
   BrushTool,
   PaintFillTool,
   RegionSegmentTool,
@@ -98,31 +103,24 @@ export function applyGlobalLabelmapStyle(style: { outlineWidth?: number; fillAlp
   }
 }
 
-/** "#rrggbb" → "rgb(r, g, b)"（Cornerstone annotation の色は rgb 文字列）。不正入力は null。 */
-function hexToRgbStr(hex: string): string | null {
-  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
-  if (!m) return null;
-  return `rgb(${parseInt(m[1], 16)}, ${parseInt(m[2], 16)}, ${parseInt(m[3], 16)})`;
-}
-
 /**
- * 計測 ROI（annotation）のグローバル既定スタイルを適用する。新規に描く注釈の色・線幅の既定になる。
+ * 計測 ROI（annotation）のグローバル既定スタイルを適用する。新規に描く注釈の色・線幅・文字の既定になる
+ * （描画のたびに既定が読まれるので、すでにある注釈にも再描画で効く）。
  * `setDefaultToolStyles` は既定を丸ごと置換するため、既存既定にマージする。
  */
-export function applyGlobalAnnotationStyle(style: { colorHex?: string; lineWidth?: number }): void {
+export function applyGlobalAnnotationStyle(style: {
+  colorHex?: string;
+  lineWidth?: number;
+  fontSizePx?: number;
+  fontFamilyKey?: string;
+}): void {
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const cfg = csAnnotation.config.style as any;
     const cur = cfg.getDefaultToolStyles?.() ?? {};
-    const next = { ...cur };
-    if (style.colorHex) {
-      const rgb = hexToRgbStr(style.colorHex);
-      if (rgb) next.color = rgb;
-    }
-    if (typeof style.lineWidth === "number" && style.lineWidth > 0) {
-      next.lineWidth = String(style.lineWidth);
-    }
-    cfg.setDefaultToolStyles?.(next);
+    // 上流は既定の `global`（とツール名の下）だけを読む。最上位へ書いても効かない（色・線幅が効かなかった原因）。
+    const g = mergeAnnotationDefaults((cur as { global?: Record<string, unknown> }).global, style);
+    if (g) cfg.setDefaultToolStyles?.({ ...cur, global: g });
   } catch {
     /* ignore */
   }
@@ -182,6 +180,9 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       addTool(CircleROITool);
       addTool(RectangleROITool);
       addTool(ProbeTool);
+      // テキスト注釈（文字だけ／矢印付き）。文字の入力は本体の入力欄（viewer/textAnnotationTools.ts）。
+      addTool(LabelTool);
+      addTool(ArrowAnnotateTool);
       // ImageJ 由来の polygon/freehand ROI 描画用（インポート再構築の受け皿）。
       addTool(PlanarFreehandROITool);
       // 輪郭系 ROI（ポリゴン/フリーハンド × 閉じる/閉じない）。同じクラスを別名で登録して
@@ -190,6 +191,8 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       addTool(PolylineRoiTool);
       addTool(FreehandRoiTool);
       addTool(FreeLineRoiTool);
+      // 輪郭の押し整え（上流の SculptorTool。対象はフリーハンド・フリーライン。viewer/roiContourTools.ts）。
+      addTool(SculptorTool);
       addTool(PointRoiTool);
       // セグメンテーション（Mask）編集: ROI ブラシ/消しゴム（2D 円 / 3D 球ストラテジ）。
       addTool(BrushTool);
@@ -204,6 +207,7 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       addTool(SphereScissorsTool); // 3D 球で fill/erase
       addTool(RectangleROIThresholdTool); // しきい値塗り
       addTool(CrossPointTool); // 3D ポイント（指した点を全 2D タイルに示す）
+      addTool(RoiRangeTool); // ROI の範囲選択（左ドラッグを占有）
       addTool(WandTool); // Wand（対話型リージョングロー: 2D/3D 輝度 flood, ダイアログ駆動）
       addTool(LevelSetTool); // Level Sets（対話型・Fast Marching。L1 時点、fw/level-sets-design.md）
       // MPR（VolumeViewport）: 連動十字線・ボリュームスライス送り。

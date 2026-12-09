@@ -45,6 +45,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "tool-angle", combo: "A", descriptionKey: "sc.toolAngle", group: "tools" },
   { id: "tool-roi-rect", combo: "R", descriptionKey: "sc.toolRoiRect", group: "tools" },
   { id: "tool-roi-ellipse", combo: "E", descriptionKey: "sc.toolRoiEllipse", group: "tools" },
+  { id: "tool-roi-range", combo: "S", descriptionKey: "sc.toolRoiRange", group: "tools" },
   { id: "tool-crosshairs", combo: "C", descriptionKey: "sc.toolCrosshairs", group: "tools", planned: true },
 
   // --- 画像ナビゲーション ---
@@ -85,6 +86,10 @@ export const SHORTCUTS: ShortcutDef[] = [
   // ROI の選択を外す。選択中の ROI は内側のドラッグで移動になるので、その内側に別の ROI を描く前に使う。
   { id: "roi-deselect", combo: "Escape", descriptionKey: "sc.roiDeselect", group: "system" },
   // ROI の複数選択（画像上・ROI マネージャの行）。マウス操作なのでキー入力では一致しない（ヘルプ表示用）。
+  // キー画像（レポートのキー画像）の登録・解除と、表示中のシリーズ内の前後への移動。
+  { id: "keyimage-toggle", combo: "K", descriptionKey: "sc.keyImageToggle", group: "navigation" },
+  { id: "keyimage-next", combo: "]", descriptionKey: "sc.keyImageNext", group: "navigation" },
+  { id: "keyimage-prev", combo: "[", descriptionKey: "sc.keyImagePrev", group: "navigation" },
   { id: "roi-multi-select", combo: "Mod+Click", descriptionKey: "sc.roiMultiSelect", group: "system" },
 ];
 

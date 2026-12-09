@@ -41,6 +41,7 @@ import {
   stopEndoscopy,
 } from "./scene3d";
 import { EndoscopyControls } from "./EndoscopyControls";
+import { SurfaceValuesControls } from "./SurfaceValuesControls";
 import type { EndoController } from "../viewer/endoscopy";
 import { removeMeasurement3D } from "./scene3d";
 import { useMeasurements } from "./measureStore";
@@ -100,7 +101,10 @@ export function SceneObjectPanel({
   ctxC,
   ctxT,
   isDemo,
+  pointSection,
 }: {
+  /** 目印（2D の点の ROI）の欄。 */
+  pointSection?: React.ReactNode;
   geom: VolumeGeom | null;
   /** 体積のスライス順の SOP → k。2D の ROI を、描かれている画像と同じスライスに載せる。 */
   sopToK?: ReadonlyMap<string, number>;
@@ -512,16 +516,21 @@ export function SceneObjectPanel({
         <div style={detailBox}>
           <div style={modeRow}>
             <span style={modeLabel}>{t("scene3d.displayMode")}</span>
-            {(["float", "embedded"] as SceneDisplayMode[]).map((m) => (
+            {(["float", "embedded"] as SceneDisplayMode[]).map((m) => {
+              const locked = m === "embedded" && selected.surfaceValues?.source === "plugin";
+              return (
               <button
                 key={m}
-                style={selected.displayMode === m ? modeBtnActive : modeBtn}
-                title={t(`scene3d.displayMode.${m}.hint`)}
+                data-testid={`scene3d-displaymode-${m}`}
+                disabled={locked}
+                style={{ ...(selected.displayMode === m ? modeBtnActive : modeBtn), ...(locked ? { opacity: 0.5, cursor: "not-allowed" } : {}) }}
+                title={locked ? t("scene3d.values.plugin.noEmbed") : t(`scene3d.displayMode.${m}.hint`)}
                 onClick={() => setObjectDisplayMode(selected.id, m)}
               >
                 {t(`scene3d.displayMode.${m}`)}
               </button>
-            ))}
+              );
+            })}
           </div>
           <div style={modeRow}>
             <span style={modeLabel}>{t("scene3d.representation")}</span>
@@ -537,6 +546,7 @@ export function SceneObjectPanel({
               </button>
             ))}
           </div>
+          <SurfaceValuesControls obj={selected} />
           {selected.kind === "roi" && (
             <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, margin: "4px 0" }} title={t("scene3d.smoothHint")}>
               <input
@@ -640,6 +650,8 @@ export function SceneObjectPanel({
         </div>
       )}
 
+      {pointSection}
+
       {/* 3D 計測（ルーラー）: 表面 2 点間の実 mm 距離 */}
       {onToggleMeasure && (
         <div style={measureBox}>
@@ -694,6 +706,7 @@ function SceneRow({
   onDelete: () => void;
   kindLabel: string;
 }) {
+  const { t } = useI18n();
   return (
     <div style={o.selected ? rowSel : row}>
       <div style={rowTop}>
@@ -706,8 +719,9 @@ function SceneRow({
         <input
           type="color"
           value={rgbToHex(o.color)}
-          title="color"
-          style={colorInput}
+          title={o.surfaceValues ? t("scene3d.values.colorLocked") : "color"}
+          disabled={!!o.surfaceValues}
+          style={o.surfaceValues ? { ...colorInput, opacity: 0.4 } : colorInput}
           onChange={(e) => onColor(e.target.value)}
         />
         <span style={rowName} onClick={onSelect} title={o.name} data-testid={`scene3d-row-${o.id}`}>

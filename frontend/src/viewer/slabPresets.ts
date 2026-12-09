@@ -37,3 +37,13 @@ export function clampSlabThickness(mm: number): number {
   if (!Number.isFinite(mm)) return 5;
   return Math.min(SLAB_MAX_MM, Math.max(SLAB_MIN_MM, mm));
 }
+
+/**
+ * cornerstone の `VolumeViewport.setSlabThickness` へ渡す値。本体の厚みは**全幅 mm**（中心面から ±厚み/2）だが、
+ * cornerstone は渡した値を**片側の幅**として扱う（`Viewport.setOrientationOfClippingPlanes` がクリップ面を
+ * 「焦点 ± 法線 × 値」に置く）。全幅のまま渡すと、描かれるスラブが設定の約 2 倍になる（実機で測定）。
+ */
+export function cornerstoneSlabThickness(fullMm: number): number {
+  return fullMm / 2;
+}
+

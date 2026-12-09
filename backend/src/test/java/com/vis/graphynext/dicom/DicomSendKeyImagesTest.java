@@ -131,19 +131,20 @@ class DicomSendKeyImagesTest {
     }
 
     @Test
-    void 確定済みレポートのキー画像とKOだけが届く_下書きの参照は届かない() throws Exception {
+    void 確定済みと下書きのキー画像とKOだけが届く_参照されない画像は届かない() throws Exception {
         for (String sop : List.of("SOP.K1a", "SOP.K1b", "SOP.K1c")) {
             ingest("ST.KI1", "SE.K1", sop);
         }
+        ingest("ST.KI1", "SE.K1", "SOP.K1d");
         ingest("ST.KI1", "SE.KO", "SOP.KO1");
         report("ST.KI1", ReportStatus.FINAL, "SOP.KO1", key("SOP.K1b", "SE.K1", null, 0));
-        report("ST.KI1", ReportStatus.DRAFT, null, key("SOP.K1c", "SE.K1", null, 0));
+        report("ST.KI1", ReportStatus.DRAFT, null, key("SOP.K1c", "SE.K1", null, 0), key("SOP.K1b", "SE.K1", null, 1));
 
         Set<String> got = ConcurrentHashMap.newKeySet();
         var s = send("ST.KI1", true, true, got);
 
-        assertEquals(Set.of("SOP.K1b", "SOP.KO1"), got, s.messages().toString());
-        assertEquals(2, s.sent());
+        assertEquals(Set.of("SOP.K1b", "SOP.K1c", "SOP.KO1"), got, s.messages().toString());
+        assertEquals(3, s.sent());
         assertEquals(0, s.failed());
     }
 
@@ -173,10 +174,10 @@ class DicomSendKeyImagesTest {
     }
 
     @Test
-    void レポートが無い_下書きだけのスタディは送らず_理由が出る() throws Exception {
+    void レポートが無い_キー画像が空のスタディは送らず_理由が出る() throws Exception {
         ingest("ST.KI4", "SE.K4", "SOP.K4a");
         ingest("ST.KI5", "SE.K5", "SOP.K5a");
-        report("ST.KI5", ReportStatus.DRAFT, null, key("SOP.K5a", "SE.K5", null, 0));
+        report("ST.KI5", ReportStatus.DRAFT, null);
 
         for (String st : List.of("ST.KI4", "ST.KI5")) {
             Set<String> got = ConcurrentHashMap.newKeySet();
@@ -213,5 +214,29 @@ class DicomSendKeyImagesTest {
         assertEquals(1, s.failed());
         assertEquals(2, s.total());
         assertTrue(s.messages().stream().anyMatch(m -> m.contains("SOP.K7gone")), s.messages().toString());
+    }
+
+    @Test
+    void 下書きのキー画像だけでも届く_下書きを除く指定なら届かない() throws Exception {
+        ingest("ST.KI8", "SE.K8", "SOP.K8a");
+        ingest("ST.KI8", "SE.K8", "SOP.K8b");
+        report("ST.KI8", ReportStatus.DRAFT, null, key("SOP.K8a", "SE.K8", null, 0));
+
+        Set<String> got = ConcurrentHashMap.newKeySet();
+        send("ST.KI8", true, true, got);
+        assertEquals(Set.of("SOP.K8a"), got);
+
+        // 負例: 下書きを含めない指定では、同じ登録が送られない
+        Set<String> none = ConcurrentHashMap.newKeySet();
+        int port = freePort();
+        var server = collector(port, none);
+        try {
+            sendService.send(List.of(new DicomSendService.Selection("ST.KI8", List.of())), "127.0.0.1", port,
+                    "RCVSCP", "SENDER", false,
+                    new DicomSendService.Options(DicomStoreScu.TsPolicy.STORED, true, true, false));
+        } finally {
+            server.stop();
+        }
+        assertTrue(none.isEmpty(), none.toString());
     }
 }

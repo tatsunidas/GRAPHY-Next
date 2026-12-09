@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -154,7 +155,7 @@ class AngioPluginWriteTest {
             assertThrows(IllegalArgumentException.class, () -> svc.createQcaSr(qcaWith(lesions)));
         }
         verify(web, never()).storeDatasets(any());
-        verify(storage, never()).ingest(any(Path.class));
+        verify(storage, never()).ingest(any(Path.class), anyBoolean());
     }
 
     @Test

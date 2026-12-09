@@ -13,6 +13,7 @@ import { annotation as csAnnotation } from "@cornerstonejs/tools";
 import type { TFn } from "../i18n/i18n";
 import { getRoiMaskMeta } from "./roiMaskStore";
 import { isStatsOff } from "./roiRead";
+import { getRoiStatsDisplay } from "./roiStatsDisplay";
 import { getRoiStats } from "./roiStatsStore";
 import { roiStatsSummary } from "./roiStatsText";
 
@@ -75,6 +76,8 @@ export function buildRoiStatsCornerRows(
     selected = new Set();
   }
 
+  // 名前のみ: 数値は出さない（`#n 名前` だけ。名前が無い行は `#n` だけ残してバッジとの対応を保つ）。
+  const nameOnly = getRoiStatsDisplay().detail === "nameOnly";
   const rows: RoiStatsCornerRow[] = [];
   for (const ann of all) {
     const uid = ann?.annotationUID as string | undefined;
@@ -107,7 +110,7 @@ export function buildRoiStatsCornerRows(
       uid,
       index: rows.length + 1,
       label: getRoiMaskMeta(uid)?.label ?? "",
-      summary: roiStatsSummary(getRoiStats(uid), t),
+      summary: nameOnly ? "" : roiStatsSummary(getRoiStats(uid), t),
       cx,
       cy,
       selected: selected.has(uid),

@@ -2,12 +2,16 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
-import { cache, getRenderingEngine, metaData } from "@cornerstonejs/core";
+import { cache, Enums as csEnums, getRenderingEngine, metaData } from "@cornerstonejs/core";
 import { ENGINE_ID } from "./Viewer2D";
 import { readCamera, readColormapName, readInvert, readVoiWindow } from "./viewportRead";
 import { annotation as csAnnotation, segmentation as csSegmentation, utilities as csToolsUtilities } from "@cornerstonejs/tools";
 import { getRoiStats, getRoiStatsByData } from "./roiStatsStore";
 import { getRoiMaskMeta } from "./roiMaskStore";
+import { getMeasurements } from "../viewer3d/measureStore";
+import { getSceneObjects } from "../viewer3d/scene3dStore";
+import { addMeasurement3D, addMeshObject } from "../viewer3d/scene3d";
+import vtkSphereSource from "@kitware/vtk.js/Filters/Sources/SphereSource";
 import { isStatsOff } from "./roiRead";
 import {
   getVesselModel,
@@ -24,7 +28,7 @@ import type { VtkRenderStats } from "./vtkVolumeView";
 import { getFusionResampleStats, resetFusionResampleStats } from "./gpuResample/fusionResampleStats";
 import { probeFusionParity, resetFusionGpuForDebug, setFusionGpuFault, setFusionResampleModeForDebug } from "./gpuResample/fusionResampler";
 import type { CinematicStats } from "./cinematicScale";
-import { readSceneActorStates } from "../viewer3d/scene3d";
+import { readSceneActorStates, readSurfaceValueSamples } from "../viewer3d/scene3d";
 
 /**
  * automator（自律検証ツール）専用のデバッグAPI。`window.__graphyDebug` として公開し、
@@ -627,19 +631,51 @@ export function publishRender3dStats(fn: (() => VtkRenderStats | null) | null): 
   render3dProbe = fn;
 }
 
+/** 3D の表示中の配列と、キャッシュ側の元の配列（切り取りの検査用・dev のみ）。 */
+export interface Viewer3dVolumeProbe {
+  dims: number[];
+  spacing: number[];
+  origin: number[];
+  direction: number[];
+  data: ArrayLike<number>;
+  cache: ArrayLike<number>;
+}
+let volume3dProbe: (() => Viewer3dVolumeProbe | null) | null = null;
+export function publishViewer3dVolume(fn: (() => Viewer3dVolumeProbe | null) | null): void {
+  if (!import.meta.env.DEV) return;
+  volume3dProbe = fn;
+}
+function getViewer3dVolume(): Viewer3dVolumeProbe | null {
+  return volume3dProbe ? volume3dProbe() : null;
+}
+
 function getRender3dStats(): VtkRenderStats | null {
   return render3dProbe ? render3dProbe() : null;
 }
 
 /** 開いている 3D の色関数・不透明度関数を 256 段に焼いたもの（RGBA の並び・値域は全範囲）。LUT の検査用（dev のみ）。 */
-let lut3dProbe: (() => { rgba: number[]; range: [number, number] } | null) | null = null;
+let lut3dProbe: (() => { rgba: number[]; range: [number, number]; window: { center: number; width: number } } | null) | null = null;
 
-export function publishLut3dProbe(fn: (() => { rgba: number[]; range: [number, number] } | null) | null): void {
+export function publishLut3dProbe(fn: (() => { rgba: number[]; range: [number, number]; window: { center: number; width: number } } | null) | null): void {
   if (!import.meta.env.DEV) return;
   lut3dProbe = fn;
 }
 
-function getLut3d(): { rgba: number[]; range: [number, number] } | null {
+/** 3D のシーン（置いた計測・メッシュ）の中身。校正の同期で消えないことを見る（dev のみ・automator 用）。 */
+function getScene3d(): { measurements: { a: number[]; b: number[]; distMm: number }[]; objects: { name: string; volumeMm3?: number }[] } {
+  return {
+    measurements: getMeasurements().map((m) => ({ a: [...m.a], b: [...m.b], distMm: m.distMm })),
+    objects: getSceneObjects().map((o) => ({ name: o.name, volumeMm3: o.volumeMm3 })),
+  };
+}
+/** 3D に計測 1 本とメッシュ（球）1 つを置く（dev のみ・automator 用）。 */
+function addSceneForTest3d(a: [number, number, number], b: [number, number, number], center: [number, number, number], radiusMm: number): void {
+  addMeasurement3D(a, b);
+  const sp = vtkSphereSource.newInstance({ radius: radiusMm, center, thetaResolution: 24, phiResolution: 24 }).getOutputData();
+  addMeshObject(sp, { name: "test-sphere" });
+}
+
+function getLut3d(): { rgba: number[]; range: [number, number]; window: { center: number; width: number } } | null {
   return lut3dProbe ? lut3dProbe() : null;
 }
 
@@ -675,6 +711,104 @@ let viewer3dControl: Viewer3dControl | null = null;
 export function publishViewer3dControl(c: Viewer3dControl | null): void {
   if (!import.meta.env.DEV) return;
   viewer3dControl = c;
+}
+
+/**
+ * 開いている MPR 窓の 3 面へ、スラブのブレンド・厚み・VR プリセット・陰影を直接掛ける口（dev のみ・automator 用）。
+ * 画面の操作（`applyMprSlab`）を通さず、cornerstone の `VolumeViewport` が VR スラブ（COMPOSITE＋厚み＋プリセット＋陰影）を描けるかを測る。
+ * 製品の UI には出ない。MPR 窓が開いていなければ null。
+ */
+export interface MprSlabDebugRequest {
+  blend: "COMPOSITE" | "MIP" | "MINIP" | "AVG";
+  thicknessMm: number;
+  /** cornerstone VR プリセット名（例 "CT-Bone"）。省略で触らない。 */
+  preset?: string;
+  /** 陰影（プリセット適用後に上書き）。省略で触らない。 */
+  shade?: boolean;
+}
+let mprDebugEngineId: string | null = null;
+
+/** MPR 画面の 3D パネルの目印の読み出し（dev のみ・automator 用）。パネルが閉じていれば null。 */
+export interface Mpr3dControl {
+  getState(): {
+    center: number[] | null;
+    /** 目印のパネル内の CSS 座標（左上原点）。 */
+    screen: number[] | null;
+    window: { center: number; width: number } | null;
+  };
+  /** 目印の下の画素を読むときに隠す。 */
+  setMarkerVisible(on: boolean): void;
+}
+let mpr3dControl: Mpr3dControl | null = null;
+
+export function publishMpr3dControl(c: Mpr3dControl | null): void {
+  if (!import.meta.env.DEV) return;
+  mpr3dControl = c;
+}
+
+/** 患者座標の点が、MPR の各面の要素内のどこに出るか（CSS 座標）。 */
+function mprWorldToCanvasForTest(world: [number, number, number]): Record<string, number[]> | null {
+  if (!import.meta.env.DEV) return null;
+  const engine = mprDebugEngineId ? getRenderingEngine(mprDebugEngineId) : undefined;
+  if (!engine) return null;
+  return Object.fromEntries(
+    (engine.getViewports() as unknown as Array<Record<string, any>>).map((vp) => [vp.id, [...vp.worldToCanvas(world)]]),
+  );
+}
+
+/** MPR の 3 面の今のカメラ（焦点・法線）。 */
+function getMprCamerasForTest(): { id: string; focalPoint: number[]; viewPlaneNormal: number[] }[] | null {
+  if (!import.meta.env.DEV) return null;
+  const engine = mprDebugEngineId ? getRenderingEngine(mprDebugEngineId) : undefined;
+  if (!engine) return null;
+  return (engine.getViewports() as unknown as Array<Record<string, any>>).map((vp) => {
+    const c = vp.getCamera();
+    return { id: vp.id, focalPoint: [...c.focalPoint], viewPlaneNormal: [...c.viewPlaneNormal] };
+  });
+}
+
+export function publishMprControl(engineId: string | null): void {
+  if (!import.meta.env.DEV) return;
+  mprDebugEngineId = engineId;
+}
+
+/** MPR 窓の 3 面の、今のブレンドとスラブ厚（cornerstone が持っている値）。画面操作の結果が実際に届いたかの読み戻し用。 */
+function getMprSlabStateForTest(): { blend: number; thicknessMm: number | null; voiLower: number | null; voiUpper: number | null }[] | null {
+  if (!import.meta.env.DEV) return null;
+  const engine = mprDebugEngineId ? getRenderingEngine(mprDebugEngineId) : undefined;
+  if (!engine) return null;
+  return (engine.getViewports() as unknown as Array<Record<string, any>>).map((vp) => ({
+    blend: vp.getBlendMode?.() ?? -1,
+    thicknessMm: vp.getSlabThickness?.() ?? null,
+    voiLower: vp.getProperties?.()?.voiRange?.lower ?? null,
+    voiUpper: vp.getProperties?.()?.voiRange?.upper ?? null,
+  }));
+}
+
+function setMprSlabForTest(req: MprSlabDebugRequest): { ok: boolean; reason?: string; viewports?: number; shade?: boolean[] } {
+  if (!import.meta.env.DEV) return { ok: false, reason: "dev-only" };
+  const engine = mprDebugEngineId ? getRenderingEngine(mprDebugEngineId) : undefined;
+  if (!engine) return { ok: false, reason: "no-mpr-engine" };
+  const blend =
+    req.blend === "MIP"
+      ? csEnums.BlendModes.MAXIMUM_INTENSITY_BLEND
+      : req.blend === "MINIP"
+        ? csEnums.BlendModes.MINIMUM_INTENSITY_BLEND
+        : req.blend === "AVG"
+          ? csEnums.BlendModes.AVERAGE_INTENSITY_BLEND
+          : csEnums.BlendModes.COMPOSITE;
+  const shade: boolean[] = [];
+  let n = 0;
+  for (const vp of engine.getViewports() as unknown as Array<Record<string, any>>) {
+    vp.setBlendMode(blend);
+    vp.setSlabThickness(req.thicknessMm);
+    if (req.preset) vp.setProperties({ preset: req.preset });
+    if (req.shade !== undefined) vp.getDefaultActor?.()?.actor?.getProperty?.()?.setShade?.(req.shade);
+    shade.push(!!vp.getDefaultActor?.()?.actor?.getProperty?.()?.getShade?.());
+    vp.render();
+    n++;
+  }
+  return { ok: n > 0, viewports: n, shade };
 }
 
 /**
@@ -846,6 +980,19 @@ function getAnnotationCanvasPoints(): Array<{
       })(),
     };
   });
+}
+
+/** 各注釈の頂点を**患者座標（world・mm）**のまま返す（別シリーズへ写した位置を式と突き合わせる口。`roiTransferCheck.ts`）。 */
+function getAnnotationWorldPoints(): Array<{ uid: string; tool: string; refImageId: string | null; points: number[][]; polyline: number[][] }> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const anns = ((csAnnotation.state as any).getAllAnnotations?.() ?? []) as any[];
+  return anns.map((a) => ({
+    uid: (a?.annotationUID as string) ?? "",
+    tool: (a?.metadata?.toolName as string) ?? "",
+    refImageId: (a?.metadata?.referencedImageId as string | undefined) ?? null,
+    points: ((a?.data?.handles?.points ?? []) as number[][]).map((p) => [p[0], p[1], p[2]]),
+    polyline: ((a?.data?.contour?.polyline ?? []) as number[][]).map((p) => [p[0], p[1], p[2]]),
+  }));
 }
 
 /**
@@ -1214,11 +1361,15 @@ declare global {
       getRoiTextBoxVisibility: typeof getRoiTextBoxVisibility;
       addPlainRoiForTest: typeof addPlainRoiForTest;
       getAnnotationCanvasPoints: typeof getAnnotationCanvasPoints;
+      getAnnotationWorldPoints: typeof getAnnotationWorldPoints;
       getSegmentationIds: typeof getSegmentationIds;
       getImagePixelRange: typeof getImagePixelRange;
       getPixelStats: typeof getPixelStats;
       getRender3dStats: typeof getRender3dStats;
+      getViewer3dVolume: typeof getViewer3dVolume;
       getLut3d: typeof getLut3d;
+      getScene3d: typeof getScene3d;
+      addSceneForTest3d: typeof addSceneForTest3d;
       getViewer3dState: typeof getViewer3dState;
       /** シネマティックの 3D テクスチャの状態（大きさ・予算・失敗）。動いていなければ null。 */
       cine2Stats: () => CinematicTexStats | null;
@@ -1239,10 +1390,17 @@ declare global {
       cine2PrimarySteps: () => number | null;
       /** 3D シーンの各物体の描き方（store とアクターから読んだ値）・色・不透明度・可視。 */
       getScene3dState: typeof readSceneActorStates;
+      /** 3D 物体の頂点から n 点の座標・標本化し直した値・いま貼っている色（値の色分けの検査用）。 */
+      getSurfaceValueSamples: typeof readSurfaceValueSamples;
       setViewer3dPluginView: typeof setViewer3dPluginView;
       renderViewer3d: typeof renderViewer3d;
       applyViewer3dCamera: typeof applyViewer3dCamera;
       setViewer3dClipPlanes: typeof setViewer3dClipPlanes;
+      setMprSlabForTest: typeof setMprSlabForTest;
+      getMprSlabStateForTest: typeof getMprSlabStateForTest;
+      getMprCamerasForTest: typeof getMprCamerasForTest;
+      mprWorldToCanvasForTest: typeof mprWorldToCanvasForTest;
+      mpr3d(): Mpr3dControl | null;
       getFusionResampleStats: typeof getFusionResampleStats;
       resetFusionResampleStats: typeof resetFusionResampleStats;
       probeFusionParity: typeof probeFusionParity;
@@ -1423,11 +1581,15 @@ export function installDebugApi(): void {
     getRoiTextBoxVisibility,
     addPlainRoiForTest,
     getAnnotationCanvasPoints,
+    getAnnotationWorldPoints,
     getSegmentationIds,
     getImagePixelRange,
     getPixelStats,
     getRender3dStats,
+    getViewer3dVolume,
     getLut3d,
+    getScene3d,
+    addSceneForTest3d,
     getViewer3dState,
     cine2Stats: () => cinematicTex?.stats() ?? null,
     cine2SetBudget: (bytes) => {
@@ -1449,10 +1611,16 @@ export function installDebugApi(): void {
     cine2OpacityCorrection: (on) => cinematicTex?.setOpacityCorrection(on),
     cine2PrimarySteps: () => cinematicTex?.primarySteps() ?? null,
     getScene3dState: readSceneActorStates,
+    getSurfaceValueSamples: readSurfaceValueSamples,
     setViewer3dPluginView,
     renderViewer3d,
     applyViewer3dCamera,
     setViewer3dClipPlanes,
+    setMprSlabForTest,
+    getMprSlabStateForTest,
+    getMprCamerasForTest,
+    mprWorldToCanvasForTest,
+    mpr3d: () => mpr3dControl,
     getFusionResampleStats,
     resetFusionResampleStats,
     probeFusionParity,

@@ -238,6 +238,8 @@ export interface ViewerActions {
   pasteRoi(): void;
   /** ROI をその場で複製する（クリップボードの中身は変えない）。 */
   duplicateRoi(roiUid: string): void;
+  /** ROI を別シリーズ（同じ患者の別タイル）へ患者座標で写す。宛先の選択ダイアログを開く。 */
+  transferRoi(roiUid: string): void;
   /**
    * **選択中の ROI** にスプライン Fit を適用/解除する（ポリゴン系のみ。複数可）。
    * 描画モードではないので ROI Tools 側に置いている。
@@ -310,6 +312,10 @@ export interface ViewerActions {
   openIbsiCheck(): void;
   /** 対象タイルのスタディでレポート編集ダイアログを開く。 */
   openReport(): void;
+  /** 対象タイルの表示中の画像を、レポートのキー画像へ登録／解除する（登録済みなら解除）。 */
+  toggleKeyImage(): void;
+  /** 対象タイルのシリーズ内で次（1）・前（-1）のキー画像へ移す。 */
+  goKeyImage(dir: 1 | -1): void;
   /** 対象タイルの画像をクリップボードへコピーする（ROI・文字の重ね描きは含まない）。 */
   copyImage(): void;
 }
@@ -356,6 +362,7 @@ export function Viewer2DToolbar({
       <button onClick={() => actions.setSyncTargets(false)} style={{ ...btn, display: "inline-flex", alignItems: "center", gap: 3 }} title={t("viewer2d.tb.syncOff")}><ToolIcon file={UI_ICON_FILES.sync} size={14} />OFF</button>
       <button onClick={actions.toggleRefLines} style={{ ...btn, ...(refLines ? on : null) }} title={t("viewer2d.refLines.toggle")}><ToolIcon file={UI_ICON_FILES.refLines} size={16} style={refLines ? activeIcon : undefined} /></button>
       <button onClick={() => actions.setTool(TOOL_IDS.crossPoint)} style={{ ...btn, ...(activeTool === TOOL_IDS.crossPoint ? on : null) }} title={t("viewer2d.crossPoint.hint")} data-testid="tool-cross-point">✛</button>
+      <button onClick={() => actions.setTool(TOOL_IDS.roiRange)} style={{ ...btn, ...(activeTool === TOOL_IDS.roiRange ? on : null) }} title={t("viewer2d.roi.range.hint")} data-testid="tool-roi-range">⬚</button>
 
       <Sep />
       {/* 操作ツール（ラジオ・全タイルに適用） */}

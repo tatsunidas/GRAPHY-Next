@@ -22,7 +22,7 @@ class DerivedSeriesPetUnitsTest {
     private static Attributes build(DerivedSeriesRequest.Producer producer, String rescaleType) {
         DerivedSeriesRequest r = new DerivedSeriesRequest("1.2.3", "1.2.4", "map", null, 2, 2,
                 new double[] {1.0, 1.0}, 1.0, 1.0, null, null, null, null, null, rescaleType, null, null, null, null,
-                producer, null, List.of(new DerivedSeriesRequest.Frame(1, null, "")));
+                null, producer, null, List.of(new DerivedSeriesRequest.Frame(1, null, "")));
         Attributes src = new Attributes();
         src.setString(Tag.Modality, VR.CS, "PT");
         src.setString(Tag.StudyInstanceUID, VR.UI, "1.2.3");

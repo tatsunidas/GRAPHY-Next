@@ -439,6 +439,13 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             helpKey: "settings.field.roiDefaultColor.help",
           },
           {
+            key: "roi.defaultName",
+            labelKey: "settings.field.roiDefaultName",
+            type: "text",
+            default: "",
+            helpKey: "settings.field.roiDefaultName.help",
+          },
+          {
             key: "roi.defaultLineWidth",
             labelKey: "settings.field.roiDefaultLineWidth",
             type: "number",
@@ -446,6 +453,27 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             min: 1,
             max: 10,
             helpKey: "settings.field.roiDefaultLineWidth.help",
+          },
+          {
+            key: "roi.annotationFontSize",
+            labelKey: "settings.field.roiAnnotationFontSize",
+            type: "number",
+            default: 14,
+            min: 8,
+            max: 48,
+            helpKey: "settings.field.roiAnnotationFontSize.help",
+          },
+          {
+            key: "roi.annotationFontFamily",
+            labelKey: "settings.field.roiAnnotationFontFamily",
+            type: "select",
+            default: "default",
+            options: [
+              { value: "default", labelKey: "settings.opt.annotFont.default" },
+              { value: "gothic", labelKey: "settings.opt.annotFont.gothic" },
+              { value: "mincho", labelKey: "settings.opt.annotFont.mincho" },
+              { value: "mono", labelKey: "settings.opt.annotFont.mono" },
+            ],
           },
           // ROI 統計の表示（fw/roi-stats-design.md §5・§8）。
           // 1 本の列挙にせず 3 つの独立した軸にしてある（組み合わせで欲しい状態が全部作れる）。
@@ -469,8 +497,16 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             options: [
               { value: "compact", labelKey: "settings.opt.roiStats.compact" },
               { value: "full", labelKey: "settings.opt.roiStats.full" },
+              { value: "nameOnly", labelKey: "settings.opt.roiStats.nameOnly" },
             ],
             helpKey: "settings.field.roiStatsDetail.help",
+          },
+          {
+            key: "roi.showName",
+            labelKey: "settings.field.roiShowName",
+            type: "toggle",
+            default: false,
+            helpKey: "settings.field.roiShowName.help",
           },
           {
             key: "roi.statsSelectedOnly",
@@ -615,6 +651,17 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             options: [
               { value: "auto", labelKey: "settings.opt.viewer3dRenderQuality.auto" },
               { value: "full", labelKey: "settings.opt.viewer3dRenderQuality.full" },
+            ],
+          },
+          {
+            key: "viewer3d.initialWindow",
+            labelKey: "settings.field.viewer3dInitialWindow",
+            type: "select",
+            default: "auto",
+            helpKey: "settings.field.viewer3dInitialWindow.help",
+            options: [
+              { value: "auto", labelKey: "settings.opt.viewer3dInitialWindow.auto" },
+              { value: "full", labelKey: "settings.opt.viewer3dInitialWindow.full" },
             ],
           },
           {

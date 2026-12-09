@@ -60,7 +60,7 @@ const secretStore = require("./secretStore");
 const aiGateway = require("./aiGateway");
 const { isAssistantSender } = require("./assistantSender");
 const pdfRender = require("./pdfRender");
-const { createRelay, createJournal, readJournal } = require("./viewerRelay");
+const { createRelay, createJournal, readJournal, KINDS_3D } = require("./viewerRelay");
 const { createRequestLog, createEvalStore } = require("./aiRequestLog");
 const { createStore: createMacroStore } = require("./assistantMacros");
 const { createStore: createSkillStore } = require("./assistantSkills");
@@ -777,8 +777,8 @@ const MCP_ENABLE_TEXT = {
     detail: "別の PC の GRAPHY-Next へ移行するための操作です。依頼のたびに、アプリが内容を示して確認し（答えなければ取り消し）、フォルダはあなたが選びます。AI クライアントへフォルダの場所は伝えません。書き出す DICOM には患者情報が含まれ、書き出し先は暗号化されません。移し元のデータは消しません。取り込みは、今の DB のデータを上書きしません。",
   },
   allowViewerEdit: {
-    message: "AI クライアントが、2D ビューアに ROI を作成し、計測をすべて削除できるようにします。",
-    detail: "データ（ROI・計測）を変える操作です。実行のたびに、アプリが内容を示して確認します（答えなければ取り消し）。ROI の作成は、AI クライアントの「元に戻す」でその ROI だけ消せます。計測の全削除は元に戻せません（ロックされた計測は残ります）。",
+    message: "AI クライアントが、2D ビューアに ROI を作成し（塗りの輪郭化を含む）、計測をすべて削除できるようにします。",
+    detail: "データ（ROI・計測）を変える操作です。実行のたびに、アプリが内容を示して確認します（答えなければ取り消し）。ROI の作成と塗りの輪郭化は、AI クライアントの「元に戻す」で追加した ROI だけ消せます。計測の全削除は元に戻せません（ロックされた計測は残ります）。",
   },
 };
 
@@ -826,14 +826,15 @@ async function mcpConfirmClient(client) {
 }
 
 // ROI の計測値を外部 AI クライアントへ返す前の確認（クライアントごと・起動ごとに最初の 1 回。viewerRelay が数える）。
-async function mcpConfirmMeasurements(client, preview) {
+async function mcpConfirmMeasurements(client, preview, kind) {
+  const what = kind === "getPaintedRois" ? "塗りの ROI の一覧" : kind === "getRefPoints" ? "点の ROI の一覧" : "ROI の計測値";
   const r = await mcpDialogs.ask({
     type: "warning",
     buttons: ["返す", "取り消す"],
     defaultId: 1,
     cancelId: 1,
     title: "外部 AI クライアントの接続",
-    message: `2D ビューアの ROI の計測値を、外部 AI クライアント「${client}」へ返します。`,
+    message: `2D ビューアの${what}を、外部 AI クライアント「${client}」へ返します。`,
     detail: `結果の先頭: ${preview}\n\n返した内容は、そのクライアントを通じてクラウドの AI へ送られる可能性があります。患者情報が含まれていないか確認してください。返しますか？`,
   }, { timeoutMs: CONFIRM_TIMEOUT_MS });
   return r.response === 0;
@@ -841,12 +842,12 @@ async function mcpConfirmMeasurements(client, preview) {
 
 // ROI の作成・計測の全削除を実行する前の確認（**実行のたびに**）。2D 窓が引数と対象を検査（dryRun）して通ったものだけがここへ来る。
 // 答えないまま CONFIRM_TIMEOUT_MS が過ぎたら［取り消す］とみなす（AI クライアントが諦めた後に、ダイアログが残らないように）。
-async function mcpConfirmViewerWrite(client, id, params) {
-  const t = writeConfirmText(client, id, params);
+async function mcpConfirmViewerWrite(client, id, params, info) {
+  const t = writeConfirmText(client, id, params, info);
   if (!t) return false;
   const r = await mcpDialogs.ask({
     type: "warning",
-    buttons: [id === "clearMeasurements" ? "削除する" : "追加する", "取り消す"],
+    buttons: [id === "clearMeasurements" ? "削除する" : id === "maskToContour" ? "実行する" : "追加する", "取り消す"],
     defaultId: 1,
     cancelId: 1,
     title: "外部 AI クライアントの操作の確認",
@@ -938,8 +939,9 @@ function mcpViewer(kind, { client, includePhi, allowViewerEdit }, desc) {
       })
       .then((r) => (r && r.ok === true ? { ok: true, plugin: { untrusted: true, source: r.source, data: r.data, ...(r.truncated ? { truncated: true } : {}) } } : r));
   }
-  if (kind === "action" || kind === "undo") return mcpControl().run(client, desc, { allowEdit: allowViewerEdit === true, confirm: (id, params) => mcpConfirmViewerWrite(client, id, params) });
-  const opts = kind === "getMeasurements" ? { measurements: { external: true, confirmSend: (preview) => mcpConfirmMeasurements(client, preview) } } : {};
+  if (kind === "cut3d" || kind === "undo3d" || kind === "reset3d") return mcpControl().run3d(client, desc);
+  if (kind === "action" || kind === "undo") return mcpControl().run(client, desc, { allowEdit: allowViewerEdit === true, confirm: (id, params, info) => mcpConfirmViewerWrite(client, id, params, info) });
+  const opts = kind === "getMeasurements" || kind === "getPaintedRois" || kind === "getRefPoints" ? { measurements: { external: true, confirmSend: (preview, k) => mcpConfirmMeasurements(client, preview, k) } } : {};
   return viewerRelay.relay(`mcp:${client}`, { kind, includeLabels: includePhi === true }, opts);
 }
 
@@ -2059,10 +2061,14 @@ const WRITE_CONFIRM_TEXT = {
     message: "2D ビューアの表示中のスライスに、ROI（多角形または自由曲線）を 1 つ追加します。",
     detail: "アシスタントの「元に戻す」で、この ROI だけを消せます。追加しますか？",
   },
+  maskToContour: {
+    message: "2D ビューアの塗りの ROI を、スライスごと・塊ごとの輪郭の ROI にします。",
+    detail: "元の塗りは消さずに隠します。アシスタントの「元に戻す」で、追加した輪郭を消して塗りを表示に戻せます。実行しますか？",
+  },
 };
 const viewerRelay = createRelay({
-  resolveTarget: () => {
-    const w = viewerWins.get("2dviewer");
+  resolveTarget: (kind) => {
+    const w = viewerWins.get(KINDS_3D.has(kind) ? "viewer3d" : "2dviewer");
     return w && !w.isDestroyed() ? w.webContents : null;
   },
   journal: (entry) => createJournal({ file: path.join(app.getPath("userData"), "assistant-journal.jsonl") })(entry),

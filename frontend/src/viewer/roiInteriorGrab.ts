@@ -27,6 +27,7 @@ import { AnnotationTool, Enums as csToolsEnums, annotation as csAnnotation, stat
 import { getAnnotationNearPoint, triggerAnnotationRenderForViewportIds } from "@cornerstonejs/tools/utilities";
 import { getEnabledElement, getRenderingEngines } from "@cornerstonejs/core";
 import { getRoiMaskMeta } from "./roiMaskStore";
+import { isTextEntryTarget } from "../shortcuts/registry";
 
 type Vec2 = [number, number] | number[];
 type Vec3 = [number, number, number] | number[];
@@ -94,11 +95,17 @@ export function isInsideClosedRoi(annotation: Any, toCanvas: (w: Vec3) => Vec2, 
 export interface InteriorGrabOptions {
   /** 左ドラッグに計測・ROI 系のツールが割り当たっているか。W/L・Pan 中は内側を掴まない。 */
   isMeasureToolActive: () => boolean;
+  /** 範囲選択ツールが主ツールか（このときフリーラインの線のドラッグは移動）。 */
+  isRangeToolActive?: () => boolean;
   /**
    * 選択が複数の患者にまたがったまま掴まれたとき（移動はしない）。別の患者の ROI は動かせないので、
    * 黙って一部だけ動かすのでなく、理由を出して何も動かさない。
    */
   onCrossPatientSelection?: () => void;
+  /** 別スライスを含めてまとめて動かし終えた（画面外の注釈も保存するため）。 */
+  onGroupMoved?: (annotations: Any[]) => void;
+  /** 選択中だが動かさなかった件数（別シリーズ・向き違い・ロック・非表示）。 */
+  onSkipped?: (n: number) => void;
 }
 
 /** 選択が 2 人以上の患者にまたがっているか（患者不明の ROI は数えない）。純関数。 */
@@ -134,23 +141,36 @@ export function interiorHit(
   return isInsideClosedRoi(annotation, toCanvas, p);
 }
 
+/** 面の向きが同じか（法線が平行）。向きを持たない注釈は同じとみなす。 */
+function samePlane(a: Any, normal: readonly number[] | undefined): boolean {
+  const n = a?.metadata?.viewPlaneNormal as readonly number[] | undefined;
+  if (!n || !normal) return true;
+  return Math.abs(n[0] * normal[0] + n[1] * normal[1] + n[2] * normal[2]) > 0.999;
+}
+
 /**
- * まとめて動かす注釈（純関数）。押した時点で選択中で、**表示中の画像に属し**、ロック・非表示でないもの。
- * 別スライスの ROI は、見えないまま動くと気付けないので含めない。
+ * まとめて動かす注釈（純関数）。押した時点で選択中で、**掴んだタイルのスタックの画像に属し**（別スライスを含む）、
+ * 掴んだ注釈と面の向きが同じで、ロック・非表示でないもの。向きが違う面へ同じ量を足すと面から外れるため含めない。
  */
-export function groupMembers(selectedUids: readonly string[], annotations: readonly Any[], displayedImageId: string | undefined): Any[] {
-  if (!displayedImageId) return [];
+export function groupMembers(
+  selectedUids: readonly string[],
+  annotations: readonly Any[],
+  stackImageIds: readonly string[],
+  normal?: readonly number[],
+): Any[] {
+  const stack = new Set(stackImageIds);
   const sel = new Set(selectedUids);
   return annotations.filter(
     (a) =>
       sel.has(a?.annotationUID) &&
-      a?.metadata?.referencedImageId === displayedImageId &&
+      stack.has(a?.metadata?.referencedImageId) &&
+      samePlane(a, normal) &&
       !a?.isLocked &&
       a?.isVisible !== false,
   );
 }
 
-function shiftPoints(pts: Vec3[] | undefined, d: Vec3): void {
+function shiftPoints(pts: Iterable<Vec3> | undefined, d: Vec3): void {
   for (const q of pts ?? []) {
     q[0] += d[0];
     q[1] += d[1];
@@ -166,10 +186,12 @@ function shiftPoints(pts: Vec3[] | undefined, d: Vec3): void {
 export function shiftAnnotation(annotation: Any, d: Vec3): void {
   const data = annotation?.data;
   if (!data) return;
-  shiftPoints(data.contour?.polyline, d);
-  shiftPoints(data.handles?.points, d);
+  // 描いた直後の開いたフリーハンドは、両端のハンドルが輪郭の点と同じ配列（上流の作り）。2 回ずらすと両端だけ 2 倍動くので、
+  // 同じ点は 1 回だけ。
+  const points = new Set<Vec3>([...(data.contour?.polyline ?? []), ...(data.handles?.points ?? [])]);
   const tb = data.handles?.textBox;
-  if (tb?.hasMoved && tb.worldPosition) shiftPoints([tb.worldPosition], d);
+  if (tb?.hasMoved && tb.worldPosition) points.add(tb.worldPosition);
+  shiftPoints(points, d);
   annotation.invalidated = true;
 }
 
@@ -203,6 +225,18 @@ function allAnnotations(): Any[] {
   } catch {
     return [];
   }
+}
+
+/** フリーライン（開いたフリーハンドの線）の線をドラッグしたときの扱い。既定は移動で、右クリックで描き直しに切り替える。保存しない。 */
+export type FreeLineDragMode = "redraw" | "move";
+let freeLineDragMode: FreeLineDragMode = "move";
+export const getFreeLineDragMode = (): FreeLineDragMode => freeLineDragMode;
+export function setFreeLineDragMode(mode: FreeLineDragMode): void {
+  freeLineDragMode = mode;
+}
+/** 開いたフリーハンドの線か（折れ線などのスプライン系は含めない）。 */
+export function isOpenFreehandLine(annotation: Any): boolean {
+  return annotation?.data?.contour?.closed === false && !annotation?.data?.spline && Array.isArray(annotation?.data?.contour?.polyline);
 }
 
 /**
@@ -240,24 +274,33 @@ export function installInteriorGrab(tool: Any, opts: InteriorGrabOptions): void 
       const canvas = currentPoints?.canvas as Vec2 | undefined;
       const onLine = canvas ? originalNear.call(tool, element, annotation, canvas, 6, "mouse") : true;
       const wasSelected = keepSelectionIfGrabbedSelected(annotation?.annotationUID);
-      // フリーハンドの線を掴んだら、従来どおり描き直し編集（上流 `PlanarFreehandROITool.toolSelectedCallback`）。
-      if (isFreehand && onLine) return originalSelected.call(tool, evt, annotation, ...rest);
+      // フリーハンドの線を 1 つだけ掴んだら描き直し編集（上流 `PlanarFreehandROITool.toolSelectedCallback`）。
+      // 開いた線は内側が無いので、範囲選択ツール中か「移動」モードのときは線のドラッグを移動にする。複数選択中は変形させずにまとめて移動。
+      const isOpen = annotation?.data?.contour?.closed === false;
       if (wasSelected && spansPatients(selectionAtPress, (u) => getRoiMaskMeta(u)?.patientKey)) {
         opts.onCrossPatientSelection?.();
         evt.preventDefault();
         return;
       }
       if (wasSelected) {
-        const vp = getEnabledElement(element)?.viewport;
-        const group = groupMembers(selectionAtPress, allAnnotations(), vp?.getCurrentImageId?.());
-        if (group.length >= 2 && group.includes(annotation)) {
-          startDrag(element, group, "shape");
+        const vp = getEnabledElement(element)?.viewport as Any;
+        const all = allAnnotations();
+        const group = groupMembers(selectionAtPress, all, vp?.getImageIds?.() ?? [], annotation?.metadata?.viewPlaneNormal);
+        const selectedCount = all.filter((a) => selectionAtPress.includes(a?.annotationUID)).length;
+        if (selectedCount >= 2 && group.includes(annotation)) {
+          const skipped = selectedCount - group.length;
+          startDrag(element, group, "shape", undefined, () => {
+            opts.onGroupMoved?.(group);
+            if (skipped > 0) opts.onSkipped?.(skipped);
+          });
           evt.preventDefault();
           return;
         }
       }
-      // フリーハンドは上流に移動の手段が無いので、内側を掴んだら自前で平行移動する。
-      if (isFreehand && canvas && insideFor(element, annotation, canvas)) {
+      const moveLine = isOpen && (freeLineDragMode === "move" || !!opts.isRangeToolActive?.());
+      if (isFreehand && onLine && !moveLine) return originalSelected.call(tool, evt, annotation, ...rest);
+      // フリーハンドは上流に移動の手段が無いので、内側（開いた線は線）を掴んだら自前で平行移動する。
+      if (isFreehand && canvas && (moveLine ? onLine : !isOpen && insideFor(element, annotation, canvas))) {
         startDrag(element, [annotation], "shape", tool);
         evt.preventDefault();
         return;
@@ -271,6 +314,10 @@ export function installInteriorGrab(tool: Any, opts: InteriorGrabOptions): void 
     tool.handleSelectedCallback = (evt: Any, annotation: Any, handle: Any, ...rest: unknown[]) => {
       // ハンドルで形を変えるのは掴んだ 1 つだけ。ただし複数選択は外さない。
       keepSelectionIfGrabbedSelected(annotation?.annotationUID);
+      // 文字注釈（Label）の位置の点は、上流ではハンドル扱いになる。形を持たないので、掴んだら注釈の移動（まとめて移動）にする。
+      if (annotation?.metadata?.toolName === "Label" && handle !== annotation?.data?.handles?.textBox && tool.toolSelectedCallback) {
+        return tool.toolSelectedCallback(evt, annotation);
+      }
       // 上流のフリーハンドは統計の文字ボックスを掴むと「開いた輪郭の端の編集」に入り、閉じた輪郭では何も起きない。
       // 文字ボックスは ROI の内側に大きく重なって置かれるので、そこを掴んだ内側のドラッグが黙って効かなくなる
       // （実機スパイクで発覚）。ほかの ROI と同じく、文字ボックスのドラッグは文字ボックスの移動にする。
@@ -288,7 +335,7 @@ export function installInteriorGrab(tool: Any, opts: InteriorGrabOptions): void 
  * world 差分で動かすドラッグを始める。`shape` は注釈全体（{@link shiftAnnotation}）、`textBox` は文字ボックスだけ。
  * Undo は上流の履歴に積む。1 つなら掴んだツールの memo、複数ならグループ記録で 1 段にまとめる。
  */
-function startDrag(element: HTMLDivElement, annotations: Any[], what: "shape" | "textBox", tool?: Any): void {
+function startDrag(element: HTMLDivElement, annotations: Any[], what: "shape" | "textBox", tool?: Any, onMoved?: () => void): void {
   const E = csToolsEnums.Events;
   const viewportIds = [getEnabledElement(element)?.viewport?.id].filter(Boolean) as string[];
   for (const a of annotations) a.highlighted = true;
@@ -330,6 +377,7 @@ function startDrag(element: HTMLDivElement, annotations: Any[], what: "shape" | 
     csToolsState.isInteractingWithTool = false;
     if (memoStarted && annotations.length === 1 && typeof tool?.doneEditMemo === "function") tool.doneEditMemo();
     triggerAnnotationRenderForViewportIds(viewportIds);
+    if (memoStarted) onMoved?.();
   };
   csToolsState.isInteractingWithTool = true;
   element.addEventListener(E.MOUSE_DRAG, onDrag as EventListener);
@@ -348,6 +396,15 @@ function canvasBoxArea(annotation: Any, toCanvas: (w: Vec3) => Vec2): number {
 }
 
 /**
+ * 画像の外の文字入力欄・選択欄に残った焦点を外す。画像側の処理が mousedown の既定動作を止めるので、
+ * 画像を押しても焦点が移らず、Delete などのキー操作が入力欄に取られたままになる。
+ */
+export function releaseOutsideFocus(element: HTMLElement): void {
+  const active = document.activeElement as HTMLElement | null;
+  if (active && !element.contains(active) && isTextEntryTarget(active)) active.blur();
+}
+
+/**
  * ビューポートの element に、選択まわりの押下の扱いを付ける。戻り値で外す。
  *
  * <ul>
@@ -362,6 +419,7 @@ function canvasBoxArea(annotation: Any, toCanvas: (w: Vec3) => Vec2): number {
  */
 export function installSelectionGestures(element: HTMLDivElement): () => void {
   const onDown = (e: MouseEvent) => {
+    releaseOutsideFocus(element);
     selectionAtPress = currentSelection();
     if (e.button !== 0 || !(e.ctrlKey || e.metaKey)) return;
     const vp = getEnabledElement(element)?.viewport as Any;
@@ -409,7 +467,10 @@ export function toggleRoiSelection(uid: string): void {
 export function selectRois(uids: readonly string[]): void {
   try {
     for (const u of csAnnotation.selection.getAnnotationsSelected() ?? []) {
-      if (!uids.includes(u)) csAnnotation.selection.setAnnotationSelected(u, false);
+      if (uids.includes(u)) continue;
+      // 消えた注釈の uid が選択集合に残ることがある（上流は削除時に外さず、外そうとすると例外になる）。
+      // 1 件の失敗で以降の選択まで止めない。
+      try { csAnnotation.selection.setAnnotationSelected(u, false); } catch { /* 残骸は無視 */ }
     }
     for (const u of uids) {
       if (csAnnotation.state.getAnnotation(u)) csAnnotation.selection.setAnnotationSelected(u, true, true);
@@ -426,7 +487,10 @@ export function deselectAllRois(): void {
   try {
     const selected = csAnnotation.selection.getAnnotationsSelected() ?? [];
     if (selected.length === 0) return;
-    for (const uid of selected) csAnnotation.selection.setAnnotationSelected(uid, false);
+    // 消えた注釈の uid が残っていると外すときに例外になる。1 件の失敗で残りを止めない。
+    for (const uid of [...selected]) {
+      try { csAnnotation.selection.setAnnotationSelected(uid, false); } catch { /* 残骸は無視 */ }
+    }
     const ids = (getRenderingEngines() ?? []).flatMap((re) => re.getViewports().map((v) => v.id));
     triggerAnnotationRenderForViewportIds(ids);
   } catch {

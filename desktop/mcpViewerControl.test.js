@@ -183,3 +183,36 @@ test("control(write): 逆操作の履歴に入れてよいのは表示の 11 種
   await c.run("a", { kind: "undo" });
   assert.deepEqual(bad.calls.map((x) => x.cmd.id), ["removeAssistantRoi", "flipH"]);
 });
+
+test("control: 輪郭化は件数の数値だけを返し、確認には事前検査の値を渡す。取り消しは undoMaskContours を再実行する", async () => {
+  const info = { name: "SECRET NAME", slices: 3 };
+  const seen = [];
+  const calls = [];
+  const relay = async (sid, cmd, opts = {}) => {
+    calls.push(cmd);
+    if (cmd.id !== "maskToContour") return { ok: true };
+    if (!(await opts.confirm(cmd.id, info))) return { ok: false, error: "declined" };
+    return { ok: true, inverse: [{ id: "undoMaskContours", params: { token: "u1" } }], result: { created: 5, slices: 3, holes: 1, failed: 0, name: "SECRET NAME", extra: "x" } };
+  };
+  const c = createViewerControl({ relay });
+  const r = await c.run("a", act("maskToContour", { mask: "m1" }), { allowEdit: true, confirm: async (...a) => { seen.push(a); return true; } });
+  assert.deepEqual(r, { ok: true, control: { applied: "maskToContour", undoDepth: 1, created: 5, slices: 3, holes: 1, failed: 0 } });
+  assert.deepEqual(seen, [["maskToContour", { mask: "m1" }, info]]);
+  assert.deepEqual(await c.run("a", { kind: "undo" }), { ok: true, control: { undone: true, undoDepth: 0 } });
+  assert.deepEqual(calls.at(-1), { kind: "action", id: "undoMaskContours", params: { token: "u1" } });
+  for (const e of ["mask-not-found", "mask-ambiguous", "mask-empty", "roi-thick-slab"]) assert.equal(safeError(e), e);
+});
+
+test("3D の切り取り: 数値だけを返し、失敗の符号は許可リストに丸め、連打は止める", async () => {
+  let answer = { ok: true, data: { cuts: 1, removedVoxels: 5, removedMl: 0.01, removedNow: 5, seriesDescription: "x" } };
+  const sent = [];
+  const c = createViewerControl({ relay: async (_sid, cmd) => (sent.push(cmd), answer) });
+  assert.deepEqual(await c.run3d("a", { kind: "cut3d", params: { axis: "SI" } }), { ok: true, control: { cuts: 1, removedVoxels: 5, removedMl: 0.01, removedNow: 5 } });
+  assert.deepEqual(sent, [{ kind: "cut3d", params: { axis: "SI" } }]);
+  answer = { ok: false, error: "no-volume" };
+  assert.deepEqual(await c.run3d("a", { kind: "undo3d" }), { ok: false, error: "no-volume" });
+  answer = { ok: false, error: "TypeError: secret" };
+  assert.deepEqual(await c.run3d("a", { kind: "reset3d" }), { ok: false, error: "viewer-failed" });
+  for (let i = 0; i < RATE.max; i++) await c.run3d("b", { kind: "reset3d" });
+  assert.deepEqual(await c.run3d("b", { kind: "reset3d" }), { ok: false, error: "rate-limited" });
+});

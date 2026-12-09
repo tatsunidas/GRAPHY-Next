@@ -15,9 +15,20 @@
  * 通常の操作の流れで必ず記録される。
  */
 let focused: string | null = null;
+const listeners = new Set<() => void>();
 
 export function noteFocusedTile(tileId: string | undefined): void {
-  if (tileId) focused = tileId;
+  if (!tileId || tileId === focused) return;
+  focused = tileId;
+  for (const l of [...listeners]) l();
+}
+
+/** 左パネルのサムネイル枠など、「いま操作中のタイル」の変化を表示へ反映する側が購読する。 */
+export function subscribeFocusedTile(l: () => void): () => void {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
 }
 
 export function getFocusedTile(): string | null {

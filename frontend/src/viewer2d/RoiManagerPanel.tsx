@@ -18,10 +18,13 @@ import {
   annotation as csAnnotation,
   segmentation as csSeg,
   Enums as csToolsEnums,
+  utilities as csToolsUtilities,
 } from "@cornerstonejs/tools";
 import { ENGINE_ID } from "../viewer/Viewer2D";
-import { formatScope, getRoiMaskMeta, setRoiMaskMeta, deleteRoiMaskMeta, subscribeRoiMaskStore, getSegEditTarget, getMaskSegments } from "../viewer/roiMaskStore";
-import { createNewMask, activateMask, getLastSegViewport, getSegmentVisible, setSegmentVisible, removeMaskSegment } from "../viewer/segmentation";
+import { formatScope, getRoiMaskMeta, setRoiMaskMeta, subscribeRoiMaskStore, getSegEditTarget, getMaskSegments, isEditOff, setEditOff } from "../viewer/roiMaskStore";
+import { spansPatients } from "../viewer/roiInteriorGrab";
+import { removeRois } from "../viewer/roiDelete";
+import { activateMask, getSegmentVisible, setSegmentVisible, removeMaskSegment } from "../viewer/segmentation";
 import { fetchSettings } from "../settings/settingsApi";
 import { exportMaskAsSeg } from "../viewer/segExport";
 import { canConvertMeasureToRoi } from "../viewer/measureToRoi";
@@ -31,17 +34,29 @@ import { importSegForCurrentView } from "../viewer/segImport";
 import { LoadingSpinner } from "../viewer/LoadingSpinner";
 import { emitToast } from "../viewer/toast";
 import { isRoiLocked, setRoiLocked } from "../viewer/roiLock";
+import { planDelete, sameNameRows } from "../viewer/roiBulkDelete";
+import { RoiBulkBar } from "./RoiBulkBar";
+import { RoiRenameDialog } from "./RoiRenameDialog";
+import { planRename } from "../viewer/roiRename";
+import { ToolIcon } from "../icons/ToolIcon";
+import { TOOL_IDS } from "../viewer/toolIds";
 import { emitSeriesRefresh } from "../viewer/viewerRefresh";
+import { exportRoisAsGsps } from "../viewer/gspsExport";
 import { emitDbChanged } from "../dbEvents";
 import { combineRois, splitMask, roiToMask, withTempMask, isAreaRoi, resolveRoiStack, type BoolOp, type RoiOperand, type SplitConnectivity } from "../viewer/roiBooleanOps";
+import { MorphologyDialog } from "./MorphologyDialog";
+import { MaskReplaceDialog } from "./MaskReplaceDialog";
+import type { MaskReplaceContext, ReplaceRoi } from "../viewer/maskReplaceSource";
+import type { MorphOperand } from "../viewer/roiMorphology";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
-import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow, type SphereRoiRow } from "../viewer/roiRows";
-import { sphereFromCircleRoi, createSphere3DFromCircleRoi, bakeSphere3D, splitMaskToSlices, maskVolumeStats, type MaskVolumeStats } from "../viewer/roi3d";
+import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow } from "../viewer/roiRows";
+import { sphereFromCircleRoi, createSphere3DFromCircleRoi, bakeSphere3D, splitMaskToSlices, maskVolumeStats, maskSliceSummary, type MaskVolumeStats, type MaskSliceSummary } from "../viewer/roi3d";
+import { revealNearestPainted, stepToPainted } from "../viewer/maskReveal";
 import { listSpheres3D, updateSphere3D, deleteSphere3D, subscribeSphere3D, type Sphere3D } from "../viewer/sphere3dStore";
 import { annotationsToImageJDtos } from "../viewer/imagejExport";
 import { importImageJDtos } from "../viewer/imagejImport";
 import { exportImageJRoiSet, importImageJRoiSet } from "../api";
-import { saveRoiNow, scheduleRoiSave, subscribeRoiSave } from "../viewer/roiSaveStore";
+import { saveRoiNow, subscribeRoiSave } from "../viewer/roiSaveStore";
 import { RoiMetaEditDialog } from "./RoiMetaEditDialog";
 import { SyncedNameInput } from "./SyncedNameInput";
 import { RoiStatsDialog, type RoiStatsTarget } from "./RoiStatsDialog";
@@ -52,13 +67,29 @@ import { NumField } from "./WandDialog";
 import { formatNumber, valueUnitLabel } from "../viewer/roiStatsText";
 import { meanTimesVolumeLabelKey } from "../viewer/maskStatsCore";
 import { EyeIcon } from "./EyeIcon";
+import { MaskToContourButton } from "./MaskToContourButton";
+import type { MaskReplaceContextResult, MaskToContoursResult } from "../viewer/viewerCommands";
+import { FillToggle } from "./FillToggle";
+import { installRoiFill, roiFillOpacity } from "../viewer/roiFill";
 import { foldKey, toggleFold, type FoldList } from "./roiFold";
 
 const LABELMAP = csToolsEnums.SegmentationRepresentations.Labelmap;
 
-/** 全ビューポートを再描画（スタイル変更の即時反映）。 */
+/**
+ * 全ビューポートを再描画（スタイル変更の即時反映）。画像の再描画だけでは、図形 ROI（SVG の層）と塗り ROI の見た目は
+ * 変わらない（スタイルの書き込みは再描画を起こさない）ので、注釈と塗りの再描画も指示する。
+ */
 function renderAll(): void {
-  try { getRenderingEngine(ENGINE_ID)?.render(); } catch { /* ignore */ }
+  try {
+    const engine = getRenderingEngine(ENGINE_ID);
+    if (!engine) return;
+    engine.render();
+    const ids = engine.getViewports().map((v) => v.id);
+    csToolsUtilities.triggerAnnotationRenderForViewportIds(ids);
+    for (const id of ids) csToolsUtilities.segmentation.triggerSegmentationRender(id);
+  } catch {
+    /* ignore */
+  }
 }
 
 /** #rrggbb → "rgb(r,g,b)"。 */
@@ -105,6 +136,9 @@ export function RoiManagerPanel({
   mode,
   onRevealRoi,
   onDuplicateRoi,
+  onTransferRoi,
+  onMaskToContour,
+  onMaskReplaceContext,
   onCopyRoi,
   onConvertToRoi,
   onClose,
@@ -123,6 +157,12 @@ export function RoiManagerPanel({
   onRevealRoi?: (roiUid: string) => void;
   /** ROI を複製する（貼り付け先は現在表示中のスライス）。 */
   onDuplicateRoi?: (roiUid: string) => void;
+  /** ROI を別シリーズへ（患者座標で）写す。 */
+  onTransferRoi?: (roiUid: string) => void;
+  /** 塗りの ROI を輪郭にする。その塗りを表示しているタイルが無ければ null。 */
+  onMaskToContour?: (maskId: string, segIndex: number, name: string) => MaskToContoursResult | null;
+  /** 画素置換の対象になる表示中のスタックを、ROI を持つタイルに問い合わせる。 */
+  onMaskReplaceContext?: (operands: RoiOperand[]) => MaskReplaceContextResult;
   /** ROI をコピーする（貼り付けは対象タイルを選んでから）。 */
   onCopyRoi?: (roiUid: string) => void;
   /** 計測（Length / Probe）を ROI に変える。 */
@@ -134,6 +174,7 @@ export function RoiManagerPanel({
   const fusionMeasure = useFusionMeasure();
   const [model, setModel] = useState<RoiPanelModel>({ rois: [], measures: [] });
   const [editId, setEditId] = useState<string | null>(null);
+  const [renameOpen, setRenameOpen] = useState(false);
   // 計測結果ダイアログ。null=閉。{focus} は開いた直後に詳細を出す ROI（ヘッダから開くと未指定）。
   // section は一覧の見出し（患者 `p:<患者>` / シリーズ `s:<患者>|<シリーズ>`）。指定があればその見出し配下の ROI だけを集計する。
   const [statsOpen, setStatsOpen] = useState<{ focus?: string; section?: string } | null>(null);
@@ -167,6 +208,7 @@ export function RoiManagerPanel({
   const [spheres, setSpheres] = useState<Sphere3D[]>([]);
   // Split の 3D 連結性（6=面/18=面+辺/26=全て）。既定 26＝斜め接続もつなぎ過分割を抑える。
   const [splitConn, setSplitConn] = useState<SplitConnectivity>(26);
+  const [morph, setMorph] = useState<{ operands: MorphOperand[]; locked: boolean; name: string; viewportIds: string[] } | null>(null);
   // マスク行の初期値（環境設定 viewer.maskFillOpacity / maskOutlineWidth に追従）。
   const [maskDefaults, setMaskDefaults] = useState({ fillOpacity: 0.5, outlineWidth: 1 });
   useEffect(() => {
@@ -286,11 +328,7 @@ export function RoiManagerPanel({
   const deleteRoi = (uid: string) => {
     if (isRoiLocked(uid)) return;
     // 全患者表示では、消す ROI の持ち主の患者へ保存を予約する（フォーカス患者とは限らない）。
-    const owner = getRoiMaskMeta(uid)?.patientKey || activePatientKey;
-    try { csAnnotation.state.removeAnnotation(uid); } catch { /* ignore */ }
-    deleteRoiMaskMeta(uid);
-    // 削除も保存対象。イベント購読でも拾えるが、経路ごとの発火差に依存しないよう明示的に予約する。
-    scheduleRoiSave(owner);
+    removeRois([uid], activePatientKey);
     refresh();
   };
   // マスク色: そのセグメンテーションを表示中の全ビューポートで、対象 segment の色を変更。
@@ -353,14 +391,7 @@ export function RoiManagerPanel({
   };
 
   // ── アクティブ編集対象（D2: モードレス）──
-  // 「＋新規 ROI（塗り）」= 直近でセグメンテーションツールを使ったタイルに新規マスク（segment 1）を作成しアクティブ化。
-  const addNewPainted = async () => {
-    const vp = getLastSegViewport();
-    if (!vp) { window.alert(t("roiMgr.needSegViewport")); return; }
-    setBusy(true);
-    try { await createNewMask(vp.viewportId, vp.imageIds); } finally { setBusy(false); }
-    refresh();
-  };
+  // 新しい塗り ROI は、編集対象が無い状態（筆を切った・まだ 1 つも無い）で塗り始めると作られる。
   const toggleSelect = (id: string) =>
     setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   // 演算結果を表示するビューポート: 選択 ROI を表示中のもの（union）。無ければエンジン全 viewport。
@@ -394,6 +425,37 @@ export function RoiManagerPanel({
   const operands: RoiOperand[] = selectedRows.map((r) =>
     r.rowKind === "painted" ? { kind: "painted", maskId: r.maskId, segIndex: segFilterOf(r) } : { kind: "shape", uid: (r as { uid: string }).uid },
   );
+  const [replace, setReplace] = useState<{ context: MaskReplaceContext; rois: ReplaceRoi[] } | null>(null);
+  const canReplace = selectedRows.length > 0 && selectedRows.every((r) => r.rowKind === "painted" || (r.rowKind === "shape" && r.kind === "area"));
+  const openReplace = () => {
+    if (!onMaskReplaceContext) return;
+    const res = onMaskReplaceContext(operands);
+    if (!res.ok) {
+      window.alert(t(`roiMgr.replace.refuse.${res.reason}`));
+      return;
+    }
+    const rois = selectedRows.map((r, i) => ({
+      operand: operands[i],
+      name: r.rowKind === "painted" ? r.name : getRoiMaskMeta((r as { uid: string }).uid)?.label || (r as { tool: string }).tool,
+    }));
+    setReplace({ context: res.context, rois });
+  };
+  // 整形: 画素置換と同じく、塗りと面の図形（開いた線・点・球は不可）を 1 件以上。
+  const openMorph = () => {
+    const shapeUids = selectedRows.flatMap((r) => (r.rowKind === "shape" ? [r.uid] : []));
+    const ids = selectedRows.map((r) => (r.rowKind === "painted" ? r.maskId : (r as { uid: string }).uid));
+    if (spansPatients(ids, (u) => getRoiMaskMeta(u)?.patientKey)) { window.alert(t("roiMgr.morphPatients")); return; }
+    const first = selectedRows[0];
+    setMorph({
+      operands: selectedRows.map((r): MorphOperand =>
+        r.rowKind === "painted"
+          ? { kind: "painted", maskId: r.maskId, segIndex: segFilterOf(r), writeIndex: r.segIndex }
+          : { kind: "shape", uid: (r as { uid: string }).uid }),
+      locked: shapeUids.some((u) => isRoiLocked(u)),
+      name: first.rowKind === "painted" ? first.name : getRoiMaskMeta((first as { uid: string }).uid)?.label || (first as { tool: string }).tool,
+      viewportIds: viewportsForOperands(operands),
+    });
+  };
   // ブール演算（or/and/xor/merge）。merge=OR。選択 2 件以上で実行。形の ROI は一時的にラスタ化して計算し、結果だけを残す。
   const runCombine = async (op: BoolOp) => {
     if (operands.length < 2 || busy) return;
@@ -501,6 +563,30 @@ export function RoiManagerPanel({
       } else window.alert(t("roiMgr.exportRtFail"));
     } catch {
       window.alert(t("roiMgr.exportRtFail"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  // ROI・注釈を DICOM GSPS（PR シリーズ）として保存。全ツール（面・線・点・計測・文字・矢印）が対象。`uids` はその注釈だけ。
+  const runExportGsps = async (uids: string[]) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const out = await exportRoisAsGsps(uids);
+      if (!out) {
+        window.alert(t("roiMgr.exportGspsNone"));
+        return;
+      }
+      emitToast(
+        out.skipped > 0
+          ? t("roiMgr.exportGspsDoneSkipped", { n: out.written, m: out.skipped })
+          : t("roiMgr.exportGspsDone", { n: out.written }),
+      );
+      emitSeriesRefresh();
+      const studyUids = [...new Set(uids.map((u) => getRoiMaskMeta(u)?.scope?.studyUid).filter((v): v is string => !!v))];
+      emitDbChanged({ reason: "series-create", studyUids });
+    } catch {
+      window.alert(t("roiMgr.exportGspsFail"));
     } finally {
       setBusy(false);
     }
@@ -632,12 +718,24 @@ export function RoiManagerPanel({
     try {
       const res = await splitMask(r.maskId, viewportsForOperands(operands), splitConn, segFilterOf(r));
       if (!res) { window.alert(t("roiMgr.opFailed")); return; }
+      // 分割は元を結果に置き換える操作なので、編集モードの入り切りは変えない。
+      const wasOff = isEditOff();
       removeMaskSegment(r.maskId, r.segIndex);
+      setEditOff(wasOff);
       setSelected(new Set());
       activateMask(res);
     } finally {
       setBusy(false);
       refresh();
+    }
+  };
+  // 塗りつぶしの今の状態は、実際のスタイルから読む（行が作り直されてもボタンと画像がずれない）。
+  const maskFilled = (maskId: string, segIndex: number): boolean => {
+    try {
+      const st = csSeg.segmentationStyle.getStyle({ type: LABELMAP, segmentationId: maskId, segmentIndex: segIndex }) as { renderFill?: boolean } | undefined;
+      return st?.renderFill !== false;
+    } catch {
+      return true;
     }
   };
   // 塗りの ROI の不透明度・塗りは segment 単位。輪郭の太さは Cornerstone がマスク単位でしか持てない。
@@ -674,6 +772,9 @@ export function RoiManagerPanel({
   const paintedRows = focusRois.filter((r): r is PaintedRoiRow => r.rowKind === "painted");
   const shapeCount = shapeRows.length;
   // IJ RoiSet に書ける annotation（形の ROI と計測。Length 等は線として書き出せる）。
+  // テキスト注釈（Label・ArrowAnnotate）は計測と別の見出しに出す（統計・→ROI の対象ではない）。
+  const measureOnly = model.measures.filter((m) => m.kind !== "text");
+  const textOnly = model.measures.filter((m) => m.kind === "text");
   const annotationUids = [...shapeRows.map((r) => r.uid), ...model.measures.filter(ofFocus).map((m) => m.uid)];
 
   // 行の**余白**を押したら「この ROI を見せる」。
@@ -688,6 +789,11 @@ export function RoiManagerPanel({
     setFocusedRoi(uid); onRevealRoi?.(uid);
   };
   const renameAnnotation = (uid: string, value: string) => setRoiMaskMeta(uid, { label: value });
+  const renamePainted = (r: PaintedRoiRow, value: string) => {
+    const cur = getRoiMaskMeta(r.maskId)?.segmentLabels ?? {};
+    // segment が 1 つだけなら、✎ 属性編集や SEG 書き出しが見る `label` も同じ名前にそろえる。
+    setRoiMaskMeta(r.maskId, { segmentLabels: { ...cur, [String(r.segIndex)]: value }, ...(r.single ? { label: value } : {}) });
+  };
   const annotationBasics = (r: { uid: string; tool: string; visible: boolean; locked: boolean }) => (
     <>
       <button onClick={(e) => { e.stopPropagation(); toggleRoi(r.uid, !r.visible); }} style={eyeBtn} title={t("roiMgr.visible")} data-testid="roi-row-visible"><EyeIcon open={r.visible} /></button>
@@ -741,14 +847,16 @@ export function RoiManagerPanel({
         <input type="checkbox" checked={selUids.has(r.uid)} onClick={(e) => e.stopPropagation()} onChange={() => toggleRoiSelection(r.uid)} title={t("roiMgr.select")} data-testid="roi-row-select" />
         <span title={t("roiMgr.iconShape")} style={{ color: "#5a6672" }}>{r.kind === "area" ? "▭" : r.kind === "line" ? "╱" : "•"}</span>
         <SyncedNameInput
-          style={name} title={r.tool}
+          style={nameInRow} title={getRoiMaskMeta(r.uid)?.label || r.tool}
           value={getRoiMaskMeta(r.uid)?.label ?? r.tool}
           onClick={(e) => e.stopPropagation()}
           onValueChange={(v) => renameAnnotation(r.uid, v)}
         />
+        <span style={lineBreak} />
         <input type="color" defaultValue="#ffff00" onClick={(e) => e.stopPropagation()} onChange={(e) => setRoiStyle(r.uid, { color: hexToRgb(e.target.value) })} title={t("roiMgr.color")} style={colorInput} />
         <input type="number" min={1} max={10} defaultValue={1} onClick={(e) => e.stopPropagation()} onChange={(e) => setRoiStyle(r.uid, { lineWidth: String(e.target.value) })} title={t("roiMgr.lineWidth")} style={numInput} />
-        <input type="checkbox" onClick={(e) => e.stopPropagation()} onChange={(e) => setRoiStyle(r.uid, { fillOpacity: e.target.checked ? 0.3 : 0 })} title={t("roiMgr.fill")} />
+        {/* 塗れるのは閉じた面だけ（開いた線・点には出さない） */}
+        {r.kind === "area" && <FillToggle value={roiFillOpacity(r.uid) > 0} title={t("roiMgr.fill")} onChange={(on) => { installRoiFill(); setRoiStyle(r.uid, { fillOpacity: on ? 0.3 : 0 }); }} />}
         {r.scope && <button onClick={(e) => { e.stopPropagation(); toggleScopeZ(r.uid); }} style={scopeChip} title={t("roiMgr.scopeToggle")}>{r.scope}</button>}
         {isAreaRoi(r.tool) && <button onClick={(e) => { e.stopPropagation(); runRoiToMask(r.uid); }} disabled={busy} style={editBtn} title={t("roiMgr.toMask")}>▦</button>}
         {r.kind === "area" && (
@@ -773,7 +881,19 @@ export function RoiManagerPanel({
             ⧉
           </button>
         )}
+        {onTransferRoi && (
+          <button
+            onClick={(e) => { e.stopPropagation(); setFocusedRoi(r.uid); onTransferRoi(r.uid); }}
+            disabled={busy}
+            style={editBtn}
+            title={t("roiMgr.transfer")}
+            data-testid="roi-mgr-transfer"
+          >
+            ⇄
+          </button>
+        )}
         {copyButton(r.uid)}
+        {!isDemo && <button onClick={(e) => { e.stopPropagation(); runExportGsps([r.uid]); }} disabled={busy} style={editBtn} title={t("roiMgr.exportGspsOne")} data-testid="roi-row-export-gsps">GSPS ⬇</button>}
         {/circle/i.test(r.tool) && <button onClick={(e) => { e.stopPropagation(); runDefineSphere(r.uid); }} disabled={busy} style={editBtn} title={t("roiMgr.defineSphere")} data-testid="roi-mgr-define-sphere">◎</button>}
         {/circle/i.test(r.tool) && <button onClick={(e) => { e.stopPropagation(); runSphere(r.uid); }} disabled={busy} style={editBtn} title={t("roiMgr.toSphere")}>⬤</button>}
         <button onClick={(e) => { e.stopPropagation(); setStatsOpen({ focus: r.uid }); }} style={editBtn} title={t("roiMgr.statsRoi")}>Σ</button>
@@ -793,12 +913,13 @@ export function RoiManagerPanel({
       data-roi-uid={m.uid}
     >
       {annotationBasics(m)}
-      <input
-        type="text" style={name} title={m.tool}
-        defaultValue={getRoiMaskMeta(m.uid)?.label ?? m.tool}
+      <SyncedNameInput
+        style={nameInRow} title={getRoiMaskMeta(m.uid)?.label || m.tool}
+        value={getRoiMaskMeta(m.uid)?.label ?? m.tool}
         onClick={(e) => e.stopPropagation()}
-        onChange={(e) => renameAnnotation(m.uid, e.target.value)}
+        onValueChange={(v) => renameAnnotation(m.uid, v)}
       />
+      <span style={lineBreak} />
       <input type="color" defaultValue="#ffff00" onClick={(e) => e.stopPropagation()} onChange={(e) => setRoiStyle(m.uid, { color: hexToRgb(e.target.value) })} title={t("roiMgr.color")} style={colorInput} />
       {onDuplicateRoi && (
         <button
@@ -811,7 +932,19 @@ export function RoiManagerPanel({
           ⧉
         </button>
       )}
+      {onTransferRoi && (
+        <button
+          onClick={(e) => { e.stopPropagation(); setFocusedRoi(m.uid); onTransferRoi(m.uid); }}
+          disabled={busy}
+          style={editBtn}
+          title={t("roiMgr.transfer")}
+          data-testid="roi-mgr-transfer"
+        >
+          ⇄
+        </button>
+      )}
       {copyButton(m.uid)}
+      {!isDemo && <button onClick={(e) => { e.stopPropagation(); runExportGsps([m.uid]); }} disabled={busy} style={editBtn} title={t("roiMgr.exportGspsOne")} data-testid="roi-row-export-gsps">GSPS ⬇</button>}
       {onConvertToRoi && canConvertMeasureToRoi(m.tool) && (
         <button
           onClick={(e) => { e.stopPropagation(); setFocusedRoi(m.uid); onConvertToRoi(m.uid); }}
@@ -835,18 +968,18 @@ export function RoiManagerPanel({
     const isActive = target.segmentationId === r.maskId && target.segmentIndex === r.segIndex;
     const col = segColorHex(r.maskId, r.segIndex);
     const st = stats[r.key];
-    const rename = (value: string) => {
-      const cur = getRoiMaskMeta(r.maskId)?.segmentLabels ?? {};
-      // segment が 1 つだけなら、✎ 属性編集や SEG 書き出しが見る `label` も同じ名前にそろえる。
-      setRoiMaskMeta(r.maskId, { segmentLabels: { ...cur, [String(r.segIndex)]: value }, ...(r.single ? { label: value } : {}) });
-    };
+    const rename = (value: string) => renamePainted(r, value);
     return (
       <div
         key={r.key}
         style={isActive ? activeMaskBox : undefined}
         onClick={(e) => {
           if ((e.target as HTMLElement).closest("button,input,select")) return;
-          activateMask(r.maskId, r.segIndex); refresh();
+          // 編集モードを切っている間の行クリックは、スライスへの移動だけ（筆でだけ戻す）。
+          if (!isEditOff()) activateMask(r.maskId, r.segIndex);
+          refresh();
+          const sum = maskSliceSummary(r.maskId, r.segIndex);
+          if (sum) revealNearestPainted(r.maskId, sum);
         }}
         data-testid="roi-row"
         data-kind="painted"
@@ -855,7 +988,21 @@ export function RoiManagerPanel({
         data-seg-index={r.segIndex}
       >
         <div style={row}>
-          <input type="radio" name="graphy-active-mask" checked={isActive} onChange={() => { activateMask(r.maskId, r.segIndex); refresh(); }} title={t("roiMgr.activeMask")} />
+          {/* 編集対象（ブラシ・Wand の塗り先）。全体で多くても 1 つ。点いている筆をもう一度押すと消える。 */}
+          <button
+            type="button" style={isActive ? brushRadioOn : brushRadio} title={t("roiMgr.activeMask")} aria-label={t("roiMgr.activeMask")}
+            aria-pressed={isActive} data-testid="roi-active-brush" data-active={isActive ? "1" : "0"}
+            onClick={() => {
+              if (isActive) setEditOff(true);
+              else {
+                setEditOff(false);
+                activateMask(r.maskId, r.segIndex);
+              }
+              refresh();
+            }}
+          >
+            <ToolIcon id={TOOL_IDS.brush} size={14} style={isActive ? { filter: "invert(1) brightness(2)" } : { opacity: 0.55 }} />
+          </button>
           <button
             onClick={() => { setSegmentVisible(r.maskId, r.segIndex, !r.visible); renderAll(); refresh(); }}
             style={eyeBtn} title={t("roiMgr.visible")} data-testid="roi-row-visible"
@@ -871,6 +1018,7 @@ export function RoiManagerPanel({
           />
           <button onClick={() => deletePainted(r)} style={delBtn} title={t("common.delete")} data-testid="roi-row-delete">🗑</button>
         </div>
+        <PaintedSummary maskId={r.maskId} segIndex={r.segIndex} />
         <div style={row}>
           <input type="color" value={col ?? "#ff0000"} onChange={(e) => { setMaskColor(r.maskId, e.target.value, r.segIndex); refresh(); }} title={t("roiMgr.color")} style={colorInput} />
           <input
@@ -879,7 +1027,7 @@ export function RoiManagerPanel({
             style={{ width: 56 }} title={t("roiMgr.opacity")}
           />
           <input type="number" min={0} max={10} defaultValue={maskDefaults.outlineWidth} onChange={(e) => setMaskOutline(r.maskId, Number(e.target.value))} title={t("roiMgr.lineWidth")} style={numInput} />
-          <input type="checkbox" defaultChecked onChange={(e) => setSegmentStyle(r.maskId, r.segIndex, { renderFill: e.target.checked })} title={t("roiMgr.fill")} />
+          <FillToggle value={maskFilled(r.maskId, r.segIndex)} title={t("roiMgr.fill")} onChange={(on) => setSegmentStyle(r.maskId, r.segIndex, { renderFill: on })} />
           {/* 範囲は中身（塗ったスライス）で決まる。メタを書き換えても中身は変わらないので押せない表示にする */}
           {r.scope && <span style={scopeChipStatic} title={t("roiMgr.scopeToggleMask")} data-testid="mask-scope">{r.scope}</span>}
         </div>
@@ -887,6 +1035,13 @@ export function RoiManagerPanel({
           <button onClick={() => runStats(r)} data-testid="mask-stats-run" style={editBtn} title={t("roiMgr.stats")}>Σ³</button>
           <button onClick={() => setStatsOpen({ focus: r.key })} data-testid="mask-stats-dialog" style={editBtn} title={t("roiMgr.statsMask")}>Σ</button>
           <button onClick={() => runSplitToSlices(r)} disabled={busy} style={editBtn} title={t("roiMgr.toSlices")}>⬚</button>
+          {onMaskToContour && (
+            <MaskToContourButton
+              title={t("roiMgr.toContour")} disabled={busy} style={editBtn}
+              convert={() => onMaskToContour(r.maskId, r.segIndex, r.name)}
+              hideSource={() => { setSegmentVisible(r.maskId, r.segIndex, false); renderAll(); refresh(); }}
+            />
+          )}
           {/* SEG書き出しは毎晩の自動リストアで確実に消えるため、他の持ち出し系と異なりデモでも許可
              （backend DemoModeFilter・fw/web-demo-hosting.md 参照）。マスク全体（同じマスクの ROI すべて）を書く。 */}
           <button onClick={() => runExportSeg(r.maskId)} disabled={busy} style={editBtn} title={mode === "standalone" ? t("roiMgr.exportSegStandalone") : t("roiMgr.exportSeg")}>SEG ⬇</button>
@@ -937,7 +1092,7 @@ export function RoiManagerPanel({
         <button onClick={() => updateSphere3D(s.id, { visible: !s.visible })} style={eyeBtn} title={t("roiMgr.visible")} data-testid="roi-row-visible"><EyeIcon open={s.visible} /></button>
         <input type="checkbox" checked={selected.has(s.id)} onChange={() => toggleSelect(s.id)} title={t("roiMgr.select")} data-testid="roi-row-select" />
         <span title={t("roiMgr.iconSphere")} style={{ color: s.color }}>◍</span>
-        <input type="text" style={name} defaultValue={s.label ?? "Sphere"} onChange={(e) => updateSphere3D(s.id, { label: e.target.value })} />
+        <SyncedNameInput style={name} value={s.label ?? "Sphere"} onValueChange={(v) => updateSphere3D(s.id, { label: v })} />
         <input type="color" defaultValue={s.color} onChange={(e) => updateSphere3D(s.id, { color: e.target.value })} title={t("roiMgr.color")} style={colorInput} />
         <input type="number" min={0.1} step={0.5} defaultValue={Number(s.radiusMm.toFixed(1))} onChange={(e) => { const v = Number(e.target.value); if (v > 0) updateSphere3D(s.id, { radiusMm: v }); }} title={t("roiMgr.radiusMm")} style={numInput} data-testid="sphere-radius" />
         <span style={{ color: "#9aa6b2", fontSize: 10 }}>mm</span>
@@ -1022,24 +1177,80 @@ export function RoiManagerPanel({
     selectRois(groupAnnUids(gid));
     setSelected(new Set(g.rois.filter((r) => r.rowKind !== "shape").map((r) => r.key)));
   };
-  const deleteGroup = (gid: string, name: string) => {
-    const g = groupRowsOf(gid);
-    const uids = groupAnnUids(gid).filter((u) => !isRoiLocked(u));
-    const painted = g.rois.filter((r): r is PaintedRoiRow => r.rowKind === "painted");
-    const sphereRows = g.rois.filter((r): r is SphereRoiRow => r.rowKind === "sphere");
-    const n = uids.length + painted.length + sphereRows.length;
-    if (n === 0) return;
-    if (!window.confirm(t("roiMgr.group.deleteConfirm", { name, n }))) return;
-    const owners = new Set(uids.map((u) => getRoiMaskMeta(u)?.patientKey || activePatientKey));
-    for (const u of uids) {
-      try { csAnnotation.state.removeAnnotation(u); } catch { /* ignore */ }
-      deleteRoiMaskMeta(u);
+  // 一括削除の共通部分（グループ・選択・見出し）。ロック中の形の ROI・計測は残し、塗り ROI・球はロックの対象外。
+  const deleteRows = (rois: RoiRow[], measures: MeasureRow[], confirmText: (n: number) => string) => {
+    const plan = planDelete(rois, measures, isRoiLocked);
+    if (plan.total === 0) {
+      if (plan.keptLocked > 0) emitToast(t("roi.keptLocked", { n: plan.keptLocked }));
+      return;
     }
-    for (const r of painted) removeMaskSegment(r.maskId, r.segIndex);
-    for (const r of sphereRows) deleteSphere3D(r.id);
-    for (const pk of owners) scheduleRoiSave(pk);
+    const lockedNote = plan.keptLocked > 0 ? ` ${t("roiMgr.bulk.lockedKept", { n: plan.keptLocked })}` : "";
+    if (!window.confirm(confirmText(plan.total) + lockedNote)) return;
+    removeRois(plan.annUids, activePatientKey);
+    for (const r of plan.painted) removeMaskSegment(r.maskId, r.segIndex);
+    for (const r of plan.spheres) deleteSphere3D(r.id);
+    const gone = new Set([...plan.painted.map((r) => r.key), ...plan.spheres.map((r) => r.key)]);
+    if (gone.size > 0) setSelected((s) => new Set([...s].filter((k) => !gone.has(k))));
+    if (plan.keptLocked > 0) emitToast(t("roi.keptLocked", { n: plan.keptLocked }));
     renderAll();
     refresh();
+  };
+  const deleteGroup = (gid: string, name: string) => {
+    const g = groupRowsOf(gid);
+    deleteRows(g.rois, g.measures, (n) => t("roiMgr.group.deleteConfirm", { name, n }));
+  };
+  // 一括操作の対象: 形の ROI・計測は画像上・行のチェックで選んだ注釈、塗り ROI・球は行のチェック。
+  const bulkSelected = (): { rois: RoiRow[]; measures: MeasureRow[] } => ({
+    rois: model.rois.filter((r) => (r.rowKind === "shape" ? selUids.has(r.uid) : selected.has(r.key))),
+    measures: model.measures.filter((m) => selUids.has(m.uid)),
+  });
+  const bulkCount = (() => { const b = bulkSelected(); return b.rois.length + b.measures.length; })();
+  const deleteSelectedRows = () => {
+    const b = bulkSelected();
+    const uids = [...b.rois.map((r) => (r.rowKind === "shape" ? r.uid : r.rowKind === "painted" ? r.maskId : "")), ...b.measures.map((m) => m.uid)];
+    if (spansPatients(uids, (u) => getRoiMaskMeta(u)?.patientKey)) { emitToast(t("roi.delete.crossPatient")); return; }
+    deleteRows(b.rois, b.measures, (n) => t("roiMgr.bulk.deleteConfirm", { n }));
+  };
+  // 名前の一括変更: 表示順（ROI → 計測）に並べて、行の種類ごとの既存の書き込みへ流す。計測の文字（text）の行も名前を持つので含める。
+  const renameRows = (name: string, numbered: boolean) => {
+    const b = bulkSelected();
+    const targets: Array<{ key: string; row: RoiRow | MeasureRow }> = [
+      ...b.rois.map((r) => ({ key: r.key, row: r as RoiRow | MeasureRow })),
+      ...b.measures.map((m) => ({ key: m.key, row: m as RoiRow | MeasureRow })),
+    ];
+    const plan = planRename(targets, name, numbered);
+    const byKey = new Map(targets.map((x) => [x.key, x.row]));
+    for (const { key, name: nm } of plan) {
+      const r = byKey.get(key)!;
+      if ("rowKind" in r) {
+        if (r.rowKind === "shape") renameAnnotation(r.uid, nm);
+        else if (r.rowKind === "painted") renamePainted(r, nm);
+        else updateSphere3D(r.id, { label: nm });
+      } else renameAnnotation(r.uid, nm);
+    }
+    setRenameOpen(false);
+    refresh();
+    emitToast(t("roiMgr.bulk.renamed", { n: plan.length }));
+  };
+  const rowName = (r: RoiRow | MeasureRow): string =>
+    "rowKind" in r
+      ? r.rowKind === "shape" ? (getRoiMaskMeta(r.uid)?.label ?? r.tool)
+        : r.rowKind === "painted" ? r.name
+          : (spheres.find((x) => x.id === r.id)?.label ?? "Sphere")
+      : (getRoiMaskMeta(r.uid)?.label ?? r.tool);
+  const sameNameBase = (() => {
+    const b = bulkSelected();
+    const all = [...b.rois, ...b.measures.filter((m) => m.kind !== "text")];
+    return all.length === 1 ? all[0] : null;
+  })();
+  const selectSameName = () => {
+    if (!sameNameBase) return;
+    const pool: Array<RoiRow | MeasureRow> = [...model.rois, ...model.measures.filter((m) => m.kind !== "text")];
+    const hit = sameNameRows<RoiRow | MeasureRow>(pool, sameNameBase, rowName);
+    const uids = hit.flatMap((r) => ("rowKind" in r ? (r.rowKind === "shape" ? [r.uid] : []) : [r.uid]));
+    selectRois(uids);
+    setSelected(new Set(hit.flatMap((r) => ("rowKind" in r && r.rowKind !== "shape" ? [r.key] : []))));
+    emitToast(t("roiMgr.bulk.sameNameSelected", { name: rowName(sameNameBase).trim(), n: hit.length }));
   };
   const groupHead = (gid: string, name: string, list: FoldList) => {
     const g = groupRowsOf(gid);
@@ -1111,6 +1322,7 @@ export function RoiManagerPanel({
               <EyeIcon open={anyVisible} />
             </button>
             <button onClick={() => setStatsOpen({ section: sec })} style={editBtn} title={t("roiMgr.sectionStats")} data-testid="roi-section-stats">Σ</button>
+            <button onClick={() => deleteRows(rois, measures, (c) => t("roiMgr.bulk.sectionDeleteConfirm", { name: title, n: c }))} style={delBtn} title={t("roiMgr.bulk.sectionDelete")} data-testid="roi-section-delete">🗑</button>
           </>
         )}
       </div>
@@ -1210,10 +1422,11 @@ export function RoiManagerPanel({
         )}
         {!isDemo && annotationUids.length > 0 && <button onClick={runExportRois} disabled={busy} style={opBtn} title={t("roiMgr.exportIJ")}>IJ ⬇</button>}
         {!isDemo && shapeCount + paintedRows.length > 0 && <button onClick={() => runExportRtStruct()} disabled={busy} style={opBtn} title={t("roiMgr.exportRt")} data-testid="roi-mgr-export-rt">RT ⬇</button>}
+        {!isDemo && annotationUids.length > 0 && <button onClick={() => runExportGsps(annotationUids)} disabled={busy} style={opBtn} title={t("roiMgr.exportGsps")} data-testid="roi-mgr-export-gsps">GSPS ⬇</button>}
       </div>
       <div style={{ ...row, justifyContent: "flex-start" }}>
-        <button onClick={addNewPainted} disabled={busy} style={editBtn} title={t("roiMgr.newMask")} data-testid="roi-new-painted">＋{t("roiMgr.newMaskShort")}</button>
         <button onClick={makeGroup} disabled={selectedMembers.length < 2} style={editBtn} title={t("roiMgr.group.make")} data-testid="roi-group-make">🗂 {t("roiMgr.groupPrefix")} ({selectedMembers.length})</button>
+        <RoiBulkBar selectedCount={bulkCount} canSelectSameName={sameNameBase !== null} onSelectSameName={selectSameName} onDeleteSelected={deleteSelectedRows} onRenameSelected={() => setRenameOpen(true)} />
       </div>
       {model.rois.length === 0 && <div style={empty}>{t("roiMgr.empty")}</div>}
       {renderGrouped<RoiRow>(
@@ -1235,6 +1448,14 @@ export function RoiManagerPanel({
           <button onClick={() => runCombine("and")} disabled={busy || operands.length < 2} style={opBtn} title={t("roiMgr.opAnd")}>AND</button>
           <button onClick={() => runCombine("xor")} disabled={busy || operands.length < 2} style={opBtn} title={t("roiMgr.opXor")}>XOR</button>
           <button onClick={runSplit} disabled={busy || operands.length !== 1 || operands[0].kind !== "painted"} style={opBtn} title={t("roiMgr.opSplit")}>{t("roiMgr.split")}</button>
+          <button
+            onClick={openMorph}
+            disabled={busy || !canReplace}
+            style={opBtn} title={t("roiMgr.opMorph")} data-testid="roi-mgr-morph"
+          >{t("roiMgr.morph")}</button>
+          {!isDemo && onMaskReplaceContext && (
+            <button onClick={openReplace} disabled={busy || !canReplace} style={opBtn} title={t("roiMgr.replace.hint")} data-testid="roi-mgr-replace">{t("roiMgr.replace.button")}</button>
+          )}
           <select value={splitConn} onChange={(e) => setSplitConn(Number(e.target.value) as SplitConnectivity)} title={t("roiMgr.splitConn")} style={{ ...opBtn, padding: "2px 4px" }}>
             <option value={26}>26</option>
             <option value={18}>18</option>
@@ -1243,11 +1464,34 @@ export function RoiManagerPanel({
         </div>
       )}
 
-      <div style={section} title={t("roiMgr.measuresNote")}>{t("roiMgr.measures")} ({model.measures.length})</div>
-      {model.measures.length === 0 && <div style={empty}>{t("roiMgr.empty")}</div>}
-      {renderGrouped<MeasureRow>(model.measures, renderMeasureRow, () => [], (ms) => ms, "meas")}
+      {replace && <MaskReplaceDialog {...replace} onClose={() => setReplace(null)} />}
+      {morph && (
+        <MorphologyDialog
+          {...morph}
+          onDone={(segId) => {
+            const only = morph.operands.length === 1 ? morph.operands[0] : null;
+            if (only?.kind !== "painted" || only.maskId !== segId) {
+              setSelected(new Set());
+              activateMask(segId);
+            }
+            refresh();
+          }}
+          onClose={() => setMorph(null)}
+        />
+      )}
+
+      <div style={section} title={t("roiMgr.measuresNote")}>{t("roiMgr.measures")} ({measureOnly.length})</div>
+      {measureOnly.length === 0 && <div style={empty}>{t("roiMgr.empty")}</div>}
+      {renderGrouped<MeasureRow>(measureOnly, renderMeasureRow, () => [], (ms) => ms, "meas")}
+      {textOnly.length > 0 && (
+        <>
+          <div style={section} data-testid="roi-text-section">{t("roiMgr.texts")} ({textOnly.length})</div>
+          {renderGrouped<MeasureRow>(textOnly, renderMeasureRow, () => [], (ms) => ms, "text")}
+        </>
+      )}
 
       <div style={note}>{t("roiMgr.m1note")}</div>
+      {renameOpen && <RoiRenameDialog count={bulkCount} onApply={renameRows} onClose={() => setRenameOpen(false)} />}
       {editId && <RoiMetaEditDialog itemId={editId} onClose={() => { setEditId(null); refresh(); }} />}
       {statsOpen && (
         <RoiStatsDialog
@@ -1301,6 +1545,8 @@ const name: React.CSSProperties = {
 // マスク行では名前だけ幅いっぱいの専用行にする（flexBasis 指定で強制的に単独行にする）。
 // 塗りの行: 名前は 1 行目の残り幅に収め、🗑 を同じ行の右端に置く。
 const nameInRow: React.CSSProperties = { ...name, minWidth: 80 };
+// 形の ROI・計測の行: 名前の後で折り返し、色・ボタン群を 2 行目に回す。
+const lineBreak: React.CSSProperties = { flexBasis: "100%", height: 0 };
 const delBtn: React.CSSProperties = { border: "1px solid #e3c2c2", borderRadius: 5, background: "#fff", cursor: "pointer", fontSize: 12, padding: "1px 6px" };
 const editBtn: React.CSSProperties = { border: "1px solid #cdd5de", borderRadius: 5, background: "#fff", cursor: "pointer", fontSize: 12, padding: "1px 6px" };
 const eyeBtn: React.CSSProperties = { border: "none", background: "transparent", cursor: "pointer", fontSize: 13, padding: 0, lineHeight: 1 };
@@ -1321,4 +1567,48 @@ const note: React.CSSProperties = { marginTop: "auto", padding: 8, color: "#9aa6
 // アクティブ編集対象（D2）のハイライト。
 const activeMaskBox: React.CSSProperties = { background: "#eef7ff", borderLeft: "3px solid #2b8aef" };
 // 一覧で選んでいる ROI の行。マスクのアクティブ表示と同じ見た目に揃える（別の意味に見せない）。
+/**
+ * 塗り ROI の要約行。塗り ROI はシリーズ全体の 3D マスクなので、「いくつのスライスに塗ってあるか・体積」を常に見せ、
+ * ◀ ▶ で前後の塗ったスライスへ移れるようにする。塗るたびに計算し直す（400ms 待って 1 回にまとめる）。
+ */
+function PaintedSummary({ maskId, segIndex }: { maskId: string; segIndex: number }) {
+  const { t } = useI18n();
+  const [sum, setSum] = useState<MaskSliceSummary | null>(null);
+  useEffect(() => {
+    let timer: number | undefined;
+    const compute = () => setSum(maskSliceSummary(maskId, segIndex));
+    compute();
+    const ev = csToolsEnums.Events.SEGMENTATION_DATA_MODIFIED;
+    const onData = (e: Event) => {
+      const id = (e as CustomEvent<{ segmentationId?: string }>).detail?.segmentationId;
+      if (id && id !== maskId) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(compute, 400);
+    };
+    if (ev) eventTarget.addEventListener(ev, onData);
+    return () => {
+      window.clearTimeout(timer);
+      if (ev) eventTarget.removeEventListener(ev, onData);
+    };
+  }, [maskId, segIndex]);
+  const n = sum?.paintedZ.length ?? 0;
+  const vol = sum?.volumeMm3 === undefined ? "—" : `${(sum.volumeMm3 / 1000).toFixed(2)} mL`;
+  const step = (dir: -1 | 1) => {
+    const fresh = maskSliceSummary(maskId, segIndex);
+    if (fresh) stepToPainted(maskId, fresh, dir);
+  };
+  return (
+    <div style={{ ...row, fontSize: 11, color: "#5a6672" }} data-testid="mask-summary" data-slices={n}>
+      <span>{n === 0 ? t("roiMgr.unpainted") : t("roiMgr.maskSummary", { n, vol })}</span>
+      <button style={editBtn} disabled={n === 0} onClick={(e) => { e.stopPropagation(); step(-1); }} title={t("roiMgr.prevPaintedSlice")} data-testid="mask-slice-prev">◀</button>
+      <button style={editBtn} disabled={n === 0} onClick={(e) => { e.stopPropagation(); step(1); }} title={t("roiMgr.nextPaintedSlice")} data-testid="mask-slice-next">▶</button>
+    </div>
+  );
+}
+
+const brushRadio: React.CSSProperties = {
+  position: "relative", display: "inline-flex", alignItems: "center", justifyContent: "center", width: 22, height: 22, flex: "none",
+  border: "1px solid #cdd5de", borderRadius: 5, background: "#fff", boxSizing: "border-box",
+};
+const brushRadioOn: React.CSSProperties = { ...brushRadio, background: "#0b5cad", border: "1px solid #0b5cad" };
 const focusedRowBox: React.CSSProperties = { background: "#eef7ff", borderLeft: "3px solid #2b8aef" };
