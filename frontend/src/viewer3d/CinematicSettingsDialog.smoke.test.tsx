@@ -1,0 +1,181 @@
+// @vitest-environment jsdom
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+// Cinematic 設定ダイアログの DOM 煙テスト: 設定 API は偽物（メモリ）、ビューは fakeView。
+// プリセットを選ばない既定のまま「保存」する経路を含め、保存→変更→選ぶと戻る→名前変更→上書き→削除、を通す。
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { I18nProvider } from "../i18n/i18n";
+import type { VtkCinematicParams, VtkVolumeView } from "../viewer/vtkVolumeView";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const store: Record<string, string> = {};
+let failSave = false;
+vi.mock("../settings/settingsApi", () => ({
+  fetchSettings: async () => ({ ...store }),
+  saveSettings: async (u: Record<string, string>) => {
+    if (failSave) throw new Error("boom");
+    Object.assign(store, u);
+    return { ...store };
+  },
+}));
+
+import { CinematicSettingsDialog } from "./CinematicSettingsDialog";
+
+const INIT: VtkCinematicParams = {
+  enabled: false, ambient: 0.2, diffuse: 0.7, specular: 0.3, specularPower: 8,
+  gradientOpacity: false, gradientOpacityMin: 0, gradientOpacityMax: 500,
+  computeNormalFromOpacity: true, scattering: 0.6, giReach: 0.4, anisotropy: 0.3, ambientOcclusion: true,
+};
+
+function fakeView(range: [number, number] = [-1024, 3071]) {
+  let cur = { ...INIT };
+  const setCinematic = vi.fn((p: VtkCinematicParams) => {
+    cur = { ...p };
+  });
+  const view = {
+    getCinematic: () => ({ ...cur }),
+    setCinematic,
+    getScalarRange: () => range,
+  } as unknown as VtkVolumeView;
+  return { view, setCinematic, get cur() { return cur; } };
+}
+
+let host: HTMLDivElement;
+let root: Root;
+const flush = async () => {
+  for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
+};
+const q = (id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+const click = async (id: string) => { await act(async () => { q(id)!.click(); }); await flush(); };
+const typeName = async (v: string) => {
+  const el = q("cine-preset-name") as HTMLInputElement;
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => { set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); });
+};
+const choose = async (id: string) => {
+  const el = q("cine-preset-select") as HTMLSelectElement;
+  const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+  await act(async () => { set.call(el, id); el.dispatchEvent(new Event("change", { bubbles: true })); });
+  await flush();
+};
+const options = () => Array.from((q("cine-preset-select") as HTMLSelectElement).options).map((o) => o.textContent);
+
+beforeEach(() => {
+  for (const k of Object.keys(store)) delete store[k];
+  failSave = false;
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+async function open(fv: ReturnType<typeof fakeView>) {
+  await act(async () => {
+    root.render(createElement(I18nProvider, null, createElement(CinematicSettingsDialog, { view: fv.view, onClose: () => {} })));
+  });
+  await flush();
+}
+
+describe("CinematicSettingsDialog のプリセット", () => {
+  it("既定のまま保存→値を変更→選ぶと戻る→名前変更→上書き→削除", async () => {
+    const fv = fakeView();
+    await open(fv);
+    expect(options().length).toBe(1); // （なし）のみ
+    expect((q("cine-preset-overwrite") as HTMLButtonElement).disabled).toBe(true);
+
+    // 既定のまま保存（プリセット未選択の経路）
+    await click("cine-preset-save");
+    await typeName("施設A");
+    await click("cine-preset-name-ok");
+    expect(options().length).toBe(2);
+    const id = (q("cine-preset-select") as HTMLSelectElement).value;
+    expect(id).not.toBe("");
+    expect(Object.keys(store).filter((k) => k.startsWith("cine.preset.")).length).toBe(1);
+
+    // 値を変えると「変更あり」。fakeView 側の値を変えて再描画させるため、チェックボックスを押す
+    const chk = host.querySelector('input[type="checkbox"]') as HTMLInputElement; // 陰影を有効化
+    await act(async () => { chk.click(); });
+    expect(fv.cur.enabled).toBe(true);
+    expect(q("cine-preset-dirty")).not.toBeNull();
+
+    // 選び直すと保存時の値へ戻る
+    await choose("");
+    await choose(id);
+    expect(fv.cur.enabled).toBe(false);
+    expect(q("cine-preset-dirty")).toBeNull();
+
+    // 名前変更
+    await click("cine-preset-rename");
+    await typeName("施設B");
+    await click("cine-preset-name-ok");
+    expect(options()).toContain("施設B");
+    expect(options()).not.toContain("施設A");
+
+    // 上書き（陰影 ON で保存 → 選び直しても ON）
+    await act(async () => { (host.querySelector('input[type="checkbox"]') as HTMLInputElement).click(); });
+    await click("cine-preset-overwrite");
+    await choose("");
+    await act(async () => { (host.querySelector('input[type="checkbox"]') as HTMLInputElement).click(); }); // 今は OFF にしておく
+    await choose(id);
+    expect(fv.cur.enabled).toBe(true);
+
+    // 削除は 2 度押し
+    await click("cine-preset-delete");
+    expect(Object.values(store).some((v) => v !== "")).toBe(true);
+    await click("cine-preset-delete");
+    expect(options().length).toBe(1);
+    expect(store["cine.preset." + id]).toBe("");
+  });
+
+  it("値域外の勾配不透明度は丸めて適用し、通知を出す", async () => {
+    const big = fakeView([-1024, 3071]);
+    await open(big);
+    await click("cine-preset-save");
+    await typeName("広い");
+    await click("cine-preset-name-ok");
+    const key = Object.keys(store).find((k) => k.startsWith("cine.preset."))!;
+    const saved = JSON.parse(store[key]);
+    saved.params.gradientOpacityMin = -900; saved.params.gradientOpacityMax = 3000;
+    store[key] = JSON.stringify(saved);
+    act(() => root.unmount());
+    host.remove();
+    host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
+    const small = fakeView([0, 100]);
+    await open(small);
+    await choose(saved.id);
+    expect([small.cur.gradientOpacityMin, small.cur.gradientOpacityMax]).toEqual([0, 100]);
+    expect(q("cine-preset-note")!.textContent).toContain("clamped");
+  });
+
+  it("壊れた保存値は理由を表示し、一覧には出さない。名前が不正なら保存しない", async () => {
+    store["cine.preset.bad00001"] = "{";
+    const fv = fakeView();
+    await open(fv);
+    expect(options().length).toBe(1);
+    expect(q("cine-preset-broken")!.textContent).toContain("cine.preset.bad00001");
+    await click("cine-preset-save");
+    await typeName("   ");
+    await click("cine-preset-name-ok");
+    expect(q("cine-preset-note")!.textContent).toContain("1–60");
+    expect(Object.keys(store).filter((k) => k !== "cine.preset.bad00001").length).toBe(0);
+  });
+
+  it("保存に失敗したら知らせる（成功を装わない）", async () => {
+    const fv = fakeView();
+    await open(fv);
+    failSave = true;
+    await click("cine-preset-save");
+    await typeName("x");
+    await click("cine-preset-name-ok");
+    expect(q("cine-preset-note")!.textContent).toContain("Failed");
+    expect(options().length).toBe(1);
+  });
+});
