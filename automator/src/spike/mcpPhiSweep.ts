@@ -118,6 +118,7 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
   await call("apply_3d_shading_preset", { id: "aaaa1111" });
   await call("list_3d_presets");
   await call("apply_3d_preset", { id: "none" });
+  await call("set_3d_smoothing", { sigmaMm: 0 });
   await call("cut_3d_volume", { axis: "SI", polygon: [[0, 0], [10, 0], [10, 10]], mode: "inside" });
   await call("undo_3d_cut");
   await call("reset_3d_cuts");

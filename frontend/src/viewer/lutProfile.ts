@@ -714,6 +714,40 @@ export function shiftBand(p: Palette, i: number, dx: number, lo?: number, hi?: n
   return withBounds(p, bounds, lo, hi);
 }
 
+/**
+ * 区間 [a,b] の色を color にする。区間の外の色は変えない。帯（色の点）が上限を超えるときは null。
+ * 段: 区間の端に境界を置く。なめらか: 区間の両端に color の点、そのすぐ外（範囲の 1/1000）に元の色の点を置く
+ * （元の色は点の間が直線なので、線上の点を足しても外は変わらない）。
+ */
+export function paintInterval(p: Palette, a: number, b: number, color: RGB, lo: number, hi: number): Palette | null {
+  if (!(b > a)) return p;
+  if (!p.smooth) {
+    const inner = [a, b].filter((x) => x > lo && x < hi);
+    const bounds = uniqSorted([...p.bounds.filter((x) => x < a || x > b), ...inner]);
+    if (bounds.length + 1 > MAX_BANDS) return null;
+    const colors = Array.from({ length: bounds.length + 1 }, (_, i): RGB => {
+      const l = i > 0 ? bounds[i - 1] : -Infinity;
+      const r = i < bounds.length ? bounds[i] : Infinity;
+      // 帯の中の代表の値（端の帯は、片側の境界の外。範囲全体が区間なら、無限の帯）
+      const x = Number.isFinite(l) && Number.isFinite(r) ? (l + r) / 2 : Number.isFinite(l) ? l + 1e-9 * (hi - lo) : Number.isFinite(r) ? r - 1e-9 * (hi - lo) : (a + b) / 2;
+      const clamped = Math.min(hi, Math.max(lo, x));
+      return clamped >= a && clamped <= b ? color : colorAt(p, x);
+    });
+    return { bounds, colors };
+  }
+  const eps = (hi - lo) / 1000;
+  const centers = centersOf(p, lo, hi);
+  const old = (x: number): RGB => colorAt(p, x, lo, hi);
+  const points: { x: number; c: RGB }[] = centers.map((x, i) => ({ x, c: p.colors[i] })).filter((q) => q.x < a - eps || q.x > b + eps);
+  if (a > lo) points.push({ x: a - eps, c: old(a - eps) });
+  points.push({ x: a, c: color }, { x: b, c: color });
+  if (b < hi) points.push({ x: b + eps, c: old(b + eps) });
+  points.sort((q, r) => q.x - r.x);
+  if (points.length > MAX_BANDS) return null;
+  const xs = points.map((q) => q.x);
+  return { bounds: boundsFromCenters(xs), colors: points.map((q) => q.c), smooth: true, centers: xs };
+}
+
 export function setBandColor(p: Palette, i: number, c: RGB): Palette {
   if (i < 0 || i >= p.colors.length) return p;
   const colors = [...p.colors];

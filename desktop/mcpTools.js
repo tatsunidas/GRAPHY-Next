@@ -58,7 +58,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "maskReplace"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "maskReplace"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -206,7 +206,7 @@ const TOOLS = [
     description: `左ボタンのツールを選ぶ（表示・計測表示用のツールだけ）。${CONTROL_NOTE}`,
     inputSchema: obj({ tool: oneOf("ツール名", DISPLAY_TOOLS) }, ["tool"]),
   },
-  { name: "get_3d_state", effect: "read", via: "viewer", viewerKind: "get3dState", description: "開いている 3D ビューアの状態: ボリュームの範囲 boundsMm（患者座標 LPS の [L の最小・最大, P, S]・mm）、表示モード、切り取りの回数・消えたボクセル数・体積。3D ビューアは利用者が開く。", inputSchema: obj({}) },
+  { name: "get_3d_state", effect: "read", via: "viewer", viewerKind: "get3dState", description: "開いている 3D ビューアの状態: ボリュームの範囲 boundsMm（患者座標 LPS の [L の最小・最大, P, S]・mm）、表示モード、切り取りの回数・消えたボクセル数・体積、平滑化の σ（smoothingSigmaMm・mm）と計算中か（smoothingComputing）。3D ビューアは利用者が開く。", inputSchema: obj({}) },
   {
     name: "cut_3d_volume",
     effect: "control",
@@ -239,6 +239,14 @@ const TOOLS = [
     viewerKind: "apply3dPreset",
     description: "開いている 3D ビューアに VR プリセットを適用する（表示だけ。元の画像・保存したプリセットは変わらない）。id（list_3d_presets の保存したものの id、組み込みの名前、または none=グレースケールに戻す）か、name（利用者が保存したプリセットの名前。利用者が名前を言ったとき）のどちらか 1 つ。VR 以外の表示モードでは not-vr-mode。",
     inputSchema: obj({ id: str("保存したものの id、組み込みの名前、または none", 40), name: str("保存したプリセットの名前（1〜60 文字）", 60) }),
+  },
+  {
+    name: "set_3d_smoothing",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "set3dSmoothing",
+    description: "開いている 3D ビューアの VR・MIP・MINIP の描画に、ガウス平滑化（σ・mm）を掛ける（表示だけ。元の画像・計測値・切り取りは変わらない。スラブ・直交断面には掛からない）。0 で元に戻す。計算の完了は待たずに返すので、get_3d_state の smoothingComputing が false になるのを確かめる。",
+    inputSchema: obj({ sigmaMm: num("σ（mm）。0〜3。0 は平滑化なし", 0, 3) }, ["sigmaMm"]),
   },
   { name: "undo_3d_cut", effect: "control", via: "viewer", viewerKind: "undo3d", description: "3D ビューアの直近の操作がボリュームの切り取り（または全部戻す）なら、1 つ戻す。そうでなければ nothing-to-undo。", inputSchema: obj({}) },
   { name: "reset_3d_cuts", effect: "control", via: "viewer", viewerKind: "reset3d", description: "3D ビューアのボリュームの切り取りをすべて戻す。", inputSchema: obj({}) },
@@ -435,6 +443,10 @@ function buildRequest(name, args, { projector, prefs }) {
     if (tool.viewerKind === "captureView") return { viewer: { kind: "captureView", withRoi: a.withRoi === true, crop: a.crop === true } };
     if (tool.viewerKind === "maskReplace") return { viewer: { kind: "maskReplace", params: { ...a } } };
     if (tool.viewerKind === "cut3d") return { viewer: { kind: "cut3d", params: { ...a } } };
+    if (tool.viewerKind === "set3dSmoothing") {
+      if (!Number.isFinite(a.sigmaMm) || a.sigmaMm < 0 || a.sigmaMm > 3) return { error: "bad-arg:sigmaMm" };
+      return { viewer: { kind: "set3dSmoothing", params: { sigmaMm: a.sigmaMm } } };
+    }
     if (tool.viewerKind === "apply3dShading") {
       // id か name のどちらか 1 つだけ。id は保存時の形（小文字英数 4〜24）、name は 1〜60 文字。
       if ((a.id === undefined) === (a.name === undefined)) return { error: "bad-arg:id" };

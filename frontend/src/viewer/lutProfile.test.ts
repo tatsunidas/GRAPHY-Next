@@ -31,6 +31,7 @@ import {
   moveBound,
   otfPoints3D,
   paletteFromLut,
+  paintInterval,
   parseUserLut,
   previewRange,
   profileAt,
@@ -1164,3 +1165,49 @@ describe("MONOCHROME1: 出力の白黒を反転する（rgbPoints2D の invert�
   });
 });
 
+
+describe("paintInterval（区間の色を塗る）", () => {
+  const LO = -1000;
+  const HI = 3000;
+  const red: [number, number, number] = [255, 0, 0];
+  const white: [number, number, number] = [255, 255, 255];
+  const step = { bounds: [0, 1000], colors: [[10, 10, 10], [20, 200, 20], [30, 30, 250]] as [number, number, number][] };
+  const smooth = { ...step, smooth: true };
+  const at = (p: Parameters<typeof paintInterval>[0], x: number) => colorAt(p, x, LO, HI);
+  const outsideSame = (before: typeof step, after: Parameters<typeof paintInterval>[0], ranges: [number, number][]) => {
+    for (let x = LO; x <= HI; x += 3) {
+      if (ranges.some(([a, b]) => x >= a - 5 && x <= b + 5)) continue;
+      const [e, g] = [at(before, x), at(after, x)];
+      e.forEach((v, k) => expect(Math.abs(v - g[k]), `x=${x}`).toBeLessThanOrEqual(1));
+    }
+  };
+
+  for (const [label, base] of [["段", step], ["なめらか", smooth]] as const) {
+    it(`${label}: 中は指定の色、外は元のまま。2 区間を順に置くと両方残る`, () => {
+      const a = paintInterval(base, 100, 300, red, LO, HI)!;
+      for (const x of [100, 200, 299]) expect(at(a, x)).toEqual(red);
+      outsideSame(base, a, [[100, 300]]);
+      const b = paintInterval(a, 1500, 2500, white, LO, HI)!;
+      expect(at(b, 200)).toEqual(red);
+      expect(at(b, 2000)).toEqual(white);
+      outsideSame(base, b, [[100, 300], [1500, 2500]]);
+      // 保存して読み戻しても同じ
+      const back = parseUserLut(serializeUserLut({ id: "abcd1234", name: "x", rev: 1, axis: { mode: "absolute", unit: "HU" }, shapes: [], palette: b }))!;
+      for (let x = LO; x <= HI; x += 7) at(b, x).forEach((v, k) => expect(Math.abs(v - at(back.palette, x)[k])).toBeLessThanOrEqual(2));
+    });
+
+    it(`${label}: 範囲の端まで・全域`, () => {
+      expect(at(paintInterval(base, LO, 0, red, LO, HI)!, LO)).toEqual(red);
+      expect(at(paintInterval(base, 2000, HI, red, LO, HI)!, HI)).toEqual(red);
+      const all = paintInterval(base, LO, HI, red, LO, HI)!;
+      for (const x of [LO, 500, HI]) expect(at(all, x)).toEqual(red);
+    });
+  }
+
+  it("帯の上限を超えるときは null", () => {
+    const bounds = Array.from({ length: 63 }, (_, i) => i * 10);
+    const full = { bounds, colors: Array.from({ length: 64 }, () => red) };
+    expect(paintInterval(full, 2000, 2500, white, LO, HI)).toBeNull();
+    expect(paintInterval({ ...full, smooth: true }, 2000, 2500, white, LO, HI)).toBeNull();
+  });
+});

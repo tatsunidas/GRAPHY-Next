@@ -13,11 +13,13 @@ import { useWindowMenu } from "../window/windowMenuItems";
 
 export function Viewer3DMenuBar({
   onOpenCinematic,
+  onOpenSmoothing,
   onOpenReprState,
   rotateMode,
   onSetRotate,
 }: {
   onOpenCinematic: () => void;
+  onOpenSmoothing: () => void;
   onOpenReprState: () => void;
   rotateMode: "camera" | "actor";
   onSetRotate: (mode: "camera" | "actor") => void;
@@ -63,6 +65,9 @@ export function Viewer3DMenuBar({
           <div style={dropdown} onClick={(e) => e.stopPropagation()}>
             <button style={item} onClick={() => run(onOpenCinematic)}>
               {t("viewer3d.menu.cinematic")}
+            </button>
+            <button style={item} onClick={() => run(onOpenSmoothing)} data-testid="viewer3d-menu-smoothing">
+              {t("viewer3d.menu.smoothing")}
             </button>
             <div
               style={{ position: "relative" }}
