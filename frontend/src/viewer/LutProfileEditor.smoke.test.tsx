@@ -800,3 +800,40 @@ describe("LutProfileEditor（煙テスト）", () => {
   });
 });
 
+describe("はめ込みで区間の色も塗る", () => {
+  const stampRed = async (paintOn: boolean) => {
+    await click("lut-mode-shape");
+    await click("lut-add-rectangle");
+    await typeNumber("lut-field-lower", 100);
+    await typeNumber("lut-field-upper", 600);
+    if (paintOn) {
+      await click("lut-stamp-paint");
+      const el = q("lut-stamp-color") as HTMLInputElement;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, "#ff0000");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    await click("lut-stamp-apply");
+  };
+
+  it("オンは色と曲線が一緒に変わり、元に戻す 1 回で両方戻る", async () => {
+    await open("HU", grayPalette(LO, HI));
+    await click("lut-mode-shape");
+    const before = JSON.stringify([state().colors, state().points]);
+    await stampRed(true);
+    expect(state().colors).toContainEqual([255, 0, 0]);
+    expect(JSON.stringify([state().colors, state().points])).not.toBe(before);
+    await click("lut-undo");
+    expect(JSON.stringify([state().colors, state().points])).toBe(before);
+  });
+
+  it("既定（オフ）は色を変えない。保存欄の単位に波かっこが残らない", async () => {
+    await open("HU", grayPalette(LO, HI));
+    const colors = JSON.stringify(state().colors);
+    await stampRed(false);
+    expect(JSON.stringify(state().colors)).toBe(colors);
+    expect(q("lut-save-axis").textContent).toContain("（HU）");
+    expect(q("lut-save-axis").textContent).not.toContain("{");
+  });
+});
