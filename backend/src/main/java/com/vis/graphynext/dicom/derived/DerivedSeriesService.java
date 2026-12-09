@@ -152,7 +152,7 @@ public class DerivedSeriesService {
     }
 
     /** 検査内の既存シリーズの SeriesNumber（付いていないものは含めない）。 */
-    private Set<Integer> existingSeriesNumbers(String studyUid, WebDicomDataService web) {
+    Set<Integer> existingSeriesNumbers(String studyUid, WebDicomDataService web) {
         Set<Integer> used = new HashSet<>();
         if (web != null) {
             for (Attributes s : web.searchSeries(studyUid, Map.of())) {
@@ -217,7 +217,7 @@ public class DerivedSeriesService {
     }
 
     /** タグ 1 個を VR・多値を保ってコピーする（存在時のみ）。 */
-    private static void copyTag(Attributes from, Attributes to, int tag) {
+    static void copyTag(Attributes from, Attributes to, int tag) {
         if (!from.contains(tag)) {
             return;
         }
@@ -229,7 +229,7 @@ public class DerivedSeriesService {
     }
 
     /** 元シリーズ代表インスタンスのデータセット（ピクセル無し）を読む。 */
-    private Attributes readHeader(Path p) throws IOException {
+    Attributes readHeader(Path p) throws IOException {
         try (DicomInputStream in = new DicomInputStream(p.toFile())) {
             in.setIncludeBulkData(IncludeBulkData.NO);
             return in.readDataset();
@@ -289,7 +289,7 @@ public class DerivedSeriesService {
         };
     }
 
-    private static void copyLossyImageCompression(Attributes tmpl, Attributes a) {
+    static void copyLossyImageCompression(Attributes tmpl, Attributes a) {
         a.setString(Tag.LossyImageCompression, VR.CS, "01");
         for (int tag : new int[] { Tag.LossyImageCompressionRatio, Tag.LossyImageCompressionMethod }) {
             if (tmpl.containsValue(tag)) {
@@ -606,7 +606,7 @@ public class DerivedSeriesService {
     }
 
     /** Part-10 一時ファイルに書き出してから保管庫へ取り込む。 */
-    private void ingest(Attributes attrs) throws IOException {
+    void ingest(Attributes attrs) throws IOException {
         Path tmp = Files.createTempFile("derived-", ".dcm");
         boolean consumed = false;
         try {
