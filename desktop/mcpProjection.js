@@ -7,7 +7,11 @@
 // 自由記述（SeriesDescription・アルバム名など）は氏名が入り得るので、`includePhi=false` では返さない。
 const crypto = require("node:crypto");
 
-const UID_RE = /^[0-9]+(\.[0-9]+){3,}$/;
+// `2.25.<数>`（UUID 由来。本体が作るシリーズなど）は区切りが 2 つ。区切り 2 つの全般は版番号と紛れるので許さない。
+const UID_RE = /^([0-9]+(\.[0-9]+){3,}|2\.25\.[0-9]+)$/;
+/** 名前が UID を示す項目は、形に関わらず数字とドットの値を UID として扱う。 */
+const UID_KEY_RE = /(Uid|UID)s?$/;
+const DOTTED_RE = /^[0-9]+(\.[0-9]+)+$/;
 const MAX_STRING = 512;
 const MAX_DEPTH = 8;
 const PREFIX = { study: "st", series: "se", instance: "so", uid: "ui" };
@@ -119,19 +123,19 @@ function createProjector({ includePhi, key = crypto.randomBytes(32) }) {
   }
 
   /** 形が確かでない構造（radiomics の結果・compute のジョブなど）。伏せる側では、患者キーを落とし UID を札にする。 */
-  function deep(v, depth = 0) {
+  function deep(v, depth = 0, uidKey = false) {
     if (depth > MAX_DEPTH) return null;
     if (typeof v === "string") {
       if (phi) return cap(v);
-      return UID_RE.test(v) && v.length <= 64 ? ref("uid", v) : cap(v);
+      return (UID_RE.test(v) || (uidKey && DOTTED_RE.test(v))) && v.length <= 64 ? ref("uid", v) : cap(v);
     }
-    if (Array.isArray(v)) return v.slice(0, 500).map((x) => deep(x, depth + 1));
+    if (Array.isArray(v)) return v.slice(0, 500).map((x) => deep(x, depth + 1, uidKey));
     if (v && typeof v === "object") {
       observe(v);
       const o = {};
       for (const [k, x] of Object.entries(v)) {
         if (!phi && PHI_KEYS.has(k.toLowerCase())) continue;
-        o[k] = deep(x, depth + 1);
+        o[k] = deep(x, depth + 1, UID_KEY_RE.test(k));
       }
       return o;
     }
