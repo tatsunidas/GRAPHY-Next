@@ -11,36 +11,79 @@ import {
   type MaskReplaceContext, type MaskReplaceSource, type ReplaceRoi,
 } from "../viewer/maskReplaceSource";
 import { emitRoiReveal } from "../viewer/roiReveal";
+import type { MaskReplaceReply } from "./assistantBridge";
 
 interface Props {
   context: MaskReplaceContext;
   rois: ReplaceRoi[];
   onClose: () => void;
+  /** 外部 AI クライアントの依頼で開いたとき。結果は 1 回だけ返す。 */
+  request?: {
+    client: string;
+    side: ReplaceSide;
+    value: number;
+    onResult: (reply: MaskReplaceReply) => void;
+  };
 }
+
+/** ［作成］が押されないまま、この時間が過ぎたら取り消す（他の確認ダイアログと同じ時間）。 */
+export const REQUEST_TIMEOUT_MS = 120_000;
 
 const FILLS: GapFill[] = ["shape", "or", "none"];
 const PREVIEW_PX = 128;
 
-export function MaskReplaceDialog({ context, rois, onClose }: Props) {
+export function MaskReplaceDialog({ context, rois, onClose, request }: Props) {
   const { t } = useI18n();
   const [source, setSource] = useState<MaskReplaceSource | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
-  const [side, setSide] = useState<ReplaceSide>("outside");
-  const [valueText, setValueText] = useState("");
+  const [side, setSide] = useState<ReplaceSide>(request?.side ?? "outside");
+  const [valueText, setValueText] = useState(request ? String(request.value) : "");
   const [gapFill, setGapFill] = useState<GapFill | null>(null);
   const [nameText, setNameText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+
+  const replied = useRef(false);
+  const running = useRef(false);
+  const reply = (r: MaskReplaceReply) => {
+    if (replied.current) return;
+    replied.current = true;
+    request?.onResult(r);
+  };
+  const latest = useRef({ reply, onClose });
+  latest.current = { reply, onClose };
+
+  useEffect(() => {
+    if (!request) return;
+    const timer = setTimeout(() => {
+      if (running.current || replied.current) return;
+      latest.current.reply({ ok: false, error: "declined" });
+      latest.current.onClose();
+    }, REQUEST_TIMEOUT_MS);
+    return () => {
+      clearTimeout(timer);
+      // 作成中に窓が外れても保存は続くので、そのときは保存の結果を返す。
+      if (!running.current) latest.current.reply({ ok: false, error: "declined" });
+    };
+    // 窓を開いた時点の依頼を使う。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     let alive = true;
     void loadMaskReplaceSource(context, rois)
       .then((res) => {
         if (!alive) return;
-        if (typeof res === "string") setRefusal(t(`roiMgr.replace.refuse.${res}`));
-        else setSource(res);
+        if (typeof res === "string") {
+          setRefusal(t(`roiMgr.replace.refuse.${res}`));
+          latest.current.reply({ ok: false, error: `replace-${res}` });
+        } else setSource(res);
       })
-      .catch((e) => alive && setRefusal(String(e)));
+      .catch((e) => {
+        if (!alive) return;
+        setRefusal(String(e));
+        latest.current.reply({ ok: false, error: "replace-load" });
+      });
     return () => { alive = false; };
     // 窓を開いた時点のスタックと ROI を使う。
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -73,6 +116,7 @@ export function MaskReplaceDialog({ context, rois, onClose }: Props) {
 
   const run = async () => {
     if (!source || value === null || !canRun) return;
+    running.current = true;
     setBusy(true);
     setMsg(t("roiMgr.replace.running"));
     // 「作成中」を描いてから重い計算に入る。
@@ -80,7 +124,14 @@ export function MaskReplaceDialog({ context, rois, onClose }: Props) {
     try {
       const res = await saveMaskedSeries(source, { side, value, gapFill, seriesDescription: name });
       setMsg(res.ok ? t("roiMgr.replace.done", { n: res.instanceCount }) : t("roiMgr.replace.failed", { error: res.error }));
+      reply(res.ok
+        ? { ok: true, data: { seriesInstanceUid: res.seriesInstanceUid, instanceCount: res.instanceCount, side, value, gapSlices: gapSlices.length, gapFill: gapSlices.length ? gapFill : null, seriesDescription: name, roiNames: rois.map((r) => r.name) } }
+        : { ok: false, error: "replace-save-failed" });
+    } catch (e) {
+      reply({ ok: false, error: "replace-save-failed" });
+      throw e;
     } finally {
+      running.current = false;
       setBusy(false);
     }
   };
@@ -97,6 +148,7 @@ export function MaskReplaceDialog({ context, rois, onClose }: Props) {
     <div style={layer}>
       <div style={box} role="dialog" aria-label={t("roiMgr.replace.title")} data-testid="replace-dialog">
         <div style={{ fontWeight: 600 }}>{t("roiMgr.replace.title")}</div>
+        {request && <div style={warn} data-testid="replace-requester">{t("roiMgr.replace.requester", { client: request.client })}</div>}
         <div style={note}>{context.seriesDescription || context.modality} / {rois.map((r) => r.name).join(" + ")}</div>
         {!source && !refusal && <div>{t("roiMgr.replace.loading")}</div>}
         {refusal && <div style={warn} data-testid="replace-refusal">{refusal}</div>}

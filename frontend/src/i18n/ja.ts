@@ -1973,6 +1973,7 @@ export const ja: Record<string, string> = {
   "roiMgr.opMorph": "整形（選んだ塗り ROI・面の図形をまとめて膨張・収縮・開・閉・穴埋め・凸包）",
   "roiMgr.replace.button": "画素置換…",
   "roiMgr.replace.hint": "選んだ ROI の内側か外側の画素値を置き換えた、新しいシリーズを作る",
+  "roiMgr.replace.requester": "外部 AI クライアント「{{client}}」の依頼です。内容を確かめて［作成］を押してください（押さなければ保存しません。120 秒で閉じます）。",
   "roiMgr.replace.title": "ROI で画素値を置き換えた新しいシリーズ",
   "roiMgr.replace.loading": "画素を読み込んでいます…",
   "roiMgr.replace.side": "置き換える側",

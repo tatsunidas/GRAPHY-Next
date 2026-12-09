@@ -9,7 +9,7 @@ import { queryViewerCommand, runViewerCommand } from "../viewer/viewerCommands";
 import { getSeriesCommands, runSeriesCommand } from "../viewer/seriesCommands";
 import { TOOL_IDS } from "../viewer/toolIds";
 import type { DisplayTool } from "../assistant/actions/registry";
-import { executeCaptureView, executeCommand, type BridgeDeps, type CapturedImage, type CaptureRefusal, type WlPresetLite } from "./assistantBridge";
+import { executeCaptureView, executeCommand, executeMaskReplace, type BridgeDeps, type MaskReplaceReply, type MaskReplaceRequest, type CapturedImage, type CaptureRefusal, type WlPresetLite } from "./assistantBridge";
 import { executePluginTool, type PluginToolDeps } from "./pluginToolBridge";
 import { loadPluginAiTool, loadPluginManifests } from "../plugins/pluginRegistry";
 import { getPluginToolHostSeed } from "../plugins/pluginToolHost";
@@ -23,7 +23,7 @@ const pluginToolDeps: PluginToolDeps = {
 };
 
 import { getRenderingEngines } from "@cornerstonejs/core";
-import { utilities as csToolsUtilities } from "@cornerstonejs/tools";
+import { annotation as csAnnotation, utilities as csToolsUtilities } from "@cornerstonejs/tools";
 import { setSegmentVisible } from "../viewer/segmentation";
 import { setRoiMaskMeta } from "../viewer/roiMaskStore";
 import { createPaintedHandles } from "./paintedHandles";
@@ -54,6 +54,7 @@ export interface AssistantBridgeInput {
   setLayoutCols: (n: number) => void;
   presets: WlPresetLite[];
   captureTile: (tileId: string, withRoi: boolean, crop: boolean) => Promise<CapturedImage | CaptureRefusal | null>;
+  openMaskReplace: (request: MaskReplaceRequest) => Promise<MaskReplaceReply>;
 }
 
 /** 最新の入力を ref で持ち、購読は 1 回だけ張る（命令のたびに外れて取りこぼさない）。 */
@@ -113,6 +114,18 @@ export function useAssistantBridge(input: AssistantBridgeInput): void {
       if (cmd.kind === "captureView") {
         void executeCaptureView(deps, { kind: "captureView", withRoi: cmd.withRoi === true, crop: cmd.crop === true })
           .catch(() => ({ ok: false as const, error: "capture-failed" }))
+          .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      if (cmd.kind === "maskReplace") {
+        void executeMaskReplace(deps, {
+          selectedRoiUids: () => csAnnotation.selection.getAnnotationsSelected() ?? [],
+          roisOf: (id) => queryViewerCommand(id, (c) => c.getRois()) ?? [],
+          context: (id, operands) => queryViewerCommand(id, (c) => c.getMaskReplaceContext(operands)),
+          isOpen: () => !!document.querySelector('[data-testid="replace-dialog"]'),
+          open: (request) => ref.current.openMaskReplace(request),
+        }, { params: cmd.params, client: cmd.client, includeLabels: cmd.includeLabels === true })
+          .catch(() => ({ ok: false as const, error: "bad-result" }))
           .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
         return;
       }

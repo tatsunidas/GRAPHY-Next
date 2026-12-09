@@ -103,3 +103,73 @@ describe("MaskReplaceDialog", () => {
     expect(runButton().disabled).toBe(true);
   });
 });
+
+describe("MaskReplaceDialog: 外部 AI クライアントの依頼", () => {
+  async function openRequest() {
+    const onResult = vi.fn();
+    const onClose = vi.fn();
+    act(() => {
+      root.render(createElement(I18nProvider, null, createElement(MaskReplaceDialog, {
+        context: { studyUid: "1", seriesUid: "2", seriesDescription: "Abdomen", modality: "CT", imageIds: [] },
+        rois: [{ operand: { kind: "shape", uid: "a" }, name: "liver" }],
+        onClose,
+        request: { client: "test-client", side: "inside", value: -500, onResult },
+      })));
+    });
+    await wait();
+    return { onResult, onClose };
+  }
+
+  it("指定値で開き、開いただけでは保存しない。［作成］で結果を 1 回返す", async () => {
+    load.mockResolvedValue(source([0, 1, 2]));
+    const { onResult } = await openRequest();
+    expect(el("replace-requester")!.textContent).toContain("test-client");
+    expect(el<HTMLInputElement>("replace-value")!.value).toBe("-500");
+    expect(el<HTMLInputElement>("replace-side-inside")!.checked).toBe(true);
+    expect(save).not.toHaveBeenCalled();
+    await click("replace-run");
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(onResult.mock.calls[0][0]).toMatchObject({ ok: true, data: { instanceCount: 3, side: "inside", value: -500, gapFill: null } });
+  });
+
+  it("欠けがあると、利用者が埋め方を選ぶまで作成できない", async () => {
+    load.mockResolvedValue(source([0, 2]));
+    await openRequest();
+    expect(runButton().disabled).toBe(true);
+    await click("replace-fill-or");
+    expect(runButton().disabled).toBe(false);
+  });
+
+  it("［作成］を押さずに外れると declined で、保存しない", async () => {
+    load.mockResolvedValue(source([0, 1, 2]));
+    const { onResult } = await openRequest();
+    act(() => root.render(null));
+    expect(onResult).toHaveBeenCalledWith({ ok: false, error: "declined" });
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("120 秒［作成］が押されなければ閉じて declined", async () => {
+    load.mockResolvedValue(source([0, 1, 2]));
+    vi.useFakeTimers();
+    try {
+      const onResult = vi.fn();
+      const onClose = vi.fn();
+      act(() => {
+        root.render(createElement(I18nProvider, null, createElement(MaskReplaceDialog, {
+          context: { studyUid: "1", seriesUid: "2", seriesDescription: "Abdomen", modality: "CT", imageIds: [] },
+          rois: [{ operand: { kind: "shape", uid: "a" }, name: "liver" }],
+          onClose,
+          request: { client: "c", side: "outside", value: 0, onResult },
+        })));
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(119_000); });
+      expect(onResult).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(onResult).toHaveBeenCalledWith({ ok: false, error: "declined" });
+      expect(onClose).toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

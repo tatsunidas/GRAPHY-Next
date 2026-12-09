@@ -58,7 +58,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "maskReplace"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -288,6 +288,22 @@ const TOOLS = [
     inputSchema: obj({ mask: str("list_painted_rois の mask（例 m1）", 12) }, ["mask"]),
   },
   {
+    name: "create_masked_series",
+    effect: "edit",
+    via: "viewer",
+    viewerKind: "maskReplace",
+    description:
+      "ROI の外側か内側の画素を指定の値に置き換えた**新しいシリーズ**を作る（CT・MR・PT。元のシリーズは変えない）。アプリが指定値を入れた画素置換の窓を開き、利用者がプレビューを確かめて［作成］を押したときだけ保存する（閉じるか、120 秒押されなければ declined）。ROI の欠けているスライスの埋め方は利用者が窓で選ぶ（引数では指定できない）。利用者が窓で内側/外側や値を変えることもあるので、実際に使った値を結果で確かめる。対象は mask（list_painted_rois の値）か、省略時は利用者が今のタイルで選んでいる面の図形 ROI（無ければ no-selected-roi）。**undo_viewer_action では戻せない**（作ったシリーズは利用者がデータベースから消す）。2D ビューアが開いていなければ no-viewer、画素置換の窓が既に開いていれば busy。",
+    inputSchema: obj(
+      {
+        side: oneOf("置き換える側", ["outside", "inside"]),
+        value: num("置き換える値（画面の単位。CT は HU、SUV 校正中の PT は SUV）", -1e9, 1e9),
+        mask: str("塗りの ROI（list_painted_rois の mask。例 m1）。省略時は選んでいる図形 ROI", 12),
+      },
+      ["side", "value"],
+    ),
+  },
+  {
     name: "capture_viewer_image",
     effect: "capture",
     via: "viewer",
@@ -408,6 +424,7 @@ function buildRequest(name, args, { projector, prefs }) {
       return { viewer: { kind: "action", id: tool.viewerAction, params: { ...a } } };
     }
     if (tool.viewerKind === "captureView") return { viewer: { kind: "captureView", withRoi: a.withRoi === true, crop: a.crop === true } };
+    if (tool.viewerKind === "maskReplace") return { viewer: { kind: "maskReplace", params: { ...a } } };
     if (tool.viewerKind === "cut3d") return { viewer: { kind: "cut3d", params: { ...a } } };
     if (tool.viewerKind === "apply3dShading") {
       // id か name のどちらか 1 つだけ。id は保存時の形（小文字英数 4〜24）、name は 1〜60 文字。
@@ -539,6 +556,23 @@ function projectShadingPresets(data) {
   return { presets, broken: Number.isInteger(data && data.broken) && data.broken >= 0 ? data.broken : 0 };
 }
 
+/** 画素置換の結果。決めた項目だけを写す。シリーズ名と ROI 名は患者情報を返す設定のときだけ。 */
+function projectMaskedSeries(d, P) {
+  const count = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+  const out = {
+    created: true,
+    series: P.ref("series", d?.seriesInstanceUid),
+    instanceCount: count(d?.instanceCount),
+    side: d?.side === "inside" ? "inside" : "outside",
+    value: Number.isFinite(d?.value) ? d.value : null,
+    gapSlices: count(d?.gapSlices),
+    gapFill: ["shape", "or", "none"].includes(d?.gapFill) ? d.gapFill : null,
+  };
+  if (!P.includePhi) return out;
+  const text = (v) => (typeof v === "string" ? v.slice(0, 200) : null);
+  return { ...out, seriesDescription: text(d?.seriesDescription), roiNames: (Array.isArray(d?.roiNames) ? d.roiNames : []).slice(0, 50).map(text) };
+}
+
 function projectResult(name, data, projector) {
   const P = projector;
   let out;
@@ -571,6 +605,9 @@ function projectResult(name, data, projector) {
       break;
     case "list_3d_shading_presets":
       out = projectShadingPresets(data);
+      break;
+    case "create_masked_series":
+      out = projectMaskedSeries(data, P);
       break;
     default:
       out = P.deep(data); // get_series_layout・list_compute_jobs・radiomics_*・get_viewer_state・get_measurements：形が一定でないので構造ごと射影

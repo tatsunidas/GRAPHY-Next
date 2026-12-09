@@ -220,7 +220,7 @@ test("tools: checkBackendCall — 許可リストの外・拒否リスト・経�
 test("tools: すべてのツールが、組み立てた要求を checkBackendCall に通す（登録表と許可リストの食い違いを検出）", () => {
   const P = createProjector({ includePhi: true });
   const U = "1.2.840.1.2.3.4";
-  const args = { study: U, series: U, instance: U, sourceSeries: U, maskSeries: U, albumId: 1, jobId: "j1", center: 40, width: 400, name: "lung", index: 3, cols: 2, tool: "zoom", orientation: "coronal", shape: "ellipse", u: 0.5, v: 0.5, radiusXmm: 20, radiusYmm: 10, points: [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]], mask: "m1", point: "p1", axis: "SI", polygon: [[0, 0], [10, 0], [10, 10]], mode: "inside" };
+  const args = { study: U, series: U, instance: U, sourceSeries: U, maskSeries: U, albumId: 1, jobId: "j1", center: 40, width: 400, name: "lung", index: 3, cols: 2, tool: "zoom", orientation: "coronal", shape: "ellipse", u: 0.5, v: 0.5, radiusXmm: 20, radiusYmm: 10, points: [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]], mask: "m1", point: "p1", side: "outside", value: -1000, axis: "SI", polygon: [[0, 0], [10, 0], [10, 10]], mode: "inside" };
   for (const t of T.TOOLS) {
     const a = {};
     for (const k of t.inputSchema.required) a[k] = args[k];
@@ -244,7 +244,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系の読み取り— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dShading", "captureView", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dShading", "pluginTool", "reset3d", "undo", "undo3d"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dShading", "captureView", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dShading", "maskReplace", "pluginTool", "reset3d", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
   assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_measurements", "get_viewer_state", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
@@ -345,7 +345,7 @@ test("tools: 表示操作の要求 — 引数を検査して { viewer: { kind: a
 test("tools: データを変える操作（ROI の作成・計測の全削除）は allowViewerEdit がオンのときだけ。表示操作の許可とは独立。undo は両方で出る", () => {
   const P = createProjector({ includePhi: false });
   const edit = T.TOOLS.filter((t) => t.effect === "edit");
-  assert.deepEqual(edit.map((t) => t.name).sort(), ["clear_measurements", "create_contour_roi", "create_roi", "roi_mask_to_contour"]);
+  assert.deepEqual(edit.map((t) => t.name).sort(), ["clear_measurements", "create_contour_roi", "create_masked_series", "create_roi", "roi_mask_to_contour"]);
   const base = { includePhi: false, allowAnalysis: false };
   const names = (extra) => T.listTools({ ...base, ...extra }).map((t) => t.name);
   for (const t of edit) {
@@ -567,4 +567,22 @@ test("3D の陰影プリセットの一覧: 名前（利用者の入力）は残
   const out = T.projectResult("list_3d_shading_presets", data, P);
   assert.deepEqual(out, { presets: [{ id: "aaaa1111", name: "施設A 軟部", params: { enabled: true, ambient: 0.5, gradientOpacityMin: -20 }, isDefault: true }], broken: 2 });
   assert.deepEqual(T.projectResult("list_3d_shading_presets", null, P), { presets: [], broken: 0 });
+});
+
+test("tools: create_masked_series の引数の検査と、結果の射影（名前は患者情報を返す設定のときだけ）", () => {
+  const P = createProjector({ includePhi: false });
+  const prefs = { includePhi: false, allowViewerEdit: true };
+  const build = (a) => T.buildRequest("create_masked_series", a, { projector: P, prefs });
+  assert.deepEqual(build({ side: "inside", value: 0, mask: "m1" }), { viewer: { kind: "maskReplace", params: { side: "inside", value: 0, mask: "m1" } } });
+  assert.equal(build({ side: "both", value: 0 }).error, "bad-arg:side");
+  assert.equal(build({ side: "inside", value: "0" }).error, "bad-arg:value");
+  assert.equal(build({ side: "inside", value: 0, gapFill: "shape" }).error, "unknown-arg:gapFill"); // 埋め方は利用者だけが選ぶ
+  const data = { seriesInstanceUid: "1.2.840.1.2.3", instanceCount: 20, side: "outside", value: -1000, gapSlices: 1, gapFill: "or", seriesDescription: "YAMADA TARO liver", roiNames: ["YAMADA"], extra: "x" };
+  const hidden = T.projectResult("create_masked_series", data, P);
+  assert.equal(JSON.stringify(hidden).includes("YAMADA"), false);
+  assert.equal(JSON.stringify(hidden).includes("1.2.840"), false);
+  assert.equal(hidden.series.startsWith("se_"), true);
+  assert.equal(hidden.extra, undefined);
+  assert.equal(hidden.instanceCount, 20);
+  assert.equal(T.projectResult("create_masked_series", data, createProjector({ includePhi: true })).seriesDescription, "YAMADA TARO liver");
 });

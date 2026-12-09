@@ -5,6 +5,9 @@
 // 2D ビューア窓でアシスタントの表示操作を実行する薄い実行器。
 // main が中継してきた命令を**もう一度検証**してから、既存の ViewerCommands / SeriesCommands を呼ぶ
 // （送信側の検証は信用しない）。registry に載っていない操作は実行できない。
+import type { RoiOperand } from "../viewer/roiBooleanOps";
+import type { MaskReplaceContextResult, ViewerRoi } from "../viewer/viewerCommands";
+import type { MaskReplaceContext, ReplaceRoi } from "../viewer/maskReplaceSource";
 import type { ReformatOrientation } from "../viewer/reformat";
 import type { ViewerCommands, ViewerTargetInfo, ViewerViewState } from "../viewer/viewerCommands";
 import type { CreateRoiRequest } from "../viewer/roiCreate";
@@ -361,4 +364,70 @@ export function executeCommand(deps: BridgeDeps, cmd: BridgeCommand): ActionResu
       return { ok: false, error: "unknown-action" };
   }
   return { ok: true, inverse: inverse.length ? inverse : undefined };
+}
+
+/** 外部 AI クライアントが開く画素置換の窓の内容。 */
+export interface MaskReplaceRequest {
+  client: string;
+  side: "outside" | "inside";
+  value: number;
+  context: MaskReplaceContext;
+  rois: ReplaceRoi[];
+}
+
+export interface MaskReplaceOutcome {
+  seriesInstanceUid: string;
+  instanceCount: number;
+  side: "outside" | "inside";
+  value: number;
+  gapSlices: number;
+  gapFill: string | null;
+  seriesDescription: string;
+  roiNames: string[];
+}
+
+export type MaskReplaceReply = { ok: true; data: MaskReplaceOutcome } | { ok: false; error: string };
+
+export interface MaskReplaceDeps {
+  selectedRoiUids: () => string[];
+  roisOf: (tileId: string) => Pick<ViewerRoi, "roiUid" | "tool" | "label">[];
+  context: (tileId: string, operands: RoiOperand[]) => MaskReplaceContextResult | null;
+  isOpen: () => boolean;
+  open: (request: MaskReplaceRequest) => Promise<MaskReplaceReply>;
+}
+
+/** 対象の ROI を決めて、画素置換の窓を開く。保存は窓の［作成］だけが行う。 */
+export async function executeMaskReplace(
+  deps: BridgeDeps,
+  replace: MaskReplaceDeps,
+  cmd: { params?: unknown; client?: string; includeLabels?: boolean },
+): Promise<MaskReplaceReply> {
+  const p = (cmd.params ?? {}) as { side?: unknown; value?: unknown; mask?: unknown };
+  if (p.side !== "outside" && p.side !== "inside") return { ok: false, error: "bad-param:side" };
+  if (typeof p.value !== "number" || !Number.isFinite(p.value)) return { ok: false, error: "bad-param:value" };
+  if (replace.isOpen()) return { ok: false, error: "busy" };
+
+  let tiles: string[];
+  let rois: ReplaceRoi[];
+  if (typeof p.mask === "string") {
+    const found = findPainted(deps, p.mask);
+    if (typeof found === "string") return { ok: false, error: found };
+    tiles = [found.tileId];
+    rois = [{ operand: { kind: "painted", maskId: found.maskId, segIndex: found.segIndex }, name: found.name }];
+  } else {
+    const first = deps.targets()[0];
+    if (!first) return { ok: false, error: "no-tile" };
+    tiles = [first];
+    const selected = new Set(replace.selectedRoiUids());
+    rois = replace.roisOf(first)
+      .filter((r) => selected.has(r.roiUid))
+      .map((r) => ({ operand: { kind: "shape" as const, uid: r.roiUid }, name: r.label || r.tool }));
+    if (!rois.length) return { ok: false, error: "no-selected-roi" };
+  }
+  const res = replace.context(tiles[0], rois.map((r) => r.operand));
+  if (!res) return { ok: false, error: "no-tile" };
+  if (!res.ok) return { ok: false, error: `replace-${res.reason}` };
+  const reply = await replace.open({ client: cmd.client ?? "", side: p.side, value: p.value, context: res.context, rois });
+  if (reply.ok && cmd.includeLabels !== true) return { ok: true, data: { ...reply.data, seriesDescription: "", roiNames: [] } };
+  return reply;
 }

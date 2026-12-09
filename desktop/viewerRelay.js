@@ -35,7 +35,9 @@ const MAX_PLUGIN_ARGS_BYTES = 2000;
 /** 書き込みの確認ダイアログに出す引数の長さ。 */
 const MAX_WRITE_ARGS_PREVIEW = 300;
 
-const KINDS = new Set(["action", "getState", "getMeasurements", "getPaintedRois", "getRefPoints", "captureView", "pluginTool", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading"]);
+const KINDS = new Set(["action", "getState", "getMeasurements", "getPaintedRois", "getRefPoints", "captureView", "pluginTool", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "maskReplace"]);
+/** 画素置換の窓は、利用者の操作（最長 120 秒）と作成の完了を待つ。 */
+const MASK_REPLACE_TIMEOUT_MS = 10 * 60 * 1000;
 /** 3D ビューア窓へ送る kind。 */
 const KINDS_3D = new Set(["get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading"]);
 /** 大きなボリュームの切り取りは数秒かかる（512³ の実測 2.5 秒）。余裕を見た暫定値。 */
@@ -149,6 +151,7 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
     if (cmd && typeof cmd === "object" && cmd.kind === "pluginTool") return relayPluginTool(sessionId, cmd, opts);
     if (cmd && typeof cmd === "object" && (cmd.kind === "getMeasurements" || cmd.kind === "getPaintedRois" || cmd.kind === "getRefPoints")) return relayMeasurements(sessionId, cmd, opts);
     if (cmd && typeof cmd === "object" && cmd.kind === "captureView") return relayCapture(sessionId, cmd, opts);
+    if (cmd && typeof cmd === "object" && cmd.kind === "maskReplace") return relayInner(sessionId, cmd, false, MASK_REPLACE_TIMEOUT_MS);
     if (cmd && typeof cmd === "object" && KINDS_3D.has(cmd.kind)) return relayInner(sessionId, cmd, false, CUT_3D_TIMEOUT_MS);
     if (cmd && typeof cmd === "object" && cmd.kind === "action" && WRITE_ACTIONS.has(cmd.id)) {
       // 検証を先に行う: 2D 窓が引数と対象を確かめ（何も実行しない）、通らなければ確認を出さずに返す。
@@ -321,7 +324,7 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
         // 結果の中身は残さない（ok と error だけ）
         journal({ sessionId: String(sessionId || "").slice(0, 64), kind: "pluginTool", id: `${cmd.pluginId}:${cmd.tool}`, params: journalParams(cmd.params), ok: !!(res && res.ok), error: res && res.ok ? undefined : res && res.error });
       }
-      else if (cmd.kind === "cut3d" || cmd.kind === "undo3d" || cmd.kind === "reset3d" || cmd.kind === "apply3dShading") {
+      else if (cmd.kind === "cut3d" || cmd.kind === "undo3d" || cmd.kind === "reset3d" || cmd.kind === "apply3dShading" || cmd.kind === "maskReplace") {
         journal({ sessionId: String(sessionId || "").slice(0, 64), kind: cmd.kind, id: cmd.kind, params: journalParams(cmd.params), ok: !!(res && res.ok), error: res && res.ok ? undefined : res && res.error });
       }
       return res;
@@ -344,7 +347,7 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
         const payload =
           cmd.kind === "pluginTool"
             ? { reqId, kind: cmd.kind, pluginId: cmd.pluginId, tool: cmd.tool, params: cmd.params, approved: approved === true }
-            : { reqId, kind: cmd.kind, id: cmd.id, params: cmd.params, includeLabels: cmd.includeLabels === true, withRoi: cmd.withRoi === true, ...(cmd.crop === true ? { crop: true } : {}), approved: approved === true, ...(dryRun ? { dryRun: true } : {}) };
+            : { reqId, kind: cmd.kind, id: cmd.id, params: cmd.params, includeLabels: cmd.includeLabels === true, withRoi: cmd.withRoi === true, ...(cmd.crop === true ? { crop: true } : {}), ...(cmd.kind === "maskReplace" ? { client: String(cmd.client || "").slice(0, 64) } : {}), approved: approved === true, ...(dryRun ? { dryRun: true } : {}) };
         target.send("graphy:viewer-cmd", payload);
       } catch {
         pending.delete(reqId);

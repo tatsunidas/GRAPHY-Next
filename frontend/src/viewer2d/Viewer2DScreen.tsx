@@ -2,6 +2,8 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { MaskReplaceDialog } from "./MaskReplaceDialog";
+import type { MaskReplaceReply, MaskReplaceRequest } from "./assistantBridge";
 import type { RoiOperand } from "../viewer/roiBooleanOps";
 import type { MaskReplaceContextResult } from "../viewer/viewerCommands";
 import { FUSION_BLENDS, fusionBlendCss, type FusionBlend } from "../viewer/fusionBlend";
@@ -1839,6 +1841,8 @@ function TileGrid({
     }
     return blocked;
   };
+  // 外部 AI クライアントが依頼した画素置換の窓。
+  const [mcpReplace, setMcpReplace] = useState<(MaskReplaceRequest & { onResult: (r: MaskReplaceReply) => void }) | null>(null);
   // プラグインの派生シリーズ保存の確認（H4b）。保存は同意が取れてから実行する。
   const [pluginSave, setPluginSave] = useState<{
     request: PluginSaveRequest;
@@ -2969,6 +2973,7 @@ function TileGrid({
   useAssistantBridge({
     tileIds: patient.tiles.map((tl) => tl.id),
     resolveTargets,
+    openMaskReplace: (request) => new Promise((resolve) => setMcpReplace({ ...request, onResult: resolve })),
     activeTool,
     layoutCols: cols,
     layoutSetting: patient.gridCols, // 0 = 自動。元に戻すとき自動を固定の列数にしない
@@ -3157,6 +3162,14 @@ function TileGrid({
             if (!res.ok) { notify(t(`roi.transfer.fail.${res.reason}`)); return; }
             notify(t("roi.transfer.done", { k: res.sliceIndex + 1, n: res.sliceCount, d: res.distMm.toFixed(2) }));
           }}
+        />
+      )}
+      {mcpReplace && (
+        <MaskReplaceDialog
+          context={mcpReplace.context}
+          rois={mcpReplace.rois}
+          onClose={() => setMcpReplace(null)}
+          request={mcpReplace}
         />
       )}
       {pluginSave && (
