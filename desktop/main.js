@@ -939,7 +939,7 @@ function mcpViewer(kind, { client, includePhi, allowViewerEdit }, desc) {
       })
       .then((r) => (r && r.ok === true ? { ok: true, plugin: { untrusted: true, source: r.source, data: r.data, ...(r.truncated ? { truncated: true } : {}) } } : r));
   }
-  if (kind === "cut3d" || kind === "undo3d" || kind === "reset3d") return mcpControl().run3d(client, desc);
+  if (kind === "cut3d" || kind === "undo3d" || kind === "reset3d" || kind === "apply3dShading") return mcpControl().run3d(client, desc);
   if (kind === "action" || kind === "undo") return mcpControl().run(client, desc, { allowEdit: allowViewerEdit === true, confirm: (id, params, info) => mcpConfirmViewerWrite(client, id, params, info) });
   const opts = kind === "getMeasurements" || kind === "getPaintedRois" || kind === "getRefPoints" ? { measurements: { external: true, confirmSend: (preview, k) => mcpConfirmMeasurements(client, preview, k) } } : {};
   return viewerRelay.relay(`mcp:${client}`, { kind, includeLabels: includePhi === true }, opts);

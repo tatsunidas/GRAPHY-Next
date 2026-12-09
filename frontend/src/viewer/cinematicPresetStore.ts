@@ -8,6 +8,7 @@
  * 読む側は空を「無い」として扱う）。変更は BroadcastChannel＋localStorage で他ウィンドウへ通知する。
  */
 import { useEffect, useState } from "react";
+import type { VtkCinematicParams } from "./vtkVolumeView";
 import { fetchSettings, saveSettings } from "../settings/settingsApi";
 import {
   CINE_PRESET_MAX_COUNT,
@@ -98,6 +99,23 @@ export function subscribeCinematicPresetsChanged(cb: () => void): () => void {
   return () => {
     bc?.close();
     window.removeEventListener("storage", onStorage);
+  };
+}
+
+/** 外部（MCP）からプリセットが適用された通知（同じウィンドウ内だけ）。開いているダイアログの表示を追従させる。 */
+export interface ShadingApplied {
+  id: string;
+  params: VtkCinematicParams;
+  clamped: boolean;
+}
+const appliedListeners = new Set<(a: ShadingApplied) => void>();
+export function emitShadingApplied(a: ShadingApplied): void {
+  for (const f of [...appliedListeners]) f(a);
+}
+export function subscribeShadingApplied(cb: (a: ShadingApplied) => void): () => void {
+  appliedListeners.add(cb);
+  return () => {
+    appliedListeners.delete(cb);
   };
 }
 

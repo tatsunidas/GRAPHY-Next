@@ -85,6 +85,7 @@ import { fetchLutData } from "../api";
 import { createVolumeCut, useVolumeCutState, Viewer3DVolumeCutPanel, volumeCuttable } from "./Viewer3DVolumeCutPanel";
 import type { VolumeCutController } from "./volumeCutController";
 import { executeVolumeCutCommand } from "./volumeCutCommands";
+import { executeShadingCommand } from "./shadingPresetCommands";
 import { desktop } from "../desktopBridge";
 import { attachSceneRenderer, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource } from "./scene3d";
 import { applyPluginSurfaces } from "./pluginSurfaceScene";
@@ -363,6 +364,12 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     const d = desktop();
     if (!d?.onViewerCmd || !d.viewerCmdResult) return;
     return d.onViewerCmd((cmd) => {
+      if (cmd.kind === "list3dShading" || cmd.kind === "apply3dShading") {
+        void executeShadingCommand({ view: viewRef.current }, cmd)
+          .catch(() => ({ ok: false, error: "viewer-failed" }))
+          .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
       const image = viewRef.current?.getSceneParts().imageData;
       const deps = { controller: volumeCutRef.current, geom: image ? geomFromImageData(image) : null, mode: modeRef.current };
       void executeVolumeCutCommand(deps, cmd)
