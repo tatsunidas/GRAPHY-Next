@@ -50,7 +50,7 @@ function tokenEquals(a, b) {
  * @param {{append(r: object): void}} o.audit
  * @param {(method: string, path: string, opts: {query?: object, body?: object}) => Promise<{status:number, json:any}>} o.backend
  * @param {(clientName: string) => Promise<boolean>} o.confirmClient  最初の接続の同意（main が描く）
- * @param {(kind: string, ctx: {client: string}, desc: object) => Promise<{ok: boolean, data?: object, error?: string}>} [o.mainOps]  main が行う処理（mcpDbTransfer）
+ * @param {(kind: string, ctx: {client: string}, desc: object) => Promise<{ok: boolean, data?: object, error?: string}>} [o.mainOps]  main が行う処理（mcpDbTransfer・mcpDicomOps）
  * @param {string} o.discoveryFile  userData/mcp-endpoint.json
  * @param {() => Promise<{name: string, pluginId: string, effect: string, description: string, parameters: object}[]>} [o.pluginTools]  プラグインが宣言した AI ツールの一覧（main が backend から組み直したもの。公開するかどうかはここで prefs.pluginTools と照らす）
  * @param {(kind: string, ctx: {client: string, includePhi: boolean, allowViewerEdit: boolean}, desc: {kind: string, id?: string, params?: object, name?: string}) => Promise<{ok: boolean, state?: any, measurements?: any, control?: any, plugin?: any, error?: string}>} [o.viewer]  2D ビューア窓から読む・操作する（main が viewerRelay で中継。kind は mcpTools.VIEWER_KINDS の固定リストだけ。action の id は VIEWER_ACTIONS だけ）
@@ -148,6 +148,7 @@ function createMcpBridge({ prefs, audit, backend, confirmClient, discoveryFile, 
     }
     if (req.error) return { ok: false, error: req.error };
     let data;
+    let auditDestination;
     if (req.main) {
       // main の処理（検査のコピー・荷物の取り込み）。backend の要求はここでは作らない。
       if (typeof mainOps !== "function") return { ok: false, error: "main-unavailable" };
@@ -159,6 +160,7 @@ function createMcpBridge({ prefs, audit, backend, confirmClient, discoveryFile, 
       }
       if (!m || m.ok !== true) return { ok: false, error: m && /^[a-z0-9-]{1,40}$/.test(m.error) ? m.error : "internal" };
       data = m.data;
+      auditDestination = m.auditDestination; // 監査にだけ残す（クライアントへは返さない）
     } else if (req.viewer) {
       // 2D ビューア窓から読む（backend は呼ばない）。失敗は固定の符号だけ返す（窓の本文は返さない）。
       if (typeof viewer !== "function") return { ok: false, error: "viewer-unavailable" };
@@ -197,7 +199,7 @@ function createMcpBridge({ prefs, audit, backend, confirmClient, discoveryFile, 
       return { ok: false, error: e && e.message === "phi-leak" ? "phi-leak" : "projection-failed" };
     }
     if (JSON.stringify(result).length > MAX_RESULT) return { ok: false, error: "result-too-large" };
-    return { ok: true, result };
+    return { ok: true, result, auditDestination };
   }
 
   async function handle(req, res) {
@@ -235,9 +237,9 @@ function createMcpBridge({ prefs, audit, backend, confirmClient, discoveryFile, 
           return send(res, 400, { ok: false, error: "bad-request" });
         }
         const name = body && typeof body.tool === "string" ? body.tool : "";
-        const out = await runTool(name, body && body.args, p, client);
+        const { auditDestination, ...out } = await runTool(name, body && body.args, p, client);
         const bytes = out.ok ? JSON.stringify(out.result).length : 0;
-        log({ event: "call", tool: /^[A-Za-z0-9_-]{1,64}$/.test(name) ? name : undefined, outcome: out.ok ? "ok" : String(out.error).replace(/[^A-Za-z0-9:_-]/g, "-").slice(0, 40), bytes });
+        log({ event: "call", tool: /^[A-Za-z0-9_-]{1,64}$/.test(name) ? name : undefined, outcome: out.ok ? "ok" : String(out.error).replace(/[^A-Za-z0-9:_-]/g, "-").slice(0, 40), bytes, destination: auditDestination });
         return send(res, 200, out);
       } finally {
         active--;

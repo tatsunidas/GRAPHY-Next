@@ -515,3 +515,26 @@ test("bridge: 画像の負例 — 上限（8 MiB）超は result-too-large、形
     assert.equal(odd.text.includes("YAMADA"), false);
   });
 });
+
+test("bridge: C-ECHO の宛先の AE 名は監査にだけ残り、クライアントへは返さない", async () => {
+  const audits = [];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "graphy-mcp-dicom-"));
+  const destination = `ae_${"1".repeat(16)}`;
+  const bridge = createMcpBridge({
+    prefs: { get: () => ({ enabled: true, includePhi: false, allowPacsQuery: true }) },
+    audit: { append: (r) => audits.push(r) },
+    backend: async () => ({ status: 500, json: null }),
+    confirmClient: async () => true,
+    discoveryFile: path.join(dir, "mcp-endpoint.json"),
+    mainOps: async () => ({ ok: true, data: { destination, result: "success" }, auditDestination: "PACS1" }),
+  });
+  const port = await bridge.start();
+  try {
+    const token = JSON.parse(fs.readFileSync(path.join(dir, "mcp-endpoint.json"), "utf8")).token;
+    const r = await call(port, token, "echo_dicom_destination", { destination });
+    assert.deepEqual(r.json, { ok: true, result: { destination, result: "success" } });
+    assert.equal(audits.at(-1).destination, "PACS1");
+  } finally {
+    await bridge.stop();
+  }
+});

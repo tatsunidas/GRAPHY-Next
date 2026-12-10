@@ -6,6 +6,7 @@
 // 🔴 `effect:"analysis"` は `allowAnalysis` がオンのときだけ一覧に出て、呼べる。
 const { UID_RE } = require("./mcpProjection");
 const { PLUGIN_ID_RE } = require("./mcpPrefs");
+const { DESTINATION_RE } = require("./mcpDicomOps");
 /** 検査のコピー・取り込みのジョブ ID（mcpDbTransfer が作る形）。 */
 const JOB_ID_RE = /^dbj_[0-9a-f]{32}$/;
 
@@ -77,7 +78,8 @@ const UNDO_ONLY_ACTIONS = ["removeAssistantRoi", "undoMaskContours", "restoreSli
 const DISPLAY_TOOLS = ["windowLevel", "pan", "zoom", "magnify", "length", "angle"];
 
 /**
- * effect: read | analysis | control | edit | capture | transfer。`via: "main"` は backend の要求を作らず、main の処理（mcpDbTransfer）に渡す。
+ * effect: read | analysis | control | edit | capture | transfer | pacs。`via: "main"` は backend の要求を作らず、main の処理（mcpDbTransfer・mcpDicomOps）に渡す。
+ * `pacs` は allowPacsQuery がオンのときだけ（登録済みの DICOM の宛先と自局の状態を見る・疎通確認）。
  * `transfer` は allowDbTransfer がオンのときだけ（検査のコピーと荷物の取り込み。実行の許可とフォルダの選択は、利用者が main のダイアログで行う）。`phiOnly` の引数は includePhi=false では受けない。`via: "viewer"` は backend でなく 2D ビューア窓から読む／操作する。
  * `control` は allowViewerControl がオンのときだけ（利用者の画面が動く）。`edit` は allowViewerEdit がオンのときだけ（データを変える）。
  * `capture` は allowViewerCapture がオンのときだけ（画像を返す。実行のたびに利用者が確認する）。
@@ -417,6 +419,27 @@ const TOOLS = [
     description: "検査のコピー・荷物の取り込みの状況。state は awaiting-user（利用者の操作待ち）・running・done・declined（利用者が取り消した・答えなかった）・failed・timeout（60 分を超えた。処理は続いていることがある）。数秒以上の間をあけて聞く。",
     inputSchema: obj({ jobId: str("ジョブ ID", 64) }, ["jobId"]),
   },
+  {
+    name: "list_dicom_destinations",
+    effect: "pacs",
+    via: "main",
+    description: "利用者がアプリに登録した DICOM の宛先（相手のサーバー）の一覧。destination（echo_dicom_destination に渡す札）と AE タイトル。接続先の場所は返さない。宛先の登録・変更はできない。",
+    inputSchema: obj({}),
+  },
+  {
+    name: "get_dicom_node_status",
+    effect: "pacs",
+    via: "main",
+    description: "このアプリの DICOM の状態（読むだけ）。receiving=他の装置からの受信（SCP）が動いているか、receiveAnonymize=受信時の匿名化が有効か、autoSendPending=自動返送の送信待ちの件数。",
+    inputSchema: obj({}),
+  },
+  {
+    name: "echo_dicom_destination",
+    effect: "pacs",
+    via: "main",
+    description: "登録した宛先へ C-ECHO（疎通確認）を送る。画像・患者のデータは送らない。destination は list_dicom_destinations の値。result は success か failed だけ。1 つの接続につき 10 秒に 20 回まで。",
+    inputSchema: obj({ destination: str("list_dicom_destinations の destination（ae_…）", 24) }, ["destination"]),
+  },
 ];
 
 const BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
@@ -434,11 +457,13 @@ function allowedBy(t, p) {
       return p.allowViewerCapture === true;
     case "transfer":
       return p.allowDbTransfer === true;
+    case "pacs":
+      return p.allowPacsQuery === true;
     default:
       return true;
   }
 }
-const DISABLED = { analysis: "analysis-disabled", control: "control-disabled", edit: "edit-disabled", capture: "capture-disabled", transfer: "transfer-disabled" };
+const DISABLED = { analysis: "analysis-disabled", control: "control-disabled", edit: "edit-disabled", capture: "capture-disabled", transfer: "transfer-disabled", pacs: "pacs-disabled" };
 
 /** この設定で見せるツール（解析・表示操作・データを変える操作は、それぞれの許可がオンのときだけ）。 */
 function listTools(prefs) {
@@ -561,6 +586,11 @@ function buildRequest(name, args, { projector, prefs }) {
     if (name === "db_import_submit") return { main: { kind: "dbImport" } };
     if (name === "db_transfer_status") {
       return JOB_ID_RE.test(a.jobId) ? { main: { kind: "dbStatus", jobId: a.jobId } } : { error: "bad-arg:jobId" };
+    }
+    if (name === "list_dicom_destinations") return { main: { kind: "dicomDestinations" } };
+    if (name === "get_dicom_node_status") return { main: { kind: "dicomNodeStatus" } };
+    if (name === "echo_dicom_destination") {
+      return DESTINATION_RE.test(a.destination) ? { main: { kind: "dicomEcho", destination: a.destination } } : { error: "unknown-destination" };
     }
     return { error: "unknown-tool" };
   }
@@ -727,6 +757,13 @@ function projectPresets3d(data, includePhi) {
   return { builtin, presets, broken: Number.isInteger(data && data.broken) && data.broken >= 0 ? data.broken : 0 };
 }
 
+/** DICOM の宛先・自局の状態・C-ECHO は、決めた項目だけを写す（接続先の場所・文面は、付いて来ても出ない）。 */
+function projectDicom(name, d) {
+  if (name === "list_dicom_destinations") return { destinations: d.destinations.map((x) => ({ destination: x.destination, aeTitle: x.aeTitle })) };
+  if (name === "get_dicom_node_status") return { receiving: d.receiving === true, receiveAnonymize: d.receiveAnonymize === true, autoSendPending: d.autoSendPending };
+  return { destination: d.destination, result: d.result === "success" ? "success" : "failed" };
+}
+
 function projectResult(name, data, projector) {
   const P = projector;
   let out;
@@ -756,6 +793,11 @@ function projectResult(name, data, projector) {
     case "db_import_submit":
     case "db_transfer_status":
       out = projectTransfer(data, P);
+      break;
+    case "list_dicom_destinations":
+    case "get_dicom_node_status":
+    case "echo_dicom_destination":
+      out = projectDicom(name, data);
       break;
     case "list_3d_presets":
       out = projectPresets3d(data, P.includePhi === true);
