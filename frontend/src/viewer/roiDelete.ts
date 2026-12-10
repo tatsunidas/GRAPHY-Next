@@ -67,7 +67,7 @@ export const imageIdOfRoi = (uid: string): string | undefined => {
   }
 };
 
-/** 注釈を消す（ロックの判定は呼び出し側）。持ち主の患者へ保存を予約する。 */
+/** 注釈を消して描き直す（ロックの判定は呼び出し側）。持ち主の患者へ保存を予約する。 */
 export function removeRois(uids: readonly string[], fallbackPatientKey?: string): void {
   const owners = new Set<string>();
   for (const u of uids) {
@@ -78,6 +78,8 @@ export function removeRois(uids: readonly string[], fallbackPatientKey?: string)
     deleteRoiMaskMeta(u);
   }
   for (const pk of owners) scheduleRoiSave(pk);
+  // 描き直さないと、次のスライス送りまで消した ROI が画面に残る。
+  renderAllViewports();
 }
 
 function renderAllViewports(): void {
@@ -104,7 +106,6 @@ export function deleteSelectedByKey(): boolean {
   if (offScreen > 0 && !window.confirm(tOutsideReact("roi.delete.offScreenConfirm", { n: total, off: offScreen }))) return true;
   removeRois(removable);
   if (kept.length) emitToast(tOutsideReact("roi.keptLocked", { n: kept.length }));
-  renderAllViewports();
   return true;
 }
 

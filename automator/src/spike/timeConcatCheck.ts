@@ -581,9 +581,18 @@ async function main(): Promise<void> {
     await w.getByRole("button", { name: /ROI マネージャ|ROI Manager/ }).first().click();
     const row = (uid: string) => w.locator(`[data-testid="roi-row"][data-roi-key*="${uid}"]`);
     await row(A.roiUid).first().waitFor({ state: "visible", timeout: 20_000 });
+    // #1 は単体タイルと連結の両方にある。ROI の行もシリーズの見出しも 1 回ずつ
+    const heads = async () => {
+      const text = await w.getByText("ROI マネージャ", { exact: true }).locator("xpath=../..").innerText();
+      return [1, 2, 3].map((no) => (text.split("計測 (")[0].match(new RegExp(`#${no} MR TC b phase`, "g")) ?? []).length);
+    };
+    const rowCounts = [await row(A.roiUid).count(), await row(B.roiUid).count()];
+    check(JSON.stringify(rowCounts) === "[1,1]", "ROI マネージャは ROI ごとに 1 行", rowCounts);
+    const hc = await heads();
+    check(JSON.stringify(hc) === "[1,1,1]", "シリーズの見出しは 1 回ずつ", hc);
+    await w.screenshot({ path: path.join(OUT_DIR, "roi-manager.png") });
     const edit = async (uid: string, change: { all?: "Z" | "T"; label?: string }) => {
-      // 同じシリーズが 2 つのタイルにあると一覧に 2 行出るので、1 行目を使う
-      await row(uid).getByTitle("属性編集").first().click();
+      await row(uid).getByTitle("属性編集").click();
       const dg = w.locator("div").filter({ has: w.getByText("属性編集", { exact: true }) }).last().locator("..");
       if (change.label !== undefined) await dg.locator('input[type="text"]').first().fill(change.label);
       if (change.all) await w.getByText(new RegExp(`^${change.all}（`)).locator("..").locator('input[type="checkbox"]').check();
@@ -626,14 +635,14 @@ async function main(): Promise<void> {
     // 別の時相を表示中に消すと、消えたまま保存される
     await w.getByTestId("viewer2d-menu-roiTools").click();
     await w.getByRole("button", { name: /ROI マネージャ|ROI Manager/ }).first().click();
-    await row(A.roiUid).first().getByTestId("roi-row-delete").click();
+    check(await drawn(concatTile(), A.roiUid), "削除の前は A が画面にある");
+    await row(A.roiUid).getByTestId("roi-row-delete").click();
+    await w.waitForTimeout(800);
+    check(!(await drawn(concatTile(), A.roiUid)), "連結タイル: 行を消した直後に、画面から A が消える（スライスを送らない）");
     rs = await waitSaved((x) => !x.some((r) => r.roiUid === A.roiUid));
     await w.waitForTimeout(2500);
     rs = await savedRois();
     check(!rs.some((r) => r.roiUid === A.roiUid) && rs.some((r) => r.roiUid === B.roiUid), "T=0 で消した A は保存からも消える（B は残る）", rs.map((r) => r.label ?? r.roiUid.slice(0, 6)));
-    console.log("  削除直後:", JSON.stringify({ inState: await w.evaluate(`window.__graphyDebug.getRoiStatsPair().some(function(x){ return x.uid === ${JSON.stringify(A.roiUid)}; })`), drawn: await drawn(concatTile(), A.roiUid) }));
-    // 表示中の画面は次の再描画まで描き残る（ROI マネージャの削除は再描画しない）ので、スライスを送ってから見る
-    await goto(concatTile(), 0, 1, 2);
     got = await perPhase(A.roiUid, 3);
     check(got.every((g) => !g.drawn), "消した A は時相を送っても戻らない", got);
 
@@ -642,9 +651,10 @@ async function main(): Promise<void> {
       await goto(solo2, null, 1, 3);
       await w.waitForTimeout(500);
       const beforeDel = await drawn(solo2, B.roiUid);
-      await row(B.roiUid).first().getByTestId("roi-row-delete").click();
-      await w.waitForTimeout(2000);
-      console.log("  参考（ふつうのタイルで ROI マネージャから削除した直後）:", JSON.stringify({ beforeDel, after: await drawn(solo2, B.roiUid) }));
+      await row(B.roiUid).getByTestId("roi-row-delete").click();
+      await w.waitForTimeout(800);
+      const after = await drawn(solo2, B.roiUid);
+      check(beforeDel && !after, "ふつうのタイル: 行を消した直後に、画面から B が消える", { beforeDel, after });
     }
     // 別のふつうのシリーズからの起動で、開いたままの MPR が入れ替わる
     const panel = w.getByTestId("left-panel");

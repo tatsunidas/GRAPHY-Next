@@ -49,7 +49,7 @@ import { MaskReplaceDialog } from "./MaskReplaceDialog";
 import type { MaskReplaceContext, ReplaceRoi } from "../viewer/maskReplaceSource";
 import type { MorphOperand } from "../viewer/roiMorphology";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
-import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow } from "../viewer/roiRows";
+import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow, uniqueSeries } from "../viewer/roiRows";
 import { sphereFromCircleRoi, createSphere3DFromCircleRoi, bakeSphere3D, splitMaskToSlices, maskVolumeStats, maskSliceSummary, type MaskVolumeStats, type MaskSliceSummary } from "../viewer/roi3d";
 import { revealNearestPainted, stepToPainted } from "../viewer/maskReveal";
 import { listSpheres3D, updateSphere3D, deleteSphere3D, subscribeSphere3D, type Sphere3D } from "../viewer/sphere3dStore";
@@ -1351,7 +1351,7 @@ export function RoiManagerPanel({
         if (!collapsed.has(foldKey(list, groupSec(gid)))) out.push(...grow.map(render));
       }
       const ungrouped = prow.filter((r) => !isRealGroup(r.groupId));
-      const seriesOf = shownSeries.filter((x) => x.patientKey === pk);
+      const seriesOf = uniqueSeries(shownSeries).filter((x) => x.patientKey === pk);
       const known = new Set(seriesOf.map((x) => x.seriesUid));
       out.push(...ungrouped.filter((r) => !r.seriesUid || !known.has(r.seriesUid)).map(render));
       for (const se of seriesOf) {
