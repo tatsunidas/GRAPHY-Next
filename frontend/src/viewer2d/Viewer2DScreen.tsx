@@ -109,6 +109,8 @@ import { composeTileWithAnnotations, cropDataUrl, cropRect, downscaleDataUrl, ro
 import { askCopyWithRoi, CopyImageAskHost } from "./CopyImageAsk";
 import { SaveScDialog } from "./SaveScDialog";
 import { captureTileSnapshot, type TileSnapshot } from "../viewer/screenCaptureCompose";
+import { PrintDialog, type PrintJob } from "../print/PrintDialog";
+import { fmtPN } from "../viewer/overlayText";
 import { postScreenCapture, screenCaptureDestination, screenCaptureMeta } from "./screenCaptureSave";
 import { classifySeriesRenderability, isVideoInstance } from "../viewer/seriesRenderable";
 import { subscribeFocusedTile } from "../viewer/focusedTile";
@@ -1867,6 +1869,26 @@ function TileGrid({
     if (!snapshot) return { ok: false, key: "saveSc.captureFailed", reason: "sc-capture" };
     return { ok: true, tile, ref, snapshot };
   };
+  const [printJob, setPrintJob] = useState<PrintJob | null>(null);
+  // 印刷の対象（画面の割り付け。単独表示中はその 1 枚）を、いまの見えのまま撮る。
+  const preparePrint = (): PrintJob | null => {
+    const shown = soloTileId ? patient.tiles.filter((tl) => tl.id === soloTileId) : patient.tiles;
+    if (shown.length === 0) return null;
+    const printCols = soloTileId ? 1 : cols;
+    const target = soloTileId ?? resolveRoiEditTarget();
+    return {
+      tiles: shown.map((tl) => ({
+        id: tl.id,
+        caption: [formatDicomDate(tl.study.studyDate ?? ""), tl.series.modality, tl.series.seriesDescription].filter(Boolean).join("  "),
+        // 全患者を並べる表示では枠の患者情報が空なので、タイルの検査から取る。
+        patient: [fmtPN(tl.study.patientName ?? "") || t("print.noName"), tl.study.patientId ? `ID: ${tl.study.patientId}` : ""].filter(Boolean).join("　"),
+        snapshot: isVirtualTile(tl) || tl.instances.some(isVideoInstance) ? null : snapshotTile(tl.id, tl.series.modality),
+      })),
+      rows: soloTileId ? 1 : rows > 0 ? rows : Math.max(1, Math.ceil(shown.length / printCols)),
+      cols: printCols,
+      currentId: shown.some((tl) => tl.id === target) ? target : null,
+    };
+  };
   // 外部 AI クライアントが依頼した画素置換の窓。
   const [mcpReplace, setMcpReplace] = useState<(MaskReplaceRequest & { onResult: (r: MaskReplaceReply) => void }) | null>(null);
   // プラグインの派生シリーズ保存の確認（H4b）。保存は同意が取れてから実行する。
@@ -2933,6 +2955,11 @@ function TileGrid({
       // キー画像: 対象（選択→無ければ先頭）タイルの表示中の画像を、スタディの下書きレポートへ登録／解除する。
       // 宛先は ROI の貼り付けと同じ規則（選択が 1 つ／タイルが 1 つ／最後に触ったタイル）。`resolveTargets()[0]` だと、
       // 選択なしのとき全タイルの先頭＝常に 1 枚目のタイルに効いてしまい、2 枚目以降のシリーズに登録できない。
+      print: () => {
+        const job = preparePrint();
+        if (job) setPrintJob(job);
+        else notify(t("print.noTile"));
+      },
       saveScreenCapture: () => {
         const r = prepareSaveSc();
         if (r.ok) setSaveSc({ tile: r.tile, ref: r.ref, snapshot: r.snapshot });
@@ -3594,6 +3621,15 @@ function TileGrid({
           studyUid={maxSectionTarget.study.studyInstanceUid}
           seriesUid={maxSectionTarget.series.seriesInstanceUid}
           onClose={() => setMaxSectionTarget(null)}
+        />
+      )}
+      {printJob && desktop()?.printRender && desktop()?.saveFile && (
+        <PrintDialog
+          job={printJob}
+          renderPdf={desktop()!.printRender!}
+          saveFile={desktop()!.saveFile!}
+          onSaved={() => { setPrintJob(null); emitToast(t("print.done")); }}
+          onClose={() => setPrintJob(null)}
         />
       )}
       {saveSc && (

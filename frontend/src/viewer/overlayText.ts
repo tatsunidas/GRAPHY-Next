@@ -39,7 +39,7 @@ function rawValue(ds: any, tag: string): string | null {
   return readDicomString(ds, tag);
 }
 
-function fmtPN(v: string): string {
+export function fmtPN(v: string): string {
   return v.replace(/\^+/g, " ").trim();
 }
 

@@ -126,3 +126,16 @@ test("同時に走るのは 1 件（2 件目は 1 件目の窓が消えてから
   await Promise.all([a, b]);
   assert.deepEqual(log.events, ["new1", "destroy1", "new2", "destroy2"]);
 });
+
+test("本体の印刷の検証: 5 つの用紙と向き。不正な値と大きすぎる HTML は拒否し、プラグイン向けは変えない", () => {
+  const { validatePrintRequest, validateRequest, MAX_PRINT_HTML_BYTES, MAX_HTML_BYTES } = require("./pdfRender");
+  for (const paper of ["A4", "A3", "B4", "B5", "Letter"]) {
+    assert.deepEqual(validatePrintRequest({ html: "<p>x</p>", paper, landscape: false }), { ok: true, html: "<p>x</p>" });
+  }
+  for (const bad of [null, [], {}, { html: "", paper: "A4", landscape: true }, { html: "x", paper: "A5", landscape: true }, { html: "x", paper: "A4" }, { html: "x", paper: "A4", landscape: "yes" }]) {
+    assert.equal(validatePrintRequest(bad).error, "bad-request");
+  }
+  assert.equal(validatePrintRequest({ html: "x".repeat(MAX_PRINT_HTML_BYTES + 1), paper: "A4", landscape: true }).error, "too-large");
+  assert.equal(validateRequest({ html: "x", pageSize: "A3" }).error, "bad-request");
+  assert.equal(validateRequest({ html: "x".repeat(MAX_HTML_BYTES + 1) }).error, "too-large");
+});
