@@ -4,6 +4,7 @@
  *
  * 実行: frontend を build して desktop/renderer へ写してから
  *   cd automator && npx tsx src/spike/lungDensityCheck.ts
+ * 前提に desktop/mcp/run.cjs（frontend で npm run build:mcp）が要る。
  * プラグインの場所: GRAPHY_LUNG_PLUGIN_DIR（既定は隣の graphy-next-plugin-lung-density。先に npm run build）
  */
 import { spawnSync } from "node:child_process";
@@ -17,6 +18,7 @@ import { DesktopDriver, DESKTOP_RUN_DATA_DIR } from "../driver/desktopDriver.js"
 import { importPaths } from "../fixtures/importFixtures.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { createChecker } from "./computeSpikeShared.js";
+import { McpStdio } from "./mcpStdioClient.js";
 
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "lung-density-check");
 const PLUGIN_ID = "vis-lung-density";
@@ -77,6 +79,56 @@ async function tableRows(viewer: Page, testid: string): Promise<string[][]> {
   return viewer.getByTestId(testid).evaluate((t) => Array.from(t.querySelectorAll("tr")).map((tr) => Array.from(tr.children).map((c) => c.textContent ?? "")));
 }
 
+/** 外部 AI クライアント（MCP）から読み取りツールを呼び、画面の値と突き合わせる。 */
+async function mcpSection(driver: DesktopDriver, viewer: Page, userData: string, forbidden: string[]): Promise<void> {
+  console.log("\n[7] MCP（外部 AI クライアント）");
+  const prefs = (plugins: string[]) =>
+    fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled: true, includePhi: false, allowAnalysis: false, allowViewerControl: true, allowViewerEdit: false, pluginTools: plugins }));
+  await driver.app.evaluate(({ dialog }) => {
+    (dialog as unknown as { showMessageBox: unknown }).showMessageBox = async () => ({ response: 0, checkboxChecked: false });
+  });
+  const endpoint = path.join(userData, "mcp-endpoint.json");
+  for (let i = 0; i < 50 && !fs.existsSync(endpoint); i++) await sleep(200);
+  const mcp = McpStdio.fromRepo(endpoint, "lung-density-check");
+  const tool = (name: string) => `plugin__${PLUGIN_ID}__${name}`;
+  try {
+    await mcp.init();
+    const off = await mcp.call(tool("get_results"), {});
+    check(off.isError && /unknown-tool/.test(off.text), "公開していなければ unknown-tool", off.text);
+    prefs([PLUGIN_ID]);
+    const listed = ((await mcp.request("tools/list")).result as { tools: { name: string }[] }).tools.map((t) => t.name).filter((n) => n.startsWith("plugin__"));
+    check(listed.length === 4, "4 つの読み取りツールが出る", listed);
+
+    const texts: string[] = [];
+    const data = async (name: string, args: Record<string, unknown> = {}) => {
+      const r = await mcp.call(tool(name), args);
+      texts.push(r.text);
+      check(!r.isError, `${name} が通る`, r.text.slice(0, 200));
+      const j = r.json as { data?: unknown; truncated?: boolean } | null;
+      check(!r.isError && !j?.truncated, `${name} の結果が切り捨てられない`);
+      return (typeof j?.data === "string" ? JSON.parse(j.data) : j?.data) as any;
+    };
+    await viewer.getByTestId("ld-tab-results").click();
+    const screen = await tableRows(viewer, "ld-results");
+    const got = await data("get_results");
+    const all = got?.rows?.find((r: unknown[]) => r[0] === "all");
+    check(!!all && all[1].toFixed(1) === screen[1]![1] && String(all[3]) === screen[1]![5], "get_results の全肺が画面の値と一致", { all, screen: screen[1] });
+    const other = await data("compute_density", { threshold_hu: -800 });
+    check(other?.threshold === "< -800 HU" && other.rows[0][1] === 100, "別のしきい値（−800 未満）は肺全体が該当して 100 %", other?.rows?.[0]);
+    check(JSON.stringify(await tableRows(viewer, "ld-results")) === JSON.stringify(screen), "画面の結果は変わらない");
+    const hist = await data("get_histogram");
+    check(Math.abs(hist.percent.reduce((a: number, b: number) => a + b, 0) - 100) < 0.1, "ヒストグラムの合計が 100 %", hist.percent);
+    const cond = await data("get_conditions");
+    check(cond?.conditions?.kernel === "B31f" && cond.warnings.includes("thick-slice"), "撮影条件と注意を返す", cond);
+
+    const audit = fs.readFileSync(path.join(userData, "mcp-audit.jsonl"), "utf8");
+    const leaked = forbidden.filter((v) => texts.join("\n").includes(v) || audit.includes(v) || mcp.stderr.includes(v));
+    check(forbidden.length >= 6 && leaked.length === 0, "結果・監査ログ・stderr に患者の値と UID が 0 件", { leaked });
+  } finally {
+    mcp.close();
+  }
+}
+
 async function main(): Promise<void> {
   fs.rmSync(OUT_DIR, { recursive: true, force: true });
   fs.mkdirSync(path.join(OUT_DIR, "saved"), { recursive: true });
@@ -89,7 +141,10 @@ async function main(): Promise<void> {
   fs.mkdirSync(pluginDest, { recursive: true });
   for (const f of ["plugin.json", "ui.js"]) fs.copyFileSync(path.join(PLUGIN_DIR, f), path.join(pluginDest, f));
 
-  const driver = new DesktopDriver({ http: 28791, scp: 28792, vite: 28793 }, { production: true });
+  const userData = path.join(OUT_DIR, "userdata");
+  fs.mkdirSync(userData, { recursive: true });
+  fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled: true, includePhi: false, allowAnalysis: false, allowViewerControl: true, allowViewerEdit: false, pluginTools: [] }));
+  const driver = new DesktopDriver({ http: 28791, scp: 28792, vite: 28793 }, { production: true, extraElectronArgs: [`--user-data-dir=${userData}`] });
   try {
     await driver.start();
     const page = driver.page;
@@ -228,6 +283,7 @@ async function main(): Promise<void> {
     check((await tableRows(viewer, "ld-history")).length >= 3, "保存した記録と今回が並ぶ");
     await viewer.screenshot({ path: path.join(OUT_DIR, "4-compare.png") });
     check(!errors.some((e) => /Content Security Policy|worker/i.test(e)), "CSP と Worker のエラーが無い", errors.slice(0, 5));
+    await mcpSection(driver, viewer, userData, ["Phantom^LungDensity", "LUNGPHANTOM01", "19610203", "20261101", truth.studyUid, truth.seriesUid, "LUNG PHANTOM CHEST"]);
     await viewer.close();
 
     console.log("\n[5] 負例: 肺の無いシリーズ");
