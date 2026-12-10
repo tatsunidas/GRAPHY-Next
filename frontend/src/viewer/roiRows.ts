@@ -128,6 +128,20 @@ export function paintedRowName(
 }
 
 /**
+ * 一覧の見出しに使うシリーズを (患者, シリーズ) で一意にする（最初に出たものを残す）。
+ * 同じシリーズが複数のタイル（単体と連結など）にあると、見出しと ROI が重複して出るため。
+ */
+export function uniqueSeries<T extends { patientKey: string; seriesUid: string }>(list: readonly T[]): T[] {
+  const seen = new Set<string>();
+  return list.filter((x) => {
+    const key = `${x.patientKey}\u0001${x.seriesUid}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
  * ROI をこの一覧に出すか。`env.shown` があれば「表示中のシリーズに属するか」、無ければ従来どおり
  * 「フォーカス患者のものか」。患者が未紐付けのものは常に出す（取りこぼして消えるより、出す方が安全）。
  * シリーズが不明な ROI は、患者が表示中なら出す。
