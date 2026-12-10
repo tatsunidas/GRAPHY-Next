@@ -1,7 +1,8 @@
 """printKeyCheck.ts 用の合成データ（患者情報は合成の値だけ。UID は毎回新規）。
 
 - a/: CT 2 枚（320×240。窓 40/400）と、多フレーム XA 1 つ（256×256・8 フレーム。フレーム k は明るい四角が左から k 番目）、
-      窓の指定が無い MONOCHROME1 の CR（幅 180×高さ 200・画素間隔は縦 2: 横 1）、カラーの US（160×120）
+      窓の指定が無い MONOCHROME1 の CR（幅 180×高さ 200・画素間隔は縦 2: 横 1）、カラーの US（160×120）、
+      Bq/mL の PT 2 つ（傾きは小数。窓の指定あり＝128×96、なし＝96×128）
 - b/: 別の検査の CT 1 枚（キー画像を入れる。a の印刷に混ざらないことを見る）
 - c/: キー画像の無い検査の CT 1 枚
 使い方: python3 -I printKeySynth.py <出力ディレクトリ>
@@ -17,6 +18,7 @@ CT = "1.2.840.10008.5.1.4.1.1.2"
 XA = "1.2.840.10008.5.1.4.1.1.12.1"
 CR = "1.2.840.10008.5.1.4.1.1.1"
 US = "1.2.840.10008.5.1.4.1.1.6.1"
+PT = "1.2.840.10008.5.1.4.1.1.128"
 
 
 def base(sop_class, patient, study, series, number, instance, description):
@@ -100,6 +102,24 @@ def us(path, patient, study, series):
     ds.save_as(path, enforce_file_format=True)
 
 
+def pt(path, patient, study, series, instance, rows, cols, windowed):
+    ds = base(PT, patient, study, series, 5, instance, "synthetic pt")
+    ds.Modality = "PT"
+    ds.Units = "BQML"
+    ds.FrameOfReferenceUID = study
+    ds.ImagePositionPatient = [0, 0, instance * 3.0]
+    ds.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
+    ds.PixelSpacing, ds.SliceThickness = [2.0, 2.0], 3.0
+    ds.Rows, ds.Columns = rows, cols
+    ds.BitsAllocated = ds.BitsStored = 16
+    ds.HighBit, ds.PixelRepresentation = 15, 1
+    ds.RescaleIntercept, ds.RescaleSlope = 0, "2.5"
+    if windowed:
+        ds.WindowCenter, ds.WindowWidth = 10000, 20000
+    ds.PixelData = np.tile(np.arange(cols, dtype=np.int16) * (8000 // cols), (rows, 1)).tobytes()
+    ds.save_as(path, enforce_file_format=True)
+
+
 def main(out):
     for d in ("a", "b", "c"):
         os.makedirs(os.path.join(out, d), exist_ok=True)
@@ -109,6 +129,9 @@ def main(out):
     xa(os.path.join(out, "a", "xa.dcm"), "KEYA", study, generate_uid())
     cr(os.path.join(out, "a", "cr.dcm"), "KEYA", study, generate_uid())
     us(os.path.join(out, "a", "us.dcm"), "KEYA", study, generate_uid())
+    pt_series = generate_uid()
+    pt(os.path.join(out, "a", "pt1.dcm"), "KEYA", study, pt_series, 1, 96, 128, True)
+    pt(os.path.join(out, "a", "pt2.dcm"), "KEYA", study, pt_series, 2, 128, 96, False)
     for name, patient in (("b", "KEYB"), ("c", "KEYC")):
         ct(os.path.join(out, name, "ct.dcm"), patient, generate_uid(), generate_uid(), 1)
 
