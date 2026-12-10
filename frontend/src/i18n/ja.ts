@@ -4158,6 +4158,7 @@ export const ja: Record<string, string> = {
   "print.gridCustom": "その他",
   "print.grid.rows": "行",
   "print.grid.cols": "列",
+  "print.noPrinter": "プリンタが登録されていません。OS の設定でプリンタを追加するか、「PDF に保存」でファイルにしてください。",
   "print.menu": "印刷",
   "print.title": "印刷",
   "print.target.layout": "画面の割り付け（{{rows}}×{{cols}}・{{n}} 枚）",

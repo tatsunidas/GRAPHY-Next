@@ -4167,6 +4167,7 @@ export const en: Record<string, string> = {
   "print.gridCustom": "Other",
   "print.grid.rows": "Rows",
   "print.grid.cols": "Columns",
+  "print.noPrinter": "No printer is set up. Add a printer in the OS settings, or use \"Save as PDF\".",
   "print.menu": "Print",
   "print.title": "Print",
   "print.target.layout": "Screen layout ({{rows}}×{{cols}}, {{n}} images)",

@@ -177,7 +177,8 @@ export function PrintDialog({ job, keySource = null, host, onSaved, onPrinted, o
       setBusy(false);
     }
   };
-  const failure = (error: string | undefined) => (error === "too-large" ? t("print.tooLarge") : t("print.failed", { msg: error ?? "" }));
+  const failure = (error: string | undefined) =>
+    error === "too-large" ? t("print.tooLarge") : error === "no-printer" ? t("print.noPrinter") : t("print.failed", { msg: error ?? "" });
 
   const savePdf = () => run(async (m) => {
     if (!host) return;

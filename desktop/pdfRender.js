@@ -107,7 +107,12 @@ function create(deps, profile = PLUGIN_PROFILE) {
         clearTimeout(timer);
         const [success, reason] = await new Promise((res) => wc.print(profile.printerOptions(v), (s, r) => res([s, r])));
         if (success) return { ok: true, blocked };
-        return /cancel/i.test(String(reason)) ? { ok: false, canceled: true } : { ok: false, error: "print-failed" };
+        if (/cancel/i.test(String(reason))) return { ok: false, canceled: true };
+        console.warn(`[print] failed: ${reason}`);
+        // プリンタが 1 台も無いと、OS の印刷の画面が出ずに失敗する。失敗した後にだけ調べる
+        // （一覧の取得が当てにならない環境で、刷れるものを先に止めないため）。
+        const printers = await wc.getPrintersAsync().catch(() => null);
+        return { ok: false, error: printers && printers.length === 0 ? "no-printer" : "print-failed" };
       }
       const pdf = await Promise.race([
         wc.printToPDF(profile.pdfOptions(v)),
