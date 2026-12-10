@@ -31,7 +31,7 @@ import type { PluginSurfaceValuesResult, PluginSurfaceValuesSpec } from "./plugi
 import type { PluginSeriesPanelHandle, PluginSeriesPanelOptions } from "./pluginSeriesPanelApi";
 import type { PluginSegmentMask } from "../viewer/segmentMask";
 export type { PluginSegment, PluginSegmentMask, PluginSegmentSlice } from "../viewer/segmentMask";
-import type { ViewerDerivedSeriesRequest, ViewerDerivedSeriesResult, ViewerOverlay, ViewerPixelDataOptions, ViewerRoiMeasurements, ViewerTarget, ViewerAngioReportRequest, ViewerPresentationStateRequest, ViewerTilePixelData, ViewerTileSpatialCalibration, ViewerTileXaState, ViewerTileXaCine, ViewerTileXaGeometry, ViewerTileRoi, ViewerTileSegment, ViewerTileViewState, ViewerSrMeasurementGroup, ViewerSrRequest, ViewerSrResult, ViewerLabelVolume, ViewerLabelVolumeResult } from "../viewer/viewerCommands";
+import type { ViewerDerivedSeriesRequest, ViewerDerivedSeriesResult, ViewerOverlay, ViewerPixelDataOptions, ViewerRoiMeasurements, ViewerTarget, ViewerAngioReportRequest, ViewerPresentationStateRequest, ViewerTilePixelData, ViewerTileSpatialCalibration, ViewerTileXaState, ViewerTileXaCine, ViewerTileXaGeometry, ViewerTileRoi, ViewerTileSegment, ViewerTileViewState, ViewerSrMeasurementGroup, ViewerSrRequest, ViewerPdfDocumentRequest, ViewerSrResult, ViewerLabelVolume, ViewerLabelVolumeResult } from "../viewer/viewerCommands";
 
 export type { PluginStoreDoc, PluginStoreSaveResult };
 
@@ -98,6 +98,7 @@ export type {
   ViewerTileViewState,
   ViewerSrMeasurementGroup,
   ViewerSrRequest,
+  ViewerPdfDocumentRequest,
   ViewerSrResult,
 };
 
@@ -944,6 +945,13 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    * （アプリが読影医の確認行為を騙らない）。
    */
   saveStructuredReport: (tileId: string | undefined, req: ViewerSrRequest) => Promise<ViewerSrResult>;
+  /**
+   * **PDF の文書を DICOM（Encapsulated PDF）として検査に足す**（本体の次の版以降）。
+   *
+   * <p>**本体が必ず確認ダイアログを出す**（抑止不可）。患者・検査の属性は本体が表示中の検査から
+   * 引き継ぐ（プラグインは指定できない）。`SeriesDescription` に `[Plugin] ` が付き、出所が記録される。
+   */
+  saveEncapsulatedPdf: (tileId: string | undefined, req: ViewerPdfDocumentRequest) => Promise<ViewerSrResult>;
   /**
    * **アンギオ解析の結果を、本体と同じ SR として保存する**（H37）。
    *

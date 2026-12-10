@@ -192,6 +192,8 @@ export interface ViewerPixelData {
  * が組み立てる。計測グループは**病変 1 つ**に対応し、時系列で同じ病変を結ぶ `trackingId` を必ず持つ。
  */
 export interface ViewerSrRequest {
+  /** 内容がどの検査についてのものか。指定すると、保存先のタイルの検査と違えば保存しない。 */
+  studyInstanceUid?: string;
   /** シリーズ説明（一覧に出る。プラグイン由来なら `[Plugin] ` が前置される）。 */
   seriesDescription?: string;
   /** 文書タイトル（自由文）。 */
@@ -202,6 +204,25 @@ export interface ViewerSrRequest {
   groups: ViewerSrMeasurementGroup[];
   /** 所見テキスト（経時判定のまとめ等。画像参照を持たない）。 */
   findings?: { label: string; text: string }[];
+}
+
+/**
+ * PDF の文書を DICOM（Encapsulated PDF）として保存する要求。
+ *
+ * <p>患者・検査の属性は渡せない。本体が表示中の検査から引き継ぐ。
+ */
+export interface ViewerPdfDocumentRequest {
+  /**
+   * 文書がどの検査についてのものか。保存先のタイルの検査と違えば保存しない
+   * （文書の中身を作った後に、タイルの表示が別の患者に変わることがある）。
+   */
+  studyInstanceUid: string;
+  /** PDF のバイト列（`host.renderPdf` の戻り値）。32 MiB まで。 */
+  pdf: Uint8Array;
+  /** 文書タイトル（自由文）。 */
+  documentTitle?: string;
+  /** シリーズ説明（一覧に出る。プラグイン由来なら `[Plugin] ` が前置される）。 */
+  seriesDescription?: string;
 }
 
 export interface ViewerSrMeasurementGroup {
@@ -806,6 +827,11 @@ export interface ViewerCommands {
    */
   saveStructuredReport(
     req: ViewerSrRequest,
+    producer: { id: string; name: string; version: string },
+  ): Promise<ViewerSrResult>;
+  /** PDF の文書を Encapsulated PDF として保存する。**確認は画面側で取ってからここへ来る**。 */
+  saveEncapsulatedPdf(
+    req: ViewerPdfDocumentRequest,
     producer: { id: string; name: string; version: string },
   ): Promise<ViewerSrResult>;
   /**

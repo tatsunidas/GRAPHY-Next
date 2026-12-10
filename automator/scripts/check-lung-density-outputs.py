@@ -1,13 +1,18 @@
 """
 保存した SEG と SR を pydicom で開き、ファントムの真値と突き合わせる（画面の値を使わない独立の確認）。
 
-    python check-lung-density-outputs.py <保管庫を含むフォルダ> <truth.json>
+    python check-lung-density-outputs.py <保管庫を含むフォルダ> <truth.json> <保存した PDF>
+
+PDF の文字の取り出しに pdftotext（poppler-utils）を使う。
 
 結果を JSON で出す: [{"ok": bool, "label": str}]
 """
 import json
 import os
+import re
+import subprocess
 import sys
+import tempfile
 
 import numpy as np
 import pydicom
@@ -20,7 +25,8 @@ def check(ok, label):
     results.append({"ok": bool(ok), "label": label})
 
 
-segs, srs = [], []
+PATIENT_NAME = "Phantom^LungDensity=肺^模型"
+segs, srs, docs = [], [], []
 for folder, _, files in os.walk(root):
     for name in files:
         path = os.path.join(folder, name)
@@ -33,6 +39,8 @@ for folder, _, files in os.walk(root):
             segs.append(ds)
         elif sop.startswith("1.2.840.10008.5.1.4.1.1.88."):
             srs.append(ds)
+        elif sop == "1.2.840.10008.5.1.4.1.1.104.1":
+            docs.append(ds)
 
 
 def segment_voxels(ds):
@@ -96,5 +104,45 @@ if srs:
     check(has("visual emphysema score", "score", 11, 0), "SR に視覚スコア 11")
     check("Perc15 -850 HU" in text, "SR の所見文に Perc15")
     check("not for diagnosis" in text, "SR に研究用の注記")
+    check("上葉に低吸収域（検査用の入力）" in text, "SR に読影者の所見")
+    check(any(g == "level middle" for g, _, _ in values), "SR に 3 断面の値")
+    names = [str(i.PersonName) for i in walk(srs[0]) if i.ValueType == "PNAME"]
+    names += [str(o.get("VerifyingObserverName", "")) for o in srs[0].get("VerifyingObserverSequence", [])]
+    check("検査担当" in "".join(names) + text, "SR に作成者")
+    check(str(srs[0].PatientName) == PATIENT_NAME and srs[0].PatientID == "LUNGPHANTOM01", "SR の患者 = 元画像（日本語が化けない）: %s" % srs[0].PatientName)
+    check(srs[0].StudyInstanceUID == truth["studyUid"], "SR の検査 UID = 元")
+
+
+def pdf_text(data):
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as f:
+        f.write(data)
+        f.flush()
+        out = subprocess.run(["pdftotext", "-layout", f.name, "-"], capture_output=True, text=True, check=True).stdout
+    # 作成日時は保存のたびに違う
+    return re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", "", out)
+
+
+saved = open(sys.argv[3], "rb").read()
+text = pdf_text(saved)
+flat = re.sub(r"\s+", "", text)
+for want in ["肺模型", "PhantomLungDensity", "LUNGPHANTOM01", "2026-11-01", "1961-02-03", "研究・教育用", "目視未確認",
+             "上葉に低吸収域（検査用の入力）", "検査担当"]:
+    check(re.sub(r"\s+", "", want) in flat, "PDF の文字に「%s」" % want)
+check(re.search(r"施設名\s+記載なし", text), "PDF の無い項目は「記載なし」")
+want = "%.1f" % truth["laaPercent"]["<"]
+check(re.search(r"全肺\s+%d\s+\d+\s+%s\s" % (round(truth["volumeMl"]["all"]), re.escape(want)), text), "PDF の結果の表の全肺の行（容積と低吸収域 %s %%）" % want)
+check(re.search(r"1\s+2\s+3\s+4\s+0\s+1\s+11\b", text), "PDF の視覚スコアの行（6 部位と合計 11）")
+
+check(len(docs) == 1, "DICOM-PDF が 1 件（取り消した分は無い。実際 %d）" % len(docs))
+if docs:
+    d = docs[0]
+    check(str(d.PatientName) == PATIENT_NAME and d.PatientID == "LUNGPHANTOM01" and d.PatientBirthDate == "19610203",
+          "DICOM-PDF の患者 = 元画像: %s" % d.PatientName)
+    check(d.StudyInstanceUID == truth["studyUid"] and d.StudyDate == "20261101", "DICOM-PDF の検査 = 元")
+    check(d.Modality == "DOC" and d.SeriesDescription.startswith("[Plugin] "), "DICOM-PDF の Modality と接頭辞")
+    check(d.MIMETypeOfEncapsulatedDocument == "application/pdf" and d.BurnedInAnnotation == "YES", "DICOM-PDF の種類と焼き込みの申告")
+    body = d.EncapsulatedDocument[: int(d.EncapsulatedDocumentLength)]
+    check(body[:5] == b"%PDF-" and pdf_text(body) == text, "DICOM-PDF の中身 = 保存した PDF の文字")
+    results[-1]["documentSop"] = str(d.SOPInstanceUID)
 
 print(json.dumps(results, ensure_ascii=False))

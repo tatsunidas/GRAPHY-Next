@@ -1355,6 +1355,11 @@ export const en: Record<string, string> = {
   "viewer2d.plugin.save.notice": "The images are produced by the plug-in and are not validated for diagnostic use. The original images are not modified.",
   "viewer2d.plugin.save.confirm": "Save",
   // SR (measurement report) save confirmation. Different content from a series save.
+  "viewer2d.plugin.pdf.title": "Confirm document (PDF) save by plug-in",
+  "viewer2d.plugin.pdf.lead": "The plug-in \"{{name}} {{version}}\" wants to save a PDF document as DICOM (Encapsulated PDF).",
+  "viewer2d.plugin.pdf.seriesDescription": "Series description",
+  "viewer2d.plugin.pdf.size": "Size",
+  "viewer2d.plugin.pdf.notice": "The document is produced by the plug-in and is not validated for diagnostic use. Patient and study information is taken from the study on screen. The document itself may also contain patient information.",
   "viewer2d.plugin.sr.title": "Confirm measurement report save by plug-in",
   "viewer2d.plugin.sr.lead": "The plug-in \"{{name}} {{version}}\" wants to save its measurements as a DICOM Structured Report (SR).",
   "viewer2d.plugin.sr.seriesDescription": "Series description",
