@@ -10,6 +10,7 @@
  */
 import type { VolumeGeom } from "../viewer/labelVolume";
 import type { CutMode, ScreenMap } from "./volumeCut";
+import type { Runs } from "./volumeSculpt";
 
 /** 投げ縄の切り取り。ファイルに書き出せるのはこれだけ。`kind` の無い旧い記録も投げ縄として読む。 */
 export interface LassoOp {
@@ -18,18 +19,45 @@ export interface LassoOp {
   /** 患者座標 (L,P,S,1) → 画面の同次座標。 */
   map: ScreenMap;
   polygon: [number, number][];
+  /** かけた範囲（切る前のボリューム全体に対する区間）。窓の中だけで持ち、ファイルには書かない。 */
+  runs?: Runs;
 }
 
-/** 3D の ROI（マスク）による切り取り。マスクの本体は持たない（ファイルには書き出さない）。 */
+/** 3D の ROI（マスク）による切り取り（ファイルには書き出さない）。 */
 export interface MaskOp {
   kind: "mask";
   source: "roi";
   mode: CutMode;
+  runs: Runs;
 }
 
-export type CutOp = LassoOp | MaskOp;
+/** 骨の除去 1 件の数値（画面の一覧に出す）。 */
+export interface BoneOpInfo {
+  /** 窓の中の通し番号。 */
+  id: number;
+  /** 起点（患者座標 LPS・mm）。 */
+  seedMm: [number, number, number];
+  T: number;
+  /** 縁の幅（mm）。 */
+  rMm: number;
+  filledMl: number;
+  /** 守る血管に当たったので除かなかったボクセル数。 */
+  protectedKept: number;
+  /** 縁の測定で除外した線の本数。 */
+  excludedRays: number;
+}
 
-export const isLassoOp = (op: CutOp): op is LassoOp => op.kind !== "mask";
+/** 骨の除去（ファイルには書き出さない）。 */
+export interface BoneOp {
+  kind: "bone";
+  runs: Runs;
+  bone: BoneOpInfo;
+}
+
+export type CutOp = LassoOp | MaskOp | BoneOp;
+
+export const isLassoOp = <T extends CutOp>(op: T): op is T & LassoOp => op.kind === undefined || op.kind === "lasso";
+export const isBoneOp = <T extends CutOp>(op: T): op is T & BoneOp => op.kind === "bone";
 
 export interface CutSet {
   format: "graphy-3d-cut";
@@ -86,9 +114,10 @@ export function opsFor(set: CutSet, target: VolumeGeom, align: "center" | "patie
   }));
 }
 
-/** 投げ縄だけを書き出す（ROI による切り取りは含めない）。 */
+/** 投げ縄だけを書き出す（ROI・骨の除去は含めない）。 */
 export function buildCutSet(geom: VolumeGeom, cuts: CutOp[]): CutSet {
-  return { format: "graphy-3d-cut", version: 1, geom, center: volumeCenter(geom), cuts: cuts.filter(isLassoOp) };
+  const lasso = cuts.filter(isLassoOp).map(({ runs: _runs, ...op }) => op);
+  return { format: "graphy-3d-cut", version: 1, geom, center: volumeCenter(geom), cuts: lasso };
 }
 
 const numbers = (v: unknown, n: number): v is number[] => Array.isArray(v) && v.length === n && v.every((x) => Number.isFinite(x));

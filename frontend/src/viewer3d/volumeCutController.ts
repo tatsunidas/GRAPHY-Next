@@ -3,7 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 /**
- * 表示中のボリュームの投げ縄切り取り（画面と外部からの操作の共通の入口）。
+ * 表示中のボリュームの切り取り（投げ縄・ROI・骨の除去。画面と外部からの操作の共通の入口）。
  *
  * <p>表示用の画素の配列だけを書き換える。元の値はキャッシュ側から読み、校正の倍率を掛けて戻す。
  * 切った所には元の値域の端を書く（既定は最小値。最小値投影のときは最大値）。
@@ -12,9 +12,12 @@ import type { VolumeGeom } from "../viewer/labelVolume";
 import { getUndoSnapshot, record, undo } from "./undoStore";
 import { makeLassoTest, type CutMode, type ScreenMap } from "./volumeCut";
 import { fillRuns, restoreRuns, runsVoxels, VolumeSculpt, type Runs } from "./volumeSculpt";
-import { toLpsMap, toVoxelMap, type CutOp, type LassoOp } from "./volumeCutSet";
+import { toLpsMap, toVoxelMap, type BoneOp, type CutOp, type LassoOp, type MaskOp } from "./volumeCutSet";
 
 type Data = { length: number; [i: number]: number; slice(): Data };
+
+/** かけた切り取り。どれも、かけた範囲を持つ（残す操作を合わせ直せるように）。 */
+export type AppliedOp = CutOp & { runs: Runs };
 
 export interface VolumeCutHost {
   geom: VolumeGeom;
@@ -50,6 +53,7 @@ const LABEL = {
   maskInside: "Volume cut (mask inside)",
   maskOutside: "Volume cut (mask outside)",
   reset: "Volume cuts reset", applied: "Volume cuts applied",
+  bone: "Volume cut (bone)", boneRestore: "Volume cut (bone restored)", boneProtect: "Volume cut (bone protect)",
 } as const;
 
 export class VolumeCutController {
@@ -59,7 +63,9 @@ export class VolumeCutController {
   private range: [number, number] | null = null;
   private fill: CutFill = "min";
   /** いまかかっている切り取り（患者座標）。元に戻した分は含まない。 */
-  private ops: CutOp[] = [];
+  private ops: AppliedOp[] = [];
+  /** 比較のために、切った所へ一時的に元の値を書いている。 */
+  private preview = false;
   private listeners = new Set<() => void>();
   private revision = 0;
   private state: VolumeCutState = { cuts: 0, voxels: 0, volumeMl: 0, progress: null, version: 0 };
@@ -74,7 +80,7 @@ export class VolumeCutController {
     return this.host.geom;
   }
 
-  getOps = (): CutOp[] => this.ops;
+  getOps = (): AppliedOp[] => this.ops;
 
   subscribe = (l: () => void): (() => void) => {
     this.listeners.add(l);
@@ -96,7 +102,8 @@ export class VolumeCutController {
     this.publish({ progress: 0 });
     try {
       const start = this.revision;
-      const steps = this.sculpt.plan(map, makeLassoTest(polygon), mode);
+      // かけた範囲の全体を求める（切り済みを除くのは後で）。
+      const steps = new VolumeSculpt(this.host.geom.dims).plan(map, makeLassoTest(polygon), mode);
       let step = steps.next();
       while (!step.done) {
         this.publish({ progress: step.value });
@@ -104,11 +111,11 @@ export class VolumeCutController {
         if (this.revision !== start) return null;
         step = steps.next();
       }
-      const runs = step.value;
+      const runs = this.sculpt.pending(step.value);
       const n = runsVoxels(runs);
       if (n === 0) return 0;
       const before = this.ops;
-      const after: CutOp[] = [...before, { mode, map: toLpsMap(map, this.host.geom), polygon }];
+      const after: AppliedOp[] = [...before, { mode, map: toLpsMap(map, this.host.geom), polygon, runs: step.value }];
       this.apply(runs, true, after);
       record({ label: LABEL[mode], undo: () => this.apply(runs, false, before), redo: () => this.apply(runs, true, after) });
       return n;
@@ -127,7 +134,7 @@ export class VolumeCutController {
     this.publish({ progress: 0 });
     try {
       const start = this.revision;
-      const steps = this.sculpt.planMask(mask, mode);
+      const steps = new VolumeSculpt(this.host.geom.dims).planMask(mask, mode);
       let step = steps.next();
       while (!step.done) {
         this.publish({ progress: step.value });
@@ -135,11 +142,11 @@ export class VolumeCutController {
         if (this.revision !== start) return null;
         step = steps.next();
       }
-      const runs = step.value;
+      const runs = this.sculpt.pending(step.value);
       const n = runsVoxels(runs);
       if (n === 0) return 0;
       const before = this.ops;
-      const after: CutOp[] = [...before, { kind: "mask", source, mode }];
+      const after: AppliedOp[] = [...before, { kind: "mask", source, mode, runs: step.value }];
       this.apply(runs, true, after);
       record({ label: mode === "inside" ? LABEL.maskInside : LABEL.maskOutside, undo: () => this.apply(runs, false, before), redo: () => this.apply(runs, true, after) });
       return n;
@@ -156,11 +163,12 @@ export class VolumeCutController {
     if (this.state.progress !== null || cuts.length === 0) return null;
     this.publish({ progress: 0 });
     const done: Runs[] = [];
+    const applied: AppliedOp[] = [];
     const rollback = () => done.forEach((runs) => this.sculpt.mark(runs, false));
     try {
       const start = this.revision;
       for (let n = 0; n < cuts.length; n++) {
-        const steps = this.sculpt.plan(toVoxelMap(cuts[n].map, this.host.geom), makeLassoTest(cuts[n].polygon), cuts[n].mode);
+        const steps = new VolumeSculpt(this.host.geom.dims).plan(toVoxelMap(cuts[n].map, this.host.geom), makeLassoTest(cuts[n].polygon), cuts[n].mode);
         let step = steps.next();
         while (!step.done) {
           this.publish({ progress: (n + step.value) / cuts.length });
@@ -173,14 +181,16 @@ export class VolumeCutController {
           step = steps.next();
         }
         // 次の切り取りが同じボクセルを数えないように、印だけ先に付ける。
-        this.sculpt.mark(step.value, true);
-        done.push(step.value);
+        const fresh = this.sculpt.pending(step.value);
+        this.sculpt.mark(fresh, true);
+        done.push(fresh);
+        applied.push({ ...cuts[n], runs: step.value });
       }
       const runs = concatRuns(done);
       const count = runsVoxels(runs);
       if (count === 0) return 0;
       const before = this.ops;
-      const after = [...before, ...cuts];
+      const after = [...before, ...applied];
       this.apply(runs, true, after);
       record({ label: LABEL.applied, undo: () => this.apply(runs, false, before), redo: () => this.apply(runs, true, after) });
       return count;
@@ -190,6 +200,70 @@ export class VolumeCutController {
     } finally {
       this.publish({ progress: null });
     }
+  }
+
+  /**
+   * 求めてある区間を切る（骨の除去）。まだ切っていない分だけを消す。履歴は 1 手。
+   * 新しく消えたボクセル数（0 なら何もしない）。ほかの操作の実行中は null。
+   */
+  cutRuns(op: BoneOp | MaskOp): number | null {
+    if (this.state.progress !== null) return null;
+    const runs = this.sculpt.pending(op.runs);
+    const n = runsVoxels(runs);
+    if (n === 0) return 0;
+    const before = this.ops;
+    const after: AppliedOp[] = [...before, op];
+    this.apply(runs, true, after);
+    record({ label: op.kind === "bone" ? LABEL.bone : LABEL.maskInside, undo: () => this.apply(runs, false, before), redo: () => this.apply(runs, true, after) });
+    return n;
+  }
+
+  /**
+   * 切り取りの列を差し替える（1 件だけ戻す・守る血管の分を戻す）。残る操作の範囲を合わせ直し、
+   * 変わった所だけを書き換える。履歴は 1 手。`side` は同じ 1 手で一緒に戻す・やり直す状態。
+   * ほかの操作の実行中は null。
+   */
+  replaceOps(
+    next: AppliedOp[],
+    kind: "boneRestore" | "boneProtect",
+    side?: { redo: () => void; undo: () => void },
+  ): { removed: number; restored: number } | null {
+    if (this.state.progress !== null) return null;
+    const wanted = new VolumeSculpt(this.host.geom.dims);
+    for (const op of next) wanted.mark(op.runs, true);
+    const remove = this.sculpt.pending(wanted.removedRuns());
+    const restore = wanted.pending(this.sculpt.removedRuns());
+    const before = this.ops;
+    const redo = () => {
+      side?.redo();
+      this.swap(remove, restore, next);
+    };
+    redo();
+    record({
+      label: LABEL[kind],
+      redo,
+      undo: () => {
+        side?.undo();
+        this.swap(restore, remove, before);
+      },
+    });
+    return { removed: runsVoxels(remove), restored: runsVoxels(restore) };
+  }
+
+  /** 押している間だけ元の値を見せる（切った印と履歴は変えない）。 */
+  setPreview(on: boolean): void {
+    if (on === this.preview || (on && this.sculpt.removedCount === 0)) return;
+    this.preview = on;
+    if (this.sculpt.removedCount === 0) return;
+    const data = this.ownData();
+    const runs = this.sculpt.removedRuns();
+    if (on) {
+      const scale = this.host.scale();
+      restoreRuns(runs, data, (i) => this.host.original(i) * scale);
+    } else {
+      fillRuns(runs, data, this.fillValue());
+    }
+    this.committed({});
   }
 
   /** すべて戻す（これも 1 手として元に戻せる）。 */
@@ -217,7 +291,7 @@ export class VolumeCutController {
 
   /** 画素を取り直したあと（校正の読み直し）に、切った所を書き直す。 */
   refill(): void {
-    if (this.sculpt.removedCount === 0) return;
+    if (this.sculpt.removedCount === 0 || this.preview) return;
     fillRuns(this.sculpt.removedRuns(), this.ownData(), this.fillValue());
     this.committed({});
   }
@@ -231,17 +305,24 @@ export class VolumeCutController {
     return copy;
   }
 
-  private apply(runs: Runs, removed: boolean, ops: CutOp[]): void {
+  private apply(runs: Runs, removed: boolean, ops: AppliedOp[]): void {
+    const none = new Int32Array(0);
+    this.swap(removed ? runs : none, removed ? none : runs, ops);
+  }
+
+  /** `remove` を切り、`restore` を戻して、列を `ops` にする。比較中は切った印だけを付け、画素は元のままにする。 */
+  private swap(remove: Runs, restore: Runs, ops: AppliedOp[]): void {
     this.ops = ops;
     const data = this.ownData();
-    if (removed) {
+    if (remove.length) {
       const value = this.fillValue();
-      this.sculpt.mark(runs, true);
-      fillRuns(runs, data, value);
-    } else {
+      this.sculpt.mark(remove, true);
+      if (!this.preview) fillRuns(remove, data, value);
+    }
+    if (restore.length) {
       const scale = this.host.scale();
-      this.sculpt.mark(runs, false);
-      restoreRuns(runs, data, (i) => this.host.original(i) * scale);
+      this.sculpt.mark(restore, false);
+      restoreRuns(restore, data, (i) => this.host.original(i) * scale);
     }
     this.committed({});
   }

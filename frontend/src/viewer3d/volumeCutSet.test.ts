@@ -44,9 +44,16 @@ describe("volumeCutSet", () => {
     expect(parseCutSet(JSON.stringify({ ...set, cuts: [{ ...OP, map: { ...OP.map, x: [1, 2, 3, null] } }] }))).toBeNull();
   });
 
-  it("書き出すのは投げ縄だけ（ROI による切り取りは含めない）。kind の無い旧い記録も読める", () => {
-    const set = buildCutSet(GEOM, [{ kind: "mask", source: "roi", mode: "inside" }, OP, { kind: "mask", source: "roi", mode: "outside" }]);
-    expect(set.cuts).toEqual([OP]);
+  it("書き出すのは投げ縄だけ（ROI・骨の除去は含めず、かけた範囲も書かない）。kind の無い旧い記録も読める", () => {
+    const runs = Int32Array.of(0, 4);
+    const bone = { id: 1, seedMm: [0, 0, 0] as [number, number, number], T: 400, rMm: 1, filledMl: 0, protectedKept: 0, excludedRays: 0 };
+    const set = buildCutSet(GEOM, [
+      { kind: "mask", source: "roi", mode: "inside", runs },
+      { ...OP, runs },
+      { kind: "bone", runs, bone },
+      { kind: "mask", source: "roi", mode: "outside", runs },
+    ]);
+    expect(set.cuts).toStrictEqual([OP]);
     expect(parseCutSet(JSON.stringify(set))).toEqual(set);
     expect(OP.kind).toBeUndefined();
     expect(parseCutSet(JSON.stringify({ ...set, cuts: [{ ...OP, kind: "lasso" }] }))).not.toBeNull();

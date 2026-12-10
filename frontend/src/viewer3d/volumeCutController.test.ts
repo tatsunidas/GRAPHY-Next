@@ -131,7 +131,7 @@ describe("ROI（マスク）による切り取り", () => {
     const t = make();
     expect(await t.c.cutMask(mask, "inside", "roi")).toBe(16);
     expect(t.view()).toEqual(cutLeft);
-    expect(t.c.getOps()).toEqual([{ kind: "mask", source: "roi", mode: "inside" }]);
+    expect(t.c.getOps()).toMatchObject([{ kind: "mask", source: "roi", mode: "inside" }]);
     expect(t.c.getState()).toMatchObject({ cuts: 1, voxels: 16 });
     expect(t.c.undoLast()).toBe(true);
     expect(t.view()).toEqual(original);
@@ -165,5 +165,68 @@ describe("ROI（マスク）による切り取り", () => {
     expect(t.c.getState()).toMatchObject({ cuts: 2, voxels: 16 });
     t.c.undoLast();
     expect(t.c.getState()).toMatchObject({ cuts: 1, voxels: 8 });
+  });
+});
+
+describe("区間の切り取り・列の差し替え・比較", () => {
+  beforeEach(() => clearUndo());
+  // 1 行 4 ボクセル。A は i=0,1、B は i=1,2（i=1 が重なる）。
+  const rows = (from: number, len: number) => Int32Array.from(Array.from({ length: N / 4 }, (_, r) => [r * 4 + from, len]).flat());
+  const op = (id: number, runs: Int32Array) => ({
+    kind: "bone" as const,
+    runs,
+    bone: { id, seedMm: [0, 0, 0] as [number, number, number], T: 0, rMm: 0, filledMl: 0, protectedKept: 0, excludedRays: 0 },
+  });
+  const gone = (cols: number[]) => original.map((v, i) => (cols.includes(i % 4) ? -10 : v));
+
+  it("cutRuns はまだ切っていない分だけを消し、1 手。全部切り済みなら積まない", () => {
+    const t = make();
+    expect(t.c.cutRuns(op(1, rows(0, 2)))).toBe(16);
+    expect(t.c.cutRuns(op(2, rows(1, 2)))).toBe(8);
+    expect(t.view()).toEqual(gone([0, 1, 2]));
+    expect(t.c.cutRuns(op(3, rows(0, 3)))).toBe(0);
+    expect(t.c.getState().cuts).toBe(2);
+    expect(t.c.undoLast()).toBe(true);
+    expect(t.view()).toEqual(gone([0, 1]));
+    expect(t.c.getOps()).toHaveLength(1);
+  });
+
+  it("1 件だけ外すと、残る操作の範囲は消えたまま（重なりは戻らない）。履歴は 1 手", () => {
+    const t = make();
+    t.c.cutRuns(op(1, rows(0, 2)));
+    t.c.cutRuns(op(2, rows(1, 2)));
+    expect(t.c.replaceOps([t.c.getOps()[1]], "boneRestore")).toEqual({ removed: 0, restored: 8 });
+    expect(t.view()).toEqual(gone([1, 2]));
+    expect(t.c.getState()).toMatchObject({ cuts: 1, voxels: 16 });
+    expect(t.c.undoLast()).toBe(true);
+    expect(t.view()).toEqual(gone([0, 1, 2]));
+    expect(t.c.getOps()).toHaveLength(2);
+    redo();
+    expect(t.view()).toEqual(gone([1, 2]));
+  });
+
+  it("投げ縄のかけた範囲は全体で持つので、先の骨を外しても投げ縄の分は残る", async () => {
+    const t = make();
+    t.c.cutRuns(op(1, rows(0, 2)));
+    await t.c.cut(MAP, LEFT, "inside"); // i=0,1（骨の除去と全部重なるので新しく消えるものは無い → 積まない）
+    await t.c.cut(MAP, [[0, 0], [30, 0], [30, 40], [0, 40]], "inside"); // i=0,1,2
+    expect(t.c.getState().cuts).toBe(2);
+    t.c.replaceOps(t.c.getOps().filter(isLassoOp), "boneRestore");
+    expect(t.view()).toEqual(gone([0, 1, 2]));
+  });
+
+  it("比較の間は元の値に戻り、離すと除いた状態にビット単位で戻る。履歴は増えない", () => {
+    const t = make();
+    t.c.cutRuns(op(1, rows(0, 2)));
+    t.c.setPreview(true);
+    expect(t.view()).toEqual(original);
+    expect(t.c.getState()).toMatchObject({ cuts: 1, voxels: 16 });
+    t.c.refill(); // 比較中に画素を読み直しても、埋めない
+    expect(t.view()).toEqual(original);
+    t.c.setPreview(false);
+    expect(t.view()).toEqual(gone([0, 1]));
+    expect(t.c.undoLast()).toBe(true);
+    expect(t.view()).toEqual(original);
+    expect(t.c.undoLast()).toBe(false);
   });
 });

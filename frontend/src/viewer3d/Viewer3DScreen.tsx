@@ -90,6 +90,10 @@ import { ViewInfoOverlay } from "./ViewInfoOverlay";
 import { fetchLutData } from "../api";
 import { createVolumeCut, cutVolumeByRoi, useVolumeCutState, Viewer3DVolumeCutPanel, volumeCuttable } from "./Viewer3DVolumeCutPanel";
 import type { VolumeCutController } from "./volumeCutController";
+import { isBoneOp } from "./volumeCutSet";
+import { createBoneRemoval, Viewer3DBoneRemovalPanel, type BoneClick } from "./Viewer3DBoneRemovalPanel";
+import { Viewer3DBoneClickOverlay } from "./Viewer3DBoneClickOverlay";
+import type { BoneRemovalController } from "./boneRemovalController";
 import { executeVolumeCutCommand } from "./volumeCutCommands";
 import { executeShadingCommand } from "./shadingPresetCommands";
 import { executeSmoothingCommand } from "./smoothingCommands";
@@ -336,6 +340,15 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const volumeCutRef = useRef<VolumeCutController | null>(null);
   const [volumeCutOn, setVolumeCutOn] = useState(false);
   const volumeCutState = useVolumeCutState(volumeCut);
+  // 骨を除く（CT）。クリックのモードはほかのクリックを使う操作と排他。
+  const [boneRemoval, setBoneRemoval] = useState<BoneRemovalController | null>(null);
+  const [boneClick, setBoneClick] = useState<BoneClick | null>(null);
+  const endBoneClick = useCallback(() => setBoneClick(null), []);
+  const boneRemoved = !!volumeCut && volumeCut.getOps().some(isBoneOp);
+  // 直交断面・スラブへ切り替えたらクリックのモードを終える。
+  useEffect(() => {
+    if (!volumeCuttable(mode)) setBoneClick(null);
+  }, [mode]);
   // 切り取りの実行・取消・適用で元の画素が変わったら、平滑化したコピーを作り直す（切った所が表示に反映されるように）。
   const cutVersion = volumeCutState?.version ?? 0;
   useEffect(() => {
@@ -382,6 +395,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
   // カット/計測/経路編集は排他（同時にオーバーレイがクリックを奪い合わないように）。
   const startCut = useCallback((id: string) => {
+    setBoneClick(null);
     setPointMode(false);
     setMeasureMode(false);
     setEndoPathMode(false);
@@ -391,6 +405,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   // ROI の内側／外側でボリュームを切る（ROI の格子を表示の格子に引き直してから切る）。
   const cutByRoi = useCallback((id: string, how: "inside" | "outside") => cutVolumeByRoi(volumeCutRef.current, id, how), []);
   const togglePoint = useCallback(() => {
+    setBoneClick(null);
     setCutTargetId(null);
     setEndoPathMode(false);
     setMeasureMode(false);
@@ -398,6 +413,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     setPointMode((v) => !v);
   }, []);
   const toggleMeasure = useCallback(() => {
+    setBoneClick(null);
     setPointMode(false);
     setCutTargetId(null);
     setEndoPathMode(false);
@@ -405,6 +421,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     setMeasureMode((v) => !v);
   }, []);
   const toggleEndoPath = useCallback(() => {
+    setBoneClick(null);
     setPointMode(false);
     setCutTargetId(null);
     setMeasureMode(false);
@@ -412,12 +429,22 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     setEndoPathMode((v) => !v);
   }, []);
   const analyzeCenterline = useCallback((id: string, name: string) => {
+    setBoneClick(null);
     setPointMode(false);
     setMeasureMode(false);
     setEndoPathMode(false);
     setCutTargetId(null);
     setVolumeCutOn(false);
     setAnalyzeTarget({ id, name });
+  }, []);
+
+  const onBoneClickMode = useCallback((next: BoneClick | null) => {
+    setPointMode(false);
+    setMeasureMode(false);
+    setEndoPathMode(false);
+    setCutTargetId(null);
+    setVolumeCutOn(false);
+    setBoneClick(next);
   }, []);
 
   // 外部（main の中継）からの切り取り。画面の操作と同じ入口（VolumeCutController）を使う。
@@ -736,6 +763,15 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       const ctl = createVolumeCut(view, volId, () => calScaleRef.current);
       volumeCutRef.current = ctl;
       setVolumeCut(ctl);
+      const modality = series.modality;
+      setBoneClick(null);
+      setBoneRemoval(
+        ctl && createBoneRemoval(
+          ctl,
+          () => (modality !== "CT" ? "not-ct" : calScaleRef.current !== 1 ? "calibrated" : "ok"),
+          () => t("bone.highlightName"),
+        ),
+      );
       // 背景色（環境設定）。読めなければ黒のまま。設定を変えたら開き直すと反映する（2D と同じ）。
       fetchSettings()
         .then((m) => {
@@ -1443,6 +1479,16 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           {phase === "ready" && viewRef.current && volumeCut && volumeCutOn && volumeCuttable(mode) && (
             <Viewer3DCutOverlay view={viewRef.current} volume={volumeCut} onDone={() => setVolumeCutOn(false)} />
           )}
+          {phase === "ready" && viewRef.current && boneRemoval && boneClick && volumeCuttable(mode) && (
+            <Viewer3DBoneClickOverlay view={viewRef.current} mode={mode} controller={boneRemoval} kind={boneClick} onDone={endBoneClick} />
+          )}
+          {phase === "ready" && boneRemoved && (
+            <div style={boneBadge} data-testid="viewer3d-bone-badge">
+              <strong>{t("bone.badge")}</strong>
+              <div style={boneBadgeNote}>{t("bone.note")}</div>
+              <div style={boneBadgeNote}>{t("bone.caveat")}</div>
+            </div>
+          )}
           {phase === "ready" && viewRef.current && analyzeTarget && volumeId && seriesRef.current && (
             <CenterlineDialog
               view={viewRef.current}
@@ -1672,6 +1718,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                   usable={volumeCuttable(mode)}
                   active={volumeCutOn}
                   onToggle={() => {
+                    setBoneClick(null);
                     setPointMode(false);
                     setMeasureMode(false);
                     setEndoPathMode(false);
@@ -1679,6 +1726,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                     setVolumeCutOn((v) => !v);
                   }}
                 />
+              )}
+              {boneRemoval && (
+                <Viewer3DBoneRemovalPanel controller={boneRemoval} modeUsable={volumeCuttable(mode)} click={boneClick} onClickMode={onBoneClickMode} />
               )}
             </div>
 
@@ -2034,5 +2084,24 @@ const overlayBox: React.CSSProperties = {
   maxWidth: "80%",
   textAlign: "center",
 };
+
+// 「骨を除いた表示」の札。左上の表示情報（ViewInfoOverlay）と重ならないように上の中央に置く。
+const boneBadge: React.CSSProperties = {
+  position: "absolute",
+  top: 36,
+  left: "50%",
+  transform: "translateX(-50%)",
+  zIndex: 18,
+  maxWidth: "60%",
+  padding: "4px 10px",
+  borderRadius: 4,
+  fontSize: 12,
+  textAlign: "center",
+  color: "#ffd27a",
+  border: "1px solid #5a4a2a",
+  background: "rgba(42,34,15,0.92)",
+  pointerEvents: "none",
+};
+const boneBadgeNote: React.CSSProperties = { fontSize: 10, color: "#e6dcc4", lineHeight: 1.4 };
 
 const preset3dBtn: React.CSSProperties = { padding: "3px 8px", background: "#1b2126", color: "#e6eaee", border: "1px solid #2c343b", borderRadius: 5, cursor: "pointer", fontSize: 11 };
