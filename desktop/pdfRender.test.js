@@ -130,7 +130,7 @@ test("同時に走るのは 1 件（2 件目は 1 件目の窓が消えてから
 test("本体の印刷の検証: 5 つの用紙と向き。不正な値と大きすぎる HTML は拒否し、プラグイン向けは変えない", () => {
   const { validatePrintRequest, validateRequest, MAX_PRINT_HTML_BYTES, MAX_HTML_BYTES } = require("./pdfRender");
   for (const paper of ["A4", "A3", "B4", "B5", "Letter"]) {
-    assert.deepEqual(validatePrintRequest({ html: "<p>x</p>", paper, landscape: false }), { ok: true, html: "<p>x</p>" });
+    assert.deepEqual(validatePrintRequest({ html: "<p>x</p>", paper, landscape: false }), { ok: true, html: "<p>x</p>", paper, landscape: false, mode: "pdf" });
   }
   for (const bad of [null, [], {}, { html: "", paper: "A4", landscape: true }, { html: "x", paper: "A5", landscape: true }, { html: "x", paper: "A4" }, { html: "x", paper: "A4", landscape: "yes" }]) {
     assert.equal(validatePrintRequest(bad).error, "bad-request");
@@ -138,4 +138,58 @@ test("本体の印刷の検証: 5 つの用紙と向き。不正な値と大き�
   assert.equal(validatePrintRequest({ html: "x".repeat(MAX_PRINT_HTML_BYTES + 1), paper: "A4", landscape: true }).error, "too-large");
   assert.equal(validateRequest({ html: "x", pageSize: "A3" }).error, "bad-request");
   assert.equal(validateRequest({ html: "x".repeat(MAX_HTML_BYTES + 1) }).error, "too-large");
+});
+
+/** プリンタへ出すときの偽の窓。`wc.print` の応答は呼び出し側が返す。 */
+function fakePrintDeps() {
+  const state = { windows: [], prints: [], reply: null };
+  const BrowserWindow = function (opts) {
+    const win = {
+      opts, destroyed: false,
+      webContents: {
+        on() {}, setWindowOpenHandler() {},
+        print(options, cb) { state.prints.push(options); state.reply = cb; },
+        async printToPDF() { return Buffer.from("%PDF"); },
+      },
+      async loadURL() {},
+      isDestroyed() { return this.destroyed; },
+      destroy() { this.destroyed = true; },
+    };
+    state.windows.push(win);
+    return win;
+  };
+  const session = { fromPartition: () => ({ webRequest: { onBeforeRequest() {} }, protocol: { handle() {}, unhandle() {} } }) };
+  return { deps: { BrowserWindow, session, timeoutMs: 20 }, state };
+}
+
+test("プリンタへの印刷: ダイアログの操作中は打ち切らず、応答のあとで窓を破棄する", async () => {
+  const { PRINT_PROFILE } = require("./pdfRender");
+  const { deps, state } = fakePrintDeps();
+  const render = create(deps, PRINT_PROFILE);
+  const parent = { name: "viewer" };
+  const run = render({ html: "x", paper: "B5", landscape: true, mode: "print" }, parent);
+  await new Promise((r) => setTimeout(r, 80)); // 打ち切り（20ms）より長く待つ
+  assert.equal(state.windows[0].destroyed, false);
+  assert.equal(state.windows[0].opts.parent, parent);
+  assert.equal(state.windows[0].opts.show, false);
+  assert.deepEqual(state.prints[0], { silent: false, printBackground: true, color: true, margins: { marginType: "none" }, landscape: true, pageSize: { width: 182000, height: 257000 } });
+  state.reply(true, "");
+  assert.deepEqual(await run, { ok: true, blocked: [] });
+  assert.equal(state.windows[0].destroyed, true);
+});
+
+test("プリンタへの印刷: 取り消しと失敗を区別する。PDF のときは親を付けない。不正な mode は拒否", async () => {
+  const { PRINT_PROFILE } = require("./pdfRender");
+  const { deps, state } = fakePrintDeps();
+  const render = create(deps, PRINT_PROFILE);
+  for (const [reason, want] of [["cancelled", { ok: false, canceled: true }], ["failed", { ok: false, error: "print-failed" }]]) {
+    const run = render({ html: "x", paper: "A4", landscape: false, mode: "print" });
+    await new Promise((r) => setTimeout(r, 5));
+    state.reply(false, reason);
+    assert.deepEqual(await run, want);
+  }
+  assert.equal(state.prints[0].pageSize, "A4");
+  await render({ html: "x", paper: "A4", landscape: false }, { name: "viewer" });
+  assert.equal(state.windows.at(-1).opts.parent, undefined);
+  assert.equal((await render({ html: "x", paper: "A4", landscape: false, mode: "silent" })).error, "bad-request");
 });

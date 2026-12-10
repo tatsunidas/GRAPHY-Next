@@ -35,10 +35,12 @@ const renderPdf = vi.fn();
 const saveFile = vi.fn();
 const onSaved = vi.fn();
 const onClose = vi.fn();
+const onPrinted = vi.fn();
+let host_: "desktop" | "browser" = "desktop";
 const q = <T extends Element>(id: string) => document.querySelector(`[data-testid="${id}"]`) as T | null;
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 const open = async (j = job()) => {
-  await act(async () => { root.render(createElement(I18nProvider, null, createElement(PrintDialog, { job: j, renderPdf, saveFile, onSaved, onClose }))); });
+  await act(async () => { root.render(createElement(I18nProvider, null, createElement(PrintDialog, { job: j, host: host_ === "desktop" ? { renderPrint: renderPdf, saveFile } : null, onSaved, onPrinted, onClose }))); });
   await flush();
 };
 const click = async (id: string) => { await act(async () => { q<HTMLElement>(id)!.click(); }); await flush(); };
@@ -54,6 +56,8 @@ beforeEach(() => {
   saveFile.mockReset().mockResolvedValue({ ok: true, filePath: "/tmp/a.pdf" });
   onSaved.mockReset();
   onClose.mockReset();
+  onPrinted.mockReset();
+  host_ = "desktop";
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
@@ -103,6 +107,42 @@ describe("PrintDialog", () => {
     expect(count(html(), "ID: PID-9")).toBe(1);
     expect(count(html(), "ID: PID-7")).toBe(2);
     expect(html()).toMatch(/PID-9　2026-12-01 {2}CT {2}series 2/);
+  });
+
+  it("デスクトップの印刷: プリンタへの要求を出す。取り消しでは閉じず、失敗は理由を出す", async () => {
+    await open();
+    renderPdf.mockResolvedValue({ ok: false, canceled: true });
+    await click("print-print");
+    expect(renderPdf.mock.calls[0][0]).toMatchObject({ mode: "print", paper: "A4", landscape: true });
+    expect(q("print-error")).toBeNull();
+    expect(onPrinted).not.toHaveBeenCalled();
+    renderPdf.mockResolvedValue({ ok: false, error: "print-failed" });
+    await click("print-print");
+    expect(q("print-error")!.textContent).toContain("print-failed");
+    renderPdf.mockResolvedValue({ ok: true });
+    await click("print-print");
+    expect(onPrinted).toHaveBeenCalledTimes(1);
+    expect(saveFile).not.toHaveBeenCalled();
+  });
+
+  it("ブラウザ: PDF のボタンは無く、全ページを出した状態で window.print を呼び、終わったら取り除く", async () => {
+    host_ = "browser";
+    const seen: { pages: number; images: number; css: string }[] = [];
+    window.print = vi.fn(() => {
+      const box = document.querySelector("body > .graphy-print-root")!;
+      seen.push({ pages: box.querySelectorAll(".print-page").length, images: box.querySelectorAll("img").length, css: Array.from(document.head.querySelectorAll("style"), (e) => e.textContent).join("") });
+      window.dispatchEvent(new Event("afterprint"));
+    });
+    await open(job({ rows: 1, cols: 2 }));
+    expect(q("print-save-pdf")).toBeNull();
+    expect(q("print-browser-note")).not.toBeNull();
+    await click("print-print");
+    expect(window.print).toHaveBeenCalledTimes(1);
+    expect(seen[0]).toMatchObject({ pages: 2, images: 2 });
+    expect(seen[0].css).toContain("@page{size:297mm 210mm");
+    expect(document.querySelector(".graphy-print-root")).toBeNull();
+    expect(document.head.textContent).not.toContain("graphy-print-root");
+    expect(q("print-dialog")).not.toBeNull();
   });
 
   it("四隅の文字を入れると注意が出て、撮り直す", async () => {
