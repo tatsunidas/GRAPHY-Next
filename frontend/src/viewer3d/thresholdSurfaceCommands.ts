@@ -9,10 +9,9 @@
  * - 画素はコピーして Worker へ渡す（元の画素・切り取り・計測は触らない）。
  * - 返すのは数値・真偽・id・固定の語だけ（名前や患者情報は返さない）。
  */
-import { polyFromArrays, surfaceAreaMm2, surfaceFits, type SurfaceArrays, type SurfaceGeom } from "../viewer/thresholdSurface";
+import { polyFromArrays, surfaceFits, SurfaceTooManyError, SURFACE_TRIANGLES_MAX, type SurfaceGeom, type SurfaceResult } from "../viewer/thresholdSurface";
 import type { SurfaceJob, SurfaceRunner } from "../viewer/thresholdSurfaceClient";
 import { SURFACE_SMOOTH_ITERATIONS } from "../viewer/thresholdSurface";
-import { validateMesh } from "../viewer/meshRepair";
 import type { SceneObject } from "./scene3dStore";
 
 type V3 = [number, number, number];
@@ -47,12 +46,12 @@ export interface CreateDeps {
   getSource: () => SurfaceSource | null;
   runner: SurfaceRunner;
   budgetMb: number;
-  addMesh: (polydata: Any, opts: { name: string; color: V3; opacity: number; source: NonNullable<SceneObject["source"]> }) => string | null;
+  addMesh: (polydata: Any, opts: { name: string; color: V3; opacity: number; closed: boolean; source: NonNullable<SceneObject["source"]> }) => string | null;
 }
 
 export type CreateOutcome =
   | { ok: true; results: SurfaceRowResult[] }
-  | { ok: false; error: "no-volume" | "surface-unavailable" | "busy" | "aborted" | "bad-param" | "failed"; neededMb?: number };
+  | { ok: false; error: "no-volume" | "surface-unavailable" | "busy" | "aborted" | "bad-param" | "failed" | "too-many-triangles"; neededMb?: number; triangles?: number; maxTriangles?: number };
 
 let current: SurfaceJob | null = null;
 let busy = false;
@@ -81,7 +80,7 @@ export async function createThresholdSurfaces(
   if (!fit.fits) return { ok: false, error: "surface-unavailable", neededMb: fit.neededMb };
 
   busy = true;
-  const built: (SurfaceArrays | null)[] = [];
+  const built: (SurfaceResult | null)[] = [];
   try {
     for (let i = 0; i < rows.length; i++) {
       const job = deps.runner(
@@ -94,6 +93,7 @@ export async function createThresholdSurfaces(
       built.push(await job.promise);
     }
   } catch (e) {
+    if (e instanceof SurfaceTooManyError) return { ok: false, error: "too-many-triangles", triangles: e.triangles, maxTriangles: SURFACE_TRIANGLES_MAX };
     return { ok: false, error: e instanceof Error && e.message === "aborted" ? "aborted" : "failed" };
   } finally {
     current = null;
@@ -112,6 +112,7 @@ export async function createThresholdSurfaces(
       name: `Surface ${formatThreshold(rows[i].threshold)} ${src.unit}`.trim(),
       color: rows[i].color,
       opacity: rows[i].opacity,
+      closed: s.closed,
       source: {
         origin: "threshold",
         threshold: { value: rows[i].threshold, unit: src.unit, smoothIterations: opts.smooth ? SURFACE_SMOOTH_ITERATIONS : 0, largestOnly: rows[i].largestOnly },
@@ -125,8 +126,8 @@ export async function createThresholdSurfaces(
       status: "ok",
       objectId: id,
       triangles: s.tris.length / 3,
-      areaMm2: surfaceAreaMm2(s),
-      closed: validateMesh(pd).isClosed,
+      areaMm2: s.areaMm2,
+      closed: s.closed,
     });
   }
   return { ok: true, results };
@@ -177,7 +178,7 @@ export async function executeThresholdSurfaceCommand(
     { smooth: p.smooth !== false },
   );
   if (!out.ok) {
-    const map: Record<string, string> = { "no-volume": "no-volume", "surface-unavailable": "surface-unavailable", busy: "busy", aborted: "aborted", "bad-param": "bad-param", failed: "failed" };
+    const map: Record<string, string> = { "no-volume": "no-volume", "surface-unavailable": "surface-unavailable", busy: "busy", aborted: "aborted", "bad-param": "bad-param", failed: "failed", "too-many-triangles": "too-many-triangles" };
     return { ok: false, error: map[out.error] };
   }
   const r = out.results[0];

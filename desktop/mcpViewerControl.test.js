@@ -215,7 +215,7 @@ test("3D のしきい値サーフェス: id・数値・真偽だけを返し、�
   assert.deepEqual(await c.run3d("a", { kind: "create3dThresholdSurface", params }), { ok: true, control: { triangles: 1, areaMm2: 2, closed: true } });
   answer = { ok: true, data: { removed: true, name: "x" } };
   assert.deepEqual(await c.run3d("a", { kind: "remove3dThresholdSurface", params: { objectId: "mesh-3" } }), { ok: true, control: { removed: true } });
-  for (const e of ["empty-surface", "surface-unavailable", "not-threshold-surface", "not-found", "limit", "busy", "aborted", "no-volume"]) {
+  for (const e of ["empty-surface", "surface-unavailable", "not-threshold-surface", "not-found", "limit", "busy", "aborted", "no-volume", "too-many-triangles"]) {
     answer = { ok: false, error: e };
     assert.deepEqual(await c.run3d("a", { kind: "create3dThresholdSurface", params }), { ok: false, error: e }, e);
   }

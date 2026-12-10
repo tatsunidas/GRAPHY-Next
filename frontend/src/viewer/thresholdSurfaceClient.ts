@@ -7,13 +7,13 @@
  * （転送後は触らない＝detach される。`regWorkerClient` と同じ約束）。
  * 中止は Worker の terminate（計算中は postMessage が届かないため）。
  */
-import type { SurfaceArrays, SurfaceGeom, ThresholdSurfaceOptions } from "./thresholdSurface";
+import { SurfaceTooManyError, type SurfaceGeom, type SurfaceResult, type ThresholdSurfaceOptions } from "./thresholdSurface";
 import type { ThresholdSurfaceRequest, ThresholdSurfaceResponse } from "./thresholdSurfaceProtocol";
 
 let nextRequestId = 1;
 
 export interface SurfaceJob {
-  promise: Promise<SurfaceArrays | null>;
+  promise: Promise<SurfaceResult | null>;
   abort: () => void;
 }
 
@@ -30,7 +30,7 @@ export const runSurfaceInWorker: SurfaceRunner = (data, geom, opts, onProgress) 
   const worker = new Worker(new URL("./thresholdSurfaceWorker.ts", import.meta.url), { type: "module" });
   let settled = false;
   let abortFn = () => {};
-  const promise = new Promise<SurfaceArrays | null>((resolve, reject) => {
+  const promise = new Promise<SurfaceResult | null>((resolve, reject) => {
     abortFn = () => {
       if (settled) return;
       settled = true;
@@ -47,6 +47,7 @@ export const runSurfaceInWorker: SurfaceRunner = (data, geom, opts, onProgress) 
       settled = true;
       worker.terminate();
       if (msg.type === "error") reject(new Error(msg.message));
+      else if (msg.type === "tooMany") reject(new SurfaceTooManyError(msg.triangles));
       else resolve(msg.surface);
     };
     worker.onerror = (e) => {
