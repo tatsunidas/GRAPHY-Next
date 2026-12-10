@@ -89,7 +89,8 @@ import { computeScaleBar, type ScaleBar } from "./scaleBar";
 import { getOrCreateCameraSync, getOrCreateVoiSync, getOrCreatePresentationSync, getOrCreateSeriesVoiSync, broadcastSeriesProperties, captureVoiBaseline, clearVoiBaseline } from "./sync";
 import { registerReferenceSource, bumpReference, subscribeReference, computeReferenceSegments, type RefSegment } from "./referenceLines";
 import { srMeasurementPayload } from "./srPayload";
-import { registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult } from "./viewerCommands";
+import { registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerPdfDocumentRequest, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult } from "./viewerCommands";
+import { bytesToBase64, studyMismatch } from "./pdfDocument";
 import { buildCreatedRoiMeta, buildPluginMeta, computeCalipers, hasShapeCalipers, pickPluginMeta, planeHasGeometry, readRoiStats, roiPointsPx, roiVerticesLps } from "./roiRead";
 import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR, cancelContourDrawing, guardSculptor, sculptorToolConfig } from "./roiContourTools";
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
@@ -2373,12 +2374,37 @@ export function Viewer2D({
    * 「どのスタディに付けるか」の解決と、シリーズ UID が欠けている計測グループの補完。
    * ROI は表示中シリーズのものなので、プラグインが series/sop を省略しても本体が埋められる。
    */
+  const saveEncapsulatedPdf = async (
+    req: ViewerPdfDocumentRequest,
+    producer: { id: string; name: string; version: string },
+  ): Promise<ViewerSrResult> => {
+    const ctx = roiContextRef.current;
+    if (!ctx) return { ok: false, error: "no series context" };
+    const mismatch = studyMismatch(req.studyInstanceUid, ctx.studyUid);
+    if (mismatch) return { ok: false, error: mismatch };
+    try {
+      const res = await httpSend<{ seriesInstanceUid: string; sopInstanceUid: string }>("/api/documents/pdf", "POST", {
+        studyInstanceUid: ctx.studyUid,
+        seriesDescription: req.seriesDescription ?? "Report",
+        documentTitle: req.documentTitle ?? null,
+        pdfBase64: bytesToBase64(req.pdf),
+        producer,
+      });
+      emitDbChanged({ reason: "series-create", studyUids: [ctx.studyUid] });
+      return { ok: true, seriesInstanceUid: res.seriesInstanceUid, sopInstanceUid: res.sopInstanceUid };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  };
+
   const saveStructuredReport = async (
     req: ViewerSrRequest,
     producer: { id: string; name: string; version: string },
   ): Promise<ViewerSrResult> => {
     const ctx = roiContextRef.current;
     if (!ctx) return { ok: false, error: "no series context" };
+    const mismatch = studyMismatch(req.studyInstanceUid, ctx.studyUid);
+    if (mismatch) return { ok: false, error: mismatch };
     if ((req.groups?.length ?? 0) === 0 && (req.findings?.length ?? 0) === 0) {
       return { ok: false, error: "groups か findings のどちらかが必要です" };
     }
@@ -3513,7 +3539,7 @@ export function Viewer2D({
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
     getStackImageIds: () => [...imageIdsRef.current],
-    validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveAngioReport, savePresentationState,
+    validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveEncapsulatedPdf, saveAngioReport, savePresentationState,
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
@@ -3527,7 +3553,7 @@ export function Viewer2D({
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
     // 重畳・派生シリーズ保存・貸したビューポートが**同じ並び**を見るための入口（H31）。
     getStackImageIds: () => [...imageIdsRef.current],
-    validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveAngioReport, savePresentationState,
+    validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveEncapsulatedPdf, saveAngioReport, savePresentationState,
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
@@ -3567,6 +3593,7 @@ export function Viewer2D({
       validateDerivedSeries: (r) => commandsRef.current.validateDerivedSeries(r),
       saveDerivedSeries: (r, p) => commandsRef.current.saveDerivedSeries(r, p),
       saveStructuredReport: (r, p) => commandsRef.current.saveStructuredReport(r, p),
+      saveEncapsulatedPdf: (r, p) => commandsRef.current.saveEncapsulatedPdf(r, p),
       saveAngioReport: (r, p) => commandsRef.current.saveAngioReport(r, p),
       savePresentationState: (r, p) => commandsRef.current.savePresentationState(r, p),
       publishAnalysisResult: (r, p) => commandsRef.current.publishAnalysisResult(r, p),

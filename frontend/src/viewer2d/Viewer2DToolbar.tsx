@@ -8,7 +8,7 @@ import { useWlPresets } from "./wlPresetStore";
 import { TOOL_IDS } from "../viewer/toolIds";
 import { type SortMode } from "../viewer/seriesSort";
 import type { SlabProjection } from "../viewer/slabPresets";
-import { type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelDataOptions, type ViewerSrRequest, type ViewerSrResult, type ViewerTarget, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerTilePixelData, type ViewerTileSpatialCalibration, type ViewerTileXaState, type ViewerTileXaCine, type ViewerTileXaGeometry, type ViewerTileRoi, type ViewerTileSegment, type ViewerTileViewState, ViewerLabelVolume, ViewerLabelVolumeResult } from "../viewer/viewerCommands";
+import { type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelDataOptions, type ViewerPdfDocumentRequest, type ViewerSrRequest, type ViewerSrResult, type ViewerTarget, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerTilePixelData, type ViewerTileSpatialCalibration, type ViewerTileXaState, type ViewerTileXaCine, type ViewerTileXaGeometry, type ViewerTileRoi, type ViewerTileSegment, type ViewerTileViewState, ViewerLabelVolume, ViewerLabelVolumeResult } from "../viewer/viewerCommands";
 import type { PluginSegmentMask } from "../viewer/segmentMask";
 import type { PluginAnalysisInput } from "../report/analysisResults";
 import type {
@@ -164,6 +164,12 @@ export interface ViewerActions {
   saveStructuredReport(
     tileId: string | undefined,
     req: ViewerSrRequest,
+    producer: { id: string; name: string; version: string },
+  ): Promise<ViewerSrResult>;
+  /** PDF の文書を Encapsulated PDF として保存する。**確認ダイアログを必ず挟む**（抑止不可）。 */
+  saveEncapsulatedPdf(
+    tileId: string | undefined,
+    req: ViewerPdfDocumentRequest,
     producer: { id: string; name: string; version: string },
   ): Promise<ViewerSrResult>;
   /**

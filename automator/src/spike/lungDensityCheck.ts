@@ -123,7 +123,7 @@ async function mcpSection(driver: DesktopDriver, viewer: Page, userData: string,
 
     const audit = fs.readFileSync(path.join(userData, "mcp-audit.jsonl"), "utf8");
     const leaked = forbidden.filter((v) => texts.join("\n").includes(v) || audit.includes(v) || mcp.stderr.includes(v));
-    check(forbidden.length >= 6 && leaked.length === 0, "結果・監査ログ・stderr に患者の値と UID が 0 件", { leaked });
+    check(forbidden.length >= 8 && leaked.length === 0, "結果・監査ログ・stderr に患者の値と UID が 0 件", { leaked });
   } finally {
     mcp.close();
   }
@@ -253,7 +253,18 @@ async function main(): Promise<void> {
 
     console.log("\n[4] 出力");
     await viewer.getByTestId("ld-tab-output").click();
-    for (const id of ["ld-out-seg-lung", "ld-out-seg-laa", "ld-out-sr"]) {
+    await viewer.getByTestId("ld-report-findings").fill("上葉に低吸収域（検査用の入力）");
+    await viewer.getByTestId("ld-report-author").fill("検査担当");
+    // 負例: 確認で取り消すと何も保存しない（後で DICOM-PDF が 1 件だけであることも見る）
+    await viewer.getByTestId("ld-out-dicom-pdf").click();
+    await viewer.getByTestId("plugin-save-cancel").click({ timeout: 90_000 });
+    const declined = await settled(viewer);
+    check(declined.includes("取り消しました"), "DICOM-PDF: 確認で取り消せる", declined);
+    await viewer.getByTestId("ld-out-pdf").click();
+    const pdfStatus = await settled(viewer);
+    check(pdfStatus.includes("保存しました"), "ld-out-pdf: 保存できる", pdfStatus);
+    await viewer.screenshot({ path: path.join(OUT_DIR, "4-report-panel.png") });
+    for (const id of ["ld-out-seg-lung", "ld-out-seg-laa", "ld-out-sr", "ld-out-dicom-pdf"]) {
       await viewer.getByTestId(id).click();
       await viewer.getByTestId("plugin-save-confirm-button").click({ timeout: 30_000 });
       const s = await settled(viewer);
@@ -267,9 +278,14 @@ async function main(): Promise<void> {
     await sleep(2_000);
     const py = process.env.GRAPHY_TEST_PYTHON ?? "python3";
     fs.writeFileSync(path.join(OUT_DIR, "truth.json"), JSON.stringify(truth));
-    const verify = spawnSync(py, [path.join(AUTOMATOR_ROOT, "scripts", "check-lung-density-outputs.py"), DESKTOP_RUN_DATA_DIR, path.join(OUT_DIR, "truth.json")], { encoding: "utf8" });
-    check(verify.status === 0, "保存した SEG / SR を pydicom で開ける", verify.stderr.slice(-600));
-    if (verify.status === 0) for (const r of JSON.parse(verify.stdout) as { ok: boolean; label: string }[]) check(r.ok, r.label);
+    const verify = spawnSync(py, [path.join(AUTOMATOR_ROOT, "scripts", "check-lung-density-outputs.py"), DESKTOP_RUN_DATA_DIR, path.join(OUT_DIR, "truth.json"), path.join(OUT_DIR, "saved", "lung-density-report.pdf")], { encoding: "utf8" });
+    check(verify.status === 0, "保存した SEG / SR / DICOM-PDF を pydicom で開ける", verify.stderr.slice(-600));
+    const outputs = verify.status === 0 ? (JSON.parse(verify.stdout) as { ok: boolean; label: string; documentSop?: string }[]) : [];
+    for (const r of outputs) check(r.ok, r.label);
+    const sop = outputs.find((r) => r.documentSop)?.documentSop;
+    const doc = sop ? await fetch(`http://127.0.0.1:${driver.ports.http}/api/instances/${sop}/document`) : null;
+    const body = doc?.ok ? Buffer.from(await doc.arrayBuffer()) : null;
+    check(body?.subarray(0, 5).toString() === "%PDF-", "本体の文書の取り出しで、保存した DICOM-PDF の PDF が返る", doc?.status);
 
     const csv = fs.readFileSync(path.join(OUT_DIR, "saved", "lung-density.csv"), "utf8");
     check(csv.includes("both lungs") && !/LUNGPHANTOM01|LungDensity\^|Phantom\^/.test(csv), "CSV に結果があり、患者の名前・ID が無い");
@@ -283,7 +299,7 @@ async function main(): Promise<void> {
     check((await tableRows(viewer, "ld-history")).length >= 3, "保存した記録と今回が並ぶ");
     await viewer.screenshot({ path: path.join(OUT_DIR, "4-compare.png") });
     check(!errors.some((e) => /Content Security Policy|worker/i.test(e)), "CSP と Worker のエラーが無い", errors.slice(0, 5));
-    await mcpSection(driver, viewer, userData, ["Phantom^LungDensity", "LUNGPHANTOM01", "19610203", "20261101", truth.studyUid, truth.seriesUid, "LUNG PHANTOM CHEST"]);
+    await mcpSection(driver, viewer, userData, ["Phantom^LungDensity", "肺^模型", "肺 模型", "LUNGPHANTOM01", "19610203", "20261101", truth.studyUid, truth.seriesUid, "LUNG PHANTOM CHEST"]);
     await viewer.close();
 
     console.log("\n[5] 負例: 肺の無いシリーズ");

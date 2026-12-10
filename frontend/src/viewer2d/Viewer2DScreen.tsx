@@ -171,6 +171,7 @@ import {
   prepareSegExport,
 } from "../plugins/pluginExportApi";
 import { emitDbChanged } from "../dbEvents";
+import { invalidPdfDocument } from "../viewer/pdfDocument";
 import { PluginSaveConfirmDialog, type PluginSaveRequest } from "./PluginSaveConfirmDialog";
 import { Viewer2DMenuBar } from "./Viewer2DMenuBar";
 import { HangingProtocolApplyDialog, type HangingApplyChoice } from "./HangingProtocolApplyDialog";
@@ -2362,6 +2363,26 @@ function TileGrid({
             },
           });
         });
+      },
+      // PDF の文書を Encapsulated PDF として保存する。**必ず確認ダイアログを挟む**（抑止不可）。
+      saveEncapsulatedPdf: async (tileId, req, producer) => {
+        const id = tileId ?? pluginTargets()[0];
+        if (!id) return { ok: false, error: "no target tile" };
+        if (isTransientTileId(id)) return { ok: false, error: TRANSIENT_REF_ERROR };
+        const invalid = invalidPdfDocument(req);
+        if (invalid) return { ok: false, error: invalid };
+        const accepted = await confirmPluginSave({
+          kind: "pdf",
+          pluginName: producer.name,
+          pluginVersion: producer.version,
+          seriesDescription: req.seriesDescription ?? "Report",
+          instanceCount: 1,
+          documentBytes: req.pdf.byteLength,
+          mode,
+        });
+        if (!accepted) return { ok: false, cancelled: true };
+        const pending = queryViewerCommand(id, (c) => c.saveEncapsulatedPdf(req, producer));
+        return pending ? await pending : { ok: false, error: "tile is not available" };
       },
       // H22: マスクを DICOM SEG として保存する。**必ず確認ダイアログを挟む**（抑止不可）。
       // 組み立てはダイアログの**前**に済ませる（通らない要求で同意を求めない）。

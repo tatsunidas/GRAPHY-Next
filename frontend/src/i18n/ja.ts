@@ -1357,6 +1357,11 @@ export const ja: Record<string, string> = {
   "viewer2d.plugin.save.notice": "保存される画像はプラグインが生成したもので、診断用に検証されたものではありません。元の画像は変更されません。",
   "viewer2d.plugin.save.confirm": "保存する",
   // SR（計測レポート）保存の確認。シリーズ保存とは中身が違うので文言を分ける。
+  "viewer2d.plugin.pdf.title": "プラグインによる文書（PDF）保存の確認",
+  "viewer2d.plugin.pdf.lead": "プラグイン「{{name}} {{version}}」が PDF の文書を DICOM（Encapsulated PDF）として保存しようとしています。",
+  "viewer2d.plugin.pdf.seriesDescription": "シリーズ説明",
+  "viewer2d.plugin.pdf.size": "大きさ",
+  "viewer2d.plugin.pdf.notice": "文書はプラグインが作成したもので、診断用に検証されたものではありません。患者・検査の情報は表示中の検査から引き継ぎます。文書の中身にも患者の情報が書かれていることがあります。",
   "viewer2d.plugin.sr.title": "プラグインによる計測レポート保存の確認",
   "viewer2d.plugin.sr.lead": "プラグイン「{{name}} {{version}}」が計測結果を DICOM 構造化レポート（SR）として保存しようとしています。",
   "viewer2d.plugin.sr.seriesDescription": "シリーズ説明",

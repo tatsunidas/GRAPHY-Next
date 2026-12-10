@@ -172,6 +172,9 @@ export function Viewer2DMenuBar({
     // H9: 出所（id/name/version）は host がマニフェストから入れる。プラグインに名乗らせない。
     saveStructuredReport: (tileId, req) =>
       liveActions.saveStructuredReport(tileId, req, { id: m.id, name: m.name, version: m.version }),
+    // PDF の文書（Encapsulated PDF）。出所は host がマニフェストから入れる。
+    saveEncapsulatedPdf: (tileId, req) =>
+      liveActions.saveEncapsulatedPdf(tileId, req, { id: m.id, name: m.name, version: m.version }),
     // H37: アンギオ解析 SR。出所（id/name/version）は host がマニフェストから入れる。
     saveAngioReport: (tileId, req) =>
       liveActions.saveAngioReport(tileId, req, { id: m.id, name: m.name, version: m.version }),

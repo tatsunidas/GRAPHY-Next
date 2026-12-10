@@ -25,7 +25,7 @@ export interface PluginSaveRequest {
    * 何を保存するか。**種類ごとに中身が違う**ので、「何がどこへ書かれるのか」を
    * 正しく提示するために分ける（画像シリーズ / 計測レポート / セグメンテーション / 線量分布）。
    */
-  kind?: "series" | "sr" | "angio-sr" | "angio-ps" | "seg" | "rtdose";
+  kind?: "series" | "sr" | "angio-sr" | "angio-ps" | "seg" | "rtdose" | "pdf";
   /** SR のとき: 計測グループ（病変）数と所見テキスト数。 */
   groupCount?: number;
   findingCount?: number;
@@ -37,6 +37,8 @@ export interface PluginSaveRequest {
   analysisKind?: "qca" | "qva" | "qlv" | "qca3d";
   /** アンギオ解析 SR に病変の一覧が入るとき: その件数（印の位置を含む）。無ければ行を出さない。 */
   lesionCount?: number;
+  /** PDF の文書のとき: 大きさ（バイト）。 */
+  documentBytes?: number;
   /** SEG のとき: 保存されるセグメント数（前景ゼロは除いた数）。 */
   segmentCount?: number;
   /** RTDOSE のとき: フレーム数・最大線量 [Gy]・背景で埋めたボクセル数。 */
@@ -73,7 +75,7 @@ export function PluginSaveConfirmDialog({
   // スタッキングコンテキスト次第で負ける（実機で SR 保存の同意ダイアログが
   // プラグインのパネルに隠れた）。同意を求める画面が読めないのは同意の意味を損なう。
   // 種類ごとに文言を切り替える（"何を保存するのか" を取り違えさせない）。
-  const ns = isPs ? "ps" : isSr ? "sr" : kind === "seg" ? "seg" : kind === "rtdose" ? "rtdose" : "save";
+  const ns = isPs ? "ps" : isSr ? "sr" : kind === "seg" ? "seg" : kind === "rtdose" ? "rtdose" : kind === "pdf" ? "pdf" : "save";
   const key = (name: string): string => `viewer2d.plugin.${ns}.${name}`;
   return createPortal(
     <div style={backdrop} data-testid="plugin-save-confirm">
@@ -123,6 +125,13 @@ export function PluginSaveConfirmDialog({
                     <td style={td} data-testid="plugin-save-findings">{request.findingCount ?? 0}</td>
                   </tr>
                 </>
+              ) : kind === "pdf" ? (
+                <tr>
+                  <th style={th}>{t("viewer2d.plugin.pdf.size")}</th>
+                  <td style={td} data-testid="plugin-save-pdf-size">
+                    {Math.max(1, Math.round((request.documentBytes ?? 0) / 1024))} KB
+                  </td>
+                </tr>
               ) : kind === "seg" ? (
                 <tr>
                   <th style={th}>{t("viewer2d.plugin.seg.segments")}</th>
