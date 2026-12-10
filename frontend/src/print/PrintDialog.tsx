@@ -2,11 +2,12 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
-// 通常の紙の大きさに組んで PDF にする窓。撮影は窓を開いた時点のもの（シネ中でもプレビューと出力が一致する）。
+// 通常の紙の大きさに組んで、PDF に保存するかプリンタへ出す窓。撮影は窓を開いた時点のもの（シネ中でもプレビューと出力が一致する）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatDateTime } from "../i18n/dateFormat";
 import { useI18n } from "../i18n/i18n";
 import type { CaptureOptions, TileSnapshot } from "../viewer/screenCaptureCompose";
+import { printInBrowser } from "./browserPrint";
 import { buildPrintHtml } from "./printHtml";
 import { containImage, layoutPrint, MAX_MARGIN_MM, PAPERS, pngSize, type PaperName } from "./printLayout";
 import { PrintPages, type PrintCell, type PrintModel } from "./PrintPages";
@@ -30,7 +31,8 @@ export interface PrintJob {
   currentId: string | null;
 }
 
-export type RenderPdf = (req: { html: string; paper: PaperName; landscape: boolean }) => Promise<{ ok: true; bytes: Uint8Array } | { ok: false; error: string }>;
+/** デスクトップの口。`mode: "print"` はプリンタへ（OS の印刷ダイアログが出る）、それ以外は PDF のバイト列。 */
+export type RenderPrint = (req: { html: string; paper: PaperName; landscape: boolean; mode: "pdf" | "print" }) => Promise<{ ok: boolean; bytes?: Uint8Array; error?: string; canceled?: boolean }>;
 export type SaveFile = (payload: { defaultName: string; bytes: Uint8Array; filters: { name: string; extensions: string[] }[] }) => Promise<{ ok: boolean; canceled?: boolean; error?: string; filePath?: string }>;
 
 const PREVIEW_PX = 460;
@@ -38,11 +40,12 @@ const PX_PER_MM = 96 / 25.4;
 const KEYS = ["roi", "text", "orient", "colorbar"] as const;
 
 
-export function PrintDialog({ job, renderPdf, saveFile, onSaved, onClose }: {
+export function PrintDialog({ job, host, onSaved, onPrinted, onClose }: {
   job: PrintJob;
-  renderPdf: RenderPdf;
-  saveFile: SaveFile;
+  /** デスクトップ版の口。無い（ブラウザ）ときはブラウザの印刷を使う。 */
+  host: { renderPrint: RenderPrint; saveFile: SaveFile } | null;
   onSaved: (filePath: string) => void;
+  onPrinted: () => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -114,22 +117,13 @@ export function PrintDialog({ job, renderPdf, saveFile, onSaved, onClose }: {
   };
 
   const nothing = model !== null && model.cells.every((c) => c.image === null);
-  const submit = async () => {
+  const run = async (work: (m: PrintModel) => Promise<void>) => {
     if (busyRef.current || !model || nothing) return;
     busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      const pdf = await renderPdf({ html: buildPrintHtml(model), paper: setup.paper, landscape: setup.landscape });
-      if (!pdf.ok) {
-        setError(pdf.error === "too-large" ? t("print.tooLarge") : t("print.failed", { msg: pdf.error }));
-        return;
-      }
-      // ファイル名に患者情報を入れない。表示の書式の設定によらず YYYYMMDD-HHMM。
-      const stamp = formatDateTime(openedAt, {}, "YYYY-MM-DD", "24h").replace(/[-:]/g, "").replace(" ", "-");
-      const saved = await saveFile({ defaultName: `GRAPHY-print-${stamp}.pdf`, bytes: pdf.bytes, filters: [{ name: "PDF", extensions: ["pdf"] }] });
-      if (saved.ok) onSaved(saved.filePath ?? "");
-      else if (!saved.canceled) setError(t("print.failed", { msg: saved.error ?? "save" }));
+      await work(model);
     } catch (e) {
       setError(t("print.failed", { msg: e instanceof Error ? e.message : String(e) }));
     } finally {
@@ -137,6 +131,31 @@ export function PrintDialog({ job, renderPdf, saveFile, onSaved, onClose }: {
       setBusy(false);
     }
   };
+  const failure = (error: string | undefined) => (error === "too-large" ? t("print.tooLarge") : t("print.failed", { msg: error ?? "" }));
+
+  const savePdf = () => run(async (m) => {
+    if (!host) return;
+    const pdf = await host.renderPrint({ html: buildPrintHtml(m), paper: setup.paper, landscape: setup.landscape, mode: "pdf" });
+    if (!pdf.ok || !pdf.bytes) {
+      setError(failure(pdf.error));
+      return;
+    }
+    // ファイル名に患者情報を入れない。表示の書式の設定によらず YYYYMMDD-HHMM。
+    const stamp = formatDateTime(openedAt, {}, "YYYY-MM-DD", "24h").replace(/[-:]/g, "").replace(" ", "-");
+    const saved = await host.saveFile({ defaultName: `GRAPHY-print-${stamp}.pdf`, bytes: pdf.bytes, filters: [{ name: "PDF", extensions: ["pdf"] }] });
+    if (saved.ok) onSaved(saved.filePath ?? "");
+    else if (!saved.canceled) setError(failure(saved.error ?? "save"));
+  });
+
+  const printOut = () => run(async (m) => {
+    if (!host) {
+      await printInBrowser(m);
+      return;
+    }
+    const r = await host.renderPrint({ html: buildPrintHtml(m), paper: setup.paper, landscape: setup.landscape, mode: "print" });
+    if (r.ok) onPrinted();
+    else if (!r.canceled) setError(failure(r.error));
+  });
 
   const info = (() => {
     if (!model) return null;
@@ -220,12 +239,18 @@ export function PrintDialog({ job, renderPdf, saveFile, onSaved, onClose }: {
             {info && <div style={note} data-testid="print-cell-info">{info}</div>}
           </div>
         </div>
+        {!host && <div style={note} data-testid="print-browser-note">{t("print.browserNote")}</div>}
         {nothing && <div style={warn} data-testid="print-nothing">{t("print.nothing")}</div>}
         {error && <div style={errorBox} data-testid="print-error">{error}</div>}
         <div style={buttons}>
           <button type="button" onClick={onClose} disabled={busy} data-testid="print-cancel">{t("common.cancel")}</button>
-          <button type="button" style={primary} onClick={() => void submit()} disabled={busy || !model || nothing} data-testid="print-save-pdf">
-            {busy ? t("print.saving") : t("print.savePdf")}
+          {host && (
+            <button type="button" onClick={() => void savePdf()} disabled={busy || !model || nothing} data-testid="print-save-pdf">
+              {t("print.savePdf")}
+            </button>
+          )}
+          <button type="button" style={primary} onClick={() => void printOut()} disabled={busy || !model || nothing} data-testid="print-print">
+            {busy ? t("print.saving") : t("print.print")}
           </button>
         </div>
       </div>

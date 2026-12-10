@@ -3,7 +3,9 @@
  *
  * 4 タイルを開き、［ファイル］▸［印刷…］から PDF を保存して、poppler で読む: 用紙の大きさ・ページ数・埋め込み画像（プレビューと画素一致）・
  * 日本語の書体・患者欄の有無（正例と負例）・四隅の文字で画像が変わる・表示中の 1 枚・割り付けを超えた分の改ページ・単独表示。
- * 最後に、印刷の窓の中から外部へ出る要求が止まることを、受け側のサーバーで数える。
+ * 印刷の窓の中から外部へ出る要求が止まることを、受け側のサーバーで数える。
+ * 紙への印刷は、`webContents.print` を横取りして渡る指定と取り消しを見る。仮想プリンタが作れる環境では、ダイアログを飛ばして実際に出力させる
+ * （OS の印刷ダイアログの表示と実プリンタは、この検査では確かめない）。
  *
  * 実行: cd automator && GRAPHY_AUTOMATOR_HTTP_PORT=… GRAPHY_AUTOMATOR_SCP_PORT=… GRAPHY_AUTOMATOR_VITE_PORT=… timeout 590 npx tsx src/spike/printCheck.ts
  * 前提: backend jar、python3（pydicom・numpy・Pillow）、poppler-utils。データは合成（患者情報なし）。
@@ -11,6 +13,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import type { Page } from "@playwright/test";
 
@@ -20,6 +23,7 @@ import { createStepRecorder } from "../checklist/types.js";
 import { DesktopDriver } from "../driver/desktopDriver.js";
 import { importPaths } from "../fixtures/importFixtures.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
+import { startVirtualPrinter } from "./virtualPrinter.js";
 
 const OUT = path.join(AUTOMATOR_ROOT, ".results", "print");
 let passed = 0;
@@ -156,6 +160,10 @@ async function main(): Promise<void> {
   const data = path.join(OUT, "synth");
   run("python3", ["-I", path.join(import.meta.dirname, "tileSoloSynth.py"), data]);
 
+  // cupsd は書ける場所が限られる（ホーム配下では起動できないことがある）ので、一時フォルダに置く。
+  const cupsDir = fs.mkdtempSync(path.join(os.tmpdir(), "graphy-print-"));
+  const printer = await startVirtualPrinter(cupsDir);
+  if (printer) process.env.CUPS_SERVER = printer.server;
   const d = new DesktopDriver({}, { extraElectronArgs: ["--force-device-scale-factor=1", `--user-data-dir=${path.join(OUT, "userdata")}`] });
   await d.start();
   try {
@@ -295,8 +303,62 @@ async function main(): Promise<void> {
     check(res.ok === true && (res.blocked ?? []).includes(url), "外部の画像の要求は止めて記録する", res);
     check(hits === 0, "受け側に 1 件も届かない", hits);
     server.close();
+
+    console.log("\n[8] 紙への印刷（4 タイルに戻して）");
+    const soloHead = v.locator("[data-tile-id]").nth(1).locator("div[draggable='true']").first();
+    const sb = (await soloHead.boundingBox())!;
+    await v.mouse.dblclick(sb.x + 40, sb.y + sb.height / 2);
+    await v.waitForTimeout(1500);
+    check((await v.getByTestId("viewer2d-tile-grid").getAttribute("data-solo-tile")) === "", "単独表示を解除した");
+    await d.app.evaluate(({ app, BrowserWindow }) => {
+      const g = globalThis as unknown as { __print: { mode: string; calls: unknown[]; result?: unknown } };
+      g.__print = { mode: "cancel", calls: [] };
+      type Print = (options: object, cb?: (success: boolean, failureReason: string) => void) => void;
+      app.on("web-contents-created", (_e: unknown, contents: unknown) => {
+        const wc = contents as { print: Print };
+        const orig = wc.print.bind(wc);
+        wc.print = (options, cb) => {
+          g.__print.calls.push({ options, hasParent: !!BrowserWindow.fromWebContents(contents as Parameters<typeof BrowserWindow.fromWebContents>[0])?.getParentWindow() });
+          if (g.__print.mode === "cancel") cb?.(false, "cancelled");
+          else orig({ ...options, silent: true, deviceName: "graphytest" }, (ok: boolean, reason: string) => { g.__print.result = [ok, reason]; cb?.(ok, reason); });
+        };
+      });
+    });
+    const printState = () => d.app.evaluate(() => (globalThis as unknown as { __print: { calls: { options: Record<string, unknown>; hasParent: boolean }[]; result?: [boolean, string] } }).__print);
+    await openPrint(v);
+    await v.getByTestId("print-paper").selectOption("A4");
+    await v.getByTestId("print-orientation").selectOption("l");
+    await v.getByTestId("print-target-layout").check();
+    await ready(v);
+    await v.getByTestId("print-print").click();
+    await v.waitForTimeout(3000);
+    const first = (await printState()).calls[0];
+    check(!!first && first.options.silent === false && first.options.pageSize === "A4" && first.options.landscape === true && first.hasParent, "OS の印刷ダイアログを出す指定（A4 横・親の窓あり）で呼ぶ", first);
+    check((await v.getByTestId("print-dialog").count()) === 1 && (await v.getByTestId("print-error").count()) === 0, "取り消すと窓は開いたまま・エラーなし");
+    if (!printer) {
+      console.log("  [未達] 仮想プリンタを作れない環境のため、紙の出力は確かめていない");
+    } else {
+      await d.app.evaluate(() => { (globalThis as unknown as { __print: { mode: string } }).__print.mode = "real"; });
+      await v.getByTestId("print-print").click();
+      const job = path.join(printer.out, "job-1.prn");
+      for (let i = 0; i < 40 && !(fs.existsSync(job) && fs.statSync(job).size > 0); i++) await v.waitForTimeout(500);
+      await v.waitForTimeout(2000);
+      console.log(`  print result: ${JSON.stringify((await printState()).result)}`);
+      check(fs.existsSync(job), "プリンタにジョブが届く");
+      if (fs.existsSync(job)) {
+        fs.copyFileSync(job, path.join(OUT, "8-printed.pdf"));
+        const got = readPdf(path.join(OUT, "8-printed.pdf"));
+        console.log(`  printed: ${got.pages} page(s) ${got.w}x${got.h}pt images=${got.images.length}`);
+        check(got.pages === 1 && sizeIs(got, 297, 210), "1 ページ・A4 横で届く", { pages: got.pages, w: got.w, h: got.h });
+        const q8 = JSON.parse(run("python3", ["-I", "-c", QUADS, render({ file: path.join(OUT, "8-printed.pdf") }, 1, "8-page"), "2", "2"])) as number[];
+        check(q8.every((x) => x > 5), "刷った紙面の 4 区画すべてに画像がある（白紙でない）", q8);
+        check((await v.getByTestId("print-dialog").count()) === 0, "送ったら窓が閉じる");
+      }
+    }
   } finally {
     await d.stop();
+    printer?.stop();
+    fs.rmSync(cupsDir, { recursive: true, force: true });
   }
   console.log(`\n結果: ${passed} ok / ${failures.length} FAIL`);
   process.exit(failures.length ? 1 : 0);
