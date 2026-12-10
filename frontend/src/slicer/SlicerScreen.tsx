@@ -29,6 +29,8 @@ import { rangedStackIds } from "../viewer/rangedStack";
 import { concatFailureMessage, resolveConcatStack } from "../viewer/concatVolume";
 import { buildConcatResampledVolume, ConcatResampleError, concatResampleErrorMessage, confirmConcatResampleMemory } from "../viewer/concatResample";
 import { concatTileId, type ConcatOpened, type ZRange } from "../viewer/virtualLayout";
+import type { PhaseCtxLike, PhaseInfo } from "../viewer/temporalConcat";
+import { usePhaseReload } from "../viewer/usePhaseReload";
 import {
   teardownSlicer,
   displayReconStack,
@@ -81,6 +83,8 @@ interface SlicerContext {
   range?: ZRange;
   /** 連結して開いたタイルから起動したとき。選んだシリーズから連結を作り直してボリュームにする。 */
   concat?: { parts: ConcatOpened["parts"]; labels: string[] };
+  /** 時間連結タイルの時相の元シリーズとして起動したとき。 */
+  phase?: PhaseInfo;
   ts: number;
 }
 
@@ -296,6 +300,8 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
     [requestPanelRender],
   );
 
+  const loadedCtxRef = useRef<PhaseCtxLike | null>(null);
+  usePhaseReload("graphy-slicer-ctx", loadedCtxRef);
   const start = useCallback(async () => {
     let ctx: SlicerContext | null = null;
     try {
@@ -334,7 +340,9 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       // 面内の格子が違う連結: 元のスライスを並べず、共通の格子へ再サンプルしたメモリ内ボリュームにする。
       const rs = cc?.ok && cc.kind === "resample" ? cc : null;
       srcConcatRef.current = !!ctx.concat;
-      setTitle(ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid);
+      loadedCtxRef.current = { ...ctx, series };
+      const baseTitle = ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid;
+      setTitle(ctx.phase ? `${baseTitle}${t("series.concat.phaseTitle", { n: ctx.phase.index + 1, total: ctx.phase.total, label: ctx.phase.label })}` : baseTitle);
       srcStudyRef.current = ctx.study.studyInstanceUid;
       srcSeriesRef.current = series.seriesInstanceUid;
       srcDescRef.current = series.seriesDescription || "";

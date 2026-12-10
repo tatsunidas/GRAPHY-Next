@@ -12,7 +12,7 @@
  *   3. 負例: 条件を 1 つだけ壊したシリーズ 7 種は、理由を出して開けない（開かれない）。
  *   4. 並びを ↑↓ で変えると、T の対応が変わる。
  *   5. ROI は表示中の時相の元のシリーズに紐づく。
- *   6. 時間連結タイルから MPR・3D・Slicer は理由を出して開かない。
+ *   6. 時間連結タイルから MPR・3D・Slicer を開くと、表示中の時相の元シリーズになる（開いたまま時相を変えても追従する）。
  *   7. MCP: go_to_phase（オフは拒否・範囲外は端・不正値は bad-arg・画面と一致）、get_viewer_state の phaseCount/phase、患者情報 0 件。
  *   8. 開く前後で元のデータは変わらない（取り込んだ件数と元ファイルのハッシュ）。
  */
@@ -278,26 +278,110 @@ async function main(): Promise<void> {
     check(byT.get(1) === uidOf(3) && byT.get(2) === uidOf(1) && byT.size === 2, "T1 で描いた ROI は #3、T2 で描いた ROI は #1 のシリーズに紐づく（時相の並びの対応）", [...byT]);
     await v.screenshot({ path: path.join(OUT_DIR, "tile-roi.png") });
 
-    // ── 4. MPR・3D・Slicer は理由を出して開かない ──
-    console.log("\n[4] MPR・3D・Slicer の拒否");
-    await tile.click({ position: { x: 5, y: 5 }, modifiers: ["Shift"] }); // Shift+クリックで、この（連結）タイルだけを対象に選ぶ
-    await v.waitForTimeout(300);
-    const wins0 = d.app.windows().length;
-    const refuse = async (label: string, open: () => Promise<void>) => {
-      await open();
-      const toast = v.getByTestId("viewer2d-toast");
-      await toast.waitFor({ state: "visible", timeout: 5000 }).catch(() => undefined);
-      const text = (await toast.textContent().catch(() => "")) ?? "";
-      await v.waitForTimeout(1500);
-      check(/時間連結.*(未対応)/.test(text), `${label}: 理由を出す`, text);
-      check(d.app.windows().length === wins0, `${label}: 窓は開かない`);
-      await v.waitForTimeout(2600);
+    // ── 4. MPR・3D・Slicer は、表示中の時相の元シリーズを開く ──
+    console.log("\n[4] MPR・3D・Slicer を時相を選んで開く");
+    // 読み込まれた画像（SOP）を、要求の URL から拾う
+    const requested: string[] = [];
+    d.app.context().on("request", (r) => requested.push(r.url()));
+    const sopsOf = async (no: number) => {
+      const l = (await (await fetch(`${base}/api/studies/${studies[0].studyInstanceUid}/series/${uidOf(no)}/layout`)).json()) as { cells: { c: number; sopInstanceUid: string }[] };
+      return l.cells;
     };
-    await refuse("3D", async () => { await v.getByTestId("viewer2d-menu-view").click(); await v.getByTestId("menu-viewer3d").click(); });
-    await refuse("MPR", async () => { await v.getByTestId("viewer2d-menu-view").click(); await v.getByRole("button", { name: /^MPR/ }).first().click(); });
-    await refuse("Slicer", async () => { await v.getByTestId("viewer2d-menu-view").click(); await v.getByRole("button", { name: /^Slicer/ }).first().click(); });
+    const allSops = new Map<string, { no: number; c: number }>();
+    for (const no of [1, 2, 3]) for (const cell of await sopsOf(no)) allSops.set(cell.sopInstanceUid, { no, c: cell.c });
+    const loadedSops = () => {
+      const got = new Map<string, { no: number; c: number }>();
+      for (const url of requested) {
+        const u = decodeURIComponent(url);
+        for (const [sop, info] of allSops) if (u.includes(sop)) got.set(sop, info);
+      }
+      return [...got.values()];
+    };
 
-    await tile.click({ position: { x: 5, y: 5 }, modifiers: ["Shift"] }); // 選択を戻す
+    type Kind = "viewer3d" | "mpr" | "slicer";
+    const pageOf = (kind: Kind) => d.app.windows().find((w) => w.url().includes(`#${kind}`) && !w.isClosed());
+    const openMenu = async (kind: Kind) => {
+      await v.getByTestId("viewer2d-menu-view").click();
+      if (kind === "viewer3d") await v.getByTestId("menu-viewer3d").click();
+      else await v.getByRole("button", { name: kind === "mpr" ? /^MPR/ : /^Slicer/ }).first().click();
+    };
+    const launch = async (kind: Kind, target: Locator): Promise<Page> => {
+      await target.click({ position: { x: 5, y: 5 }, modifiers: ["Shift"] }); // このタイルだけを対象に選ぶ
+      await v.waitForTimeout(300);
+      requested.length = 0;
+      let page = pageOf(kind);
+      if (page) await openMenu(kind);
+      else page = await d.waitForNewPage(() => openMenu(kind), (url) => url.includes(`#${kind}`));
+      await target.click({ position: { x: 5, y: 5 }, modifiers: ["Shift"] }); // 選択を戻す
+      return page;
+    };
+    /** 画面の中央から少しずらした小領域の輝度の中央値（十字線を避ける）。 */
+    const lum = async (page: Page, kind: Kind, name: string): Promise<number> => {
+      const el = kind === "mpr" ? page.getByTestId("mpr-viewport").first() : page.locator("canvas").first();
+      const png = await el.screenshot();
+      fs.writeFileSync(path.join(OUT_DIR, `${name}.png`), png);
+      return (await page.evaluate(`(async function(){
+        var img=new Image(); img.src="data:image/png;base64,${png.toString("base64")}"; await img.decode();
+        var c=document.createElement("canvas"); c.width=img.width; c.height=img.height;
+        var x=c.getContext("2d"); x.drawImage(img,0,0);
+        var d=x.getImageData(Math.round(img.width*0.54), Math.round(img.height*0.44), 12, 12).data, a=[];
+        for(var q=0;q<d.length;q+=4) a.push(0.299*d[q]+0.587*d[q+1]+0.114*d[q+2]);
+        a.sort(function(p,q){return p-q}); return a[a.length>>1];
+      })()`)) as number;
+    };
+    // T の並びは #2, #3, #1。A: T=1(#3) C=0 → B: 開いたまま T=2(#1) C=1 → C: T=0(#2) C=0
+    const steps = [
+      { name: "A", t: 1, c: 0, no: 3, n: 2, value: val(2, 0, 0) },
+      { name: "B", t: 2, c: 1, no: 1, n: 3, value: val(0, 1, 0) },
+      { name: "C", t: 0, c: 0, no: 2, n: 1, value: val(1, 0, 0) },
+    ];
+    const lums: Record<string, number> = {};
+    for (const st of steps) {
+      for (const kind of ["viewer3d", "mpr", "slicer"] as Kind[]) {
+        await setRange(tile, T_SLIDER, st.t);
+        await setRange(tile, C_SLIDER, st.c);
+        await v.waitForTimeout(500);
+        const page = await launch(kind, tile);
+        const title = page.getByText(new RegExp(`時相 ${st.n}/3: #${st.no}`));
+        const titled = await title.first().waitFor({ state: "visible", timeout: 90_000 }).then(() => true).catch(() => false);
+        await page.waitForTimeout(6000);
+        check(titled, `${st.name} ${kind}: 見出しに「時相 ${st.n}/3: #${st.no}」`);
+        const got = loadedSops();
+        const wantCount = got.filter((x) => x.no === st.no && x.c === st.c).length;
+        check(got.length > 0 && got.every((x) => x.no === st.no) && wantCount === 4, `${st.name} ${kind}: 読み込んだ画像は #${st.no} だけで、C=${st.c} の 4 枚を含む`, { n: got.length, nos: [...new Set(got.map((x) => `#${x.no}c${x.c}`))] });
+        if (kind === "viewer3d") {
+          const vals = (await page.evaluate(`(function(){ var p = window.__graphyDebug.getViewer3dVolume(); if (!p) return null; var d = p.data, nx = p.dims[0] * p.dims[1], out = []; for (var k = 0; k < p.dims[2]; k++) out.push(d[k * nx]); return out; })()`)) as number[] | null;
+          const want = [0, 1, 2, 3].map((z) => st.value + z);
+          check(!!vals && JSON.stringify([...vals].sort((x, y) => x - y)) === JSON.stringify(want), `${st.name} 3D のボリュームの値が元のシリーズの値と一致`, { vals, want });
+          await page.screenshot({ path: path.join(OUT_DIR, `${st.name}-viewer3d.png`) });
+        } else {
+          const l = await lum(page, kind, `${st.name}-${kind}-view`);
+          lums[`${st.name}-${kind}`] = Math.round(l);
+          await page.screenshot({ path: path.join(OUT_DIR, `${st.name}-${kind}.png`) });
+        }
+      }
+    }
+    console.log("  輝度:", JSON.stringify(lums));
+    const gray = (st: { value: number }) => (st.value / 5000) * 255;
+    check(steps.every((st) => Math.abs(lums[`${st.name}-mpr`] - gray(st)) <= 8), "MPR の輝度が、各時相・C の値（窓 2500/5000）に対応する", steps.map((st) => [lums[`${st.name}-mpr`], Math.round(gray(st))]));
+    // Slicer の軸位は FOV の枠の塗りが重なるので、観測値は濃さの一次式（混色）。B・C から式を決め、A が乗ることを見る
+    const [sa, sb, sc] = steps;
+    const slope = (lums["C-slicer"] - lums["B-slicer"]) / (gray(sc) - gray(sb));
+    const predA = lums["B-slicer"] + slope * (gray(sa) - gray(sb));
+    check(slope > 0.5 && slope <= 1.05 && Math.abs(predA - lums["A-slicer"]) <= 4, "Slicer の輝度が、各時相・C の値の一次式に乗る", { slope: Math.round(slope * 100) / 100, predA: Math.round(predA), A: lums["A-slicer"] });
+    // ふつうのタイル（#1）からの MPR は以前のまま（表示中の C にかかわらず c=0）
+    await pageOf("mpr")?.close();
+    await v.waitForTimeout(500);
+    const plain = v.locator('[data-testid="series-viewer-root"]').first();
+    await setRange(plain, C_SLIDER, 1);
+    await v.waitForTimeout(500);
+    const mprPlain = await launch("mpr", plain);
+    await mprPlain.getByTestId("mpr-viewport").first().waitFor({ state: "visible", timeout: 90_000 });
+    await mprPlain.waitForTimeout(6000);
+    const gp = loadedSops();
+    check(gp.filter((x) => x.no === 1 && x.c === 0).length === 4 && (await mprPlain.getByText(/時相 \d\/3/).count()) === 0, "ふつうのタイルからの MPR は c=0 で、時相の表示は無い（以前の動き）", [...new Set(gp.map((x) => `#${x.no}c${x.c}`))]);
+    for (const kind of ["mpr", "viewer3d", "slicer"] as Kind[]) await pageOf(kind)?.close();
+    await v.bringToFront();
 
     // ── 5. MCP ──
     console.log("\n[5] MCP: go_to_phase と状態");

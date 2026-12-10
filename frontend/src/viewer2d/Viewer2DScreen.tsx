@@ -184,6 +184,7 @@ import { OpenRangeDialog } from "./OpenRangeDialog";
 import { OpenConcatDialog, seriesShortLabel, type ConcatPick } from "./OpenConcatDialog";
 import { LEFT_PANEL_OPEN_KEY, parseLeftPanelOpen, tileListLabel } from "./leftPanel";
 import { concatTileId, tileIdFor, type ConcatOpened, type ZRange } from "../viewer/virtualLayout";
+import { phaseLaunchContext } from "../viewer/temporalConcat";
 import { concatFailureMessage, resolveConcatStack } from "../viewer/concatVolume";
 import { desktop } from "../desktopBridge";
 import { studyUidsOfTiles, useStudyInUse } from "../retention/useStudyInUse";
@@ -2686,9 +2687,14 @@ function TileGrid({
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.viewer3d")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { if (tile.concat.axis === "t") { notify(t("series.concat.timeWindowDisabled")); return; } void openConcatWindow(tile.concat, mode, "viewer3d", { c: 0, t: 0 }, t, notify); return; }
         const dims = tileDimsRef.current.get(tile.id);
-        const suv = getSuv(tile.series.seriesInstanceUid);
+        if (tile.concat && tile.concat.axis !== "t") { void openConcatWindow(tile.concat, mode, "viewer3d", { c: 0, t: 0 }, t, notify); return; }
+        // 時間連結は、表示中の時相の元シリーズをふつうのシリーズとして開く。
+        const ph = tile.concat ? phaseLaunchContext(tile.concat, dims?.t ?? 0) : null;
+        if (tile.concat && !ph) { notify(t("series.concat.phaseUnavailable")); return; }
+        const study = ph?.study ?? tile.study;
+        const series = ph?.series ?? tile.series;
+        const suv = getSuv(series.seriesInstanceUid);
         const cal = suv ? { scale: suv.scale, unit: suv.unit, type: suv.type } : undefined;
         // 2D で利用者が窓を調整していれば、3D の初期窓に使う（タグと同じなら渡さない。校正値の空間へ換算して渡す）。
         const ws = queryViewerCommand(tile.id, (c) => c.getWindowState());
@@ -2699,7 +2705,7 @@ function TileGrid({
               suv?.scale ?? 1,
             )
           : undefined;
-        const ctx = { study: tile.study, series: tile.series, c: dims?.c ?? 0, t: dims?.t ?? 0, range: tile.range, cal, calOrigin: "launch", win, ts: Date.now() };
+        const ctx = { study, series, c: dims?.c ?? 0, t: ph ? 0 : dims?.t ?? 0, range: tile.range, cal, calOrigin: "launch", win, phase: ph?.phase, ts: Date.now() };
         localStorage.setItem("graphy-viewer3d-ctx", JSON.stringify(ctx));
         const d = desktop();
         if (d?.openViewer) void d.openViewer("viewer3d");
@@ -2711,8 +2717,13 @@ function TileGrid({
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.mpr")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { if (tile.concat.axis === "t") { notify(t("series.concat.timeWindowDisabled")); return; } void openConcatWindow(tile.concat, mode, "mpr", {}, t, notify); return; }
-        const ctx = { study: tile.study, series: tile.series, range: tile.range, ts: Date.now() };
+        if (tile.concat && tile.concat.axis !== "t") { void openConcatWindow(tile.concat, mode, "mpr", {}, t, notify); return; }
+        const dims = tileDimsRef.current.get(tile.id);
+        const ph = tile.concat ? phaseLaunchContext(tile.concat, dims?.t ?? 0) : null;
+        if (tile.concat && !ph) { notify(t("series.concat.phaseUnavailable")); return; }
+        const ctx = ph
+          ? { study: ph.study, series: ph.series, c: dims?.c ?? 0, phase: ph.phase, ts: Date.now() }
+          : { study: tile.study, series: tile.series, range: tile.range, ts: Date.now() };
         localStorage.setItem("graphy-mpr-ctx", JSON.stringify(ctx));
         const d = desktop();
         if (d?.openViewer) void d.openViewer("mpr");
@@ -2724,8 +2735,13 @@ function TileGrid({
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.slicer")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { if (tile.concat.axis === "t") { notify(t("series.concat.timeWindowDisabled")); return; } void openConcatWindow(tile.concat, mode, "slicer", { c: 0, t: 0 }, t, notify); return; }
-        const ctx = { study: tile.study, series: tile.series, range: tile.range, ts: Date.now() };
+        if (tile.concat && tile.concat.axis !== "t") { void openConcatWindow(tile.concat, mode, "slicer", { c: 0, t: 0 }, t, notify); return; }
+        const dims = tileDimsRef.current.get(tile.id);
+        const ph = tile.concat ? phaseLaunchContext(tile.concat, dims?.t ?? 0) : null;
+        if (tile.concat && !ph) { notify(t("series.concat.phaseUnavailable")); return; }
+        const ctx = ph
+          ? { study: ph.study, series: ph.series, c: dims?.c ?? 0, t: 0, phase: ph.phase, ts: Date.now() }
+          : { study: tile.study, series: tile.series, range: tile.range, ts: Date.now() };
         localStorage.setItem("graphy-slicer-ctx", JSON.stringify(ctx));
         const d = desktop();
         if (d?.openViewer) void d.openViewer("slicer");

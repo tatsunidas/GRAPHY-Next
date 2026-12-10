@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { SeriesLayoutDto } from "../api";
 import type { SeriesLayout } from "./seriesLayout";
 import {
-  cAxisValueFromTags, checkTemporal, concatTemporal, dicomDateTimeSec, orderPhases, type CAxisValue, type TemporalPart,
+  cAxisValueFromTags, checkTemporal, concatTemporal, dicomDateTimeSec, orderPhases, phaseLaunchContext, phaseReloadNeeded, type CAxisValue, type TemporalPart,
 } from "./temporalConcat";
 import { concatSourceAt, concatTileId, type ConcatPart } from "./virtualLayout";
 
@@ -170,5 +170,35 @@ describe("tag helpers", () => {
       { depth: 1, tag: "(0018,0086)", name: "EchoNumbers", vr: "IS", value: "9" },
     ];
     expect(cAxisValueFromTags(rows)).toEqual({ echoNumber: null, echoTime: null, bValue: 800 });
+  });
+});
+
+describe("phaseLaunchContext / phaseReloadNeeded", () => {
+  const opened = {
+    parts: ["B", "C", "A"].map((s) => ({ study: { studyInstanceUid: "st" }, series: { seriesInstanceUid: s } })) as never,
+    labels: ["#2", "#3", "#1"],
+  };
+  it("picks the source series of the displayed phase, in the concatenated order", () => {
+    for (const [t, uid, label] of [[0, "B", "#2"], [1, "C", "#3"], [2, "A", "#1"]] as const) {
+      const r = phaseLaunchContext(opened, t)!;
+      expect(r.series.seriesInstanceUid).toBe(uid);
+      expect(r.phase).toEqual({ index: t, total: 3, label });
+    }
+  });
+  it("does not open another phase for an out-of-range or non-integer t", () => {
+    expect(phaseLaunchContext(opened, 3)).toBeNull();
+    expect(phaseLaunchContext(opened, -1)).toBeNull();
+    expect(phaseLaunchContext(opened, 0.5)).toBeNull();
+  });
+  const ctx = (uid: string, c: number, index?: number) => ({ series: { seriesInstanceUid: uid }, c, ...(index === undefined ? {} : { phase: { index, total: 3, label: "" } }) });
+  it("reloads only for a phase launch that differs from what is loaded", () => {
+    expect(phaseReloadNeeded(ctx("B", 0, 0), ctx("B", 0, 0))).toBe(false);
+    expect(phaseReloadNeeded(ctx("B", 0, 0), ctx("C", 0, 1))).toBe(true);
+    expect(phaseReloadNeeded(ctx("B", 0, 0), ctx("B", 1, 0))).toBe(true);
+    expect(phaseReloadNeeded(ctx("B", 0, 0), ctx("B", 0, 1))).toBe(true);
+    expect(phaseReloadNeeded(ctx("X", 0), ctx("B", 0, 0))).toBe(true);
+    // ふつうのシリーズの起動（phase なし）は読み直さない
+    expect(phaseReloadNeeded(ctx("B", 0, 0), ctx("X", 0))).toBe(false);
+    expect(phaseReloadNeeded(null, ctx("B", 0, 0))).toBe(false);
   });
 });
