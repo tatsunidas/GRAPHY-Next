@@ -15,7 +15,7 @@ import { log } from "../log";
 import { frameOfImageId, sopFromImageId } from "./imageId";
 import { parsePluginVolumeImageId } from "../plugins/pluginVolumeScheme";
 import { getRoiMaskMeta, setRoiMaskMeta } from "./roiMaskStore";
-import { ensureSplineInstance } from "./roiContourTools";
+import { drawingAnnotationUids, ensureSplineInstance } from "./roiContourTools";
 import { setRoiLocked } from "./roiLock";
 import {
   buildAnnotationData,
@@ -230,9 +230,10 @@ export function collectRoisForPatient(patientKey: string, loaded: SavedRoi[] = [
     return [];
   }
   const out: SavedRoi[] = [];
+  const drawing = drawingAnnotationUids();
   for (const a of all) {
     const uid = a?.annotationUID as string | undefined;
-    if (!uid) continue;
+    if (!uid || drawing.has(uid)) continue;
     const meta = getRoiMaskMeta(uid);
     if (meta?.patientKey && meta.patientKey !== patientKey) continue;
     const saved = toSavedRoi(a as AnnotationLike, {

@@ -49,7 +49,7 @@ import { MaskReplaceDialog } from "./MaskReplaceDialog";
 import type { MaskReplaceContext, ReplaceRoi } from "../viewer/maskReplaceSource";
 import type { MorphOperand } from "../viewer/roiMorphology";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
-import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow, uniqueSeries } from "../viewer/roiRows";
+import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow, phaseOfSeries, uniqueSeries } from "../viewer/roiRows";
 import { sphereFromCircleRoi, createSphere3DFromCircleRoi, bakeSphere3D, splitMaskToSlices, maskVolumeStats, maskSliceSummary, type MaskVolumeStats, type MaskSliceSummary } from "../viewer/roi3d";
 import { revealNearestPainted, stepToPainted } from "../viewer/maskReveal";
 import { listSpheres3D, updateSphere3D, deleteSphere3D, subscribeSphere3D, type Sphere3D } from "../viewer/sphere3dStore";
@@ -104,11 +104,6 @@ function segFilterOf(r: Pick<PaintedRoiRow, "single" | "segIndex">): number | un
   return r.single ? undefined : r.segIndex;
 }
 
-/** scope メタ → 表示文字列（1 始まり）。 */
-function scopeText(itemId: string): string {
-  return formatScope(getRoiMaskMeta(itemId)?.scope);
-}
-
 /** ROI マネージャが一覧に出す、画面上のシリーズ（タイル）。 */
 export interface PanelSeries {
   patientKey: string;
@@ -116,6 +111,8 @@ export interface PanelSeries {
   seriesUid: string;
   /** 見出しに出すシリーズの名前。 */
   label: string;
+  /** 時間連結の時相なら、その番号。 */
+  phase?: { index: number; total: number };
 }
 
 /** 一覧の見出しの鍵。患者 `p:<患者>`、シリーズ `s:<患者>|<シリーズ>`。 */
@@ -228,9 +225,9 @@ export function RoiManagerPanel({
   const importInputRef = useRef<HTMLInputElement>(null);
 
   // 画面に出ているシリーズ。参照が毎回変わっても再計算しないよう、中身の文字列をキーにする。
-  const shownKey = (shownSeries ?? []).map((x) => `${x.patientKey}\u0001${x.seriesUid}`).join("\u0000");
+  const shownKey = (shownSeries ?? []).map((x) => `${x.patientKey}\u0001${x.seriesUid}\u0001${x.phase ? `${x.phase.index}/${x.phase.total}` : ""}`).join("\u0000");
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const shown = useMemo(() => (shownSeries ? shownSeries.map((x) => ({ patientKey: x.patientKey, seriesUid: x.seriesUid })) : undefined), [shownKey]);
+  const shown = useMemo(() => (shownSeries ? shownSeries.map((x) => ({ patientKey: x.patientKey, seriesUid: x.seriesUid, phase: x.phase })) : undefined), [shownKey]);
   // 保存・購読の対象にする患者（全患者表示なら表示中の全員。そうでなければフォーカス患者だけ）。
   const shownPatients = useMemo(() => (shown ? [...new Set(shown.map((x) => x.patientKey))] : [activePatientKey]), [shown, activePatientKey]);
   // Cornerstone で選択中の ROI（行のハイライトに使う）。パネルの focusedRoi とは別に、画像上・Ctrl クリックでの選択も映す。
@@ -281,7 +278,10 @@ export function RoiManagerPanel({
       metaOf: getRoiMaskMeta,
       isAnnotationVisible: (uid) => csAnnotation.visibility.isAnnotationVisible(uid) ?? true,
       isLocked: isRoiLocked,
-      scopeText,
+      scopeText: (id) => {
+        const scope = getRoiMaskMeta(id)?.scope;
+        return formatScope(scope, phaseOfSeries(shown ?? [], scope?.seriesUid));
+      },
       isSegmentVisible: getSegmentVisible,
     };
     const allSpheres = listSpheres3D();
@@ -1492,7 +1492,7 @@ export function RoiManagerPanel({
 
       <div style={note}>{t("roiMgr.m1note")}</div>
       {renameOpen && <RoiRenameDialog count={bulkCount} onApply={renameRows} onClose={() => setRenameOpen(false)} />}
-      {editId && <RoiMetaEditDialog itemId={editId} onClose={() => { setEditId(null); refresh(); }} />}
+      {editId && <RoiMetaEditDialog itemId={editId} phase={phaseOfSeries(shown ?? [], getRoiMaskMeta(editId)?.scope?.seriesUid)} onClose={() => { setEditId(null); refresh(); }} />}
       {statsOpen && (
         <RoiStatsDialog
           targets={statsTargets}

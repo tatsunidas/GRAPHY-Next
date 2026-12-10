@@ -3655,6 +3655,15 @@ export function Viewer2D({
     return subscribeRoiMaskStore(reconcileGlobalRois);
   }, [reconcileGlobalRois, compact, syncGroupId, roiContext]);
 
+  // 時間連結の時相を変えたら、描きかけは取り消す（描き始めた時相に付き、画面から消えたように見えるため）。
+  const phaseIndex = roiContext?.phases?.current;
+  useEffect(() => {
+    if (compact || syncGroupId || phaseIndex === undefined) return;
+    const element = elementRef.current;
+    const viewportId = viewportIdRef.current;
+    if (element) cancelContourDrawing(ToolGroupManager.getToolGroup(`${viewportId}-tg`), viewportId, element);
+  }, [phaseIndex, compact, syncGroupId]);
+
   // スライス送り/スタック切替（C/T）・マウント時に global ROI の追従を反映。
   useEffect(() => {
     reconcileGlobalRois();

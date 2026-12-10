@@ -683,6 +683,161 @@ async function main(): Promise<void> {
     await m1.waitForTimeout(7000);
     const t11 = await m1.locator("body").innerText();
     check(t1 > 0 && !/TC b phase1/.test(t11), "MPR を開いたまま別のシリーズから開くと、内容が入れ替わる", { t1, head: t11.slice(0, 80) });
+
+    // ── 11. Delete キー・時相の番号の表示・描きかけ ──
+    console.log("\n[11] Delete キー・時相の番号・描きかけ");
+    await m1.close();
+    await reopen();
+    const soloTile = () => w.locator('[data-testid="series-viewer-root"]').first();
+    const hostOf = (target: Locator) => target.getByTestId("viewer2d-canvas-host").first();
+    const at = async (target: Locator, fx: number, fy: number) => {
+      const b = (await hostOf(target).locator("canvas").first().boundingBox())!;
+      return [b.x + b.width * fx, b.y + b.height * fy] as const;
+    };
+    const choose = async (name: RegExp) => {
+      await w.getByTestId("viewer2d-menu-roi").click();
+      await w.getByRole("button", { name }).first().click();
+      await w.waitForTimeout(500);
+    };
+    const RECT = /矩形|長方形|四角/;
+    const LINE = /ポリゴンライン/;
+    const click = async (target: Locator, fx: number, fy: number, dbl = false) => {
+      const [x, y] = await at(target, fx, fy);
+      if (dbl) await w.mouse.dblclick(x, y);
+      else await w.mouse.click(x, y);
+      await w.waitForTimeout(600);
+    };
+    const annUids = async () => (await w.evaluate("window.__graphyDebug.getRoiStatsPair().map(function(x){return x.uid})")) as string[];
+    const selUids = async () => (await w.evaluate("window.__graphyDebug.getSelectedAnnotations()")) as string[];
+    const drawBox = async (target: Locator, fx: number, fy = 0.2): Promise<string> => {
+      const had = new Set(await annUids());
+      const [x1, y1] = await at(target, fx, fy);
+      const [x2, y2] = await at(target, fx + 0.1, fy + 0.1);
+      await w.mouse.move(x1, y1);
+      await w.mouse.down();
+      await w.mouse.move(x2, y2, { steps: 8 });
+      await w.mouse.up();
+      await w.waitForTimeout(1200);
+      const added = (await annUids()).filter((u) => !had.has(u));
+      if (added.length !== 1) throw new Error(`矩形が 1 つ増えない: ${added.length}`);
+      await waitSaved((rs) => rs.some((r) => r.roiUid === added[0] && !!r.scope?.seriesUid));
+      return added[0];
+    };
+    const goT = async (t: number) => {
+      await setRange(concatTile(), T_SLIDER, t);
+      await w.waitForTimeout(1200);
+    };
+    const gone = async (uid: string) => {
+      const rs = await waitSaved((x) => !x.some((r) => r.roiUid === uid));
+      return !(await annUids()).includes(uid) && !rs.some((r) => r.roiUid === uid);
+    };
+    const focusTag = async () => (await w.evaluate("document.activeElement && document.activeElement.getAttribute('data-testid')")) as string | null;
+
+    for (const [name, tileOf] of [["連結タイル", concatTile], ["ふつうのタイル", soloTile]] as const) {
+      await choose(RECT);
+      const u1 = await drawBox(tileOf(), 0.2);
+      check((await focusTag()) === "viewer2d-canvas-host" && (await selUids()).includes(u1), `${name}: 描いた直後は画像に focus があり、ROI が選択されている`);
+      await w.keyboard.press("Delete");
+      await w.waitForTimeout(800);
+      check(await gone(u1), `${name}: 描いた直後の Delete で消える（画面と保存）`);
+      const u2 = await drawBox(tileOf(), 0.4);
+      await w.keyboard.press("Escape");
+      await w.waitForTimeout(400);
+      const deselected = !(await selUids()).includes(u2);
+      await click(tileOf(), 0.4, 0.25);
+      check(deselected && (await selUids()).includes(u2), `${name}: クリックで選び直せる`);
+      await w.keyboard.press("Delete");
+      await w.waitForTimeout(800);
+      check(await gone(u2), `${name}: クリックで選んで Delete で消える`);
+    }
+
+    // 時相の番号の表示（時相は #2, #3, #1。#1 は単体タイルにもある）
+    await choose(RECT);
+    const boxes: string[] = [];
+    for (let t = 0; t < 3; t++) {
+      await goT(t);
+      boxes.push(await drawBox(concatTile(), 0.15 + 0.25 * t, 0.15));
+    }
+    await w.getByTestId("viewer2d-menu-roiTools").click();
+    await w.getByRole("button", { name: /ROI マネージャ|ROI Manager/ }).first().click();
+    await row(boxes[0]).waitFor({ state: "visible", timeout: 20_000 });
+    const chips = async () => Promise.all(boxes.map(async (u) => /(T:all|T\d+\/\d+|t\d+)/.exec(await row(u).innerText())?.[1] ?? ""));
+    const c1 = await chips();
+    check(JSON.stringify(c1) === JSON.stringify(["T1/3", "T2/3", "T3/3"]), "ROI マネージャの時相の番号が、タイルの T と同じ", c1);
+    await row(boxes[1]).getByTitle("属性編集").click();
+    const phaseText = await w.getByTestId("roi-edit-phase").textContent();
+    check(/^T2\/3/.test(phaseText ?? ""), "属性編集にも時相の番号が出る", phaseText);
+    await w.getByText(/^T（/).locator("..").locator('input[type="checkbox"]').check();
+    await w.getByRole("button", { name: /^(保存|Save)$/ }).last().click();
+    await w.waitForTimeout(1200);
+    const c2 = await chips();
+    check(JSON.stringify(c2) === JSON.stringify(["T1/3", "T:all", "T3/3"]), "全時相にした ROI は T:all", c2);
+    await w.screenshot({ path: path.join(OUT_DIR, "roi-manager-phase.png") });
+
+    // ポリゴン系を描いている途中の Delete は上流の操作（4 点以上は最後の点を消す・3 点は描きかけを取り消す）
+    await goT(0);
+    const keep = boxes[0];
+    const selectKeep = async () => {
+      const box = row(keep).locator('input[type="checkbox"]').first();
+      await box.uncheck().catch(() => undefined);
+      await box.check();
+      await hostOf(concatTile()).focus();
+      await w.waitForTimeout(400);
+    };
+    await choose(LINE);
+    const beforeLine = new Set(await annUids());
+    await click(concatTile(), 0.2, 0.55);
+    await click(concatTile(), 0.35, 0.6);
+    await click(concatTile(), 0.3, 0.7);
+    await click(concatTile(), 0.4, 0.75);
+    await selectKeep();
+    check((await selUids()).includes(keep), "描いている途中に、別の ROI を選択した状態にできた");
+    await w.keyboard.press("Delete");
+    await w.waitForTimeout(800);
+    check((await annUids()).includes(keep), "4 点の描きかけの Delete で、選択中の別の ROI は消えない");
+    await click(concatTile(), 0.5, 0.7, true);
+    await w.waitForTimeout(1500);
+    const line = (await annUids()).filter((u) => !beforeLine.has(u));
+    const savedLine = (await waitSaved((rs) => rs.some((r) => r.roiUid === line[0] && !!r.scope?.seriesUid))).find((r) => r.roiUid === line[0]) as (Saved & { points?: number[][] }) | undefined;
+    check(line.length === 1 && savedLine?.points?.length === 4, "最後の点が 1 つ消え、確定すると 4 点の線になる（消えなければ 5 点）", { added: line.length, points: savedLine?.points?.length });
+    await w.keyboard.press("Escape");
+    const beforeThree = (await annUids()).length;
+    await w.waitForTimeout(2500);
+    const savedBeforeThree = (await savedRois()).length;
+    await click(concatTile(), 0.55, 0.55);
+    await click(concatTile(), 0.65, 0.6);
+    await click(concatTile(), 0.6, 0.68);
+    check((await annUids()).length === beforeThree + 1, "3 点の描きかけができた");
+    await selectKeep();
+    await w.keyboard.press("Delete");
+    await w.waitForTimeout(1000);
+    check((await annUids()).includes(keep) && (await annUids()).length === beforeThree, "3 点の描きかけの Delete は取り消しになり、選択中の ROI は残る", { n: (await annUids()).length, beforeThree });
+    await w.waitForTimeout(2500);
+    check((await savedRois()).length === savedBeforeThree, "取り消した描きかけは保存に残らない", { saved: (await savedRois()).length, savedBeforeThree });
+
+    // 描きかけのまま時相を変えると取り消す
+    await w.keyboard.press("Escape");
+    const n0 = (await annUids()).length;
+    const s0 = (await savedRois()).length;
+    // 1・2 点の描きかけはもともと保存されないので、保存の検査は 3 点で行う
+    await click(concatTile(), 0.55, 0.55);
+    await click(concatTile(), 0.68, 0.58);
+    await click(concatTile(), 0.62, 0.66);
+    check((await annUids()).length === n0 + 1, "T1 で 3 点打つと描きかけができる");
+    await w.getByRole("button", { name: "💾" }).click(); // 描いている最中に保存が走っても
+    await w.waitForTimeout(3000);
+    check((await savedRois()).length === s0, "描きかけは保存されない", { saved: (await savedRois()).length, s0 });
+    await goT(1);
+    await w.waitForTimeout(1500);
+    check((await annUids()).length === n0 && (await savedRois()).length === s0, "時相を変えると描きかけは消え、ROI は増えない", { ann: (await annUids()).length, n0, saved: (await savedRois()).length, s0 });
+    const had = new Set(await annUids());
+    await click(concatTile(), 0.55, 0.55);
+    await click(concatTile(), 0.65, 0.6);
+    await click(concatTile(), 0.6, 0.7, true);
+    await w.waitForTimeout(1500);
+    const next = (await annUids()).filter((u) => !had.has(u));
+    const savedNext = (await waitSaved((rs) => rs.some((r) => r.roiUid === next[0] && !!r.scope?.seriesUid))).find((r) => r.roiUid === next[0]);
+    check(next.length === 1 && savedNext?.scope?.seriesUid === uidOf(3), "その後は T2 でふつうに描けて、T2 のシリーズに保存される", { added: next.length, ok: savedNext?.scope?.seriesUid === uidOf(3) });
   } finally {
     mcp?.close?.();
     await d.stop();

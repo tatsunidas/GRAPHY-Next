@@ -21,11 +21,12 @@ export interface RoiScope {
 }
 
 /** scope → 表示文字列。保存は 0 始まりだが、ビューアのスライス番号に合わせて表示は 1 始まり。 */
-export function formatScope(s: RoiScope | undefined): string {
+export function formatScope(s: RoiScope | undefined, phase?: { index: number; total: number }): string {
   if (!s) return "";
   const z = s.z === "all" ? "Z:all" : `z${(s.z ?? 0) + 1}`;
   const c = s.c === "all" ? "C:all" : `c${(s.c ?? 0) + 1}`;
-  const tt = s.t === "all" ? "T:all" : `t${(s.t ?? 0) + 1}`;
+  // 時間連結の時相は、元のシリーズの中の t ではなく、連結の中の番号で出す（タイルの T と同じ）。
+  const tt = s.t === "all" ? "T:all" : phase ? `T${phase.index + 1}/${phase.total}` : `t${(s.t ?? 0) + 1}`;
   return `${z} ${c} ${tt}`;
 }
 

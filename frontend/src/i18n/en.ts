@@ -2489,6 +2489,7 @@ export const en: Record<string, string> = {
   "series.concat.timeBanner": "Time concat {{parts}} ({{phases}} phases)",
   "series.concat.timeCurrent": "Phase shown: {{part}} ({{n}}/{{total}})",
   "series.concat.phaseTitle": " (phase {{n}}/{{total}}: {{label}})",
+  "series.concat.roiPhase": "T{{n}}/{{total}} (phase in time concatenation)",
   "series.concat.phaseUnavailable": "Cannot open: the source series of the displayed phase is unknown",
   "series.concat.heading": "Concat {{parts}} | {{count}} images",
   "series.concat.banner": "Concatenated {{parts}} ({{count}} images)",

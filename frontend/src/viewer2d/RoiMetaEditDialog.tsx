@@ -22,11 +22,14 @@ function DimRow({
   label,
   value,
   fallback,
+  fixedText,
   onChange,
 }: {
   label: string;
   value: DimScope | undefined;
   fallback: number;
+  /** 番号の入力の代わりに出す文言（時間連結の時相）。 */
+  fixedText?: string;
   onChange: (v: DimScope) => void;
 }) {
   const isAll = value === "all";
@@ -42,7 +45,9 @@ function DimRow({
         />
         all
       </label>
-      <input
+      {fixedText !== undefined ? (
+        <span style={{ fontSize: 12, opacity: isAll ? 0.4 : 1 }} data-testid="roi-edit-phase">{fixedText}</span>
+      ) : <input
         type="number"
         min={1}
         value={idx + 1}
@@ -50,12 +55,12 @@ function DimRow({
         // 表示は 1 始まり、保存は 0 始まり。
         onChange={(e) => onChange(Math.max(1, Math.floor(Number(e.target.value) || 1)) - 1)}
         style={{ ...numInput, opacity: isAll ? 0.4 : 1 }}
-      />
+      />}
     </div>
   );
 }
 
-export function RoiMetaEditDialog({ itemId, onClose }: { itemId: string; onClose: () => void }) {
+export function RoiMetaEditDialog({ itemId, phase, onClose }: { itemId: string; phase?: { index: number; total: number }; onClose: () => void }) {
   const { t } = useI18n();
   const meta = useMemo(() => getRoiMaskMeta(itemId) ?? {}, [itemId]);
   const origin = meta.origin ?? meta.scope ?? {};
@@ -117,7 +122,7 @@ export function RoiMetaEditDialog({ itemId, onClose }: { itemId: string; onClose
           <label style={fieldLabel}>{t("roiMgr.scope")}</label>
           <DimRow label={t("roiMgr.dimZ")} value={scope.z} fallback={fallback("z")} onChange={(v) => setDim("z", v)} />
           <DimRow label={t("roiMgr.dimC")} value={scope.c} fallback={fallback("c")} onChange={(v) => setDim("c", v)} />
-          <DimRow label={t("roiMgr.dimT")} value={scope.t} fallback={fallback("t")} onChange={(v) => setDim("t", v)} />
+          <DimRow label={t("roiMgr.dimT")} value={scope.t} fallback={fallback("t")} fixedText={phase ? t("series.concat.roiPhase", { n: phase.index + 1, total: phase.total }) : undefined} onChange={(v) => setDim("t", v)} />
         </div>
 
         <div style={field}>
