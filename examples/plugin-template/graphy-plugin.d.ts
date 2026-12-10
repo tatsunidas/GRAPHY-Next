@@ -2899,6 +2899,14 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    */
   saveStructuredReport: (tileId: string | undefined, req: SrRequest) => Promise<SrResult>;
   /**
+   * **PDF の文書を DICOM（Encapsulated PDF）として検査に足す**（本体の次の版以降。それより前の本体には
+   * このメソッドが無いので、`typeof host.saveEncapsulatedPdf === "function"` で確かめる）。
+   *
+   * <p>本体が必ず確認ダイアログを出す。患者・検査の属性は本体が表示中の検査から引き継ぐ
+   * （指定できない）。`pdf` は `host.renderPdf` の戻り値（32 MiB まで）。
+   */
+  saveEncapsulatedPdf: (tileId: string | undefined, req: PdfDocumentRequest) => Promise<SrResult>;
+  /**
    * マスクを **DICOM SEG（セグメンテーション）** として保存する。**0.2.2 以降**。
    *
    * <p>**本体が必ず確認ダイアログを出す**（抑止不可）。DICOM の組み立て・UID 採番・
@@ -3009,6 +3017,8 @@ export interface RtDoseResult {
 /** 本体レポートへ差し込む解析結果。**0.2.2 以降**。 */
 /** 計測レポートの保存要求。**0.1.12 以降**。 */
 export interface SrRequest {
+  /** 内容がどの検査についてのものか。指定すると、タイルの検査と違えば保存しない（本体の次の版以降）。 */
+  studyInstanceUid?: string;
   /** シリーズ説明（一覧に出る。`[Plugin] ` が前置される）。 */
   seriesDescription?: string;
   /** 文書タイトル（自由文）。 */
@@ -3019,6 +3029,15 @@ export interface SrRequest {
   groups: SrMeasurementGroup[];
   /** 所見テキスト（経時判定のまとめ等）。 */
   findings?: { label: string; text: string }[];
+}
+
+/** `host.saveEncapsulatedPdf()` の要求。 */
+export interface PdfDocumentRequest {
+  /** 文書がどの検査についてのものか（`ViewerTarget.studyUid`）。タイルの検査と違えば保存しない。 */
+  studyInstanceUid: string;
+  pdf: Uint8Array;
+  documentTitle?: string;
+  seriesDescription?: string;
 }
 
 export interface SrMeasurementGroup {

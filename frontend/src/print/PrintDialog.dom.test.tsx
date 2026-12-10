@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n/i18n";
 import type { CaptureOptions, TileSnapshot } from "../viewer/screenCaptureCompose";
-import { PrintDialog, type PrintJob } from "./PrintDialog";
+import { PrintDialog, type PrintJob, type PrintKeySource } from "./PrintDialog";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -37,10 +37,11 @@ const onSaved = vi.fn();
 const onClose = vi.fn();
 const onPrinted = vi.fn();
 let host_: "desktop" | "browser" = "desktop";
+let keySource: PrintKeySource | null = null;
 const q = <T extends Element>(id: string) => document.querySelector(`[data-testid="${id}"]`) as T | null;
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 const open = async (j = job()) => {
-  await act(async () => { root.render(createElement(I18nProvider, null, createElement(PrintDialog, { job: j, host: host_ === "desktop" ? { renderPrint: renderPdf, saveFile } : null, onSaved, onPrinted, onClose }))); });
+  await act(async () => { root.render(createElement(I18nProvider, null, createElement(PrintDialog, { job: j, keySource, host: host_ === "desktop" ? { renderPrint: renderPdf, saveFile } : null, onSaved, onPrinted, onClose }))); });
   await flush();
 };
 const click = async (id: string) => { await act(async () => { q<HTMLElement>(id)!.click(); }); await flush(); };
@@ -58,6 +59,7 @@ beforeEach(() => {
   onClose.mockReset();
   onPrinted.mockReset();
   host_ = "desktop";
+  keySource = null;
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
@@ -185,5 +187,67 @@ describe("PrintDialog", () => {
     root = createRoot(host);
     await open(job({ tiles: [{ id: "v", caption: "video", patient: PATIENT, snapshot: null }], rows: 1, cols: 1, currentId: "v" }));
     expect(q<HTMLButtonElement>("print-save-pdf")!.disabled).toBe(true);
+  });
+
+  const item = (n: number, over: Record<string, unknown> = {}) => ({ sopInstanceUid: `sop${n}`, seriesInstanceUid: "se", frameNumber: null, label: `画像 #${n}`, annotation: `所見 ${n}`, seriesDescription: "AX", ...over });
+  const source = (items: ReturnType<typeof item>[], render = vi.fn(async (i: { sopInstanceUid: string }) => ({ src: png(512, 400, 1), width: 512, height: 400, frames: i.sopInstanceUid === "sop2" ? 8 : 1 }))): PrintKeySource =>
+    ({ patient: "KEY PATIENT　ID: K-1", load: async () => items, render });
+
+  it("キー画像のみ: 件数を出し、既定の 2×2 で見出し・患者欄・既定の窓の注記。撮影の選択は出ない", async () => {
+    keySource = source([item(1), item(2), item(3, { frameNumber: 5 })]);
+    await open();
+    expect(q("print-key-reason")).toBeNull();
+    expect(document.body.textContent).toMatch(/この検査 3 枚|3 in this study/);
+    await click("print-target-key");
+    expect(q("print-key-window-note")).not.toBeNull();
+    expect(q("print-include-text")).toBeNull();
+    expect(q("print-page-count")!.textContent).toBe("1 / 1");
+    await click("print-save-pdf");
+    const h = html();
+    expect(count(h, "<img ")).toBe(3);
+    expect(h).toContain("KEY PATIENT");
+    expect(h).not.toContain("PID-7");
+    expect(h).toContain("所見 1");
+    expect(h).toMatch(/1 \/ 8 フレーム|Frame 1 \/ 8/);
+    expect(h).toMatch(/フレーム 5|Frame 5/);
+    expect(h).not.toContain("{{");
+  });
+
+  it("キー画像のみ: 割り付けを選ぶとページが分かれ、次に開いたときも保つ。読めない画像は理由", async () => {
+    const render = vi.fn(async (i: { sopInstanceUid: string }) => {
+      if (i.sopInstanceUid === "sop3") throw new Error("gone");
+      return { src: png(512, 400, 1), width: 512, height: 400, frames: 1 };
+    });
+    keySource = source([item(1), item(2), item(3)], render);
+    await open();
+    expect(render).not.toHaveBeenCalled();
+    await click("print-target-key");
+    const select = q<HTMLSelectElement>("print-grid")!;
+    await act(async () => { select.value = "1x2"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await flush();
+    expect(q("print-page-count")!.textContent).toBe("1 / 2");
+    await click("print-save-pdf");
+    expect(count(html(), "<img ")).toBe(2);
+    expect(html()).toMatch(/この表示は印刷できません|This view cannot be printed/);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await open();
+    await click("print-target-key");
+    expect(q("print-page-count")!.textContent).toBe("1 / 2");
+  });
+
+  it("キー画像が無い・読み込めない・使えない表示では選べず、理由が出る", async () => {
+    for (const [src, reason] of [
+      [source([]), /キー画像がありません|no key images/],
+      [{ patient: "p", load: async () => { throw new Error("x"); }, render: vi.fn() } as PrintKeySource, /読み込めません|Could not load/],
+      [null, /印刷できません|cannot be printed/],
+    ] as const) {
+      keySource = src;
+      await open();
+      expect(q<HTMLInputElement>("print-target-key")!.disabled).toBe(true);
+      expect(q("print-key-reason")!.textContent).toMatch(reason);
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
   });
 });

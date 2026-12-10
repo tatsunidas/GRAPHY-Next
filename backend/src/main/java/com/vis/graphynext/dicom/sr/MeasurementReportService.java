@@ -534,7 +534,7 @@ public class MeasurementReportService {
         }
     }
 
-    private Attributes localTemplate(String studyUid) throws IOException {
+    Attributes localTemplate(String studyUid) throws IOException {
         List<Path> files = storage.resolveFiles(studyUid, null);
         if (files.isEmpty()) {
             throw new IllegalArgumentException("スタディが見つかりません: " + studyUid);
@@ -543,7 +543,7 @@ public class MeasurementReportService {
     }
 
     /** web: スタディの最初のシリーズの最初のインスタンスのメタデータを、患者・検査のタグの雛形にする。 */
-    private static Attributes webTemplate(WebDicomDataService web, String studyUid) {
+    static Attributes webTemplate(WebDicomDataService web, String studyUid) {
         for (Attributes se : web.searchSeries(studyUid, java.util.Map.of())) {
             String seriesUid = se.getString(Tag.SeriesInstanceUID);
             if (seriesUid == null) {
@@ -565,7 +565,7 @@ public class MeasurementReportService {
     }
 
     /** Part-10 一時ファイルに書き出してから保管庫へ取り込む。 */
-    private void ingest(Attributes attrs) throws IOException {
+    void ingest(Attributes attrs) throws IOException {
         Path tmp = Files.createTempFile("sr-", ".dcm");
         boolean consumed = false;
         try {

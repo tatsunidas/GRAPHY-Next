@@ -70,7 +70,9 @@ def write(folder, hu, origin, spacing, study, number, description):
         ds = FileDataset(None, {}, file_meta=meta, preamble=b"\0" * 128)
         ds.SOPClassUID, ds.SOPInstanceUID = CTImageStorage, sop
         ds.StudyInstanceUID, ds.SeriesInstanceUID, ds.FrameOfReferenceUID = study, series, frame
-        ds.PatientName, ds.PatientID = "Phantom^LungDensity", "LUNGPHANTOM01"
+        # 日本語の氏名（JIS の文字集合）。書き出した文書で化けないことを見る
+        ds.SpecificCharacterSet = ["", "ISO 2022 IR 87"]
+        ds.PatientName, ds.PatientID = "Phantom^LungDensity=肺^模型", "LUNGPHANTOM01"
         ds.PatientBirthDate, ds.PatientSex = "19610203", "O"
         ds.StudyDate = ds.SeriesDate = "20261101"
         ds.StudyTime = ds.SeriesTime = "101500"

@@ -6,7 +6,9 @@
 import type { CaptureOptions } from "../viewer/screenCaptureCompose";
 import { MAX_MARGIN_MM, PAPERS, type PaperName } from "./printLayout";
 
-export type PrintTarget = "layout" | "current";
+export type PrintTarget = "layout" | "current" | "key";
+
+export const MAX_GRID = 6;
 
 export interface PrintSetup {
   paper: PaperName;
@@ -15,6 +17,9 @@ export interface PrintSetup {
   /** ページ上部の患者欄。 */
   header: boolean;
   include: CaptureOptions;
+  /** 割り付け。「キー画像のみ」で使う（ほかの対象は画面の割り付け）。 */
+  rows: number;
+  cols: number;
 }
 
 export const DEFAULT_PRINT_SETUP: PrintSetup = {
@@ -23,10 +28,13 @@ export const DEFAULT_PRINT_SETUP: PrintSetup = {
   marginMm: 10,
   header: true,
   include: { roi: true, text: false, orient: true, colorbar: false },
+  rows: 2,
+  cols: 2,
 };
 
 const key = (target: PrintTarget) => `graphy.print.setup.${target}`;
 const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
+const grid = (v: unknown, d: number) => (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= MAX_GRID ? v : d);
 
 export function loadPrintSetup(target: PrintTarget): PrintSetup {
   const d = DEFAULT_PRINT_SETUP;
@@ -49,6 +57,8 @@ export function loadPrintSetup(target: PrintTarget): PrintSetup {
       orient: bool(inc.orient, d.include.orient),
       colorbar: bool(inc.colorbar, d.include.colorbar),
     },
+    rows: grid(s.rows, d.rows),
+    cols: grid(s.cols, d.cols),
   };
 }
 

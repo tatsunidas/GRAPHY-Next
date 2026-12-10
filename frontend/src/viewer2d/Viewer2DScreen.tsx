@@ -110,6 +110,7 @@ import { askCopyWithRoi, CopyImageAskHost } from "./CopyImageAsk";
 import { SaveScDialog } from "./SaveScDialog";
 import { captureTileSnapshot, type TileSnapshot } from "../viewer/screenCaptureCompose";
 import { PrintDialog, type PrintJob } from "../print/PrintDialog";
+import { loadPrintKeyImages, renderKeyImage } from "../print/printKeyImages";
 import { fmtPN } from "../viewer/overlayText";
 import { postScreenCapture, screenCaptureDestination, screenCaptureMeta } from "./screenCaptureSave";
 import { classifySeriesRenderability, isVideoInstance } from "../viewer/seriesRenderable";
@@ -170,6 +171,7 @@ import {
   prepareSegExport,
 } from "../plugins/pluginExportApi";
 import { emitDbChanged } from "../dbEvents";
+import { invalidPdfDocument } from "../viewer/pdfDocument";
 import { PluginSaveConfirmDialog, type PluginSaveRequest } from "./PluginSaveConfirmDialog";
 import { Viewer2DMenuBar } from "./Viewer2DMenuBar";
 import { HangingProtocolApplyDialog, type HangingApplyChoice } from "./HangingProtocolApplyDialog";
@@ -1876,12 +1878,15 @@ function TileGrid({
     if (shown.length === 0) return null;
     const printCols = soloTileId ? 1 : cols;
     const target = soloTileId ?? resolveRoiEditTarget();
+    // 全患者を並べる表示では枠の患者情報が空なので、タイルの検査から取る。
+    const patientOf = (tl: Tile) => [fmtPN(tl.study.patientName ?? "") || t("print.noName"), tl.study.patientId ? `ID: ${tl.study.patientId}` : ""].filter(Boolean).join("　");
+    const keyTile = shown.find((tl) => tl.id === target) ?? shown[0];
     return {
+      keyStudy: isVirtualTile(keyTile) ? null : { studyInstanceUid: keyTile.study.studyInstanceUid, patient: patientOf(keyTile) },
       tiles: shown.map((tl) => ({
         id: tl.id,
         caption: [formatDicomDate(tl.study.studyDate ?? ""), tl.series.modality, tl.series.seriesDescription].filter(Boolean).join("  "),
-        // 全患者を並べる表示では枠の患者情報が空なので、タイルの検査から取る。
-        patient: [fmtPN(tl.study.patientName ?? "") || t("print.noName"), tl.study.patientId ? `ID: ${tl.study.patientId}` : ""].filter(Boolean).join("　"),
+        patient: patientOf(tl),
         snapshot: isVirtualTile(tl) || tl.instances.some(isVideoInstance) ? null : snapshotTile(tl.id, tl.series.modality),
       })),
       rows: soloTileId ? 1 : rows > 0 ? rows : Math.max(1, Math.ceil(shown.length / printCols)),
@@ -2358,6 +2363,26 @@ function TileGrid({
             },
           });
         });
+      },
+      // PDF の文書を Encapsulated PDF として保存する。**必ず確認ダイアログを挟む**（抑止不可）。
+      saveEncapsulatedPdf: async (tileId, req, producer) => {
+        const id = tileId ?? pluginTargets()[0];
+        if (!id) return { ok: false, error: "no target tile" };
+        if (isTransientTileId(id)) return { ok: false, error: TRANSIENT_REF_ERROR };
+        const invalid = invalidPdfDocument(req);
+        if (invalid) return { ok: false, error: invalid };
+        const accepted = await confirmPluginSave({
+          kind: "pdf",
+          pluginName: producer.name,
+          pluginVersion: producer.version,
+          seriesDescription: req.seriesDescription ?? "Report",
+          instanceCount: 1,
+          documentBytes: req.pdf.byteLength,
+          mode,
+        });
+        if (!accepted) return { ok: false, cancelled: true };
+        const pending = queryViewerCommand(id, (c) => c.saveEncapsulatedPdf(req, producer));
+        return pending ? await pending : { ok: false, error: "tile is not available" };
       },
       // H22: マスクを DICOM SEG として保存する。**必ず確認ダイアログを挟む**（抑止不可）。
       // 組み立てはダイアログの**前**に済ませる（通らない要求で同意を求めない）。
@@ -3624,6 +3649,11 @@ function TileGrid({
       {printJob && (
         <PrintDialog
           job={printJob}
+          keySource={printJob.keyStudy ? {
+            patient: printJob.keyStudy.patient,
+            load: () => loadPrintKeyImages(printJob.keyStudy!.studyInstanceUid),
+            render: (item) => renderKeyImage(mode, printJob.keyStudy!.studyInstanceUid, item),
+          } : null}
           host={desktop()?.printRender && desktop()?.saveFile ? { renderPrint: desktop()!.printRender!, saveFile: desktop()!.saveFile! } : null}
           onSaved={() => { setPrintJob(null); emitToast(t("print.done")); }}
           onPrinted={() => { setPrintJob(null); emitToast(t("print.sent")); }}
