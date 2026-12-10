@@ -1491,7 +1491,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           {phase === "ready" && viewRef.current && volumeCut && volumeCutOn && volumeCuttable(mode) && (
             <Viewer3DCutOverlay view={viewRef.current} volume={volumeCut} onDone={() => setVolumeCutOn(false)} />
           )}
-          {phase === "ready" && viewRef.current && boneRemoval && boneClick && volumeCuttable(mode) && (
+          {import.meta.env.DEV && phase === "ready" && viewRef.current && boneRemoval && boneClick && volumeCuttable(mode) && (
             <Viewer3DBoneClickOverlay view={viewRef.current} mode={mode} controller={boneRemoval} kind={boneClick} onDone={endBoneClick} />
           )}
           {phase === "ready" && boneRemoved && (
@@ -1739,7 +1739,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                   }}
                 />
               )}
-              {boneRemoval && (
+              {/* 研究中の機能。頸部の骨が残り、血管を残せる方式が決まるまで配布版には出さない */}
+              {import.meta.env.DEV && boneRemoval && (
                 <Viewer3DBoneRemovalPanel controller={boneRemoval} modeUsable={volumeCuttable(mode)} click={boneClick} onClickMode={onBoneClickMode} />
               )}
             </div>
