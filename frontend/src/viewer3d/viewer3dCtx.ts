@@ -48,6 +48,8 @@ export interface Viewer3DCtxLike {
   range?: ZRange;
   /** 連結して開いたときの選んだシリーズ。違えば別の内容として読み直す。 */
   concat?: { parts: Array<{ study: { studyInstanceUid: string }; series: { seriesInstanceUid: string } }> };
+  /** 時間連結の時相（0 始まり）と本数。並びを変えた別の連結から開き直したら、見出しも含めて読み直す。 */
+  phase?: { index: number; total: number };
   /** プラグインが指定する視点・クリップ面。**同一性の判定（読み直すか）には使わない。** */
   pluginView?: Viewer3DPluginView;
   /** 2D で掛けている校正（SUV など）。3D のボリュームの値をこの単位へ換算する。**同一性の判定には使わない**（違えば画素だけを換算し直す。`viewer3dCalChanged`）。 */
@@ -66,7 +68,7 @@ export interface Viewer3DCal {
 export function viewer3dCtxKey(ctx: Viewer3DCtxLike | null | undefined): string | null {
   const study = ctx?.study?.studyInstanceUid;
   if (!study) return null;
-  return `${study}|${ctx?.series?.seriesInstanceUid ?? ""}|${ctx?.c ?? 0}|${ctx?.t ?? 0}${ctx?.range ? `|${rangeKey(ctx.range)}` : ""}${ctx?.concat ? `|${concatTileId(ctx.concat.parts.map((p) => ({ study: p.study.studyInstanceUid, series: p.series.seriesInstanceUid })))}` : ""}`;
+  return `${study}|${ctx?.series?.seriesInstanceUid ?? ""}|${ctx?.c ?? 0}|${ctx?.t ?? 0}${ctx?.range ? `|${rangeKey(ctx.range)}` : ""}${ctx?.phase ? `|p${ctx.phase.index}/${ctx.phase.total}` : ""}${ctx?.concat ? `|${concatTileId(ctx.concat.parts.map((p) => ({ study: p.study.studyInstanceUid, series: p.series.seriesInstanceUid })))}` : ""}`;
 }
 
 /** 2 つの校正が違うか（係数か単位が違う・片方だけ無い＝解除）。 */
