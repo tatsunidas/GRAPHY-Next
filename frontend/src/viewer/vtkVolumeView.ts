@@ -77,7 +77,8 @@ export interface VtkRenderStats {
 }
 
 /** レンダリングモード。 */
-export type VtkRenderMode = "VR" | "MIP" | "MINIP" | "ORTHO" | "SLAB";
+/** SURFACE: ボリュームを描かず、シーンの物体（面・3D ROI・STL など）だけを見る（回転は VR と同じ）。 */
+export type VtkRenderMode = "VR" | "MIP" | "MINIP" | "ORTHO" | "SLAB" | "SURFACE";
 
 /** SLAB モード（Slab MIP）のパラメータ。厚みは全幅 mm。スラブ中心は常に回転中心（焦点）。 */
 export interface VtkSlabParams {
@@ -697,8 +698,9 @@ export function createVtkVolumeView(
     customOpacity = null;
     const isOrtho = next === "ORTHO";
     const isSlab = next === "SLAB";
+    const isSurface = next === "SURFACE";
     try {
-      actor.setVisibility(!isOrtho && !isSlab);
+      actor.setVisibility(!isOrtho && !isSlab && !isSurface);
     } catch {
       /* ignore */
     }

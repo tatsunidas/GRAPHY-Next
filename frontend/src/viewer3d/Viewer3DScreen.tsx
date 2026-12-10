@@ -113,6 +113,7 @@ import { clampPresetToRange } from "../viewer/cinematicPreset";
 import { desktop } from "../desktopBridge";
 import { addMeshObject, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource } from "./scene3d";
 import { getSceneObjects } from "./scene3dStore";
+import { SurfaceModeHint } from "./SurfaceModeHint";
 import { applyPluginSurfaces } from "./pluginSurfaceScene";
 import { subscribePluginSurfaces } from "./pluginSurfaceStore";
 import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
@@ -167,7 +168,9 @@ function imageIdsForCT(
     .map((cell) => imageIdForCell(mode, cell.sopInstanceUid, cell.frame, studyUid, seriesUid));
 }
 
-const MODES: VtkRenderMode[] = ["VR", "MIP", "MINIP", "ORTHO", "SLAB"];
+/** MCP の `set_3d_render_mode` が受けるモード（Ortho・Slab は位置の指定が要るので受けない）。 */
+const RENDER_MODE_FROM_MCP: Record<string, VtkRenderMode | undefined> = { vr: "VR", mip: "MIP", minip: "MINIP", surface: "SURFACE" };
+const MODES: VtkRenderMode[] = ["VR", "MIP", "MINIP", "ORTHO", "SLAB", "SURFACE"];
 
 
 /** しきい値サーフェスの入力（画素・幾何・単位・値域）と、シーンへの足し先。ダイアログと MCP で共用。 */
@@ -273,6 +276,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         return v ? v.setClipPlanes(planes) : { ok: false, reason: "3D is not ready" };
       },
       render: () => viewRef.current?.render(),
+      getVolumeVisible: () => {
+        const a = viewRef.current?.getSceneParts().volumeActor;
+        return a?.getVisibility ? !!a.getVisibility() : null;
+      },
       getSmoothing: () => viewRef.current?.getSmoothing() ?? { sigmaMm: 0, computing: false, progress: 0 },
       getMapperInputStats: (extent) => viewRef.current?.getMapperInputStats(extent) ?? null,
       setSmoothing: (sigmaMm) => viewRef.current?.setSmoothing(sigmaMm) ?? false,
@@ -329,6 +336,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   /** 自作を当てる前の陰影。自作から離れるときに戻す（組み込みが当て直さない項目に、自作の値を残さないため）。 */
   const cineBeforeUserRef = useRef<VtkCinematicParams | null>(null);
   const onPresetRef = useRef<(value: string, loaded?: Preset3d) => boolean>(() => false);
+  const onModeRef = useRef<(next: VtkRenderMode) => void>(() => {});
   // 派生シリーズ保存（CPR/ストレート化）用の study/series 識別子。
   const seriesRef = useRef<{ studyUid: string; seriesUid: string; seriesDesc: string; c: number; t: number } | null>(null);
   // 起動時に読んだコンテキスト。別シリーズ/C/T で 2D から再起動されたかの判定に使う。
@@ -459,6 +467,17 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         void executeShadingCommand({ view: viewRef.current }, cmd)
           .catch(() => ({ ok: false, error: "viewer-failed" }))
           .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      if (cmd.kind === "set3dRenderMode") {
+        const m = (cmd.params as { mode?: unknown } | undefined)?.mode;
+        const next = typeof m === "string" ? RENDER_MODE_FROM_MCP[m] : undefined;
+        if (!next) d.viewerCmdResult?.(cmd.reqId, { ok: false, error: "bad-param:mode" });
+        else if (!viewRef.current) d.viewerCmdResult?.(cmd.reqId, { ok: false, error: "no-viewer" });
+        else {
+          onModeRef.current(next);
+          d.viewerCmdResult?.(cmd.reqId, { ok: true, data: { mode: m } });
+        }
         return;
       }
       if (cmd.kind === "set3dSmoothing") {
@@ -1176,6 +1195,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   };
   // 外部からの適用は、登録が 1 回の受け口から呼ぶので ref で最新の関数を指す。
   onPresetRef.current = onPreset;
+  onModeRef.current = onMode;
 
   /** 戻り値は、勾配の値を値域へ丸めたか。 */
   const applyPreset3d = (view: VtkVolumeView, preset: Preset3d): boolean => {
@@ -1409,6 +1429,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               viewRef.current.pickSlabCenterAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
             }}
           />
+          {phase === "ready" && mode === "SURFACE" && <SurfaceModeHint />}
           {phase === "ready" && mode === "SLAB" && (
             // 平行投影では回転中心（焦点）が常に画面中央に写るので、中央に十字で示す。
             <div style={centerMark} data-testid="viewer3d-slab-center-mark" aria-hidden />
@@ -1687,6 +1708,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               </div>
             )}
 
+            {mode !== "SURFACE" && (
             <div style={panelSection}>
               <div style={panelLabel}>{mode === "VR" ? t("viewer3d.wlPresetVr") : t("viewer2d.wl.preset")}</div>
               <select style={select} defaultValue="default" onChange={(e) => onWlPreset(e.target.value)}>
@@ -1698,7 +1720,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 ))}
               </select>
             </div>
+            )}
 
+            {mode !== "SURFACE" && (
             <div style={panelSection}>
               <div style={panelLabel}>{t("viewer3d.transfer")}</div>
               <button data-testid="viewer3d-lut-button" style={resetBtn} onClick={() => setLutOpen("presets")}>
@@ -1709,6 +1733,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 {mode === "VR" ? t("viewer3d.opacityCurveBtn") : t("viewer3d.toneCurveBtn")}
               </button>
             </div>
+            )}
 
             <div style={panelSection}>
               <div style={panelLabel}>{t("viewer3d.clip")}</div>

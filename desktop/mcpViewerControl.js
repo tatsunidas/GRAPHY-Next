@@ -112,7 +112,7 @@ function createViewerControl({ relay, now = Date.now, maxHistory = MAX_HISTORY, 
 
   /** 3D のボリュームの切り取り（表示だけ）。履歴は 3D 窓が持つ。連打の上限は表示操作と共通。結果は数値だけを写す。 */
   async function run3d(client, desc) {
-    if (!desc || !["cut3d", "undo3d", "reset3d", "apply3dShading", "apply3dPreset", "set3dSmoothing", "create3dThresholdSurface", "remove3dThresholdSurface"].includes(desc.kind)) return { ok: false, error: "viewer-failed" };
+    if (!desc || !["cut3d", "undo3d", "reset3d", "apply3dShading", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "create3dThresholdSurface", "remove3dThresholdSurface"].includes(desc.kind)) return { ok: false, error: "viewer-failed" };
     if (limited(client)) return { ok: false, error: "rate-limited" };
     let r;
     try {
@@ -130,6 +130,9 @@ function createViewerControl({ relay, now = Date.now, maxHistory = MAX_HISTORY, 
     if (desc.kind === "set3dSmoothing" && r.data) {
       if (Number.isFinite(r.data.sigmaMm)) control.sigmaMm = r.data.sigmaMm;
       if (typeof r.data.computing === "boolean") control.computing = r.data.computing;
+    }
+    if (desc.kind === "set3dRenderMode" && r.data) {
+      if (typeof r.data.mode === "string" && ["vr", "mip", "minip", "surface"].includes(r.data.mode)) control.mode = r.data.mode;
     }
     if (desc.kind === "create3dThresholdSurface" && r.data) {
       // 返すのは id（シーンの連番）・数値・真偽だけ。名前などは写さない。
