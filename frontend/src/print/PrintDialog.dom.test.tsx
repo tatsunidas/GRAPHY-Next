@@ -193,6 +193,16 @@ describe("PrintDialog", () => {
   const source = (items: ReturnType<typeof item>[], render = vi.fn(async (i: { sopInstanceUid: string }) => ({ src: png(512, 400, 1), width: 512, height: 400, frames: i.sopInstanceUid === "sop2" ? 8 : 1 }))): PrintKeySource =>
     ({ patient: "KEY PATIENT　ID: K-1", load: async () => items, render });
 
+  it("プリンタが無いときは理由と代わりの方法を出し、窓は開いたまま", async () => {
+    renderPdf.mockResolvedValue({ ok: false, error: "no-printer" });
+    await open();
+    await click("print-print");
+    expect(q("print-error")!.textContent).toMatch(/プリンタが登録されていません|No printer is set up/);
+    expect(q("print-error")!.textContent).not.toContain("no-printer");
+    expect(onPrinted).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("キー画像のみ: 件数を出し、既定の 2×2 で見出し・患者欄・既定の窓の注記。撮影の選択は出ない", async () => {
     keySource = source([item(1), item(2), item(3, { frameNumber: 5 })]);
     await open();

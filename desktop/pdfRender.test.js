@@ -142,13 +142,14 @@ test("本体の印刷の検証: 5 つの用紙と向き。不正な値と大き�
 
 /** プリンタへ出すときの偽の窓。`wc.print` の応答は呼び出し側が返す。 */
 function fakePrintDeps() {
-  const state = { windows: [], prints: [], reply: null };
+  const state = { windows: [], prints: [], reply: null, printers: [{ name: "p" }] };
   const BrowserWindow = function (opts) {
     const win = {
       opts, destroyed: false,
       webContents: {
         on() {}, setWindowOpenHandler() {},
         print(options, cb) { state.prints.push(options); state.reply = cb; },
+        async getPrintersAsync() { if (state.printers === "error") throw new Error("x"); return state.printers; },
         async printToPDF() { return Buffer.from("%PDF"); },
       },
       async loadURL() {},
@@ -192,4 +193,22 @@ test("プリンタへの印刷: 取り消しと失敗を区別する。PDF の�
   await render({ html: "x", paper: "A4", landscape: false }, { name: "viewer" });
   assert.equal(state.windows.at(-1).opts.parent, undefined);
   assert.equal((await render({ html: "x", paper: "A4", landscape: false, mode: "silent" })).error, "bad-request");
+});
+
+test("プリンタへの印刷: 失敗してプリンタが 0 台なら no-printer。取り消しと、台数を調べられないときは変えない", async () => {
+  const { PRINT_PROFILE } = require("./pdfRender");
+  const { deps, state } = fakePrintDeps();
+  const render = create(deps, PRINT_PROFILE);
+  for (const [printers, reason, want] of [
+    [[], "Invalid printer settings", { ok: false, error: "no-printer" }],
+    [[], "cancelled", { ok: false, canceled: true }],
+    ["error", "failed", { ok: false, error: "print-failed" }],
+  ]) {
+    state.printers = printers;
+    const run = render({ html: "x", paper: "A4", landscape: false, mode: "print" });
+    await new Promise((r) => setTimeout(r, 5));
+    state.reply(false, reason);
+    assert.deepEqual(await run, want);
+    assert.equal(state.windows.at(-1).destroyed, true);
+  }
 });

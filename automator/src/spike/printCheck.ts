@@ -318,6 +318,7 @@ async function main(): Promise<void> {
         const wc = contents as { print: Print };
         const orig = wc.print.bind(wc);
         wc.print = (options, cb) => {
+          if (g.__print.mode === "pass") return orig(options, cb);
           g.__print.calls.push({ options, hasParent: !!BrowserWindow.fromWebContents(contents as Parameters<typeof BrowserWindow.fromWebContents>[0])?.getParentWindow() });
           if (g.__print.mode === "cancel") cb?.(false, "cancelled");
           else orig({ ...options, silent: true, deviceName: "graphytest" }, (ok: boolean, reason: string) => { g.__print.result = [ok, reason]; cb?.(ok, reason); });
@@ -354,6 +355,21 @@ async function main(): Promise<void> {
         check(q8.every((x) => x > 5), "刷った紙面の 4 区画すべてに画像がある（白紙でない）", q8);
         check((await v.getByTestId("print-dialog").count()) === 0, "送ったら窓が閉じる");
       }
+    }
+
+    console.log("\n[9] プリンタが 1 台も無い");
+    if (!printer) {
+      console.log("  [未達] 仮想の CUPS を作れない環境");
+    } else {
+      run("env", [`CUPS_SERVER=${printer.server}`, "lpadmin", "-x", printer.queue]);
+      await d.app.evaluate(() => { (globalThis as unknown as { __print: { mode: string } }).__print.mode = "pass"; });
+      await openPrint(v);
+      await v.getByTestId("print-print").click();
+      await v.getByTestId("print-error").waitFor({ timeout: 30_000 }).catch(() => {});
+      const message = (await v.getByTestId("print-error").count()) ? await v.getByTestId("print-error").innerText() : "";
+      check(message.includes("プリンタが登録されていません") && message.includes("PDF に保存"), "理由と代わりの方法が出る", message);
+      check((await v.getByTestId("print-dialog").count()) === 1, "窓は開いたまま");
+      await v.getByTestId("print-cancel").click();
     }
   } finally {
     await d.stop();
