@@ -5,7 +5,7 @@ import type { ReportDetail } from "../api";
 vi.mock("@cornerstonejs/core", () => ({ imageLoader: {}, utilities: {} }));
 vi.mock("../viewer/cornerstoneSetup", () => ({ ensureCornerstoneInitialized: async () => {} }));
 
-import { collectPrintKeyImages, keyCanvasSize } from "./printKeyImages";
+import { collectPrintKeyImages, grayscaleRgba, keyCanvasSize } from "./printKeyImages";
 import { DEFAULT_PRINT_SETUP, loadPrintSetup, savePrintSetup } from "./printSetupStore";
 
 const key = (sop: string, sortOrder: number, frameNumber: number | null = null) => ({ id: sop, sopInstanceUid: sop, seriesInstanceUid: "se", frameNumber, label: sop, annotation: null, sortOrder });
@@ -31,6 +31,25 @@ describe("collectPrintKeyImages", () => {
   it("別の検査のレポートは入れない。確定済みだけ・登録なしも扱える", () => {
     expect(ids(collectPrintKeyImages("S1", [report("DRAFT", "x", [key("other", 0)], "S2"), report("FINAL", "y", [key("a", 0)])]))).toEqual(["a"]);
     expect(collectPrintKeyImages("S1", [report("DRAFT", "x", [])])).toEqual([]);
+  });
+});
+
+describe("grayscaleRgba", () => {
+  const gray = (px: ArrayLike<number>, a: Partial<Parameters<typeof grayscaleRgba>[2]> = {}) => {
+    const out = grayscaleRgba(px, px.length, { scale: 1, offset: 0, center: 10000, width: 20000, ...a });
+    return Array.from({ length: px.length }, (_, i) => out[i * 4]);
+  };
+
+  it("小数の値もそのまま窓に当てる（Bq/mL の PET）。範囲外は切り詰め、不透明", () => {
+    expect(gray(new Float32Array([-5, 0, 207.5, 10000, 20000, 99999]))).toEqual([0, 0, 3, 128, 255, 255]);
+    expect(grayscaleRgba([1], 1, { scale: 1, offset: 0, center: 0, width: 1 })[3]).toBe(255);
+  });
+
+  it("換算前の値には係数を当てる。反転・SIGMOID・幅 0 も扱う", () => {
+    expect(gray([1064], { offset: -1024, center: 40, width: 400 })).toEqual([128]);
+    expect(gray([0, 20000], { invert: true })).toEqual([255, 0]);
+    expect(gray([0, 10000, 20000], { sigmoid: true })).toEqual([30, 128, 225]);
+    expect(gray([9, 11], { center: 10, width: 0 })).toEqual([0, 255]);
   });
 });
 

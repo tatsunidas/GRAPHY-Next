@@ -52,6 +52,11 @@ for p in glob.glob(sys.argv[2] + "/a/*.dcm"):
     if ds.Modality == "US":
         want["US"] = np.asarray(Image.fromarray(ds.pixel_array).convert("L")).astype(float)
         continue
+    if ds.Modality == "PT":
+        v = ds.pixel_array.astype(float) * float(ds.RescaleSlope)
+        # 窓の指定が無ければ画素値の範囲。
+        want[f"PT{ds.InstanceNumber}"] = window(v, float(ds.WindowCenter), float(ds.WindowWidth)) if "WindowCenter" in ds else (v - v.min()) / (v.max() - v.min()) * 255
+        continue
     if ds.Modality == "CR":
         # 窓の指定なし＝画素値の範囲。MONOCHROME1 は反転。縦の画素間隔が 2 倍なので、縦に 2 倍の形。
         v = ds.pixel_array.astype(float)
@@ -97,7 +102,7 @@ async function main(): Promise<void> {
     await d.page.evaluate("localStorage.setItem('graphy.locale', 'ja')");
     await d.page.reload({ waitUntil: "domcontentloaded" });
     const imp = await importPaths(d.ports.http, [data]);
-    check(imp.imported === 7 && imp.failed === 0, "データを取り込めた（7 ファイル）", imp);
+    check(imp.imported === 9 && imp.failed === 0, "データを取り込めた（9 ファイル）", imp);
 
     type St = { studyInstanceUid: string; patientId: string };
     const studies = await J<St[]>("/api/studies");
@@ -116,6 +121,8 @@ async function main(): Promise<void> {
     };
     const [crSop, crSe] = await sopOf("CR");
     const [usSop, usSe] = await sopOf("US");
+    const ptSe = aSeries.find((s) => s.modality === "PT")!.seriesInstanceUid;
+    const pts = (await instancesOf(a, ptSe)).sort((x, y) => x.instanceNumber - y.instanceNumber);
     const key = (sop: string, se: string, annotation: string, sortOrder: number, frameNumber: number | null = null) =>
       ({ sopInstanceUid: sop, seriesInstanceUid: se, frameNumber, label: `LABEL-${annotation}`, annotation, sortOrder });
     const newReport = async (s: St, keyImages: ReturnType<typeof key>[]) => {
@@ -123,10 +130,10 @@ async function main(): Promise<void> {
       await J(`/api/reports/${r.id}`, "PUT", { keyImages });
       return r.id;
     };
-    // 確定済み: CT1（下書きと重複）と CT2。下書き: CT1・XA のフレーム 5・XA（フレーム指定なし）・CR・US。
+    // 確定済み: CT1（下書きと重複）と CT2。下書き: CT1・XA のフレーム 5・XA（フレーム指定なし）・CR・US・PT 2 枚。
     const finalId = await newReport(a, [key(cts[0].sopInstanceUid, ctSe, "ANNOT-FINAL-CT1", 0), key(cts[1].sopInstanceUid, ctSe, "ANNOT-CT2", 1)]);
     await J(`/api/reports/${finalId}/finalize`, "POST");
-    await newReport(a, [key(cts[0].sopInstanceUid, ctSe, "ANNOT-CT1", 0), key(xaSop, xaSe, "ANNOT-XA5", 1, 5), key(xaSop, xaSe, "ANNOT-XA", 2), key(crSop, crSe, "ANNOT-CR", 3), key(usSop, usSe, "ANNOT-US", 4)]);
+    await newReport(a, [key(cts[0].sopInstanceUid, ctSe, "ANNOT-CT1", 0), key(xaSop, xaSe, "ANNOT-XA5", 1, 5), key(xaSop, xaSe, "ANNOT-XA", 2), key(crSop, crSe, "ANNOT-CR", 3), key(usSop, usSe, "ANNOT-US", 4), key(pts[0].sopInstanceUid, ptSe, "ANNOT-PT1", 5), key(pts[1].sopInstanceUid, ptSe, "ANNOT-PT2", 6)]);
     const b = study("KEYB");
     const bSe = (await seriesOf(b))[0].seriesInstanceUid;
     await newReport(b, [key((await instancesOf(b, bSe))[0].sopInstanceUid, bSe, "OTHERSTUDY", 0)]);
@@ -142,7 +149,9 @@ async function main(): Promise<void> {
       const uid = study(patient).studyInstanceUid;
       await d.page.getByTestId(`study-row-${uid}`).waitFor({ state: "visible", timeout: 20_000 });
       await d.page.waitForFunction(() => document.querySelectorAll('[data-testid^="study-row-"]').length === 1, null, { timeout: 20_000 });
-      const first = (await seriesOf(study(patient))).find((s) => s.modality === "CT")!.seriesInstanceUid;
+      // KEYA は US を開く。画面に出した画像は読み込み済みの状態が変わるので、白黒の画像は開かずに印刷する。
+      const series = await seriesOf(study(patient));
+      const first = (series.find((s) => s.modality === "US") ?? series[0]).seriesInstanceUid;
       // 取り込み直後の一覧の読み直しで選択が外れることがあるので、外れたら選び直す。
       for (let k = 0; ; k++) {
         try {
@@ -181,16 +190,16 @@ async function main(): Promise<void> {
     check((await v.getByTestId("print-key-reason").innerText()).includes("キー画像がありません"), "理由が出る", await v.getByTestId("print-key-reason").innerText());
     await v.close();
 
-    console.log("\n[2] 下書きと確定済みを合わせて 6 枚");
+    console.log("\n[2] 下書きと確定済みを合わせて 8 枚");
     v = await openViewer("KEYA");
     await openPrint(v);
     const text = await v.getByTestId("print-dialog").innerText();
     const shown = Number(/この検査 (\d+) 枚/.exec(text)?.[1]);
-    check(shown === 6, "窓の件数は 6（確定 2 ＋ 下書き 5 のうち重複 1）", { shown });
+    check(shown === 8, "窓の件数は 8（確定 2 ＋ 下書き 7 のうち重複 1）", { shown });
     await v.getByTestId("print-target-key").check();
     await ready(v);
     check((await v.getByTestId("print-key-window-note").count()) === 1 && (await v.getByTestId("print-include-text").count()) === 0, "既定の窓の注記が出て、撮影の選択は出ない");
-    check((await v.getByTestId("print-grid").inputValue()) === "2x2" && (await v.getByTestId("print-page-count").innerText()) === "1 / 2", "既定は 2×2（6 枚で 2 ページ）");
+    check((await v.getByTestId("print-grid").inputValue()) === "2x2" && (await v.getByTestId("print-page-count").innerText()) === "1 / 2", "既定は 2×2（8 枚で 2 ページ）");
     await v.screenshot({ path: path.join(OUT, "2-dialog.png") });
 
     const savePdf = async (name: string) => {
@@ -211,10 +220,10 @@ async function main(): Promise<void> {
     const pdf = await savePdf("2-key");
     console.log(`  images: ${JSON.stringify(pdf.images)}`);
     const sizes = pdf.images.map((x) => `${x.w}x${x.h}`).sort();
-    check(pdf.pages === 2 && JSON.stringify(sizes) === '["160x120","180x400","256x256","256x256","320x240","320x240"]', "画像は 6 枚で、元の行列の大きさ（CR は画素間隔に合わせて縦 2 倍）", sizes);
-    check(JSON.stringify(pdf.images.map((i) => i.match).sort()) === '["CR","CT1","CT2","US","XA1","XA5"]', "中身は CT1・CT2・XA の 1 枚目（指定なし）・XA のフレーム 5・CR・US", pdf.images);
-    check(pdf.images.every((i) => i.max <= 3), "全画素が、元の画素に既定の窓を当てた値と一致（縁も切れない・反転・カラー）", pdf.images);
-    const order = ["ANNOT-CT1", "ANNOT-XA5", "ANNOT-XA", "ANNOT-CR", "ANNOT-US", "ANNOT-CT2"];
+    check(pdf.pages === 2 && JSON.stringify(sizes) === '["128x96","160x120","180x400","256x256","256x256","320x240","320x240","96x128"]', "画像は 8 枚で、元の行列の大きさ（CR は画素間隔に合わせて縦 2 倍）", sizes);
+    check(JSON.stringify(pdf.images.map((i) => i.match).sort()) === '["CR","CT1","CT2","PT1","PT2","US","XA1","XA5"]', "中身は CT1・CT2・XA の 1 枚目（指定なし）・XA のフレーム 5・CR・US・PT 2 枚", pdf.images);
+    check(pdf.images.every((i) => i.max <= 3), "全画素が、元の画素に既定の窓を当てた値と一致（縁も切れない・反転・カラー・Bq/mL の PET）", pdf.images);
+    const order = ["ANNOT-CT1", "ANNOT-XA5", "ANNOT-XA", "ANNOT-CR", "ANNOT-US", "ANNOT-PT1", "ANNOT-PT2", "ANNOT-CT2"];
     check(order.every((s) => pdf.text.includes(s)) && !pdf.text.includes("ANNOT-FINAL-CT1"), "見出しに注釈。重複した画像は下書きの方が 1 回", pdf.text);
     check(pdf.text.includes("LABEL-ANNOT-CT1") && pdf.text.includes("synthetic ct") && pdf.text.includes("synthetic xa"), "見出しにラベルとシリーズ説明", pdf.text);
     check(/1 \/ 8 フレーム/.test(pdf.text) && pdf.text.includes("フレーム 5"), "指定なしは「1 / 8 フレーム」、指定ありはフレーム番号", pdf.text);
@@ -225,9 +234,9 @@ async function main(): Promise<void> {
     await v.getByTestId("print-target-key").check();
     await v.getByTestId("print-grid").selectOption("1x2");
     await ready(v);
-    check((await v.getByTestId("print-page-count").innerText()) === "1 / 3", "3 ページになる");
+    check((await v.getByTestId("print-page-count").innerText()) === "1 / 4", "4 ページになる");
     const two = await savePdf("3-1x2");
-    check(two.pages === 3 && two.images.length === 6, "PDF も 3 ページ・6 枚", { pages: two.pages, n: two.images.length });
+    check(two.pages === 4 && two.images.length === 8, "PDF も 4 ページ・8 枚", { pages: two.pages, n: two.images.length });
     await openPrint(v);
     check(await v.getByTestId("print-target-layout").isChecked(), "対象の既定は画面の割り付けのまま");
     await v.getByTestId("print-target-key").check();
