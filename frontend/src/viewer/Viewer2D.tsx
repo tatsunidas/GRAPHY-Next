@@ -61,7 +61,8 @@ import { interpolateShape, planInterpolation, type InterpKey } from "./roiInterp
 import { emitRoiReveal } from "./roiReveal";
 import { reconcileGlobalAnnotations } from "./globalRoiSync";
 import { loadRoisCached, scheduleRoiSave } from "./roiSaveStore";
-import { addSavedRoiToViewport, cancelDeferredRestore, restoreRoisIntoStack } from "./roiRestore";
+import { addSavedRoiToViewport, cancelDeferredRestore, holdOpenSops, restoreRoisIntoStack } from "./roiRestore";
+import { matchScope, scopeBaseOf } from "./phaseRoi";
 import { restoreSpheresIntoStack } from "./sphereRestore";
 import { restoreMasks } from "./maskSaveStore";
 import { listSpheres3D, sphereCanvasCircle, subscribeSphere3D, type SphereCanvasCircle } from "./sphere3dStore";
@@ -847,8 +848,9 @@ export function Viewer2D({
     }
     const out: SphereCanvasCircle[] = [];
     for (const s of listSpheres3D()) {
-      if (s.seriesUid && s.seriesUid !== ctx.seriesUid) continue;
-      const c = sphereCanvasCircle(v, s, ctx.c, ctx.t);
+      // 球の c/t は ROI の scope と同じ座標（時間連結では元シリーズの t=0）。
+      if (!matchScope(s, ctx)) continue;
+      const c = sphereCanvasCircle(v, s, ctx.c, ctx.phases ? 0 : ctx.t);
       if (c) out.push(c);
     }
     applySphereCircles(out);
@@ -1208,8 +1210,9 @@ export function Viewer2D({
       if (!uid || !refId || !imageIdsRef.current.includes(refId)) return;
       const ctx = getViewerContext(viewportIdRef.current);
       if (!ctx) return;
-      const src = ctx.sourceAt?.(ctx.z, ctx.t);
-      const sc = { studyUid: src?.studyUid ?? ctx.studyUid, seriesUid: src?.seriesUid ?? ctx.seriesUid, z: ctx.z, c: ctx.c, t: ctx.t };
+      // 空間の連結は表示中の Z の元シリーズ、時間の連結は表示中の時相の元シリーズ（t=0）に紐づける。
+      const src = ctx.phases ? undefined : ctx.sourceAt?.(ctx.z, ctx.t);
+      const sc = { ...scopeBaseOf(ctx), ...src, z: ctx.z, c: ctx.c };
       // 作った直後の点 ROI（このハンドラの初回）だけ、名前が空なら P1, P2… を付ける（編集の完了では付けない・手で付けた名前は上書きしない）。
       const firstCompletion = getRoiMaskMeta(uid)?.scope === undefined;
       setRoiMaskMeta(uid, { patientKey: ctx.patientKey, seriesLabel: ctx.seriesLabel, scope: sc, origin: sc });
@@ -2919,7 +2922,7 @@ export function Viewer2D({
       seriesLabel: roiContextRef.current?.seriesLabel,
       // 🔴 貼り付け先スライスの **local** scope。global(z:"all") を引き継がない。
       scope: ctx
-        ? { studyUid: ctx.studyUid, seriesUid: ctx.seriesUid, z: sliceIndex, c: ctx.c, t: ctx.t }
+        ? { ...scopeBaseOf(ctx), z: sliceIndex, c: ctx.c }
         : undefined,
       labelFor: (label: string | undefined, tool: string) => `${label || tool} ${t("roi.copySuffix")}`,
     };
@@ -3613,7 +3616,7 @@ export function Viewer2D({
     const ctx = roiContextRef.current;
     if (!ctx) return;
     reconcileGlobalAnnotations(
-      { viewportId: viewportIdRef.current, seriesUid: ctx.seriesUid, c: ctx.c, t: ctx.t },
+      { viewportId: viewportIdRef.current, seriesUid: ctx.seriesUid, c: ctx.c, t: ctx.t, phases: ctx.phases },
       imageIdsRef.current,
       indexRef.current,
     );
@@ -3640,6 +3643,7 @@ export function Viewer2D({
     if (!patientKey || !imageIds.length) return;
     let cancelled = false;
     const restoreOwner = {};
+    let releaseSops: (() => void) | undefined;
     void loadRoisCached(patientKey).then((parsed) => {
       if (cancelled) return;
       const v = vp();
@@ -3662,9 +3666,26 @@ export function Viewer2D({
         owner: restoreOwner,
         onRestored: afterRestore,
       });
-      if (n > 0) afterRestore();
+      let others = 0;
+      // 時間連結は、全時相の ROI を戻す（全時相の ROI は別の時相のシリーズに保存されている）。
+      const phases = roiContextRef.current?.phases;
+      if (phases) {
+        const c = roiContextRef.current?.c ?? 0;
+        const all: string[] = [];
+        phases.seriesUids.forEach((_, ti) => {
+          const ids = phases.stack(c, ti);
+          all.push(...ids);
+          if (ti === phases.current) return;
+          restoreSpheresIntoStack(parsed.spheres, ids, patientKey, seriesLabel);
+          others += restoreRoisIntoStack(parsed.rois, ids, v, patientKey, seriesLabel);
+        });
+        // 戻した範囲は「開いている」扱いにする（しないと、消した ROI が保存で復活する）。
+        releaseSops = holdOpenSops(all);
+      }
+      if (n + others > 0) afterRestore();
     });
     return () => {
+      releaseSops?.();
       cancelled = true;
       cancelDeferredRestore(restoreOwner);
     };

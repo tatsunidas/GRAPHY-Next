@@ -29,8 +29,8 @@ import { rangedStackIds } from "../viewer/rangedStack";
 import { concatFailureMessage, resolveConcatStack } from "../viewer/concatVolume";
 import { buildConcatResampledVolume, ConcatResampleError, concatResampleErrorMessage, confirmConcatResampleMemory } from "../viewer/concatResample";
 import { concatTileId, type ConcatOpened, type ZRange } from "../viewer/virtualLayout";
-import type { PhaseCtxLike, PhaseInfo } from "../viewer/temporalConcat";
-import { usePhaseReload } from "../viewer/usePhaseReload";
+import type { PhaseInfo } from "../viewer/temporalConcat";
+import { useLaunchReload, type LaunchCtxLike } from "../viewer/launchReload";
 import {
   teardownSlicer,
   displayReconStack,
@@ -300,8 +300,8 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
     [requestPanelRender],
   );
 
-  const loadedCtxRef = useRef<PhaseCtxLike | null>(null);
-  usePhaseReload("graphy-slicer-ctx", loadedCtxRef);
+  const loadedCtxRef = useRef<LaunchCtxLike | null>(null);
+  useLaunchReload("graphy-slicer-ctx", loadedCtxRef);
   const start = useCallback(async () => {
     let ctx: SlicerContext | null = null;
     try {
@@ -317,6 +317,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
     }
     // web も対応: imageId は BFF(WADO-RS) 経由の wadouri。reslice 用 volume は cornerstone が
     // 各スライスを BFF から読み込んで構築する（standalone と同一経路。3面は自前 canvas 描画）。
+    loadedCtxRef.current = ctx;
     setPhase("loading");
     setMessage(t("slicer.loading"));
     try {
@@ -340,7 +341,6 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       // 面内の格子が違う連結: 元のスライスを並べず、共通の格子へ再サンプルしたメモリ内ボリュームにする。
       const rs = cc?.ok && cc.kind === "resample" ? cc : null;
       srcConcatRef.current = !!ctx.concat;
-      loadedCtxRef.current = { ...ctx, series };
       const baseTitle = ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid;
       setTitle(ctx.phase ? `${baseTitle}${t("series.concat.phaseTitle", { n: ctx.phase.index + 1, total: ctx.phase.total, label: ctx.phase.label })}` : baseTitle);
       srcStudyRef.current = ctx.study.studyInstanceUid;

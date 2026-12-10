@@ -13,6 +13,8 @@
  *   4. 並びを ↑↓ で変えると、T の対応が変わる。
  *   5. ROI は表示中の時相の元のシリーズに紐づく。
  *   6. 時間連結タイルから MPR・3D・Slicer を開くと、表示中の時相の元シリーズになる（開いたまま時相を変えても追従する）。
+ *   7. ふつうのタイルは表示中の C を渡し、開いたままの MPR・Slicer は中身が変われば読み直す。
+ *   8. ROI は描いた時相の元シリーズに紐づき、T を「全て」にしたものだけ全時相に出る（保存先・削除・開き直し）。
  *   7. MCP: go_to_phase（オフは拒否・範囲外は端・不正値は bad-arg・画面と一致）、get_viewer_state の phaseCount/phase、患者情報 0 件。
  *   8. 開く前後で元のデータは変わらない（取り込んだ件数と元ファイルのハッシュ）。
  */
@@ -274,8 +276,8 @@ async function main(): Promise<void> {
     }
     check(docJson.length > 0, "ROI 2 つが保存された（/api/rois が 2xx で roiCount>=2）");
     const rois = docJson ? (JSON.parse(docJson) as { rois?: Array<{ scope?: { seriesUid?: string; t?: number } }> }) : {};
-    const byT = new Map((rois.rois ?? []).map((r) => [r.scope?.t, r.scope?.seriesUid]));
-    check(byT.get(1) === uidOf(3) && byT.get(2) === uidOf(1) && byT.size === 2, "T1 で描いた ROI は #3、T2 で描いた ROI は #1 のシリーズに紐づく（時相の並びの対応）", [...byT]);
+    const scopes = (rois.rois ?? []).map((r) => [r.scope?.seriesUid, r.scope?.t]);
+    check(JSON.stringify(scopes.sort()) === JSON.stringify([[uidOf(3), 0], [uidOf(1), 0]].sort()), "T1 で描いた ROI は #3、T2 で描いた ROI は #1 のシリーズに、元のシリーズの座標（t=0）で紐づく", scopes);
     await v.screenshot({ path: path.join(OUT_DIR, "tile-roi.png") });
 
     // ── 4. MPR・3D・Slicer は、表示中の時相の元シリーズを開く ──
@@ -369,17 +371,28 @@ async function main(): Promise<void> {
     const slope = (lums["C-slicer"] - lums["B-slicer"]) / (gray(sc) - gray(sb));
     const predA = lums["B-slicer"] + slope * (gray(sa) - gray(sb));
     check(slope > 0.5 && slope <= 1.05 && Math.abs(predA - lums["A-slicer"]) <= 4, "Slicer の輝度が、各時相・C の値の一次式に乗る", { slope: Math.round(slope * 100) / 100, predA: Math.round(predA), A: lums["A-slicer"] });
-    // ふつうのタイル（#1）からの MPR は以前のまま（表示中の C にかかわらず c=0）
-    await pageOf("mpr")?.close();
-    await v.waitForTimeout(500);
+    // ふつうのタイル（#1）: 表示中の C を渡し、中身が変われば開いたままの窓を読み直す
     const plain = v.locator('[data-testid="series-viewer-root"]').first();
-    await setRange(plain, C_SLIDER, 1);
-    await v.waitForTimeout(500);
-    const mprPlain = await launch("mpr", plain);
-    await mprPlain.getByTestId("mpr-viewport").first().waitFor({ state: "visible", timeout: 90_000 });
-    await mprPlain.waitForTimeout(6000);
-    const gp = loadedSops();
-    check(gp.filter((x) => x.no === 1 && x.c === 0).length === 4 && (await mprPlain.getByText(/時相 \d\/3/).count()) === 0, "ふつうのタイルからの MPR は c=0 で、時相の表示は無い（以前の動き）", [...new Set(gp.map((x) => `#${x.no}c${x.c}`))]);
+    const tags = () => [...new Set(loadedSops().map((x) => `#${x.no}c${x.c}`))];
+    const marked = async (page: Page) => (await page.evaluate("window.__keep === 1")) as boolean;
+    const noPhaseText = async (page: Page) => (await page.getByText(/時相 \d\/3/).count()) === 0;
+    for (const kind of ["mpr", "slicer"] as Kind[]) {
+      await setRange(plain, C_SLIDER, 1);
+      await v.waitForTimeout(500);
+      const page = await launch(kind, plain); // 直前の時相の起動が開いたまま
+      await page.waitForTimeout(8000);
+      check(loadedSops().filter((x) => x.no === 1 && x.c === 1).length === 4 && (await noPhaseText(page)), `${kind}: ふつうのタイルから開き直すと、そのシリーズの表示中の C=1 に変わる`, tags());
+      if (kind === "slicer") check((await page.locator("select").first().inputValue()) === "1", "Slicer の C の初期値は表示中の 1", await page.locator("select").first().inputValue());
+      await page.evaluate("window.__keep = 1");
+      await launch(kind, plain);
+      await page.waitForTimeout(4000);
+      check(await marked(page), `${kind}: 同じ内容の起動では読み直さない（窓の中の状態が残る）`);
+      await setRange(plain, C_SLIDER, 0);
+      await v.waitForTimeout(500);
+      await launch(kind, plain);
+      await page.waitForTimeout(8000);
+      check(!(await marked(page)) && loadedSops().filter((x) => x.no === 1 && x.c === 0).length === 4, `${kind}: C を変えて起動すると読み直して C=0`, tags());
+    }
     for (const kind of ["mpr", "viewer3d", "slicer"] as Kind[]) await pageOf(kind)?.close();
     await v.bringToFront();
 
@@ -494,6 +507,172 @@ async function main(): Promise<void> {
     buf[buf.length - 1] ^= 1;
     fs.writeFileSync(path.join(probeDir, "a.dcm"), buf);
     check(hashDir(probeDir) !== h0, "負例: 1 バイト変えるとハッシュが変わる（検査が空振りでない）");
+
+    // ── 10. 時相と ROI ──
+    console.log("\n[10] 時相と ROI（開き直して）");
+    type Saved = { roiUid: string; sopInstanceUid: string; label?: string; scope?: { seriesUid?: string; z?: number | string; c?: number; t?: number | string } };
+    const savedRois = async (): Promise<Saved[]> => {
+      const r = await fetch(`${base}/api/rois?patientKey=PH-TIMECONCAT`);
+      if (!r.ok) throw new Error(`rois ${r.status}`);
+      return (JSON.parse(((await r.json()) as { json: string }).json) as { rois?: Saved[] }).rois ?? [];
+    };
+    const waitSaved = async (ok: (rs: Saved[]) => boolean): Promise<Saved[]> => {
+      let rs: Saved[] = [];
+      for (let i = 0; i < 30; i++) {
+        rs = await savedRois();
+        if (ok(rs)) break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      return rs;
+    };
+    const first = await savedRois();
+    const A = first.find((r) => r.scope?.seriesUid === uidOf(3))!;
+    const B = first.find((r) => r.scope?.seriesUid === uidOf(1))!;
+    check(!!A && !!B && A.scope?.c === 1 && A.scope?.z === 3, "段 3 の ROI（A=#3, B=#1, C=1, Z=3）がある", first.map((r) => r.scope));
+    const sopSet = async (no: number) => new Set((await sopsOf(no)).map((x) => x.sopInstanceUid));
+    const sops3 = await sopSet(3);
+
+    prefs(true); // go_to_slice を使う（段 5 の最後でオフにしている）
+    let w = v;
+    const reopen = async () => {
+      await w.close();
+      await main.bringToFront();
+      w = await d.waitForNewPage(() => main.getByTestId("viewer2d-toolbar-button").click(), (u) => u.includes("2dviewer"));
+      w.on("dialog", (dl) => void dl.accept());
+      await w.getByTestId("series-viewer-root").first().waitFor({ state: "visible", timeout: 30_000 });
+      await w.waitForTimeout(3000);
+      const dg = await openDialog(w, [1, 2, 3]);
+      await dg.getByTestId("open-concat-confirm").click();
+      await w.getByTestId("series-concat-banner").waitFor({ state: "visible", timeout: 60_000 });
+      await w.waitForTimeout(2500);
+    };
+    await reopen();
+    const concatTile = () => w.locator('[data-testid="series-viewer-root"]').last();
+    const lastVp = async () => (await tileCount(w)) - 1;
+    const goto = async (target: Locator, t: number | null, c: number, z: number) => {
+      await target.click({ position: { x: 5, y: 5 } });
+      if (t !== null) await setRange(target, T_SLIDER, t);
+      await setRange(target, C_SLIDER, c);
+      await w.waitForTimeout(300);
+      const r = await mcp!.call("go_to_slice", { index: z });
+      if (r.isError) throw new Error(`go_to_slice: ${r.text}`);
+      await w.waitForTimeout(1200);
+    };
+    const drawn = async (target: Locator, uid: string) => (await target.locator(`svg [data-id*="${uid}"]`).count()) > 0;
+    const meanOf = async (uid: string): Promise<number | null> => {
+      const m = (await w.evaluate(`(function(){ var r = window.__graphyDebug.getRoiStatsPair().find(function(x){ return x.uid === ${JSON.stringify(uid)}; }); return r ? r.byUidMean : null; })()`)) as number | null;
+      return m === null ? null : Math.round(m);
+    };
+    const probe = async (target: Locator, uid: string) => ({ drawn: await drawn(target, uid), mean: await meanOf(uid) });
+
+    const perPhase = async (uid: string, z: number) => {
+      const out: Array<{ drawn: boolean; mean: number | null }> = [];
+      for (let t = 0; t < 3; t++) {
+        await goto(concatTile(), t, 1, z);
+        out.push(await probe(concatTile(), uid));
+      }
+      return out;
+    };
+    let got = await perPhase(A.roiUid, 3);
+    check(!got[0].drawn && got[1].drawn && !got[2].drawn && got[1].mean === val(2, 1, 3), "既定の ROI A は描いた時相（T=1）にだけ出て、統計はその時相の値", got);
+
+    // ROI マネージャの属性編集
+    await w.getByTestId("viewer2d-menu-roiTools").click();
+    await w.getByRole("button", { name: /ROI マネージャ|ROI Manager/ }).first().click();
+    const row = (uid: string) => w.locator(`[data-testid="roi-row"][data-roi-key*="${uid}"]`);
+    await row(A.roiUid).first().waitFor({ state: "visible", timeout: 20_000 });
+    const edit = async (uid: string, change: { all?: "Z" | "T"; label?: string }) => {
+      // 同じシリーズが 2 つのタイルにあると一覧に 2 行出るので、1 行目を使う
+      await row(uid).getByTitle("属性編集").first().click();
+      const dg = w.locator("div").filter({ has: w.getByText("属性編集", { exact: true }) }).last().locator("..");
+      if (change.label !== undefined) await dg.locator('input[type="text"]').first().fill(change.label);
+      if (change.all) await w.getByText(new RegExp(`^${change.all}（`)).locator("..").locator('input[type="checkbox"]').check();
+      await w.getByRole("button", { name: /^(保存|Save)$/ }).last().click();
+      await w.waitForTimeout(1200);
+    };
+    await edit(A.roiUid, { all: "T" });
+    got = await perPhase(A.roiUid, 3);
+    check(got.every((g) => g.drawn) && JSON.stringify(got.map((g) => g.mean)) === JSON.stringify([val(1, 1, 3), val(2, 1, 3), val(0, 1, 3)]), "T を「全て」にした A は全時相の同じ位置に出て、統計は各時相の値", got);
+    const bAcross = await perPhase(B.roiUid, 3);
+    check(!bAcross[0].drawn && !bAcross[1].drawn && bAcross[2].drawn, "個別のままの B は描いた時相（T=2）にだけ出る", bAcross);
+    await w.screenshot({ path: path.join(OUT_DIR, "roi-allt-t2.png") });
+
+    await goto(concatTile(), 0, 1, 3);
+    await edit(A.roiUid, { label: "ALLT" });
+    let rs = await waitSaved((x) => x.some((r) => r.roiUid === A.roiUid && r.label === "ALLT"));
+    let savedA = rs.find((r) => r.roiUid === A.roiUid);
+    check(!!savedA && savedA.label === "ALLT" && sops3.has(savedA.sopInstanceUid) && savedA.scope?.seriesUid === uidOf(3) && savedA.scope?.t === "all", "別の時相を表示して保存しても、A は描いた時相のシリーズ（#3）の画像に保存される", savedA && { label: savedA.label, inSeries3: sops3.has(savedA.sopInstanceUid), scope: savedA.scope });
+
+    // 全スライス指定の B は、連結タイルでも元のシリーズ単体（#1）でも追従する
+    await goto(concatTile(), 2, 1, 3);
+    await edit(B.roiUid, { all: "Z" });
+    await goto(concatTile(), 2, 1, 1);
+    let pb = await probe(concatTile(), B.roiUid);
+    check(pb.drawn && pb.mean === val(0, 1, 1), "全スライスの B は連結タイルの別のスライスに出る", pb);
+    const solo = w.locator('[data-testid="series-viewer-root"]').first();
+    await goto(solo, null, 1, 0);
+    pb = await probe(solo, B.roiUid);
+    check((await shown(w, 0)) === val(0, 1, 0) && pb.drawn && pb.mean === val(0, 1, 0), "元のシリーズ単体（#1）でも、全スライスの B が追従する", pb);
+    await w.screenshot({ path: path.join(OUT_DIR, "roi-allz-solo.png") });
+    await waitSaved((x) => x.some((r) => r.roiUid === B.roiUid && r.scope?.z === "all"));
+
+    // 開き直し: A は #3 に保存されていて、#2 を表示する T=0 でも出る
+    await reopen();
+    await goto(concatTile(), 0, 1, 3);
+    let pa = await probe(concatTile(), A.roiUid);
+    check(pa.drawn && pa.mean === val(1, 1, 3), "開き直しても、全時相の A は T=0 に出る", pa);
+    await w.screenshot({ path: path.join(OUT_DIR, "roi-allt-reopen.png") });
+
+    // 別の時相を表示中に消すと、消えたまま保存される
+    await w.getByTestId("viewer2d-menu-roiTools").click();
+    await w.getByRole("button", { name: /ROI マネージャ|ROI Manager/ }).first().click();
+    await row(A.roiUid).first().getByTestId("roi-row-delete").click();
+    rs = await waitSaved((x) => !x.some((r) => r.roiUid === A.roiUid));
+    await w.waitForTimeout(2500);
+    rs = await savedRois();
+    check(!rs.some((r) => r.roiUid === A.roiUid) && rs.some((r) => r.roiUid === B.roiUid), "T=0 で消した A は保存からも消える（B は残る）", rs.map((r) => r.label ?? r.roiUid.slice(0, 6)));
+    console.log("  削除直後:", JSON.stringify({ inState: await w.evaluate(`window.__graphyDebug.getRoiStatsPair().some(function(x){ return x.uid === ${JSON.stringify(A.roiUid)}; })`), drawn: await drawn(concatTile(), A.roiUid) }));
+    // 表示中の画面は次の再描画まで描き残る（ROI マネージャの削除は再描画しない）ので、スライスを送ってから見る
+    await goto(concatTile(), 0, 1, 2);
+    got = await perPhase(A.roiUid, 3);
+    check(got.every((g) => !g.drawn), "消した A は時相を送っても戻らない", got);
+
+    {
+      const solo2 = w.locator('[data-testid="series-viewer-root"]').first();
+      await goto(solo2, null, 1, 3);
+      await w.waitForTimeout(500);
+      const beforeDel = await drawn(solo2, B.roiUid);
+      await row(B.roiUid).first().getByTestId("roi-row-delete").click();
+      await w.waitForTimeout(2000);
+      console.log("  参考（ふつうのタイルで ROI マネージャから削除した直後）:", JSON.stringify({ beforeDel, after: await drawn(solo2, B.roiUid) }));
+    }
+    // 別のふつうのシリーズからの起動で、開いたままの MPR が入れ替わる
+    const panel = w.getByTestId("left-panel");
+    const before11 = await tileCount(w);
+    await panel.getByText(/^#11\b/).first().locator("..").getByTestId("series-toggle").click();
+    await w.waitForTimeout(3000);
+    check((await tileCount(w)) === before11 + 1, "#11 を別のタイルで開いた", [before11, await tileCount(w)]);
+    const mprWin = () => d.app.windows().find((x) => x.url().includes("#mpr") && !x.isClosed());
+    const mprFrom = async (target: Locator): Promise<Page> => {
+      await target.click({ position: { x: 5, y: 5 }, modifiers: ["Shift"] });
+      await w.waitForTimeout(300);
+      const open = async () => {
+        await w.getByTestId("viewer2d-menu-view").click();
+        await w.getByRole("button", { name: /^MPR/ }).first().click();
+      };
+      let page = mprWin();
+      if (page) await open();
+      else page = await d.waitForNewPage(open, (u) => u.includes("#mpr"));
+      await target.click({ position: { x: 5, y: 5 }, modifiers: ["Shift"] });
+      return page;
+    };
+    const m1 = await mprFrom(w.locator('[data-testid="series-viewer-root"]').first());
+    await m1.waitForTimeout(7000);
+    const t1 = await m1.getByText("TC b phase1", { exact: false }).count();
+    await mprFrom(w.locator('[data-testid="series-viewer-root"]').last());
+    await m1.waitForTimeout(7000);
+    const t11 = await m1.locator("body").innerText();
+    check(t1 > 0 && !/TC b phase1/.test(t11), "MPR を開いたまま別のシリーズから開くと、内容が入れ替わる", { t1, head: t11.slice(0, 80) });
   } finally {
     mcp?.close?.();
     await d.stop();

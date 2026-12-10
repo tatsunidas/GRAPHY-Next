@@ -248,24 +248,3 @@ export function phaseLaunchContext(
   if (!part) return null;
   return { study: part.study, series: part.series, phase: { index: t, total: opened.parts.length, label: opened.labels[t] ?? "" } };
 }
-
-/** MPR・Slicer の起動情報のうち、読み直しの判定に要る部分。 */
-export interface PhaseCtxLike {
-  series?: { seriesInstanceUid: string };
-  c?: number;
-  phase?: PhaseInfo;
-}
-
-/**
- * 開いたままの窓を読み直すか。**時相の起動（`phase` あり）が来て、いま読んでいる内容と違うとき**だけ。
- * ふつうのシリーズの起動（`phase` なし）では読み直さない（以前の動きのまま）。
- */
-export function phaseReloadNeeded(loaded: PhaseCtxLike | null, next: PhaseCtxLike | null): boolean {
-  if (!loaded || !next?.phase) return false;
-  return (
-    next.series?.seriesInstanceUid !== loaded.series?.seriesInstanceUid ||
-    (next.c ?? 0) !== (loaded.c ?? 0) ||
-    next.phase.index !== loaded.phase?.index ||
-    next.phase.total !== loaded.phase?.total
-  );
-}
