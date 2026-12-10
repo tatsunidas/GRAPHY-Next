@@ -3200,6 +3200,9 @@ ipcMain.handle("graphy:save-file", async (e, payload) => {
 // 受け取るのは検証済みの小さな要求だけで、ここで新しい権限は生まれない（書き出しも通信もしない）。
 const renderPdfOnce = pdfRender.create({ BrowserWindow, session });
 ipcMain.handle("graphy:render-pdf", (_e, req) => renderPdfOnce(req));
+// 本体の印刷（PDF）。同じ守りの窓で、検証と順番待ちはプラグイン向けと別。
+const printRenderOnce = pdfRender.create({ BrowserWindow, session }, pdfRender.PRINT_PROFILE);
+ipcMain.handle("graphy:print-render", (_e, req) => printRenderOnce(req));
 
 // 起動を続けても意味が無い（backend が動かない）失敗。スプラッシュは一瞬で閉じてしまうので、
 // これらだけは OS のダイアログでも出して、原因が読める状態で残す。

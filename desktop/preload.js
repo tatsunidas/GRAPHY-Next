@@ -211,6 +211,8 @@ contextBridge.exposeInMainWorld("graphyDesktop", {
   saveFile: (payload) => ipcRenderer.invoke("graphy:save-file", payload),
   // プラグイン向け renderPdf: HTML → PDF のバイト列（保存はしない）。
   renderPdf: (req) => ipcRenderer.invoke("graphy:render-pdf", req),
+  // 本体の印刷: 用紙を組んだ HTML → PDF のバイト列。
+  printRender: (req) => ipcRenderer.invoke("graphy:print-render", req),
   // 開くダイアログ（プラグインの H43 file.pickFiles）。ファイルだけ。選んだ絶対パスを返す。
   pickFiles: (payload) => ipcRenderer.invoke("graphy:pick-files", payload),
   // H56: プラグインのフォルダ（選んだフォルダの中にだけ書ける）

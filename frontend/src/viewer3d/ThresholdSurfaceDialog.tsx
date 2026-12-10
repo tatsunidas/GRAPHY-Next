@@ -66,6 +66,7 @@ export function ThresholdSurfaceDialog(p: ThresholdSurfaceDialogProps) {
     if (!out.ok) {
       if (out.error === "aborted" || aborted.current) setMessage(t("viewer3d.surface.aborted"));
       else if (out.error === "surface-unavailable") setMessage(t("viewer3d.surface.noMemory", { mb: String(out.neededMb ?? "") }));
+      else if (out.error === "too-many-triangles") setMessage(t("viewer3d.surface.tooMany", { n: (out.triangles ?? 0).toLocaleString(), max: (out.maxTriangles ?? 0).toLocaleString() }));
       else if (out.error === "busy") setMessage(t("viewer3d.surface.busy"));
       else setMessage(t("viewer3d.surface.failed"));
       return;

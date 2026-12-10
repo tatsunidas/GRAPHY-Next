@@ -768,6 +768,8 @@ export interface GraphyDesktop {
   }) => Promise<SaveFileResult>;
   /** HTML → PDF（表示しない窓・JS 無し・外部通信なし）。保存はしない。 */
   renderPdf?: (req: { html: string; pageSize?: "A4" | "Letter"; landscape?: boolean }) => Promise<RenderPdfResult>;
+  /** 本体の印刷: 用紙を組んだ HTML を PDF にする（窓の守りは renderPdf と同じ）。 */
+  printRender?: (req: { html: string; paper: "A4" | "A3" | "B4" | "B5" | "Letter"; landscape: boolean }) => Promise<RenderPdfResult>;
   /** 開くダイアログ（ファイルだけ）。選んだ絶対パスを返す。 */
   pickFiles?: (payload: {
     title?: string;
