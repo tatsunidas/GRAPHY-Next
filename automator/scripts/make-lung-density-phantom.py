@@ -1,0 +1,128 @@
+"""
+肺の低吸収域解析プラグイン（vis-lung-density）の検査に使う合成の胸部 CT（DICOM）を作る。
+
+    python make-lung-density-phantom.py <出力フォルダ> [--large]
+
+患者座標（LPS: +x が患者の左、+z が頭）で体・左右の肺（楕円体、右を大きくする）・気管と主気管支を作り、
+右肺と左肺の中に値の分かる直方体を置く（−980、−951、−950、−949 HU）。真値は truth.json に書く。
+直方体のボクセル数は添字の範囲の積で決まる（測る側の計算は使わない）。
+
+- chest: 160×128 画素 2 mm、2.5 mm 間隔 120 枚。厚さ 2.5 mm・B31f（スライス厚の注意が出る条件）
+- nolung: 同じ体で肺と気道が無いもの（「肺野なし」の検査）
+- --large: 512×512×600（0.7 mm・0.5 mm 間隔）。中止と大きさの検査用
+"""
+import json
+import os
+import sys
+
+import numpy as np
+from pydicom.dataset import FileDataset, FileMetaDataset
+from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, generate_uid
+
+out = sys.argv[1]
+large = "--large" in sys.argv
+SLOPE, INTERCEPT = 1.0, -1024.0
+
+# 直方体 (名前, 側, HU, k0, k1, j0, j1, i0, i1)。chest の添字・半開区間
+BOXES = [
+    ("r980", "right", -980, 40, 60, 54, 74, 30, 44),
+    ("r951", "right", -951, 60, 65, 54, 74, 30, 44),
+    ("r950", "right", -950, 65, 70, 54, 74, 30, 44),
+    ("r949", "right", -949, 70, 75, 54, 74, 30, 44),
+    ("l980", "left", -980, 50, 60, 54, 64, 115, 125),
+]
+
+
+def volume(nx, ny, nz, sx, sy, sz, lungs=True):
+    ox, oy, oz = -(nx - 1) * sx / 2, -(ny - 1) * sy / 2, -(nz - 1) * sz / 2
+    x = (ox + np.arange(nx) * sx)[None, :]
+    y = (oy + np.arange(ny) * sy)[:, None]
+    hu = np.empty((nz, ny, nx), np.int16)
+    sides = {"right": 0, "left": 0}
+    for k in range(nz):
+        z = oz + k * sz
+        v = np.where((x / 150) ** 2 + (y / 112) ** 2 <= 1, 40, -1000).astype(np.int16)
+        if lungs:
+            for side, c, r in (("right", (-85, 0, -5), (55, 70, 110)), ("left", (82, 0, -5), (47, 65, 105))):
+                m = ((x - c[0]) / r[0]) ** 2 + ((y - c[1]) / r[1]) ** 2 + ((z - c[2]) / r[2]) ** 2 <= 1
+                v[m] = -850
+                sides[side] += int(m.sum())
+            if z >= 40:
+                v[x ** 2 + y ** 2 <= 81] = -990
+            elif z >= 20:
+                off = 22 * (40 - z) / 20
+                v[np.minimum((x - off) ** 2, (x + off) ** 2) + y ** 2 <= 49] = -990
+        hu[k] = v
+    return hu, (ox, oy, oz), sides
+
+
+def write(folder, hu, origin, spacing, study, number, description):
+    os.makedirs(folder, exist_ok=True)
+    series, frame = generate_uid(), generate_uid()
+    nz, ny, nx = hu.shape
+    sx, sy, sz = spacing
+    stored = (hu.astype(np.int32) - int(INTERCEPT)).astype(np.uint16)
+    for k in range(nz):
+        meta = FileMetaDataset()
+        sop = generate_uid()
+        meta.MediaStorageSOPClassUID, meta.MediaStorageSOPInstanceUID = CTImageStorage, sop
+        meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        ds = FileDataset(None, {}, file_meta=meta, preamble=b"\0" * 128)
+        ds.SOPClassUID, ds.SOPInstanceUID = CTImageStorage, sop
+        ds.StudyInstanceUID, ds.SeriesInstanceUID, ds.FrameOfReferenceUID = study, series, frame
+        ds.PatientName, ds.PatientID = "Phantom^LungDensity", "LUNGPHANTOM01"
+        ds.PatientBirthDate, ds.PatientSex = "19610203", "O"
+        ds.StudyDate = ds.SeriesDate = "20261101"
+        ds.StudyTime = ds.SeriesTime = "101500"
+        ds.Modality = "CT"
+        ds.Manufacturer, ds.ConvolutionKernel, ds.KVP = "SIEMENS", "B31f", 120
+        ds.SeriesDescription = description
+        ds.SeriesNumber, ds.InstanceNumber = number, k + 1
+        ds.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
+        ds.ImagePositionPatient = [origin[0], origin[1], origin[2] + k * sz]
+        ds.SliceThickness, ds.PixelSpacing = sz, [sy, sx]
+        ds.Rows, ds.Columns = ny, nx
+        ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
+        ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 16, 16, 15, 0
+        ds.RescaleSlope, ds.RescaleIntercept, ds.RescaleType = SLOPE, INTERCEPT, "HU"
+        ds.WindowCenter, ds.WindowWidth = -600, 1500
+        ds.PixelData = stored[k].tobytes()
+        ds.save_as(os.path.join(folder, "ct%04d.dcm" % k), enforce_file_format=True)
+    return series
+
+
+os.makedirs(out, exist_ok=True)
+study = generate_uid()
+truth = {"studyUid": study}
+if large:
+    hu, origin, _ = volume(512, 512, 600, 0.7, 0.7, 0.5)
+    truth["largeSeriesUid"] = write(os.path.join(out, "large"), hu, origin, (0.7, 0.7, 0.5), study, 3, "LUNG PHANTOM LARGE")
+else:
+    hu, origin, sides = volume(160, 128, 120, 2.0, 2.0, 2.5)
+    counts = {}
+    for name, side, v, k0, k1, j0, j1, i0, i1 in BOXES:
+        assert np.all(hu[k0:k1, j0:j1, i0:i1] == -850), name + " は肺の中に置くこと"
+        hu[k0:k1, j0:j1, i0:i1] = v
+        counts[name] = (k1 - k0) * (j1 - j0) * (i1 - i0)
+    voxel_ml = 2.0 * 2.0 * 2.5 / 1000
+    lung = sides["right"] + sides["left"]
+    below = counts["r980"] + counts["r951"] + counts["l980"]
+    truth.update(
+        seriesUid=write(os.path.join(out, "chest"), hu, origin, (2.0, 2.0, 2.5), study, 1, "LUNG PHANTOM CHEST"),
+        lungVoxels={"right": sides["right"], "left": sides["left"]},
+        volumeMl={"all": lung * voxel_ml, "right": sides["right"] * voxel_ml, "left": sides["left"] * voxel_ml},
+        laaPercent={
+            "<": 100 * below / lung,
+            "<=": 100 * (below + counts["r950"]) / lung,
+            "right<": 100 * (below - counts["l980"]) / sides["right"],
+            "left<": 100 * counts["l980"] / sides["left"],
+        },
+        perc15=-850,
+        perc1=-980,
+        tracheaAirHu=-990,
+    )
+    empty, origin, _ = volume(160, 128, 120, 2.0, 2.0, 2.5, lungs=False)
+    truth["noLungSeriesUid"] = write(os.path.join(out, "nolung"), empty, origin, (2.0, 2.0, 2.5), study, 2, "LUNG PHANTOM NO LUNG")
+with open(os.path.join(out, "truth.json"), "w") as f:
+    json.dump(truth, f, indent=1)
+print(json.dumps(truth))

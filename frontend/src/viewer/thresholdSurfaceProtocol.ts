@@ -2,7 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
-import type { SurfaceArrays, SurfaceGeom, ThresholdSurfaceOptions } from "./thresholdSurface";
+import type { SurfaceGeom, SurfaceResult, ThresholdSurfaceOptions } from "./thresholdSurface";
 
 export interface ThresholdSurfaceRequest {
   type: "surface";
@@ -15,5 +15,6 @@ export interface ThresholdSurfaceRequest {
 
 export type ThresholdSurfaceResponse =
   | { type: "progress"; requestId: number; p: number }
-  | { type: "done"; requestId: number; surface: SurfaceArrays | null }
+  | { type: "done"; requestId: number; surface: SurfaceResult | null }
+  | { type: "tooMany"; requestId: number; triangles: number }
   | { type: "error"; requestId: number; message: string };

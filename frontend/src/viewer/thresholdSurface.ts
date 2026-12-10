@@ -37,6 +37,8 @@ export interface ThresholdSurfaceOptions {
   smoothIterations: number;
   /** true なら、面積が最大の連結成分だけを残す。 */
   largestOnly: boolean;
+  /** 三角形数の上限（既定 `SURFACE_TRIANGLES_MAX`）。超えたら `SurfaceTooManyError`。 */
+  maxTriangles?: number;
 }
 
 export interface SurfaceArrays {
@@ -46,17 +48,40 @@ export interface SurfaceArrays {
   tris: Uint32Array;
 }
 
+/** 完成した面（Worker が数えた値つき。主スレッドで全三角形を走査しないため）。 */
+export interface SurfaceResult extends SurfaceArrays {
+  /** 閉じた面か（辺がちょうど 2 つの三角形に使われる）。開いた面は体積を出さない。 */
+  closed: boolean;
+  areaMm2: number;
+}
+
+/**
+ * 1 面あたりの三角形数の上限。実データ（CT 512×512×1427・1 mm）の実測で、545 万・903 万の面は
+ * 作成に 55〜95 秒かかり、表示側の追加も重かった。上限は、その手前（約 3 割）で止める目安。
+ */
+export const SURFACE_TRIANGLES_MAX = 3_000_000;
+
+/** 三角形数が上限を超えた。面は作らない。 */
+export class SurfaceTooManyError extends Error {
+  readonly triangles: number;
+  constructor(triangles: number) {
+    super("too-many-triangles");
+    this.name = "SurfaceTooManyError";
+    this.triangles = triangles;
+  }
+}
+
 /** `labelVolumeToMesh` と同じ既定。 */
 export const SURFACE_SMOOTH_ITERATIONS = 15;
 const SURFACE_PASS_BAND = 0.1;
 
-/** 面が 1 つも出ない（しきい値が値域の外・一様）ときは null。 */
+/** 面が 1 つも出ない（しきい値が値域の外・一様）ときは null。三角形が上限を超えるときは `SurfaceTooManyError`。 */
 export function buildThresholdSurface(
   data: ArrayLike<number>,
   geom: SurfaceGeom,
   opts: ThresholdSurfaceOptions,
   onProgress?: (p: number) => void,
-): SurfaceArrays | null {
+): SurfaceResult | null {
   const [nx, ny, nz] = geom.dims;
   if (nx * ny * nz !== data.length) return null;
   if (!Number.isFinite(opts.threshold)) return null;
@@ -74,49 +99,91 @@ export function buildThresholdSurface(
   mc.setContourValue(opts.threshold);
   mc.setComputeNormals(false);
   mc.setMergePoints(true);
-  let pd: Any = mc.getOutputData();
-  if (!pd || (pd.getNumberOfPoints?.() ?? 0) === 0) return null;
+  const mcOut: Any = mc.getOutputData();
+  if (!mcOut || (mcOut.getNumberOfPoints?.() ?? 0) === 0) return null;
   onProgress?.(0.6);
+
+  // 平滑化の前に配列へ移し、連結成分の絞り込みと上限の判定を済ませる（頂点の数が減ってから平滑化する）。
+  // 平滑化は頂点の位置だけを動かし、三角形の添字は変えない。
+  let arrays = arraysFromPoly(mcOut);
+  if (arrays.tris.length === 0) return null;
+  if (opts.largestOnly) arrays = keepLargestComponent(arrays);
+  const nTri = arrays.tris.length / 3;
+  if (nTri === 0) return null;
+  const cap = opts.maxTriangles ?? SURFACE_TRIANGLES_MAX;
+  if (nTri > cap) throw new SurfaceTooManyError(nTri);
 
   if (opts.smoothIterations > 0) {
     try {
       const smooth: Any = vtkWindowedSincPolyDataFilter.newInstance();
-      smooth.setInputData(pd);
+      smooth.setInputData(polyFromArrays(arrays));
       smooth.setNumberOfIterations(opts.smoothIterations);
       smooth.setPassBand(SURFACE_PASS_BAND);
       smooth.setFeatureEdgeSmoothing(false);
       smooth.setBoundarySmoothing(true);
       const out = smooth.getOutputData();
-      if (out && out.getNumberOfPoints?.() > 0) pd = out;
+      const sp = out?.getPoints?.()?.getData() as ArrayLike<number> | undefined;
+      if (sp && sp.length === arrays.points.length) arrays = { points: Float32Array.from(sp), tris: arrays.tris };
     } catch {
       /* 平滑化に失敗したら生の MC を使う（labelVolumeToMesh と同じ） */
     }
   }
   onProgress?.(0.85);
 
-  const arrays = arraysFromPoly(pd);
-  if (arrays.tris.length === 0) return null;
   transformToWorld(arrays.points, geom.origin, geom.direction);
-  const out = opts.largestOnly ? keepLargestComponent(arrays) : arrays;
+  const result: SurfaceResult = { ...arrays, closed: isClosedSurface(arrays.tris), areaMm2: surfaceAreaMm2(arrays) };
   onProgress?.(1);
-  return out.tris.length === 0 ? null : out;
+  return result;
 }
+
+/**
+ * 閉じた面か。全ての辺が、ちょうど 2 つの三角形に使われていれば閉じている（1 つだけの辺＝境界があれば開いている）。
+ * 頂点が溶接済み（添字を共有）の面が対象（MC の出力は `mergePoints` 済み）。退化三角形（添字の重複）は数えない。
+ * 辺のキーを Float64Array に詰めて並べ替える（Map・文字列を使わない。数百万三角形でも秒単位で終わる）。
+ */
+export function isClosedSurface(tris: Uint32Array): boolean {
+  const nt = tris.length / 3;
+  const keys = new Float64Array(nt * 3);
+  let m = 0;
+  for (let t = 0; t < tris.length; t += 3) {
+    const a = tris[t], b = tris[t + 1], c = tris[t + 2];
+    if (a === b || b === c || a === c) continue;
+    keys[m++] = a < b ? a * EDGE_BASE + b : b * EDGE_BASE + a;
+    keys[m++] = b < c ? b * EDGE_BASE + c : c * EDGE_BASE + b;
+    keys[m++] = c < a ? c * EDGE_BASE + a : a * EDGE_BASE + c;
+  }
+  const used = keys.subarray(0, m);
+  used.sort();
+  for (let i = 0; i < m; ) {
+    let j = i + 1;
+    while (j < m && used[j] === used[i]) j++;
+    if (j - i === 1) return false;
+    i = j;
+  }
+  return true;
+}
+const EDGE_BASE = 0x4000000; // 2^26。添字が 2^26 未満なら a*BASE+b は 2^52 未満で厳密
 
 /** vtkPolyData → 配列（三角形のみ。MC の出力は三角形）。 */
 export function arraysFromPoly(pd: Any): SurfaceArrays {
   const pts = pd.getPoints()?.getData() as ArrayLike<number> | undefined;
   const polys = pd.getPolys()?.getData() as ArrayLike<number> | undefined;
   const points = pts ? Float32Array.from(pts) : new Float32Array(0);
-  const tris: number[] = [];
-  if (polys) {
-    let i = 0;
-    while (i < polys.length) {
-      const n = polys[i++];
-      for (let k = 1; k < n - 1; k++) tris.push(polys[i], polys[i + k], polys[i + k + 1]);
-      i += n;
+  if (!polys) return { points, tris: new Uint32Array(0) };
+  let count = 0;
+  for (let i = 0; i < polys.length; i += polys[i] + 1) count += Math.max(0, polys[i] - 2);
+  const tris = new Uint32Array(count * 3);
+  let o = 0;
+  for (let i = 0; i < polys.length; ) {
+    const n = polys[i++];
+    for (let k = 1; k < n - 1; k++) {
+      tris[o++] = polys[i];
+      tris[o++] = polys[i + k];
+      tris[o++] = polys[i + k + 1];
     }
+    i += n;
   }
-  return { points, tris: Uint32Array.from(tris) };
+  return { points, tris };
 }
 
 /** 配列 → vtkPolyData（シーンへ渡す用）。 */
