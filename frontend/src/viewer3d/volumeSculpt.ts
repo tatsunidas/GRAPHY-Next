@@ -96,6 +96,11 @@ export class VolumeSculpt {
     return Int32Array.from(runs);
   }
 
+  /** `runs` のうち、まだ切っていない部分（状態は変えない）。 */
+  pending(runs: Runs): Runs {
+    return filterRuns(runs, (i) => !this.isRemoved(i));
+  }
+
   /** 区間を切った状態にする／戻した状態にする。 */
   mark(runs: Runs, removed: boolean): void {
     for (let r = 0; r < runs.length; r += 2) {
@@ -126,6 +131,25 @@ export class VolumeSculpt {
     }
     return Int32Array.from(runs);
   }
+}
+
+/** `runs` のうち `keep` が真の添字だけの区間（1 区間は 1 行を超えない性質を保つ）。 */
+export function filterRuns(runs: Runs, keep: (index: number) => boolean): Runs {
+  const out: number[] = [];
+  for (let r = 0; r < runs.length; r += 2) {
+    const end = runs[r] + runs[r + 1];
+    let start = -1;
+    for (let i = runs[r]; i < end; i++) {
+      if (keep(i)) {
+        if (start < 0) start = i;
+      } else if (start >= 0) {
+        out.push(start, i - start);
+        start = -1;
+      }
+    }
+    if (start >= 0) out.push(start, end - start);
+  }
+  return Int32Array.from(out);
 }
 
 export function runsVoxels(runs: Runs): number {

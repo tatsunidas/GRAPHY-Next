@@ -12,7 +12,7 @@ import { vtkImageDataFromVolume, type VtkRenderMode, type VtkVolumeView } from "
 import { maskToDisplayGrid } from "./maskToDisplayGrid";
 import { getObjectLabelVolume } from "./scene3d";
 import { VolumeCutController, type VolumeCutState } from "./volumeCutController";
-import { buildCutSet, isLassoOp, MAX_SET_BYTES, opsFor, parseCutSet, sameGeom, type CutSet } from "./volumeCutSet";
+import { buildCutSet, isBoneOp, isLassoOp, MAX_SET_BYTES, opsFor, parseCutSet, sameGeom, type CutSet } from "./volumeCutSet";
 
 /** 投げ縄で切れる表示。直交断面・スラブでは使わない（切った結果は反映される）。 */
 export const volumeCuttable = (mode: VtkRenderMode): boolean => mode === "VR" || mode === "MIP" || mode === "MINIP";
@@ -84,10 +84,11 @@ export function Viewer3DVolumeCutPanel({
   const [align, setAlign] = useState<"center" | "patient">("center");
   const [message, setMessage] = useState("");
 
-  // 書き出せるのは投げ縄だけ。ROI による切り取りはファイルに含まれない。
+  // 書き出せるのは投げ縄だけ。ROI・骨の除去はファイルに含まれない。
   const ops = controller.getOps();
   const lassoCount = ops.filter(isLassoOp).length;
-  const maskCount = ops.length - lassoCount;
+  const boneCount = ops.filter(isBoneOp).length;
+  const maskCount = ops.length - lassoCount - boneCount;
   const exportSet = () => {
     const text = JSON.stringify(buildCutSet(controller.geom, controller.getOps()));
     downloadBytes(new TextEncoder().encode(text), "3d-cut.json", "application/json");
@@ -178,6 +179,11 @@ export function Viewer3DVolumeCutPanel({
           {maskCount > 0 && (
             <div style={note} data-testid="viewer3d-vcut-mask-note" data-mask-cuts={maskCount}>
               {t("vcut.roiNotExported", { n: maskCount })}
+            </div>
+          )}
+          {boneCount > 0 && (
+            <div style={note} data-testid="viewer3d-vcut-bone-note">
+              {t("vcut.boneNotExported", { n: boneCount })}
             </div>
           )}
           <div style={note}>{t("vcut.note")}</div>

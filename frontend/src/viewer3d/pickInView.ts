@@ -42,9 +42,9 @@ export function planesToPatient(planes: readonly ClipPlane[], forward: Transform
  * 物体の表面があればそれを、無ければボリュームを拾う。戻り値は患者座標。
  * `"rotated"` は、回転の後に足した物体に当たった（ボリュームと向きが合っていない）。
  */
-export function pickPatientPoint(view: VtkVolumeView, worldRay: Ray, mode: VtkRenderMode): V3 | "rotated" | null {
+export function pickPatientPoint(view: VtkVolumeView, worldRay: Ray, mode: VtkRenderMode, ignoreObjectId?: string | null): V3 | "rotated" | null {
   const forward = volumeTransformOf(view);
-  const surface = pickSurfacePoint(worldRay);
+  const surface = pickSurfacePoint(worldRay, ignoreObjectId);
   if (surface) {
     const own = surfaceTransformOf(surface.objectId);
     return sameTransform(own, forward) ? rigidInverse(own)(surface.point) : "rotated";

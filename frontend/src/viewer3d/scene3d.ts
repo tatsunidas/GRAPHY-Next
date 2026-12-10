@@ -1145,10 +1145,10 @@ export function surfaceTransformOf(objectId: string) {
   return makeActorTransform(dataById.get(objectId)?.ma?.actor);
 }
 
-export function pickSurfacePoint(ray: Ray): SurfaceHit | null {
+export function pickSurfacePoint(ray: Ray, ignoreId?: string | null): SurfaceHit | null {
   let best: SurfaceHit | null = null;
   for (const [id, d] of dataById) {
-    if (!d.polydata) continue;
+    if (!d.polydata || id === ignoreId) continue;
     if (getSceneObject(id)?.visible === false) continue;
     let arrays: { points: Float64Array; tris: Uint32Array };
     try {

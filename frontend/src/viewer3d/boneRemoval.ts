@@ -245,8 +245,43 @@ export type LumenResult =
   | { ok: false; reason: "bad-seed" | "insufficient" | "zero-variance"; n: number };
 
 /**
- * 拾った点から 6 連結で近い順に広げ、値が「標本の中央値 ± 3·σ̂」に入る所だけを標本に足す。
- * σ̂ = 1.4826·MAD は {@link WINDOW_UPDATE} 個ごとに更新し、そのたびに窓から外れた標本を捨てる。
+ * 自分を除く 26 近傍の平均。ボリュームの端や有限でない値で近傍が欠けるときは、あるものだけで平均する
+ * （点が少ない分ばらつきは大きいが、同じ窓で判定する）。1 つも無ければ NaN（標本にしない）。
+ */
+function neighbourMean(data: ArrayLike<number>, [nx, ny, nz]: Dims, p: number): number {
+  const i = p % nx;
+  const r = (p - i) / nx;
+  const j = r % ny;
+  const k = (r - j) / ny;
+  let sum = 0;
+  let n = 0;
+  for (let z = Math.max(0, k - 1); z <= Math.min(nz - 1, k + 1); z++)
+    for (let y = Math.max(0, j - 1); y <= Math.min(ny - 1, j + 1); y++)
+      for (let x = Math.max(0, i - 1); x <= Math.min(nx - 1, i + 1); x++) {
+        const q = x + nx * (y + ny * z);
+        if (q === p || !Number.isFinite(data[q])) continue;
+        sum += data[q];
+        n++;
+      }
+  return n ? sum / n : NaN;
+}
+
+/** 中央値と σ̂ = 1.4826·MAD。 */
+function robustStats(values: Float64Array): [number, number] {
+  values.sort();
+  const med = medianOfSorted(values);
+  const dev = new Float64Array(values.length);
+  for (let i = 0; i < dev.length; i++) dev[i] = Math.abs(values[i] - med);
+  dev.sort();
+  return [med, MAD_TO_SIGMA * medianOfSorted(dev)];
+}
+
+/**
+ * 拾った点から 6 連結で近い順に、値が「中央値 ± 3·σ̂」に入る所を広げる。そのうち、自分を除く 26 近傍の
+ * 平均が「近傍平均の中央値 ± 3·σ̂（近傍平均のばらつきから実測）」に入る点だけを標本にする。
+ * 壁の近くの中間の値（部分容積）は、1 点の値では内腔の雑音と区別できなくても、周りの平均には現れる。
+ * 判定に自分の値を使わないので、白色雑音では標本の値は偏らない。
+ * σ̂ = 1.4826·MAD は {@link WINDOW_UPDATE} 個広げるごとに更新し、そのたびに選び直す。
  * {@link LUMEN_MIN_SAMPLES} 個に届かなければ `insufficient`、σ̂ = 0 なら `zero-variance`（しきい値を作らない）。
  */
 export function collectLumen(data: ArrayLike<number>, dims: Dims, seedIdx: number, nReq = LUMEN_MIN_SAMPLES): LumenResult {
@@ -258,24 +293,26 @@ export function collectLumen(data: ArrayLike<number>, dims: Dims, seedIdx: numbe
   const q = new RingQueue();
   visited.set(seedIdx);
   q.push(seedIdx);
+  // 広げた点（値が窓の中）の値と近傍平均。標本はこのうち近傍平均も窓の中のもの。
+  let grown: { v: number; around: number }[] = [];
   let sample: number[] = [];
   let med = NaN;
   let sig = NaN;
+  let aroundMed = NaN;
+  let aroundSig = NaN;
   let haveWindow = false;
   let sinceUpdate = 0;
+  const inValueWindow = (v: number) => Math.abs(v - med) <= WINDOW_SIGMA * sig;
+  const inAroundWindow = (a: number) => Math.abs(a - aroundMed) <= WINDOW_SIGMA * aroundSig;
 
   const update = (): "ok" | "zero" => {
-    const sorted = Float64Array.from(sample);
-    sorted.sort();
-    med = medianOfSorted(sorted);
-    const dev = new Float64Array(sorted.length);
-    for (let i = 0; i < dev.length; i++) dev[i] = Math.abs(sorted[i] - med);
-    dev.sort();
-    sig = MAD_TO_SIGMA * medianOfSorted(dev);
+    [med, sig] = robustStats(Float64Array.from(grown, (g) => g.v));
     if (!(sig > 0)) return "zero";
+    [aroundMed, aroundSig] = robustStats(Float64Array.from(grown.filter((g) => Number.isFinite(g.around)), (g) => g.around));
     haveWindow = true;
-    const w = WINDOW_SIGMA * sig;
-    sample = sample.filter((v) => Math.abs(v - med) <= w);
+    grown = grown.filter((g) => inValueWindow(g.v));
+    sample = [];
+    for (const g of grown) if (inAroundWindow(g.around)) sample.push(g.v);
     sinceUpdate = 0;
     return "ok";
   };
@@ -283,12 +320,14 @@ export function collectLumen(data: ArrayLike<number>, dims: Dims, seedIdx: numbe
   while (q.size > 0) {
     const p = q.shift();
     const v = data[p];
-    if (haveWindow && !(Math.abs(v - med) <= WINDOW_SIGMA * sig)) continue;
+    if (haveWindow && !inValueWindow(v)) continue;
     if (!Number.isFinite(v)) continue;
-    sample.push(v);
+    const around = neighbourMean(data, dims, p);
+    grown.push({ v, around });
+    if (haveWindow && inAroundWindow(around)) sample.push(v);
     sinceUpdate++;
-    if ((!haveWindow && sample.length >= WINDOW_UPDATE) || (haveWindow && sinceUpdate >= WINDOW_UPDATE)) {
-      if (update() === "zero") return { ok: false, reason: "zero-variance", n: sample.length };
+    if (sinceUpdate >= WINDOW_UPDATE) {
+      if (update() === "zero") return { ok: false, reason: "zero-variance", n: grown.length };
       if (sample.length >= nReq) break;
     }
     const i = p % nx;
@@ -308,11 +347,8 @@ export function collectLumen(data: ArrayLike<number>, dims: Dims, seedIdx: numbe
   }
   if (sample.length < nReq) {
     // 広げ切った（または窓が一度も作れなかった）。最後の窓で数え直す。
-    if (sample.length >= 2) {
-      const r = update();
-      if (r === "zero") return { ok: false, reason: "zero-variance", n: sample.length };
-    }
-    if (sample.length < nReq) return { ok: false, reason: "insufficient", n: sample.length };
+    if (grown.length >= 2 && update() === "zero") return { ok: false, reason: "zero-variance", n: grown.length };
+    if (sample.length < nReq) return { ok: false, reason: "insufficient", n: haveWindow ? sample.length : grown.length };
   }
   return { ok: true, values: Float64Array.from(sample), n: sample.length, median: med, sigmaHat: sig };
 }
@@ -375,6 +411,55 @@ export function withManualThreshold(t: BoneThreshold, T: number): BoneThreshold 
 }
 
 // ───────────────────────── 起点・領域成長 ─────────────────────────
+
+/**
+ * 画面で拾った点は血管の表面（部分容積）にあるので、視線の奥へ `maxMm` まで進み、3×3×3 の値のばらつきが
+ * 最小のボクセル（内側の一様な所）を返す。`accept` を渡すと、その値のボクセルだけを候補にする。
+ *
+ * @param start 拾った点（添字座標・小数）
+ * @param dirMm 視線の向き（添字の各軸に沿った mm の成分。長さは問わない）
+ */
+export function findInteriorAlongRay(
+  data: ArrayLike<number>,
+  dims: Dims,
+  spacing: Vec3,
+  start: Vec3,
+  dirMm: Vec3,
+  maxMm: number,
+  accept?: (value: number) => boolean,
+): number | null {
+  const [nx, ny, nz] = dims;
+  const len = Math.hypot(dirMm[0], dirMm[1], dirMm[2]);
+  if (!(len > 0)) return null;
+  const step = Math.min(spacing[0], spacing[1], spacing[2]) / 2;
+  let best: number | null = null;
+  let bestVar = Infinity;
+  for (let s = 0; s <= maxMm + 1e-9; s += step) {
+    const i = Math.round(start[0] + (dirMm[0] / len) * (s / spacing[0]));
+    const j = Math.round(start[1] + (dirMm[1] / len) * (s / spacing[1]));
+    const k = Math.round(start[2] + (dirMm[2] / len) * (s / spacing[2]));
+    if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) continue;
+    const at = i + nx * (j + ny * k);
+    if (accept && !accept(data[at])) continue;
+    let n = 0;
+    let sum = 0;
+    let squares = 0;
+    for (let z = Math.max(0, k - 1); z <= Math.min(nz - 1, k + 1); z++)
+      for (let y = Math.max(0, j - 1); y <= Math.min(ny - 1, j + 1); y++)
+        for (let x = Math.max(0, i - 1); x <= Math.min(nx - 1, i + 1); x++) {
+          const v = data[x + nx * (y + ny * z)];
+          n++;
+          sum += v;
+          squares += v * v;
+        }
+    const variance = squares / n - (sum / n) ** 2;
+    if (variance < bestVar) {
+      bestVar = variance;
+      best = at;
+    }
+  }
+  return best;
+}
 
 /**
  * 拾った点の近くで最初に T 以上になるボクセルを、近い順（mm）に探す。拾った点は縁の部分容積にあることが多い。
@@ -932,13 +1017,23 @@ export type BoneRemovalResult =
   | { ok: false; reason: "over-budget"; bytes: number }
   | { ok: false; reason: "edge-insufficient"; valid: number; excluded: number; evaluated: number };
 
+/** 内側の処理の進み具合（0〜1）を、全体の `lo`〜`hi` に写して返す。 */
+function* ranged<T>(g: Generator<Tick, T>, lo: number, hi: number): Generator<Tick, T> {
+  let r = g.next();
+  while (!r.done) {
+    yield lo + (hi - lo) * r.value;
+    r = g.next();
+  }
+  return r.value;
+}
+
 /** 骨の塊の決定の全体。結果は区間（runs）と、画面に出す数値。ボリューム・表示用の配列は変えない。 */
 export function* planBoneRemoval(data: ArrayLike<number>, dims: Dims, spacing: Vec3, input: BoneRemovalInput): Generator<Tick, BoneRemovalResult> {
   const { stats } = input;
   const lMax = input.lMaxMm ?? defaultLMaxMm(spacing);
   const seed = findSeedAbove(data, dims, spacing, input.pickIdx, stats.T, input.seedSearchMm ?? lMax);
   if (seed === null) return { ok: false, reason: "no-seed" };
-  const grown = yield* growAbove(data, dims, seed, stats.T);
+  const grown = yield* ranged(growAbove(data, dims, seed, stats.T), 0, 0.2);
   if (!grown) return { ok: false, reason: "no-seed" };
   yield 0.2;
   const { mask, box } = grown;
@@ -946,9 +1041,9 @@ export function* planBoneRemoval(data: ArrayLike<number>, dims: Dims, spacing: V
     const bytes = estimateBoneRemovalBytes(dims, box);
     if (bytes > input.budgetBytes) return { ok: false, reason: "over-budget", bytes };
   }
-  const filledVoxels = yield* fillCavities(mask, dims, box, input.protect);
+  const filledVoxels = yield* ranged(fillCavities(mask, dims, box, input.protect), 0.2, 0.4);
   yield 0.4;
-  const edge = yield* edgeWidth(data, dims, spacing, mask, box, stats, { lMaxMm: lMax });
+  const edge = yield* ranged(edgeWidth(data, dims, spacing, mask, box, stats, { lMaxMm: lMax }), 0.4, 0.6);
   if (!edge.ok) return { ok: false, reason: "edge-insufficient", valid: edge.valid, excluded: edge.excluded, evaluated: edge.evaluated };
   yield 0.6;
   const grownBox: Box = {
@@ -959,7 +1054,7 @@ export function* planBoneRemoval(data: ArrayLike<number>, dims: Dims, spacing: V
     z0: Math.max(0, box.z0 - Math.ceil(edge.dilationMm / spacing[2]) - 1),
     z1: Math.min(dims[2], box.z1 + Math.ceil(edge.dilationMm / spacing[2]) + 1),
   };
-  const out = yield* dilateInBox(mask, dims, spacing, box, edge.dilationMm);
+  const out = yield* ranged(dilateInBox(mask, dims, spacing, box, edge.dilationMm), 0.6, 0.8);
   let protectedKept = 0;
   if (input.protect) {
     const [nx, ny] = dims;
@@ -976,7 +1071,7 @@ export function* planBoneRemoval(data: ArrayLike<number>, dims: Dims, spacing: V
       }
   }
   yield 0.8;
-  const runs = yield* toRuns(out, dims, grownBox);
+  const runs = yield* ranged(toRuns(out, dims, grownBox), 0.8, 1);
   let voxels = 0;
   for (let r = 1; r < runs.length; r += 2) voxels += runs[r];
   const voxelMl = (spacing[0] * spacing[1] * spacing[2]) / 1000;

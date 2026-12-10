@@ -8,6 +8,7 @@ import {
   edgeWidth,
   estimateBoneRemovalBytes,
   fillCavities,
+  findInteriorAlongRay,
   findSeedAbove,
   growAbove,
   normalCdf,
@@ -149,6 +150,18 @@ describe("内腔の標本としきい値", () => {
     const t = thresholdFromLumen(lum.values, data);
     expect(Math.abs(t.sd - 15) / 15).toBeLessThan(0.007);
   });
+
+  // 直径 25 mm の縁の鋭い大動脈の、中心から外れた起点（半径に対する割合）。値の窓だけだと壁の中間の値が混ざる。
+  for (const ratio of [0.5, 0.78, 0.8]) {
+    it(`中心から半径の ${ratio * 100}% の起点でも、平均・SD が真値の標準誤差の範囲に入る`, () => {
+      const r = collectLumen(ph.data, ph.dims, ph.indexAt(11.5, -12.5 * ratio, 40));
+      if (!r.ok) throw new Error("lumen");
+      const t = thresholdFromLumen(r.values, ph.data);
+      expect(r.n).toBeGreaterThanOrEqual(LUMEN_MIN_SAMPLES);
+      expect(Math.abs(t.mean - 350)).toBeLessThan((3 * 15) / Math.sqrt(t.n));
+      expect(Math.abs(t.sd - 15)).toBeLessThan((3 * 15) / Math.sqrt(2 * t.n));
+    });
+  }
 
   it("T は独立計算の μ + Φ⁻¹(1−1/N_v)·σ と一致し、期待誤除去数は 1 以下", () => {
     const lum = collectLumen(ph.data, ph.dims, aortaSeed);
@@ -538,5 +551,40 @@ describe("膨張と保護（縁が広いファントム: 皮質 700 HU・σ 2 mm
     expect(Q.res.protectedKept).toBe(overlapBefore);
     expect(Q.res.voxels).toBe(P.res.voxels - overlapBefore);
     expect(Q.res.excludedRays).toBe(P.res.excludedRays);
+  });
+});
+
+describe("拾った点を血管の内側へ寄せる", () => {
+  let ph: Phantom;
+  beforeAll(() => {
+    ph = makePhantom();
+  });
+  // 大動脈（中心 (11.5, 0)・半径 12.5 mm）の右の縁の外寄りを拾い、中心の向き（-x）へ見ている。
+  const start = (): [number, number, number] => [(24.1 - 0) / 0.7 + 47.5, 47.5, 40];
+  const DIR: [number, number, number] = [-1, 0, 0];
+
+  it("奥へ進んだ、内腔の一様な所になる（そこから取った標本は内腔の値）", () => {
+    const at = findInteriorAlongRay(ph.data, ph.dims, ph.spacing, start(), DIR, 4)!;
+    const i = at % ph.dims[0];
+    expect(-ph.sdf.aorta[at]).toBeGreaterThan(1);
+    expect(Math.round(start()[0]) - i).toBeGreaterThanOrEqual(2);
+    const lum = collectLumen(ph.data, ph.dims, at);
+    // 壁の近くから広げるので縁の部分容積が混ざり、平均は数 HU 低く出る（中心から取った場合より）。
+    expect(lum.ok && Math.abs(thresholdFromLumen(lum.values, ph.data).mean - ph.opts.lumenHu) < 5).toBe(true);
+  });
+
+  it("負例: 寄せずに拾った点から取ると、内腔の値にならない", () => {
+    const s = start();
+    const raw = ph.index(Math.round(s[0]), Math.round(s[1]), s[2]);
+    const lum = collectLumen(ph.data, ph.dims, raw);
+    expect(lum.ok && Math.abs(thresholdFromLumen(lum.values, ph.data).mean - ph.opts.lumenHu) < 5).toBe(false);
+  });
+
+  it("値の条件を渡すと、その値の所だけから選ぶ。当てはまる所が無ければ null", () => {
+    const inRange = (v: number) => v >= 305 && v < 420;
+    const at = findInteriorAlongRay(ph.data, ph.dims, ph.spacing, start(), DIR, 4, inRange)!;
+    expect(inRange(ph.data[at])).toBe(true);
+    expect(findInteriorAlongRay(ph.data, ph.dims, ph.spacing, start(), DIR, 4, (v) => v > 5000)).toBeNull();
+    expect(findInteriorAlongRay(ph.data, ph.dims, ph.spacing, start(), [0, 0, 0], 4)).toBeNull();
   });
 });
