@@ -30,6 +30,11 @@ export interface DesktopLaunchOptions {
   extraElectronArgs?: string[];
   /** Electron プロセスの環境変数へ足す（例 `LIBGL_ALWAYS_SOFTWARE=1`）。固定の GRAPHY_* より優先はしない。 */
   extraEnv?: Record<string, string>;
+  /**
+   * 製品版と同じく、ビルドしたフロント（`desktop/renderer`、CSP つき）を `file://` で読む。Vite は起動しない。
+   * 先に `frontend` を `npm run build` して `desktop/renderer` へ写しておくこと。
+   */
+  production?: boolean;
 }
 
 export class DesktopDriver implements Driver {
@@ -79,7 +84,11 @@ export class DesktopDriver implements Driver {
     //    その結果、**古いフロントエンドで検証が走り、通ったことになる**
     //    （2026-08-23 に実際に踏んだ: 4 日前の別ワークツリーの Vite が 18093 を掴んでいて、
     //     新しく足した host API が「存在しない」と報告された）。
-    await assertVitePortFree(this.ports.vite);
+    const production = !!this.launchOptions.production;
+    if (!production) await assertVitePortFree(this.ports.vite);
+    else if (!fs.existsSync(path.join(DESKTOP_DIR, "renderer", "index.html"))) {
+      throw new Error("desktop/renderer がありません。frontend を build して写してください。");
+    }
 
     const dataDir = DESKTOP_RUN_DATA_DIR;
     fs.mkdirSync(dataDir, { recursive: true });
@@ -111,17 +120,19 @@ export class DesktopDriver implements Driver {
     await waitForBackendReady(this.ports.http);
     await seedViewerSettings(this.ports.http);
 
-    this.viteProc = spawn(
-      process.platform === "win32" ? "npm.cmd" : "npm",
-      ["run", "dev", "--", "--port", String(this.ports.vite), "--strictPort"],
-      // detached: npm→node(vite) をプロセスグループリーダー化し、stop() の killProcessTree が
-      // 負pid(グループ)で子孫ごと殺せるようにする（里子化した vite の残留とハングを防ぐ）。
-      // win32: Node ≥ 20.12 は .cmd を shell 無しで spawn すると EINVAL で落ちる。
-      { cwd: FRONTEND_DIR, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", shell: process.platform === "win32" },
-    );
-    this.viteProc.stdout?.on("data", () => {});
-    this.viteProc.stderr?.on("data", () => {});
-    await waitForHttp({ host: "localhost", port: this.ports.vite, path: "/", timeoutMs: 60_000 });
+    if (!production) {
+      this.viteProc = spawn(
+        process.platform === "win32" ? "npm.cmd" : "npm",
+        ["run", "dev", "--", "--port", String(this.ports.vite), "--strictPort"],
+        // detached: npm→node(vite) をプロセスグループリーダー化し、stop() の killProcessTree が
+        // 負pid(グループ)で子孫ごと殺せるようにする（里子化した vite の残留とハングを防ぐ）。
+        // win32: Node ≥ 20.12 は .cmd を shell 無しで spawn すると EINVAL で落ちる。
+        { cwd: FRONTEND_DIR, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", shell: process.platform === "win32" },
+      );
+      this.viteProc.stdout?.on("data", () => {});
+      this.viteProc.stderr?.on("data", () => {});
+      await waitForHttp({ host: "localhost", port: this.ports.vite, path: "/", timeoutMs: 60_000 });
+    }
 
     const requireFromDesktop = createRequire(path.join(DESKTOP_DIR, "package.json"));
     const electronPath = requireFromDesktop("electron") as unknown as string;
@@ -129,7 +140,7 @@ export class DesktopDriver implements Driver {
     const launchEnv: Record<string, string | undefined> = {
       ...process.env,
       ...this.launchOptions.extraEnv,
-      GRAPHY_DEV: "1",
+      GRAPHY_DEV: production ? "0" : "1",
       GRAPHY_BACKEND_EXTERNAL: "1",
       GRAPHY_BACKEND_PORT: String(this.ports.http),
       GRAPHY_DEV_SERVER_URL: `http://localhost:${this.ports.vite}`,
@@ -151,7 +162,8 @@ export class DesktopDriver implements Driver {
     // **DevTools ウィンドウ**（GRAPHY_DEV=1 で開く devtools://…）を掴んでしまう。
     // 実際にそれで「MainScreen が出ない」と誤検知した（2026-07-30）。現存ウィンドウを
     // ポーリングして url が Vite オリジンのものを選ぶ。
-    const mainWin = await this.findWindow((url) => url.startsWith(viteOrigin), 60_000);
+    const appUrl = (url: string) => (production ? url.startsWith("file:") && url.includes("/renderer/index.html") : url.startsWith(viteOrigin));
+    const mainWin = await this.findWindow(appUrl, 60_000);
     if (!mainWin) {
       const urls = this.electronApp.windows().map((w) => w.url());
       throw new Error(`アプリのメインウィンドウ（${viteOrigin}）が見つかりません。開いている url: ${JSON.stringify(urls)}`);
