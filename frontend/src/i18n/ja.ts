@@ -798,7 +798,7 @@ export const ja: Record<string, string> = {
   "viewer3d.surface.noMemory": "メモリが足りないため作れません（約 {{mb}} MB 必要）。環境設定のボリュームのメモリ上限を確認してください。",
   "viewer3d.surface.busy": "別の面を作成中です。",
   "viewer3d.surface.failed": "面の作成に失敗しました。",
-  "viewer3d.surface.tooMany": "三角形が {{n}} 個になり、上限（{{max}} 個）を超えたため作れません。しきい値を組織の境界から離すか、「最大の連結成分だけ」を試してください。面は追加していません。",
+  "viewer3d.surface.tooMany": "三角形が {{n}} 個以上になり、上限（{{max}} 個）を超えたため作れません。しきい値を組織の境界から離すか、「最大の連結成分だけ」を試してください。面は追加していません。",
   "viewer3d.surface.aborted": "中止しました。面は追加していません。",
   "viewer3d.surface.done": "面を {{n}} 個作りました（三角形 {{tris}}）。オブジェクト一覧で色・透明度などを変えられます。Surface モードで面だけを見られます。",
   "viewer3d.surface.doneEmpty": "面を {{n}} 個作りました（三角形 {{tris}}）。{{e}} 個はしきい値が画素の範囲の外で、面ができませんでした。",

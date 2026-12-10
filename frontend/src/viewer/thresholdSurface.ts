@@ -94,23 +94,37 @@ export function buildThresholdSurface(
   local.getPointData().setScalars(vtkDataArray.newInstance({ numberOfComponents: 1, values }));
   onProgress?.(0.05);
 
+  const cap = opts.maxTriangles ?? SURFACE_TRIANGLES_MAX;
+  // 三角形はしきい値をまたぐセルごとに 1 個以上出る。セル数が上限を超えるなら、面を作る前に止める
+  // （「最大の連結成分だけ」は面を作ったあとの絞り込みなので、この場合は救えない）。
+  // 大きすぎる面は、Marching Cubes の出力配列が作れず例外になる（実データで確認）。
+  if (!opts.largestOnly) {
+    const mixed = countMixedCells(values as ArrayLike<number>, geom.dims, opts.threshold, cap);
+    if (mixed > cap) throw new SurfaceTooManyError(mixed);
+  }
   const mc: Any = vtkImageMarchingCubes.newInstance();
   mc.setInputData(local);
   mc.setContourValue(opts.threshold);
   mc.setComputeNormals(false);
   mc.setMergePoints(true);
-  const mcOut: Any = mc.getOutputData();
-  if (!mcOut || (mcOut.getNumberOfPoints?.() ?? 0) === 0) return null;
-  onProgress?.(0.6);
-
-  // 平滑化の前に配列へ移し、連結成分の絞り込みと上限の判定を済ませる（頂点の数が減ってから平滑化する）。
-  // 平滑化は頂点の位置だけを動かし、三角形の添字は変えない。
-  let arrays = arraysFromPoly(mcOut);
+  let mcOut: Any;
+  let arrays: SurfaceArrays;
+  try {
+    mcOut = mc.getOutputData();
+    if (!mcOut || (mcOut.getNumberOfPoints?.() ?? 0) === 0) return null;
+    onProgress?.(0.6);
+    // 平滑化の前に配列へ移し、連結成分の絞り込みと上限の判定を済ませる（頂点の数が減ってから平滑化する）。
+    // 平滑化は頂点の位置だけを動かし、三角形の添字は変えない。
+    arrays = arraysFromPoly(mcOut);
+  } catch (e) {
+    // 配列の長さの限界を超えた（RangeError）。面が桁違いに大きいので「大きすぎる」として返す。
+    if (e instanceof RangeError) throw new SurfaceTooManyError(countMixedCells(values as ArrayLike<number>, geom.dims, opts.threshold, Infinity));
+    throw e;
+  }
   if (arrays.tris.length === 0) return null;
   if (opts.largestOnly) arrays = keepLargestComponent(arrays);
   const nTri = arrays.tris.length / 3;
   if (nTri === 0) return null;
-  const cap = opts.maxTriangles ?? SURFACE_TRIANGLES_MAX;
   if (nTri > cap) throw new SurfaceTooManyError(nTri);
 
   if (opts.smoothIterations > 0) {
@@ -134,6 +148,38 @@ export function buildThresholdSurface(
   const result: SurfaceResult = { ...arrays, closed: isClosedSurface(arrays.tris), areaMm2: surfaceAreaMm2(arrays) };
   onProgress?.(1);
   return result;
+}
+
+/**
+ * しきい値をまたぐセル（8 隅に「≥ しきい値」と「< しきい値」が混ざるセル）の数。
+ * Marching Cubes はこのセルごとに 1〜5 個の三角形を出す。`stopAbove` を超えたら数えるのをやめて、その時点の値を返す。
+ */
+export function countMixedCells(data: ArrayLike<number>, dims: V3, threshold: number, stopAbove: number): number {
+  const [nx, ny, nz] = dims;
+  if (nx < 2 || ny < 2 || nz < 2) return 0;
+  const plane = nx * ny;
+  let lo = new Uint8Array(plane);
+  let hi = new Uint8Array(plane);
+  const fill = (dst: Uint8Array, k: number) => {
+    const base = k * plane;
+    for (let i = 0; i < plane; i++) dst[i] = data[base + i] >= threshold ? 1 : 0;
+  };
+  fill(lo, 0);
+  let count = 0;
+  for (let k = 0; k < nz - 1; k++) {
+    fill(hi, k + 1);
+    for (let j = 0; j < ny - 1; j++) {
+      const r0 = j * nx;
+      const r1 = r0 + nx;
+      for (let i = 0; i < nx - 1; i++) {
+        const sum = lo[r0 + i] + lo[r0 + i + 1] + lo[r1 + i] + lo[r1 + i + 1] + hi[r0 + i] + hi[r0 + i + 1] + hi[r1 + i] + hi[r1 + i + 1];
+        if (sum > 0 && sum < 8) count++;
+      }
+    }
+    if (count > stopAbove) return count;
+    const t = lo; lo = hi; hi = t;
+  }
+  return count;
 }
 
 /**
