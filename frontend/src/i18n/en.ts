@@ -796,6 +796,7 @@ export const en: Record<string, string> = {
   "viewer3d.surface.noMemory": "Not enough memory (about {{mb}} MB needed). Check the volume memory limit in Settings.",
   "viewer3d.surface.busy": "Another surface is being created.",
   "viewer3d.surface.failed": "Failed to create the surface.",
+  "viewer3d.surface.tooMany": "The surface would have {{n}} triangles, over the limit of {{max}}. Move the threshold away from the tissue boundary or try \"Largest connected component only\". No surface was added.",
   "viewer3d.surface.aborted": "Cancelled. No surface was added.",
   "viewer3d.surface.done": "Created {{n}} surface(s) ({{tris}} triangles). Change color, opacity, etc. in the object list.",
   "viewer3d.surface.doneEmpty": "Created {{n}} surface(s) ({{tris}} triangles). {{e}} had a threshold outside the pixel range, so no surface was produced.",

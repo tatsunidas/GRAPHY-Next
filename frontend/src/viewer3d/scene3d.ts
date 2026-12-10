@@ -488,6 +488,11 @@ export interface AddOptions {
   /** 取り込み元への参照（`SceneObject.source`）。 */
   source?: SceneObjectSource;
   /**
+   * 閉じた面かを、呼び出し側が先に求めていれば渡す（渡すと、ここで全三角形を調べ直さない。
+   * 数百万三角形では主スレッドが数十秒止まる）。省略すると `validateMesh` で調べる。
+   */
+  closed?: boolean;
+  /**
    * 中心線を**点ごとの色**で描く（RGB 0..255・3 成分・近位→遠位）。A7 の解析値の可視化用。
    *
    * <p>点数は中心線の制御点数と一致していなくてよい——表示は 1mm 間隔で貼り直すので、
@@ -760,7 +765,7 @@ export function addMeshObject(polydata: Any, opts: AddOptions = {}): string | nu
   const data: SceneData = { polydata, ma };
   const m = measureMesh(polydata);
   // 開いた面（ボリュームの端に触れる等値面など）の体積は、符号付き四面体の和では意味を持たない。出さない。
-  const closed = validateMesh(polydata).isClosed;
+  const closed = opts.closed ?? validateMesh(polydata).isClosed;
   const obj: SceneObject = {
     id,
     kind: "mesh",
