@@ -1,7 +1,10 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   BitMask,
+  LUMEN_FLOOR_HU,
   LUMEN_MIN_SAMPLES,
+  checkLumen,
+  softTissueNoise,
   collectLumen,
   dilateInBox,
   defaultLMaxMm,
@@ -586,5 +589,83 @@ describe("拾った点を血管の内側へ寄せる", () => {
     expect(inRange(ph.data[at])).toBe(true);
     expect(findInteriorAlongRay(ph.data, ph.dims, ph.spacing, start(), DIR, 4, (v) => v > 5000)).toBeNull();
     expect(findInteriorAlongRay(ph.data, ph.dims, ph.spacing, start(), [0, 0, 0], 4)).toBeNull();
+  });
+});
+
+describe("血管の指定の検査", () => {
+  let ph: Phantom;
+  beforeAll(() => {
+    ph = makePhantom();
+  });
+  const judge = (p: Phantom, seed: number) => {
+    const r = collectLumen(p.data, p.dims, seed);
+    if (!r.ok) return r.reason;
+    return checkLumen(thresholdFromLumen(r.values, p.data), softTissueNoise(p.data, p.dims)) ?? "ok";
+  };
+
+  it("雑音の推定は背景の設定値（SD 15 HU）に近い。軟部が無ければ null", () => {
+    expect(Math.abs(softTissueNoise(ph.data, ph.dims)! - 15)).toBeLessThan(2);
+    expect(softTissueNoise(new Float32Array(8000).fill(500), [20, 20, 20])).toBeNull();
+  });
+
+  it("標本の添字は値と対になる", () => {
+    const r = collectLumen(ph.data, ph.dims, ph.indexAt(11.5, 0, 40));
+    expect(r.ok && r.indices.length === r.n && r.indices.every((p, i) => ph.data[p] === r.values[i])).toBe(true);
+  });
+
+  it("正例: 内腔 350 HU（鋭い縁・広い縁）と、造影の弱い内腔 200・250 HU（雑音 30 HU）は通る", () => {
+    expect(judge(ph, ph.indexAt(11.5, 0, 40))).toBe("ok");
+    const wide = makePhantom({ sigmaPsf: 1.2 });
+    expect(judge(wide, wide.indexAt(11.5, 0, 40))).toBe("ok");
+    for (const lumenHu of [200, 250]) {
+      const weak = makePhantom({ lumenHu, marrowHu: lumenHu, noiseSd: 30 });
+      expect(judge(weak, weak.indexAt(11.5, 0, 40))).toBe("ok");
+    }
+  });
+
+  it("負例: 背景の軟部は dim、皮質の中からは受け付けない", () => {
+    expect(judge(ph, ph.indexAt(25, 28, 40))).toBe("dim");
+    expect(judge(ph, ph.indexAt(-22.5, 0, 40))).not.toBe("ok");
+  });
+
+  // 公開の頭頸部 CTA で測った標本の（平均, SD）。画像の雑音の推定は 18 HU。
+  it.each([
+    ["大動脈弓", 445, 26, null],
+    ["総頸動脈", 548, 31, null],
+    ["内頸動脈", 542, 40, null],
+    ["静脈（区別できない）", 204, 30, null],
+    ["筋", 66, 21, "dim"],
+    ["脂肪", -116, 24, "dim"],
+    ["気道", -1061, 24, "dim"],
+    ["椎体の海綿骨", 311, 87, "dim"],
+    ["甲状腺", 153, 34, "dim"],
+    ["皮質（ばらつきが大きい）", 1100, 515, "dim"],
+    ["頭蓋の緻密骨", 901, 79, "uneven"],
+    ["誤り: 値が混ざった標本", 257, 246, "dim"],
+  ])("実測の値: %s（%i ± %i HU）→ %s", (_, mean, sd, expected) => {
+    expect(checkLumen({ mean, sd }, 18)).toBe(expected);
+  });
+
+  it("下端がちょうど基準の値なら通さない", () => {
+    expect(checkLumen({ mean: LUMEN_FLOOR_HU + 90, sd: 30 }, null)).toBe("dim");
+    expect(checkLumen({ mean: LUMEN_FLOOR_HU + 91, sd: 30 }, null)).toBeNull();
+  });
+});
+
+describe("すでに除いた所の先行判定", () => {
+  it("起点が除いた所なら、塊を作る前に already を返す", () => {
+    const ph = makePhantom();
+    const input = { pickIdx: ph.indexAt(-22.5, 0, 40), stats: { mean: 350, sd: 15, T: 420 } };
+    const first = drain(planBoneRemoval(ph.data, ph.dims, ph.spacing, input));
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    const removed = (i: number) => {
+      for (let r = 0; r < first.runs.length; r += 2) if (i >= first.runs[r] && i < first.runs[r] + first.runs[r + 1]) return true;
+      return false;
+    };
+    const steps = planBoneRemoval(ph.data, ph.dims, ph.spacing, { ...input, removed });
+    const again = steps.next(); // 1 回目の next で終わる（塊の成長に入らない）
+    expect(again.done && again.value).toEqual({ ok: false, reason: "already" });
+    expect(drain(planBoneRemoval(ph.data, ph.dims, ph.spacing, { ...input, removed: () => false })).ok).toBe(true);
   });
 });

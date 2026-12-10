@@ -7,7 +7,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useI18n } from "../i18n/i18n";
 import { getAppliedVolumeMaxMb } from "../viewer/volumeMemory";
 import { BoneRemovalController, type BoneRemovalState } from "./boneRemovalController";
-import { addRoiObject, removeObject } from "./scene3d";
+import { addRoiObject, removeObject, setObjectDisplayMode } from "./scene3d";
 import { getSceneObjects, useSceneObjects } from "./scene3dStore";
 import { withoutRecording } from "./undoStore";
 import type { VolumeCutController } from "./volumeCutController";
@@ -16,20 +16,32 @@ import { useVolumeCutState } from "./Viewer3DVolumeCutPanel";
 /** 色で見せる物体の色（赤）と不透明度。 */
 const HIGHLIGHT_COLOR: [number, number, number] = [1, 0.15, 0.15];
 const HIGHLIGHT_OPACITY = 0.45;
+/** 血管の標本の色（緑）と不透明度。 */
+const SAMPLE_COLOR: [number, number, number] = [0.1, 0.95, 0.3];
+const SAMPLE_OPACITY = 0.6;
 
 export function createBoneRemoval(
   cut: VolumeCutController,
   usable: () => "ok" | "not-ct" | "calibrated",
   highlightName: () => string,
+  sampleName: () => string,
 ): BoneRemovalController {
   return new BoneRemovalController({
     cut,
     usable,
     budgetBytes: () => getAppliedVolumeMaxMb() * 1024 * 1024,
     highlightName,
+    sampleName,
     highlight: {
       // 表示の切り替えなので、元に戻す対象にしない。
-      add: (lv, name) => withoutRecording(() => addRoiObject(lv, { name, color: HIGHLIGHT_COLOR, opacity: HIGHLIGHT_OPACITY })),
+      add: (lv, name, kind) =>
+        withoutRecording(() => {
+          const sample = kind === "sample";
+          const id = addRoiObject(lv, { name, color: sample ? SAMPLE_COLOR : HIGHLIGHT_COLOR, opacity: sample ? SAMPLE_OPACITY : HIGHLIGHT_OPACITY });
+          // 埋め込みの物体は、直交断面で断面の位置の切り口が出る。
+          if (id && sample) setObjectDisplayMode(id, "embedded");
+          return id;
+        }),
       remove: (id) => withoutRecording(() => removeObject(id)),
       exists: (id) => getSceneObjects().some((o) => o.id === id),
     },
@@ -79,6 +91,7 @@ export function Viewer3DBoneRemovalPanel({
   const lumen = state.lumen;
   const removals = controller.removals();
   const highlighted = !!state.highlightId && objects.some((o) => o.id === state.highlightId);
+  const sampleShown = !!state.sample?.id && objects.some((o) => o.id === state.sample?.id);
   const preview = (on: boolean) => controller.cut.setPreview(on);
 
   return (
@@ -113,6 +126,17 @@ export function Viewer3DBoneRemovalPanel({
           <div style={note} data-testid="viewer3d-bone-expected">
             {t("bone.expected", { e: Number(lumen.expectedFalse.toPrecision(2)) })}
           </div>
+          <label style={{ ...choice, marginTop: 4 }}>
+            <input
+              type="checkbox"
+              checked={sampleShown}
+              disabled={busy}
+              onChange={(e) => controller.setSampleShown(e.target.checked)}
+              data-testid="viewer3d-bone-sample"
+            />
+            {t("bone.showSample")}
+          </label>
+          <div style={note}>{t("bone.sampleNote")}</div>
           <form
             style={row}
             onSubmit={(e) => {

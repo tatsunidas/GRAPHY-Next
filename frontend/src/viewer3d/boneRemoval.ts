@@ -8,7 +8,7 @@
  * <p>入力はモダリティ値（HU）のボクセル配列・`dims`（nx, ny, nz）・`spacing`（mm）。添字は z-major
  * （`i + nx * (j + ny * k)`）。ここでは座標変換をしない（患者座標 LPS への往復は呼ぶ側の薄い層で行う）。
  *
- * <p>流れ: 造影した内腔の標本（{@link collectLumen}）→ しきい値 T（{@link thresholdFromLumen}）→
+ * <p>流れ: 造影した内腔の標本（{@link collectLumen}）→ しきい値 T（{@link thresholdFromLumen}）→ 標本の検査（{@link checkLumen}）→
  * T 以上の 6 連結の塊（{@link growAbove}）→ 中の空洞を埋める（{@link fillCavities}）→
  * 縁の幅を実測（{@link edgeWidth}）→ 縁の分だけ広げる（{@link dilateInBox}）→ 守る領域を差し引く →
  * 区間（{@link toRuns}）。重い処理は約 12 ms ごとに制御を戻す generator（`volumeSculpt` と同じ流儀。
@@ -234,6 +234,8 @@ const WINDOW_UPDATE = 100;
 export interface LumenSample {
   /** 採用した値（最後の窓の中だけ）。 */
   values: Float64Array;
+  /** 採用したボクセルの添字（`values` と同じ順）。画面で標本の場所を見せる。 */
+  indices: Int32Array;
   n: number;
   /** 最後の窓の中央値と σ̂（=1.4826·MAD）。 */
   median: number;
@@ -294,8 +296,8 @@ export function collectLumen(data: ArrayLike<number>, dims: Dims, seedIdx: numbe
   visited.set(seedIdx);
   q.push(seedIdx);
   // 広げた点（値が窓の中）の値と近傍平均。標本はこのうち近傍平均も窓の中のもの。
-  let grown: { v: number; around: number }[] = [];
-  let sample: number[] = [];
+  let grown: { p: number; v: number; around: number }[] = [];
+  let sample: { p: number; v: number }[] = [];
   let med = NaN;
   let sig = NaN;
   let aroundMed = NaN;
@@ -312,7 +314,7 @@ export function collectLumen(data: ArrayLike<number>, dims: Dims, seedIdx: numbe
     haveWindow = true;
     grown = grown.filter((g) => inValueWindow(g.v));
     sample = [];
-    for (const g of grown) if (inAroundWindow(g.around)) sample.push(g.v);
+    for (const g of grown) if (inAroundWindow(g.around)) sample.push(g);
     sinceUpdate = 0;
     return "ok";
   };
@@ -323,8 +325,8 @@ export function collectLumen(data: ArrayLike<number>, dims: Dims, seedIdx: numbe
     if (haveWindow && !inValueWindow(v)) continue;
     if (!Number.isFinite(v)) continue;
     const around = neighbourMean(data, dims, p);
-    grown.push({ v, around });
-    if (haveWindow && inAroundWindow(around)) sample.push(v);
+    grown.push({ p, v, around });
+    if (haveWindow && inAroundWindow(around)) sample.push({ p, v });
     sinceUpdate++;
     if (sinceUpdate >= WINDOW_UPDATE) {
       if (update() === "zero") return { ok: false, reason: "zero-variance", n: grown.length };
@@ -350,7 +352,7 @@ export function collectLumen(data: ArrayLike<number>, dims: Dims, seedIdx: numbe
     if (grown.length >= 2 && update() === "zero") return { ok: false, reason: "zero-variance", n: grown.length };
     if (sample.length < nReq) return { ok: false, reason: "insufficient", n: haveWindow ? sample.length : grown.length };
   }
-  return { ok: true, values: Float64Array.from(sample), n: sample.length, median: med, sigmaHat: sig };
+  return { ok: true, values: Float64Array.from(sample, (s) => s.v), indices: Int32Array.from(sample, (s) => s.p), n: sample.length, median: med, sigmaHat: sig };
 }
 
 /** しきい値の導出の結果。画面には n・mean・sd・k・T・expectedFalse を出す。 */
@@ -408,6 +410,70 @@ export function thresholdFromLumen(sample: ArrayLike<number>, data: ArrayLike<nu
 export function withManualThreshold(t: BoneThreshold, T: number): BoneThreshold {
   const k = (T - t.mean) / t.sd;
   return { ...t, T, k, expectedFalse: t.nv * normalSf(k), manual: true };
+}
+
+// ───────────────────────── 標本の検査 ─────────────────────────
+
+/** 造影していない軟部組織の値の範囲（HU）。画像の雑音はここで測る。 */
+const SOFT_TISSUE_HU = [0, 100] as const;
+/**
+ * 内腔の下端（平均 − 3·SD）はこれより上でなければならない（HU）。造影していない筋・血液（30〜60 HU 台）より上、
+ * という意味の値。公開の頭頸部 CTA では、静脈以外の組織の下端は最大 51 HU、きれいな動脈の標本は 330 HU 以上で、
+ * その間のどこに置いても判定は同じ。造影の弱い CT（内腔 200 HU・SD 40 HU）の下端 80 HU も通る。
+ */
+export const LUMEN_FLOOR_HU = 70;
+/**
+ * 内腔の SD はこの画像の雑音の何倍までか。内腔は一様な液体なので、ばらつきは雑音の程度になる。
+ * 公開の頭頸部 CTA（雑音 18 HU）では、きれいな動脈の標本の SD は 26〜46 HU、下端の検査を通る緻密骨は 65 HU 以上。
+ */
+export const LUMEN_NOISE_FACTOR = WINDOW_SIGMA;
+/** 雑音の推定に見るボクセル数の目安（等間隔に抜き出す）と、推定に要る軟部のボクセル数。 */
+const NOISE_PROBES = 200_000;
+const NOISE_MIN_SOFT = 100;
+
+/**
+ * 画像の雑音の SD の推定: 値が軟部の範囲にあるボクセルの、3×3×3 の SD の中央値（境界のボクセルは少数なので
+ * 中央値はぶれない）。軟部がほとんど無ければ null（雑音の検査はしない）。
+ */
+export function softTissueNoise(data: ArrayLike<number>, dims: Dims): number | null {
+  const [nx, ny, nz] = dims;
+  const N = nx * ny * nz;
+  // 奇数の間隔にする（行の長さ 512 などと揃って同じ列ばかりを見ないように）。
+  const stride = Math.max(1, Math.floor(N / NOISE_PROBES)) | 1;
+  const sds: number[] = [];
+  for (let p = 0; p < N; p += stride) {
+    if (!(data[p] >= SOFT_TISSUE_HU[0] && data[p] <= SOFT_TISSUE_HU[1])) continue;
+    const i = p % nx;
+    const r = (p - i) / nx;
+    const j = r % ny;
+    const k = (r - j) / ny;
+    let n = 0;
+    let sum = 0;
+    let squares = 0;
+    for (let z = Math.max(0, k - 1); z <= Math.min(nz - 1, k + 1); z++)
+      for (let y = Math.max(0, j - 1); y <= Math.min(ny - 1, j + 1); y++)
+        for (let x = Math.max(0, i - 1); x <= Math.min(nx - 1, i + 1); x++) {
+          const v = data[x + nx * (y + ny * z)];
+          n++;
+          sum += v;
+          squares += v * v;
+        }
+    sds.push(Math.sqrt(Math.max(0, squares / n - (sum / n) ** 2)));
+  }
+  const noise = sds.length >= NOISE_MIN_SOFT ? median(sds) : 0;
+  return noise > 0 ? noise : null;
+}
+
+/**
+ * 標本が造影された内腔と言えるか。言えれば null。
+ * `dim` = 下端が軟部と重なる（軟部・脂肪・気道・海綿骨・混ざった標本）。
+ * `uneven` = ばらつきが雑音より大きい（緻密骨・石灰化・混ざった標本）。
+ * 静脈は動脈と値も形も同じなので区別できない。
+ */
+export function checkLumen(stats: { mean: number; sd: number }, noise: number | null): "dim" | "uneven" | null {
+  if (!(stats.mean - WINDOW_SIGMA * stats.sd > LUMEN_FLOOR_HU)) return "dim";
+  if (noise !== null && stats.sd > LUMEN_NOISE_FACTOR * noise) return "uneven";
+  return null;
 }
 
 // ───────────────────────── 起点・領域成長 ─────────────────────────
@@ -988,6 +1054,8 @@ export interface BoneRemovalInput {
   stats: { mean: number; sd: number; T: number };
   /** 守る領域（{@link protectRegion} の結果を OR したもの）。 */
   protect?: BitMask | null;
+  /** すでに除いたボクセルか。起点がそうなら、塊を作らずに `already` を返す。 */
+  removed?: (idx: number) => boolean;
   /** 縁の幅の上限（mm）。既定は {@link defaultLMaxMm}。 */
   lMaxMm?: number;
   /** 拾った点から T 以上のボクセルを探す距離（mm）。既定は L_max。 */
@@ -1014,6 +1082,7 @@ export type BoneRemovalResult =
       seedIdx: number;
     }
   | { ok: false; reason: "no-seed" }
+  | { ok: false; reason: "already" }
   | { ok: false; reason: "over-budget"; bytes: number }
   | { ok: false; reason: "edge-insufficient"; valid: number; excluded: number; evaluated: number };
 
@@ -1033,6 +1102,7 @@ export function* planBoneRemoval(data: ArrayLike<number>, dims: Dims, spacing: V
   const lMax = input.lMaxMm ?? defaultLMaxMm(spacing);
   const seed = findSeedAbove(data, dims, spacing, input.pickIdx, stats.T, input.seedSearchMm ?? lMax);
   if (seed === null) return { ok: false, reason: "no-seed" };
+  if (input.removed?.(seed)) return { ok: false, reason: "already" };
   const grown = yield* ranged(growAbove(data, dims, seed, stats.T), 0, 0.2);
   if (!grown) return { ok: false, reason: "no-seed" };
   yield 0.2;

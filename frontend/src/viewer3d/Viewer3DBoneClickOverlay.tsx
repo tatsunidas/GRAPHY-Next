@@ -45,7 +45,7 @@ export function Viewer3DBoneClickOverlay({
     if (e.button !== 0 || !rect || controller.getState().progress !== null) return;
     e.preventDefault();
     const worldRay = makeUnprojector(view.getSceneParts().renderer, rect.width, rect.height)?.(e.clientX - rect.left, e.clientY - rect.top);
-    const point = worldRay ? pickPatientPoint(view, worldRay, mode, controller.getState().highlightId) : null;
+    const point = worldRay ? pickPatientPoint(view, worldRay, mode, [controller.getState().highlightId, controller.getState().sample?.id ?? null]) : null;
     if (!worldRay || !point || point === "rotated") {
       controller.report(point === "rotated" ? "bone.msg.rotated" : "bone.msg.miss");
       return;

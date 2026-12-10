@@ -12,7 +12,11 @@
 import { worldToVoxel, type LabelVolume } from "../viewer/labelVolume";
 import {
   BitMask,
+  checkLumen,
   collectLumen,
+  LUMEN_FLOOR_HU,
+  LUMEN_NOISE_FACTOR,
+  softTissueNoise,
   defaultLMaxMm,
   estimateBoneRemovalBytes,
   findInteriorAlongRay,
@@ -37,7 +41,8 @@ export interface BonePick {
 }
 
 export interface BoneHighlight {
-  add(lv: LabelVolume, name: string): string | null;
+  /** `sample` は血管の標本の場所（直交断面に断面が出る物体にする）、`removed` は除いた所。 */
+  add(lv: LabelVolume, name: string, kind: "removed" | "sample"): string | null;
   remove(id: string): void;
   exists(id: string): boolean;
 }
@@ -50,6 +55,7 @@ export interface BoneRemovalHost {
   budgetBytes(): number;
   highlight: BoneHighlight;
   highlightName(): string;
+  sampleName(): string;
 }
 
 export interface BoneMessage {
@@ -66,6 +72,8 @@ export interface BoneRemovalState {
   message: BoneMessage | null;
   /** 除いた所を色で表示している物体の id。 */
   highlightId: string | null;
+  /** 受け付けた血管の標本。`id` は色で表示している物体（外したら null）、`at` は直交断面の位置（各軸 0〜1）。 */
+  sample: { id: string | null; at: V3 } | null;
 }
 
 /** 色の表示のメッシュ 1 面あたりのメモリ（`slabMesh` の実測 150〜600 バイトの上側）。 */
@@ -74,12 +82,13 @@ const MB = 1024 * 1024;
 const mb = (bytes: number) => Math.ceil(bytes / MB);
 
 export class BoneRemovalController {
-  private state: BoneRemovalState = { lumen: null, protects: 0, progress: null, message: null, highlightId: null };
+  private state: BoneRemovalState = { lumen: null, protects: 0, progress: null, message: null, highlightId: null, sample: null };
   private listeners = new Set<() => void>();
   private protectRuns: Runs[] = [];
   private nextId = 1;
   private cancelled = false;
   private highlightedOps: readonly AppliedOp[] | null = null;
+  private sampleVolume: LabelVolume | null = null;
 
   constructor(private host: BoneRemovalHost) {
     // 元に戻す・やり直す・すべて戻すで除去が変わったら、色の表示も作り直す。
@@ -199,14 +208,28 @@ export class BoneRemovalController {
     try {
       const { dims, spacing } = this.cut.geom;
       const data = this.cut.uncutData();
-      const seed = findInteriorAlongRay(data, dims, spacing, v.at, v.dirMm, defaultLMaxMm(spacing));
-      const sample = collectLumen(data, dims, seed ?? v.index);
+      this.dropSample();
+      this.publish({ lumen: null });
+      // 造影された内腔は縁の部分容積より明るいので、内側は拾った点の値以上の所だけから探す
+      // （拾った点自身が必ず候補に残る。より明るい所が無ければ、拾った点から始まる）。
+      const picked = data[v.index];
+      const seed = findInteriorAlongRay(data, dims, spacing, v.at, v.dirMm, defaultLMaxMm(spacing), (x) => x >= picked) ?? v.index;
+      const sample = collectLumen(data, dims, seed);
       if (!sample.ok) {
-        this.publish({ lumen: null });
         this.report(sample.reason === "zero-variance" ? "bone.msg.zeroVariance" : "bone.msg.insufficient", { n: sample.n });
         return false;
       }
-      this.publish({ lumen: thresholdFromLumen(sample.values, data) });
+      const lumen = thresholdFromLumen(sample.values, data);
+      const noise = softTissueNoise(data, dims);
+      const rejected = checkLumen(lumen, noise);
+      if (rejected) {
+        const vars = { mean: Math.round(lumen.mean), sd: Math.round(lumen.sd) };
+        if (rejected === "dim") this.report("bone.msg.lumenDim", { ...vars, lo: Math.round(lumen.mean - 3 * lumen.sd), floor: LUMEN_FLOOR_HU });
+        else this.report("bone.msg.lumenUneven", { ...vars, noise: Math.round(noise!), k: LUMEN_NOISE_FACTOR });
+        return false;
+      }
+      this.publish({ lumen });
+      this.keepSample(sample.indices, seed);
       this.report("bone.msg.lumen");
       return true;
     } catch {
@@ -215,6 +238,56 @@ export class BoneRemovalController {
     } finally {
       this.publish({ progress: null });
     }
+  }
+
+  /** 標本のボクセルを外接箱のラベルにして色で出し、直交断面の位置を標本の中（起点に最も近い所）に合わせる。 */
+  private keepSample(indices: Int32Array, seed: number): void {
+    const { dims, spacing, origin, direction: d } = this.cut.geom;
+    const [nx, ny] = dims;
+    const ijk = (p: number): V3 => [p % nx, Math.floor(p / nx) % ny, Math.floor(p / (nx * ny))];
+    const lo: V3 = [Infinity, Infinity, Infinity];
+    const hi: V3 = [-Infinity, -Infinity, -Infinity];
+    const s = ijk(seed);
+    let nearest = s;
+    let best = Infinity;
+    for (const p of indices) {
+      const q = ijk(p);
+      let dist = 0;
+      for (let a = 0; a < 3; a++) {
+        lo[a] = Math.min(lo[a], q[a]);
+        hi[a] = Math.max(hi[a], q[a]);
+        dist += ((q[a] - s[a]) * spacing[a]) ** 2;
+      }
+      if (dist < best) {
+        best = dist;
+        nearest = q;
+      }
+    }
+    const box = [0, 1, 2].map((a) => hi[a] - lo[a] + 1) as V3;
+    const mask = new Uint8Array(box[0] * box[1] * box[2]);
+    for (const p of indices) {
+      const q = ijk(p);
+      mask[q[0] - lo[0] + box[0] * (q[1] - lo[1] + box[1] * (q[2] - lo[2]))] = 1;
+    }
+    const corner = [0, 1, 2].map((a) => origin[a] + lo.reduce((sum, n, b) => sum + d[a * 3 + b] * n * spacing[b], 0)) as V3;
+    this.sampleVolume = { geom: { ...this.cut.geom, dims: box, origin: corner }, data: mask, voxelMm3: this.voxelMl() * 1000 };
+    const at = nearest.map((n, a) => (dims[a] > 1 ? n / (dims[a] - 1) : 0)) as V3;
+    this.publish({ sample: { id: this.host.highlight.add(this.sampleVolume, this.host.sampleName(), "sample"), at } });
+  }
+
+  private dropSample(): void {
+    const id = this.state.sample?.id;
+    if (id && this.host.highlight.exists(id)) this.host.highlight.remove(id);
+    this.sampleVolume = null;
+    this.publish({ sample: null });
+  }
+
+  /** 標本の色の表示を出し入れする。 */
+  setSampleShown(on: boolean): void {
+    const sample = this.state.sample;
+    if (!sample || !this.sampleVolume) return;
+    if (sample.id && this.host.highlight.exists(sample.id)) this.host.highlight.remove(sample.id);
+    this.publish({ sample: { ...sample, id: on ? this.host.highlight.add(this.sampleVolume, this.host.sampleName(), "sample") : null } });
   }
 
   setThreshold(T: number): void {
@@ -232,7 +305,22 @@ export class BoneRemovalController {
     return mask;
   }
 
-  /** 拾った点の骨の塊を除く。新しく消えたボクセル数。除かなかったときは null（理由は message）。 */
+  /**
+   * 現在の T 以下で除いた所に含まれるか。T を下げた後は塊が広がり得るので、より高い T の除去は数えない。
+   */
+  private removedAt(T: number): (idx: number) => boolean {
+    const lists = this.cut
+      .getOps()
+      .filter(isBoneOp)
+      .filter((op) => op.bone.T <= T)
+      .map((op) => op.runs);
+    return (idx) => lists.some((runs) => {
+      for (let r = 0; r < runs.length; r += 2) if (idx >= runs[r] && idx < runs[r] + runs[r + 1]) return true;
+      return false;
+    });
+  }
+
+  /** 拾った点の骨の塊を除く。新しく消えたボクセル数。除かなかったときは null（理由は message）、すでに除いていれば 0。 */
   async removeBone(pick: BonePick): Promise<number | null> {
     const lumen = this.state.lumen;
     if (this.busy() || !lumen || this.usable() !== "ok") return null;
@@ -249,7 +337,7 @@ export class BoneRemovalController {
       const data = this.cut.uncutData();
       const budgetBytes = this.host.budgetBytes() - this.copyBytes();
       const plan = await this.drive(
-        planBoneRemoval(data, dims, spacing, { pickIdx: v.index, stats: lumen, protect: this.protectMask(), budgetBytes }),
+        planBoneRemoval(data, dims, spacing, { pickIdx: v.index, stats: lumen, protect: this.protectMask(), removed: this.removedAt(lumen.T), budgetBytes }),
         version,
       );
       if (!plan) {
@@ -257,6 +345,10 @@ export class BoneRemovalController {
         return null;
       }
       if (!plan.ok) {
+        if (plan.reason === "already") {
+          this.report("bone.msg.already");
+          return 0;
+        }
         if (plan.reason === "no-seed") this.report("bone.msg.noSeed", { v: Math.round(data[v.index]), T: lumen.T.toFixed(1) });
         else if (plan.reason === "edge-insufficient") this.report("bone.msg.edge", { n: plan.valid });
         else this.report("bone.msg.overBudget", { need: mb(plan.bytes + this.copyBytes()), budget: Math.floor(this.host.budgetBytes() / MB) });
@@ -393,7 +485,7 @@ export class BoneRemovalController {
     for (const { runs } of bone) for (let r = 0; r < runs.length; r += 2) data.fill(1, runs[r], runs[r] + runs[r + 1]);
     const need = data.length + exposedFaces(data, geom.dims) * HIGHLIGHT_BYTES_PER_FACE;
     if (need > budget) return fail(need);
-    const id = this.host.highlight.add({ geom, data, voxelMm3: this.voxelMl() * 1000 }, this.host.highlightName());
+    const id = this.host.highlight.add({ geom, data, voxelMm3: this.voxelMl() * 1000 }, this.host.highlightName(), "removed");
     if (!id) return;
     this.highlightedOps = ops;
     this.publish({ highlightId: id });
