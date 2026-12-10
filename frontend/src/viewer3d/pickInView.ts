@@ -49,6 +49,8 @@ export function pickPatientPoint(view: VtkVolumeView, worldRay: Ray, mode: VtkRe
     const own = surfaceTransformOf(surface.objectId);
     return sameTransform(own, forward) ? rigidInverse(own)(surface.point) : "rotated";
   }
+  // Surface モードはボリュームを描かない。見えていないものを拾わない。
+  if (mode === "SURFACE") return null;
   try {
     const img = view.getSceneParts().imageData;
     const geom = geomFromImageData(img);

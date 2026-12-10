@@ -203,6 +203,16 @@ test("control: 輪郭化は件数の数値だけを返し、確認には事前�
   for (const e of ["mask-not-found", "mask-ambiguous", "mask-empty", "roi-thick-slab"]) assert.equal(safeError(e), e);
 });
 
+test("3D のレンダリングモード: mode の語だけを返し、それ以外は写さない", async () => {
+  let answer = { ok: true, data: { mode: "surface", name: "x" } };
+  const c = createViewerControl({ relay: async () => answer });
+  assert.deepEqual(await c.run3d("a", { kind: "set3dRenderMode", params: { mode: "surface" } }), { ok: true, control: { mode: "surface" } });
+  answer = { ok: true, data: { mode: "../../etc" } };
+  assert.deepEqual(await c.run3d("a", { kind: "set3dRenderMode", params: { mode: "surface" } }), { ok: true, control: {} });
+  answer = { ok: false, error: "no-viewer" };
+  assert.deepEqual(await c.run3d("a", { kind: "set3dRenderMode", params: { mode: "surface" } }), { ok: false, error: "no-viewer" });
+});
+
 test("3D のしきい値サーフェス: id・数値・真偽だけを返し、失敗の符号は許可リストに丸める", async () => {
   let answer = { ok: true, data: { objectId: "mesh-3", triangles: 1234, areaMm2: 56.5, closed: false, name: "Surface 300 HU", patientName: "YAMADA^TARO" } };
   const sent = [];

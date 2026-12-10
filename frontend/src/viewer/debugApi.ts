@@ -736,6 +736,8 @@ export interface Viewer3dControl {
   /** 今の状態のまま 1 回描く（画素を読む直前に呼ぶ。視点は変えない）。 */
   render(): void;
   /** 平滑化の状態と、描画（マッパー）の入力の指定範囲の平均・標準偏差（平滑化の検査用）。 */
+  /** ボリュームのアクターが可視か（Surface・Ortho・Slab では偽）。 */
+  getVolumeVisible(): boolean | null;
   getSmoothing(): { sigmaMm: number; computing: boolean; progress: number; unavailable?: unknown };
   getMapperInputStats(extent: [number, number, number, number, number, number]): { mean: number; std: number; smoothed: boolean } | null;
   /** 平滑化の要求（画面のスライダーと同じ入口）。 */
@@ -884,6 +886,10 @@ function setViewer3dShading(on: boolean): void {
   viewer3dControl?.setShading(on);
 }
 
+/** ボリュームのアクターが可視か（Surface・Ortho・Slab では偽）。検査用。 */
+function getVolumeVisible(): boolean | null {
+  return viewer3dControl ? viewer3dControl.getVolumeVisible() : null;
+}
 function getViewer3dSmoothing(): ReturnType<Viewer3dControl["getSmoothing"]> | null {
   return viewer3dControl ? viewer3dControl.getSmoothing() : null;
 }
@@ -1509,6 +1515,7 @@ declare global {
       getSurfaceValueSamples: typeof readSurfaceValueSamples;
       setViewer3dPluginView: typeof setViewer3dPluginView;
       renderViewer3d: typeof renderViewer3d;
+      getVolumeVisible: typeof getVolumeVisible;
       getViewer3dSmoothing: typeof getViewer3dSmoothing;
       setViewer3dSmoothing: typeof setViewer3dSmoothing;
       getViewer3dMapperInput: typeof getViewer3dMapperInput;
@@ -1738,6 +1745,7 @@ export function installDebugApi(): void {
     getSurfaceValueSamples: readSurfaceValueSamples,
     setViewer3dPluginView,
     renderViewer3d,
+    getVolumeVisible,
     getViewer3dSmoothing,
     setViewer3dSmoothing,
     getViewer3dMapperInput,

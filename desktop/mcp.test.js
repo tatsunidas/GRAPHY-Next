@@ -225,6 +225,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
     const a = {};
     for (const k of t.inputSchema.required) a[k] = args[k];
     if (t.name === "apply_3d_shading_preset" || t.name === "apply_3d_preset") a.id = "abcd1234"; // id か name のどちらか 1 つが要る
+    if (t.name === "set_3d_render_mode") a.mode = "surface"; // mode の enum がツールごとに違う（cut_3d_volume は inside/outside）
     if (t.name === "create_contour_roi") a.shape = "polygon"; // shape の enum がツールごとに違う
     if (t.name === "db_copy_submit") a.studies = [U];
     if (t.name === "db_transfer_status") a.jobId = `dbj_${"0".repeat(32)}`;
@@ -244,7 +245,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系の読み取り— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "saveSc", "set3dSmoothing", "undo", "undo3d"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "saveSc", "set3dRenderMode", "set3dSmoothing", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
   assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_measurements", "get_viewer_state", "list_3d_presets", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
@@ -303,7 +304,7 @@ test("tools: 表示操作の引数の範囲・ツール名は registry.ts（2D �
 test("tools: 制御ツールは allowViewerControl がオンのときだけ一覧に出て、オフなら control-disabled。解析の許可とは独立", () => {
   const P = createProjector({ includePhi: false });
   const control = T.TOOLS.filter((t) => t.effect === "control");
-  assert.equal(control.length, 22); // 表示操作 13（時相移動を含む） + undo + 3D の切り取り 3 + 3D の陰影プリセット 1 + 3D の VR プリセット 1 + 3D の平滑化 1 + 3D のしきい値サーフェス 2
+  assert.equal(control.length, 23); // 表示操作 13（時相移動を含む） + undo + 3D の切り取り 3 + 3D の陰影プリセット 1 + 3D の VR プリセット 1 + 3D の平滑化 1 + 3D のしきい値サーフェス 2 + 3D のレンダリングモード 1
   const none = T.listTools({ allowAnalysis: true, includePhi: false, allowViewerControl: false }).map((t) => t.name);
   const on = T.listTools({ allowAnalysis: false, includePhi: false, allowViewerControl: true }).map((t) => t.name);
   for (const t of control) {
@@ -641,6 +642,16 @@ test("3D の平滑化: 引数の検査・許可の区分・get_3d_state の説�
   const t = T.TOOLS.find((x) => x.name === "set_3d_smoothing");
   assert.equal(t.effect, "control");
   assert.match(T.TOOLS.find((x) => x.name === "get_3d_state").description, /smoothingComputing/);
+});
+
+test("3D のレンダリングモード: 受けるモードは 4 つだけ・許可の区分・引数の検査", () => {
+  const off = createProjector({ includePhi: false });
+  const on = { includePhi: false, allowViewerControl: true };
+  const req = (a, prefs = on) => T.buildRequest("set_3d_render_mode", a, { projector: off, prefs });
+  for (const m of ["vr", "mip", "minip", "surface"]) assert.deepEqual(req({ mode: m }), { viewer: { kind: "set3dRenderMode", params: { mode: m } } });
+  for (const bad of [{}, { mode: "ortho" }, { mode: "slab" }, { mode: "SURFACE" }, { mode: 1 }, { mode: "surface", extra: 1 }]) assert.ok(req(bad).error, JSON.stringify(bad));
+  assert.equal(req({ mode: "surface" }, { includePhi: false }).error, "control-disabled");
+  assert.equal(T.TOOLS.find((x) => x.name === "set_3d_render_mode").effect, "control");
 });
 
 test("3D の VR プリセット: 引数・許可の区分と、名前を患者情報の設定でだけ返す射影", () => {

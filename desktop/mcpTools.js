@@ -58,7 +58,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "create3dThresholdSurface", "remove3dThresholdSurface", "maskReplace", "saveSc"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "create3dThresholdSurface", "remove3dThresholdSurface", "maskReplace", "saveSc"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -256,6 +256,14 @@ const TOOLS = [
     viewerKind: "set3dSmoothing",
     description: "開いている 3D ビューアの VR・MIP・MINIP の描画に、ガウス平滑化（σ・mm）を掛ける（表示だけ。元の画像・計測値・切り取りは変わらない。スラブ・直交断面には掛からない）。0 で元に戻す。計算の完了は待たずに返すので、get_3d_state の smoothingComputing が false になるのを確かめる。",
     inputSchema: obj({ sigmaMm: num("σ（mm）。0〜3。0 は平滑化なし", 0, 3) }, ["sigmaMm"]),
+  },
+  {
+    name: "set_3d_render_mode",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "set3dRenderMode",
+    description: "開いている 3D ビューアのレンダリングモードを切り替える（表示だけ。元の画像・計測値は変わらない）。surface は、ボリュームを描かず、面・3D ROI・STL などのシーンの物体だけを表示する（回転が軽い）。vr・mip・minip はボリュームの表示に戻す。Ortho・Slab は位置の指定が要るので受けない。結果は mode だけ。",
+    inputSchema: obj({ mode: { type: "string", enum: ["vr", "mip", "minip", "surface"], description: "vr / mip / minip / surface" } }, ["mode"]),
   },
   {
     name: "create_3d_threshold_surface",
@@ -499,6 +507,10 @@ function buildRequest(name, args, { projector, prefs }) {
     if (tool.viewerKind === "set3dSmoothing") {
       if (!Number.isFinite(a.sigmaMm) || a.sigmaMm < 0 || a.sigmaMm > 3) return { error: "bad-arg:sigmaMm" };
       return { viewer: { kind: "set3dSmoothing", params: { sigmaMm: a.sigmaMm } } };
+    }
+    if (tool.viewerKind === "set3dRenderMode") {
+      if (!["vr", "mip", "minip", "surface"].includes(a.mode)) return { error: "bad-arg:mode" };
+      return { viewer: { kind: "set3dRenderMode", params: { mode: a.mode } } };
     }
     if (tool.viewerKind === "create3dThresholdSurface") {
       if (!Number.isFinite(a.threshold)) return { error: "bad-arg:threshold" };
