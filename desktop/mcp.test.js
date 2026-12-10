@@ -17,16 +17,16 @@ const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "graphy-mcp-"));
 test("prefs: 既定はすべてオフ。保存して読み戻せる", () => {
   const file = path.join(tmpDir(), "mcp.json");
   const p = createMcpPrefs({ file });
-  assert.deepEqual(p.get(), { enabled: false, includePhi: false, allowAnalysis: false, allowViewerControl: false, allowViewerEdit: false, allowViewerCapture: false, allowDbTransfer: false, pluginTools: [] });
+  assert.deepEqual(p.get(), { enabled: false, includePhi: false, allowAnalysis: false, allowViewerControl: false, allowViewerEdit: false, allowViewerCapture: false, allowDbTransfer: false, allowPacsQuery: false, pluginTools: [] });
   p.set({ enabled: true });
-  assert.deepEqual(createMcpPrefs({ file }).get(), { enabled: true, includePhi: false, allowAnalysis: false, allowViewerControl: false, allowViewerEdit: false, allowViewerCapture: false, allowDbTransfer: false, pluginTools: [] });
+  assert.deepEqual(createMcpPrefs({ file }).get(), { enabled: true, includePhi: false, allowAnalysis: false, allowViewerControl: false, allowViewerEdit: false, allowViewerCapture: false, allowDbTransfer: false, allowPacsQuery: false, pluginTools: [] });
 });
 
 test("prefs: 負例 — 壊れた保存・未知のキー・真偽値以外は、既定に戻す／例外", () => {
   const file = path.join(tmpDir(), "mcp.json");
   fs.writeFileSync(file, "{not json");
   const p = createMcpPrefs({ file });
-  assert.deepEqual(p.get(), { enabled: false, includePhi: false, allowAnalysis: false, allowViewerControl: false, allowViewerEdit: false, allowViewerCapture: false, allowDbTransfer: false, pluginTools: [] });
+  assert.deepEqual(p.get(), { enabled: false, includePhi: false, allowAnalysis: false, allowViewerControl: false, allowViewerEdit: false, allowViewerCapture: false, allowDbTransfer: false, allowPacsQuery: false, pluginTools: [] });
   assert.equal(p.readError(), "corrupt");
   fs.writeFileSync(file, JSON.stringify({ enabled: "yes" }));
   assert.equal(p.readError(), "corrupt");
@@ -150,7 +150,7 @@ test("projection: deep — 患者キーを落とし、UID を札にする（形�
 
 // ---- ツール ----
 const OFF = { includePhi: false, allowAnalysis: false, allowViewerControl: false, allowViewerEdit: false, allowViewerCapture: false };
-const ON = { includePhi: true, allowAnalysis: true, allowViewerControl: true, allowViewerEdit: true, allowViewerCapture: true, allowDbTransfer: true };
+const ON = { includePhi: true, allowAnalysis: true, allowViewerControl: true, allowViewerEdit: true, allowViewerCapture: true, allowDbTransfer: true, allowPacsQuery: true };
 
 test("tools: listTools — 解析がオフなら analysis は出ない。患者情報がオフなら患者名の引数も出ない", () => {
   const names = (prefs) => T.listTools(prefs).map((t) => t.name);
@@ -227,6 +227,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
     if (t.name === "apply_3d_shading_preset" || t.name === "apply_3d_preset") a.id = "abcd1234"; // id か name のどちらか 1 つが要る
     if (t.name === "set_3d_render_mode") a.mode = "surface"; // mode の enum がツールごとに違う（cut_3d_volume は inside/outside）
     if (t.name === "create_contour_roi") a.shape = "polygon"; // shape の enum がツールごとに違う
+    if (t.name === "echo_dicom_destination") a.destination = `ae_${"0".repeat(16)}`;
     if (t.name === "db_copy_submit") a.studies = [U];
     if (t.name === "db_transfer_status") a.jobId = `dbj_${"0".repeat(32)}`;
     const r = T.buildRequest(t.name, a, { projector: P, prefs: ON });

@@ -131,6 +131,7 @@ export function McpPanel() {
       {box("allowViewerEdit", "settings.mcp.allowViewerEdit", "settings.mcp.allowViewerEditHelp")}
       {box("allowViewerCapture", "settings.mcp.allowViewerCapture", "settings.mcp.allowViewerCaptureHelp")}
       {box("allowDbTransfer", "settings.mcp.allowDbTransfer", "settings.mcp.allowDbTransferHelp")}
+      {box("allowPacsQuery", "settings.mcp.allowPacsQuery", "settings.mcp.allowPacsQueryHelp")}
 
       <section>
         <h3 style={h3}>{t("settings.mcp.sec.plugins")}</h3>

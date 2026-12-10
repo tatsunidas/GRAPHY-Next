@@ -80,6 +80,7 @@ const { ensureDefaultEndpoint, resolveDefault, effectiveDefaultId, LOCAL_ID } = 
 const computeBridge = require("./computeBridge");
 const { createDbImportFlow, reasonOf } = require("./dbImportFlow");
 const { createMcpDbTransfer } = require("./mcpDbTransfer");
+const { createMcpDicomOps } = require("./mcpDicomOps");
 const computeConsent = require("./computeConsent");
 const computeKeepAwake = require("./computeKeepAwake").create(powerSaveBlocker);
 const { createColabAuth, REFRESH_KEY: COLAB_REFRESH_KEY } = require("./colabAuth");
@@ -776,6 +777,10 @@ const MCP_ENABLE_TEXT = {
     message: "AI クライアントが、検査のコピー（外付けドライブなどへの書き出し）と、荷物の取り込みを依頼できるようにします。",
     detail: "別の PC の GRAPHY-Next へ移行するための操作です。依頼のたびに、アプリが内容を示して確認し（答えなければ取り消し）、フォルダはあなたが選びます。AI クライアントへフォルダの場所は伝えません。書き出す DICOM には患者情報が含まれ、書き出し先は暗号化されません。移し元のデータは消しません。取り込みは、今の DB のデータを上書きしません。",
   },
+  allowPacsQuery: {
+    message: "AI クライアントが、DICOM の宛先と自局の状態を確認し、疎通確認（C-ECHO）できるようにします。",
+    detail: "登録済みの宛先の AE 名と、受信・受信時の匿名化・自動返送の状態を AI に見せます。AI が、登録済みの宛先への疎通確認の通信を起こせます（実行のたびの確認はありません）。ホスト名・IP アドレス・ポートは AI に伝えません。画像・患者のデータは送りません。",
+  },
   allowViewerEdit: {
     message: "AI クライアントが、2D ビューアに ROI を作成し（塗りの輪郭化を含む）、計測をすべて削除できるようにします。",
     detail: "データ（ROI・計測）を変える操作です。実行のたびに、アプリが内容を示して確認します（答えなければ取り消し）。ROI の作成と塗りの輪郭化は、AI クライアントの「元に戻す」で追加した ROI だけ消せます。計測の全削除は元に戻せません（ロックされた計測は残ります）。",
@@ -820,7 +825,7 @@ async function mcpConfirmClient(client) {
     cancelId: 1,
     title: "外部 AI クライアントの接続",
     message: `外部 AI クライアント「${client}」が、GRAPHY-Next への接続を求めています。`,
-    detail: `クライアント名は相手の自己申告で、確認できません。心当たりがなければ［拒否］を選んでください（拒否すると、アプリを再起動するまで受け付けません）。\n現在の設定: 患者情報 = ${p.includePhi ? "返す" : "伏せる"} ／ 解析の実行 = ${p.allowAnalysis ? "許可" : "許可しない"} ／ 2D ビューアの表示操作 = ${p.allowViewerControl ? "許可" : "許可しない"} ／ ROI の作成・計測の全削除 = ${p.allowViewerEdit ? "許可（実行のたびに確認）" : "許可しない"} ／ 画像（画素）を返す = ${p.allowViewerCapture ? "許可（実行のたびに確認）" : "許可しない"} ／ 検査のコピー・荷物の取り込み = ${p.allowDbTransfer ? "依頼を許可（実行のたびに確認）" : "許可しない"}`,
+    detail: `クライアント名は相手の自己申告で、確認できません。心当たりがなければ［拒否］を選んでください（拒否すると、アプリを再起動するまで受け付けません）。\n現在の設定: 患者情報 = ${p.includePhi ? "返す" : "伏せる"} ／ 解析の実行 = ${p.allowAnalysis ? "許可" : "許可しない"} ／ 2D ビューアの表示操作 = ${p.allowViewerControl ? "許可" : "許可しない"} ／ ROI の作成・計測の全削除 = ${p.allowViewerEdit ? "許可（実行のたびに確認）" : "許可しない"} ／ 画像（画素）を返す = ${p.allowViewerCapture ? "許可（実行のたびに確認）" : "許可しない"} ／ 検査のコピー・荷物の取り込み = ${p.allowDbTransfer ? "依頼を許可（実行のたびに確認）" : "許可しない"} ／ DICOM の宛先の確認・疎通確認 = ${p.allowPacsQuery ? "許可" : "許可しない"}`,
   });
   return r.response === 0;
 }
@@ -1019,10 +1024,11 @@ function mcpBridge() {
   if (!mcpBridgeInst) {
     const audit = createMcpAudit({ file: path.join(app.getPath("userData"), "mcp-audit.jsonl") });
     const transfers = mcpDbTransfer(audit);
+    const dicom = createMcpDicomOps({ backend: mcpBackend });
     mcpBridgeInst = createMcpBridge({
       prefs: mcpPrefs(),
       audit,
-      mainOps: (kind, ctx, desc) => transfers.run(kind, ctx, desc),
+      mainOps: (kind, ctx, desc) => (kind.startsWith("dicom") ? dicom : transfers).run(kind, ctx, desc),
       backend: mcpBackend,
       confirmClient: mcpConfirmClient,
       viewer: mcpViewer,

@@ -111,6 +111,9 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
   const inst = (await call("list_instances", { study, series: ct.series })).json as { instance: string }[];
   await call("get_tags", { instance: inst[0].instance });
   await call("list_compute_jobs");
+  const dests = (await call("list_dicom_destinations")).json as { destinations: { destination: string }[] };
+  await call("get_dicom_node_status");
+  await call("echo_dicom_destination", { destination: dests.destinations[0].destination });
   await call("get_viewer_state");
   await call("get_measurements");
   await call("list_painted_rois");
@@ -168,7 +171,7 @@ async function main(): Promise<void> {
   const userData = path.join(OUT_DIR, "userdata");
   fs.rmSync(userData, { recursive: true, force: true });
   fs.mkdirSync(userData, { recursive: true });
-  const prefs = (includePhi: boolean, enabled = true) => fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled, includePhi, allowAnalysis: true, allowViewerControl: true }));
+  const prefs = (includePhi: boolean, enabled = true) => fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled, includePhi, allowAnalysis: true, allowViewerControl: true, allowPacsQuery: true }));
   prefs(true);
 
   const d = new DesktopDriver({}, { extraElectronArgs: [`--user-data-dir=${userData}`] });
@@ -185,6 +188,8 @@ async function main(): Promise<void> {
     albumId = album.id;
     const { truth, study } = await buildTruth(base, albumName);
     await api(base, `/api/albums/${album.id}/studies`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ studyUids: [study.studyInstanceUid] }) });
+    // 疎通確認の宛先（待ち受けは無いので結果は failed。呼び出し自体は成功する）
+    await api(base, "/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ "dicom.remoteAes": JSON.stringify([{ aeTitle: "SWEEPAE", host: "127.0.0.1", port: 19559, tls: false }]) }) });
     console.log(`  真値の種類: ${[...truth.keys()].join(", ")}（${truth.size} 件。値は表示しない）`);
 
     const endpoint = path.join(userData, "mcp-endpoint.json");

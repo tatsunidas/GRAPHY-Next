@@ -1,6 +1,6 @@
 // MCP 呼び出しの監査記録（本文なし）。設計: roadmap fw/mcp-server-design.md §7。electron に依存しない純モジュール。
 //
-// 🔴 **引数・結果の本文・患者識別子・トークンは残さない**。1 行の項目は許可リスト（`buildRecord`）だけを通す。
+// 🔴 **引数・結果の本文・患者識別子・接続先の場所・トークンは残さない**。1 行の項目は許可リスト（`buildRecord`）だけを通す。
 //    クライアントの自称名は外部の入力なので、制御文字を除いて 64 文字に切る。
 const fs = require("node:fs");
 const path = require("node:path");
@@ -31,6 +31,8 @@ function buildRecord(o) {
     bytes: natural(src.bytes),
     includePhi: src.includePhi === true,
     client: oneLine(src.client, 64),
+    // C-ECHO の宛先の AE 名（利用者が登録した値。host・port は残さない）
+    destination: typeof src.destination === "string" ? oneLine(src.destination, 16) : undefined,
   };
 }
 
