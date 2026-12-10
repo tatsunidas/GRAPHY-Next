@@ -3,7 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 /** しきい値サーフェスを作る Web Worker（`regWorker.ts` と同じ作法。中止はクライアント側の terminate）。 */
-import { buildThresholdSurface } from "./thresholdSurface";
+import { buildThresholdSurface, SurfaceTooManyError } from "./thresholdSurface";
 import type { ThresholdSurfaceRequest, ThresholdSurfaceResponse } from "./thresholdSurfaceProtocol";
 
 self.onmessage = (ev: MessageEvent<ThresholdSurfaceRequest>) => {
@@ -18,6 +18,10 @@ self.onmessage = (ev: MessageEvent<ThresholdSurfaceRequest>) => {
     }
     post({ type: "done", requestId: req.requestId, surface: out }, [out.points.buffer, out.tris.buffer]);
   } catch (e) {
+    if (e instanceof SurfaceTooManyError) {
+      post({ type: "tooMany", requestId: req.requestId, triangles: e.triangles });
+      return;
+    }
     post({ type: "error", requestId: req.requestId, message: e instanceof Error ? e.message : String(e) });
   }
 };

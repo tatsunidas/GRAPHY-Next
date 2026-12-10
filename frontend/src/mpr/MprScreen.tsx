@@ -30,6 +30,8 @@ import { rangedStackIds } from "../viewer/rangedStack";
 import { concatFailureMessage, resolveConcatStack } from "../viewer/concatVolume";
 import { buildConcatResampledVolume, ConcatResampleError, concatResampleErrorMessage, confirmConcatResampleMemory } from "../viewer/concatResample";
 import { concatTileId, type ConcatOpened, type ZRange } from "../viewer/virtualLayout";
+import type { PhaseCtxLike, PhaseInfo } from "../viewer/temporalConcat";
+import { usePhaseReload } from "../viewer/usePhaseReload";
 import { useDeviceClass } from "../mobile/useDeviceClass";
 import { imageIdForInstance, imageIdsForLayoutStack } from "../viewer/imageId";
 import { formatNumber } from "../viewer/roiStatsText";
@@ -91,6 +93,9 @@ interface MprContext {
   range?: ZRange;
   /** 連結して開いたタイルから起動したとき。選んだシリーズから連結を作り直してボリュームにする。 */
   concat?: { parts: ConcatOpened["parts"]; labels: string[] };
+  /** 時間連結タイルの時相の元シリーズとして起動したとき。`c` は 2D で表示中のチャンネル。 */
+  c?: number;
+  phase?: PhaseInfo;
   ts: number;
 }
 
@@ -188,6 +193,8 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     [refreshOverlays],
   );
 
+  const loadedCtxRef = useRef<PhaseCtxLike | null>(null);
+  usePhaseReload("graphy-mpr-ctx", loadedCtxRef);
   const start = useCallback(async () => {
     // ctx 読み取り。
     let ctx: MprContext | null = null;
@@ -205,6 +212,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     // web も対応: imageId は BFF(WADO-RS) 経由の wadouri。ボリューム構築は cornerstone が
     // 各スライスを BFF から読み込む（standalone と同一経路）。
 
+    loadedCtxRef.current = ctx;
     setPhase("loading");
     setMessage(t("mpr.loading"));
 
@@ -231,7 +239,8 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       // 面内の格子が違う連結: 元のスライスを並べず、共通の格子へ再サンプルしたメモリ内ボリュームにする。
       const rs = cc?.ok && cc.kind === "resample" ? cc : null;
       setModality(series.modality ?? "");
-      setTitle(ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid);
+      const baseTitle = ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid;
+      setTitle(ctx.phase ? `${baseTitle}${t("series.concat.phaseTitle", { n: ctx.phase.index + 1, total: ctx.phase.total, label: ctx.phase.label })}` : baseTitle);
 
       // レイアウトのセル（c=0・t=0）から組む。インスタンスから組むと、フレームを持つシリーズ
       // （Parametric Map）や複数時相のシリーズで正しいボリュームにならない。
@@ -260,7 +269,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         imageIds = ranged.imageIds;
       } else {
         imageIds = guardLayout
-          ? imageIdsForLayoutStack(guardLayout.cells, mode, 0, 0, ctx.study.studyInstanceUid, series.seriesInstanceUid)
+          ? imageIdsForLayoutStack(guardLayout.cells, mode, Math.min(Math.max(0, ctx.c ?? 0), guardLayout.nC - 1), 0, ctx.study.studyInstanceUid, series.seriesInstanceUid)
           : [];
       }
       if (!ctx.range && !cc && imageIds.length < 3 && (!guardLayout || (guardLayout.nC <= 1 && guardLayout.nT <= 1))) {

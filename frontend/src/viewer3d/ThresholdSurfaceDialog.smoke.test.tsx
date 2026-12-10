@@ -126,4 +126,13 @@ describe("ThresholdSurfaceDialog", () => {
     await click("tsurf-create");
     expect(q("tsurf-result")!.textContent).toMatch(/1.*1/);
   });
+
+  it("三角形が上限を超えたときは、数と上限を示して何も足さない", async () => {
+    const onCreate = vi.fn(async (): Promise<CreateOutcome> => ({ ok: false, error: "too-many-triangles", triangles: 5448352, maxTriangles: 3000000 }));
+    await mount({ onCreate });
+    await click("tsurf-create");
+    const t = q("tsurf-result")!.textContent ?? "";
+    expect(t).toContain("5,448,352");
+    expect(t).toContain("3,000,000");
+  });
 });
