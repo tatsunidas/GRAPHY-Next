@@ -6,8 +6,8 @@
  * 形の ROI・計測の削除（1 か所にまとめる）と、選択の内訳、Delete キー。
  * 上流は削除しても選択集合から外さないので、必ず外してから消す。
  */
-import { getRenderingEngines } from "@cornerstonejs/core";
-import { annotation as csAnnotation } from "@cornerstonejs/tools";
+import { getEnabledElement, getRenderingEngines } from "@cornerstonejs/core";
+import { annotation as csAnnotation, state as csToolsState } from "@cornerstonejs/tools";
 import { tOutsideReact } from "../i18n/i18n";
 import { isTextEntryTarget } from "../shortcuts/registry";
 import { spansPatients } from "./roiInteriorGrab";
@@ -109,19 +109,68 @@ export function deleteSelectedByKey(): boolean {
   return true;
 }
 
+/** キーを受けた場所と状態。 */
+export interface DeleteKeyContext {
+  defaultPrevented: boolean;
+  /** 対象が画像（Cornerstone のビューポート要素）。 */
+  onViewport: boolean;
+  /** キーを押した時点で ROI を描いている途中。 */
+  drawing: boolean;
+  textEntry: boolean;
+  inOverlay: boolean;
+  tag: string | undefined;
+}
+
+/**
+ * Delete キーで選択中の ROI を消すか。
+ *
+ * <p>Cornerstone は画像上のすべてのキーに `preventDefault` する（修飾キーの追跡のため）ので、
+ * 画像の上では「処理済み」の印を理由にしない。描いている途中の Delete は「最後の点を消す」操作なので触らない。
+ */
+export function shouldDeleteOnKey(k: DeleteKeyContext): boolean {
+  if (k.drawing || k.textEntry || k.inOverlay || k.tag === "SELECT") return false;
+  return !k.defaultPrevented || k.onViewport;
+}
+
+function isViewportElement(target: EventTarget | null): boolean {
+  if (typeof HTMLDivElement === "undefined" || !(target instanceof HTMLDivElement)) return false;
+  try {
+    return !!getEnabledElement(target);
+  } catch {
+    return false;
+  }
+}
+
 let users = 0;
+let drawingAtKeyDown = false;
+// 上流のツールは最後の 1 点を消すと描画を終えるので、描画中かどうかは上流より先（capture）に控える。
+const onKeyCapture = () => {
+  drawingAtKeyDown = !!csToolsState.isInteractingWithTool;
+};
 const onKey = (e: KeyboardEvent) => {
   if (e.key !== "Delete" && e.key !== "Backspace") return;
-  // 先に別の処理が受けたキーは触らない。スライダー・チェックボックスに focus があるときは効かせる。
-  if (e.defaultPrevented || isTextEntryTarget(e.target) || isInsideViewerOverlay(e.target)) return;
-  if ((e.target as HTMLElement | null)?.tagName === "SELECT") return;
-  if (deleteSelectedByKey()) e.preventDefault();
+  // スライダー・チェックボックスに focus があるときも効かせる。
+  const ok = shouldDeleteOnKey({
+    defaultPrevented: e.defaultPrevented,
+    onViewport: isViewportElement(e.target),
+    drawing: drawingAtKeyDown,
+    textEntry: isTextEntryTarget(e.target),
+    inOverlay: isInsideViewerOverlay(e.target),
+    tag: (e.target as HTMLElement | null)?.tagName,
+  });
+  if (ok && deleteSelectedByKey()) e.preventDefault();
 };
 
-/** Delete キーを受ける。何か所から呼んでもリスナは 1 本。戻り値で解除する。 */
+/** Delete キーを受ける。何か所から呼んでもリスナは 1 組。戻り値で解除する。 */
 export function installRoiDeleteKey(): () => void {
-  if (users++ === 0) window.addEventListener("keydown", onKey);
+  if (users++ === 0) {
+    window.addEventListener("keydown", onKeyCapture, true);
+    window.addEventListener("keydown", onKey);
+  }
   return () => {
-    if (--users === 0) window.removeEventListener("keydown", onKey);
+    if (--users === 0) {
+      window.removeEventListener("keydown", onKeyCapture, true);
+      window.removeEventListener("keydown", onKey);
+    }
   };
 }

@@ -1661,11 +1661,12 @@ function TileGrid({
   const shownRoiSeries = useMemo(
     () =>
       patient.tiles.flatMap((tl) =>
-        (tl.concat ? tl.concat.parts.map((pt, i) => ({ study: pt.study, series: pt.series, label: tl.concat?.labels[i] })) : [{ study: tl.study, series: tl.series, label: undefined }]).map(
+        (tl.concat ? tl.concat.parts.map((pt, i) => ({ study: pt.study, series: pt.series, label: tl.concat?.labels[i], phase: tl.concat?.axis === "t" ? { index: i, total: tl.concat.parts.length } : undefined })) : [{ study: tl.study, series: tl.series, label: undefined, phase: undefined }]).map(
           (x) => ({
             patientKey: derivePatientKey(x.study),
             patientName: x.study.patientName || x.study.patientId || "",
             seriesUid: x.series.seriesInstanceUid,
+            phase: x.phase,
             label: x.label ?? `#${x.series.seriesNumber ?? "?"} ${x.series.modality ?? ""} ${x.series.seriesDescription ?? ""}`.trim(),
           }),
         ),

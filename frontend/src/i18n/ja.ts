@@ -2491,6 +2491,7 @@ export const ja: Record<string, string> = {
   "series.concat.timeBanner": "時間連結 {{parts}}（{{phases}} 時相）",
   "series.concat.timeCurrent": "表示中の時相: {{part}}（{{n}}/{{total}}）",
   "series.concat.phaseTitle": "（時相 {{n}}/{{total}}: {{label}}）",
+  "series.concat.roiPhase": "T{{n}}/{{total}}（時間連結の時相）",
   "series.concat.phaseUnavailable": "表示中の時相の元シリーズが分からないため開けません",
   "series.concat.heading": "連結 {{parts}} ｜{{count}} 枚",
   "series.concat.banner": "連結 {{parts}}（{{count}} 枚）",

@@ -849,6 +849,23 @@ export function continuePolyline(annotation: any, element: HTMLDivElement): bool
 }
 
 /**
+ * 描きかけ（まだ確定していない新規）の ROI。保存の対象にしない。
+ * 保存してしまうと、取り消しても保存側に残り、次の復元で戻ってくる。
+ */
+export function drawingAnnotationUids(): Set<string> {
+  const out = new Set<string>();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  for (const group of (ToolGroupManager.getAllToolGroups() ?? []) as any[]) {
+    for (const name of Object.values(CONTOUR_TOOL_NAMES)) {
+      const tool = group?.getToolInstance?.(name);
+      const uid = tool?.editData?.annotation?.annotationUID as string | undefined;
+      if (tool?.isDrawing && tool.editData?.newAnnotation && uid) out.add(uid);
+    }
+  }
+  return out;
+}
+
+/**
  * 描画中のスプラインツールを止める（ビューポートを壊す前に呼ぶ）。
  *
  * <p>描画中（続きを描く含む）にタイルが閉じられると、ツールの `_deactivateDraw` が走らず

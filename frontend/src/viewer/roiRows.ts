@@ -19,6 +19,8 @@ import { annotationRoiKind, isRoiKind, type RoiKind } from "./roiKind";
 export interface ShownSeries {
   patientKey: string;
   seriesUid: string;
+  /** 時間連結の時相なら、その番号。 */
+  phase?: { index: number; total: number };
 }
 
 export interface RoiRowEnv {
@@ -139,6 +141,11 @@ export function uniqueSeries<T extends { patientKey: string; seriesUid: string }
     seen.add(key);
     return true;
   });
+}
+
+/** そのシリーズが画面の時間連結の時相なら、その番号。単体のタイルと両方にあるときも、連結の方を返す。 */
+export function phaseOfSeries(list: ReadonlyArray<ShownSeries>, seriesUid: string | undefined): ShownSeries["phase"] {
+  return list.find((x) => x.seriesUid === seriesUid && x.phase)?.phase;
 }
 
 /**
