@@ -3621,12 +3621,12 @@ function TileGrid({
           onClose={() => setMaxSectionTarget(null)}
         />
       )}
-      {printJob && desktop()?.printRender && desktop()?.saveFile && (
+      {printJob && (
         <PrintDialog
           job={printJob}
-          renderPdf={desktop()!.printRender!}
-          saveFile={desktop()!.saveFile!}
+          host={desktop()?.printRender && desktop()?.saveFile ? { renderPrint: desktop()!.printRender!, saveFile: desktop()!.saveFile! } : null}
           onSaved={() => { setPrintJob(null); emitToast(t("print.done")); }}
+          onPrinted={() => { setPrintJob(null); emitToast(t("print.sent")); }}
           onClose={() => setPrintJob(null)}
         />
       )}
