@@ -13,10 +13,12 @@ import { Viewer3DBoneRemovalPanel, type BoneClick } from "./Viewer3DBoneRemovalP
 import { Viewer3DVolumeCutPanel } from "./Viewer3DVolumeCutPanel";
 
 vi.mock("../viewer/vtkVolumeView", () => ({ vtkImageDataFromVolume: () => null }));
-vi.mock("./scene3d", () => ({ pickSurfacePoint: () => null, surfaceTransformOf: () => null, addRoiObject: () => null, removeObject: () => undefined, getObjectLabelVolume: () => null }));
+vi.mock("./scene3d", () => ({ pickSurfacePoint: () => null, surfaceTransformOf: () => null, addRoiObject: () => null, removeObject: () => undefined, setObjectDisplayMode: () => undefined, getObjectLabelVolume: () => null }));
+// 色で出した物体の一覧（チェックボックスの状態はここから決まる）。
+const scene = vi.hoisted(() => ({ ids: new Set<string>() }));
 vi.mock("./scene3dStore", () => {
-  const none: never[] = [];
-  return { useSceneObjects: () => none, getSceneObjects: () => none };
+  const list = () => [...scene.ids].map((id) => ({ id }));
+  return { useSceneObjects: list, getSceneObjects: list };
 });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -68,6 +70,7 @@ const wait = (ms = 20) => act(() => new Promise<void>((r) => setTimeout(r, ms)))
 
 beforeEach(() => {
   clearUndo();
+  scene.ids.clear();
   localStorage.setItem("graphy.locale", "ja");
   data = ph.data.slice();
   original = ph.data.slice();
@@ -89,32 +92,34 @@ function make(opts: { usable?: "ok" | "not-ct"; budget?: number } = {}) {
     original: (i) => original[i], sourceArray: () => null, scale: () => 1, commit: () => undefined,
   });
   const shown = new Map<string, number>();
+  const samples = new Map<string, number>();
   let next = 1;
   const highlight: BoneHighlight = {
-    add: (lv) => {
+    add: (lv, _name, kind) => {
       const id = `h${next++}`;
-      shown.set(id, lv.data.reduce((s, v) => s + v, 0));
+      (kind === "sample" ? samples : shown).set(id, lv.data.reduce((s, v) => s + v, 0));
+      scene.ids.add(id);
       return id;
     },
-    remove: (id) => void shown.delete(id),
-    exists: (id) => shown.has(id),
+    remove: (id) => void (shown.delete(id), samples.delete(id), scene.ids.delete(id)),
+    exists: (id) => shown.has(id) || samples.has(id),
   };
-  const bone = new BoneRemovalController({ cut, usable: () => opts.usable ?? "ok", budgetBytes: () => opts.budget ?? 2 ** 30, highlight, highlightName: () => "h" });
-  return { cut, bone, shown };
+  const bone = new BoneRemovalController({ cut, usable: () => opts.usable ?? "ok", budgetBytes: () => opts.budget ?? 2 ** 30, highlight, highlightName: () => "h", sampleName: () => "s" });
+  return { cut, bone, shown, samples };
 }
 
-function Harness({ cut, bone }: { cut: VolumeCutController; bone: BoneRemovalController }) {
+function Harness({ cut, bone, mode }: { cut: VolumeCutController; bone: BoneRemovalController; mode: "VR" | "MIP" }) {
   const [click, setClick] = useState<BoneClick | null>(null);
   return (
     <I18nProvider>
       <Viewer3DVolumeCutPanel controller={cut} usable active={false} onToggle={() => undefined} />
       <Viewer3DBoneRemovalPanel controller={bone} modeUsable click={click} onClickMode={setClick} />
-      {click && <Viewer3DBoneClickOverlay view={view} mode="VR" controller={bone} kind={click} onDone={() => setClick(null)} />}
+      {click && <Viewer3DBoneClickOverlay view={view} mode={mode} controller={bone} kind={click} onDone={() => setClick(null)} />}
     </I18nProvider>
   );
 }
 
-const render = (c: ReturnType<typeof make>) => act(async () => root.render(<Harness cut={c.cut} bone={c.bone} />));
+const render = (c: ReturnType<typeof make>, mode: "VR" | "MIP" = "VR") => act(async () => root.render(<Harness cut={c.cut} bone={c.bone} mode={mode} />));
 const press = (id: string) => act(async () => el<HTMLButtonElement>(id)!.click());
 const pointer = (target: Element, type: string, extra: MouseEventInit = {}) =>
   act(async () => void target.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, ...extra })));
@@ -228,6 +233,47 @@ describe("骨を除く（画面）", () => {
     expect(el("viewer3d-bone-protects")!.dataset.protects).toBe("0");
   }, 60_000);
 
+  it("軟部を指定すると受け付けず理由を出す。受け付けると標本を色で出し、外せる", async () => {
+    const c = make();
+    await render(c, "MIP"); // MIP は何も無い所でも最大値の点（軟部の雑音）を拾う
+    await press("viewer3d-bone-lumen");
+    await clickAt(c, 25, 28);
+    expect(el("viewer3d-bone-message")!.dataset.key).toBe("bone.msg.lumenDim");
+    expect(el("viewer3d-bone-click")).not.toBeNull(); // 指定し直せる
+    expect(el("viewer3d-bone-stats")).toBeNull();
+    expect(el<HTMLButtonElement>("viewer3d-bone-start")!.disabled).toBe(true);
+    expect(c.samples.size).toBe(0);
+
+    await clickAt(c, 14, 4);
+    expect(el("viewer3d-bone-message")!.dataset.key).toBe("bone.msg.lumen");
+    const n = numberIn("viewer3d-bone-stats", /^標本 ([\d,]+) 個/);
+    expect([...c.samples.values()]).toEqual([n]);
+    expect(el<HTMLInputElement>("viewer3d-bone-sample")!.checked).toBe(true);
+    const at = c.bone.getState().sample!.at.map((f, a) => Math.round(f * (ph.dims[a] - 1)));
+    expect(ph.sdf.aorta[ph.index(at[0], at[1], at[2])]).toBeLessThan(0); // 直交断面の位置は血管の中
+    await press("viewer3d-bone-sample");
+    expect(c.samples.size).toBe(0);
+    await press("viewer3d-bone-sample");
+    expect([...c.samples.values()]).toEqual([n]);
+
+    // MIP のクリックで骨が除ける。同じ所をもう一度指すと、計算せずに「すでに除いています」
+    await press("viewer3d-bone-start");
+    await clickAt(c, -12, 8);
+    expect(host.querySelectorAll('[data-testid="viewer3d-bone-item"]')).toHaveLength(1);
+    const after = changed();
+    const pick = { lps: [-22.4, 0, 40] as [number, number, number], dir: [0, 0, 1] as [number, number, number] };
+    expect(original[ph.indexAt(pick.lps[0], 0, pick.lps[2])]).toBeGreaterThan(c.bone.getState().lumen!.T);
+    await act(async () => void expect(await c.bone.removeBone(pick)).toBe(0));
+    expect(el("viewer3d-bone-message")!.dataset.key).toBe("bone.msg.already");
+    expect(changed()).toBe(after);
+
+    // 受け付けられない指定をやり直すと、前の値と標本は残らない
+    await press("viewer3d-bone-lumen");
+    await clickAt(c, 25, 28);
+    expect(el("viewer3d-bone-stats")).toBeNull();
+    expect(c.samples.size).toBe(0);
+  }, 60_000);
+
   it("CT でない・メモリが足りないときは、理由を出して押せない", async () => {
     const mr = make({ usable: "not-ct" });
     await render(mr);
@@ -240,5 +286,29 @@ describe("骨を除く（画面）", () => {
     await render(small);
     expect(el("viewer3d-bone-reason")!.textContent).toMatch(/必要なメモリ \d+ MB が上限 1 MB/);
     expect(el<HTMLButtonElement>("viewer3d-bone-lumen")!.disabled).toBe(true);
+  });
+});
+
+describe("血管の指定の内側の探し方", () => {
+  it("拾った点より暗い所は、より一様でも起点にしない（奥の軟部から標本を採らない）", async () => {
+    // 手前の縁（z=7・260 HU）→ 内腔の層（z=8〜13・500 HU・雑音大）→ 奥の軟部（40 HU・雑音小）を +z に見る。
+    const dims: [number, number, number] = [64, 64, 24];
+    let seed = 1;
+    const noise = () => ((seed = (seed * 48271) % 2147483647) / 2147483647 - 0.5) * Math.sqrt(12);
+    const volume = Float32Array.from({ length: 64 * 64 * 24 }, (_, i) => {
+      const z = Math.floor(i / 4096);
+      if (z >= 8 && z <= 13) return 500 + 30 * noise();
+      return z === 7 ? 260 : 40 + 15 * noise();
+    });
+    let shown = volume.slice();
+    const cut = new VolumeCutController({
+      geom: { dims, spacing: [1, 1, 0.5], origin: [0, 0, 0], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] }, voxelMm3: 0.5,
+      getData: () => shown as never, setData: (d) => (shown = d as never),
+      original: (i) => volume[i], sourceArray: () => null, scale: () => 1, commit: () => undefined,
+    });
+    const highlight: BoneHighlight = { add: () => null, remove: () => undefined, exists: () => false };
+    const bone = new BoneRemovalController({ cut, usable: () => "ok", budgetBytes: () => 2 ** 30, highlight, highlightName: () => "h", sampleName: () => "s" });
+    expect(await bone.setLumen({ lps: [32, 32, 3.5], dir: [0, 0, 1] })).toBe(true);
+    expect(Math.abs(bone.getState().lumen!.mean - 500)).toBeLessThan(5);
   });
 });

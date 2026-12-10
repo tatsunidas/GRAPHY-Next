@@ -92,7 +92,7 @@ import { fetchLutData } from "../api";
 import { createVolumeCut, cutVolumeByRoi, useVolumeCutState, Viewer3DVolumeCutPanel, volumeCuttable } from "./Viewer3DVolumeCutPanel";
 import type { VolumeCutController } from "./volumeCutController";
 import { isBoneOp } from "./volumeCutSet";
-import { createBoneRemoval, Viewer3DBoneRemovalPanel, type BoneClick } from "./Viewer3DBoneRemovalPanel";
+import { createBoneRemoval, useBoneRemovalState, Viewer3DBoneRemovalPanel, type BoneClick } from "./Viewer3DBoneRemovalPanel";
 import { Viewer3DBoneClickOverlay } from "./Viewer3DBoneClickOverlay";
 import type { BoneRemovalController } from "./boneRemovalController";
 import { executeVolumeCutCommand } from "./volumeCutCommands";
@@ -774,6 +774,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           ctl,
           () => (modality !== "CT" ? "not-ct" : calScaleRef.current !== 1 ? "calibrated" : "ok"),
           () => t("bone.highlightName"),
+          () => t("bone.sampleName"),
         ),
       );
       // 背景色（環境設定）。読めなければ黒のまま。設定を変えたら開き直すと反映する（2D と同じ）。
@@ -1045,6 +1046,13 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     ro.observe(vpRef.current);
     return () => ro.disconnect();
   }, [phase]);
+
+  // 血管の指定を受け付けたら、直交断面の位置を標本の中に合わせる（直交断面に切り替えると色で見える）。
+  const sampleAt = useBoneRemovalState(boneRemoval)?.sample?.at;
+  const [ax, ay, az] = sampleAt ?? [];
+  useEffect(() => {
+    if (ax !== undefined && ay !== undefined && az !== undefined) setOrthoPos({ x: ax, y: ay, z: az });
+  }, [ax, ay, az]);
 
   // Ortho（3直交スライス）表示中は、embedded な ROI/メッシュをクリップ箱ではなく
   // 現在のスライス位置でカットするため、モード/スライス位置/幾何の変化を scene3d へ通知する。

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { VolumeGeom } from "../viewer/labelVolume";
-import { pickVolumeSurface, type Ray } from "./measure3d";
+import type { VtkRenderMode, VtkVolumeView } from "../viewer/vtkVolumeView";
+import { pickVolumeExtreme, pickVolumeSurface, type Ray } from "./measure3d";
 import { pickVisibleDepth, type PickModel, type VisibleClip } from "./volumePick";
-import { planesToPatient } from "./pickInView";
+import { pickPatientPoint, planesToPatient } from "./pickInView";
 
 // 1 mm ボクセル。z 方向に並ぶ層だけのボリューム（視線は +z）。
 const N = 60;
@@ -75,5 +76,44 @@ describe("pickVisibleDepth", () => {
     const m = model({ opacity: (v) => (v > 20 ? 0.5 : 0) });
     expect(pick(stepped, m)!).toBeLessThan(2);
     expect(pick(stepped, { ...m, gradient: { min: 0, max: 100 } })!).toBeGreaterThan(28);
+  });
+});
+
+describe("投影表示のピック", () => {
+  // z=20 に弱い血管、z=40 に骨、z=50 に空気。手前は軟部。
+  const layers = volume((z) => (z === 20 ? 500 : z === 40 ? 900 : z === 50 ? -1000 : 40));
+  const depth = (extreme: "max" | "min", clip?: VisibleClip) => pickVolumeExtreme(ray, layers, geom, extreme, clip)?.[2] ?? null;
+
+  it("MIP は最大値、MinIP は最小値の点を拾う", () => {
+    expect(depth("max")!).toBeCloseTo(40, 0);
+    expect(depth("min")!).toBeCloseTo(50, 0);
+  });
+
+  it("クリップの内側だけを見る。レイが外れれば null", () => {
+    expect(depth("max", { extent: [0, 3, 0, 3, 0, 30] })!).toBeCloseTo(20, 0);
+    expect(pickVolumeExtreme({ origin: [100, 100, -10], dir: [0, 0, 1] }, layers, geom, "max")).toBeNull();
+  });
+
+  it("画面の表示モードで拾い方が変わる（VR は今までどおり見えている深さ）", () => {
+    const view = {
+      getSceneParts: () => ({
+        renderer: {},
+        imageData: {
+          getDimensions: () => geom.dims,
+          getSpacing: () => geom.spacing,
+          getOrigin: () => geom.origin,
+          getDirection: () => geom.direction,
+          getPointData: () => ({ getScalars: () => ({ getData: () => layers, getRange: () => [-1000, 900] }) }),
+        },
+      }),
+      getPickState: () => ({ model: model({ opacity: (v) => (v >= 400 ? 1 : 0) }), clipExtent: [0, 3, 0, 3, 0, N - 1] }),
+      getClipPlanes: () => [],
+      getLut256: () => new Uint8Array(1024).fill(255),
+    } as unknown as VtkVolumeView;
+    const z = (mode: VtkRenderMode) => (pickPatientPoint(view, ray, mode) as number[])[2];
+    expect(z("MIP")).toBeCloseTo(40, 0);
+    expect(z("MINIP")).toBeCloseTo(50, 0);
+    expect(z("VR")).toBeCloseTo(19.5, 0);
+    expect(z("SLAB")).toBeLessThan(1);
   });
 });

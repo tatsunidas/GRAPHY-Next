@@ -2,7 +2,8 @@
  * 3D ビューアの「骨を除く（CT）」の実アプリ検査。
  *
  * 合成の造影 CT（scripts/make-bone-cta-phantom.py。患者情報なし・UID は毎回新しい・真値は別ファイル）を開き、
- * 画面をクリックして、血管 → 骨 → 一覧・比べる・1 件戻す・すべて戻す・Ctrl+Z・色の表示・直交断面・平滑化・血管を守る、を通す。
+ * 画面をクリックして、軟部を指定して拒否される → 血管 → 標本の色 → 骨 → 一覧・比べる・1 件戻す・すべて戻す・Ctrl+Z・
+ * 色の表示・直交断面・平滑化・MIP のクリック・血管を守る、を通す。
  * 判定は描画中の配列を真値のラベル・検査内の式と突き合わせる（本体の関数は使わない）。画面の数値は文の中のその位置から読む。
  *
  * 実行:  cd automator && GRAPHY_AUTOMATOR_HTTP_PORT=19680 GRAPHY_AUTOMATOR_SCP_PORT=19681 GRAPHY_AUTOMATOR_VITE_PORT=19683 \
@@ -93,6 +94,13 @@ globalThis.__bone = {
   regionChanged: (name) => { const d = __bone.vol().data, a = __bone.saved[name]; let n = 0; for (let i = 0; i < d.length; i++) if (__bone.region[i] && d[i] !== a[i]) n++; return n; },
   /** 値が mean ± 3sd に入る画素数（T の独立計算に使う）。 */
   countIn: (name, lo, hi) => { const a = __bone.saved[name]; let n = 0; for (let i = 0; i < a.length; i++) if (a[i] >= lo && a[i] <= hi) n++; return n; },
+  /** 画面の中の緑（血管の標本の色）の画素数。 */
+  green: () => {
+    let best = null; for (const c of document.querySelectorAll("canvas")) if (!best || c.width * c.height > best.width * best.height) best = c;
+    window.__graphyDebug.applyViewer3dCamera({ direction: [0, 1, 0], up: [0, 0, 1], focalPoint: [0, 0, 0], projection: "parallel", parallelScaleMm: 42 });
+    const copy = document.createElement("canvas"); copy.width = best.width; copy.height = best.height; const g = copy.getContext("2d"); g.drawImage(best, 0, 0);
+    const d = g.getImageData(0, 0, copy.width, copy.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 1] > 60 && d[i + 1] > d[i] * 1.6 && d[i + 1] > d[i + 2] * 1.3) n++; return n;
+  },
   valueAt: (mm) => { const v = __bone.vol(), [nx, ny] = v.dims; const [i, j, k] = mm.map((x, d) => Math.round((x - v.origin[d]) / v.spacing[d])); return v.data[i + nx * (j + ny * k)]; },
   /** 正面（A から P を見る）の平行投影で、患者座標 (x, z) の 7×7 画素の明るさ。 */
   lit: (points, ps) => {
@@ -226,12 +234,19 @@ async function sharpScenario(driver: DesktopDriver, dir: string, truthDir: strin
   await v3d.evaluate("(() => { const v = __bone.vol(); __bone.saved.cache = v.cache.slice(); })()");
   check((await v3d.getByTestId("viewer3d-bone-start").isDisabled()) && (await v3d.getByTestId("viewer3d-bone-lumen").isEnabled()), "血管を指定するまで［骨をクリックして除く］は押せない");
 
-  console.log("\n[0] 参考（検査ではない）: 既定の VR（プリセットなし・DICOM の窓）のまま血管の位置をクリックした場合");
+  console.log("\n[0] 既定の VR（プリセットなし・DICOM の窓）のまま軟部をクリックする（負例）");
+  await bone(v3d, 'save("orig0")');
   await v3d.getByTestId("viewer3d-bone-lumen").click();
-  await clickAt(v3d, 14, 8);
-  console.log(`  ${await textOf(v3d, "viewer3d-bone-stats")} / ${await textOf(v3d, "viewer3d-bone-threshold")} / ${await textOf(v3d, "viewer3d-bone-message")}`);
-  await shot(v3d, "0-default-vr.png");
-  if (await v3d.getByTestId("viewer3d-bone-click").count()) await v3d.keyboard.press("Escape");
+  await clickAt(v3d, -30, -30);
+  const rejected = await textOf(v3d, "viewer3d-bone-message");
+  check((await messageKey(v3d)) === "bone.msg.lumenDim", "軟部は受け付けず、理由と値が出る", rejected);
+  check(
+    (await v3d.getByTestId("viewer3d-bone-stats").count()) === 0 && (await v3d.getByTestId("viewer3d-bone-start").isDisabled()) && (await v3d.getByTestId("viewer3d-bone-click").count()) === 1,
+    "しきい値は作らず、［骨をクリックして除く］は押せないまま。指定し直せる",
+  );
+  check((await v3d.locator('[data-testid^="scene3d-row-"]').count()) === 0 && (await bone<number>(v3d, 'diff("orig0")')) === 0, "標本の物体は出ず、画素も変わらない");
+  await shot(v3d, "0-rejected-default-vr.png");
+  await v3d.keyboard.press("Escape");
 
   console.log("\n[1] 血管 → しきい値");
   await v3d.getByTestId("viewer3d-vr-preset").selectOption("CT-AAA");
@@ -255,6 +270,19 @@ async function sharpScenario(driver: DesktopDriver, dir: string, truthDir: strin
   check(Math.abs(s.T - TRef) <= 0.05 + 0.05 + kRef * 0.05 && Math.abs(s.k - kRef) <= 0.01, "T は独立計算の μ + Φ⁻¹(1−1/N_v)·σ と表示の丸めの範囲で一致", { T: s.T, TRef: +TRef.toFixed(2), k: s.k, kRef: +kRef.toFixed(3), nv });
   check(s.expected <= 1.001, "誤って消える内腔の見込みは 1 以下", s.expected);
   check((await bone<number>(v3d, 'diff("orig")')) === 0, "血管の指定では画素が変わらない");
+  check((await v3d.locator('[data-testid^="scene3d-row-"]').count()) === 1 && (await v3d.getByTestId("viewer3d-bone-sample").isChecked()), "受け付けると、血管の標本の物体が 1 つ出る");
+  await v3d.getByTestId("viewer3d-mode-ortho").click();
+  await v3d.waitForTimeout(1500);
+  const greenOn = await bone<number>(v3d, "green()");
+  await shot(v3d, "1b-sample-ortho.png");
+  await v3d.getByTestId("viewer3d-bone-sample").uncheck();
+  await v3d.waitForTimeout(800);
+  const greenOff = await bone<number>(v3d, "green()");
+  check(greenOn > 200 && greenOff < greenOn / 20, "直交断面に標本が緑で出る。外すと消える", { greenOn, greenOff });
+  await v3d.getByTestId("viewer3d-bone-sample").check();
+  await v3d.waitForTimeout(500);
+  await v3d.getByTestId("viewer3d-mode-vr").click();
+  await v3d.waitForTimeout(1500);
 
   console.log("\n[2] 骨をクリックして除く");
   const AT = [[-14, 0], [14, -15], [-40, 0], [36, 0]]; // 椎体・大動脈・石灰化・輪の血管
@@ -335,7 +363,7 @@ async function sharpScenario(driver: DesktopDriver, dir: string, truthDir: strin
   console.log("\n[5] 除いた所を色で表示");
   t0 = Date.now();
   await v3d.getByTestId("viewer3d-bone-highlight").check();
-  await v3d.waitForFunction(() => document.querySelectorAll('[data-testid^="scene3d-row-"]').length === 1, undefined, { timeout: 120_000 });
+  await v3d.waitForFunction(() => document.querySelectorAll('[data-testid^="scene3d-row-"]').length === 2, undefined, { timeout: 120_000 });
   const secHighlight = (Date.now() - t0) / 1000;
   const litRed = await bone<number[]>(v3d, `lit(${JSON.stringify(AT)}, ${PS})`);
   check(litRed[0] > litAfter[0] + 15, "椎体の位置に色の物体が写る", { litRed, sec: secHighlight });
@@ -345,12 +373,12 @@ async function sharpScenario(driver: DesktopDriver, dir: string, truthDir: strin
   await v3d.evaluate("document.activeElement && document.activeElement.blur()");
   await v3d.keyboard.press("Control+z");
   await v3d.waitForTimeout(800);
-  check((await items(v3d)).length === 1 && (await v3d.locator('[data-testid^="scene3d-row-"]').count()) === 1, "色の表示は履歴に積まれず、Ctrl+Z は除去を戻して色の表示も追従する");
+  check((await items(v3d)).length === 1 && (await v3d.locator('[data-testid^="scene3d-row-"]').count()) === 2, "色の表示は履歴に積まれず、Ctrl+Z は除去を戻して色の表示も追従する");
   await v3d.keyboard.press("Control+y");
   await v3d.waitForTimeout(800);
   await v3d.getByTestId("viewer3d-bone-highlight").uncheck();
   await v3d.waitForTimeout(500);
-  check((await v3d.locator('[data-testid^="scene3d-row-"]').count()) === 0 && (await bone<number>(v3d, 'diff("two")')) === 0, "外すと物体が消える");
+  check((await v3d.locator('[data-testid^="scene3d-row-"]').count()) === 1 && (await bone<number>(v3d, 'diff("two")')) === 0, "外すと除いた所の物体が消える（残るのは血管の標本）");
 
   console.log("\n[6] 直交断面と平滑化");
   await v3d.getByTestId("viewer3d-mode-ortho").click();
@@ -386,6 +414,23 @@ async function sharpScenario(driver: DesktopDriver, dir: string, truthDir: strin
   check((await bone<number>(v3d, 'diff("two")')) === 0 && (await items(v3d)).length === 2, "Ctrl+Z で 2 件に戻る（1 手）");
   await v3d.getByTestId("viewer3d-bone-restore-all").click();
   await v3d.waitForTimeout(500);
+
+  console.log("\n[7b] MIP のクリックで骨を除く");
+  await v3d.getByTestId("viewer3d-mode-mip").click();
+  await v3d.waitForTimeout(1500);
+  await shot(v3d, "7b-mip-before.png");
+  await v3d.getByTestId("viewer3d-bone-start").click();
+  await clickAt(v3d, -14, 0);
+  const lm = await items(v3d);
+  const vm = await bone<{ total: number; changed: number }>(v3d, `inLabel(${BIT.vertebra}, "orig")`);
+  check(lm.length === 1 && vm.changed / vm.total >= 0.995, "MIP で椎体をクリックすると除ける", { items: lm, fraction: +(vm.changed / vm.total).toFixed(4), message: await textOf(v3d, "viewer3d-bone-message") });
+  await shot(v3d, "7b-mip-removed.png");
+  await v3d.keyboard.press("Escape");
+  await v3d.getByTestId("viewer3d-bone-restore-all").click();
+  await v3d.waitForTimeout(500);
+  check((await bone<number>(v3d, 'diff("orig")')) === 0, "（前提）全部戻した");
+  await v3d.getByTestId("viewer3d-mode-vr").click();
+  await v3d.waitForTimeout(1500);
 
   console.log("\n[8] 投げ縄と重なる除去を 1 件戻すと、投げ縄の分は残る");
   await v3d.evaluate(`window.__graphyDebug.applyViewer3dCamera({ direction: [0, 1, 0], up: [0, 0, 1], focalPoint: [0, 0, 0], projection: "parallel", parallelScaleMm: ${PS} })`);

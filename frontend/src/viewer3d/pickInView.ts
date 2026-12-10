@@ -5,7 +5,7 @@
 /** 画面のレイから患者座標の点を拾う（目印と 3D 計測で共用）。 */
 import { geomFromImageData } from "../viewer/labelVolume";
 import type { VtkRenderMode, VtkVolumeView } from "../viewer/vtkVolumeView";
-import { pickVolumeSurface, type Ray } from "./measure3d";
+import { pickVolumeExtreme, pickVolumeSurface, type Ray } from "./measure3d";
 import { rayToPatient, rigidInverse, type Transform } from "./pointPick";
 import { pickSurfacePoint, surfaceTransformOf } from "./scene3d";
 import { makeActorTransform } from "./volumeCut";
@@ -42,9 +42,9 @@ export function planesToPatient(planes: readonly ClipPlane[], forward: Transform
  * 物体の表面があればそれを、無ければボリュームを拾う。戻り値は患者座標。
  * `"rotated"` は、回転の後に足した物体に当たった（ボリュームと向きが合っていない）。
  */
-export function pickPatientPoint(view: VtkVolumeView, worldRay: Ray, mode: VtkRenderMode, ignoreObjectId?: string | null): V3 | "rotated" | null {
+export function pickPatientPoint(view: VtkVolumeView, worldRay: Ray, mode: VtkRenderMode, ignoreObjectIds: readonly (string | null)[] = []): V3 | "rotated" | null {
   const forward = volumeTransformOf(view);
-  const surface = pickSurfacePoint(worldRay, ignoreObjectId);
+  const surface = pickSurfacePoint(worldRay, ignoreObjectIds);
   if (surface) {
     const own = surfaceTransformOf(surface.objectId);
     return sameTransform(own, forward) ? rigidInverse(own)(surface.point) : "rotated";
@@ -59,10 +59,10 @@ export function pickPatientPoint(view: VtkVolumeView, worldRay: Ray, mode: VtkRe
     const ray = rayToPatient(worldRay, forward);
     const state = view.getPickState();
     const clip = { extent: state.clipExtent, planes: planesToPatient(view.getClipPlanes(), forward) };
-    // 合成表示は見えている深さを、投影・断面の表示は従来どおり最初の不透明な点を拾う
-    return mode === "VR"
-      ? pickVisibleDepth(ray, data, geom, range, state.model, clip)
-      : pickVolumeSurface(ray, data, geom, range, view.getLut256(), 0.15, clip);
+    // 合成表示は見えている深さ、MIP・MinIP は画面に出ている最大値・最小値の点、断面の表示は最初の不透明な点を拾う
+    if (mode === "VR") return pickVisibleDepth(ray, data, geom, range, state.model, clip);
+    if (mode === "MIP" || mode === "MINIP") return pickVolumeExtreme(ray, data, geom, mode === "MIP" ? "max" : "min", clip);
+    return pickVolumeSurface(ray, data, geom, range, view.getLut256(), 0.15, clip);
   } catch {
     return null;
   }
