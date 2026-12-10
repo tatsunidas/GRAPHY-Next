@@ -3290,11 +3290,9 @@ function TileGrid({
         style={{
           display: "grid",
           gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-          // 行数指定時は可視領域を rows 等分（各セルが高さの 1/rows）。溢れた分は
-          // 200px 下限の追加行にこぼれてスクロールする。行自動なら従来通り最小 360px。
-          ...(rows > 0
-            ? { gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`, gridAutoRows: "minmax(200px, 1fr)" }
-            : { gridAutoRows: "minmax(360px, 1fr)" }),
+          // 行数指定時は全ての行を可視領域の 1/rows にし、溢れた行はスクロールする。行自動なら最小 360px。
+          // 行の高さに fr を使うと、溢れた行まで含めて可視領域を分け合い、画像の高さが無くなる。
+          gridAutoRows: rows > 0 ? `calc((100% - ${8 * (rows - 1)}px) / ${rows})` : "minmax(360px, 1fr)",
           gap: 8,
           padding: 8,
           flex: 1,
