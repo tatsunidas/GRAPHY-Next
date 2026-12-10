@@ -8,6 +8,7 @@
  * 楕円/円はポリゴン近似、矩形は 4 隅、フリーハンドは polyline をそのまま使う。
  * 線 ROI は OPEN_PLANAR、点 ROI は POINT（MARKER）で書く。計測（Length/Angle/Probe 等）は書き出さない。設計 `fw/dicom-seg-rtstruct-design.md` S2。
  */
+import { homeImageIdOf } from "./phaseRoi";
 import { cache, metaData } from "@cornerstonejs/core";
 import { annotation as csAnnotation, segmentation as csSeg } from "@cornerstonejs/tools";
 import { traceMaskContours, type Pt } from "./maskContour";
@@ -180,7 +181,7 @@ export async function exportRoisAsRtStruct(uids: string[], masks: RtStructMaskRe
 
   for (const uid of uids) {
     const ann = (csAnnotation.state as AnyObj).getAnnotation?.(uid) as AnyObj | undefined;
-    const refId = ann?.metadata?.referencedImageId as string | undefined;
+    const refId = homeImageIdOf(ann);
     if (!ann || !refId) continue;
     const tool = String(ann.metadata?.toolName ?? "");
     // 計測（Length/Angle/Probe 等）は書き出さない。ROI は面→CLOSED_PLANAR・線→OPEN_PLANAR・点→POINT。

@@ -17,6 +17,7 @@
  * 画素座標へ落として保存すると往復で丸め誤差が入り、計測値が変わってしまう
  * （`fw/cornerstone-3d-geometry-caveat.md` と同じ「確定値は 1 つの幾何で完結させる」方針）。
  */
+import { homeImageIdOf } from "./phaseRoi";
 import type { DimScope, RoiScope } from "./roiMaskStore";
 import { isContourTool } from "./roiContourTools";
 import { ARROW_ONLY_MARK, roiKindOf } from "./roiKind";
@@ -252,7 +253,8 @@ export function rescaleRoiToSpacing(roi: SavedRoi, current: [number, number] | n
 export function toSavedRoi(ann: AnnotationLike, ctx: RoiSaveContext): SavedRoi | null {
   const roiUid = ann.annotationUID;
   const tool = ann.metadata?.toolName;
-  const refId = ann.metadata?.referencedImageId;
+  // 時間連結で別の時相へ載せ替えて表示中の ROI は、元の画像に保存する。
+  const refId = homeImageIdOf(ann);
   if (!roiUid || !tool || !refId) return null;
   const sop = ctx.sopOf(refId);
   if (!sop) return null;

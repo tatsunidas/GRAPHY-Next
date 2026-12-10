@@ -11,6 +11,7 @@
  * `worldToImageCoords` が返す値はすでにこの規約なので、半画素を足さない（`roiRead.roiPointsPx` が
  * 幾何の無いシリーズの換算も同じ規約に揃える）。
  */
+import { homeImageIdOf } from "./phaseRoi";
 import { metaData } from "@cornerstonejs/core";
 import { annotation as csAnnotation } from "@cornerstonejs/tools";
 import { tOutsideReact } from "../i18n/i18n";
@@ -199,7 +200,7 @@ export async function exportRoisAsGsps(uids: string[]): Promise<GspsExportOutcom
 
   for (const uid of uids) {
     const ann = (csAnnotation.state as AnyObj).getAnnotation?.(uid) as AnyObj | undefined;
-    const refId = ann?.metadata?.referencedImageId as string | undefined;
+    const refId = homeImageIdOf(ann);
     if (!ann || !refId) { skipped++; continue; }
     const sop = sopOf(refId);
     const gsm = (metaData.get("generalSeriesModule", refId) as AnyObj) ?? {};

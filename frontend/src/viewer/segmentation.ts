@@ -17,6 +17,7 @@
  */
 import { cache, imageLoader } from "@cornerstonejs/core";
 import { segmentation as csSeg, Enums as csToolsEnums } from "@cornerstonejs/tools";
+import { scopeBaseOf } from "./phaseRoi";
 import { getViewerContext } from "./viewerContext";
 import {
   setRoiMaskMeta,
@@ -151,7 +152,7 @@ function createStackSeg(viewportId: string, sourceImageIds: string[], stackKey: 
   const defaultName = getRoiDefaultName() || tOutsideReact("roi.defaultName", { n: nextDefaultRoiNumber(existing) });
   const meta: Parameters<typeof setRoiMaskMeta>[1] = { segments: [1], label: defaultName, segmentLabels: { "1": defaultName } };
   if (ctx) {
-    const sc = { studyUid: ctx.studyUid, seriesUid: ctx.seriesUid, z: "all" as const, c: ctx.c, t: ctx.t };
+    const sc = { ...scopeBaseOf(ctx), z: "all" as const, c: ctx.c };
     Object.assign(meta, { patientKey: ctx.patientKey, seriesLabel: ctx.seriesLabel, scope: sc, origin: sc });
   }
   setRoiMaskMeta(segmentationId, meta);

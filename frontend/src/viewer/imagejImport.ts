@@ -13,6 +13,7 @@
  */
 import { getRenderingEngines, utilities as csUtils } from "@cornerstonejs/core";
 import { annotation as csAnnotation, utilities as csToolsUtil } from "@cornerstonejs/tools";
+import { scopeBaseOf } from "./phaseRoi";
 import { getViewerContext } from "./viewerContext";
 import { setRoiMaskMeta } from "./roiMaskStore";
 import type { ImageJRoiDto } from "../api";
@@ -152,7 +153,7 @@ export function importImageJDtos(dtos: ImageJRoiDto[]): number {
     }
     // マネージャ表示・scope 用メタ。
     if (ctx) {
-      const scope = { studyUid: ctx.studyUid, seriesUid: ctx.seriesUid, z: zIdx, c: ctx.c, t: ctx.t };
+      const scope = { ...scopeBaseOf(ctx), z: zIdx, c: ctx.c };
       setRoiMaskMeta(annotationUID, {
         patientKey: ctx.patientKey,
         seriesLabel: ctx.seriesLabel,

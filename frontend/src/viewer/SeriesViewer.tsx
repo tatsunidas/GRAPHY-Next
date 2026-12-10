@@ -1604,6 +1604,9 @@ export function SeriesViewer({
       patientKey: patientKey ?? "", studyUid, seriesUid, seriesLabel: seriesLabel ?? "", c: cc, t: tc,
       cCount: layout.nC, tCount: layout.nT, ...(layout.tLabels?.[tc] ? { tLabel: layout.tLabels[tc] } : {}),
       ...(concat ? { sourceAt: (zi: number, ti: number) => concatSourceAt(concat, zi, ti) } : {}),
+      ...(concat?.axis === "t"
+        ? { phases: { seriesUids: concat.cells.map((cell) => cell.series), current: tc, stack: (ci: number, ti: number) => layout.zStack(ci, ti) } }
+        : {}),
     }),
     [patientKey, studyUid, seriesUid, seriesLabel, cc, tc, concat, layout],
   );
