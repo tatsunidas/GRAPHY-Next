@@ -79,7 +79,7 @@ function edt1d(f: Float64Array, p: Float64Array, n: number, d: Float64Array, v: 
 }
 
 /** 余白つきの作業域。px/py/pz は各軸の格子点の位置。 */
-interface Grid {
+export interface Grid {
   data: Uint8Array;
   nx: number;
   ny: number;
@@ -90,7 +90,7 @@ interface Grid {
 }
 
 /** `seed` の値を持つ点までの二乗距離。 */
-function squaredDistance(g: Grid, seed: 0 | 1): Float64Array {
+export function squaredDistance(g: Grid, seed: 0 | 1): Float64Array {
   const { nx, ny, nz } = g;
   const out = new Float64Array(g.data.length);
   for (let i = 0; i < out.length; i++) out[i] = g.data[i] === seed ? 0 : INF;
