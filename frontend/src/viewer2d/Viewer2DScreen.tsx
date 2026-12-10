@@ -109,6 +109,8 @@ import { composeTileWithAnnotations, cropDataUrl, cropRect, downscaleDataUrl, ro
 import { askCopyWithRoi, CopyImageAskHost } from "./CopyImageAsk";
 import { SaveScDialog } from "./SaveScDialog";
 import { captureTileSnapshot, type TileSnapshot } from "../viewer/screenCaptureCompose";
+import { PrintDialog, type PrintJob } from "../print/PrintDialog";
+import { fmtPN } from "../viewer/overlayText";
 import { postScreenCapture, screenCaptureDestination, screenCaptureMeta } from "./screenCaptureSave";
 import { classifySeriesRenderability, isVideoInstance } from "../viewer/seriesRenderable";
 import { subscribeFocusedTile } from "../viewer/focusedTile";
@@ -184,6 +186,7 @@ import { OpenRangeDialog } from "./OpenRangeDialog";
 import { OpenConcatDialog, seriesShortLabel, type ConcatPick } from "./OpenConcatDialog";
 import { LEFT_PANEL_OPEN_KEY, parseLeftPanelOpen, tileListLabel } from "./leftPanel";
 import { concatTileId, tileIdFor, type ConcatOpened, type ZRange } from "../viewer/virtualLayout";
+import { phaseLaunchContext } from "../viewer/temporalConcat";
 import { concatFailureMessage, resolveConcatStack } from "../viewer/concatVolume";
 import { desktop } from "../desktopBridge";
 import { studyUidsOfTiles, useStudyInUse } from "../retention/useStudyInUse";
@@ -1866,6 +1869,26 @@ function TileGrid({
     if (!snapshot) return { ok: false, key: "saveSc.captureFailed", reason: "sc-capture" };
     return { ok: true, tile, ref, snapshot };
   };
+  const [printJob, setPrintJob] = useState<PrintJob | null>(null);
+  // 印刷の対象（画面の割り付け。単独表示中はその 1 枚）を、いまの見えのまま撮る。
+  const preparePrint = (): PrintJob | null => {
+    const shown = soloTileId ? patient.tiles.filter((tl) => tl.id === soloTileId) : patient.tiles;
+    if (shown.length === 0) return null;
+    const printCols = soloTileId ? 1 : cols;
+    const target = soloTileId ?? resolveRoiEditTarget();
+    return {
+      tiles: shown.map((tl) => ({
+        id: tl.id,
+        caption: [formatDicomDate(tl.study.studyDate ?? ""), tl.series.modality, tl.series.seriesDescription].filter(Boolean).join("  "),
+        // 全患者を並べる表示では枠の患者情報が空なので、タイルの検査から取る。
+        patient: [fmtPN(tl.study.patientName ?? "") || t("print.noName"), tl.study.patientId ? `ID: ${tl.study.patientId}` : ""].filter(Boolean).join("　"),
+        snapshot: isVirtualTile(tl) || tl.instances.some(isVideoInstance) ? null : snapshotTile(tl.id, tl.series.modality),
+      })),
+      rows: soloTileId ? 1 : rows > 0 ? rows : Math.max(1, Math.ceil(shown.length / printCols)),
+      cols: printCols,
+      currentId: shown.some((tl) => tl.id === target) ? target : null,
+    };
+  };
   // 外部 AI クライアントが依頼した画素置換の窓。
   const [mcpReplace, setMcpReplace] = useState<(MaskReplaceRequest & { onResult: (r: MaskReplaceReply) => void }) | null>(null);
   // プラグインの派生シリーズ保存の確認（H4b）。保存は同意が取れてから実行する。
@@ -2686,9 +2709,14 @@ function TileGrid({
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.viewer3d")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { if (tile.concat.axis === "t") { notify(t("series.concat.timeWindowDisabled")); return; } void openConcatWindow(tile.concat, mode, "viewer3d", { c: 0, t: 0 }, t, notify); return; }
         const dims = tileDimsRef.current.get(tile.id);
-        const suv = getSuv(tile.series.seriesInstanceUid);
+        if (tile.concat && tile.concat.axis !== "t") { void openConcatWindow(tile.concat, mode, "viewer3d", { c: 0, t: 0 }, t, notify); return; }
+        // 時間連結は、表示中の時相の元シリーズをふつうのシリーズとして開く。
+        const ph = tile.concat ? phaseLaunchContext(tile.concat, dims?.t ?? 0) : null;
+        if (tile.concat && !ph) { notify(t("series.concat.phaseUnavailable")); return; }
+        const study = ph?.study ?? tile.study;
+        const series = ph?.series ?? tile.series;
+        const suv = getSuv(series.seriesInstanceUid);
         const cal = suv ? { scale: suv.scale, unit: suv.unit, type: suv.type } : undefined;
         // 2D で利用者が窓を調整していれば、3D の初期窓に使う（タグと同じなら渡さない。校正値の空間へ換算して渡す）。
         const ws = queryViewerCommand(tile.id, (c) => c.getWindowState());
@@ -2699,7 +2727,7 @@ function TileGrid({
               suv?.scale ?? 1,
             )
           : undefined;
-        const ctx = { study: tile.study, series: tile.series, c: dims?.c ?? 0, t: dims?.t ?? 0, range: tile.range, cal, calOrigin: "launch", win, ts: Date.now() };
+        const ctx = { study, series, c: dims?.c ?? 0, t: ph ? 0 : dims?.t ?? 0, range: tile.range, cal, calOrigin: "launch", win, phase: ph?.phase, ts: Date.now() };
         localStorage.setItem("graphy-viewer3d-ctx", JSON.stringify(ctx));
         const d = desktop();
         if (d?.openViewer) void d.openViewer("viewer3d");
@@ -2711,8 +2739,13 @@ function TileGrid({
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.mpr")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { if (tile.concat.axis === "t") { notify(t("series.concat.timeWindowDisabled")); return; } void openConcatWindow(tile.concat, mode, "mpr", {}, t, notify); return; }
-        const ctx = { study: tile.study, series: tile.series, range: tile.range, ts: Date.now() };
+        if (tile.concat && tile.concat.axis !== "t") { void openConcatWindow(tile.concat, mode, "mpr", {}, t, notify); return; }
+        const dims = tileDimsRef.current.get(tile.id);
+        const ph = tile.concat ? phaseLaunchContext(tile.concat, dims?.t ?? 0) : null;
+        if (tile.concat && !ph) { notify(t("series.concat.phaseUnavailable")); return; }
+        const ctx = ph
+          ? { study: ph.study, series: ph.series, c: dims?.c ?? 0, phase: ph.phase, ts: Date.now() }
+          : { study: tile.study, series: tile.series, range: tile.range, ts: Date.now() };
         localStorage.setItem("graphy-mpr-ctx", JSON.stringify(ctx));
         const d = desktop();
         if (d?.openViewer) void d.openViewer("mpr");
@@ -2724,8 +2757,13 @@ function TileGrid({
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.slicer")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { if (tile.concat.axis === "t") { notify(t("series.concat.timeWindowDisabled")); return; } void openConcatWindow(tile.concat, mode, "slicer", { c: 0, t: 0 }, t, notify); return; }
-        const ctx = { study: tile.study, series: tile.series, range: tile.range, ts: Date.now() };
+        if (tile.concat && tile.concat.axis !== "t") { void openConcatWindow(tile.concat, mode, "slicer", { c: 0, t: 0 }, t, notify); return; }
+        const dims = tileDimsRef.current.get(tile.id);
+        const ph = tile.concat ? phaseLaunchContext(tile.concat, dims?.t ?? 0) : null;
+        if (tile.concat && !ph) { notify(t("series.concat.phaseUnavailable")); return; }
+        const ctx = ph
+          ? { study: ph.study, series: ph.series, c: dims?.c ?? 0, t: 0, phase: ph.phase, ts: Date.now() }
+          : { study: tile.study, series: tile.series, range: tile.range, ts: Date.now() };
         localStorage.setItem("graphy-slicer-ctx", JSON.stringify(ctx));
         const d = desktop();
         if (d?.openViewer) void d.openViewer("slicer");
@@ -2917,6 +2955,11 @@ function TileGrid({
       // キー画像: 対象（選択→無ければ先頭）タイルの表示中の画像を、スタディの下書きレポートへ登録／解除する。
       // 宛先は ROI の貼り付けと同じ規則（選択が 1 つ／タイルが 1 つ／最後に触ったタイル）。`resolveTargets()[0]` だと、
       // 選択なしのとき全タイルの先頭＝常に 1 枚目のタイルに効いてしまい、2 枚目以降のシリーズに登録できない。
+      print: () => {
+        const job = preparePrint();
+        if (job) setPrintJob(job);
+        else notify(t("print.noTile"));
+      },
       saveScreenCapture: () => {
         const r = prepareSaveSc();
         if (r.ok) setSaveSc({ tile: r.tile, ref: r.ref, snapshot: r.snapshot });
@@ -3578,6 +3621,15 @@ function TileGrid({
           studyUid={maxSectionTarget.study.studyInstanceUid}
           seriesUid={maxSectionTarget.series.seriesInstanceUid}
           onClose={() => setMaxSectionTarget(null)}
+        />
+      )}
+      {printJob && desktop()?.printRender && desktop()?.saveFile && (
+        <PrintDialog
+          job={printJob}
+          renderPdf={desktop()!.printRender!}
+          saveFile={desktop()!.saveFile!}
+          onSaved={() => { setPrintJob(null); emitToast(t("print.done")); }}
+          onClose={() => setPrintJob(null)}
         />
       )}
       {saveSc && (

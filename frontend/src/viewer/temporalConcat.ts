@@ -16,7 +16,7 @@ import type { SeriesLayoutDto, TagDumpRow } from "../api";
 import { gridMismatch, type GridMismatch } from "./filterLayers";
 import { DEFAULT_AXES, type SeriesLayout } from "./seriesLayout";
 import { checkStitchBasis, type StitchViolation } from "./volumeStitch";
-import { positionsMm, type ConcatCell, type ConcatPart } from "./virtualLayout";
+import { positionsMm, type ConcatCell, type ConcatOpened, type ConcatPart } from "./virtualLayout";
 
 export type TemporalViolation =
   | StitchViolation
@@ -226,4 +226,46 @@ export function orderPhases(keys: readonly PhaseKey[]): { order: number[]; sourc
   const num = sorted(keys.map((k) => (typeof k.seriesNumber === "number" && Number.isFinite(k.seriesNumber) ? k.seriesNumber : null)));
   if (num) return { order: num, source: "seriesNumber" };
   return { order: picked, source: "picked" };
+}
+
+// ---- MPR・3D・Slicer は「表示中の時相の元シリーズ」をふつうのシリーズとして開く ----
+
+/** 起動する窓に渡す時相の情報（見出しの表示と、開いたままの窓を読み直すかの判定に使う）。 */
+export interface PhaseInfo {
+  /** 0 始まり。 */
+  index: number;
+  total: number;
+  /** 時相の名前（連結したシリーズ名）。 */
+  label: string;
+}
+
+/** 時間連結の t 番目の時相の、元のスタディ・シリーズ。範囲外は null（黙って別の時相を開かない）。 */
+export function phaseLaunchContext(
+  opened: Pick<ConcatOpened, "parts" | "labels">,
+  t: number,
+): { study: ConcatOpened["parts"][number]["study"]; series: ConcatOpened["parts"][number]["series"]; phase: PhaseInfo } | null {
+  const part = Number.isInteger(t) ? opened.parts[t] : undefined;
+  if (!part) return null;
+  return { study: part.study, series: part.series, phase: { index: t, total: opened.parts.length, label: opened.labels[t] ?? "" } };
+}
+
+/** MPR・Slicer の起動情報のうち、読み直しの判定に要る部分。 */
+export interface PhaseCtxLike {
+  series?: { seriesInstanceUid: string };
+  c?: number;
+  phase?: PhaseInfo;
+}
+
+/**
+ * 開いたままの窓を読み直すか。**時相の起動（`phase` あり）が来て、いま読んでいる内容と違うとき**だけ。
+ * ふつうのシリーズの起動（`phase` なし）では読み直さない（以前の動きのまま）。
+ */
+export function phaseReloadNeeded(loaded: PhaseCtxLike | null, next: PhaseCtxLike | null): boolean {
+  if (!loaded || !next?.phase) return false;
+  return (
+    next.series?.seriesInstanceUid !== loaded.series?.seriesInstanceUid ||
+    (next.c ?? 0) !== (loaded.c ?? 0) ||
+    next.phase.index !== loaded.phase?.index ||
+    next.phase.total !== loaded.phase?.total
+  );
 }

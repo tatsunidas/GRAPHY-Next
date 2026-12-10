@@ -34,6 +34,7 @@ import {
 import { confirmVolumeMemory } from "../viewer/volumeMemoryGuard";
 import { rangedStackIds } from "../viewer/rangedStack";
 import type { ZRange } from "../viewer/virtualLayout";
+import type { PhaseInfo } from "../viewer/temporalConcat";
 import { MIN_SLAB_MM, finestVoxelMm, tooFineForVolumeRendering } from "../viewer/volumeScale";
 import { useDeviceClass } from "../mobile/useDeviceClass";
 import { imageIdForInstance, imageIdForCell } from "../viewer/imageId";
@@ -125,6 +126,8 @@ import { buildConcatResampledVolume, ConcatResampleError, concatResampleErrorMes
 import { concatTileId, type ConcatOpened } from "../viewer/virtualLayout";
 
 interface Viewer3DContext {
+  /** 時間連結タイルの時相の元シリーズとして起動したとき。 */
+  phase?: PhaseInfo;
   study: Study;
   series?: Series;
   /** 起動元 2D Viewer タイルで表示中だったチャンネルインデックス（無ければ 0）。 */
@@ -551,7 +554,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       }
       // 面内の格子が違う連結: 元のスライスを並べず、共通の格子へ再サンプルしたメモリ内ボリュームにする。
       const rs = cc?.ok && cc.kind === "resample" ? cc : null;
-      setTitle(ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid);
+      const baseTitle = ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid;
+      setTitle(ctx.phase ? `${baseTitle}${t("series.concat.phaseTitle", { n: ctx.phase.index + 1, total: ctx.phase.total, label: ctx.phase.label })}` : baseTitle);
       modalityRef.current = series.modality;
       seriesRef.current = ctx.concat ? null : {
         studyUid: ctx.study.studyInstanceUid,

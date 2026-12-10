@@ -316,6 +316,8 @@ export interface ViewerActions {
   toggleKeyImage(): void;
   /** 対象タイルの表示中の画像を Secondary Capture として保存するダイアログを開く。 */
   saveScreenCapture(): void;
+  /** 画面の割り付けを紙の大きさに組んで PDF にする窓を開く。 */
+  print(): void;
   /** 対象タイルのシリーズ内で次（1）・前（-1）のキー画像へ移す。 */
   goKeyImage(dir: 1 | -1): void;
   /** 対象タイルの画像をクリップボードへコピーする（ROI・文字の重ね描きは含まない）。 */

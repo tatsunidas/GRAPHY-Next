@@ -304,6 +304,7 @@ export function Viewer2DMenuBar({
       label: t("main.menu.file"),
       items: [
         { label: t("viewer2d.copyImageMenu"), onClick: () => actions.copyImage() },
+        ...(desktop()?.printRender ? [{ label: `${t("print.menu")}…`, onClick: () => actions.print(), testId: "viewer2d-file-print" }] : []),
         { label: t("common.close"), onClick: onClose },
         ...(isDesktop() ? [{ label: t("main.menu.exit"), onClick: () => void desktop()?.requestQuit?.(), testId: "menu-item-exit", separatorBefore: true }] : []),
       ],

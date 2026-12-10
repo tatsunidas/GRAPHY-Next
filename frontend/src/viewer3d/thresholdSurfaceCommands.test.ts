@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildThresholdSurface, type SurfaceGeom } from "../viewer/thresholdSurface";
+import { buildThresholdSurface, SurfaceTooManyError, type SurfaceGeom } from "../viewer/thresholdSurface";
 import type { SurfaceJob, SurfaceRunner } from "../viewer/thresholdSurfaceClient";
 import type { SceneObject } from "./scene3dStore";
 import {
@@ -117,6 +117,31 @@ describe("createThresholdSurfaces", () => {
     expect(await createThresholdSurfaces(deps, [row(0)], { smooth: false })).toEqual({ ok: false, error: "busy" });
     release(null);
     await first;
+  });
+});
+
+describe("三角形の上限", () => {
+  it("1 行でも上限を超えたら、1 面目ができていても物体は 1 つも増えず、三角形数と上限を返す", async () => {
+    const { deps, added } = setup();
+    let calls = 0;
+    const runner: SurfaceRunner = (data, g, o, p) => {
+      calls++;
+      if (calls === 1) return syncRunner(data, g, o, p);
+      return { promise: Promise.reject(new SurfaceTooManyError(4_100_000)), abort: () => {} };
+    };
+    const out = await createThresholdSurfaces({ ...deps, runner }, [row(0), row(400)], { smooth: false });
+    expect(out).toEqual({ ok: false, error: "too-many-triangles", triangles: 4_100_000, maxTriangles: 3_000_000 });
+    expect(added).toHaveLength(0);
+    expect(isSurfaceBusy()).toBe(false);
+  });
+  it("MCP は too-many-triangles を返す（固定の語）", async () => {
+    const { deps } = setup({ runner: () => ({ promise: Promise.reject(new SurfaceTooManyError(5)), abort: () => {} }) });
+    expect(await executeThresholdSurfaceCommand(deps, { kind: "create3dThresholdSurface", params: { threshold: 400 } })).toEqual({ ok: false, error: "too-many-triangles" });
+  });
+  it("Worker が数えた closed をそのまま addMesh へ渡す（主スレッドで調べ直さない）", async () => {
+    const { deps, added } = setup();
+    await createThresholdSurfaces(deps, [row(0)], { smooth: false });
+    expect(typeof (added[0] as unknown as { closed: unknown }).closed).toBe("boolean");
   });
 });
 
