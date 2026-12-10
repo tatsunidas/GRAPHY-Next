@@ -26,6 +26,33 @@ function validateRequest(req) {
   return { ok: true, html, pageSize: pageSize || "A4", landscape: landscape === true };
 }
 
+// 本体の印刷（用紙を mm で組んだページ）。プラグイン向けとは検証も順番待ちの列も別で、窓の守りは同じ。
+// 上限はメモリの歯止め。画面の撮影は並べても画面 1 面ぶんで、4K を圧縮の効かない画像で埋めても base64 で約 32 MiB。
+const MAX_PRINT_HTML_BYTES = 64 * 1024 * 1024;
+const PRINT_PAPERS = new Set(["A4", "A3", "B4", "B5", "Letter"]);
+
+/** 本体の印刷の要求の検証。用紙の大きさと向きは HTML の `@page` が決める。 */
+function validatePrintRequest(req) {
+  if (!req || typeof req !== "object" || Array.isArray(req)) return { ok: false, error: "bad-request" };
+  const { html, paper, landscape } = req;
+  if (typeof html !== "string" || html.length === 0) return { ok: false, error: "bad-request" };
+  if (!PRINT_PAPERS.has(paper)) return { ok: false, error: "bad-request" };
+  if (typeof landscape !== "boolean") return { ok: false, error: "bad-request" };
+  if (html.length > MAX_PRINT_HTML_BYTES || Buffer.byteLength(html, "utf8") > MAX_PRINT_HTML_BYTES) return { ok: false, error: "too-large" };
+  return { ok: true, html };
+}
+
+const PRINT_PROFILE = {
+  validate: validatePrintRequest,
+  // 余白は HTML の側で取る
+  pdfOptions: () => ({ printBackground: true, preferCSSPageSize: true, margins: { top: 0, bottom: 0, left: 0, right: 0 } }),
+};
+
+const PLUGIN_PROFILE = {
+  validate: validateRequest,
+  pdfOptions: (v) => ({ pageSize: v.pageSize, landscape: v.landscape, printBackground: true, preferCSSPageSize: true }),
+};
+
 /** 窓の中から出る要求を通してよいか。自前の画面と、HTML に埋めた `data:` の画像だけ。 */
 function isAllowedRequestUrl(url) {
   if (typeof url !== "string") return false;
@@ -35,9 +62,10 @@ function isAllowedRequestUrl(url) {
 
 /**
  * @param {{ BrowserWindow: any, session: any, protocol?: any, randomId?: () => string, timeoutMs?: number }} deps
+ * @param {{ validate: Function, pdfOptions: Function }} [profile] 省略時はプラグイン向け
  * @returns {(req: unknown) => Promise<{ok:true, bytes: Uint8Array, blocked: string[]} | {ok:false, error:string}>}
  */
-function create(deps) {
+function create(deps, profile = PLUGIN_PROFILE) {
   const { BrowserWindow, session } = deps;
   const timeoutMs = deps.timeoutMs || RENDER_TIMEOUT_MS;
   const randomId = deps.randomId || (() => `${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -68,7 +96,7 @@ function create(deps) {
       const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout")), timeoutMs); });
       await Promise.race([win.loadURL(REPORT_URL), timeout]);
       const pdf = await Promise.race([
-        wc.printToPDF({ pageSize: v.pageSize, landscape: v.landscape, printBackground: true, preferCSSPageSize: true }),
+        wc.printToPDF(profile.pdfOptions(v)),
         timeout,
       ]);
       return { ok: true, bytes: new Uint8Array(pdf), blocked };
@@ -83,7 +111,7 @@ function create(deps) {
   }
 
   return function renderPdf(req) {
-    const v = validateRequest(req);
+    const v = profile.validate(req);
     if (!v.ok) return Promise.resolve(v);
     const run = chain.then(() => renderOne(v));
     chain = run.catch(() => undefined);   // 1 件の失敗で後ろを止めない
@@ -91,4 +119,4 @@ function create(deps) {
   };
 }
 
-module.exports = { create, validateRequest, isAllowedRequestUrl, MAX_HTML_BYTES, RENDER_TIMEOUT_MS, REPORT_URL };
+module.exports = { create, validateRequest, validatePrintRequest, isAllowedRequestUrl, PRINT_PROFILE, MAX_HTML_BYTES, MAX_PRINT_HTML_BYTES, RENDER_TIMEOUT_MS, REPORT_URL };
