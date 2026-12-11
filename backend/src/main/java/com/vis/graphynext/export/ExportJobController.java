@@ -35,7 +35,7 @@ public class ExportJobController {
     }
 
     @PostMapping
-    public ResponseEntity<ExportJobService.Status> submit(@RequestBody JobRequest req) {
+    public ResponseEntity<Object> submit(@RequestBody JobRequest req) {
         if (req == null || req.selections() == null || req.selections().isEmpty()
                 || req.selections().stream().allMatch(s -> s == null || s.seriesUids() == null || s.seriesUids().isEmpty())) {
             return ResponseEntity.badRequest().build();
@@ -47,6 +47,8 @@ public class ExportJobController {
         }
         try {
             return ResponseEntity.ok(service.submit(req.selections(), req.includePortableViewer(), req.zip(), req.destination()));
+        } catch (com.vis.graphynext.dicom.store.DbFolderGuard.Rejected e) {
+            return ResponseEntity.badRequest().body(java.util.Map.of("error", e.getMessage()));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().build();
         }

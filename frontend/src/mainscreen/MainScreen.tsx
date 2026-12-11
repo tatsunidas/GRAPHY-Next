@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { HttpError } from "../http";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { exportSeriesNifti, exportSeriesNiftiWeb, cancelImportJob, deleteUrlImportFile, getImportJob, submitImportJob, type AppStatus, type ImportJobStatus, type ImportResult, type Study, type Series, type StudyFilters } from "../api";
 import { desktop } from "../desktopBridge";
@@ -228,8 +229,9 @@ export function MainScreen({
         applyImportResult(job.result, job.state === "CANCELLED");
       }
     } catch (e) {
-      setImportMsg(t("common.fetchError", { error: String(e) }));
-      setTimeout(() => setImportMsg(null), 6000);
+      const overlapsDb = e instanceof HttpError && e.detail?.error === "inside-db-folder";
+      setImportMsg(overlapsDb ? t("main.import.insideDbFolder") : t("common.fetchError", { error: String(e) }));
+      setTimeout(() => setImportMsg(null), overlapsDb ? 12000 : 6000);
     } finally {
       setImportJob(null);
       setCancelling(false);

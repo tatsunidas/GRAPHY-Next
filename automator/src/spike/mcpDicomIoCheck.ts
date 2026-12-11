@@ -22,7 +22,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 
-import { DesktopDriver } from "../driver/desktopDriver.js";
+import { DesktopDriver, DESKTOP_RUN_DATA_DIR } from "../driver/desktopDriver.js";
 import { resetDb } from "../backend/dbReset.js";
 import { importPaths } from "../fixtures/importFixtures.js";
 import { dismissStartupDialogs } from "../common/dismissDialogs.js";
@@ -394,6 +394,90 @@ async function main(): Promise<void> {
     const jp = await wait((await submit("export_dicom_studies", { studies: [await handleOf(small.count)] })).jobId);
     check(jp.state === "done" && !JSON.stringify(jp).includes("SECRETDEST") && !JSON.stringify(jp).includes(small.pid), "患者情報オンの書き出しでも、場所と出力名は返らない", jp);
     check(fs.readdirSync(d1).sort().join() === [small.pid, `${small.pid} (2)`].join(), "同名があれば別名で作り、前の出力は残る", fs.readdirSync(d1));
+
+    console.log("[J] DB フォルダ（保管庫）との重なり");
+    const store = path.join(DESKTOP_RUN_DATA_DIR, "data", "dicom");
+    check(walk(store).length > 0, "照合の元: 保管庫の場所にファイルがある", store);
+    const studiesBefore = (await studies()).length;
+    const storeBefore = walk(store).length;
+    await script([0], store);
+    const g1 = await wait((await submit("export_dicom_studies", { studies: [await handleOf(small.count)] })).jobId);
+    check(g1.state === "failed" && g1.error === "target-inside-db" && walk(store).length === storeBefore, "保管庫の中への書き出しは target-inside-db で、何も書かれない", g1);
+    await script([0], DESKTOP_RUN_DATA_DIR);
+    const g2 = await wait((await submit("import_dicom_folder")).jobId);
+    check(g2.state === "failed" && g2.error === "source-overlaps-db" && (await studies()).length === studiesBefore, "保管庫を含むフォルダからの取り込みは source-overlaps-db", g2);
+
+    // 画面からも同じ。理由の文が出ることを撮る
+    await page.keyboard.press("Escape");
+    await page.getByTestId("settings-dialog").getByRole("button", { name: /×|✕|閉じる/ }).first().click({ timeout: 5000 }).catch(() => undefined);
+    await page.getByTestId("settings-dialog").waitFor({ state: "hidden", timeout: 10_000 });
+    await page.getByRole("button", { name: /^(All|すべて|全期間)$/ }).first().click();
+    await page.getByTestId(`study-check-${small.uid}`).check();
+    await script([], DESKTOP_RUN_DATA_DIR);
+    await page.getByRole("button", { name: /^\W*インポート$/ }).first().click();
+    await page.getByText("それを含むフォルダからは取り込めません").waitFor({ state: "visible", timeout: 15_000 });
+    check((await studies()).length === studiesBefore, "画面の取り込みも拒否され、理由の文が出る");
+    await page.screenshot({ path: path.join(SHOT_DIR, "ui-import-inside-db.png") });
+    const openExport = async () => {
+      await page.getByRole("button", { name: /^\W*エクスポート$/ }).first().click();
+      await page.getByTestId("export-run").waitFor({ state: "visible", timeout: 10_000 });
+      await page.waitForTimeout(1500);
+    };
+    await openExport();
+    await script([], store);
+    await page.getByTestId("export-run").click();
+    await page.getByText("の中には書き出せません").waitFor({ state: "visible", timeout: 15_000 });
+    check(walk(store).length === storeBefore, "画面の書き出しも拒否され、理由の文が出る");
+    await page.screenshot({ path: path.join(SHOT_DIR, "ui-export-inside-db.png") });
+
+    console.log("[K] 読めない画像の件数");
+    // 使い捨ての検査用の保管庫で、1 枚の名前を一時的に変える（消さない。後で戻す）
+    const stored = path.join(store, small.uid, `${small.uid}.1`, `${small.uid}.1.1.dcm`);
+    check(fs.existsSync(stored), "照合の元: 保管庫に対象の 1 枚がある", stored);
+    fs.renameSync(stored, `${stored}.aside`);
+    try {
+      const dUi = dest("skip-ui");
+      await script([], dUi);
+      await page.getByTestId("export-run").click();
+      await page.getByTestId("export-done").waitFor({ state: "visible", timeout: 60_000 });
+      const doneText = (await page.getByTestId("export-done").textContent()) ?? "";
+      check(/1 件は、ファイルが無いか読めないため書き出していません/.test(doneText), "画面の完了の表示に、飛ばした件数が出る", doneText);
+      await page.screenshot({ path: path.join(SHOT_DIR, "ui-export-skipped.png") });
+      await page.getByRole("button", { name: /^(Close|閉じる)$/ }).last().click();
+      const dSk = dest("skip-mcp");
+      await script([0], dSk);
+      const sk = await wait((await submit("export_dicom_studies", { studies: [await handleOf(small.count)] })).jobId);
+      check(sk.state === "done" && sk.skipped === 1 && sk.processed === small.count, "MCP の状況に skipped:1", sk);
+      check((JSON.parse(py(SOPS, path.join(dSk, small.pid))) as string[]).length === small.count - 1, "出力は 1 枚少ない");
+      await sleep(500);
+      const last = fs.readFileSync(path.join(userData, "mcp-audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { event: string; count?: number }).filter((r) => r.event === "dicom-export").pop();
+      check(last?.count === small.count - 1, "監査の件数は、実際に書いた数", last);
+    } finally {
+      fs.renameSync(`${stored}.aside`, stored);
+    }
+
+    console.log("[L] 検査 200 件のコピーの依頼");
+    const manyDir = path.join(data, "src-many");
+    py(`
+import sys
+make, out, root = sys.argv[1], sys.argv[2], sys.argv[3]
+for n in range(200):
+    sys.argv = ['make', out + f'/{n}', f'MANY-{n}', 'SYNTH^MANY', f'{root}.{n}', '1', '1', 'MANY']
+    exec(make, {})
+`, MAKE, manyDir, `1.2.826.0.1.3680043.10.2.${RUN}.${"1".repeat(20)}`);// 実データに近い長さ（検査の UID が約 60 文字）
+    const imported = await importPaths(d.ports.http, [manyDir]);
+    check(imported.imported === 200, "準備: 検査 200 件を取り込んだ", imported.imported);
+    const manyH = ((await call("search_studies", { limit: 200 })).json as { study: string; numberOfInstances: number }[]).filter((x) => x.numberOfInstances === 1).map((x) => x.study);
+    check(manyH.length >= 190, "札が 190 件以上取れる", manyH.length);
+    await script([1], null);
+    const many = (await call("db_copy_submit", { studies: manyH })).json as { jobId: string };
+    let copied = { state: "awaiting-user", error: "" };
+    for (let i = 0; i < 100 && ["awaiting-user", "running"].includes(copied.state); i++) {
+      await sleep(500);
+      copied = (await call("db_transfer_status", { jobId: many.jobId })).json as typeof copied;
+    }
+    const manyText = (await shown()).join("\n");
+    check(copied.state === "declined" && new RegExp(`検査 ${manyH.length} 件`).test(manyText), "200 件近くでも確認の画面まで進む（study-not-found にならない）", { copied, head: manyText.slice(0, 120) });
 
     // 参考: UID を多数並べた検査の問い合わせの限界（確認の文面を作る問い合わせ）
     for (const n of [50, 200]) {

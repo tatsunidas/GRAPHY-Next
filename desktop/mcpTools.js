@@ -470,7 +470,7 @@ const TOOLS = [
     name: "dicom_io_status",
     effect: "transfer",
     via: "main",
-    description: "export_dicom_studies・import_dicom_folder の状況。state は awaiting-user（利用者の操作待ち）・running・done・cancelled・declined（利用者が取り消した・答えなかった）・failed。total（総数。数え終わるまで無い）と processed。取り込みは imported・skipped・failed と、終わった後に studies（取り込んだ検査の札）。アプリで別の書き出し・取り込みが動いている間は、running のまま順番を待つ。数秒の間をあけて聞く。",
+    description: "export_dicom_studies・import_dicom_folder の状況。state は awaiting-user（利用者の操作待ち）・running・done・cancelled・declined（利用者が取り消した・答えなかった）・failed。total（総数。数え終わるまで無い）と processed、skipped（書き出しは、ファイルが無い・読めないので書き出さなかった数）。取り込みは imported・failed と、終わった後に studies（取り込んだ検査の札）。アプリで別の書き出し・取り込みが動いている間は、running のまま順番を待つ。数秒の間をあけて聞く。",
     inputSchema: obj({ jobId: str("ジョブ ID", 64) }, ["jobId"]),
   },
   {

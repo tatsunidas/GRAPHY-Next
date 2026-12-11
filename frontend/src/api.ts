@@ -994,6 +994,8 @@ export interface ExportJobRequest {
 }
 
 export interface ExportJobStatus {
+  /** ファイルが無い・読めないので書き出さなかった件数（processed に含む）。 */
+  skipped?: number;
   jobId: string;
   state: "QUEUED" | "RUNNING" | "DONE" | "FAILED" | "CANCELLED";
   /** 総数。数え終わるまでは -1。 */

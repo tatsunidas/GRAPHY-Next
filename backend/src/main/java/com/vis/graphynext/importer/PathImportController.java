@@ -29,8 +29,12 @@ public class PathImportController {
     }
 
     @PostMapping
-    public PathImportJobService.Status submit(@RequestBody ImportController.ImportRequest req) {
-        return service.submit(req == null ? null : req.paths());
+    public ResponseEntity<Object> submit(@RequestBody ImportController.ImportRequest req) {
+        try {
+            return ResponseEntity.ok(service.submit(req == null ? null : req.paths()));
+        } catch (com.vis.graphynext.dicom.store.DbFolderGuard.Rejected e) {
+            return ResponseEntity.badRequest().body(java.util.Map.of("error", e.getMessage()));
+        }
     }
 
     @GetMapping("/{jobId}")

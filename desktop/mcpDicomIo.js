@@ -75,7 +75,7 @@ function createMcpDicomIo(deps) {
         const outcome = job.state === "failed" ? `failed-${job.error}`.slice(0, 40) : job.state;
         // 件数は残ったものの数（書き出しは完了したときだけ。中止・失敗の出力は消える）。追えなくなったときは分からないので書かない
         const lost = job.error === "job-lost" || job.error === "backend-unreachable";
-        const count = lost ? undefined : kind === "export" ? (job.state === "done" ? job.processed : 0) : (job.imported ?? 0);
+        const count = lost ? undefined : kind === "export" ? (job.state === "done" ? job.processed - (job.skipped ?? 0) : 0) : (job.imported ?? 0);
         deps.audit({ event: kind === "export" ? "dicom-export" : "dicom-import", client, outcome, count, includePhi: false });
       });
     return { ok: true, data: view(job) };
@@ -118,6 +118,9 @@ function createMcpDicomIo(deps) {
       return finish(job, "failed", "backend-unreachable");
     }
     if (job.kind === "export" && r?.status === 409) return finish(job, "failed", "no-instances");
+    if (r?.status === 400 && r.json?.error === "inside-db-folder") {
+      return finish(job, "failed", job.kind === "export" ? "target-inside-db" : "source-overlaps-db");
+    }
     if (!ok2xx(r) || typeof r.json.jobId !== "string" || !/^[0-9a-f-]{36}$/.test(r.json.jobId)) return finish(job, "failed", "backend-rejected");
     job.backend = `${base}/${r.json.jobId}`;
     if (job.cancelRequested) await sendCancel(job);
@@ -150,8 +153,9 @@ function createMcpDicomIo(deps) {
     const total = natural(s.total); // 数え終わるまで -1
     if (total !== null) job.total = total;
     job.processed = natural(s.processed) ?? job.processed;
+    job.skipped = natural(s.skipped) ?? job.skipped;
     if (job.kind !== "import") return;
-    for (const k of ["imported", "skipped", "failed"]) job[k] = natural(s[k]) ?? job[k];
+    for (const k of ["imported", "failed"]) job[k] = natural(s[k]) ?? job[k];
     if (Array.isArray(s.result?.studyInstanceUids)) job.studyUids = s.result.studyInstanceUids;
   }
 

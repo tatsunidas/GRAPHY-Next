@@ -42,6 +42,7 @@ import static org.mockito.Mockito.when;
                 "spring.datasource.url=jdbc:h2:mem:exportjobit;DB_CLOSE_DELAY=-1",
                 "graphy.dicom.scp.enabled=false"
         })
+@org.springframework.test.context.ActiveProfiles("standalone")
 class ExportJobTest {
 
     @TempDir
@@ -56,6 +57,50 @@ class ExportJobTest {
     ImportService importService;
     @Autowired
     ExportService exportService;
+    @Autowired
+    ExportJobService jobService;
+    @Autowired
+    com.vis.graphynext.importer.PathImportJobService importJobs;
+
+    @Test
+    void jobsRefuseFoldersThatOverlapTheStore() throws Exception {
+        List<ExportService.Selection> sel = seed("GUARD1", "1.2.826.0.1.9101", 1);
+        Path store = tmp.resolve("store");
+        assertThrows(com.vis.graphynext.dicom.store.DbFolderGuard.Rejected.class,
+                () -> jobService.submit(sel, false, false, store.toString()));
+        // 取り込み元: 保管庫そのもの・保管庫を含む親
+        assertThrows(com.vis.graphynext.dicom.store.DbFolderGuard.Rejected.class,
+                () -> importJobs.submit(List.of(store.toString())));
+        assertThrows(com.vis.graphynext.dicom.store.DbFolderGuard.Rejected.class,
+                () -> importJobs.submit(List.of(tmp.toString())));
+        // 書き出し先は、保管庫の親や無関係なフォルダなら受け付ける
+        Path out = Files.createDirectories(tmp.resolve("guard-out"));
+        jobService.submit(sel, false, false, out.toString());
+        importJobs.submit(List.of(out.resolve("none").toString()));
+    }
+
+    @Test
+    void exportCountsInstancesItCouldNotWrite() throws Exception {
+        List<ExportService.Selection> sel = seed("SKIP1", "1.2.826.0.1.9102", 3);
+        Path stored;
+        try (Stream<Path> s = Files.walk(tmp.resolve("store"))) {
+            stored = s.filter(p -> p.getFileName().toString().equals("1.2.826.0.1.9102.1.dcm")).findFirst().orElseThrow();
+        }
+        Files.move(stored, stored.resolveSibling("moved-away"));
+        Path out = Files.createDirectories(tmp.resolve("skip-out"));
+        ExportJobService.Status status = jobService.submit(sel, false, false, out.toString());
+        for (int i = 0; i < 200 && status.state() != ExportJobService.State.DONE
+                && status.state() != ExportJobService.State.FAILED; i++) {
+            Thread.sleep(50);
+            status = jobService.get(status.jobId());
+        }
+        assertEquals(ExportJobService.State.DONE, status.state());
+        assertEquals(3, status.processed());
+        assertEquals(1, status.skipped());
+        try (Stream<Path> s = Files.walk(Path.of(status.outputPath()))) {
+            assertEquals(2, s.filter(Files::isRegularFile).count());
+        }
+    }
 
     private static final class CancelAfterChecks extends ExportService.Progress {
         private final int limit;
