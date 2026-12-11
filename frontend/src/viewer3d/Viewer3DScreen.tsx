@@ -117,6 +117,9 @@ import { desktop } from "../desktopBridge";
 import { addMeshObject, getObjectPolyData, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource } from "./scene3d";
 import { getSceneObjects } from "./scene3dStore";
 import { SurfaceModeHint } from "./SurfaceModeHint";
+import { CutSegConfirmDialog } from "./CutSegConfirmDialog";
+import { saveCutSeg } from "./cutSegExport";
+import type { CutSegContext } from "./Viewer3DCutSegSection";
 import { applyPluginSurfaces } from "./pluginSurfaceScene";
 import { subscribePluginSurfaces } from "./pluginSurfaceStore";
 import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
@@ -349,6 +352,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const onModeRef = useRef<(next: VtkRenderMode) => void>(() => {});
   // 派生シリーズ保存（CPR/ストレート化）用の study/series 識別子。
   const seriesRef = useRef<{ studyUid: string; seriesUid: string; seriesDesc: string; c: number; t: number } | null>(null);
+  /** DICOM SEG の保存・適用に使う元シリーズの参照。連結の体積・格子を作り直した体積では無い。 */
+  const sr0 = seriesRef.current;
+  const segCtx: CutSegContext | undefined = sr0 && sopToK ? { studyUid: sr0.studyUid, seriesUid: sr0.seriesUid, c: sr0.c, t: sr0.t, sopToK } : undefined;
+  const segCtxRef = useRef<CutSegContext | undefined>(undefined);
+  segCtxRef.current = segCtx;
   // 起動時に読んだコンテキスト。別シリーズ/C/T で 2D から再起動されたかの判定に使う。
   const ctxRef = useRef<Viewer3DContext | null>(null);
   const [volumeId, setVolumeId] = useState<string>("");
@@ -358,6 +366,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [cutTargetId, setCutTargetId] = useState<string | null>(null);
   // ボリューム本体の投げ縄切り取り。
   const [volumeCut, setVolumeCut] = useState<VolumeCutController | null>(null);
+  // 外部の AI から切り取りの SEG 保存が要求されたときの確認（利用者が［保存］を押したときだけ保存する）。
+  const [segConfirm, setSegConfirm] = useState<{ reqId: string; cuts: number; ml: number; busy: boolean } | null>(null);
+  const segConfirmRef = useRef(segConfirm);
+  segConfirmRef.current = segConfirm;
   const volumeCutRef = useRef<VolumeCutController | null>(null);
   const [volumeCutOn, setVolumeCutOn] = useState(false);
   const volumeCutState = useVolumeCutState(volumeCut);
@@ -478,6 +490,18 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         void executeShadingCommand({ view: viewRef.current }, cmd)
           .catch(() => ({ ok: false, error: "viewer-failed" }))
           .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      if (cmd.kind === "save3dCutSeg") {
+        const ctl = volumeCutRef.current;
+        const reply = (r: { ok: boolean; error?: string; data?: unknown }) => d.viewerCmdResult?.(cmd.reqId, r);
+        if (!ctl || !segCtxRef.current) reply({ ok: false, error: "no-viewer" });
+        else if (segConfirmRef.current) reply({ ok: false, error: "busy" });
+        else if (ctl.getOpsCount() === 0) reply({ ok: false, error: "no-cuts" });
+        else {
+          const st = ctl.getState();
+          setSegConfirm({ reqId: cmd.reqId, cuts: st.cuts, ml: st.volumeMl, busy: false });
+        }
         return;
       }
       if (cmd.kind === "set3dRenderMode") {
@@ -1455,6 +1479,35 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             }}
           />
           {phase === "ready" && mode === "SURFACE" && <SurfaceModeHint />}
+          {segConfirm && (
+            <CutSegConfirmDialog
+              cuts={segConfirm.cuts}
+              volumeMl={segConfirm.ml}
+              busy={segConfirm.busy}
+              onDecline={() => {
+                desktop()?.viewerCmdResult?.(segConfirm.reqId, { ok: false, error: "declined" });
+                setSegConfirm(null);
+              }}
+              onSave={() => {
+                const sc = segConfirm;
+                const ctl = volumeCutRef.current;
+                const sg = segCtxRef.current;
+                setSegConfirm({ ...sc, busy: true });
+                void (async () => {
+                  let reply: { ok: boolean; error?: string; data?: unknown } = { ok: false, error: "viewer-failed" };
+                  try {
+                    if (ctl && sg) {
+                      const r = await saveCutSeg(sg, ctl);
+                      reply = r.ok ? { ok: true, data: { seriesInstanceUid: r.seriesInstanceUid, foregroundVoxels: r.foregroundVoxels, slices: r.slices, segments: 1 } } : { ok: false, error: r.reason };
+                    }
+                  } finally {
+                    desktop()?.viewerCmdResult?.(sc.reqId, reply);
+                    setSegConfirm(null);
+                  }
+                })();
+              }}
+            />
+          )}
           {phase === "ready" && mode === "SLAB" && (
             // 平行投影では回転中心（焦点）が常に画面中央に写るので、中央に十字で示す。
             <div style={centerMark} data-testid="viewer3d-slab-center-mark" aria-hidden />
@@ -1773,6 +1826,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 <Viewer3DVolumeCutPanel
                   controller={volumeCut}
                   usable={volumeCuttable(mode)}
+                  seg={segCtx}
                   active={volumeCutOn}
                   onToggle={() => {
                     setBoneClick(null);

@@ -12,6 +12,7 @@ import { vtkImageDataFromVolume, type VtkRenderMode, type VtkVolumeView } from "
 import { maskToDisplayGrid } from "./maskToDisplayGrid";
 import { getObjectLabelVolume } from "./scene3d";
 import { VolumeCutController, type VolumeCutState } from "./volumeCutController";
+import { Viewer3DCutSegSection, type CutSegContext } from "./Viewer3DCutSegSection";
 import { buildCutSet, isBoneOp, isLassoOp, MAX_SET_BYTES, opsFor, parseCutSet, sameGeom, type CutSet } from "./volumeCutSet";
 
 /** 投げ縄で切れる表示。直交断面・スラブでは使わない（切った結果は反映される）。 */
@@ -70,11 +71,14 @@ export function Viewer3DVolumeCutPanel({
   usable,
   active,
   onToggle,
+  seg,
 }: {
   controller: VolumeCutController;
   usable: boolean;
   active: boolean;
   onToggle: () => void;
+  /** DICOM SEG の保存・適用に要る元シリーズの参照。無ければ（連結・再サンプルの体積）使えない旨を出す。 */
+  seg?: CutSegContext;
 }) {
   const { t } = useI18n();
   const state = useVolumeCutState(controller)!;
@@ -146,6 +150,7 @@ export function Viewer3DVolumeCutPanel({
           }}
         />
       </div>
+      <Viewer3DCutSegSection controller={controller} seg={seg} busy={busy} />
       {pending && (
         <div data-testid="viewer3d-vcut-align">
           <div style={note}>{t("vcut.alignAsk")}</div>

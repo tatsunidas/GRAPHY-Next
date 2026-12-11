@@ -51,6 +51,7 @@ const LABEL = {
   inside: "Volume cut (inside)",
   outside: "Volume cut (outside)",
   maskInside: "Volume cut (mask inside)",
+  seg: "Volume cut (DICOM SEG)",
   maskOutside: "Volume cut (mask outside)",
   reset: "Volume cuts reset", applied: "Volume cuts applied",
   bone: "Volume cut (bone)", boneRestore: "Volume cut (bone restored)", boneProtect: "Volume cut (bone protect)",
@@ -81,6 +82,26 @@ export class VolumeCutController {
   }
 
   getOps = (): AppliedOp[] => this.ops;
+  getOpsCount = (): number => this.ops.length;
+
+  /**
+   * スライス k で消えているボクセルの面（rows×cols。1＝消えている）。全体の配列は作らない。
+   * 投げ縄・ROI・骨の全操作の和集合。前景が 1 つも無ければ null。
+   */
+  removedSlice(k: number): Uint8Array | null {
+    const [nx, ny, nz] = this.host.geom.dims;
+    if (k < 0 || k >= nz) return null;
+    const out = new Uint8Array(nx * ny);
+    const base = k * nx * ny;
+    let any = false;
+    for (let i = 0; i < out.length; i++) {
+      if (this.sculpt.isRemoved(base + i)) {
+        out[i] = 1;
+        any = true;
+      }
+    }
+    return any ? out : null;
+  }
 
   subscribe = (l: () => void): (() => void) => {
     this.listeners.add(l);
@@ -128,7 +149,7 @@ export class VolumeCutController {
    * 3D の ROI（表示格子に引き直したマスク）の内側または外側を切る。戻り値は新しく消えたボクセル数。
    * 計算の途中で別の操作が入ったら null。何も消えなければ履歴に積まない。
    */
-  async cutMask(mask: ArrayLike<number>, mode: CutMode, source: "roi"): Promise<number | null> {
+  async cutMask(mask: ArrayLike<number>, mode: CutMode, source: "roi" | "seg"): Promise<number | null> {
     const [nx, ny, nz] = this.host.geom.dims;
     if (this.state.progress !== null || mask.length !== nx * ny * nz) return null;
     this.publish({ progress: 0 });
@@ -148,7 +169,7 @@ export class VolumeCutController {
       const before = this.ops;
       const after: AppliedOp[] = [...before, { kind: "mask", source, mode, runs: step.value }];
       this.apply(runs, true, after);
-      record({ label: mode === "inside" ? LABEL.maskInside : LABEL.maskOutside, undo: () => this.apply(runs, false, before), redo: () => this.apply(runs, true, after) });
+      record({ label: source === "seg" ? LABEL.seg : mode === "inside" ? LABEL.maskInside : LABEL.maskOutside, undo: () => this.apply(runs, false, before), redo: () => this.apply(runs, true, after) });
       return n;
     } finally {
       this.publish({ progress: null });

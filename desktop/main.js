@@ -954,6 +954,15 @@ function mcpViewer(kind, { client, includePhi, allowViewerEdit }, desc) {
       .relay(`mcp:${client}`, { kind: "maskReplace", client, params: desc.params, includeLabels: includePhi === true })
       .then((r) => (r && r.ok === true ? { ok: true, data: r.data } : r));
   }
+  if (kind === "save3dCutSeg") {
+    // 切り取りの SEG 保存: 確認は 3D 窓の窓（利用者が［保存］を押したときだけ保存する）。
+    if (allowViewerEdit !== true) return Promise.resolve({ ok: false, error: "edit-disabled" });
+    const w = viewerWins.get("viewer3d");
+    if (w && !w.isDestroyed()) w.focus();
+    return viewerRelay
+      .relay(`mcp:${client}`, { kind: "save3dCutSeg", client, params: {}, includeLabels: false })
+      .then((r) => (r && r.ok === true ? { ok: true, data: r.data } : r));
+  }
   if (kind === "saveSc") {
     // SC 保存: 確認は 2D 窓の保存ダイアログ（利用者が［保存］を押したときだけ保存する）。
     if (allowViewerEdit !== true) return Promise.resolve({ ok: false, error: "edit-disabled" });

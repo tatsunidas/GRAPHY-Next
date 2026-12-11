@@ -26,7 +26,8 @@ export interface LassoOp {
 /** 3D の ROI（マスク）による切り取り（ファイルには書き出さない）。 */
 export interface MaskOp {
   kind: "mask";
-  source: "roi";
+  /** roi＝3D の ROI、seg＝保存した DICOM SEG。 */
+  source: "roi" | "seg";
   mode: CutMode;
   runs: Runs;
 }

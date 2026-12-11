@@ -152,6 +152,7 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
   await call("reset_3d_cuts");
   await call("create_masked_series", { side: "outside", value: 0 });
   await call("save_view_as_sc", { description: "sweep" });
+  await call("save_3d_cut_as_seg");
   // SEG が参照する元シリーズが分からない（オフでは説明が見えない）ので、通るまで CT を順に試す
   let jobId: string | undefined;
   for (const c of cts) {

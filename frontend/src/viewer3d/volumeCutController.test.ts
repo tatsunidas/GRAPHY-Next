@@ -41,6 +41,28 @@ const cutLeft = original.map((v, i) => (i % 4 < 2 ? -10 : v));
 describe("VolumeCutController", () => {
   beforeEach(() => clearUndo());
 
+  it("removedSlice: 投げ縄と ROI の和集合を、スライスごとの面で返す（総当たりの添字計算と一致）。切っていないスライスは null", async () => {
+    const t = make();
+    expect(t.c.getOpsCount()).toBe(0);
+    expect(t.c.removedSlice(0)).toBeNull();
+    await t.c.cut(MAP, LEFT, "inside"); // i=0,1 の全 j・全 k
+    const mask = new Uint8Array(N);
+    mask[(1 * 4 + 2) * 4 + 3] = 1; // (i=3, j=2, k=1)
+    await t.c.cutMask(mask, "inside", "seg");
+    expect(t.c.getOpsCount()).toBe(2);
+    for (let k = 0; k < 2; k++) {
+      const plane = t.c.removedSlice(k)!;
+      for (let j = 0; j < 4; j++) {
+        for (let i = 0; i < 4; i++) {
+          const expected = i < 2 || (i === 3 && j === 2 && k === 1) ? 1 : 0;
+          expect(plane[j * 4 + i], `i${i} j${j} k${k}`).toBe(expected);
+        }
+      }
+    }
+    expect(t.c.removedSlice(2)).toBeNull();
+    expect(t.c.removedSlice(-1)).toBeNull();
+  });
+
   it("切る・元に戻す・やり直す・すべて戻すで、配列が各時点と一致する", async () => {
     const t = make();
     expect(await t.c.cut(MAP, LEFT, "inside")).toBe(16);

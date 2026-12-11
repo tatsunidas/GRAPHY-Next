@@ -60,7 +60,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -267,6 +267,15 @@ const TOOLS = [
     viewerKind: "set3dRenderMode",
     description: "開いている 3D ビューアのレンダリングモードを切り替える（表示だけ。元の画像・計測値は変わらない）。surface は、ボリュームを描かず、面・3D ROI・STL などのシーンの物体だけを表示する（回転が軽い）。vr・mip・minip はボリュームの表示に戻す。Ortho・Slab は位置の指定が要るので受けない。結果は mode だけ。",
     inputSchema: obj({ mode: { type: "string", enum: ["vr", "mip", "minip", "surface"], description: "vr / mip / minip / surface" } }, ["mode"]),
+  },
+  {
+    name: "save_3d_cut_as_seg",
+    effect: "edit",
+    via: "viewer",
+    viewerKind: "save3dCutSeg",
+    description:
+      "開いている 3D ビューアで今かかっている切り取り（投げ縄・ROI・骨の除去の和）を、同じ検査の**新しい DICOM SEG シリーズ「3D Cut」**として保存する（BINARY・1 セグメント）。元の画像・元のシリーズは変わらない。実行のたびに、利用者が 3D 窓の確認で［保存］を押したときだけ保存する。元のシリーズの格子と合わない体積・切り取りが 0 回のときは断る。結果は新シリーズの UID・セグメント数・前景ボクセル数・スライス数だけ。",
+    inputSchema: obj({}),
   },
   {
     name: "create_3d_threshold_surface",
@@ -584,6 +593,7 @@ function buildRequest(name, args, { projector, prefs }) {
       if (!Number.isFinite(a.sigmaMm) || a.sigmaMm < 0 || a.sigmaMm > 3) return { error: "bad-arg:sigmaMm" };
       return { viewer: { kind: "set3dSmoothing", params: { sigmaMm: a.sigmaMm } } };
     }
+    if (tool.viewerKind === "save3dCutSeg") return { viewer: { kind: "save3dCutSeg", params: {} } };
     if (tool.viewerKind === "set3dRenderMode") {
       if (!["vr", "mip", "minip", "surface"].includes(a.mode)) return { error: "bad-arg:mode" };
       return { viewer: { kind: "set3dRenderMode", params: { mode: a.mode } } };
@@ -819,6 +829,12 @@ function projectSavedSc(d, P) {
   return { ...out, seriesDescription: typeof d?.seriesDescription === "string" ? d.seriesDescription.slice(0, 64) : null };
 }
 
+/** 3D の切り取りの SEG 保存の結果。UID（参照）と数だけ。説明文・患者情報は返さない。 */
+function projectSavedCutSeg(d, P) {
+  const n = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+  return { created: true, series: P.ref("series", d?.seriesInstanceUid), segments: n(d?.segments), foregroundVoxels: n(d?.foregroundVoxels), slices: n(d?.slices) };
+}
+
 /** 3D プリセット（VR）の一覧。保存したものの名前・グループ名は利用者の入力なので、患者情報の設定がオンのときだけ写す。 */
 function projectPresets3d(data, includePhi) {
   const text = (v, max) => String(v).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, max);
@@ -898,6 +914,9 @@ function projectResult(name, data, projector) {
       break;
     case "save_view_as_sc":
       out = projectSavedSc(data, P);
+      break;
+    case "save_3d_cut_as_seg":
+      out = projectSavedCutSeg(data, P);
       break;
     default:
       out = P.deep(data); // get_series_layout・list_compute_jobs・radiomics_*・get_viewer_state・get_measurements：形が一定でないので構造ごと射影
