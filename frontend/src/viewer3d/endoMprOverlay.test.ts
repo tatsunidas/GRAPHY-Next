@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { panelPixelToWorld } from "../viewer/orthoMpr";
 import type { ResliceVolume, Vec3 } from "../viewer/reslice";
-import { markerPoint, orientationLetters, pathRuns, sectionLayout, viewArrow, MAX_SECTION_PX } from "./endoMprOverlay";
+import { clientToSection, handlePoint, markerPoint, orientationLetters, pathRuns, pickPathIndex, sectionLayout, turnInPlane, viewArrow, MAX_SECTION_PX } from "./endoMprOverlay";
 
 const vol: ResliceVolume = {
   data: new Int16Array(40 * 30 * 20),
@@ -60,5 +60,49 @@ describe("endoMprOverlay", () => {
     // 境の点は両側に入り、線が切れない。
     expect(runs[0].points.split(" ").at(-1)).toBe(runs[1].points.split(" ")[0]);
     expect(runs[1].points.split(" ").at(-1)).toBe(runs[2].points.split(" ")[0]);
+  });
+});
+
+describe("endoMprOverlay の操作", () => {
+  const ax = sectionLayout(vol, "axial");
+
+  it("画面の座標は、縦横比の余白を除いて図の座標になる", () => {
+    // 図は 40×30。横長の枠（800×300）では左右に余白、縦長（200×600）では上下に余白。
+    expect(clientToSection({ left: 10, top: 20, width: 800, height: 300 }, ax, 10 + 200, 20)).toEqual({ x: 0, y: 0, scale: 10 });
+    expect(clientToSection({ left: 0, top: 0, width: 200, height: 600 }, ax, 100, 300)).toEqual({ x: 20, y: 15, scale: 5 });
+  });
+
+  it("経路の点は近い所を選び、離れていれば null。重なる所は断面の深さに近い方", () => {
+    // 同じ面内の位置を、深さ -6 と +6 の 2 本が通る。
+    const path: Vec3[] = [[-5, 0, -6], [0, 0, -6], [5, 0, -6], [5, 0, 6], [0, 0, 6], [-5, 0, 6]];
+    const [x, y] = markerPoint(ax, [0.2, 0.3, 0]);
+    expect(pickPathIndex(ax, [0, 0, -5], path, x, y, 3)).toBe(1);
+    expect(pickPathIndex(ax, [0, 0, 5], path, x, y, 3)).toBe(4);
+    expect(pickPathIndex(ax, [0, 0, 0], path, x, y + 8, 3)).toBeNull();
+    // 面の中を走る経路では、クリックした所そのもの。
+    const line: Vec3[] = Array.from({ length: 21 }, (_, i) => [i * 0.5 - 5, 0, 0]);
+    expect(pickPathIndex(ax, [0, 0, 0], line, ...markerPoint(ax, [2, 0, 0]), 3)).toBe(14);
+    // 面に垂直に走る経路は、今の深さの所。
+    const post: Vec3[] = Array.from({ length: 21 }, (_, i) => [0, 0, i - 10]);
+    expect(pickPathIndex(ax, [0, 0, 3], post, ...markerPoint(ax, [0, 0, 0]), 3)).toBe(13);
+  });
+
+  it("面の中で回し、面に垂直な成分は保つ", () => {
+    const f: Vec3 = [0.8, 0, 0.6];
+    const d = turnInPlane(ax, f, 0, 5)!; // 下（+P）へ
+    expect(d[0]).toBeCloseTo(0, 9);
+    expect(d[1]).toBeCloseTo(0.8, 9);
+    expect(d[2]).toBeCloseTo(0.6, 9);
+    expect(turnInPlane(ax, f, 0, 0)).toBeNull();
+    // 面にほぼ垂直な視線は、面の中へ倒す。
+    expect(turnInPlane(ax, [0, 0, 1], -3, 0)).toEqual([-1, 0, 0]);
+  });
+
+  it("ハンドルは矢印の先。面にほぼ垂直なときは印の外に出る", () => {
+    const [mx, my] = markerPoint(ax, [0, 0, 0]);
+    expect(handlePoint(ax, [0, 0, 0], [1, 0, 0])).toEqual([mx + 40 * 0.16, my]);
+    const [hx, hy] = handlePoint(ax, [0, 0, 0], [0, 0, 1]);
+    expect(hy).toBe(my);
+    expect(hx - mx).toBeGreaterThan(1.5);
   });
 });

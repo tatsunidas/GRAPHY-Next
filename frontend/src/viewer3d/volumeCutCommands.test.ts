@@ -45,6 +45,26 @@ describe("executeVolumeCutCommand", () => {
     expect(r).toEqual({ ok: true, data: { active: true, arcMm: 4.5, lengthMm: 20, position: [1.235, 2, 3], forward: [1, 0, 0], up: [0, 0, 1], fovDeg: 60, playing: false, mprPanel: true } });
   });
 
+  it("setEndoView は位置 → 向きの順に当て、適用前後を返す。内視鏡でないときと不正な値は断る", async () => {
+    const t = make();
+    const calls: string[] = [];
+    let arc = 2;
+    let forward: [number, number, number] = [1, 0, 0];
+    const control = {
+      getPose: () => ({ position: [0, 0, 0] as [number, number, number], forward, up: [0, 0, 1] as [number, number, number], fovDeg: 60, arcMm: arc, lengthMm: 20 }),
+      setArcMm: (v: number) => void (calls.push("arc"), (arc = v)),
+      setLookDirection: (v: [number, number, number]) => void (calls.push("look"), (forward = v)),
+    };
+    const deps = { ...t.deps, endoControl: () => control };
+    const run = (params: unknown, d: Parameters<typeof executeVolumeCutCommand>[0] = deps) => executeVolumeCutCommand(d, { kind: "setEndoView", params });
+    expect(await run({ arcMm: 5, forward: [0, 1, 0] })).toEqual({ ok: true, data: { arcMm: 5, forward: [0, 1, 0], previousArcMm: 2, previousForward: [1, 0, 0] } });
+    expect(calls).toEqual(["arc", "look"]);
+    expect(await run({ arcMm: 1 }, t.deps)).toEqual({ ok: false, error: "no-endoscopy" });
+    expect(await run({})).toEqual({ ok: false, error: "missing-param:arcMm" });
+    expect(await run({ forward: [0, 0, 0] })).toEqual({ ok: false, error: "bad-param:forward" });
+    expect(calls.length).toBe(2);
+  });
+
   it("get3dState は平滑化の σ と計算中かを載せる（平滑化の取得口が無いときは載せない）", async () => {
     const t = make();
     const none = await executeVolumeCutCommand(t.deps, { kind: "get3dState" });

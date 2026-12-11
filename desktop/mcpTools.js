@@ -61,7 +61,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "getEndoState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -261,6 +261,14 @@ const TOOLS = [
     viewerKind: "set3dSmoothing",
     description: "開いている 3D ビューアの VR・MIP・MINIP の描画に、ガウス平滑化（σ・mm）を掛ける（表示だけ。元の画像・計測値・切り取りは変わらない。スラブ・直交断面には掛からない）。0 で元に戻す。計算の完了は待たずに返すので、get_3d_state の smoothingComputing が false になるのを確かめる。",
     inputSchema: obj({ sigmaMm: num("σ（mm）。0〜3。0 は平滑化なし", 0, 3) }, ["sigmaMm"]),
+  },
+  {
+    name: "set_endoscopy_view",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "setEndoView",
+    description: "開いている 3D ビューアの仮想内視鏡の、経路上の位置 arcMm（始点からの mm）と視線の向き forward（患者座標 LPS の 3 成分）を変える。片方だけでもよい。内視鏡の開始と経路の作成は利用者が画面で行う（内視鏡でないときは no-endoscopy）。上下の向きは経路に対して ±85° に丸める。結果は適用後の arcMm・forward と、適用前の previousArcMm・previousForward（戻すときは、適用前の値で同じツールを呼ぶ）。再生中なら止まる。",
+    inputSchema: obj({ arcMm: num("経路上の位置（始点からの mm）", 0, 100000), forward: { type: "array", description: "視線の向き（患者座標 LPS）。長さは問わない", minItems: 3, maxItems: 3, items: { type: "number", minimum: -1000, maximum: 1000 } } }),
   },
   {
     name: "set_3d_render_mode",
@@ -644,6 +652,19 @@ function buildRequest(name, args, { projector, prefs }) {
       return { viewer: { kind: "set3dSmoothing", params: { sigmaMm: a.sigmaMm } } };
     }
     if (tool.viewerKind === "save3dCutSeg") return { viewer: { kind: "save3dCutSeg", params: {} } };
+    if (tool.viewerKind === "setEndoView") {
+      const params = {};
+      if (a.arcMm !== undefined) {
+        if (!Number.isFinite(a.arcMm) || a.arcMm < 0 || a.arcMm > 100000) return { error: "bad-arg:arcMm" };
+        params.arcMm = a.arcMm;
+      }
+      if (a.forward !== undefined) {
+        if (!Array.isArray(a.forward) || a.forward.length !== 3 || !a.forward.every((v) => Number.isFinite(v) && Math.abs(v) <= 1000) || Math.hypot(...a.forward) < 1e-6) return { error: "bad-arg:forward" };
+        params.forward = a.forward;
+      }
+      if (!Object.keys(params).length) return { error: "bad-arg:arcMm" };
+      return { viewer: { kind: "setEndoView", params } };
+    }
     if (tool.viewerKind === "set3dRenderMode") {
       if (!["vr", "mip", "minip", "surface"].includes(a.mode)) return { error: "bad-arg:mode" };
       return { viewer: { kind: "set3dRenderMode", params: { mode: a.mode } } };

@@ -571,6 +571,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           const pose = c?.getPose();
           return c && pose ? { pose, playing: c.isPlaying(), sections: getEndoSections() && !narrowRef.current } : null;
         },
+        endoControl: () => getEndoController(),
       };
       void executeVolumeCutCommand(deps, cmd)
         .catch(() => ({ ok: false, error: "viewer-failed" }))
