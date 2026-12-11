@@ -1128,6 +1128,7 @@ export const en: Record<string, string> = {
   "meshRepair.weldable": "Weldable vertices",
   "meshRepair.dupVerts": "Coincident vertex groups",
   "meshRepair.degenerate": "Degenerate triangles",
+  "meshRepair.zeroArea": "Zero-area triangles (kept to avoid holes)",
   "meshRepair.dupTris": "Duplicate triangles",
   "meshRepair.boundary": "Boundary edges (holes)",
   "meshRepair.nonManifold": "Non-manifold edges",
