@@ -11,7 +11,7 @@
  */
 import { useMemo, useSyncExternalStore } from "react";
 
-export type ToolbarId = "main";
+export type ToolbarId = "main" | "viewer2d";
 
 /** 設定の対象になる項目。 */
 export interface ToolbarEntry {

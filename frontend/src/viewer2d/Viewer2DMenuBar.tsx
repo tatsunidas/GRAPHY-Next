@@ -87,6 +87,7 @@ function currentPatientKey(actions: ViewerActions): string {
 
 export function Viewer2DMenuBar({
   actions,
+  onCustomizeToolbar,
   refLines,
   panelVisible,
   scaleBarOn,
@@ -98,6 +99,7 @@ export function Viewer2DMenuBar({
   onClose,
 }: {
   actions: ViewerActions;
+  onCustomizeToolbar: () => void;
   refLines: boolean;
   /** 画像下ツールパネルの表示状態（View メニューのチェック表示用）。 */
   panelVisible: boolean;
@@ -331,6 +333,13 @@ export function Viewer2DMenuBar({
               onClick: () => actions.setLayoutGrid(0, 0),
               testId: "layout-preset-auto",
             },
+            ...[1, 2, 3, 4].map((c, i) => ({
+              label: t("viewer2d.layout.colsAuto", { n: c }),
+              checked: gridRows === 0 && gridCols === c,
+              onClick: () => actions.setLayoutCols(c),
+              separatorBefore: i === 0,
+              testId: `layout-cols-${c}`,
+            })),
             ...LAYOUT_PRESETS.map(([r, c], i) => ({
               label: `${r} × ${c}`,
               checked: gridRows === r && gridCols === c,
@@ -364,6 +373,7 @@ export function Viewer2DMenuBar({
             })),
           ],
         },
+        { label: t("toolbarCustom.menu"), onClick: onCustomizeToolbar, testId: "menu-item-toolbar-custom" },
         { label: t("viewer2d.tb.syncOn"), onClick: () => actions.setSyncTargets(true) },
         { label: t("viewer2d.tb.syncOff"), onClick: () => actions.setSyncTargets(false) },
         { label: `${t("main.toolbar.viewer3d")}…`, onClick: () => actions.launchViewer3D(), testId: "menu-viewer3d" },
@@ -401,6 +411,13 @@ export function Viewer2DMenuBar({
         { label: t("viewer.rotate"), onClick: actions.rotate90 },
         { label: t("viewer.flipH"), onClick: actions.flipH },
         { label: t("viewer.flipV"), onClick: actions.flipV },
+        // 道具の選択。ツールバーで隠しても使えるように、メニューにも置く
+        ...([["wl", TOOL_IDS.windowLevel], ["pan", TOOL_IDS.pan], ["zoom", TOOL_IDS.zoom]] as const).map(([name, id]) => ({
+          label: t(`viewer2d.tool.${name}`),
+          onClick: () => actions.setTool(id),
+          checked: activeTool === id,
+          testId: `menu-tool-${name}`,
+        })),
         { label: t("viewer2d.tool.magnify"), onClick: () => actions.setTool(TOOL_IDS.magnify), checked: activeTool === TOOL_IDS.magnify },
         { label: t("viewer.fit"), onClick: actions.fit },
         { label: t("viewer.reset"), onClick: actions.reset },

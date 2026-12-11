@@ -1932,6 +1932,7 @@ function TileGrid({
   const [presetsOpen, setPresetsOpen] = useState(false);
   // 操作/計測ツール（左ドラッグ割当）。グローバル（タブ内全タイル）に適用。既定 W/L。
   const [activeTool, setActiveTool] = useState<string>(TOOL_IDS.windowLevel);
+  const [toolbarCustomizeOpen, setToolbarCustomizeOpen] = useState(false);
   // ROI マネージャ（右サイドパネル）の表示。
   const [showRoiMgr, setShowRoiMgr] = useState(false);
   // 未実装メニューの「近日対応」トースト。
@@ -3228,6 +3229,7 @@ function TileGrid({
       <PluginSeriesPanels />
       {/* 外部 AI 送信の同意ダイアログ。本体のツリー内に置かないと i18n が効かない。 */}
       <Viewer2DMenuBar
+        onCustomizeToolbar={() => setToolbarCustomizeOpen(true)}
         actions={actions}
         refLines={refLines}
         panelVisible={panelVisible}
@@ -3258,6 +3260,8 @@ function TileGrid({
         onClose={() => window.close()}
       />
       <Viewer2DToolbar
+        customizeOpen={toolbarCustomizeOpen}
+        onCustomizeOpenChange={setToolbarCustomizeOpen}
         actions={actions}
         layoutCols={patient.gridCols}
         refLines={refLines}
