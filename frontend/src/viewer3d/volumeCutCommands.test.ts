@@ -37,6 +37,14 @@ describe("executeVolumeCutCommand", () => {
     expect(r).toMatchObject({ ok: true, data: { cuts: 1, removedVoxels: expected.length, removedNow: expected.length } });
   });
 
+  it("getEndoState は内視鏡の姿勢を返し、内視鏡でないときは active: false", async () => {
+    const t = make();
+    expect(await executeVolumeCutCommand(t.deps, { kind: "getEndoState" })).toEqual({ ok: true, data: { active: false } });
+    const pose = { position: [1.23456, 2, 3] as [number, number, number], forward: [1, 0, 0] as [number, number, number], up: [0, 0, 1] as [number, number, number], fovDeg: 60, arcMm: 4.5, lengthMm: 20 };
+    const r = await executeVolumeCutCommand({ ...t.deps, endo: () => ({ pose, playing: false, sections: true }) }, { kind: "getEndoState" });
+    expect(r).toEqual({ ok: true, data: { active: true, arcMm: 4.5, lengthMm: 20, position: [1.235, 2, 3], forward: [1, 0, 0], up: [0, 0, 1], fovDeg: 60, playing: false, mprPanel: true } });
+  });
+
   it("get3dState は平滑化の σ と計算中かを載せる（平滑化の取得口が無いときは載せない）", async () => {
     const t = make();
     const none = await executeVolumeCutCommand(t.deps, { kind: "get3dState" });

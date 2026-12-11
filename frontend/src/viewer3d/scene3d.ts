@@ -1487,6 +1487,7 @@ export function startEndoscopy(centerlineId: string): EndoController | null {
 
   endo = createEndoController({ renderer, render: renderFn }, cl);
   endo.start();
+  notifyEndo();
   return endo;
 }
 
@@ -1498,6 +1499,7 @@ export function stopEndoscopy(): void {
       /* ignore */
     }
     endo = null;
+    notifyEndo();
   }
   if (endoHighlightObjectId) {
     const d = dataById.get(endoHighlightObjectId);
@@ -1519,4 +1521,14 @@ export function stopEndoscopy(): void {
 
 export function getEndoController(): EndoController | null {
   return endo;
+}
+
+const endoListeners = new Set<() => void>();
+function notifyEndo(): void {
+  for (const l of [...endoListeners]) l();
+}
+/** 内視鏡の開始・終了を知らせる（断面の欄の出し入れ用）。 */
+export function subscribeEndo(cb: () => void): () => void {
+  endoListeners.add(cb);
+  return () => endoListeners.delete(cb);
 }

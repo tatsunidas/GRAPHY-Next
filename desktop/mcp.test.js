@@ -248,9 +248,9 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系の読み取り— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "save3dCutSeg", "saveSc", "set3dRenderMode", "set3dSmoothing", "simplify3dSurface", "undo", "undo3d"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "get3dState", "getEndoState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "save3dCutSeg", "saveSc", "set3dRenderMode", "set3dSmoothing", "simplify3dSurface", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
-  assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_measurements", "get_viewer_state", "list_3d_presets", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
+  assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_endoscopy_state", "get_measurements", "get_viewer_state", "list_3d_presets", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
     assert.deepEqual(t.inputSchema.properties, {}, t.name);
     assert.ok(T.VIEWER_KINDS.includes(t.viewerKind), t.name);

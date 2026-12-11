@@ -910,6 +910,8 @@ export const en: Record<string, string> = {
   "endo.resetLook": "Reset look",
   "endo.exit": "Exit",
   "endo.navHint": "Drag: look around · Wheel: move forward/back · Slider: scrub",
+  "endo.sections": "Cross-sections",
+  "endo.sectionsUnavailable": "Cross-sections are not available for this volume.",
   "scene3d.displayMode": "Display",
   "scene3d.displayMode.float": "Float",
   "scene3d.displayMode.float.hint": "Not affected by the clip box (stays whole even when the volume is cropped).",

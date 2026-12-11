@@ -736,6 +736,8 @@ export interface Viewer3dControl {
   /** 今の状態のまま 1 回描く（画素を読む直前に呼ぶ。視点は変えない）。 */
   render(): void;
   /** 平滑化の状態と、描画（マッパー）の入力の指定範囲の平均・標準偏差（平滑化の検査用）。 */
+  /** 点列（患者 LPS mm）の中心線を置く（内視鏡の検査用。開始は画面のボタン）。 */
+  addCenterline(points: [number, number, number][]): string | null;
   /** ボリュームのアクターが可視か（Surface・Ortho・Slab では偽）。 */
   getVolumeVisible(): boolean | null;
   getSmoothing(): { sigmaMm: number; computing: boolean; progress: number; unavailable?: unknown };
@@ -956,6 +958,10 @@ function getSceneMeshStats(center?: [number, number, number]): {
       centroid,
     };
   });
+}
+
+function addViewer3dCenterline(points: [number, number, number][]): string | null {
+  return viewer3dControl ? viewer3dControl.addCenterline(points) : null;
 }
 
 function setViewer3dCropExtent(extent: number[]): void {
@@ -1522,6 +1528,7 @@ declare global {
       getSceneMeshStats: typeof getSceneMeshStats;
       applyViewer3dCamera: typeof applyViewer3dCamera;
       setViewer3dClipPlanes: typeof setViewer3dClipPlanes;
+      addViewer3dCenterline: typeof addViewer3dCenterline;
       setViewer3dCropExtent: typeof setViewer3dCropExtent;
       setViewer3dShading: typeof setViewer3dShading;
       setMprSlabForTest: typeof setMprSlabForTest;
@@ -1752,6 +1759,7 @@ export function installDebugApi(): void {
     getSceneMeshStats,
     applyViewer3dCamera,
     setViewer3dClipPlanes,
+    addViewer3dCenterline,
     setViewer3dCropExtent,
     setViewer3dShading,
     setMprSlabForTest,
