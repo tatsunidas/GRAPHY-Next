@@ -246,3 +246,14 @@ test("3D の切り取り: 数値だけを返し、失敗の符号は許可リス
   for (let i = 0; i < RATE.max; i++) await c.run3d("b", { kind: "reset3d" });
   assert.deepEqual(await c.run3d("b", { kind: "reset3d" }), { ok: false, error: "rate-limited" });
 });
+
+test("3D の面の品質: id・数値・真偽だけを返し、名前は写さない", async () => {
+  let answer = { ok: true, data: { objectId: "mesh-4", trianglesBefore: 100, triangles: 50, areaMm2Before: 2, areaMm2: 1.9, closed: true, volumeMm3Before: 3, volumeMm3: 2.9, name: "YAMADA_TARO.stl (50%)" } };
+  const c = createViewerControl({ relay: async () => answer });
+  const desc = { kind: "simplify3dSurface", params: { objectId: "mesh-1" } };
+  assert.deepEqual(await c.run3d("a", desc), { ok: true, control: { objectId: "mesh-4", trianglesBefore: 100, triangles: 50, areaMm2Before: 2, areaMm2: 1.9, volumeMm3Before: 3, volumeMm3: 2.9, closed: true } });
+  for (const e of ["not-mesh", "not-found", "limit", "busy", "empty-surface", "failed"]) {
+    answer = { ok: false, error: e };
+    assert.deepEqual(await c.run3d("a", desc), { ok: false, error: e }, e);
+  }
+});
