@@ -76,6 +76,8 @@ public class AnonymizeController {
      */
     private static final String H_BURN = "X-Anonymize-Burn";
     private static final String H_UNMASKED = "X-Anonymize-Unmasked";
+    /** 文書（PDF など）なので含めなかった件数。 */
+    private static final String H_DOCUMENTS = "X-Anonymize-Documents";
 
     @PostMapping("/zip")
     public ResponseEntity<StreamingResponseBody> zip(@RequestBody AnonRequest req) {
@@ -116,6 +118,10 @@ public class AnonymizeController {
                     "匿名化できなかった画像が " + built.errors().size() + " 枚あるため、ZIP は作りませんでした: "
                             + String.join(" / ", built.errors().subList(0, Math.min(5, built.errors().size()))));
         }
+        if (onlyDocuments(built)) {
+            deleteQuietly(tmp);
+            throw new ResponseStatusException(HttpStatus.CONFLICT, ONLY_DOCUMENTS);
+        }
         StreamingResponseBody body = out -> {
             try (java.io.InputStream in = java.nio.file.Files.newInputStream(tmp)) {
                 in.transferTo(out);
@@ -126,13 +132,15 @@ public class AnonymizeController {
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType("application/zip"))
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"anonymized.zip\"")
-                .header(H_INSTANCES, String.valueOf(pre.resolvable()))
+                .header(H_INSTANCES, String.valueOf(built.instances()))
+                .header(H_DOCUMENTS, String.valueOf(built.skippedDocuments()))
                 .header(H_PROBLEMS, String.valueOf(pre.problems().size()))
                 .header(H_BURN, String.valueOf(burn == null ? 0 : burn.burnable()))
-                .header(H_UNMASKED, String.valueOf(burn == null ? 0 : burn.unmasked()))
+                // 事前検査の件数は文書も「マスク無し」に数えるので、実際に出した画像の件数を使う
+                .header(H_UNMASKED, String.valueOf(burn == null ? 0 : built.notBurnedInstances()))
                 // fetch() から読めるようにする（既定では safelisted な応答ヘッダしか見えない）。
                 .header(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS,
-                        String.join(",", H_INSTANCES, H_PROBLEMS, H_BURN, H_UNMASKED))
+                        String.join(",", H_INSTANCES, H_DOCUMENTS, H_PROBLEMS, H_BURN, H_UNMASKED))
                 .body(body);
     }
 
@@ -145,11 +153,23 @@ public class AnonymizeController {
         }
         AnonymizeConfig cfg = toConfig(req);
         requireBurnableIfCleanPixelData(cfg, req.burnIn(), req.studyUids());
+        AnonymizeService.Result result;
         try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(req.studyUids())) {
-            return service.anonymizeToFolder(req.studyUids(), cfg, req.burnIn(), req.destination());
+            result = service.anonymizeToFolder(req.studyUids(), cfg, req.burnIn(), req.destination());
         } catch (Exception e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, e.getMessage());
         }
+        if (onlyDocuments(result)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, ONLY_DOCUMENTS);
+        }
+        return result;
+    }
+
+    static final String ONLY_DOCUMENTS =
+            "対象は文書（PDF など）だけです。文書の中の文字は消せないので、出力しませんでした。";
+
+    private static boolean onlyDocuments(AnonymizeService.Result r) {
+        return r.instances() == 0 && r.skippedDocuments() > 0 && r.errors().isEmpty();
     }
 
     // ── 焼き込みマスク（2D viewer から登録、Anonymizer が参照） ──

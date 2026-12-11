@@ -63,7 +63,8 @@ public class AnonymizeJobService implements ActiveWork {
     /** 状態の応答。{@code errors} は先頭の数件、{@code errorCount} は全件数。 */
     public record Status(String jobId, State state, int total, int processed, int instances, int burnedInstances,
             int notBurnedInstances, int partiallyBurnedInstances, Long usedSeed, int errorCount, List<String> errors,
-            String error, long expiresAt, String output, int stored, String reason, int slices) {
+            String error, long expiresAt, String output, int stored, String reason, int slices,
+            int skippedDocuments) {
     }
 
     private static final class Job {
@@ -258,6 +259,10 @@ public class AnonymizeJobService implements ActiveWork {
             if (job.state == State.CANCELLED) {
                 return;
             }
+            if (r.instances() == 0 && r.skippedDocuments() > 0) {
+                fail(job, AnonymizeController.ONLY_DOCUMENTS);
+                return;
+            }
             if (job.stow && !store(job)) {
                 return;
             }
@@ -388,7 +393,7 @@ public class AnonymizeJobService implements ActiveWork {
                 r == null ? 0 : r.notBurnedInstances(), r == null ? 0 : r.partiallyBurnedInstances(),
                 r == null ? null : r.usedSeed(), r == null ? 0 : r.errors().size(), errs, job.error,
                 job.finishedAt > 0 ? job.finishedAt + ttlMillis : 0, job.nifti ? "nifti" : job.stow ? "stow" : "zip",
-                job.stored.get(), job.reason, job.slices);
+                job.stored.get(), job.reason, job.slices, r == null ? 0 : r.skippedDocuments());
     }
 
     @PreDestroy

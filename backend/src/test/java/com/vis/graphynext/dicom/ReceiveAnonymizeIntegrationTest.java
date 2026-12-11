@@ -355,6 +355,25 @@ class ReceiveAnonymizeIntegrationTest {
     }
 
     @Test
+    void encapsulatedDocument_isRefused() throws Exception {
+        Attributes ds = ct(PID, "1.2.826.12.1", "1.2.826.12.1.1", "1.2.826.12.1.1.1");
+        ds.setString(Tag.Modality, VR.CS, "DOC");
+        ds.setString(Tag.BurnedInAnnotation, VR.CS, "NO");
+        ds.setBytes(Tag.EncapsulatedDocument, VR.OB, "%PDF-1.4".getBytes(StandardCharsets.US_ASCII));
+        Path incoming = tmp.resolve("in-doc");
+        int port = freePort();
+        DicomScpServer scp = start(anonymizer, incoming, port);
+        try {
+            assertFalse(send(port, write(ds)).success(), "文書は受けない");
+        } finally {
+            scp.stop();
+        }
+        assertEquals(0, storage.findMatches(null, "1.2.826.12.1", null, null).size());
+        assertEquals(0, fileCount(incoming));
+        assertTrue(anonymizer.status().recentRejections().contains("encapsulated-document"));
+    }
+
+    @Test
     void burnProneModalityWithoutAttribute_isRefused_butCtIsAccepted() throws Exception {
         Attributes us = ct(PID, "1.2.826.11.1", "1.2.826.11.1.1", "1.2.826.11.1.1.1");
         us.setString(Tag.Modality, VR.CS, "US");

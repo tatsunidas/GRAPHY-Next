@@ -348,7 +348,7 @@ export function AnonymizerDialog({
     try {
       const ids = await resolveStudyUids();
       if (!ids) return;
-      const { blob, filename, instances, problems, burned, unmasked } = await anonymizeZip(buildReq(ids));
+      const { blob, filename, instances, problems, burned, unmasked, documents } = await anonymizeZip(buildReq(ids));
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
@@ -362,6 +362,7 @@ export function AnonymizerDialog({
       // ⚠ 警告とエラーは両方出うるので片方で上書きしない（警告のほうが重要度が高い）。
       const notes: string[] = [];
       if (unmasked > 0) notes.push(t("anon.burnIn.warn.unmasked", { count: unmasked }));
+      if (documents > 0) notes.push(t("anon.documents.skipped", { count: documents }));
       if (problems > 0) notes.push(t("anon.err.problems", { problems }));
       if (notes.length) setError(notes.join(" / "));
     } catch (e) {
@@ -456,6 +457,7 @@ export function AnonymizerDialog({
       if (r.partiallyBurnedInstances > 0) {
         notes.push(t("anon.burnIn.warn.partial", { count: r.partiallyBurnedInstances }));
       }
+      if (r.skippedDocuments > 0) notes.push(t("anon.documents.skipped", { count: r.skippedDocuments }));
       if (r.errors.length) notes.push(r.errors.slice(0, 3).join(" / "));
       if (notes.length) setError(notes.join(" / "));
     } catch (e) {

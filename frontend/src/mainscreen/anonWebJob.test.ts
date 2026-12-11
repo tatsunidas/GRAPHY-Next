@@ -24,7 +24,7 @@ const cand = (roiUid: string, seriesUid: string, frame: number | null = null): A
 const status = (over: Partial<AnonJobStatus>): AnonJobStatus => ({
   jobId: "j1", state: "DONE", total: 3, processed: 3, instances: 3, burnedInstances: 0, notBurnedInstances: 0,
   partiallyBurnedInstances: 0, usedSeed: null, errorCount: 0, errors: [], error: null, expiresAt: 0,
-  output: "zip", stored: 0, ...over,
+  output: "zip", stored: 0, skippedDocuments: 0, ...over,
 });
 
 const base: AnonRequest = {
@@ -83,6 +83,7 @@ describe("stowBlockedByOptions / jobOutcome / jobNotes", () => {
     const keys = jobNotes(status({ notBurnedInstances: 1, partiallyBurnedInstances: 2, errorCount: 3 })).map((n) => n.key);
     expect(keys).toEqual(["anon.burnIn.warn.unmasked", "anon.burnIn.warn.partial", "anon.job.errors"]);
     expect(jobNotes(status({}))).toEqual([]);
+    expect(jobNotes(status({ skippedDocuments: 2 }))).toEqual([{ key: "anon.documents.skipped", params: { count: 2 } }]);
   });
 });
 
