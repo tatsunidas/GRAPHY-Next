@@ -42,6 +42,8 @@ export function MenuBar({
   onOpenSettings,
   onOpenDb,
   onOpenHelp,
+  onRefresh,
+  onCustomizeToolbar,
   onOpenMobileUi,
   niftiExport,
   emrOpen,
@@ -58,6 +60,9 @@ export function MenuBar({
   onOpenSettings: () => void;
   onOpenDb: () => void;
   onOpenHelp: () => void;
+  /** 一覧の読み直し（ツールバーの「更新」と同じ。ツールバーで隠しても使えるように置く）。 */
+  onRefresh: () => void;
+  onCustomizeToolbar: () => void;
   /** モバイル UI（`#mobile`）への手動切替。渡されなければ項目を出さない。 */
   onOpenMobileUi?: () => void;
   /** ［ファイル］→「NIfTI で書き出し…」。渡されなければ項目を出さない（公開デモ等）。理由があれば押せない。 */
@@ -149,6 +154,8 @@ export function MenuBar({
         { label: t("main.toolbar.viewer3d"), onClick: () => onOpenViewer("3d") },
         { label: t("main.toolbar.mpr"), onClick: () => onOpenViewer("mpr") },
         { label: t("main.toolbar.slicer"), onClick: () => onOpenViewer("slicer") },
+        { label: t("main.toolbar.refresh"), onClick: onRefresh, testId: "menu-item-refresh" },
+        { label: t("toolbarCustom.menu"), onClick: onCustomizeToolbar, testId: "menu-item-toolbar-custom" },
       ],
     },
     {

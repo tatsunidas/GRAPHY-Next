@@ -49,6 +49,8 @@ async function render(niftiExport: { onClick: () => void; disabledReason: string
           onOpenSettings: () => {},
           onOpenDb: () => {},
           onOpenHelp: () => {},
+          onRefresh: () => {},
+          onCustomizeToolbar: () => {},
           niftiExport,
         }),
       ),

@@ -5,6 +5,8 @@
 import { useI18n } from "../i18n/i18n";
 import { ToolIcon } from "../icons/ToolIcon";
 import { UI_ICON_FILES } from "../icons/toolIcons";
+import { ToolbarCustomizeDialog } from "../toolbar/ToolbarCustomizeDialog";
+import { useToolbarPrefs, visibleEntries, type ToolbarEntry } from "../toolbar/toolbarConfig";
 
 export type ViewerKind = "2d" | "3d" | "mpr" | "slicer" | "qr" | "computejobs" | "assistant";
 export type ToolKind =
@@ -24,6 +26,16 @@ export type ToolKind =
   /** URL を指定して取り込む（standalone のみ）。fw/dicom-data-layer.md §4.4 */
   | "urlImport";
 
+interface MainToolbarItem extends ToolbarEntry {
+  group: "data" | "viewer" | "end";
+  /** アイコン未整備の項目のフォールバック絵文字。 */
+  icon: string;
+  iconFile?: string;
+  label: string;
+  onClick: () => void;
+  testId?: string;
+}
+
 export function Toolbar({
   isStandalone,
   canImport,
@@ -36,6 +48,8 @@ export function Toolbar({
   onOpenSettings,
   onOpenHelp,
   emrOpen,
+  customizeOpen,
+  onCustomizeOpenChange,
 }: {
   isStandalone: boolean;
   canImport: boolean;
@@ -50,37 +64,75 @@ export function Toolbar({
   onOpenHelp: () => void;
   /** 電子カルテの患者を開く（standalone で電子カルテ連携が有効なときだけ渡す）。 */
   emrOpen?: { onClick: () => void };
+  customizeOpen: boolean;
+  onCustomizeOpenChange: (open: boolean) => void;
 }) {
   const { t } = useI18n();
+  const prefs = useToolbarPrefs("main");
+  const item = (
+    id: string,
+    group: MainToolbarItem["group"],
+    icon: string,
+    iconFile: string | undefined,
+    label: string,
+    onClick: () => void,
+    extra: { testId?: string; available?: boolean; fixed?: boolean } = {},
+  ): MainToolbarItem => ({ id, group, icon, iconFile, label, onClick, available: true, ...extra });
+  // 既定の並び。id は利用者の設定に保存されるので変えない。ここに足す項目は、メニューからも使えるようにする。
+  const items: MainToolbarItem[] = [
+    item("import", "data", "📁", UI_ICON_FILES.import, t("main.import.action"), onImport, { available: canImport }),
+    item("export", "data", "📤", UI_ICON_FILES.export, t("main.toolbar.export"), () => onOpenTool("export"), { available: !isDemo }),
+    item("send", "data", "📡", UI_ICON_FILES.send, t("main.toolbar.send"), () => onOpenTool("send")),
+    item("nonDicomImport", "data", "🎞", UI_ICON_FILES.nonDicomImport, t("main.toolbar.nonDicomImport"), () => onOpenTool("nonDicomImport")),
+    item("anonymizer", "data", "🕶", UI_ICON_FILES.anonymizer, t("main.toolbar.anonymizer"), () => onOpenTool("anonymizer"), { testId: "toolbar-anonymizer-btn", available: !isDemo }),
+    item("tagExtractor", "data", "🏷", UI_ICON_FILES.tagExtractor, t("main.toolbar.tagExtractor"), () => onOpenTool("tagExtractor"), { testId: "toolbar-tag-extractor-btn" }),
+    item("tagViewer", "data", "🔖", UI_ICON_FILES.tagViewer, t("main.toolbar.tagViewer"), () => onOpenTool("tagViewer"), { testId: "toolbar-tag-viewer-btn" }),
+    item("seriesExtractor", "data", "🧬", UI_ICON_FILES.seriesExtractor, t("main.toolbar.seriesExtractor"), () => onOpenTool("seriesExtractor"), { testId: "toolbar-series-extractor-btn", available: !isDemo }),
+    item("report", "data", "📝", undefined, t("main.toolbar.report"), () => onOpenTool("report"), { testId: "report-toolbar-button" }),
+    item("reportManager", "data", "🗂", undefined, t("main.toolbar.reportManager"), () => onOpenTool("reportManager")),
+    item("refresh", "data", "🔄", UI_ICON_FILES.refresh, t("main.toolbar.refresh"), onRefresh),
+    item("db", "data", "🗄", UI_ICON_FILES.db, t("app.btn.dbTitle"), onOpenDb, { available: isStandalone }),
+    item("qr", "viewer", "🔎", UI_ICON_FILES.qr, t("qr.title"), () => onOpenViewer("qr"), { available: !isDemo }),
+    item("viewer2d", "viewer", "🖼", UI_ICON_FILES.viewer2d, t("main.toolbar.viewer2d"), () => onOpenViewer("2d"), { testId: "viewer2d-toolbar-button" }),
+    item("emr", "viewer", "🏥", undefined, t("emr.open.button"), () => emrOpen?.onClick(), { testId: "emr-open-button", available: !!emrOpen }),
+    item("viewer3d", "viewer", "🧊", UI_ICON_FILES.viewer3d, t("main.toolbar.viewer3d"), () => onOpenViewer("3d")),
+    // MPR とショートカット一覧は、適切なアイコンが無いためグリフを使う
+    item("mpr", "viewer", "➕", undefined, t("main.toolbar.mpr"), () => onOpenViewer("mpr")),
+    item("slicer", "viewer", "🔪", UI_ICON_FILES.slicer, t("main.toolbar.slicer"), () => onOpenViewer("slicer")),
+    item("help", "end", "⌨", undefined, t("sc.title"), onOpenHelp),
+    item("settings", "end", "⚙", UI_ICON_FILES.settings, t("app.btn.settingsTitle"), onOpenSettings, { fixed: true }),
+  ];
+  const shown = visibleEntries(items, prefs);
+  const group = (g: MainToolbarItem["group"]) =>
+    shown
+      .filter((i) => i.group === g)
+      .map((i) => <ToolButton key={i.id} testId={i.testId} icon={i.icon} iconFile={i.iconFile} label={i.label} onClick={i.onClick} />);
+
   return (
-    <div style={bar}>
-      {/* データ I/O・ユーティリティ */}
-      {canImport && <ToolButton iconFile={UI_ICON_FILES.import} icon="📁" label={t("main.import.action")} onClick={onImport} />}
-      {!isDemo && <ToolButton iconFile={UI_ICON_FILES.export} icon="📤" label={t("main.toolbar.export")} onClick={() => onOpenTool("export")} />}
-      <ToolButton iconFile={UI_ICON_FILES.send} icon="📡" label={t("main.toolbar.send")} onClick={() => onOpenTool("send")} />
-      <ToolButton iconFile={UI_ICON_FILES.nonDicomImport} icon="🎞" label={t("main.toolbar.nonDicomImport")} onClick={() => onOpenTool("nonDicomImport")} />
-      {!isDemo && <ToolButton testId="toolbar-anonymizer-btn" iconFile={UI_ICON_FILES.anonymizer} icon="🕶" label={t("main.toolbar.anonymizer")} onClick={() => onOpenTool("anonymizer")} />}
-      <ToolButton testId="toolbar-tag-extractor-btn" iconFile={UI_ICON_FILES.tagExtractor} icon="🏷" label={t("main.toolbar.tagExtractor")} onClick={() => onOpenTool("tagExtractor")} />
-      <ToolButton testId="toolbar-tag-viewer-btn" iconFile={UI_ICON_FILES.tagViewer} icon="🔖" label={t("main.toolbar.tagViewer")} onClick={() => onOpenTool("tagViewer")} />
-      {!isDemo && <ToolButton testId="toolbar-series-extractor-btn" iconFile={UI_ICON_FILES.seriesExtractor} icon="🧬" label={t("main.toolbar.seriesExtractor")} onClick={() => onOpenTool("seriesExtractor")} />}
-      <ToolButton testId="report-toolbar-button" icon="📝" label={t("main.toolbar.report")} onClick={() => onOpenTool("report")} />
-      <ToolButton icon="🗂" label={t("main.toolbar.reportManager")} onClick={() => onOpenTool("reportManager")} />
-      <ToolButton iconFile={UI_ICON_FILES.refresh} icon="🔄" label={t("main.toolbar.refresh")} onClick={onRefresh} />
-      {isStandalone && <ToolButton iconFile={UI_ICON_FILES.db} icon="🗄" label={t("app.btn.dbTitle")} onClick={onOpenDb} />}
-      <span style={sep} />
-      {/* ビューア */}
-      {!isDemo && <ToolButton iconFile={UI_ICON_FILES.qr} icon="🔎" label={t("qr.title")} onClick={() => onOpenViewer("qr")} />}
-      <ToolButton testId="viewer2d-toolbar-button" iconFile={UI_ICON_FILES.viewer2d} icon="🖼" label={t("main.toolbar.viewer2d")} onClick={() => onOpenViewer("2d")} />
-      {emrOpen && <ToolButton testId="emr-open-button" icon="🏥" label={t("emr.open.button")} onClick={emrOpen.onClick} />}
-      <ToolButton iconFile={UI_ICON_FILES.viewer3d} icon="🧊" label={t("main.toolbar.viewer3d")} onClick={() => onOpenViewer("3d")} />
-      {/* MPR は適切なアイコンが無いためグリフ（十字）を維持 */}
-      <ToolButton icon="➕" label={t("main.toolbar.mpr")} onClick={() => onOpenViewer("mpr")} />
-      <ToolButton iconFile={UI_ICON_FILES.slicer} icon="🔪" label={t("main.toolbar.slicer")} onClick={() => onOpenViewer("slicer")} />
-      <div style={{ flex: 1 }} />
-      {/* ショートカット一覧は適切なアイコンが無いためグリフ（キーボード）を維持 */}
-      <ToolButton icon="⌨" label={t("sc.title")} onClick={onOpenHelp} />
-      <ToolButton iconFile={UI_ICON_FILES.settings} icon="⚙" label={t("app.btn.settingsTitle")} onClick={onOpenSettings} />
-    </div>
+    <>
+      <div
+        style={bar}
+        data-testid="main-toolbar"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onCustomizeOpenChange(true);
+        }}
+      >
+        {group("data")}
+        <span style={sep} />
+        {group("viewer")}
+        <div style={{ flex: 1 }} />
+        {group("end")}
+      </div>
+      {customizeOpen && (
+        <ToolbarCustomizeDialog
+          toolbar="main"
+          items={items}
+          groupLabels={{ data: t("toolbarCustom.group.data"), viewer: t("toolbarCustom.group.viewer"), end: t("toolbarCustom.group.end") }}
+          onClose={() => onCustomizeOpenChange(false)}
+        />
+      )}
+    </>
   );
 }
 
