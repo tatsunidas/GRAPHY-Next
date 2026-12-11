@@ -123,6 +123,9 @@ public class ReceiveAnonymizer {
                 ds = in.readDataset(-1, -1);
                 tsuid = in.getTransferSyntax();
             }
+            if (AnonymizeService.isExcludedDocument(ds, cfg)) {
+                throw new Rejected("encapsulated-document");
+            }
             rejectIfBurnPossible(ds);
 
             ConsistentPseudonyms pseudonyms = new ConsistentPseudonyms(key());
