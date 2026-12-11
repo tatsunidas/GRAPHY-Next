@@ -34,7 +34,7 @@ export interface SceneObjectSource {
   annotationUid?: string;
   origin: "2d" | "server" | "threshold" | "quality";
   /** origin が "threshold"（しきい値で作った面）のときの作成条件。 */
-  threshold?: { value: number; unit: string; smoothIterations: number; largestOnly: boolean };
+  threshold?: { value: number; unit: string; smoothIterations: number; largestOnly: boolean; resolution?: number };
 }
 
 /** 同じ元かを比べるキー。`maskBridgeCore.announceKey` と同じ規則（2D 由来のみ。server は null）。 */

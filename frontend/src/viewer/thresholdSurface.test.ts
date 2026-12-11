@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildThresholdSurface,
   defaultThresholds,
+  downsampledGeom,
+  downsampleForSurface,
   keepLargestComponent,
   surfaceAreaMm2,
   surfaceFits,
@@ -197,5 +199,65 @@ describe("補助", () => {
     expect(defaultThresholds(40, 400, [-1000, 3000])).toEqual([40, 240]);
     expect(defaultThresholds(40, 400, [-1000, 100])).toEqual([40, 100]);
     expect(defaultThresholds(-2000, 400, [-1000, 100])).toEqual([-1000, -1000]);
+  });
+});
+
+describe("解像度を下げて作る", () => {
+  const rot = (a: number, b: number): number[] => {
+    const [ca, sa, cb, sb] = [Math.cos(a), Math.sin(a), Math.cos(b), Math.sin(b)];
+    return [ca, -sa * cb, sa * sb, sa, ca * cb, -ca * sb, 0, sb, cb];
+  };
+  const c: [number, number, number] = [31, 33, 29];
+  const R = 20;
+  const cases: [string, SurfaceGeom][] = [
+    ["軸並び・原点 0", { dims: [64, 66, 62], spacing: [1, 1, 1], origin: [0, 0, 0], direction: ID }],
+    ["斜位・原点ずれ・奇数の寸法", { dims: [65, 67, 61], spacing: [1, 1, 1], origin: [7, -11, 13], direction: rot(0.44, 0.26) }],
+  ];
+
+  for (const [name, geom] of cases) {
+    it(`${name}: 1/2・1/4 の面の中心と半径が、患者座標でずれない`, () => {
+      const data = sphereVolume(geom, [{ c, r: R, v: 700 }]);
+      const truth = worldOf(geom, c);
+      const full = buildThresholdSurface(data, geom, { threshold: -150, smoothIterations: 0, largestOnly: false })!;
+      for (const resolution of [2, 4] as const) {
+        const s = buildThresholdSurface(data, geom, { threshold: -150, smoothIterations: 0, largestOnly: false, resolution })!;
+        const n = s.points.length / 3;
+        const center = [0, 0, 0];
+        for (let i = 0; i < s.points.length; i++) center[i % 3] += s.points[i] / n;
+        expect(Math.hypot(center[0] - truth[0], center[1] - truth[1], center[2] - truth[2])).toBeLessThan(0.25);
+        // しきい値は中点（背景 -1000 と球 700 の -150）なので、面は半径 R の所。縮めた画素 1 個分まで。
+        let mean = 0;
+        for (let i = 0; i < s.points.length; i += 3) mean += Math.hypot(s.points[i] - truth[0], s.points[i + 1] - truth[1], s.points[i + 2] - truth[2]) / n;
+        expect(Math.abs(mean - R)).toBeLessThan(1);
+        const ratio = s.tris.length / full.tris.length;
+        expect(ratio).toBeGreaterThan(0.7 / resolution ** 2);
+        expect(ratio).toBeLessThan(1.4 / resolution ** 2);
+        expect(s.closed).toBe(true);
+      }
+    });
+  }
+
+  it("もともと粗い軸は、必要以上に粗くしない", () => {
+    const g: SurfaceGeom = { dims: [100, 100, 20], spacing: [0.5, 0.5, 2], origin: [0, 0, 0], direction: ID };
+    expect(downsampledGeom(g, 2).dims).toEqual([50, 50, 20]);
+    expect(downsampledGeom(g, 2).spacing).toEqual([1, 1, 2]);
+    expect(downsampledGeom(g, 4).dims).toEqual([25, 25, 20]);
+  });
+
+  it("箱平均で値の単位は変わらず、新しい原点は最初の箱の中心", () => {
+    const g: SurfaceGeom = { dims: [4, 2, 2], spacing: [1, 1, 1], origin: [10, 0, 0], direction: ID };
+    const out = downsampleForSurface(Int16Array.from({ length: 16 }, (_, i) => (i % 4) * 100), g, 2);
+    expect(out.geom.dims).toEqual([2, 2, 2]);
+    expect(Array.from(out.data).slice(0, 2)).toEqual([50, 250]);
+    expect(out.geom.origin).toEqual([10.5, 0, 0]);
+    expect(out.geom.spacing).toEqual([2, 1, 1]);
+  });
+
+  it("元のままは、画素も格子もそのまま", () => {
+    const g: SurfaceGeom = { dims: [2, 2, 2], spacing: [1, 1, 1], origin: [0, 0, 0], direction: ID };
+    const d = new Int16Array(8);
+    const out = downsampleForSurface(d, g, 1);
+    expect(out.data).toBe(d);
+    expect(out.geom).toBe(g);
   });
 });

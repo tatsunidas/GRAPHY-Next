@@ -601,9 +601,10 @@ test("3D のしきい値サーフェス: 引数の検査・許可の区分・結
   assert.deepEqual(mk({ threshold: -350.5, color: [1, 0.5, 0], opacity: 0.4, largestOnly: true, smooth: false }), {
     viewer: { kind: "create3dThresholdSurface", params: { threshold: -350.5, color: [1, 0.5, 0], opacity: 0.4, largestOnly: true, smooth: false } },
   });
-  for (const bad of [{}, { threshold: "1" }, { threshold: NaN }, { threshold: 1, color: [1, 1] }, { threshold: 1, color: [1, 2, 0] }, { threshold: 1, opacity: 1.1 }, { threshold: 1, largestOnly: "yes" }, { threshold: 1, smooth: 1 }, { threshold: 1, extra: 1 }]) {
+  for (const bad of [{}, { threshold: "1" }, { threshold: NaN }, { threshold: 1, color: [1, 1] }, { threshold: 1, color: [1, 2, 0] }, { threshold: 1, opacity: 1.1 }, { threshold: 1, largestOnly: "yes" }, { threshold: 1, smooth: 1 }, { threshold: 1, resolution: 3 }, { threshold: 1, resolution: "2" }, { threshold: 1, extra: 1 }]) {
     assert.ok(mk(bad).error, JSON.stringify(bad));
   }
+  assert.deepEqual(mk({ threshold: 1, resolution: 4 }), { viewer: { kind: "create3dThresholdSurface", params: { threshold: 1, resolution: 4 } } });
   assert.equal(mk({ threshold: 1 }, { includePhi: false }).error, "control-disabled");
   const rm = (a, prefs = on) => T.buildRequest("remove_3d_threshold_surface", a, { projector: off, prefs });
   assert.deepEqual(rm({ objectId: "mesh-3" }), { viewer: { kind: "remove3dThresholdSurface", params: { objectId: "mesh-3" } } });

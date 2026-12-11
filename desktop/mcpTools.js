@@ -290,6 +290,7 @@ const TOOLS = [
         opacity: num("透明度（不透明度）0〜1。既定 1", 0, 1),
         largestOnly: { type: "boolean", description: "最大の連結成分だけを残す（寝台・雑音の破片を除く）。既定 false" },
         smooth: { type: "boolean", description: "面をなめらかにする（15 回）。既定 true" },
+        resolution: { type: "integer", enum: [1, 2, 4], description: "画素を縮めてから面を作る: 1（既定・元のまま）・2（1/2）・4（1/4）。大きすぎて作れないとき（too-many-triangles）や、軽い面が欲しいときに使う。細い構造は消えることがある" },
       },
       ["threshold"],
     ),
@@ -614,6 +615,10 @@ function buildRequest(name, args, { projector, prefs }) {
           if (typeof a[k] !== "boolean") return { error: `bad-arg:${k}` };
           params[k] = a[k];
         }
+      }
+      if (a.resolution !== undefined) {
+        if (![1, 2, 4].includes(a.resolution)) return { error: "bad-arg:resolution" };
+        params.resolution = a.resolution;
       }
       return { viewer: { kind: "create3dThresholdSurface", params } };
     }

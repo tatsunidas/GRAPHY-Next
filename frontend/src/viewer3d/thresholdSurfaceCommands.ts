@@ -9,7 +9,8 @@
  * - 画素はコピーして Worker へ渡す（元の画素・切り取り・計測は触らない）。
  * - 返すのは数値・真偽・id・固定の語だけ（名前や患者情報は返さない）。
  */
-import { polyFromArrays, surfaceFits, SurfaceTooManyError, SURFACE_TRIANGLES_MAX, type SurfaceGeom, type SurfaceResult } from "../viewer/thresholdSurface";
+import { downsampledGeom, polyFromArrays, surfaceFits, SurfaceTooManyError, SURFACE_RESOLUTIONS, SURFACE_TRIANGLES_MAX } from "../viewer/thresholdSurface";
+import type { SurfaceGeom, SurfaceResolution, SurfaceResult } from "../viewer/thresholdSurface";
 import type { SurfaceJob, SurfaceRunner } from "../viewer/thresholdSurfaceClient";
 import { SURFACE_SMOOTH_ITERATIONS } from "../viewer/thresholdSurface";
 import type { SceneObject } from "./scene3dStore";
@@ -68,7 +69,7 @@ export function abortSurfaceCreation(): void {
 export async function createThresholdSurfaces(
   deps: CreateDeps,
   rows: SurfaceRowSpec[],
-  opts: { smooth: boolean },
+  opts: { smooth: boolean; resolution?: SurfaceResolution },
   onProgress?: (p: number) => void,
 ): Promise<CreateOutcome> {
   if (rows.length === 0 || rows.length > SURFACE_ROWS_MAX) return { ok: false, error: "bad-param" };
@@ -76,7 +77,10 @@ export async function createThresholdSurfaces(
   const src = deps.getSource();
   if (!src) return { ok: false, error: "no-volume" };
   const bpe = (src.data as unknown as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 4;
-  const fit = surfaceFits(src.data.length, bpe, deps.budgetMb);
+  const resolution = opts.resolution ?? 1;
+  // 縮めた画素（Float32）は、Worker の中で元の画素と同時に持つ。
+  const extra = resolution === 1 ? 0 : downsampledGeom(src.geom, resolution).dims.reduce((a, n) => a * n, 4);
+  const fit = surfaceFits(src.data.length, bpe, deps.budgetMb, extra);
   if (!fit.fits) return { ok: false, error: "surface-unavailable", neededMb: fit.neededMb };
 
   busy = true;
@@ -86,7 +90,7 @@ export async function createThresholdSurfaces(
       const job = deps.runner(
         src.data.slice(),
         src.geom,
-        { threshold: rows[i].threshold, smoothIterations: opts.smooth ? SURFACE_SMOOTH_ITERATIONS : 0, largestOnly: rows[i].largestOnly },
+        { threshold: rows[i].threshold, smoothIterations: opts.smooth ? SURFACE_SMOOTH_ITERATIONS : 0, largestOnly: rows[i].largestOnly, resolution },
         (p) => onProgress?.((i + p) / rows.length),
       );
       current = job;
@@ -109,13 +113,13 @@ export async function createThresholdSurfaces(
     }
     const pd = polyFromArrays(s);
     const id = deps.addMesh(pd, {
-      name: `Surface ${formatThreshold(rows[i].threshold)} ${src.unit}`.trim(),
+      name: `Surface ${formatThreshold(rows[i].threshold)} ${src.unit}`.trim() + (resolution === 1 ? "" : ` (1/${resolution})`),
       color: rows[i].color,
       opacity: rows[i].opacity,
       closed: s.closed,
       source: {
         origin: "threshold",
-        threshold: { value: rows[i].threshold, unit: src.unit, smoothIterations: opts.smooth ? SURFACE_SMOOTH_ITERATIONS : 0, largestOnly: rows[i].largestOnly },
+        threshold: { value: rows[i].threshold, unit: src.unit, smoothIterations: opts.smooth ? SURFACE_SMOOTH_ITERATIONS : 0, largestOnly: rows[i].largestOnly, resolution },
       },
     });
     if (!id) {
@@ -170,12 +174,13 @@ export async function executeThresholdSurfaceCommand(
   if (p.opacity !== undefined && !in01(p.opacity)) return { ok: false, error: "bad-param:opacity" };
   if (p.largestOnly !== undefined && typeof p.largestOnly !== "boolean") return { ok: false, error: "bad-param:largestOnly" };
   if (p.smooth !== undefined && typeof p.smooth !== "boolean") return { ok: false, error: "bad-param:smooth" };
+  if (p.resolution !== undefined && !SURFACE_RESOLUTIONS.includes(p.resolution as SurfaceResolution)) return { ok: false, error: "bad-param:resolution" };
 
   if (deps.listObjects().filter((o) => o.source?.origin === "threshold").length >= SURFACE_OBJECTS_MAX) return { ok: false, error: "limit" };
   const out = await createThresholdSurfaces(
     deps,
     [{ threshold: p.threshold, color, opacity: (p.opacity as number | undefined) ?? 1, largestOnly: p.largestOnly === true }],
-    { smooth: p.smooth !== false },
+    { smooth: p.smooth !== false, resolution: (p.resolution as SurfaceResolution | undefined) ?? 1 },
   );
   if (!out.ok) {
     const map: Record<string, string> = { "no-volume": "no-volume", "surface-unavailable": "surface-unavailable", busy: "busy", aborted: "aborted", "bad-param": "bad-param", failed: "failed", "too-many-triangles": "too-many-triangles" };
