@@ -69,6 +69,10 @@ export interface EndoPose {
 }
 
 export interface EndoController {
+  /** 経路上の位置（始点からの mm）へ移る。再生は止める。 */
+  setArcMm(mm: number): void;
+  /** 視線の向き（患者座標 LPS）を指定する。上下は ±85° に丸める。長さ 0 は無視する。 */
+  setLookDirection(dir: Vec3): void;
   /** いまの姿勢。カメラがまだ置かれていなければ null。 */
   getPose(): EndoPose | null;
   /** 経路の点列（約 stepMm 間隔、両端を含む）。 */
@@ -343,6 +347,28 @@ export function createEndoController(
     },
     getState: state,
     getPose: () => pose,
+    setArcMm(mm) {
+      if (playing) doPause();
+      const total = totalLen();
+      setU(total > 0 ? mm / total : 0);
+    },
+    setLookDirection(dir) {
+      const len = Math.hypot(dir[0], dir[1], dir[2]);
+      if (!(len > 1e-9)) return;
+      if (playing) doPause();
+      const d: Vec3 = [dir[0] / len, dir[1] / len, dir[2] / len];
+      // updateCamera の回し方（up まわりの yaw → 右軸まわりの pitch）の逆算。
+      const f = cl.frameAt(clamp(u, 0, 1) * totalLen(), "ROTATION_MINIMIZING");
+      const f0 = norm(f.tangent);
+      const up0 = norm(f.normal);
+      const side = dot(d, cross(up0, f0));
+      const ahead = dot(d, f0);
+      // 真上・真下は左右の向きが決まらないので、今の向きのままにする。
+      if (Math.hypot(side, ahead) > 1e-6) yaw = Math.atan2(side, ahead);
+      pitch = clamp(Math.asin(clamp(dot(d, up0), -1, 1)), -MAX_PITCH, MAX_PITCH);
+      updateCamera();
+      emit();
+    },
     samplePath(stepMm) {
       const total = totalLen();
       const n = Math.max(2, Math.ceil(total / Math.max(0.1, stepMm)) + 1);
