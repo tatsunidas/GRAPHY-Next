@@ -7,6 +7,7 @@
 const { UID_RE } = require("./mcpProjection");
 const { PLUGIN_ID_RE } = require("./mcpPrefs");
 const { DESTINATION_RE } = require("./mcpDicomOps");
+const { IO_JOB_ID_RE } = require("./mcpDicomIo");
 /** 検査のコピー・取り込みのジョブ ID（mcpDbTransfer が作る形）。 */
 const JOB_ID_RE = /^dbj_[0-9a-f]{32}$/;
 
@@ -78,9 +79,9 @@ const UNDO_ONLY_ACTIONS = ["removeAssistantRoi", "undoMaskContours", "restoreSli
 const DISPLAY_TOOLS = ["windowLevel", "pan", "zoom", "magnify", "length", "angle"];
 
 /**
- * effect: read | analysis | control | edit | capture | transfer | pacs。`via: "main"` は backend の要求を作らず、main の処理（mcpDbTransfer・mcpDicomOps）に渡す。
+ * effect: read | analysis | control | edit | capture | transfer | pacs。`via: "main"` は backend の要求を作らず、main の処理（mcpDbTransfer・mcpDicomIo・mcpDicomOps）に渡す。
  * `pacs` は allowPacsQuery がオンのときだけ（登録済みの DICOM の宛先と自局の状態を見る・疎通確認）。
- * `transfer` は allowDbTransfer がオンのときだけ（検査のコピーと荷物の取り込み。実行の許可とフォルダの選択は、利用者が main のダイアログで行う）。`phiOnly` の引数は includePhi=false では受けない。`via: "viewer"` は backend でなく 2D ビューア窓から読む／操作する。
+ * `transfer` は allowDbTransfer がオンのときだけ（検査のコピー・荷物の取り込み・DICOM の書き出しとフォルダからの取り込み。実行の許可とフォルダの選択は、利用者が main のダイアログで行う）。`phiOnly` の引数は includePhi=false では受けない。`via: "viewer"` は backend でなく 2D ビューア窓から読む／操作する。
  * `control` は allowViewerControl がオンのときだけ（利用者の画面が動く）。`edit` は allowViewerEdit がオンのときだけ（データを変える）。
  * `capture` は allowViewerCapture がオンのときだけ（画像を返す。実行のたびに利用者が確認する）。
  */
@@ -420,6 +421,41 @@ const TOOLS = [
     inputSchema: obj({ jobId: str("ジョブ ID", 64) }, ["jobId"]),
   },
   {
+    name: "export_dicom_studies",
+    effect: "transfer",
+    via: "main",
+    description: `検査（全シリーズ）を DICOM のままフォルダ（zip=true なら ZIP 1 つ）へ書き出すことを依頼する。${HANDLE}書き出し先は利用者がアプリの画面で選び、実行も利用者が許可する（場所と出力の名前は返さない）。元のデータは変えない。すぐ jobId が返る。状況は dicom_io_status、中止は dicom_io_cancel。別の PC の GRAPHY-Next へ ROI・レポートごと運ぶ場合は db_copy_submit。`,
+    inputSchema: obj(
+      {
+        studies: { type: "array", description: "書き出す検査の札", minItems: 1, items: { type: "string", maxLength: 80 } },
+        zip: { type: "boolean", description: "ZIP にまとめる（既定 false）" },
+        includeViewer: { type: "boolean", description: "2D Viewer（持ち運び用）と DICOMDIR を同梱する（既定 false）" },
+      },
+      ["studies"],
+    ),
+  },
+  {
+    name: "import_dicom_folder",
+    effect: "transfer",
+    via: "main",
+    description: "この PC のフォルダにある DICOM（中の ZIP も）を、今の DB に取り込むことを依頼する。フォルダは利用者がアプリの画面で選び、実行も利用者が許可する。**今の DB に同じ UID の画像があると上書きする**（db_import_submit の荷物の取り込みとは違う）。すぐ jobId が返る。状況は dicom_io_status、中止は dicom_io_cancel。",
+    inputSchema: obj({}),
+  },
+  {
+    name: "dicom_io_status",
+    effect: "transfer",
+    via: "main",
+    description: "export_dicom_studies・import_dicom_folder の状況。state は awaiting-user（利用者の操作待ち）・running・done・cancelled・declined（利用者が取り消した・答えなかった）・failed。total（総数。数え終わるまで無い）と processed。取り込みは imported・skipped・failed と、終わった後に studies（取り込んだ検査の札）。アプリで別の書き出し・取り込みが動いている間は、running のまま順番を待つ。数秒の間をあけて聞く。",
+    inputSchema: obj({ jobId: str("ジョブ ID", 64) }, ["jobId"]),
+  },
+  {
+    name: "dicom_io_cancel",
+    effect: "transfer",
+    via: "main",
+    description: "export_dicom_studies・import_dicom_folder のジョブを中止する。書き出しは書きかけの出力を消し、取り込みは取り込み済みの分を残す。止まったことは dicom_io_status で確かめる（利用者の操作待ちの間は、利用者が画面を閉じた後に cancelled になる）。",
+    inputSchema: obj({ jobId: str("ジョブ ID", 64) }, ["jobId"]),
+  },
+  {
     name: "list_dicom_destinations",
     effect: "pacs",
     via: "main",
@@ -587,6 +623,15 @@ function buildRequest(name, args, { projector, prefs }) {
     if (name === "db_transfer_status") {
       return JOB_ID_RE.test(a.jobId) ? { main: { kind: "dbStatus", jobId: a.jobId } } : { error: "bad-arg:jobId" };
     }
+    if (name === "export_dicom_studies") {
+      const uids = a.studies.map((h) => uid("study", h));
+      if (uids.some((u) => !u)) return { error: "unknown-handle:studies" };
+      return { main: { kind: "ioExport", studyUids: [...new Set(uids)], zip: a.zip === true, includeViewer: a.includeViewer === true } };
+    }
+    if (name === "import_dicom_folder") return { main: { kind: "ioImport" } };
+    if (name === "dicom_io_status" || name === "dicom_io_cancel") {
+      return IO_JOB_ID_RE.test(a.jobId) ? { main: { kind: name === "dicom_io_status" ? "ioStatus" : "ioCancel", jobId: a.jobId } } : { error: "bad-arg:jobId" };
+    }
     if (name === "list_dicom_destinations") return { main: { kind: "dicomDestinations" } };
     if (name === "get_dicom_node_status") return { main: { kind: "dicomNodeStatus" } };
     if (name === "echo_dicom_destination") {
@@ -681,6 +726,15 @@ function projectTransfer(d, P) {
       })),
     }));
   }
+  return out;
+}
+
+/** DICOM の書き出し・取り込みの状況は、項目を 1 つずつ組み直す（場所・出力の名前・エラーの本文は、付いて来ても出ない）。 */
+function projectDicomIo(d, P) {
+  const out = { jobId: d.jobId, kind: d.kind === "export" ? "export" : "import", state: d.state };
+  if (typeof d.error === "string" && /^[a-z0-9-]{1,32}$/.test(d.error)) out.error = d.error;
+  for (const k of ["total", "processed", "imported", "skipped", "failed"]) if (d[k] !== undefined) out[k] = count(d[k]);
+  if (Array.isArray(d.studyUids)) out.studies = d.studyUids.map((u) => P.ref("study", u)).filter(Boolean);
   return out;
 }
 
@@ -793,6 +847,12 @@ function projectResult(name, data, projector) {
     case "db_import_submit":
     case "db_transfer_status":
       out = projectTransfer(data, P);
+      break;
+    case "export_dicom_studies":
+    case "import_dicom_folder":
+    case "dicom_io_status":
+    case "dicom_io_cancel":
+      out = projectDicomIo(data, P);
       break;
     case "list_dicom_destinations":
     case "get_dicom_node_status":

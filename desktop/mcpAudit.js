@@ -33,6 +33,8 @@ function buildRecord(o) {
     client: oneLine(src.client, 64),
     // C-ECHO の宛先の AE 名（利用者が登録した値。host・port は残さない）
     destination: typeof src.destination === "string" ? oneLine(src.destination, 16) : undefined,
+    // DICOM の書き出し・取り込みの件数（書き出した・取り込んだインスタンスの数）
+    count: natural(src.count) ?? undefined,
   };
 }
 

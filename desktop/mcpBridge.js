@@ -50,7 +50,7 @@ function tokenEquals(a, b) {
  * @param {{append(r: object): void}} o.audit
  * @param {(method: string, path: string, opts: {query?: object, body?: object}) => Promise<{status:number, json:any}>} o.backend
  * @param {(clientName: string) => Promise<boolean>} o.confirmClient  最初の接続の同意（main が描く）
- * @param {(kind: string, ctx: {client: string}, desc: object) => Promise<{ok: boolean, data?: object, error?: string}>} [o.mainOps]  main が行う処理（mcpDbTransfer・mcpDicomOps）
+ * @param {(kind: string, ctx: {client: string}, desc: object) => Promise<{ok: boolean, data?: object, error?: string}>} [o.mainOps]  main が行う処理（mcpDbTransfer・mcpDicomIo・mcpDicomOps）
  * @param {string} o.discoveryFile  userData/mcp-endpoint.json
  * @param {() => Promise<{name: string, pluginId: string, effect: string, description: string, parameters: object}[]>} [o.pluginTools]  プラグインが宣言した AI ツールの一覧（main が backend から組み直したもの。公開するかどうかはここで prefs.pluginTools と照らす）
  * @param {(kind: string, ctx: {client: string, includePhi: boolean, allowViewerEdit: boolean}, desc: {kind: string, id?: string, params?: object, name?: string}) => Promise<{ok: boolean, state?: any, measurements?: any, control?: any, plugin?: any, error?: string}>} [o.viewer]  2D ビューア窓から読む・操作する（main が viewerRelay で中継。kind は mcpTools.VIEWER_KINDS の固定リストだけ。action の id は VIEWER_ACTIONS だけ）
