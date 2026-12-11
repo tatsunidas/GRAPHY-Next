@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * {@code GRAPHY_REQUIRE_DCM4CHE_TOOLS=1}（リリースの dcm4che-gate）のときは、飛ばさず落とす
  * （ツールの取得に失敗して、通信の検査が黙って未実行になるのを防ぐ）。
  */
-final class Dcm4cheToolsGate {
+public final class Dcm4cheToolsGate {
 
     private Dcm4cheToolsGate() {}
 
@@ -20,7 +20,7 @@ final class Dcm4cheToolsGate {
         return "1".equals(System.getenv("GRAPHY_REQUIRE_DCM4CHE_TOOLS"));
     }
 
-    static void require(boolean present, String message) {
+    public static void require(boolean present, String message) {
         if (!present && required()) {
             fail("🔴 GRAPHY_REQUIRE_DCM4CHE_TOOLS=1 なのにツールが無い（黙って未実行にしない）: " + message);
         }

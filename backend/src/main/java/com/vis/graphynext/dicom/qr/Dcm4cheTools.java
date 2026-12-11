@@ -10,11 +10,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
@@ -133,12 +136,11 @@ public class Dcm4cheTools {
      *
      * <p>🔴 出力は<b>別のスレッドで読む</b>。出力を EOF（＝プロセスの終了）まで読み切ってから待つ作りだと、止まったツール
      * （例: 解放 A-RELEASE に応答しない相手を待ち続ける findscu）は出力を閉じないので、読み取りで永久に止まり、
-     * 時間切れの判定に到達しない。時間切れなら、<b>子孫のプロセスごと</b>強制終了する（Windows の {@code .bat} は
-     * cmd.exe → java の入れ子）。時間切れでも例外にせず、それまでの出力を {@link Result#timedOut} 付きで返す
+     * 時間切れの判定に到達しない。時間切れなら、<b>子孫のプロセスごと</b>強制終了する。時間切れでも例外にせず、それまでの出力を {@link Result#timedOut} 付きで返す
      * （受け取れていた応答の status を、呼び出し側が生かせる）。
      */
     public Result run(List<String> command, long timeoutMs) throws IOException {
-        List<String> command2 = quoteForWindowsBatchIfNeeded(command);
+        List<String> command2 = directJavaIfBatch(command);
         log.debug("exec: {}", String.join(" ", command2)); // 外部ツール起動: トラブル時に DEBUG で確認
         ProcessBuilder pb = new ProcessBuilder(command2).redirectErrorStream(true);
         // ツール本体は同梱 jar を起動する Java 製ラッパー。実行環境にシステム Java が無くても
@@ -182,7 +184,7 @@ public class Dcm4cheTools {
         return new Result(done ? p.exitValue() : -1, out.toString(), !done);
     }
 
-    /** プロセスと、その子孫（Windows の .bat が起こす java など）を強制終了する。 */
+    /** プロセスと、その子孫を強制終了する。 */
     private static void killTree(Process p) {
         p.descendants().forEach(ProcessHandle::destroyForcibly);
         p.destroyForcibly();
@@ -193,31 +195,79 @@ public class Dcm4cheTools {
         }
     }
 
+    private static final String BATCH_INVOCATION = "\"%JAVA%\" %JAVA_OPTS% -cp \"%CP%\" %MAIN_CLASS% %ARGS%";
+    private static final String BATCH_HOME = "%DCM4CHE_HOME%\\";
+
     /**
-     * Windows の同梱 {@code .bat} ランチャーは {@code %1}/{@code shift} で引数を読むが、この
-     * cmd.exe のバッチパラメータ参照は引数中の {@code =} {@code ,} {@code ;} を（空白と同様に）
-     * 区切り文字として再分割してしまう（cmd.exe の既知の挙動）。そのため、例えば
-     * {@code -m StudyInstanceUID=1.2.3} は 1 引数のつもりでも movescu 側では
-     * "StudyInstanceUID" と "1.2.3" の 2 引数に分かれてしまい、CLIUtils が値側を
-     * タグ名として解釈しようとして {@code IllegalArgumentException} で落ちる
-     * （findscu は無絞り込みだと "=" を含む引数が無く症状が出ないため気付きにくい）。
-     * 該当文字を含む引数をダブルクォートで囲むと、cmd.exe のバッチパラメータ参照は
-     * クォート区間を 1 トークンとして扱うため分割されず、java プロセスにはクォート無しの
-     * 元の文字列がそのまま渡る（Windows のみ・{@code .bat} 起動時のみ適用。非 Windows や
-     * 直接実行ファイルには無関係の挙動のため適用しない）。
+     * Windows の起動ファイル（{@code bin/<tool>.bat}）は通さず、その中の {@code MAIN_CLASS} と {@code CP} を読んで
+     * java を直接起動する。
+     *
+     * <p>🔴 起動ファイルは引数を {@code set ARGS=%ARGS% %1} でつなぐので、cmd.exe が引数の {@code "}・{@code &}・
+     * {@code %} などを解釈し、<b>値の中の文字列がコマンドとして実行される</b>。引数には、利用者の入力だけでなく
+     * 相手の PACS が返した値も入る。読めない・作りが違う起動ファイルは、cmd.exe へ戻さず失敗にする。
      */
-    private static List<String> quoteForWindowsBatchIfNeeded(List<String> command) {
-        if (command.isEmpty() || !isWindows() || !command.get(0).toLowerCase().endsWith(".bat")) {
+    static List<String> directJavaIfBatch(List<String> command) throws IOException {
+        if (command.isEmpty() || !command.get(0).toLowerCase(Locale.ROOT).endsWith(".bat")) {
             return command;
         }
-        List<String> out = new ArrayList<>(command.size());
-        out.add(command.get(0));
-        for (int i = 1; i < command.size(); i++) {
-            String a = command.get(i);
-            boolean needsQuote = a.indexOf('=') >= 0 || a.indexOf(',') >= 0 || a.indexOf(';') >= 0;
-            out.add(needsQuote ? "\"" + a + "\"" : a);
+        Path bat = Path.of(command.get(0)).toAbsolutePath();
+        Path home = bat.getParent().getParent();
+        String mainClass = null;
+        String mainJar = null;
+        List<String> entries = new ArrayList<>();
+        boolean invocation = false;
+        for (String raw : Files.readAllLines(bat, StandardCharsets.ISO_8859_1)) {
+            String line = raw.strip();
+            if (line.startsWith("set MAIN_CLASS=")) {
+                mainClass = line.substring("set MAIN_CLASS=".length());
+            } else if (line.startsWith("set MAIN_JAR=")) {
+                mainJar = line.substring("set MAIN_JAR=".length());
+            } else if (line.startsWith("set CP=")) {
+                String value = line.substring("set CP=".length());
+                if (value.startsWith("%CP%;")) {
+                    value = value.substring("%CP%;".length());
+                } else {
+                    entries.clear();
+                }
+                entries.add(value);
+            } else if (line.equals(BATCH_INVOCATION)) {
+                invocation = true;
+            }
         }
+        if (!invocation || mainClass == null || !mainClass.matches("[A-Za-z0-9_.$]+") || entries.isEmpty()) {
+            throw unreadable(bat, "想定した作りではありません");
+        }
+        List<String> classPath = new ArrayList<>(entries.size());
+        for (String entry : entries) {
+            String rest = entry.startsWith(BATCH_HOME) ? entry.substring(BATCH_HOME.length()) : null;
+            if (rest != null && mainJar != null) {
+                rest = rest.replace("%MAIN_JAR%", mainJar);
+            }
+            if (rest == null || rest.contains("%")) {
+                throw unreadable(bat, "クラスパスを展開できません: " + entry);
+            }
+            Path path = home.resolve(rest.replace('\\', '/'));
+            if (rest.endsWith(".jar") && !Files.isRegularFile(path)) {
+                throw unreadable(bat, "jar がありません: " + path);
+            }
+            classPath.add(path.toString());
+        }
+        List<String> out = new ArrayList<>();
+        out.add(Path.of(System.getProperty("java.home"), "bin", isWindows() ? "java.exe" : "java").toString());
+        String javaOpts = System.getenv("JAVA_OPTS"); // 起動ファイルと同じく、指定があれば JVM に渡す
+        if (javaOpts != null && !javaOpts.isBlank()) {
+            out.addAll(List.of(javaOpts.strip().split("\\s+")));
+        }
+        out.add("-cp");
+        out.add(String.join(File.pathSeparator, classPath));
+        out.add(mainClass);
+        out.addAll(command.subList(1, command.size()));
         return out;
+    }
+
+    private static IOException unreadable(Path bat, String reason) {
+        log.warn("DICOM ツールの起動ファイルを読めません: {}（{}）", bat, reason);
+        return new IOException("DICOM ツールの起動ファイルを読めません: " + bat.getFileName() + "（" + reason + "）");
     }
 
     private static boolean isWindows() {
