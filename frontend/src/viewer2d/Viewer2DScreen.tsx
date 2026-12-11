@@ -101,6 +101,7 @@ import { registerMouseCommandHandler, runMouseCommand } from "../viewer/mouseBin
 import { getSeriesCommands, runSeriesCommand } from "../viewer/seriesCommands";
 import { getCachedKeyImages, nextKeySeries, orderSeriesUids, pickKeyInSeries, toggleKeyImage, type KeyImageRef } from "../viewer/keyImageStore";
 import { TOOL_IDS } from "../viewer/toolIds";
+import { countTool2dUsage } from "../settings/usageFeatures";
 import { useAssistantBridge } from "./useAssistantBridge";
 import { useWlPresets } from "./wlPresetStore";
 import { presetLabel } from "./wlPresets";
@@ -2129,6 +2130,15 @@ function TileGrid({
     [],
   );
 
+  // ツールはグローバルモード（タブ内全タイルへ適用）。使用回数に数えるのは利用者の操作（actions.setTool）だけ。
+  const applyTool = useCallback(
+    (toolName: string) => {
+      setActiveTool(toolName);
+      runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.setActiveTool(toolName));
+    },
+    [patient.tiles],
+  );
+
   const actions = useMemo<ViewerActions>(
     () => ({
       fit: () => runViewerCommand(resolveTargets(), (c) => c.fit()),
@@ -2606,10 +2616,9 @@ function TileGrid({
         if (ids.some(isTransientTileId)) notify(t("series.transient.disabled"));
         runSeriesCommand(ids.filter((id) => !isTransientTileId(id)), (c) => c.setSlab(projection));
       },
-      // ツールはグローバルモード（タブ内全タイルへ適用）。
       setTool: (toolName) => {
-        setActiveTool(toolName);
-        runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.setActiveTool(toolName));
+        countTool2dUsage(toolName, TOOL_IDS);
+        applyTool(toolName);
       },
       setBrushSize: (size) => runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.setBrushSize(size)),
       setWandTolerance: (tol) => runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.setWandTolerance(tol)),
@@ -3053,7 +3062,7 @@ function TileGrid({
         setReportTarget(tile);
       },
     }),
-    [resolveTargets, pluginTargets, resolveRoiEditTarget, notify, goKeySeries, onSetGrid, onSetSync, onSetFusion, onAddTransientTile, onRemoveTile, patient.patientKey, patient.tiles, comingSoon, t],
+    [applyTool, resolveTargets, pluginTargets, resolveRoiEditTarget, notify, goKeySeries, onSetGrid, onSetSync, onSetFusion, onAddTransientTile, onRemoveTile, patient.patientKey, patient.tiles, comingSoon, t],
   );
 
   // AI アシスタント窓からの表示操作（main 中継）。許可リストの操作だけを受け、引数は実行器が再検証する。
@@ -3106,7 +3115,7 @@ function TileGrid({
     activeTool,
     layoutCols: cols,
     layoutSetting: patient.gridCols, // 0 = 自動。元に戻すとき自動を固定の列数にしない
-    setTool: actions.setTool,
+    setTool: applyTool, // アシスタント・外部クライアントの操作は、使用回数に数えない
     setLayoutCols: (c) => onSetGrid(patient.patientKey, 0, c),
     presets: wlPresets.map((p) => ({ key: p.key, label: presetLabel(p, t), center: p.center, width: p.width })),
     captureTile: async (tileId, withRoi, crop) => {
@@ -3152,8 +3161,11 @@ function TileGrid({
   //    並び、貼り付けが全タイルで起きる。宛先は `resolveRoiEditTarget()` が 1 つに決める。
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
-  // タイル下の操作バーからのツール切替の依頼（ROI・描画ツール有効中のパンなど）を、画面のツールバーと同じ setTool へ通す。
-  useEffect(() => registerToolRequestHandler((name) => actionsRef.current.setTool(name)), []);
+  // タイル下の操作バーからのツール切替の依頼（ROI・描画ツール有効中のパンなど）を、画面のツールバーと同じ切替へ通す。
+  // 依頼には画面の自動の切替（断面に入ったときなど）も含まれるので、使用回数に数えない。
+  const applyToolRef = useRef(applyTool);
+  applyToolRef.current = applyTool;
+  useEffect(() => registerToolRequestHandler((name) => applyToolRef.current(name)), []);
   // グリッド表示だけの画面でも Delete が効くように（リスナは 1 本）。
   useEffect(() => installRoiDeleteKey(), []);
   // 戻る・進むボタンのクリックに割り当てた操作（設定。viewer/mouseBindings.ts）。ツールバーの同じ操作を呼ぶだけ。

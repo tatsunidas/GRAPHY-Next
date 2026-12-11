@@ -738,6 +738,60 @@ app.on("before-quit", () => {
   emrWatcher.stop();
 });
 
+// 機能の使用回数（この端末の中だけ。既定はオフ。外へは送らない）。数える受け口は書き込みだけで、読み出し・消去・書き出しはメインの窓だけ。
+const { createUsagePrefs } = require("./usagePrefs");
+const { createUsageStats, createUsageRecorder } = require("./usageStats");
+
+let usageInst = null;
+function usage() {
+  if (!usageInst) {
+    const prefs = createUsagePrefs({ file: path.join(app.getPath("userData"), "usage.json") });
+    const stats = createUsageStats({ file: path.join(app.getPath("userData"), "usage-stats.json") });
+    // プラグインの ID は、同じ PC の backend の導入済み一覧にあるものだけを受ける（任意の文字列を書かせない）。
+    const record = createUsageRecorder({ prefs, stats, listPluginIds: async () => ((await fetchPluginList()) || []).map((p) => p.id) });
+    usageInst = { prefs, stats, record };
+  }
+  return usageInst;
+}
+const usageState = () => ({ enabled: usage().prefs.get().enabled, prefsError: usage().prefs.readError(), statsError: usage().stats.readError(), file: usage().stats.file, rows: usage().stats.summary(30) });
+
+ipcMain.on("graphy:usage-count", (_e, id) => {
+  void usage().record(id).catch((err) => console.warn("[usage] count failed:", err && err.message));
+});
+ipcMain.handle("graphy:usage-get", (e) => (isMainSender(e) ? usageState() : null));
+ipcMain.handle("graphy:usage-set", (e, patch) => {
+  if (!isMainSender(e)) return { ok: false, error: "forbidden" };
+  try {
+    usage().prefs.set(patch);
+    return { ok: true, state: usageState() };
+  } catch (err) {
+    console.warn("[usage] set failed:", err && err.message);
+    return { ok: false, error: "invalid" };
+  }
+});
+ipcMain.handle("graphy:usage-clear", (e) => {
+  if (!isMainSender(e)) return { ok: false, error: "forbidden" };
+  try {
+    usage().stats.clear();
+    return { ok: true, state: usageState() };
+  } catch (err) {
+    console.warn("[usage] clear failed:", err && err.message);
+    return { ok: false, error: "failed" };
+  }
+});
+ipcMain.handle("graphy:usage-export", async (e) => {
+  if (!isMainSender(e)) return { ok: false, error: "forbidden" };
+  const r = await dialog.showSaveDialog(mainWin, { defaultPath: "graphy-usage.csv", filters: [{ name: "CSV", extensions: ["csv"] }] });
+  if (r.canceled || !r.filePath) return { ok: false, error: "cancelled" };
+  try {
+    fs.writeFileSync(r.filePath, usage().stats.csv(), "utf8");
+    return { ok: true };
+  } catch (err) {
+    console.warn("[usage] export failed:", err && err.code);
+    return { ok: false, error: "failed" };
+  }
+});
+
 // MCP サーバー（外部 AI クライアントが、起動中のこのアプリを使う）。設計: roadmap fw/mcp-server-design.md。既定はすべてオフ。
 // 🔴 受け口・同意・患者情報の射影・監査・拒否リストはすべて main 側（mcpBridge / mcpTools / mcpProjection）。中継（graphy-mcp）は転送だけ。
 // 🔴 設定の変更は設定画面（main 窓）からだけ。オンにするときは main が確認を描く（描いた確認をレンダラが飛ばせない）。

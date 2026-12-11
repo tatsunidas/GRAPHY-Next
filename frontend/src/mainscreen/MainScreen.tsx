@@ -45,6 +45,7 @@ import { TaskLauncherDialog } from "./TaskLauncherDialog";
 import { AlbumBar } from "../albums/AlbumBar";
 import { fetchAlbumStudies } from "../albums/albumApi";
 import { albumFilters, type AlbumView } from "../albums/albumView";
+import { countMainUsage } from "../settings/usageFeatures";
 
 /**
  * アプリの土台シェル（GRAPHY の MainScreen 相当）。
@@ -265,6 +266,7 @@ export function MainScreen({
 
   // 各ビューア起動。2D Viewer は別ウィンドウ（desktop）/ ハッシュ（web）で開く。3D/MPR/Slicer は順次。
   const handleOpenViewer = (kind: "2d" | "3d" | "mpr" | "slicer" | "qr" | "computejobs" | "assistant") => {
+    countMainUsage(kind);
     if (kind === "assistant") {
       // AI アシスタントは常駐の別ウィンドウ（シングルトン）。患者・検査の文脈は渡さない。
       void desktop()?.openViewer?.("assistant");
@@ -348,6 +350,7 @@ export function MainScreen({
 
   // データ I/O・ユーティリティ。実装済みはダイアログを開き、未実装は告知バナー（実装は fw に記録）。
   const handleOpenTool = (kind: ToolKind) => {
+    countMainUsage(kind);
     if (kind === "tagExtractor") {
       setOpenTool("tagExtractor");
       return;
