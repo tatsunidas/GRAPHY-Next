@@ -75,9 +75,20 @@ public class AnonymizeService {
      *                           🔴 これも申告しない。63 フレーム中 1 枚だけ塗って「除去済み」と
      *                           宣言していたのが 2026-09-24 に見つかった不具合で、残り 62 枚には
      *                           患者名が残っていた。塗った事実と「きれいになった」は別物。
+     * @param skippedDocuments   中に文書（PDF など）を持つため出力しなかったインスタンス数
+     *                           （{@link #isExcludedDocument}）。{@code instances} には含まない。
      */
     public record Result(int studies, int series, int instances, int burnedInstances, int notBurnedInstances,
-            int partiallyBurnedInstances, long usedSeed, List<String> errors) {
+            int partiallyBurnedInstances, long usedSeed, List<String> errors, int skippedDocuments) {
+    }
+
+    /**
+     * 出力に含めない文書のインスタンスか。文書の中の文字は属性の匿名化では消せず、中身を空にして
+     * 出すと題名などに患者名が残ったままになる。利用者が中身のタグを「残す」と指定したときだけ通す。
+     */
+    static boolean isExcludedDocument(Attributes ds, AnonymizeConfig cfg) {
+        return ds.contains(Tag.EncapsulatedDocument)
+                && !cfg.getManualRetainTags().contains(Tag.EncapsulatedDocument);
     }
 
     public boolean isWeb() {
@@ -396,6 +407,7 @@ public class AnonymizeService {
         int burned = 0;
         int notBurned = 0;
         int partiallyBurned = 0;
+        int skippedDocuments = 0;
         for (AnonymizeSource.Item inst : all) {
             if (Thread.currentThread().isInterrupted()) {
                 throw new java.util.concurrent.CancellationException("匿名化が中止されました");
@@ -404,6 +416,10 @@ public class AnonymizeService {
             try (AnonymizeSource.Opened opened = source.open(inst)) {
                 Attributes ds = opened.dataset();
                 String tsuid = opened.transferSyntax();
+                if (isExcludedDocument(ds, cfg)) {
+                    skippedDocuments++;
+                    continue;
+                }
                 String origPat = inst.patientId() == null ? "" : inst.patientId();
                 DicomAnonymizerEngine.PatientMapping pm = pmap.get(origPat);
                 if (pm == null) {
@@ -455,10 +471,10 @@ public class AnonymizeService {
                 errors.add(inst.sopUid() + ": " + e.getMessage());
             }
         }
-        log.info("Anonymize: studies={} instances={} burned={} partial={} notBurned={} errors={}",
-                studySet.size(), instances, burned, partiallyBurned, notBurned, errors.size());
+        log.info("Anonymize: studies={} instances={} burned={} partial={} notBurned={} documents={} errors={}",
+                studySet.size(), instances, burned, partiallyBurned, notBurned, skippedDocuments, errors.size());
         return new Result(studySet.size(), seriesSet.size(), instances, burned, notBurned, partiallyBurned,
-                dateSeed, errors);
+                dateSeed, errors, skippedDocuments);
     }
 
     /**
