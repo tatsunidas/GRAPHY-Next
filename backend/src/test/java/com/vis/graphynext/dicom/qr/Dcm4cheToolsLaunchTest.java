@@ -61,7 +61,6 @@ class Dcm4cheToolsLaunchTest {
                 "plain",
                 "a&" + run,
                 "PatientID=a&" + run,
-                "PatientID=a\"&" + run + "&rem ",
                 "AET@host|" + run,
                 "PatientID=%OS%",
                 "x^y<z>w",
@@ -98,6 +97,17 @@ class Dcm4cheToolsLaunchTest {
             }
         }
         assertEquals(List.of(), problems);
+    }
+
+    @Test
+    void refusesAnArgumentWithADoubleQuote() throws IOException {
+        Path bat = launcher();
+        Path seen = home.resolve("seen.txt");
+        Path marker = home.resolve("marker.txt");
+        String payload = "PatientID=a\"&echo INJECTED>" + marker + "&rem ";
+        Dcm4cheTools tools = new Dcm4cheTools(new DicomProperties());
+        assertThrows(IOException.class, () -> tools.run(List.of(bat.toString(), seen.toString(), payload), 30_000));
+        assertTrue(Files.notExists(seen) && Files.notExists(marker));
     }
 
     @Test

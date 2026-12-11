@@ -210,6 +210,10 @@ public class Dcm4cheTools {
         if (command.isEmpty() || !command.get(0).toLowerCase(Locale.ROOT).endsWith(".bat")) {
             return command;
         }
+        // java.exe を直接起動しても、Windows では値の中の " で引数が分かれる（別のオプションを足せる）
+        if (command.stream().skip(1).anyMatch(a -> a.indexOf('"') >= 0)) {
+            throw new IOException("二重引用符（\"）を含む値は、DICOM ツールに渡せません。");
+        }
         Path bat = Path.of(command.get(0)).toAbsolutePath();
         Path home = bat.getParent().getParent();
         String mainClass = null;
