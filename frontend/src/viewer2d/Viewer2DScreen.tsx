@@ -178,6 +178,8 @@ import { HangingProtocolApplyDialog, type HangingApplyChoice } from "./HangingPr
 import { HangingProtocolManageDialog } from "./HangingProtocolManageDialog";
 import { autoApplyDecision, chooseAutoProtocol, extractProtocols, isAutoApplyOn } from "./hangingProtocolStore";
 import { downloadText } from "../radiomics/downloadText";
+import { HangingProtocolSaveDialog } from "./HangingProtocolSaveDialog";
+import type { DraftTile } from "./hangingDraft";
 import { canApplyHanging, orderAfterApply, restoreSnapshot, takeSnapshot, type HangingSnapshot } from "./hangingApply";
 import { RoiManagerPanel } from "./RoiManagerPanel";
 import { RoiTransferDialog, type RoiTransferCandidate } from "./RoiTransferDialog";
@@ -296,6 +298,8 @@ interface HangingControls {
   undo: () => void;
   manage: () => void;
   canUndo: boolean;
+  /** 画面に並んでいるタイルから規則を作って保存する。 */
+  saveCurrent: (study: Study, tiles: readonly Tile[], grid: { rows: number; cols: number }) => void;
 }
 
 /** localStorage に保存するコンテキスト形式。MainScreen が書き込み、Viewer が読む。 */
@@ -994,6 +998,7 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
   }));
 
   const [hangingManageOpen, setHangingManageOpen] = useState(false);
+  const [hangingSaveDlg, setHangingSaveDlg] = useState<{ study: Study; tiles: DraftTile<Series>[]; grid: { rows: number; cols: number } } | null>(null);
   /** 自動適用の知らせ。トーストはタイル領域の中で受けるので、タイルが無いときや出た直後は届かない。画面側で出す。 */
   const [hangingNotice, setHangingNotice] = useState("");
   const viewModeRef = useRef(viewMode);
@@ -1074,6 +1079,11 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
     open: openHanging,
     undo: undoHanging,
     manage: () => setHangingManageOpen(true),
+    saveCurrent: (study, tiles, grid) => setHangingSaveDlg({
+      study,
+      grid,
+      tiles: tiles.map((tl) => ({ studyUid: tl.study.studyInstanceUid, series: tl.series, virtual: isVirtualTile(tl) })),
+    }),
     canUndo: !!hangingSnapshot && (isGlobal || hangingSnapshot.patientKey === activeKey),
   };
   const ownerOf = (tileId: string) => patientsRef.current.find((p) => p.tiles.some((tl) => tl.id === tileId))?.patientKey;
@@ -1223,6 +1233,21 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
           save={saveSettings}
           download={downloadText}
           onClose={() => setHangingManageOpen(false)}
+        />
+      )}
+      {hangingSaveDlg && (
+        <HangingProtocolSaveDialog
+          study={hangingSaveDlg.study}
+          tiles={hangingSaveDlg.tiles}
+          grid={hangingSaveDlg.grid}
+          loadSeries={fetchSeries}
+          load={fetchSettings}
+          save={saveSettings}
+          onSaved={(name) => {
+            setHangingSaveDlg(null);
+            setHangingNotice(t("viewer2d.hanging.manage.saved", { name }));
+          }}
+          onClose={() => setHangingSaveDlg(null)}
         />
       )}
       {hangingDlg && (
@@ -3210,6 +3235,13 @@ function TileGrid({
           undo: hanging.undo,
           canUndo: hanging.canUndo,
           manage: hanging.manage,
+          saveCurrent: () => {
+            if (hanging.blocked) { emitToast(t("viewer2d.hanging.multiPatient")); return; }
+            // 適用と同じく、対象（選択→無ければ先頭）タイルの検査について保存する。
+            const target = resolveTargets()[0];
+            const tile = patient.tiles.find((tl) => tl.id === target) ?? patient.tiles[0];
+            if (tile) hanging.saveCurrent(tile.study, patient.tiles, { rows: patient.gridRows, cols: patient.gridCols });
+          },
         }}
         onClose={() => window.close()}
       />
