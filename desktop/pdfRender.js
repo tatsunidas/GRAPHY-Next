@@ -37,19 +37,34 @@ const PRINTER_PAGE_SIZES = { A4: "A4", A3: "A3", Letter: "Letter", B4: { width: 
 /** 本体の印刷の要求の検証。`mode` は PDF にする（既定）か、プリンタへ出すか。PDF の用紙の大きさと向きは HTML の `@page` が決める。 */
 function validatePrintRequest(req) {
   if (!req || typeof req !== "object" || Array.isArray(req)) return { ok: false, error: "bad-request" };
-  const { html, paper, landscape, mode = "pdf" } = req;
+  const { html, paper, landscape, mode = "pdf", footer = "" } = req;
   if (mode !== "pdf" && mode !== "print") return { ok: false, error: "bad-request" };
   if (typeof html !== "string" || html.length === 0) return { ok: false, error: "bad-request" };
   if (!PRINT_PAPERS.has(paper)) return { ok: false, error: "bad-request" };
   if (typeof landscape !== "boolean") return { ok: false, error: "bad-request" };
+  if (typeof footer !== "string" || footer.length > 300) return { ok: false, error: "bad-request" };
   if (html.length > MAX_PRINT_HTML_BYTES || Buffer.byteLength(html, "utf8") > MAX_PRINT_HTML_BYTES) return { ok: false, error: "too-large" };
-  return { ok: true, html, paper, landscape, mode };
+  return { ok: true, html, paper, landscape, mode, ...(footer ? { footer } : {}) };
 }
+
+const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/** 各ページの下端に文字とページ番号を入れる指定（余白はインチ）。 */
+const footerOptions = (footer) => ({
+  displayHeaderFooter: true,
+  headerTemplate: "<span></span>",
+  footerTemplate: `<div style="width:100%;box-sizing:border-box;padding:0 0.6in;display:flex;justify-content:space-between;font-size:8px;color:#333;font-family:'Noto Sans CJK JP','Noto Sans JP','Hiragino Sans','Yu Gothic','Meiryo',sans-serif"><span>${escapeHtml(footer)}</span><span><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>`,
+  margins: { top: 0.6, bottom: 0.7, left: 0.6, right: 0.6 },
+});
 
 const PRINT_PROFILE = {
   validate: validatePrintRequest,
-  // 余白は HTML の側で取る
-  pdfOptions: () => ({ printBackground: true, preferCSSPageSize: true, margins: { top: 0, bottom: 0, left: 0, right: 0 } }),
+  // 余白は HTML の側で取る。下端の文字があるときだけ、ここで余白を空ける。
+  pdfOptions: (v) => ({
+    printBackground: true,
+    preferCSSPageSize: true,
+    ...(v && v.footer ? footerOptions(v.footer) : { margins: { top: 0, bottom: 0, left: 0, right: 0 } }),
+  }),
   printerOptions: (v) => ({ silent: false, printBackground: true, color: true, margins: { marginType: "none" }, landscape: v.landscape, pageSize: PRINTER_PAGE_SIZES[v.paper] }),
 };
 
