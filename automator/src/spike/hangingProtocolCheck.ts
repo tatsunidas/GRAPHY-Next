@@ -1,10 +1,12 @@
 /*
- * ハンギングプロトコルの「適用」「元に戻す」・保存と管理・書き出し／取り込み・自動適用を実アプリで測るスパイク。
+ * ハンギングプロトコルの「適用」「元に戻す」・保存と管理・書き出し／取り込み・自動適用・現在の配置からの保存・縦長の窓を実アプリで測るスパイク。
  *
  * 実行（本番の設定には触れない専用ポート。表示の無い環境では xvfb-run を付ける）:
  *   cd automator
  *   GRAPHY_AUTOMATOR_HTTP_PORT=18290 GRAPHY_AUTOMATOR_SCP_PORT=18291 GRAPHY_AUTOMATOR_VITE_PORT=18293 \
- *     timeout 300 npx tsx src/spike/hangingProtocolCheck.ts
+ *     timeout 600 npx tsx src/spike/hangingProtocolCheck.ts
+ *
+ * 縦長の窓の検査には、縦 1300 px 以上の画面が要る（xvfb-run -s "-screen 0 1920x1600x24"）。
  *
  * 合成データ（tileSoloSynth.py。1 検査・4 シリーズ「synthetic 1〜4」）と、その患者を差し替えた 2 人目を使う。
  * 期待する並びはプロトコルのスロットの順（手で決めた値）で、実装の並べ替えの規則は写さない。
@@ -57,6 +59,25 @@ for f in sorted(os.listdir(src)):
     ds.PatientID, ds.PatientName = "HANGING2", "HANGING2^SYNTH"
     ds.StudyDescription = "second patient"
     ds.StudyInstanceUID = ds.FrameOfReferenceUID = study
+    ds.SeriesInstanceUID = series.setdefault(ds.SeriesInstanceUID, generate_uid())
+    ds.SOPInstanceUID = ds.file_meta.MediaStorageSOPInstanceUID = generate_uid()
+    ds.save_as(os.path.join(out, f))
+`;
+
+/** 3 人目: 説明が部分一致で重なるシリーズ（#1 T1 post・#2 T1・#3 T2・#4 T2）。 */
+const DRAFT_PATIENT = `
+import os, sys, pydicom
+from pydicom.uid import generate_uid
+src, out = sys.argv[1], sys.argv[2]
+os.makedirs(out, exist_ok=True)
+study, series = generate_uid(), {}
+desc = {1: "T1 post", 2: "T1", 3: "T2", 4: "T2"}
+for f in sorted(os.listdir(src)):
+    ds = pydicom.dcmread(os.path.join(src, f))
+    ds.PatientID, ds.PatientName = "HANGDRAFT", "HANGDRAFT^SYNTH"
+    ds.StudyDescription = "draft check"
+    ds.StudyInstanceUID = ds.FrameOfReferenceUID = study
+    ds.SeriesDescription = desc[int(ds.SeriesNumber)]
     ds.SeriesInstanceUID = series.setdefault(ds.SeriesInstanceUID, generate_uid())
     ds.SOPInstanceUID = ds.file_meta.MediaStorageSOPInstanceUID = generate_uid()
     ds.save_as(os.path.join(out, f))
@@ -455,6 +476,131 @@ async function run(): Promise<void> {
     check((await row.count()) === 1, "ビューアの設定に自動適用の項目がある", await row.count());
     await mainPage.screenshot({ path: path.join(OUT_DIR, "11-settings.png") });
     await putSettings({ "viewer.hangingAutoApply": "", "hanging.protocol.spike": "" });
+
+    console.log("\n[12] 現在の配置から保存 → 同じ並びに戻せる");
+    await closeViewerWindow(driver, page);
+    const dir3 = path.join(OUT_DIR, "synth3");
+    python(["-c", DRAFT_PATIENT, dir, dir3]);
+    const imp3 = await importPaths(driver.ports.http, [dir3]);
+    check(imp3.imported === 64 && imp3.failed === 0, "3 人目を取り込めた（64 枚）", imp3);
+    const study3 = ((await api("/api/studies")) as { patientId: string; studyInstanceUid: string }[]).find((x) => x.patientId === "HANGDRAFT")!;
+    const list3 = (await api(`/api/studies/${study3.studyInstanceUid}/series`)) as { seriesInstanceUid: string; seriesNumber: number }[];
+    const uid3 = (n: number): string => list3.find((x) => x.seriesNumber === n)!.seriesInstanceUid;
+    const wanted = [uid3(4), uid3(2), uid3(3)];
+    const byNumber = (nums: number[], rows: number, cols: number): string =>
+      JSON.stringify({ id: "setup", name: "setup", version: 1, match: {}, slots: nums.map((n) => ({ series: { numberEquals: n } })), grid: { rows, cols } });
+    const applyJson = async (json: string): Promise<void> => {
+      await checkProtocol(page, json);
+      await page.getByTestId("hanging-apply").click();
+      await page.waitForTimeout(3500);
+    };
+    const savedProtocols = async (): Promise<Array<Record<string, any>>> =>
+      Object.entries(await settingsOf()).filter(([k, v]) => k.startsWith("hanging.protocol.") && v !== "").map(([, v]) => JSON.parse(v as string));
+    const applySaved = async (id: string): Promise<void> => {
+      await openLayoutMenu(page);
+      await page.getByTestId("layout-hanging-apply").click();
+      await page.getByTestId("hanging-saved").selectOption(id);
+      await page.getByTestId("hanging-check").click();
+      await page.waitForTimeout(1500);
+      await page.getByTestId("hanging-apply").click();
+      await page.waitForTimeout(3500);
+    };
+    const openSave = async (): Promise<void> => {
+      await openLayoutMenu(page);
+      await page.getByTestId("layout-hanging-save").click();
+      await page.getByTestId("hanging-save-dialog").waitFor({ state: "visible", timeout: 10_000 });
+      await page.getByTestId("hanging-save-row").first().waitFor({ state: "visible", timeout: 10_000 });
+    };
+
+    page = await openWithContext(driver, mainPage, { study: study3, series: list3.find((x) => x.seriesNumber === 1) });
+    await applyJson(byNumber([4, 2, 3], 1, 3));
+    check(JSON.stringify(await tileSeries(page)) === JSON.stringify(wanted), "並びを #4 → #2 → #3 にした（この検査の前提）", await tileSeries(page));
+    await openSave();
+    const same = await page.getByTestId("hanging-save-row").evaluateAll((els) => els.map((e) => e.getAttribute("data-same")));
+    const by = await page.getByTestId("hanging-save-by").evaluateAll((els) => els.map((e) => (e as unknown as { value: string }).value));
+    check(JSON.stringify(same) === '["true","true","true"]', "既定の指定で 3 行とも同じシリーズが選ばれる", same);
+    check(JSON.stringify(by) === '["number","number","description"]', "説明で別のシリーズに当たる行は番号になる", by);
+    const dlgText = await page.getByTestId("hanging-save-dialog").innerText();
+    check(!dlgText.includes("{{") && !dlgText.includes("viewer2d."), "文言に差し込み漏れ・訳の抜けが無い", dlgText);
+    await page.getByTestId("hanging-save-name").fill("draft layout");
+    await page.getByTestId("hanging-save-portrait-on").check();
+    await page.screenshot({ path: path.join(OUT_DIR, "12-save-dialog.png") });
+    await page.getByTestId("hanging-save-commit").click();
+    await page.waitForTimeout(2000);
+    const saved = await savedProtocols();
+    check(saved.length === 1 && saved[0].name === "draft layout", "1 件保存された", saved.map((x) => x.name));
+    check(JSON.stringify([saved[0]?.grid, saved[0]?.gridPortrait]) === JSON.stringify([{ rows: 1, cols: 3 }, { rows: 3, cols: 1 }]), "行×列と、縦長の窓の配置が保存される", [saved[0]?.grid, saved[0]?.gridPortrait]);
+    check((await page.getByTestId("hanging-notice").innerText()).includes("draft layout"), "保存したことを知らせる");
+
+    await applyJson(byNumber([1], 1, 1));
+    check(JSON.stringify(await tileSeries(page)) === JSON.stringify([uid3(1)]), "別の配置にした（この検査の前提）", await tileSeries(page));
+    await applySaved(saved[0].id);
+    check(JSON.stringify(await tileSeries(page)) === JSON.stringify(wanted) && (await gridShape(page)) === "1x3", "保存した規則を適用すると、順と行×列が同じになる", [await tileSeries(page), await gridShape(page)]);
+
+    await openSave();
+    await page.getByTestId("hanging-save-name").fill("draft layout");
+    check((await page.getByTestId("hanging-save-overwrite-note").count()) === 1, "同じ名前は上書きと知らせる");
+    await page.getByTestId("hanging-save-portrait-on").check();
+    await page.getByTestId("hanging-save-commit").click();
+    await page.waitForTimeout(2000);
+    const again = await savedProtocols();
+    check(again.length === 1 && again[0].id === saved[0].id, "上書きで件数が増えない", again.map((x) => x.id));
+
+    console.log("\n[13] 縦長の窓では gridPortrait を使う");
+    const setBounds = async (width: number, height: number): Promise<void> => {
+      await driver.app.evaluate(({ BrowserWindow }, b) => {
+        for (const w of BrowserWindow.getAllWindows()) if (w.webContents.getURL().includes("2dviewer")) w.setBounds({ x: 0, y: 0, ...b });
+      }, { width, height });
+      await page.waitForTimeout(2500);
+    };
+    const inner = async (): Promise<[number, number]> => (await page.evaluate("[window.innerWidth, window.innerHeight]")) as [number, number];
+    await applyJson(byNumber([1], 1, 1));
+    await setBounds(1100, 1400);
+    const [iw, ih] = await inner();
+    check(ih > iw, "窓が縦長になった（この検査の前提）", [iw, ih]);
+    await applySaved(saved[0].id);
+    check(JSON.stringify(await tileSeries(page)) === JSON.stringify(wanted) && (await gridShape(page)) === "3x1", "縦長では 3 行 1 列", [await tileSeries(page), await gridShape(page)]);
+    const tops: number[] = [];
+    for (let i = 0; i < (await tiles(page).count()); i++) tops.push(Math.round((await tiles(page).nth(i).boundingBox())!.y));
+    check(tops.length === 3 && tops[0] < tops[1] && tops[1] < tops[2], "画面でも上から順に積まれる", tops);
+    const lit = [await litRatio(page, 0), await litRatio(page, 1), await litRatio(page, 2)];
+    check(lit.every((r) => r > 0.02), "3 枚とも画像が写っている", lit);
+    await page.screenshot({ path: path.join(OUT_DIR, "13-portrait.png") });
+    // 参考の実測（合否にしない）: 画像欄の高さ。タイルの操作パネルを閉じると広がる。
+    const heights = async (): Promise<number[]> => {
+      const out: number[] = [];
+      for (let i = 0; i < (await tiles(page).count()); i++) out.push(Math.round((await tiles(page).nth(i).getByTestId("viewer2d-canvas-host").first().boundingBox())!.height));
+      return out;
+    };
+    const opened = await heights();
+    const toggle = (i: number): Locator => tiles(page).nth(i).getByTestId("series-controls-toggle").first();
+    for (let i = 0; i < 3; i++) await toggle(i).click();
+    await page.waitForTimeout(2000);
+    console.log(`  [info] 画像欄の高さ px（窓 ${iw}×${ih}・3 行）: パネル開 ${opened.join("/")} → 閉 ${(await heights()).join("/")}`);
+    await page.screenshot({ path: path.join(OUT_DIR, "13-portrait-collapsed.png") });
+    for (let i = 0; i < 3; i++) await toggle(i).click();
+    await page.waitForTimeout(1000);
+    await setBounds(1700, 1000);
+    await applyJson(byNumber([1], 1, 1));
+    await applySaved(saved[0].id);
+    check((await gridShape(page)) === "1x3", "横長に戻すと 1 行 3 列", await gridShape(page));
+
+    console.log("\n[14] 縦長の窓の自動適用");
+    await putSettings({ "viewer.hangingAutoApply": "true" });
+    await closeViewerWindow(driver, page);
+    // タイルの無い窓を先に縦長にしてから、検査を渡す（適用の時点の窓の形で決まる）。
+    await mainPage.evaluate("localStorage.removeItem('graphy-viewer-ctx')");
+    page = await driver.waitForNewPage(async () => { await mainPage.evaluate("window.graphyDesktop.openViewer('2dviewer')"); }, (url) => url.includes("2dviewer"));
+    await page.waitForTimeout(4000);
+    await setBounds(1100, 1400);
+    check((await tiles(page).count()) === 0, "タイルは 0 枚（この検査の前提）", await tiles(page).count());
+    await mainPage.evaluate((c) => localStorage.setItem("graphy-viewer-ctx", JSON.stringify(c)), { study: study3, ts: Date.now() });
+    await page.waitForTimeout(6000);
+    const [aw, ah] = await inner();
+    check(ah > aw, "渡した時点の窓は縦長（この検査の前提）", [aw, ah]);
+    check(JSON.stringify(await tileSeries(page)) === JSON.stringify(wanted) && (await gridShape(page)) === "3x1", "自動適用でも縦長の配置", [await tileSeries(page), await gridShape(page)]);
+    await page.screenshot({ path: path.join(OUT_DIR, "14-portrait-auto.png") });
+    await putSettings({ "viewer.hangingAutoApply": "", [`hanging.protocol.${saved[0].id}`]: "" });
   } finally {
     await driver.stop();
   }
