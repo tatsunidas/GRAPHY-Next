@@ -21,6 +21,7 @@ import { requestAiGeneration, type AiGenerationOptions } from "./pluginAiApi";
 import { renderPdf } from "./pluginPdfApi";
 import { pickDirectory, saveFileAs, saveJobArtifact, saveJobArtifactTo, writeToDirectory } from "./pluginFileApi";
 import { createPluginCache } from "./pluginCacheApi";
+import { countPluginUsage } from "../settings/usageFeatures";
 import { ensureLocal, storageStatus } from "./pluginStorageApi";
 import { listVideos, notifyDbChanged, pickFiles, runBackendJob, searchPatients } from "./pluginCommonApi";
 import {
@@ -166,6 +167,7 @@ function withHostApis(m: PluginManifest, host: PluginHostSeed): PluginHost {
 
 /** メニュー項目クリック時: UI バンドルを動的 import して activate(host) を呼ぶ。 */
 export async function launchPlugin(m: PluginManifest, host: PluginHostSeed): Promise<void> {
+  countPluginUsage(m.id);
   const mod = await resolveModule(m);
   await mod.activate(withHostApis(m, host));
 }

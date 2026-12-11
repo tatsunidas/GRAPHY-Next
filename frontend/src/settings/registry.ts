@@ -942,6 +942,13 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
     sections: [],
   },
   {
+    // 機能の使用回数（この端末の中だけ）も専用パネル。設定と記録は main の userData（backend に載せない）。
+    id: "usage",
+    labelKey: "settings.cat.usage",
+    icon: "📊",
+    sections: [],
+  },
+  {
     // プラグイン（導入・有効無効・削除）は専用パネル（/api/plugin-manager/*）。SettingsDialog で特別扱い。
     id: "plugins",
     labelKey: "settings.cat.plugins",

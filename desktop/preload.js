@@ -29,6 +29,12 @@ contextBridge.exposeInMainWorld("graphyDesktop", {
   // 外部 AI クライアント（MCP）の接続の設定。メインの窓だけが読み書きできる（main が送信元を確かめ、オンにするときの確認も main が描く）。
   getMcp: () => ipcRenderer.invoke("graphy:mcp-get"),
   setMcp: (patch) => ipcRenderer.invoke("graphy:mcp-set", patch),
+  // 機能の使用回数（この端末の中だけ）。数えるのは書き込みだけ。読み出し・消去・書き出しはメインの窓だけ（main が送信元を確かめる）。
+  countUsage: (id) => ipcRenderer.send("graphy:usage-count", id),
+  getUsage: () => ipcRenderer.invoke("graphy:usage-get"),
+  setUsage: (patch) => ipcRenderer.invoke("graphy:usage-set", patch),
+  clearUsage: () => ipcRenderer.invoke("graphy:usage-clear"),
+  exportUsage: () => ipcRenderer.invoke("graphy:usage-export"),
   openViewer: (screen) => ipcRenderer.invoke("graphy:open-viewer", screen),
   // 外部（RIS など）から「この検査を開く」を受ける。main が解釈・検証した要求だけが来る。購読を外す関数を返す。
   onExternalOpen: (cb) => {
