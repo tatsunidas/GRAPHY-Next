@@ -39,6 +39,8 @@ async function mount() {
           onOpenSettings: () => {},
           onOpenDb: () => {},
           onOpenHelp: () => {},
+          onRefresh: () => {},
+          onCustomizeToolbar: () => {},
         }),
       ),
     );

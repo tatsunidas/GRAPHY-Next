@@ -43,6 +43,8 @@ const render = (locale: "ja" | "en") => {
           onOpenSettings: () => {},
           onOpenDb: () => {},
           onOpenHelp: () => {},
+          onRefresh: () => {},
+          onCustomizeToolbar: () => {},
         }),
       ),
     );
