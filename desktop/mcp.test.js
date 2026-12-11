@@ -246,7 +246,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系の読み取り— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "saveSc", "set3dRenderMode", "set3dSmoothing", "undo", "undo3d"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "get3dState", "getMeasurements", "getPaintedRois", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "save3dCutSeg", "saveSc", "set3dRenderMode", "set3dSmoothing", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
   assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_measurements", "get_viewer_state", "list_3d_presets", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
@@ -349,7 +349,7 @@ test("tools: 表示操作の要求 — 引数を検査して { viewer: { kind: a
 test("tools: データを変える操作（ROI の作成・計測の全削除）は allowViewerEdit がオンのときだけ。表示操作の許可とは独立。undo は両方で出る", () => {
   const P = createProjector({ includePhi: false });
   const edit = T.TOOLS.filter((t) => t.effect === "edit");
-  assert.deepEqual(edit.map((t) => t.name).sort(), ["clear_measurements", "create_contour_roi", "create_masked_series", "create_roi", "roi_mask_to_contour", "save_view_as_sc"]);
+  assert.deepEqual(edit.map((t) => t.name).sort(), ["clear_measurements", "create_contour_roi", "create_masked_series", "create_roi", "roi_mask_to_contour", "save_3d_cut_as_seg", "save_view_as_sc"]);
   const base = { includePhi: false, allowAnalysis: false };
   const names = (extra) => T.listTools({ ...base, ...extra }).map((t) => t.name);
   for (const t of edit) {
@@ -643,6 +643,19 @@ test("3D の平滑化: 引数の検査・許可の区分・get_3d_state の説�
   const t = T.TOOLS.find((x) => x.name === "set_3d_smoothing");
   assert.equal(t.effect, "control");
   assert.match(T.TOOLS.find((x) => x.name === "get_3d_state").description, /smoothingComputing/);
+});
+
+test("3D の切り取りの SEG 保存: 引数なし・edit の区分・結果は UID と数だけ", () => {
+  const P = createProjector({ includePhi: false });
+  const prefs = { includePhi: false, allowViewerEdit: true };
+  assert.deepEqual(T.buildRequest("save_3d_cut_as_seg", {}, { projector: P, prefs }), { viewer: { kind: "save3dCutSeg", params: {} } });
+  assert.ok(T.buildRequest("save_3d_cut_as_seg", { x: 1 }, { projector: P, prefs }).error); // 余計な引数は拒否
+  assert.equal(T.buildRequest("save_3d_cut_as_seg", {}, { projector: P, prefs: { includePhi: false, allowViewerControl: true } }).error, "edit-disabled");
+  const uid = "1.2.826.0.1.3680043.8.498.1234567890";
+  const out = T.projectResult("save_3d_cut_as_seg", { seriesInstanceUid: uid, segments: 1, foregroundVoxels: 1234, slices: 7, patientName: "YAMADA^TARO", seriesDescription: "x" }, P);
+  assert.equal(out.created, true);
+  assert.deepEqual([out.segments, out.foregroundVoxels, out.slices], [1, 1234, 7]);
+  assert.ok(!JSON.stringify(out).includes("YAMADA"));
 });
 
 test("3D のレンダリングモード: 受けるモードは 4 つだけ・許可の区分・引数の検査", () => {

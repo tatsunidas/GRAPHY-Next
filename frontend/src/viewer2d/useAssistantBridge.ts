@@ -140,7 +140,7 @@ export function useAssistantBridge(input: AssistantBridgeInput): void {
         return;
       }
       // 3D の命令は 3D 窓へ送られる。2D 窓では受けない。
-      if (cmd.kind === "get3dState" || cmd.kind === "cut3d" || cmd.kind === "undo3d" || cmd.kind === "reset3d" || cmd.kind === "list3dShading" || cmd.kind === "apply3dShading" || cmd.kind === "list3dPresets" || cmd.kind === "apply3dPreset" || cmd.kind === "set3dSmoothing" || cmd.kind === "set3dRenderMode" || cmd.kind === "create3dThresholdSurface" || cmd.kind === "remove3dThresholdSurface") return;
+      if (cmd.kind === "get3dState" || cmd.kind === "cut3d" || cmd.kind === "undo3d" || cmd.kind === "reset3d" || cmd.kind === "list3dShading" || cmd.kind === "apply3dShading" || cmd.kind === "list3dPresets" || cmd.kind === "apply3dPreset" || cmd.kind === "set3dSmoothing" || cmd.kind === "set3dRenderMode" || cmd.kind === "save3dCutSeg" || cmd.kind === "create3dThresholdSurface" || cmd.kind === "remove3dThresholdSurface") return;
       let result;
       try {
         result = executeCommand(deps, { kind: cmd.kind, id: cmd.id, params: cmd.params, includeLabels: cmd.includeLabels, approved: cmd.approved === true, dryRun: cmd.dryRun === true });
