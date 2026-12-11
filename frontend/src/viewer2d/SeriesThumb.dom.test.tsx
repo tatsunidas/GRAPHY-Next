@@ -7,13 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-const { loadImageToCanvas, fetchInstances } = vi.hoisted(() => ({
+const { loadImageToCanvas, fetchInstances, fetchSeriesLayout } = vi.hoisted(() => ({
   loadImageToCanvas: vi.fn(async (_a: { imageId: string }) => undefined),
   fetchInstances: vi.fn(),
+  fetchSeriesLayout: vi.fn(),
 }));
 vi.mock("@cornerstonejs/core", () => ({ utilities: { loadImageToCanvas } }));
 vi.mock("../viewer/cornerstoneSetup", () => ({ ensureCornerstoneInitialized: async () => undefined }));
-vi.mock("../api", () => ({ fetchInstances }));
+vi.mock("../api", () => ({ fetchInstances, fetchSeriesLayout }));
 
 import { SeriesThumb } from "./SeriesThumb";
 import { resetThumbCacheForTest } from "./seriesThumbModel";
@@ -31,6 +32,7 @@ beforeEach(() => {
   resetThumbCacheForTest();
   loadImageToCanvas.mockClear();
   fetchInstances.mockReset();
+  fetchSeriesLayout.mockReset();
   fetchInstances.mockResolvedValue([
     { sopInstanceUid: "a", instanceNumber: 1, sopClassUid: CT, transferSyntaxUid: null },
     { sopInstanceUid: "b", instanceNumber: 2, sopClassUid: CT, transferSyntaxUid: null },
@@ -87,5 +89,55 @@ describe("SeriesThumb", () => {
     await render(<SeriesThumb mode="standalone" studyUid="ST" series={mk("S3", "MR", CT)} loaded={false} focused={false} />);
     expect(thumb().dataset.phase).toBe("error");
     expect(host.querySelector('[data-testid="series-thumb-glyph"]')!.textContent).toBe("MR");
+  });
+
+  describe("1 インスタンスの多フレーム（レイアウトのセルから、ビューアと同じ規則で画像を指定する）", () => {
+    const XA = "1.2.840.10008.5.1.4.1.1.12.1";
+    const multi = (modality: string, sop: string): Series => ({ seriesInstanceUid: `S-${modality}`, modality, seriesNumber: 1, seriesDescription: "d", sopClassUid: sop, numberOfInstances: 1, numberOfFrames: 82 });
+    const cells = (frame: (t: number) => number | undefined) => Array.from({ length: 82 }, (_, t) => ({ c: 0, z: 0, t, sopInstanceUid: "m1", frame: frame(t) }));
+    const first = () => loadImageToCanvas.mock.calls[0][0].imageId;
+    beforeEach(() => {
+      // 圧縮（JPEG Lossless .70）の多フレーム。backend の `/frames/N/file`（SEG・モザイク・NM 用の切り出し）は圧縮に未対応で 404 になる
+      fetchInstances.mockResolvedValue([{ sopInstanceUid: "m1", instanceNumber: 4, sopClassUid: XA, transferSyntaxUid: "1.2.840.10008.1.2.4.70" }]);
+    });
+
+    it("XA・US・IVUS シネ（stackAxis=t）は、ビューアと同じ「ファイル内のフレーム指定」（&frame=N、1 起点）で中央のフレームを描く", async () => {
+      fetchSeriesLayout.mockResolvedValue({ axes: { stackAxis: "t", loaderFrames: false }, cells: cells((t) => t) });
+      await render(<SeriesThumb mode="standalone" studyUid="ST" series={multi("XA", XA)} loaded={false} focused={false} />);
+      expect(loadImageToCanvas).toHaveBeenCalledTimes(1);
+      expect(first()).toMatch(/\/api\/instances\/m1\/file&frame=42$/); // floor(82/2)=41（0 起点）→ 42（1 起点）
+      expect(first()).not.toContain("/frames/");
+      expect(thumb().dataset.phase).toBe("drawn");
+    });
+
+    it("Enhanced 多フレーム（loaderFrames=true）も同じ", async () => {
+      fetchSeriesLayout.mockResolvedValue({ axes: { stackAxis: "z", loaderFrames: true }, cells: cells((t) => t) });
+      await render(<SeriesThumb mode="standalone" studyUid="ST" series={multi("MR", "1.2.840.10008.5.1.4.1.1.4.1")} loaded={false} focused={false} />);
+      expect(first()).toMatch(/\/file&frame=42$/);
+    });
+
+    it("SEG・NM・モザイクなど backend が切り出すもの（stackAxis=z・loaderFrames なし）は、これまでどおり /frames/N/file", async () => {
+      fetchSeriesLayout.mockResolvedValue({ axes: { stackAxis: "z" }, cells: cells((t) => t) });
+      await render(<SeriesThumb mode="standalone" studyUid="ST" series={multi("SEG", "1.2.840.10008.5.1.4.1.1.66.4")} loaded={false} focused={false} />);
+      expect(first()).toMatch(/\/api\/instances\/m1\/frames\/41\/file$/);
+    });
+
+    it("専用の展開が無い一般の多フレーム（セルがフレームを持たない）は、ビューアと同じく全体の画像（/file）。圧縮でも 404 にならない", async () => {
+      fetchSeriesLayout.mockResolvedValue({ axes: null, cells: [{ c: 0, z: 0, t: 0, sopInstanceUid: "m1", frame: -1 }] });
+      await render(<SeriesThumb mode="standalone" studyUid="ST" series={multi("SC", "1.2.840.10008.5.1.4.1.1.7.2")} loaded={false} focused={false} />);
+      expect(first()).toMatch(/\/api\/instances\/m1\/file$/);
+      expect(first()).not.toContain("/frames/");
+    });
+
+    it("レイアウトを取れなくても（失敗）、描画を試みる（従来の指定）。ここで落とさない", async () => {
+      fetchSeriesLayout.mockRejectedValue(new Error("500"));
+      await render(<SeriesThumb mode="standalone" studyUid="ST" series={multi("XA", XA)} loaded={false} focused={false} />);
+      expect(first()).toMatch(/\/frames\/41\/file$/);
+    });
+
+    it("多フレームでない（複数インスタンス）シリーズは、レイアウトを取りにいかない", async () => {
+      await render(<SeriesThumb mode="standalone" studyUid="ST" series={mk("S9", "CT", CT)} loaded={false} focused={false} />);
+      expect(fetchSeriesLayout).not.toHaveBeenCalled();
+    });
   });
 });

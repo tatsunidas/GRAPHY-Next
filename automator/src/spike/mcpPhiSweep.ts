@@ -13,12 +13,15 @@
  *   4. 実 Electron に対し、不正なトークン・Origin 付き・Host 違い・無効時が 404、未知のツール・生の UID・拒否リストの経路が通らない。
  *
  * 🔴 患者の値はログに出さない（種類の名前と、出た／出ないだけを報告する）。
- * 前提: backend jar（今のビルド）・frontend の依存・desktop の electron。一時の userData（--user-data-dir）で起動する。
+ * 前提: backend jar（今のビルド）・frontend の依存・desktop の electron・dcm4che（~/dcm4che-*）。一時の userData（--user-data-dir）で起動する。
+ * PACS の照会と取り寄せの相手は、手元の dcmqrscp（127.0.0.1:19592。環境変数 PHI_SWEEP_QR_PORT）に同じ検査を入れて立てる。
  */
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 
 import { DesktopDriver } from "../driver/desktopDriver.js";
 import { resetDb } from "../backend/dbReset.js";
@@ -29,6 +32,31 @@ import { McpStdio } from "./mcpStdioClient.js";
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "mcp-phi-sweep");
 const IO_DIR = path.join(OUT_DIR, "io-dest");
 const SAMPLE = process.argv[2] ?? path.join(os.homedir(), "graphy-demo-samples", "HCC_001");
+const QR_DIR = path.join(OUT_DIR, "qrscp");
+const QR_PORT = Number(process.env.PHI_SWEEP_QR_PORT ?? 19592);
+
+function dcm4cheTool(name: string): string {
+  const dir = fs.readdirSync(os.homedir()).find((d) => /^dcm4che-\d/.test(d));
+  if (!dir) throw new Error("~/dcm4che-* が見つかりません");
+  return path.join(os.homedir(), dir, "bin", name);
+}
+const listening = (port: number) => new Promise<boolean>((resolve) => {
+  const s = net.connect(port, "127.0.0.1");
+  s.once("connect", () => { s.destroy(); resolve(true); });
+  s.once("error", () => resolve(false));
+});
+async function startQrscp(scpPort: number): Promise<ChildProcess> {
+  if (await listening(QR_PORT)) throw new Error(`port ${QR_PORT} は使用中です`);
+  fs.rmSync(QR_DIR, { recursive: true, force: true });
+  fs.mkdirSync(QR_DIR, { recursive: true });
+  fs.writeFileSync(path.join(QR_DIR, "ae.properties"), `GRAPHYNEXT=127.0.0.1:${scpPort}\n`);
+  const p = spawn(dcm4cheTool("dcmqrscp"), ["-b", `SWEEPQR@127.0.0.1:${QR_PORT}`, "--dicomdir", path.join(QR_DIR, "DICOMDIR"),
+    "--filepath", "{0020000D}/{0020000E}/{00080018}", "--ae-config", path.join(QR_DIR, "ae.properties")], { stdio: "ignore" });
+  for (let i = 0; i < 100 && !(await listening(QR_PORT)); i++) await new Promise((r) => setTimeout(r, 300));
+  const st = spawnSync(dcm4cheTool("storescu"), ["-c", `SWEEPQR@127.0.0.1:${QR_PORT}`, SAMPLE], { stdio: "ignore" });
+  if (st.status !== 0) throw new Error("dcmqrscp に検査を入れられません");
+  return p;
+}
 
 const failures: string[] = [];
 let passed = 0;
@@ -133,6 +161,27 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
   const dests = (await call("list_dicom_destinations")).json as { destinations: { destination: string }[] };
   await call("get_dicom_node_status");
   await call("echo_dicom_destination", { destination: dests.destinations[0].destination });
+  // PACS の照会 → シリーズ → 取り寄せ（相手は同じ検査を持つ dcmqrscp。確認は main の差し替えが答える）
+  const qr = dests.destinations[1].destination;
+  const remote = (await call("pacs_find_studies", { destination: qr, study })).json as { studies?: { pacsStudy: string }[] } | null;
+  const pacsStudy = remote?.studies?.[0]?.pacsStudy;
+  if (pacsStudy) {
+    await call("pacs_find_series", { pacsStudy });
+    const sub = await call("pacs_retrieve_submit", { items: [pacsStudy] });
+    const retrieveId = (sub.json as { jobId?: string } | null)?.jobId;
+    if (retrieveId) {
+      for (let i = 0; i < 600; i++) {
+        const st = await mcp.call("pacs_retrieve_status", { jobId: retrieveId });
+        const j = st.json as { state?: string } | null;
+        if (st.isError || (j?.state !== "awaiting-user" && j?.state !== "running")) {
+          out.push({ tool: "pacs_retrieve_status", text: st.text, isError: st.isError || (j?.state !== "done" && j?.state !== "unverified") });
+          break;
+        }
+        await new Promise((s) => setTimeout(s, 500));
+      }
+      await call("pacs_retrieve_cancel", { jobId: retrieveId });
+    }
+  }
   await call("get_viewer_state");
   await call("get_measurements");
   await call("list_painted_rois");
@@ -202,7 +251,9 @@ async function main(): Promise<void> {
   const base = `http://127.0.0.1:${d.ports.http}`;
   let mcp: McpStdio | null = null;
   let albumId: number | null = null;
+  let qrscp: ChildProcess | null = null;
   try {
+    qrscp = await startQrscp(d.ports.scp);
     await resetDb(d.ports.http);
     const imp = await importPaths(d.ports.http, [SAMPLE]);
     console.log(`  import: imported=${(imp as { imported?: number }).imported}`);
@@ -212,7 +263,7 @@ async function main(): Promise<void> {
     const { truth, study } = await buildTruth(base, albumName);
     await api(base, `/api/albums/${album.id}/studies`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ studyUids: [study.studyInstanceUid] }) });
     // 疎通確認の宛先（待ち受けは無いので結果は failed。呼び出し自体は成功する）
-    await api(base, "/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ "dicom.remoteAes": JSON.stringify([{ aeTitle: "SWEEPAE", host: "127.0.0.1", port: 19559, tls: false }]) }) });
+    await api(base, "/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ "dicom.remoteAes": JSON.stringify([{ aeTitle: "SWEEPAE", host: "127.0.0.1", port: 19559, tls: false }, { aeTitle: "SWEEPQR", host: "127.0.0.1", port: QR_PORT, tls: false }]) }) });
     console.log(`  真値の種類: ${[...truth.keys()].join(", ")}（${truth.size} 件。値は表示しない）`);
 
     const endpoint = path.join(userData, "mcp-endpoint.json");
@@ -253,6 +304,11 @@ async function main(): Promise<void> {
     // 書き出し先・取り込み元の場所（出力の名前は患者 ID で、上の真値の照合に含まれる）
     check(fs.readdirSync(IO_DIR).some((n) => [...truth.values()].some((v) => n.startsWith(v))), "出力の名前に患者の値がある（照合の対象が実在）");
     check([...on, ...off].every((c) => !c.text.includes(IO_DIR)) && !audit.includes(IO_DIR) && !mcp.stderr.includes(IO_DIR), "オン・オフとも、出力・監査・stderr に書き出し先の場所が 0 件");
+    // PACS の照会の結果は、患者情報オンでも患者の値を返さない（相手は同じ検査を持つので、値は実在する）
+    const pacsCalls = [...on, ...off].filter((c) => c.tool === "pacs_find_studies" || c.tool === "pacs_find_series");
+    check(pacsCalls.length === 4 && pacsCalls.every((c) => !c.isError) && pacsCalls.filter((c) => c.tool === "pacs_find_studies").every((c) => /"pacsStudy":"qs_/.test(c.text)), "PACS の照会がオン・オフとも結果を返した（照合が空振りでない）");
+    const pacsLeaks = [...new Set(pacsCalls.flatMap((c) => [...truth].filter(([k, v]) => k !== "albumName" && c.text.includes(v)).map(([k]) => `${c.tool}: ${k}`)))];
+    check(pacsLeaks.length === 0, "患者情報オンでも、PACS の照会の結果に真値が 0 件", pacsLeaks);
     const offText = off.map((c) => c.text).join("\n");
     fs.writeFileSync(path.join(OUT_DIR, "off-output.json"), JSON.stringify(off, null, 1)); // 真値が 0 件と確かめた後の出力（患者情報なし）
     const kept = { modality: /"modality":"CT"/.test(offText), numberOfInstances: /"numberOfInstances"/.test(offText), layoutCells: /"cells"/.test(offText), version: /"version"/.test(offText) };
@@ -285,6 +341,8 @@ async function main(): Promise<void> {
     check(afterOff.isError && /起動していない/.test(afterOff.text), "無効のとき中継は「起動していないか MCP がオフ」と返す", afterOff.text);
   } finally {
     fs.rmSync(IO_DIR, { recursive: true, force: true }); // 実データの複製を残さない
+    qrscp?.kill();
+    fs.rmSync(QR_DIR, { recursive: true, force: true });
     mcp?.close();
     if (albumId !== null) await fetch(`${base}/api/albums/${albumId}`, { method: "DELETE" }).catch(() => {});
     await d.stop();

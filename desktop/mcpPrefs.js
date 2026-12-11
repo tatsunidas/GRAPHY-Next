@@ -1,6 +1,6 @@
 // MCP サーバーの設定（userData/mcp.json）。設計: roadmap fw/mcp-server-design.md §4。electron に依存しない純モジュール。
 //
-// 🔴 8 つとも既定はオフ。`allowPacsQuery` は登録済みの DICOM の宛先（AE 名）と自局の状態を返すことと、疎通確認（C-ECHO）の通信を起こせること。`allowDbTransfer` は検査のコピー（この PC の別のフォルダへの書き出し）と荷物の取り込みを依頼できること（実行のたびに main が確認し、フォルダは利用者が選ぶ）。
+// 🔴 8 つとも既定はオフ。`allowPacsQuery` は登録済みの DICOM の宛先（AE 名）と自局の状態を返すこと、疎通確認（C-ECHO）と照会（C-FIND）の通信を起こせること、この PC への取り寄せ（C-MOVE。実行のたびに main が確認）を依頼できること。`allowDbTransfer` は検査のコピー（この PC の別のフォルダへの書き出し）と荷物の取り込みを依頼できること（実行のたびに main が確認し、フォルダは利用者が選ぶ）。
 //    `enabled` は外部 AI クライアントからの接続の受け付け、`includePhi` は患者情報を返すこと、
 //    `allowAnalysis` は解析の実行（元データは壊さない）、`allowViewerControl` は 2D ビューアの表示操作（利用者が今見ている画面が動く。
 //    元に戻せる操作だけ）、`allowViewerEdit` は 2D ビューアの ROI の作成・計測の全削除（データを変える。実行のたびに main が確認）。

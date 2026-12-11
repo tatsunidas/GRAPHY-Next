@@ -42,6 +42,8 @@ export function MenuBar({
   onOpenSettings,
   onOpenDb,
   onOpenHelp,
+  onRefresh,
+  onCustomizeToolbar,
   onOpenMobileUi,
   niftiExport,
   emrOpen,
@@ -58,6 +60,9 @@ export function MenuBar({
   onOpenSettings: () => void;
   onOpenDb: () => void;
   onOpenHelp: () => void;
+  /** 一覧の読み直し（ツールバーの「更新」と同じ。ツールバーで隠しても使えるように置く）。 */
+  onRefresh: () => void;
+  onCustomizeToolbar: () => void;
   /** モバイル UI（`#mobile`）への手動切替。渡されなければ項目を出さない。 */
   onOpenMobileUi?: () => void;
   /** ［ファイル］→「NIfTI で書き出し…」。渡されなければ項目を出さない（公開デモ等）。理由があれば押せない。 */
@@ -84,7 +89,7 @@ export function MenuBar({
       openPluginWindow(
         { id: m.id, name: m.name },
         // 出所の表示は本体が入れる。プラグインからは消せない
-        { ...opts, originLabel: t("viewer2d.plugin.overlayLabel", { name: m.name }), closeLabel: t("common.close"), keepOpenLabel: t("pluginWindow.keepOpen") },
+        { ...opts, originLabel: t("viewer2d.plugin.overlayLabel", { name: m.name }), closeLabel: t("common.close"), keepOpenLabel: t("pluginWindow.keepOpen"), minimizeLabel: t("pluginWindow.minimize"), maximizeLabel: t("pluginWindow.maximize"), restoreLabel: t("pluginWindow.restore") },
       ),
     loadStore: (patientKey) => loadPluginStore(m.id, patientKey),
     saveStore: (json, opts) => savePluginStore(m.id, opts.patientKey, json, opts.version ?? null),
@@ -149,6 +154,8 @@ export function MenuBar({
         { label: t("main.toolbar.viewer3d"), onClick: () => onOpenViewer("3d") },
         { label: t("main.toolbar.mpr"), onClick: () => onOpenViewer("mpr") },
         { label: t("main.toolbar.slicer"), onClick: () => onOpenViewer("slicer") },
+        { label: t("main.toolbar.refresh"), onClick: onRefresh, testId: "menu-item-refresh" },
+        { label: t("toolbarCustom.menu"), onClick: onCustomizeToolbar, testId: "menu-item-toolbar-custom" },
       ],
     },
     {

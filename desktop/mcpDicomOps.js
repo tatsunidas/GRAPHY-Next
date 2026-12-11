@@ -1,4 +1,4 @@
-// 外部 AI クライアント（MCP）からの、DICOM の宛先の一覧・自局の状態・C-ECHO。データは動かさない。
+// 外部 AI クライアント（MCP）からの、DICOM の宛先の一覧・自局の状態・C-ECHO。データは動かさない（照会と取り寄せは mcpPacs.js）。
 //
 // 🔴 宛先は登録済みの AE だけ。AI は一覧の札（`ae_…`。起動ごとの鍵の HMAC）で指し、AE 名・host・port は渡せない。
 //    host・port・TLS の有無・相手や backend の文面は AI に返さない（返すのは AE 名と、固定の符号・真偽・件数だけ）。
@@ -81,6 +81,10 @@ function createMcpDicomOps({ backend, now = Date.now, key = crypto.randomBytes(3
     return { ok: true, data: { destination, result }, auditDestination: ae.aeTitle };
   }
 
+  /** 札・AE 名 → 登録済みの宛先（接続先を含む。main の中だけで使う）。無ければ null。 */
+  const destination = async (h) => (DESTINATION_RE.test(String(h)) ? (await destinations()).find((a) => handle(a.aeTitle) === h) ?? null : null);
+  const destinationByTitle = async (aeTitle) => (await destinations()).find((a) => a.aeTitle === aeTitle) ?? null;
+
   /** mcpBridge の口。 */
   async function run(kind, { client }, desc) {
     try {
@@ -93,7 +97,7 @@ function createMcpDicomOps({ backend, now = Date.now, key = crypto.randomBytes(3
     }
   }
 
-  return { run };
+  return { run, destination, destinationByTitle };
 }
 
 module.exports = { createMcpDicomOps, DESTINATION_RE, ECHO_RATE };

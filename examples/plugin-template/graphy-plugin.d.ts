@@ -1136,6 +1136,21 @@ export interface PluginWindowHandle {
   setCloseGuard?(fn: (() => string | null) | null): void;
   /** H52: この窓を最前面へ出す（同じものを 2 枚開かず、開いている窓を見せるときなど）。 */
   focus?(): void;
+  /**
+   * 窓を画面いっぱいに広げる（**0.6.9 以降**。古い本体には無い＝呼ぶ前に有無を確かめる）。最小化中なら先に戻す。
+   * タイトルバーの □・ダブルクリックでも同じ状態になる。
+   */
+  maximize?(): void;
+  /** 最大化・最小化を解いて、元の位置と大きさに戻す（**0.6.9 以降**）。通常の状態なら何もしない。 */
+  restore?(): void;
+  /** 窓を隠して、画面の下端に札を出す（**0.6.9 以降**）。札を押すと戻る。窓の DOM・処理は保たれる。 */
+  minimize?(): void;
+  /** いま最大化されているか（**0.6.9 以降**）。 */
+  readonly maximized?: boolean;
+  /** いま最小化されているか（**0.6.9 以降**）。 */
+  readonly minimized?: boolean;
+  /** 最大化・解除のたびに呼ばれる。利用者がタイトルバーで操作したときも（**0.6.9 以降**）。 */
+  onMaximizedChange?(listener: (maximized: boolean) => void): void;
 }
 
 export interface PluginWindowOptions {
