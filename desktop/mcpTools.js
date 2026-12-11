@@ -7,6 +7,7 @@
 const { UID_RE } = require("./mcpProjection");
 const { PLUGIN_ID_RE } = require("./mcpPrefs");
 const { DESTINATION_RE } = require("./mcpDicomOps");
+const { PACS_STUDY_RE, PACS_SERIES_RE, PACS_JOB_ID_RE, MAX_ITEMS, UNSAFE_KEY_RE, onlyWildcards } = require("./mcpPacs");
 const { IO_JOB_ID_RE } = require("./mcpDicomIo");
 /** 検査のコピー・取り込みのジョブ ID（mcpDbTransfer が作る形）。 */
 const JOB_ID_RE = /^dbj_[0-9a-f]{32}$/;
@@ -79,8 +80,8 @@ const UNDO_ONLY_ACTIONS = ["removeAssistantRoi", "undoMaskContours", "restoreSli
 const DISPLAY_TOOLS = ["windowLevel", "pan", "zoom", "magnify", "length", "angle"];
 
 /**
- * effect: read | analysis | control | edit | capture | transfer | pacs。`via: "main"` は backend の要求を作らず、main の処理（mcpDbTransfer・mcpDicomIo・mcpDicomOps）に渡す。
- * `pacs` は allowPacsQuery がオンのときだけ（登録済みの DICOM の宛先と自局の状態を見る・疎通確認）。
+ * effect: read | analysis | control | edit | capture | transfer | pacs。`via: "main"` は backend の要求を作らず、main の処理（mcpDbTransfer・mcpDicomIo・mcpDicomOps・mcpPacs）に渡す。
+ * `pacs` は allowPacsQuery がオンのときだけ（登録済みの DICOM の宛先と自局の状態を見る・疎通確認・照会・自局への取り寄せ。取り寄せは実行のたびに利用者が確認する）。
  * `transfer` は allowDbTransfer がオンのときだけ（検査のコピー・荷物の取り込み・DICOM の書き出しとフォルダからの取り込み。実行の許可とフォルダの選択は、利用者が main のダイアログで行う）。`phiOnly` の引数は includePhi=false では受けない。`via: "viewer"` は backend でなく 2D ビューア窓から読む／操作する。
  * `control` は allowViewerControl がオンのときだけ（利用者の画面が動く）。`edit` は allowViewerEdit がオンのときだけ（データを変える）。
  * `capture` は allowViewerCapture がオンのときだけ（画像を返す。実行のたびに利用者が確認する）。
@@ -502,6 +503,53 @@ const TOOLS = [
     description: "登録した宛先へ C-ECHO（疎通確認）を送る。画像・患者のデータは送らない。destination は list_dicom_destinations の値。result は success か failed だけ。1 つの接続につき 10 秒に 20 回まで。",
     inputSchema: obj({ destination: str("list_dicom_destinations の destination（ae_…）", 24) }, ["destination"]),
   },
+  {
+    name: "pacs_find_studies",
+    effect: "pacs",
+    via: "main",
+    description: "登録した宛先（PACS）の検査を照会する（C-FIND。データは動かない）。絞り込みが必要で、study・患者の指定・studyDateFrom のどれかを渡す。study は手元の検査の札で、その検査の患者（患者 ID の完全一致）の検査を探す。結果は新しい順の pacsStudy・subject（被験者の符号。手元の一覧と同じ）・modality・numberOfSeries・numberOfInstances（null は相手が返さないので不明）。最大 50 件で、超えると truncated。患者名・ID・検査日・説明は返さない。相手の PACS が対応していないと、modality の絞り込みは効かない。1 つの接続につき照会は 10 秒に 20 回まで。",
+    inputSchema: obj(
+      {
+        destination: str("list_dicom_destinations の destination（ae_…）", 24),
+        study: str("手元の検査の札（その患者を探す）", 80),
+        modality: str("モダリティ（例 CT）", 16),
+        studyDateFrom: str("開始日 YYYYMMDD", 8),
+        studyDateTo: str("終了日 YYYYMMDD", 8),
+        patientId: str("患者 ID", 64),
+        patientName: str("患者名", 128),
+      },
+      ["destination"],
+    ),
+    phiOnly: ["patientId", "patientName"],
+  },
+  {
+    name: "pacs_find_series",
+    effect: "pacs",
+    via: "main",
+    description: "pacs_find_studies で見つけた検査のシリーズを照会する。pacsSeries・modality・seriesNumber・numberOfInstances（null は不明）。シリーズの説明は返さない。",
+    inputSchema: obj({ pacsStudy: str("pacs_find_studies の pacsStudy（qs_…）", 24) }, ["pacsStudy"]),
+  },
+  {
+    name: "pacs_retrieve_submit",
+    effect: "pacs",
+    via: "main",
+    description: "照会で見つけた検査・シリーズを、PACS からこの PC（このアプリ）へ取り寄せることを依頼する（C-MOVE。行き先は自局だけ）。items は pacsStudy（qs_…）・pacsSeries（qe_…）を 1〜20 件、同じ宛先のもの。実行は利用者がアプリの画面で許可する。手元に同じ画像があると上書きする。すぐ jobId が返る。状況は pacs_retrieve_status。取り寄せは 1 件ずつ順に行う。このアプリの受信が動いていなければ not-receiving。",
+    inputSchema: obj({ items: { type: "array", description: "取り寄せる検査・シリーズの札", minItems: 1, maxItems: MAX_ITEMS, items: { type: "string", maxLength: 24 } } }, ["items"]),
+  },
+  {
+    name: "pacs_retrieve_status",
+    effect: "pacs",
+    via: "main",
+    description: "pacs_retrieve_submit の状況。state は awaiting-user（利用者の操作待ち）・running・done（全件が相手の枚数まで手元にそろった）・incomplete（足りない・失敗した件がある）・unverified（確かめられない件がある。相手が枚数を返さない、受信時の匿名化で UID が変わるなど）・failed・declined（利用者が取り消した・答えなかった）・cancelled。items は件ごとの instancesBefore・instancesNow（手元の枚数）・remoteInstances（相手の枚数。null は不明）と、手元に画像があれば study（検査の札）。数秒の間をあけて聞く。",
+    inputSchema: obj({ jobId: str("ジョブ ID", 64) }, ["jobId"]),
+  },
+  {
+    name: "pacs_retrieve_cancel",
+    effect: "pacs",
+    via: "main",
+    description: "pacs_retrieve_submit のジョブを中止する。まだ始めていない件を取りやめるだけで、取り寄せ中の 1 件は最後まで進み、届いた画像は残る。止まったことは pacs_retrieve_status で確かめる。",
+    inputSchema: obj({ jobId: str("ジョブ ID", 64) }, ["jobId"]),
+  },
 ];
 
 const BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
@@ -681,6 +729,17 @@ function buildRequest(name, args, { projector, prefs }) {
     if (name === "echo_dicom_destination") {
       return DESTINATION_RE.test(a.destination) ? { main: { kind: "dicomEcho", destination: a.destination } } : { error: "unknown-destination" };
     }
+    if (name === "pacs_find_studies") return pacsFindStudies(a, uid);
+    if (name === "pacs_find_series") {
+      return PACS_STUDY_RE.test(a.pacsStudy) ? { main: { kind: "pacsFindSeries", pacsStudy: a.pacsStudy } } : { error: "unknown-handle:pacsStudy" };
+    }
+    if (name === "pacs_retrieve_submit") {
+      if (!a.items.every((h) => PACS_STUDY_RE.test(h) || PACS_SERIES_RE.test(h))) return { error: "unknown-handle:items" };
+      return { main: { kind: "pacsRetrieve", items: [...new Set(a.items)] } };
+    }
+    if (name === "pacs_retrieve_status" || name === "pacs_retrieve_cancel") {
+      return PACS_JOB_ID_RE.test(a.jobId) ? { main: { kind: name === "pacs_retrieve_status" ? "pacsStatus" : "pacsCancel", jobId: a.jobId } } : { error: "bad-arg:jobId" };
+    }
     return { error: "unknown-tool" };
   }
   let req;
@@ -744,6 +803,71 @@ function buildRequest(name, args, { projector, prefs }) {
   const chk = checkBackendCall(req.method, req.path);
   if (!chk.ok) return { error: chk.reason };
   return req;
+}
+
+/** PACS の照会の条件。絞り込みの無い照会（PACS の全件）と、全員に一致する指定は作らない。 */
+function pacsFindStudies(a, uid) {
+  if (!DESTINATION_RE.test(a.destination)) return { error: "unknown-destination" };
+  const q = { kind: "pacsFindStudies", destination: a.destination };
+  if (a.modality !== undefined) {
+    if (!/^[A-Z0-9]{1,16}$/.test(a.modality)) return { error: "bad-arg:modality" };
+    q.modality = a.modality;
+  }
+  for (const k of ["studyDateFrom", "studyDateTo"]) {
+    if (a[k] === undefined) continue;
+    if (!/^[0-9]{8}$/.test(a[k])) return { error: `bad-arg:${k}` };
+    q[k] = a[k];
+  }
+  for (const k of ["patientId", "patientName"]) {
+    if (a[k] === undefined) continue;
+    if (UNSAFE_KEY_RE.test(a[k]) || onlyWildcards(a[k])) return { error: `bad-arg:${k}` };
+    q[k] = a[k].trim();
+  }
+  if (a.study !== undefined) {
+    if (q.patientId !== undefined || q.patientName !== undefined) return { error: "bad-arg:study" };
+    const s = uid("study", a.study);
+    if (!s) return { error: "unknown-handle:study" };
+    q.studyUid = s;
+  }
+  if (!q.studyUid && !q.patientId && !q.patientName && !q.studyDateFrom) return { error: "filter-required" };
+  return { main: q };
+}
+
+/** PACS の照会と取り寄せの結果。決めた項目だけを写す（相手の患者の値・検査日・説明・受付番号・UID は、includePhi がオンでも出さない）。 */
+function projectPacs(name, d, P) {
+  const n = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+  const modality = (v) => (typeof v === "string" && /^[A-Z0-9]{1,16}$/.test(v) ? v : null);
+  if (name === "pacs_find_studies") {
+    return {
+      studies: d.studies.map((s) => {
+        P.observe(s); // 相手の患者の値も、以後の出力の漏れの検査の対象にする
+        return { pacsStudy: s.pacsStudy, subject: P.subject(s.patientId), modality: modality(s.modality), numberOfSeries: n(s.numberOfSeries), numberOfInstances: n(s.numberOfInstances) };
+      }),
+      truncated: d.truncated === true,
+    };
+  }
+  if (name === "pacs_find_series") {
+    return {
+      pacsStudy: d.pacsStudy,
+      series: d.series.map((s) => ({ pacsSeries: s.pacsSeries, modality: modality(s.modality), seriesNumber: n(s.seriesNumber), numberOfInstances: n(s.numberOfInstances) })),
+      truncated: d.truncated === true,
+    };
+  }
+  const code = (v) => (typeof v === "string" && /^[a-z-]{1,32}$/.test(v) ? v : undefined);
+  return {
+    jobId: d.jobId,
+    state: d.state,
+    ...(code(d.error) ? { error: d.error } : {}),
+    items: d.items.map((i) => ({
+      item: i.item,
+      state: i.state,
+      ...(code(i.reason) ? { reason: i.reason } : {}),
+      instancesBefore: n(i.instancesBefore),
+      instancesNow: n(i.instancesNow),
+      remoteInstances: n(i.remoteInstances),
+      ...(i.studyUid ? { study: P.ref("study", i.studyUid) } : {}),
+    })),
+  };
 }
 
 /** 荷物の中から来るプラグインの ID と版は信用できない文字列。形の合うものだけを返す。 */
@@ -908,6 +1032,13 @@ function projectResult(name, data, projector) {
     case "get_dicom_node_status":
     case "echo_dicom_destination":
       out = projectDicom(name, data);
+      break;
+    case "pacs_find_studies":
+    case "pacs_find_series":
+    case "pacs_retrieve_submit":
+    case "pacs_retrieve_status":
+    case "pacs_retrieve_cancel":
+      out = projectPacs(name, data, P);
       break;
     case "list_3d_presets":
       out = projectPresets3d(data, P.includePhi === true);

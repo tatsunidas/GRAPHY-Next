@@ -82,6 +82,7 @@ const { createDbImportFlow, reasonOf } = require("./dbImportFlow");
 const { createMcpDbTransfer } = require("./mcpDbTransfer");
 const { createMcpDicomOps } = require("./mcpDicomOps");
 const { createMcpDicomIo } = require("./mcpDicomIo");
+const { createMcpPacs } = require("./mcpPacs");
 const computeConsent = require("./computeConsent");
 const computeKeepAwake = require("./computeKeepAwake").create(powerSaveBlocker);
 const { createColabAuth, REFRESH_KEY: COLAB_REFRESH_KEY } = require("./colabAuth");
@@ -833,8 +834,8 @@ const MCP_ENABLE_TEXT = {
     detail: "依頼のたびに、アプリが内容を示して確認し（答えなければ取り消し）、フォルダはあなたが選びます。AI クライアントへフォルダの場所は伝えません。書き出す DICOM には患者情報が含まれ、書き出し先は暗号化されません。元のデータは消しません。荷物の取り込みは、今の DB のデータを上書きしません。フォルダからの DICOM の取り込みは、同じ UID の画像を上書きします。",
   },
   allowPacsQuery: {
-    message: "AI クライアントが、DICOM の宛先と自局の状態を確認し、疎通確認（C-ECHO）できるようにします。",
-    detail: "登録済みの宛先の AE 名と、受信・受信時の匿名化・自動返送の状態を AI に見せます。AI が、登録済みの宛先への疎通確認の通信を起こせます（実行のたびの確認はありません）。ホスト名・IP アドレス・ポートは AI に伝えません。画像・患者のデータは送りません。",
+    message: "AI クライアントが、DICOM の宛先と自局の状態の確認・疎通確認（C-ECHO）・PACS の照会（Q/R）・この PC への取り寄せの依頼をできるようにします。",
+    detail: "登録済みの宛先の AE 名と、受信・受信時の匿名化・自動返送の状態を AI に見せます。AI が、登録済みの宛先への疎通確認と照会の通信を起こせます（実行のたびの確認はありません）。照会の結果は、仮の札・被験者の符号・モダリティ・件数だけを AI に返し、患者名・ID・検査日などは返しません（患者情報を返す設定がオンでも同じ）。取り寄せは実行のたびにアプリが内容を示して確認し（答えなければ取り消し）、行き先はこの PC だけです。取り寄せると、手元の同じ画像は上書きされます。ホスト名・IP アドレス・ポートは AI に伝えません。この PC から画像を外へ送ることはありません。",
   },
   allowViewerEdit: {
     message: "AI クライアントが、2D ビューアに ROI を作成し（塗りの輪郭化を含む）、計測をすべて削除できるようにします。",
@@ -880,7 +881,7 @@ async function mcpConfirmClient(client) {
     cancelId: 1,
     title: "外部 AI クライアントの接続",
     message: `外部 AI クライアント「${client}」が、GRAPHY-Next への接続を求めています。`,
-    detail: `クライアント名は相手の自己申告で、確認できません。心当たりがなければ［拒否］を選んでください（拒否すると、アプリを再起動するまで受け付けません）。\n現在の設定: 患者情報 = ${p.includePhi ? "返す" : "伏せる"} ／ 解析の実行 = ${p.allowAnalysis ? "許可" : "許可しない"} ／ 2D ビューアの表示操作 = ${p.allowViewerControl ? "許可" : "許可しない"} ／ ROI の作成・計測の全削除 = ${p.allowViewerEdit ? "許可（実行のたびに確認）" : "許可しない"} ／ 画像（画素）を返す = ${p.allowViewerCapture ? "許可（実行のたびに確認）" : "許可しない"} ／ 検査のコピー・DICOM の書き出しと取り込み = ${p.allowDbTransfer ? "依頼を許可（実行のたびに確認）" : "許可しない"} ／ DICOM の宛先の確認・疎通確認 = ${p.allowPacsQuery ? "許可" : "許可しない"}`,
+    detail: `クライアント名は相手の自己申告で、確認できません。心当たりがなければ［拒否］を選んでください（拒否すると、アプリを再起動するまで受け付けません）。\n現在の設定: 患者情報 = ${p.includePhi ? "返す" : "伏せる"} ／ 解析の実行 = ${p.allowAnalysis ? "許可" : "許可しない"} ／ 2D ビューアの表示操作 = ${p.allowViewerControl ? "許可" : "許可しない"} ／ ROI の作成・計測の全削除 = ${p.allowViewerEdit ? "許可（実行のたびに確認）" : "許可しない"} ／ 画像（画素）を返す = ${p.allowViewerCapture ? "許可（実行のたびに確認）" : "許可しない"} ／ 検査のコピー・DICOM の書き出しと取り込み = ${p.allowDbTransfer ? "依頼を許可（実行のたびに確認）" : "許可しない"} ／ DICOM の宛先の確認・疎通確認・照会・取り寄せ = ${p.allowPacsQuery ? "許可（取り寄せは実行のたびに確認）" : "許可しない"}`,
   });
   return r.response === 0;
 }
@@ -1111,13 +1112,22 @@ function mcpDbTransfer(audit, otherBusy) {
 function mcpBridge() {
   if (!mcpBridgeInst) {
     const audit = createMcpAudit({ file: path.join(app.getPath("userData"), "mcp-audit.jsonl") });
-    const dicomIo = mcpDicomIo(audit, () => transfers.busy());
-    const transfers = mcpDbTransfer(audit, () => dicomIo.busy());
+    // DICOM の書き出し・取り込み、検査のコピー、PACS からの取り寄せは、合わせて同時に 1 件（確認とフォルダ選択の画面を重ねない）
+    const dicomIo = mcpDicomIo(audit, () => transfers.busy() || pacs.busy());
+    const transfers = mcpDbTransfer(audit, () => dicomIo.busy() || pacs.busy());
     const dicom = createMcpDicomOps({ backend: mcpBackend });
+    const pacs = createMcpPacs({
+      backend: mcpBackend,
+      destination: dicom.destination,
+      destinationByTitle: dicom.destinationByTitle,
+      ask: (options, opt) => mcpDialogs.ask(options, opt),
+      otherBusy: () => dicomIo.busy() || transfers.busy(),
+      audit: (record) => audit.append(record),
+    });
     mcpBridgeInst = createMcpBridge({
       prefs: mcpPrefs(),
       audit,
-      mainOps: (kind, ctx, desc) => (kind.startsWith("io") ? dicomIo : kind.startsWith("dicom") ? dicom : transfers).run(kind, ctx, desc),
+      mainOps: (kind, ctx, desc) => (kind.startsWith("io") ? dicomIo : kind.startsWith("dicom") ? dicom : kind.startsWith("pacs") ? pacs : transfers).run(kind, ctx, desc),
       backend: mcpBackend,
       confirmClient: mcpConfirmClient,
       viewer: mcpViewer,

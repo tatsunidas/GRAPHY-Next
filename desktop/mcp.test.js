@@ -232,6 +232,10 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
     if (t.name === "db_transfer_status") a.jobId = `dbj_${"0".repeat(32)}`;
     if (t.name === "export_dicom_studies") a.studies = [U];
     if (t.name === "dicom_io_status" || t.name === "dicom_io_cancel") a.jobId = `dio_${"0".repeat(32)}`;
+    if (t.name === "pacs_find_studies") Object.assign(a, { destination: `ae_${"0".repeat(16)}`, studyDateFrom: "20260101" });
+    if (t.name === "pacs_find_series") a.pacsStudy = `qs_${"0".repeat(16)}`;
+    if (t.name === "pacs_retrieve_submit") a.items = [`qs_${"0".repeat(16)}`];
+    if (t.name === "pacs_retrieve_status" || t.name === "pacs_retrieve_cancel") a.jobId = `prj_${"0".repeat(32)}`;
     const r = T.buildRequest(t.name, a, { projector: P, prefs: ON });
     assert.equal(r.error, undefined, `${t.name}: ${r.error}`);
     // 2D ビューア窓から読むツールは backend の要求でなく、固定の kind だけを返す（それ以外の kind は作れない）
