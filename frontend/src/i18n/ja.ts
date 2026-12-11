@@ -909,7 +909,7 @@ export const ja: Record<string, string> = {
   "endo.fov": "視野角",
   "endo.resetLook": "視線リセット",
   "endo.exit": "終了",
-  "endo.navHint": "ドラッグ: 見回し / ホイール: 前進後退 / スライダ: 位置移動",
+  "endo.navHint": "ドラッグ: 見回し / ホイール: 前進後退 / スライダ: 位置移動 / 断面: 経路をクリックで移動、矢印の先で向き",
   "endo.sections": "断面",
   "endo.sectionsUnavailable": "このボリュームの断面は表示できません。",
   "scene3d.displayMode": "表示",

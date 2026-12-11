@@ -1026,7 +1026,7 @@ function mcpViewer(kind, { client, includePhi, allowViewerEdit }, desc) {
       .relay(`mcp:${client}`, { kind: "saveSc", client, params: desc.params, includeLabels: includePhi === true })
       .then((r) => (r && r.ok === true ? { ok: true, data: r.data } : r));
   }
-  if (kind === "cut3d" || kind === "undo3d" || kind === "reset3d" || kind === "apply3dShading" || kind === "apply3dPreset" || kind === "set3dSmoothing" || kind === "set3dRenderMode" || kind === "create3dThresholdSurface" || kind === "remove3dThresholdSurface" || kind === "simplify3dSurface") return mcpControl().run3d(client, desc);
+  if (kind === "cut3d" || kind === "undo3d" || kind === "reset3d" || kind === "apply3dShading" || kind === "apply3dPreset" || kind === "set3dSmoothing" || kind === "set3dRenderMode" || kind === "setEndoView" || kind === "create3dThresholdSurface" || kind === "remove3dThresholdSurface" || kind === "simplify3dSurface") return mcpControl().run3d(client, desc);
   if (kind === "action" || kind === "undo") return mcpControl().run(client, desc, { allowEdit: allowViewerEdit === true, confirm: (id, params, info) => mcpConfirmViewerWrite(client, id, params, info) });
   const opts = kind === "getMeasurements" || kind === "getPaintedRois" || kind === "getRefPoints" ? { measurements: { external: true, confirmSend: (preview, k) => mcpConfirmMeasurements(client, preview, k) } } : {};
   return viewerRelay.relay(`mcp:${client}`, { kind, includeLabels: includePhi === true }, opts);

@@ -103,6 +103,42 @@ describe("EndoMprPanel", () => {
     expect(Math.atan2(after[1], after[0])).toBeCloseTo(Math.atan2(f[1], f[0]), 6);
   });
 
+  it("経路のクリック・ドラッグで移動し、ハンドルのドラッグで向きが変わる。経路の外と右ドラッグでは動かない", () => {
+    const { ctrl } = makeController();
+    act(() => root.render(<I18nProvider><EndoMprPanel controller={ctrl} volumeId="v" loadVolume={() => vol} loadVoi={() => null} /></I18nProvider>));
+    // 40×40 の図を 400×400 の枠に出す（1 図の画素 = 10 画面の px）。
+    const cell = q("endo-mpr-ax") as HTMLElement;
+    cell.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 400 }) as DOMRect;
+    const fire = (type: string, x: number, y: number, button = 0) =>
+      act(() => {
+        const e = new MouseEvent(type, { bubbles: true, clientX: x * 10, clientY: y * 10, button });
+        cell.dispatchEvent(e);
+      });
+    const at = (worldX: number) => worldX + 20.5; // 経路は y=0 の x 軸（図の y = 20.5）
+
+    fire("pointerdown", at(5), 20.5);
+    expect(ctrl.getPose()!.position[0]).toBeCloseTo(5, 0);
+    fire("pointermove", at(-3), 24); // ドラッグ中は経路から離れても付いていく
+    expect(ctrl.getPose()!.position[0]).toBeCloseTo(-3, 0);
+    fire("pointerup", at(-3), 24);
+
+    const x0 = ctrl.getPose()!.position[0];
+    fire("pointerdown", at(5), 5); // 経路の外
+    fire("pointerup", at(5), 5);
+    fire("pointerdown", at(8), 20.5, 2); // 右ボタンは W/L
+    fire("pointerup", at(8), 20.5, 2);
+    expect(ctrl.getPose()!.position[0]).toBe(x0);
+
+    const h = q("endo-mpr-handle-ax");
+    const m = q("endo-mpr-marker-ax");
+    fire("pointerdown", num(h, "cx"), num(h, "cy"));
+    fire("pointermove", num(m, "cx"), num(m, "cy") + 6); // 真下（+P）へ
+    fire("pointerup", num(m, "cx"), num(m, "cy") + 6);
+    const f = ctrl.getPose()!.forward;
+    expect(f[1]).toBeCloseTo(1, 3);
+    expect(ctrl.getPose()!.position[0]).toBe(x0);
+  });
+
   it("ボリュームが読めないときは理由を出す", () => {
     const { ctrl } = makeController();
     act(() => root.render(<I18nProvider><EndoMprPanel controller={ctrl} volumeId="v" loadVolume={() => null} /></I18nProvider>));

@@ -8,6 +8,9 @@
  *  - 断面をオフ・内視鏡を終えると欄が消え、3D の幅が戻る
  *  - 外部 AI クライアントの get_endoscopy_state が画面と一致し、内視鏡でないときは active: false
  *  - 斜位（IOP が斜め）の合成でも同じ
+ *  - 断面の経路を実際にクリック・ドラッグすると、式の曲線のその位置へ移る（±1 mm）。経路の外では動かない
+ *  - 矢印の先のハンドルをドラッグすると、面の中で視線が回る（±3°。面に垂直な成分は保つ）
+ *  - 外部 AI クライアントの set_endoscopy_view（許可オフでは断る。適用前の値で戻せる）
  *
  * 実行:  cd automator && GRAPHY_AUTOMATOR_HTTP_PORT=19790 GRAPHY_AUTOMATOR_SCP_PORT=19791 GRAPHY_AUTOMATOR_VITE_PORT=19793 \
  *          timeout 900 xvfb-run -a -s "-screen 0 1920x1200x24" npx tsx src/spike/endoMprCheck.ts
@@ -54,6 +57,8 @@ function rotation(aDeg: number, bDeg: number): number[][] {
   return rz.map((r) => [0, 1, 2].map((j) => r[0] * rx[0][j] + r[1] * rx[1][j] + r[2] * rx[2][j]));
 }
 const toWorld = (c: Case, p: V3): V3 => c.rot.map((r, i) => r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + c.shift[i]) as V3;
+/** 式の曲線の始点からの長さ（DENSE の番号ごと）。 */
+const ARC = DENSE.reduce<number[]>((acc, p, i) => (acc.push(i === 0 ? 0 : acc[i - 1] + Math.hypot(p[0] - DENSE[i - 1][0], p[1] - DENSE[i - 1][1], p[2] - DENSE[i - 1][2])), acc), []);
 const dist = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
@@ -132,6 +137,122 @@ interface EndoState {
   forward: V3;
   playing: boolean;
   mprPanel: boolean;
+}
+
+/** 面の図の座標 → 画面の座標。 */
+async function toScreen(v: Page, k: Key, fx: number, fy: number): Promise<{ x: number; y: number; scale: number }> {
+  const cell = (await v.getByTestId(`endo-mpr-${k}`).boundingBox())!;
+  const r = await readSection(v, k);
+  const scale = Math.min(cell.width / r.width, cell.height / r.height);
+  return { x: cell.x + (cell.width - r.width * scale) / 2 + fx * scale, y: cell.y + (cell.height - r.height * scale) / 2 + fy * scale, scale };
+}
+
+async function operate(v: Page, mcp: McpStdio, c: Case, state: () => Promise<EndoState>): Promise<void> {
+  const world = DENSE.map((p) => toWorld(c, p));
+  const total = ARC[ARC.length - 1];
+  for (const k of KEYS) {
+    const f = FRAMES[k];
+    const [u0, v0] = origin2d(c, k, N, N);
+    const fig = (p: V3): [number, number] => [dot(p, [...f.row]) - u0 + 0.5, dot(p, [...f.col]) - v0 + 0.5];
+    const projected = world.map(fig);
+    const gap2d = (i: number, q: [number, number]) => Math.hypot(projected[i][0] - q[0], projected[i][1] - q[1]);
+    // 別の所と重ならずに見える経路上の点（重なりの選び方は単体テストで見る）。
+    const alone = (i: number) => projected.every((_, j) => Math.abs(ARC[j] - ARC[i]) < 8 || gap2d(j, projected[i]) > 4);
+    const targets = (frac: number) => {
+      const order = world.map((_, i) => i).sort((a, b) => Math.abs(ARC[a] - frac * total) - Math.abs(ARC[b] - frac * total));
+      return order.find(alone)!;
+    };
+    const a = targets(0.25);
+    const b = targets(0.7);
+
+    const click = async (i: number) => {
+      const p = await toScreen(v, k, ...projected[i]);
+      await v.mouse.click(p.x, p.y);
+      await settle(v);
+      return state();
+    };
+    // 再生中のクリックは、移って止まる。
+    await v.locator('input[type="range"][max="1000"]').fill("500");
+    await v.locator('button[title="再生"]').click();
+    const sa = await click(a);
+    check(!sa.playing && Math.abs(sa.arcMm - ARC[a]) <= 1, `${k}: 経路のクリックでその位置へ（±1 mm）。再生は止まる`, { got: sa.arcMm, want: ARC[a], playing: sa.playing });
+    const sb = await click(b);
+    check(Math.abs(sb.arcMm - ARC[b]) <= 1, `${k}: 別の位置のクリック`, { got: sb.arcMm, want: ARC[b] });
+
+    const from = await toScreen(v, k, ...projected[b]);
+    const to = await toScreen(v, k, ...projected[a]);
+    await v.mouse.move(from.x, from.y);
+    await v.mouse.down();
+    await v.mouse.move(to.x, to.y, { steps: 10 });
+    await v.mouse.up();
+    await settle(v);
+    const sd = await state();
+    check(Math.abs(sd.arcMm - ARC[a]) <= 1.5, `${k}: 経路のドラッグで付いてくる`, { got: sd.arcMm, want: ARC[a] });
+
+    // 経路から離れた所（図で 14 画素より遠い）のクリックは何もしない。
+    const far = [[4, 4], [92, 4], [4, 92], [92, 92]].find((q) => projected.every((_, j) => gap2d(j, q as [number, number]) > 14)) as [number, number] | undefined;
+    if (far) {
+      const p = await toScreen(v, k, ...far);
+      await v.mouse.click(p.x, p.y);
+      await settle(v);
+      const s = await state();
+      check(Math.abs(s.arcMm - sd.arcMm) < 0.01, `${k}: 経路の外のクリックは動かない`, { before: sd.arcMm, after: s.arcMm, far });
+    }
+
+    // ハンドル: いまの矢印から 30° 回した所へドラッグする。
+    const before = await state();
+    const r = await readSection(v, k);
+    const handle = (await v.getByTestId(`endo-mpr-handle-${k}`).boundingBox())!;
+    const hx = handle.x + handle.width / 2;
+    const hy = handle.y + handle.height / 2;
+    const marker = await toScreen(v, k, r.cx, r.cy);
+    const inPlane = Math.hypot(dot(before.forward, [...f.row]), dot(before.forward, [...f.col]));
+    const want = Math.atan2(r.ady, r.adx) + Math.PI / 6;
+    const radius = Math.max(30, Math.hypot(hx - marker.x, hy - marker.y));
+    await v.mouse.move(hx, hy);
+    await v.mouse.down();
+    await v.mouse.move(marker.x + radius * Math.cos(want), marker.y + radius * Math.sin(want), { steps: 10 });
+    await v.mouse.up();
+    await settle(v);
+    const after = await state();
+    const got = Math.atan2(dot(after.forward, [...f.col]), dot(after.forward, [...f.row]));
+    const err = (Math.abs(((got - want + 3 * Math.PI) % (2 * Math.PI)) - Math.PI) * 180) / Math.PI;
+    check(err <= 3, `${k}: ハンドルのドラッグで面内の向きが変わる（±3°）`, { errDeg: err, inPlane });
+    check(Math.abs(after.arcMm - before.arcMm) < 0.01, `${k}: ハンドルでは位置は変わらない`, { before: before.arcMm, after: after.arcMm });
+    if (inPlane >= 0.35) {
+      const change = Math.abs(dot(after.forward, [...f.normal]) - dot(before.forward, [...f.normal]));
+      check(change < 0.05, `${k}: 面に垂直な成分は保つ`, { change });
+    }
+    if (k === "ax") await v.screenshot({ path: path.join(OUT, `${c.name}-handle.png`) });
+    await v.getByRole("button", { name: "視線リセット" }).click();
+    await settle(v);
+  }
+
+  // 外部 AI クライアント。
+  const refused = await mcp.call("set_endoscopy_view", { arcMm: 10 });
+  check(refused.isError && /control-disabled/.test(refused.text), "表示操作の許可がオフなら control-disabled", refused.text);
+  setPrefs(true, true);
+  const start = await state();
+  const call = async (args: Record<string, unknown>) => {
+    const r = await mcp.call("set_endoscopy_view", args);
+    if (r.isError) throw new Error(r.text);
+    await settle(v);
+    return JSON.parse(r.text) as { arcMm: number; forward: V3; previousArcMm: number; previousForward: V3 };
+  };
+  const dir: V3 = [0, 1, 0];
+  const r1 = await call({ arcMm: 30, forward: dir });
+  const s1 = await state();
+  check(Math.abs(s1.arcMm - 30) < 0.01 && Math.abs(r1.arcMm - 30) < 0.01 && Math.abs(r1.previousArcMm - start.arcMm) < 0.01, "MCP: 位置が変わり、適用前の値が返る", { r1, s1: s1.arcMm, start: start.arcMm });
+  check(dot(s1.forward, dir) > Math.cos((6 * Math.PI) / 180), "MCP: 向きが指定どおり（上下の限界の内）", s1.forward);
+  const shown = await readSection(v, "ax");
+  const u = origin2d(c, "ax", N, N);
+  check(Math.hypot(shown.cx - (s1.position[0] - u[0] + 0.5), shown.cy - (s1.position[1] - u[1] + 0.5)) <= 1, "MCP の操作に断面の印が追従する", shown);
+  await call({ arcMm: r1.previousArcMm, forward: r1.previousForward });
+  const back = await state();
+  check(Math.abs(back.arcMm - start.arcMm) < 0.01 && dist(back.forward, start.forward) < 0.005, "MCP: 適用前の値で呼ぶと戻る", { back: back.forward, start: start.forward });
+  const bad = await mcp.call("set_endoscopy_view", {});
+  check(bad.isError, "MCP: 引数が無ければ断る", bad.text);
+  setPrefs(true, false);
 }
 
 async function runCase(d: DesktopDriver, mcp: McpStdio, c: Case): Promise<void> {
@@ -259,6 +380,8 @@ async function runCase(d: DesktopDriver, mcp: McpStdio, c: Case): Promise<void> 
   const g1 = (await readSection(v, k, probe)).grey;
   check(g0 > 90 && g1 < g0 - 20, "断面の右ドラッグで W/L が変わる", { g0, g1 });
 
+  await operate(v, mcp, c, state);
+
   await v.getByTestId("endo-mpr-toggle").uncheck();
   await settle(v);
   check((await v.getByTestId("endo-mpr-panel").count()) === 0, "断面をオフにすると欄が消える");
@@ -269,6 +392,10 @@ async function runCase(d: DesktopDriver, mcp: McpStdio, c: Case): Promise<void> 
   await v.getByRole("button", { name: "終了", exact: true }).click();
   await settle(v);
   check((await v.getByTestId("endo-mpr-panel").count()) === 0 && (await state()).active === false, "内視鏡を終えると欄が消え、active: false");
+  setPrefs(true, true);
+  const none = await mcp.call("set_endoscopy_view", { arcMm: 1 });
+  setPrefs(true, false);
+  check(none.isError && /no-endoscopy/.test(none.text), "内視鏡でないときの操作は no-endoscopy", none.text);
   await v.close();
 }
 
@@ -311,13 +438,15 @@ async function perf(d: DesktopDriver): Promise<void> {
   await v.close();
 }
 
+let setPrefs: (enabled: boolean, control: boolean) => void = () => undefined;
+
 async function main(): Promise<void> {
   fs.mkdirSync(OUT, { recursive: true });
   const userData = path.join(OUT, "userdata");
   fs.rmSync(userData, { recursive: true, force: true });
   fs.mkdirSync(userData, { recursive: true });
-  const prefs = (enabled: boolean) => fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled, includePhi: false, allowAnalysis: false, allowViewerControl: false }));
-  prefs(true);
+  setPrefs = (enabled, control) => fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled, includePhi: false, allowAnalysis: false, allowViewerControl: control }));
+  setPrefs(true, false);
   const d = new DesktopDriver({}, { extraElectronArgs: [`--user-data-dir=${userData}`] });
   await d.start();
   let mcp: McpStdio | null = null;
@@ -332,7 +461,7 @@ async function main(): Promise<void> {
     await mcp.init();
     await runCase(d, mcp, { name: "straight", extra: [], rot: rotation(0, 0), shift: [0, 0, 0] });
     await runCase(d, mcp, { name: "oblique", extra: ["--shift", SHIFT.join(","), "--tilt-deg", TILT.join(",")], rot: rotation(TILT[0], TILT[1]), shift: SHIFT });
-    prefs(false);
+    setPrefs(false, false);
     const refused = await mcp.call("get_endoscopy_state", {});
     check(refused.isError, "MCP をオフにすると呼べない", refused.text);
     if (process.env.PERF === "1") await perf(d);

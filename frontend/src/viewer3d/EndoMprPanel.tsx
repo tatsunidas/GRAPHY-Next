@@ -4,7 +4,8 @@
  */
 /**
  * 仮想内視鏡の断面の欄。カメラの位置を通る軸位・冠状・矢状の 3 面を CPU の直交再構成で描き、
- * 位置・視線の向き・経路を重ねる。右ドラッグで 3 面共通の W/L（横＝中心、縦＝幅。3D の表示と同じ）。
+ * 位置・視線の向き・経路を重ねる。経路を左クリック・ドラッグすると内視鏡がそこへ移り、矢印の先の
+ * ハンドルを左ドラッグすると面の中で視線が回る。右ドラッグで 3 面共通の W/L（横＝中心、縦＝幅。3D の表示と同じ）。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
@@ -13,7 +14,20 @@ import { renderPanelSlice, type OrthoAxis, type PanelLayout } from "../viewer/or
 import type { ResliceVolume, Vec3 } from "../viewer/reslice";
 import { resliceVolumeFromCache, volumeDefaultVoi } from "../viewer/slicer";
 import { setEndoSectionsLeft } from "./endoSectionsStore";
-import { ENDO_SECTION_AXES, markerPoint, orientationLetters, pathRuns, sectionLayout, viewArrow } from "./endoMprOverlay";
+import {
+  ARROW_FRACTION,
+  ENDO_SECTION_AXES,
+  GRAB_PX,
+  clientToSection,
+  handlePoint,
+  markerPoint,
+  orientationLetters,
+  pathRuns,
+  pickPathIndex,
+  sectionLayout,
+  turnInPlane,
+  viewArrow,
+} from "./endoMprOverlay";
 
 type Wl = { center: number; width: number };
 
@@ -44,7 +58,7 @@ export function EndoMprPanel({
   const { t } = useI18n();
   const vol = useMemo(() => loadVolume(volumeId), [volumeId, loadVolume]);
   const layouts = useMemo(() => (vol ? ENDO_SECTION_AXES.map((a) => sectionLayout(vol, a)) : null), [vol]);
-  const path = useMemo(() => controller.samplePath(1), [controller]);
+  const path = useMemo(() => controller.samplePath(0.5), [controller]);
   const [wl, setWl] = useState<Wl | null>(null);
   const [pose, setPose] = useState<EndoPose | null>(() => controller.getPose());
   const drag = useRef<{ x: number; y: number } | null>(null);
@@ -112,7 +126,7 @@ export function EndoMprPanel({
       ) : (
         pose &&
         wl &&
-        ENDO_SECTION_AXES.map((axis, i) => <Section key={axis} axis={axis} vol={vol} layout={layouts[i]} pose={pose} path={path} wl={wl} />)
+        ENDO_SECTION_AXES.map((axis, i) => <Section key={axis} controller={controller} axis={axis} vol={vol} layout={layouts[i]} pose={pose} path={path} wl={wl} />)
       )}
     </div>
   );
@@ -121,8 +135,26 @@ export function EndoMprPanel({
 const SHORT: Record<OrthoAxis, string> = { axial: "ax", coronal: "cor", sagittal: "sag" };
 const TITLE: Record<OrthoAxis, string> = { axial: "Axial", coronal: "Coronal", sagittal: "Sagittal" };
 
-function Section({ axis, vol, layout, pose, path, wl }: { axis: OrthoAxis; vol: ResliceVolume; layout: PanelLayout; pose: EndoPose; path: Vec3[]; wl: Wl }) {
+function Section({
+  controller,
+  axis,
+  vol,
+  layout,
+  pose,
+  path,
+  wl,
+}: {
+  controller: EndoController;
+  axis: OrthoAxis;
+  vol: ResliceVolume;
+  layout: PanelLayout;
+  pose: EndoPose;
+  path: Vec3[];
+  wl: Wl;
+}) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const grab = useRef<"move" | "turn" | null>(null);
+  const [cursor, setCursor] = useState("default");
   const [x, y, z] = pose.position;
   const W = layout.widthPx;
   const H = layout.heightPx;
@@ -138,7 +170,7 @@ function Section({ axis, vol, layout, pose, path, wl }: { axis: OrthoAxis; vol: 
 
   const [mx, my] = markerPoint(layout, pose.position);
   const arrow = viewArrow(layout, pose.forward);
-  const len = Math.max(W, H) * 0.16;
+  const len = Math.max(W, H) * ARROW_FRACTION;
   const ex = mx + arrow.dx * len;
   const ey = my + arrow.dy * len;
   const letters = orientationLetters(layout);
@@ -147,8 +179,53 @@ function Section({ axis, vol, layout, pose, path, wl }: { axis: OrthoAxis; vol: 
   const angle = Math.atan2(arrow.dy, arrow.dx);
   const head = Math.min(len * Math.hypot(arrow.dx, arrow.dy) * 0.5, r * 3);
 
+  const [hx, hy] = handlePoint(layout, pose.position, pose.forward);
+
+  /** 図の座標と、そこでつかめる物（ハンドル → 向き、経路 → 位置）。 */
+  const hit = (e: React.PointerEvent<HTMLDivElement>) => {
+    const p = clientToSection(e.currentTarget.getBoundingClientRect(), layout, e.clientX, e.clientY);
+    if (!p) return null;
+    const now = controller.getPose() ?? pose;
+    const [tx, ty] = handlePoint(layout, now.position, now.forward);
+    const turn = Math.hypot(p.x - tx, p.y - ty) * p.scale <= GRAB_PX;
+    const index = turn ? null : pickPathIndex(layout, now.position, path, p.x, p.y, GRAB_PX / p.scale);
+    return { ...p, now, turn, index };
+  };
+
+  const moveTo = (index: number, lengthMm: number) => controller.setArcMm((index / (path.length - 1)) * lengthMm);
+
   return (
-    <div style={cell} data-testid={`endo-mpr-${k}`}>
+    <div
+      style={{ ...cell, cursor }}
+      data-testid={`endo-mpr-${k}`}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        const h = hit(e);
+        if (!h) return;
+        if (h.turn) grab.current = "turn";
+        else if (h.index !== null) {
+          grab.current = "move";
+          moveTo(h.index, h.now.lengthMm);
+        } else return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        const h = hit(e);
+        if (!h) return;
+        if (grab.current === "turn") {
+          const [mx0, my0] = markerPoint(layout, h.now.position);
+          const dir = turnInPlane(layout, h.now.forward, h.x - mx0, h.y - my0);
+          if (dir) controller.setLookDirection(dir);
+        } else if (grab.current === "move") {
+          // ドラッグ中は、経路から少し外れても最も近い所へ付いていく。
+          const index = h.index ?? pickPathIndex(layout, h.now.position, path, h.x, h.y, Infinity);
+          if (index !== null) moveTo(index, h.now.lengthMm);
+        } else setCursor(h.turn ? "grab" : h.index !== null ? "pointer" : "default");
+      }}
+      onPointerUp={() => (grab.current = null)}
+      onPointerCancel={() => (grab.current = null)}
+    >
       <canvas ref={canvas} width={W} height={H} style={fill} />
       <svg style={fill} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid meet">
         {pathRuns(layout, pose.position, path).map((run, i) => (
@@ -161,6 +238,7 @@ function Section({ axis, vol, layout, pose, path, wl }: { axis: OrthoAxis; vol: 
             vectorEffect="non-scaling-stroke"
           />
           <circle data-testid={`endo-mpr-marker-${k}`} cx={mx} cy={my} r={r} vectorEffect="non-scaling-stroke" />
+          <circle data-testid={`endo-mpr-handle-${k}`} cx={hx} cy={hy} r={r * 1.2} fill="rgba(255,105,0,0.35)" vectorEffect="non-scaling-stroke" />
         </g>
       </svg>
       <span style={{ ...tag, left: 4, top: 2 }}>{TITLE[axis]}</span>

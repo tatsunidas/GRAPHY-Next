@@ -257,3 +257,12 @@ test("3D の面の品質: id・数値・真偽だけを返し、名前は写さ�
     assert.deepEqual(await c.run3d("a", desc), { ok: false, error: e }, e);
   }
 });
+
+test("内視鏡の操作: 返すのは位置と向きの数値だけ。no-endoscopy は符号のまま返る", async () => {
+  let reply = { ok: true, data: { arcMm: 5, previousArcMm: 2, forward: [0, 1, 0], previousForward: [1, 0, "x"], name: "YAMADA" } };
+  const c = createViewerControl({ relay: async () => reply });
+  assert.deepEqual(await c.run3d("a", { kind: "setEndoView", params: { arcMm: 5 } }), { ok: true, control: { arcMm: 5, previousArcMm: 2, forward: [0, 1, 0] } });
+  reply = { ok: false, error: "no-endoscopy" };
+  assert.deepEqual(await c.run3d("a", { kind: "setEndoView", params: { arcMm: 5 } }), { ok: false, error: "no-endoscopy" });
+});
+

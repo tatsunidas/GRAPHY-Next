@@ -909,7 +909,7 @@ export const en: Record<string, string> = {
   "endo.fov": "FOV",
   "endo.resetLook": "Reset look",
   "endo.exit": "Exit",
-  "endo.navHint": "Drag: look around · Wheel: move forward/back · Slider: scrub",
+  "endo.navHint": "Drag: look around · Wheel: move forward/back · Slider: scrub / Sections: click the path to move, drag the arrow tip to turn",
   "endo.sections": "Cross-sections",
   "endo.sectionsUnavailable": "Cross-sections are not available for this volume.",
   "scene3d.displayMode": "Display",
