@@ -467,6 +467,14 @@ export interface GraphyDesktop {
   getBackground?: () => Promise<BackgroundState | null>;
   setBackground?: (patch: Partial<Pick<BackgroundState, "keepInTray" | "launchAtLogin">>) => Promise<{ ok: boolean; error?: string; state?: BackgroundState }>;
   /** 外部 AI クライアント（MCP）の接続の設定。メインの窓以外では null / forbidden。オンにするときの確認は main が描く。 */
+  /** 機能の使用回数を 1 増やす（オフ・列挙に無い ID は main が捨てる）。 */
+  countUsage?: (id: string) => void;
+  /** 使用回数の設定と直近 30 日の合計。メインの窓以外では null。 */
+  getUsage?: () => Promise<UsageState | null>;
+  setUsage?: (patch: { enabled: boolean }) => Promise<{ ok: boolean; error?: string; state?: UsageState }>;
+  clearUsage?: () => Promise<{ ok: boolean; error?: string; state?: UsageState }>;
+  /** 保存先を選んで CSV を書き出す。 */
+  exportUsage?: () => Promise<{ ok: boolean; error?: string }>;
   getMcp?: () => Promise<McpState | null>;
   setMcp?: (patch: Partial<McpPrefs>) => Promise<{ ok: boolean; error?: string; state?: McpState }>;
   /** 2d/3d/mpr/slicer 等の独立ビューアを新規ウィンドウで開く。 */
@@ -927,6 +935,17 @@ export function desktop(): GraphyDesktop | undefined {
 }
 
 export const isDesktop = (): boolean => !!desktop();
+
+/** `graphy:usage-get` の結果。 */
+export interface UsageState {
+  enabled: boolean;
+  /** 設定が読めなかった理由（オフに戻してある）。 */
+  prefsError: string | null;
+  /** 記録が読めない理由（上書きしない。消すと再開する）。 */
+  statsError: string | null;
+  file: string;
+  rows: { id: string; count: number }[];
+}
 
 /** MCP の設定（既定はすべてオフ）。desktop/mcpPrefs.js と同じ 3 つ。 */
 export interface McpPrefs {
