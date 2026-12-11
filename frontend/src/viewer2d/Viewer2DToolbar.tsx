@@ -2,7 +2,10 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { cloneElement } from "react";
 import { useI18n } from "../i18n/i18n";
+import { ToolbarCustomizeDialog } from "../toolbar/ToolbarCustomizeDialog";
+import { useToolbarPrefs, visibleEntries } from "../toolbar/toolbarConfig";
 import { presetLabel } from "./wlPresets";
 import { useWlPresets } from "./wlPresetStore";
 import { TOOL_IDS } from "../viewer/toolIds";
@@ -339,6 +342,8 @@ export function Viewer2DToolbar({
   selectedCount,
   targetCount,
   targetLabel,
+  customizeOpen,
+  onCustomizeOpenChange,
 }: {
   actions: ViewerActions;
   layoutCols: number;
@@ -348,53 +353,61 @@ export function Viewer2DToolbar({
   targetCount: number;
   /** 全患者モードで複数の患者を表示中のとき、「対象」の表示を差し替える（誰に効くかを明示する）。 */
   targetLabel?: string;
+  customizeOpen: boolean;
+  onCustomizeOpenChange: (open: boolean) => void;
 }) {
   const { t } = useI18n();
   const presets = useWlPresets();
-  return (
-    <OverflowRow style={bar} moreTestId="viewer2d-toolbar-more">
-      {/* レイアウト */}
-      <select
-        value={layoutCols}
-        onChange={(e) => actions.setLayoutCols(Number(e.target.value))}
-        style={select}
-        title={t("viewer2d.layout")}
-      >
+  const prefs = useToolbarPrefs("viewer2d");
+  const toggled = (active: boolean): React.CSSProperties => ({ ...btn, ...(active ? on : null) });
+  const toolButton = (id: string, testId: string, title: string) => (
+    <button data-testid={testId} onClick={() => actions.setTool(id)} style={toggled(activeTool === id)} title={title}>
+      <ToolIcon id={id} size={16} style={activeTool === id ? activeIcon : undefined} />
+    </button>
+  );
+  const syncButton = (value: boolean) => (
+    <button onClick={() => actions.setSyncTargets(value)} style={{ ...btn, display: "inline-flex", alignItems: "center", gap: 3 }} title={t(value ? "viewer2d.tb.syncOn" : "viewer2d.tb.syncOff")}>
+      <ToolIcon file={UI_ICON_FILES.sync} size={14} />{value ? "ON" : "OFF"}
+    </button>
+  );
+  const iconButton = (testId: string | undefined, onClick: () => void, title: string, file: string) => (
+    <button data-testid={testId} onClick={onClick} style={btn} title={title}><ToolIcon file={file} size={16} /></button>
+  );
+  const item = (id: string, group: Group, label: string, node: React.ReactElement, extra: { fixed?: boolean; available?: boolean } = {}) => ({
+    id, group, label, node, available: true, ...extra,
+  });
+  // 既定の並び。id は利用者の設定に保存されるので変えない。ここに足す項目は、メニューからも使えるようにする。
+  const items = [
+    item("layout", "layout", t("viewer2d.layout"), (
+      <select value={layoutCols} onChange={(e) => actions.setLayoutCols(Number(e.target.value))} style={select} title={t("viewer2d.layout")}>
         <option value={0}>{t("viewer2d.layout.auto")}</option>
         {[1, 2, 3, 4].map((c) => (
           <option key={c} value={c}>{c} {t("viewer2d.layout.cols")}</option>
         ))}
       </select>
-
-      <Sep />
-      {/* 同期 / 参照線（全体） */}
-      <button onClick={() => actions.setSyncTargets(true)} style={{ ...btn, display: "inline-flex", alignItems: "center", gap: 3 }} title={t("viewer2d.tb.syncOn")}><ToolIcon file={UI_ICON_FILES.sync} size={14} />ON</button>
-      <button onClick={() => actions.setSyncTargets(false)} style={{ ...btn, display: "inline-flex", alignItems: "center", gap: 3 }} title={t("viewer2d.tb.syncOff")}><ToolIcon file={UI_ICON_FILES.sync} size={14} />OFF</button>
-      <button onClick={actions.toggleRefLines} style={{ ...btn, ...(refLines ? on : null) }} title={t("viewer2d.refLines.toggle")}><ToolIcon file={UI_ICON_FILES.refLines} size={16} style={refLines ? activeIcon : undefined} /></button>
-      <button onClick={() => actions.setTool(TOOL_IDS.crossPoint)} style={{ ...btn, ...(activeTool === TOOL_IDS.crossPoint ? on : null) }} title={t("viewer2d.crossPoint.hint")} data-testid="tool-cross-point">✛</button>
-      <button onClick={() => actions.setTool(TOOL_IDS.roiRange)} style={{ ...btn, ...(activeTool === TOOL_IDS.roiRange ? on : null) }} title={t("viewer2d.roi.range.hint")} data-testid="tool-roi-range">⬚</button>
-
-      <Sep />
-      {/* 操作ツール（ラジオ・全タイルに適用） */}
-      <button data-testid="toolbar-tool-wl" onClick={() => actions.setTool(TOOL_IDS.windowLevel)} style={{ ...btn, ...(activeTool === TOOL_IDS.windowLevel ? on : null) }} title={t("viewer.status.wl")}><ToolIcon id={TOOL_IDS.windowLevel} size={16} style={activeTool === TOOL_IDS.windowLevel ? activeIcon : undefined} /></button>
-      <button data-testid="toolbar-tool-pan" onClick={() => actions.setTool(TOOL_IDS.pan)} style={{ ...btn, ...(activeTool === TOOL_IDS.pan ? on : null) }} title={t("viewer.pan")}><ToolIcon id={TOOL_IDS.pan} size={16} style={activeTool === TOOL_IDS.pan ? activeIcon : undefined} /></button>
-      <button data-testid="toolbar-tool-zoom" onClick={() => actions.setTool(TOOL_IDS.zoom)} style={{ ...btn, ...(activeTool === TOOL_IDS.zoom ? on : null) }} title={t("viewer.zoomIn")}><ToolIcon id={TOOL_IDS.zoom} size={16} style={activeTool === TOOL_IDS.zoom ? activeIcon : undefined} /></button>
-      {(activeTool === TOOL_IDS.brush || activeTool === TOOL_IDS.eraser) && (
-        <label style={{ fontSize: 11, color: "#33404d", display: "inline-flex", alignItems: "center", gap: 3 }} title={t("viewer2d.tool.brushSize")}>
-          <ToolIcon id={TOOL_IDS.brush} size={16} />
-          <input
-            type="number"
-            min={1}
-            max={200}
-            defaultValue={25}
-            onChange={(e) => actions.setBrushSize(Number(e.target.value))}
-            style={{ width: 52, ...select }}
-          />
-        </label>
-      )}
-
-      <Sep />
-      {/* W/L プリセット（対象タイル） */}
+    )),
+    item("syncOn", "sync", t("viewer2d.tb.syncOn"), syncButton(true)),
+    item("syncOff", "sync", t("viewer2d.tb.syncOff"), syncButton(false)),
+    item("refLines", "sync", t("viewer2d.refLines.label"), (
+      <button onClick={actions.toggleRefLines} style={toggled(refLines)} title={t("viewer2d.refLines.toggle")}><ToolIcon file={UI_ICON_FILES.refLines} size={16} style={refLines ? activeIcon : undefined} /></button>
+    )),
+    item("crossPoint", "sync", t("viewer2d.crossPoint.tool"), (
+      <button onClick={() => actions.setTool(TOOL_IDS.crossPoint)} style={toggled(activeTool === TOOL_IDS.crossPoint)} title={t("viewer2d.crossPoint.hint")} data-testid="tool-cross-point">✛</button>
+    )),
+    item("roiRange", "sync", t("viewer2d.roi.range"), (
+      <button onClick={() => actions.setTool(TOOL_IDS.roiRange)} style={toggled(activeTool === TOOL_IDS.roiRange)} title={t("viewer2d.roi.range.hint")} data-testid="tool-roi-range">⬚</button>
+    )),
+    item("wl", "tools", t("viewer2d.tool.wl"), toolButton(TOOL_IDS.windowLevel, "toolbar-tool-wl", t("viewer.status.wl"))),
+    item("pan", "tools", t("viewer2d.tool.pan"), toolButton(TOOL_IDS.pan, "toolbar-tool-pan", t("viewer.pan"))),
+    item("zoom", "tools", t("viewer2d.tool.zoom"), toolButton(TOOL_IDS.zoom, "toolbar-tool-zoom", t("viewer.zoomIn"))),
+    item("brushSize", "tools", t("viewer2d.tool.brushSize"), (
+      <label style={{ fontSize: 11, color: "#33404d", display: "inline-flex", alignItems: "center", gap: 3 }} title={t("viewer2d.tool.brushSize")}>
+        <ToolIcon id={TOOL_IDS.brush} size={16} />
+        <input type="number" min={1} max={200} defaultValue={25} onChange={(e) => actions.setBrushSize(Number(e.target.value))} style={{ width: 52, ...select }} />
+      </label>
+    ), { fixed: true, available: activeTool === TOOL_IDS.brush || activeTool === TOOL_IDS.eraser }),
+    // W/L プリセット（対象タイル）
+    item("wlPreset", "image", t("viewer2d.wl.preset"), (
       <select
         data-testid="toolbar-wl-preset"
         value=""
@@ -418,31 +431,62 @@ export function Viewer2DToolbar({
         ))}
         <option value="__edit__">{t("viewer2d.wl.edit")}</option>
       </select>
+    )),
+    item("invert", "image", t("viewer.invert"), iconButton("toolbar-invert", actions.invert, t("viewer.invert"), UI_ICON_FILES.invert)),
+    // LUT は適切なアイコンが無いためテキスト
+    item("lut", "image", t("viewer.lut"), <button data-testid="toolbar-lut" onClick={actions.openLut} style={btn} title={t("viewer.lut")}>{t("viewer.lut")}</button>),
+    item("rotate", "image", t("viewer.rotate"), iconButton("toolbar-rotate", actions.rotate90, t("viewer.rotate"), UI_ICON_FILES.rotate)),
+    item("flipH", "image", t("viewer.flipH"), iconButton("toolbar-flip-h", actions.flipH, t("viewer.flipH"), UI_ICON_FILES.flipH)),
+    item("flipV", "image", t("viewer.flipV"), iconButton("toolbar-flip-v", actions.flipV, t("viewer.flipV"), UI_ICON_FILES.flipV)),
+    item("fit", "view", t("viewer.fit"), iconButton("toolbar-fit", actions.fit, t("viewer.fit"), UI_ICON_FILES.fit)),
+    item("reset", "view", t("viewer.reset"), iconButton("toolbar-reset", actions.reset, t("viewer.reset"), UI_ICON_FILES.reset)),
+    // Undo/Redo は適切なアイコンが無いためグリフ
+    item("undo", "view", t("viewer.undo"), <button onClick={actions.undo} style={btn} title={t("viewer.undo")}>↶</button>),
+    item("redo", "view", t("viewer.redo"), <button onClick={actions.redo} style={btn} title={t("viewer.redo")}>↷</button>),
+  ];
 
-      {/* 画像調整（対象タイル） */}
-      <button data-testid="toolbar-invert" onClick={actions.invert} style={btn} title={t("viewer.invert")}><ToolIcon file={UI_ICON_FILES.invert} size={16} /></button>
-      {/* LUT は適切なアイコンが無いためテキストを維持 */}
-      <button data-testid="toolbar-lut" onClick={actions.openLut} style={btn} title={t("viewer.lut")}>{t("viewer.lut")}</button>
-      <button data-testid="toolbar-rotate" onClick={actions.rotate90} style={btn} title={t("viewer.rotate")}><ToolIcon file={UI_ICON_FILES.rotate} size={16} /></button>
-      <button data-testid="toolbar-flip-h" onClick={actions.flipH} style={btn} title={t("viewer.flipH")}><ToolIcon file={UI_ICON_FILES.flipH} size={16} /></button>
-      <button data-testid="toolbar-flip-v" onClick={actions.flipV} style={btn} title={t("viewer.flipV")}><ToolIcon file={UI_ICON_FILES.flipV} size={16} /></button>
+  const shown = visibleEntries(items, prefs);
+  const children: React.ReactElement[] = [];
+  for (const group of GROUPS) {
+    const inGroup = shown.filter((i) => i.group === group);
+    if (inGroup.length === 0) continue;
+    if (children.length > 0) children.push(<Sep key={`sep-${group}`} />);
+    for (const i of inGroup) children.push(cloneElement(i.node, { key: i.id }));
+  }
 
-      <Sep />
-      {/* 表示リセット / Undo-Redo（対象タイル） */}
-      <button data-testid="toolbar-fit" onClick={actions.fit} style={btn} title={t("viewer.fit")}><ToolIcon file={UI_ICON_FILES.fit} size={16} /></button>
-      <button data-testid="toolbar-reset" onClick={actions.reset} style={btn} title={t("viewer.reset")}><ToolIcon file={UI_ICON_FILES.reset} size={16} /></button>
-      {/* Undo/Redo は適切なアイコンが無いためグリフを維持 */}
-      <button onClick={actions.undo} style={btn} title={t("viewer.undo")}>↶</button>
-      <button onClick={actions.redo} style={btn} title={t("viewer.redo")}>↷</button>
-
-      <span style={{ marginLeft: "auto", fontSize: 11, color: "#6b7785", whiteSpace: "nowrap", flexShrink: 0 }}>
-        {selectedCount > 0
-          ? t("viewer2d.tb.targetSelected", { n: selectedCount })
-          : (targetLabel ?? t("viewer2d.tb.targetAll", { n: targetCount }))}
-      </span>
-    </OverflowRow>
+  return (
+    <>
+      <div
+        data-testid="viewer2d-toolbar"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onCustomizeOpenChange(true);
+        }}
+      >
+        <OverflowRow style={bar} moreTestId="viewer2d-toolbar-more">
+          {children}
+          <span key="target" style={{ marginLeft: "auto", fontSize: 11, color: "#6b7785", whiteSpace: "nowrap", flexShrink: 0 }}>
+            {selectedCount > 0
+              ? t("viewer2d.tb.targetSelected", { n: selectedCount })
+              : (targetLabel ?? t("viewer2d.tb.targetAll", { n: targetCount }))}
+          </span>
+        </OverflowRow>
+      </div>
+      {customizeOpen && (
+        <ToolbarCustomizeDialog
+          toolbar="viewer2d"
+          items={items}
+          groupLabels={Object.fromEntries(GROUPS.map((g) => [g, t(`toolbarCustom.group2d.${g}`)]))}
+          onClose={() => onCustomizeOpenChange(false)}
+        />
+      )}
+    </>
   );
 }
+
+const GROUPS = ["layout", "sync", "tools", "image", "view"] as const;
+type Group = (typeof GROUPS)[number];
 
 function Sep() {
   return <span data-sep="" style={{ width: 1, alignSelf: "stretch", background: "#dde4ea", margin: "0 3px" }} />;
