@@ -27,6 +27,7 @@ import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { McpStdio } from "./mcpStdioClient.js";
 
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "mcp-phi-sweep");
+const IO_DIR = path.join(OUT_DIR, "io-dest");
 const SAMPLE = process.argv[2] ?? path.join(os.homedir(), "graphy-demo-samples", "HCC_001");
 
 const failures: string[] = [];
@@ -111,6 +112,24 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
   const inst = (await call("list_instances", { study, series: ct.series })).json as { instance: string }[];
   await call("get_tags", { instance: inst[0].instance });
   await call("list_compute_jobs");
+  // DICOM の書き出し（確認とフォルダ選択は main の差し替えが答える）→ その出力を取り込む（同じ UID の上書き）
+  const finishIo = async (tool: string, args: Record<string, unknown>) => {
+    const r = await call(tool, args);
+    const jobId = (r.json as { jobId?: string } | null)?.jobId;
+    if (!jobId) return;
+    for (let i = 0; i < 600; i++) {
+      const st = await mcp.call("dicom_io_status", { jobId });
+      const j = st.json as { state?: string } | null;
+      if (st.isError || (j?.state !== "awaiting-user" && j?.state !== "running")) {
+        out.push({ tool: "dicom_io_status", text: st.text, isError: st.isError || j?.state !== "done" });
+        break;
+      }
+      await new Promise((s) => setTimeout(s, 500));
+    }
+    await call("dicom_io_cancel", { jobId });
+  };
+  await finishIo("export_dicom_studies", { studies: [study] });
+  await finishIo("import_dicom_folder", {});
   const dests = (await call("list_dicom_destinations")).json as { destinations: { destination: string }[] };
   await call("get_dicom_node_status");
   await call("echo_dicom_destination", { destination: dests.destinations[0].destination });
@@ -172,7 +191,7 @@ async function main(): Promise<void> {
   const userData = path.join(OUT_DIR, "userdata");
   fs.rmSync(userData, { recursive: true, force: true });
   fs.mkdirSync(userData, { recursive: true });
-  const prefs = (includePhi: boolean, enabled = true) => fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled, includePhi, allowAnalysis: true, allowViewerControl: true, allowPacsQuery: true }));
+  const prefs = (includePhi: boolean, enabled = true) => fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled, includePhi, allowAnalysis: true, allowViewerControl: true, allowDbTransfer: true, allowPacsQuery: true }));
   prefs(true);
 
   const d = new DesktopDriver({}, { extraElectronArgs: [`--user-data-dir=${userData}`] });
@@ -196,9 +215,12 @@ async function main(): Promise<void> {
     const endpoint = path.join(userData, "mcp-endpoint.json");
     for (let i = 0; i < 50 && !fs.existsSync(endpoint); i++) await new Promise((r) => setTimeout(r, 200));
     check(fs.existsSync(endpoint), "受け口が待ち受けている");
-    await d.app.evaluate(({ dialog }) => {
-      (dialog as unknown as { showMessageBox: unknown }).showMessageBox = async () => ({ response: 0, checkboxChecked: false });
-    });
+    fs.mkdirSync(IO_DIR, { recursive: true });
+    await d.app.evaluate(({ dialog }, dir) => {
+      const dd = dialog as unknown as { showMessageBox: unknown; showOpenDialog: unknown };
+      dd.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
+      dd.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] });
+    }, IO_DIR);
     mcp = McpStdio.fromRepo(endpoint, "claude-phi-sweep");
     await mcp.init();
 
@@ -225,6 +247,9 @@ async function main(): Promise<void> {
     const auditLeaks = [...truth.entries()].filter(([, v]) => audit.includes(v)).map(([k]) => k);
     check(auditLeaks.length === 0, "監査ログに真値が 0 件", auditLeaks);
     check(![...truth.values()].some((v) => mcp!.stderr.includes(v)), "中継の stderr に真値が 0 件");
+    // 書き出し先・取り込み元の場所（出力の名前は患者 ID で、上の真値の照合に含まれる）
+    check(fs.readdirSync(IO_DIR).some((n) => [...truth.values()].some((v) => n.startsWith(v))), "出力の名前に患者の値がある（照合の対象が実在）");
+    check([...on, ...off].every((c) => !c.text.includes(IO_DIR)) && !audit.includes(IO_DIR) && !mcp.stderr.includes(IO_DIR), "オン・オフとも、出力・監査・stderr に書き出し先の場所が 0 件");
     const offText = off.map((c) => c.text).join("\n");
     fs.writeFileSync(path.join(OUT_DIR, "off-output.json"), JSON.stringify(off, null, 1)); // 真値が 0 件と確かめた後の出力（患者情報なし）
     const kept = { modality: /"modality":"CT"/.test(offText), numberOfInstances: /"numberOfInstances"/.test(offText), layoutCells: /"cells"/.test(offText), version: /"version"/.test(offText) };
@@ -256,6 +281,7 @@ async function main(): Promise<void> {
     const afterOff = await mcp.call("get_status");
     check(afterOff.isError && /起動していない/.test(afterOff.text), "無効のとき中継は「起動していないか MCP がオフ」と返す", afterOff.text);
   } finally {
+    fs.rmSync(IO_DIR, { recursive: true, force: true }); // 実データの複製を残さない
     mcp?.close();
     if (albumId !== null) await fetch(`${base}/api/albums/${albumId}`, { method: "DELETE" }).catch(() => {});
     await d.stop();

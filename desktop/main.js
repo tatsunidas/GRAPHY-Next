@@ -81,6 +81,7 @@ const computeBridge = require("./computeBridge");
 const { createDbImportFlow, reasonOf } = require("./dbImportFlow");
 const { createMcpDbTransfer } = require("./mcpDbTransfer");
 const { createMcpDicomOps } = require("./mcpDicomOps");
+const { createMcpDicomIo } = require("./mcpDicomIo");
 const computeConsent = require("./computeConsent");
 const computeKeepAwake = require("./computeKeepAwake").create(powerSaveBlocker);
 const { createColabAuth, REFRESH_KEY: COLAB_REFRESH_KEY } = require("./colabAuth");
@@ -774,8 +775,8 @@ const MCP_ENABLE_TEXT = {
     detail: "画像に、患者の氏名・ID などの文字が焼き込まれていることがあります。アプリは、画像の中の患者情報を検出も除去もできません。受け取った画像は、そのクライアントを通じてクラウドの AI へ送られる可能性があります。実行のたびに、アプリが画像を示して確認します（答えなければ取り消し）。確認した上で返した画像の責任は、あなたにあります。",
   },
   allowDbTransfer: {
-    message: "AI クライアントが、検査のコピー（外付けドライブなどへの書き出し）と、荷物の取り込みを依頼できるようにします。",
-    detail: "別の PC の GRAPHY-Next へ移行するための操作です。依頼のたびに、アプリが内容を示して確認し（答えなければ取り消し）、フォルダはあなたが選びます。AI クライアントへフォルダの場所は伝えません。書き出す DICOM には患者情報が含まれ、書き出し先は暗号化されません。移し元のデータは消しません。取り込みは、今の DB のデータを上書きしません。",
+    message: "AI クライアントが、検査のコピー（外付けドライブなどへの書き出し）・荷物の取り込みと、DICOM の書き出し・フォルダからの取り込みを依頼できるようにします。",
+    detail: "依頼のたびに、アプリが内容を示して確認し（答えなければ取り消し）、フォルダはあなたが選びます。AI クライアントへフォルダの場所は伝えません。書き出す DICOM には患者情報が含まれ、書き出し先は暗号化されません。元のデータは消しません。荷物の取り込みは、今の DB のデータを上書きしません。フォルダからの DICOM の取り込みは、同じ UID の画像を上書きします。",
   },
   allowPacsQuery: {
     message: "AI クライアントが、DICOM の宛先と自局の状態を確認し、疎通確認（C-ECHO）できるようにします。",
@@ -787,11 +788,11 @@ const MCP_ENABLE_TEXT = {
   },
 };
 
-async function mcpBackend(method, p, { query, body } = {}) {
+async function mcpBackend(method, p, { query, body, timeoutMs = 15000 } = {}) {
   const u = new URL(p, API_BASE);
   for (const [k, v] of Object.entries(query || {})) u.searchParams.set(k, String(v));
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 15000);
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
     const res = await fetch(u, { method, headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined, signal: ctl.signal });
     const text = await res.text();
@@ -825,7 +826,7 @@ async function mcpConfirmClient(client) {
     cancelId: 1,
     title: "外部 AI クライアントの接続",
     message: `外部 AI クライアント「${client}」が、GRAPHY-Next への接続を求めています。`,
-    detail: `クライアント名は相手の自己申告で、確認できません。心当たりがなければ［拒否］を選んでください（拒否すると、アプリを再起動するまで受け付けません）。\n現在の設定: 患者情報 = ${p.includePhi ? "返す" : "伏せる"} ／ 解析の実行 = ${p.allowAnalysis ? "許可" : "許可しない"} ／ 2D ビューアの表示操作 = ${p.allowViewerControl ? "許可" : "許可しない"} ／ ROI の作成・計測の全削除 = ${p.allowViewerEdit ? "許可（実行のたびに確認）" : "許可しない"} ／ 画像（画素）を返す = ${p.allowViewerCapture ? "許可（実行のたびに確認）" : "許可しない"} ／ 検査のコピー・荷物の取り込み = ${p.allowDbTransfer ? "依頼を許可（実行のたびに確認）" : "許可しない"} ／ DICOM の宛先の確認・疎通確認 = ${p.allowPacsQuery ? "許可" : "許可しない"}`,
+    detail: `クライアント名は相手の自己申告で、確認できません。心当たりがなければ［拒否］を選んでください（拒否すると、アプリを再起動するまで受け付けません）。\n現在の設定: 患者情報 = ${p.includePhi ? "返す" : "伏せる"} ／ 解析の実行 = ${p.allowAnalysis ? "許可" : "許可しない"} ／ 2D ビューアの表示操作 = ${p.allowViewerControl ? "許可" : "許可しない"} ／ ROI の作成・計測の全削除 = ${p.allowViewerEdit ? "許可（実行のたびに確認）" : "許可しない"} ／ 画像（画素）を返す = ${p.allowViewerCapture ? "許可（実行のたびに確認）" : "許可しない"} ／ 検査のコピー・DICOM の書き出しと取り込み = ${p.allowDbTransfer ? "依頼を許可（実行のたびに確認）" : "許可しない"} ／ DICOM の宛先の確認・疎通確認 = ${p.allowPacsQuery ? "許可" : "許可しない"}`,
   });
   return r.response === 0;
 }
@@ -998,21 +999,45 @@ function mcpCopyStudies(studyUids, targetFolder) {
   });
 }
 
-// 外部 AI クライアントからの、検査のコピーと荷物の取り込み（mcpDbTransfer.js）。確認は待ち行列を通し、フォルダは利用者が選ぶ。
-function mcpDbTransfer(audit) {
-  return createMcpDbTransfer({
-    describeStudies: async (uids) => {
-      const r = await mcpBackend("GET", "/api/studies", { query: { studyInstanceUid: uids.join(",") } });
-      if (r.status !== 200 || !Array.isArray(r.json)) return null;
-      const found = uids.map((u) => r.json.find((s) => s.studyInstanceUid === u));
-      return found.every(Boolean) ? found : null;
-    },
+/** 確認の文面に出す検査の情報。1 つでも見つからなければ null。chunk は 1 回の問い合わせに並べる UID の数。 */
+async function mcpDescribeStudies(uids, chunk = uids.length) {
+  const rows = [];
+  for (let i = 0; i < uids.length; i += chunk) {
+    const r = await mcpBackend("GET", "/api/studies", { query: { studyInstanceUid: uids.slice(i, i + chunk).join(",") } });
+    if (r.status !== 200 || !Array.isArray(r.json)) return null;
+    rows.push(...r.json);
+  }
+  const found = uids.map((u) => rows.find((s) => s.studyInstanceUid === u));
+  return found.every(Boolean) ? found : null;
+}
+
+async function mcpPickDirectory(title, properties) {
+  const parent = mainWin && !mainWin.isDestroyed() ? mainWin : undefined;
+  const result = await dialog.showOpenDialog(parent, { title, properties });
+  return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+}
+
+// 外部 AI クライアントからの、DICOM の書き出しとフォルダからの取り込み（mcpDicomIo.js）。確認は待ち行列を通し、フォルダは利用者が選ぶ。
+function mcpDicomIo(audit, otherBusy) {
+  return createMcpDicomIo({
+    // UID を 1 本の URL に並べすぎると backend が受け付けないので分ける（UID は最長 64 文字）
+    describeStudies: (uids) => mcpDescribeStudies(uids, 50),
+    backend: mcpBackend,
     ask: (options, opt) => mcpDialogs.ask(options, opt),
-    pickTargetDirectory: async () => {
-      const parent = mainWin && !mainWin.isDestroyed() ? mainWin : undefined;
-      const result = await dialog.showOpenDialog(parent, { title: "書き出し先のフォルダを選ぶ（外付けドライブの空のフォルダなど）", properties: ["openDirectory", "createDirectory"] });
-      return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
-    },
+    pickExportDirectory: () => mcpPickDirectory("DICOM の書き出し先のフォルダを選ぶ", ["openDirectory", "createDirectory"]),
+    pickImportDirectory: () => mcpPickDirectory("取り込む DICOM のフォルダを選ぶ", ["openDirectory"]),
+    otherBusy,
+    audit: (record) => audit.append(record),
+  });
+}
+
+// 外部 AI クライアントからの、検査のコピーと荷物の取り込み（mcpDbTransfer.js）。確認は待ち行列を通し、フォルダは利用者が選ぶ。
+function mcpDbTransfer(audit, otherBusy) {
+  return createMcpDbTransfer({
+    otherBusy,
+    describeStudies: (uids) => mcpDescribeStudies(uids),
+    ask: (options, opt) => mcpDialogs.ask(options, opt),
+    pickTargetDirectory: () => mcpPickDirectory("書き出し先のフォルダを選ぶ（外付けドライブの空のフォルダなど）", ["openDirectory", "createDirectory"]),
     validateTarget: (p) => dbFolders.validateOpen(p),
     copy: mcpCopyStudies,
     importFlow: dbImportFlow,
@@ -1023,12 +1048,13 @@ function mcpDbTransfer(audit) {
 function mcpBridge() {
   if (!mcpBridgeInst) {
     const audit = createMcpAudit({ file: path.join(app.getPath("userData"), "mcp-audit.jsonl") });
-    const transfers = mcpDbTransfer(audit);
+    const dicomIo = mcpDicomIo(audit, () => transfers.busy());
+    const transfers = mcpDbTransfer(audit, () => dicomIo.busy());
     const dicom = createMcpDicomOps({ backend: mcpBackend });
     mcpBridgeInst = createMcpBridge({
       prefs: mcpPrefs(),
       audit,
-      mainOps: (kind, ctx, desc) => (kind.startsWith("dicom") ? dicom : transfers).run(kind, ctx, desc),
+      mainOps: (kind, ctx, desc) => (kind.startsWith("io") ? dicomIo : kind.startsWith("dicom") ? dicom : transfers).run(kind, ctx, desc),
       backend: mcpBackend,
       confirmClient: mcpConfirmClient,
       viewer: mcpViewer,
