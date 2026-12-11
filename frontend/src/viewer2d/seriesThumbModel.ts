@@ -19,6 +19,24 @@ export interface ThumbTarget {
   sopUid: string;
   /** 多フレーム 1 枚物のときだけ（0 起点。`imageIdForFrame` と同じ）。 */
   frame?: number;
+  /**
+   * レイアウトから決めた imageId（多フレーム 1 枚物のとき）。ビューアと同じ規則（`imageIdOfLayoutCell`）。
+   * 無ければ `sopUid`・`frame` から従来の指定で組む。
+   */
+  imageId?: string;
+}
+
+/**
+ * レイアウトのセルから、サムネイルの代表（`sopUid`・`frame`）に当たるものを選ぶ。
+ * 同じ SOP・同じフレームがあればそれ、無ければ（専用の展開が無い多フレームで、セルがフレームを持たない場合）同じ SOP の最初のセル。
+ */
+export function findLayoutCell<C extends { sopInstanceUid: string; frame?: number }>(
+  cells: readonly C[] | null | undefined,
+  sopUid: string,
+  frame: number,
+): C | null {
+  if (!cells) return null;
+  return cells.find((c) => c.sopInstanceUid === sopUid && c.frame === frame) ?? cells.find((c) => c.sopInstanceUid === sopUid) ?? null;
 }
 
 /**

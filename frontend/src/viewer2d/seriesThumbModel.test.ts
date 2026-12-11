@@ -9,8 +9,7 @@ import {
   pickRepresentative,
   resetThumbCacheForTest,
   thumbState,
-  type ThumbInstance,
-} from "./seriesThumbModel";
+  type ThumbInstance, findLayoutCell } from "./seriesThumbModel";
 
 const ins = (uid: string, n: number | null): ThumbInstance => ({ sopInstanceUid: uid, instanceNumber: n });
 
@@ -107,5 +106,15 @@ describe("cachedTarget", () => {
     };
     await expect(cachedTarget("T", bad)).rejects.toThrow();
     await expect(cachedTarget("T", bad)).resolves.toEqual({ sopUid: "y" });
+  });
+});
+
+describe("findLayoutCell", () => {
+  const cells = [{ sopInstanceUid: "a", frame: 0 }, { sopInstanceUid: "a", frame: 1 }, { sopInstanceUid: "b", frame: -1 }];
+  it("同じ SOP・同じフレームがあればそれ。無ければ同じ SOP の最初のセル。SOP が無ければ null", () => {
+    expect(findLayoutCell(cells, "a", 1)).toBe(cells[1]);
+    expect(findLayoutCell(cells, "b", 41)).toBe(cells[2]);
+    expect(findLayoutCell(cells, "z", 0)).toBeNull();
+    expect(findLayoutCell(null, "a", 0)).toBeNull();
   });
 });

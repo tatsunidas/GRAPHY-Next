@@ -4,14 +4,16 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { utilities as csUtils } from "@cornerstonejs/core";
-import { fetchInstances, type Series } from "../api";
+import { fetchInstances, fetchSeriesLayout, type Series } from "../api";
 import { ensureCornerstoneInitialized } from "../viewer/cornerstoneSetup";
 import { imageIdForCell, type ViewerMode } from "../viewer/imageId";
+import { imageIdOfLayoutCell } from "../viewer/seriesLayout";
 import { classifySeriesDisplay, classifySeriesRenderability, isSrSopClass } from "../viewer/seriesRenderable";
 import {
   THUMB_CONCURRENCY,
   cachedTarget,
   createLimiter,
+  findLayoutCell,
   pickRepresentative,
   thumbState,
   type ThumbJob,
@@ -84,7 +86,13 @@ export function SeriesThumb({
         const target = await cachedTarget(series.seriesInstanceUid, async () => {
           const instances = await fetchInstances(studyUid, series.seriesInstanceUid);
           if (classifySeriesDisplay(instances, mode) !== "image") return null;
-          return pickRepresentative(instances, series.numberOfFrames);
+          const t = pickRepresentative(instances, series.numberOfFrames);
+          if (!t || t.frame === undefined) return t;
+          // 1 インスタンスの多フレーム: 画像の指定は、ビューアと同じ規則（レイアウトのセル）で決める。
+          // XA・US・IVUS・Enhanced はファイル内のフレーム指定、SEG・NM・モザイクは backend の切り出し。取れなければ従来の指定。
+          const layout = await fetchSeriesLayout(studyUid, series.seriesInstanceUid).catch(() => null);
+          const cell = findLayoutCell(layout?.cells, t.sopUid, t.frame);
+          return layout && cell ? { ...t, imageId: imageIdOfLayoutCell(layout, mode, cell, studyUid, series.seriesInstanceUid) } : t;
         });
         if (cancelled) return;
         if (!target) {
@@ -94,7 +102,7 @@ export function SeriesThumb({
         await ensureCornerstoneInitialized();
         const canvas = canvasRef.current;
         if (cancelled || !canvas) return;
-        const imageId = imageIdForCell(mode, target.sopUid, target.frame, studyUid, series.seriesInstanceUid);
+        const imageId = target.imageId ?? imageIdForCell(mode, target.sopUid, target.frame, studyUid, series.seriesInstanceUid);
         await csUtils.loadImageToCanvas({ canvas, imageId, imageAspect: true });
         if (!cancelled) setPhase("drawn");
       } catch {
