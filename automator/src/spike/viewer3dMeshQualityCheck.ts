@@ -4,7 +4,8 @@
  * 合成 CT（中心が原点・半径 18 mm の球）からしきい値の面を作り、
  *  - ダイアログを既定のまま［計算］→［面を追加］: 三角形が半分になり、閉じたまま、頂点の半径・体積が式と合う。元の面は変わらない
  *  - 追加した面を STL に書き出し、本体の関数を使わずに（Python で）三角形数と体積を数えて、画面の値と一致する
- *  - 書き出した STL（頂点が重複した形）を読み込み直して間引いても、閉じたまま
+ *  - 書き出した STL（頂点が重複し、面積 0 の三角形を含む形）を読み込むと体積が出て、「修復 / 検証」でも閉じていて、
+ *    修復した面・間引いた面も閉じたまま
  *  - 指定を変えると［面を追加］が押せない／ROI の物体ではボタンが無効
  *  - MCP: simplify_3d_surface（許可オフ・不正な引数・存在しない id・上限・名前を返さない）
  *
@@ -166,12 +167,32 @@ async function main(): Promise<void> {
     check(Math.abs(vol / 1000 - volAfter) < 0.02, "STL の体積が画面の値（mL）と一致", { stl: vol / 1000, ui: volAfter });
     check(bytes === 84 + 50 * after, "STL の大きさが 84＋50×三角形数", bytes);
 
-    console.log("\n[3] STL を読み込み直して間引く（頂点が重複した形）");
+    console.log("\n[3] STL を読み込み直す（頂点が重複した形）");
     await v.locator('input[type="file"][accept=".stl,.obj"]').setInputFiles(stl);
     await v.waitForTimeout(2000);
     const imported = (await stats(v)).find((o) => o.id !== src.id && o.id !== added.id)!;
     check(imported?.numTriangles === after, "（前提）読み込んだ STL の三角形数", imported?.numTriangles);
+    check(!!imported?.volumeMm3 && Math.abs(imported.volumeMm3 / vol - 1) < 0.001, "読み込んだ STL に体積が出て、独立に数えた値と一致", { app: imported?.volumeMm3, py: vol });
+
+    console.log("\n[3b] 修復 / 検証");
     await select(v, imported.id);
+    await v.getByRole("button", { name: /修復|Repair/ }).first().click();
+    const cell = async (label: string) => ((await v.locator("tr", { hasText: label }).locator("td").last().textContent()) ?? "").trim();
+    await v.getByRole("button", { name: "検証", exact: true }).click();
+    await v.locator("tr", { hasText: "閉曲面" }).waitFor({ timeout: 30_000 });
+    const zero = Number(await cell("面積 0 の三角形"));
+    check(zero > 0, "（前提）この STL には面積 0 の三角形がある", zero);
+    check((await cell("閉曲面")) === "はい" && (await cell("境界エッジ")) === "0", "閉じていると判定する", [await cell("閉曲面"), await cell("境界エッジ")]);
+    await v.screenshot({ path: path.join(OUT, "3-repair.png") });
+    const n0 = (await stats(v)).length;
+    await v.getByRole("button", { name: /修復 → 新規メッシュ/ }).click();
+    await v.waitForTimeout(2000);
+    const repaired = (await stats(v)).filter((o) => o.kind !== "roi").at(-1)!;
+    check((await stats(v)).length === n0 + 1 && repaired.numTriangles === after && !!repaired.volumeMm3 && Math.abs(repaired.volumeMm3 / vol - 1) < 0.001, "修復した面は三角形が減らず、体積が出る（閉じたまま）", repaired);
+    await v.getByRole("button", { name: "✕" }).click();
+    // 行のクリックは選択の切り替え。外れたら押し直す。
+    await select(v, imported.id);
+    if ((await v.getByTestId("scene3d-mesh-quality").count()) === 0) await select(v, imported.id);
     await v.getByTestId("scene3d-mesh-quality").click();
     await v.getByTestId("mesh-quality-smoothing").selectOption("standard");
     await v.getByTestId("mesh-quality-compute").click();

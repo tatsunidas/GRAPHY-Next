@@ -1128,6 +1128,7 @@ export const ja: Record<string, string> = {
   "meshRepair.weldable": "溶接可能な頂点",
   "meshRepair.dupVerts": "座標一致の頂点グループ",
   "meshRepair.degenerate": "退化三角形",
+  "meshRepair.zeroArea": "面積 0 の三角形（穴を開けないため残す）",
   "meshRepair.dupTris": "重複三角形",
   "meshRepair.boundary": "境界エッジ（穴）",
   "meshRepair.nonManifold": "非多様体エッジ",

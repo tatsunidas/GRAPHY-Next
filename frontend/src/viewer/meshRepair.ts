@@ -7,10 +7,11 @@
  * `MeshRepairer`/`MeshValidator` の TS 移植。vtk.js 同梱版に `vtkCleanPolyData`/`vtkFeatureEdges` が
  * 無いため**自前 real-space 実装**で代替する（`mesh3d.ts` は編集せず `getMeshArrays` を read）。
  *
- * - **検証（`validateMesh`）**: 重複頂点（座標一致）・退化三角形（面積 0/index 重複）・重複三角形・
+ * - **検証（`validateMesh`）**: 重複頂点（座標一致）・退化三角形（index 重複）・面積 0 の三角形・重複三角形・
  *   境界エッジ（1 三角形のみ＝穴/開口）・非多様体エッジ（3 三角形以上共有）・非参照頂点を診断。
  *   閉曲面（boundaryEdges=0）/多様体（nonManifoldEdges=0）判定を返す。
  * - **修復（`repairMesh`）**: 頂点溶接（tol 格子）→ 退化/重複三角形除去 → 非参照頂点圧縮 → 法線再計算。
+ *   面積 0 でも 3 頂点が別々の三角形は残す（取り除くと隣との辺が合わず、閉じた面に穴が開く）。
  *   winding（面の向き）は元の頂点順を保持。新しい `vtkPolyData`（頂点は患者 LPS mm）を返す。
  *
  * 全て患者 LPS mm。表示≠確定計算の二層（設計 §3.2）に沿い、修復結果は新規メッシュとして扱う。
@@ -30,8 +31,10 @@ export interface MeshValidation {
   weldableVertices: number;
   /** 座標一致で 2 頂点以上が重なるグループ数。 */
   duplicateVertexGroups: number;
-  /** 退化三角形（index 重複 or 面積ほぼ 0）の数。 */
+  /** 退化三角形（index 重複）の数。修復で取り除く。 */
   degenerateTriangles: number;
+  /** 3 頂点は別々で面積がほぼ 0（一直線）の三角形の数。辺の集計に含め、修復でも残す。 */
+  zeroAreaTriangles: number;
   /** 同一頂点集合の重複三角形の数（余剰分）。 */
   duplicateTriangles: number;
   /** 境界エッジ（1 三角形のみが使用＝穴/開口）の数。 */
@@ -71,6 +74,7 @@ function analyzeTopology(
   uniqueCount: number,
 ): {
   degenerate: number;
+  zeroArea: number;
   duplicateTri: number;
   boundaryEdges: number;
   nonManifoldEdges: number;
@@ -80,6 +84,7 @@ function analyzeTopology(
   const triSet = new Set<string>();
   const referenced = new Uint8Array(uniqueCount);
   let degenerate = 0;
+  let zeroArea = 0;
   let duplicateTri = 0;
 
   for (let t = 0; t < tris.length; t += 3) {
@@ -88,15 +93,12 @@ function analyzeTopology(
       degenerate++;
       continue;
     }
-    // 面積ほぼ 0（同一直線）も退化扱い。
+    // 面積ほぼ 0（同一直線）は数えるだけ。辺は隣の三角形とつながっているので集計に含める。
     const a3 = tris[t] * 3, b3 = tris[t + 1] * 3, c3 = tris[t + 2] * 3;
     const e1x = points[b3] - points[a3], e1y = points[b3 + 1] - points[a3 + 1], e1z = points[b3 + 2] - points[a3 + 2];
     const e2x = points[c3] - points[a3], e2y = points[c3 + 1] - points[a3 + 1], e2z = points[c3 + 2] - points[a3 + 2];
     const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-    if (Math.hypot(nx, ny, nz) < 1e-12) {
-      degenerate++;
-      continue;
-    }
+    if (Math.hypot(nx, ny, nz) < 1e-12) zeroArea++;
     const sorted = [a, b, c].sort((p, q) => p - q);
     const tk = `${sorted[0]}_${sorted[1]}_${sorted[2]}`;
     if (triSet.has(tk)) {
@@ -119,7 +121,7 @@ function analyzeTopology(
   let unreferenced = 0;
   for (let i = 0; i < uniqueCount; i++) if (!referenced[i]) unreferenced++;
 
-  return { degenerate, duplicateTri, boundaryEdges, nonManifoldEdges, unreferenced };
+  return { degenerate, zeroArea, duplicateTri, boundaryEdges, nonManifoldEdges, unreferenced };
 }
 
 /** メッシュを検証（トポロジ診断）。 */
@@ -142,6 +144,7 @@ export function validateMesh(polydata: Any, weldToleranceMm?: number): MeshValid
     weldableVertices: n - uniqueCount,
     duplicateVertexGroups,
     degenerateTriangles: topo.degenerate,
+    zeroAreaTriangles: topo.zeroArea,
     duplicateTriangles: topo.duplicateTri,
     boundaryEdges: topo.boundaryEdges,
     nonManifoldEdges: topo.nonManifoldEdges,
