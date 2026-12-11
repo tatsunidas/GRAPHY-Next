@@ -77,6 +77,9 @@ import { Viewer3DEndoPathOverlay } from "./Viewer3DEndoPathOverlay";
 import { Viewer3DCinematicOverlay } from "./Viewer3DCinematicOverlay";
 import { CenterlineDialog } from "./CenterlineDialog";
 import { MeshRepairDialog } from "./MeshRepairDialog";
+import { MeshQualityDialog } from "./MeshQualityDialog";
+import { executeMeshQualityCommand, type MeshQualityDeps } from "./meshQualityCommands";
+import { runMeshQualityInWorker } from "../viewer/meshQualityClient";
 import { ColorLegend } from "./ColorLegend";
 import { legendUnit } from "./legendUnit";
 import { scaleHistogram, scaleScalars } from "../viewer/volumeCalibration";
@@ -111,7 +114,7 @@ import { defaultThresholds, surfaceFits } from "../viewer/thresholdSurface";
 import { extractCinematicPresets, extractDefaultPresetId } from "../viewer/cinematicPresetStore";
 import { clampPresetToRange } from "../viewer/cinematicPreset";
 import { desktop } from "../desktopBridge";
-import { addMeshObject, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource } from "./scene3d";
+import { addMeshObject, getObjectPolyData, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource } from "./scene3d";
 import { getSceneObjects } from "./scene3dStore";
 import { SurfaceModeHint } from "./SurfaceModeHint";
 import { CutSegConfirmDialog } from "./CutSegConfirmDialog";
@@ -196,6 +199,13 @@ function surfaceDepsFor(view: VtkVolumeView | null, unit: string): CreateDeps & 
     removeObject: removeSceneObject,
   };
 }
+
+const meshQualityDeps: MeshQualityDeps = {
+  listObjects: getSceneObjects,
+  getPolyData: getObjectPolyData,
+  addMesh: (pd, o) => addMeshObject(pd, o),
+  runner: runMeshQualityInWorker,
+};
 
 export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const isDemo = status?.demo === true;
@@ -391,6 +401,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [analyzeTarget, setAnalyzeTarget] = useState<{ id: string; name: string } | null>(null);
   // メッシュ修復ダイアログ対象。
   const [repairTarget, setRepairTarget] = useState<{ id: string; name: string } | null>(null);
+  const [qualityTarget, setQualityTarget] = useState<string | null>(null);
   // カラーレジェンド overlay 表示。
   const [legendOn, setLegendOn] = useState(false);
   // 凡例の単位（3D のボリュームの実際の単位）。ボリュームを作ったあとに決める。
@@ -512,6 +523,12 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       }
       if (cmd.kind === "create3dThresholdSurface" || cmd.kind === "remove3dThresholdSurface") {
         void executeThresholdSurfaceCommand(surfaceDepsFor(viewRef.current, legendUnitRef.current), cmd)
+          .catch(() => ({ ok: false, error: "viewer-failed" }))
+          .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      if (cmd.kind === "simplify3dSurface") {
+        void executeMeshQualityCommand(meshQualityDeps, cmd)
           .catch(() => ({ ok: false, error: "viewer-failed" }))
           .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
         return;
@@ -1600,6 +1617,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           {phase === "ready" && repairTarget && (
             <MeshRepairDialog objectId={repairTarget.id} onClose={() => setRepairTarget(null)} />
           )}
+          {phase === "ready" && qualityTarget && (
+            <MeshQualityDialog objectId={qualityTarget} deps={meshQualityDeps} onClose={() => setQualityTarget(null)} />
+          )}
           {phase !== "ready" && (
             <div style={overlay}>
               <div style={overlayBox}>
@@ -1886,6 +1906,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 cutByRoiState={{ usable: !!volumeCut && volumeCuttable(mode), busy: volumeCutState?.progress != null }}
                 onAnalyzeCenterline={analyzeCenterline}
                 onRepairMesh={(id, name) => setRepairTarget({ id, name })}
+                onMeshQuality={setQualityTarget}
                 measureMode={measureMode}
                 onToggleMeasure={toggleMeasure}
                 endoPathMode={endoPathMode}
