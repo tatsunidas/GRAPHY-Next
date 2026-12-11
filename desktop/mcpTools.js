@@ -60,7 +60,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "getEndoState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -252,6 +252,7 @@ const TOOLS = [
     description: "開いている 3D ビューアに VR プリセットを適用する（表示だけ。元の画像・保存したプリセットは変わらない）。id（list_3d_presets の保存したものの id、組み込みの名前、または none=グレースケールに戻す）か、name（利用者が保存したプリセットの名前。利用者が名前を言ったとき）のどちらか 1 つ。VR 以外の表示モードでは not-vr-mode。",
     inputSchema: obj({ id: str("保存したものの id、組み込みの名前、または none", 40), name: str("保存したプリセットの名前（1〜60 文字）", 60) }),
   },
+  { name: "get_endoscopy_state", effect: "read", via: "viewer", viewerKind: "getEndoState", description: "開いている 3D ビューアの仮想内視鏡の状態: active（内視鏡中か）、経路上の位置 arcMm と全長 lengthMm、カメラの位置 position・視線 forward・上方向 up（患者座標 LPS・mm）、画角 fovDeg、再生中か playing、断面の欄を出しているか mprPanel。内視鏡の開始は利用者が画面で行う。", inputSchema: obj({}) },
   {
     name: "set_3d_smoothing",
     effect: "control",

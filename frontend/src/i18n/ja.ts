@@ -910,6 +910,8 @@ export const ja: Record<string, string> = {
   "endo.resetLook": "視線リセット",
   "endo.exit": "終了",
   "endo.navHint": "ドラッグ: 見回し / ホイール: 前進後退 / スライダ: 位置移動",
+  "endo.sections": "断面",
+  "endo.sectionsUnavailable": "このボリュームの断面は表示できません。",
   "scene3d.displayMode": "表示",
   "scene3d.displayMode.float": "浮き立たせ",
   "scene3d.displayMode.float.hint": "クリップ箱の影響を受けない（ソースがカットされても全体を保持）。",

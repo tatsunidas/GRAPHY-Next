@@ -13,6 +13,8 @@
 import { useEffect, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { EndoController, EndoState } from "../viewer/endoscopy";
+import { useDeviceClass } from "../mobile/useDeviceClass";
+import { setEndoSections, useEndoSections, useEndoSectionsLeft } from "./endoSectionsStore";
 
 export function EndoscopyControls({
   controller,
@@ -23,6 +25,14 @@ export function EndoscopyControls({
 }) {
   const { t } = useI18n();
   const [s, setS] = useState<EndoState>(controller.getState());
+  const sections = useEndoSections();
+  const narrow = useDeviceClass().uiMode === "mobile";
+  const sectionsLeft = useEndoSectionsLeft();
+  // 断面の欄が出ている間は、操作欄を 3D の表示の中に収める（欄に重ねない）。
+  const fit: React.CSSProperties | null =
+    sectionsLeft === null
+      ? null
+      : { left: 8, right: Math.max(8, window.innerWidth - sectionsLeft + 8), transform: "none", margin: "0 auto", maxWidth: 640, minWidth: 0 };
 
   useEffect(() => {
     setS(controller.getState());
@@ -48,11 +58,11 @@ export function EndoscopyControls({
   return (
     <>
       {/* 向きインジケータ（左下）: 患者頭側 = 緑矢印 */}
-      <OrientationIndicator arrow={s.arrow} label={t("endo.superior")} />
+      <OrientationIndicator arrow={s.arrow} label={t("endo.superior")} raised={fit !== null} />
 
       {/* 操作バー（下部中央） */}
-      <div style={bar}>
-        <div style={rowTop}>
+      <div data-testid="endo-bar" style={{ ...bar, ...fit }}>
+        <div style={fit ? { ...rowTop, flexWrap: "wrap" } : rowTop}>
           <button style={iconBtn} title={t("endo.jumpStart")} onClick={() => controller.jumpStart()}>
             ⏮
           </button>
@@ -81,7 +91,7 @@ export function EndoscopyControls({
             {t("endo.exit")}
           </button>
         </div>
-        <div style={rowBot}>
+        <div style={fit ? { ...rowBot, flexWrap: "wrap", rowGap: 6 } : rowBot}>
           <label style={lbl}>
             {t("endo.speed")}
             <input
@@ -105,6 +115,12 @@ export function EndoscopyControls({
             />
             <span style={val}>{Math.round(s.fovDeg)}°</span>
           </label>
+          {!narrow && (
+            <label style={lbl}>
+              <input type="checkbox" data-testid="endo-mpr-toggle" checked={sections} onChange={(e) => setEndoSections(e.target.checked)} />
+              {t("endo.sections")}
+            </label>
+          )}
           <button style={smBtn} onClick={() => controller.resetLook()}>
             {t("endo.resetLook")}
           </button>
@@ -116,7 +132,7 @@ export function EndoscopyControls({
 }
 
 /** 患者頭側（superior）方向を指す SVG 矢印（左下固定）。arrow=[right成分, up成分]。 */
-function OrientationIndicator({ arrow, label }: { arrow: [number, number]; label: string }) {
+function OrientationIndicator({ arrow, label, raised }: { arrow: [number, number]; label: string; raised: boolean }) {
   const [rx, uy] = arrow;
   const len = Math.hypot(rx, uy) || 1;
   const dx = (rx / len) * 26;
@@ -128,7 +144,7 @@ function OrientationIndicator({ arrow, label }: { arrow: [number, number]; label
   const a1 = ang + Math.PI - 0.5;
   const a2 = ang + Math.PI + 0.5;
   return (
-    <div style={indicator}>
+    <div style={raised ? { ...indicator, bottom: "auto", top: 200 } : indicator}>
       <svg width={70} height={70}>
         <circle cx={cx} cy={cy} r={30} fill="rgba(0,0,0,0.35)" stroke="#2c343b" />
         <line x1={cx} y1={cy} x2={tipX} y2={tipY} stroke="#39d353" strokeWidth={2.5} />
@@ -174,7 +190,7 @@ const iconBtn: React.CSSProperties = {
   fontSize: 13,
 };
 const playBtn: React.CSSProperties = { ...iconBtn, width: 40, background: "#0b5cad", border: "1px solid #0b5cad" };
-const scrub: React.CSSProperties = { flex: 1, accentColor: "#0b5cad" };
+const scrub: React.CSSProperties = { flex: 1, minWidth: 100, accentColor: "#0b5cad" };
 const posText: React.CSSProperties = { fontSize: 11, color: "#9aa6b2", minWidth: 110, textAlign: "right", fontVariantNumeric: "tabular-nums" };
 const exitBtn: React.CSSProperties = {
   background: "#3a2130",

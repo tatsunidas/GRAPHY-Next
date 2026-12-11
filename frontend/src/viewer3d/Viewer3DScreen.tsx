@@ -12,7 +12,7 @@
  * 真の MIP/MinIP・座標整合を得る。2D/MPR/Slicer は現状維持。
  */
 import { resolveSchemeFor } from "../viewer/orientationSchemeIo";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   fetchSeries,
   fetchInstances,
@@ -37,6 +37,9 @@ import type { ZRange } from "../viewer/virtualLayout";
 import type { PhaseInfo } from "../viewer/temporalConcat";
 import { MIN_SLAB_MM, finestVoxelMm, tooFineForVolumeRendering } from "../viewer/volumeScale";
 import { useDeviceClass } from "../mobile/useDeviceClass";
+import { EndoMprPanel } from "./EndoMprPanel";
+import { Centerline3D } from "../viewer/centerline";
+import { getEndoSections, useEndoSections } from "./endoSectionsStore";
 import { imageIdForInstance, imageIdForCell } from "../viewer/imageId";
 import { metaData } from "@cornerstonejs/core";
 import { buildMprVolume } from "../viewer/mpr";
@@ -114,7 +117,7 @@ import { defaultThresholds, surfaceFits } from "../viewer/thresholdSurface";
 import { extractCinematicPresets, extractDefaultPresetId } from "../viewer/cinematicPresetStore";
 import { clampPresetToRange } from "../viewer/cinematicPreset";
 import { desktop } from "../desktopBridge";
-import { addMeshObject, getObjectPolyData, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource } from "./scene3d";
+import { addMeshObject, getObjectPolyData, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource, addCenterlineObject, getEndoController, subscribeEndo } from "./scene3d";
 import { getSceneObjects } from "./scene3dStore";
 import { SurfaceModeHint } from "./SurfaceModeHint";
 import { CutSegConfirmDialog } from "./CutSegConfirmDialog";
@@ -289,6 +292,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         return v ? v.setClipPlanes(planes) : { ok: false, reason: "3D is not ready" };
       },
       render: () => viewRef.current?.render(),
+      addCenterline: (points) => {
+        const cl = new Centerline3D();
+        for (const pt of points) cl.addControlPoint(pt);
+        return addCenterlineObject(cl, { name: "Test path" });
+      },
       getVolumeVisible: () => {
         const a = viewRef.current?.getSceneParts().volumeActor;
         return a?.getVisibility ? !!a.getVisibility() : null;
@@ -337,6 +345,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   // 判定は端末クラス。手動でデスクトップ UI を選んでいれば従来どおり常設パネルのまま。
   const { uiMode } = useDeviceClass();
   const narrow = uiMode === "mobile";
+  const endoCtrl = useSyncExternalStore(subscribeEndo, getEndoController);
+  const endoSections = useEndoSections();
+  const narrowRef = useRef(narrow);
+  narrowRef.current = narrow;
   const [panelOpen, setPanelOpen] = useState(false);
   const [reprOpen, setReprOpen] = useState(false);
   const [rotateMode, setRotateMode] = useState<"camera" | "actor">("camera");
@@ -553,6 +565,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         smoothing: () => {
           const sm = viewRef.current?.getSmoothing();
           return sm ? { sigmaMm: sm.sigmaMm, computing: sm.computing } : null;
+        },
+        endo: () => {
+          const c = getEndoController();
+          const pose = c?.getPose();
+          return c && pose ? { pose, playing: c.isPlaying(), sections: getEndoSections() && !narrowRef.current } : null;
         },
       };
       void executeVolumeCutCommand(deps, cmd)
@@ -1635,6 +1652,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             </div>
           )}
         </div>
+        {phase === "ready" && !narrow && endoCtrl && endoSections && volumeId && <EndoMprPanel controller={endoCtrl} volumeId={volumeId} />}
         {/*
          * 狭幅では固定幅 240px の右パネルが画像を潰すのでドロワーにする
          * （fw/mobile-ui-design.md §4.2）。中身は共通で、器だけ差し替える。
