@@ -59,7 +59,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "create3dThresholdSurface", "remove3dThresholdSurface", "maskReplace", "saveSc"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -291,6 +291,21 @@ const TOOLS = [
     viewerKind: "remove3dThresholdSurface",
     description: "create_3d_threshold_surface で足した面を 1 つ消す（objectId はその結果の値）。利用者の ROI・読み込んだメッシュなど、しきい値で作った面でないものは消せない（not-threshold-surface）。",
     inputSchema: obj({ objectId: str("create_3d_threshold_surface が返した objectId", 40) }, ["objectId"]),
+  },
+  {
+    name: "simplify_3d_surface",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "simplify3dSurface",
+    description: "開いている 3D ビューアの面（メッシュ）の三角形を間引く・なめらかにして、新しい面として足す（元の面と元の画像は変わらない）。objectId は create_3d_threshold_surface が返した値。完了を待って、新しい面の objectId と、前後の三角形の数・面積（mm²）・体積（mm³。閉じた面だけ）を返す。形は変わるので、細い構造は痩せる・消えることがある。足せる面は 4 個まで（limit）。",
+    inputSchema: obj(
+      {
+        objectId: str("面の objectId", 40),
+        keepPercent: { type: "integer", minimum: 1, maximum: 100, description: "残す三角形の割合（%）。既定 50" },
+        smoothing: { type: "string", enum: ["none", "standard", "strong"], description: "平滑化: none（既定）・standard（15 回）・strong（30 回）" },
+      },
+      ["objectId"],
+    ),
   },
   { name: "undo_3d_cut", effect: "control", via: "viewer", viewerKind: "undo3d", description: "3D ビューアの直近の操作がボリュームの切り取り（または全部戻す）なら、1 つ戻す。そうでなければ nothing-to-undo。", inputSchema: obj({}) },
   { name: "reset_3d_cuts", effect: "control", via: "viewer", viewerKind: "reset3d", description: "3D ビューアのボリュームの切り取りをすべて戻す。", inputSchema: obj({}) },
@@ -559,6 +574,19 @@ function buildRequest(name, args, { projector, prefs }) {
     if (tool.viewerKind === "remove3dThresholdSurface") {
       if (typeof a.objectId !== "string" || !/^[a-z]+-[0-9]{1,6}$/.test(a.objectId)) return { error: "bad-arg:objectId" };
       return { viewer: { kind: "remove3dThresholdSurface", params: { objectId: a.objectId } } };
+    }
+    if (tool.viewerKind === "simplify3dSurface") {
+      if (typeof a.objectId !== "string" || !/^[a-z]+-[0-9]{1,6}$/.test(a.objectId)) return { error: "bad-arg:objectId" };
+      const params = { objectId: a.objectId };
+      if (a.keepPercent !== undefined) {
+        if (!Number.isInteger(a.keepPercent) || a.keepPercent < 1 || a.keepPercent > 100) return { error: "bad-arg:keepPercent" };
+        params.keepPercent = a.keepPercent;
+      }
+      if (a.smoothing !== undefined) {
+        if (!["none", "standard", "strong"].includes(a.smoothing)) return { error: "bad-arg:smoothing" };
+        params.smoothing = a.smoothing;
+      }
+      return { viewer: { kind: "simplify3dSurface", params } };
     }
     if (tool.viewerKind === "apply3dShading") {
       // id か name のどちらか 1 つだけ。id は保存時の形（小文字英数 4〜24）、name は 1〜60 文字。
