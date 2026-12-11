@@ -78,6 +78,7 @@ export function MainScreen({
   // null = まだ検索していない。SearchPanel が初期条件(今日)で onSearch を呼ぶと埋まる。
   const [filters, setFilters] = useState<StudyFilters | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [toolbarCustomizeOpen, setToolbarCustomizeOpen] = useState(false);
   // 施設の資料と掲示は同じ問い合わせを使う
   const facility = useFacilityConfig();
   // 下部のプレビュー枠の DOM。閉じている間は null（StudyList はプレビューを描かない）。
@@ -538,6 +539,8 @@ export function MainScreen({
         onOpenSettings={onOpenSettings}
         onOpenDb={onOpenDb}
         onOpenHelp={onOpenHelp}
+        onRefresh={() => setReloadKey((k) => k + 1)}
+        onCustomizeToolbar={() => setToolbarCustomizeOpen(true)}
         onOpenMobileUi={onOpenMobileUi}
         niftiExport={isDemo ? undefined : { onClick: () => void handleExportNifti(), disabledReason: niftiAvail.enabled ? null : t(niftiAvail.reasonKey) }}
         emrOpen={emrOpenProps}
@@ -554,6 +557,8 @@ export function MainScreen({
         onOpenSettings={onOpenSettings}
         onOpenHelp={onOpenHelp}
         emrOpen={emrOpenProps}
+        customizeOpen={toolbarCustomizeOpen}
+        onCustomizeOpenChange={setToolbarCustomizeOpen}
       />
       <NoticeBanner res={facility} />
       {importJob && (

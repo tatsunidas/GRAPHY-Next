@@ -251,6 +251,17 @@ test("bridge: ビューア系 — 2D 窓から読み、backend は呼ばない�
   });
 });
 
+test("bridge: 3D の読み取り（状態・内視鏡）は、窓の data をそのまま結果にする", async () => {
+  const viewerImpl = async (kind) => ({ ok: true, data: { kind, active: true, arcMm: 12.5 } });
+  await withBridge({ viewerImpl }, async ({ port, token }) => {
+    for (const [tool, kind] of [["get_3d_state", "get3dState"], ["get_endoscopy_state", "getEndoState"]]) {
+      const r = await call(port, token, tool, {});
+      assert.equal(r.json.ok, true, tool);
+      assert.equal(r.json.result.kind, kind, tool);
+    }
+  });
+});
+
 test("bridge: ビューア系の失敗は固定の符号だけ（窓の本文・例外の文は返さない）。引数は受けない。依存が無ければ viewer-unavailable", async () => {
   const replies = [{ ok: false, error: "no-viewer" }, { ok: false, error: "timeout" }, { ok: false, error: "declined" }, { ok: false, error: "exec-failed:YAMADA^TARO" }, null];
   let i = 0;
