@@ -72,6 +72,7 @@ export function barView(v: ReceiveAnonView | null): ReceiveAnonBar {
 export function rejectReasonKey(code: string): string {
   if (code === "burned-in-annotation") return "recvAnon.reason.burned";
   if (code === "burn-prone-modality") return "recvAnon.reason.modality";
+  if (code === "encapsulated-document") return "recvAnon.reason.document";
   if (code.startsWith("failed:")) return "recvAnon.reason.failed";
   return "recvAnon.reason.unknown";
 }

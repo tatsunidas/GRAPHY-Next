@@ -1551,6 +1551,8 @@ export interface AnonResult {
    */
   usedSeed: number;
   errors: string[];
+  /** 文書（PDF など）なので出力に含めなかった件数。 */
+  skippedDocuments: number;
 }
 
 /**
@@ -1594,7 +1596,7 @@ const EMPTY_ZIP_BYTES = 22;
  */
 export const anonymizeZip = async (
   req: AnonRequest,
-): Promise<{ blob: Blob; filename: string; instances: number; problems: number; burned: number; unmasked: number }> => {
+): Promise<{ blob: Blob; filename: string; instances: number; problems: number; burned: number; unmasked: number; documents: number }> => {
   const res = await fetch(`${apiBase()}/api/anonymizer/zip`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1621,6 +1623,7 @@ export const anonymizeZip = async (
     // 「塗れないものがあれば流す前に 409」まで済ませているので、見込み＝実績になる。
     burned: Number(res.headers.get("X-Anonymize-Burn") ?? 0),
     unmasked: Number(res.headers.get("X-Anonymize-Unmasked") ?? 0),
+    documents: Number(res.headers.get("X-Anonymize-Documents") ?? 0),
   };
 };
 
@@ -1644,6 +1647,8 @@ export interface AnonJobStatus {
   output: AnonJobOutput;
   /** stow: PACS に保存できた枚数（取り消せない）。 */
   stored: number;
+  /** 文書（PDF など）なので出力に含めなかった件数。 */
+  skippedDocuments: number;
 }
 
 /**

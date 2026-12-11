@@ -71,6 +71,7 @@ export function jobNotes(s: AnonJobStatus): { key: string; params: Record<string
   if (s.notBurnedInstances > 0) notes.push({ key: "anon.burnIn.warn.unmasked", params: { count: s.notBurnedInstances } });
   // 一部フレームだけ塗ったものは「除去済み」と申告していない＝残っている。
   if (s.partiallyBurnedInstances > 0) notes.push({ key: "anon.burnIn.warn.partial", params: { count: s.partiallyBurnedInstances } });
+  if (s.skippedDocuments > 0) notes.push({ key: "anon.documents.skipped", params: { count: s.skippedDocuments } });
   if (s.errorCount > 0) notes.push({ key: "anon.job.errors", params: { problems: s.errorCount } });
   return notes;
 }
