@@ -1970,6 +1970,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         const bpe = (src.data as unknown as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 4;
         return (
           <ThresholdSurfaceDialog
+            geom={src.geom}
             initial={defaultThresholds(st.center, st.width, src.range)}
             range={src.range}
             unit={src.unit}

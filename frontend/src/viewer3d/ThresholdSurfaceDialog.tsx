@@ -9,17 +9,20 @@
  */
 import { useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
+import { downsampledGeom, SURFACE_RESOLUTIONS, type SurfaceGeom, type SurfaceResolution } from "../viewer/thresholdSurface";
 import type { CreateOutcome, SurfaceRowSpec } from "./thresholdSurfaceCommands";
 
 type V3 = [number, number, number];
 
 export interface ThresholdSurfaceDialogProps {
   /** 面 1・面 2 の初期しきい値（窓の中心・上端）。 */
+  /** 画素の格子。解像度を下げたときの画素の大きさを出すのに使う。 */
+  geom: SurfaceGeom;
   initial: [number, number];
   range: [number, number];
   unit: string;
   memory: { fits: boolean; neededMb: number };
-  onCreate: (rows: SurfaceRowSpec[], opts: { smooth: boolean }, onProgress: (p: number) => void) => Promise<CreateOutcome>;
+  onCreate: (rows: SurfaceRowSpec[], opts: { smooth: boolean; resolution: SurfaceResolution }, onProgress: (p: number) => void) => Promise<CreateOutcome>;
   onAbort: () => void;
   onClose: () => void;
 }
@@ -34,6 +37,8 @@ interface RowState {
 
 const hexToV3 = (hex: string): V3 => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as V3;
 
+const mm = (s: number[]) => s.map((v) => Number(v.toFixed(2))).join("×");
+
 export function ThresholdSurfaceDialog(p: ThresholdSurfaceDialogProps) {
   const { t } = useI18n();
   const [rows, setRows] = useState<RowState[]>([
@@ -41,6 +46,7 @@ export function ThresholdSurfaceDialog(p: ThresholdSurfaceDialogProps) {
     { enabled: true, threshold: p.initial[1], color: "#ebe6d1", opacity: 1, largestOnly: false },
   ]);
   const [smooth, setSmooth] = useState(true);
+  const [resolution, setResolution] = useState<SurfaceResolution>(1);
   const [computing, setComputing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
@@ -61,12 +67,12 @@ export function ThresholdSurfaceDialog(p: ThresholdSurfaceDialogProps) {
       opacity: r.opacity,
       largestOnly: r.largestOnly,
     }));
-    const out = await p.onCreate(specs, { smooth }, setProgress);
+    const out = await p.onCreate(specs, { smooth, resolution }, setProgress);
     setComputing(false);
     if (!out.ok) {
       if (out.error === "aborted" || aborted.current) setMessage(t("viewer3d.surface.aborted"));
       else if (out.error === "surface-unavailable") setMessage(t("viewer3d.surface.noMemory", { mb: String(out.neededMb ?? "") }));
-      else if (out.error === "too-many-triangles") setMessage(t("viewer3d.surface.tooMany", { n: (out.triangles ?? 0).toLocaleString(), max: (out.maxTriangles ?? 0).toLocaleString() }));
+      else if (out.error === "too-many-triangles") setMessage(t("viewer3d.surface.tooMany", { n: (out.triangles ?? 0).toLocaleString(), max: (out.maxTriangles ?? 0).toLocaleString() }) + (resolution < 4 ? ` ${t("viewer3d.surface.tooMany.resolution")}` : ""));
       else if (out.error === "busy") setMessage(t("viewer3d.surface.busy"));
       else setMessage(t("viewer3d.surface.failed"));
       return;
@@ -154,6 +160,19 @@ export function ThresholdSurfaceDialog(p: ThresholdSurfaceDialogProps) {
         <label style={row}>
           <input type="checkbox" checked={smooth} disabled={computing} onChange={(e) => setSmooth(e.target.checked)} data-testid="tsurf-smooth" />
           <span>{t("viewer3d.surface.smooth")}</span>
+        </label>
+        <label style={row}>
+          <span>{t("viewer3d.surface.resolution")}</span>
+          <select value={resolution} disabled={computing} onChange={(e) => setResolution(Number(e.target.value) as SurfaceResolution)} data-testid="tsurf-resolution">
+            {SURFACE_RESOLUTIONS.map((r) => (
+              <option key={r} value={r}>
+                {r === 1 ? t("viewer3d.surface.resolution.full") : `1/${r}`}
+              </option>
+            ))}
+          </select>
+          <span data-testid="tsurf-resolution-spacing">
+            {resolution === 1 ? mm(p.geom.spacing) : `${mm(p.geom.spacing)} → ${mm(downsampledGeom(p.geom, resolution).spacing)}`} mm
+          </span>
         </label>
         {computing && (
           <div style={row} data-testid="tsurf-progress">

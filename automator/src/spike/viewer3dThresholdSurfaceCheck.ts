@@ -6,6 +6,7 @@
  *  - しきい値 0・400 HU: 皮膚（破片を含む）・骨の頂点の中心からの距離・体積・面積が式と一致する
  *  - 「最大の連結成分だけ」で破片が消える／計算中の［中止］で物体が増えない
  *  - 作った面でも、描き方の変更・Undo/Redo が効く
+ *  - 解像度 1/2 で作っても、斜位・原点ずれの面の位置が変わらず、三角形が減る（ダイアログと MCP が一致、1/3 は拒否）
  *  - 原点ずれ・斜位（IOP・IPP）の立方体でも、頂点が式で出した LPS の位置に一致する（開いた面は体積を出さない）
  *  - MCP: create_3d_threshold_surface / remove_3d_threshold_surface（許可オフ・不正な引数・上限・他の物体は消せない・患者情報なし）
  * を、実際にボタン・入力・MCP の stdio を操作して確かめる。期待値は検査の中で式から出し、本体の関数は使わない。
@@ -329,6 +330,45 @@ async function main(): Promise<void> {
     check(sk2?.volumeMm3 === null && (sk2?.surfaceAreaMm2 ?? 0) > 1000, "立方体の端に触れて開いた皮膚は、体積を出さない（面積は出す）", sk2 && { v: sk2.volumeMm3, a: sk2.surfaceAreaMm2 });
     const mo = await call("create_3d_threshold_surface", { threshold: 0, smooth: false });
     check(!mo.isError && (mo.json as { closed?: boolean } | null)?.closed === false, "MCP の結果も、開いた面は closed:false", mo.text);
+    await call("remove_3d_threshold_surface", { objectId: (mo.json as { objectId: string }).objectId });
+
+    console.log("\n[7b] 解像度 1/2（斜位・原点ずれ）");
+    await openDialog(v2);
+    check((await v2.getByTestId("tsurf-resolution").inputValue()) === "1", "解像度の既定は「元」");
+    await v2.getByTestId("tsurf-resolution").selectOption("2");
+    const sp = (await v2.getByTestId("tsurf-resolution-spacing").textContent()) ?? "";
+    check(/→/.test(sp), "選ぶと、画素の大きさの前後が出る", sp);
+    console.log(`  画素の大きさ: ${sp}`);
+    await v2.getByTestId("tsurf-smooth").uncheck();
+    await v2.getByTestId("tsurf-row-1-enabled").uncheck();
+    await setInput(v2, "tsurf-row-2-threshold", 400);
+    await v2.screenshot({ path: path.join(OUT, "7b-resolution-dialog.png") });
+    await createAndWait(v2);
+    await closeDialog(v2);
+    await raf(v2);
+    const half = thr(await meshStats(v2, C2_WORLD)).find((o) => o.name.endsWith("(1/2)"));
+    check(!!half?.r && half.r.min > 14 - 2 && half.r.max < 14 + 2, "1/2 の骨の頂点も、真の中心から半径 14 mm（±2 mm）。名前に (1/2) が付く", half && { n: half.name, r: half.r });
+    const hc = half?.centroid ?? [NaN, NaN, NaN];
+    check(hc.every((v, i) => Math.abs(v - C2_WORLD[i]) < 0.5), "1/2 の頂点の重心が、式で出した LPS の中心に一致（±0.5 mm）", { hc, expect: C2_WORLD });
+    check(!!half && !!bo2 && (half.numTriangles ?? 0) > 100 && (half.numTriangles ?? 0) < (bo2.numTriangles ?? 0) / 2, "三角形は元の半分未満", { half: half?.numTriangles, full: bo2?.numTriangles });
+    const m2 = await call("create_3d_threshold_surface", { threshold: 400, smooth: false, resolution: 2 });
+    const m2j = m2.json as { triangles?: number; areaMm2?: number } | null;
+    check(!m2.isError && m2j?.triangles === half?.numTriangles && Math.abs((m2j?.areaMm2 ?? 0) - (half?.surfaceAreaMm2 ?? -1)) < 0.5, "MCP の resolution: 2 が、ダイアログの 1/2 と三角形の数・面積で一致", { m2: m2.text, half: half?.numTriangles });
+    const m3 = await call("create_3d_threshold_surface", { threshold: 400, resolution: 3 });
+    check(m3.isError && /bad-arg/.test(m3.text), "resolution: 3 は拒否される", m3.text);
+    await v2.screenshot({ path: path.join(OUT, "7b-half.png") });
+    // 面の形を目で見る: 1/2 の面（窓で作ったもの）だけを表示し、右ドラッグ（右へ＝窓の中心を上げる・下へ＝幅を狭める）で元の画像を透明にする。
+    for (const o of await meshStats(v2, C2_WORLD)) {
+      if (o.id !== half?.id) await v2.getByTestId(`scene3d-row-${o.id}`).locator("xpath=..").locator('input[type="checkbox"]').uncheck();
+    }
+    for (let i = 0; i < 4; i++) {
+      await v2.mouse.move(100, 100);
+      await v2.mouse.down({ button: "right" });
+      await v2.mouse.move(500, 750, { steps: 10 });
+      await v2.mouse.up({ button: "right" });
+    }
+    await v2.waitForTimeout(1500);
+    await v2.screenshot({ path: path.join(OUT, "7b-half-mesh-only.png") });
     await v2.close().catch(() => {});
 
     if (process.env.PERF === "1") {
@@ -346,6 +386,11 @@ async function main(): Promise<void> {
       const o = thr(await meshStats(v3, [0, 0, 0]))[0];
       console.log(`  所要 ${ms} ms・計算中に画面が止まった最長 ${gap.toFixed(0)} ms・三角形 ${o?.numTriangles}`);
       check(!!o && !!o.r && o.r.max < 61.5 && o.r.min > 58.5, "512×512×300 でも、半径 60 mm の面ができる", o?.r);
+      await v3.getByTestId("tsurf-resolution").selectOption("2");
+      const msHalf = await createAndWait(v3);
+      const h = thr(await meshStats(v3, [0, 0, 0])).find((x) => x.name.endsWith("(1/2)"));
+      console.log(`  1/2: 所要 ${msHalf} ms・三角形 ${h?.numTriangles}`);
+      check(!!h?.r && h.r.max < 62.5 && h.r.min > 57.5 && (h.numTriangles ?? 0) < (o?.numTriangles ?? 0) / 2, "1/2 でも半径 60 mm で、三角形は半分未満", h && { r: h.r, t: h.numTriangles });
       await v3.close().catch(() => {});
     }
   } finally {

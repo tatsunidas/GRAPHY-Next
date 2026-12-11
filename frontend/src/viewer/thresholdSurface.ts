@@ -17,6 +17,7 @@ import vtkDataArray from "@kitware/vtk.js/Common/Core/DataArray";
 import vtkPolyData from "@kitware/vtk.js/Common/DataModel/PolyData";
 import vtkImageMarchingCubes from "@kitware/vtk.js/Filters/General/ImageMarchingCubes";
 import vtkWindowedSincPolyDataFilter from "@kitware/vtk.js/Filters/General/WindowedSincPolyDataFilter";
+import { resampleSlabs } from "./cinematicBudget";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -39,6 +40,44 @@ export interface ThresholdSurfaceOptions {
   largestOnly: boolean;
   /** 三角形数の上限（既定 `SURFACE_TRIANGLES_MAX`）。超えたら `SurfaceTooManyError`。 */
   maxTriangles?: number;
+  /** 画素を縮めてから面を作る（`downsampleForSurface`）。既定 1（元のまま）。 */
+  resolution?: SurfaceResolution;
+}
+
+/** 面を作るときの解像度。2 は 1/2、4 は 1/4。 */
+export type SurfaceResolution = 1 | 2 | 4;
+export const SURFACE_RESOLUTIONS: SurfaceResolution[] = [1, 2, 4];
+
+/**
+ * 縮めた後の格子。画素の大きさを「最も細かい軸の resolution 倍」にそろえる（もともと粗い軸は必要以上に粗くしない）。
+ * 箱は元の範囲全体を等分するので、新しい画素の中心は、元の添字で (j+0.5)×比 − 0.5 の位置になる。
+ */
+export function downsampledGeom(geom: SurfaceGeom, resolution: SurfaceResolution): SurfaceGeom {
+  if (resolution === 1) return geom;
+  const finest = Math.min(...geom.spacing);
+  const dims = geom.dims.map((n, a) => {
+    const factor = Math.max(1, Math.round((resolution * finest) / geom.spacing[a]));
+    return Math.min(n, Math.max(2, Math.floor(n / factor)));
+  }) as V3;
+  const spacing = geom.spacing.map((s, a) => (s * geom.dims[a]) / dims[a]) as V3;
+  const shift = geom.spacing.map((s, a) => ((geom.dims[a] / dims[a] - 1) / 2) * s);
+  const d = geom.direction;
+  const origin = geom.origin.map((o, r) => o + d[r * 3] * shift[0] + d[r * 3 + 1] * shift[1] + d[r * 3 + 2] * shift[2]) as V3;
+  return { dims, spacing, origin, direction: d };
+}
+
+/** 画素を箱平均で縮める。値の単位は変わらない。 */
+export function downsampleForSurface(
+  data: ArrayLike<number>,
+  geom: SurfaceGeom,
+  resolution: SurfaceResolution,
+): { data: ArrayLike<number>; geom: SurfaceGeom } {
+  if (resolution === 1) return { data, geom };
+  const out = downsampledGeom(geom, resolution);
+  const [tx, ty, tz] = out.dims;
+  const values = new Float32Array(tx * ty * tz);
+  resampleSlabs(data, geom.dims, out.dims, 0, 1, (z, slab) => values.set(slab, z * tx * ty));
+  return { data: values, geom: out };
 }
 
 export interface SurfaceArrays {
@@ -77,14 +116,15 @@ const SURFACE_PASS_BAND = 0.1;
 
 /** 面が 1 つも出ない（しきい値が値域の外・一様）ときは null。三角形が上限を超えるときは `SurfaceTooManyError`。 */
 export function buildThresholdSurface(
-  data: ArrayLike<number>,
-  geom: SurfaceGeom,
+  source: ArrayLike<number>,
+  sourceGeom: SurfaceGeom,
   opts: ThresholdSurfaceOptions,
   onProgress?: (p: number) => void,
 ): SurfaceResult | null {
-  const [nx, ny, nz] = geom.dims;
-  if (nx * ny * nz !== data.length) return null;
+  if (sourceGeom.dims[0] * sourceGeom.dims[1] * sourceGeom.dims[2] !== source.length) return null;
   if (!Number.isFinite(opts.threshold)) return null;
+  const { data, geom } = downsampleForSurface(source, sourceGeom, opts.resolution ?? 1);
+  const [nx, ny, nz] = geom.dims;
 
   const local: Any = vtkImageData.newInstance();
   local.setDimensions(nx, ny, nz);
@@ -334,8 +374,8 @@ export function surfaceAreaMm2(a: SurfaceArrays): number {
 
 /** 面作成の追加メモリが予算に収まるか。Worker へ渡す画素のコピー＋面の置き場（固定の余裕・見積り）。 */
 const SURFACE_HEADROOM_MB = 64;
-export function surfaceFits(voxels: number, bytesPerVoxel: number, budgetMb: number): { fits: boolean; neededMb: number } {
-  const neededMb = Math.ceil((voxels * bytesPerVoxel) / (1024 * 1024)) + SURFACE_HEADROOM_MB;
+export function surfaceFits(voxels: number, bytesPerVoxel: number, budgetMb: number, extraBytes = 0): { fits: boolean; neededMb: number } {
+  const neededMb = Math.ceil((voxels * bytesPerVoxel + extraBytes) / (1024 * 1024)) + SURFACE_HEADROOM_MB;
   return { fits: neededMb <= budgetMb, neededMb };
 }
 

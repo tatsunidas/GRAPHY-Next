@@ -35,6 +35,7 @@ async function mount(over: Partial<ThresholdSurfaceDialogProps> = {}) {
   const onAbort = vi.fn();
   const onClose = vi.fn();
   const props: ThresholdSurfaceDialogProps = {
+    geom: { dims: [64, 64, 40], spacing: [0.7, 0.7, 1], origin: [0, 0, 0], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
     initial: [40, 240],
     range: [-1000, 3000],
     unit: "HU",
@@ -82,8 +83,23 @@ describe("ThresholdSurfaceDialog", () => {
     expect(rows.map((r) => r.largestOnly)).toEqual([false, false]);
     expect(rows[0].opacity).toBeLessThan(rows[1].opacity); // 皮膚は半透明・骨は不透明
     expect(rows[0].color).toHaveLength(3);
-    expect(opts).toEqual({ smooth: true });
+    expect(opts).toEqual({ smooth: true, resolution: 1 });
     expect(q("tsurf-result")!.textContent).toMatch(/2/);
+  });
+
+  it("解像度の既定は「元」。1/2 を選ぶと画素の大きさの表示が変わり、作成に渡る", async () => {
+    const m = await mount();
+    const sel = q("tsurf-resolution") as HTMLSelectElement;
+    expect(sel.value).toBe("1");
+    expect(q("tsurf-resolution-spacing")!.textContent).toBe("0.7×0.7×1 mm");
+    await act(async () => {
+      sel.value = "2";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    // 0.7×0.7×1 mm の 1/2: x・y は 2 画素を 1 つに、z（もともと粗い）はそのまま
+    expect(q("tsurf-resolution-spacing")!.textContent).toBe("0.7×0.7×1 → 1.4×1.4×1 mm");
+    await click("tsurf-create");
+    expect((m.onCreate.mock.calls[0] as unknown[])[1]).toEqual({ smooth: true, resolution: 2 });
   });
 
   it("面 2 を外して、しきい値を変えて［作成］すると 1 行だけ。両方外すと［作成］は押せない", async () => {
