@@ -8,6 +8,8 @@ import {
   deleteReport,
   finalizeReport,
   getReport,
+  getReportPdfInfo,
+  saveReportPdf,
   listReportsByStudy,
   lockReport,
   unlockReport,
@@ -28,6 +30,9 @@ import { ParticipantsPanel } from "./ParticipantsPanel";
 import { resolveDefaultReportType } from "./reportDefaults";
 import { refreshKeyImages } from "../viewer/keyImageStore";
 import type { ViewerMode } from "../viewer/imageId";
+import { desktop } from "../desktopBridge";
+import { renderKeyImage } from "../print/printKeyImages";
+import { buildReportHtml, reportPdfFooter } from "./reportPdf";
 
 const REPORT_TYPES: ReportType[] = ["GENERAL", "IMAGING_DIAGNOSTIC", "TECHNOLOGIST", "MEASUREMENT"];
 const EDITOR_NAME_KEY = "graphy.report.editorName";
@@ -79,6 +84,9 @@ export function ReportEditorDialog({
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [includeKeys, setIncludeKeys] = useState(true);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfMessage, setPdfMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<ReportDetail | null>(null);
 
@@ -132,6 +140,8 @@ export function ReportEditorDialog({
     loadedIdRef.current = null;
     setReport(null);
     setError(null);
+    setPdfMessage(null);
+    setIncludeKeys(true);
     setLoading(true);
     (async () => {
       try {
@@ -246,6 +256,65 @@ export function ReportEditorDialog({
       setError(t("report.deleteError", { error: String(e) }));
       setBusy(false);
     }
+  };
+
+  // PDF は画面側（デスクトップの窓）で作る。ブラウザ版には出さない。
+  const renderPrint = desktop()?.printRender;
+  const saveFile = desktop()?.saveFile;
+  const canPdf = !!report && report.status !== "DRAFT" && !!renderPrint && !!saveFile;
+
+  const makePdf = async (): Promise<Uint8Array> => {
+    const info = await getReportPdfInfo(report!.id);
+    const items = includeKeys ? [...report!.keyImages].sort((a, b) => a.sortOrder - b.sortOrder) : [];
+    const keys = [];
+    for (const k of items) {
+      // 1 枚でも描けなければ失敗にする（画像が黙って抜けた文書を残さない）。
+      const image = await renderKeyImage(mode, report!.studyInstanceUid, { ...k, seriesDescription: null });
+      keys.push({ src: image.src, width: image.width, height: image.height, caption: [k.label, k.annotation].filter(Boolean).join(" ") });
+    }
+    const pdf = await renderPrint!({
+      html: buildReportHtml(report!, info, keys, t),
+      paper: "A4",
+      landscape: false,
+      mode: "pdf",
+      footer: reportPdfFooter(info, t),
+    });
+    if (!pdf.ok || !pdf.bytes) throw new Error(pdf.error === "too-large" ? t("report.pdf.tooLarge") : (pdf.error ?? ""));
+    return pdf.bytes;
+  };
+
+  const runPdf = async (task: () => Promise<string | null>) => {
+    setPdfBusy(true);
+    setPdfMessage(null);
+    setError(null);
+    try {
+      setPdfMessage(await task());
+    } catch (e) {
+      setError(t("report.pdf.error", { error: e instanceof Error ? e.message : String(e) }));
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
+  const savePdfFile = () =>
+    runPdf(async () => {
+      const bytes = await makePdf();
+      const saved = await saveFile!({ defaultName: `GRAPHY-report-${report!.id.slice(0, 8)}.pdf`, bytes, filters: [{ name: "PDF", extensions: ["pdf"] }] });
+      if (saved.ok) return t("report.pdf.fileSaved");
+      if ("canceled" in saved && saved.canceled) return null;
+      throw new Error("error" in saved ? String(saved.error) : "");
+    });
+
+  const savePdfDicom = () => {
+    if (report!.pdfSopInstanceUid && !window.confirm(t("report.pdf.again"))) return;
+    void runPdf(async () => {
+      const bytes = await makePdf();
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      applyDetail(await saveReportPdf(report!.id, btoa(binary)));
+      onChanged?.();
+      return t("report.pdf.dicomSaved");
+    });
   };
 
   const lockedByOther = !!report?.lockedBy && report.lockedBy !== editorName.trim();
@@ -412,6 +481,24 @@ export function ReportEditorDialog({
                 />
               </div>
             </div>
+          </div>
+        )}
+
+        {canPdf && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 16px 0", flexWrap: "wrap", fontSize: 13 }}>
+            <label>
+              <input type="checkbox" checked={includeKeys} disabled={pdfBusy || report!.keyImages.length === 0} onChange={(e) => setIncludeKeys(e.target.checked)} data-testid="report-pdf-keys" />{" "}
+              {t("report.pdf.includeKeys")}
+            </label>
+            <button style={btn} disabled={pdfBusy} onClick={() => void savePdfFile()} data-testid="report-pdf-file">
+              {t("report.pdf.saveFile")}
+            </button>
+            <button style={btn} disabled={pdfBusy} onClick={savePdfDicom} data-testid="report-pdf-dicom">
+              {t("report.pdf.saveDicom")}
+            </button>
+            <span style={{ color: "#3f8f6f" }} data-testid="report-pdf-status">
+              {pdfBusy ? t("report.pdf.busy") : pdfMessage}
+            </span>
           </div>
         )}
 

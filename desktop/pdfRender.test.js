@@ -212,3 +212,18 @@ test("プリンタへの印刷: 失敗してプリンタが 0 台なら no-print
     assert.equal(state.windows.at(-1).destroyed, true);
   }
 });
+
+test("本体の印刷: footer を指定したときだけ、各ページの下端にエスケープした文字とページ番号を付ける", () => {
+  const { PRINT_PROFILE } = require("./pdfRender");
+  const base = { html: "x", paper: "A4", landscape: false };
+  const plain = PRINT_PROFILE.validate(base);
+  assert.deepEqual(PRINT_PROFILE.pdfOptions(plain), { printBackground: true, preferCSSPageSize: true, margins: { top: 0, bottom: 0, left: 0, right: 0 } });
+  const o = PRINT_PROFILE.pdfOptions(PRINT_PROFILE.validate({ ...base, footer: 'ID <1> & "x"' }));
+  assert.equal(o.displayHeaderFooter, true);
+  assert.ok(o.footerTemplate.includes("ID &#60;1&#62; &#38; &#34;x&#34;"));
+  assert.ok(!o.footerTemplate.includes("<1>"));
+  assert.ok(o.footerTemplate.includes('class="totalPages"'));
+  assert.ok(o.margins.bottom > 0);
+  assert.equal(PRINT_PROFILE.validate({ ...base, footer: 1 }).ok, false);
+  assert.equal(PRINT_PROFILE.validate({ ...base, footer: "a".repeat(301) }).ok, false);
+});

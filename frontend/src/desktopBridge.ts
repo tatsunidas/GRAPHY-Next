@@ -769,7 +769,7 @@ export interface GraphyDesktop {
   /** HTML → PDF（表示しない窓・JS 無し・外部通信なし）。保存はしない。 */
   renderPdf?: (req: { html: string; pageSize?: "A4" | "Letter"; landscape?: boolean }) => Promise<RenderPdfResult>;
   /** 本体の印刷: 用紙を組んだ HTML を PDF にするか、プリンタへ出す（窓の守りは renderPdf と同じ）。 */
-  printRender?: (req: { html: string; paper: "A4" | "A3" | "B4" | "B5" | "Letter"; landscape: boolean; mode?: "pdf" | "print" }) => Promise<{ ok: boolean; bytes?: Uint8Array; error?: string; canceled?: boolean }>;
+  printRender?: (req: { html: string; paper: "A4" | "A3" | "B4" | "B5" | "Letter"; landscape: boolean; mode?: "pdf" | "print"; footer?: string }) => Promise<{ ok: boolean; bytes?: Uint8Array; error?: string; canceled?: boolean }>;
   /** 開くダイアログ（ファイルだけ）。選んだ絶対パスを返す。 */
   pickFiles?: (payload: {
     title?: string;

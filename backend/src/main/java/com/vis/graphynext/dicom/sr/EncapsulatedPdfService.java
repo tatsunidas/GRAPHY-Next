@@ -68,7 +68,7 @@ public class EncapsulatedPdfService {
         return new MeasurementReportService.Result(doc.getString(Tag.SeriesInstanceUID), doc.getString(Tag.SOPInstanceUID));
     }
 
-    static byte[] decode(String base64) {
+    public static byte[] decode(String base64) {
         if (base64 == null || base64.isBlank()) {
             throw new IllegalArgumentException("PDF がありません");
         }
@@ -87,7 +87,7 @@ public class EncapsulatedPdfService {
     }
 
     /** {@code tmpl} は同じスタディの代表インスタンスのヘッダ（患者・検査の出所）。 */
-    Attributes build(Attributes tmpl, EncapsulatedPdfRequest req, byte[] pdf, LocalDateTime now) {
+    public Attributes build(Attributes tmpl, EncapsulatedPdfRequest req, byte[] pdf, LocalDateTime now) {
         String studyUid = tmpl.getString(Tag.StudyInstanceUID, req.studyInstanceUid());
         NonDicomConverter.Ctx ctx = new NonDicomConverter.Ctx(
                 tmpl.getString(Tag.PatientID), tmpl.getString(Tag.PatientName),
