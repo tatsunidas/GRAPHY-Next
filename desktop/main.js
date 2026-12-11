@@ -14,6 +14,11 @@
 //   GRAPHY_BACKEND_PROFILE     … backend プロファイル（既定 config.backend.profile）
 //   GRAPHY_DEV_SERVER_URL      … Vite dev サーバの URL（既定 config.devServerUrl の 5173）
 
+// Linux: GTK の印刷の画面は、GIO 経由でシステムのプロキシ設定を調べる。そのとき libproxy が閉じるファイル番号を
+// Chromium の検査が不正とみなし、本体が固まる（"FD ownership violation"）。GIO にはプロキシを調べさせない。
+// アプリの通信（Chromium・backend）は GIO を使わない。利用者が指定していれば変えない。
+if (process.platform === "linux") process.env.GIO_USE_PROXY_RESOLVER ??= "dummy";
+
 const { app, BrowserWindow, shell, dialog, ipcMain, nativeImage, screen, clipboard, powerSaveBlocker, session, systemPreferences, Tray, Menu } = require("electron");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
