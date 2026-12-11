@@ -236,7 +236,7 @@ export function Viewer2DMenuBar({
           ...opts,
           originLabel: t("viewer2d.plugin.overlayLabel", { name: m.name }),
           closeLabel: t("common.close"),
-          keepOpenLabel: t("pluginWindow.keepOpen"),
+          keepOpenLabel: t("pluginWindow.keepOpen"), minimizeLabel: t("pluginWindow.minimize"), maximizeLabel: t("pluginWindow.maximize"), restoreLabel: t("pluginWindow.restore"),
         },
       ),
     mountViewport: (el, volume, referenceTileId, opts) => {
