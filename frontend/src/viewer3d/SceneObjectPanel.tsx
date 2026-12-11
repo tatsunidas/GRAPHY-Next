@@ -95,6 +95,7 @@ export function SceneObjectPanel({
   cutByRoiState,
   onAnalyzeCenterline,
   onRepairMesh,
+  onMeshQuality,
   measureMode,
   onToggleMeasure,
   endoPathMode,
@@ -120,6 +121,8 @@ export function SceneObjectPanel({
   cutByRoiState?: { usable: boolean; busy: boolean };
   onAnalyzeCenterline?: (id: string, name: string) => void;
   onRepairMesh?: (id: string, name: string) => void;
+  /** 面の品質（間引き・平滑化）の窓を開く。 */
+  onMeshQuality?: (id: string) => void;
   measureMode?: boolean;
   onToggleMeasure?: () => void;
   endoPathMode?: boolean;
@@ -648,6 +651,20 @@ export function SceneObjectPanel({
             >
               {t("scene3d.analyze")}
             </button>
+          )}
+          {(selected.kind === "mesh" || selected.kind === "roi") && onMeshQuality && (
+            <>
+              <button
+                style={wideBtn}
+                data-testid="scene3d-mesh-quality"
+                disabled={busy || selected.kind !== "mesh"}
+                title={t("scene3d.quality.hint")}
+                onClick={() => onMeshQuality(selected.id)}
+              >
+                {t("scene3d.quality")}
+              </button>
+              {selected.kind === "roi" && <div style={hint}>{t("scene3d.quality.roi")}</div>}
+            </>
           )}
           {selected.kind === "mesh" && onRepairMesh && (
             <button

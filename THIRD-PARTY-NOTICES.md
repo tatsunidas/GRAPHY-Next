@@ -27,6 +27,7 @@ trees can be generated from the build manifests:
 | Cornerstone3D (`@cornerstonejs/core`, `/tools`, `/dicom-image-loader`) | 3.33.x | MIT |
 | `dicom-parser` | 1.8.x | MIT |
 | VTK.js (`@kitware/vtk.js`) | — | BSD-3-Clause |
+| meshoptimizer (`meshoptimizer`) | 1.3.0 | MIT |
 | React (`react`, `react-dom`) | 18.3.x | MIT |
 | Vite | 5.x | MIT |
 | Electron | 31.x | MIT |

@@ -32,7 +32,7 @@ export interface SceneObjectSource {
   sphereId?: string;
   /** 形の ROI（annotation）から取り込んだとき。 */
   annotationUid?: string;
-  origin: "2d" | "server" | "threshold";
+  origin: "2d" | "server" | "threshold" | "quality";
   /** origin が "threshold"（しきい値で作った面）のときの作成条件。 */
   threshold?: { value: number; unit: string; smoothIterations: number; largestOnly: boolean };
 }

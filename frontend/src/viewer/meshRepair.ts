@@ -17,6 +17,7 @@
  */
 import vtkPolyData from "@kitware/vtk.js/Common/DataModel/PolyData";
 import { getMeshArrays } from "./mesh3d";
+import { cleanArrays, defaultTolerance, weld } from "./meshClean";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -61,43 +62,6 @@ export interface RepairResult {
 }
 
 const edgeKey = (a: number, b: number): number => (a < b ? a * 0x4000000 + b : b * 0x4000000 + a);
-
-/** 頂点溶接マップ（tol 格子で量子化）。代表座標も返す。 */
-function weld(points: Float64Array, tol: number): { remap: Int32Array; reps: number[]; uniqueCount: number } {
-  const inv = 1 / Math.max(tol, 1e-9);
-  const map = new Map<string, number>();
-  const n = points.length / 3;
-  const remap = new Int32Array(n);
-  const reps: number[] = [];
-  let next = 0;
-  for (let i = 0; i < n; i++) {
-    const x = points[i * 3], y = points[i * 3 + 1], z = points[i * 3 + 2];
-    const key = `${Math.round(x * inv)}_${Math.round(y * inv)}_${Math.round(z * inv)}`;
-    let idx = map.get(key);
-    if (idx === undefined) {
-      idx = next++;
-      map.set(key, idx);
-      reps.push(x, y, z); // 最初に出現した座標を代表に
-    }
-    remap[i] = idx;
-  }
-  return { remap, reps, uniqueCount: next };
-}
-
-/** bbox 対角から既定溶接許容距離を決める。 */
-function defaultTolerance(points: Float64Array): number {
-  let minX = Infinity, minY = Infinity, minZ = Infinity;
-  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (let p = 0; p < points.length; p += 3) {
-    const x = points[p], y = points[p + 1], z = points[p + 2];
-    if (x < minX) minX = x; if (x > maxX) maxX = x;
-    if (y < minY) minY = y; if (y > maxY) maxY = y;
-    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-  }
-  if (!Number.isFinite(minX)) return 1e-4;
-  const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
-  return Math.max(1e-4, diag * 1e-6);
-}
 
 /** 溶接後の頂点/三角形からエッジ・境界・非多様体を集計する共通処理。 */
 function analyzeTopology(
@@ -196,48 +160,17 @@ export function repairMesh(polydata: Any, opts: RepairOptions = {}): RepairResul
   const tol = opts.weldToleranceMm ?? defaultTolerance(points);
   const before = validateMesh(polydata, tol);
 
-  const { remap, reps, uniqueCount } = weld(points, tol);
-
-  // 有効三角形（退化/重複除去）を溶接後 index で収集。winding は元順を維持。
-  const triSet = new Set<string>();
-  const keptTris: [number, number, number][] = [];
-  for (let t = 0; t < tris.length; t += 3) {
-    const a = remap[tris[t]], b = remap[tris[t + 1]], c = remap[tris[t + 2]];
-    if (a === b || b === c || a === c) continue;
-    const a3 = tris[t] * 3, b3 = tris[t + 1] * 3, c3 = tris[t + 2] * 3;
-    const e1x = points[b3] - points[a3], e1y = points[b3 + 1] - points[a3 + 1], e1z = points[b3 + 2] - points[a3 + 2];
-    const e2x = points[c3] - points[a3], e2y = points[c3 + 1] - points[a3 + 1], e2z = points[c3 + 2] - points[a3 + 2];
-    const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-    if (Math.hypot(nx, ny, nz) < 1e-12) continue;
-    const sorted = [a, b, c].slice().sort((p, q) => p - q);
-    const tk = `${sorted[0]}_${sorted[1]}_${sorted[2]}`;
-    if (triSet.has(tk)) continue;
-    triSet.add(tk);
-    keptTris.push([a, b, c]);
-  }
-
-  // 非参照頂点圧縮（使われた溶接後 index のみ再採番）。
-  const used = new Int32Array(uniqueCount).fill(-1);
-  const outPoints: number[] = [];
-  let outCount = 0;
-  const mapUsed = (idx: number): number => {
-    if (used[idx] === -1) {
-      used[idx] = outCount++;
-      outPoints.push(reps[idx * 3], reps[idx * 3 + 1], reps[idx * 3 + 2]);
-    }
-    return used[idx];
-  };
-  const polys = new Uint32Array(keptTris.length * 4);
-  for (let i = 0; i < keptTris.length; i++) {
-    const [a, b, c] = keptTris[i];
-    polys[i * 4] = 3;
-    polys[i * 4 + 1] = mapUsed(a);
-    polys[i * 4 + 2] = mapUsed(b);
-    polys[i * 4 + 3] = mapUsed(c);
+  const cleaned = cleanArrays(points, tris, tol);
+  const polys = new Uint32Array((cleaned.tris.length / 3) * 4);
+  for (let t = 0, o = 0; t < cleaned.tris.length; t += 3) {
+    polys[o++] = 3;
+    polys[o++] = cleaned.tris[t];
+    polys[o++] = cleaned.tris[t + 1];
+    polys[o++] = cleaned.tris[t + 2];
   }
 
   const pd: Any = vtkPolyData.newInstance();
-  pd.getPoints().setData(Float32Array.from(outPoints), 3);
+  pd.getPoints().setData(cleaned.points, 3);
   pd.getPolys().setData(polys);
   const out = pd;
 
