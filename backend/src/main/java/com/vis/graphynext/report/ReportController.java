@@ -42,8 +42,11 @@ public class ReportController {
 
     private final ReportService service;
 
-    public ReportController(ReportService service) {
+    private final ReportPdfService pdfService;
+
+    public ReportController(ReportService service, ReportPdfService pdfService) {
         this.service = service;
+        this.pdfService = pdfService;
     }
 
     @GetMapping
@@ -117,6 +120,27 @@ public class ReportController {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                     "SR の保存に失敗しました: " + e.getMessage(), e);
         }
+    }
+
+    @GetMapping("/{id}/pdf-info")
+    public ReportPdfService.PdfInfo pdfInfo(@PathVariable String id) {
+        try {
+            return pdfService.info(id);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "検査の情報を読めません: " + e.getMessage(), e);
+        }
+    }
+
+    @PostMapping("/{id}/pdf")
+    public ReportDto savePdf(@PathVariable String id, @RequestBody PdfRequest req) {
+        try {
+            return pdfService.save(id, req.pdfBase64());
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "PDF の保存に失敗しました: " + e.getMessage(), e);
+        }
+    }
+
+    public record PdfRequest(String pdfBase64) {
     }
 
     public record LockRequest(String lockedBy) {

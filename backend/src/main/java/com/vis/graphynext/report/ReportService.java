@@ -292,7 +292,7 @@ public class ReportService {
         return out;
     }
 
-    private Report findOr404(String id) {
+    Report findOr404(String id) {
         return repo.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "report not found: " + id));
     }
@@ -302,7 +302,7 @@ public class ReportService {
      * （standalone はローカル索引、web は QIDO-RS で先頭シリーズ→WADO-RS metadata、
      * {@code dicom/export/RtStructExportService} と同じ二重対応パターン）。
      */
-    private Attributes resolveIdentityTemplate(String studyUid) throws IOException {
+    Attributes resolveIdentityTemplate(String studyUid) throws IOException {
         WebDicomDataService web = webProvider.getIfAvailable();
         if (web != null) {
             List<Attributes> series = web.searchSeries(studyUid, Map.of());
@@ -330,7 +330,7 @@ public class ReportService {
      * `fw/mobile-ui-design.md` §5.1）。web では QIDO-RS で引く。
      * 経路は識別情報の継承（{@link #resolveIdentityTemplate}）と同じ二重対応パターン。
      */
-    private Map<String, String> resolveKeyImageSopClassUids(Report r) {
+    Map<String, String> resolveKeyImageSopClassUids(Report r) {
         Map<String, String> out = new LinkedHashMap<>();
         WebDicomDataService web = webProvider.getIfAvailable();
         for (KeyImageRef k : r.getKeyImages()) {
@@ -403,7 +403,7 @@ public class ReportService {
      * 「**見えない SR**」になる（`fw/mobile-ui-design.md` §5.1）。
      * 実装は `dicom/derived/DerivedSeriesService` と同型（web はまとめて 1 リクエスト）。
      */
-    private void store(List<Attributes> datasets) throws IOException {
+    void store(List<Attributes> datasets) throws IOException {
         WebDicomDataService web = webProvider.getIfAvailable();
         if (web != null) {
             web.storeDatasets(datasets);
@@ -451,7 +451,7 @@ public class ReportService {
                 r.getStatus(), r.getLockedBy(), r.getCreatedAt(), r.getUpdatedAt());
     }
 
-    private static ReportDto toDto(Report r) {
+    static ReportDto toDto(Report r) {
         List<ReportDto.ParticipantDto> participants = r.getParticipants().stream()
                 .map(p -> new ReportDto.ParticipantDto(
                         p.getId(), p.getName(), p.getStaffRole(), p.getParticipationType(),
@@ -467,6 +467,7 @@ public class ReportService {
                 r.getReportType(), r.getStatus(), r.getBodyMarkdown(), r.getClinicalHistory(),
                 r.getReferringPhysician(), r.getSrSopInstanceUid(), r.getKoSopInstanceUid(),
                 r.getKoSeriesInstanceUid(), r.getPredecessorReportId(), r.getPredecessorSrSopUid(),
-                r.getLockedBy(), r.getLockedAt(), r.getCreatedAt(), r.getUpdatedAt(), participants, keyImages);
+                r.getLockedBy(), r.getLockedAt(), r.getCreatedAt(), r.getUpdatedAt(), participants, keyImages,
+                r.getPdfSopInstanceUid());
     }
 }

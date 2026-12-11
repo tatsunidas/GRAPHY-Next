@@ -41,16 +41,15 @@ export function defaultTolerance(points: ArrayLike<number>): number {
   return Math.max(1e-4, diag * 1e-6);
 }
 
-/** 掃除した配列を返す。面の向き（頂点の順）は変えない。 */
+/**
+ * 掃除した配列を返す。面の向き（頂点の順）は変えない。
+ * 3 頂点が別々で面積だけ 0 の三角形は残す。取り除くと隣との辺が合わなくなり、閉じた面に穴が開く
+ * （STL の書き出し・マーチングキューブの面には、この三角形が含まれうる）。
+ */
 export function cleanArrays(
   points: ArrayLike<number>,
   tris: Uint32Array,
   weldToleranceMm?: number,
-  /**
-   * 3 頂点が別々で面積だけ 0 の三角形を残す。取り除くと隣との辺が合わなくなり、閉じた面に穴が開く
-   * （STL の書き出し・マーチングキューブの面には、この三角形が含まれうる）。
-   */
-  keepZeroArea = false,
 ): { points: Float32Array; tris: Uint32Array } {
   const tol = weldToleranceMm ?? defaultTolerance(points);
   const { remap, reps, uniqueCount } = weld(points, tol);
@@ -72,11 +71,6 @@ export function cleanArrays(
   for (let t = 0; t < tris.length; t += 3) {
     const a = remap[tris[t]], b = remap[tris[t + 1]], c = remap[tris[t + 2]];
     if (a === b || b === c || a === c) continue;
-    const a3 = tris[t] * 3, b3 = tris[t + 1] * 3, c3 = tris[t + 2] * 3;
-    const e1x = points[b3] - points[a3], e1y = points[b3 + 1] - points[a3 + 1], e1z = points[b3 + 2] - points[a3 + 2];
-    const e2x = points[c3] - points[a3], e2y = points[c3 + 1] - points[a3 + 1], e2z = points[c3 + 2] - points[a3 + 2];
-    const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-    if (!keepZeroArea && Math.hypot(nx, ny, nz) < 1e-12) continue;
     const sorted = [a, b, c].sort((p, q) => p - q);
     const key = `${sorted[0]}_${sorted[1]}_${sorted[2]}`;
     if (triSet.has(key)) continue;

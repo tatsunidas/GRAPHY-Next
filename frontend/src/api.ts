@@ -2175,6 +2175,8 @@ export interface ReportDetail extends ReportSummary {
   srSopInstanceUid: string | null;
   koSopInstanceUid: string | null;
   koSeriesInstanceUid: string | null;
+  /** 作った DICOM PDF の SOP Instance UID。作っていなければ null。 */
+  pdfSopInstanceUid?: string | null;
   predecessorReportId: string | null;
   predecessorSrSopUid: string | null;
   lockedAt: string | null;
@@ -2245,6 +2247,25 @@ export const unlockReport = (id: string, lockedBy: string) =>
 
 export const finalizeReport = (id: string) =>
   httpSend<ReportDetail>(`/api/reports/${encodeURIComponent(id)}/finalize`, "POST");
+
+/** レポートの PDF の患者・検査の欄（SR と同じ代表インスタンスの値。無い項目は空文字）。 */
+export interface ReportPdfInfo {
+  patientId: string;
+  patientName: string;
+  patientBirthDate: string;
+  patientSex: string;
+  studyDate: string;
+  studyDescription: string;
+  accessionNumber: string;
+  referringPhysician: string;
+}
+
+export const getReportPdfInfo = (id: string) =>
+  httpSend<ReportPdfInfo>(`/api/reports/${encodeURIComponent(id)}/pdf-info`, "GET");
+
+/** 確定したレポートの PDF を、同じ検査の DICOM（Encapsulated PDF）として保管する。 */
+export const saveReportPdf = (id: string, pdfBase64: string) =>
+  httpSend<ReportDetail>(`/api/reports/${encodeURIComponent(id)}/pdf`, "POST", { pdfBase64 });
 
 /**
  * MainScreen 一覧の ●/○ 表示用（フェーズ R5 で StudyList に接続）。

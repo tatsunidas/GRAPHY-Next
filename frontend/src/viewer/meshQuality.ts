@@ -104,7 +104,7 @@ export async function processMesh(
   opts: MeshQualityOptions,
   onProgress?: (p: number) => void,
 ): Promise<MeshQualityResult | null> {
-  const welded = cleanArrays(input.points, input.tris, undefined, true);
+  const welded = cleanArrays(input.points, input.tris);
   if (welded.tris.length === 0) return null;
   const before = meshStats(welded);
   onProgress?.(0.3);
