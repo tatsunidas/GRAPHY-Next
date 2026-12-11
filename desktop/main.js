@@ -1044,7 +1044,7 @@ function mcpDicomIo(audit, otherBusy) {
 function mcpDbTransfer(audit, otherBusy) {
   return createMcpDbTransfer({
     otherBusy,
-    describeStudies: (uids) => mcpDescribeStudies(uids),
+    describeStudies: (uids) => mcpDescribeStudies(uids, 50),
     ask: (options, opt) => mcpDialogs.ask(options, opt),
     pickTargetDirectory: () => mcpPickDirectory("書き出し先のフォルダを選ぶ（外付けドライブの空のフォルダなど）", ["openDirectory", "createDirectory"]),
     validateTarget: (p) => dbFolders.validateOpen(p),

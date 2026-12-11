@@ -46,14 +46,23 @@ public class ExportJobService implements ActiveWork {
 
     private static final Logger log = LoggerFactory.getLogger(ExportJobService.class);
 
+    /** 出力先が DB フォルダと重ならないか。手で組み立てた場合（単体テスト）は見ない。 */
+    private com.vis.graphynext.dicom.store.DbFolderGuard guard;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setDbFolderGuard(com.vis.graphynext.dicom.store.DbFolderGuard guard) {
+        this.guard = guard;
+    }
+
     private static final long FINISHED_TTL_MS = 60 * 60 * 1000L;
     /** 見積りに足す余白（DICOMDIR・VIEWER・README・動画 MP4 など）。 */
     static final long RESERVE_BYTES = 1L << 30;
 
     public enum State { QUEUED, RUNNING, DONE, FAILED, CANCELLED }
 
-    /** @param total 総数（数え終わるまで −1）。@param outputPath 完了したときの出力（フォルダまたは ZIP）。 */
-    public record Status(String jobId, State state, long total, long processed, String outputPath, String error) {
+    /** @param total 総数（数え終わるまで −1）。@param skipped ファイルが無い・読めないので書き出さなかった件数（processed に含む）。@param outputPath 完了したときの出力（フォルダまたは ZIP）。 */
+    public record Status(String jobId, State state, long total, long processed, long skipped, String outputPath,
+                         String error) {
     }
 
     private static final class Job {
@@ -65,7 +74,8 @@ public class ExportJobService implements ActiveWork {
         volatile long finishedAt;
 
         Status toStatus() {
-            return new Status(id, state, progress.total(), progress.processed(), outputPath, error);
+            return new Status(id, state, progress.total(), progress.processed(), progress.skipped(), outputPath,
+                    error);
         }
     }
 
@@ -91,6 +101,9 @@ public class ExportJobService implements ActiveWork {
         }
         if (dest == null || !Files.isDirectory(dest)) {
             throw new IllegalArgumentException("出力先のフォルダが見つかりません");
+        }
+        if (guard != null) {
+            guard.requireOutside(dest);
         }
         purgeOldJobs();
         Job job = new Job();
