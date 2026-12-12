@@ -11,12 +11,13 @@ import type { MaskReplaceContext, ReplaceRoi } from "../viewer/maskReplaceSource
 import type { ReformatOrientation } from "../viewer/reformat";
 import type { ViewerCommands, ViewerTargetInfo, ViewerViewState } from "../viewer/viewerCommands";
 import type { CreateRoiRequest } from "../viewer/roiCreate";
-import type { OrientationState, SeriesCommands } from "../viewer/seriesCommands";
+import type { NavigatorState, OrientationState, SeriesCommands } from "../viewer/seriesCommands";
 import {
   DISPLAY_TOOLS,
   GET_STATE_TOOL,
   isWriteAction,
   projectPainted,
+  projectPhaseMatrix,
   projectRefPoints,
   projectRois,
   projectState,
@@ -54,6 +55,8 @@ export interface BridgeDeps {
   readView(id: string): ViewerViewState | null;
   /** タイルの断面の向きの状態（原画像のままのときも返る）。取れなければ null。 */
   readOrientation(id: string): OrientationState | null;
+  /** タイルの 4D ナビゲータの状態。取れなければ null。 */
+  readNavigator(id: string): NavigatorState | null;
   /** 全タイルの ROI（識別子・座標を含み得る生の値）。必ず projectRois を通してから外へ出す。 */
   readRois(): RawRoi[];
   /** タイルの表示画像（縮小済み）。ROI を重ねるか選べる。取れなければ null。 */
@@ -87,7 +90,7 @@ export interface BridgeDeps {
 }
 
 export interface BridgeCommand {
-  kind: "action" | "getState" | "getMeasurements" | "getPaintedRois" | "getRefPoints" | "captureView";
+  kind: "action" | "getState" | "getMeasurements" | "getPaintedRois" | "getRefPoints" | "getPhaseMatrix" | "captureView";
   id?: string;
   params?: unknown;
   /** ローカル宛のときだけ true（seriesLabel を含める）。 */
@@ -236,6 +239,13 @@ export function executeCommand(deps: BridgeDeps, cmd: BridgeCommand): ActionResu
   if (cmd.kind === "getRefPoints") {
     return { ok: true, points: projectRefPoints(collectPoints(deps), { includeLabels: cmd.includeLabels === true }) };
   }
+  if (cmd.kind === "getPhaseMatrix") {
+    // 対象のうち 4D ナビゲータを使えるタイルを優先する（無ければ最初のタイルの状態＝使えない理由を返す）。
+    const ids = deps.targets().length > 0 ? deps.targets() : deps.allTiles();
+    const n = ids.map((id) => deps.readNavigator(id)).find((x) => x?.available) ?? (ids[0] ? deps.readNavigator(ids[0]) : null);
+    if (!n) return { ok: false, error: "no-tile" };
+    return { ok: true, matrix: projectPhaseMatrix(n, { includeLabels: cmd.includeLabels === true }) };
+  }
   if (cmd.id === GET_STATE_TOOL) return { ok: false, error: "unknown-action" };
   const v = validateAction(cmd.id, cmd.params);
   if (!v.ok) return v;
@@ -318,6 +328,17 @@ export function executeCommand(deps: BridgeDeps, cmd: BridgeCommand): ActionResu
       const idx = p.index as number;
       if (info && Number.isInteger(info.t)) inverse.push({ id: "goToPhase", params: { index: info.t } });
       deps.runSeries(targets, (x) => x.goTo({ t: idx }));
+      break;
+    }
+    case "setPhaseMatrix": {
+      const open = p.state === "open";
+      // 使えるタイルだけに効かせる（時相が 1 つのタイルは対象から外す）。1 つも無ければ断る。
+      const usable = targets.filter((id) => deps.readNavigator(id)?.available);
+      const cur = usable[0] ? deps.readNavigator(usable[0]) : null;
+      if (!cur) return { ok: false, error: "navigator-unavailable" };
+      inverse.push({ id: "setPhaseMatrix", params: { state: cur.open ? "open" : "closed", channel: cur.c } });
+      const ch = typeof p.channel === "number" ? p.channel : undefined;
+      deps.runSeries(usable, (x) => x.setNavigator(open, ch));
       break;
     }
     case "setOrientation": {

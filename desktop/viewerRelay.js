@@ -35,7 +35,7 @@ const MAX_PLUGIN_ARGS_BYTES = 2000;
 /** 書き込みの確認ダイアログに出す引数の長さ。 */
 const MAX_WRITE_ARGS_PREVIEW = 300;
 
-const KINDS = new Set(["action", "getState", "getMeasurements", "getPaintedRois", "getRefPoints", "captureView", "pluginTool", "get3dState", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc"]);
+const KINDS = new Set(["action", "getState", "getMeasurements", "getPaintedRois", "getRefPoints", "getPhaseMatrix", "captureView", "pluginTool", "get3dState", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc"]);
 /** 画素置換の窓は、利用者の操作（最長 120 秒）と作成の完了を待つ。 */
 const MASK_REPLACE_TIMEOUT_MS = 10 * 60 * 1000;
 /** 3D ビューア窓へ送る kind。 */

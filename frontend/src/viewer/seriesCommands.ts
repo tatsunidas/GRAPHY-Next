@@ -13,6 +13,7 @@ import { type SortMode } from "./seriesSort";
 import type { SlabProjection } from "./slabPresets";
 import type { ReformatBlockReason, ReformatOrientation } from "./reformat";
 import type { KeyImageRef } from "./keyImageStore";
+import type { NavigatorReason } from "./navigatorMatrix";
 
 /** 断面の向きの現在の状態（読み取り）。`orientation` は**実際に表示している**向き。 */
 export interface OrientationState {
@@ -63,6 +64,26 @@ export interface SeriesCommands {
    * `none`＝このシリーズにキー画像が無い／`unavailable`＝動画・断面再構成・ThickSlab 中で使えない。
    */
   goToKeyImage(dir: 1 | -1): "moved" | "end" | "none" | "unavailable";
+  /**
+   * 4D ナビゲータ（時相 × スライスの行列）を開閉する。`c` は開くときに見るチャンネル（省略は今のまま）。
+   * 使えない（時相が 1 つ・動画）ときは理由を返し、何も変えない。
+   */
+  setNavigator(open: boolean, c?: number): "ok" | NavigatorReason;
+  /** 4D ナビゲータの状態を読む（表示は変えない）。`missing` は固定した C での欠けた (t, z)。 */
+  getNavigator(): NavigatorState;
+}
+
+export interface NavigatorState {
+  available: boolean;
+  reason?: NavigatorReason;
+  open: boolean;
+  nT: number;
+  nZ: number;
+  nC: number;
+  c: number;
+  missing: Array<{ t: number; z: number }>;
+  /** 時間連結のシリーズ名など。患者情報になりうるので、MCP へは許可があるときだけ渡す。 */
+  labels?: string[];
 }
 
 const registry = new Map<string, SeriesCommands>();

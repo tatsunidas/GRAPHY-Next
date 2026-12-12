@@ -124,6 +124,8 @@ import { fetchSettings } from "../settings/settingsApi";
 import { parseSchemeSetting, resolveScheme, type OrientationSchemeSetting } from "./orientationScheme";
 import { readAnatomicalOrientationType } from "./orientationSchemeIo";
 import { useI18n } from "../i18n/i18n";
+import { FourDNavigator } from "./FourDNavigator";
+import { missingCells, navigatorAvailability } from "./navigatorMatrix";
 import { LoadingSpinner } from "./LoadingSpinner";
 import { IndexJump } from "./IndexJump";
 // 副作用インポート: このウィンドウが保持するマスクを、他ウィンドウからのウィンドウ間同期要求
@@ -434,6 +436,12 @@ export function SeriesViewer({
   );
   const gridDisabled = layout.nC > 1 || hasVideo || nZ <= 1;
   const gridOn = gridCols > 0 && !gridDisabled;
+  // 4D ナビゲータ（時相 × スライスの行列）。開けるのは時相が 2 つ以上あるときで、Grid とは同時に開かない。
+  const [navOpen, setNavOpen] = useState(false);
+  const navAvail = navigatorAvailability(layout, hasVideo);
+  const navOn = navOpen && navAvail.ok && !gridOn;
+  // Grid・ナビゲータの表示中は、スライダー・ホイール送り・ThickSlab・同期を使わない。
+  const stackHidden = gridOn || navOn;
 
   // ── ThickSlab（デジタルスライス厚）─ 2D Slice(SliderView) のみ。動画(MPEG含む)/単一スライス/
   //    カラーでは無効。実スライス厚に一致する厚みを選ぶと Original（合成しない）。─────────────
@@ -451,7 +459,7 @@ export function SeriesViewer({
   const isPullbackSeries = axes.z.kind === "pullback";
   // 隙間のある連結では、Slab のまとまりが撮っていない範囲を含む厚みになるので使わせない。
   const gappedConcat = concatHasGap(concat?.joints);
-  const thickAvailable = spatialStack && isThickSlabAvailable({ hasVideo, nZ }) && !gridOn && !gappedConcat;
+  const thickAvailable = spatialStack && isThickSlabAvailable({ hasVideo, nZ }) && !stackHidden && !gappedConcat;
 
   // 実スライス間隔(mm)を先頭2枚の IOP/IPP から算出（デジタル枚数換算・厚み範囲に使う）。
   const spacingDep = `${spatialStack ? 1 : 0}|${nZ}|${zStack[0] ?? ""}|${zStack[1] ?? ""}`;
@@ -1207,6 +1215,34 @@ export function SeriesViewer({
         setThickSlabOn(true);
       },
       setOrientation: (o, opts) => requestOrientation(o, opts?.interactive !== false),
+      setNavigator: (open, nc) => {
+        const av = navigatorAvailability(layoutRef.current, hasVideoRef.current);
+        if (!av.ok) return av.reason;
+        if (open) {
+          if (typeof nc === "number" && Number.isFinite(nc)) {
+            setC(Math.max(0, Math.min(Math.max(0, layoutRef.current.nC - 1), Math.round(nc))));
+          }
+          setGridCols(0);
+        }
+        setNavOpen(open);
+        return "ok";
+      },
+      getNavigator: () => {
+        const lay = layoutRef.current;
+        const av = navigatorAvailability(lay, hasVideoRef.current);
+        const cur = Math.max(0, Math.min(Math.max(0, lay.nC - 1), cRef.current));
+        return {
+          available: av.ok,
+          reason: av.ok ? undefined : av.reason,
+          open: navOpenRef.current && av.ok,
+          nT: lay.nT,
+          nZ: lay.nZ,
+          nC: lay.nC,
+          c: cur,
+          missing: av.ok ? missingCells(lay, cur) : [],
+          labels: lay.tLabels,
+        };
+      },
       currentKeyRef: () => {
         const k = keyNavRef.current;
         if (k.hasVideo || k.reformatOn || k.effectiveThick) return null;
@@ -1258,6 +1294,10 @@ export function SeriesViewer({
     }
   }, [gridDisabled, gridCols]);
 
+  useEffect(() => {
+    if (navOpen && !navAvail.ok) setNavOpen(false);
+  }, [navOpen, navAvail.ok]);
+
   const switchMode = (cols: number) => {
     // 100 枚超で Grid に切替える場合は確認。キャンセルなら SliderView のまま変更しない。
     if (cols > 0 && nZ > GRID_WARN_THRESHOLD) {
@@ -1265,6 +1305,7 @@ export function SeriesViewer({
         return;
       }
     }
+    if (cols > 0) setNavOpen(false);
     setGridCols(cols);
     if (cols === 0) {
       setZ(0); // Slider に戻ったら 1 枚目を表示
@@ -1332,7 +1373,7 @@ export function SeriesViewer({
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = rootRef.current;
-    if (!el || gridOn) return;
+    if (!el || stackHidden) return;
     // 🔴 解析中（QCA 等）はフレームを動かさない（`sliceNavigationLock.ts`）。
     //    裏で送られると、画面の画像とダイアログの数値が別フレームのものになり、
     //    しかも**エラーが出ない**——気付けない食い違いになる。
@@ -1436,7 +1477,7 @@ export function SeriesViewer({
       el.removeEventListener("touchend", onTouchEnd);
       el.removeEventListener("touchcancel", onTouchEnd);
     };
-  }, [activeCount, gridOn, realList]);
+  }, [activeCount, stackHidden, realList]);
 
   // T/C を切り替えて、今の Z がその (c, t) では欠けている（ブランク位置）ときは、物理位置が最も近い実画像へ寄せる。
   useEffect(() => {
@@ -1455,6 +1496,8 @@ export function SeriesViewer({
   // getState/applyIndex が常に最新値を参照するためのリーフ。
   const zcRef = useRef(zc); zcRef.current = zc;
   const layoutRef = useRef(layout); layoutRef.current = layout;
+  const navOpenRef = useRef(navOpen); navOpenRef.current = navOpen;
+  const cRef = useRef(cc); cRef.current = cc;
   // ThickSlab のデジタル写像を sync(getState) から最新参照するためのリーフ。
   const activeCountRef = useRef(activeCount); activeCountRef.current = activeCount;
   const nZNativeRef = useRef(nZ); nZNativeRef.current = nZ;
@@ -1477,9 +1520,9 @@ export function SeriesViewer({
   // スタックが空間スライスでない（XA のフレーム軸など）シリーズは同期に参加しない。
   // 投影像には患者座標の断面が無く、他シリーズと突き合わせる意味がないため。
   // 断面の表示中も同期に参加しない（座標同期は原画像の法線方向の位置で突き合わせるため）。
-  const syncOn = syncEnabled && !gridOn && spatialStack && !reformatOn;
+  const syncOn = syncEnabled && !stackHidden && spatialStack && !reformatOn;
   // 3D ポイントは Sync の ON/OFF に関係なく、空間スタックのタイルなら参加する（印は全タイルに出す。スライスを動かすのは Sync ON のみ）。
-  const crossPointEligible = !gridOn && spatialStack && !reformatOn;
+  const crossPointEligible = !stackHidden && spatialStack && !reformatOn;
   const syncOnRef = useRef(syncOn); syncOnRef.current = syncOn;
   /** 座標同期・3D ポイントが使う、このタイルの現在のスライス状態（ThickSlab はデジタル Z）。 */
   const getSliceSyncState = (): SliceSyncState => {
@@ -1759,6 +1802,23 @@ export function SeriesViewer({
           <div>{t(`series.range.fail.${rangeFailure}`)}</div>
           {onRangeClear && <button type="button" onClick={onRangeClear}>{t("series.range.clear")}</button>}
         </div>
+      ) : navOn ? (
+        <FourDNavigator
+          layout={layout}
+          c={cc}
+          curZ={z}
+          curT={tc}
+          onCChange={setC}
+          onPick={(nz, nt) => {
+            setTIdx(nt);
+            setZ(nz);
+            setNavOpen(false);
+          }}
+          onPickRow={(nt) => {
+            setTIdx(nt);
+            setNavOpen(false);
+          }}
+        />
       ) : gridOn ? (
         <div style={gridScroll}>
           <div style={{ display: "grid", gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))`, gap: 6 }}>
@@ -1842,7 +1902,7 @@ export function SeriesViewer({
         {/* スライダー/シネは Slider モードのみ表示（Grid 中は非表示）。
             **要素数 > 1 の軸だけ描く**（fw/angio-design.md §5.7.4）。これにより単一スライスの
             モダリティ（XA/CR/DX/MG/US 静止画）で「死んだ Z スライダー」が出なくなる。 */}
-        {!gridOn && (
+        {!stackHidden && (
           <>
             {/* スタック軸。実時間再生に意味がある軸（frame）はシネコントロールに差し替える。 */}
             {activeCount > 1 &&
@@ -2378,6 +2438,20 @@ export function SeriesViewer({
             ))}
           </select>
           {gridDisabled && <span style={hint}>{t("series.grid.disabled")}</span>}
+          <button
+            type="button"
+            data-testid="fourd-toggle"
+            aria-pressed={navOn}
+            disabled={!navAvail.ok || reformatOn}
+            title={navAvail.ok ? t("series.fourd.toggle") : t(`series.fourd.unavailable.${navAvail.reason}`)}
+            onClick={() => {
+              if (!navOn) setGridCols(0);
+              setNavOpen(!navOn);
+            }}
+            style={{ ...selectBox, fontWeight: navOn ? 700 : 400 }}
+          >
+            4D
+          </button>
         </div>
       </div>
       {prDialogOpen && (

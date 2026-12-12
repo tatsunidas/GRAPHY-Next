@@ -72,6 +72,7 @@ export function useAssistantBridge(input: AssistantBridgeInput): void {
       readInfo: (id) => queryViewerCommand(id, (c) => c.getTargetInfo()),
       readView: (id) => queryViewerCommand(id, (c) => c.getViewState()),
       readOrientation: (id) => getSeriesCommands(id)?.getOrientationState() ?? null,
+      readNavigator: (id) => getSeriesCommands(id)?.getNavigator() ?? null,
       readRois: () =>
         ref.current.tileIds.flatMap((id, tileIndex) => (queryViewerCommand(id, (c) => c.getRois()) ?? []).map((r) => ({ ...r, tileIndex }))),
       captureTile: (id, withRoi, crop) => ref.current.captureTile(id, withRoi, crop),

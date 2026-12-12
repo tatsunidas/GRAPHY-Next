@@ -61,14 +61,14 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "action", "undo", "pluginTool", "captureView", "get3dState", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "getPhaseMatrix", "action", "undo", "pluginTool", "captureView", "get3dState", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
  * 🔴 データを変える write は入れない（下の VIEWER_WRITE_ACTIONS）。アシスタント専用の removeAssistantRoi は UNDO_ONLY_ACTIONS。
  *    frontend/src/assistant/actions/registry.ts の display の action（removeAssistantRoi を除く）と一致することを mcp.test.js が検査する。
  */
-const VIEWER_ACTIONS = ["setWindowLevel", "resetWindow", "applyWlPreset", "rotate90", "flipH", "flipV", "invert", "goToSlice", "goToPhase", "setOrientation", "setLayout", "setTool", "goToRefPoint"];
+const VIEWER_ACTIONS = ["setWindowLevel", "resetWindow", "applyWlPreset", "rotate90", "flipH", "flipV", "invert", "goToSlice", "goToPhase", "setPhaseMatrix", "setOrientation", "setLayout", "setTool", "goToRefPoint"];
 /**
  * データを変える操作（allowViewerEdit のときだけ。2D 窓の dryRun で検査してから、main が利用者に**毎回**確認する）。
  * registry.ts の `effect: "write"` と一致することを mcp.test.js が検査する。clearMeasurements は元に戻せない。
@@ -191,6 +191,23 @@ const TOOLS = [
     viewerAction: "goToPhase",
     description: `指定の時相へ移動する（複数のシリーズを時間方向に連結したもの、時相の複数あるシリーズ）。index は 0 始まり（N 番目は N-1。時相数は get_viewer_state の phaseCount、いま表示中は phase）。範囲外は端に寄せる。時相が 1 つのシリーズでは何も起きない。${CONTROL_NOTE}`,
     inputSchema: obj({ index: int("0 始まりの時相番号", 0, 1_000_000) }, ["index"]),
+  },
+  {
+    name: "show_phase_matrix",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "action",
+    viewerAction: "setPhaseMatrix",
+    description: `時相 × スライスの一覧（4D ナビゲータ）を開く・閉じる。state は open か closed。channel（0 始まり）は開くときに見るチャンネル（省略は今のまま）。時相が 1 つのシリーズ・動画では開けない（navigator-unavailable。可否は get_phase_matrix の available）。表示だけで、画素・保存データは変わらない。${CONTROL_NOTE}`,
+    inputSchema: obj({ state: oneOf("open=開く、closed=閉じる", ["open", "closed"]), channel: int("開くときのチャンネル（0 始まり）", 0, 1_000_000) }, ["state"]),
+  },
+  {
+    name: "get_phase_matrix",
+    effect: "read",
+    via: "viewer",
+    viewerKind: "getPhaseMatrix",
+    description: "操作中のタイルの時相 × スライスの一覧（4D ナビゲータ）の状態。available・理由・開いているか・時相数 nT・スライス数 nZ・チャンネル数 nC と今の c・欠けたセル missing（t と z、0 始まり）。時相の名前（シリーズ名）は患者情報を返す設定のときだけ。画素は返さない。",
+    inputSchema: obj({}),
   },
   {
     name: "set_viewer_orientation",
