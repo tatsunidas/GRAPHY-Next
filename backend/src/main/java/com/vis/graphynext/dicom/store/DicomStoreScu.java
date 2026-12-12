@@ -280,7 +280,38 @@ public class DicomStoreScu {
     /** 転送構文の方針つき一括送信。STORED 以外は指定構文のみ提示し、変換できない・受理されない画像は失敗として数える。 */
     public BatchResult storeAll(String host, int port, String calledAet, String callingAet, List<Path> files,
                                 com.vis.graphynext.dicom.DicomProperties.Tls tls, TsPolicy policy) {
+        return storeAll(host, port, calledAet, callingAet, files, tls, policy, SendListener.NONE);
+    }
+
+    /**
+     * 進み具合の通知と中止の口。{@link #storeAll} は送る 1 枚ごとの前に {@link #cancelled()} を見て、立っていれば
+     * 以後を送らずに関連を閉じて返す（送信中の 1 枚は最後まで送る。送り終えた分は取り消せない）。
+     */
+    public interface SendListener {
+        SendListener NONE = new SendListener() {
+        };
+
+        /** 送る対象の総数が決まったとき。 */
+        default void onTotal(int total) {
+        }
+
+        /** 1 枚ごとの結果が出たとき（送れた累計・失敗の累計）。 */
+        default void onProgress(int sent, int failed) {
+        }
+
+        /** 関連を結べなかったとき（相手の停止・ネットワーク・AE タイトル違い）。 */
+        default void onConnectFailed() {
+        }
+
+        default boolean cancelled() {
+            return false;
+        }
+    }
+
+    public BatchResult storeAll(String host, int port, String calledAet, String callingAet, List<Path> files,
+                                com.vis.graphynext.dicom.DicomProperties.Tls tls, TsPolicy policy, SendListener listener) {
         int total = files.size();
+        listener.onTotal(total);
         List<String> messages = new ArrayList<>();
         if (files.isEmpty()) {
             return new BatchResult(0, 0, 0, messages);
@@ -340,6 +371,7 @@ public class DicomStoreScu {
                 }
             }
         }
+        listener.onProgress(0, failed);
         if (items.isEmpty()) {
             return new BatchResult(total, 0, failed, messages);
         }
@@ -387,6 +419,9 @@ public class DicomStoreScu {
         try {
             as = ae.connect(local, remote, rq);
             for (Item it : items) {
+                if (listener.cancelled()) {
+                    break;
+                }
                 try {
                     // 送信元ファイルは cstore の前に読み切って閉じる。ネットワーク I/O 中にファイルハンドルを
                     // 保持しないことで、受信側が同一パスへ書き戻す構成（自己送信）でも Windows のファイルロックで
@@ -434,6 +469,7 @@ public class DicomStoreScu {
                     }
                     addMessage(messages, e.getClass().getSimpleName() + " " + it.file().getFileName() + ": " + e.getMessage());
                 }
+                listener.onProgress(sent, failed);
             }
             log.info("C-STORE batch: {} 件中 {} 送信 / {} 失敗 -> {}@{}:{}",
                     total, sent, failed, calledAet, host, port);
@@ -443,6 +479,7 @@ public class DicomStoreScu {
             int notSent = items.size();
             failed += notSent;
             addMessage(messages, "接続失敗: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+            listener.onConnectFailed();
             log.warn("C-STORE batch 接続失敗 {}@{}:{}: {}", calledAet, host, port, e.toString());
             return new BatchResult(total, sent, failed, messages, sentSops, permanentSops, true);
         } finally {
