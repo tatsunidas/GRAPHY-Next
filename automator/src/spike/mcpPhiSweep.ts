@@ -15,6 +15,7 @@
  * 🔴 患者の値はログに出さない（種類の名前と、出た／出ないだけを報告する）。
  * 前提: backend jar（今のビルド）・frontend の依存・desktop の electron・dcm4che（~/dcm4che-*）。一時の userData（--user-data-dir）で起動する。
  * PACS の照会と取り寄せの相手は、手元の dcmqrscp（127.0.0.1:19592。環境変数 PHI_SWEEP_QR_PORT）に同じ検査を入れて立てる。
+ * 宛先への送信（C-STORE）の相手は、手元の storescp（127.0.0.1:19628。環境変数 PHI_SWEEP_STORE_PORT。受け取った画像は終了時に消す）。
  */
 import fs from "node:fs";
 import http from "node:http";
@@ -34,6 +35,8 @@ const IO_DIR = path.join(OUT_DIR, "io-dest");
 const SAMPLE = process.argv[2] ?? path.join(os.homedir(), "graphy-demo-samples", "HCC_001");
 const QR_DIR = path.join(OUT_DIR, "qrscp");
 const QR_PORT = Number(process.env.PHI_SWEEP_QR_PORT ?? 19592);
+const STORE_DIR = path.join(OUT_DIR, "store-recv");
+const STORE_PORT = Number(process.env.PHI_SWEEP_STORE_PORT ?? 19628);
 
 function dcm4cheTool(name: string): string {
   const dir = fs.readdirSync(os.homedir()).find((d) => /^dcm4che-\d/.test(d));
@@ -55,6 +58,16 @@ async function startQrscp(scpPort: number): Promise<ChildProcess> {
   for (let i = 0; i < 100 && !(await listening(QR_PORT)); i++) await new Promise((r) => setTimeout(r, 300));
   const st = spawnSync(dcm4cheTool("storescu"), ["-c", `SWEEPQR@127.0.0.1:${QR_PORT}`, SAMPLE], { stdio: "ignore" });
   if (st.status !== 0) throw new Error("dcmqrscp に検査を入れられません");
+  return p;
+}
+
+async function startStorescp(): Promise<ChildProcess> {
+  if (await listening(STORE_PORT)) throw new Error(`port ${STORE_PORT} は使用中です`);
+  fs.rmSync(STORE_DIR, { recursive: true, force: true });
+  fs.mkdirSync(STORE_DIR, { recursive: true });
+  const p = spawn(dcm4cheTool("storescp"), ["-b", `SWEEPSTORE@127.0.0.1:${STORE_PORT}`, "--directory", STORE_DIR], { stdio: "ignore" });
+  for (let i = 0; i < 100 && !(await listening(STORE_PORT)); i++) await new Promise((r) => setTimeout(r, 300));
+  if (!(await listening(STORE_PORT))) throw new Error("storescp が起動しません");
   return p;
 }
 
@@ -182,6 +195,22 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
       await call("pacs_retrieve_cancel", { jobId: retrieveId });
     }
   }
+  // 宛先への送信（相手は手元の storescp。確認は main の差し替えが答える）。結果に患者の値・接続先が無いことは、下の照合が見る
+  const store = dests.destinations[2].destination;
+  const sent = await call("send_dicom_studies", { destination: store, studies: [study] });
+  const sendId = (sent.json as { jobId?: string } | null)?.jobId;
+  if (sendId) {
+    for (let i = 0; i < 600; i++) {
+      const st = await mcp.call("dicom_send_status", { jobId: sendId });
+      const j = st.json as { state?: string } | null;
+      if (st.isError || (j?.state !== "awaiting-user" && j?.state !== "running")) {
+        out.push({ tool: "dicom_send_status", text: st.text, isError: st.isError || j?.state !== "done" });
+        break;
+      }
+      await new Promise((s) => setTimeout(s, 500));
+    }
+    await call("dicom_send_cancel", { jobId: sendId });
+  }
   await call("get_viewer_state");
   await call("get_measurements");
   await call("list_painted_rois");
@@ -243,7 +272,7 @@ async function main(): Promise<void> {
   const userData = path.join(OUT_DIR, "userdata");
   fs.rmSync(userData, { recursive: true, force: true });
   fs.mkdirSync(userData, { recursive: true });
-  const prefs = (includePhi: boolean, enabled = true) => fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled, includePhi, allowAnalysis: true, allowViewerControl: true, allowDbTransfer: true, allowPacsQuery: true }));
+  const prefs = (includePhi: boolean, enabled = true, allowDicomSend = true) => fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled, includePhi, allowAnalysis: true, allowViewerControl: true, allowDbTransfer: true, allowPacsQuery: true, allowDicomSend }));
   prefs(true);
 
   const d = new DesktopDriver({}, { extraElectronArgs: [`--user-data-dir=${userData}`] });
@@ -252,8 +281,10 @@ async function main(): Promise<void> {
   let mcp: McpStdio | null = null;
   let albumId: number | null = null;
   let qrscp: ChildProcess | null = null;
+  let storescp: ChildProcess | null = null;
   try {
     qrscp = await startQrscp(d.ports.scp);
+    storescp = await startStorescp();
     await resetDb(d.ports.http);
     const imp = await importPaths(d.ports.http, [SAMPLE]);
     console.log(`  import: imported=${(imp as { imported?: number }).imported}`);
@@ -263,7 +294,7 @@ async function main(): Promise<void> {
     const { truth, study } = await buildTruth(base, albumName);
     await api(base, `/api/albums/${album.id}/studies`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ studyUids: [study.studyInstanceUid] }) });
     // 疎通確認の宛先（待ち受けは無いので結果は failed。呼び出し自体は成功する）
-    await api(base, "/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ "dicom.remoteAes": JSON.stringify([{ aeTitle: "SWEEPAE", host: "127.0.0.1", port: 19559, tls: false }, { aeTitle: "SWEEPQR", host: "127.0.0.1", port: QR_PORT, tls: false }]) }) });
+    await api(base, "/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ "dicom.remoteAes": JSON.stringify([{ aeTitle: "SWEEPAE", host: "127.0.0.1", port: 19559, tls: false }, { aeTitle: "SWEEPQR", host: "127.0.0.1", port: QR_PORT, tls: false }, { aeTitle: "SWEEPSTORE", host: "127.0.0.1", port: STORE_PORT, tls: false }]) }) });
     console.log(`  真値の種類: ${[...truth.keys()].join(", ")}（${truth.size} 件。値は表示しない）`);
 
     const endpoint = path.join(userData, "mcp-endpoint.json");
@@ -309,6 +340,14 @@ async function main(): Promise<void> {
     check(pacsCalls.length === 4 && pacsCalls.every((c) => !c.isError) && pacsCalls.filter((c) => c.tool === "pacs_find_studies").every((c) => /"pacsStudy":"qs_/.test(c.text)), "PACS の照会がオン・オフとも結果を返した（照合が空振りでない）");
     const pacsLeaks = [...new Set(pacsCalls.flatMap((c) => [...truth].filter(([k, v]) => k !== "albumName" && c.text.includes(v)).map(([k]) => `${c.tool}: ${k}`)))];
     check(pacsLeaks.length === 0, "患者情報オンでも、PACS の照会の結果に真値が 0 件", pacsLeaks);
+    // 宛先への送信の結果は、患者情報オンでも患者の値・UID・接続先を返さない（相手は実際に受け取っているので、値は実在する）
+    const sendCalls = [...on, ...off].filter((c) => c.tool === "send_dicom_studies" || c.tool === "dicom_send_status" || c.tool === "dicom_send_cancel");
+    const received = fs.readdirSync(STORE_DIR).filter((n) => /^[0-9.]+$/.test(n)).length;
+    const instances = (await api<{ studyInstanceUid: string; numberOfInstances: number }[]>(base, "/api/studies")).find((x) => x.studyInstanceUid === study.studyInstanceUid)?.numberOfInstances ?? -1;
+    check(sendCalls.filter((c) => c.tool === "dicom_send_status").length === 2 && sendCalls.filter((c) => c.tool === "dicom_send_status").every((c) => !c.isError && /"state":"done"/.test(c.text)), "宛先への送信がオン・オフとも done（照合が空振りでない）", sendCalls.map((c) => `${c.tool}:${c.text.slice(0, 80)}`));
+    check(received === instances && instances > 0, "相手が受け取った画像の数が、検査の枚数と一致（送信が実在した）", { received, instances });
+    const sendLeaks = [...new Set(sendCalls.flatMap((c) => [...truth].filter(([k, v]) => k !== "albumName" && c.text.includes(v)).map(([k]) => `${c.tool}: ${k}`)))];
+    check(sendLeaks.length === 0 && sendCalls.every((c) => !c.text.includes(String(STORE_PORT)) && !c.text.includes("SWEEPSTORE")), "患者情報オンでも、送信の結果に真値・接続先・AE 名が 0 件", sendLeaks);
     const offText = off.map((c) => c.text).join("\n");
     fs.writeFileSync(path.join(OUT_DIR, "off-output.json"), JSON.stringify(off, null, 1)); // 真値が 0 件と確かめた後の出力（患者情報なし）
     const kept = { modality: /"modality":"CT"/.test(offText), numberOfInstances: /"numberOfInstances"/.test(offText), layoutCells: /"cells"/.test(offText), version: /"version"/.test(offText) };
@@ -334,6 +373,11 @@ async function main(): Promise<void> {
     check(raw.isError && /unknown-handle/.test(raw.text), "生の UID を渡しても通らない（札だけ）", raw.text);
     const phiArg = await mcp.call("search_studies", { patientName: "x" });
     check(phiArg.isError && /phi-disabled/.test(phiArg.text), "オフで患者名の絞り込みは通らない", phiArg.text);
+    // 負例: 許可がオフなら、送信の 3 ツールは拒否される（相手には何も届かない）
+    prefs(false, true, false);
+    const receivedBefore = fs.readdirSync(STORE_DIR).length;
+    const off3 = [await mcp.call("send_dicom_studies", { destination: `ae_${"0".repeat(16)}`, studies: ["st_0000000000000000"] }), await mcp.call("dicom_send_status", { jobId: `dsj_${"0".repeat(32)}` }), await mcp.call("dicom_send_cancel", { jobId: `dsj_${"0".repeat(32)}` })];
+    check(off3.every((r) => r.isError && /dicom-send-disabled/.test(r.text)) && fs.readdirSync(STORE_DIR).length === receivedBefore, "送信の許可がオフなら 3 ツールとも dicom-send-disabled", off3.map((r) => r.text));
     prefs(false, false);
     const disabled = await rawRequest(tok.port, { headers: H() });
     check(disabled === 404, "無効にすると 404", disabled);
@@ -342,6 +386,8 @@ async function main(): Promise<void> {
   } finally {
     fs.rmSync(IO_DIR, { recursive: true, force: true }); // 実データの複製を残さない
     qrscp?.kill();
+    storescp?.kill();
+    fs.rmSync(STORE_DIR, { recursive: true, force: true }); // 実データの複製を残さない
     fs.rmSync(QR_DIR, { recursive: true, force: true });
     mcp?.close();
     if (albumId !== null) await fetch(`${base}/api/albums/${albumId}`, { method: "DELETE" }).catch(() => {});
