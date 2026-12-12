@@ -959,6 +959,8 @@ export interface McpPrefs {
   allowDbTransfer: boolean;
   /** 登録済みの DICOM の宛先（AE 名）と自局の状態を返し、疎通確認（C-ECHO）を受けるか。 */
   allowPacsQuery: boolean;
+  /** 登録済みの宛先へ検査を送る（C-STORE。画像が PC の外へ出る）依頼を受けるか（実行のたびに main が確認する）。 */
+  allowDicomSend: boolean;
   /** 外部 AI クライアントへツールを公開するプラグインの ID（アシスタントの toggle store とは別の一覧）。 */
   pluginTools: string[];
 }

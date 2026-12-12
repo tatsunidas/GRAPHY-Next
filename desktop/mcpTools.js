@@ -9,6 +9,7 @@ const { PLUGIN_ID_RE } = require("./mcpPrefs");
 const { DESTINATION_RE } = require("./mcpDicomOps");
 const { PACS_STUDY_RE, PACS_SERIES_RE, PACS_JOB_ID_RE, MAX_ITEMS, UNSAFE_KEY_RE, onlyWildcards } = require("./mcpPacs");
 const { IO_JOB_ID_RE } = require("./mcpDicomIo");
+const { SEND_JOB_ID_RE, MAX_STUDIES: SEND_MAX_STUDIES } = require("./mcpDicomSend");
 /** 検査のコピー・取り込みのジョブ ID（mcpDbTransfer が作る形）。 */
 const JOB_ID_RE = /^dbj_[0-9a-f]{32}$/;
 
@@ -80,7 +81,8 @@ const UNDO_ONLY_ACTIONS = ["removeAssistantRoi", "undoMaskContours", "restoreSli
 const DISPLAY_TOOLS = ["windowLevel", "pan", "zoom", "magnify", "length", "angle"];
 
 /**
- * effect: read | analysis | control | edit | capture | transfer | pacs。`via: "main"` は backend の要求を作らず、main の処理（mcpDbTransfer・mcpDicomIo・mcpDicomOps・mcpPacs）に渡す。
+ * effect: read | analysis | control | edit | capture | transfer | pacs | dicomSend。`via: "main"` は backend の要求を作らず、main の処理（mcpDbTransfer・mcpDicomIo・mcpDicomOps・mcpPacs・mcpDicomSend）に渡す。
+ * `dicomSend` は allowDicomSend がオンのときだけ（登録済みの宛先へ検査を C-STORE で送る依頼。画像が PC の外へ出る。実行のたびに利用者が確認する）。
  * `pacs` は allowPacsQuery がオンのときだけ（登録済みの DICOM の宛先と自局の状態を見る・疎通確認・照会・自局への取り寄せ。取り寄せは実行のたびに利用者が確認する）。
  * `transfer` は allowDbTransfer がオンのときだけ（検査のコピー・荷物の取り込み・DICOM の書き出しとフォルダからの取り込み。実行の許可とフォルダの選択は、利用者が main のダイアログで行う）。`phiOnly` の引数は includePhi=false では受けない。`via: "viewer"` は backend でなく 2D ビューア窓から読む／操作する。
  * `control` は allowViewerControl がオンのときだけ（利用者の画面が動く）。`edit` は allowViewerEdit がオンのときだけ（データを変える）。
@@ -558,6 +560,33 @@ const TOOLS = [
     description: "pacs_retrieve_submit のジョブを中止する。まだ始めていない件を取りやめるだけで、取り寄せ中の 1 件は最後まで進み、届いた画像は残る。止まったことは pacs_retrieve_status で確かめる。",
     inputSchema: obj({ jobId: str("ジョブ ID", 64) }, ["jobId"]),
   },
+  {
+    name: "send_dicom_studies",
+    effect: "dicomSend",
+    via: "main",
+    description: `手元の検査（全シリーズ）を、登録した DICOM の宛先へ送ることを依頼する（C-STORE）。${HANDLE}**画像が、この PC の外へ出る。送った画像は取り戻せない。** 元のまま送り（匿名化しない）、実行は利用者がアプリの画面で毎回許可する（拒否・無回答は declined）。destination は list_dicom_destinations の値で、登録済みの宛先だけ。ホスト名・ポートは指定できず、返さない。検査は 1〜${SEND_MAX_STUDIES} 件。すぐ jobId が返る。状況は dicom_send_status、中止は dicom_send_cancel。同時に動かせる転送は 1 件（ほかの転送・書き出し・取り込み・取り寄せが動いていると busy）。`,
+    inputSchema: obj(
+      {
+        destination: str("list_dicom_destinations の destination（ae_…）", 24),
+        studies: { type: "array", description: "送る検査の札", minItems: 1, maxItems: SEND_MAX_STUDIES, items: { type: "string", maxLength: 80 } },
+      },
+      ["destination", "studies"],
+    ),
+  },
+  {
+    name: "dicom_send_status",
+    effect: "dicomSend",
+    via: "main",
+    description: "send_dicom_studies の状況。state は awaiting-user（利用者の操作待ち）・running・done（全件を相手が受け付けた）・incomplete（一部だけ受け付けた。残りは失敗か未送信）・failed（error: connect-failed=接続できない、nothing-sent=1 枚も送れない、ほか）・cancelled・declined（利用者が取り消した・答えなかった）。total（送る枚数。数え終わるまで無い）・sent（相手が受け付けた枚数）・failed（失敗した枚数）。**sent は相手が受け付けたという意味で、相手が保存したことの確認ではない。** 数秒の間をあけて聞く。",
+    inputSchema: obj({ jobId: str("ジョブ ID", 64) }, ["jobId"]),
+  },
+  {
+    name: "dicom_send_cancel",
+    effect: "dicomSend",
+    via: "main",
+    description: "send_dicom_studies のジョブを中止する。次の 1 枚の前で止まる。**送り終えた分は戻せない。** 止まったことは dicom_send_status で確かめる（利用者の操作待ちの間は、利用者が画面を閉じた後に cancelled になる）。",
+    inputSchema: obj({ jobId: str("ジョブ ID", 64) }, ["jobId"]),
+  },
 ];
 
 const BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
@@ -577,11 +606,13 @@ function allowedBy(t, p) {
       return p.allowDbTransfer === true;
     case "pacs":
       return p.allowPacsQuery === true;
+    case "dicomSend":
+      return p.allowDicomSend === true;
     default:
       return true;
   }
 }
-const DISABLED = { analysis: "analysis-disabled", control: "control-disabled", edit: "edit-disabled", capture: "capture-disabled", transfer: "transfer-disabled", pacs: "pacs-disabled" };
+const DISABLED = { analysis: "analysis-disabled", control: "control-disabled", edit: "edit-disabled", capture: "capture-disabled", transfer: "transfer-disabled", pacs: "pacs-disabled", dicomSend: "dicom-send-disabled" };
 
 /** この設定で見せるツール（解析・表示操作・データを変える操作は、それぞれの許可がオンのときだけ）。 */
 function listTools(prefs) {
@@ -761,6 +792,15 @@ function buildRequest(name, args, { projector, prefs }) {
     if (name === "pacs_retrieve_status" || name === "pacs_retrieve_cancel") {
       return PACS_JOB_ID_RE.test(a.jobId) ? { main: { kind: name === "pacs_retrieve_status" ? "pacsStatus" : "pacsCancel", jobId: a.jobId } } : { error: "bad-arg:jobId" };
     }
+    if (name === "send_dicom_studies") {
+      if (!DESTINATION_RE.test(a.destination)) return { error: "unknown-destination" };
+      const uids = a.studies.map((h) => uid("study", h));
+      if (uids.some((u) => !u)) return { error: "unknown-handle:studies" };
+      return { main: { kind: "sendStudies", destination: a.destination, studyUids: [...new Set(uids)] } };
+    }
+    if (name === "dicom_send_status" || name === "dicom_send_cancel") {
+      return SEND_JOB_ID_RE.test(a.jobId) ? { main: { kind: name === "dicom_send_status" ? "sendStatus" : "sendCancel", jobId: a.jobId } } : { error: "bad-arg:jobId" };
+    }
     return { error: "unknown-tool" };
   }
   let req;
@@ -889,6 +929,14 @@ function projectPacs(name, d, P) {
       ...(i.studyUid ? { study: P.ref("study", i.studyUid) } : {}),
     })),
   };
+}
+
+/** DICOM 送信の状況は、項目を 1 つずつ組み直す（宛先・エラーの本文は、付いて来ても出ない）。 */
+function projectDicomSend(d) {
+  const out = { jobId: d.jobId, state: d.state };
+  if (typeof d.error === "string" && /^[a-z0-9-]{1,32}$/.test(d.error)) out.error = d.error;
+  for (const k of ["total", "sent", "failed"]) if (Number.isInteger(d[k]) && d[k] >= 0) out[k] = d[k];
+  return out;
 }
 
 /** 荷物の中から来るプラグインの ID と版は信用できない文字列。形の合うものだけを返す。 */
@@ -1048,6 +1096,11 @@ function projectResult(name, data, projector) {
     case "dicom_io_status":
     case "dicom_io_cancel":
       out = projectDicomIo(data, P);
+      break;
+    case "send_dicom_studies":
+    case "dicom_send_status":
+    case "dicom_send_cancel":
+      out = projectDicomSend(data);
       break;
     case "list_dicom_destinations":
     case "get_dicom_node_status":
