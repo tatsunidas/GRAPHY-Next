@@ -108,7 +108,7 @@ AI クライアントには、次のツールが見えます。ツールの使�
 | `db_copy_submit` / `db_import_submit` / `db_transfer_status` | 検査のコピー（別の PC へ運ぶ荷物の書き出し）の依頼／荷物の取り込みの依頼／状況の確認（**検査のコピー・荷物の取り込みと、DICOM の書き出し・フォルダからの取り込みの依頼を許可する**{.ui} がオンのときだけ） |
 | `export_dicom_studies` / `import_dicom_folder` / `dicom_io_status` / `dicom_io_cancel` | 検査を DICOM のままフォルダ・ZIP へ書き出す依頼／フォルダの DICOM を取り込む依頼／状況の確認／中止（**検査のコピー・荷物の取り込みと、DICOM の書き出し・フォルダからの取り込みの依頼を許可する**{.ui} がオンのときだけ） |
 | `list_dicom_destinations` / `get_dicom_node_status` / `echo_dicom_destination` | 登録した DICOM の宛先の一覧／このアプリの受信・受信時の匿名化・自動返送の状態／宛先への疎通確認（C-ECHO）（**DICOM の宛先の確認・疎通確認と、PACS の照会・取り寄せを許可する**{.ui} がオンのときだけ） |
-| `send_dicom_studies` / `dicom_send_status` / `dicom_send_cancel` | 登録した宛先へ検査を送る依頼（C-STORE。**画像がこの PC の外へ出ます**）／状況の確認／中止（**登録済みの宛先への検査の送信の依頼を許可する**{.ui} がオンのときだけ。下の「宛先への検査の送信」） |
+| `send_dicom_studies` / `dicom_send_status` / `dicom_send_cancel` | 登録した宛先へ検査を送る依頼（C-STORE。**画像がこの PC の外へ出ます**）／状況の確認／中止（**登録済みの宛先への検査の送信（DICOM Send）の依頼を許可する**{.ui} がオンのときだけ。下の「宛先への検査の送信」） |
 | `pacs_find_studies` / `pacs_find_series` / `pacs_retrieve_submit` / `pacs_retrieve_status` / `pacs_retrieve_cancel` | 登録した PACS の検査の照会／シリーズの照会／この PC への取り寄せの依頼／状況の確認／中止（まだ始めていない件の取りやめ）（上と同じ許可。下の「PACS の照会と取り寄せ」） |
 | `undo_viewer_action` | この接続が行った表示操作・ROI の作成を、直近のものから 1 つずつ元に戻す（履歴は最大 20 件。アプリが持つ）。ROI は、この接続が作ったものだけ消えます |
 | `create_roi` / `create_contour_roi` | 表示中のスライスに ROI（楕円・矩形／多角形・自由曲線）を 1 つ追加する。位置は見えている画像の領域に対する割合（0〜1）。実行のたびにアプリが確認します（**ROI の作成・計測の全削除を許可する**{.ui} がオンのときだけ） |
