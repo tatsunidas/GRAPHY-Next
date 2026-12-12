@@ -14,6 +14,7 @@ function makeDeps(over: Partial<BridgeDeps> = {}) {
       ({ sliceIndex: 7, sliceCount: 50, modality: "CT", patientKey: "PID123", studyUid: "1.2.3", seriesUid: "1.2.4", imageId: "wadouri:http://x/1.2.3", apiBase: "http://localhost:1", seriesLabel: "TARO YAMADA CT", t: 1, tCount: 3, c: 0, cCount: 2, tLabel: "TARO PHASE" }) as never,
     readView: () => ({ windowCenter: 40, windowWidth: 400, unit: "HU", colormap: null, invert: false, flipH: false, flipV: false, rotation: 0, zoom: 1 }) as never,
     readOrientation: () => ({ orientation: "native", loading: false, available: true, sliceCount: 50 }),
+    readNavigator: () => ({ available: true, open: false, nT: 3, nZ: 50, nC: 2, c: 0, missing: [{ t: 1, z: 4 }], labels: ["TARO PHASE", "B", "C"] }),
     readRois: () => [],
     captureTile: async () => null,
     run: (_ids, fn) => fn(cmds as never),
@@ -195,6 +196,30 @@ describe("executeCommand", () => {
     const r = executeCommand(deps, { kind: "action", id: "goToPhase", params: { index: 2 } });
     expect(calls).toContain('goTo({"t":2})');
     expect(r).toMatchObject({ inverse: [{ id: "goToPhase", params: { index: 1 } }] });
+  });
+  it("setPhaseMatrix: validates, opens with a channel, the inverse restores the previous state; refuses when unavailable", () => {
+    expect(validateAction("setPhaseMatrix", { state: "open" }).ok).toBe(true);
+    expect(validateAction("setPhaseMatrix", { state: "toggle" }).ok).toBe(false);
+    expect(validateAction("setPhaseMatrix", { state: "open", channel: -1 }).ok).toBe(false);
+    const nav: unknown[] = [];
+    const { deps } = makeDeps({ runSeries: (_ids, fn) => fn({ setNavigator: (o: boolean, c?: number) => nav.push([o, c]) } as never) });
+    const r = executeCommand(deps, { kind: "action", id: "setPhaseMatrix", params: { state: "open", channel: 1 } });
+    expect(nav).toEqual([[true, 1]]);
+    expect(r).toMatchObject({ inverse: [{ id: "setPhaseMatrix", params: { state: "closed", channel: 0 } }] });
+    const off = makeDeps({ readNavigator: () => ({ available: false, reason: "single-phase", open: false, nT: 1, nZ: 5, nC: 1, c: 0, missing: [] }) });
+    expect(executeCommand(off.deps, { kind: "action", id: "setPhaseMatrix", params: { state: "open" } })).toEqual({ ok: false, error: "navigator-unavailable" });
+  });
+  it("getPhaseMatrix: returns shape and missing cells; phase labels only with labels", () => {
+    type R = { matrix: Record<string, unknown> };
+    const { deps } = makeDeps();
+    const plain = (executeCommand(deps, { kind: "getPhaseMatrix" }) as unknown as R).matrix;
+    expect(plain).toMatchObject({ available: true, open: false, nT: 3, nZ: 50, nC: 2, c: 0, missing: [{ t: 1, z: 4 }] });
+    expect(JSON.stringify(plain)).not.toContain("TARO");
+    expect(plain).not.toHaveProperty("phaseLabels");
+    const withL = (executeCommand(deps, { kind: "getPhaseMatrix", includeLabels: true }) as unknown as R).matrix;
+    expect(withL.phaseLabels).toEqual(["TARO PHASE", "B", "C"]);
+    const none = makeDeps({ readNavigator: () => null, targets: () => [], allTiles: () => [] });
+    expect(executeCommand(none.deps, { kind: "getPhaseMatrix" })).toEqual({ ok: false, error: "no-tile" });
   });
   it("getState reports phase/channel counts; the phase label only with labels", () => {
     type R = { state: { tiles: Array<Record<string, unknown>> } };

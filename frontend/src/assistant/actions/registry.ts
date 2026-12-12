@@ -9,6 +9,7 @@
 //    載せない（載せていない id は validate が必ず落とす）。変更が要る作業は `propose_steps` で手順を出すだけ。
 
 import { isSelfIntersecting } from "../../viewer/roiCreate";
+import type { NavigatorState } from "../../viewer/seriesCommands";
 
 export type ParamSpec =
   | { type: "number"; min: number; max: number; description: string }
@@ -47,6 +48,7 @@ export type ActionId =
   | "invert"
   | "goToSlice"
   | "goToPhase"
+  | "setPhaseMatrix"
   | "setOrientation"
   | "setLayout"
   | "setTool"
@@ -109,6 +111,15 @@ export const ACTIONS: readonly ActionDef[] = [
     description: "Jump to a time phase (時相) of a series that has several (for example series joined along time, or a multi-phase series). `index` is 0-based: the Nth phase is index N-1; out-of-range values are clamped. getState reports phaseCount and phase per tile; a tile with one phase has nothing to move to.",
     params: { index: { type: "integer", min: 0, max: 1_000_000, description: "0-based phase index." } },
     required: ["index"],
+  },
+  {
+    id: "setPhaseMatrix",
+    description: "Open or close the 4D navigator: a matrix of the selected tile's series with time phases as rows and slices as columns (時相 × スライスの一覧). `state` is open or closed; `channel` (0-based) picks the channel to show when opening (default: unchanged). It needs a series with two or more phases (otherwise navigator-unavailable). Display only; pixels and saved data do not change.",
+    params: {
+      state: { type: "enum", values: ["open", "closed"], description: "open or closed." },
+      channel: { type: "integer", min: 0, max: 1_000_000, description: "0-based channel to show when opening." },
+    },
+    required: ["state"],
   },
   {
     id: "setOrientation",
@@ -529,6 +540,27 @@ export function projectRefPoints(raw: readonly RawRefPoint[], opts: { includeLab
   return { points, coordinates: "patient LPS, mm", ...(raw.length > MAX_LISTED_POINTS ? { truncated: true } : {}) };
 }
 
+/** 欠けたセルの一覧の上限（超えたら truncated）。 */
+const MAX_LISTED_MISSING = 500;
+
+/** 4D ナビゲータの状態。時相の名前（シリーズ名）は患者情報を返すときだけ。画素は含まない。 */
+export function projectPhaseMatrix(n: NavigatorState, opts: { includeLabels: boolean }): Record<string, unknown> {
+  const int = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v) : 0);
+  const missing = n.missing.slice(0, MAX_LISTED_MISSING).map((m) => ({ t: int(m.t), z: int(m.z) }));
+  return {
+    available: n.available === true,
+    ...(n.available || !n.reason ? {} : { reason: String(n.reason).slice(0, 24) }),
+    open: n.open === true,
+    nT: int(n.nT),
+    nZ: int(n.nZ),
+    nC: int(n.nC),
+    c: int(n.c),
+    missing,
+    ...(n.missing.length > MAX_LISTED_MISSING ? { truncated: true } : {}),
+    ...(opts.includeLabels && n.labels ? { phaseLabels: n.labels.slice(0, 200).map((x) => String(x).slice(0, 80)) } : {}),
+  };
+}
+
 // ---- 実行結果 ----
 
 export interface InverseStep {
@@ -554,6 +586,7 @@ export type ActionResult =
       measurements?: Record<string, unknown>;
       painted?: Record<string, unknown>;
       points?: Record<string, unknown>;
+      matrix?: Record<string, unknown>;
       /** 操作の件数（数値だけ）。 */
       result?: Record<string, number>;
       /** 事前検査の結果。main の確認の文面にだけ使い、AI へは返さない。 */
