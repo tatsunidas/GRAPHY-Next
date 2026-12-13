@@ -108,7 +108,7 @@ AI クライアントには、次のツールが見えます。ツールの使�
 | `create_3d_threshold_surface` / `remove_3d_threshold_surface` | 開いている 3D ビューアに、画素のしきい値（`threshold`＝表示単位。HU・SUV など）の面を 1 つ足す／消す。画素の値がしきい値以上の領域の境界を面にし、元の画像は変わりません。足した面は 3D のオブジェクト一覧に入り、色・透明度・計測・STL 書き出しが使えます。`color`（[r,g,b] 各 0〜1）・`opacity`・`largestOnly`（最大の連結成分だけ）・`smooth`・`resolution`（1＝元・2＝1/2・4＝1/4。画素を縮めてから作る）を指定できます。完了を待って、`objectId`・`triangles`（三角形の数）・`areaMm2`・`closed`（ボリュームの端に触れる面は開く）だけを返します。足せる面は 4 個まで（`limit`）、しきい値が画素の範囲の外なら `empty-surface`、メモリの上限に収まらないときは `surface-unavailable`。1 面あたりの三角形が 300 万個を超えるときは、作らずに `too-many-triangles`（しきい値を境界から離すか、`resolution` を下げるか、`largestOnly` を使う）。`remove_3d_threshold_surface` は、このツールで足した面だけを消せます（利用者の ROI・読み込んだメッシュは `not-threshold-surface`）（表示操作を許可したときだけ） |
 | `capture_viewer_image` | 2D ビューアの、利用者が今選んでいるタイルの表示中の画像を取る（読み取りだけ）。`withRoi` で ROI などの注釈を重ね、`crop` で選択中の ROI の外接矩形で切り出す。**実行のたびに**、アプリが画像を示して確認します（**2D ビューアの表示中の画像（画素）を返すことを許可する**{.ui} がオンのときだけ） |
 | `db_copy_submit` / `db_import_submit` / `db_transfer_status` | 検査のコピー（別の PC へ運ぶ荷物の書き出し）の依頼／荷物の取り込みの依頼／状況の確認（**検査のコピー・荷物の取り込みと、DICOM の書き出し・フォルダからの取り込みの依頼を許可する**{.ui} がオンのときだけ） |
-| `export_dicom_studies` / `import_dicom_folder` / `dicom_io_status` / `dicom_io_cancel` | 検査を DICOM のままフォルダ・ZIP へ書き出す依頼／フォルダの DICOM を取り込む依頼／状況の確認／中止（**検査のコピー・荷物の取り込みと、DICOM の書き出し・フォルダからの取り込みの依頼を許可する**{.ui} がオンのときだけ） |
+| `export_dicom_studies` / `export_anonymized_dicom` / `import_dicom_folder` / `dicom_io_status` / `dicom_io_cancel` | 検査を DICOM のままフォルダ・ZIP へ書き出す依頼／検査を匿名化してフォルダ・ZIP へ書き出す依頼（下の「匿名化しての書き出し」）／フォルダの DICOM を取り込む依頼／状況の確認／中止（**検査のコピー・荷物の取り込みと、DICOM の書き出し・フォルダからの取り込みの依頼を許可する**{.ui} がオンのときだけ） |
 | `list_dicom_destinations` / `get_dicom_node_status` / `echo_dicom_destination` | 登録した DICOM の宛先の一覧／このアプリの受信・受信時の匿名化・自動返送の状態／宛先への疎通確認（C-ECHO）（**DICOM の宛先の確認・疎通確認と、PACS の照会・取り寄せを許可する**{.ui} がオンのときだけ） |
 | `send_dicom_studies` / `dicom_send_status` / `dicom_send_cancel` | 登録した宛先へ検査を送る依頼（C-STORE。**画像がこの PC の外へ出ます**）／状況の確認／中止（**登録済みの宛先への検査の送信（DICOM Send）の依頼を許可する**{.ui} がオンのときだけ。下の「宛先への検査の送信」） |
 | `pacs_find_studies` / `pacs_find_series` / `pacs_retrieve_submit` / `pacs_retrieve_status` / `pacs_retrieve_cancel` | 登録した PACS の検査の照会／シリーズの照会／この PC への取り寄せの依頼／状況の確認／中止（まだ始めていない件の取りやめ）（上と同じ許可。下の「PACS の照会と取り寄せ」） |
@@ -185,6 +185,10 @@ AI クライアントには、次のツールが見えます。ツールの使�
 **検査のコピー・荷物の取り込みと、DICOM の書き出し・フォルダからの取り込みの依頼を許可する**{.ui} をオンにすると、AI に「この検査を DICOM で書き出して」「フォルダの DICOM を取り込んで」と頼めます。アプリが内容を示して確認し（2 分以内に答えがなければ取り消し）、フォルダはあなたが選びます。依頼はすぐ受け付けられ、AI は状況を後から確かめます。
 
 - **書き出し**（`export_dicom_studies`）: 指定した検査の全シリーズを、選んだ場所に新しいフォルダ（`zip` なら ZIP 1 つ）として作ります。名前には患者 ID が使われます（AI には伝えません）。`includeViewer` で 2D Viewer と DICOMDIR を同梱します。元のデータは変えません。
+- **匿名化しての書き出し**（`export_anonymized_dicom`）: `studies`（1〜20 件）・`profile`・`zip` だけを渡せます。`profile` は `basic`（既定の匿名化）・`retainUIDs`（UID を保つ）・`research`（研究用。年齢・性別などを残す）のどれかで、各設定の中身はアプリが持つ一覧から引きます。個別のオプション、置き換える名前・ID は渡せず、患者名・患者 ID は `ANON`（複数の患者は連番）になります。画素の焼き込み文字の消去（`cleanPixel`）は MCP からは使えません。確認の画面に、匿名化の限界を示します。
+  - **画素に焼き込まれた文字（氏名など）は消えません。PDF などの文書は含まれません。完全な匿名化は保証されません。** AI へは「匿名化済み」とは返さず、書き出せた件数だけを返します。渡す前に、中身を確かめてください。
+  - `retainUIDs` は UID を元のままにするので、書き出したものを同じ DB へ取り込むと元の画像を上書きします。
+  - 1 枚でも匿名化できないと、出力を全部消して失敗します（`anon-export-failed`）。元のデータは変えません。監査には、事象 `dicom-anon-export` と件数だけを残します。
 - **取り込み**（`import_dicom_folder`）: 選んだフォルダの下（中の ZIP も）の DICOM を、今の DB に取り込みます。⚠ **今の DB に同じ UID（SOP Instance UID）の画像があると上書きします**（アプリの画面の取り込みと同じ動きです。[別の PC へ移行する](#別の-pc-へ移行する)の荷物の取り込みは上書きしません）。
 - **選べない場所**: アプリの DB フォルダ（保管庫）の中へは書き出せません（失敗の符号 `target-inside-db`）。DB フォルダの中や、DB フォルダを含むフォルダからは取り込めません（`source-overlaps-db`）。アプリの画面の書き出し・取り込みも同じです。
 - **書き出せなかった画像**: ファイルが無い・読めない画像は飛ばし、`dicom_io_status` の `skipped` に数を返します。

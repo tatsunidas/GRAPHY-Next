@@ -18,6 +18,12 @@ const SECRETS = /SECRET-DRIVE|PID-7788|YAMADA|0b6f4a52/;
 const NAMES = ["export_dicom_studies", "import_dicom_folder", "dicom_io_status", "dicom_io_cancel"];
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
 
+const PROFILES = [
+  { name: "basic", options: [] },
+  { name: "retainUIDs", options: ["RetainUIDs"] },
+  { name: "research", options: ["RetainPatientCharacteristics", "CleanDescriptors"] },
+  { name: "cleanPixel", options: ["CleanPixelData"] },
+];
 const exportStatus = (state, processed = 10) => ({ jobId: BACKEND_JOB, state, total: 10, processed, ...DIRTY });
 const importStatus = (state, o = {}) => ({ jobId: BACKEND_JOB, state, total: 5, processed: 4, imported: 3, skipped: 1, failed: 0, error: DIRTY.error, result: state === "DONE" || state === "CANCELLED" ? { studyInstanceUids: [UID], errors: [DIRTY.error] } : null, ...o });
 
@@ -32,12 +38,13 @@ function setup(o = {}) {
     pickImportDirectory: async () => { log.picked.push("import"); return o.folder === undefined ? FOLDER : o.folder; },
     backend: async (method, path, opt) => {
       log.calls.push({ method, path, body: opt?.body });
+      if (path === "/api/anonymizer/profiles") return o.profiles ?? { status: 200, json: PROFILES };
       if (path === `/api/studies/${UID}/series`) return o.series ?? { status: 200, json: [{ seriesInstanceUid: SERIES, seriesDescription: "x" }] };
-      if (method === "POST" && /\/jobs$/.test(path)) return o.submit ?? { status: 200, json: path.includes("export") ? exportStatus("QUEUED", 0) : importStatus("QUEUED", { total: -1, processed: 0, imported: 0, skipped: 0 }) };
+      if (method === "POST" && /jobs$/.test(path)) return o.submit ?? { status: 200, json: /export|folder-jobs/.test(path) ? exportStatus("QUEUED", 0) : importStatus("QUEUED", { total: -1, processed: 0, imported: 0, skipped: 0 }) };
       if (path.endsWith("/cancel")) return o.cancelReply ?? { status: 200, json: exportStatus("RUNNING") };
       const next = polls.length > 1 ? polls.shift() : polls[0];
       if (next instanceof Error) throw next;
-      return next ?? { status: 200, json: path.includes("export") ? exportStatus("DONE") : importStatus("DONE") };
+      return next ?? { status: 200, json: /export|folder-jobs/.test(path) ? exportStatus("DONE") : importStatus("DONE") };
     },
     otherBusy: o.otherBusy,
     audit: (r) => log.audit.push(r),
@@ -235,4 +242,107 @@ test("tools: 射影は決めた項目だけ（場所・出力の名前・エラ�
   assert.doesNotMatch(JSON.stringify(r), SECRETS);
   assert.ok(!("count" in JSON.parse(JSON.stringify(buildRecord({ outcome: "ok" })))), "件数の無い記録には出さない");
   assert.equal(buildRecord({ count: "PID-7788" }).count, undefined);
+});
+
+// ---- 匿名化しての書き出し（export_anonymized_dicom）----
+const anonReq = (profile = "retainUIDs", zip = false) => ({ studyUids: [UID], profile, zip });
+const anonTool = (args, prefs) => T.buildRequest("export_anonymized_dicom", args, prefs);
+
+test("匿名化の書き出し: プロファイルの中身は backend の一覧から引く。置き換え値は固定。確認に限界と UID の注意が出る", async () => {
+  const { x, log } = setup();
+  const r = await x.run("ioAnonExport", { client: "test-client" }, anonReq("retainUIDs", true));
+  assert.equal(r.data.state, "awaiting-user");
+  const job = await done(x, r);
+  assert.equal(job.state, "done");
+  assert.deepEqual(posts(log), [{ method: "POST", path: "/api/anonymizer/folder-jobs", body: { studyUids: [UID], options: ["RetainUIDs"], replacePatientName: "ANON", replacePatientId: "ANON", zip: true, destination: FOLDER } }]);
+  const { opt, t } = log.asked[0];
+  assert.match(opt.detail, /焼き込まれた文字（氏名など）は消えません/);
+  assert.match(opt.detail, /PDF などの文書は含めません/);
+  assert.match(opt.detail, /完全な匿名化は保証できません/);
+  assert.match(opt.detail, /UID は元のままです/);
+  assert.match(opt.detail, /元のデータは消しません/);
+  assert.equal(opt.defaultId, 1);
+  assert.ok(t.timeoutMs > 0);
+  assert.deepEqual(log.audit, [{ event: "dicom-anon-export", client: "test-client", outcome: "done", count: 10, includePhi: false }]);
+  assert.doesNotMatch(JSON.stringify([job, log.audit]), SECRETS);
+  assert.doesNotMatch(JSON.stringify(job), /匿名化済み/);
+  // basic では UID の注意は出ない
+  const b = setup();
+  await done(b.x, await b.x.run("ioAnonExport", { client: "c" }, anonReq("basic")));
+  assert.doesNotMatch(b.log.asked[0].opt.detail, /UID は元のままです/);
+  assert.deepEqual(posts(b.log)[0].body.options, []);
+});
+
+test("匿名化の書き出し: 3 つ以外のプロファイル・取れない一覧・一覧に無い名前・マスクが要る設定は unknown-profile で、確認も出さない", async () => {
+  for (const [profile, o] of [
+    ["cleanPixel", {}],
+    ["other", {}],
+    ["basic", { profiles: { status: 500, json: null } }],
+    ["basic", { profiles: { status: 200, json: [{ name: "retainUIDs", options: [] }] } }],
+    ["research", { profiles: { status: 200, json: [{ name: "research", options: ["CleanPixelData"] }] } }],
+  ]) {
+    const { x, log } = setup(o);
+    const job = await done(x, await x.run("ioAnonExport", { client: "c" }, anonReq(profile)));
+    assert.deepEqual([job.state, job.error], ["failed", "unknown-profile"], profile);
+    assert.equal(log.asked.length, 0);
+    assert.equal(posts(log).length, 0);
+  }
+});
+
+test("匿名化の書き出し: 断る・フォルダを選ばない・検査が無いなら投入しない。失敗は固定の符号だけ。中止もできる", async () => {
+  for (const [o, state, error] of [[{ answers: [1] }, "declined"], [{ folder: null }, "declined"], [{ missing: true }, "failed", "study-not-found"]]) {
+    const { x, log } = setup(o);
+    const job = await done(x, await x.run("ioAnonExport", { client: "c" }, anonReq()));
+    assert.deepEqual([job.state, job.error], [state, error]);
+    assert.equal(posts(log).length, 0);
+  }
+  for (const [o, error] of [
+    [{ submit: { status: 409, json: null } }, "no-instances"],
+    [{ submit: { status: 400, json: { error: "inside-db-folder" } } }, "target-inside-db"],
+    [{ polls: [{ status: 200, json: exportStatus("FAILED", 2) }] }, "anon-export-failed"],
+  ]) {
+    const { x, log } = setup(o);
+    const job = await done(x, await x.run("ioAnonExport", { client: "c" }, anonReq()));
+    assert.deepEqual([job.state, job.error], ["failed", error]);
+    assert.equal(log.audit[0].count, 0);
+    assert.doesNotMatch(JSON.stringify([job, log.audit]), SECRETS);
+  }
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { x, log } = setup({ polls: [{ status: 200, json: exportStatus("RUNNING", 3) }, { status: 200, json: exportStatus("CANCELLED", 3) }], sleep: () => gate });
+  const r = await x.run("ioAnonExport", { client: "c" }, anonReq());
+  for (let i = 0; i < 50 && x.status(r.data.jobId).data.state !== "running"; i++) await flush();
+  const c = await x.run("ioCancel", { client: "c" }, { jobId: r.data.jobId });
+  assert.equal(c.ok, true);
+  release();
+  const job = await done(x, r);
+  assert.equal(job.state, "cancelled");
+  assert.ok(log.calls.some((k) => k.method === "POST" && k.path.endsWith("/cancel")));
+  assert.equal(log.audit[0].count, 0);
+});
+
+test("tools(匿名化): 許可オフでは出ない。引数は studies・profile・zip だけで、profile は 3 つ。結果に出力先が出ない", () => {
+  const off = { ...defaults(), includePhi: true, allowAnalysis: true, allowViewerControl: true, allowViewerEdit: true, allowViewerCapture: true, allowPacsQuery: true };
+  const on = { ...defaults(), allowDbTransfer: true };
+  const P = createProjector({ includePhi: false });
+  const handle = P.ref("study", UID);
+  assert.ok(!T.listTools(off).some((t) => t.name === "export_anonymized_dicom"));
+  assert.ok(T.listTools(on).some((t) => t.name === "export_anonymized_dicom"));
+  assert.deepEqual(anonTool({ studies: [handle], profile: "basic" }, { projector: P, prefs: off }), { error: "transfer-disabled" });
+  const ctx = { projector: P, prefs: on };
+  assert.deepEqual(anonTool({ studies: [handle], profile: "research", zip: true }, ctx), { main: { kind: "ioAnonExport", studyUids: [UID], profile: "research", zip: true } });
+  for (const profile of ["cleanPixel", "other", "", undefined]) assert.ok(anonTool({ studies: [handle], profile }, ctx).error, String(profile));
+  for (const k of ["options", "replacePatientName", "replacePatientId", "randomSeed", "customReplacements", "manualRetainTags", "burnIn", "destination", "path", "folder"]) {
+    assert.deepEqual(anonTool({ studies: [handle], profile: "basic", [k]: "x" }, ctx), { error: `unknown-arg:${k}` }, k);
+  }
+  assert.equal(anonTool({ studies: [], profile: "basic" }, ctx).error, "bad-arg:studies");
+  assert.equal(anonTool({ studies: Array(21).fill(handle), profile: "basic" }, ctx).error, "bad-arg:studies");
+  assert.equal(anonTool({ studies: [UID], profile: "basic" }, ctx).error, "unknown-handle:studies");
+  assert.equal(anonTool({ studies: [handle] }, ctx).error, "missing-arg:profile");
+  const dirty = { jobId: `dio_${"1".repeat(32)}`, kind: "anonExport", state: "done", ...DIRTY, destination: FOLDER, processed: 3, total: 3, skipped: 0, profile: "basic" };
+  const out = T.projectResult("export_anonymized_dicom", dirty, P);
+  assert.deepEqual(Object.keys(out).sort(), ["jobId", "kind", "processed", "skipped", "state", "total"]);
+  assert.equal(out.kind, "anonExport");
+  assert.doesNotMatch(JSON.stringify(out), SECRETS);
+  assert.equal(T.checkBackendCall("POST", "/api/anonymizer/folder-jobs").ok, false);
 });
