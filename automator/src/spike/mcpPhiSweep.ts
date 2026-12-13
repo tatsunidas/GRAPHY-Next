@@ -170,6 +170,7 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
     await call("dicom_io_cancel", { jobId });
   };
   await finishIo("export_dicom_studies", { studies: [study] });
+  await finishIo("export_anonymized_dicom", { studies: [study], profile: "basic" });
   await finishIo("import_dicom_folder", {});
   const dests = (await call("list_dicom_destinations")).json as { destinations: { destination: string }[] };
   await call("get_dicom_node_status");

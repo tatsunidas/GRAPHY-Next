@@ -129,6 +129,12 @@ public class AnonymizeService {
         });
     }
 
+    /** 検査単位で匿名化して {@code sink} へ渡す（standalone のジョブ用。出力の置き場はジョブ側が決める）。 */
+    @Transactional(readOnly = true)
+    public Result anonymizeStudies(List<String> studyUids, AnonymizeConfig cfg, boolean burnIn, Sink sink) {
+        return run(studyUids, cfg, burnIn, sink);
+    }
+
     /**
      * 匿名化済みの 1 インスタンスを受け取る先。{@code tsuid} は出力に使う転送構文
      * （焼き込みで伸長したら非圧縮になっている）。

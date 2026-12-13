@@ -51,6 +51,7 @@ const str = (description, max = 128) => ({ type: "string", description, maxLengt
 const int = (description, min = 0, max = 1_000_000_000) => ({ type: "integer", description, minimum: min, maximum: max });
 const num = (description, min, max) => ({ type: "number", description, minimum: min, maximum: max });
 const oneOf = (description, values) => ({ type: "string", description, enum: values, maxLength: 32 });
+const ANON_MAX_STUDIES = 20;
 const HANDLE = "（list/search の結果に出た値をそのまま渡す）";
 const CONTROL_NOTE = "操作の対象は、利用者が今 2D ビューアで選んでいるタイル。元に戻せる（undo_viewer_action）。2D ビューアが開いていなければ no-viewer。";
 const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいるタイル。実行のたびに、アプリが利用者に確認する（拒否されると declined）。2D ビューアが開いていなければ no-viewer。";
@@ -489,6 +490,20 @@ const TOOLS = [
     ),
   },
   {
+    name: "export_anonymized_dicom",
+    effect: "transfer",
+    via: "main",
+    description: `検査（全シリーズ）を匿名化して、フォルダ（zip=true なら ZIP 1 つ）へ書き出すことを依頼する。${HANDLE}profile は basic（既定の匿名化）・retainUIDs（UID を保つ。同じ DB へ取り込むと原本を上書きする）・research（研究用。年齢・性別などを残す）のどれか。個別のオプション、置き換える名前や ID は指定できない（患者名・ID は ANON に置き換わる）。**画素に焼き込まれた文字は消えず、PDF などの文書は含まれず、完全な匿名化は保証されない**（出力できた、という事実だけを返す）。書き出し先は利用者がアプリの画面で選び、実行も利用者が許可する（場所と出力の名前は返さない）。元のデータは変えない。検査は 1〜${ANON_MAX_STUDIES} 件。すぐ jobId が返る。状況は dicom_io_status、中止は dicom_io_cancel。`,
+    inputSchema: obj(
+      {
+        studies: { type: "array", description: "書き出す検査の札", minItems: 1, maxItems: ANON_MAX_STUDIES, items: { type: "string", maxLength: 80 } },
+        profile: oneOf("匿名化の設定", ["basic", "retainUIDs", "research"]),
+        zip: { type: "boolean", description: "ZIP にまとめる（既定 false）" },
+      },
+      ["studies", "profile"],
+    ),
+  },
+  {
     name: "import_dicom_folder",
     effect: "transfer",
     via: "main",
@@ -499,14 +514,14 @@ const TOOLS = [
     name: "dicom_io_status",
     effect: "transfer",
     via: "main",
-    description: "export_dicom_studies・import_dicom_folder の状況。state は awaiting-user（利用者の操作待ち）・running・done・cancelled・declined（利用者が取り消した・答えなかった）・failed。total（総数。数え終わるまで無い）と processed、skipped（書き出しは、ファイルが無い・読めないので書き出さなかった数）。取り込みは imported・failed と、終わった後に studies（取り込んだ検査の札）。アプリで別の書き出し・取り込みが動いている間は、running のまま順番を待つ。数秒の間をあけて聞く。",
+    description: "export_dicom_studies・export_anonymized_dicom・import_dicom_folder の状況。state は awaiting-user（利用者の操作待ち）・running・done・cancelled・declined（利用者が取り消した・答えなかった）・failed。total（総数。数え終わるまで無い）と processed、skipped（書き出しは、ファイルが無い・読めないので書き出さなかった数）。取り込みは imported・failed と、終わった後に studies（取り込んだ検査の札）。アプリで別の書き出し・取り込みが動いている間は、running のまま順番を待つ。数秒の間をあけて聞く。",
     inputSchema: obj({ jobId: str("ジョブ ID", 64) }, ["jobId"]),
   },
   {
     name: "dicom_io_cancel",
     effect: "transfer",
     via: "main",
-    description: "export_dicom_studies・import_dicom_folder のジョブを中止する。書き出しは書きかけの出力を消し、取り込みは取り込み済みの分を残す。止まったことは dicom_io_status で確かめる（利用者の操作待ちの間は、利用者が画面を閉じた後に cancelled になる）。",
+    description: "export_dicom_studies・export_anonymized_dicom・import_dicom_folder のジョブを中止する。書き出しは書きかけの出力を消し、取り込みは取り込み済みの分を残す。止まったことは dicom_io_status で確かめる（利用者の操作待ちの間は、利用者が画面を閉じた後に cancelled になる）。",
     inputSchema: obj({ jobId: str("ジョブ ID", 64) }, ["jobId"]),
   },
   {
@@ -789,6 +804,11 @@ function buildRequest(name, args, { projector, prefs }) {
       if (uids.some((u) => !u)) return { error: "unknown-handle:studies" };
       return { main: { kind: "ioExport", studyUids: [...new Set(uids)], zip: a.zip === true, includeViewer: a.includeViewer === true } };
     }
+    if (name === "export_anonymized_dicom") {
+      const uids = a.studies.map((h) => uid("study", h));
+      if (uids.some((u) => !u)) return { error: "unknown-handle:studies" };
+      return { main: { kind: "ioAnonExport", studyUids: [...new Set(uids)], profile: a.profile, zip: a.zip === true } };
+    }
     if (name === "import_dicom_folder") return { main: { kind: "ioImport" } };
     if (name === "dicom_io_status" || name === "dicom_io_cancel") {
       return IO_JOB_ID_RE.test(a.jobId) ? { main: { kind: name === "dicom_io_status" ? "ioStatus" : "ioCancel", jobId: a.jobId } } : { error: "bad-arg:jobId" };
@@ -985,7 +1005,7 @@ function projectTransfer(d, P) {
 
 /** DICOM の書き出し・取り込みの状況は、項目を 1 つずつ組み直す（場所・出力の名前・エラーの本文は、付いて来ても出ない）。 */
 function projectDicomIo(d, P) {
-  const out = { jobId: d.jobId, kind: d.kind === "export" ? "export" : "import", state: d.state };
+  const out = { jobId: d.jobId, kind: d.kind === "export" || d.kind === "anonExport" ? d.kind : "import", state: d.state };
   if (typeof d.error === "string" && /^[a-z0-9-]{1,32}$/.test(d.error)) out.error = d.error;
   for (const k of ["total", "processed", "imported", "skipped", "failed"]) if (d[k] !== undefined) out[k] = count(d[k]);
   if (Array.isArray(d.studyUids)) out.studies = d.studyUids.map((u) => P.ref("study", u)).filter(Boolean);
@@ -1109,6 +1129,7 @@ function projectResult(name, data, projector) {
       out = projectTransfer(data, P);
       break;
     case "export_dicom_studies":
+    case "export_anonymized_dicom":
     case "import_dicom_folder":
     case "dicom_io_status":
     case "dicom_io_cancel":
