@@ -460,6 +460,47 @@ const REAL = {
   radiomics_status: { jobId: "r-1", state: "DONE", error: "failed reading /data/YAMADA^TARO/a.dcm", result: { label: 1, rows: [{ family: "firstorder", feature: "Mean", ibsi: "Q4LE", value: 1.5, notes: [] }], provenance: { settingsSha256: "ab" }, settingsProperties: "INT_binCount=32\n" } },
 };
 
+// ---- 施設の資料（get_facility_resources）----
+const FACILITY_REAL = {
+  state: "ok", error: null, errorPath: null, lastReadAt: 1, rev: 3, source: "setting",
+  config: {
+    title: "放射線科", updatedAt: "2026-11-18", contact: "mailto:rad-info@example.org",
+    groups: [
+      { id: "contacts", title: "連絡先", items: [{ id: "duty", type: "card", title: "当直", url: null, note: "平日夜間", body: "内線 1234" }], groups: [] },
+      { id: "protocols", title: "プロトコル", items: [], groups: [{ id: "mri", title: "MRI", items: [{ id: "head", type: "link", title: "頭部", url: "https://intra.example.org/head", note: null, body: null, secret: "x" }], groups: [] }] },
+    ],
+  },
+};
+
+test("get_facility_resources: 引数なしで /api/facility/config だけを読み、許可リストにある（読み取り・確認なし）", () => {
+  const tool = T.TOOLS.find((t) => t.name === "get_facility_resources");
+  assert.equal(tool.effect, "read");
+  assert.equal(T.validateArgs(tool.inputSchema, {}), null);
+  assert.equal(T.validateArgs(tool.inputSchema, { x: 1 }), "unknown-arg:x"); // 負例
+  const r = T.buildRequest("get_facility_resources", {}, { projector: createProjector({ includePhi: false }), prefs: {} });
+  assert.deepEqual([r.method, r.path], ["GET", "/api/facility/config"]);
+  assert.equal(T.checkBackendCall("GET", "/api/facility/config").ok, true);
+  assert.equal(T.checkBackendCall("POST", "/api/facility/config").ok, false); // 負例: 読み取り以外は通さない
+});
+
+test("get_facility_resources: 入れ子のグループを path に平らにし、許可した項目だけ返す。未設定・誤りは空と state", () => {
+  const P = createProjector({ includePhi: false });
+  const out = T.projectResult("get_facility_resources", FACILITY_REAL, P);
+  assert.equal(out.state, "ok");
+  assert.equal(out.items.length, 2);
+  assert.deepEqual(out.items[1].path, ["プロトコル", "MRI"]);
+  assert.equal(out.items[1].url, "https://intra.example.org/head");
+  assert.equal(out.contact, "mailto:rad-info@example.org");
+  assert.equal(JSON.stringify(out).includes('"secret"'), false); // 許可していないキーは落とす
+  assert.deepEqual(T.projectResult("get_facility_resources", null, P), { state: "missing", items: [] });
+  assert.deepEqual(T.projectResult("get_facility_resources", { state: "error", config: null }, P), { state: "error", items: [] });
+  // 上限: 500 項目で切って truncated
+  const many = { state: "ok", config: { title: null, updatedAt: null, contact: null, groups: [{ id: "g", title: "G", groups: [], items: Array.from({ length: 700 }, (_, i) => ({ id: `i${i}`, type: "link", title: "t", url: "https://a.example.org/", note: null, body: null })) }] } };
+  const cut = T.projectResult("get_facility_resources", many, P);
+  assert.equal(cut.items.length, 500);
+  assert.equal(cut.truncated, true);
+});
+
 test("tools: 残りのツール（実データの形）— 患者情報オンでは出て、オフでは 0 件。先に患者を観測していなくても漏れない", () => {
   const VALUES = [...PHI_VALUES, SU, SE, SOP, FOR, "YAMADA"];
   const run = (includePhi, observe) => {

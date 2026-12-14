@@ -153,6 +153,7 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
   const inst = (await call("list_instances", { study, series: ct.series })).json as { instance: string }[];
   await call("get_tags", { instance: inst[0].instance });
   await call("list_compute_jobs");
+  await call("get_facility_resources");
   // DICOM の書き出し（確認とフォルダ選択は main の差し替えが答える）→ その出力を取り込む（同じ UID の上書き）
   const finishIo = async (tool: string, args: Record<string, unknown>) => {
     const r = await call(tool, args);
