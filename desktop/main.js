@@ -3327,6 +3327,35 @@ ipcMain.handle("graphy:save-file", async (e, payload) => {
   }
 });
 
+// 画像のシリーズ書き出し: 選んだ場所の下に新しい子フォルダを作り、1 枚ずつ書く（純ロジックは exportFolder.js）。
+// 書けるのは、このトークンの子フォルダの中だけ。窓を閉じたら未終了のものは中止扱い（書いた分を消す）。
+const exportFolder = require("./exportFolder");
+const exportFolders = exportFolder.create();
+const exportFolderWatched = new Set();
+ipcMain.handle("graphy:export-folder-begin", async (e, payload) => {
+  const baseName = payload && payload.baseName;
+  if (!exportFolder.isValidBaseName(baseName)) return { ok: false, reason: "invalid-name" };
+  const win = BrowserWindow.fromWebContents(e.sender) || BrowserWindow.getFocusedWindow();
+  const result = await dialog.showOpenDialog(win, { title: "出力先フォルダを選択", properties: ["openDirectory", "createDirectory"] });
+  if (result.canceled || result.filePaths.length === 0) return { ok: false, reason: "canceled" };
+  const owner = e.sender.id;
+  const r = exportFolders.begin({ parentDir: result.filePaths[0], baseName, owner });
+  if (r.ok && !exportFolderWatched.has(owner)) {
+    exportFolderWatched.add(owner);
+    e.sender.once("destroyed", () => {
+      exportFolderWatched.delete(owner);
+      exportFolders.abortOwner(owner);
+    });
+  }
+  return r;
+});
+ipcMain.handle("graphy:export-folder-write", (_e, payload) =>
+  exportFolders.write({ token: payload && payload.token, name: payload && payload.name, bytes: payload && payload.bytes }),
+);
+ipcMain.handle("graphy:export-folder-end", (_e, payload) =>
+  exportFolders.end({ token: payload && payload.token, action: payload && payload.action }),
+);
+
 // プラグイン向け host.renderPdf。HTML → PDF（表示しない窓・JS 無し・外部通信は全部止める）。保存は別（graphy:save-file）。
 // 受け取るのは検証済みの小さな要求だけで、ここで新しい権限は生まれない（書き出しも通信もしない）。
 const renderPdfOnce = pdfRender.create({ BrowserWindow, session });
