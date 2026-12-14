@@ -458,7 +458,7 @@ export interface XaPresentationState {
  *
  * @throws HttpError 422 なら ffmpeg が無い（環境の問題）。呼び出し側はその旨を案内する。
  */
-export const encodeXaMp4 = async (zip: Uint8Array, fps: number): Promise<Uint8Array> => {
+export const encodeFramesMp4 = async (zip: Uint8Array, fps: number): Promise<Uint8Array> => {
   const res = await fetch(`${apiBase()}/api/angio/mp4?fps=${encodeURIComponent(String(fps))}`, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },

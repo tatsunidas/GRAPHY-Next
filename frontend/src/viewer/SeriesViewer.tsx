@@ -32,7 +32,7 @@ import { prewarmXaDataset, readXaCineSource, resolveXaFps, type XaCineSource, fr
 import { readVoiWindow } from "./viewportRead";
 import type { XaExportWindow } from "./xaFrameExport";
 import { downloadBytes, exportFramesAsZip } from "./xaFrameExport";
-import { encodeXaMp4 } from "../api";
+import { encodeFramesMp4 } from "../api";
 import { needsLogTransform } from "./dsa";
 import {
   alignDsaOnEdges,
@@ -992,7 +992,7 @@ export function SeriesViewer({
     exportFramesAsZip(ids, exportWindow(), "f", (done) => setExportDone(done))
       .then((zip) => {
         if (!zip) throw new Error("no frames");
-        return encodeXaMp4(zip, exportFps());
+        return encodeFramesMp4(zip, exportFps());
       })
       .then((mp4) => downloadBytes(mp4, `${seriesLabel || "xa"}.mp4`, "video/mp4"))
       .catch((e: unknown) => {

@@ -22,6 +22,7 @@
  *      物があると phase-blocked・患者情報 0 件（includePhi オフで phaseLabel なし、オンであり）。
  * 実アプリでは作れない（未達として数える）: 全時相を保持できない大きさ（保持しない設定。体積の下限が大きすぎる。単体試験で確認）。
  */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
@@ -298,6 +299,81 @@ async function main(): Promise<void> {
     const all = off.text + r2.text + g1.text + r3.text + r4.text;
     check(!/PH-FOURDVR|PHANTOM|FOURDVR|4D VR/i.test(all), "結果に患者情報を含まない");
     await v3d.screenshot({ path: path.join(OUT, "final-4d.png") });
+
+    console.log("\n[10] 全時相 1 周の MP4 書き出し");
+    const ffmpeg = process.env.GRAPHY_FFMPEG;
+    if (!ffmpeg || !fs.existsSync(ffmpeg)) {
+      pending.push("MP4 書き出し: 環境変数 GRAPHY_FFMPEG（ffmpeg の実行ファイル）が無いので、実アプリでの書き出しは走らせていない。");
+    } else {
+      const mp4Path = path.join(OUT, "phases.mp4");
+      const cancelPath = path.join(OUT, "canceled.mp4");
+      for (const f of [mp4Path, cancelPath]) fs.rmSync(f, { force: true });
+      await d.app.evaluate(({ dialog }, p0) => {
+        (globalThis as unknown as { __savePath: string }).__savePath = p0;
+        (dialog as unknown as { showSaveDialog: unknown }).showSaveDialog = async () => ({ canceled: false, filePath: (globalThis as unknown as { __savePath: string }).__savePath });
+      }, mp4Path);
+      const setSave = (p0: string) => d.app.evaluate((_e, p1) => { (globalThis as unknown as { __savePath: string }).__savePath = p1; }, p0);
+      // 真値: 各時相を手で出し、3D の描画領域をその場で撮る（動画とは別の経路）。
+      const rect = (await v3d.evaluate(`(function(){ var b = null, a = 0; document.querySelectorAll("canvas").forEach(function(c){ var r = c.getBoundingClientRect(); if (r.width * r.height > a) { a = r.width * r.height; b = { x: r.x, y: r.y, width: r.width, height: r.height }; } }); return b; })()`)) as { x: number; y: number; width: number; height: number };
+      const area = async (png: Buffer): Promise<number> =>
+        v3d.evaluate(`(async function(){ var bin = atob(${JSON.stringify(png.toString("base64"))}); var u8 = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); var bmp = await createImageBitmap(new Blob([u8], { type: "image/png" })); var c = document.createElement("canvas"); c.width = bmp.width; c.height = bmp.height; var g = c.getContext("2d"); g.drawImage(bmp, 0, 0); var x0 = Math.round(bmp.width * 0.2), y0 = Math.round(bmp.height * 0.2), w = Math.round(bmp.width * 0.6), h = Math.round(bmp.height * 0.6); var dd = g.getImageData(x0, y0, w, h).data, n = 0; for (var k = 0; k < dd.length; k += 4) if (dd[k] > 60) n++; return n / (w * h); })()`) as Promise<number>;
+      await v3d.getByTestId("viewer3d-mode-vr").click();
+      await call("reset_3d_cuts").catch(() => undefined);
+      await dbg(v3d, "applyViewer3dCamera({ direction: [0, 1, 0], up: [0, 0, 1], focalPoint: [63, 63, 34], projection: 'parallel', parallelScaleMm: 45 })");
+      await v3d.waitForTimeout(600);
+      const refAreas: number[] = [];
+      for (let t = 0; t < 4; t++) {
+        while ((await pos(v3d)).index < t) { await v3d.getByTestId("viewer3d-phase-next").click(); await waitPos(v3d, (await pos(v3d)).index + 1).catch(() => undefined); }
+        while ((await pos(v3d)).index > t) { await v3d.getByTestId("viewer3d-phase-prev").click(); await waitPos(v3d, (await pos(v3d)).index - 1).catch(() => undefined); }
+        await v3d.waitForTimeout(500);
+        const png = await v3d.screenshot({ clip: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } });
+        if (t === 1) fs.writeFileSync(path.join(OUT, "ref-phase1.png"), png);
+        refAreas.push(await area(png));
+      }
+      console.log(`  真値（手で出して撮った面積の割合）: ${refAreas.map((x) => x.toFixed(4)).join(", ")}`);
+      check(refAreas.every((x, i) => i === 0 || x > refAreas[i - 1]) && refAreas[0] > 0, "（前提）各時相の撮影で、球の面積が時相とともに増える", refAreas);
+
+      // 書き出しの前の状態（途中の時相 2 から始める）
+      while ((await pos(v3d)).index > 1) { await v3d.getByTestId("viewer3d-phase-prev").click(); await waitPos(v3d, (await pos(v3d)).index - 1).catch(() => undefined); }
+      await v3d.waitForTimeout(400);
+      const before = { idx: (await pos(v3d)).index, cam: await dbg<{ focalPoint: number[]; parallelScale: number }>(v3d, "getViewer3dState()"), win: (await dbg<{ window: { center: number; width: number } }>(v3d, "getLut3d()")).window };
+      check(await v3d.getByTestId("viewer3d-phase-export").isEnabled(), "書き出しボタンが押せる");
+      await setSave(mp4Path);
+      await v3d.getByTestId("viewer3d-phase-export").click();
+      const t0 = Date.now();
+      for (let i = 0; i < 600 && !fs.existsSync(mp4Path); i++) await new Promise((r) => setTimeout(r, 100));
+      await v3d.waitForTimeout(800);
+      console.log(`  書き出しの所要時間（ms）: ${Date.now() - t0}`);
+      check(fs.existsSync(mp4Path) && fs.statSync(mp4Path).size > 1000, "MP4 が保存された", fs.existsSync(mp4Path) ? fs.statSync(mp4Path).size : "無い");
+      const framesDir = path.join(OUT, "mp4-frames");
+      fs.rmSync(framesDir, { recursive: true, force: true });
+      fs.mkdirSync(framesDir, { recursive: true });
+      execFileSync(ffmpeg, ["-v", "error", "-i", mp4Path, "-vsync", "0", path.join(framesDir, "%03d.png")]);
+      const frames = fs.readdirSync(framesDir).filter((f) => f.endsWith(".png")).sort();
+      check(frames.length === 4, "動画のコマ数＝時相数（4）", frames.length);
+      const vAreas: number[] = [];
+      for (const f of frames) vAreas.push(await area(fs.readFileSync(path.join(framesDir, f))));
+      console.log(`  動画の各コマの面積の割合: ${vAreas.map((x) => x.toFixed(4)).join(", ")}`);
+      check(vAreas.length === 4 && vAreas.every((x, i) => i === 0 || x > vAreas[i - 1]), "動画のコマは、時相とともに球が大きくなる（先頭の時相から 1 周している）", vAreas);
+      check(vAreas.length === 4 && vAreas.every((x, i) => Math.abs(x - refAreas[i]) <= 0.1 * refAreas[i]), "各コマの面積が、別経路で撮った真値と ±10% 以内で一致", { vAreas, refAreas });
+      const after = { idx: (await pos(v3d)).index, cam: await dbg<{ focalPoint: number[]; parallelScale: number }>(v3d, "getViewer3dState()"), win: (await dbg<{ window: { center: number; width: number } }>(v3d, "getLut3d()")).window };
+      check(after.idx === before.idx && JSON.stringify(after.cam.focalPoint) === JSON.stringify(before.cam.focalPoint) && after.cam.parallelScale === before.cam.parallelScale && after.win.width === before.win.width && after.win.center === before.win.center, "書き出しの後、時相・視点・窓が書き出し前と同じ", { before, after });
+      check((await v3d.getByTestId("viewer3d-phase-export-progress").count()) === 0, "進捗の表示は閉じている");
+
+      // 中止
+      await setSave(cancelPath);
+      const canceled = (await v3d.evaluate(`new Promise(function(res){ var btn = document.querySelector('[data-testid="viewer3d-phase-export"]'); var mo = new MutationObserver(function(){ var c = document.querySelector('[data-testid="viewer3d-phase-export-cancel"]'); if (c) { mo.disconnect(); c.click(); res(true); } }); mo.observe(document.body, { childList: true, subtree: true }); btn.click(); setTimeout(function(){ mo.disconnect(); res(false); }, 20000); })`)) as boolean;
+      check(canceled, "書き出し中に［中止］を押せた");
+      await v3d.waitForTimeout(2500);
+      check(!fs.existsSync(cancelPath), "中止ではファイルが書かれない");
+      check((await pos(v3d)).index === before.idx && (await v3d.getByTestId("viewer3d-phase-export-progress").count()) === 0, "中止の後、元の時相に戻り、進捗は閉じている", await pos(v3d));
+      await v3d.screenshot({ path: path.join(OUT, "after-cancel.png") });
+
+      // 画素から作った物があると押せない
+      const cl2 = await dbg<string | null>(v3d, "addViewer3dCenterline([[40, 63, 34], [60, 63, 34], [80, 63, 34]])");
+      await v3d.waitForTimeout(500);
+      check(!!cl2 && (await v3d.getByTestId("viewer3d-phase-export").isDisabled()), "画素から作った物があると、書き出しは押せない");
+    }
     await closeWindows(d);
 
     // ───────── 7: 格子が違う時相 ─────────

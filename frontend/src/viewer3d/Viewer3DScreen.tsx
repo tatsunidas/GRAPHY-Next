@@ -94,7 +94,8 @@ import { SmoothingDialog } from "./SmoothingDialog";
 import { SlabPanel } from "./SlabPanel";
 import { RepresentationStateDialog } from "./RepresentationStateDialog";
 import { ViewInfoOverlay } from "./ViewInfoOverlay";
-import { fetchLutData } from "../api";
+import { encodeFramesMp4, fetchLutData } from "../api";
+import { downloadBytes } from "../viewer/xaFrameExport";
 import { createVolumeCut, cutVolumeByRoi, useVolumeCutState, Viewer3DVolumeCutPanel, volumeCuttable } from "./Viewer3DVolumeCutPanel";
 import type { VolumeCutController } from "./volumeCutController";
 import { isBoneOp } from "./volumeCutSet";
@@ -1646,7 +1647,25 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           onSetRotate={onSetRotate}
         />
       )}
-      {phase === "ready" && phaseDir && <Viewer3DPhaseBar director={phaseDir} sources={phaseSources} defaultFps={phaseFps} />}
+      {phase === "ready" && phaseDir && <Viewer3DPhaseBar
+          director={phaseDir}
+          sources={phaseSources}
+          defaultFps={phaseFps}
+          movie={{
+            capture: async () => (await viewRef.current?.captureFrame({ maxLongSide: 2048 })) ?? null,
+            encode: encodeFramesMp4,
+            save: async (mp4) => {
+              const d = desktop();
+              if (d?.saveFile) {
+                const r = await d.saveFile({ defaultName: "3d-phases.mp4", bytes: mp4, filters: [{ name: "MP4", extensions: ["mp4"] }] });
+                return { ok: r.ok };
+              }
+              downloadBytes(mp4, "3d-phases.mp4", "video/mp4");
+              return { ok: true };
+            },
+            block: pathTraceOn ? t("viewer3d.phase.export.pathTrace") : null,
+          }}
+        />}
       {phase === "ready" && !phaseDir && phaseUnavailable && phaseSources.length >= 2 && (
         <div data-testid="viewer3d-phase-unavailable" style={{ padding: "3px 12px", background: "#101418", borderBottom: "1px solid #23292f", color: "#9aa4b2", fontSize: 12 }}>
           {t(`viewer3d.phase.unavailable.${phaseUnavailable}`)}

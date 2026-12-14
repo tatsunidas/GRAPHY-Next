@@ -2,18 +2,63 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { emitToast } from "../viewer/toast";
+import { exportPhaseMovie } from "./phaseMovieExport";
 import { useI18n } from "../i18n/i18n";
 import type { PhaseBlockers, PhaseDirector, PhaseFailure } from "./phaseDirector";
 import type { PhaseSource } from "./phaseVolumes";
 
 /** 3D 窓の時相の操作（前後・スライダー・再生）。画素から作った物があるときは、破棄の同意を取ってから変える。 */
-export function Viewer3DPhaseBar({ director, sources, defaultFps }: { director: PhaseDirector; sources: PhaseSource[]; defaultFps: number }) {
+/** 動画書き出しの口。`block` があるときは書き出せない（理由の文言）。 */
+export interface PhaseMovieHost {
+  capture: () => Promise<Uint8Array | null>;
+  encode: (zip: Uint8Array, fps: number) => Promise<Uint8Array>;
+  save: (mp4: Uint8Array) => Promise<{ ok: boolean }>;
+  block: string | null;
+}
+
+export function Viewer3DPhaseBar({ director, sources, defaultFps, movie }: { director: PhaseDirector; sources: PhaseSource[]; defaultFps: number; movie?: PhaseMovieHost }) {
   const { t } = useI18n();
   const st = useSyncExternalStore(director.subscribe, director.getState);
   const [fps, setFps] = useState(defaultFps);
   const [pending, setPending] = useState<{ index: number; blockers: PhaseBlockers } | null>(null);
   const [fail, setFail] = useState<PhaseFailure | null>(null);
+  const [rec, setRec] = useState<{ done: number; total: number } | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  // 画素から作った物（面・ROI・中心線など）の増減は director には通知されないので、押せるかどうかを時々読み直す。
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((n) => n + 1), 400);
+    return () => window.clearInterval(id);
+  }, []);
+  // 押した瞬間にも確かめる（表示が古くても、物がある状態では書き出さない）。
+
+  const runExport = async () => {
+    if (!movie || rec) return;
+    if (movie.block || director.blockersTotal() > 0) return;
+    void director.preload();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    setFail(null);
+    setPending(null);
+    setRec({ done: 0, total: director.getState().count });
+    const r = await exportPhaseMovie({
+      director,
+      fps,
+      capture: movie.capture,
+      encode: movie.encode,
+      save: movie.save,
+      onProgress: (done, total) => setRec({ done, total }),
+      signal: ac.signal,
+    });
+    abortRef.current = null;
+    setRec(null);
+    if (r.ok) emitToast(t("viewer3d.phase.export.done"));
+    else if (r.reason === "needs-ffmpeg") emitToast(t("viewer3d.phase.export.needsFfmpeg"));
+    else if (r.reason !== "canceled") emitToast(t("viewer3d.phase.export.failed"));
+  };
+  const exportBlock = !movie ? null : movie.block ?? (director.blockersTotal() > 0 ? t("viewer3d.phase.export.derived") : null);
 
   const go = async (index: number, discard = false) => {
     void director.preload(); // 最初の操作で先読みを始める（開いただけでは読まない）
@@ -84,6 +129,25 @@ export function Viewer3DPhaseBar({ director, sources, defaultFps }: { director: 
           style={{ width: 48 }}
         />
       </label>
+      {movie && (
+        <button
+          style={{ ...btn, opacity: exportBlock ? 0.5 : 1 }}
+          data-testid="viewer3d-phase-export"
+          title={exportBlock ?? t("viewer3d.phase.export.title")}
+          disabled={!!exportBlock || !!rec || st.busy}
+          onClick={() => void runExport()}
+        >
+          🎞 {t("viewer3d.phase.export")}
+        </button>
+      )}
+      {rec && (
+        <div data-testid="viewer3d-phase-export-progress" data-done={rec.done} data-total={rec.total} style={{ position: "fixed", inset: 0, zIndex: 50, background: "rgba(0,0,0,0.35)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <div style={{ background: "#101418", border: "1px solid #2f3942", borderRadius: 6, padding: "14px 20px", color: "#e6eaee", textAlign: "center" }}>
+            <div style={{ marginBottom: 8 }}>{t("viewer3d.phase.export.progress", { n: rec.done, total: rec.total })}</div>
+            <button style={btn} data-testid="viewer3d-phase-export-cancel" onClick={() => abortRef.current?.abort()}>{t("viewer3d.phase.export.cancel")}</button>
+          </div>
+        </div>
+      )}
       {st.preloading && <span data-testid="viewer3d-phase-loading" style={{ color: "#9aa4b2" }}>{t("viewer3d.phase.loading", { n: st.loaded, total: st.count })}</span>}
       {st.busy && !st.preloading && <span style={{ color: "#9aa4b2" }}>{t("viewer3d.phase.switching")}</span>}
       {fail && (
