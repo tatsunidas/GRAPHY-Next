@@ -36,6 +36,8 @@ export interface VolumeCutCommandDeps {
   mode: string;
   /** 平滑化の状態（get_3d_state に載せる）。 */
   smoothing?: () => { sigmaMm: number; computing: boolean } | null;
+  /** 時相の切替の状態（get_3d_state に載せる）。時相が無い（1 時相・使えない）ときは null。 */
+  phase?: () => { index: number; count: number; held: boolean; label?: string } | null;
   /** 内視鏡の姿勢と、断面の欄を出しているか（get_endoscopy_state）。内視鏡でないときは null。 */
   endo?: () => { pose: EndoPose; playing: boolean; sections: boolean } | null;
   /** 内視鏡の位置と向きを変える口（set_endoscopy_view）。内視鏡でないときは null。 */
@@ -45,6 +47,8 @@ export interface VolumeCutCommandDeps {
 export interface VolumeCutCommand {
   kind: string;
   params?: unknown;
+  /** 患者情報を返す設定のとき。時相の名前（シリーズ名など）はこのときだけ返す。 */
+  includeLabels?: boolean;
 }
 
 function state(c: VolumeCutController, extra: Record<string, unknown> = {}) {
@@ -60,6 +64,7 @@ export async function executeVolumeCutCommand(
   if (!controller || !geom) return { ok: false, error: "no-volume" };
   if (cmd.kind === "get3dState") {
     const sm = deps.smoothing?.() ?? null;
+    const ph = deps.phase?.() ?? null;
     return {
       ok: true,
       data: state(controller, {
@@ -67,6 +72,7 @@ export async function executeVolumeCutCommand(
         boundsMm: boundsMm(geom),
         busy: controller.getState().progress !== null,
         ...(sm ? { smoothingSigmaMm: sm.sigmaMm, smoothingComputing: sm.computing } : {}),
+        ...(ph ? { phase: ph.index, phaseCount: ph.count, phaseHeld: ph.held, ...(cmd.includeLabels === true && ph.label ? { phaseLabel: ph.label } : {}) } : {}),
       }),
     };
   }

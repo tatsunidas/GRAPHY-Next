@@ -246,6 +246,7 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
   await call("apply_3d_preset", { id: "none" });
   await call("set_3d_smoothing", { sigmaMm: 0 });
   await call("set_3d_render_mode", { mode: "vr" });
+  await call("set_3d_phase", { index: 0 });
   await call("create_3d_threshold_surface", { threshold: 0 });
   await call("simplify_3d_surface", { objectId: "mesh-1" });
   await call("remove_3d_threshold_surface", { objectId: "mesh-1" });

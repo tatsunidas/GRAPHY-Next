@@ -1311,6 +1311,33 @@ export function commitEndoPathAsCenterline(name?: string): string | null {
   return addCenterlineObject(cl, { name: name ?? "Manual path" });
 }
 
+/** 画素から作った物の数。時相を変えると中身が合わなくなる（シーンの物体・計測・内視鏡の経路と実行中の内視鏡）。 */
+export function voxelDerivedCounts(): { objects: number; measurements: number; endoPath: boolean; endoscopy: boolean } {
+  return {
+    objects: getSceneObjects().length,
+    measurements: getMeasurements().length,
+    endoPath: getEndoPath().length > 0,
+    endoscopy: endo !== null,
+  };
+}
+
+/** 画素から作った物をすべて捨てる（元に戻せない。履歴も消す）。時相を変える前に、利用者の同意を得てから呼ぶ。 */
+export function discardVoxelDerived(): void {
+  stopEndoscopy();
+  for (const o of getSceneObjects().slice()) {
+    cancelClipRecompute(o.id);
+    const d = dataById.get(o.id);
+    if (d) disposeData(d);
+    dataById.delete(o.id);
+    removeSceneObject(o.id);
+  }
+  centerlineSourceId.clear();
+  for (const m of getMeasurements().slice()) removeMeasurement(m.id);
+  clearEndoPath();
+  clearUndo();
+  render();
+}
+
 /** カメラ fit 用: 全オブジェクトの有無。 */
 export function hasSceneObjects(): boolean {
   return getSceneObjects().length > 0;

@@ -213,6 +213,20 @@ test("3D のレンダリングモード: mode の語だけを返し、それ以�
   assert.deepEqual(await c.run3d("a", { kind: "set3dRenderMode", params: { mode: "surface" } }), { ok: false, error: "no-viewer" });
 });
 
+test("3D の時相: index・count・previousIndex の整数だけを返し、失敗の符号は許可リストに丸める", async () => {
+  let answer = { ok: true, data: { index: 2, count: 4, previousIndex: 0, label: "YAMADA" } };
+  const c = createViewerControl({ relay: async () => answer });
+  assert.deepEqual(await c.run3d("a", { kind: "set3dPhase", params: { index: 2 } }), { ok: true, control: { index: 2, count: 4, previousIndex: 0 } });
+  answer = { ok: true, data: { index: -1, count: 1.5, previousIndex: "0" } };
+  assert.deepEqual(await c.run3d("a", { kind: "set3dPhase", params: { index: 2 } }), { ok: true, control: {} });
+  for (const e of ["phase-blocked", "phase-unavailable", "grid-mismatch", "busy", "failed"]) {
+    answer = { ok: false, error: e };
+    assert.deepEqual(await c.run3d("a", { kind: "set3dPhase", params: { index: 1 } }), { ok: false, error: e });
+  }
+  answer = { ok: false, error: "phase-secret YAMADA" };
+  assert.deepEqual(await c.run3d("a", { kind: "set3dPhase", params: { index: 1 } }), { ok: false, error: "viewer-failed" });
+});
+
 test("3D のしきい値サーフェス: id・数値・真偽だけを返し、失敗の符号は許可リストに丸める", async () => {
   let answer = { ok: true, data: { objectId: "mesh-3", triangles: 1234, areaMm2: 56.5, closed: false, name: "Surface 300 HU", patientName: "YAMADA^TARO" } };
   const sent = [];

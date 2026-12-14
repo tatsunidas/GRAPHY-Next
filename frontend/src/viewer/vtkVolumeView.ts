@@ -282,6 +282,11 @@ export interface VtkVolumeView {
    */
   rescaleValues(ratio: number): { droppedLut: boolean };
   /**
+   * 同じ格子のまま、画素の配列だけを別の時相のものに入れ替える。窓・プリセット・利用者の LUT・不透明度・向きは保つ
+   * （値の空間は変わらない。換算する `rescaleValues` と違い、LUT を外さない）。値域だけ取り直す。
+   */
+  replaceScalars(values: ArrayLike<number>): void;
+  /**
    * 平滑化（表示だけ）。σ（mm）でガウス平滑化したコピーを作り、VR・MIP・MINIP の入力にだけ使う。
    * 元の `imageData` の画素・切り取り・計測は変わらない。0 で元に戻す。値が不正なら false。
    * 計算は非同期（`getSmoothing().computing`）。メモリが足りなければ `unavailable` を立てて適用しない。
@@ -1511,6 +1516,26 @@ export function createVtkVolumeView(
       render();
       notifyState();
       return { droppedLut };
+    },
+    replaceScalars(values) {
+      const sc = imageData.getPointData().getScalars();
+      sc.setData(values as Float32Array);
+      sc.modified();
+      imageData.modified();
+      range = scalarRangeOf(imageData);
+      const rspan2 = range[1] - range[0] || 1;
+      wlManip.setHorizontalListener(range[0], range[1], rspan2 / 500, () => center, (v: number) => applyWL(v, width));
+      wlManip.setVerticalListener(1, rspan2 * 2, rspan2 / 500, () => width, (v: number) => applyWL(center, v));
+      if (userLut) rebuildUser();
+      else {
+        rebuildColor();
+        rebuildOpacity();
+      }
+      applyCinematic();
+      ortho.setWindowLevel(center, width);
+      refreshSmoothing();
+      render();
+      notifyState();
     },
     setSmoothing(sigmaMm) {
       if (!isValidSigmaMm(sigmaMm)) return false;
