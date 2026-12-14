@@ -1,0 +1,180 @@
+// @vitest-environment jsdom
+/*
+ * 画像の書き出し窓の DOM 煙テスト: 既定のまま書き出せる（画面のまま・PNG）／無効にする規則／JPEG 品質の既定 90／保存の取り消し。
+ * canvas・保存は偽物。
+ */
+import { act, createElement, type ComponentProps } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { I18nProvider } from "../i18n/i18n";
+import { ImageExportDialog } from "./ImageExportDialog";
+import type { CaptureOptions, TileSnapshot } from "../viewer/screenCaptureCompose";
+import type { PixelSource, RasterCodec } from "../viewer/imageExport";
+
+vi.mock("../viewer/tileCapture", async (orig) => ({ ...(await orig<typeof import("../viewer/tileCapture")>()), cropDataUrl: vi.fn(async (u: string) => `${u}#crop`) }));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement;
+let root: Root;
+const save = vi.fn();
+const onSaved = vi.fn();
+const onClose = vi.fn();
+const onChoice = vi.fn();
+const q = <T extends Element>(id: string) => document.querySelector(`[data-testid="${id}"]`) as T | null;
+const PNG_BYTES = "\x89PNG-fake";
+const pngUrl = `data:image/png;base64,${btoa(PNG_BYTES)}`;
+
+const codec: RasterCodec = {
+  encodeRaster: vi.fn(async (r, mime, qual) => Uint8Array.from([r.width, r.height, mime === "image/png" ? 1 : 2, Math.round(qual * 100)])),
+  dataUrlToJpeg: vi.fn(async () => Uint8Array.from([0xff, 0xd8])),
+  dataUrlToRgb: vi.fn(async () => ({ data: new Uint8Array(3), width: 1, height: 1, channels: 3 as const })),
+};
+const source: PixelSource = { kind: "gray", values: Float32Array.from([-160, 240]), width: 2, height: 1, unit: "HU", window: { center: 40, width: 400 }, invert: false, lut: null, pixelSpacing: null };
+const readSource = vi.fn(async () => source);
+
+function fakeSnapshot(over: Partial<TileSnapshot> = {}): TileSnapshot {
+  const render = vi.fn(async (_o: CaptureOptions) => pngUrl);
+  return { available: { roi: true, text: true, orient: true, colorbar: false }, roiCount: 2, pixelSpacing: null, render, ...over };
+}
+type Props = ComponentProps<typeof ImageExportDialog>;
+async function open(over: Partial<Props> = {}, snapshot = fakeSnapshot()) {
+  await act(async () => {
+    root.render(createElement(I18nProvider, null, createElement(ImageExportDialog, {
+      snapshot, meta: { modality: "CT", seriesNumber: 3, instanceNumber: 7 }, blocks: { pixels: null, values: null }, readSource, cropRect: { x: 1, y: 2, w: 3, h: 4 },
+      save, onSaved, onClose, onChoice, codec, ...over,
+    })));
+  });
+  return snapshot;
+}
+const click = async (id: string) => { await act(async () => { q<HTMLElement>(id)!.click(); }); };
+const dis = (id: string) => q<HTMLInputElement>(id)!.disabled;
+
+beforeEach(() => {
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  for (const m of [save, onSaved, onClose, onChoice, readSource]) m.mockClear();
+  save.mockReset().mockResolvedValue({ ok: true });
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+describe("ImageExportDialog", () => {
+  it("既定のまま書き出すと、プレビューと同じ PNG を、患者情報のないファイル名で渡す", async () => {
+    const snap = await open();
+    expect(q<HTMLImageElement>("image-export-preview")!.getAttribute("src")).toBe(pngUrl);
+    // 四隅の文字は既定オフ・ROI と方位は入る
+    expect(snap.render).toHaveBeenLastCalledWith({ roi: true, text: false, orient: true, colorbar: false });
+    expect(q<HTMLInputElement>("image-export-content-screen")!.checked).toBe(true);
+    expect(q<HTMLInputElement>("image-export-format-png")!.checked).toBe(true);
+    expect(q("image-export-filename")!.textContent).toBe("GRAPHY_CT_S3_I0007.png");
+    expect(q("image-export-text-warn")).toBeNull();
+    expect(readSource).not.toHaveBeenCalled();
+    await click("image-export-save");
+    expect(save).toHaveBeenCalledTimes(1);
+    const [bytes, name, format] = save.mock.calls[0];
+    expect(String.fromCharCode(...bytes)).toBe(PNG_BYTES);
+    expect([name, format]).toEqual(["GRAPHY_CT_S3_I0007.png", "png"]);
+    expect(onChoice).toHaveBeenCalledTimes(1);
+    expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it("JPEG の品質の既定は 90。PNG のあいだは動かせず、JPEG にすると動かせる。保存は拡張子 jpg", async () => {
+    await open();
+    expect(q<HTMLInputElement>("image-export-quality")!.value).toBe("90");
+    expect(dis("image-export-quality")).toBe(true);
+    await click("image-export-format-jpeg");
+    expect(dis("image-export-quality")).toBe(false);
+    expect(q("image-export-filename")!.textContent).toBe("GRAPHY_CT_S3_I0007.jpg");
+    expect(q("image-export-lossy-note")).not.toBeNull();
+    await click("image-export-save");
+    expect(codec.dataUrlToJpeg).toHaveBeenLastCalledWith(pngUrl, 0.9);
+    expect(save.mock.calls[0][2]).toBe("jpeg");
+  });
+
+  it("無効にする規則: 画面のままは倍率が無効／原寸は要素が無効で倍率が有効／数値のままは PNG・JPEG・倍率が無効", async () => {
+    await open();
+    expect(dis("image-export-scale")).toBe(true);
+    expect(dis("image-export-opt-roi")).toBe(false);
+    expect(dis("image-export-opt-colorbar")).toBe(true); // 画面にカラーバーが無い
+    await click("image-export-content-pixels");
+    expect(readSource).toHaveBeenCalledTimes(1);
+    expect(dis("image-export-scale")).toBe(false);
+    expect(dis("image-export-opt-roi")).toBe(true);
+    expect(dis("image-export-crop")).toBe(true);
+    await click("image-export-content-values");
+    expect(dis("image-export-format-png")).toBe(true);
+    expect(dis("image-export-format-jpeg")).toBe(true);
+    expect(q<HTMLInputElement>("image-export-format-tiff")!.checked).toBe(true);
+    expect(dis("image-export-scale")).toBe(true);
+    expect(readSource).toHaveBeenCalledTimes(1); // 読み直さない
+  });
+
+  it("重ね合わせ中・カラーで選べない内容は、無効のまま（押しても画面のまま）", async () => {
+    await open({ blocks: { pixels: "overlay", values: "color" } });
+    expect(dis("image-export-content-pixels")).toBe(true);
+    expect(dis("image-export-content-values")).toBe(true);
+    expect(q<HTMLInputElement>("image-export-content-screen")!.checked).toBe(true);
+    expect(document.body.textContent).toContain("not available with an overlay");
+  });
+
+  it("原寸・倍率 2 の PNG を書き出す（符号器に 2 倍の大きさ）", async () => {
+    await open();
+    await click("image-export-content-pixels");
+    await act(async () => {
+      const el = q<HTMLSelectElement>("image-export-scale")!;
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(el, "2");
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(q("image-export-preview")).not.toBeNull();
+    await click("image-export-save");
+    expect(Array.from(save.mock.calls[0][0])).toEqual([4, 2, 1, 90]);
+    expect(save.mock.calls[0][1]).toBe("GRAPHY_CT_S3_I0007.png");
+  });
+
+  it("数値のまま: 32-bit float の TIFF（tif）として書き出す", async () => {
+    await open();
+    await click("image-export-content-values");
+    expect(q("image-export-filename")!.textContent).toBe("GRAPHY_CT_S3_I0007.tif");
+    await click("image-export-save");
+    const bytes = save.mock.calls[0][0] as Uint8Array;
+    expect(String.fromCharCode(bytes[0], bytes[1])).toBe("II");
+    expect(save.mock.calls[0][2]).toBe("tiff");
+  });
+
+  it("四隅の文字を入れると警告し、その選択で作り直す。ROI の切り出しは切り出した画像を渡す", async () => {
+    const snap = await open();
+    await click("image-export-opt-text");
+    expect(q("image-export-text-warn")).not.toBeNull();
+    expect(snap.render).toHaveBeenLastCalledWith({ roi: true, text: true, orient: true, colorbar: false });
+    await click("image-export-crop");
+    expect(q<HTMLImageElement>("image-export-preview")!.getAttribute("src")).toBe(`${pngUrl}#crop`);
+  });
+
+  it("保存を取り消しても窓は閉じず、成功扱いにならない。失敗は表示して再試行できる", async () => {
+    save.mockResolvedValueOnce({ ok: false, canceled: true });
+    await open();
+    await click("image-export-save");
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(q("image-export-error")).toBeNull();
+    save.mockResolvedValueOnce({ ok: false, error: "disk" });
+    await click("image-export-save");
+    expect(q("image-export-error")!.textContent).toContain("disk");
+    await click("image-export-save");
+    expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it("前回の選択（initial）を引き継ぐ。ただし選べない内容は画面のままに戻る", async () => {
+    await open({ initial: { content: "pixels", format: "jpeg", quality: 60 }, blocks: { pixels: "synthetic", values: null } });
+    expect(q<HTMLInputElement>("image-export-content-screen")!.checked).toBe(true);
+    expect(q<HTMLInputElement>("image-export-quality")!.value).toBe("60");
+  });
+
+  it("閉じる", async () => {
+    await open();
+    await click("image-export-cancel");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
