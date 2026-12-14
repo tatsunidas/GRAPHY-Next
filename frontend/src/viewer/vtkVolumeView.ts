@@ -287,6 +287,12 @@ export interface VtkVolumeView {
    */
   replaceScalars(values: ArrayLike<number>): void;
   /**
+   * いまの 3D の描画を PNG にする（動画の 1 コマ）。描画の直後に同じタスクで canvas を読む（vtk の captureImages）ので、
+   * `preserveDrawingBuffer` は要らない。長辺が `maxLongSide` を超えるときは縮める。取れなければ null。
+   * 写るのは vtk の canvas だけ（文字・患者情報は DOM なので入らない）。パストレースの別 canvas は写らない。
+   */
+  captureFrame(opts?: { maxLongSide?: number }): Promise<Uint8Array | null>;
+  /**
    * 平滑化（表示だけ）。σ（mm）でガウス平滑化したコピーを作り、VR・MIP・MINIP の入力にだけ使う。
    * 元の `imageData` の画素・切り取り・計測は変わらない。0 で元に戻す。値が不正なら false。
    * 計算は非同期（`getSmoothing().computing`）。メモリが足りなければ `unavailable` を立てて適用しない。
@@ -1516,6 +1522,24 @@ export function createVtkVolumeView(
       render();
       notifyState();
       return { droppedLut };
+    },
+    async captureFrame(opts) {
+      try {
+        const size: number[] | undefined = openGLRw()?.getSize?.();
+        const long = size ? Math.max(size[0], size[1]) : 0;
+        const scale = opts?.maxLongSide && long > opts.maxLongSide ? opts.maxLongSide / long : 1;
+        const pending = (renderWindow as Any).captureImages("image/png", scale !== 1 ? { scale } : {}) as Promise<string>[];
+        renderWindow.render();
+        const url = await pending[0];
+        const m = /^data:image\/png;base64,(.+)$/.exec(url ?? "");
+        if (!m) return null;
+        const bin = atob(m[1]);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      } catch {
+        return null;
+      }
     },
     replaceScalars(values) {
       const sc = imageData.getPointData().getScalars();

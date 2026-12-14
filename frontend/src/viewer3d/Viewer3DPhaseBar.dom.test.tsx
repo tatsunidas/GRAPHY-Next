@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { I18nProvider } from "../i18n/i18n";
 import { PhaseDirector, type PhaseBlockers } from "./phaseDirector";
 import type { PhaseSource } from "./phaseVolumes";
-import { Viewer3DPhaseBar } from "./Viewer3DPhaseBar";
+import { Viewer3DPhaseBar, type PhaseMovieHost } from "./Viewer3DPhaseBar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -19,7 +19,7 @@ let applied: number[];
 let blockers: PhaseBlockers;
 let discarded: number;
 
-function mount(hold = true) {
+function mount(hold = true, movie?: PhaseMovieHost) {
   const dir = new PhaseDirector({
     sources, startIndex: 0, hold,
     ensure: async (i) => `v${i}`,
@@ -31,7 +31,7 @@ function mount(hold = true) {
     discard: () => discarded++,
   });
   dir.setStartVolume("v0");
-  act(() => root.render(<I18nProvider><Viewer3DPhaseBar director={dir} sources={sources} defaultFps={10} /></I18nProvider>));
+  act(() => root.render(<I18nProvider><Viewer3DPhaseBar director={dir} sources={sources} defaultFps={10} movie={movie} /></I18nProvider>));
   return dir;
 }
 const q = (id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
@@ -95,5 +95,52 @@ describe("Viewer3DPhaseBar", () => {
     await flush();
     await flush();
     expect((q("viewer3d-phase-play") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  describe("MP4 書き出し", () => {
+    type H = PhaseMovieHost & { saved: Uint8Array[] };
+    const host = (over: Partial<PhaseMovieHost> = {}): H => {
+      const saved: Uint8Array[] = [];
+      return { saved, capture: async () => Uint8Array.of(1), encode: async () => Uint8Array.of(7), save: async (b: Uint8Array) => { saved.push(b); return { ok: true }; }, block: null, ...over };
+    };
+    it("押すと全時相を撮って保存し、元の時相へ戻る", async () => {
+      const h = host();
+      const dir = mount(true, h);
+      await act(async () => q("viewer3d-phase-next")!.click());
+      await flush();
+      await act(async () => q("viewer3d-phase-export")!.click());
+      await flush();
+      await flush();
+      expect(h.saved.length).toBe(1);
+      expect(dir.getState().index).toBe(1);
+      expect(q("viewer3d-phase-export-progress")).toBeNull();
+    });
+    it("書き出し中は進捗が出て、［中止］で保存されず元の時相に戻る", async () => {
+      let release: (() => void) | undefined;
+      const h = host({ capture: () => new Promise((r) => { release = () => r(Uint8Array.of(1)); }) });
+      const dir = mount(true, h);
+      await act(async () => q("viewer3d-phase-export")!.click());
+      await flush();
+      expect(q("viewer3d-phase-export-progress")).not.toBeNull();
+      expect(q("viewer3d-phase-export-progress")!.textContent).toMatch(/\d+ \/ 3/);
+      expect(q("viewer3d-phase-export-progress")!.textContent).not.toMatch(/[{}]/);
+      await act(async () => q("viewer3d-phase-export-cancel")!.click());
+      await act(async () => release?.());
+      await flush();
+      await flush();
+      expect(h.saved.length).toBe(0);
+      expect(dir.getState().index).toBe(0);
+      expect(q("viewer3d-phase-export-progress")).toBeNull();
+    });
+    it("画素から作った物があるときは押せない", async () => {
+      blockers = { total: 1, objects: 1, measurements: 0, endo: false, bone: false };
+      mount(true, host());
+      expect((q("viewer3d-phase-export") as HTMLButtonElement).disabled).toBe(true);
+    });
+    it("block（パストレース中など）があるときは押せず、理由が title に出る", async () => {
+      mount(true, host({ block: "no" }));
+      expect((q("viewer3d-phase-export") as HTMLButtonElement).disabled).toBe(true);
+      expect(q("viewer3d-phase-export")!.title).toBe("no");
+    });
   });
 });
