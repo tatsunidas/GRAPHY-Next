@@ -24,6 +24,7 @@ const ALLOWED = [
   ["GET", /^\/api\/studies\/[0-9.]{1,64}\/series\/[0-9.]{1,64}\/layout$/],
   ["GET", /^\/api\/studies\/[0-9.]{1,64}\/series\/[0-9.]{1,64}\/instances$/],
   ["GET", /^\/api\/instances\/[0-9.]{1,64}\/tags$/],
+  ["GET", /^\/api\/facility\/config$/],
   ["GET", /^\/api\/compute\/jobs$/],
   ["GET", /^\/api\/compute\/jobs\/[A-Za-z0-9_-]{1,64}$/],
   ["POST", /^\/api\/radiomics\/features\/jobs$/],
@@ -107,6 +108,12 @@ const TOOLS = [
   { name: "list_instances", effect: "read", description: `シリーズの画像（インスタンス）一覧。${HANDLE}`, inputSchema: obj({ study: str("検査の札", 80), series: str("シリーズの札", 80) }, ["study", "series"]) },
   { name: "get_tags", effect: "read", description: `画像の DICOM タグ（撮像条件など）。患者情報のタグは設定がオンのときだけ。${HANDLE}`, inputSchema: obj({ instance: str("画像の札", 80) }, ["instance"]) },
   { name: "list_compute_jobs", effect: "read", description: "計算ジョブの一覧と状態。", inputSchema: obj({}) },
+  {
+    name: "get_facility_resources",
+    effect: "read",
+    description: "施設が用意した資料（リンク集・参照カード）の一覧。項目ごとに、親グループの並び・題名・メモ・本文・URL を返す。資料は施設の設定ファイルの内容そのもので、リンク先のページは読まない。未設定なら state: missing。質問への答えは、この一覧にあるものだけを根拠にする。",
+    inputSchema: obj({}),
+  },
   {
     name: "get_viewer_state",
     effect: "read",
@@ -918,6 +925,9 @@ function buildRequest(name, args, { projector, prefs }) {
     case "list_compute_jobs":
       req = { method: "GET", path: "/api/compute/jobs" };
       break;
+    case "get_facility_resources":
+      req = { method: "GET", path: "/api/facility/config" };
+      break;
     case "radiomics_submit": {
       const s = uid("study", a.study);
       const src = uid("series", a.sourceSeries);
@@ -1156,6 +1166,28 @@ function projectDicom(name, d) {
   return { destination: d.destination, result: d.result === "success" ? "success" : "failed" };
 }
 
+const FACILITY_MAX_ITEMS = 500;
+const facilityStr = (v) => (typeof v === "string" ? v.slice(0, 4000) : null);
+
+/** 施設の資料。許可した項目だけを平らにして返す（グループの入れ子は path にする）。患者の識別値は入らない前提（設定画面に明記）。 */
+function projectFacility(d) {
+  const cfg = d && d.state === "ok" ? d.config : null;
+  if (!cfg || !Array.isArray(cfg.groups)) return { state: d && d.state === "error" ? "error" : "missing", items: [] };
+  const items = [];
+  const walk = (groups, path) => {
+    for (const g of Array.isArray(groups) ? groups : []) {
+      const here = [...path, facilityStr(g && g.title) ?? ""];
+      for (const it of Array.isArray(g && g.items) ? g.items : []) {
+        if (items.length >= FACILITY_MAX_ITEMS) return;
+        items.push({ path: here, id: facilityStr(it.id), type: it.type === "card" ? "card" : "link", title: facilityStr(it.title), note: facilityStr(it.note), body: facilityStr(it.body), url: facilityStr(it.url) });
+      }
+      walk(g && g.groups, here);
+    }
+  };
+  walk(cfg.groups, []);
+  return { state: "ok", title: facilityStr(cfg.title), updatedAt: facilityStr(cfg.updatedAt), contact: facilityStr(cfg.contact), items, truncated: items.length >= FACILITY_MAX_ITEMS };
+}
+
 function projectResult(name, data, projector) {
   const P = projector;
   let out;
@@ -1165,6 +1197,9 @@ function projectResult(name, data, projector) {
       break;
     case "list_albums":
       out = (Array.isArray(data) ? data : []).map((d) => P.album(d));
+      break;
+    case "get_facility_resources":
+      out = projectFacility(data);
       break;
     case "list_album_studies":
       out = { studies: (Array.isArray(data) ? data : []).map((u) => P.ref("study", u)).filter(Boolean) };

@@ -7,6 +7,11 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { useFacilityConfig } from "../mainscreen/useFacilityConfig";
+import { sanitizeFacilityConfig } from "../mainscreen/resourcePanelView";
+import { answerFacility } from "./facilityAnswer";
+import { facilityChunks } from "./facilityDocs";
+import { FacilityAnswerCards, toUiFacilityAnswer } from "./FacilityAnswerCards";
 import { desktop, type AiChatMessage, type AiResolveResult } from "../desktopBridge";
 import { useI18n } from "../i18n/i18n";
 import { MarkdownPreviewBoundary } from "../report/MarkdownEditor";
@@ -90,6 +95,8 @@ export function AssistantScreen() {
   const [skillSuggest, setSkillSuggest] = useState<SkillSuggestion | null>(null);
   const [skillDraft, setSkillDraft] = useState<SkillDraft | null>(null);
   const [robot, setRobot] = useState(false);
+  /** 「施設の資料」モード。モデルを呼ばず、設定の資料から項目を探して出す（既定は製品の使い方）。 */
+  const [facilityMode, setFacilityMode] = useState(false);
   const [pluginToolOpen, setPluginToolOpen] = useState(false);
   const [requestLogOpen, setRequestLogOpen] = useState(false);
   const [pluginTools, setPluginTools] = useState<PluginToolEntry[]>([]);
@@ -101,6 +108,12 @@ export function AssistantScreen() {
   const listRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const abortedRef = useRef(false);
+
+  const facilityRes = useFacilityConfig(true);
+  const facilityConfig = useMemo(() => (facilityRes?.state === "ok" ? sanitizeFacilityConfig(facilityRes.config) : null), [facilityRes]);
+  const facilityChunkList = useMemo(() => facilityChunks(facilityConfig), [facilityConfig]);
+  const facilityAvailable = facilityConfig !== null;
+  const facility = facilityMode && facilityAvailable;
 
   const bridge = desktop();
   const available = !!bridge?.aiChat;
@@ -221,6 +234,14 @@ export function AssistantScreen() {
 
   const send = useCallback(async () => {
     const typed = input.trim();
+    if (facility) {
+      // 施設の資料: モデルを呼ばない。資料の項目を探して、そのまま出す（無ければ「該当なし」）。
+      if (!typed || state.pending !== null) return;
+      const ans = answerFacility(facilityChunkList, typed);
+      dispatch({ type: "localAnswer", text: typed, facility: toUiFacilityAnswer(ans.kind === "hits" ? ans.hits : [], facilityConfig) });
+      setInput("");
+      return;
+    }
     if ((!typed && !attachments.length) || ingesting > 0 || state.pending !== null || !bridge?.aiChat) return;
     // 添付の内容は宛先へ出ていく。この PC の外へ出るときは、会話ごとに最初の 1 回だけ確認する。
     if (attachments.length && resolved?.ok && !resolved.local && !confirmedRef.current) {
@@ -235,7 +256,7 @@ export function AssistantScreen() {
     const hits = searchDocs(DOC_CHUNKS, text, { k: DOCS_K, maxChars: DOCS_MAX_CHARS, minScore: DOCS_MIN_SCORE });
     // 過去の画像は履歴に載せない（会話が長くなるほど本文上限に近づくため）。今回の添付だけ送る。
     const history: AiChatMessage[] = state.messages
-      .filter((m) => !m.error && !m.canceled && m.text)
+      .filter((m) => !m.error && !m.canceled && !m.local && m.text)
       .map((m) => ({ role: m.role, text: m.text }));
     // ツールを送るのは、使える口があり、提供元がツール呼び出しに対応するとき（toolMode:none は案内のみ）。
     const canOperate = !!bridge.assistantViewerCmd && !!resolved?.ok && resolved.toolMode !== "none";
@@ -294,7 +315,7 @@ export function AssistantScreen() {
       flush();
     }
     dispatch({ type: "done", result });
-  }, [input, images, attachments, ingesting, resolved, t, state.pending, state.messages, bridge, locale, sessionId, flush, robot, enabledPluginTools, userSkills, pluginSkills]);
+  }, [facility, facilityChunkList, facilityConfig, input, images, attachments, ingesting, resolved, t, state.pending, state.messages, bridge, locale, sessionId, flush, robot, enabledPluginTools, userSkills, pluginSkills]);
 
   const stop = useCallback(() => {
     abortedRef.current = true;
@@ -410,18 +431,18 @@ export function AssistantScreen() {
 
   const onPaste = (e: ClipboardEvent) => {
     const files = Array.from(e.clipboardData.files);
-    if (files.length) {
+    if (files.length && !facility) {
       e.preventDefault();
       void addFiles(files);
     }
   };
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
-    void addFiles(Array.from(e.dataTransfer.files));
+    if (!facility) void addFiles(Array.from(e.dataTransfer.files));
   };
 
   // 用途が未設定、または鍵が要るのに鍵が無い提供元のときは送れない（送っても main が断る）。
-  const notReady = !available || (resolved !== null && (!resolved.ok || !resolved.hasApiKey));
+  const notReady = !facility && (!available || (resolved !== null && (!resolved.ok || !resolved.hasApiKey)));
   const busy = state.pending !== null;
 
   return (
@@ -431,7 +452,17 @@ export function AssistantScreen() {
         <span style={S.via} data-testid="assistant-via">
           {resolved?.ok ? `${resolved.label} · ${resolved.model}` : ""}
         </span>
-        {robotApi && (
+        {facilityAvailable && (
+          <span role="group" aria-label={t("assistant.facility.mode")}>
+            <button style={{ ...S.linkBtn, fontWeight: facility ? 400 : 700 }} aria-pressed={!facility} onClick={() => setFacilityMode(false)} data-testid="assistant-mode-product">
+              {t("assistant.facility.modeProduct")}
+            </button>
+            <button style={{ ...S.linkBtn, fontWeight: facility ? 700 : 400 }} aria-pressed={facility} onClick={() => { setFacilityMode(true); setRobot(false); }} data-testid="assistant-mode-facility">
+              {t("assistant.facility.modeFacility")}
+            </button>
+          </span>
+        )}
+        {robotApi && !facility && (
           <button style={{ ...S.linkBtn, fontWeight: robot ? 700 : 400 }} onClick={() => setRobot((v) => !v)} aria-pressed={robot} data-testid="assistant-robot-toggle">
             {t("assistant.robot.button")}
           </button>
@@ -474,7 +505,7 @@ export function AssistantScreen() {
             {available ? t("assistant.notConfigured") : t("assistant.noDesktop")}
           </div>
         ) : !state.messages.length ? (
-          <div style={S.hint}>{t("assistant.hint")}</div>
+          <div style={S.hint}>{facility ? t("assistant.facility.hint") : t("assistant.hint")}</div>
         ) : (
           state.messages.map((m) => <Bubble key={m.id} m={m} t={t} onUndo={undoAction} busy={busy} />)
         )}
@@ -617,10 +648,10 @@ export function AssistantScreen() {
           }}
         />
         <div style={S.btnCol}>
-          <button style={S.btn} disabled={notReady || busy} onClick={() => fileRef.current?.click()} data-testid="assistant-attach">
+          <button style={S.btn} disabled={notReady || busy || facility} onClick={() => fileRef.current?.click()} data-testid="assistant-attach">
             {t("assistant.attach")}
           </button>
-          <button style={S.btn} disabled={notReady || busy || capturing} onClick={() => void attachView()} title={t("assistant.viewImage.help")} data-testid="assistant-attach-view">
+          <button style={S.btn} disabled={notReady || busy || capturing || facility} onClick={() => void attachView()} title={t("assistant.viewImage.help")} data-testid="assistant-attach-view">
             {t("assistant.viewImage.button")}
           </button>
           <label style={S.dim} title={t("assistant.viewImage.roiHelp")}>
@@ -632,7 +663,7 @@ export function AssistantScreen() {
           {voice.available ? (
             <button
               style={S.btn}
-              disabled={notReady || busy || voice.phase !== "idle" || voice.readiness.kind !== "ready"}
+              disabled={notReady || busy || facility || voice.phase !== "idle" || voice.readiness.kind !== "ready"}
               onClick={() => void voice.toggle()}
               title={t("assistant.voice.start")}
               aria-label={t("assistant.voice.start")}
@@ -646,7 +677,7 @@ export function AssistantScreen() {
               {t("assistant.stop")}
             </button>
           ) : (
-            <button style={S.btnPrimary} disabled={notReady || ingesting > 0 || (!input.trim() && !attachments.length)} onClick={() => void send()} data-testid="assistant-send">
+            <button style={S.btnPrimary} disabled={notReady || ingesting > 0 || (!input.trim() && (facility || !attachments.length))} onClick={() => void send()} data-testid="assistant-send">
               {t("assistant.send")}
             </button>
           )}
@@ -674,6 +705,8 @@ function Bubble({
         {m.images?.map((im, i) => <img key={i} src={im.url} alt="" style={S.msgImg} />)}
         {mine ? (
           <div style={{ whiteSpace: "pre-wrap" }}>{m.text}</div>
+        ) : m.facility ? (
+          <FacilityAnswerCards a={m.facility} t={t} />
         ) : m.text ? (
           <div className="assistant-md">
             <style>{MD_CSS}</style>
