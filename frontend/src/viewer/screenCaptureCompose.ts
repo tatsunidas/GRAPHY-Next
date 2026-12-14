@@ -22,6 +22,8 @@ export interface TileSnapshot {
   available: CaptureOptions;
   /** 表示中の画像に描かれている ROI・計測の数。 */
   roiCount: number;
+  /** 画像の上に別の描画（Fusion・プラグインの値マップなどの重ね合わせ）が出ている。原寸の画素はこの合成を含まない。 */
+  overlay?: boolean;
   /** DICOM の PixelSpacing（[縦, 横] mm/画素）。書いてよいときだけ。 */
   pixelSpacing: [number, number] | null;
   /** 選択どおりの PNG（dataURL）。作れなければ null。 */
@@ -308,6 +310,7 @@ export function captureTileSnapshot(host: HTMLDivElement, opts: { modality?: str
   return {
     available: { roi: opts.roiCount > 0 && has("roi"), text: has("text"), orient: has("orient"), colorbar: !!colorbar },
     roiCount: opts.roiCount,
+    overlay: layers.some((l) => l.group === "always" && l !== layers[0]),
     pixelSpacing,
     async render(o) {
       const extra = o.colorbar && colorbar ? colorbar.width : 0;

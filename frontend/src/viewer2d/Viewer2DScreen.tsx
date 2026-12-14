@@ -41,7 +41,7 @@ import { OverflowRow } from "../viewer/OverflowRow";
 import { buildSeriesLayout, type SeriesLayout } from "../viewer/seriesLayout";
 import { LutDialog, ColorBar } from "../viewer/LutDialog";
 import { loadLutContext } from "../viewer/lutContext";
-import { eventTarget, getEnabledElement, metaData } from "@cornerstonejs/core";
+import { cache, eventTarget, getEnabledElement, metaData } from "@cornerstonejs/core";
 import { Enums as csToolsEnums, annotation as csAnnotation } from "@cornerstonejs/tools";
 import {
   runViewerCommand,
@@ -106,9 +106,13 @@ import { useAssistantBridge } from "./useAssistantBridge";
 import { useWlPresets } from "./wlPresetStore";
 import { presetLabel } from "./wlPresets";
 import { emitToast, subscribeToast } from "../viewer/toast";
-import { composeTileWithAnnotations, cropDataUrl, cropRect, downscaleDataUrl, roiBoundsFromCanvasPoints, visibleRoiCount } from "../viewer/tileCapture";
+import { composeTileWithAnnotations, cropDataUrl, cropRect, downscaleDataUrl, roiBoundsFromCanvasPoints, visibleRoiCount, type PixelRect } from "../viewer/tileCapture";
 import { askCopyWithRoi, CopyImageAskHost } from "./CopyImageAsk";
 import { SaveScDialog } from "./SaveScDialog";
+import { ImageExportDialog, type ExportSaveResult, type ImageExportMeta } from "./ImageExportDialog";
+import { DEFAULT_SELECTION, exportExtension, nativePixelSpacing, type ExportBlock, type ExportFormat, type ExportSelection, type PixelSource } from "../viewer/imageExport";
+import { readModalitySlice } from "../viewer/pixelCalibration";
+import { downloadBytes } from "../viewer/xaFrameExport";
 import { captureTileSnapshot, type TileSnapshot } from "../viewer/screenCaptureCompose";
 import { PrintDialog, type PrintJob } from "../print/PrintDialog";
 import { loadPrintKeyImages, renderKeyImage } from "../print/printKeyImages";
@@ -351,13 +355,34 @@ function getDropZone(e: React.DragEvent<HTMLElement>): "before" | "after" | "cen
   return "center";
 }
 
+const IMAGE_EXPORT_KEY = "imageExport.last";
+
+/** 前回の選択（患者に依らない項目だけ）を設定ストアに 1 キーで持つ。壊れた値は捨てて既定に戻す。 */
+function serializeLastSelection(s: ExportSelection): string {
+  return JSON.stringify({ content: s.content, format: s.format, quality: s.quality, scale: s.scale, include: s.include });
+}
+function parseLastSelection(raw: string | undefined): Partial<ExportSelection> | null {
+  if (!raw) return null;
+  try {
+    const o = JSON.parse(raw) as Partial<ExportSelection>;
+    const content = ["screen", "pixels", "values"].includes(o.content as string) ? o.content : undefined;
+    const format = ["png", "jpeg", "tiff"].includes(o.format as string) ? o.format : undefined;
+    return { ...DEFAULT_SELECTION, ...(content ? { content } : {}), ...(format ? { format } : {}),
+      quality: Number.isFinite(o.quality) ? o.quality! : DEFAULT_SELECTION.quality,
+      scale: Number.isFinite(o.scale) ? o.scale! : 1,
+      include: { ...DEFAULT_SELECTION.include, ...(o.include ?? {}) } };
+  } catch {
+    return null;
+  }
+}
+
 /** アシスタントへ添える表示画像の長辺（px）。暫定値（実モデルで見直す）。 */
 const ASSISTANT_IMAGE_MAX_EDGE = 1024;
 
 /**
  * 指定タイルの canvas から PNG dataURL を取得する。
- * Cornerstone3D の WebGL canvas に対して toDataURL を試みる。
- * (preserveDrawingBuffer=false の場合は失敗することがある)
+ * Cornerstone3D の canvas の toDataURL。失敗（取れない）なら null。
+ * ドラッグ保存・コピーが使う。書き出し窓は、開いた時点の写し（captureTileSnapshot）を使う。
  */
 function captureTileDataUrl(tileId: string): string | null {
   const el = document.querySelector(`[data-tile-id="${CSS.escape(tileId)}"]`);
@@ -372,16 +397,6 @@ function captureTileDataUrl(tileId: string): string | null {
     console.error("[Capture] toDataURL failed:", err);
     return null;
   }
-}
-
-/** 指定タイルの画像を PNG としてダウンロードする（クリック保存・web フォールバック）。 */
-function captureAndDownload(tileId: string): void {
-  const url = captureTileDataUrl(tileId);
-  if (!url) return;
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `graphy-capture-${Date.now()}.png`;
-  a.click();
 }
 
 /** タイルの Cornerstone の要素（canvas と注釈の `.svg-layer` を持つ）。 */
@@ -1527,6 +1542,8 @@ function TileGrid({
   const [reportTarget, setReportTarget] = useState<Tile | null>(null);
   // SC 保存ダイアログ（開いた時点で撮った画像と参照を持つ）。
   const [saveSc, setSaveSc] = useState<{ tile: Tile; ref: KeyImageRef | null; snapshot: TileSnapshot; request?: SaveScRequest & { onResult: (r: SaveScReply) => void } } | null>(null);
+  // 画像の書き出し窓（開いた時点で撮った画像を持つ）。
+  const [imageExport, setImageExport] = useState<{ tileId: string; snapshot: TileSnapshot; meta: ImageExportMeta; blocks: { pixels: ExportBlock | null; values: ExportBlock | null }; cropRect: PixelRect | null; modality: string | null; initial: Partial<ExportSelection> | null } | null>(null);
   const [maxSectionTarget, setMaxSectionTarget] = useState<Tile | null>(null);
   const [textureTarget, setTextureTarget] = useState<Tile | null>(null);
   const [filterImageTarget, setFilterImageTarget] = useState<Tile | null>(null);
@@ -1886,8 +1903,8 @@ function TileGrid({
     return blocked;
   };
   // SC 保存の対象（選んだタイル）を決めて、いまの見えを撮る。画面の操作と外部 AI クライアントの依頼が共用する。
-  const prepareSaveSc = (): { ok: true; tile: Tile; ref: KeyImageRef | null; snapshot: TileSnapshot } | { ok: false; key: string; reason: string } => {
-    const tid = resolveRoiEditTarget();
+  const prepareSaveSc = (tileId?: string): { ok: true; tile: Tile; ref: KeyImageRef | null; snapshot: TileSnapshot } | { ok: false; key: string; reason: string } => {
+    const tid = tileId ?? resolveRoiEditTarget();
     const tile = patient.tiles.find((tl) => tl.id === tid);
     if (!tid || !tile) return { ok: false, key: "saveSc.pickTile", reason: "no-tile" };
     if (isVirtualTile(tile)) return { ok: false, key: virtualDisabledKey(tile), reason: "sc-virtual" };
@@ -1897,6 +1914,77 @@ function TileGrid({
     const snapshot = snapshotTile(tid, tile.series.modality);
     if (!snapshot) return { ok: false, key: "saveSc.captureFailed", reason: "sc-capture" };
     return { ok: true, tile, ref, snapshot };
+  };
+  // 画像の書き出し窓を開く。対象・撮影は SC 保存と同じ規則。
+  const openImageExport = async (tileId?: string) => {
+    const r = prepareSaveSc(tileId);
+    if (!r.ok) { notify(t(r.key)); return; }
+    const tid = r.tile.id;
+    const element = tileViewportElement(tid);
+    const imageId = (getEnabledElement(element!)?.viewport as unknown as { getCurrentImageId?: () => string } | undefined)?.getCurrentImageId?.() ?? null;
+    const colorImage = imageId ? cache.getImage(imageId)?.color === true : false;
+    // 原寸の画素は、元の格子を持つ画像だけ（重ね合わせの合成・断面の組み直し・厚み合成は画面と別物になる）。
+    const block: ExportBlock | null = !imageId ? "unreadable"
+      : /^graphy-(thickslab|reformat):/.test(imageId) ? "synthetic"
+      : r.snapshot.overlay ? "overlay"
+      : null;
+    const canvas = element?.querySelector("canvas") as HTMLCanvasElement | null;
+    let crop: PixelRect | null = null;
+    const bounds = roiBoundsFromCanvasPoints(selectedRoiCanvasPoints(tid));
+    if (bounds && canvas?.clientWidth && canvas.clientHeight) crop = cropRect(bounds, canvas.clientWidth, canvas.clientHeight, canvas.width / canvas.clientWidth);
+    const instanceNumber = r.ref ? r.tile.instances.find((i) => i.sopInstanceUid === r.ref!.sopInstanceUid)?.instanceNumber ?? null : null;
+    let initial: Partial<ExportSelection> | null = null;
+    try { initial = parseLastSelection((await fetchSettings())[IMAGE_EXPORT_KEY]); } catch { initial = null; }
+    setImageExport({
+      tileId: tid,
+      snapshot: r.snapshot,
+      meta: { modality: r.tile.series.modality, seriesNumber: r.tile.series.seriesNumber, instanceNumber },
+      blocks: { pixels: block, values: block ?? (colorImage ? "color" : null) },
+      cropRect: crop,
+      modality: r.tile.series.modality,
+      initial,
+    });
+  };
+  const readExportSource = async (tid: string, modality: string | null): Promise<PixelSource | null> => {
+    const element = tileViewportElement(tid);
+    const imageId = (getEnabledElement(element!)?.viewport as unknown as { getCurrentImageId?: () => string } | undefined)?.getCurrentImageId?.();
+    if (!imageId) return null;
+    const plane = metaData.get("imagePlaneModule", imageId) as { rowPixelSpacing?: number; columnPixelSpacing?: number } | undefined;
+    const pixelSpacing = nativePixelSpacing(modality, plane?.rowPixelSpacing, plane?.columnPixelSpacing);
+    const img = cache.getImage(imageId);
+    if (img?.color) {
+      const px = img.getPixelData() as ArrayLike<number>;
+      const w = img.columns, h = img.rows;
+      const comps = Math.round(px.length / (w * h));
+      const rgb = new Uint8Array(w * h * 3);
+      for (let i = 0; i < w * h; i++) { rgb[i * 3] = px[i * comps]; rgb[i * 3 + 1] = px[i * comps + 1]; rgb[i * 3 + 2] = px[i * comps + 2]; }
+      return { kind: "rgb", rgb, width: w, height: h, pixelSpacing };
+    }
+    const slice = await readModalitySlice(imageId);
+    if (!slice) return null;
+    const vs = queryViewerCommand(tid, (c) => c.getViewState());
+    const lut = vs?.colormap ? queryViewerCommand(tid, (c) => c.getLutData()) : null;
+    return {
+      kind: "gray",
+      values: slice.values,
+      width: slice.width,
+      height: slice.height,
+      unit: slice.unit,
+      window: vs && vs.windowWidth > 0 ? { center: vs.windowCenter, width: vs.windowWidth } : null,
+      invert: vs?.invert ?? false,
+      lut: lut ?? null,
+      pixelSpacing,
+    };
+  };
+  const saveExportedImage = async (bytes: Uint8Array, name: string, format: ExportFormat): Promise<ExportSaveResult> => {
+    const d = desktop();
+    if (d?.saveFile) {
+      const ext = exportExtension(format);
+      const r = await d.saveFile({ defaultName: name, bytes, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+      return r.ok ? { ok: true } : r;
+    }
+    downloadBytes(bytes, name, format === "png" ? "image/png" : format === "jpeg" ? "image/jpeg" : "image/tiff");
+    return { ok: true };
   };
   const [printJob, setPrintJob] = useState<PrintJob | null>(null);
   // 印刷の対象（画面の割り付け。単独表示中はその 1 枚）を、いまの見えのまま撮る。
@@ -3026,6 +3114,7 @@ function TileGrid({
         if (r.ok) setSaveSc({ tile: r.tile, ref: r.ref, snapshot: r.snapshot });
         else notify(t(r.key));
       },
+      exportImage: () => { void openImageExport(); },
       toggleKeyImage: () => {
         const tid = resolveRoiEditTarget();
         const tile = patient.tiles.find((tl) => tl.id === tid);
@@ -3404,6 +3493,7 @@ function TileGrid({
             onRangeClear={() => onTileRangeClear(patient.patientKey, tile.id)}
             onDimChange={(c, tIdx, z) => tileDimsRef.current.set(tile.id, { c, t: tIdx, z })}
             onDrop={handleDrop}
+            onExportImage={() => { setFocusedTileId(tile.id); void openImageExport(tile.id); }}
           />,
           // 単独表示のタイルは絶対配置でグリッドの流れから外れるので、同じ升に空の占位を置いて他のタイルが動かないようにする。
           soloTileId === tile.id ? <div key={`${tile.id}#solo-placeholder`} aria-hidden="true" /> : null,
@@ -3709,6 +3799,20 @@ function TileGrid({
           onClose={() => setPrintJob(null)}
         />
       )}
+      {imageExport && (
+        <ImageExportDialog
+          snapshot={imageExport.snapshot}
+          meta={imageExport.meta}
+          blocks={imageExport.blocks}
+          cropRect={imageExport.cropRect}
+          initial={imageExport.initial}
+          readSource={() => readExportSource(imageExport.tileId, imageExport.modality)}
+          save={saveExportedImage}
+          onChoice={(sel) => { void saveSettings({ [IMAGE_EXPORT_KEY]: serializeLastSelection(sel) }).catch(() => undefined); }}
+          onSaved={() => { setImageExport(null); emitToast(t("imgExport.done")); }}
+          onClose={() => setImageExport(null)}
+        />
+      )}
       {saveSc && (
         <SaveScDialog
           snapshot={saveSc.snapshot}
@@ -3839,6 +3943,7 @@ function TileCell({
   onRangeClear,
   onDimChange,
   onDrop,
+  onExportImage,
 }: {
   tile: Tile;
   /** ヘッダのダブルクリックで単独表示中（グリッドの外枠いっぱいに重ねる）。 */
@@ -3873,6 +3978,8 @@ function TileCell({
   onRangeClear: () => void;
   onDimChange: (c: number, t: number, z: number) => void;
   onDrop: (targetTileId: string, zone: "before" | "after" | "center" | "none") => void;
+  /** ⤓ のクリック: 画像の書き出し窓を開く。 */
+  onExportImage: () => void;
 }) {
   const { t } = useI18n();
   useDateFormat(); // 書式の設定が変わったら再描画する
@@ -4357,15 +4464,16 @@ function TileCell({
 
         {/* 画像エクスポート用ドラッグハンドル。
             ドラッグ → 外部(デスクトップ/他アプリ)へ PNG をネイティブドラッグ保存。
-            クリック → PNG ダウンロード（web フォールバック兼用）。 */}
+            クリック → 画像の書き出し窓。 */}
         <span
           role="button"
           tabIndex={0}
           draggable
           onDragStart={(e) => { e.stopPropagation(); startTileDrag(e, tile.id, seriesLabel); }}
-          onClick={(e) => { e.stopPropagation(); captureAndDownload(tile.id); }}
+          onClick={(e) => { e.stopPropagation(); onExportImage(); }}
           style={{ ...xbtn, cursor: "grab", fontSize: 13, lineHeight: 1, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
           title={t("viewer2d.exportDrag")}
+          data-testid="tile-capture-download"
         >
           ⤓
         </span>
