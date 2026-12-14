@@ -83,6 +83,7 @@ AI クライアントには、次のツールが見えます。ツールの使�
 | `get_series_layout` | シリーズの 5D（Z/C/T）の配置 |
 | `get_tags` | 画像の DICOM タグ（撮像条件など。患者情報のタグは、設定がオンのときだけ） |
 | `list_compute_jobs` | 計算ジョブの一覧と状態 |
+| `get_facility_resources` | 施設が用意した資料（リンク集・参照カード）の一覧。親グループの並び・題名・メモ・本文・URL。リンク先は読みません。未設定のときは `state: missing` |
 | `get_viewer_state` | 開いている 2D ビューアの表示状態（モダリティ・スライス位置・窓幅/窓位・向き・倍率・方位ラベルの表記 `orientationScheme`＝`biped`/`quadruped`）。2D ビューアが開いていないときは `no-viewer` |
 | `get_measurements` | 2D ビューアに描いた ROI の計測値（最大 50 件）。AI クライアントごとに、最初の 1 回、アプリが確認を出します |
 | `list_painted_rois` | 2D ビューアの塗りの ROI の一覧（符号・タイル・スライス数・表示中か）。名前は、患者情報を返す設定がオンのときだけ。最初の 1 回、アプリが確認を出します |
