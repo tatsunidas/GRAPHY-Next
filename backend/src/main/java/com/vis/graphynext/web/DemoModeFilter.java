@@ -85,6 +85,8 @@ public class DemoModeFilter extends OncePerRequestFilter {
             new BlockedRoute(null, "/api/anonymizer/jobs/**"),
             new BlockedRoute(null, "/api/anonymizer/folder-jobs"),
             new BlockedRoute(null, "/api/anonymizer/folder-jobs/**"),
+            new BlockedRoute(null, "/api/recipes"),
+            new BlockedRoute(null, "/api/recipes/**"),
             new BlockedRoute(HttpMethod.POST, "/api/anonymizer/masks"),
             new BlockedRoute(HttpMethod.DELETE, "/api/anonymizer/masks"),
             new BlockedRoute(HttpMethod.POST, "/api/dicom/echo"),

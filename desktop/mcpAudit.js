@@ -35,6 +35,11 @@ function buildRecord(o) {
     destination: typeof src.destination === "string" ? oneLine(src.destination, 16) : undefined,
     // DICOM の書き出し・取り込みの件数（書き出した・取り込んだインスタンスの数）
     count: natural(src.count) ?? undefined,
+    // レシピの実行: 利用者が付けた名前・取り寄せ元の AE 名・取り寄せた検査数・確認の有無（yes=許可 / no=断った・答えなし / skipped=レシピの設定で省いた）
+    recipe: typeof src.recipe === "string" ? oneLine(src.recipe, 60) : undefined,
+    source: typeof src.source === "string" ? oneLine(src.source, 16) : undefined,
+    retrieved: natural(src.retrieved) ?? undefined,
+    confirmed: ["yes", "no", "skipped"].includes(src.confirmed) ? src.confirmed : undefined,
   };
 }
 

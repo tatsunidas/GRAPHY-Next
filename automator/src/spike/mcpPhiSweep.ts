@@ -213,6 +213,25 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
     }
     await call("dicom_send_cancel", { jobId: sendId });
   }
+  // レシピ（PACS から取り寄せ → 宛先へ送信）。確認は main の差し替えが答える。結果に患者の値・接続先・レシピ id が無いことは、下の照合が見る
+  const recipes = (await call("list_recipes")).json as { recipes?: { recipe: string }[] } | null;
+  const recipeHandle = recipes?.recipes?.[0]?.recipe;
+  if (recipeHandle) {
+    const ran = await call("run_recipe", { recipe: recipeHandle });
+    const runId = (ran.json as { runId?: string } | null)?.runId;
+    if (runId) {
+      for (let i = 0; i < 600; i++) {
+        const st = await mcp.call("recipe_run_status", { runId });
+        const j = st.json as { state?: string } | null;
+        if (st.isError || (j?.state !== "awaiting-user" && j?.state !== "running")) {
+          out.push({ tool: "recipe_run_status", text: st.text, isError: st.isError || j?.state !== "done" });
+          break;
+        }
+        await new Promise((s) => setTimeout(s, 500));
+      }
+      await call("recipe_run_cancel", { runId });
+    }
+  }
   await call("get_viewer_state");
   await call("get_measurements");
   await call("list_painted_rois");
@@ -276,7 +295,7 @@ async function main(): Promise<void> {
   const userData = path.join(OUT_DIR, "userdata");
   fs.rmSync(userData, { recursive: true, force: true });
   fs.mkdirSync(userData, { recursive: true });
-  const prefs = (includePhi: boolean, enabled = true, allowDicomSend = true) => fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled, includePhi, allowAnalysis: true, allowViewerControl: true, allowDbTransfer: true, allowPacsQuery: true, allowDicomSend }));
+  const prefs = (includePhi: boolean, enabled = true, allowDicomSend = true, allowRecipeRun = allowDicomSend) => fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled, includePhi, allowAnalysis: true, allowViewerControl: true, allowDbTransfer: true, allowPacsQuery: true, allowDicomSend, allowRecipeRun }));
   prefs(true);
 
   const d = new DesktopDriver({}, { extraElectronArgs: [`--user-data-dir=${userData}`] });
@@ -299,6 +318,9 @@ async function main(): Promise<void> {
     await api(base, `/api/albums/${album.id}/studies`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ studyUids: [study.studyInstanceUid] }) });
     // 疎通確認の宛先（待ち受けは無いので結果は failed。呼び出し自体は成功する）
     await api(base, "/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ "dicom.remoteAes": JSON.stringify([{ aeTitle: "SWEEPAE", host: "127.0.0.1", port: 19559, tls: false }, { aeTitle: "SWEEPQR", host: "127.0.0.1", port: QR_PORT, tls: false }, { aeTitle: "SWEEPSTORE", host: "127.0.0.1", port: STORE_PORT, tls: false }]) }) });
+    // レシピ 1 件（SWEEPQR から取り寄せて SWEEPSTORE へ送る。検査日は絞らない。確認は省かない）
+    const savedRecipes = await api<{ id: string }[]>(base, "/api/recipes", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify([{ id: "", name: "SWEEPRECIPE", sourceAet: "SWEEPQR", destAet: "SWEEPSTORE", modality: null, dateRange: { kind: "any" }, skipMcpConfirm: false }]) });
+    const recipeId = savedRecipes[0]?.id ?? "";
     console.log(`  真値の種類: ${[...truth.keys()].join(", ")}（${truth.size} 件。値は表示しない）`);
 
     const endpoint = path.join(userData, "mcp-endpoint.json");
@@ -352,6 +374,13 @@ async function main(): Promise<void> {
     check(received === instances && instances > 0, "相手が受け取った画像の数が、検査の枚数と一致（送信が実在した）", { received, instances });
     const sendLeaks = [...new Set(sendCalls.flatMap((c) => [...truth].filter(([k, v]) => k !== "albumName" && c.text.includes(v)).map(([k]) => `${c.tool}: ${k}`)))];
     check(sendLeaks.length === 0 && sendCalls.every((c) => !c.text.includes(String(STORE_PORT)) && !c.text.includes("SWEEPSTORE")), "患者情報オンでも、送信の結果に真値・接続先・AE 名が 0 件", sendLeaks);
+    // レシピの結果は、患者情報オンでも患者の値・UID・接続先・AE 名・レシピ id を返さない（実際に取り寄せて送っているので、値は実在する）
+    const recipeCalls = [...on, ...off].filter((c) => c.tool === "list_recipes" || c.tool === "run_recipe" || c.tool === "recipe_run_status" || c.tool === "recipe_run_cancel");
+    const recipeStatuses = recipeCalls.filter((c) => c.tool === "recipe_run_status");
+    check(/^rcp_[0-9a-f]{16}$/.test(recipeId) && recipeStatuses.length === 2 && recipeStatuses.every((c) => !c.isError && /"state":"done"/.test(c.text)), "レシピの実行がオン・オフとも done（照合が空振りでない）", recipeStatuses.map((c) => c.text.slice(0, 160)));
+    const recipeLeaks = [...new Set(recipeCalls.flatMap((c) => [...truth].filter(([k, v]) => k !== "albumName" && c.text.includes(v)).map(([k]) => `${c.tool}: ${k}`)))];
+    check(recipeLeaks.length === 0 && recipeCalls.every((c) => !c.text.includes(String(STORE_PORT)) && !c.text.includes(String(QR_PORT)) && !c.text.includes(recipeId) && !c.text.includes("127.0.0.1")), "患者情報オンでも、レシピの結果に真値・接続先・レシピ id が 0 件", recipeLeaks);
+    check(recipeCalls.filter((c) => c.tool === "list_recipes").every((c) => /"recipe":"rc_[0-9a-f]{16}"/.test(c.text) && /"name":"SWEEPRECIPE"/.test(c.text)), "対照: 一覧には札と名前が出る（全部落として 0 件にしただけではない）");
     const offText = off.map((c) => c.text).join("\n");
     fs.writeFileSync(path.join(OUT_DIR, "off-output.json"), JSON.stringify(off, null, 1)); // 真値が 0 件と確かめた後の出力（患者情報なし）
     const kept = { modality: /"modality":"CT"/.test(offText), numberOfInstances: /"numberOfInstances"/.test(offText), layoutCells: /"cells"/.test(offText), version: /"version"/.test(offText) };
@@ -382,6 +411,9 @@ async function main(): Promise<void> {
     const receivedBefore = fs.readdirSync(STORE_DIR).length;
     const off3 = [await mcp.call("send_dicom_studies", { destination: `ae_${"0".repeat(16)}`, studies: ["st_0000000000000000"] }), await mcp.call("dicom_send_status", { jobId: `dsj_${"0".repeat(32)}` }), await mcp.call("dicom_send_cancel", { jobId: `dsj_${"0".repeat(32)}` })];
     check(off3.every((r) => r.isError && /dicom-send-disabled/.test(r.text)) && fs.readdirSync(STORE_DIR).length === receivedBefore, "送信の許可がオフなら 3 ツールとも dicom-send-disabled", off3.map((r) => r.text));
+    // 負例: 許可がオフなら、レシピの 4 ツールは拒否される
+    const off4 = [await mcp.call("list_recipes"), await mcp.call("run_recipe", { recipe: `rc_${"0".repeat(16)}` }), await mcp.call("recipe_run_status", { runId: `rr_${"0".repeat(32)}` }), await mcp.call("recipe_run_cancel", { runId: `rr_${"0".repeat(32)}` })];
+    check(off4.every((r) => r.isError && /recipe-disabled/.test(r.text)), "レシピの許可がオフなら 4 ツールとも recipe-disabled", off4.map((r) => r.text));
     prefs(false, false);
     const disabled = await rawRequest(tok.port, { headers: H() });
     check(disabled === 404, "無効にすると 404", disabled);

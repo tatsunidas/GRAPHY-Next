@@ -28,6 +28,7 @@ const KIND = {
     seriesExtractRun: "シリーズ抽出（コピー・ZIP・検証）",
     importRun: "取り込み（パス指定・非 DICOM・NIfTI・RAW・顕微鏡・ImageJ）",
     prefetchRun: "事前取得",
+    recipeRun: "レシピの実行（PACS から取り寄せて宛先へ送信）",
     analysisRun: "解析（テクスチャ・GLAM・最大断面・派生シリーズ）",
   },
   en: {
@@ -58,6 +59,7 @@ const KIND = {
     seriesExtractRun: "Series extraction (copy / ZIP / verify)",
     importRun: "Import (paths / non-DICOM / NIfTI / RAW / microscopy / ImageJ)",
     prefetchRun: "Prefetch",
+    recipeRun: "Recipe run (retrieve from PACS and send to a destination)",
     analysisRun: "Analysis (texture / GLAM / max section / derived series)",
   },
 };
