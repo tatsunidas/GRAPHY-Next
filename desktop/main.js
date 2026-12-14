@@ -84,6 +84,7 @@ const { createMcpDicomOps } = require("./mcpDicomOps");
 const { createMcpDicomIo } = require("./mcpDicomIo");
 const { createMcpPacs } = require("./mcpPacs");
 const { createMcpDicomSend } = require("./mcpDicomSend");
+const { createMcpRecipe } = require("./mcpRecipe");
 const computeConsent = require("./computeConsent");
 const computeKeepAwake = require("./computeKeepAwake").create(powerSaveBlocker);
 const { createColabAuth, REFRESH_KEY: COLAB_REFRESH_KEY } = require("./colabAuth");
@@ -842,6 +843,10 @@ const MCP_ENABLE_TEXT = {
     message: "AI クライアントが、登録済みの DICOM の宛先へ、検査を送る（C-STORE）依頼をできるようにします。",
     detail: "⚠ 画像が、この PC の外へ出ます。送った画像は取り戻せません。依頼のたびに、アプリが患者・検査日・モダリティ・枚数と宛先（接続先を含む）を示して確認します（答えなければ取り消し）。元のまま（匿名化せず）送るので、患者情報が含まれます。宛先は登録済みのものだけで、AI クライアントはホスト名・ポートを指定できず、知ることもありません。宛先が保存する・ほかへ転送するかは、このアプリでは分かりません。「送れた」は、相手が受け付けたという意味です。",
   },
+  allowRecipeRun: {
+    message: "AI クライアントが、あなたが画面で作った自動化のレシピ（PACS から取り寄せ → 登録済みの宛先へ送信）を起動できるようにします。",
+    detail: "⚠ 画像が、この PC の外へ出ます。送った画像は取り戻せません。AI クライアントができるのは、レシピの一覧の確認・起動・状況の確認・中止だけで、レシピの作成・変更・条件や宛先の指定はできません。起動のたびに、アプリが取り寄せる検査の一覧（患者・検査日・モダリティ・枚数）・取り寄せ元と送り先（接続先を含む）を示して確認します（答えなければ取り消し）。ただし、レシピごとに「AI クライアントからの起動で確認を省く」を選んでいる場合、そのレシピは確認なしで実行します（監査記録には、確認を省いたことが残ります）。元のまま（匿名化せず）送るので、患者情報が含まれます。取り寄せた画像は、この PC に残り、同じ画像は上書きされます。「送れた」は、相手が受け付けたという意味です。",
+  },
   allowViewerEdit: {
     message: "AI クライアントが、2D ビューアに ROI を作成し（塗りの輪郭化を含む）、計測をすべて削除できるようにします。",
     detail: "データ（ROI・計測）を変える操作です。実行のたびに、アプリが内容を示して確認します（答えなければ取り消し）。ROI の作成と塗りの輪郭化は、AI クライアントの「元に戻す」で追加した ROI だけ消せます。計測の全削除は元に戻せません（ロックされた計測は残ります）。",
@@ -886,7 +891,7 @@ async function mcpConfirmClient(client) {
     cancelId: 1,
     title: "外部 AI クライアントの接続",
     message: `外部 AI クライアント「${client}」が、GRAPHY-Next への接続を求めています。`,
-    detail: `クライアント名は相手の自己申告で、確認できません。心当たりがなければ［拒否］を選んでください（拒否すると、アプリを再起動するまで受け付けません）。\n現在の設定: 患者情報 = ${p.includePhi ? "返す" : "伏せる"} ／ 解析の実行 = ${p.allowAnalysis ? "許可" : "許可しない"} ／ 2D ビューアの表示操作 = ${p.allowViewerControl ? "許可" : "許可しない"} ／ ROI の作成・計測の全削除 = ${p.allowViewerEdit ? "許可（実行のたびに確認）" : "許可しない"} ／ 画像（画素）を返す = ${p.allowViewerCapture ? "許可（実行のたびに確認）" : "許可しない"} ／ 検査のコピー・DICOM の書き出しと取り込み = ${p.allowDbTransfer ? "依頼を許可（実行のたびに確認）" : "許可しない"} ／ DICOM の宛先の確認・疎通確認・照会・取り寄せ = ${p.allowPacsQuery ? "許可（取り寄せは実行のたびに確認）" : "許可しない"} ／ 宛先への検査の送信（画像が PC の外へ出ます） = ${p.allowDicomSend ? "依頼を許可（実行のたびに確認）" : "許可しない"}`,
+    detail: `クライアント名は相手の自己申告で、確認できません。心当たりがなければ［拒否］を選んでください（拒否すると、アプリを再起動するまで受け付けません）。\n現在の設定: 患者情報 = ${p.includePhi ? "返す" : "伏せる"} ／ 解析の実行 = ${p.allowAnalysis ? "許可" : "許可しない"} ／ 2D ビューアの表示操作 = ${p.allowViewerControl ? "許可" : "許可しない"} ／ ROI の作成・計測の全削除 = ${p.allowViewerEdit ? "許可（実行のたびに確認）" : "許可しない"} ／ 画像（画素）を返す = ${p.allowViewerCapture ? "許可（実行のたびに確認）" : "許可しない"} ／ 検査のコピー・DICOM の書き出しと取り込み = ${p.allowDbTransfer ? "依頼を許可（実行のたびに確認）" : "許可しない"} ／ DICOM の宛先の確認・疎通確認・照会・取り寄せ = ${p.allowPacsQuery ? "許可（取り寄せは実行のたびに確認）" : "許可しない"} ／ 宛先への検査の送信（画像が PC の外へ出ます） = ${p.allowDicomSend ? "依頼を許可（実行のたびに確認）" : "許可しない"} ／ レシピの起動（取り寄せ → 送信。画像が PC の外へ出ます） = ${p.allowRecipeRun ? "許可（確認を省く設定のレシピを除き、実行のたびに確認）" : "許可しない"}`,
   });
   return r.response === 0;
 }
@@ -1119,15 +1124,15 @@ function mcpBridge() {
     const audit = createMcpAudit({ file: path.join(app.getPath("userData"), "mcp-audit.jsonl") });
     // DICOM の書き出し・取り込み、検査のコピー、PACS からの取り寄せは、合わせて同時に 1 件（確認とフォルダ選択の画面を重ねない）
     // DICOM の送信（C-STORE）も同じ枠（確認の画面を重ねない）
-    const dicomIo = mcpDicomIo(audit, () => transfers.busy() || pacs.busy() || dicomSend.busy());
-    const transfers = mcpDbTransfer(audit, () => dicomIo.busy() || pacs.busy() || dicomSend.busy());
+    const dicomIo = mcpDicomIo(audit, () => transfers.busy() || pacs.busy() || dicomSend.busy() || recipe.busy());
+    const transfers = mcpDbTransfer(audit, () => dicomIo.busy() || pacs.busy() || dicomSend.busy() || recipe.busy());
     const dicom = createMcpDicomOps({ backend: mcpBackend });
     const pacs = createMcpPacs({
       backend: mcpBackend,
       destination: dicom.destination,
       destinationByTitle: dicom.destinationByTitle,
       ask: (options, opt) => mcpDialogs.ask(options, opt),
-      otherBusy: () => dicomIo.busy() || transfers.busy() || dicomSend.busy(),
+      otherBusy: () => dicomIo.busy() || transfers.busy() || dicomSend.busy() || recipe.busy(),
       audit: (record) => audit.append(record),
     });
     const dicomSend = createMcpDicomSend({
@@ -1135,13 +1140,20 @@ function mcpBridge() {
       destination: dicom.destination,
       backend: mcpBackend,
       ask: (options, opt) => mcpDialogs.ask(options, opt),
-      otherBusy: () => dicomIo.busy() || transfers.busy() || pacs.busy(),
+      otherBusy: () => dicomIo.busy() || transfers.busy() || pacs.busy() || recipe.busy(),
+      audit: (record) => audit.append(record),
+    });
+    // レシピ（取り寄せ → 送信）の起動も同じ枠
+    const recipe = createMcpRecipe({
+      backend: mcpBackend,
+      ask: (options, opt) => mcpDialogs.ask(options, opt),
+      otherBusy: () => dicomIo.busy() || transfers.busy() || pacs.busy() || dicomSend.busy(),
       audit: (record) => audit.append(record),
     });
     mcpBridgeInst = createMcpBridge({
       prefs: mcpPrefs(),
       audit,
-      mainOps: (kind, ctx, desc) => (kind.startsWith("io") ? dicomIo : kind.startsWith("dicom") ? dicom : kind.startsWith("pacs") ? pacs : kind.startsWith("send") ? dicomSend : transfers).run(kind, ctx, desc),
+      mainOps: (kind, ctx, desc) => (kind.startsWith("io") ? dicomIo : kind.startsWith("dicom") ? dicom : kind.startsWith("pacs") ? pacs : kind.startsWith("send") ? dicomSend : kind.startsWith("recipe") ? recipe : transfers).run(kind, ctx, desc),
       backend: mcpBackend,
       confirmClient: mcpConfirmClient,
       viewer: mcpViewer,

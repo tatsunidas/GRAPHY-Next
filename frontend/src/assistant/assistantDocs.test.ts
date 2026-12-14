@@ -40,8 +40,8 @@ describe("docsIndex", () => {
     expect(searchDocs(polluted, "明日の天気と夕食のレシピを教えて", opt).some((h) => h.file === "mcp.md")).toBe(true);
   });
   it("negative: unrelated questions attach nothing", () => {
-    // 「今日」はデータベースウィンドウの日付ボタンの語として資料にある。無関係な問いは、資料にない語だけで作る
-    expect(searchDocs(chunks, "明日の天気と夕食のレシピを教えて", opt)).toEqual([]);
+    // 「今日」はデータベースウィンドウの日付ボタン、「レシピ」は自動化の設定の語として資料にある。無関係な問いは、資料にない語だけで作る
+    expect(searchDocs(chunks, "明日の天気と夕食の献立を教えて", opt)).toEqual([]);
     expect(searchDocs(chunks, "", opt)).toEqual([]);
   });
   it("splits a long ## section at ### (heading gets the h3), keeps a short one whole", () => {
