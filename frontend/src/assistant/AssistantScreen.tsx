@@ -11,7 +11,7 @@ import { useFacilityConfig } from "../mainscreen/useFacilityConfig";
 import { sanitizeFacilityConfig } from "../mainscreen/resourcePanelView";
 import { answerFacility } from "./facilityAnswer";
 import { facilityChunks } from "./facilityDocs";
-import { FacilityAnswerCards, toUiFacilityAnswer } from "./FacilityAnswerCards";
+import { allowedUrlsOf, FacilityAnswerCards, FacilitySummary, toUiFacilityAnswer } from "./FacilityAnswerCards";
 import { desktop, type AiChatMessage, type AiResolveResult } from "../desktopBridge";
 import { useI18n } from "../i18n/i18n";
 import { MarkdownPreviewBoundary } from "../report/MarkdownEditor";
@@ -36,7 +36,7 @@ import { planEligible, toToolDef, type PluginToolEntry, type PluginToolResult } 
 import { candidatesFromActions } from "./macros/macroModel";
 import { DOC_CHUNKS } from "./docsBundle";
 import { DOCS_K, DOCS_MAX_CHARS, DOCS_MIN_SCORE, searchDocs } from "./docsIndex";
-import { buildSystemPrompt } from "./systemPrompt";
+import { buildFacilityPrompt, buildSystemPrompt } from "./systemPrompt";
 import { AttachError, MAX_ATTACHMENTS, classify } from "./attachments/limits";
 import { composeUserText, ingest, type Attachment, type IngestDeps } from "./attachments";
 import { loadPdfjs } from "./attachments/pdfLoader";
@@ -97,6 +97,10 @@ export function AssistantScreen() {
   const [robot, setRobot] = useState(false);
   /** 「施設の資料」モード。モデルを呼ばず、設定の資料から項目を探して出す（既定は製品の使い方）。 */
   const [facilityMode, setFacilityMode] = useState(false);
+  /** 施設の資料モードで、AI に要約させる（既定オフ。オフなら何も送らない）。 */
+  const [summarize, setSummarize] = useState(false);
+  const [askFacilityConfirm, setAskFacilityConfirm] = useState(false);
+  const facilityConfirmedRef = useRef(false);
   const [pluginToolOpen, setPluginToolOpen] = useState(false);
   const [requestLogOpen, setRequestLogOpen] = useState(false);
   const [pluginTools, setPluginTools] = useState<PluginToolEntry[]>([]);
@@ -235,11 +239,45 @@ export function AssistantScreen() {
   const send = useCallback(async () => {
     const typed = input.trim();
     if (facility) {
-      // 施設の資料: モデルを呼ばない。資料の項目を探して、そのまま出す（無ければ「該当なし」）。
+      // 施設の資料: 資料の項目を探して、そのまま出す（無ければ「該当なし」。このときモデルは呼ばない）。
       if (!typed || state.pending !== null) return;
       const ans = answerFacility(facilityChunkList, typed);
-      dispatch({ type: "localAnswer", text: typed, facility: toUiFacilityAnswer(ans.kind === "hits" ? ans.hits : [], facilityConfig) });
+      const ui = toUiFacilityAnswer(ans.kind === "hits" ? ans.hits : [], facilityConfig);
+      const ai = summarize && ans.kind === "hits" && !!bridge?.aiChat && resolved?.ok === true && resolved.hasApiKey;
+      if (!ai) {
+        dispatch({ type: "localAnswer", text: typed, facility: ui });
+        setInput("");
+        setAskFacilityConfirm(false);
+        return;
+      }
+      // 要約: 資料の断片と質問文は宛先へ出ていく。この PC の外へ出るときは、会話ごとに最初の 1 回だけ確認する。
+      if (!resolved.local && !facilityConfirmedRef.current) {
+        setAskFacilityConfirm(true);
+        return;
+      }
+      setAskFacilityConfirm(false);
+      // 送るのは、資料の断片（上位の項目だけ）と質問文の 2 つだけ。履歴・添付・画像・製品マニュアルは入れない。
+      const req: AiChatMessage[] = [
+        { role: "system", text: buildFacilityPrompt(locale, ans.hits) },
+        { role: "user", text: typed },
+      ];
+      dispatch({ type: "send", text: typed, images: [], sources: [], facility: ui, allowedUrls: allowedUrlsOf(ui) });
       setInput("");
+      abortedRef.current = false;
+      const result = await runToolLoop(req, [], {
+        chat: (messages) => bridge!.aiChat!({ sessionId, messages, stream: true }),
+        viewer: async () => ({ ok: false, error: "not-allowed" }),
+        onAction: () => undefined,
+        onActionUpdate: () => undefined,
+        onProposal: () => undefined,
+        onRoundDone: () => undefined,
+        aborted: () => abortedRef.current,
+      });
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        flush();
+      }
+      dispatch({ type: "done", result });
       return;
     }
     if ((!typed && !attachments.length) || ingesting > 0 || state.pending !== null || !bridge?.aiChat) return;
@@ -315,7 +353,7 @@ export function AssistantScreen() {
       flush();
     }
     dispatch({ type: "done", result });
-  }, [facility, facilityChunkList, facilityConfig, input, images, attachments, ingesting, resolved, t, state.pending, state.messages, bridge, locale, sessionId, flush, robot, enabledPluginTools, userSkills, pluginSkills]);
+  }, [facility, summarize, facilityChunkList, facilityConfig, input, images, attachments, ingesting, resolved, t, state.pending, state.messages, bridge, locale, sessionId, flush, robot, enabledPluginTools, userSkills, pluginSkills]);
 
   const stop = useCallback(() => {
     abortedRef.current = true;
@@ -462,6 +500,11 @@ export function AssistantScreen() {
             </button>
           </span>
         )}
+        {facility && (
+          <label style={S.dim} title={t("assistant.facility.summarizeHelp")}>
+            <input type="checkbox" checked={summarize} disabled={!(bridge?.aiChat && resolved?.ok === true && resolved.hasApiKey)} onChange={(e) => { setSummarize(e.target.checked); setAskFacilityConfirm(false); }} data-testid="facility-summarize" /> {t("assistant.facility.summarize")}
+          </label>
+        )}
         {robotApi && !facility && (
           <button style={{ ...S.linkBtn, fontWeight: robot ? 700 : 400 }} onClick={() => setRobot((v) => !v)} aria-pressed={robot} data-testid="assistant-robot-toggle">
             {t("assistant.robot.button")}
@@ -521,6 +564,36 @@ export function AssistantScreen() {
       {attachments.length > 0 && !(resolved?.ok && resolved.local) && (
         <div style={S.note} data-testid="assistant-attach-dest">
           {t("assistant.attach.dest", { host: resolved?.ok ? resolved.endpointHost : "?" })}
+        </div>
+      )}
+      {facility && askFacilityConfirm && (
+        <div style={S.confirm} data-testid="assistant-facility-confirm">
+          <span>{t("assistant.facility.confirm", { host: resolved?.ok ? resolved.endpointHost : "?" })}</span>
+          <button
+            style={S.btnPrimary}
+            data-testid="assistant-facility-confirm-yes"
+            onClick={() => {
+              facilityConfirmedRef.current = true;
+              void send();
+            }}
+          >
+            {t("assistant.attach.confirmYes")}
+          </button>
+          <button
+            style={S.btn}
+            data-testid="assistant-facility-confirm-no"
+            onClick={() => {
+              // 送らない。資料の項目だけを出す。
+              const typed = input.trim();
+              setAskFacilityConfirm(false);
+              if (!typed) return;
+              const ans = answerFacility(facilityChunkList, typed);
+              dispatch({ type: "localAnswer", text: typed, facility: toUiFacilityAnswer(ans.kind === "hits" ? ans.hits : [], facilityConfig) });
+              setInput("");
+            }}
+          >
+            {t("assistant.attach.confirmNo")}
+          </button>
         </div>
       )}
       {askConfirm && (
@@ -706,7 +779,14 @@ function Bubble({
         {mine ? (
           <div style={{ whiteSpace: "pre-wrap" }}>{m.text}</div>
         ) : m.facility ? (
-          <FacilityAnswerCards a={m.facility} t={t} />
+          <>
+            <FacilityAnswerCards a={m.facility} t={t} />
+            {m.text ? (
+              <FacilitySummary text={m.text} allowed={m.allowedUrls ?? []} t={t} />
+            ) : m.summary && !m.error && !m.canceled ? (
+              <span style={S.dim}>{t("assistant.thinking")}</span>
+            ) : null}
+          </>
         ) : m.text ? (
           <div className="assistant-md">
             <style>{MD_CSS}</style>
