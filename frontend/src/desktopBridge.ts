@@ -774,6 +774,12 @@ export interface GraphyDesktop {
     bytes: Uint8Array;
     filters?: { name: string; extensions: string[] }[];
   }) => Promise<SaveFileResult>;
+  /** 画像のシリーズ書き出し: フォルダ選択→選んだ場所の下に baseName の新しい子フォルダを作る。 */
+  exportFolderBegin?: (payload: { baseName: string }) => Promise<ExportFolderBeginResult>;
+  /** 子フォルダへ 1 枚書く（上書きしない）。 */
+  exportFolderWrite?: (payload: { token: string; name: string; bytes: Uint8Array }) => Promise<ExportFolderWriteResult>;
+  /** commit＝閉じる。abort＝このトークンで書いたファイルだけを消す（空なら子フォルダも）。 */
+  exportFolderEnd?: (payload: { token: string; action: "commit" | "abort" }) => Promise<{ ok: boolean; written: number; removed: number }>;
   /** HTML → PDF（表示しない窓・JS 無し・外部通信なし）。保存はしない。 */
   renderPdf?: (req: { html: string; pageSize?: "A4" | "Letter"; landscape?: boolean }) => Promise<RenderPdfResult>;
   /** 本体の印刷: 用紙を組んだ HTML を PDF にするか、プリンタへ出す（窓の守りは renderPdf と同じ）。 */
@@ -791,6 +797,13 @@ export interface GraphyDesktop {
   /** H56: backend のジョブの成果物を選んだフォルダへ直接落とす。 */
   pluginDownloadIntoDirectory?: (payload: { dir: string; name: string; url: string }) => Promise<SaveFileResult>;
 }
+
+export type ExportFolderBeginResult =
+  | { ok: true; token: string; displayPath: string }
+  | { ok: false; reason: "canceled" | "invalid-name" | "create-failed" };
+export type ExportFolderWriteResult =
+  | { ok: true }
+  | { ok: false; reason: "invalid-token" | "invalid-name" | "exists" | "too-large" | "too-many" | "write-failed" };
 
 /** 外部の計算機の入力（保存・検査に渡す形）。トークンは含めない（`secretSet` で別に預ける）。 */
 export interface ComputeEndpointInput {

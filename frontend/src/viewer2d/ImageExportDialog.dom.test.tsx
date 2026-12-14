@@ -178,3 +178,97 @@ describe("ImageExportDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("ImageExportDialog: シリーズ全体", () => {
+  const saveSeries = vi.fn();
+  const series = { count: 12, blocked: null };
+  const pick = (id: string) => q<HTMLInputElement>(id)!.checked;
+  beforeEach(() => { saveSeries.mockReset().mockResolvedValue({ ok: true, count: 12, location: "/out/GRAPHY_CT_S3" }); });
+
+  it("範囲は既定で「表示中の 1 枚」。画面のままでは「シリーズ全体」を選べず、理由が出る", async () => {
+    await open({ series, saveSeries, sink: "folder" });
+    expect(pick("image-export-range-current")).toBe(true);
+    expect(dis("image-export-range-series")).toBe(true);
+    expect(q("image-export-series-blocked")!.textContent).toContain("native size");
+  });
+
+  it("原寸にして「シリーズ全体」を選ぶと、既定のまま書き出せる（選択は固定して渡す）。1 枚用の save は呼ばない", async () => {
+    await open({ series, saveSeries, sink: "folder" });
+    await click("image-export-content-pixels");
+    expect(dis("image-export-range-series")).toBe(false);
+    await click("image-export-range-series");
+    expect(q("image-export-filename")!.textContent).toContain("GRAPHY_CT_S3_I####.png");
+    await click("image-export-save");
+    expect(save).not.toHaveBeenCalled();
+    expect(saveSeries).toHaveBeenCalledTimes(1);
+    expect(saveSeries.mock.calls[0][0]).toMatchObject({ content: "pixels", format: "png", quality: 90, scale: 1 });
+    expect(onSaved).toHaveBeenCalledWith({ count: 12, location: "/out/GRAPHY_CT_S3" });
+  });
+
+  it("合成表示を含むシリーズ（blocked）では選べない", async () => {
+    await open({ series: { count: 12, blocked: "synthetic" }, saveSeries });
+    await click("image-export-content-pixels");
+    expect(dis("image-export-range-series")).toBe(true);
+    expect(q("image-export-series-blocked")!.textContent).toContain("synthesized");
+  });
+
+  it("画面のままに戻すと、選んでいた「シリーズ全体」は 1 枚に戻り、1 枚用の save を使う", async () => {
+    await open({ series, saveSeries });
+    await click("image-export-content-pixels");
+    await click("image-export-range-series");
+    await click("image-export-content-screen");
+    expect(pick("image-export-range-current")).toBe(true);
+    await click("image-export-save");
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(saveSeries).not.toHaveBeenCalled();
+  });
+
+  it("web の見積もりが上限を超えると、開始前に拒否して理由を出し、書き出しを押せない（desktop のフォルダは止めない）", async () => {
+    const big: PixelSource = { ...source, width: 2000, height: 2000, values: new Float32Array(1) };
+    await open({ series: { count: 500, blocked: null }, saveSeries, sink: "zip", readSource: vi.fn(async () => big) });
+    await click("image-export-content-values");
+    await click("image-export-range-series");
+    expect(q("image-export-series-blocked")!.textContent).toContain("1 GB");
+    expect(dis("image-export-save")).toBe(true);
+    await click("image-export-save");
+    expect(saveSeries).not.toHaveBeenCalled();
+    act(() => root.unmount());
+    root = createRoot(host);
+    await open({ series: { count: 500, blocked: null }, saveSeries, sink: "folder", readSource: vi.fn(async () => big) });
+    await click("image-export-content-values");
+    await click("image-export-range-series");
+    expect(q("image-export-series-blocked")).toBeNull();
+    expect(dis("image-export-save")).toBe(false);
+  });
+
+  it("進捗バーと［中止］が出る。中止すると窓は残り、成功扱いにならない", async () => {
+    let finish!: (v: unknown) => void;
+    saveSeries.mockImplementationOnce((_sel, ctl) => new Promise((res) => {
+      ctl.onProgress(3, 12);
+      finish = () => res({ ok: false, canceled: ctl.isCancelled() });
+    }));
+    await open({ series, saveSeries });
+    await click("image-export-content-pixels");
+    await click("image-export-range-series");
+    await click("image-export-save");
+    expect(q("image-export-progress")!.getAttribute("aria-valuenow")).toBe("25");
+    expect(q("image-export-progress-row")!.textContent).toContain("3 / 12");
+    await click("image-export-abort");
+    await act(async () => { finish(null); });
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(q("image-export-aborted")).not.toBeNull();
+    expect(q("image-export-progress")).toBeNull();
+    expect(dis("image-export-save")).toBe(false);
+  });
+
+  it("失敗は理由を表示し、成功扱いにしない", async () => {
+    saveSeries.mockResolvedValueOnce({ ok: false, error: "disk full" });
+    await open({ series, saveSeries });
+    await click("image-export-content-values");
+    await click("image-export-range-series");
+    await click("image-export-save");
+    expect(q("image-export-error")!.textContent).toContain("disk full");
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+});
+

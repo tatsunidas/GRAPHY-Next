@@ -109,7 +109,8 @@ import { emitToast, subscribeToast } from "../viewer/toast";
 import { composeTileWithAnnotations, cropDataUrl, cropRect, downscaleDataUrl, roiBoundsFromCanvasPoints, visibleRoiCount, type PixelRect } from "../viewer/tileCapture";
 import { askCopyWithRoi, CopyImageAskHost } from "./CopyImageAsk";
 import { SaveScDialog } from "./SaveScDialog";
-import { ImageExportDialog, type ExportSaveResult, type ImageExportMeta } from "./ImageExportDialog";
+import { ImageExportDialog, type ExportSaveResult, type ImageExportMeta, type SeriesSaveResult } from "./ImageExportDialog";
+import { createFolderSink, createZipSink, runSeriesExport, seriesFolderName, type SeriesCaps } from "../viewer/imageExportSeries";
 import { DEFAULT_SELECTION, exportExtension, nativePixelSpacing, type ExportBlock, type ExportFormat, type ExportSelection, type PixelSource } from "../viewer/imageExport";
 import { readModalitySlice } from "../viewer/pixelCalibration";
 import { downloadBytes } from "../viewer/xaFrameExport";
@@ -1543,7 +1544,7 @@ function TileGrid({
   // SC 保存ダイアログ（開いた時点で撮った画像と参照を持つ）。
   const [saveSc, setSaveSc] = useState<{ tile: Tile; ref: KeyImageRef | null; snapshot: TileSnapshot; request?: SaveScRequest & { onResult: (r: SaveScReply) => void } } | null>(null);
   // 画像の書き出し窓（開いた時点で撮った画像を持つ）。
-  const [imageExport, setImageExport] = useState<{ tileId: string; snapshot: TileSnapshot; meta: ImageExportMeta; blocks: { pixels: ExportBlock | null; values: ExportBlock | null }; cropRect: PixelRect | null; modality: string | null; initial: Partial<ExportSelection> | null } | null>(null);
+  const [imageExport, setImageExport] = useState<{ tileId: string; snapshot: TileSnapshot; meta: ImageExportMeta; blocks: { pixels: ExportBlock | null; values: ExportBlock | null }; cropRect: PixelRect | null; modality: string | null; initial: Partial<ExportSelection> | null; series: (SeriesCaps & { ids: string[]; instanceBySop: Map<string, number | null> }) | null } | null>(null);
   const [maxSectionTarget, setMaxSectionTarget] = useState<Tile | null>(null);
   const [textureTarget, setTextureTarget] = useState<Tile | null>(null);
   const [filterImageTarget, setFilterImageTarget] = useState<Tile | null>(null);
@@ -1935,7 +1936,18 @@ function TileGrid({
     const instanceNumber = r.ref ? r.tile.instances.find((i) => i.sopInstanceUid === r.ref!.sopInstanceUid)?.instanceNumber ?? null : null;
     let initial: Partial<ExportSelection> | null = null;
     try { initial = parseLastSelection((await fetchSettings())[IMAGE_EXPORT_KEY]); } catch { initial = null; }
+    // シリーズ全体: フォーカス中のタイルの画像の並び（範囲つきで開いたタイルはその範囲だけ）。合成の画像が混じれば選べない。
+    const seriesIds = queryViewerCommand(tid, (c) => c.getStackImageIds()) ?? [];
+    const series = seriesIds.length > 1
+      ? {
+          count: seriesIds.length,
+          ids: seriesIds,
+          blocked: (seriesIds.some((id) => /^graphy-(thickslab|reformat):/.test(id)) ? "synthetic" : colorImage ? "color" : null) as ExportBlock | null,
+          instanceBySop: new Map<string, number | null>(r.tile.instances.map((i) => [i.sopInstanceUid, i.instanceNumber ?? null])),
+        }
+      : null;
     setImageExport({
+      series,
       tileId: tid,
       snapshot: r.snapshot,
       meta: { modality: r.tile.series.modality, seriesNumber: r.tile.series.seriesNumber, instanceNumber },
@@ -1975,6 +1987,51 @@ function TileGrid({
       lut: lut ?? null,
       pixelSpacing,
     };
+  };
+  // シリーズ全体の書き出し。W/L・反転・LUT は、ここ（開始時）で 1 度だけ取って全枚で固定する。
+  const saveExportedSeries = async (
+    ie: NonNullable<typeof imageExport>, sel: ExportSelection, ctl: { isCancelled: () => boolean; onProgress: (done: number, total: number) => void },
+  ): Promise<SeriesSaveResult> => {
+    const ser = ie.series;
+    if (!ser || (sel.content !== "pixels" && sel.content !== "values")) return { ok: false, error: "series" };
+    const d = desktop();
+    const meta = { modality: ie.meta.modality, seriesNumber: ie.meta.seriesNumber };
+    const vs = queryViewerCommand(ie.tileId, (c) => c.getViewState());
+    const lut = vs?.colormap ? queryViewerCommand(ie.tileId, (c) => c.getLutData()) : null;
+    let sink;
+    let location: string | undefined;
+    if (d?.exportFolderBegin) {
+      const b = await d.exportFolderBegin({ baseName: seriesFolderName(meta) });
+      if (!b.ok) return b.reason === "canceled" ? { ok: false, canceled: true } : { ok: false, error: b.reason };
+      sink = createFolderSink(d, b.token);
+      location = b.displayPath;
+    } else {
+      sink = createZipSink((zip) => downloadBytes(zip, `${seriesFolderName(meta)}.zip`, "application/zip"));
+    }
+    try {
+      const r = await runSeriesExport({
+        ids: ser.ids,
+        instanceNumbers: ser.ids.map((id) => {
+          // 読み込み前の画像は sopCommonModule が答えないので、URL から取る（外れると名前が通し番号に落ちる）
+          const sop = sopOfImageId(id);
+          return sop ? ser.instanceBySop.get(sop) ?? null : null;
+        }),
+        content: sel.content, format: sel.format, quality: sel.quality, scale: sel.scale,
+        window: vs && vs.windowWidth > 0 ? { windowCenter: vs.windowCenter, windowWidth: vs.windowWidth, invert: vs.invert ?? false } : null,
+        lut: lut ?? null,
+        meta,
+        readSlice: async (id) => {
+          const slice = await readModalitySlice(id);
+          if (!slice) return null;
+          const plane = metaData.get("imagePlaneModule", id) as { rowPixelSpacing?: number; columnPixelSpacing?: number } | undefined;
+          return { ...slice, pixelSpacing: nativePixelSpacing(ie.modality, plane?.rowPixelSpacing, plane?.columnPixelSpacing) };
+        },
+        isCancelled: ctl.isCancelled, onProgress: ctl.onProgress, sink,
+      });
+      return r.status === "done" ? { ok: true, count: r.written, location } : { ok: false, canceled: true };
+    } catch (e) {
+      return { ok: false, error: t("imgExport.series.failedAt", { msg: e instanceof Error ? e.message : String(e) }) };
+    }
   };
   const saveExportedImage = async (bytes: Uint8Array, name: string, format: ExportFormat): Promise<ExportSaveResult> => {
     const d = desktop();
@@ -3808,8 +3865,14 @@ function TileGrid({
           initial={imageExport.initial}
           readSource={() => readExportSource(imageExport.tileId, imageExport.modality)}
           save={saveExportedImage}
+          series={imageExport.series}
+          sink={desktop()?.exportFolderBegin ? "folder" : "zip"}
+          saveSeries={(sel, ctl) => saveExportedSeries(imageExport, sel, ctl)}
           onChoice={(sel) => { void saveSettings({ [IMAGE_EXPORT_KEY]: serializeLastSelection(sel) }).catch(() => undefined); }}
-          onSaved={() => { setImageExport(null); emitToast(t("imgExport.done")); }}
+          onSaved={(info) => {
+            setImageExport(null);
+            emitToast(info ? t(info.location ? "imgExport.series.doneAt" : "imgExport.series.done", { n: info.count, path: info.location ?? "" }) : t("imgExport.done"));
+          }}
           onClose={() => setImageExport(null)}
         />
       )}

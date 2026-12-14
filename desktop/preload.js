@@ -215,6 +215,10 @@ contextBridge.exposeInMainWorld("graphyDesktop", {
   computeEnsureDefault: () => ipcRenderer.invoke("graphy:compute-ensure-default"),
   // 名前を付けて保存。上書き確認は OS のダイアログが出す。
   saveFile: (payload) => ipcRenderer.invoke("graphy:save-file", payload),
+  // 画像のシリーズ書き出し（フォルダへ 1 枚ずつ。トークンは不透明値）
+  exportFolderBegin: (payload) => ipcRenderer.invoke("graphy:export-folder-begin", payload),
+  exportFolderWrite: (payload) => ipcRenderer.invoke("graphy:export-folder-write", payload),
+  exportFolderEnd: (payload) => ipcRenderer.invoke("graphy:export-folder-end", payload),
   // プラグイン向け renderPdf: HTML → PDF のバイト列（保存はしない）。
   renderPdf: (req) => ipcRenderer.invoke("graphy:render-pdf", req),
   // 本体の印刷: 用紙を組んだ HTML → PDF のバイト列、または OS の印刷ダイアログ（mode: "print"）。
