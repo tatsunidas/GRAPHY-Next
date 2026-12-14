@@ -32,10 +32,14 @@ export async function cutVolumeByRoi(controller: VolumeCutController | null, roi
   }
 }
 
-/** 表示中のボリュームに切り取りをつなぐ。元の値が読めないボリュームは null（切り取りを出さない）。 */
-export function createVolumeCut(view: VtkVolumeView, volumeId: string, scale: () => number): VolumeCutController | null {
+/**
+ * 表示中のボリュームに切り取りをつなぐ。元の値が読めないボリュームは null（切り取りを出さない）。
+ * `volumeId` は文字列か、いまの時相のボリューム ID を返す関数（時相が変わると読み先が変わる）。 */
+export function createVolumeCut(view: VtkVolumeView, volumeId: string | (() => string), scale: () => number): VolumeCutController | null {
+  const vid = () => (typeof volumeId === "function" ? volumeId() : volumeId);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const vm = (cache.getVolume(volumeId) as any)?.voxelManager;
+  const vmOf = () => (cache.getVolume(vid()) as any)?.voxelManager;
+  const vm = vmOf();
   const parts = view.getSceneParts();
   const image = parts.imageData;
   if (!vm?.getAtIndex || !image) return null;
@@ -48,8 +52,8 @@ export function createVolumeCut(view: VtkVolumeView, volumeId: string, scale: ()
     voxelMm3: sp[0] * sp[1] * sp[2],
     getData: () => scalars().getData(),
     setData: (d) => scalars().setData(d),
-    original: (i) => vm.getAtIndex(i) as number,
-    sourceArray: () => vtkImageDataFromVolume(volumeId)?.getPointData().getScalars().getData(),
+    original: (i) => vmOf().getAtIndex(i) as number,
+    sourceArray: () => vtkImageDataFromVolume(vid())?.getPointData().getScalars().getData(),
     scale,
     commit: () => {
       scalars().modified();

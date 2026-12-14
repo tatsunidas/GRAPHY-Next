@@ -252,3 +252,79 @@ describe("区間の切り取り・列の差し替え・比較", () => {
     expect(t.c.undoLast()).toBe(false);
   });
 });
+
+
+describe("VolumeCutController.rebase（時相が変わったとき）", () => {
+  beforeEach(() => clearUndo());
+
+  function twoPhases() {
+    const phase0 = Int16Array.from({ length: N }, (_, i) => i * 3 - 10);
+    const phase1 = Int16Array.from({ length: N }, (_, i) => 1000 + i);
+    let cache = phase0;
+    let data: Int16Array | Float32Array = Float32Array.from(phase0);
+    const host: VolumeCutHost = {
+      geom: GEOM,
+      voxelMm3: 500,
+      getData: () => data as never,
+      setData: (d) => (data = d as never),
+      original: (i) => cache[i],
+      sourceArray: () => cache.slice(),
+      scale: () => 1,
+      commit: () => undefined,
+    };
+    return {
+      c: new VolumeCutController(host),
+      view: () => Array.from(data),
+      /** 描画の配列と元の画素を、時相 1 のものに入れ替える（画面側の `replaceScalars` に当たる）。 */
+      toPhase1: () => {
+        cache = phase1;
+        data = Float32Array.from(phase1);
+      },
+      phase1,
+    };
+  }
+
+  it("切り取りは新しい時相の画素に掛け直され、切った所は最小値、残りは新しい時相の値になる", async () => {
+    const t = twoPhases();
+    await t.c.cut(MAP, LEFT, "inside"); // i=0,1 を切る
+    expect(t.c.rebase()).toBe(0);
+    const min = Math.min(...t.phase1);
+    const expected = Array.from(t.phase1, (v, i) => (i % 4 < 2 ? min : v));
+    // rebase 前に配列を入れ替えていないので、まず入れ替える
+    t.toPhase1();
+    expect(t.c.rebase()).toBe(0);
+    expect(t.view()).toEqual(expected);
+    expect(t.c.getOpsCount()).toBe(1);
+    expect(t.c.getState().voxels).toBe(16);
+  });
+
+  it("切り取りの履歴は、時相が変わったあとも元に戻せる（新しい時相の値で戻る）", async () => {
+    const t = twoPhases();
+    await t.c.cut(MAP, LEFT, "inside");
+    t.toPhase1();
+    t.c.rebase();
+    expect(t.c.undoLast()).toBe(true);
+    expect(t.view()).toEqual(Array.from(t.phase1));
+  });
+
+  it("骨の操作は外し、その数を返す。ほかの切り取りは残る", async () => {
+    const t = twoPhases();
+    await t.c.cut(MAP, LEFT, "inside");
+    const bone = { kind: "bone" as const, runs: Int32Array.from([N - 2, 2]) } as never; // i=2,3（投げ縄の外）
+    t.c.cutRuns(bone);
+    expect(t.c.getOpsCount()).toBe(2);
+    t.toPhase1();
+    expect(t.c.rebase()).toBe(1);
+    expect(t.c.getOpsCount()).toBe(1);
+    const min = Math.min(...t.phase1);
+    expect(t.view().slice(N - 2)).toEqual(Array.from(t.phase1.slice(N - 2))); // 骨の分は新しい時相の値に戻る
+    expect(t.view()[0]).toBe(min);
+  });
+
+  it("何も切っていなければ配列に触れない", () => {
+    const t = twoPhases();
+    t.toPhase1();
+    expect(t.c.rebase()).toBe(0);
+    expect(t.view()).toEqual(Array.from(t.phase1));
+  });
+});

@@ -64,7 +64,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "getPhaseMatrix", "action", "undo", "pluginTool", "captureView", "get3dState", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "getPhaseMatrix", "action", "undo", "pluginTool", "captureView", "get3dState", "set3dPhase", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -246,7 +246,7 @@ const TOOLS = [
     description: `左ボタンのツールを選ぶ（表示・計測表示用のツールだけ）。${CONTROL_NOTE}`,
     inputSchema: obj({ tool: oneOf("ツール名", DISPLAY_TOOLS) }, ["tool"]),
   },
-  { name: "get_3d_state", effect: "read", via: "viewer", viewerKind: "get3dState", description: "開いている 3D ビューアの状態: ボリュームの範囲 boundsMm（患者座標 LPS の [L の最小・最大, P, S]・mm）、表示モード、切り取りの回数・消えたボクセル数・体積、平滑化の σ（smoothingSigmaMm・mm）と計算中か（smoothingComputing）。3D ビューアは利用者が開く。", inputSchema: obj({}) },
+  { name: "get_3d_state", effect: "read", via: "viewer", viewerKind: "get3dState", description: "開いている 3D ビューアの状態: ボリュームの範囲 boundsMm（患者座標 LPS の [L の最小・最大, P, S]・mm）、表示モード、切り取りの回数・消えたボクセル数・体積、平滑化の σ（smoothingSigmaMm・mm）と計算中か（smoothingComputing）、時相があれば phase（0 始まり）・phaseCount・phaseHeld（全時相をメモリに保持しているか）と、時相の名前 phaseLabel（患者情報を返す設定のときだけ）。3D ビューアは利用者が開く。", inputSchema: obj({}) },
   {
     name: "cut_3d_volume",
     effect: "control",
@@ -296,6 +296,14 @@ const TOOLS = [
     viewerKind: "setEndoView",
     description: "開いている 3D ビューアの仮想内視鏡の、経路上の位置 arcMm（始点からの mm）と視線の向き forward（患者座標 LPS の 3 成分）を変える。片方だけでもよい。内視鏡の開始と経路の作成は利用者が画面で行う（内視鏡でないときは no-endoscopy）。上下の向きは経路に対して ±85° に丸める。結果は適用後の arcMm・forward と、適用前の previousArcMm・previousForward（戻すときは、適用前の値で同じツールを呼ぶ）。再生中なら止まる。",
     inputSchema: obj({ arcMm: num("経路上の位置（始点からの mm）", 0, 100000), forward: { type: "array", description: "視線の向き（患者座標 LPS）。長さは問わない", minItems: 3, maxItems: 3, items: { type: "number", minimum: -1000, maximum: 1000 } } }),
+  },
+  {
+    name: "set_3d_phase",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "set3dPhase",
+    description: "開いている 3D ビューアの時相を切り替える（時相が 2 つ以上あるとき。表示だけで、元の画像・計測値は変わらない）。index は 0 始まりで、範囲外は端に丸める。ページは読み直さず、窓・プリセット・向きは保たれ、投げ縄などの切り取りは新しい時相に掛け直される。画素から作った物（面・計測・内視鏡の経路・骨の除去）があるときは、利用者の同意が要るので変えずに phase-blocked を返す（利用者が画面で切り替える）。格子が最初の時相と違うときは grid-mismatch（補間しない）。時相が使えない画面（1 時相・校正中）は phase-unavailable。結果は適用後の index・count と、適用前の previousIndex（戻すときは、適用前の値で同じツールを呼ぶ）。再生の開始・停止はこのツールでは行わない。",
+    inputSchema: obj({ index: { type: "integer", description: "時相の番号（0 始まり。範囲外は端に丸める）", minimum: -1000, maximum: 100000 } }, ["index"]),
   },
   {
     name: "set_3d_render_mode",
@@ -734,6 +742,10 @@ function buildRequest(name, args, { projector, prefs }) {
       }
       if (!Object.keys(params).length) return { error: "bad-arg:arcMm" };
       return { viewer: { kind: "setEndoView", params } };
+    }
+    if (tool.viewerKind === "set3dPhase") {
+      if (!Number.isInteger(a.index) || a.index < -1000 || a.index > 100000) return { error: "bad-arg:index" };
+      return { viewer: { kind: "set3dPhase", params: { index: a.index } } };
     }
     if (tool.viewerKind === "set3dRenderMode") {
       if (!["vr", "mip", "minip", "surface"].includes(a.mode)) return { error: "bad-arg:mode" };

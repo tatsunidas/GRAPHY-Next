@@ -41,7 +41,7 @@ import { EndoMprPanel } from "./EndoMprPanel";
 import { Centerline3D } from "../viewer/centerline";
 import { getEndoSections, useEndoSections } from "./endoSectionsStore";
 import { imageIdForInstance, imageIdForCell } from "../viewer/imageId";
-import { metaData } from "@cornerstonejs/core";
+import { cache, metaData } from "@cornerstonejs/core";
 import { buildMprVolume } from "../viewer/mpr";
 import { SliceDuplicatesError, sopGridIndexMap, volumeDepthNote, type VolumeDepthNote } from "../viewer/depthVolume";
 import { VolumeDepthChip } from "../viewer/VolumeDepthChip";
@@ -98,6 +98,11 @@ import { fetchLutData } from "../api";
 import { createVolumeCut, cutVolumeByRoi, useVolumeCutState, Viewer3DVolumeCutPanel, volumeCuttable } from "./Viewer3DVolumeCutPanel";
 import type { VolumeCutController } from "./volumeCutController";
 import { isBoneOp } from "./volumeCutSet";
+import { PhaseDirector, type PhaseBlockers } from "./phaseDirector";
+import { clampPhase, phaseAvailability, phaseHoldPlan, phaseList, phaseVolumeId, type PhaseSource, type PhaseUnavailable } from "./phaseVolumes";
+import { Viewer3DPhaseBar } from "./Viewer3DPhaseBar";
+import { clearUndo } from "./undoStore";
+import type { BuildVolumeResult } from "../viewer/mpr";
 import { createBoneRemoval, useBoneRemovalState, Viewer3DBoneRemovalPanel, type BoneClick } from "./Viewer3DBoneRemovalPanel";
 import { Viewer3DBoneClickOverlay } from "./Viewer3DBoneClickOverlay";
 import type { BoneRemovalController } from "./boneRemovalController";
@@ -117,7 +122,7 @@ import { defaultThresholds, surfaceFits } from "../viewer/thresholdSurface";
 import { extractCinematicPresets, extractDefaultPresetId } from "../viewer/cinematicPresetStore";
 import { clampPresetToRange } from "../viewer/cinematicPreset";
 import { desktop } from "../desktopBridge";
-import { addMeshObject, getObjectPolyData, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource, addCenterlineObject, getEndoController, subscribeEndo } from "./scene3d";
+import { addMeshObject, getObjectPolyData, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource, addCenterlineObject, getEndoController, subscribeEndo, voxelDerivedCounts, discardVoxelDerived } from "./scene3d";
 import { getSceneObjects } from "./scene3dStore";
 import { SurfaceModeHint } from "./SurfaceModeHint";
 import { CutSegConfirmDialog } from "./CutSegConfirmDialog";
@@ -138,6 +143,8 @@ import { concatTileId, type ConcatOpened } from "../viewer/virtualLayout";
 interface Viewer3DContext {
   /** 時間連結タイルの時相の元シリーズとして起動したとき。 */
   phase?: PhaseInfo;
+  /** 時間連結の全時相（3D 窓の中で時相を切り替えるための元。各シリーズが 1 時相）。`phase` と一緒に渡る。 */
+  phaseParts?: { study: Study; series: Series; label: string }[];
   study: Study;
   series?: Series;
   /** 起動元 2D Viewer タイルで表示中だったチャンネルインデックス（無ければ 0）。 */
@@ -223,6 +230,15 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [message, setMessage] = useState<string>("");
   const [title, setTitle] = useState<string>("");
   const [tilt, setTilt] = useState<number | null>(null);
+  // 時相の切替（ページを読み直さず、画素だけを入れ替える）。時相が 2 つ以上あって使えるときだけ director がある。
+  const [phaseDir, setPhaseDir] = useState<PhaseDirector | null>(null);
+  const [phaseSources, setPhaseSources] = useState<PhaseSource[]>([]);
+  const [phaseUnavailable, setPhaseUnavailable] = useState<PhaseUnavailable | null>(null);
+  const phaseDirRef = useRef<PhaseDirector | null>(null);
+  phaseDirRef.current = phaseDir;
+  const phaseSourcesRef = useRef<PhaseSource[]>([]);
+  phaseSourcesRef.current = phaseSources;
+  const [phaseFps, setPhaseFps] = useState(10);
   // 体積のスライス順の SOP → k（2D の ROI を描かれている画像に合わせて載せる）と、間隔が不均一なときの各間隔。
   const [sopToK, setSopToK] = useState<Map<string, number> | undefined>(undefined);
   const [depthNote, setDepthNote] = useState<VolumeDepthNote | null>(null);
@@ -527,6 +543,22 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         }
         return;
       }
+      if (cmd.kind === "set3dPhase") {
+        const reply = (r: { ok: boolean; error?: string; data?: unknown }) => d.viewerCmdResult?.(cmd.reqId, r);
+        const dir = phaseDirRef.current;
+        const idx = clampPhase((cmd.params as { index?: unknown } | undefined)?.index, phaseSourcesRef.current.length);
+        if (!viewRef.current) reply({ ok: false, error: "no-viewer" });
+        else if (idx === null) reply({ ok: false, error: "bad-param:index" });
+        else if (!dir) reply({ ok: false, error: "phase-unavailable" });
+        else {
+          const previousIndex = dir.getState().index;
+          void dir.goTo(idx).then((r) => {
+            if (r.ok) reply({ ok: true, data: { index: r.index, count: dir.getState().count, previousIndex } });
+            else reply({ ok: false, error: r.reason === "blocked" ? "phase-blocked" : r.reason === "range" ? "bad-param:index" : r.reason });
+          });
+        }
+        return;
+      }
       if (cmd.kind === "set3dSmoothing") {
         void executeSmoothingCommand({ view: viewRef.current }, cmd)
           .catch(() => ({ ok: false, error: "viewer-failed" }))
@@ -572,6 +604,12 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           return c && pose ? { pose, playing: c.isPlaying(), sections: getEndoSections() && !narrowRef.current } : null;
         },
         endoControl: () => getEndoController(),
+        phase: () => {
+          const dir = phaseDirRef.current;
+          if (!dir) return null;
+          const st = dir.getState();
+          return { index: st.index, count: st.count, held: st.hold, label: phaseSourcesRef.current[st.index]?.label };
+        },
       };
       void executeVolumeCutCommand(deps, cmd)
         .catch(() => ({ ok: false, error: "viewer-failed" }))
@@ -740,24 +778,28 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         maxBytes: memDecision.enforceMaxBytes,
       });
       setTilt(built.corrected ? (built.tiltAngleDeg ?? null) : null);
-      if (built.sortedImageIds) {
-        const ids = built.sortedImageIds;
-        // 体積のスライス順の SOP → 格子番号（2D の ROI を、描かれている画像と同じスライスに載せる。補間した面には載せない）。
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const sops = ids.map((id) => ((metaData.get("sopCommonModule", id) ?? {}) as any).sopInstanceUID as string | undefined);
-        setSopToK(sopGridIndexMap(sops, built.grid?.gridIndexOf));
-      } else {
-        setSopToK(undefined);
-      }
-      setDepthNote(volumeDepthNote(built.geometry, built.grid));
-      setVolumeDepth({
-        gridIndexOf: built.grid?.gridIndexOf ?? (built.sortedImageIds ? built.geometry.order.map((_, i) => i) : undefined),
-        widths: built.geometry.widths,
-        positions: built.geometry.positions.map((p) => p - built.geometry.positions[0]),
-        gridCount: built.grid?.count ?? built.geometry.positions.length,
-        source: built.geometry.source,
-        kind: built.geometry.kind,
-      });
+      // 体積のスライス順の SOP・深さの対応は、時相ごとに違う（4D の時相は別の画像）ので、切り替えのたびにも呼ぶ。
+      const applyBuiltMeta = (b: BuildVolumeResult) => {
+        if (b.sortedImageIds) {
+          const ids = b.sortedImageIds;
+          // 体積のスライス順の SOP → 格子番号（2D の ROI を、描かれている画像と同じスライスに載せる。補間した面には載せない）。
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const sops = ids.map((id) => ((metaData.get("sopCommonModule", id) ?? {}) as any).sopInstanceUID as string | undefined);
+          setSopToK(sopGridIndexMap(sops, b.grid?.gridIndexOf));
+        } else {
+          setSopToK(undefined);
+        }
+        setDepthNote(volumeDepthNote(b.geometry, b.grid));
+        setVolumeDepth({
+          gridIndexOf: b.grid?.gridIndexOf ?? (b.sortedImageIds ? b.geometry.order.map((_, i) => i) : undefined),
+          widths: b.geometry.widths,
+          positions: b.geometry.positions.map((p) => p - b.geometry.positions[0]),
+          gridCount: b.grid?.count ?? b.geometry.positions.length,
+          source: b.geometry.source,
+          kind: b.geometry.kind,
+        });
+      };
+      applyBuiltMeta(built);
       setVolumeId(volId);
       volIdRef.current = volId;
       // 先頭スライスのメタデータ（RescaleType）から単位を決める。imageId が無い連結の再サンプルはモダリティ既定。
@@ -842,19 +884,20 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         width: wl.width,
       });
       viewRef.current = view;
-      const ctl = createVolumeCut(view, volId, () => calScaleRef.current);
+      // 元の値の読み先は、いま表示している時相のボリューム（時相を変えると読み先も変わる）。
+      const ctl = createVolumeCut(view, () => volIdRef.current, () => calScaleRef.current);
       volumeCutRef.current = ctl;
       setVolumeCut(ctl);
       const modality = series.modality;
       setBoneClick(null);
-      setBoneRemoval(
-        ctl && createBoneRemoval(
-          ctl,
+      const makeBone = (c: VolumeCutController) =>
+        createBoneRemoval(
+          c,
           () => (modality !== "CT" ? "not-ct" : calScaleRef.current !== 1 ? "calibrated" : "ok"),
           () => t("bone.highlightName"),
           () => t("bone.sampleName"),
-        ),
-      );
+        );
+      setBoneRemoval(ctl && makeBone(ctl));
       // 背景色（環境設定）。読めなければ黒のまま。設定を変えたら開き直すと反映する（2D と同じ）。
       fetchSettings()
         .then((m) => {
@@ -899,6 +942,125 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         view.subscribeClip((extent) => updateClip(extent));
       } catch {
         /* シーン重畳が使えなくてもボリューム表示は継続 */
+      }
+
+      // ── 時相の切替（3D 窓の中で、同じ画像データの画素だけを入れ替える。ページは読み直さない）──
+      phaseDirRef.current?.dispose();
+      setPhaseDir(null);
+      setPhaseSources([]);
+      setPhaseUnavailable(null);
+      const sr0 = seriesRef.current;
+      const phaseParts = ctx.phaseParts && ctx.phaseParts.length >= 2 ? ctx.phaseParts.map((p) => ({ part: p, label: p.label })) : undefined;
+      const sources = ctx.concat || !sr0 ? [] : phaseList({ studyUid: sr0.studyUid, seriesUid: sr0.seriesUid, c: sr0.c, nT: guardLayout?.nT ?? 1, parts: phaseParts });
+      if (sources.length >= 2 && sr0) {
+        setPhaseSources(sources);
+        const avail = phaseAvailability({ phaseCount: sources.length, calScale: cal?.scale ?? 1, resampled: !!rs || !!ctx.concat });
+        if (!avail.ok) {
+          setPhaseUnavailable(avail.reason);
+        } else {
+          const startIndex = phaseParts ? Math.min(Math.max(0, ctx.phase?.index ?? 0), sources.length - 1) : Math.min(sr0.t, sources.length - 1);
+          const img0 = view.getSceneParts().imageData;
+          const d0 = img0.getDimensions() as number[];
+          const bpe = (img0.getPointData().getScalars().getData() as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 4;
+          const hold = phaseHoldPlan({ volumeBytes: d0[0] * d0[1] * d0[2] * bpe, phaseCount: sources.length, budgetBytes: getAppliedVolumeMaxMb() * 1024 * 1024 }).hold;
+          const builtByIdx = new Map<number, BuildVolumeResult>([[startIndex, built]]);
+          const inflight = new Map<number, Promise<string>>();
+          const idOf = (i: number) => (i === startIndex ? volId : phaseVolumeId(volId, sources[i]));
+          const build = async (i: number): Promise<string> => {
+            const src = sources[i];
+            const vid = idOf(i);
+            if (cache.getVolume(vid)) return vid;
+            const layout = await fetchSeriesLayout(src.studyUid, src.seriesUid);
+            const c = Math.min(Math.max(0, src.c), Math.max(0, layout.nC - 1));
+            const tt = Math.min(Math.max(0, src.t), Math.max(0, layout.nT - 1));
+            let ids: string[];
+            if (ctx.range) {
+              const ranged = rangedStackIds(layout, mode2, src.studyUid, src.seriesUid, c, tt, ctx.range);
+              if (!ranged.ok) throw new Error("range");
+              ids = ranged.imageIds;
+            } else {
+              ids = imageIdsForCT(layout, mode2, c, tt, src.studyUid, src.seriesUid);
+            }
+            if (ids.length < 3) throw new Error("slices");
+            if (mode2 === "web") await prefetchSeries(src.studyUid, src.seriesUid).catch(() => undefined);
+            builtByIdx.set(i, await buildMprVolume(ids, series.modality, vid, { maxBytes: memDecision.enforceMaxBytes }));
+            return vid;
+          };
+          const director = new PhaseDirector({
+            sources,
+            startIndex,
+            hold,
+            ensure: (i) => {
+              let p = inflight.get(i);
+              if (!p) {
+                p = build(i).finally(() => inflight.delete(i));
+                inflight.set(i, p);
+              }
+              return p;
+            },
+            read: (vid) => {
+              const img = vtkImageDataFromVolume(vid);
+              const g = img ? geomFromImageData(img) : null;
+              return img && g ? { values: img.getPointData().getScalars().getData() as ArrayLike<number>, geom: g } : null;
+            },
+            currentGeom: () => {
+              const img = viewRef.current?.getSceneParts().imageData;
+              return img ? geomFromImageData(img) : null;
+            },
+            apply: (i, vid, values) => {
+              const v = viewRef.current;
+              if (!v) return;
+              volIdRef.current = vid;
+              setVolumeId(vid);
+              v.replaceScalars(values);
+              // 切り取りは新しい画素に掛け直す。骨の除去（元の画素から作った物）は外れるので、履歴を消して作り直す。
+              const dropped = volumeCutRef.current?.rebase() ?? 0;
+              if (dropped > 0) {
+                clearUndo();
+                setBoneClick(null);
+                const c = volumeCutRef.current;
+                setBoneRemoval(c && makeBone(c));
+              }
+              const b = builtByIdx.get(i);
+              if (b) applyBuiltMeta(b);
+              const src = sources[i];
+              const sr = seriesRef.current;
+              if (sr) seriesRef.current = { ...sr, studyUid: src.studyUid, seriesUid: src.seriesUid, seriesDesc: phaseParts ? src.label : sr.seriesDesc, c: src.c, t: src.t };
+              setPointCtx((prev) => (prev ? { ...prev, studyUid: src.studyUid, seriesUid: src.seriesUid, c: src.c, t: src.t } : prev));
+              // 2D から同じ時相で開き直されたら読み直さず、別の時相なら読み直す（コンテキストの同一性を、いまの時相に合わせる）。
+              const cur = ctxRef.current;
+              if (cur) {
+                ctxRef.current = phaseParts
+                  ? { ...cur, study: phaseParts[i].part.study, series: phaseParts[i].part.series, t: 0, phase: { index: i, total: sources.length, label: src.label } }
+                  : { ...cur, t: src.t };
+              }
+              setTitle(`${phaseParts ? src.label : baseTitle}${t("viewer3d.phase.title", { n: i + 1, total: sources.length, label: src.label })}`);
+            },
+            release: (vid) => {
+              try {
+                cache.removeVolumeLoadObject(vid);
+              } catch {
+                /* すでに無い */
+              }
+            },
+            blockers: () => {
+              const c = voxelDerivedCounts();
+              const bone = !!volumeCutRef.current?.getOps().some(isBoneOp);
+              const endo = c.endoPath || c.endoscopy;
+              const b: PhaseBlockers = { total: c.objects + c.measurements + (endo ? 1 : 0) + (bone ? 1 : 0), objects: c.objects, measurements: c.measurements, endo, bone };
+              return b;
+            },
+            discard: () => discardVoxelDerived(),
+          });
+          director.setStartVolume(volId);
+          setPhaseDir(director);
+          phaseDirRef.current = director;
+          try {
+            setPhaseFps(Math.max(1, Math.min(30, Number((await fetchSettings())["viewer.cineFps"]) || 10)));
+          } catch {
+            /* 既定の fps のまま */
+          }
+        }
       }
       setPhase("ready");
     } catch (e) {
@@ -1068,6 +1230,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         /* ignore */
       }
       viewRef.current = null;
+      phaseDirRef.current?.dispose();
     };
   }, []);
 
@@ -1482,6 +1645,12 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           rotateMode={rotateMode}
           onSetRotate={onSetRotate}
         />
+      )}
+      {phase === "ready" && phaseDir && <Viewer3DPhaseBar director={phaseDir} sources={phaseSources} defaultFps={phaseFps} />}
+      {phase === "ready" && !phaseDir && phaseUnavailable && phaseSources.length >= 2 && (
+        <div data-testid="viewer3d-phase-unavailable" style={{ padding: "3px 12px", background: "#101418", borderBottom: "1px solid #23292f", color: "#9aa4b2", fontSize: 12 }}>
+          {t(`viewer3d.phase.unavailable.${phaseUnavailable}`)}
+        </div>
       )}
       <div style={bodyWrap}>
         <div style={body}>

@@ -65,6 +65,18 @@ describe("executeVolumeCutCommand", () => {
     expect(calls.length).toBe(2);
   });
 
+  it("get3dState は時相があれば phase・phaseCount・phaseHeld を載せ、名前は includeLabels のときだけ載せる", async () => {
+    const t = make();
+    const deps = { ...t.deps, phase: () => ({ index: 1, count: 4, held: true, label: "YAMADA 動脈相" }) };
+    const off = await executeVolumeCutCommand(deps, { kind: "get3dState" });
+    expect(off.data).toMatchObject({ phase: 1, phaseCount: 4, phaseHeld: true });
+    expect(off.data).not.toHaveProperty("phaseLabel");
+    const on = await executeVolumeCutCommand(deps, { kind: "get3dState", includeLabels: true });
+    expect(on.data).toMatchObject({ phaseLabel: "YAMADA 動脈相" });
+    const none = await executeVolumeCutCommand({ ...t.deps, phase: () => null }, { kind: "get3dState", includeLabels: true });
+    expect(none.data).not.toHaveProperty("phase");
+  });
+
   it("get3dState は平滑化の σ と計算中かを載せる（平滑化の取得口が無いときは載せない）", async () => {
     const t = make();
     const none = await executeVolumeCutCommand(t.deps, { kind: "get3dState" });

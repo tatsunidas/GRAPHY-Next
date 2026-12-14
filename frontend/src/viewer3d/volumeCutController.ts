@@ -12,7 +12,7 @@ import type { VolumeGeom } from "../viewer/labelVolume";
 import { getUndoSnapshot, record, undo } from "./undoStore";
 import { makeLassoTest, type CutMode, type ScreenMap } from "./volumeCut";
 import { fillRuns, restoreRuns, runsVoxels, VolumeSculpt, type Runs } from "./volumeSculpt";
-import { toLpsMap, toVoxelMap, type BoneOp, type CutOp, type LassoOp, type MaskOp } from "./volumeCutSet";
+import { isBoneOp, toLpsMap, toVoxelMap, type BoneOp, type CutOp, type LassoOp, type MaskOp } from "./volumeCutSet";
 
 type Data = { length: number; [i: number]: number; slice(): Data };
 
@@ -315,6 +315,27 @@ export class VolumeCutController {
     if (this.sculpt.removedCount === 0 || this.preview) return;
     fillRuns(this.sculpt.removedRuns(), this.ownData(), this.fillValue());
     this.committed({});
+  }
+
+  /**
+   * 時相が変わって、描画の配列が別の時相の画素に入れ替わったあとに呼ぶ（格子は同じ）。
+   * 切り取りは患者座標の範囲なので新しい画素にそのまま掛け直し、骨の除去（元の画素から作った物）は外す。
+   * 戻り値は外した骨の操作の数。外したときは、履歴が古い操作を指すので、呼び出し側で履歴を消す。
+   * 実行中（`progress` が null でない）は何もせず 0 を返す。
+   */
+  rebase(): number {
+    if (this.state.progress !== null) return 0;
+    const keep = this.ops.filter((op) => !isBoneOp(op));
+    const dropped = this.ops.length - keep.length;
+    this.owned = null;
+    this.range = null;
+    this.preview = false;
+    this.sculpt = new VolumeSculpt(this.host.geom.dims);
+    for (const op of keep) this.sculpt.mark(op.runs, true);
+    this.ops = keep;
+    if (this.sculpt.removedCount > 0) fillRuns(this.sculpt.removedRuns(), this.ownData(), this.fillValue());
+    this.committed({});
+    return dropped;
   }
 
   /** 切る前の値の配列（表面の値の色分け用）。切っていなければ描画中の配列そのもの。 */
