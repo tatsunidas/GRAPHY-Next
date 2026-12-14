@@ -10,6 +10,7 @@ const { DESTINATION_RE } = require("./mcpDicomOps");
 const { PACS_STUDY_RE, PACS_SERIES_RE, PACS_JOB_ID_RE, MAX_ITEMS, UNSAFE_KEY_RE, onlyWildcards } = require("./mcpPacs");
 const { IO_JOB_ID_RE } = require("./mcpDicomIo");
 const { SEND_JOB_ID_RE, MAX_STUDIES: SEND_MAX_STUDIES } = require("./mcpDicomSend");
+const { RECIPE_RE, RUN_ID_RE: RECIPE_RUN_RE } = require("./mcpRecipe");
 /** 検査のコピー・取り込みのジョブ ID（mcpDbTransfer が作る形）。 */
 const JOB_ID_RE = /^dbj_[0-9a-f]{32}$/;
 
@@ -32,7 +33,7 @@ const ALLOWED = [
 /** 拒否リスト（二重の備え。許可リストに誤って足しても通さない）。起点は backend の DemoModeFilter の一覧。 */
 const DENIED = [
   /^\/api\/internal(\/|$)/,
-  /^\/api\/(dbadmin|db-transfer|settings|share|plugin-manager|import|nifti|raw|imagej|export|series-extract|anonymizer)(\/|$)/,
+  /^\/api\/(dbadmin|db-transfer|settings|share|plugin-manager|import|nifti|raw|imagej|export|series-extract|anonymizer|recipes)(\/|$)/,
   /^\/api\/dicom\/(send|qr|echo|tls-config)(\/|$)/,
   /^\/api\/instances\/[^/]+\/(file|frames)(\/|$)/,
   /^\/api\/(patients|stats|system)(\/|$)/,
@@ -82,7 +83,8 @@ const UNDO_ONLY_ACTIONS = ["removeAssistantRoi", "undoMaskContours", "restoreSli
 const DISPLAY_TOOLS = ["windowLevel", "pan", "zoom", "magnify", "length", "angle"];
 
 /**
- * effect: read | analysis | control | edit | capture | transfer | pacs | dicomSend。`via: "main"` は backend の要求を作らず、main の処理（mcpDbTransfer・mcpDicomIo・mcpDicomOps・mcpPacs・mcpDicomSend）に渡す。
+ * effect: read | analysis | control | edit | capture | transfer | pacs | dicomSend | recipe。`via: "main"` は backend の要求を作らず、main の処理（mcpDbTransfer・mcpDicomIo・mcpDicomOps・mcpPacs・mcpDicomSend）に渡す。
+ * `recipe` は allowRecipeRun がオンのときだけ（利用者が画面で作ったレシピ＝取り寄せ → 送信の起動と状況・中止。レシピは作れない・変えられない。画像が PC の外へ出る）。
  * `dicomSend` は allowDicomSend がオンのときだけ（登録済みの宛先へ検査を C-STORE で送る依頼。画像が PC の外へ出る。実行のたびに利用者が確認する）。
  * `pacs` は allowPacsQuery がオンのときだけ（登録済みの DICOM の宛先と自局の状態を見る・疎通確認・照会・自局への取り寄せ。取り寄せは実行のたびに利用者が確認する）。
  * `transfer` は allowDbTransfer がオンのときだけ（検査のコピー・荷物の取り込み・DICOM の書き出しとフォルダからの取り込み。実行の許可とフォルダの選択は、利用者が main のダイアログで行う）。`phiOnly` の引数は includePhi=false では受けない。`via: "viewer"` は backend でなく 2D ビューア窓から読む／操作する。
@@ -619,6 +621,34 @@ const TOOLS = [
     description: "send_dicom_studies のジョブを中止する。次の 1 枚の前で止まる。**送り終えた分は戻せない。** 止まったことは dicom_send_status で確かめる（利用者の操作待ちの間は、利用者が画面を閉じた後に cancelled になる）。",
     inputSchema: obj({ jobId: str("ジョブ ID", 64) }, ["jobId"]),
   },
+  {
+    name: "list_recipes",
+    effect: "recipe",
+    via: "main",
+    description: "利用者が画面で作った自動化のレシピ（PACS から自局へ取り寄せ → 登録済みの宛先へ送信）の一覧。recipe（rc_…の札）・name・sourceAet（取り寄せ元の AE 名）・destAet（送り先の AE 名）・condition（検索条件の要約）・skipMcpConfirm（true なら、起動のときにアプリの確認画面を出さない設定）。レシピの作成・変更はできない。",
+    inputSchema: obj({}),
+  },
+  {
+    name: "run_recipe",
+    effect: "recipe",
+    via: "main",
+    description: "レシピを 1 回起動する。**画像が、この PC の外へ出る。送った画像は取り戻せない。** 取り寄せる検査の一覧は、アプリが利用者に見せて確認する（既定は［取り消す］。拒否・無回答は declined。レシピが確認を省く設定のときは、確認なしで実行する）。取り寄せた画像は手元に残る。元のまま送り（匿名化しない）、条件・宛先は指定できない。すぐ runId が返る。状況は recipe_run_status、中止は recipe_run_cancel。検査が 20 件を超える・0 件・宛先が消えているときは、実行せずにエラー（too-many・no-studies・destination-missing）。同時に動かせる転送は 1 件（busy）。",
+    inputSchema: obj({ recipe: str("list_recipes の recipe（rc_…）", 24) }, ["recipe"]),
+  },
+  {
+    name: "recipe_run_status",
+    effect: "recipe",
+    via: "main",
+    description: "run_recipe の状況。state は awaiting-user（利用者の操作待ち）・running・done（全件を取り寄せて、相手が受け付けた）・incomplete（一部だけ）・failed（error: query-failed・retrieve-failed・connect-failed・send-failed・destination-missing など）・cancelled・declined（利用者が取り消した・答えなかった。何も動いていない）。total（検査数）・retrieved（取り寄せ済み）・sent（送信済み。**相手が受け付けたという意味で、保存の確認ではない**）・failed（失敗した検査）。数秒の間をあけて聞く。",
+    inputSchema: obj({ runId: str("run_recipe の runId", 64) }, ["runId"]),
+  },
+  {
+    name: "recipe_run_cancel",
+    effect: "recipe",
+    via: "main",
+    description: "run_recipe の実行を中止する。次の検査（または次の 1 枚）の前で止まる。**送り終えた分は戻せない。** 取り寄せた画像は手元に残る。止まったことは recipe_run_status で確かめる（利用者の操作待ちの間は、利用者が画面を閉じた後に cancelled になる）。",
+    inputSchema: obj({ runId: str("run_recipe の runId", 64) }, ["runId"]),
+  },
 ];
 
 const BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
@@ -640,11 +670,13 @@ function allowedBy(t, p) {
       return p.allowPacsQuery === true;
     case "dicomSend":
       return p.allowDicomSend === true;
+    case "recipe":
+      return p.allowRecipeRun === true;
     default:
       return true;
   }
 }
-const DISABLED = { analysis: "analysis-disabled", control: "control-disabled", edit: "edit-disabled", capture: "capture-disabled", transfer: "transfer-disabled", pacs: "pacs-disabled", dicomSend: "dicom-send-disabled" };
+const DISABLED = { analysis: "analysis-disabled", control: "control-disabled", edit: "edit-disabled", capture: "capture-disabled", transfer: "transfer-disabled", pacs: "pacs-disabled", dicomSend: "dicom-send-disabled", recipe: "recipe-disabled" };
 
 /** この設定で見せるツール（解析・表示操作・データを変える操作は、それぞれの許可がオンのときだけ）。 */
 function listTools(prefs) {
@@ -838,6 +870,11 @@ function buildRequest(name, args, { projector, prefs }) {
     if (name === "dicom_send_status" || name === "dicom_send_cancel") {
       return SEND_JOB_ID_RE.test(a.jobId) ? { main: { kind: name === "dicom_send_status" ? "sendStatus" : "sendCancel", jobId: a.jobId } } : { error: "bad-arg:jobId" };
     }
+    if (name === "list_recipes") return { main: { kind: "recipeList" } };
+    if (name === "run_recipe") return RECIPE_RE.test(a.recipe) ? { main: { kind: "recipeRun", recipe: a.recipe } } : { error: "unknown-recipe" };
+    if (name === "recipe_run_status" || name === "recipe_run_cancel") {
+      return RECIPE_RUN_RE.test(a.runId) ? { main: { kind: name === "recipe_run_status" ? "recipeStatus" : "recipeCancel", runId: a.runId } } : { error: "bad-arg:runId" };
+    }
     return { error: "unknown-tool" };
   }
   let req;
@@ -973,6 +1010,27 @@ function projectDicomSend(d) {
   const out = { jobId: d.jobId, state: d.state };
   if (typeof d.error === "string" && /^[a-z0-9-]{1,32}$/.test(d.error)) out.error = d.error;
   for (const k of ["total", "sent", "failed"]) if (Number.isInteger(d[k]) && d[k] >= 0) out[k] = d[k];
+  return out;
+}
+
+/** レシピの一覧・実行の状況は、項目を 1 つずつ組み直す（接続先・検査・患者・エラーの本文は、付いて来ても出ない）。 */
+function projectRecipe(name, d) {
+  if (name === "list_recipes") {
+    const str = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
+    return {
+      recipes: (Array.isArray(d?.recipes) ? d.recipes : []).slice(0, 200).map((r) => ({
+        recipe: typeof r.recipe === "string" && RECIPE_RE.test(r.recipe) ? r.recipe : null,
+        name: str(r.name, 60),
+        sourceAet: str(r.sourceAet, 16),
+        destAet: str(r.destAet, 16),
+        condition: str(r.condition, 80),
+        skipMcpConfirm: r.skipMcpConfirm === true,
+      })),
+    };
+  }
+  const out = { runId: d.runId, state: d.state };
+  if (typeof d.error === "string" && /^[a-z0-9-]{1,32}$/.test(d.error)) out.error = d.error;
+  for (const k of ["total", "retrieved", "sent", "failed"]) if (Number.isInteger(d[k]) && d[k] >= 0) out[k] = d[k];
   return out;
 }
 
@@ -1139,6 +1197,12 @@ function projectResult(name, data, projector) {
     case "dicom_send_status":
     case "dicom_send_cancel":
       out = projectDicomSend(data);
+      break;
+    case "list_recipes":
+    case "run_recipe":
+    case "recipe_run_status":
+    case "recipe_run_cancel":
+      out = projectRecipe(name, data);
       break;
     case "list_dicom_destinations":
     case "get_dicom_node_status":

@@ -21,6 +21,7 @@ import { GdrivePanel } from "./GdrivePanel";
 import { ImportWatchPanel } from "./ImportWatchPanel";
 import { RetentionPanel } from "./RetentionPanel";
 import { PrefetchPanel } from "./PrefetchPanel";
+import { RecipePanel } from "./RecipePanel";
 import { EmrPanel } from "./EmrPanel";
 import { FacilityPanel } from "./FacilityPanel";
 import { isDesktop } from "../desktopBridge";
@@ -171,6 +172,8 @@ export function SettingsDialog({
               <RetentionPanel />
             ) : category.id === "prefetch" ? (
               <PrefetchPanel />
+            ) : category.id === "recipe" ? (
+              <RecipePanel />
             ) : category.id === "emr" ? (
               <EmrPanel />
             ) : category.id === "facility" ? (

@@ -771,6 +771,13 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
     sections: [],
   },
   {
+    // 自動化（レシピ）は専用パネル（取り寄せ → 送信のレシピの作成・実行）。SettingsDialog で特別扱い。standalone のみ動く。
+    id: "recipe",
+    labelKey: "settings.cat.recipe",
+    icon: "🔁",
+    sections: [],
+  },
+  {
     // 施設の資料（リンク集・参照カードの設定ファイル）は専用パネル（ファイルの場所と読み込みの状態）。SettingsDialog で特別扱い。
     id: "facility",
     labelKey: "settings.cat.facility",
