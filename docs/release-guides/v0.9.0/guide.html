@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>GRAPHY-Next v0.9.0 操作ガイド — v0.8.1 からの変更</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="../guide.css">
+<style>
+  /* この版のための部品（共通の guide.css は変えない） */
+  .duo { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: start; }
+  .tri { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 40px; align-items: start; }
+  .tall { display: grid; grid-template-columns: 560px 1fr; gap: 72px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 18px; }
+  .col .explain { gap: 10px; }
+  .col .explain li p { font-size: 23px; line-height: 1.42; }
+  .col .explain li .num { margin-top: 2px; }
+  .tri .explain li p { font-size: 20px; line-height: 1.38; }
+  .duo .col .explain li p { font-size: 21px; }
+  .duo .shot { width: 92%; }
+  .note { font-size: 21px; }
+  .tri .shot, .duo .shot { width: 100%; }
+  .tall .explain li p { font-size: 25px; line-height: 1.45; }
+  .cover .steps li { padding: 14px 0; }
+  .others { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 72px; list-style: none; }
+  .others li { font-size: 25px; line-height: 1.5; padding-left: 28px; position: relative; }
+  .others li::before { content: ""; position: absolute; left: 0; top: 14px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+  .others b { color: var(--text); display: block; }
+  code { font-family: "IBM Plex Mono", monospace; font-size: 0.88em; color: var(--text); }
+  .others span { color: var(--sub); }
+  .alert { font-size: 27px; line-height: 1.65; max-width: 1700px; display: flex; flex-direction: column; gap: 24px; }
+  .duo.compact .shot { width: 84%; }
+  .duo.compact .col { gap: 12px; }
+  .duo.compact .col .explain li p { font-size: 20px; line-height: 1.34; }
+  .duo.compact + .note { font-size: 19px; }
+</style>
+</head>
+<body>
+
+<section class="page cover">
+  <div class="left">
+    <p class="eyebrow">GRAPHY-NEXT v0.9.0 / 操作ガイド</p>
+    <h1>v0.8.1 からの<br>変更</h1>
+    <p class="lead">ROI の範囲選択、MPR のスラブ VR、画像オーバーレイの設定を中心に、不具合の修正をまとめます。</p>
+    <div class="chips">
+      <span class="chip on">ROI</span>
+      <span class="chip">MPR</span>
+      <span class="chip">画像オーバーレイ</span>
+      <span class="chip">不具合の修正</span>
+    </div>
+  </div>
+  <div class="panel">
+    <h3>この版の内容</h3>
+    <ol class="steps">
+      <li><span class="n">01</span><p>ROI を矩形ドラッグでまとめて選ぶ<small>2D ビューア</small></p></li>
+      <li><span class="n">02</span><p>MPR のスラブに VR を追加<small>MPR ビューア</small></p></li>
+      <li><span class="n">03</span><p>画像オーバーレイをモダリティ別に設定<small>環境設定</small></p></li>
+      <li><span class="n">04</span><p>そのほかの変更<small>ROI・注釈・修正</small></p></li>
+    </ol>
+  </div>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>1 / 5</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">01 / 2D ビューア ＞ ROI 範囲選択</p>
+    <h2>矩形ドラッグで、ROI をまとめて選ぶ</h2>
+  </div>
+  <div class="tall" style="grid-template-columns: 860px 1fr">
+    <figure class="shot" data-shot="roi-range"><img src="shots/roi-range.png" alt="範囲選択ツールで 2 つの ROI を選んだ 2D ビューア"></figure>
+    <ol class="explain">
+      <li><span class="num">1</span><p><b>ROI 範囲選択</b>: ツールバーのボタンか、キー S で切り替えます</p></li>
+      <li><span class="num">2</span><p><b>矩形でドラッグ</b>: 矩形に<b>全体が入る</b>表示中のスライスの ROI だけを選びます（緑）。はみ出す ROI（黄）は選びません</p></li>
+    </ol>
+  </div>
+  <p class="note">ドラッグでは ROI は増えず、W/L も変わりません。選んだ ROI は、Ctrl（⌘）＋クリックで足す・外すこともできます。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>2 / 5</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">02 / MPR ビューア ＞ スラブ</p>
+    <h2>MPR のスラブに、VR（ボリュームレンダリングの厚板）を追加</h2>
+  </div>
+  <div class="tall" style="grid-template-columns: 1180px 1fr">
+    <figure class="shot" data-shot="mpr-vr"><img src="shots/mpr-vr.png" alt="スラブを VR にした MPR ビューア"></figure>
+    <ol class="explain">
+      <li><span class="num">1</span><p><b>スラブ</b>: MIP・MinIP・AvgIP に加えて VR を選べます（CT のみ）</p></li>
+      <li><span class="num">2</span><p><b>厚み</b>: 3 面すべてに効きます</p></li>
+      <li><span class="num">3</span><p><b>プリセット</b>: 色と不透明度を選びます</p></li>
+      <li><span class="num">4</span><p><b>陰影</b>: 陰影をつけます。VR の間は W/L を変えられません</p></li>
+    </ol>
+  </div>
+  <p class="note"><b>不具合の修正</b>: MIP・MinIP・AvgIP のスラブが、設定した厚みの約 2 倍で描かれていました。この版で設定どおりの厚みになります。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>3 / 5</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">03 / 環境設定 ＞ 画像オーバーレイ</p>
+    <h2>四隅の項目を、モダリティ別に設定する</h2>
+  </div>
+  <div class="tall" style="grid-template-columns: 1180px 1fr">
+    <figure class="shot" data-shot="overlay"><img src="shots/overlay.png" alt="CT 専用の画像オーバーレイ設定とタグの検索"></figure>
+    <ol class="explain">
+      <li><span class="num">1</span><p><b>対象</b>: 共通のほか、モダリティごとに選べます</p></li>
+      <li><span class="num">2</span><p><b>専用を使う</b>: オンにすると、そのモダリティだけ別の四隅になります</p></li>
+      <li><span class="num">3</span><p><b>タグ・見出し</b>: 🔍 で DICOM 標準辞書から名前で探して選べます。各項目に見出し（kV など）も付けられます</p></li>
+    </ol>
+  </div>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>4 / 5</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">04 / そのほか</p>
+    <h2>そのほかの変更</h2>
+  </div>
+  <ul class="others">
+    <li><b>テキスト注釈</b><span>文字だけ・矢印付きの注釈を追加しました。矢印は文字を空のまま決定すると、矢だけが残ります。</span></li>
+    <li><b>ROI 名・文字サイズ</b><span>ROI 名の表示（名前のみのモードを含む）と、注釈・四隅の文字サイズを設定できます。</span></li>
+    <li><b>輪郭を押し整える</b><span>フリーハンド・フリーラインの輪郭を押して整えるツールを追加しました。</span></li>
+    <li><b>塗り ROI → 輪郭 ROI</b><span>ROI マネージャで、塗りの ROI を輪郭の ROI にできます。</span></li>
+    <li><b>ROI の一括削除</b><span>選択を削除・同名を選ぶ・見出しの 🗑 を追加しました。</span></li>
+    <li><b>キー画像のみ</b><span>送信と書き出しで、キー画像だけを対象にできます。</span></li>
+    <li><b>ROI の操作の修正</b><span>入力欄の操作後も Delete で消える／まとめて移動で矢印・文字・開いた線が正しく動く、ほか。</span></li>
+    <li><b>匿名化・MCP・そのほか</b><span>匿名化の出力に PDF などの文書を含めない／2.25 形式の UID も伏せる／画像が真っ黒になる場合の防止、ほか。</span></li>
+  </ul>
+  <p class="callout">詳しい変更の一覧は、リリースノート（GitHub の Releases）を参照してください。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>5 / 5</span></div>
+</section>
+
+<script src="shots/marks.js"></script>
+<script src="../guide.js"></script>
+</body>
+</html>

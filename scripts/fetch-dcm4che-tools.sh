@@ -105,7 +105,16 @@ rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/bin" "$OUT_DIR/lib" "$OUT_DIR/etc"
 TMP_EXTRACT="$(mktemp -d -t dcm4che-tools-extract-XXXXXX)"
 trap 'rm -f "$TMP_ZIP"; rm -rf "$TMP_EXTRACT"' EXIT
-unzip -q "$TMP_ZIP" -d "$TMP_EXTRACT"
+# Windows の runner（Git Bash）に unzip が無いことがある（2026-12-15 に windows-latest で発生）。無ければ Python → PowerShell で展開する。
+if command -v unzip >/dev/null 2>&1; then
+  unzip -q "$TMP_ZIP" -d "$TMP_EXTRACT"
+elif command -v python3 >/dev/null 2>&1; then
+  python3 -m zipfile -e "$TMP_ZIP" "$TMP_EXTRACT"
+elif command -v python >/dev/null 2>&1; then
+  python -m zipfile -e "$TMP_ZIP" "$TMP_EXTRACT"
+else
+  powershell -NoProfile -Command "Expand-Archive -Force -LiteralPath '$(cygpath -w "$TMP_ZIP")' -DestinationPath '$(cygpath -w "$TMP_EXTRACT")'"
+fi
 SRC="$TMP_EXTRACT/dcm4che-${VERSION}"
 
 if [ "${1:-}" = "--full" ]; then
