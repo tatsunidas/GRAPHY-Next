@@ -70,7 +70,6 @@ import {
   SLAB_THICKNESS_PRESETS_MM,
   clampSlabThickness,
   defaultSlabThickness,
-  type SlabProjection,
 } from "../viewer/slabPresets";
 import { presetsForModality } from "../viewer/transferFunction";
 
