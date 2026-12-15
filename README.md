@@ -255,6 +255,12 @@ npm run set-version 0.1.0 && git commit -am "release 0.1.0"
 git tag v0.1.0 && git push && git push origin v0.1.0
 ```
 
+## 引用（Citation）
+
+GRAPHY-Next を研究で使う場合は、次の論文を引用してください。
+
+> Kobayashi T. GRAPHY-Next: a web-native, extensible open-source DICOM workstation, with verification of its decoded values and coordinate mapping against analytic phantoms. *Radiological Physics and Technology*. 2026. <https://doi.org/10.1007/s12194-026-01185-0>
+
 ## ライセンス
 
 GRAPHY-Next は **デュアルライセンス**で提供されます。
