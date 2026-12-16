@@ -309,9 +309,45 @@ export function App() {
       {screen === "2dviewer" && <DbChangeNotice />}
       {/* 起動時にしか反映されない変更（DICOM 自局設定・JAR 入りプラグイン）後、全ウィンドウで再起動を促す。 */}
       <RestartRequiredNotice />
+      {status?.guest && <GuestNotice />}
     </>
   );
 }
+
+/** 公開デモをログインせずに見ているときの知らせ。操作を隠さないよう左下に小さく出し、閉じられる。 */
+function GuestNotice() {
+  const { t } = useI18n();
+  const [closed, setClosed] = useState(false);
+  if (closed) return null;
+  return (
+    <div data-testid="guest-notice" style={guestNotice}>
+      <span>{t("guest.message")}</span>
+      <a data-testid="guest-login-link" href="/login?next=/" style={{ color: "#0b5cad", fontWeight: 600 }}>
+        {t("guest.login")}
+      </a>
+      <button data-testid="guest-notice-close" style={noticeDismiss} onClick={() => setClosed(true)} aria-label={t("common.close")}>
+        ✕
+      </button>
+    </div>
+  );
+}
+
+const guestNotice: React.CSSProperties = {
+  position: "fixed",
+  left: 12,
+  bottom: 34,
+  zIndex: 1500,
+  display: "flex",
+  alignItems: "center",
+  gap: 10,
+  padding: "6px 12px",
+  background: "#fff4ce",
+  border: "1px solid #e6d8a8",
+  borderRadius: 8,
+  color: "#5a4b00",
+  fontSize: 12,
+  fontFamily: "system-ui, sans-serif",
+};
 
 /**
  * 起動時にしか反映されないものを変更した後、再起動を促すバナー。

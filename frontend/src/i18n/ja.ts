@@ -51,6 +51,8 @@ export const ja: Record<string, string> = {
   "doc.download": "ダウンロード",
   "dbnotice.message": "データベースが更新されました。表示中のデータを再読込するか、一旦開き直してください。",
   "dbnotice.reload": "再読込",
+  "guest.message": "ゲスト閲覧中です。保存はできません。",
+  "guest.login": "ログインする",
   "restartNotice.message": "自局の DICOM 設定が変更されました。SCP リスナーに反映するにはアプリの再起動が必要です。",
   "restartNotice.messagePlugin": "プラグインの構成が変更されました。反映するにはアプリの再起動が必要です。",
   "restartNotice.restart": "今すぐ再起動",

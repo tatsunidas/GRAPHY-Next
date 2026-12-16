@@ -89,6 +89,20 @@ public class AuthProperties {
     /** ログインセッションの有効期限（日）。 */
     private int sessionTtlDays = 30;
 
+    /**
+     * ログインしていない人にも閲覧だけを許すか（ゲスト閲覧）。書き込みなど GET・HEAD 以外は
+     * 引き続きログインが要る。既定は false（従来どおり全てログインが要る）。
+     */
+    private boolean guestEnabled = false;
+
+    public boolean isGuestEnabled() {
+        return guestEnabled;
+    }
+
+    public void setGuestEnabled(boolean guestEnabled) {
+        this.guestEnabled = guestEnabled;
+    }
+
     public boolean isEnabled() {
         return enabled;
     }

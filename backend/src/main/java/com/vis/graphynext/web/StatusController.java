@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.web;
 
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.env.Environment;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -34,7 +35,7 @@ public class StatusController {
     }
 
     @GetMapping("/status")
-    public Map<String, Object> status() {
+    public Map<String, Object> status(HttpServletRequest request) {
         List<String> profiles = List.of(env.getActiveProfiles());
         String mode = profiles.contains("standalone") ? "standalone" : "web";
         boolean demo = profiles.contains("demo");
@@ -43,6 +44,7 @@ public class StatusController {
                 "version", version,
                 "mode", mode,
                 "demo", demo,
+                "guest", request.getAttribute(AuthFilter.GUEST_ATTRIBUTE) != null,
                 "activeProfiles", profiles,
                 "javaVersion", System.getProperty("java.version")
         );
