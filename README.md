@@ -7,6 +7,20 @@
   GRAPHY-Next
 </h1>
 
+<p align="center">
+  <b>値を自分で確かめられる、拡張できる研究用 DICOM ワークステーション</b><br />
+  The research DICOM workstation whose numbers you can verify — and extend.
+</p>
+
+- **確かめられる** — 画素値の復号・再スケール、座標の対応、SUV を、真値が解析的に分かるファントムで検証し、
+  [論文](https://doi.org/10.1007/s12194-026-01185-0)として公開しています（検証した版は v0.4.0）。
+  [ファントム・測定スクリプト・生の結果](https://doi.org/10.5281/zenodo.23223438)を使って、誰でも測り直せます。
+  検証したのは試した条件でのこの範囲で、解析機能全般の正しさを示すものではありません。
+- **ひと揃い** — Windows / macOS / Linux とブラウザで、2D・MPR・3D・定量解析・匿名化まで使えます。
+- **拡張できる** — プラグイン、外部 GPU（Jupyter / Google Colab）での計算、外部 AI クライアント（MCP）に対応します。
+
+研究・教育用で、医療機器ではありません。
+
 Java Swing の DICOM ワークステーション **GRAPHY** の Web 化（リファクタリング版）。
 Spring Boot バックエンド ＋ React フロントエンドを、**Web アプリ** と
 **Electron デスクトップアプリ** の 2 モードで動かす。
