@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "GRAPHY-Next を研究で使う場合は、次の論文を引用してください。If you use GRAPHY-Next in research, please cite the article below."
+title: "GRAPHY-Next"
+type: software
+version: 0.9.0
+authors:
+  - family-names: "Kobayashi"
+    given-names: "Tatsuaki"
+    orcid: "https://orcid.org/0000-0003-1722-2403"
+repository-code: "https://github.com/tatsunidas/GRAPHY-Next"
+url: "https://graphy.vis-ionary.com/next/"
+license: AGPL-3.0
+keywords:
+  - DICOM
+  - medical imaging
+  - research software
+preferred-citation:
+  type: article
+  authors:
+    - family-names: "Kobayashi"
+      given-names: "Tatsuaki"
+      orcid: "https://orcid.org/0000-0003-1722-2403"
+  title: "GRAPHY-Next: a web-native, extensible open-source DICOM workstation, with verification of its decoded values and coordinate mapping against analytic phantoms"
+  journal: "Radiological Physics and Technology"
+  year: 2026
+  doi: "10.1007/s12194-026-01185-0"
