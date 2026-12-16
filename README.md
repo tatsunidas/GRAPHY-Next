@@ -19,6 +19,11 @@
 - **ひと揃い** — Windows / macOS / Linux とブラウザで、2D・MPR・3D・定量解析・匿名化まで使えます。
 - **拡張できる** — プラグイン、外部 GPU（Jupyter / Google Colab）での計算、外部 AI クライアント（MCP）に対応します。
 
+動画（各約 1 分・英語）:
+[CT の HU を解析ファントムで確かめる](https://youtu.be/u9wSOpEwCdk) ・
+[PET の SUV を手計算と比べる](https://youtu.be/Ur19XMwK3bY) ・
+[DICOM の匿名化と出力タグの確認](https://youtu.be/6fK8cjtDV-k)
+
 研究・教育用で、医療機器ではありません。
 
 Java Swing の DICOM ワークステーション **GRAPHY** の Web 化（リファクタリング版）。
