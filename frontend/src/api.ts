@@ -17,6 +17,8 @@ export interface AppStatus {
   activeProfiles: string[];
   javaVersion: string;
   demo?: boolean;
+  /** 公開デモで、ログインせずに閲覧している（保存はできない）。 */
+  guest?: boolean;
 }
 
 export interface Study {
