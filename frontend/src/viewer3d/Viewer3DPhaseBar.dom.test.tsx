@@ -143,4 +143,25 @@ describe("Viewer3DPhaseBar", () => {
       expect(q("viewer3d-phase-export")!.title).toBe("no");
     });
   });
+
+  describe("再生の実際の速さの表示", () => {
+    const setActual = (dir: PhaseDirector, patch: { playing: boolean; actualFps: number | null }) =>
+      act(() => (dir as unknown as { set: (p: object) => void }).set(patch));
+    it("間に合っているときは数字だけ。設定の 85% 未満なら警告（data-late）を出す。測れていない間と停止中は出ない", async () => {
+      const dir = mount();
+      expect(q("viewer3d-phase-actual")).toBeNull();
+      setActual(dir, { playing: true, actualFps: null });
+      expect(q("viewer3d-phase-actual")).toBeNull();
+      setActual(dir, { playing: true, actualFps: 9.6 }); // 設定は 10
+      expect(q("viewer3d-phase-actual")!.dataset.late).toBe("0");
+      expect(q("viewer3d-phase-actual")!.textContent).toMatch(/9\.6 fps/);
+      expect(q("viewer3d-phase-actual")!.textContent).not.toMatch(/[{}]/);
+      setActual(dir, { playing: true, actualFps: 2.2 });
+      expect(q("viewer3d-phase-actual")!.dataset.late).toBe("1");
+      expect(q("viewer3d-phase-actual")!.textContent).toMatch(/2\.2 fps.*10/);
+      expect(q("viewer3d-phase-actual")!.title).toMatch(/\d+ ms/);
+      setActual(dir, { playing: false, actualFps: null });
+      expect(q("viewer3d-phase-actual")).toBeNull();
+    });
+  });
 });
