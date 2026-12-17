@@ -200,7 +200,7 @@ async function main(): Promise<void> {
     await send("EXPDECL シリーズを TIFF 原寸で書き出して");
     await ready();
     check((await dlg("requester").innerText()).includes("AI アシスタント"), "🔴 書き出す窓が「AI アシスタント」名つきで開く（image-export-requester）", await dlg("requester").innerText());
-    check(await dlg("content-pixels").isChecked() && await dlg("range-series").isChecked() && await dlg("format-tiff").isChecked(), "依頼の初期値（原寸・シリーズ・TIFF）で選ばれている");
+    check(!(await dlg("opt-orient").isChecked()) && !(await dlg("opt-roi").isChecked()) && (await dlg("content-pixels").count()) === 0 && await dlg("range-series").isChecked() && await dlg("format-tiff").isChecked(), "依頼の初期値（要素なし＝原寸・シリーズ・TIFF）で選ばれている。「内容」の欄は無い");
     await v.screenshot({ path: path.join(SHOTS, "01-requester-dialog.png") });
     await dlg("cancel").click();
     await idle();

@@ -174,7 +174,8 @@ async function main(): Promise<void> {
     const declining = call({ content: "pixels", range: "series", format: "tiff", text: false, orient: false });
     await ready();
     check((await dlg("requester").innerText()).includes(CLIENT), "依頼元のクライアント名が出る（image-export-requester）");
-    check(await dlg("content-pixels").isChecked(), "内容: 原寸が選ばれている");
+    // 窓に「内容」の欄は無い。AI の content=pixels は、要素をすべて外した初期値（＝原寸）に写る。
+    check(!(await dlg("opt-roi").isChecked()) && !(await dlg("opt-text").isChecked()) && !(await dlg("opt-orient").isChecked()) && !(await dlg("opt-colorbar").isChecked()) && (await dlg("content-pixels").count()) === 0, "content=pixels は、要素がすべて外れた初期値（原寸）に写る。「内容」の欄は無い");
     check(await dlg("range-series").isChecked(), "範囲: シリーズ全体が選ばれている");
     check(await dlg("format-tiff").isChecked(), "形式: TIFF が選ばれている");
     check(!(await dlg("opt-text").isChecked()) && !(await dlg("opt-orient").isChecked()), "四隅の文字・方位が AI の指定どおりオフ");
@@ -220,6 +221,7 @@ async function main(): Promise<void> {
     fs.mkdirSync(parent, { recursive: true });
     const many = call({ content: "values", range: "series", format: "tiff" });
     await ready();
+    check(await dlg("format-tiff32").isChecked(), "content=values・format=tiff は、形式「TIFF 32 bit（校正値）」に写る");
     await pinFolder(parent);
     await v.screenshot({ path: path.join(SHOTS, "02-series-dialog.png") });
     await dlg("save").click();
