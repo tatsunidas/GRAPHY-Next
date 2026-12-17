@@ -279,12 +279,15 @@ async function exportSeries(
   fs.rmSync(o.parent, { recursive: true, force: true });
   fs.mkdirSync(o.parent, { recursive: true });
   await openViaMenu(v);
-  // 内容を指定したときだけ先に選ぶ（"auto"＝選ばず、「シリーズ全体」を押すと原寸へ自動で切り替わる経路）。未指定は原寸を明示。
-  if (o.content !== "auto") await dlg(v, `content-${o.content ?? "pixels"}`).click();
+  // "auto"＝範囲を「シリーズ全体」にするだけ（要素欄・形式は触らない既定の経路）。シリーズ全体では要素欄が無効になり原寸で出る。
   await dlg(v, "range-series").click();
   await v.waitForTimeout(500);
-  if (o.content === "auto") check(await dlg(v, "content-pixels").isChecked(), "（A）既定のまま「シリーズ全体」を押すと内容が原寸になっている");
-  if (o.format) await dlg(v, `format-${o.format}`).click();
+  if (o.content === "auto") {
+    check(await dlg(v, "opt-orient").isDisabled() && await dlg(v, "crop").isDisabled() && (await dlg(v, "elements-note").count()) === 1, "（A）既定のまま「シリーズ全体」を押すと、要素欄が無効になり理由が出る（原寸で書き出す）");
+    check((await dlg(v, "scale").count()) === 1, "（A）原寸の 8 bit なので倍率が出る");
+  }
+  if (o.content === "values") await dlg(v, "format-tiff32").click();
+  else if (o.format) await dlg(v, `format-${o.format}`).click();
   if (o.scale) await setControl(v, "scale", o.scale);
   await v.waitForTimeout(400);
   await shoot(v, `${o.label}-dialog`);
@@ -381,25 +384,25 @@ async function main(): Promise<void> {
     console.log("\n[1] 既定のまま（範囲を「シリーズ全体」にするだけ）。枚数＝ビューアの状態のスライス数");
     await openViaMenu(v);
     check(await dlg(v, "range-current").isChecked(), "範囲の既定は「いま表示中の 1 枚」");
-    // 仕様変更: 以前は内容が「画面のまま」の間「シリーズ全体」を無効にしていた（旧: 負例）。今は無効にせず、
-    // 選ぶと内容が原寸へ自動で切り替わる。既定のまま（内容を明示操作せず）通す経路で、その切り替えと書き出しを検査する。
-    check(await dlg(v, "content-screen").isChecked(), "内容の既定は「画面のまま」");
-    check(await dlg(v, "range-series").isEnabled(), "内容が「画面のまま」でも「シリーズ全体」は選べる（仕様変更）");
+    // 仕様変更: 「内容」の欄と自動切り替えの注記は廃止。範囲は最初の欄で、要素を含める欄の有効・無効で原寸か画面のままかが決まる。
+    // 既定のまま（要素・形式を操作せず）範囲だけ変える経路で、シリーズ全体を選べること・要素欄が無効になることを検査する。
+    check(await dlg(v, "opt-orient").isChecked() && await dlg(v, "opt-orient").isEnabled(), "既定は要素（方向の文字）を含める＝画面のまま。要素欄は有効");
+    check(await dlg(v, "range-series").isEnabled(), "既定で要素を含めていても「シリーズ全体」は選べる");
+    check((await dlg(v, "content-pixels").count()) + (await dlg(v, "auto-note").count()) === 0, "「内容」のラジオと自動切り替えの注記は無い（廃止）");
     await dlg(v, "range-series").click();
     await v.waitForTimeout(400);
-    check(await dlg(v, "content-pixels").isChecked() && !(await dlg(v, "content-screen").isChecked()), "「シリーズ全体」を押すと内容が原寸に切り替わる");
     check(await dlg(v, "range-series").isChecked(), "範囲は「シリーズ全体」のまま");
-    check((await dlg(v, "auto-note").count()) === 1 && ((await dlg(v, "auto-note").innerText()).trim().length > 0), "自動切り替えの注記が出ている");
-    await shoot(v, "0-auto-switch");
+    check(await dlg(v, "opt-orient").isDisabled() && await dlg(v, "opt-roi").isDisabled() && await dlg(v, "crop").isDisabled(), "シリーズ全体では要素欄がすべて無効（段 1）");
+    check(((await dlg(v, "elements-note").innerText()).trim().length > 0), "無効の理由が出ている");
+    await shoot(v, "0-series-elements-disabled");
     check(await dlg(v, "save").isEnabled(), "そのまま書き出せる状態（［書き出す］が有効）");
     await closeDialog(v);
     await openViaMenu(v);
     await dlg(v, "range-series").click();
-    await dlg(v, "content-screen").click();
+    await dlg(v, "range-current").click();
     await v.waitForTimeout(400);
-    check(await dlg(v, "range-current").isChecked() && await dlg(v, "content-screen").isChecked(), "シリーズ全体から内容「画面のまま」を選ぶと範囲が 1 枚に戻る");
-    check((await dlg(v, "auto-note").count()) === 1, "戻したときの注記が出ている");
-    await shoot(v, "0-auto-back");
+    check(await dlg(v, "range-current").isChecked() && await dlg(v, "opt-orient").isEnabled() && await dlg(v, "opt-orient").isChecked(), "範囲を 1 枚に戻すと要素欄がまた有効になり、含めた要素が残っている");
+    await shoot(v, "0-back-to-current");
     await closeDialog(v);
     // A は内容を明示操作せず、既定のまま「シリーズ全体」を押す経路（自動で原寸に切り替わる）で書き出す
     const dirA = await exportSeries(d, v, cdp, { label: "A-default", parent: f("pA"), content: "auto", expected: total });
@@ -453,7 +456,6 @@ async function main(): Promise<void> {
       fs.writeFileSync(keep, "別ファイル（中止で消えてはいけない）\n");
       const keepBytes = fs.readFileSync(keep);
       await openViaMenu(v);
-      await dlg(v, "content-pixels").click();
       await dlg(v, "range-series").click();
       await dlg(v, "format-png").click();
       await setControl(v, "scale", scale);
@@ -503,6 +505,20 @@ async function main(): Promise<void> {
     if (!aborted) pending("中止の検査", "倍率 ×4・×6・×8 のどれでも、中止を押す前に書き終えた（遅い設定が必要）");
 
     console.log("\n[4] ThickSlab 表示中は「シリーズ全体」が選べない（負例）。オフに戻すと選べる（正例）");
+    // 前回の選択を 32 bit TIFF にしてから ThickSlab を掛ける（ブロックされた形式の記憶が、見た目だけでなく要素欄にも効かないことの確認）。
+    {
+      const pT = f("pT");
+      fs.rmSync(pT, { recursive: true, force: true });
+      fs.mkdirSync(pT, { recursive: true });
+      await openViaMenu(v);
+      await dlg(v, "range-series").click();
+      await dlg(v, "format-tiff32").click();
+      await v.waitForTimeout(300);
+      await pinFolderDialog(d, pT);
+      await dlg(v, "save").click();
+      await v.getByTestId("image-export-dialog").waitFor({ state: "detached", timeout: 300_000 }).catch(() => undefined);
+      check(childDirs(pT).length === 1, "（前準備）前回の選択を 32 bit TIFF にして書き出した", listDir(pT));
+    }
     await v.getByTestId("viewer2d-menu-view").click();
     await v.getByTestId("menu-slab-mip").hover();
     await v.getByRole("button", { name: /MIP（最大値投影|^MIP \(/ }).first().click();
@@ -512,7 +528,13 @@ async function main(): Promise<void> {
     await v.waitForTimeout(5000);
     await openViaMenu(v);
     // 合成表示中は「原寸」「数値」自体が選べない（内容は「画面のまま」に固定）ので、そこから「シリーズ全体」は選べない
-    check(await dlg(v, "content-pixels").isDisabled(), "ThickSlab 表示中は内容「原寸」も選べない（前提）");
+    check(await dlg(v, "format-tiff32").isDisabled() && (await dlg(v, "format-tiff32-block").count()) === 1, "ThickSlab 表示中は 32 bit TIFF（校正値）も選べず、理由が横に出る（前提・負例）");
+    // 前回の選択が 32 bit TIFF でも、ブロック中は形式の見た目と内部が一致し、要素欄が有効で四隅の文字を含められる。
+    check(await dlg(v, "format-png").isChecked() && !(await dlg(v, "format-tiff32").isChecked()), "ThickSlab＋前回 32 bit TIFF: 形式は PNG が選ばれている");
+    // 四隅の文字・ROI・カラーバーは、この画面に無い要素（ROI 0 件など）なので無効が正しい。画面にある方位文字で、含められることを見る。
+    await dlg(v, "opt-orient").check({ timeout: 5_000 }).catch(() => undefined);
+    check(await dlg(v, "opt-orient").isEnabled() && await dlg(v, "opt-orient").isChecked(), "ThickSlab＋前回 32 bit TIFF: 画面にある要素（方位文字）が有効で、含められる");
+    check((await dlg(v, "elements-note").innerText().catch(() => "")).includes("この形式では要素を含められません") === false, "ThickSlab＋前回 32 bit TIFF: 「この形式では要素を含められません」が出ない");
     await shoot(v, "D-thickslab-dialog");
     const radio = dlg(v, "range-series");
     const disabled = await radio.isDisabled().catch(() => true);
@@ -529,10 +551,10 @@ async function main(): Promise<void> {
     await v.getByTestId("menu-slab-off").click();
     await v.waitForTimeout(3000);
     await openViaMenu(v);
-    await dlg(v, "content-pixels").click();
     await v.waitForTimeout(300);
     check(await dlg(v, "range-series").isEnabled(), "ThickSlab をオフにすると、また選べる（正例）");
     check((await dlg(v, "series-blocked").count()) === 0, "拒否の理由は消える");
+    check(await dlg(v, "format-tiff32").isEnabled() && (await dlg(v, "format-tiff32-block").count()) === 0, "32 bit TIFF も選べる（理由は消える・正例）");
     await closeDialog(v);
 
     console.log("\n[5] 範囲つきで開いたタイル: その範囲の枚数（連続した位置）");
