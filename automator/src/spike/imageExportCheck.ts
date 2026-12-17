@@ -184,6 +184,19 @@ async function setCheck(v: Page, id: string, want: boolean): Promise<boolean> {
   return (await el.isChecked()) === want;
 }
 
+type ElemKey = "roi" | "text" | "orient" | "colorbar" | "crop";
+/** 含める要素の状態をそろえる（無効で変えられない要素は、望みが「オフ」で既にオフなら通る）。 */
+async function setElems(v: Page, want: Partial<Record<ElemKey, boolean>>): Promise<boolean> {
+  let ok = true;
+  for (const [k, w] of Object.entries(want) as [ElemKey, boolean][]) {
+    const id = k === "crop" ? "crop" : `opt-${k}`;
+    if (!(await setCheck(v, id, w))) ok = false;
+  }
+  return ok;
+}
+/** 要素を全部外す（＝原寸）。 */
+const allOff = (v: Page) => setElems(v, { roi: false, text: false, orient: false, colorbar: false, crop: false });
+
 async function previewTo(v: Page, file: string): Promise<void> {
   const src = (await dlg(v, "preview").getAttribute("src"))!;
   fs.writeFileSync(file, Buffer.from(src.slice(src.indexOf(",") + 1), "base64"));
@@ -276,7 +289,9 @@ async function main(): Promise<void> {
     fs.writeFileSync(f("canvas0.png"), Buffer.from(cv0.url.slice(cv0.url.indexOf(",") + 1), "base64"));
     await openViaMenu(v);
     await shoot(v, "1-dialog-default");
-    check(await dlg(v, "content-screen").isChecked(), "内容の既定は「画面のまま」");
+    check(await dlg(v, "opt-orient").isChecked() && await dlg(v, "elements-note").count() === 1, "既定は要素を含める（方向の文字とスケール）＝画面のまま。説明が出ている");
+    check((await dlg(v, "scale").count()) === 0, "画面のままでは倍率は出ない（原寸の 8 bit のときだけ）");
+    check((await dlg(v, "content-screen").count()) + (await dlg(v, "content-pixels").count()) + (await dlg(v, "content-values").count()) + (await dlg(v, "auto-note").count()) === 0, "「内容」のラジオと自動切り替えの注記は無い（廃止）");
     check(await dlg(v, "format-png").isChecked(), "形式の既定は PNG");
     check(!(await dlg(v, "opt-text").isChecked()), "四隅の文字は既定でオフ");
         await previewTo(v, f("preview1.png"));
@@ -290,34 +305,36 @@ async function main(): Promise<void> {
     const base1 = path.basename(lastSaved);
     check(true, `保存名（参考）: ${base1}`);
 
-    console.log("\n[2] 四隅の文字: オフは文字なしの canvas と一致（負例）、オンは異なる（正例）");
+    console.log("\n[2] 四隅の文字: オフ同士は一致（負例）、オンは異なる（正例）。要素を全部外すと原寸（画面の大きさでなくなる）");
     await openViaMenu(v);
-    const okO = await setCheck(v, "opt-orient", false);
-    const okR = await setCheck(v, "opt-roi", false);
-    const okC = await setCheck(v, "opt-colorbar", false);
-    check(okO && okC && (okR || (await dlg(v, "opt-roi").isDisabled())), "方位とスケール・カラーバー・ROI をオフにできた（ROI は無ければ無効）");
+    check(await setElems(v, { roi: false, text: false, orient: true, colorbar: false, crop: false }), "方向の文字だけを含める状態にできた");
     outputs.push(await save(d, v, f("2-off.png")));
-    const cOff = cmp(f("2-off.png"), f("canvas0.png"));
-    check(cOff.same && cOff.maxDiff === 0, "文字・方位をオフの書き出しは、文字なしの canvas と 1 画素も違わない", cOff);
+    const cOrient = cmp(f("2-off.png"), f("canvas0.png"));
+    check(cOrient.same && cOrient.diff > 0, "方向の文字を含めると、文字なしの canvas と異なる（要素が実際に描かれている・正例）", cOrient);
     await openViaMenu(v);
-    await setCheck(v, "opt-orient", false);
-    await setCheck(v, "opt-text", true);
+    check(await setElems(v, { roi: false, text: true, orient: true, colorbar: false }), "四隅の文字を足した");
     await v.waitForTimeout(500);
     await shoot(v, "2-dialog-text-on");
     outputs.push(await save(d, v, f("2-on.png")));
     const cOn = cmp(f("2-on.png"), f("2-off.png"));
-    check(cOn.same && cOn.diff > 200, "オンはオフと異なる（四隅の文字が入る・正例）", cOn);
+    check(cOn.same && cOn.diff > 200, "四隅の文字をオンにするとオフと異なる（四隅の文字が入る・正例）", cOn);
     check(cOn.same && cOn.central === 0, "違うのは周辺だけで、中央は同じ", cOn);
     await openViaMenu(v);
-    await setCheck(v, "opt-text", false);
-    await setCheck(v, "opt-orient", false);
+    await setElems(v, { text: false, orient: true });
     outputs.push(await save(d, v, f("2-off-again.png")));
     const cRep = cmp(f("2-off-again.png"), f("2-off.png"));
     check(cRep.same && cRep.diff === 0, "オフ同士は完全に一致する（検出器が空振りしていない）", cRep);
+    await openViaMenu(v);
+    check(await allOff(v), "要素を全部外せた");
+    await shoot(v, "2-dialog-all-off");
+    check((await dlg(v, "scale").count()) === 1, "要素を全部外すと（原寸）倍率が出る");
+    outputs.push(await save(d, v, f("2-allOff.png")));
+    const iAll = pyRun<{ size: number[] }>("info", { file: f("2-allOff.png") });
+    check(iAll.size[0] === 512 && iAll.size[1] === 512, "要素ゼロは原寸（512×512）で、画面の大きさ（canvas）ではない", { saved: iAll.size, canvas: [cv0.w, cv0.h] });
 
     console.log("\n[3] 原寸 8bit（PNG）: 大きさ・窓の式の予測値・倍率・白黒反転");
     await openViaMenu(v);
-    await dlg(v, "content-pixels").click();
+    await allOff(v);
     await v.waitForTimeout(600);
     await shoot(v, "3-dialog-pixels");
     check(await dlg(v, "format-tiff").isEnabled() && await dlg(v, "format-png").isEnabled(), "原寸では PNG・TIFF が選べる");
@@ -330,7 +347,7 @@ async function main(): Promise<void> {
     check(p1.distinct > 20 && p1.max > 200 && p1.min < 50, "階調がある（真っ黒・真っ白でない）", { distinct: p1.distinct, min: p1.min, max: p1.max });
     const inst = p1.best?.inst;
     await openViaMenu(v);
-    await dlg(v, "content-pixels").click();
+    await allOff(v);
     await setControl(v, "scale", "2");
     await v.waitForTimeout(500);
     outputs.push(await save(d, v, f("3-pixels-x2.png")));
@@ -340,7 +357,7 @@ async function main(): Promise<void> {
     await clickInvert(v);
     await v.waitForTimeout(800);
     await openViaMenu(v);
-    await dlg(v, "content-pixels").click();
+    await allOff(v);
     await setControl(v, "scale", "1");
     outputs.push(await save(d, v, f("3-pixels-inv.png")));
     const pi = pyRun<Pix>("pixels8", { file: f("3-pixels-inv.png"), dir, scale: 1, invert: true });
@@ -352,16 +369,14 @@ async function main(): Promise<void> {
 
     console.log("\n[4] TIFF（8bit の原寸／画面のまま）");
     await openViaMenu(v);
-    await dlg(v, "content-pixels").click();
+    await allOff(v);
     await dlg(v, "format-tiff").click();
     outputs.push(await save(d, v, f("4-pixels.tif")));
     const t8 = pyRun<Pix>("pixels8", { file: f("4-pixels.tif"), dir, scale: 1 });
     check(t8.best !== null && t8.best.nDiff === 0 && t8.shape[0] === 512, "8bit TIFF の画素も窓の式の予測値と一致", t8);
     await openViaMenu(v);
-    await dlg(v, "content-screen").click();
+    await setElems(v, { roi: false, text: false, orient: true, colorbar: false, crop: false });
     await dlg(v, "format-tiff").click();
-    await setCheck(v, "opt-text", false);
-    await setCheck(v, "opt-orient", false);
     await previewTo(v, f("preview4.png"));
     outputs.push(await save(d, v, f("4-screen.tif")));
     const ts = cmp(f("4-screen.tif"), f("preview4.png"));
@@ -369,10 +384,17 @@ async function main(): Promise<void> {
 
     console.log("\n[5] 数値のまま（float32 TIFF）: 値がビット一致、校正の二重適用なし");
     await openViaMenu(v);
-    await dlg(v, "content-values").click();
+    check(await setElems(v, { orient: true, crop: false }), "要素（方向の文字）を含めた状態にした");
+    await shoot(v, "5-dialog-elements-on");
+    check(await dlg(v, "format-tiff32").isDisabled() && (await dlg(v, "format-tiff32-block").count()) === 1 && await dlg(v, "format-dicom").isDisabled() && (await dlg(v, "format-dicom").count()) === 1, "要素を含めている間は、32 bit TIFF と DICOM は選べず、理由が横に出る（負例）");
+    await allOff(v);
+    check(await dlg(v, "format-tiff32").isEnabled() && (await dlg(v, "format-tiff32-block").count()) === 0, "要素を全部外すと 32 bit TIFF が選べる（理由は消える）");
+    await dlg(v, "format-tiff32").click();
     await v.waitForTimeout(600);
     await shoot(v, "5-dialog-values");
-    check(await dlg(v, "format-png").isDisabled() && await dlg(v, "format-jpeg").isDisabled(), "数値のままでは PNG・JPEG は選べない");
+    check(await dlg(v, "opt-orient").isDisabled() && await dlg(v, "opt-roi").isDisabled() && await dlg(v, "crop").isDisabled() && (await dlg(v, "elements-note").count()) === 1, "32 bit TIFF を選ぶと要素欄が無効になり、理由が出る");
+    check(await dlg(v, "format-png").isEnabled() && await dlg(v, "format-jpeg").isEnabled(), "32 bit TIFF の選択中も PNG・JPEG は選べる（行き止まりにならない）");
+    check((await dlg(v, "scale").count()) === 0, "32 bit TIFF では倍率は出ない");
     outputs.push(await save(d, v, f("5-values.tif")));
     const vv = pyRun<Vals>("values", { file: f("5-values.tif"), dir });
     check(vv.mode === "F" && vv.dtype === "float32", "float32 の TIFF", { mode: vv.mode, dtype: vv.dtype });
@@ -384,15 +406,15 @@ async function main(): Promise<void> {
 
     console.log("\n[6] JPEG: 品質の既定 90、品質で大きさが変わる");
     await openViaMenu(v);
-    await dlg(v, "content-screen").click();
     await dlg(v, "format-jpeg").click();
+    await setElems(v, { roi: false, text: false, orient: true, colorbar: false, crop: false });
     await v.waitForTimeout(400);
     await shoot(v, "6-dialog-jpeg");
     check((await dlg(v, "quality").inputValue()) === "90", "JPEG 品質の既定は 90", await dlg(v, "quality").inputValue());
     outputs.push(await save(d, v, f("6-q90.jpg")));
     await openViaMenu(v);
-    await dlg(v, "content-screen").click();
     await dlg(v, "format-jpeg").click();
+    await setElems(v, { roi: false, text: false, orient: true, colorbar: false, crop: false });
     await setControl(v, "quality", "30");
     await v.waitForTimeout(300);
     outputs.push(await save(d, v, f("6-q30.jpg")));
@@ -429,7 +451,14 @@ async function main(): Promise<void> {
     check(await dlg(v, "crop").isEnabled(), "矩形 ROI を描くと切り出しを選べる");
     // 前回の選択（[2] で ROI をオフにした）が残るので、既定ではなく、ROI が選べる（無効でない）ことを見る。
     check(await dlg(v, "opt-roi").isEnabled(), "ROI を含めるが選べる（ROI があるとき）");
+    await dlg(v, "format-png").click();
+    check(await setElems(v, { roi: false, text: false, orient: true, colorbar: false, crop: false }), "ROI を含めない状態にできた");
+    outputs.push(await save(d, v, f("7b-noroi.png")));
+    await openViaMenu(v);
+    check(await setElems(v, { roi: true, orient: true, crop: false }), "ROI を含めた");
     outputs.push(await save(d, v, f("7b-nocrop.png")));
+    const cRoi = cmp(f("7b-nocrop.png"), f("7b-noroi.png"));
+    check(cRoi.same && cRoi.diff > 20, "ROI を含めた画像は、含めない画像と異なる（ROI が実際に写る・正例）", cRoi);
     await openViaMenu(v);
     check(await setCheck(v, "crop", true), "切り出しをオンにできた");
     await v.waitForTimeout(500);

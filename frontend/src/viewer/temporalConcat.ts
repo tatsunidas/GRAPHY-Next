@@ -14,6 +14,7 @@
  */
 import type { SeriesLayoutDto, TagDumpRow } from "../api";
 import { gridMismatch, type GridMismatch } from "./filterLayers";
+import { ALIGN_LIMITS } from "./stitchAutoAlign";
 import { DEFAULT_AXES, type SeriesLayout } from "./seriesLayout";
 import { checkStitchBasis, type StitchViolation } from "./volumeStitch";
 import { positionsMm, type ConcatCell, type ConcatOpened, type ConcatPart } from "./virtualLayout";
@@ -84,6 +85,17 @@ function gridViolation(kind: GridMismatch["kind"]): TemporalViolation {
   return kind === "count" || kind === "position" ? "zMismatch" : "gridMismatch";
 }
 
+/** 2 本の IOP（行方向・列方向）の傾きの大きい方 [度]。IOP が無ければ null。 */
+export function iopTiltDeg(a: readonly number[] | null | undefined, b: readonly number[] | null | undefined): number | null {
+  if (!a || !b || a.length < 6 || b.length < 6) return null;
+  const ang = (i: number) => {
+    const u = [a[i], a[i + 1], a[i + 2]], w = [b[i], b[i + 1], b[i + 2]];
+    const cx = u[1] * w[2] - u[2] * w[1], cy = u[2] * w[0] - u[0] * w[2], cz = u[0] * w[1] - u[1] * w[0];
+    return Math.atan2(Math.hypot(cx, cy, cz), u[0] * w[0] + u[1] * w[1] + u[2] * w[2]);
+  };
+  return (Math.max(ang(0), ang(3)) * 180) / Math.PI;
+}
+
 /**
  * 時間方向に連結できるかの判定。違反した条件をすべて返す（黙って通さない）。
  * `parts` は選んだ順でよい（並びは判定に影響しない）。
@@ -105,7 +117,7 @@ export function checkTemporal(
     pet: x.pet,
     inplaneLongestMm: Math.hypot((x.columns - 1) * x.pixelSpacing[1], (x.rows - 1) * x.pixelSpacing[0]),
     inplaneFinestMm: Math.min(x.pixelSpacing[0], x.pixelSpacing[1]),
-  })));
+  })), opts.allowRegister ? { orientation: "resample" } : {});
   for (const k of basis.violations) if (k !== "tooFew") v.add(k);
 
   // 時相が 1 つのシリーズだけ（時相が複数のものを混ぜる連結は未対応）。
@@ -113,10 +125,17 @@ export function checkTemporal(
   if (parts.some((x) => !positionsMm(x.layout))) v.add("noIpp");
 
   // 格子・各 Z の位置は、先頭を基準に突き合わせる（0.001 mm）。
+  let tilted = false;
   if (items.length > 0) {
     for (let i = 1; i < items.length; i++) {
-      const m = gridMismatch(items[0].dto, items[i].dto);
+      const m = gridMismatch(items[0].dto, items[i].dto, { ignoreOrientation: opts.allowRegister });
       if (m) v.add(gridViolation(m.kind));
+      if (opts.allowRegister) {
+        // 向きの違いは、位置合わせの探索範囲（回転）以内なら許す（再サンプルして合わせる）。超えたら断る。
+        const tilt = iopTiltDeg(items[0].dto.imageOrientationPatient, items[i].dto.imageOrientationPatient);
+        if (tilt !== null && tilt > ALIGN_LIMITS.sameFrame.rotationDeg) v.add("orientation");
+        else if (tilt !== null && tilt > 1e-4 * (180 / Math.PI)) tilted = true;
+      }
     }
   }
 
@@ -154,7 +173,7 @@ export function checkTemporal(
   }
   // 3D で時相として開くときだけ、位置の情報（スライス枚数・位置・画像の大きさ・間隔）の違いを許し、
   // 先頭の時相の格子へ再サンプルして位置合わせする。患者・Frame of Reference・向き・チャンネルの違いは許さない。
-  let needsRegistration = false;
+  let needsRegistration = tilted && opts.allowRegister === true;
   if (opts.allowRegister && !v.has("frameOfReference") && !v.has("orientation") && !v.has("noIpp")) {
     for (const k of ["zMismatch", "gridMismatch"] as const) {
       if (v.delete(k)) needsRegistration = true;

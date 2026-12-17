@@ -212,6 +212,13 @@ async function openViaMenu(v: Page): Promise<void> {
   await v.getByTestId("image-export-dialog").waitFor({ timeout: 15_000 });
   await v.waitForTimeout(800);
 }
+/** 含める要素を全部外す（DICOM は原寸の画素を書くので、要素を含めている間は選べない）。無効で変えられない要素は、既にオフなら何もしない。 */
+async function allOff(v: Page): Promise<void> {
+  for (const id of ["opt-roi", "opt-text", "opt-orient", "opt-colorbar", "crop"]) {
+    const el = dlg(v, id);
+    if ((await el.isChecked()) && (await el.isEnabled())) { await el.click(); await v.waitForTimeout(200); }
+  }
+}
 async function closeDialog(v: Page): Promise<void> {
   if ((await v.getByTestId("image-export-dialog").count()) === 0) return;
   await dlg(v, "cancel").click().catch(() => undefined);
@@ -321,6 +328,7 @@ async function exportDicom(
   fs.rmSync(o.parent, { recursive: true, force: true });
   fs.mkdirSync(o.parent, { recursive: true });
   await openViaMenu(v);
+  await allOff(v);
   await dlg(v, "format-dicom").click();
   if (o.display) await dlg(v, `dicom-display-${o.display}`).click();
   if (o.range === "series") await dlg(v, "range-series").click();
@@ -420,8 +428,16 @@ async function main(): Promise<void> {
       await closeDialog(v);
       return;
     }
+    // 仕様変更: DICOM は原寸の画素を書くので、要素を含めている間（既定は方向の文字を含める）は選べない。先に要素を外す。
+    if (!(await dlg(v, "format-dicom").isChecked())) {
+      check((await dlg(v, "opt-orient").isChecked()) && await dlg(v, "format-dicom").isDisabled() && (await dlg(v, "format-dicom-block").count()) === 1, "要素を含めている間（既定）は DICOM が選べず、理由が横に出る（負例）");
+    }
+    await shoot(v, "0-dicom-blocked-by-elements");
+    await allOff(v);
+    check(await dlg(v, "format-dicom").isEnabled() && (await dlg(v, "format-dicom-block").count()) === 0, "要素を全部外すと DICOM が選べる（理由は消える・正例）");
     await dlg(v, "format-dicom").click();
     await v.waitForTimeout(400);
+    check(await dlg(v, "opt-orient").isDisabled() && await dlg(v, "crop").isDisabled() && (await dlg(v, "elements-note").count()) === 1, "DICOM を選ぶと要素欄が無効になり、理由が出る");
     check((await dlg(v, "dicom-display-tags").isChecked().catch(() => false)), "表示状態の既定は「タグに記録」（dicom-display-tags）");
     const warn = (await dlg(v, "dicom-warn").innerText().catch(() => "")).trim();
     check(warn.length > 0, "DICOM を選ぶと、患者情報がヘッダに入る旨の警告が画面に出ている（dicom-warn）", warn);
@@ -512,6 +528,7 @@ async function main(): Promise<void> {
     for (let i = 0; i < (await slabs.count()); i++) await slabs.nth(i).selectOption({ label: "20.0 mm" }).catch(() => console.log(`  厚さの選択に失敗 ${i}`));
     await v.waitForTimeout(5000);
     await openViaMenu(v);
+    await allOff(v);
     const fmtCount = await dlg(v, "format-dicom").count();
     const fmtDisabled = fmtCount > 0 ? await dlg(v, "format-dicom").isDisabled().catch(() => true) : true;
     if (fmtCount > 0 && !fmtDisabled) await dlg(v, "format-dicom").click({ force: true }).catch(() => undefined);
@@ -526,6 +543,7 @@ async function main(): Promise<void> {
     await v.getByTestId("menu-slab-off").click();
     await v.waitForTimeout(3000);
     await openViaMenu(v);
+    await allOff(v);
     check((await dlg(v, "format-dicom").count()) > 0 && (await dlg(v, "format-dicom").isEnabled().catch(() => false)), "ThickSlab をオフにすると、また選べる（正例）");
     check((await dlg(v, "dicom-block").count()) === 0, "選べない理由は消える");
     await closeDialog(v);
