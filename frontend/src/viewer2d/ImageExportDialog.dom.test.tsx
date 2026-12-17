@@ -185,11 +185,51 @@ describe("ImageExportDialog: シリーズ全体", () => {
   const pick = (id: string) => q<HTMLInputElement>(id)!.checked;
   beforeEach(() => { saveSeries.mockReset().mockResolvedValue({ ok: true, count: 12, location: "/out/GRAPHY_CT_S3" }); });
 
-  it("範囲は既定で「表示中の 1 枚」。画面のままでは「シリーズ全体」を選べず、理由が出る", async () => {
+  it("範囲は既定で「表示中の 1 枚」。画面のままでも「シリーズ全体」は選べる（無効にしない）", async () => {
     await open({ series, saveSeries, sink: "folder" });
     expect(pick("image-export-range-current")).toBe(true);
+    expect(pick("image-export-content-screen")).toBe(true);
+    expect(dis("image-export-range-series")).toBe(false);
+    expect(q("image-export-series-blocked")).toBeNull();
+    expect(q("image-export-auto-note")).toBeNull();
+  });
+
+  it("画面のままで「シリーズ全体」を選ぶと、内容が原寸に切り替わり注記が出る。次の操作で注記は消える", async () => {
+    await open({ series, saveSeries, sink: "folder" });
+    await click("image-export-range-series");
+    expect(pick("image-export-range-series")).toBe(true);
+    expect(pick("image-export-content-pixels")).toBe(true);
+    expect(q("image-export-auto-note")!.textContent).toContain("native size");
+    await click("image-export-save");
+    expect(save).not.toHaveBeenCalled();
+    expect(saveSeries.mock.calls[0][0]).toMatchObject({ content: "pixels", format: "png" });
+  });
+
+  it("注記は次の操作（倍率の変更）で消える", async () => {
+    await open({ series, saveSeries, sink: "folder" });
+    await click("image-export-range-series");
+    expect(q("image-export-auto-note")).not.toBeNull();
+    await act(async () => {
+      const el = q<HTMLSelectElement>("image-export-scale")!;
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(el, "2");
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(q("image-export-auto-note")).toBeNull();
+  });
+
+  it("範囲がシリーズ全体のとき内容を「画面のまま」にすると、範囲が 1 枚へ戻り注記が出る", async () => {
+    await open({ series, saveSeries, sink: "folder" });
+    await click("image-export-range-series");
+    await click("image-export-content-screen");
+    expect(pick("image-export-range-current")).toBe(true);
+    expect(pick("image-export-content-screen")).toBe(true);
+    expect(q("image-export-auto-note")!.textContent).toContain("one image");
+  });
+
+  it("画面のままでも、原寸が選べない（重ね合わせ）ときは「シリーズ全体」を無効にし、理由を出す", async () => {
+    await open({ series, saveSeries, blocks: { pixels: "overlay", values: "overlay" } });
     expect(dis("image-export-range-series")).toBe(true);
-    expect(q("image-export-series-blocked")!.textContent).toContain("native size");
+    expect(q("image-export-series-blocked")).not.toBeNull();
   });
 
   it("原寸にして「シリーズ全体」を選ぶと、既定のまま書き出せる（選択は固定して渡す）。1 枚用の save は呼ばない", async () => {
@@ -208,6 +248,13 @@ describe("ImageExportDialog: シリーズ全体", () => {
   it("合成表示を含むシリーズ（blocked）では選べない", async () => {
     await open({ series: { count: 12, blocked: "synthetic" }, saveSeries });
     await click("image-export-content-pixels");
+    expect(dis("image-export-range-series")).toBe(true);
+    expect(q("image-export-series-blocked")!.textContent).toContain("synthesized");
+  });
+
+  it("合成表示を含むシリーズ（blocked）は、画面のままのままでも選べない（理由つき）", async () => {
+    await open({ series: { count: 12, blocked: "synthetic" }, saveSeries });
+    expect(pick("image-export-content-screen")).toBe(true);
     expect(dis("image-export-range-series")).toBe(true);
     expect(q("image-export-series-blocked")!.textContent).toContain("synthesized");
   });
@@ -323,11 +370,20 @@ describe("ImageExportDialog: 外部 AI クライアントの依頼", () => {
     expect(JSON.stringify(onResult.mock.calls[0][0])).not.toContain("secret");
   });
 
-  it("画面のままでは「シリーズ全体」の指定は 1 枚に落ちる", async () => {
-    await open({ request: req({ range: "series" }), series, saveSeries });
+  it("画面のまま＋シリーズ全体の依頼は、原寸＋シリーズ全体へ正規化される", async () => {
+    await open({ request: req({ range: "series" }), series, saveSeries, sink: "folder" });
+    expect(q<HTMLInputElement>("image-export-content-pixels")!.checked).toBe(true);
+    expect(q<HTMLInputElement>("image-export-range-series")!.checked).toBe(true);
     await click("image-export-save");
-    expect(saveSeries).not.toHaveBeenCalled();
-    expect(onResult.mock.calls[0][0].data).toMatchObject({ range: "current", count: 1 });
+    expect(saveSeries).toHaveBeenCalledTimes(1);
+    expect(onResult.mock.calls[0][0].data).toMatchObject({ content: "pixels", range: "series", count: 12 });
+  });
+
+  it("シリーズが無い窓では、画面のまま＋シリーズ全体の依頼は 1 枚のまま（内容を変えない）", async () => {
+    await open({ request: req({ range: "series" }) });
+    expect(q<HTMLInputElement>("image-export-content-screen")!.checked).toBe(true);
+    await click("image-export-save");
+    expect(onResult.mock.calls[0][0].data).toMatchObject({ content: "screen", range: "current", count: 1 });
   });
 
   it("原寸 TIFF は画素間隔を書いたときだけ pixelSpacingWritten が true（倍率で大きさも増える）", async () => {

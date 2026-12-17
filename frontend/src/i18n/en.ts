@@ -4432,6 +4432,8 @@ export const en: Record<string, string> = {
   "imgExport.series.toZip": "downloaded as one ZIP",
   "imgExport.series.abort": "Cancel export",
   "imgExport.series.aborted": "Canceled. Nothing from this export was kept.",
+  "imgExport.autoNote.toPixels": "The whole series is exported as native size or values. Content was switched to native size.",
+  "imgExport.autoNote.toCurrent": "Screen-as-is covers one image only. Range was set back to the current image.",
   "imgExport.series.done": "Exported {{n}} images.",
   "imgExport.series.doneAt": "Exported {{n}} images: {{path}}",
   "imgExport.dicom.display": "Display state",

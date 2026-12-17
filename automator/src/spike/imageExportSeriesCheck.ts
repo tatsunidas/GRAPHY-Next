@@ -10,6 +10,7 @@
  *  - 数値のまま（float32 TIFF）: 全ファイルが HU とビット一致
  *  - 中止: 子フォルダが残らず、出力先に置いた別ファイルは無傷（途中まで書かれていたことを先に確かめる。間に合わなければ未達）
  *  - 秘匿: 全ファイルのバイト列・名前・フォルダ名に患者名・ID が 0 件（先に画面上の文字として実在確認）
+ *  - 内容が「画面のまま」でも「シリーズ全体」は選べ、選ぶと内容が原寸へ自動で切り替わる（注記あり）。逆に戻すと範囲が 1 枚に戻る
  *  - ThickSlab 表示中は「シリーズ全体」が選べない（負例）。オフに戻すと選べる（正例）
  *  - 実測: 1 枚あたりの時間・全体の時間・renderer のヒープ（CDP の Runtime.getHeapUsage）の増え方を標準出力に記録
  *
@@ -273,15 +274,16 @@ async function heapUsed(cdp: CDPSession, gc: boolean): Promise<number> {
  */
 async function exportSeries(
   d: DesktopDriver, v: Page, cdp: CDPSession,
-  o: { label: string; parent: string; content?: "pixels" | "values"; format?: "png" | "jpeg" | "tiff"; scale?: string; expected: number },
+  o: { label: string; parent: string; content?: "auto" | "pixels" | "values"; format?: "png" | "jpeg" | "tiff"; scale?: string; expected: number },
 ): Promise<string | null> {
   fs.rmSync(o.parent, { recursive: true, force: true });
   fs.mkdirSync(o.parent, { recursive: true });
   await openViaMenu(v);
-  // 内容が「画面のまま」の間は「シリーズ全体」を選べない（設計どおり）。内容は先に選ぶ。未指定なら原寸（形式・倍率は既定のまま）
-  await dlg(v, `content-${o.content ?? "pixels"}`).click();
+  // 内容を指定したときだけ先に選ぶ（"auto"＝選ばず、「シリーズ全体」を押すと原寸へ自動で切り替わる経路）。未指定は原寸を明示。
+  if (o.content !== "auto") await dlg(v, `content-${o.content ?? "pixels"}`).click();
   await dlg(v, "range-series").click();
   await v.waitForTimeout(500);
+  if (o.content === "auto") check(await dlg(v, "content-pixels").isChecked(), "（A）既定のまま「シリーズ全体」を押すと内容が原寸になっている");
   if (o.format) await dlg(v, `format-${o.format}`).click();
   if (o.scale) await setControl(v, "scale", o.scale);
   await v.waitForTimeout(400);
@@ -379,15 +381,29 @@ async function main(): Promise<void> {
     console.log("\n[1] 既定のまま（範囲を「シリーズ全体」にするだけ）。枚数＝ビューアの状態のスライス数");
     await openViaMenu(v);
     check(await dlg(v, "range-current").isChecked(), "範囲の既定は「いま表示中の 1 枚」");
-    check(await dlg(v, "range-series").isDisabled(), "内容が「画面のまま」の間は「シリーズ全体」を選べない（負例）");
-    check(((await dlg(v, "series-blocked").innerText().catch(() => "")) || "").length > 0, "選べない理由が画面に出ている");
-    await shoot(v, "0-blocked-screen");
-    await dlg(v, "content-pixels").click();
-    await v.waitForTimeout(300);
-    check(await dlg(v, "range-series").isEnabled(), "原寸にすると「シリーズ全体」が選べる（合成表示でない・正例）");
+    // 仕様変更: 以前は内容が「画面のまま」の間「シリーズ全体」を無効にしていた（旧: 負例）。今は無効にせず、
+    // 選ぶと内容が原寸へ自動で切り替わる。既定のまま（内容を明示操作せず）通す経路で、その切り替えと書き出しを検査する。
+    check(await dlg(v, "content-screen").isChecked(), "内容の既定は「画面のまま」");
+    check(await dlg(v, "range-series").isEnabled(), "内容が「画面のまま」でも「シリーズ全体」は選べる（仕様変更）");
+    await dlg(v, "range-series").click();
+    await v.waitForTimeout(400);
+    check(await dlg(v, "content-pixels").isChecked() && !(await dlg(v, "content-screen").isChecked()), "「シリーズ全体」を押すと内容が原寸に切り替わる");
+    check(await dlg(v, "range-series").isChecked(), "範囲は「シリーズ全体」のまま");
+    check((await dlg(v, "auto-note").count()) === 1 && ((await dlg(v, "auto-note").innerText()).trim().length > 0), "自動切り替えの注記が出ている");
+    await shoot(v, "0-auto-switch");
+    check(await dlg(v, "save").isEnabled(), "そのまま書き出せる状態（［書き出す］が有効）");
     await closeDialog(v);
-    const dirA = await exportSeries(d, v, cdp, { label: "A-default", parent: f("pA"), expected: total });
-    check(!!dirA, "子フォルダができた");
+    await openViaMenu(v);
+    await dlg(v, "range-series").click();
+    await dlg(v, "content-screen").click();
+    await v.waitForTimeout(400);
+    check(await dlg(v, "range-current").isChecked() && await dlg(v, "content-screen").isChecked(), "シリーズ全体から内容「画面のまま」を選ぶと範囲が 1 枚に戻る");
+    check((await dlg(v, "auto-note").count()) === 1, "戻したときの注記が出ている");
+    await shoot(v, "0-auto-back");
+    await closeDialog(v);
+    // A は内容を明示操作せず、既定のまま「シリーズ全体」を押す経路（自動で原寸に切り替わる）で書き出す
+    const dirA = await exportSeries(d, v, cdp, { label: "A-default", parent: f("pA"), content: "auto", expected: total });
+    check(!!dirA, "子フォルダができた（既定のまま押した書き出し）");
     if (dirA) {
       allDirs.push(dirA);
       const filesA = listDir(dirA);
