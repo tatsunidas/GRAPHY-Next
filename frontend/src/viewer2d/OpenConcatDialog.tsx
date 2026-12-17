@@ -136,7 +136,7 @@ export function OpenConcatDialog({
     () => (okParts ? order.map((i) => ({ part: okParts[i].part, dto: okParts[i].dto, cValues: okParts[i].cValues })) : null),
     [okParts, order],
   );
-  const tCheck = useMemo(() => (tItems ? checkTemporal(tItems) : null), [tItems]);
+  const tCheck = useMemo(() => (tItems ? checkTemporal(tItems, { allowRegister: phaseMode }) : null), [tItems, phaseMode]);
 
   // 既定の方向: 空間が通れば空間、通らず時間が通れば時間、どちらも通らなければ空間（違反を見せる）。
   const axis: "z" | "t" = phaseMode ? "t" : axisPick ?? (zResult?.ok ? "z" : tCheck?.ok ? "t" : "z");
@@ -223,10 +223,13 @@ export function OpenConcatDialog({
               {axis === "t" && okParts && tCheck && !tCheck.ok && tCheck.violations.map((v) => (
                 <div key={v} style={{ color: "#b3261e" }} data-testid={`open-concat-violation-${v}`}>{t(`openConcat.fail.${v}`)}</div>
               ))}
-              {axis === "t" && okParts && tCheck?.ok && (
+              {axis === "t" && okParts && tCheck?.ok && !tCheck.needsRegistration && (
                 <div data-testid="open-concat-ok-time">
                   {t("openConcat.okTime", { phases: okParts.length, count: okParts[0].part.layout.nZ })}
                 </div>
+              )}
+              {axis === "t" && okParts && tCheck?.ok && tCheck.needsRegistration && (
+                <div data-testid="open-concat-register-note" style={{ color: "#8a5a00" }}>{t("openPhases.register")}</div>
               )}
             </div>
           </>
