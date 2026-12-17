@@ -151,4 +151,47 @@ describe("PhaseDirector 先読みと再生", () => {
     expect(t.d.getState().playing).toBe(false);
     expect(t.d.getState().failure).toBe("grid-mismatch");
   });
+
+  describe("再生の周期と実際の速さ", () => {
+    // 切替に switchMs かかる偽の環境（ensure が偽のタイマーで待つ。時計は偽の Date）。
+    function slow(switchMs: number) {
+      const t = make({ ensure: async (i) => { await new Promise((r) => setTimeout(r, switchMs)); return `vol${i}`; }, now: () => Date.now() });
+      return t;
+    }
+    it("切替が 30 ms・10 fps では、周期が 100 ms（切替の後に待つと 130 ms になる）", async () => {
+      const t = slow(30);
+      await vi.advanceTimersByTimeAsync(0);
+      const pre = t.d.preload();
+      await vi.advanceTimersByTimeAsync(30 * 4);
+      await pre;
+      const base = t.log.length;
+      t.d.play(10);
+      await vi.advanceTimersByTimeAsync(1000);
+      const applied = t.log.slice(base).filter((l) => l.startsWith("apply")).length;
+      expect(applied).toBe(9); // 最初の刻みが 100 ms 後で、以降 100 ms 周期なので 1 秒で 9 回。補正が無いと 130 ms 周期で 7 回
+      expect(t.d.getState().actualFps).toBeCloseTo(10, 0);
+    });
+    it("切替が 450 ms・10 fps では、待たずに続けて切り替わり、実際は約 2.2 fps", async () => {
+      const t = slow(450);
+      const pre = t.d.preload();
+      await vi.advanceTimersByTimeAsync(450 * 4);
+      await pre;
+      t.d.play(10);
+      await vi.advanceTimersByTimeAsync(6000);
+      const fps = t.d.getState().actualFps!;
+      expect(fps).toBeGreaterThan(2.0);
+      expect(fps).toBeLessThan(2.4);
+    });
+    it("停止すると実際の速さは null に戻る", async () => {
+      const t = slow(30);
+      const pre = t.d.preload();
+      await vi.advanceTimersByTimeAsync(30 * 4);
+      await pre;
+      t.d.play(10);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(t.d.getState().actualFps).not.toBeNull();
+      t.d.stop();
+      expect(t.d.getState().actualFps).toBeNull();
+    });
+  });
 });
