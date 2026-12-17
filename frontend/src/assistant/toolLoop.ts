@@ -7,6 +7,9 @@
 import type { AiChatMessage, AiChatResult, AiToolCall } from "../desktopBridge";
 import {
   GET_MEASUREMENTS_TOOL,
+  EXPORT_IMAGE_TOOL,
+  validateExportImage,
+  exportImageResultText,
   GET_STATE_TOOL,
   PROPOSE_TOOL,
   isActionId,
@@ -31,7 +34,7 @@ export const MAX_ROUNDS = 6;
 
 export interface LoopDeps {
   chat(messages: AiChatMessage[], tools: ToolDef[]): Promise<AiChatResult>;
-  viewer(cmd: { kind: "action" | "getState" | "getMeasurements"; id?: string; params?: unknown }): Promise<ActionResult>;
+  viewer(cmd: { kind: "action" | "getState" | "getMeasurements" | "exportImage"; id?: string; params?: unknown }): Promise<ActionResult>;
   /** プラグインのツール。名前は main の一覧で引き直される（ここで渡す pluginId は無い）。無ければ plugin__ は実行しない。 */
   pluginTool?(cmd: { kind: "pluginTool"; name: string; params: unknown }): Promise<PluginToolResult>;
   /** 今回モデルへ渡したプラグインのツール（有効なものだけ）。引数仕様の検証と、カードの表示名に使う。 */
@@ -90,6 +93,17 @@ async function runOne(call: AiToolCall, deps: LoopDeps): Promise<string> {
     const r = await deps.viewer({ kind: "getMeasurements" });
     deps.onAction({ id: call.id, name: call.name, status: r.ok ? "done" : "failed", error: r.ok ? undefined : r.error });
     return toToolText(r);
+  }
+  if (call.name === EXPORT_IMAGE_TOOL) {
+    const v = validateExportImage(call.args);
+    if (!v.ok) {
+      deps.onAction({ id: call.id, name: call.name, params: call.args, status: "failed", error: v.error });
+      return JSON.stringify({ ok: false, error: v.error });
+    }
+    deps.onAction({ id: call.id, name: call.name, params: v.params, status: "running" });
+    const r = await deps.viewer({ kind: "exportImage", params: v.params });
+    deps.onActionUpdate(call.id, r.ok ? { status: "done" } : { status: "failed", error: r.error });
+    return exportImageResultText(r);
   }
   if (call.name === PROPOSE_TOOL) {
     const v = validateProposal(call.args);

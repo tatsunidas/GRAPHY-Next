@@ -170,7 +170,18 @@ const CASES: ToolCase[] = [
   {
     key: "freehand",
     label: /フリーハンド ROI（閉）|Freehand ROI \(closed\)/,
-    draw: (p) => dragOnCanvasHost(p, HOST, 80, 60, 0, 24, { fracX: 0.32, fracY: 0.32 }),
+    // 合成のポインタイベント（dragOnCanvasHost）は閉じた手描き曲線に効かなくなっていた（2026-12-17）ので、実マウスで描く。
+    draw: async (p) => {
+      const b = (await p.getByTestId(HOST).boundingBox())!;
+      const x0 = b.x + b.width * 0.32, y0 = b.y + b.height * 0.32;
+      await p.mouse.move(x0, y0);
+      await p.mouse.down();
+      for (let i = 1; i <= 40; i++) {
+        const t = (i / 40) * Math.PI * 2;
+        await p.mouse.move(x0 + 40 - 40 * Math.cos(t), y0 + 40 * Math.sin(t));
+      }
+      await p.mouse.up();
+    },
     expect: [AREA, MEAN],
   },
   {
@@ -188,7 +199,7 @@ const CASES: ToolCase[] = [
   {
     key: "polyline",
     // 🔴 これが本件の核心。上流は開いた輪郭に textBox を一切出さない。
-    label: /ポリゴンライン（開）|Polygon line \(open\)/,
+    label: /ポリゴンライン（開）|Polyline \(open\)|Polygon line \(open\)/,
     draw: (p) =>
       clickPolygon(p, [
         { fracX: 0.30, fracY: 0.30 },
