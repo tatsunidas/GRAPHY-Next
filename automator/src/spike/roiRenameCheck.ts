@@ -55,6 +55,24 @@ async function saved(port: number, key: string): Promise<string[]> {
   return rois.map((r) => r.label ?? "");
 }
 
+async function segSeries(port: number, studyUid: string): Promise<string[]> {
+  const res = await fetch(`http://127.0.0.1:${port}/api/studies/${encodeURIComponent(studyUid)}/series`);
+  if (!res.ok) throw new Error(`GET series ${res.status}`);
+  return ((await res.json()) as Array<{ seriesInstanceUid: string; modality?: string }>).filter((x) => x.modality === "SEG").map((x) => x.seriesInstanceUid);
+}
+/** SEG シリーズの最初のインスタンスを取得し、pydicom で SegmentLabel を読む（画面とは別の経路）。 */
+async function readSegLabels(port: number, studyUid: string, seriesUid: string, outDir: string): Promise<string[]> {
+  const lres = await fetch(`http://127.0.0.1:${port}/api/studies/${encodeURIComponent(studyUid)}/series/${encodeURIComponent(seriesUid)}/instances`);
+  const inst = (await lres.json()) as Array<{ sopInstanceUid: string }>;
+  const fres = await fetch(`http://127.0.0.1:${port}/api/instances/${encodeURIComponent(inst[0].sopInstanceUid)}/file`);
+  if (!fres.ok) throw new Error(`GET file ${fres.status}`);
+  const f = path.join(outDir, "seg-readback.dcm");
+  fs.writeFileSync(f, Buffer.from(await fres.arrayBuffer()));
+  const r = spawnSync("python3", ["-I", "-c", "import pydicom,sys,json;d=pydicom.dcmread(sys.argv[1],stop_before_pixels=True);print(json.dumps([str(s.SegmentLabel) for s in d.SegmentSequence]))", f], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`SEG を読めません: ${r.stderr}`);
+  return JSON.parse(r.stdout) as string[];
+}
+
 async function main(): Promise<void> {
   fs.rmSync(OUT_DIR, { recursive: true, force: true });
   fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -168,6 +186,78 @@ async function main(): Promise<void> {
     const maskBody = maskRes.ok ? JSON.stringify(await maskRes.json()) : "";
     check(maskRes.ok && maskBody.includes("病変B 4"), "塗り ROI の保存（/api/roi-masks）にも新しい名前が入っている", maskBody.slice(0, 200));
     void circleNew; void lenRow;
+
+    // ── SEG 書き出し → 読み戻し: 塗り ROI の名前（病変B 4）が SegmentLabel に入る ──
+    const paintedRow = (await rows(v)).find((x) => x.kind === "painted")!;
+    const segSeriesBefore = await segSeries(port, one.studyUid);
+    await v.locator(`[data-testid="roi-row"][data-roi-key="${paintedRow.id}"]`).getByRole("button", { name: /SEG/ }).click();
+    let segUids: string[] = [];
+    for (let i = 0; i < 20 && segUids.length <= segSeriesBefore.length; i++) { await v.waitForTimeout(500); segUids = await segSeries(port, one.studyUid); }
+    check(segUids.length === segSeriesBefore.length + 1, "SEG を書き出すと新しい SEG シリーズが 1 つ増える", { before: segSeriesBefore.length, after: segUids.length });
+    const newSeg = segUids.find((u) => !segSeriesBefore.includes(u));
+    if (newSeg) {
+      const labels = await readSegLabels(port, one.studyUid, newSeg, OUT_DIR);
+      check(labels.length >= 1 && labels.every((l) => l === paintedRow.name), `SEG を読み戻した SegmentLabel が行の名前「${paintedRow.name}」`, labels);
+      // 負例: 読み戻しの検出器は、違う名前とは一致しない
+      check(!labels.every((l) => l === "存在しない名前"), "負例: 読み戻しは別の名前とは一致しない");
+    }
+
+    // ── ［同名を選ぶ］を一括変更の直後に押す ──
+    await renameBtn.click();
+    await v.getByTestId("roi-rename-input").fill("病変C");
+    await v.getByTestId("roi-rename-apply").click();
+    await v.waitForTimeout(800);
+    after = await rows(v);
+    check(after.every((x) => x.name === "病変C"), "一括変更（連番なし）で 6 行とも「病変C」", after.map((x) => x.name));
+    // 選択をいったん全部外してから、1 行だけ選んで［同名を選ぶ］
+    for (const r of after) {
+      if (r.kind === "measure") await v.locator(`[data-testid="measure-row"][data-roi-uid="${r.id}"]`).click({ modifiers: ["Control"], position: { x: 6, y: 6 } });
+      else await v.locator(`[data-testid="roi-mgr-row"][data-roi-uid="${r.id}"] [data-testid="roi-row-select"], [data-testid="roi-row"][data-roi-key="${r.id}"] [data-testid="roi-row-select"]`).first().uncheck();
+      await v.waitForTimeout(150);
+    }
+    check(/\(0\)/.test((await renameBtn.textContent()) ?? ""), "選択を全部外すと件数 (0)");
+    const circleRow = after.find((x) => x.kind === "shape")!;
+    await v.locator(`[data-testid="roi-mgr-row"][data-roi-uid="${circleRow.id}"] [data-testid="roi-row-select"]`).first().check();
+    await v.waitForTimeout(200);
+    await v.getByTestId("roi-bulk-select-same-name").click();
+    await v.waitForTimeout(600);
+    const sameLabel = (await renameBtn.textContent()) ?? "";
+    // 「同名を選ぶ」の対象は 形・塗り・計測（円×2・長さ・塗り・角度・点＝6 行）。数字の位置を取り出して比べる
+    const sameN = Number(/\((\d+)\)/.exec(sameLabel)?.[1] ?? -1);
+    check(sameN === after.length, `［同名を選ぶ］で同名の ${after.length} 行がすべて選ばれる（件数 ${sameN}）`, sameLabel);
+    await v.screenshot({ path: path.join(OUT_DIR, "03-same-name.png") }).then((b) => sizes.add(`${b.readUInt32BE(16)}x${b.readUInt32BE(20)}`));
+    // 負例: 1 行だけ別名「病変D」にすると、［同名を選ぶ］から外れる（5 件になる）
+    for (const r of after) {
+      if (r.id === circleRow.id) continue;
+      if (r.kind === "measure") await v.locator(`[data-testid="measure-row"][data-roi-uid="${r.id}"]`).click({ modifiers: ["Control"], position: { x: 6, y: 6 } });
+      else await v.locator(`[data-testid="roi-mgr-row"][data-roi-uid="${r.id}"] [data-testid="roi-row-select"], [data-testid="roi-row"][data-roi-key="${r.id}"] [data-testid="roi-row-select"]`).first().uncheck();
+      await v.waitForTimeout(150);
+    }
+    check(/\(1\)/.test((await renameBtn.textContent()) ?? ""), "円の 1 行だけを選んだ状態（件数 (1)）");
+    await renameBtn.click();
+    await v.getByTestId("roi-rename-input").fill("病変D");
+    await v.getByTestId("roi-rename-apply").click();
+    await v.waitForTimeout(800);
+    const other = after.find((x) => x.id !== circleRow.id && x.kind === "shape")!;
+    await v.locator(`[data-testid="roi-mgr-row"][data-roi-uid="${circleRow.id}"] [data-testid="roi-row-select"]`).first().uncheck();
+    await v.locator(`[data-testid="roi-mgr-row"][data-roi-uid="${other.id}"] [data-testid="roi-row-select"]`).first().check();
+    await v.getByTestId("roi-bulk-select-same-name").click();
+    await v.waitForTimeout(600);
+    const sameN2 = Number(/\((\d+)\)/.exec((await renameBtn.textContent()) ?? "")?.[1] ?? -1);
+    check(sameN2 === after.length - 1, `負例: 1 行を「病変D」にすると［同名を選ぶ］は ${after.length - 1} 件（件数 ${sameN2}）`);
+
+    // ── 再読み込み後の表示: 名前が復元される ──
+    await v.waitForTimeout(2500);
+    await v.reload({ waitUntil: "domcontentloaded" });
+    await v.getByTestId("series-viewer-root").first().waitFor({ state: "visible", timeout: 30_000 });
+    await v.waitForTimeout(3000);
+    await v.getByTestId("viewer2d-menu-roiTools").click();
+    await v.getByRole("button", { name: /ROI マネージャ|ROI manager/i }).first().click();
+    await v.waitForTimeout(1500);
+    const reloaded = await rows(v);
+    check(reloaded.length >= 5, `再読み込み後に ROI の行が復元される（${reloaded.length} 行）`, reloaded.map((x) => `${x.kind}:${x.name}`));
+    check(reloaded.filter((x) => x.name === "病変C").length === after.length - 1 && reloaded.filter((x) => x.name === "病変D").length === 1, "再読み込み後も名前が保たれる（「病変C」5 行・「病変D」1 行）", reloaded.map((x) => `${x.kind}:${x.name}`));
+    await v.screenshot({ path: path.join(OUT_DIR, "04-reloaded.png") }).then((b) => sizes.add(`${b.readUInt32BE(16)}x${b.readUInt32BE(20)}`));
 
     check(sizes.size === 1, "スクリーンショットの大きさがそろっている", [...sizes]);
   } finally {
