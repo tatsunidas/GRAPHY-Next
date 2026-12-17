@@ -50,7 +50,7 @@ if (app.isPackaged || process.env.GRAPHY_SINGLE_INSTANCE === "1") {
 }
 
 const cfg = require("./config.json");
-const { createWindowStateKeeper } = require("./windowState");
+const { createWindowStateKeeper, guardAutoMaximize } = require("./windowState");
 const windowControl = require("./windowControl");
 const { viewerMenuTemplate } = require("./viewerMenu");
 const { createQuitFlow } = require("./quitFlow");
@@ -65,6 +65,7 @@ const { createRequestLog, createEvalStore } = require("./aiRequestLog");
 const { createStore: createMacroStore } = require("./assistantMacros");
 const { createStore: createSkillStore } = require("./assistantSkills");
 const assistantPluginTools = require("./assistantPluginTools");
+const assistantExportImage = require("./assistantExportImage");
 const { createGate: createAiEgressGate } = require("./aiEgressGate");
 const aiProviders = require("./aiProviders");
 const computeEndpoints = require("./computeEndpoints");
@@ -183,7 +184,8 @@ const VIEWER_DEFAULTS = {
   "ibsi-check": { width: 1000, height: 860 },
   computejobs: { width: 1150, height: 720 },
   // AI アシスタント（#assistant）。チャットなので縦長。
-  assistant: { width: 520, height: 780 },
+  // 見ながら使う窓なので、最大化・作業領域いっぱいの大きさは記憶せず、右端寄せで開く（compact の anchorWorkArea は開くときに足す）。
+  assistant: { width: 520, height: 780, rememberMaximize: false, compact: { minWidth: 360, minHeight: 420 } },
 };
 
 /** 同梱 / 開発時の backend jar のパスを解決する。 */
@@ -1334,6 +1336,7 @@ function createViewerWindow(screen, keeper) {
   const bounds = keeper ? keeper.initialBounds : { width: 1400, height: 900 };
   const win = new BrowserWindow({
     ...bounds,
+    ...(keeper ? keeper.windowOptions : {}),
     show: keeper ? false : true, // keeper 有りは最大化復元後に表示（ちらつき防止）
     icon: APP_ICON,
     webPreferences: {
@@ -1354,6 +1357,7 @@ function createViewerWindow(screen, keeper) {
       if (keeper.isMaximized) win.maximize();
       if (keeper.isFullScreen) win.setFullScreen(true);
       win.show();
+      if (keeper.guardAutoMaximize && !keeper.isMaximized) guardAutoMaximize(win);
     });
   }
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -1401,7 +1405,12 @@ ipcMain.handle("graphy:open-viewer", (_e, screen) => {
     return;
   }
 
-  const keeper = createWindowStateKeeper(s, VIEWER_DEFAULTS[s] || { width: 1400, height: 900 });
+  const defaults = VIEWER_DEFAULTS[s] || { width: 1400, height: 900 };
+  if (defaults.compact && mainWin && !mainWin.isDestroyed()) {
+    // メイン窓のあるディスプレイの右端に寄せる（保存位置が無い初回だけ使われる）
+    defaults.compact.anchorWorkArea = require("electron").screen.getDisplayMatching(mainWin.getBounds()).workArea; // 引数名 screen が画面キーで electron の screen を隠している
+  }
+  const keeper = createWindowStateKeeper(s, defaults);
   const win = createViewerWindow(s, keeper);
   viewerWins.set(s, win);
   win.on("closed", () => {
@@ -2233,6 +2242,15 @@ const viewerRelay = createRelay({
 });
 ipcMain.handle("graphy:assistant-viewer-cmd", (e, sessionId, cmd) => {
   if (!isAssistantSender(e)) return { ok: false, error: "forbidden" };
+  if (cmd && typeof cmd === "object" && cmd.kind === "exportImage") {
+    // 画像の書き出し: 依頼元は main が固定し、確認は 2D 窓の書き出しダイアログ（利用者が［保存］を押したときだけ書く）。MCP の許可設定は効かない別系統。
+    const p = assistantExportImage.prepare(cmd);
+    if (p.error) return { ok: false, error: "bad-arguments" };
+    const w2 = viewerWins.get("2dviewer");
+    if (!w2 || w2.isDestroyed()) return { ok: false, error: "no-viewer" };
+    w2.focus();
+    return viewerRelay.relay(sessionId, p.cmd).then((r) => assistantExportImage.project(r));
+  }
   // seriesLabel（自由記述）を状態に含めてよいのは、会話の宛先がローカルと判定できるときだけ。判定は main が行う。
   const dest = aiGateway.resolveCapability("text-to-text");
   const includeLabels = !!(dest && dest.ok && dest.local === true);

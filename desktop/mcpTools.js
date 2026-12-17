@@ -1323,4 +1323,4 @@ function projectResult(name, data, projector) {
   return P.guard(out);
 }
 
-module.exports = { TOOLS, VIEWER_KINDS, VIEWER_ACTIONS, VIEWER_WRITE_ACTIONS, UNDO_ONLY_ACTIONS, DISPLAY_TOOLS, listTools, validateArgs, buildRequest, projectResult, checkBackendCall, ALLOWED, DENIED, UID_RE };
+module.exports = { TOOLS, VIEWER_KINDS, VIEWER_ACTIONS, VIEWER_WRITE_ACTIONS, UNDO_ONLY_ACTIONS, DISPLAY_TOOLS, listTools, validateArgs, buildRequest, projectResult, projectExportImage, checkBackendCall, ALLOWED, DENIED, UID_RE };
