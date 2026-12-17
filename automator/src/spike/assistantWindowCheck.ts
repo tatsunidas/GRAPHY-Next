@@ -13,10 +13,17 @@
  *   7. 失敗の表示（偽サーバーが 500）
  *   8. メイン窓からの aiChat は forbidden のまま
  * 未達として残すもの: degraded バッジの実機（https のクラウドを落とす経路が要る）。
+ *
+ * 窓の大きさ・位置の検査（最大化の記憶・右端寄せ・最小サイズ）は別モード:
+ *   xvfb-run -a -s "-screen 0 2560x1295x24" npx tsx src/spike/assistantWindowCheck.ts window
+ * 保存状態の無い新しい userData と、「最大化・2560×1295」を仕込んだ userData の 2 通りで、アシスタント窓の実測値を出す。
+ * userData は XDG_CONFIG_HOME を一時フォルダへ向けて隔離する（開発機の実際の設定は読まない・書かない）。
+ * 未達: Xvfb には窓管理が無いので、窓管理が開いた窓を自動で最大化する場合と、最小化の実効（窓管理の仕事）は確かめられない。
  */
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import type { Page } from "playwright";
 
@@ -74,7 +81,83 @@ function freePort(): Promise<number> {
 // 1x1 の PNG
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 
+interface WinInfo { bounds: { x: number; y: number; width: number; height: number }; isMaximized: boolean; isMinimized: boolean; min: number[]; movable: boolean; resizable: boolean; minimizable: boolean; workArea: { x: number; y: number; width: number; height: number } }
+
+async function windowMode(): Promise<void> {
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  const WP = { http: 18461, scp: 18462, vite: 18463 };
+  const FULL = { x: 0, y: 0, width: 2560, height: 1295, isMaximized: true, isFullScreen: false, displayId: 0 };
+  const run = async (label: string, seed: Record<string, unknown> | null) => {
+    console.log(`\n[window:${label}]`);
+    const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "asst-win-"));
+    const ud = path.join(xdg, "graphy-next-desktop");
+    fs.mkdirSync(ud, { recursive: true });
+    const stateFile = path.join(ud, "window-state.dev.json");
+    if (seed) fs.writeFileSync(stateFile, JSON.stringify({ version: 1, windows: seed }));
+    const driver = new DesktopDriver(WP, { extraEnv: { XDG_CONFIG_HOME: xdg, LIBGL_ALWAYS_SOFTWARE: "1" }, extraElectronArgs: ["--disable-gpu"] });
+    try {
+      await driver.start();
+      const userData = await driver.app.evaluate(({ app }) => app.getPath("userData"));
+      check(userData === ud, "userData は隔離した一時フォルダ（開発機の設定を使っていない）", userData);
+      await driver.page.evaluate(() => (window as unknown as { graphyDesktop: { openViewer: (s: string) => void } }).graphyDesktop.openViewer("assistant"));
+      const info = (url: string) => driver.app.evaluate(({ BrowserWindow, screen }, u) => {
+        const w = BrowserWindow.getAllWindows().find((x: any) => x.webContents.getURL().includes(u));
+        if (!w) return null;
+        return { bounds: w.getBounds(), isMaximized: w.isMaximized(), isMinimized: w.isMinimized(), min: w.getMinimumSize(), movable: w.isMovable(), resizable: w.isResizable(), minimizable: w.isMinimizable(), workArea: screen.getDisplayMatching(w.getBounds()).workArea };
+      }, url) as Promise<WinInfo | null>;
+      let a: WinInfo | null = null;
+      for (let i = 0; i < 80 && !a; i++) { a = await info("#assistant"); if (!a) await sleep(250); }
+      if (!a) { check(false, "アシスタント窓が開く"); return; }
+      await sleep(2500); // 窓管理による最大化を戻す猶予（約 1.5 秒）より長く待ってから測る
+      a = (await info("#assistant"))!;
+      console.log("  実測:", JSON.stringify(a));
+      const wa = a.workArea;
+      check(!a.isMaximized, "🔴 最大化で開かない", a.isMaximized);
+      check(a.bounds.width === 520 && a.bounds.height === 780, "大きさが既定（520×780）", `${a.bounds.width}×${a.bounds.height}`);
+      check(Math.abs(a.bounds.x + a.bounds.width - (wa.x + wa.width)) <= 24 && a.bounds.x > wa.x + wa.width / 2, "位置はメイン窓のある画面の右端寄せ", a.bounds);
+      check(a.min[0] === 360 && a.min[1] === 420, "最小サイズ 360×420", a.min);
+      check(a.movable && a.resizable && a.minimizable, "移動・リサイズ・最小化が有効", { m: a.movable, r: a.resizable, n: a.minimizable });
+      // 窓の操作が効く
+      await driver.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((x: any) => x.webContents.getURL().includes("#assistant"))!.setBounds({ x: 200, y: 150, width: 700, height: 600 }));
+      await sleep(400);
+      const b = (await info("#assistant"))!;
+      check(b.bounds.x === 200 && b.bounds.y === 150 && b.bounds.width === 700 && b.bounds.height === 600, "setBounds が効く（移動・リサイズ）", b.bounds);
+      await driver.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((x: any) => x.webContents.getURL().includes("#assistant"))!.setSize(100, 100));
+      await sleep(400);
+      const c = (await info("#assistant"))!;
+      check(c.bounds.width === 360 && c.bounds.height === 420, "最小サイズ未満には縮まらない", c.bounds);
+      await driver.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((x: any) => x.webContents.getURL().includes("#assistant"))!.minimize());
+      await sleep(600);
+      const d = (await info("#assistant"))!;
+      console.log(`  minimize 後の isMinimized=${d.isMinimized}（窓管理が無いと効かない。未確認扱い）`);
+      // 他の窓は従来どおり（glam は保存どおり復元される）
+      await driver.page.evaluate(() => (window as unknown as { graphyDesktop: { openViewer: (s: string) => void } }).graphyDesktop.openViewer("glam"));
+      let g: WinInfo | null = null;
+      for (let i = 0; i < 40 && !g; i++) { g = await info("#glam"); if (!g) await sleep(250); }
+      await sleep(800);
+      g = (await info("#glam"))!;
+      console.log("  glam（比較用）:", JSON.stringify(g && { b: g.bounds, max: g.isMaximized }));
+      if (seed && seed.glam) check(g.bounds.width >= wa.width * 0.9 || g.isMaximized, "他の窓（glam）は保存どおり大きく開く（従来の挙動のまま）", g.bounds);
+      // 閉じたあとの保存: 最大化を覚えていない
+      await driver.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((x: any) => x.webContents.getURL().includes("#assistant"))!.close());
+      await sleep(900);
+      const saved = JSON.parse(fs.readFileSync(stateFile, "utf8")).windows.assistant;
+      check(saved && saved.isMaximized === false, "閉じたあとの保存に最大化が残らない", saved);
+    } finally {
+      await driver.stop();
+      fs.rmSync(xdg, { recursive: true, force: true });
+    }
+  };
+  await run("fresh", null);
+  await run("seeded-maximized", { main: FULL, assistant: FULL, glam: FULL });
+  console.log("\n未達: 窓管理が開いた窓を自動で最大化する場合（Xvfb に窓管理が無い）／minimize の実効／利用者が後から最大化できること（窓管理が要る）");
+  const failed = summary();
+  fs.writeFileSync(path.join(OUT_DIR, "window-result.json"), JSON.stringify({ failed }, null, 2));
+  process.exitCode = failed === 0 ? 0 : 1;
+}
+
 async function main(): Promise<void> {
+  if (process.argv[2] === "window") return windowMode();
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const fake = startFake(await freePort().then((p) => { fakePort = p; return p; }));
   const driver = new DesktopDriver(PORTS);

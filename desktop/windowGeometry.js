@@ -108,4 +108,44 @@ function sanitizeBounds(saved, def, targetWorkArea, workAreas) {
   return { x, y, width, height };
 }
 
-module.exports = { isFiniteRect, overlapSize, subtractRect, isFullyVisible, sanitizeBounds };
+/** 作業領域のこの割合以上（幅・高さとも）の保存サイズは、利用者が選んだ大きさではないとみなす。 */
+const OVERSIZE_RATIO = 0.9;
+
+/** 幅・高さとも workArea の ratio 以上か（最大化の名残で保存された「いっぱいの大きさ」の判定）。 */
+function isNearWorkArea(rect, wa, ratio = OVERSIZE_RATIO) {
+  if (!isFiniteRect(rect) || !isFiniteRect(wa)) return false;
+  return rect.width >= wa.width * ratio && rect.height >= wa.height * ratio;
+}
+
+/** 既定サイズを anchor の右端・上端寄せに置く（中央に置いて下の画面を隠さない）。anchor に収まるよう縮める。 */
+function rightAlignedBounds(def, anchor, margin = 16) {
+  const width = Math.min(Math.round(def.width), anchor.width);
+  const height = Math.min(Math.round(def.height), anchor.height);
+  return {
+    x: Math.max(anchor.x, anchor.x + anchor.width - width - margin),
+    y: anchor.y + Math.min(margin, Math.max(0, anchor.height - height)),
+    width,
+    height,
+  };
+}
+
+/**
+ * 見ながら使う小さな窓（アシスタントなど）の初回 bounds。
+ * - 保存が無い／作業領域の 9 割以上（最大化の名残）→ 既定サイズ。anchorWorkArea があれば右端寄せ、無ければ位置なし。
+ * - それ以外は通常の sanitizeBounds。どちらも min 以上にする。
+ */
+function sanitizeCompactBounds(saved, def, targetWorkArea, workAreas, anchorWorkArea, min) {
+  const minW = (min && min.width) || 0;
+  const minH = (min && min.height) || 0;
+  const fit = (b) => ({ ...b, width: Math.max(b.width, minW), height: Math.max(b.height, minH) });
+  if (isFiniteRect(saved) && isFiniteRect(targetWorkArea) && !isNearWorkArea(saved, targetWorkArea)) {
+    return fit(sanitizeBounds(saved, def, targetWorkArea, workAreas));
+  }
+  if (isFiniteRect(anchorWorkArea)) return fit(rightAlignedBounds(def, anchorWorkArea));
+  return fit({ width: Math.round(def.width), height: Math.round(def.height) });
+}
+
+module.exports = {
+  isFiniteRect, overlapSize, subtractRect, isFullyVisible, sanitizeBounds,
+  OVERSIZE_RATIO, isNearWorkArea, rightAlignedBounds, sanitizeCompactBounds,
+};
