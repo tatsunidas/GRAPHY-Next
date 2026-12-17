@@ -113,11 +113,16 @@ describe("OpenConcatDialog（時間方向・煙テスト）", () => {
       expect(opened?.axis).toBe("t");
       expect(opened?.cells.map((c) => c.series)).toEqual(["sB", "sC", "sA"]);
     });
-    it("負例: 格子の違うシリーズが混ざると、理由を出して開けない", async () => {
+    it("格子の違うシリーズが混ざると、開けて、位置合わせの注意文を出す（3D で再サンプルして剛体位置合わせ）", async () => {
       badGrid.current = true;
       await mount(true);
-      expect(q("open-concat-violation-gridMismatch")).not.toBeNull();
-      expect((q("open-concat-confirm") as HTMLButtonElement).disabled).toBe(true);
+      expect(q("open-concat-violation-gridMismatch")).toBeNull();
+      expect(q("open-concat-register-note")).not.toBeNull();
+      expect((q("open-concat-confirm") as HTMLButtonElement).disabled).toBe(false);
+    });
+    it("位置が揃っていれば注意文は出ない", async () => {
+      await mount(true);
+      expect(q("open-concat-register-note")).toBeNull();
     });
   });
 });

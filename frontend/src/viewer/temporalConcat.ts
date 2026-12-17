@@ -88,7 +88,10 @@ function gridViolation(kind: GridMismatch["kind"]): TemporalViolation {
  * 時間方向に連結できるかの判定。違反した条件をすべて返す（黙って通さない）。
  * `parts` は選んだ順でよい（並びは判定に影響しない）。
  */
-export function checkTemporal(items: readonly TemporalPart[]): { ok: boolean; violations: TemporalViolation[] } {
+export function checkTemporal(
+  items: readonly TemporalPart[],
+  opts: { allowRegister?: boolean } = {},
+): { ok: boolean; violations: TemporalViolation[]; needsRegistration: boolean } {
   const v = new Set<TemporalViolation>();
   const parts = items.map((x) => x.part);
   if (parts.length < 2) v.add("tooFew");
@@ -149,8 +152,16 @@ export function checkTemporal(items: readonly TemporalPart[]): { ok: boolean; vi
       }
     }
   }
+  // 3D で時相として開くときだけ、位置の情報（スライス枚数・位置・画像の大きさ・間隔）の違いを許し、
+  // 先頭の時相の格子へ再サンプルして位置合わせする。患者・Frame of Reference・向き・チャンネルの違いは許さない。
+  let needsRegistration = false;
+  if (opts.allowRegister && !v.has("frameOfReference") && !v.has("orientation") && !v.has("noIpp")) {
+    for (const k of ["zMismatch", "gridMismatch"] as const) {
+      if (v.delete(k)) needsRegistration = true;
+    }
+  }
   const violations = ORDER.filter((k) => v.has(k));
-  return { ok: violations.length === 0, violations };
+  return { ok: violations.length === 0, violations, needsRegistration: violations.length === 0 && needsRegistration };
 }
 
 /**

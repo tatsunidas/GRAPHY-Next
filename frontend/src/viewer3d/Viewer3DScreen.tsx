@@ -41,7 +41,7 @@ import { EndoMprPanel } from "./EndoMprPanel";
 import { Centerline3D } from "../viewer/centerline";
 import { getEndoSections, useEndoSections } from "./endoSectionsStore";
 import { imageIdForInstance, imageIdForCell } from "../viewer/imageId";
-import { cache, metaData } from "@cornerstonejs/core";
+import { cache, metaData, volumeLoader } from "@cornerstonejs/core";
 import { buildMprVolume } from "../viewer/mpr";
 import { SliceDuplicatesError, sopGridIndexMap, volumeDepthNote, type VolumeDepthNote } from "../viewer/depthVolume";
 import { VolumeDepthChip } from "../viewer/VolumeDepthChip";
@@ -100,7 +100,9 @@ import { createVolumeCut, cutVolumeByRoi, useVolumeCutState, Viewer3DVolumeCutPa
 import type { VolumeCutController } from "./volumeCutController";
 import { isBoneOp } from "./volumeCutSet";
 import { PhaseDirector, type PhaseBlockers } from "./phaseDirector";
-import { clampPhase, phaseAvailability, phaseHoldPlan, phaseList, phaseVolumeId, type PhaseSource, type PhaseUnavailable } from "./phaseVolumes";
+import { clampPhase, gridDiff, phaseAvailability, phaseHoldPlan, phaseList, phaseVolumeId, type PhaseSource, type PhaseUnavailable } from "./phaseVolumes";
+import { regVolumeFromGeom, registerPhase } from "./phaseRegister";
+import type { PhaseRegState } from "./Viewer3DPhaseBar";
 import { Viewer3DPhaseBar } from "./Viewer3DPhaseBar";
 import { clearUndo } from "./undoStore";
 import type { BuildVolumeResult } from "../viewer/mpr";
@@ -235,6 +237,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [phaseDir, setPhaseDir] = useState<PhaseDirector | null>(null);
   const [phaseSources, setPhaseSources] = useState<PhaseSource[]>([]);
   const [phaseUnavailable, setPhaseUnavailable] = useState<PhaseUnavailable | null>(null);
+  // 位置の情報が先頭の時相と違う時相の、位置合わせの進み具合と結果（時相の番号 → 結果）。
+  const [phaseReg, setPhaseReg] = useState<PhaseRegState>({ running: null, fraction: 0, results: {} });
   const phaseDirRef = useRef<PhaseDirector | null>(null);
   phaseDirRef.current = phaseDir;
   const phaseSourcesRef = useRef<PhaseSource[]>([]);
@@ -950,6 +954,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       setPhaseDir(null);
       setPhaseSources([]);
       setPhaseUnavailable(null);
+      setPhaseReg({ running: null, fraction: 0, results: {} });
       const sr0 = seriesRef.current;
       const phaseParts = ctx.phaseParts && ctx.phaseParts.length >= 2 ? ctx.phaseParts.map((p) => ({ part: p, label: p.label })) : undefined;
       const sources = ctx.concat || !sr0 ? [] : phaseList({ studyUid: sr0.studyUid, seriesUid: sr0.seriesUid, c: sr0.c, nT: guardLayout?.nT ?? 1, parts: phaseParts });
@@ -985,7 +990,50 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             if (ids.length < 3) throw new Error("slices");
             if (mode2 === "web") await prefetchSeries(src.studyUid, src.seriesUid).catch(() => undefined);
             builtByIdx.set(i, await buildMprVolume(ids, series.modality, vid, { maxBytes: memDecision.enforceMaxBytes }));
+            // 位置の情報が先頭の時相の格子と違う時相だけ、その格子へ再サンプルして剛体位置合わせする（揃っていれば通らない）。
+            if (phaseParts && i !== startIndex) await alignToStartGrid(i, vid);
             return vid;
+          };
+          let fixedReg: Promise<ReturnType<typeof regVolumeFromGeom> | null> | null = null;
+          const getFixedReg = () => {
+            fixedReg ??= (async () => {
+              await build(startIndex); // 保持していないとき、先頭の時相が外れていれば作り直す（キャッシュにあれば何もしない）
+              const img = vtkImageDataFromVolume(volId);
+              const g = img ? geomFromImageData(img) : null;
+              return img && g ? regVolumeFromGeom(img.getPointData().getScalars().getData() as ArrayLike<number>, g) : null;
+            })();
+            return fixedReg;
+          };
+          const alignToStartGrid = async (i: number, vid: string): Promise<void> => {
+            const img = vtkImageDataFromVolume(vid);
+            const g = img ? geomFromImageData(img) : null;
+            const startGeom = geomFromImageData(img0);
+            if (!img || !g || !startGeom || gridDiff(startGeom, g).length === 0) return;
+            const fixed = await getFixedReg();
+            const startVol = cache.getVolume(volId) as unknown as { dimensions: number[]; spacing: number[]; origin: number[]; direction: number[]; metadata: Record<string, unknown> } | undefined;
+            if (!fixed || !startVol) throw new Error("phase-register: start volume unavailable");
+            const moving = regVolumeFromGeom(img.getPointData().getScalars().getData() as ArrayLike<number>, g);
+            setPhaseReg((p) => ({ ...p, running: i, fraction: 0 }));
+            try {
+              const r = await registerPhase(fixed, moving, { onProgress: (f) => setPhaseReg((p) => ({ ...p, running: i, fraction: f })) });
+              try { cache.removeVolumeLoadObject(vid); } catch { /* すでに無い */ }
+              const md = { ...startVol.metadata, BitsAllocated: 32, BitsStored: 32, HighBit: 31 };
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              (volumeLoader.createLocalVolume as any)(vid, {
+                metadata: md,
+                dimensions: [...startVol.dimensions],
+                spacing: [...startVol.spacing],
+                origin: [...startVol.origin],
+                direction: [...startVol.direction],
+                scalarData: r.values,
+              });
+              const sb = builtByIdx.get(startIndex);
+              if (sb) builtByIdx.set(i, sb); // 格子は先頭の時相と同じ（深さの対応も同じ）
+              setPhaseReg((p) => ({ running: null, fraction: 1, results: { ...p.results, [i]: { applied: r.applied, before: r.before, after: r.after, translationMm: r.translationMm, eulerDeg: r.eulerDeg, error: r.error } } }));
+            } catch (e) {
+              setPhaseReg((p) => ({ ...p, running: null }));
+              throw e;
+            }
           };
           const director = new PhaseDirector({
             sources,
@@ -1648,6 +1696,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         />
       )}
       {phase === "ready" && phaseDir && <Viewer3DPhaseBar
+        registration={phaseReg}
           director={phaseDir}
           sources={phaseSources}
           defaultFps={phaseFps}

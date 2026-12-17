@@ -51,7 +51,7 @@ const ok = (xs: TemporalPart[]) => checkTemporal(xs);
 
 describe("checkTemporal", () => {
   it("accepts same-grid single-phase series (no C)", () => {
-    expect(ok([item("A"), item("B"), item("C")])).toEqual({ ok: true, violations: [] });
+    expect(ok([item("A"), item("B"), item("C")])).toEqual({ ok: true, violations: [], needsRegistration: false });
   });
   it("accepts series with the same b-values", () => {
     expect(ok([item("A", { nC: 3 }), item("B", { nC: 3 })]).ok).toBe(true);
@@ -189,5 +189,40 @@ describe("phaseLaunchContext", () => {
     expect(phaseLaunchContext(opened, 3)).toBeNull();
     expect(phaseLaunchContext(opened, -1)).toBeNull();
     expect(phaseLaunchContext(opened, 0.5)).toBeNull();
+  });
+});
+
+describe("checkTemporal の allowRegister（3D で時相として開くときだけ、位置の違いを許す）", () => {
+  const shifted = item("B", { dto: { zSpatial: dto().zSpatial!.map((s) => ({ ...s, imagePositionPatient: [3, 0, s.imagePositionPatient[2] + 0.5] })) as never } });
+  it("既定では従来どおり zMismatch で断る（2D の連結は変わらない）", () => {
+    const r = checkTemporal([item("A"), shifted]);
+    expect(r.ok).toBe(false);
+    expect(r.violations).toContain("zMismatch");
+    expect(r.needsRegistration).toBe(false);
+  });
+  it("allowRegister では位置・間隔・大きさの違いを許し、needsRegistration を立てる", () => {
+    for (const b of [shifted, item("B", { dto: { imageWidth: 32 } }), item("B", { dto: { pixelSpacingRow: 2 } }), item("B", { dto: { zSpatial: dto().zSpatial!.slice(0, 3) } })]) {
+      const r = checkTemporal([item("A"), b], { allowRegister: true });
+      expect(r.ok).toBe(true);
+      expect(r.needsRegistration).toBe(true);
+    }
+  });
+  it("位置が揃っていれば needsRegistration は立たない（位置合わせは走らない）", () => {
+    const r = checkTemporal([item("A"), item("B")], { allowRegister: true });
+    expect(r).toEqual({ ok: true, violations: [], needsRegistration: false });
+  });
+  it("負例: 患者・Frame of Reference・向き・チャンネル数の違いは、allowRegister でも断る", () => {
+    const cases: Array<[string, TemporalPart[], string]> = [
+      ["patient", [item("A"), item("B", { part: { patientId: "P2" } })], "patient"],
+      ["for", [item("A"), item("B", { part: { frameOfReferenceUid: "FOR2" } })], "frameOfReference"],
+      ["orientation", [item("A"), item("B", { dto: { imageOrientationPatient: [0, 1, 0, 1, 0, 0] } })], "orientation"],
+      ["cCount", [item("A"), item("B", { nC: 2 })], "cCount"],
+    ];
+    for (const [, xs, v] of cases) {
+      const r = checkTemporal(xs, { allowRegister: true });
+      expect(r.ok).toBe(false);
+      expect(r.violations).toContain(v);
+      expect(r.needsRegistration).toBe(false);
+    }
   });
 });

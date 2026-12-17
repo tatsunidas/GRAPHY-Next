@@ -19,7 +19,21 @@ export interface PhaseMovieHost {
   block: string | null;
 }
 
-export function Viewer3DPhaseBar({ director, sources, defaultFps, movie }: { director: PhaseDirector; sources: PhaseSource[]; defaultFps: number; movie?: PhaseMovieHost }) {
+/** 位置の情報が先頭の時相と違う時相の位置合わせ（時相の番号 → 結果）。`running` は実行中の時相。 */
+export interface PhaseRegState {
+  running: number | null;
+  fraction: number;
+  results: Record<number, {
+    applied: boolean;
+    before: number | null;
+    after: number | null;
+    translationMm: readonly [number, number, number];
+    eulerDeg: readonly [number, number, number];
+    error?: string;
+  }>;
+}
+
+export function Viewer3DPhaseBar({ director, sources, defaultFps, movie, registration }: { director: PhaseDirector; sources: PhaseSource[]; defaultFps: number; movie?: PhaseMovieHost; registration?: PhaseRegState }) {
   const { t } = useI18n();
   const st = useSyncExternalStore(director.subscribe, director.getState);
   const [fps, setFps] = useState(defaultFps);
@@ -163,6 +177,28 @@ export function Viewer3DPhaseBar({ director, sources, defaultFps, movie }: { dir
           </div>
         </div>
       )}
+      {registration && registration.running !== null && (
+        <span data-testid="viewer3d-phase-registering" style={{ color: "#ffb36b" }}>
+          {t("viewer3d.phase.registering", { label: sources[registration.running]?.label ?? "", pct: Math.round(registration.fraction * 100) })}
+        </span>
+      )}
+      {registration && registration.running === null && Object.keys(registration.results).length > 0 && (() => {
+        const entries = Object.entries(registration.results).map(([k, r]) => ({ i: Number(k), r }));
+        const lines = entries.map(({ i, r }) => {
+          const name = sources[i]?.label ?? `T${i + 1}`;
+          const ncc = r.before !== null && r.after !== null ? ` NCC ${r.before.toFixed(3)}→${r.after.toFixed(3)}` : "";
+          if (r.error) return t("viewer3d.phase.register.failed", { label: name, error: r.error });
+          if (!r.applied) return t("viewer3d.phase.register.identity", { label: name }) + ncc;
+          const mm = Math.hypot(...r.translationMm);
+          const deg = Math.hypot(...r.eulerDeg);
+          return t("viewer3d.phase.register.applied", { label: name, mm: mm.toFixed(1), deg: deg.toFixed(1) }) + ncc;
+        });
+        return (
+          <span data-testid="viewer3d-phase-registered" data-count={entries.length} data-applied={entries.filter((e) => e.r.applied).length} data-shift-mm={(entries.find((e) => e.r.applied) ? Math.hypot(...entries.find((e) => e.r.applied)!.r.translationMm) : 0).toFixed(2)} title={lines.join("\n")} style={{ color: "#9aa4b2" }}>
+            {t("viewer3d.phase.register.summary", { n: entries.length, applied: entries.filter((e) => e.r.applied).length })}
+          </span>
+        );
+      })()}
       {st.preloading && <span data-testid="viewer3d-phase-loading" style={{ color: "#9aa4b2" }}>{t("viewer3d.phase.loading", { n: st.loaded, total: st.count })}</span>}
       {st.busy && !st.preloading && <span style={{ color: "#9aa4b2" }}>{t("viewer3d.phase.switching")}</span>}
       {fail && (
