@@ -261,7 +261,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系の読み取り— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "get3dState", "getEndoState", "getMeasurements", "getPaintedRois", "getPhaseMatrix", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "save3dCutSeg", "saveSc", "set3dPhase", "set3dRenderMode", "set3dSmoothing", "setEndoView", "simplify3dSurface", "undo", "undo3d"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "exportImage", "get3dState", "getEndoState", "getMeasurements", "getPaintedRois", "getPhaseMatrix", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "save3dCutSeg", "saveSc", "set3dPhase", "set3dRenderMode", "set3dSmoothing", "setEndoView", "simplify3dSurface", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
   assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_endoscopy_state", "get_measurements", "get_phase_matrix", "get_viewer_state", "list_3d_presets", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
@@ -692,6 +692,36 @@ test("tools: save_view_as_sc の引数の検査・許可・結果の射影（説
   assert.equal(hidden.containsPatientText, true);
   assert.equal(hidden.seriesNumber, 1003);
   assert.equal(T.projectResult("save_view_as_sc", data, createProjector({ includePhi: true })).seriesDescription, "YAMADA TARO");
+});
+
+test("tools: export_view_image は allowDbTransfer のときだけ（effect transfer）。allowViewerEdit・Control では出ず、引数は固定の語と真偽値だけ。結果の射影はパス等を落とす", () => {
+  const P = createProjector({ includePhi: false });
+  const tool = T.TOOLS.find((t) => t.name === "export_view_image");
+  assert.equal(tool.effect, "transfer");
+  assert.equal(tool.viewerKind, "exportImage");
+  const names = (p) => T.listTools({ includePhi: false, ...p }).map((t) => t.name);
+  assert.equal(names({}).includes("export_view_image"), false);
+  assert.equal(names({ allowViewerEdit: true, allowViewerControl: true, allowViewerCapture: true }).includes("export_view_image"), false); // 負例
+  assert.equal(names({ allowDbTransfer: true }).includes("export_view_image"), true);
+  const on = { includePhi: false, allowDbTransfer: true };
+  const build = (a, p = on) => T.buildRequest("export_view_image", a, { projector: P, prefs: p });
+  assert.deepEqual(build({}), { viewer: { kind: "exportImage", params: {} } });
+  assert.deepEqual(build({ content: "pixels", range: "series", format: "tiff", text: false, crop: true }), { viewer: { kind: "exportImage", params: { content: "pixels", range: "series", format: "tiff", text: false, crop: true } } });
+  assert.equal(build({}, { includePhi: false, allowViewerEdit: true }).error, "transfer-disabled");
+  assert.equal(build({}, { includePhi: false }).error, "transfer-disabled");
+  // パス・ファイル名・品質・倍率・フォルダは引数にできない
+  for (const k of ["path", "dir", "folder", "filename", "name", "quality", "scale", "location", "output"]) assert.equal(build({ [k]: "x" }).error, `unknown-arg:${k}`, k);
+  assert.equal(build({ format: "gif" }).error, "bad-arg:format");
+  assert.equal(build({ content: "../x" }).error, "bad-arg:content");
+  assert.equal(build({ range: "all" }).error, "bad-arg:range");
+  assert.equal(build({ roi: "yes" }).error, "bad-arg:roi");
+  const data = { saved: true, format: "png", content: "pixels", range: "series", count: 12, width: 512, height: 512, containsPatientText: true, pixelSpacingWritten: false, path: "/home/u/out", location: "/home/u", fileName: "YAMADA.png", png: "AAAA", patientName: "YAMADA" };
+  const out = T.projectResult("export_view_image", data, P);
+  assert.deepEqual(out, { saved: true, format: "png", content: "pixels", range: "series", count: 12, width: 512, height: 512, containsPatientText: true, pixelSpacingWritten: false });
+  const s = JSON.stringify(out);
+  for (const w of ["/home", "YAMADA", "AAAA", "path", "location", "fileName"]) assert.equal(s.includes(w), false, w);
+  const bad = T.projectResult("export_view_image", { saved: "yes", format: "../../x", count: -1, width: 1.5 }, P);
+  assert.deepEqual(bad, { saved: false, format: null, content: null, range: null, count: 0, width: 0, height: 0, containsPatientText: false, pixelSpacingWritten: false });
 });
 
 test("3D の平滑化: 引数の検査・許可の区分・get_3d_state の説明", () => {

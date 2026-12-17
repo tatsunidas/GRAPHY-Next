@@ -3,7 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 import { MaskReplaceDialog } from "./MaskReplaceDialog";
-import type { MaskReplaceReply, MaskReplaceRequest, SaveScReply, SaveScRequest } from "./assistantBridge";
+import type { ExportImageDialogRequest, ExportImageReply, ExportImageRequest, MaskReplaceReply, MaskReplaceRequest, SaveScReply, SaveScRequest } from "./assistantBridge";
 import type { RoiOperand } from "../viewer/roiBooleanOps";
 import type { MaskReplaceContextResult } from "../viewer/viewerCommands";
 import { FUSION_BLENDS, fusionBlendCss, type FusionBlend } from "../viewer/fusionBlend";
@@ -1544,7 +1544,7 @@ function TileGrid({
   // SC 保存ダイアログ（開いた時点で撮った画像と参照を持つ）。
   const [saveSc, setSaveSc] = useState<{ tile: Tile; ref: KeyImageRef | null; snapshot: TileSnapshot; request?: SaveScRequest & { onResult: (r: SaveScReply) => void } } | null>(null);
   // 画像の書き出し窓（開いた時点で撮った画像を持つ）。
-  const [imageExport, setImageExport] = useState<{ tileId: string; snapshot: TileSnapshot; meta: ImageExportMeta; blocks: { pixels: ExportBlock | null; values: ExportBlock | null }; cropRect: PixelRect | null; modality: string | null; initial: Partial<ExportSelection> | null; series: (SeriesCaps & { ids: string[]; instanceBySop: Map<string, number | null> }) | null } | null>(null);
+  const [imageExport, setImageExport] = useState<{ tileId: string; snapshot: TileSnapshot; meta: ImageExportMeta; blocks: { pixels: ExportBlock | null; values: ExportBlock | null }; cropRect: PixelRect | null; modality: string | null; initial: Partial<ExportSelection> | null; request?: ExportImageDialogRequest; series: (SeriesCaps & { ids: string[]; instanceBySop: Map<string, number | null> }) | null } | null>(null);
   const [maxSectionTarget, setMaxSectionTarget] = useState<Tile | null>(null);
   const [textureTarget, setTextureTarget] = useState<Tile | null>(null);
   const [filterImageTarget, setFilterImageTarget] = useState<Tile | null>(null);
@@ -1917,9 +1917,13 @@ function TileGrid({
     return { ok: true, tile, ref, snapshot };
   };
   // 画像の書き出し窓を開く。対象・撮影は SC 保存と同じ規則。
-  const openImageExport = async (tileId?: string) => {
+  // 外部の依頼で開く途中（設定の読み込み中）も「開いている」と数える。
+  const exportOpeningRef = useRef(false);
+  const openImageExport = async (tileId?: string, request?: ExportImageDialogRequest) => {
     const r = prepareSaveSc(tileId);
-    if (!r.ok) { notify(t(r.key)); return; }
+    if (!r.ok) { if (request) request.onResult({ ok: false, error: r.reason }); else notify(t(r.key)); return; }
+    if (request) exportOpeningRef.current = true;
+    try {
     const tid = r.tile.id;
     const element = tileViewportElement(tid);
     const imageId = (getEnabledElement(element!)?.viewport as unknown as { getCurrentImageId?: () => string } | undefined)?.getCurrentImageId?.() ?? null;
@@ -1955,7 +1959,11 @@ function TileGrid({
       cropRect: crop,
       modality: r.tile.series.modality,
       initial,
+      request,
     });
+    } finally {
+      exportOpeningRef.current = false;
+    }
   };
   const readExportSource = async (tid: string, modality: string | null): Promise<PixelSource | null> => {
     const element = tileViewportElement(tid);
@@ -2028,7 +2036,7 @@ function TileGrid({
         },
         isCancelled: ctl.isCancelled, onProgress: ctl.onProgress, sink,
       });
-      return r.status === "done" ? { ok: true, count: r.written, location } : { ok: false, canceled: true };
+      return r.status === "done" ? { ok: true, count: r.written, location, width: r.width, height: r.height, pixelSpacingWritten: r.pixelSpacingWritten } : { ok: false, canceled: true };
     } catch (e) {
       return { ok: false, error: t("imgExport.series.failedAt", { msg: e instanceof Error ? e.message : String(e) }) };
     }
@@ -3259,6 +3267,8 @@ function TileGrid({
       if (!r.ok) { resolve({ ok: false, error: r.reason }); return; }
       setSaveSc({ tile: r.tile, ref: r.ref, snapshot: r.snapshot, request: { ...request, onResult: resolve } });
     }),
+    openExportImage: (request: ExportImageRequest) => new Promise<ExportImageReply>((resolve) => { openImageExport(undefined, { ...request, onResult: resolve }).catch(() => resolve({ ok: false, error: "bad-result" })); }),
+    isExportImageOpen: () => exportOpeningRef.current || !!document.querySelector('[data-testid="image-export-dialog"]'),
     activeTool,
     layoutCols: cols,
     layoutSetting: patient.gridCols, // 0 = 自動。元に戻すとき自動を固定の列数にしない
@@ -3863,6 +3873,7 @@ function TileGrid({
           blocks={imageExport.blocks}
           cropRect={imageExport.cropRect}
           initial={imageExport.initial}
+          request={imageExport.request}
           readSource={() => readExportSource(imageExport.tileId, imageExport.modality)}
           save={saveExportedImage}
           series={imageExport.series}

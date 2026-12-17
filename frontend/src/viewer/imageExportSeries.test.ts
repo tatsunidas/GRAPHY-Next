@@ -55,7 +55,7 @@ describe("runSeriesExport", () => {
     const prog: number[] = [];
     // 3 枚の値の範囲はばらばらだが、固定の窓 [0,100] で焼くので 50 → 128 付近になる
     const r = await runSeriesExport(base({ sink, onProgress: (d: number) => prog.push(d), instanceNumbers: [1, 2, 3] }));
-    expect(r).toEqual({ status: "done", written: 3 });
+    expect(r).toEqual({ status: "done", written: 3, width: 2, height: 1, pixelSpacingWritten: false });
     expect(sink.calls).toEqual(["write:GRAPHY_CT_S3_I0001.png", "write:GRAPHY_CT_S3_I0002.png", "write:GRAPHY_CT_S3_I0003.png", "commit"]);
     expect(prog).toEqual([0, 1, 2, 3]);
     expect(written.map((w) => w.bytes[0])).toEqual([0, 128, 255]);

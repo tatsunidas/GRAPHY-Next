@@ -65,7 +65,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "getPhaseMatrix", "action", "undo", "pluginTool", "captureView", "get3dState", "set3dPhase", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "getPhaseMatrix", "action", "undo", "pluginTool", "captureView", "get3dState", "set3dPhase", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc", "exportImage"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -453,6 +453,24 @@ const TOOLS = [
     }),
   },
   {
+    name: "export_view_image",
+    effect: "transfer",
+    via: "viewer",
+    viewerKind: "exportImage",
+    description:
+      "2D ビューアの、利用者が今選んでいるタイルの画像を、PNG・JPEG・TIFF として**利用者のフォルダへ書き出す**窓を開くよう依頼する（元の画像は変えない）。アプリが書き出しの窓を前に出し、依頼元の名前と初期の選び方（内容・範囲・形式など）を見せる。利用者が内容を確かめ、保存先を選んで保存したときだけ書き出す（閉じるか、120 秒操作されなければ declined）。保存先のフォルダ・ファイル名・画素は AI に返さない（結果は、保存したか・形式・内容・範囲・枚数・大きさ・患者情報の文字を含むか・画素間隔を書いたか、だけ）。content は screen（画面のまま）・pixels（原寸）・values（数値）、range は current（表示中の 1 枚）・series（シリーズ全体）、format は png・jpeg・tiff。初期値を指定しても、利用者が窓で変えることがあり、選べない指定（合成表示など）は 1 枚・画面のままに落ちる（実際に使った値を結果で確かめる）。roi・text・orient・colorbar・crop は窓の初期のチェック。**text=true（四隅の文字）にすると患者名・ID などが画素に残り、匿名化ではない**（結果の containsPatientText で確かめる）。パス・ファイル名・品質・倍率は指定できない。書き出した画像は取り戻せない。2D ビューアが開いていなければ no-viewer、書き出しの窓が既に開いていれば busy。",
+    inputSchema: obj({
+      content: oneOf("書き出す内容（screen 画面のまま／pixels 原寸／values 数値）", ["screen", "pixels", "values"]),
+      range: oneOf("範囲（current 表示中の 1 枚／series シリーズ全体）", ["current", "series"]),
+      format: oneOf("形式", ["png", "jpeg", "tiff"]),
+      roi: { type: "boolean", description: "ROI・計測を含める（窓の初期のチェック）" },
+      text: { type: "boolean", description: "四隅の文字を含める（患者情報が画素に残る）" },
+      orient: { type: "boolean", description: "方位文字・スケールバーを含める" },
+      colorbar: { type: "boolean", description: "カラーバーを含める" },
+      crop: { type: "boolean", description: "選択中の ROI の外接矩形で切り出す" },
+    }),
+  },
+  {
     name: "capture_viewer_image",
     effect: "capture",
     via: "viewer",
@@ -756,6 +774,7 @@ function buildRequest(name, args, { projector, prefs }) {
       if (a.description !== undefined && /[\u0000-\u001f\u007f\\]/.test(a.description)) return { error: "bad-arg:description" };
       return { viewer: { kind: "saveSc", params: { ...a } } };
     }
+    if (tool.viewerKind === "exportImage") return { viewer: { kind: "exportImage", params: { ...a } } }; // 検査済み（未知キー・型違いは validateArgs で落ちる）。パス・品質・倍率の項目はスキーマに無い
     if (tool.viewerKind === "cut3d") return { viewer: { kind: "cut3d", params: { ...a } } };
     if (tool.viewerKind === "set3dSmoothing") {
       if (!Number.isFinite(a.sigmaMm) || a.sigmaMm < 0 || a.sigmaMm > 3) return { error: "bad-arg:sigmaMm" };
@@ -1145,6 +1164,23 @@ function projectSavedSc(d, P) {
   return { ...out, seriesDescription: typeof d?.seriesDescription === "string" ? d.seriesDescription.slice(0, 64) : null };
 }
 
+/** 画像書き出しの結果。固定の語・数・真偽値だけ（パス・ファイル名・場所・画素は通さない）。 */
+function projectExportImage(d) {
+  const oneOf = (v, list) => (list.includes(v) ? v : null);
+  const n = (v) => (Number.isInteger(v) && v >= 0 && v <= 1e6 ? v : 0);
+  return {
+    saved: d?.saved === true,
+    format: oneOf(d?.format, ["png", "jpeg", "tiff"]),
+    content: oneOf(d?.content, ["screen", "pixels", "values"]),
+    range: oneOf(d?.range, ["current", "series"]),
+    count: n(d?.count),
+    width: n(d?.width),
+    height: n(d?.height),
+    containsPatientText: d?.containsPatientText === true,
+    pixelSpacingWritten: d?.pixelSpacingWritten === true,
+  };
+}
+
 /** 3D の切り取りの SEG 保存の結果。UID（参照）と数だけ。説明文・患者情報は返さない。 */
 function projectSavedCutSeg(d, P) {
   const n = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
@@ -1274,6 +1310,9 @@ function projectResult(name, data, projector) {
       break;
     case "save_view_as_sc":
       out = projectSavedSc(data, P);
+      break;
+    case "export_view_image":
+      out = projectExportImage(data);
       break;
     case "save_3d_cut_as_seg":
       out = projectSavedCutSeg(data, P);
