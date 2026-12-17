@@ -211,6 +211,29 @@ describe("checkTemporal の allowRegister（3D で時相として開くときだ
     const r = checkTemporal([item("A"), item("B")], { allowRegister: true });
     expect(r).toEqual({ ok: true, violations: [], needsRegistration: false });
   });
+  const rotZ = (deg: number): [number, number, number, number, number, number] => {
+    const t = (deg * Math.PI) / 180;
+    return [Math.cos(t), Math.sin(t), 0, -Math.sin(t), Math.cos(t), 0];
+  };
+  it("向きが探索範囲（10°）以内に傾いた時相は許し、位置合わせが要る", () => {
+    for (const deg of [0.5, 5, 9.9]) {
+      const r = checkTemporal([item("A"), item("B", { dto: { imageOrientationPatient: rotZ(deg) } })], { allowRegister: true });
+      expect(r.violations).toEqual([]);
+      expect(r.needsRegistration).toBe(true);
+    }
+  });
+  it("負例: 10° を超える傾きは断る。allowRegister なしでは 5° でも断る", () => {
+    const over = checkTemporal([item("A"), item("B", { dto: { imageOrientationPatient: rotZ(15) } })], { allowRegister: true });
+    expect(over.ok).toBe(false);
+    expect(over.violations).toContain("orientation");
+    const plain = checkTemporal([item("A"), item("B", { dto: { imageOrientationPatient: rotZ(5) } })]);
+    expect(plain.ok).toBe(false);
+  });
+  it("傾きが許容内でも、枚数が違えば位置合わせの対象として開ける（zMismatch は許される）", () => {
+    const r = checkTemporal([item("A"), item("B", { dto: { imageOrientationPatient: rotZ(5), zSpatial: dto().zSpatial!.slice(0, 3) } })], { allowRegister: true });
+    expect(r.ok).toBe(true);
+    expect(r.needsRegistration).toBe(true);
+  });
   it("負例: 患者・Frame of Reference・向き・チャンネル数の違いは、allowRegister でも断る", () => {
     const cases: Array<[string, TemporalPart[], string]> = [
       ["patient", [item("A"), item("B", { part: { patientId: "P2" } })], "patient"],

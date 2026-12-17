@@ -2613,7 +2613,7 @@ export const ja: Record<string, string> = {
   "viewer2d.leftPanel.closeSeries": "閉じる（表示中）",
   "series.check.all": "すべてのシリーズをチェック／解除",
   "series.check.one": "このシリーズをチェック（2 本以上チェックして 3D を開くと、時相として開きます）",
-  "openPhases.register": "撮影位置・視野がシリーズ間で少し違います。3D で、先頭の時相の格子へ再サンプルし、剛体位置合わせ（体動の補正ではありません）をしてから表示します。1 時相あたり数十秒かかることがあります。",
+  "openPhases.register": "撮影位置・視野・向きがシリーズ間で少し違います（向きの傾きは 10° まで）。3D で、先頭の時相の格子へ再サンプルし、剛体位置合わせ（体動の補正ではありません）をしてから表示します。1 時相あたり数十秒かかることがあります。",
   "openPhases.title": "時相として 3D で開く",
   "openPhases.open": "3D で開く（時相）",
   "openPhases.menu": "時相で 3D… ({{count}} 本)",
