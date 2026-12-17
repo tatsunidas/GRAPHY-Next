@@ -52,6 +52,7 @@ class DemoModeFilterTest {
             "POST,/api/imagej/bridge",
             "POST,/api/plugins/foo/run",
             "POST,/api/export/zip",
+            "POST,/api/export/view-dicom",
             "POST,/api/series-extract/verify",
             "POST,/api/series-extract/copy",
             "POST,/api/series-extract/zip",

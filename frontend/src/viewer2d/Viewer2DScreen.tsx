@@ -33,7 +33,7 @@ import {
   type AcceptedDespiteMismatch, type RegistrationRecord, type SeriesRef,
 } from "../viewer/registrationRecord";
 import { loadRegistrations, saveRegistrations } from "../viewer/registrationPersistence";
-import { fetchSeriesLayout } from "../api";
+import { fetchSeriesLayout, fetchViewDicom } from "../api";
 import { reconcileSolo, toggleSolo } from "./soloTile";
 import { RegistrationPanel } from "./RegistrationPanel";
 import type { RenderOverlay } from "../viewer/Viewer2D";
@@ -110,8 +110,8 @@ import { composeTileWithAnnotations, cropDataUrl, cropRect, downscaleDataUrl, ro
 import { askCopyWithRoi, CopyImageAskHost } from "./CopyImageAsk";
 import { SaveScDialog } from "./SaveScDialog";
 import { ImageExportDialog, type ExportSaveResult, type ImageExportMeta, type SeriesSaveResult } from "./ImageExportDialog";
-import { createFolderSink, createZipSink, runSeriesExport, seriesFolderName, type SeriesCaps } from "../viewer/imageExportSeries";
-import { DEFAULT_SELECTION, exportExtension, nativePixelSpacing, type ExportBlock, type ExportFormat, type ExportSelection, type PixelSource } from "../viewer/imageExport";
+import { createFolderSink, createZipSink, runDicomSeriesExport, runSeriesExport, seriesFolderName, uniqueSopIds, type SeriesCaps } from "../viewer/imageExportSeries";
+import { DEFAULT_SELECTION, exportExtension, exportMime, isSyntheticImageId, isUsableWindow, nativePixelSpacing, type DicomBlock, type DicomDisplay, type DicomTagsBlock, type ExportBlock, type ExportFormat, type ExportSelection, type PixelSource } from "../viewer/imageExport";
 import { readModalitySlice } from "../viewer/pixelCalibration";
 import { downloadBytes } from "../viewer/xaFrameExport";
 import { captureTileSnapshot, type TileSnapshot } from "../viewer/screenCaptureCompose";
@@ -136,7 +136,7 @@ import { isFusionCalcBlend, setFusionMeasure } from "../viewer/fusionMeasureCont
 import { StitchDialog } from "./StitchDialog";
 import { FourierDialog } from "./FourierDialog";
 import { SUVCalibrationDialog, type SuvSaveContext } from "../viewer/SUVCalibrationDialog";
-import { getSuv, subscribeSuvStore } from "../viewer/suvStore";
+import { getSuv, subscribeSuvStore, suvForImageId } from "../viewer/suvStore";
 import { VIEWER3D_CTX_KEY, parseViewer3dCtx, viewer3dCalChanged, writeViewer3dContext, type Viewer3DCtxLike } from "../viewer3d/viewer3dCtx";
 import { adjustedWindowForViewer3d, tagWindowFromVoiLut } from "../viewer/autoWindow";
 import { TagViewerDialog } from "../mainscreen/TagViewerDialog";
@@ -360,7 +360,8 @@ const IMAGE_EXPORT_KEY = "imageExport.last";
 
 /** 前回の選択（患者に依らない項目だけ）を設定ストアに 1 キーで持つ。壊れた値は捨てて既定に戻す。 */
 function serializeLastSelection(s: ExportSelection): string {
-  return JSON.stringify({ content: s.content, format: s.format, quality: s.quality, scale: s.scale, include: s.include });
+  // 形式 DICOM は次回の既定にしない（患者名・ID を含むヘッダのまま出る形式なので、毎回選んでもらう）。
+  return JSON.stringify({ content: s.content, format: s.format === "dicom" ? undefined : s.format, quality: s.quality, scale: s.scale, include: s.include, dicomDisplay: s.dicomDisplay });
 }
 function parseLastSelection(raw: string | undefined): Partial<ExportSelection> | null {
   if (!raw) return null;
@@ -368,7 +369,8 @@ function parseLastSelection(raw: string | undefined): Partial<ExportSelection> |
     const o = JSON.parse(raw) as Partial<ExportSelection>;
     const content = ["screen", "pixels", "values"].includes(o.content as string) ? o.content : undefined;
     const format = ["png", "jpeg", "tiff"].includes(o.format as string) ? o.format : undefined;
-    return { ...DEFAULT_SELECTION, ...(content ? { content } : {}), ...(format ? { format } : {}),
+    const dicomDisplay = o.dicomDisplay === "keep" ? "keep" : "tags";
+    return { ...DEFAULT_SELECTION, ...(content ? { content } : {}), ...(format ? { format } : {}), dicomDisplay,
       quality: Number.isFinite(o.quality) ? o.quality! : DEFAULT_SELECTION.quality,
       scale: Number.isFinite(o.scale) ? o.scale! : 1,
       include: { ...DEFAULT_SELECTION.include, ...(o.include ?? {}) } };
@@ -1544,7 +1546,7 @@ function TileGrid({
   // SC 保存ダイアログ（開いた時点で撮った画像と参照を持つ）。
   const [saveSc, setSaveSc] = useState<{ tile: Tile; ref: KeyImageRef | null; snapshot: TileSnapshot; request?: SaveScRequest & { onResult: (r: SaveScReply) => void } } | null>(null);
   // 画像の書き出し窓（開いた時点で撮った画像を持つ）。
-  const [imageExport, setImageExport] = useState<{ tileId: string; snapshot: TileSnapshot; meta: ImageExportMeta; blocks: { pixels: ExportBlock | null; values: ExportBlock | null }; cropRect: PixelRect | null; modality: string | null; initial: Partial<ExportSelection> | null; request?: ExportImageDialogRequest; series: (SeriesCaps & { ids: string[]; instanceBySop: Map<string, number | null> }) | null } | null>(null);
+  const [imageExport, setImageExport] = useState<{ tileId: string; snapshot: TileSnapshot; meta: ImageExportMeta; blocks: { pixels: ExportBlock | null; values: ExportBlock | null; dicom: DicomBlock | null; dicomTags: DicomTagsBlock | null }; cropRect: PixelRect | null; modality: string | null; initial: Partial<ExportSelection> | null; request?: ExportImageDialogRequest; series: (SeriesCaps & { ids: string[]; instanceBySop: Map<string, number | null> }) | null; dicomRef: { studyUid: string; seriesUid: string; sopUid: string } | null } | null>(null);
   const [maxSectionTarget, setMaxSectionTarget] = useState<Tile | null>(null);
   const [textureTarget, setTextureTarget] = useState<Tile | null>(null);
   const [filterImageTarget, setFilterImageTarget] = useState<Tile | null>(null);
@@ -1938,6 +1940,11 @@ function TileGrid({
     const bounds = roiBoundsFromCanvasPoints(selectedRoiCanvasPoints(tid));
     if (bounds && canvas?.clientWidth && canvas.clientHeight) crop = cropRect(bounds, canvas.clientWidth, canvas.clientHeight, canvas.width / canvas.clientWidth);
     const instanceNumber = r.ref ? r.tile.instances.find((i) => i.sopInstanceUid === r.ref!.sopInstanceUid)?.instanceNumber ?? null : null;
+    // DICOM: 元の格子を持つ実画像で、standalone のときだけ。動画・連結・一時のタイルは、この前（prepareSaveSc）で窓自体が開かない。
+    const sopUid = r.ref?.sopInstanceUid ?? (imageId ? sopOfImageId(imageId) : null);
+    const dicomBlock: DicomBlock | null = !desktop() ? "web" : !imageId || !sopUid ? "unreadable" : isSyntheticImageId(imageId) ? "synthetic" : null;
+    const openVs = queryViewerCommand(tid, (c) => c.getViewState());
+    const dicomTags: DicomTagsBlock | null = imageId && suvForImageId(imageId) ? "suv" : colorImage ? "color" : !isUsableWindow(openVs) ? "window" : null;
     let initial: Partial<ExportSelection> | null = null;
     try { initial = parseLastSelection((await fetchSettings())[IMAGE_EXPORT_KEY]); } catch { initial = null; }
     // シリーズ全体: フォーカス中のタイルの画像の並び（範囲つきで開いたタイルはその範囲だけ）。合成の画像が混じれば選べない。
@@ -1947,6 +1954,7 @@ function TileGrid({
           count: seriesIds.length,
           ids: seriesIds,
           blocked: (seriesIds.some((id) => /^graphy-(thickslab|reformat):/.test(id)) ? "synthetic" : colorImage ? "color" : null) as ExportBlock | null,
+          dicomBlocked: (seriesIds.some(isSyntheticImageId) ? "synthetic" : null) as DicomBlock | null,
           instanceBySop: new Map<string, number | null>(r.tile.instances.map((i) => [i.sopInstanceUid, i.instanceNumber ?? null])),
         }
       : null;
@@ -1955,7 +1963,8 @@ function TileGrid({
       tileId: tid,
       snapshot: r.snapshot,
       meta: { modality: r.tile.series.modality, seriesNumber: r.tile.series.seriesNumber, instanceNumber },
-      blocks: { pixels: block, values: block ?? (colorImage ? "color" : null) },
+      blocks: { pixels: block, values: block ?? (colorImage ? "color" : null), dicom: dicomBlock, dicomTags: dicomTags },
+      dicomRef: dicomBlock === null && sopUid ? { studyUid: r.tile.study.studyInstanceUid, seriesUid: r.tile.series.seriesInstanceUid, sopUid } : null,
       cropRect: crop,
       modality: r.tile.series.modality,
       initial,
@@ -2001,10 +2010,33 @@ function TileGrid({
     ie: NonNullable<typeof imageExport>, sel: ExportSelection, ctl: { isCancelled: () => boolean; onProgress: (done: number, total: number) => void },
   ): Promise<SeriesSaveResult> => {
     const ser = ie.series;
-    if (!ser || (sel.content !== "pixels" && sel.content !== "values")) return { ok: false, error: "series" };
     const d = desktop();
     const meta = { modality: ie.meta.modality, seriesNumber: ie.meta.seriesNumber };
     const vs = queryViewerCommand(ie.tileId, (c) => c.getViewState());
+    if (sel.format === "dicom") {
+      // 窓は開始時に 1 度だけ決めて、全枚で同じ値を渡す。SOP は重複なく並べる（XA の多フレームは 1 ファイル）。
+      const tile = patient.tiles.find((tl) => tl.id === ie.tileId);
+      if (!ser || !tile || !d?.exportFolderBegin) return { ok: false, error: "series" };
+      const { sops, missing } = uniqueSopIds(ser.ids, sopOfImageId);
+      if (missing > 0 || sops.length === 0) return { ok: false, error: "unreadable image" };
+      const win = vs && isUsableWindow(vs) ? { windowCenter: vs.windowCenter, windowWidth: vs.windowWidth, invert: vs.invert ?? false } : null;
+      if (sel.dicomDisplay === "tags" && !win) return { ok: false, error: "window" };
+      const display = sel.dicomDisplay === "tags" ? win : null;
+      const b = await d.exportFolderBegin({ baseName: seriesFolderName(meta) });
+      if (!b.ok) return b.reason === "canceled" ? { ok: false, canceled: true } : { ok: false, error: b.reason };
+      const sink = createFolderSink(d, b.token);
+      try {
+        const r = await runDicomSeriesExport({
+          sops, instanceNumbers: sops.map((sop) => ser.instanceBySop.get(sop) ?? null), display, meta,
+          fetchDicom: (sop, disp) => fetchViewDicom({ studyUid: tile.study.studyInstanceUid, seriesUid: tile.series.seriesInstanceUid, sopUid: sop, display: disp }),
+          isCancelled: ctl.isCancelled, onProgress: ctl.onProgress, sink,
+        });
+        return r.status === "done" ? { ok: true, count: r.written, location: b.displayPath } : { ok: false, canceled: true };
+      } catch (e) {
+        return { ok: false, error: t("imgExport.series.failedAt", { msg: e instanceof Error ? e.message : String(e) }) };
+      }
+    }
+    if (!ser || (sel.content !== "pixels" && sel.content !== "values")) return { ok: false, error: "series" };
     const lut = vs?.colormap ? queryViewerCommand(ie.tileId, (c) => c.getLutData()) : null;
     let sink;
     let location: string | undefined;
@@ -2041,6 +2073,16 @@ function TileGrid({
       return { ok: false, error: t("imgExport.series.failedAt", { msg: e instanceof Error ? e.message : String(e) }) };
     }
   };
+  // DICOM の 1 枚。表示状態は保存の時点の窓（モーダルなので開いた時点と同じ）。
+  const readExportDicom = async (ie: NonNullable<typeof imageExport>, display: DicomDisplay): Promise<Uint8Array> => {
+    if (!ie.dicomRef) throw new Error("unreadable image");
+    const vs = queryViewerCommand(ie.tileId, (c) => c.getViewState());
+    if (display === "tags" && !(vs && isUsableWindow(vs))) throw new Error("window");
+    return fetchViewDicom({
+      ...ie.dicomRef,
+      display: display === "tags" && vs ? { windowCenter: vs.windowCenter, windowWidth: vs.windowWidth, invert: vs.invert ?? false } : null,
+    });
+  };
   const saveExportedImage = async (bytes: Uint8Array, name: string, format: ExportFormat): Promise<ExportSaveResult> => {
     const d = desktop();
     if (d?.saveFile) {
@@ -2048,7 +2090,7 @@ function TileGrid({
       const r = await d.saveFile({ defaultName: name, bytes, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
       return r.ok ? { ok: true } : r;
     }
-    downloadBytes(bytes, name, format === "png" ? "image/png" : format === "jpeg" ? "image/jpeg" : "image/tiff");
+    downloadBytes(bytes, name, exportMime(format));
     return { ok: true };
   };
   const [printJob, setPrintJob] = useState<PrintJob | null>(null);
@@ -3876,6 +3918,7 @@ function TileGrid({
           request={imageExport.request}
           readSource={() => readExportSource(imageExport.tileId, imageExport.modality)}
           save={saveExportedImage}
+          readDicom={imageExport.dicomRef ? (display) => readExportDicom(imageExport, display) : undefined}
           series={imageExport.series}
           sink={desktop()?.exportFolderBegin ? "folder" : "zip"}
           saveSeries={(sel, ctl) => saveExportedSeries(imageExport, sel, ctl)}

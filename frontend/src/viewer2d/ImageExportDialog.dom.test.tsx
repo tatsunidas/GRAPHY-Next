@@ -309,7 +309,7 @@ describe("ImageExportDialog: 外部 AI クライアントの依頼", () => {
     await open({ request: req({ text: true }) }, snap);
     await click("image-export-save");
     expect(onResult).toHaveBeenCalledTimes(1);
-    expect(onResult.mock.calls[0][0]).toEqual({ ok: true, data: { saved: true, format: "png", content: "screen", range: "current", count: 1, width: 640, height: 480, containsPatientText: true, pixelSpacingWritten: false } });
+    expect(onResult.mock.calls[0][0]).toEqual({ ok: true, data: { saved: true, format: "png", content: "screen", range: "current", count: 1, width: 640, height: 480, containsPatientText: true, pixelSpacingWritten: false, containsPatientHeader: false, dicomDisplay: null } });
     const json = JSON.stringify(onResult.mock.calls[0][0]);
     expect(json).not.toMatch(/location|GRAPHY_CT|\.png|\/out/);
   });
@@ -319,7 +319,7 @@ describe("ImageExportDialog: 外部 AI クライアントの依頼", () => {
     await click("image-export-save");
     expect(saveSeries).toHaveBeenCalledTimes(1);
     expect(saveSeries.mock.calls[0][0]).toMatchObject({ content: "values", format: "tiff", scale: 1 });
-    expect(onResult.mock.calls[0][0]).toEqual({ ok: true, data: { saved: true, format: "tiff", content: "values", range: "series", count: 12, width: 512, height: 512, containsPatientText: false, pixelSpacingWritten: true } });
+    expect(onResult.mock.calls[0][0]).toEqual({ ok: true, data: { saved: true, format: "tiff", content: "values", range: "series", count: 12, width: 512, height: 512, containsPatientText: false, pixelSpacingWritten: true, containsPatientHeader: false, dicomDisplay: null } });
     expect(JSON.stringify(onResult.mock.calls[0][0])).not.toContain("secret");
   });
 
@@ -406,5 +406,113 @@ describe("ImageExportDialog: 外部 AI クライアントの依頼", () => {
     await act(async () => { finish({ ok: true, count: 12, width: 8, height: 8 }); });
     expect(onResult).toHaveBeenCalledTimes(1);
     expect(onResult.mock.calls[0][0].data).toMatchObject({ count: 12, range: "series" });
+  });
+});
+
+describe("ImageExportDialog: DICOM", () => {
+  const readDicom = vi.fn();
+  const saveSeries = vi.fn();
+  const onResult = vi.fn();
+  const series = { count: 12, blocked: null, dicomBlocked: null };
+  const dicomBlocks = { pixels: null, values: null, dicom: null, dicomTags: null } as const;
+  const DCM = Uint8Array.from([0x44, 0x49, 0x43, 0x4d]);
+  const req = (init: NonNullable<Props["request"]>["init"] = {}) => ({ client: "tester", init, onResult });
+  beforeEach(() => {
+    readDicom.mockReset().mockResolvedValue(DCM);
+    saveSeries.mockReset().mockResolvedValue({ ok: true, count: 12, location: "/out/GRAPHY_CT_S3" });
+    onResult.mockReset();
+  });
+
+  it("DICOM を選ぶと内容・含める要素・倍率・品質・切り出しが隠れ、表示状態（既定 tags）・患者情報の警告・注記が出る", async () => {
+    await open({ blocks: dicomBlocks, readDicom });
+    expect(q("image-export-dicom-group")).toBeNull();
+    await click("image-export-format-dicom");
+    for (const id of ["image-export-content-screen", "image-export-opt-roi", "image-export-crop", "image-export-quality", "image-export-scale", "image-export-lossy-note"]) expect(q(id), id).toBeNull();
+    expect(q<HTMLInputElement>("image-export-dicom-display-tags")!.checked).toBe(true);
+    expect(q("image-export-dicom-warn")!.textContent).toMatch(/patient name/i);
+    expect(q("image-export-dicom-tags-note")!.textContent).toMatch(/Presentation LUT Shape/);
+    expect(q("image-export-filename")!.textContent).toBe("GRAPHY_CT_S3_I0007.dcm");
+    await click("image-export-dicom-display-keep");
+    expect(q("image-export-dicom-keep-note")).not.toBeNull();
+    expect(q("image-export-dicom-tags-note")).toBeNull();
+  });
+
+  it("既定のまま（tags）書き出す: backend から取った DICOM を .dcm で渡し、結果は患者ヘッダあり・表示状態 tags", async () => {
+    await open({ blocks: dicomBlocks, readDicom, request: req({ format: "dicom" }) });
+    expect(q<HTMLInputElement>("image-export-format-dicom")!.checked).toBe(true);
+    await click("image-export-save");
+    expect(readDicom).toHaveBeenCalledWith("tags");
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0][0]).toBe(DCM);
+    expect([save.mock.calls[0][1], save.mock.calls[0][2]]).toEqual(["GRAPHY_CT_S3_I0007.dcm", "dicom"]);
+    expect(onChoice.mock.calls[0][0]).toMatchObject({ format: "dicom", dicomDisplay: "tags" });
+    expect(onResult.mock.calls[0][0]).toEqual({ ok: true, data: { saved: true, format: "dicom", content: null, range: "current", count: 1, width: 0, height: 0, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: true, dicomDisplay: "tags" } });
+    expect(JSON.stringify(onResult.mock.calls[0][0])).not.toMatch(/GRAPHY_CT|\.dcm/);
+  });
+
+  it("keep を選ぶと readDicom に keep を渡す", async () => {
+    await open({ blocks: dicomBlocks, readDicom });
+    await click("image-export-format-dicom");
+    await click("image-export-dicom-display-keep");
+    await click("image-export-save");
+    expect(readDicom).toHaveBeenCalledWith("keep");
+  });
+
+  it("SUV 校正済み PET・カラー・窓なしは tags が無効で理由が出て、keep で書き出せる", async () => {
+    for (const tag of ["suv", "color", "window"] as const) {
+      act(() => root.unmount());
+      root = createRoot(host);
+      readDicom.mockClear();
+      await open({ blocks: { ...dicomBlocks, dicomTags: tag }, readDicom, initial: { format: "dicom" } });
+      expect(dis("image-export-dicom-display-tags"), tag).toBe(true);
+      expect(q<HTMLInputElement>("image-export-dicom-display-keep")!.checked).toBe(true);
+      expect(q("image-export-dicom-tags-block")!.textContent, tag).not.toBe("");
+      await click("image-export-save");
+      expect(readDicom).toHaveBeenCalledWith("keep");
+    }
+  });
+
+  it("【負例】合成表示・web では DICOM を選べず、理由が出る。選ぼうとしても PNG のまま", async () => {
+    await open({ blocks: { ...dicomBlocks, dicom: "synthetic" }, readDicom, initial: { format: "dicom" } });
+    expect(dis("image-export-format-dicom")).toBe(true);
+    expect(q("image-export-dicom-block")!.textContent).toMatch(/synthesized/);
+    expect(q<HTMLInputElement>("image-export-format-png")!.checked).toBe(true);
+    expect(q("image-export-dicom-group")).toBeNull();
+    await click("image-export-save");
+    expect(readDicom).not.toHaveBeenCalled();
+  });
+
+  it("DICOM から PNG へ戻すと、DICOM を選ぶ前の内容（原寸）に戻る", async () => {
+    await open({ blocks: dicomBlocks, readDicom });
+    await click("image-export-content-pixels");
+    await click("image-export-format-dicom");
+    await click("image-export-format-png");
+    expect(q<HTMLInputElement>("image-export-content-pixels")!.checked).toBe(true);
+  });
+
+  it("シリーズ全体: 画面のままでも選べ、saveSeries に dicom の選択を固定して渡す。結果は患者ヘッダあり", async () => {
+    await open({ blocks: dicomBlocks, readDicom, series, saveSeries, sink: "folder", request: req({ format: "dicom", dicomDisplay: "keep", range: "series" }) });
+    expect(dis("image-export-range-series")).toBe(false);
+    expect(q<HTMLInputElement>("image-export-range-series")!.checked).toBe(true);
+    await click("image-export-save");
+    expect(readDicom).not.toHaveBeenCalled();
+    expect(saveSeries.mock.calls[0][0]).toMatchObject({ format: "dicom", dicomDisplay: "keep" });
+    expect(onResult.mock.calls[0][0].data).toMatchObject({ format: "dicom", content: null, range: "series", count: 12, containsPatientHeader: true, dicomDisplay: "keep" });
+    expect(JSON.stringify(onResult.mock.calls[0][0])).not.toContain("/out");
+  });
+
+  it("【負例】合成表示が混じるシリーズでは「シリーズ全体」を選べない", async () => {
+    await open({ blocks: dicomBlocks, readDicom, series: { count: 12, blocked: null, dicomBlocked: "synthetic" }, saveSeries, sink: "folder", initial: { format: "dicom" } });
+    expect(dis("image-export-range-series")).toBe(true);
+    expect(q("image-export-series-blocked")!.textContent).toMatch(/synthesized/);
+  });
+
+  it("取得の失敗は表示して、成功扱いにしない", async () => {
+    readDicom.mockRejectedValueOnce(new Error("not-found"));
+    await open({ blocks: dicomBlocks, readDicom, initial: { format: "dicom" } });
+    await click("image-export-save");
+    expect(q("image-export-error")!.textContent).toContain("not-found");
+    expect(save).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
   });
 });

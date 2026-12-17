@@ -513,7 +513,9 @@ export async function executeSaveSc(
 export interface ExportImageInit {
   content?: "screen" | "pixels" | "values";
   range?: "current" | "series";
-  format?: "png" | "jpeg" | "tiff";
+  format?: "png" | "jpeg" | "tiff" | "dicom";
+  /** format が dicom のときの表示状態（tags＝タグに記録・keep＝元のまま）。 */
+  dicomDisplay?: "tags" | "keep";
   roi?: boolean;
   text?: boolean;
   orient?: boolean;
@@ -532,14 +534,19 @@ export type ExportImageDialogRequest = ExportImageRequest & { onResult: (r: Expo
 /** 結果は固定の項目だけ。場所・パス・ファイル名・画素は含めない。 */
 export interface ExportImageOutcome {
   saved: true;
-  format: "png" | "jpeg" | "tiff";
-  content: "screen" | "pixels" | "values";
+  format: "png" | "jpeg" | "tiff" | "dicom";
+  /** DICOM のときは null（内容の選択が無い）。 */
+  content: "screen" | "pixels" | "values" | null;
   range: "current" | "series";
   count: number;
   width: number;
   height: number;
   containsPatientText: boolean;
   pixelSpacingWritten: boolean;
+  /** DICOM のヘッダ（患者名・ID など）を含むか。 */
+  containsPatientHeader: boolean;
+  /** DICOM のときの表示状態。DICOM 以外は null。 */
+  dicomDisplay: "tags" | "keep" | null;
 }
 
 export type ExportImageReply = { ok: true; data: ExportImageOutcome } | { ok: false; error: string };
@@ -552,7 +559,8 @@ export interface ExportImageDeps {
 const EXPORT_ENUMS = {
   content: ["screen", "pixels", "values"],
   range: ["current", "series"],
-  format: ["png", "jpeg", "tiff"],
+  format: ["png", "jpeg", "tiff", "dicom"],
+  dicomDisplay: ["tags", "keep"],
 } as const;
 
 /** 引数を検査して画像書き出しの窓を開く。保存は窓の［保存］だけが行う。 */
@@ -561,9 +569,9 @@ export async function executeExportImage(
   cmd: { params?: unknown; client?: string },
 ): Promise<ExportImageReply> {
   const p = (cmd.params ?? {}) as Record<string, unknown>;
-  const known = ["content", "range", "format", "roi", "text", "orient", "colorbar", "crop"];
+  const known = ["content", "range", "format", "dicomDisplay", "roi", "text", "orient", "colorbar", "crop"];
   for (const k of Object.keys(p)) if (!known.includes(k)) return { ok: false, error: `unknown-param:${k.replace(/[^A-Za-z]/g, "").slice(0, 24)}` };
-  for (const k of ["content", "range", "format"] as const) {
+  for (const k of ["content", "range", "format", "dicomDisplay"] as const) {
     if (p[k] !== undefined && !(EXPORT_ENUMS[k] as readonly unknown[]).includes(p[k])) return { ok: false, error: `bad-param:${k}` };
   }
   for (const k of ["roi", "text", "orient", "colorbar", "crop"] as const) if (p[k] !== undefined && typeof p[k] !== "boolean") return { ok: false, error: `bad-param:${k}` };
@@ -572,7 +580,7 @@ export async function executeExportImage(
     client: cmd.client ?? "",
     init: {
       content: p.content as ExportImageInit["content"], range: p.range as ExportImageInit["range"], format: p.format as ExportImageInit["format"],
-      roi: p.roi as boolean | undefined, text: p.text as boolean | undefined, orient: p.orient as boolean | undefined,
+      dicomDisplay: p.dicomDisplay as ExportImageInit["dicomDisplay"], roi: p.roi as boolean | undefined, text: p.text as boolean | undefined, orient: p.orient as boolean | undefined,
       colorbar: p.colorbar as boolean | undefined, crop: p.crop as boolean | undefined,
     },
   });

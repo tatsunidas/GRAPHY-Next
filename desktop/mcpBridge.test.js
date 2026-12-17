@@ -255,13 +255,13 @@ test("bridge: export_view_image — allowDbTransfer が ctx に渡り、結果�
   const seen = [];
   const viewerImpl = async (kind, ctx, desc) => {
     seen.push({ kind, ctx, desc });
-    return { ok: true, data: { saved: true, format: "png", content: "pixels", range: "current", count: 1, width: 64, height: 32, containsPatientText: false, pixelSpacingWritten: false, path: "/home/u/secret", location: "/home/u" } };
+    return { ok: true, data: { saved: true, format: "png", content: "pixels", range: "current", count: 1, width: 64, height: 32, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: false, dicomDisplay: null, path: "/home/u/secret", location: "/home/u" } };
   };
   const base = { enabled: true, includePhi: false, allowAnalysis: false };
   await withBridge({ viewerImpl, prefs: { ...base, allowDbTransfer: true } }, async ({ port, token, audits }) => {
     const r = await call(port, token, "export_view_image", { content: "pixels", format: "png" });
     assert.equal(r.json.ok, true);
-    assert.deepEqual(r.json.result, { saved: true, format: "png", content: "pixels", range: "current", count: 1, width: 64, height: 32, containsPatientText: false, pixelSpacingWritten: false });
+    assert.deepEqual(r.json.result, { saved: true, format: "png", content: "pixels", range: "current", count: 1, width: 64, height: 32, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: false, dicomDisplay: null });
     assert.equal(r.text.includes("/home"), false);
     assert.equal(seen[0].kind, "exportImage");
     assert.equal(seen[0].ctx.allowDbTransfer, true);

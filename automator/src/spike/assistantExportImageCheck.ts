@@ -10,7 +10,7 @@
  *   1. 書き出す窓が「AI アシスタント」名つき（image-export-requester）で開き、依頼の初期値どおり選ばれる
  *   2. 画面（アシスタント窓）から client を偽って渡しても、窓の依頼元は「AI アシスタント」のまま（main が固定）
  *   3. ［キャンセル］で declined（モデルへ返る）
- *   4. ［保存］で結果が返る: 固定 9 項目・width/height が読み戻した画像と一致・パス/ファイル名/患者名が 0 件
+ *   4. ［保存］で結果が返る: 固定 11 項目・width/height が読み戻した画像と一致・パス/ファイル名/患者名が 0 件
  *      （先に患者名が画面の文字として実在し、検出器が正例で反応することを確かめる）
  *   5. 負例: path・quality など許可語以外は窓を開かずに拒否される
  *   6. 負例: メイン窓・2D 窓からは assistantViewerCmd が forbidden
@@ -44,6 +44,7 @@ const TOOL = "export_view_image";
 const SCRIPT: Record<string, { name: string; args: unknown }> = {
   EXPDECL: { name: TOOL, args: { content: "pixels", range: "series", format: "tiff", text: false, orient: false } },
   EXPSAVE: { name: TOOL, args: { content: "pixels", range: "current", format: "png", text: false, orient: false } },
+  EXPDCM: { name: TOOL, args: { range: "current", format: "dicom", dicomDisplay: "tags" } },
   EXPBAD: { name: TOOL, args: { content: "pixels", path: "/tmp/evil.png" } },
   EXPQUAL: { name: TOOL, args: { format: "jpeg", quality: 5 } },
 };
@@ -115,7 +116,7 @@ function fixtureDir(): string | null {
   return cands.find((c) => c && fs.existsSync(c) && fs.readdirSync(c).some((f) => f.endsWith(".dcm"))) ?? null;
 }
 
-const RESULT_KEYS = ["ok", "saved", "format", "content", "range", "count", "width", "height", "containsPatientText", "pixelSpacingWritten"].sort();
+const RESULT_KEYS = ["ok", "saved", "format", "content", "range", "count", "width", "height", "containsPatientText", "pixelSpacingWritten", "containsPatientHeader", "dicomDisplay"].sort();
 const lastTool = (): string => String([...seen].reverse().find((s) => s.messages.some((m) => m.role === "tool"))?.messages.filter((m) => m.role === "tool").pop()?.content ?? "");
 
 async function main(): Promise<void> {
@@ -216,7 +217,7 @@ async function main(): Promise<void> {
     const spoofRes = (await spoof) as { ok?: boolean; error?: string };
     check(spoofRes.ok === false && spoofRes.error === "declined", "偽 client の依頼もキャンセルで declined", spoofRes);
 
-    console.log("\n[3] 保存: 結果は固定 9 項目・パスと患者名が 0 件");
+    console.log("\n[3] 保存: 結果は固定 11 項目・パスと患者名が 0 件");
     const file1 = path.join(OUT, "secret-out.png");
     await send("EXPSAVE 1 枚を PNG で書き出して");
     await ready();
@@ -233,7 +234,7 @@ async function main(): Promise<void> {
     const toolText = lastTool();
     const j = JSON.parse(toolText || "{}");
     check(j.ok === true && j.saved === true && j.format === "png" && j.content === "pixels" && j.range === "current" && j.count === 1, "結果が返る（saved・png・原寸・1 枚）", toolText);
-    check(JSON.stringify(Object.keys(j).sort()) === JSON.stringify(RESULT_KEYS), "結果の項目は固定の 9 つ（＋ ok）だけ", Object.keys(j));
+    check(JSON.stringify(Object.keys(j).sort()) === JSON.stringify(RESULT_KEYS), "結果の項目は固定の 11 つ（＋ ok）だけ", Object.keys(j));
     check(fs.existsSync(file1), "指定の場所にファイルができる");
     if (fs.existsSync(file1)) {
       const info = pyRun<{ size: number[]; format: string }>("info", { file: file1 });
@@ -242,6 +243,31 @@ async function main(): Promise<void> {
     check(leaks(toolText).length === 0 && !toolText.includes(OUT) && !toolText.includes("secret-out"), "🔴 結果の文字にパス・ファイル名・患者名・ID が 0 件", leaks(toolText));
     const all = JSON.stringify(seen);
     check(!all.includes("secret-out") && !all.includes(OUT), "モデルへ送った全会話にもパス・ファイル名が 0 件");
+    check(j.containsPatientHeader === false && j.dicomDisplay === null, "PNG は containsPatientHeader=false・dicomDisplay=null", j);
+
+    console.log("\n[3b] DICOM（tags）の保存: containsPatientHeader=true・dicomDisplay=tags・結果に患者名・パスが 0 件");
+    const fileD = path.join(OUT, "secret-out.dcm");
+    await send("EXPDCM 1 枚を DICOM で書き出して");
+    await ready();
+    check(await dlg("format-dicom").isChecked().catch(() => false), "依頼の初期値（DICOM）で選ばれている（image-export-format-dicom）");
+    await pinSave(fileD);
+    await dlg("save").click();
+    await idle();
+    let szD = -1;
+    for (let i = 0; i < 40; i++) {
+      const s = fs.existsSync(fileD) ? fs.statSync(fileD).size : 0;
+      if (s > 0 && s === szD) break;
+      szD = s;
+      await sleep(250);
+    }
+    const textD = lastTool();
+    const jD = JSON.parse(textD || "{}");
+    check(jD.ok === true && jD.saved === true && jD.format === "dicom" && jD.count === 1, "結果が返る（saved・dicom・1 枚）", textD);
+    check(JSON.stringify(Object.keys(jD).sort()) === JSON.stringify(RESULT_KEYS), "DICOM でも結果の項目は固定の 11 つ（＋ ok）だけ", Object.keys(jD));
+    check(jD.containsPatientHeader === true && jD.dicomDisplay === "tags", "🔴 containsPatientHeader=true・dicomDisplay=tags", jD);
+    check(leaks(textD).length === 0 && !textD.includes(OUT) && !textD.includes("secret-out"), "🔴 DICOM の結果の文字にパス・ファイル名・患者名・ID が 0 件", leaks(textD));
+    const bytesD = fs.existsSync(fileD) ? fs.readFileSync(fileD) : Buffer.alloc(0);
+    check(needles.some((n) => bytesD.includes(Buffer.from(n))), "（正例）出力のバイト列には患者名・ID がある（containsPatientHeader の根拠）");
 
     console.log("\n[4] 負例: 許可語以外の引数は窓を開かずに拒否");
     for (const q of ["EXPBAD", "EXPQUAL"]) {

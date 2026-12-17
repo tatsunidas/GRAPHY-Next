@@ -11,7 +11,20 @@ import { autoWindow } from "./xaFrameExport";
 import { applyWindow } from "./windowBake";
 
 export type ExportContent = "screen" | "pixels" | "values";
-export type ExportFormat = "png" | "jpeg" | "tiff";
+export type ExportFormat = "png" | "jpeg" | "tiff" | "dicom";
+/** DICOM の表示状態の持たせ方。tags は WC/WW などのタグに記録、keep は元のファイルをそのまま。 */
+export type DicomDisplay = "tags" | "keep";
+/** DICOM 自体を選べない理由（合成表示・動画・仮想タイル・web・読めない）。 */
+export type DicomBlock = "synthetic" | "video" | "virtual" | "web" | "unreadable";
+/** 「タグに記録」だけを選べない理由（SUV 校正済み PET・カラー・窓が未取得か幅が 0 以下）。元のまま（keep）は選べる。 */
+export type DicomTagsBlock = "suv" | "color" | "window";
+
+/** 元の格子を持たない合成表示の imageId（実画像は wadouri:）。 */
+export const isSyntheticImageId = (id: string): boolean => /^graphy-/.test(id);
+
+/** 窓が記録できる値か（有限で幅が正）。 */
+export const isUsableWindow = (w: { windowCenter: number; windowWidth: number } | null | undefined): boolean =>
+  !!w && Number.isFinite(w.windowCenter) && Number.isFinite(w.windowWidth) && w.windowWidth > 0;
 /** 選べない理由。`overlay` は重ね合わせ中、`synthetic` は元の格子を持たない合成表示、`color` はカラー画像。 */
 export type ExportBlock = "overlay" | "synthetic" | "color" | "unreadable";
 
@@ -25,6 +38,8 @@ export interface ExportSelection {
   include: CaptureOptions;
   /** 選択中の ROI で切り出す（画面のままのときだけ）。 */
   crop: boolean;
+  /** 形式が DICOM のときの表示状態の持たせ方。 */
+  dicomDisplay: DicomDisplay;
 }
 
 export const JPEG_QUALITY_DEFAULT = 90;
@@ -38,6 +53,7 @@ export const DEFAULT_SELECTION: ExportSelection = {
   scale: 1,
   include: { roi: true, text: false, orient: true, colorbar: false },
   crop: false,
+  dicomDisplay: "tags",
 };
 
 export interface ExportCaps {
@@ -47,6 +63,10 @@ export interface ExportCaps {
   valuesBlocked: ExportBlock | null;
   /** 選択中の ROI が画面にあり、切り出せる。 */
   cropAvailable: boolean;
+  /** DICOM を選べない理由（無ければ選べる）。 */
+  dicomBlocked?: DicomBlock | null;
+  /** 「タグに記録」を選べない理由（無ければ選べる）。 */
+  dicomTagsBlocked?: DicomTagsBlock | null;
 }
 
 export interface ResolvedSelection {
@@ -59,7 +79,12 @@ export interface ResolvedSelection {
     scale: boolean;
     include: Record<keyof CaptureOptions, boolean>;
     crop: boolean;
+    dicomDisplay: Record<DicomDisplay, boolean>;
   };
+  /** 形式が DICOM のとき true（内容・含める要素・倍率・品質・切り出しは使わない）。 */
+  dicom: boolean;
+  dicomBlock: DicomBlock | null;
+  dicomTagsBlock: DicomTagsBlock | null;
 }
 
 const NONE: CaptureOptions = { roi: false, text: false, orient: false, colorbar: false };
@@ -74,11 +99,28 @@ export function resolveSelection(sel: ExportSelection, caps: ExportCaps): Resolv
   const block: Record<ExportContent, ExportBlock | null> = { screen: null, pixels: caps.pixelsBlocked, values: caps.valuesBlocked };
   const content: ExportContent = block[sel.content] ? "screen" : sel.content;
   const quality = Math.min(100, Math.max(1, Math.round(Number.isFinite(sel.quality) ? sel.quality : JPEG_QUALITY_DEFAULT)));
-  let format = sel.format;
+  const dicomBlock = caps.dicomBlocked ?? null;
+  const dicomTagsBlock = caps.dicomTagsBlocked ?? null;
+  const isDicom = sel.format === "dicom" && !dicomBlock;
+  const dicomDisplay: DicomDisplay = sel.dicomDisplay === "keep" || dicomTagsBlock ? "keep" : "tags";
+  let format: ExportFormat = sel.format === "dicom" && dicomBlock ? "png" : sel.format;
   let scale = Math.min(MAX_SCALE, Math.max(1, Math.round(Number.isFinite(sel.scale) ? sel.scale : 1)));
   let include = { ...sel.include };
   let crop = sel.crop;
 
+  if (isDicom) {
+    // 内容・含める要素・倍率・品質・切り出しは使わない（画面のままの画像を、確認用のプレビューに使う）。
+    return {
+      selection: { content: "screen", format: "dicom", quality, scale: 1, include: NONE, crop: false, dicomDisplay },
+      disabled: {
+        content: { screen: null, pixels: caps.pixelsBlocked, values: caps.valuesBlocked },
+        format: { png: false, jpeg: false, tiff: false, dicom: false },
+        quality: true, scale: true, include: { roi: true, text: true, orient: true, colorbar: true }, crop: true,
+        dicomDisplay: { tags: !!dicomTagsBlock, keep: false },
+      },
+      dicom: true, dicomBlock, dicomTagsBlock,
+    };
+  }
   if (content === "values") {
     format = "tiff";
     scale = 1;
@@ -99,10 +141,12 @@ export function resolveSelection(sel: ExportSelection, caps: ExportCaps): Resolv
   }
   const screen = content === "screen";
   return {
-    selection: { content, format, quality, scale, include, crop },
+    selection: { content, format, quality, scale, include, crop, dicomDisplay },
+    dicom: false, dicomBlock, dicomTagsBlock,
     disabled: {
       content: block,
-      format: { png: content === "values", jpeg: content === "values", tiff: false },
+      format: { png: content === "values", jpeg: content === "values", tiff: false, dicom: !!dicomBlock },
+      dicomDisplay: { tags: !!dicomTagsBlock, keep: false },
       quality: format !== "jpeg",
       scale: content !== "pixels",
       include: {
@@ -116,8 +160,8 @@ export function resolveSelection(sel: ExportSelection, caps: ExportCaps): Resolv
   };
 }
 
-const EXT: Record<ExportFormat, string> = { png: "png", jpeg: "jpg", tiff: "tif" };
-const MIME: Record<ExportFormat, string> = { png: "image/png", jpeg: "image/jpeg", tiff: "image/tiff" };
+const EXT: Record<ExportFormat, string> = { png: "png", jpeg: "jpg", tiff: "tif", dicom: "dcm" };
+const MIME: Record<ExportFormat, string> = { png: "image/png", jpeg: "image/jpeg", tiff: "image/tiff", dicom: "application/dicom" };
 export const exportExtension = (f: ExportFormat) => EXT[f];
 export const exportMime = (f: ExportFormat) => MIME[f];
 
@@ -289,6 +333,7 @@ export interface ExportInputs {
 /** 書き出すバイト列を作る。作れない組み合わせは例外（呼び出し側が先に `resolveSelection` を通す）。 */
 export async function buildExportBytes(inp: ExportInputs, codec: RasterCodec = domRasterCodec): Promise<{ bytes: Uint8Array; mime: string }> {
   const { selection: s } = inp;
+  if (s.format === "dicom") throw new Error("dicom is written by the backend (view-dicom)");
   const mime = MIME[s.format];
   const q = s.quality / 100;
   if (s.content === "screen") {

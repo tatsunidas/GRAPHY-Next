@@ -640,7 +640,7 @@ describe("executeSaveSc", () => {
 });
 
 describe("executeExportImage", () => {
-  const ok: ExportImageReply = { ok: true, data: { saved: true, format: "png", content: "pixels", range: "series", count: 12, width: 512, height: 512, containsPatientText: false, pixelSpacingWritten: false } };
+  const ok: ExportImageReply = { ok: true, data: { saved: true, format: "png", content: "pixels", range: "series", count: 12, width: 512, height: 512, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: false, dicomDisplay: null } };
   const run = (cmd: Parameters<typeof executeExportImage>[1], isOpen = false) => {
     const open = vi.fn(async () => ok);
     return executeExportImage({ isOpen: () => isOpen, open }, cmd).then((r) => ({ r, open }));
@@ -656,6 +656,14 @@ describe("executeExportImage", () => {
     const { r, open } = await run({ params: undefined });
     expect(open).toHaveBeenCalledTimes(1);
     expect(r.ok).toBe(true);
+  });
+
+  it("format に dicom と dicomDisplay を渡せる。不正な dicomDisplay は拒否", async () => {
+    const { open } = await run({ client: "c", params: { format: "dicom", dicomDisplay: "keep" } });
+    expect(open).toHaveBeenCalledWith({ client: "c", init: expect.objectContaining({ format: "dicom", dicomDisplay: "keep" }) });
+    const bad = await run({ params: { dicomDisplay: "burn" } });
+    expect(bad.r).toEqual({ ok: false, error: "bad-param:dicomDisplay" });
+    expect(bad.open).not.toHaveBeenCalled();
   });
 
   it("不正な引数（語・型・未知・パス・品質・倍率）は、窓を開かずに失敗を返す", async () => {

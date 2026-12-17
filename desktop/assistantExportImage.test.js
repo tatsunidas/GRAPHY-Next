@@ -18,11 +18,20 @@ test("不正な引数は拒否する（負例）", () => {
   }
 });
 
-test("結果は固定の 9 項目だけ（パス・患者名は通さない）", () => {
-  const r = project({ ok: true, data: { saved: true, format: "png", content: "screen", range: "current", count: 1, width: 512, height: 512, containsPatientText: false, pixelSpacingWritten: true, path: "/home/u/PATIENT^NAME.png", fileName: "x.png", pixels: "AAAA" } });
-  assert.deepEqual(Object.keys(r.exported).sort(), "saved,format,content,range,count,width,height,containsPatientText,pixelSpacingWritten".split(",").sort());
+test("結果は固定の 11 項目だけ（パス・患者名は通さない）", () => {
+  const r = project({ ok: true, data: { saved: true, format: "png", content: "screen", range: "current", count: 1, width: 512, height: 512, containsPatientText: false, pixelSpacingWritten: true, containsPatientHeader: false, dicomDisplay: null, path: "/home/u/PATIENT^NAME.png", fileName: "x.png", pixels: "AAAA" } });
+  assert.deepEqual(Object.keys(r.exported).sort(), "saved,format,content,range,count,width,height,containsPatientText,pixelSpacingWritten,containsPatientHeader,dicomDisplay".split(",").sort());
   assert.ok(!JSON.stringify(r).includes("PATIENT"));
   assert.ok(!JSON.stringify(r).includes("/home"));
+});
+
+test("dicom: format・dicomDisplay を通し、結果は患者ヘッダあり・表示状態だけ（パスは通さない）。不正な dicomDisplay は拒否（負例）", () => {
+  const r = prepare({ kind: "exportImage", client: "x", params: { format: "dicom", dicomDisplay: "keep", range: "series" } });
+  assert.deepEqual(r.cmd.params, { format: "dicom", dicomDisplay: "keep", range: "series" });
+  for (const params of [{ dicomDisplay: "burn" }, { dicomDisplay: true }, { format: "DICOM" }]) assert.ok(prepare({ kind: "exportImage", params }).error, JSON.stringify(params));
+  const out = project({ ok: true, data: { saved: true, format: "dicom", content: null, range: "series", count: 43, width: 0, height: 0, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: true, dicomDisplay: "keep", path: "/home/u/PT^X" } });
+  assert.deepEqual(out.exported, { saved: true, format: "dicom", content: null, range: "series", count: 43, width: 0, height: 0, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: true, dicomDisplay: "keep" });
+  assert.ok(!JSON.stringify(out).includes("PT^X"));
 });
 
 test("失敗は固定の語だけ。未知の文言は export-failed に丸める", () => {

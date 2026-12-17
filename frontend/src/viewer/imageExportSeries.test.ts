@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ZIP_MAX_ENTRIES, WEB_SERIES_MAX_BYTES, createFolderSink, createZipSink, estimateSeriesExport, resolveSeriesRange, runSeriesExport,
-  seriesFileNames, seriesFolderName, SeriesExportError, type SeriesSink, type SeriesSlice,
+  runDicomSeriesExport, uniqueSopIds, seriesFileNames, seriesFolderName, SeriesExportError, type SeriesSink, type SeriesSlice,
 } from "./imageExportSeries";
 import type { RasterCodec } from "./imageExport";
 
@@ -189,5 +189,75 @@ describe("resolveSeriesRange", () => {
     expect(resolveSeriesRange(huge).sizeBlocked).toBe("size");
     expect(resolveSeriesRange({ ...huge, sink: "folder" }).sizeBlocked).toBeNull();
     expect(resolveSeriesRange({ ...huge, series: { count: 70000, blocked: null }, dims: null }).sizeBlocked).toBe("count");
+  });
+});
+
+describe("DICOM のシリーズ", () => {
+  const meta = { modality: "XA", seriesNumber: 2 };
+  it("uniqueSopIds: 先に出た順に重複なく並べる（XA の多フレームは 1 件）。SOP を取れない画像は数える", () => {
+    const map: Record<string, string | null> = { f1: "S1", f2: "S1", f3: "S1", g: "S2", x: null };
+    expect(uniqueSopIds(["f1", "f2", "g", "f3"], (id) => map[id])).toEqual({ sops: ["S1", "S2"], missing: 0 });
+    expect(uniqueSopIds(["f1", "x"], (id) => map[id])).toEqual({ sops: ["S1"], missing: 1 });
+  });
+  it("名前は GRAPHY_<Modality>_S<n>_I<番号>.dcm", () => {
+    expect(seriesFileNames({ count: 2, instanceNumbers: [5, 6], meta, format: "dicom" })).toEqual(["GRAPHY_XA_S2_I0005.dcm", "GRAPHY_XA_S2_I0006.dcm"]);
+  });
+  it("表示状態は全枚で同じ値を渡し、順に書いて最後に commit。進捗は 0..N", async () => {
+    const { sink } = makeSink();
+    const display = { windowCenter: 40, windowWidth: 400, invert: true };
+    const seen: unknown[] = [];
+    const prog: number[] = [];
+    const r = await runDicomSeriesExport({
+      sops: ["a", "b", "c"], instanceNumbers: [1, 2, 3], display, meta,
+      fetchDicom: async (sop, d) => { seen.push(d); return Uint8Array.from([sop.charCodeAt(0)]); },
+      isCancelled: () => false, onProgress: (d) => prog.push(d), sink,
+    });
+    expect(r).toEqual({ status: "done", written: 3 });
+    expect(seen).toEqual([display, display, display]);
+    expect(sink.calls).toEqual(["write:GRAPHY_XA_S2_I0001.dcm", "write:GRAPHY_XA_S2_I0002.dcm", "write:GRAPHY_XA_S2_I0003.dcm", "commit"]);
+    expect(prog).toEqual([0, 1, 2, 3]);
+  });
+  it("keep は display が null のまま全枚へ渡る", async () => {
+    const { sink } = makeSink();
+    const seen: unknown[] = [];
+    await runDicomSeriesExport({ sops: ["a", "b"], display: null, meta, fetchDicom: async (_s, d) => { seen.push(d); return new Uint8Array(1); }, isCancelled: () => false, sink });
+    expect(seen).toEqual([null, null]);
+  });
+  it("【負例】3 枚目の取得が失敗したら、全部消して（abort）commit せず、失敗を投げる", async () => {
+    const { sink, written } = makeSink();
+    let n = 0;
+    await expect(runDicomSeriesExport({
+      sops: ["a", "b", "c"], display: null, meta, isCancelled: () => false, sink,
+      fetchDicom: async () => { if (++n === 3) throw new Error("not-found"); return new Uint8Array(1); },
+    })).rejects.toMatchObject({ name: "SeriesExportError", message: "not-found", index: 2 });
+    expect(sink.calls).toContain("abort");
+    expect(sink.calls).not.toContain("commit");
+    expect(written).toEqual([]);
+  });
+  it("【負例】書き込みの失敗（256MiB 超など）も全消し", async () => {
+    const { sink } = makeSink();
+    sink.write = vi.fn(async () => { throw new Error("export-folder-write: too-large"); });
+    await expect(runDicomSeriesExport({ sops: ["a"], display: null, meta, isCancelled: () => false, sink, fetchDicom: async () => new Uint8Array(1) })).rejects.toThrow(/too-large/);
+    expect(sink.abort).toHaveBeenCalledTimes(1);
+    expect(sink.commit).not.toHaveBeenCalled();
+  });
+  it("中止: 次の 1 件の前で止まり、全部消す", async () => {
+    const { sink } = makeSink();
+    let cancel = false;
+    const r = await runDicomSeriesExport({
+      sops: ["a", "b", "c"], display: null, meta, sink,
+      isCancelled: () => cancel,
+      fetchDicom: async () => { cancel = true; return new Uint8Array(1); },
+    });
+    expect(r).toEqual({ status: "cancelled" });
+    expect(sink.calls).toContain("abort");
+    expect(sink.commit).not.toHaveBeenCalled();
+  });
+  it("resolveSeriesRange: DICOM は画面のまま・切り出し・カラーの制約を受けず、合成が混じるときだけ選べない", () => {
+    const b = { range: "series" as const, content: "screen" as const, crop: true, sink: "folder" as const, dims: null, scale: 1, format: "dicom" as const };
+    expect(resolveSeriesRange({ ...b, series: { count: 5, blocked: "color", dicomBlocked: null } })).toMatchObject({ range: "series", structural: null });
+    expect(resolveSeriesRange({ ...b, series: { count: 5, blocked: null, dicomBlocked: "synthetic" } })).toMatchObject({ range: "current", structural: "synthetic" });
+    // DICOM 以外は従来どおり
+    expect(resolveSeriesRange({ ...b, format: "png", series: { count: 5, blocked: null, dicomBlocked: null } })).toMatchObject({ range: "current", structural: "screen" });
   });
 });
