@@ -101,7 +101,7 @@ if srs:
     check(has("lung right", "LAA", truth["laaPercent"]["right<"], 0.0051), "SR 右肺 LAA%% = 真値 %.3f" % truth["laaPercent"]["right<"])
     check(has("lung left", "LAA", truth["laaPercent"]["left<"], 0.0051), "SR 左肺 LAA%% = 真値 %.3f" % truth["laaPercent"]["left<"])
     check(has("lung all", "Volume", truth["volumeMl"]["all"], 0.0051), "SR 全肺の容積 = 真値 %.2f mL" % truth["volumeMl"]["all"])
-    check(has("visual emphysema score", "score", 11, 0), "SR に視覚スコア 11")
+    check(not any(g == "visual emphysema score" for g, _, _ in values) and "visual emphysema" not in text.lower(), "SR に視覚スコアが無い（廃止）")
     check("Perc15 -850 HU" in text, "SR の所見文に Perc15")
     check("not for diagnosis" in text, "SR に研究用の注記")
     check("上葉に低吸収域（検査用の入力）" in text, "SR に読影者の所見")
@@ -131,7 +131,10 @@ for want in ["肺模型", "PhantomLungDensity", "LUNGPHANTOM01", "2026-11-01", "
 check(re.search(r"施設名\s+記載なし", text), "PDF の無い項目は「記載なし」")
 want = "%.1f" % truth["laaPercent"]["<"]
 check(re.search(r"全肺\s+%d\s+\d+\s+%s\s" % (round(truth["volumeMl"]["all"]), re.escape(want)), text), "PDF の結果の表の全肺の行（容積と低吸収域 %s %%）" % want)
-check(re.search(r"1\s+2\s+3\s+4\s+0\s+1\s+11\b", text), "PDF の視覚スコアの行（6 部位と合計 11）")
+check("視覚スコア" not in text and "Visual score" not in text, "PDF に視覚スコアの節が無い（廃止）")
+gf = "%.3f" % truth["gasFraction"]["all"]
+check(re.search(r"全肺\s+%d\s+\d+\s+%s\s.*\s%s\s*$" % (round(truth["volumeMl"]["all"]), re.escape(want), re.escape(gf)), text, re.M),
+      "PDF の全肺の行の末尾に Gas Fraction %s（真値 = −平均 HU ÷ 1000）" % gf)
 
 check(len(docs) == 1, "DICOM-PDF が 1 件（取り消した分は無い。実際 %d）" % len(docs))
 if docs:

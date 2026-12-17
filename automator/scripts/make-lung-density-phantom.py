@@ -108,6 +108,11 @@ else:
         counts[name] = (k1 - k0) * (j1 - j0) * (i1 - i0)
     voxel_ml = 2.0 * 2.0 * 2.5 / 1000
     lung = sides["right"] + sides["left"]
+    # 平均 CT 値と Gas Fraction（= 平均 HU ÷ −1000）の真値。肺の背景は −850、直方体はそれぞれの値
+    hu_sum = {"right": -850.0 * sides["right"], "left": -850.0 * sides["left"]}
+    for name, side, v, *_ in BOXES:
+        hu_sum[side] += counts[name] * (v + 850)
+    mean_hu = {"right": hu_sum["right"] / sides["right"], "left": hu_sum["left"] / sides["left"], "all": (hu_sum["right"] + hu_sum["left"]) / lung}
     below = counts["r980"] + counts["r951"] + counts["l980"]
     truth.update(
         seriesUid=write(os.path.join(out, "chest"), hu, origin, (2.0, 2.0, 2.5), study, 1, "LUNG PHANTOM CHEST"),
@@ -119,6 +124,8 @@ else:
             "right<": 100 * (below - counts["l980"]) / sides["right"],
             "left<": 100 * counts["l980"] / sides["left"],
         },
+        meanHu=mean_hu,
+        gasFraction={k: -v / 1000 for k, v in mean_hu.items()},
         perc15=-850,
         perc1=-980,
         tracheaAirHu=-990,
