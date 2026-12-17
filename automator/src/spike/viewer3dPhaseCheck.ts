@@ -215,7 +215,7 @@ async function main(): Promise<void> {
 
     console.log("\n[4] 画素から作った物があると、同意を取ってから変える");
     await waitPos(v3d, 3);
-    const cl = await dbg<string | null>(v3d, "addViewer3dCenterline([[40, 63, 34], [60, 63, 34], [80, 63, 34]])");
+    const cl = await dbg<string | null>(v3d, `addViewer3dCenterline([[40, ${EXP.nx - 1}, ${(EXP.nz - 1) * 1.5}], [60, ${EXP.nx - 1}, ${(EXP.nz - 1) * 1.5}], [80, ${EXP.nx - 1}, ${(EXP.nz - 1) * 1.5}]])`);
     check(!!cl, "（前提）中心線を置いた", cl);
     await v3d.getByTestId("viewer3d-phase-prev").click();
     await v3d.getByTestId("viewer3d-phase-blocked").waitFor({ timeout: 10_000 });
@@ -248,8 +248,40 @@ async function main(): Promise<void> {
     check((await pos(v3d)).index === stopped, "停止すると止まっている");
     check((await phaseStats(v3d, stopped)).ok, "止めたあとの表示は、その時相の値・個数に一致", { stopped });
 
+    console.log("\n[5b] 再生の実際の速さと、間に合わないときの表示");
+    const medianSwitch = [...times].sort((x, y) => x - y)[Math.floor(times.length / 2)];
+    const measure = async (fpsSet: number): Promise<{ ext: number; shown: number; late: string | null; changes: number }> => {
+      await v3d.getByTestId("viewer3d-phase-fps").fill(String(fpsSet));
+      await v3d.waitForTimeout(100);
+      const r = (await v3d.evaluate(`new Promise((res) => { var el = document.querySelector('[data-testid="viewer3d-phase-pos"]'), last = el.getAttribute("data-index"), ts = []; var iv = setInterval(function(){ var c = el.getAttribute("data-index"); if (c !== last) { last = c; ts.push(performance.now()); } }, 4); var shownAll = [], late = null; var iv2 = setInterval(function(){ var a = document.querySelector('[data-testid="viewer3d-phase-actual"]'); if (a) { shownAll.push(Number(a.getAttribute("data-fps"))); late = a.getAttribute("data-late"); } }, 250); document.querySelector('[data-testid="viewer3d-phase-play"]').click(); setTimeout(function(){ clearInterval(iv); clearInterval(iv2); res({ ts: ts, shownAll: shownAll, late: late }); }, 8000); })`)) as { ts: number[]; shownAll: number[]; late: string | null };
+      const warm = r.ts.slice(2); // 立ち上がりの 2 回を除く
+      const ext = warm.length >= 3 ? ((warm.length - 1) * 1000) / (warm[warm.length - 1] - warm[0]) : 0;
+      // 表示は直近 6 回の間隔の平均で揺れるので、250 ms ごとに読んだ表示の平均（最初の 1/4 を除く）を、外から測った全体の速さと突き合わせる。
+      const sh = r.shownAll.slice(Math.floor(r.shownAll.length / 4));
+      const shownMean = sh.length ? sh.reduce((x, y) => x + y, 0) / sh.length : -1;
+      // 再生中の画面を撮ってから止める（警告の見た目を見るため）。
+      await v3d.screenshot({ path: path.join(OUT, `play-${fpsSet}fps.png`) });
+      await v3d.getByTestId("viewer3d-phase-play").click();
+      await v3d.waitForTimeout(300);
+      return { ext, shown: shownMean, late: r.late, changes: r.ts.length };
+    };
+    // 先に間に合わない設定（30 fps）で測り、そこから再生の中の 1 回の切替の所要を逆算する（外から押して測った所要には、操作の待ちが混ざる）。
+    const m2 = await measure(30);
+    const switchInt = 1000 / m2.ext - 20; // 周期 ＝ 切替 ＋ 最小の間（20 ms）
+    const onTime = Math.max(1, Math.floor(500 / switchInt)); // 周期が切替の約 2 倍になる設定（間に合う側）。周期の補正そのものは単体試験で確かめる（実アプリでは、切替の所要が再生の速さで変わるため、この検査では区別できなかった）
+    console.log(`  外から押して測った切替 ${medianSwitch} ms／再生の中の切替 約 ${switchInt.toFixed(0)} ms → 間に合う設定は ${onTime} fps、間に合わない設定は 30 fps`);
+    console.log(`  設定 30 fps: 外から ${m2.ext.toFixed(2)} fps、表示 ${m2.shown.toFixed(2)} fps、late=${m2.late}、切替 ${m2.changes} 回`);
+    check(m2.ext > 0 && m2.ext < 0.85 * 30, "間に合わない設定（30 fps）では、実際の速さが設定を下回る", m2);
+    check(m2.shown > 0 && Math.abs(m2.shown - m2.ext) <= 0.15 * m2.ext, "このときも表示の値が、外から測った値と ±15% 以内で一致", m2);
+    check(m2.late === "1", "間に合わないときは警告が出る", m2);
+    const m1 = await measure(onTime);
+    console.log(`  設定 ${onTime} fps: 外から ${m1.ext.toFixed(2)} fps、表示 ${m1.shown.toFixed(2)} fps、late=${m1.late}、切替 ${m1.changes} 回`);
+    check(m1.ext > 0 && Math.abs(m1.ext - onTime) <= 0.15 * onTime, `間に合う設定（${onTime} fps）で、外から測った実際の速さが ±15% 以内`, m1);
+    check(m1.shown > 0 && Math.abs(m1.shown - m1.ext) <= 0.15 * m1.ext, "表示の「実際」の値が、外から測った値と ±15% 以内で一致", m1);
+    check(m1.late === "0", "間に合っているときは警告が出ない", m1);
+
     console.log("\n[6] 2D から開き直したときの扱い");
-    await waitPos(v3d, stopped);
+    await waitPos(v3d, (await pos(v3d)).index);
     // 3D の窓の中で時相 4 へ。2D は T=0 のまま開き直すと、別の時相なので読み直す。
     await v3d.evaluate("window.__keep = 1");
     await v3d.getByTestId("viewer3d-phase-slider").evaluate((el) => {
@@ -319,7 +351,7 @@ async function main(): Promise<void> {
         v3d.evaluate(`(async function(){ var bin = atob(${JSON.stringify(png.toString("base64"))}); var u8 = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); var bmp = await createImageBitmap(new Blob([u8], { type: "image/png" })); var c = document.createElement("canvas"); c.width = bmp.width; c.height = bmp.height; var g = c.getContext("2d"); g.drawImage(bmp, 0, 0); var x0 = Math.round(bmp.width * 0.2), y0 = Math.round(bmp.height * 0.2), w = Math.round(bmp.width * 0.6), h = Math.round(bmp.height * 0.6); var dd = g.getImageData(x0, y0, w, h).data, n = 0; for (var k = 0; k < dd.length; k += 4) if (dd[k] > 60) n++; return n / (w * h); })()`) as Promise<number>;
       await v3d.getByTestId("viewer3d-mode-vr").click();
       await call("reset_3d_cuts").catch(() => undefined);
-      await dbg(v3d, "applyViewer3dCamera({ direction: [0, 1, 0], up: [0, 0, 1], focalPoint: [63, 63, 34], projection: 'parallel', parallelScaleMm: 45 })");
+      await dbg(v3d, `applyViewer3dCamera({ direction: [0, 1, 0], up: [0, 0, 1], focalPoint: [${EXP.nx - 1}, ${EXP.nx - 1}, ${(EXP.nz - 1) * 1.5}], projection: 'parallel', parallelScaleMm: 45 })`);
       await v3d.waitForTimeout(600);
       const refAreas: number[] = [];
       for (let t = 0; t < 4; t++) {
@@ -370,9 +402,10 @@ async function main(): Promise<void> {
       await v3d.screenshot({ path: path.join(OUT, "after-cancel.png") });
 
       // 画素から作った物があると押せない
-      const cl2 = await dbg<string | null>(v3d, "addViewer3dCenterline([[40, 63, 34], [60, 63, 34], [80, 63, 34]])");
-      await v3d.waitForTimeout(500);
-      check(!!cl2 && (await v3d.getByTestId("viewer3d-phase-export").isDisabled()), "画素から作った物があると、書き出しは押せない");
+      const cl2 = await dbg<string | null>(v3d, `addViewer3dCenterline([[40, ${EXP.nx - 1}, ${(EXP.nz - 1) * 1.5}], [60, ${EXP.nx - 1}, ${(EXP.nz - 1) * 1.5}], [80, ${EXP.nx - 1}, ${(EXP.nz - 1) * 1.5}]])`);
+      // 押せるかどうかの表示は 400 ms ごとに読み直すので、少し待つ（待っても無効にならなければ落とす）。
+      const disabled = await v3d.waitForFunction(() => (document.querySelector('[data-testid="viewer3d-phase-export"]') as HTMLButtonElement | null)?.disabled === true, undefined, { timeout: 5000, polling: 50 }).then(() => true).catch(() => false);
+      check(!!cl2 && disabled, "画素から作った物があると、書き出しは押せない", { cl2, disabled });
     }
     await closeWindows(d);
 

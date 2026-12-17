@@ -10,6 +10,7 @@
  * 利用者が破棄に同意した（`discard`）ときだけ変える。全時相を保持できるときだけ再生できる。
  */
 import type { VolumeGeom } from "../viewer/labelVolume";
+import { nextDelayMs, PlaybackMeter } from "./playbackMeter";
 import { gridDiff, nextPhase, type GridDiff, type PhaseSource } from "./phaseVolumes";
 
 export interface PhaseBlockers {
@@ -39,6 +40,8 @@ export interface PhaseDirectorDeps {
   blockers(): PhaseBlockers;
   /** 画素から作った物を捨てる。 */
   discard(): void;
+  /** 時計（ms）。再生の周期と実際の速さの測定に使う。既定は performance.now。 */
+  now?(): number;
 }
 
 export type PhaseFailure =
@@ -58,6 +61,8 @@ export interface PhaseState {
   /** 先読みで作り終えた数（保持するときだけ増える）。 */
   loaded: number;
   preloading: boolean;
+  /** 再生中の実際の速さ（fps）。測れていない間と停止中は null。 */
+  actualFps: number | null;
   /** 最後に失敗した理由（成功で消える）。 */
   failure: PhaseFailure["reason"] | null;
 }
@@ -69,9 +74,11 @@ export class PhaseDirector {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private preloadStarted = false;
   private fps = 8;
+  private meter = new PlaybackMeter();
+  private now = (): number => (this.deps.now ? this.deps.now() : performance.now());
 
   constructor(private deps: PhaseDirectorDeps) {
-    this.state = { index: deps.startIndex, count: deps.sources.length, busy: false, playing: false, hold: deps.hold, loaded: 0, preloading: false, failure: null };
+    this.state = { index: deps.startIndex, count: deps.sources.length, busy: false, playing: false, hold: deps.hold, loaded: 0, preloading: false, actualFps: null, failure: null };
   }
 
   getState = (): PhaseState => this.state;
@@ -169,7 +176,8 @@ export class PhaseDirector {
   play(fps: number): boolean {
     if (!this.canPlay || this.state.playing || this.deps.blockers().total > 0 || !(fps > 0)) return false;
     this.fps = fps;
-    this.set({ playing: true });
+    this.meter = new PlaybackMeter();
+    this.set({ playing: true, actualFps: null });
     this.schedule();
     return true;
   }
@@ -178,8 +186,8 @@ export class PhaseDirector {
     if (fps > 0) this.fps = fps;
   }
 
-  private schedule(): void {
-    this.timer = setTimeout(() => void this.tick(), 1000 / this.fps);
+  private schedule(delayMs: number = 1000 / this.fps): void {
+    this.timer = setTimeout(() => void this.tick(), delayMs);
   }
 
   private async tick(): Promise<void> {
@@ -187,16 +195,23 @@ export class PhaseDirector {
     if (!this.state.playing) return;
     const next = nextPhase(this.state.index, this.state.count, true);
     if (next === null) return this.stop();
+    const started = this.now();
     const r = await this.goTo(next, { keepPlaying: true });
     if (!this.state.playing) return;
     if (!r.ok && r.reason !== "busy") return this.stop();
-    this.schedule();
+    const done = this.now();
+    if (r.ok) {
+      this.meter.record(done);
+      this.set({ actualFps: this.meter.fps() });
+    }
+    // 切替の開始から 1 周期にそろえる（切替が終わってから待つと、設定より必ず遅くなる）。
+    this.schedule(nextDelayMs(this.fps, done - started));
   }
 
   stop(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    if (this.state.playing) this.set({ playing: false });
+    if (this.state.playing) this.set({ playing: false, actualFps: null });
   }
 
   dispose(): void {

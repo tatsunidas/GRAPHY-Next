@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { emitToast } from "../viewer/toast";
 import { exportPhaseMovie } from "./phaseMovieExport";
+import { isLate } from "./playbackMeter";
 import { useI18n } from "../i18n/i18n";
 import type { PhaseBlockers, PhaseDirector, PhaseFailure } from "./phaseDirector";
 import type { PhaseSource } from "./phaseVolumes";
@@ -129,6 +130,20 @@ export function Viewer3DPhaseBar({ director, sources, defaultFps, movie }: { dir
           style={{ width: 48 }}
         />
       </label>
+      {st.playing && st.actualFps !== null && (() => {
+        const late = isLate(st.actualFps, fps);
+        return (
+          <span
+            data-testid="viewer3d-phase-actual"
+            data-late={late ? "1" : "0"}
+            data-fps={st.actualFps.toFixed(2)}
+            title={late ? t("viewer3d.phase.actual.lateTitle", { ms: Math.round(1000 / st.actualFps) }) : undefined}
+            style={{ color: late ? "#ffb36b" : "#9aa4b2" }}
+          >
+            {late ? t("viewer3d.phase.actual.late", { fps: st.actualFps.toFixed(1), set: fps }) : t("viewer3d.phase.actual", { fps: st.actualFps.toFixed(1) })}
+          </span>
+        );
+      })()}
       {movie && (
         <button
           style={{ ...btn, opacity: exportBlock ? 0.5 : 1 }}
