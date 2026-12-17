@@ -95,12 +95,14 @@ async function loadPick(mode: ViewerMode, { study, series }: ConcatPick): Promis
 }
 
 export function OpenConcatDialog({
-  mode, picks, onOpen, onClose,
+  mode, picks, onOpen, onClose, phaseMode = false,
 }: {
   mode: ViewerMode;
   picks: ConcatPick[];
   onOpen: (opened: ConcatOpened) => void;
   onClose: () => void;
+  /** 3D で時相として開く入口用: 方向は時間に固定し（選ばせない）、確定の文言も「3D で開く（時相）」にする。 */
+  phaseMode?: boolean;
 }) {
   const { t } = useI18n();
   const [loaded, setLoaded] = useState<Loaded[] | null>(null);
@@ -137,7 +139,7 @@ export function OpenConcatDialog({
   const tCheck = useMemo(() => (tItems ? checkTemporal(tItems) : null), [tItems]);
 
   // 既定の方向: 空間が通れば空間、通らず時間が通れば時間、どちらも通らなければ空間（違反を見せる）。
-  const axis: "z" | "t" = axisPick ?? (zResult?.ok ? "z" : tCheck?.ok ? "t" : "z");
+  const axis: "z" | "t" = phaseMode ? "t" : axisPick ?? (zResult?.ok ? "z" : tCheck?.ok ? "t" : "z");
 
   const move = (pos: number, d: -1 | 1) => {
     const to = pos + d;
@@ -159,11 +161,11 @@ export function OpenConcatDialog({
   return (
     <div style={backdrop} data-testid="open-concat-dialog" onClick={onClose}>
       <div style={box} onClick={(e) => e.stopPropagation()}>
-        <div style={{ fontWeight: 600, marginBottom: 6 }}>{t("openConcat.title")}</div>
+        <div style={{ fontWeight: 600, marginBottom: 6 }}>{t(phaseMode ? "openPhases.title" : "openConcat.title")}</div>
         {!loaded && <div>{t("common.loading")}</div>}
         {loaded && (
           <>
-            <div style={{ display: "flex", gap: 12, marginBottom: 6, fontSize: 12 }} data-testid="open-concat-axis">
+            {!phaseMode && <div style={{ display: "flex", gap: 12, marginBottom: 6, fontSize: 12 }} data-testid="open-concat-axis">
               <span>{t("openConcat.axis.label")}</span>
               {(["z", "t"] as const).map((a) => (
                 <label key={a}>
@@ -171,7 +173,7 @@ export function OpenConcatDialog({
                   {t(`openConcat.axis.${a}`)}
                 </label>
               ))}
-            </div>
+            </div>}
             {axis === "t" && okParts ? (
               <div style={{ fontSize: 12, marginBottom: 6 }}>
                 <div data-testid="open-concat-order-source">{t(`openConcat.order.${source}`)}</div>
@@ -241,7 +243,7 @@ export function OpenConcatDialog({
                 layout: zResult.layout, cells: zResult.cells, joints: zResult.joints, labels,
               });
             }}
-          >{t("openConcat.open")}</button>
+          >{t(phaseMode ? "openPhases.open" : "openConcat.open")}</button>
         </div>
       </div>
     </div>

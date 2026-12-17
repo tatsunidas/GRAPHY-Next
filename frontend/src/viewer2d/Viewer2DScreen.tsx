@@ -199,6 +199,7 @@ import { concatTileId, tileIdFor, type ConcatOpened, type ZRange } from "../view
 import { phaseLaunchContext } from "../viewer/temporalConcat";
 import { concatFailureMessage, resolveConcatStack } from "../viewer/concatVolume";
 import { desktop } from "../desktopBridge";
+import { launchViewer3dPhases } from "../viewer/openPhases";
 import { studyUidsOfTiles, useStudyInUse } from "../retention/useStudyInUse";
 import { closeAllPluginWindows } from "../plugins/pluginWindowApi";
 import { mountSeriesPanel, closeAllSeriesPanels, PluginSeriesPanels } from "../plugins/pluginSeriesPanelApi";
@@ -865,6 +866,8 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
 
   /** 連結ダイアログの対象（左ツリーで選んだ 2 本以上、選んだ順）。 */
   const [concatDlg, setConcatDlg] = useState<ConcatPick[] | null>(null);
+  // 3D で時相として開く入口（タイル選択・左一覧のチェック）の確認ダイアログ。
+  const [phasesDlg, setPhasesDlg] = useState<ConcatPick[] | null>(null);
 
   /** タイルの Fusion オーバーレイを設定または解除する。 */
   const setTileFusion = useCallback(
@@ -1194,6 +1197,7 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
           onAdd={addTile}
           onOpenRange={(study, series) => setRangeDlg({ study, series })}
           onOpenConcat={setConcatDlg}
+          onOpenPhases={setPhasesDlg}
           hidden={!leftOpen}
           activeKey={activeKey}
           global={isGlobal}
@@ -1228,6 +1232,7 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
               {/* 同じ位置の同じ部品のまま props だけ切り替える（モードを替えてもタイルの表示状態を作り直さない）。 */}
               {gridPatient && (
                 <TileGrid
+                  onOpenPhases={setPhasesDlg}
                   patient={gridPatient}
                   global={isGlobal}
                   colors={colorMap}
@@ -1280,6 +1285,18 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
             const d = hangingDlg;
             setHangingDlg(null);
             void applyHanging(d.patientKey, d.study, choice);
+          }}
+        />
+      )}
+      {phasesDlg && (
+        <OpenConcatDialog
+          mode={mode}
+          picks={phasesDlg}
+          phaseMode
+          onClose={() => setPhasesDlg(null)}
+          onOpen={(opened) => {
+            setPhasesDlg(null);
+            launchViewer3dPhases(opened);
           }}
         />
       )}
@@ -1440,7 +1457,10 @@ function TileGrid({
   onTileRangeClear,
   onAddTransientTile,
   hanging,
+  onOpenPhases,
 }: {
+  /** 選んだシリーズを 3D で時相として開く（確認ダイアログを出す）。 */
+  onOpenPhases: (picks: ConcatPick[]) => void;
   /** 患者タブでは表示中の患者。全患者モードでは全タイルを並べた仮の患者（GLOBAL_KEY）。 */
   patient: PatientSession;
   /** 全患者モード（タイルに患者の色枠・ラベルを付け、操作の対象を最後に触ったタイルの患者に絞る）。 */
@@ -2919,6 +2939,12 @@ function TileGrid({
       },
       // 対象（選択→無ければ先頭）タイルのシリーズで 3D Viewer ウィンドウを開く（MainScreen と同方式）。
       launchViewer3D: () => {
+        // タイルを 2 枚以上選んでいれば、選んだシリーズを時相として開く（連結・一時のタイルは除く）。
+        const phasePicks = resolveTargets()
+          .map((id) => patient.tiles.find((tl) => tl.id === id))
+          .filter((tl): tl is NonNullable<typeof tl> => !!tl && !tl.transient && !tl.concat)
+          .map((tl) => ({ study: tl.study, series: tl.series }));
+        if (selectedIds.size >= 2 && phasePicks.length >= 2) { onOpenPhases(phasePicks); return; }
         const tid = resolveTargets()[0];
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.viewer3d")); return; }
@@ -5211,6 +5237,7 @@ function StudyBrowser({
   onAdd,
   onOpenRange,
   onOpenConcat,
+  onOpenPhases,
   hidden,
   activeKey,
   global,
@@ -5225,6 +5252,7 @@ function StudyBrowser({
   onAdd: (study: Study, series: Series) => void;
   onOpenRange: (study: Study, series: Series) => void;
   onOpenConcat: (picks: ConcatPick[]) => void;
+  onOpenPhases: (picks: ConcatPick[]) => void;
   /** true で非表示。アンマウントはしない（検索結果・チェック・展開を保つ）。 */
   hidden: boolean;
   activeKey: string | null;
@@ -5392,12 +5420,17 @@ function StudyBrowser({
           </div>
         ))}
         {picked.length > 0 && (
-          <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 4 }}>
+          <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 4 }}>
             <button
               type="button" data-testid="series-concat-open" style={searchBtn} disabled={picked.length < 2}
               title={picked.length < 2 ? t("openConcat.needTwo") : undefined}
               onClick={() => onOpenConcat(picked)}
             >{t("openConcat.menu", { count: picked.length })}</button>
+            <button
+              type="button" data-testid="series-phases-open" style={searchBtn} disabled={picked.length < 2}
+              title={picked.length < 2 ? t("openConcat.needTwo") : undefined}
+              onClick={() => onOpenPhases(picked)}
+            >{t("openPhases.menu", { count: picked.length })}</button>
             <button type="button" onClick={() => setPicked([])}>{t("openConcat.clear")}</button>
           </div>
         )}

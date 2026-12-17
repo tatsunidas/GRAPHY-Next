@@ -6,6 +6,8 @@ import { HttpError } from "../http";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { exportSeriesNifti, exportSeriesNiftiWeb, cancelImportJob, deleteUrlImportFile, getImportJob, submitImportJob, type AppStatus, type ImportJobStatus, type ImportResult, type Study, type Series, type StudyFilters } from "../api";
 import { desktop } from "../desktopBridge";
+import { OpenConcatDialog, type ConcatPick } from "../viewer2d/OpenConcatDialog";
+import { launchViewer3dPhases } from "../viewer/openPhases";
 import { droppedPaths, hasDroppedFiles } from "./droppedPaths";
 import { ImportProgressBanner } from "./ImportProgressBanner";
 import { runImportJob } from "./importJob";
@@ -153,6 +155,9 @@ export function MainScreen({
   const [checkedStudies, setCheckedStudies] = useState<Study[]>([]);
   const checkedStudyUids = useMemo(() => checkedStudies.map((s) => s.studyInstanceUid), [checkedStudies]);
   const [selectedSeries, setSelectedSeries] = useState<Series | null>(null);
+  // シリーズ一覧の行頭でチェックしたシリーズ（選択中のスタディの中）。2 本以上なら 3D を時相として開く。
+  const [checkedSeries, setCheckedSeries] = useState<Series[]>([]);
+  const [phasesDlg, setPhasesDlg] = useState<ConcatPick[] | null>(null);
   // 受信・事前取得・削除で保管庫が変わったら、待機中は一覧を自動で読み直し、操作中は状態バーで知らせる。
   const [listBusy, setListBusy] = useState(false);
   const storeRefresh = useStoreVersion({
@@ -322,6 +327,11 @@ export function MainScreen({
       // 選択中スタディ/シリーズを 3D Viewer ウィンドウへ受け渡す（MPR と同方式の localStorage コンテキスト）。
       if (!selectedStudy) {
         window.alert(t("export.noSelection"));
+        return;
+      }
+      // シリーズを 2 本以上チェックしていれば、時相として開く（確認ダイアログで順序と一致の検査を見せる）。
+      if (checkedSeries.length >= 2) {
+        setPhasesDlg(checkedSeries.map((series) => ({ study: selectedStudy, series })));
         return;
       }
       const ctx = { study: selectedStudy, series: selectedSeries ?? undefined, ts: Date.now() };
@@ -614,6 +624,7 @@ export function MainScreen({
             mode={isStandalone ? "standalone" : "web"}
             onSelectStudy={(s) => { setSelectedStudy(s); setSelectedSeries(null); }}
             onSelectSeries={setSelectedSeries}
+            onCheckedSeriesChange={setCheckedSeries}
             onCheckedChange={setCheckedStudies}
             previewHost={dockHost}
             layout={listLayout}
@@ -672,6 +683,18 @@ export function MainScreen({
         filters={filters}
         mode={isStandalone ? "standalone" : "web"}
       />
+      {phasesDlg && (
+        <OpenConcatDialog
+          mode={isStandalone ? "standalone" : "web"}
+          picks={phasesDlg}
+          phaseMode
+          onClose={() => setPhasesDlg(null)}
+          onOpen={(opened) => {
+            setPhasesDlg(null);
+            launchViewer3dPhases(opened);
+          }}
+        />
+      )}
       <ExportDialog open={openTool === "export"} onClose={() => setOpenTool(null)} studies={checkedStudies} />
       <SendDialog open={openTool === "send"} onClose={() => setOpenTool(null)} studies={checkedStudies} />
       <TagViewerDialog

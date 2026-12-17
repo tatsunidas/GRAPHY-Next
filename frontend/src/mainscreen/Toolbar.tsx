@@ -95,7 +95,7 @@ export function Toolbar({
     item("qr", "viewer", "🔎", UI_ICON_FILES.qr, t("qr.title"), () => onOpenViewer("qr"), { available: !isDemo }),
     item("viewer2d", "viewer", "🖼", UI_ICON_FILES.viewer2d, t("main.toolbar.viewer2d"), () => onOpenViewer("2d"), { testId: "viewer2d-toolbar-button" }),
     item("emr", "viewer", "🏥", undefined, t("emr.open.button"), () => emrOpen?.onClick(), { testId: "emr-open-button", available: !!emrOpen }),
-    item("viewer3d", "viewer", "🧊", UI_ICON_FILES.viewer3d, t("main.toolbar.viewer3d"), () => onOpenViewer("3d")),
+    item("viewer3d", "viewer", "🧊", UI_ICON_FILES.viewer3d, t("main.toolbar.viewer3d"), () => onOpenViewer("3d"), { testId: "viewer3d-toolbar-button" }),
     // MPR とショートカット一覧は、適切なアイコンが無いためグリフを使う
     item("mpr", "viewer", "➕", undefined, t("main.toolbar.mpr"), () => onOpenViewer("mpr")),
     item("slicer", "viewer", "🔪", UI_ICON_FILES.slicer, t("main.toolbar.slicer"), () => onOpenViewer("slicer")),
