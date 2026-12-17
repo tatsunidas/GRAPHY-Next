@@ -48,7 +48,8 @@ export interface SeriesExportArgs {
   codec?: RasterCodec;
 }
 
-export type SeriesExportResult = { status: "done"; written: number } | { status: "cancelled" };
+/** done: 1 枚目の大きさと、全枚に画素間隔を書いたか（TIFF のときだけ書ける）。 */
+export type SeriesExportResult = { status: "done"; written: number; width: number; height: number; pixelSpacingWritten: boolean } | { status: "cancelled" };
 
 export class SeriesExportError extends Error {
   constructor(message: string, readonly index: number | null) { super(message); this.name = "SeriesExportError"; }
@@ -92,6 +93,8 @@ export async function runSeriesExport(a: SeriesExportArgs): Promise<SeriesExport
 
   let win: { center: number; width: number } | null = a.window ? { center: a.window.windowCenter, width: a.window.windowWidth } : null;
   let done = 0;
+  let first: { width: number; height: number } | null = null;
+  let allSpaced = true;
   a.onProgress?.(0, total);
   try {
     for (let i = 0; i < total; i++) {
@@ -103,6 +106,8 @@ export async function runSeriesExport(a: SeriesExportArgs): Promise<SeriesExport
         const w = autoWindow(slice.values);
         win = { center: w.windowCenter, width: w.windowWidth };
       }
+      first ??= { width: slice.width * selection.scale, height: slice.height * selection.scale };
+      if (!slice.pixelSpacing || !slice.pixelSpacing.every((v) => Number.isFinite(v) && v > 0)) allSpaced = false;
       const source: PixelSource = {
         kind: "gray", values: slice.values, width: slice.width, height: slice.height, unit: slice.unit,
         window: win, invert: a.window?.invert ?? false, lut: a.lut, pixelSpacing: slice.pixelSpacing,
@@ -114,7 +119,10 @@ export async function runSeriesExport(a: SeriesExportArgs): Promise<SeriesExport
       a.onProgress?.(done, total);
     }
     await a.sink.commit();
-    return { status: "done", written: done };
+    return {
+      status: "done", written: done, width: first?.width ?? 0, height: first?.height ?? 0,
+      pixelSpacingWritten: format === "tiff" && a.content === "pixels" && done > 0 && allSpaced,
+    };
   } catch (e) {
     await safeAbort();
     if (e instanceof SeriesExportError) throw e;

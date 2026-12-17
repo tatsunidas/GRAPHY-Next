@@ -507,3 +507,21 @@ test("3D の命令は kind で選んだ窓へ送る", async () => {
   relay.handleResult(three, "r1", { ok: true, data: {} });
   assert.deepEqual(await done, { ok: true, data: {} });
 });
+
+test("exportImage: client が窓へ届き（60 字まで）、結果はそのまま返り、ジャーナルには引数の語と符号だけ（結果のパスは残らない）", async () => {
+  const t = fakeTarget();
+  const log = [];
+  const r = createRelay({ resolveTarget: () => t, journal: (e) => log.push(e), newId: () => "e1", timeoutMs: 40 });
+  const p = r.relay("s1", { kind: "exportImage", client: "test-client", params: { content: "pixels", format: "png" }, includeLabels: false });
+  assert.strictEqual(t.sent[0][1].kind, "exportImage");
+  assert.strictEqual(t.sent[0][1].client, "test-client");
+  assert.deepStrictEqual(t.sent[0][1].params, { content: "pixels", format: "png" });
+  r.handleResult(t, "e1", { ok: true, data: { saved: true, path: "/home/u/secret" } });
+  assert.strictEqual((await p).ok, true);
+  assert.strictEqual(log.length, 1);
+  assert.strictEqual(log[0].kind, "exportImage");
+  assert.deepStrictEqual(log[0].params, { content: "pixels", format: "png" });
+  assert.strictEqual(JSON.stringify(log).includes("secret"), false);
+  // 窓が無ければ no-viewer（負例）
+  assert.deepStrictEqual(await createRelay({ resolveTarget: () => null }).relay("s", { kind: "exportImage", client: "x", params: {} }), { ok: false, error: "no-viewer" });
+});

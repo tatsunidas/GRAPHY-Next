@@ -1,4 +1,4 @@
-import { executeMaskReplace, executeSaveSc, type MaskReplaceDeps, type SaveScReply } from "./assistantBridge";
+import { executeExportImage, executeMaskReplace, executeSaveSc, type ExportImageReply, type MaskReplaceDeps, type SaveScReply } from "./assistantBridge";
 import { describe, expect, it, vi } from "vitest";
 import { executeCaptureView, executeCommand, type BridgeDeps } from "./assistantBridge";
 import { createPaintedHandles } from "./paintedHandles";
@@ -636,5 +636,43 @@ describe("executeSaveSc", () => {
   it("患者情報を返さない設定では、説明を空にして返す", async () => {
     const { r } = await run({ params: {}, includeLabels: false });
     expect(r.ok && r.data.seriesDescription).toBe("");
+  });
+});
+
+describe("executeExportImage", () => {
+  const ok: ExportImageReply = { ok: true, data: { saved: true, format: "png", content: "pixels", range: "series", count: 12, width: 512, height: 512, containsPatientText: false, pixelSpacingWritten: false } };
+  const run = (cmd: Parameters<typeof executeExportImage>[1], isOpen = false) => {
+    const open = vi.fn(async () => ok);
+    return executeExportImage({ isOpen: () => isOpen, open }, cmd).then((r) => ({ r, open }));
+  };
+
+  it("検査を通った依頼だけ窓を開く。引数はそのまま初期値になり、結果は窓のものを返す", async () => {
+    const { r, open } = await run({ client: "c", params: { content: "pixels", range: "series", format: "tiff", text: false, crop: true } });
+    expect(open).toHaveBeenCalledWith({ client: "c", init: { content: "pixels", range: "series", format: "tiff", roi: undefined, text: false, orient: undefined, colorbar: undefined, crop: true } });
+    expect(r).toEqual(ok);
+  });
+
+  it("引数が空でも窓を開く", async () => {
+    const { r, open } = await run({ params: undefined });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(r.ok).toBe(true);
+  });
+
+  it("不正な引数（語・型・未知・パス・品質・倍率）は、窓を開かずに失敗を返す", async () => {
+    for (const [params, error] of [
+      [{ content: "raw" }, "bad-param:content"], [{ range: "all" }, "bad-param:range"], [{ format: "gif" }, "bad-param:format"],
+      [{ roi: "yes" }, "bad-param:roi"], [{ crop: 1 }, "bad-param:crop"], [{ content: 1 }, "bad-param:content"],
+      [{ path: "/tmp/x" }, "unknown-param:path"], [{ quality: 50 }, "unknown-param:quality"], [{ scale: 2 }, "unknown-param:scale"], [{ fileName: "a.png" }, "unknown-param:fileName"],
+    ] as const) {
+      const { r, open } = await run({ params });
+      expect(r, JSON.stringify(params)).toEqual({ ok: false, error });
+      expect(open).not.toHaveBeenCalled();
+    }
+  });
+
+  it("窓が既に開いているときは busy で、窓を開かない", async () => {
+    const { r, open } = await run({ params: {} }, true);
+    expect(r).toEqual({ ok: false, error: "busy" });
+    expect(open).not.toHaveBeenCalled();
   });
 });

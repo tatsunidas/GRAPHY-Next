@@ -3,13 +3,14 @@
  * Author: Tatsuaki Kobayashi
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { ExportImageDialogRequest, ExportImageReply } from "./assistantBridge";
 import { useI18n } from "../i18n/i18n";
 import type { TileSnapshot } from "../viewer/screenCaptureCompose";
 import { cropDataUrl, type PixelRect } from "../viewer/tileCapture";
 import { ProgressBar } from "../viewer/ProgressBar";
 import { resolveSeriesRange, type SeriesCaps, type SeriesRange } from "../viewer/imageExportSeries";
 import {
-  DEFAULT_SELECTION, MAX_SCALE, bakePixels, buildExportBytes, bytesToDataUrl, domRasterCodec, exportFileName,
+  DEFAULT_SELECTION, MAX_SCALE, bakePixels, buildExportBytes, bytesToDataUrl, dataUrlToBytes, domRasterCodec, exportFileName,
   resolveSelection, type ExportBlock, type ExportContent, type ExportFormat, type ExportSelection,
   type PixelSource, type RasterCodec,
 } from "../viewer/imageExport";
@@ -22,9 +23,26 @@ export interface ImageExportMeta {
 
 export type ExportSaveResult = { ok: true } | { ok: false; canceled?: boolean; error?: string };
 
-export type SeriesSaveResult = { ok: true; count: number; location?: string } | { ok: false; canceled?: boolean; error?: string };
+/** 画面のままの画像（PNG）の大きさ。読めなければ null。 */
+function pngSize(url: string | null): { w: number; h: number } | null {
+  if (!url?.startsWith("data:image/png")) return null;
+  try {
+    const b = dataUrlToBytes(url);
+    if (b.length < 24) return null;
+    const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    const w = v.getUint32(16), h = v.getUint32(20);
+    return w > 0 && h > 0 ? { w, h } : null;
+  } catch { return null; }
+}
 
-export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect, save, series = null, sink = "zip", saveSeries, initial, onChoice, codec = domRasterCodec, onSaved, onClose }: {
+/** 外部クライアントの依頼で開いた窓は、120 秒操作が無ければ declined で閉じる。 */
+const REQUEST_TIMEOUT_MS = 120_000;
+
+const hasSpacing = (sp: readonly number[] | null | undefined) => !!sp && sp.every((v) => Number.isFinite(v) && v > 0);
+
+export type SeriesSaveResult = { ok: true; count: number; location?: string; width?: number; height?: number; pixelSpacingWritten?: boolean } | { ok: false; canceled?: boolean; error?: string };
+
+export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect, save, series = null, sink = "zip", saveSeries, initial, request, onChoice, codec = domRasterCodec, onSaved, onClose: onCloseProp }: {
   snapshot: TileSnapshot;
   meta: ImageExportMeta;
   /** 原寸・数値のままを選べない理由（重ね合わせ中など）。 */
@@ -42,13 +60,24 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
   saveSeries?: (sel: ExportSelection, ctl: { isCancelled: () => boolean; onProgress: (done: number, total: number) => void }) => Promise<SeriesSaveResult>;
   /** 前回の選択（患者に依らない項目だけ）。 */
   initial?: Partial<ExportSelection> | null;
+  /** 外部 AI クライアントの依頼。初期値は前回の選択に重ね、結果は 1 度だけ返す（保存できたとき・閉じたとき・時間切れ）。 */
+  request?: ExportImageDialogRequest;
   onChoice?: (s: ExportSelection) => void;
   codec?: RasterCodec;
   onSaved: (info?: { count: number; location?: string }) => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const [raw, setRaw] = useState<ExportSelection>(() => ({ ...DEFAULT_SELECTION, ...(initial ?? {}), include: { ...DEFAULT_SELECTION.include, ...(initial?.include ?? {}) }, crop: false }));
+  const [raw, setRaw] = useState<ExportSelection>(() => {
+    const ai = request?.init;
+    const inc = { ...DEFAULT_SELECTION.include, ...(initial?.include ?? {}) };
+    for (const k of ["roi", "text", "orient", "colorbar"] as const) if (ai?.[k] !== undefined) inc[k] = ai[k]!;
+    return {
+      ...DEFAULT_SELECTION, ...(initial ?? {}),
+      ...(ai?.content ? { content: ai.content } : {}), ...(ai?.format ? { format: ai.format } : {}),
+      include: inc, crop: ai?.crop === true,
+    };
+  });
   const caps = useMemo(() => ({
     available: snapshot.available, pixelsBlocked: blocks.pixels, valuesBlocked: blocks.values, cropAvailable: cropRect !== null,
   }), [snapshot, blocks.pixels, blocks.values, cropRect]);
@@ -63,10 +92,42 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
   const [error, setError] = useState<string | null>(null);
   const savingRef = useRef(false);
   const cancelRef = useRef(false);
-  const [rangeRaw, setRangeRaw] = useState<SeriesRange>("current");
+  const [rangeRaw, setRangeRaw] = useState<SeriesRange>(request?.init.range ?? "current");
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [aborted, setAborted] = useState(false);
   const sourceRef = useRef<Promise<PixelSource | null> | null>(null);
+
+  // 依頼への返事は 1 回だけ。保存されないまま閉じた・時間切れなら declined。
+  const repliedRef = useRef(false);
+  const reply = (r: ExportImageReply) => {
+    if (repliedRef.current) return;
+    repliedRef.current = true;
+    request?.onResult(r);
+  };
+  const onClose = () => { if (!savingRef.current) reply({ ok: false, error: "declined" }); onCloseProp(); };
+  const latest = useRef({ reply, onClose });
+  latest.current = { reply, onClose };
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const armTimer = () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      if (savingRef.current || repliedRef.current) return;
+      latest.current.reply({ ok: false, error: "declined" });
+      latest.current.onClose();
+    }, REQUEST_TIMEOUT_MS);
+  };
+  useEffect(() => {
+    if (!request) return;
+    armTimer();
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      if (!savingRef.current) latest.current.reply({ ok: false, error: "declined" });
+    };
+    // 窓を開いた時点の依頼を使う。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  /** 操作があれば 120 秒を数え直す（保存中は止まらない）。 */
+  const touch = () => { if (request && !repliedRef.current && !savingRef.current) armTimer(); };
 
   // 画面のまま: 選択どおりに作り直す（保存するのは、いま見えているプレビューそのもの）。
   const includeKey = JSON.stringify(sel.include);
@@ -109,10 +170,10 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
   }, [sel.content, screenUrl, source, sourceFailed, codec]);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !savingRef.current) onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !savingRef.current) latest.current.onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
 
   const fileName = exportFileName({ ...meta, format: sel.format });
   const rangeR = resolveSeriesRange({
@@ -140,6 +201,11 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
         const r = await saveSeries(sel, { isCancelled: () => cancelRef.current, onProgress: (done, total) => setProgress({ done, total }) });
         if (r.ok) {
           onChoice?.(sel);
+          reply({ ok: true, data: {
+            saved: true, format: sel.content === "values" ? "tiff" : sel.format, content: sel.content as "pixels" | "values", range: "series", count: r.count,
+            width: r.width ?? source?.width ?? 0, height: r.height ?? source?.height ?? 0,
+            containsPatientText: false, pixelSpacingWritten: r.pixelSpacingWritten === true,
+          } });
           onSaved({ count: r.count, location: r.location });
           return;
         }
@@ -158,6 +224,13 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
       const r = await save(bytes, fileName, sel.format);
       if (r.ok) {
         onChoice?.(sel);
+        const size = sel.content === "screen" ? (pngSize(screenUrl) ?? (sel.crop && cropRect ? { w: cropRect.w, h: cropRect.h } : null)) : source ? { w: source.width * sel.scale, h: source.height * sel.scale } : null;
+        reply({ ok: true, data: {
+          saved: true, format: sel.format, content: sel.content, range: "current", count: 1,
+          width: size?.w ?? 0, height: size?.h ?? 0,
+          containsPatientText: sel.content === "screen" && sel.include.text,
+          pixelSpacingWritten: sel.format === "tiff" && sel.content !== "values" && hasSpacing(sel.content === "screen" ? snapshot.pixelSpacing : source ? source.pixelSpacing : null),
+        } });
         onSaved();
         return;
       }
@@ -207,8 +280,9 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
 
   return (
     <div style={backdrop} data-testid="image-export-dialog">
-      <div style={card} role="dialog" aria-label={t("imgExport.title")}>
+      <div style={card} role="dialog" aria-label={t("imgExport.title")} onPointerDownCapture={touch} onKeyDownCapture={touch} onInputCapture={touch}>
         <div style={titleBar}>{t("imgExport.title")}</div>
+        {request && <div style={warn} data-testid="image-export-requester">{t("imgExport.requester", { client: request.client })}</div>}
         {preview
           ? <img src={preview} alt="" style={previewStyle} data-testid="image-export-preview" />
           : <div style={rendering ? note : errorBox} data-testid="image-export-preview-empty">{rendering ? t("imgExport.rendering") : t("imgExport.failed")}</div>}

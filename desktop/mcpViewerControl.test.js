@@ -280,3 +280,8 @@ test("内視鏡の操作: 返すのは位置と向きの数値だけ。no-endosc
   assert.deepEqual(await c.run3d("a", { kind: "setEndoView", params: { arcMm: 5 } }), { ok: false, error: "no-endoscopy" });
 });
 
+
+test("safeError: main 自身の transfer-disabled と窓の失敗の語は通り、パスなどの本文は viewer-failed になる（画像の書き出し）", () => {
+  for (const e of ["transfer-disabled", "declined", "busy", "no-viewer", "no-tile", "sc-virtual", "sc-video", "sc-capture", "bad-param:format", "unknown-param:path", "timeout"]) assert.equal(safeError(e), e, e);
+  for (const e of ["/home/u/out", "C:\\Users\\x", "saved to /tmp/a.png", undefined, 5]) assert.equal(safeError(e), "viewer-failed");
+});

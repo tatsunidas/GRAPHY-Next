@@ -508,3 +508,72 @@ export async function executeSaveSc(
   if (reply.ok && cmd.includeLabels !== true) return { ok: true, data: { ...reply.data, seriesDescription: "" } };
   return reply;
 }
+
+/** 外部 AI クライアントが開く画像書き出しの窓の依頼。選択の初期値だけで、保存するかどうか・保存先は利用者が窓で決める。 */
+export interface ExportImageInit {
+  content?: "screen" | "pixels" | "values";
+  range?: "current" | "series";
+  format?: "png" | "jpeg" | "tiff";
+  roi?: boolean;
+  text?: boolean;
+  orient?: boolean;
+  colorbar?: boolean;
+  crop?: boolean;
+}
+
+export interface ExportImageRequest {
+  client: string;
+  init: ExportImageInit;
+}
+
+/** 窓へ渡す形。結果は 1 度だけ返る（保存できたとき、または declined）。 */
+export type ExportImageDialogRequest = ExportImageRequest & { onResult: (r: ExportImageReply) => void };
+
+/** 結果は固定の項目だけ。場所・パス・ファイル名・画素は含めない。 */
+export interface ExportImageOutcome {
+  saved: true;
+  format: "png" | "jpeg" | "tiff";
+  content: "screen" | "pixels" | "values";
+  range: "current" | "series";
+  count: number;
+  width: number;
+  height: number;
+  containsPatientText: boolean;
+  pixelSpacingWritten: boolean;
+}
+
+export type ExportImageReply = { ok: true; data: ExportImageOutcome } | { ok: false; error: string };
+
+export interface ExportImageDeps {
+  isOpen: () => boolean;
+  open: (request: ExportImageRequest) => Promise<ExportImageReply>;
+}
+
+const EXPORT_ENUMS = {
+  content: ["screen", "pixels", "values"],
+  range: ["current", "series"],
+  format: ["png", "jpeg", "tiff"],
+} as const;
+
+/** 引数を検査して画像書き出しの窓を開く。保存は窓の［保存］だけが行う。 */
+export async function executeExportImage(
+  deps: ExportImageDeps,
+  cmd: { params?: unknown; client?: string },
+): Promise<ExportImageReply> {
+  const p = (cmd.params ?? {}) as Record<string, unknown>;
+  const known = ["content", "range", "format", "roi", "text", "orient", "colorbar", "crop"];
+  for (const k of Object.keys(p)) if (!known.includes(k)) return { ok: false, error: `unknown-param:${k.replace(/[^A-Za-z]/g, "").slice(0, 24)}` };
+  for (const k of ["content", "range", "format"] as const) {
+    if (p[k] !== undefined && !(EXPORT_ENUMS[k] as readonly unknown[]).includes(p[k])) return { ok: false, error: `bad-param:${k}` };
+  }
+  for (const k of ["roi", "text", "orient", "colorbar", "crop"] as const) if (p[k] !== undefined && typeof p[k] !== "boolean") return { ok: false, error: `bad-param:${k}` };
+  if (deps.isOpen()) return { ok: false, error: "busy" };
+  return deps.open({
+    client: cmd.client ?? "",
+    init: {
+      content: p.content as ExportImageInit["content"], range: p.range as ExportImageInit["range"], format: p.format as ExportImageInit["format"],
+      roi: p.roi as boolean | undefined, text: p.text as boolean | undefined, orient: p.orient as boolean | undefined,
+      colorbar: p.colorbar as boolean | undefined, crop: p.crop as boolean | undefined,
+    },
+  });
+}

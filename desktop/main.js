@@ -832,8 +832,8 @@ const MCP_ENABLE_TEXT = {
     detail: "画像に、患者の氏名・ID などの文字が焼き込まれていることがあります。アプリは、画像の中の患者情報を検出も除去もできません。受け取った画像は、そのクライアントを通じてクラウドの AI へ送られる可能性があります。実行のたびに、アプリが画像を示して確認します（答えなければ取り消し）。確認した上で返した画像の責任は、あなたにあります。",
   },
   allowDbTransfer: {
-    message: "AI クライアントが、検査のコピー（外付けドライブなどへの書き出し）・荷物の取り込みと、DICOM の書き出し（匿名化しての書き出しを含む）・フォルダからの取り込みを依頼できるようにします。",
-    detail: "依頼のたびに、アプリが内容を示して確認し（答えなければ取り消し）、フォルダはあなたが選びます。AI クライアントへフォルダの場所は伝えません。書き出す DICOM には患者情報が含まれ、書き出し先は暗号化されません。匿名化して書き出す場合も、画素に焼き込まれた文字は消えず、完全な匿名化は保証されません（AI が選べるのは設定の名前だけで、置き換える値は指定できません）。元のデータは消しません。荷物の取り込みは、今の DB のデータを上書きしません。フォルダからの DICOM の取り込みは、同じ UID の画像を上書きします。",
+    message: "AI クライアントが、検査のコピー（外付けドライブなどへの書き出し）・荷物の取り込みと、DICOM の書き出し（匿名化しての書き出しを含む）・フォルダからの取り込みと、2D ビューアの画像（PNG・JPEG・TIFF）の書き出しを依頼できるようにします。",
+    detail: "依頼のたびに、アプリが内容を示して確認し（答えなければ取り消し）、フォルダはあなたが選びます。AI クライアントへフォルダの場所は伝えません。書き出す DICOM には患者情報が含まれ、書き出し先は暗号化されません。匿名化して書き出す場合も、画素に焼き込まれた文字は消えず、完全な匿名化は保証されません（AI が選べるのは設定の名前だけで、置き換える値は指定できません）。元のデータは消しません。荷物の取り込みは、今の DB のデータを上書きしません。フォルダからの DICOM の取り込みは、同じ UID の画像を上書きします。2D ビューアの画像の書き出しは、書き出しの窓が前に出て、あなたが内容を確かめて保存先を選び保存したときだけ書き出します（AI クライアントへ保存先・画素は返しません）。四隅の文字を含めると患者情報が画素に残り、匿名化ではありません。",
   },
   allowPacsQuery: {
     message: "AI クライアントが、DICOM の宛先と自局の状態の確認・疎通確認（C-ECHO）・PACS の照会（Q/R）・この PC への取り寄せの依頼をできるようにします。",
@@ -891,7 +891,7 @@ async function mcpConfirmClient(client) {
     cancelId: 1,
     title: "外部 AI クライアントの接続",
     message: `外部 AI クライアント「${client}」が、GRAPHY-Next への接続を求めています。`,
-    detail: `クライアント名は相手の自己申告で、確認できません。心当たりがなければ［拒否］を選んでください（拒否すると、アプリを再起動するまで受け付けません）。\n現在の設定: 患者情報 = ${p.includePhi ? "返す" : "伏せる"} ／ 解析の実行 = ${p.allowAnalysis ? "許可" : "許可しない"} ／ 2D ビューアの表示操作 = ${p.allowViewerControl ? "許可" : "許可しない"} ／ ROI の作成・計測の全削除 = ${p.allowViewerEdit ? "許可（実行のたびに確認）" : "許可しない"} ／ 画像（画素）を返す = ${p.allowViewerCapture ? "許可（実行のたびに確認）" : "許可しない"} ／ 検査のコピー・DICOM の書き出しと取り込み = ${p.allowDbTransfer ? "依頼を許可（実行のたびに確認）" : "許可しない"} ／ DICOM の宛先の確認・疎通確認・照会・取り寄せ = ${p.allowPacsQuery ? "許可（取り寄せは実行のたびに確認）" : "許可しない"} ／ 宛先への検査の送信（画像が PC の外へ出ます） = ${p.allowDicomSend ? "依頼を許可（実行のたびに確認）" : "許可しない"} ／ レシピの起動（取り寄せ → 送信。画像が PC の外へ出ます） = ${p.allowRecipeRun ? "許可（確認を省く設定のレシピを除き、実行のたびに確認）" : "許可しない"}`,
+    detail: `クライアント名は相手の自己申告で、確認できません。心当たりがなければ［拒否］を選んでください（拒否すると、アプリを再起動するまで受け付けません）。\n現在の設定: 患者情報 = ${p.includePhi ? "返す" : "伏せる"} ／ 解析の実行 = ${p.allowAnalysis ? "許可" : "許可しない"} ／ 2D ビューアの表示操作 = ${p.allowViewerControl ? "許可" : "許可しない"} ／ ROI の作成・計測の全削除 = ${p.allowViewerEdit ? "許可（実行のたびに確認）" : "許可しない"} ／ 画像（画素）を返す = ${p.allowViewerCapture ? "許可（実行のたびに確認）" : "許可しない"} ／ 検査のコピー・DICOM の書き出しと取り込み・2D ビューアの画像の書き出し = ${p.allowDbTransfer ? "依頼を許可（実行のたびに確認）" : "許可しない"} ／ DICOM の宛先の確認・疎通確認・照会・取り寄せ = ${p.allowPacsQuery ? "許可（取り寄せは実行のたびに確認）" : "許可しない"} ／ 宛先への検査の送信（画像が PC の外へ出ます） = ${p.allowDicomSend ? "依頼を許可（実行のたびに確認）" : "許可しない"} ／ レシピの起動（取り寄せ → 送信。画像が PC の外へ出ます） = ${p.allowRecipeRun ? "許可（確認を省く設定のレシピを除き、実行のたびに確認）" : "許可しない"}`,
   });
   return r.response === 0;
 }
@@ -987,7 +987,7 @@ function mcpControl() {
   if (!mcpControlInst) mcpControlInst = createViewerControl({ relay: (sid, cmd, opts) => viewerRelay.relay(sid, cmd, opts || {}) });
   return mcpControlInst;
 }
-function mcpViewer(kind, { client, includePhi, allowViewerEdit }, desc) {
+function mcpViewer(kind, { client, includePhi, allowViewerEdit, allowDbTransfer }, desc) {
   if (kind === "captureView") {
     // 画像: 2D 窓が取り（読み取りだけ）、png/jpeg・マジック・大きさを main が確かめ（sanitizeCapturedImage）、**毎回**利用者に確認してから返す。
     // imageModelOk は会話の AI のための条件で、MCP には関係ない。
@@ -1035,6 +1035,15 @@ function mcpViewer(kind, { client, includePhi, allowViewerEdit }, desc) {
     if (w && !w.isDestroyed()) w.focus();
     return viewerRelay
       .relay(`mcp:${client}`, { kind: "saveSc", client, params: desc.params, includeLabels: includePhi === true })
+      .then((r) => (r && r.ok === true ? { ok: true, data: r.data } : r));
+  }
+  if (kind === "exportImage") {
+    // 画像の書き出し: 確認と保存先の選択は 2D 窓の書き出しダイアログ（利用者が［保存］を押したときだけ書く）。許可は allowDbTransfer（allowViewerEdit では足りない）。
+    if (allowDbTransfer !== true) return Promise.resolve({ ok: false, error: "transfer-disabled" });
+    const w = viewerWins.get("2dviewer");
+    if (w && !w.isDestroyed()) w.focus();
+    return viewerRelay
+      .relay(`mcp:${client}`, { kind: "exportImage", client, params: desc.params, includeLabels: false })
       .then((r) => (r && r.ok === true ? { ok: true, data: r.data } : r));
   }
   if (kind === "cut3d" || kind === "undo3d" || kind === "reset3d" || kind === "apply3dShading" || kind === "apply3dPreset" || kind === "set3dSmoothing" || kind === "set3dRenderMode" || kind === "set3dPhase" || kind === "setEndoView" || kind === "create3dThresholdSurface" || kind === "remove3dThresholdSurface" || kind === "simplify3dSurface") return mcpControl().run3d(client, desc);

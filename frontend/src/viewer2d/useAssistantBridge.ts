@@ -9,7 +9,7 @@ import { queryViewerCommand, runViewerCommand } from "../viewer/viewerCommands";
 import { getSeriesCommands, runSeriesCommand } from "../viewer/seriesCommands";
 import { TOOL_IDS } from "../viewer/toolIds";
 import type { DisplayTool } from "../assistant/actions/registry";
-import { executeCaptureView, executeCommand, executeMaskReplace, executeSaveSc, type BridgeDeps, type SaveScReply, type SaveScRequest, type MaskReplaceReply, type MaskReplaceRequest, type CapturedImage, type CaptureRefusal, type WlPresetLite } from "./assistantBridge";
+import { executeCaptureView, executeCommand, executeMaskReplace, executeSaveSc, executeExportImage, type BridgeDeps, type SaveScReply, type SaveScRequest, type ExportImageReply, type ExportImageRequest, type MaskReplaceReply, type MaskReplaceRequest, type CapturedImage, type CaptureRefusal, type WlPresetLite } from "./assistantBridge";
 import { executePluginTool, type PluginToolDeps } from "./pluginToolBridge";
 import { loadPluginAiTool, loadPluginManifests } from "../plugins/pluginRegistry";
 import { getPluginToolHostSeed } from "../plugins/pluginToolHost";
@@ -56,6 +56,9 @@ export interface AssistantBridgeInput {
   captureTile: (tileId: string, withRoi: boolean, crop: boolean) => Promise<CapturedImage | CaptureRefusal | null>;
   openMaskReplace: (request: MaskReplaceRequest) => Promise<MaskReplaceReply>;
   openSaveSc: (request: SaveScRequest) => Promise<SaveScReply>;
+  openExportImage: (request: ExportImageRequest) => Promise<ExportImageReply>;
+  /** 画像書き出しの窓が開いている（開く途中を含む）。 */
+  isExportImageOpen: () => boolean;
 }
 
 /** 最新の入力を ref で持ち、購読は 1 回だけ張る（命令のたびに外れて取りこぼさない）。 */
@@ -136,6 +139,15 @@ export function useAssistantBridge(input: AssistantBridgeInput): void {
           isOpen: () => !!document.querySelector('[data-testid="save-sc-dialog"]'),
           open: (request) => ref.current.openSaveSc(request),
         }, { params: cmd.params, client: cmd.client, includeLabels: cmd.includeLabels === true })
+          .catch(() => ({ ok: false as const, error: "bad-result" }))
+          .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      if (cmd.kind === "exportImage") {
+        void executeExportImage({
+          isOpen: () => ref.current.isExportImageOpen(),
+          open: (request) => ref.current.openExportImage(request),
+        }, { params: cmd.params, client: cmd.client })
           .catch(() => ({ ok: false as const, error: "bad-result" }))
           .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
         return;

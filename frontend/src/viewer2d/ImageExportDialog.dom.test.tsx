@@ -272,3 +272,139 @@ describe("ImageExportDialog: シリーズ全体", () => {
   });
 });
 
+
+describe("ImageExportDialog: 外部 AI クライアントの依頼", () => {
+  const onResult = vi.fn();
+  const saveSeries = vi.fn();
+  const series = { count: 12, blocked: null };
+  const req = (init: NonNullable<Props["request"]>["init"] = {}) => ({ client: "tester", init, onResult });
+  const pngHeader = (w: number, h: number) => {
+    const b = new Uint8Array(24);
+    b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    const v = new DataView(b.buffer);
+    v.setUint32(16, w); v.setUint32(20, h);
+    return `data:image/png;base64,${btoa(String.fromCharCode(...b))}`;
+  };
+  beforeEach(() => {
+    onResult.mockReset();
+    saveSeries.mockReset().mockResolvedValue({ ok: true, count: 12, location: "/secret/out/GRAPHY_CT_S3", width: 512, height: 512, pixelSpacingWritten: true });
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("依頼元を表示し、AI の指定を前回の選択に重ねる（指定の無い項目は前回のまま）", async () => {
+    await open({ request: req({ content: "pixels", format: "tiff" }), initial: { quality: 70, scale: 3 } });
+    expect(q("image-export-requester")!.textContent).toContain("tester");
+    expect(q<HTMLInputElement>("image-export-content-pixels")!.checked).toBe(true);
+    expect(q<HTMLInputElement>("image-export-format-tiff")!.checked).toBe(true);
+    expect(q<HTMLSelectElement>("image-export-scale")!.value).toBe("3");
+  });
+
+  it("依頼の無い窓には依頼元の行が無い", async () => {
+    await open();
+    expect(q("image-export-requester")).toBeNull();
+  });
+
+  it("保存すると使った値を 1 度だけ返す。場所・ファイル名を含まない（画面のまま・PNG の大きさ）", async () => {
+    const snap = fakeSnapshot({ render: vi.fn(async () => pngHeader(640, 480)) });
+    await open({ request: req({ text: true }) }, snap);
+    await click("image-export-save");
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(onResult.mock.calls[0][0]).toEqual({ ok: true, data: { saved: true, format: "png", content: "screen", range: "current", count: 1, width: 640, height: 480, containsPatientText: true, pixelSpacingWritten: false } });
+    const json = JSON.stringify(onResult.mock.calls[0][0]);
+    expect(json).not.toMatch(/location|GRAPHY_CT|\.png|\/out/);
+  });
+
+  it("選べない指定は既存の規則で落ち、結果には実際に使った値を返す（数値のまま TIFF・倍率 1）", async () => {
+    await open({ request: req({ content: "values", format: "jpeg", range: "series" }), series, saveSeries, sink: "folder" });
+    await click("image-export-save");
+    expect(saveSeries).toHaveBeenCalledTimes(1);
+    expect(saveSeries.mock.calls[0][0]).toMatchObject({ content: "values", format: "tiff", scale: 1 });
+    expect(onResult.mock.calls[0][0]).toEqual({ ok: true, data: { saved: true, format: "tiff", content: "values", range: "series", count: 12, width: 512, height: 512, containsPatientText: false, pixelSpacingWritten: true } });
+    expect(JSON.stringify(onResult.mock.calls[0][0])).not.toContain("secret");
+  });
+
+  it("画面のままでは「シリーズ全体」の指定は 1 枚に落ちる", async () => {
+    await open({ request: req({ range: "series" }), series, saveSeries });
+    await click("image-export-save");
+    expect(saveSeries).not.toHaveBeenCalled();
+    expect(onResult.mock.calls[0][0].data).toMatchObject({ range: "current", count: 1 });
+  });
+
+  it("原寸 TIFF は画素間隔を書いたときだけ pixelSpacingWritten が true（倍率で大きさも増える）", async () => {
+    const withSpacing: PixelSource = { ...source, pixelSpacing: [0.5, 0.5] };
+    await open({ request: req({ content: "pixels", format: "tiff" }), readSource: vi.fn(async () => withSpacing), initial: { scale: 2 } });
+    await click("image-export-save");
+    expect(onResult.mock.calls[0][0].data).toMatchObject({ format: "tiff", width: 4, height: 2, pixelSpacingWritten: true });
+  });
+
+  it("［キャンセル］は declined を 1 度だけ返して閉じ、その後の unmount で重ねて返さない", async () => {
+    await open({ request: req() });
+    await click("image-export-cancel");
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(onResult).toHaveBeenCalledWith({ ok: false, error: "declined" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+    root = createRoot(host);
+    expect(onResult).toHaveBeenCalledTimes(1);
+  });
+
+  it("Esc は declined を 1 度だけ返して閉じる", async () => {
+    await open({ request: req() });
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(onResult).toHaveBeenCalledWith({ ok: false, error: "declined" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("親が窓を外した（unmount）だけでも declined を返す。保存済みなら重ねて返さない", async () => {
+    await open({ request: req() });
+    act(() => root.unmount());
+    root = createRoot(host);
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(onResult).toHaveBeenCalledWith({ ok: false, error: "declined" });
+    onResult.mockReset();
+    await open({ request: req() });
+    await click("image-export-save");
+    act(() => root.unmount());
+    root = createRoot(host);
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(onResult.mock.calls[0][0].ok).toBe(true);
+  });
+
+  it("開いたまま 120 秒たつと declined で閉じる（119 秒では閉じない）", async () => {
+    vi.useFakeTimers();
+    await open({ request: req() });
+    await act(async () => { vi.advanceTimersByTime(119_000); });
+    expect(onResult).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(1_500); });
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(onResult).toHaveBeenCalledWith({ ok: false, error: "declined" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("操作があれば 120 秒を数え直す", async () => {
+    vi.useFakeTimers();
+    await open({ request: req() });
+    await act(async () => { vi.advanceTimersByTime(100_000); });
+    await act(async () => { q<HTMLElement>("image-export-content-screen")!.dispatchEvent(new Event("pointerdown", { bubbles: true })); });
+    await act(async () => { vi.advanceTimersByTime(100_000); });
+    expect(onResult).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(21_000); });
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(onResult).toHaveBeenCalledWith({ ok: false, error: "declined" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("保存中に 120 秒が過ぎても declined にしない（保存の結果を返す）", async () => {
+    vi.useFakeTimers();
+    let finish!: (v: unknown) => void;
+    saveSeries.mockImplementationOnce(() => new Promise((res) => { finish = res; }));
+    await open({ request: req({ content: "pixels", range: "series" }), series, saveSeries, sink: "folder" });
+    await click("image-export-save");
+    await act(async () => { vi.advanceTimersByTime(130_000); });
+    expect(onResult).not.toHaveBeenCalled();
+    await act(async () => { finish({ ok: true, count: 12, width: 8, height: 8 }); });
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(onResult.mock.calls[0][0].data).toMatchObject({ count: 12, range: "series" });
+  });
+});
