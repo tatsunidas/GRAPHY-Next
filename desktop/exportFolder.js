@@ -6,7 +6,7 @@ const nodePath = require("path");
 const nodeCrypto = require("crypto");
 
 const BASE_NAME_RE = /^GRAPHY_[A-Za-z0-9]{1,16}_S[A-Za-z0-9-]{1,16}$/;
-const FILE_NAME_RE = /^[A-Za-z0-9_-]{1,80}\.(png|jpg|tif)$/;
+const FILE_NAME_RE = /^[A-Za-z0-9_-]{1,80}\.(png|jpg|tif|dcm)$/;
 const MAX_FILE_BYTES = 256 * 1024 * 1024;
 const MAX_FILES = 20000;
 

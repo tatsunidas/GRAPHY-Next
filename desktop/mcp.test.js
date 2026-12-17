@@ -712,16 +712,23 @@ test("tools: export_view_image は allowDbTransfer のときだけ（effect tran
   // パス・ファイル名・品質・倍率・フォルダは引数にできない
   for (const k of ["path", "dir", "folder", "filename", "name", "quality", "scale", "location", "output"]) assert.equal(build({ [k]: "x" }).error, `unknown-arg:${k}`, k);
   assert.equal(build({ format: "gif" }).error, "bad-arg:format");
+  assert.deepEqual(build({ format: "dicom", dicomDisplay: "keep" }), { viewer: { kind: "exportImage", params: { format: "dicom", dicomDisplay: "keep" } } });
+  assert.equal(build({ dicomDisplay: "burn" }).error, "bad-arg:dicomDisplay");
+  assert.equal(build({ format: "dcm" }).error, "bad-arg:format");
   assert.equal(build({ content: "../x" }).error, "bad-arg:content");
   assert.equal(build({ range: "all" }).error, "bad-arg:range");
   assert.equal(build({ roi: "yes" }).error, "bad-arg:roi");
-  const data = { saved: true, format: "png", content: "pixels", range: "series", count: 12, width: 512, height: 512, containsPatientText: true, pixelSpacingWritten: false, path: "/home/u/out", location: "/home/u", fileName: "YAMADA.png", png: "AAAA", patientName: "YAMADA" };
+  const data = { saved: true, format: "png", content: "pixels", range: "series", count: 12, width: 512, height: 512, containsPatientText: true, pixelSpacingWritten: false, containsPatientHeader: false, dicomDisplay: null, path: "/home/u/out", location: "/home/u", fileName: "YAMADA.png", png: "AAAA", patientName: "YAMADA" };
   const out = T.projectResult("export_view_image", data, P);
-  assert.deepEqual(out, { saved: true, format: "png", content: "pixels", range: "series", count: 12, width: 512, height: 512, containsPatientText: true, pixelSpacingWritten: false });
+  assert.deepEqual(out, { saved: true, format: "png", content: "pixels", range: "series", count: 12, width: 512, height: 512, containsPatientText: true, pixelSpacingWritten: false, containsPatientHeader: false, dicomDisplay: null });
   const s = JSON.stringify(out);
   for (const w of ["/home", "YAMADA", "AAAA", "path", "location", "fileName"]) assert.equal(s.includes(w), false, w);
   const bad = T.projectResult("export_view_image", { saved: "yes", format: "../../x", count: -1, width: 1.5 }, P);
-  assert.deepEqual(bad, { saved: false, format: null, content: null, range: null, count: 0, width: 0, height: 0, containsPatientText: false, pixelSpacingWritten: false });
+  assert.deepEqual(bad, { saved: false, format: null, content: null, range: null, count: 0, width: 0, height: 0, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: false, dicomDisplay: null });
+  // dicom: 患者ヘッダあり・表示状態だけを返し、パス等は落ちる
+  const dcm = T.projectResult("export_view_image", { saved: true, format: "dicom", content: null, range: "current", count: 1, width: 0, height: 0, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: true, dicomDisplay: "tags", path: "/home/u/PT^X.dcm" }, P);
+  assert.deepEqual(dcm, { saved: true, format: "dicom", content: null, range: "current", count: 1, width: 0, height: 0, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: true, dicomDisplay: "tags" });
+  assert.equal(JSON.stringify(dcm).includes("PT^X"), false);
 });
 
 test("3D の平滑化: 引数の検査・許可の区分・get_3d_state の説明", () => {

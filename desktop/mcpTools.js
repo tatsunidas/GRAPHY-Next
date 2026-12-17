@@ -458,11 +458,12 @@ const TOOLS = [
     via: "viewer",
     viewerKind: "exportImage",
     description:
-      "2D ビューアの、利用者が今選んでいるタイルの画像を、PNG・JPEG・TIFF として**利用者のフォルダへ書き出す**窓を開くよう依頼する（元の画像は変えない）。アプリが書き出しの窓を前に出し、依頼元の名前と初期の選び方（内容・範囲・形式など）を見せる。利用者が内容を確かめ、保存先を選んで保存したときだけ書き出す（閉じるか、120 秒操作されなければ declined）。保存先のフォルダ・ファイル名・画素は AI に返さない（結果は、保存したか・形式・内容・範囲・枚数・大きさ・患者情報の文字を含むか・画素間隔を書いたか、だけ）。content は screen（画面のまま）・pixels（原寸）・values（数値）、range は current（表示中の 1 枚）・series（シリーズ全体）、format は png・jpeg・tiff。初期値を指定しても、利用者が窓で変えることがあり、選べない指定（合成表示など）は 1 枚・画面のままに落ちる（実際に使った値を結果で確かめる）。roi・text・orient・colorbar・crop は窓の初期のチェック。**text=true（四隅の文字）にすると患者名・ID などが画素に残り、匿名化ではない**（結果の containsPatientText で確かめる）。パス・ファイル名・品質・倍率は指定できない。書き出した画像は取り戻せない。2D ビューアが開いていなければ no-viewer、書き出しの窓が既に開いていれば busy。",
+      "2D ビューアの、利用者が今選んでいるタイルの画像を、PNG・JPEG・TIFF・DICOM として**利用者のフォルダへ書き出す**窓を開くよう依頼する（元の画像は変えない）。アプリが書き出しの窓を前に出し、依頼元の名前と初期の選び方（内容・範囲・形式など）を見せる。利用者が内容を確かめ、保存先を選んで保存したときだけ書き出す（閉じるか、120 秒操作されなければ declined）。保存先のフォルダ・ファイル名・画素は AI に返さない（結果は、保存したか・形式・内容・範囲・枚数・大きさ・患者情報の文字を含むか・画素間隔を書いたか、だけ）。content は screen（画面のまま）・pixels（原寸）・values（数値）、range は current（表示中の 1 枚）・series（シリーズ全体）、format は png・jpeg・tiff・dicom。**dicom は元の DICOM ファイル（画素・UID・患者名・患者 ID を含むヘッダのまま）を書き出し、匿名化ではない**（同じ DB へ取り込み直すと元の画像を上書きする。結果の containsPatientHeader で確かめる）。dicomDisplay は dicom のときの表示状態で、tags（既定。窓幅・窓位と反転だけをタグに記録）か keep（元のファイルのまま）。dicom では content・roi・text・orient・colorbar・crop は使われず、結果の content は null、width・height は 0（大きさは返さない）。SUV 校正済み PET・カラー・窓が取れない画像は tags を選べず keep に落ちる。合成表示・Web 版では dicom を選べず PNG に落ちる。初期値を指定しても、利用者が窓で変えることがあり、選べない指定（合成表示など）は 1 枚・画面のままに落ちる（実際に使った値を結果で確かめる）。roi・text・orient・colorbar・crop は窓の初期のチェック。**text=true（四隅の文字）にすると患者名・ID などが画素に残り、匿名化ではない**（結果の containsPatientText で確かめる）。パス・ファイル名・品質・倍率は指定できない。書き出した画像は取り戻せない。2D ビューアが開いていなければ no-viewer、書き出しの窓が既に開いていれば busy。",
     inputSchema: obj({
       content: oneOf("書き出す内容（screen 画面のまま／pixels 原寸／values 数値）", ["screen", "pixels", "values"]),
       range: oneOf("範囲（current 表示中の 1 枚／series シリーズ全体）", ["current", "series"]),
-      format: oneOf("形式", ["png", "jpeg", "tiff"]),
+      format: oneOf("形式（dicom は元の DICOM ファイル。患者情報を含み、匿名化ではない）", ["png", "jpeg", "tiff", "dicom"]),
+      dicomDisplay: oneOf("format が dicom のときの表示状態（tags 窓と反転をタグに記録／keep 元のファイルのまま）", ["tags", "keep"]),
       roi: { type: "boolean", description: "ROI・計測を含める（窓の初期のチェック）" },
       text: { type: "boolean", description: "四隅の文字を含める（患者情報が画素に残る）" },
       orient: { type: "boolean", description: "方位文字・スケールバーを含める" },
@@ -1170,7 +1171,7 @@ function projectExportImage(d) {
   const n = (v) => (Number.isInteger(v) && v >= 0 && v <= 1e6 ? v : 0);
   return {
     saved: d?.saved === true,
-    format: oneOf(d?.format, ["png", "jpeg", "tiff"]),
+    format: oneOf(d?.format, ["png", "jpeg", "tiff", "dicom"]),
     content: oneOf(d?.content, ["screen", "pixels", "values"]),
     range: oneOf(d?.range, ["current", "series"]),
     count: n(d?.count),
@@ -1178,6 +1179,8 @@ function projectExportImage(d) {
     height: n(d?.height),
     containsPatientText: d?.containsPatientText === true,
     pixelSpacingWritten: d?.pixelSpacingWritten === true,
+    containsPatientHeader: d?.containsPatientHeader === true,
+    dicomDisplay: oneOf(d?.dicomDisplay, ["tags", "keep"]),
   };
 }
 

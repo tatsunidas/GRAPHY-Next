@@ -7,7 +7,7 @@
 // - 1 枚でも失敗したら、または中止されたら、sink.abort() で書いた分を全部消す（欠けた出力を渡さない）。
 // DOM は使わない（符号化の codec と読み出しは引数で受ける。試験では偽物に差し替える）。
 import {
-  buildExportBytes, domRasterCodec, exportFileName, type ExportBlock, type ExportContent, type ExportFormat, type ExportSelection,
+  buildExportBytes, domRasterCodec, exportFileName, type DicomBlock, type ExportBlock, type ExportContent, type ExportFormat, type ExportSelection,
   type PixelSource, type RasterCodec,
 } from "./imageExport";
 import { autoWindow } from "./xaFrameExport";
@@ -87,7 +87,7 @@ export async function runSeriesExport(a: SeriesExportArgs): Promise<SeriesExport
   const selection: ExportSelection = {
     content: a.content, format, quality: a.quality,
     scale: a.content === "values" ? 1 : a.scale,
-    include: { roi: false, text: false, orient: false, colorbar: false }, crop: false,
+    include: { roi: false, text: false, orient: false, colorbar: false }, crop: false, dicomDisplay: "keep",
   };
   const safeAbort = async () => { try { await a.sink.abort(); } catch { /* 消せなかった分は呼び出し側が出力先の表示で伝える */ } };
 
@@ -157,6 +157,59 @@ export function createFolderSink(bridge: FolderBridge, token: string): SeriesSin
   };
 }
 
+/** imageId の並びから SOP を重複なく（先に出た順に）取る。XA の多フレームは同じ SOP が並ぶので 1 件になる。`missing` は SOP を取れなかった imageId の数。 */
+export function uniqueSopIds(ids: readonly string[], sopOf: (id: string) => string | null): { sops: string[]; missing: number } {
+  const seen = new Set<string>();
+  const sops: string[] = [];
+  let missing = 0;
+  for (const id of ids) {
+    const sop = sopOf(id);
+    if (!sop) { missing++; continue; }
+    if (!seen.has(sop)) { seen.add(sop); sops.push(sop); }
+  }
+  return { sops, missing };
+}
+
+export interface DicomSeriesExportArgs {
+  /** 重複のない SOP（{@link uniqueSopIds}）。 */
+  sops: readonly string[];
+  /** sops と同じ長さ。 */
+  instanceNumbers?: readonly (number | null | undefined)[];
+  /** 開始時に 1 度だけ決めた表示状態（null＝元のまま）。全枚で同じ値を渡す。 */
+  display: { windowCenter: number; windowWidth: number; invert: boolean } | null;
+  meta: { modality?: string | null; seriesNumber?: number | null };
+  fetchDicom: (sop: string, display: DicomSeriesExportArgs["display"]) => Promise<Uint8Array>;
+  isCancelled: () => boolean;
+  onProgress?: (done: number, total: number) => void;
+  sink: SeriesSink;
+}
+
+/** DICOM を 1 件ずつ backend から取り、sink に渡す。失敗・中止は段 2 と同じく sink.abort() で全部消す。 */
+export async function runDicomSeriesExport(a: DicomSeriesExportArgs): Promise<{ status: "done"; written: number } | { status: "cancelled" }> {
+  const total = a.sops.length;
+  const names = seriesFileNames({ count: total, instanceNumbers: a.instanceNumbers, meta: a.meta, format: "dicom" });
+  const safeAbort = async () => { try { await a.sink.abort(); } catch { /* 消せなかった分は呼び出し側が出力先の表示で伝える */ } };
+  let done = 0;
+  a.onProgress?.(0, total);
+  try {
+    for (let i = 0; i < total; i++) {
+      if (a.isCancelled()) { await safeAbort(); return { status: "cancelled" }; }
+      await yieldEvery(i);
+      const bytes = await a.fetchDicom(a.sops[i], a.display);
+      if (a.isCancelled()) { await safeAbort(); return { status: "cancelled" }; }
+      await a.sink.write(names[i], bytes);
+      done++;
+      a.onProgress?.(done, total);
+    }
+    await a.sink.commit();
+    return { status: "done", written: done };
+  } catch (e) {
+    await safeAbort();
+    if (e instanceof SeriesExportError) throw e;
+    throw new SeriesExportError(e instanceof Error ? e.message : String(e), done);
+  }
+}
+
 /** web の ZIP（4GB・65,535 件・1GiB の上限）。 */
 export const ZIP_MAX_ENTRIES = 65_535;
 export const ZIP_MAX_BYTES = 0xffff_ffff;
@@ -213,6 +266,8 @@ export interface SeriesCaps {
   count: number;
   /** 合成表示・カラーなど、元の格子で全枚を読めない理由。 */
   blocked: ExportBlock | null;
+  /** DICOM で全枚を出せない理由（合成表示が混じる、など）。 */
+  dicomBlocked?: DicomBlock | null;
 }
 
 /**
@@ -229,9 +284,12 @@ export function resolveSeriesRange(a: {
   /** いま表示中の画像の大きさ（見積もりに使う）。まだ読めていなければ null。 */
   dims: { width: number; height: number } | null;
   scale: number;
-}): { range: SeriesRange; structural: "screen" | "crop" | ExportBlock | null; sizeBlocked: SeriesBlockReason | null; estimate: ReturnType<typeof estimateSeriesExport> | null } {
+  /** DICOM のときは、画素を読まないので画面のまま・切り出し・カラーの制約を受けない。 */
+  format?: ExportFormat;
+}): { range: SeriesRange; structural: "screen" | "crop" | ExportBlock | DicomBlock | null; sizeBlocked: SeriesBlockReason | null; estimate: ReturnType<typeof estimateSeriesExport> | null } {
   if (!a.series) return { range: "current", structural: null, sizeBlocked: null, estimate: null };
-  const structural = a.content === "screen" ? "screen" : a.crop ? "crop" : a.series.blocked;
+  const structural = a.format === "dicom" ? a.series.dicomBlocked ?? null
+    : a.content === "screen" ? "screen" : a.crop ? "crop" : a.series.blocked;
   const range: SeriesRange = structural ? "current" : a.range;
   let estimate: ReturnType<typeof estimateSeriesExport> | null = null;
   let sizeBlocked: SeriesBlockReason | null = null;

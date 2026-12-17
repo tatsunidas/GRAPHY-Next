@@ -20,7 +20,7 @@ function prepare(cmd) {
   return { cmd: { kind: "exportImage", client: ASSISTANT_CLIENT, params: { ...p } } };
 }
 
-/** 中継の結果 → レンダラへ返す形。成功は固定 9 項目だけ。 */
+/** 中継の結果 → レンダラへ返す形。成功は固定 11 項目だけ。 */
 function project(res) {
   if (!res || res.ok !== true) {
     const e = res && typeof res.error === "string" ? res.error : "";

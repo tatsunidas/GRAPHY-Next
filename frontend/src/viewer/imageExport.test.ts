@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  DEFAULT_SELECTION, JPEG_QUALITY_DEFAULT, bakePixels, buildExportBytes, exportFileName, nativePixelSpacing, resolveSelection, scaleNearest,
+  DEFAULT_SELECTION, JPEG_QUALITY_DEFAULT, bakePixels, buildExportBytes, exportExtension, exportFileName, exportMime, isSyntheticImageId, isUsableWindow, nativePixelSpacing, resolveSelection, scaleNearest,
   type ExportCaps, type PixelSource, type RasterCodec,
 } from "./imageExport";
 import { readTiff } from "./tiffTestReader";
@@ -88,7 +88,7 @@ describe("resolveSelection（無効にする規則）", () => {
   it("数値のまま: float32 TIFF だけ・倍率 1・要素と切り出しは無し", () => {
     const r = resolveSelection({ ...DEFAULT_SELECTION, content: "values", format: "jpeg", scale: 3, crop: true }, caps);
     expect(r.selection).toMatchObject({ content: "values", format: "tiff", scale: 1, crop: false, include: { roi: false, text: false, orient: false, colorbar: false } });
-    expect(r.disabled.format).toEqual({ png: true, jpeg: true, tiff: false });
+    expect(r.disabled.format).toEqual({ png: true, jpeg: true, tiff: false, dicom: false });
     expect(r.disabled.scale).toBe(true);
   });
   it("原寸: 倍率は選べる（上限 4）。要素と切り出しは無し", () => {
@@ -118,6 +118,56 @@ describe("resolveSelection（無効にする規則）", () => {
     expect(r.disabled.quality).toBe(false);
     expect(r.selection.quality).toBe(100);
     expect(resolveSelection({ ...DEFAULT_SELECTION, quality: NaN }, caps).selection.quality).toBe(90);
+  });
+});
+
+describe("DICOM（形式・表示状態・無効にする規則）", () => {
+  const dicom = { ...DEFAULT_SELECTION, format: "dicom" as const };
+  it("拡張子 dcm・MIME application/dicom・ファイル名は患者情報なし", () => {
+    expect(exportExtension("dicom")).toBe("dcm");
+    expect(exportMime("dicom")).toBe("application/dicom");
+    expect(exportFileName({ modality: "CT", seriesNumber: 3, instanceNumber: 7, format: "dicom" })).toBe("GRAPHY_CT_S3_I0007.dcm");
+  });
+  it("既定の表示状態は tags。DICOM を選ぶと内容・要素・倍率・品質・切り出しは使わない", () => {
+    expect(DEFAULT_SELECTION.dicomDisplay).toBe("tags");
+    const r = resolveSelection({ ...dicom, content: "pixels", scale: 3, crop: true, include: { roi: true, text: true, orient: true, colorbar: true } }, caps);
+    expect(r.dicom).toBe(true);
+    expect(r.selection).toMatchObject({ format: "dicom", dicomDisplay: "tags", scale: 1, crop: false, include: { roi: false, text: false, orient: false, colorbar: false } });
+    expect(r.disabled.quality && r.disabled.scale && r.disabled.crop).toBe(true);
+    expect(r.disabled.dicomDisplay).toEqual({ tags: false, keep: false });
+  });
+  it("SUV 校正済み PET・カラー・窓なしは tags だけ無効で keep に落ちる（keep は選べる）", () => {
+    for (const b of ["suv", "color", "window"] as const) {
+      const r = resolveSelection(dicom, { ...caps, dicomTagsBlocked: b });
+      expect(r.selection.dicomDisplay).toBe("keep");
+      expect(r.disabled.dicomDisplay).toEqual({ tags: true, keep: false });
+      expect(r.dicomTagsBlock).toBe(b);
+      expect(r.disabled.format.dicom).toBe(false);
+    }
+    expect(resolveSelection({ ...dicom, dicomDisplay: "keep" }, caps).selection.dicomDisplay).toBe("keep");
+  });
+  it("合成・web などでは DICOM 自体を選べず、PNG に戻る", () => {
+    for (const b of ["synthetic", "video", "virtual", "web", "unreadable"] as const) {
+      const r = resolveSelection(dicom, { ...caps, dicomBlocked: b });
+      expect(r.dicom).toBe(false);
+      expect(r.selection.format).toBe("png");
+      expect(r.disabled.format.dicom).toBe(true);
+      expect(r.dicomBlock).toBe(b);
+    }
+  });
+  it("数値のままを選んでいても、DICOM を選べば DICOM が優先される", () => {
+    expect(resolveSelection({ ...dicom, content: "values" }, caps).selection.format).toBe("dicom");
+  });
+  it("合成 imageId の判定と、窓が使える条件（幅>0・有限）", () => {
+    expect(isSyntheticImageId("graphy-thickslab:abc")).toBe(true);
+    expect(isSyntheticImageId("graphy-dsa:1")).toBe(true);
+    expect(isSyntheticImageId("graphy-plugin-volume:x")).toBe(true);
+    expect(isSyntheticImageId("wadouri:http://127.0.0.1/api/instances/1/file")).toBe(false);
+    expect(isUsableWindow({ windowCenter: 40, windowWidth: 400 })).toBe(true);
+    for (const w of [{ windowCenter: 40, windowWidth: 0 }, { windowCenter: 40, windowWidth: -1 }, { windowCenter: NaN, windowWidth: 5 }, { windowCenter: 1, windowWidth: Infinity }, null]) expect(isUsableWindow(w)).toBe(false);
+  });
+  it("【負例】buildExportBytes は DICOM を作らない（backend の仕事）", async () => {
+    await expect(buildExportBytes({ selection: dicom, screenUrl: "data:image/png;base64,AA==", screenPixelSpacing: null, source: null })).rejects.toThrow(/backend/);
   });
 });
 

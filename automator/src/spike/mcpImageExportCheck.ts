@@ -6,6 +6,7 @@
  *  - ［キャンセル］で declined ／窓が開いている間の 2 回目は busy ／未知の引数は unknown-arg・型違いは bad-arg で、どちらも窓を開かずに拒否
  *  - 原寸 PNG の 1 枚: 結果の width・height が読み戻した画像と一致。結果の文字にパス・ファイル名・患者名・ID が 0 件
  *    （先に患者名が画面の文字として実在すること、検出器が正例で反応することを確かめる）
+ *  - DICOM（tags）の 1 枚: 結果の固定項目 11 つ・containsPatientHeader=true・dicomDisplay=tags、結果の文字に患者名・パス 0 件
  *  - 数値・シリーズ（float32 TIFF）: 結果の count が出力フォルダの枚数と一致
  *  - mcp-audit.jsonl・assistant-journal.jsonl に、出力パス・患者名が 0 件（先に記録の実在を確かめる）
  *  - 窓（依頼元の行）の撮影（GRAPHY_SHOTS_DIR、既定は .results/mcp-image-export/shots）
@@ -81,8 +82,8 @@ function fixtureDir(): string | null {
   return cands.find((c) => c && fs.existsSync(c) && fs.readdirSync(c).some((f) => f.endsWith(".dcm"))) ?? null;
 }
 
-const RESULT_KEYS = ["saved", "format", "content", "range", "count", "width", "height", "containsPatientText", "pixelSpacingWritten"].sort();
-type Res = { saved: boolean; format: string; content: string; range: string; count: number; width: number; height: number; containsPatientText: boolean; pixelSpacingWritten: boolean };
+const RESULT_KEYS = ["saved", "format", "content", "range", "count", "width", "height", "containsPatientText", "pixelSpacingWritten", "containsPatientHeader", "dicomDisplay"].sort();
+type Res = { saved: boolean; format: string; content: string; range: string; count: number; width: number; height: number; containsPatientText: boolean; pixelSpacingWritten: boolean; containsPatientHeader: boolean; dicomDisplay: "tags" | "keep" | null };
 
 async function main(): Promise<void> {
   fs.rmSync(OUT, { recursive: true, force: true });
@@ -157,8 +158,9 @@ async function main(): Promise<void> {
     prefs({ transfer: false, edit: true });
     check(!(await names()).includes(TOOL), "allowViewerEdit だけでも出ない（負例）");
     prefs({ transfer: true, edit: false });
-    const on = (await names()).includes(TOOL);
-    check(on, "allowDbTransfer をオンにすると出る");
+    const nm1 = await names();
+    const on = nm1.includes(TOOL);
+    check(on, "allowDbTransfer をオンにすると出る", nm1);
     if (!on) {
       notReached("[2]〜[5] の実アプリ検査", `${TOOL} がまだ一覧に出ない（desktop・renderer の実装待ち）`);
       return;
@@ -202,12 +204,13 @@ async function main(): Promise<void> {
     }
     const j1 = r1.json as Res | null;
     check(!r1.isError && j1?.saved === true && j1.format === "png" && j1.content === "pixels" && j1.range === "current" && j1.count === 1, "結果が返る（saved・png・原寸・1 枚・count=1）", r1.text);
-    check(!!j1 && JSON.stringify(Object.keys(j1).sort()) === JSON.stringify(RESULT_KEYS), "結果の項目は固定の 9 つだけ", j1 && Object.keys(j1));
+    check(!!j1 && JSON.stringify(Object.keys(j1).sort()) === JSON.stringify(RESULT_KEYS), "結果の項目は固定の 11 つだけ", j1 && Object.keys(j1));
     check(fs.existsSync(file1), "指定の場所にファイルができる");
     if (fs.existsSync(file1) && j1) {
       const info = pyRun<{ size: number[]; format: string }>("info", { file: file1 });
       check(info.format === "PNG" && info.size[0] === j1.width && info.size[1] === j1.height, "結果の width・height が読み戻した画像と一致", { result: [j1.width, j1.height], file: info.size });
       check(j1.containsPatientText === false && j1.pixelSpacingWritten === false, "text:false → containsPatientText=false、PNG は pixelSpacingWritten=false", j1);
+      check(j1.containsPatientHeader === false && j1.dicomDisplay === null, "PNG は containsPatientHeader=false・dicomDisplay=null", j1);
     }
     const hit1 = leaks(r1.text);
     check(hit1.length === 0 && !r1.text.includes(OUT) && !r1.text.includes("single-secret-out"), "結果の文字にパス・ファイル名・患者名・ID が 0 件", hit1);
@@ -242,6 +245,34 @@ async function main(): Promise<void> {
       }
     }
     check(leaks(r2.text).length === 0 && !r2.text.includes(OUT) && !(kids[0] && r2.text.includes(kids[0])), "シリーズの結果にもパス・フォルダ名・患者名・ID が 0 件", leaks(r2.text));
+
+    console.log("\n[4b] DICOM（tags）の 1 枚を保存。containsPatientHeader=true・dicomDisplay=tags。結果の文字に患者名・パスが 0 件");
+    const fileD = path.join(OUT, "single-secret-out.dcm");
+    const oneD = call({ range: "current", format: "dicom", dicomDisplay: "tags" });
+    await ready();
+    check(await dlg("format-dicom").isChecked().catch(() => false), "形式: DICOM が選ばれている（image-export-format-dicom）");
+    await v.screenshot({ path: path.join(SHOTS, "03-dicom-dialog.png") });
+    await pinSave(fileD);
+    await dlg("save").click();
+    const rD = await oneD;
+    await dlg("dialog").waitFor({ state: "detached", timeout: 30_000 }).catch(() => undefined);
+    let lastD = -1;
+    for (let i = 0; i < 40; i++) {
+      const s = fs.existsSync(fileD) ? fs.statSync(fileD).size : 0;
+      if (s > 0 && s === lastD) break;
+      lastD = s;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    const jD = rD.json as Res | null;
+    check(!rD.isError && jD?.saved === true && jD.format === "dicom" && jD.range === "current" && jD.count === 1, "結果が返る（saved・dicom・1 枚・count=1）", rD.text);
+    check(!!jD && JSON.stringify(Object.keys(jD).sort()) === JSON.stringify(RESULT_KEYS), "DICOM でも結果の項目は固定の 11 つだけ", jD && Object.keys(jD));
+    check(jD?.containsPatientHeader === true && jD.dicomDisplay === "tags", "containsPatientHeader=true・dicomDisplay=tags", jD);
+    check(fs.existsSync(fileD) && fs.readFileSync(fileD).subarray(128, 132).toString("latin1") === "DICM", "出力は DICOM（DICM 識別）");
+    const hitD = leaks(rD.text);
+    check(hitD.length === 0 && !rD.text.includes(OUT) && !rD.text.includes("single-secret-out"), "DICOM の結果の文字にパス・ファイル名・患者名・ID が 0 件", hitD);
+    // 正例: 出力ファイル自体のバイト列には患者名が入っている（containsPatientHeader=true の根拠）
+    const bytesD = fs.existsSync(fileD) ? fs.readFileSync(fileD) : Buffer.alloc(0);
+    check(needles.some((n) => bytesD.includes(Buffer.from(n))), "（正例）出力のバイト列には患者名・ID がある（結果の固定項目で正直に申告している根拠）");
 
     console.log("\n[5] 監査・履歴に出力パス・患者名が 0 件");
     const read = (f: string) => (fs.existsSync(path.join(userData, f)) ? fs.readFileSync(path.join(userData, f), "utf8") : null);

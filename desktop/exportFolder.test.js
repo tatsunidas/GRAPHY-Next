@@ -44,10 +44,11 @@ test("write: 不正な名前を拒否（.. 区切り 絶対パス 空 長すぎ 
   const root = tmp();
   const m = ef.create();
   const { token, displayPath } = m.begin({ parentDir: root, baseName: B, owner: 1 });
-  const bad = ["", "..", "../a.png", "a/b.png", "a\\b.png", "/etc/x.png", "C:\\x.png", "a.PNG", "a.txt", "a.png.exe", "a", ".png", "a b.png", "a.png ", "a\0.png", "x".repeat(81) + ".png", "a.jpeg"];
+  const bad = ["", "..", "../a.png", "a/b.png", "a\\b.png", "/etc/x.png", "C:\\x.png", "a.PNG", "a.DCM", "a.dicom", "a.dcm.exe", "a.txt", "a.png.exe", "a", ".png", "a b.png", "a.png ", "a\0.png", "x".repeat(81) + ".png", "a.jpeg"];
   for (const name of bad) assert.deepStrictEqual(m.write({ token, name, bytes: bytes() }), { ok: false, reason: "invalid-name" }, JSON.stringify(name));
   assert.deepStrictEqual(fs.readdirSync(displayPath), []);
   assert.deepStrictEqual(m.write({ token, name: "x".repeat(80) + ".tif", bytes: bytes() }), { ok: true });
+  assert.deepStrictEqual(m.write({ token, name: "GRAPHY_CT_S3_I0007.dcm", bytes: bytes() }), { ok: true });
 });
 
 test("write: 未知・非文字列トークンを拒否", () => {

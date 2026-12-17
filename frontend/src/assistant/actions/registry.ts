@@ -304,19 +304,21 @@ export const EXPORT_IMAGE_TOOL = "export_view_image";
 const EXPORT_ENUMS = {
   content: ["screen", "pixels", "values"],
   range: ["current", "series"],
-  format: ["png", "jpeg", "tiff"],
+  format: ["png", "jpeg", "tiff", "dicom"],
+  dicomDisplay: ["tags", "keep"],
 } as const;
 const EXPORT_BOOLS = ["roi", "text", "orient", "colorbar", "crop"] as const;
 const EXPORT_IMAGE_DEF: ToolDef = {
   name: EXPORT_IMAGE_TOOL,
   description:
-    "Ask the app to open the image-export window of the 2D viewer for the tile the user selected (PNG/JPEG/TIFF). Nothing is written by this call: the window comes to the front showing 'AI Assistant' as the requester, and the file is written only if the user chooses a folder and presses Save (it is declined if closed or untouched for 120 seconds). The result only says whether it was saved and its format/content/range/count/size and whether patient text was included; it never contains the file location or pixels. content: screen (as displayed), pixels (original size), values (numbers). range: current (this image) or series. The values you give are only the window's initial choices; the user may change them. text=true puts corner text (patient name, ID) into the pixels and is NOT anonymization. Do not call it unless the user asked to export an image.",
+    "Ask the app to open the image-export window of the 2D viewer for the tile the user selected (PNG/JPEG/TIFF/DICOM). Nothing is written by this call: the window comes to the front showing 'AI Assistant' as the requester, and the file is written only if the user chooses a folder and presses Save (it is declined if closed or untouched for 120 seconds). The result only says whether it was saved and its format/content/range/count/size and whether patient text or a DICOM header (patient name, ID) was included; it never contains the file location or pixels. content: screen (as displayed), pixels (original size), values (numbers). range: current (this image) or series. format dicom writes the original DICOM file(s) with only the display tags changed (dicomDisplay: tags records the window and invert in the tags, keep leaves the file untouched); content is ignored for dicom. The values you give are only the window's initial choices; the user may change them. text=true puts corner text (patient name, ID) into the pixels and is NOT anonymization. Do not call it unless the user asked to export an image.",
   parameters: {
     type: "object",
     properties: {
       content: { type: "string", enum: [...EXPORT_ENUMS.content], description: "screen, pixels or values." },
       range: { type: "string", enum: [...EXPORT_ENUMS.range], description: "current or series." },
-      format: { type: "string", enum: [...EXPORT_ENUMS.format], description: "png, jpeg or tiff." },
+      format: { type: "string", enum: [...EXPORT_ENUMS.format], description: "png, jpeg, tiff or dicom." },
+      dicomDisplay: { type: "string", enum: [...EXPORT_ENUMS.dicomDisplay], description: "For format dicom: tags (record the window/invert in the tags) or keep (original file unchanged)." },
       roi: { type: "boolean", description: "Include ROIs and measurements." },
       text: { type: "boolean", description: "Include corner text (may contain patient identifiers)." },
       orient: { type: "boolean", description: "Include orientation letters and scale bar." },
@@ -345,7 +347,7 @@ export function validateExportImage(args: unknown): { ok: true; params: Record<s
   return { ok: true, params: out };
 }
 
-/** モデルへ返す書き出し結果。固定 9 項目だけを取り直す（余計な項目・場所は通さない）。 */
+/** モデルへ返す書き出し結果。固定 11 項目だけを取り直す（余計な項目・場所は通さない）。 */
 export function exportImageResultText(r: ActionResult): string {
   if (!r.ok) return JSON.stringify({ ok: false, error: r.error });
   const d = (r.exported ?? {}) as Record<string, unknown>;
@@ -362,6 +364,8 @@ export function exportImageResultText(r: ActionResult): string {
     height: n(d.height),
     containsPatientText: d.containsPatientText === true,
     pixelSpacingWritten: d.pixelSpacingWritten === true,
+    containsPatientHeader: d.containsPatientHeader === true,
+    dicomDisplay: oneOf(d.dicomDisplay, EXPORT_ENUMS.dicomDisplay),
   });
 }
 
@@ -650,7 +654,7 @@ export type ActionResult =
       inverse?: InverseStep[];
       state?: Record<string, unknown>;
       measurements?: Record<string, unknown>;
-      /** 画像書き出しの結果（main が固定 9 項目に射影したもの）。 */
+      /** 画像書き出しの結果（main が固定 11 項目に射影したもの）。 */
       exported?: Record<string, unknown>;
       painted?: Record<string, unknown>;
       points?: Record<string, unknown>;

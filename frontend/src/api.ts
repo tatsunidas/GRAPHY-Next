@@ -472,6 +472,25 @@ export const encodeFramesMp4 = async (zip: Uint8Array, fps: number): Promise<Uin
   return new Uint8Array(await res.arrayBuffer());
 };
 
+/**
+ * 見ている 1 枚の DICOM を、表示のタグだけ書き換えて取り出す（standalone のみ。画素・UID・患者は元のまま）。
+ * `display` が null なら元のファイルをそのまま返す。失敗は HttpError（本文の error 符号: bad-display・not-found・unsupported）。
+ */
+export const fetchViewDicom = async (req: {
+  studyUid: string;
+  seriesUid: string;
+  sopUid: string;
+  display: { windowCenter: number; windowWidth: number; invert: boolean } | null;
+}): Promise<Uint8Array> => {
+  const res = await fetch(`${apiBase()}/api/export/view-dicom`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) throw new HttpError(await extractErrorMessage(res), res.status);
+  return new Uint8Array(await res.arrayBuffer());
+};
+
 /** 保管庫の GSPS を読む（他社が書いた表示状態の適用。§14.1）。 */
 export const fetchXaPresentationState = (sopUid: string) =>
   httpGet<XaPresentationState>(`/api/angio/presentation-state/${encodeURIComponent(sopUid)}`);
