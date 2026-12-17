@@ -4,6 +4,8 @@
  */
 package com.vis.graphynext.dicom.angio;
 
+import com.vis.graphynext.nondicom.FfmpegLocator;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -114,5 +116,21 @@ class AngioMp4ServiceTest {
         // 29.97fps や 14.985fps は実在する（FrameTime から出す）。整数へ丸めると尺がずれる。
         assertEquals("15", AngioMp4Service.trimNumber(15.0));
         assertEquals("29.970", AngioMp4Service.trimNumber(29.97));
+    }
+
+    @Test
+    void ffmpegを起動できないときは環境の問題として扱う() throws IOException {
+        // PATH 任せの名前（存在確認の対象外）で、実在しない実行ファイル → 起動に失敗する。500 でなく FfmpegUnavailable（422）。
+        AngioMp4Service svc = new AngioMp4Service(new FfmpegLocator("ffmpeg-no-such-binary-xyz", ""));
+        assertThrows(AngioMp4Service.FfmpegUnavailableException.class, () -> svc.encode(zipOf("a-0001.png"), 10));
+    }
+
+    @Test
+    void ffmpegが走って失敗したときは環境の問題にしない() throws IOException {
+        java.io.File bin = new java.io.File("/bin/false");
+        Assumptions.assumeTrue(bin.canExecute());
+        AngioMp4Service svc = new AngioMp4Service(new FfmpegLocator(bin.getPath(), ""));
+        IOException e = assertThrows(IOException.class, () -> svc.encode(zipOf("a-0001.png"), 10));
+        assertFalse(e instanceof AngioMp4Service.FfmpegUnavailableException, e.getMessage());
     }
 }

@@ -3,7 +3,6 @@
  * Author: Tatsuaki Kobayashi
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { emitToast } from "../viewer/toast";
 import { exportPhaseMovie } from "./phaseMovieExport";
 import { isLate } from "./playbackMeter";
 import { useI18n } from "../i18n/i18n";
@@ -40,6 +39,13 @@ export function Viewer3DPhaseBar({ director, sources, defaultFps, movie, registr
   const [pending, setPending] = useState<{ index: number; blockers: PhaseBlockers } | null>(null);
   const [fail, setFail] = useState<PhaseFailure | null>(null);
   const [rec, setRec] = useState<{ done: number; total: number } | null>(null);
+  // 動画書き出しの結果。3D の窓にはトーストの表示先が無いので、バー内に出す。成功は自動で消え、失敗は閉じるまで残す。
+  const [exportMsg, setExportMsg] = useState<{ kind: "done" | "needs-ffmpeg" | "failed" } | null>(null);
+  useEffect(() => {
+    if (exportMsg?.kind !== "done") return;
+    const id = window.setTimeout(() => setExportMsg(null), 4000);
+    return () => window.clearTimeout(id);
+  }, [exportMsg]);
   const abortRef = useRef<AbortController | null>(null);
   // 画素から作った物（面・ROI・中心線など）の増減は director には通知されないので、押せるかどうかを時々読み直す。
   const [, setTick] = useState(0);
@@ -57,6 +63,7 @@ export function Viewer3DPhaseBar({ director, sources, defaultFps, movie, registr
     abortRef.current = ac;
     setFail(null);
     setPending(null);
+    setExportMsg(null);
     setRec({ done: 0, total: director.getState().count });
     const r = await exportPhaseMovie({
       director,
@@ -69,9 +76,9 @@ export function Viewer3DPhaseBar({ director, sources, defaultFps, movie, registr
     });
     abortRef.current = null;
     setRec(null);
-    if (r.ok) emitToast(t("viewer3d.phase.export.done"));
-    else if (r.reason === "needs-ffmpeg") emitToast(t("viewer3d.phase.export.needsFfmpeg"));
-    else if (r.reason !== "canceled") emitToast(t("viewer3d.phase.export.failed"));
+    if (r.ok) setExportMsg({ kind: "done" });
+    else if (r.reason === "needs-ffmpeg") setExportMsg({ kind: "needs-ffmpeg" });
+    else if (r.reason !== "canceled") setExportMsg({ kind: "failed" });
   };
   const exportBlock = !movie ? null : movie.block ?? (director.blockersTotal() > 0 ? t("viewer3d.phase.export.derived") : null);
 
@@ -204,6 +211,12 @@ export function Viewer3DPhaseBar({ director, sources, defaultFps, movie, registr
       {fail && (
         <span data-testid="viewer3d-phase-fail" style={{ color: "#ff9a8a" }}>
           {fail.reason === "grid-mismatch" ? t("viewer3d.phase.fail.grid-mismatch", { diff: fail.diff.join("・") }) : t("viewer3d.phase.fail.failed")}
+        </span>
+      )}
+      {exportMsg && (
+        <span data-testid="viewer3d-phase-export-msg" data-kind={exportMsg.kind} style={{ color: exportMsg.kind === "done" ? "#8fd19e" : "#ff9a8a" }}>
+          {t(exportMsg.kind === "done" ? "viewer3d.phase.export.done" : exportMsg.kind === "needs-ffmpeg" ? "viewer3d.phase.export.needsFfmpeg" : "viewer3d.phase.export.failed")}
+          <button data-testid="viewer3d-phase-export-msg-close" title={t("common.close")} aria-label={t("common.close")} onClick={() => setExportMsg(null)} style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", marginLeft: 6 }}>×</button>
         </span>
       )}
       {pending && (
