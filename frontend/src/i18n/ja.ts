@@ -4429,6 +4429,8 @@ export const ja: Record<string, string> = {
   "imgExport.series.toZip": "ZIP を 1 つダウンロードします",
   "imgExport.series.abort": "中止",
   "imgExport.series.aborted": "中止しました。書きかけの出力は残していません。",
+  "imgExport.autoNote.toPixels": "シリーズ全体は原寸か数値のままで書き出します。内容を原寸に切り替えました。",
+  "imgExport.autoNote.toCurrent": "画面のままは 1 枚だけです。範囲を 1 枚に戻しました。",
   "imgExport.series.done": "{{n}} 枚を書き出しました。",
   "imgExport.series.doneAt": "{{n}} 枚を書き出しました: {{path}}",
   "imgExport.dicom.display": "表示状態",

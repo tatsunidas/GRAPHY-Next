@@ -74,13 +74,18 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
     const ai = request?.init;
     const inc = { ...DEFAULT_SELECTION.include, ...(initial?.include ?? {}) };
     for (const k of ["roi", "text", "orient", "colorbar"] as const) if (ai?.[k] !== undefined) inc[k] = ai[k]!;
-    return {
+    const base: ExportSelection = {
       ...DEFAULT_SELECTION, ...(initial ?? {}),
       ...(ai?.content ? { content: ai.content } : {}), ...(ai?.format ? { format: ai.format } : {}),
       ...(ai?.dicomDisplay ? { dicomDisplay: ai.dicomDisplay } : {}),
       include: inc, crop: ai?.crop === true,
     };
+    // 画面のままではシリーズ全体を作らないので、依頼が「画面のまま＋シリーズ全体」なら原寸へ寄せる。
+    if (ai?.range === "series" && series && saveSeries && base.content === "screen" && base.format !== "dicom") base.content = "pixels";
+    return base;
   });
+  /** 範囲と内容の自動切り替えの注記（次の操作で消える）。 */
+  const [autoNote, setAutoNote] = useState<"toPixels" | "toCurrent" | null>(null);
   const caps = useMemo(() => ({
     available: snapshot.available, pixelsBlocked: blocks.pixels, valuesBlocked: blocks.values, cropAvailable: cropRect !== null,
     dicomBlocked: blocks.dicom ?? null, dicomTagsBlocked: blocks.dicomTags ?? null,
@@ -180,10 +185,16 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
   }, []);
 
   const fileName = exportFileName({ ...meta, format: sel.format });
-  const rangeR = resolveSeriesRange({
+  const rangeArgs = {
     range: rangeRaw, content: sel.content, crop: sel.crop, series: saveSeries ? series : null, sink, format: sel.format,
     dims: source ? { width: source.width, height: source.height } : null, scale: sel.scale,
-  });
+  };
+  // 書き出しの判定は実際の内容で行う（画面のままのシリーズ全体は始めない）。
+  const rangeR = resolveSeriesRange(rangeArgs);
+  // 画面のままのときの「選べるか」は、選ぶと原寸へ切り替わる前提で、原寸として判定する。
+  const rangeUi = sel.content === "screen" ? resolveSeriesRange({ ...rangeArgs, content: "pixels" }) : rangeR;
+  const screenToPixelsBlock = !isDicom && sel.content === "screen" ? disabled.content.pixels ?? null : null;
+  const seriesDisabled = !!rangeUi.structural || !!screenToPixelsBlock;
   const isSeries = rangeR.range === "series";
   const ready0 = isDicom ? !!readDicom : sel.content === "screen" ? !!screenUrl : !!source && (sel.content !== "values" || source.kind === "gray");
   const ready = ready0 && !rangeR.sizeBlocked;
@@ -252,25 +263,40 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
 
   const rangeRadio = (r: SeriesRange, label: string) => (
     <label style={row}>
-      <input type="radio" name="imgexp-range" checked={rangeR.range === r} disabled={busy || (r === "series" && !!rangeR.structural)}
-        onChange={() => setRangeRaw(r)} data-testid={`image-export-range-${r}`} />
+      <input type="radio" name="imgexp-range" checked={rangeR.range === r} disabled={busy || (r === "series" && seriesDisabled)}
+        onChange={() => pickRange(r)} data-testid={`image-export-range-${r}`} />
       {label}
     </label>
   );
   const seriesReason = !series || !saveSeries ? null
-    : rangeR.structural ? t(`imgExport.series.block.${rangeR.structural}`)
+    : rangeUi.structural ? t(`imgExport.series.block.${rangeUi.structural}`)
+    : screenToPixelsBlock ? t(`imgExport.block.${screenToPixelsBlock}`)
     : rangeR.sizeBlocked ? t(`imgExport.series.block.${rangeR.sizeBlocked}`, { n: series.count, mb: Math.round((rangeR.estimate?.total ?? 0) / 1048576) })
     : null;
   // DICOM から他の形式へ戻すときは、DICOM を選ぶ前の内容・要素・倍率の選択へ戻す（resolve 後の値は DICOM 用に固定されている）。
-  const set = (patch: Partial<ExportSelection>) => setRaw({
-    ...sel,
-    ...(isDicom && patch.format && patch.format !== "dicom" ? { content: raw.content, include: raw.include, crop: raw.crop, scale: raw.scale } : {}),
-    ...patch,
-  });
+  const set = (patch: Partial<ExportSelection>) => {
+    setAutoNote(null);
+    setRaw({
+      ...sel,
+      ...(isDicom && patch.format && patch.format !== "dicom" ? { content: raw.content, include: raw.include, crop: raw.crop, scale: raw.scale } : {}),
+      ...patch,
+    });
+  };
+  // 画面のままでシリーズ全体を選んだら内容を原寸へ、シリーズ全体のまま画面のままを選んだら範囲を 1 枚へ（最後に選んだ方を優先）。
+  const pickRange = (r: SeriesRange) => {
+    setRangeRaw(r);
+    if (r === "series" && sel.content === "screen" && !isDicom) { set({ content: "pixels" }); setAutoNote("toPixels"); }
+    else setAutoNote(null);
+  };
+  const pickContent = (c: ExportContent) => {
+    const toCurrent = c === "screen" && rangeR.range === "series" && !isDicom;
+    set({ content: c });
+    if (toCurrent) { setRangeRaw("current"); setAutoNote("toCurrent"); }
+  };
   const contentRadio = (c: ExportContent, label: string) => (
     <label style={row} title={disabled.content[c] ? t(`imgExport.block.${disabled.content[c]}`) : undefined}>
       <input type="radio" name="imgexp-content" checked={sel.content === c} disabled={busy || !!disabled.content[c]}
-        onChange={() => set({ content: c })} data-testid={`image-export-content-${c}`} />
+        onChange={() => pickContent(c)} data-testid={`image-export-content-${c}`} />
       {label}
       {disabled.content[c] && <span style={note}>（{t(`imgExport.block.${disabled.content[c]}`)}）</span>}
     </label>
@@ -314,7 +340,8 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
             <legend>{t("imgExport.range")}</legend>
             {rangeRadio("current", t("imgExport.range.current"))}
             {rangeRadio("series", t("imgExport.range.series", { n: series.count }))}
-            {seriesReason && <div style={rangeR.sizeBlocked ? errorBox : note} data-testid="image-export-series-blocked">{seriesReason}</div>}
+            {seriesReason && <div style={rangeR.sizeBlocked && !rangeUi.structural ? errorBox : note} data-testid="image-export-series-blocked">{seriesReason}</div>}
+            {autoNote && <div style={note} data-testid="image-export-auto-note">{t(`imgExport.autoNote.${autoNote}`)}</div>}
           </fieldset>
         )}
 
