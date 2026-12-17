@@ -50,9 +50,9 @@ let root: Root;
 let opened: ConcatOpened | null;
 const q = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 const click = async (el: HTMLElement) => { await act(async () => { el.click(); }); };
-async function mount() {
+async function mount(phaseMode = false) {
   await act(async () => {
-    root.render(createElement(I18nProvider, null, createElement(OpenConcatDialog, { mode: "standalone", picks, onOpen: (o) => { opened = o; }, onClose: () => {} })));
+    root.render(createElement(I18nProvider, null, createElement(OpenConcatDialog, { mode: "standalone", picks, phaseMode, onOpen: (o) => { opened = o; }, onClose: () => {} })));
   });
   await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
 }
@@ -101,5 +101,23 @@ describe("OpenConcatDialog（時間方向・煙テスト）", () => {
     expect((q("open-concat-confirm") as HTMLButtonElement).disabled).toBe(true);
     await click(q("open-concat-confirm")!);
     expect(opened).toBeNull();
+  });
+
+  describe("時相モード（3D で時相として開く入口）", () => {
+    it("方向の選択は出さず時間に固定し、文言は「3D で開く（時相）」。取得時刻の順で開く", async () => {
+      await mount(true);
+      expect(q("open-concat-axis")).toBeNull();
+      expect(host.textContent).toContain("時相として 3D で開く");
+      expect(q("open-concat-confirm")!.textContent).toBe("3D で開く（時相）");
+      await click(q("open-concat-confirm")!);
+      expect(opened?.axis).toBe("t");
+      expect(opened?.cells.map((c) => c.series)).toEqual(["sB", "sC", "sA"]);
+    });
+    it("負例: 格子の違うシリーズが混ざると、理由を出して開けない", async () => {
+      badGrid.current = true;
+      await mount(true);
+      expect(q("open-concat-violation-gridMismatch")).not.toBeNull();
+      expect((q("open-concat-confirm") as HTMLButtonElement).disabled).toBe(true);
+    });
   });
 });

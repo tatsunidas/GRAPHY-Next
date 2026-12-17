@@ -155,6 +155,7 @@
 
 - **2D Viewer**{.ui}: 別のウィンドウで、選んだシリーズを開きます。
 - **3D Viewer**{.ui}・**MPR Viewer**{.ui}・**Slicer**{.ui}: それぞれの画面の使い方は [3D ビューア](viewer3d.md)・[MPR / Slicer / Curved MPR](reformat.md) を参照してください。
+  - シリーズ一覧の行頭のチェックを 2 本以上入れて **3D Viewer**{.ui} を開くと、選んだシリーズを時相（4D）として開きます（造影の各相など。詳しくは [3D ビューア](viewer3d.md)）。
 
 ## レポートを PDF にする
 
