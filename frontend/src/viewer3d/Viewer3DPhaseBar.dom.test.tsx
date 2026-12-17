@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n/i18n";
 import { PhaseDirector, type PhaseBlockers } from "./phaseDirector";
 import type { PhaseSource } from "./phaseVolumes";
@@ -131,6 +131,37 @@ describe("Viewer3DPhaseBar", () => {
       expect(h.saved.length).toBe(0);
       expect(dir.getState().index).toBe(0);
       expect(q("viewer3d-phase-export-progress")).toBeNull();
+    });
+    const exportAndWait = async () => {
+      await act(async () => q("viewer3d-phase-export")!.click());
+      await flush();
+      await flush();
+    };
+    it("成功すると結果がバーに出て、時間が経つと消える（3D の窓にはトーストの表示先が無い）", async () => {
+      vi.useFakeTimers();
+      try {
+        mount(true, host());
+        await act(async () => { q("viewer3d-phase-export")!.click(); await vi.advanceTimersByTimeAsync(50); });
+        expect(q("viewer3d-phase-export-msg")?.getAttribute("data-kind")).toBe("done");
+        await act(async () => { vi.advanceTimersByTime(4100); });
+        expect(q("viewer3d-phase-export-msg")).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+    it("ffmpeg が無い（422）と、その旨がバーに出て残り、×で閉じられる", async () => {
+      const err = Object.assign(new Error("ffmpeg"), { status: 422 });
+      mount(true, host({ encode: async () => { throw err; } }));
+      await exportAndWait();
+      expect(q("viewer3d-phase-export-msg")?.getAttribute("data-kind")).toBe("needs-ffmpeg");
+      expect(q("viewer3d-phase-export-msg")!.textContent).toContain("ffmpeg");
+      await act(async () => q("viewer3d-phase-export-msg-close")!.click());
+      expect(q("viewer3d-phase-export-msg")).toBeNull();
+    });
+    it("それ以外の失敗（500）は「書き出せませんでした」。中止では何も出ない", async () => {
+      mount(true, host({ encode: async () => { throw Object.assign(new Error("x"), { status: 500 }); } }));
+      await exportAndWait();
+      expect(q("viewer3d-phase-export-msg")?.getAttribute("data-kind")).toBe("failed");
     });
     it("画素から作った物があるときは押せない", async () => {
       blockers = { total: 1, objects: 1, measurements: 0, endo: false, bone: false };
