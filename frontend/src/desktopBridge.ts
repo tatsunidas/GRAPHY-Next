@@ -537,6 +537,14 @@ export interface GraphyDesktop {
    * 汎用の設定の API ではこのキーを書けない（main だけが通れる口で保存する）。
    */
   pluginInstallOptIn?: (enabled: boolean) => Promise<{ ok: boolean; canceled?: boolean; reason?: string; installEnabled?: boolean }>;
+  /** プラグインの外部通信: 通信先の一覧を main の確認ダイアログで見せ、許されたら記録する。 */
+  pluginNetConsent?: (pluginId: string) => Promise<{ ok: boolean; canceled?: boolean; reason?: string }>;
+  /** プラグインの秘密（API キー）。値を返す口は無い。宣言（plugin.json の network.secrets）に無い名前は保存できない。 */
+  pluginSecretSet?: (pluginId: string, name: string, value: string) => Promise<{ ok: boolean; persisted?: boolean; reason?: string }>;
+  pluginSecretStatus?: (pluginId: string, name: string) => Promise<{ hasValue: boolean; persisted: boolean }>;
+  pluginSecretClear?: (pluginId: string, name: string) => Promise<boolean>;
+  /** 保存してある秘密を backend に預け、通信に付けるための札だけを返す。 */
+  pluginNetGrant?: (pluginId: string, name: string) => Promise<{ ok: boolean; grantId?: string; reason?: string }>;
   /** DB フォルダの一覧（既定・最近使ったもの）と、今使っている DB。 */
   dbFoldersList?: () => Promise<DbFolderList>;
   /** 空のフォルダを選んで新しい DB フォルダにする（切り替えはしない）。 */

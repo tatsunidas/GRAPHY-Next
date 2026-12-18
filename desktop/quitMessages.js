@@ -3,6 +3,7 @@ const KIND = {
   ja: {
     import: "取り込み",
     urlImport: "URL からの取り込み",
+    pluginNet: "プラグインによる公開データの取得",
     export: "エクスポート",
     anonymize: "匿名化",
     seriesExtract: "シリーズ抽出",
@@ -34,6 +35,7 @@ const KIND = {
   en: {
     import: "Import",
     urlImport: "Import from URL",
+    pluginNet: "Open data download by a plugin",
     export: "Export",
     anonymize: "Anonymization",
     seriesExtract: "Series extraction",
