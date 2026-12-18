@@ -51,7 +51,16 @@ public class SegReadService {
 
     /** 指定 SEG シリーズのセグメント/フレーム群を読む。SEG でなければ null。 */
     public SegImportResult read(String studyUid, String seriesUid) throws IOException {
-        return read(studyUid, seriesUid, false);
+        return read(studyUid, seriesUid, false, null);
+    }
+
+    /**
+     * 指定したセグメント番号のマスクだけを読む。全身モデルの SEG（80 セグメント超）は全部を 1 本の
+     * JSON にすると 1 GB に近づき、ブラウザの文字列の上限を超えるので、呼び出し側が分けて取れるようにする。
+     * {@code only} が null なら全部。Base64 に組み立てる前に絞る。
+     */
+    public SegImportResult read(String studyUid, String seriesUid, java.util.Set<Integer> only) throws IOException {
+        return read(studyUid, seriesUid, false, only);
     }
 
     /**
@@ -62,13 +71,14 @@ public class SegReadService {
      * 名前を出すためだけにそれを運ぶのは重すぎるので、平面を組み立てずに返す。
      */
     public SegImportResult readSegments(String studyUid, String seriesUid) throws IOException {
-        return read(studyUid, seriesUid, true);
+        return read(studyUid, seriesUid, true, null);
     }
 
-    private SegImportResult read(String studyUid, String seriesUid, boolean metadataOnly) throws IOException {
+    private SegImportResult read(String studyUid, String seriesUid, boolean metadataOnly, java.util.Set<Integer> only)
+            throws IOException {
         WebDicomDataService web = webProvider != null ? webProvider.getIfAvailable() : null;
         if (web != null) {
-            return readWeb(web, studyUid, seriesUid, metadataOnly);
+            return readWeb(web, studyUid, seriesUid, metadataOnly, only);
         }
         List<Path> files = storage.resolveFiles(studyUid, List.of(seriesUid));
         for (Path f : files) {
@@ -84,14 +94,14 @@ public class SegReadService {
             if (ts != null && !NATIVE_TS.contains(ts)) {
                 throw new IllegalArgumentException("圧縮転送構文の SEG は未対応です (ts=" + ts + ")");
             }
-            return parse(ds, metadataOnly);
+            return parse(ds, metadataOnly, only);
         }
         return null;
     }
 
     /** web モード: QIDO でインスタンス一覧→WADO-RS で Part-10 本体を取得し、standalone と同じ解析に合流する。 */
     private SegImportResult readWeb(WebDicomDataService web, String studyUid, String seriesUid,
-            boolean metadataOnly) throws IOException {
+            boolean metadataOnly, java.util.Set<Integer> only) throws IOException {
         List<Attributes> instances = web.searchInstances(studyUid, seriesUid, Map.of());
         for (Attributes inst : instances) {
             String sopUid = inst.getString(Tag.SOPInstanceUID);
@@ -115,12 +125,12 @@ public class SegReadService {
             if (ts != null && !NATIVE_TS.contains(ts)) {
                 throw new IllegalArgumentException("圧縮転送構文の SEG は未対応です (ts=" + ts + ")");
             }
-            return parse(ds, metadataOnly);
+            return parse(ds, metadataOnly, only);
         }
         return null;
     }
 
-    private SegImportResult parse(Attributes ds, boolean metadataOnly) throws IOException {
+    private SegImportResult parse(Attributes ds, boolean metadataOnly, java.util.Set<Integer> only) throws IOException {
         int rows = ds.getInt(Tag.Rows, 0);
         int cols = ds.getInt(Tag.Columns, 0);
         int nf = ds.getInt(Tag.NumberOfFrames, 1);
@@ -156,9 +166,11 @@ public class SegReadService {
 
         Sequence pf = ds.getSequence(Tag.PerFrameFunctionalGroupsSequence);
         Map<Integer, List<SegImportResult.Frame>> framesBySeg = new LinkedHashMap<>();
+        Map<Integer, Integer> frameCounts = new HashMap<>();
         for (int i = 0; i < nf; i++) {
             Attributes fr = (pf != null && i < pf.size()) ? pf.get(i) : null;
             int segNum = SegFrameExpander.referencedSegmentNumber(ds, i);
+            if (only != null && !only.contains(segNum)) continue; // 指定外のセグメントは平面も作らない
             String refSop = null;
             if (fr != null) {
                 Attributes deriv = fr.getNestedDataset(Tag.DerivationImageSequence);
@@ -176,6 +188,7 @@ public class SegReadService {
             if (!any) continue; // 前景ゼロのフレームは出さない（export と対称）
             List<SegImportResult.Frame> frames =
                     framesBySeg.computeIfAbsent(segNum, k -> new ArrayList<>());
+            frameCounts.merge(segNum, 1, Integer::sum);
             if (metadataOnly) {
                 continue; // セグメントが存在することだけ分かればよい（平面は運ばない）
             }
@@ -188,7 +201,7 @@ public class SegReadService {
             int num = e.getKey();
             segments.add(new SegImportResult.Segment(
                     num, labels.getOrDefault(num, "Segment " + num), colors.get(num),
-                    descriptions.get(num), e.getValue()));
+                    descriptions.get(num), e.getValue(), frameCounts.getOrDefault(num, 0)));
         }
         // セグメント番号の昇順。SeriesLayout の C はこの順の rank なので（SegFrameExpander）、
         // 「i 番目のセグメント = チャンネル i」で読み替えられる状態にして返す。

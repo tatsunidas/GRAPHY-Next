@@ -21,9 +21,11 @@ public record SegImportResult(int rows, int columns, List<Segment> segments) {
      * @param label       SegmentLabel
      * @param color       RecommendedDisplayCIELabValue から復元した RGB [r,g,b]（0..255）。無ければ null。
      * @param description SegmentDescription（Volumetry 等の数値を書き込んだもの。無ければ null）
-     * @param frames      非空スライスのフレーム群
+     * @param frames      非空スライスのフレーム群（見出しだけを読むときは空）
+     * @param frameCount  非空スライスのフレーム数。見出しだけを読むときも入る（運ぶ大きさの見積りに使う）
      */
-    public record Segment(int number, String label, int[] color, String description, List<Frame> frames) {
+    public record Segment(int number, String label, int[] color, String description, List<Frame> frames,
+            int frameCount) {
     }
 
     /**

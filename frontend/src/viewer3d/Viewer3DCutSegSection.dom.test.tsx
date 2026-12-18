@@ -11,11 +11,11 @@ import { I18nProvider } from "../i18n/i18n";
 
 const api = vi.hoisted(() => ({
   fetchSeries: vi.fn(),
-  readDicomSeg: vi.fn(),
+  readDicomSegMerged: vi.fn(),
   exportDicomSeg: vi.fn(),
   refGeometry: vi.fn(),
 }));
-vi.mock("../api", async (orig) => ({ ...(await orig<typeof import("../api")>()), fetchSeries: api.fetchSeries, readDicomSeg: api.readDicomSeg, exportDicomSeg: api.exportDicomSeg }));
+vi.mock("../api", async (orig) => ({ ...(await orig<typeof import("../api")>()), fetchSeries: api.fetchSeries, readDicomSegMerged: api.readDicomSegMerged, exportDicomSeg: api.exportDicomSeg }));
 vi.mock("../plugins/pluginExportApi", async (orig) => ({ ...(await orig<typeof import("../plugins/pluginExportApi")>()), refGeometry: api.refGeometry }));
 
 import { Viewer3DCutSegSection, type CutSegContext } from "./Viewer3DCutSegSection";
@@ -107,7 +107,7 @@ describe("Viewer3DCutSegSection", () => {
   it("［適用］で、SEG のマスクを cutMask(…, \"seg\") に渡す。体積に無いフレームがあれば渡さず断る", async () => {
     const { c, cutMask } = controller(0);
     await mount(c, SEG_CTX);
-    api.readDicomSeg.mockResolvedValue({ rows: 2, columns: 3, segments: [{ number: 1, label: "3D Cut (removed)", color: null, description: null, frames: [{ referencedSopInstanceUid: "s1", imagePositionPatient: null, mask: plane([0, 3]) }] }] });
+    api.readDicomSegMerged.mockResolvedValue({ rows: 2, columns: 3, segments: [{ number: 1, label: "3D Cut (removed)", color: null, description: null, frames: [{ referencedSopInstanceUid: "s1", imagePositionPatient: null, mask: plane([0, 3]) }] }] });
     await click("viewer3d-vcut-seg-apply-0");
     await settle();
     expect(cutMask).toHaveBeenCalledTimes(1);
@@ -117,7 +117,7 @@ describe("Viewer3DCutSegSection", () => {
     expect(q("viewer3d-vcut-seg-msg")!.textContent).toMatch(/7 ボクセル/);
 
     cutMask.mockClear();
-    api.readDicomSeg.mockResolvedValue({ rows: 2, columns: 3, segments: [{ number: 1, label: "x", color: null, description: null, frames: [{ referencedSopInstanceUid: "unknown", imagePositionPatient: null, mask: plane([0]) }] }] });
+    api.readDicomSegMerged.mockResolvedValue({ rows: 2, columns: 3, segments: [{ number: 1, label: "x", color: null, description: null, frames: [{ referencedSopInstanceUid: "unknown", imagePositionPatient: null, mask: plane([0]) }] }] });
     await click("viewer3d-vcut-seg-apply-0");
     await settle();
     expect(cutMask).not.toHaveBeenCalled();

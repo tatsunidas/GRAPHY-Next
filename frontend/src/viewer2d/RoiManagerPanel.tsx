@@ -618,7 +618,9 @@ export function RoiManagerPanel({
     setBusy(true);
     setSegImportProgress(0);
     try {
-      const r = await importSegForCurrentView((frac) => setSegImportProgress(frac));
+      const r = await importSegForCurrentView((frac) => setSegImportProgress(frac), (info) =>
+        window.confirm(t("roiMgr.importSegConfirmLarge", { label: info.label, n: info.segments, mb: Math.round(info.totalBytes / 1048576) })));
+      if (r.cancelled && r.segments === 0) return;
       const rej = r.rejected;
       const nRej = rej.otherSeries + rej.positionMismatch + rej.noPosition + rej.sizeMismatch;
       // 位置が合わず載せなかった理由は、黙らずに伝える（別シリーズの SEG・格子のずれ・画像サイズの違い）。
@@ -630,8 +632,14 @@ export function RoiManagerPanel({
             : rej.sizeMismatch > 0
               ? t("roiMgr.importSegRejectedSize", { labels: r.rejectedLabels.join(", ") })
               : "";
-      if (r.segments === 0) window.alert(nRej > 0 ? reason : t("roiMgr.importSegEmpty"));
-      else emitToast(nRej > 0 ? `${t("roiMgr.importSegDone", { n: r.segments })} ${reason}` : t("roiMgr.importSegDone", { n: r.segments }));
+      // 読み込みの失敗は「SEG が無い」と区別して伝える（以前は失敗を捨てて「該当なし」になっていた）
+      const failed = r.failures.length
+        ? r.failures.map((f) => f.tooLarge
+          ? t("roiMgr.importSegTooLarge", { labels: f.label, mb: Math.round(f.bytes / 1048576) })
+          : t("roiMgr.importSegFailed", { labels: f.label })).join("\n")
+        : "";
+      if (r.segments === 0) window.alert(failed || (nRej > 0 ? reason : t("roiMgr.importSegEmpty")));
+      else emitToast([t("roiMgr.importSegDone", { n: r.segments }), nRej > 0 ? reason : "", failed].filter(Boolean).join(" "));
     } catch {
       window.alert(t("roiMgr.opFailed"));
     } finally {

@@ -11,7 +11,8 @@
  * 手動ラスタ化なしにそのまま利用できる（`fw/mask-driven-pipelines-gap-analysis.md` 課題#2/#3）。
  * 現在表示中スタディの SEG シリーズ（Modality=SEG）をまとめて取り込む。
  */
-import { fetchSeries, readDicomSeg } from "../api";
+import { fetchSeries, readDicomSegChunked } from "../api";
+import { SegTooLargeError } from "./segChunks";
 import { getViewerContext } from "./viewerContext";
 import { firstBaseViewport, importMaskFrames } from "./maskFrames";
 import { emptyRejectCounts, totalRejected, type SegRejectCounts } from "./segFramePlacement";
@@ -23,16 +24,30 @@ export interface SegImportSummary {
   rejectedLabels: string[];
   /** 読み込める SEG シリーズがスタディに 1 本もあったか。 */
   hadSeg: boolean;
+  /** 読み込みに失敗した SEG（「SEG が無い」と区別して伝えるため）。`tooLarge` は 1 セグメントが大きすぎて読めない。 */
+  failures: { label: string; tooLarge: boolean; bytes: number; detail: string }[];
+  /** 利用者が大きな SEG の取り込みを断った（確認の結果）。 */
+  cancelled: boolean;
 }
+
+/** 取り込みの前に呼ぶ確認。大きな SEG（セグメント数・見積りの大きさ）を取り込んでよいかを返す。 */
+export type SegImportConfirm = (info: { label: string; segments: number; totalBytes: number }) => boolean;
+
+/** これを超える見込みなら、取り込む前に件数と大きさを示して確認する（バイト）。 */
+export const SEG_CONFIRM_BYTES = 100 * 1024 * 1024;
 
 /**
  * 表示中スタディの SEG シリーズをすべて読み、表示中 source シリーズへ Mask を復元する。
  * 復元したセグメント総数を返す（0 なら対象 SEG 無し or 解像度不一致等で復元不可）。
- * `onProgress`（0〜1）は SEG シリーズ数と各シリーズ内のセグメント処理数から進捗率を算出して通知する
+ * 大きな SEG はチャンクに分けて読み、チャンクごとに復元して解放する（全部を同時にメモリへ載せない）。
+ * `onProgress`（0〜1）は SEG シリーズ数と各シリーズ内のチャンク処理数から進捗率を算出して通知する
  * （RoiManagerPanel の SEG⬆ ボタンの円形プログレス表示向け）。
  */
-export async function importSegForCurrentView(onProgress?: (frac: number) => void): Promise<SegImportSummary> {
-  const summary: SegImportSummary = { segments: 0, rejected: emptyRejectCounts(), rejectedLabels: [], hadSeg: false };
+export async function importSegForCurrentView(
+  onProgress?: (frac: number) => void,
+  confirmLarge?: SegImportConfirm,
+): Promise<SegImportSummary> {
+  const summary: SegImportSummary = { segments: 0, rejected: emptyRejectCounts(), rejectedLabels: [], hadSeg: false, failures: [], cancelled: false };
   const vp = firstBaseViewport();
   const ctx = vp ? getViewerContext(vp.id) : null;
   if (!vp || !ctx?.studyUid) return summary;
@@ -41,25 +56,37 @@ export async function importSegForCurrentView(onProgress?: (frac: number) => voi
   if (!segSeries.length) return summary;
   summary.hadSeg = true;
 
-  let total = 0;
   const seriesCount = segSeries.length;
   for (const [i, s] of segSeries.entries()) {
-    const result = await readDicomSeg(ctx.studyUid, s.seriesInstanceUid).catch(() => null);
-    if (!result || !result.segments.length) {
-      onProgress?.((i + 1) / seriesCount);
-      continue;
-    }
     const label = s.seriesDescription?.trim() || "SEG";
-    const res = await importMaskFrames(vp, result, label, (segFrac) => onProgress?.((i + segFrac) / seriesCount), true);
-    if (res) {
-      total += res.segmentCount;
-      if (totalRejected(res.rejected) > 0) {
-        for (const k of Object.keys(summary.rejected) as Array<keyof SegRejectCounts>) summary.rejected[k] += res.rejected[k];
-        summary.rejectedLabels.push(label);
-      }
+    const rejectedHere = emptyRejectCounts();
+    try {
+      const r = await readDicomSegChunked(
+        ctx.studyUid,
+        s.seriesInstanceUid,
+        async (chunk, k, n) => {
+          if (!chunk.segments.length) return;
+          const res = await importMaskFrames(vp, chunk, label, (segFrac) => onProgress?.((i + (k + segFrac) / n) / seriesCount), true);
+          if (!res) return;
+          summary.segments += res.segmentCount;
+          for (const key of Object.keys(rejectedHere) as Array<keyof SegRejectCounts>) rejectedHere[key] += res.rejected[key];
+        },
+        (info) => {
+          if (info.totalBytes <= SEG_CONFIRM_BYTES || !confirmLarge) return true;
+          const ok = confirmLarge({ label, segments: info.segments, totalBytes: info.totalBytes });
+          if (!ok) summary.cancelled = true;
+          return ok;
+        },
+      );
+      if (r === null) break; // 利用者が断った
+    } catch (e) {
+      summary.failures.push({ label, tooLarge: e instanceof SegTooLargeError, bytes: e instanceof SegTooLargeError ? e.bytes : 0, detail: e instanceof Error ? e.message : String(e) });
+    }
+    if (totalRejected(rejectedHere) > 0) {
+      for (const k of Object.keys(summary.rejected) as Array<keyof SegRejectCounts>) summary.rejected[k] += rejectedHere[k];
+      summary.rejectedLabels.push(label);
     }
     onProgress?.((i + 1) / seriesCount);
   }
-  summary.segments = total;
   return summary;
 }
