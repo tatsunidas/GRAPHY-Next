@@ -123,6 +123,9 @@ import {
 import { runSurfaceInWorker } from "../viewer/thresholdSurfaceClient";
 import { defaultThresholds, surfaceFits } from "../viewer/thresholdSurface";
 import { extractCinematicPresets, extractDefaultPresetId } from "../viewer/cinematicPresetStore";
+
+/** 設定キー: 組み込みの VR プリセットで陰影も切り替えるか（"off" のときだけ切り替えない）。 */
+const PRESET_SHADING_KEY = "viewer3d.presetShading";
 import { clampPresetToRange } from "../viewer/cinematicPreset";
 import { desktop } from "../desktopBridge";
 import { addMeshObject, getObjectPolyData, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource, addCenterlineObject, getEndoController, subscribeEndo, voxelDerivedCounts, discardVoxelDerived } from "./scene3d";
@@ -135,7 +138,7 @@ import { applyPluginSurfaces } from "./pluginSurfaceScene";
 import { subscribePluginSurfaces } from "./pluginSurfaceStore";
 import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
 import { useI18n } from "../i18n/i18n";
-import { fetchSettings } from "../settings/settingsApi";
+import { fetchSettings, saveSettings } from "../settings/settingsApi";
 import { hexToRgb01 } from "../viewer/hexColor";
 import { VIEWER3D_CTX_KEY, parseViewer3dCtx, shouldApplyPluginView, subscribeViewer3dContext, viewer3dCalChanged, viewer3dCtxChanged, type Viewer3DPluginView, type Viewer3DCal } from "./viewer3dCtx";
 import { cameraFromView, validateClipPlanes } from "../viewer/viewer3dCamera";
@@ -373,6 +376,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [panelOpen, setPanelOpen] = useState(false);
   const [reprOpen, setReprOpen] = useState(false);
   const [rotateMode, setRotateMode] = useState<"camera" | "actor">("camera");
+  // 組み込みの VR プリセットを選んだとき、陰影（Cinematic の 5 項目）もプリセットに合わせるか。既定は合わせる（設定 `viewer3d.presetShading`）。
+  const [presetShading, setPresetShading] = useState(true);
+  const presetShadingRef = useRef(true);
   const [presetName, setPresetName] = useState<string>("none");
   const modalityRef = useRef<string | null>(null);
   // 自作の 3D プリセット。選択欄の値は `user:<id>`。
@@ -913,6 +919,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           const quality = parseRenderQuality(m["viewer3d.renderQuality"]);
           view.setRenderQuality(quality);
           setRenderQuality(quality);
+          const ps = m[PRESET_SHADING_KEY] !== "off";
+          presetShadingRef.current = ps;
+          setPresetShading(ps);
           // 既定のプリセット（Cinematic）があれば、開いたときに 1 回だけ適用する。見つからない・適用できないときは既定の見た目のまま開く。
           try {
             const defId = extractDefaultPresetId(m);
@@ -1469,8 +1478,19 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       view.setCinematic(cineBeforeUserRef.current);
       cineBeforeUserRef.current = null;
     }
-    view.applyPreset(value === "none" ? null : value);
+    view.applyPreset(value === "none" ? null : value, { shading: presetShadingRef.current });
     return false;
+  };
+  /** 「VR プリセットで陰影も切り替える」の切り替え。保存に失敗したら画面も元に戻し、理由を出す（黙って成功扱いにしない）。 */
+  const onTogglePresetShading = () => {
+    const next = !presetShadingRef.current;
+    presetShadingRef.current = next;
+    setPresetShading(next);
+    saveSettings({ [PRESET_SHADING_KEY]: next ? "on" : "off" }).catch(() => {
+      presetShadingRef.current = !next;
+      setPresetShading(!next);
+      setPreset3dNote(t("viewer3d.menu.presetShading.saveFailed"));
+    });
   };
   // 外部からの適用は、登録が 1 回の受け口から呼ぶので ref で最新の関数を指す。
   onPresetRef.current = onPreset;
@@ -1689,6 +1709,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       {phase === "ready" && (
         <Viewer3DMenuBar
           onOpenCinematic={() => setCinematicOpen(true)}
+          presetShading={presetShading}
+          onTogglePresetShading={onTogglePresetShading}
           onOpenSmoothing={() => setSmoothingOpen(true)}
           onOpenReprState={() => setReprOpen(true)}
           rotateMode={rotateMode}
