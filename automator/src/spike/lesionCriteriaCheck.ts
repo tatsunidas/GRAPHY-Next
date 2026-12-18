@@ -120,6 +120,15 @@ async function measure(viewer: Page, dx: number): Promise<void> {
   await viewer.waitForTimeout(800);
 }
 
+/** Bidirectional を指定の位置に 1 本測る。 */
+async function measure2(viewer: Page, dx: number, at: { fracX: number; fracY: number }): Promise<void> {
+  await viewer.getByTestId("viewer2d-menu-measure").click();
+  await viewer.getByRole("button", { name: /長径・短径|Long\/short axis/ }).first().click();
+  await viewer.waitForTimeout(300);
+  await dragOnCanvasHost(viewer, "viewer2d-canvas-host", dx, 0, 0, 10, at);
+  await viewer.waitForTimeout(800);
+}
+
 async function openPanel(viewer: Page): Promise<void> {
   await viewer.getByTestId("viewer2d-menu-plugins").click();
   await viewer.getByTestId(`plugin-item-${PLUGIN_ID}`).click();
@@ -292,6 +301,48 @@ async function main(): Promise<void> {
       check(Math.abs(pct(L[2][8]) - ((q[2] - nadir2) / nadir2) * 100) < tol(q[2], nadir2), `${crit}: 3 回目の nadir 比 ${L[2][8]} は 2 回目までの最小（${nadir2}）に対する値`, [L[2][7], L[2][8]]);
       check(L[2][8] !== L[2][7], `${crit}: nadir 比は基線比と違う値（混ざっていない）`);
     }
+
+    // ───────── 新規病変を画面から作る（irRC・WHO） ─────────
+    console.log("\n[新規病変] 3 回目に 2 本目を測り、種別を「新病変」にする（irRC・WHO）");
+    const sldOf = async (crit: "who" | "irrc" | "choi") => (await pick(viewer!, crit)).rows;
+    const irBefore = await sldOf("irrc");
+    const sum0 = num(irBefore[2].sld);
+    await measure2(viewer!, 30, { fracX: 0.62, fracY: 0.62 });
+    // 追加した 2 本目は追跡 ID が無い行（# 列が「—」）。行の並びに頼らず、列の値で選ぶ（「最後の行」は元の病変 #1 だった）
+    const rowsNow = (await readView(viewer!)).lesions;
+    const idx = rowsNow.findIndex((r) => r[1] === "Follow-up 2" && r[2] === "—");
+    check(idx >= 0 && rowsNow.filter((r) => r[1] === "Follow-up 2").length === 2, "前提: 3 回目の病変行が 2 本になり、追跡 ID の無い行がある", rowsNow.map((r) => r.slice(1, 4).join("|")));
+    await viewer!.locator('tr[data-testid^="le-lesion-"]').nth(idx).click();
+    await viewer!.getByTestId("le-lesion-type").selectOption("NEW_LESION");
+    await viewer!.waitForTimeout(1500);
+    const lw = (await viewer!.evaluate(`(function(){var o=[];document.querySelectorAll("text,tspan,div,span").forEach(function(e){if(e.children.length===0){var t=(e.textContent||"").trim();if(/^[LW]: [0-9.]+ mm$/.test(t))o.push(t);}});return o;})()`)) as string[];
+    const Ls = lw.filter((t) => t.startsWith("L:")).map((t) => num(t)), Ws = lw.filter((t) => t.startsWith("W:")).map((t) => num(t));
+    check(Ls.length >= 2 && Ws.length >= 2, "画像上に 2 本分の L・W が出ている（本体の表示）", lw);
+    const iNew = Ls.findIndex((l) => Math.abs(l - 22.0) > 0.5); // 1 本目は 22.0 mm
+    const prodNew = Ls[iNew] * Ws[iNew];
+    const irNew = await sldOf("irrc");
+    const sum1 = num(irNew[2].sld);
+    // 表示（小数 1 桁）の丸めによる積の最大ずれ
+    const tolProd = 0.05 * (Ls[iNew] + Ws[iNew]) + 0.1;
+    check(Math.abs(sum1 - (sum0 + prodNew)) <= tolProd + 0.1, `irRC: 新規の測定可能病変（両径 5 mm 以上）の積 ${prodNew.toFixed(1)} が総腫瘍量に加わる（${sum0} → ${sum1}）`, { sum0, sum1, prodNew });
+    const nadirSum = num(irNew[1].sld);
+    check(sum1 >= nadirSum * 1.25 && /^irPD/.test(irNew[2].response), `irRC: 総腫瘍量が nadir（${nadirSum}）から 25% 以上増えるので irPD`, irNew[2].response);
+    const who = await sldOf("who");
+    check(/^PD/.test(who[2].response), "WHO: 新病変が出ると PD", who[2].response);
+    await viewer!.screenshot({ path: path.join(OUT_DIR, "5-new-measurable.png") });
+
+    // 負例: 状態を「小さすぎて測れない」にすると、総腫瘍量には入らず、irPR のまま（新規の測定不能病変）
+    await pick(viewer!, "irrc");
+    // 種別を変えると行の並びが変わるので、「最後の行」ではなく種別が新病変の行を選ぶ
+    await viewer!.locator('tr[data-testid^="le-lesion-"]').filter({ hasText: /NEW/ }).first().click();
+    check((await viewer!.getByTestId("le-lesion-type").inputValue()) === "NEW_LESION", "前提: 開いたのは種別「新病変」の行");
+    check((await viewer!.getByTestId("le-tracking-id").inputValue()) !== "1", "前提: それは追跡 ID 1（元の病変）ではない");
+    await viewer!.getByTestId("le-status").selectOption("TOO_SMALL_TO_MEASURE");
+    await viewer!.waitForTimeout(1500);
+    const irSmall = await sldOf("irrc");
+    check(Math.abs(num(irSmall[2].sld) - sum0) < 0.15, `負例: 新規の測定不能病変は総腫瘍量に入らない（${irSmall[2].sld} = 元の ${sum0}）`, irSmall[2].sld);
+    check(/^irPR/.test(irSmall[2].response), "新規の測定不能病変があっても irPR は妨げられない", irSmall[2].response);
+    await viewer!.screenshot({ path: path.join(OUT_DIR, "6-new-unmeasurable.png") });
   } finally {
     await driver.stop().catch(() => undefined);
   }
