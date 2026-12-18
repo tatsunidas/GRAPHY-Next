@@ -1,0 +1,16 @@
+{
+  "id": "plugin-net-check",
+  "name": "Plugin Net Check",
+  "version": "0.1.0",
+  "engines": { "graphy": ">=0.9.0", "os": ["win32", "darwin", "linux"] },
+  "description": "Verifies host.net / host.findStudies / host.loadSettings / host.secrets against a local fake server.",
+  "author": "automator",
+  "license": "MIT",
+  "contributes": ["mainscreen.menu"],
+  "ui": "ui.js",
+  "permissions": ["network"],
+  "network": {
+    "hosts": ["127.0.0.1", "data.example.org"],
+    "secrets": [{ "name": "key", "host": "127.0.0.1", "scheme": "bearer" }]
+  }
+}

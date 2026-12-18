@@ -52,6 +52,11 @@ public class PluginProperties {
      * ユーザーが鍵を扱う場面は無い。設計: fw/plugin-manager-design.md §5.2。
      */
     private List<String> trustedKeys = new ArrayList<>();
+    /**
+     * 検査専用。true のときだけ、プラグインの通信の代行（{@code PluginNetService}）が、宣言された
+     * ループバック（{@code http://127.0.0.1}・{@code localhost}）へ出る。製品では false（既定）のまま使う。
+     */
+    private boolean netTestLoopback = false;
 
     public boolean isEnabled() {
         return enabled;
@@ -99,5 +104,13 @@ public class PluginProperties {
 
     public void setTrustedKeys(List<String> trustedKeys) {
         this.trustedKeys = trustedKeys == null ? new ArrayList<>() : trustedKeys;
+    }
+
+    public boolean isNetTestLoopback() {
+        return netTestLoopback;
+    }
+
+    public void setNetTestLoopback(boolean netTestLoopback) {
+        this.netTestLoopback = netTestLoopback;
     }
 }

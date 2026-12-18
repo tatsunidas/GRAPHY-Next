@@ -1,0 +1,12 @@
+{
+  "id": "plugin-net-denied",
+  "name": "Plugin Net Denied",
+  "version": "0.1.0",
+  "engines": { "graphy": ">=0.9.0", "os": ["win32", "darwin", "linux"] },
+  "description": "Negative case: declares network hosts without the 'network' permission.",
+  "author": "automator",
+  "license": "MIT",
+  "contributes": ["mainscreen.menu"],
+  "ui": "ui.js",
+  "network": { "hosts": ["127.0.0.1"] }
+}

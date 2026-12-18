@@ -134,6 +134,13 @@ public class AutomatorService {
 
         int calibCount = settings.deleteByPrefix(SettingsService.XA_CALIBRATION_PREFIX);
 
+        // プラグインの通信先の同意も消す。残すと、次の実行で確認が出ないまま通信が通り、「同意が要る」検査が空振りする。
+        // プラグイン全体の設定は、患者ごとの保存領域と同じ扱い（keepPluginStore で残す）。
+        settings.deleteByPrefix(com.vis.graphynext.plugin.net.PluginNetService.CONSENT_PREFIX);
+        if (!keepPluginStore) {
+            settings.deleteByPrefix(com.vis.graphynext.plugin.data.PluginDataController.SETTINGS_PREFIX);
+        }
+
         // 監視取り込みの設定と台帳も消す。消し残すと前の実行で有効にした監視が次の実行で動き、台帳が
         // 「取り込み済み」と覚えたままになって、検証の結果が前の実行に汚染される（実際に踏んだ形）。
         int watchSettings = settings.deleteByPrefix(SettingsService.IMPORT_WATCH_PREFIX);

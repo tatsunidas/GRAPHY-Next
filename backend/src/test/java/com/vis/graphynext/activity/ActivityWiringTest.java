@@ -54,7 +54,7 @@ class ActivityWiringTest {
     void everyJobServiceIsRegisteredWithItsOwnKind() {
         Set<String> kinds = works.stream().map(ActiveWork::kind).collect(Collectors.toSet());
         assertEquals(works.size(), kinds.size(), "kind が重複していない（二重に数えない）");
-        for (String k : List.of("import", "urlImport", "export", "seriesExtract", "qrRetrieve", "plugin",
+        for (String k : List.of("import", "urlImport", "pluginNet", "export", "seriesExtract", "qrRetrieve", "plugin",
                 "compute", "texture", "filteredSeries", "roiFeature")) {
             assertTrue(kinds.contains(k), k + " が登録されている: " + kinds);
         }

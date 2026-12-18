@@ -23,6 +23,10 @@ import { pickDirectory, saveFileAs, saveJobArtifact, saveJobArtifactTo, writeToD
 import { createPluginCache } from "./pluginCacheApi";
 import { countPluginUsage } from "../settings/usageFeatures";
 import { ensureLocal, storageStatus } from "./pluginStorageApi";
+import {
+  deletePluginSecret, findStudies, getPluginSettings, netDiscardDownload, netDownload, netImportDownload, netRequest,
+  pluginSecretStatus, setPluginSecret, setPluginSettings,
+} from "./pluginNetApi";
 import { listVideos, notifyDbChanged, pickFiles, runBackendJob, searchPatients } from "./pluginCommonApi";
 import {
   importDicomFiles,
@@ -142,6 +146,22 @@ function withHostApis(m: PluginManifest, host: PluginHostSeed): PluginHost {
       notifyChanged: (detail) => notifyDbChanged(m.id, detail),
       // H72: 本体が描くシリーズ選択の窓。返すのは UID だけ（権限は要らない）
       pickSeries: (opts) => pickSeries(opts),
+    },
+    findStudies: (req) => findStudies(m.id, req),
+    // 外部の公開データの検索と取得。通信先はマニフェストの宣言（backend が検査した network）に固定する
+    net: {
+      request: (req) => netRequest(m, req),
+      download: (req, opts) => netDownload(m, req, opts),
+      importDownload: (downloadId, req, opts) => netImportDownload(m, downloadId, req, opts),
+      discardDownload: (downloadId) => netDiscardDownload(m, downloadId),
+    },
+    loadSettings: () => getPluginSettings(m.id),
+    saveSettings: (value) => setPluginSettings(m.id, value),
+    // 秘密の値は Electron main の外へ出ない（読み戻す口は無い）
+    secrets: {
+      set: (name, value) => setPluginSecret(m.id, name, value),
+      has: (name) => pluginSecretStatus(m.id, name),
+      delete: (name) => deletePluginSecret(m.id, name),
     },
     // H68: 出所（id・名前）はマニフェストから本体が入れる。一時フォルダもその id のものだけ
     microscopy: {

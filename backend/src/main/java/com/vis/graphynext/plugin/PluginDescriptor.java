@@ -55,7 +55,12 @@ public record PluginDescriptor(
          * AI アシスタントに渡すスキルの宣言（{@link SkillSpec}）。{@code permissions} に {@code ai-tools} が要る。
          * {@link SkillSpec#sanitize} を通したものだけが配信される。
          */
-        List<Map<String, Object>> skills) {
+        List<Map<String, Object>> skills,
+        /**
+         * 外部との通信先の宣言（{@link NetworkSpec}）。{@code permissions} に {@code network} が要る。
+         * {@link NetworkSpec#sanitize} を通したものだけが使われる。
+         */
+        Map<String, Object> network) {
 
     /**
      * 互換宣言。

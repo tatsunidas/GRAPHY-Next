@@ -1807,6 +1807,71 @@ interface PluginHostBase {
     pickSeries: (opts?: PickSeriesOptions) => Promise<PickedSeries[]>;
   };
   /**
+   * **外部の公開データの検索と取得**（次の版以降）。デスクトップ版だけ。
+   *
+   * <p>プラグインの画面からは外部へ通信できない（CSP）。`plugin.json` に次のように宣言すると、**本体が通信を代行する**:
+   * ```json
+   * "permissions": ["network"],
+   * "network": {
+   *   "hosts": ["zenodo.org"],
+   *   "secrets": [{ "name": "apikey", "host": "api.example.org", "scheme": "bearer" }]
+   * }
+   * ```
+   * `hosts` はホスト名の完全一致（ワイルドカード・IP アドレスは不可、32 件まで）。宣言に無い相手・https 以外・
+   * 公開でないアドレス（この端末・施設内）へは出ない（リダイレクト先も同じ）。最初に使うとき、本体が通信先の一覧を見せて
+   * 利用者の許可を取る（宣言を変えると取り直す）。GET だけで、送れるのは URL と `Accept` だけ
+   * （この端末の検査・患者の情報を外へ送る用途には使えない）。
+   *
+   * <p>例外は投げない。失敗は `{ok:false, error, message?}`（`cancelled: true` は利用者の取り消しで、エラーとして表示しないこと）。
+   * `error`: `desktop-only` / `network-not-declared` / `consent-denied` / `secret-not-set` / `invalid-request` /
+   * `refused`（本体が断った。理由は `message`）/ `not-found` / `failed`（取得・取り込みの失敗。理由は `message`）/ `network`。
+   */
+  net: {
+    /** 検索・メタデータの取得。本文は 4 MB まで（文字列）。4xx・5xx も `ok: true` で返るので `status` を見ること。 */
+    request: (req: PluginNetRequest) => Promise<PluginNetResponse>;
+    /**
+     * ファイルを本体の作業場所へ取得する。空き容量を先に確かめ、`expect`（大きさ・sha256・md5）を渡すと照合する
+     * （合わなければ失敗にして消す）。返るのは札（`downloadId`）と、実際の大きさ・チェックサム・種類。**端末のパスは返らない**。
+     * 取り込まなかったものは `discardDownload` で消すこと（放っておいても 1 時間で消える）。
+     */
+    download: (req: PluginNetDownloadRequest, opts?: PluginNetJobOptions) => Promise<PluginNetDownloadOutcome>;
+    /**
+     * 取得したもの（DICOM の 1 ファイルか、DICOM を入れた ZIP）を保管庫へ取り込む。**取り込む前に本体が確認を出す**。
+     * `label`（データセット名など）は確認の窓に出る。結果に、取り込んだ検査の Study Instance UID が入る。
+     * 済んだら（成功・失敗・取り消しのどれでも）取得したものは消える。
+     */
+    importDownload: (downloadId: string, req?: { label?: string }, opts?: PluginNetJobOptions) => Promise<PluginNetImportOutcome>;
+    /** 取得したものを、取り込まずに消す。 */
+    discardDownload: (downloadId: string) => Promise<void>;
+  };
+  /**
+   * **検査が保管庫に取り込み済みかを、Study Instance UID で照会する**（次の版以降）。**読み取りのみ**。返すのは UID ごとの有無・
+   * シリーズ数・画像数だけで、**患者情報は返さない**。1 回に 500 件まで。形の正しくない UID・デスクトップ版以外では空配列。
+   * 「前に取り込んだデータが、今も手元にあるか」を確かめるのに使う（利用者が本体で検査を消していれば `present: false`）。
+   */
+  findStudies: (req: { studyInstanceUIDs: string[] }) => Promise<PluginStudyPresence[]>;
+  /**
+   * **プラグイン全体の設定を読む**（次の版以降）。患者に紐づかない JSON オブジェクト 1 つで、DB フォルダを替えても同じ。
+   * プラグインを入れ直しても残る。まだ無ければ `{}`。患者ごとのデータは `loadStore` / `saveStore` を使うこと。
+   */
+  loadSettings: () => Promise<Record<string, unknown>>;
+  /**
+   * **プラグイン全体の設定を書く**（次の版以降）。オブジェクト全体を置き換える（64 KB まで）。
+   * **秘密（API キーなど）・患者情報は入れないこと**（秘密は `secrets` を使う）。例外は投げない。
+   */
+  saveSettings: (value: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  /**
+   * **秘密（API キーなど）**（次の版以降）。デスクトップ版だけ。OS の保護領域に保存し、**値は読み戻せない**
+   * （`has` で有無だけ分かる）。使うときは `net.request` / `net.download` の `secret` に名前を渡すと、`plugin.json` の
+   * `network.secrets` に宣言した相手のホストへの要求にだけ、本体が値を付ける（`scheme` が `basic` なら値は `user:key`、
+   * `bearer` ならトークン）。宣言していない名前は保存できない。
+   */
+  secrets: {
+    set: (name: string, value: string) => Promise<{ ok: boolean; persisted: boolean; error?: string }>;
+    has: (name: string) => Promise<PluginSecretStatus>;
+    delete: (name: string) => Promise<boolean>;
+  };
+  /**
    * **動画の取り込み**（H47〜H49・**0.3.0 以降**）。standalone 専用。
    *
    * <p>🔴 **DICOM はプラグインに書かせない**。変換・DICOM・UID・患者属性・出所は本体が書き、保管庫へ書く前に
@@ -2079,6 +2144,72 @@ export interface PickSeriesOptions {
 export interface PickedSeries {
   studyUid: string;
   seriesUid: string;
+}
+
+/** `host.net` の失敗。`cancelled: true` は利用者の取り消し。 */
+export interface PluginNetFailure {
+  ok: false;
+  cancelled?: boolean;
+  error: string;
+  /** 利用者に見せてよい文（本体が断った理由など）。 */
+  message?: string;
+}
+
+export interface PluginNetRequest {
+  url: string;
+  /** `Accept` 見出し（例 `application/json`）。 */
+  accept?: string;
+  /** `plugin.json` の `network.secrets` の名前。宣言した相手のホストへの要求にだけ、本体が値を付ける。 */
+  secret?: string;
+}
+
+export type PluginNetResponse =
+  | { ok: true; status: number; contentType: string | null; body: string }
+  | PluginNetFailure;
+
+export interface PluginNetDownloadRequest {
+  url: string;
+  secret?: string;
+  /** 期待する大きさ・チェックサム（16 進）。合わなければ失敗にして、取得したものを消す。 */
+  expect?: { size?: number; sha256?: string; md5?: string };
+}
+
+export interface PluginNetJobOptions {
+  /** `totalBytes` は、分からなければ −1。 */
+  onProgress?: (p: { receivedBytes: number; totalBytes: number }) => void;
+  /** 中止の合図。中止すると取得したものは消える。 */
+  signal?: AbortSignal;
+}
+
+export type PluginNetDownloadOutcome =
+  | {
+      ok: true;
+      downloadId: string;
+      filename: string;
+      /** 取り込めるのは `dicom` と `zip`。 */
+      kind: "dicom" | "zip" | "other";
+      bytes: number;
+      sha256: string;
+      md5: string;
+    }
+  | PluginNetFailure;
+
+export type PluginNetImportOutcome =
+  | { ok: true; imported: number; skipped: number; failed: number; errors: string[]; studyInstanceUIDs: string[] }
+  | PluginNetFailure;
+
+/** `host.findStudies()` の 1 件。患者情報は含まない。 */
+export interface PluginStudyPresence {
+  studyInstanceUID: string;
+  present: boolean;
+  series: number;
+  instances: number;
+}
+
+/** `host.secrets.has()` の結果。`persisted: false` は「この起動中だけ保持」（OS の保護領域が使えない環境）。 */
+export interface PluginSecretStatus {
+  hasValue: boolean;
+  persisted: boolean;
 }
 
 /** `host.compute.runBatch()` の 1 組（同じコードを組ごとに走らせる）。 */

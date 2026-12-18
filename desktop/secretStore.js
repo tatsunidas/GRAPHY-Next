@@ -40,10 +40,13 @@ const COMPUTE_KEY_RE = /^compute\.endpoint\.[a-z0-9-]{1,32}\.token$/;
 // DIMSE TLS のキーストア・トラストストアのパスワード（tlsPasswords.js が使う。一般の secret IPC からは書けない）
 const TLS_KEYS = new Set(["dicom.tls.keyStorePassword", "dicom.tls.trustStorePassword"]);
 
+// プラグインが外部の公開データを取るための API キー（pluginNet.js だけが扱う。一般の secret IPC からは読み書きできない）
+const PLUGIN_KEY_RE = /^plugin\.[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.secret\.[a-z][a-z0-9_-]{0,31}$/;
+
 function isAllowedKey(key) {
   return (
     typeof key === "string" &&
-    (LEGACY_KEYS.has(key) || TLS_KEYS.has(key) || PROVIDER_KEY_RE.test(key) || COMPUTE_KEY_RE.test(key))
+    (LEGACY_KEYS.has(key) || TLS_KEYS.has(key) || PROVIDER_KEY_RE.test(key) || COMPUTE_KEY_RE.test(key) || PLUGIN_KEY_RE.test(key))
   );
 }
 
