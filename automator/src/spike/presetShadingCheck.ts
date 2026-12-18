@@ -260,7 +260,8 @@ async function main(): Promise<void> {
       const f2 = await waitFrames(v, 12, 240_000);
       const ptB = await canvasShot(v, "pt-aaa");
       const dpt = await pngDiff(v, ptA, ptB);
-      ok(f2 !== null && dpt.changed > 500, "pt-follows", "カメラに触らずプリセットを変えると、パストレースの画像が変わる", { dpt, frames: f2 });
+      console.log(`    パストレース A→B の差: 平均 ${dpt.mean.toFixed(2)}・10 以上違う画素 ${dpt.changed}（vtk の A→B は 平均 ${dvtk.mean.toFixed(2)}・${dvtk.changed}）`);
+      ok(f2 !== null && dpt.changed > 0.5 * dvtk.changed, "pt-follows", "カメラに触らずプリセットを変えると、パストレースの画像が変わる（同じ 2 つのプリセットの vtk の差の半分より多くの画素が変わる）", { dpt, frames: f2 });
       await v.getByTestId("viewer3d-cinematic-toggle").click(); // 止める
     }
     await v.screenshot({ path: path.join(OUT, "final.png") });
