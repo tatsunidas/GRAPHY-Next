@@ -1,0 +1,62 @@
+{
+  "id": "plugin-call-mid",
+  "name": "Call Mid",
+  "version": "0.1.0",
+  "engines": {
+    "graphy": ">=0.9.0",
+    "os": [
+      "win32",
+      "darwin",
+      "linux"
+    ],
+    "plugins": {
+      "plugin-call-provider": ">=0.1.0 <1.0.0"
+    }
+  },
+  "description": "Fixture for plugin-to-plugin calls (H80).",
+  "author": "automator",
+  "license": "MIT",
+  "contributes": [
+    "viewer2d.menu"
+  ],
+  "ui": "ui.js",
+  "permissions": [
+    "plugin-call"
+  ],
+  "services": [
+    {
+      "name": "relay_any",
+      "capability": "test.relay",
+      "contract": "1.0",
+      "description": "Relay a call to another plugin's service.",
+      "effect": "write",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "maxLength": 60
+          },
+          "service": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 40
+          }
+        },
+        "required": [
+          "target",
+          "service"
+        ]
+      }
+    }
+  ],
+  "callableBy": [
+    "plugin-call-caller"
+  ],
+  "requires": {
+    "test.echo": ">=1.0 <2.0"
+  }
+}

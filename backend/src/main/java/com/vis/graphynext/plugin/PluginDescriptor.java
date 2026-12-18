@@ -55,7 +55,16 @@ public record PluginDescriptor(
          * AI アシスタントに渡すスキルの宣言（{@link SkillSpec}）。{@code permissions} に {@code ai-tools} が要る。
          * {@link SkillSpec#sanitize} を通したものだけが配信される。
          */
-        List<Map<String, Object>> skills) {
+        List<Map<String, Object>> skills,
+        /**
+         * 他のプラグインから呼ばれるサービスの宣言（{@link PluginServiceSpec}・H80）。{@code callableBy} が要る。
+         * {@link PluginServiceSpec#sanitize} を通したものだけが配信される。
+         */
+        List<Map<String, Object>> services,
+        /** サービスを呼んでよいプラグインの id。呼ばれる側が許可を決める（無ければ services は配信しない）。 */
+        List<String> callableBy,
+        /** 呼ぶ側が必要とする能力の契約の範囲。例 {@code {"segmentation.lung-lobes": ">=1.0 <2.0"}}。 */
+        Map<String, String> requires) {
 
     /**
      * 互換宣言。
@@ -70,6 +79,11 @@ public record PluginDescriptor(
             /** コア互換範囲。例 {@code ">=0.2.0 <0.3.0"}。未指定は常に互換。 */
             String graphy,
             /** 対応 OS。未指定/空は OS 非依存。 */
-            List<String> os) {
+            List<String> os,
+            /**
+             * 他のプラグインの版の範囲。例 {@code {"vis-monai": ">=0.3.0 <1.0.0"}}。導入・更新で、
+             * 入っている依存元の範囲を外す更新を拒否するのに使う（H80）。
+             */
+            Map<String, String> plugins) {
     }
 }

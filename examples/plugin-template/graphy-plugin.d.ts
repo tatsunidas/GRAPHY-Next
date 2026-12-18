@@ -1813,6 +1813,19 @@ interface PluginHostBase {
    * 本体が**必ず**確認ダイアログを出す。流れ: `probe`（重複の確認）→ `requestImportConsent`（ダイアログ 1 回）
    * → 1 本ずつ `importAsDicom`。札はダイアログで見せた**患者・ファイル・書くもの**の範囲でしか使えない。
    */
+  /**
+   * 他のプラグインのサービスを呼ぶ（H80）。呼ぶ側に `plugin-call` 権限、呼ばれる側の `plugin.json` に `services[]` と
+   * `callableBy`（呼んでよいプラグイン id）、呼ぶ側の `requires` に能力ごとの契約の範囲（例 `{"segmentation.organs": ">=1.0 <2.0"}`）が
+   * 要る（どれが欠けても呼ばれない）。呼び出し元の id は本体が固定する。連鎖は 2 段まで・同じプラグインが連鎖に 2 度出ると拒否。
+   * 呼ぶ前に本体が確認を出す（既定は［取り消し］）。画像を外部へ送る同意は、実際に送る側の `compute.runJob` が別に出す。
+   * 例外は投げない。`error` は `permission-denied`・`not-callable`・`unknown-service`・`contract-not-declared`・`contract-mismatch`・
+   * `bad-args:…`・`cancelled`・`depth-exceeded`・`cycle`・`unavailable`・`timeout`・`effect-violation`・`plugin-error`・`bad-result`。
+   */
+  plugins: {
+    /** 呼べる提供側の一覧（自分の `requires` の能力に限る）。版・契約・互換の可否（`compatible`・`reason`）つき。 */
+    listServices: (filter?: { capability?: string }) => Promise<PluginServiceListing[]>;
+    callService: (pluginId: string, service: string, args?: Record<string, unknown>, opts?: PluginCallOptions) => Promise<PluginCallOutcome>;
+  };
   video: {
     /** H47: 諸元・指紋（SHA-256）・既に取り込み済みか。本体の ffmpeg で調べる。 */
     probe: (path: string) => Promise<PluginVideoProbe>;
@@ -3189,7 +3202,38 @@ export interface PluginModule {
    * 戻り値は JSON にできる値（深さ 3・4 KB まで）。AI には信用できないデータとして渡る。
    */
   aiTools?: Record<string, (args: Record<string, unknown>, host: PluginHost) => unknown | Promise<unknown>>;
+  /**
+   * 他のプラグインから呼ばれるサービスの実装（H80）。`plugin.json` の `services`（と `callableBy`）に同名の宣言が要る。
+   * 呼び出し時にだけ読み込み、`activate` は呼ばない。引数は宣言した仕様で検証済み。宣言の `effect` を超える `host` の呼び出しは
+   * `effect-violation` で止まる。戻り値は JSON にできる値（1 MB まで）。能力名（`capability`）と契約の版（`contract`・MAJOR.MINOR）を
+   * 宣言する。**同じ MAJOR の中は追加のみ**（必須引数の追加・結果の項目の削除・意味の変更は MAJOR を上げる）。
+   */
+  services?: Record<string, (args: Record<string, unknown>, host: PluginHost) => unknown | Promise<unknown>>;
 }
+
+
+/** `host.plugins.listServices` の 1 件（H80）。`compatible: false` のときは `reason` つきで、呼んでも `contract-mismatch` になる。 */
+export interface PluginServiceListing {
+  pluginId: string;
+  pluginName: string;
+  pluginVersion: string;
+  service: string;
+  capability: string;
+  contract: string;
+  effect: "read" | "display" | "write";
+  description: string;
+  compatible: boolean;
+  reason?: string;
+}
+
+export interface PluginCallOptions {
+  /** 実行待ちの上限（ミリ秒）。宣言した `timeoutSec` より長くはできない。 */
+  timeoutMs?: number;
+}
+
+export type PluginCallOutcome =
+  | { ok: true; data: unknown; provider: { pluginId: string; pluginVersion: string; service: string; capability: string; contract: string } }
+  | { ok: false; error: string; message: string };
 
 /** `host.file.saveJobArtifact()` の指定（H53）。 */
 export interface PluginSaveArtifactOptions {

@@ -232,4 +232,43 @@ class PluginInstallerTest {
 
         assertFalse(Files.exists(leftover), "起動時に掃除される");
     }
+
+    private static Map<String, byte[]> withDeps(String id, String version, String pluginsRange) {
+        Map<String, byte[]> m = new LinkedHashMap<>();
+        String engines = pluginsRange == null ? "" : ",\"engines\":{\"plugins\":" + pluginsRange + "}";
+        m.put("plugin.json", ("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"version\":\"" + version + "\","
+                + "\"contributes\":[\"viewer2d.menu\"],\"ui\":\"ui.js\"" + engines + "}").getBytes(StandardCharsets.UTF_8));
+        m.put("ui.js", "export function activate(h){}".getBytes(StandardCharsets.UTF_8));
+        return m;
+    }
+
+    /** 提供側の更新が、入っている依存元（呼ぶ側）の範囲を外すなら、黙って更新せず拒否する（負例）。範囲内なら通る（正例）。 */
+    @Test
+    void updateThatBreaksAnInstalledDependentIsRejected(@TempDir Path dir) throws Exception {
+        PluginInstaller inst = installer(dir, "0.9.0");
+        inst.install(zip(withDeps("prov", "0.3.0", null)), SRC, null, "local");
+        inst.install(zip(withDeps("orch", "0.1.0", "{\"prov\":\">=0.3.0 <1.0.0\"}")), SRC, null, "local");
+
+        PluginInstallException e = assertThrows(PluginInstallException.class,
+                () -> inst.install(zip(withDeps("prov", "1.0.0", null)), SRC, null, "local"));
+        assertTrue(e.getMessage().contains("would break orch"), e.getMessage());
+        assertTrue(Files.readString(dir.resolve("prov/plugin.json")).contains("0.3.0"), "rejected update must leave the installed version");
+        inst.install(zip(withDeps("prov", "0.4.2", null)), SRC, null, "local");
+        assertTrue(Files.readString(dir.resolve("prov/plugin.json")).contains("0.4.2"));
+    }
+
+    /** 依存先が入っていて範囲外なら、依存する側の導入を拒否する。依存先が未導入なら通す。宣言の無い古いものは従来どおり。 */
+    @Test
+    void installRejectedWhenInstalledDependencyIsOutOfRange(@TempDir Path dir) throws Exception {
+        PluginInstaller inst = installer(dir, "0.9.0");
+        inst.install(zip(withDeps("prov", "0.2.0", null)), SRC, null, "local");
+        PluginInstallException e = assertThrows(PluginInstallException.class,
+                () -> inst.install(zip(withDeps("orch", "0.1.0", "{\"prov\":\">=0.3.0 <1.0.0\"}")), SRC, null, "local"));
+        assertTrue(e.getMessage().contains("requires prov"), e.getMessage());
+        assertFalse(Files.exists(dir.resolve("orch")));
+        // 依存先が未導入なら通る
+        inst.install(zip(withDeps("orch2", "0.1.0", "{\"absent\":\">=9.0.0\"}")), SRC, null, "local");
+        // 宣言の無い古いプラグインの更新は従来どおり
+        inst.install(zip(withDeps("prov", "9.9.9", null)), SRC, null, "local");
+    }
 }

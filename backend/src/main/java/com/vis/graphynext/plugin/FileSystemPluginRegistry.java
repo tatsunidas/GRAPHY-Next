@@ -148,8 +148,21 @@ abstract class FileSystemPluginRegistry implements PluginRegistry {
                 why -> log.warn("[plugins] {}: {}", d.id(), why));
         List<java.util.Map<String, Object>> skills = SkillSpec.sanitize(d.skills(), d.permissions(),
                 why -> log.warn("[plugins] {}: {}", d.id(), why));
+        List<PluginServiceSpec> services = PluginServiceSpec.sanitize(d.services(), d.callableBy(),
+                why -> log.warn("[plugins] {}: {}", d.id(), why));
+        java.util.Map<String, String> requires = null;
+        try {
+            requires = PluginServiceSpec.sanitizeRequires(d.requires());
+        } catch (IllegalArgumentException e) {
+            log.warn("[plugins] {}: requires ignored: {}", d.id(), e.getMessage());
+        }
+        // 呼ぶ権限が無ければ requires は配らない（権限の無いプラグインが呼べると誤解されないように）
+        if (d.permissions() == null || !d.permissions().contains(PluginServiceSpec.CALL_PERMISSION)) requires = null;
+        java.util.Map<String, String> enginesPlugins = d.engines() == null ? null : d.engines().plugins();
         return new PluginManifest(d.id(), d.name(), d.version(), fe, be, d.permissions(), category,
-                tools.isEmpty() ? null : tools, skills.isEmpty() ? null : skills);
+                tools.isEmpty() ? null : tools, skills.isEmpty() ? null : skills,
+                services.isEmpty() ? null : services, services.isEmpty() ? null : d.callableBy(), requires,
+                enginesPlugins == null || enginesPlugins.isEmpty() ? null : enginesPlugins);
     }
 
     /** 走査で見つかった 1 プラグイン（フォルダ + 記述）。 */

@@ -10,6 +10,7 @@ import { parseIidLaunch } from "./iid";
 import { SettingsDialog } from "./settings/SettingsDialog";
 import { onOpenSettingsRequest } from "./settings/settingsOpenEvents";
 import { SeriesPickHost } from "./plugins/pluginSeriesPickApi";
+import { PluginCallConfirmHost } from "./plugins/pluginCallConfirm";
 import { DbAdminDialog } from "./dbadmin/DbAdminDialog";
 import { KeyboardHelp } from "./shortcuts/KeyboardHelp";
 import { useGlobalShortcuts } from "./shortcuts/useGlobalShortcuts";
@@ -288,6 +289,8 @@ export function App() {
       {/* 外部 AI 送信の同意ダイアログ。2D ビューアは別ウィンドウ＝別ルートなので両方に要る。 */}
       {/* シリーズ選択の窓（host.db.pickSeries）。2D ビューアなどもこのツリーの中で描かれるので、ここ 1 つで足りる（2D 側にも置くと窓が 2 枚重なる）。 */}
       <SeriesPickHost />
+      {/* プラグイン間の呼び出しの確認（host.plugins.callService・H80）。同時に出すのは 1 つ。 */}
+      <PluginCallConfirmHost />
       {/* DB 管理。編集成功で同一ウィンドウの一覧を再読込（dbVersion）＋他ウィンドウへ通知（dbEvents）。 */}
       <DbAdminDialog
         open={dbOpen}

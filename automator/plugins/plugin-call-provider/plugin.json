@@ -1,0 +1,137 @@
+{
+  "id": "plugin-call-provider",
+  "name": "Call Provider",
+  "version": "0.3.0",
+  "engines": {
+    "graphy": ">=0.9.0",
+    "os": [
+      "win32",
+      "darwin",
+      "linux"
+    ]
+  },
+  "description": "Fixture for plugin-to-plugin calls (H80).",
+  "author": "automator",
+  "license": "MIT",
+  "contributes": [
+    "viewer2d.menu"
+  ],
+  "ui": "ui.js",
+  "permissions": [
+    "plugin-call"
+  ],
+  "services": [
+    {
+      "name": "echo",
+      "capability": "test.echo",
+      "contract": "1.2",
+      "description": "Echo the text back with a fixed label list.",
+      "effect": "read",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 40
+          }
+        },
+        "required": [
+          "text"
+        ]
+      }
+    },
+    {
+      "name": "liar",
+      "capability": "test.echo",
+      "contract": "1.2",
+      "description": "Declared read but touches a write member.",
+      "effect": "read",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 40
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "boom",
+      "capability": "test.echo",
+      "contract": "1.2",
+      "description": "Throws a secret message.",
+      "effect": "read",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 40
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "big",
+      "capability": "test.echo",
+      "contract": "1.2",
+      "description": "Returns more than 1 MB.",
+      "effect": "read",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 40
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "deep",
+      "capability": "test.echo",
+      "contract": "1.2",
+      "description": "Tries a third-level call.",
+      "effect": "write",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 40
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "hang",
+      "capability": "test.echo",
+      "contract": "1.2",
+      "description": "Never returns (timeout).",
+      "effect": "read",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 40
+          }
+        },
+        "required": []
+      },
+      "timeoutSec": 5
+    }
+  ],
+  "callableBy": [
+    "plugin-call-mid",
+    "plugin-call-caller"
+  ],
+  "requires": {
+    "test.relay": ">=1.0 <2.0"
+  }
+}
