@@ -11,6 +11,10 @@ import { exportNiftiSeries, importNiftiVolume, releaseNifti } from "./pluginNift
 import { runComputeJob, computeStatus, releaseComputeRuntime } from "./pluginComputeApi";
 import { pickSeries } from "./pluginSeriesPickApi";
 import { runComputeBatch, listComputeJobs, attachComputeBatch } from "./pluginComputeBatchApi";
+import { callPluginService, listPluginServices, type PluginCallDeps } from "./pluginCallCore";
+import { confirmPluginCall } from "./pluginCallConfirm";
+import { getPluginToolHostSeed } from "./pluginToolHost";
+import { tOutsideReact } from "../i18n/i18n";
 import { useEffect, useState } from "react";
 import { httpGet, httpSend } from "../http";
 import { apiBase } from "../apiBase";
@@ -99,6 +103,43 @@ async function importModule(m: PluginManifest): Promise<PluginModule> {
   return resolved;
 }
 
+/** H80: プラグイン間の呼び出しの依存。相手の実装は `services` を取り出し、effect を強制し、更なる呼び出しは連鎖つきで渡す。 */
+const callDeps: PluginCallDeps = {
+  manifests: loadPluginManifests,
+  async load(target, spec, chain) {
+    const mod = await resolveModule(target);
+    const fns = mod.services;
+    if (!fns || typeof fns !== "object" || !Object.prototype.hasOwnProperty.call(fns, spec.name) || typeof fns[spec.name] !== "function") return null;
+    const fn = fns[spec.name];
+    // ホストの素は 2D 窓が登録したもの（AI ツールと同じ）。無ければ読み込まない
+    const makeSeed = getPluginToolHostSeed();
+    if (!makeSeed) return null;
+    const seed = makeSeed(target);
+    const guard = guardHost(withHostApis(target, seed, chain), spec.effect);
+    return async (args) => {
+      let out: unknown;
+      let err: unknown;
+      try {
+        out = await fn(args, guard.host);
+      } catch (e) {
+        err = e;
+      }
+      const v = guard.violated();
+      if (v) {
+        log.warn("plugin service exceeded its declared effect", target.id, spec.name, spec.effect, v);
+        throw new EffectViolation(v, spec.effect);
+      }
+      if (err) throw err;
+      return out;
+    };
+  },
+  confirm: confirmPluginCall,
+  audit: (e) => {
+    void httpSend("/api/plugins/call-audit", "POST", e).catch((err) => log.warn("plugin call audit failed", err));
+  },
+  message: (code, vars) => tOutsideReact(`pluginCall.err.${code}`, vars),
+};
+
 /**
  * マニフェストに紐づくホスト API を注入する。
  *
@@ -106,7 +147,7 @@ async function importModule(m: PluginManifest): Promise<PluginModule> {
  * （＝権限宣言）と結び付いていなければ意味が無い**。呼び出し側に組み立てさせると、
  * マニフェストの渡し忘れが権限チェックの素通りになる。ここで一度だけ束ねる。
  */
-function withHostApis(m: PluginManifest, host: PluginHostSeed): PluginHost {
+function withHostApis(m: PluginManifest, host: PluginHostSeed, chain: string[] = [m.id]): PluginHost {
   // seed はユニオンなので、展開結果を TS が 1 つの枝へ絞れない。足しているのは
   // 欠けている 2 プロパティだけなので、ここだけ明示的に据える。
   return {
@@ -118,6 +159,11 @@ function withHostApis(m: PluginManifest, host: PluginHostSeed): PluginHost {
         requestAiGeneration({ ...req, manifest: m }),
     },
     renderPdf,
+    // H80: 他のプラグインのサービス。呼び出し元の id と連鎖はここで固定する（プラグインに名乗らせない）
+    plugins: {
+      listServices: (filter) => listPluginServices(callDeps, m, filter),
+      callService: (pluginId, service, args, opts) => callPluginService(callDeps, m, chain, pluginId, service, args, opts),
+    },
     file: { saveAs: saveFileAs, pickFiles, saveJobArtifact, pickDirectory, saveJobArtifactTo, writeToDirectory },
     // H59: 外部の計算機。要求・同意・ジョブはマニフェストの id に固定する（権限もそこで見る）
     compute: {

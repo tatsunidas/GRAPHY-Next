@@ -109,6 +109,8 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   microscopy: "write",
   nifti: "write",
   video: "write",
+  // H80: 他のプラグインのサービスは write のものもあるので、呼べるのは write のツールだけ
+  plugins: "write",
 };
 
 /** 表に無い名前は write 扱い（既定は閉じる）。 */

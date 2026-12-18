@@ -248,11 +248,33 @@ export interface PluginManifest {
    * `permissions` に `ai-tools` が無い、または `effect` が `read` / `display` / `write` 以外のものは backend が落とすので、ここには来ない。
    */
   aiTools?: PluginAiToolSpec[];
+  /** H80: 他のプラグインから呼ばれるサービス（`plugin.json` の `services`。backend が検査・組み直した後の形）。 */
+  services?: PluginServiceSpec[];
+  /** H80: サービスを呼んでよいプラグインの id。呼ばれる側が許可を決める。 */
+  callableBy?: string[];
+  /** H80: 呼ぶ側が必要とする能力の契約の範囲（例 `{"segmentation.organs": ">=1.0 <2.0"}`）。`plugin-call` 権限が要る。 */
+  requires?: Record<string, string>;
+  /** H80: 他のプラグインの版の範囲（`engines.plugins`）。呼ぶ前の照合にも使う。 */
+  enginesPlugins?: Record<string, string>;
   /**
    * 外部との通信先（`plugin.json` の `network`。backend が検査・組み直した後の形）。`permissions` に `network` が無い・
    * 通るホストが 1 つも無い宣言は backend が落とすので、ここには来ない。本体はここに無いホストへ通信を代行しない。
    */
   network?: PluginNetworkSpec;
+}
+
+/** `plugin.json` の `services[]` の 1 件（検査済み）。 */
+export interface PluginServiceSpec {
+  name: string;
+  /** 能力名（例 `segmentation.organs`）。呼ぶ側は能力名で頼み、答える提供側は問わない。 */
+  capability: string;
+  /** その能力の契約の版 `MAJOR.MINOR`。同じ MAJOR の中は追加のみ。 */
+  contract: string;
+  description: string;
+  effect: "read" | "display" | "write";
+  parameters: Record<string, unknown>;
+  /** 1 回の実行待ち（秒、5〜3600）。省略時は 30 秒。 */
+  timeoutSec?: number;
 }
 
 /** `plugin.json` の `network`（検査済み）。 */
@@ -536,6 +558,17 @@ interface PluginHostBase {
      * ファイルだけ（本体が確かめ、取り込んだら消す）。やめたときは `cancelled`。
      */
     importVolume: (req: PluginNiftiImportRequest, opts?: PluginJobOptions) => Promise<PluginNiftiImportOutcome>;
+  };
+  /**
+   * 他のプラグインのサービスを呼ぶ（H80）。呼ぶ側に `plugin-call` 権限、呼ばれる側に `services[]` と `callableBy`、
+   * 呼ぶ側の `requires` に能力の契約の範囲が要る（どれが欠けても呼ばれない）。呼び出し元の id は本体が固定する。
+   * 連鎖は 2 段まで・同じプラグインが連鎖に 2 度出ると拒否。呼ぶ前に本体が確認を出す（既定は［取り消し］）。
+   * 画像を外部へ送る同意は、実際に送る側の `compute.runJob` が別に出す。例外は投げない。
+   */
+  plugins: {
+    /** 呼べる提供側の一覧（自分の `requires` の能力に限る）。版・契約・互換の可否つき。 */
+    listServices: (filter?: { capability?: string }) => Promise<PluginServiceListing[]>;
+    callService: (pluginId: string, service: string, args?: Record<string, unknown>, opts?: PluginCallOptions) => Promise<PluginCallOutcome>;
   };
   video: {
     /** H47: 諸元・指紋（SHA-256）・既に取り込み済みか。本体の ffmpeg で調べる（ffprobe 不要）。 */
@@ -1590,6 +1623,29 @@ export type PluginHost = Viewer2DPluginHost | MainScreenPluginHost;
 /** ユニオンの各枝に Omit を配る（`Omit<A|B, K>` は共通項しか残らないため）。 */
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
+/** `host.plugins.listServices` の 1 件。`compatible: false` のときは理由（`reason`）が入り、呼んでも `contract-mismatch` になる。 */
+export interface PluginServiceListing {
+  pluginId: string;
+  pluginName: string;
+  pluginVersion: string;
+  service: string;
+  capability: string;
+  contract: string;
+  effect: "read" | "display" | "write";
+  description: string;
+  compatible: boolean;
+  reason?: string;
+}
+
+export interface PluginCallOptions {
+  /** 実行待ちの上限（ミリ秒）。宣言した `timeoutSec` より長くはできない。 */
+  timeoutMs?: number;
+}
+
+export type PluginCallOutcome =
+  | { ok: true; data: unknown; provider: { pluginId: string; pluginVersion: string; service: string; capability: string; contract: string } }
+  | { ok: false; error: string; message: string };
+
 /**
  * 各画面の `makeHost` が組み立てる部分。**`ai` / `file` は含まない。**
  *
@@ -1599,7 +1655,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
  */
 export type PluginHostSeed = DistributiveOmit<
   PluginHost,
-  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "loadSettings" | "saveSettings"
+  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "loadSettings" | "saveSettings" | "plugins"
 >;
 
 /**
@@ -1615,6 +1671,12 @@ export interface PluginModule {
    * 触れる）は `effect-violation` で止まる（`hostEffects.ts`）。
    */
   aiTools?: Record<string, (args: Record<string, unknown>, host: PluginHost) => unknown | Promise<unknown>>;
+  /**
+   * H80: 他のプラグインから呼ばれるサービスの実装（`plugin.json` の `services` と同じ名前）。呼び出し時にだけ読み込み、
+   * `activate` は呼ばない。引数は宣言した仕様で検証済み。戻り値は JSON にできる値（1 MB まで）。宣言した `effect` を超える
+   * `host` の呼び出しは `effect-violation` で止まる。
+   */
+  services?: Record<string, (args: Record<string, unknown>, host: PluginHost) => unknown | Promise<unknown>>;
 }
 
 /** H68 の 1 チャネル。`spec` は本体の Raw の読み方（`RawSpec`）と同じ。画素間隔は mm。 */

@@ -101,7 +101,7 @@ public record AiToolSpec(String name, String description, String effect, Map<Str
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> params(String tool, Object p) {
+    static Map<String, Object> params(String tool, Object p) {
         Map<String, Object> props = new LinkedHashMap<>();
         List<String> required = new ArrayList<>();
         if (p != null) {

@@ -41,25 +41,40 @@ public record PluginManifest(
         /** AI アシスタントに渡すスキル（backend が形・大きさを検査済み。無ければ null）。手順の中身は main とアシスタント窓が検査する。 */
         List<java.util.Map<String, Object>> skills,
         /** 外部との通信先（検査済み。宣言が無ければ null）。本体はここに無いホストへ通信を代行しない。 */
-        NetworkSpec network) {
+        NetworkSpec network,
+        /** 他のプラグインから呼ばれるサービス（検査済み。無ければ null）。 */
+        List<PluginServiceSpec> services,
+        /** サービスを呼んでよいプラグインの id（検査済み。無ければ null）。 */
+        List<String> callableBy,
+        /** 呼ぶ側が必要とする能力の契約の範囲（検査済み。無ければ null）。 */
+        java.util.Map<String, String> requires,
+        /** 他のプラグインの版の範囲（{@code engines.plugins}。無ければ null）。実行時に呼び出し前の照合にも使う。 */
+        java.util.Map<String, String> enginesPlugins) {
 
-    /** network を持たないマニフェスト（既存の呼び出し側・テスト用）。 */
+    /** network・連携（services など）を持たないマニフェスト（既存の呼び出し側・テスト用）。 */
     public PluginManifest(String id, String name, String version, Frontend frontend, Backend backend,
                           List<String> permissions, String category, List<AiToolSpec> aiTools,
                           List<java.util.Map<String, Object>> skills) {
-        this(id, name, version, frontend, backend, permissions, category, aiTools, skills, null);
+        this(id, name, version, frontend, backend, permissions, category, aiTools, skills, null, null, null, null, null);
+    }
+
+    /** 連携（services など）を持たないマニフェスト（既存の呼び出し側・テスト用）。 */
+    public PluginManifest(String id, String name, String version, Frontend frontend, Backend backend,
+                          List<String> permissions, String category, List<AiToolSpec> aiTools,
+                          List<java.util.Map<String, Object>> skills, NetworkSpec network) {
+        this(id, name, version, frontend, backend, permissions, category, aiTools, skills, network, null, null, null, null);
     }
 
     /** skills を持たないマニフェスト（既存の呼び出し側・テスト用）。 */
     public PluginManifest(String id, String name, String version, Frontend frontend, Backend backend,
                           List<String> permissions, String category, List<AiToolSpec> aiTools) {
-        this(id, name, version, frontend, backend, permissions, category, aiTools, null, null);
+        this(id, name, version, frontend, backend, permissions, category, aiTools, null);
     }
 
     /** aiTools を持たないマニフェスト（既存の呼び出し側・テスト用）。 */
     public PluginManifest(String id, String name, String version, Frontend frontend, Backend backend,
                           List<String> permissions, String category) {
-        this(id, name, version, frontend, backend, permissions, category, null, null, null);
+        this(id, name, version, frontend, backend, permissions, category, null, null);
     }
 
     /** 本体が束ね方を知っている category。足すときはフロントの {@code PluginCategory} も足す。 */

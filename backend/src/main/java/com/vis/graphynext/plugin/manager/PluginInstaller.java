@@ -16,6 +16,7 @@ import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -109,6 +110,7 @@ public class PluginInstaller {
         PluginDescriptor desc = PluginPackage.readDescriptor(zip, base, mapper);
         validateId(desc.id());
         checkCompat(desc);
+        checkPluginDeps(desc);
 
         Files.createDirectories(pluginsDir);
         Path target = pluginsDir.resolve(desc.id()).normalize();
@@ -247,6 +249,56 @@ public class PluginInstaller {
         String currentOs = OsCompat.current();
         return new Compat(SemVer.satisfies(coreVersion, range), range, coreVersion,
                 OsCompat.satisfies(os, currentOs), os == null ? List.of() : os, currentOs);
+    }
+
+    /**
+     * プラグイン間の依存範囲（{@code engines.plugins}・H80）を<b>双方向</b>に検査する。黙って壊さないため、外れるなら導入・更新を拒否する。
+     * ① 入れるプラグインが依存する相手が導入済みなら、その版が範囲に入るか。
+     * ② 入れるプラグイン（更新を含む）を依存先に挙げている導入済みプラグインの範囲を、新しい版が外れないか。
+     * 依存先が未導入なら ① は通す（後から入れられる。呼び出し時に契約の照合で止まる）。
+     */
+    void checkPluginDeps(PluginDescriptor desc) {
+        if (desc.engines() != null && desc.engines().plugins() != null) {
+            for (Map.Entry<String, String> e : desc.engines().plugins().entrySet()) {
+                PluginDescriptor other = installedDescriptor(e.getKey());
+                if (other != null && !SemVer.satisfies(other.version(), e.getValue())) {
+                    throw new PluginInstallException("incompatible: " + desc.id() + " " + desc.version() + " requires "
+                            + e.getKey() + " " + e.getValue() + " but " + other.version() + " is installed. Update " + e.getKey() + " first.");
+                }
+            }
+        }
+        // 台帳でなくフォルダを走査する（手で置いたプラグインも依存元になりうる）。無効化・削除待ちのものは動かないので除く
+        List<String> ids = new java.util.ArrayList<>();
+        if (Files.isDirectory(pluginsDir)) {
+            try (Stream<Path> dirs = Files.list(pluginsDir)) {
+                dirs.filter(Files::isDirectory)
+                        .filter(d -> !d.getFileName().toString().startsWith("."))
+                        .filter(d -> !Files.exists(d.resolve(DISABLED_MARKER)) && !Files.exists(d.resolve(UNINSTALL_PENDING_MARKER)))
+                        .forEach(d -> ids.add(d.getFileName().toString()));
+            } catch (IOException e) {
+                log.warn("[plugin-manager] could not scan {} for dependents: {}", pluginsDir, e.getMessage());
+            }
+        }
+        for (String id : ids) {
+            if (id.equals(desc.id())) continue;
+            PluginDescriptor dep = installedDescriptor(id);
+            if (dep == null || dep.engines() == null || dep.engines().plugins() == null) continue;
+            String range = dep.engines().plugins().get(desc.id());
+            if (range != null && !SemVer.satisfies(desc.version(), range)) {
+                throw new PluginInstallException("incompatible: installing " + desc.id() + " " + desc.version() + " would break "
+                        + id + " " + dep.version() + " (requires " + desc.id() + " " + range + "). Update both together or keep the current version.");
+            }
+        }
+    }
+
+    private PluginDescriptor installedDescriptor(String id) {
+        try {
+            Path f = pluginsDir.resolve(id).normalize().resolve("plugin.json");
+            if (!f.startsWith(pluginsDir) || !Files.isRegularFile(f)) return null;
+            return mapper.readValue(f.toFile(), PluginDescriptor.class);
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     /** 導入時のゲート。{@link #compat} が NG なら 422 相当で落とす（fail-closed）。 */
