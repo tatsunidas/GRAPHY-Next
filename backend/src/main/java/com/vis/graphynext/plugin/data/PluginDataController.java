@@ -39,7 +39,7 @@ public class PluginDataController {
     static final int MAX_UID = 64;
     static final int MAX_SETTINGS_CHARS = 64 * 1024;
     /** 設定の置き場のキー。プラグインを削除しても消さない（入れ直しで戻る）。 */
-    static final String SETTINGS_PREFIX = "plugin.settings.";
+    public static final String SETTINGS_PREFIX = "plugin.settings.";
 
     public record LookupRequest(List<String> studyInstanceUIDs) {
     }
