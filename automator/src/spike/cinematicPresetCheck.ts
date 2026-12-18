@@ -56,7 +56,7 @@ async function open3d(main: Page): Promise<Page> {
   return v3d;
 }
 async function openDialog(v3d: Page): Promise<void> {
-  await v3d.getByRole("button", { name: "表示", exact: true }).click();
+  await v3d.getByRole("button", { name: "設定", exact: true }).click();
   await v3d.getByText("Cinematic レンダリング設定…").click();
   await v3d.getByTestId("cine-preset-select").waitFor({ state: "visible", timeout: 20_000 });
 }

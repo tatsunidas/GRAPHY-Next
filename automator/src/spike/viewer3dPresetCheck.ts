@@ -53,7 +53,7 @@ async function open3d(main: Page): Promise<Page> {
   return v3d;
 }
 async function openDialog(v3d: Page): Promise<void> {
-  await v3d.getByRole("button", { name: "表示", exact: true }).click();
+  await v3d.getByRole("button", { name: "設定", exact: true }).click();
   await v3d.getByText("Cinematic レンダリング設定…").click();
   await v3d.getByTestId("cine-preset-select").waitFor({ state: "visible", timeout: 20_000 });
 }
@@ -164,7 +164,7 @@ async function main(): Promise<void> {
     ok((await lut3d(v)).cine.specular === 0, "specular0", "組み込みの CT-Bones の鏡面は 0", (await lut3d(v)).cine.specular);
     await choose(v, "CT-AAA");
     const builtin = await lut3d(v);
-    await v.getByRole("button", { name: "表示", exact: true }).click();
+    await v.getByRole("button", { name: "設定", exact: true }).click();
     await v.getByText("Cinematic レンダリング設定…").click();
     await v.getByTestId("cine-preset-select").waitFor({ state: "visible", timeout: 20_000 });
     const ranges = v.locator('input[type=range]');

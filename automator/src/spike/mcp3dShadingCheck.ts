@@ -124,7 +124,7 @@ async function main(): Promise<void> {
       return v;
     };
     const openDialog = async (v: Page) => {
-      await v.getByRole("button", { name: "表示", exact: true }).click();
+      await v.getByRole("button", { name: "設定", exact: true }).click();
       await v.getByText("Cinematic レンダリング設定…").click();
       await v.getByTestId("cine-preset-select").waitFor({ state: "visible", timeout: 20_000 });
     };

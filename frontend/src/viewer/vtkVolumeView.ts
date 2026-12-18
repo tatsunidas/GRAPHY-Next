@@ -230,8 +230,9 @@ export interface VtkVolumeView {
   getRenderStats(): VtkRenderStats | null;
   /** 色 LUT（256 の r/g/b 0..255）を適用。null でグレースケールへ。 */
   setColorLut(lut: { r: number[]; g: number[]; b: number[] } | null): void;
-  /** VR プリセット（cornerstone VIEWPORT_PRESETS 名）を適用。null で解除（グレースケール/W-L へ）。 */
-  applyPreset(name: string | null): void;
+  /** VR プリセット（cornerstone VIEWPORT_PRESETS 名）を適用。null で解除（グレースケール/W-L へ）。
+   *  opts.shading === false なら陰影（Cinematic の 5 項目）は触らない。省略時はプリセットの陰影も当てる。 */
+  applyPreset(name: string | null, opts?: { shading?: boolean }): void;
   /** 不透明度カーブ（HU 点）を適用。null でモード既定へ。 */
   setOpacityPoints(points: VtkOpacityPoint[] | null): void;
   /**
@@ -1365,7 +1366,7 @@ export function createVtkVolumeView(
       rebuildColor();
       render();
     },
-    applyPreset(name) {
+    applyPreset(name, opts) {
       userLut = null;
       if (!name) {
         presetActive = false;
@@ -1382,7 +1383,11 @@ export function createVtkVolumeView(
       customOpacity = null;
       lut = null;
       rebuildUser();
-      // 陰影をプリセットに合わせ、Cinematic 状態も同期。
+      // 陰影をプリセットに合わせ、Cinematic 状態も同期。opts.shading === false のときは、利用者が調整した陰影を残す（色・不透明度だけ変える）。
+      if (opts?.shading === false) {
+        render();
+        return;
+      }
       cinematic = {
         ...cinematic,
         enabled: p.shade,

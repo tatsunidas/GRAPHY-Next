@@ -316,7 +316,20 @@ export function Viewer3DCinematicOverlay({
     setScale(1);
     setEstimate(null);
     setPhase("measuring");
-    engine.setLut(view.getLut256());
+    let lastLut = view.getLut256();
+    engine.setLut(lastLut);
+
+    // LUT（プリセット・LUT・W/L・不透明度の変更）はカメラが動かなくても変わる。バイト列で比べて、変わったときだけ蓄積をやり直す。
+    const syncLut = (): boolean => {
+      const next = view.getLut256();
+      let same = next.length === lastLut.length;
+      for (let i = 0; same && i < next.length; i++) if (next[i] !== lastLut[i]) same = false;
+      if (same) return false;
+      lastLut = next;
+      engine.setLut(next);
+      engine.reset();
+      return true;
+    };
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const renderer: any = parts.renderer;
@@ -393,7 +406,8 @@ export function Viewer3DCinematicOverlay({
       const cam: any = renderer.getActiveCamera();
       if (ivp) {
         engine.setCamera(ivp, cam.getPosition() as [number, number, number]);
-        engine.setLut(view.getLut256()); // W/L 変更に追従
+        lastLut = view.getLut256();
+        engine.setLut(lastLut); // W/L 変更に追従
         engine.setOpacityUnitMm(view.getOpacityUnitDistance()); // 不透明度の単位長さの変更に追従（変わったときだけ蓄積をやり直す）
         engine.reset();
       }
@@ -503,7 +517,9 @@ export function Viewer3DCinematicOverlay({
       }
 
       // running
-      if (syncCamera()) lastMoveAt = now;
+      const cameraMoved = syncCamera();
+      if (cameraMoved) lastMoveAt = now;
+      else syncLut(); // カメラが動かない間のプリセット・W/L の変更に追従
       // 操作中 = カメラが変わった直後〜止まって settleHoldMs 経つまで。測れていない（hold が NaN）ときは縮小しない
       moving = forcedScale !== null || (Number.isFinite(hold) && now - lastMoveAt <= hold);
       const target = forcedScale !== null

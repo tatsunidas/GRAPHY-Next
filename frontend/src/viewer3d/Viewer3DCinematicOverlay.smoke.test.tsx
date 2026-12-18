@@ -37,6 +37,9 @@ const unitSpy = vi.fn();
 const DIMS: [number, number, number] = [64, 64, 40];
 
 let opacityUnit = 1;
+let lutByte = 0; // 偽の LUT の中身（変えると、プリセット・W/L の変更を真似られる）
+const setLutSpy = vi.fn();
+const resetSpy = vi.fn();
 function fakeView(): VtkVolumeView {
   const scalars = { getData: () => new Int16Array(DIMS[0] * DIMS[1] * DIMS[2]) };
   const imageData = {
@@ -49,7 +52,7 @@ function fakeView(): VtkVolumeView {
   const cam = { getPosition: () => [0, 0, 1], getFocalPoint: () => [0, 0, 0], getViewUp: () => [0, 1, 0], getParallelScale: () => 1 };
   return {
     getSceneParts: () => ({ renderer: { getActiveCamera: () => cam }, render: () => undefined, imageData }),
-    getLut256: () => new Uint8Array(1024),
+    getLut256: () => new Uint8Array(1024).fill(lutByte),
     getOpacityUnitDistance: () => opacityUnit,
   } as unknown as VtkVolumeView;
 }
@@ -75,10 +78,10 @@ function fakeEngine(texDims: [number, number, number], over: { lost?: () => bool
     readTexLayer: () => null,
     setSeedOffset: () => undefined,
     setCamera: () => undefined,
-    setLut: () => undefined,
+    setLut: setLutSpy,
     setClip: () => undefined,
     setParams: () => undefined,
-    reset: () => undefined,
+    reset: resetSpy,
     renderFrame: () => undefined,
     getFrameCount: () => 0,
     resize: () => undefined,
@@ -113,6 +116,9 @@ beforeEach(() => {
   rendererName = "Test GPU";
   opacityUnit = 1;
   unitSpy.mockReset();
+  setLutSpy.mockReset();
+  resetSpy.mockReset();
+  lutByte = 0;
   create.mockReset();
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -246,6 +252,29 @@ describe("Viewer3DCinematicOverlay（煙テスト）", () => {
     opacityUnit = 2.5;
     await mount({ gpuMemoryMb: null });
     expect(unitSpy).toHaveBeenCalledWith(2.5);
+  });
+
+  it("カメラが動かなくても LUT（プリセット・W/L）が変わったら、LUT を取り直して蓄積をやり直す。変わらない間はやり直さない", async () => {
+    create.mockImplementation((_c, _i, _g, _p, dims) => ({ ok: true, engine: fakeEngine(dims) }));
+    await mount({ gpuMemoryMb: null });
+    // 予算の測定（30 フレーム）を終えて running に入るまで待つ
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 1200));
+    });
+    const resetsBefore = resetSpy.mock.calls.length;
+    const lutsBefore = setLutSpy.mock.calls.length;
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    expect(resetSpy.mock.calls.length).toBe(resetsBefore); // 負例: LUT もカメラも変わらないのでやり直さない
+    expect(setLutSpy.mock.calls.length).toBe(lutsBefore);
+    lutByte = 200; // プリセットを変えた
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    expect(setLutSpy.mock.calls.length).toBe(lutsBefore + 1);
+    expect((setLutSpy.mock.calls[lutsBefore][0] as Uint8Array)[0]).toBe(200);
+    expect(resetSpy.mock.calls.length).toBe(resetsBefore + 1); // 1 回だけ（毎フレームやり直さない）
   });
 
   it("WebGL2 が使えない（unsupported）: 従来の案内だけで、失敗の案内は出ない", async () => {
