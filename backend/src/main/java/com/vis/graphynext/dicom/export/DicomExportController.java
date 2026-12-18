@@ -134,12 +134,17 @@ public class DicomExportController {
         }
     }
 
-    /** 指定 SEG シリーズを読み、セグメント毎のマスク平面を返す（frontend が Cornerstone labelmap へ復元）。 */
+    /**
+     * 指定 SEG シリーズを読み、セグメント毎のマスク平面を返す（frontend が Cornerstone labelmap へ復元）。
+     * {@code segments=12,13} でセグメント番号を絞れる（全身モデルの SEG は全部だと 1 GB 近い JSON になる）。
+     */
     @GetMapping("/seg")
     public SegImportResult readSeg(@RequestParam("study") String studyUid,
-            @RequestParam("series") String seriesUid) {
+            @RequestParam("series") String seriesUid,
+            @RequestParam(value = "segments", required = false) List<Integer> segments) {
         try {
-            SegImportResult res = segReadService.read(studyUid, seriesUid);
+            SegImportResult res = segReadService.read(studyUid, seriesUid,
+                    segments == null || segments.isEmpty() ? null : new java.util.HashSet<>(segments));
             return res != null ? res : new SegImportResult(0, 0, List.of());
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);

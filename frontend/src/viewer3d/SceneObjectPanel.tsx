@@ -22,7 +22,7 @@ import { collectLocalRois, requestRemoteRois, requestRemoteMaskFrames } from "..
 import { withTempMask } from "../viewer/roiBooleanOps";
 import { announceKey, dedupeAnnounce, type AnnounceEntry } from "../viewer/maskBridgeCore";
 import { filterRtRois, filterSegSegments } from "../viewer/serverRoiFilter";
-import { fetchInstances, fetchSeries, readDicomSeg, readDicomRtStruct } from "../api";
+import { fetchInstances, fetchSeries, readDicomSegMerged, readDicomRtStruct } from "../api";
 import {
   addMeshObject,
   addRoiObject,
@@ -283,6 +283,7 @@ export function SceneObjectPanel({
     if (!studyUid || !seriesUid || !geom) return;
     void withBusy(async () => {
       let added = 0;
+      let segFailed = 0;
       const source: SceneObjectSource = { origin: "server", seriesUid };
       const [seriesList, instances] = await Promise.all([
         fetchSeries(studyUid).catch(() => []),
@@ -292,7 +293,10 @@ export function SceneObjectPanel({
 
       const segSeries = seriesList.filter((s) => (s.modality ?? "").toUpperCase() === "SEG");
       for (const s of segSeries) {
-        const result = await readDicomSeg(studyUid, s.seriesInstanceUid).catch(() => null);
+        const result = await readDicomSegMerged(studyUid, s.seriesInstanceUid).catch(() => {
+          segFailed++; // 読めなかった SEG は、「SEG が無い」と区別して伝える
+          return null;
+        });
         if (!result?.segments.length) continue;
         for (const seg of filterSegSegments(result.segments, sops)) {
           const lv = framesToLabelVolume(result, geom, seg.number, sopToK);
@@ -315,7 +319,7 @@ export function SceneObjectPanel({
         }
       }
 
-      setStatus(added > 0 ? t("scene3d.serverFetchDone", { count: String(added) }) : t("scene3d.serverFetchEmpty"));
+      setStatus(added > 0 ? t("scene3d.serverFetchDone", { count: String(added) }) : segFailed > 0 ? t("scene3d.serverFetchSegFailed", { count: String(segFailed) }) : t("scene3d.serverFetchEmpty"));
     });
   };
 

@@ -6,6 +6,7 @@ import { HttpError, extractErrorMessage, httpGet, httpSend } from "./http";
 import { chunkForQuery } from "./urlChunk";
 import { apiBase } from "./apiBase";
 import type { IbsiCheckResult, IbsiReport } from "./radiomics/ibsiCheck";
+import { planSegChunks, SegTooLargeError } from "./viewer/segChunks";
 
 // apiBase は apiBase.ts へ分離（循環インポート回避）。互換のため再エクスポート。
 export { apiBase } from "./apiBase";
@@ -1275,17 +1276,58 @@ export interface SegImportSegment {
   color: [number, number, number] | null;
   description: string | null;
   frames: SegImportFrame[];
+  /** 非空フレーム数（見出しだけを読んだときも入る。古い backend では無い）。 */
+  frameCount?: number;
 }
 export interface SegImportResult {
   rows: number;
   columns: number;
   segments: SegImportSegment[];
 }
-/** 指定 SEG シリーズを読み、セグメント毎のマスク平面群を返す。 */
-export const readDicomSeg = (studyUid: string, seriesUid: string) =>
+/**
+ * 指定 SEG シリーズを読み、セグメント毎のマスク平面群を返す。
+ * `segmentNumbers` で番号を絞れる（全身モデルの SEG は全部だと 1 GB 近く、1 回では読めない）。
+ * 大きな SEG は {@link readDicomSegChunked} を使う。
+ */
+export const readDicomSeg = (studyUid: string, seriesUid: string, segmentNumbers?: readonly number[]) =>
   httpGet<SegImportResult>(
-    `/api/dicom/seg?study=${encodeURIComponent(studyUid)}&series=${encodeURIComponent(seriesUid)}`,
+    `/api/dicom/seg?study=${encodeURIComponent(studyUid)}&series=${encodeURIComponent(seriesUid)}` +
+      (segmentNumbers?.length ? `&segments=${segmentNumbers.join(",")}` : ""),
   );
+
+/**
+ * SEG を、1 要求が文字列の上限に収まる大きさに分けて読み、チャンクごとに `onChunk` へ渡す（全部を同時に持たない）。
+ * 1 セグメントだけで上限を超えるときは {@link SegTooLargeError}。`onBegin` は見出しを読んだ直後に呼ぶ
+ * （件数・大きさの確認や進捗の分母に使う。false を返すと中止して null を返す）。
+ */
+export async function readDicomSegChunked(
+  studyUid: string,
+  seriesUid: string,
+  onChunk: (chunk: SegImportResult, index: number, count: number) => Promise<void> | void,
+  onBegin?: (info: { segments: number; totalBytes: number; chunks: number }) => boolean,
+): Promise<{ segments: number } | null> {
+  const head = await readDicomSegSegments(studyUid, seriesUid);
+  const headers = head.segments.map((x) => ({ number: x.number, frameCount: x.frameCount ?? 1 }));
+  if (!headers.length) return { segments: 0 };
+  const plan = planSegChunks(headers, head.rows, head.columns);
+  if (plan.oversize) throw new SegTooLargeError(plan.oversize.number, plan.oversize.bytes);
+  if (onBegin && !onBegin({ segments: headers.length, totalBytes: plan.totalBytes, chunks: plan.chunks.length })) return null;
+  for (const [i, nums] of plan.chunks.entries()) {
+    await onChunk(await readDicomSeg(studyUid, seriesUid, nums), i, plan.chunks.length);
+  }
+  return { segments: headers.length };
+}
+
+/** 全チャンクを 1 つの結果にまとめる（3D 側など、1 つの結果が要る呼び出し用。全体が一度にメモリに載る）。 */
+export async function readDicomSegMerged(studyUid: string, seriesUid: string): Promise<SegImportResult | null> {
+  const merged: SegImportResult = { rows: 0, columns: 0, segments: [] };
+  await readDicomSegChunked(studyUid, seriesUid, (c) => {
+    merged.rows = c.rows;
+    merged.columns = c.columns;
+    merged.segments.push(...c.segments);
+  });
+  return merged.segments.length ? merged : null;
+}
 
 /**
  * セグメントの見出しだけを読む（`frames` は空で返る）。

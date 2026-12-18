@@ -9,7 +9,7 @@
  *   適用しない**（一部だけ切れた状態を黙って作らない）。
  * ● 1 セグメントの SEG（または label が「3D Cut (removed)」のセグメントがある SEG）だけを受ける。
  */
-import { fetchSeries, readDicomSeg, type SegImportResult, type SegImportSegment, type Series } from "../api";
+import { fetchSeries, readDicomSegMerged, type SegImportResult, type SegImportSegment, type Series } from "../api";
 import { CUT_SEG_LABEL } from "./cutSegExport";
 
 export type CutSegApplyFail =
@@ -73,5 +73,5 @@ export async function listCutSegCandidates(studyUid: string): Promise<Series[]> 
 
 /** SEG を読み、適用する 0/1 配列にする。 */
 export async function loadCutSegMask(studyUid: string, seriesUid: string, dims: [number, number, number], sopToK: ReadonlyMap<string, number>): Promise<CutSegMask> {
-  return segToDisplayMask(await readDicomSeg(studyUid, seriesUid), dims, sopToK);
+  return segToDisplayMask((await readDicomSegMerged(studyUid, seriesUid)) ?? { rows: 0, columns: 0, segments: [] }, dims, sopToK);
 }
