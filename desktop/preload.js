@@ -88,6 +88,12 @@ contextBridge.exposeInMainWorld("graphyDesktop", {
   receiveAnonKeyExport: () => ipcRenderer.invoke("graphy:receive-anon-key-export"),
   // プラグイン導入の同意（有効にする前に main が確認ダイアログを出す）
   pluginInstallOptIn: (enabled) => ipcRenderer.invoke("graphy:plugin-install-opt-in", { enabled: enabled === true }),
+  // プラグインの外部通信（host.net）: 通信先の同意と秘密。秘密の値を返す口は無い（main の pluginNet.js）
+  pluginNetConsent: (pluginId) => ipcRenderer.invoke("graphy:plugin-net-consent", pluginId),
+  pluginSecretSet: (pluginId, name, value) => ipcRenderer.invoke("graphy:plugin-secret-set", { pluginId, name, value }),
+  pluginSecretStatus: (pluginId, name) => ipcRenderer.invoke("graphy:plugin-secret-status", { pluginId, name }),
+  pluginSecretClear: (pluginId, name) => ipcRenderer.invoke("graphy:plugin-secret-clear", { pluginId, name }),
+  pluginNetGrant: (pluginId, name) => ipcRenderer.invoke("graphy:plugin-net-grant", { pluginId, name }),
   dbFoldersList: () => ipcRenderer.invoke("graphy:db-folders-list"),
   dbFoldersCreate: (title) => ipcRenderer.invoke("graphy:db-folders-create", { title }),
   dbFoldersPick: (title) => ipcRenderer.invoke("graphy:db-folders-pick", { title }),

@@ -79,6 +79,7 @@ const tlsPasswords = require("./tlsPasswords");
 const { waitPortFree } = require("./portWait");
 const { ensureDefaultEndpoint, resolveDefault, effectiveDefaultId, LOCAL_ID } = require("./computeDefault");
 const computeBridge = require("./computeBridge");
+const pluginNet = require("./pluginNet");
 const { createDbImportFlow, reasonOf } = require("./dbImportFlow");
 const { createMcpDbTransfer } = require("./mcpDbTransfer");
 const { createMcpDicomOps } = require("./mcpDicomOps");
@@ -1936,6 +1937,36 @@ ipcMain.handle("graphy:plugin-install-opt-in", async (e, payload) => {
   return r.ok ? { ok: true, installEnabled: enable } : { ok: false, reason: r.error || `backend-${r.status}` };
 });
 
+// プラグインの外部通信（host.net）: 通信先の同意と、秘密（API キー）。値はレンダラへ返さない（pluginNet.js）
+const pluginNetMain = pluginNet.create({
+  call: (...a) => computeBridge.call(...a),
+  secretStore,
+  confirm: ({ id, name, hosts }) => {
+    const ja = String(app.getLocale() || "").startsWith("ja");
+    const choice = dialog.showMessageBoxSync(BrowserWindow.getFocusedWindow(), {
+      type: "question",
+      buttons: ja ? ["許可する", "取り消す"] : ["Allow", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      title: ja ? "プラグインの外部への通信を許可" : "Allow plugin network access",
+      message: ja
+        ? `プラグイン「${name}」（${id}）が、次の通信先から公開データを検索・取得します。許可しますか？`
+        : `The plugin "${name}" (${id}) will search and download open data from the hosts below. Allow?`,
+      detail:
+        hosts.map((h) => `・${h}`).join("\n") +
+        (ja
+          ? "\n\n通信は GRAPHY-Next が代行し、この一覧に無い相手へは出ません。この端末の検査・患者の情報は送りません。"
+          : "\n\nGRAPHY-Next makes the requests on the plugin's behalf and never contacts hosts outside this list. No study or patient data on this computer is sent."),
+    });
+    return choice === 0;
+  },
+});
+ipcMain.handle("graphy:plugin-net-consent", (_e, pluginId) => pluginNetMain.consent(pluginId));
+ipcMain.handle("graphy:plugin-secret-set", (_e, p) => pluginNetMain.secretSet(p && p.pluginId, p && p.name, p && p.value));
+ipcMain.handle("graphy:plugin-secret-status", (_e, p) => pluginNetMain.secretStatus(p && p.pluginId, p && p.name));
+ipcMain.handle("graphy:plugin-secret-clear", (_e, p) => pluginNetMain.secretClear(p && p.pluginId, p && p.name));
+ipcMain.handle("graphy:plugin-net-grant", (_e, p) => pluginNetMain.grant(p && p.pluginId, p && p.name));
+
 ipcMain.handle("graphy:db-folders-list", () => dbFolders.list(activeDbFolder));
 
 async function pickDbDirectory(e, title) {
@@ -2056,16 +2087,17 @@ const MAIN_ONLY_SECRET_KEYS = new Set([COLAB_REFRESH_KEY, GDRIVE_REFRESH_KEY, ..
 ipcMain.handle("graphy:secret-set", async (_e, payload) => {
   const key = payload && payload.key;
   const value = payload && payload.value;
-  if (MAIN_ONLY_SECRET_KEYS.has(String(key))) return { ok: false, persisted: false, reason: "unknown-key" };
+  if (MAIN_ONLY_SECRET_KEYS.has(String(key)) || pluginNet.isPluginSecretKey(key)) return { ok: false, persisted: false, reason: "unknown-key" };
   const r = secretStore.setSecret(String(key || ""), String(value == null ? "" : value));
   if (r.ok && isComputeKey(key)) await pushComputeEndpoints();
   return r;
 });
 
-ipcMain.handle("graphy:secret-status", (_e, key) => secretStore.statusOf(String(key || "")));
+ipcMain.handle("graphy:secret-status", (_e, key) =>
+  pluginNet.isPluginSecretKey(key) ? { hasValue: false, persisted: false, encryptionAvailable: secretStore.encryptionAvailable() } : secretStore.statusOf(String(key || "")));
 
 ipcMain.handle("graphy:secret-clear", async (_e, key) => {
-  if (MAIN_ONLY_SECRET_KEYS.has(String(key))) return false; // ログアウトは compute-colab-signout で
+  if (MAIN_ONLY_SECRET_KEYS.has(String(key)) || pluginNet.isPluginSecretKey(key)) return false; // ログアウトは compute-colab-signout で
   const ok = secretStore.clearSecret(String(key || ""));
   if (ok && isComputeKey(key)) await pushComputeEndpoints();
   return ok;

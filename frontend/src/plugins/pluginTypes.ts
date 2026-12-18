@@ -124,6 +124,16 @@ export type {
   ComputeJobSummary, ComputeRunBatchOptions,
 } from "./pluginComputeBatchApi";
 import type { StorageEnsureOutcome, StorageEnsureRequest, StorageStatus } from "./pluginStorageApi";
+import type {
+  PluginNetDownloadOutcome,
+  PluginNetDownloadRequest,
+  PluginNetImportOutcome,
+  PluginNetJobOptions,
+  PluginNetRequest,
+  PluginNetResponse,
+  PluginSecretStatus,
+  PluginStudyPresence,
+} from "./pluginNetApi";
 export type { StorageEnsureOutcome, StorageEnsureRequest, StorageStatus };
 import type { CachePutOutcome, PluginCache, PluginCacheCheckpoint } from "./pluginCacheApi";
 export type { CachePutOutcome, PluginCache, PluginCacheCheckpoint };
@@ -246,6 +256,11 @@ export interface PluginManifest {
   requires?: Record<string, string>;
   /** H80: 他のプラグインの版の範囲（`engines.plugins`）。呼ぶ前の照合にも使う。 */
   enginesPlugins?: Record<string, string>;
+  /**
+   * 外部との通信先（`plugin.json` の `network`。backend が検査・組み直した後の形）。`permissions` に `network` が無い・
+   * 通るホストが 1 つも無い宣言は backend が落とすので、ここには来ない。本体はここに無いホストへ通信を代行しない。
+   */
+  network?: PluginNetworkSpec;
 }
 
 /** `plugin.json` の `services[]` の 1 件（検査済み）。 */
@@ -260,6 +275,14 @@ export interface PluginServiceSpec {
   parameters: Record<string, unknown>;
   /** 1 回の実行待ち（秒、5〜3600）。省略時は 30 秒。 */
   timeoutSec?: number;
+}
+
+/** `plugin.json` の `network`（検査済み）。 */
+export interface PluginNetworkSpec {
+  /** 通信先のホスト名（完全一致）。 */
+  hosts: string[];
+  /** 秘密（API キー）を送ってよい相手。`scheme` は `basic`（値は `user:key`）か `bearer`。 */
+  secrets?: { name: string; host: string; scheme: "basic" | "bearer" }[];
 }
 
 /** `plugin.json` の `aiTools[]` の 1 件（検査済み）。引数は number | integer | string(maxLength | enum) の閉じた形。 */
@@ -441,6 +464,60 @@ interface PluginHostBase {
      * `modalities`（`["CT"]` など）を渡すと、その種類のシリーズだけ選べる。例外は投げない。
      */
     pickSeries: (opts?: PickSeriesOptions) => Promise<PickedSeries[]>;
+  };
+  /**
+   * **外部の公開データの検索と取得**（次の版以降）。実装は `pluginNetApi.ts`。デスクトップ版だけ。
+   *
+   * <p>プラグインの画面からは外部へ通信できない（CSP）。`plugin.json` の `permissions` に `"network"`、`network.hosts` に
+   * 通信先のホスト名（完全一致）を宣言すると、**本体が通信を代行する**。宣言に無い相手・https 以外・公開でないアドレスへは
+   * 出ない（リダイレクト先も同じ）。最初に使うとき、本体が通信先の一覧を見せて利用者の許可を取る。GET だけ。
+   * この端末の検査・患者の情報を送る用途には使えない（送れるのは URL と `Accept` だけ）。
+   *
+   * <p>例外は投げない。失敗は `{ok:false, error, message?}`（`cancelled: true` は利用者の取り消しで、エラーとして表示しないこと）。
+   */
+  net: {
+    /** 検索・メタデータの取得。本文は 4 MB まで（文字列）。4xx・5xx も `ok: true` で返るので `status` を見ること。 */
+    request: (req: PluginNetRequest) => Promise<PluginNetResponse>;
+    /**
+     * ファイルを本体の作業場所へ取得する。空き容量を先に確かめ、`expect`（大きさ・sha256・md5）を渡すと照合する
+     * （合わなければ失敗にして消す）。返るのは札（`downloadId`）と、実際の大きさ・チェックサム・種類。**端末のパスは返らない**。
+     * 取り込まなかったものは `discardDownload` で消すこと（放っておいても 1 時間で消える）。
+     */
+    download: (req: PluginNetDownloadRequest, opts?: PluginNetJobOptions) => Promise<PluginNetDownloadOutcome>;
+    /**
+     * 取得したもの（DICOM の 1 ファイルか、DICOM を入れた ZIP）を保管庫へ取り込む。**取り込む前に本体が確認を出す**。
+     * `label`（データセット名など）は確認の窓に出る。結果に、取り込んだ検査の Study Instance UID が入る。
+     * 済んだら（成功・失敗・取り消しのどれでも）取得したものは消える。
+     */
+    importDownload: (downloadId: string, req?: { label?: string }, opts?: PluginNetJobOptions) => Promise<PluginNetImportOutcome>;
+    /** 取得したものを、取り込まずに消す。 */
+    discardDownload: (downloadId: string) => Promise<void>;
+  };
+  /**
+   * **検査が保管庫に取り込み済みかを、Study Instance UID で照会する**（次の版以降）。**読み取りのみ**。返すのは UID ごとの有無・
+   * シリーズ数・画像数だけで、**患者情報は返さない**。1 回に 500 件まで。形の正しくない UID・デスクトップ版以外では空配列。
+   * 「前に取り込んだデータが、今も手元にあるか」を確かめるのに使う（利用者が本体で検査を消していれば `present: false`）。
+   */
+  findStudies: (req: { studyInstanceUIDs: string[] }) => Promise<PluginStudyPresence[]>;
+  /**
+   * **プラグイン全体の設定を読む**（次の版以降）。患者に紐づかない JSON オブジェクト 1 つで、DB フォルダを替えても同じ。
+   * プラグインを入れ直しても残る。まだ無ければ `{}`。患者ごとのデータは `loadStore` / `saveStore` を使うこと。
+   */
+  loadSettings: () => Promise<Record<string, unknown>>;
+  /**
+   * **プラグイン全体の設定を書く**（次の版以降）。オブジェクト全体を置き換える（64 KB まで）。
+   * **秘密（API キーなど）・患者情報は入れないこと**（秘密は `secrets` を使う）。例外は投げない。
+   */
+  saveSettings: (value: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  /**
+   * **秘密（API キーなど）**（次の版以降）。デスクトップ版だけ。OS の保護領域に保存し、**値は読み戻せない**
+   * （`has` で有無だけ分かる）。使うときは `net.request` / `net.download` の `secret` に名前を渡すと、`plugin.json` の
+   * `network.secrets` に宣言した相手のホストへの要求にだけ、本体が値を付ける。宣言していない名前は保存できない。
+   */
+  secrets: {
+    set: (name: string, value: string) => Promise<{ ok: boolean; persisted: boolean; error?: string }>;
+    has: (name: string) => Promise<PluginSecretStatus>;
+    delete: (name: string) => Promise<boolean>;
   };
   /**
    * **動画の取り込み**（H47〜H49）。standalone 専用（web は 501）。
@@ -1578,7 +1655,7 @@ export type PluginCallOutcome =
  */
 export type PluginHostSeed = DistributiveOmit<
   PluginHost,
-  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "plugins"
+  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "loadSettings" | "saveSettings" | "plugins"
 >;
 
 /**

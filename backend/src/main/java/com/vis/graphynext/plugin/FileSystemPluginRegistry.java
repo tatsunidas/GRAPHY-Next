@@ -148,6 +148,8 @@ abstract class FileSystemPluginRegistry implements PluginRegistry {
                 why -> log.warn("[plugins] {}: {}", d.id(), why));
         List<java.util.Map<String, Object>> skills = SkillSpec.sanitize(d.skills(), d.permissions(),
                 why -> log.warn("[plugins] {}: {}", d.id(), why));
+        NetworkSpec network = NetworkSpec.sanitize(d.network(), d.permissions(),
+                why -> log.warn("[plugins] {}: {}", d.id(), why));
         List<PluginServiceSpec> services = PluginServiceSpec.sanitize(d.services(), d.callableBy(),
                 why -> log.warn("[plugins] {}: {}", d.id(), why));
         java.util.Map<String, String> requires = null;
@@ -160,7 +162,7 @@ abstract class FileSystemPluginRegistry implements PluginRegistry {
         if (d.permissions() == null || !d.permissions().contains(PluginServiceSpec.CALL_PERMISSION)) requires = null;
         java.util.Map<String, String> enginesPlugins = d.engines() == null ? null : d.engines().plugins();
         return new PluginManifest(d.id(), d.name(), d.version(), fe, be, d.permissions(), category,
-                tools.isEmpty() ? null : tools, skills.isEmpty() ? null : skills,
+                tools.isEmpty() ? null : tools, skills.isEmpty() ? null : skills, network,
                 services.isEmpty() ? null : services, services.isEmpty() ? null : d.callableBy(), requires,
                 enginesPlugins == null || enginesPlugins.isEmpty() ? null : enginesPlugins);
     }

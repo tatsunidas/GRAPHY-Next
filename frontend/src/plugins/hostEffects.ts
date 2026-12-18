@@ -55,6 +55,8 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   measureMaskCrossSections: "read",
   orientCenterlineGraph: "read",
   loadStore: "read",
+  findStudies: "read",
+  loadSettings: "read",
   // 表示・遷移（画面の見え方を変える。保存データは変えない）
   notify: "display",
   actions: "display",
@@ -100,6 +102,10 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   storage: "write",
   cache: "write",
   db: "write",
+  // 外部への通信・保管庫への取り込み・設定と秘密の書き換え
+  net: "write",
+  saveSettings: "write",
+  secrets: "write",
   microscopy: "write",
   nifti: "write",
   video: "write",

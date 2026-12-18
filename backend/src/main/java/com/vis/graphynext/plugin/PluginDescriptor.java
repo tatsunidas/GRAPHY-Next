@@ -57,6 +57,11 @@ public record PluginDescriptor(
          */
         List<Map<String, Object>> skills,
         /**
+         * 外部との通信先の宣言（{@link NetworkSpec}）。{@code permissions} に {@code network} が要る。
+         * {@link NetworkSpec#sanitize} を通したものだけが使われる。
+         */
+        Map<String, Object> network,
+        /**
          * 他のプラグインから呼ばれるサービスの宣言（{@link PluginServiceSpec}・H80）。{@code callableBy} が要る。
          * {@link PluginServiceSpec#sanitize} を通したものだけが配信される。
          */
