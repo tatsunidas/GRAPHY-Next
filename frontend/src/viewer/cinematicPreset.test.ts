@@ -1,3 +1,4 @@
+import { defaultCinematicLook } from "./cinematicLook";
 import { describe, expect, it } from "vitest";
 import {
   CINE_PARAM_FALLBACK,
@@ -25,7 +26,7 @@ const P: CinematicPreset = {
 describe("cinematicPreset の直列化", () => {
   it("12 個すべてが往復で一致する", () => {
     const back = parseCinematicPreset(serializeCinematicPreset(P));
-    expect(back).toEqual(P);
+    expect(back).toEqual({ ...P, pathTrace: defaultCinematicLook() }); // 光と質感の無い保存値は既定で補う
     expect(Object.keys(back!.params).length).toBe(13); // enabled を含む（VtkCinematicParams の全項目）
   });
   it("新規 ID は形式を満たし、続けて作っても重ならない", () => {

@@ -126,7 +126,8 @@ import { extractCinematicPresets, extractDefaultPresetId } from "../viewer/cinem
 
 /** 設定キー: 組み込みの VR プリセットで陰影も切り替えるか（"off" のときだけ切り替えない）。 */
 const PRESET_SHADING_KEY = "viewer3d.presetShading";
-import { clampPresetToRange } from "../viewer/cinematicPreset";
+import { clampPresetToRange, presetLook } from "../viewer/cinematicPreset";
+import { setCinematicLook } from "../viewer/cinematicLook";
 import { desktop } from "../desktopBridge";
 import { addMeshObject, getObjectPolyData, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource, addCenterlineObject, getEndoController, subscribeEndo, voxelDerivedCounts, discardVoxelDerived } from "./scene3d";
 import { getSceneObjects } from "./scene3dStore";
@@ -926,7 +927,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           try {
             const defId = extractDefaultPresetId(m);
             const pr = defId ? extractCinematicPresets(m).items.find((x) => x.id === defId) : undefined;
-            if (pr) view.setCinematic(clampPresetToRange(pr.params, view.getScalarRange()).params);
+            if (pr) {
+              view.setCinematic(clampPresetToRange(pr.params, view.getScalarRange()).params);
+              setCinematicLook(presetLook(pr));
+            }
           } catch {
             /* 既定の見た目のまま */
           }

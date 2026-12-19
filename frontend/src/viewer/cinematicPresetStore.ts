@@ -7,6 +7,7 @@
  * 1 キー 1 件（`userLutStore.ts` と同じ形。値の列が 4000 文字までなので 1 件ずつ分ける。削除は空文字で上書きし、
  * 読む側は空を「無い」として扱う）。変更は BroadcastChannel＋localStorage で他ウィンドウへ通知する。
  */
+import type { CinematicLook } from "./cinematicLook";
 import { useEffect, useState } from "react";
 import type { VtkCinematicParams } from "./vtkVolumeView";
 import { fetchSettings, saveSettings } from "../settings/settingsApi";
@@ -124,6 +125,7 @@ export function subscribeCinematicPresetsChanged(cb: () => void): () => void {
 export interface ShadingApplied {
   id: string;
   params: VtkCinematicParams;
+  look: CinematicLook;
   clamped: boolean;
 }
 const appliedListeners = new Set<(a: ShadingApplied) => void>();
