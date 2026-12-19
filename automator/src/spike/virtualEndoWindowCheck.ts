@@ -223,13 +223,14 @@ async function checkCase(v: Page, c: Case, first: boolean): Promise<void> {
   if (!first) return;
   // 以下は 1 回だけ（操作の検査）
   const k0 = await scaleOf(v, "axial");
+  const sBeforeZoom = await sliceNo(v, "axial");
   await v.mouse.move(ax.x + ax.width / 2, ax.y + ax.height / 2);
   await v.keyboard.down("Control");
   await v.mouse.wheel(0, -300);
   await v.keyboard.up("Control");
   await v.waitForTimeout(500);
   const k1 = await scaleOf(v, "axial");
-  ok(k1 > k0 * 1.3 && (await sliceNo(v, "axial")) === Math.round(p3[2] - wC[2]) + s0, `${tag}-zoom`, `${tag}: Ctrl＋ホイールで拡大され、スライスは進まない`, { k0, k1 });
+  ok(k1 > k0 * 1.3 && (await sliceNo(v, "axial")) === sBeforeZoom, `${tag}-zoom`, `${tag}: Ctrl＋ホイールで拡大され、スライスは進まない`, { k0, k1 });
   ok(Math.abs((await scaleOf(v, "coronal")) - k0) < 1e-6 || (await scaleOf(v, "coronal")) < k1, `${tag}-zoom-local`, `${tag}: ズームは、その面だけ`);
   const c0 = await v.getByTestId("ve-mpr-axial").evaluate((el) => ({ x: Number(el.getAttribute("data-cross-x")), y: Number(el.getAttribute("data-cross-y")) }));
   const before = await position(v);
@@ -305,9 +306,10 @@ async function main(): Promise<void> {
         }, (u) => u.includes("#virtualendo"));
         ok(true, "open-main", "メイン画面の［表示］→［Virtual endoscopy］で、ウィンドウが開いた");
       } else {
-        const v2 = await d.waitForNewPage(() => main.locator('button[title="2D Viewer"]').click(), (u) => u.includes("2dviewer"));
-        await v2.getByTestId("viewer2d-menu-view").waitFor({ timeout: 120_000 });
-        await v2.waitForTimeout(4000);
+        await main.locator('[data-testid^="series-row-"]').first().click();
+        const v2 = await d.waitForNewPage(() => main.getByTestId("viewer2d-toolbar-button").click(), (u) => u.includes("2dviewer"));
+        await v2.getByTestId("series-viewer-root").first().waitFor({ state: "visible", timeout: 120_000 });
+        await v2.waitForTimeout(2500);
         v = await d.waitForNewPage(async () => {
           await v2.getByTestId("viewer2d-menu-view").click();
           await v2.getByTestId("menu-virtualendo").click();

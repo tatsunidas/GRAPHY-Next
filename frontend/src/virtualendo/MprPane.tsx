@@ -140,27 +140,29 @@ export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshai
     el.setPointerCapture(e.pointerId);
     const rect = el.getBoundingClientRect();
     const button = e.button;
-    let last = { x: e.clientX, y: e.clientY };
+    // パンと W/L は、押した時点の値からの差で決める（途中の移動イベントが抜けても、最後の位置で正しい値になる）。
+    const start = { x: e.clientX, y: e.clientY, view: latest.current.view, wl: latest.current.wl };
     const moveCenter = (cx: number, cy: number) => {
       const L = latest.current;
       L.onCenter(clampToVolume(L.vol, cellToWorld(L.layout, L.view, L.center, cx - rect.left, cy - rect.top)));
     };
+    const apply = (m: PointerEvent) => {
+      const dx = m.clientX - start.x;
+      const dy = m.clientY - start.y;
+      if (button === 0) moveCenter(m.clientX, m.clientY);
+      else if (button === 1) setUserView(panBy(start.view, dx, dy));
+      else {
+        const k = Math.max(0.5, start.wl.width / 400);
+        latest.current.onWl({ center: start.wl.center + dy * k, width: Math.max(1, start.wl.width + dx * k) });
+      }
+    };
     if (button === 0) moveCenter(e.clientX, e.clientY);
     const onMove = (m: PointerEvent) => {
-      if (m.pointerId !== e.pointerId) return;
-      const dx = m.clientX - last.x;
-      const dy = m.clientY - last.y;
-      last = { x: m.clientX, y: m.clientY };
-      const L = latest.current;
-      if (button === 0) moveCenter(m.clientX, m.clientY);
-      else if (button === 1) setUserView(panBy(L.view, dx, dy));
-      else {
-        const k = Math.max(0.5, L.wl.width / 400);
-        L.onWl({ center: L.wl.center + dy * k, width: Math.max(1, L.wl.width + dx * k) });
-      }
+      if (m.pointerId === e.pointerId) apply(m);
     };
     const onUp = (u: PointerEvent) => {
       if (u.pointerId !== e.pointerId) return;
+      if (u.type === "pointerup" && (u.clientX !== start.x || u.clientY !== start.y)) apply(u);
       el.removeEventListener("pointermove", onMove);
       el.removeEventListener("pointerup", onUp);
       el.removeEventListener("pointercancel", onUp);
