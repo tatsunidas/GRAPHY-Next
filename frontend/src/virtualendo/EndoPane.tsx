@@ -14,7 +14,11 @@ import { createEndoController, type EndoController, type EndoState } from "../vi
 import type { OrientationScheme } from "../viewer/orientationScheme";
 import type { Vec3 } from "../viewer/reslice";
 import { createVtkVolumeView, isWebGLContextUnavailable, vtkImageDataFromVolume, type VtkVolumeView } from "../viewer/vtkVolumeView";
+import { SOFT_TISSUE, lumenOpacity, type Lumen } from "./lumen";
 import type { Wl } from "./MprPane";
+
+/** 内視鏡の間の、視線の刻み（通常の刻み＝最小のボクセル間隔に対する比）。 */
+const LUMEN_STEP = 0.25;
 
 export interface EndoPaneProps {
   volumeId: string;
@@ -27,13 +31,17 @@ export interface EndoPaneProps {
   points: Vec3[];
   fovDeg: number;
   speedPct: number;
+  /** 内腔を透明に・壁を不透明にする境目（内視鏡の間だけ効く）。null なら 3D 表示の既定のまま。 */
+  lumen: Lumen | null;
+  /** ボリュームの値の範囲。 */
+  range: [number, number];
   /** 内視鏡のカメラができた・消えたときに呼ぶ。 */
   onController: (c: EndoController | null) => void;
   /** 3D 表示ができた・消えたときに呼ぶ。 */
   onView?: (view: VtkVolumeView | null) => void;
 }
 
-export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximize, points, fovDeg, speedPct, onController, onView }: EndoPaneProps) {
+export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximize, points, fovDeg, speedPct, lumen, range, onController, onView }: EndoPaneProps) {
   const { t } = useI18n();
   const hostRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<VtkVolumeView | null>(null);
@@ -118,6 +126,35 @@ export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, pointsKey]);
 
+  // 内視鏡の間は、内腔を透明に・壁を不透明にして、陰影を付ける。終わったら 3D 表示の既定へ戻す。
+  const lumenKey = lumen ? `${lumen.kind}:${lumen.threshold}` : "";
+  useEffect(() => {
+    if (!view || !ctrl || !lumen) return;
+    const before = view.getCinematic();
+    view.setOpacityPoints(lumenOpacity(lumen, range));
+    // 法線は値の勾配から取る（不透明度の勾配は、境目のごく薄い層でしか 0 でなく、壁の大半が陰影なしの黒になる）。
+    view.setCinematic({ ...before, enabled: true, ambient: 0.3, diffuse: 0.75, specular: 0.15, specularPower: 8, gradientOpacity: false, computeNormalFromOpacity: false, scattering: 0, ambientOcclusion: false });
+    // 壁が明るく写る濃淡にする（断面の W/L とは別。内視鏡の間だけ）。
+    const w = Math.max(1, 2 * Math.abs(lumen.threshold - SOFT_TISSUE));
+    view.setWindowLevel(lumen.kind === "air" ? lumen.threshold - 0.3 * w : SOFT_TISSUE - 0.25 * w, w);
+    // 壁は 1 ボクセルほどの厚みでしか勾配（＝陰影の法線）を持たない。視線の刻みを細かくして、壁に入ってすぐの所で止める。
+    const mapper = view.getSceneParts().volumeActor?.getMapper?.();
+    const step: number | undefined = mapper?.getSampleDistance?.();
+    if (mapper && step) mapper.setSampleDistance(step * LUMEN_STEP);
+    view.getSceneParts().render();
+    return () => {
+      try {
+        if (mapper && step) mapper.setSampleDistance(step);
+        view.setOpacityPoints(null);
+        view.setCinematic(before);
+        view.setWindowLevel(latest.current.wl.center, latest.current.wl.width);
+      } catch {
+        /* 3D 表示が先に消えている */
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, ctrl, lumenKey, range[0], range[1]]);
+
   useEffect(() => {
     ctrl?.setFovDeg(fovDeg);
   }, [ctrl, fovDeg]);
@@ -127,7 +164,7 @@ export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximi
 
   const arcMm = state ? state.u * state.lengthMm : 0;
   return (
-    <div style={pane} data-testid="ve-endo-pane" data-maximized={maximized ? "1" : "0"} data-active={ctrl ? "1" : "0"} data-arc={arcMm.toFixed(2)} data-length={(state?.lengthMm ?? 0).toFixed(2)} data-playing={state?.playing ? "1" : "0"}>
+    <div style={pane} data-testid="ve-endo-pane" data-maximized={maximized ? "1" : "0"} data-active={ctrl ? "1" : "0"} data-arc={arcMm.toFixed(2)} data-length={(state?.lengthMm ?? 0).toFixed(2)} data-playing={state?.playing ? "1" : "0"} data-lumen={ctrl ? lumenKey : ""}>
       <div style={header} onDoubleClick={onToggleMaximize} data-testid="ve-endo-header">
         <span style={title}>{t("virtualEndo.endo.title")}</span>
         <button

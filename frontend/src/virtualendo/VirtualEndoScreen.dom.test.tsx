@@ -17,8 +17,8 @@ import type { ResliceVolume } from "../viewer/reslice";
 
 const vol: ResliceVolume = { data: new Float32Array(20 * 16 * 10), dimensions: [20, 16, 10], spacing: [1, 1, 2], origin: [0, 0, 0], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
 const loadSpy = vi.fn();
-vi.mock("./loadVolume", () => ({ loadVirtualEndoVolume: (...a: unknown[]) => loadSpy(...a) }));
-const fakeView = { setRotateMode: vi.fn(), setAxesEnabled: vi.fn(), resize: vi.fn(), destroy: vi.fn(), snapOrientation: vi.fn(), getSceneParts: vi.fn(() => ({ renderer: {}, render: () => undefined })) };
+vi.mock("./loadVolume", () => ({ loadVirtualEndoVolume: (...a: unknown[]) => loadSpy(...a), dataRange: () => [-1000, 3000] as [number, number] }));
+const fakeView = { setRotateMode: vi.fn(), setAxesEnabled: vi.fn(), resize: vi.fn(), destroy: vi.fn(), snapOrientation: vi.fn(), getCinematic: vi.fn(() => ({ enabled: false })), setCinematic: vi.fn(), setOpacityPoints: vi.fn(), setWindowLevel: vi.fn(), getSceneParts: vi.fn(() => ({ renderer: {}, render: () => undefined })) };
 // 内視鏡のカメラの偽物: 経路（Centerline3D）の上の位置と接線だけを本物の計算で返す。描画はしない。
 interface FakeCtrl { arc: number; playing: boolean; fov: number; destroyed: boolean; length: number }
 const ctrls: FakeCtrl[] = [];
@@ -259,6 +259,9 @@ describe("VirtualEndoScreen", () => {
       // 内視鏡の印は始点（1 つ目の点）にある
       expect(Number(q("ve-endo-marker-axial")!.dataset.x)).toBeCloseTo(100, 1);
       expect(Number(q("ve-endo-pane")!.dataset.length)).toBeGreaterThan(5);
+      // 内腔の境目は、経路の上の値から自動で決まり、3D 表示へ渡る
+      expect(q("ve-endo-pane")!.dataset.lumen).toMatch(/^(air|contrast):-?\d+$/);
+      expect(fakeView.setOpacityPoints).toHaveBeenCalled();
     });
 
     it("単発のクリックでは点を足さない。点の上のダブルクリックでも足さない（負例）", async () => {

@@ -21,6 +21,8 @@ import type { Vec3 } from "../viewer/reslice";
 import type { VtkVolumeView } from "../viewer/vtkVolumeView";
 import { EndoPane } from "./EndoPane";
 import { loadVirtualEndoVolume, type LoadedVolume } from "./loadVolume";
+import { suggestLumen, type Lumen, type LumenKind } from "./lumen";
+import { dataRange } from "./loadVolume";
 import { MprPane, type PaneEndo, type PanePath, type Wl } from "./MprPane";
 import { addPoint, clearPoints, commitMove, movePointLive, redoPath, removePoint, resetPath, reversePoints, selectPoint, undoPath, updatePath, usePath } from "./pathStore";
 import { SidePanel, usePanelOpen } from "./SidePanel";
@@ -73,6 +75,11 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
   const [follow, setFollow] = useState(true);
   const [fovDeg, setFovDeg] = useState(90);
   const [speedPct, setSpeedPct] = useState(100);
+  /** 内腔の境目。利用者が決めた値（null なら、経路の上の値から自動で決める）。 */
+  const [lumenUser, setLumenUser] = useState<Lumen | null>(null);
+  const lumenAuto = useMemo(() => (loaded ? suggestLumen(loaded.vol, samples) : null), [loaded, samples]);
+  const lumen = lumenUser ?? lumenAuto;
+  const range = useMemo<[number, number]>(() => (loaded ? dataRange(loaded.vol.data) : [0, 1]), [loaded]);
   const followRef = useRef(follow);
   followRef.current = follow;
 
@@ -226,6 +233,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
                       setCenter([p[0], p[1], p[2]]);
                     }}
                     data-testid={`ve-path-row-${i}`}
+                    data-pos={p.map((c) => c.toFixed(3)).join(",")}
                     aria-selected={path.selected === i}
                   >
                     <span style={{ width: 22, color: "#ff8a1f" }}>{i + 1}</span>
@@ -318,7 +326,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
                 </div>
               ))}
               <div style={maximized ? { ...slot, gridColumn: "1 / 3", gridRow: "1 / 3" } : slot}>
-                <EndoPane volumeId={loaded.volumeId} scheme={loaded.scheme} wl={wl} axes={axes} maximized={maximized} onToggleMaximize={toggleMaximize} onView={onView} points={path.points} fovDeg={fovDeg} speedPct={speedPct} onController={setCtrl} />
+                <EndoPane volumeId={loaded.volumeId} scheme={loaded.scheme} wl={wl} axes={axes} maximized={maximized} onToggleMaximize={toggleMaximize} onView={onView} points={path.points} lumen={lumen} range={range} fovDeg={fovDeg} speedPct={speedPct} onController={setCtrl} />
               </div>
             </div>
           )}
@@ -329,6 +337,39 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
             <input type="checkbox" checked={axes} onChange={(e) => setAxes(e.target.checked)} data-testid="ve-axes-check" />
             {t("virtualEndo.menu.axes")}
           </label>
+          <div style={field}>
+            <span style={caption}>{t("virtualEndo.lumen.title")}</span>
+            <select
+              style={input}
+              value={lumen?.kind ?? "air"}
+              disabled={!lumen}
+              onChange={(e) => lumen && setLumenUser({ ...lumen, kind: e.target.value as LumenKind })}
+              aria-label={t("virtualEndo.lumen.title")}
+              data-testid="ve-lumen-kind"
+            >
+              <option value="air">{t("virtualEndo.lumen.air")}</option>
+              <option value="contrast">{t("virtualEndo.lumen.contrast")}</option>
+            </select>
+            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+              <span style={caption}>{t("virtualEndo.lumen.threshold")}</span>
+              <input
+                type="number"
+                style={{ ...input, width: 76 }}
+                value={lumen?.threshold ?? ""}
+                disabled={!lumen}
+                step={10}
+                onChange={(e) => lumen && Number.isFinite(e.target.valueAsNumber) && setLumenUser({ ...lumen, threshold: e.target.valueAsNumber })}
+                aria-label={t("virtualEndo.lumen.threshold")}
+                data-testid="ve-lumen-threshold"
+              />
+              <button style={btn} disabled={!lumenUser} onClick={() => setLumenUser(null)} title={t("virtualEndo.lumen.autoHint")} data-testid="ve-lumen-auto">
+                {t("virtualEndo.lumen.auto")}
+              </button>
+            </div>
+            <div style={hint} data-testid="ve-lumen-hint">
+              {lumen ? t(lumenUser ? "virtualEndo.lumen.manual" : "virtualEndo.lumen.autoHint") : t("virtualEndo.lumen.none")}
+            </div>
+          </div>
           <label style={field}>
             <span style={caption}>
               {t("virtualEndo.fov")} {fovDeg}°
@@ -377,4 +418,5 @@ const list: React.CSSProperties = { maxHeight: 220, overflowY: "auto", border: "
 const row: React.CSSProperties = { display: "flex", alignItems: "center", gap: 4, padding: "2px 6px", cursor: "pointer", fontSize: 11 };
 const rowDel: React.CSSProperties = { background: "transparent", border: "none", color: "#8b96a1", cursor: "pointer", fontSize: 11, padding: "0 2px" };
 const rule: React.CSSProperties = { width: "100%", border: "none", borderTop: "1px solid #23292f", margin: 0 };
+const input: React.CSSProperties = { background: "#1c2228", color: "#e6eaee", border: "1px solid #3a444e", borderRadius: 4, padding: "2px 6px", fontSize: 12 };
 const field: React.CSSProperties = { display: "flex", flexDirection: "column", gap: 2 };

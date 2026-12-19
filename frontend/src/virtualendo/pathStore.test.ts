@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { computePanelLayout } from "../viewer/orthoMpr";
 import type { ResliceVolume, Vec3 } from "../viewer/reslice";
 import { cellToWorld, fitView, worldToCell } from "./mprPaneGeometry";
-import { hitPoint, insertIndex, moveInPlane } from "./pathPick";
+import { hitPoint, insertIndex, moveInPlane, nearDepthMm } from "./pathPick";
 import { EMPTY_PATH, addPoint, clearPoints, commitMove, movePointLive, redoPath, removePoint, reversePoints, selectPoint, setPoints, undoPath } from "./pathStore";
 
 const A: Vec3 = [0, 0, 0];
@@ -78,24 +78,37 @@ describe("pathPick", () => {
   const view = fitView(layout, 505, 505); // 1 mm = 5 px
   const toCell = (w: Vec3) => worldToCell(layout, view, w);
   const center: Vec3 = [0, 0, 0];
+  const NEAR = nearDepthMm(1);
 
   it("点の当たり判定: 近い点を返し、離れていれば -1。重なりは断面に近い方", () => {
     const pts: Vec3[] = [[0, 0, 0], [20, 0, 0], [20, 0, 30]];
     const [x, y] = toCell([20, 0, 0]);
-    expect(hitPoint(pts, toCell, layout, center, x + 3, y - 2)).toBe(1);
-    expect(hitPoint(pts, toCell, layout, center, x + 30, y)).toBe(-1);
-    expect(hitPoint(pts, toCell, layout, [0, 0, 29], x, y)).toBe(2); // 断面が上の点に近い
+    expect(hitPoint(pts, toCell, layout, center, x + 3, y - 2, NEAR)).toBe(1);
+    expect(hitPoint(pts, toCell, layout, center, x + 30, y, NEAR)).toBe(-1);
+    expect(hitPoint(pts, toCell, layout, [0, 0, 29.8], x, y, NEAR)).toBe(2); // 断面が上の点にある
+    expect(hitPoint(pts, toCell, layout, [0, 0, 15], x, y, NEAR)).toBe(-1); // どちらの点も今の断面に無い
   });
 
   it("挟む位置: 断面に近い区間の上なら、その後ろの番号。離れた深さの区間・線の外は null", () => {
     const pts: Vec3[] = [[0, 0, 0], [20, 0, 0], [20, 20, 0]];
     const mid = toCell([10, 0, 0]);
-    expect(insertIndex(pts, toCell, layout, center, mid[0], mid[1] + 3)).toBe(1);
+    expect(insertIndex(pts, toCell, layout, center, mid[0], mid[1] + 3, NEAR)).toBe(1);
     const mid2 = toCell([20, 10, 0]);
-    expect(insertIndex(pts, toCell, layout, center, mid2[0] - 2, mid2[1])).toBe(2);
-    expect(insertIndex(pts, toCell, layout, center, mid[0], mid[1] + 40)).toBeNull();
-    expect(insertIndex(pts, toCell, layout, [0, 0, 10], mid[0], mid[1])).toBeNull(); // 断面が 10 mm 離れている
-    expect(insertIndex([[0, 0, 0]], toCell, layout, center, mid[0], mid[1])).toBeNull();
+    expect(insertIndex(pts, toCell, layout, center, mid2[0] - 2, mid2[1], NEAR)).toBe(2);
+    expect(insertIndex(pts, toCell, layout, center, mid[0], mid[1] + 40, NEAR)).toBeNull();
+    expect(insertIndex(pts, toCell, layout, [0, 0, 10], mid[0], mid[1], NEAR)).toBeNull(); // 断面が 10 mm 離れている
+    expect(insertIndex([[0, 0, 0]], toCell, layout, center, mid[0], mid[1], NEAR)).toBeNull();
+    const beyond = toCell([-4, 0, 0]);
+    expect(insertIndex(pts, toCell, layout, center, beyond[0], beyond[1], NEAR)).toBeNull(); // 端の外は挟まない
+  });
+
+  it("断面に垂直な経路（軸位で管を下る）: 隣の断面の点は重なっていてもつかまず、同じ位置に次の点を足せる", () => {
+    const pts: Vec3[] = [[5, 5, 0], [5.5, 5.2, 1]];
+    const [x, y] = toCell([5.6, 5.3, 2]);
+    const at2: Vec3 = [0, 0, 2];
+    expect(hitPoint(pts, toCell, layout, at2, x, y, NEAR)).toBe(-1);
+    expect(insertIndex(pts, toCell, layout, at2, x, y, NEAR)).toBeNull(); // 末尾に足す
+    expect(hitPoint(pts, toCell, layout, [0, 0, 1], x, y, NEAR)).toBe(1); // その断面へ戻れば、つかめる
   });
 
   it("面内の移動は、点の深さを保つ（断面と違う高さの点も、その高さのまま動く）", () => {
