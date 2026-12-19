@@ -6,7 +6,7 @@ const TOOL2D = [
   "crossPoint", "roiRange",
 ];
 const MAIN = [
-  "2d", "3d", "mpr", "slicer", "qr", "computejobs", "assistant",
+  "2d", "3d", "mpr", "slicer", "virtualendo", "qr", "computejobs", "assistant",
   "export", "send", "nonDicomImport", "anonymizer", "tagExtractor", "seriesExtractor", "tagViewer", "report", "reportManager", "dose", "taskLauncher", "urlImport",
 ];
 

@@ -285,6 +285,7 @@ export interface ViewerActions {
   launchMpr(): void;
   /** 対象タイルのシリーズで Slicer ウィンドウを開く。 */
   launchSlicer(): void;
+  launchVirtualEndo(): void;
   /** 対象タイルのシリーズで Curved MPR ウィンドウを開く。 */
   launchCurvedMpr(): void;
   /** プラグインから中心線を渡して Curved MPR 窓を開く（H73）。出所は呼び出し側（host）が渡す。 */

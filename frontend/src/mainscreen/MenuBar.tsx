@@ -154,6 +154,7 @@ export function MenuBar({
         { label: t("main.toolbar.viewer3d"), onClick: () => onOpenViewer("3d") },
         { label: t("main.toolbar.mpr"), onClick: () => onOpenViewer("mpr") },
         { label: t("main.toolbar.slicer"), onClick: () => onOpenViewer("slicer") },
+        { label: t("virtualEndo.title"), onClick: () => onOpenViewer("virtualendo"), testId: "menu-item-virtualendo" },
         { label: t("main.toolbar.refresh"), onClick: onRefresh, testId: "menu-item-refresh" },
         { label: t("toolbarCustom.menu"), onClick: onCustomizeToolbar, testId: "menu-item-toolbar-custom" },
       ],
