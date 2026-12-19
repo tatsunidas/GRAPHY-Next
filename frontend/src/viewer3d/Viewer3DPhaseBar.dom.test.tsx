@@ -11,7 +11,7 @@ import { Viewer3DPhaseBar, type PhaseMovieHost } from "./Viewer3DPhaseBar";
 
 const G = { dims: [2, 2, 2] as [number, number, number], spacing: [1, 1, 1] as [number, number, number], origin: [0, 0, 0] as [number, number, number], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
 const sources: PhaseSource[] = [0, 1, 2].map((t) => ({ key: `t${t}`, label: `T${t + 1}`, studyUid: "S", seriesUid: "R", c: 0, t }));
-const NONE: PhaseBlockers = { total: 0, objects: 0, measurements: 0, endo: false, bone: false };
+const NONE: PhaseBlockers = { total: 0, objects: 0, measurements: 0, bone: false };
 
 let host: HTMLDivElement;
 let root: Root;
@@ -63,7 +63,7 @@ describe("Viewer3DPhaseBar", () => {
   });
 
   it("画素から作った物があると、同意の欄が出る。［やめる］なら変わらず、［破棄して変える］なら捨てて変わる", async () => {
-    blockers = { total: 2, objects: 1, measurements: 1, endo: false, bone: false };
+    blockers = { total: 2, objects: 1, measurements: 1, bone: false };
     mount();
     await act(async () => q("viewer3d-phase-next")!.click());
     await flush();
@@ -164,7 +164,7 @@ describe("Viewer3DPhaseBar", () => {
       expect(q("viewer3d-phase-export-msg")?.getAttribute("data-kind")).toBe("failed");
     });
     it("画素から作った物があるときは押せない", async () => {
-      blockers = { total: 1, objects: 1, measurements: 0, endo: false, bone: false };
+      blockers = { total: 1, objects: 1, measurements: 0, bone: false };
       mount(true, host());
       expect((q("viewer3d-phase-export") as HTMLButtonElement).disabled).toBe(true);
     });

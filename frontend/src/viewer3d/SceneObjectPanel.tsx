@@ -37,12 +37,8 @@ import {
   setRoiSmooth,
   setObjectOpacity,
   setObjectVisible,
-  startEndoscopy,
-  stopEndoscopy,
 } from "./scene3d";
-import { EndoscopyControls } from "./EndoscopyControls";
 import { SurfaceValuesControls } from "./SurfaceValuesControls";
-import type { EndoController } from "../viewer/endoscopy";
 import { removeMeasurement3D } from "./scene3d";
 import { useMeasurements } from "./measureStore";
 import { undo, redo, useUndoState } from "./undoStore";
@@ -98,8 +94,7 @@ export function SceneObjectPanel({
   onMeshQuality,
   measureMode,
   onToggleMeasure,
-  endoPathMode,
-  onToggleEndoPath,
+  onOpenVirtualEndo,
   studyUid,
   seriesUid,
   ctxC,
@@ -125,8 +120,8 @@ export function SceneObjectPanel({
   onMeshQuality?: (id: string) => void;
   measureMode?: boolean;
   onToggleMeasure?: () => void;
-  endoPathMode?: boolean;
-  onToggleEndoPath?: () => void;
+  /** 中心線を、Virtual endoscopy ウィンドウへ経路として渡して開く。結果の語を返す。 */
+  onOpenVirtualEndo?: (id: string, name: string) => Promise<"ok" | "no-series" | "no-path" | "failed">;
   /** 他ウィンドウ（2D Viewer 等）のマスクをウィンドウ間同期で取り込むためのスコープ。
    * `fw/mask-driven-pipelines-gap-analysis.md` 課題#1。 */
   studyUid?: string;
@@ -145,15 +140,7 @@ export function SceneObjectPanel({
   const [status, setStatus] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [cutMsg, setCutMsg] = useState("");
-  const [endoCtrl, setEndoCtrl] = useState<EndoController | null>(null);
   const undoState = useUndoState();
-
-  // アンマウント時に内視鏡を確実に終了。
-  useEffect(() => {
-    return () => {
-      stopEndoscopy();
-    };
-  }, []);
 
   // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y の Undo/Redo（入力欄フォーカス時は無視）。
   useEffect(() => {
@@ -374,19 +361,12 @@ export function SceneObjectPanel({
     });
   };
 
-  const onFlyThrough = () => {
-    if (!selected || selected.kind !== "centerline") return;
-    const ctrl = startEndoscopy(selected.id);
-    if (!ctrl) {
-      setStatus(t("scene3d.error"));
-      return;
-    }
-    setEndoCtrl(ctrl);
-  };
-
-  const onExitEndo = () => {
-    stopEndoscopy();
-    setEndoCtrl(null);
+  const onOpenEndo = () => {
+    if (!selected || selected.kind !== "centerline" || !onOpenVirtualEndo) return;
+    setStatus("");
+    void onOpenVirtualEndo(selected.id, selected.name).then((r) => {
+      if (r !== "ok") setStatus(t(`scene3d.openVirtualEndo.${r}`));
+    });
   };
 
   const onExportStl = () => {
@@ -680,9 +660,9 @@ export function SceneObjectPanel({
               {t("scene3d.repair")}
             </button>
           )}
-          {selected.kind === "centerline" && !endoCtrl && (
-            <button style={flyBtn} onClick={onFlyThrough}>
-              {t("scene3d.flyThrough")}
+          {selected.kind === "centerline" && onOpenVirtualEndo && (
+            <button style={flyBtn} onClick={onOpenEndo} title={t("scene3d.openVirtualEndo.hint")} data-testid="scene3d-open-virtualendo">
+              {t("scene3d.openVirtualEndo")}
             </button>
           )}
           <dl style={statsDl}>
@@ -738,18 +718,12 @@ export function SceneObjectPanel({
               ))}
             </div>
           )}
-          {onToggleEndoPath && (
-            <button style={endoPathMode ? measureBtnActive : measureBtn} onClick={onToggleEndoPath} data-testid="scene3d-endopath-toggle">
-              {endoPathMode ? t("endoPath.stop") : t("endoPath.start")}
-            </button>
-          )}
         </div>
       )}
 
       {busy && <div style={hint}>{t("scene3d.busy")}</div>}
       {status && <div style={errText}>{status}</div>}
 
-      {endoCtrl && <EndoscopyControls controller={endoCtrl} onExit={onExitEndo} />}
     </div>
   );
 }

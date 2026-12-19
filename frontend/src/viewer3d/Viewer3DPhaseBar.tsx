@@ -225,7 +225,6 @@ export function Viewer3DPhaseBar({ director, sources, defaultFps, movie, registr
           <ul style={{ margin: "4px 0 4px 18px", padding: 0 }}>
             {pending.blockers.objects > 0 && <li>{t("viewer3d.phase.blocked.objects", { n: pending.blockers.objects })}</li>}
             {pending.blockers.measurements > 0 && <li>{t("viewer3d.phase.blocked.measurements", { n: pending.blockers.measurements })}</li>}
-            {pending.blockers.endo && <li>{t("viewer3d.phase.blocked.endo")}</li>}
             {pending.blockers.bone && <li>{t("viewer3d.phase.blocked.bone")}</li>}
           </ul>
           <div style={{ color: "#c9b27a", marginBottom: 6 }}>{t("viewer3d.phase.blocked.note")}</div>

@@ -737,7 +737,7 @@ export interface Viewer3dControl {
   /** 今の状態のまま 1 回描く（画素を読む直前に呼ぶ。視点は変えない）。 */
   render(): void;
   /** 平滑化の状態と、描画（マッパー）の入力の指定範囲の平均・標準偏差（平滑化の検査用）。 */
-  /** 点列（患者 LPS mm）の中心線を置く（内視鏡の検査用。開始は画面のボタン）。 */
+  /** 点列（患者 LPS mm）の中心線を置く（検査用）。 */
   addCenterline(points: [number, number, number][]): string | null;
   /** ボリュームのアクターが可視か（Surface・Ortho・Slab では偽）。 */
   getVolumeVisible(): boolean | null;

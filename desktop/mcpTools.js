@@ -282,7 +282,7 @@ const TOOLS = [
     description: "開いている 3D ビューアに VR プリセットを適用する（表示だけ。元の画像・保存したプリセットは変わらない）。id（list_3d_presets の保存したものの id、組み込みの名前、または none=グレースケールに戻す）か、name（利用者が保存したプリセットの名前。利用者が名前を言ったとき）のどちらか 1 つ。VR 以外の表示モードでは not-vr-mode。",
     inputSchema: obj({ id: str("保存したものの id、組み込みの名前、または none", 40), name: str("保存したプリセットの名前（1〜60 文字）", 60) }),
   },
-  { name: "get_endoscopy_state", effect: "read", via: "viewer", viewerKind: "getEndoState", description: "仮想内視鏡の状態: active（内視鏡中か）、経路上の位置 arcMm と全長 lengthMm、カメラの位置 position・視線 forward・上方向 up（患者座標 LPS・mm）、画角 fovDeg、再生中か playing、断面を出しているか mprPanel。対象は、開いている Virtual endoscopy ウィンドウ（選択中の経路）。開いていないときは 3D ビューアの内視鏡。経路の作成と内視鏡の開始は利用者が画面で行う。", inputSchema: obj({}) },
+  { name: "get_endoscopy_state", effect: "read", via: "viewer", viewerKind: "getEndoState", description: "仮想内視鏡の状態: active（内視鏡中か）、経路上の位置 arcMm と全長 lengthMm、カメラの位置 position・視線 forward・上方向 up（患者座標 LPS・mm）、画角 fovDeg、再生中か playing、断面を出しているか mprPanel。対象は、開いている Virtual endoscopy ウィンドウ（選択中の経路）。ウィンドウは利用者が開く（開いていないときは no-viewer）。経路の作成と内視鏡の開始は利用者が画面で行う。", inputSchema: obj({}) },
   {
     name: "set_3d_smoothing",
     effect: "control",
@@ -296,7 +296,7 @@ const TOOLS = [
     effect: "control",
     via: "viewer",
     viewerKind: "setEndoView",
-    description: "仮想内視鏡の、経路上の位置 arcMm（始点からの mm）と視線の向き forward（患者座標 LPS の 3 成分）を変える。片方だけでもよい。対象は、開いている Virtual endoscopy ウィンドウ（選択中の経路）。開いていないときは 3D ビューアの内視鏡。内視鏡の開始と経路の作成は利用者が画面で行う（内視鏡でないときは no-endoscopy。動画を保存している間は busy）。上下の向きは経路に対して ±85° に丸める。結果は適用後の arcMm・forward と、適用前の previousArcMm・previousForward（戻すときは、適用前の値で同じツールを呼ぶ）。再生中なら止まる。",
+    description: "仮想内視鏡の、経路上の位置 arcMm（始点からの mm）と視線の向き forward（患者座標 LPS の 3 成分）を変える。片方だけでもよい。対象は、開いている Virtual endoscopy ウィンドウ（選択中の経路）。ウィンドウは利用者が開く（開いていないときは no-viewer）。内視鏡の開始と経路の作成は利用者が画面で行う（内視鏡でないときは no-endoscopy。動画を保存している間は busy）。上下の向きは経路に対して ±85° に丸める。結果は適用後の arcMm・forward と、適用前の previousArcMm・previousForward（戻すときは、適用前の値で同じツールを呼ぶ）。再生中なら止まる。",
     inputSchema: obj({ arcMm: num("経路上の位置（始点からの mm）", 0, 100000), forward: { type: "array", description: "視線の向き（患者座標 LPS）。長さは問わない", minItems: 3, maxItems: 3, items: { type: "number", minimum: -1000, maximum: 1000 } } }),
   },
   {
@@ -304,7 +304,7 @@ const TOOLS = [
     effect: "control",
     via: "viewer",
     viewerKind: "set3dPhase",
-    description: "開いている 3D ビューアの時相を切り替える（時相が 2 つ以上あるとき。表示だけで、元の画像・計測値は変わらない）。index は 0 始まりで、範囲外は端に丸める。ページは読み直さず、窓・プリセット・向きは保たれ、投げ縄などの切り取りは新しい時相に掛け直される。画素から作った物（面・計測・内視鏡の経路・骨の除去）があるときは、利用者の同意が要るので変えずに phase-blocked を返す（利用者が画面で切り替える）。格子が最初の時相と違うときは grid-mismatch（補間しない）。時相が使えない画面（1 時相・校正中）は phase-unavailable。結果は適用後の index・count と、適用前の previousIndex（戻すときは、適用前の値で同じツールを呼ぶ）。再生の開始・停止はこのツールでは行わない。",
+    description: "開いている 3D ビューアの時相を切り替える（時相が 2 つ以上あるとき。表示だけで、元の画像・計測値は変わらない）。index は 0 始まりで、範囲外は端に丸める。ページは読み直さず、窓・プリセット・向きは保たれ、投げ縄などの切り取りは新しい時相に掛け直される。画素から作った物（面・計測・骨の除去）があるときは、利用者の同意が要るので変えずに phase-blocked を返す（利用者が画面で切り替える）。格子が最初の時相と違うときは grid-mismatch（補間しない）。時相が使えない画面（1 時相・校正中）は phase-unavailable。結果は適用後の index・count と、適用前の previousIndex（戻すときは、適用前の値で同じツールを呼ぶ）。再生の開始・停止はこのツールでは行わない。",
     inputSchema: obj({ index: { type: "integer", description: "時相の番号（0 始まり。範囲外は端に丸める）", minimum: -1000, maximum: 100000 } }, ["index"]),
   },
   {

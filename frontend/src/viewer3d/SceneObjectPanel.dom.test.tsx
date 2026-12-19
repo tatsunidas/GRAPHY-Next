@@ -7,11 +7,12 @@
 import vtkSphereSource from "@kitware/vtk.js/Filters/Sources/SphereSource";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Centerline3D } from "../viewer/centerline";
 import type { LabelVolume } from "../viewer/labelVolume";
 import { I18nProvider } from "../i18n/i18n";
 import { SceneObjectPanel } from "./SceneObjectPanel";
-import { addMeshObject, addRoiObject, readSceneActorStates } from "./scene3d";
+import { addCenterlineObject, addMeshObject, addRoiObject, getCenterlinePoints, readSceneActorStates } from "./scene3d";
 import { clearSceneObjects, getSceneObject } from "./scene3dStore";
 import { clearUndo, undo } from "./undoStore";
 import { cutVolumeByRoi } from "./Viewer3DVolumeCutPanel";
@@ -119,5 +120,37 @@ describe("SceneObjectPanel の描き方（煙テスト）", () => {
     expect(view[0]).toBe(src[0]);
     undo();
     expect(Array.from(view)).toEqual(Array.from(src));
+  });
+
+  it("中心線を選ぶと［Virtual endoscopy で開く］が出る（3D ビューアの内視鏡の入口は無い）。押すと、中心線の id と名前が渡る。開けないときは理由を出す", async () => {
+    const pts: [number, number, number][] = [[0, 0, 0], [10, 2, 0], [20, 0, 5]];
+    const cl = new Centerline3D();
+    for (const p of pts) cl.addControlPoint(p);
+    const id = addCenterlineObject(cl, { name: "気管の中心線" })!;
+    const mesh = addMeshObject(sphere(10))!;
+    expect(getCenterlinePoints(id)).toEqual(pts);
+    expect(getCenterlinePoints(mesh)).toBeNull(); // 負例: 中心線でない物体
+    let answer: "ok" | "no-series" | "no-path" | "failed" = "ok";
+    const onOpen = vi.fn(async () => answer);
+    await act(async () => {
+      root.render(createElement(I18nProvider, null, createElement(SceneObjectPanel, { geom: null, onOpenVirtualEndo: onOpen })));
+    });
+    await click(q(`scene3d-row-${mesh}`)!);
+    expect(q("scene3d-open-virtualendo")).toBeNull(); // 負例: 中心線でなければ出ない
+    await click(q(`scene3d-row-${id}`)!);
+    const btn = q("scene3d-open-virtualendo")!;
+    expect(btn.textContent).toBe("Virtual endoscopy で開く");
+    expect(q("scene3d-endopath-toggle")).toBeNull();
+    expect(host.textContent).not.toContain("▶ 内視鏡");
+    expect(host.textContent).not.toContain("手動内視鏡経路");
+    await click(btn);
+    expect(onOpen).toHaveBeenCalledWith(id, "気管の中心線");
+    expect(host.textContent).not.toContain("開けません");
+    answer = "no-series";
+    await click(btn);
+    expect(host.textContent).toContain("開けません: 複数のシリーズを連結した表示です");
+    answer = "ok";
+    await click(btn);
+    expect(host.textContent).not.toContain("開けません"); // 次に開けたら、前の理由は消える
   });
 });

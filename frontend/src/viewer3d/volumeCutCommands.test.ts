@@ -37,34 +37,6 @@ describe("executeVolumeCutCommand", () => {
     expect(r).toMatchObject({ ok: true, data: { cuts: 1, removedVoxels: expected.length, removedNow: expected.length } });
   });
 
-  it("getEndoState は内視鏡の姿勢を返し、内視鏡でないときは active: false", async () => {
-    const t = make();
-    expect(await executeVolumeCutCommand(t.deps, { kind: "getEndoState" })).toEqual({ ok: true, data: { active: false } });
-    const pose = { position: [1.23456, 2, 3] as [number, number, number], forward: [1, 0, 0] as [number, number, number], up: [0, 0, 1] as [number, number, number], fovDeg: 60, arcMm: 4.5, lengthMm: 20 };
-    const r = await executeVolumeCutCommand({ ...t.deps, endo: () => ({ pose, playing: false, sections: true }) }, { kind: "getEndoState" });
-    expect(r).toEqual({ ok: true, data: { active: true, arcMm: 4.5, lengthMm: 20, position: [1.235, 2, 3], forward: [1, 0, 0], up: [0, 0, 1], fovDeg: 60, playing: false, mprPanel: true } });
-  });
-
-  it("setEndoView は位置 → 向きの順に当て、適用前後を返す。内視鏡でないときと不正な値は断る", async () => {
-    const t = make();
-    const calls: string[] = [];
-    let arc = 2;
-    let forward: [number, number, number] = [1, 0, 0];
-    const control = {
-      getPose: () => ({ position: [0, 0, 0] as [number, number, number], forward, up: [0, 0, 1] as [number, number, number], fovDeg: 60, arcMm: arc, lengthMm: 20 }),
-      setArcMm: (v: number) => void (calls.push("arc"), (arc = v)),
-      setLookDirection: (v: [number, number, number]) => void (calls.push("look"), (forward = v)),
-    };
-    const deps = { ...t.deps, endoControl: () => control };
-    const run = (params: unknown, d: Parameters<typeof executeVolumeCutCommand>[0] = deps) => executeVolumeCutCommand(d, { kind: "setEndoView", params });
-    expect(await run({ arcMm: 5, forward: [0, 1, 0] })).toEqual({ ok: true, data: { arcMm: 5, forward: [0, 1, 0], previousArcMm: 2, previousForward: [1, 0, 0] } });
-    expect(calls).toEqual(["arc", "look"]);
-    expect(await run({ arcMm: 1 }, t.deps)).toEqual({ ok: false, error: "no-endoscopy" });
-    expect(await run({})).toEqual({ ok: false, error: "missing-param:arcMm" });
-    expect(await run({ forward: [0, 0, 0] })).toEqual({ ok: false, error: "bad-param:forward" });
-    expect(calls.length).toBe(2);
-  });
-
   it("get3dState は時相があれば phase・phaseCount・phaseHeld を載せ、名前は includeLabels のときだけ載せる", async () => {
     const t = make();
     const deps = { ...t.deps, phase: () => ({ index: 1, count: 4, held: true, label: "YAMADA 動脈相" }) };

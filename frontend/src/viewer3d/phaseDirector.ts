@@ -18,7 +18,6 @@ export interface PhaseBlockers {
   total: number;
   objects: number;
   measurements: number;
-  endo: boolean;
   bone: boolean;
 }
 

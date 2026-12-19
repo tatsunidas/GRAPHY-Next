@@ -2269,11 +2269,7 @@ const WRITE_CONFIRM_TEXT = {
 };
 const viewerRelay = createRelay({
   resolveTarget: (kind) => {
-    const open = (name) => {
-      const x = viewerWins.get(name);
-      return !!x && !x.isDestroyed();
-    };
-    const w = viewerWins.get(targetWindowName(kind, open));
+    const w = viewerWins.get(targetWindowName(kind));
     return w && !w.isDestroyed() ? w.webContents : null;
   },
   journal: (entry) => createJournal({ file: path.join(app.getPath("userData"), "assistant-journal.jsonl") })(entry),
