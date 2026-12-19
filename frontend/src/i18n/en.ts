@@ -1307,7 +1307,7 @@ export const en: Record<string, string> = {
   "virtualEndo.loading": "Loading volume…",
   "virtualEndo.noContext": "No series specified.\nSelect a study/series in the main screen and reopen from View → Virtual endoscopy.",
   "virtualEndo.unsupportedTile": "Concatenated or range-limited tiles cannot be opened in Virtual endoscopy. Select a tile of the original series.",
-  "virtualEndo.tilt": "Tilt corrected {deg}°",
+  "virtualEndo.tilt": "Tilt corrected {{deg}}°",
   "virtualEndo.panel.sections": "Sections",
   "virtualEndo.panel.endo": "Endoscope",
   "virtualEndo.panel.open": "Open panel",

@@ -1307,7 +1307,7 @@ export const ja: Record<string, string> = {
   "virtualEndo.loading": "ボリュームを読み込み中…",
   "virtualEndo.noContext": "対象のシリーズが指定されていません。\nメイン画面でスタディ／シリーズを選び、［表示］→［Virtual endoscopy］で開き直してください。",
   "virtualEndo.unsupportedTile": "連結したタイル・範囲を絞ったタイルは、Virtual endoscopy で開けません。元のシリーズのタイルを選んでください。",
-  "virtualEndo.tilt": "チルト補正 {deg}°",
+  "virtualEndo.tilt": "チルト補正 {{deg}}°",
   "virtualEndo.panel.sections": "断面",
   "virtualEndo.panel.endo": "内視鏡",
   "virtualEndo.panel.open": "パネルを開く",
