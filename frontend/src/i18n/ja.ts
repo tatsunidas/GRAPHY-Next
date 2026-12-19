@@ -1302,7 +1302,7 @@ export const ja: Record<string, string> = {
   "endoPath.makeCenterline": "中心線化",
   "endoPath.clearBtn": "クリア",
   "endoPath.done": "終了",
-  "endoPath.hint": "クリックで点追加 / 点をドラッグで移動 / 右クリック・Delete で削除。",
+  "endoPath.hint": "ダブルクリックで点を追加 / 点をドラッグで移動 / 点を右ダブルクリック・Delete で削除。左ドラッグ=回転・ホイール=ズーム・中ドラッグ=パン。",
   "endoPath.add": "経路点を追加",
   "endoPath.move": "経路点を移動",
   "endoPath.delete": "経路点を削除",

@@ -1750,7 +1750,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             onContextMenu={(e) => e.preventDefault()}
             onDoubleClick={(e) => {
               // Slab: ダブルクリックした構造（MIP=最大/MinIP=最小の深さ）を回転中心＝スラブ中心に。
-              if (mode !== "SLAB" || measureMode || pointMode || !viewRef.current) return;
+              if (mode !== "SLAB" || measureMode || pointMode || endoPathMode || !viewRef.current) return;
               const r = e.currentTarget.getBoundingClientRect();
               viewRef.current.pickSlabCenterAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
             }}
@@ -1846,6 +1846,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             <Viewer3DEndoPathOverlay
               view={viewRef.current}
               active={endoPathMode}
+              host={vpRef.current}
               onExit={() => setEndoPathMode(false)}
             />
           )}

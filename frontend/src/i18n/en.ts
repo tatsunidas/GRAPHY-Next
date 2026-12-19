@@ -1302,7 +1302,7 @@ export const en: Record<string, string> = {
   "endoPath.makeCenterline": "Make centerline",
   "endoPath.clearBtn": "Clear",
   "endoPath.done": "Done",
-  "endoPath.hint": "Click to add a point · drag a point to move · right-click / Delete to remove.",
+  "endoPath.hint": "Double-click to add a point · drag a point to move · right-double-click a point / Delete to remove. Left-drag = rotate · wheel = zoom · middle-drag = pan.",
   "endoPath.add": "Add path point",
   "endoPath.move": "Move path point",
   "endoPath.delete": "Delete path point",
