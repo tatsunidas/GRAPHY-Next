@@ -5,11 +5,12 @@
 /**
  * 3D ビューアの Cinematic（陰影）設定の名前付きプリセット。純関数だけ（保存は `cinematicPresetStore.ts`）。
  *
- * 保存の形は `{ v:1, id, name, params }`。`params` は {@link VtkCinematicParams} の全項目で、勾配不透明度の
+ * 保存の形は `{ v:1, id, name, params, pathTrace? }`（`pathTrace` はシネマティックモードの光と質感＝`cinematicLook.ts`）。`params` は {@link VtkCinematicParams} の全項目で、勾配不透明度の
  * 最小・最大は**絶対値**で持つ（同じモダリティで同じ値を再現するため）。適用先の値域の外なら
  * {@link clampPresetToRange} で値域内へ丸め、丸めたことを呼び出し側が利用者へ知らせる。
  */
 import type { VtkCinematicParams } from "./vtkVolumeView";
+import { defaultCinematicLook, parseCinematicLook, type CinematicLook } from "./cinematicLook";
 
 export const CINE_PRESET_NAME_MAX = 60;
 /** 設定ストアの値の列の上限（`userLutStore.ts` と同じ）。 */
@@ -21,7 +22,12 @@ export interface CinematicPreset {
   id: string;
   name: string;
   params: VtkCinematicParams;
+  /** シネマティックモード（パストレース）の光と質感。無い保存値（古い形）は既定。 */
+  pathTrace?: CinematicLook;
 }
+
+/** プリセットの光と質感（無ければ既定）。 */
+export const presetLook = (p: CinematicPreset): CinematicLook => p.pathTrace ?? defaultCinematicLook();
 
 /**
  * 項目が欠けた保存値（将来の版で足した項目など）を補う既定。ビューア側の初期値と同じで、勾配不透明度の最大だけは
@@ -68,7 +74,7 @@ export function normalizePresetName(name: string): string | null {
 }
 
 export function serializeCinematicPreset(p: CinematicPreset): string {
-  const text = JSON.stringify({ v: 1, id: p.id, name: p.name, params: p.params });
+  const text = JSON.stringify({ v: 1, id: p.id, name: p.name, params: p.params, ...(p.pathTrace ? { pathTrace: p.pathTrace } : {}) });
   if (text.length > CINE_PRESET_MAX_CHARS) throw new Error("cinematic preset too large");
   return text;
 }
@@ -111,7 +117,9 @@ export function parseCinematicPreset(text: string): CinematicPreset | null {
     out[k] = s[k] as boolean;
   }
   if ((out.gradientOpacityMin as number) > (out.gradientOpacityMax as number)) return null;
-  return { id: j.id, name: j.name.trim(), params: out as unknown as VtkCinematicParams };
+  const pathTrace = parseCinematicLook(j.pathTrace);
+  if (!pathTrace) return null;
+  return { id: j.id, name: j.name.trim(), params: out as unknown as VtkCinematicParams, pathTrace };
 }
 
 /**

@@ -26,6 +26,7 @@ vi.mock("../settings/settingsApi", () => ({
 
 import { CinematicSettingsDialog } from "./CinematicSettingsDialog";
 import { emitShadingApplied } from "../viewer/cinematicPresetStore";
+import { defaultCinematicLook, getCinematicLook, setCinematicLook } from "../viewer/cinematicLook";
 
 const INIT: VtkCinematicParams = {
   enabled: false, ambient: 0.2, diffuse: 0.7, specular: 0.3, specularPower: 8,
@@ -72,6 +73,7 @@ const options = () => Array.from((q("cine-preset-select") as HTMLSelectElement).
 beforeEach(() => {
   for (const k of Object.keys(store)) delete store[k];
   failSave = false;
+  setCinematicLook(defaultCinematicLook());
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -87,6 +89,79 @@ async function open(fv: ReturnType<typeof fakeView>) {
   });
   await flush();
 }
+
+const slide = async (id: string, v: number) => {
+  const el = q(id) as HTMLInputElement;
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => { set.call(el, String(v)); el.dispatchEvent(new Event("input", { bubbles: true })); });
+};
+
+describe("CinematicSettingsDialog の光と質感（シネマティックモード）", () => {
+  it("既定のまま開くと 9 本が既定値。動かすと現在値が変わり、陰影（通常の VR）は変わらない。標準に戻す", async () => {
+    const fv = fakeView();
+    await open(fv);
+    expect(host.querySelectorAll('[data-testid="cine-look"] input[type="range"]').length).toBe(9);
+    expect((q("cine-look-reset") as HTMLButtonElement).disabled).toBe(true);
+    expect(q("cine-look-exposure-value")!.textContent).toBe("1.50");
+    expect(q("cine-look-lightAzimuthDeg-value")!.textContent).toBe("31°");
+
+    await slide("cine-look-exposure", 0.8);
+    expect(getCinematicLook().exposure).toBe(0.8);
+    expect(q("cine-look-exposure-value")!.textContent).toBe("0.80");
+    await slide("cine-look-lightAzimuthDeg", -45);
+    expect(getCinematicLook().lightAzimuthDeg).toBe(-45);
+    expect(fv.setCinematic).not.toHaveBeenCalled();
+    // 他の項目は既定のまま
+    expect({ ...getCinematicLook(), exposure: 0, lightAzimuthDeg: 0 }).toEqual({ ...defaultCinematicLook(), exposure: 0, lightAzimuthDeg: 0 });
+
+    await click("cine-look-reset");
+    expect(getCinematicLook()).toEqual(defaultCinematicLook());
+    expect((q("cine-look-reset") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("プリセット: 保存 → 変えると「変更あり」→ 選び直すと戻る → 上書き。古い形のプリセットを選ぶと既定に戻る。外部からの適用に追従", async () => {
+    store["cine.preset.old00001"] = JSON.stringify({ v: 1, id: "old00001", name: "old", params: INIT });
+    const fv = fakeView();
+    await open(fv);
+    await slide("cine-look-exposure", 0.8);
+    await click("cine-preset-save");
+    await typeName("艶");
+    await click("cine-preset-name-ok");
+    const id = (q("cine-preset-select") as HTMLSelectElement).value;
+    expect(JSON.parse(store["cine.preset." + id]).pathTrace.exposure).toBe(0.8);
+    expect(q("cine-preset-dirty")).toBeNull();
+
+    await slide("cine-look-clearcoat", 0.6);
+    expect(q("cine-preset-dirty")).not.toBeNull();
+    await choose("old00001");
+    expect(getCinematicLook()).toEqual(defaultCinematicLook());
+    await choose(id);
+    expect(getCinematicLook()).toEqual({ ...defaultCinematicLook(), exposure: 0.8 });
+    expect(q("cine-preset-dirty")).toBeNull();
+
+    await slide("cine-look-clearcoat", 0.6);
+    await click("cine-preset-overwrite");
+    expect(JSON.parse(store["cine.preset." + id]).pathTrace.clearcoat).toBe(0.6);
+    expect(q("cine-preset-dirty")).toBeNull();
+    // 古い形の保存値は書き換えていない
+    expect(JSON.parse(store["cine.preset.old00001"]).pathTrace).toBeUndefined();
+
+    const look = { ...defaultCinematicLook(), specular: 1.7 };
+    await act(async () => { emitShadingApplied({ id: "old00001", params: INIT, look, clamped: false }); });
+    expect(q("cine-look-specular-value")!.textContent).toBe("1.70");
+  });
+
+  it("開いたとき、陰影が同じでも光と質感が違うプリセットは選択状態にしない", async () => {
+    store["cine.preset.aaaa0001"] = JSON.stringify({ v: 1, id: "aaaa0001", name: "a", params: INIT, pathTrace: { exposure: 0.5 } });
+    await open(fakeView());
+    expect((q("cine-preset-select") as HTMLSelectElement).value).toBe("");
+    act(() => root.unmount());
+    root = createRoot(host);
+    setCinematicLook({ ...defaultCinematicLook(), exposure: 0.5 });
+    await open(fakeView());
+    expect((q("cine-preset-select") as HTMLSelectElement).value).toBe("aaaa0001");
+  });
+});
 
 describe("CinematicSettingsDialog のプリセット", () => {
   it("既定のまま保存→値を変更→選ぶと戻る→名前変更→上書き→削除", async () => {
@@ -148,7 +223,7 @@ describe("CinematicSettingsDialog のプリセット", () => {
     const id = (q("cine-preset-select") as HTMLSelectElement).value;
     await choose("");
     expect((shade()).checked).toBe(false);
-    await act(async () => { emitShadingApplied({ id, params: { ...INIT, enabled: true, ambient: 0.9 }, clamped: false }); });
+    await act(async () => { emitShadingApplied({ id, params: { ...INIT, enabled: true, ambient: 0.9 }, look: defaultCinematicLook(), clamped: false }); });
     await flush();
     expect((q("cine-preset-select") as HTMLSelectElement).value).toBe(id);
     expect((shade()).checked).toBe(true);

@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { getCinematicLook } from "./cinematicLook";
 import { cache, Enums as csEnums, getRenderingEngine, metaData } from "@cornerstonejs/core";
 import { ENGINE_ID } from "./Viewer2D";
 import { readCamera, readColormapName, readInvert, readVoiWindow } from "./viewportRead";
@@ -1498,6 +1499,8 @@ declare global {
       roiMaskForTest3d: typeof roiMaskForTest3d;
       addRoiBoxForTest3d: typeof addRoiBoxForTest3d;
       getViewer3dState: typeof getViewer3dState;
+      /** シネマティックモードの光と質感の現在値。 */
+      getCinematicLook: typeof getCinematicLook;
       /** シネマティックの 3D テクスチャの状態（大きさ・予算・失敗）。動いていなければ null。 */
       cine2Stats: () => CinematicTexStats | null;
       /** 次のシネマティック開始の予算（テクスチャのバイト数）を上書き。null で解除。 */
@@ -1729,6 +1732,7 @@ export function installDebugApi(): void {
     roiMaskForTest3d,
     addRoiBoxForTest3d,
     getViewer3dState,
+    getCinematicLook,
     cine2Stats: () => cinematicTex?.stats() ?? null,
     cine2SetBudget: (bytes) => {
       cinematicBudgetOverride = { ...cinematicBudgetOverride, bytes };

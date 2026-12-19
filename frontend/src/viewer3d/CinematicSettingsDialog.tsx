@@ -15,9 +15,19 @@ import {
   clampPresetToRange,
   newPresetId,
   normalizePresetName,
+  presetLook,
   sameCinematicParams,
   type CinematicPreset,
 } from "../viewer/cinematicPreset";
+import {
+  CINE_LOOK_KEYS,
+  CINE_LOOK_RANGES,
+  defaultCinematicLook,
+  getCinematicLook,
+  sameCinematicLook,
+  setCinematicLook,
+  type CinematicLook,
+} from "../viewer/cinematicLook";
 import { deleteCinematicPreset, saveCinematicPreset, setDefaultCinematicPreset, subscribeShadingApplied, useCinematicPresets } from "../viewer/cinematicPresetStore";
 
 export function CinematicSettingsDialog({
@@ -30,18 +40,22 @@ export function CinematicSettingsDialog({
   const { t } = useI18n();
   const [p, setP] = useState<VtkCinematicParams>(() => view.getCinematic());
   const range = view.getScalarRange();
+  /** シネマティックモード（パストレース）の光と質感。陰影（p）とは別で、通常の VR には効かない。 */
+  const [look, setLook] = useState<CinematicLook>(() => getCinematicLook());
 
   // ── 名前付きプリセット（保存は設定ストア `cine.preset.<id>`）──
   const store = useCinematicPresets();
   const [selId, setSelId] = useState<string>("");
   /** 選んだときに実際に適用した値（値域へ丸めた後）。「変更あり」の比較元。 */
   const [baseline, setBaseline] = useState<VtkCinematicParams | null>(null);
+  const [baseLook, setBaseLook] = useState<CinematicLook | null>(null);
   const [naming, setNaming] = useState<null | "new" | "rename">(null);
   const [nameInput, setNameInput] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
   const [note, setNote] = useState<string>("");
   const selected: CinematicPreset | undefined = store.items.find((x) => x.id === selId);
-  const dirty = !!selected && !!baseline && !sameCinematicParams(p, baseline);
+  const dirty =
+    !!selected && !!baseline && (!sameCinematicParams(p, baseline) || (!!baseLook && !sameCinematicLook(look, baseLook)));
 
   // 開いたとき、今の 3D の値と一致するプリセットがあれば選択状態にする（既定の自動適用や、前回選んだ状態に追従する）。最初の読み込みの 1 回だけ。
   const initSel = useRef(false);
@@ -49,10 +63,14 @@ export function CinematicSettingsDialog({
     if (initSel.current || !store.loaded) return;
     initSel.current = true;
     const cur = view.getCinematic();
-    const hit = store.items.find((x) => sameCinematicParams(clampPresetToRange(x.params, range).params, cur));
+    const curLook = getCinematicLook();
+    const hit = store.items.find(
+      (x) => sameCinematicParams(clampPresetToRange(x.params, range).params, cur) && sameCinematicLook(presetLook(x), curLook),
+    );
     if (hit) {
       setSelId(hit.id);
       setBaseline(cur);
+      setBaseLook(curLook);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.loaded]);
@@ -75,6 +93,8 @@ export function CinematicSettingsDialog({
         setSelId(a.id);
         setP(a.params);
         setBaseline(a.params);
+        setLook(a.look);
+        setBaseLook(a.look);
         setNaming(null);
         setConfirmDel(false);
         setNote(a.clamped ? t("viewer3d.cine.preset.clamped") : "");
@@ -89,6 +109,7 @@ export function CinematicSettingsDialog({
     const pr = store.items.find((x) => x.id === id);
     if (!pr) {
       setBaseline(null);
+      setBaseLook(null);
       setNote("");
       return;
     }
@@ -96,6 +117,10 @@ export function CinematicSettingsDialog({
     setP(r.params);
     view.setCinematic(r.params);
     setBaseline(r.params);
+    const l = presetLook(pr);
+    setLook(l);
+    setCinematicLook(l);
+    setBaseLook(l);
     setNote(r.changed ? t("viewer3d.cine.preset.clamped") : "");
   };
 
@@ -105,6 +130,7 @@ export function CinematicSettingsDialog({
       store.reload();
       setSelId(preset.id);
       setBaseline(preset.params);
+      setBaseLook(presetLook(preset));
       setNote(t("viewer3d.cine.preset.saved", { name: preset.name }));
     } catch (e) {
       setNote(
@@ -126,7 +152,7 @@ export function CinematicSettingsDialog({
     } else {
       // 同名は別の ID で保存する（上書きは［上書き］で選んだものだけ）。名前の重複は一覧で見分けられるよう注記する。
       const dup = store.items.some((x) => x.name === name);
-      await persist({ id: newPresetId(), name, params: p });
+      await persist({ id: newPresetId(), name, params: p, pathTrace: look });
       if (dup) setNote(t("viewer3d.cine.preset.dupNote", { name }));
     }
     setNaming(null);
@@ -143,6 +169,7 @@ export function CinematicSettingsDialog({
       store.reload();
       setSelId("");
       setBaseline(null);
+      setBaseLook(null);
       setNote("");
     } catch {
       setNote(t("viewer3d.cine.preset.saveFailed"));
@@ -154,6 +181,33 @@ export function CinematicSettingsDialog({
     const next = { ...p, ...patch };
     setP(next);
     view.setCinematic(next);
+  };
+
+  const updateLook = (next: CinematicLook) => {
+    setLook(next);
+    setCinematicLook(next);
+  };
+  const lookSlider = (key: keyof CinematicLook) => {
+    const r = CINE_LOOK_RANGES[key];
+    const deg = key === "lightAzimuthDeg" || key === "lightElevationDeg";
+    return (
+      <label style={row} key={key}>
+        <span style={lbl}>{t(`viewer3d.cine.look.${key}`)}</span>
+        <input
+          type="range"
+          min={r.min}
+          max={r.max}
+          step={r.step}
+          value={look[key]}
+          onChange={(e) => updateLook({ ...look, [key]: Number(e.target.value) })}
+          style={rng}
+          data-testid={`cine-look-${key}`}
+        />
+        <span style={val} data-testid={`cine-look-${key}-value`}>
+          {deg ? `${Math.round(look[key])}°` : look[key].toFixed(2)}
+        </span>
+      </label>
+    );
   };
 
   const slider = (
@@ -232,7 +286,7 @@ export function CinematicSettingsDialog({
               <button
                 style={btn}
                 disabled={!selected}
-                onClick={() => selected && void persist({ ...selected, params: p })}
+                onClick={() => selected && void persist({ ...selected, params: p, pathTrace: look })}
                 data-testid="cine-preset-overwrite"
               >
                 {t("viewer3d.cine.preset.overwrite")}
@@ -393,6 +447,22 @@ export function CinematicSettingsDialog({
           </div>
         </div>
 
+        <div style={sectionHead}>{t("viewer3d.cine.look.section")}</div>
+        <div style={hint}>{t("viewer3d.cine.look.note")}</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }} data-testid="cine-look">
+          {CINE_LOOK_KEYS.map((k) => lookSlider(k))}
+          <div>
+            <button
+              style={btn}
+              disabled={sameCinematicLook(look, defaultCinematicLook())}
+              onClick={() => updateLook(defaultCinematicLook())}
+              data-testid="cine-look-reset"
+            >
+              {t("viewer3d.cine.look.reset")}
+            </button>
+          </div>
+        </div>
+
         <div style={foot}>
           <button style={btn} onClick={onClose}>
             {t("common.close")}
@@ -414,6 +484,8 @@ const backdrop: React.CSSProperties = {
 };
 const panel: React.CSSProperties = {
   width: 340,
+  maxHeight: "92vh",
+  overflowY: "auto",
   background: "#14181c",
   color: "#e6eaee",
   border: "1px solid #2c343b",

@@ -31,6 +31,7 @@ vi.mock("../viewer/renderEnv", async (orig) => ({
 }));
 
 import { Viewer3DCinematicOverlay } from "./Viewer3DCinematicOverlay";
+import { defaultCinematicLook, getCinematicLook, setCinematicLook } from "../viewer/cinematicLook";
 
 const MIB = 1024 * 1024;
 const unitSpy = vi.fn();
@@ -40,6 +41,7 @@ let opacityUnit = 1;
 let lutByte = 0; // 偽の LUT の中身（変えると、プリセット・W/L の変更を真似られる）
 const setLutSpy = vi.fn();
 const resetSpy = vi.fn();
+const setParamsSpy = vi.fn();
 function fakeView(): VtkVolumeView {
   const scalars = { getData: () => new Int16Array(DIMS[0] * DIMS[1] * DIMS[2]) };
   const imageData = {
@@ -80,7 +82,7 @@ function fakeEngine(texDims: [number, number, number], over: { lost?: () => bool
     setCamera: () => undefined,
     setLut: setLutSpy,
     setClip: () => undefined,
-    setParams: () => undefined,
+    setParams: setParamsSpy,
     reset: resetSpy,
     renderFrame: () => undefined,
     getFrameCount: () => 0,
@@ -118,6 +120,8 @@ beforeEach(() => {
   unitSpy.mockReset();
   setLutSpy.mockReset();
   resetSpy.mockReset();
+  setParamsSpy.mockReset();
+  setCinematicLook(defaultCinematicLook());
   lutByte = 0;
   create.mockReset();
   host = document.createElement("div");
@@ -131,6 +135,28 @@ afterEach(() => {
 });
 
 describe("Viewer3DCinematicOverlay（煙テスト）", () => {
+  it("光と質感: 作るときに今の値を渡し、変えると値を渡して蓄積をやり直す。同じ値では何もしない。閉じた後は届かない", async () => {
+    setCinematicLook({ ...defaultCinematicLook(), exposure: 0.8 });
+    create.mockImplementation((_c, _i, _g, _p, dims) => ({ ok: true, engine: fakeEngine(dims) }));
+    await mount({ gpuMemoryMb: null });
+    expect((create.mock.calls[0][3] as { exposure: number }).exposure).toBe(0.8);
+    expect(setParamsSpy).not.toHaveBeenCalled();
+    const resets = resetSpy.mock.calls.length;
+    act(() => setCinematicLook({ ...getCinematicLook(), clearcoat: 0.5, lightAzimuthDeg: 90, lightElevationDeg: 0 }));
+    expect(setParamsSpy).toHaveBeenCalledTimes(1);
+    const p = setParamsSpy.mock.calls[0][0] as { clearcoat: number; exposure: number; lightDirWorld: number[] };
+    expect(p.clearcoat).toBe(0.5);
+    expect(p.exposure).toBe(0.8);
+    expect(p.lightDirWorld[0]).toBeCloseTo(1, 9); // 方位 90°＝患者の左（＋x）
+    expect(resetSpy.mock.calls.length).toBe(resets + 1);
+    act(() => setCinematicLook(getCinematicLook()));
+    expect(setParamsSpy).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+    setCinematicLook(defaultCinematicLook());
+    expect(setParamsSpy).toHaveBeenCalledTimes(1);
+    root = createRoot(host); // afterEach の unmount 用
+  });
+
   it("既定のまま（予算が不明）: 元の解像度で作り、解像度の行が full で出る。失敗の案内は出ない", async () => {
     create.mockImplementation((_c, _i, _g, _p, dims) => ({ ok: true, engine: fakeEngine(dims) }));
     await mount({ gpuMemoryMb: null });

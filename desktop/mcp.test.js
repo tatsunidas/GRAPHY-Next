@@ -622,7 +622,7 @@ test("3D の陰影プリセットの一覧: 名前（利用者の入力）は残
   const P = createProjector({ includePhi: false });
   const data = {
     presets: [
-      { id: "aaaa1111", name: "施設A 軟部", params: { enabled: true, ambient: 0.5, gradientOpacityMin: -20, evil: "x", diffuse: "n" }, isDefault: true, patientName: "山田" },
+      { id: "aaaa1111", name: "施設A 軟部", params: { enabled: true, ambient: 0.5, gradientOpacityMin: -20, evil: "x", diffuse: "n" }, pathTrace: { exposure: 0.8, lightAzimuthDeg: -45, clearcoat: "1", evil: 3, patientName: "山田" }, isDefault: true, patientName: "山田" },
       { id: "BAD", name: "x", params: {} },
       { id: "bbbb2222", name: 5, params: {} },
     ],
@@ -630,7 +630,7 @@ test("3D の陰影プリセットの一覧: 名前（利用者の入力）は残
     secret: "s",
   };
   const out = T.projectResult("list_3d_shading_presets", data, P);
-  assert.deepEqual(out, { presets: [{ id: "aaaa1111", name: "施設A 軟部", params: { enabled: true, ambient: 0.5, gradientOpacityMin: -20 }, isDefault: true }], broken: 2 });
+  assert.deepEqual(out, { presets: [{ id: "aaaa1111", name: "施設A 軟部", params: { enabled: true, ambient: 0.5, gradientOpacityMin: -20 }, pathTrace: { exposure: 0.8, lightAzimuthDeg: -45 }, isDefault: true }], broken: 2 });
   assert.deepEqual(T.projectResult("list_3d_shading_presets", null, P), { presets: [], broken: 0 });
 });
 
