@@ -381,6 +381,7 @@ export function Viewer2DMenuBar({
         { label: `${t("main.toolbar.mpr")}…`, onClick: () => actions.launchMpr() },
         { label: `${t("main.toolbar.slicer")}…`, onClick: () => actions.launchSlicer() },
         { label: `${t("curvedMpr.title")}…`, onClick: () => actions.launchCurvedMpr() },
+        { label: `${t("virtualEndo.title")}…`, onClick: () => actions.launchVirtualEndo(), testId: "menu-virtualendo" },
       ],
     },
     {

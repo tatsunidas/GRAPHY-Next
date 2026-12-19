@@ -199,6 +199,7 @@ import { concatTileId, tileIdFor, type ConcatOpened, type ZRange } from "../view
 import { phaseLaunchContext } from "../viewer/temporalConcat";
 import { concatFailureMessage, resolveConcatStack } from "../viewer/concatVolume";
 import { desktop } from "../desktopBridge";
+import { openVirtualEndo } from "../virtualendo/virtualEndoCtx";
 import { launchViewer3dPhases } from "../viewer/openPhases";
 import { studyUidsOfTiles, useStudyInUse } from "../retention/useStudyInUse";
 import { closeAllPluginWindows } from "../plugins/pluginWindowApi";
@@ -3034,6 +3035,16 @@ function TileGrid({
         else window.open(`${window.location.pathname}#mpr`, "graphy-mpr");
       },
       // 対象（選択→無ければ先頭）タイルのシリーズで Slicer ウィンドウを開く（MainScreen と同方式）。
+      // 対象タイルのシリーズで仮想内視鏡ウィンドウを開く。連結・範囲つきのタイルは扱わない（黙って全体へ戻さない）。
+      launchVirtualEndo: () => {
+        const tid = resolveTargets()[0];
+        const tile = patient.tiles.find((tl) => tl.id === tid);
+        if (!tile) { comingSoon(t("virtualEndo.title")); return; }
+        if (tile.transient) { notify(t("series.transient.disabled")); return; }
+        if (tile.concat || tile.range) { notify(t("virtualEndo.unsupportedTile")); return; }
+        const dims = tileDimsRef.current.get(tile.id);
+        openVirtualEndo({ study: tile.study, series: tile.series, c: dims?.c ?? 0, t: dims?.t ?? 0 });
+      },
       launchSlicer: () => {
         const tid = resolveTargets()[0];
         const tile = patient.tiles.find((tl) => tl.id === tid);

@@ -177,6 +177,8 @@ const VIEWER_DEFAULTS = {
   mpr: { width: 1400, height: 900 },
   slicer: { width: 1400, height: 900 },
   curvedmpr: { width: 1400, height: 900 },
+  // 仮想内視鏡（断面 3 面＋内視鏡パネル）。
+  virtualendo: { width: 1500, height: 950 },
   // ボリュームを持たない 3D（3D QCA の中心線など）。
   geometry3d: { width: 1100, height: 800 },
   // GLAM 解析は図を横に並べるので、やや幅広を既定にする。

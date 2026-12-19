@@ -11,7 +11,7 @@ import type { ToolKind, ViewerKind } from "../mainscreen/Toolbar";
 
 /** メイン画面から開く機能。型で漏れを防ぐ。 */
 export const MAIN_USAGE_KINDS: Record<ViewerKind | ToolKind, true> = {
-  "2d": true, "3d": true, mpr: true, slicer: true, qr: true, computejobs: true, assistant: true,
+  "2d": true, "3d": true, mpr: true, slicer: true, virtualendo: true, qr: true, computejobs: true, assistant: true,
   export: true, send: true, nonDicomImport: true, anonymizer: true, tagExtractor: true, seriesExtractor: true, tagViewer: true,
   report: true, reportManager: true, dose: true, taskLauncher: true, urlImport: true,
 };

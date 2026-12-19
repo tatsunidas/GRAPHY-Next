@@ -18,7 +18,7 @@ import { PreviewDock } from "./PreviewDock";
 import { LIST_LAYOUT_STORAGE_KEY, isPaneLayout, parseListLayout, type ListLayout } from "./listLayout";
 import { MenuBar } from "./MenuBar";
 import { downloadBlob, niftiExportAvailability, runNiftiExport } from "./niftiExport";
-import { Toolbar, type ToolKind } from "./Toolbar";
+import { Toolbar, type ToolKind, type ViewerKind } from "./Toolbar";
 import { ResourcePanel } from "./ResourcePanel";
 import { NoticeBanner } from "./NoticeBanner";
 import { useFacilityConfig } from "./useFacilityConfig";
@@ -48,6 +48,7 @@ import { AlbumBar } from "../albums/AlbumBar";
 import { fetchAlbumStudies } from "../albums/albumApi";
 import { albumFilters, type AlbumView } from "../albums/albumView";
 import { countMainUsage } from "../settings/usageFeatures";
+import { openVirtualEndo } from "../virtualendo/virtualEndoCtx";
 
 /**
  * アプリの土台シェル（GRAPHY の MainScreen 相当）。
@@ -271,7 +272,7 @@ export function MainScreen({
   };
 
   // 各ビューア起動。2D Viewer は別ウィンドウ（desktop）/ ハッシュ（web）で開く。3D/MPR/Slicer は順次。
-  const handleOpenViewer = (kind: "2d" | "3d" | "mpr" | "slicer" | "qr" | "computejobs" | "assistant") => {
+  const handleOpenViewer = (kind: ViewerKind) => {
     countMainUsage(kind);
     if (kind === "assistant") {
       // AI アシスタントは常駐の別ウィンドウ（シングルトン）。患者・検査の文脈は渡さない。
@@ -339,6 +340,14 @@ export function MainScreen({
       const d = desktop();
       if (d?.openViewer) void d.openViewer("viewer3d");
       else window.open(`${window.location.pathname}#viewer3d`, "graphy-viewer3d");
+      return;
+    }
+    if (kind === "virtualendo") {
+      if (!selectedStudy) {
+        window.alert(t("export.noSelection"));
+        return;
+      }
+      openVirtualEndo({ study: selectedStudy, series: selectedSeries ?? undefined });
       return;
     }
     if (kind === "slicer") {
