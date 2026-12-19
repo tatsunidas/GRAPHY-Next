@@ -15,7 +15,7 @@ function mk(start = 1) {
     currentGeom: () => G,
     apply: (i) => applied.push(i),
     release: () => undefined,
-    blockers: () => ({ total: 0, objects: 0, measurements: 0, endo: false, bone: false }),
+    blockers: () => ({ total: 0, objects: 0, measurements: 0, bone: false }),
     discard: () => undefined,
   });
   dir.setStartVolume(`v${start}`);

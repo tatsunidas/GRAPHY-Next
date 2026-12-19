@@ -685,6 +685,31 @@ describe("VirtualEndoScreen", () => {
       await flush();
     };
 
+    it("3D ビューアの中心線から開くと、保存してある経路を読んだあとに、その点列が新しい経路として足される（1 回だけ）。開いたまま渡されても足される", async () => {
+      Object.assign(server, { json: doc(TWO), version: 7 });
+      const withPath = (name: string, points: number[][], ts: number) => JSON.stringify({ study: { studyInstanceUid: "1.2" }, series: { seriesInstanceUid: "1.2.3" }, ts, importPath: { name, points } });
+      localStorage.setItem(VIRTUAL_ENDO_CTX_KEY, withPath("気管の中心線", [[1, 1, 1], [5, 5, 5], [9, 9, 9], [12, 9, 9]], 1));
+      loadSpy.mockResolvedValue({ ok: true, value: loaded });
+      await render();
+      await flush();
+      await flush();
+      // 保存してあった 2 本は残り、3 本目として足されて選択中になる
+      expect(rows().map((r) => [r.dataset.n, r.dataset.active])).toEqual([["3", "0"], ["2", "0"], ["4", "1"]]);
+      expect(text("ve-paths-name-2")).toBe("気管の中心線");
+      expect(text("ve-paths-notice")).toContain("3D ビューアの中心線「気管の中心線」を、経路として足しました（4 点）");
+      expect(JSON.parse(localStorage.getItem(VIRTUAL_ENDO_CTX_KEY)!).importPath).toBeUndefined(); // 読み直しても 2 回は足されない
+      // 窓を開いたまま、同じシリーズの別の中心線が渡される
+      const next = withPath("左主気管支", [[0, 0, 0], [3, 3, 3]], 2);
+      localStorage.setItem(VIRTUAL_ENDO_CTX_KEY, next);
+      await act(async () => void window.dispatchEvent(new StorageEvent("storage", { key: VIRTUAL_ENDO_CTX_KEY, newValue: next })));
+      await flush();
+      expect(rows().map((r) => r.dataset.n)).toEqual(["3", "2", "4", "2"]);
+      expect(text("ve-paths-name-3")).toBe("左主気管支");
+      // 負例: 関係のないキーの変更では足されない
+      await act(async () => void window.dispatchEvent(new StorageEvent("storage", { key: "other", newValue: "x" })));
+      expect(rows()).toHaveLength(4);
+    });
+
     it("開くと、保存してある経路の一式（名前・色・表示・点）が戻る。読んだだけでは保存し直さない", async () => {
       Object.assign(server, { json: doc(TWO), version: 7 });
       await open();

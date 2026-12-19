@@ -31,7 +31,6 @@ import { labelVolumeMeshVolume } from "../viewer/depthVolume";
 import type { DepthSource, SliceLayoutKind } from "../viewer/sliceGeometry";
 import { Centerline3D } from "../viewer/centerline";
 import { extractCenterlineGraph, graphSummary, type CenterlineGraph } from "../viewer/centerlineGraph";
-import { createEndoController, type EndoController } from "../viewer/endoscopy";
 import vtkPolyData from "@kitware/vtk.js/Common/DataModel/PolyData";
 import vtkTubeFilter from "@kitware/vtk.js/Filters/General/TubeFilter";
 import vtkDataArray from "@kitware/vtk.js/Common/Core/DataArray";
@@ -64,11 +63,6 @@ import {
 } from "./volumeCut";
 import { rayTriangleIntersect, type Ray } from "./measure3d";
 import {
-  getEndoPath,
-  setEndoPath,
-  clearEndoPath,
-} from "./endoPathStore";
-import {
   addMeasurement,
   removeMeasurement,
   clearMeasurements,
@@ -96,7 +90,7 @@ const PALETTE: V3[] = [
 interface SceneData {
   polydata?: Any; // 表示メッシュ（ROI は表面メッシュ, 中心線はチューブ）
   labelVolume?: LabelVolume; // ROI のマスク本体
-  centerline?: Centerline3D; // 中心線（内視鏡 fly-through と共通の親パス）
+  centerline?: Centerline3D; // 中心線
   ma?: MeshActor;
   /** プラグインが渡した頂点ごとの値（基準メッシュ `polydata` の頂点順）。 */
   externalValues?: Float32Array;
@@ -104,8 +98,6 @@ interface SceneData {
 
 let renderer: Any = null;
 let renderFn: (() => void) | null = null;
-/** ボリュームの不透明度を一律スケール（`vtkVolumeView.setOpacityScale`）。fly-through 減光用。 */
-let volumeOpacityScaleFn: ((factor: number) => void) | null = null;
 const dataById = new Map<string, SceneData>();
 let colorSeq = 0;
 
@@ -124,16 +116,13 @@ let fullExtent: number[] | null = null;
 let orthoActive = false;
 let orthoSliceIdx: [number, number, number] | null = null; // I/J/K（voxel index）
 
-/** レンダラ（`vtkVolumeView.getSceneParts()`）を接続する。`setVolumeOpacityScale` を渡すと
- * fly-through 開始時に生ボリュームを減光できる（`vtkVolumeView.setOpacityScale`）。 */
+/** レンダラ（`vtkVolumeView.getSceneParts()`）を接続する。 */
 export function attachSceneRenderer(parts: {
   renderer: Any;
   render: () => void;
-  setVolumeOpacityScale?: (factor: number) => void;
 }): void {
   renderer = parts.renderer;
   renderFn = parts.render;
-  volumeOpacityScaleFn = parts.setVolumeOpacityScale ?? null;
   // 接続時、既存オブジェクトのアクターを（あれば）付け直す。
   for (const [, d] of dataById) {
     if (d.ma && renderer) {
@@ -157,13 +146,9 @@ export function resetScene(): void {
   dataById.clear();
   clearSceneObjects();
   clearMeasurements();
-  clearEndoPath();
   clearUndo();
-  stopEndoscopy();
-  centerlineSourceId.clear();
   renderer = null;
   renderFn = null;
-  volumeOpacityScaleFn = null;
   colorSeq = 0;
   clipGeom = null;
   clipExtent = null;
@@ -1246,84 +1231,13 @@ export function removeMeasurement3D(id: string): void {
   });
 }
 
-// ── 手動内視鏡経路（点の追加/移動/削除）─────────────────────────
-/**
- * world 視線レイから経路制御点の world 位置を決める。
- * 表面ヒットがあればその点（構造の上に置ける）、無ければカメラ焦点を通る**視線直交平面**との交点にフォールバック。
- */
-export function pickPathPoint(ray: Ray): V3 {
-  const hit = pickSurfacePoint(ray);
-  if (hit) return hit.point;
-  try {
-    const cam: Any = renderer?.getActiveCamera?.();
-    if (cam) {
-      const f = cam.getFocalPoint() as number[];
-      const n = cam.getDirectionOfProjection() as number[];
-      const denom = ray.dir[0] * n[0] + ray.dir[1] * n[1] + ray.dir[2] * n[2];
-      if (Math.abs(denom) > 1e-6) {
-        const t =
-          ((f[0] - ray.origin[0]) * n[0] + (f[1] - ray.origin[1]) * n[1] + (f[2] - ray.origin[2]) * n[2]) / denom;
-        if (t > 0) {
-          return [ray.origin[0] + ray.dir[0] * t, ray.origin[1] + ray.dir[1] * t, ray.origin[2] + ray.dir[2] * t];
-        }
-      }
-    }
-  } catch {
-    /* ignore */
-  }
-  return [ray.origin[0] + ray.dir[0] * 100, ray.origin[1] + ray.dir[1] * 100, ray.origin[2] + ray.dir[2] * 100];
-}
-
-/** 経路点列をライブ更新（記録なし・ドラッグ中の連続反映に使う）。 */
-export function applyEndoPath(next: V3[]): void {
-  setEndoPath(next);
-  render();
-}
-
-/**
- * 経路編集を確定して Undo に記録する（before/after の全配列スナップショット）。
- * 追加/削除/クリアは 1 回で、ドラッグ移動は down 時の before と up 時の after で 1 コマンドにまとめる。
- */
-export function commitEndoPath(before: V3[], after: V3[], label: string): void {
-  const b = before.map((p) => [p[0], p[1], p[2]] as V3);
-  const a = after.map((p) => [p[0], p[1], p[2]] as V3);
-  setEndoPath(a);
-  render();
-  record({
-    label,
-    undo: () => {
-      setEndoPath(b);
-      render();
-    },
-    redo: () => {
-      setEndoPath(a);
-      render();
-    },
-  });
-}
-
-/** 現在の手動経路（>=2 点）を中心線オブジェクトに変換して追加。追加した id か null。 */
-export function commitEndoPathAsCenterline(name?: string): string | null {
-  const pts = getEndoPath();
-  if (pts.length < 2) return null;
-  const cl = new Centerline3D();
-  for (const p of pts) cl.addControlPoint(p);
-  return addCenterlineObject(cl, { name: name ?? "Manual path" });
-}
-
-/** 画素から作った物の数。時相を変えると中身が合わなくなる（シーンの物体・計測・内視鏡の経路と実行中の内視鏡）。 */
-export function voxelDerivedCounts(): { objects: number; measurements: number; endoPath: boolean; endoscopy: boolean } {
-  return {
-    objects: getSceneObjects().length,
-    measurements: getMeasurements().length,
-    endoPath: getEndoPath().length > 0,
-    endoscopy: endo !== null,
-  };
+/** 画素から作った物の数。時相を変えると中身が合わなくなる（シーンの物体・計測）。 */
+export function voxelDerivedCounts(): { objects: number; measurements: number } {
+  return { objects: getSceneObjects().length, measurements: getMeasurements().length };
 }
 
 /** 画素から作った物をすべて捨てる（元に戻せない。履歴も消す）。時相を変える前に、利用者の同意を得てから呼ぶ。 */
 export function discardVoxelDerived(): void {
-  stopEndoscopy();
   for (const o of getSceneObjects().slice()) {
     cancelClipRecompute(o.id);
     const d = dataById.get(o.id);
@@ -1331,9 +1245,7 @@ export function discardVoxelDerived(): void {
     dataById.delete(o.id);
     removeSceneObject(o.id);
   }
-  centerlineSourceId.clear();
   for (const m of getMeasurements().slice()) removeMeasurement(m.id);
-  clearEndoPath();
   clearUndo();
   render();
 }
@@ -1343,7 +1255,7 @@ export function hasSceneObjects(): boolean {
   return getSceneObjects().length > 0;
 }
 
-// ── 中心線（Centerline3D）オブジェクト & 内視鏡 ───────────────────
+// ── 中心線（Centerline3D）オブジェクト ───────────────────
 
 /** Centerline3D を 1mm 間隔でサンプルした world 点列。 */
 function sampleCenterline(cl: Centerline3D, stepMm = 1): V3[] {
@@ -1400,7 +1312,7 @@ function buildTube(points: V3[], radiusMm: number, pointColors?: Uint8Array): An
   return out;
 }
 
-/** Centerline3D をシーンに追加（チューブ表示）。fly-through のパスにもなる。 */
+/** Centerline3D をシーンに追加（チューブ表示）。Virtual endoscopy ウィンドウへ経路として渡せる。 */
 export function addCenterlineObject(cl: Centerline3D, opts: AddOptions = {}): string | null {
   const pts = sampleCenterline(cl, 1);
   if (pts.length < 2) return null;
@@ -1471,91 +1383,11 @@ export function extractCenterlineFromObject(
   if (!cl || cl.size() < 2) return null;
   const centerlineId = addCenterlineObject(cl, { name: `${obj?.name ?? "Object"} centerline` });
   if (!centerlineId) return null;
-  // マスク由来の中心線であることを記録（fly-through 開始時に元 ROI/メッシュ表面を強調するため。
-  // 手動クリックの内視鏡パス（`commitEndoPathAsCenterline`）由来には元オブジェクトが無いので記録しない）。
-  centerlineSourceId.set(centerlineId, id);
   return { centerlineId, summary: graphSummary(graph) };
 }
 
-// ── 内視鏡（単一のアクティブコントローラ）──────────────────────
-let endo: EndoController | null = null;
-let endoCenterlineId: string | null = null;
-/** 中心線 id → 抽出元の ROI/メッシュ scene object id（`extractCenterlineFromObject` が記録）。 */
-const centerlineSourceId = new Map<string, string>();
-/** fly-through 中だけ強調表示している元オブジェクトの id（stop 時に外観を復元）。 */
-let endoHighlightObjectId: string | null = null;
-/** マスク由来 fly-through 中に生ボリュームを減光する係数（0.15＝ほぼ透明）。 */
-const ENDO_VOLUME_DIM = 0.15;
-
-/**
- * 指定中心線オブジェクトで内視鏡（fly-through）を開始。マスク由来の中心線（`extractCenterlineFromObject`
- * 経由）なら、抽出元の ROI/メッシュ表面を強調し生ボリュームを減光する（`fw/mask-driven-pipelines-gap-analysis.md`
- * 課題#6）。手動クリックのパス由来（元オブジェクト無し）は減光/強調をスキップし、従来どおり生ボリュームを描画。
- */
-export function startEndoscopy(centerlineId: string): EndoController | null {
-  const cl = dataById.get(centerlineId)?.centerline;
-  if (!cl || !renderer || !renderFn) return null;
-  stopEndoscopy();
-  // 一人称視界を塞がないよう、パスのチューブは fly-through 中だけ隠す（store の visible は保持）。
-  const d = dataById.get(centerlineId);
-  if (d?.ma) updateActorAppearance(d.ma, { visible: false });
-  endoCenterlineId = centerlineId;
-
-  const sourceId = centerlineSourceId.get(centerlineId);
-  if (sourceId) {
-    const srcData = dataById.get(sourceId);
-    const srcObj = getSceneObject(sourceId);
-    if (srcData?.ma && srcObj) {
-      updateActorAppearance(srcData.ma, { visible: true, opacity: Math.max(srcObj.opacity, 0.9) });
-      endoHighlightObjectId = sourceId;
-      volumeOpacityScaleFn?.(ENDO_VOLUME_DIM);
-    }
-  }
-
-  endo = createEndoController({ renderer, render: renderFn }, cl);
-  endo.start();
-  notifyEndo();
-  return endo;
-}
-
-export function stopEndoscopy(): void {
-  if (endo) {
-    try {
-      endo.destroy();
-    } catch {
-      /* ignore */
-    }
-    endo = null;
-    notifyEndo();
-  }
-  if (endoHighlightObjectId) {
-    const d = dataById.get(endoHighlightObjectId);
-    const obj = getSceneObject(endoHighlightObjectId);
-    // fly-through 前の外観（store の opacity/visible）に戻す。
-    if (d?.ma && obj) updateActorAppearance(d.ma, { visible: obj.visible !== false, opacity: obj.opacity });
-    endoHighlightObjectId = null;
-    volumeOpacityScaleFn?.(1);
-  }
-  if (endoCenterlineId) {
-    const d = dataById.get(endoCenterlineId);
-    const obj = getSceneObject(endoCenterlineId);
-    // fly-through 前の可視状態（store の visible）に戻す。
-    if (d?.ma) updateActorAppearance(d.ma, { visible: obj?.visible !== false });
-    endoCenterlineId = null;
-    render();
-  }
-}
-
-export function getEndoController(): EndoController | null {
-  return endo;
-}
-
-const endoListeners = new Set<() => void>();
-function notifyEndo(): void {
-  for (const l of [...endoListeners]) l();
-}
-/** 内視鏡の開始・終了を知らせる（断面の欄の出し入れ用）。 */
-export function subscribeEndo(cb: () => void): () => void {
-  endoListeners.add(cb);
-  return () => endoListeners.delete(cb);
+/** 中心線オブジェクトの制御点（患者座標 LPS・mm）。中心線でなければ null。Virtual endoscopy ウィンドウへ経路として渡す。 */
+export function getCenterlinePoints(id: string): V3[] | null {
+  const cl = dataById.get(id)?.centerline;
+  return cl ? cl.getControlPointsSnapshot().map((p) => [p[0], p[1], p[2]] as V3) : null;
 }

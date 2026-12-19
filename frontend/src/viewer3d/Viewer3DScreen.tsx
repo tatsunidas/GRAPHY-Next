@@ -12,7 +12,8 @@
  * 真の MIP/MinIP・座標整合を得る。2D/MPR/Slicer は現状維持。
  */
 import { resolveSchemeFor } from "../viewer/orientationSchemeIo";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { openVirtualEndo } from "../virtualendo/virtualEndoCtx";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   fetchSeries,
   fetchInstances,
@@ -37,9 +38,7 @@ import type { ZRange } from "../viewer/virtualLayout";
 import type { PhaseInfo } from "../viewer/temporalConcat";
 import { MIN_SLAB_MM, finestVoxelMm, tooFineForVolumeRendering } from "../viewer/volumeScale";
 import { useDeviceClass } from "../mobile/useDeviceClass";
-import { EndoMprPanel } from "./EndoMprPanel";
 import { Centerline3D } from "../viewer/centerline";
-import { getEndoSections, useEndoSections } from "./endoSectionsStore";
 import { imageIdForInstance, imageIdForCell } from "../viewer/imageId";
 import { cache, metaData, volumeLoader } from "@cornerstonejs/core";
 import { buildMprVolume } from "../viewer/mpr";
@@ -76,7 +75,6 @@ import { RefPointSection } from "./RefPointSection";
 import { useRefPoints } from "./useRefPoints";
 import type { PointContext } from "../viewer/pointBridge";
 import { derivePatientKey } from "../viewer/patientKey";
-import { Viewer3DEndoPathOverlay } from "./Viewer3DEndoPathOverlay";
 import { Viewer3DCinematicOverlay } from "./Viewer3DCinematicOverlay";
 import { CenterlineDialog } from "./CenterlineDialog";
 import { MeshRepairDialog } from "./MeshRepairDialog";
@@ -129,7 +127,7 @@ const PRESET_SHADING_KEY = "viewer3d.presetShading";
 import { clampPresetToRange, presetLook } from "../viewer/cinematicPreset";
 import { setCinematicLook } from "../viewer/cinematicLook";
 import { desktop } from "../desktopBridge";
-import { addMeshObject, getObjectPolyData, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource, addCenterlineObject, getEndoController, subscribeEndo, voxelDerivedCounts, discardVoxelDerived } from "./scene3d";
+import { addMeshObject, getCenterlinePoints, getObjectPolyData, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource, addCenterlineObject, voxelDerivedCounts, discardVoxelDerived } from "./scene3d";
 import { getSceneObjects } from "./scene3dStore";
 import { SurfaceModeHint } from "./SurfaceModeHint";
 import { CutSegConfirmDialog } from "./CutSegConfirmDialog";
@@ -370,10 +368,6 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   // 判定は端末クラス。手動でデスクトップ UI を選んでいれば従来どおり常設パネルのまま。
   const { uiMode } = useDeviceClass();
   const narrow = uiMode === "mobile";
-  const endoCtrl = useSyncExternalStore(subscribeEndo, getEndoController);
-  const endoSections = useEndoSections();
-  const narrowRef = useRef(narrow);
-  narrowRef.current = narrow;
   const [panelOpen, setPanelOpen] = useState(false);
   const [reprOpen, setReprOpen] = useState(false);
   const [rotateMode, setRotateMode] = useState<"camera" | "actor">("camera");
@@ -392,6 +386,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const onModeRef = useRef<(next: VtkRenderMode) => void>(() => {});
   // 派生シリーズ保存（CPR/ストレート化）用の study/series 識別子。
   const seriesRef = useRef<{ studyUid: string; seriesUid: string; seriesDesc: string; c: number; t: number } | null>(null);
+  const launchStudyRef = useRef<Study | null>(null);
   /** DICOM SEG の保存・適用に使う元シリーズの参照。連結の体積・格子を作り直した体積では無い。 */
   const sr0 = seriesRef.current;
   const segCtx: CutSegContext | undefined = sr0 && sopToK ? { studyUid: sr0.studyUid, seriesUid: sr0.seriesUid, c: sr0.c, t: sr0.t, sopToK } : undefined;
@@ -435,8 +430,6 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const refPoints = useRefPoints(pointCtx);
   // 向きスナップの「反対側から」トグル（全モード共通）。
   const [snapFlip, setSnapFlip] = useState(false);
-  // 手動内視鏡経路 編集モード。
-  const [endoPathMode, setEndoPathMode] = useState(false);
   // 中心線解析ダイアログ対象（ROI/メッシュ）。
   const [analyzeTarget, setAnalyzeTarget] = useState<{ id: string; name: string } | null>(null);
   // メッシュ修復ダイアログ対象。
@@ -467,12 +460,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     if (mode !== "VR") setPathTraceOn(false);
   }, [mode]);
 
-  // カット/計測/経路編集は排他（同時にオーバーレイがクリックを奪い合わないように）。
+  // カット/計測は排他（同時にオーバーレイがクリックを奪い合わないように）。
   const startCut = useCallback((id: string) => {
     setBoneClick(null);
     setPointMode(false);
     setMeasureMode(false);
-    setEndoPathMode(false);
     setVolumeCutOn(false);
     setCutTargetId(id);
   }, []);
@@ -481,7 +473,6 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const togglePoint = useCallback(() => {
     setBoneClick(null);
     setCutTargetId(null);
-    setEndoPathMode(false);
     setMeasureMode(false);
     setVolumeCutOn(false);
     setPointMode((v) => !v);
@@ -490,23 +481,29 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     setBoneClick(null);
     setPointMode(false);
     setCutTargetId(null);
-    setEndoPathMode(false);
     setVolumeCutOn(false);
     setMeasureMode((v) => !v);
   }, []);
-  const toggleEndoPath = useCallback(() => {
-    setBoneClick(null);
-    setPointMode(false);
-    setCutTargetId(null);
-    setMeasureMode(false);
-    setVolumeCutOn(false);
-    setEndoPathMode((v) => !v);
+  // 中心線を、Virtual endoscopy ウィンドウへ経路として渡して開く（内視鏡はそちらで行う）。
+  const openCenterlineInVirtualEndo = useCallback(async (id: string, name: string): Promise<"ok" | "no-series" | "no-path" | "failed"> => {
+    const sr = seriesRef.current;
+    const study = launchStudyRef.current;
+    if (!sr || !study) return "no-series"; // 連結したボリュームは、1 つのシリーズとして開けない
+    const points = getCenterlinePoints(id);
+    if (!points || points.length < 2) return "no-path";
+    try {
+      const series = (await fetchSeries(sr.studyUid)).find((x) => x.seriesInstanceUid === sr.seriesUid);
+      if (!series) return "failed";
+      openVirtualEndo({ study: { ...study, studyInstanceUid: sr.studyUid }, series, c: sr.c, t: sr.t, importPath: { name, points } });
+      return "ok";
+    } catch {
+      return "failed";
+    }
   }, []);
   const analyzeCenterline = useCallback((id: string, name: string) => {
     setBoneClick(null);
     setPointMode(false);
     setMeasureMode(false);
-    setEndoPathMode(false);
     setCutTargetId(null);
     setVolumeCutOn(false);
     setAnalyzeTarget({ id, name });
@@ -515,7 +512,6 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const onBoneClickMode = useCallback((next: BoneClick | null) => {
     setPointMode(false);
     setMeasureMode(false);
-    setEndoPathMode(false);
     setCutTargetId(null);
     setVolumeCutOn(false);
     setBoneClick(next);
@@ -610,12 +606,6 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           const sm = viewRef.current?.getSmoothing();
           return sm ? { sigmaMm: sm.sigmaMm, computing: sm.computing } : null;
         },
-        endo: () => {
-          const c = getEndoController();
-          const pose = c?.getPose();
-          return c && pose ? { pose, playing: c.isPlaying(), sections: getEndoSections() && !narrowRef.current } : null;
-        },
-        endoControl: () => getEndoController(),
         phase: () => {
           const dir = phaseDirRef.current;
           if (!dir) return null;
@@ -685,6 +675,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       const baseTitle = ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid;
       setTitle(ctx.phase ? `${baseTitle}${t("series.concat.phaseTitle", { n: ctx.phase.index + 1, total: ctx.phase.total, label: ctx.phase.label })}` : baseTitle);
       modalityRef.current = series.modality;
+      launchStudyRef.current = ctx.study;
       seriesRef.current = ctx.concat ? null : {
         studyUid: ctx.study.studyInstanceUid,
         seriesUid: series.seriesInstanceUid,
@@ -942,7 +933,6 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         attachSceneRenderer({
           renderer: parts.renderer,
           render: parts.render,
-          setVolumeOpacityScale: (f) => view.setOpacityScale(f),
         });
         const geom = geomFromImageData(parts.imageData);
         setSceneGeom(geom);
@@ -1108,8 +1098,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             blockers: () => {
               const c = voxelDerivedCounts();
               const bone = !!volumeCutRef.current?.getOps().some(isBoneOp);
-              const endo = c.endoPath || c.endoscopy;
-              const b: PhaseBlockers = { total: c.objects + c.measurements + (endo ? 1 : 0) + (bone ? 1 : 0), objects: c.objects, measurements: c.measurements, endo, bone };
+              const b: PhaseBlockers = { total: c.objects + c.measurements + (bone ? 1 : 0), objects: c.objects, measurements: c.measurements, bone };
               return b;
             },
             discard: () => discardVoxelDerived(),
@@ -1754,7 +1743,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             onContextMenu={(e) => e.preventDefault()}
             onDoubleClick={(e) => {
               // Slab: ダブルクリックした構造（MIP=最大/MinIP=最小の深さ）を回転中心＝スラブ中心に。
-              if (mode !== "SLAB" || measureMode || pointMode || endoPathMode || !viewRef.current) return;
+              if (mode !== "SLAB" || measureMode || pointMode || !viewRef.current) return;
               const r = e.currentTarget.getBoundingClientRect();
               viewRef.current.pickSlabCenterAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
             }}
@@ -1846,14 +1835,6 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           {phase === "ready" && viewRef.current && (
             <Viewer3DPointOverlay view={viewRef.current} active={pointMode} mode={mode} refPoints={refPoints} />
           )}
-          {phase === "ready" && viewRef.current && (
-            <Viewer3DEndoPathOverlay
-              view={viewRef.current}
-              active={endoPathMode}
-              host={vpRef.current}
-              onExit={() => setEndoPathMode(false)}
-            />
-          )}
           {phase === "ready" && viewRef.current && cutTargetId && (
             <Viewer3DCutOverlay
               view={viewRef.current}
@@ -1917,7 +1898,6 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             </div>
           )}
         </div>
-        {phase === "ready" && !narrow && endoCtrl && endoSections && volumeId && <EndoMprPanel controller={endoCtrl} volumeId={volumeId} />}
         {/*
          * 狭幅では固定幅 240px の右パネルが画像を潰すのでドロワーにする
          * （fw/mobile-ui-design.md §4.2）。中身は共通で、器だけ差し替える。
@@ -2115,8 +2095,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                     setBoneClick(null);
                     setPointMode(false);
                     setMeasureMode(false);
-                    setEndoPathMode(false);
-                    setCutTargetId(null);
+                                    setCutTargetId(null);
                     setVolumeCutOn((v) => !v);
                   }}
                 />
@@ -2192,8 +2171,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 onMeshQuality={setQualityTarget}
                 measureMode={measureMode}
                 onToggleMeasure={toggleMeasure}
-                endoPathMode={endoPathMode}
-                onToggleEndoPath={toggleEndoPath}
+                onOpenVirtualEndo={openCenterlineInVirtualEndo}
                 studyUid={seriesRef.current?.studyUid}
                 seriesUid={seriesRef.current?.seriesUid}
                 ctxC={seriesRef.current?.c}
