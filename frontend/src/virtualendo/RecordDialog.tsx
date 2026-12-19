@@ -5,18 +5,10 @@
 /** 内視鏡の動画（始点 → 終点）を保存するダイアログ。撮っている間は、ウィンドウのほかの操作を受けない。 */
 import { useEffect, useRef, useState } from "react";
 import { encodeFramesMp4 } from "../api";
-import { desktop } from "../desktopBridge";
 import { useI18n } from "../i18n/i18n";
 import type { EndoController } from "../viewer/endoscopy";
-import { downloadBytes } from "../viewer/xaFrameExport";
+import { saveBytes } from "./saveBytes";
 import { MOVIE_FPS_MAX, MOVIE_FPS_MIN, MOVIE_SEC_MAX, MOVIE_SEC_MIN, defaultMovieSeconds, exportFlyMovie, flyFrameArcs, type FlyMovieResult } from "./recordFly";
-
-async function saveBytes(bytes: Uint8Array, name: string, mime: string, ext: string): Promise<{ ok: boolean }> {
-  const d = desktop();
-  if (d?.saveFile) return { ok: (await d.saveFile({ defaultName: name, bytes, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] })).ok };
-  downloadBytes(bytes, name, mime);
-  return { ok: true };
-}
 
 export function RecordDialog({ ctrl, speedPct, lengthMm, capture, onClose }: { ctrl: EndoController; speedPct: number; lengthMm: number; capture: () => Promise<Uint8Array | null>; onClose: () => void }) {
   const { t } = useI18n();

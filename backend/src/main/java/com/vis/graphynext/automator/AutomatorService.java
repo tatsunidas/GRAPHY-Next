@@ -10,6 +10,7 @@ import com.vis.graphynext.dicom.store.StorageLayout;
 import com.vis.graphynext.importer.ImportWatchRepository;
 import com.vis.graphynext.report.ReportRepository;
 import com.vis.graphynext.plugin.store.PluginDocumentRepository;
+import com.vis.graphynext.endopath.EndoPathRepository;
 import com.vis.graphynext.roi.RoiDocumentRepository;
 import com.vis.graphynext.roi.RoiMaskDocumentRepository;
 import com.vis.graphynext.settings.SettingsService;
@@ -45,6 +46,7 @@ public class AutomatorService {
     private final ReportRepository reportRepo;
     private final RoiDocumentRepository roiRepo;
     private final RoiMaskDocumentRepository roiMaskRepo;
+    private final EndoPathRepository endoPathRepo;
     private final PluginDocumentRepository pluginRepo;
     private final SettingsService settings;
     private final ImportWatchRepository importWatchRepo;
@@ -56,6 +58,7 @@ public class AutomatorService {
             ReportRepository reportRepo,
             RoiDocumentRepository roiRepo,
             RoiMaskDocumentRepository roiMaskRepo,
+            EndoPathRepository endoPathRepo,
             PluginDocumentRepository pluginRepo,
             SettingsService settings,
             StorageLayout layout,
@@ -68,6 +71,7 @@ public class AutomatorService {
         this.reportRepo = reportRepo;
         this.roiRepo = roiRepo;
         this.roiMaskRepo = roiMaskRepo;
+        this.endoPathRepo = endoPathRepo;
         this.pluginRepo = pluginRepo;
         this.settings = settings;
     }
@@ -128,6 +132,8 @@ public class AutomatorService {
         // 塗り ROI（別テーブル）も消す。残すと次の実行の復元に前回のマスクが混ざる。
         long roiMaskCount = roiMaskRepo.count();
         roiMaskRepo.deleteAll();
+        // 仮想内視鏡の経路（シリーズ単位）も消す。残すと、同じシリーズを開いた次の実行に前回の経路が戻る。
+        endoPathRepo.deleteAll();
 
         long pluginCount = keepPluginStore ? 0 : pluginRepo.count();
         if (!keepPluginStore) pluginRepo.deleteAll();

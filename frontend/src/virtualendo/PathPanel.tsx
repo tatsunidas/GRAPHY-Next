@@ -29,6 +29,7 @@ import {
   type PathItem,
   type PathsState,
 } from "./pathStore";
+import type { PathAutosave } from "./pathAutosave";
 
 export interface PathPanelProps {
   state: PathsState;
@@ -38,11 +39,19 @@ export interface PathPanelProps {
   onFollow: (v: boolean) => void;
   /** 点を選んだとき、3 面をその点へ移す。 */
   onCenter: (p: Vec3) => void;
+  save: PathAutosave;
+  onMask: () => void;
+  onImport: () => void;
+  onExport: () => void;
+  /** ファイルの読み込み・書き出しの結果（無ければ null）。 */
+  notice: { ok: boolean; text: string } | null;
+  onDismissNotice: () => void;
+  ready: boolean;
 }
 
 const fmt = (v: number) => v.toFixed(1);
 
-export function PathPanel({ state, lengthOf, follow, onFollow, onCenter }: PathPanelProps) {
+export function PathPanel({ state, lengthOf, follow, onFollow, onCenter, save, onMask, onImport, onExport, notice, onDismissNotice, ready }: PathPanelProps) {
   const { t } = useI18n();
   const active = activePath(state);
   const nameOf = (p: PathItem) => p.name || t("virtualEndo.paths.defaultName", { n: p.seq });
@@ -172,6 +181,47 @@ export function PathPanel({ state, lengthOf, follow, onFollow, onCenter }: PathP
           </div>
         </div>
       )}
+      <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+        <button style={btn} onClick={onMask} disabled={!ready} title={t("virtualEndo.mask.hint")} data-testid="ve-paths-mask">
+          {t("virtualEndo.mask.open")}
+        </button>
+        <button style={btn} onClick={onImport} disabled={!ready} data-testid="ve-paths-import">
+          {t("virtualEndo.file.import")}
+        </button>
+        <button style={btn} onClick={onExport} disabled={!ready || !state.paths.some((p) => p.points.length > 0)} data-testid="ve-paths-export">
+          {t("virtualEndo.file.export")}
+        </button>
+      </div>
+      {notice && (
+        <div style={notice.ok ? hint : warn} role={notice.ok ? "status" : "alert"} data-testid="ve-paths-notice" data-ok={notice.ok ? "1" : "0"}>
+          {notice.text}
+          <button style={{ ...rowBtn, float: "right" }} onClick={onDismissNotice} title={t("virtualEndo.file.dismiss")} aria-label={t("virtualEndo.file.dismiss")} data-testid="ve-paths-notice-close">
+            ✕
+          </button>
+        </div>
+      )}
+      <div style={save.status === "conflict" || save.status === "error" || save.status === "unreadable" ? warn : hint} data-testid="ve-paths-save" data-status={save.status} role={save.status === "conflict" || save.status === "error" || save.status === "unreadable" ? "alert" : "status"}>
+        {t(`virtualEndo.save.${save.status}`, { detail: save.detail })}
+        {(save.status === "conflict" || save.status === "unreadable") && (
+          <div style={{ display: "flex", gap: 4, marginTop: 4, flexWrap: "wrap" }}>
+            {save.status === "conflict" && (
+              <button style={btn} onClick={save.reload} data-testid="ve-paths-save-reload">
+                {t("virtualEndo.save.reload")}
+              </button>
+            )}
+            <button style={btn} onClick={save.overwrite} data-testid="ve-paths-save-overwrite">
+              {t("virtualEndo.save.overwrite")}
+            </button>
+          </div>
+        )}
+        {save.status === "error" && (
+          <div style={{ marginTop: 4 }}>
+            <button style={btn} onClick={save.retry} data-testid="ve-paths-save-retry">
+              {t("virtualEndo.save.retry")}
+            </button>
+          </div>
+        )}
+      </div>
 
       <hr style={rule} />
       <div>
@@ -251,6 +301,7 @@ function RowBtn({ label, testId, onClick, children }: { label: string; testId: s
 const caption: React.CSSProperties = { fontSize: 11, color: "#8b96a1", marginBottom: 2 };
 const btn: React.CSSProperties = { background: "#1c2228", color: "#e6eaee", border: "1px solid #3a444e", borderRadius: 5, padding: "4px 10px", cursor: "pointer", fontSize: 12 };
 const hint: React.CSSProperties = { fontSize: 11, color: "#8b96a1", lineHeight: 1.5 };
+const warn: React.CSSProperties = { fontSize: 11, color: "#e3c27a", lineHeight: 1.5, border: "1px solid #5a4a1e", borderRadius: 4, padding: 6, whiteSpace: "pre-line" };
 const list: React.CSSProperties = { maxHeight: 200, overflowY: "auto", border: "1px solid #23292f", borderRadius: 4 };
 const row: React.CSSProperties = { display: "flex", alignItems: "center", gap: 4, padding: "2px 6px", cursor: "pointer", fontSize: 11 };
 const rowBtn: React.CSSProperties = { background: "transparent", border: "none", color: "#8b96a1", cursor: "pointer", fontSize: 11, padding: "0 2px" };
