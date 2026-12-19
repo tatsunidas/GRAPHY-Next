@@ -35,7 +35,7 @@ import { activePath, addPath, addPoint, appendPaths, getPaths, toSeeds, clearPoi
 import { snapToSlices } from "./mprPaneGeometry";
 import { RecordDialog } from "./RecordDialog";
 import { SidePanel, usePanelOpen } from "./SidePanel";
-import { VIRTUAL_ENDO_CTX_KEY, readVirtualEndoCtx } from "./virtualEndoCtx";
+import { VIRTUAL_ENDO_CTX_KEY, readVirtualEndoCtx, takeImportPath } from "./virtualEndoCtx";
 import { VirtualEndoMenuBar, type MenuEntry } from "./VirtualEndoMenuBar";
 
 /** 面ごとの色（枠と、ほかの面に出る十字線）。 */
@@ -283,6 +283,26 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
       setPhase("ready");
     });
   }, [status, mode, t]);
+
+  // 3D ビューアの中心線から開かれたとき: 渡された点列を、新しい経路として足す（今の経路は変えない）。
+  // 保存してある経路の読み込みが済んでから足す（先に足すと、読み込みで置き換わる）。開いたまま渡されたときは storage で受ける。
+  const importReady = phase === "ready" && !!loaded && (mode !== "standalone" || (save.status !== "off" && save.status !== "loading"));
+  const importSeries = loaded?.series.seriesInstanceUid;
+  useEffect(() => {
+    if (!importReady || !importSeries) return;
+    const take = () => {
+      const ip = takeImportPath(importSeries);
+      if (!ip) return;
+      updatePaths((s) => addPath(s, ip.points, ip.name));
+      setNotice({ ok: true, text: t("virtualEndo.fromCenterline.added", { name: ip.name, n: ip.points.length }) });
+    };
+    take();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === VIRTUAL_ENDO_CTX_KEY) take();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [importReady, importSeries, t]);
 
   useEffect(() => {
     document.title = loaded ? `${t("virtualEndo.title")} — ${loaded.title}` : t("virtualEndo.title");

@@ -6,7 +6,6 @@
  * 外部（main の中継）からのボリュームの切り取り。画面の線ではなく、患者座標（LPS・mm）の多角形を
  * 軸の向きに奥まで抜く指定にする。窓の大きさやカメラに依存しない。返すのは数値と固定の語だけ。
  */
-import { executeEndoCommand, type EndoCommandDeps } from "../viewer/endoCommands";
 import { voxelToWorld, type VolumeGeom } from "../viewer/labelVolume";
 import type { CutMode, ScreenMap } from "./volumeCut";
 import type { VolumeCutController } from "./volumeCutController";
@@ -30,7 +29,7 @@ function boundsMm(geom: VolumeGeom): number[][] {
   return [0, 1, 2].map((a) => [Math.min(...corners.map((p) => p[a])), Math.max(...corners.map((p) => p[a]))].map((v) => Math.round(v * 100) / 100));
 }
 
-export interface VolumeCutCommandDeps extends EndoCommandDeps {
+export interface VolumeCutCommandDeps {
   controller: VolumeCutController | null;
   geom: VolumeGeom | null;
   mode: string;
@@ -72,8 +71,6 @@ export async function executeVolumeCutCommand(
       }),
     };
   }
-  const endo = executeEndoCommand(deps, cmd);
-  if (endo) return endo;
   if (controller.getState().progress !== null) return { ok: false, error: "busy" };
   if (cmd.kind === "undo3d") return controller.undoLast() ? { ok: true, data: state(controller) } : { ok: false, error: "nothing-to-undo" };
   if (cmd.kind === "reset3d") {

@@ -4,7 +4,7 @@ import type { PhaseSource } from "./phaseVolumes";
 import type { VolumeGeom } from "../viewer/labelVolume";
 
 const G = (): VolumeGeom => ({ dims: [2, 2, 2], spacing: [1, 1, 1], origin: [0, 0, 0], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] });
-const NONE: PhaseBlockers = { total: 0, objects: 0, measurements: 0, endo: false, bone: false };
+const NONE: PhaseBlockers = { total: 0, objects: 0, measurements: 0, bone: false };
 const sources = (n: number): PhaseSource[] => Array.from({ length: n }, (_, t) => ({ key: `t${t}`, label: `T${t + 1}`, studyUid: "S", seriesUid: "R", c: 0, t }));
 
 function make(over: Partial<PhaseDirectorDeps> & { n?: number; geoms?: Record<number, VolumeGeom> } = {}) {
@@ -68,7 +68,7 @@ describe("PhaseDirector.goTo", () => {
   });
   it("画素から作った物があれば、同意なしでは変えない。同意すれば捨ててから変える", async () => {
     const t = make();
-    t.setBlockers({ total: 2, objects: 1, measurements: 1, endo: false, bone: false });
+    t.setBlockers({ total: 2, objects: 1, measurements: 1, bone: false });
     const r = await t.d.goTo(1);
     expect(r).toMatchObject({ ok: false, reason: "blocked" });
     expect(t.built).toEqual([]);
@@ -134,7 +134,7 @@ describe("PhaseDirector 先読みと再生", () => {
   it("画素から作った物があると再生を始めない。再生中に手で時相を変えると止まる", async () => {
     const t = make();
     await t.d.preload();
-    t.setBlockers({ total: 1, objects: 1, measurements: 0, endo: false, bone: false });
+    t.setBlockers({ total: 1, objects: 1, measurements: 0, bone: false });
     expect(t.d.play(10)).toBe(false);
     t.setBlockers(NONE);
     expect(t.d.play(10)).toBe(true);
