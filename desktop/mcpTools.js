@@ -264,13 +264,13 @@ const TOOLS = [
       ["axis", "polygon", "mode"],
     ),
   },
-  { name: "list_3d_shading_presets", effect: "read", via: "viewer", viewerKind: "list3dShading", description: "利用者が 3D ビューアの陰影（Cinematic）設定に保存した名前付きプリセットの一覧: id・名前・12 個の値・isDefault（3D を開いたときに自動で使うもの）。読めない保存値の件数 broken も返す。3D ビューアが開いていなくても、開いていれば読める（3D ビューアは利用者が開く）。", inputSchema: obj({}) },
+  { name: "list_3d_shading_presets", effect: "read", via: "viewer", viewerKind: "list3dShading", description: "利用者が 3D ビューアの陰影（Cinematic）設定に保存した名前付きプリセットの一覧: id・名前・12 個の値・pathTrace（シネマティックモード＝パストレースの光と質感の 9 個の値）・isDefault（3D を開いたときに自動で使うもの）。読めない保存値の件数 broken も返す。3D ビューアが開いていなくても、開いていれば読める（3D ビューアは利用者が開く）。", inputSchema: obj({}) },
   {
     name: "apply_3d_shading_preset",
     effect: "control",
     via: "viewer",
     viewerKind: "apply3dShading",
-    description: "開いている 3D ビューアの陰影（Cinematic）設定へ、保存済みプリセットを適用する（表示だけ。元の画像・保存済みプリセットは変わらない）。id か name のどちらか 1 つを渡す（list_3d_shading_presets の値）。名前が重複するときは id で指定する。画像の値域の外の勾配不透明度は値域内へ丸め、clamped=true で返す。MCP から元の設定へ戻す操作は無い（利用者がダイアログで選び直す）。3D ビューアが開いていなければ no-viewer。",
+    description: "開いている 3D ビューアの陰影（Cinematic）設定へ、保存済みプリセットを適用する（表示だけ。元の画像・保存済みプリセットは変わらない）。プリセットが持つシネマティックモードの光と質感（pathTrace）も一緒に適用する。id か name のどちらか 1 つを渡す（list_3d_shading_presets の値）。名前が重複するときは id で指定する。画像の値域の外の勾配不透明度は値域内へ丸め、clamped=true で返す。MCP から元の設定へ戻す操作は無い（利用者がダイアログで選び直す）。3D ビューアが開いていなければ no-viewer。",
     inputSchema: obj({ id: str("プリセットの id（list_3d_shading_presets）", 24), name: str("プリセットの名前（1〜60 文字）", 60) }),
   },
   { name: "list_3d_presets", effect: "read", via: "viewer", viewerKind: "list3dPresets", description: "3D ビューアの VR プリセット（色・不透明度・陰影）の一覧: builtin（開いている検査で選べる組み込みの名前）と presets（利用者が保存したもの。id・グループの番号 group・保存時のモダリティ）。保存したものの名前 name とグループ名 groupName は、患者情報の設定がオンのときだけ返す。3D ビューアは利用者が開く。", inputSchema: obj({}) },
@@ -1115,6 +1115,7 @@ function projectDicomIo(d, P) {
 /** backend の応答 → クライアントへ返す内容（射影）。患者情報なしでは最後に guard を通す。 */
 /** 3D の陰影プリセットの一覧。`name` は利用者が付けた名前（深い射影の患者キー `name` と別物）なので、項目を決め打ちで写す。 */
 const SHADING_PARAM_KEYS = ["enabled", "ambient", "diffuse", "specular", "specularPower", "gradientOpacity", "gradientOpacityMin", "gradientOpacityMax", "computeNormalFromOpacity", "scattering", "giReach", "anisotropy", "ambientOcclusion"];
+const SHADING_LOOK_KEYS = ["exposure", "lightIntensity", "ambient", "lightAzimuthDeg", "lightElevationDeg", "shadowSoftness", "roughness", "specular", "clearcoat"];
 function projectShadingPresets(data) {
   const list = Array.isArray(data && data.presets) ? data.presets.slice(0, 100) : [];
   const presets = [];
@@ -1125,7 +1126,12 @@ function projectShadingPresets(data) {
       const v = p.params && p.params[k];
       if (typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))) params[k] = v;
     }
-    presets.push({ id: p.id, name: p.name.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 60), params, isDefault: p.isDefault === true });
+    const pathTrace = {};
+    for (const k of SHADING_LOOK_KEYS) {
+      const v = p.pathTrace && p.pathTrace[k];
+      if (typeof v === "number" && Number.isFinite(v)) pathTrace[k] = v;
+    }
+    presets.push({ id: p.id, name: p.name.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 60), params, pathTrace, isDefault: p.isDefault === true });
   }
   return { presets, broken: Number.isInteger(data && data.broken) && data.broken >= 0 ? data.broken : 0 };
 }

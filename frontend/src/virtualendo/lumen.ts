@@ -43,3 +43,20 @@ export function lumenOpacity(l: Lumen, range: [number, number]): VtkOpacityPoint
     { value: Math.max(range[1], l.threshold + half) + 1, opacity: hi },
   ];
 }
+
+/** 壁の色の候補（#rrggbb）。gray は色を付けない（濃淡のまま）。 */
+export const WALL_COLORS: { key: string; hex: string | null }[] = [
+  { key: "gray", hex: null },
+  { key: "mucosa", hex: "#f0a59a" },
+  { key: "skin", hex: "#e8c4a0" },
+  { key: "bone", hex: "#f2ead2" },
+  { key: "blue", hex: "#8fb8ff" },
+];
+
+/** 黒 → 指定の色 の 256 段の LUT（明るさの付き方は濃淡のときと同じで、色みだけが付く）。色が読めなければ null。 */
+export function wallLut(hex: string | null): { r: number[]; g: number[]; b: number[] } | null {
+  const m = hex ? /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex) : null;
+  if (!m) return null;
+  const ramp = (c: string) => Array.from({ length: 256 }, (_, i) => Math.round((parseInt(c, 16) * i) / 255));
+  return { r: ramp(m[1]), g: ramp(m[2]), b: ramp(m[3]) };
+}

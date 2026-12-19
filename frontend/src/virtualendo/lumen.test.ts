@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import type { ResliceVolume, Vec3 } from "../viewer/reslice";
 import { lumenOpacity, suggestLumen } from "./lumen";
+import { WALL_COLORS, wallLut } from "./lumen";
 
 /** x < 10 が内腔（値 inside）、それ以外が軟部（+40）の 20³。 */
 function vol(inside: number): ResliceVolume {
@@ -40,5 +41,25 @@ describe("lumen", () => {
     expect(at(ct, 400)).toBe(0);
     expect(at(ct, 40)).toBe(1);
     expect(air.every((p, i) => i === 0 || p.value > air[i - 1].value)).toBe(true);
+  });
+});
+
+describe("wallLut", () => {
+  it("黒から指定の色への 256 段。色みの比は全段で同じ", () => {
+    const l = wallLut("#F0A050")!;
+    expect([l.r.length, l.g.length, l.b.length]).toEqual([256, 256, 256]);
+    expect([l.r[0], l.g[0], l.b[0]]).toEqual([0, 0, 0]);
+    expect([l.r[255], l.g[255], l.b[255]]).toEqual([0xf0, 0xa0, 0x50]);
+    expect(l.r[128]).toBe(Math.round((0xf0 * 128) / 255));
+    for (let i = 1; i < 256; i++) expect(l.r[i]).toBeGreaterThanOrEqual(l.r[i - 1]);
+  });
+  it("色なし・読めない色は null（濃淡のまま）", () => {
+    expect(wallLut(null)).toBeNull();
+    expect(wallLut("red")).toBeNull();
+    expect(wallLut("#12345")).toBeNull();
+  });
+  it("候補: グレーは色なし、ほかは読める色", () => {
+    expect(WALL_COLORS[0]).toEqual({ key: "gray", hex: null });
+    for (const c of WALL_COLORS.slice(1)) expect(wallLut(c.hex)).not.toBeNull();
   });
 });

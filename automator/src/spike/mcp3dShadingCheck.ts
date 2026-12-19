@@ -24,7 +24,9 @@ const OUT = path.join(AUTOMATOR_ROOT, ".results", "mcp-3d-shading");
 const { check, summary } = createChecker();
 
 const PARAMS = { enabled: true, ambient: 0.55, diffuse: 0.25, specular: 0.85, specularPower: 30, gradientOpacity: false, gradientOpacityMin: 0, gradientOpacityMax: 500, computeNormalFromOpacity: false, scattering: 0.2, giReach: 0.9, anisotropy: -0.4, ambientOcclusion: false };
-const preset = (id: string, name: string, over: Record<string, unknown> = {}) => JSON.stringify({ v: 1, id, name, params: { ...PARAMS, ...over } });
+const preset = (id: string, name: string, over: Record<string, unknown> = {}, pathTrace?: Record<string, number>) => JSON.stringify({ v: 1, id, name, params: { ...PARAMS, ...over }, ...(pathTrace ? { pathTrace } : {}) });
+/** aaaa1111 だけが持つ、シネマティックモードの光と質感（残りは既定で補われる）。他のプリセットは古い形（無し）。 */
+const LOOK_A = { exposure: 0.8, lightAzimuthDeg: -45, clearcoat: 0.6 };
 
 async function shot(v3d: Page, name: string): Promise<Buffer> {
   let prev: Buffer | null = null, cur: Buffer = Buffer.alloc(0);
@@ -104,7 +106,7 @@ async function main(): Promise<void> {
     const names = async () => ((await mcp!.request("tools/list")).result as { tools: { name: string }[] }).tools.map((t) => t.name);
 
     console.log("\n[1] 準備: 保存済みプリセットを置く");
-    ok(await put({ "cine.preset.aaaa1111": preset("aaaa1111", "施設A 軟部"), "cine.preset.bbbb2222": preset("bbbb2222", "広い値域", { gradientOpacity: true, gradientOpacityMin: -90000, gradientOpacityMax: 90000 }), "cine.preset.cccc3333": preset("cccc3333", "同名"), "cine.preset.dddd4444": preset("dddd4444", "同名"), "cine.preset.bad00001": "{" }) < 300, "プリセット 4 件と壊れた 1 件を設定ストアへ置けた");
+    ok(await put({ "cine.preset.aaaa1111": preset("aaaa1111", "施設A 軟部", {}, LOOK_A), "cine.preset.bbbb2222": preset("bbbb2222", "広い値域", { gradientOpacity: true, gradientOpacityMin: -90000, gradientOpacityMax: 90000 }), "cine.preset.cccc3333": preset("cccc3333", "同名"), "cine.preset.dddd4444": preset("dddd4444", "同名"), "cine.preset.bad00001": "{" }) < 300, "プリセット 4 件と壊れた 1 件を設定ストアへ置けた");
     function ok(c: boolean, label: string, m?: unknown) { check(c, label, m); }
 
     console.log("\n[2] 許可がオフ・3D 窓なし");
@@ -137,12 +139,17 @@ async function main(): Promise<void> {
     let v3d = await open3d();
     const sDef = await shot(v3d, "01-default");
     const l1 = await call("list_3d_shading_presets");
-    const j1 = l1.json as { presets?: { id: string; name: string; params: Record<string, unknown>; isDefault: boolean }[]; broken?: number } | null;
+    const j1 = l1.json as { presets?: { id: string; name: string; params: Record<string, unknown>; pathTrace?: Record<string, number>; isDefault: boolean }[]; broken?: number } | null;
     check(!l1.isError && j1?.presets?.length === 4 && j1.broken === 1, "保存済み 4 件・壊れた 1 件", l1.text.slice(0, 300));
     const a = j1?.presets?.find((p) => p.id === "aaaa1111");
     check(!!a && JSON.stringify(a.params) === JSON.stringify(JSON.parse((await settings())["cine.preset.aaaa1111"]).params), "一覧の 12 個の値が設定ストアの値と一致");
     check(j1?.presets?.map((x) => x.name).sort().join("|") === ["同名", "同名", "広い値域", "施設A 軟部"].sort().join("|"), "利用者が付けた名前がそのまま返る", j1?.presets?.map((x) => x.name));
     check(!!a && Object.keys(a.params).length === 13, "値の項目数（陰影の有効を含めて 13）", Object.keys(a?.params ?? {}).length);
+    const lookOf = async (v: Page) => (await v.evaluate("window.__graphyDebug.getCinematicLook()")) as Record<string, number>;
+    const lookDef = await lookOf(v3d);
+    check(!!a?.pathTrace && Object.keys(a.pathTrace).length === 9 && a.pathTrace.exposure === 0.8 && a.pathTrace.lightAzimuthDeg === -45 && a.pathTrace.clearcoat === 0.6 && a.pathTrace.roughness === lookDef.roughness, "一覧に光と質感（pathTrace）の 9 個が返る。保存した 3 個は保存値、残りは既定", a?.pathTrace);
+    const old = j1?.presets?.find((p) => p.id === "bbbb2222");
+    check(!!old?.pathTrace && JSON.stringify(old.pathTrace) === JSON.stringify(lookDef), "光と質感の無い古い形のプリセットは、既定の値で返る", old?.pathTrace);
 
     console.log("\n[4] 描画の基準: ダイアログで選んだ描画");
     await v3d.close().catch(() => {});
@@ -159,11 +166,15 @@ async function main(): Promise<void> {
     console.log("\n[5] MCP で適用（ダイアログを開いたまま）");
     v3d = await open3d();
     await openDialog(v3d);
+    const lookBefore = await lookOf(v3d);
     const ap = await call("apply_3d_shading_preset", { id: "aaaa1111" });
     const aj = ap.json as { applied?: string; clamped?: boolean } | null;
     check(!ap.isError && aj?.applied === "aaaa1111" && aj.clamped === false, "id で適用できた（applied・clamped:false）", ap.text);
     await v3d.waitForTimeout(800);
     check((await v3d.getByTestId("cine-preset-select").inputValue()) === "aaaa1111", "開いているダイアログの選択が追従");
+    const lookAfter = await lookOf(v3d);
+    check(lookBefore.exposure === 1.5 && lookAfter.exposure === 0.8 && lookAfter.lightAzimuthDeg === -45 && lookAfter.clearcoat === 0.6, "適用で、光と質感も変わる（露出 1.5 → 0.8 など）", { lookBefore, lookAfter });
+    check((await v3d.getByTestId("cine-look-exposure-value").textContent()) === "0.80", "開いているダイアログの光と質感の表示も追従");
     check((await v3d.evaluate(`(() => { const r = document.querySelector('[data-testid="cine-preset-row"]').parentElement; return Array.from(r.querySelectorAll('input[type=checkbox]')).filter(i => !i.closest('[data-testid="cine-preset-row"]'))[0].checked; })()`)) === true, "ダイアログの陰影チェックが ON");
     await closeDialog(v3d);
     const sMcp = await shot(v3d, "04-mcp-applied");
@@ -177,6 +188,7 @@ async function main(): Promise<void> {
     check(!byName.isError && (byName.json as { applied?: string } | null)?.applied === "aaaa1111", "名前で適用できる", byName.text);
     const wide = await call("apply_3d_shading_preset", { id: "bbbb2222" });
     check(!wide.isError && (wide.json as { clamped?: boolean } | null)?.clamped === true, "値域外の勾配不透明度は丸めて clamped:true", wide.text);
+    check((await lookOf(v3d)).exposure === 1.5, "古い形のプリセットを適用すると、光と質感は既定に戻る", await lookOf(v3d));
     const amb = await call("apply_3d_shading_preset", { name: "同名" });
     check(amb.isError && /preset-ambiguous/.test(amb.text), "名前が重複すれば preset-ambiguous", amb.text);
     const nf = await call("apply_3d_shading_preset", { id: "zzzz9999" });

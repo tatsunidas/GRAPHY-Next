@@ -22,6 +22,7 @@ import {
   defaultPathTraceParams,
   type CinematicEngine,
 } from "../viewer/cinematicPathTracer";
+import { getCinematicLook, lookToPathTraceParams, subscribeCinematicLook } from "../viewer/cinematicLook";
 import { desktop } from "../desktopBridge";
 import {
   gpuBudget,
@@ -253,7 +254,7 @@ export function Viewer3DCinematicOverlay({
       budgetTexels: budgetBytes === null ? null : Math.floor(budgetBytes / TEXEL_BYTES),
       max3d: getMax3dTextureSize(),
     });
-    const created = createCinematicPathTracer(canvas, parts.imageData, geom, defaultPathTraceParams(), grid.dims);
+    const created = createCinematicPathTracer(canvas, parts.imageData, geom, lookToPathTraceParams(getCinematicLook(), defaultPathTraceParams()), grid.dims);
     if (!created.ok) {
       if (created.reason === "unsupported" || created.reason === "shader") {
         setError(t("cine2.unsupported"));
@@ -318,6 +319,11 @@ export function Viewer3DCinematicOverlay({
     setPhase("measuring");
     let lastLut = view.getLut256();
     engine.setLut(lastLut);
+    // 光と質感の変更は、値を渡して蓄積をやり直す（LUT の変更と同じ扱い）。
+    const offLook = subscribeCinematicLook((l) => {
+      engine.setParams(lookToPathTraceParams(l, defaultPathTraceParams()));
+      engine.reset();
+    });
 
     // LUT（プリセット・LUT・W/L・不透明度の変更）はカメラが動かなくても変わる。バイト列で比べて、変わったときだけ蓄積をやり直す。
     const syncLut = (): boolean => {
@@ -575,6 +581,7 @@ export function Viewer3DCinematicOverlay({
     return () => {
       cancelAnimationFrame(raf);
       offLost();
+      offLook();
       publishCinematicTexture(null);
       publishCinematicStats(null);
       publishCinematicBench(null);
@@ -589,7 +596,7 @@ export function Viewer3DCinematicOverlay({
   return (
     <div style={root}>
       {/* 失われた（または解放した）WebGL コンテキストは同じ canvas では作り直せない。再開のたびに canvas を作り直す。 */}
-      <canvas key={attempt} ref={canvasRef} style={{ ...canvasEl, visibility: running ? "visible" : "hidden" }} />
+      <canvas key={attempt} ref={canvasRef} data-testid="cine2-canvas" style={{ ...canvasEl, visibility: running ? "visible" : "hidden" }} />
       {phase === "confirm" ? (
         <div style={confirmCard} data-testid="cine2-confirm">
           <div style={{ fontWeight: 600, marginBottom: 6 }}>{t("cine2.confirm.title")}</div>

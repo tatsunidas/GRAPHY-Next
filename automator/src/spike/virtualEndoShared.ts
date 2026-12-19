@@ -109,3 +109,50 @@ export const ready = async (v: Page) => {
   await v.evaluate("globalThis.__name = (f) => f");
 };
 
+
+// ── 経路・内視鏡の読み取りと、断面の送り ──
+export const count = async (v: Page) => Number(await v.getByTestId("ve-path-count").getAttribute("data-n"));
+export const endoAttr = async (v: Page, name: string) => Number(await v.getByTestId("ve-endo-pane").getAttribute(name));
+/** 点の一覧の患者座標（mm）。 */
+export async function rows(v: Page): Promise<V3[]> {
+  const loc = v.locator('[data-testid^="ve-path-row-"]');
+  const out: V3[] = [];
+  for (let i = 0, n = await loc.count(); i < n; i++) out.push(((await loc.nth(i).getAttribute("data-pos")) ?? "").split(",").map(Number) as V3);
+  return out;
+}
+/** 面の上の要素（印・点）の、ページの座標。 */
+export async function at(v: Page, testId: string, k: Axis, nth = 0): Promise<{ x: number; y: number }> {
+  const b = await boxOf(v, `ve-mpr-${k}`);
+  const el = v.getByTestId(testId).nth(nth);
+  return { x: b.x + Number(await el.getAttribute("data-x")), y: b.y + Number(await el.getAttribute("data-y")) };
+}
+/** 軸位の断面を、患者座標の z へ送る（1 mm ずつ）。 */
+export async function axialTo(v: Page, ax: Box, z: number): Promise<void> {
+  await v.mouse.move(ax.x + 14, ax.y + ax.height - 14);
+  // 送った後に位置を読み直して合わせる（スライスの間にいるときの最初の 1 回は、1 枚ぶんより短い）
+  for (let pass = 0; pass < 4; pass++) {
+    const steps = Math.round(z - (await position(v))[2]);
+    if (steps === 0) break;
+    for (let i = 0; i < Math.abs(steps); i++) await v.mouse.wheel(0, steps > 0 ? 100 : -100);
+    await v.waitForTimeout(250);
+  }
+}
+
+/** ページのスクリーンショットから、ページ座標の点の色（0〜255 の r, g, b）を読む。 */
+export async function rgbs(p: Page, pts: { x: number; y: number }[]): Promise<[number, number, number][]> {
+  const png = (await p.screenshot()).toString("base64");
+  return (await p.evaluate(async ({ png, pts }) => {
+    const bin = Uint8Array.from(atob(png), (ch) => ch.charCodeAt(0));
+    const bmp = await createImageBitmap(new Blob([bin], { type: "image/png" }));
+    const cv = document.createElement("canvas");
+    cv.width = bmp.width;
+    cv.height = bmp.height;
+    const ctx = cv.getContext("2d", { willReadFrequently: true })!;
+    ctx.drawImage(bmp, 0, 0);
+    const k = bmp.width / window.innerWidth;
+    return pts.map((q) => {
+      const d = ctx.getImageData(Math.round(q.x * k), Math.round(q.y * k), 1, 1).data;
+      return [d[0], d[1], d[2]];
+    });
+  }, { png, pts })) as [number, number, number][];
+}
