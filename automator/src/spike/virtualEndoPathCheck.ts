@@ -25,7 +25,7 @@ import { selectFirstStudy } from "../checklist/items/shared/helpers.js";
 import { createStepRecorder } from "../checklist/types.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { exitWithGeomError, exitWithSummary } from "./computeSpikeShared.js";
-import { N, boxOf, dist, drag, expectAt, greys, position, ready, rotation, toWorld, type Axis, type Box, type Case, type V3 } from "./virtualEndoShared.js";
+import { N, at, axialTo, boxOf, count, dist, drag, endoAttr, expectAt, greys, position, ready, rotation, rows, toWorld, type Box, type Case, type V3 } from "./virtualEndoShared.js";
 
 const OUT = path.join(AUTOMATOR_ROOT, ".results", "virtual-endo-path");
 const RADIUS = 5;
@@ -66,29 +66,6 @@ function gen(dir: string, c: Case): void {
   execFileSync("python3", ["-I", path.join(AUTOMATOR_ROOT, "scripts", "make-sphere-ct-phantom.py"), dir, "--spheres", JSON.stringify(spheres), "--n", String(N), "--bg", "40", "--shift", c.shift.join(","), "--patient-id", `PH-VEP-${c.name}`, ...c.extra], { stdio: "inherit" });
 }
 
-const count = async (v: Page) => Number(await v.getByTestId("ve-path-count").getAttribute("data-n"));
-const endoAttr = async (v: Page, name: string) => Number(await v.getByTestId("ve-endo-pane").getAttribute(name));
-/** 点の一覧の患者座標（mm）。 */
-async function rows(v: Page): Promise<V3[]> {
-  const loc = v.locator('[data-testid^="ve-path-row-"]');
-  const out: V3[] = [];
-  for (let i = 0, n = await loc.count(); i < n; i++) out.push(((await loc.nth(i).getAttribute("data-pos")) ?? "").split(",").map(Number) as V3);
-  return out;
-}
-/** 面の上の要素（印・点）の、ページの座標。 */
-async function at(v: Page, testId: string, k: Axis, nth = 0): Promise<{ x: number; y: number }> {
-  const b = await boxOf(v, `ve-mpr-${k}`);
-  const el = v.getByTestId(testId).nth(nth);
-  return { x: b.x + Number(await el.getAttribute("data-x")), y: b.y + Number(await el.getAttribute("data-y")) };
-}
-/** 軸位の断面を、患者座標の z へ送る（1 mm ずつ）。 */
-async function axialTo(v: Page, ax: Box, z: number): Promise<void> {
-  const now = (await position(v))[2];
-  const steps = Math.round(z - now);
-  await v.mouse.move(ax.x + 14, ax.y + ax.height - 14);
-  for (let i = 0; i < Math.abs(steps); i++) await v.mouse.wheel(0, steps > 0 ? 100 : -100);
-  await v.waitForTimeout(250);
-}
 /** 式の点を、軸位の断面に置く。 */
 async function place(v: Page, c: Case, ax: Box, w: V3): Promise<void> {
   await axialTo(v, ax, w[2]);

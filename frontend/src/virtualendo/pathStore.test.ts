@@ -7,7 +7,7 @@ import { computePanelLayout } from "../viewer/orthoMpr";
 import type { ResliceVolume, Vec3 } from "../viewer/reslice";
 import { cellToWorld, fitView, worldToCell } from "./mprPaneGeometry";
 import { hitPoint, insertIndex, moveInPlane, nearDepthMm } from "./pathPick";
-import { EMPTY_PATH, addPoint, clearPoints, commitMove, movePointLive, redoPath, removePoint, reversePoints, selectPoint, setPoints, undoPath } from "./pathStore";
+import { EMPTY_PATH, PATH_COLORS, activePath, addPath, duplicatePath, editActive, initialPaths, removePath, renamePath, setActivePath, setPathColor, setPathVisible, addPoint, clearPoints, commitMove, movePointLive, redoPath, removePoint, reversePoints, selectPoint, setPoints, undoPath } from "./pathStore";
 
 const A: Vec3 = [0, 0, 0];
 const B: Vec3 = [10, 0, 0];
@@ -118,5 +118,69 @@ describe("pathPick", () => {
     expect(moved[0]).toBeCloseTo(-7, 6);
     expect(moved[1]).toBeCloseTo(9, 6);
     expect(moved[2]).toBeCloseTo(12, 6);
+  });
+});
+
+describe("複数の経路", () => {
+  const P = (x: number): Vec3 => [x, 0, 0];
+  it("最初は空の経路 1 本。足すと選択中になり、通し番号と色が順に付く", () => {
+    let s = initialPaths();
+    expect(s.paths.map((p) => [p.id, p.seq, p.color, p.visible, p.points.length])).toEqual([["p1", 1, PATH_COLORS[0], true, 0]]);
+    s = addPath(s);
+    s = addPath(s);
+    expect(s.paths.map((p) => p.seq)).toEqual([1, 2, 3]);
+    expect(s.paths.map((p) => p.color)).toEqual(PATH_COLORS.slice(0, 3));
+    expect(s.activeId).toBe("p3");
+  });
+  it("点の編集は選択中の経路だけに効き、履歴も経路ごと", () => {
+    let s = editActive(initialPaths(), (p) => addPoint(p, P(1)));
+    s = addPath(s);
+    s = editActive(s, (p) => addPoint(addPoint(p, P(5)), P(6)));
+    expect(s.paths.map((p) => p.points.length)).toEqual([1, 2]);
+    s = editActive(s, undoPath);
+    expect(s.paths.map((p) => p.points.length)).toEqual([1, 1]);
+    s = setActivePath(s, "p1");
+    s = editActive(s, undoPath);
+    expect(s.paths.map((p) => p.points.length)).toEqual([0, 1]);
+    expect(activePath(s).id).toBe("p1");
+    expect(s.paths[0].color).toBe(PATH_COLORS[0]); // 編集で名前・色・表示は変わらない
+  });
+  it("非表示の経路に点が増えたら表示に戻す。減る・動く編集では戻さない", () => {
+    let s = editActive(initialPaths(), (p) => addPoint(addPoint(p, P(1)), P(2)));
+    s = setPathVisible(s, "p1", false);
+    s = editActive(s, (p) => removePoint(p, 0));
+    expect(s.paths[0].visible).toBe(false);
+    s = editActive(s, (p) => addPoint(p, P(9)));
+    expect(s.paths[0].visible).toBe(true);
+  });
+  it("削除: 選択中を消すと隣が選択中。最後の 1 本を消すと空の経路 1 が残る。無い id は何もしない", () => {
+    let s = addPath(addPath(initialPaths()));
+    expect(removePath(s, "nope")).toBe(s);
+    s = removePath(s, "p3");
+    expect([s.paths.map((p) => p.id), s.activeId]).toEqual([["p1", "p2"], "p2"]);
+    s = removePath(s, "p1");
+    expect(s.activeId).toBe("p2");
+    s = removePath(s, "p2");
+    expect(s.paths.map((p) => [p.id, p.points.length])).toEqual([["p1", 0]]);
+  });
+  it("削除した番号は使い回さない（残っている最大の番号の次）", () => {
+    let s = addPath(addPath(initialPaths()));
+    s = removePath(s, "p2");
+    s = addPath(s);
+    expect(s.paths.map((p) => p.id)).toEqual(["p1", "p3", "p4"]);
+  });
+  it("複製は点を写した別の経路（元を動かしても変わらない）。名前・色・表示の変更", () => {
+    let s = editActive(initialPaths(), (p) => addPoint(addPoint(p, P(1)), P(2)));
+    s = duplicatePath(s, "p1");
+    expect(s.activeId).toBe("p2");
+    expect(s.paths[1].points).toEqual([P(1), P(2)]);
+    expect(s.paths[1].undo).toEqual([]);
+    s = editActive(setActivePath(s, "p1"), (p) => removePoint(p, 0));
+    expect(s.paths[1].points).toEqual([P(1), P(2)]);
+    s = renamePath(s, "p2", "  左主気管支 ");
+    s = setPathColor(s, "p2", "#123456");
+    expect([s.paths[1].name, s.paths[1].color]).toEqual(["左主気管支", "#123456"]);
+    expect(setPathColor(s, "p2", "#123456")).toBe(s);
+    expect(setActivePath(s, "zz")).toBe(s);
   });
 });
