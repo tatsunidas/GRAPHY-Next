@@ -60,7 +60,7 @@ const secretStore = require("./secretStore");
 const aiGateway = require("./aiGateway");
 const { isAssistantSender } = require("./assistantSender");
 const pdfRender = require("./pdfRender");
-const { createRelay, createJournal, readJournal, KINDS_3D } = require("./viewerRelay");
+const { createRelay, createJournal, readJournal, targetWindowName } = require("./viewerRelay");
 const { createRequestLog, createEvalStore } = require("./aiRequestLog");
 const { createStore: createMacroStore } = require("./assistantMacros");
 const { createStore: createSkillStore } = require("./assistantSkills");
@@ -2269,7 +2269,11 @@ const WRITE_CONFIRM_TEXT = {
 };
 const viewerRelay = createRelay({
   resolveTarget: (kind) => {
-    const w = viewerWins.get(KINDS_3D.has(kind) ? "viewer3d" : "2dviewer");
+    const open = (name) => {
+      const x = viewerWins.get(name);
+      return !!x && !x.isDestroyed();
+    };
+    const w = viewerWins.get(targetWindowName(kind, open));
     return w && !w.isDestroyed() ? w.webContents : null;
   },
   journal: (entry) => createJournal({ file: path.join(app.getPath("userData"), "assistant-journal.jsonl") })(entry),

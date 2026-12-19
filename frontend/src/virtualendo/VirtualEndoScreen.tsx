@@ -13,13 +13,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppStatus } from "../api";
 import { useI18n } from "../i18n/i18n";
 import { isTextEntryTarget } from "../shortcuts/registry";
+import { desktop } from "../desktopBridge";
 import { Centerline3D } from "../viewer/centerline";
+import { executeEndoCommand, isEndoCommand } from "../viewer/endoCommands";
 import type { EndoController, EndoPose } from "../viewer/endoscopy";
 import { useLaunchReload, type LaunchCtxLike } from "../viewer/launchReload";
 import { volumeCenterWorld, type OrthoAxis } from "../viewer/orthoMpr";
 import type { Vec3 } from "../viewer/reslice";
 import type { VtkVolumeView } from "../viewer/vtkVolumeView";
-import { EndoPane } from "./EndoPane";
+import { EndoPane, type EndoDisplay } from "./EndoPane";
 import { loadVirtualEndoVolume, type LoadedVolume } from "./loadVolume";
 import { WALL_COLORS, suggestLumen, type Lumen, type LumenKind } from "./lumen";
 import { dataRange } from "./loadVolume";
@@ -108,6 +110,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
     }
   }, []);
   const [recording, setRecording] = useState(false);
+  const [display, setDisplay] = useState<EndoDisplay>("vr");
   const [ctrl, setCtrl] = useState<EndoController | null>(null);
   const [pose, setPose] = useState<EndoPose | null>(null);
   const [follow, setFollow] = useState(true);
@@ -189,6 +192,27 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
     read();
     return ctrl.onChange(read);
   }, [ctrl]);
+
+  // 外部 AI クライアント（main の中継）からの、内視鏡の読み取りと操作。画面の操作と同じ口（内視鏡のカメラ）を使う。
+  const cmdState = useRef({ ctrl, maximized, ready: phase === "ready" });
+  cmdState.current = { ctrl, maximized, ready: phase === "ready" };
+  useEffect(() => {
+    const d = desktop();
+    if (!d?.onViewerCmd || !d.viewerCmdResult) return;
+    return d.onViewerCmd((cmd) => {
+      const kind: string = cmd.kind;
+      const st = cmdState.current;
+      const c = recordingRef.current ? null : st.ctrl; // 動画を撮っている間は、外から動かさない
+      const result = !isEndoCommand(kind)
+        ? { ok: false, error: "bad-command" }
+        : !st.ready
+          ? { ok: false, error: "no-volume" }
+          : kind === "setEndoView" && st.ctrl && !c
+            ? { ok: false, error: "busy" }
+            : (executeEndoCommand({ endo: () => (st.ctrl?.getPose() ? { pose: st.ctrl.getPose()!, playing: st.ctrl.isPlaying(), sections: !st.maximized } : null), endoControl: () => c }, cmd) ?? { ok: false, error: "bad-command" });
+      d.viewerCmdResult?.(cmd.reqId, result);
+    });
+  }, []);
 
   // キー: Delete＝選択中の点を消す、Ctrl/⌘+Z＝元に戻す、Ctrl/⌘+Y・Shift+Z＝やり直す、Space＝再生・停止。
   useEffect(() => {
@@ -372,7 +396,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
                 </div>
               ))}
               <div style={maximized ? { ...slot, gridColumn: "1 / 3", gridRow: "1 / 3" } : slot}>
-                <EndoPane volumeId={loaded.volumeId} scheme={loaded.scheme} wl={wl} axes={axes} maximized={maximized} onToggleMaximize={toggleMaximize} onView={onView} points={path.points} pathId={path.id} wallColor={wallColor} lumen={lumen} range={range} fovDeg={fovDeg} speedPct={speedPct} onController={setCtrl} />
+                <EndoPane volumeId={loaded.volumeId} scheme={loaded.scheme} wl={wl} axes={axes} maximized={maximized} onToggleMaximize={toggleMaximize} onView={onView} points={path.points} pathId={path.id} wallColor={wallColor} display={display} vol={loaded.vol} lumen={lumen} range={range} fovDeg={fovDeg} speedPct={speedPct} onController={setCtrl} />
               </div>
             </div>
           )}
@@ -414,6 +438,13 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
             </div>
             <div style={hint} data-testid="ve-lumen-hint">
               {lumen ? t(lumenUser ? "virtualEndo.lumen.manual" : "virtualEndo.lumen.autoHint") : t("virtualEndo.lumen.none")}
+            </div>
+            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+              <span style={caption}>{t("virtualEndo.display.title")}</span>
+              <select style={{ ...input, flex: 1, minWidth: 0 }} value={display} onChange={(e) => setDisplay(e.target.value as EndoDisplay)} title={t("virtualEndo.display.hint")} aria-label={t("virtualEndo.display.title")} data-testid="ve-display">
+                <option value="vr">{t("virtualEndo.display.vr")}</option>
+                <option value="surface">{t("virtualEndo.display.surface")}</option>
+              </select>
             </div>
             <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
               <span style={caption}>{t("virtualEndo.wall.title")}</span>

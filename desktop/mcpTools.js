@@ -282,7 +282,7 @@ const TOOLS = [
     description: "開いている 3D ビューアに VR プリセットを適用する（表示だけ。元の画像・保存したプリセットは変わらない）。id（list_3d_presets の保存したものの id、組み込みの名前、または none=グレースケールに戻す）か、name（利用者が保存したプリセットの名前。利用者が名前を言ったとき）のどちらか 1 つ。VR 以外の表示モードでは not-vr-mode。",
     inputSchema: obj({ id: str("保存したものの id、組み込みの名前、または none", 40), name: str("保存したプリセットの名前（1〜60 文字）", 60) }),
   },
-  { name: "get_endoscopy_state", effect: "read", via: "viewer", viewerKind: "getEndoState", description: "開いている 3D ビューアの仮想内視鏡の状態: active（内視鏡中か）、経路上の位置 arcMm と全長 lengthMm、カメラの位置 position・視線 forward・上方向 up（患者座標 LPS・mm）、画角 fovDeg、再生中か playing、断面の欄を出しているか mprPanel。内視鏡の開始は利用者が画面で行う。", inputSchema: obj({}) },
+  { name: "get_endoscopy_state", effect: "read", via: "viewer", viewerKind: "getEndoState", description: "仮想内視鏡の状態: active（内視鏡中か）、経路上の位置 arcMm と全長 lengthMm、カメラの位置 position・視線 forward・上方向 up（患者座標 LPS・mm）、画角 fovDeg、再生中か playing、断面を出しているか mprPanel。対象は、開いている Virtual endoscopy ウィンドウ（選択中の経路）。開いていないときは 3D ビューアの内視鏡。経路の作成と内視鏡の開始は利用者が画面で行う。", inputSchema: obj({}) },
   {
     name: "set_3d_smoothing",
     effect: "control",
@@ -296,7 +296,7 @@ const TOOLS = [
     effect: "control",
     via: "viewer",
     viewerKind: "setEndoView",
-    description: "開いている 3D ビューアの仮想内視鏡の、経路上の位置 arcMm（始点からの mm）と視線の向き forward（患者座標 LPS の 3 成分）を変える。片方だけでもよい。内視鏡の開始と経路の作成は利用者が画面で行う（内視鏡でないときは no-endoscopy）。上下の向きは経路に対して ±85° に丸める。結果は適用後の arcMm・forward と、適用前の previousArcMm・previousForward（戻すときは、適用前の値で同じツールを呼ぶ）。再生中なら止まる。",
+    description: "仮想内視鏡の、経路上の位置 arcMm（始点からの mm）と視線の向き forward（患者座標 LPS の 3 成分）を変える。片方だけでもよい。対象は、開いている Virtual endoscopy ウィンドウ（選択中の経路）。開いていないときは 3D ビューアの内視鏡。内視鏡の開始と経路の作成は利用者が画面で行う（内視鏡でないときは no-endoscopy。動画を保存している間は busy）。上下の向きは経路に対して ±85° に丸める。結果は適用後の arcMm・forward と、適用前の previousArcMm・previousForward（戻すときは、適用前の値で同じツールを呼ぶ）。再生中なら止まる。",
     inputSchema: obj({ arcMm: num("経路上の位置（始点からの mm）", 0, 100000), forward: { type: "array", description: "視線の向き（患者座標 LPS）。長さは問わない", minItems: 3, maxItems: 3, items: { type: "number", minimum: -1000, maximum: 1000 } } }),
   },
   {
