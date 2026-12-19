@@ -382,6 +382,8 @@ describe("VirtualEndoScreen", () => {
     describe("複数の経路", () => {
       const rows = () => [...mount.querySelectorAll<HTMLElement>('[data-testid^="ve-paths-row-"]')];
       const click = (id: string) => act(() => void q(id)!.click());
+      /** ほかの経路のクリックは、ダブルクリックでないと分かる（400 ms）まで待ってから効く。 */
+      const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 450))));
       const others = (a: string) => [...mount.querySelectorAll<SVGElement>(`[data-testid="ve-path-other-${a}"]`)];
       const two = async () => {
         await sizeCells();
@@ -423,9 +425,23 @@ describe("VirtualEndoScreen", () => {
         act(() => void ax.dispatchEvent(ptr("pointerdown", 120, 300, 0)));
         act(() => void ax.dispatchEvent(ptr("pointerup", 120, 300, 0)));
         await flush();
+        expect(rows()[0].dataset.active).toBe("1"); // ダブルクリックでないと分かるまでは替えない
+        await settle();
         expect(rows()[1].dataset.active).toBe("1");
         expect(text("ve-position")).toBe(cross);
         expect(Number(q("ve-endo-pane")!.dataset.arc)).toBeCloseTo(end2, 1);
+      });
+
+      it("ほかの経路の点の上のダブルクリックは、選択中を替えずに、選択中の経路へ点を足す（分岐の起点を重ねて置ける）", async () => {
+        await two();
+        const ax = q("ve-mpr-axial")!;
+        for (let i = 0; i < 2; i++) {
+          act(() => void ax.dispatchEvent(ptr("pointerdown", 300, 200, 0)));
+          act(() => void ax.dispatchEvent(ptr("pointerup", 300, 200, 0)));
+        }
+        dbl("axial", 300, 200);
+        await settle();
+        expect(rows().map((r) => [r.dataset.active, r.dataset.n])).toEqual([["0", "2"], ["1", "3"]]);
       });
 
       it("表示のチェックを外すと断面から消え、つかめない（負例）。選択中でも内視鏡は続く。点を足すと表示に戻る", async () => {
@@ -435,7 +451,7 @@ describe("VirtualEndoScreen", () => {
         const ax = q("ve-mpr-axial")!;
         act(() => void ax.dispatchEvent(ptr("pointerdown", 100, 100, 0)));
         act(() => void ax.dispatchEvent(ptr("pointerup", 100, 100, 0)));
-        await flush();
+        await settle();
         expect(rows()[1].dataset.active).toBe("1"); // 非表示の経路 1 は、クリックしても選択中にならない
         click("ve-paths-visible-1");
         expect(q("ve-path-axial")).toBeNull();

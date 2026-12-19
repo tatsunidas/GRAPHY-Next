@@ -127,6 +127,14 @@ async function paths(v: Page): Promise<void> {
   r = await pathRows(v);
   ok(r.length === 2 && r[1].active && r[1].n === 0 && (await count(v)) === 0 && (await endoAttr(v, "data-active")) === 0 && r[1].color !== r[0].color, "add", "［新しい経路］で、空の経路 2 が選択中になる（色は別。内視鏡は、点を置くまで止まる）", r);
   ok((await v.getByTestId("ve-path-other-axial").count()) === 1 && (await v.getByTestId("ve-path-axial").count()) === 1, "other-drawn", "経路 1 は、ほかの経路として断面に残っている");
+  // 経路 1 の終点の上でダブルクリック → 経路 1 が選択中になるのではなく、経路 2 に点が入る（分岐の起点を重ねて置ける）
+  await place(v, ax, PA[PA.length - 1]);
+  await v.waitForTimeout(900);
+  r = await pathRows(v);
+  const branch = await rows(v);
+  ok(r[1].active && r[1].n === 1 && r[0].n === WA.length && dist(branch[0], PA[PA.length - 1]) < 0.5, "branch-start", "ほかの経路の点の上のダブルクリックは、選択中を替えずに、選択中の経路へ点を足す", { r, branch });
+  await v.keyboard.press("Control+z");
+  await v.waitForTimeout(400);
   for (const w of WB) await place(v, ax, w);
   await v.waitForTimeout(800);
   r = await pathRows(v);

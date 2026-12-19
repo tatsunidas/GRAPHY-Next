@@ -7,7 +7,7 @@
  *
  * 操作: 左ドラッグ＝3 面の交点を移す／ホイール＝スライス送り／Ctrl＋ホイール＝ズーム／中ドラッグ＝パン／右ドラッグ＝W/L。
  * 経路（`path`）: 左ダブルクリック＝点を足す（経路の線の上なら、その区間に挟む）／点の左ドラッグ＝面内で動かす（点の深さは保つ）
- * ／点の右ダブルクリック＝消す。内視鏡（`endo`）: 経路の線をつかんで位置を移す／矢印の先をつかんで視線を回す。
+ * ／点の右ダブルクリック＝消す／ほかの経路の点・線のクリック＝その経路を選択中にする（ダブルクリックは、選択中の経路へ点を足す）。内視鏡（`endo`）: 経路の線をつかんで位置を移す／矢印の先をつかんで視線を回す。
  * 画素 ↔ 患者座標は `mprPaneGeometry` の写像だけを使い、画像と重ね表示は同じ写像で描く。
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -112,6 +112,9 @@ export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshai
   latest.current = { vol, layout, view, fit, center, wl, onCenter, onWl, path, endo };
   /** 直前の、点の上での右ボタンの押下（右ダブルクリックの判定用）。 */
   const rightDown = useRef<{ index: number; x: number; y: number; at: number } | null>(null);
+  /** ほかの経路をクリックしたあと、選択中を替えるまでの待ち（ダブルクリックなら取り消す）。 */
+  const activateTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(activateTimer.current), []);
 
   useEffect(() => setUserView(null), [resetKey, layout]);
 
@@ -298,8 +301,14 @@ export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshai
         return i !== null && Math.abs(depthFrom(L0.layout, L0.center, o.samples[i])) <= Math.max(1, nearMm);
       });
       if (other) {
-        L0.path.onActivate(other.id);
-        track(() => undefined);
+        // ダブルクリック（＝選択中の経路へ点を足す。分岐の起点を、ほかの経路の点の上に置ける）でないと分かってから、選択中を替える
+        window.clearTimeout(activateTimer.current);
+        track(
+          () => undefined,
+          () => {
+            activateTimer.current = window.setTimeout(() => latest.current.path?.onActivate(other.id), DBL_MS);
+          },
+        );
         return;
       }
     }
@@ -311,6 +320,7 @@ export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshai
     const el = cellRef.current;
     const L = latest.current;
     if (!el || !L.path || e.button !== 0) return;
+    window.clearTimeout(activateTimer.current);
     const rect = el.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
