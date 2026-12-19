@@ -24,8 +24,12 @@ import { loadVirtualEndoVolume, type LoadedVolume } from "./loadVolume";
 import { WALL_COLORS, suggestLumen, type Lumen, type LumenKind } from "./lumen";
 import { dataRange } from "./loadVolume";
 import { MprPane, type PaneEndo, type PanePath, type Wl } from "./MprPane";
+import { MaskPathDialog } from "./MaskPathDialog";
+import { usePathAutosave } from "./pathAutosave";
+import { buildPathDoc, parsePathDoc, refuseReason, type PathDocTarget } from "./pathFile";
 import { PathPanel } from "./PathPanel";
-import { activePath, addPath, addPoint, clearPoints, commitMove, movePointLive, redoPath, removePoint, resetPaths, reversePoints, selectPoint, setActivePath, undoPath, updatePath, updatePaths, usePaths, type PathItem } from "./pathStore";
+import { saveBytes } from "./saveBytes";
+import { activePath, addPath, addPoint, appendPaths, getPaths, toSeeds, clearPoints, commitMove, movePointLive, redoPath, removePoint, resetPaths, reversePoints, selectPoint, setActivePath, undoPath, updatePath, updatePaths, usePaths, type PathItem } from "./pathStore";
 import { snapToSlices } from "./mprPaneGeometry";
 import { RecordDialog } from "./RecordDialog";
 import { SidePanel, usePanelOpen } from "./SidePanel";
@@ -122,6 +126,45 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
   const lumenAuto = useMemo(() => (loaded ? suggestLumen(loaded.vol, samples) : null), [loaded, samples]);
   const lumen = lumenUser ?? lumenAuto;
   const range = useMemo<[number, number]>(() => (loaded ? dataRange(loaded.vol.data) : [0, 1]), [loaded]);
+  const [maskOpen, setMaskOpen] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const target = useMemo<PathDocTarget | null>(() => (loaded ? { seriesUid: loaded.series.seriesInstanceUid, frameOfReferenceUid: loaded.frameOfReferenceUid ?? null } : null), [loaded]);
+  const save = usePathAutosave(target, mode === "standalone");
+  /** 経路をファイルへ書き出す（all=点のある経路すべて、そうでなければ選択中の 1 本）。 */
+  const exportPaths = useCallback(
+    async (all: boolean) => {
+      if (!target) return;
+      const st = getPaths();
+      const seeds = toSeeds(all ? st : { ...st, paths: [activePath(st)] }).filter((p) => p.points.length > 0);
+      if (seeds.length === 0) return;
+      const bytes = new TextEncoder().encode(JSON.stringify(buildPathDoc(seeds, target), null, 1));
+      const r = await saveBytes(bytes, "virtual-endoscopy-paths.json", "application/json", "json");
+      setNotice(r.ok ? { ok: true, text: t("virtualEndo.file.exported", { n: seeds.length }) } : { ok: false, text: t("virtualEndo.file.exportFailed") });
+    },
+    [target, t],
+  );
+  /** 経路のファイルを読み込んで、経路として足す。別のシリーズ・座標系のファイルは読み込まない。 */
+  const importFile = useCallback(
+    async (file: File) => {
+      if (!target) return;
+      const fail = (key: string) => setNotice({ ok: false, text: t(`virtualEndo.file.refuse.${key}`) });
+      if (file.size > 8 * 1024 * 1024) return fail("broken");
+      const parsed = parsePathDoc(await file.text());
+      if (!parsed.ok) return fail(parsed.reason);
+      const why = refuseReason(parsed.doc, target);
+      if (why) return fail(why);
+      const seeds = parsed.doc.paths.filter((p) => p.points.length > 0);
+      if (seeds.length === 0) return fail("empty");
+      updatePaths((s) => appendPaths(s, seeds));
+      setNotice({ ok: true, text: t("virtualEndo.file.imported", { n: seeds.length }) });
+    },
+    [target, t],
+  );
+  const openMask = useCallback(() => {
+    setNotice(null); // 前の読み込み・書き出しの結果を残さない
+    setMaskOpen(true);
+  }, []);
   const recordingRef = useRef(recording);
   recordingRef.current = recording;
   const followRef = useRef(follow);
@@ -234,6 +277,10 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
 
   const pathMenu: MenuEntry[] = [
     { label: t("virtualEndo.paths.add"), onClick: () => updatePaths((s) => addPath(s)), testId: "ve-menu-add-path" },
+    { label: t("virtualEndo.mask.open"), onClick: openMask, testId: "ve-menu-mask", disabled: phase !== "ready" },
+    { label: t("virtualEndo.file.import"), onClick: () => fileRef.current?.click(), testId: "ve-menu-import", disabled: phase !== "ready" },
+    { label: t("virtualEndo.file.exportActive"), onClick: () => void exportPaths(false), testId: "ve-menu-export-active", disabled: phase !== "ready" || path.points.length === 0 },
+    { label: t("virtualEndo.file.exportAll"), onClick: () => void exportPaths(true), testId: "ve-menu-export-all", disabled: phase !== "ready" || !paths.paths.some((p) => p.points.length > 0) },
     { label: t("virtualEndo.path.undo"), onClick: () => updatePath(undoPath), testId: "ve-menu-undo", disabled: path.undo.length === 0 },
     { label: t("virtualEndo.path.redo"), onClick: () => updatePath(redoPath), testId: "ve-menu-redo", disabled: path.redo.length === 0 },
     { label: t("virtualEndo.path.reverse"), onClick: () => updatePath(reversePoints), testId: "ve-menu-reverse", disabled: path.points.length < 2 },
@@ -262,7 +309,19 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
       <VirtualEndoMenuBar view={viewMenu} path={pathMenu} />
       <div style={bodyWrap}>
         <SidePanel side="left" open={leftOpen} onToggle={toggleLeft} title={t("virtualEndo.panel.sections")} openLabel={t("virtualEndo.panel.open")} closeLabel={t("virtualEndo.panel.close")}>
-          <PathPanel state={paths} lengthOf={(p: PathItem) => curveOf(p.points).lengthMm} follow={follow} onFollow={setFollow} onCenter={setCenter} />
+          <PathPanel state={paths} lengthOf={(p: PathItem) => curveOf(p.points).lengthMm} follow={follow} onFollow={setFollow} onCenter={setCenter} save={save} onMask={openMask} onImport={() => fileRef.current?.click()} onDismissNotice={() => setNotice(null)} onExport={() => void exportPaths(true)} notice={notice} ready={phase === "ready"} />
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".json,application/json"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (f) void importFile(f);
+            }}
+            data-testid="ve-paths-file"
+          />
           <hr style={rule} />
           <label style={check}>
             <input type="checkbox" checked={crosshair} onChange={(e) => setCrosshair(e.target.checked)} data-testid="ve-crosshair-check" />
@@ -405,6 +464,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
           </button>
         </SidePanel>
       </div>
+      {maskOpen && loaded && <MaskPathDialog loaded={loaded} onClose={() => setMaskOpen(false)} />}
       {recording && ctrl && pose && <RecordDialog ctrl={ctrl} speedPct={speedPct} lengthMm={pose.lengthMm} capture={async () => (await viewRef.current?.captureFrame({ maxLongSide: 2048 })) ?? null} onClose={() => setRecording(false)} />}
     </div>
   );

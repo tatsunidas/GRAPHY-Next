@@ -119,6 +119,27 @@ export function addPath(s: PathsState, points: Vec3[] = [], name = ""): PathsSta
   const item = { ...makeItem(nextSeq(s)), points: copy(points), name };
   return { paths: [...s.paths, item], activeId: item.id };
 }
+/** 保存・ファイルに書く 1 本ぶん（編集の履歴と選択は含めない）。 */
+export interface PathSeed {
+  name: string;
+  color: string;
+  visible: boolean;
+  points: Vec3[];
+}
+export const toSeeds = (s: PathsState): PathSeed[] => s.paths.map((p) => ({ name: p.name, color: p.color, visible: p.visible, points: copy(p.points) }));
+const fromSeed = (seed: PathSeed, seq: number): PathItem => ({ ...makeItem(seq), name: seed.name, color: seed.color, visible: seed.visible, points: copy(seed.points) });
+/** 保存してあった経路の一式から始める（先頭が選択中）。空なら初期の状態。 */
+export function loadPaths(seeds: PathSeed[]): PathsState {
+  if (seeds.length === 0) return initialPaths();
+  return { paths: seeds.map((x, i) => fromSeed(x, i + 1)), activeId: "p1" };
+}
+/** 経路を足す（ファイルからの読み込み）。今の経路は変えない。足した最初の 1 本が選択中になる。 */
+export function appendPaths(s: PathsState, seeds: PathSeed[]): PathsState {
+  if (seeds.length === 0) return s;
+  const base = nextSeq(s);
+  const added = seeds.map((x, i) => fromSeed(x, base + i));
+  return { paths: [...s.paths, ...added], activeId: added[0].id };
+}
 /** 経路を消す。選択中を消したら、隣の経路が選択中になる。最後の 1 本を消すと、空の経路 1 が残る。 */
 export function removePath(s: PathsState, id: string): PathsState {
   const at = s.paths.findIndex((p) => p.id === id);
@@ -150,8 +171,9 @@ export const updatePaths = (fn: (s: PathsState) => PathsState): void => set(fn(s
 /** 選択中の経路の点を編集する。 */
 export const updatePath = (fn: (p: PathItem) => PathItem): void => set(editActive(state, fn));
 export const resetPaths = (): void => set(initialPaths());
-const subscribe = (cb: () => void) => {
+export const subscribePaths = (cb: () => void): (() => void) => {
   listeners.add(cb);
-  return () => listeners.delete(cb);
+  return () => void listeners.delete(cb);
 };
+const subscribe = subscribePaths;
 export const usePaths = (): PathsState => useSyncExternalStore(subscribe, getPaths, getPaths);

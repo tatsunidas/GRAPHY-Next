@@ -50,7 +50,7 @@ function perpDistance(p: Vec3, a: Vec3, b: Vec3): number {
   return Math.hypot(p[0] - cx, p[1] - cy, p[2] - cz);
 }
 
-function douglasPeucker(points: Vec3[], epsilonMm: number): Vec3[] {
+export function douglasPeucker(points: Vec3[], epsilonMm: number): Vec3[] {
   if (points.length < 3 || epsilonMm <= 0) return points.slice();
   let maxD = 0, idx = -1;
   const a = points[0], b = points[points.length - 1];
