@@ -739,7 +739,7 @@ export function SceneObjectPanel({
             </div>
           )}
           {onToggleEndoPath && (
-            <button style={endoPathMode ? measureBtnActive : measureBtn} onClick={onToggleEndoPath}>
+            <button style={endoPathMode ? measureBtnActive : measureBtn} onClick={onToggleEndoPath} data-testid="scene3d-endopath-toggle">
               {endoPathMode ? t("endoPath.stop") : t("endoPath.start")}
             </button>
           )}
