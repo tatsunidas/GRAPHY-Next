@@ -19,8 +19,34 @@ const vol: ResliceVolume = { data: new Float32Array(20 * 16 * 10), dimensions: [
 const loadSpy = vi.fn();
 const encodeSpy = vi.fn();
 const savedFiles: { name: string; n: number }[] = [];
-vi.mock("../api", async (orig) => ({ ...(await orig<object>()), encodeFramesMp4: (...a: unknown[]) => encodeSpy(...a) }));
-vi.mock("../desktopBridge", async (orig) => ({ ...(await orig<object>()), desktop: () => ({ saveFile: async (p: { defaultName: string; bytes: Uint8Array }) => (savedFiles.push({ name: p.defaultName, n: p.bytes.length }), { ok: true }) }) }));
+const savedBytes: Uint8Array[] = [];
+// 経路の保存先の偽物（版つき。実装と同じく、版が違う保存は 409）
+const server = { json: null as string | null, version: null as number | null, gets: 0, puts: [] as { json: string; pathCount: number; version: number | null }[], failNext: 0 };
+const segApi = { series: [] as { seriesInstanceUid: string; modality: string }[], head: null as unknown, frames: null as unknown };
+vi.mock("../api", async (orig) => ({
+  ...(await orig<object>()),
+  encodeFramesMp4: (...a: unknown[]) => encodeSpy(...a),
+  fetchSeries: async () => segApi.series,
+  readDicomSegSegments: async () => segApi.head,
+  readDicomSeg: async () => segApi.frames,
+}));
+vi.mock("../viewer/maskBridge", () => ({ requestRemoteRois: async () => [], requestRemoteMaskFrames: async () => null }));
+vi.mock("./pathApi", async () => {
+  const { HttpError } = await import("../http");
+  const dto = () => ({ seriesUid: "1.2.3", json: server.json, pathCount: 0, updatedAt: null, version: server.version });
+  return {
+    fetchEndoPaths: async () => (server.gets++, dto()),
+    saveEndoPaths: async (_uid: string, json: string, pathCount: number, version: number | null) => {
+      server.puts.push({ json, pathCount, version });
+      if (server.failNext) throw new HttpError("backend down", server.failNext);
+      if (version !== server.version) throw new HttpError("版が違います", 409);
+      server.json = json;
+      server.version = (server.version ?? 0) + 1;
+      return dto();
+    },
+  };
+});
+vi.mock("../desktopBridge", async (orig) => ({ ...(await orig<object>()), desktop: () => ({ saveFile: async (p: { defaultName: string; bytes: Uint8Array }) => (savedFiles.push({ name: p.defaultName, n: p.bytes.length }), savedBytes.push(p.bytes), { ok: true }) }) }));
 vi.mock("./loadVolume", () => ({ loadVirtualEndoVolume: (...a: unknown[]) => loadSpy(...a), dataRange: () => [-1000, 3000] as [number, number] }));
 const fakeView = { setRotateMode: vi.fn(), setAxesEnabled: vi.fn(), resize: vi.fn(), destroy: vi.fn(), snapOrientation: vi.fn(), getCinematic: vi.fn(() => ({ enabled: false })), setCinematic: vi.fn(), setOpacityPoints: vi.fn(), setColorLut: vi.fn(), captureFrame: vi.fn(async () => Uint8Array.of(1, 2, 3)), setWindowLevel: vi.fn(), getSceneParts: vi.fn(() => ({ renderer: {}, render: () => undefined })) };
 // 内視鏡のカメラの偽物: 経路（Centerline3D）の上の位置と接線だけを本物の計算で返す。描画はしない。
@@ -63,8 +89,12 @@ vi.mock("../viewer/vtkVolumeView", () => ({
 import { VirtualEndoScreen } from "./VirtualEndoScreen";
 import { VIRTUAL_ENDO_CTX_KEY } from "./virtualEndoCtx";
 
-const status = { mode: "standalone" } as AppStatus;
-const loaded = { volumeId: "v1", vol, series: { seriesInstanceUid: "1.2.3" }, title: "CHEST 1.0", scheme: "biped", wl: { center: 40, width: 400 }, tiltDeg: null };
+let status = { mode: "standalone" } as AppStatus;
+const loaded = {
+  volumeId: "v1", vol, series: { seriesInstanceUid: "1.2.3" }, title: "CHEST 1.0", scheme: "biped", wl: { center: 40, width: 400 }, tiltDeg: null,
+  studyUid: "1.2", c: 0, t: 0, frameOfReferenceUid: "1.2.9",
+  geom: { dims: [20, 16, 10], spacing: [1, 1, 2], origin: [0, 0, 0], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+};
 const ros: (() => void)[] = [];
 let mount: HTMLDivElement;
 let root: Root;
@@ -87,6 +117,10 @@ beforeEach(() => {
   loadSpy.mockReset();
   encodeSpy.mockReset();
   savedFiles.length = 0;
+  savedBytes.length = 0;
+  status = { mode: "standalone" } as AppStatus;
+  Object.assign(server, { json: null, version: null, gets: 0, puts: [], failNext: 0 });
+  Object.assign(segApi, { series: [], head: null, frames: null });
   ctrls.length = 0;
   createSpy.mockClear();
   Object.values(fakeView).forEach((f) => f.mockClear());
@@ -605,6 +639,210 @@ describe("VirtualEndoScreen", () => {
         expect(encodeSpy).not.toHaveBeenCalled();
         expect(savedFiles).toEqual([]);
       });
+    });
+  });
+  describe("経路の保存・ファイル・マスク", { timeout: 20000 }, () => {
+    const CTX = JSON.stringify({ study: { studyInstanceUid: "1.2" }, series: { seriesInstanceUid: "1.2.3" }, ts: 1 });
+    const open = async () => {
+      localStorage.setItem(VIRTUAL_ENDO_CTX_KEY, CTX);
+      loadSpy.mockResolvedValue({ ok: true, value: loaded });
+      await render();
+      await flush();
+    };
+    const wait = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
+    const rows = () => [...mount.querySelectorAll<HTMLElement>('[data-testid^="ve-paths-row-"]')];
+    const dbl = (x: number, y: number) => act(() => void q("ve-mpr-axial")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })));
+    const saveStatus = () => q("ve-paths-save")?.dataset.status;
+    const doc = (paths: object[], patch: object = {}) => JSON.stringify({ kind: "graphy-virtual-endo-paths", schema: 1, seriesUid: "1.2.3", frameOfReferenceUid: "1.2.9", updatedAt: "", paths, ...patch });
+    const TWO = [
+      { name: "気管", color: "#35c8e8", visible: true, points: [[1, 2, 4], [5, 6, 8], [9, 3, 12]] },
+      { name: "", color: "#e86bd0", visible: false, points: [[2, 2, 2], [4, 4, 4]] },
+    ];
+    const pick = async (content: string, size = content.length) => {
+      const input = q("ve-paths-file") as HTMLInputElement;
+      Object.defineProperty(input, "files", { configurable: true, value: [{ size, text: async () => content }] });
+      await act(async () => void input.dispatchEvent(new Event("change", { bubbles: true })));
+      await flush();
+    };
+
+    it("開くと、保存してある経路の一式（名前・色・表示・点）が戻る。読んだだけでは保存し直さない", async () => {
+      Object.assign(server, { json: doc(TWO), version: 7 });
+      await open();
+      expect(rows().map((r) => [r.dataset.color, r.dataset.visible, r.dataset.n, r.dataset.active])).toEqual([["#35c8e8", "1", "3", "1"], ["#e86bd0", "0", "2", "0"]]);
+      expect(text("ve-paths-name-0")).toBe("気管");
+      expect(saveStatus()).toBe("saved");
+      await wait(1200);
+      expect(server.puts).toHaveLength(0);
+    });
+
+    it("既定のまま: 何もしなければ保存しない。点を足すと 1 秒後に 1 回保存し、次の編集は読んだ版を添えて保存する", async () => {
+      await open();
+      expect(saveStatus()).toBe("idle");
+      await wait(1200);
+      expect(server.puts).toHaveLength(0);
+      dbl(100, 100);
+      dbl(200, 150);
+      await wait(400);
+      expect(server.puts).toHaveLength(0); // 編集が止まって 1 秒たつまでは送らない
+      await wait(900);
+      expect(server.puts).toHaveLength(1);
+      expect(server.puts[0]).toMatchObject({ pathCount: 1, version: null });
+      const saved = JSON.parse(server.puts[0].json);
+      expect(saved).toMatchObject({ kind: "graphy-virtual-endo-paths", seriesUid: "1.2.3", frameOfReferenceUid: "1.2.9" });
+      expect(saved.paths[0].points).toHaveLength(2);
+      expect(saveStatus()).toBe("saved");
+      act(() => q("ve-paths-add")!.click());
+      await wait(1200);
+      expect(server.puts).toHaveLength(2);
+      expect(server.puts[1]).toMatchObject({ pathCount: 2, version: 1 });
+    });
+
+    it("別の窓が先に保存していたら、保存せずに知らせる。編集を続けても上書きしない。「上書き」「読み直す」を選べる", async () => {
+      await open();
+      dbl(100, 100);
+      await wait(1200);
+      expect(server.version).toBe(1);
+      Object.assign(server, { json: doc(TWO), version: 5 }); // 別の窓の保存
+      dbl(200, 150);
+      await wait(1200);
+      expect(saveStatus()).toBe("conflict");
+      expect(text("ve-paths-save")).toContain("別のウィンドウ");
+      expect(server.json).toBe(doc(TWO));
+      const n = server.puts.length;
+      dbl(250, 180);
+      await wait(1200);
+      expect(server.puts).toHaveLength(n); // 負例: 食い違いのあいだは送らない
+      // 読み直す → 保存済みの内容に置き換わる
+      act(() => q("ve-paths-save-reload")!.click());
+      await wait(50);
+      expect(rows().map((r) => r.dataset.n)).toEqual(["3", "2"]);
+      expect(saveStatus()).toBe("saved");
+      // もう一度食い違わせて、上書き → この窓の内容が保存される
+      Object.assign(server, { version: 9 });
+      dbl(250, 180);
+      await wait(1200);
+      expect(saveStatus()).toBe("conflict");
+      act(() => q("ve-paths-save-overwrite")!.click());
+      await wait(50);
+      expect(saveStatus()).toBe("saved");
+      expect(server.version).toBe(10);
+      expect(JSON.parse(server.json!).paths[0].points).toHaveLength(4);
+    });
+
+    it("保存してある内容が読めないときは、空の経路で黙って上書きしない（負例）", async () => {
+      Object.assign(server, { json: '{"something":"else"}', version: 3 });
+      await open();
+      expect(saveStatus()).toBe("unreadable");
+      dbl(100, 100);
+      await wait(1200);
+      expect(server.puts).toHaveLength(0);
+      expect(server.json).toBe('{"something":"else"}');
+      act(() => q("ve-paths-save-overwrite")!.click());
+      await wait(50);
+      expect(saveStatus()).toBe("saved");
+      expect(server.version).toBe(4);
+    });
+
+    it("保存に失敗したら理由を出し、再試行で保存できる", async () => {
+      await open();
+      server.failNext = 500;
+      dbl(100, 100);
+      await wait(1200);
+      expect(saveStatus()).toBe("error");
+      expect(text("ve-paths-save")).toContain("backend down");
+      server.failNext = 0;
+      act(() => q("ve-paths-save-retry")!.click());
+      await wait(50);
+      expect(saveStatus()).toBe("saved");
+      expect(server.version).toBe(1);
+    });
+
+    it("web モードでは保存しない（保存先に触らない）と表示する", async () => {
+      status = { mode: "web" } as AppStatus;
+      await open();
+      expect(saveStatus()).toBe("off");
+      dbl(100, 100);
+      await wait(1200);
+      expect(server.gets).toBe(0);
+      expect(server.puts).toHaveLength(0);
+    });
+
+    it("書き出したファイルを読み込むと、経路が足される（往復）。別のシリーズ・座標系・壊れたファイルは、理由を出して読み込まない", async () => {
+      await open();
+      expect((q("ve-paths-export") as HTMLButtonElement).disabled).toBe(true);
+      dbl(100, 100);
+      dbl(200, 150);
+      act(() => q("ve-paths-export")!.click());
+      await flush();
+      expect(savedFiles.map((f) => f.name)).toEqual(["virtual-endoscopy-paths.json"]);
+      expect(q("ve-paths-notice")?.dataset.ok).toBe("1");
+      const content = new TextDecoder().decode(savedBytes[0]);
+      const before = rows()[0].dataset.n;
+      await pick(content);
+      expect(rows().map((r) => r.dataset.n)).toEqual([before, before]);
+      expect(rows()[1].dataset.active).toBe("1");
+      expect(text("ve-paths-notice")).toContain("1 本");
+      // 負例: どれも経路は増えない
+      for (const [bad, word] of [
+        [doc(TWO, { seriesUid: "1.2.999" }), "別のシリーズ"],
+        [doc(TWO, { frameOfReferenceUid: "9.9" }), "座標系"],
+        [doc(TWO, { schema: 2 }), "別の版"],
+        ["{broken", "読めませんでした"],
+        [doc([{ ...TWO[0], points: [] }]), "点のある経路がありません"],
+      ] as const) {
+        await pick(bad);
+        expect(q("ve-paths-notice")?.dataset.ok).toBe("0");
+        expect(text("ve-paths-notice")).toContain(word);
+        expect(rows()).toHaveLength(2);
+      }
+      act(() => q("ve-paths-notice-close")!.click());
+      expect(q("ve-paths-notice")).toBeNull();
+    });
+
+    it("マスクから: 候補が無ければ次の一手を出す。SEG の管を選ぶと、中心線が新しい経路として足される。重ならないマスクは断る", async () => {
+      await open();
+      act(() => q("ve-paths-mask")!.click());
+      await wait(20);
+      expect(q("ve-mask-dialog")?.dataset.state).toBe("empty");
+      expect(text("ve-mask-empty")).toContain("2D ビューア");
+      act(() => q("ve-mask-close")!.click());
+      expect(q("ve-mask-dialog")).toBeNull();
+
+      // 管: 全スライスで (col 8..12, row 6..10) の 5×5（中心 x=10, y=8）
+      const plane = new Uint8Array(16 * 20);
+      for (let r = 6; r <= 10; r++) for (let c = 8; c <= 12; c++) plane[r * 20 + c] = 1;
+      const mask = btoa(String.fromCharCode(...plane));
+      const seg = { number: 2, label: "Trachea", color: [255, 0, 0], description: null, frames: [] };
+      Object.assign(segApi, {
+        series: [{ seriesInstanceUid: "1.2.50", modality: "SEG" }, { seriesInstanceUid: "1.2.3", modality: "CT" }],
+        head: { rows: 16, columns: 20, segments: [seg] },
+        frames: { rows: 16, columns: 20, segments: [{ ...seg, frames: Array.from({ length: 10 }, (_, k) => ({ referencedSopInstanceUid: null, imagePositionPatient: [0, 0, 2 * k], mask })) }] },
+      });
+      dbl(100, 100); // 今の経路（変わらないこと）
+      act(() => q("ve-paths-mask")!.click());
+      await wait(20);
+      expect(q("ve-mask-row-0")?.dataset.origin).toBe("seg");
+      expect(text("ve-mask-row-0")).toContain("Trachea");
+      act(() => q("ve-mask-row-0")!.click());
+      await wait(200);
+      expect(q("ve-mask-message")?.dataset.kind).toBe("added");
+      expect(rows().map((r) => r.dataset.active)).toEqual(["0", "1"]);
+      expect(rows()[0].dataset.n).toBe("1");
+      expect(text("ve-paths-name-1")).toBe("Trachea");
+      const pts = [...mount.querySelectorAll<HTMLElement>('[data-testid^="ve-path-row-"]')].map((r) => r.dataset.pos!.split(",").map(Number));
+      expect(pts.length).toBeGreaterThanOrEqual(2);
+      for (const p of pts) {
+        expect(Math.abs(p[0] - 10)).toBeLessThan(1.01);
+        expect(Math.abs(p[1] - 8)).toBeLessThan(1.01);
+      }
+      expect(Math.abs(pts[0][2] - pts[pts.length - 1][2])).toBeGreaterThan(10);
+
+      // 負例: 画素数の違うマスク（別のシリーズのもの）
+      Object.assign(segApi, { frames: { rows: 8, columns: 8, segments: [{ ...seg, frames: [] }] } });
+      act(() => q("ve-mask-row-0")!.click());
+      await wait(100);
+      expect(q("ve-mask-message")?.dataset.kind).toBe("mismatch");
+      expect(rows()).toHaveLength(2);
     });
   });
 });

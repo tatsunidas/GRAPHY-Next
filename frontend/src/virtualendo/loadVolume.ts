@@ -6,9 +6,11 @@
  * 仮想内視鏡ウィンドウのボリューム読み込み。MPR・3D ビューアと同じ経路
  * （レイアウトのセル → メモリの確認 → `buildMprVolume`〔チルト補正込み〕）で、断面と内視鏡が同じ volumeId を使う。
  */
+import { metaData } from "@cornerstonejs/core";
 import { fetchInstances, fetchSeries, fetchSeriesLayout, prefetchSeries, type Series } from "../api";
 import { ensureCornerstoneInitialized } from "../viewer/cornerstoneSetup";
-import { SliceDuplicatesError } from "../viewer/depthVolume";
+import { SliceDuplicatesError, sopGridIndexMap } from "../viewer/depthVolume";
+import { transposeDirection, type VolumeGeom } from "../viewer/labelVolume";
 import { imageIdForInstance, imageIdsForLayoutStack } from "../viewer/imageId";
 import { buildMprVolume } from "../viewer/mpr";
 import type { OrientationScheme } from "../viewer/orientationScheme";
@@ -32,7 +34,24 @@ export interface LoadedVolume {
   wl: { center: number; width: number };
   /** チルト補正した角度（度）。補正なしは null。 */
   tiltDeg: number | null;
+  studyUid: string;
+  c: number;
+  t: number;
+  /** 座標系（経路の保存・読み込みの照合に使う）。分からなければ null。 */
+  frameOfReferenceUid: string | null;
+  /** マスクを載せるときの格子（体積と同じ）。 */
+  geom: VolumeGeom;
+  /** 画像の SOP → 体積のスライス番号（マスクを、描かれている画像と同じスライスに載せる）。 */
+  sopToK?: Map<string, number>;
 }
+
+/** 断面用の体積（`ResliceVolume`）と同じ格子を、マスク用の形で。 */
+export const geomOf = (vol: ResliceVolume): VolumeGeom => ({
+  dims: [vol.dimensions[0], vol.dimensions[1], vol.dimensions[2]],
+  spacing: [vol.spacing[0], vol.spacing[1], vol.spacing[2]],
+  origin: [vol.origin[0], vol.origin[1], vol.origin[2]],
+  direction: transposeDirection(vol.direction),
+});
 
 export type LoadResult = { ok: true; value: LoadedVolume } | { ok: false; message: string };
 
@@ -88,6 +107,10 @@ export async function loadVirtualEndoVolume(ctx: VirtualEndoCtx, mode: "standalo
     if (!vol) return fail(t("mpr.error"));
     const scheme = await resolveSchemeFor(built.sortedImageIds?.[0] ?? imageIds[0]);
     const [lo, hi] = dataRange(vol.data);
+    const sorted = built.sortedImageIds ?? null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const meta = (type: string, id: string) => (metaData.get(type, id) ?? {}) as any;
+    const forUid = meta("imagePlaneModule", sorted?.[0] ?? imageIds[0]).frameOfReferenceUID;
     return {
       ok: true,
       value: {
@@ -98,6 +121,12 @@ export async function loadVirtualEndoVolume(ctx: VirtualEndoCtx, mode: "standalo
         scheme,
         wl: volumeDefaultVoi(volumeId) ?? { center: (lo + hi) / 2, width: hi - lo },
         tiltDeg: built.corrected ? (built.tiltAngleDeg ?? null) : null,
+        studyUid,
+        c: c0,
+        t: t0,
+        frameOfReferenceUid: typeof forUid === "string" && forUid ? forUid : null,
+        geom: geomOf(vol),
+        sopToK: sorted ? sopGridIndexMap(sorted.map((id) => meta("sopCommonModule", id).sopInstanceUID as string | undefined), built.grid?.gridIndexOf) : undefined,
       },
     };
   } catch (e) {
