@@ -7,18 +7,24 @@
  * 経路の点が 2 つ以上あると、経路の上に内視鏡のカメラ（`createEndoController`）を置く。左ドラッグ＝見回し、ホイール＝前進・後退。
  * 経路が変わるとカメラを作り直し、位置（始点からの mm）は保つ。ヘッダのボタンかダブルクリックで、パネルを最大化・元に戻す。
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import { Centerline3D } from "../viewer/centerline";
 import { createEndoController, type EndoController, type EndoState } from "../viewer/endoscopy";
 import type { OrientationScheme } from "../viewer/orientationScheme";
-import type { Vec3 } from "../viewer/reslice";
+import type { ResliceVolume, Vec3 } from "../viewer/reslice";
+import { SURFACE_SMOOTH_ITERATIONS, SurfaceTooManyError } from "../viewer/thresholdSurface";
+import { runSurfaceInWorker, type SurfaceJob } from "../viewer/thresholdSurfaceClient";
 import { createVtkVolumeView, isWebGLContextUnavailable, vtkImageDataFromVolume, type VtkVolumeView } from "../viewer/vtkVolumeView";
 import { SOFT_TISSUE, lumenOpacity, wallLut, type Lumen } from "./lumen";
 import type { Wl } from "./MprPane";
+import { SURFACE_GRAY, makeSurfaceActor, type SurfaceActor } from "./surfaceActor";
+import { boxAroundPath, boxKey, cropVolume } from "./surfaceCrop";
 
 /** 内視鏡の間の、視線の刻み（通常の刻み＝最小のボクセル間隔に対する比）。 */
 const LUMEN_STEP = 0.25;
+/** 表面を作り始めるまでの待ち（ms）。境目の値を打っている途中・点を動かしている途中では作らない。 */
+const SURFACE_DELAY_MS = 400;
 
 export interface EndoPaneProps {
   volumeId: string;
@@ -39,21 +45,28 @@ export interface EndoPaneProps {
   lumen: Lumen | null;
   /** ボリュームの値の範囲。 */
   range: [number, number];
+  /** 内腔の描き方。vr＝ボリューム（既定）、surface＝境目の等値面（経路のまわりだけ）。 */
+  display: EndoDisplay;
+  /** 表面表示のための画素（断面と同じ体積）。 */
+  vol: ResliceVolume;
   /** 内視鏡のカメラができた・消えたときに呼ぶ。 */
   onController: (c: EndoController | null) => void;
   /** 3D 表示ができた・消えたときに呼ぶ。 */
   onView?: (view: VtkVolumeView | null) => void;
 }
 
-export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximize, points, pathId, wallColor, fovDeg, speedPct, lumen, range, onController, onView }: EndoPaneProps) {
+export type EndoDisplay = "vr" | "surface";
+type SurfaceState = { kind: "off" } | { kind: "building"; progress: number } | { kind: "ready"; triangles: number } | { kind: "error"; reason: "tooMany" | "none" | "failed" };
+
+export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximize, points, pathId, wallColor, fovDeg, speedPct, lumen, range, display, vol, onController, onView }: EndoPaneProps) {
   const { t } = useI18n();
   const hostRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<VtkVolumeView | null>(null);
   const [ctrl, setCtrl] = useState<EndoController | null>(null);
   const [state, setState] = useState<EndoState | null>(null);
   const arcs = useRef(new Map<string, number>());
-  const latest = useRef({ wl, axes, onView, onController, fovDeg, speedPct });
-  latest.current = { wl, axes, onView, onController, fovDeg, speedPct };
+  const latest = useRef({ wl, axes, onView, onController, fovDeg, speedPct, wallColor });
+  latest.current = { wl, axes, onView, onController, fovDeg, speedPct, wallColor };
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -130,10 +143,89 @@ export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, pointsKey, pathId]);
 
-  // 内視鏡の間は、内腔を透明に・壁を不透明にして、陰影を付ける。終わったら 3D 表示の既定へ戻す。
   const lumenKey = lumen ? `${lumen.kind}:${lumen.threshold}` : "";
+
+  // 表面表示: 経路のまわりを切り出して、境目の等値面を作る（別スレッド）。できたら、ボリュームを隠して面を出す。
+  // 作り直しの間は、前の面を出したままにする。面を出せないときは、ボリューム表示のまま理由を出す。
+  const [surface, setSurface] = useState<SurfaceState>({ kind: "off" });
+  const shown = useRef<SurfaceActor | null>(null);
+  const surfaceOn = display === "surface" && !!ctrl && !!lumen;
+  const box = useMemo(() => (surfaceOn ? boxAroundPath(vol, points) : null), [surfaceOn, vol, pointsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const bKey = boxKey(box);
+  const threshold = lumen?.threshold ?? 0;
+  const dropSurface = useCallback((v: VtkVolumeView) => {
+    const cur = shown.current;
+    shown.current = null;
+    try {
+      if (cur) v.getSceneParts().renderer.removeActor(cur.actor);
+      v.setMode("VR");
+    } catch {
+      /* 3D 表示が先に消えている */
+    }
+  }, []);
   useEffect(() => {
-    if (!view || !ctrl || !lumen) return;
+    if (!view || !surfaceOn) return;
+    return () => {
+      dropSurface(view);
+      setSurface({ kind: "off" });
+    };
+  }, [view, surfaceOn, dropSurface]);
+  useEffect(() => {
+    if (!view || !surfaceOn) return;
+    if (!box) {
+      setSurface({ kind: "error", reason: "none" });
+      return;
+    }
+    let job: SurfaceJob | null = null;
+    let alive = true;
+    setSurface({ kind: "building", progress: 0 });
+    // 値を打っている途中・点を動かしている途中では作り始めない
+    const timer = window.setTimeout(() => {
+      const { data, geom } = cropVolume(vol, box);
+      job = runSurfaceInWorker(data, geom, { threshold, smoothIterations: SURFACE_SMOOTH_ITERATIONS, largestOnly: false }, (p) => alive && setSurface({ kind: "building", progress: p }));
+      job.promise.then(
+        (res) => {
+          if (!alive) return;
+          if (!res) {
+            dropSurface(view);
+            setSurface({ kind: "error", reason: "none" });
+            return;
+          }
+          const next = makeSurfaceActor(res, latest.current.wallColor ?? SURFACE_GRAY);
+          const parts = view.getSceneParts();
+          if (shown.current) parts.renderer.removeActor(shown.current.actor);
+          parts.renderer.addActor(next.actor);
+          shown.current = next;
+          view.setMode("SURFACE");
+          parts.render();
+          setSurface({ kind: "ready", triangles: res.tris.length / 3 });
+        },
+        (e) => {
+          if (!alive) return;
+          dropSurface(view);
+          setSurface({ kind: "error", reason: e instanceof SurfaceTooManyError ? "tooMany" : "failed" });
+        },
+      );
+    }, SURFACE_DELAY_MS);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      job?.abort();
+    };
+    // box は bKey で見る
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, surfaceOn, bKey, threshold, vol, dropSurface]);
+  useEffect(() => {
+    if (!view || !shown.current) return;
+    shown.current.setColor(wallColor ?? SURFACE_GRAY);
+    view.getSceneParts().render();
+  }, [view, wallColor, surface.kind]);
+  const surfaceShown = surface.kind === "ready";
+
+  // 内視鏡の間は、内腔を透明に・壁を不透明にして、陰影を付ける。終わったら 3D 表示の既定へ戻す。
+  // （面を出している間はボリュームを描かない。ボリューム表示へ戻ったときに、設定し直す）
+  useEffect(() => {
+    if (!view || !ctrl || !lumen || surfaceShown) return;
     const before = view.getCinematic();
     view.setColorLut(wallLut(wallColor));
     view.setOpacityPoints(lumenOpacity(lumen, range));
@@ -159,7 +251,7 @@ export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximi
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, ctrl, lumenKey, wallColor, range[0], range[1]]);
+  }, [view, ctrl, lumenKey, wallColor, range[0], range[1], surfaceShown]);
 
   useEffect(() => {
     ctrl?.setFovDeg(fovDeg);
@@ -170,7 +262,7 @@ export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximi
 
   const arcMm = state ? state.u * state.lengthMm : 0;
   return (
-    <div style={pane} data-testid="ve-endo-pane" data-maximized={maximized ? "1" : "0"} data-active={ctrl ? "1" : "0"} data-arc={arcMm.toFixed(2)} data-length={(state?.lengthMm ?? 0).toFixed(2)} data-playing={state?.playing ? "1" : "0"} data-lumen={ctrl ? lumenKey : ""} data-wall={ctrl && lumen ? (wallColor ?? "gray") : ""} data-path={pathId}>
+    <div style={pane} data-testid="ve-endo-pane" data-maximized={maximized ? "1" : "0"} data-active={ctrl ? "1" : "0"} data-arc={arcMm.toFixed(2)} data-length={(state?.lengthMm ?? 0).toFixed(2)} data-playing={state?.playing ? "1" : "0"} data-lumen={ctrl ? lumenKey : ""} data-wall={ctrl && lumen ? (wallColor ?? "gray") : ""} data-path={pathId} data-display={display} data-surface={surface.kind === "error" ? `error:${surface.reason}` : surface.kind} data-triangles={surface.kind === "ready" ? surface.triangles : 0}>
       <div style={header} onDoubleClick={onToggleMaximize} data-testid="ve-endo-header">
         <span style={title}>{t("virtualEndo.endo.title")}</span>
         <button
@@ -191,6 +283,11 @@ export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximi
         {!error && !ctrl && (
           <div style={emptyHint} data-testid="ve-endo-empty">
             {t("virtualEndo.endo.empty")}
+          </div>
+        )}
+        {(surface.kind === "building" || surface.kind === "error") && (
+          <div style={surface.kind === "error" ? surfaceWarn : surfaceNote} role={surface.kind === "error" ? "alert" : "status"} data-testid="ve-endo-surface-status">
+            {surface.kind === "building" ? t("virtualEndo.display.building", { pct: Math.round(surface.progress * 100) }) : t(`virtualEndo.display.${surface.reason}`)}
           </div>
         )}
         {error && (
@@ -258,6 +355,8 @@ const title: React.CSSProperties = { fontSize: 12, fontWeight: 600, color: "#e6e
 const maxBtn: React.CSSProperties = { background: "transparent", border: "1px solid #3a444e", borderRadius: 4, color: "#e6eaee", cursor: "pointer", fontSize: 13, lineHeight: 1, padding: "2px 7px" };
 const body: React.CSSProperties = { position: "relative", flex: 1, minHeight: 0 };
 const host3d: React.CSSProperties = { position: "absolute", inset: 0, touchAction: "none" };
+const surfaceNote: React.CSSProperties = { position: "absolute", left: 8, top: 8, padding: "3px 8px", borderRadius: 4, background: "rgba(0,0,0,0.6)", color: "#cfd6dd", fontSize: 11, pointerEvents: "none" };
+const surfaceWarn: React.CSSProperties = { ...surfaceNote, color: "#e3c27a", border: "1px solid #5a4a1e", maxWidth: "70%", lineHeight: 1.5, whiteSpace: "pre-line" };
 const errorBox: React.CSSProperties = { position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, color: "#f0b4b4", fontSize: 13, textAlign: "center", background: "rgba(0,0,0,0.7)" };
 const emptyHint: React.CSSProperties = { position: "absolute", left: 0, right: 0, bottom: 10, textAlign: "center", fontSize: 12, color: "#cfd6dd", pointerEvents: "none", textShadow: "0 0 4px #000", padding: "0 12px" };
 const superior: React.CSSProperties = { position: "absolute", left: 8, bottom: 8, pointerEvents: "none" };

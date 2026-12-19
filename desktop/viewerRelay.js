@@ -40,6 +40,17 @@ const KINDS = new Set(["action", "getState", "getMeasurements", "getPaintedRois"
 const MASK_REPLACE_TIMEOUT_MS = 10 * 60 * 1000;
 /** 3D ビューア窓へ送る kind。 */
 const KINDS_3D = new Set(["get3dState", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "set3dPhase", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface"]);
+/** 仮想内視鏡の kind。Virtual endoscopy ウィンドウが開いていればそこへ、無ければ 3D ビューア窓へ送る。 */
+const KINDS_ENDO = new Set(["getEndoState", "setEndoView"]);
+/**
+ * kind を受ける窓の名前（main の `viewerWins` のキー）。
+ * @param {string} kind
+ * @param {(name: string) => boolean} isOpen その名前の窓が開いているか
+ */
+function targetWindowName(kind, isOpen) {
+  if (KINDS_ENDO.has(kind) && isOpen("virtualendo")) return "virtualendo";
+  return KINDS_3D.has(kind) ? "viewer3d" : "2dviewer";
+}
 /** 大きなボリュームの切り取りは数秒かかる（512³ の実測 2.5 秒）。余裕を見た暫定値。 */
 const CUT_3D_TIMEOUT_MS = 60000;
 
@@ -370,4 +381,4 @@ function createRelay({ resolveTarget, journal = () => {}, timeoutMs = DEFAULT_TI
   return { relay, handleResult, pendingCount: () => pending.size };
 }
 
-module.exports = { KINDS_3D, pluginToolTimeoutMs, sanitizeCapturedImage, WRITE_ACTIONS, createRelay, createJournal, journalParams, readJournal, DEFAULT_TIMEOUT_MS };
+module.exports = { KINDS_3D, KINDS_ENDO, targetWindowName, pluginToolTimeoutMs, sanitizeCapturedImage, WRITE_ACTIONS, createRelay, createJournal, journalParams, readJournal, DEFAULT_TIMEOUT_MS };

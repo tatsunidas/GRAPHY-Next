@@ -30,6 +30,20 @@ vi.mock("../api", async (orig) => ({
   readDicomSegSegments: async () => segApi.head,
   readDicomSeg: async () => segApi.frames,
 }));
+// 表面表示: 面の計算（別スレッド）と、3D 表示へ置く物体は偽物
+const surfaceJobs: { threshold: number; dims: number[]; resolve: (v: unknown) => void; reject: (e: unknown) => void; aborted: boolean }[] = [];
+vi.mock("../viewer/thresholdSurfaceClient", () => ({
+  runSurfaceInWorker: (_data: unknown, geom: { dims: number[] }, opts: { threshold: number }) => {
+    const job = { threshold: opts.threshold, dims: geom.dims, resolve: (_v: unknown): void => undefined, reject: (_e: unknown): void => undefined, aborted: false };
+    const promise = new Promise((res, rej) => { job.resolve = res; job.reject = rej; });
+    surfaceJobs.push(job);
+    return { promise, abort: () => { job.aborted = true; } };
+  },
+}));
+const surfaceColors: string[] = [];
+// main の中継から来る命令（外部 AI クライアント）の口
+const viewerCmd = { cb: null as ((c: unknown) => void) | null, results: [] as { reqId: string; r: unknown }[] };
+vi.mock("./surfaceActor", () => ({ SURFACE_GRAY: "#d9d9d9", makeSurfaceActor: (_s: unknown, hex: string) => (surfaceColors.push(hex), { actor: { id: surfaceColors.length }, setColor: (h: string) => void surfaceColors.push(h) }) }));
 vi.mock("../viewer/maskBridge", () => ({ requestRemoteRois: async () => [], requestRemoteMaskFrames: async () => null }));
 vi.mock("./pathApi", async () => {
   const { HttpError } = await import("../http");
@@ -46,9 +60,10 @@ vi.mock("./pathApi", async () => {
     },
   };
 });
-vi.mock("../desktopBridge", async (orig) => ({ ...(await orig<object>()), desktop: () => ({ saveFile: async (p: { defaultName: string; bytes: Uint8Array }) => (savedFiles.push({ name: p.defaultName, n: p.bytes.length }), savedBytes.push(p.bytes), { ok: true }) }) }));
+vi.mock("../desktopBridge", async (orig) => ({ ...(await orig<object>()), desktop: () => ({ onViewerCmd: (cb: (c: unknown) => void) => ((viewerCmd.cb = cb), () => void (viewerCmd.cb = null)), viewerCmdResult: (reqId: string, r: unknown) => void viewerCmd.results.push({ reqId, r }), saveFile: async (p: { defaultName: string; bytes: Uint8Array }) => (savedFiles.push({ name: p.defaultName, n: p.bytes.length }), savedBytes.push(p.bytes), { ok: true }) }) }));
 vi.mock("./loadVolume", () => ({ loadVirtualEndoVolume: (...a: unknown[]) => loadSpy(...a), dataRange: () => [-1000, 3000] as [number, number] }));
-const fakeView = { setRotateMode: vi.fn(), setAxesEnabled: vi.fn(), resize: vi.fn(), destroy: vi.fn(), snapOrientation: vi.fn(), getCinematic: vi.fn(() => ({ enabled: false })), setCinematic: vi.fn(), setOpacityPoints: vi.fn(), setColorLut: vi.fn(), captureFrame: vi.fn(async () => Uint8Array.of(1, 2, 3)), setWindowLevel: vi.fn(), getSceneParts: vi.fn(() => ({ renderer: {}, render: () => undefined })) };
+const sceneActors: unknown[] = [];
+const fakeView = { setMode: vi.fn(), setRotateMode: vi.fn(), setAxesEnabled: vi.fn(), resize: vi.fn(), destroy: vi.fn(), snapOrientation: vi.fn(), getCinematic: vi.fn(() => ({ enabled: false })), setCinematic: vi.fn(), setOpacityPoints: vi.fn(), setColorLut: vi.fn(), captureFrame: vi.fn(async () => Uint8Array.of(1, 2, 3)), setWindowLevel: vi.fn(), getSceneParts: vi.fn(() => ({ renderer: { addActor: (a: unknown) => void sceneActors.push(a), removeActor: (a: unknown) => void sceneActors.splice(sceneActors.indexOf(a), 1) }, render: () => undefined })) };
 // 内視鏡のカメラの偽物: 経路（Centerline3D）の上の位置と接線だけを本物の計算で返す。描画はしない。
 interface FakeCtrl { arc: number; playing: boolean; fov: number; destroyed: boolean; length: number }
 const ctrls: FakeCtrl[] = [];
@@ -72,6 +87,7 @@ vi.mock("../viewer/endoscopy", () => ({
       jumpStart: () => { me.arc = 0; emit(); },
       jumpEnd: () => { me.arc = me.length; emit(); },
       togglePlay: () => { me.playing = !me.playing; emit(); },
+      isPlaying: () => me.playing,
       resetLook: () => { look = null; emit(); },
       getState: state,
       onChange: (cb: (s: unknown) => void) => { subs.add(cb); return () => subs.delete(cb); },
@@ -121,6 +137,10 @@ beforeEach(() => {
   status = { mode: "standalone" } as AppStatus;
   Object.assign(server, { json: null, version: null, gets: 0, puts: [], failNext: 0 });
   Object.assign(segApi, { series: [], head: null, frames: null });
+  surfaceJobs.length = 0;
+  viewerCmd.results.length = 0;
+  surfaceColors.length = 0;
+  sceneActors.length = 0;
   ctrls.length = 0;
   createSpy.mockClear();
   Object.values(fakeView).forEach((f) => f.mockClear());
@@ -843,6 +863,156 @@ describe("VirtualEndoScreen", () => {
       await wait(100);
       expect(q("ve-mask-message")?.dataset.kind).toBe("mismatch");
       expect(rows()).toHaveLength(2);
+    });
+  });
+  describe("描き方（ボリューム／表面）", { timeout: 20000 }, () => {
+    const wait = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
+    const dbl = (x: number, y: number) => act(() => void q("ve-mpr-axial")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })));
+    const pane = () => q("ve-endo-pane")!.dataset;
+    const choose = (id: string, value: string) =>
+      act(() => {
+        const el = q(id) as HTMLSelectElement | HTMLInputElement;
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value);
+        el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+      });
+    beforeEach(async () => {
+      localStorage.setItem(VIRTUAL_ENDO_CTX_KEY, JSON.stringify({ study: { studyInstanceUid: "1.2" }, series: { seriesInstanceUid: "1.2.3" }, ts: 1 }));
+      loadSpy.mockResolvedValue({ ok: true, value: loaded });
+      await render();
+      await flush();
+      // jsdom ではセルの大きさが 0 なので、面の大きさを与える（2 点が別の位置になるように）
+      for (const a of ["axial", "coronal", "sagittal"]) {
+        const el = q(`ve-mpr-${a}`)!;
+        Object.defineProperty(el, "clientWidth", { value: 400, configurable: true });
+        Object.defineProperty(el, "clientHeight", { value: 320, configurable: true });
+      }
+      ros.forEach((f) => act(() => f()));
+      await flush();
+    });
+
+    it("既定はボリューム（面は作らない）。経路が無いあいだは、表面を選んでも作らない", async () => {
+      expect(pane().display).toBe("vr");
+      choose("ve-display", "surface");
+      await wait(600);
+      expect(surfaceJobs).toHaveLength(0);
+      expect(pane().surface).toBe("off");
+    });
+
+    it("表面を選ぶと、経路のまわりの等値面を壁の境目の値で作り、できたらボリュームを隠して面を出す。戻すと面を外す", async () => {
+      dbl(100, 100);
+      dbl(200, 150);
+      await flush();
+      choose("ve-display", "surface");
+      await flush();
+      expect(pane().surface).toBe("building");
+      expect(text("ve-endo-surface-status")).toContain("表面を作っています");
+      expect(fakeView.setMode).not.toHaveBeenCalledWith("SURFACE"); // できるまでは、ボリュームのまま
+      await wait(500);
+      expect(surfaceJobs).toHaveLength(1);
+      expect(surfaceJobs[0].threshold).toBe(Number((q("ve-lumen-threshold") as HTMLInputElement).value));
+      await act(async () => surfaceJobs[0].resolve({ points: new Float32Array(9), tris: new Uint32Array([0, 1, 2]), closed: false, areaMm2: 1 }));
+      expect(pane().surface).toBe("ready");
+      expect(pane().triangles).toBe("1");
+      expect(sceneActors).toHaveLength(1);
+      expect(fakeView.setMode).toHaveBeenLastCalledWith("SURFACE");
+      expect(q("ve-endo-surface-status")).toBeNull();
+      // 壁の色は、面にも付く
+      choose("ve-wall-color", "mucosa");
+      await flush();
+      expect(surfaceColors[surfaceColors.length - 1]).not.toBe("#d9d9d9");
+      // 境目の値を変えると作り直す（前の面は、次ができるまで出したまま）
+      choose("ve-lumen-threshold", "-300");
+      await wait(500);
+      expect(surfaceJobs).toHaveLength(2);
+      expect(surfaceJobs[1].threshold).toBe(-300);
+      expect(sceneActors).toHaveLength(1);
+      await act(async () => surfaceJobs[1].resolve({ points: new Float32Array(18), tris: new Uint32Array([0, 1, 2, 3, 4, 5]), closed: false, areaMm2: 2 }));
+      expect(pane().triangles).toBe("2");
+      expect(sceneActors).toHaveLength(1);
+      // ボリュームへ戻す
+      choose("ve-display", "vr");
+      await flush();
+      expect(pane().surface).toBe("off");
+      expect(sceneActors).toHaveLength(0);
+      expect(fakeView.setMode).toHaveBeenLastCalledWith("VR");
+      expect(fakeView.setOpacityPoints).toHaveBeenLastCalledWith(expect.any(Array)); // 内腔の見せ方を付け直す
+    });
+
+    it("面を作れないときは、理由と次の一手を出して、ボリュームのまま表示する（負例）", async () => {
+      dbl(100, 100);
+      dbl(200, 150);
+      await flush();
+      choose("ve-display", "surface");
+      await wait(500);
+      await act(async () => surfaceJobs[0].resolve(null));
+      expect(pane().surface).toBe("error:none");
+      expect(text("ve-endo-surface-status")).toContain("壁の境目の値を確かめてください");
+      expect(sceneActors).toHaveLength(0);
+      expect(fakeView.setMode).not.toHaveBeenCalledWith("SURFACE");
+      const { SurfaceTooManyError } = await import("../viewer/thresholdSurface");
+      choose("ve-lumen-threshold", "-200");
+      await wait(500);
+      await act(async () => surfaceJobs[1].reject(new SurfaceTooManyError(9_000_000)));
+      expect(pane().surface).toBe("error:tooMany");
+      expect(text("ve-endo-surface-status")).toContain("三角形が多すぎる");
+      // 作っている途中で値を変えたら、前の計算は止める
+      choose("ve-lumen-threshold", "-250");
+      await wait(500);
+      choose("ve-lumen-threshold", "-260");
+      await wait(500);
+      expect(surfaceJobs[2].aborted).toBe(true);
+      expect(surfaceJobs[3].aborted).toBe(false);
+    });
+  });
+  describe("外部 AI クライアントからの内視鏡の読み取りと操作", () => {
+    const dbl = (x: number, y: number) => act(() => void q("ve-mpr-axial")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })));
+    const send = (kind: string, params?: unknown) => {
+      const reqId = `r${viewerCmd.results.length}`;
+      act(() => viewerCmd.cb!({ reqId, kind, params }));
+      const got = viewerCmd.results[viewerCmd.results.length - 1];
+      expect(got.reqId).toBe(reqId);
+      return got.r as { ok: boolean; error?: string; data?: Record<string, unknown> };
+    };
+    beforeEach(async () => {
+      localStorage.setItem(VIRTUAL_ENDO_CTX_KEY, JSON.stringify({ study: { studyInstanceUid: "1.2" }, series: { seriesInstanceUid: "1.2.3" }, ts: 1 }));
+      loadSpy.mockResolvedValue({ ok: true, value: loaded });
+      await render();
+      await flush();
+      for (const a of ["axial", "coronal", "sagittal"]) {
+        const el = q(`ve-mpr-${a}`)!;
+        Object.defineProperty(el, "clientWidth", { value: 400, configurable: true });
+        Object.defineProperty(el, "clientHeight", { value: 320, configurable: true });
+      }
+      ros.forEach((f) => act(() => f()));
+      await flush();
+    });
+
+    it("経路が無いあいだは active: false。操作は no-endoscopy。内視鏡でない命令は受けない（負例）", () => {
+      expect(send("getEndoState")).toEqual({ ok: true, data: { active: false } });
+      expect(send("setEndoView", { arcMm: 3 })).toEqual({ ok: false, error: "no-endoscopy" });
+      for (const k of ["get3dState", "cut3d", "action", "captureView"]) expect(send(k)).toEqual({ ok: false, error: "bad-command" });
+    });
+
+    it("経路を引くと、状態が画面と同じ値で返る。位置を変えると画面も動き、適用前の値が返る", async () => {
+      dbl(100, 100);
+      dbl(300, 200);
+      await flush();
+      const st = send("getEndoState");
+      const pane = q("ve-endo-pane")!.dataset;
+      expect(st.ok).toBe(true);
+      expect(st.data).toMatchObject({ active: true, arcMm: 0, playing: false, mprPanel: true });
+      expect(st.data!.lengthMm as number).toBeCloseTo(Number(pane.length), 1);
+      expect((st.data!.position as number[]).length).toBe(3);
+      const r = send("setEndoView", { arcMm: 4 });
+      expect(r).toMatchObject({ ok: true, data: { arcMm: 4, previousArcMm: 0 } });
+      await flush();
+      expect(Number(q("ve-endo-pane")!.dataset.arc)).toBeCloseTo(4, 2);
+      expect(send("getEndoState").data).toMatchObject({ arcMm: 4 });
+      expect(send("setEndoView", {})).toEqual({ ok: false, error: "missing-param:arcMm" });
+      expect(send("setEndoView", { arcMm: "x" })).toEqual({ ok: false, error: "bad-param:arcMm" });
+      // 内視鏡パネルを最大化している間は、断面は出ていない
+      act(() => q("ve-endo-maximize")!.click());
+      expect(send("getEndoState").data).toMatchObject({ mprPanel: false });
     });
   });
 });
