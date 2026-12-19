@@ -153,13 +153,26 @@ async function main(): Promise<void> {
     ok(rotDeg > 3, "rotate", "左ドラッグでカメラが回る（編集中でも）", { rotDeg });
     ok((await count(v)) === 3, "rotate-no-add", "回転のドラッグで点は増えない", await count(v));
     const m1 = await markers(v);
-    ok(m1.length === 3 && m1.every((p, i) => Math.hypot(p.x - m0[i].x, p.y - m0[i].y) > 5), "markers-follow-rotate", "回転に、点（マーカー）が追従して動く", { m0, m1 });
+    ok(m1.length === 3 && m1.some((p, i) => Math.hypot(p.x - m0[i].x, p.y - m0[i].y) > 5), "markers-follow-rotate", "回転に、点（マーカー）が追従して動く（最大の移動 5px 以上。点は回転中心に近く、小さい回転では動きが小さい）", { m0, m1 });
     await v.screenshot({ path: path.join(OUT, "2-rotated.png") });
-    const a1 = await v.evaluate(`window.__graphyDebug.applyViewer3dCamera(${JSON.stringify({ direction: cam0.direction, up: cam0.viewUp, focalPoint: cam0.focalPoint, distanceMm: camDist(cam0) })})`) as { ok: boolean } | null;
+    const restore = async (c: Cam) =>
+      (await v.evaluate(`window.__graphyDebug.applyViewer3dCamera(${JSON.stringify({ direction: c.direction, up: c.viewUp, focalPoint: c.focalPoint, distanceMm: camDist(c) })})`)) as { ok: boolean } | null;
+    const a1 = await restore(cam0);
     await v.waitForTimeout(600);
     const mBack = await markers(v);
     ok(a1?.ok === true && mBack.length === 3 && mBack.every((p, i) => near(p, m0[i].x, m0[i].y, 2.5)), "markers-world-fixed", "元のカメラへ戻すと、点は元の画面位置へ戻る（世界に固定されている）", { mBack, m0 });
-
+    // 既知の角度（視線を上向きの軸のまわりに 60°）: 画面の横方向の位置（中心からの距離）は約 cos60°=0.5 倍になる（透視の影響を含め ±12px）
+    const th = Math.PI / 3;
+    const rightV: V3 = [cam0.direction[1] * cam0.viewUp[2] - cam0.direction[2] * cam0.viewUp[1], cam0.direction[2] * cam0.viewUp[0] - cam0.direction[0] * cam0.viewUp[2], cam0.direction[0] * cam0.viewUp[1] - cam0.direction[1] * cam0.viewUp[0]];
+    const dir60 = cam0.direction.map((d, k) => d * Math.cos(th) + rightV[k] * Math.sin(th)) as V3;
+    await v.evaluate(`window.__graphyDebug.applyViewer3dCamera(${JSON.stringify({ direction: dir60, up: cam0.viewUp, focalPoint: cam0.focalPoint, distanceMm: camDist(cam0) })})`);
+    await v.waitForTimeout(600);
+    const m60 = await markers(v);
+    const ccx = b.x + b.width / 2, ccy = b.y + b.height / 2;
+    ok(m60.length === 3 && m60.every((p, i) => Math.abs(p.x - (ccx + (m0[i].x - ccx) * Math.cos(th))) <= 12 && Math.abs(p.y - m0[i].y) <= 8), "markers-geometry-60deg", "視線を 60° 回すと、点の横位置は中心からの距離の約 0.5 倍（±12px）、縦はほぼ同じ（±8px）になる", { m0, m60 });
+    await v.screenshot({ path: path.join(OUT, "2b-rotated60.png") });
+    await restore(cam0);
+    await v.waitForTimeout(600);
     // ズーム: ホイール（点の上ではなく空いた所・点の上の両方）
     const spacing = (m: { x: number; y: number }[]) => Math.hypot(m[0].x - m[1].x, m[0].y - m[1].y);
     const c2a = await cam(v), s2a = spacing(await markers(v));
