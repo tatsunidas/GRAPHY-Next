@@ -17,8 +17,12 @@ import type { ResliceVolume } from "../viewer/reslice";
 
 const vol: ResliceVolume = { data: new Float32Array(20 * 16 * 10), dimensions: [20, 16, 10], spacing: [1, 1, 2], origin: [0, 0, 0], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
 const loadSpy = vi.fn();
+const encodeSpy = vi.fn();
+const savedFiles: { name: string; n: number }[] = [];
+vi.mock("../api", async (orig) => ({ ...(await orig<object>()), encodeFramesMp4: (...a: unknown[]) => encodeSpy(...a) }));
+vi.mock("../desktopBridge", async (orig) => ({ ...(await orig<object>()), desktop: () => ({ saveFile: async (p: { defaultName: string; bytes: Uint8Array }) => (savedFiles.push({ name: p.defaultName, n: p.bytes.length }), { ok: true }) }) }));
 vi.mock("./loadVolume", () => ({ loadVirtualEndoVolume: (...a: unknown[]) => loadSpy(...a), dataRange: () => [-1000, 3000] as [number, number] }));
-const fakeView = { setRotateMode: vi.fn(), setAxesEnabled: vi.fn(), resize: vi.fn(), destroy: vi.fn(), snapOrientation: vi.fn(), getCinematic: vi.fn(() => ({ enabled: false })), setCinematic: vi.fn(), setOpacityPoints: vi.fn(), setWindowLevel: vi.fn(), getSceneParts: vi.fn(() => ({ renderer: {}, render: () => undefined })) };
+const fakeView = { setRotateMode: vi.fn(), setAxesEnabled: vi.fn(), resize: vi.fn(), destroy: vi.fn(), snapOrientation: vi.fn(), getCinematic: vi.fn(() => ({ enabled: false })), setCinematic: vi.fn(), setOpacityPoints: vi.fn(), setColorLut: vi.fn(), captureFrame: vi.fn(async () => Uint8Array.of(1, 2, 3)), setWindowLevel: vi.fn(), getSceneParts: vi.fn(() => ({ renderer: {}, render: () => undefined })) };
 // 内視鏡のカメラの偽物: 経路（Centerline3D）の上の位置と接線だけを本物の計算で返す。描画はしない。
 interface FakeCtrl { arc: number; playing: boolean; fov: number; destroyed: boolean; length: number }
 const ctrls: FakeCtrl[] = [];
@@ -33,6 +37,7 @@ vi.mock("../viewer/endoscopy", () => ({
     return {
       start: () => undefined,
       stop: () => undefined,
+      pause: () => { me.playing = false; },
       setArcMm: (mm: number) => { me.arc = Math.min(me.length, Math.max(0, mm)); look = null; emit(); },
       setLookDirection: (d: number[]) => { look = d; emit(); },
       getPose: () => { const f = cl.frameAt(me.arc, "ROTATION_MINIMIZING"); return { position: f.position, forward: look ?? f.tangent, up: f.normal, fovDeg: me.fov, arcMm: me.arc, lengthMm: me.length }; },
@@ -80,6 +85,8 @@ beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("graphy.locale", "ja");
   loadSpy.mockReset();
+  encodeSpy.mockReset();
+  savedFiles.length = 0;
   ctrls.length = 0;
   createSpy.mockClear();
   Object.values(fakeView).forEach((f) => f.mockClear());
@@ -134,8 +141,8 @@ describe("VirtualEndoScreen", () => {
       for (const a of ["axial", "coronal", "sagittal"]) expect(q(`ve-mpr-${a}`)).not.toBeNull();
       expect(q("ve-endo-pane")).not.toBeNull();
       expect(text("ve-series-title")).toBe("CHEST 1.0");
-      expect(text("ve-position")).toBe("L 9.5  P 7.5  S 9.0 mm");
-      expect(text("ve-slice-axial")).toBe("6 / 10"); // 9.0 mm は 0, 2, …, 18 の中央（四捨五入で 6 枚目）
+      expect(text("ve-position")).toBe("L 10.0  P 8.0  S 10.0 mm");
+      expect(text("ve-slice-axial")).toBe("6 / 10"); // 中心 9.0 mm は 0, 2, …, 18 の間なので、近いスライス（10.0 mm＝6 枚目）に乗せる
       expect(createSpy).toHaveBeenCalledTimes(1);
       expect(fakeView.setAxesEnabled).toHaveBeenCalledWith(true);
     });
@@ -143,12 +150,12 @@ describe("VirtualEndoScreen", () => {
     it("ホイールで、その面の法線の向きにだけスライスが進む（端で止まる）", () => {
       const ax = q("ve-mpr-axial")!;
       act(() => void ax.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 100 })));
-      expect(text("ve-position")).toBe("L 9.5  P 7.5  S 11.0 mm");
+      expect(text("ve-position")).toBe("L 10.0  P 8.0  S 12.0 mm");
       expect(text("ve-slice-axial")).toBe("7 / 10");
       for (let i = 0; i < 20; i++) act(() => void ax.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 100 })));
-      expect(text("ve-position")).toBe("L 9.5  P 7.5  S 18.0 mm");
+      expect(text("ve-position")).toBe("L 10.0  P 8.0  S 18.0 mm");
       // 冠状のスライス（P）は変わっていない
-      expect(text("ve-slice-coronal")).toBe(`${Math.round(7.5) + 1} / 16`);
+      expect(text("ve-slice-coronal")).toBe("9 / 16");
     });
 
     it("Ctrl＋ホイールはズームで、スライスは進まない", () => {
@@ -164,8 +171,8 @@ describe("VirtualEndoScreen", () => {
       act(() => void ax.dispatchEvent(ptr("pointerdown", 0, 0, 0)));
       act(() => void ax.dispatchEvent(ptr("pointerup", 0, 0, 0)));
       const pos = text("ve-position");
-      expect(pos).not.toBe("L 9.5  P 7.5  S 9.0 mm");
-      expect(pos).toMatch(/S 9\.0 mm$/); // 軸位の面内の移動では、頭尾の位置は変わらない
+      expect(pos).not.toBe("L 10.0  P 8.0  S 10.0 mm");
+      expect(pos).toMatch(/S 10\.0 mm$/); // 軸位の面内の移動では、頭尾の位置は変わらない
       act(() => void ax.dispatchEvent(ptr("pointerdown", 10, 10, 2)));
       act(() => void ax.dispatchEvent(ptr("pointermove", 60, 30, 2)));
       act(() => void ax.dispatchEvent(ptr("pointerup", 60, 30, 2)));
@@ -177,7 +184,7 @@ describe("VirtualEndoScreen", () => {
       const ax = q("ve-mpr-axial")!;
       act(() => void ax.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 100 })));
       act(() => q("ve-reset-view")!.click());
-      expect(text("ve-position")).toBe("L 9.5  P 7.5  S 9.0 mm");
+      expect(text("ve-position")).toBe("L 10.0  P 8.0  S 10.0 mm");
       expect(text("ve-wl")).toBe("W 400 / L 40");
     });
 
@@ -370,6 +377,218 @@ describe("VirtualEndoScreen", () => {
     it("十字線: 軸位では、冠状の面が横線・矢状の面が縦線", () => {
       expect(q("ve-cross-axial-coronal")!.getAttribute("y1")).toBe(q("ve-cross-axial-coronal")!.getAttribute("y2"));
       expect(q("ve-cross-axial-sagittal")!.getAttribute("x1")).toBe(q("ve-cross-axial-sagittal")!.getAttribute("x2"));
+    });
+
+    describe("複数の経路", () => {
+      const rows = () => [...mount.querySelectorAll<HTMLElement>('[data-testid^="ve-paths-row-"]')];
+      const click = (id: string) => act(() => void q(id)!.click());
+      const others = (a: string) => [...mount.querySelectorAll<SVGElement>(`[data-testid="ve-path-other-${a}"]`)];
+      const two = async () => {
+        await sizeCells();
+        dbl("axial", 100, 100);
+        dbl("axial", 300, 200);
+        await flush();
+        click("ve-paths-add");
+        dbl("axial", 120, 300);
+        dbl("axial", 320, 320);
+        await flush();
+      };
+
+      it("既定は経路 1 本。新しい経路を足すと、それが選択中になり、点はそちらへ入る。前の経路は細い線で残る", async () => {
+        expect(rows()).toHaveLength(1);
+        expect(text("ve-paths-name-0")).toBe("経路 1");
+        await two();
+        expect(rows().map((r) => [r.dataset.active, r.dataset.n])).toEqual([["0", "2"], ["1", "2"]]);
+        expect(count()).toBe(2);
+        expect(q("ve-path-axial")!.dataset.color).toBe(rows()[1].dataset.color);
+        expect(rows()[0].dataset.color).not.toBe(rows()[1].dataset.color);
+        expect(others("axial")).toHaveLength(1);
+        expect(others("axial")[0].dataset.color).toBe(rows()[0].dataset.color);
+        expect(q("ve-endo-pane")!.dataset.path).toBe(rows()[1].dataset.id);
+      });
+
+      it("行のクリック・断面のほかの経路のクリックで、選択中が替わる。位置（mm）は経路ごとに覚える", async () => {
+        await two();
+        click("ve-endo-last");
+        const end2 = Number(q("ve-endo-pane")!.dataset.arc);
+        expect(end2).toBeGreaterThan(5);
+        click("ve-paths-row-0");
+        await flush();
+        expect(rows()[0].dataset.active).toBe("1");
+        expect(Number(q("ve-endo-pane")!.dataset.arc)).toBe(0);
+        expect(Number(q("ve-endo-marker-axial")!.dataset.x)).toBeCloseTo(100, 1);
+        // 断面で、経路 2 の点をクリック → 経路 2 が選択中（十字線は動かない）
+        const cross = text("ve-position");
+        const ax = q("ve-mpr-axial")!;
+        act(() => void ax.dispatchEvent(ptr("pointerdown", 120, 300, 0)));
+        act(() => void ax.dispatchEvent(ptr("pointerup", 120, 300, 0)));
+        await flush();
+        expect(rows()[1].dataset.active).toBe("1");
+        expect(text("ve-position")).toBe(cross);
+        expect(Number(q("ve-endo-pane")!.dataset.arc)).toBeCloseTo(end2, 1);
+      });
+
+      it("表示のチェックを外すと断面から消え、つかめない（負例）。選択中でも内視鏡は続く。点を足すと表示に戻る", async () => {
+        await two();
+        click("ve-paths-visible-0");
+        expect(others("axial")).toHaveLength(0);
+        const ax = q("ve-mpr-axial")!;
+        act(() => void ax.dispatchEvent(ptr("pointerdown", 100, 100, 0)));
+        act(() => void ax.dispatchEvent(ptr("pointerup", 100, 100, 0)));
+        await flush();
+        expect(rows()[1].dataset.active).toBe("1"); // 非表示の経路 1 は、クリックしても選択中にならない
+        click("ve-paths-visible-1");
+        expect(q("ve-path-axial")).toBeNull();
+        expect(q("ve-endo-pane")!.dataset.active).toBe("1");
+        dbl("axial", 200, 150);
+        await flush();
+        expect(rows()[1].dataset.visible).toBe("1");
+        expect(count()).toBe(3);
+        expect(q("ve-path-axial")).not.toBeNull();
+      });
+
+      it("点のある経路の削除は確かめる（取り消しで残る）。点の無い経路はすぐ消える。最後の 1 本を消すと空の経路 1 が残る", async () => {
+        await two();
+        click("ve-paths-del-1");
+        expect(text("ve-paths-confirm")).toContain("経路 2");
+        expect(text("ve-paths-confirm")).toContain("2 点");
+        expect(document.activeElement).toBe(q("ve-paths-confirm-cancel"));
+        click("ve-paths-confirm-cancel");
+        expect(rows()).toHaveLength(2);
+        click("ve-paths-del-1");
+        click("ve-paths-confirm-ok");
+        await flush();
+        expect(rows()).toHaveLength(1);
+        expect(rows()[0].dataset.active).toBe("1");
+        click("ve-paths-add");
+        click("ve-paths-del-1"); // 点が無い → 確認なし
+        expect(q("ve-paths-confirm")).toBeNull();
+        expect(rows()).toHaveLength(1);
+        click("ve-paths-del-0");
+        click("ve-paths-confirm-ok");
+        await flush();
+        expect(rows().map((r) => [r.dataset.n, text("ve-paths-name-0")])).toEqual([["0", "経路 1"]]);
+        expect(q("ve-endo-pane")!.dataset.active).toBe("0");
+      });
+
+      it("名前を変える・複製する。Undo は経路ごと", async () => {
+        await two();
+        click("ve-paths-rename-0");
+        const input = q("ve-paths-name-input-0") as HTMLInputElement;
+        act(() => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "気管");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        act(() => void input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+        expect(text("ve-paths-name-0")).toBe("気管");
+        click("ve-paths-dup-0");
+        await flush();
+        expect(rows()).toHaveLength(3);
+        expect(rows()[2].dataset.active).toBe("1");
+        expect(rows()[2].dataset.n).toBe("2");
+        // 経路 2 で 1 回戻す → 経路 2 だけ 1 点になる
+        click("ve-paths-row-1");
+        click("ve-path-undo");
+        await flush();
+        expect(rows().map((r) => r.dataset.n)).toEqual(["2", "1", "2"]);
+      });
+    });
+
+    it("壁の色: 既定はグレー（色を付けない）。色を選ぶと 3D 表示へ LUT が渡り、次に開いたときも同じ", async () => {
+      await sizeCells();
+      dbl("axial", 100, 100);
+      dbl("axial", 300, 200);
+      await flush();
+      expect(q("ve-endo-pane")!.dataset.wall).toBe("gray");
+      expect(fakeView.setColorLut).toHaveBeenLastCalledWith(null);
+      const sel = q("ve-wall-color") as HTMLSelectElement;
+      act(() => {
+        sel.value = "mucosa";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await flush();
+      expect(q("ve-endo-pane")!.dataset.wall).toBe("#f0a59a");
+      const lut = fakeView.setColorLut.mock.lastCall![0] as { r: number[]; g: number[]; b: number[] };
+      expect([lut.r[255], lut.g[255], lut.b[255]]).toEqual([0xf0, 0xa5, 0x9a]);
+      expect([lut.r[0], lut.g[0], lut.b[0]]).toEqual([0, 0, 0]);
+      expect(localStorage.getItem("graphy-virtualendo-wall-color")).toBe("#f0a59a");
+    });
+
+    describe("動画", () => {
+      const click = (id: string) => act(async () => void q(id)!.click());
+      const open = async () => {
+        await sizeCells();
+        dbl("axial", 100, 100);
+        dbl("axial", 300, 200);
+        await flush();
+        await click("ve-movie-open");
+      };
+      /** 撮影は 1 コマごとに画面へ制御を返すので、結果が出るまで待つ。 */
+      const done = () =>
+        act(async () => {
+          for (let i = 0; i < 400 && !q("ve-movie-dialog")!.dataset.result; i++) await new Promise((r) => setTimeout(r, 5));
+        });
+      const setNum = (id: string, v: number) =>
+        act(() => {
+          const el = q(id) as HTMLInputElement;
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, String(v));
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+
+      it("経路が無い間は押せない", () => {
+        expect((q("ve-movie-open") as HTMLButtonElement).disabled).toBe(true);
+      });
+
+      it("始点から終点までを指定のコマ数で撮り、MP4 を保存して、元の位置へ戻す", async () => {
+        await open();
+        ctrls[0].arc = 3;
+        setNum("ve-movie-seconds", 2);
+        setNum("ve-movie-fps", 5);
+        expect(q("ve-movie-frames")!.dataset.n).toBe("10");
+        const seen: number[] = [];
+        fakeView.captureFrame.mockImplementation(async () => (seen.push(ctrls[0].arc), Uint8Array.of(1, 2, 3)));
+        encodeSpy.mockResolvedValue(Uint8Array.of(9, 9, 9, 9));
+        await click("ve-movie-start");
+        await done();
+        expect(q("ve-movie-dialog")!.dataset.result).toBe("ok");
+        expect(seen).toHaveLength(10);
+        expect(seen[0]).toBe(0);
+        expect(seen[9]).toBeCloseTo(ctrls[0].length, 6);
+        expect(seen.every((a, i) => i === 0 || a > seen[i - 1])).toBe(true);
+        expect(encodeSpy.mock.calls[0][1]).toBe(5);
+        expect(savedFiles).toEqual([{ name: "virtual-endoscopy.mp4", n: 4 }]);
+        expect(ctrls[0].arc).toBe(3);
+      });
+
+      it("ffmpeg が無い（422）ときは案内を出し、PNG の ZIP を保存できる。MP4 は保存しない", async () => {
+        await open();
+        setNum("ve-movie-seconds", 2);
+        setNum("ve-movie-fps", 5);
+        encodeSpy.mockRejectedValue(Object.assign(new Error("no ffmpeg"), { status: 422 }));
+        await click("ve-movie-start");
+        await done();
+        expect(q("ve-movie-dialog")!.dataset.result).toBe("needs-ffmpeg");
+        expect(text("ve-movie-message")).toContain("ffmpeg");
+        expect(savedFiles).toEqual([]);
+        await click("ve-movie-save-zip");
+        expect(savedFiles.map((f) => f.name)).toEqual(["virtual-endoscopy-frames.zip"]);
+      });
+
+      it("中止すると何も保存しない", async () => {
+        await open();
+        setNum("ve-movie-seconds", 2);
+        setNum("ve-movie-fps", 5);
+        let n = 0;
+        fakeView.captureFrame.mockImplementation(async () => {
+          if (++n === 3) q("ve-movie-cancel")!.click();
+          return Uint8Array.of(1);
+        });
+        await click("ve-movie-start");
+        await done();
+        expect(q("ve-movie-dialog")!.dataset.result).toBe("canceled");
+        expect(encodeSpy).not.toHaveBeenCalled();
+        expect(savedFiles).toEqual([]);
+      });
     });
   });
 });

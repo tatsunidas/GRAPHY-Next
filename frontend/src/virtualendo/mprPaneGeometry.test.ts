@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { ORTHO_AXES, computePanelLayout } from "../viewer/orthoMpr";
 import type { ResliceVolume, Vec3 } from "../viewer/reslice";
-import { cellToWorld, clampToVolume, extentAlong, fitView, panBy, sliceIndex, sliceStepMm, stepCenter, worldToCell, zoomAt } from "./mprPaneGeometry";
+import { cellToWorld, clampToVolume, extentAlong, fitView, panBy, sliceIndex, sliceStepMm, snapToSlices, stepCenter, worldToCell, zoomAt } from "./mprPaneGeometry";
 
 /** 軸に沿ったボリューム（0.8×0.8×2.5 mm、100×80×40）。 */
 const straight: ResliceVolume = { data: new Float32Array(1), dimensions: [100, 80, 40], spacing: [0.8, 0.8, 2.5], origin: [-40, -30, 10], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
@@ -103,9 +103,14 @@ describe("mprPaneGeometry", () => {
     expect(stepCenter(straight, layout, c, -1000)[2]).toBe(lo);
     // 面内の成分は変わらない
     const cor = computePanelLayout(straight, "coronal");
-    const s = stepCenter(straight, cor, c, 3);
+    const s = stepCenter(straight, cor, [0, -0.4, 50], 3);
     expect([s[0], s[2]]).toEqual([0, 50]);
-    expect(s[1]).toBeCloseTo(2.4, 9);
+    expect(s[1]).toBeCloseTo(2.0, 9);
+    // スライスの格子の間にいるとき（内視鏡への追従の後など）は、送る向きの隣のスライスへ進んで、格子へ戻る
+    expect(stepCenter(straight, layout, [0, 0, 51], 1)[2]).toBeCloseTo(52.5, 9);
+    expect(stepCenter(straight, layout, [0, 0, 51], -1)[2]).toBeCloseTo(50, 9);
+    expect(stepCenter(straight, layout, [0, 0, 51.4], 2)[2]).toBeCloseTo(55, 9);
+    expect(stepCenter(straight, layout, [0, 0, 52.5], 0)[2]).toBeCloseTo(52.5, 9);
   });
 
   it("何枚目か: 端で 1 と総数になる", () => {
@@ -113,6 +118,19 @@ describe("mprPaneGeometry", () => {
     expect(sliceIndex(straight, layout, [0, 0, 10])).toEqual({ index: 1, count: 40 });
     expect(sliceIndex(straight, layout, [0, 0, 10 + 39 * 2.5])).toEqual({ index: 40, count: 40 });
     expect(sliceIndex(straight, layout, [0, 0, 10 + 7 * 2.5])).toEqual({ index: 8, count: 40 });
+  });
+
+  it("スライスの格子に乗せる: 3 軸とも、いちばん近いスライスの位置になる（乗っている点は変えない）", () => {
+    // straight: x は -40 から 0.8 ごと、y は -30 から 0.8 ごと、z は 10 から 2.5 ごと
+    const s = snapToSlices(straight, [0.3, -0.5, 51]);
+    expect(s[0]).toBeCloseTo(0, 9);
+    expect(s[1]).toBeCloseTo(-0.4, 9);
+    expect(s[2]).toBeCloseTo(50, 9);
+    snapToSlices(straight, [0.8, -30, 52.5]).forEach((x, i) => expect(x).toBeCloseTo([0.8, -30, 52.5][i], 9));
+    expect(snapToSlices(straight, [999, 999, 999])[2]).toBe(10 + 39 * 2.5);
+    // 乗せた後は、1 枚送ると必ず 1 枚ぶん進む
+    const layout = computePanelLayout(straight, "axial");
+    expect(stepCenter(straight, layout, s, 1)[2] - s[2]).toBeCloseTo(2.5, 9);
   });
 
   it("点をボリュームの箱に収める（中の点は変えない）", () => {

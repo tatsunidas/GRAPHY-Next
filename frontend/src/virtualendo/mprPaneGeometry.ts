@@ -85,9 +85,26 @@ export function sliceStepMm(vol: ResliceVolume, normal: Vec3): number {
 export function stepCenter(vol: ResliceVolume, layout: PanelLayout, center: Vec3, slices: number): Vec3 {
   const [lo, hi] = extentAlong(vol, layout.normal);
   const now = dot(center, layout.normal);
-  const next = Math.min(hi, Math.max(lo, now + slices * sliceStepMm(vol, layout.normal)));
+  // スライスの格子（端から step ごと）の上を送る。内視鏡への追従などで格子の間にいるときは、送る向きの隣のスライスへ進んで格子へ戻る
+  // （格子の上で置いた点が、送って戻ったときに必ず「今の断面」になる）。
+  const step = sliceStepMm(vol, layout.normal);
+  const at = (now - lo) / step;
+  const base = slices > 0 ? Math.floor(at + 1e-6) : Math.ceil(at - 1e-6);
+  const next = Math.min(hi, Math.max(lo, lo + (base + slices) * step));
   const k = next - now;
   return [center[0] + layout.normal[0] * k, center[1] + layout.normal[1] * k, center[2] + layout.normal[2] * k];
+}
+
+/** 点を、3 面それぞれのスライスの格子（患者軸ごとに、端から 1 枚ぶんずつ）のいちばん近い位置に乗せる。 */
+export function snapToSlices(vol: ResliceVolume, p: Vec3): Vec3 {
+  const out: Vec3 = [p[0], p[1], p[2]];
+  for (let a = 0; a < 3; a++) {
+    const n: Vec3 = [a === 0 ? 1 : 0, a === 1 ? 1 : 0, a === 2 ? 1 : 0];
+    const [lo, hi] = extentAlong(vol, n);
+    const step = sliceStepMm(vol, n);
+    out[a] = Math.min(hi, Math.max(lo, lo + Math.round((p[a] - lo) / step) * step));
+  }
+  return out;
 }
 
 /** 点を、ボリュームの外接の箱（患者軸）に収める。 */

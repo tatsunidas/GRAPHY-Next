@@ -32,8 +32,23 @@ export interface PaneMapping {
   toWorld: (x: number, y: number) => Vec3;
 }
 
-/** 経路の編集（制御点と、曲線の点列）。 */
+/** 選択中でない、表示中の経路（線と小さな点。クリックで選択中にする）。 */
+export interface PaneOtherPath {
+  id: string;
+  color: string;
+  points: Vec3[];
+  samples: Vec3[];
+}
+
+/** 選択中の経路の編集（制御点と、曲線の点列）。 */
 export interface PanePath {
+  /** 線と点の色（#rrggbb）。 */
+  color: string;
+  /** 断面に描くか。描かない間は、点も線もつかめない（ダブルクリックで点を足すと、表示に戻る）。 */
+  visible: boolean;
+  /** ほかの表示中の経路。 */
+  others: PaneOtherPath[];
+  onActivate: (id: string) => void;
   points: Vec3[];
   selected: number | null;
   /** 曲線の点列（等間隔。2 点未満のときは空）。 */
@@ -227,7 +242,7 @@ export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshai
       }
     }
     // 経路の点
-    const hit = L0.path ? hitPoint(L0.path.points, toCell0, L0.layout, L0.center, x0, y0, nearDepthMm(sliceStepMm(L0.vol, L0.layout.normal))) : -1;
+    const hit = L0.path?.visible ? hitPoint(L0.path.points, toCell0, L0.layout, L0.center, x0, y0, nearDepthMm(sliceStepMm(L0.vol, L0.layout.normal))) : -1;
     if (hit >= 0 && L0.path && button === 0) {
       const before = L0.path.points.map((q) => [q[0], q[1], q[2]] as Vec3);
       const origin = before[hit];
@@ -254,7 +269,7 @@ export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshai
       }
     }
     // 経路の線をつかむ → 内視鏡の位置
-    if (button === 0 && L0.endo && L0.path && L0.path.samples.length > 1) {
+    if (button === 0 && L0.endo && L0.path?.visible && L0.path.samples.length > 1) {
       const [px, py] = [(x0 - L0.view.tx) / L0.view.scale + 0.5, (y0 - L0.view.ty) / L0.view.scale + 0.5];
       const arcAt = (cx: number, cy: number): number | null => {
         const L = latest.current;
@@ -273,6 +288,21 @@ export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshai
         return;
       }
     }
+    // ほかの経路の点・線 → その経路を選択中にする
+    if (button === 0 && L0.path) {
+      const nearMm = nearDepthMm(sliceStepMm(L0.vol, L0.layout.normal));
+      const [px, py] = [(x0 - L0.view.tx) / L0.view.scale + 0.5, (y0 - L0.view.ty) / L0.view.scale + 0.5];
+      const other = L0.path.others.find((o) => {
+        if (hitPoint(o.points, toCell0, L0.layout, L0.center, x0, y0, nearMm) >= 0) return true;
+        const i = o.samples.length > 1 ? pickPathIndex(L0.layout, L0.center, o.samples, px, py, GRAB_PX / L0.view.scale) : null;
+        return i !== null && Math.abs(depthFrom(L0.layout, L0.center, o.samples[i])) <= Math.max(1, nearMm);
+      });
+      if (other) {
+        L0.path.onActivate(other.id);
+        track(() => undefined);
+        return;
+      }
+    }
     if (button === 0) moveCenter(e.clientX, e.clientY);
     track(apply);
   };
@@ -286,9 +316,9 @@ export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshai
     const y = e.clientY - rect.top;
     const toCell = (w: Vec3) => worldToCell(L.layout, L.view, w);
     const nearMm = nearDepthMm(sliceStepMm(L.vol, L.layout.normal));
-    if (hitPoint(L.path.points, toCell, L.layout, L.center, x, y, nearMm) >= 0) return; // 今の断面の点の上では足さない
+    if (L.path.visible && hitPoint(L.path.points, toCell, L.layout, L.center, x, y, nearMm) >= 0) return; // 今の断面の点の上では足さない
     const p = clampToVolume(L.vol, cellToWorld(L.layout, L.view, L.center, x, y));
-    L.path.onAdd(p, insertIndex(L.path.points, toCell, L.layout, L.center, x, y, nearMm));
+    L.path.onAdd(p, L.path.visible ? insertIndex(L.path.points, toCell, L.layout, L.center, x, y, nearMm) : null);
   };
 
   const [cx, cy] = worldToCell(layout, view, center);
@@ -329,7 +359,8 @@ export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshai
               <line key={a} y1={0} y2={size.h} x1={cx} x2={cx} stroke={colors[a]} strokeWidth={1} opacity={0.75} data-testid={`ve-cross-${axis}-${a}`} />
             ),
           )}
-        {path && <PathLayer axis={axis} path={path} layout={layout} center={center} toCell={mapping.toCell} nearMm={nearDepthMm(sliceStepMm(vol, layout.normal))} />}
+        {path?.others.map((o) => <OtherPathLayer key={o.id} axis={axis} other={o} layout={layout} center={center} toCell={mapping.toCell} nearMm={nearDepthMm(sliceStepMm(vol, layout.normal))} />)}
+        {path?.visible && <PathLayer axis={axis} path={path} layout={layout} center={center} toCell={mapping.toCell} nearMm={nearDepthMm(sliceStepMm(vol, layout.normal))} />}
         {endo && <EndoLayer axis={axis} endo={endo} layout={layout} toCell={mapping.toCell} />}
         {overlay?.(mapping)}
       </svg>
@@ -354,25 +385,14 @@ function handleCell(layout: PanelLayout, forward: Vec3, mx: number, my: number):
   return [mx + ux * ARROW_PX * FLAT_VIEW, my + uy * ARROW_PX * FLAT_VIEW];
 }
 
-const PATH_COLOR = "#ff8a1f";
 const ENDO_COLOR = "#ff4fd8";
 
 /** 経路の線（断面に近い区間は実線、遠い区間は破線）と制御点（今の断面にある点は塗りつぶし＝つかめる。他は輪だけ）。 */
 function PathLayer({ axis, path, layout, center, toCell, nearMm }: { axis: OrthoAxis; path: PanePath; layout: PanelLayout; center: Vec3; toCell: (w: Vec3) => [number, number]; nearMm: number }) {
-  const runs: { near: boolean; pts: string[] }[] = [];
-  for (const p of path.samples) {
-    const near = Math.abs(depthFrom(layout, center, p)) <= PATH_NEAR_MM;
-    const [x, y] = toCell(p);
-    const str = `${x.toFixed(1)},${y.toFixed(1)}`;
-    const last = runs[runs.length - 1];
-    if (last && last.near === near) last.pts.push(str);
-    else {
-      if (last) last.pts.push(str);
-      runs.push({ near, pts: [str] });
-    }
-  }
+  const PATH_COLOR = path.color;
+  const runs = nearRuns(path.samples, layout, center, toCell);
   return (
-    <g data-testid={`ve-path-${axis}`}>
+    <g data-testid={`ve-path-${axis}`} data-color={PATH_COLOR}>
       {runs
         .filter((r) => r.pts.length > 1)
         .map((r, i) => (
@@ -405,6 +425,41 @@ function PathLayer({ axis, path, layout, center, toCell, nearMm }: { axis: Ortho
             )}
           </g>
         );
+      })}
+    </g>
+  );
+}
+
+/** 曲線の点列を、断面に近い区間と遠い区間に分ける。 */
+function nearRuns(samples: Vec3[], layout: PanelLayout, center: Vec3, toCell: (w: Vec3) => [number, number]): { near: boolean; pts: string[] }[] {
+  const runs: { near: boolean; pts: string[] }[] = [];
+  for (const p of samples) {
+    const near = Math.abs(depthFrom(layout, center, p)) <= PATH_NEAR_MM;
+    const [x, y] = toCell(p);
+    const str = `${x.toFixed(1)},${y.toFixed(1)}`;
+    const last = runs[runs.length - 1];
+    if (last && last.near === near) last.pts.push(str);
+    else {
+      if (last) last.pts.push(str);
+      runs.push({ near, pts: [str] });
+    }
+  }
+  return runs;
+}
+
+/** 選択中でない経路: 細い線と小さな点（今の断面にある点は塗りつぶし）。 */
+function OtherPathLayer({ axis, other, layout, center, toCell, nearMm }: { axis: OrthoAxis; other: PaneOtherPath; layout: PanelLayout; center: Vec3; toCell: (w: Vec3) => [number, number]; nearMm: number }) {
+  return (
+    <g data-testid={`ve-path-other-${axis}`} data-id={other.id} data-color={other.color} opacity={0.8}>
+      {nearRuns(other.samples, layout, center, toCell)
+        .filter((r) => r.pts.length > 1)
+        .map((r, i) => (
+          <polyline key={i} points={r.pts.join(" ")} fill="none" stroke={other.color} strokeWidth={r.near ? 1.5 : 1} strokeDasharray={r.near ? undefined : "4 4"} opacity={r.near ? 0.9 : 0.45} />
+        ))}
+      {other.points.map((p, i) => {
+        const [x, y] = toCell(p);
+        const near = Math.abs(depthFrom(layout, center, p)) <= nearMm;
+        return <circle key={i} cx={x} cy={y} r={near ? 3.5 : 2.5} fill={near ? other.color : "none"} stroke={other.color} strokeWidth={1} opacity={near ? 1 : 0.6} data-testid={`ve-path-other-point-${axis}`} data-id={other.id} data-near={near ? "1" : "0"} data-x={x.toFixed(2)} data-y={y.toFixed(2)} />;
       })}
     </g>
   );

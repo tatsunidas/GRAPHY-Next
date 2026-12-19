@@ -64,7 +64,10 @@ async function checkCase(v: Page, c: Case, first: boolean): Promise<void> {
   const wC = toWorld(c, [0, 0, 0]);
   ok((await v.getByTestId("ve-endo-pane").count()) === 1 && (await v.locator('[data-testid^="ve-mpr-"]').count()) === 3, `${tag}-panes`, `${tag}: 断面 3 面と内視鏡パネルが出た`);
   const p0 = await position(v);
-  ok(dist(p0, wC) < 0.11, `${tag}-center`, `${tag}: 最初の十字線は、立方体の中心（式の位置。表示の丸め 0.1 mm 以内）`, { p0, wC });
+  // 中心（96 枚の真ん中）はスライスの間なので、いちばん近いスライスの上（各軸で半スライス＝0.5 mm 以内）に置かれる。
+  // 軸に沿った合成では、ボクセルの中心（式: shift + 整数 − 47.5）にちょうど乗る。
+  const onVoxel = c.name !== "straight" || p0.every((x, a) => Math.abs(((x - c.shift[a] + 47.5) % 1 + 1.5) % 1 - 0.5) < 0.06);
+  ok(p0.every((x, a) => Math.abs(x - wC[a]) < 0.56) && onVoxel, `${tag}-center`, `${tag}: 最初の十字線は、立方体の中心にいちばん近いスライスの上（各軸 0.5 mm 以内。軸に沿った合成ではボクセルの中心）`, { p0, wC });
   await v.screenshot({ path: path.join(OUT, `${tag}-1-open.png`) });
 
   // 軸位で球 A の高さへスライスを送る（1 mm 等方。法線は患者の頭尾）: 送る枚数は式から
@@ -75,7 +78,7 @@ async function checkCase(v: Page, c: Case, first: boolean): Promise<void> {
   for (let i = 0; i < Math.abs(steps); i++) await v.mouse.wheel(0, steps > 0 ? 100 : -100);
   await v.waitForTimeout(500);
   const p1 = await position(v);
-  ok(Math.abs(p1[2] - wC[2] - steps) < 0.11 && Math.abs(p1[0] - p0[0]) < 0.01 && Math.abs(p1[1] - p0[1]) < 0.01, `${tag}-wheel`, `${tag}: ホイール ${steps} 回で、頭尾に ${steps} mm だけ進む（左右・前後は変わらない）`, { p0, p1 });
+  ok(Math.abs(p1[2] - p0[2] - steps) < 0.11 && Math.abs(p1[0] - p0[0]) < 0.01 && Math.abs(p1[1] - p0[1]) < 0.01, `${tag}-wheel`, `${tag}: ホイール ${steps} 回で、頭尾に ${steps} mm だけ進む（左右・前後は変わらない）`, { p0, p1 });
   ok((await sliceNo(v, "axial")) - s0 === steps, `${tag}-slice-no`, `${tag}: 枚数の表示が ${steps} 進む`, { from: s0, to: await sliceNo(v, "axial") });
 
   // 軸位: 球 A の位置（式）が明るく、左右を入れ替えた位置・前後を入れ替えた位置は明るくない
@@ -140,7 +143,7 @@ async function checkCase(v: Page, c: Case, first: boolean): Promise<void> {
   ok(wl0 !== wl1 && dist(await position(v), before) < 0.01, `${tag}-wl`, `${tag}: 右ドラッグで W/L が変わり、十字線は動かない`, { wl0, wl1 });
   await v.getByTestId("ve-reset-view").click();
   await v.waitForTimeout(600);
-  ok(Math.abs((await scaleOf(v, "axial")) - k0) < 1e-3 && dist(await position(v), wC) < 0.11 && (await v.getByTestId("ve-wl").textContent()) !== wl1, `${tag}-reset`, `${tag}: 表示をリセットすると、拡大・十字線・W/L が最初に戻る`);
+  ok(Math.abs((await scaleOf(v, "axial")) - k0) < 1e-3 && dist(await position(v), p0) < 0.11 && (await v.getByTestId("ve-wl").textContent()) !== wl1, `${tag}-reset`, `${tag}: 表示をリセットすると、拡大・十字線・W/L が最初に戻る`);
 
   // 内視鏡パネル: 3D が描かれている／最大化／左右パネル
   const endo0 = await boxOf(v, "ve-endo-view");

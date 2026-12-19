@@ -21,10 +21,13 @@ import type { Vec3 } from "../viewer/reslice";
 import type { VtkVolumeView } from "../viewer/vtkVolumeView";
 import { EndoPane } from "./EndoPane";
 import { loadVirtualEndoVolume, type LoadedVolume } from "./loadVolume";
-import { suggestLumen, type Lumen, type LumenKind } from "./lumen";
+import { WALL_COLORS, suggestLumen, type Lumen, type LumenKind } from "./lumen";
 import { dataRange } from "./loadVolume";
 import { MprPane, type PaneEndo, type PanePath, type Wl } from "./MprPane";
-import { addPoint, clearPoints, commitMove, movePointLive, redoPath, removePoint, resetPath, reversePoints, selectPoint, undoPath, updatePath, usePath } from "./pathStore";
+import { PathPanel } from "./PathPanel";
+import { activePath, addPath, addPoint, clearPoints, commitMove, movePointLive, redoPath, removePoint, resetPaths, reversePoints, selectPoint, setActivePath, undoPath, updatePath, updatePaths, usePaths, type PathItem } from "./pathStore";
+import { snapToSlices } from "./mprPaneGeometry";
+import { RecordDialog } from "./RecordDialog";
 import { SidePanel, usePanelOpen } from "./SidePanel";
 import { VIRTUAL_ENDO_CTX_KEY, readVirtualEndoCtx } from "./virtualEndoCtx";
 import { VirtualEndoMenuBar, type MenuEntry } from "./VirtualEndoMenuBar";
@@ -39,19 +42,38 @@ const PANES: { axis: OrthoAxis; labelKey: string }[] = [
 
 type Phase = "loading" | "error" | "ready";
 
-/** 経路の曲線の点列（断面に描く用。約 0.5 mm 間隔、多くても 4000 点）。2 点未満・長さ 0 は空。 */
-export function samplePath(points: Vec3[]): Vec3[] {
-  if (points.length < 2) return [];
+const NO_CURVE: { samples: Vec3[]; lengthMm: number } = { samples: [], lengthMm: 0 };
+/** 経路の曲線の点列（断面に描く用。約 0.5 mm 間隔、多くても 4000 点）と長さ。2 点未満・長さ 0 は空。 */
+export function pathCurve(points: Vec3[]): { samples: Vec3[]; lengthMm: number } {
+  if (points.length < 2) return NO_CURVE;
   const cl = new Centerline3D();
   for (const p of points) cl.addControlPoint([p[0], p[1], p[2]]);
   const total = cl.getTotalLength();
-  if (!(total > 0)) return [];
+  if (!(total > 0)) return NO_CURVE;
   const n = Math.min(4000, Math.max(2, Math.ceil(total / 0.5) + 1));
-  return Array.from({ length: n }, (_, i) => {
+  const samples = Array.from({ length: n }, (_, i) => {
     const q = cl.frameAt((total * i) / (n - 1), "ROTATION_MINIMIZING").position;
     return [q[0], q[1], q[2]] as Vec3;
   });
+  return { samples, lengthMm: total };
 }
+export const samplePath = (points: Vec3[]): Vec3[] => pathCurve(points).samples;
+/** 点列（編集のたびに新しい配列になる）ごとに、曲線を 1 回だけ作る。 */
+const curveCache = new WeakMap<Vec3[], { samples: Vec3[]; lengthMm: number }>();
+function curveOf(points: Vec3[]): { samples: Vec3[]; lengthMm: number } {
+  let c = curveCache.get(points);
+  if (!c) curveCache.set(points, (c = pathCurve(points)));
+  return c;
+}
+const WALL_KEY = "graphy-virtualendo-wall-color";
+const readWall = (): string | null => {
+  try {
+    const v = localStorage.getItem(WALL_KEY);
+    return v && /^#[0-9a-f]{6}$/i.test(v) ? v : null;
+  } catch {
+    return null;
+  }
+};
 
 export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
   const { t } = useI18n();
@@ -68,23 +90,45 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
   const [leftOpen, toggleLeft] = usePanelOpen("left");
   const [rightOpen, toggleRight] = usePanelOpen("right");
   const viewRef = useRef<VtkVolumeView | null>(null);
-  const path = usePath();
-  const samples = useMemo(() => samplePath(path.points), [path.points]);
+  const paths = usePaths();
+  const path = activePath(paths);
+  const samples = curveOf(path.points).samples;
+  const [wallColor, setWallColorState] = useState<string | null>(readWall);
+  const setWallColor = useCallback((hex: string | null) => {
+    setWallColorState(hex);
+    try {
+      if (hex) localStorage.setItem(WALL_KEY, hex);
+      else localStorage.removeItem(WALL_KEY);
+    } catch {
+      /* 保存できなくても、この窓の間は効く */
+    }
+  }, []);
+  const [recording, setRecording] = useState(false);
   const [ctrl, setCtrl] = useState<EndoController | null>(null);
   const [pose, setPose] = useState<EndoPose | null>(null);
   const [follow, setFollow] = useState(true);
   const [fovDeg, setFovDeg] = useState(90);
   const [speedPct, setSpeedPct] = useState(100);
-  /** 内腔の境目。利用者が決めた値（null なら、経路の上の値から自動で決める）。 */
-  const [lumenUser, setLumenUser] = useState<Lumen | null>(null);
+  /** 内腔の境目。利用者が決めた値（経路ごと。無ければ、経路の上の値から自動で決める）。 */
+  const [lumenByPath, setLumenByPath] = useState<Record<string, Lumen>>({});
+  const lumenUser = lumenByPath[path.id] ?? null;
+  const setLumenUser = (l: Lumen | null) =>
+    setLumenByPath((m) => {
+      const next = { ...m };
+      if (l) next[path.id] = l;
+      else delete next[path.id];
+      return next;
+    });
   const lumenAuto = useMemo(() => (loaded ? suggestLumen(loaded.vol, samples) : null), [loaded, samples]);
   const lumen = lumenUser ?? lumenAuto;
   const range = useMemo<[number, number]>(() => (loaded ? dataRange(loaded.vol.data) : [0, 1]), [loaded]);
+  const recordingRef = useRef(recording);
+  recordingRef.current = recording;
   const followRef = useRef(follow);
   followRef.current = follow;
 
   // ウィンドウを開くたびに、経路は空から始める。
-  useEffect(() => resetPath(), []);
+  useEffect(() => resetPaths(), []);
 
   // 内視鏡の位置・視線を断面へ。位置が進んだら、3 面をその位置へ合わせる（追従）。
   useEffect(() => {
@@ -106,7 +150,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
   // キー: Delete＝選択中の点を消す、Ctrl/⌘+Z＝元に戻す、Ctrl/⌘+Y・Shift+Z＝やり直す、Space＝再生・停止。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (isTextEntryTarget(e.target)) return;
+      if (isTextEntryTarget(e.target) || recordingRef.current) return;
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
       if (e.key === "Delete" || e.key === "Backspace") {
@@ -123,6 +167,10 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
 
   const panePath: PanePath = useMemo(
     () => ({
+      color: path.color,
+      visible: path.visible,
+      others: paths.paths.filter((o) => o.id !== path.id && o.visible).map((o) => ({ id: o.id, color: o.color, points: o.points, samples: curveOf(o.points).samples })),
+      onActivate: (id) => updatePaths((s) => setActivePath(s, id)),
       points: path.points,
       selected: path.selected,
       samples,
@@ -132,7 +180,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
       onMoveCommit: (before) => updatePath((s) => commitMove(s, before)),
       onDelete: (i) => updatePath((s) => removePoint(s, i)),
     }),
-    [path.points, path.selected, samples],
+    [paths, path, samples],
   );
   const paneEndo: PaneEndo | null = useMemo(
     () => (ctrl && pose ? { position: pose.position, forward: pose.forward, lengthMm: pose.lengthMm, onArcMm: (mm) => ctrl.setArcMm(mm), onLook: (d) => ctrl.setLookDirection(d) } : null),
@@ -163,7 +211,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
         return;
       }
       setLoaded(r.value);
-      setCenter(volumeCenterWorld(r.value.vol));
+      setCenter(snapToSlices(r.value.vol, volumeCenterWorld(r.value.vol))); // 最初の十字線は、スライスの上に置く
       setWl(r.value.wl);
       setPhase("ready");
     });
@@ -175,7 +223,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
 
   const resetView = useCallback(() => {
     if (!loaded) return;
-    setCenter(volumeCenterWorld(loaded.vol));
+    setCenter(snapToSlices(loaded.vol, volumeCenterWorld(loaded.vol)));
     setWl(loaded.wl);
     setResetKey((k) => k + 1);
   }, [loaded]);
@@ -185,6 +233,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
   }, []);
 
   const pathMenu: MenuEntry[] = [
+    { label: t("virtualEndo.paths.add"), onClick: () => updatePaths((s) => addPath(s)), testId: "ve-menu-add-path" },
     { label: t("virtualEndo.path.undo"), onClick: () => updatePath(undoPath), testId: "ve-menu-undo", disabled: path.undo.length === 0 },
     { label: t("virtualEndo.path.redo"), onClick: () => updatePath(redoPath), testId: "ve-menu-redo", disabled: path.redo.length === 0 },
     { label: t("virtualEndo.path.reverse"), onClick: () => updatePath(reversePoints), testId: "ve-menu-reverse", disabled: path.points.length < 2 },
@@ -213,69 +262,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
       <VirtualEndoMenuBar view={viewMenu} path={pathMenu} />
       <div style={bodyWrap}>
         <SidePanel side="left" open={leftOpen} onToggle={toggleLeft} title={t("virtualEndo.panel.sections")} openLabel={t("virtualEndo.panel.open")} closeLabel={t("virtualEndo.panel.close")}>
-          <div>
-            <div style={caption} data-testid="ve-path-count" data-n={path.points.length}>
-              {t("virtualEndo.path.count", { n: path.points.length })}
-              {samples.length > 1 && pose ? ` ・ ${pose.lengthMm.toFixed(1)} mm` : ""}
-            </div>
-            {path.points.length === 0 ? (
-              <div style={hint} data-testid="ve-path-empty">
-                {t("virtualEndo.path.empty")}
-              </div>
-            ) : (
-              <div style={list} data-testid="ve-path-list">
-                {path.points.map((p, i) => (
-                  <div
-                    key={i}
-                    style={path.selected === i ? { ...row, background: "#26323d" } : row}
-                    onClick={() => {
-                      updatePath((s) => selectPoint(s, i));
-                      setCenter([p[0], p[1], p[2]]);
-                    }}
-                    data-testid={`ve-path-row-${i}`}
-                    data-pos={p.map((c) => c.toFixed(3)).join(",")}
-                    aria-selected={path.selected === i}
-                  >
-                    <span style={{ width: 22, color: "#ff8a1f" }}>{i + 1}</span>
-                    <span style={{ flex: 1, fontVariantNumeric: "tabular-nums" }}>
-                      {fmt(p[0])}, {fmt(p[1])}, {fmt(p[2])}
-                    </span>
-                    <button
-                      style={rowDel}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        updatePath((s) => removePoint(s, i));
-                      }}
-                      title={t("virtualEndo.path.delete")}
-                      aria-label={t("virtualEndo.path.delete")}
-                      data-testid={`ve-path-del-${i}`}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-          <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-            <button style={btn} onClick={() => updatePath(undoPath)} disabled={path.undo.length === 0} data-testid="ve-path-undo">
-              {t("virtualEndo.path.undo")}
-            </button>
-            <button style={btn} onClick={() => updatePath(redoPath)} disabled={path.redo.length === 0} data-testid="ve-path-redo">
-              {t("virtualEndo.path.redo")}
-            </button>
-            <button style={btn} onClick={() => updatePath(reversePoints)} disabled={path.points.length < 2} data-testid="ve-path-reverse">
-              {t("virtualEndo.path.reverse")}
-            </button>
-            <button style={btn} onClick={() => updatePath(clearPoints)} disabled={path.points.length === 0} data-testid="ve-path-clear">
-              {t("virtualEndo.path.clear")}
-            </button>
-          </div>
-          <label style={check}>
-            <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} data-testid="ve-follow-check" />
-            {t("virtualEndo.path.follow")}
-          </label>
-          <div style={hint}>{t("virtualEndo.path.hint")}</div>
+          <PathPanel state={paths} lengthOf={(p: PathItem) => curveOf(p.points).lengthMm} follow={follow} onFollow={setFollow} onCenter={setCenter} />
           <hr style={rule} />
           <label style={check}>
             <input type="checkbox" checked={crosshair} onChange={(e) => setCrosshair(e.target.checked)} data-testid="ve-crosshair-check" />
@@ -326,7 +313,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
                 </div>
               ))}
               <div style={maximized ? { ...slot, gridColumn: "1 / 3", gridRow: "1 / 3" } : slot}>
-                <EndoPane volumeId={loaded.volumeId} scheme={loaded.scheme} wl={wl} axes={axes} maximized={maximized} onToggleMaximize={toggleMaximize} onView={onView} points={path.points} lumen={lumen} range={range} fovDeg={fovDeg} speedPct={speedPct} onController={setCtrl} />
+                <EndoPane volumeId={loaded.volumeId} scheme={loaded.scheme} wl={wl} axes={axes} maximized={maximized} onToggleMaximize={toggleMaximize} onView={onView} points={path.points} pathId={path.id} wallColor={wallColor} lumen={lumen} range={range} fovDeg={fovDeg} speedPct={speedPct} onController={setCtrl} />
               </div>
             </div>
           )}
@@ -369,6 +356,24 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
             <div style={hint} data-testid="ve-lumen-hint">
               {lumen ? t(lumenUser ? "virtualEndo.lumen.manual" : "virtualEndo.lumen.autoHint") : t("virtualEndo.lumen.none")}
             </div>
+            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+              <span style={caption}>{t("virtualEndo.wall.title")}</span>
+              <select
+                style={{ ...input, flex: 1, minWidth: 0 }}
+                value={wallColor === null ? "gray" : (WALL_COLORS.find((c) => c.hex === wallColor)?.key ?? "custom")}
+                onChange={(e) => setWallColor(e.target.value === "custom" ? (wallColor ?? "#c8a0ff") : (WALL_COLORS.find((c) => c.key === e.target.value)?.hex ?? null))}
+                aria-label={t("virtualEndo.wall.title")}
+                data-testid="ve-wall-color"
+              >
+                {WALL_COLORS.map((c) => (
+                  <option key={c.key} value={c.key}>
+                    {t(`virtualEndo.wall.${c.key}`)}
+                  </option>
+                ))}
+                <option value="custom">{t("virtualEndo.wall.custom")}</option>
+              </select>
+              <input type="color" value={wallColor ?? "#ffffff"} onChange={(e) => setWallColor(e.target.value)} style={{ width: 26, height: 22, padding: 0, border: "1px solid #3a444e", background: "transparent" }} aria-label={t("virtualEndo.wall.custom")} data-testid="ve-wall-custom" />
+            </div>
           </div>
           <label style={field}>
             <span style={caption}>
@@ -392,11 +397,15 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
               ))}
             </div>
           </div>
+          <button style={btn} onClick={() => setRecording(true)} disabled={!ctrl} title={ctrl ? undefined : t("virtualEndo.movie.needPath")} data-testid="ve-movie-open">
+            {t("virtualEndo.movie.open")}
+          </button>
           <button style={btn} onClick={toggleMaximize} disabled={phase !== "ready"} data-testid="ve-maximize-btn" aria-pressed={maximized}>
             {t(maximized ? "virtualEndo.endo.restore" : "virtualEndo.endo.maximize")}
           </button>
         </SidePanel>
       </div>
+      {recording && ctrl && pose && <RecordDialog ctrl={ctrl} speedPct={speedPct} lengthMm={pose.lengthMm} capture={async () => (await viewRef.current?.captureFrame({ maxLongSide: 2048 })) ?? null} onClose={() => setRecording(false)} />}
     </div>
   );
 }
@@ -414,9 +423,6 @@ const caption: React.CSSProperties = { fontSize: 11, color: "#8b96a1", marginBot
 const mono: React.CSSProperties = { fontVariantNumeric: "tabular-nums", fontSize: 12 };
 const btn: React.CSSProperties = { background: "#1c2228", color: "#e6eaee", border: "1px solid #3a444e", borderRadius: 5, padding: "4px 10px", cursor: "pointer", fontSize: 12 };
 const hint: React.CSSProperties = { fontSize: 11, color: "#8b96a1", lineHeight: 1.5 };
-const list: React.CSSProperties = { maxHeight: 220, overflowY: "auto", border: "1px solid #23292f", borderRadius: 4 };
-const row: React.CSSProperties = { display: "flex", alignItems: "center", gap: 4, padding: "2px 6px", cursor: "pointer", fontSize: 11 };
-const rowDel: React.CSSProperties = { background: "transparent", border: "none", color: "#8b96a1", cursor: "pointer", fontSize: 11, padding: "0 2px" };
 const rule: React.CSSProperties = { width: "100%", border: "none", borderTop: "1px solid #23292f", margin: 0 };
 const input: React.CSSProperties = { background: "#1c2228", color: "#e6eaee", border: "1px solid #3a444e", borderRadius: 4, padding: "2px 6px", fontSize: 12 };
 const field: React.CSSProperties = { display: "flex", flexDirection: "column", gap: 2 };
