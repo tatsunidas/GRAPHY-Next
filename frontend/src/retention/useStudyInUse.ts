@@ -85,7 +85,7 @@ export function useStudyInUse(studyUids: readonly string[]): void {
 }
 
 /** 起動コンテキスト（localStorage）から検査を読んで開く別ウィンドウ。2D ビューアはタイルから直接登録する。 */
-export const CTX_WINDOWS = ["mpr", "viewer3d", "slicer", "curvedmpr", "geometry3d"] as const;
+export const CTX_WINDOWS = ["mpr", "viewer3d", "slicer", "curvedmpr", "geometry3d", "virtualendo"] as const;
 
 /** 起動コンテキストの JSON から、スタディ UID を取り出す（連結して開いたものは全部分）。不正なら空。 */
 export function studyUidsOfCtx(raw: string | null): string[] {

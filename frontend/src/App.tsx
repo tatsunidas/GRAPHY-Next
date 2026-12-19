@@ -27,6 +27,7 @@ import { ensureVesselModelChannel } from "./viewer/xaVesselModelStore";
 import { ensurePluginSurfaceChannel } from "./viewer3d/pluginSurfaceStore";
 import { ensureAnalysisResultChannel } from "./report/analysisResultStore";
 import { SlicerScreen } from "./slicer/SlicerScreen";
+import { VirtualEndoScreen } from "./virtualendo/VirtualEndoScreen";
 import { CurvedMprScreen } from "./curvedmpr/CurvedMprScreen";
 import { QRScreen } from "./qr/QRScreen";
 import { MonitorQcScreen } from "./monitorqc/MonitorQcScreen";
@@ -250,6 +251,8 @@ export function App() {
         <Geometry3DScreen status={status} />
       ) : screen === "slicer" ? (
         <SlicerScreen status={status} />
+      ) : screen === "virtualendo" ? (
+        <VirtualEndoScreen status={status} />
       ) : screen === "curvedmpr" ? (
         <CurvedMprScreen status={status} />
       ) : screen === "qr" ? (

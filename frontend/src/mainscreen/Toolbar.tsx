@@ -8,7 +8,7 @@ import { UI_ICON_FILES } from "../icons/toolIcons";
 import { ToolbarCustomizeDialog } from "../toolbar/ToolbarCustomizeDialog";
 import { useToolbarPrefs, visibleEntries, type ToolbarEntry } from "../toolbar/toolbarConfig";
 
-export type ViewerKind = "2d" | "3d" | "mpr" | "slicer" | "qr" | "computejobs" | "assistant";
+export type ViewerKind = "2d" | "3d" | "mpr" | "slicer" | "virtualendo" | "qr" | "computejobs" | "assistant";
 export type ToolKind =
   | "export"
   | "send"
