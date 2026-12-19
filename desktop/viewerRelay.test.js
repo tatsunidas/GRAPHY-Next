@@ -525,3 +525,17 @@ test("exportImage: client が窓へ届き（60 字まで）、結果はそのま
   // 窓が無ければ no-viewer（負例）
   assert.deepStrictEqual(await createRelay({ resolveTarget: () => null }).relay("s", { kind: "exportImage", client: "x", params: {} }), { ok: false, error: "no-viewer" });
 });
+
+test("仮想内視鏡の kind は、Virtual endoscopy ウィンドウが開いていればそこへ、無ければ 3D 窓へ。他の kind の宛先は変わらない", () => {
+  const { targetWindowName, KINDS_3D, KINDS_ENDO } = require("./viewerRelay");
+  const open = (...names) => (n) => names.includes(n);
+  for (const k of ["getEndoState", "setEndoView"]) {
+    assert.equal(targetWindowName(k, open("virtualendo", "viewer3d", "2dviewer")), "virtualendo");
+    assert.equal(targetWindowName(k, open("viewer3d", "2dviewer")), "viewer3d");
+    assert.equal(targetWindowName(k, open()), "viewer3d");
+  }
+  // 負例: 内視鏡でない 3D の kind・2D の kind は、Virtual endoscopy ウィンドウへ送らない
+  for (const k of KINDS_3D) if (!KINDS_ENDO.has(k)) assert.equal(targetWindowName(k, open("virtualendo", "viewer3d")), "viewer3d");
+  for (const k of ["action", "getState", "captureView", "pluginTool", "getMeasurements"]) assert.equal(targetWindowName(k, open("virtualendo", "viewer3d", "2dviewer")), "2dviewer");
+  assert.deepEqual([...KINDS_ENDO].sort(), ["getEndoState", "setEndoView"]);
+});
