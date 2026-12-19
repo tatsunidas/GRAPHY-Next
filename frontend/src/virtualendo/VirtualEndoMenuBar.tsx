@@ -2,10 +2,12 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
-/** 仮想内視鏡ウィンドウのメニューバー（表示・ウィンドウ）。 */
+/** 仮想内視鏡ウィンドウのメニューバー（表示・経路・ウィンドウ）。 */
 import { useEffect, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import { useWindowMenu } from "../window/windowMenuItems";
+
+type MenuId = "view" | "path" | "window";
 
 export interface MenuEntry {
   label: string;
@@ -16,9 +18,9 @@ export interface MenuEntry {
   disabled?: boolean;
 }
 
-export function VirtualEndoMenuBar({ view }: { view: MenuEntry[] }) {
+export function VirtualEndoMenuBar({ view, path }: { view: MenuEntry[]; path: MenuEntry[] }) {
   const { t } = useI18n();
-  const [open, setOpen] = useState<"view" | "window" | null>(null);
+  const [open, setOpen] = useState<MenuId | null>(null);
   const windowItems = useWindowMenu(t);
 
   useEffect(() => {
@@ -32,7 +34,7 @@ export function VirtualEndoMenuBar({ view }: { view: MenuEntry[] }) {
     setOpen(null);
     fn();
   };
-  const menu = (id: "view" | "window", label: string, entries: MenuEntry[]) => (
+  const menu = (id: MenuId, label: string, entries: MenuEntry[]) => (
     <div style={{ position: "relative" }}>
       <button
         style={{ ...menuBtn, background: open === id ? "#1f2937" : "transparent" }}
@@ -68,6 +70,7 @@ export function VirtualEndoMenuBar({ view }: { view: MenuEntry[] }) {
   return (
     <div style={bar}>
       {menu("view", t("viewer3d.menu.view"), view)}
+      {menu("path", t("virtualEndo.menu.path"), path)}
       {windowItems && menu("window", t("main.menu.window"), windowItems)}
     </div>
   );

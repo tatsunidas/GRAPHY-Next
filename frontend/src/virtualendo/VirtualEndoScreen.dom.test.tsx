@@ -18,7 +18,36 @@ import type { ResliceVolume } from "../viewer/reslice";
 const vol: ResliceVolume = { data: new Float32Array(20 * 16 * 10), dimensions: [20, 16, 10], spacing: [1, 1, 2], origin: [0, 0, 0], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
 const loadSpy = vi.fn();
 vi.mock("./loadVolume", () => ({ loadVirtualEndoVolume: (...a: unknown[]) => loadSpy(...a) }));
-const fakeView = { setRotateMode: vi.fn(), setAxesEnabled: vi.fn(), resize: vi.fn(), destroy: vi.fn(), snapOrientation: vi.fn() };
+const fakeView = { setRotateMode: vi.fn(), setAxesEnabled: vi.fn(), resize: vi.fn(), destroy: vi.fn(), snapOrientation: vi.fn(), getSceneParts: vi.fn(() => ({ renderer: {}, render: () => undefined })) };
+// 内視鏡のカメラの偽物: 経路（Centerline3D）の上の位置と接線だけを本物の計算で返す。描画はしない。
+interface FakeCtrl { arc: number; playing: boolean; fov: number; destroyed: boolean; length: number }
+const ctrls: FakeCtrl[] = [];
+vi.mock("../viewer/endoscopy", () => ({
+  createEndoController: (_deps: unknown, cl: { getTotalLength(): number; frameAt(a: number, m: string): { position: number[]; tangent: number[]; normal: number[] } }) => {
+    const me: FakeCtrl = { arc: 0, playing: false, fov: 60, destroyed: false, length: cl.getTotalLength() };
+    ctrls.push(me);
+    const subs = new Set<(s: unknown) => void>();
+    let look: number[] | null = null;
+    const state = () => ({ active: true, u: me.length > 0 ? me.arc / me.length : 0, playing: me.playing, fovDeg: me.fov, arrow: [0, 1] as [number, number], lengthMm: me.length });
+    const emit = () => subs.forEach((f) => f(state()));
+    return {
+      start: () => undefined,
+      stop: () => undefined,
+      setArcMm: (mm: number) => { me.arc = Math.min(me.length, Math.max(0, mm)); look = null; emit(); },
+      setLookDirection: (d: number[]) => { look = d; emit(); },
+      getPose: () => { const f = cl.frameAt(me.arc, "ROTATION_MINIMIZING"); return { position: f.position, forward: look ?? f.tangent, up: f.normal, fovDeg: me.fov, arcMm: me.arc, lengthMm: me.length }; },
+      setFovDeg: (f: number) => { me.fov = f; },
+      setSpeedPct: () => undefined,
+      jumpStart: () => { me.arc = 0; emit(); },
+      jumpEnd: () => { me.arc = me.length; emit(); },
+      togglePlay: () => { me.playing = !me.playing; emit(); },
+      resetLook: () => { look = null; emit(); },
+      getState: state,
+      onChange: (cb: (s: unknown) => void) => { subs.add(cb); return () => subs.delete(cb); },
+      destroy: () => { me.destroyed = true; },
+    };
+  },
+}));
 const createSpy = vi.fn(() => fakeView);
 vi.mock("../viewer/vtkVolumeView", () => ({
   vtkImageDataFromVolume: () => ({}),
@@ -31,6 +60,7 @@ import { VIRTUAL_ENDO_CTX_KEY } from "./virtualEndoCtx";
 
 const status = { mode: "standalone" } as AppStatus;
 const loaded = { volumeId: "v1", vol, series: { seriesInstanceUid: "1.2.3" }, title: "CHEST 1.0", scheme: "biped", wl: { center: 40, width: 400 }, tiltDeg: null };
+const ros: (() => void)[] = [];
 let mount: HTMLDivElement;
 let root: Root;
 const q = (id: string) => mount.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -50,9 +80,14 @@ beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("graphy.locale", "ja");
   loadSpy.mockReset();
+  ctrls.length = 0;
   createSpy.mockClear();
   Object.values(fakeView).forEach((f) => f.mockClear());
+  ros.length = 0;
   (globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
+    constructor(cb: () => void) {
+      ros.push(cb);
+    }
     observe() {}
     disconnect() {}
   };
@@ -187,6 +222,146 @@ describe("VirtualEndoScreen", () => {
       expect(q("ve-cross-axial-coronal")).toBeNull();
       pick("ve-menu-axes");
       expect(fakeView.setAxesEnabled).toHaveBeenLastCalledWith(false);
+    });
+
+    // 以下、経路。セルの大きさは jsdom では 0（全体表示は 1×1 px に縮む）なので、面の大きさを与えてから操作する。
+    const sizeCells = async () => {
+      for (const a of ["axial", "coronal", "sagittal"]) {
+        const el = q(`ve-mpr-${a}`)!;
+        Object.defineProperty(el, "clientWidth", { value: 400, configurable: true });
+        Object.defineProperty(el, "clientHeight", { value: 320, configurable: true });
+      }
+      ros.forEach((f) => act(() => f()));
+      await flush();
+    };
+    const dbl = (a: string, x: number, y: number) => act(() => void q(`ve-mpr-${a}`)!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })));
+    const pts = (a: string) => [...mount.querySelectorAll<SVGElement>(`[data-testid="ve-path-point-${a}"]`)].map((c) => ({ x: Number(c.dataset.x), y: Number(c.dataset.y), near: c.dataset.near }));
+    const count = () => Number(q("ve-path-count")!.dataset.n);
+
+    it("経路が空のときは案内を出す。断面のダブルクリックで点が足され、2 点で内視鏡が始まる（既定のまま）", async () => {
+      await sizeCells();
+      expect(text("ve-path-empty")).toContain("ダブルクリック");
+      expect(q("ve-endo-empty")).not.toBeNull();
+      expect(q("ve-endo-controls")).toBeNull();
+      dbl("axial", 100, 100);
+      expect(count()).toBe(1);
+      expect(ctrls).toHaveLength(0); // 1 点では始まらない
+      const p0 = pts("axial")[0];
+      expect(Math.hypot(p0.x - 100, p0.y - 100)).toBeLessThan(0.01); // 点は、ダブルクリックした位置
+      dbl("axial", 300, 200);
+      await flush();
+      expect(count()).toBe(2);
+      expect(ctrls).toHaveLength(1);
+      expect(q("ve-endo-pane")!.dataset.active).toBe("1");
+      expect(q("ve-endo-empty")).toBeNull();
+      expect(q("ve-endo-controls")).not.toBeNull();
+      expect(q("ve-endo-marker-axial")).not.toBeNull();
+      // 内視鏡の印は始点（1 つ目の点）にある
+      expect(Number(q("ve-endo-marker-axial")!.dataset.x)).toBeCloseTo(100, 1);
+      expect(Number(q("ve-endo-pane")!.dataset.length)).toBeGreaterThan(5);
+    });
+
+    it("単発のクリックでは点を足さない。点の上のダブルクリックでも足さない（負例）", async () => {
+      await sizeCells();
+      const ax = q("ve-mpr-axial")!;
+      act(() => void ax.dispatchEvent(ptr("pointerdown", 100, 100, 0)));
+      act(() => void ax.dispatchEvent(ptr("pointerup", 100, 100, 0)));
+      act(() => void ax.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 100, clientY: 100 })));
+      expect(count()).toBe(0);
+      dbl("axial", 100, 100);
+      dbl("axial", 102, 101);
+      expect(count()).toBe(1);
+    });
+
+    it("点の左ドラッグで点が動き（十字線は動かない）、1 回の操作として戻せる。右ダブルクリックで消える", async () => {
+      await sizeCells();
+      dbl("axial", 100, 100);
+      dbl("axial", 300, 200);
+      await flush();
+      const cross = text("ve-position");
+      const ax = q("ve-mpr-axial")!;
+      act(() => void ax.dispatchEvent(ptr("pointerdown", 300, 200, 0)));
+      act(() => void ax.dispatchEvent(ptr("pointermove", 320, 230, 0)));
+      act(() => void ax.dispatchEvent(ptr("pointermove", 340, 250, 0)));
+      act(() => void ax.dispatchEvent(ptr("pointerup", 340, 250, 0)));
+      await flush();
+      const moved = pts("axial")[1];
+      expect(Math.hypot(moved.x - 340, moved.y - 250)).toBeLessThan(0.01);
+      expect(text("ve-position")).toBe(cross);
+      act(() => q("ve-path-undo")!.click());
+      const back = pts("axial")[1];
+      expect(Math.hypot(back.x - 300, back.y - 200)).toBeLessThan(0.01); // ドラッグは 1 回で戻る
+      act(() => q("ve-path-redo")!.click());
+      // 単発の右クリックでは消えない
+      act(() => void ax.dispatchEvent(ptr("pointerdown", 340, 250, 2)));
+      act(() => void ax.dispatchEvent(ptr("pointerup", 340, 250, 2)));
+      expect(count()).toBe(2);
+      act(() => void ax.dispatchEvent(ptr("pointerdown", 340, 250, 2)));
+      await flush();
+      expect(count()).toBe(1);
+      expect(q("ve-endo-pane")!.dataset.active).toBe("0"); // 1 点に減ったので内視鏡は終わる
+      expect(ctrls[ctrls.length - 1].destroyed).toBe(true);
+    });
+
+    it("経路の線の上のダブルクリックは、その区間に点を挟む", async () => {
+      await sizeCells();
+      dbl("axial", 100, 100);
+      dbl("axial", 300, 100);
+      await flush();
+      dbl("axial", 200, 102);
+      await flush();
+      expect(count()).toBe(3);
+      const xs = pts("axial").map((p) => Math.round(p.x));
+      expect(xs).toEqual([100, 200, 300]); // 末尾ではなく、間に入る
+    });
+
+    it("操作バー: 終点へ・始点へ・スライダーで位置が変わり、断面が追従する。追従を切ると十字線は動かない", async () => {
+      await sizeCells();
+      dbl("axial", 100, 100);
+      dbl("axial", 300, 200);
+      await flush();
+      const len = Number(q("ve-endo-pane")!.dataset.length);
+      act(() => q("ve-endo-last")!.click());
+      expect(Number(q("ve-endo-pane")!.dataset.arc)).toBeCloseTo(len, 1);
+      expect(Number(q("ve-endo-marker-axial")!.dataset.x)).toBeCloseTo(300, 0);
+      // 追従: 十字線が内視鏡の位置（2 つ目の点）にある
+      expect(Number(q("ve-mpr-axial")!.dataset.crossX)).toBeCloseTo(300, 0);
+      act(() => q("ve-follow-check")!.click());
+      act(() => q("ve-endo-first")!.click());
+      expect(Number(q("ve-endo-marker-axial")!.dataset.x)).toBeCloseTo(100, 0);
+      expect(Number(q("ve-mpr-axial")!.dataset.crossX)).toBeCloseTo(300, 0); // 追従オフ
+      act(() => q("ve-endo-play")!.click());
+      expect(q("ve-endo-pane")!.dataset.playing).toBe("1");
+    });
+
+    it("点の一覧: 行を選ぶと 3 面がその点へ移り、✕ で消える。反転・クリア", async () => {
+      await sizeCells();
+      dbl("axial", 100, 100);
+      dbl("axial", 300, 200);
+      dbl("axial", 200, 300);
+      await flush();
+      act(() => q("ve-path-row-0")!.click());
+      expect(q("ve-path-row-0")!.getAttribute("aria-selected")).toBe("true");
+      expect(Number(q("ve-mpr-axial")!.dataset.crossX)).toBeCloseTo(100, 0);
+      act(() => q("ve-path-reverse")!.click());
+      expect(Math.round(pts("axial")[0].x)).toBe(200);
+      act(() => q("ve-path-del-0")!.click());
+      expect(count()).toBe(2);
+      act(() => q("ve-path-clear")!.click());
+      expect(count()).toBe(0);
+      act(() => q("ve-path-undo")!.click());
+      expect(count()).toBe(2);
+    });
+
+    it("キー: Delete で選択中の点を消し、Ctrl+Z で戻る", async () => {
+      await sizeCells();
+      dbl("axial", 100, 100);
+      dbl("axial", 300, 200);
+      await flush();
+      act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true })));
+      expect(count()).toBe(1); // 最後に足した点が選択中
+      act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true })));
+      expect(count()).toBe(2);
     });
 
     it("十字線: 軸位では、冠状の面が横線・矢状の面が縦線", () => {

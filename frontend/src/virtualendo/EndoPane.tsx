@@ -4,11 +4,15 @@
  */
 /**
  * 仮想内視鏡ウィンドウの内視鏡パネル。このウィンドウ専用の 3D 表示（`createVtkVolumeView`）を 1 つ持つ。
- * ヘッダのボタンかダブルクリックで、パネルを最大化・元に戻す。
+ * 経路の点が 2 つ以上あると、経路の上に内視鏡のカメラ（`createEndoController`）を置く。左ドラッグ＝見回し、ホイール＝前進・後退。
+ * 経路が変わるとカメラを作り直し、位置（始点からの mm）は保つ。ヘッダのボタンかダブルクリックで、パネルを最大化・元に戻す。
  */
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
+import { Centerline3D } from "../viewer/centerline";
+import { createEndoController, type EndoController, type EndoState } from "../viewer/endoscopy";
 import type { OrientationScheme } from "../viewer/orientationScheme";
+import type { Vec3 } from "../viewer/reslice";
 import { createVtkVolumeView, isWebGLContextUnavailable, vtkImageDataFromVolume, type VtkVolumeView } from "../viewer/vtkVolumeView";
 import type { Wl } from "./MprPane";
 
@@ -19,52 +23,111 @@ export interface EndoPaneProps {
   axes: boolean;
   maximized: boolean;
   onToggleMaximize: () => void;
-  /** 3D 表示ができた・消えたときに呼ぶ（経路の表示や内視鏡のカメラが使う）。 */
+  /** 経路の制御点（患者座標）。2 点以上で内視鏡のカメラを置く。 */
+  points: Vec3[];
+  fovDeg: number;
+  speedPct: number;
+  /** 内視鏡のカメラができた・消えたときに呼ぶ。 */
+  onController: (c: EndoController | null) => void;
+  /** 3D 表示ができた・消えたときに呼ぶ。 */
   onView?: (view: VtkVolumeView | null) => void;
 }
 
-export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximize, onView }: EndoPaneProps) {
+export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximize, points, fovDeg, speedPct, onController, onView }: EndoPaneProps) {
   const { t } = useI18n();
   const hostRef = useRef<HTMLDivElement>(null);
-  const viewRef = useRef<VtkVolumeView | null>(null);
-  const latest = useRef({ wl, axes, onView });
-  latest.current = { wl, axes, onView };
+  const [view, setView] = useState<VtkVolumeView | null>(null);
+  const [ctrl, setCtrl] = useState<EndoController | null>(null);
+  const [state, setState] = useState<EndoState | null>(null);
+  const arcRef = useRef(0);
+  const latest = useRef({ wl, axes, onView, onController, fovDeg, speedPct });
+  latest.current = { wl, axes, onView, onController, fovDeg, speedPct };
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     setError(null);
-    let view: VtkVolumeView | null = null;
+    let v: VtkVolumeView | null = null;
     let observer: ResizeObserver | null = null;
     try {
       const imageData = vtkImageDataFromVolume(volumeId);
       if (!imageData) throw new Error("no image data");
-      view = createVtkVolumeView(host, imageData, { mode: "VR", center: latest.current.wl.center, width: latest.current.wl.width, scheme });
-      view.setRotateMode("camera");
-      view.setAxesEnabled(latest.current.axes);
-      viewRef.current = view;
-      observer = new ResizeObserver(() => viewRef.current?.resize());
+      v = createVtkVolumeView(host, imageData, { mode: "VR", center: latest.current.wl.center, width: latest.current.wl.width, scheme });
+      v.setRotateMode("camera");
+      v.setAxesEnabled(latest.current.axes);
+      const made = v;
+      observer = new ResizeObserver(() => made.resize());
       observer.observe(host);
-      latest.current.onView?.(view);
+      setView(v);
+      latest.current.onView?.(v);
     } catch (e) {
       setError(t(isWebGLContextUnavailable(e) ? "virtualEndo.endo.webglError" : "virtualEndo.endo.error"));
     }
     return () => {
       latest.current.onView?.(null);
       observer?.disconnect();
-      viewRef.current = null;
-      view?.destroy();
+      setView(null);
+      v?.destroy();
       host.replaceChildren();
     };
   }, [volumeId, scheme, t]);
 
   useEffect(() => {
-    viewRef.current?.setAxesEnabled(axes);
-  }, [axes]);
+    view?.setAxesEnabled(axes);
+  }, [view, axes]);
 
+  // 経路 → 内視鏡のカメラ。点列の中身が変わったときだけ作り直す。
+  const pointsKey = points.map((p) => p.join(",")).join(";");
+  useEffect(() => {
+    if (!view || points.length < 2) return;
+    const cl = new Centerline3D();
+    for (const p of points) cl.addControlPoint([p[0], p[1], p[2]]);
+    if (!(cl.getTotalLength() > 0)) return;
+    const parts = view.getSceneParts();
+    const c = createEndoController({ renderer: parts.renderer, render: parts.render }, cl);
+    c.start();
+    c.setFovDeg(latest.current.fovDeg);
+    c.setSpeedPct(latest.current.speedPct);
+    c.setArcMm(Math.min(arcRef.current, cl.getTotalLength()));
+    const off = c.onChange((s) => {
+      arcRef.current = s.u * s.lengthMm;
+      setState(s);
+    });
+    setState(c.getState());
+    setCtrl(c);
+    latest.current.onController(c);
+    return () => {
+      off();
+      latest.current.onController(null);
+      setCtrl(null);
+      setState(null);
+      try {
+        c.destroy();
+      } catch {
+        /* 3D 表示が先に消えている */
+      }
+      // 経路が無くなったら、全体が見える向きへ戻す
+      try {
+        view.snapOrientation("COR");
+      } catch {
+        /* 3D 表示が先に消えている */
+      }
+    };
+    // points は pointsKey で見る
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, pointsKey]);
+
+  useEffect(() => {
+    ctrl?.setFovDeg(fovDeg);
+  }, [ctrl, fovDeg]);
+  useEffect(() => {
+    ctrl?.setSpeedPct(speedPct);
+  }, [ctrl, speedPct]);
+
+  const arcMm = state ? state.u * state.lengthMm : 0;
   return (
-    <div style={pane} data-testid="ve-endo-pane" data-maximized={maximized ? "1" : "0"}>
+    <div style={pane} data-testid="ve-endo-pane" data-maximized={maximized ? "1" : "0"} data-active={ctrl ? "1" : "0"} data-arc={arcMm.toFixed(2)} data-length={(state?.lengthMm ?? 0).toFixed(2)} data-playing={state?.playing ? "1" : "0"}>
       <div style={header} onDoubleClick={onToggleMaximize} data-testid="ve-endo-header">
         <span style={title}>{t("virtualEndo.endo.title")}</span>
         <button
@@ -81,13 +144,68 @@ export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximi
       </div>
       <div style={body}>
         <div ref={hostRef} style={host3d} data-testid="ve-endo-view" onContextMenu={(e) => e.preventDefault()} />
+        {state && ctrl && <SuperiorArrow arrow={state.arrow} label={t("endo.superior")} />}
+        {!error && !ctrl && (
+          <div style={emptyHint} data-testid="ve-endo-empty">
+            {t("virtualEndo.endo.empty")}
+          </div>
+        )}
         {error && (
           <div style={errorBox} data-testid="ve-endo-error">
             {error}
           </div>
         )}
       </div>
+      {ctrl && state && (
+        <div style={controls} data-testid="ve-endo-controls">
+          <button style={ctlBtn} onClick={() => ctrl.jumpStart()} title={t("virtualEndo.ctl.start")} aria-label={t("virtualEndo.ctl.start")} data-testid="ve-endo-first">
+            ⏮
+          </button>
+          <button style={ctlBtn} onClick={() => ctrl.togglePlay()} title={t(state.playing ? "virtualEndo.ctl.pause" : "virtualEndo.ctl.play")} aria-label={t(state.playing ? "virtualEndo.ctl.pause" : "virtualEndo.ctl.play")} data-testid="ve-endo-play">
+            {state.playing ? "⏸" : "▶"}
+          </button>
+          <button style={ctlBtn} onClick={() => ctrl.jumpEnd()} title={t("virtualEndo.ctl.end")} aria-label={t("virtualEndo.ctl.end")} data-testid="ve-endo-last">
+            ⏭
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={1000}
+            value={Math.round(state.u * 1000)}
+            onChange={(e) => ctrl.setArcMm((Number(e.target.value) / 1000) * state.lengthMm)}
+            style={{ flex: 1, minWidth: 60 }}
+            aria-label={t("virtualEndo.ctl.position")}
+            data-testid="ve-endo-slider"
+          />
+          <span style={readout} data-testid="ve-endo-arc">
+            {arcMm.toFixed(1)} / {state.lengthMm.toFixed(1)} mm
+          </span>
+          <button style={ctlBtn} onClick={() => ctrl.resetLook()} title={t("virtualEndo.ctl.resetLook")} data-testid="ve-endo-reset-look">
+            {t("virtualEndo.ctl.resetLook")}
+          </button>
+        </div>
+      )}
     </div>
+  );
+}
+
+/** 画面の中で、患者の頭側がどちらか。 */
+function SuperiorArrow({ arrow, label }: { arrow: [number, number]; label: string }) {
+  const len = Math.hypot(arrow[0], arrow[1]) || 1;
+  const dx = (arrow[0] / len) * 20;
+  const dy = -(arrow[1] / len) * 20;
+  const c = 28;
+  const ang = Math.atan2(dy, dx);
+  const wing = (a: number) => `${c + dx + Math.cos(a) * 7},${c + dy + Math.sin(a) * 7}`;
+  return (
+    <svg width={56} height={66} style={superior} data-testid="ve-endo-superior" data-dx={dx.toFixed(2)} data-dy={dy.toFixed(2)}>
+      <circle cx={c} cy={c} r={25} fill="rgba(0,0,0,0.35)" stroke="#2c343b" />
+      <line x1={c} y1={c} x2={c + dx} y2={c + dy} stroke="#39d353" strokeWidth={2.5} />
+      <polyline points={`${wing(ang + Math.PI - 0.5)} ${c + dx},${c + dy} ${wing(ang + Math.PI + 0.5)}`} fill="none" stroke="#39d353" strokeWidth={2.5} />
+      <text x={c} y={63} fill="#9aa6b2" fontSize={10} textAnchor="middle">
+        {label}
+      </text>
+    </svg>
   );
 }
 
@@ -98,3 +216,8 @@ const maxBtn: React.CSSProperties = { background: "transparent", border: "1px so
 const body: React.CSSProperties = { position: "relative", flex: 1, minHeight: 0 };
 const host3d: React.CSSProperties = { position: "absolute", inset: 0, touchAction: "none" };
 const errorBox: React.CSSProperties = { position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, color: "#f0b4b4", fontSize: 13, textAlign: "center", background: "rgba(0,0,0,0.7)" };
+const emptyHint: React.CSSProperties = { position: "absolute", left: 0, right: 0, bottom: 10, textAlign: "center", fontSize: 12, color: "#cfd6dd", pointerEvents: "none", textShadow: "0 0 4px #000", padding: "0 12px" };
+const superior: React.CSSProperties = { position: "absolute", left: 8, bottom: 8, pointerEvents: "none" };
+const controls: React.CSSProperties = { display: "flex", alignItems: "center", gap: 6, padding: "4px 6px", background: "#12161a", borderTop: "1px solid #23292f" };
+const ctlBtn: React.CSSProperties = { background: "#1c2228", color: "#e6eaee", border: "1px solid #3a444e", borderRadius: 4, padding: "2px 8px", cursor: "pointer", fontSize: 12 };
+const readout: React.CSSProperties = { fontSize: 11, color: "#aab4be", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" };
