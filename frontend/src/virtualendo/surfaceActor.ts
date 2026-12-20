@@ -14,6 +14,8 @@ type Any = any;
 export interface SurfaceActor {
   actor: Any;
   setColor: (hex: string) => void;
+  /** 不透明度（0〜1）。1 未満で、向こうの面が透ける。 */
+  setOpacity: (opacity: number) => void;
 }
 /** 壁の色を選んでいないときの面の色（明るいグレー）。 */
 export const SURFACE_GRAY = "#d9d9d9";
@@ -47,5 +49,5 @@ export function makeSurfaceActor(surface: SurfaceArrays, hex: string): SurfaceAc
   prop.setSpecularPower(8);
   const setColor = (h: string) => prop.setColor(parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255);
   setColor(hex);
-  return { actor, setColor };
+  return { actor, setColor, setOpacity: (o: number) => prop.setOpacity(Math.min(1, Math.max(0, o))) };
 }

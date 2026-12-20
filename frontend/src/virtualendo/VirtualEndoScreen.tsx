@@ -81,6 +81,17 @@ const readWall = (): string | null => {
   }
 };
 
+const SURFACE_OPACITY_KEY = "graphy-virtualendo-surface-opacity";
+/** 表面の不透明度（%）。10〜100。 */
+const readSurfaceOpacity = (): number => {
+  try {
+    const v = Number(localStorage.getItem(SURFACE_OPACITY_KEY));
+    return Number.isFinite(v) && v >= 10 && v <= 100 ? v : 100;
+  } catch {
+    return 100;
+  }
+};
+
 export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
   const { t } = useI18n();
   const mode = status?.mode === "standalone" ? "standalone" : "web";
@@ -105,6 +116,15 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
     try {
       if (hex) localStorage.setItem(WALL_KEY, hex);
       else localStorage.removeItem(WALL_KEY);
+    } catch {
+      /* 保存できなくても、この窓の間は効く */
+    }
+  }, []);
+  const [surfacePct, setSurfacePctState] = useState<number>(readSurfaceOpacity);
+  const setSurfacePct = useCallback((pct: number) => {
+    setSurfacePctState(pct);
+    try {
+      localStorage.setItem(SURFACE_OPACITY_KEY, String(pct));
     } catch {
       /* 保存できなくても、この窓の間は効く */
     }
@@ -416,7 +436,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
                 </div>
               ))}
               <div style={maximized ? { ...slot, gridColumn: "1 / 3", gridRow: "1 / 3" } : slot}>
-                <EndoPane volumeId={loaded.volumeId} scheme={loaded.scheme} wl={wl} axes={axes} maximized={maximized} onToggleMaximize={toggleMaximize} onView={onView} points={path.points} pathId={path.id} wallColor={wallColor} display={display} vol={loaded.vol} lumen={lumen} range={range} fovDeg={fovDeg} speedPct={speedPct} onController={setCtrl} />
+                <EndoPane volumeId={loaded.volumeId} scheme={loaded.scheme} wl={wl} axes={axes} maximized={maximized} onToggleMaximize={toggleMaximize} onView={onView} points={path.points} pathId={path.id} wallColor={wallColor} display={display} surfaceOpacity={surfacePct / 100} vol={loaded.vol} lumen={lumen} range={range} fovDeg={fovDeg} speedPct={speedPct} onController={setCtrl} />
               </div>
             </div>
           )}
@@ -466,8 +486,18 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
                 <option value="surface">{t("virtualEndo.display.surface")}</option>
               </select>
             </div>
+            {display === "surface" && (
+              <label style={field} title={t("virtualEndo.surfaceOpacity.hint")}>
+                <span style={caption}>
+                  {t("virtualEndo.surfaceOpacity")} {surfacePct}%
+                </span>
+                <input type="range" min={10} max={100} step={5} value={surfacePct} onChange={(e) => setSurfacePct(Number(e.target.value))} data-testid="ve-surface-opacity" />
+              </label>
+            )}
             <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-              <span style={caption}>{t("virtualEndo.wall.title")}</span>
+              <span style={caption} title={t("virtualEndo.wall.hint")}>
+                {t("virtualEndo.wall.title")}
+              </span>
               <select
                 style={{ ...input, flex: 1, minWidth: 0 }}
                 value={wallColor === null ? "gray" : (WALL_COLORS.find((c) => c.hex === wallColor)?.key ?? "custom")}
