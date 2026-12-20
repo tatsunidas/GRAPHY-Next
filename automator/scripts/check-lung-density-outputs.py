@@ -105,7 +105,7 @@ if srs:
     check("Perc15 -850 HU" in text, "SR の所見文に Perc15")
     check("not for diagnosis" in text, "SR に研究用の注記")
     check("上葉に低吸収域（検査用の入力）" in text, "SR に読影者の所見")
-    check(any(g == "level middle" for g, _, _ in values), "SR に 3 断面の値")
+    check(not any(g.startswith("level ") for g, _, _ in values), "SR に 3 断面の値は無い（廃止）")
     names = [str(i.PersonName) for i in walk(srs[0]) if i.ValueType == "PNAME"]
     names += [str(o.get("VerifyingObserverName", "")) for o in srs[0].get("VerifyingObserverSequence", [])]
     check("検査担当" in "".join(names) + text, "SR に作成者")

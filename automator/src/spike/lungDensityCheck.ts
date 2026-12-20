@@ -222,7 +222,7 @@ async function main(): Promise<void> {
     }
     await viewer.screenshot({ path: path.join(OUT_DIR, "1-results.png") });
 
-    console.log("\n[1b] 画面: 患者情報のバー・4 つの表示モード・MIP（真値の位置で色を突き合わせる）");
+    console.log("\n[1b] 画面: 患者情報のバー・MPR・3D・4 つの表示モード（真値の位置で色を突き合わせる）");
     const bar = (await viewer.getByTestId("ld-patient").textContent()) ?? "";
     check(
       /Phantom LungDensity \/ 肺 模型/.test(bar) && bar.includes("LUNGPHANTOM01") && bar.includes("1961-02-03") && bar.includes("その他") && bar.includes("2026-11-01"),
@@ -246,14 +246,22 @@ async function main(): Promise<void> {
     const pixel = (id: string, x: number, y: number) =>
       viewer.getByTestId(id).evaluate((c, [px, py]) => Array.from((c as HTMLCanvasElement).getContext("2d")!.getImageData(px!, py!, 1, 1).data).slice(0, 3), [x, y]);
     const near = (got: number[], want: number[], tol = 2) => got.length === 3 && got.every((v, i) => Math.abs(v - want[i]!) <= tol);
-    const ids = ["ld-ax", "ld-mip-cor", "ld-mip-sag-r", "ld-mip-sag-l"];
-    // 初期の Ax（気管分岐部）には低吸収域が無く、原画と同じ画像になる。右肺の −980 HU の直方体の中（k=50 → 51 枚目）へ送ってから比べる
+    const ids = ["ld-ax", "ld-cor", "ld-sag"];
+    check((await viewer.getByTestId("ld-mpr").locator("canvas").count()) === 4 && (await viewer.getByTestId("ld-vr").count()) === 1, "2×2（Ax・Cor・Sag・VR）が並ぶ");
+    check((await viewer.getByTestId("ld-mip-cor").count()) === 0 && (await viewer.getByTestId("ld-levels").count()) === 0, "MIP と 3 断面は画面に無い");
+    // 位置を決める: Ax を 51 枚目（k=50）へ送り、Ax の画像を (i=40, j=60) でクリックする。3 面は同じ位置を通る
     await viewer.getByTestId("ld-ax-slice").evaluate((e) => {
       const input = e as HTMLInputElement;
       input.value = "51";
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     check(((await viewer.getByTestId("ld-ax-label").textContent()) ?? "").startsWith("51 /"), "Ax のスライダーを 51 枚目へ");
+    const clickAt = async (id: string, x: number, y: number) => {
+      const box = (await viewer.getByTestId(id).boundingBox())!;
+      const size = await canvas(id);
+      await viewer.getByTestId(id).click({ position: { x: ((x + 0.5) * box.width) / size.w, y: ((y + 0.5) * box.height) / size.hh } });
+    };
+    await clickAt("ld-ax", 40, 60);
     const byMode: Record<string, { h: number; lit: number }[]> = {};
     for (const m of ["plain", "laa", "fusion", "gas"]) {
       await viewer.getByTestId(`ld-view-mode-${m}`).click();
@@ -265,36 +273,106 @@ async function main(): Promise<void> {
       const hashes = modes.map((m) => byMode[m]![n]!.h);
       check(new Set(hashes).size === 4, `${id}: 4 つの表示モードで画像が互いに違う`, hashes);
     }
-    check(byMode.fusion!.slice(1).every((c) => c.lit > 500), "MIP 3 枚に肺が描かれている", byMode.fusion!.map((c) => c.lit));
-    const cor = await canvas("ld-mip-cor");
-    check(cor.w === 160 && cor.hh === 120, "Cor MIP は 列×スライス（160×120）", cor);
-    // 合成ファントムの直方体（k = スライス、i = 列、j = 前後）の位置と値から、期待する色を計算する。
-    // 右肺の r980（k 40–59, j 54–73, i 30–43）、左肺の l980（k 50–59, j 54–63, i 115–124）。頭が上なので行 = 119 − k
-    const amber = [255, 190, 0];
+    check(byMode.fusion!.slice(1).every((c) => c.lit > 500), "Cor・Sag に肺が描かれている", byMode.fusion!.map((c) => c.lit));
+    const cor = await canvas("ld-cor");
+    const sag = await canvas("ld-sag");
+    check(cor.w === 160 && cor.hh === 120, "Cor は 列×スライス（160×120）", cor);
+    check(sag.hh === 120, "Sag の高さはスライス数（120）", sag);
+    // 領域の中の「黄の画素」を数える（十字線・肺野の境界の点線が 1 行・1 列だけ通っても結果が変わらない）
+    const countAmber = (id: string, x0: number, y0: number, x1: number, y1: number) =>
+      viewer.getByTestId(id).evaluate((c, [a0, b0, a1, b1]) => {
+        const d = (c as HTMLCanvasElement).getContext("2d")!.getImageData(a0!, b0!, a1! - a0! + 1, b1! - b0! + 1).data;
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i] === 255 && d[i + 1] === 190 && d[i + 2] === 0) n++;
+        return n;
+      }, [x0, y0, x1, y1]);
+    // 合成ファントムの直方体（k = スライス、i = 列、j = 前後）。右肺の r980（k 40–59, j 54–73, i 30–43）、左肺の l980（k 50–59, j 54–63, i 115–124）。
+    // 頭が上なので Cor・Sag の行 = 119 − k。位置は (i=40, j=60, k=50)
     await viewer.getByTestId("ld-view-mode-laa").click();
-    check(near(await pixel("ld-mip-cor", 37, 74), amber, 0), "Cor MIP（低吸収域）: 右肺の −980 HU の直方体が、患者の右（画像の左）・k=45 の行（頭が上）で黄", await pixel("ld-mip-cor", 37, 74));
-    check(near(await pixel("ld-mip-cor", 120, 64), amber, 0), "Cor MIP（低吸収域）: 左肺の直方体が、患者の左（画像の右）で黄", await pixel("ld-mip-cor", 120, 64));
-    check(!near(await pixel("ld-mip-cor", 37, 50), amber, 0) && !near(await pixel("ld-mip-cor", 120, 99), amber, 0), "上下を取り違えていない（反対側の行は黄でない）");
-    check(near(await pixel("ld-mip-cor", 5, 5), [0, 0, 0], 0), "肺の外は黒");
-    // Ax は k=50（51 枚目）なので、MIP の上の水色の線は行 119 − 50 = 69（肺の外の列にも引かれる）
-    check(near(await pixel("ld-mip-cor", 5, 69), [80, 220, 255], 0) && near(await pixel("ld-mip-cor", 5, 70), [0, 0, 0], 0) && near(await pixel("ld-mip-sag-r", 5, 69), [80, 220, 255], 0), "MIP の水色の線が Ax の高さ（行 69）にある");
-    check(near(await pixel("ld-mip-sag-r", 63, 74), amber, 0) && near(await pixel("ld-mip-sag-l", 58, 64), amber, 0), "Sag MIP（右肺・左肺）: 各側の直方体が、前後 j の位置で黄");
-    // 右肺の直方体は j 54–73、左肺は j 54–63。j=70・k=45 は右肺の直方体だけが覆う
-    check(near(await pixel("ld-mip-sag-r", 70, 74), amber, 0) && !near(await pixel("ld-mip-sag-l", 70, 74), amber, 0), "右肺の直方体は右肺の Sag にだけ写り、左肺の Sag には写らない");
-    // 密度フュージョン: 灰の下地（最大 −850 HU → 85）と −980 HU の色を透明度 60 % で混ぜた値
+    const rightCor = await countAmber("ld-cor", 31, 62, 38, 78);
+    const leftCor = await countAmber("ld-cor", 116, 56, 123, 66);
+    const flippedLR = await countAmber("ld-cor", 31, 20, 38, 36);
+    check(rightCor > 80, `Cor（低吸収域）: 右肺の −980 HU の直方体が、患者の右（画像の左）・k=41〜57 の行（頭が上）で黄（${rightCor} 画素）`);
+    check(leftCor > 40, `Cor（低吸収域）: 左肺の直方体が、患者の左（画像の右）で黄（${leftCor} 画素）`);
+    check(flippedLR === 0 && (await countAmber("ld-cor", 31, 100, 38, 116)) === 0 && (await countAmber("ld-cor", 116, 20, 123, 36)) === 0, "上下・左右を取り違えていない（反対側は黄でない）");
+    const sagRight = await countAmber("ld-sag", 62, 62, 72, 78);
+    check(sagRight > 80, `Sag（i=40）: 右肺の直方体が、前後 j=54〜73 の位置（左が前）で黄（${sagRight} 画素）`);
+    check((await countAmber("ld-sag", 0, 0, 40, 40)) === 0, "Sag: 直方体の外は黄でない");
+    // 3 面の十字線の位置: 水色の線が Ax の高さ（Cor・Sag の行 69）と Ax で選んだ i・j の列にある
+    const cyan = (id: string, x: number, y: number) => pixel(id, x, y);
+    check(near(await cyan("ld-cor", 5, 69), [80, 220, 255], 0) && near(await cyan("ld-sag", 5, 69), [80, 220, 255], 0), "Cor・Sag の水色の線が Ax の高さ（行 69）にある");
+    check(near(await cyan("ld-cor", 40, 3), [80, 220, 255], 0) && near(await cyan("ld-sag", 60, 3), [80, 220, 255], 0), "Cor の i=40・Sag の j=60 の列に水色の線がある");
+    // 密度フュージョンは黄緑（B が小さい）、Gas Fraction は白〜青（B が大きい）。同じ直方体の中の平均で比べる
+    const meanRgb = (id: string, x0: number, y0: number, x1: number, y1: number) =>
+      viewer.getByTestId(id).evaluate((c, [a0, b0, a1, b1]) => {
+        const d = (c as HTMLCanvasElement).getContext("2d")!.getImageData(a0!, b0!, a1! - a0! + 1, b1! - b0! + 1).data;
+        const m = [0, 0, 0];
+        for (let i = 0; i < d.length; i += 4) for (let q = 0; q < 3; q++) m[q]! += d[i + q]!;
+        return m.map((v) => v / (d.length / 4));
+      }, [x0, y0, x1, y1]);
     await viewer.getByTestId("ld-view-mode-fusion").click();
-    const f = 20 / 70; // (−980 − (−1000)) / 70
-    const fus = [253 + (93 - 253) * f, 231 + (200 - 231) * f, 37 + (99 - 37) * f].map((c) => 0.4 * 85 + 0.6 * c);
-    check(near(await pixel("ld-mip-cor", 37, 74), fus), `密度フュージョン: 期待 ${fus.map(Math.round)}`, await pixel("ld-mip-cor", 37, 74));
-    // Gas Fraction: −980 HU → 0.98。0.9〜1.0 の間（(158,202,225)→(247,251,255)）
+    const fusion = await meanRgb("ld-cor", 31, 62, 38, 78);
     await viewer.getByTestId("ld-view-mode-gas").click();
-    const g = (0.98 - 0.9) / 0.1;
-    const gas = [158 + (247 - 158) * g, 202 + (251 - 202) * g, 225 + (255 - 225) * g].map((c) => 0.4 * 85 + 0.6 * c);
-    check(near(await pixel("ld-mip-cor", 37, 74), gas), `Gas Fraction: 期待 ${gas.map(Math.round)}`, await pixel("ld-mip-cor", 37, 74));
+    const gasMean = await meanRgb("ld-cor", 31, 62, 38, 78);
+    check(fusion[0]! > fusion[2]! + 30 && fusion[1]! > fusion[2]! + 30, `密度フュージョン: 直方体は黄緑（B が小さい）`, fusion);
+    check(gasMean[2]! > gasMean[0]! && gasMean[2]! > fusion[2]!, `Gas Fraction: 直方体は白〜青（B が大きい）`, gasMean);
     check(((await viewer.getByTestId("ld-legend").textContent()) ?? "").includes("0.70"), "Gas Fraction の凡例（1.00〜0.70、単位なし）");
+    const outside = await pixel("ld-cor", 5, 5);
+    check(outside[0] === outside[1] && outside[1] === outside[2], "肺の外は色が付かない（灰色の濃淡のまま）", outside);
     await viewer.screenshot({ path: path.join(OUT_DIR, "1b-gas.png") });
     await viewer.getByTestId("ld-view-mode-fusion").click();
     await viewer.screenshot({ path: path.join(OUT_DIR, "1b-fusion.png") });
+
+    console.log("\n[1c] 3D（自前の描画）と CT 値の分布");
+    const vrYellow = (id: string) =>
+      viewer.getByTestId(id).evaluate((c) => {
+        const cv = c as HTMLCanvasElement;
+        const d = cv.getContext("2d")!.getImageData(0, 0, cv.width, cv.height).data;
+        let n = 0;
+        let sx = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i]! > 120 && d[i]! > d[i + 2]! + 50 && d[i + 1]! > 50) (n++, (sx += (i / 4) % cv.width));
+        return { n, cx: n ? sx / n : NaN, w: cv.width };
+      });
+    await viewer.getByTestId("ld-vr-view-front").click();
+    await sleep(800);
+    const front = await vrYellow("ld-vr");
+    await viewer.getByTestId("ld-vr-view-back").click();
+    await sleep(800);
+    const back = await vrYellow("ld-vr");
+    check(front.n > 200 && back.n > 200, "3D に低吸収域（黄）が出る", [front.n, back.n]);
+    check(front.cx < front.w / 2 && back.cx > back.w / 2, "右肺の大きい直方体: 前から見ると画面の左、後ろからは右", [front.cx, back.cx, front.w]);
+    const vrHash = async () => (await canvas("ld-vr")).h;
+    await viewer.getByTestId("ld-vr-view-top").click();
+    await sleep(800);
+    const topH = await vrHash();
+    await viewer.getByTestId("ld-vr-view-front").click();
+    await sleep(800);
+    check(topH !== (await vrHash()), "向きのボタンで 3D の画像が変わる");
+    const shellBox = viewer.getByTestId("ld-vr-shell");
+    await shellBox.uncheck();
+    await sleep(800);
+    const bare = await vrYellow("ld-vr");
+    check(bare.n > 200, "肺の殻を消しても低吸収域は残る", bare.n);
+    await shellBox.check();
+    await sleep(500);
+    await viewer.getByTestId("ld-vr").screenshot({ path: path.join(OUT_DIR, "1c-vr.png") });
+    check((await viewer.locator('[data-testid^="ld-vr-preset"]').count()) === 0, "本体の 3D 表示のプリセット欄は無い（自前の描画）");
+    // 分布: 3 本・チェックで切り替え・幅は表と同じ
+    await sleep(600); // ResizeObserver の描き直しを待つ
+    const histFull = await canvas("ld-histogram");
+    const histBefore = histFull.h;
+    const widths = await viewer.evaluate(() => [document.querySelector('[data-testid="ld-histogram"]')!.getBoundingClientRect().width, document.querySelector('[data-testid="ld-results"]')!.getBoundingClientRect().width]);
+    check(Math.abs(widths[0]! - widths[1]!) <= 2, "分布の幅が表と同じ", widths);
+    for (const id of ["right", "left", "all"]) {
+      await viewer.getByTestId(`ld-hist-${id}`).uncheck();
+      check((await canvas("ld-histogram")).h !== histBefore, `ld-hist-${id} を外すと描画が変わる`);
+    }
+    await viewer.getByTestId("ld-hist-all").check();
+    await viewer.getByTestId("ld-hist-right").check();
+    await viewer.getByTestId("ld-hist-left").check();
+    // 戻した描画は元と画素単位で同じとは限らない（文字の位置が 1 px 動くことがある）ので、大きさと点灯画素数で見る
+    const histBack = await canvas("ld-histogram");
+    check(histBack.w === histFull.w && histBack.lit === histFull.lit, "3 本を戻すと元の描画に戻る（大きさと点灯画素数）", [histFull, histBack]);
 
     await viewer.getByTestId("ld-operator").selectOption("<=");
     await viewer.getByTestId("ld-recompute").click();
@@ -334,38 +412,42 @@ async function main(): Promise<void> {
     res = await read();
     check(res.get("全肺")?.laa === one(truth.laaPercent["<"]) && res.get("右肺")?.volume === Math.round(truth.volumeMl.right), "往復しても値が同じ", [res.get("全肺"), res.get("右肺")]);
 
-    console.log("\n[3] 3 断面（LAA% は自動。視覚スコアは廃止）");
-    await viewer.getByTestId("ld-set-upper").click();
-    await settled(viewer);
-    await viewer.waitForFunction(() => document.querySelectorAll('[data-testid="ld-levels"] tr').length >= 3, undefined, { timeout: 20_000 });
-    const levels = await tableRows(viewer, "ld-levels");
-    check(levels.length === 3, "上と中の 2 断面の行", levels);
-    check(await viewer.getByTestId("ld-score-total").count() === 0 && !/視覚スコア/.test((await viewer.locator("body").textContent()) ?? ""), "視覚スコアの欄が画面に無い");
-    // 画面の Ax で選んだスライスを下の断面にする。表の「画像番号」が Ax のスライダーの値と一致する
+    console.log("\n[3] 肺野（既定は両肺の高さの 3 等分。中の上端・下端を手で指定できる）");
+    await viewer.getByTestId("ld-tab-results").click();
+    const zonesText = async () => (await viewer.getByTestId("ld-zones").textContent()) ?? "";
+    const zoneRows = async () => (await tableRows(viewer, "ld-results")).filter((r) => /(上|中|下)肺野$/.test(r[0] ?? ""));
+    check(/3 等分（既定）/.test(await zonesText()), "既定は 3 等分", await zonesText());
+    check(await viewer.getByTestId("ld-zone-reset").isDisabled(), "既定のときは「3 等分に戻す」を押せない");
+    const defRows = await zoneRows();
+    check(defRows.length === 6, "上・中・下の肺野が左右で 6 行", defRows.map((r) => r[0]));
     await viewer.getByTestId("ld-ax-slice").evaluate((e) => {
       const input = e as HTMLInputElement;
       input.value = "90";
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await viewer.getByTestId("ld-level-use-ax-lower").click();
-    await viewer.waitForFunction(() => document.querySelectorAll('[data-testid="ld-levels"] tr').length >= 4, undefined, { timeout: 20_000 });
-    const three = await tableRows(viewer, "ld-levels");
-    check(three.length === 4 && three.some((r) => r[0]!.startsWith("下") && r[1] === "90"), "Ax のスライス 90 を下の断面にできる", three);
-    await scrollShots(viewer, path.join(OUT_DIR, "3-levels"));
-    // 窓が狭いとき: 3 列が折り返して縦に積まれる（幅 600 で、左・中央・右が上から順に並ぶ）
-    const column = (n: number) => viewer.getByTestId("ld-body").evaluate((el, k) => {
-      const wrap = el.parentElement!;
-      const kids = Array.from(wrap.children) as HTMLElement[];
-      const r = kids[k]!.getBoundingClientRect();
-      return { top: r.top, left: r.left, width: r.width };
-    }, n);
-    const wide = [await column(0), await column(1), await column(2)];
-    check(wide[0]!.top === wide[1]!.top && wide[1]!.top === wide[2]!.top && wide[0]!.left < wide[1]!.left && wide[1]!.left < wide[2]!.left, "広い窓では左・中央・右の 3 列が横に並ぶ", wide);
-    await viewer.getByTestId("ld-body").evaluate((el) => void (el.parentElement!.style.width = "600px"));
-    const narrow = [await column(0), await column(1), await column(2)];
-    check(narrow[0]!.top < narrow[1]!.top && narrow[1]!.top < narrow[2]!.top, "幅 600 では 3 列が縦に積まれる", narrow);
-    await scrollShots(viewer, path.join(OUT_DIR, "3n-600"), 3);
-    await viewer.getByTestId("ld-body").evaluate((el) => void (el.parentElement!.style.width = ""));
+    await viewer.getByTestId("ld-zone-top-ax").click();
+    await settled(viewer);
+    check(/利用者が指定/.test(await zonesText()) && /中[^:]*: *\d+–90\b/.test(await zonesText()), "Ax のスライス 90 を中の上端にできる（表の「画像番号」が 90）", await zonesText());
+    const manualRows = await zoneRows();
+    check(JSON.stringify(manualRows) !== JSON.stringify(defRows), "境界を変えると肺野の値が変わる");
+    const sum = (rows: string[][], n: string) => rows.filter((r) => r[0]!.includes(n)).reduce((a, r) => a + Number(r[1]), 0);
+    const wholeNow = (await tableRows(viewer, "ld-results")).find((r) => r[0] === "右肺");
+    check(Math.abs(["右 上肺野", "右 中肺野", "右 下肺野"].reduce((a, n) => a + sum(manualRows, n), 0) - Number(wholeNow?.[1])) <= 3, "右の 3 つの肺野の容積を足すと右肺と一致する（四捨五入の範囲）", manualRows.map((r) => r.slice(0, 2)));
+    check(!(await viewer.getByTestId("ld-zone-reset").isDisabled()), "手で指定したあとは「3 等分に戻す」を押せる");
+    await viewer.screenshot({ path: path.join(OUT_DIR, "3-zones-manual.png") });
+    // 負例: 中の下端を、いまの中の上端（90）より頭側（100）にすると断る。境界は変わらない
+    await viewer.getByTestId("ld-ax-slice").evaluate((e) => {
+      const input = e as HTMLInputElement;
+      input.value = "100";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await viewer.getByTestId("ld-zone-bottom-ax").click();
+    const refused = await settled(viewer);
+    check(/境界が逆/.test(refused), "境界が逆の指定は理由を出して断る", refused);
+    check(JSON.stringify(await zoneRows()) === JSON.stringify(manualRows), "断ったあとも境界は変わらない");
+    await viewer.getByTestId("ld-zone-reset").click();
+    await settled(viewer);
+    check(JSON.stringify(await zoneRows()) === JSON.stringify(defRows) && /3 等分（既定）/.test(await zonesText()), "「3 等分に戻す」で元の値に戻る");
 
     console.log("\n[4] 出力");
     await viewer.getByTestId("ld-report-findings").fill("上葉に低吸収域（検査用の入力）");
@@ -385,7 +467,7 @@ async function main(): Promise<void> {
       const s = await settled(viewer);
       check(s.includes("保存しました"), `${id}: 保存できる`, s);
     }
-    for (const id of ["ld-out-csv", "ld-out-png", "ld-out-fusion-png"]) {
+    for (const id of ["ld-out-csv", "ld-out-fusion-png"]) {
       await viewer.getByTestId(id).click();
       const s = await settled(viewer);
       check(s.includes("保存しました"), `${id}: 保存できる`, s);
@@ -404,8 +486,8 @@ async function main(): Promise<void> {
 
     const csv = fs.readFileSync(path.join(OUT_DIR, "saved", "lung-density.csv"), "utf8");
     check(csv.includes("both lungs") && !/LUNGPHANTOM01|LungDensity\^|Phantom\^/.test(csv), "CSV に結果があり、患者の名前・ID が無い");
-    check(fs.statSync(path.join(OUT_DIR, "saved", "lung-density.png")).size > 5_000, "PNG が書かれた");
-    check(fs.statSync(path.join(OUT_DIR, "saved", "lung-density-fusion.png")).size > 20_000, "フュージョン画像（Ax と MIP 3 枚）の PNG が書かれた");
+    check(!fs.existsSync(path.join(OUT_DIR, "saved", "lung-density.png")), "3 断面の PNG は書かれない（廃止）");
+    check(fs.statSync(path.join(OUT_DIR, "saved", "lung-density-fusion.png")).size > 20_000, "フュージョン画像（Ax・Cor・Sag）の PNG が書かれた");
     check(/gas_fraction/.test(csv) && !/visual/i.test(csv.replace(/visually confirmed/gi, "")), "CSV に Gas Fraction の列があり、視覚スコアが無い");
 
     await viewer.getByTestId("ld-tab-compare").click();
