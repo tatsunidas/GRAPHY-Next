@@ -7,7 +7,7 @@ import { computePanelLayout } from "../viewer/orthoMpr";
 import type { ResliceVolume, Vec3 } from "../viewer/reslice";
 import { cellToWorld, fitView, worldToCell } from "./mprPaneGeometry";
 import { hitPoint, insertIndex, moveInPlane, nearDepthMm } from "./pathPick";
-import { EMPTY_PATH, PATH_COLORS, activePath, addPath, duplicatePath, editActive, initialPaths, removePath, renamePath, setActivePath, setPathColor, setPathVisible, addPoint, clearPoints, commitMove, movePointLive, redoPath, removePoint, reversePoints, selectPoint, setPoints, undoPath } from "./pathStore";
+import { EMPTY_PATH, PATH_COLORS, activePath, addPath, duplicatePath, editActive, initialPaths, removePath, renamePath, setActivePath, setPathColor, setPathVisible, addPoint, clearPoints, commitMove, deleteIntent, movePointLive, redoPath, removePoint, removePoints, reversePoints, selectAllPoints, selectPoint, selectRange, setPoints, togglePoint, undoPath } from "./pathStore";
 
 const A: Vec3 = [0, 0, 0];
 const B: Vec3 = [10, 0, 0];
@@ -17,13 +17,13 @@ describe("pathStore", () => {
   it("足す・挟む・消す。足した点を選択する", () => {
     let s = addPoint(addPoint(EMPTY_PATH, A), C);
     expect(s.points).toEqual([A, C]);
-    expect(s.selected).toBe(1);
+    expect(s.selected).toEqual([1]);
     s = addPoint(s, B, 1);
     expect(s.points).toEqual([A, B, C]);
-    expect(s.selected).toBe(1);
+    expect(s.selected).toEqual([1]);
     s = removePoint(s, 0);
     expect(s.points).toEqual([B, C]);
-    expect(s.selected).toBeNull();
+    expect(s.selected).toEqual([]);
     expect(removePoint(s, 9)).toBe(s);
   });
 
@@ -58,10 +58,53 @@ describe("pathStore", () => {
     let s = selectPoint(setPoints(EMPTY_PATH, [A, B, C]), 0);
     s = reversePoints(s);
     expect(s.points).toEqual([C, B, A]);
-    expect(s.selected).toBe(2);
+    expect(s.selected).toEqual([2]);
+    s = reversePoints(togglePoint(s, 1));
+    expect(s.selected).toEqual([0, 1]);
     s = clearPoints(s);
     expect(s.points).toEqual([]);
-    expect(undoPath(s).points).toEqual([C, B, A]);
+    expect(undoPath(s).points).toEqual([A, B, C]);
+  });
+
+  it("複数選択: Ctrl で足す・外す、Shift で起点からの範囲、すべて選択", () => {
+    const D: Vec3 = [20, 10, 5];
+    const base = setPoints(EMPTY_PATH, [A, B, C, D]);
+    expect(base.selected).toEqual([]);
+    let s = togglePoint(togglePoint(base, 2), 0);
+    expect(s.selected).toEqual([0, 2]);
+    s = togglePoint(s, 2);
+    expect(s.selected).toEqual([0]);
+    s = selectRange(selectPoint(base, 1), 3);
+    expect(s.selected).toEqual([1, 2, 3]);
+    s = selectRange(s, 0);
+    expect(s.selected).toEqual([0, 1]);
+    expect(selectRange(base, 2).selected).toEqual([2]);
+    expect(selectAllPoints(base).selected).toEqual([0, 1, 2, 3]);
+    expect(selectAllPoints(EMPTY_PATH)).toBe(EMPTY_PATH);
+    expect(togglePoint(base, 9)).toBe(base);
+    expect(selectPoint(s, null).selected).toEqual([]);
+  });
+
+  it("選んだ点だけをまとめて消す。Undo 1 回で全部戻る", () => {
+    const D: Vec3 = [20, 10, 5];
+    const base = setPoints(EMPTY_PATH, [A, B, C, D]);
+    const s = removePoints(base, [3, 1, 1, 99]);
+    expect(s.points).toEqual([A, C]);
+    expect(s.selected).toEqual([]);
+    expect(s.undo).toHaveLength(base.undo.length + 1);
+    expect(undoPath(s).points).toEqual([A, B, C, D]);
+    expect(removePoints(base, [])).toBe(base);
+    expect(removePoints(base, [-1, 4])).toBe(base);
+  });
+
+  it("削除ボタンが消すもの: 点なし・選んだ点だけ・全部選んでいれば経路ごと・選択なしは全部の点", () => {
+    const base = setPoints(EMPTY_PATH, [A, B, C]);
+    expect(deleteIntent(EMPTY_PATH)).toBe("none");
+    expect(deleteIntent(base)).toBe("all");
+    expect(deleteIntent(selectPoint(base, 1))).toBe("some");
+    expect(deleteIntent(togglePoint(selectPoint(base, 1), 0))).toBe("some");
+    expect(deleteIntent(selectAllPoints(base))).toBe("path");
+    expect(deleteIntent(addPoint(EMPTY_PATH, A))).toBe("path");
   });
 
   it("点列は複製して持つ（渡した配列を後から変えても変わらない）", () => {

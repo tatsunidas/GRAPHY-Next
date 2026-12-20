@@ -55,7 +55,7 @@ describe("経路の一式の出し入れ（ストア）", () => {
     const back = loadPaths(toSeeds(s));
     expect(toSeeds(back)).toEqual(toSeeds(s));
     expect(back.activeId).toBe("p1");
-    expect(back.paths.every((p) => p.undo.length === 0 && p.selected === null)).toBe(true);
+    expect(back.paths.every((p) => p.undo.length === 0 && p.selected.length === 0)).toBe(true);
     expect(toSeeds(loadPaths([]))).toEqual(toSeeds(initialPaths()));
   });
   it("appendPaths は今の経路を変えずに足し、足した最初の 1 本が選択中になる", () => {
