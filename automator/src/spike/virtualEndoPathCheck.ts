@@ -235,7 +235,7 @@ async function checkCase(v: Page, c: Case, first: boolean): Promise<void> {
   const rev = await rows(v);
   const del = v.getByTestId("ve-path-clear");
   const intent = () => del.getAttribute("data-intent");
-  const sameRows = (a: number[][], b: number[][]) => a.length === b.length && a.every((p, i) => dist(p, b[i]) < 0.01);
+  const sameRows = (a: V3[], b: V3[]) => a.length === b.length && a.every((p, i) => dist(p, b[i]) < 0.01);
   const without = (drop: number[]) => rev.filter((_, i) => !drop.includes(i));
   const pathCount = async () => Number(await v.getByTestId("ve-paths-count").getAttribute("data-n"));
   const selectedRows = () => v.locator('[data-testid^="ve-path-row-"][aria-selected="true"]').count();
