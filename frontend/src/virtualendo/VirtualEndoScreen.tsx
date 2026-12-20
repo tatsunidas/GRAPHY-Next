@@ -31,7 +31,7 @@ import { usePathAutosave } from "./pathAutosave";
 import { buildPathDoc, parsePathDoc, refuseReason, type PathDocTarget } from "./pathFile";
 import { PathPanel } from "./PathPanel";
 import { saveBytes } from "./saveBytes";
-import { activePath, addPath, addPoint, appendPaths, getPaths, toSeeds, clearPoints, commitMove, movePointLive, redoPath, removePoint, resetPaths, reversePoints, selectPoint, setActivePath, undoPath, updatePath, updatePaths, usePaths, type PathItem } from "./pathStore";
+import { activePath, addPath, addPoint, appendPaths, deleteIntent, getPaths, toSeeds, commitMove, movePointLive, redoPath, removePoint, removePoints, resetPaths, reversePoints, selectPoint, setActivePath, undoPath, updatePath, updatePaths, usePaths, type PathItem } from "./pathStore";
 import { snapToSlices } from "./mprPaneGeometry";
 import { RecordDialog } from "./RecordDialog";
 import { SidePanel, usePanelOpen } from "./SidePanel";
@@ -105,6 +105,8 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
   const [maximized, setMaximized] = useState(false);
   const [resetKey, setResetKey] = useState(0);
   const [leftOpen, toggleLeft] = usePanelOpen("left");
+  /** 削除の確認の待ち（path＝経路ごと、all＝全部の点）。左パネルに出す。 */
+  const [deleteAsk, setDeleteAsk] = useState<"path" | "all" | null>(null);
   const [rightOpen, toggleRight] = usePanelOpen("right");
   const viewRef = useRef<VtkVolumeView | null>(null);
   const paths = usePaths();
@@ -234,14 +236,14 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
     });
   }, []);
 
-  // キー: Delete＝選択中の点を消す、Ctrl/⌘+Z＝元に戻す、Ctrl/⌘+Y・Shift+Z＝やり直す、Space＝再生・停止。
+  // キー: Delete＝選択中の点を消す（全部選んでいても、経路の行は消さない）、Ctrl/⌘+Z＝元に戻す、Ctrl/⌘+Y・Shift+Z＝やり直す、Space＝再生・停止。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isTextEntryTarget(e.target) || recordingRef.current) return;
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
       if (e.key === "Delete" || e.key === "Backspace") {
-        updatePath((s) => (s.selected === null ? s : removePoint(s, s.selected)));
+        updatePath((s) => removePoints(s, s.selected));
       } else if (mod && k === "z" && !e.shiftKey) updatePath(undoPath);
       else if (mod && (k === "y" || (k === "z" && e.shiftKey))) updatePath(redoPath);
       else if (e.key === " " && ctrl) ctrl.togglePlay();
@@ -339,6 +341,17 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
     viewRef.current = v;
   }, []);
 
+  // 一覧の下の削除ボタンと経路メニューの共通の入口。選んだ点だけならすぐ消す。経路ごと・全部の点は、左パネルで確かめる。
+  const intent = deleteIntent(path);
+  const requestDelete = () => {
+    if (intent === "some") updatePath((s) => removePoints(s, s.selected));
+    else if (intent === "path" || intent === "all") {
+      if (!leftOpen) toggleLeft();
+      setDeleteAsk(intent);
+    }
+  };
+  const deleteLabel = intent === "some" ? t("virtualEndo.path.deleteSelected", { n: path.selected.length }) : intent === "path" ? t("virtualEndo.path.deletePath") : t("virtualEndo.path.clearAll");
+
   const pathMenu: MenuEntry[] = [
     { label: t("virtualEndo.paths.add"), onClick: () => updatePaths((s) => addPath(s)), testId: "ve-menu-add-path" },
     { label: t("virtualEndo.mask.open"), onClick: openMask, testId: "ve-menu-mask", disabled: phase !== "ready" },
@@ -348,7 +361,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
     { label: t("virtualEndo.path.undo"), onClick: () => updatePath(undoPath), testId: "ve-menu-undo", disabled: path.undo.length === 0 },
     { label: t("virtualEndo.path.redo"), onClick: () => updatePath(redoPath), testId: "ve-menu-redo", disabled: path.redo.length === 0 },
     { label: t("virtualEndo.path.reverse"), onClick: () => updatePath(reversePoints), testId: "ve-menu-reverse", disabled: path.points.length < 2 },
-    { label: t("virtualEndo.path.clear"), onClick: () => updatePath(clearPoints), testId: "ve-menu-clear", disabled: path.points.length === 0 },
+    { label: deleteLabel, onClick: requestDelete, testId: "ve-menu-clear", disabled: intent === "none" },
     { label: t("virtualEndo.path.follow"), onClick: () => setFollow((v) => !v), testId: "ve-menu-follow", checked: follow },
   ];
   const viewMenu: MenuEntry[] = [
@@ -373,7 +386,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
       <VirtualEndoMenuBar view={viewMenu} path={pathMenu} />
       <div style={bodyWrap}>
         <SidePanel side="left" open={leftOpen} onToggle={toggleLeft} title={t("virtualEndo.panel.sections")} openLabel={t("virtualEndo.panel.open")} closeLabel={t("virtualEndo.panel.close")}>
-          <PathPanel state={paths} lengthOf={(p: PathItem) => curveOf(p.points).lengthMm} follow={follow} onFollow={setFollow} onCenter={setCenter} save={save} onMask={openMask} onImport={() => fileRef.current?.click()} onDismissNotice={() => setNotice(null)} onExport={() => void exportPaths(true)} notice={notice} ready={phase === "ready"} />
+          <PathPanel state={paths} lengthOf={(p: PathItem) => curveOf(p.points).lengthMm} follow={follow} onFollow={setFollow} onCenter={setCenter} save={save} onMask={openMask} onImport={() => fileRef.current?.click()} onDismissNotice={() => setNotice(null)} onExport={() => void exportPaths(true)} notice={notice} ready={phase === "ready"} deleteLabel={deleteLabel} onRequestDelete={requestDelete} deleteAsk={deleteAsk} onDeleteAsk={setDeleteAsk} />
           <input
             ref={fileRef}
             type="file"

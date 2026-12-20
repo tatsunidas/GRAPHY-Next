@@ -231,12 +231,85 @@ async function checkCase(v: Page, c: Case, first: boolean): Promise<void> {
   await v.getByTestId("ve-path-reverse").click();
   await v.waitForTimeout(500);
   ok(dist((await rows(v))[0], W[W.length - 1]) < 0.8, `${tag}-reverse`, `${tag}: ［向きを反転］で、終点が 1 番になる`);
-  await v.getByTestId("ve-path-clear").click();
+  // 一覧の下の削除: 選択で消すものが変わる（選んだ点だけ／選択なしは確かめてから全部の点／全部選んでいれば経路ごと）
+  const rev = await rows(v);
+  const del = v.getByTestId("ve-path-clear");
+  const intent = () => del.getAttribute("data-intent");
+  const sameRows = (a: number[][], b: number[][]) => a.length === b.length && a.every((p, i) => dist(p, b[i]) < 0.01);
+  const without = (drop: number[]) => rev.filter((_, i) => !drop.includes(i));
+  const pathCount = async () => Number(await v.getByTestId("ve-paths-count").getAttribute("data-n"));
+  const selectedRows = () => v.locator('[data-testid^="ve-path-row-"][aria-selected="true"]').count();
+  // 既定のまま（何も選び直さない）: 直前に挟んだ点が選択中 → その 1 点だけ消える
+  const selIdx = W.length - 1 - idx;
+  const label0 = (await del.textContent()) ?? "";
+  ok((await intent()) === "some" && (await selectedRows()) === 1 && /[（(]1[)）]/.test(label0), `${tag}-del-default-label`, `${tag}: 既定のまま（挟んだ点が選択中）では、ボタンは「選択した点を削除（1）」`, { intent: await intent(), label0 });
+  await del.click();
+  await v.waitForTimeout(500);
+  ok(sameRows(await rows(v), without([selIdx])) && (await v.getByTestId("ve-path-clear-confirm").count()) === 0, `${tag}-del-default`, `${tag}: 既定のままボタンを押すと、選択中の 1 点だけが消える（ほかの点は残る・確認は出ない）`, { n: await count(v), want: W.length - 1 });
+  await v.getByTestId("ve-path-undo").click();
+  await v.waitForTimeout(500);
+  ok(sameRows(await rows(v), rev), `${tag}-del-default-undo`, `${tag}: ［元に戻す］で、消した点が戻る`);
+  // Ctrl＋クリックで 2 点 → その 2 点だけ
+  await v.getByTestId("ve-path-row-1").click();
+  await v.getByTestId("ve-path-row-3").click({ modifiers: ["Control"] });
+  await v.waitForTimeout(300);
+  const label2 = (await del.textContent()) ?? "";
+  await v.screenshot({ path: path.join(OUT, `${tag}-del-1-two-selected.png`) });
+  await del.click();
+  await v.waitForTimeout(500);
+  ok(/[（(]2[)）]/.test(label2) && sameRows(await rows(v), without([1, 3])), `${tag}-del-ctrl`, `${tag}: Ctrl＋クリックで選んだ 2 点（2・4 番）だけが消える`, { label2, n: await count(v) });
+  await v.getByTestId("ve-path-undo").click();
+  await v.waitForTimeout(500);
+  ok(sameRows(await rows(v), rev), `${tag}-del-ctrl-undo`, `${tag}: ［元に戻す］1 回で、2 点とも戻る`);
+  // Shift＋クリックで範囲（3〜6 番）
+  await v.getByTestId("ve-path-row-2").click();
+  await v.getByTestId("ve-path-row-5").click({ modifiers: ["Shift"] });
+  await v.waitForTimeout(300);
+  const nRange = await selectedRows();
+  await del.click();
+  await v.waitForTimeout(500);
+  ok(nRange === 4 && sameRows(await rows(v), without([2, 3, 4, 5])), `${tag}-del-shift`, `${tag}: Shift＋クリックで 3〜6 番の 4 点が選ばれ、その 4 点だけが消える`, { nRange, n: await count(v) });
+  await v.getByTestId("ve-path-undo").click();
+  await v.waitForTimeout(500);
+  // 選択なし: 確かめてから全部の点。取り消しは何も変えない
+  ok((await selectedRows()) === 0 && (await intent()) === "all" && sameRows(await rows(v), rev), `${tag}-del-none-label`, `${tag}: 選択なしでは、ボタンは「すべての点を消す」`, { intent: await intent(), label: await del.textContent() });
+  await del.click();
+  await v.waitForTimeout(400);
+  const askText = (await v.getByTestId("ve-path-clear-confirm").textContent()) ?? "";
+  const askN = Number(/(\d+)\s*点/.exec(askText)?.[1] ?? NaN);
+  const cancelFocused = await v.getByTestId("ve-path-clear-cancel").evaluate((el) => el === document.activeElement);
+  await v.screenshot({ path: path.join(OUT, `${tag}-del-2-clear-confirm.png`) });
+  ok(askN === W.length && cancelFocused && (await count(v)) === W.length, `${tag}-clear-confirm`, `${tag}: 全部の点を消す前に、点数を示して確かめる（既定は取り消し。まだ消えていない）`, { askText, cancelFocused });
+  await v.getByTestId("ve-path-clear-cancel").click();
+  await v.waitForTimeout(300);
+  ok(sameRows(await rows(v), rev) && (await v.getByTestId("ve-path-clear-confirm").count()) === 0, `${tag}-clear-cancel`, `${tag}: 取り消しでは、何も消えない（負例）`);
+  await del.click();
+  await v.getByTestId("ve-path-clear-ok").click();
   await v.waitForTimeout(600);
-  ok((await count(v)) === 0 && (await endoAttr(v, "data-active")) === 0 && (await v.getByTestId("ve-endo-empty").isVisible()), `${tag}-clear`, `${tag}: ［クリア］で経路が空になり、内視鏡が終わる`);
+  ok((await count(v)) === 0 && (await pathCount()) === 1 && (await endoAttr(v, "data-active")) === 0 && (await v.getByTestId("ve-endo-empty").isVisible()), `${tag}-clear`, `${tag}: 確かめたあと経路が空になり（経路の行は残る）、内視鏡が終わる`);
   await v.getByTestId("ve-path-undo").click();
   await v.waitForTimeout(800);
   ok((await count(v)) === W.length && (await endoAttr(v, "data-active")) === 1, `${tag}-clear-undo`, `${tag}: ［元に戻す］で、経路と内視鏡が戻る`);
+  // 全部選ぶと経路ごと: 複製した経路で確かめる（元の経路は残る）
+  await v.getByTestId("ve-paths-dup-0").click();
+  await v.waitForTimeout(600);
+  const nPaths = await pathCount();
+  await v.getByTestId("ve-path-select-all").click();
+  await v.waitForTimeout(300);
+  const labelAll = (await del.textContent()) ?? "";
+  ok(nPaths === 2 && (await intent()) === "path" && (await selectedRows()) === W.length, `${tag}-del-all-label`, `${tag}: ［すべて選択］で全部の行が選ばれ、ボタンは「経路を削除」になる`, { nPaths, intent: await intent(), labelAll });
+  await del.click();
+  await v.waitForTimeout(400);
+  const askPath = (await v.getByTestId("ve-paths-confirm").textContent()) ?? "";
+  const askPathN = Number(/(\d+)\s*点/.exec(askPath)?.[1] ?? NaN);
+  await v.screenshot({ path: path.join(OUT, `${tag}-del-3-path-confirm.png`) });
+  await v.getByTestId("ve-paths-confirm-cancel").click();
+  await v.waitForTimeout(300);
+  ok(askPathN === W.length && (await pathCount()) === 2 && (await count(v)) === W.length, `${tag}-del-path-cancel`, `${tag}: 経路ごと消す前に、経路と点数を示して確かめる。取り消しでは消えない（負例）`, { askPath });
+  await del.click();
+  await v.getByTestId("ve-paths-confirm-ok").click();
+  await v.waitForTimeout(800);
+  ok((await pathCount()) === 1 && sameRows(await rows(v), rev) && (await endoAttr(v, "data-active")) === 1, `${tag}-del-path`, `${tag}: 確かめたあと、その経路の行ごと消える（経路 2 → 1 本。元の経路と点は残る）`, { paths: await pathCount(), n: await count(v) });
   await v.screenshot({ path: path.join(OUT, `${tag}-3-final.png`) });
 }
 
