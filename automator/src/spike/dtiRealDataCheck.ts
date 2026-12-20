@@ -154,6 +154,102 @@ async function main(): Promise<number> {
     await t("slice-axis").selectOption("2");
     await viewer.screenshot({ path: path.join(OUT_DIR, "5-window.png") });
 
+    console.log("\n線維束をファイルに保存して、読み直す（大きさと所要時間を測る）");
+    if (mt) {
+      const lines = Number(mt[2]);
+      const dir = path.join(OUT_DIR, "tracts");
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.mkdirSync(dir, { recursive: true });
+      const fileStatus = async () => (await t("tract-file-status").textContent()) ?? "";
+      const waitFile = (before: string) => viewer.waitForFunction((b) => {
+        const e = document.querySelector('.graphy-plugin-window [data-testid="tract-file-status"]');
+        return !!e && e.textContent !== b && e.textContent !== "" && (document.querySelector('.graphy-plugin-window [data-testid="progress"]') as HTMLElement).hidden;
+      }, before, { timeout: 300_000 });
+      const frontImage = async () => {
+        await t("slice-axis").selectOption("none");
+        await t("view-front").click();
+        await viewer.waitForTimeout(800);
+        return viewer.evaluate(() => (document.querySelector('.graphy-plugin-window [data-testid="view3d"]') as HTMLCanvasElement).toDataURL());
+      };
+      const front = await frontImage();
+      const sizes: Record<string, number> = {};
+      for (const format of ["tck", "vtk"] as const) {
+        const dest = path.join(dir, `all.${format}`);
+        await driver.app.evaluate(({ dialog }, p) => {
+          dialog.showSaveDialog = (async () => ({ canceled: false, filePath: p })) as unknown as typeof dialog.showSaveDialog;
+        }, dest);
+        await t("tract-save-format").selectOption(format);
+        await t("tract-save").scrollIntoViewIfNeeded();
+        const before = await fileStatus();
+        const t0 = Date.now();
+        await t("tract-save").click();
+        await waitFile(before);
+        const text = await fileStatus();
+        sizes[format] = fs.existsSync(dest) ? fs.statSync(dest).size : 0;
+        console.log(`  保存（${format}、${((Date.now() - t0) / 1000).toFixed(1)} 秒、${(sizes[format] / 1048576).toFixed(1)} MB）: ${text}`);
+        check(text === `保存しました（${lines} 本、all.${format}）。` && sizes[format] > 0, `🔴 全部の線 ${lines} 本を ${format} で保存できた`, text);
+      }
+      const tck = path.join(dir, "all.tck");
+      const head = fs.readFileSync(tck).subarray(0, 2000).toString("latin1");
+      const off = Number(/file: \. (\d+)/.exec(head)?.[1] ?? NaN);
+      const points = (sizes.tck - off) / 12 - lines - 1;
+      console.log(`  点の数（tck の大きさから）: ${points}（1 本あたり平均 ${(points / lines).toFixed(1)} 点）`);
+      check(Number.isInteger(points) && points > 0 && !/PatientName|PatientID|\d\.\d+\.\d+\.\d+\.\d+/.test(head), "tck の大きさが本数・点数と整合し、ヘッダーに患者情報・UID らしい文字列が無い", head.slice(0, head.indexOf("END")));
+      const before = await fileStatus();
+      const t0 = Date.now();
+      await t("tract-load").setInputFiles(tck);
+      await t("tract-replace").waitFor({ state: "visible", timeout: 10_000 });
+      await t("tract-replace-ok").click();
+      await waitFile(before);
+      const loaded = await fileStatus();
+      console.log(`  読み込み（${((Date.now() - t0) / 1000).toFixed(1)} 秒）: ${loaded}`);
+      const ml = /線 (\d+) 本、長さは中央 ([\d.]+) mm・最大 ([\d.]+) mm。 線はすべて、計算した画像の範囲の中にあります。/.exec(loaded);
+      const mm = /長さは中央 ([\d.]+) mm、最大 ([\d.]+) mm/.exec(ts);
+      check(!!ml && !!mm && Number(ml[1]) === lines && ml[2] === mm[1] && ml[3] === mm[2], `🔴 読み直すと、線 ${lines} 本・長さの中央と最大が追跡の結果と同じで、すべて画像の範囲の中`, loaded);
+      await t("view3d-box").scrollIntoViewIfNeeded();
+      const again = await frontImage();
+      await t("view3d-box").screenshot({ path: path.join(OUT_DIR, "6-3d-reloaded-front.png") });
+      check(again === front, "🔴 読み直した線の 3D 表示（前から・断面なし）が、保存前の画像と画素まで同じ", { same: again === front });
+      await t("slice-axis").selectOption("2");
+
+      // 大きなファイル（プラグインの上限に近い点数）で、読み込みと保存の経路が通るか。DTI_BIG_TCK に tck を渡したときだけ。
+      const big = process.env.DTI_BIG_TCK;
+      if (big && fs.existsSync(big)) {
+        const heapMb = () => viewer.evaluate(() => Math.round(((performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 1048576));
+        console.log(`\n大きなファイル（${(fs.statSync(big).size / 1048576).toFixed(0)} MB）: 読み込み → 保存。JS ヒープ ${await heapMb()} MB`);
+        let b0 = await fileStatus();
+        let t1 = Date.now();
+        await t("tract-load").setInputFiles(big);
+        await t("tract-replace").waitFor({ state: "visible", timeout: 60_000 });
+        await t("tract-replace-ok").click();
+        await waitFile(b0);
+        const bigLoaded = await fileStatus();
+        console.log(`  読み込み（${((Date.now() - t1) / 1000).toFixed(1)} 秒、JS ヒープ ${await heapMb()} MB）: ${bigLoaded.slice(0, 200)}`);
+        console.log(`  ${(await t("sel-summary").textContent()) ?? ""}`);
+        const mb = /線 (\d+) 本/.exec(bigLoaded);
+        check(/^読み込みました/.test(bigLoaded) && !!mb, "大きなファイルを読み込める", bigLoaded.slice(0, 200));
+        await t("view3d-box").scrollIntoViewIfNeeded();
+        await viewer.waitForTimeout(1500);
+        await t("view3d-box").screenshot({ path: path.join(OUT_DIR, "7-3d-big.png") });
+        const dest = path.join(dir, "big-out.tck");
+        await driver.app.evaluate(({ dialog }, p) => {
+          dialog.showSaveDialog = (async () => ({ canceled: false, filePath: p })) as unknown as typeof dialog.showSaveDialog;
+        }, dest);
+        await t("tract-save-format").selectOption("tck");
+        await t("tract-save").scrollIntoViewIfNeeded();
+        b0 = await fileStatus();
+        t1 = Date.now();
+        await t("tract-save").click();
+        await waitFile(b0);
+        const bigSaved = await fileStatus();
+        const outSize = fs.existsSync(dest) ? fs.statSync(dest).size : 0;
+        console.log(`  保存（${((Date.now() - t1) / 1000).toFixed(1)} 秒、${(outSize / 1048576).toFixed(0)} MB、JS ヒープ ${await heapMb()} MB）: ${bigSaved}`);
+        const dataBytes = (f: string) => { const fd = fs.openSync(f, "r"); const h = Buffer.alloc(2000); fs.readSync(fd, h, 0, 2000, 0); fs.closeSync(fd); return fs.statSync(f).size - Number(/file: \. (\d+)/.exec(h.toString("latin1"))![1]); };
+        check(!!mb && bigSaved === `保存しました（${mb[1]} 本、big-out.tck）。` && outSize > 0 && dataBytes(dest) === dataBytes(big), "🔴 大きなファイルを保存でき、データ部の大きさが読み込んだファイルと同じ", { bigSaved, out: outSize && dataBytes(dest), in: dataBytes(big) });
+        if (fs.existsSync(dest)) fs.rmSync(dest);
+      }
+    }
+
     const before = new Set((await listSeries()).map((x) => x.seriesInstanceUid));
     await t("save").scrollIntoViewIfNeeded();
     await t("save").click();

@@ -34,6 +34,22 @@ const PH = process.env.DTI_PHANTOM;
 const P0 = Number(process.env.DTI_PORT_BASE ?? 28745);
 const PORTS = { http: P0, scp: P0 + 1, vite: P0 + 2 };
 const SKIP_SAVE = process.env.DTI_SKIP_SAVE === "1";
+/** 線維束のファイルを別実装（nibabel・vtk）で読む Python。無ければ、その検査は未達。 */
+const TRACT_PY = process.env.DTI_TRACT_PY ?? path.join(os.homedir(), "dti-data", "tractfile-venv", "bin", "python");
+
+interface FileBundle { lines: number; lengthMedianMm: number; truthLengthMm: number | null }
+interface FileAnalysis { lines: number; points: number; fractionOfPointsInBundles: number | null; pointsNotWithinOneVoxelOfBundles: number; medianMm: number | null; maxMm: number | null; bundles: Record<string, FileBundle>; header?: Record<string, string> }
+/** `scripts/dti-tract-file-check.py` の出力。 */
+interface FileRef {
+  error?: string;
+  versions: Record<string, string>;
+  header: Record<string, string>;
+  all: FileAnalysis;
+  allWithoutConversion: FileAnalysis;
+  selected?: FileAnalysis;
+  vtk?: { header: string; points: number; lines: number; pointsPerLineMatchTck: boolean; indicesAreSequential: boolean; maxAbsDiffFromTckAsLpsMm: number | null; maxAbsDiffFromTckRawMm: number | null };
+  nibWritten?: { lines: number; medianMm: number; maxMm: number };
+}
 
 interface Truth {
   dims: [number, number, number];
@@ -150,6 +166,16 @@ async function main(): Promise<number> {
     await viewer.getByTestId(`plugin-analysis-item-${PLUGIN_ID}`).click();
     const win = viewer.locator(".graphy-plugin-window").last();
     const t = (id: string) => win.locator(`[data-testid="${id}"]`);
+    /** [F] で保存したファイル（[L] の読み込みの検査に渡す）。 */
+    let saved: { allTck: string; nibTck: string | null; lines: number; median: number; max: number; frontImage: string; nib: FileRef["nibWritten"] | null } | null = null;
+    const fileStatus = async () => (await t("tract-file-status").textContent()) ?? "";
+    /** 3D のキャンバスの中身（同じ線・同じ視点なら同じ画像になる）。断面を消し、「前から」にそろえてから取る。 */
+    const frontImage = async () => {
+      await t("slice-axis").selectOption("none");
+      await t("view-front").click();
+      await viewer.waitForTimeout(600);
+      return viewer.evaluate(() => (document.querySelector('.graphy-plugin-window [data-testid="view3d"]') as HTMLCanvasElement).toDataURL());
+    };
     await t("run").waitFor({ state: "visible", timeout: 15_000 });
     check(/診断機器ではありません/.test((await t("disclaimer").textContent()) ?? ""), "免責の文が出ている");
     check(await t("run").isDisabled(), "入力が無い間、計算ボタンは無効");
@@ -336,6 +362,7 @@ async function main(): Promise<number> {
         await t("view-front").click();
 
         console.log("\n[R] 領域で絞る: 2D ビューアに作った ROI を「通過」「除外」に使う");
+        let incLines: number | null = null;
         const lps = [0, 1, 2].map((r) => truth.ipp0[r] + ci * truth.spacing * truth.iop[r] + cj * truth.spacing * truth.iop[3 + r] + ck * truth.sliceStep[r]);
         const sliceIpp = [0, 1, 2].map((r) => truth.ipp0[r] + ck * truth.sliceStep[r]);
         await viewer.evaluate((req) => { (window as unknown as { __dtiRoiReq: unknown }).__dtiRoiReq = req; },
@@ -368,6 +395,87 @@ async function main(): Promise<number> {
           check(near(inc, ref.roi!.linesThrough, 0.02) && inc > 0 && inc <= ref.bundles["3"].lines + 2, `🔴 ROI を通過する線が参照実装 ${ref.roi!.linesThrough} 本と 2% 以内（束 B の本数以下）`, inc);
           check(inc + exc === g.lines, "🔴 通過 + 除外 = 全体", { inc, exc, all: g.lines });
           await t("region-role").first().selectOption("off");
+          incLines = inc;
+        }
+
+        console.log("\n[F] 線維束をファイルに保存する（tck・vtk）。別実装（nibabel・vtk）で読んで、束の真値と突き合わせる");
+        {
+          const dir = path.join(OUT_DIR, "tracts");
+          fs.rmSync(dir, { recursive: true, force: true });
+          fs.mkdirSync(dir, { recursive: true });
+          const allTck = path.join(dir, "all.tck"), selTck = path.join(dir, "selected.tck"), allVtk = path.join(dir, "all.vtk"), nibTck = path.join(dir, "nib-written.tck");
+          // 保存ダイアログは、検査の間だけ保存先を差し替える（null は取り消し）。
+          const saveTracts = async (target: "all" | "selected", format: "tck" | "vtk", dest: string | null) => {
+            await driver.app.evaluate(({ dialog }, p) => {
+              dialog.showSaveDialog = (async () => (p ? { canceled: false, filePath: p } : { canceled: true, filePath: undefined })) as unknown as typeof dialog.showSaveDialog;
+            }, dest);
+            await t("tract-save-target").selectOption(target);
+            await t("tract-save-format").selectOption(format);
+            const before = await fileStatus();
+            await t("tract-save").scrollIntoViewIfNeeded();
+            const t0 = Date.now();
+            await t("tract-save").click();
+            await viewer.waitForFunction((b) => {
+              const e = document.querySelector('.graphy-plugin-window [data-testid="tract-file-status"]');
+              return !!e && e.textContent !== b && e.textContent !== "" && (document.querySelector('.graphy-plugin-window [data-testid="progress"]') as HTMLElement).hidden;
+            }, before, { timeout: 120_000 });
+            const text = await fileStatus();
+            console.log(`  保存（${target}・${format}、${((Date.now() - t0) / 1000).toFixed(1)} 秒）: ${text}`);
+            return text;
+          };
+          check(/窓を閉じると消えます/.test((await t("card-3d").textContent()) ?? "") && !(await t("tract-save").isDisabled()), "保存のボタンが使える（保存しない限り消える、と書いてある）");
+          const front = await frontImage();
+          await t("slice-axis").selectOption("2");
+          const s1 = await saveTracts("all", "tck", allTck);
+          check(s1 === `保存しました（${g.lines} 本、all.tck）。` && fs.existsSync(allTck), `🔴 全部の線 ${g.lines} 本を tck で保存できた（画面に絶対パスを出さない）`, s1);
+          if (incLines !== null) {
+            await t("region-role").first().selectOption("include");
+            await viewer.waitForTimeout(500);
+            const s2 = await saveTracts("selected", "tck", selTck);
+            check(s2 === `保存しました（${incLines} 本、selected.tck）。` && fs.existsSync(selTck), `🔴 絞り込みで残っている線 ${incLines} 本だけを保存できた`, s2);
+            await t("region-role").first().selectOption("off");
+            await viewer.waitForTimeout(500);
+          } else console.log("  【未達】ROI を作れなかったので、絞り込み後の保存は確かめていない。合格ではありません。");
+          const s3 = await saveTracts("all", "vtk", allVtk);
+          check(s3 === `保存しました（${g.lines} 本、all.vtk）。` && fs.existsSync(allVtk), "🔴 全部の線を vtk で保存できた", s3);
+          const s4 = await saveTracts("all", "tck", null);
+          check(s4 === "保存を取り消しました。" && (await t("msg-err").count()) === 0, "保存の取り消しは、エラーにしない", s4);
+          await viewer.screenshot({ path: path.join(OUT_DIR, "8-tract-save.png") });
+
+          if (!fs.existsSync(TRACT_PY)) {
+            console.log(`  【未達】別実装の読み手（${TRACT_PY}）が無いので、ファイルの中身は確かめていない。合格ではありません。`);
+            check(false, "（未達）tck・vtk を別実装で読む", TRACT_PY);
+          } else if (fs.existsSync(allTck) && fs.existsSync(allVtk)) {
+            const args = [path.join(AUTOMATOR_ROOT, "scripts", "dti-tract-file-check.py"), path.join(PH, "truth.json"), "--all", allTck, "--vtk", allVtk, "--write-nib", nibTck];
+            if (incLines !== null && fs.existsSync(selTck)) args.push("--selected", selTck);
+            const R = JSON.parse(execFileSync(TRACT_PY, args, { encoding: "utf8", maxBuffer: 1 << 26 })) as FileRef;
+            console.log(`  別実装（${JSON.stringify(R.versions)}）: ヘッダー ${JSON.stringify(R.header)}`);
+            console.log(`  all: 線 ${R.all.lines}・点 ${R.all.points}・束の中の点 ${R.all.fractionOfPointsInBundles?.toFixed(4)}・束ごと ${JSON.stringify(R.all.bundles)}`);
+            console.log(`  座標の変換を外した場合（負例）: 束の中の点 ${R.allWithoutConversion.fractionOfPointsInBundles?.toFixed(4)}・束ごと ${JSON.stringify(R.allWithoutConversion.bundles)}`);
+            check(R.all.lines === g.lines && R.header.count === String(g.lines) && R.header.datatype === "Float32LE", `🔴 別実装で読んだ本数が、画面の ${g.lines} 本と一致`, R.header);
+            check(R.header.selection === "all" && R.header.fa_min === "0.2" && R.header.max_angle_deg === "45" && R.header.min_length_mm === "20" && R.header.max_length_mm === "300" && Number(R.header.step_size) === g.step && /^vis-tractography /.test(R.header.generator ?? ""),
+              "ヘッダーに追跡の条件とプラグインの版が入っている", R.header);
+            check(Math.abs(R.all.medianMm! - g.median) <= 0.05 && Math.abs(R.all.maxMm! - g.max) <= 0.05, `長さの中央・最大が、画面の ${g.median}・${g.max} mm と一致`, [R.all.medianMm, R.all.maxMm]);
+            const names = Object.keys(R.all.bundles).sort();
+            check(names.join(",") === "2,3,4" && names.every((k) => near(R.all.bundles[k].lines, ref.bundles[k].lines, 0.01) && Math.abs(R.all.bundles[k].lengthMedianMm - truth.bundles[k].lengthMm) <= truth.spacing),
+              "🔴 ファイルの線は 3 つの束の位置にあり（束の外だけの線 0 本）、束ごとの本数が参照実装と 1% 以内、長さの中央が真値と 1 画素以内", R.all.bundles);
+            // 追跡は、補間した FA が下限を切る所（束の縁から 1 画素以内）で止まる。座標が正しければ、束から 1 画素より離れた点は無い。
+            check(R.all.pointsNotWithinOneVoxelOfBundles === 0, `🔴 ファイルの全 ${R.all.points} 点が、真値の束から 1 画素以内にある（座標が正しい）`, { outside: R.all.pointsNotWithinOneVoxelOfBundles, inBundleVoxels: R.all.fractionOfPointsInBundles });
+            const neg = R.allWithoutConversion;
+            console.log(`  負例で束から 1 画素より離れた点: ${neg.pointsNotWithinOneVoxelOfBundles} / ${neg.points}`);
+            check(neg.pointsNotWithinOneVoxelOfBundles > 0.5 * neg.points && (neg.bundles["2"]?.lines ?? 0) < 0.5 * ref.bundles["2"].lines,
+              "🔴 負例: 座標の変換（LPS → 装置座標）を外したファイルは、同じ照合で落ちる", { outside: neg.pointsNotWithinOneVoxelOfBundles, points: neg.points, bundles: neg.bundles });
+            if (R.selected) {
+              check(R.selected.lines === incLines && R.selected.header?.selection === "selected" && Object.keys(R.selected.bundles).join(",") === "3",
+                `🔴 絞り込み後のファイルは ${incLines} 本で、すべて束 B の線`, { lines: R.selected.lines, bundles: R.selected.bundles, header: R.selected.header });
+            }
+            const v = R.vtk!;
+            console.log(`  vtk: ${JSON.stringify(v)}`);
+            check(v.lines === g.lines && v.points === R.all.points && v.pointsPerLineMatchTck && v.indicesAreSequential, "🔴 vtk を別実装で読むと、本数・点数・線ごとの点数が tck と同じ", v);
+            check(v.maxAbsDiffFromTckAsLpsMm !== null && v.maxAbsDiffFromTckAsLpsMm < 1e-4 && /SPACE=LPS/.test(v.header), "🔴 vtk の座標は LPS（tck の x・y の符号を入れ替えたものと一致）で、ヘッダーに SPACE=LPS がある", v);
+            check(v.maxAbsDiffFromTckRawMm !== null && v.maxAbsDiffFromTckRawMm > 10, "負例: vtk の座標は、tck の座標そのまま（符号を入れ替えない）とは一致しない", v.maxAbsDiffFromTckRawMm);
+            saved = { allTck, nibTck: fs.existsSync(nibTck) ? nibTck : null, lines: g.lines, median: g.median, max: g.max, frontImage: front, nib: R.nibWritten ?? null };
+          }
         }
         // 2D の重ね描き（方向色の画像に、このスライスを通る線維束）
         await t("dir-tracts-toggle").check();
@@ -376,6 +484,110 @@ async function main(): Promise<number> {
         await t("dir-view").screenshot({ path: path.join(OUT_DIR, "7-2d-tracts.png") });
         await t("dir-tracts-toggle").uncheck();
       }
+    }
+
+    if (saved) {
+      const S = saved as NonNullable<typeof saved>;
+      console.log("\n[L] 窓を閉じて開き直し、ファイルから読み込む（テンソルを計算していない状態 → 計算した状態）");
+      await win.locator(".graphy-plugin-window__close").click();
+      await viewer.waitForFunction(() => document.querySelectorAll(".graphy-plugin-window").length === 0, undefined, { timeout: 15_000 });
+      await viewer.getByTestId("viewer2d-menu-analysis").click();
+      await viewer.getByTestId(`plugin-analysis-item-${PLUGIN_ID}`).click();
+      await t("run").waitFor({ state: "visible", timeout: 15_000 });
+      check((await t("view3d-box").isHidden()) && (await t("tract-save").isDisabled()), "開き直した窓には、前の線維束が無い（保存したファイルだけが残る）");
+      const load = async (file: string, replace: boolean) => {
+        const before = await fileStatus();
+        await t("tract-load").scrollIntoViewIfNeeded();
+        const t0 = Date.now();
+        await t("tract-load").setInputFiles(file);
+        if (replace) {
+          await t("tract-replace").waitFor({ state: "visible", timeout: 10_000 });
+          console.log(`  置き換えの確認: ${await t("tract-replace").textContent()}`);
+          await t("tract-replace-ok").click();
+        }
+        await viewer.waitForFunction((b) => {
+          const e = document.querySelector('.graphy-plugin-window [data-testid="tract-file-status"]');
+          return !!e && e.textContent !== b && e.textContent !== "" && (document.querySelector('.graphy-plugin-window [data-testid="progress"]') as HTMLElement).hidden;
+        }, before, { timeout: 120_000 });
+        const text = await fileStatus();
+        console.log(`  読み込み（${path.basename(file)}、${((Date.now() - t0) / 1000).toFixed(1)} 秒）: ${text}`);
+        return text;
+      };
+      const parse = (text: string) => {
+        const m = /線 (\d+) 本、長さは中央 ([\d.]+) mm・最大 ([\d.]+) mm。/.exec(text);
+        return m ? { lines: +m[1], median: +m[2], max: +m[3] } : null;
+      };
+      const sumText = async () => (await t("sel-summary").textContent()) ?? "";
+      const l1 = await load(S.allTck, false);
+      const p1 = parse(l1);
+      check(!!p1 && p1.lines === S.lines && p1.median === S.median && p1.max === S.max && /^読み込みました（all\.tck）。/.test(l1), `🔴 テンソルなしで読み込める: 線 ${S.lines} 本、長さの中央 ${S.median}・最大 ${S.max} mm が保存前と同じ`, l1);
+      check(new RegExp(`全 ${S.lines} 本のうち、条件に合う線 ${S.lines} 本。3D に描いた線 ${S.lines} 本`).test(await sumText()), "読み込んだ線を 3D に全部描いた", await sumText());
+      check(!/種|止まった理由/.test(l1), "ファイルに無い内訳（種・止まった理由）は表示しない", l1);
+      check((await t("load-regions").isDisabled()) && (await t("slice-axis").inputValue()) === "none", "テンソルが無い間は、断面と領域での絞り込みは使えない");
+      await t("view3d-box").scrollIntoViewIfNeeded();
+      await t("view-front").click();
+      await viewer.waitForTimeout(600);
+      await t("view3d-box").screenshot({ path: path.join(OUT_DIR, "9-3d-loaded-no-tensor.png") });
+      const lab = (await Promise.all(["lab-right", "lab-left", "lab-up", "lab-down"].map((id) => t(id).textContent()))).join("");
+      check(lab === "LRSI", "向きの表示が出る（前から = LRSI）", lab);
+
+      // テンソルを計算する（既定のまま）。ファイルの線は残り、計算した画像の範囲の中にあると出る。
+      await t("add-current").scrollIntoViewIfNeeded();
+      await t("add-current").click();
+      await viewer.waitForFunction((n) => document.querySelectorAll('.graphy-plugin-window [data-testid="input-row"]').length === n, nVol, { timeout: 120_000 });
+      await viewer.waitForFunction(() => !(document.querySelector('.graphy-plugin-window [data-testid="run"]') as HTMLButtonElement).disabled, undefined, { timeout: 20_000 });
+      await t("run").click();
+      await viewer.waitForFunction(() => !!document.querySelector('.graphy-plugin-window [data-testid="msg-ok"], .graphy-plugin-window [data-testid="msg-err"]') && (document.querySelector('.graphy-plugin-window [data-testid="progress"]') as HTMLElement).hidden, undefined, { timeout: 300_000 });
+      check((await t("msg-err").count()) === 0, "（前提）開き直した窓で計算が通る", await t("status-box").innerText());
+      const l2 = await fileStatus();
+      console.log(`  計算の後: ${l2}`);
+      check(/線はすべて、計算した画像の範囲の中にあります。$/.test(l2) && new RegExp(`全 ${S.lines} 本のうち`).test(await sumText()), "🔴 計算しても読み込んだ線は残り、線はすべて画像の範囲の中、と出る", l2);
+      await t("view3d-box").scrollIntoViewIfNeeded();
+      const again = await frontImage();
+      await t("view3d-box").screenshot({ path: path.join(OUT_DIR, "9-3d-loaded-front-lines.png") });
+      check(again === S.frontImage, "🔴 読み込んだ線の 3D 表示（前から・断面なし）が、保存前の画像と画素まで同じ", { same: again === S.frontImage, sizes: [again.length, S.frontImage.length] });
+      await t("slice-axis").selectOption("2");
+      await viewer.waitForTimeout(600);
+      await t("view3d-box").screenshot({ path: path.join(OUT_DIR, "9-3d-loaded-front.png") });
+
+      if (S.nibTck && S.nib) {
+        // 別の書き手（nibabel）が作った tck を読む。
+        const l3 = await load(S.nibTck, true);
+        const p3 = parse(l3);
+        check(!!p3 && p3.lines === S.nib.lines && Math.abs(p3.median - S.nib.medianMm) <= 0.05 && Math.abs(p3.max - S.nib.maxMm) <= 0.05 && /範囲の中にあります/.test(l3),
+          `🔴 別の書き手（nibabel）の tck を読める: 線 ${S.nib.lines} 本、長さの中央 ${S.nib.medianMm.toFixed(1)}・最大 ${S.nib.maxMm.toFixed(1)} mm`, l3);
+        await t("view3d-box").scrollIntoViewIfNeeded();
+        await viewer.waitForTimeout(600);
+        await t("view3d-box").screenshot({ path: path.join(OUT_DIR, "9-3d-loaded-nibabel.png") });
+      } else console.log("  【未達】別の書き手の tck が無いので、その読み込みは確かめていない。");
+
+      // 負例: 座標の変換を外した版に当たるファイル（x・y の符号を戻したもの）は、範囲の外の点がある、と注意が出る。
+      const bad = path.join(path.dirname(S.allTck), "all-wrong-frame.tck");
+      {
+        const buf = Buffer.from(fs.readFileSync(S.allTck));
+        const off = Number(/file: \. (\d+)/.exec(buf.subarray(0, 2000).toString("latin1"))![1]);
+        for (let o = off; o + 12 <= buf.length; o += 12) {
+          if (!Number.isFinite(buf.readFloatLE(o))) continue; // 線の区切り（NaN）と終わりの印（Inf）はそのまま
+          buf.writeFloatLE(-buf.readFloatLE(o), o);
+          buf.writeFloatLE(-buf.readFloatLE(o + 4), o + 4);
+        }
+        fs.writeFileSync(bad, buf);
+      }
+      const l4 = await load(bad, true);
+      check(new RegExp(`^読み込みました（all-wrong-frame\\.tck）。線 ${S.lines} 本`).test(l4), "（前提）座標の向きを誤ったファイルも、形式は正しいので読める", l4);
+      await t("view3d-box").scrollIntoViewIfNeeded();
+      const wrong = await frontImage();
+      await t("view3d-box").screenshot({ path: path.join(OUT_DIR, "9-3d-loaded-wrong-frame.png") });
+      check(wrong !== S.frontImage, "🔴 負例: 座標の向きを誤ったファイルの 3D 表示は、保存前の画像と一致しない", { same: wrong === S.frontImage });
+      await t("slice-axis").selectOption("2");
+
+      // 負例: 途中で切れたファイルは、理由を出して読まない（前の線は残す）。
+      const cut = path.join(path.dirname(S.allTck), "all-truncated.tck");
+      fs.writeFileSync(cut, fs.readFileSync(S.allTck).subarray(0, fs.statSync(S.allTck).size - 24));
+      const beforeCut = await sumText();
+      const l5 = await load(cut, true);
+      check(/^読み込めません（all-truncated\.tck）: 終わりの印（Inf）がありません/.test(l5) && (await sumText()) === beforeCut, "🔴 負例: 途中で切れたファイルは理由を出して読まず、前の線を残す", { l5, summary: await sumText() });
+      await viewer.screenshot({ path: path.join(OUT_DIR, "9-tract-load.png") });
     }
 
     if (SKIP_SAVE) {
