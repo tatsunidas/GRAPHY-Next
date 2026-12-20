@@ -106,7 +106,6 @@ export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshai
   const fit = useMemo(() => fitView(layout, Math.max(1, size.w), Math.max(1, size.h)), [layout, size]);
   const view = userView ?? fit;
   const depth = dot(center, layout.normal);
-  const [sliceVersion, setSliceVersion] = useState(0);
 
   const latest = useRef({ vol, layout, view, fit, center, wl, onCenter, onWl, path, endo });
   latest.current = { vol, layout, view, fit, center, wl, onCenter, onWl, path, endo };
@@ -140,12 +139,11 @@ export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshai
     const img = ctx.createImageData(layout.widthPx, layout.heightPx);
     img.data.set(rgba);
     ctx.putImageData(img, 0, 0);
-    setSliceVersion((v) => v + 1);
     // center は深さ（depth）だけが画像に効く。面内の移動では作り直さない。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vol, layout, depth, wl.center, wl.width]);
 
-  // 表示先へ、拡大と平行移動を掛けて描く。
+  // 表示先へ、拡大と平行移動を掛けて描く。上の効果と同じ依存を持たせて、画像を作り直した直後（同じコミット）に描く。
   useEffect(() => {
     const canvas = canvasRef.current;
     const off = sliceRef.current;
@@ -163,7 +161,8 @@ export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshai
     ctx.imageSmoothingEnabled = true;
     ctx.setTransform(view.scale * dpr, 0, 0, view.scale * dpr, view.tx * dpr, view.ty * dpr);
     ctx.drawImage(off, 0, 0);
-  }, [sliceVersion, view, size]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vol, layout, depth, wl.center, wl.width, view, size]);
 
   // ホイール（スライス送り・ズーム）。既定のスクロールを止めるので、passive でないリスナにする。
   useEffect(() => {

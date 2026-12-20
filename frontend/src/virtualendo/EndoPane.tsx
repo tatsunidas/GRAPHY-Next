@@ -47,6 +47,8 @@ export interface EndoPaneProps {
   range: [number, number];
   /** 内腔の描き方。vr＝ボリューム（既定）、surface＝境目の等値面（経路のまわりだけ）。 */
   display: EndoDisplay;
+  /** 表面の不透明度（0〜1）。表面表示のときだけ効く。 */
+  surfaceOpacity: number;
   /** 表面表示のための画素（断面と同じ体積）。 */
   vol: ResliceVolume;
   /** 内視鏡のカメラができた・消えたときに呼ぶ。 */
@@ -58,7 +60,7 @@ export interface EndoPaneProps {
 export type EndoDisplay = "vr" | "surface";
 type SurfaceState = { kind: "off" } | { kind: "building"; progress: number } | { kind: "ready"; triangles: number } | { kind: "error"; reason: "tooMany" | "none" | "failed" };
 
-export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximize, points, pathId, wallColor, fovDeg, speedPct, lumen, range, display, vol, onController, onView }: EndoPaneProps) {
+export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximize, points, pathId, wallColor, fovDeg, speedPct, lumen, range, display, surfaceOpacity, vol, onController, onView }: EndoPaneProps) {
   const { t } = useI18n();
   const hostRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<VtkVolumeView | null>(null);
@@ -218,8 +220,9 @@ export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximi
   useEffect(() => {
     if (!view || !shown.current) return;
     shown.current.setColor(wallColor ?? SURFACE_GRAY);
+    shown.current.setOpacity(surfaceOpacity);
     view.getSceneParts().render();
-  }, [view, wallColor, surface.kind]);
+  }, [view, wallColor, surfaceOpacity, surface.kind]);
   const surfaceShown = surface.kind === "ready";
 
   // 内視鏡の間は、内腔を透明に・壁を不透明にして、陰影を付ける。終わったら 3D 表示の既定へ戻す。
@@ -262,7 +265,7 @@ export function EndoPane({ volumeId, scheme, wl, axes, maximized, onToggleMaximi
 
   const arcMm = state ? state.u * state.lengthMm : 0;
   return (
-    <div style={pane} data-testid="ve-endo-pane" data-maximized={maximized ? "1" : "0"} data-active={ctrl ? "1" : "0"} data-arc={arcMm.toFixed(2)} data-length={(state?.lengthMm ?? 0).toFixed(2)} data-playing={state?.playing ? "1" : "0"} data-lumen={ctrl ? lumenKey : ""} data-wall={ctrl && lumen ? (wallColor ?? "gray") : ""} data-path={pathId} data-display={display} data-surface={surface.kind === "error" ? `error:${surface.reason}` : surface.kind} data-triangles={surface.kind === "ready" ? surface.triangles : 0}>
+    <div style={pane} data-testid="ve-endo-pane" data-maximized={maximized ? "1" : "0"} data-active={ctrl ? "1" : "0"} data-arc={arcMm.toFixed(2)} data-length={(state?.lengthMm ?? 0).toFixed(2)} data-playing={state?.playing ? "1" : "0"} data-lumen={ctrl ? lumenKey : ""} data-wall={ctrl && lumen ? (wallColor ?? "gray") : ""} data-path={pathId} data-display={display} data-surface-opacity={surfaceOpacity.toFixed(2)} data-surface={surface.kind === "error" ? `error:${surface.reason}` : surface.kind} data-triangles={surface.kind === "ready" ? surface.triangles : 0}>
       <div style={header} onDoubleClick={onToggleMaximize} data-testid="ve-endo-header">
         <span style={title}>{t("virtualEndo.endo.title")}</span>
         <button

@@ -102,6 +102,14 @@ async function main(): Promise<void> {
     const b = await call("apply_3d_preset", { id: "CT-AAA" });
     await v.waitForTimeout(800);
     check(!b.isError && same(await lut(), aaa) && (await sel.inputValue()) === "CT-AAA", "組み込みを当てられる", b.text);
+    // 本体が足した既定のプリセット（頭頸部）も、組み込みとして当てられる
+    const hn = await call("apply_3d_preset", { id: "CT-Head-Neck-Muscle" });
+    await v.waitForTimeout(800);
+    const hnLut = await lut();
+    check(!hn.isError && (await sel.inputValue()) === "CT-Head-Neck-Muscle" && !same(hnLut, aaa) && !same(hnLut, none), "本体が足した既定のプリセットを当てられ、画の設定が変わる", hn.text);
+    await v.screenshot({ path: path.join(OUT, "applied-head-neck.png") });
+    const hnList = (await call("list_3d_presets", {})).json as { builtin?: string[] } | null;
+    check(!!hnList?.builtin?.includes("CT-Head-Neck-Muscle") && !!hnList.builtin.includes("CT-Head-Neck-Translucent"), "一覧の組み込みに 2 件が出る", JSON.stringify(hnList?.builtin));
     await call("apply_3d_preset", { id: "none" });
     await v.waitForTimeout(800);
     check((await sel.inputValue()) === "none" && JSON.stringify((await lut()).rgba) === JSON.stringify(none.rgba), "none で戻せる");

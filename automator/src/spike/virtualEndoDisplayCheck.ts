@@ -23,10 +23,12 @@ import { createStepRecorder } from "../checklist/types.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { exitWithGeomError, exitWithSummary } from "./computeSpikeShared.js";
 import { McpStdio } from "./mcpStdioClient.js";
-import { N, at, axialTo, boxOf, dist, endoAttr, expectAt, ready, rgbs, rotation, toWorld, type Box, type Case, type V3 } from "./virtualEndoShared.js";
+import { N, at, axialTo, boxOf, dist, endoAttr, expectAt, greys, ready, rgbs, rotation, toWorld, type Box, type Case, type V3 } from "./virtualEndoShared.js";
 
 const OUT = path.join(AUTOMATOR_ROOT, ".results", "virtual-endo-display");
 const RADIUS = 5;
+/** 再生の検査で CPU を遅くする倍率。 */
+const THROTTLE = Number(process.env.VE_THROTTLE ?? 6);
 const PID = "PH-VED";
 const A = (t: number): V3 => [-30 + 60 * t, 14 * Math.sin(2 * Math.PI * t), 14 * Math.sin(Math.PI * t) - 7];
 const DA = Array.from({ length: 1201 }, (_, i) => A(i / 1200));
@@ -71,6 +73,47 @@ const waitSurface = async (v: Page, want: RegExp) => {
   return (await paneAttr(v, "data-surface")) ?? "";
 };
 
+/** 再生中、断面が内視鏡の位置に追従して描かれ、React の「更新が深すぎる」警告が出ない。 */
+async function playback(v: Page, logs: string[]): Promise<void> {
+  await v.getByTestId("ve-endo-first").click();
+  await v.waitForTimeout(500);
+  const ab = await boxOf(v, "ve-mpr-axial");
+  const grid: { x: number; y: number }[] = [];
+  for (let i = 1; i < 12; i++) for (let j = 1; j < 8; j++) grid.push({ x: ab.x + (ab.width * i) / 12, y: ab.y + (ab.height * j) / 8 });
+  const g0 = await greys(v, grid);
+  const arc0 = await endoAttr(v, "data-arc");
+  const n0 = logs.length;
+  await v.getByTestId("ve-endo-play").click();
+  await v.waitForTimeout(3000);
+  await v.getByTestId("ve-endo-play").click();
+  await v.waitForTimeout(500);
+  const arc1 = await endoAttr(v, "data-arc");
+  const g1 = await greys(v, grid);
+  // 100% の速さは、経路の全長を 10 秒。3 秒なら全長の約 3 割（コマ落ち・押すまでの時間を見て 2〜4.5 割）
+  ok(arc1 - arc0 > 0.2 * LEN && arc1 - arc0 < 0.45 * LEN, "play-advances", "3 秒の再生で、内視鏡が経路の約 3 割を進む", { arc0, arc1, len: LEN });
+  ok(g1.filter((g, i) => Math.abs(g - g0[i]) > 20).length >= 3, "play-follows", "再生のあと、Axial の断面が進んだ先の絵になっている（追従して描かれている）", g1.filter((g, i) => Math.abs(g - g0[i]) > 20).length);
+  const warned = logs.slice(n0).filter((l) => /Maximum update depth/.test(l));
+  ok(warned.length === 0, "play-no-warning", "再生中に「Maximum update depth exceeded」の警告が出ない", warned.length);
+
+  // 1 コマの処理が重いとき（大きな実データに相当）。CPU を遅くして、次のコマの更新が前のコマの描き直しに追い付く条件を作る
+  const cdp = await v.context().newCDPSession(v);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: THROTTLE });
+  try {
+    await v.getByTestId("ve-endo-first").click();
+    await v.waitForTimeout(800);
+    const n1 = logs.length;
+    await v.getByTestId("ve-endo-play").click();
+    await v.waitForTimeout(6000);
+    await v.getByTestId("ve-endo-play").click();
+    await v.waitForTimeout(800);
+    const slow = logs.slice(n1).filter((l) => /Maximum update depth/.test(l));
+    ok((await endoAttr(v, "data-arc")) > 0.1 * LEN && slow.length === 0, "play-no-warning-slow", `CPU を ${THROTTLE} 倍遅くした再生（6 秒）でも、警告が出ない`, { warnings: slow.length, arc: await endoAttr(v, "data-arc") });
+  } finally {
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+    await cdp.detach();
+  }
+}
+
 async function surface(v: Page): Promise<void> {
   ok((await paneAttr(v, "data-display")) === "vr" && (await paneAttr(v, "data-surface")) === "off", "default-vr", "既定はボリューム（面は作らない）");
   await v.getByTestId("ve-endo-slider").fill("300");
@@ -108,6 +151,31 @@ async function surface(v: Page): Promise<void> {
   const sf2 = await endoColors(v);
   ok((await paneAttr(v, "data-surface")) === "ready" && sf2.filter((c) => lum(c) > 25).length / sf2.length > 0.6 && sf2.reduce((s, c, i) => s + Math.abs(lum(c) - lum(sf[i])), 0) / sf.length > 2, "surface-move", "位置を進めると、面のまま絵が変わる");
 
+  // 表面の不透明度。下げると、壁の向こうの面が透けて絵が変わる。戻すと元の絵
+  const meanDiff = (a: number[][], b: number[][]) => a.reduce((s, c, i) => s + Math.abs(lum(c) - lum(b[i])), 0) / a.length;
+  ok((await v.getByTestId("ve-surface-opacity").inputValue()) === "100" && (await paneAttr(v, "data-surface-opacity")) === "1.00", "opacity-default", "表面の不透明度の欄が出ていて、既定は 100%");
+  await v.screenshot({ path: path.join(OUT, "6-opacity-100.png") });
+  await v.getByTestId("ve-surface-opacity").fill("50");
+  await v.waitForTimeout(700);
+  await v.screenshot({ path: path.join(OUT, "6-opacity-50.png") });
+  await v.getByTestId("ve-surface-opacity").fill("20");
+  await v.waitForTimeout(700);
+  const o20 = await endoColors(v);
+  await v.screenshot({ path: path.join(OUT, "6-opacity-20.png") });
+  ok((await paneAttr(v, "data-surface-opacity")) === "0.20" && meanDiff(o20, sf2) > 2, "opacity-changes", "不透明度を 20% にすると、内視鏡の絵が変わる（面が透ける）", { diff: meanDiff(o20, sf2) });
+  ok((await v.evaluate(`localStorage.getItem("graphy-virtualendo-surface-opacity")`)) === "20", "opacity-stored", "選んだ値を覚える");
+  // 色は 50% で見る（20% は、黒い背景に対して暗く、色を読める点が足りない）
+  await v.getByTestId("ve-surface-opacity").fill("50");
+  await v.getByTestId("ve-wall-color").selectOption("mucosa");
+  await v.waitForTimeout(700);
+  const halfPink = (await endoColors(v)).filter((c) => lum(c) > 15);
+  ok(halfPink.length > 10 && median(halfPink.map((c) => c[0] - c[2])) > 4, "opacity-color", "半透明（50%）のままでも、壁の色（粘膜）が面に付く", { n: halfPink.length, rb: halfPink.length ? median(halfPink.map((c) => c[0] - c[2])) : null });
+  await v.getByTestId("ve-wall-color").selectOption("gray");
+  await v.getByTestId("ve-surface-opacity").fill("100");
+  await v.waitForTimeout(700);
+  const o100 = await endoColors(v);
+  ok(meanDiff(o100, sf2) < 1, "opacity-back", "100% に戻すと、元の絵に戻る", { diff: meanDiff(o100, sf2) });
+
   // 負例: 境目をまたぐ所が無い値
   await v.getByTestId("ve-lumen-threshold").fill("3000");
   const s2 = await waitSurface(v, /^error/);
@@ -125,6 +193,7 @@ async function surface(v: Page): Promise<void> {
   await v.waitForTimeout(700);
   const vr2 = await endoColors(v);
   const back = vr2.reduce((s, c, i) => s + Math.abs(lum(c) - lum(vr[i])), 0) / vr.length;
+  ok((await v.getByTestId("ve-surface-opacity").count()) === 0, "opacity-hidden", "ボリュームのときは、不透明度の欄を出さない");
   ok((await paneAttr(v, "data-surface")) === "off" && back < 2, "back-to-vr", "ボリュームへ戻すと、面は無くなり、最初と同じ絵に戻る", { back });
 }
 
@@ -228,6 +297,8 @@ async function main(): Promise<void> {
       await main.getByTestId("menu-item-virtualendo").click();
     }, (u) => u.includes("#virtualendo"));
     v.on("pageerror", (e) => console.log(`  [pageerror] ${e.message.slice(0, 200)}`));
+    const logs: string[] = [];
+    v.on("console", (m) => logs.push(m.text()));
     await ready(v);
     console.log("\n[外部 AI クライアント: 経路の前]");
     const before = await mcp.call("get_endoscopy_state", {});
@@ -237,6 +308,8 @@ async function main(): Promise<void> {
     for (const t of TA) await place(v, ax, toWorld(C, A(t)));
     await v.waitForTimeout(800);
 
+    console.log("\n[再生中の断面の描き直し]");
+    await playback(v, logs);
     console.log("\n[描き方]");
     await surface(v);
     console.log("\n[外部 AI クライアント]");
