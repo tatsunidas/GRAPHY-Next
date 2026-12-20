@@ -41,9 +41,10 @@ vi.mock("../viewer/thresholdSurfaceClient", () => ({
   },
 }));
 const surfaceColors: string[] = [];
+const surfaceOpacities: number[] = [];
 // main の中継から来る命令（外部 AI クライアント）の口
 const viewerCmd = { cb: null as ((c: unknown) => void) | null, results: [] as { reqId: string; r: unknown }[] };
-vi.mock("./surfaceActor", () => ({ SURFACE_GRAY: "#d9d9d9", makeSurfaceActor: (_s: unknown, hex: string) => (surfaceColors.push(hex), { actor: { id: surfaceColors.length }, setColor: (h: string) => void surfaceColors.push(h) }) }));
+vi.mock("./surfaceActor", () => ({ SURFACE_GRAY: "#d9d9d9", makeSurfaceActor: (_s: unknown, hex: string) => (surfaceColors.push(hex), { actor: { id: surfaceColors.length }, setColor: (h: string) => void surfaceColors.push(h), setOpacity: (o: number) => void surfaceOpacities.push(o) }) }));
 vi.mock("../viewer/maskBridge", () => ({ requestRemoteRois: async () => [], requestRemoteMaskFrames: async () => null }));
 vi.mock("./pathApi", async () => {
   const { HttpError } = await import("../http");
@@ -140,6 +141,8 @@ beforeEach(() => {
   surfaceJobs.length = 0;
   viewerCmd.results.length = 0;
   surfaceColors.length = 0;
+  surfaceOpacities.length = 0;
+  localStorage.removeItem("graphy-virtualendo-surface-opacity");
   sceneActors.length = 0;
   ctrls.length = 0;
   createSpy.mockClear();
@@ -917,10 +920,29 @@ describe("VirtualEndoScreen", () => {
 
     it("既定はボリューム（面は作らない）。経路が無いあいだは、表面を選んでも作らない", async () => {
       expect(pane().display).toBe("vr");
+      expect(q("ve-surface-opacity")).toBeNull(); // 不透明度の欄は、表面のときだけ
       choose("ve-display", "surface");
+      expect((q("ve-surface-opacity") as HTMLInputElement).value).toBe("100");
       await wait(600);
       expect(surfaceJobs).toHaveLength(0);
       expect(pane().surface).toBe("off");
+    });
+
+    it("覚えた不透明度は、次に開いたときに戻る（範囲外の値は 100%）", async () => {
+      act(() => root.unmount());
+      localStorage.setItem("graphy-virtualendo-surface-opacity", "45");
+      root = createRoot(mount);
+      await render();
+      await flush();
+      choose("ve-display", "surface");
+      expect((q("ve-surface-opacity") as HTMLInputElement).value).toBe("45");
+      act(() => root.unmount());
+      localStorage.setItem("graphy-virtualendo-surface-opacity", "3");
+      root = createRoot(mount);
+      await render();
+      await flush();
+      choose("ve-display", "surface");
+      expect((q("ve-surface-opacity") as HTMLInputElement).value).toBe("100");
     });
 
     it("表面を選ぶと、経路のまわりの等値面を壁の境目の値で作り、できたらボリュームを隠して面を出す。戻すと面を外す", async () => {
@@ -945,6 +967,13 @@ describe("VirtualEndoScreen", () => {
       choose("ve-wall-color", "mucosa");
       await flush();
       expect(surfaceColors[surfaceColors.length - 1]).not.toBe("#d9d9d9");
+      // 不透明度: 既定は 100%（不透明）。下げると面に当たり、覚える
+      expect(surfaceOpacities[surfaceOpacities.length - 1]).toBe(1);
+      choose("ve-surface-opacity", "30");
+      await flush();
+      expect(surfaceOpacities[surfaceOpacities.length - 1]).toBeCloseTo(0.3, 9);
+      expect(q("ve-endo-pane")!.getAttribute("data-surface-opacity")).toBe("0.30");
+      expect(localStorage.getItem("graphy-virtualendo-surface-opacity")).toBe("30");
       // 境目の値を変えると作り直す（前の面は、次ができるまで出したまま）
       choose("ve-lumen-threshold", "-300");
       await wait(500);
@@ -953,6 +982,7 @@ describe("VirtualEndoScreen", () => {
       expect(sceneActors).toHaveLength(1);
       await act(async () => surfaceJobs[1].resolve({ points: new Float32Array(18), tris: new Uint32Array([0, 1, 2, 3, 4, 5]), closed: false, areaMm2: 2 }));
       expect(pane().triangles).toBe("2");
+      expect(surfaceOpacities[surfaceOpacities.length - 1]).toBeCloseTo(0.3, 9); // 作り直した面にも当たる
       expect(sceneActors).toHaveLength(1);
       // ボリュームへ戻す
       choose("ve-display", "vr");
