@@ -14,6 +14,7 @@
  */
 import { Enums, utilities as csUtilities } from "@cornerstonejs/core";
 import type { LutData } from "../api";
+import { BUILTIN_VR_PRESET_NAMES } from "./builtinVrPresets";
 
 /** レンダリングモード。旧 `volume.frag` の DVR/MIP に、MinIP/AVG を加えたもの。Ortho は別ビュー（P2）。 */
 export type RenderMode = "VR" | "MIP" | "MINIP" | "AVG";
@@ -53,6 +54,7 @@ const CT_PRESETS = [
   "CT-Cardiac",
   "CT-AAA",
   "CT-Air",
+  ...BUILTIN_VR_PRESET_NAMES,
 ] as const;
 
 const MR_PRESETS = ["MR-Default", "MR-Angio", "MR-T2-Brain", "DTI-FA-Brain"] as const;
