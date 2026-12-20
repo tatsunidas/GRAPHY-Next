@@ -9,6 +9,7 @@
  *  - 別の窓が先に保存した（HTTP で版を進める）あとは、保存せずに知らせる（負例: 保存先は変わらない）。「読み直す」で置き換わる
  *  - ファイルへ書き出し → 読み込むと経路が足される。別のシリーズ・座標系のファイルは読み込まない（負例）
  *  - 管 A のマスク（式から作った DICOM SEG）を選ぶと、式の中心線に沿った経路ができる。小さな塊のマスクは断る（負例）
+ *  - 2D ビューア（別のウィンドウ）で 3D Wand で塗った ROI を選んでも、同じ経路ができる。2D ビューアを閉じると候補から消える（負例）
  * 結果は 合格・失敗・未達 に分けて数える。
  */
 import { execFileSync } from "node:child_process";
@@ -323,7 +324,78 @@ async function main(): Promise<void> {
     await v.waitForTimeout(800);
     ok(off(DA, await position(v)) < 1.5, "mask-endo", "その経路の途中で、内視鏡の位置は管 A の式の中心線の上（±1.5 mm）", off(DA, await position(v)));
     await v.screenshot({ path: path.join(OUT, "7-mask-path.png") });
-    pending("mask-roi", "2D ビューアで塗った ROI（別のウィンドウ）から経路を作る");
+
+    console.log("\n[2D ビューアの ROI から経路]");
+    // 2D ビューア（別のウィンドウ）で、管 A の内腔を 3D Wand（以下 −500 HU）で塗る。シードは画像の中心（管 A の t=0.5 の断面の中）
+    const main = d.page;
+    await main.locator(`[data-testid="series-row-${seriesUid}"]`).click();
+    const v2 = await d.waitForNewPage(() => main.getByTestId("viewer2d-toolbar-button").click(), (u) => u.includes("2dviewer"));
+    v2.on("pageerror", (e) => console.log(`  [pageerror 2D] ${e.message.slice(0, 200)}`));
+    await v2.locator('[data-testid="viewer2d-canvas-host"] canvas').first().waitFor({ timeout: 60_000 });
+    await v2.waitForTimeout(4000);
+    await v2.evaluate((k) => {
+      const el = document.querySelector('input[type="range"]') as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, String(k));
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    }, Math.round(A(0.5)[2] + (N - 1) / 2));
+    await v2.waitForTimeout(1500);
+    await v2.getByTestId("viewer2d-menu-roiTools").click();
+    await v2.getByRole("button", { name: /^3D Wand/ }).first().click();
+    await v2.waitForTimeout(600);
+    const cv = (await v2.locator('[data-testid="viewer2d-canvas-host"] canvas').first().boundingBox())!;
+    await v2.mouse.click(cv.x + cv.width / 2, cv.y + cv.height / 2);
+    await v2.getByTestId("wand-count").waitFor({ timeout: 60_000 });
+    await v2.getByTestId("wand-method-le").click();
+    await v2.waitForTimeout(800);
+    await v2.getByTestId("wand-threshold").fill("-500");
+    await v2.getByTestId("wand-threshold").press("Enter");
+    await v2.waitForTimeout(2500);
+    const wandN = Number((await v2.getByTestId("wand-count").innerText()).trim());
+    ok(wandN === voxA, "roi-wand", `2D ビューアの 3D Wand（以下 −500 HU）で塗ったボクセル数が、管 A の式の数え上げ（${voxA}）と一致する（管 B は入らない）`, { wandN, voxA, rejected: await v2.getByTestId("wand-seed-rejected").count() });
+    await v2.getByTestId("wand-commit").click();
+    await v2.waitForTimeout(1500);
+    const segN = (await v2.evaluate(`(function(){var c=window.__graphyDebug.getSegCounts();var t=c&&c.total||{};return Object.keys(t).reduce(function(a,k){return a+t[k];},0);})()`)) as number;
+    ok(segN === voxA, "roi-painted", "確定すると、2D ビューアの塗り（ラベルマップ）にその数が入る", { segN, voxA });
+    await v2.screenshot({ path: path.join(OUT, "8-roi-painted-2d.png") });
+
+    const nR = (await pathRows(v)).length;
+    const roiRows = async () => {
+      await v.getByTestId("ve-paths-mask").click();
+      await v.locator('[data-testid="ve-mask-dialog"][data-state="ready"]').waitFor({ timeout: 30_000 });
+      return (await v.evaluate(`[...document.querySelectorAll('[data-testid^="ve-mask-row-"]')].map(function(r){ return { id: r.dataset.testid, origin: r.dataset.origin, text: r.textContent.trim() }; })`)) as { id: string; origin: string; text: string }[];
+    };
+    const cand = await roiRows();
+    const roi = cand.filter((r) => r.origin === "roi");
+    ok(roi.length === 1 && cand.filter((r) => r.origin === "seg").length === 2, "roi-list", "2D ビューアで塗った ROI が、候補に 1 つ出る（DICOM SEG の 2 つと並ぶ）", cand);
+    await v.screenshot({ path: path.join(OUT, "9-roi-list.png") });
+    if (roi.length === 1) {
+      await v.getByTestId(roi[0].id).click();
+      await v.locator('[data-testid="ve-mask-message"][data-kind="added"]').waitFor({ timeout: 120_000 }).catch(() => undefined);
+      const rk = await v.getByTestId("ve-mask-message").getAttribute("data-kind").catch(() => null);
+      await v.getByTestId("ve-mask-close").click();
+      await v.waitForTimeout(800);
+      const rr2 = await pathRows(v);
+      const rp = await rows(v);
+      ok(rk === "added" && rr2.length === nR + 1 && rr2[rr2.length - 1].active, "roi-added", "その ROI を選ぶと、新しい経路が足されて選択中になる（今の経路は残る）", { rk, rr2: strip(rr2) });
+      const rWorst = rp.length ? Math.max(...rp.map((p) => off(DA, p))) : NaN;
+      ok(rp.length >= 4 && rp.length <= 120 && rWorst < 1.5, "roi-on-centerline", `経路の点（${rp.length} 点）が、管 A の式の中心線の上（±1.5 mm）`, { n: rp.length, rWorst });
+      const re = rp.length ? [dist(rp[0], toWorld(C, A(0))), dist(rp[0], toWorld(C, A(1))), dist(rp[rp.length - 1], toWorld(C, A(0))), dist(rp[rp.length - 1], toWorld(C, A(1)))] : [];
+      ok(rp.length > 0 && Math.min(Math.max(re[0], re[3]), Math.max(re[1], re[2])) < RADIUS + 3, "roi-ends", `経路の両端が、管 A の両端まで届く（${RADIUS + 3} mm 以内）`, re);
+      ok(samePts(rp, mp, 0.01), "roi-same-as-seg", "同じ形のマスクなので、DICOM SEG から作った経路と点が一致する（別の入口どうしの突き合わせ）", { roi: rp.length, seg: mp.length });
+      await v.getByTestId("ve-endo-slider").fill("500");
+      await v.waitForTimeout(800);
+      ok((await endoAttr(v, "data-active")) === 1 && off(DA, await position(v)) < 1.5, "roi-endo", "その経路で内視鏡が走り、途中の位置は管 A の式の中心線の上（±1.5 mm）", await position(v));
+      await v.screenshot({ path: path.join(OUT, "10-roi-path.png") });
+    } else {
+      await v.getByTestId("ve-mask-close").click();
+      for (const id of ["roi-added", "roi-on-centerline", "roi-ends", "roi-same-as-seg", "roi-endo"]) pending(id, "2D ビューアの ROI が候補に出ず、確かめられなかった");
+    }
+    await v2.close();
+    await v.waitForTimeout(800);
+    const gone = await roiRows();
+    ok(gone.filter((r) => r.origin === "roi").length === 0 && gone.filter((r) => r.origin === "seg").length === 2, "roi-closed", "負例: 2D ビューアを閉じると、その ROI は候補から消える（DICOM SEG は残る）", gone);
+    await v.getByTestId("ve-mask-close").click();
     await v.close();
   } finally {
     await d.stop().catch(() => undefined);
