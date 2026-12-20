@@ -7,6 +7,7 @@
  * 色・不透明度は `presetToUserLut`（`lutProfile.ts`）で LUT に変換し、LUT と同じ経路で扱う。陰影は Cinematic の設定。
  */
 import { CONSTANTS } from "@cornerstonejs/core";
+import "./builtinVrPresets";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
