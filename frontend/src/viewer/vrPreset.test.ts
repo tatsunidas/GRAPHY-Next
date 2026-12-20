@@ -18,8 +18,8 @@ const lerp = (pts: { x: number; v: number[] }[], x: number): number[] => {
 };
 
 describe("VR プリセット → LUT（共通化）", () => {
-  it("プリセットを読める（26 種）", () => {
-    expect(names.length).toBe(26);
+  it("プリセットを読める（Cornerstone の 26 種＋本体の 2 種）", () => {
+    expect(names.length).toBe(28);
   });
 
   it("CT-Bone: 手計算の値（実データ）。色の中心の位置は、プリセットの x のまま", () => {
