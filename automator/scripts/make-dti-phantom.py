@@ -185,6 +185,13 @@ def main():
         "labelNames": {"0": "外", "1": "本体（等方）", "2": "束A x", "3": "束B 45°", "4": "束C 円弧"},
         "iso": {"md": D_ISO, "fa": 0.0, "ad": D_ISO, "rd": D_ISO},
         "fiber": {"md": md, "fa": fa, "ad": L1, "rd": L23},
+        # 束の形（追跡の検査用）。長さは中心線に沿った値。円弧の束は、中心からの半径 rho の線の長さが pi * rho。
+        "bundles": {
+            "2": {"shape": "line", "centerLps": list(A_CENTER), "dirLps": [1.0, 0.0, 0.0], "lengthMm": 2 * A_HALF, "radiusMm": A_R},
+            "3": {"shape": "line", "centerLps": list(B_CENTER), "dirLps": list(B_DIR), "lengthMm": 2 * B_HALF, "radiusMm": B_R},
+            "4": {"shape": "arc", "centerLps": list(C_CENTER), "planeNormalLps": [0.0, 1.0, 0.0], "arcRadiusMm": C_RADIUS, "radiusMm": C_R,
+                  "arcDegrees": 180.0, "lengthMm": math.pi * C_RADIUS},
+        },
         "labels": label.ravel().tolist(),  # z-major: index = i + j*NX + k*NX*NY
         "fiberIndex": idx.tolist(),
         "fiberDirLps": dirs.reshape(-1, 3)[idx].round(6).tolist(),

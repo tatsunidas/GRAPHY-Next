@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""DTI ファントムの追跡の参照実装（numpy）。プラグインとは別に書いた実装で、検査の突き合わせに使う。
+
+真値（truth.json のラベルと線維の向き）から理想のテンソル場を作り、決定論的に追跡する
+（テンソルの 8 近傍の線形補間、中点法、歩幅 = 画素の半分）。DICOM もプラグインのコードも読まない。
+
+出力（JSON）:
+  aggregate … 種・本数・長さ・止まった理由（アプリの表示と突き合わせる）
+  bundles   … 束ごとに、本数・長さの中央値・長さが真値の 2 画素以内の本数・別の束へ渡った線の本数（束の形の真値と突き合わせる）
+
+使い方:  python3 dti-track-reference.py <truth.json> [--fa 0.2 --angle 45 --min 20 --max 300]
+"""
+import argparse
+import json
+import math
+import sys
+
+import numpy as np
+
+L1, L23, D_ISO = 1.7e-3, 0.3e-3, 0.8e-3
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("truth")
+    ap.add_argument("--fa", type=float, default=0.2)
+    ap.add_argument("--angle", type=float, default=45.0)
+    ap.add_argument("--min", type=float, default=20.0)
+    ap.add_argument("--max", type=float, default=300.0)
+    ap.add_argument("--roi", help="i,j,k,ra,rb: スライス k の面上の、画素 (i,j) を中心とする楕円（半径 mm）。この板（厚み = スライス間隔）を通る線を数える")
+    a = ap.parse_args()
+    t = json.load(open(a.truth))
+    nx, ny, nz = t["dims"]
+    ps = float(t["spacing"])
+    row, col = np.array(t["iop"][:3]), np.array(t["iop"][3:])
+    step_k = np.array(t["sliceStep"])
+    origin = np.array(t["ipp0"])
+    m = np.stack([row * ps, col * ps, step_k], axis=1)  # index → LPS
+    minv = np.linalg.inv(m)
+    labels = np.array(t["labels"], np.int16).reshape(nz, ny, nx)
+    dirs = np.zeros((nz, ny, nx, 3))
+    dirs.reshape(-1, 3)[np.array(t["fiberIndex"])] = np.array(t["fiberDirLps"])
+    # 理想のテンソル場（外は NaN）
+    ten = np.full((nz, ny, nx, 3, 3), np.nan)
+    ten[labels == 1] = D_ISO * np.eye(3)
+    fib = labels >= 2
+    e = dirs[fib]
+    ten[fib] = L23 * np.eye(3) + (L1 - L23) * e[:, :, None] * e[:, None, :]
+    valid = labels > 0
+    h = ps / 2
+    cos_max = math.cos(math.radians(a.angle))
+
+    def sample(p):
+        """LPS の点 → (主方向, FA)。画像の外・組織の外は None。"""
+        f = minv @ (p - origin)
+        r = np.rint(f).astype(int)
+        if (r < 0).any() or r[0] >= nx or r[1] >= ny or r[2] >= nz or not valid[r[2], r[1], r[0]]:
+            return None
+        f0 = np.floor(f).astype(int)
+        w = f - f0
+        acc, ws = np.zeros((3, 3)), 0.0
+        for dk in (0, 1):
+            for dj in (0, 1):
+                for di in (0, 1):
+                    wt = (w[0] if di else 1 - w[0]) * (w[1] if dj else 1 - w[1]) * (w[2] if dk else 1 - w[2])
+                    i, j, k = f0[0] + di, f0[1] + dj, f0[2] + dk
+                    if wt <= 0 or i < 0 or j < 0 or k < 0 or i >= nx or j >= ny or k >= nz or not valid[k, j, i]:
+                        continue
+                    acc += wt * ten[k, j, i]
+                    ws += wt
+        if ws <= 0:
+            return None
+        ev, vec = np.linalg.eigh(acc / ws)
+        md = ev.mean()
+        den = (ev ** 2).sum()
+        fa = math.sqrt(1.5 * ((ev - md) ** 2).sum() / den) if den > 0 else 0.0
+        if ev[2] - ev[1] < 1e-12 * max(abs(ev[2]), 1e-30):  # 等方: 向きが決まらない
+            return np.zeros(3), -1.0
+        return vec[:, 2], fa
+
+    def walk(p, v, budget):
+        pts, length = [], 0.0
+        while True:
+            if length + h > budget:
+                return pts, "length"
+            s = sample(p)
+            if s is None:
+                return pts, "bounds"
+            if not s[1] >= a.fa:
+                return pts, "fa"
+            d1 = s[0] if s[0] @ v >= 0 else -s[0]
+            s = sample(p + h / 2 * d1)
+            if s is None:
+                return pts, "bounds"
+            if not s[1] >= a.fa:
+                return pts, "fa"
+            d2 = s[0] if s[0] @ d1 >= 0 else -s[0]
+            if d2 @ v < cos_max:
+                return pts, "angle"
+            p = p + h * d2
+            s = sample(p)
+            if s is None:
+                return pts, "bounds"
+            if not s[1] >= a.fa:
+                return pts, "fa"
+            pts.append(p)
+            length += h
+            v = d2
+
+    def label_at(p):
+        r = np.rint(minv @ (p - origin)).astype(int)
+        return int(labels[r[2], r[1], r[0]])
+
+    roi = [float(x) for x in a.roi.split(",")] if a.roi else None
+    roi_pass = 0
+
+    def passes_roi(pts):
+        """板の中の点があるか、1 歩で面をまたいだ交点が楕円の中にあるか。"""
+        ci, cj, ck, ra, rb = roi
+        inside = lambda f: ((f[0] - ci) * ps / ra) ** 2 + ((f[1] - cj) * ps / rb) ** 2 <= 1
+        prev = None
+        for q in pts:
+            f = minv @ (q - origin)
+            d = f[2] - ck
+            if abs(d) <= 0.5 and inside(f):
+                return True
+            if prev is not None and prev[1] * d < 0:
+                u = prev[1] / (prev[1] - d)
+                if inside(prev[0] + u * (f - prev[0])):
+                    return True
+            prev = (f, d)
+        return False
+
+    stops = {"fa": 0, "angle": 0, "bounds": 0, "length": 0}
+    lengths, too_short, seeds = [], 0, 0
+    truth_len = {k: v["lengthMm"] for k, v in t["bundles"].items()}
+    per = {k: {"lines": 0, "crossedToOtherBundle": 0, "withinTwoVoxelsOfTruth": 0, "lengths": []} for k in t["bundles"]}
+    for k in range(nz):
+        for j in range(ny):
+            for i in range(nx):
+                if labels[k, j, i] < 2:
+                    continue  # 等方（FA 0）と外は種にならない
+                seeds += 1
+                p0 = origin + m @ np.array([i, j, k], float)
+                e1 = sample(p0)[0]
+                fwd, sf = walk(p0, e1, a.max)
+                bwd, sb = walk(p0, -e1, a.max - len(fwd) * h)
+                length = (len(fwd) + len(bwd)) * h
+                if length < a.min:
+                    too_short += 1
+                    continue
+                lengths.append(length)
+                stops[sf] += 1
+                stops[sb] += 1
+                lab = str(int(labels[k, j, i]))
+                b = t["bundles"][lab]
+                pts = bwd[::-1] + [p0] + fwd
+                # 束の端では、補間で等方の本体へ 1 画素ほど入って止まる。数えるのは「別の束」に入った線。
+                if any(label_at(q) not in (1, int(lab)) for q in pts):
+                    per[lab]["crossedToOtherBundle"] += 1
+                if b["shape"] == "arc":
+                    c, n = np.array(b["centerLps"]), np.array(b["planeNormalLps"])
+                    rel = p0 - c
+                    rho = np.linalg.norm(rel - (rel @ n) * n)
+                    want = math.radians(b["arcDegrees"]) * rho
+                else:
+                    want = b["lengthMm"]
+                per[lab]["lines"] += 1
+                if roi and passes_roi(pts):
+                    roi_pass += 1
+                per[lab]["lengths"].append(length)
+                # 束の縁（表面がぎざぎざの画素）の線は途中で外へ出て短くなるので、割合で数える。
+                per[lab]["withinTwoVoxelsOfTruth"] += abs(length - want) <= 2 * ps
+    for v in per.values():
+        ls = v.pop("lengths")
+        v["lengthMedianMm"] = float(np.median(ls)) if ls else None
+        v["withinTwoVoxelsOfTruth"] = int(v["withinTwoVoxelsOfTruth"])
+    for k, v in per.items():
+        v["truthLengthMm"] = truth_len[k]
+    out = {
+        "params": {"faMin": a.fa, "maxAngleDeg": a.angle, "minLengthMm": a.min, "maxLengthMm": a.max, "stepMm": h},
+        "aggregate": {"seeds": seeds, "lines": len(lengths), "tooShort": too_short, "medianMm": float(np.median(lengths)) if lengths else None,
+                      "maxMm": float(max(lengths)) if lengths else None, "stops": stops},
+        "bundles": per,
+        "roi": {"spec": roi, "linesThrough": roi_pass} if roi else None,
+    }
+    json.dump(out, sys.stdout, ensure_ascii=False, indent=1)
+
+
+if __name__ == "__main__":
+    main()

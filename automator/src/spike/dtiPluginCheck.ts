@@ -11,6 +11,7 @@
  * 実行:  cd automator && DTI_PHANTOM=<dwi/ と truth.json を持つフォルダ> npx tsx src/spike/dtiPluginCheck.ts
  *        （プラグインの ui.js を先にビルドしておく。JDK を PATH に足す。DTI_PORT_BASE で専用ポート。DTI_SKIP_SAVE=1 で保存を省く）
  */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -43,7 +44,40 @@ interface Truth {
   fiberIndex: number[];
   fiberDirLps: [number, number, number][];
   labelNames: Record<string, string>;
+  spacing: number;
+  iop: number[];
+  ipp0: [number, number, number];
+  sliceStep: [number, number, number];
+  bundles: Record<string, { lengthMm: number }>;
 }
+
+/** 追跡の参照実装（`scripts/dti-track-reference.py`。プラグインとは別実装）の出力。 */
+interface TrackRef {
+  aggregate: { seeds: number; lines: number; tooShort: number; medianMm: number; maxMm: number; stops: Record<"fa" | "angle" | "bounds" | "length", number> };
+  bundles: Record<string, { lines: number; crossedToOtherBundle: number; withinTwoVoxelsOfTruth: number; lengthMedianMm: number; truthLengthMm: number }>;
+  roi: { linesThrough: number } | null;
+}
+
+/** 検査用の補助プラグイン: 2D ビューアに ROI を 1 つ作る（本体の host.createRoi。プラグイン本体の「領域で絞る」の入力にする）。 */
+const HELPER_ID = "dti-roi-helper";
+const HELPER_UI = `export function activate(host) {
+  const r = window.__dtiRoiReq;
+  (async () => {
+    const t = host.getTargets().find((x) => x.seriesUid === r.seriesUid);
+    if (!t) { window.__dtiRoiRes = { ok: false, reason: "no-target" }; return; }
+    let best = -1, bestD = Infinity;
+    for (let z = 0; z < r.nz; z++) {
+      const px = await host.getPixelData(t.tileId, { sliceIndex: z });
+      const d = Math.hypot(px.ipp[0] - r.sliceIpp[0], px.ipp[1] - r.sliceIpp[1], px.ipp[2] - r.sliceIpp[2]);
+      if (d < bestD) { bestD = d; best = z; }
+    }
+    host.goTo(t.tileId, { sliceIndex: best });
+    await new Promise((f) => setTimeout(f, 1500));
+    window.__dtiRoiRes = { ...host.createRoi(t.tileId, r.req), sliceIndex: best, sliceDistMm: bestD };
+  })().catch((e) => { window.__dtiRoiRes = { ok: false, reason: String(e) }; });
+}
+export default { activate };
+`;
 
 const angleDeg = (a: number[], b: number[]) =>
   (Math.acos(Math.min(1, Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (Math.hypot(...a) * Math.hypot(...b)))) * 180) / Math.PI;
@@ -62,6 +96,14 @@ async function main(): Promise<number> {
   fs.rmSync(dst, { recursive: true, force: true });
   fs.mkdirSync(dst, { recursive: true });
   for (const n of ["plugin.json", "ui.js"]) fs.copyFileSync(path.join(PLUGIN_DIR, n), path.join(dst, n));
+  const helperDir = path.join(DESKTOP_RUN_DATA_DIR, "plugins", HELPER_ID);
+  fs.rmSync(helperDir, { recursive: true, force: true });
+  fs.mkdirSync(helperDir, { recursive: true });
+  fs.writeFileSync(path.join(helperDir, "plugin.json"), JSON.stringify({
+    id: HELPER_ID, name: "DTI ROI helper (test only)", version: "0.0.1", engines: { graphy: ">=0.6.1" }, description: "test helper", author: "test",
+    license: "UNLICENSED", contributes: ["viewer2d.menu"], ui: "ui.js", permissions: ["read-pixels"],
+  }));
+  fs.writeFileSync(path.join(helperDir, "ui.js"), HELPER_UI);
   console.log(`  プラグインの ui.js: ${fs.statSync(path.join(PLUGIN_DIR, "ui.js")).mtime.toISOString()}`);
 
   // 専用の userData で起動する。既定の userData は他の作業コピーの Electron と共有され、同時に動いていると
@@ -202,6 +244,140 @@ async function main(): Promise<number> {
     await viewer.screenshot({ path: path.join(OUT_DIR, "2-direction.png") });
     await t("dir-view").screenshot({ path: path.join(OUT_DIR, "2-direction-canvas.png") });
 
+    console.log("\n[T] 全脳を追跡する（条件は既定のまま）。参照実装（別実装・真値の場）と束の真値に突き合わせる");
+    {
+      // 束 B の中ほどの画素を中心に、半径 12 mm の円の ROI を置く（あとで「通過」「除外」に使う）。
+      const ownB = truth.fiberIndex.filter((v) => truth.labels[v] === 3);
+      const cv = ownB[Math.floor(ownB.length / 2)];
+      const ci = cv % nx, cj = Math.floor(cv / nx) % ny, ck = Math.floor(cv / (nx * ny));
+      const RAD = 12;
+      const ref = JSON.parse(execFileSync("python3", [path.join(AUTOMATOR_ROOT, "scripts", "dti-track-reference.py"), path.join(PH, "truth.json"), "--roi", `${ci},${cj},${ck},${RAD},${RAD}`], { encoding: "utf8", maxBuffer: 1 << 26 })) as TrackRef;
+      console.log(`  参照実装: ${JSON.stringify(ref.aggregate)} / ROI を通る線 ${ref.roi?.linesThrough}`);
+      // 参照実装そのものを、束の形の真値で確かめる（長さの中央値・別の束へ渡らない）。
+      for (const [lab, b] of Object.entries(ref.bundles)) {
+        check(b.lines > 0 && b.crossedToOtherBundle === 0 && Math.abs(b.lengthMedianMm - b.truthLengthMm) <= truth.spacing && b.withinTwoVoxelsOfTruth >= 0.85 * b.lines,
+          `（前提）参照実装: ${truth.labelNames[lab]} は ${b.lines} 本、長さの中央 ${b.lengthMedianMm} mm が真値 ${b.truthLengthMm.toFixed(1)} mm と 1 画素以内、別の束へ渡る線 0 本`, b);
+      }
+
+      await t("track").scrollIntoViewIfNeeded();
+      check(/曲率半径 [\d.]+ mm/.test((await t("track-note").textContent()) ?? ""), "追跡の条件の説明に、歩幅と曲率半径が出る", await t("track-note").textContent());
+      const tT = Date.now();
+      await t("track").click();
+      await viewer.waitForFunction(() => /追跡しました|追跡できません/.test(document.querySelector('.graphy-plugin-window [data-testid="track-status"]')?.textContent ?? ""), undefined, { timeout: 600_000 });
+      const ts = (await t("track-status").textContent()) ?? "";
+      console.log(`  track-status（${((Date.now() - tT) / 1000).toFixed(1)} 秒）: ${ts}`);
+      const m = /種 (\d+) 個 → 線 (\d+) 本（長さの下限未満で除いた (\d+) 本）。 長さは中央 ([\d.]+) mm、最大 ([\d.]+) mm。 端が止まった理由: FA の下限 (\d+)、曲がりの上限 (\d+)、画像の外・計算なし (\d+)、長さの上限 (\d+)。歩幅 ([\d.]+) mm。/.exec(ts);
+      check(!!m, "🔴 追跡が通る", ts);
+      if (m) {
+        const g = { seeds: +m[1], lines: +m[2], short: +m[3], median: +m[4], max: +m[5], fa: +m[6], angle: +m[7], bounds: +m[8], length: +m[9], step: +m[10] };
+        const A = ref.aggregate;
+        const near = (a: number, b: number, rel: number) => Math.abs(a - b) <= Math.max(2, rel * b);
+        check(g.seeds === truth.fiberIndex.length && g.seeds === A.seeds, `🔴 種は束の画素の数 ${truth.fiberIndex.length}（等方の本体・外からは出ない）`, g.seeds);
+        check(g.step === truth.spacing / 2, `歩幅は画素の半分 ${truth.spacing / 2} mm`, g.step);
+        check(g.lines + g.short === g.seeds, "線 + 短くて除いた本数 = 種", g);
+        check(near(g.lines, A.lines, 0.01), `🔴 線の本数が参照実装 ${A.lines} と 1% 以内`, g.lines);
+        check(Math.abs(g.median - A.medianMm) <= g.step && Math.abs(g.max - A.maxMm) <= 2 * g.step, `🔴 長さの中央 ${A.medianMm}・最大 ${A.maxMm} mm が参照実装と歩幅 1〜2 つ以内`, [g.median, g.max]);
+        check(g.angle === 0 && g.length === 0 && near(g.fa, A.stops.fa, 0.02) && near(g.bounds, A.stops.bounds, 0.02), `止まった理由が参照実装と一致（FA ${A.stops.fa}・画像の外 ${A.stops.bounds}・曲がり 0・長さ 0）`, g);
+
+        console.log("\n[V] 3D 表示");
+        await t("view3d-box").scrollIntoViewIfNeeded();
+        await viewer.waitForTimeout(800);
+        check(await t("view3d-box").isVisible() && !(await t("view3d-fallback").isVisible()), "3D 表示が出る（WebGL）");
+        const sumText = async () => (await t("sel-summary").textContent()) ?? "";
+        const matched = async () => Number(/条件に合う線 (\d+) 本/.exec(await sumText())?.[1] ?? NaN);
+        const drawn = async () => Number(/3D に描いた線 (\d+) 本/.exec(await sumText())?.[1] ?? NaN);
+        check((await matched()) === g.lines && (await drawn()) === g.lines, "3D に全部の線を描いた（間引きなし）", await sumText());
+        const labels = async () => (await Promise.all(["lab-right", "lab-left", "lab-up", "lab-down"].map((id) => t(id).textContent()))).join("");
+        /** 3D のキャンバスで、背景でない画素の数と、赤・緑・青が優勢な画素の数。 */
+        const lit = () => viewer.evaluate(() => {
+          const c = document.querySelector('.graphy-plugin-window [data-testid="view3d"]') as HTMLCanvasElement;
+          const o = document.createElement("canvas");
+          o.width = c.width; o.height = c.height;
+          const x = o.getContext("2d")!;
+          x.drawImage(c, 0, 0);
+          const d = x.getImageData(0, 0, o.width, o.height).data;
+          let any = 0, colored = 0;
+          for (let i = 0; i < d.length; i += 4) {
+            const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
+            if (mx > 40) any++;
+            if (mx > 120 && mx - mn > 80) colored++;
+          }
+          return { w: c.width, h: c.height, any, colored };
+        });
+        for (const [name, want] of [["front", "LRSI"], ["left", "PASI"], ["top", "RLAP"]] as const) {
+          await t(`view-${name}`).click();
+          await viewer.waitForTimeout(500);
+          const l = await labels();
+          const px = await lit();
+          console.log(`  ${name}: 向きの表示 ${l}、キャンバス ${px.w}×${px.h}、線の色の画素 ${px.colored}`);
+          check(l === want, `向きの表示（${name}）が ${want}（右・左・上・下）`, l);
+          check(px.colored > 500, `線が描かれている（${name}）`, px);
+          await t("view3d-box").screenshot({ path: path.join(OUT_DIR, `5-3d-${name}.png`) });
+        }
+        // 断面は不透明なので、消すと灰色の面が減り、その奥に隠れていた線が見える。
+        const withSlice = await lit();
+        await t("slice-axis").selectOption("none");
+        await viewer.waitForTimeout(300);
+        const noSlice = await lit();
+        check(withSlice.any - withSlice.colored > 5000 && noSlice.any - noSlice.colored < (withSlice.any - withSlice.colored) / 5 && noSlice.colored >= withSlice.colored,
+          "断面（FA）が灰色の面として出ていて、消すと面が消えて線だけ残る", { withSlice, noSlice });
+        await t("slice-axis").selectOption("2");
+        // ドラッグで回すと、向きの表示が変わる。
+        await t("view-front").click();
+        const box = (await t("view3d").boundingBox())!;
+        await viewer.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await viewer.mouse.down();
+        await viewer.mouse.move(box.x + box.width / 2 + Math.min(box.width, box.height) / 2, box.y + box.height / 2, { steps: 8 });
+        await viewer.mouse.up();
+        await viewer.waitForTimeout(300);
+        check((await labels()) === "APSI", "右へ半分ドラッグ（90°）すると、前面 (A) が画面の右に来る", await labels());
+        await t("view3d-box").screenshot({ path: path.join(OUT_DIR, "5-3d-rotated.png") });
+        await viewer.screenshot({ path: path.join(OUT_DIR, "5-3d-window.png") });
+        await t("view-front").click();
+
+        console.log("\n[R] 領域で絞る: 2D ビューアに作った ROI を「通過」「除外」に使う");
+        const lps = [0, 1, 2].map((r) => truth.ipp0[r] + ci * truth.spacing * truth.iop[r] + cj * truth.spacing * truth.iop[3 + r] + ck * truth.sliceStep[r]);
+        const sliceIpp = [0, 1, 2].map((r) => truth.ipp0[r] + ck * truth.sliceStep[r]);
+        await viewer.evaluate((req) => { (window as unknown as { __dtiRoiReq: unknown }).__dtiRoiReq = req; },
+          { seriesUid: srcUid, nz, sliceIpp, req: { tool: "EllipticalROI", centerLps: lps, radiiMm: [RAD, RAD], label: "bundle B" } });
+        await viewer.getByTestId("viewer2d-menu-plugins").click();
+        await viewer.getByTestId(`plugin-item-${HELPER_ID}`).click();
+        await viewer.waitForFunction(() => !!(window as unknown as { __dtiRoiRes?: unknown }).__dtiRoiRes, undefined, { timeout: 30_000 });
+        const made = await viewer.evaluate(() => (window as unknown as { __dtiRoiRes: { ok: boolean; reason?: string; sliceDistMm?: number } }).__dtiRoiRes);
+        console.log(`  ROI の作成: ${JSON.stringify(made)}`);
+        if (!made.ok) {
+          console.log("  【未達】検査から ROI を作れなかったので、領域での絞り込みは確かめていない。合格ではありません。");
+          check(false, "（未達）ROI での絞り込み", made);
+        } else {
+          await t("load-regions").scrollIntoViewIfNeeded();
+          await t("load-regions").click();
+          await viewer.waitForFunction(() => document.querySelectorAll('.graphy-plugin-window [data-testid="region-row"]').length > 0, undefined, { timeout: 20_000 });
+          const rowsText = await t("region-row").allTextContents();
+          console.log(`  領域の候補: ${JSON.stringify(rowsText)}`);
+          check(rowsText.length === 1 && /bundle B/.test(rowsText[0]), "作った ROI が候補に 1 件出る", rowsText);
+          check((await matched()) === g.lines, "読んだだけでは絞らない", await sumText());
+          await t("region-role").first().selectOption("include");
+          await viewer.waitForTimeout(500);
+          const inc = await matched();
+          await t("view3d-box").screenshot({ path: path.join(OUT_DIR, "6-3d-include.png") });
+          await t("region-role").first().selectOption("exclude");
+          await viewer.waitForTimeout(500);
+          const exc = await matched();
+          await t("view3d-box").screenshot({ path: path.join(OUT_DIR, "6-3d-exclude.png") });
+          console.log(`  通過 ${inc} 本・除外 ${exc} 本（参照実装: 通過 ${ref.roi?.linesThrough} 本、束 B は全 ${ref.bundles["3"].lines} 本）`);
+          check(near(inc, ref.roi!.linesThrough, 0.02) && inc > 0 && inc <= ref.bundles["3"].lines + 2, `🔴 ROI を通過する線が参照実装 ${ref.roi!.linesThrough} 本と 2% 以内（束 B の本数以下）`, inc);
+          check(inc + exc === g.lines, "🔴 通過 + 除外 = 全体", { inc, exc, all: g.lines });
+          await t("region-role").first().selectOption("off");
+        }
+        // 2D の重ね描き（方向色の画像に、このスライスを通る線維束）
+        await t("dir-tracts-toggle").check();
+        await t("dir-view").scrollIntoViewIfNeeded();
+        await viewer.waitForTimeout(500);
+        await t("dir-view").screenshot({ path: path.join(OUT_DIR, "7-2d-tracts.png") });
+        await t("dir-tracts-toggle").uncheck();
+      }
+    }
+
     if (SKIP_SAVE) {
       console.log("\n（DTI_SKIP_SAVE=1: 保存の検査は省いた）");
       return summary();
@@ -274,6 +450,12 @@ async function main(): Promise<number> {
         await row.click();
         await mainPage.getByTestId("series-viewer-root").waitFor({ state: "visible", timeout: 15_000 });
         await mainPage.waitForTimeout(2500);
+        // 先頭のスライスは物体の端で何も写らないので、束 B が最も多く写るスライスへ移してから撮る。
+        const zs = mainPage.getByTestId("dim-slider-z");
+        if ((await zs.count()) > 0) {
+          await zs.first().fill(String(perSlice.indexOf(Math.max(...perSlice))));
+          await mainPage.waitForTimeout(1500);
+        } else console.log("  【未達】プレビューのスライスを移せなかった（スライダーが無い）");
         await mainPage.screenshot({ path: path.join(OUT_DIR, `4-saved-${key}.png`) });
       } else console.log(`  【未達】${key} の保存済みシリーズを一覧から開けなかった`);
     }

@@ -114,6 +114,46 @@ async function main(): Promise<number> {
       await t("dir-view").screenshot({ path: path.join(OUT_DIR, `2-direction-z${String(k).padStart(2, "0")}.png`) });
     }
 
+    // ---- 全脳の追跡（条件は既定のまま）と 3D 表示
+    const heap = () => viewer.evaluate(() => Math.round(((performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? NaN) / 1048576));
+    const heap0 = await heap();
+    await t("track").scrollIntoViewIfNeeded();
+    const tT = Date.now();
+    await t("track").click();
+    await viewer.waitForFunction(() => /追跡しました|追跡できません/.test(document.querySelector('.graphy-plugin-window [data-testid="track-status"]')?.textContent ?? ""), undefined, { timeout: 900_000 });
+    const ts = (await t("track-status").textContent()) ?? "";
+    console.log(`  track-status（押してから ${((Date.now() - tT) / 1000).toFixed(1)} 秒）: ${ts}`);
+    console.log(`  JS ヒープ: 追跡の前 ${heap0} MB → 後 ${await heap()} MB`);
+    const mt = /種 (\d+) 個 → 線 (\d+) 本/.exec(ts);
+    check(!!mt && Number(mt[2]) > 0, "🔴 全脳の追跡が通り、線が出る", ts);
+    await t("view3d-box").scrollIntoViewIfNeeded();
+    await viewer.waitForTimeout(800);
+    check(await t("view3d-box").isVisible(), "3D 表示が出る");
+    const sel = (await t("sel-summary").textContent()) ?? "";
+    console.log(`  ${sel}`);
+    const ms3 = /全 (\d+) 本のうち、条件に合う線 (\d+) 本。3D に描いた線 (\d+) 本/.exec(sel);
+    check(!!ms3 && !!mt && Number(ms3[1]) === Number(mt[2]) && Number(ms3[2]) === Number(mt[2]) && Number(ms3[3]) > 0, "全部の線が条件に合い、3D に描かれる（間引きの有無は表示どおり）", sel);
+    for (const name of ["front", "left", "top"]) {
+      await t(`view-${name}`).click();
+      await viewer.waitForTimeout(600);
+      await t("view3d-box").screenshot({ path: path.join(OUT_DIR, `3-3d-${name}.png`) });
+    }
+    // 長い線だけ（80 mm 以上）と、断面なし
+    await t("slice-axis").selectOption("none");
+    await t("sel-min").fill("80");
+    await t("sel-min").press("Tab");
+    await viewer.waitForTimeout(800);
+    console.log(`  80 mm 以上: ${(await t("sel-summary").textContent()) ?? ""}`);
+    for (const name of ["front", "left", "top"]) {
+      await t(`view-${name}`).click();
+      await viewer.waitForTimeout(600);
+      await t("view3d-box").screenshot({ path: path.join(OUT_DIR, `4-3d-long-${name}.png`) });
+    }
+    await t("sel-min").fill("");
+    await t("sel-min").press("Tab");
+    await t("slice-axis").selectOption("2");
+    await viewer.screenshot({ path: path.join(OUT_DIR, "5-window.png") });
+
     const before = new Set((await listSeries()).map((x) => x.seriesInstanceUid));
     await t("save").scrollIntoViewIfNeeded();
     await t("save").click();
