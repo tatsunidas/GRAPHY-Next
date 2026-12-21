@@ -287,7 +287,8 @@ async function main(): Promise<number> {
     await viewer.evaluate((req) => { (window as unknown as { __dtiRoiReq: unknown }).__dtiRoiReq = req; },
       { seriesUid: srcUid, nz, sliceIpp, req: { tool: "EllipticalROI", centerLps: lps, radiiMm: [RAD, RAD], label: "bundle B" } });
     await viewer.getByTestId("viewer2d-menu-plugins").click();
-    await viewer.getByTestId(`plugin-item-${HELPER_ID}`).click();
+    // メニューの項目は、開いているプラグインの窓の下に隠れることがある（ほかの検査用プラグインが入っていて項目が増えたとき）。位置に依らずに押す。
+    await viewer.getByTestId(`plugin-item-${HELPER_ID}`).evaluate((el) => (el as HTMLElement).click());
     await viewer.waitForFunction(() => !!(window as unknown as { __dtiRoiRes?: unknown }).__dtiRoiRes, undefined, { timeout: 30_000 });
     const made = await viewer.evaluate(() => (window as unknown as { __dtiRoiRes: { ok: boolean; reason?: string } }).__dtiRoiRes);
     let inc: number | null = null;
