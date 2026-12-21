@@ -134,6 +134,8 @@ import { CutSegConfirmDialog } from "./CutSegConfirmDialog";
 import { saveCutSeg } from "./cutSegExport";
 import type { CutSegContext } from "./Viewer3DCutSegSection";
 import { applyPluginSurfaces } from "./pluginSurfaceScene";
+import { applyPluginLines } from "./pluginLinesScene";
+import { subscribePluginLines } from "./pluginLinesStore";
 import { subscribePluginSurfaces } from "./pluginSurfaceStore";
 import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
 import { useI18n } from "../i18n/i18n";
@@ -1247,6 +1249,21 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     return subscribePluginSurfaces(() => void applyPluginSurfaces(uid, applied));
   }, [phase]);
 
+  // プラグインが渡した線の束。初めて足した線が求める表示（3 断面／物体だけ）へ 1 度だけ切り替える。
+  // 既定の VR のままだと線がボリュームの中に隠れて、最初の画面に何も見えない。置き換えでは利用者の選んだ表示を変えない。
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const uid = seriesRef.current?.seriesUid;
+    if (!uid) return; // 連結ボリュームは対象外
+    const applied = new Map<string, number>();
+    const run = () => {
+      const r = applyPluginLines(uid, applied);
+      if (r.firstView) onModeRef.current(r.firstView === "ortho" ? "ORTHO" : "SURFACE");
+    };
+    run();
+    return subscribePluginLines(run);
+  }, [phase]);
+
   // 適用のあとに視点が動いたら（向きスナップ・Reset View・マウス操作）札に「離れた」印を付ける。
   useEffect(() => {
     if (phase !== "ready") return;
@@ -1924,6 +1941,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                     key={m}
                     style={mode === m ? modeBtnActive : modeBtn}
                     onClick={() => onMode(m)}
+                    aria-pressed={mode === m}
                     data-testid={`viewer3d-mode-${m.toLowerCase()}`}
                   >
                     {t(`viewer3d.mode.${m.toLowerCase()}`)}

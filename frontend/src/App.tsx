@@ -25,6 +25,7 @@ import { Viewer3DScreen } from "./viewer3d/Viewer3DScreen";
 import { Geometry3DScreen } from "./viewer3d/Geometry3DScreen";
 import { ensureVesselModelChannel } from "./viewer/xaVesselModelStore";
 import { ensurePluginSurfaceChannel } from "./viewer3d/pluginSurfaceStore";
+import { ensurePluginLinesChannel } from "./viewer3d/pluginLinesStore";
 import { ensureAnalysisResultChannel } from "./report/analysisResultStore";
 import { SlicerScreen } from "./slicer/SlicerScreen";
 import { VirtualEndoScreen } from "./virtualendo/VirtualEndoScreen";
@@ -165,6 +166,7 @@ export function App() {
     ensureVesselModelChannel();
     // プラグインが 3D 窓へ渡す頂点ごとの値つきメッシュも、プラグインの窓が閉じても覚えておく。
     ensurePluginSurfaceChannel();
+    ensurePluginLinesChannel();
     // レポートへ差し込む解析結果も、解析するウィンドウとレポートを書くウィンドウが別なので
     // 同じく中継する（A14）。
     ensureAnalysisResultChannel();
