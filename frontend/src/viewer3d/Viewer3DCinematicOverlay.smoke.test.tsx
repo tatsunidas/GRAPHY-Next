@@ -213,6 +213,33 @@ describe("Viewer3DCinematicOverlay（煙テスト）", () => {
     expect(row.textContent).toContain("元の解像度");
   });
 
+  it("オフにしたら前回の解像度の行・失敗の案内を消す。次にオンにしたとき、空きメモリの問い合わせが返る前に古い値を出さない", async () => {
+    create.mockImplementation((_c, _i, _g, _p, dims) => ({ ok: true, engine: fakeEngine(dims) }));
+    let release: (v: null) => void = () => undefined;
+    let calls = 0;
+    (window as unknown as { graphyDesktop?: unknown }).graphyDesktop = {
+      getGpuMemoryFree: () => (++calls === 1 ? Promise.resolve(null) : new Promise<null>((r) => (release = r))),
+    };
+    const render = (active: boolean) =>
+      act(async () => {
+        root.render(
+          createElement(
+            I18nProvider,
+            null,
+            createElement(Viewer3DCinematicOverlay, { view: fakeView(), active, renderKind: "hardware", quality: "auto", onCancel: () => undefined, gpuMemoryMb: null }),
+          ),
+        );
+      });
+    await render(true);
+    expect(q("cine2-resolution")).not.toBeNull(); // 前提: 1 回目は行が出る
+    await render(false);
+    await render(true); // 2 回目の問い合わせは保留
+    expect(calls).toBe(2);
+    expect(q("cine2-resolution")).toBeNull(); // 作り直すまでは出さない（検査が統計を読んで null になる原因）
+    await act(async () => release(null));
+    expect(q("cine2-resolution")).not.toBeNull(); // 返れば出る（正例）
+  });
+
   it("設定の GPU メモリが小さいと、間引いて作り、理由（設定の値）と元・間引き後の間隔が出る", async () => {
     create.mockImplementation((_c, _i, _g, _p, dims) => ({ ok: true, engine: fakeEngine(dims) }));
     await mount({ gpuMemoryMb: 0.5 });

@@ -186,6 +186,9 @@ export function Viewer3DCinematicOverlay({
     if (!active) {
       retryBytesRef.current = null;
       setNvFree(null);
+      // 前回の解像度の行・失敗の案内を残さない（次にオンにしたとき、作り直すまでの間に古い値が出る）。
+      setTexView(null);
+      setFailure(null);
     }
   }, [active]);
 

@@ -8,6 +8,7 @@
 //
 // 設定: 既定値は config.json。以下の環境変数で個別に上書きできる。
 //   GRAPHY_DEV=1               … フロントを Vite dev(config.devServerUrl) から読む
+//   GRAPHY_DEVTOOLS=0          … 開発版でも DevTools を開かない（automator 用。読み込み中の DevTools の窓が Playwright の起動を止めることがある）
 //   GRAPHY_BACKEND_EXTERNAL=1  … backend を spawn せず、既に起動済みのものに接続
 //   GRAPHY_SINGLE_INSTANCE=1   … 単一インスタンスを有効にする（パッケージ版は常に有効。開発版・automator は既定で無効）
 //   GRAPHY_BACKEND_PORT        … backend ポート（既定 config.backend.port）
@@ -120,6 +121,7 @@ const API_BASE = `http://localhost:${PORT}`;
 const SECURITY = cfg.security || {};
 
 const DEV = process.env.GRAPHY_DEV === "1";
+const DEV_DEVTOOLS = process.env.GRAPHY_DEVTOOLS !== "0";
 const EXTERNAL_BACKEND = process.env.GRAPHY_BACKEND_EXTERNAL === "1";
 // main だけが backend の内部経路（/api/internal/**）を使うための起動ごとの乱数（fw/remote-compute-design.md §4.1）。
 // 🔴 レンダラ・preload には渡さない。backend を別に起動する開発（EXTERNAL_BACKEND）では、
@@ -1327,7 +1329,7 @@ function createWindow() {
   }
 
   // DevTools は dev か、明示的に許可した場合のみ（本番は既定で無効）。
-  if (DEV || SECURITY.devTools) {
+  if ((DEV && DEV_DEVTOOLS) || SECURITY.devTools) {
     win.webContents.openDevTools();
   }
 }
@@ -1380,7 +1382,7 @@ function createViewerWindow(screen, keeper) {
   } else {
     win.loadFile(path.join(__dirname, "renderer", "index.html"), { hash: screen });
   }
-  if (DEV || SECURITY.devTools) {
+  if ((DEV && DEV_DEVTOOLS) || SECURITY.devTools) {
     win.webContents.openDevTools();
   }
   return win;
