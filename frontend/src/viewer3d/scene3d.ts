@@ -1132,6 +1132,17 @@ export function getObjectLabelVolume(id: string): LabelVolume | null {
   return dataById.get(id)?.labelVolume ?? null;
 }
 
+/** シーンにある ROI の中身（一覧の順）。中身を差し替えると lv は別の物になる（参照で変化を見分けられる）。 */
+export function getRoiLabelSources(): { id: string; lv: LabelVolume }[] {
+  const out: { id: string; lv: LabelVolume }[] = [];
+  for (const o of getSceneObjects()) {
+    if (o.kind !== "roi") continue;
+    const lv = dataById.get(o.id)?.labelVolume;
+    if (lv) out.push({ id: o.id, lv });
+  }
+  return out;
+}
+
 // ── 3D Cut（lasso スカルプト）──────────────────────────────────
 /**
  * ROI の labelmap データを差し替え、表面メッシュ・計測サマリを再構築する（記録なし・内部）。
