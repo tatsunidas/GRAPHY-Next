@@ -705,6 +705,13 @@ function addRoiBoxForTest3d(geom: VolumeGeom, box: [number, number, number, numb
   return addRoiObject({ geom, data, voxelMm3: geom.spacing[0] * geom.spacing[1] * geom.spacing[2] }, { name });
 }
 
+/** 任意の格子の ROI を、前景の連（[開始の添字, 長さ, …]。x が最速の通し番号）から 3D に足す。形を式で作る検査用（dev のみ）。 */
+function addRoiRunsForTest3d(geom: VolumeGeom, runs: number[], name: string): string | null {
+  const data = new Uint8Array(geom.dims[0] * geom.dims[1] * geom.dims[2]);
+  for (let i = 0; i + 1 < runs.length; i += 2) data.fill(1, runs[i], runs[i] + runs[i + 1]);
+  return addRoiObject({ geom, data, voxelMm3: geom.spacing[0] * geom.spacing[1] * geom.spacing[2] }, { name });
+}
+
 function getLut3d(): { rgba: number[]; range: [number, number]; window: { center: number; width: number }; cine?: unknown } | null {
   return lut3dProbe ? lut3dProbe() : null;
 }
@@ -1512,6 +1519,7 @@ declare global {
       listRoisForTest3d: typeof listRoisForTest3d;
       roiMaskForTest3d: typeof roiMaskForTest3d;
       addRoiBoxForTest3d: typeof addRoiBoxForTest3d;
+      addRoiRunsForTest3d: typeof addRoiRunsForTest3d;
       getViewer3dState: typeof getViewer3dState;
       /** シネマティックモードの光と質感の現在値。 */
       getCinematicLook: typeof getCinematicLook;
@@ -1751,6 +1759,7 @@ export function installDebugApi(): void {
     listRoisForTest3d,
     roiMaskForTest3d,
     addRoiBoxForTest3d,
+    addRoiRunsForTest3d,
     getViewer3dState,
     getCinematicLook,
     cine2Stats: () => cinematicTex?.stats() ?? null,
