@@ -393,6 +393,7 @@ export function SceneObjectPanel({
             style={undoState.canUndo ? undoBtn : undoBtnDisabled}
             disabled={!undoState.canUndo}
             title={undoState.undoLabel ? `${t("undo.undo")}: ${undoState.undoLabel}` : t("undo.undo")}
+            data-testid="scene3d-undo"
             onClick={() => undo()}
           >
             ↶
@@ -753,6 +754,7 @@ function SceneRow({
           type="checkbox"
           checked={o.visible}
           title="visible"
+          data-testid={`scene3d-visible-${o.id}`}
           onChange={(e) => onVisible(e.target.checked)}
         />
         <input
@@ -760,6 +762,7 @@ function SceneRow({
           value={rgbToHex(o.color)}
           title={o.surfaceValues ? t("scene3d.values.colorLocked") : "color"}
           disabled={!!o.surfaceValues}
+          data-testid={`scene3d-color-${o.id}`}
           style={o.surfaceValues ? { ...colorInput, opacity: 0.4 } : colorInput}
           onChange={(e) => onColor(e.target.value)}
         />
@@ -767,7 +770,7 @@ function SceneRow({
           <span style={kindTag}>{kindLabel}</span>
           {o.name}
         </span>
-        <button style={delBtn} title="delete" onClick={onDelete}>
+        <button style={delBtn} title="delete" onClick={onDelete} data-testid={`scene3d-delete-${o.id}`}>
           ×
         </button>
       </div>
@@ -777,6 +780,7 @@ function SceneRow({
         max={1}
         step={0.05}
         value={o.opacity}
+        data-testid={`scene3d-opacity-${o.id}`}
         style={opSlider}
         onChange={(e) => onOpacity(Number(e.target.value))}
       />
