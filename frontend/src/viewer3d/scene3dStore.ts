@@ -11,7 +11,8 @@
  */
 import { useSyncExternalStore } from "react";
 
-export type SceneObjKind = "mesh" | "roi" | "centerline";
+/** "lines" はプラグインが渡した線の束（面を持たない。表面だけの機能の対象外）。 */
+export type SceneObjKind = "mesh" | "roi" | "centerline" | "lines";
 
 /**
  * 表示モード（旧 GRAPHY `OrthoRoiMode` の Float/Embedded に対応）。
@@ -72,6 +73,19 @@ export interface PluginValuesInfo {
   key: string;
 }
 
+/** プラグインが渡した線の束の付帯情報（出自と注記はプラグインのものを、本体は書き換えずに出す）。 */
+export interface PluginLinesInfo {
+  label: string;
+  producer: { id: string; name: string; version: string };
+  disclaimer?: string;
+  /** 呼び出しの key（同じ key は置き換え）。 */
+  key: string;
+  lineCount: number;
+  pointCount: number;
+  /** 色の決め方（"direction" は本体が線の向きから計算した）。 */
+  colorSource: "direction" | "plugin";
+}
+
 /** シーンオブジェクトのメタデータ（描画データは持たない）。 */
 export interface SceneObject {
   id: string;
@@ -93,6 +107,8 @@ export interface SceneObject {
   surfaceValues?: SurfaceValuesState;
   /** プラグインが頂点ごとの値を渡した物体のとき。 */
   pluginValues?: PluginValuesInfo;
+  /** プラグインが渡した線の束のとき（kind: "lines"）。 */
+  pluginLines?: PluginLinesInfo;
   // ── 計測サマリ（患者 LPS mm）──
   volumeMm3?: number;
   /** 表示をなめらかにするか（ROI のみ。体積は平滑化前の形で求める）。既定 false（階段状）。 */

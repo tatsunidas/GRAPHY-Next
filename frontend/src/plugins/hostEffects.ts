@@ -75,6 +75,7 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   openCurvedMpr: "display",
   openViewer3d: "display",
   showSurfaceValues: "display",
+  showLines: "display",
   openTransientSeries: "display",
   openVesselModel3d: "display",
   // データを書く・外へ出す・外部を動かす

@@ -30,7 +30,7 @@ import type { VtkRenderStats } from "./vtkVolumeView";
 import { getFusionResampleStats, resetFusionResampleStats } from "./gpuResample/fusionResampleStats";
 import { probeFusionParity, resetFusionGpuForDebug, setFusionGpuFault, setFusionResampleModeForDebug } from "./gpuResample/fusionResampler";
 import type { CinematicStats } from "./cinematicScale";
-import { getObjectPolyData, readSceneActorStates, readSurfaceValueSamples } from "../viewer3d/scene3d";
+import { getObjectPolyData, readPluginLinesStates, readSceneActorStates, readSurfaceValueSamples } from "../viewer3d/scene3d";
 
 /**
  * automator（自律検証ツール）専用のデバッグAPI。`window.__graphyDebug` として公開し、
@@ -1548,6 +1548,7 @@ declare global {
       cine2LabelFilter: (mode: "nearest" | "linear") => void;
       /** 3D シーンの各物体の描き方（store とアクターから読んだ値）・色・不透明度・可視。 */
       getScene3dState: typeof readSceneActorStates;
+      getScene3dLines: typeof readPluginLinesStates;
       /** 3D 物体の頂点から n 点の座標・標本化し直した値・いま貼っている色（値の色分けの検査用）。 */
       getSurfaceValueSamples: typeof readSurfaceValueSamples;
       setViewer3dPluginView: typeof setViewer3dPluginView;
@@ -1788,6 +1789,7 @@ export function installDebugApi(): void {
     },
     cine2LabelFilter: (mode) => cinematicTex?.setLabelFilter(mode),
     getScene3dState: readSceneActorStates,
+    getScene3dLines: readPluginLinesStates,
     getSurfaceValueSamples: readSurfaceValueSamples,
     setViewer3dPluginView,
     renderViewer3d,

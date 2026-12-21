@@ -3,6 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 import { showSurfaceValuesFromPlugin } from "../plugins/pluginSurfaceValuesApi";
+import { showLinesFromPlugin } from "../plugins/pluginLinesApi";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import { type ViewerActions } from "./Viewer2DToolbar";
@@ -276,6 +277,10 @@ export function Viewer2DMenuBar({
     showSurfaceValues: (spec) => {
       const producer = { id: m.id, name: m.name, version: m.version };
       return showSurfaceValuesFromPlugin(spec, producer, (s) => liveActions.openViewer3d(s, producer));
+    },
+    showLines: (spec) => {
+      const producer = { id: m.id, name: m.name, version: m.version };
+      return showLinesFromPlugin(spec, producer, (s) => liveActions.openViewer3d(s, producer));
     },
     // 出所（id/name）は host が入れる。一時タイルの見出しにプラグイン名が必ず出る。
     openTransientSeries: (spec) => liveActions.openTransientSeries(spec, { id: m.id, name: m.name }),

@@ -517,6 +517,7 @@ export function SceneObjectPanel({
       {/* 選択オブジェクトのアクション/計測 */}
       {selected && (
         <div style={detailBox}>
+          {selected.kind !== "lines" && (<>
           <div style={modeRow}>
             <span style={modeLabel}>{t("scene3d.displayMode")}</span>
             {(["float", "embedded"] as SceneDisplayMode[]).map((m) => {
@@ -549,6 +550,7 @@ export function SceneObjectPanel({
               </button>
             ))}
           </div>
+          </>)}
           <SurfaceValuesControls obj={selected} />
           {selected.kind === "roi" && (
             <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, margin: "4px 0" }} title={t("scene3d.smoothHint")}>
@@ -572,7 +574,7 @@ export function SceneObjectPanel({
                 {t("scene3d.meshToRoi")}
               </button>
             )}
-            {selected.kind !== "centerline" && (
+            {selected.kind !== "centerline" && selected.kind !== "lines" && (
               <button style={btnSm} disabled={busy} onClick={onExportStl}>
                 {t("scene3d.exportStl")}
               </button>
@@ -627,7 +629,7 @@ export function SceneObjectPanel({
               {t("scene3d.extractCenterline")}
             </button>
           )}
-          {onAnalyzeCenterline && (
+          {onAnalyzeCenterline && selected.kind !== "lines" && (
             <button
               style={wideBtn}
               disabled={busy || (selected.kind === "mesh" && !geom)}
@@ -667,7 +669,14 @@ export function SceneObjectPanel({
             </button>
           )}
           <dl style={statsDl}>
-            {selected.kind === "centerline" ? (
+            {selected.kind === "lines" ? (
+              selected.pluginLines && (
+                <>
+                  <Stat k={t("scene3d.lines.count")} v={num(selected.pluginLines.lineCount, 0)} />
+                  <Stat k={t("scene3d.lines.points")} v={num(selected.pluginLines.pointCount, 0)} />
+                </>
+              )
+            ) : selected.kind === "centerline" ? (
               <Stat k={t("scene3d.length")} v={`${num(selected.lengthMm, 1)} mm`} />
             ) : (
               <>
@@ -693,6 +702,16 @@ export function SceneObjectPanel({
               </>
             )}
           </dl>
+          {selected.kind === "lines" && selected.pluginLines && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 2 }} data-testid="scene3d-lines-info">
+              <div style={hint} data-testid="scene3d-lines-from">
+                {t("scene3d.lines.from", { name: selected.pluginLines.producer.name, version: selected.pluginLines.producer.version })}
+              </div>
+              <div style={hint}>{t(selected.pluginLines.colorSource === "direction" ? "scene3d.lines.color.direction" : "scene3d.lines.color.plugin")}</div>
+              {selected.pluginLines.disclaimer && <div style={hint} data-testid="scene3d-lines-disclaimer">{selected.pluginLines.disclaimer}</div>}
+              <div style={hint}>{t("scene3d.lines.limits")}</div>
+            </div>
+          )}
         </div>
       )}
 
@@ -760,10 +779,10 @@ function SceneRow({
         <input
           type="color"
           value={rgbToHex(o.color)}
-          title={o.surfaceValues ? t("scene3d.values.colorLocked") : "color"}
-          disabled={!!o.surfaceValues}
+          title={o.kind === "lines" ? t("scene3d.lines.colorLocked") : o.surfaceValues ? t("scene3d.values.colorLocked") : "color"}
+          disabled={!!o.surfaceValues || o.kind === "lines"}
           data-testid={`scene3d-color-${o.id}`}
-          style={o.surfaceValues ? { ...colorInput, opacity: 0.4 } : colorInput}
+          style={o.surfaceValues || o.kind === "lines" ? { ...colorInput, opacity: 0.4 } : colorInput}
           onChange={(e) => onColor(e.target.value)}
         />
         <span style={rowName} onClick={onSelect} title={o.name} data-testid={`scene3d-row-${o.id}`}>

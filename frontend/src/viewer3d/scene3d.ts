@@ -21,6 +21,7 @@ import {
 import {
   makeSurfaceActor,
   updateActorAppearance,
+  WIREFRAME_LINE_WIDTH_CSS_PX,
   measureMesh,
   getMeshArrays,
   type MeshActor,
@@ -35,7 +36,7 @@ import vtkPolyData from "@kitware/vtk.js/Common/DataModel/PolyData";
 import vtkTubeFilter from "@kitware/vtk.js/Filters/General/TubeFilter";
 import vtkDataArray from "@kitware/vtk.js/Common/Core/DataArray";
 import { resampleColorsNearest, valuesToRgb } from "./vesselColorMap";
-import type { PluginValuesInfo } from "./scene3dStore";
+import type { PluginLinesInfo, PluginValuesInfo } from "./scene3dStore";
 import { autoRange, countFinite, isUsableRange, sampleSurfaceValues, type SurfaceValueSource } from "./surfaceValues";
 import { activateTubeColors, TUBE_COLOR_ARRAY } from "./tubeColors";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -826,6 +827,8 @@ const REPRESENTATION_LABEL: Record<SceneRepresentation, string> = { surface: "�
 
 /** 描き方（面・線・点）を設定。選んだ物体の見た目だけを変え、計測・ピッキングは変えない。 */
 export function setObjectRepresentation(id: string, representation: SceneRepresentation): void {
+  // 線の束は線のまま描く（面・辺・点の切り替えは意味を持たない）。
+  if (getSceneObject(id)?.kind === "lines") return;
   const old = getSceneObject(id)?.representation ?? "surface";
   if (old === representation) return;
   applyRepresentationInternal(id, representation);
@@ -874,6 +877,8 @@ export function setObjectDisplayMode(id: string, mode: "float" | "embedded"): vo
   if (old === mode) return;
   // プラグインの頂点ごとの値は、クリップの切り口の頂点には無い。埋め込みにはしない（値を推測で埋めない）。
   if (mode === "embedded" && getSceneObject(id)?.surfaceValues?.source === "plugin") return;
+  // 線の束は閉じた面でない（切り口を作れない）。埋め込みにはしない。
+  if (mode === "embedded" && getSceneObject(id)?.kind === "lines") return;
   applyDisplayModeInternal(id, mode);
   record({
     label: `Display: ${mode}`,
@@ -980,6 +985,117 @@ export function addPluginSurfaceObject(input: PluginSurfaceInput): string | null
     return null;
   }
   return id;
+}
+
+export interface PluginLinesInput {
+  /** x,y,z（LPS mm）の並び。 */
+  points: Float32Array;
+  /** 線 l の点は [offsets[l], offsets[l+1])。 */
+  offsets: Uint32Array;
+  /** 点ごとの RGB（0〜255）。長さ = 点数 × 3。 */
+  colors: Uint8Array;
+  info: Omit<PluginLinesInfo, "lineCount" | "pointCount">;
+}
+
+/** 点・線の区切り・点ごとの色から、線のセルを持つ vtkPolyData を作る（点の並びは変えない）。 */
+export function linesPolyData(points: Float32Array, offsets: Uint32Array, colors: Uint8Array): Any {
+  const nl = offsets.length - 1;
+  const cells = new Uint32Array(points.length / 3 + nl);
+  let w = 0;
+  for (let l = 0; l < nl; l++) {
+    const a = offsets[l];
+    const b = offsets[l + 1];
+    cells[w++] = b - a;
+    for (let i = a; i < b; i++) cells[w++] = i;
+  }
+  const pd: Any = vtkPolyData.newInstance();
+  pd.getPoints().setData(points, 3);
+  pd.getLines().setData(cells);
+  pd.getPointData().setScalars(vtkDataArray.newInstance({ name: TUBE_COLOR_ARRAY, numberOfComponents: 3, values: colors }));
+  return pd;
+}
+
+/**
+ * プラグインが渡した線の束を、点ごとの色つきの線のまま足す（管にしない）。同じ `info.key` の線があれば先に外して置き換える。
+ * 追加した id。形が合わない（点が無い・色の数が違う・区切りが点数と合わない）ときは足さず null。
+ */
+export function addPluginLinesObject(input: PluginLinesInput): string | null {
+  const { points, offsets, colors, info } = input;
+  const np = points.length / 3;
+  const nl = offsets.length - 1;
+  if (!np || nl < 1 || points.length % 3 !== 0 || colors.length !== points.length || offsets[0] !== 0 || offsets[nl] !== np) return null;
+  const old = findPluginLinesByKey(info.key);
+  if (old) removeObject(old);
+  const pd = linesPolyData(points, offsets, colors);
+  const id = nextSceneId("lines");
+  const color: V3 = [1, 1, 1];
+  const ma = makeSurfaceActor(pd, { color, opacity: 1, visible: true });
+  // 点データの RGB をそのまま色として使う（LUT を通さない）。線は面の法線を持たないので、陰影を付けない。
+  ma.mapper.setScalarVisibility(true);
+  ma.mapper.setColorModeToDirectScalars?.();
+  ma.mapper.setScalarModeToUsePointData?.();
+  const prop = ma.actor.getProperty();
+  prop.setLighting?.(false);
+  const dpr = typeof window !== "undefined" && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+  prop.setLineWidth?.(WIREFRAME_LINE_WIDTH_CSS_PX * dpr);
+  const data: SceneData = { polydata: pd, ma };
+  const obj: SceneObject = {
+    id,
+    kind: "lines",
+    name: info.label,
+    color,
+    opacity: 1,
+    visible: true,
+    displayMode: "float",
+    representation: "surface",
+    pluginLines: { ...info, lineCount: nl, pointCount: np },
+  };
+  attachObjectInternal(id, obj, data);
+  recordAdd(id, obj, data);
+  return id;
+}
+
+/** dev・検査用: 線の束ごとの本数・点数・範囲と、mapper が実際に使っている点と色の標本（線ごとに先頭・中央・末尾）。 */
+export function readPluginLinesStates(maxLines = 20): {
+  id: string; key: string; name: string; visible: boolean; lineCount: number; pointCount: number;
+  bounds: [number, number, number, number, number, number];
+  scalarVisibility: boolean; mapperPointCount: number; mapperLineCells: number;
+  samples: { line: number; points: number[][]; colors: number[][] }[];
+}[] {
+  return getSceneObjects().filter((o) => o.kind === "lines" && o.pluginLines).map((o) => {
+    const ma = dataById.get(o.id)?.ma;
+    const pd = ma?.mapper.getInputData?.();
+    const pts = (pd?.getPoints?.()?.getData?.() ?? new Float32Array(0)) as Float32Array;
+    const cells = (pd?.getLines?.()?.getData?.() ?? new Uint32Array(0)) as Uint32Array;
+    const cols = (pd?.getPointData?.()?.getScalars?.()?.getData?.() ?? new Uint8Array(0)) as Uint8Array;
+    const b: [number, number, number, number, number, number] = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity];
+    for (let i = 0; i < pts.length; i += 3) for (let a = 0; a < 3; a++) {
+      if (pts[i + a] < b[a * 2]) b[a * 2] = pts[i + a];
+      if (pts[i + a] > b[a * 2 + 1]) b[a * 2 + 1] = pts[i + a];
+    }
+    const samples: { line: number; points: number[][]; colors: number[][] }[] = [];
+    let nCells = 0;
+    for (let i = 0; i < cells.length; i += cells[i] + 1, nCells++) {
+      if (nCells >= maxLines) continue;
+      const n = cells[i];
+      const idx = [cells[i + 1], cells[i + 1 + (n >> 1)], cells[i + n]];
+      samples.push({
+        line: nCells,
+        points: idx.map((k) => [pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2]]),
+        colors: idx.map((k) => [cols[k * 3], cols[k * 3 + 1], cols[k * 3 + 2]]),
+      });
+    }
+    return {
+      id: o.id, key: o.pluginLines!.key, name: o.name, visible: !!ma?.actor.getVisibility(),
+      lineCount: o.pluginLines!.lineCount, pointCount: o.pluginLines!.pointCount, bounds: b,
+      scalarVisibility: !!ma?.mapper.getScalarVisibility(), mapperPointCount: pts.length / 3, mapperLineCells: nCells, samples,
+    };
+  });
+}
+
+/** 同じ key で足したプラグインの線の束の id（無ければ undefined）。 */
+export function findPluginLinesByKey(key: string): string | undefined {
+  return getSceneObjects().find((o) => o.kind === "lines" && o.pluginLines?.key === key)?.id;
 }
 
 /** 同じ key で足したプラグインの物体の id（無ければ undefined）。 */
@@ -1146,6 +1262,8 @@ export function pickSurfacePoint(ray: Ray, ignoreIds: readonly (string | null)[]
   for (const [id, d] of dataById) {
     if (!d.polydata || ignoreIds.includes(id)) continue;
     if (getSceneObject(id)?.visible === false) continue;
+    // 線の束は面を持たない（拾う表面が無い）。数百万点の写しを作らずに飛ばす。
+    if (getSceneObject(id)?.kind === "lines") continue;
     let arrays: { points: Float64Array; tris: Uint32Array };
     try {
       arrays = getMeshArrays(d.polydata);
