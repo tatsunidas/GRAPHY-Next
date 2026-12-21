@@ -8,6 +8,12 @@
   aggregate … 種・本数・長さ・止まった理由（アプリの表示と突き合わせる）
   bundles   … 束ごとに、本数・長さの中央値・長さが真値の 2 画素以内の本数・別の束へ渡った線の本数（束の形の真値と突き合わせる）
 
+  voi       … 選ばれた線（--seed-roi ならすべての線、--roi なら通る線、どちらも無ければすべての線）の点が入る画素。
+               通る線が --voi-min 本以上の画素の数と、束ごとの内訳（真値のラベル）
+
+--seed-roi を付けると、全脳ではなく、その楕円の板の中に種を置く（各画素を各軸 --seed-div 分割した規則的な格子の点のうち、
+束の画素にあり、板と楕円の内側にある点。補間した FA が下限未満の点は種にならない）。
+
 使い方:  python3 dti-track-reference.py <truth.json> [--fa 0.2 --angle 45 --min 20 --max 300]
 """
 import argparse
@@ -28,6 +34,9 @@ def main():
     ap.add_argument("--min", type=float, default=20.0)
     ap.add_argument("--max", type=float, default=300.0)
     ap.add_argument("--roi", help="i,j,k,ra,rb: スライス k の面上の、画素 (i,j) を中心とする楕円（半径 mm）。この板（厚み = スライス間隔）を通る線を数える")
+    ap.add_argument("--seed-roi", help="i,j,k,ra,rb: この楕円の板の中にだけ種を置く（--roi と同じ書き方）")
+    ap.add_argument("--seed-div", type=int, default=1, help="種の密度: 各軸の分割数（1 画素あたり n^3 個）")
+    ap.add_argument("--voi-min", type=int, default=1, help="VOI: 通る線がこの本数以上の画素を数える")
     a = ap.parse_args()
     t = json.load(open(a.truth))
     nx, ny, nz = t["dims"]
@@ -131,46 +140,82 @@ def main():
             prev = (f, d)
         return False
 
+    def seed_points():
+        """(種の点, 種のある画素のラベル) を順に返す。"""
+        if not a.seed_roi:
+            for k in range(nz):
+                for j in range(ny):
+                    for i in range(nx):
+                        if labels[k, j, i] >= 2:  # 等方（FA 0）と外は種にならない
+                            yield origin + m @ np.array([i, j, k], float), int(labels[k, j, i])
+            return
+        ci, cj, ck, ra, rb = [float(x) for x in a.seed_roi.split(",")]
+        sub = [(q + 0.5) / a.seed_div - 0.5 for q in range(a.seed_div)]
+        for k in range(nz):
+            for j in range(ny):
+                for i in range(nx):
+                    if labels[k, j, i] < 2:
+                        continue
+                    for dk in sub:
+                        for dj in sub:
+                            for di in sub:
+                                f = np.array([i + di, j + dj, k + dk])
+                                if abs(f[2] - ck) <= 0.5 and ((f[0] - ci) * ps / ra) ** 2 + ((f[1] - cj) * ps / rb) ** 2 <= 1:
+                                    yield origin + m @ f, int(labels[k, j, i])
+
+    voi_count = np.zeros((nz, ny, nx), int)
+
+    def add_voi(pts):
+        seen = set()
+        for q in pts:
+            r = np.rint(minv @ (q - origin)).astype(int)
+            if (r < 0).any() or r[0] >= nx or r[1] >= ny or r[2] >= nz:
+                continue
+            seen.add((int(r[2]), int(r[1]), int(r[0])))
+        for v in seen:
+            voi_count[v] += 1
+
     stops = {"fa": 0, "angle": 0, "bounds": 0, "length": 0}
     lengths, too_short, seeds = [], 0, 0
     truth_len = {k: v["lengthMm"] for k, v in t["bundles"].items()}
     per = {k: {"lines": 0, "crossedToOtherBundle": 0, "withinTwoVoxelsOfTruth": 0, "lengths": []} for k in t["bundles"]}
-    for k in range(nz):
-        for j in range(ny):
-            for i in range(nx):
-                if labels[k, j, i] < 2:
-                    continue  # 等方（FA 0）と外は種にならない
-                seeds += 1
-                p0 = origin + m @ np.array([i, j, k], float)
-                e1 = sample(p0)[0]
-                fwd, sf = walk(p0, e1, a.max)
-                bwd, sb = walk(p0, -e1, a.max - len(fwd) * h)
-                length = (len(fwd) + len(bwd)) * h
-                if length < a.min:
-                    too_short += 1
-                    continue
-                lengths.append(length)
-                stops[sf] += 1
-                stops[sb] += 1
-                lab = str(int(labels[k, j, i]))
-                b = t["bundles"][lab]
-                pts = bwd[::-1] + [p0] + fwd
-                # 束の端では、補間で等方の本体へ 1 画素ほど入って止まる。数えるのは「別の束」に入った線。
-                if any(label_at(q) not in (1, int(lab)) for q in pts):
-                    per[lab]["crossedToOtherBundle"] += 1
-                if b["shape"] == "arc":
-                    c, n = np.array(b["centerLps"]), np.array(b["planeNormalLps"])
-                    rel = p0 - c
-                    rho = np.linalg.norm(rel - (rel @ n) * n)
-                    want = math.radians(b["arcDegrees"]) * rho
-                else:
-                    want = b["lengthMm"]
-                per[lab]["lines"] += 1
-                if roi and passes_roi(pts):
-                    roi_pass += 1
-                per[lab]["lengths"].append(length)
-                # 束の縁（表面がぎざぎざの画素）の線は途中で外へ出て短くなるので、割合で数える。
-                per[lab]["withinTwoVoxelsOfTruth"] += abs(length - want) <= 2 * ps
+    for p0, seed_label in seed_points():
+        s0 = sample(p0)
+        if s0 is None or not s0[1] >= a.fa:
+            continue  # 補間した FA が下限未満の点は、種にならない
+        seeds += 1
+        e1 = s0[0]
+        fwd, sf = walk(p0, e1, a.max)
+        bwd, sb = walk(p0, -e1, a.max - len(fwd) * h)
+        length = (len(fwd) + len(bwd)) * h
+        if length < a.min:
+            too_short += 1
+            continue
+        lengths.append(length)
+        stops[sf] += 1
+        stops[sb] += 1
+        lab = str(seed_label)
+        b = t["bundles"][lab]
+        pts = bwd[::-1] + [p0] + fwd
+        # 束の端では、補間で等方の本体へ 1 画素ほど入って止まる。数えるのは「別の束」に入った線。
+        if any(label_at(q) not in (1, int(lab)) for q in pts):
+            per[lab]["crossedToOtherBundle"] += 1
+        if b["shape"] == "arc":
+            c, n = np.array(b["centerLps"]), np.array(b["planeNormalLps"])
+            rel = p0 - c
+            rho = np.linalg.norm(rel - (rel @ n) * n)
+            want = math.radians(b["arcDegrees"]) * rho
+        else:
+            want = b["lengthMm"]
+        per[lab]["lines"] += 1
+        through = bool(roi) and passes_roi(pts)
+        if through:
+            roi_pass += 1
+        if through or not roi:
+            add_voi(pts)
+        per[lab]["lengths"].append(length)
+        # 束の縁（表面がぎざぎざの画素）の線は途中で外へ出て短くなるので、割合で数える。
+        per[lab]["withinTwoVoxelsOfTruth"] += abs(length - want) <= 2 * ps
     for v in per.values():
         ls = v.pop("lengths")
         v["lengthMedianMm"] = float(np.median(ls)) if ls else None
@@ -183,6 +228,9 @@ def main():
                       "maxMm": float(max(lengths)) if lengths else None, "stops": stops},
         "bundles": per,
         "roi": {"spec": roi, "linesThrough": roi_pass} if roi else None,
+        "seeding": {"roi": a.seed_roi, "div": a.seed_div} if a.seed_roi else None,
+        "voi": {"minLines": a.voi_min, "voxels": int((voi_count >= a.voi_min).sum()),
+                "byLabel": {str(l): int(((voi_count >= a.voi_min) & (labels == l)).sum()) for l in sorted(set(labels.ravel().tolist()))}},
     }
     json.dump(out, sys.stdout, ensure_ascii=False, indent=1)
 
