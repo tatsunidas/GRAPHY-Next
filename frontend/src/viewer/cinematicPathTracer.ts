@@ -39,6 +39,8 @@ const CINEMATIC_FRAG = `#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler3D;
+precision highp usampler3D;
+precision highp sampler2DArray;
 
 in vec2 vUv;
 out vec4 FragColor;
@@ -46,6 +48,12 @@ out vec4 FragColor;
 uniform sampler3D volumeTex;   // 正規化スカラー [0,1]
 uniform sampler2D uLutTex;     // 256x1 RGBA（W/L 焼き込み済み）
 uniform sampler2D uPrevAccum;  // 前フレームまでの蓄積（ping-pong）
+uniform usampler3D uLabelTex;       // ROI の番号（0＝どの ROI でもない）。補間しない
+uniform sampler2DArray uLabelLut;   // 256x1xL RGBA。層 l-1 が番号 l の色と不透明度
+uniform int uLabelOn;               // 1: ROI の色で塗る
+uniform int uOutsideHide;           // 1: どの ROI でもない所を消す
+uniform int uLabelLinear;           // 1: 検査用。番号を線形補間して丸める（境目に別の番号が出る＝負例）
+uniform vec3 uLabelDims;            // ラベルのテクスチャの寸法（テクセル）
 
 uniform mat4 uInvViewProj;     // NDC→world
 uniform mat4 uWorldToTex;      // world→tex[0,1]
@@ -94,11 +102,38 @@ bool intersectBox(vec3 origin, vec3 dir, out float tNear, out float tFar) {
   return tNear <= tFar && tFar > 0.0;
 }
 
+float labelFetch(ivec3 c) {
+  return float(texelFetch(uLabelTex, clamp(c, ivec3(0), ivec3(uLabelDims) - 1), 0).r);
+}
+
+// その場所の ROI の番号。番号は補間しない（標本点の番号は必ず実在する ROI のどれか 1 つ）。
+uint labelAt(vec3 texCoord) {
+  if (uLabelLinear == 1) {
+    vec3 q = texCoord * uLabelDims - 0.5;
+    ivec3 i0 = ivec3(floor(q));
+    vec3 f = fract(q);
+    float c00 = mix(labelFetch(i0), labelFetch(i0 + ivec3(1, 0, 0)), f.x);
+    float c10 = mix(labelFetch(i0 + ivec3(0, 1, 0)), labelFetch(i0 + ivec3(1, 1, 0)), f.x);
+    float c01 = mix(labelFetch(i0 + ivec3(0, 0, 1)), labelFetch(i0 + ivec3(1, 0, 1)), f.x);
+    float c11 = mix(labelFetch(i0 + ivec3(0, 1, 1)), labelFetch(i0 + ivec3(1, 1, 1)), f.x);
+    return uint(floor(mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + 0.5));
+  }
+  return texelFetch(uLabelTex, clamp(ivec3(floor(texCoord * uLabelDims)), ivec3(0), ivec3(uLabelDims) - 1), 0).r;
+}
+
+// ROI の中は、その ROI の層から色と不透明度を引く。どの ROI でもない所は元のまま（または消す）。
+vec4 labelSrc(vec3 texCoord, float val, vec4 base) {
+  uint l = labelAt(texCoord);
+  if (l == 0u) return uOutsideHide == 1 ? vec4(base.rgb, 0.0) : base;
+  return texture(uLabelLut, vec3(val, 0.5, float(l) - 1.0));
+}
+
 float sampleAlpha(vec3 texCoord, out vec3 albedo) {
   float rawVal = texture(volumeTex, texCoord).r;
   float winMin = uWinCenter - (uWinWidth * 0.5);
   float val = clamp((rawVal - winMin) / uWinWidth, 0.0, 1.0);
   vec4 src = texture(uLutTex, vec2(val, 0.5));
+  if (uLabelOn == 1) src = labelSrc(texCoord, val, src);
   albedo = src.rgb;
   return src.a;
 }
@@ -119,7 +154,9 @@ float sampleAlphaOnly(vec3 texCoord) {
   float rawVal = texture(volumeTex, texCoord).r;
   float winMin = uWinCenter - (uWinWidth * 0.5);
   float val = clamp((rawVal - winMin) / uWinWidth, 0.0, 1.0);
-  return texture(uLutTex, vec2(val, 0.5)).a;
+  vec4 src = texture(uLutTex, vec2(val, 0.5));
+  if (uLabelOn == 1) src = labelSrc(texCoord, val, src);
+  return src.a;
 }
 
 vec3 computeGradient(vec3 pos) {
@@ -404,6 +441,26 @@ export interface CinematicTexInfo {
   textureBytes: number;
 }
 
+/** ROI の番号の格子（表示の 3D テクスチャと同じ寸法。x が最速）。 */
+export interface CinematicLabelGrid {
+  data: Uint8Array;
+  dims: BudgetVec3;
+}
+
+export type CinematicLabelResult = { ok: true; bytes: number } | { ok: false; reason: "out-of-memory" | "error"; detail?: string };
+
+/** ラベルのテクスチャの状態（検査・表示用）。 */
+export interface CinematicLabelInfo {
+  on: boolean;
+  dims: BudgetVec3 | null;
+  bytes: number;
+  layers: number;
+  /** 3D テクスチャを上げ直した回数。 */
+  uploads: number;
+  /** LUT を上げ直した回数。 */
+  lutUploads: number;
+}
+
 export type CinematicCreateFailure = "unsupported" | "shader" | "out-of-memory" | "error";
 
 export type CinematicCreateResult =
@@ -431,6 +488,18 @@ export interface CinematicEngine {
   setCamera(invViewProj: number[], cameraPosWorld: V3): void;
   /** 色 LUT（W/L 焼き込み済み 256×4 RGBA 0..255）を設定。 */
   setLut(rgba: Uint8Array): void;
+  /**
+   * ROI の番号の格子を載せる（null で外す＝ROI の色で塗らない）。番号は補間せずに引く。蓄積はやり直す。
+   * 確保に失敗したら外した状態にして理由を返す（描画は続けられる）。
+   */
+  setLabels(grid: CinematicLabelGrid | null): CinematicLabelResult;
+  /** ROI ごとの色と不透明度（256×1×layers の RGBA。層 l−1 が番号 l）と、どの ROI でもない所を消すか。蓄積はやり直す。 */
+  setLabelLut(rows: Uint8Array, layers: number, outsideHide: boolean): void;
+  getLabelInfo(): CinematicLabelInfo;
+  /** 開発・検査用: ラベルのテクスチャの z 層を読み戻す（tx×ty の番号）。読めなければ null。 */
+  readLabelLayer(z: number): Uint8Array | null;
+  /** 開発・検査用: 番号を線形補間して丸める（境目に別の番号が出る＝負例）。蓄積はやり直す。 */
+  setLabelFilterForTest(mode: "nearest" | "linear"): void;
   /** tex 空間クリップ [min,max]（既定 [0,0,0]-[1,1,1]）。 */
   setClip(min: V3, max: V3): void;
   setParams(p: PathTraceParams): void;
@@ -560,6 +629,40 @@ export function createCinematicPathTracer(
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
+  // ── ROI の番号（R8UI・補間なし）と ROI ごとの LUT（2D 配列）。使わないあいだも 1 テクセルの物を束ねておく
+  // （サンプラの型とテクスチャの型が合わないと描画がエラーになるため）。
+  const allocLabelTex = (dims: BudgetVec3, data: Uint8Array): WebGLTexture | null => {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_3D, tex);
+    gl.texStorage3D(gl.TEXTURE_3D, 1, gl.R8UI, dims[0], dims[1], dims[2]);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, dims[0], dims[1], dims[2], gl.RED_INTEGER, gl.UNSIGNED_BYTE, data);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    return tex;
+  };
+  const uploadLabelLut = (rows: Uint8Array, layers: number): void => {
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, labelLutTex);
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA, 256, 1, layers, 0, gl.RGBA, gl.UNSIGNED_BYTE, rows);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  };
+  let labelTex: WebGLTexture | null = allocLabelTex([1, 1, 1], new Uint8Array(1));
+  const labelLutTex = gl.createTexture();
+  uploadLabelLut(grayscaleLut(), 1);
+  let labelOn = false;
+  let labelDims: BudgetVec3 = [1, 1, 1];
+  let labelLayers = 0;
+  let labelUploads = 0;
+  let labelLutUploads = 0;
+  let outsideHide = false;
+  let labelLinear = false;
+
   // ── ping-pong 蓄積 RGBA32F ──
   let W = Math.max(1, canvas.width);
   let H = Math.max(1, canvas.height);
@@ -612,6 +715,8 @@ export function createCinematicPathTracer(
     uSurfaceGradientThreshold: uT("uSurfaceGradientThreshold"),
     uTexDims: uT("uTexDims"), uBoxMm: uT("uBoxMm"), uOpacityUnitMm: uT("uOpacityUnitMm"),
     uMaxSteps: uT("uMaxSteps"), uCorrect: uT("uCorrect"), uDebugSteps: uT("uDebugSteps"),
+    uLabelTex: uT("uLabelTex"), uLabelLut: uT("uLabelLut"), uLabelOn: uT("uLabelOn"),
+    uOutsideHide: uT("uOutsideHide"), uLabelLinear: uT("uLabelLinear"), uLabelDims: uT("uLabelDims"),
   };
   const uP = (n: string) => gl.getUniformLocation(presentProg, n);
   const ploc = { uAccumTex: uP("uAccumTex"), uFrameCount: uP("uFrameCount"), uExposure: uP("uExposure") };
@@ -678,6 +783,17 @@ export function createCinematicPathTracer(
     gl.uniform1i(loc.uMaxSteps, maxSteps);
     gl.uniform1i(loc.uCorrect, opacityCorrection ? 1 : 0);
     gl.uniform1i(loc.uDebugSteps, debugSteps ? 1 : 0);
+    // ROI の番号と LUT（装置 3・4）。塗るのは番号と LUT の両方が載っているときだけ。
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_3D, labelTex);
+    gl.uniform1i(loc.uLabelTex, 3);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, labelLutTex);
+    gl.uniform1i(loc.uLabelLut, 4);
+    gl.uniform1i(loc.uLabelOn, labelOn && labelLayers > 0 ? 1 : 0);
+    gl.uniform1i(loc.uOutsideHide, outsideHide ? 1 : 0);
+    gl.uniform1i(loc.uLabelLinear, labelLinear ? 1 : 0);
+    gl.uniform3f(loc.uLabelDims, labelDims[0], labelDims[1], labelDims[2]);
   };
 
   const engine: CinematicEngine = {
@@ -763,6 +879,84 @@ export function createCinematicPathTracer(
     setLut(rgba) {
       gl.bindTexture(gl.TEXTURE_2D, lutTex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+    },
+    setLabels(grid) {
+      const drop = () => {
+        gl.deleteTexture(labelTex);
+        labelTex = allocLabelTex([1, 1, 1], new Uint8Array(1));
+        labelOn = false;
+        labelDims = [1, 1, 1];
+        frameCount = 0;
+      };
+      if (!grid) {
+        if (labelOn) drop();
+        return { ok: true, bytes: 0 };
+      }
+      const d = grid.dims;
+      if (grid.data.length < d[0] * d[1] * d[2]) return { ok: false, reason: "error", detail: "size" };
+      try {
+        while (gl.getError() !== gl.NO_ERROR) {
+          /* 直前までの未取得のエラーを捨てる（確保の結果だけを見る） */
+        }
+        gl.deleteTexture(labelTex);
+        labelTex = allocLabelTex(d, grid.data);
+        const err = gl.getError();
+        if (err !== gl.NO_ERROR) {
+          drop();
+          return { ok: false, reason: err === gl.OUT_OF_MEMORY ? "out-of-memory" : "error", detail: `label:${err}` };
+        }
+      } catch (e) {
+        drop();
+        return { ok: false, reason: "error", detail: String(e) };
+      }
+      labelOn = true;
+      labelDims = [d[0], d[1], d[2]];
+      labelUploads++;
+      frameCount = 0;
+      return { ok: true, bytes: d[0] * d[1] * d[2] };
+    },
+    setLabelLut(rows, layers, hide) {
+      const n = Math.max(0, Math.floor(layers));
+      if (n > 0 && rows.length >= 256 * 4 * n) uploadLabelLut(rows, n);
+      labelLayers = n > 0 && rows.length >= 256 * 4 * n ? n : 0;
+      outsideHide = hide;
+      labelLutUploads++;
+      frameCount = 0;
+    },
+    getLabelInfo() {
+      return {
+        on: labelOn && labelLayers > 0,
+        dims: labelOn ? labelDims : null,
+        bytes: labelOn ? labelDims[0] * labelDims[1] * labelDims[2] : 0,
+        layers: labelLayers,
+        uploads: labelUploads,
+        lutUploads: labelLutUploads,
+      };
+    },
+    readLabelLayer(z) {
+      try {
+        if (!labelOn || !(z >= 0 && z < labelDims[2])) return null;
+        const [tx, ty] = labelDims;
+        const fbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, labelTex, 0, z);
+        let out: Uint8Array | null = null;
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
+          const px = new Uint32Array(tx * ty * 4);
+          gl.readPixels(0, 0, tx, ty, gl.RGBA_INTEGER, gl.UNSIGNED_INT, px);
+          out = new Uint8Array(tx * ty);
+          for (let i = 0; i < out.length; i++) out[i] = px[i * 4];
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.deleteFramebuffer(fbo);
+        return out;
+      } catch {
+        return null;
+      }
+    },
+    setLabelFilterForTest(mode) {
+      labelLinear = mode === "linear";
+      frameCount = 0;
     },
     setClip(min, max) {
       clipMin = [min[0], min[1], min[2]];
@@ -870,6 +1064,8 @@ export function createCinematicPathTracer(
         }
         gl.deleteTexture(volTex);
         gl.deleteTexture(lutTex);
+        gl.deleteTexture(labelTex);
+        gl.deleteTexture(labelLutTex);
         gl.deleteProgram(traceProg);
         gl.deleteProgram(presentProg);
         gl.deleteBuffer(vbo);

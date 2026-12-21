@@ -1028,6 +1028,20 @@ export interface CinematicTexControl {
   frameCount(): number;
   setOpacityCorrection(on: boolean): void;
   primarySteps(): number | null;
+  /** ROI の色で塗る状態（番号と物体の対応・テクスチャの大きさ・上げ直した回数）。 */
+  labels(): CinematicLabelStats;
+  readLabelLayer(z: number): Uint8Array | null;
+  setLabelFilter(mode: "nearest" | "linear"): void;
+}
+export interface CinematicLabelStats {
+  on: boolean;
+  /** 番号 l の物体は ids[l − 1]。 */
+  ids: string[];
+  dims: [number, number, number] | null;
+  bytes: number;
+  uploads: number;
+  lutUploads: number;
+  state: string;
 }
 export interface CinematicTexStats {
   texDims: [number, number, number];
@@ -1518,6 +1532,12 @@ declare global {
       cine2OpacityCorrection: (on: boolean) => void;
       /** 中央の画素の一次レイの歩数（シェーダが決めた値）。蓄積は壊れる。 */
       cine2PrimarySteps: () => number | null;
+      /** ROI の色で塗る状態。シネマティックが動いていなければ null。 */
+      cine2Labels: () => CinematicLabelStats | null;
+      /** ラベルのテクスチャの z 層（番号）を読み戻す。 */
+      cine2ReadLabelLayer: (z: number) => number[] | null;
+      /** 検査用: 番号を線形補間にする（境目に別の番号が出る負例）。 */
+      cine2LabelFilter: (mode: "nearest" | "linear") => void;
       /** 3D シーンの各物体の描き方（store とアクターから読んだ値）・色・不透明度・可視。 */
       getScene3dState: typeof readSceneActorStates;
       /** 3D 物体の頂点から n 点の座標・標本化し直した値・いま貼っている色（値の色分けの検査用）。 */
@@ -1752,6 +1772,12 @@ export function installDebugApi(): void {
     cine2FrameCount: () => cinematicTex?.frameCount() ?? 0,
     cine2OpacityCorrection: (on) => cinematicTex?.setOpacityCorrection(on),
     cine2PrimarySteps: () => cinematicTex?.primarySteps() ?? null,
+    cine2Labels: () => cinematicTex?.labels() ?? null,
+    cine2ReadLabelLayer: (z) => {
+      const l = cinematicTex?.readLabelLayer(z);
+      return l ? Array.from(l) : null;
+    },
+    cine2LabelFilter: (mode) => cinematicTex?.setLabelFilter(mode),
     getScene3dState: readSceneActorStates,
     getSurfaceValueSamples: readSurfaceValueSamples,
     setViewer3dPluginView,

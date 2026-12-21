@@ -175,6 +175,11 @@ export function clearSceneObjects(): void {
   notify();
 }
 
+/** シーンオブジェクトの変化を購読する（React の外から使う）。戻り値で解除。 */
+export function subscribeSceneObjects(l: () => void): () => void {
+  return subscribe(l);
+}
+
 function subscribe(l: () => void): () => void {
   listeners.add(l);
   return () => {
@@ -186,3 +191,69 @@ function subscribe(l: () => void): () => void {
 export function useSceneObjects(): SceneObject[] {
   return useSyncExternalStore(subscribe, getSceneObjects, getSceneObjects);
 }
+
+// ── ROI の色で体積を塗る（シネマティックモード）────────────────────────────
+/** どの ROI でもない所の扱い。keep=元の色と不透明度のまま、hide=消す。 */
+export type LabelOutside = "keep" | "hide";
+export interface LabelColoring {
+  enabled: boolean;
+  outside: LabelOutside;
+}
+
+let labelColoring: LabelColoring = { enabled: false, outside: "keep" };
+const labelColoringListeners = new Set<() => void>();
+
+export function getLabelColoring(): LabelColoring {
+  return labelColoring;
+}
+
+/** 表示だけの切替（保存しない・undo に積まない）。 */
+export function setLabelColoring(patch: Partial<LabelColoring>): void {
+  const next = { ...labelColoring, ...patch };
+  if (next.enabled === labelColoring.enabled && next.outside === labelColoring.outside) return;
+  labelColoring = next;
+  for (const l of [...labelColoringListeners]) l();
+}
+
+export function subscribeLabelColoring(l: () => void): () => void {
+  labelColoringListeners.add(l);
+  return () => {
+    labelColoringListeners.delete(l);
+  };
+}
+
+export function useLabelColoring(): LabelColoring {
+  return useSyncExternalStore(subscribeLabelColoring, getLabelColoring, getLabelColoring);
+}
+
+/** シネマティックの側から見た、ROI の色で塗る状態（画面の案内に出す）。idle=シネマティックが動いていない。 */
+export type LabelColoringStatus =
+  | { state: "idle" | "off" | "empty" | "preparing" }
+  | { state: "ok"; count: number; bytes: number }
+  | { state: "oom"; bytes: number }
+  | { state: "too-many"; count: number };
+
+let labelStatus: LabelColoringStatus = { state: "idle" };
+const labelStatusListeners = new Set<() => void>();
+
+export function getLabelColoringStatus(): LabelColoringStatus {
+  return labelStatus;
+}
+
+export function setLabelColoringStatus(next: LabelColoringStatus): void {
+  if (JSON.stringify(next) === JSON.stringify(labelStatus)) return;
+  labelStatus = next;
+  for (const l of [...labelStatusListeners]) l();
+}
+
+function subscribeLabelStatus(l: () => void): () => void {
+  labelStatusListeners.add(l);
+  return () => {
+    labelStatusListeners.delete(l);
+  };
+}
+
+export function useLabelColoringStatus(): LabelColoringStatus {
+  return useSyncExternalStore(subscribeLabelStatus, getLabelColoringStatus, getLabelColoringStatus);
+}
+

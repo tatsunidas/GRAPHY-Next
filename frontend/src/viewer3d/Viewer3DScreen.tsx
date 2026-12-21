@@ -129,6 +129,7 @@ import { setCinematicLook } from "../viewer/cinematicLook";
 import { desktop } from "../desktopBridge";
 import { addMeshObject, getCenterlinePoints, getObjectPolyData, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource, addCenterlineObject, voxelDerivedCounts, discardVoxelDerived } from "./scene3d";
 import { getSceneObjects } from "./scene3dStore";
+import { LabelColoringSection } from "./LabelColoringSection";
 import { SurfaceModeHint } from "./SurfaceModeHint";
 import { CutSegConfirmDialog } from "./CutSegConfirmDialog";
 import { saveCutSeg } from "./cutSegExport";
@@ -2155,6 +2156,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                   {pathTraceOn ? t("cine2.stop") : t("cine2.start")}
                 </button>
               )}
+              {!narrow && mode === "VR" && <LabelColoringSection cinematicOn={pathTraceOn} />}
             </div>
 
             <div style={panelSection}>
