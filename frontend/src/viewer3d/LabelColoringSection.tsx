@@ -6,6 +6,7 @@
 // 色・不透明度・可視は、シーンオブジェクトの ROI の行の値をそのまま使う（ここには欄を作らない）。
 import type { CSSProperties } from "react";
 import { useI18n } from "../i18n/i18n";
+import { ProgressBar } from "../viewer/ProgressBar";
 import { setLabelColoring, useLabelColoring, useLabelColoringStatus, useSceneObjects } from "./scene3dStore";
 
 const MIB = 1024 * 1024;
@@ -22,7 +23,12 @@ export function LabelColoringSection({ cinematicOn }: { cinematicOn: boolean }) 
   let warn = false;
   if (empty) message = t("viewer3d.labelColoring.empty");
   else if (lc.enabled && !cinematicOn) message = t("viewer3d.labelColoring.cinematicOnly");
-  else if (lc.enabled && status.state === "preparing") message = t("viewer3d.labelColoring.preparing");
+  else if (lc.enabled && status.state === "preparing") {
+    if (status.phase === "upload") message = t("viewer3d.labelColoring.uploading");
+    else if (status.total && status.phase === "scan") message = t("viewer3d.labelColoring.scanningN", { n: String(status.done ?? 0), total: String(status.total) });
+    else if (status.total) message = t("viewer3d.labelColoring.preparingN", { n: String(status.done ?? 0), total: String(status.total) });
+    else message = t("viewer3d.labelColoring.preparing");
+  }
   else if (lc.enabled && status.state === "ok") message = t("viewer3d.labelColoring.status", { n: String(status.count), mb: mb(status.bytes) });
   else if (lc.enabled && status.state === "oom") {
     message = t("viewer3d.labelColoring.oom", { mb: mb(status.bytes) });
@@ -64,6 +70,11 @@ export function LabelColoringSection({ cinematicOn }: { cinematicOn: boolean }) 
       {message && (
         <div style={{ ...note, ...(warn ? noteWarn : null) }} data-testid="viewer3d-label-status" data-state={empty ? "empty" : status.state} role={warn ? "alert" : undefined}>
           {message}
+          {lc.enabled && !empty && status.state === "preparing" && (
+            <div data-testid="viewer3d-label-progress" data-done={status.phase !== "upload" ? String(status.done ?? "") : ""} data-total={status.phase !== "upload" ? String(status.total ?? "") : ""}>
+              <ProgressBar width={160} {...(status.phase !== "upload" && status.total ? { done: status.done ?? 0, total: status.total } : {})} />
+            </div>
+          )}
         </div>
       )}
     </div>

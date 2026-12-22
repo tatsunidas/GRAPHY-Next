@@ -39,6 +39,7 @@ import {
   addSceneObject,
   clearSceneObjects,
   getLabelColoringStatus,
+  subscribeLabelColoringStatus,
   setLabelColoring,
   updateSceneObject,
   type SceneObject,
@@ -67,6 +68,13 @@ const tick = (ms = 30) =>
   act(async () => {
     await new Promise((r) => setTimeout(r, ms));
   });
+/** ROI の番号の構築（非同期。1 件ごとに画面へ制御を返す）が終わるまで待つ。 */
+const settle = async () => {
+  for (let i = 0; i < 100; i++) {
+    await tick(20);
+    if (getLabelColoringStatus().state !== "preparing") return;
+  }
+};
 function fakeView(): VtkVolumeView {
   const scalars = { getData: () => new Int16Array(DIMS[0] * DIMS[1] * DIMS[2]) };
   const imageData = {
@@ -388,7 +396,7 @@ describe("Viewer3DCinematicOverlay（煙テスト）", () => {
     expect(getLabelColoringStatus().state).toBe("off");
 
     act(() => setLabelColoring({ enabled: true }));
-    await tick();
+    await settle();
     expect(setLabelsSpy).toHaveBeenCalledTimes(1);
     const g = setLabelsSpy.mock.calls[0][0] as { data: Uint8Array; dims: number[] };
     expect(g.dims).toEqual(DIMS);
@@ -420,7 +428,7 @@ describe("Viewer3DCinematicOverlay（煙テスト）", () => {
 
     roiSources = [fakeRoi("roi-1")]; // 中身が差し替わった（別の配列）
     act(() => updateSceneObject("roi-1", { voxels: 5 }));
-    await tick();
+    await settle();
     expect(setLabelsSpy).toHaveBeenCalledTimes(2);
 
     act(() => setLabelColoring({ enabled: false }));
@@ -438,11 +446,39 @@ describe("Viewer3DCinematicOverlay（煙テスト）", () => {
       setLabelColoring({ enabled: true });
     });
     await mount({ gpuMemoryMb: null });
-    await tick();
+    await settle();
     expect(getLabelColoringStatus().state).toBe("oom");
     expect(q("cine2-failure")).toBeNull();
     expect(q("cine2-resolution")).not.toBeNull();
     expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("ROI の色: 準備中は ROI の件数の進みを出し、終われば ok。構築の途中で ROI が変わったら古い結果を捨てる", async () => {
+    create.mockImplementation((_c, _i, _g, _p, dims) => ({ ok: true, engine: fakeEngine(dims) }));
+    roiSources = [fakeRoi("roi-1"), fakeRoi("roi-2"), fakeRoi("roi-3")];
+    act(() => {
+      for (const id of ["roi-1", "roi-2", "roi-3"]) addSceneObject(sceneRoi(id));
+    });
+    await mount({ gpuMemoryMb: null });
+    const seen: string[] = [];
+    const off = subscribeLabelColoringStatus(() => {
+      const st = getLabelColoringStatus();
+      if (st.state === "preparing") seen.push(`${st.phase ?? ""}:${st.done ?? ""}/${st.total ?? ""}`);
+    });
+    act(() => setLabelColoring({ enabled: true }));
+    for (let i = 0; i < 200 && !seen.includes("compose:1/3"); i++) await tick(2); // 合成が始まるまで
+    // 構築の途中で ROI を 1 件足す → 古い構築は捨てられ、最後の結果は 4 件
+    roiSources = [...roiSources, fakeRoi("roi-4")];
+    act(() => addSceneObject(sceneRoi("roi-4")));
+    await settle();
+    off();
+    expect(getLabelColoringStatus()).toMatchObject({ state: "ok", count: 4 });
+    expect(seen.some((x) => x === "compose:1/3")).toBe(true);
+    expect(seen.some((x) => x === "compose:3/4" || x === "compose:4/4")).toBe(true);
+    expect(seen).toContain("upload:/");
+    const last = setLabelsSpy.mock.calls[setLabelsSpy.mock.calls.length - 1][0] as { data: Uint8Array };
+    expect(setLabelsSpy.mock.calls.length).toBe(1); // 古い 3 件の結果は載せない
+    expect(last.data[0]).toBeGreaterThan(0);
   });
 
   it("ROI の色: オンのときは、番号の分（1 バイト）も予算から出す（同じ予算でテクセルが減る）。途中でオンにすると作り直す", async () => {
@@ -453,6 +489,7 @@ describe("Viewer3DCinematicOverlay（煙テスト）", () => {
     const off = create.mock.calls[0][4] as [number, number, number];
     act(() => setLabelColoring({ enabled: true }));
     await tick(80);
+    await settle();
     expect(create.mock.calls.length).toBe(2); // 大きさが変わるので作り直す
     const on = create.mock.calls[1][4] as [number, number, number];
     expect(on[0] * on[1] * on[2]).toBeLessThan(off[0] * off[1] * off[2]);

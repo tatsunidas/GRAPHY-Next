@@ -244,7 +244,9 @@ export function useLabelColoring(): LabelColoring {
 
 /** シネマティックの側から見た、ROI の色で塗る状態（画面の案内に出す）。idle=シネマティックが動いていない。 */
 export type LabelColoringStatus =
-  | { state: "idle" | "off" | "empty" | "preparing" }
+  | { state: "idle" | "off" | "empty" }
+  /** scan=ROI の前景を数え中、compose=ROI の番号を合成中（done / total 件）、upload=GPU へ転送中。 */
+  | { state: "preparing"; phase?: "scan" | "compose" | "upload"; done?: number; total?: number }
   | { state: "ok"; count: number; bytes: number }
   | { state: "oom"; bytes: number }
   | { state: "too-many"; count: number };
@@ -262,7 +264,7 @@ export function setLabelColoringStatus(next: LabelColoringStatus): void {
   for (const l of [...labelStatusListeners]) l();
 }
 
-function subscribeLabelStatus(l: () => void): () => void {
+export function subscribeLabelColoringStatus(l: () => void): () => void {
   labelStatusListeners.add(l);
   return () => {
     labelStatusListeners.delete(l);
@@ -270,6 +272,6 @@ function subscribeLabelStatus(l: () => void): () => void {
 }
 
 export function useLabelColoringStatus(): LabelColoringStatus {
-  return useSyncExternalStore(subscribeLabelStatus, getLabelColoringStatus, getLabelColoringStatus);
+  return useSyncExternalStore(subscribeLabelColoringStatus, getLabelColoringStatus, getLabelColoringStatus);
 }
 

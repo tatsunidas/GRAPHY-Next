@@ -106,4 +106,25 @@ describe("LabelColoringSection", () => {
     expect(q("viewer3d-label-status")?.textContent ?? "").not.toBe("");
     expect(q("viewer3d-label-status")?.dataset.state).toBe("idle");
   });
+
+  it("準備中: 合成の進みは「n / N」とバー、転送中は文言だけ（バーは流れる帯）。終われば進捗の部品は消える", () => {
+    render(true);
+    act(() => addSceneObject(roi("roi-1")));
+    act(() => setLabelColoring({ enabled: true }));
+    act(() => setLabelColoringStatus({ state: "preparing", phase: "compose", done: 12, total: 82 }));
+    const st = q("viewer3d-label-status")!;
+    expect(st.dataset.state).toBe("preparing");
+    expect(st.textContent).toContain("12 / 82");
+    const pr = q("viewer3d-label-progress")!;
+    expect(pr.dataset.done).toBe("12");
+    expect(pr.dataset.total).toBe("82");
+    expect(pr.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe(String(Math.round((12 / 82) * 100)));
+    act(() => setLabelColoringStatus({ state: "preparing", phase: "upload" }));
+    expect(q("viewer3d-label-status")!.textContent).toContain("GPU");
+    expect(q("viewer3d-label-progress")!.dataset.total).toBe("");
+    expect(q("viewer3d-label-progress")!.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBeNull(); // 総数不明は流れる帯
+    act(() => setLabelColoringStatus({ state: "ok", count: 82, bytes: 1024 * 1024 }));
+    expect(q("viewer3d-label-progress")).toBeNull();
+    expect(q("viewer3d-label-status")!.dataset.state).toBe("ok");
+  });
 });

@@ -45,15 +45,79 @@ export function sameGrid(a: VolumeGeom, b: VolumeGeom): boolean {
  * 重なった所は、前景のボクセル数の少ない ROI が勝つ（入れ子の内側の細部が残る。同数なら後の物）。
  * 格子が違う ROI は、表示の各ボクセル中心の患者座標から ROI の最近傍のボクセルを引く。
  */
+/** 前景のボクセル数（ROI の中身 lv ごとに覚える。中身が変われば lv は別の物になる）。全ボクセルを走査するので、何度も数えない。 */
+const foregroundCache = new WeakMap<LabelVolume, number>();
+function foregroundCount(lv: LabelVolume): number {
+  let n = foregroundCache.get(lv);
+  if (n === undefined) {
+    n = countForeground(lv);
+    foregroundCache.set(lv, n);
+  }
+  return n;
+}
+
 export function composeLabels(grid: VolumeGeom, sources: LabelSource[]): LabelComposite {
-  if (sources.length > MAX_LABELS) return { ok: false, reason: "too-many", count: sources.length };
+  const p = prepareCompose(grid, sources, sources.map((s) => foregroundCount(s.lv)));
+  if (!p.ok) return p.result;
+  p.order.forEach((si, pos) => p.writeOne(si, pos));
+  return p.result;
+}
+
+/**
+ * `composeLabels` と同じ結果を、ROI を 1 件書くごとに `yieldToUi` で画面へ制御を返しながら作る
+ * （件数が多いと 1 回の同期処理が数秒続いて、画面が固まるため）。`onProgress(done, total)` は 1 件書くたびに呼ぶ。
+ * `isCancelled()` が真になったら、そこで打ち切って null を返す（新しい要求が来たとき）。
+ */
+export async function composeLabelsAsync(
+  grid: VolumeGeom,
+  sources: LabelSource[],
+  hooks: {
+    /** ROI の前景のボクセル数を数えている間（1 件ごと）。 */
+    onScan?: (done: number, total: number) => void;
+    onProgress?: (done: number, total: number) => void;
+    yieldToUi: () => Promise<void>;
+    isCancelled?: () => boolean;
+  },
+): Promise<LabelComposite | null> {
+  // 前景の数え上げは ROI の数 × 全ボクセルで、82 件・3500 万ボクセルだと数秒かかる。1 件ごとに画面へ制御を返す。
+  const counts: number[] = [];
+  if (sources.length <= MAX_LABELS) {
+    hooks.onScan?.(0, sources.length);
+    for (let i = 0; i < sources.length; i++) {
+      const cached = foregroundCache.has(sources[i].lv);
+      counts.push(foregroundCount(sources[i].lv));
+      hooks.onScan?.(i + 1, sources.length);
+      if (!cached) {
+        await hooks.yieldToUi();
+        if (hooks.isCancelled?.()) return null;
+      }
+    }
+  }
+  const p = prepareCompose(grid, sources, counts);
+  if (!p.ok) return p.result;
+  const total = p.order.length;
+  hooks.onProgress?.(0, total);
+  for (let pos = 0; pos < total; pos++) {
+    p.writeOne(p.order[pos], pos);
+    hooks.onProgress?.(pos + 1, total);
+    await hooks.yieldToUi();
+    if (hooks.isCancelled?.()) return null;
+  }
+  return p.result;
+}
+
+function prepareCompose(
+  grid: VolumeGeom,
+  sources: LabelSource[],
+  counts: number[],
+): { ok: false; result: LabelComposite } | { ok: true; result: LabelComposite; order: number[]; writeOne: (si: number, pos: number) => void } {
+  if (sources.length > MAX_LABELS) return { ok: false, result: { ok: false, reason: "too-many", count: sources.length } };
   const [nx, ny, nz] = grid.dims;
   const data = new Uint8Array(nx * ny * nz);
-  const counts = sources.map((s) => countForeground(s.lv));
   // 書く順: ボクセル数の多い物から（少ない物が後から上書きして勝つ）。同数は渡した順。
   const order = sources.map((_, i) => i).sort((a, b) => counts[b] - counts[a] || a - b);
   const rank = new Array<number>(sources.length + 1).fill(0);
-  order.forEach((si, pos) => {
+  const writeOne = (si: number, pos: number): void => {
     rank[si + 1] = pos + 1;
     const label = si + 1;
     const lv = sources[si].lv;
@@ -64,8 +128,8 @@ export function composeLabels(grid: VolumeGeom, sources: LabelSource[]): LabelCo
       return;
     }
     writeResampled(grid, data, lv, label);
-  });
-  return { ok: true, data, dims: [nx, ny, nz], ids: sources.map((s) => s.id), rank };
+  };
+  return { ok: true, result: { ok: true, data, dims: [nx, ny, nz], ids: sources.map((s) => s.id), rank }, order, writeOne };
 }
 
 /** 格子の違う ROI を、表示の格子へ最近傍で写す（前景の外接箱が掛かる範囲だけ走査する）。 */

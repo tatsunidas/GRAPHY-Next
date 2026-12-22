@@ -3,7 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 import { describe, expect, it } from "vitest";
-import { composeLabels, downsampleLabels, MAX_LABELS, sameGrid } from "./labelComposite";
+import { composeLabels, composeLabelsAsync, downsampleLabels, MAX_LABELS, sameGrid } from "./labelComposite";
 import { voxelToWorld, type LabelVolume, type VolumeGeom } from "./labelVolume";
 
 type V3 = [number, number, number];
@@ -148,5 +148,48 @@ describe("downsampleLabels", () => {
     const rank = [0, 1, 2];
     expect(Array.from(downsampleLabels(new Uint8Array([1, 2]), [2, 1, 1], [1, 1, 1], rank))).toEqual([2]);
     expect(Array.from(downsampleLabels(new Uint8Array([2, 1]), [2, 1, 1], [1, 1, 1], rank))).toEqual([2]);
+  });
+});
+
+describe("composeLabelsAsync", () => {
+  const inline = { yieldToUi: () => Promise.resolve() };
+  it("同期版と同じバイト列・同じ rank を返す（同じ格子・回転格子・重なりを含む）", async () => {
+    const rot = rotatedGeom([70, 70, 50], [0.7, 0.7, 0.7], [-22, -26, -17], 20);
+    const sources = [
+      { id: "big", lv: lvFrom(axis, (w) => Math.hypot(w[0], w[1], w[2]) < 12) },
+      { id: "small", lv: lvFrom(axis, (w) => Math.hypot(w[0], w[1], w[2]) < 5) },
+      { id: "rot", lv: lvFrom(rot, (w) => w[0] > 3 && Math.hypot(w[0], w[1], w[2]) < 14) },
+    ];
+    const a = composeLabels(axis, sources);
+    const b = await composeLabelsAsync(axis, sources, inline);
+    if (!a.ok || !b || !b.ok) throw new Error("compose failed");
+    expect(Buffer.from(b.data).equals(Buffer.from(a.data))).toBe(true);
+    expect(b.rank).toEqual(a.rank);
+    expect(b.ids).toEqual(a.ids);
+  });
+
+  it("進捗は 0..N で単調に増え、1 件ごとに画面へ制御を返す", async () => {
+    const sources = ["a", "b", "c", "d"].map((id, i) => ({ id, lv: lvFrom(axis, (w) => w[0] > -10 + i * 4) }));
+    const seen: Array<[number, number]> = [];
+    const scanned: Array<[number, number]> = [];
+    let turns = 0;
+    await composeLabelsAsync(axis, sources, { onScan: (d, t) => scanned.push([d, t]), onProgress: (d, t) => seen.push([d, t]), yieldToUi: async () => { turns++; } });
+    expect(scanned).toEqual([[0, 4], [1, 4], [2, 4], [3, 4], [4, 4]]); // 前景の数え上げ
+    expect(seen).toEqual([[0, 4], [1, 4], [2, 4], [3, 4], [4, 4]]);
+    expect(turns).toBe(8); // 数え上げ 4 回 + 書き込み 4 回、それぞれ画面へ制御を返す
+  });
+
+  it("打ち切りを頼まれたら、そこで止めて null を返す（以降の ROI は書かない）", async () => {
+    const sources = ["a", "b", "c"].map((id) => ({ id, lv: lvFrom(axis, (w) => w[0] > 0) }));
+    let done = 0;
+    const r = await composeLabelsAsync(axis, sources, { onProgress: (d) => { done = d; }, yieldToUi: () => Promise.resolve(), isCancelled: () => done >= 1 });
+    expect(r).toBeNull();
+    expect(done).toBe(1);
+  });
+
+  it("255 件を超えると、同期版と同じ失敗を返す", async () => {
+    const lv = lvFrom(axis, () => false);
+    const r = await composeLabelsAsync(axis, Array.from({ length: MAX_LABELS + 1 }, (_, i) => ({ id: `r${i}`, lv })), inline);
+    expect(r).toEqual({ ok: false, reason: "too-many", count: MAX_LABELS + 1 });
   });
 });
