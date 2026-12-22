@@ -5,7 +5,7 @@
 // プラグインの線の束の描き方: MIP・MinIP は重ね描き（layer 1）、スラブは厚みの外を 2 枚の面で切る、それ以外は従来の同じレンダラ。
 import vtkRenderer from "@kitware/vtk.js/Rendering/Core/Renderer";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { addPluginLinesObject, attachSceneRenderer, readLinesProjectionState, removeObject, resetScene, setLinesProjection, slabClipPlanes } from "./scene3d";
+import { addPluginLinesObject, attachSceneRenderer, readLinesProjectionState, removeObject, resetScene, setClipContext, setLinesProjection, setObjectDisplayMode, setOrthoSlice, setPluginClipPlanes, slabClipPlanes, updateClip } from "./scene3d";
 import { clearSceneObjects } from "./scene3dStore";
 import { clearUndo, undo } from "./undoStore";
 
@@ -95,5 +95,54 @@ describe("線の束の描き方", () => {
     const n = f.renders.n;
     setLinesProjection({ kind: "overlay" });
     expect(f.renders.n).toBe(n);
+  });
+});
+
+describe("線の束のクリップへの追従（物体の「浮き立たせ」「埋め込み」）", () => {
+  const geom = { dims: [10, 10, 10] as [number, number, number], spacing: [1, 1, 1] as [number, number, number], origin: [0, 0, 0] as [number, number, number], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
+  const crop = () => { setClipContext(geom); updateClip([2, 7, 0, 9, 0, 9]); };
+
+  it("既定の浮き立たせは、クリップ箱が狭まっても線を切らない（切る面 0）", () => {
+    setup(); add(); crop();
+    expect(readLinesProjectionState()).toMatchObject({ displayModes: ["float"], clipPlanes: [0] });
+  });
+  it("埋め込みにするとクリップ箱の 6 枚で切り、浮き立たせに戻すと外れ、Undo で戻る", () => {
+    setup(); const id = add(); crop();
+    setObjectDisplayMode(id, "embedded");
+    expect(readLinesProjectionState()).toMatchObject({ displayModes: ["embedded"], clipPlanes: [6] });
+    setObjectDisplayMode(id, "float");
+    expect(readLinesProjectionState().clipPlanes).toEqual([0]);
+    undo();
+    expect(readLinesProjectionState()).toMatchObject({ displayModes: ["embedded"], clipPlanes: [6] });
+  });
+  it("埋め込みでも、クリップが効いていなければ（全域）切る面は付かない", () => {
+    setup(); const id = add(); setClipContext(geom); updateClip([0, 9, 0, 9, 0, 9]);
+    setObjectDisplayMode(id, "embedded");
+    expect(readLinesProjectionState().clipPlanes).toEqual([0]);
+  });
+  it("クリップ箱が変わると付け直し、解除すると外れる。プラグインのクリップ面も加わる", () => {
+    setup(); const id = add(); setObjectDisplayMode(id, "embedded"); setClipContext(geom);
+    updateClip([2, 7, 0, 9, 0, 9]);
+    expect(readLinesProjectionState().clipPlanes).toEqual([6]);
+    setPluginClipPlanes([{ origin: [5, 5, 5], normal: [1, 0, 0] }]);
+    expect(readLinesProjectionState().clipPlanes).toEqual([7]);
+    updateClip([0, 9, 0, 9, 0, 9]);
+    expect(readLinesProjectionState().clipPlanes).toEqual([7]); // 箱は全域でも、プラグインの面が効いていれば切る（箱の 6 枚は全域の縁。ROI・メッシュの埋め込みと同じ）
+    setPluginClipPlanes([]);
+    expect(readLinesProjectionState().clipPlanes).toEqual([0]);
+  });
+  it("Ortho 中は埋め込みでも切らない", () => {
+    setup(); const id = add(); crop(); setObjectDisplayMode(id, "embedded");
+    setOrthoSlice(true, [1, 1, 1]);
+    expect(readLinesProjectionState().clipPlanes).toEqual([0]);
+    setOrthoSlice(false, null);
+    expect(readLinesProjectionState().clipPlanes).toEqual([6]);
+  });
+  it("スラブ中の埋め込みは、スラブの 2 枚＋クリップ箱の 6 枚", () => {
+    setup(); const id = add(); crop(); setObjectDisplayMode(id, "embedded");
+    setLinesProjection({ kind: "slab", thicknessMm: 10 });
+    expect(readLinesProjectionState().clipPlanes).toEqual([8]);
+    setLinesProjection({ kind: "depth" });
+    expect(readLinesProjectionState().clipPlanes).toEqual([6]);
   });
 });

@@ -158,16 +158,28 @@ export function slabClipPlanes(focal: readonly number[], dop: readonly number[],
   ];
 }
 
-function applyLinesClip(mapper: Any): void {
+/**
+ * 線の束の GPU クリップ面を付け直す。スラブ中はスラブの 2 枚。物体の表示が「埋め込み」で、クリップが効いていて、
+ * Ortho 中でなければ、ボリュームと同じクリップ箱・クリップ面（`computeClipPlanes`）でも切る。
+ * 線は閉じた面でない（ふたが要らない）ので、閉じた面の切断（`vtkClipClosedSurface`）ではなく GPU の面で切る。
+ * Ortho 中の埋め込みは薄いスラブになり、線がほぼ消えるので切らない。
+ */
+function applyLinesClip(id: string): void {
+  const mapper: Any = dataById.get(id)?.ma?.mapper;
+  if (!mapper) return;
   try {
     mapper.removeAllClippingPlanes?.();
-    if (linesProjection.kind !== "slab" || !renderer) return;
-    const cam: Any = renderer.getActiveCamera();
-    for (const pl of slabClipPlanes(cam.getFocalPoint(), cam.getDirectionOfProjection(), linesProjection.thicknessMm)) {
-      const p: Any = vtkPlane.newInstance();
-      p.setOrigin(pl.origin);
-      p.setNormal(pl.normal);
-      mapper.addClippingPlane(p);
+    if (linesProjection.kind === "slab" && renderer) {
+      const cam: Any = renderer.getActiveCamera();
+      for (const pl of slabClipPlanes(cam.getFocalPoint(), cam.getDirectionOfProjection(), linesProjection.thicknessMm)) {
+        const p: Any = vtkPlane.newInstance();
+        p.setOrigin(pl.origin);
+        p.setNormal(pl.normal);
+        mapper.addClippingPlane(p);
+      }
+    }
+    if (getSceneObject(id)?.displayMode === "embedded" && !orthoActive && embeddedClipEngaged()) {
+      for (const p of computeClipPlanes()) mapper.addClippingPlane(p);
     }
   } catch {
     /* ignore */
@@ -186,7 +198,7 @@ function placeLinesActors(): void {
     } catch {
       /* ignore */
     }
-    applyLinesClip(d.ma.mapper);
+    applyLinesClip(id);
   }
 }
 
@@ -206,7 +218,7 @@ export function setLinesProjection(next: LinesProjection): void {
   if (next.kind === "slab") {
     // スラブ面はカメラに固定なので、回転・移動のたびに切る面を付け直す。
     overlayCamSub = renderer.getActiveCamera().onModified?.(() => {
-      for (const [id, d] of dataById) if (getSceneObject(id)?.kind === "lines" && d.ma) applyLinesClip(d.ma.mapper);
+      for (const [id, d] of dataById) if (getSceneObject(id)?.kind === "lines" && d.ma) applyLinesClip(id);
     }) ?? null;
   }
   if (next.kind === "depth") dropOverlayRenderer();
@@ -214,10 +226,11 @@ export function setLinesProjection(next: LinesProjection): void {
 }
 
 /** dev・検査用: 線の束の描き方と、線のアクターがどのレンダラにあるか。 */
-export function readLinesProjectionState(): { projection: LinesProjection; overlayLayer: boolean; actorsInOverlay: number; actorsInBase: number; clipPlanes: number[]; pointsInSlab: number | null; pointsTotal: number } {
+export function readLinesProjectionState(): { projection: LinesProjection; overlayLayer: boolean; actorsInOverlay: number; actorsInBase: number; clipPlanes: number[]; displayModes: string[]; pointsInSlab: number | null; pointsTotal: number } {
   let inOverlay = 0;
   let inBase = 0;
   const clipPlanes: number[] = [];
+  const displayModes: string[] = [];
   let pointsTotal = 0;
   let pointsInSlab: number | null = null;
   const cam: Any = renderer?.getActiveCamera?.();
@@ -241,8 +254,9 @@ export function readLinesProjectionState(): { projection: LinesProjection; overl
     if (overlayRenderer?.getActors?.().includes(d.ma.actor)) inOverlay++;
     else if (renderer?.getActors?.().includes(d.ma.actor)) inBase++;
     clipPlanes.push(d.ma.mapper.getClippingPlanes?.().length ?? 0);
+    displayModes.push(getSceneObject(id)?.displayMode ?? "float");
   }
-  return { projection: linesProjection, overlayLayer: !!overlayRenderer, actorsInOverlay: inOverlay, actorsInBase: inBase, clipPlanes, pointsInSlab, pointsTotal };
+  return { projection: linesProjection, overlayLayer: !!overlayRenderer, actorsInOverlay: inOverlay, actorsInBase: inBase, clipPlanes, displayModes, pointsInSlab, pointsTotal };
 }
 const dataById = new Map<string, SceneData>();
 let colorSeq = 0;
@@ -484,6 +498,11 @@ function applyObjectClip(id: string): void {
   const mapper = d?.ma?.mapper;
   if (!mapper || !d?.polydata) return;
   cancelClipRecompute(id);
+  // 線の束は閉じた面でないので、面の切断（ふた付き）ではなく GPU のクリップ面で切る。
+  if (obj?.kind === "lines") {
+    applyLinesClip(id);
+    return;
+  }
 
   if (!(obj?.displayMode === "embedded" && embeddedClipEngaged())) {
     try {
@@ -556,7 +575,7 @@ function attachObjectInternal(id: string, obj: SceneObject, data: SceneData): vo
   if (renderer && data.ma) {
     try {
       (obj.kind === "lines" ? linesTargetRenderer() : renderer).addActor(data.ma.actor);
-      if (obj.kind === "lines") applyLinesClip(data.ma.mapper);
+      if (obj.kind === "lines") applyLinesClip(id);
     } catch {
       /* ignore */
     }
@@ -1027,8 +1046,6 @@ export function setObjectDisplayMode(id: string, mode: "float" | "embedded"): vo
   if (old === mode) return;
   // プラグインの頂点ごとの値は、クリップの切り口の頂点には無い。埋め込みにはしない（値を推測で埋めない）。
   if (mode === "embedded" && getSceneObject(id)?.surfaceValues?.source === "plugin") return;
-  // 線の束は閉じた面でない（切り口を作れない）。埋め込みにはしない。
-  if (mode === "embedded" && getSceneObject(id)?.kind === "lines") return;
   applyDisplayModeInternal(id, mode);
   record({
     label: `Display: ${mode}`,

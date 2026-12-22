@@ -517,7 +517,6 @@ export function SceneObjectPanel({
       {/* 選択オブジェクトのアクション/計測 */}
       {selected && (
         <div style={detailBox}>
-          {selected.kind !== "lines" && (<>
           <div style={modeRow}>
             <span style={modeLabel}>{t("scene3d.displayMode")}</span>
             {(["float", "embedded"] as SceneDisplayMode[]).map((m) => {
@@ -528,7 +527,7 @@ export function SceneObjectPanel({
                 data-testid={`scene3d-displaymode-${m}`}
                 disabled={locked}
                 style={{ ...(selected.displayMode === m ? modeBtnActive : modeBtn), ...(locked ? { opacity: 0.5, cursor: "not-allowed" } : {}) }}
-                title={locked ? t("scene3d.values.plugin.noEmbed") : t(`scene3d.displayMode.${m}.hint`)}
+                title={locked ? t("scene3d.values.plugin.noEmbed") : t(selected.kind === "lines" ? `scene3d.displayMode.${m}.hint.lines` : `scene3d.displayMode.${m}.hint`)}
                 onClick={() => setObjectDisplayMode(selected.id, m)}
               >
                 {t(`scene3d.displayMode.${m}`)}
@@ -536,6 +535,7 @@ export function SceneObjectPanel({
               );
             })}
           </div>
+          {selected.kind !== "lines" && (
           <div style={modeRow}>
             <span style={modeLabel}>{t("scene3d.representation")}</span>
             {(["surface", "wireframe", "points"] as SceneRepresentation[]).map((r) => (
@@ -550,7 +550,7 @@ export function SceneObjectPanel({
               </button>
             ))}
           </div>
-          </>)}
+          )}
           <SurfaceValuesControls obj={selected} />
           {selected.kind === "roi" && (
             <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, margin: "4px 0" }} title={t("scene3d.smoothHint")}>

@@ -153,7 +153,7 @@ describe("SceneObjectPanel の描き方（煙テスト）", () => {
     await click(btn);
     expect(host.textContent).not.toContain("開けません"); // 次に開けたら、前の理由は消える
   });
-  it("線の束を選ぶと、本数・点数・出自・色の説明・注記が出る。表示モード・描き方・STL・値の色分けは出ず、色の欄は無効", async () => {
+  it("線の束を選ぶと、本数・点数・出自・色の説明・注記が出る。描き方・STL・値の色分けは出ず（表示モード＝浮き立たせ／埋め込みは出る）、色の欄は無効", async () => {
     const id = addPluginLinesObject({
       points: new Float32Array([0, 0, 0, 1, 0, 0, 2, 0, 0, 5, 5, 5, 5, 5, 9]),
       offsets: new Uint32Array([0, 3, 5]),
@@ -168,9 +168,16 @@ describe("SceneObjectPanel の描き方（煙テスト）", () => {
     expect(row.textContent).toBe("線線維束（全脳）"); // 種類の札＋名前
     expect(row.parentElement!.querySelector<HTMLInputElement>('input[type="color"]')!.disabled).toBe(true);
     await click(row);
-    expect(q("scene3d-displaymode-embedded")).toBeNull();
     expect(q("scene3d-repr-wireframe")).toBeNull();
     expect(q("scene3d-values")).toBeNull();
+    // 表示モード: 既定は浮き立たせ。埋め込みを押すと store が変わり、ヒントは線用の文。浮き立たせで戻る。
+    expect(q("scene3d-displaymode-float")!.getAttribute("title")).toContain("線の束");
+    expect(getSceneObject(id)!.displayMode).toBe("float");
+    await click(q("scene3d-displaymode-embedded")!);
+    expect(getSceneObject(id)!.displayMode).toBe("embedded");
+    expect(q("scene3d-displaymode-embedded")!.getAttribute("title")).toContain("線も一緒に切る");
+    await click(q("scene3d-displaymode-float")!);
+    expect(getSceneObject(id)!.displayMode).toBe("float");
     expect(host.textContent).not.toContain("STL を書き出し");
     expect(host.textContent).not.toContain("中心線解析");
     expect(host.textContent).toContain("線の本数2");
