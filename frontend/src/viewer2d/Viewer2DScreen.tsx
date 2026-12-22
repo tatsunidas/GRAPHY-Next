@@ -3100,7 +3100,7 @@ function TileGrid({
                 c: dims?.c ?? 0,
                 t: dims?.t ?? 0,
               };
-            }),
+            }, (tile) => fetchSeriesLayout(tile.study.studyInstanceUid, tile.series.seriesInstanceUid).then((l) => ({ nC: l.nC, nT: l.nT }))),
       // 一時シリーズ: 参照タイルの幾何でプラグインの値を 1 枚のタイル（マップ = C）として開く。出所は host が入れる。
       openTransientSeries: async (spec, producer) => {
         const refId = spec.referenceTileId ?? pluginTargets()[0] ?? tilesRef.current.find((tl) => !tl.transient)?.id;
