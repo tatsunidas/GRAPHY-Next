@@ -89,6 +89,8 @@ export interface Viewer3dTileInfo {
   c: number;
   t: number;
 }
+/** シリーズのチャンネル数・時相数（`fetchSeriesLayout` の nC・nT）。 */
+export interface Viewer3dSeriesDims { nC: number; nT: number }
 export type Viewer3dTileResolver = (seriesUid: string) => Viewer3dTileInfo | undefined;
 
 const MODES = ["VR", "MIP", "MINIP"];
@@ -100,13 +102,21 @@ type Validated =
   | { ok: false; error: string };
 
 /** 起動の前に弾けるものを弾く（窓は開かない・何も書かない）。純関数。 */
-export function validateViewer3dSpec(spec: PluginViewer3dSpec, resolve: Viewer3dTileResolver): Validated {
+export function validateViewer3dSpec(spec: PluginViewer3dSpec, resolve: Viewer3dTileResolver, dims?: Viewer3dSeriesDims): Validated {
   const src = spec?.source;
   if (!src || typeof src.seriesUid !== "string" || !src.seriesUid) return { ok: false, error: "source.seriesUid が必要です" };
   const tile = resolve(src.seriesUid);
   if (!tile) return { ok: false, error: "指定のシリーズは開いているタイルにありません" };
   if (src.studyUid && src.studyUid !== tile.study.studyInstanceUid) {
     return { ok: false, error: "source.studyUid が開いているタイルのスタディと一致しません" };
+  }
+  // c・t は 0 始まりの整数。範囲外を 3D の窓が黙って切り詰めると、別の b 値・方向を見せてしまうので、開く前に断る。
+  for (const k of ["c", "t"] as const) {
+    const v = src[k];
+    if (v === undefined) continue;
+    if (!Number.isInteger(v) || v < 0) return { ok: false, error: `source.${k} は 0 以上の整数です` };
+    const n = k === "c" ? dims?.nC : dims?.nT;
+    if (n !== undefined && v >= n) return { ok: false, error: `source.${k} が範囲外です（このシリーズの${k === "c" ? "チャンネル" : "時相"}は 0〜${Math.max(0, n - 1)}）` };
   }
   if (tile.transient) return { ok: false, error: "一時シリーズ（保管庫に無い画像）は 3D で開けません" };
   if (tile.concat) return { ok: false, error: "連結したタイルは、この API では 3D で開けません" };
@@ -205,8 +215,13 @@ export async function openViewer3dFromPlugin(
   spec: PluginViewer3dSpec,
   producer: PluginViewer3dProducer,
   resolve: Viewer3dTileResolver,
+  /** シリーズの c・t の数を返す。省略か取れないとき（undefined）は、範囲の検査だけを行わない（整数の検査は行う）。 */
+  dimsOf?: (tile: Viewer3dTileInfo) => Promise<Viewer3dSeriesDims | undefined>,
 ): Promise<PluginViewer3dResult> {
-  const v = validateViewer3dSpec(spec, resolve);
+  const first = validateViewer3dSpec(spec, resolve);
+  if (!first.ok) return { ok: false, error: first.error };
+  const dims = dimsOf && (spec.source.c !== undefined || spec.source.t !== undefined) ? await dimsOf(first.tile).catch(() => undefined) : undefined;
+  const v = dims ? validateViewer3dSpec(spec, resolve, dims) : first;
   if (!v.ok) return { ok: false, error: v.error };
   const ctx = buildViewer3dContext(v.tile, spec, producer, nextViewer3dSeq());
   // 書いて開いている窓へ知らせる。窓が無ければ誰も受けず、openViewer が新しく開く（開いた窓が ctx の pluginView を適用する）。

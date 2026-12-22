@@ -5,6 +5,7 @@
 import { showSurfaceValuesFromPlugin } from "../plugins/pluginSurfaceValuesApi";
 import { showLinesFromPlugin } from "../plugins/pluginLinesApi";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useI18n } from "../i18n/i18n";
 import { type ViewerActions } from "./Viewer2DToolbar";
 import { spansPatients } from "./tileScope";
@@ -302,6 +303,8 @@ export function Viewer2DMenuBar({
   const pluginGroups = groupViewerPluginItems(pluginItems, analysisPluginItems);
   const windowItems = useWindowMenu(t);
   const [open, setOpen] = useState<string | null>(null);
+  /** 開いているメニューの左下（画面座標）。ドロップダウンは body へ出す（下記）。 */
+  const [anchor, setAnchor] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   useEffect(() => {
     const close = () => setOpen(null);
     window.addEventListener("click", close);
@@ -645,17 +648,24 @@ export function Viewer2DMenuBar({
         <div key={m.id} style={{ position: "relative" }}>
           <button
             data-testid={`viewer2d-menu-${m.id}`}
-            onClick={(e) => { e.stopPropagation(); setOpen(open === m.id ? null : m.id); }}
+            onClick={(e) => {
+              e.stopPropagation();
+              const r = e.currentTarget.getBoundingClientRect();
+              setAnchor({ left: r.left, top: r.bottom });
+              setOpen(open === m.id ? null : m.id);
+            }}
             style={{ ...menuBtn, background: open === m.id ? "#e6effa" : "transparent" }}
           >
             {m.label}
           </button>
-          {open === m.id && (
-            <div style={dropdown} onClick={(e) => e.stopPropagation()}>
+          {/* body へ出す: 画面の根の要素（position: fixed）が重なり順の文脈を作るので、中に置くと、body に置いたプラグインの窓（z-index 8000）の下に隠れる。 */}
+          {open === m.id && createPortal(
+            <div data-testid="viewer2d-dropdown" style={{ ...dropdown, position: "fixed", left: anchor.left, top: anchor.top }} onClick={(e) => e.stopPropagation()}>
               {m.items.map((it) => (
                 <MenuRow key={it.label} it={it} onClose={() => setOpen(null)} />
               ))}
-            </div>
+            </div>,
+            document.body,
           )}
         </div>
       ))}
@@ -735,7 +745,7 @@ const menuBtn: React.CSSProperties = { border: "none", borderRadius: 5, padding:
 const FLYOUT_MIN_WIDTH = 200;
 const dropdown: React.CSSProperties = {
   position: "absolute", top: "100%", left: 0, minWidth: FLYOUT_MIN_WIDTH, background: "#fff",
-  border: "1px solid #dfe3e8", borderRadius: 6, boxShadow: "0 6px 20px rgba(0,0,0,0.15)", padding: 4, zIndex: 50,
+  border: "1px solid #dfe3e8", borderRadius: 6, boxShadow: "0 6px 20px rgba(0,0,0,0.15)", padding: 4, zIndex: 8100, // プラグインの窓（8000）より上。窓が重なっても項目を押せる
 };
 const item: React.CSSProperties = {
   display: "block", width: "100%", textAlign: "left", border: "none", background: "transparent",

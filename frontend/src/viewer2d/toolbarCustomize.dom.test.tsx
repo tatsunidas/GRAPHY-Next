@@ -106,7 +106,10 @@ describe("2D ビューアのツールバー", () => {
     let menus = "";
     for (const head of [...host.querySelectorAll<HTMLElement>('[data-testid^="viewer2d-menu-"]')]) {
       click(head);
-      menus += head.parentElement!.textContent;
+      // ドロップダウンは body に出す（プラグインの窓の下に隠れないため）。
+      const dd = document.querySelector('[data-testid="viewer2d-dropdown"]');
+      expect(dd, head.textContent ?? "").not.toBeNull();
+      menus += dd!.textContent;
     }
     expect(labels.filter((l) => !menus.includes(l))).toEqual([]);
   });
