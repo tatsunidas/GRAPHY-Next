@@ -15,6 +15,7 @@ import { RemoteAePanel } from "./RemoteAePanel";
 // 同じ画面に載る別機能のパネル（TLS・受信時の匿名化）は、このテストの対象外。
 vi.mock("./DicomTlsSection", () => ({ DicomTlsSection: () => null }));
 vi.mock("./ReceiveAnonymizePanel", () => ({ ReceiveAnonymizePanel: () => null }));
+vi.mock("./AutoSendSection", () => ({ AutoSendSection: () => null }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -21,11 +21,12 @@ export interface RoiScope {
 }
 
 /** scope → 表示文字列。保存は 0 始まりだが、ビューアのスライス番号に合わせて表示は 1 始まり。 */
-export function formatScope(s: RoiScope | undefined): string {
+export function formatScope(s: RoiScope | undefined, phase?: { index: number; total: number }): string {
   if (!s) return "";
   const z = s.z === "all" ? "Z:all" : `z${(s.z ?? 0) + 1}`;
   const c = s.c === "all" ? "C:all" : `c${(s.c ?? 0) + 1}`;
-  const tt = s.t === "all" ? "T:all" : `t${(s.t ?? 0) + 1}`;
+  // 時間連結の時相は、元のシリーズの中の t ではなく、連結の中の番号で出す（タイルの T と同じ）。
+  const tt = s.t === "all" ? "T:all" : phase ? `T${phase.index + 1}/${phase.total}` : `t${(s.t ?? 0) + 1}`;
   return `${z} ${c} ${tt}`;
 }
 
@@ -62,7 +63,10 @@ const listeners = new Set<() => void>();
 /**
  * セグメンテーション編集の**アクティブ対象**（D2: モードレス化の核）。
  * Brush/Eraser/3D Wand はこの (segmentationId, segmentIndex) に対して塗る。
- * null = 未選択（塗りツール起動時に自動で新規マスク作成→ここへ設定）。
+ * null = 未選択（塗り始めるときに新規マスクを作ってここへ設定）。
+ *
+ * 利用者が編集モードを切った状態（{@link setEditOff}）の間は null を返す。内部の対象は覚えておくが、
+ * 読み手からは「どれも編集対象でない」に見える。
  */
 export interface SegEditTarget {
   segmentationId: string | null;
@@ -70,8 +74,24 @@ export interface SegEditTarget {
 }
 let editTarget: SegEditTarget = { segmentationId: null, segmentIndex: 1 };
 
+let editOff = false;
+let offTarget: SegEditTarget = { segmentationId: null, segmentIndex: 1 };
+
 export function getSegEditTarget(): SegEditTarget {
-  return editTarget;
+  if (!editOff) return editTarget;
+  if (offTarget.segmentIndex !== editTarget.segmentIndex) offTarget = { segmentationId: null, segmentIndex: editTarget.segmentIndex };
+  return offTarget;
+}
+
+export function isEditOff(): boolean {
+  return editOff;
+}
+
+/** 編集モードを切る（どの塗り ROI も編集対象にしない）／戻す。 */
+export function setEditOff(off: boolean): void {
+  if (editOff === off) return;
+  editOff = off;
+  notify();
 }
 
 /** アクティブマスクを設定（null で解除）。segmentIndex は据え置き。 */

@@ -22,7 +22,9 @@ import { collectLocalRois, requestRemoteRois, requestRemoteMaskFrames } from "..
 import { withTempMask } from "../viewer/roiBooleanOps";
 import { announceKey, dedupeAnnounce, type AnnounceEntry } from "../viewer/maskBridgeCore";
 import { filterRtRois, filterSegSegments } from "../viewer/serverRoiFilter";
-import { fetchInstances, fetchSeries, readDicomSeg, readDicomRtStruct } from "../api";
+import { ProgressBar } from "../viewer/ProgressBar";
+import { uiTurn } from "./uiTurn";
+import { fetchInstances, fetchSeries, readDicomSegMerged, readDicomRtStruct } from "../api";
 import {
   addMeshObject,
   addRoiObject,
@@ -37,11 +39,8 @@ import {
   setRoiSmooth,
   setObjectOpacity,
   setObjectVisible,
-  startEndoscopy,
-  stopEndoscopy,
 } from "./scene3d";
-import { EndoscopyControls } from "./EndoscopyControls";
-import type { EndoController } from "../viewer/endoscopy";
+import { SurfaceValuesControls } from "./SurfaceValuesControls";
 import { removeMeasurement3D } from "./scene3d";
 import { useMeasurements } from "./measureStore";
 import { undo, redo, useUndoState } from "./undoStore";
@@ -89,28 +88,42 @@ export function SceneObjectPanel({
   geom,
   sopToK,
   onStartCut,
+  onCreateSurface,
+  onCutByRoi,
+  cutByRoiState,
   onAnalyzeCenterline,
   onRepairMesh,
+  onMeshQuality,
   measureMode,
   onToggleMeasure,
-  endoPathMode,
-  onToggleEndoPath,
+  onOpenVirtualEndo,
   studyUid,
   seriesUid,
   ctxC,
   ctxT,
   isDemo,
+  pointSection,
 }: {
+  /** 目印（2D の点の ROI）の欄。 */
+  pointSection?: React.ReactNode;
   geom: VolumeGeom | null;
   /** 体積のスライス順の SOP → k。2D の ROI を、描かれている画像と同じスライスに載せる。 */
   sopToK?: ReadonlyMap<string, number>;
   onStartCut?: (id: string) => void;
+  /** しきい値で面を作るダイアログを開く。 */
+  onCreateSurface?: () => void;
+  /** ROI の内側／外側でボリュームを切る。消えたボクセル数（0 なら何も変わらず）。失敗は null。 */
+  onCutByRoi?: (id: string, mode: "inside" | "outside") => Promise<number | null>;
+  /** usable: 表示がボリュームを切れるモードか。busy: 切り取りの実行中。 */
+  cutByRoiState?: { usable: boolean; busy: boolean };
   onAnalyzeCenterline?: (id: string, name: string) => void;
   onRepairMesh?: (id: string, name: string) => void;
+  /** 面の品質（間引き・平滑化）の窓を開く。 */
+  onMeshQuality?: (id: string) => void;
   measureMode?: boolean;
   onToggleMeasure?: () => void;
-  endoPathMode?: boolean;
-  onToggleEndoPath?: () => void;
+  /** 中心線を、Virtual endoscopy ウィンドウへ経路として渡して開く。結果の語を返す。 */
+  onOpenVirtualEndo?: (id: string, name: string) => Promise<"ok" | "no-series" | "no-path" | "failed">;
   /** 他ウィンドウ（2D Viewer 等）のマスクをウィンドウ間同期で取り込むためのスコープ。
    * `fw/mask-driven-pipelines-gap-analysis.md` 課題#1。 */
   studyUid?: string;
@@ -128,15 +141,10 @@ export function SceneObjectPanel({
   const fileRef = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<string>("");
   const [busy, setBusy] = useState(false);
-  const [endoCtrl, setEndoCtrl] = useState<EndoController | null>(null);
+  /** サーバからの取り込みの進み。reading=SEG/RTSTRUCT を読み込み中（総数は不明）、building=ROI を 1 件ずつ作成中。 */
+  const [fetchProgress, setFetchProgress] = useState<{ phase: "reading" | "building"; done: number; total: number } | null>(null);
+  const [cutMsg, setCutMsg] = useState("");
   const undoState = useUndoState();
-
-  // アンマウント時に内視鏡を確実に終了。
-  useEffect(() => {
-    return () => {
-      stopEndoscopy();
-    };
-  }, []);
 
   // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y の Undo/Redo（入力欄フォーカス時は無視）。
   useEffect(() => {
@@ -266,39 +274,65 @@ export function SceneObjectPanel({
     if (!studyUid || !seriesUid || !geom) return;
     void withBusy(async () => {
       let added = 0;
+      let segFailed = 0;
       const source: SceneObjectSource = { origin: "server", seriesUid };
-      const [seriesList, instances] = await Promise.all([
-        fetchSeries(studyUid).catch(() => []),
-        fetchInstances(studyUid, seriesUid).catch(() => []),
-      ]);
-      const sops = new Set(instances.map((i) => i.sopInstanceUid));
+      setFetchProgress({ phase: "reading", done: 0, total: 0 });
+      try {
+        const [seriesList, instances] = await Promise.all([
+          fetchSeries(studyUid).catch(() => []),
+          fetchInstances(studyUid, seriesUid).catch(() => []),
+        ]);
+        const sops = new Set(instances.map((i) => i.sopInstanceUid));
 
-      const segSeries = seriesList.filter((s) => (s.modality ?? "").toUpperCase() === "SEG");
-      for (const s of segSeries) {
-        const result = await readDicomSeg(studyUid, s.seriesInstanceUid).catch(() => null);
-        if (!result?.segments.length) continue;
-        for (const seg of filterSegSegments(result.segments, sops)) {
-          const lv = framesToLabelVolume(result, geom, seg.number, sopToK);
-          if (!lv) continue;
-          const id = addRoiObject(lv, { name: seg.label || seg.description || undefined, color: rgb01(seg.color), source });
-          if (id) added++;
+        // 先に全部読んで総数を決める（ROI の作成は重く、件数が多いと進みが分からなくなるため）。
+        // 1 件を「中身の作成」と「3D への追加（面の生成）」の 2 手に分け、手の間でも画面へ制御を返す（大きい ROI は 1 件で 1 秒近くかかる）。
+        type Job = () => (() => string | null) | null;
+        const jobs: Job[] = [];
+        const segSeries = seriesList.filter((s) => (s.modality ?? "").toUpperCase() === "SEG");
+        for (const s of segSeries) {
+          const result = await readDicomSegMerged(studyUid, s.seriesInstanceUid).catch(() => {
+            segFailed++; // 読めなかった SEG は、「SEG が無い」と区別して伝える
+            return null;
+          });
+          if (!result?.segments.length) continue;
+          for (const seg of filterSegSegments(result.segments, sops)) {
+            jobs.push(() => {
+              const lv = framesToLabelVolume(result, geom, seg.number, sopToK);
+              return lv ? () => addRoiObject(lv, { name: seg.label || seg.description || undefined, color: rgb01(seg.color), source }) : null;
+            });
+          }
         }
+        const rtSeries = seriesList.filter((s) => (s.modality ?? "").toUpperCase() === "RTSTRUCT");
+        for (const s of rtSeries) {
+          const rois = await readDicomRtStruct(studyUid, s.seriesInstanceUid).catch(() => []);
+          for (const roi of filterRtRois(rois, sops)) {
+            jobs.push(() => {
+              const lv = rtStructRoiToLabelVolume(roi, geom, 1, sopToK);
+              if (!lv) return null;
+              const color: [number, number, number] | null =
+                roi.color && roi.color.length >= 3 ? [roi.color[0], roi.color[1], roi.color[2]] : null;
+              return () => addRoiObject(lv, { name: roi.name, color: rgb01(color), source });
+            });
+          }
+        }
+
+        // 1 件作るごとに画面へ制御を返し、進みを描かせる。
+        setFetchProgress({ phase: "building", done: 0, total: jobs.length });
+        await uiTurn();
+        for (let i = 0; i < jobs.length; i++) {
+          const add = jobs[i]();
+          if (add) {
+            await uiTurn();
+            if (add()) added++;
+          }
+          setFetchProgress({ phase: "building", done: i + 1, total: jobs.length });
+          await uiTurn();
+        }
+      } finally {
+        setFetchProgress(null);
       }
 
-      const rtSeries = seriesList.filter((s) => (s.modality ?? "").toUpperCase() === "RTSTRUCT");
-      for (const s of rtSeries) {
-        const rois = await readDicomRtStruct(studyUid, s.seriesInstanceUid).catch(() => []);
-        for (const roi of filterRtRois(rois, sops)) {
-          const lv = rtStructRoiToLabelVolume(roi, geom, 1, sopToK);
-          if (!lv) continue;
-          const color: [number, number, number] | null =
-            roi.color && roi.color.length >= 3 ? [roi.color[0], roi.color[1], roi.color[2]] : null;
-          const id = addRoiObject(lv, { name: roi.name, color: rgb01(color), source });
-          if (id) added++;
-        }
-      }
-
-      setStatus(added > 0 ? t("scene3d.serverFetchDone", { count: String(added) }) : t("scene3d.serverFetchEmpty"));
+      setStatus(added > 0 ? t("scene3d.serverFetchDone", { count: String(added) }) : segFailed > 0 ? t("scene3d.serverFetchSegFailed", { count: String(segFailed) }) : t("scene3d.serverFetchEmpty"));
     });
   };
 
@@ -353,19 +387,12 @@ export function SceneObjectPanel({
     });
   };
 
-  const onFlyThrough = () => {
-    if (!selected || selected.kind !== "centerline") return;
-    const ctrl = startEndoscopy(selected.id);
-    if (!ctrl) {
-      setStatus(t("scene3d.error"));
-      return;
-    }
-    setEndoCtrl(ctrl);
-  };
-
-  const onExitEndo = () => {
-    stopEndoscopy();
-    setEndoCtrl(null);
+  const onOpenEndo = () => {
+    if (!selected || selected.kind !== "centerline" || !onOpenVirtualEndo) return;
+    setStatus("");
+    void onOpenVirtualEndo(selected.id, selected.name).then((r) => {
+      if (r !== "ok") setStatus(t(`scene3d.openVirtualEndo.${r}`));
+    });
   };
 
   const onExportStl = () => {
@@ -392,6 +419,7 @@ export function SceneObjectPanel({
             style={undoState.canUndo ? undoBtn : undoBtnDisabled}
             disabled={!undoState.canUndo}
             title={undoState.undoLabel ? `${t("undo.undo")}: ${undoState.undoLabel}` : t("undo.undo")}
+            data-testid="scene3d-undo"
             onClick={() => undo()}
           >
             ↶
@@ -465,6 +493,25 @@ export function SceneObjectPanel({
             {t("scene3d.fetchServerMasks")}
           </button>
         )}
+        {/* 進捗は押したボタンの直下に出す（パネルの下端だとスクロールで見えない）。 */}
+        {busy && fetchProgress ? (
+          <div ref={(el) => el?.scrollIntoView?.({ block: "nearest" })} style={hint} data-testid="scene3d-fetch-progress" data-done={fetchProgress.phase === "building" ? fetchProgress.done : ""} data-total={fetchProgress.phase === "building" ? fetchProgress.total : ""}>
+            <div>
+              {fetchProgress.phase === "reading"
+                ? t("scene3d.fetchProgress.reading")
+                : t("scene3d.fetchProgress.building", { n: String(fetchProgress.done), total: String(fetchProgress.total) })}
+            </div>
+            <ProgressBar
+              width={160}
+              {...(fetchProgress.phase === "building" ? { done: fetchProgress.done, total: fetchProgress.total } : {})}
+            />
+          </div>
+        ) : null}
+        {onCreateSurface && geom && (
+          <button style={btn} disabled={busy} onClick={onCreateSurface} data-testid="scene3d-threshold-surface">
+            {t("viewer3d.surface.open")}
+          </button>
+        )}
         {!isDemo && (
           <>
             <button style={btn} disabled={busy} onClick={() => fileRef.current?.click()}>
@@ -512,17 +559,23 @@ export function SceneObjectPanel({
         <div style={detailBox}>
           <div style={modeRow}>
             <span style={modeLabel}>{t("scene3d.displayMode")}</span>
-            {(["float", "embedded"] as SceneDisplayMode[]).map((m) => (
+            {(["float", "embedded"] as SceneDisplayMode[]).map((m) => {
+              const locked = m === "embedded" && selected.surfaceValues?.source === "plugin";
+              return (
               <button
                 key={m}
-                style={selected.displayMode === m ? modeBtnActive : modeBtn}
-                title={t(`scene3d.displayMode.${m}.hint`)}
+                data-testid={`scene3d-displaymode-${m}`}
+                disabled={locked}
+                style={{ ...(selected.displayMode === m ? modeBtnActive : modeBtn), ...(locked ? { opacity: 0.5, cursor: "not-allowed" } : {}) }}
+                title={locked ? t("scene3d.values.plugin.noEmbed") : t(selected.kind === "lines" ? `scene3d.displayMode.${m}.hint.lines` : `scene3d.displayMode.${m}.hint`)}
                 onClick={() => setObjectDisplayMode(selected.id, m)}
               >
                 {t(`scene3d.displayMode.${m}`)}
               </button>
-            ))}
+              );
+            })}
           </div>
+          {selected.kind !== "lines" && (
           <div style={modeRow}>
             <span style={modeLabel}>{t("scene3d.representation")}</span>
             {(["surface", "wireframe", "points"] as SceneRepresentation[]).map((r) => (
@@ -537,6 +590,8 @@ export function SceneObjectPanel({
               </button>
             ))}
           </div>
+          )}
+          <SurfaceValuesControls obj={selected} />
           {selected.kind === "roi" && (
             <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, margin: "4px 0" }} title={t("scene3d.smoothHint")}>
               <input
@@ -559,7 +614,7 @@ export function SceneObjectPanel({
                 {t("scene3d.meshToRoi")}
               </button>
             )}
-            {selected.kind !== "centerline" && (
+            {selected.kind !== "centerline" && selected.kind !== "lines" && (
               <button style={btnSm} disabled={busy} onClick={onExportStl}>
                 {t("scene3d.exportStl")}
               </button>
@@ -575,6 +630,35 @@ export function SceneObjectPanel({
               {t("scene3d.cut")}
             </button>
           )}
+          {selected.kind === "roi" && onCutByRoi && (
+            <div data-testid="scene3d-cut-roi">
+              <div style={{ display: "flex", gap: 4 }}>
+                {(["inside", "outside"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    style={{ ...wideBtn, flex: 1 }}
+                    data-testid={`scene3d-cut-roi-${mode}`}
+                    disabled={busy || !cutByRoiState?.usable || cutByRoiState.busy}
+                    title={t("scene3d.cutRoi.hint")}
+                    onClick={() => {
+                      setCutMsg("");
+                      void onCutByRoi(selected.id, mode).then((n) =>
+                        setCutMsg(n === null ? t("cut.failed") : n === 0 ? t("scene3d.cutRoi.none") : t("vcut.removed", { n: n.toLocaleString() })),
+                      );
+                    }}
+                  >
+                    {t(`scene3d.cutRoi.${mode}`)}
+                  </button>
+                ))}
+              </div>
+              {cutByRoiState && !cutByRoiState.usable && <div style={hint}>{t("scene3d.cutRoi.modeOnly")}</div>}
+              {cutMsg && (
+                <div style={hint} data-testid="scene3d-cut-roi-message">
+                  {cutMsg}
+                </div>
+              )}
+            </div>
+          )}
           {(selected.kind === "roi" || selected.kind === "mesh") && (
             <button
               style={wideBtn}
@@ -585,7 +669,7 @@ export function SceneObjectPanel({
               {t("scene3d.extractCenterline")}
             </button>
           )}
-          {onAnalyzeCenterline && (
+          {onAnalyzeCenterline && selected.kind !== "lines" && (
             <button
               style={wideBtn}
               disabled={busy || (selected.kind === "mesh" && !geom)}
@@ -594,6 +678,20 @@ export function SceneObjectPanel({
             >
               {t("scene3d.analyze")}
             </button>
+          )}
+          {(selected.kind === "mesh" || selected.kind === "roi") && onMeshQuality && (
+            <>
+              <button
+                style={wideBtn}
+                data-testid="scene3d-mesh-quality"
+                disabled={busy || selected.kind !== "mesh"}
+                title={t("scene3d.quality.hint")}
+                onClick={() => onMeshQuality(selected.id)}
+              >
+                {t("scene3d.quality")}
+              </button>
+              {selected.kind === "roi" && <div style={hint}>{t("scene3d.quality.roi")}</div>}
+            </>
           )}
           {selected.kind === "mesh" && onRepairMesh && (
             <button
@@ -605,13 +703,20 @@ export function SceneObjectPanel({
               {t("scene3d.repair")}
             </button>
           )}
-          {selected.kind === "centerline" && !endoCtrl && (
-            <button style={flyBtn} onClick={onFlyThrough}>
-              {t("scene3d.flyThrough")}
+          {selected.kind === "centerline" && onOpenVirtualEndo && (
+            <button style={flyBtn} onClick={onOpenEndo} title={t("scene3d.openVirtualEndo.hint")} data-testid="scene3d-open-virtualendo">
+              {t("scene3d.openVirtualEndo")}
             </button>
           )}
           <dl style={statsDl}>
-            {selected.kind === "centerline" ? (
+            {selected.kind === "lines" ? (
+              selected.pluginLines && (
+                <>
+                  <Stat k={t("scene3d.lines.count")} v={num(selected.pluginLines.lineCount, 0)} />
+                  <Stat k={t("scene3d.lines.points")} v={num(selected.pluginLines.pointCount, 0)} />
+                </>
+              )
+            ) : selected.kind === "centerline" ? (
               <Stat k={t("scene3d.length")} v={`${num(selected.lengthMm, 1)} mm`} />
             ) : (
               <>
@@ -637,8 +742,20 @@ export function SceneObjectPanel({
               </>
             )}
           </dl>
+          {selected.kind === "lines" && selected.pluginLines && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 2 }} data-testid="scene3d-lines-info">
+              <div style={hint} data-testid="scene3d-lines-from">
+                {t("scene3d.lines.from", { name: selected.pluginLines.producer.name, version: selected.pluginLines.producer.version })}
+              </div>
+              <div style={hint}>{t(selected.pluginLines.colorSource === "direction" ? "scene3d.lines.color.direction" : "scene3d.lines.color.plugin")}</div>
+              {selected.pluginLines.disclaimer && <div style={hint} data-testid="scene3d-lines-disclaimer">{selected.pluginLines.disclaimer}</div>}
+              <div style={hint}>{t("scene3d.lines.limits")}</div>
+            </div>
+          )}
         </div>
       )}
+
+      {pointSection}
 
       {/* 3D 計測（ルーラー）: 表面 2 点間の実 mm 距離 */}
       {onToggleMeasure && (
@@ -661,18 +778,14 @@ export function SceneObjectPanel({
               ))}
             </div>
           )}
-          {onToggleEndoPath && (
-            <button style={endoPathMode ? measureBtnActive : measureBtn} onClick={onToggleEndoPath}>
-              {endoPathMode ? t("endoPath.stop") : t("endoPath.start")}
-            </button>
-          )}
         </div>
       )}
 
-      {busy && <div style={hint}>{t("scene3d.busy")}</div>}
+      {busy && !fetchProgress ? (
+        <div style={hint}>{t("scene3d.busy")}</div>
+      ) : null}
       {status && <div style={errText}>{status}</div>}
 
-      {endoCtrl && <EndoscopyControls controller={endoCtrl} onExit={onExitEndo} />}
     </div>
   );
 }
@@ -694,6 +807,7 @@ function SceneRow({
   onDelete: () => void;
   kindLabel: string;
 }) {
+  const { t } = useI18n();
   return (
     <div style={o.selected ? rowSel : row}>
       <div style={rowTop}>
@@ -701,20 +815,23 @@ function SceneRow({
           type="checkbox"
           checked={o.visible}
           title="visible"
+          data-testid={`scene3d-visible-${o.id}`}
           onChange={(e) => onVisible(e.target.checked)}
         />
         <input
           type="color"
           value={rgbToHex(o.color)}
-          title="color"
-          style={colorInput}
+          title={o.kind === "lines" ? t("scene3d.lines.colorLocked") : o.surfaceValues ? t("scene3d.values.colorLocked") : "color"}
+          disabled={!!o.surfaceValues || o.kind === "lines"}
+          data-testid={`scene3d-color-${o.id}`}
+          style={o.surfaceValues || o.kind === "lines" ? { ...colorInput, opacity: 0.4 } : colorInput}
           onChange={(e) => onColor(e.target.value)}
         />
         <span style={rowName} onClick={onSelect} title={o.name} data-testid={`scene3d-row-${o.id}`}>
           <span style={kindTag}>{kindLabel}</span>
           {o.name}
         </span>
-        <button style={delBtn} title="delete" onClick={onDelete}>
+        <button style={delBtn} title="delete" onClick={onDelete} data-testid={`scene3d-delete-${o.id}`}>
           ×
         </button>
       </div>
@@ -724,6 +841,7 @@ function SceneRow({
         max={1}
         step={0.05}
         value={o.opacity}
+        data-testid={`scene3d-opacity-${o.id}`}
         style={opSlider}
         onChange={(e) => onOpacity(Number(e.target.value))}
       />

@@ -189,6 +189,7 @@ public class ExportService {
         private volatile boolean cancelled;
         private volatile long total = -1;
         private final java.util.concurrent.atomic.AtomicLong processed = new java.util.concurrent.atomic.AtomicLong();
+        private final java.util.concurrent.atomic.AtomicLong skipped = new java.util.concurrent.atomic.AtomicLong();
 
         public void cancel() {
             cancelled = true;
@@ -210,8 +211,18 @@ public class ExportService {
             return processed.get();
         }
 
+        public long skipped() {
+            return skipped.get();
+        }
+
         void advance() {
             processed.incrementAndGet();
+        }
+
+        /** 書き出せなかった 1 件（処理済みにも数える）。 */
+        void skip() {
+            skipped.incrementAndGet();
+            advance();
         }
     }
 
@@ -345,7 +356,7 @@ public class ExportService {
                         }
                         Path src = resolveFile(inst);
                         if (src == null) {
-                            progress.advance();
+                            progress.skip();
                             continue;
                         }
                         Attributes fmi;
@@ -356,7 +367,7 @@ public class ExportService {
                             ds = in.readDatasetUntilPixelData();
                         } catch (IOException e) {
                             log.warn("export: header 読取失敗 {}", inst.getSopInstanceUid(), e);
-                            progress.advance();
+                            progress.skip();
                             continue;
                         }
 

@@ -10,6 +10,7 @@
  */
 import { cache, imageLoader, metaData, getRenderingEngines } from "@cornerstonejs/core";
 import { segmentation as csSeg, Enums as csToolsEnums } from "@cornerstonejs/tools";
+import { scopeBaseOf } from "./phaseRoi";
 import { getViewerContext } from "./viewerContext";
 import { setRoiMaskMeta, getRoiMaskMeta, getMaskSegments } from "./roiMaskStore";
 import { worldToVoxel, type LabelVolume, type VolumeGeom } from "./labelVolume";
@@ -200,7 +201,7 @@ export async function importMaskFrames(
   const ctx = getViewerContext(vp.id);
   const meta: AnyObj = { segments: segIndices, label };
   if (ctx) {
-    const sc = { studyUid: ctx.studyUid, seriesUid: ctx.seriesUid, z: "all" as const, c: ctx.c, t: ctx.t };
+    const sc = { ...scopeBaseOf(ctx), z: "all" as const, c: ctx.c };
     Object.assign(meta, { patientKey: ctx.patientKey, seriesLabel: ctx.seriesLabel, scope: sc, origin: sc });
   }
   if (Object.keys(descByIdx).length) meta.custom = descByIdx;
@@ -339,7 +340,7 @@ export async function importLabelVolume(
   const ctx = getViewerContext(vp.id);
   const meta: AnyObj = { segments: present.map((_, j) => j + 1), label, segmentLabels: names };
   if (ctx) {
-    const sc = { studyUid: ctx.studyUid, seriesUid: ctx.seriesUid, z: "all" as const, c: ctx.c, t: ctx.t };
+    const sc = { ...scopeBaseOf(ctx), z: "all" as const, c: ctx.c };
     Object.assign(meta, { patientKey: ctx.patientKey, seriesLabel: ctx.seriesLabel, scope: sc, origin: sc });
   }
   if (Object.keys(descs).length) meta.custom = descs;

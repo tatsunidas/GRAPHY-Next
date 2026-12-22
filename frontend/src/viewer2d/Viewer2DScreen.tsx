@@ -2,10 +2,14 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { MaskReplaceDialog } from "./MaskReplaceDialog";
+import type { ExportImageDialogRequest, ExportImageReply, ExportImageRequest, MaskReplaceReply, MaskReplaceRequest, SaveScReply, SaveScRequest } from "./assistantBridge";
+import type { RoiOperand } from "../viewer/roiBooleanOps";
+import type { MaskReplaceContextResult } from "../viewer/viewerCommands";
 import { FUSION_BLENDS, fusionBlendCss, type FusionBlend } from "../viewer/fusionBlend";
-import { deselectAllRois } from "../viewer/roiInteriorGrab";
+import { deselectAllRois, getFreeLineDragMode, isOpenFreehandLine, setFreeLineDragMode } from "../viewer/roiInteriorGrab";
 import { clearCrossPoint } from "../viewer/crossPoint";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   fetchStudies,
   fetchSeries,
@@ -29,7 +33,7 @@ import {
   type AcceptedDespiteMismatch, type RegistrationRecord, type SeriesRef,
 } from "../viewer/registrationRecord";
 import { loadRegistrations, saveRegistrations } from "../viewer/registrationPersistence";
-import { fetchSeriesLayout } from "../api";
+import { fetchSeriesLayout, fetchViewDicom } from "../api";
 import { reconcileSolo, toggleSolo } from "./soloTile";
 import { RegistrationPanel } from "./RegistrationPanel";
 import type { RenderOverlay } from "../viewer/Viewer2D";
@@ -37,7 +41,7 @@ import { OverflowRow } from "../viewer/OverflowRow";
 import { buildSeriesLayout, type SeriesLayout } from "../viewer/seriesLayout";
 import { LutDialog, ColorBar } from "../viewer/LutDialog";
 import { loadLutContext } from "../viewer/lutContext";
-import { eventTarget, getEnabledElement } from "@cornerstonejs/core";
+import { cache, eventTarget, getEnabledElement, metaData } from "@cornerstonejs/core";
 import { Enums as csToolsEnums, annotation as csAnnotation } from "@cornerstonejs/tools";
 import {
   runViewerCommand,
@@ -63,7 +67,6 @@ import {
   setSplineFitOn,
   toggleSplineFit,
 } from "../viewer/roiContourTools";
-import { createNewMask, getLastSegViewport } from "../viewer/segmentation";
 import { getRoiMaskMeta, subscribeRoiMaskChanged, subscribeRoiMaskStore } from "../viewer/roiMaskStore";
 import { markLabelVolume } from "../viewer/labelVolumeOrigin";
 import { getLoadedRois, getLoadedSpheres, registerRoiCollector, scheduleRoiSave } from "../viewer/roiSaveStore";
@@ -72,12 +75,13 @@ import { subscribeSphere3D } from "../viewer/sphere3dStore";
 import { isMaskId, startMaskPersistence } from "../viewer/maskSaveStore";
 import { startUnloadFlush } from "../viewer/unloadFlush";
 import { collectRoisForPatient, sopOfImageId } from "../viewer/roiRestore";
-import { emitRoiReveal } from "../viewer/roiReveal";
+import { emitRoiReveal, hasRevealSeries } from "../viewer/roiReveal";
 import { installRoiRevealReceiver } from "../viewer/roiRevealBridge";
+import { installPointHost } from "./pointHost";
 import { MaxSectionDialog } from "./MaxSectionDialog";
 import { frameOfImageId, sopFromImageId } from "../viewer/imageId";
 import { derivePatientKey } from "../viewer/patientKey";
-import { getFocusedTile } from "../viewer/focusedTile";
+import { getFocusedTile, noteFocusedTile } from "../viewer/focusedTile";
 import { VIEW_MODE_KEY, parseViewMode, type ViewMode } from "./viewMode";
 import { SCALE_BAR_KEY, parseScaleBarSetting, serializeScaleBarSetting } from "../viewer/valueScaleBar";
 import {
@@ -89,17 +93,35 @@ import { hasClipboardRoi } from "../viewer/roiClipboard";
 import { annotationRoiKind } from "../viewer/roiKind";
 import { canConvertMeasureToRoi } from "../viewer/measureToRoi";
 import { isTextEntryTarget, matchesShortcut } from "../shortcuts/registry";
+import { isRoiLocked } from "../viewer/roiLock";
+import { installRoiDeleteKey } from "../viewer/roiDelete";
+import { RoiSelectionBadge } from "./RoiSelectionBadge";
 import { isInsideViewerOverlay } from "../viewer/viewerOverlay";
 import { registerMouseCommandHandler, runMouseCommand } from "../viewer/mouseBindings";
-import { runSeriesCommand } from "../viewer/seriesCommands";
+import { getSeriesCommands, runSeriesCommand } from "../viewer/seriesCommands";
+import { getCachedKeyImages, nextKeySeries, orderSeriesUids, pickKeyInSeries, toggleKeyImage, type KeyImageRef } from "../viewer/keyImageStore";
 import { TOOL_IDS } from "../viewer/toolIds";
+import { countTool2dUsage } from "../settings/usageFeatures";
 import { useAssistantBridge } from "./useAssistantBridge";
 import { useWlPresets } from "./wlPresetStore";
 import { presetLabel } from "./wlPresets";
 import { emitToast, subscribeToast } from "../viewer/toast";
-import { composeTileWithAnnotations, cropDataUrl, cropRect, downscaleDataUrl, roiBoundsFromCanvasPoints, visibleRoiCount } from "../viewer/tileCapture";
+import { composeTileWithAnnotations, cropDataUrl, cropRect, downscaleDataUrl, roiBoundsFromCanvasPoints, visibleRoiCount, type PixelRect } from "../viewer/tileCapture";
 import { askCopyWithRoi, CopyImageAskHost } from "./CopyImageAsk";
-import { classifySeriesRenderability } from "../viewer/seriesRenderable";
+import { SaveScDialog } from "./SaveScDialog";
+import { ImageExportDialog, type ExportSaveResult, type ImageExportMeta, type SeriesSaveResult } from "./ImageExportDialog";
+import { createFolderSink, createZipSink, runDicomSeriesExport, runSeriesExport, seriesFolderName, uniqueSopIds, type SeriesCaps } from "../viewer/imageExportSeries";
+import { DEFAULT_SELECTION, exportExtension, exportMime, isSyntheticImageId, isUsableWindow, nativePixelSpacing, type DicomBlock, type DicomDisplay, type DicomTagsBlock, type ExportBlock, type ExportFormat, type ExportSelection, type PixelSource } from "../viewer/imageExport";
+import { readModalitySlice } from "../viewer/pixelCalibration";
+import { downloadBytes } from "../viewer/xaFrameExport";
+import { captureTileSnapshot, type TileSnapshot } from "../viewer/screenCaptureCompose";
+import { PrintDialog, type PrintJob } from "../print/PrintDialog";
+import { loadPrintKeyImages, renderKeyImage } from "../print/printKeyImages";
+import { fmtPN } from "../viewer/overlayText";
+import { postScreenCapture, screenCaptureDestination, screenCaptureMeta } from "./screenCaptureSave";
+import { classifySeriesRenderability, isVideoInstance } from "../viewer/seriesRenderable";
+import { subscribeFocusedTile } from "../viewer/focusedTile";
+import { SeriesThumb } from "./SeriesThumb";
 import { subscribeSeriesRefresh } from "../viewer/viewerRefresh";
 import { WandDialog } from "./WandDialog";
 import { ScissorsDialog } from "./ScissorsDialog";
@@ -114,7 +136,9 @@ import { isFusionCalcBlend, setFusionMeasure } from "../viewer/fusionMeasureCont
 import { StitchDialog } from "./StitchDialog";
 import { FourierDialog } from "./FourierDialog";
 import { SUVCalibrationDialog, type SuvSaveContext } from "../viewer/SUVCalibrationDialog";
-import { getSuv, subscribeSuvStore } from "../viewer/suvStore";
+import { getSuv, subscribeSuvStore, suvForImageId } from "../viewer/suvStore";
+import { VIEWER3D_CTX_KEY, parseViewer3dCtx, viewer3dCalChanged, writeViewer3dContext, type Viewer3DCtxLike } from "../viewer3d/viewer3dCtx";
+import { adjustedWindowForViewer3d, tagWindowFromVoiLut } from "../viewer/autoWindow";
 import { TagViewerDialog } from "../mainscreen/TagViewerDialog";
 import { ReportEditorDialog } from "../report/ReportEditorDialog";
 // H39 を動画タイルでも通すために使う（2D ビューアと同じ器・同じ規則で積む）。
@@ -132,6 +156,7 @@ import { fetchSettings, saveSettings } from "../settings/settingsApi";
 import { applyGlobalLabelmapStyle, applyGlobalAnnotationStyle } from "../viewer/cornerstoneSetup";
 import { parseAnnotationFont } from "../viewer/annotationFont";
 import { parseRoiStatsDisplay, setRoiStatsDisplay } from "../viewer/roiStatsDisplay";
+import { setRoiDefaultName } from "../viewer/roiDefaultName";
 import { installRoiStatsWatcher, invalidateAllRoiStats } from "../viewer/roiStatsStore";
 import { subscribeXaCalibration } from "../viewer/xaCalibrationProvider";
 import { installRoiStatsDisplayWatcher } from "../viewer/roiStatsTextBox";
@@ -152,14 +177,18 @@ import {
   prepareSegExport,
 } from "../plugins/pluginExportApi";
 import { emitDbChanged } from "../dbEvents";
+import { invalidPdfDocument } from "../viewer/pdfDocument";
 import { PluginSaveConfirmDialog, type PluginSaveRequest } from "./PluginSaveConfirmDialog";
 import { Viewer2DMenuBar } from "./Viewer2DMenuBar";
 import { HangingProtocolApplyDialog, type HangingApplyChoice } from "./HangingProtocolApplyDialog";
 import { HangingProtocolManageDialog } from "./HangingProtocolManageDialog";
 import { autoApplyDecision, chooseAutoProtocol, extractProtocols, isAutoApplyOn } from "./hangingProtocolStore";
 import { downloadText } from "../radiomics/downloadText";
+import { HangingProtocolSaveDialog } from "./HangingProtocolSaveDialog";
+import type { DraftTile } from "./hangingDraft";
 import { canApplyHanging, orderAfterApply, restoreSnapshot, takeSnapshot, type HangingSnapshot } from "./hangingApply";
 import { RoiManagerPanel } from "./RoiManagerPanel";
+import { RoiTransferDialog, type RoiTransferCandidate } from "./RoiTransferDialog";
 import { GLAM_CTX_KEY } from "../radiomics/GlamAnalysisScreen";
 import { ROI_FEATURE_CTX_KEY } from "../radiomics/RoiFeatureScreen";
 import { useI18n } from "../i18n/i18n";
@@ -167,8 +196,11 @@ import { OpenRangeDialog } from "./OpenRangeDialog";
 import { OpenConcatDialog, seriesShortLabel, type ConcatPick } from "./OpenConcatDialog";
 import { LEFT_PANEL_OPEN_KEY, parseLeftPanelOpen, tileListLabel } from "./leftPanel";
 import { concatTileId, tileIdFor, type ConcatOpened, type ZRange } from "../viewer/virtualLayout";
+import { phaseLaunchContext } from "../viewer/temporalConcat";
 import { concatFailureMessage, resolveConcatStack } from "../viewer/concatVolume";
 import { desktop } from "../desktopBridge";
+import { openVirtualEndo } from "../virtualendo/virtualEndoCtx";
+import { launchViewer3dPhases } from "../viewer/openPhases";
 import { studyUidsOfTiles, useStudyInUse } from "../retention/useStudyInUse";
 import { closeAllPluginWindows } from "../plugins/pluginWindowApi";
 import { mountSeriesPanel, closeAllSeriesPanels, PluginSeriesPanels } from "../plugins/pluginSeriesPanelApi";
@@ -274,6 +306,8 @@ interface HangingControls {
   undo: () => void;
   manage: () => void;
   canUndo: boolean;
+  /** 画面に並んでいるタイルから規則を作って保存する。 */
+  saveCurrent: (study: Study, tiles: readonly Tile[], grid: { rows: number; cols: number }) => void;
 }
 
 /** localStorage に保存するコンテキスト形式。MainScreen が書き込み、Viewer が読む。 */
@@ -324,13 +358,36 @@ function getDropZone(e: React.DragEvent<HTMLElement>): "before" | "after" | "cen
   return "center";
 }
 
+const IMAGE_EXPORT_KEY = "imageExport.last";
+
+/** 前回の選択（患者に依らない項目だけ）を設定ストアに 1 キーで持つ。壊れた値は捨てて既定に戻す。 */
+function serializeLastSelection(s: ExportSelection): string {
+  // 形式 DICOM は次回の既定にしない（患者名・ID を含むヘッダのまま出る形式なので、毎回選んでもらう）。
+  return JSON.stringify({ content: s.content, format: s.format === "dicom" ? undefined : s.format, quality: s.quality, scale: s.scale, include: s.include, dicomDisplay: s.dicomDisplay });
+}
+function parseLastSelection(raw: string | undefined): Partial<ExportSelection> | null {
+  if (!raw) return null;
+  try {
+    const o = JSON.parse(raw) as Partial<ExportSelection>;
+    const content = ["screen", "pixels", "values"].includes(o.content as string) ? o.content : undefined;
+    const format = ["png", "jpeg", "tiff"].includes(o.format as string) ? o.format : undefined;
+    const dicomDisplay = o.dicomDisplay === "keep" ? "keep" : "tags";
+    return { ...DEFAULT_SELECTION, ...(content ? { content } : {}), ...(format ? { format } : {}), dicomDisplay,
+      quality: Number.isFinite(o.quality) ? o.quality! : DEFAULT_SELECTION.quality,
+      scale: Number.isFinite(o.scale) ? o.scale! : 1,
+      include: { ...DEFAULT_SELECTION.include, ...(o.include ?? {}) } };
+  } catch {
+    return null;
+  }
+}
+
 /** アシスタントへ添える表示画像の長辺（px）。暫定値（実モデルで見直す）。 */
 const ASSISTANT_IMAGE_MAX_EDGE = 1024;
 
 /**
  * 指定タイルの canvas から PNG dataURL を取得する。
- * Cornerstone3D の WebGL canvas に対して toDataURL を試みる。
- * (preserveDrawingBuffer=false の場合は失敗することがある)
+ * Cornerstone3D の canvas の toDataURL。失敗（取れない）なら null。
+ * ドラッグ保存・コピーが使う。書き出し窓は、開いた時点の写し（captureTileSnapshot）を使う。
  */
 function captureTileDataUrl(tileId: string): string | null {
   const el = document.querySelector(`[data-tile-id="${CSS.escape(tileId)}"]`);
@@ -345,16 +402,6 @@ function captureTileDataUrl(tileId: string): string | null {
     console.error("[Capture] toDataURL failed:", err);
     return null;
   }
-}
-
-/** 指定タイルの画像を PNG としてダウンロードする（クリック保存・web フォールバック）。 */
-function captureAndDownload(tileId: string): void {
-  const url = captureTileDataUrl(tileId);
-  if (!url) return;
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `graphy-capture-${Date.now()}.png`;
-  a.click();
 }
 
 /** タイルの Cornerstone の要素（canvas と注釈の `.svg-layer` を持つ）。 */
@@ -400,6 +447,12 @@ async function captureTileImage(tileId: string, withRoi: boolean): Promise<strin
   const svg = element?.querySelector(".svg-layer") as SVGSVGElement | null;
   if (!canvas || !svg) return null;
   return composeTileWithAnnotations(canvas, svg).catch(() => null);
+}
+
+/** 保存用に、表示中のタイルをいまの見えのまま固定して撮る（シネ中でも、プレビュー・保存・参照が同じ 1 枚になる）。 */
+function snapshotTile(tileId: string, modality: string | null | undefined): TileSnapshot | null {
+  const element = tileViewportElement(tileId);
+  return element ? captureTileSnapshot(element, { modality, roiCount: tileVisibleRoiCount(tileId) }) : null;
 }
 
 /** 指定タイルの画像をクリップボードへコピーする。withRoi なら ROI の線と計測の文字を重ねる（四隅の文字は含まない）。 */
@@ -587,8 +640,10 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
   }, []);
 
   /** 連結タイルを追加する。各シリーズのレイアウトは連結ダイアログで取得・連結済み。 */
-  const addConcatTile = useCallback(async (picks: ConcatPick[], opened: ConcatOpened) => {
-    const tileId = concatTileId(picks.map((p) => ({ study: p.study.studyInstanceUid, series: p.series.seriesInstanceUid })));
+  const addConcatTile = useCallback(async (opened: ConcatOpened) => {
+    // 時間方向は並び（時相の順）が意味を持つので、ダイアログで決めた順（opened.parts）から ID を作る。
+    const picks = opened.parts;
+    const tileId = concatTileId(picks.map((p) => ({ study: p.study.studyInstanceUid, series: p.series.seriesInstanceUid })), opened.axis ?? "z");
     const first = picks[0];
     const pKey = derivePatientKey(first.study);
     let instances: Instance[] = [];
@@ -814,6 +869,8 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
 
   /** 連結ダイアログの対象（左ツリーで選んだ 2 本以上、選んだ順）。 */
   const [concatDlg, setConcatDlg] = useState<ConcatPick[] | null>(null);
+  // 3D で時相として開く入口（タイル選択・左一覧のチェック）の確認ダイアログ。
+  const [phasesDlg, setPhasesDlg] = useState<ConcatPick[] | null>(null);
 
   /** タイルの Fusion オーバーレイを設定または解除する。 */
   const setTileFusion = useCallback(
@@ -964,6 +1021,7 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
   }));
 
   const [hangingManageOpen, setHangingManageOpen] = useState(false);
+  const [hangingSaveDlg, setHangingSaveDlg] = useState<{ study: Study; tiles: DraftTile<Series>[]; grid: { rows: number; cols: number } } | null>(null);
   /** 自動適用の知らせ。トーストはタイル領域の中で受けるので、タイルが無いときや出た直後は届かない。画面側で出す。 */
   const [hangingNotice, setHangingNotice] = useState("");
   const viewModeRef = useRef(viewMode);
@@ -1044,6 +1102,11 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
     open: openHanging,
     undo: undoHanging,
     manage: () => setHangingManageOpen(true),
+    saveCurrent: (study, tiles, grid) => setHangingSaveDlg({
+      study,
+      grid,
+      tiles: tiles.map((tl) => ({ studyUid: tl.study.studyInstanceUid, series: tl.series, virtual: isVirtualTile(tl) })),
+    }),
     canUndo: !!hangingSnapshot && (isGlobal || hangingSnapshot.patientKey === activeKey),
   };
   const ownerOf = (tileId: string) => patientsRef.current.find((p) => p.tiles.some((tl) => tl.id === tileId))?.patientKey;
@@ -1137,11 +1200,13 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
           onAdd={addTile}
           onOpenRange={(study, series) => setRangeDlg({ study, series })}
           onOpenConcat={setConcatDlg}
+          onOpenPhases={setPhasesDlg}
           hidden={!leftOpen}
           activeKey={activeKey}
           global={isGlobal}
           colors={colorMap}
           onRemoveTile={removeTile}
+          viewerMode={mode}
           initialPatientId={initialPatientId}
           initialPatientName={initialPatientName}
           initialStudyUid={initialStudyUid}
@@ -1170,6 +1235,7 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
               {/* 同じ位置の同じ部品のまま props だけ切り替える（モードを替えてもタイルの表示状態を作り直さない）。 */}
               {gridPatient && (
                 <TileGrid
+                  onOpenPhases={setPhasesDlg}
                   patient={gridPatient}
                   global={isGlobal}
                   colors={colorMap}
@@ -1194,6 +1260,21 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
           onClose={() => setHangingManageOpen(false)}
         />
       )}
+      {hangingSaveDlg && (
+        <HangingProtocolSaveDialog
+          study={hangingSaveDlg.study}
+          tiles={hangingSaveDlg.tiles}
+          grid={hangingSaveDlg.grid}
+          loadSeries={fetchSeries}
+          load={fetchSettings}
+          save={saveSettings}
+          onSaved={(name) => {
+            setHangingSaveDlg(null);
+            setHangingNotice(t("viewer2d.hanging.manage.saved", { name }));
+          }}
+          onClose={() => setHangingSaveDlg(null)}
+        />
+      )}
       {hangingDlg && (
         <HangingProtocolApplyDialog
           study={hangingDlg.study}
@@ -1210,15 +1291,26 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
           }}
         />
       )}
+      {phasesDlg && (
+        <OpenConcatDialog
+          mode={mode}
+          picks={phasesDlg}
+          phaseMode
+          onClose={() => setPhasesDlg(null)}
+          onOpen={(opened) => {
+            setPhasesDlg(null);
+            launchViewer3dPhases(opened);
+          }}
+        />
+      )}
       {concatDlg && (
         <OpenConcatDialog
           mode={mode}
           picks={concatDlg}
           onClose={() => setConcatDlg(null)}
           onOpen={(opened) => {
-            const picks = concatDlg;
             setConcatDlg(null);
-            void addConcatTile(picks, opened);
+            void addConcatTile(opened);
           }}
         />
       )}
@@ -1368,7 +1460,10 @@ function TileGrid({
   onTileRangeClear,
   onAddTransientTile,
   hanging,
+  onOpenPhases,
 }: {
+  /** 選んだシリーズを 3D で時相として開く（確認ダイアログを出す）。 */
+  onOpenPhases: (picks: ConcatPick[]) => void;
   /** 患者タブでは表示中の患者。全患者モードでは全タイルを並べた仮の患者（GLOBAL_KEY）。 */
   patient: PatientSession;
   /** 全患者モード（タイルに患者の色枠・ラベルを付け、操作の対象を最後に触ったタイルの患者に絞る）。 */
@@ -1469,6 +1564,10 @@ function TileGrid({
   const [suvTarget, setSuvTarget] = useState<{ imageId: string; seriesUid: string; save?: SuvSaveContext } | null>(null);
   const [tagTarget, setTagTarget] = useState<{ tile: Tile; sop: string | null } | null>(null);
   const [reportTarget, setReportTarget] = useState<Tile | null>(null);
+  // SC 保存ダイアログ（開いた時点で撮った画像と参照を持つ）。
+  const [saveSc, setSaveSc] = useState<{ tile: Tile; ref: KeyImageRef | null; snapshot: TileSnapshot; request?: SaveScRequest & { onResult: (r: SaveScReply) => void } } | null>(null);
+  // 画像の書き出し窓（開いた時点で撮った画像を持つ）。
+  const [imageExport, setImageExport] = useState<{ tileId: string; snapshot: TileSnapshot; meta: ImageExportMeta; blocks: { pixels: ExportBlock | null; values: ExportBlock | null; dicom: DicomBlock | null; dicomTags: DicomTagsBlock | null }; cropRect: PixelRect | null; modality: string | null; initial: Partial<ExportSelection> | null; request?: ExportImageDialogRequest; series: (SeriesCaps & { ids: string[]; instanceBySop: Map<string, number | null> }) | null; dicomRef: { studyUid: string; seriesUid: string; sopUid: string } | null } | null>(null);
   const [maxSectionTarget, setMaxSectionTarget] = useState<Tile | null>(null);
   const [textureTarget, setTextureTarget] = useState<Tile | null>(null);
   const [filterImageTarget, setFilterImageTarget] = useState<Tile | null>(null);
@@ -1511,9 +1610,13 @@ function TileGrid({
     atPoint: boolean;
     /** 開いたポリゴンライン（「続きを描く」の対象）。 */
     openLine: boolean;
+    /** フリーライン（線のドラッグの扱いを選ぶ項目を出す）。 */
+    freeLine: boolean;
     /** 選択中の開いたポリゴンラインがちょうど 2 本（「つなぐ」を有効にする）。 */
     joinable: boolean;
   } | null>(null);
+  // ROI を別シリーズへ写す宛先の選択（ダイアログ）。
+  const [transferDlg, setTransferDlg] = useState<{ uid: string; src: string; name: string; candidates: RoiTransferCandidate[] } | null>(null);
   // 右クリックした ROI を描いているキャンバス（点の追加・削除・続きを描くで使う）。
   const roiMenuHostRef = useRef<HTMLDivElement | null>(null);
   const openFrameMenu = useCallback((e: React.MouseEvent, tileId: string) => {
@@ -1539,6 +1642,7 @@ function TileGrid({
           editable: canEditPoints(hit),
           atPoint: host ? hasPointAt(hit, host, e.clientX, e.clientY) : false,
           openLine: isOpenPolyline(hit),
+          freeLine: isOpenFreehandLine(hit),
           joinable: selected.length === 2 && selected.every(isOpenPolyline),
         });
         return;
@@ -1624,11 +1728,12 @@ function TileGrid({
   const shownRoiSeries = useMemo(
     () =>
       patient.tiles.flatMap((tl) =>
-        (tl.concat ? tl.concat.parts.map((pt, i) => ({ study: pt.study, series: pt.series, label: tl.concat?.labels[i] })) : [{ study: tl.study, series: tl.series, label: undefined }]).map(
+        (tl.concat ? tl.concat.parts.map((pt, i) => ({ study: pt.study, series: pt.series, label: tl.concat?.labels[i], phase: tl.concat?.axis === "t" ? { index: i, total: tl.concat.parts.length } : undefined })) : [{ study: tl.study, series: tl.series, label: undefined, phase: undefined }]).map(
           (x) => ({
             patientKey: derivePatientKey(x.study),
             patientName: x.study.patientName || x.study.patientId || "",
             seriesUid: x.series.seriesInstanceUid,
+            phase: x.phase,
             label: x.label ?? `#${x.series.seriesNumber ?? "?"} ${x.series.modality ?? ""} ${x.series.seriesDescription ?? ""}`.trim(),
           }),
         ),
@@ -1752,6 +1857,8 @@ function TileGrid({
     return true;
   };
   const lastAmbiguousToast = useRef(0);
+  /** 他シリーズのキー画像へ進んだとき、新しいタイルが開いて狙いの画像を出すまで待つ上限（実測の根拠は無い経験値）。 */
+  const KEY_OPEN_TIMEOUT_MS = 5000;
   const resolveTargets = useCallback(() => {
     if (selectedIds.size > 0) return [...selectedIds];
     // 全患者モードでは、全患者に一斉に効かせない。最後に触ったタイルの患者のタイルだけ。
@@ -1808,6 +1915,230 @@ function TileGrid({
     notify(t("roi.toContour.noTile"));
     return null;
   };
+  // ROI の内外の置き換え: 選んだ ROI を持つタイルを探す。
+  const maskReplaceContext = (operands: RoiOperand[]): MaskReplaceContextResult => {
+    let blocked: MaskReplaceContextResult = { ok: false, reason: "not-here" };
+    for (const tile of patient.tiles) {
+      if (isTransientTileId(tile.id)) continue;
+      const res = queryViewerCommand(tile.id, (c) => c.getMaskReplaceContext(operands));
+      if (res?.ok) return res;
+      if (res && res.reason !== "not-here") blocked = res;
+    }
+    return blocked;
+  };
+  // SC 保存の対象（選んだタイル）を決めて、いまの見えを撮る。画面の操作と外部 AI クライアントの依頼が共用する。
+  const prepareSaveSc = (tileId?: string): { ok: true; tile: Tile; ref: KeyImageRef | null; snapshot: TileSnapshot } | { ok: false; key: string; reason: string } => {
+    const tid = tileId ?? resolveRoiEditTarget();
+    const tile = patient.tiles.find((tl) => tl.id === tid);
+    if (!tid || !tile) return { ok: false, key: "saveSc.pickTile", reason: "no-tile" };
+    if (isVirtualTile(tile)) return { ok: false, key: virtualDisabledKey(tile), reason: "sc-virtual" };
+    if (tile.instances.some(isVideoInstance)) return { ok: false, key: "saveSc.video", reason: "sc-video" };
+    // 参照は画像を撮るのと同じ時点の値にする。
+    const ref = getSeriesCommands(tid)?.currentKeyRef() ?? null;
+    const snapshot = snapshotTile(tid, tile.series.modality);
+    if (!snapshot) return { ok: false, key: "saveSc.captureFailed", reason: "sc-capture" };
+    return { ok: true, tile, ref, snapshot };
+  };
+  // 画像の書き出し窓を開く。対象・撮影は SC 保存と同じ規則。
+  // 外部の依頼で開く途中（設定の読み込み中）も「開いている」と数える。
+  const exportOpeningRef = useRef(false);
+  const openImageExport = async (tileId?: string, request?: ExportImageDialogRequest) => {
+    const r = prepareSaveSc(tileId);
+    if (!r.ok) { if (request) request.onResult({ ok: false, error: r.reason }); else notify(t(r.key)); return; }
+    if (request) exportOpeningRef.current = true;
+    try {
+    const tid = r.tile.id;
+    const element = tileViewportElement(tid);
+    const imageId = (getEnabledElement(element!)?.viewport as unknown as { getCurrentImageId?: () => string } | undefined)?.getCurrentImageId?.() ?? null;
+    const colorImage = imageId ? cache.getImage(imageId)?.color === true : false;
+    // 原寸の画素は、元の格子を持つ画像だけ（重ね合わせの合成・断面の組み直し・厚み合成は画面と別物になる）。
+    const block: ExportBlock | null = !imageId ? "unreadable"
+      : /^graphy-(thickslab|reformat):/.test(imageId) ? "synthetic"
+      : r.snapshot.overlay ? "overlay"
+      : null;
+    const canvas = element?.querySelector("canvas") as HTMLCanvasElement | null;
+    let crop: PixelRect | null = null;
+    const bounds = roiBoundsFromCanvasPoints(selectedRoiCanvasPoints(tid));
+    if (bounds && canvas?.clientWidth && canvas.clientHeight) crop = cropRect(bounds, canvas.clientWidth, canvas.clientHeight, canvas.width / canvas.clientWidth);
+    const instanceNumber = r.ref ? r.tile.instances.find((i) => i.sopInstanceUid === r.ref!.sopInstanceUid)?.instanceNumber ?? null : null;
+    // DICOM: 元の格子を持つ実画像で、standalone のときだけ。動画・連結・一時のタイルは、この前（prepareSaveSc）で窓自体が開かない。
+    const sopUid = r.ref?.sopInstanceUid ?? (imageId ? sopOfImageId(imageId) : null);
+    const dicomBlock: DicomBlock | null = !desktop() ? "web" : !imageId || !sopUid ? "unreadable" : isSyntheticImageId(imageId) ? "synthetic" : null;
+    const openVs = queryViewerCommand(tid, (c) => c.getViewState());
+    const dicomTags: DicomTagsBlock | null = imageId && suvForImageId(imageId) ? "suv" : colorImage ? "color" : !isUsableWindow(openVs) ? "window" : null;
+    let initial: Partial<ExportSelection> | null = null;
+    try { initial = parseLastSelection((await fetchSettings())[IMAGE_EXPORT_KEY]); } catch { initial = null; }
+    // シリーズ全体: フォーカス中のタイルの画像の並び（範囲つきで開いたタイルはその範囲だけ）。合成の画像が混じれば選べない。
+    const seriesIds = queryViewerCommand(tid, (c) => c.getStackImageIds()) ?? [];
+    const series = seriesIds.length > 1
+      ? {
+          count: seriesIds.length,
+          ids: seriesIds,
+          blocked: (seriesIds.some((id) => /^graphy-(thickslab|reformat):/.test(id)) ? "synthetic" : colorImage ? "color" : null) as ExportBlock | null,
+          dicomBlocked: (seriesIds.some(isSyntheticImageId) ? "synthetic" : null) as DicomBlock | null,
+          instanceBySop: new Map<string, number | null>(r.tile.instances.map((i) => [i.sopInstanceUid, i.instanceNumber ?? null])),
+        }
+      : null;
+    setImageExport({
+      series,
+      tileId: tid,
+      snapshot: r.snapshot,
+      meta: { modality: r.tile.series.modality, seriesNumber: r.tile.series.seriesNumber, instanceNumber },
+      blocks: { pixels: block, values: block ?? (colorImage ? "color" : null), dicom: dicomBlock, dicomTags: dicomTags },
+      dicomRef: dicomBlock === null && sopUid ? { studyUid: r.tile.study.studyInstanceUid, seriesUid: r.tile.series.seriesInstanceUid, sopUid } : null,
+      cropRect: crop,
+      modality: r.tile.series.modality,
+      initial,
+      request,
+    });
+    } finally {
+      exportOpeningRef.current = false;
+    }
+  };
+  const readExportSource = async (tid: string, modality: string | null): Promise<PixelSource | null> => {
+    const element = tileViewportElement(tid);
+    const imageId = (getEnabledElement(element!)?.viewport as unknown as { getCurrentImageId?: () => string } | undefined)?.getCurrentImageId?.();
+    if (!imageId) return null;
+    const plane = metaData.get("imagePlaneModule", imageId) as { rowPixelSpacing?: number; columnPixelSpacing?: number } | undefined;
+    const pixelSpacing = nativePixelSpacing(modality, plane?.rowPixelSpacing, plane?.columnPixelSpacing);
+    const img = cache.getImage(imageId);
+    if (img?.color) {
+      const px = img.getPixelData() as ArrayLike<number>;
+      const w = img.columns, h = img.rows;
+      const comps = Math.round(px.length / (w * h));
+      const rgb = new Uint8Array(w * h * 3);
+      for (let i = 0; i < w * h; i++) { rgb[i * 3] = px[i * comps]; rgb[i * 3 + 1] = px[i * comps + 1]; rgb[i * 3 + 2] = px[i * comps + 2]; }
+      return { kind: "rgb", rgb, width: w, height: h, pixelSpacing };
+    }
+    const slice = await readModalitySlice(imageId);
+    if (!slice) return null;
+    const vs = queryViewerCommand(tid, (c) => c.getViewState());
+    const lut = vs?.colormap ? queryViewerCommand(tid, (c) => c.getLutData()) : null;
+    return {
+      kind: "gray",
+      values: slice.values,
+      width: slice.width,
+      height: slice.height,
+      unit: slice.unit,
+      window: vs && vs.windowWidth > 0 ? { center: vs.windowCenter, width: vs.windowWidth } : null,
+      invert: vs?.invert ?? false,
+      lut: lut ?? null,
+      pixelSpacing,
+    };
+  };
+  // シリーズ全体の書き出し。W/L・反転・LUT は、ここ（開始時）で 1 度だけ取って全枚で固定する。
+  const saveExportedSeries = async (
+    ie: NonNullable<typeof imageExport>, sel: ExportSelection, ctl: { isCancelled: () => boolean; onProgress: (done: number, total: number) => void },
+  ): Promise<SeriesSaveResult> => {
+    const ser = ie.series;
+    const d = desktop();
+    const meta = { modality: ie.meta.modality, seriesNumber: ie.meta.seriesNumber };
+    const vs = queryViewerCommand(ie.tileId, (c) => c.getViewState());
+    if (sel.format === "dicom") {
+      // 窓は開始時に 1 度だけ決めて、全枚で同じ値を渡す。SOP は重複なく並べる（XA の多フレームは 1 ファイル）。
+      const tile = patient.tiles.find((tl) => tl.id === ie.tileId);
+      if (!ser || !tile || !d?.exportFolderBegin) return { ok: false, error: "series" };
+      const { sops, missing } = uniqueSopIds(ser.ids, sopOfImageId);
+      if (missing > 0 || sops.length === 0) return { ok: false, error: "unreadable image" };
+      const win = vs && isUsableWindow(vs) ? { windowCenter: vs.windowCenter, windowWidth: vs.windowWidth, invert: vs.invert ?? false } : null;
+      if (sel.dicomDisplay === "tags" && !win) return { ok: false, error: "window" };
+      const display = sel.dicomDisplay === "tags" ? win : null;
+      const b = await d.exportFolderBegin({ baseName: seriesFolderName(meta) });
+      if (!b.ok) return b.reason === "canceled" ? { ok: false, canceled: true } : { ok: false, error: b.reason };
+      const sink = createFolderSink(d, b.token);
+      try {
+        const r = await runDicomSeriesExport({
+          sops, instanceNumbers: sops.map((sop) => ser.instanceBySop.get(sop) ?? null), display, meta,
+          fetchDicom: (sop, disp) => fetchViewDicom({ studyUid: tile.study.studyInstanceUid, seriesUid: tile.series.seriesInstanceUid, sopUid: sop, display: disp }),
+          isCancelled: ctl.isCancelled, onProgress: ctl.onProgress, sink,
+        });
+        return r.status === "done" ? { ok: true, count: r.written, location: b.displayPath } : { ok: false, canceled: true };
+      } catch (e) {
+        return { ok: false, error: t("imgExport.series.failedAt", { msg: e instanceof Error ? e.message : String(e) }) };
+      }
+    }
+    if (!ser || (sel.content !== "pixels" && sel.content !== "values")) return { ok: false, error: "series" };
+    const lut = vs?.colormap ? queryViewerCommand(ie.tileId, (c) => c.getLutData()) : null;
+    let sink;
+    let location: string | undefined;
+    if (d?.exportFolderBegin) {
+      const b = await d.exportFolderBegin({ baseName: seriesFolderName(meta) });
+      if (!b.ok) return b.reason === "canceled" ? { ok: false, canceled: true } : { ok: false, error: b.reason };
+      sink = createFolderSink(d, b.token);
+      location = b.displayPath;
+    } else {
+      sink = createZipSink((zip) => downloadBytes(zip, `${seriesFolderName(meta)}.zip`, "application/zip"));
+    }
+    try {
+      const r = await runSeriesExport({
+        ids: ser.ids,
+        instanceNumbers: ser.ids.map((id) => {
+          // 読み込み前の画像は sopCommonModule が答えないので、URL から取る（外れると名前が通し番号に落ちる）
+          const sop = sopOfImageId(id);
+          return sop ? ser.instanceBySop.get(sop) ?? null : null;
+        }),
+        content: sel.content, format: sel.format, quality: sel.quality, scale: sel.scale,
+        window: vs && vs.windowWidth > 0 ? { windowCenter: vs.windowCenter, windowWidth: vs.windowWidth, invert: vs.invert ?? false } : null,
+        lut: lut ?? null,
+        meta,
+        readSlice: async (id) => {
+          const slice = await readModalitySlice(id);
+          if (!slice) return null;
+          const plane = metaData.get("imagePlaneModule", id) as { rowPixelSpacing?: number; columnPixelSpacing?: number } | undefined;
+          return { ...slice, pixelSpacing: nativePixelSpacing(ie.modality, plane?.rowPixelSpacing, plane?.columnPixelSpacing) };
+        },
+        isCancelled: ctl.isCancelled, onProgress: ctl.onProgress, sink,
+      });
+      return r.status === "done" ? { ok: true, count: r.written, location, width: r.width, height: r.height, pixelSpacingWritten: r.pixelSpacingWritten } : { ok: false, canceled: true };
+    } catch (e) {
+      return { ok: false, error: t("imgExport.series.failedAt", { msg: e instanceof Error ? e.message : String(e) }) };
+    }
+  };
+  // DICOM の 1 枚。表示状態は保存の時点の窓（モーダルなので開いた時点と同じ）。
+  const readExportDicom = async (ie: NonNullable<typeof imageExport>, display: DicomDisplay): Promise<Uint8Array> => {
+    if (!ie.dicomRef) throw new Error("unreadable image");
+    const vs = queryViewerCommand(ie.tileId, (c) => c.getViewState());
+    if (display === "tags" && !(vs && isUsableWindow(vs))) throw new Error("window");
+    return fetchViewDicom({
+      ...ie.dicomRef,
+      display: display === "tags" && vs ? { windowCenter: vs.windowCenter, windowWidth: vs.windowWidth, invert: vs.invert ?? false } : null,
+    });
+  };
+  const saveExportedImage = async (bytes: Uint8Array, name: string, format: ExportFormat): Promise<ExportSaveResult> => {
+    const d = desktop();
+    if (d?.saveFile) {
+      const ext = exportExtension(format);
+      const r = await d.saveFile({ defaultName: name, bytes, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+      return r.ok ? { ok: true } : r;
+    }
+    downloadBytes(bytes, name, exportMime(format));
+    return { ok: true };
+  };
+  const [printJob, setPrintJob] = useState<PrintJob | null>(null);
+  // 印刷の対象（画面の割り付け。単独表示中はその 1 枚）を、いまの見えのまま撮る。
+  const preparePrint = (): PrintJob | null => {
+    const shown = soloTileId ? patient.tiles.filter((tl) => tl.id === soloTileId) : patient.tiles;
+    if (shown.length === 0) return null;
+    const printCols = soloTileId ? 1 : cols;
+    const target = soloTileId ?? resolveRoiEditTarget();
+    // 全患者を並べる表示では枠の患者情報が空なので、タイルの検査から取る。
+    const patientOf = (tl: Tile) => [fmtPN(tl.study.patientName ?? "") || t("print.noName"), tl.study.patientId ? `ID: ${tl.study.patientId}` : ""].filter(Boolean).join("　");
+    const keyTile = shown.find((tl) => tl.id === target) ?? shown[0];
+    return {
+      keyStudy: isVirtualTile(keyTile) ? null : { studyInstanceUid: keyTile.study.studyInstanceUid, patient: patientOf(keyTile) },
+      tiles: shown.map((tl) => ({
+        id: tl.id,
+        caption: [formatDicomDate(tl.study.studyDate ?? ""), tl.series.modality, tl.series.seriesDescription].filter(Boolean).join("  "),
+        patient: patientOf(tl),
+        snapshot: isVirtualTile(tl) || tl.instances.some(isVideoInstance) ? null : snapshotTile(tl.id, tl.series.modality),
+      })),
+      rows: soloTileId ? 1 : rows > 0 ? rows : Math.max(1, Math.ceil(shown.length / printCols)),
+      cols: printCols,
+      currentId: shown.some((tl) => tl.id === target) ? target : null,
+    };
+  };
+  // 外部 AI クライアントが依頼した画素置換の窓。
+  const [mcpReplace, setMcpReplace] = useState<(MaskReplaceRequest & { onResult: (r: MaskReplaceReply) => void }) | null>(null);
   // プラグインの派生シリーズ保存の確認（H4b）。保存は同意が取れてから実行する。
   const [pluginSave, setPluginSave] = useState<{
     request: PluginSaveRequest;
@@ -1817,6 +2148,7 @@ function TileGrid({
   const [presetsOpen, setPresetsOpen] = useState(false);
   // 操作/計測ツール（左ドラッグ割当）。グローバル（タブ内全タイル）に適用。既定 W/L。
   const [activeTool, setActiveTool] = useState<string>(TOOL_IDS.windowLevel);
+  const [toolbarCustomizeOpen, setToolbarCustomizeOpen] = useState(false);
   // ROI マネージャ（右サイドパネル）の表示。
   const [showRoiMgr, setShowRoiMgr] = useState(false);
   // 未実装メニューの「近日対応」トースト。
@@ -1834,6 +2166,58 @@ function TileGrid({
     setToast(msg);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 2500);
+  }, []);
+  // ── キー画像: 表示中のシリーズに次（前）が無いとき、スタディ内の次（前）のシリーズのキー画像へ進む ──
+  // 進み先のシリーズがすでにタイルにあればそれを選択し、無ければ現在のタイルの隣に足して開く。
+  // 開き終わる前に「見せて」を送ると受け手がおらず黙って消える（SeriesViewer のスタックも未構築のことがある）ので、
+  // 表示中の画像が狙いの SOP・フレームになるまで送り直す（最長 KEY_OPEN_TIMEOUT_MS）。
+  const keyJumpBusy = useRef(false);
+  const keyJumpLatest = useRef({ onInsertAdjacent, onToggleSolo, soloTileId, hasSelection: selectedIds.size > 0, notify, t });
+  keyJumpLatest.current = { onInsertAdjacent, onToggleSolo, soloTileId, hasSelection: selectedIds.size > 0, notify, t };
+  const goKeySeries = useCallback(async (tile: Tile, dir: 1 | -1) => {
+    if (keyJumpBusy.current) return;
+    keyJumpBusy.current = true;
+    const { notify: say, t: tr } = keyJumpLatest.current;
+    try {
+      const studyUid = tile.study.studyInstanceUid;
+      if (isVirtualTile(tile)) { say(tr("keyImage.unavailable")); return; }
+      const entries = getCachedKeyImages(studyUid);
+      const list = await fetchSeries(studyUid);
+      const nextUid = nextKeySeries(entries, orderSeriesUids(list), tile.series.seriesInstanceUid, dir);
+      const nextSeries = list.find((s) => s.seriesInstanceUid === nextUid);
+      if (!nextUid || !nextSeries) { say(tr(entries.length === 0 ? "keyImage.none" : dir === 1 ? "keyImage.noNext" : "keyImage.noPrev")); return; }
+      const insts = await fetchInstances(studyUid, nextUid);
+      const key = pickKeyInSeries(entries, nextUid, new Map(insts.map((i) => [i.sopInstanceUid, i.instanceNumber])), dir);
+      if (!key) return;
+      const pk = derivePatientKey(tile.study);
+      let target = tilesRef.current.find((tl) => !isVirtualTile(tl) && tl.study.studyInstanceUid === studyUid && tl.series.seriesInstanceUid === nextUid);
+      if (!target) {
+        await keyJumpLatest.current.onInsertAdjacent(pk, tile.id, dir === -1, tile.study, nextSeries);
+        target = { id: tileIdFor(studyUid, nextUid) } as Tile;
+      }
+      const tileId = target.id;
+      // 以降の ] [ K の宛先を移った先のタイルにする（宛先は resolveRoiEditTarget: 選択が 1 つ → 最後に触ったタイル）。
+      // 選択があるときだけ選択を移す（選択が無い利用者に、新しく選択状態を作らない）。
+      noteFocusedTile(tileId);
+      setFocusedTileId(tileId);
+      if (keyJumpLatest.current.hasSelection) setSelectedIds(new Set([tileId]));
+      const solo = keyJumpLatest.current.soloTileId;
+      if (solo && solo !== tileId) keyJumpLatest.current.onToggleSolo(pk, tileId);
+      const frame0 = key.frameNumber == null ? null : key.frameNumber - 1;
+      const deadline = Date.now() + KEY_OPEN_TIMEOUT_MS;
+      for (;;) {
+        if (hasRevealSeries(nextUid)) emitRoiReveal({ sopInstanceUid: key.sopInstanceUid, frame: frame0, seriesUid: nextUid });
+        const shown = getSeriesCommands(tileId)?.currentKeyRef() ?? null;
+        if (shown && shown.sopInstanceUid === key.sopInstanceUid && shown.frame0 === frame0) break;
+        if (Date.now() > deadline) { say(tr("keyImage.openTimeout")); return; }
+        await new Promise((r) => window.setTimeout(r, 150));
+      }
+      say(tr("keyImage.movedSeries", { name: nextSeries.seriesDescription || `#${nextSeries.seriesNumber ?? ""}` }));
+    } catch (e) {
+      say(tr("keyImage.failed", { msg: String(e) }));
+    } finally {
+      keyJumpBusy.current = false;
+    }
   }, []);
   // ビューポート側（Viewer2D）からの理由トースト（例: 非規則ボリュームで 3D ツール不可）。
   useEffect(() => subscribeToast((msg) => {
@@ -1861,6 +2245,7 @@ function TileGrid({
             lineWidth: Number.isFinite(lw) && lw > 0 ? lw : 1,
             ...parseAnnotationFont(m),
           });
+          setRoiDefaultName(m["roi.defaultName"]);
           // ROI 統計の表示モード（出す場所・詳しさ・選択中のみ・名前）。
           setRoiStatsDisplay(parseRoiStatsDisplay(m));
           // すでに描かれている注釈にも文字の変更を効かせる。
@@ -1876,6 +2261,25 @@ function TileGrid({
   }, []);
   // 別ウィンドウ（ROI 特徴量の画面）からの「このスライスを見せて」を受ける。
   useEffect(() => installRoiRevealReceiver(), []);
+  // 目印（点の ROI）を 3D ビューアから使う橋。タイルの一覧は呼ばれた時点のものを使う。
+  const pointHostRef = useRef<ReturnType<typeof installPointHost> | null>(null);
+  const pointTilesRef = useRef<string[]>([]);
+  pointTilesRef.current = patient.tiles.map((tl) => tl.id);
+  useEffect(() => {
+    const h = installPointHost(
+      () => pointTilesRef.current,
+      (uid) => {
+        const refId = annotationByUid(uid)?.metadata?.referencedImageId as string | undefined;
+        const sop = refId ? sopOfImageId(refId) : undefined;
+        if (refId && sop) emitRoiReveal({ sopInstanceUid: sop, frame: frameOfImageId(refId) });
+      },
+    );
+    pointHostRef.current = h;
+    return () => {
+      pointHostRef.current = null;
+      h.dispose();
+    };
+  }, []);
 
   // ROI 統計: 計算のイベント購読と、表示モード/選択に追従する textBox の出し分け。
   useEffect(() => {
@@ -1889,6 +2293,20 @@ function TileGrid({
   // 校正が変われば統計は嘘になる。SUV 校正の変更で全 ROI を再計算させる
   // （`roiPersistence.ts` の「古い統計を持ち回らない」と同じ方針）。
   useEffect(() => subscribeSuvStore(() => invalidateAllRoiStats()), []);
+  // 3D を開いたまま校正が変わったら、3D のコンテキストの校正だけを書き換えて知らせる（3D は帯で知らせ、［読み直す］で画素だけ換算し直す）。
+  useEffect(
+    () =>
+      subscribeSuvStore(() => {
+        const ctx = parseViewer3dCtx<Viewer3DCtxLike>(localStorage.getItem(VIEWER3D_CTX_KEY));
+        const uid = ctx?.series?.seriesInstanceUid;
+        if (!ctx || !uid || ctx.concat) return;
+        const suv = getSuv(uid);
+        const cal = suv ? { scale: suv.scale, unit: suv.unit, type: suv.type } : undefined;
+        if (!viewer3dCalChanged(ctx.cal, cal)) return;
+        writeViewer3dContext({ ...ctx, cal, calOrigin: "sync" });
+      }),
+    [],
+  );
   // XA の空間校正（カテーテル・定規）が変わったら ROI の統計も作り直す（長さ・面積の単位と値が変わる）
   useEffect(() => subscribeXaCalibration(() => invalidateAllRoiStats()), []);
   /**
@@ -1927,6 +2345,15 @@ function TileGrid({
         });
       }),
     [],
+  );
+
+  // ツールはグローバルモード（タブ内全タイルへ適用）。使用回数に数えるのは利用者の操作（actions.setTool）だけ。
+  const applyTool = useCallback(
+    (toolName: string) => {
+      setActiveTool(toolName);
+      runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.setActiveTool(toolName));
+    },
+    [patient.tiles],
   );
 
   const actions = useMemo<ViewerActions>(
@@ -2190,6 +2617,26 @@ function TileGrid({
           });
         });
       },
+      // PDF の文書を Encapsulated PDF として保存する。**必ず確認ダイアログを挟む**（抑止不可）。
+      saveEncapsulatedPdf: async (tileId, req, producer) => {
+        const id = tileId ?? pluginTargets()[0];
+        if (!id) return { ok: false, error: "no target tile" };
+        if (isTransientTileId(id)) return { ok: false, error: TRANSIENT_REF_ERROR };
+        const invalid = invalidPdfDocument(req);
+        if (invalid) return { ok: false, error: invalid };
+        const accepted = await confirmPluginSave({
+          kind: "pdf",
+          pluginName: producer.name,
+          pluginVersion: producer.version,
+          seriesDescription: req.seriesDescription ?? "Report",
+          instanceCount: 1,
+          documentBytes: req.pdf.byteLength,
+          mode,
+        });
+        if (!accepted) return { ok: false, cancelled: true };
+        const pending = queryViewerCommand(id, (c) => c.saveEncapsulatedPdf(req, producer));
+        return pending ? await pending : { ok: false, error: "tile is not available" };
+      },
       // H22: マスクを DICOM SEG として保存する。**必ず確認ダイアログを挟む**（抑止不可）。
       // 組み立てはダイアログの**前**に済ませる（通らない要求で同意を求めない）。
       saveSegmentation: async (req, producer) => {
@@ -2386,19 +2833,11 @@ function TileGrid({
         if (ids.some(isTransientTileId)) notify(t("series.transient.disabled"));
         runSeriesCommand(ids.filter((id) => !isTransientTileId(id)), (c) => c.setSlab(projection));
       },
-      // ツールはグローバルモード（タブ内全タイルへ適用）。
       setTool: (toolName) => {
-        setActiveTool(toolName);
-        runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.setActiveTool(toolName));
+        countTool2dUsage(toolName, TOOL_IDS);
+        applyTool(toolName);
       },
       setBrushSize: (size) => runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.setBrushSize(size)),
-      newPaintedRoi: () => {
-        const vp = getLastSegViewport();
-        if (!vp) { emitToast(t("roiMgr.needSegViewport")); return; }
-        void createNewMask(vp.viewportId, vp.imageIds).then((id) => {
-          if (id) emitToast(t("viewer2d.tool.newPainted.made", { name: getRoiMaskMeta(id)?.label ?? "" }));
-        });
-      },
       setWandTolerance: (tol) => runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.setWandTolerance(tol)),
       clearRois: () => {
         // 全消去は破壊的なので確認する。
@@ -2456,12 +2895,27 @@ function TileGrid({
         if (!target) { notify(t("roi.paste.noTile")); return; }
         if (!queryViewerCommand(target, (c) => c.duplicateRoi(roiUid))) return;
       },
+      transferRoi: (roiUid) => {
+        const src = roiOwnerTile(roiUid);
+        if (!src) { notify(t("roi.paste.noTile")); return; }
+        // 宛先: 同じ患者の、ソース以外の実在するシリーズのタイル（一時・連結の合成タイルは保管庫のシリーズでないので除く）。
+        const candidates = patient.tiles
+          .filter((tl) => tl.id !== src && !isVirtualTile(tl))
+          .map((tl) => ({
+            id: tl.id,
+            label: `${tl.series.seriesNumber ?? ""}${tl.series.seriesNumber != null ? ": " : ""}${tl.series.seriesDescription || tl.series.seriesInstanceUid}`,
+            modality: tl.series.modality ?? undefined,
+          }));
+        if (candidates.length === 0) { notify(t("roi.transfer.noTarget")); return; }
+        const meta = getRoiMaskMeta(roiUid);
+        setTransferDlg({ uid: roiUid, src, name: meta?.label || roiUid, candidates });
+      },
       toggleRoiManager: () => setShowRoiMgr((v) => !v),
       // 選択中の ROI（複数可）へスプライン Fit。対象が無ければ理由を出す（黙って何もしない、を避ける）。
       splineFitSelection: () => {
-        const { applied, enabled } = toggleSplineFit(selectedAnnotations());
+        const { applied, enabled, locked } = toggleSplineFit(selectedAnnotations());
         if (enabled === null) {
-          setToast(t("viewer2d.roi.splineFit.noTarget"));
+          setToast(t(locked ? "viewer2d.roi.lockedNoChange" : "viewer2d.roi.splineFit.noTarget"));
           if (toastTimer.current) window.clearTimeout(toastTimer.current);
           toastTimer.current = window.setTimeout(() => setToast(null), 2500);
           return;
@@ -2486,7 +2940,7 @@ function TileGrid({
       // 選択中の開いたポリゴンライン 2 本を 1 本につなぐ。断るときは理由を出す。
       joinPolylines: () => {
         const r = joinPolylines(selectedAnnotations());
-        notify(t(r === "ok" ? "viewer2d.roi.join.done" : r === "image" ? "viewer2d.roi.join.image" : "viewer2d.roi.join.hint"));
+        notify(t(r === "ok" ? "viewer2d.roi.join.done" : r === "locked" ? "viewer2d.roi.lockedNoChange" : r === "image" ? "viewer2d.roi.join.image" : "viewer2d.roi.join.hint"));
       },
       openLut: () => setLutOpen(true),
       // コントラスト調整（W/L）: 対象タイル群の現在 VOI を先頭タイルから読み、ダイアログを開く。
@@ -2528,15 +2982,35 @@ function TileGrid({
       },
       // 対象（選択→無ければ先頭）タイルのシリーズで 3D Viewer ウィンドウを開く（MainScreen と同方式）。
       launchViewer3D: () => {
+        // タイルを 2 枚以上選んでいれば、選んだシリーズを時相として開く（連結・一時のタイルは除く）。
+        const phasePicks = resolveTargets()
+          .map((id) => patient.tiles.find((tl) => tl.id === id))
+          .filter((tl): tl is NonNullable<typeof tl> => !!tl && !tl.transient && !tl.concat)
+          .map((tl) => ({ study: tl.study, series: tl.series }));
+        if (selectedIds.size >= 2 && phasePicks.length >= 2) { onOpenPhases(phasePicks); return; }
         const tid = resolveTargets()[0];
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.viewer3d")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { void openConcatWindow(tile.concat, mode, "viewer3d", { c: 0, t: 0 }, t, notify); return; }
         const dims = tileDimsRef.current.get(tile.id);
-        const suv = getSuv(tile.series.seriesInstanceUid);
+        if (tile.concat && tile.concat.axis !== "t") { void openConcatWindow(tile.concat, mode, "viewer3d", { c: 0, t: 0 }, t, notify); return; }
+        // 時間連結は、表示中の時相の元シリーズをふつうのシリーズとして開く。
+        const ph = tile.concat ? phaseLaunchContext(tile.concat, dims?.t ?? 0) : null;
+        if (tile.concat && !ph) { notify(t("series.concat.phaseUnavailable")); return; }
+        const study = ph?.study ?? tile.study;
+        const series = ph?.series ?? tile.series;
+        const suv = getSuv(series.seriesInstanceUid);
         const cal = suv ? { scale: suv.scale, unit: suv.unit, type: suv.type } : undefined;
-        const ctx = { study: tile.study, series: tile.series, c: dims?.c ?? 0, t: dims?.t ?? 0, range: tile.range, cal, ts: Date.now() };
+        // 2D で利用者が窓を調整していれば、3D の初期窓に使う（タグと同じなら渡さない。校正値の空間へ換算して渡す）。
+        const ws = queryViewerCommand(tile.id, (c) => c.getWindowState());
+        const win = ws
+          ? adjustedWindowForViewer3d(
+              { center: ws.center, width: ws.width },
+              tagWindowFromVoiLut(metaData.get("voiLutModule", ws.imageId)),
+              suv?.scale ?? 1,
+            )
+          : undefined;
+        const ctx = { study, series, c: dims?.c ?? 0, t: ph ? 0 : dims?.t ?? 0, range: tile.range, cal, calOrigin: "launch", win, phase: ph?.phase, phaseParts: ph && tile.concat ? tile.concat.parts.map((p, i) => ({ study: p.study, series: p.series, label: tile.concat!.labels[i] ?? "" })) : undefined, ts: Date.now() };
         localStorage.setItem("graphy-viewer3d-ctx", JSON.stringify(ctx));
         const d = desktop();
         if (d?.openViewer) void d.openViewer("viewer3d");
@@ -2548,21 +3022,41 @@ function TileGrid({
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.mpr")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { void openConcatWindow(tile.concat, mode, "mpr", {}, t, notify); return; }
-        const ctx = { study: tile.study, series: tile.series, range: tile.range, ts: Date.now() };
+        if (tile.concat && tile.concat.axis !== "t") { void openConcatWindow(tile.concat, mode, "mpr", {}, t, notify); return; }
+        const dims = tileDimsRef.current.get(tile.id);
+        const ph = tile.concat ? phaseLaunchContext(tile.concat, dims?.t ?? 0) : null;
+        if (tile.concat && !ph) { notify(t("series.concat.phaseUnavailable")); return; }
+        const ctx = ph
+          ? { study: ph.study, series: ph.series, c: dims?.c ?? 0, phase: ph.phase, ts: Date.now() }
+          : { study: tile.study, series: tile.series, range: tile.range, c: dims?.c ?? 0, t: dims?.t ?? 0, ts: Date.now() };
         localStorage.setItem("graphy-mpr-ctx", JSON.stringify(ctx));
         const d = desktop();
         if (d?.openViewer) void d.openViewer("mpr");
         else window.open(`${window.location.pathname}#mpr`, "graphy-mpr");
       },
       // 対象（選択→無ければ先頭）タイルのシリーズで Slicer ウィンドウを開く（MainScreen と同方式）。
+      // 対象タイルのシリーズで仮想内視鏡ウィンドウを開く。連結・範囲つきのタイルは扱わない（黙って全体へ戻さない）。
+      launchVirtualEndo: () => {
+        const tid = resolveTargets()[0];
+        const tile = patient.tiles.find((tl) => tl.id === tid);
+        if (!tile) { comingSoon(t("virtualEndo.title")); return; }
+        if (tile.transient) { notify(t("series.transient.disabled")); return; }
+        if (tile.concat || tile.range) { notify(t("virtualEndo.unsupportedTile")); return; }
+        const dims = tileDimsRef.current.get(tile.id);
+        openVirtualEndo({ study: tile.study, series: tile.series, c: dims?.c ?? 0, t: dims?.t ?? 0 });
+      },
       launchSlicer: () => {
         const tid = resolveTargets()[0];
         const tile = patient.tiles.find((tl) => tl.id === tid);
         if (!tile) { comingSoon(t("main.toolbar.slicer")); return; }
         if (tile.transient) { notify(t("series.transient.disabled")); return; }
-        if (tile.concat) { void openConcatWindow(tile.concat, mode, "slicer", { c: 0, t: 0 }, t, notify); return; }
-        const ctx = { study: tile.study, series: tile.series, range: tile.range, ts: Date.now() };
+        if (tile.concat && tile.concat.axis !== "t") { void openConcatWindow(tile.concat, mode, "slicer", { c: 0, t: 0 }, t, notify); return; }
+        const dims = tileDimsRef.current.get(tile.id);
+        const ph = tile.concat ? phaseLaunchContext(tile.concat, dims?.t ?? 0) : null;
+        if (tile.concat && !ph) { notify(t("series.concat.phaseUnavailable")); return; }
+        const ctx = ph
+          ? { study: ph.study, series: ph.series, c: dims?.c ?? 0, t: 0, phase: ph.phase, ts: Date.now() }
+          : { study: tile.study, series: tile.series, range: tile.range, c: dims?.c ?? 0, t: dims?.t ?? 0, ts: Date.now() };
         localStorage.setItem("graphy-slicer-ctx", JSON.stringify(ctx));
         const d = desktop();
         if (d?.openViewer) void d.openViewer("slicer");
@@ -2606,7 +3100,7 @@ function TileGrid({
                 c: dims?.c ?? 0,
                 t: dims?.t ?? 0,
               };
-            }),
+            }, (tile) => fetchSeriesLayout(tile.study.studyInstanceUid, tile.series.seriesInstanceUid).then((l) => ({ nC: l.nC, nT: l.nT }))),
       // 一時シリーズ: 参照タイルの幾何でプラグインの値を 1 枚のタイル（マップ = C）として開く。出所は host が入れる。
       openTransientSeries: async (spec, producer) => {
         const refId = spec.referenceTileId ?? pluginTargets()[0] ?? tilesRef.current.find((tl) => !tl.transient)?.id;
@@ -2751,6 +3245,50 @@ function TileGrid({
         if (!tid) return;
         void copyTileImageAsking(tid, t);
       },
+      // キー画像: 対象（選択→無ければ先頭）タイルの表示中の画像を、スタディの下書きレポートへ登録／解除する。
+      // 宛先は ROI の貼り付けと同じ規則（選択が 1 つ／タイルが 1 つ／最後に触ったタイル）。`resolveTargets()[0]` だと、
+      // 選択なしのとき全タイルの先頭＝常に 1 枚目のタイルに効いてしまい、2 枚目以降のシリーズに登録できない。
+      print: () => {
+        const job = preparePrint();
+        if (job) setPrintJob(job);
+        else notify(t("print.noTile"));
+      },
+      saveScreenCapture: () => {
+        const r = prepareSaveSc();
+        if (r.ok) setSaveSc({ tile: r.tile, ref: r.ref, snapshot: r.snapshot });
+        else notify(t(r.key));
+      },
+      exportImage: () => { void openImageExport(); },
+      toggleKeyImage: () => {
+        const tid = resolveRoiEditTarget();
+        const tile = patient.tiles.find((tl) => tl.id === tid);
+        if (!tid || !tile) { notify(t("keyImage.pickTile")); return; }
+        const ref = getSeriesCommands(tid)?.currentKeyRef() ?? null;
+        if (!ref) { notify(t("keyImage.unavailable")); return; }
+        void toggleKeyImage(tile.study, ref).then((r) => {
+          // 登録・解除の通知は、どのシリーズのどの画像かを同じ形で示す。
+          const at = (key: "added" | "removed", n: number) => {
+            const series = tile.series.seriesDescription || `#${tile.series.seriesNumber ?? "?"}`;
+            const number = ref.instanceNumber ?? "?";
+            return ref.frame0 != null
+              ? t(`keyImage.${key}AtFrame`, { series, number, frame: ref.frame0 + 1, n })
+              : t(`keyImage.${key}At`, { series, number, n });
+          };
+          if (r.kind === "added") notify(at("added", r.count));
+          else if (r.kind === "removed") notify(at("removed", r.count));
+          else if (r.kind === "final-only") notify(t("keyImage.finalOnly"));
+          else notify(t("keyImage.failed", { msg: r.message }));
+        });
+      },
+      goKeyImage: (dir) => {
+        const tid = resolveRoiEditTarget();
+        const tile = tid ? tilesRef.current.find((tl) => tl.id === tid) : undefined;
+        if (!tid || !tile) { notify(t("keyImage.pickTile")); return; }
+        const r = getSeriesCommands(tid)?.goToKeyImage(dir);
+        if (!r || r === "moved") return;
+        if (r === "unavailable") { notify(t("keyImage.unavailable")); return; }
+        void goKeySeries(tile, dir); // このシリーズに次（前）が無い（end）・キー画像が無い（none）→ 他のシリーズを探す
+      },
       openReport: () => {
         const tid = resolveTargets()[0];
         const tile = patient.tiles.find((tl) => tl.id === tid);
@@ -2758,7 +3296,7 @@ function TileGrid({
         setReportTarget(tile);
       },
     }),
-    [resolveTargets, pluginTargets, resolveRoiEditTarget, notify, onSetGrid, onSetSync, onSetFusion, onAddTransientTile, onRemoveTile, patient.patientKey, patient.tiles, comingSoon, t],
+    [applyTool, resolveTargets, pluginTargets, resolveRoiEditTarget, notify, goKeySeries, onSetGrid, onSetSync, onSetFusion, onAddTransientTile, onRemoveTile, patient.patientKey, patient.tiles, comingSoon, t],
   );
 
   // AI アシスタント窓からの表示操作（main 中継）。許可リストの操作だけを受け、引数は実行器が再検証する。
@@ -2802,10 +3340,18 @@ function TileGrid({
   useAssistantBridge({
     tileIds: patient.tiles.map((tl) => tl.id),
     resolveTargets,
+    openMaskReplace: (request) => new Promise((resolve) => setMcpReplace({ ...request, onResult: resolve })),
+    openSaveSc: (request) => new Promise((resolve) => {
+      const r = prepareSaveSc();
+      if (!r.ok) { resolve({ ok: false, error: r.reason }); return; }
+      setSaveSc({ tile: r.tile, ref: r.ref, snapshot: r.snapshot, request: { ...request, onResult: resolve } });
+    }),
+    openExportImage: (request: ExportImageRequest) => new Promise<ExportImageReply>((resolve) => { openImageExport(undefined, { ...request, onResult: resolve }).catch(() => resolve({ ok: false, error: "bad-result" })); }),
+    isExportImageOpen: () => exportOpeningRef.current || !!document.querySelector('[data-testid="image-export-dialog"]'),
     activeTool,
     layoutCols: cols,
     layoutSetting: patient.gridCols, // 0 = 自動。元に戻すとき自動を固定の列数にしない
-    setTool: actions.setTool,
+    setTool: applyTool, // アシスタント・外部クライアントの操作は、使用回数に数えない
     setLayoutCols: (c) => onSetGrid(patient.patientKey, 0, c),
     presets: wlPresets.map((p) => ({ key: p.key, label: presetLabel(p, t), center: p.center, width: p.width })),
     captureTile: async (tileId, withRoi, crop) => {
@@ -2833,6 +3379,7 @@ function TileGrid({
    */
   const revealRoi = useCallback((roiUid: string) => {
     runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.selectRoi(roiUid, true));
+    pointHostRef.current?.announce(roiUid); // 点の ROI なら 3D の印も強調する
     const ann = annotationByUid(roiUid);
     const refId = ann?.metadata?.referencedImageId as string | undefined;
     if (!refId) return;
@@ -2850,8 +3397,13 @@ function TileGrid({
   //    並び、貼り付けが全タイルで起きる。宛先は `resolveRoiEditTarget()` が 1 つに決める。
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
-  // タイル下の操作バーからのツール切替の依頼（ROI・描画ツール有効中のパンなど）を、画面のツールバーと同じ setTool へ通す。
-  useEffect(() => registerToolRequestHandler((name) => actionsRef.current.setTool(name)), []);
+  // タイル下の操作バーからのツール切替の依頼（ROI・描画ツール有効中のパンなど）を、画面のツールバーと同じ切替へ通す。
+  // 依頼には画面の自動の切替（断面に入ったときなど）も含まれるので、使用回数に数えない。
+  const applyToolRef = useRef(applyTool);
+  applyToolRef.current = applyTool;
+  useEffect(() => registerToolRequestHandler((name) => applyToolRef.current(name)), []);
+  // グリッド表示だけの画面でも Delete が効くように（リスナは 1 本）。
+  useEffect(() => installRoiDeleteKey(), []);
   // 戻る・進むボタンのクリックに割り当てた操作（設定。viewer/mouseBindings.ts）。ツールバーの同じ操作を呼ぶだけ。
   // 文字入力欄・解析ダイアログなどの上のクリックは、キー操作と同じく実行しない。
   useEffect(
@@ -2877,6 +3429,15 @@ function TileGrid({
       } else if (matchesShortcut("roi-paste", e)) {
         e.preventDefault();
         actionsRef.current.pasteRoi();
+      } else if (matchesShortcut("keyimage-toggle", e)) {
+        e.preventDefault();
+        actionsRef.current.toggleKeyImage();
+      } else if (matchesShortcut("keyimage-next", e)) {
+        e.preventDefault();
+        actionsRef.current.goKeyImage(1);
+      } else if (matchesShortcut("keyimage-prev", e)) {
+        e.preventDefault();
+        actionsRef.current.goKeyImage(-1);
       } else if (matchesShortcut("roi-deselect", e)) {
         // preventDefault しない（同じ Esc でダイアログやメニューも閉じる）。
         deselectAllRois();
@@ -2903,6 +3464,7 @@ function TileGrid({
       <PluginSeriesPanels />
       {/* 外部 AI 送信の同意ダイアログ。本体のツリー内に置かないと i18n が効かない。 */}
       <Viewer2DMenuBar
+        onCustomizeToolbar={() => setToolbarCustomizeOpen(true)}
         actions={actions}
         refLines={refLines}
         panelVisible={panelVisible}
@@ -2922,10 +3484,19 @@ function TileGrid({
           undo: hanging.undo,
           canUndo: hanging.canUndo,
           manage: hanging.manage,
+          saveCurrent: () => {
+            if (hanging.blocked) { emitToast(t("viewer2d.hanging.multiPatient")); return; }
+            // 適用と同じく、対象（選択→無ければ先頭）タイルの検査について保存する。
+            const target = resolveTargets()[0];
+            const tile = patient.tiles.find((tl) => tl.id === target) ?? patient.tiles[0];
+            if (tile) hanging.saveCurrent(tile.study, patient.tiles, { rows: patient.gridRows, cols: patient.gridCols });
+          },
         }}
         onClose={() => window.close()}
       />
       <Viewer2DToolbar
+        customizeOpen={toolbarCustomizeOpen}
+        onCustomizeOpenChange={setToolbarCustomizeOpen}
         actions={actions}
         layoutCols={patient.gridCols}
         refLines={refLines}
@@ -2962,6 +3533,32 @@ function TileGrid({
       )}
       <WlPresetDialog open={presetsOpen} onClose={() => setPresetsOpen(false)} />
       {/* プラグインの派生シリーズ保存の確認（H4b・抑止不可）。 */}
+      {transferDlg && (
+        <RoiTransferDialog
+          roiName={transferDlg.name}
+          candidates={transferDlg.candidates}
+          onClose={() => setTransferDlg(null)}
+          onConfirm={(destId) => {
+            const dlg = transferDlg;
+            setTransferDlg(null);
+            // ソースの ROI を患者座標のまま読み、宛先タイルで最も近いスライスへ置く。置けなければ何も作らず理由を出す。
+            const entry = queryViewerCommand(dlg.src, (c) => c.getRoiWorldEntry(dlg.uid));
+            if (!entry) { notify(t("roi.transfer.fail.read")); return; }
+            const res = queryViewerCommand(destId, (c) => c.placeRoiByWorld(entry));
+            if (!res) { notify(t("roi.transfer.fail.noTile")); return; }
+            if (!res.ok) { notify(t(`roi.transfer.fail.${res.reason}`)); return; }
+            notify(t("roi.transfer.done", { k: res.sliceIndex + 1, n: res.sliceCount, d: res.distMm.toFixed(2) }));
+          }}
+        />
+      )}
+      {mcpReplace && (
+        <MaskReplaceDialog
+          context={mcpReplace.context}
+          rois={mcpReplace.rois}
+          onClose={() => setMcpReplace(null)}
+          request={mcpReplace}
+        />
+      )}
       {pluginSave && (
         <PluginSaveConfirmDialog
           request={pluginSave.request}
@@ -2993,6 +3590,7 @@ function TileGrid({
       <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
       {/* 単独表示のタイルは、このグリッドの外枠いっぱいに重ねる（他のタイルの大きさは変えない）。 */}
       <div style={{ position: "relative", flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column" }}>
+        <RoiSelectionBadge />
       <div
         data-testid="viewer2d-tile-grid"
         data-grid-rows={rows}
@@ -3041,6 +3639,7 @@ function TileGrid({
             onRangeClear={() => onTileRangeClear(patient.patientKey, tile.id)}
             onDimChange={(c, tIdx, z) => tileDimsRef.current.set(tile.id, { c, t: tIdx, z })}
             onDrop={handleDrop}
+            onExportImage={() => { setFocusedTileId(tile.id); void openImageExport(tile.id); }}
           />,
           // 単独表示のタイルは絶対配置でグリッドの流れから外れるので、同じ升に空の占位を置いて他のタイルが動かないようにする。
           soloTileId === tile.id ? <div key={`${tile.id}#solo-placeholder`} aria-hidden="true" /> : null,
@@ -3070,6 +3669,22 @@ function TileGrid({
       {/* ROI の上での右クリック: 複製・コピーと、（ポリゴン系なら）スプライン Fit。 */}
       {roiMenu && (
         <div style={{ ...ctxMenuBox, left: roiMenu.x, top: roiMenu.y }} onClick={(e) => e.stopPropagation()}>
+          {roiMenu.freeLine &&
+            (["redraw", "move"] as const).map((mode) => (
+              <button
+                key={mode}
+                style={ctxMenuItem}
+                data-testid={`roi-ctx-freeline-${mode}`}
+                onClick={() => {
+                  setFreeLineDragMode(mode);
+                  emitToast(t(mode === "move" ? "roi.freeLine.mode.move" : "roi.freeLine.mode.redraw"));
+                  setRoiMenu(null);
+                }}
+              >
+                <span style={{ width: 14, display: "inline-block" }}>{getFreeLineDragMode() === mode ? "✓" : ""}</span>
+                {t(mode === "move" ? "roi.freeLine.drag.move" : "roi.freeLine.drag.redraw")}
+              </button>
+            ))}
           <button
             style={ctxMenuItem}
             data-testid="roi-ctx-duplicate"
@@ -3091,6 +3706,17 @@ function TileGrid({
           >
             <span style={{ width: 14, display: "inline-block" }} />
             {t("viewer2d.roi.copy")}
+          </button>
+          <button
+            style={ctxMenuItem}
+            data-testid="roi-ctx-transfer"
+            onClick={() => {
+              actions.transferRoi(roiMenu.uid);
+              setRoiMenu(null);
+            }}
+          >
+            <span style={{ width: 14, display: "inline-block" }} />
+            {t("viewer2d.roi.transfer")}
           </button>
           {roiMenu.measure && (
             <button
@@ -3126,7 +3752,8 @@ function TileGrid({
               data-testid="roi-ctx-spline-fit"
               onClick={() => {
                 const ann = annotationByUid(roiMenu.uid);
-                if (ann && setSplineFitOn(ann, !roiMenu.fitted)) renderAnnotations();
+                if (ann && isRoiLocked(roiMenu.uid)) notify(t("viewer2d.roi.lockedNoChange"));
+                else if (ann && setSplineFitOn(ann, !roiMenu.fitted)) renderAnnotations();
                 setRoiMenu(null);
               }}
             >
@@ -3212,7 +3839,9 @@ function TileGrid({
           mode={mode}
           onRevealRoi={revealRoi}
           onDuplicateRoi={(uid) => actions.duplicateRoi(uid)}
+          onTransferRoi={(uid) => actions.transferRoi(uid)}
           onMaskToContour={maskToContour}
+          onMaskReplaceContext={maskReplaceContext}
           onCopyRoi={(uid) => actions.copyRoi(uid)}
           onConvertToRoi={(uid) => actions.convertMeasureToRoi(uid)}
           onClose={() => setShowRoiMgr(false)}
@@ -3300,6 +3929,63 @@ function TileGrid({
           studyUid={maxSectionTarget.study.studyInstanceUid}
           seriesUid={maxSectionTarget.series.seriesInstanceUid}
           onClose={() => setMaxSectionTarget(null)}
+        />
+      )}
+      {printJob && (
+        <PrintDialog
+          job={printJob}
+          keySource={printJob.keyStudy ? {
+            patient: printJob.keyStudy.patient,
+            load: () => loadPrintKeyImages(printJob.keyStudy!.studyInstanceUid),
+            render: (item) => renderKeyImage(mode, printJob.keyStudy!.studyInstanceUid, item),
+          } : null}
+          host={desktop()?.printRender && desktop()?.saveFile ? { renderPrint: desktop()!.printRender!, saveFile: desktop()!.saveFile! } : null}
+          onSaved={() => { setPrintJob(null); emitToast(t("print.done")); }}
+          onPrinted={() => { setPrintJob(null); emitToast(t("print.sent")); }}
+          onClose={() => setPrintJob(null)}
+        />
+      )}
+      {imageExport && (
+        <ImageExportDialog
+          snapshot={imageExport.snapshot}
+          meta={imageExport.meta}
+          blocks={imageExport.blocks}
+          cropRect={imageExport.cropRect}
+          initial={imageExport.initial}
+          request={imageExport.request}
+          readSource={() => readExportSource(imageExport.tileId, imageExport.modality)}
+          save={saveExportedImage}
+          readDicom={imageExport.dicomRef ? (display) => readExportDicom(imageExport, display) : undefined}
+          series={imageExport.series}
+          sink={desktop()?.exportFolderBegin ? "folder" : "zip"}
+          saveSeries={(sel, ctl) => saveExportedSeries(imageExport, sel, ctl)}
+          onChoice={(sel) => { void saveSettings({ [IMAGE_EXPORT_KEY]: serializeLastSelection(sel) }).catch(() => undefined); }}
+          onSaved={(info) => {
+            setImageExport(null);
+            emitToast(info ? t(info.location ? "imgExport.series.doneAt" : "imgExport.series.done", { n: info.count, path: info.location ?? "" }) : t("imgExport.done"));
+          }}
+          onClose={() => setImageExport(null)}
+        />
+      )}
+      {saveSc && (
+        <SaveScDialog
+          snapshot={saveSc.snapshot}
+          request={saveSc.request}
+          destination={screenCaptureDestination}
+          save={(png, description, extra) => postScreenCapture(screenCaptureMeta({
+            studyInstanceUid: saveSc.tile.study.studyInstanceUid,
+            seriesInstanceUid: saveSc.tile.series.seriesInstanceUid,
+            description,
+            ref: saveSc.ref,
+            instances: saveSc.tile.instances,
+            ...extra,
+          }), png)}
+          onSaved={(result) => {
+            emitDbChanged({ reason: "series-create", studyUids: [saveSc.tile.study.studyInstanceUid] });
+            setSaveSc(null);
+            emitToast(t("saveSc.done", { n: result.seriesNumber }));
+          }}
+          onClose={() => setSaveSc(null)}
         />
       )}
       {reportTarget && (
@@ -3411,6 +4097,7 @@ function TileCell({
   onRangeClear,
   onDimChange,
   onDrop,
+  onExportImage,
 }: {
   tile: Tile;
   /** ヘッダのダブルクリックで単独表示中（グリッドの外枠いっぱいに重ねる）。 */
@@ -3445,6 +4132,8 @@ function TileCell({
   onRangeClear: () => void;
   onDimChange: (c: number, t: number, z: number) => void;
   onDrop: (targetTileId: string, zone: "before" | "after" | "center" | "none") => void;
+  /** ⤓ のクリック: 画像の書き出し窓を開く。 */
+  onExportImage: () => void;
 }) {
   const { t } = useI18n();
   useDateFormat(); // 書式の設定が変わったら再描画する
@@ -3557,7 +4246,9 @@ function TileCell({
   }, [tile.fusion?.series.seriesInstanceUid]);
 
   const seriesLabel = tile.concat
-    ? t("series.concat.heading", { parts: tile.concat.labels.join(" + "), count: tile.concat.layout.nZ })
+    ? tile.concat.axis === "t"
+      ? t("series.concat.timeHeading", { parts: tile.concat.labels.join(" → "), phases: tile.concat.layout.nT })
+      : t("series.concat.heading", { parts: tile.concat.labels.join(" + "), count: tile.concat.layout.nZ })
     : tile.series.seriesDescription ||
       `#${tile.series.seriesNumber ?? "?"} ${tile.series.modality ?? ""}`.trim();
   const dateFmt = useDateFormat(); // 書式が変わったら見出しを描き直す
@@ -3927,15 +4618,16 @@ function TileCell({
 
         {/* 画像エクスポート用ドラッグハンドル。
             ドラッグ → 外部(デスクトップ/他アプリ)へ PNG をネイティブドラッグ保存。
-            クリック → PNG ダウンロード（web フォールバック兼用）。 */}
+            クリック → 画像の書き出し窓。 */}
         <span
           role="button"
           tabIndex={0}
           draggable
           onDragStart={(e) => { e.stopPropagation(); startTileDrag(e, tile.id, seriesLabel); }}
-          onClick={(e) => { e.stopPropagation(); captureAndDownload(tile.id); }}
+          onClick={(e) => { e.stopPropagation(); onExportImage(); }}
           style={{ ...xbtn, cursor: "grab", fontSize: 13, lineHeight: 1, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
           title={t("viewer2d.exportDrag")}
+          data-testid="tile-capture-download"
         >
           ⤓
         </span>
@@ -4592,16 +5284,20 @@ function AdjustNumber({
  * - initialStudyUid が設定されると対応するスタディノードを自動展開する。
  * - 手動検索フォームで別患者のスタディを追加検索することもできる。
  */
+const THUMBS_KEY = "graphy-series-thumbs";
+
 function StudyBrowser({
   patients,
   onAdd,
   onOpenRange,
   onOpenConcat,
+  onOpenPhases,
   hidden,
   activeKey,
   global,
   colors,
   onRemoveTile,
+  viewerMode,
   initialPatientId,
   initialPatientName,
   initialStudyUid,
@@ -4610,6 +5306,7 @@ function StudyBrowser({
   onAdd: (study: Study, series: Series) => void;
   onOpenRange: (study: Study, series: Series) => void;
   onOpenConcat: (picks: ConcatPick[]) => void;
+  onOpenPhases: (picks: ConcatPick[]) => void;
   /** true で非表示。アンマウントはしない（検索結果・チェック・展開を保つ）。 */
   hidden: boolean;
   activeKey: string | null;
@@ -4617,11 +5314,22 @@ function StudyBrowser({
   global: boolean;
   colors: PatientColorMap;
   onRemoveTile: (patientKey: string, tileId: string) => void;
+  viewerMode: "standalone" | "web";
   initialPatientId?: string | null;
   initialPatientName?: string | null;
   initialStudyUid?: string | null;
 }) {
   const { t } = useI18n();
+  // シリーズ行のサムネイル（既定 ON。OFF なら従来の文字だけの行）。
+  const [thumbs, setThumbs] = useState<boolean>(() => {
+    try { return localStorage.getItem(THUMBS_KEY) !== "0"; } catch { return true; }
+  });
+  const toggleThumbs = useCallback(() => {
+    setThumbs((v) => {
+      try { localStorage.setItem(THUMBS_KEY, v ? "0" : "1"); } catch { /* 保存できなくても動く */ }
+      return !v;
+    });
+  }, []);
   const [patientId, setPatientId] = useState("");
   const [patientName, setPatientName] = useState("");
   // undefined = 未検索, null = 検索中, Study[] = 結果（空配列含む）
@@ -4750,6 +5458,10 @@ function StudyBrowser({
           );
         })}
       </details>
+      <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, color: "#33404d" }} title={t("viewer2d.leftPanel.thumbsHelp")}>
+        <input type="checkbox" data-testid="series-thumbs-toggle" checked={thumbs} onChange={toggleThumbs} />
+        {t("viewer2d.leftPanel.thumbs")}
+      </label>
       <details open style={listBox} data-testid="left-picked-list">
         <summary style={listHead}>{t("viewer2d.leftPanel.picked", { count: picked.length })}</summary>
         {picked.map((p) => (
@@ -4762,12 +5474,17 @@ function StudyBrowser({
           </div>
         ))}
         {picked.length > 0 && (
-          <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 4 }}>
+          <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 4 }}>
             <button
               type="button" data-testid="series-concat-open" style={searchBtn} disabled={picked.length < 2}
               title={picked.length < 2 ? t("openConcat.needTwo") : undefined}
               onClick={() => onOpenConcat(picked)}
             >{t("openConcat.menu", { count: picked.length })}</button>
+            <button
+              type="button" data-testid="series-phases-open" style={searchBtn} disabled={picked.length < 2}
+              title={picked.length < 2 ? t("openConcat.needTwo") : undefined}
+              onClick={() => onOpenPhases(picked)}
+            >{t("openPhases.menu", { count: picked.length })}</button>
             <button type="button" onClick={() => setPicked([])}>{t("openConcat.clear")}</button>
           </div>
         )}
@@ -4788,6 +5505,8 @@ function StudyBrowser({
             key={`${s.studyInstanceUid}:${treeVersion}`}
             study={s}
             tileOwner={tileOwner}
+            thumbs={thumbs}
+            viewerMode={viewerMode}
             dot={(() => {
               const pk = derivePatientKey(s);
               return colors.has(pk) ? patientColorOf(colors, pk) : undefined;
@@ -4809,6 +5528,8 @@ function StudyBrowser({
 function StudyNode({
   study,
   tileOwner,
+  thumbs,
+  viewerMode,
   dot,
   onRemoveTile,
   onAdd,
@@ -4819,6 +5540,9 @@ function StudyNode({
 }: {
   study: Study;
   tileOwner: Map<string, string>;
+  /** シリーズ行にサムネイルを出すか。 */
+  thumbs: boolean;
+  viewerMode: "standalone" | "web";
   /** この患者が表示中ならその色（検索結果のどれが開いている患者かを色で示す）。 */
   dot?: PatientColor;
   onRemoveTile: (patientKey: string, tileId: string) => void;
@@ -4832,6 +5556,8 @@ function StudyNode({
   const { t } = useI18n();
   const [open, setOpen] = useState(autoOpen);
   const [series, setSeries] = useState<Series[] | null>(null);
+  // いま操作中のタイル（サムネイルの橙の枠）。
+  const focusedTile = useSyncExternalStore(subscribeFocusedTile, getFocusedTile);
 
   // autoOpen の場合はマウント時にシリーズを自動ロード。
   useEffect(() => {
@@ -4914,6 +5640,15 @@ function StudyNode({
                 _resetDragState();
               }}
             >
+              {thumbs && (
+                <SeriesThumb
+                  mode={viewerMode}
+                  studyUid={study.studyInstanceUid}
+                  series={se}
+                  loaded={loaded}
+                  focused={focusedTile === tileId}
+                />
+              )}
               <input
                 type="checkbox"
                 data-testid="series-concat-pick"

@@ -25,12 +25,14 @@ describe("minEffectOf / HOST_EFFECTS", () => {
     expect(minEffectOf("getRois")).toBe("read");
     expect(minEffectOf("showOverlay")).toBe("display");
     expect(minEffectOf("createRoi")).toBe("write");
+    expect(minEffectOf("showLines")).toBe("display"); // 表示だけ（保存しない）
+    expect(minEffectOf("showSurfaceValues")).toBe("display"); // 表示だけ（保存しない）。表に無いと write になり display の権限で止まる
     expect(minEffectOf("db")).toBe("write");
     expect(minEffectOf("notInTheTable")).toBe("write");
     expect(minEffectOf("toString")).toBe("write"); // Object.prototype のメンバ名でも表を素通りしない
   });
   it("書き込み系は全部 write（取りこぼし防止の名指し）", () => {
-    for (const k of ["setRoiMeta", "createRoi", "removeCreatedRoi", "removeLabelVolume", "saveDerivedSeries", "saveStructuredReport", "saveSegmentation", "saveStore", "deleteStore", "runBackend", "ai", "file"]) {
+    for (const k of ["setRoiMeta", "createRoi", "removeCreatedRoi", "removeLabelVolume", "saveDerivedSeries", "saveStructuredReport", "saveEncapsulatedPdf", "saveSegmentation", "saveStore", "deleteStore", "runBackend", "ai", "file"]) {
       expect(HOST_EFFECTS[k as keyof typeof HOST_EFFECTS], k).toBe("write");
     }
   });

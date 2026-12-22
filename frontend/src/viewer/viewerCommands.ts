@@ -10,6 +10,9 @@
  * Viewer2D 内部の命令的操作（Fit/回転/Invert/LUT…）を外から起動するための薄い仲介。
  * referenceLines/sliceSync と同じモジュールレベル・レジストリ方式。
  */
+import type { MaskReplaceContext } from "./maskReplaceSource";
+import type { RoiOperand } from "./roiBooleanOps";
+import type { RoiWorldEntry, TransferFailure } from "./roiTransfer";
 import { useSyncExternalStore } from "react";
 import type { PluginAnalysisInput } from "../report/analysisResults";
 import type { VisibleRegion } from "./visibleRegion";
@@ -83,6 +86,10 @@ export interface ViewerTargetInfo {
   /** ZCT モデルのチャンネル / 時相（多次元でないシリーズは 0）。 */
   c: number;
   t: number;
+  /** チャンネル数・時相数（多次元でないシリーズは 1）。`tLabel` は表示中の時相の名前（連結したシリーズ名など）。 */
+  cCount?: number;
+  tCount?: number;
+  tLabel?: string;
   modality: string;
 }
 
@@ -185,6 +192,8 @@ export interface ViewerPixelData {
  * が組み立てる。計測グループは**病変 1 つ**に対応し、時系列で同じ病変を結ぶ `trackingId` を必ず持つ。
  */
 export interface ViewerSrRequest {
+  /** 内容がどの検査についてのものか。指定すると、保存先のタイルの検査と違えば保存しない。 */
+  studyInstanceUid?: string;
   /** シリーズ説明（一覧に出る。プラグイン由来なら `[Plugin] ` が前置される）。 */
   seriesDescription?: string;
   /** 文書タイトル（自由文）。 */
@@ -195,6 +204,25 @@ export interface ViewerSrRequest {
   groups: ViewerSrMeasurementGroup[];
   /** 所見テキスト（経時判定のまとめ等。画像参照を持たない）。 */
   findings?: { label: string; text: string }[];
+}
+
+/**
+ * PDF の文書を DICOM（Encapsulated PDF）として保存する要求。
+ *
+ * <p>患者・検査の属性は渡せない。本体が表示中の検査から引き継ぐ。
+ */
+export interface ViewerPdfDocumentRequest {
+  /**
+   * 文書がどの検査についてのものか。保存先のタイルの検査と違えば保存しない
+   * （文書の中身を作った後に、タイルの表示が別の患者に変わることがある）。
+   */
+  studyInstanceUid: string;
+  /** PDF のバイト列（`host.renderPdf` の戻り値）。32 MiB まで。 */
+  pdf: Uint8Array;
+  /** 文書タイトル（自由文）。 */
+  documentTitle?: string;
+  /** シリーズ説明（一覧に出る。プラグイン由来なら `[Plugin] ` が前置される）。 */
+  seriesDescription?: string;
 }
 
 export interface ViewerSrMeasurementGroup {
@@ -360,8 +388,8 @@ export interface ViewerDerivedSeriesRequest {
    * 「何も無い場所」が骨と同程度の値を持つ誤ったシリーズが出来た。何を背景と呼ぶかは
    * プラグインしか知らないので、**明示させて拒否する**方針にした。
    *
-   * <p>この値は DICOM の `PixelPaddingValue` としても書かれるので、ビューア側は
-   * 「データ無し」として扱える（W/L の自動計算からも外れる）。CT のマスクなら空気の −1000 が素直。
+   * <p>この値は DICOM の `PixelPaddingValue` としても書かれ、受け取る側が背景を区別できる（本体の W/L や統計は、
+   * いまはこの値を除外しない）。CT のマスクなら空気の −1000 が素直。
    */
   background?: number;
   /**
@@ -678,10 +706,33 @@ export type InterpolateRoisResult =
   | { ok: true; created: number; skippedExisting: number; empty: number; holes: number; duplicateSlices: number; failed: number }
   | { ok: false; reason: "no-keys" | "need-two" | "thick-slab" | "reformat" | "no-geometry" | "no-image" };
 
+/** `getMaskReplaceContext` の結果。 */
+export type MaskReplaceContextResult =
+  | { ok: true; context: MaskReplaceContext }
+  | { ok: false; reason: "not-here" | "thickSlab" | "reformat" };
+
 /** `maskToContours` の結果。`not-here` は、このタイルがその塗りの元画像を表示していない。 */
 export type MaskToContoursResult =
-  | { ok: true; created: number; slices: number; holes: number; failed: number }
+  | { ok: true; created: number; slices: number; holes: number; failed: number; uids: string[] }
   | { ok: false; reason: "not-here" | "empty" | "thick-slab" | "reformat" };
+
+/** このタイルに出ている塗りの ROI（segment ごと）。 */
+export interface PaintedRoiInfo {
+  maskId: string;
+  segIndex: number;
+  /** ROI マネージャの行と同じ名前。 */
+  name: string;
+  /** 前景のあるスライスの数（このタイルのスタック上）。 */
+  slices: number;
+  visible: boolean;
+  /** 形の ROI を置けない表示（ThickSlab・断面の組み直し）なら、その理由。 */
+  blocked: "thick-slab" | "reformat" | null;
+}
+
+/** {@link ViewerCommands.placeRoiByWorld} の結果。 */
+export type PlaceRoiByWorldResult =
+  | { ok: true; uid: string; sliceIndex: number; sliceCount: number; distMm: number }
+  | { ok: false; reason: TransferFailure | "blocked" | "noViewport" };
 
 export interface ViewerCommands {
   fit(): void;
@@ -778,6 +829,11 @@ export interface ViewerCommands {
     req: ViewerSrRequest,
     producer: { id: string; name: string; version: string },
   ): Promise<ViewerSrResult>;
+  /** PDF の文書を Encapsulated PDF として保存する。**確認は画面側で取ってからここへ来る**。 */
+  saveEncapsulatedPdf(
+    req: ViewerPdfDocumentRequest,
+    producer: { id: string; name: string; version: string },
+  ): Promise<ViewerSrResult>;
   /**
    * アンギオ解析の結果を **本体と同じ SR** として保存する（H37）。
    * スタディは表示中のものを本体が入れ、参照 SOP がその並びに無ければ拒否する。
@@ -865,6 +921,12 @@ export interface ViewerCommands {
   pasteRoi(): string[];
   /** ROI をその場で複製する（クリップボードの中身は変えない）。 */
   duplicateRoi(roiUid: string): string | null;
+  /** ROI を患者座標のまま読む（別シリーズへ写す元）。読めなければ null。 */
+  getRoiWorldEntry(roiUid: string): RoiWorldEntry | null;
+  /** 別シリーズの ROI を、このタイルのシリーズの最も近いスライスへ患者座標で置く。写せなければ理由を返し、何も作らない。 */
+  placeRoiByWorld(entry: RoiWorldEntry): PlaceRoiByWorldResult;
+  /** 点の ROI を、患者座標のまま最寄りのスライスに置く。このタイルがそのシリーズ・C/T を出していなければ `series-not-open`。 */
+  placePointRoiAtWorld(ctx: import("./pointBridge").PointContext, lps: [number, number, number]): import("./pointBridge").AddPointResult;
   /**
    * 選択した面 ROI（2 つ以上）の**間のスライス**に、形状補間で閉じた ROI（フリーハンド）を作る（`viewer/roiInterpolate.ts`）。
    * 結果の通知（トースト）はここで出す。⚠ プラグインには出していない（ROI は読影医の計測という既存の方針）。
@@ -874,7 +936,10 @@ export interface ViewerCommands {
    * 塗りの ROI を、スライスごと・塊ごとの閉じた ROI（フリーハンド）にする（`viewer/maskToContour.ts`）。塗りは変えない。
    * 結果の通知（トースト）はここで出す（`not-here` は出さない。呼ぶ側が別のタイルを試す）。
    */
-  maskToContours(maskId: string, segIndex: number | undefined, name: string): MaskToContoursResult;
+  maskToContours(maskId: string, segIndex: number | undefined, name: string, by?: { pluginId: string }): MaskToContoursResult;
+  listPaintedRois(): PaintedRoiInfo[];
+  /** 選んだ ROI を持つ表示中のスタックの素性（ROI の内外の置き換え用）。このタイルに無ければ not-here。 */
+  getMaskReplaceContext(operands: ReadonlyArray<RoiOperand>): MaskReplaceContextResult;
   /**
    * プラグインが ROI（楕円・矩形）を、**現在表示中のスライス**へ作る。中心は患者座標 LPS（mm）、半径は表示の水平・垂直方向の mm。
    * 作った ROI には出自の印（`plugin.<pluginId>.created`）とラベルが付き、本体が保存を予約する。

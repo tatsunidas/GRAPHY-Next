@@ -27,10 +27,12 @@ import type { CrossSectionOptions, CrossSectionResult, OrientResult } from "./pl
 import type { Vec3 } from "../viewer/reslice";
 import type { PluginCurvedMprResult, PluginCurvedMprSpec } from "./pluginCurvedMprApi";
 import type { PluginViewer3dResult, PluginViewer3dSpec } from "./pluginViewer3dApi";
+import type { PluginSurfaceValuesResult, PluginSurfaceValuesSpec } from "./pluginSurfaceValuesApi";
+import type { PluginLinesResult, PluginLinesSpec } from "./pluginLinesApi";
 import type { PluginSeriesPanelHandle, PluginSeriesPanelOptions } from "./pluginSeriesPanelApi";
 import type { PluginSegmentMask } from "../viewer/segmentMask";
 export type { PluginSegment, PluginSegmentMask, PluginSegmentSlice } from "../viewer/segmentMask";
-import type { ViewerDerivedSeriesRequest, ViewerDerivedSeriesResult, ViewerOverlay, ViewerPixelDataOptions, ViewerRoiMeasurements, ViewerTarget, ViewerAngioReportRequest, ViewerPresentationStateRequest, ViewerTilePixelData, ViewerTileSpatialCalibration, ViewerTileXaState, ViewerTileXaCine, ViewerTileXaGeometry, ViewerTileRoi, ViewerTileSegment, ViewerTileViewState, ViewerSrMeasurementGroup, ViewerSrRequest, ViewerSrResult, ViewerLabelVolume, ViewerLabelVolumeResult } from "../viewer/viewerCommands";
+import type { ViewerDerivedSeriesRequest, ViewerDerivedSeriesResult, ViewerOverlay, ViewerPixelDataOptions, ViewerRoiMeasurements, ViewerTarget, ViewerAngioReportRequest, ViewerPresentationStateRequest, ViewerTilePixelData, ViewerTileSpatialCalibration, ViewerTileXaState, ViewerTileXaCine, ViewerTileXaGeometry, ViewerTileRoi, ViewerTileSegment, ViewerTileViewState, ViewerSrMeasurementGroup, ViewerSrRequest, ViewerPdfDocumentRequest, ViewerSrResult, ViewerLabelVolume, ViewerLabelVolumeResult } from "../viewer/viewerCommands";
 
 export type { PluginStoreDoc, PluginStoreSaveResult };
 
@@ -97,6 +99,7 @@ export type {
   ViewerTileViewState,
   ViewerSrMeasurementGroup,
   ViewerSrRequest,
+  ViewerPdfDocumentRequest,
   ViewerSrResult,
 };
 
@@ -122,6 +125,16 @@ export type {
   ComputeJobSummary, ComputeRunBatchOptions,
 } from "./pluginComputeBatchApi";
 import type { StorageEnsureOutcome, StorageEnsureRequest, StorageStatus } from "./pluginStorageApi";
+import type {
+  PluginNetDownloadOutcome,
+  PluginNetDownloadRequest,
+  PluginNetImportOutcome,
+  PluginNetJobOptions,
+  PluginNetRequest,
+  PluginNetResponse,
+  PluginSecretStatus,
+  PluginStudyPresence,
+} from "./pluginNetApi";
 export type { StorageEnsureOutcome, StorageEnsureRequest, StorageStatus };
 import type { CachePutOutcome, PluginCache, PluginCacheCheckpoint } from "./pluginCacheApi";
 export type { CachePutOutcome, PluginCache, PluginCacheCheckpoint };
@@ -236,6 +249,41 @@ export interface PluginManifest {
    * `permissions` に `ai-tools` が無い、または `effect` が `read` / `display` / `write` 以外のものは backend が落とすので、ここには来ない。
    */
   aiTools?: PluginAiToolSpec[];
+  /** H80: 他のプラグインから呼ばれるサービス（`plugin.json` の `services`。backend が検査・組み直した後の形）。 */
+  services?: PluginServiceSpec[];
+  /** H80: サービスを呼んでよいプラグインの id。呼ばれる側が許可を決める。 */
+  callableBy?: string[];
+  /** H80: 呼ぶ側が必要とする能力の契約の範囲（例 `{"segmentation.organs": ">=1.0 <2.0"}`）。`plugin-call` 権限が要る。 */
+  requires?: Record<string, string>;
+  /** H80: 他のプラグインの版の範囲（`engines.plugins`）。呼ぶ前の照合にも使う。 */
+  enginesPlugins?: Record<string, string>;
+  /**
+   * 外部との通信先（`plugin.json` の `network`。backend が検査・組み直した後の形）。`permissions` に `network` が無い・
+   * 通るホストが 1 つも無い宣言は backend が落とすので、ここには来ない。本体はここに無いホストへ通信を代行しない。
+   */
+  network?: PluginNetworkSpec;
+}
+
+/** `plugin.json` の `services[]` の 1 件（検査済み）。 */
+export interface PluginServiceSpec {
+  name: string;
+  /** 能力名（例 `segmentation.organs`）。呼ぶ側は能力名で頼み、答える提供側は問わない。 */
+  capability: string;
+  /** その能力の契約の版 `MAJOR.MINOR`。同じ MAJOR の中は追加のみ。 */
+  contract: string;
+  description: string;
+  effect: "read" | "display" | "write";
+  parameters: Record<string, unknown>;
+  /** 1 回の実行待ち（秒、5〜3600）。省略時は 30 秒。 */
+  timeoutSec?: number;
+}
+
+/** `plugin.json` の `network`（検査済み）。 */
+export interface PluginNetworkSpec {
+  /** 通信先のホスト名（完全一致）。 */
+  hosts: string[];
+  /** 秘密（API キー）を送ってよい相手。`scheme` は `basic`（値は `user:key`）か `bearer`。 */
+  secrets?: { name: string; host: string; scheme: "basic" | "bearer" }[];
 }
 
 /** `plugin.json` の `aiTools[]` の 1 件（検査済み）。引数は number | integer | string(maxLength | enum) の閉じた形。 */
@@ -419,6 +467,60 @@ interface PluginHostBase {
     pickSeries: (opts?: PickSeriesOptions) => Promise<PickedSeries[]>;
   };
   /**
+   * **外部の公開データの検索と取得**（次の版以降）。実装は `pluginNetApi.ts`。デスクトップ版だけ。
+   *
+   * <p>プラグインの画面からは外部へ通信できない（CSP）。`plugin.json` の `permissions` に `"network"`、`network.hosts` に
+   * 通信先のホスト名（完全一致）を宣言すると、**本体が通信を代行する**。宣言に無い相手・https 以外・公開でないアドレスへは
+   * 出ない（リダイレクト先も同じ）。最初に使うとき、本体が通信先の一覧を見せて利用者の許可を取る。GET だけ。
+   * この端末の検査・患者の情報を送る用途には使えない（送れるのは URL と `Accept` だけ）。
+   *
+   * <p>例外は投げない。失敗は `{ok:false, error, message?}`（`cancelled: true` は利用者の取り消しで、エラーとして表示しないこと）。
+   */
+  net: {
+    /** 検索・メタデータの取得。本文は 4 MB まで（文字列）。4xx・5xx も `ok: true` で返るので `status` を見ること。 */
+    request: (req: PluginNetRequest) => Promise<PluginNetResponse>;
+    /**
+     * ファイルを本体の作業場所へ取得する。空き容量を先に確かめ、`expect`（大きさ・sha256・md5）を渡すと照合する
+     * （合わなければ失敗にして消す）。返るのは札（`downloadId`）と、実際の大きさ・チェックサム・種類。**端末のパスは返らない**。
+     * 取り込まなかったものは `discardDownload` で消すこと（放っておいても 1 時間で消える）。
+     */
+    download: (req: PluginNetDownloadRequest, opts?: PluginNetJobOptions) => Promise<PluginNetDownloadOutcome>;
+    /**
+     * 取得したもの（DICOM の 1 ファイルか、DICOM を入れた ZIP）を保管庫へ取り込む。**取り込む前に本体が確認を出す**。
+     * `label`（データセット名など）は確認の窓に出る。結果に、取り込んだ検査の Study Instance UID が入る。
+     * 済んだら（成功・失敗・取り消しのどれでも）取得したものは消える。
+     */
+    importDownload: (downloadId: string, req?: { label?: string }, opts?: PluginNetJobOptions) => Promise<PluginNetImportOutcome>;
+    /** 取得したものを、取り込まずに消す。 */
+    discardDownload: (downloadId: string) => Promise<void>;
+  };
+  /**
+   * **検査が保管庫に取り込み済みかを、Study Instance UID で照会する**（次の版以降）。**読み取りのみ**。返すのは UID ごとの有無・
+   * シリーズ数・画像数だけで、**患者情報は返さない**。1 回に 500 件まで。形の正しくない UID・デスクトップ版以外では空配列。
+   * 「前に取り込んだデータが、今も手元にあるか」を確かめるのに使う（利用者が本体で検査を消していれば `present: false`）。
+   */
+  findStudies: (req: { studyInstanceUIDs: string[] }) => Promise<PluginStudyPresence[]>;
+  /**
+   * **プラグイン全体の設定を読む**（次の版以降）。患者に紐づかない JSON オブジェクト 1 つで、DB フォルダを替えても同じ。
+   * プラグインを入れ直しても残る。まだ無ければ `{}`。患者ごとのデータは `loadStore` / `saveStore` を使うこと。
+   */
+  loadSettings: () => Promise<Record<string, unknown>>;
+  /**
+   * **プラグイン全体の設定を書く**（次の版以降）。オブジェクト全体を置き換える（64 KB まで）。
+   * **秘密（API キーなど）・患者情報は入れないこと**（秘密は `secrets` を使う）。例外は投げない。
+   */
+  saveSettings: (value: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  /**
+   * **秘密（API キーなど）**（次の版以降）。デスクトップ版だけ。OS の保護領域に保存し、**値は読み戻せない**
+   * （`has` で有無だけ分かる）。使うときは `net.request` / `net.download` の `secret` に名前を渡すと、`plugin.json` の
+   * `network.secrets` に宣言した相手のホストへの要求にだけ、本体が値を付ける。宣言していない名前は保存できない。
+   */
+  secrets: {
+    set: (name: string, value: string) => Promise<{ ok: boolean; persisted: boolean; error?: string }>;
+    has: (name: string) => Promise<PluginSecretStatus>;
+    delete: (name: string) => Promise<boolean>;
+  };
+  /**
    * **動画の取り込み**（H47〜H49）。standalone 専用（web は 501）。
    *
    * <p>🔴 **DICOM はプラグインに書かせない**（H4b / H9 と同じ）。変換・DICOM・UID・患者属性・出所は本体が書き、
@@ -457,6 +559,17 @@ interface PluginHostBase {
      * ファイルだけ（本体が確かめ、取り込んだら消す）。やめたときは `cancelled`。
      */
     importVolume: (req: PluginNiftiImportRequest, opts?: PluginJobOptions) => Promise<PluginNiftiImportOutcome>;
+  };
+  /**
+   * 他のプラグインのサービスを呼ぶ（H80）。呼ぶ側に `plugin-call` 権限、呼ばれる側に `services[]` と `callableBy`、
+   * 呼ぶ側の `requires` に能力の契約の範囲が要る（どれが欠けても呼ばれない）。呼び出し元の id は本体が固定する。
+   * 連鎖は 2 段まで・同じプラグインが連鎖に 2 度出ると拒否。呼ぶ前に本体が確認を出す（既定は［取り消し］）。
+   * 画像を外部へ送る同意は、実際に送る側の `compute.runJob` が別に出す。例外は投げない。
+   */
+  plugins: {
+    /** 呼べる提供側の一覧（自分の `requires` の能力に限る）。版・契約・互換の可否つき。 */
+    listServices: (filter?: { capability?: string }) => Promise<PluginServiceListing[]>;
+    callService: (pluginId: string, service: string, args?: Record<string, unknown>, opts?: PluginCallOptions) => Promise<PluginCallOutcome>;
   };
   video: {
     /** H47: 諸元・指紋（SHA-256）・既に取り込み済みか。本体の ffmpeg で調べる（ffprobe 不要）。 */
@@ -944,6 +1057,13 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    */
   saveStructuredReport: (tileId: string | undefined, req: ViewerSrRequest) => Promise<ViewerSrResult>;
   /**
+   * **PDF の文書を DICOM（Encapsulated PDF）として検査に足す**（本体の次の版以降）。
+   *
+   * <p>**本体が必ず確認ダイアログを出す**（抑止不可）。患者・検査の属性は本体が表示中の検査から
+   * 引き継ぐ（プラグインは指定できない）。`SeriesDescription` に `[Plugin] ` が付き、出所が記録される。
+   */
+  saveEncapsulatedPdf: (tileId: string | undefined, req: ViewerPdfDocumentRequest) => Promise<ViewerSrResult>;
+  /**
    * **アンギオ解析の結果を、本体と同じ SR として保存する**（H37）。
    *
    * <p>**本体が必ず確認ダイアログを出す**（抑止不可）。ユーザーが拒否すると
@@ -1380,6 +1500,29 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    */
   openViewer3d: (spec: PluginViewer3dSpec) => Promise<PluginViewer3dResult>;
   /**
+   * **頂点ごとの値つきのメッシュを、3D 窓の物体として出す**（**次の本体の版以降**）。骨の厚さ・線量・誤差など、
+   * プラグインが計算した値を表面の色（赤＝範囲の下端 → 青＝上端、値なしはグレー）で見せる。
+   * `values` に `"image"` を渡すと、表示中の画像の値を頂点で読んで貼る（本体の［値（画像）］と同じ）。
+   *
+   * <p>🔴 戻りは**検証と起動要求まで**（頂点数と値の数の不一致・範囲外の頂点番号・非有限・有限値なし・範囲が退化・
+   * 上限超え（頂点 1,000,000・三角形 2,000,000）・開いていないシリーズは `ok:false` で何も出さない）。同じ `key` は置き換える。
+   * 出自（プラグイン名・版）と `disclaimer` は本体がそのまま凡例の脇に出す。物体は「埋め込み（クリップ）」にできない
+   * （切り口の頂点に値が無いため）。メッシュは保存されない（セッションの間だけ）。
+   */
+  showSurfaceValues: (spec: PluginSurfaceValuesSpec) => Promise<PluginSurfaceValuesResult>;
+  /**
+   * **線の束を、3D 窓の物体として出す**（**次の本体の版以降**）。線維の追跡結果のような、点をつないだ線の集まりを、
+   * 画像の 3 断面と重ねて見せる。線は線のまま描く（管にしない）。色は `"direction"`（線の向き。左右＝赤・前後＝緑・頭足＝青）か、
+   * 点ごとの RGB。線を**初めて**足したとき、3D 窓は `view`（既定 `"ortho"`＝3 断面）へ切り替わる（置き換えでは変えない）。
+   *
+   * <p>🔴 戻りは**検証と起動要求まで**（offsets の形の誤り・2 点未満の線・非有限の座標・色の数の不一致・
+   * 上限超え（点 2,000,000・線 200,000）・開いていないシリーズは `ok:false` で何も出さない）。同じ `key` は置き換える。
+   * 出自（プラグイン名・版）と `disclaimer` は本体がそのまま物体の詳細に出す。線の束は「埋め込み（クリップ）」にできず、
+   * 表面の機能（値の色分け・STL・体積・点の指定）の対象にならない。保存されない（セッションの間だけ）。
+   * シネマティック（パストレーサ）の表示中は見えない。
+   */
+  showLines: (spec: PluginLinesSpec) => Promise<PluginLinesResult>;
+  /**
    * **プラグインが計算した値の画像を、2D ビューアの普通のタイルとして開く**（**次の本体の版以降**）。
    * ADC・cDWI のような float のボリュームを、**マップを C 次元にして 1 枚のタイル**に出す。
    * W/L・ズーム・プローブ・ROI・値の読み取りなど通常のシリーズビューの道具がそのまま効く。
@@ -1493,6 +1636,29 @@ export type PluginHost = Viewer2DPluginHost | MainScreenPluginHost;
 /** ユニオンの各枝に Omit を配る（`Omit<A|B, K>` は共通項しか残らないため）。 */
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
+/** `host.plugins.listServices` の 1 件。`compatible: false` のときは理由（`reason`）が入り、呼んでも `contract-mismatch` になる。 */
+export interface PluginServiceListing {
+  pluginId: string;
+  pluginName: string;
+  pluginVersion: string;
+  service: string;
+  capability: string;
+  contract: string;
+  effect: "read" | "display" | "write";
+  description: string;
+  compatible: boolean;
+  reason?: string;
+}
+
+export interface PluginCallOptions {
+  /** 実行待ちの上限（ミリ秒）。宣言した `timeoutSec` より長くはできない。 */
+  timeoutMs?: number;
+}
+
+export type PluginCallOutcome =
+  | { ok: true; data: unknown; provider: { pluginId: string; pluginVersion: string; service: string; capability: string; contract: string } }
+  | { ok: false; error: string; message: string };
+
 /**
  * 各画面の `makeHost` が組み立てる部分。**`ai` / `file` は含まない。**
  *
@@ -1502,7 +1668,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
  */
 export type PluginHostSeed = DistributiveOmit<
   PluginHost,
-  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf"
+  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "loadSettings" | "saveSettings" | "plugins"
 >;
 
 /**
@@ -1518,6 +1684,12 @@ export interface PluginModule {
    * 触れる）は `effect-violation` で止まる（`hostEffects.ts`）。
    */
   aiTools?: Record<string, (args: Record<string, unknown>, host: PluginHost) => unknown | Promise<unknown>>;
+  /**
+   * H80: 他のプラグインから呼ばれるサービスの実装（`plugin.json` の `services` と同じ名前）。呼び出し時にだけ読み込み、
+   * `activate` は呼ばない。引数は宣言した仕様で検証済み。戻り値は JSON にできる値（1 MB まで）。宣言した `effect` を超える
+   * `host` の呼び出しは `effect-violation` で止まる。
+   */
+  services?: Record<string, (args: Record<string, unknown>, host: PluginHost) => unknown | Promise<unknown>>;
 }
 
 /** H68 の 1 チャネル。`spec` は本体の Raw の読み方（`RawSpec`）と同じ。画素間隔は mm。 */

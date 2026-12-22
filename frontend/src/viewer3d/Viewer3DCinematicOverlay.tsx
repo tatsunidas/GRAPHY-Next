@@ -10,7 +10,9 @@
  * 変化したら蓄積をリセット、静止中は指定フレーム数まで蓄積して収束させる。
  *
  * ボリューム/LUT/W-L は vtk ビュー（`getSceneParts`/`getLut256`）から取得＝表示と同じ実空間・単一入口の輝度校正。
- * canvas は不透明（背景黒）でボリュームを置き換え表示する（メッシュ/ROI の重畳は非対応＝ボリュームのみ）。
+ * canvas は不透明（背景黒）でボリュームを置き換え表示する（メッシュの重畳は非対応）。
+ * 「ROI の色で体積を塗る」がオンのときは、シーンの ROI を番号の 3D テクスチャにして、ROI の中を
+ * その ROI の色・不透明度（元の不透明度に掛ける倍率）で描く（`labelComposite`・`cinematicLabelLut`）。
  */
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
@@ -22,6 +24,7 @@ import {
   defaultPathTraceParams,
   type CinematicEngine,
 } from "../viewer/cinematicPathTracer";
+import { getCinematicLook, lookToPathTraceParams, subscribeCinematicLook } from "../viewer/cinematicLook";
 import { desktop } from "../desktopBridge";
 import {
   gpuBudget,
@@ -54,6 +57,17 @@ import {
   publishCinematicTexture,
 } from "../viewer/debugApi";
 import { probeRenderEnv, type RenderKind, type RenderQuality } from "../viewer/renderEnv";
+import { composeLabelsAsync, downsampleLabels, type LabelSource } from "../viewer/labelComposite";
+import { buildLabelLut } from "../viewer/cinematicLabelLut";
+import { getRoiLabelSources } from "./scene3d";
+import { uiTurn } from "./uiTurn";
+import {
+  getLabelColoring,
+  getSceneObjects,
+  setLabelColoringStatus,
+  subscribeLabelColoring,
+  subscribeSceneObjects,
+} from "./scene3dStore";
 
 const MAX_FRAMES = 400; // 収束目安（これ以上は蓄積を止めて GPU を休める）
 /** 画面の更新間隔を測る rAF の数（中央値を取る。数を倍にしても値は変わらない）。 */
@@ -123,7 +137,9 @@ export function Viewer3DCinematicOverlay({
   quality,
   gpuMemoryMb,
   onCancel,
+  dataVersion = 0,
 }: {
+  dataVersion?: number;
   view: VtkVolumeView;
   active: boolean;
   /** 描画の種別。null（検出中）の間は始めない。software のときだけ開始前に確認を出す。 */
@@ -156,6 +172,14 @@ export function Viewer3DCinematicOverlay({
   onCancelRef.current = onCancel;
   const decisionRef = useRef<"start" | "cancel" | null>(null);
 
+  // ボリュームの画素が書き換わったら（切り取り）作り直す。破棄したコンテキストは使い回せないので、再開と同じく canvas ごと。
+  const builtVersionRef = useRef(dataVersion);
+  useEffect(() => {
+    if (builtVersionRef.current === dataVersion) return;
+    builtVersionRef.current = dataVersion;
+    setAttempt((a) => a + 1);
+  }, [dataVersion]);
+
   /** 開始の直前に取った、描画に使っている NVIDIA の空き（バイト。無ければ null）。attempt ごとに取り直す。 */
   const [nvFree, setNvFree] = useState<{ attempt: number; bytes: number | null } | null>(null);
 
@@ -163,6 +187,9 @@ export function Viewer3DCinematicOverlay({
     if (!active) {
       retryBytesRef.current = null;
       setNvFree(null);
+      // 前回の解像度の行・失敗の案内を残さない（次にオンにしたとき、作り直すまでの間に古い値が出る）。
+      setTexView(null);
+      setFailure(null);
     }
   }, [active]);
 
@@ -237,13 +264,17 @@ export function Viewer3DCinematicOverlay({
       source = "record";
     }
     if (override.forceFull) budgetBytes = null; // 検査用: 予算を無視して元の解像度（3D テクスチャの上限だけ守る）
-    const grid = planCinematicGrid({
-      dims: [geom.dims[0], geom.dims[1], geom.dims[2]],
-      spacingMm: [geom.spacing[0], geom.spacing[1], geom.spacing[2]],
-      budgetTexels: budgetBytes === null ? null : Math.floor(budgetBytes / TEXEL_BYTES),
-      max3d: getMax3dTextureSize(),
-    });
-    const created = createCinematicPathTracer(canvas, parts.imageData, geom, defaultPathTraceParams(), grid.dims);
+    // ROI の色で塗るときは、番号のテクスチャ（1 バイト）の分も同じ予算から出す。
+    const planGrid = (withLabels: boolean) =>
+      planCinematicGrid({
+        dims: [geom.dims[0], geom.dims[1], geom.dims[2]],
+        spacingMm: [geom.spacing[0], geom.spacing[1], geom.spacing[2]],
+        budgetTexels: budgetBytes === null ? null : Math.floor(budgetBytes / (TEXEL_BYTES + (withLabels ? 1 : 0))),
+        max3d: getMax3dTextureSize(),
+      });
+    const labelsAtStart = getLabelColoring().enabled;
+    const grid = planGrid(labelsAtStart);
+    const created = createCinematicPathTracer(canvas, parts.imageData, geom, lookToPathTraceParams(getCinematicLook(), defaultPathTraceParams()), grid.dims);
     if (!created.ok) {
       if (created.reason === "unsupported" || created.reason === "shader") {
         setError(t("cine2.unsupported"));
@@ -301,12 +332,151 @@ export function Viewer3DCinematicOverlay({
       frameCount: () => engine.getFrameCount(),
       setOpacityCorrection: (on) => engine.setOpacityCorrection(on),
       primarySteps: () => engine.debugPrimarySteps(),
+      labels: () => {
+        const li = engine.getLabelInfo();
+        return { on: li.on, ids: labelIds.slice(), dims: li.dims, bytes: li.bytes, uploads: li.uploads, lutUploads: li.lutUploads, state: labelState };
+      },
+      readLabelLayer: (z) => engine.readLabelLayer(z),
+      setLabelFilter: (mode) => engine.setLabelFilterForTest(mode),
     });
     setError("");
     setScale(1);
     setEstimate(null);
     setPhase("measuring");
-    engine.setLut(view.getLut256());
+    let lastLut = view.getLut256();
+    engine.setLut(lastLut);
+    // 光と質感の変更は、値を渡して蓄積をやり直す（LUT の変更と同じ扱い）。
+    const offLook = subscribeCinematicLook((l) => {
+      engine.setParams(lookToPathTraceParams(l, defaultPathTraceParams()));
+      engine.reset();
+    });
+
+    // LUT（プリセット・LUT・W/L・不透明度の変更）はカメラが動かなくても変わる。バイト列で比べて、変わったときだけ蓄積をやり直す。
+    const syncLut = (): boolean => {
+      const next = view.getLut256();
+      let same = next.length === lastLut.length;
+      for (let i = 0; same && i < next.length; i++) if (next[i] !== lastLut[i]) same = false;
+      if (same) return false;
+      lastLut = next;
+      engine.setLut(next);
+      applyLabelLut(); // ROI の層は元の LUT の不透明度から作るので作り直す
+      engine.reset();
+      return true;
+    };
+
+    // ── ROI の色で体積を塗る ──
+    // ROI の追加・削除・中身の変更 → 番号の格子を作り直して載せる。色・不透明度・可視 → LUT だけ作り直す。
+    let labelSources: LabelSource[] = [];
+    let labelIds: string[] = [];
+    let labelState = "off";
+    let lastLabelLut: Uint8Array | null = null;
+    let lastOutsideHide = false;
+    const setLabelState = (s: Parameters<typeof setLabelColoringStatus>[0]) => {
+      labelState = s.state;
+      setLabelColoringStatus(s);
+    };
+    function applyLabelLut(): void {
+      if (labelIds.length === 0) return;
+      const objs = getSceneObjects();
+      const hide = getLabelColoring().outside === "hide";
+      const rows = buildLabelLut(
+        lastLut,
+        labelIds.map((id) => {
+          const o = objs.find((x) => x.id === id);
+          return o ? { color: o.color, opacity: o.opacity, visible: o.visible } : { color: [0, 0, 0], opacity: 0, visible: false };
+        }),
+        hide,
+      );
+      let same = lastLabelLut !== null && lastLabelLut.length === rows.length && hide === lastOutsideHide;
+      for (let i = 0; same && i < rows.length; i++) if (rows[i] !== lastLabelLut![i]) same = false;
+      if (same) return;
+      lastLabelLut = rows;
+      lastOutsideHide = hide;
+      engine.setLabelLut(rows, labelIds.length, hide);
+    }
+    const dropLabels = () => {
+      setTexView(view0);
+      engine.setLabels(null);
+      labelSources = [];
+      labelIds = [];
+      lastLabelLut = null;
+    };
+    // 新しい要求が来たら、古い構築の結果を捨てる（合成は件数が多いと数秒かかり、その間に ROI が変わることがある）。
+    let labelGen = 0;
+    const nextFrame = () => uiTurn();
+    const yieldToUi = () => uiTurn();
+    const buildLabels = async (sources: LabelSource[]) => {
+      const gen = ++labelGen;
+      labelSources = sources;
+      // 「準備中」を先に描かせてから重い処理に入る。
+      await nextFrame();
+      await nextFrame();
+      if (gen !== labelGen) return;
+      const c = await composeLabelsAsync(geom, sources, {
+        onScan: (done, total) => setLabelState({ state: "preparing", phase: "scan", done, total }),
+        onProgress: (done, total) => setLabelState({ state: "preparing", phase: "compose", done, total }),
+        yieldToUi: nextFrame, // 1 件ごとに描画へ制御を返す（進捗が描かれる）
+        isCancelled: () => gen !== labelGen,
+      });
+      if (c === null || gen !== labelGen) return;
+      if (!c.ok) {
+        dropLabels();
+        labelSources = sources;
+        setLabelState({ state: "too-many", count: c.count });
+        return;
+      }
+      const td = info.texDims;
+      setLabelState({ state: "preparing", phase: "upload" });
+      await yieldToUi();
+      if (gen !== labelGen) return;
+      const r = engine.setLabels({ data: downsampleLabels(c.data, c.dims, td, c.rank), dims: td });
+      if (!r.ok) {
+        // 番号のテクスチャを載せられない。シネマティックは続け、ROI の色だけ切る。
+        dropLabels();
+        labelSources = sources;
+        setLabelState({ state: "oom", bytes: td[0] * td[1] * td[2] });
+        return;
+      }
+      labelIds = c.ids;
+      lastLabelLut = null;
+      applyLabelLut();
+      setTexView({ ...view0, gpuBytes: view0.gpuBytes + r.bytes }); // 解像度の行に番号のテクスチャの分も出す
+      setLabelState({ state: "ok", count: c.ids.length, bytes: r.bytes });
+    };
+    const syncLabels = () => {
+      if (!getLabelColoring().enabled) {
+        labelGen++; // 構築中なら捨てる
+        if (labelIds.length > 0 || labelSources.length > 0) dropLabels();
+        setLabelState({ state: "off" });
+        return;
+      }
+      const sources = getRoiLabelSources();
+      const same = sources.length === labelSources.length && sources.every((s, i) => s.id === labelSources[i].id && s.lv === labelSources[i].lv);
+      if (same) {
+        applyLabelLut();
+        return;
+      }
+      if (sources.length === 0) {
+        labelGen++;
+        dropLabels();
+        setLabelState({ state: "empty" });
+        return;
+      }
+      // 合成は大きなボリュームで時間がかかるので、「準備中」を先に出してから行う。
+      setLabelState({ state: "preparing" });
+      void buildLabels(getRoiLabelSources());
+    };
+    const offScene = subscribeSceneObjects(syncLabels);
+    const offLabelColoring = subscribeLabelColoring(() => {
+      // 番号の分で予算の割り方が変わり、3D テクスチャの大きさが変わるなら作り直す。
+      const want = planGrid(getLabelColoring().enabled).dims;
+      if (want[0] !== grid.dims[0] || want[1] !== grid.dims[1] || want[2] !== grid.dims[2]) {
+        setAttempt((a) => a + 1);
+        return;
+      }
+      syncLabels();
+    });
+    syncLabels();
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const renderer: any = parts.renderer;
@@ -383,7 +553,8 @@ export function Viewer3DCinematicOverlay({
       const cam: any = renderer.getActiveCamera();
       if (ivp) {
         engine.setCamera(ivp, cam.getPosition() as [number, number, number]);
-        engine.setLut(view.getLut256()); // W/L 変更に追従
+        lastLut = view.getLut256();
+        engine.setLut(lastLut); // W/L 変更に追従
         engine.setOpacityUnitMm(view.getOpacityUnitDistance()); // 不透明度の単位長さの変更に追従（変わったときだけ蓄積をやり直す）
         engine.reset();
       }
@@ -493,7 +664,9 @@ export function Viewer3DCinematicOverlay({
       }
 
       // running
-      if (syncCamera()) lastMoveAt = now;
+      const cameraMoved = syncCamera();
+      if (cameraMoved) lastMoveAt = now;
+      else syncLut(); // カメラが動かない間のプリセット・W/L の変更に追従
       // 操作中 = カメラが変わった直後〜止まって settleHoldMs 経つまで。測れていない（hold が NaN）ときは縮小しない
       moving = forcedScale !== null || (Number.isFinite(hold) && now - lastMoveAt <= hold);
       const target = forcedScale !== null
@@ -549,6 +722,11 @@ export function Viewer3DCinematicOverlay({
     return () => {
       cancelAnimationFrame(raf);
       offLost();
+      offLook();
+      offScene();
+      offLabelColoring();
+      labelGen++;
+      setLabelColoringStatus({ state: "idle" });
       publishCinematicTexture(null);
       publishCinematicStats(null);
       publishCinematicBench(null);
@@ -563,7 +741,7 @@ export function Viewer3DCinematicOverlay({
   return (
     <div style={root}>
       {/* 失われた（または解放した）WebGL コンテキストは同じ canvas では作り直せない。再開のたびに canvas を作り直す。 */}
-      <canvas key={attempt} ref={canvasRef} style={{ ...canvasEl, visibility: running ? "visible" : "hidden" }} />
+      <canvas key={attempt} ref={canvasRef} data-testid="cine2-canvas" style={{ ...canvasEl, visibility: running ? "visible" : "hidden" }} />
       {phase === "confirm" ? (
         <div style={confirmCard} data-testid="cine2-confirm">
           <div style={{ fontWeight: 600, marginBottom: 6 }}>{t("cine2.confirm.title")}</div>

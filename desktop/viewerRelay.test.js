@@ -471,3 +471,69 @@ test("pluginToolTimeoutMs: 台帳に値が無ければ従来の 30 秒。値が�
   assert.strictEqual(pluginToolTimeoutMs({ timeoutMs: 99999999 }), 905000, "上限を超える値は上限");
   for (const bad of [0, 4999, -1, 60.5, "60000", NaN, Infinity]) assert.strictEqual(pluginToolTimeoutMs({ timeoutMs: bad }), 30000, String(bad));
 });
+
+test("輪郭化: 事前検査の確認用の値は confirm にだけ渡り、実行の命令にも履歴にも残らない", async () => {
+  assert.ok(WRITE_ACTIONS.has("maskToContour"));
+  assert.ok(!WRITE_ACTIONS.has("undoMaskContours"));
+  const log = [];
+  const { relay, sent } = replyingRelay({ ok: true, confirm: { name: "SECRET NAME", slices: 3 } }, { ok: true }, (e) => log.push(e));
+  let got;
+  await relay.relay("s", { kind: "action", id: "maskToContour", params: { mask: "m1" } }, { confirm: async (_id, info) => { got = info; return true; } });
+  assert.deepStrictEqual(got, { name: "SECRET NAME", slices: 3 });
+  assert.ok(!JSON.stringify([log, sent]).includes("SECRET"));
+});
+
+test("塗りの一覧: 最初の 1 回は確認し、拒否なら返さない。履歴に中身を残さない", async () => {
+  const log = [];
+  const { relay } = replyingRelay({ ok: true }, { ok: true, painted: { painted: [{ mask: "m1", label: "SECRET NAME" }] } }, (e) => log.push(e));
+  const asked = [];
+  const opts = (answer) => ({ measurements: { external: true, confirmSend: async (_p, kind) => { asked.push(kind); return answer; } } });
+  assert.deepStrictEqual(await relay.relay("s", { kind: "getPaintedRois" }, opts(false)), { ok: false, error: "declined" });
+  const r = await relay.relay("s", { kind: "getPaintedRois" }, opts(true));
+  assert.strictEqual(r.painted.painted[0].mask, "m1");
+  await relay.relay("s", { kind: "getPaintedRois" }, opts(true));
+  assert.deepStrictEqual(asked, ["getPaintedRois", "getPaintedRois"]);
+  assert.ok(!JSON.stringify(log).includes("SECRET"));
+});
+
+test("3D の命令は kind で選んだ窓へ送る", async () => {
+  const sent = { two: [], three: [] };
+  const win = (k) => ({ send: (_ch, p) => sent[k].push(p), isDestroyed: () => false });
+  const three = win("three");
+  const relay = createRelay({ resolveTarget: (kind) => (kind === "cut3d" ? three : win("two")), newId: () => "r1" });
+  const done = relay.relay("s", { kind: "cut3d", params: { axis: "SI" } });
+  assert.equal(sent.two.length, 0);
+  assert.deepEqual(sent.three[0].params, { axis: "SI" });
+  relay.handleResult(three, "r1", { ok: true, data: {} });
+  assert.deepEqual(await done, { ok: true, data: {} });
+});
+
+test("exportImage: client が窓へ届き（60 字まで）、結果はそのまま返り、ジャーナルには引数の語と符号だけ（結果のパスは残らない）", async () => {
+  const t = fakeTarget();
+  const log = [];
+  const r = createRelay({ resolveTarget: () => t, journal: (e) => log.push(e), newId: () => "e1", timeoutMs: 40 });
+  const p = r.relay("s1", { kind: "exportImage", client: "test-client", params: { content: "pixels", format: "png" }, includeLabels: false });
+  assert.strictEqual(t.sent[0][1].kind, "exportImage");
+  assert.strictEqual(t.sent[0][1].client, "test-client");
+  assert.deepStrictEqual(t.sent[0][1].params, { content: "pixels", format: "png" });
+  r.handleResult(t, "e1", { ok: true, data: { saved: true, path: "/home/u/secret" } });
+  assert.strictEqual((await p).ok, true);
+  assert.strictEqual(log.length, 1);
+  assert.strictEqual(log[0].kind, "exportImage");
+  assert.deepStrictEqual(log[0].params, { content: "pixels", format: "png" });
+  assert.strictEqual(JSON.stringify(log).includes("secret"), false);
+  // 窓が無ければ no-viewer（負例）
+  assert.deepStrictEqual(await createRelay({ resolveTarget: () => null }).relay("s", { kind: "exportImage", client: "x", params: {} }), { ok: false, error: "no-viewer" });
+});
+
+test("仮想内視鏡の kind は Virtual endoscopy ウィンドウへ。3D の kind は 3D 窓へ、ほかは 2D 窓へ", () => {
+  const { targetWindowName, KINDS_3D, KINDS_ENDO } = require("./viewerRelay");
+  for (const k of ["getEndoState", "setEndoView"]) assert.equal(targetWindowName(k), "virtualendo");
+  // 負例: 内視鏡でない kind は、Virtual endoscopy ウィンドウへ送らない。内視鏡の kind は、3D の kind に含めない
+  for (const k of KINDS_3D) {
+    assert.equal(KINDS_ENDO.has(k), false);
+    assert.equal(targetWindowName(k), "viewer3d");
+  }
+  for (const k of ["action", "getState", "captureView", "pluginTool", "getMeasurements"]) assert.equal(targetWindowName(k), "2dviewer");
+  assert.deepEqual([...KINDS_ENDO].sort(), ["getEndoState", "setEndoView"]);
+});

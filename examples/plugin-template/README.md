@@ -47,6 +47,7 @@ backend-optional/               ← 任意。Java のバックエンド面（重
 | `entrypoint` | backend 面を持つなら | `GraphyPlugin` 実装クラスの完全修飾名（`backend-optional/` 参照） |
 | `permissions` | 任意 | 要求権限（例 `"read-pixels"`）。導入時の同意画面に表示される（**強制はまだ無い**。`ai-egress` と `ai-tools` は例外） |
 | `aiTools` | 任意 | AI アシスタントから呼べるツール（下記）。`permissions` に `"ai-tools"` が無いと**ツールは出ない** |
+| `network` | 任意 | 外部の公開データを探して取るときの通信先（下記）。`permissions` に `"network"` が無いと**通信できない** |
 | `description`/`author`/`homepage`/`license` | 任意 | マネージャ一覧の表示・法務用 |
 
 ## 署名
@@ -179,9 +180,48 @@ export const aiTools = {
 
 - `effect` は `"read"`（読むだけ）、`"display"`（表示だけ）、`"write"`（データを変える）のどれか。これ以外は本体が捨てます。
 - **`"write"` のツールは、実行のたびに本体が確認ダイアログを出します**（既定は「取り消す」。同じ操作でも毎回聞く）。拒否されるとプラグインのコードは呼ばれず、AI には `declined` が返ります。確認の文面の主語は本体が決め、ツールの説明は「プラグインの記述」として引用されます。
-- `effect` は**宣言**です。本体は host API の呼び出しを強制的に絞りません（プラグインは全 host を持ちます）。`"read"` と宣言して書き込む実装は、確認が出ないので**してはいけません**（署名・導入時の同意と、作者の責任で守ります）。
+- `effect` は**宣言**で、本体は実行中の host 呼び出しに対して強制します。`"read"` / `"display"` と宣言したツールが、それより強い効果を持つ host のメンバ（書き込み系など）に**触れた時点**で、本体が止めて AI に `effect-violation` を返します（`frontend/src/plugins/hostEffects.ts`）。ただし、プラグインのコードは 2D 窓と同じ環境で動くので、止められるのは host 経由の越権だけです（`fetch` や本体モジュールの直接 import は止められません）。隔離ではないので、署名・導入時の同意と、作者の責任は引き続き必要です。
 - 書き込みを取り消せるかはプラグインの責任です（本体の 2D ビューアの元に戻す機能は ROI を対象にしません）。取り消す手段が無いなら、説明にそう書いてください（AI は取り消せると言いません）。
 - `name` は `^[a-z][a-z0-9_]{0,39}$`、1 プラグイン 8 ツールまで、`description` は 300 文字まで。全プラグイン合計 32 ツールまで。
 - `parameters` は `number` / `integer`（`minimum`・`maximum` 必須）、`string`（`maxLength` か `enum` が必須）だけ。入れ子・`additionalProperties`・`pattern` は不可。プロパティは 8 個まで。
 - 利用者がアシスタントの「プラグインのツール」でオンにするまで呼ばれません（既定オフ）。呼び出しは 2D 窓で行われ、`activate` は呼ばれません。
 - 戻り値は JSON にできる値（深さ 3、4 KB まで。超えた分は切り捨て）。**AI には「信用できないデータ」として渡り**、外部の AI へ送るときは利用者の確認が出ます。患者を特定できる値は返さないでください。
+
+## 外部の公開データを探して取る（`network`）
+
+プラグインの画面（`ui.js`）からは、外部へ通信できません（CSP）。公開データの配布元を検索・取得したいときは、通信先を
+`plugin.json` に宣言して、本体に通信を代行させます（**本体の次の版以降・デスクトップ版だけ**）。
+
+```json
+"permissions": ["network"],
+"network": {
+  "hosts": ["zenodo.org"],
+  "secrets": [{ "name": "apikey", "host": "api.example.org", "scheme": "bearer" }]
+}
+```
+
+```js
+const r = await host.net.request({ url: "https://zenodo.org/api/records?q=phantom", accept: "application/json" });
+if (r.ok && r.status === 200) { /* JSON.parse(r.body) */ }
+
+const d = await host.net.download({ url, expect: { size, md5 } }, { onProgress: (p) => {} });
+if (d.ok) {
+  const imp = await host.net.importDownload(d.downloadId, { label: "データセット名" });
+  if (imp.ok) await host.saveSettings({ imported: imp.studyInstanceUIDs });
+}
+const here = await host.findStudies({ studyInstanceUIDs }); // 今も手元にあるか（有無と件数だけ）
+```
+
+本体が守ること（プラグインからは外せません）:
+
+- **宣言したホストにだけ**出ます（完全一致。ワイルドカード・IP アドレスは不可）。https だけ。公開でないアドレス
+  （この端末・施設内）へは出ません。リダイレクト先も同じ検査を通します（配布元が別のホストへ転送するなら、そのホストも宣言する）。
+- 最初に使うとき、本体が**通信先の一覧を見せて利用者の許可を取ります**。宣言を変えると取り直します。
+- GET だけで、送れるのは URL と `Accept` だけです。この端末の検査・患者の情報を外へ送る用途には使えません。
+- 秘密（API キー）は `host.secrets.set(name, value)` で OS の保護領域に保存し、**読み戻せません**。`secret: name` を渡すと、
+  `network.secrets` に宣言した相手のホストへの要求にだけ、本体が値を付けます（`basic` は値を `user:key` の形で保存）。
+- 取得したものは、大きさとチェックサムを照合できます（`expect`）。**配布元が示すチェックサムがあれば、必ず渡してください。**
+- 取り込めるのは DICOM の 1 ファイルか、DICOM を入れた ZIP です。取り込む前に本体が確認を出します。
+  取得したものは、取り込み・取り消し・失敗のどれでも消えます（端末のパスはプラグインに渡りません）。
+
+データの**ライセンス・利用の条件は、プラグインが利用者に示してください**（本体は中身の条件を知りません）。

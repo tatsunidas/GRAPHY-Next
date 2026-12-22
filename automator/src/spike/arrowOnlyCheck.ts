@@ -227,6 +227,52 @@ async function main(): Promise<void> {
     check((await arrowLines(viewer)).length === n1 + 2, "矢が 2 本復元される（線 3 本）", (await arrowLines(viewer)).length);
     check(hasText(await readTexts(viewer), "病変"), "文字ありの矢の文字も復元される");
     await viewer.screenshot({ path: path.join(OUT_DIR, "6-restored.png") });
+
+    console.log("\n[7] 文字なしの矢に ROI 名を出す（「ROI 名を表示」・名前のみ）");
+    await viewer.getByTestId("viewer2d-menu-roiTools").click();
+    await viewer.getByRole("button", { name: /ROI マネージャ|ROI Manager/i }).first().click({ timeout: 8000 });
+    await viewer.waitForTimeout(800);
+    const names = viewer.locator('[data-testid="measure-row"] input[type="text"]');
+    check((await names.count()) >= 2, "ROI マネージャに矢の行が 2 つ出る（文字なしの矢も含む）", await names.count());
+    for (const [i, nm] of ["名前A", "名前B"].entries()) {
+      await names.nth(i).fill(nm);
+      await names.nth(i).press("Enter");
+      await names.nth(i).blur();
+    }
+    await viewer.waitForTimeout(800);
+    const shown = async () => {
+      const t = await readTexts(viewer);
+      return { a: hasText(t, "名前A"), b: hasText(t, "名前B"), tx: hasText(t, "病変") };
+    };
+    let st = await shown();
+    check(!st.a && !st.b, "既定（名前を表示しない）では名前は出ない", st);
+    await putSettings(port, { "roi.showName": "true" });
+    await focusViewer(viewer);
+    st = await shown();
+    check(st.a !== st.b, "「ROI 名を表示」ON: 文字なしの矢の名前だけが出る（文字ありの矢には足されない）", st);
+    check(st.tx, "文字ありの矢の文字（病変）は出たまま", st);
+    await viewer.waitForTimeout(1500);
+    await viewer.screenshot({ path: path.join(OUT_DIR, "7-name-shown.png") });
+    await putSettings(port, { "roi.showName": "false" });
+    await focusViewer(viewer);
+    st = await shown();
+    check(!st.a && !st.b, "OFF にすると消える（負例）", st);
+    await putSettings(port, { "roi.statsDetail": "nameOnly" });
+    await focusViewer(viewer);
+    st = await shown();
+    check(st.a !== st.b, "「名前のみ」でも出る", st);
+    await putSettings(port, { "roi.statsDetail": "compact", "roi.showName": "true" });
+    await focusViewer(viewer);
+    await new Promise((r) => setTimeout(r, 2500));
+    const sv2 = await savedRaw(port, patientKey);
+    check(sv2.arrows.some((x) => !x.text) && !sv2.arrows.some((x) => /名前[AB]/.test(x.text ?? "")), "保存の text に名前が漏れていない（文字なしの矢は text なしのまま）", sv2.arrows.map((x) => x.text));
+    check(!/"text":"名前/.test(sv2.raw), "保存ファイルのどこにも名前が text として入っていない");
+    await viewer.reload({ waitUntil: "domcontentloaded" });
+    await viewer.getByTestId("series-viewer-root").first().waitFor({ state: "visible", timeout: 30_000 }).catch(() => {});
+    await viewer.waitForTimeout(4000);
+    st = await shown();
+    check(st.a !== st.b && st.tx, "読み込み直しても名前が出る", st);
+    await putSettings(port, { "roi.showName": "false" });
   } finally {
     await d.stop().catch(() => {});
   }

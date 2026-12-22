@@ -18,9 +18,9 @@ const RATE = { max: 20, windowMs: 10_000 };
 
 /** 2D 窓の ROI の作成の失敗の理由（frontend/src/viewer/roiCreate.ts の CreateRoiFailure。固定）。 */
 const ROI_REASONS = "bad-request|off-slice|no-geometry|too-large|no-image|thick-slab|reformat|self-intersecting|degenerate|bad-axes|failed";
-const SAFE_ERROR = new RegExp(`^(no-viewer|timeout|declined|no-tile|unknown-preset|not-removable|capture-failed|no-selected-roi|roi-not-visible|reformat-unavailable|plugin-error|effect-violation|unknown-tool|bad-command|bad-result|roi-(${ROI_REASONS})|(bad-param|out-of-range|missing-param|unknown-param|degenerate|self-intersecting):[A-Za-z]{1,24})$`);
+const SAFE_ERROR = new RegExp(`^(no-viewer|timeout|declined|no-tile|unknown-preset|not-removable|capture-failed|no-selected-roi|roi-not-visible|mask-not-found|mask-ambiguous|mask-empty|point-not-found|point-ambiguous|no-volume|empty|no-cuts|no-rois|no-reference|grid-mismatch|save-failed|cancelled|no-endoscopy|preset-not-found|preset-ambiguous|not-vr-mode|busy|smoothing-unavailable|surface-unavailable|too-many-triangles|empty-surface|not-threshold-surface|not-mesh|not-found|limit|aborted|failed|slice-locked|reformat-unavailable|navigator-unavailable|phase-(blocked|unavailable)|sc-(video|virtual|capture)|replace-(modality|color|other-stack|not-area|empty|geometry|load|not-here|thick-slab|reformat|save-failed)|plugin-error|effect-violation|unknown-tool|bad-command|bad-result|roi-(${ROI_REASONS})|(bad-param|out-of-range|missing-param|unknown-param|degenerate|self-intersecting):[A-Za-z]{1,24})$`);
 /** main 自身が返す符号（履歴の空・連打）。窓の本文ではない。 */
-const OWN_ERRORS = new Set(["rate-limited", "nothing-to-undo", "edit-disabled"]);
+const OWN_ERRORS = new Set(["rate-limited", "nothing-to-undo", "edit-disabled", "transfer-disabled"]);
 /** クライアントへ返してよい失敗の符号（許可リスト）。それ以外は viewer-failed。mcpBridge も使う。 */
 const safeError = (e) => (typeof e === "string" && (SAFE_ERROR.test(e) || OWN_ERRORS.has(e)) ? e : "viewer-failed");
 
@@ -57,7 +57,7 @@ function createViewerControl({ relay, now = Date.now, maxHistory = MAX_HISTORY, 
   }
 
   /**
-   * @param {{allowEdit?: boolean, confirm?: (id: string, params: object) => Promise<boolean>}} [ctx]  write は allowEdit と confirm（利用者の承認）が要る
+   * @param {{allowEdit?: boolean, confirm?: (id: string, params: object, info?: {name: string, slices: number}) => Promise<boolean>}} [ctx]  write は allowEdit と confirm（利用者の承認）が要る
    */
   async function run(client, desc, ctx = {}) {
     const sid = `mcp:${client}`;
@@ -90,7 +90,7 @@ function createViewerControl({ relay, now = Date.now, maxHistory = MAX_HISTORY, 
     let r;
     try {
       // write は 2D 窓が引数・対象を検査（dryRun。失敗は確認を出さずに返る）→ confirm（利用者の承認）→ 本実行。承認の印は main が付ける
-      r = await relay(sid, { kind: "action", id: desc.id, params }, isWrite ? { confirm: () => (typeof ctx.confirm === "function" ? ctx.confirm(desc.id, params) : Promise.resolve(false)) } : {});
+      r = await relay(sid, { kind: "action", id: desc.id, params }, isWrite ? { confirm: (_id, info) => (typeof ctx.confirm === "function" ? ctx.confirm(desc.id, params, info) : Promise.resolve(false)) } : {});
     } catch {
       return { ok: false, error: "viewer-failed" };
     }
@@ -104,7 +104,66 @@ function createViewerControl({ relay, now = Date.now, maxHistory = MAX_HISTORY, 
       stack.push(inv);
       while (stack.length > maxHistory) stack.shift();
     }
-    return { ok: true, control: { applied: desc.id, undoDepth: stack.length } };
+    // 件数は数値だけを写す（窓の返した他の値はクライアントへ出さない）
+    const counts = {};
+    for (const k of ["created", "slices", "holes", "failed", "moved"]) if (Number.isInteger(r.result && r.result[k])) counts[k] = r.result[k];
+    return { ok: true, control: { applied: desc.id, undoDepth: stack.length, ...counts } };
+  }
+
+  /** 3D のボリュームの切り取り（表示だけ）。履歴は 3D 窓が持つ。連打の上限は表示操作と共通。結果は数値だけを写す。 */
+  async function run3d(client, desc) {
+    if (!desc || !["cut3d", "undo3d", "reset3d", "apply3dShading", "apply3dPreset", "set3dSmoothing", "set3dLabelColoring", "set3dRenderMode", "set3dPhase", "setEndoView", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface"].includes(desc.kind)) return { ok: false, error: "viewer-failed" };
+    if (limited(client)) return { ok: false, error: "rate-limited" };
+    let r;
+    try {
+      r = await relay(`mcp:${client}`, { kind: desc.kind, params: desc.params });
+    } catch {
+      return { ok: false, error: "viewer-failed" };
+    }
+    if (!r || r.ok !== true) return { ok: false, error: safeError(r && r.error) };
+    const control = {};
+    for (const k of ["cuts", "removedVoxels", "removedMl", "removedNow"]) if (Number.isFinite(r.data && r.data[k])) control[k] = r.data[k];
+    if (desc.kind === "apply3dShading" && r.data) {
+      if (typeof r.data.applied === "string" && /^[a-z0-9]{4,24}$/.test(r.data.applied)) control.applied = r.data.applied;
+      if (typeof r.data.clamped === "boolean") control.clamped = r.data.clamped;
+    }
+    if (desc.kind === "set3dSmoothing" && r.data) {
+      if (Number.isFinite(r.data.sigmaMm)) control.sigmaMm = r.data.sigmaMm;
+      if (typeof r.data.computing === "boolean") control.computing = r.data.computing;
+    }
+    if (desc.kind === "set3dLabelColoring" && r.data) {
+      for (const k of ["enabled", "effective", "previousEnabled"]) if (typeof r.data[k] === "boolean") control[k] = r.data[k];
+      for (const k of ["outside", "previousOutside"]) if (r.data[k] === "keep" || r.data[k] === "hide") control[k] = r.data[k];
+    }
+    if (desc.kind === "setEndoView" && r.data) {
+      for (const k of ["arcMm", "previousArcMm"]) if (Number.isFinite(r.data[k])) control[k] = r.data[k];
+      for (const k of ["forward", "previousForward"]) if (Array.isArray(r.data[k]) && r.data[k].length === 3 && r.data[k].every((v) => Number.isFinite(v))) control[k] = r.data[k].slice();
+    }
+    if (desc.kind === "set3dPhase" && r.data) {
+      for (const k of ["index", "count", "previousIndex"]) if (Number.isInteger(r.data[k]) && r.data[k] >= 0 && r.data[k] < 100000) control[k] = r.data[k];
+    }
+    if (desc.kind === "set3dRenderMode" && r.data) {
+      if (typeof r.data.mode === "string" && ["vr", "mip", "minip", "surface"].includes(r.data.mode)) control.mode = r.data.mode;
+    }
+    if (desc.kind === "create3dThresholdSurface" && r.data) {
+      // 返すのは id（シーンの連番）・数値・真偽だけ。名前などは写さない。
+      if (typeof r.data.objectId === "string" && /^[a-z]+-[0-9]{1,6}$/.test(r.data.objectId)) control.objectId = r.data.objectId;
+      for (const k of ["triangles", "areaMm2"]) if (Number.isFinite(r.data[k])) control[k] = r.data[k];
+      if (typeof r.data.closed === "boolean") control.closed = r.data.closed;
+    }
+    if (desc.kind === "simplify3dSurface" && r.data) {
+      if (typeof r.data.objectId === "string" && /^[a-z]+-[0-9]{1,6}$/.test(r.data.objectId)) control.objectId = r.data.objectId;
+      for (const k of ["trianglesBefore", "triangles", "areaMm2Before", "areaMm2", "volumeMm3Before", "volumeMm3"]) if (Number.isFinite(r.data[k])) control[k] = r.data[k];
+      if (typeof r.data.closed === "boolean") control.closed = r.data.closed;
+    }
+    if (desc.kind === "remove3dThresholdSurface" && r.data) {
+      if (typeof r.data.removed === "boolean") control.removed = r.data.removed;
+    }
+    if (desc.kind === "apply3dPreset" && r.data) {
+      if (typeof r.data.applied === "string" && /^[A-Za-z0-9_-]{1,40}$/.test(r.data.applied)) control.applied = r.data.applied;
+      if (typeof r.data.clamped === "boolean") control.clamped = r.data.clamped;
+    }
+    return { ok: true, control };
   }
 
   /** 履歴を捨てる（受け口を止めるとき・窓が閉じたとき）。client を省くと全部。 */
@@ -117,7 +176,7 @@ function createViewerControl({ relay, now = Date.now, maxHistory = MAX_HISTORY, 
     }
   }
 
-  return { run, clear, depth: (client) => (history.get(client) ?? []).length };
+  return { run, run3d, clear, depth: (client) => (history.get(client) ?? []).length };
 }
 
 module.exports = { createViewerControl, safeError, SAFE_ERROR, ROI_REASONS, MAX_HISTORY, RATE };

@@ -18,6 +18,7 @@ import { log } from "../log";
 import { tOutsideReact } from "../i18n/i18n";
 import { HttpError } from "../http";
 import { emitToast } from "./toast";
+import { scopeBaseOf } from "./phaseRoi";
 import { getViewerContext } from "./viewerContext";
 import { extractMaskFrames, importMaskFrames } from "./maskFrames";
 import { isPluginLabelVolume } from "./labelVolumeOrigin";
@@ -239,7 +240,8 @@ async function saveOne(maskId: string): Promise<void> {
  * 戻した結果のフレーム数を保存時と比べ、減っていれば知らせる。
  */
 export async function restoreMasks(patientKey: string, vp: AnyObj): Promise<number> {
-  const seriesUid = getViewerContext(vp.id)?.seriesUid;
+  const view = getViewerContext(vp.id);
+  const seriesUid = view ? scopeBaseOf(view).seriesUid : undefined;
   if (!patientKey || !seriesUid) return 0;
   let saved;
   try {

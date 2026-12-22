@@ -17,16 +17,16 @@ const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "graphy-mcp-"));
 test("prefs: 既定はすべてオフ。保存して読み戻せる", () => {
   const file = path.join(tmpDir(), "mcp.json");
   const p = createMcpPrefs({ file });
-  assert.deepEqual(p.get(), { enabled: false, includePhi: false, allowAnalysis: false, allowViewerControl: false, allowViewerEdit: false, allowViewerCapture: false, allowDbTransfer: false, pluginTools: [] });
+  assert.deepEqual(p.get(), { enabled: false, includePhi: false, allowAnalysis: false, allowViewerControl: false, allowViewerEdit: false, allowViewerCapture: false, allowDbTransfer: false, allowPacsQuery: false, allowDicomSend: false, allowRecipeRun: false, pluginTools: [] });
   p.set({ enabled: true });
-  assert.deepEqual(createMcpPrefs({ file }).get(), { enabled: true, includePhi: false, allowAnalysis: false, allowViewerControl: false, allowViewerEdit: false, allowViewerCapture: false, allowDbTransfer: false, pluginTools: [] });
+  assert.deepEqual(createMcpPrefs({ file }).get(), { enabled: true, includePhi: false, allowAnalysis: false, allowViewerControl: false, allowViewerEdit: false, allowViewerCapture: false, allowDbTransfer: false, allowPacsQuery: false, allowDicomSend: false, allowRecipeRun: false, pluginTools: [] });
 });
 
 test("prefs: 負例 — 壊れた保存・未知のキー・真偽値以外は、既定に戻す／例外", () => {
   const file = path.join(tmpDir(), "mcp.json");
   fs.writeFileSync(file, "{not json");
   const p = createMcpPrefs({ file });
-  assert.deepEqual(p.get(), { enabled: false, includePhi: false, allowAnalysis: false, allowViewerControl: false, allowViewerEdit: false, allowViewerCapture: false, allowDbTransfer: false, pluginTools: [] });
+  assert.deepEqual(p.get(), { enabled: false, includePhi: false, allowAnalysis: false, allowViewerControl: false, allowViewerEdit: false, allowViewerCapture: false, allowDbTransfer: false, allowPacsQuery: false, allowDicomSend: false, allowRecipeRun: false, pluginTools: [] });
   assert.equal(p.readError(), "corrupt");
   fs.writeFileSync(file, JSON.stringify({ enabled: "yes" }));
   assert.equal(p.readError(), "corrupt");
@@ -150,7 +150,7 @@ test("projection: deep — 患者キーを落とし、UID を札にする（形�
 
 // ---- ツール ----
 const OFF = { includePhi: false, allowAnalysis: false, allowViewerControl: false, allowViewerEdit: false, allowViewerCapture: false };
-const ON = { includePhi: true, allowAnalysis: true, allowViewerControl: true, allowViewerEdit: true, allowViewerCapture: true, allowDbTransfer: true };
+const ON = { includePhi: true, allowAnalysis: true, allowViewerControl: true, allowViewerEdit: true, allowViewerCapture: true, allowDbTransfer: true, allowPacsQuery: true, allowDicomSend: true, allowRecipeRun: true };
 
 test("tools: listTools — 解析がオフなら analysis は出ない。患者情報がオフなら患者名の引数も出ない", () => {
   const names = (prefs) => T.listTools(prefs).map((t) => t.name);
@@ -201,6 +201,9 @@ test("tools: checkBackendCall — 許可リストの外・拒否リスト・経�
     ["POST", "/api/dbadmin/tags/apply"],
     ["GET", "/api/instances/1.2.3.4/file"],
     ["POST", "/api/dicom/send"],
+    ["POST", "/api/dicom/send/jobs"],
+    ["GET", "/api/dicom/send/jobs/00000000-0000-0000-0000-000000000000"],
+    ["POST", "/api/dicom/send/jobs/00000000-0000-0000-0000-000000000000/cancel"],
     ["GET", "/api/patients"],
     ["GET", "/api/albums/../internal/x"],
     ["GET", "/api/albums?x=1"],
@@ -220,13 +223,29 @@ test("tools: checkBackendCall — 許可リストの外・拒否リスト・経�
 test("tools: すべてのツールが、組み立てた要求を checkBackendCall に通す（登録表と許可リストの食い違いを検出）", () => {
   const P = createProjector({ includePhi: true });
   const U = "1.2.840.1.2.3.4";
-  const args = { study: U, series: U, instance: U, sourceSeries: U, maskSeries: U, albumId: 1, jobId: "j1", center: 40, width: 400, name: "lung", index: 3, cols: 2, tool: "zoom", orientation: "coronal", shape: "ellipse", u: 0.5, v: 0.5, radiusXmm: 20, radiusYmm: 10, points: [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]] };
+  const args = { sigmaMm: 1, threshold: 300, objectId: "mesh-3", study: U, series: U, instance: U, sourceSeries: U, maskSeries: U, albumId: 1, jobId: "j1", center: 40, width: 400, name: "lung", index: 3, state: "open", cols: 2, tool: "zoom", orientation: "coronal", shape: "ellipse", u: 0.5, v: 0.5, radiusXmm: 20, radiusYmm: 10, points: [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]], mask: "m1", point: "p1", side: "outside", value: -1000, axis: "SI", polygon: [[0, 0], [10, 0], [10, 10]], mode: "inside" };
   for (const t of T.TOOLS) {
     const a = {};
     for (const k of t.inputSchema.required) a[k] = args[k];
+    if (t.name === "apply_3d_shading_preset" || t.name === "apply_3d_preset") a.id = "abcd1234"; // id か name のどちらか 1 つが要る
+    if (t.name === "set_3d_render_mode") a.mode = "surface"; // mode の enum がツールごとに違う（cut_3d_volume は inside/outside）
+    if (t.name === "set_3d_label_coloring") a.enabled = true; // enabled か outside のどちらか 1 つが要る
+    if (t.name === "set_endoscopy_view") a.arcMm = 1; // 位置か向きのどちらかが要る
     if (t.name === "create_contour_roi") a.shape = "polygon"; // shape の enum がツールごとに違う
+    if (t.name === "echo_dicom_destination") a.destination = `ae_${"0".repeat(16)}`;
     if (t.name === "db_copy_submit") a.studies = [U];
     if (t.name === "db_transfer_status") a.jobId = `dbj_${"0".repeat(32)}`;
+    if (t.name === "export_dicom_studies" || t.name === "export_anonymized_dicom") a.studies = [U];
+    if (t.name === "export_anonymized_dicom") a.profile = "basic";
+    if (t.name === "dicom_io_status" || t.name === "dicom_io_cancel") a.jobId = `dio_${"0".repeat(32)}`;
+    if (t.name === "pacs_find_studies") Object.assign(a, { destination: `ae_${"0".repeat(16)}`, studyDateFrom: "20260101" });
+    if (t.name === "pacs_find_series") a.pacsStudy = `qs_${"0".repeat(16)}`;
+    if (t.name === "pacs_retrieve_submit") a.items = [`qs_${"0".repeat(16)}`];
+    if (t.name === "send_dicom_studies") Object.assign(a, { destination: `ae_${"0".repeat(16)}`, studies: [U] });
+    if (t.name === "dicom_send_status" || t.name === "dicom_send_cancel") a.jobId = `dsj_${"0".repeat(32)}`;
+    if (t.name === "run_recipe") a.recipe = `rc_${"0".repeat(16)}`;
+    if (t.name === "recipe_run_status" || t.name === "recipe_run_cancel") a.runId = `rr_${"0".repeat(32)}`;
+    if (t.name === "pacs_retrieve_status" || t.name === "pacs_retrieve_cancel") a.jobId = `prj_${"0".repeat(32)}`;
     const r = T.buildRequest(t.name, a, { projector: P, prefs: ON });
     assert.equal(r.error, undefined, `${t.name}: ${r.error}`);
     // 2D ビューア窓から読むツールは backend の要求でなく、固定の kind だけを返す（それ以外の kind は作れない）
@@ -242,10 +261,10 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
   }
 });
 
-test("tools: ビューア系（読み取り 2 つ）— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "captureView", "getMeasurements", "getState", "pluginTool", "undo"]);
+test("tools: ビューア系の読み取り— 引数なし", () => {
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "exportImage", "get3dState", "getEndoState", "getMeasurements", "getPaintedRois", "getPhaseMatrix", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "save3dCutSeg", "saveSc", "set3dLabelColoring", "set3dPhase", "set3dRenderMode", "set3dSmoothing", "setEndoView", "simplify3dSurface", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
-  assert.deepEqual(read.map((t) => t.name).sort(), ["get_measurements", "get_viewer_state"]);
+  assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_endoscopy_state", "get_measurements", "get_phase_matrix", "get_viewer_state", "list_3d_presets", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
     assert.deepEqual(t.inputSchema.properties, {}, t.name);
     assert.ok(T.VIEWER_KINDS.includes(t.viewerKind), t.name);
@@ -261,15 +280,15 @@ test("tools: ビューア系（読み取り 2 つ）— 引数なし", () => {
 // ---- 段 4c-1: 2D ビューアの表示操作（元に戻せるものだけ）----
 const REGISTRY = require("node:fs").readFileSync(path.join(__dirname, "..", "frontend", "src", "assistant", "actions", "registry.ts"), "utf8");
 
-test("tools: 操作の固定リストは registry.ts と一致する（表示 = display、データを変える = write、undo 専用 = removeAssistantRoi。互いに素）", () => {
+test("tools: 操作の固定リストは registry.ts と一致する（表示 = display、データを変える = write、undo 専用 = removeAssistantRoi・undoMaskContours。互いに素）", () => {
   const block = REGISTRY.slice(REGISTRY.indexOf("export const ACTIONS"), REGISTRY.indexOf("const BY_ID"));
   const parts = block.split(/\bid: "/).slice(1);
   const display = parts.filter((p) => !p.includes('effect: "write"')).map((p) => p.slice(0, p.indexOf('"')));
   const writes = parts.filter((p) => p.includes('effect: "write"')).map((p) => p.slice(0, p.indexOf('"')));
   assert.ok(writes.includes("createRoi") && writes.includes("clearMeasurements") && writes.includes("createContourRoi")); // 先に: write が見つかっている（検査が空振りでない）
-  assert.deepEqual([...T.VIEWER_ACTIONS].sort(), display.filter((id) => id !== "removeAssistantRoi").sort());
+  assert.deepEqual([...T.VIEWER_ACTIONS].sort(), display.filter((id) => !T.UNDO_ONLY_ACTIONS.includes(id)).sort());
   assert.deepEqual([...T.VIEWER_WRITE_ACTIONS].sort(), [...writes].sort());
-  assert.deepEqual([...T.UNDO_ONLY_ACTIONS], ["removeAssistantRoi"]);
+  assert.deepEqual([...T.UNDO_ONLY_ACTIONS], ["removeAssistantRoi", "undoMaskContours", "restoreSlices"]);
   const all = [...T.VIEWER_ACTIONS, ...T.VIEWER_WRITE_ACTIONS, ...T.UNDO_ONLY_ACTIONS];
   assert.equal(new Set(all).size, all.length, "互いに素");
   // ツールが指す操作は固定リストにあり、undo 専用の操作を指すツールは無い
@@ -302,7 +321,7 @@ test("tools: 表示操作の引数の範囲・ツール名は registry.ts（2D �
 test("tools: 制御ツールは allowViewerControl がオンのときだけ一覧に出て、オフなら control-disabled。解析の許可とは独立", () => {
   const P = createProjector({ includePhi: false });
   const control = T.TOOLS.filter((t) => t.effect === "control");
-  assert.equal(control.length, 12); // 表示操作 11 + undo
+  assert.equal(control.length, 28); // 表示操作 14（時相移動・時相×スライスの一覧を含む） + undo + 3D の切り取り 3 + 3D の陰影プリセット 1 + 3D の VR プリセット 1 + 3D の平滑化 1 + 3D のしきい値サーフェス 2 + 3D のレンダリングモード 1 + 3D の時相 1 + 3D の面の品質 1 + 内視鏡の位置と向き 1
   const none = T.listTools({ allowAnalysis: true, includePhi: false, allowViewerControl: false }).map((t) => t.name);
   const on = T.listTools({ allowAnalysis: false, includePhi: false, allowViewerControl: true }).map((t) => t.name);
   for (const t of control) {
@@ -319,6 +338,13 @@ test("tools: 表示操作の要求 — 引数を検査して { viewer: { kind: a
   const build = (n, a) => T.buildRequest(n, a, { projector: P, prefs });
   assert.deepEqual(build("set_window_level", { center: 40, width: 400 }), { viewer: { kind: "action", id: "setWindowLevel", params: { center: 40, width: 400 } } });
   assert.deepEqual(build("go_to_slice", { index: 7 }), { viewer: { kind: "action", id: "goToSlice", params: { index: 7 } } });
+  assert.deepEqual(build("go_to_phase", { index: 2 }), { viewer: { kind: "action", id: "goToPhase", params: { index: 2 } } });
+  assert.equal(build("go_to_phase", { index: -1 }).error, "bad-arg:index");
+  assert.deepEqual(build("show_phase_matrix", { state: "open", channel: 1 }), { viewer: { kind: "action", id: "setPhaseMatrix", params: { state: "open", channel: 1 } } });
+  assert.deepEqual(build("show_phase_matrix", { state: "closed" }), { viewer: { kind: "action", id: "setPhaseMatrix", params: { state: "closed" } } });
+  assert.equal(build("show_phase_matrix", { state: "toggle" }).error, "bad-arg:state");
+  assert.equal(build("show_phase_matrix", { state: "open", channel: -1 }).error, "bad-arg:channel");
+  assert.deepEqual(build("get_phase_matrix", {}), { viewer: { kind: "getPhaseMatrix" } });
   assert.deepEqual(build("flip_horizontal", {}), { viewer: { kind: "action", id: "flipH", params: {} } });
   assert.deepEqual(build("set_viewer_orientation", { orientation: "sagittal" }), { viewer: { kind: "action", id: "setOrientation", params: { orientation: "sagittal" } } });
   assert.equal(build("set_viewer_orientation", { orientation: "oblique" }).error, "bad-arg:orientation");
@@ -338,13 +364,13 @@ test("tools: 表示操作の要求 — 引数を検査して { viewer: { kind: a
   assert.equal(build("go_to_slice", { index: -1 }).error, "bad-arg:index");
   assert.equal(build("flip_vertical", { id: "createRoi" }).error, "unknown-arg:id"); // id を引数で差し替えられない
   // write・アシスタント専用の操作は、ツールとして存在しない
-  for (const n of ["createRoi", "clearMeasurements", "createContourRoi", "removeAssistantRoi", "remove_assistant_roi", "plugin__x__y"]) assert.equal(build(n, {}).error, "unknown-tool", n);
+  for (const n of ["createRoi", "clearMeasurements", "createContourRoi", "removeAssistantRoi", "remove_assistant_roi", "maskToContour", "undoMaskContours", "plugin__x__y"]) assert.equal(build(n, {}).error, "unknown-tool", n);
 });
 
 test("tools: データを変える操作（ROI の作成・計測の全削除）は allowViewerEdit がオンのときだけ。表示操作の許可とは独立。undo は両方で出る", () => {
   const P = createProjector({ includePhi: false });
   const edit = T.TOOLS.filter((t) => t.effect === "edit");
-  assert.deepEqual(edit.map((t) => t.name).sort(), ["clear_measurements", "create_contour_roi", "create_roi"]);
+  assert.deepEqual(edit.map((t) => t.name).sort(), ["clear_measurements", "create_contour_roi", "create_masked_series", "create_roi", "roi_mask_to_contour", "save_3d_cut_as_seg", "save_view_as_sc"]);
   const base = { includePhi: false, allowAnalysis: false };
   const names = (extra) => T.listTools({ ...base, ...extra }).map((t) => t.name);
   for (const t of edit) {
@@ -437,6 +463,47 @@ const REAL = {
   radiomics_status: { jobId: "r-1", state: "DONE", error: "failed reading /data/YAMADA^TARO/a.dcm", result: { label: 1, rows: [{ family: "firstorder", feature: "Mean", ibsi: "Q4LE", value: 1.5, notes: [] }], provenance: { settingsSha256: "ab" }, settingsProperties: "INT_binCount=32\n" } },
 };
 
+// ---- 施設の資料（get_facility_resources）----
+const FACILITY_REAL = {
+  state: "ok", error: null, errorPath: null, lastReadAt: 1, rev: 3, source: "setting",
+  config: {
+    title: "放射線科", updatedAt: "2026-11-18", contact: "mailto:rad-info@example.org",
+    groups: [
+      { id: "contacts", title: "連絡先", items: [{ id: "duty", type: "card", title: "当直", url: null, note: "平日夜間", body: "内線 1234" }], groups: [] },
+      { id: "protocols", title: "プロトコル", items: [], groups: [{ id: "mri", title: "MRI", items: [{ id: "head", type: "link", title: "頭部", url: "https://intra.example.org/head", note: null, body: null, secret: "x" }], groups: [] }] },
+    ],
+  },
+};
+
+test("get_facility_resources: 引数なしで /api/facility/config だけを読み、許可リストにある（読み取り・確認なし）", () => {
+  const tool = T.TOOLS.find((t) => t.name === "get_facility_resources");
+  assert.equal(tool.effect, "read");
+  assert.equal(T.validateArgs(tool.inputSchema, {}), null);
+  assert.equal(T.validateArgs(tool.inputSchema, { x: 1 }), "unknown-arg:x"); // 負例
+  const r = T.buildRequest("get_facility_resources", {}, { projector: createProjector({ includePhi: false }), prefs: {} });
+  assert.deepEqual([r.method, r.path], ["GET", "/api/facility/config"]);
+  assert.equal(T.checkBackendCall("GET", "/api/facility/config").ok, true);
+  assert.equal(T.checkBackendCall("POST", "/api/facility/config").ok, false); // 負例: 読み取り以外は通さない
+});
+
+test("get_facility_resources: 入れ子のグループを path に平らにし、許可した項目だけ返す。未設定・誤りは空と state", () => {
+  const P = createProjector({ includePhi: false });
+  const out = T.projectResult("get_facility_resources", FACILITY_REAL, P);
+  assert.equal(out.state, "ok");
+  assert.equal(out.items.length, 2);
+  assert.deepEqual(out.items[1].path, ["プロトコル", "MRI"]);
+  assert.equal(out.items[1].url, "https://intra.example.org/head");
+  assert.equal(out.contact, "mailto:rad-info@example.org");
+  assert.equal(JSON.stringify(out).includes('"secret"'), false); // 許可していないキーは落とす
+  assert.deepEqual(T.projectResult("get_facility_resources", null, P), { state: "missing", items: [] });
+  assert.deepEqual(T.projectResult("get_facility_resources", { state: "error", config: null }, P), { state: "error", items: [] });
+  // 上限: 500 項目で切って truncated
+  const many = { state: "ok", config: { title: null, updatedAt: null, contact: null, groups: [{ id: "g", title: "G", groups: [], items: Array.from({ length: 700 }, (_, i) => ({ id: `i${i}`, type: "link", title: "t", url: "https://a.example.org/", note: null, body: null })) }] } };
+  const cut = T.projectResult("get_facility_resources", many, P);
+  assert.equal(cut.items.length, 500);
+  assert.equal(cut.truncated, true);
+});
+
 test("tools: 残りのツール（実データの形）— 患者情報オンでは出て、オフでは 0 件。先に患者を観測していなくても漏れない", () => {
   const VALUES = [...PHI_VALUES, SU, SE, SOP, FOR, "YAMADA"];
   const run = (includePhi, observe) => {
@@ -515,3 +582,261 @@ test("tools: capture_viewer_image は allowViewerCapture がオンのときだ�
   // 表示中の画像を返すのは、この 1 つだけ（読み取り・表示操作のツールは画像を返さない）
   assert.deepEqual(T.TOOLS.filter((x) => x.viewerKind === "captureView").map((x) => x.name), ["capture_viewer_image"]);
 });
+
+test("tools: 輪郭化は符号だけを受け、名前は受けない。許可が無ければ作れない", () => {
+  const P = createProjector({ includePhi: false });
+  const on = { ...OFF, allowViewerEdit: true };
+  assert.deepEqual(T.buildRequest("roi_mask_to_contour", { mask: "m1" }, { projector: P, prefs: on }).viewer, { kind: "action", id: "maskToContour", params: { mask: "m1" } });
+  assert.equal(T.buildRequest("roi_mask_to_contour", {}, { projector: P, prefs: on }).error, "missing-arg:mask");
+  assert.equal(T.buildRequest("roi_mask_to_contour", { mask: "m1", name: "x" }, { projector: P, prefs: on }).error, "unknown-arg:name");
+  assert.ok(T.buildRequest("roi_mask_to_contour", { mask: "m1" }, { projector: P, prefs: OFF }).error);
+});
+
+test("3D の切り取り: 引数の検査と、中継への要求", () => {
+  const P = createProjector ? createProjector({ includePhi: false }) : undefined;
+  const prefs = { includePhi: false, allowViewerControl: true };
+  const polygon = [[0, 0], [10, 0], [10, 10]];
+  assert.deepEqual(T.buildRequest("cut_3d_volume", { axis: "SI", polygon, mode: "inside" }, { projector: P, prefs }), { viewer: { kind: "cut3d", params: { axis: "SI", polygon, mode: "inside" } } });
+  for (const bad of [{ axis: "XY", polygon, mode: "inside" }, { axis: "SI", polygon: [[0, 0], [1, 1]], mode: "inside" }, { axis: "SI", polygon: [[0, 0], [1], [2, 2]], mode: "inside" }, { axis: "SI", polygon, mode: "all" }]) {
+    assert.ok(T.buildRequest("cut_3d_volume", bad, { projector: P, prefs }).error, JSON.stringify(bad));
+  }
+  assert.equal(T.buildRequest("cut_3d_volume", { axis: "SI", polygon, mode: "inside" }, { projector: P, prefs: { includePhi: false } }).error, "control-disabled");
+});
+
+test("3D の陰影プリセット: 引数の検査と、中継への要求・許可の区分", () => {
+  const P = createProjector ? createProjector({ includePhi: false }) : undefined;
+  const on = { includePhi: false, allowViewerControl: true };
+  assert.deepEqual(T.buildRequest("apply_3d_shading_preset", { id: "abcd1234" }, { projector: P, prefs: on }), { viewer: { kind: "apply3dShading", params: { id: "abcd1234" } } });
+  assert.deepEqual(T.buildRequest("apply_3d_shading_preset", { name: "施設A 軟部" }, { projector: P, prefs: on }), { viewer: { kind: "apply3dShading", params: { name: "施設A 軟部" } } });
+  for (const bad of [{}, { id: "abcd1234", name: "x" }, { id: "ABC" }, { id: "a/b/c/d/e" }, { name: "" }, { name: "x".repeat(61) }, { id: "abcd1234", extra: 1 }]) {
+    assert.ok(T.buildRequest("apply_3d_shading_preset", bad, { projector: P, prefs: on }).error, JSON.stringify(bad));
+  }
+  // 適用は allowViewerControl がオンのときだけ。一覧（読み取り）はオフでも出る。
+  assert.equal(T.buildRequest("apply_3d_shading_preset", { id: "abcd1234" }, { projector: P, prefs: { includePhi: false } }).error, "control-disabled");
+  assert.deepEqual(T.buildRequest("list_3d_shading_presets", {}, { projector: P, prefs: { includePhi: false } }), { viewer: { kind: "list3dShading" } });
+  assert.ok(T.buildRequest("list_3d_shading_presets", { id: "x" }, { projector: P, prefs: on }).error);
+  // 保存・削除・既定の設定はツールにしない
+  assert.equal(T.TOOLS.filter((t) => /shading/.test(t.name)).map((t) => t.name).sort().join(), "apply_3d_shading_preset,list_3d_shading_presets");
+});
+
+test("3D の陰影プリセットの一覧: 名前（利用者の入力）は残し、決め打ちの項目だけを写す。余計な項目・不正な id は落とす", () => {
+  const P = createProjector({ includePhi: false });
+  const data = {
+    presets: [
+      { id: "aaaa1111", name: "施設A 軟部", params: { enabled: true, ambient: 0.5, gradientOpacityMin: -20, evil: "x", diffuse: "n" }, pathTrace: { exposure: 0.8, lightAzimuthDeg: -45, clearcoat: "1", evil: 3, patientName: "山田" }, isDefault: true, patientName: "山田" },
+      { id: "BAD", name: "x", params: {} },
+      { id: "bbbb2222", name: 5, params: {} },
+    ],
+    broken: 2,
+    secret: "s",
+  };
+  const out = T.projectResult("list_3d_shading_presets", data, P);
+  assert.deepEqual(out, { presets: [{ id: "aaaa1111", name: "施設A 軟部", params: { enabled: true, ambient: 0.5, gradientOpacityMin: -20 }, pathTrace: { exposure: 0.8, lightAzimuthDeg: -45 }, isDefault: true }], broken: 2 });
+  assert.deepEqual(T.projectResult("list_3d_shading_presets", null, P), { presets: [], broken: 0 });
+});
+
+test("tools: create_masked_series の引数の検査と、結果の射影（名前は患者情報を返す設定のときだけ）", () => {
+  const P = createProjector({ includePhi: false });
+  const prefs = { includePhi: false, allowViewerEdit: true };
+  const build = (a) => T.buildRequest("create_masked_series", a, { projector: P, prefs });
+  assert.deepEqual(build({ side: "inside", value: 0, mask: "m1" }), { viewer: { kind: "maskReplace", params: { side: "inside", value: 0, mask: "m1" } } });
+  assert.equal(build({ side: "both", value: 0 }).error, "bad-arg:side");
+  assert.equal(build({ side: "inside", value: "0" }).error, "bad-arg:value");
+  assert.equal(build({ side: "inside", value: 0, gapFill: "shape" }).error, "unknown-arg:gapFill"); // 埋め方は利用者だけが選ぶ
+  const data = { seriesInstanceUid: "1.2.840.1.2.3", instanceCount: 20, side: "outside", value: -1000, gapSlices: 1, gapFill: "or", seriesDescription: "YAMADA TARO liver", roiNames: ["YAMADA"], extra: "x" };
+  const hidden = T.projectResult("create_masked_series", data, P);
+  assert.equal(JSON.stringify(hidden).includes("YAMADA"), false);
+  assert.equal(JSON.stringify(hidden).includes("1.2.840"), false);
+  assert.equal(hidden.series.startsWith("se_"), true);
+  assert.equal(hidden.extra, undefined);
+  assert.equal(hidden.instanceCount, 20);
+  assert.equal(T.projectResult("create_masked_series", data, createProjector({ includePhi: true })).seriesDescription, "YAMADA TARO liver");
+});
+
+test("3D のしきい値サーフェス: 引数の検査・許可の区分・結果の写し", () => {
+  const off = createProjector({ includePhi: false });
+  const on = { includePhi: false, allowViewerControl: true };
+  const mk = (a, prefs = on) => T.buildRequest("create_3d_threshold_surface", a, { projector: off, prefs });
+  assert.deepEqual(mk({ threshold: 300 }), { viewer: { kind: "create3dThresholdSurface", params: { threshold: 300 } } });
+  assert.deepEqual(mk({ threshold: -350.5, color: [1, 0.5, 0], opacity: 0.4, largestOnly: true, smooth: false }), {
+    viewer: { kind: "create3dThresholdSurface", params: { threshold: -350.5, color: [1, 0.5, 0], opacity: 0.4, largestOnly: true, smooth: false } },
+  });
+  for (const bad of [{}, { threshold: "1" }, { threshold: NaN }, { threshold: 1, color: [1, 1] }, { threshold: 1, color: [1, 2, 0] }, { threshold: 1, opacity: 1.1 }, { threshold: 1, largestOnly: "yes" }, { threshold: 1, smooth: 1 }, { threshold: 1, resolution: 3 }, { threshold: 1, resolution: "2" }, { threshold: 1, extra: 1 }]) {
+    assert.ok(mk(bad).error, JSON.stringify(bad));
+  }
+  assert.deepEqual(mk({ threshold: 1, resolution: 4 }), { viewer: { kind: "create3dThresholdSurface", params: { threshold: 1, resolution: 4 } } });
+  assert.equal(mk({ threshold: 1 }, { includePhi: false }).error, "control-disabled");
+  const rm = (a, prefs = on) => T.buildRequest("remove_3d_threshold_surface", a, { projector: off, prefs });
+  assert.deepEqual(rm({ objectId: "mesh-3" }), { viewer: { kind: "remove3dThresholdSurface", params: { objectId: "mesh-3" } } });
+  for (const bad of [{}, { objectId: "../x" }, { objectId: 3 }, { objectId: "mesh-3", extra: 1 }]) assert.ok(rm(bad).error, JSON.stringify(bad));
+  assert.equal(rm({ objectId: "mesh-3" }, { includePhi: false }).error, "control-disabled");
+  assert.equal(T.TOOLS.find((x) => x.name === "create_3d_threshold_surface").effect, "control");
+});
+
+test("tools: save_view_as_sc の引数の検査・許可・結果の射影（説明は患者情報を返す設定のときだけ。画素は返さない）", () => {
+  const P = createProjector({ includePhi: false });
+  const prefs = { includePhi: false, allowViewerEdit: true };
+  const build = (a, p = prefs) => T.buildRequest("save_view_as_sc", a, { projector: P, prefs: p });
+  assert.deepEqual(build({}), { viewer: { kind: "saveSc", params: {} } });
+  assert.deepEqual(build({ text: false, description: "肝臓" }), { viewer: { kind: "saveSc", params: { text: false, description: "肝臓" } } });
+  assert.equal(build({}, { includePhi: false, allowViewerControl: true }).error, "edit-disabled"); // 表示操作の許可では足りない
+  assert.equal(build({ text: "no" }).error, "bad-arg:text");
+  assert.equal(build({ description: "x".repeat(65) }).error, "bad-arg:description");
+  assert.equal(build({ description: "a\nb" }).error, "bad-arg:description");
+  assert.equal(build({ image: "x" }).error, "unknown-arg:image");
+  const data = { seriesInstanceUid: "1.2.840.1.2.3", seriesNumber: 1003, roi: true, text: true, orient: true, colorbar: false, containsPatientText: true, pixelSpacingWritten: true, seriesDescription: "YAMADA TARO", png: "AAAA", extra: "x" };
+  const hidden = T.projectResult("save_view_as_sc", data, P);
+  assert.equal(JSON.stringify(hidden).includes("YAMADA"), false);
+  assert.equal(JSON.stringify(hidden).includes("1.2.840"), false);
+  assert.equal(hidden.png, undefined);
+  assert.equal(hidden.extra, undefined);
+  assert.equal(hidden.containsPatientText, true);
+  assert.equal(hidden.seriesNumber, 1003);
+  assert.equal(T.projectResult("save_view_as_sc", data, createProjector({ includePhi: true })).seriesDescription, "YAMADA TARO");
+});
+
+test("tools: export_view_image は allowDbTransfer のときだけ（effect transfer）。allowViewerEdit・Control では出ず、引数は固定の語と真偽値だけ。結果の射影はパス等を落とす", () => {
+  const P = createProjector({ includePhi: false });
+  const tool = T.TOOLS.find((t) => t.name === "export_view_image");
+  assert.equal(tool.effect, "transfer");
+  assert.equal(tool.viewerKind, "exportImage");
+  const names = (p) => T.listTools({ includePhi: false, ...p }).map((t) => t.name);
+  assert.equal(names({}).includes("export_view_image"), false);
+  assert.equal(names({ allowViewerEdit: true, allowViewerControl: true, allowViewerCapture: true }).includes("export_view_image"), false); // 負例
+  assert.equal(names({ allowDbTransfer: true }).includes("export_view_image"), true);
+  const on = { includePhi: false, allowDbTransfer: true };
+  const build = (a, p = on) => T.buildRequest("export_view_image", a, { projector: P, prefs: p });
+  assert.deepEqual(build({}), { viewer: { kind: "exportImage", params: {} } });
+  assert.deepEqual(build({ content: "pixels", range: "series", format: "tiff", text: false, crop: true }), { viewer: { kind: "exportImage", params: { content: "pixels", range: "series", format: "tiff", text: false, crop: true } } });
+  assert.equal(build({}, { includePhi: false, allowViewerEdit: true }).error, "transfer-disabled");
+  assert.equal(build({}, { includePhi: false }).error, "transfer-disabled");
+  // パス・ファイル名・品質・倍率・フォルダは引数にできない
+  for (const k of ["path", "dir", "folder", "filename", "name", "quality", "scale", "location", "output"]) assert.equal(build({ [k]: "x" }).error, `unknown-arg:${k}`, k);
+  assert.equal(build({ format: "gif" }).error, "bad-arg:format");
+  assert.deepEqual(build({ format: "dicom", dicomDisplay: "keep" }), { viewer: { kind: "exportImage", params: { format: "dicom", dicomDisplay: "keep" } } });
+  assert.equal(build({ dicomDisplay: "burn" }).error, "bad-arg:dicomDisplay");
+  assert.equal(build({ format: "dcm" }).error, "bad-arg:format");
+  assert.equal(build({ content: "../x" }).error, "bad-arg:content");
+  assert.equal(build({ range: "all" }).error, "bad-arg:range");
+  assert.equal(build({ roi: "yes" }).error, "bad-arg:roi");
+  const data = { saved: true, format: "png", content: "pixels", range: "series", count: 12, width: 512, height: 512, containsPatientText: true, pixelSpacingWritten: false, containsPatientHeader: false, dicomDisplay: null, path: "/home/u/out", location: "/home/u", fileName: "YAMADA.png", png: "AAAA", patientName: "YAMADA" };
+  const out = T.projectResult("export_view_image", data, P);
+  assert.deepEqual(out, { saved: true, format: "png", content: "pixels", range: "series", count: 12, width: 512, height: 512, containsPatientText: true, pixelSpacingWritten: false, containsPatientHeader: false, dicomDisplay: null });
+  const s = JSON.stringify(out);
+  for (const w of ["/home", "YAMADA", "AAAA", "path", "location", "fileName"]) assert.equal(s.includes(w), false, w);
+  const bad = T.projectResult("export_view_image", { saved: "yes", format: "../../x", count: -1, width: 1.5 }, P);
+  assert.deepEqual(bad, { saved: false, format: null, content: null, range: null, count: 0, width: 0, height: 0, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: false, dicomDisplay: null });
+  // dicom: 患者ヘッダあり・表示状態だけを返し、パス等は落ちる
+  const dcm = T.projectResult("export_view_image", { saved: true, format: "dicom", content: null, range: "current", count: 1, width: 0, height: 0, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: true, dicomDisplay: "tags", path: "/home/u/PT^X.dcm" }, P);
+  assert.deepEqual(dcm, { saved: true, format: "dicom", content: null, range: "current", count: 1, width: 0, height: 0, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: true, dicomDisplay: "tags" });
+  assert.equal(JSON.stringify(dcm).includes("PT^X"), false);
+});
+
+test("3D の平滑化: 引数の検査・許可の区分・get_3d_state の説明", () => {
+  const off = createProjector({ includePhi: false });
+  const on = { includePhi: false, allowViewerControl: true };
+  const req = (a, prefs = on) => T.buildRequest("set_3d_smoothing", a, { projector: off, prefs });
+  assert.deepEqual(req({ sigmaMm: 1.5 }), { viewer: { kind: "set3dSmoothing", params: { sigmaMm: 1.5 } } });
+  assert.deepEqual(req({ sigmaMm: 0 }), { viewer: { kind: "set3dSmoothing", params: { sigmaMm: 0 } } });
+  for (const bad of [{}, { sigmaMm: -0.1 }, { sigmaMm: 3.01 }, { sigmaMm: "1" }, { sigmaMm: 1, extra: 1 }, { sigmaMm: NaN }]) assert.ok(req(bad).error, JSON.stringify(bad));
+  assert.equal(req({ sigmaMm: 1 }, { includePhi: false }).error, "control-disabled");
+  const t = T.TOOLS.find((x) => x.name === "set_3d_smoothing");
+  assert.equal(t.effect, "control");
+  assert.match(T.TOOLS.find((x) => x.name === "get_3d_state").description, /smoothingComputing/);
+});
+
+test("3D の切り取りの SEG 保存: 引数なし・edit の区分・結果は UID と数だけ", () => {
+  const P = createProjector({ includePhi: false });
+  const prefs = { includePhi: false, allowViewerEdit: true };
+  assert.deepEqual(T.buildRequest("save_3d_cut_as_seg", {}, { projector: P, prefs }), { viewer: { kind: "save3dCutSeg", params: {} } });
+  assert.ok(T.buildRequest("save_3d_cut_as_seg", { x: 1 }, { projector: P, prefs }).error); // 余計な引数は拒否
+  assert.equal(T.buildRequest("save_3d_cut_as_seg", {}, { projector: P, prefs: { includePhi: false, allowViewerControl: true } }).error, "edit-disabled");
+  const uid = "1.2.826.0.1.3680043.8.498.1234567890";
+  const out = T.projectResult("save_3d_cut_as_seg", { seriesInstanceUid: uid, segments: 1, foregroundVoxels: 1234, slices: 7, patientName: "YAMADA^TARO", seriesDescription: "x" }, P);
+  assert.equal(out.created, true);
+  assert.deepEqual([out.segments, out.foregroundVoxels, out.slices], [1, 1234, 7]);
+  assert.ok(!JSON.stringify(out).includes("YAMADA"));
+});
+
+test("3D のレンダリングモード: 受けるモードは 4 つだけ・許可の区分・引数の検査", () => {
+  const off = createProjector({ includePhi: false });
+  const on = { includePhi: false, allowViewerControl: true };
+  const req = (a, prefs = on) => T.buildRequest("set_3d_render_mode", a, { projector: off, prefs });
+  for (const m of ["vr", "mip", "minip", "surface"]) assert.deepEqual(req({ mode: m }), { viewer: { kind: "set3dRenderMode", params: { mode: m } } });
+  for (const bad of [{}, { mode: "ortho" }, { mode: "slab" }, { mode: "SURFACE" }, { mode: 1 }, { mode: "surface", extra: 1 }]) assert.ok(req(bad).error, JSON.stringify(bad));
+  assert.equal(req({ mode: "surface" }, { includePhi: false }).error, "control-disabled");
+  assert.equal(T.TOOLS.find((x) => x.name === "set_3d_render_mode").effect, "control");
+});
+
+test("3D の ROI の色: enabled・outside のどちらか 1 つ以上・型と値の検査・許可の区分", () => {
+  const off = createProjector({ includePhi: false });
+  const on = { includePhi: false, allowViewerControl: true };
+  const req = (a, prefs = on) => T.buildRequest("set_3d_label_coloring", a, { projector: off, prefs });
+  assert.deepEqual(req({ enabled: true }), { viewer: { kind: "set3dLabelColoring", params: { enabled: true } } });
+  assert.deepEqual(req({ outside: "hide" }), { viewer: { kind: "set3dLabelColoring", params: { outside: "hide" } } });
+  assert.deepEqual(req({ enabled: false, outside: "keep" }), { viewer: { kind: "set3dLabelColoring", params: { enabled: false, outside: "keep" } } });
+  for (const bad of [{}, { enabled: "true" }, { enabled: 1 }, { outside: "HIDE" }, { outside: "none" }, { outside: 1 }, { enabled: true, extra: 1 }]) assert.ok(req(bad).error, JSON.stringify(bad));
+  assert.equal(req({ enabled: true }, { includePhi: false }).error, "control-disabled");
+  assert.equal(T.TOOLS.find((x) => x.name === "set_3d_label_coloring").effect, "control");
+});
+
+test("3D の時相: index は整数だけ・許可の区分・範囲外は 3D 側で端に丸める（ここでは通す）", () => {
+  const off = createProjector({ includePhi: false });
+  const on = { includePhi: false, allowViewerControl: true };
+  const req = (a, prefs = on) => T.buildRequest("set_3d_phase", a, { projector: off, prefs });
+  for (const i of [0, 3, -1, 99999]) assert.deepEqual(req({ index: i }), { viewer: { kind: "set3dPhase", params: { index: i } } });
+  for (const bad of [{}, { index: 1.5 }, { index: "1" }, { index: 1e9 }, { index: -5000 }, { index: 1, extra: 1 }]) assert.ok(req(bad).error, JSON.stringify(bad));
+  assert.equal(req({ index: 1 }, { includePhi: false }).error, "control-disabled");
+  assert.equal(T.TOOLS.find((x) => x.name === "set_3d_phase").effect, "control");
+});
+
+test("3D の VR プリセット: 引数・許可の区分と、名前を患者情報の設定でだけ返す射影", () => {
+  const off = createProjector({ includePhi: false });
+  const on = { includePhi: false, allowViewerControl: true };
+  const req = (a, prefs = on) => T.buildRequest("apply_3d_preset", a, { projector: off, prefs });
+  assert.deepEqual(req({ id: "CT-Bone" }), { viewer: { kind: "apply3dPreset", params: { id: "CT-Bone" } } });
+  assert.deepEqual(req({ name: "胸部" }), { viewer: { kind: "apply3dPreset", params: { name: "胸部" } } });
+  for (const bad of [{}, { id: "none", name: "x" }, { id: "a/b" }, { name: " " }, { id: "none", extra: 1 }]) assert.ok(req(bad).error, JSON.stringify(bad));
+  assert.equal(req({ id: "none" }, { includePhi: false }).error, "control-disabled");
+  const data = {
+    builtin: ["CT-Bone", "<x>"],
+    presets: [
+      { id: "aaaa1111", name: "山田さんの胸部", groupName: "胸部グループ", modality: "CT", lut: "x" },
+      { id: "bbbb2222", name: "素の設定", groupName: "", modality: "" },
+      { id: "BAD", name: "x", groupName: "", modality: "CT" },
+    ],
+    broken: 1,
+  };
+  const hidden = T.projectResult("list_3d_presets", data, off);
+  assert.deepEqual(hidden, { builtin: ["CT-Bone"], presets: [{ id: "aaaa1111", group: "g1", modality: "CT" }, { id: "bbbb2222", group: null, modality: null }], broken: 1 });
+  assert.doesNotMatch(JSON.stringify(hidden), /山田|胸部|素の/);
+  const shown = T.projectResult("list_3d_presets", data, createProjector({ includePhi: true }));
+  assert.deepEqual([shown.presets[0].name, shown.presets[0].groupName, shown.presets[1].groupName], ["山田さんの胸部", "胸部グループ", ""]);
+});
+
+test("simplify_3d_surface: 引数の検査と、表示操作の許可", () => {
+  const on = { allowViewerControl: true };
+  const off = createProjector({ includePhi: false });
+  const mk = (a, prefs = on) => T.buildRequest("simplify_3d_surface", a, { projector: off, prefs });
+  assert.deepEqual(mk({ objectId: "mesh-1" }), { viewer: { kind: "simplify3dSurface", params: { objectId: "mesh-1" } } });
+  assert.deepEqual(mk({ objectId: "mesh-1", keepPercent: 20, smoothing: "strong" }), {
+    viewer: { kind: "simplify3dSurface", params: { objectId: "mesh-1", keepPercent: 20, smoothing: "strong" } },
+  });
+  assert.equal(mk({ objectId: "../x" }).error, "bad-arg:objectId");
+  assert.equal(mk({ objectId: "mesh-1", keepPercent: 0 }).error, "bad-arg:keepPercent");
+  assert.equal(mk({ objectId: "mesh-1", keepPercent: 12.5 }).error, "bad-arg:keepPercent");
+  assert.equal(mk({ objectId: "mesh-1", smoothing: "max" }).error, "bad-arg:smoothing");
+  assert.ok(mk({ objectId: "mesh-1" }, {}).error);
+});
+
+test("内視鏡の操作: 位置か向きのどちらかが要る。表示操作の区分", () => {
+  const tool = T.TOOLS.find((x) => x.name === "set_endoscopy_view");
+  assert.equal(tool.effect, "control");
+  const projector = createProjector({ includePhi: false });
+  const req = (args, allowViewerControl = true) => T.buildRequest("set_endoscopy_view", args, { projector, prefs: { includePhi: false, allowViewerControl } });
+  assert.ok(req({ arcMm: 1 }, false).error);
+  assert.deepEqual(req({ arcMm: 12.5 }), { viewer: { kind: "setEndoView", params: { arcMm: 12.5 } } });
+  assert.deepEqual(req({ forward: [0, 1, 0] }), { viewer: { kind: "setEndoView", params: { forward: [0, 1, 0] } } });
+  for (const bad of [{}, { arcMm: -1 }, { arcMm: "3" }, { forward: [0, 0, 0] }, { forward: [1, 2] }, { arcMm: 1, extra: 1 }]) assert.ok(req(bad).error, JSON.stringify(bad));
+});
+

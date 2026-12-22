@@ -26,7 +26,7 @@ import {
   type VolumeGeom,
   emptyLabelVolume,
 } from "./labelVolume";
-import { getMeshArrays, withNormals } from "./mesh3d";
+import { getMeshArrays } from "./mesh3d";
 import vtkPolyData from "@kitware/vtk.js/Common/DataModel/PolyData";
 import { slabMesh, slabRanges, type SlabRange } from "./slabMesh";
 
@@ -88,7 +88,7 @@ export function labelVolumeToMesh(lv: LabelVolume, opts: RoiToMeshOptions = {}):
 
     // 頂点を world（患者 LPS mm）へ: world = origin + R·v_local。
     transformPointsToWorld(pd, origin, direction);
-    return withNormals(pd);
+    return pd;
   } catch {
     return null;
   }
@@ -146,7 +146,7 @@ export function labelVolumeToSlabSurface(
       }
     }
     transformPointsToWorld(pd, origin, direction);
-    return withNormals(pd);
+    return pd;
   } catch {
     return null;
   }

@@ -36,6 +36,24 @@ export interface UiProposal {
   steps: string[];
 }
 
+/** 「施設の資料」モードの答えの 1 件（資料の項目そのもの。文章は生成しない）。 */
+export interface UiFacilityCard {
+  id: string;
+  /** 親グループの題名の並び。 */
+  path: string[];
+  title: string;
+  /** メモ・本文の冒頭。 */
+  excerpt: string;
+  url: string | null;
+}
+
+export interface UiFacilityAnswer {
+  /** 空なら「該当なし」。 */
+  cards: UiFacilityCard[];
+  updatedAt: string | null;
+  contact: string | null;
+}
+
 export interface UiMessage {
   id: number;
   role: "user" | "assistant";
@@ -50,6 +68,13 @@ export interface UiMessage {
   proposals?: UiProposal[];
   /** 直前までの往復で確定した本文の長さ（今のラウンドの差分はこの後ろに積む）。 */
   base?: number;
+  /** 施設の資料モードの往復（モデルを呼ばない）。次の送信の履歴には載せない。 */
+  local?: boolean;
+  facility?: UiFacilityAnswer;
+  /** AI の要約を流す吹き出し（カードの下に本文が付く）。 */
+  summary?: boolean;
+  /** 要約の本文でリンクにしてよい URL（設定にあるものだけ）。 */
+  allowedUrls?: string[];
   /** 失敗・中止したターン。次の送信の履歴には載せない。 */
   error?: string;
   canceled?: boolean;
@@ -65,7 +90,8 @@ export interface ChatState {
 export const initialChatState: ChatState = { messages: [], pending: null, nextId: 1 };
 
 export type ChatAction =
-  | { type: "send"; text: string; images: UiImage[]; sources: UiSource[] }
+  | { type: "send"; text: string; images: UiImage[]; sources: UiSource[]; facility?: UiFacilityAnswer; allowedUrls?: string[] }
+  | { type: "localAnswer"; text: string; facility: UiFacilityAnswer }
   | { type: "delta"; text: string }
   | { type: "done"; result: AiChatResult }
   | { type: "roundDone"; text?: string }
@@ -84,9 +110,15 @@ export function chatReducer(s: ChatState, a: ChatAction): ChatState {
   switch (a.type) {
     case "send": {
       if (s.pending !== null) return s; // 二重送信は無視（main 側も busy を返す）
-      const user: UiMessage = { id: s.nextId, role: "user", text: a.text, images: a.images.length ? a.images : undefined };
-      const bot: UiMessage = { id: s.nextId + 1, role: "assistant", text: "", sources: a.sources.length ? a.sources : undefined };
+      const user: UiMessage = { id: s.nextId, role: "user", text: a.text, images: a.images.length ? a.images : undefined, ...(a.facility ? { local: true } : {}) };
+      const bot: UiMessage = { id: s.nextId + 1, role: "assistant", text: "", sources: a.sources.length ? a.sources : undefined, ...(a.facility ? { local: true, facility: a.facility, summary: true, allowedUrls: a.allowedUrls ?? [] } : {}) };
       return { messages: [...s.messages, user, bot], pending: bot.id, nextId: s.nextId + 2 };
+    }
+    case "localAnswer": {
+      if (s.pending !== null) return s;
+      const user: UiMessage = { id: s.nextId, role: "user", text: a.text, local: true };
+      const bot: UiMessage = { id: s.nextId + 1, role: "assistant", text: "", local: true, facility: a.facility };
+      return { messages: [...s.messages, user, bot], pending: null, nextId: s.nextId + 2 };
     }
     case "delta":
       if (s.pending === null) return s;

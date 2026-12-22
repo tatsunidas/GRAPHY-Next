@@ -58,7 +58,25 @@ export interface EndoState {
   lengthMm: number;
 }
 
+/** カメラの姿勢（患者座標 LPS・mm）。断面の表示など、画面の外から読むためのもの。 */
+export interface EndoPose {
+  position: Vec3;
+  forward: Vec3;
+  up: Vec3;
+  fovDeg: number;
+  arcMm: number;
+  lengthMm: number;
+}
+
 export interface EndoController {
+  /** 経路上の位置（始点からの mm）へ移る。再生は止める。 */
+  setArcMm(mm: number): void;
+  /** 視線の向き（患者座標 LPS）を指定する。上下は ±85° に丸める。長さ 0 は無視する。 */
+  setLookDirection(dir: Vec3): void;
+  /** いまの姿勢。カメラがまだ置かれていなければ null。 */
+  getPose(): EndoPose | null;
+  /** 経路の点列（約 stepMm 間隔、両端を含む）。 */
+  samplePath(stepMm: number): Vec3[];
   start(): void;
   stop(): void;
   isActive(): boolean;
@@ -97,6 +115,7 @@ export function createEndoController(
   let speedPct = 100;
   let playing = false;
   let arrow: [number, number] = [0, 1];
+  let pose: EndoPose | null = null;
 
   // 保存/復元用。
   let savedStyle: Any = null;
@@ -152,6 +171,7 @@ export function createEndoController(
     );
     camera.setViewUp(up2[0], up2[1], up2[2]);
     camera.setViewAngle(fovDeg);
+    pose = { position: [pos[0], pos[1], pos[2]], forward: fwd2, up: up2, fovDeg, arcMm: arc, lengthMm: total };
     // 内視鏡は近接描画: near/far を実寸で明示（resetCameraClippingRange は内部視点で切り過ぎる）。
     const near = Math.max(0.05, total * 0.0005);
     camera.setClippingRange(near, Math.max(near * 10, total * 4 + 1000));
@@ -180,6 +200,7 @@ export function createEndoController(
     yaw -= dx * LOOK_SENSITIVITY; // 右ドラッグで右を向く
     pitch = clamp(pitch + dy * LOOK_SENSITIVITY, -MAX_PITCH, MAX_PITCH); // 上ドラッグで上（display y は上が+）
     updateCamera();
+    emit(); // 見回しでも、向きの印と断面の矢印を更新する
   };
   const onUp = () => {
     dragging = false;
@@ -325,6 +346,37 @@ export function createEndoController(
       emit();
     },
     getState: state,
+    getPose: () => pose,
+    setArcMm(mm) {
+      if (playing) doPause();
+      const total = totalLen();
+      setU(total > 0 ? mm / total : 0);
+    },
+    setLookDirection(dir) {
+      const len = Math.hypot(dir[0], dir[1], dir[2]);
+      if (!(len > 1e-9)) return;
+      if (playing) doPause();
+      const d: Vec3 = [dir[0] / len, dir[1] / len, dir[2] / len];
+      // updateCamera の回し方（up まわりの yaw → 右軸まわりの pitch）の逆算。
+      const f = cl.frameAt(clamp(u, 0, 1) * totalLen(), "ROTATION_MINIMIZING");
+      const f0 = norm(f.tangent);
+      const up0 = norm(f.normal);
+      const side = dot(d, cross(up0, f0));
+      const ahead = dot(d, f0);
+      // 真上・真下は左右の向きが決まらないので、今の向きのままにする。
+      if (Math.hypot(side, ahead) > 1e-6) yaw = Math.atan2(side, ahead);
+      pitch = clamp(Math.asin(clamp(dot(d, up0), -1, 1)), -MAX_PITCH, MAX_PITCH);
+      updateCamera();
+      emit();
+    },
+    samplePath(stepMm) {
+      const total = totalLen();
+      const n = Math.max(2, Math.ceil(total / Math.max(0.1, stepMm)) + 1);
+      return Array.from({ length: n }, (_, i) => {
+        const p = cl.frameAt((total * i) / (n - 1), "ROTATION_MINIMIZING").position;
+        return [p[0], p[1], p[2]] as Vec3;
+      });
+    },
     onChange(cb) {
       listeners.add(cb);
       return () => listeners.delete(cb);

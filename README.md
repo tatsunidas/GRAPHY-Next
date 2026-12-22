@@ -7,6 +7,25 @@
   GRAPHY-Next
 </h1>
 
+<p align="center">
+  <b>値を自分で確かめられる、拡張できる研究用 DICOM ワークステーション</b><br />
+  The research DICOM workstation whose numbers you can verify — and extend.
+</p>
+
+- **確かめられる** — 画素値の復号・再スケール、座標の対応、SUV を、真値が解析的に分かるファントムで検証し、
+  [論文](https://doi.org/10.1007/s12194-026-01185-0)として公開しています（検証した版は v0.4.0）。
+  [ファントム・測定スクリプト・生の結果](https://doi.org/10.5281/zenodo.23223438)を使って、誰でも測り直せます。
+  検証したのは試した条件でのこの範囲で、解析機能全般の正しさを示すものではありません。
+- **ひと揃い** — Windows / macOS / Linux とブラウザで、2D・MPR・3D・定量解析・匿名化まで使えます。
+- **拡張できる** — プラグイン、外部 GPU（Jupyter / Google Colab）での計算、外部 AI クライアント（MCP）に対応します。
+
+動画（各約 1 分・英語）:
+[CT の HU を解析ファントムで確かめる](https://youtu.be/u9wSOpEwCdk) ・
+[PET の SUV を手計算と比べる](https://youtu.be/Ur19XMwK3bY) ・
+[DICOM の匿名化と出力タグの確認](https://youtu.be/6fK8cjtDV-k)
+
+研究・教育用で、医療機器ではありません。
+
 Java Swing の DICOM ワークステーション **GRAPHY** の Web 化（リファクタリング版）。
 Spring Boot バックエンド ＋ React フロントエンドを、**Web アプリ** と
 **Electron デスクトップアプリ** の 2 モードで動かす。
@@ -25,7 +44,8 @@ Spring Boot バックエンド ＋ React フロントエンドを、**Web アプ
 - **Curved MPR** — 芯線に沿った 3 種の CPR（ストレッチ / ストレートン / 回転アンフォールド）。
 - **3D ビューア（VTK.js）** — ボリューム/サーフェスレンダリング、シネマティックレンダリング
   （WebGL2 散乱 ＋ パストレーサ）、3D 計測・3D カット・Undo、芯線解析、
-  内視鏡パス編集、ROI ↔ メッシュ変換、メッシュ修復、方向ギズモ。
+  ROI ↔ メッシュ変換、メッシュ修復、方向ギズモ。
+- **Virtual endoscopy** — 断面の上で経路を作り、管の中を内視鏡のように進んで見る（複数の経路、経路の保存、動画の保存）。
 
 **解析・定量**
 - **ROI / マスク** — 2D ROI 描画・管理、マスク塗り。
@@ -254,6 +274,12 @@ npm run set-version 1.2.3     # pom / frontend / desktop / root を一括更新
 npm run set-version 0.1.0 && git commit -am "release 0.1.0"
 git tag v0.1.0 && git push && git push origin v0.1.0
 ```
+
+## 引用（Citation）
+
+GRAPHY-Next を研究で使う場合は、次の論文を引用してください。
+
+> Kobayashi T. GRAPHY-Next: a web-native, extensible open-source DICOM workstation, with verification of its decoded values and coordinate mapping against analytic phantoms. *Radiological Physics and Technology*. 2026. <https://doi.org/10.1007/s12194-026-01185-0>
 
 ## ライセンス
 

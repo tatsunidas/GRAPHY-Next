@@ -5,7 +5,7 @@
 /**
  * メッシュ修復・検証ダイアログ（`fw/3d-viewer-design.md` §8.4, §15 #7）。旧 GRAPHY
  * `MeshRepairer`/`MeshValidator` の UI。選択メッシュ（or ROI 表面メッシュ）のトポロジを検証し、
- * 修復（頂点溶接・退化/重複三角形除去・非参照頂点圧縮）した結果を**新規メッシュオブジェクト**として
+ * 修復（頂点溶接・退化/重複三角形除去・非参照頂点圧縮。面積 0 の三角形は残す）した結果を**新規メッシュオブジェクト**として
  * シーンに追加する（既存 `addMeshObject` を再利用＝`scene3d.ts` は編集しない）。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -110,6 +110,7 @@ export function MeshRepairDialog({
                 <Row label={t("meshRepair.weldable")} value={String(report.weldableVertices)} warn={report.weldableVertices > 0} />
                 <Row label={t("meshRepair.dupVerts")} value={String(report.duplicateVertexGroups)} warn={report.duplicateVertexGroups > 0} />
                 <Row label={t("meshRepair.degenerate")} value={String(report.degenerateTriangles)} warn={report.degenerateTriangles > 0} />
+                <Row label={t("meshRepair.zeroArea")} value={String(report.zeroAreaTriangles)} />
                 <Row label={t("meshRepair.dupTris")} value={String(report.duplicateTriangles)} warn={report.duplicateTriangles > 0} />
                 <Row label={t("meshRepair.boundary")} value={String(report.boundaryEdges)} warn={report.boundaryEdges > 0} />
                 <Row label={t("meshRepair.nonManifold")} value={String(report.nonManifoldEdges)} warn={report.nonManifoldEdges > 0} />

@@ -26,6 +26,7 @@ import { importPaths } from "../fixtures/importFixtures.js";
 import { selectFirstStudy } from "../checklist/items/shared/helpers.js";
 import { createStepRecorder } from "../checklist/types.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
+import { collectPageErrors } from "./pageErrors.js";
 
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "lut-modality");
 const SAMPLES = (process.env.GRAPHY_LUT_SAMPLES ?? path.join(os.homedir(), "graphy-demo-samples")).replace(/^~/, os.homedir());
@@ -972,6 +973,7 @@ async function main(): Promise<void> {
   const cases = want.length ? CASES.filter((c) => want.includes(c.name)) : CASES;
   const driver = new DesktopDriver();
   await driver.start();
+  const errors = collectPageErrors(driver.app);
   try {
     const left = Object.keys((await (await fetch(`http://localhost:${driver.ports.http}/api/settings`)).json()) as Record<string, string>).filter((k) => k.startsWith("lut.user."));
     await fetch(`http://localhost:${driver.ports.http}/api/settings`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.fromEntries(left.map((k) => [k, ""]))) });
@@ -986,6 +988,8 @@ async function main(): Promise<void> {
     notReached("NIfTI（浮動小数）", "取り込みの権利・空きを未確認");
     if (want.length && !want.includes("PT-SUV")) notReached("PET の SUV 校正後（SUV 空間の範囲・カーブ・colormap）", "このケースを指定していない（PT-SUV）");
     notReached("保存した LUT を、別のモダリティ・単位のシリーズへ適用（換算・警告）", "未実装（この版のスパイクは保存まで）");
+    check(errors.length === 0, `アプリの全部の窓で pageerror・console.error が出ない（${errors.length} 件）`, errors.slice(0, 5));
+    for (const e of errors) console.log(`  [error] ${e}`);
   } finally {
     try {
       const left = Object.keys((await (await fetch(`http://localhost:${driver.ports.http}/api/settings`)).json()) as Record<string, string>).filter((k) => k.startsWith("lut.user."));

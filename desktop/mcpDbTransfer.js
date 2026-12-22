@@ -49,6 +49,7 @@ function importRequestText(client) {
  *   validateTarget(path): {ok:boolean, folder?:string, reason?:string},
  *   copy(uids, folder): Promise<{ok:true, body:object}|{ok:false, reason:string}>,
  *   importFlow: {start(overrides), status(jobId)},        // dbImportFlow
+ *   otherBusy?(): boolean,                                // DICOM の書き出し・取り込み（mcpDicomIo）が進行中か
  *   audit(record): void,
  *   sleep?(ms), now?(), newId?()
  * }
@@ -62,7 +63,7 @@ function createMcpDbTransfer(deps) {
   const busy = () => [...jobs.values()].some((j) => ACTIVE.has(j.state));
 
   function submit(kind, client, run, extra = {}) {
-    if (busy()) return { ok: false, error: "busy" };
+    if (busy() || deps.otherBusy?.()) return { ok: false, error: "busy" };
     const job = { jobId: newId(), kind, client, state: "awaiting-user", ...extra };
     jobs.set(job.jobId, job);
     job.finished = Promise.resolve()
@@ -150,7 +151,7 @@ function createMcpDbTransfer(deps) {
     return { ok: false, error: "unknown-tool" };
   }
 
-  return { run, status, whenFinished: (jobId) => jobs.get(jobId)?.finished };
+  return { run, status, busy, whenFinished: (jobId) => jobs.get(jobId)?.finished };
 }
 
-module.exports = { createMcpDbTransfer, copyConfirmText, importRequestText, JOB_ID_RE, LISTED_STUDIES };
+module.exports = { createMcpDbTransfer, copyConfirmText, importRequestText, studyLine, JOB_ID_RE, LISTED_STUDIES };

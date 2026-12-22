@@ -10,7 +10,9 @@
  * 重い vtk データ（`vtkPolyData` / `LabelVolume` / `vtkActor`）はここで非リアクティブに保持し、
  * 軽量メタは `scene3dStore.ts`（React 購読）に反映する。
  */
+import { validateMesh } from "../viewer/meshRepair";
 import vtkPlane from "@kitware/vtk.js/Common/DataModel/Plane";
+import vtkRenderer from "@kitware/vtk.js/Rendering/Core/Renderer";
 import {
   type LabelVolume,
   type VolumeGeom,
@@ -20,9 +22,9 @@ import {
 import {
   makeSurfaceActor,
   updateActorAppearance,
+  WIREFRAME_LINE_WIDTH_CSS_PX,
   measureMesh,
   getMeshArrays,
-  withNormals,
   type MeshActor,
 } from "../viewer/mesh3d";
 import { labelVolumeToSlabSurface, meshToLabelVolume } from "../viewer/roiMesh";
@@ -31,11 +33,12 @@ import { labelVolumeMeshVolume } from "../viewer/depthVolume";
 import type { DepthSource, SliceLayoutKind } from "../viewer/sliceGeometry";
 import { Centerline3D } from "../viewer/centerline";
 import { extractCenterlineGraph, graphSummary, type CenterlineGraph } from "../viewer/centerlineGraph";
-import { createEndoController, type EndoController } from "../viewer/endoscopy";
 import vtkPolyData from "@kitware/vtk.js/Common/DataModel/PolyData";
 import vtkTubeFilter from "@kitware/vtk.js/Filters/General/TubeFilter";
 import vtkDataArray from "@kitware/vtk.js/Common/Core/DataArray";
-import { resampleColorsNearest } from "./vesselColorMap";
+import { resampleColorsNearest, valuesToRgb } from "./vesselColorMap";
+import type { PluginLinesInfo, PluginValuesInfo } from "./scene3dStore";
+import { autoRange, countFinite, isUsableRange, sampleSurfaceValues, type SurfaceValueSource } from "./surfaceValues";
 import { activateTubeColors, TUBE_COLOR_ARRAY } from "./tubeColors";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 import vtkClipClosedSurface from "@kitware/vtk.js/Filters/General/ClipClosedSurface";
@@ -56,16 +59,11 @@ import {
 import { record, clearUndo } from "./undoStore";
 import {
   makeActorTransform,
-  pointInPolygon,
+  makeLassoTest,
   type CutMode,
   type Projector,
 } from "./volumeCut";
 import { rayTriangleIntersect, type Ray } from "./measure3d";
-import {
-  getEndoPath,
-  setEndoPath,
-  clearEndoPath,
-} from "./endoPathStore";
 import {
   addMeasurement,
   removeMeasurement,
@@ -94,14 +92,172 @@ const PALETTE: V3[] = [
 interface SceneData {
   polydata?: Any; // 表示メッシュ（ROI は表面メッシュ, 中心線はチューブ）
   labelVolume?: LabelVolume; // ROI のマスク本体
-  centerline?: Centerline3D; // 中心線（内視鏡 fly-through と共通の親パス）
+  centerline?: Centerline3D; // 中心線
   ma?: MeshActor;
+  /** プラグインが渡した頂点ごとの値（基準メッシュ `polydata` の頂点順）。 */
+  externalValues?: Float32Array;
 }
 
 let renderer: Any = null;
 let renderFn: (() => void) | null = null;
-/** ボリュームの不透明度を一律スケール（`vtkVolumeView.setOpacityScale`）。fly-through 減光用。 */
-let volumeOpacityScaleFn: ((factor: number) => void) | null = null;
+
+// ── 線の束の描き方 ─────────────────────────────────────────────
+// MIP・MinIP・スラブの投影像は、画素ごとに奥行きが 1 つに決まらない（光線上の最大・最小）ので、
+// 線の前後関係は投影像とは定義できない。線は別のレイヤ（layer 1）に画像の上へ重ねて描く（線どうしの前後は保つ）。
+// スラブでは、スラブの厚み（焦点を中心に ±厚み/2）の外の線を切り、投影に入っている範囲と線の範囲を一致させる。
+// VR・Ortho・Surface は奥行きが定義できるので、従来どおり同じレンダラで深度つきに描く。
+export type LinesProjection = { kind: "depth" } | { kind: "overlay" } | { kind: "slab"; thicknessMm: number };
+let linesProjection: LinesProjection = { kind: "depth" };
+let overlayRenderer: Any = null;
+let overlayCamSub: { unsubscribe?: () => void } | null = null;
+
+function ensureOverlayRenderer(): Any {
+  if (overlayRenderer || !renderer) return overlayRenderer;
+  const rw: Any = renderer.getRenderWindow?.();
+  if (!rw) return null;
+  const layer: Any = vtkRenderer.newInstance();
+  if (rw.getNumberOfLayers() < 2) rw.setNumberOfLayers(2);
+  layer.setLayer(1);
+  layer.setInteractive(false);
+  layer.setActiveCamera(renderer.getActiveCamera());
+  rw.addRenderer(layer);
+  overlayRenderer = layer;
+  return layer;
+}
+
+function dropOverlayRenderer(): void {
+  try {
+    overlayCamSub?.unsubscribe?.();
+  } catch {
+    /* ignore */
+  }
+  overlayCamSub = null;
+  if (!overlayRenderer) return;
+  try {
+    renderer?.getRenderWindow?.()?.removeRenderer(overlayRenderer);
+    overlayRenderer.delete?.();
+  } catch {
+    /* ignore */
+  }
+  overlayRenderer = null;
+}
+
+/** 線の束のアクターを置くレンダラ（重ね描きのときだけ layer 1）。 */
+function linesTargetRenderer(): Any {
+  return linesProjection.kind === "depth" ? renderer : ensureOverlayRenderer() ?? renderer;
+}
+
+/** スラブの範囲の外を切る 2 枚の面（焦点を通る視線方向の法線）。向いている側が残る。 */
+export function slabClipPlanes(focal: readonly number[], dop: readonly number[], thicknessMm: number): { origin: V3; normal: V3 }[] {
+  const l = Math.hypot(dop[0], dop[1], dop[2]) || 1;
+  const n: V3 = [dop[0] / l, dop[1] / l, dop[2] / l];
+  const h = thicknessMm / 2;
+  return [
+    { origin: [focal[0] - n[0] * h, focal[1] - n[1] * h, focal[2] - n[2] * h], normal: n },
+    { origin: [focal[0] + n[0] * h, focal[1] + n[1] * h, focal[2] + n[2] * h], normal: [0 - n[0] + 0, 0 - n[1] + 0, 0 - n[2] + 0] },
+  ];
+}
+
+/**
+ * 線の束の GPU クリップ面を付け直す。スラブ中はスラブの 2 枚。物体の表示が「埋め込み」で、クリップが効いていて、
+ * Ortho 中でなければ、ボリュームと同じクリップ箱・クリップ面（`computeClipPlanes`）でも切る。
+ * 線は閉じた面でない（ふたが要らない）ので、閉じた面の切断（`vtkClipClosedSurface`）ではなく GPU の面で切る。
+ * Ortho 中の埋め込みは薄いスラブになり、線がほぼ消えるので切らない。
+ */
+function applyLinesClip(id: string): void {
+  const mapper: Any = dataById.get(id)?.ma?.mapper;
+  if (!mapper) return;
+  try {
+    mapper.removeAllClippingPlanes?.();
+    if (linesProjection.kind === "slab" && renderer) {
+      const cam: Any = renderer.getActiveCamera();
+      for (const pl of slabClipPlanes(cam.getFocalPoint(), cam.getDirectionOfProjection(), linesProjection.thicknessMm)) {
+        const p: Any = vtkPlane.newInstance();
+        p.setOrigin(pl.origin);
+        p.setNormal(pl.normal);
+        mapper.addClippingPlane(p);
+      }
+    }
+    if (getSceneObject(id)?.displayMode === "embedded" && !orthoActive && embeddedClipEngaged()) {
+      for (const p of computeClipPlanes()) mapper.addClippingPlane(p);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function placeLinesActors(): void {
+  if (!renderer) return;
+  const target = linesTargetRenderer();
+  for (const [id, d] of dataById) {
+    if (getSceneObject(id)?.kind !== "lines" || !d.ma) continue;
+    try {
+      renderer.removeActor(d.ma.actor);
+      overlayRenderer?.removeActor(d.ma.actor);
+      target.addActor(d.ma.actor);
+    } catch {
+      /* ignore */
+    }
+    applyLinesClip(id);
+  }
+}
+
+/** 線の束の描き方を切り替える（MIP・MinIP → overlay、スラブ → slab、それ以外 → depth）。同じ指定なら何もしない。 */
+export function setLinesProjection(next: LinesProjection): void {
+  const same = linesProjection.kind === next.kind && (next.kind !== "slab" || (linesProjection as { thicknessMm: number }).thicknessMm === next.thicknessMm);
+  if (same) return;
+  linesProjection = next;
+  if (!renderer) return;
+  placeLinesActors();
+  try {
+    overlayCamSub?.unsubscribe?.();
+  } catch {
+    /* ignore */
+  }
+  overlayCamSub = null;
+  if (next.kind === "slab") {
+    // スラブ面はカメラに固定なので、回転・移動のたびに切る面を付け直す。
+    overlayCamSub = renderer.getActiveCamera().onModified?.(() => {
+      for (const [id, d] of dataById) if (getSceneObject(id)?.kind === "lines" && d.ma) applyLinesClip(id);
+    }) ?? null;
+  }
+  if (next.kind === "depth") dropOverlayRenderer();
+  render();
+}
+
+/** dev・検査用: 線の束の描き方と、線のアクターがどのレンダラにあるか。 */
+export function readLinesProjectionState(): { projection: LinesProjection; overlayLayer: boolean; actorsInOverlay: number; actorsInBase: number; clipPlanes: number[]; displayModes: string[]; pointsInSlab: number | null; pointsTotal: number } {
+  let inOverlay = 0;
+  let inBase = 0;
+  const clipPlanes: number[] = [];
+  const displayModes: string[] = [];
+  let pointsTotal = 0;
+  let pointsInSlab: number | null = null;
+  const cam: Any = renderer?.getActiveCamera?.();
+  for (const [id, d] of dataById) {
+    if (getSceneObject(id)?.kind !== "lines" || !d.ma) continue;
+    if (linesProjection.kind === "slab" && cam && d.polydata) {
+      // 検査用: スラブの範囲（焦点を中心に視線方向へ ±厚み/2）の中にある点の数を、面の式とは別に数える。
+      const pts = d.polydata.getPoints().getData() as Float32Array;
+      const f = cam.getFocalPoint() as number[];
+      const v = cam.getDirectionOfProjection() as number[];
+      const l = Math.hypot(v[0], v[1], v[2]) || 1;
+      const h = linesProjection.thicknessMm / 2;
+      let n = 0;
+      for (let i = 0; i < pts.length; i += 3) {
+        const t = ((pts[i] - f[0]) * v[0] + (pts[i + 1] - f[1]) * v[1] + (pts[i + 2] - f[2]) * v[2]) / l;
+        if (Math.abs(t) <= h) n++;
+      }
+      pointsInSlab = (pointsInSlab ?? 0) + n;
+    }
+    pointsTotal += (d.polydata?.getPoints().getNumberOfPoints() as number | undefined) ?? 0;
+    if (overlayRenderer?.getActors?.().includes(d.ma.actor)) inOverlay++;
+    else if (renderer?.getActors?.().includes(d.ma.actor)) inBase++;
+    clipPlanes.push(d.ma.mapper.getClippingPlanes?.().length ?? 0);
+    displayModes.push(getSceneObject(id)?.displayMode ?? "float");
+  }
+  return { projection: linesProjection, overlayLayer: !!overlayRenderer, actorsInOverlay: inOverlay, actorsInBase: inBase, clipPlanes, displayModes, pointsInSlab, pointsTotal };
+}
 const dataById = new Map<string, SceneData>();
 let colorSeq = 0;
 
@@ -120,21 +276,18 @@ let fullExtent: number[] | null = null;
 let orthoActive = false;
 let orthoSliceIdx: [number, number, number] | null = null; // I/J/K（voxel index）
 
-/** レンダラ（`vtkVolumeView.getSceneParts()`）を接続する。`setVolumeOpacityScale` を渡すと
- * fly-through 開始時に生ボリュームを減光できる（`vtkVolumeView.setOpacityScale`）。 */
+/** レンダラ（`vtkVolumeView.getSceneParts()`）を接続する。 */
 export function attachSceneRenderer(parts: {
   renderer: Any;
   render: () => void;
-  setVolumeOpacityScale?: (factor: number) => void;
 }): void {
   renderer = parts.renderer;
   renderFn = parts.render;
-  volumeOpacityScaleFn = parts.setVolumeOpacityScale ?? null;
   // 接続時、既存オブジェクトのアクターを（あれば）付け直す。
-  for (const [, d] of dataById) {
+  for (const [id, d] of dataById) {
     if (d.ma && renderer) {
       try {
-        renderer.addActor(d.ma.actor);
+        (getSceneObject(id)?.kind === "lines" ? linesTargetRenderer() : renderer).addActor(d.ma.actor);
       } catch {
         /* ignore */
       }
@@ -153,13 +306,11 @@ export function resetScene(): void {
   dataById.clear();
   clearSceneObjects();
   clearMeasurements();
-  clearEndoPath();
   clearUndo();
-  stopEndoscopy();
-  centerlineSourceId.clear();
+  dropOverlayRenderer();
+  linesProjection = { kind: "depth" };
   renderer = null;
   renderFn = null;
-  volumeOpacityScaleFn = null;
   colorSeq = 0;
   clipGeom = null;
   clipExtent = null;
@@ -167,6 +318,7 @@ export function resetScene(): void {
   fullExtent = null;
   orthoActive = false;
   orthoSliceIdx = null;
+  valueSourceFn = null;
 }
 
 /** クリップ箱の幾何（表示ボリュームの実空間幾何）を設定する（埋め込み表示の基準）。 */
@@ -346,10 +498,16 @@ function applyObjectClip(id: string): void {
   const mapper = d?.ma?.mapper;
   if (!mapper || !d?.polydata) return;
   cancelClipRecompute(id);
+  // 線の束は閉じた面でないので、面の切断（ふた付き）ではなく GPU のクリップ面で切る。
+  if (obj?.kind === "lines") {
+    applyLinesClip(id);
+    return;
+  }
 
   if (!(obj?.displayMode === "embedded" && embeddedClipEngaged())) {
     try {
       mapper.setInputData(d.polydata);
+      paintIfValueObject(id, d.polydata);
     } catch {
       /* ignore */
     }
@@ -366,16 +524,21 @@ function applyObjectClip(id: string): void {
     try {
       if (orthoActive) {
         const merged = buildOrthoEmbeddedGeometry(dd.polydata);
-        mm.setInputData(merged ? withNormals(merged) : vtkPolyData.newInstance());
+        const out = merged ?? vtkPolyData.newInstance();
+        mm.setInputData(out);
+        paintIfValueObject(id, out);
       } else {
         const clip: Any = vtkClipClosedSurface.newInstance({
           clippingPlanes: computeClipPlanes(),
         });
         clip.setInputData(dd.polydata);
-        mm.setInputData(withNormals(clip.getOutputData()));
+        const out = clip.getOutputData();
+        mm.setInputData(out);
+        paintIfValueObject(id, out);
       }
     } catch {
       mm.setInputData(dd.polydata);
+      paintIfValueObject(id, dd.polydata);
     }
     render();
   }, CLIP_RECOMPUTE_DEBOUNCE_MS);
@@ -385,6 +548,7 @@ function applyObjectClip(id: string): void {
 function disposeData(d: SceneData): void {
   try {
     if (d.ma && renderer) renderer.removeActor(d.ma.actor);
+    overlayRenderer?.removeActor?.(d.ma?.actor);
   } catch {
     /* ignore */
   }
@@ -410,7 +574,8 @@ function attachObjectInternal(id: string, obj: SceneObject, data: SceneData): vo
   dataById.set(id, data);
   if (renderer && data.ma) {
     try {
-      renderer.addActor(data.ma.actor);
+      (obj.kind === "lines" ? linesTargetRenderer() : renderer).addActor(data.ma.actor);
+      if (obj.kind === "lines") applyLinesClip(id);
     } catch {
       /* ignore */
     }
@@ -425,6 +590,7 @@ function detachObjectInternal(id: string): void {
   if (d?.ma && renderer) {
     try {
       renderer.removeActor(d.ma.actor);
+      overlayRenderer?.removeActor(d.ma.actor);
     } catch {
       /* ignore */
     }
@@ -477,6 +643,11 @@ export interface AddOptions {
   /** 取り込み元への参照（`SceneObject.source`）。 */
   source?: SceneObjectSource;
   /**
+   * 閉じた面かを、呼び出し側が先に求めていれば渡す（渡すと、ここで全三角形を調べ直さない。
+   * 数百万三角形では主スレッドが数十秒止まる）。省略すると `validateMesh` で調べる。
+   */
+  closed?: boolean;
+  /**
    * 中心線を**点ごとの色**で描く（RGB 0..255・3 成分・近位→遠位）。A7 の解析値の可視化用。
    *
    * <p>点数は中心線の制御点数と一致していなくてよい——表示は 1mm 間隔で貼り直すので、
@@ -501,6 +672,197 @@ export interface VolumeDepthContext {
 let volumeDepth: VolumeDepthContext | null = null;
 export function setVolumeDepth(c: VolumeDepthContext | null): void {
   volumeDepth = c;
+}
+
+// ── 表面の値の色分け（画像の値を頂点ごとに貼る）────────────────────
+// 値の元は表示中のボリューム。色は**いま mapper に渡す polydata の頂点**から標本化し直して貼る（位置の関数なので、
+// クリップ後の切り口の頂点・なめらか表示で作り直した頂点にも、点データの受け渡しに頼らず正しく乗る）。
+export const SURFACE_VALUE_COLORS = "SurfaceValueColors";
+let valueSourceFn: (() => SurfaceValueSource | null) | null = null;
+
+/** 値の供給元（表示中のボリューム）を設定する。窓を閉じる・ボリュームが無いときは null。呼ぶたびに最新の値と単位を返す関数を渡す。 */
+export function setSurfaceValueSource(fn: (() => SurfaceValueSource | null) | null): void {
+  valueSourceFn = fn;
+}
+
+/** 画像の値を貼れるか（供給元があり、この物体がメッシュを持つ ROI・メッシュ）。 */
+export function canApplySurfaceValues(id: string): boolean {
+  const k = getSceneObject(id)?.kind;
+  return (k === "roi" || k === "mesh") && !!dataById.get(id)?.polydata && !!valueSourceFn?.();
+}
+
+/** プラグインが渡した頂点ごとの値を貼れるか（値が基準メッシュの頂点数と合っている）。 */
+export function canApplyPluginValues(id: string): boolean {
+  const d = dataById.get(id);
+  const pts = d?.polydata ? polyPoints(d.polydata) : null;
+  return !!d?.externalValues && !!pts && d.externalValues.length === pts.length / 3 && !!getSceneObject(id)?.pluginValues;
+}
+
+type ValuesWant = { auto: boolean; range?: [number, number]; source?: "image" | "plugin" };
+
+/** 頂点ごとの値（NaN＝値なし）と単位。出どころが取れなければ null。 */
+function valuesFor(id: string, pts: Float32Array, source: "image" | "plugin"): { vals: Float32Array; unit: string } | null {
+  if (source === "plugin") {
+    const ev = dataById.get(id)?.externalValues;
+    const info = getSceneObject(id)?.pluginValues;
+    // 頂点数が合わない（クリップの切り口など）なら貼らない。補間も推測もしない。
+    return ev && info && ev.length === pts.length / 3 ? { vals: ev, unit: info.unit } : null;
+  }
+  const src = valueSourceFn?.();
+  return src ? { vals: sampleSurfaceValues(pts, src), unit: src.unit } : null;
+}
+
+function polyPoints(pd: Any): Float32Array | null {
+  const arr = pd?.getPoints?.()?.getData?.();
+  return arr && arr.length >= 3 ? (arr as Float32Array) : null;
+}
+
+/** mapper に渡す polydata へ色を貼り（または単色へ戻し）、mapper を切り替える。供給元が無くなっていたら false。 */
+function paintSurfaceValues(id: string, pd: Any): boolean {
+  const d = dataById.get(id);
+  const sv = getSceneObject(id)?.surfaceValues;
+  const mapper = d?.ma?.mapper;
+  if (!mapper) return false;
+  if (!sv) {
+    mapper.setScalarVisibility(false);
+    return true;
+  }
+  const pts = polyPoints(pd);
+  const v = pts ? valuesFor(id, pts, sv.source ?? "image") : null;
+  if (!v) return false;
+  const rgb = valuesToRgb(v.vals, sv.range);
+  pd.getPointData().setScalars(
+    vtkDataArray.newInstance({ name: SURFACE_VALUE_COLORS, numberOfComponents: 3, values: rgb }),
+  );
+  mapper.setScalarVisibility(true);
+  mapper.setColorModeToDirectScalars?.();
+  mapper.setScalarModeToUsePointData?.();
+  return true;
+}
+
+/** ROI・メッシュだけ、mapper に渡す polydata へ値の色（または単色）を反映する（中心線の点ごとの色には触れない）。 */
+function paintIfValueObject(id: string, pd: Any): void {
+  const k = getSceneObject(id)?.kind;
+  if (k !== "roi" && k !== "mesh") return;
+  if (!paintSurfaceValues(id, pd)) {
+    // 供給元が無くなった・点が取れない: 古い色を残さず単色へ戻す。
+    dataById.get(id)?.ma?.mapper.setScalarVisibility(false);
+    if (getSceneObject(id)?.surfaceValues) updateSceneObject(id, { surfaceValues: undefined });
+  }
+}
+
+/**
+ * 値の色分けの状態を（再）計算する。基準メッシュ（`d.polydata`）を標本化して、頂点数・値が取れた数・自動の範囲を求め、
+ * 色は {@link applyObjectClip} がその時に mapper へ渡す polydata へ貼る。
+ * 供給元が無い・値が 1 つも取れない・範囲が退化のとき、色分けを外して false（黙って古い色を残さない）。
+ */
+function refreshSurfaceValuesInternal(id: string, want: ValuesWant | null): boolean {
+  const d = dataById.get(id);
+  if (!d?.ma) return false;
+  const off = (): false => {
+    updateSceneObject(id, { surfaceValues: undefined });
+    applyObjectClip(id);
+    render();
+    return false;
+  };
+  if (!want) return off();
+  const pts = d.polydata ? polyPoints(d.polydata) : null;
+  const source = want.source ?? "image";
+  const v = pts ? valuesFor(id, pts, source) : null;
+  if (!v) return off();
+  const vals = v.vals;
+  const range = want.auto ? autoRange(vals) : want.range && isUsableRange(want.range) ? want.range : null;
+  if (!range) return off();
+  updateSceneObject(id, {
+    surfaceValues: {
+      source,
+      unit: v.unit,
+      range: [range[0], range[1]],
+      auto: want.auto,
+      count: vals.length,
+      finiteCount: countFinite(vals),
+    },
+  });
+  applyObjectClip(id);
+  render();
+  return true;
+}
+
+/** メッシュが作り直された後: 値の色分け中なら再標本化（頂点数・自動の範囲も取り直す）、そうでなければ通常のクリップ反映。 */
+function refreshOrClip(id: string): void {
+  const sv = getSceneObject(id)?.surfaceValues;
+  if (sv) refreshSurfaceValuesInternal(id, wantOf(sv));
+  else applyObjectClip(id);
+}
+
+function wantOf(sv: SurfaceValuesStateLike | undefined): ValuesWant | null {
+  return sv ? { auto: sv.auto, range: sv.range, source: sv.source ?? "image" } : null;
+}
+type SurfaceValuesStateLike = NonNullable<SceneObject["surfaceValues"]>;
+
+/**
+ * 表面に画像の値を色で貼る（`range` を省略すると自動＝標本の有限値の最小〜最大）。貼れたら true。
+ * 範囲だけ変えるときも同じ関数（連続操作は 1 つの undo にまとめる）。
+ */
+export function applySurfaceValues(id: string, range?: [number, number], source: "image" | "plugin" = "image"): boolean {
+  if (!(source === "plugin" ? canApplyPluginValues(id) : canApplySurfaceValues(id))) return false;
+  if (range && !isUsableRange(range)) return false; // 手入力が使えない値なら、いまの色分けを変えない
+  const prev = getSceneObject(id)?.surfaceValues;
+  const want: ValuesWant = range ? { auto: false, range, source } : { auto: true, source };
+  if (!refreshSurfaceValuesInternal(id, want)) {
+    // 値が 1 つも取れない・範囲が退化など: 貼れなかった。直前に貼っていたなら、そのまま戻す（黙って単色にしない）。
+    if (prev) refreshSurfaceValuesInternal(id, wantOf(prev));
+    return false;
+  }
+  const next = getSceneObject(id)?.surfaceValues;
+  record({
+    label: "表面の値の色分け",
+    coalesceKey: `values:${id}`,
+    undo: () => void refreshSurfaceValuesInternal(id, wantOf(prev)),
+    redo: () => void refreshSurfaceValuesInternal(id, wantOf(next)),
+  });
+  return true;
+}
+
+/** 値の色分けをやめて単色へ戻す。 */
+export function clearSurfaceValues(id: string): void {
+  const prev = getSceneObject(id)?.surfaceValues;
+  if (!prev) return;
+  refreshSurfaceValuesInternal(id, null);
+  record({
+    label: "表面の値の色分け: 単色",
+    undo: () => void refreshSurfaceValuesInternal(id, wantOf(prev)),
+    redo: () => void refreshSurfaceValuesInternal(id, null),
+  });
+}
+
+/** dev・検査用: 物体の頂点から n 点を等間隔に取り、座標（LPS mm）と、いま貼っている色の元の値（画像なら標本化し直し・プラグインなら渡された値）を返す。 */
+export function readSurfaceValueSamples(id: string, n: number): { points: [number, number, number][]; values: number[]; colors: number[][] } | null {
+  const d = dataById.get(id);
+  const pts = d?.polydata ? polyPoints(d.polydata) : null;
+  if (!d || !pts) return null;
+  const count = pts.length / 3;
+  const step = Math.max(1, Math.floor(count / Math.max(1, n)));
+  const idx: number[] = [];
+  for (let i = 0; i < count && idx.length < n; i += step) idx.push(i);
+  let values: number[];
+  if (getSceneObject(id)?.surfaceValues?.source === "plugin") {
+    const ev = d.externalValues;
+    if (!ev) return null;
+    values = idx.map((v) => ev[v]);
+  } else {
+    const src = valueSourceFn?.();
+    if (!src) return null;
+    const sub = new Float32Array(idx.length * 3);
+    idx.forEach((v, i) => { sub[i * 3] = pts[v * 3]; sub[i * 3 + 1] = pts[v * 3 + 1]; sub[i * 3 + 2] = pts[v * 3 + 2]; });
+    values = Array.from(sampleSurfaceValues(sub, src));
+  }
+  const arr = d.polydata.getPointData().getArrayByName?.(SURFACE_VALUE_COLORS)?.getData?.() as ArrayLike<number> | undefined;
+  return {
+    points: idx.map((v) => [pts[v * 3], pts[v * 3 + 1], pts[v * 3 + 2]] as [number, number, number]),
+    values,
+    colors: idx.map((v) => (arr ? [arr[v * 3], arr[v * 3 + 1], arr[v * 3 + 2]] : [])),
+  };
 }
 
 /** ROI の表示用メッシュ。体積と同じく、元スライスの位置と幅で立ち上げた形にする。 */
@@ -532,7 +894,7 @@ export function setRoiSmooth(id: string, smooth: boolean): void {
     diameters: m?.diameters ?? [0, 0, 0],
     numTriangles: m?.numTriangles ?? 0,
   });
-  applyObjectClip(id);
+  refreshOrClip(id);
   render();
 }
 
@@ -557,6 +919,8 @@ export function addMeshObject(polydata: Any, opts: AddOptions = {}): string | nu
   const ma = makeSurfaceActor(polydata, { color, opacity, visible: true });
   const data: SceneData = { polydata, ma };
   const m = measureMesh(polydata);
+  // 開いた面（ボリュームの端に触れる等値面など）の体積は、符号付き四面体の和では意味を持たない。出さない。
+  const closed = opts.closed ?? validateMesh(polydata).isClosed;
   const obj: SceneObject = {
     id,
     kind: "mesh",
@@ -566,8 +930,9 @@ export function addMeshObject(polydata: Any, opts: AddOptions = {}): string | nu
     visible: true,
     displayMode: "float",
     representation: "surface",
-    volumeMm3: m.volumeMm3,
-    volumeMl: m.volumeMl,
+    source: opts.source,
+    volumeMm3: closed ? m.volumeMm3 : undefined,
+    volumeMl: closed ? m.volumeMl : undefined,
     surfaceAreaMm2: m.surfaceAreaMm2,
     diameters: m.diameters,
     numTriangles: m.numTriangles,
@@ -631,6 +996,8 @@ const REPRESENTATION_LABEL: Record<SceneRepresentation, string> = { surface: "�
 
 /** 描き方（面・線・点）を設定。選んだ物体の見た目だけを変え、計測・ピッキングは変えない。 */
 export function setObjectRepresentation(id: string, representation: SceneRepresentation): void {
+  // 線の束は線のまま描く（面・辺・点の切り替えは意味を持たない）。
+  if (getSceneObject(id)?.kind === "lines") return;
   const old = getSceneObject(id)?.representation ?? "surface";
   if (old === representation) return;
   applyRepresentationInternal(id, representation);
@@ -641,10 +1008,21 @@ export function setObjectRepresentation(id: string, representation: SceneReprese
   });
 }
 
+function mapperValueColorCount(id: string): number {
+  const input = dataById.get(id)?.ma?.mapper.getInputData?.();
+  return input?.getPointData?.()?.getArrayByName?.(SURFACE_VALUE_COLORS)?.getNumberOfTuples?.() ?? 0;
+}
+
 /** dev・検査用: 各物体の store の描き方と、アクターから読んだ値（食い違いを拾う）。 */
 export function readSceneActorStates(): {
   id: string; kind: string; storeRepresentation: SceneRepresentation; actorRepresentation: number | null;
   color: [number, number, number] | null; opacity: number | null; visible: boolean | null;
+  /** mapper が点データの色を使っているか（値の色分け中）。 */
+  scalarVisibility: boolean | null;
+  /** 色の配列の数（mapper が今使っている polydata の点データ。無ければ 0）。 */
+  valueColorCount: number;
+  /** mapper が今使っている polydata の点の数（クリップ後は基準メッシュと違う）。 */
+  inputPointCount: number;
 }[] {
   return getSceneObjects().map((o) => {
     const p = dataById.get(o.id)?.ma?.actor.getProperty();
@@ -655,6 +1033,9 @@ export function readSceneActorStates(): {
       color: p ? (p.getColor() as [number, number, number]) : null,
       opacity: p ? p.getOpacity() : null,
       visible: actor ? actor.getVisibility() : null,
+      scalarVisibility: dataById.get(o.id)?.ma ? !!dataById.get(o.id)?.ma?.mapper.getScalarVisibility() : null,
+      valueColorCount: mapperValueColorCount(o.id),
+      inputPointCount: dataById.get(o.id)?.ma?.mapper.getInputData?.()?.getNumberOfPoints?.() ?? 0,
     };
   });
 }
@@ -663,6 +1044,8 @@ export function readSceneActorStates(): {
 export function setObjectDisplayMode(id: string, mode: "float" | "embedded"): void {
   const old = getSceneObject(id)?.displayMode ?? "float";
   if (old === mode) return;
+  // プラグインの頂点ごとの値は、クリップの切り口の頂点には無い。埋め込みにはしない（値を推測で埋めない）。
+  if (mode === "embedded" && getSceneObject(id)?.surfaceValues?.source === "plugin") return;
   applyDisplayModeInternal(id, mode);
   record({
     label: `Display: ${mode}`,
@@ -727,6 +1110,166 @@ export function removeObject(id: string): void {
   });
 }
 
+export interface PluginSurfaceInput {
+  /** 基準メッシュ（LPS mm の vtkPolyData）。 */
+  polydata: Any;
+  /** 頂点ごとの値（頂点数と同じ長さ・NaN＝値なし）。"image" は表示中の画像の値を貼る。 */
+  values: Float32Array | "image";
+  info: PluginValuesInfo;
+}
+
+/**
+ * プラグインが渡したメッシュを、頂点ごとの値の色つきで足す。同じ `info.key` の物体があれば先に外して置き換える。
+ * 追加した id。値が使えない（頂点数の不一致・有限値が無い・範囲が退化）ときは物体を足さず null（黙って単色で出さない）。
+ */
+export function addPluginSurfaceObject(input: PluginSurfaceInput): string | null {
+  const { polydata, values, info } = input;
+  const n = polydata?.getNumberOfPoints?.() ?? 0;
+  if (!n) return null;
+  if (values !== "image") {
+    if (values.length !== n) return null;
+    // 範囲を指定せず有限値も無い、または指定の範囲が使えない: 置き換える前に断る（いまの物体を壊さない）。
+    if (info.range ? !isUsableRange(info.range) : !autoRange(values)) return null;
+  } else if (!valueSourceFn?.()) {
+    return null;
+  }
+  const old = findPluginSurfaceByKey(info.key);
+  if (old) removeObject(old);
+  const id = addMeshObject(polydata, { name: info.label });
+  if (!id) return null;
+  updateSceneObject(id, { pluginValues: info });
+  const d = dataById.get(id);
+  let ok: boolean;
+  if (values === "image") {
+    ok = applySurfaceValues(id, info.range);
+  } else {
+    if (d) d.externalValues = values;
+    ok = applySurfaceValues(id, info.range, "plugin");
+  }
+  if (!ok) {
+    // 事前の検査をすり抜けて貼れなかった物体は残さない（単色で黙って出さない）。
+    detachObjectInternal(id);
+    return null;
+  }
+  return id;
+}
+
+export interface PluginLinesInput {
+  /** x,y,z（LPS mm）の並び。 */
+  points: Float32Array;
+  /** 線 l の点は [offsets[l], offsets[l+1])。 */
+  offsets: Uint32Array;
+  /** 点ごとの RGB（0〜255）。長さ = 点数 × 3。 */
+  colors: Uint8Array;
+  info: Omit<PluginLinesInfo, "lineCount" | "pointCount">;
+}
+
+/** 点・線の区切り・点ごとの色から、線のセルを持つ vtkPolyData を作る（点の並びは変えない）。 */
+export function linesPolyData(points: Float32Array, offsets: Uint32Array, colors: Uint8Array): Any {
+  const nl = offsets.length - 1;
+  const cells = new Uint32Array(points.length / 3 + nl);
+  let w = 0;
+  for (let l = 0; l < nl; l++) {
+    const a = offsets[l];
+    const b = offsets[l + 1];
+    cells[w++] = b - a;
+    for (let i = a; i < b; i++) cells[w++] = i;
+  }
+  const pd: Any = vtkPolyData.newInstance();
+  pd.getPoints().setData(points, 3);
+  pd.getLines().setData(cells);
+  pd.getPointData().setScalars(vtkDataArray.newInstance({ name: TUBE_COLOR_ARRAY, numberOfComponents: 3, values: colors }));
+  return pd;
+}
+
+/**
+ * プラグインが渡した線の束を、点ごとの色つきの線のまま足す（管にしない）。同じ `info.key` の線があれば先に外して置き換える。
+ * 追加した id。形が合わない（点が無い・色の数が違う・区切りが点数と合わない）ときは足さず null。
+ */
+export function addPluginLinesObject(input: PluginLinesInput): string | null {
+  const { points, offsets, colors, info } = input;
+  const np = points.length / 3;
+  const nl = offsets.length - 1;
+  if (!np || nl < 1 || points.length % 3 !== 0 || colors.length !== points.length || offsets[0] !== 0 || offsets[nl] !== np) return null;
+  const old = findPluginLinesByKey(info.key);
+  if (old) removeObject(old);
+  const pd = linesPolyData(points, offsets, colors);
+  const id = nextSceneId("lines");
+  const color: V3 = [1, 1, 1];
+  const ma = makeSurfaceActor(pd, { color, opacity: 1, visible: true });
+  // 点データの RGB をそのまま色として使う（LUT を通さない）。線は面の法線を持たないので、陰影を付けない。
+  ma.mapper.setScalarVisibility(true);
+  ma.mapper.setColorModeToDirectScalars?.();
+  ma.mapper.setScalarModeToUsePointData?.();
+  const prop = ma.actor.getProperty();
+  prop.setLighting?.(false);
+  const dpr = typeof window !== "undefined" && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+  prop.setLineWidth?.(WIREFRAME_LINE_WIDTH_CSS_PX * dpr);
+  const data: SceneData = { polydata: pd, ma };
+  const obj: SceneObject = {
+    id,
+    kind: "lines",
+    name: info.label,
+    color,
+    opacity: 1,
+    visible: true,
+    displayMode: "float",
+    representation: "surface",
+    pluginLines: { ...info, lineCount: nl, pointCount: np },
+  };
+  attachObjectInternal(id, obj, data);
+  recordAdd(id, obj, data);
+  return id;
+}
+
+/** dev・検査用: 線の束ごとの本数・点数・範囲と、mapper が実際に使っている点と色の標本（線ごとに先頭・中央・末尾）。 */
+export function readPluginLinesStates(maxLines = 20): {
+  id: string; key: string; name: string; visible: boolean; lineCount: number; pointCount: number;
+  bounds: [number, number, number, number, number, number];
+  scalarVisibility: boolean; mapperPointCount: number; mapperLineCells: number;
+  samples: { line: number; points: number[][]; colors: number[][] }[];
+}[] {
+  return getSceneObjects().filter((o) => o.kind === "lines" && o.pluginLines).map((o) => {
+    const ma = dataById.get(o.id)?.ma;
+    const pd = ma?.mapper.getInputData?.();
+    const pts = (pd?.getPoints?.()?.getData?.() ?? new Float32Array(0)) as Float32Array;
+    const cells = (pd?.getLines?.()?.getData?.() ?? new Uint32Array(0)) as Uint32Array;
+    const cols = (pd?.getPointData?.()?.getScalars?.()?.getData?.() ?? new Uint8Array(0)) as Uint8Array;
+    const b: [number, number, number, number, number, number] = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity];
+    for (let i = 0; i < pts.length; i += 3) for (let a = 0; a < 3; a++) {
+      if (pts[i + a] < b[a * 2]) b[a * 2] = pts[i + a];
+      if (pts[i + a] > b[a * 2 + 1]) b[a * 2 + 1] = pts[i + a];
+    }
+    const samples: { line: number; points: number[][]; colors: number[][] }[] = [];
+    let nCells = 0;
+    for (let i = 0; i < cells.length; i += cells[i] + 1, nCells++) {
+      if (nCells >= maxLines) continue;
+      const n = cells[i];
+      const idx = [cells[i + 1], cells[i + 1 + (n >> 1)], cells[i + n]];
+      samples.push({
+        line: nCells,
+        points: idx.map((k) => [pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2]]),
+        colors: idx.map((k) => [cols[k * 3], cols[k * 3 + 1], cols[k * 3 + 2]]),
+      });
+    }
+    return {
+      id: o.id, key: o.pluginLines!.key, name: o.name, visible: !!ma?.actor.getVisibility(),
+      lineCount: o.pluginLines!.lineCount, pointCount: o.pluginLines!.pointCount, bounds: b,
+      scalarVisibility: !!ma?.mapper.getScalarVisibility(), mapperPointCount: pts.length / 3, mapperLineCells: nCells, samples,
+    };
+  });
+}
+
+/** 同じ key で足したプラグインの線の束の id（無ければ undefined）。 */
+export function findPluginLinesByKey(key: string): string | undefined {
+  return getSceneObjects().find((o) => o.kind === "lines" && o.pluginLines?.key === key)?.id;
+}
+
+/** 同じ key で足したプラグインの物体の id（無ければ undefined）。 */
+export function findPluginSurfaceByKey(key: string): string | undefined {
+  return getSceneObjects().find((o) => o.pluginValues?.key === key)?.id;
+}
+
 /** ROI → メッシュ（新規メッシュオブジェクトを生成）。生成した id か null。 */
 export function convertRoiToMesh(id: string): string | null {
   const d = dataById.get(id);
@@ -754,6 +1297,17 @@ export function getObjectPolyData(id: string): Any | null {
 
 export function getObjectLabelVolume(id: string): LabelVolume | null {
   return dataById.get(id)?.labelVolume ?? null;
+}
+
+/** シーンにある ROI の中身（一覧の順）。中身を差し替えると lv は別の物になる（参照で変化を見分けられる）。 */
+export function getRoiLabelSources(): { id: string; lv: LabelVolume }[] {
+  const out: { id: string; lv: LabelVolume }[] = [];
+  for (const o of getSceneObjects()) {
+    if (o.kind !== "roi") continue;
+    const lv = dataById.get(o.id)?.labelVolume;
+    if (lv) out.push({ id: o.id, lv });
+  }
+  return out;
 }
 
 // ── 3D Cut（lasso スカルプト）──────────────────────────────────
@@ -786,7 +1340,7 @@ function applyRoiVolumeInternal(id: string, data: Uint8Array): void {
     diameters: m?.diameters ?? [0, 0, 0],
     numTriangles: m?.numTriangles ?? 0,
   });
-  applyObjectClip(id);
+  refreshOrClip(id);
   render();
 }
 
@@ -820,6 +1374,7 @@ export function cutRoiLasso(
   const xform = makeActorTransform(d.ma.actor);
   const next = src.slice();
   let removed = 0;
+  const inLasso = makeLassoTest(polygon);
   for (let k = 0; k < nz; k++) {
     const kBase = k * frame;
     for (let j = 0; j < ny; j++) {
@@ -829,7 +1384,7 @@ export function cutRoiLasso(
         if (src[idx] === 0) continue;
         const world = xform(voxelToWorld(lv.geom, i, j, k));
         const css = project(world);
-        const inside = css ? pointInPolygon(css, polygon) : false;
+        const inside = css ? inLasso(css[0], css[1]) : false;
         const remove = mode === "inside" ? inside : !inside;
         if (remove) {
           next[idx] = 0;
@@ -865,11 +1420,17 @@ export interface SurfaceHit {
  * `RayMeshIntersector`（Möller-Trumbore）を全可視表面に適用。ヒットなしは null。
  * actor 回転モードで蓄積した向きは各オブジェクトのアクター行列で反映（頂点を rendered-world へ）。
  */
-export function pickSurfacePoint(ray: Ray): SurfaceHit | null {
+export function surfaceTransformOf(objectId: string) {
+  return makeActorTransform(dataById.get(objectId)?.ma?.actor);
+}
+
+export function pickSurfacePoint(ray: Ray, ignoreIds: readonly (string | null)[] = []): SurfaceHit | null {
   let best: SurfaceHit | null = null;
   for (const [id, d] of dataById) {
-    if (!d.polydata) continue;
+    if (!d.polydata || ignoreIds.includes(id)) continue;
     if (getSceneObject(id)?.visible === false) continue;
+    // 線の束は面を持たない（拾う表面が無い）。数百万点の写しを作らずに飛ばす。
+    if (getSceneObject(id)?.kind === "lines") continue;
     let arrays: { points: Float64Array; tris: Uint32Array };
     try {
       arrays = getMeshArrays(d.polydata);
@@ -966,69 +1527,23 @@ export function removeMeasurement3D(id: string): void {
   });
 }
 
-// ── 手動内視鏡経路（点の追加/移動/削除）─────────────────────────
-/**
- * world 視線レイから経路制御点の world 位置を決める。
- * 表面ヒットがあればその点（構造の上に置ける）、無ければカメラ焦点を通る**視線直交平面**との交点にフォールバック。
- */
-export function pickPathPoint(ray: Ray): V3 {
-  const hit = pickSurfacePoint(ray);
-  if (hit) return hit.point;
-  try {
-    const cam: Any = renderer?.getActiveCamera?.();
-    if (cam) {
-      const f = cam.getFocalPoint() as number[];
-      const n = cam.getDirectionOfProjection() as number[];
-      const denom = ray.dir[0] * n[0] + ray.dir[1] * n[1] + ray.dir[2] * n[2];
-      if (Math.abs(denom) > 1e-6) {
-        const t =
-          ((f[0] - ray.origin[0]) * n[0] + (f[1] - ray.origin[1]) * n[1] + (f[2] - ray.origin[2]) * n[2]) / denom;
-        if (t > 0) {
-          return [ray.origin[0] + ray.dir[0] * t, ray.origin[1] + ray.dir[1] * t, ray.origin[2] + ray.dir[2] * t];
-        }
-      }
-    }
-  } catch {
-    /* ignore */
+/** 画素から作った物の数。時相を変えると中身が合わなくなる（シーンの物体・計測）。 */
+export function voxelDerivedCounts(): { objects: number; measurements: number } {
+  return { objects: getSceneObjects().length, measurements: getMeasurements().length };
+}
+
+/** 画素から作った物をすべて捨てる（元に戻せない。履歴も消す）。時相を変える前に、利用者の同意を得てから呼ぶ。 */
+export function discardVoxelDerived(): void {
+  for (const o of getSceneObjects().slice()) {
+    cancelClipRecompute(o.id);
+    const d = dataById.get(o.id);
+    if (d) disposeData(d);
+    dataById.delete(o.id);
+    removeSceneObject(o.id);
   }
-  return [ray.origin[0] + ray.dir[0] * 100, ray.origin[1] + ray.dir[1] * 100, ray.origin[2] + ray.dir[2] * 100];
-}
-
-/** 経路点列をライブ更新（記録なし・ドラッグ中の連続反映に使う）。 */
-export function applyEndoPath(next: V3[]): void {
-  setEndoPath(next);
+  for (const m of getMeasurements().slice()) removeMeasurement(m.id);
+  clearUndo();
   render();
-}
-
-/**
- * 経路編集を確定して Undo に記録する（before/after の全配列スナップショット）。
- * 追加/削除/クリアは 1 回で、ドラッグ移動は down 時の before と up 時の after で 1 コマンドにまとめる。
- */
-export function commitEndoPath(before: V3[], after: V3[], label: string): void {
-  const b = before.map((p) => [p[0], p[1], p[2]] as V3);
-  const a = after.map((p) => [p[0], p[1], p[2]] as V3);
-  setEndoPath(a);
-  render();
-  record({
-    label,
-    undo: () => {
-      setEndoPath(b);
-      render();
-    },
-    redo: () => {
-      setEndoPath(a);
-      render();
-    },
-  });
-}
-
-/** 現在の手動経路（>=2 点）を中心線オブジェクトに変換して追加。追加した id か null。 */
-export function commitEndoPathAsCenterline(name?: string): string | null {
-  const pts = getEndoPath();
-  if (pts.length < 2) return null;
-  const cl = new Centerline3D();
-  for (const p of pts) cl.addControlPoint(p);
-  return addCenterlineObject(cl, { name: name ?? "Manual path" });
 }
 
 /** カメラ fit 用: 全オブジェクトの有無。 */
@@ -1036,7 +1551,7 @@ export function hasSceneObjects(): boolean {
   return getSceneObjects().length > 0;
 }
 
-// ── 中心線（Centerline3D）オブジェクト & 内視鏡 ───────────────────
+// ── 中心線（Centerline3D）オブジェクト ───────────────────
 
 /** Centerline3D を 1mm 間隔でサンプルした world 点列。 */
 function sampleCenterline(cl: Centerline3D, stepMm = 1): V3[] {
@@ -1093,7 +1608,7 @@ function buildTube(points: V3[], radiusMm: number, pointColors?: Uint8Array): An
   return out;
 }
 
-/** Centerline3D をシーンに追加（チューブ表示）。fly-through のパスにもなる。 */
+/** Centerline3D をシーンに追加（チューブ表示）。Virtual endoscopy ウィンドウへ経路として渡せる。 */
 export function addCenterlineObject(cl: Centerline3D, opts: AddOptions = {}): string | null {
   const pts = sampleCenterline(cl, 1);
   if (pts.length < 2) return null;
@@ -1164,79 +1679,11 @@ export function extractCenterlineFromObject(
   if (!cl || cl.size() < 2) return null;
   const centerlineId = addCenterlineObject(cl, { name: `${obj?.name ?? "Object"} centerline` });
   if (!centerlineId) return null;
-  // マスク由来の中心線であることを記録（fly-through 開始時に元 ROI/メッシュ表面を強調するため。
-  // 手動クリックの内視鏡パス（`commitEndoPathAsCenterline`）由来には元オブジェクトが無いので記録しない）。
-  centerlineSourceId.set(centerlineId, id);
   return { centerlineId, summary: graphSummary(graph) };
 }
 
-// ── 内視鏡（単一のアクティブコントローラ）──────────────────────
-let endo: EndoController | null = null;
-let endoCenterlineId: string | null = null;
-/** 中心線 id → 抽出元の ROI/メッシュ scene object id（`extractCenterlineFromObject` が記録）。 */
-const centerlineSourceId = new Map<string, string>();
-/** fly-through 中だけ強調表示している元オブジェクトの id（stop 時に外観を復元）。 */
-let endoHighlightObjectId: string | null = null;
-/** マスク由来 fly-through 中に生ボリュームを減光する係数（0.15＝ほぼ透明）。 */
-const ENDO_VOLUME_DIM = 0.15;
-
-/**
- * 指定中心線オブジェクトで内視鏡（fly-through）を開始。マスク由来の中心線（`extractCenterlineFromObject`
- * 経由）なら、抽出元の ROI/メッシュ表面を強調し生ボリュームを減光する（`fw/mask-driven-pipelines-gap-analysis.md`
- * 課題#6）。手動クリックのパス由来（元オブジェクト無し）は減光/強調をスキップし、従来どおり生ボリュームを描画。
- */
-export function startEndoscopy(centerlineId: string): EndoController | null {
-  const cl = dataById.get(centerlineId)?.centerline;
-  if (!cl || !renderer || !renderFn) return null;
-  stopEndoscopy();
-  // 一人称視界を塞がないよう、パスのチューブは fly-through 中だけ隠す（store の visible は保持）。
-  const d = dataById.get(centerlineId);
-  if (d?.ma) updateActorAppearance(d.ma, { visible: false });
-  endoCenterlineId = centerlineId;
-
-  const sourceId = centerlineSourceId.get(centerlineId);
-  if (sourceId) {
-    const srcData = dataById.get(sourceId);
-    const srcObj = getSceneObject(sourceId);
-    if (srcData?.ma && srcObj) {
-      updateActorAppearance(srcData.ma, { visible: true, opacity: Math.max(srcObj.opacity, 0.9) });
-      endoHighlightObjectId = sourceId;
-      volumeOpacityScaleFn?.(ENDO_VOLUME_DIM);
-    }
-  }
-
-  endo = createEndoController({ renderer, render: renderFn }, cl);
-  endo.start();
-  return endo;
-}
-
-export function stopEndoscopy(): void {
-  if (endo) {
-    try {
-      endo.destroy();
-    } catch {
-      /* ignore */
-    }
-    endo = null;
-  }
-  if (endoHighlightObjectId) {
-    const d = dataById.get(endoHighlightObjectId);
-    const obj = getSceneObject(endoHighlightObjectId);
-    // fly-through 前の外観（store の opacity/visible）に戻す。
-    if (d?.ma && obj) updateActorAppearance(d.ma, { visible: obj.visible !== false, opacity: obj.opacity });
-    endoHighlightObjectId = null;
-    volumeOpacityScaleFn?.(1);
-  }
-  if (endoCenterlineId) {
-    const d = dataById.get(endoCenterlineId);
-    const obj = getSceneObject(endoCenterlineId);
-    // fly-through 前の可視状態（store の visible）に戻す。
-    if (d?.ma) updateActorAppearance(d.ma, { visible: obj?.visible !== false });
-    endoCenterlineId = null;
-    render();
-  }
-}
-
-export function getEndoController(): EndoController | null {
-  return endo;
+/** 中心線オブジェクトの制御点（患者座標 LPS・mm）。中心線でなければ null。Virtual endoscopy ウィンドウへ経路として渡す。 */
+export function getCenterlinePoints(id: string): V3[] | null {
+  const cl = dataById.get(id)?.centerline;
+  return cl ? cl.getControlPointsSnapshot().map((p) => [p[0], p[1], p[2]] as V3) : null;
 }

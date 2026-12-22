@@ -39,7 +39,7 @@ async function svgShapes(v: Page, tile: number): Promise<number> {
     var s=h.querySelectorAll("svg");var n=0;for(var i=0;i<s.length;i++)n+=s[i].querySelectorAll("circle,path,line,polyline,ellipse").length;return n;})()`)) as number;
 }
 async function paintedRows(v: Page): Promise<Array<{ key: string; active: boolean }>> {
-  return (await v.evaluate(`[].slice.call(document.querySelectorAll('[data-testid="roi-row"][data-kind="painted"]')).map(function(e){var r=e.querySelector('input[type="radio"]');return {key:e.getAttribute("data-roi-key"),active:!!(r&&r.checked)};})`)) as Array<{ key: string; active: boolean }>;
+  return (await v.evaluate(`[].slice.call(document.querySelectorAll('[data-testid="roi-row"][data-kind="painted"]')).map(function(e){var r=e.querySelector('[data-testid="roi-active-brush"]');return {key:e.getAttribute("data-roi-key"),active:!!r&&r.getAttribute("data-active")==="1"};})`)) as Array<{ key: string; active: boolean }>;
 }
 /** そのタイルのアクティブなマスクの、全スライスの画素数の合計（segment 値は問わない）。 */
 async function paintedCount(v: Page, vp: string): Promise<number> {
@@ -96,20 +96,30 @@ async function main(): Promise<void> {
 
     // ── 1. 各タイルに ROI が 1 つずつ・○は 1 つ。ツールを選び直しても○は動かない ──
     await pickBrush();
+    check((await paintedRows(v)).length === 0, "ブラシを選んだだけでは塗り ROI はできない", await paintedRows(v));
+    // タイル 0 に描く → 切る → タイル 1 に描く → タイル 0 の筆を点ける。
+    await stroke(v, 0, 0.7, 0.8);
+    await v.locator('[data-testid="roi-active-brush"][data-active="1"]').click();
+    await v.waitForTimeout(500);
+    await stroke(v, 1, 0.7, 0.8);
     let rows = await paintedRows(v);
-    check(rows.length === 2 && rows.filter((x) => x.active).length === 1, "ブラシを選ぶと、各タイルに塗り ROI が 1 つずつ。○は 1 つだけ", rows);
-    const A = vpOf(rows.find((x) => x.active)!.key);
-    const B = vpOf(rows.find((x) => !x.active)!.key);
-    check(!!A && !!B && A !== B, "○の付いたタイルと、付いていないタイルが別", { A, B });
+    check(rows.length === 2 && rows.filter((x) => x.active).length === 1, "切ってから別のタイルに描くと 2 つ目ができ、○は 1 つだけ", rows);
+    const B = vpOf(rows.find((x) => x.active)!.key);
+    const A = vpOf(rows.find((x) => !x.active)!.key);
+    check(!!A && !!B && A !== B, "2 つの塗り ROI は別のタイル", { A, B });
+    await v.locator(`[data-testid="roi-row"][data-kind="painted"][data-roi-key*="${A}-"] [data-testid="roi-active-brush"]`).click();
+    await v.waitForTimeout(500);
     await pickBrush();
     rows = await paintedRows(v);
     check(rows.length === 2 && vpOf(rows.find((x) => x.active)!.key) === A, "ブラシを選び直しても、○は動かない", rows);
+    const a0 = await paintedCount(v, A);
+    const b0 = await paintedCount(v, B);
 
     // ── 2. ○のタイルには塗れる ──
     await stroke(v, tileOf(A), 0.3, 0.3);
     const a1 = await paintedCount(v, A);
-    check(a1 > 0, "○のタイルに塗ると、そのタイルの ROI に画素が入る", { a1 });
-    check((await paintedCount(v, B)) === 0, "○でないタイルの ROI は空のまま", { b: await paintedCount(v, B) });
+    check(a1 > a0, "○のタイルに塗ると、そのタイルの ROI に画素が入る", { a1 });
+    check((await paintedCount(v, B)) === b0, "○でないタイルの ROI は変わらない", { b: await paintedCount(v, B) });
 
     // ── 3. ○でないタイルには塗れない（円も出ない） ──
     await v.mouse.move(150, 600, { steps: 4 });
@@ -122,7 +132,7 @@ async function main(): Promise<void> {
     check((await svgShapes(v, tileOf(A))) > (await svgShapes(v, tileOf(B))), "○のタイルでは、ブラシの円が出る");
     await stroke(v, tileOf(B), 0.3, 0.3);
     const toast = (await v.locator('[data-testid="viewer2d-toast"]').textContent().catch(() => "")) ?? "";
-    check((await paintedCount(v, B)) === 0, "○でないタイルに塗っても、画素は増えない", { b: await paintedCount(v, B) });
+    check((await paintedCount(v, B)) === b0, "○でないタイルに塗っても、画素は増えない", { b: await paintedCount(v, B) });
     check(/筆のマーク|brush mark/.test(toast), "案内のトーストが出る", toast);
     await v.screenshot({ path: path.join(OUT_DIR, "01-blocked.png") }).then((b) => sizes.add(`${b.readUInt32BE(16)}x${b.readUInt32BE(20)}`));
     check((await paintedCount(v, A)) === a1, "○のタイルの画素は、別のタイルを触っても変わらない", { a1, a: await paintedCount(v, A) });
@@ -135,7 +145,7 @@ async function main(): Promise<void> {
     check(vpOf(rows.find((x) => x.active)!.key) === B, "筆のマークをクリックすると、その ROI が編集対象（○）になる", rows);
     await stroke(v, tileOf(B), 0.3, 0.3);
     const b1 = await paintedCount(v, B);
-    check(b1 > 0, "切り替えたタイルには塗れる", { b1 });
+    check(b1 > b0, "切り替えたタイルには塗れる", { b1 });
     await stroke(v, tileOf(A), 0.3, 0.6);
     check((await paintedCount(v, A)) === a1, "元のタイルには塗れなくなる", { a1, a: await paintedCount(v, A) });
 
@@ -156,9 +166,9 @@ async function main(): Promise<void> {
 
     // ── 6. 筆のマークの見た目 ──
     await pickBrush();
-    const look = (await v.evaluate(`(function(){var out=[];[].slice.call(document.querySelectorAll('[data-testid="roi-active-brush"]')).forEach(function(l){var i=l.querySelector('input[type="radio"]');var cs=getComputedStyle(l);var is=getComputedStyle(i);out.push({active:l.getAttribute("data-active"),bg:cs.backgroundColor,icon:!!l.querySelector("img"),opacity:is.opacity,checked:i.checked});});return out;})()`)) as Array<{ active: string; bg: string; icon: boolean; opacity: string; checked: boolean }>;
-    check(look.length === 2 && look.every((x) => x.icon && x.opacity === "0"), "塗り ROI の行に筆のアイコンがあり、ラジオの丸は見えない", look);
-    check(look.filter((x) => x.active === "1").every((x) => x.bg === "rgb(11, 92, 173)" && x.checked) && look.filter((x) => x.active === "0").every((x) => x.bg === "rgb(255, 255, 255)" && !x.checked), "選択中は青地・非選択は白地（ラジオの状態と一致）", look);
+    const look = (await v.evaluate(`(function(){return [].slice.call(document.querySelectorAll('[data-testid="roi-active-brush"]')).map(function(b){return {active:b.getAttribute("data-active"),bg:getComputedStyle(b).backgroundColor,icon:!!b.querySelector("img"),pressed:b.getAttribute("aria-pressed")};});})()`)) as Array<{ active: string; bg: string; icon: boolean; pressed: string }>;
+    check(look.length === 2 && look.every((x) => x.icon), "塗り ROI の行に筆のアイコンがある", look);
+    check(look.filter((x) => x.active === "1").every((x) => x.bg === "rgb(11, 92, 173)" && x.pressed === "true") && look.filter((x) => x.active === "0").every((x) => x.bg === "rgb(255, 255, 255)" && x.pressed === "false"), "選択中は青地・非選択は白地（押下の状態と一致）", look);
     await v.screenshot({ path: path.join(OUT_DIR, "02-brush-radio.png") }).then((b) => sizes.add(`${b.readUInt32BE(16)}x${b.readUInt32BE(20)}`));
 
     // ── 7. ○のタイルを閉じたあと（○がどのタイルにも載っていない）は、残ったタイルに塗れる ──
@@ -167,8 +177,13 @@ async function main(): Promise<void> {
       await close.click();
       await v.waitForFunction(() => document.querySelectorAll("[data-tile-id]").length === 1, null, { timeout: 10_000 }).catch(() => undefined);
       await v.waitForTimeout(1500);
-      await pickBrush();
+      // 画像は 32×32 で、ここまでに全画素が塗られていることがある。消して減らしてから塗り直す。
+      const full = await paintedCount(v, A);
+      await pickBrush(/消しゴム|Eraser/);
+      await stroke(v, 0, 0.5, 0.5);
       const left = await paintedCount(v, A);
+      check(left < full, "1 タイルだけの表示では、消しゴムが効く", { full, left });
+      await pickBrush();
       await stroke(v, 0, 0.5, 0.5);
       check((await paintedCount(v, A)) > left, "1 タイルだけの表示では、従来どおり塗れる", { left, now: await paintedCount(v, A) });
     } else {

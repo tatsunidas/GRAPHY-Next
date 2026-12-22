@@ -247,12 +247,28 @@ public class DicomController {
      */
     @PostMapping("/send")
     public DicomSendService.SendSummary send(@RequestBody SendRequest req) {
-        String callingAet = (req.callingAet() == null || req.callingAet().isBlank())
-                ? localAe.aeTitle() : req.callingAet();
-        List<DicomSendService.Selection> selections = (req.selections() == null ? List.<SendSelection>of() : req.selections())
+        List<DicomSendService.Selection> selections = selectionsOf(req);
+        var options = optionsOf(req);
+        try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(
+                selections.stream().map(DicomSendService.Selection::studyUid).toList())) {
+            return send.send(selections, req.host(), req.port(), req.calledAet(), callingAetOf(req, localAe), req.tls(), options);
+        }
+    }
+
+    /** 送信の依頼から、送る対象・付加指定・自局 AE を取り出す（同期版とジョブ版で共通）。 */
+    static List<DicomSendService.Selection> selectionsOf(SendRequest req) {
+        return (req.selections() == null ? List.<SendSelection>of() : req.selections())
                 .stream()
                 .map(s -> new DicomSendService.Selection(s.studyUid(), s.seriesUids()))
                 .toList();
+    }
+
+    static String callingAetOf(SendRequest req, DicomLocalAeService localAe) {
+        return (req.callingAet() == null || req.callingAet().isBlank()) ? localAe.aeTitle() : req.callingAet();
+    }
+
+    /** @throws org.springframework.web.server.ResponseStatusException 転送構文が不正なとき（400） */
+    static DicomSendService.Options optionsOf(SendRequest req) {
         com.vis.graphynext.dicom.store.DicomStoreScu.TsPolicy policy;
         try {
             policy = req.transferSyntax() == null || req.transferSyntax().isBlank()
@@ -262,13 +278,9 @@ public class DicomController {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.BAD_REQUEST, "transferSyntax が不正です: " + req.transferSyntax());
         }
-        var options = new DicomSendService.Options(policy, req.keyImagesOnly(),
+        return new DicomSendService.Options(policy, req.keyImagesOnly(),
                 req.includeKeyObject() == null || req.includeKeyObject(),
                 req.includeDraftKeyImages() == null || req.includeDraftKeyImages());
-        try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(
-                selections.stream().map(DicomSendService.Selection::studyUid).toList())) {
-            return send.send(selections, req.host(), req.port(), req.calledAet(), callingAet, req.tls(), options);
-        }
     }
 
     /**

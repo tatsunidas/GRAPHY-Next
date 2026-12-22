@@ -162,7 +162,7 @@ export const DEMO_MODULES: Record<string, PluginModule> = {
         cols: px.cols,
         unit: px.unit,
         // NaN（閾値未満）を何で埋めるかは明示が必須。CT なら空気の −1000 が素直
-        // （PixelPaddingValue にも書かれるので、W/L 自動計算からも外れる）。
+        // （PixelPaddingValue にも書かれる。本体の W/L や統計は、いまは除外しない）。
         background: -1000,
       });
       host.notify(

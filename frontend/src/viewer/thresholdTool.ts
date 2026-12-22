@@ -11,8 +11,8 @@
  */
 import { cache, getEnabledElementByViewportId, imageLoader } from "@cornerstonejs/core";
 import { segmentation as csSeg } from "@cornerstonejs/tools";
-import { getSegEditTarget } from "./roiMaskStore";
-import { ensureStackSegmentation, getLastSegViewport } from "./segmentation";
+import { getSegEditTarget, isEditOff, setEditOff } from "./roiMaskStore";
+import { ensurePaintTarget, getLastSegViewport, loadMissingPlanes, removeMaskSegment } from "./segmentation";
 import { getModalityCalibration, resolveValueUnit } from "./pixelCalibration";
 import { valueReaderOf } from "./wandTool";
 import { PriorSnapshots } from "./priorSnapshots";
@@ -94,10 +94,14 @@ export async function runThreshold(s: ThresholdSession): Promise<void> {
   notifyModified(s, modified);
 }
 
+/** このダイアログのために作った塗り ROI（取消で消す）。 */
+let madeForDialog: { segId: string; wasOff: boolean } | null = null;
+
 /** 現在の結果を確定してダイアログを閉じる。 */
 export function commitThreshold(): void {
   runSeq++;
   tracked = null;
+  madeForDialog = null;
   clearThresholdSession();
 }
 
@@ -108,6 +112,11 @@ export function cancelThreshold(): void {
   if (s) {
     const labelmapIds = labelmapIdsOf(s.segId);
     if (labelmapIds.length) notifyModified(s, restoreTracked(labelmapIds));
+  }
+  if (madeForDialog) {
+    removeMaskSegment(madeForDialog.segId, 1);
+    setEditOff(madeForDialog.wasOff);
+    madeForDialog = null;
   }
   tracked = null;
   clearThresholdSession();
@@ -128,8 +137,12 @@ export async function openThreshold(): Promise<void> {
   const sliceZ = stack.indexOf(refImageId);
   const src = cache.getImage(refImageId) as AnyObj | undefined;
   if (sliceZ < 0 || !src) return;
-  const segId = await ensureStackSegmentation(last.viewportId, stack);
-  if (!segId) return;
+  await loadMissingPlanes(stack);
+  const wasOff = isEditOff();
+  const made = ensurePaintTarget(last.viewportId, stack);
+  if (!made) return;
+  const segId = made.id;
+  madeForDialog = made.created ? { segId, wasOff } : null;
   const cols = Number(src.columns ?? src.width);
   const rows = Number(src.rows ?? src.height);
   const px = src.getPixelData() as ArrayLike<number>;

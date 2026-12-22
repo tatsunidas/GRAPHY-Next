@@ -30,6 +30,7 @@ import { importPaths } from "../fixtures/importFixtures.js";
 import { selectFirstStudy } from "../checklist/items/shared/helpers.js";
 import { createStepRecorder } from "../checklist/types.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
+import { collectPageErrors } from "./pageErrors.js";
 
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "lut-profile");
 const failures: string[] = [];
@@ -200,6 +201,7 @@ async function main(): Promise<void> {
   const driver = new DesktopDriver();
   const recorder = createStepRecorder();
   await driver.start();
+  const errors = collectPageErrors(driver.app);
   const api = async (p: string): Promise<any> => {
     const res = await fetch(`http://localhost:${driver.ports.http}${p}`);
     if (!res.ok) throw new Error(`${p}: ${res.status}`);
@@ -1008,6 +1010,8 @@ async function main(): Promise<void> {
         check(styleWarnings.length === 0, `3D の操作中にコンソールの React 警告（style の併用）が出ない（${styleWarnings.length} 件）`, styleWarnings.slice(0, 2));
       }
     }
+    check(errors.length === 0, `アプリの全部の窓で pageerror・console.error が出ない（${errors.length} 件）`, errors.slice(0, 5));
+    for (const e of errors) console.log(`  [error] ${e}`);
   } finally {
     // 作った自作 LUT を消す（次の検査・実機の既定を汚さない）
     try {

@@ -45,6 +45,17 @@ export const DEFAULT_ROI_STATS_DISPLAY: RoiStatsDisplay = {
 export const ROI_STATS_PLACEMENTS: RoiStatsPlacement[] = ["off", "beside", "corner"];
 export const ROI_STATS_DETAILS: RoiStatsDetail[] = ["compact", "full", "nameOnly"];
 
+/**
+ * ROI 脇に名前を出すか、出すなら何を（純関数）。出すのは「ROI 脇（beside）」で、`nameOnly` か「ROI 名を表示」が ON のときだけ。
+ * 名前が空なら undefined（何も出さない）。統計のツールも矢印（文字なし）も同じ規則を使う。
+ */
+export function nameToShow(display: Pick<RoiStatsDisplay, "placement" | "detail" | "showName">, label: string | undefined): string | undefined {
+  if (display.placement !== "beside") return undefined;
+  if (display.detail !== "nameOnly" && !display.showName) return undefined;
+  const n = (label ?? "").trim();
+  return n ? label : undefined;
+}
+
 /** 設定値（文字列・未知の値・undefined）を安全に解釈する。純関数。 */
 export function parseRoiStatsDisplay(settings: Record<string, string> | undefined): RoiStatsDisplay {
   const p = settings?.["roi.statsPlacement"];

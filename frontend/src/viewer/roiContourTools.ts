@@ -23,6 +23,7 @@
  * 効き、制御点はそのままで補間だけ直線 ↔ Catmull-Rom に張り替える。
  * 描くときのモードにすると「この輪郭はどちらで描いたか」が後から分からなくなる。
  */
+import { isRoiLocked } from "./roiLock";
 import {
   PlanarFreehandROITool,
   SplineROITool,
@@ -75,9 +76,28 @@ export class PolylineRoiTool extends SplineROITool {
   }
 }
 
+/**
+ * 閉じた輪郭の描き直しで、つなぐ先が見つからないと、上流は点の列が無いまま確定しようとして例外になる。
+ * 点の列が無いときは確定しない。
+ */
+export function skipEmptyContourEdit(tool: unknown): void {
+  const t = tool as { finishEditAndStartNewEdit?: (evt: unknown) => void; editData?: { fusedCanvasPoints?: unknown } };
+  const finish = t.finishEditAndStartNewEdit;
+  if (!finish) return;
+  t.finishEditAndStartNewEdit = (evt) => {
+    if (t.editData?.fusedCanvasPoints) finish.call(t, evt);
+  };
+}
+
 /** フリーハンド（閉）。ドラッグで描き、離した時点で必ず閉じる。 */
 export class FreehandRoiTool extends PlanarFreehandROITool {
   static override toolName = "GraphyFreehandROI";
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  constructor(toolProps: any = {}, defaultToolProps?: any) {
+    super(toolProps, defaultToolProps);
+    skipEmptyContourEdit(this);
+  }
 }
 
 /** フリーライン（開）。ドラッグで描き、閉じない（始点付近で離しても開いたまま）。 */
@@ -345,6 +365,11 @@ export function setSplineFitOn(annotation: any, enabled: boolean, resolveTool = 
   return true;
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function isLockedAnnotation(a: any): boolean {
+  return a?.isLocked === true || isRoiLocked(a?.annotationUID);
+}
+
 /**
  * 複数 ROI へのスプライン Fit のトグル。
  *
@@ -354,13 +379,16 @@ export function setSplineFitOn(annotation: any, enabled: boolean, resolveTool = 
  * @returns 適用した件数と、適用後の状態（対象が無ければ `enabled: null`）
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function toggleSplineFit(annotations: any[]): { applied: number; enabled: boolean | null } {
-  const targets = annotations.filter(canSplineFit);
-  if (targets.length === 0) return { applied: 0, enabled: null };
+export function toggleSplineFit(annotations: any[]): { applied: number; enabled: boolean | null; locked: number } {
+  const fittable = annotations.filter(canSplineFit);
+  // ロックした ROI は形を変えない。
+  const targets = fittable.filter((a) => !isLockedAnnotation(a));
+  const locked = fittable.length - targets.length;
+  if (targets.length === 0) return { applied: 0, enabled: null, locked };
   const enabled = !targets.every(isSplineFitted);
   let applied = 0;
   for (const ann of targets) if (setSplineFitOn(ann, enabled)) applied++;
-  return { applied, enabled };
+  return { applied, enabled, locked };
 }
 
 /** いま選択されている ROI（Cornerstone の annotation selection）。 */
@@ -821,6 +849,23 @@ export function continuePolyline(annotation: any, element: HTMLDivElement): bool
 }
 
 /**
+ * 描きかけ（まだ確定していない新規）の ROI。保存の対象にしない。
+ * 保存してしまうと、取り消しても保存側に残り、次の復元で戻ってくる。
+ */
+export function drawingAnnotationUids(): Set<string> {
+  const out = new Set<string>();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  for (const group of (ToolGroupManager.getAllToolGroups() ?? []) as any[]) {
+    for (const name of Object.values(CONTOUR_TOOL_NAMES)) {
+      const tool = group?.getToolInstance?.(name);
+      const uid = tool?.editData?.annotation?.annotationUID as string | undefined;
+      if (tool?.isDrawing && tool.editData?.newAnnotation && uid) out.add(uid);
+    }
+  }
+  return out;
+}
+
+/**
  * 描画中のスプラインツールを止める（ビューポートを壊す前に呼ぶ）。
  *
  * <p>描画中（続きを描く含む）にタイルが閉じられると、ツールの `_deactivateDraw` が走らず
@@ -845,7 +890,7 @@ export function cancelContourDrawing(toolGroup: any, viewportId: string, element
 }
 
 /** つなぐの結果。 */
-export type JoinResult = "ok" | "count" | "kind" | "image";
+export type JoinResult = "ok" | "count" | "kind" | "image" | "locked";
 
 /**
  * 選択中の開いたポリゴンライン 2 本を 1 本につなぐ。1 本目へ点を集め、2 本目は消す。
@@ -857,6 +902,7 @@ export function joinPolylines(annotations: any[]): JoinResult {
   const [a, b] = annotations;
   if (!isOpenPolyline(a) || !isOpenPolyline(b)) return "kind";
   if (a.metadata?.referencedImageId !== b.metadata?.referencedImageId) return "image";
+  if (isLockedAnnotation(a) || isLockedAnnotation(b)) return "locked";
   a.data.handles.points = mergeOpenPolylines(a.data.handles.points, b.data.handles.points);
   a.invalidated = true;
   csAnnotation.state.removeAnnotation(b.annotationUID);

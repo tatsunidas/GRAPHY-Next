@@ -14,6 +14,7 @@
  */
 import { cache, getRenderingEngines } from "@cornerstonejs/core";
 import { segmentation as csSeg } from "@cornerstonejs/tools";
+import { scopeBaseOf } from "./phaseRoi";
 import { getViewerContext } from "./viewerContext";
 import { setRoiMaskMeta } from "./roiMaskStore";
 import { createResultSeg, setScopeZFromForeground } from "./roiBooleanOps";
@@ -93,7 +94,7 @@ async function restoreStructure(
   csSeg.triggerSegmentationEvents.triggerSegmentationDataModified(made.segId, zs, 1);
   const zMin = Math.min(...zs);
   const scope = ctx
-    ? { studyUid: ctx.studyUid, seriesUid: ctx.seriesUid, z: zMin, c: ctx.c, t: ctx.t }
+    ? { ...scopeBaseOf(ctx), z: zMin, c: ctx.c }
     : undefined;
   setRoiMaskMeta(made.segId, {
     patientKey: ctx?.patientKey,

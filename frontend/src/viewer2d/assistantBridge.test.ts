@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { executeExportImage, executeMaskReplace, executeSaveSc, type ExportImageReply, type MaskReplaceDeps, type SaveScReply } from "./assistantBridge";
+import { describe, expect, it, vi } from "vitest";
 import { executeCaptureView, executeCommand, type BridgeDeps } from "./assistantBridge";
+import { createPaintedHandles } from "./paintedHandles";
 import { buildTools, projectState, validateAction, validateProposal } from "../assistant/actions/registry";
 
 function makeDeps(over: Partial<BridgeDeps> = {}) {
@@ -9,9 +11,10 @@ function makeDeps(over: Partial<BridgeDeps> = {}) {
     targets: () => ["t1"],
     allTiles: () => ["t1", "t2"],
     readInfo: () =>
-      ({ sliceIndex: 7, sliceCount: 50, modality: "CT", patientKey: "PID123", studyUid: "1.2.3", seriesUid: "1.2.4", imageId: "wadouri:http://x/1.2.3", apiBase: "http://localhost:1", seriesLabel: "TARO YAMADA CT" }) as never,
+      ({ sliceIndex: 7, sliceCount: 50, modality: "CT", patientKey: "PID123", studyUid: "1.2.3", seriesUid: "1.2.4", imageId: "wadouri:http://x/1.2.3", apiBase: "http://localhost:1", seriesLabel: "TARO YAMADA CT", t: 1, tCount: 3, c: 0, cCount: 2, tLabel: "TARO PHASE" }) as never,
     readView: () => ({ windowCenter: 40, windowWidth: 400, unit: "HU", colormap: null, invert: false, flipH: false, flipV: false, rotation: 0, zoom: 1 }) as never,
     readOrientation: () => ({ orientation: "native", loading: false, available: true, sliceCount: 50 }),
+    readNavigator: () => ({ available: true, open: false, nT: 3, nZ: 50, nC: 2, c: 0, missing: [{ t: 1, z: 4 }], labels: ["TARO PHASE", "B", "C"] }),
     readRois: () => [],
     captureTile: async () => null,
     run: (_ids, fn) => fn(cmds as never),
@@ -30,6 +33,15 @@ function makeDeps(over: Partial<BridgeDeps> = {}) {
       calls.push(`removeAssistantRoi(${uid})`);
       return uid === "uid-1";
     },
+    handles: createPaintedHandles(),
+    readPainted: () => [],
+    maskToContours: (id, maskId, segIndex, name) => {
+      calls.push(`maskToContours(${id},${maskId},${segIndex},${name})`);
+      return { ok: true, created: 2, slices: 2, holes: 1, failed: 0, uids: ["uid-1", "uid-2"] };
+    },
+    setMaskVisible: (maskId, segIndex, visible) => calls.push(`setMaskVisible(${maskId},${segIndex},${visible})`),
+    readPoints: () => [],
+    goToPoint: () => ({ moved: 1, restore: () => calls.push("restore") }),
     ...over,
   };
   return { deps, calls };
@@ -175,6 +187,47 @@ describe("executeCommand", () => {
     const r = executeCommand(deps, { kind: "action", id: "goToSlice", params: { index: 20 } });
     expect(calls).toContain('goTo({"z":20})');
     expect(r).toMatchObject({ inverse: [{ id: "goToSlice", params: { index: 7 } }] });
+  });
+  it("goToPhase: validates, moves T, and the inverse returns to the previous phase", () => {
+    expect(validateAction("goToPhase", { index: 0 }).ok).toBe(true);
+    expect(validateAction("goToPhase", { index: -1 }).ok).toBe(false);
+    expect(validateAction("goToPhase", { index: 1.5 }).ok).toBe(false);
+    const { deps, calls } = makeDeps();
+    const r = executeCommand(deps, { kind: "action", id: "goToPhase", params: { index: 2 } });
+    expect(calls).toContain('goTo({"t":2})');
+    expect(r).toMatchObject({ inverse: [{ id: "goToPhase", params: { index: 1 } }] });
+  });
+  it("setPhaseMatrix: validates, opens with a channel, the inverse restores the previous state; refuses when unavailable", () => {
+    expect(validateAction("setPhaseMatrix", { state: "open" }).ok).toBe(true);
+    expect(validateAction("setPhaseMatrix", { state: "toggle" }).ok).toBe(false);
+    expect(validateAction("setPhaseMatrix", { state: "open", channel: -1 }).ok).toBe(false);
+    const nav: unknown[] = [];
+    const { deps } = makeDeps({ runSeries: (_ids, fn) => fn({ setNavigator: (o: boolean, c?: number) => nav.push([o, c]) } as never) });
+    const r = executeCommand(deps, { kind: "action", id: "setPhaseMatrix", params: { state: "open", channel: 1 } });
+    expect(nav).toEqual([[true, 1]]);
+    expect(r).toMatchObject({ inverse: [{ id: "setPhaseMatrix", params: { state: "closed", channel: 0 } }] });
+    const off = makeDeps({ readNavigator: () => ({ available: false, reason: "single-phase", open: false, nT: 1, nZ: 5, nC: 1, c: 0, missing: [] }) });
+    expect(executeCommand(off.deps, { kind: "action", id: "setPhaseMatrix", params: { state: "open" } })).toEqual({ ok: false, error: "navigator-unavailable" });
+  });
+  it("getPhaseMatrix: returns shape and missing cells; phase labels only with labels", () => {
+    type R = { matrix: Record<string, unknown> };
+    const { deps } = makeDeps();
+    const plain = (executeCommand(deps, { kind: "getPhaseMatrix" }) as unknown as R).matrix;
+    expect(plain).toMatchObject({ available: true, open: false, nT: 3, nZ: 50, nC: 2, c: 0, missing: [{ t: 1, z: 4 }] });
+    expect(JSON.stringify(plain)).not.toContain("TARO");
+    expect(plain).not.toHaveProperty("phaseLabels");
+    const withL = (executeCommand(deps, { kind: "getPhaseMatrix", includeLabels: true }) as unknown as R).matrix;
+    expect(withL.phaseLabels).toEqual(["TARO PHASE", "B", "C"]);
+    const none = makeDeps({ readNavigator: () => null, targets: () => [], allTiles: () => [] });
+    expect(executeCommand(none.deps, { kind: "getPhaseMatrix" })).toEqual({ ok: false, error: "no-tile" });
+  });
+  it("getState reports phase/channel counts; the phase label only with labels", () => {
+    type R = { state: { tiles: Array<Record<string, unknown>> } };
+    const { deps } = makeDeps();
+    const s = (executeCommand(deps, { kind: "getState" }) as unknown as R).state.tiles[0];
+    expect(s).toMatchObject({ phaseCount: 3, phase: 1, channelCount: 2, channel: 0 });
+    expect(JSON.stringify(s)).not.toContain("TARO");
+    expect(s).not.toHaveProperty("phaseLabel");
   });
   it("setLayout: the inverse restores the previous layout, including automatic (0), and 0 is accepted", () => {
     expect(validateAction("setLayout", { cols: 0 }).ok).toBe(true);
@@ -429,5 +482,205 @@ describe("createContourRoi（多角形・自由曲線）", () => {
   it("作成の失敗理由をそのまま返す", () => {
     const { deps } = makeDeps({ createRoi: () => ({ ok: false, reason: "off-slice" }) });
     expect(executeCommand(deps, { kind: "action", id: "createContourRoi", params: ok, approved: true })).toEqual({ ok: false, error: "roi-off-slice" });
+  });
+});
+
+describe("塗りの ROI の一覧と輪郭化", () => {
+  const painted = (over: Record<string, unknown> = {}) => ({ maskId: "graphy-seg-secret-1", segIndex: 1, name: "TARO YAMADA liver", slices: 2, visible: true, blocked: null, ...over });
+  const byTile = (map: Record<string, ReturnType<typeof painted>[]>) => ({ readPainted: (id: string) => (map[id] ?? []) as never });
+  const run = (deps: BridgeDeps, params: object, extra: object = { approved: true }) => executeCommand(deps, { kind: "action", id: "maskToContour", params, ...extra });
+
+  it("一覧は符号だけを出し、内部の ID は出さない。名前は includeLabels のときだけ。符号は塗りが増減しても変わらない", () => {
+    const map = { t1: [painted()], t2: [painted({ maskId: "graphy-seg-secret-2", segIndex: 3 })] };
+    const { deps } = makeDeps(byTile(map));
+    const off = executeCommand(deps, { kind: "getPaintedRois" });
+    expect(off).toEqual({ ok: true, painted: { painted: [
+      { mask: "m1", tile: "tile1", segment: 1, slices: 2, visible: true },
+      { mask: "m2", tile: "tile2", segment: 3, slices: 2, visible: true },
+    ] } });
+    expect(JSON.stringify(off)).not.toMatch(/secret|YAMADA/);
+    expect(JSON.stringify(executeCommand(deps, { kind: "getPaintedRois", includeLabels: true }))).toContain("TARO YAMADA liver");
+    map.t1 = [];
+    expect(executeCommand(deps, { kind: "getPaintedRois" })).toMatchObject({ painted: { painted: [{ mask: "m2" }] } });
+  });
+
+  it("事前検査は何も作らず、確認用の名前と枚数を返す。承認が無ければ実行しない", () => {
+    const { deps, calls } = makeDeps(byTile({ t2: [painted()] }));
+    expect(run(deps, { mask: "m1" }, { dryRun: true })).toEqual({ ok: true, confirm: { name: "TARO YAMADA liver", slices: 2 } });
+    expect(run(deps, { mask: "m1" }, {})).toEqual({ ok: false, error: "approval-required" });
+    expect(calls).toEqual([]);
+  });
+
+  it("実行は塗りを出しているタイルで行い、元を隠す。取り消しは作った輪郭だけ消して表示に戻し、2 回は効かない", () => {
+    const { deps, calls } = makeDeps(byTile({ t2: [painted()] }));
+    const r = run(deps, { mask: "m1" });
+    expect(r).toEqual({ ok: true, inverse: [{ id: "undoMaskContours", params: { token: "u1" } }], result: { created: 2, slices: 2, holes: 1, failed: 0 } });
+    expect(calls).toEqual(["maskToContours(t2,graphy-seg-secret-1,1,TARO YAMADA liver)", "setMaskVisible(graphy-seg-secret-1,1,false)"]);
+    calls.length = 0;
+    expect(executeCommand(deps, { kind: "action", id: "undoMaskContours", params: { token: "u1" } })).toEqual({ ok: true });
+    expect(calls).toEqual(["removeAssistantRoi(uid-1)", "removeAssistantRoi(uid-2)", "setMaskVisible(graphy-seg-secret-1,1,true)"]);
+    expect(executeCommand(deps, { kind: "action", id: "undoMaskContours", params: { token: "u1" } })).toEqual({ ok: false, error: "not-removable" });
+  });
+
+  it("符号を省くと、選んだタイルの塗りが 1 つのときだけ対象にする", () => {
+    expect(run(makeDeps(byTile({ t1: [painted()] })).deps, {})).toMatchObject({ ok: true });
+    expect(run(makeDeps(byTile({ t1: [painted(), painted({ segIndex: 2 })] })).deps, {})).toEqual({ ok: false, error: "mask-ambiguous" });
+    expect(run(makeDeps(byTile({ t2: [painted()] })).deps, {})).toEqual({ ok: false, error: "mask-not-found" });
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ["空の塗り", { slices: 0 }, "mask-empty"],
+    ["ThickSlab", { blocked: "thick-slab" }, "roi-thick-slab"],
+    ["断面の組み直し", { blocked: "reformat" }, "roi-reformat"],
+  ])("%s は事前検査で断り、何も呼ばない", (_n, over, error) => {
+    const { deps, calls } = makeDeps(byTile({ t1: [painted(over)] }));
+    executeCommand(deps, { kind: "getPaintedRois" });
+    expect(run(deps, { mask: "m1" }, { dryRun: true })).toEqual({ ok: false, error });
+    expect(calls).toEqual([]);
+  });
+
+  it("知らない符号は断る", () => {
+    const { deps, calls } = makeDeps(byTile({ t1: [painted()] }));
+    expect(run(deps, { mask: "m9" }, { dryRun: true })).toEqual({ ok: false, error: "mask-not-found" });
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("点の ROI（目印）", () => {
+  const point = (uid: string, label: string) => ({ uid, tileIndex: 0, lps: [1.234, -2, 3] as [number, number, number], visible: true, label, patientKey: "TARO", forUid: "F", seriesUid: "S" });
+  const make = (n: number, over: Record<string, unknown> = {}) => makeDeps({ readPoints: () => [point("uid-a", "SECRET-A"), point("uid-b", "SECRET-B")].slice(0, n), ...over });
+
+  it("一覧は符号と座標。内部の ID は出さず、名前は許したときだけ", () => {
+    const { deps } = make(2);
+    const off = JSON.stringify(executeCommand(deps, { kind: "getRefPoints" }));
+    expect(off).toContain('"point":"p1","tile":"tile1","x":1.23,"y":-2,"z":3');
+    expect(off).not.toMatch(/uid-|SECRET|TARO/);
+    expect(JSON.stringify(executeCommand(deps, { kind: "getRefPoints", includeLabels: true }))).toContain("SECRET-B");
+  });
+
+  it("移動して、取り消すと戻る（2 度目は戻せない）", () => {
+    const { deps, calls } = make(2);
+    executeCommand(deps, { kind: "getRefPoints" });
+    const r = executeCommand(deps, { kind: "action", id: "goToRefPoint", params: { point: "p2" } });
+    expect(r).toEqual({ ok: true, inverse: [{ id: "restoreSlices", params: { token: "r1" } }], result: { moved: 1 } });
+    expect(executeCommand(deps, { kind: "action", id: "restoreSlices", params: { token: "r1" } })).toEqual({ ok: true });
+    expect(calls).toEqual(["restore"]);
+    expect(executeCommand(deps, { kind: "action", id: "restoreSlices", params: { token: "r1" } })).toEqual({ ok: false, error: "not-removable" });
+  });
+
+  it("無い・決められない・固定中は理由を返す", () => {
+    const go = (n: number, params: Record<string, unknown>, over: Record<string, unknown> = {}) => executeCommand(make(n, over).deps, { kind: "action", id: "goToRefPoint", params });
+    expect(go(2, {})).toEqual({ ok: false, error: "point-ambiguous" });
+    expect(go(0, {})).toEqual({ ok: false, error: "point-not-found" });
+    expect(go(1, { point: "p9" })).toEqual({ ok: false, error: "point-not-found" });
+    expect(go(1, {}, { goToPoint: () => null })).toEqual({ ok: false, error: "slice-locked" });
+  });
+});
+
+describe("executeMaskReplace", () => {
+  const bridge = { targets: () => ["tile1"] } as unknown as BridgeDeps;
+  const context = { ok: true as const, context: { studyUid: "1", seriesUid: "2", seriesDescription: "x", modality: "CT", imageIds: [] } };
+  const data = { seriesInstanceUid: "9", instanceCount: 3, side: "outside" as const, value: 0, gapSlices: 0, gapFill: null, seriesDescription: "x", roiNames: ["liver"] };
+  const make = (over: Partial<MaskReplaceDeps> = {}) => {
+    const open = vi.fn(async () => ({ ok: true as const, data }));
+    const replace: MaskReplaceDeps = { selectedRoiUids: () => ["a"], roisOf: () => [{ roiUid: "a", tool: "Ellipse", label: "liver" }], context: () => context, isOpen: () => false, open, ...over };
+    return { replace, open };
+  };
+  const cmd = { params: { side: "outside", value: 0 }, client: "c" };
+
+  it("選んでいる図形 ROI で窓を開き、名前は指定が無ければ落とす", async () => {
+    const { replace, open } = make();
+    const r = await executeMaskReplace(bridge, replace, cmd);
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ client: "c", side: "outside", value: 0, rois: [{ operand: { kind: "shape", uid: "a" }, name: "liver" }] }));
+    expect(r).toMatchObject({ ok: true, data: { seriesDescription: "", roiNames: [] } });
+    expect(await executeMaskReplace(bridge, replace, { ...cmd, includeLabels: true })).toMatchObject({ data: { roiNames: ["liver"] } });
+  });
+
+  it("対象が無い・窓が開いている・置けないときは、窓を開かない", async () => {
+    for (const [over, error] of [
+      [{ selectedRoiUids: () => [] }, "no-selected-roi"],
+      [{ isOpen: () => true }, "busy"],
+      [{ context: () => ({ ok: false as const, reason: "thick-slab" as const }) }, "replace-thick-slab"],
+    ] as Array<[Partial<MaskReplaceDeps>, string]>) {
+      const { replace, open } = make(over);
+      expect(await executeMaskReplace(bridge, replace, cmd)).toEqual({ ok: false, error });
+      expect(open).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("executeSaveSc", () => {
+  const ok: SaveScReply = { ok: true, data: { seriesInstanceUid: "1.2", seriesNumber: 1003, roi: true, text: true, orient: true, colorbar: false, containsPatientText: true, pixelSpacingWritten: true, seriesDescription: "YAMADA" } };
+  const run = (cmd: Parameters<typeof executeSaveSc>[1], isOpen = false) => {
+    const open = vi.fn(async () => ok);
+    return executeSaveSc({ isOpen: () => isOpen, open }, cmd).then((r) => ({ r, open }));
+  };
+
+  it("検査を通った依頼だけ窓を開く。引数はそのまま初期値になる", async () => {
+    const { r, open } = await run({ client: "c", params: { text: false, description: "記録" }, includeLabels: true });
+    expect(open).toHaveBeenCalledWith({ client: "c", description: "記録", init: { roi: undefined, text: false, orient: undefined, colorbar: undefined } });
+    expect(r).toEqual(ok);
+  });
+
+  it("不正な引数・窓が既に開いているときは、窓を開かずに失敗を返す", async () => {
+    for (const [params, error] of [[{ text: "no" }, "bad-param:text"], [{ description: "a\nb" }, "bad-param:description"], [{ description: "x".repeat(65) }, "bad-param:description"], [{ image: "x" }, "unknown-param:image"]] as const) {
+      const { r, open } = await run({ params });
+      expect(r, JSON.stringify(params)).toEqual({ ok: false, error });
+      expect(open).not.toHaveBeenCalled();
+    }
+    const busy = await run({ params: {} }, true);
+    expect(busy.r).toEqual({ ok: false, error: "busy" });
+    expect(busy.open).not.toHaveBeenCalled();
+  });
+
+  it("患者情報を返さない設定では、説明を空にして返す", async () => {
+    const { r } = await run({ params: {}, includeLabels: false });
+    expect(r.ok && r.data.seriesDescription).toBe("");
+  });
+});
+
+describe("executeExportImage", () => {
+  const ok: ExportImageReply = { ok: true, data: { saved: true, format: "png", content: "pixels", range: "series", count: 12, width: 512, height: 512, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: false, dicomDisplay: null } };
+  const run = (cmd: Parameters<typeof executeExportImage>[1], isOpen = false) => {
+    const open = vi.fn(async () => ok);
+    return executeExportImage({ isOpen: () => isOpen, open }, cmd).then((r) => ({ r, open }));
+  };
+
+  it("検査を通った依頼だけ窓を開く。引数はそのまま初期値になり、結果は窓のものを返す", async () => {
+    const { r, open } = await run({ client: "c", params: { content: "pixels", range: "series", format: "tiff", text: false, crop: true } });
+    expect(open).toHaveBeenCalledWith({ client: "c", init: { content: "pixels", range: "series", format: "tiff", roi: undefined, text: false, orient: undefined, colorbar: undefined, crop: true } });
+    expect(r).toEqual(ok);
+  });
+
+  it("引数が空でも窓を開く", async () => {
+    const { r, open } = await run({ params: undefined });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(r.ok).toBe(true);
+  });
+
+  it("format に dicom と dicomDisplay を渡せる。不正な dicomDisplay は拒否", async () => {
+    const { open } = await run({ client: "c", params: { format: "dicom", dicomDisplay: "keep" } });
+    expect(open).toHaveBeenCalledWith({ client: "c", init: expect.objectContaining({ format: "dicom", dicomDisplay: "keep" }) });
+    const bad = await run({ params: { dicomDisplay: "burn" } });
+    expect(bad.r).toEqual({ ok: false, error: "bad-param:dicomDisplay" });
+    expect(bad.open).not.toHaveBeenCalled();
+  });
+
+  it("不正な引数（語・型・未知・パス・品質・倍率）は、窓を開かずに失敗を返す", async () => {
+    for (const [params, error] of [
+      [{ content: "raw" }, "bad-param:content"], [{ range: "all" }, "bad-param:range"], [{ format: "gif" }, "bad-param:format"],
+      [{ roi: "yes" }, "bad-param:roi"], [{ crop: 1 }, "bad-param:crop"], [{ content: 1 }, "bad-param:content"],
+      [{ path: "/tmp/x" }, "unknown-param:path"], [{ quality: 50 }, "unknown-param:quality"], [{ scale: 2 }, "unknown-param:scale"], [{ fileName: "a.png" }, "unknown-param:fileName"],
+    ] as const) {
+      const { r, open } = await run({ params });
+      expect(r, JSON.stringify(params)).toEqual({ ok: false, error });
+      expect(open).not.toHaveBeenCalled();
+    }
+  });
+
+  it("窓が既に開いているときは busy で、窓を開かない", async () => {
+    const { r, open } = await run({ params: {} }, true);
+    expect(r).toEqual({ ok: false, error: "busy" });
+    expect(open).not.toHaveBeenCalled();
   });
 });

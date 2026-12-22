@@ -1136,6 +1136,21 @@ export interface PluginWindowHandle {
   setCloseGuard?(fn: (() => string | null) | null): void;
   /** H52: この窓を最前面へ出す（同じものを 2 枚開かず、開いている窓を見せるときなど）。 */
   focus?(): void;
+  /**
+   * 窓を画面いっぱいに広げる（**0.6.9 以降**。古い本体には無い＝呼ぶ前に有無を確かめる）。最小化中なら先に戻す。
+   * タイトルバーの □・ダブルクリックでも同じ状態になる。
+   */
+  maximize?(): void;
+  /** 最大化・最小化を解いて、元の位置と大きさに戻す（**0.6.9 以降**）。通常の状態なら何もしない。 */
+  restore?(): void;
+  /** 窓を隠して、画面の下端に札を出す（**0.6.9 以降**）。札を押すと戻る。窓の DOM・処理は保たれる。 */
+  minimize?(): void;
+  /** いま最大化されているか（**0.6.9 以降**）。 */
+  readonly maximized?: boolean;
+  /** いま最小化されているか（**0.6.9 以降**）。 */
+  readonly minimized?: boolean;
+  /** 最大化・解除のたびに呼ばれる。利用者がタイトルバーで操作したときも（**0.6.9 以降**）。 */
+  onMaximizedChange?(listener: (maximized: boolean) => void): void;
 }
 
 export interface PluginWindowOptions {
@@ -1489,6 +1504,66 @@ export interface PluginViewer3dSpec {
   title?: string;
 }
 
+/** {@link Viewer2DPluginHost.showSurfaceValues} の引数（**次の本体の版以降**）。患者座標は LPS・mm。 */
+export interface PluginSurfaceValuesSpec {
+  /** 3D 窓のボリュームになるシリーズ（開いているタイルのもの）。 */
+  source: PluginSeriesRef;
+  /** 同じ key は置き換える。 */
+  key: string;
+  /** 3D 窓の物体の名前。 */
+  label: string;
+  /** 値の単位（凡例に出す）。 */
+  unit?: string;
+  /** 結果の注記。本体はそのまま凡例の脇に出す。 */
+  disclaimer?: string;
+  mesh: {
+    /** x,y,z の並び（LPS mm）。 */
+    points: ArrayLike<number>;
+    /** 3 つ組の頂点番号。 */
+    triangles: ArrayLike<number>;
+  };
+  /** 頂点ごとの値（NaN＝値なし）。"image" は表示中の画像の値を頂点で読む。 */
+  values: ArrayLike<number> | "image";
+  /** 色の範囲 [下端＝赤, 上端＝青]。省略は有限値の最小〜最大。 */
+  range?: [number, number];
+}
+
+export interface PluginSurfaceValuesResult {
+  ok: boolean;
+  error?: string;
+  objectKey?: string;
+}
+
+/** {@link Viewer2DPluginHost.showLines} の引数（**次の本体の版以降**）。患者座標は LPS・mm。 */
+export interface PluginLinesSpec {
+  /** 3D 窓のボリュームになるシリーズ（開いているタイルのもの。c・t で 1 本を指す）。 */
+  source: PluginSeriesRef;
+  /** 同じ key は置き換える。 */
+  key: string;
+  /** 3D 窓の物体の名前。 */
+  label: string;
+  /** 結果の注記。本体はそのまま物体の詳細に出す。 */
+  disclaimer?: string;
+  lines: {
+    /** 全部の線の点を続けて並べた x,y,z（LPS mm）。 */
+    points: ArrayLike<number>;
+    /** 線 l の点は [offsets[l], offsets[l+1])。長さは本数 + 1、先頭は 0、末尾は点数。各線は 2 点以上。 */
+    offsets: ArrayLike<number>;
+  };
+  /** "direction" は線の向きの色（左右＝赤・前後＝緑・頭足＝青）。配列は点ごとの RGB（0〜255 の整数、長さ = 点数 × 3）。 */
+  colors: "direction" | ArrayLike<number>;
+  /** 線を初めて足したときに 3D 窓を切り替える表示。"ortho"（3 断面と重ねる。既定）か "objects"（物体だけ）。 */
+  view?: "ortho" | "objects";
+}
+
+export interface PluginLinesResult {
+  ok: boolean;
+  error?: string;
+  objectKey?: string;
+  lineCount?: number;
+  pointCount?: number;
+}
+
 export interface PluginViewer3dResult {
   ok: boolean;
   error?: string;
@@ -1762,12 +1837,90 @@ interface PluginHostBase {
     pickSeries: (opts?: PickSeriesOptions) => Promise<PickedSeries[]>;
   };
   /**
+   * **外部の公開データの検索と取得**（次の版以降）。デスクトップ版だけ。
+   *
+   * <p>プラグインの画面からは外部へ通信できない（CSP）。`plugin.json` に次のように宣言すると、**本体が通信を代行する**:
+   * ```json
+   * "permissions": ["network"],
+   * "network": {
+   *   "hosts": ["zenodo.org"],
+   *   "secrets": [{ "name": "apikey", "host": "api.example.org", "scheme": "bearer" }]
+   * }
+   * ```
+   * `hosts` はホスト名の完全一致（ワイルドカード・IP アドレスは不可、32 件まで）。宣言に無い相手・https 以外・
+   * 公開でないアドレス（この端末・施設内）へは出ない（リダイレクト先も同じ）。最初に使うとき、本体が通信先の一覧を見せて
+   * 利用者の許可を取る（宣言を変えると取り直す）。GET だけで、送れるのは URL と `Accept` だけ
+   * （この端末の検査・患者の情報を外へ送る用途には使えない）。
+   *
+   * <p>例外は投げない。失敗は `{ok:false, error, message?}`（`cancelled: true` は利用者の取り消しで、エラーとして表示しないこと）。
+   * `error`: `desktop-only` / `network-not-declared` / `consent-denied` / `secret-not-set` / `invalid-request` /
+   * `refused`（本体が断った。理由は `message`）/ `not-found` / `failed`（取得・取り込みの失敗。理由は `message`）/ `network`。
+   */
+  net: {
+    /** 検索・メタデータの取得。本文は 4 MB まで（文字列）。4xx・5xx も `ok: true` で返るので `status` を見ること。 */
+    request: (req: PluginNetRequest) => Promise<PluginNetResponse>;
+    /**
+     * ファイルを本体の作業場所へ取得する。空き容量を先に確かめ、`expect`（大きさ・sha256・md5）を渡すと照合する
+     * （合わなければ失敗にして消す）。返るのは札（`downloadId`）と、実際の大きさ・チェックサム・種類。**端末のパスは返らない**。
+     * 取り込まなかったものは `discardDownload` で消すこと（放っておいても 1 時間で消える）。
+     */
+    download: (req: PluginNetDownloadRequest, opts?: PluginNetJobOptions) => Promise<PluginNetDownloadOutcome>;
+    /**
+     * 取得したもの（DICOM の 1 ファイルか、DICOM を入れた ZIP）を保管庫へ取り込む。**取り込む前に本体が確認を出す**。
+     * `label`（データセット名など）は確認の窓に出る。結果に、取り込んだ検査の Study Instance UID が入る。
+     * 済んだら（成功・失敗・取り消しのどれでも）取得したものは消える。
+     */
+    importDownload: (downloadId: string, req?: { label?: string }, opts?: PluginNetJobOptions) => Promise<PluginNetImportOutcome>;
+    /** 取得したものを、取り込まずに消す。 */
+    discardDownload: (downloadId: string) => Promise<void>;
+  };
+  /**
+   * **検査が保管庫に取り込み済みかを、Study Instance UID で照会する**（次の版以降）。**読み取りのみ**。返すのは UID ごとの有無・
+   * シリーズ数・画像数だけで、**患者情報は返さない**。1 回に 500 件まで。形の正しくない UID・デスクトップ版以外では空配列。
+   * 「前に取り込んだデータが、今も手元にあるか」を確かめるのに使う（利用者が本体で検査を消していれば `present: false`）。
+   */
+  findStudies: (req: { studyInstanceUIDs: string[] }) => Promise<PluginStudyPresence[]>;
+  /**
+   * **プラグイン全体の設定を読む**（次の版以降）。患者に紐づかない JSON オブジェクト 1 つで、DB フォルダを替えても同じ。
+   * プラグインを入れ直しても残る。まだ無ければ `{}`。患者ごとのデータは `loadStore` / `saveStore` を使うこと。
+   */
+  loadSettings: () => Promise<Record<string, unknown>>;
+  /**
+   * **プラグイン全体の設定を書く**（次の版以降）。オブジェクト全体を置き換える（64 KB まで）。
+   * **秘密（API キーなど）・患者情報は入れないこと**（秘密は `secrets` を使う）。例外は投げない。
+   */
+  saveSettings: (value: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  /**
+   * **秘密（API キーなど）**（次の版以降）。デスクトップ版だけ。OS の保護領域に保存し、**値は読み戻せない**
+   * （`has` で有無だけ分かる）。使うときは `net.request` / `net.download` の `secret` に名前を渡すと、`plugin.json` の
+   * `network.secrets` に宣言した相手のホストへの要求にだけ、本体が値を付ける（`scheme` が `basic` なら値は `user:key`、
+   * `bearer` ならトークン）。宣言していない名前は保存できない。
+   */
+  secrets: {
+    set: (name: string, value: string) => Promise<{ ok: boolean; persisted: boolean; error?: string }>;
+    has: (name: string) => Promise<PluginSecretStatus>;
+    delete: (name: string) => Promise<boolean>;
+  };
+  /**
    * **動画の取り込み**（H47〜H49・**0.3.0 以降**）。standalone 専用。
    *
    * <p>🔴 **DICOM はプラグインに書かせない**。変換・DICOM・UID・患者属性・出所は本体が書き、保管庫へ書く前に
    * 本体が**必ず**確認ダイアログを出す。流れ: `probe`（重複の確認）→ `requestImportConsent`（ダイアログ 1 回）
    * → 1 本ずつ `importAsDicom`。札はダイアログで見せた**患者・ファイル・書くもの**の範囲でしか使えない。
    */
+  /**
+   * 他のプラグインのサービスを呼ぶ（H80）。呼ぶ側に `plugin-call` 権限、呼ばれる側の `plugin.json` に `services[]` と
+   * `callableBy`（呼んでよいプラグイン id）、呼ぶ側の `requires` に能力ごとの契約の範囲（例 `{"segmentation.organs": ">=1.0 <2.0"}`）が
+   * 要る（どれが欠けても呼ばれない）。呼び出し元の id は本体が固定する。連鎖は 2 段まで・同じプラグインが連鎖に 2 度出ると拒否。
+   * 呼ぶ前に本体が確認を出す（既定は［取り消し］）。画像を外部へ送る同意は、実際に送る側の `compute.runJob` が別に出す。
+   * 例外は投げない。`error` は `permission-denied`・`not-callable`・`unknown-service`・`contract-not-declared`・`contract-mismatch`・
+   * `bad-args:…`・`cancelled`・`depth-exceeded`・`cycle`・`unavailable`・`timeout`・`effect-violation`・`plugin-error`・`bad-result`。
+   */
+  plugins: {
+    /** 呼べる提供側の一覧（自分の `requires` の能力に限る）。版・契約・互換の可否（`compatible`・`reason`）つき。 */
+    listServices: (filter?: { capability?: string }) => Promise<PluginServiceListing[]>;
+    callService: (pluginId: string, service: string, args?: Record<string, unknown>, opts?: PluginCallOptions) => Promise<PluginCallOutcome>;
+  };
   video: {
     /** H47: 諸元・指紋（SHA-256）・既に取り込み済みか。本体の ffmpeg で調べる。 */
     probe: (path: string) => Promise<PluginVideoProbe>;
@@ -2034,6 +2187,72 @@ export interface PickSeriesOptions {
 export interface PickedSeries {
   studyUid: string;
   seriesUid: string;
+}
+
+/** `host.net` の失敗。`cancelled: true` は利用者の取り消し。 */
+export interface PluginNetFailure {
+  ok: false;
+  cancelled?: boolean;
+  error: string;
+  /** 利用者に見せてよい文（本体が断った理由など）。 */
+  message?: string;
+}
+
+export interface PluginNetRequest {
+  url: string;
+  /** `Accept` 見出し（例 `application/json`）。 */
+  accept?: string;
+  /** `plugin.json` の `network.secrets` の名前。宣言した相手のホストへの要求にだけ、本体が値を付ける。 */
+  secret?: string;
+}
+
+export type PluginNetResponse =
+  | { ok: true; status: number; contentType: string | null; body: string }
+  | PluginNetFailure;
+
+export interface PluginNetDownloadRequest {
+  url: string;
+  secret?: string;
+  /** 期待する大きさ・チェックサム（16 進）。合わなければ失敗にして、取得したものを消す。 */
+  expect?: { size?: number; sha256?: string; md5?: string };
+}
+
+export interface PluginNetJobOptions {
+  /** `totalBytes` は、分からなければ −1。 */
+  onProgress?: (p: { receivedBytes: number; totalBytes: number }) => void;
+  /** 中止の合図。中止すると取得したものは消える。 */
+  signal?: AbortSignal;
+}
+
+export type PluginNetDownloadOutcome =
+  | {
+      ok: true;
+      downloadId: string;
+      filename: string;
+      /** 取り込めるのは `dicom` と `zip`。 */
+      kind: "dicom" | "zip" | "other";
+      bytes: number;
+      sha256: string;
+      md5: string;
+    }
+  | PluginNetFailure;
+
+export type PluginNetImportOutcome =
+  | { ok: true; imported: number; skipped: number; failed: number; errors: string[]; studyInstanceUIDs: string[] }
+  | PluginNetFailure;
+
+/** `host.findStudies()` の 1 件。患者情報は含まない。 */
+export interface PluginStudyPresence {
+  studyInstanceUID: string;
+  present: boolean;
+  series: number;
+  instances: number;
+}
+
+/** `host.secrets.has()` の結果。`persisted: false` は「この起動中だけ保持」（OS の保護領域が使えない環境）。 */
+export interface PluginSecretStatus {
+  hasValue: boolean;
+  persisted: boolean;
 }
 
 /** `host.compute.runBatch()` の 1 組（同じコードを組ごとに走らせる）。 */
@@ -2823,6 +3042,22 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    */
   openViewer3d: (spec: PluginViewer3dSpec) => Promise<PluginViewer3dResult>;
   /**
+   * 頂点ごとの値つきのメッシュを 3D 窓の物体として出す（**次の本体の版以降**）。値は赤（範囲の下端）→青（上端）、値なしはグレー。
+   * 戻りは検証と起動要求まで（頂点数と値の数の不一致・範囲外の頂点番号・非有限・有限値なし・範囲が退化・上限超え
+   * （頂点 1,000,000・三角形 2,000,000）は `ok:false`）。同じ `key` は置き換える。出自と `disclaimer` は本体がそのまま出す。
+   * 物体は埋め込み（クリップ）にできない。メッシュは保存されない。
+   */
+  showSurfaceValues: (spec: PluginSurfaceValuesSpec) => Promise<PluginSurfaceValuesResult>;
+  /**
+   * 線の束（線維の追跡結果など）を 3D 窓の物体として出す（**次の本体の版以降**）。線のまま描く（管にしない）。
+   * 線を初めて足したとき、3D 窓は `view`（既定は 3 断面）へ切り替わる。同じ `key` は置き換える（表示は変えない）。
+   * 戻りは検証と起動要求まで（offsets の形の誤り・2 点未満の線・非有限の座標・色の数の不一致・上限超え
+   * （点 2,000,000・線 200,000）・開いていないシリーズは `ok:false`）。出自と `disclaimer` は本体がそのまま出す。
+   * 線の束は埋め込み（クリップ）にできず、表面の機能の対象にならない。保存されない。シネマティック表示中は見えない。
+   * 古い本体には無い（呼ぶ前に `typeof host.showLines === "function"` を確かめる）。
+   */
+  showLines: (spec: PluginLinesSpec) => Promise<PluginLinesResult>;
+  /**
    * **プラグインが計算した値の画像を、2D ビューアの普通のタイルとして開く**（**次の本体の版以降**）。
    * ADC・cDWI のような float のボリュームを、**マップを C 次元にして 1 枚のタイル**に出す。
    * W/L・ズーム・プローブ・ROI・値の読み取りなど通常のシリーズビューの道具がそのまま効く。
@@ -2861,6 +3096,14 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    * （**未知の種別は拒否される**。黙って落とすと「入れたはずの計測が無いレポート」になるため）。
    */
   saveStructuredReport: (tileId: string | undefined, req: SrRequest) => Promise<SrResult>;
+  /**
+   * **PDF の文書を DICOM（Encapsulated PDF）として検査に足す**（本体の次の版以降。それより前の本体には
+   * このメソッドが無いので、`typeof host.saveEncapsulatedPdf === "function"` で確かめる）。
+   *
+   * <p>本体が必ず確認ダイアログを出す。患者・検査の属性は本体が表示中の検査から引き継ぐ
+   * （指定できない）。`pdf` は `host.renderPdf` の戻り値（32 MiB まで）。
+   */
+  saveEncapsulatedPdf: (tileId: string | undefined, req: PdfDocumentRequest) => Promise<SrResult>;
   /**
    * マスクを **DICOM SEG（セグメンテーション）** として保存する。**0.2.2 以降**。
    *
@@ -2972,6 +3215,8 @@ export interface RtDoseResult {
 /** 本体レポートへ差し込む解析結果。**0.2.2 以降**。 */
 /** 計測レポートの保存要求。**0.1.12 以降**。 */
 export interface SrRequest {
+  /** 内容がどの検査についてのものか。指定すると、タイルの検査と違えば保存しない（本体の次の版以降）。 */
+  studyInstanceUid?: string;
   /** シリーズ説明（一覧に出る。`[Plugin] ` が前置される）。 */
   seriesDescription?: string;
   /** 文書タイトル（自由文）。 */
@@ -2982,6 +3227,15 @@ export interface SrRequest {
   groups: SrMeasurementGroup[];
   /** 所見テキスト（経時判定のまとめ等）。 */
   findings?: { label: string; text: string }[];
+}
+
+/** `host.saveEncapsulatedPdf()` の要求。 */
+export interface PdfDocumentRequest {
+  /** 文書がどの検査についてのものか（`ViewerTarget.studyUid`）。タイルの検査と違えば保存しない。 */
+  studyInstanceUid: string;
+  pdf: Uint8Array;
+  documentTitle?: string;
+  seriesDescription?: string;
 }
 
 export interface SrMeasurementGroup {
@@ -3118,7 +3372,38 @@ export interface PluginModule {
    * 戻り値は JSON にできる値（深さ 3・4 KB まで）。AI には信用できないデータとして渡る。
    */
   aiTools?: Record<string, (args: Record<string, unknown>, host: PluginHost) => unknown | Promise<unknown>>;
+  /**
+   * 他のプラグインから呼ばれるサービスの実装（H80）。`plugin.json` の `services`（と `callableBy`）に同名の宣言が要る。
+   * 呼び出し時にだけ読み込み、`activate` は呼ばない。引数は宣言した仕様で検証済み。宣言の `effect` を超える `host` の呼び出しは
+   * `effect-violation` で止まる。戻り値は JSON にできる値（1 MB まで）。能力名（`capability`）と契約の版（`contract`・MAJOR.MINOR）を
+   * 宣言する。**同じ MAJOR の中は追加のみ**（必須引数の追加・結果の項目の削除・意味の変更は MAJOR を上げる）。
+   */
+  services?: Record<string, (args: Record<string, unknown>, host: PluginHost) => unknown | Promise<unknown>>;
 }
+
+
+/** `host.plugins.listServices` の 1 件（H80）。`compatible: false` のときは `reason` つきで、呼んでも `contract-mismatch` になる。 */
+export interface PluginServiceListing {
+  pluginId: string;
+  pluginName: string;
+  pluginVersion: string;
+  service: string;
+  capability: string;
+  contract: string;
+  effect: "read" | "display" | "write";
+  description: string;
+  compatible: boolean;
+  reason?: string;
+}
+
+export interface PluginCallOptions {
+  /** 実行待ちの上限（ミリ秒）。宣言した `timeoutSec` より長くはできない。 */
+  timeoutMs?: number;
+}
+
+export type PluginCallOutcome =
+  | { ok: true; data: unknown; provider: { pluginId: string; pluginVersion: string; service: string; capability: string; contract: string } }
+  | { ok: false; error: string; message: string };
 
 /** `host.file.saveJobArtifact()` の指定（H53）。 */
 export interface PluginSaveArtifactOptions {

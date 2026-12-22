@@ -3,7 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 import { describe, expect, it } from "vitest";
-import { parseViewer3dCtx, shouldApplyPluginView, viewer3dCtxChanged, viewer3dCtxKey, type Viewer3DPluginView } from "./viewer3dCtx";
+import { parseViewer3dCtx, shouldApplyPluginView, viewer3dCalChanged, viewer3dCtxChanged, viewer3dCtxKey, type Viewer3DPluginView } from "./viewer3dCtx";
 
 const ctx = (s = "S", r = "R", c?: number, t?: number, ts = 1) => ({ study: { studyInstanceUid: s }, series: { seriesInstanceUid: r }, c, t, ts });
 
@@ -51,12 +51,23 @@ describe("pluginView", () => {
     expect(shouldApplyPluginView(null, { ...pv(1), seq: NaN })).toBe(false);
   });
 
-  it("校正だけが違うと読み直す。校正なしのキーは従来と同じ", () => {
+  it("校正だけが違っても読み直さない（画素だけを換算し直す）。校正なしのキーは従来と同じ", () => {
     const base = { study: { studyInstanceUid: "S" }, series: { seriesInstanceUid: "R" } };
     const withCal = { ...base, cal: { scale: 0.001, unit: "SUVbw" } };
     expect(viewer3dCtxKey(base)).toBe("S|R|0|0");
-    expect(viewer3dCtxChanged(base, withCal)).toBe(true);
-    expect(viewer3dCtxChanged(withCal, { ...withCal, cal: { scale: 0.002, unit: "SUVbw" } })).toBe(true);
+    expect(viewer3dCtxKey(withCal)).toBe(viewer3dCtxKey(base));
+    expect(viewer3dCtxChanged(base, withCal)).toBe(false);
+    expect(viewer3dCtxChanged(withCal, { ...withCal, cal: { scale: 0.002, unit: "SUVbw" } })).toBe(false);
     expect(viewer3dCtxChanged(withCal, { ...withCal, ts: 1 } as typeof withCal)).toBe(false);
+  });
+
+  it("viewer3dCalChanged: 係数・単位の違いと解除を変化に数える", () => {
+    const a = { scale: 0.001, unit: "SUVbw" };
+    expect(viewer3dCalChanged(a, { ...a })).toBe(false);
+    expect(viewer3dCalChanged(a, { ...a, scale: 0.002 })).toBe(true);
+    expect(viewer3dCalChanged(a, { ...a, unit: "SUL" })).toBe(true);
+    expect(viewer3dCalChanged(a, undefined)).toBe(true);
+    expect(viewer3dCalChanged(undefined, a)).toBe(true);
+    expect(viewer3dCalChanged(undefined, null)).toBe(false);
   });
 });

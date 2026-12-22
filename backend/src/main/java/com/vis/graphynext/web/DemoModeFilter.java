@@ -49,6 +49,8 @@ public class DemoModeFilter extends OncePerRequestFilter {
             new BlockedRoute(null, "/api/nifti/**"),
             new BlockedRoute(null, "/api/raw/**"),
             new BlockedRoute(HttpMethod.POST, "/api/dicom/send"),
+            new BlockedRoute(null, "/api/dicom/send/jobs/**"),
+            new BlockedRoute(null, "/api/dicom/send/jobs"),
             new BlockedRoute(null, "/api/dicom/qr/**"),
             // POST /api/dicom/seg（SEG書き出し）は毎晩の自動リストア（reset-demo.sh）で確実に
             // 消えるため、他の「持ち出し」系と異なりデモ体験として意図的に許可している
@@ -81,6 +83,10 @@ public class DemoModeFilter extends OncePerRequestFilter {
             new BlockedRoute(HttpMethod.POST, "/api/anonymizer/copy"),
             new BlockedRoute(null, "/api/anonymizer/jobs"),
             new BlockedRoute(null, "/api/anonymizer/jobs/**"),
+            new BlockedRoute(null, "/api/anonymizer/folder-jobs"),
+            new BlockedRoute(null, "/api/anonymizer/folder-jobs/**"),
+            new BlockedRoute(null, "/api/recipes"),
+            new BlockedRoute(null, "/api/recipes/**"),
             new BlockedRoute(HttpMethod.POST, "/api/anonymizer/masks"),
             new BlockedRoute(HttpMethod.DELETE, "/api/anonymizer/masks"),
             new BlockedRoute(HttpMethod.POST, "/api/dicom/echo"),

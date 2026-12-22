@@ -52,7 +52,7 @@ public record TransferManifest(
             String reportType, String status, String bodyMarkdown, String clinicalHistory, String referringPhysician,
             String srSopInstanceUid, String koSopInstanceUid, String koSeriesInstanceUid,
             String predecessorReportId, String predecessorSrSopUid, String createdAt, String updatedAt,
-            List<ParticipantItem> participants, List<KeyImageItem> keyImages) {
+            List<ParticipantItem> participants, List<KeyImageItem> keyImages, String pdfSopInstanceUid) {
     }
 
     public record ParticipantItem(String id, String name, String staffRole, String participationType,

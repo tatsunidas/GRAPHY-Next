@@ -120,6 +120,19 @@ export function FacilityPanel() {
           </span>
         )}
       </div>
+      {res?.config?.notices?.length ? <p style={note}>{t("facility.notices", { count: String(res.config.notices.length) })}</p> : null}
+      {res?.config?.noticeIssues?.length ? (
+        <div style={statusBox} data-testid="facility-notice-issues">
+          {t("facility.noticeIssues", { count: String(res.config.noticeIssues.length) })}
+          <ul>
+            {res.config.noticeIssues.map((i) => (
+              <li key={i.path} data-code={i.code}>
+                {i.path}: {t(facilityErrorKey(i.code))}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <p style={note}>{t("facility.doc")}</p>
     </div>
   );

@@ -439,6 +439,13 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             helpKey: "settings.field.roiDefaultColor.help",
           },
           {
+            key: "roi.defaultName",
+            labelKey: "settings.field.roiDefaultName",
+            type: "text",
+            default: "",
+            helpKey: "settings.field.roiDefaultName.help",
+          },
+          {
             key: "roi.defaultLineWidth",
             labelKey: "settings.field.roiDefaultLineWidth",
             type: "number",
@@ -647,6 +654,17 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             ],
           },
           {
+            key: "viewer3d.initialWindow",
+            labelKey: "settings.field.viewer3dInitialWindow",
+            type: "select",
+            default: "auto",
+            helpKey: "settings.field.viewer3dInitialWindow.help",
+            options: [
+              { value: "auto", labelKey: "settings.opt.viewer3dInitialWindow.auto" },
+              { value: "full", labelKey: "settings.opt.viewer3dInitialWindow.full" },
+            ],
+          },
+          {
             key: "viewer3d.gpuMemoryMb",
             labelKey: "settings.field.viewer3dGpuMemoryMb",
             type: "number",
@@ -750,6 +768,13 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
     id: "prefetch",
     labelKey: "settings.cat.prefetch",
     icon: "⏬",
+    sections: [],
+  },
+  {
+    // 自動化（レシピ）は専用パネル（取り寄せ → 送信のレシピの作成・実行）。SettingsDialog で特別扱い。standalone のみ動く。
+    id: "recipe",
+    labelKey: "settings.cat.recipe",
+    icon: "🔁",
     sections: [],
   },
   {
@@ -921,6 +946,13 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
     id: "mcp",
     labelKey: "settings.cat.mcp",
     icon: "🔌",
+    sections: [],
+  },
+  {
+    // 機能の使用回数（この端末の中だけ）も専用パネル。設定と記録は main の userData（backend に載せない）。
+    id: "usage",
+    labelKey: "settings.cat.usage",
+    icon: "📊",
     sections: [],
   },
   {

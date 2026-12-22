@@ -308,7 +308,7 @@ public class RelatedData {
                 r.getTitle(), name(r.getReportType()), name(r.getStatus()), r.getBodyMarkdown(),
                 r.getClinicalHistory(), r.getReferringPhysician(), r.getSrSopInstanceUid(), r.getKoSopInstanceUid(),
                 r.getKoSeriesInstanceUid(), r.getPredecessorReportId(), r.getPredecessorSrSopUid(),
-                str(r.getCreatedAt()), str(r.getUpdatedAt()), ps, ks);
+                str(r.getCreatedAt()), str(r.getUpdatedAt()), ps, ks, r.getPdfSopInstanceUid());
     }
 
     /** 編集ロック（lockedBy/At）は運ばない。移し先では誰も編集していない。 */
@@ -325,6 +325,7 @@ public class RelatedData {
         r.setReferringPhysician(i.referringPhysician());
         r.setSrSopInstanceUid(i.srSopInstanceUid());
         r.setKoSopInstanceUid(i.koSopInstanceUid());
+        r.setPdfSopInstanceUid(i.pdfSopInstanceUid());
         r.setKoSeriesInstanceUid(i.koSeriesInstanceUid());
         r.setPredecessorReportId(i.predecessorReportId());
         r.setPredecessorSrSopUid(i.predecessorSrSopUid());

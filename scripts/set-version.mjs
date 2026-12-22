@@ -81,4 +81,15 @@ setJson("desktop/package.json");
 setLockVersion("frontend/package-lock.json");
 setLockVersion("desktop/package-lock.json");
 
+// CITATION.cff の版（GitHub の「Cite this repository」と Zenodo が読む）。
+const cffPath = resolve(root, "CITATION.cff");
+const cff = readFileSync(cffPath, "utf8");
+const cffRe = /^version: .*$/m;
+if (!cffRe.test(cff)) {
+  console.error("  ✗ CITATION.cff に version 行が見つかりませんでした");
+  process.exit(1);
+}
+writeFileSync(cffPath, cff.replace(cffRe, `version: ${v}`));
+console.log(`  ✓ CITATION.cff -> ${v}`);
+
 console.log(`\nバージョンを ${v} に更新しました。'npm run build' で全体に反映されます。`);

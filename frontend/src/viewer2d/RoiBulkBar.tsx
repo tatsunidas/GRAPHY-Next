@@ -14,17 +14,22 @@ export function RoiBulkBar({
   canSelectSameName,
   onSelectSameName,
   onDeleteSelected,
+  onRenameSelected,
 }: {
   selectedCount: number;
   canSelectSameName: boolean;
   onSelectSameName: () => void;
   onDeleteSelected: () => void;
+  onRenameSelected: () => void;
 }) {
   const { t } = useI18n();
   return (
     <>
       <button onClick={onSelectSameName} disabled={!canSelectSameName} style={btn} title={t("roiMgr.bulk.selectSameNameTitle")} data-testid="roi-bulk-select-same-name">
         {t("roiMgr.bulk.selectSameName")}
+      </button>
+      <button onClick={onRenameSelected} disabled={selectedCount === 0} style={btn} title={t("roiMgr.bulk.renameTitle")} data-testid="roi-bulk-rename">
+        ✎ {t("roiMgr.bulk.rename")} ({selectedCount})
       </button>
       <button onClick={onDeleteSelected} disabled={selectedCount === 0} style={delBtn} title={t("roiMgr.bulk.deleteSelectedTitle")} data-testid="roi-bulk-delete-selected">
         🗑 {t("roiMgr.bulk.deleteSelected")} ({selectedCount})

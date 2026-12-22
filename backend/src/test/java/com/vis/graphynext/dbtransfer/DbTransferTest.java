@@ -138,6 +138,7 @@ class DbTransferTest {
         r.setReportType(ReportType.IMAGING_DIAGNOSTIC);
         r.setStatus(ReportStatus.FINAL);
         r.setBodyMarkdown("本文");
+        r.setPdfSopInstanceUid("1.2.9." + id.length());
         r.setCreatedAt(Instant.parse("2025-01-02T03:04:05Z"));
         r.setUpdatedAt(Instant.parse("2025-01-02T03:04:06Z"));
         ReportParticipant p = new ReportParticipant(UUID.randomUUID().toString(), "Dr. A", StaffRole.PHYSICIAN,
@@ -196,6 +197,7 @@ class DbTransferTest {
         });
         assertEquals(Instant.parse("2025-01-02T03:04:07Z"), back.getParticipants().get(0).getParticipatedAt(),
                 "署名の日時を保つ");
+        assertEquals("1.2.9.6", back.getPdfSopInstanceUid(), "作った PDF の記録も運ぶ");
         assertEquals("{\"rois\":[1]}", rois.findById("CP1").orElseThrow().getJson());
         assertEquals("0.25", settings.getAll().get(RelatedData.calibrationKey("cp.se")));
         assertTrue(Files.exists(target.resolve("inbox/done").resolve(pkg.getFileName()).resolve("result.json")));

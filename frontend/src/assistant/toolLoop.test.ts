@@ -112,4 +112,56 @@ describe("runToolLoop", () => {
     const tool = (s.sent[1] as { role: string; text?: string }[])[2];
     expect(JSON.parse(tool.text!)).toEqual({ ok: false, error: "not-allowed-in-robot-mode" });
   });
+
+  describe("export_view_image", () => {
+    const toolText = (s: ReturnType<typeof setup>) => JSON.parse((s.sent[1] as { text?: string }[])[2].text!);
+    it("is offered in the tool list", () => {
+      expect(buildTools().map((t) => t.name)).toContain("export_view_image");
+    });
+    it("sends only the allowed words to the viewer and returns exactly the 11 fixed fields", async () => {
+      const s = setup(
+        [calls({ id: "e1", name: "export_view_image", args: { content: "pixels", format: "tiff", crop: true } }), text("ok")],
+        () => ({ ok: true, exported: { saved: true, format: "tiff", content: "pixels", range: "current", count: 1, width: 64, height: 64, containsPatientText: false, pixelSpacingWritten: true, containsPatientHeader: false, dicomDisplay: null, path: "/home/u/PT^X.tif", pixels: "AAAA" } }),
+      );
+      await runToolLoop([{ role: "user", text: "x" }], buildTools(), s.deps);
+      expect(s.viewerCalls).toEqual([{ kind: "exportImage", params: { content: "pixels", format: "tiff", crop: true } }]);
+      const r = toolText(s);
+      expect(Object.keys(r).sort()).toEqual(["ok", ..."saved,format,content,range,count,width,height,containsPatientText,pixelSpacingWritten,containsPatientHeader,dicomDisplay".split(",")].sort());
+      expect(JSON.stringify(r)).not.toMatch(/PT\^X|\/home/);
+    });
+    it("dicom: dicomDisplay passes through and the result carries containsPatientHeader / dicomDisplay", async () => {
+      const s = setup(
+        [calls({ id: "e1", name: "export_view_image", args: { format: "dicom", dicomDisplay: "keep" } }), text("ok")],
+        () => ({ ok: true, exported: { saved: true, format: "dicom", content: null, range: "series", count: 43, width: 0, height: 0, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: true, dicomDisplay: "keep", path: "/home/u/PT^X" } }),
+      );
+      await runToolLoop([{ role: "user", text: "x" }], buildTools(), s.deps);
+      expect(s.viewerCalls).toEqual([{ kind: "exportImage", params: { format: "dicom", dicomDisplay: "keep" } }]);
+      const r = toolText(s);
+      expect(r).toMatchObject({ format: "dicom", content: null, containsPatientHeader: true, dicomDisplay: "keep" });
+      expect(JSON.stringify(r)).not.toMatch(/PT\^X|\/home/);
+    });
+    it("negative: a bad dicomDisplay is rejected before reaching the viewer", async () => {
+      const s = setup([calls({ id: "e1", name: "export_view_image", args: { format: "dicom", dicomDisplay: "burn" } }), text("ok")]);
+      await runToolLoop([{ role: "user", text: "x" }], buildTools(), s.deps);
+      expect(s.viewerCalls).toEqual([]);
+    });
+    it("declined is passed on as an error", async () => {
+      const s = setup([calls({ id: "e1", name: "export_view_image", args: {} }), text("ok")], () => ({ ok: false, error: "declined" }));
+      await runToolLoop([{ role: "user", text: "x" }], buildTools(), s.deps);
+      expect(toolText(s)).toEqual({ ok: false, error: "declined" });
+    });
+    it("negative: path / quality / bad values are rejected before reaching the viewer", async () => {
+      for (const args of [{ path: "/tmp/a" }, { quality: 90 }, { format: "bmp" }, { roi: "yes" }, { scale: 2 }, { overwrite: true }, []]) {
+        const s = setup([calls({ id: "e1", name: "export_view_image", args: args as never }), text("ok")]);
+        await runToolLoop([{ role: "user", text: "x" }], buildTools(), s.deps);
+        expect(s.viewerCalls, JSON.stringify(args)).toEqual([]);
+        expect(toolText(s).ok).toBe(false);
+      }
+    });
+    it("negative: not executed in robot mode", async () => {
+      const s = setup([calls({ id: "e1", name: "export_view_image", args: {} }), text("ok")]);
+      await runToolLoop([{ role: "user", text: "x" }], buildTools(), { ...s.deps, mode: "robot" });
+      expect(s.viewerCalls).toEqual([]);
+    });
+  });
 });

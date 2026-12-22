@@ -238,8 +238,14 @@ async function main(): Promise<void> {
   try {
     console.log(`  reset: ${JSON.stringify(await resetDb(d.ports.http))}`);
     console.log(`  import: ${JSON.stringify(await importFixtureCategory(d.ports.http, "ct-basic"))}`);
-    const v = await openViewer(d);
-    v.on("dialog", (dlg) => void dlg.accept());
+    let v = await openViewer(d);
+    const dialogs: string[] = [];
+    let answer = true;
+    const watchDialogs = (page: Page) => page.on("dialog", (dlg) => {
+      dialogs.push(dlg.message());
+      void (answer ? dlg.accept() : dlg.dismiss());
+    });
+    watchDialogs(v);
     const { w, h } = await canvasSize(v);
     console.log(`  canvas: ${w}x${h} CSS px`);
     const at = (fx: number, fy: number) => [w * fx, h * fy];
@@ -362,7 +368,7 @@ async function main(): Promise<void> {
       check(sameSet(await selected(v), [D.uid, A.uid, B.uid]), "Ctrl＋クリックで A（輪郭線）と B（内側）が選択に足された", await selected(v));
       check((await anns(v)).length === count0, "Ctrl＋クリックで新しい ROI はできない", (await anns(v)).length);
 
-      // A の内側をドラッグ → A・B が同じ量。C（未選択）と D（別スライス）は動かない。
+      // A の内側をドラッグ → A・B・D（別スライス）が同じ量。C（未選択）は動かない。
       const before = await anns(v);
       const pick = (list: Ann[], u: string) => list.find((x) => x.uid === u)!;
       const g = grabPoint(pick(before, A.uid))!;
@@ -377,7 +383,8 @@ async function main(): Promise<void> {
       await v.screenshot({ path: path.join(OUT_DIR, "multi-moved.png") });
       await setSlice(v, 10);
       const dNow = pick(await anns(v), D.uid);
-      check(maxShiftError(D.points, dNow.points, [0, 0]) <= TOL, "別スライスの D は動かない（選択中でも）");
+      const eD = maxShiftError(D.points, dNow.points, [40, 25]);
+      check(eD <= TOL, "別スライスの D も同じ量だけ動く（選択中なので）", { eD });
       await setSlice(v, 12);
 
       // B を Ctrl＋クリックで外す → A だけ動く。
@@ -419,6 +426,119 @@ async function main(): Promise<void> {
       const s1 = await shadow();
       check(s0 !== s1, "Shift＋クリックでタイル選択が切り替わる（従来どおり）", { s0, s1 });
       await click(v, at(0.9, 0.9), { shift: true, click: true });
+    }
+
+    // ── 8. 画面外を含む選択: 件数の表示と Delete キー ───────────────
+    console.log("\n[8] 画面外を含む選択の表示と削除");
+    await clearRois(v);
+    await setSlice(v, 12);
+    {
+      const RECT = /矩形 ROI|Rectangle ROI/;
+      const badge = v.getByTestId("roi-selection-badge");
+      const A = await drawRoi(v, RECT, at(0.3, 0.3), [100, 70]);
+      const B = await drawRoi(v, RECT, at(0.5, 0.3), [100, 70]);
+      await setSlice(v, 10);
+      const D = await drawRoi(v, RECT, at(0.3, 0.3), [100, 70]);
+      await setSlice(v, 12);
+      const E = await drawRoi(v, RECT, at(0.3, 0.65), [100, 60]);
+      await click(v, grabPoint((await anns(v)).find((x) => x.uid === A.uid)!)!, { ctrl: true });
+      check(sameSet(await selected(v), [E.uid, A.uid]), "E と A を選択", await selected(v));
+      await v.waitForTimeout(600);
+      check((await badge.count()) === 0, "全部が画面内なら件数の表示は出ない");
+      const n0 = dialogs.length;
+      await v.keyboard.press("Delete");
+      await v.waitForTimeout(800);
+      check(dialogs.length === n0, "画面内だけの削除は確認なし", dialogs.slice(n0));
+      check(sameSet((await anns(v)).map((a) => a.uid), [B.uid, D.uid]), "選択した 2 つだけ消える", (await anns(v)).length);
+      // 消したあとの Esc と選択が壊れていない。
+      await click(v, grabPoint((await anns(v)).find((x) => x.uid === B.uid)!)!, { ctrl: true });
+      await v.keyboard.press("Escape");
+      await v.waitForTimeout(500);
+      check((await selected(v)).length === 0, "削除の後も Esc で選択が外れる", await selected(v));
+
+      await setSlice(v, 10);
+      await click(v, grabPoint((await anns(v)).find((x) => x.uid === D.uid)!)!, { ctrl: true });
+      await setSlice(v, 12);
+      await click(v, grabPoint((await anns(v)).find((x) => x.uid === B.uid)!)!, { ctrl: true });
+      await v.waitForTimeout(600);
+      const text = (await badge.count()) ? await badge.innerText() : "";
+      check(/2.*1/.test(text), "画面外を含むと「選択 2 件（画面外 1 件）」", text);
+      await v.screenshot({ path: path.join(OUT_DIR, "offscreen-badge.png") });
+      answer = false;
+      const n1 = dialogs.length;
+      await v.keyboard.press("Delete");
+      await v.waitForTimeout(800);
+      check(dialogs.length === n1 + 1 && /2.*1/.test(dialogs[n1] ?? ""), "画面外があると内訳つきで確認する", dialogs.slice(n1));
+      check((await anns(v)).length === 2, "取消なら 1 件も消えない", (await anns(v)).length);
+      answer = true;
+      // スライダーに focus があっても効く。
+      await v.getByTestId("dim-slider-z").focus();
+      await v.keyboard.press("Delete");
+      await v.waitForTimeout(800);
+      check((await anns(v)).length === 0, "承諾すると画面外も含めて消える（スライダーに focus があっても）", (await anns(v)).length);
+      await v.waitForTimeout(500);
+      check((await badge.count()) === 0, "消したら表示も消える");
+    }
+
+    // ── 9. まとめて動かした画面外の ROI は、開き直しても残る ──────────
+    console.log("\n[9] 画面外の ROI の移動が保存される");
+    await clearRois(v);
+    {
+      const RECT = /矩形 ROI|Rectangle ROI/;
+      await setSlice(v, 10);
+      const D = await drawRoi(v, RECT, at(0.3, 0.3), [100, 70]);
+      await setSlice(v, 12);
+      const A = await drawRoi(v, RECT, at(0.3, 0.3), [100, 70]);
+      await v.waitForTimeout(2000); // 描いた分の自動保存を先に終わらせる。
+      await setSlice(v, 10);
+      await click(v, grabPoint((await anns(v)).find((x) => x.uid === D.uid)!)!, { ctrl: true });
+      await setSlice(v, 12);
+      check(sameSet(await selected(v), [A.uid, D.uid]), "A と別スライスの D を選択", await selected(v));
+      // 開き直すと画面の大きさが変わるので、患者座標で比べる。
+      type World = { uid: string; refImageId: string | null; points: number[][] };
+      const world = async (): Promise<World[]> => (await v.evaluate("window.__graphyDebug.getAnnotationWorldPoints()")) as World[];
+      const before = await world();
+      await drag(v, grabPoint((await anns(v)).find((x) => x.uid === A.uid)!)!, [40, 25]);
+      await v.waitForTimeout(3000);
+      const after = await world();
+      const find = (list: World[], u: string) => list.find((x) => x.uid === u)!;
+      check(Math.abs(find(after, D.uid).points[0][0] - find(before, D.uid).points[0][0]) > 1, "画面外の D の患者座標が動いた");
+      await v.close();
+      v = await openViewer(d);
+      watchDialogs(v);
+      await setSlice(v, 10);
+      await v.waitForTimeout(2000);
+      const restored = await world();
+      check(restored.length === 2, "開き直すと 2 件戻る", restored.length);
+      const want = find(after, D.uid);
+      const moved = restored.some((x) => x.points.every((p, i) => Math.hypot(p[0] - want.points[i][0], p[1] - want.points[i][1], p[2] - want.points[i][2]) < 0.01));
+      check(moved, "画面外で動かした D は、動いた位置で保存されている", { want: want.points[0], got: restored.map((x) => x.points[0]) });
+      await setSlice(v, 12);
+    }
+
+    // ── 10. 入力欄・選択欄を触った後でも、画像で選んで Delete が効く ─
+    console.log("\n[10] 入力欄・選択欄に焦点がある状態からの範囲選択と Delete");
+    {
+      const focusTag = () => v.evaluate(() => document.activeElement?.tagName ?? "");
+      for (const [name, target, tag] of [
+        ["患者検索の入力欄", v.locator('input[type="text"], input:not([type])').first(), "INPUT"],
+        ["W/L の選択欄", v.locator("select").nth(1), "SELECT"],
+      ] as const) {
+        await clearRois(v);
+        await drawRoi(v, /矩形 ROI|Rectangle ROI/, at(0.3, 0.3), [100, 70]);
+        await drawRoi(v, /矩形 ROI|Rectangle ROI/, at(0.5, 0.3), [100, 70]);
+        await v.getByTestId("tool-roi-range").click();
+        await target.focus();
+        check((await focusTag()) === tag, `${name}に焦点がある`, await focusTag());
+        await v.keyboard.press("Delete");
+        await v.waitForTimeout(600);
+        check((await anns(v)).length === 2, `${name}の上の Delete は ROI を消さない`, (await anns(v)).length);
+        await drag(v, at(0.2, 0.2), [at(0.8, 0.6)[0] - at(0.2, 0.2)[0], at(0.8, 0.6)[1] - at(0.2, 0.2)[1]]);
+        check((await selected(v)).length === 2, `${name}の後、範囲選択で 2 件選べる`, await selected(v));
+        await v.keyboard.press("Delete");
+        await v.waitForTimeout(800);
+        check((await anns(v)).length === 0, `${name}の後でも Delete で消える`, (await anns(v)).length);
+      }
     }
 
     // ── 6. W/L ツールでは内側を掴まない ─────────────────────────────

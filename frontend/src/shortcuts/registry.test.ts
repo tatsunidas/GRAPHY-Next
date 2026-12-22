@@ -85,3 +85,21 @@ describe("matchesShortcut — Alt の扱い", () => {
     expect(matchesShortcut("tool-zoom", key({ key: "z", ctrl: true }))).toBe(false);
   });
 });
+
+describe("matchesShortcut — キー画像", () => {
+  it("K・]・[ で一致し、修飾キー付き・別のキーでは一致しない（負例）", () => {
+    expect(matchesShortcut("keyimage-toggle", key({ key: "k", code: "KeyK" }))).toBe(true);
+    expect(matchesShortcut("keyimage-next", key({ key: "]", code: "BracketRight" }))).toBe(true);
+    expect(matchesShortcut("keyimage-prev", key({ key: "[", code: "BracketLeft" }))).toBe(true);
+    expect(matchesShortcut("keyimage-toggle", key({ key: "k", code: "KeyK", ctrl: true }))).toBe(false);
+    expect(matchesShortcut("keyimage-next", key({ key: "[", code: "BracketLeft" }))).toBe(false);
+  });
+  it("既存のショートカットと衝突しない（同じ修飾の同じキーが無い）", () => {
+    const ids = ["keyimage-toggle", "keyimage-next", "keyimage-prev"];
+    const mine = SHORTCUTS.filter((s) => ids.includes(s.id));
+    for (const m of mine) {
+      const clash = SHORTCUTS.filter((s) => s.id !== m.id && s.combo.toLowerCase() === m.combo.toLowerCase());
+      expect(clash.map((c) => c.id)).toEqual([]);
+    }
+  });
+});

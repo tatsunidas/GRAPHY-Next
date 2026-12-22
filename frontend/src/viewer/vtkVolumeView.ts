@@ -17,6 +17,7 @@
  *
  * vtk.js の型宣言が無いモジュールは `viewer/vtkModules.d.ts` で ambient 宣言している（any 扱い）。
  */
+import { rescaleValueSpaceState } from "./viewValueScale";
 import type { UserLut } from "./lutProfile";
 import { ctfPoints3D, ctfPointsTone, otfPoints3D, presetToUserLut } from "./lutProfile";
 import { cache } from "@cornerstonejs/core";
@@ -28,6 +29,8 @@ import vtkVolume from "@kitware/vtk.js/Rendering/Core/Volume";
 import vtkVolumeMapper from "@kitware/vtk.js/Rendering/Core/VolumeMapper";
 import vtkColorTransferFunction from "@kitware/vtk.js/Rendering/Core/ColorTransferFunction";
 import vtkPiecewiseFunction from "@kitware/vtk.js/Common/DataModel/PiecewiseFunction";
+// カメラがボリュームの中にあるとき（内視鏡）に、描画が画面の一部だけになる vtk.js の不具合を避ける（読み込むだけで効く）。
+import "./vtkInsideVolumeFix";
 import vtkInteractorStyleManipulator from "@kitware/vtk.js/Interaction/Style/InteractorStyleManipulator";
 import vtkMouseCameraTrackballRotateManipulator from "@kitware/vtk.js/Interaction/Manipulators/MouseCameraTrackballRotateManipulator";
 import vtkMouseCameraTrackballPanManipulator from "@kitware/vtk.js/Interaction/Manipulators/MouseCameraTrackballPanManipulator";
@@ -55,7 +58,10 @@ import {
 import { snapCamera, type SnapKind } from "./cameraSnap";
 import { cameraFromView, validateClipPlanes, type ClipPlaneInput, type ViewRequest } from "./viewer3dCamera";
 import { geomFromImageData, worldToVoxel } from "./labelVolume";
+import { bytesPerVoxelOf, isValidSigmaMm, runSmoothing, smoothingFits } from "./volumeSmoothing";
+import { getAppliedVolumeMaxMb } from "./volumeMemory";
 import { makeUnprojector } from "../viewer3d/measure3d";
+import { pickMipPoint } from "./mipPick";
 import { defaultSlabThickness, type SlabProjection } from "./slabPresets";
 import actorRotateManipulator from "./actorRotateManipulator";
 import { cubeFaceLabels, type OrientationScheme } from "./orientationScheme";
@@ -73,7 +79,8 @@ export interface VtkRenderStats {
 }
 
 /** レンダリングモード。 */
-export type VtkRenderMode = "VR" | "MIP" | "MINIP" | "ORTHO" | "SLAB";
+/** SURFACE: ボリュームを描かず、シーンの物体（面・3D ROI・STL など）だけを見る（回転は VR と同じ）。 */
+export type VtkRenderMode = "VR" | "MIP" | "MINIP" | "ORTHO" | "SLAB" | "SURFACE";
 
 /** SLAB モード（Slab MIP）のパラメータ。厚みは全幅 mm。スラブ中心は常に回転中心（焦点）。 */
 export interface VtkSlabParams {
@@ -150,6 +157,17 @@ export type ApplyCameraResult =
   | { ok: false; reason: string };
 
 /** pure-vtk 3D ビューのコントローラ。 */
+/** 平滑化の状態（{@link VtkVolumeView.getSmoothing}）。 */
+export interface VtkSmoothingState {
+  /** いま要求している σ（mm）。0 は平滑化なし。 */
+  sigmaMm: number;
+  computing: boolean;
+  /** 計算の進み具合（0〜1）。 */
+  progress: number;
+  /** 適用できなかった理由（メモリ不足など）。なければ undefined。 */
+  unavailable?: { reason: "memory" | "failed"; neededMb?: number };
+}
+
 export interface VtkVolumeView {
   setMode(mode: VtkRenderMode): void;
   setWindowLevel(center: number, width: number): void;
@@ -170,6 +188,17 @@ export interface VtkVolumeView {
    * 回転中心にする。移動したら true。
    */
   pickSlabCenterAt(cssX: number, cssY: number, cssWidth: number, cssHeight: number): boolean;
+  /**
+   * CSS 座標の視線上で最も明るい所（患者 LPS mm）。今の窓で黒になる所・ボリュームの外は null。カメラは動かさない。
+   * 同じ明るさの区間が複数あれば `near` に近いほう。
+   */
+  pickMipPointAt(
+    cssX: number,
+    cssY: number,
+    cssWidth: number,
+    cssHeight: number,
+    near: [number, number, number] | null,
+  ): [number, number, number] | null;
   /** 回転中心まわりの自動回転シネ。マウス押下・モード切替で止まる。 */
   startSpin(opts: SpinOptions): void;
   stopSpin(): void;
@@ -203,8 +232,9 @@ export interface VtkVolumeView {
   getRenderStats(): VtkRenderStats | null;
   /** 色 LUT（256 の r/g/b 0..255）を適用。null でグレースケールへ。 */
   setColorLut(lut: { r: number[]; g: number[]; b: number[] } | null): void;
-  /** VR プリセット（cornerstone VIEWPORT_PRESETS 名）を適用。null で解除（グレースケール/W-L へ）。 */
-  applyPreset(name: string | null): void;
+  /** VR プリセット（cornerstone VIEWPORT_PRESETS 名）を適用。null で解除（グレースケール/W-L へ）。
+   *  opts.shading === false なら陰影（Cinematic の 5 項目）は触らない。省略時はプリセットの陰影も当てる。 */
+  applyPreset(name: string | null, opts?: { shading?: boolean }): void;
   /** 不透明度カーブ（HU 点）を適用。null でモード既定へ。 */
   setOpacityPoints(points: VtkOpacityPoint[] | null): void;
   /**
@@ -239,16 +269,51 @@ export interface VtkVolumeView {
    * パストレーサの歩幅の補正の基準。読めなければ 1.0（vtk の既定）。
    */
   getOpacityUnitDistance(): number;
+  /** 点を拾うための、いまの描画の設定（`viewer3d/volumePick.ts`）とクロップ箱。 */
+  /** クロップ箱を index extent で直接置く（実機検査用）。 */
+  setCropExtentForTest(extent: number[]): void;
+  getPickState(): { model: import("../viewer3d/volumePick").PickModel; clipExtent: number[] };
   resetView(): void;
   resize(): void;
   render(): void;
   /** scalar 値域 [min,max]。 */
   getScalarRange(): [number, number];
   /**
+   * 呼び出し側が imageData のスカラーを**同じ配列の入れ替えで**換算し直したあと（値の空間が `ratio` 倍になったあと）に呼ぶ。
+   * 範囲を取り直し、W/L・不透明度の点・勾配不透明度を同じ倍率で換算する（見た目は変わらず数値だけ新しい単位になる）。
+   * 絶対値の LUT・VR プリセットは値の意味が変わるので外す（戻り値 true）。視点・クリップ・モードには触れない。
+   */
+  rescaleValues(ratio: number): { droppedLut: boolean };
+  /**
+   * 同じ格子のまま、画素の配列だけを別の時相のものに入れ替える。窓・プリセット・利用者の LUT・不透明度・向きは保つ
+   * （値の空間は変わらない。換算する `rescaleValues` と違い、LUT を外さない）。値域だけ取り直す。
+   */
+  replaceScalars(values: ArrayLike<number>): void;
+  /**
+   * いまの 3D の描画を PNG にする（動画の 1 コマ）。描画の直後に同じタスクで canvas を読む（vtk の captureImages）ので、
+   * `preserveDrawingBuffer` は要らない。長辺が `maxLongSide` を超えるときは縮める。取れなければ null。
+   * 写るのは vtk の canvas だけ（文字・患者情報は DOM なので入らない）。パストレースの別 canvas は写らない。
+   */
+  captureFrame(opts?: { maxLongSide?: number }): Promise<Uint8Array | null>;
+  /**
+   * 平滑化（表示だけ）。σ（mm）でガウス平滑化したコピーを作り、VR・MIP・MINIP の入力にだけ使う。
+   * 元の `imageData` の画素・切り取り・計測は変わらない。0 で元に戻す。値が不正なら false。
+   * 計算は非同期（`getSmoothing().computing`）。メモリが足りなければ `unavailable` を立てて適用しない。
+   */
+  setSmoothing(sigmaMm: number): boolean;
+  /** 計算中の平滑化を中止し、直前に表示していた状態へ戻す（切り取りで古くなっていれば 0）。 */
+  cancelSmoothing(): void;
+  /** 切り取りや値の換算で元の画素が変わったあと、平滑化したコピーを作り直す。0 のときは何もしない。 */
+  refreshSmoothing(): void;
+  getSmoothing(): VtkSmoothingState;
+  onSmoothingChanged(cb: () => void): () => void;
+  /** 描画（マッパー）の入力の、指定範囲（index extent）の平均と標準偏差。検査用。 */
+  getMapperInputStats(extent: [number, number, number, number, number, number]): { mean: number; std: number; smoothed: boolean } | null;
+  /**
    * シーン重畳用: 内部 vtk renderer / render 関数 / 表示 imageData を返す。
    * mesh・3D ROI 表面アクターを同一 LPS シーンへ `renderer.addActor` するために使う（`viewer3d/scene3d.ts`）。
    */
-  getSceneParts(): { renderer: Any; render: () => void; imageData: Any };
+  getSceneParts(): { renderer: Any; render: () => void; imageData: Any; volumeActor?: Any };
   /**
    * クロップ箱（index extent [i0,i1,j0,j1,k0,k1]）変化を購読する。
    * 埋め込み(embedded)な mesh/3D ROI をボリュームと同じ範囲でカットするのに使う（`viewer3d/scene3d.ts`）。
@@ -452,7 +517,7 @@ export function createVtkVolumeView(
   imageData: Any,
   opts: { mode: VtkRenderMode; center: number; width: number; scheme?: OrientationScheme },
 ): VtkVolumeView {
-  const range = scalarRangeOf(imageData);
+  let range = scalarRangeOf(imageData);
 
   // ── レンダーウィンドウ（オンスクリーン＋本物の interactor）──
   const grw = vtkGenericRenderWindow.newInstance({ background: [0, 0, 0] });
@@ -647,8 +712,9 @@ export function createVtkVolumeView(
     customOpacity = null;
     const isOrtho = next === "ORTHO";
     const isSlab = next === "SLAB";
+    const isSurface = next === "SURFACE";
     try {
-      actor.setVisibility(!isOrtho && !isSlab);
+      actor.setVisibility(!isOrtho && !isSlab && !isSurface);
     } catch {
       /* ignore */
     }
@@ -974,6 +1040,112 @@ export function createVtkVolumeView(
     /* ignore */
   }
 
+  /** world（LPS mm）の最近傍ボクセルの値。ボリュームの外は null。 */
+  const worldSampler = (): ((w: [number, number, number]) => number | null) | null => {
+    const geom = geomFromImageData(imageData);
+    const data = imageData.getPointData().getScalars()?.getData() as ArrayLike<number> | undefined;
+    if (!geom || !data) return null;
+    const [nx, ny, nz] = geom.dims;
+    return (w) => {
+      const v = worldToVoxel(geom, w);
+      const i = Math.round(v[0]);
+      const j = Math.round(v[1]);
+      const k = Math.round(v[2]);
+      if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) return null;
+      return data[(k * ny + j) * nx + i];
+    };
+  };
+
+
+  // ── 平滑化（表示だけ。マッパーの入力を別の imageData に差し替える）──
+  let smoothSigma = 0; // 要求している σ
+  let appliedSigma = 0; // いまマッパーに入っている平滑化の σ
+  let smoothedImage: Any = null;
+  let smoothInputStale = false; // 切り取りなどで、入っているコピーが元と食い違っている
+  let smoothGen = 0;
+  let smoothComputing = false;
+  let smoothProgress = 0;
+  let smoothUnavailable: VtkSmoothingState["unavailable"];
+  const smoothListeners = new Set<() => void>();
+  const emitSmooth = () => smoothListeners.forEach((l) => l());
+  const restoreOriginalInput = () => {
+    cropFilter.setInputData(imageData);
+    smoothedImage = null;
+    appliedSigma = 0;
+    smoothInputStale = false;
+  };
+  const startSmoothing = () => {
+    const gen = ++smoothGen;
+    smoothUnavailable = undefined;
+    if (smoothSigma === 0) {
+      restoreOriginalInput();
+      smoothComputing = false;
+      smoothProgress = 0;
+      emitSmooth();
+      render();
+      return;
+    }
+    const src = imageData.getPointData().getScalars()?.getData() as ArrayLike<number> | undefined;
+    const dims = imageData.getDimensions() as [number, number, number];
+    const spacing = imageData.getSpacing() as [number, number, number];
+    if (!src || !src.length) {
+      smoothSigma = appliedSigma;
+      smoothUnavailable = { reason: "failed" };
+      emitSmooth();
+      return;
+    }
+    const fit = smoothingFits(src.length, bytesPerVoxelOf(src), getAppliedVolumeMaxMb());
+    if (!fit.fits) {
+      smoothSigma = appliedSigma;
+      smoothUnavailable = { reason: "memory", neededMb: fit.neededMb };
+      emitSmooth();
+      return;
+    }
+    smoothComputing = true;
+    smoothProgress = 0;
+    emitSmooth();
+    const sigma = smoothSigma;
+    void runSmoothing(src, dims, spacing, sigma, {
+      isStale: () => gen !== smoothGen,
+      onProgress: (p) => {
+        if (gen !== smoothGen) return;
+        smoothProgress = p;
+        emitSmooth();
+      },
+    })
+      .then((result) => {
+        if (gen !== smoothGen || !result) return;
+        // 元と同じ幾何の別 imageData。画素だけが違う（座標・向き・間隔は共通）。
+        const out: Any = vtkImageData.newInstance();
+        out.setDimensions(dims);
+        out.setSpacing(spacing);
+        out.setOrigin(imageData.getOrigin());
+        out.setDirection(imageData.getDirection());
+        out.getPointData().setScalars(vtkDataArray.newInstance({ numberOfComponents: 1, values: result as never }));
+        cropFilter.setInputData(out);
+        smoothedImage = out;
+        appliedSigma = sigma;
+        smoothInputStale = false;
+        smoothComputing = false;
+        smoothProgress = 1;
+        emitSmooth();
+        render();
+      })
+      .catch(() => {
+        if (gen !== smoothGen) return;
+        smoothComputing = false;
+        smoothSigma = appliedSigma;
+        smoothUnavailable = { reason: "failed" };
+        emitSmooth();
+      });
+  };
+
+  const refreshSmoothing = () => {
+    if (smoothSigma === 0 && appliedSigma === 0) return;
+    smoothInputStale = true;
+    startSmoothing();
+  };
+
   return {
     setBackground(rgb) {
       renderer.setBackground(rgb[0], rgb[1], rgb[2]);
@@ -1041,22 +1213,31 @@ export function createVtkVolumeView(
     centerRotation() {
       moveFocalTo(volCenter);
     },
+    pickMipPointAt(cssX, cssY, cssW, cssH, near) {
+      try {
+        const ray = makeUnprojector(renderer, cssW, cssH)?.(cssX, cssY);
+        const sample = worldSampler();
+        if (!ray || !sample) return null;
+        const b = imageData.getBounds() as number[];
+        return pickMipPoint({
+          ray,
+          sample,
+          center: [(b[0] + b[1]) / 2, (b[2] + b[3]) / 2, (b[4] + b[5]) / 2],
+          radiusMm: Math.hypot(b[1] - b[0], b[3] - b[2], b[5] - b[4]) / 2 + fine,
+          stepMm: fine / 2,
+          floor: center - width / 2,
+          near,
+        });
+      } catch {
+        return null;
+      }
+    },
     pickSlabCenterAt(cssX, cssY, cssW, cssH) {
       try {
         const unproject = makeUnprojector(renderer, cssW, cssH);
         const ray = unproject?.(cssX, cssY);
-        const geom = geomFromImageData(imageData);
-        const data = imageData.getPointData().getScalars()?.getData() as ArrayLike<number> | undefined;
-        if (!ray || !geom || !data) return false;
-        const [nx, ny, nz] = geom.dims;
-        const sample = (w: [number, number, number]): number | null => {
-          const v = worldToVoxel(geom, w);
-          const i = Math.round(v[0]);
-          const j = Math.round(v[1]);
-          const k = Math.round(v[2]);
-          if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) return null;
-          return data[(k * ny + j) * nx + i];
-        };
+        const sample = worldSampler();
+        if (!ray || !sample) return false;
         const cam: Any = renderer.getActiveCamera();
         const pt = pickSlabPoint(
           ray,
@@ -1187,7 +1368,7 @@ export function createVtkVolumeView(
       rebuildColor();
       render();
     },
-    applyPreset(name) {
+    applyPreset(name, opts) {
       userLut = null;
       if (!name) {
         presetActive = false;
@@ -1204,7 +1385,11 @@ export function createVtkVolumeView(
       customOpacity = null;
       lut = null;
       rebuildUser();
-      // 陰影をプリセットに合わせ、Cinematic 状態も同期。
+      // 陰影をプリセットに合わせ、Cinematic 状態も同期。opts.shading === false のときは、利用者が調整した陰影を残す（色・不透明度だけ変える）。
+      if (opts?.shading === false) {
+        render();
+        return;
+      }
       cinematic = {
         ...cinematic,
         enabled: p.shade,
@@ -1314,8 +1499,129 @@ export function createVtkVolumeView(
     getScalarRange() {
       return range;
     },
+    rescaleValues(ratio) {
+      const next = rescaleValueSpaceState(
+        { center, width, opacity: customOpacity, gradientOpacityMin: cinematic.gradientOpacityMin, gradientOpacityMax: cinematic.gradientOpacityMax },
+        ratio,
+      );
+      range = scalarRangeOf(imageData);
+      center = next.center;
+      width = Math.max(1e-3, next.width);
+      customOpacity = next.opacity;
+      cinematic = { ...cinematic, gradientOpacityMin: next.gradientOpacityMin, gradientOpacityMax: next.gradientOpacityMax };
+      let droppedLut = false;
+      if (userLut && userLut.axis.mode === "absolute") {
+        userLut = null;
+        presetActive = false;
+        droppedLut = true;
+      }
+      const rspan2 = range[1] - range[0] || 1;
+      wlManip.setHorizontalListener(range[0], range[1], rspan2 / 500, () => center, (v: number) => applyWL(v, width));
+      wlManip.setVerticalListener(1, rspan2 * 2, rspan2 / 500, () => width, (v: number) => applyWL(center, v));
+      if (userLut) rebuildUser();
+      else {
+        rebuildColor();
+        rebuildOpacity();
+      }
+      applyCinematic();
+      ortho.setWindowLevel(center, width);
+      refreshSmoothing();
+      render();
+      notifyState();
+      return { droppedLut };
+    },
+    async captureFrame(opts) {
+      try {
+        const size: number[] | undefined = openGLRw()?.getSize?.();
+        const long = size ? Math.max(size[0], size[1]) : 0;
+        const scale = opts?.maxLongSide && long > opts.maxLongSide ? opts.maxLongSide / long : 1;
+        const pending = (renderWindow as Any).captureImages("image/png", scale !== 1 ? { scale } : {}) as Promise<string>[];
+        renderWindow.render();
+        const url = await pending[0];
+        const m = /^data:image\/png;base64,(.+)$/.exec(url ?? "");
+        if (!m) return null;
+        const bin = atob(m[1]);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      } catch {
+        return null;
+      }
+    },
+    replaceScalars(values) {
+      const sc = imageData.getPointData().getScalars();
+      sc.setData(values as Float32Array);
+      sc.modified();
+      imageData.modified();
+      range = scalarRangeOf(imageData);
+      const rspan2 = range[1] - range[0] || 1;
+      wlManip.setHorizontalListener(range[0], range[1], rspan2 / 500, () => center, (v: number) => applyWL(v, width));
+      wlManip.setVerticalListener(1, rspan2 * 2, rspan2 / 500, () => width, (v: number) => applyWL(center, v));
+      if (userLut) rebuildUser();
+      else {
+        rebuildColor();
+        rebuildOpacity();
+      }
+      applyCinematic();
+      ortho.setWindowLevel(center, width);
+      refreshSmoothing();
+      render();
+      notifyState();
+    },
+    setSmoothing(sigmaMm) {
+      if (!isValidSigmaMm(sigmaMm)) return false;
+      smoothSigma = sigmaMm;
+      startSmoothing();
+      return true;
+    },
+    cancelSmoothing() {
+      if (!smoothComputing) return;
+      smoothGen++;
+      smoothComputing = false;
+      if (smoothInputStale) {
+        smoothSigma = 0;
+        restoreOriginalInput();
+      } else {
+        smoothSigma = appliedSigma;
+      }
+      emitSmooth();
+      render();
+    },
+    refreshSmoothing,
+    getSmoothing() {
+      return { sigmaMm: smoothSigma, computing: smoothComputing, progress: smoothProgress, unavailable: smoothUnavailable };
+    },
+    onSmoothingChanged(cb) {
+      smoothListeners.add(cb);
+      return () => {
+        smoothListeners.delete(cb);
+      };
+    },
+    getMapperInputStats(extent) {
+      const img: Any = smoothedImage ?? imageData;
+      const data = img.getPointData().getScalars()?.getData() as ArrayLike<number> | undefined;
+      const d = img.getDimensions() as number[];
+      if (!data) return null;
+      const [i0, i1, j0, j1, k0, k1] = extent;
+      let n = 0;
+      let sum = 0;
+      let sum2 = 0;
+      for (let k = Math.max(0, k0); k <= Math.min(d[2] - 1, k1); k++) {
+        for (let j = Math.max(0, j0); j <= Math.min(d[1] - 1, j1); j++) {
+          for (let i = Math.max(0, i0); i <= Math.min(d[0] - 1, i1); i++) {
+            const v = data[(k * d[1] + j) * d[0] + i];
+            n++;
+            sum += v;
+            sum2 += v * v;
+          }
+        }
+      }
+      if (n === 0) return null;
+      const mean = sum / n;
+      return { mean, std: Math.sqrt(Math.max(0, sum2 / n - mean * mean)), smoothed: smoothedImage !== null };
+    },
     getSceneParts() {
-      return { renderer, render, imageData };
+      return { renderer, render, imageData, volumeActor: actor };
     },
     subscribeClip(cb) {
       clipListeners.add(cb);
@@ -1442,6 +1748,28 @@ export function createVtkVolumeView(
         return 1.0;
       }
     },
+    setCropExtentForTest(extent) {
+      setCropExtent(extent);
+      render();
+    },
+    getPickState() {
+      let unitDistance = 1;
+      try {
+        const u = Number(prop.getScalarOpacityUnitDistance(0));
+        if (Number.isFinite(u) && u > 0) unitDistance = u;
+      } catch {
+        /* vtk の既定 */
+      }
+      return {
+        model: {
+          opacity: (v: number) => Number((otf as Any).getValue(v)) || 0,
+          sampleDistance: mapper.getSampleDistance(),
+          unitDistance,
+          gradient: cinematic.enabled && cinematic.gradientOpacity ? { min: cinematic.gradientOpacityMin, max: cinematic.gradientOpacityMax } : null,
+        },
+        clipExtent: currentClipExtent.slice(),
+      };
+    },
     getLut256() {
       const out = new Uint8Array(256 * 4);
       const [lo, hi] = range;
@@ -1467,6 +1795,8 @@ export function createVtkVolumeView(
       return out;
     },
     destroy() {
+      smoothGen++;
+      smoothListeners.clear();
       try {
         axesWidget?.setEnabled(false);
         axesWidget?.delete?.();

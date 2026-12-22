@@ -34,7 +34,7 @@ class DerivedSeriesCharsetTest {
         ph.setString(Tag.RadionuclideTotalDose, VR.DS, "1000");
         t.newSequence(Tag.RadiopharmaceuticalInformationSequence, 1).add(ph);
         DerivedSeriesRequest r = new DerivedSeriesRequest("1.2.3", "1.2.4", NEW_TEXT, null, 2, 2,
-                new double[] {1.0, 1.0}, 1.0, 1.0, null, null, null, null, null, null, null, null, null, null, null, null,
+                new double[] {1.0, 1.0}, 1.0, 1.0, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 List.of(new DerivedSeriesRequest.Frame(1, null, "")));
         Attributes out = CharsetFixtures.roundTrip(new DerivedSeriesService(null, null)
                 .buildInstance(CharsetFixtures.asSource(t, s), r, "1.2.9", 1001, "PT", r.frames().get(0), new byte[8]));

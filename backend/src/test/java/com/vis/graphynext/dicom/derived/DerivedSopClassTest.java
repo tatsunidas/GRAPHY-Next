@@ -26,4 +26,19 @@ class DerivedSopClassTest {
         assertEquals(UID.SecondaryCaptureImageStorage,
                 DerivedSeriesService.derivedSopClass(UID.ParametricMapStorage, "OT"));
     }
+
+    @Test
+    void enhancedSourceBecomesTheOrdinaryImageSop() {
+        // 書くのは単一フレームとトップレベルの幾何なので、Enhanced の SOP Class のままでは不正なインスタンスになる
+        for (String sop : new String[] { UID.EnhancedCTImageStorage, UID.LegacyConvertedEnhancedCTImageStorage }) {
+            assertEquals(UID.CTImageStorage, DerivedSeriesService.derivedSopClass(sop, "CT"));
+        }
+        for (String sop : new String[] { UID.EnhancedMRImageStorage, UID.LegacyConvertedEnhancedMRImageStorage }) {
+            assertEquals(UID.MRImageStorage, DerivedSeriesService.derivedSopClass(sop, "MR"));
+        }
+        for (String sop : new String[] { UID.EnhancedPETImageStorage, UID.LegacyConvertedEnhancedPETImageStorage }) {
+            assertEquals(UID.PositronEmissionTomographyImageStorage,
+                    DerivedSeriesService.derivedSopClass(sop, "PT"));
+        }
+    }
 }

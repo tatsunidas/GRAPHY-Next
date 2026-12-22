@@ -14,7 +14,8 @@
  * を world へ戻して視線レイを作る。dpr は CSS 換算で相殺されるため、必要なのはカメラ＋CSS 寸法のみ。
  */
 
-import { type VolumeGeom, voxelToWorld, worldToVoxel } from "../viewer/labelVolume";
+import { type VolumeGeom, voxelToWorld } from "../viewer/labelVolume";
+import { visibleInterval, type VisibleClip } from "./volumePick";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -154,6 +155,7 @@ export function pickVolumeSurface(
   dataRange: [number, number],
   lutRgba: Uint8Array,
   threshold = 0.15,
+  clip?: VisibleClip,
 ): V3 | null {
   const [nx, ny, nz] = geom.dims;
   const frame = nx * ny;
@@ -161,30 +163,14 @@ export function pickVolumeSurface(
   const [dmin, dmax] = dataRange;
   const span = dmax - dmin || 1;
 
-  // world レイ → ボクセル空間（連続 index）。o + d*t が index 空間の直線。
-  const o = worldToVoxel(geom, ray.origin);
-  const p1 = worldToVoxel(geom, [ray.origin[0] + ray.dir[0], ray.origin[1] + ray.dir[1], ray.origin[2] + ray.dir[2]]);
-  const d: V3 = [p1[0] - o[0], p1[1] - o[1], p1[2] - o[2]]; // voxels / (1mm along dir)
+  // 箱とクリップ面の内側だけを見る。
+  const iv = visibleInterval(ray, geom, clip);
+  if (!iv) return null;
+  const { o, d } = iv;
   const dLen = Math.hypot(d[0], d[1], d[2]);
   if (dLen < 1e-9) return null;
-
-  // ボクセルセンター [0,dims-1] を含む箱 [-0.5, dims-0.5] とのスラブ交差（t は上記直線パラメータ）。
-  let tNear = -Infinity, tFar = Infinity;
-  const lo = [-0.5, -0.5, -0.5];
-  const hi = [nx - 0.5, ny - 0.5, nz - 0.5];
-  for (let a = 0; a < 3; a++) {
-    if (Math.abs(d[a]) < 1e-9) {
-      if (o[a] < lo[a] || o[a] > hi[a]) return null;
-    } else {
-      let t1 = (lo[a] - o[a]) / d[a];
-      let t2 = (hi[a] - o[a]) / d[a];
-      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-      if (t1 > tNear) tNear = t1;
-      if (t2 < tFar) tFar = t2;
-    }
-  }
-  if (tNear > tFar || tFar < 0) return null;
-  const t0 = Math.max(tNear, 0);
+  const t0 = iv.t0;
+  const tFar = iv.t1;
 
   // 0.5 ボクセル刻みで march。
   const dt = 0.5 / dLen;
@@ -203,6 +189,48 @@ export function pickVolumeSurface(
     if (alpha >= threshold) return voxelToWorld(geom, vi, vj, vk);
   }
   return null;
+}
+
+/**
+ * 投影表示（MIP・MinIP）のピック。画面に出ているのは視線上の最大値（最小値）なので、その値の点を返す
+ * （同じ値が何か所もあるときは手前）。レイが箱とクリップ面の内側を通らなければ null。
+ */
+export function pickVolumeExtreme(
+  ray: Ray,
+  scalars: ArrayLike<number>,
+  geom: VolumeGeom,
+  extreme: "max" | "min",
+  clip?: VisibleClip,
+): V3 | null {
+  const [nx, ny, nz] = geom.dims;
+  const frame = nx * ny;
+  if (!scalars || scalars.length < frame * nz) return null;
+  const iv = visibleInterval(ray, geom, clip);
+  if (!iv) return null;
+  const { o, d, t0, t1 } = iv;
+  const dLen = Math.hypot(d[0], d[1], d[2]);
+  if (dLen < 1e-9) return null;
+  const sign = extreme === "max" ? 1 : -1;
+  const dt = 0.5 / dLen;
+  // 最大値が最初に続く区間 [from, to] の中ほどを返す（区間の端はボクセルの境目で、丸めると隣になり得る）。
+  let best = -Infinity;
+  let from = NaN;
+  let to = NaN;
+  let inRun = false;
+  for (let s = 0, t = t0; s < 4096 && t <= t1; s++, t += dt) {
+    const i = Math.round(o[0] + d[0] * t), j = Math.round(o[1] + d[1] * t), k = Math.round(o[2] + d[2] * t);
+    if (i < 0 || i >= nx || j < 0 || j >= ny || k < 0 || k >= nz) continue;
+    const v = sign * scalars[k * frame + j * nx + i];
+    if (v > best) {
+      best = v;
+      from = to = t;
+      inRun = true;
+    } else if (v === best && inRun) to = t;
+    else inRun = false;
+  }
+  if (Number.isNaN(from)) return null;
+  const t = (from + to) / 2;
+  return voxelToWorld(geom, o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t);
 }
 
 /**

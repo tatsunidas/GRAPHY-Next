@@ -7,6 +7,7 @@
  *   - 選んでいない物体の描き方・色・不透明度・可視は変わらない
  *   - **描かれた画素**で、物体の色の画素数が［線］・［点］で減る（正例）／［面］→［面］では変わらない（負例＝検出器の自己検査）
  *   - ↶ で戻る・↷ でやり直せる。物体の詳細欄の数値は切替の前後で変わらない
+ *   - 面の法線がすべて 0 の STL を読み込んでも、面・線・点が物体の色で描かれる（黒くならない）
  * を確かめる。値の判定は DOM の個数ではなく画素で行い、スクリーンショットも目で見る。
  *
  * 実行:  cd automator && npx tsx src/spike/scene3dRepresentationCheck.ts
@@ -86,6 +87,24 @@ function installProbePlugin(): void {
 `);
 }
 
+/** 球の ASCII STL。面の法線はすべて 0（STL で許される書き方）。 */
+function writeZeroNormalStl(file: string): void {
+  const R = 40, NT = 24, NP = 36;
+  const v = (i: number, j: number): P3 => {
+    const t = (Math.PI * i) / NT, p = (2 * Math.PI * j) / NP;
+    return [R * Math.sin(t) * Math.cos(p), R * Math.sin(t) * Math.sin(p), 50 + R * Math.cos(t)];
+  };
+  const out = ["solid s"];
+  for (let i = 0; i < NT; i++) for (let j = 0; j < NP; j++) {
+    const q = [v(i, j), v(i + 1, j), v(i + 1, j + 1), v(i, j + 1)];
+    for (const tri of [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]) {
+      out.push("facet normal 0 0 0", "outer loop", ...tri.map((p) => `vertex ${p.join(" ")}`), "endloop", "endfacet");
+    }
+  }
+  out.push("endsolid s", "");
+  fs.writeFileSync(file, out.join("\n"));
+}
+
 async function call(viewer: Page, kase: unknown): Promise<any> {
   await viewer.evaluate((c) => { (window as unknown as Record<string, unknown>).__vcCase = c; }, kase);
   await viewer.getByTestId("viewer2d-menu-plugins").click();
@@ -96,7 +115,7 @@ async function call(viewer: Page, kase: unknown): Promise<any> {
 const geoPages = (driver: DesktopDriver): Page[] => driver.app.windows().filter((w) => w.url().includes("geometry3d"));
 
 /** 3D 画面を撮り、色の画素数を数える（赤・青・無彩色）。背景は四隅の画素で決める。 */
-async function colorStats(page: Page, png: string): Promise<{ red: number; blue: number; cyan: number; grey: number; drawn: number }> {
+async function colorStats(page: Page, png: string): Promise<{ red: number; blue: number; cyan: number; grey: number; drawn: number; bright: number }> {
   await page.evaluate("globalThis.__name = (f) => f");
   const buf = await page.screenshot({ path: png });
   // 3D の描画領域（キャンバス）の下端まで。その下の径プロファイルの帯（折れ線もシアン）は数えない。
@@ -113,7 +132,7 @@ async function colorStats(page: Page, png: string): Promise<{ red: number; blue:
     const d = ctx.getImageData(0, 0, cv.width, cv.height).data;
     const at = (x: number, y: number) => { const i = (y * cv.width + x) * 4; return [d[i], d[i + 1], d[i + 2]]; };
     const bg = at(2, 2);
-    let red = 0, blue = 0, cyan = 0, grey = 0, drawn = 0;
+    let red = 0, blue = 0, cyan = 0, grey = 0, drawn = 0, bright = 0;
     // 凡例（右上）・物体一覧（右）・上下の帯は数えない（色ランプの赤・青が混ざる）。
     const x1 = Math.floor(cv.width * 0.72), y0 = 40, y1 = bottom === null ? cv.height - 30 : Math.min(cv.height, Math.floor(bottom) - 2);
     for (let y = y0; y < y1; y++) for (let x = 0; x < x1; x++) {
@@ -121,12 +140,13 @@ async function colorStats(page: Page, png: string): Promise<{ red: number; blue:
       const r = d[i], g = d[i + 1], b = d[i + 2];
       if (Math.abs(r - bg[0]) + Math.abs(g - bg[1]) + Math.abs(b - bg[2]) < 60) continue;
       drawn++;
+      if (Math.max(r, g, b) > 90) bright++;
       if (r > g + 60 && r > b + 60) red++;
       else if (b > r + 50 && g > r + 80 && g > b - 60) cyan++;
       else if (b > r + 50 && b > g + 40) blue++;
       else if (Math.max(r, g, b) - Math.min(r, g, b) < 40 && Math.max(r, g, b) > 90) grey++;
     }
-    return { red, blue, cyan, grey, drawn };
+    return { red, blue, cyan, grey, drawn, bright };
   }, { b64: buf.toString("base64"), bottom });
 }
 
@@ -253,6 +273,25 @@ async function main(): Promise<void> {
     check(st5.every((s) => s.actorRepresentation === 2), "↶ を重ねると全物体が面に戻る", st5.map((s) => s.actorRepresentation));
     const sBack = await colorStats(geo, path.join(OUT_DIR, "5-back-to-surface.png"));
     check(near(sBack.cyan, s0.cyan, 0.01), "🔴 面に戻した画素が、最初の画素と一致（±1%）", { first: s0.cyan, back: sBack.cyan });
+
+    console.log("\n[6] 面の法線がすべて 0 の STL: 物体の色で描かれる（黒くならない）");
+    while ((await rows.count()) > 0) { await geo.locator('button[title="delete"]').first().click(); await geo.waitForTimeout(300); }
+    const sEmpty = await colorStats(geo, path.join(OUT_DIR, "6-empty.png"));
+    check(sEmpty.bright === 0, "（自己検査）物体が無いとき、明るい画素は 0", sEmpty);
+    const stl = path.join(work, "zero-normal.stl");
+    writeZeroNormalStl(stl);
+    await geo.locator('input[type="file"][accept=".stl,.obj"]').setInputFiles(stl);
+    await rows.first().waitFor({ state: "visible", timeout: 20_000 });
+    await geo.getByTestId("geometry3d-reset").click();
+    await geo.waitForTimeout(1500);
+    await rows.first().click();
+    for (const rp of ["surface", "wireframe", "points"]) {
+      await geo.getByTestId(`scene3d-repr-${rp}`).click();
+      await geo.waitForTimeout(1200);
+      const px = await colorStats(geo, path.join(OUT_DIR, `6-zero-normal-${rp}.png`));
+      console.log(`  ${rp}: ${JSON.stringify(px)}`);
+      check(px.drawn > 200 && px.bright > px.drawn * 0.3, `🔴 法線 0 の STL（${rp}）: 描いた画素の 3 割超が明るい`, px);
+    }
   } finally {
     await driver.stop().catch(() => undefined);
     fs.rmSync(work, { recursive: true, force: true });

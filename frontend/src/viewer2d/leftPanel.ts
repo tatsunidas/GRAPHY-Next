@@ -14,10 +14,10 @@ export function parseLeftPanelOpen(raw: string | null | undefined): boolean {
 
 /** 「表示中」一覧の 1 行ぶん。連結タイルは名前を `+` でつなぎ、`concat` を立てる（接頭辞の語は呼び出し側で i18n）。 */
 export function tileListLabel(tile: {
-  concat?: { labels: readonly string[] };
+  concat?: { labels: readonly string[]; axis?: "z" | "t" };
   series: { seriesNumber?: number | string | null; modality?: string | null; seriesDescription?: string | null };
 }): { text: string; concat: boolean } {
-  if (tile.concat) return { text: tile.concat.labels.join(" + "), concat: true };
+  if (tile.concat) return { text: tile.concat.labels.join(tile.concat.axis === "t" ? " → " : " + "), concat: true };
   const s = tile.series;
   return { text: `#${s.seriesNumber ?? "?"} ${s.modality ?? ""} ${s.seriesDescription ?? ""}`.trim(), concat: false };
 }

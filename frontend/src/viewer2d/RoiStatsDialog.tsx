@@ -26,6 +26,8 @@ import {
   formatNumber,
   formatValue,
   valueUnitLabel,
+  formatLps,
+  formatPlanePos,
 } from "../viewer/roiStatsText";
 import { ENTROPY_BINS, type RoiStatsResult, type RoiValueStats } from "../viewer/roiStats";
 import { buildMaskVoxelDumpAsync, computeMaskStatsAsync, type MaskStatsResult } from "../viewer/roi3d";
@@ -338,6 +340,13 @@ function Detail({ stats }: { stats: RoiStatsResult }) {
   // プローブは「どの画素を読んだか」＝座標が本体。ROI 脇の表示と同じ整形を通す。
   const coord = g.kind === "point" ? formatPixelCoord(g) : null;
   if (coord) geomParts.push(`${t("roiStats.coord")}: ${coord}`);
+  if (g.kind === "point") {
+    // 患者座標（向き・位置のある画像だけ）と、画像の左上隅を原点にした面内の位置（画素間隔のある画像だけ）。別物なので並べて出す。
+    const lps = formatLps(g);
+    if (lps) geomParts.push(`${t("roiStats.lps")}: ${lps}`);
+    const pl = formatPlanePos(stats);
+    if (pl) geomParts.push(`${t("roiStats.planePos")}: ${pl}`);
+  }
   if (g.kind === "area") {
     const per = formatLength(stats);
     if (per) geomParts.push(`${t("roiStats.perimeter")}: ${per}`);

@@ -17,6 +17,8 @@ import { ArrowAnnotateTool, LabelTool, annotation as csAnnotation } from "@corne
 import { triggerAnnotationRenderForViewportIds } from "@cornerstonejs/tools/utilities";
 import { promptAnnotationText } from "./textAnnotationPrompt";
 import { ARROW_ONLY_MARK } from "./roiKind";
+import { getRoiMaskMeta } from "./roiMaskStore";
+import { getRoiStatsDisplay, nameToShow } from "./roiStatsDisplay";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -130,5 +132,42 @@ export function installArrowOnly(instance: Any): void {
         /* 再描画に失敗しても文字は空に戻っている */
       }
     });
+  };
+}
+
+/**
+ * 文字なしの矢に ROI 名を出す（「ROI 名を表示」ON か「名前のみ」のとき。名前が空なら何も出さない。文字ありの矢は文字だけ）。
+ *
+ * <p>上流の矢印は `data.text` があるときだけ文字ボックスを描く。描画の直前に、文字が空の矢の `data.text` へ名前を一時的に入れ、
+ * 描き終えたら**同期で必ず空へ戻す**（`try/finally`）。保存・ROI マネージャ・コピーは描画の外で `data.text` を読むので、名前は漏れない。
+ * `@cornerstonejs/tools` を上げたら `textAnnotationTools.test.ts` と実機スパイクを回す。
+ */
+export function installArrowName(instance: Any): void {
+  if (!instance || instance.__graphyArrowName || typeof instance.renderAnnotation !== "function") return;
+  instance.__graphyArrowName = true;
+  const orig = instance.renderAnnotation as (...a: unknown[]) => unknown;
+  instance.renderAnnotation = (enabledElement: Any, svgDrawingHelper: unknown) => {
+    const touched: Array<{ data: Any }> = [];
+    try {
+      const display = getRoiStatsDisplay();
+      if (display.placement === "beside") {
+        const element = enabledElement?.viewport?.element as HTMLElement | undefined;
+        const anns = (element ? (csAnnotation.state as Any).getAnnotations(instance.getToolName(), element) : []) as Any[];
+        for (const a of anns ?? []) {
+          if (!a?.data || a.data.text) continue; // 文字ありの矢は文字だけ
+          const name = nameToShow(display, getRoiMaskMeta(a.annotationUID)?.label);
+          if (!name) continue;
+          a.data.text = name;
+          touched.push(a);
+        }
+      }
+    } catch {
+      /* 名前が取れなくても矢は描く */
+    }
+    try {
+      return orig.call(instance, enabledElement, svgDrawingHelper);
+    } finally {
+      for (const a of touched) a.data.text = "";
+    }
   };
 }

@@ -172,7 +172,7 @@ describe("ResourcePanel（煙テスト）", () => {
   });
 
   it("パネルのコードは、選択中の検査・電子カルテ連携・患者に関する module を import しない（静的検査）", () => {
-    for (const f of ["ResourcePanel.tsx", "useFacilityConfig.ts", "resourcePanelView.ts"]) {
+    for (const f of ["ResourcePanel.tsx", "useFacilityConfig.ts", "resourcePanelView.ts", "NoticeBanner.tsx", "noticeView.ts", "useNoticeClock.ts"]) {
       const src = readFileSync(join(__dirname, f), "utf8");
       const imports = [...src.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]);
       for (const i of imports) expect(i, `${f} imports ${i}`).not.toMatch(/emr|patient|study|Study|series|Series|album/i);

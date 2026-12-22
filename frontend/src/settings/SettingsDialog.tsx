@@ -15,11 +15,13 @@ import { PluginManagerPanel } from "./PluginManagerPanel";
 import { AiPanel } from "./AiPanel";
 import { ComputePanel } from "./ComputePanel";
 import { McpPanel } from "./McpPanel";
+import { UsagePanel } from "./UsagePanel";
 import { DbFolderPanel } from "./DbFolderPanel";
 import { GdrivePanel } from "./GdrivePanel";
 import { ImportWatchPanel } from "./ImportWatchPanel";
 import { RetentionPanel } from "./RetentionPanel";
 import { PrefetchPanel } from "./PrefetchPanel";
+import { RecipePanel } from "./RecipePanel";
 import { EmrPanel } from "./EmrPanel";
 import { FacilityPanel } from "./FacilityPanel";
 import { isDesktop } from "../desktopBridge";
@@ -170,6 +172,8 @@ export function SettingsDialog({
               <RetentionPanel />
             ) : category.id === "prefetch" ? (
               <PrefetchPanel />
+            ) : category.id === "recipe" ? (
+              <RecipePanel />
             ) : category.id === "emr" ? (
               <EmrPanel />
             ) : category.id === "facility" ? (
@@ -184,6 +188,8 @@ export function SettingsDialog({
               <ComputePanel />
             ) : category.id === "mcp" ? (
               <McpPanel />
+            ) : category.id === "usage" ? (
+              <UsagePanel />
             ) : category.id === "plugins" ? (
               <PluginManagerPanel />
             ) : category.id === "about" ? (

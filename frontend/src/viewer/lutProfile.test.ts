@@ -31,6 +31,7 @@ import {
   moveBound,
   otfPoints3D,
   paletteFromLut,
+  paintInterval,
   parseUserLut,
   previewRange,
   profileAt,
@@ -231,10 +232,14 @@ describe("区間の操作", () => {
     expect(up.x0).toBe(0);
     expect(up.x1).toBeCloseTo((100 * 200) / 300, 9);
   });
-  it("Lower を Upper より右へは動かせない（逆転しない）", () => {
-    const s = setShapeLower(trap(), 999) as TrapShape;
-    expect(s.x0).toBe(300);
-    expect(s.x0).toBeLessThanOrEqual(s.x3);
+  it("反対側の端より先の値は、形と幅を保って図形ごと動く（台形・自由点）", () => {
+    const lo = setShapeLower(trap(), 999) as TrapShape; // 0,100,100,300 → 999 から
+    expect([lo.x0, lo.x1, lo.x2, lo.x3]).toEqual([999, 1099, 1099, 1299]);
+    const up = setShapeUpper(trap(), -50) as TrapShape;
+    expect([up.x0, up.x1, up.x2, up.x3]).toEqual([-350, -250, -250, -50]);
+    const pts = { kind: "points" as const, pts: [{ x: 0, y: 0 }, { x: 10, y: 1 }, { x: 40, y: 0 }] };
+    expect((setShapeLower(pts, 100) as typeof pts).pts).toEqual([{ x: 100, y: 0 }, { x: 110, y: 1 }, { x: 140, y: 0 }]);
+    expect((setShapeUpper(pts, 0) as typeof pts).pts).toEqual([{ x: -40, y: 0 }, { x: -30, y: 1 }, { x: 0, y: 0 }]);
   });
 });
 
@@ -1164,3 +1169,49 @@ describe("MONOCHROME1: 出力の白黒を反転する（rgbPoints2D の invert�
   });
 });
 
+
+describe("paintInterval（区間の色を塗る）", () => {
+  const LO = -1000;
+  const HI = 3000;
+  const red: [number, number, number] = [255, 0, 0];
+  const white: [number, number, number] = [255, 255, 255];
+  const step = { bounds: [0, 1000], colors: [[10, 10, 10], [20, 200, 20], [30, 30, 250]] as [number, number, number][] };
+  const smooth = { ...step, smooth: true };
+  const at = (p: Parameters<typeof paintInterval>[0], x: number) => colorAt(p, x, LO, HI);
+  const outsideSame = (before: typeof step, after: Parameters<typeof paintInterval>[0], ranges: [number, number][]) => {
+    for (let x = LO; x <= HI; x += 3) {
+      if (ranges.some(([a, b]) => x >= a - 5 && x <= b + 5)) continue;
+      const [e, g] = [at(before, x), at(after, x)];
+      e.forEach((v, k) => expect(Math.abs(v - g[k]), `x=${x}`).toBeLessThanOrEqual(1));
+    }
+  };
+
+  for (const [label, base] of [["段", step], ["なめらか", smooth]] as const) {
+    it(`${label}: 中は指定の色、外は元のまま。2 区間を順に置くと両方残る`, () => {
+      const a = paintInterval(base, 100, 300, red, LO, HI)!;
+      for (const x of [100, 200, 299]) expect(at(a, x)).toEqual(red);
+      outsideSame(base, a, [[100, 300]]);
+      const b = paintInterval(a, 1500, 2500, white, LO, HI)!;
+      expect(at(b, 200)).toEqual(red);
+      expect(at(b, 2000)).toEqual(white);
+      outsideSame(base, b, [[100, 300], [1500, 2500]]);
+      // 保存して読み戻しても同じ
+      const back = parseUserLut(serializeUserLut({ id: "abcd1234", name: "x", rev: 1, axis: { mode: "absolute", unit: "HU" }, shapes: [], palette: b }))!;
+      for (let x = LO; x <= HI; x += 7) at(b, x).forEach((v, k) => expect(Math.abs(v - at(back.palette, x)[k])).toBeLessThanOrEqual(2));
+    });
+
+    it(`${label}: 範囲の端まで・全域`, () => {
+      expect(at(paintInterval(base, LO, 0, red, LO, HI)!, LO)).toEqual(red);
+      expect(at(paintInterval(base, 2000, HI, red, LO, HI)!, HI)).toEqual(red);
+      const all = paintInterval(base, LO, HI, red, LO, HI)!;
+      for (const x of [LO, 500, HI]) expect(at(all, x)).toEqual(red);
+    });
+  }
+
+  it("帯の上限を超えるときは null", () => {
+    const bounds = Array.from({ length: 63 }, (_, i) => i * 10);
+    const full = { bounds, colors: Array.from({ length: 64 }, () => red) };
+    expect(paintInterval(full, 2000, 2500, white, LO, HI)).toBeNull();
+    expect(paintInterval({ ...full, smooth: true }, 2000, 2500, white, LO, HI)).toBeNull();
+  });
+});

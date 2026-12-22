@@ -55,6 +55,8 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   measureMaskCrossSections: "read",
   orientCenterlineGraph: "read",
   loadStore: "read",
+  findStudies: "read",
+  loadSettings: "read",
   // 表示・遷移（画面の見え方を変える。保存データは変えない）
   notify: "display",
   actions: "display",
@@ -72,6 +74,8 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   mountSeriesPanel: "display",
   openCurvedMpr: "display",
   openViewer3d: "display",
+  showSurfaceValues: "display",
+  showLines: "display",
   openTransientSeries: "display",
   openVesselModel3d: "display",
   // データを書く・外へ出す・外部を動かす
@@ -83,6 +87,7 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   registerVesselModel: "write",
   saveDerivedSeries: "write",
   saveStructuredReport: "write",
+  saveEncapsulatedPdf: "write",
   saveAngioReport: "write",
   savePresentationState: "write",
   publishAnalysisResult: "write",
@@ -98,9 +103,15 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   storage: "write",
   cache: "write",
   db: "write",
+  // 外部への通信・保管庫への取り込み・設定と秘密の書き換え
+  net: "write",
+  saveSettings: "write",
+  secrets: "write",
   microscopy: "write",
   nifti: "write",
   video: "write",
+  // H80: 他のプラグインのサービスは write のものもあるので、呼べるのは write のツールだけ
+  plugins: "write",
 };
 
 /** 表に無い名前は write 扱い（既定は閉じる）。 */

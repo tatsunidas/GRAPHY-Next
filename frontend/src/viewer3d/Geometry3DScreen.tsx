@@ -65,8 +65,8 @@ export function Geometry3DScreen({ status }: { status: AppStatus | null }) {
       const view = createVtkGeometryView(hostRef.current);
       viewRef.current = view;
       const parts = view.getSceneParts();
-      // ボリュームが無いので不透明度スケールの概念も無い。クリップ基準も持たない。
-      attachSceneRenderer({ renderer: parts.renderer, render: parts.render, setVolumeOpacityScale: () => {} });
+      // ボリュームが無いので、クリップ基準を持たない。
+      attachSceneRenderer({ renderer: parts.renderer, render: parts.render });
       setClipContext(null);
       // 実機検証が「本当に描かれているか」を画素で確かめられるようにする（DOM だけでは黒画面を通す）。
       publishGeometry3dProbe(() => viewRef.current?.readPixelStats() ?? null);

@@ -183,3 +183,116 @@ test("control(write): 逆操作の履歴に入れてよいのは表示の 11 種
   await c.run("a", { kind: "undo" });
   assert.deepEqual(bad.calls.map((x) => x.cmd.id), ["removeAssistantRoi", "flipH"]);
 });
+
+test("control: 輪郭化は件数の数値だけを返し、確認には事前検査の値を渡す。取り消しは undoMaskContours を再実行する", async () => {
+  const info = { name: "SECRET NAME", slices: 3 };
+  const seen = [];
+  const calls = [];
+  const relay = async (sid, cmd, opts = {}) => {
+    calls.push(cmd);
+    if (cmd.id !== "maskToContour") return { ok: true };
+    if (!(await opts.confirm(cmd.id, info))) return { ok: false, error: "declined" };
+    return { ok: true, inverse: [{ id: "undoMaskContours", params: { token: "u1" } }], result: { created: 5, slices: 3, holes: 1, failed: 0, name: "SECRET NAME", extra: "x" } };
+  };
+  const c = createViewerControl({ relay });
+  const r = await c.run("a", act("maskToContour", { mask: "m1" }), { allowEdit: true, confirm: async (...a) => { seen.push(a); return true; } });
+  assert.deepEqual(r, { ok: true, control: { applied: "maskToContour", undoDepth: 1, created: 5, slices: 3, holes: 1, failed: 0 } });
+  assert.deepEqual(seen, [["maskToContour", { mask: "m1" }, info]]);
+  assert.deepEqual(await c.run("a", { kind: "undo" }), { ok: true, control: { undone: true, undoDepth: 0 } });
+  assert.deepEqual(calls.at(-1), { kind: "action", id: "undoMaskContours", params: { token: "u1" } });
+  for (const e of ["mask-not-found", "mask-ambiguous", "mask-empty", "roi-thick-slab"]) assert.equal(safeError(e), e);
+});
+
+test("3D の ROI の色: 真偽と keep|hide だけを返し、それ以外（名前・文字列）は写さない", async () => {
+  let answer = { ok: true, data: { enabled: true, outside: "hide", effective: false, previousEnabled: false, previousOutside: "keep", name: "SECRET", roiNames: ["x"] } };
+  const c = createViewerControl({ relay: async () => answer });
+  const d = { kind: "set3dLabelColoring", params: { enabled: true } };
+  assert.deepEqual(await c.run3d("a", d), { ok: true, control: { enabled: true, effective: false, previousEnabled: false, outside: "hide", previousOutside: "keep" } });
+  answer = { ok: true, data: { enabled: "yes", outside: "../../etc", previousOutside: "SECRET" } };
+  assert.deepEqual(await c.run3d("a", d), { ok: true, control: {} });
+  answer = { ok: false, error: "no-rois" };
+  assert.deepEqual(await c.run3d("a", d), { ok: false, error: "no-rois" });
+});
+
+test("3D のレンダリングモード: mode の語だけを返し、それ以外は写さない", async () => {
+  let answer = { ok: true, data: { mode: "surface", name: "x" } };
+  const c = createViewerControl({ relay: async () => answer });
+  assert.deepEqual(await c.run3d("a", { kind: "set3dRenderMode", params: { mode: "surface" } }), { ok: true, control: { mode: "surface" } });
+  answer = { ok: true, data: { mode: "../../etc" } };
+  assert.deepEqual(await c.run3d("a", { kind: "set3dRenderMode", params: { mode: "surface" } }), { ok: true, control: {} });
+  answer = { ok: false, error: "no-viewer" };
+  assert.deepEqual(await c.run3d("a", { kind: "set3dRenderMode", params: { mode: "surface" } }), { ok: false, error: "no-viewer" });
+});
+
+test("3D の時相: index・count・previousIndex の整数だけを返し、失敗の符号は許可リストに丸める", async () => {
+  let answer = { ok: true, data: { index: 2, count: 4, previousIndex: 0, label: "YAMADA" } };
+  const c = createViewerControl({ relay: async () => answer });
+  assert.deepEqual(await c.run3d("a", { kind: "set3dPhase", params: { index: 2 } }), { ok: true, control: { index: 2, count: 4, previousIndex: 0 } });
+  answer = { ok: true, data: { index: -1, count: 1.5, previousIndex: "0" } };
+  assert.deepEqual(await c.run3d("a", { kind: "set3dPhase", params: { index: 2 } }), { ok: true, control: {} });
+  for (const e of ["phase-blocked", "phase-unavailable", "grid-mismatch", "busy", "failed"]) {
+    answer = { ok: false, error: e };
+    assert.deepEqual(await c.run3d("a", { kind: "set3dPhase", params: { index: 1 } }), { ok: false, error: e });
+  }
+  answer = { ok: false, error: "phase-secret YAMADA" };
+  assert.deepEqual(await c.run3d("a", { kind: "set3dPhase", params: { index: 1 } }), { ok: false, error: "viewer-failed" });
+});
+
+test("3D のしきい値サーフェス: id・数値・真偽だけを返し、失敗の符号は許可リストに丸める", async () => {
+  let answer = { ok: true, data: { objectId: "mesh-3", triangles: 1234, areaMm2: 56.5, closed: false, name: "Surface 300 HU", patientName: "YAMADA^TARO" } };
+  const sent = [];
+  const c = createViewerControl({ relay: async (_sid, cmd) => (sent.push(cmd), answer) });
+  const params = { threshold: 300 };
+  assert.deepEqual(await c.run3d("a", { kind: "create3dThresholdSurface", params }), { ok: true, control: { objectId: "mesh-3", triangles: 1234, areaMm2: 56.5, closed: false } });
+  assert.deepEqual(sent, [{ kind: "create3dThresholdSurface", params }]);
+  // objectId が想定の形でなければ写さない
+  answer = { ok: true, data: { objectId: "../../etc", triangles: 1, areaMm2: 2, closed: true } };
+  assert.deepEqual(await c.run3d("a", { kind: "create3dThresholdSurface", params }), { ok: true, control: { triangles: 1, areaMm2: 2, closed: true } });
+  answer = { ok: true, data: { removed: true, name: "x" } };
+  assert.deepEqual(await c.run3d("a", { kind: "remove3dThresholdSurface", params: { objectId: "mesh-3" } }), { ok: true, control: { removed: true } });
+  for (const e of ["empty-surface", "surface-unavailable", "not-threshold-surface", "not-found", "limit", "busy", "aborted", "no-volume", "too-many-triangles"]) {
+    answer = { ok: false, error: e };
+    assert.deepEqual(await c.run3d("a", { kind: "create3dThresholdSurface", params }), { ok: false, error: e }, e);
+  }
+  answer = { ok: false, error: "Error: C:\\Users\\x\\secret" };
+  assert.deepEqual(await c.run3d("a", { kind: "create3dThresholdSurface", params }), { ok: false, error: "viewer-failed" });
+});
+
+test("3D の切り取り: 数値だけを返し、失敗の符号は許可リストに丸め、連打は止める", async () => {
+  let answer = { ok: true, data: { cuts: 1, removedVoxels: 5, removedMl: 0.01, removedNow: 5, seriesDescription: "x" } };
+  const sent = [];
+  const c = createViewerControl({ relay: async (_sid, cmd) => (sent.push(cmd), answer) });
+  assert.deepEqual(await c.run3d("a", { kind: "cut3d", params: { axis: "SI" } }), { ok: true, control: { cuts: 1, removedVoxels: 5, removedMl: 0.01, removedNow: 5 } });
+  assert.deepEqual(sent, [{ kind: "cut3d", params: { axis: "SI" } }]);
+  answer = { ok: false, error: "no-volume" };
+  assert.deepEqual(await c.run3d("a", { kind: "undo3d" }), { ok: false, error: "no-volume" });
+  answer = { ok: false, error: "TypeError: secret" };
+  assert.deepEqual(await c.run3d("a", { kind: "reset3d" }), { ok: false, error: "viewer-failed" });
+  for (let i = 0; i < RATE.max; i++) await c.run3d("b", { kind: "reset3d" });
+  assert.deepEqual(await c.run3d("b", { kind: "reset3d" }), { ok: false, error: "rate-limited" });
+});
+
+test("3D の面の品質: id・数値・真偽だけを返し、名前は写さない", async () => {
+  let answer = { ok: true, data: { objectId: "mesh-4", trianglesBefore: 100, triangles: 50, areaMm2Before: 2, areaMm2: 1.9, closed: true, volumeMm3Before: 3, volumeMm3: 2.9, name: "YAMADA_TARO.stl (50%)" } };
+  const c = createViewerControl({ relay: async () => answer });
+  const desc = { kind: "simplify3dSurface", params: { objectId: "mesh-1" } };
+  assert.deepEqual(await c.run3d("a", desc), { ok: true, control: { objectId: "mesh-4", trianglesBefore: 100, triangles: 50, areaMm2Before: 2, areaMm2: 1.9, volumeMm3Before: 3, volumeMm3: 2.9, closed: true } });
+  for (const e of ["not-mesh", "not-found", "limit", "busy", "empty-surface", "failed"]) {
+    answer = { ok: false, error: e };
+    assert.deepEqual(await c.run3d("a", desc), { ok: false, error: e }, e);
+  }
+});
+
+test("内視鏡の操作: 返すのは位置と向きの数値だけ。no-endoscopy は符号のまま返る", async () => {
+  let reply = { ok: true, data: { arcMm: 5, previousArcMm: 2, forward: [0, 1, 0], previousForward: [1, 0, "x"], name: "YAMADA" } };
+  const c = createViewerControl({ relay: async () => reply });
+  assert.deepEqual(await c.run3d("a", { kind: "setEndoView", params: { arcMm: 5 } }), { ok: true, control: { arcMm: 5, previousArcMm: 2, forward: [0, 1, 0] } });
+  reply = { ok: false, error: "no-endoscopy" };
+  assert.deepEqual(await c.run3d("a", { kind: "setEndoView", params: { arcMm: 5 } }), { ok: false, error: "no-endoscopy" });
+});
+
+
+test("safeError: main 自身の transfer-disabled と窓の失敗の語は通り、パスなどの本文は viewer-failed になる（画像の書き出し）", () => {
+  for (const e of ["transfer-disabled", "declined", "busy", "no-viewer", "no-tile", "sc-virtual", "sc-video", "sc-capture", "bad-param:format", "unknown-param:path", "timeout"]) assert.equal(safeError(e), e, e);
+  for (const e of ["/home/u/out", "C:\\Users\\x", "saved to /tmp/a.png", undefined, 5]) assert.equal(safeError(e), "viewer-failed");
+});

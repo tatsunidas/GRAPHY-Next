@@ -31,7 +31,10 @@ import {
   utilities as csToolsUtilities,
   Enums as csToolsEnums,
 } from "@cornerstonejs/tools";
-import { ensureStackSegmentation, disposeViewportSegmentation, noteSegViewport, isEditTargetOnViewport } from "./segmentation";
+import { prepareStackSegmentation, activatePaintTarget, ensurePaintTarget, reattachStackSegmentations, disposeViewportSegmentation, noteSegViewport, isEditTargetOnViewport, getSegmentVisible } from "./segmentation";
+import { paintedRowName } from "./roiRows";
+import { paintStartOf } from "./editTargetGate";
+import { installRoiDeleteKey, removeRois } from "./roiDelete";
 import { WandTool, commitWand } from "./wandTool";
 import { CrossPointTool, CROSS_POINT_TOOL_NAME } from "./crossPointTool";
 import { crossPointForTile, bindCrossPointViewport, getCrossPoint, subscribeCrossPoint, tileStatusFor, type TileStatus } from "./crossPoint";
@@ -53,12 +56,13 @@ import { getScissors, setScissorsActive, subscribeScissors, scissorsToolName, sc
 import { setViewerContext, clearViewerContext, getViewerContext, type ViewerContext } from "./viewerContext";
 import { deleteRoiMaskMeta, getRoiMaskMeta, setRoiMaskMeta, subscribeRoiMaskStore } from "./roiMaskStore";
 import { noteFocusedTile } from "./focusedTile";
-import { type PasteContext, type RoiClipboardEntry, copyRoisToClipboard, duplicateRoi as duplicateRoiEntry, hasClipboardRoi, imageGridOf, makePixelToWorld, ownsImage, pasteRoisInto, placeMoved } from "./roiClipboard";
+import { type PasteContext, type RoiClipboardEntry, copyRoisToClipboard, readRoiWorldEntry, duplicateRoi as duplicateRoiEntry, hasClipboardRoi, imageGridOf, makePixelToWorld, ownsImage, pasteRoisInto, placeMoved } from "./roiClipboard";
 import { interpolateShape, planInterpolation, type InterpKey } from "./roiInterpolate";
 import { emitRoiReveal } from "./roiReveal";
 import { reconcileGlobalAnnotations } from "./globalRoiSync";
 import { loadRoisCached, scheduleRoiSave } from "./roiSaveStore";
-import { addSavedRoiToViewport, cancelDeferredRestore, restoreRoisIntoStack } from "./roiRestore";
+import { addSavedRoiToViewport, cancelDeferredRestore, holdOpenSops, restoreRoisIntoStack } from "./roiRestore";
+import { matchScope, scopeBaseOf } from "./phaseRoi";
 import { restoreSpheresIntoStack } from "./sphereRestore";
 import { restoreMasks } from "./maskSaveStore";
 import { listSpheres3D, sphereCanvasCircle, subscribeSphere3D, type SphereCanvasCircle } from "./sphere3dStore";
@@ -85,16 +89,18 @@ import { computeScaleBar, type ScaleBar } from "./scaleBar";
 import { getOrCreateCameraSync, getOrCreateVoiSync, getOrCreatePresentationSync, getOrCreateSeriesVoiSync, broadcastSeriesProperties, captureVoiBaseline, clearVoiBaseline } from "./sync";
 import { registerReferenceSource, bumpReference, subscribeReference, computeReferenceSegments, type RefSegment } from "./referenceLines";
 import { srMeasurementPayload } from "./srPayload";
-import { registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult } from "./viewerCommands";
+import { registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerPdfDocumentRequest, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult } from "./viewerCommands";
+import { bytesToBase64, studyMismatch } from "./pdfDocument";
 import { buildCreatedRoiMeta, buildPluginMeta, computeCalipers, hasShapeCalipers, pickPluginMeta, planeHasGeometry, readRoiStats, roiPointsPx, roiVerticesLps } from "./roiRead";
 import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR, cancelContourDrawing, guardSculptor, sculptorToolConfig } from "./roiContourTools";
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
 import { parsePluginVolumeImageId } from "../plugins/pluginVolumeScheme";
-import { annotationRoiKind } from "./roiKind";
+import { annotationRoiKind, nextPointName } from "./roiKind";
+import { getRoiDefaultName } from "./roiDefaultName";
 import { convertMeasureToRoi } from "./measureToRoi";
 import { installInteriorGrab, installSelectionGestures } from "./roiInteriorGrab";
 import { installRangeSelect, RoiRangeTool, ROI_RANGE_TOOL_NAME } from "./roiRangeSelect";
-import { installArrowOnly, installLabelEdit, textAnnotationConfig } from "./textAnnotationTools";
+import { installArrowName, installArrowOnly, installLabelEdit, textAnnotationConfig } from "./textAnnotationTools";
 import { measureToolConfig } from "./roiStatsTextBox";
 import { useRoiStatsDisplay } from "./roiStatsDisplay";
 import { ensureMouseBindingsLoaded, getMouseBindings, subscribeMouseBindings } from "./mouseBindings";
@@ -139,14 +145,19 @@ import { calibrationForImageId } from "./xaCalibrationProvider";
 import { toViewerSpatialCalibration } from "./xaCalibration";
 import { dsaNativeImageId, dsaStateForImageId, readXaDsaTags } from "./dsaLoader";
 import { readXaViewGeometry } from "./xaViewGeometryProvider";
-import type { InterpolateRoisResult, MaskToContoursResult, ViewerXaGeometry } from "./viewerCommands";
-import { isAreaRoi, rasterizeRoi, readMask } from "./roiBooleanOps";
+import type { InterpolateRoisResult, MaskToContoursResult, PaintedRoiInfo, ViewerXaGeometry } from "./viewerCommands";
+import { isAreaRoi, rasterizeRoi, readMask, type RoiOperand } from "./roiBooleanOps";
+import type { MaskReplaceContextResult } from "./viewerCommands";
+import { dataSetOf } from "./overlayText";
+import { readDicomString } from "./dicomText";
 import { contoursOfMask } from "./maskToContour";
 import { isSegmentForeground } from "./maskStatsCore";
 // H40: シネの時間軸。**決定そのものは既存の単一入口に委譲する**（規則を 2 か所に持たない）。
 import { readXaCineSource } from "./xaCine";
 import { frameStartTimesMs, isUniformFrameTime, resolveXaFps } from "./xaCineTiming";
 import { worldSpacingOf, worldToImageCoords } from "./imageCoords";
+import { transferEntryToStack, type RoiWorldEntry } from "./roiTransfer";
+import type { PlaceRoiByWorldResult } from "./viewerCommands";
 import { useDateFormat } from "../i18n/dateFormat";
 import { listSegmentsForStack, readSegmentMask, type PluginSegment, type PluginSegmentMask } from "./segmentMask";
 import { cornerstoneSegmentAccess } from "./segmentAccess";
@@ -521,6 +532,7 @@ export function Viewer2D({
   refreshKey,
   pendingImages = false,
   frameStack = false,
+  keyImageMarked = false,
   orientationScheme = "biped",
   scaleBar: valueScaleBar = false,
 }: {
@@ -583,6 +595,8 @@ export function Viewer2D({
   pendingImages?: boolean;
   /** スタックが時間方向のフレーム（XA・US のシネ）か。3D Wand を弾くのに使う（z を空間とみなせない）。 */
   frameStack?: boolean;
+  /** 表示中の画像がキー画像として登録済みか。状態バーに ★ を出す（画像の上には重ねない）。 */
+  keyImageMarked?: boolean;
   /** 方位ラベルの表記（既定 biped）。四足は QUADRUPED の検査（または設定）で、文字だけを置き換える。 */
   orientationScheme?: OrientationScheme;
   /** true で画像の右に固定幅の値スケールバー（現在の W/L 窓のカラーバー）を出す。画像領域の幅を揃えるため、ON のタイルは常に同じ幅を確保する。 */
@@ -835,8 +849,9 @@ export function Viewer2D({
     }
     const out: SphereCanvasCircle[] = [];
     for (const s of listSpheres3D()) {
-      if (s.seriesUid && s.seriesUid !== ctx.seriesUid) continue;
-      const c = sphereCanvasCircle(v, s, ctx.c, ctx.t);
+      // 球の c/t は ROI の scope と同じ座標（時間連結では元シリーズの t=0）。
+      if (!matchScope(s, ctx)) continue;
+      const c = sphereCanvasCircle(v, s, ctx.c, ctx.phases ? 0 : ctx.t);
       if (c) out.push(c);
     }
     applySphereCircles(out);
@@ -1134,8 +1149,33 @@ export function Viewer2D({
     };
     // 塗り系ツールは、○（編集対象）の ROI を載せているタイルでだけ使える。別のタイルの左ボタンは上流へ渡さない。
     const onEditGate = (e: MouseEvent) => {
-      if (e.button !== 0 || !SEG_EDIT_TOOLS.has(activeToolRef.current ?? "")) return;
-      if (isEditTargetOnViewport(viewportIdRef.current)) return;
+      const tool = activeToolRef.current ?? "";
+      if (e.button !== 0 || !SEG_EDIT_TOOLS.has(tool)) return;
+      if (isEditTargetOnViewport(viewportIdRef.current)) {
+        // 塗り先は、上流が mousedown を受ける前にここで決める（ブラシと Scissors は押した瞬間に読む）。
+        const kind = tool === BrushTool.toolName ? "brush" : tool === ERASER_TOOL_ID ? "eraser"
+          : tool === SCISSORS_TOOL_ID ? "scissors" : tool === LEVELSET2D_TOOL_ID ? "levelset" : "wand";
+        const start = paintStartOf(kind, getScissors().op);
+        if (start === "self") return;
+        const ready = start === "paint"
+          ? ensurePaintTarget(viewportIdRef.current, imageIdsRef.current)
+          : activatePaintTarget(viewportIdRef.current, imageIdsRef.current);
+        // 消す相手が無いときは上流へ渡さない（Scissors は塗り先が無いと例外のあと描けなくなる）。
+        if (!ready) e.stopPropagation();
+        else if (kind === "brush" || kind === "eraser") {
+          // 上流のブラシは、押した瞬間の 1 打に「マウスを乗せた時の塗り先」を使う。いま決めた塗り先で作り直す
+          // （しないと、塗り ROI を作った回・塗り先が変わった回の 1 打が黙って捨てられる）。
+          const brush = ToolGroupManager.getToolGroup(`${viewportIdRef.current}-tg`)?.getToolInstance(tool) as
+            | { updateCursor?: (evt: unknown) => void }
+            | undefined;
+          const shown = vp();
+          const rect = shown?.getCanvas().getBoundingClientRect();
+          if (brush?.updateCursor && rect) {
+            brush.updateCursor({ detail: { element: shown?.element, currentPoints: { canvas: [e.clientX - rect.left, e.clientY - rect.top] } } });
+          }
+        }
+        return;
+      }
       e.stopPropagation();
       const now = Date.now();
       if (now - lastEditGateToastAt > 2500) {
@@ -1171,9 +1211,25 @@ export function Viewer2D({
       if (!uid || !refId || !imageIdsRef.current.includes(refId)) return;
       const ctx = getViewerContext(viewportIdRef.current);
       if (!ctx) return;
-      const src = ctx.sourceAt?.(ctx.z);
-      const sc = { studyUid: src?.studyUid ?? ctx.studyUid, seriesUid: src?.seriesUid ?? ctx.seriesUid, z: ctx.z, c: ctx.c, t: ctx.t };
+      // 空間の連結は表示中の Z の元シリーズ、時間の連結は表示中の時相の元シリーズ（t=0）に紐づける。
+      const src = ctx.phases ? undefined : ctx.sourceAt?.(ctx.z, ctx.t);
+      const sc = { ...scopeBaseOf(ctx), ...src, z: ctx.z, c: ctx.c };
+      // 作った直後の点 ROI（このハンドラの初回）だけ、名前が空なら P1, P2… を付ける（編集の完了では付けない・手で付けた名前は上書きしない）。
+      const firstCompletion = getRoiMaskMeta(uid)?.scope === undefined;
       setRoiMaskMeta(uid, { patientKey: ctx.patientKey, seriesLabel: ctx.seriesLabel, scope: sc, origin: sc });
+      if (firstCompletion && ann?.metadata?.toolName === POINT_ROI_TOOL_NAME && !getRoiMaskMeta(uid)?.label?.trim()) {
+        const mine = new Set(imageIdsRef.current);
+        const labels = (csAnnotation.state.getAllAnnotations() as Array<{ annotationUID?: string; metadata?: { toolName?: string; referencedImageId?: string } }>)
+          .filter((a) => a.annotationUID !== uid && a.metadata?.toolName === POINT_ROI_TOOL_NAME && !!a.metadata.referencedImageId && mine.has(a.metadata.referencedImageId))
+          .map((a) => getRoiMaskMeta(a.annotationUID ?? "")?.label);
+        setRoiMaskMeta(uid, { label: nextPointName(labels) });
+      }
+      // 設定の既定名: 作った直後の面・線の ROI（計測・点は対象外。点は P1, P2…）で、名前が空のときだけ付ける。既存の ROI は変えない。
+      if (firstCompletion && !getRoiMaskMeta(uid)?.label?.trim()) {
+        const dn = getRoiDefaultName();
+        const k = annotationRoiKind(ann);
+        if (dn && (k === "area" || k === "line")) setRoiMaskMeta(uid, { label: dn });
+      }
       // 描き終えた ROI を選択する（選択中の ROI は内側のドラッグで移動できる＝作る→動かすが続けて行える）。
       try {
         csAnnotation.selection.setAnnotationSelected(uid, true, false);
@@ -1407,6 +1463,12 @@ export function Viewer2D({
             await viewport.setStack(imageIdsRef.current, indexRef.current);
             if (cancelled) return;
             applyLoadedStack(viewport, () => cancelled);
+            if (!compact && !syncGroupId) {
+              reattachStackSegmentations(viewportId, imageIdsRef.current);
+              // 塗りツールを選んだままの差し替え（シリーズ内の C/T 切替など）は、新しいスタックへ準備し直す。
+              const tool = activeToolRef.current;
+              if (SEG_EDIT_TOOLS.has(tool) && !annotationBlockKind()) setActiveToolRef.current?.(tool);
+            }
             // 差し替え中に z が動いていたら追いつく（スライス送り effect は差し替え中は手を出さない）。
             if (viewport.getCurrentImageIdIndex() !== indexRef.current) {
               await viewport.setImageIdIndex(indexRef.current);
@@ -1493,6 +1555,7 @@ export function Viewer2D({
             }
             installLabelEdit(tg.getToolInstance(LabelTool.toolName));
             installArrowOnly(tg.getToolInstance(ArrowAnnotateTool.toolName));
+            installArrowName(tg.getToolInstance(ArrowAnnotateTool.toolName));
             // ImageJ インポートの polygon/freehand ROI 描画用（メニューには出さず passive で追加）。
             tg.addTool(PlanarFreehandROITool.toolName, measureToolConfig(PlanarFreehandROITool.toolName));
             tg.setToolPassive(PlanarFreehandROITool.toolName);
@@ -1514,7 +1577,13 @@ export function Viewer2D({
             for (const tn of [...MEASURE_TOOLS, ...TEXT_TOOLS, PlanarFreehandROITool.toolName]) {
               installInteriorGrab(tg.getToolInstance(tn), {
                 isMeasureToolActive: measureActive,
+                isRangeToolActive: () => tg.getActivePrimaryMouseButtonTool() === ROI_RANGE_TOOL_NAME,
                 onCrossPatientSelection: () => emitToast(t("roi.move.crossPatient")),
+                onGroupMoved: (anns) => {
+                  const owners = new Set(anns.map((a) => getRoiMaskMeta(a.annotationUID)?.patientKey || roiContextRef.current?.patientKey));
+                  for (const pk of owners) if (pk) scheduleRoiSave(pk);
+                },
+                onSkipped: (n) => emitToast(t("roi.move.skipped", { n })),
               });
             }
             // ROI ブラシ（セグメンテーション編集）。passive で追加。
@@ -1881,6 +1950,9 @@ export function Viewer2D({
     };
   }, [viewSyncEnabled, loading, compact, syncGroupId, stackKey]);
 
+  // 選択した ROI の削除（Delete / Backspace）。タイルの数に関係なくリスナは 1 本。
+  useEffect(() => (compact || syncGroupId ? undefined : installRoiDeleteKey()), [compact, syncGroupId]);
+
   // 画像表示用キーボード（スライダー単独表示のみ）: I=階調反転, Mod+Z=Undo, Mod+Shift+Z=Redo。
   useEffect(() => {
     if (compact || syncGroupId) return;
@@ -1896,18 +1968,6 @@ export function Viewer2D({
       } else if (matchesCombo("I", e)) {
         e.preventDefault();
         toggleInvert();
-      } else if (e.key === "Delete" || e.key === "Backspace") {
-        // 選択中の ROI（計測注釈）を 1 つずつ削除。ROI をクリックで選択 → Delete/Backspace。ロック中は消さない。
-        const sel = csAnnotation.selection.getAnnotationsSelected();
-        if (sel.length) {
-          e.preventDefault();
-          const { removable, kept } = partitionByLock(sel);
-          for (const uid of removable) {
-            try { csAnnotation.state.removeAnnotation(uid); } catch { /* ignore */ }
-          }
-          if (kept.length) emitToast(t("roi.keptLocked", { n: kept.length }));
-          viewportRef.current?.render();
-        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -2031,6 +2091,9 @@ export function Viewer2D({
       sliceCount: imageIdsRef.current.length,
       c: ctx.c,
       t: ctx.t,
+      cCount: ctx.cCount,
+      tCount: ctx.tCount,
+      tLabel: ctx.tLabel,
       modality: infoRef.current?.modality ?? "",
     };
   };
@@ -2311,12 +2374,37 @@ export function Viewer2D({
    * 「どのスタディに付けるか」の解決と、シリーズ UID が欠けている計測グループの補完。
    * ROI は表示中シリーズのものなので、プラグインが series/sop を省略しても本体が埋められる。
    */
+  const saveEncapsulatedPdf = async (
+    req: ViewerPdfDocumentRequest,
+    producer: { id: string; name: string; version: string },
+  ): Promise<ViewerSrResult> => {
+    const ctx = roiContextRef.current;
+    if (!ctx) return { ok: false, error: "no series context" };
+    const mismatch = studyMismatch(req.studyInstanceUid, ctx.studyUid);
+    if (mismatch) return { ok: false, error: mismatch };
+    try {
+      const res = await httpSend<{ seriesInstanceUid: string; sopInstanceUid: string }>("/api/documents/pdf", "POST", {
+        studyInstanceUid: ctx.studyUid,
+        seriesDescription: req.seriesDescription ?? "Report",
+        documentTitle: req.documentTitle ?? null,
+        pdfBase64: bytesToBase64(req.pdf),
+        producer,
+      });
+      emitDbChanged({ reason: "series-create", studyUids: [ctx.studyUid] });
+      return { ok: true, seriesInstanceUid: res.seriesInstanceUid, sopInstanceUid: res.sopInstanceUid };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  };
+
   const saveStructuredReport = async (
     req: ViewerSrRequest,
     producer: { id: string; name: string; version: string },
   ): Promise<ViewerSrResult> => {
     const ctx = roiContextRef.current;
     if (!ctx) return { ok: false, error: "no series context" };
+    const mismatch = studyMismatch(req.studyInstanceUid, ctx.studyUid);
+    if (mismatch) return { ok: false, error: mismatch };
     if ((req.groups?.length ?? 0) === 0 && (req.findings?.length ?? 0) === 0) {
       return { ok: false, error: "groups か findings のどちらかが必要です" };
     }
@@ -2741,8 +2829,8 @@ export function Viewer2D({
     if (!isLevelSet) commitLevelSet();
     activeToolRef.current = toolName; // per-tile Pan↔W/L 切替の抑止判定＋スタック再構築時の復元に使う。
     if (isBrush || isEraser || isWand || isLevelSet || isScissors) {
-      // Mask(labelmap) を現在スタックに対し保証してからブラシ/Wand/Level Sets を有効化。
-      void ensureStackSegmentation(viewportIdRef.current, imageIdsRef.current, { keepTarget: true }).then(applyBindings);
+      // 現在スタックの塗り先を準備してからブラシ/Wand/Level Sets を有効化する（ROI は描き始めるまで作らない）。
+      void prepareStackSegmentation(viewportIdRef.current, imageIdsRef.current, { keepTarget: true }).then(applyBindings);
     } else {
       applyBindings();
     }
@@ -2860,7 +2948,7 @@ export function Viewer2D({
       seriesLabel: roiContextRef.current?.seriesLabel,
       // 🔴 貼り付け先スライスの **local** scope。global(z:"all") を引き継がない。
       scope: ctx
-        ? { studyUid: ctx.studyUid, seriesUid: ctx.seriesUid, z: sliceIndex, c: ctx.c, t: ctx.t }
+        ? { ...scopeBaseOf(ctx), z: sliceIndex, c: ctx.c }
         : undefined,
       labelFor: (label: string | undefined, tool: string) => `${label || tool} ${t("roi.copySuffix")}`,
     };
@@ -3029,6 +3117,201 @@ export function Viewer2D({
     return res;
   };
 
+  const getMaskReplaceContext = (operands: ReadonlyArray<RoiOperand>): MaskReplaceContextResult => {
+    const ids = imageIdsRef.current;
+    const ctx = roiContextRef.current;
+    const here = operands.some((o) => {
+      if (o.kind === "painted") return readMask(o.maskId)?.sourceIds.some((id) => ids.includes(id)) ?? false;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const ref = (csAnnotation.state as any).getAnnotation(o.uid)?.metadata?.referencedImageId as string | undefined;
+      return !!ref && ids.includes(ref);
+    });
+    const blocked = annotationBlockKind();
+    if (blocked) return { ok: false, reason: blocked };
+    if (!here || !ctx) return { ok: false, reason: "not-here" };
+    const first = ids.find((id) => sopFromImageId(id)) ?? ids[0];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const series = (metaData.get("generalSeriesModule", first) ?? {}) as any;
+    return {
+      ok: true,
+      context: {
+        studyUid: ctx.studyUid,
+        seriesUid: ctx.seriesUid,
+        seriesDescription: (dataSetOf(first) ? readDicomString(dataSetOf(first), "0008103e") : null) ?? "",
+        modality: String(series.modality ?? dataSetOf(first)?.string?.("x00080060") ?? ""),
+        imageIds: [...ids],
+      },
+    };
+  };
+
+  const maskToContours = (maskId: string, segIndex: number | undefined, name: string, by?: { pluginId: string }): MaskToContoursResult => {
+    const ids = imageIdsRef.current;
+    const mask = readMask(maskId);
+    const here = mask
+      ? mask.sourceIds
+          .map((source, i) => ({ labelmapId: mask.labelmapIds[i], sliceIndex: ids.indexOf(source) }))
+          .filter((s) => s.sliceIndex >= 0)
+          .sort((a, b) => a.sliceIndex - b.sliceIndex)
+      : [];
+    if (!here.length) return { ok: false, reason: "not-here" };
+    const blockKind = annotationBlockKind();
+    if (blockKind) {
+      emitToast(t(`series.${blockKind}.roiBlocked`));
+      return { ok: false, reason: blockKind === "reformat" ? "reformat" : "thick-slab" };
+    }
+    const groupId = (utilities as unknown as { uuidv4: () => string }).uuidv4();
+    const label = `${name} ${t("roi.toContour.suffix")}`;
+    const created: { uid: string; sliceIndex: number; imageId: string }[] = [];
+    let holes = 0, failed = 0, slices = 0, filled = 0;
+    for (const { labelmapId, sliceIndex } of here) {
+      const vm = (cache.getImage(labelmapId) as { voxelManager?: { getScalarDataLength(): number; getAtIndex(i: number): number } } | undefined)?.voxelManager;
+      const ctx = pasteContext(sliceIndex);
+      if (!vm || !ctx) { failed++; continue; }
+      const source = imageGridOf(ctx.imageId);
+      const fg = new Uint8Array(vm.getScalarDataLength());
+      let any = false;
+      for (let i = 0; i < fg.length; i++) {
+        if (isSegmentForeground(vm.getAtIndex(i), segIndex)) { fg[i] = 1; any = true; }
+      }
+      if (!any) continue;
+      filled++;
+      if (!source.cols || !source.rows) { failed++; continue; }
+      const shape = contoursOfMask(fg, source.cols, source.rows);
+      holes += shape.holes;
+      let placed = false;
+      for (const contour of shape.contours) {
+        const r = placeMoved(
+          { tool: CONTOUR_TOOL_NAMES.freehand, pointsPx: [], polylinePx: contour, isOpenContour: false, label, source },
+          { ...ctx, labelFor: () => label },
+        );
+        if (r.uid) {
+          created.push({ uid: r.uid, sliceIndex, imageId: ctx.imageId });
+          // by があれば出自の印を付ける（`removeCreatedRoi` で、作ったものだけ取り消せる）。
+          setRoiMaskMeta(r.uid, { groupId, groupName: label, ...(by ? { custom: buildCreatedRoiMeta(by.pluginId, undefined) } : {}) });
+          placed = true;
+        } else failed++;
+      }
+      if (placed) slices++;
+    }
+    if (!filled && !failed) {
+      emitToast(t("roi.toContour.empty"));
+      return { ok: false, reason: "empty" };
+    }
+    // 見ているスライスに輪郭があれば、そこから動かさない。
+    const show = created.find((c) => c.sliceIndex === indexRef.current) ?? created[0];
+    if (show) afterPaste(created.map((c) => c.uid), show.imageId);
+    const notes: string[] = [];
+    if (holes) notes.push(t("roi.toContour.note.holes", { n: holes }));
+    if (failed) notes.push(t("roi.toContour.note.failed", { n: failed }));
+    emitToast(`${t("roi.toContour.done", { n: created.length })}${notes.length ? `（${notes.join(" / ")}）` : ""}`);
+    return { ok: true, created: created.length, slices, holes, failed, uids: created.map((c) => c.uid) };
+  };
+
+  const listPaintedRois = (): PaintedRoiInfo[] => {
+    const ids = imageIdsRef.current;
+    const kind = annotationBlockKind();
+    const blocked = kind ? (kind === "reformat" ? "reformat" : "thick-slab") : null;
+    const segments = listSegments();
+    return segments.map(({ segmentationId, segmentIndex }) => {
+      const mask = readMask(segmentationId);
+      let slices = 0;
+      mask?.sourceIds.forEach((source, i) => {
+        if (!ids.includes(source)) return;
+        const vm = (cache.getImage(mask.labelmapIds[i]) as { voxelManager?: { getScalarDataLength(): number; getAtIndex(j: number): number } } | undefined)?.voxelManager;
+        if (!vm) return;
+        const n = vm.getScalarDataLength();
+        for (let j = 0; j < n; j++) {
+          if (isSegmentForeground(vm.getAtIndex(j), segmentIndex)) { slices++; break; }
+        }
+      });
+      const single = segments.filter((s) => s.segmentationId === segmentationId).length === 1;
+      const csLabel = (csSeg.state.getSegmentation(segmentationId) as { label?: string } | undefined)?.label;
+      return {
+        maskId: segmentationId,
+        segIndex: segmentIndex,
+        name: paintedRowName(getRoiMaskMeta(segmentationId), csLabel || segmentationId, segmentIndex, single),
+        slices,
+        visible: getSegmentVisible(segmentationId, segmentIndex),
+        blocked,
+      };
+    });
+  };
+
+  /** ROI を患者座標のまま読む（別シリーズへ写す元）。 */
+  const getRoiWorldEntry = (roiUid: string): RoiWorldEntry | null =>
+    readRoiWorldEntry(roiUid, roiContextRef.current?.patientKey);
+
+  /**
+   * 別シリーズの ROI を、このシリーズの**最も近いスライス**へ患者座標で置く。写せなければ何も作らず理由を返す。
+   * 置く直前までの判断は純関数 `transferEntryToStack`。ここは宛先の幾何を読んで、置いて、後始末をするだけ。
+   */
+  /** このタイルのスタックの幾何で、患者座標の ROI をどのスライスに置くかを決める（純関数 `transferEntryToStack`）。 */
+  const transferToThisStack = (entry: RoiWorldEntry) => {
+    const ids = imageIdsRef.current;
+    const planes = ids.map((id) => metaData.get("imagePlaneModule", id) as Parameters<typeof planeHasGeometry>[0] & { frameOfReferenceUID?: string; rowCosines?: number[]; columnCosines?: number[] });
+    const ipps = planes.map((pl) => (planeHasGeometry(pl) ? ([pl!.imagePositionPatient![0], pl!.imagePositionPatient![1], pl!.imagePositionPatient![2]] as [number, number, number]) : null));
+    const firstGeo = planes.find((pl) => planeHasGeometry(pl));
+    let normal: [number, number, number] | null = null;
+    if (firstGeo) {
+      const rc = firstGeo.rowCosines as number[];
+      const cc = firstGeo.columnCosines as number[];
+      const n = [rc[1] * cc[2] - rc[2] * cc[1], rc[2] * cc[0] - rc[0] * cc[2], rc[0] * cc[1] - rc[1] * cc[0]];
+      const len = Math.hypot(n[0], n[1], n[2]);
+      if (len > 0) normal = [n[0] / len, n[1] / len, n[2] / len];
+    }
+    const forUid = planes.map((pl) => pl?.frameOfReferenceUID).find((u) => typeof u === "string" && u) ?? null;
+    return transferEntryToStack(entry, {
+      imageIds: ids,
+      ipps,
+      normal,
+      frameOfReferenceUid: forUid,
+      toPx: (imageId, w) => {
+        try {
+          return worldToImageCoords(imageId, w as unknown as Types.Point3) as [number, number];
+        } catch {
+          return null;
+        }
+      },
+    });
+  };
+
+  const placeRoiByWorld = (entry: RoiWorldEntry): PlaceRoiByWorldResult => {
+    if (annotationBlockKind()) return { ok: false, reason: "blocked" }; // 理由はつなぎ役（画面）が出す
+    if (!vp()) return { ok: false, reason: "noViewport" };
+    const r = transferToThisStack(entry);
+    if (!r.ok) return { ok: false, reason: r.reason };
+    const ctx = pasteContext(r.sliceIndex);
+    // 同一患者のタイルへ写すので、説明・custom も持ち越す。ラベルには「写し」を付ける（元と区別できるように）。
+    const res = ctx ? placeMoved(r.entry, { ...ctx, labelFor: (label, tool) => `${label || tool} ${t("roi.transfer.suffix")}` }) : null;
+    if (!res?.uid || !ctx) return { ok: false, reason: "unmappable" };
+    afterPaste([res.uid], ctx.imageId);
+    return { ok: true, uid: res.uid, sliceIndex: r.sliceIndex, sliceCount: imageIdsRef.current.length, distMm: r.distMm };
+  };
+
+  const placePointRoiAtWorld: ViewerCommands["placePointRoiAtWorld"] = (target, lps) => {
+    const here = getViewerContext(viewportIdRef.current);
+    if (!here || here.seriesUid !== target.seriesUid || here.c !== target.c || here.t !== target.t || roiContextRef.current?.patientKey !== target.patientKey) {
+      return { ok: false, reason: "series-not-open" };
+    }
+    if (annotationBlockKind()) return { ok: false, reason: "blocked" };
+    if (!vp()) return { ok: false, reason: "failed" };
+    const r = transferToThisStack({ tool: POINT_ROI_TOOL_NAME, pointsWorld: [lps], polylineWorld: [], frameOfReferenceUid: target.forUid, hasGeometry: true, isLocked: false });
+    if (!r.ok) return { ok: false, reason: r.reason === "outOfRange" || r.reason === "forMismatch" ? r.reason : "failed" };
+    const ctx = pasteContext(r.sliceIndex);
+    if (!ctx) return { ok: false, reason: "failed" };
+    // 名前は 2D で打った点と同じ数え方（このスタックの点の続き番号）。
+    const mine = new Set(imageIdsRef.current);
+    const label = nextPointName(
+      (csAnnotation.state.getAllAnnotations() as Array<{ annotationUID?: string; metadata?: { toolName?: string; referencedImageId?: string } }>)
+        .filter((a) => a.metadata?.toolName === POINT_ROI_TOOL_NAME && !!a.metadata.referencedImageId && mine.has(a.metadata.referencedImageId))
+        .map((a) => getRoiMaskMeta(a.annotationUID ?? "")?.label),
+    );
+    const res = placeMoved(r.entry, { ...ctx, labelFor: () => label }, [lps]);
+    if (!res.uid) return { ok: false, reason: "failed" };
+    afterPaste([res.uid], ctx.imageId);
+    return { ok: true, uid: res.uid, label };
+  };
+
   /** ROI をその場で複製する（クリップボードの中身を壊さない）。 */
   const duplicateRoi = (roiUid: string): string | null => {
     if (roiEditBlocked()) return null;
@@ -3193,17 +3476,22 @@ export function Viewer2D({
   const clearAnnotations = (scope: "roi" | "measure") => {
     const v = vp();
     try {
+      // このタイルのシリーズのものだけ（そのシリーズの全スライス）。
+      const stack = new Set(imageIdsRef.current);
+      const series = new Set(imageIdsRef.current.map((id) => seriesUidOf(id)).filter(Boolean));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const uids = (csAnnotation.state.getAllAnnotations() as any[])
+        .filter((a) => {
+          const ref = a?.metadata?.referencedImageId as string | undefined;
+          return !!ref && (stack.has(ref) || series.has(seriesUidOf(ref)));
+        })
         // テキスト注釈は ROI の全消去にも計測の全消去にも巻き込まない。
         .filter((a) => annotationRoiKind(a) !== "text")
         .filter((a) => (annotationRoiKind(a) === "measure") === (scope === "measure"))
         .map((a) => a?.annotationUID as string | undefined)
         .filter((u): u is string => !!u);
       const { removable, kept } = partitionByLock(uids);
-      for (const uid of removable) {
-        try { csAnnotation.state.removeAnnotation(uid); } catch { /* ignore */ }
-      }
+      removeRois(removable, roiContextRef.current?.patientKey);
       if (kept.length) emitToast(t("roi.keptLocked", { n: kept.length }));
       if (v) v.render();
     } catch {
@@ -3216,68 +3504,6 @@ export function Viewer2D({
   };
 
   /** 計測を ROI に変える。失敗は理由つきでトーストに出し、null を返す。 */
-  const maskToContours = (maskId: string, segIndex: number | undefined, name: string): MaskToContoursResult => {
-    const ids = imageIdsRef.current;
-    const mask = readMask(maskId);
-    const here = mask
-      ? mask.sourceIds
-          .map((source, i) => ({ labelmapId: mask.labelmapIds[i], sliceIndex: ids.indexOf(source) }))
-          .filter((s) => s.sliceIndex >= 0)
-          .sort((a, b) => a.sliceIndex - b.sliceIndex)
-      : [];
-    if (!here.length) return { ok: false, reason: "not-here" };
-    const blockKind = annotationBlockKind();
-    if (blockKind) {
-      emitToast(t(`series.${blockKind}.roiBlocked`));
-      return { ok: false, reason: blockKind === "reformat" ? "reformat" : "thick-slab" };
-    }
-    const groupId = (utilities as unknown as { uuidv4: () => string }).uuidv4();
-    const label = `${name} ${t("roi.toContour.suffix")}`;
-    const created: { uid: string; sliceIndex: number; imageId: string }[] = [];
-    let holes = 0, failed = 0, slices = 0, filled = 0;
-    for (const { labelmapId, sliceIndex } of here) {
-      const vm = (cache.getImage(labelmapId) as { voxelManager?: { getScalarDataLength(): number; getAtIndex(i: number): number } } | undefined)?.voxelManager;
-      const ctx = pasteContext(sliceIndex);
-      if (!vm || !ctx) { failed++; continue; }
-      const source = imageGridOf(ctx.imageId);
-      const fg = new Uint8Array(vm.getScalarDataLength());
-      let any = false;
-      for (let i = 0; i < fg.length; i++) {
-        if (isSegmentForeground(vm.getAtIndex(i), segIndex)) { fg[i] = 1; any = true; }
-      }
-      if (!any) continue;
-      filled++;
-      if (!source.cols || !source.rows) { failed++; continue; }
-      const shape = contoursOfMask(fg, source.cols, source.rows);
-      holes += shape.holes;
-      let placed = false;
-      for (const contour of shape.contours) {
-        const r = placeMoved(
-          { tool: CONTOUR_TOOL_NAMES.freehand, pointsPx: [], polylinePx: contour, isOpenContour: false, label, source },
-          { ...ctx, labelFor: () => label },
-        );
-        if (r.uid) {
-          created.push({ uid: r.uid, sliceIndex, imageId: ctx.imageId });
-          setRoiMaskMeta(r.uid, { groupId, groupName: label });
-          placed = true;
-        } else failed++;
-      }
-      if (placed) slices++;
-    }
-    if (!filled && !failed) {
-      emitToast(t("roi.toContour.empty"));
-      return { ok: false, reason: "empty" };
-    }
-    // 見ているスライスに輪郭があれば、そこから動かさない。
-    const show = created.find((c) => c.sliceIndex === indexRef.current) ?? created[0];
-    if (show) afterPaste(created.map((c) => c.uid), show.imageId);
-    const notes: string[] = [];
-    if (holes) notes.push(t("roi.toContour.note.holes", { n: holes }));
-    if (failed) notes.push(t("roi.toContour.note.failed", { n: failed }));
-    emitToast(`${t("roi.toContour.done", { n: created.length })}${notes.length ? `（${notes.join(" / ")}）` : ""}`);
-    return { ok: true, created: created.length, slices, holes, failed };
-  };
-
   const convertMeasureToRoiCmd = (measureUid: string): string | null => {
     if (roiEditBlocked()) return null;
     const v = vp();
@@ -3313,11 +3539,11 @@ export function Viewer2D({
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
     getStackImageIds: () => [...imageIdsRef.current],
-    validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveAngioReport, savePresentationState,
+    validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveEncapsulatedPdf, saveAngioReport, savePresentationState,
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, interpolateRois, maskToContours, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, placePointRoiAtWorld, interpolateRois, maskToContours, listPaintedRois, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   });
   commandsRef.current = {
@@ -3327,11 +3553,11 @@ export function Viewer2D({
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
     // 重畳・派生シリーズ保存・貸したビューポートが**同じ並び**を見るための入口（H31）。
     getStackImageIds: () => [...imageIdsRef.current],
-    validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveAngioReport, savePresentationState,
+    validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveEncapsulatedPdf, saveAngioReport, savePresentationState,
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
-    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, interpolateRois, maskToContours, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
+    copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, placePointRoiAtWorld, interpolateRois, maskToContours, listPaintedRois, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   };
   useEffect(() => {
@@ -3367,6 +3593,7 @@ export function Viewer2D({
       validateDerivedSeries: (r) => commandsRef.current.validateDerivedSeries(r),
       saveDerivedSeries: (r, p) => commandsRef.current.saveDerivedSeries(r, p),
       saveStructuredReport: (r, p) => commandsRef.current.saveStructuredReport(r, p),
+      saveEncapsulatedPdf: (r, p) => commandsRef.current.saveEncapsulatedPdf(r, p),
       saveAngioReport: (r, p) => commandsRef.current.saveAngioReport(r, p),
       savePresentationState: (r, p) => commandsRef.current.savePresentationState(r, p),
       publishAnalysisResult: (r, p) => commandsRef.current.publishAnalysisResult(r, p),
@@ -3386,8 +3613,13 @@ export function Viewer2D({
       ownsRoi: (u) => commandsRef.current.ownsRoi(u),
       pasteRoi: () => commandsRef.current.pasteRoi(),
       duplicateRoi: (u) => commandsRef.current.duplicateRoi(u),
+      getRoiWorldEntry: (u) => commandsRef.current.getRoiWorldEntry(u),
+      placeRoiByWorld: (e) => commandsRef.current.placeRoiByWorld(e),
+      placePointRoiAtWorld: (c, p) => commandsRef.current.placePointRoiAtWorld(c, p),
       interpolateRois: (u) => commandsRef.current.interpolateRois(u),
-      maskToContours: (m, s, n) => commandsRef.current.maskToContours(m, s, n),
+      maskToContours: (m, s, n, by) => commandsRef.current.maskToContours(m, s, n, by),
+      listPaintedRois: () => commandsRef.current.listPaintedRois(),
+      getMaskReplaceContext: (o) => commandsRef.current.getMaskReplaceContext(o),
       createRoi: (r, b) => commandsRef.current.createRoi(r, b),
       removeCreatedRoi: (u, p) => commandsRef.current.removeCreatedRoi(u, p),
       removeLabelVolume: (s, p) => commandsRef.current.removeLabelVolume(s, p),
@@ -3411,7 +3643,7 @@ export function Viewer2D({
     const ctx = roiContextRef.current;
     if (!ctx) return;
     reconcileGlobalAnnotations(
-      { viewportId: viewportIdRef.current, seriesUid: ctx.seriesUid, c: ctx.c, t: ctx.t },
+      { viewportId: viewportIdRef.current, seriesUid: ctx.seriesUid, c: ctx.c, t: ctx.t, phases: ctx.phases },
       imageIdsRef.current,
       indexRef.current,
     );
@@ -3422,6 +3654,15 @@ export function Viewer2D({
     if (compact || syncGroupId || !roiContext) return;
     return subscribeRoiMaskStore(reconcileGlobalRois);
   }, [reconcileGlobalRois, compact, syncGroupId, roiContext]);
+
+  // 時間連結の時相を変えたら、描きかけは取り消す（描き始めた時相に付き、画面から消えたように見えるため）。
+  const phaseIndex = roiContext?.phases?.current;
+  useEffect(() => {
+    if (compact || syncGroupId || phaseIndex === undefined) return;
+    const element = elementRef.current;
+    const viewportId = viewportIdRef.current;
+    if (element) cancelContourDrawing(ToolGroupManager.getToolGroup(`${viewportId}-tg`), viewportId, element);
+  }, [phaseIndex, compact, syncGroupId]);
 
   // スライス送り/スタック切替（C/T）・マウント時に global ROI の追従を反映。
   useEffect(() => {
@@ -3438,6 +3679,7 @@ export function Viewer2D({
     if (!patientKey || !imageIds.length) return;
     let cancelled = false;
     const restoreOwner = {};
+    let releaseSops: (() => void) | undefined;
     void loadRoisCached(patientKey).then((parsed) => {
       if (cancelled) return;
       const v = vp();
@@ -3460,9 +3702,26 @@ export function Viewer2D({
         owner: restoreOwner,
         onRestored: afterRestore,
       });
-      if (n > 0) afterRestore();
+      let others = 0;
+      // 時間連結は、全時相の ROI を戻す（全時相の ROI は別の時相のシリーズに保存されている）。
+      const phases = roiContextRef.current?.phases;
+      if (phases) {
+        const c = roiContextRef.current?.c ?? 0;
+        const all: string[] = [];
+        phases.seriesUids.forEach((_, ti) => {
+          const ids = phases.stack(c, ti);
+          all.push(...ids);
+          if (ti === phases.current) return;
+          restoreSpheresIntoStack(parsed.spheres, ids, patientKey, seriesLabel);
+          others += restoreRoisIntoStack(parsed.rois, ids, v, patientKey, seriesLabel);
+        });
+        // 戻した範囲は「開いている」扱いにする（しないと、消した ROI が保存で復活する）。
+        releaseSops = holdOpenSops(all);
+      }
+      if (n + others > 0) afterRestore();
     });
     return () => {
+      releaseSops?.();
       cancelled = true;
       cancelDeferredRestore(restoreOwner);
     };
@@ -3738,7 +3997,9 @@ export function Viewer2D({
             value={
               voi
                 ? suvScale
-                  ? `${(voi.wc * suvScale).toFixed(2)}/${(voi.ww * suvScale).toFixed(2)}`
+                  ? voi.ww * suvScale >= 1
+                    ? `${(voi.wc * suvScale).toFixed(2)}/${(voi.ww * suvScale).toFixed(2)}`
+                    : `${fmtValue(voi.wc * suvScale)}/${fmtValue(voi.ww * suvScale)}` // %ID/cc など小さい値を 0.00 に潰さない
                   : voi.ww >= 10
                     ? `${Math.round(voi.wc)}/${Math.round(voi.ww)}`
                     : `${fmtValue(voi.wc)}/${fmtValue(voi.ww)}` // ADC など値域の小さい画像を 0/0 に潰さない
@@ -3773,6 +4034,9 @@ export function Viewer2D({
           )}
           <StatusItem testId="status-xy" label={t("viewer.status.xy")} value={cursorXY} minWidth="12ch" />
           </div>
+          {keyImageMarked && (
+            <span data-testid="keyimage-badge" title={t("keyImage.badge")} style={keyImageBadge}>★</span>
+          )}
           {/* 必須情報ラベル横の Info ボタン（右の情報パネルの On/Off）。常に右端に固定。 */}
           <button
             onClick={() => setShowInfo((v) => !v)}
@@ -3900,6 +4164,8 @@ function dicomStyles(fontSize: number): Record<"tl" | "tr" | "bl" | "br" | "blSt
     blStacked: { ...base, position: "static", maxWidth: "100%", alignItems: "flex-start", textAlign: "left" },
   };
 }
+
+const keyImageBadge: React.CSSProperties = { color: "#ff6900", fontSize: 16, lineHeight: 1, marginRight: 6, flexShrink: 0 };
 
 /** 状態バーがこの幅（px）未満なら詰めて表示する（文字 11px・間隔 8px・Info を「i」）。 */
 const STATUS_BAR_COMPACT_BELOW_PX = 460;

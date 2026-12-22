@@ -19,6 +19,8 @@ import { annotationRoiKind, isRoiKind, type RoiKind } from "./roiKind";
 export interface ShownSeries {
   patientKey: string;
   seriesUid: string;
+  /** 時間連結の時相なら、その番号。 */
+  phase?: { index: number; total: number };
 }
 
 export interface RoiRowEnv {
@@ -125,6 +127,25 @@ export function paintedRowName(
   // segment が 1 つだけなら ✎ 属性編集で書き換わる `label` を正とする（segmentLabels は取り込み時の名前で古くなり得る）。
   if (single) return meta?.label || named || fallbackLabel;
   return named || `${meta?.label || fallbackLabel} #${segIndex}`;
+}
+
+/**
+ * 一覧の見出しに使うシリーズを (患者, シリーズ) で一意にする（最初に出たものを残す）。
+ * 同じシリーズが複数のタイル（単体と連結など）にあると、見出しと ROI が重複して出るため。
+ */
+export function uniqueSeries<T extends { patientKey: string; seriesUid: string }>(list: readonly T[]): T[] {
+  const seen = new Set<string>();
+  return list.filter((x) => {
+    const key = `${x.patientKey}\u0001${x.seriesUid}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** そのシリーズが画面の時間連結の時相なら、その番号。単体のタイルと両方にあるときも、連結の方を返す。 */
+export function phaseOfSeries(list: ReadonlyArray<ShownSeries>, seriesUid: string | undefined): ShownSeries["phase"] {
+  return list.find((x) => x.seriesUid === seriesUid && x.phase)?.phase;
 }
 
 /**

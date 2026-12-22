@@ -39,7 +39,7 @@ async function svgShapes(v: Page, tile: number): Promise<number> {
     var s=h.querySelectorAll("svg");var n=0;for(var i=0;i<s.length;i++)n+=s[i].querySelectorAll("circle,path,line,polyline,ellipse").length;return n;})()`)) as number;
 }
 async function paintedRows(v: Page): Promise<Array<{ key: string; active: boolean }>> {
-  return (await v.evaluate(`[].slice.call(document.querySelectorAll('[data-testid="roi-row"][data-kind="painted"]')).map(function(e){var r=e.querySelector('input[type="radio"]');return {key:e.getAttribute("data-roi-key"),active:!!(r&&r.checked)};})`)) as Array<{ key: string; active: boolean }>;
+  return (await v.evaluate(`[].slice.call(document.querySelectorAll('[data-testid="roi-row"][data-kind="painted"]')).map(function(e){var r=e.querySelector('[data-testid="roi-active-brush"]');return {key:e.getAttribute("data-roi-key"),active:!!r&&r.getAttribute("data-active")==="1"};})`)) as Array<{ key: string; active: boolean }>;
 }
 
 async function main(): Promise<void> {
@@ -77,14 +77,12 @@ async function main(): Promise<void> {
     await v.getByRole("button", { name: /ROI マネージャ|ROI manager/i }).first().click();
     await v.waitForTimeout(800);
     check((await v.getByTestId("roi-new-painted").count()) === 0, "ROI マネージャに［＋新規 ROI（塗り）］が無い");
-    check((await v.getByTestId("tool-new-painted").count()) === 0, "ブラシを選ぶ前は、ツールバーに［＋新規 ROI］が出ない（負例）");
 
     await v.getByTestId("viewer2d-menu-roiTools").click();
     await v.getByRole("button", { name: /ROI ブラシ|ROI Brush/ }).first().click();
     await v.waitForTimeout(1500);
-    check((await v.getByTestId("tool-new-painted").count()) === 1, "ブラシを選ぶと、ツールバーに［＋新規 ROI］が出る");
-    // ブラシは全タイルに適用されるので、塗り ROI は表示中のタイルごとに 1 つ自動作成される（ボタン無しで作れる）
-    check((await paintedRows(v)).length === 2, "ブラシを選んだだけで、タイルごとに塗り ROI が自動作成される（2 タイル＝2 つ）", await paintedRows(v));
+    check((await v.getByTestId("tool-new-painted").count()) === 0, "ブラシを選んでも、ツールバーに［＋新規 ROI］は無い");
+    check((await paintedRows(v)).length === 0, "ブラシを選んだだけでは塗り ROI はできない", await paintedRows(v));
 
     // ── ブラシの円: タイル 0 で動かすと出て、タイル 1 へ移すと消える ──
     // 実マウスで動かす（ブラウザが本物の mouseleave を出す）。タイル i の画像上の点（割合）へ
@@ -110,29 +108,21 @@ async function main(): Promise<void> {
     const out = await svgShapes(v, 0);
     check(out < back, "タイルの外（左のパネル）へ出ても、ブラシの円が消える", { back, out });
 
-    // ── 2 つ目の塗り ROI（タイル 0 を触ってから［＋新規 ROI］＝直近に触ったタイルに作られる）──
+    // ── 1 つ目は最初に描いたとき、2 つ目は筆を切ってから描いたときにできる ──
     await stroke(v, 0, 0.3, 0.3);
-    const before = (await paintedRows(v)).map((x) => x.key);
-    await v.getByTestId("tool-new-painted").click();
-    await v.waitForTimeout(1200);
     let rows = await paintedRows(v);
-    const added = rows.filter((x) => !before.includes(x.key));
-    const toast = (await v.locator('[data-testid="viewer2d-toast"]').textContent().catch(() => "")) ?? "";
-    check(rows.length === 3 && added.length === 1, "［＋新規 ROI］で塗り ROI が 1 つ増える（2→3）", rows);
-    check(added.length === 1 && added[0].active && rows.filter((x) => x.active).length === 1, "新しい ROI が編集対象（○）になる", rows);
-    check(added.length === 1 && !!added[0]?.key.includes("graphy-vp-0-"), "新しい ROI は直近に触ったタイル（タイル 0）に作られる", added);
-    check(/ROI/.test(toast), "作成のトーストが出る", toast);
+    check(rows.length === 1 && rows[0].active, "最初に描くと塗り ROI が 1 つでき、編集対象になる", rows);
+    await v.locator('[data-testid="roi-row"][data-kind="painted"] [data-testid="roi-active-brush"]').first().click();
+    await v.waitForTimeout(500);
+    check((await paintedRows(v)).every((x) => !x.active), "点いている筆を押すと、編集対象が無くなる", await paintedRows(v));
     await stroke(v, 0, 0.3, 0.6);
-    check((await paintedRows(v)).length === 3, "新しい ROI に塗っても ROI は増えない", await paintedRows(v));
-    // ブラシを選び直しても増えない
-    await v.getByTestId("viewer2d-menu-roiTools").click();
-    await v.getByRole("button", { name: /ROI ブラシ|ROI Brush/ }).first().click();
-    await v.waitForTimeout(1000);
-    check((await paintedRows(v)).length === 3, "ブラシを選び直しても ROI は増えない", await paintedRows(v));
-    // 消しゴム・Pan では［＋新規 ROI］が出ない
+    rows = await paintedRows(v);
+    check(rows.length === 2 && rows.filter((x) => x.active).length === 1, "切ってから描くと 2 つ目ができ、それが編集対象になる", rows);
+    check(!!rows.find((x) => x.active)?.key.includes("graphy-vp-0-"), "新しい ROI は描いたタイル（タイル 0）にできる", rows);
+    await stroke(v, 0, 0.3, 0.7);
+    check((await paintedRows(v)).length === 2, "続けて描いても ROI は増えない", await paintedRows(v));
     await v.getByTestId("toolbar-tool-pan").click();
     await v.waitForTimeout(500);
-    check((await v.getByTestId("tool-new-painted").count()) === 0, "Pan を選ぶと［＋新規 ROI］は消える（負例）");
     await v.screenshot({ path: path.join(OUT_DIR, "03-end.png") }).then((b) => sizes.add(`${b.readUInt32BE(16)}x${b.readUInt32BE(20)}`));
     check(sizes.size === 1, "スクリーンショットの大きさがそろっている", [...sizes]);
   } finally {

@@ -241,13 +241,61 @@ test("bridge: ビューア系 — 2D 窓から読み、backend は呼ばない�
     const m = await call(port, token, "get_measurements", {});
     assert.equal(m.json.result.rois[0].lengthMm, 12.5);
     assert.equal(m.text.includes("YAMADA"), false);
-    assert.deepEqual(seen, [{ kind: "getState", client: "claude-test", includePhi: false, allowViewerEdit: false }, { kind: "getMeasurements", client: "claude-test", includePhi: false, allowViewerEdit: false }]);
+    assert.deepEqual(seen, [{ kind: "getState", client: "claude-test", includePhi: false, allowViewerEdit: false, allowDbTransfer: false }, { kind: "getMeasurements", client: "claude-test", includePhi: false, allowViewerEdit: false, allowDbTransfer: false }]);
     assert.equal(calls.length, 0); // backend には一度も行かない
     assert.ok(audits.some((a) => a.tool === "get_viewer_state" && a.outcome === "ok"));
   });
   // 患者情報オンではラベルも残る（検査が空振りでない証拠）
   await withBridge({ viewerImpl, prefs: { enabled: true, includePhi: true, allowAnalysis: false } }, async ({ port, token }) => {
     assert.ok((await call(port, token, "get_viewer_state", {})).text.includes("YAMADA head"));
+  });
+});
+
+test("bridge: export_view_image — allowDbTransfer が ctx に渡り、結果は固定の項目だけ（パス・場所は落ちる）。許可オフ・窓の失敗は符号だけ", async () => {
+  const seen = [];
+  const viewerImpl = async (kind, ctx, desc) => {
+    seen.push({ kind, ctx, desc });
+    return { ok: true, data: { saved: true, format: "png", content: "pixels", range: "current", count: 1, width: 64, height: 32, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: false, dicomDisplay: null, path: "/home/u/secret", location: "/home/u" } };
+  };
+  const base = { enabled: true, includePhi: false, allowAnalysis: false };
+  await withBridge({ viewerImpl, prefs: { ...base, allowDbTransfer: true } }, async ({ port, token, audits }) => {
+    const r = await call(port, token, "export_view_image", { content: "pixels", format: "png" });
+    assert.equal(r.json.ok, true);
+    assert.deepEqual(r.json.result, { saved: true, format: "png", content: "pixels", range: "current", count: 1, width: 64, height: 32, containsPatientText: false, pixelSpacingWritten: false, containsPatientHeader: false, dicomDisplay: null });
+    assert.equal(r.text.includes("/home"), false);
+    assert.equal(seen[0].kind, "exportImage");
+    assert.equal(seen[0].ctx.allowDbTransfer, true);
+    assert.deepEqual(seen[0].desc.params, { content: "pixels", format: "png" });
+    assert.ok(audits.some((a) => a.tool === "export_view_image" && a.outcome === "ok"));
+    assert.equal(JSON.stringify(audits).includes("secret"), false);
+  });
+  // 許可オフ: 一覧に出ず、呼ぶと transfer-disabled（窓には行かない）
+  seen.length = 0;
+  await withBridge({ viewerImpl, prefs: { ...base, allowViewerEdit: true, allowViewerControl: true } }, async ({ port, token }) => {
+    assert.equal((await request(port, { headers: auth(token) })).json.tools.some((t) => t.name === "export_view_image"), false);
+    const r = await call(port, token, "export_view_image", {});
+    assert.equal(r.json.ok, false);
+    assert.equal(r.json.error, "transfer-disabled");
+    assert.equal(seen.length, 0);
+  });
+  // 窓の失敗: declined・busy は通り、本文は通らない
+  for (const [err, want] of [["declined", "declined"], ["busy", "busy"], ["sc-virtual", "sc-virtual"], ["C:\\Users\\x", "viewer-failed"]]) {
+    await withBridge({ viewerImpl: async () => ({ ok: false, error: err }), prefs: { ...base, allowDbTransfer: true } }, async ({ port, token }) => {
+      const r = await call(port, token, "export_view_image", {});
+      assert.equal(r.json.ok, false);
+      assert.equal(r.json.error, want);
+    });
+  }
+});
+
+test("bridge: 3D の読み取り（状態・内視鏡）は、窓の data をそのまま結果にする", async () => {
+  const viewerImpl = async (kind) => ({ ok: true, data: { kind, active: true, arcMm: 12.5 } });
+  await withBridge({ viewerImpl }, async ({ port, token }) => {
+    for (const [tool, kind] of [["get_3d_state", "get3dState"], ["get_endoscopy_state", "getEndoState"]]) {
+      const r = await call(port, token, tool, {});
+      assert.equal(r.json.ok, true, tool);
+      assert.equal(r.json.result.kind, kind, tool);
+    }
   });
 });
 
@@ -514,4 +562,27 @@ test("bridge: 画像の負例 — 上限（8 MiB）超は result-too-large、形
     assert.equal(odd.json.error, "viewer-failed");
     assert.equal(odd.text.includes("YAMADA"), false);
   });
+});
+
+test("bridge: C-ECHO の宛先の AE 名は監査にだけ残り、クライアントへは返さない", async () => {
+  const audits = [];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "graphy-mcp-dicom-"));
+  const destination = `ae_${"1".repeat(16)}`;
+  const bridge = createMcpBridge({
+    prefs: { get: () => ({ enabled: true, includePhi: false, allowPacsQuery: true }) },
+    audit: { append: (r) => audits.push(r) },
+    backend: async () => ({ status: 500, json: null }),
+    confirmClient: async () => true,
+    discoveryFile: path.join(dir, "mcp-endpoint.json"),
+    mainOps: async () => ({ ok: true, data: { destination, result: "success" }, auditDestination: "PACS1" }),
+  });
+  const port = await bridge.start();
+  try {
+    const token = JSON.parse(fs.readFileSync(path.join(dir, "mcp-endpoint.json"), "utf8")).token;
+    const r = await call(port, token, "echo_dicom_destination", { destination });
+    assert.deepEqual(r.json, { ok: true, result: { destination, result: "success" } });
+    assert.equal(audits.at(-1).destination, "PACS1");
+  } finally {
+    await bridge.stop();
+  }
 });

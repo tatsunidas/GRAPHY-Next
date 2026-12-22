@@ -31,7 +31,7 @@ class DerivedSeriesWindowTest {
 
     private static DerivedSeriesRequest req(DerivedSeriesRequest.Producer producer, Double wc, Double ww) {
         return new DerivedSeriesRequest("1.2.3", "1.2.4", "Dose map", null, 2, 2,
-                new double[] {1.0, 1.0}, 1.0, 1.0, null, null, null, null, null, null, null, null, wc, ww, producer, null,
+                new double[] {1.0, 1.0}, 1.0, 1.0, null, null, null, null, null, null, null, null, wc, ww, null, producer, null,
                 List.of(new DerivedSeriesRequest.Frame(1, null, "")));
     }
 

@@ -59,6 +59,7 @@ export function StudyList({
   mode,
   onSelectStudy,
   onSelectSeries,
+  onCheckedSeriesChange,
   previewHost,
   layout,
   onLayoutChange,
@@ -79,6 +80,8 @@ export function StudyList({
   mode: ViewerMode;
   onSelectStudy?: (s: Study | null) => void;
   onSelectSeries?: (s: Series | null) => void;
+  /** 行頭チェックで選んだシリーズ（選択中のスタディの中。2 本以上なら 3D を時相として開く入口に使う）。 */
+  onCheckedSeriesChange?: (series: Series[]) => void;
   /**
    * シリーズプレビューの描画先（メイン画面下部のドック）。undefined なら一覧の末尾に置く（従来どおり）。
    * null はドックが閉じている状態で、プレビューは描かない（読み込まない）。
@@ -351,6 +354,7 @@ export function StudyList({
                         study={s}
                         mode={mode}
                         onSelectSeries={onSelectSeries}
+                        onCheckedSeriesChange={onCheckedSeriesChange}
                         previewHost={previewHost}
                         tree
                       />
@@ -398,6 +402,7 @@ export function StudyList({
           study={selectedStudy}
           mode={mode}
           onSelectSeries={onSelectSeries}
+          onCheckedSeriesChange={onCheckedSeriesChange}
           previewHost={previewHost}
           seriesHost={seriesHost}
         />
@@ -430,6 +435,7 @@ function SeriesNavigator({
   study,
   mode,
   onSelectSeries,
+  onCheckedSeriesChange,
   previewHost,
   seriesHost,
   tree = false,
@@ -439,6 +445,8 @@ function SeriesNavigator({
   tree?: boolean;
   mode: ViewerMode;
   onSelectSeries?: (s: Series | null) => void;
+  /** 行頭チェックで選んだシリーズ（選択中のスタディの中。2 本以上なら 3D を時相として開く入口に使う）。 */
+  onCheckedSeriesChange?: (series: Series[]) => void;
   /** シリーズ一覧の描画先。要素のとき（上下 2 ペイン）は、検査を選んだら最初の画像シリーズを自動で選ぶ。 */
   seriesHost?: HTMLElement | null;
   /**
@@ -450,6 +458,17 @@ function SeriesNavigator({
   const { t } = useI18n();
   const { series, error } = useSeries(study.studyInstanceUid);
   const [selectedSeries, setSelectedSeries] = useState<Series | null>(null);
+  // 行頭チェック（親へは一覧の順で渡す）。行の選択（クリック）とは独立。
+  const [checkedUids, setCheckedUids] = useState<Set<string>>(() => new Set());
+  const toggleCheckedSeries = (uid: string) => setCheckedUids((prev) => {
+    const next = new Set(prev);
+    if (next.has(uid)) next.delete(uid); else next.add(uid);
+    return next;
+  });
+  useEffect(() => {
+    onCheckedSeriesChange?.((series ?? []).filter((se) => checkedUids.has(se.seriesInstanceUid)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checkedUids, series]);
   const seColumns = seriesColumns(useListColumns());
   const { cells: seCells } = useSeriesColumnCells(study.studyInstanceUid, seColumns);
 
@@ -463,6 +482,7 @@ function SeriesNavigator({
   // スタディが変わったらシリーズ選択を捨てる（取得自体は useSeries が行う）。
   useEffect(() => {
     setSelectedSeries(null);
+    setCheckedUids(new Set());
   }, [study.studyInstanceUid]);
 
   // 上下 2 ペインのときは、検査を選んだら最初の画像シリーズを開く（スクロールもクリックも要らない）。
@@ -496,6 +516,14 @@ function SeriesNavigator({
         <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
           <thead>
             <tr style={{ textAlign: "left", borderBottom: "1px solid #dde3ea" }}>
+              <Th>
+                <input
+                  type="checkbox" data-testid="series-check-all"
+                  title={t("series.check.all")}
+                  checked={series.length > 0 && series.every((se) => checkedUids.has(se.seriesInstanceUid))}
+                  onChange={(e) => setCheckedUids(e.target.checked ? new Set(series.map((se) => se.seriesInstanceUid)) : new Set())}
+                />
+              </Th>
               <Th>{t("field.number")}</Th>
               <Th>{t("field.modality")}</Th>
               <Th>{t("field.description")}</Th>
@@ -519,6 +547,15 @@ function SeriesNavigator({
                     background: selected ? "#e1ecf6" : "transparent",
                   }}
                 >
+                  <Td>
+                    <input
+                      type="checkbox" data-testid={`series-check-${se.seriesInstanceUid}`}
+                      title={t("series.check.one")}
+                      checked={checkedUids.has(se.seriesInstanceUid)}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={() => toggleCheckedSeries(se.seriesInstanceUid)}
+                    />
+                  </Td>
                   <Td>{se.seriesNumber ?? "—"}</Td>
                   <Td>{se.modality || "—"}</Td>
                   <Td>{se.seriesDescription || "—"}</Td>

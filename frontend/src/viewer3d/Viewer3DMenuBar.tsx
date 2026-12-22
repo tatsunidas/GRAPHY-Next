@@ -3,9 +3,9 @@
  * Author: Tatsuaki Kobayashi
  */
 /**
- * 3D Viewer ウィンドウのメニューバー。現状は View メニューのみ:
- *  - Cinematic rendering settings…（Cinematic 設定ダイアログ）
- *  - Representation State ▸ Set / apply state…（表示状態の指定/再現ダイアログ）
+ * 3D Viewer ウィンドウのメニューバー（表示・設定・ウィンドウ）:
+ *  - 表示: 平滑化（VR）… / Representation State ▸ 状態を指定して反映… / 回転モード
+ *  - 設定: Cinematic レンダリング設定… / VR プリセットで陰影も切り替える（チェック）
  */
 import { useEffect, useState } from "react";
 import { useI18n } from "../i18n/i18n";
@@ -13,35 +13,44 @@ import { useWindowMenu } from "../window/windowMenuItems";
 
 export function Viewer3DMenuBar({
   onOpenCinematic,
+  onOpenSmoothing,
   onOpenReprState,
+  presetShading,
+  onTogglePresetShading,
   rotateMode,
   onSetRotate,
 }: {
   onOpenCinematic: () => void;
+  onOpenSmoothing: () => void;
   onOpenReprState: () => void;
+  presetShading: boolean;
+  onTogglePresetShading: () => void;
   rotateMode: "camera" | "actor";
   onSetRotate: (mode: "camera" | "actor") => void;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [winOpen, setWinOpen] = useState(false);
+  const [settingsOpen, setSetOpen] = useState(false);
   const [subOpen, setSubOpen] = useState<"repr" | "rotate" | null>(null);
   const windowItems = useWindowMenu(t);
 
   useEffect(() => {
-    if (!open && !winOpen) return;
+    if (!open && !winOpen && !settingsOpen) return;
     const close = () => {
       setOpen(false);
       setWinOpen(false);
+      setSetOpen(false);
       setSubOpen(null);
     };
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
-  }, [open, winOpen]);
+  }, [open, winOpen, settingsOpen]);
 
   const run = (fn: () => void) => {
     setOpen(false);
     setWinOpen(false);
+    setSetOpen(false);
     setSubOpen(null);
     fn();
   };
@@ -54,6 +63,7 @@ export function Viewer3DMenuBar({
           onClick={(e) => {
             e.stopPropagation();
             setWinOpen(false);
+            setSetOpen(false);
             setOpen((v) => !v);
           }}
         >
@@ -61,8 +71,8 @@ export function Viewer3DMenuBar({
         </button>
         {open && (
           <div style={dropdown} onClick={(e) => e.stopPropagation()}>
-            <button style={item} onClick={() => run(onOpenCinematic)}>
-              {t("viewer3d.menu.cinematic")}
+            <button style={item} onClick={() => run(onOpenSmoothing)} data-testid="viewer3d-menu-smoothing">
+              {t("viewer3d.menu.smoothing")}
             </button>
             <div
               style={{ position: "relative" }}
@@ -104,6 +114,38 @@ export function Viewer3DMenuBar({
           </div>
         )}
       </div>
+      <div style={{ position: "relative" }}>
+        <button
+          data-testid="viewer3d-menu-settings"
+          style={{ ...menuBtn, background: settingsOpen ? "#1f2937" : "transparent" }}
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpen(false);
+            setWinOpen(false);
+            setSubOpen(null);
+            setSetOpen((v) => !v);
+          }}
+        >
+          {t("viewer3d.menu.settings")}
+        </button>
+        {settingsOpen && (
+          <div style={dropdown} onClick={(e) => e.stopPropagation()}>
+            <button style={item} onClick={() => run(onOpenCinematic)} data-testid="viewer3d-menu-cinematic">
+              {t("viewer3d.menu.cinematic")}
+            </button>
+            <button
+              style={item}
+              role="menuitemcheckbox"
+              aria-checked={presetShading}
+              onClick={() => run(onTogglePresetShading)}
+              data-testid="viewer3d-menu-preset-shading"
+            >
+              {presetShading ? "✓ " : "　"}
+              {t("viewer3d.menu.presetShading")}
+            </button>
+          </div>
+        )}
+      </div>
       {windowItems && (
         <div style={{ position: "relative" }}>
           <button
@@ -112,6 +154,7 @@ export function Viewer3DMenuBar({
             onClick={(e) => {
               e.stopPropagation();
               setOpen(false);
+              setSetOpen(false);
               setSubOpen(null);
               setWinOpen((v) => !v);
             }}

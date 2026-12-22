@@ -33,6 +33,9 @@ public class SettingsController {
         this.tls = tls;
     }
 
+    /** {@code PluginNetService.CONSENT_PREFIX} と同じ（settings から plugin への依存を作らないために値で持つ）。 */
+    static final String PLUGIN_NET_CONSENT_PREFIX = "plugin.netConsent.";
+
     /** 🔴 {@code dicom.tls} のパスワードは返さない（画面と同じ場所で動くプラグインからも読めるため）。 */
     @GetMapping
     public Map<String, String> getAll() {
@@ -49,6 +52,10 @@ public class SettingsController {
     public Map<String, String> update(@RequestBody Map<String, String> updates) {
         if (updates != null && updates.containsKey(SettingsService.PLUGIN_INSTALL_ENABLED_KEY)) {
             throw new IllegalArgumentException("プラグイン導入の許可は、環境設定のプラグイン画面から変えてください（デスクトップ版のみ）");
+        }
+        if (updates != null && updates.keySet().stream().anyMatch(k -> k != null && k.startsWith(PLUGIN_NET_CONSENT_PREFIX))) {
+            // 同上: プラグインの通信先の同意は、Electron main の確認ダイアログのあと /api/internal/plugin-net/consent だけが書く
+            throw new IllegalArgumentException("プラグインの通信先の許可は、ここからは変えられません（デスクトップ版のみ）");
         }
         if (updates != null && updates.containsKey(DicomTlsService.TLS_KEY)) {
             // ここから書けると、伏せて返した JSON をそのまま書き戻してパスワードを消してしまう

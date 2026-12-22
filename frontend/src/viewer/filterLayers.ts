@@ -91,7 +91,7 @@ const differs = (a: number, b: number) => Math.abs(a - b) > TOL_MM;
  * 元のタイルと層の格子（IOP・各スライスの IPP・画素間隔・行列・枚数）が一致しなければ、その理由。
  * 一致すれば null。許容は 0.001 mm（0.01 mm のずれは不一致）。向きは余弦なので 1e-4 を許す。
  */
-export function gridMismatch(base: SeriesLayoutDto, layer: SeriesLayoutDto): GridMismatch | null {
+export function gridMismatch(base: SeriesLayoutDto, layer: SeriesLayoutDto, opts: { ignoreOrientation?: boolean } = {}): GridMismatch | null {
   if (!base.imageOrientationPatient || !layer.imageOrientationPatient || !base.zSpatial?.length || !layer.zSpatial?.length) {
     return { kind: "missing", detail: "" };
   }
@@ -104,7 +104,7 @@ export function gridMismatch(base: SeriesLayoutDto, layer: SeriesLayoutDto): Gri
       detail: `${base.pixelSpacingRow} × ${base.pixelSpacingCol} / ${layer.pixelSpacingRow} × ${layer.pixelSpacingCol} mm`,
     };
   }
-  if (base.imageOrientationPatient.some((v, i) => Math.abs(v - layer.imageOrientationPatient![i]) > 1e-4)) {
+  if (!opts.ignoreOrientation && base.imageOrientationPatient.some((v, i) => Math.abs(v - layer.imageOrientationPatient![i]) > 1e-4)) {
     return { kind: "orientation", detail: "" };
   }
   if (base.zSpatial.length !== layer.zSpatial.length) {

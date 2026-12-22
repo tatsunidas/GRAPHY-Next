@@ -29,6 +29,12 @@ contextBridge.exposeInMainWorld("graphyDesktop", {
   // 外部 AI クライアント（MCP）の接続の設定。メインの窓だけが読み書きできる（main が送信元を確かめ、オンにするときの確認も main が描く）。
   getMcp: () => ipcRenderer.invoke("graphy:mcp-get"),
   setMcp: (patch) => ipcRenderer.invoke("graphy:mcp-set", patch),
+  // 機能の使用回数（この端末の中だけ）。数えるのは書き込みだけ。読み出し・消去・書き出しはメインの窓だけ（main が送信元を確かめる）。
+  countUsage: (id) => ipcRenderer.send("graphy:usage-count", id),
+  getUsage: () => ipcRenderer.invoke("graphy:usage-get"),
+  setUsage: (patch) => ipcRenderer.invoke("graphy:usage-set", patch),
+  clearUsage: () => ipcRenderer.invoke("graphy:usage-clear"),
+  exportUsage: () => ipcRenderer.invoke("graphy:usage-export"),
   openViewer: (screen) => ipcRenderer.invoke("graphy:open-viewer", screen),
   // 外部（RIS など）から「この検査を開く」を受ける。main が解釈・検証した要求だけが来る。購読を外す関数を返す。
   onExternalOpen: (cb) => {
@@ -82,6 +88,12 @@ contextBridge.exposeInMainWorld("graphyDesktop", {
   receiveAnonKeyExport: () => ipcRenderer.invoke("graphy:receive-anon-key-export"),
   // プラグイン導入の同意（有効にする前に main が確認ダイアログを出す）
   pluginInstallOptIn: (enabled) => ipcRenderer.invoke("graphy:plugin-install-opt-in", { enabled: enabled === true }),
+  // プラグインの外部通信（host.net）: 通信先の同意と秘密。秘密の値を返す口は無い（main の pluginNet.js）
+  pluginNetConsent: (pluginId) => ipcRenderer.invoke("graphy:plugin-net-consent", pluginId),
+  pluginSecretSet: (pluginId, name, value) => ipcRenderer.invoke("graphy:plugin-secret-set", { pluginId, name, value }),
+  pluginSecretStatus: (pluginId, name) => ipcRenderer.invoke("graphy:plugin-secret-status", { pluginId, name }),
+  pluginSecretClear: (pluginId, name) => ipcRenderer.invoke("graphy:plugin-secret-clear", { pluginId, name }),
+  pluginNetGrant: (pluginId, name) => ipcRenderer.invoke("graphy:plugin-net-grant", { pluginId, name }),
   dbFoldersList: () => ipcRenderer.invoke("graphy:db-folders-list"),
   dbFoldersCreate: (title) => ipcRenderer.invoke("graphy:db-folders-create", { title }),
   dbFoldersPick: (title) => ipcRenderer.invoke("graphy:db-folders-pick", { title }),
@@ -209,8 +221,14 @@ contextBridge.exposeInMainWorld("graphyDesktop", {
   computeEnsureDefault: () => ipcRenderer.invoke("graphy:compute-ensure-default"),
   // 名前を付けて保存。上書き確認は OS のダイアログが出す。
   saveFile: (payload) => ipcRenderer.invoke("graphy:save-file", payload),
+  // 画像のシリーズ書き出し（フォルダへ 1 枚ずつ。トークンは不透明値）
+  exportFolderBegin: (payload) => ipcRenderer.invoke("graphy:export-folder-begin", payload),
+  exportFolderWrite: (payload) => ipcRenderer.invoke("graphy:export-folder-write", payload),
+  exportFolderEnd: (payload) => ipcRenderer.invoke("graphy:export-folder-end", payload),
   // プラグイン向け renderPdf: HTML → PDF のバイト列（保存はしない）。
   renderPdf: (req) => ipcRenderer.invoke("graphy:render-pdf", req),
+  // 本体の印刷: 用紙を組んだ HTML → PDF のバイト列、または OS の印刷ダイアログ（mode: "print"）。
+  printRender: (req) => ipcRenderer.invoke("graphy:print-render", req),
   // 開くダイアログ（プラグインの H43 file.pickFiles）。ファイルだけ。選んだ絶対パスを返す。
   pickFiles: (payload) => ipcRenderer.invoke("graphy:pick-files", payload),
   // H56: プラグインのフォルダ（選んだフォルダの中にだけ書ける）

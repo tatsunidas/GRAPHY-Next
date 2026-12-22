@@ -31,7 +31,8 @@ public record ReportDto(
         Instant createdAt,
         Instant updatedAt,
         List<ParticipantDto> participants,
-        List<KeyImageDto> keyImages) {
+        List<KeyImageDto> keyImages,
+        String pdfSopInstanceUid) {
 
     public record ParticipantDto(
             String id,

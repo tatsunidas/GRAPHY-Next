@@ -10,11 +10,13 @@ import { parseIidLaunch } from "./iid";
 import { SettingsDialog } from "./settings/SettingsDialog";
 import { onOpenSettingsRequest } from "./settings/settingsOpenEvents";
 import { SeriesPickHost } from "./plugins/pluginSeriesPickApi";
+import { PluginCallConfirmHost } from "./plugins/pluginCallConfirm";
 import { DbAdminDialog } from "./dbadmin/DbAdminDialog";
 import { KeyboardHelp } from "./shortcuts/KeyboardHelp";
 import { useGlobalShortcuts } from "./shortcuts/useGlobalShortcuts";
 import { MainScreen } from "./mainscreen/MainScreen";
 import { InboxNotice } from "./dbadmin/InboxNotice";
+import { AutoSendNotice } from "./dbadmin/AutoSendNotice";
 import { RetentionNotice } from "./dbadmin/RetentionNotice";
 import { useCtxWindowInUse } from "./retention/useStudyInUse";
 import { Viewer2DScreen } from "./viewer2d/Viewer2DScreen";
@@ -22,8 +24,11 @@ import { MprScreen } from "./mpr/MprScreen";
 import { Viewer3DScreen } from "./viewer3d/Viewer3DScreen";
 import { Geometry3DScreen } from "./viewer3d/Geometry3DScreen";
 import { ensureVesselModelChannel } from "./viewer/xaVesselModelStore";
+import { ensurePluginSurfaceChannel } from "./viewer3d/pluginSurfaceStore";
+import { ensurePluginLinesChannel } from "./viewer3d/pluginLinesStore";
 import { ensureAnalysisResultChannel } from "./report/analysisResultStore";
 import { SlicerScreen } from "./slicer/SlicerScreen";
+import { VirtualEndoScreen } from "./virtualendo/VirtualEndoScreen";
 import { CurvedMprScreen } from "./curvedmpr/CurvedMprScreen";
 import { QRScreen } from "./qr/QRScreen";
 import { MonitorQcScreen } from "./monitorqc/MonitorQcScreen";
@@ -159,6 +164,9 @@ export function App() {
   useEffect(() => {
     // A7: 血管モデルと解析値を中継する。
     ensureVesselModelChannel();
+    // プラグインが 3D 窓へ渡す頂点ごとの値つきメッシュも、プラグインの窓が閉じても覚えておく。
+    ensurePluginSurfaceChannel();
+    ensurePluginLinesChannel();
     // レポートへ差し込む解析結果も、解析するウィンドウとレポートを書くウィンドウが別なので
     // 同じく中継する（A14）。
     ensureAnalysisResultChannel();
@@ -245,6 +253,8 @@ export function App() {
         <Geometry3DScreen status={status} />
       ) : screen === "slicer" ? (
         <SlicerScreen status={status} />
+      ) : screen === "virtualendo" ? (
+        <VirtualEndoScreen status={status} />
       ) : screen === "curvedmpr" ? (
         <CurvedMprScreen status={status} />
       ) : screen === "qr" ? (
@@ -269,6 +279,8 @@ export function App() {
         {status?.mode === "standalone" && <InboxNotice onImported={() => setDbVersion((v) => v + 1)} />}
         {/* 自動削除が動いたあとの知らせ（見ていない実行があるとき・閉じるまで） */}
         {status?.mode === "standalone" && <RetentionNotice onChanged={() => setDbVersion((v) => v + 1)} />}
+        {/* 自動返送で送れていない DICOM があるときの知らせ（standalone のみ） */}
+        {status?.mode === "standalone" && <AutoSendNotice />}
         </>
       )}
       <SettingsDialog
@@ -282,6 +294,8 @@ export function App() {
       {/* 外部 AI 送信の同意ダイアログ。2D ビューアは別ウィンドウ＝別ルートなので両方に要る。 */}
       {/* シリーズ選択の窓（host.db.pickSeries）。2D ビューアなどもこのツリーの中で描かれるので、ここ 1 つで足りる（2D 側にも置くと窓が 2 枚重なる）。 */}
       <SeriesPickHost />
+      {/* プラグイン間の呼び出しの確認（host.plugins.callService・H80）。同時に出すのは 1 つ。 */}
+      <PluginCallConfirmHost />
       {/* DB 管理。編集成功で同一ウィンドウの一覧を再読込（dbVersion）＋他ウィンドウへ通知（dbEvents）。 */}
       <DbAdminDialog
         open={dbOpen}
@@ -303,9 +317,45 @@ export function App() {
       {screen === "2dviewer" && <DbChangeNotice />}
       {/* 起動時にしか反映されない変更（DICOM 自局設定・JAR 入りプラグイン）後、全ウィンドウで再起動を促す。 */}
       <RestartRequiredNotice />
+      {status?.guest && <GuestNotice />}
     </>
   );
 }
+
+/** 公開デモをログインせずに見ているときの知らせ。操作を隠さないよう左下に小さく出し、閉じられる。 */
+function GuestNotice() {
+  const { t } = useI18n();
+  const [closed, setClosed] = useState(false);
+  if (closed) return null;
+  return (
+    <div data-testid="guest-notice" style={guestNotice}>
+      <span>{t("guest.message")}</span>
+      <a data-testid="guest-login-link" href="/login?next=/" style={{ color: "#0b5cad", fontWeight: 600 }}>
+        {t("guest.login")}
+      </a>
+      <button data-testid="guest-notice-close" style={noticeDismiss} onClick={() => setClosed(true)} aria-label={t("common.close")}>
+        ✕
+      </button>
+    </div>
+  );
+}
+
+const guestNotice: React.CSSProperties = {
+  position: "fixed",
+  left: 12,
+  bottom: 34,
+  zIndex: 1500,
+  display: "flex",
+  alignItems: "center",
+  gap: 10,
+  padding: "6px 12px",
+  background: "#fff4ce",
+  border: "1px solid #e6d8a8",
+  borderRadius: 8,
+  color: "#5a4b00",
+  fontSize: 12,
+  fontFamily: "system-ui, sans-serif",
+};
 
 /**
  * 起動時にしか反映されないものを変更した後、再起動を促すバナー。

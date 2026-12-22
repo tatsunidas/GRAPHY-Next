@@ -161,8 +161,9 @@ describe("roiStatsToCsv（マスクの行）", () => {
   it("既存の列の位置は変えず、末尾に volume[mL] と slices を足す", () => {
     const [header, data] = parse(roiStatsToCsv([{ index: 1, label: "Cyl", tool: "mask", stats: undefined, mask }]));
     expect(header.slice(0, 3)).toEqual(["#", "label", "tool"]);
-    expect(header.indexOf("warnings")).toBe(header.length - 3);
-    expect(header.slice(-2)).toEqual(["volume[mL]", "slices"]);
+    // 点の位置の 6 列がその後ろに付く（既存の列の位置は変わらない）
+    expect(header.indexOf("warnings")).toBe(header.length - 3 - 6);
+    expect(header.slice(-8, -6)).toEqual(["volume[mL]", "slices"]);
     expect(data).toHaveLength(header.length);
     expect(data[header.indexOf("kind")]).toBe("volume");
     expect(data[header.indexOf("samples")]).toBe("120");
@@ -185,16 +186,70 @@ describe("Fusion（差分・乗算）の背景を測った行の記録", () => {
   it("負例: Fusion の行が無ければ列は増えない（既存の書き出しは変わらない）", () => {
     const head = roiStatsToCsv([row()]).split("\r\n")[0].split(",");
     expect(head).not.toContain("measuredOn");
-    expect(head[head.length - 1]).toBe("slices");
+    expect(head[head.length - 7]).toBe("slices"); // 点の位置の 6 列の手前まで従来どおり
   });
 
   it("正例: 1 行でも Fusion の背景なら末尾に 3 列。Fusion の行は値、そうでない行は空セル", () => {
     const lines = roiStatsToCsv([row({ fusion }), row({ index: 2 })]).split("\r\n");
     const head = lines[0].split(",");
-    expect(head.slice(-3)).toEqual(["measuredOn", "fusionBlend", "fusionForeground"]);
-    expect(lines[1].endsWith(',background,difference,"PET, ""early"""')).toBe(true);
-    expect(lines[2].endsWith(",,,")).toBe(true);
+    expect(head.slice(-9, -6)).toEqual(["measuredOn", "fusionBlend", "fusionForeground"]); // 点の位置の 6 列の手前
+    expect(lines[1].includes(',background,difference,"PET, ""early""",')).toBe(true);
+    expect(lines[2].endsWith(",".repeat(8))).toBe(true); // Fusion の 3 列＋点の位置の 6 列が空セル
     // 列数が全行そろう
     expect(lines[2].split(",").length).toBe(head.length);
+  });
+});
+
+describe("点の位置の列（患者座標・画像面の位置）", () => {
+  const point = (over: Partial<RoiStatsResult["geometry"]> = {}, top: Partial<RoiStatsResult> = {}): RoiStatsCsvRow => ({
+    index: 2,
+    label: "P1",
+    tool: "GraphyPointROI",
+    stats: stats({
+      tool: "GraphyPointROI",
+      geometry: { kind: "point", sampleCount: 1, spatiallyCalibrated: true, samplePx: [10, 4], positionLps: [-31.2, 14.8, 102.5], planePosMm: [5.25, 1.0625], ...over },
+      ...top,
+    }),
+  });
+
+  it("末尾に 6 列。点は値が入り、面・マスク・出せない値は空セル", () => {
+    const [header, areaRow, ptRow] = parse(roiStatsToCsv([row(), point()]));
+    const i = header.indexOf("lpsX[mm]");
+    expect(header.slice(i)).toEqual(["lpsX[mm]", "lpsY[mm]", "lpsZ[mm]", "planeX[mm]", "planeY[mm]", "planeCalibration"]);
+    expect(areaRow.slice(i)).toEqual(["", "", "", "", "", ""]);
+    expect(areaRow.length).toBe(header.length);
+    expect(ptRow.length).toBe(header.length);
+    expect(ptRow.slice(i, i + 5)).toEqual(["-31.2", "14.8", "102.5", "5.25", "1.0625"]);
+    expect(ptRow[i + 5]).toBe("");
+  });
+
+  it("XA: 患者座標は空、画像面の位置と校正の種別が入る", () => {
+    const [header, , xa] = parse(roiStatsToCsv([row(), point({ positionLps: undefined }, { spatialCalibration: "Proj" })]));
+    const i = header.indexOf("lpsX[mm]");
+    expect(xa.slice(i, i + 3)).toEqual(["", "", ""]);
+    expect(xa.slice(i + 3, i + 6)).toEqual(["5.25", "1.0625", "Proj"]);
+  });
+
+  it("画素間隔が無い点は画像面の位置が空（0 で埋めない）", () => {
+    const [header, , p] = parse(roiStatsToCsv([row(), point({ planePosMm: undefined, spatiallyCalibrated: false })]));
+    const i = header.indexOf("lpsX[mm]");
+    expect(p.slice(i + 3, i + 6)).toEqual(["", "", ""]);
+  });
+
+  it("既存の列の位置は変わらない（新列はいつも最後）", () => {
+    const [header] = parse(roiStatsToCsv([row()]));
+    expect(header.slice(0, 5)).toEqual(["#", "label", "tool", "kind", "area[mm2]"]);
+    expect(header.indexOf("slices")).toBe(header.indexOf("lpsX[mm]") - 1);
+    const withFusion = parse(roiStatsToCsv([{ ...row(), fusion: { backgroundSeriesUid: "S1", foregroundLabel: "x", blend: "difference" as const } }]))[0];
+    expect(withFusion.slice(-3 - 6, -6)).toEqual(["measuredOn", "fusionBlend", "fusionForeground"]);
+  });
+
+  it("マスク行も列数がそろう（空セル）", () => {
+    const mask = {
+      index: 3, label: "M", tool: "mask", stats: undefined,
+      mask: { voxels: 10, values: undefined, imageId: "x", warnings: [], volumeMl: 1, slices: 2 },
+    } as unknown as RoiStatsCsvRow;
+    const [header, m] = parse(roiStatsToCsv([mask]));
+    expect(m.length).toBe(header.length);
   });
 });

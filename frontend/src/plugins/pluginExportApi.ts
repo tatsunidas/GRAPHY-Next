@@ -31,13 +31,13 @@ import type {
 export type StudyResolver = (seriesUid: string) => string | undefined;
 
 /** 元シリーズの 1 スライス。 */
-interface RefSlice {
+export interface RefSlice {
   sopInstanceUid: string;
   ipp: Vec3;
 }
 
 /** 元シリーズの幾何と、ボリューム z 順のスライス一覧。 */
-interface RefGeometry {
+export interface RefGeometry {
   studyUid: string;
   rows: number;
   columns: number;
@@ -75,7 +75,7 @@ function normalOf(iop: number[]): Vec3 | null {
  * 「面法線への射影の昇順」。同じ規則を 2 か所に書くことになるので、
  * <b>{@link matchGrid} で実際に一致するかを必ず検査する</b>——一致しなければ書かない。
  */
-async function refGeometry(ref: PluginSeriesRef, studyUid: string): Promise<RefGeometry | string> {
+export async function refGeometry(ref: PluginSeriesRef, studyUid: string): Promise<RefGeometry | string> {
   const dto = await fetchSeriesLayout(studyUid, ref.seriesUid);
   if (!dto.imageOrientationPatient || !dto.zSpatial?.length) {
     return "元シリーズに患者座標（IOP/IPP）がありません（SEG / RTDOSE は幾何が要ります）";
@@ -124,7 +124,7 @@ async function refGeometry(ref: PluginSeriesRef, studyUid: string): Promise<RefG
  *
  * @returns 問題があればその説明、無ければ null
  */
-function matchGrid(geom: RefGeometry, grid: PluginExportGrid): string | null {
+export function matchGrid(geom: RefGeometry, grid: PluginExportGrid): string | null {
   const [nx, ny, nz] = grid.dims;
   if (nx !== geom.columns || ny !== geom.rows) {
     return `面内の大きさが元シリーズと違います（プラグイン ${nx}×${ny} / 元 ${geom.columns}×${geom.rows}）`;

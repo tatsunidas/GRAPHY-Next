@@ -90,6 +90,12 @@ public class DicomSendService {
      */
     public SendSummary send(List<Selection> selections, String host, int port, String calledAet,
                             String callingAet, boolean tls, Options options) {
+        return send(selections, host, port, calledAet, callingAet, tls, options, DicomStoreScu.SendListener.NONE);
+    }
+
+    /** 進み具合の通知と中止の口つき。解決できなかった分は失敗として数え、通知にも含める。 */
+    public SendSummary send(List<Selection> selections, String host, int port, String calledAet,
+                            String callingAet, boolean tls, Options options, DicomStoreScu.SendListener listener) {
         List<Path> files = new ArrayList<>();
         List<String> notes = new ArrayList<>();
         int unresolved = 0;
@@ -109,10 +115,30 @@ public class DicomSendService {
             if (msgs.isEmpty()) {
                 msgs.add("送信対象が見つかりませんでした");
             }
+            listener.onTotal(unresolved);
+            listener.onProgress(0, unresolved);
             return new SendSummary(unresolved, 0, unresolved, msgs);
         }
         DicomProperties.Tls tlsCfg = tls ? tlsService.effective() : null;
-        DicomStoreScu.BatchResult r = scu.storeAll(host, port, calledAet, callingAet, files, tlsCfg, options.tsPolicy());
+        final int missing = unresolved;
+        listener.onTotal(files.size() + missing);
+        DicomStoreScu.BatchResult r = scu.storeAll(host, port, calledAet, callingAet, files, tlsCfg, options.tsPolicy(),
+                new DicomStoreScu.SendListener() {
+                    @Override
+                    public void onProgress(int sent, int failed) {
+                        listener.onProgress(sent, failed + missing);
+                    }
+
+                    @Override
+                    public void onConnectFailed() {
+                        listener.onConnectFailed();
+                    }
+
+                    @Override
+                    public boolean cancelled() {
+                        return listener.cancelled();
+                    }
+                });
         List<String> msgs = new ArrayList<>(notes);
         msgs.addAll(r.messages());
         return new SendSummary(r.total() + unresolved, r.sent(), r.failed() + unresolved, msgs);

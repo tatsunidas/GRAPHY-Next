@@ -11,7 +11,7 @@ import { ToolIcon } from "../icons/ToolIcon";
 import { UI_ICON_FILES } from "../icons/toolIcons";
 import { buildSeriesLayout, buildLayoutFromDto, DEFAULT_AXES, type AxisSpec, type SeriesLayout } from "./seriesLayout";
 import { nearestReal, nextRealLoop, realZs, stepReal } from "./realSlices";
-import { concatHasGap, describeKept, restrictLayout, type ConcatOpened, type ZRange } from "./virtualLayout";
+import { concatHasGap, concatSourceAt, describeKept, restrictLayout, type ConcatOpened, type ZRange } from "./virtualLayout";
 import CineControls from "./CineControls";
 import { VideoViewer } from "./VideoViewer";
 import { SrViewer } from "./SrViewer";
@@ -32,7 +32,7 @@ import { prewarmXaDataset, readXaCineSource, resolveXaFps, type XaCineSource, fr
 import { readVoiWindow } from "./viewportRead";
 import type { XaExportWindow } from "./xaFrameExport";
 import { downloadBytes, exportFramesAsZip } from "./xaFrameExport";
-import { encodeXaMp4 } from "../api";
+import { encodeFramesMp4 } from "../api";
 import { needsLogTransform } from "./dsa";
 import {
   alignDsaOnEdges,
@@ -100,7 +100,8 @@ import {
   thickSlabImageId,
 } from "./thickSlab";
 import { SLAB_PROJECTIONS, defaultSlabThickness, type SlabProjection } from "./slabPresets";
-import { imageIdForInstance, sopUidFromImageId, xaSourceUrlOf, type ViewerMode } from "./imageId";
+import { frameOfImageId, imageIdForInstance, sopFromImageId, sopUidFromImageId, xaSourceUrlOf, type ViewerMode } from "./imageId";
+import { getCachedKeyImages, isKey, keyIndices, loadKeyImages, neighborIndex, subscribeKeyImages } from "./keyImageStore";
 import { XaPresentationDialog } from "./XaPresentationDialog";
 import type { PresentationPlan } from "./xaPresentationApply";
 import {
@@ -123,6 +124,8 @@ import { fetchSettings } from "../settings/settingsApi";
 import { parseSchemeSetting, resolveScheme, type OrientationSchemeSetting } from "./orientationScheme";
 import { readAnatomicalOrientationType } from "./orientationSchemeIo";
 import { useI18n } from "../i18n/i18n";
+import { FourDNavigator } from "./FourDNavigator";
+import { missingCells, navigatorAvailability } from "./navigatorMatrix";
 import { LoadingSpinner } from "./LoadingSpinner";
 import { IndexJump } from "./IndexJump";
 // 副作用インポート: このウィンドウが保持するマスクを、他ウィンドウからのウィンドウ間同期要求
@@ -433,6 +436,12 @@ export function SeriesViewer({
   );
   const gridDisabled = layout.nC > 1 || hasVideo || nZ <= 1;
   const gridOn = gridCols > 0 && !gridDisabled;
+  // 4D ナビゲータ（時相 × スライスの行列）。開けるのは時相が 2 つ以上あるときで、Grid とは同時に開かない。
+  const [navOpen, setNavOpen] = useState(false);
+  const navAvail = navigatorAvailability(layout, hasVideo);
+  const navOn = navOpen && navAvail.ok && !gridOn;
+  // Grid・ナビゲータの表示中は、スライダー・ホイール送り・ThickSlab・同期を使わない。
+  const stackHidden = gridOn || navOn;
 
   // ── ThickSlab（デジタルスライス厚）─ 2D Slice(SliderView) のみ。動画(MPEG含む)/単一スライス/
   //    カラーでは無効。実スライス厚に一致する厚みを選ぶと Original（合成しない）。─────────────
@@ -450,7 +459,7 @@ export function SeriesViewer({
   const isPullbackSeries = axes.z.kind === "pullback";
   // 隙間のある連結では、Slab のまとまりが撮っていない範囲を含む厚みになるので使わせない。
   const gappedConcat = concatHasGap(concat?.joints);
-  const thickAvailable = spatialStack && isThickSlabAvailable({ hasVideo, nZ }) && !gridOn && !gappedConcat;
+  const thickAvailable = spatialStack && isThickSlabAvailable({ hasVideo, nZ }) && !stackHidden && !gappedConcat;
 
   // 実スライス間隔(mm)を先頭2枚の IOP/IPP から算出（デジタル枚数換算・厚み範囲に使う）。
   const spacingDep = `${spatialStack ? 1 : 0}|${nZ}|${zStack[0] ?? ""}|${zStack[1] ?? ""}`;
@@ -983,7 +992,7 @@ export function SeriesViewer({
     exportFramesAsZip(ids, exportWindow(), "f", (done) => setExportDone(done))
       .then((zip) => {
         if (!zip) throw new Error("no frames");
-        return encodeXaMp4(zip, exportFps());
+        return encodeFramesMp4(zip, exportFps());
       })
       .then((mp4) => downloadBytes(mp4, `${seriesLabel || "xa"}.mp4`, "video/mp4"))
       .catch((e: unknown) => {
@@ -1206,6 +1215,62 @@ export function SeriesViewer({
         setThickSlabOn(true);
       },
       setOrientation: (o, opts) => requestOrientation(o, opts?.interactive !== false),
+      setNavigator: (open, nc) => {
+        const av = navigatorAvailability(layoutRef.current, hasVideoRef.current);
+        if (!av.ok) return av.reason;
+        if (open) {
+          if (typeof nc === "number" && Number.isFinite(nc)) {
+            setC(Math.max(0, Math.min(Math.max(0, layoutRef.current.nC - 1), Math.round(nc))));
+          }
+          setGridCols(0);
+        }
+        setNavOpen(open);
+        return "ok";
+      },
+      getNavigator: () => {
+        const lay = layoutRef.current;
+        const av = navigatorAvailability(lay, hasVideoRef.current);
+        const cur = Math.max(0, Math.min(Math.max(0, lay.nC - 1), cRef.current));
+        return {
+          available: av.ok,
+          reason: av.ok ? undefined : av.reason,
+          open: navOpenRef.current && av.ok,
+          nT: lay.nT,
+          nZ: lay.nZ,
+          nC: lay.nC,
+          c: cur,
+          missing: av.ok ? missingCells(lay, cur) : [],
+          labels: lay.tLabels,
+        };
+      },
+      currentKeyRef: () => {
+        const k = keyNavRef.current;
+        if (k.hasVideo || k.reformatOn || k.effectiveThick) return null;
+        const id = k.zStack[k.nativeZ];
+        const sop = id ? sopFromImageId(id) : null;
+        if (!id || !sop) return null;
+        const inst = k.instances.find((i) => i.sopInstanceUid === sop);
+        return {
+          sopInstanceUid: sop,
+          seriesInstanceUid: k.seriesUid,
+          frame0: frameOfImageId(id),
+          instanceNumber: inst?.instanceNumber ?? null,
+          label: t("report.keyImages.instance", { number: inst?.instanceNumber ?? "?" }),
+        };
+      },
+      goToKeyImage: (dir) => {
+        const k = keyNavRef.current;
+        if (k.hasVideo || k.reformatOn || k.effectiveThick) return "unavailable";
+        const idx = keyIndices(getCachedKeyImages(k.studyUid), k.zStack, (id) => {
+          const sop = sopFromImageId(id);
+          return sop ? { sop, frame0: frameOfImageId(id) } : null;
+        });
+        if (idx.length === 0) return "none";
+        const to = neighborIndex(idx, k.nativeZ, dir);
+        if (to === null) return "end";
+        setZ(to);
+        return "moved";
+      },
       getOrientationState: () => {
         const av = reformatAvailRef.current;
         const st = reformatStateRef.current;
@@ -1229,6 +1294,10 @@ export function SeriesViewer({
     }
   }, [gridDisabled, gridCols]);
 
+  useEffect(() => {
+    if (navOpen && !navAvail.ok) setNavOpen(false);
+  }, [navOpen, navAvail.ok]);
+
   const switchMode = (cols: number) => {
     // 100 枚超で Grid に切替える場合は確認。キャンセルなら SliderView のまま変更しない。
     if (cols > 0 && nZ > GRID_WARN_THRESHOLD) {
@@ -1236,6 +1305,7 @@ export function SeriesViewer({
         return;
       }
     }
+    if (cols > 0) setNavOpen(false);
     setGridCols(cols);
     if (cols === 0) {
       setZ(0); // Slider に戻ったら 1 枚目を表示
@@ -1303,7 +1373,7 @@ export function SeriesViewer({
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = rootRef.current;
-    if (!el || gridOn) return;
+    if (!el || stackHidden) return;
     // 🔴 解析中（QCA 等）はフレームを動かさない（`sliceNavigationLock.ts`）。
     //    裏で送られると、画面の画像とダイアログの数値が別フレームのものになり、
     //    しかも**エラーが出ない**——気付けない食い違いになる。
@@ -1407,7 +1477,7 @@ export function SeriesViewer({
       el.removeEventListener("touchend", onTouchEnd);
       el.removeEventListener("touchcancel", onTouchEnd);
     };
-  }, [activeCount, gridOn, realList]);
+  }, [activeCount, stackHidden, realList]);
 
   // T/C を切り替えて、今の Z がその (c, t) では欠けている（ブランク位置）ときは、物理位置が最も近い実画像へ寄せる。
   useEffect(() => {
@@ -1426,18 +1496,33 @@ export function SeriesViewer({
   // getState/applyIndex が常に最新値を参照するためのリーフ。
   const zcRef = useRef(zc); zcRef.current = zc;
   const layoutRef = useRef(layout); layoutRef.current = layout;
+  const navOpenRef = useRef(navOpen); navOpenRef.current = navOpen;
+  const cRef = useRef(cc); cRef.current = cc;
   // ThickSlab のデジタル写像を sync(getState) から最新参照するためのリーフ。
   const activeCountRef = useRef(activeCount); activeCountRef.current = activeCount;
   const nZNativeRef = useRef(nZ); nZNativeRef.current = nZ;
   const effectiveThickRef = useRef(effectiveThick); effectiveThickRef.current = effectiveThick;
   const slicesPerStepRef = useRef(slicesPerStep); slicesPerStepRef.current = slicesPerStep;
+  // キー画像の登録・移動が、最新の表示状態を引くためのリーフ。
+  const keyNavRef = useRef({ zStack, nativeZ, reformatOn, effectiveThick, hasVideo, instances, studyUid, seriesUid });
+  keyNavRef.current = { zStack, nativeZ, reformatOn, effectiveThick, hasVideo, instances, studyUid, seriesUid };
+  // このスタディのキー画像（レポートの下書き）。登録・解除・レポート編集画面での変更を ★ に反映する。
+  const [keyList, setKeyList] = useState(() => getCachedKeyImages(studyUid));
+  useEffect(() => {
+    setKeyList(getCachedKeyImages(studyUid));
+    const off = subscribeKeyImages(studyUid, () => setKeyList(getCachedKeyImages(studyUid)));
+    void loadKeyImages(studyUid).catch(() => undefined);
+    return off;
+  }, [studyUid]);
+  const markedSop = currentImageId && !hasVideo && !reformatOn && !effectiveThick ? sopFromImageId(currentImageId) : null;
+  const keyMarked = !!markedSop && isKey(keyList, markedSop, frameOfImageId(currentImageId!));
 
   // スタックが空間スライスでない（XA のフレーム軸など）シリーズは同期に参加しない。
   // 投影像には患者座標の断面が無く、他シリーズと突き合わせる意味がないため。
   // 断面の表示中も同期に参加しない（座標同期は原画像の法線方向の位置で突き合わせるため）。
-  const syncOn = syncEnabled && !gridOn && spatialStack && !reformatOn;
+  const syncOn = syncEnabled && !stackHidden && spatialStack && !reformatOn;
   // 3D ポイントは Sync の ON/OFF に関係なく、空間スタックのタイルなら参加する（印は全タイルに出す。スライスを動かすのは Sync ON のみ）。
-  const crossPointEligible = !gridOn && spatialStack && !reformatOn;
+  const crossPointEligible = !stackHidden && spatialStack && !reformatOn;
   const syncOnRef = useRef(syncOn); syncOnRef.current = syncOn;
   /** 座標同期・3D ポイントが使う、このタイルの現在のスライス状態（ThickSlab はデジタル Z）。 */
   const getSliceSyncState = (): SliceSyncState => {
@@ -1560,9 +1645,13 @@ export function SeriesViewer({
   const roiContext = useMemo(
     () => ({
       patientKey: patientKey ?? "", studyUid, seriesUid, seriesLabel: seriesLabel ?? "", c: cc, t: tc,
-      ...(concat ? { sourceAt: (zi: number) => concat.cells[zi] && { studyUid: concat.cells[zi].study, seriesUid: concat.cells[zi].series } } : {}),
+      cCount: layout.nC, tCount: layout.nT, ...(layout.tLabels?.[tc] ? { tLabel: layout.tLabels[tc] } : {}),
+      ...(concat ? { sourceAt: (zi: number, ti: number) => concatSourceAt(concat, zi, ti) } : {}),
+      ...(concat?.axis === "t"
+        ? { phases: { seriesUids: concat.cells.map((cell) => cell.series), current: tc, stack: (ci: number, ti: number) => layout.zStack(ci, ti) } }
+        : {}),
     }),
-    [patientKey, studyUid, seriesUid, seriesLabel, cc, tc, concat],
+    [patientKey, studyUid, seriesUid, seriesLabel, cc, tc, concat, layout],
   );
 
   /**
@@ -1673,9 +1762,14 @@ export function SeriesViewer({
     >
       {concat && (
         <div data-testid="series-concat-banner" style={rangeBanner}>
-          <span>{t("series.concat.banner", { parts: concat.labels.join(" + "), count: concat.layout.nZ })}</span>
+          <span>
+            {concat.axis === "t"
+              ? t("series.concat.timeBanner", { parts: concat.labels.join(" → "), phases: concat.layout.nT })
+              : t("series.concat.banner", { parts: concat.labels.join(" + "), count: concat.layout.nZ })}
+          </span>
           <span data-testid="series-concat-current">
             {(() => {
+              if (concat.axis === "t") return t("series.concat.timeCurrent", { part: concat.labels[tc] ?? "", n: tc + 1, total: concat.layout.nT });
               const cell = concat.cells[zc];
               if (!cell) return "";
               const joint = concat.joints.find((j) => j.index === zc);
@@ -1708,6 +1802,23 @@ export function SeriesViewer({
           <div>{t(`series.range.fail.${rangeFailure}`)}</div>
           {onRangeClear && <button type="button" onClick={onRangeClear}>{t("series.range.clear")}</button>}
         </div>
+      ) : navOn ? (
+        <FourDNavigator
+          layout={layout}
+          c={cc}
+          curZ={z}
+          curT={tc}
+          onCChange={setC}
+          onPick={(nz, nt) => {
+            setTIdx(nt);
+            setZ(nz);
+            setNavOpen(false);
+          }}
+          onPickRow={(nt) => {
+            setTIdx(nt);
+            setNavOpen(false);
+          }}
+        />
       ) : gridOn ? (
         <div style={gridScroll}>
           <div style={{ display: "grid", gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))`, gap: 6 }}>
@@ -1733,7 +1844,7 @@ export function SeriesViewer({
             {t("series.reformat.badge", { o: t(`series.reformat.${orientation}`), k: String(zc + 1), n: String(activeCount) })}
           </div>
         )}
-        <Viewer2D orientationScheme={orientationScheme} imageIds={displayImageIds} imageIndex={zc} overlays={overlays} fill={fillHeight} chrome={chrome} viewSyncEnabled={syncOn} crossPointTileId={crossPointEligible ? sliceSyncId : undefined} scaleBar={scaleBar} referenceLinesEnabled={referenceLinesEnabled} referenceLabel={referenceLabel} commandKey={commandKey} roiContext={roiContext} renderOverlay={renderFusionOverlay} thickSlab={effectiveThick} reformat={reformatOn} presentationKey={reformat.shownKey} refreshKey={calibVersion} pendingImages={!xaReady} frameStack={!spatialStack} />
+        <Viewer2D orientationScheme={orientationScheme} imageIds={displayImageIds} imageIndex={zc} overlays={overlays} fill={fillHeight} chrome={chrome} viewSyncEnabled={syncOn} crossPointTileId={crossPointEligible ? sliceSyncId : undefined} scaleBar={scaleBar} referenceLinesEnabled={referenceLinesEnabled} referenceLabel={referenceLabel} commandKey={commandKey} roiContext={roiContext} renderOverlay={renderFusionOverlay} thickSlab={effectiveThick} reformat={reformatOn} presentationKey={reformat.shownKey} refreshKey={calibVersion} pendingImages={!xaReady} frameStack={!spatialStack} keyImageMarked={keyMarked} />
       </>)}
 
       {layoutReady && chrome && (
@@ -1758,7 +1869,7 @@ export function SeriesViewer({
         const slider = otherCount > 1 ? (
           <DimSlider
             label={axisLabel(t, otherAxisSpec)}
-            dim={otherAxisSpec.dim}
+            dim={layout.tLabels?.[otherIdx] ?? otherAxisSpec.dim}
             idx={otherIdx}
             count={otherCount}
             onChange={setTIdx}
@@ -1791,7 +1902,7 @@ export function SeriesViewer({
         {/* スライダー/シネは Slider モードのみ表示（Grid 中は非表示）。
             **要素数 > 1 の軸だけ描く**（fw/angio-design.md §5.7.4）。これにより単一スライスの
             モダリティ（XA/CR/DX/MG/US 静止画）で「死んだ Z スライダー」が出なくなる。 */}
-        {!gridOn && (
+        {!stackHidden && (
           <>
             {/* スタック軸。実時間再生に意味がある軸（frame）はシネコントロールに差し替える。 */}
             {activeCount > 1 &&
@@ -1835,7 +1946,7 @@ export function SeriesViewer({
             {otherCount > 1 && (
               <DimSlider
                 label={axisLabel(t, otherAxisSpec)}
-                dim={otherAxisSpec.dim}
+                dim={layout.tLabels?.[otherIdx] ?? otherAxisSpec.dim}
                 idx={otherIdx}
                 count={otherCount}
                 onChange={setTIdx}
@@ -2327,6 +2438,20 @@ export function SeriesViewer({
             ))}
           </select>
           {gridDisabled && <span style={hint}>{t("series.grid.disabled")}</span>}
+          <button
+            type="button"
+            data-testid="fourd-toggle"
+            aria-pressed={navOn}
+            disabled={!navAvail.ok || reformatOn}
+            title={navAvail.ok ? t("series.fourd.toggle") : t(`series.fourd.unavailable.${navAvail.reason}`)}
+            onClick={() => {
+              if (!navOn) setGridCols(0);
+              setNavOpen(!navOn);
+            }}
+            style={{ ...selectBox, fontWeight: navOn ? 700 : 400 }}
+          >
+            4D
+          </button>
         </div>
       </div>
       {prDialogOpen && (

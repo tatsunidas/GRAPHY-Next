@@ -12,6 +12,7 @@
  * 真の MIP/MinIP・座標整合を得る。2D/MPR/Slicer は現状維持。
  */
 import { resolveSchemeFor } from "../viewer/orientationSchemeIo";
+import { openVirtualEndo } from "../virtualendo/virtualEndoCtx";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   fetchSeries,
@@ -34,27 +35,34 @@ import {
 import { confirmVolumeMemory } from "../viewer/volumeMemoryGuard";
 import { rangedStackIds } from "../viewer/rangedStack";
 import type { ZRange } from "../viewer/virtualLayout";
+import type { PhaseInfo } from "../viewer/temporalConcat";
 import { MIN_SLAB_MM, finestVoxelMm, tooFineForVolumeRendering } from "../viewer/volumeScale";
 import { useDeviceClass } from "../mobile/useDeviceClass";
+import { Centerline3D } from "../viewer/centerline";
 import { imageIdForInstance, imageIdForCell } from "../viewer/imageId";
-import { metaData } from "@cornerstonejs/core";
+import { cache, metaData, volumeLoader } from "@cornerstonejs/core";
 import { buildMprVolume } from "../viewer/mpr";
 import { SliceDuplicatesError, sopGridIndexMap, volumeDepthNote, type VolumeDepthNote } from "../viewer/depthVolume";
 import { VolumeDepthChip } from "../viewer/VolumeDepthChip";
 import { loadRenderEnvSummary } from "../viewer/renderEnvReport";
 import { parseRenderQuality, type RenderKind, type RenderQuality } from "../viewer/renderEnv";
-import { installDebugApi, publishLut3dProbe, publishRender3dStats, publishViewer3dControl } from "../viewer/debugApi";
+import { installDebugApi, publishLut3dProbe, publishRender3dStats, publishViewer3dVolume, publishViewer3dControl } from "../viewer/debugApi";
 import { requestOpenSettings } from "../settings/settingsOpenEvents";
 import {
   createVtkVolumeView,
   vtkImageDataFromVolume,
   isWebGLContextUnavailable,
   type VtkVolumeView,
+  type VtkCinematicParams,
   type VtkRenderMode,
 } from "../viewer/vtkVolumeView";
 import { presetLabel } from "../viewer2d/wlPresets";
 import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { presetsForModality } from "../viewer/transferFunction";
+import { Preset3dDialog } from "./Preset3dDialog";
+import { executePreset3dCommand } from "./preset3dCommands";
+import { usePresets3d } from "./preset3dStore";
+import { arrangePresets3d, type Preset3d } from "./preset3d";
 import { LutDialog } from "../viewer/LutDialog";
 import type { LutContext } from "../viewer/lutContext";
 import { paletteFromLut, type UserLut } from "../viewer/lutProfile";
@@ -62,32 +70,90 @@ import { volumeHistogram } from "../viewer/volumeRender";
 import { SceneObjectPanel } from "./SceneObjectPanel";
 import { Viewer3DCutOverlay } from "./Viewer3DCutOverlay";
 import { Viewer3DMeasureOverlay } from "./Viewer3DMeasureOverlay";
-import { Viewer3DEndoPathOverlay } from "./Viewer3DEndoPathOverlay";
+import { Viewer3DPointOverlay } from "./Viewer3DPointOverlay";
+import { RefPointSection } from "./RefPointSection";
+import { useRefPoints } from "./useRefPoints";
+import type { PointContext } from "../viewer/pointBridge";
+import { derivePatientKey } from "../viewer/patientKey";
 import { Viewer3DCinematicOverlay } from "./Viewer3DCinematicOverlay";
 import { CenterlineDialog } from "./CenterlineDialog";
 import { MeshRepairDialog } from "./MeshRepairDialog";
+import { MeshQualityDialog } from "./MeshQualityDialog";
+import { executeMeshQualityCommand, type MeshQualityDeps } from "./meshQualityCommands";
+import { runMeshQualityInWorker } from "../viewer/meshQualityClient";
 import { ColorLegend } from "./ColorLegend";
 import { legendUnit } from "./legendUnit";
 import { scaleHistogram, scaleScalars } from "../viewer/volumeCalibration";
+import { parseInitialWindowMode, resolveInitialWindow, seriesTagWindow, type InitialWindowMode } from "../viewer/autoWindow";
 import { resolveValueUnit } from "../viewer/pixelCalibration";
 import { Viewer3DMenuBar } from "./Viewer3DMenuBar";
 import { CinematicSettingsDialog } from "./CinematicSettingsDialog";
+import { SmoothingDialog } from "./SmoothingDialog";
 import { SlabPanel } from "./SlabPanel";
 import { RepresentationStateDialog } from "./RepresentationStateDialog";
 import { ViewInfoOverlay } from "./ViewInfoOverlay";
-import { fetchLutData } from "../api";
-import { attachSceneRenderer, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes } from "./scene3d";
+import { encodeFramesMp4, fetchLutData } from "../api";
+import { downloadBytes } from "../viewer/xaFrameExport";
+import { createVolumeCut, cutVolumeByRoi, useVolumeCutState, Viewer3DVolumeCutPanel, volumeCuttable } from "./Viewer3DVolumeCutPanel";
+import type { VolumeCutController } from "./volumeCutController";
+import { isBoneOp } from "./volumeCutSet";
+import { PhaseDirector, type PhaseBlockers } from "./phaseDirector";
+import { clampPhase, gridDiff, phaseAvailability, phaseHoldPlan, phaseList, phaseVolumeId, type PhaseSource, type PhaseUnavailable } from "./phaseVolumes";
+import { regVolumeFromGeom, registerPhase } from "./phaseRegister";
+import type { PhaseRegState } from "./Viewer3DPhaseBar";
+import { Viewer3DPhaseBar } from "./Viewer3DPhaseBar";
+import { clearUndo } from "./undoStore";
+import type { BuildVolumeResult } from "../viewer/mpr";
+import { createBoneRemoval, useBoneRemovalState, Viewer3DBoneRemovalPanel, type BoneClick } from "./Viewer3DBoneRemovalPanel";
+import { Viewer3DBoneClickOverlay } from "./Viewer3DBoneClickOverlay";
+import type { BoneRemovalController } from "./boneRemovalController";
+import { executeVolumeCutCommand } from "./volumeCutCommands";
+import { executeShadingCommand } from "./shadingPresetCommands";
+import { executeSmoothingCommand } from "./smoothingCommands";
+import { ThresholdSurfaceDialog } from "./ThresholdSurfaceDialog";
+import {
+  abortSurfaceCreation,
+  createThresholdSurfaces,
+  executeThresholdSurfaceCommand,
+  type CreateDeps,
+  type SurfaceSource,
+} from "./thresholdSurfaceCommands";
+import { runSurfaceInWorker } from "../viewer/thresholdSurfaceClient";
+import { defaultThresholds, surfaceFits } from "../viewer/thresholdSurface";
+import { extractCinematicPresets, extractDefaultPresetId } from "../viewer/cinematicPresetStore";
+
+/** 設定キー: 組み込みの VR プリセットで陰影も切り替えるか（"off" のときだけ切り替えない）。 */
+const PRESET_SHADING_KEY = "viewer3d.presetShading";
+import { clampPresetToRange, presetLook } from "../viewer/cinematicPreset";
+import { setCinematicLook } from "../viewer/cinematicLook";
+import { desktop } from "../desktopBridge";
+import { addMeshObject, getCenterlinePoints, getObjectPolyData, attachSceneRenderer, setLinesProjection, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource, addCenterlineObject, voxelDerivedCounts, discardVoxelDerived } from "./scene3d";
+import { getLabelColoring, getLabelColoringStatus, getSceneObjects, setLabelColoring } from "./scene3dStore";
+import { executeLabelColoringCommand, labelColoringSnapshot, type LabelColoringDeps } from "./labelColoringCommand";
+import { LabelColoringSection } from "./LabelColoringSection";
+import { SurfaceModeHint } from "./SurfaceModeHint";
+import { CutSegConfirmDialog } from "./CutSegConfirmDialog";
+import { saveCutSeg } from "./cutSegExport";
+import type { CutSegContext } from "./Viewer3DCutSegSection";
+import { applyPluginSurfaces } from "./pluginSurfaceScene";
+import { applyPluginLines } from "./pluginLinesScene";
+import { subscribePluginLines } from "./pluginLinesStore";
+import { subscribePluginSurfaces } from "./pluginSurfaceStore";
 import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
 import { useI18n } from "../i18n/i18n";
-import { fetchSettings } from "../settings/settingsApi";
+import { fetchSettings, saveSettings } from "../settings/settingsApi";
 import { hexToRgb01 } from "../viewer/hexColor";
-import { VIEWER3D_CTX_KEY, parseViewer3dCtx, shouldApplyPluginView, subscribeViewer3dContext, viewer3dCtxChanged, type Viewer3DPluginView, type Viewer3DCal } from "./viewer3dCtx";
+import { VIEWER3D_CTX_KEY, parseViewer3dCtx, shouldApplyPluginView, subscribeViewer3dContext, viewer3dCalChanged, viewer3dCtxChanged, type Viewer3DPluginView, type Viewer3DCal } from "./viewer3dCtx";
 import { cameraFromView, validateClipPlanes } from "../viewer/viewer3dCamera";
 import { concatFailureMessage, resolveConcatStack } from "../viewer/concatVolume";
 import { buildConcatResampledVolume, ConcatResampleError, concatResampleErrorMessage, confirmConcatResampleMemory } from "../viewer/concatResample";
 import { concatTileId, type ConcatOpened } from "../viewer/virtualLayout";
 
 interface Viewer3DContext {
+  /** 時間連結タイルの時相の元シリーズとして起動したとき。 */
+  phase?: PhaseInfo;
+  /** 時間連結の全時相（3D 窓の中で時相を切り替えるための元。各シリーズが 1 時相）。`phase` と一緒に渡る。 */
+  phaseParts?: { study: Study; series: Series; label: string }[];
   study: Study;
   series?: Series;
   /** 起動元 2D Viewer タイルで表示中だったチャンネルインデックス（無ければ 0）。 */
@@ -102,6 +168,10 @@ interface Viewer3DContext {
   pluginView?: Viewer3DPluginView;
   /** 2D で掛けている校正。ボリュームの値をこの単位へ換算する。 */
   cal?: Viewer3DCal;
+  /** 校正の出所（"launch"＝利用者が開き直した→すぐ反映、"sync"＝開いたまま変わった→帯）。 */
+  calOrigin?: "launch" | "sync";
+  /** 2D で利用者が調整した窓（校正値の空間）。初期窓に使う。窓だけの違いでは読み直さない。 */
+  win?: { center: number; width: number };
   ts: number;
 }
 
@@ -123,15 +193,38 @@ function imageIdsForCT(
     .map((cell) => imageIdForCell(mode, cell.sopInstanceUid, cell.frame, studyUid, seriesUid));
 }
 
-const MODES: VtkRenderMode[] = ["VR", "MIP", "MINIP", "ORTHO", "SLAB"];
+/** MCP の `set_3d_render_mode` が受けるモード（Ortho・Slab は位置の指定が要るので受けない）。 */
+const RENDER_MODE_FROM_MCP: Record<string, VtkRenderMode | undefined> = { vr: "VR", mip: "MIP", minip: "MINIP", surface: "SURFACE" };
+const MODES: VtkRenderMode[] = ["VR", "MIP", "MINIP", "ORTHO", "SLAB", "SURFACE"];
 
-/** モダリティ既定の W/L（CT=40/400、他は scalar 範囲）。 */
-function defaultWl(modality: string | null, range: [number, number]): { center: number; width: number } {
-  if ((modality ?? "").toUpperCase() === "CT") return { center: 40, width: 400 };
-  const [mn, mx] = range;
-  // 幅を 1 以上にすると、値域 0.001 の ADC（Parametric Map）が一様に潰れる。
-  return { center: (mn + mx) / 2, width: mx > mn ? mx - mn : 1 };
+
+/** しきい値サーフェスの入力（画素・幾何・単位・値域）と、シーンへの足し先。ダイアログと MCP で共用。 */
+function surfaceDepsFor(view: VtkVolumeView | null, unit: string): CreateDeps & { listObjects: typeof getSceneObjects; removeObject: (id: string) => void } {
+  const getSource = (): SurfaceSource | null => {
+    const image = view?.getSceneParts().imageData;
+    const sc = image?.getPointData?.()?.getScalars?.();
+    const data = sc?.getData?.();
+    const geom = image ? geomFromImageData(image) : null;
+    if (!data || !geom || !ArrayBuffer.isView(data)) return null;
+    const range = sc.getRange() as [number, number];
+    return { data: data as unknown as SurfaceSource["data"], geom, unit, range: [range[0], range[1]] };
+  };
+  return {
+    getSource,
+    runner: runSurfaceInWorker,
+    budgetMb: getAppliedVolumeMaxMb(),
+    addMesh: (pd, o) => addMeshObject(pd, o),
+    listObjects: getSceneObjects,
+    removeObject: removeSceneObject,
+  };
 }
+
+const meshQualityDeps: MeshQualityDeps = {
+  listObjects: getSceneObjects,
+  getPolyData: getObjectPolyData,
+  addMesh: (pd, o) => addMeshObject(pd, o),
+  runner: runMeshQualityInWorker,
+};
 
 export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const isDemo = status?.demo === true;
@@ -146,6 +239,17 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [message, setMessage] = useState<string>("");
   const [title, setTitle] = useState<string>("");
   const [tilt, setTilt] = useState<number | null>(null);
+  // 時相の切替（ページを読み直さず、画素だけを入れ替える）。時相が 2 つ以上あって使えるときだけ director がある。
+  const [phaseDir, setPhaseDir] = useState<PhaseDirector | null>(null);
+  const [phaseSources, setPhaseSources] = useState<PhaseSource[]>([]);
+  const [phaseUnavailable, setPhaseUnavailable] = useState<PhaseUnavailable | null>(null);
+  // 位置の情報が先頭の時相と違う時相の、位置合わせの進み具合と結果（時相の番号 → 結果）。
+  const [phaseReg, setPhaseReg] = useState<PhaseRegState>({ running: null, fraction: 0, results: {} });
+  const phaseDirRef = useRef<PhaseDirector | null>(null);
+  phaseDirRef.current = phaseDir;
+  const phaseSourcesRef = useRef<PhaseSource[]>([]);
+  phaseSourcesRef.current = phaseSources;
+  const [phaseFps, setPhaseFps] = useState(10);
   // 体積のスライス順の SOP → k（2D の ROI を描かれている画像に合わせて載せる）と、間隔が不均一なときの各間隔。
   const [sopToK, setSopToK] = useState<Map<string, number> | undefined>(undefined);
   const [depthNote, setDepthNote] = useState<VolumeDepthNote | null>(null);
@@ -167,12 +271,30 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   useEffect(() => {
     installDebugApi();
     publishRender3dStats(() => viewRef.current?.getRenderStats() ?? null);
+    publishViewer3dVolume(() => {
+      const image = viewRef.current?.getSceneParts().imageData;
+      const src = vtkImageDataFromVolume(volIdRef.current);
+      if (!image || !src) return null;
+      return {
+        dims: [...image.getDimensions()],
+        spacing: [...image.getSpacing()],
+        origin: [...image.getOrigin()],
+        direction: [...image.getDirection()],
+        data: image.getPointData().getScalars().getData(),
+        cache: src.getPointData().getScalars().getData(),
+      };
+    });
     publishLut3dProbe(() => {
       const v = viewRef.current;
-      return v ? { rgba: Array.from(v.getLut256()), range: v.getScalarRange() } : null;
+      return v ? { rgba: Array.from(v.getLut256()), range: v.getScalarRange(), window: { center: v.getState().center, width: v.getState().width }, cine: v.getCinematic() } : null;
     });
     // 視点・クリップ面を読み書きする口（dev のみ。視点の検査用。画面の挙動は変えない）。
     publishViewer3dControl({
+      setShading: (on) => {
+        const v = viewRef.current;
+        if (v) v.setCinematic({ ...v.getCinematic(), enabled: on });
+      },
+      setCropExtent: (extent) => viewRef.current?.setCropExtentForTest(extent),
       getState: () => {
         const v = viewRef.current;
         if (!v) throw new Error("3D is not ready");
@@ -197,9 +319,22 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         return v ? v.setClipPlanes(planes) : { ok: false, reason: "3D is not ready" };
       },
       render: () => viewRef.current?.render(),
+      addCenterline: (points) => {
+        const cl = new Centerline3D();
+        for (const pt of points) cl.addControlPoint(pt);
+        return addCenterlineObject(cl, { name: "Test path" });
+      },
+      getVolumeVisible: () => {
+        const a = viewRef.current?.getSceneParts().volumeActor;
+        return a?.getVisibility ? !!a.getVisibility() : null;
+      },
+      getSmoothing: () => viewRef.current?.getSmoothing() ?? { sigmaMm: 0, computing: false, progress: 0 },
+      getMapperInputStats: (extent) => viewRef.current?.getMapperInputStats(extent) ?? null,
+      setSmoothing: (sigmaMm) => viewRef.current?.setSmoothing(sigmaMm) ?? false,
     });
     return () => {
       publishRender3dStats(null);
+      publishViewer3dVolume(null);
       publishLut3dProbe(null);
       publishViewer3dControl(null);
     };
@@ -214,6 +349,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [clipOn, setClipOn] = useState(false);
   const [lutOpen, setLutOpen] = useState<false | "presets" | "advanced">(false);
   const [cinematicOpen, setCinematicOpen] = useState(false);
+  const [smoothingOpen, setSmoothingOpen] = useState(false);
+  const [surfaceOpen, setSurfaceOpen] = useState(false);
   // プラグインが指定した視点・クリップ面（札・［指定に戻す］・クリップ面の一覧）。
   const [pluginView, setPluginView] = useState<{
     view: Viewer3DPluginView;
@@ -238,10 +375,27 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [panelOpen, setPanelOpen] = useState(false);
   const [reprOpen, setReprOpen] = useState(false);
   const [rotateMode, setRotateMode] = useState<"camera" | "actor">("camera");
+  // 組み込みの VR プリセットを選んだとき、陰影（Cinematic の 5 項目）もプリセットに合わせるか。既定は合わせる（設定 `viewer3d.presetShading`）。
+  const [presetShading, setPresetShading] = useState(true);
+  const presetShadingRef = useRef(true);
   const [presetName, setPresetName] = useState<string>("none");
   const modalityRef = useRef<string | null>(null);
+  // 自作の 3D プリセット。選択欄の値は `user:<id>`。
+  const presets3d = usePresets3d();
+  const [preset3dDialog, setPreset3dDialog] = useState<"save" | "manage" | null>(null);
+  const [preset3dNote, setPreset3dNote] = useState("");
+  /** 自作を当てる前の陰影。自作から離れるときに戻す（組み込みが当て直さない項目に、自作の値を残さないため）。 */
+  const cineBeforeUserRef = useRef<VtkCinematicParams | null>(null);
+  const onPresetRef = useRef<(value: string, loaded?: Preset3d) => boolean>(() => false);
+  const onModeRef = useRef<(next: VtkRenderMode) => void>(() => {});
   // 派生シリーズ保存（CPR/ストレート化）用の study/series 識別子。
   const seriesRef = useRef<{ studyUid: string; seriesUid: string; seriesDesc: string; c: number; t: number } | null>(null);
+  const launchStudyRef = useRef<Study | null>(null);
+  /** DICOM SEG の保存・適用に使う元シリーズの参照。連結の体積・格子を作り直した体積では無い。 */
+  const sr0 = seriesRef.current;
+  const segCtx: CutSegContext | undefined = sr0 && sopToK ? { studyUid: sr0.studyUid, seriesUid: sr0.seriesUid, c: sr0.c, t: sr0.t, sopToK } : undefined;
+  const segCtxRef = useRef<CutSegContext | undefined>(undefined);
+  segCtxRef.current = segCtx;
   // 起動時に読んだコンテキスト。別シリーズ/C/T で 2D から再起動されたかの判定に使う。
   const ctxRef = useRef<Viewer3DContext | null>(null);
   const [volumeId, setVolumeId] = useState<string>("");
@@ -249,53 +403,249 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [sceneGeom, setSceneGeom] = useState<VolumeGeom | null>(null);
   // 3D Cut（lasso）対象 ROI の id（null=カット非アクティブ）。
   const [cutTargetId, setCutTargetId] = useState<string | null>(null);
+  // ボリューム本体の投げ縄切り取り。
+  const [volumeCut, setVolumeCut] = useState<VolumeCutController | null>(null);
+  // 外部の AI から切り取りの SEG 保存が要求されたときの確認（利用者が［保存］を押したときだけ保存する）。
+  const [segConfirm, setSegConfirm] = useState<{ reqId: string; cuts: number; ml: number; busy: boolean } | null>(null);
+  const segConfirmRef = useRef(segConfirm);
+  segConfirmRef.current = segConfirm;
+  const volumeCutRef = useRef<VolumeCutController | null>(null);
+  const [volumeCutOn, setVolumeCutOn] = useState(false);
+  const volumeCutState = useVolumeCutState(volumeCut);
+  // 骨を除く（CT）。クリックのモードはほかのクリックを使う操作と排他。
+  const [boneRemoval, setBoneRemoval] = useState<BoneRemovalController | null>(null);
+  const [boneClick, setBoneClick] = useState<BoneClick | null>(null);
+  const endBoneClick = useCallback(() => setBoneClick(null), []);
+  const boneRemoved = !!volumeCut && volumeCut.getOps().some(isBoneOp);
+  // 直交断面・スラブへ切り替えたらクリックのモードを終える。
+  useEffect(() => {
+    if (!volumeCuttable(mode)) setBoneClick(null);
+  }, [mode]);
+  // 切り取りの実行・取消・適用で元の画素が変わったら、平滑化したコピーを作り直す（切った所が表示に反映されるように）。
+  const cutVersion = volumeCutState?.version ?? 0;
+  useEffect(() => {
+    viewRef.current?.refreshSmoothing();
+  }, [cutVersion]);
   // 3D 計測（ルーラー）モード。
   const [measureMode, setMeasureMode] = useState(false);
+  // 目印（2D の点の ROI）。座標系が分からない・連結ボリュームでは文脈を持たない。
+  const [pointMode, setPointMode] = useState(false);
+  const [pointCtx, setPointCtx] = useState<PointContext | null>(null);
+  const refPoints = useRefPoints(pointCtx);
   // 向きスナップの「反対側から」トグル（全モード共通）。
   const [snapFlip, setSnapFlip] = useState(false);
-  // 手動内視鏡経路 編集モード。
-  const [endoPathMode, setEndoPathMode] = useState(false);
   // 中心線解析ダイアログ対象（ROI/メッシュ）。
   const [analyzeTarget, setAnalyzeTarget] = useState<{ id: string; name: string } | null>(null);
   // メッシュ修復ダイアログ対象。
   const [repairTarget, setRepairTarget] = useState<{ id: string; name: string } | null>(null);
+  const [qualityTarget, setQualityTarget] = useState<string | null>(null);
   // カラーレジェンド overlay 表示。
   const [legendOn, setLegendOn] = useState(false);
   // 凡例の単位（3D のボリュームの実際の単位）。ボリュームを作ったあとに決める。
   const [legendUnitText, setLegendUnitText] = useState("");
+  const legendUnitRef = useRef("");
+  legendUnitRef.current = legendUnitText;
   // 2D の校正を掛けて開いたときの単位（空なら校正なし）と係数。ヒストグラム（キャッシュはモダリティ値）の換算に使う。
   const [calNote, setCalNote] = useState("");
   const calScaleRef = useRef(1);
+  // 開いたあとに 2D の校正が変わったときの扱い（画素だけを換算し直す。置いた計測・メッシュ・視点は消さない）。
+  const appliedCalRef = useRef<Viewer3DCal | undefined>(undefined);
+  const calSyncableRef = useRef(false); // 再サンプル（連結）は元の画素を作り直せないので、帯だけ出して「開き直すと反映」にする
+  const baseLegendUnitRef = useRef("");
+  const volIdRef = useRef("");
+  const [pendingCal, setPendingCal] = useState<{ cal: Viewer3DCal | undefined; canApply: boolean } | null>(null);
+  const [calBusy, setCalBusy] = useState(false);
+  const [calMsg, setCalMsg] = useState("");
   // Cinematic v2（パストレース）オーバーレイ表示。
   const [pathTraceOn, setPathTraceOn] = useState(false);
+  const pathTraceOnRef = useRef(false);
+  pathTraceOnRef.current = pathTraceOn;
   // パストレースは VR のボリューム描画の置き換え。VR 以外のモード（MIP・MinIP・Ortho・Slab）に切り替えたら Off にして、
   // 選んだモードの表示に戻す（モード変更の経路が複数あるので、ここで一括して受ける）。VR に戻っても Off のまま（重い GPU 処理を黙って再開しない）。
   useEffect(() => {
     if (mode !== "VR") setPathTraceOn(false);
   }, [mode]);
 
-  // カット/計測/経路編集は排他（同時にオーバーレイがクリックを奪い合わないように）。
+  // カット/計測は排他（同時にオーバーレイがクリックを奪い合わないように）。
   const startCut = useCallback((id: string) => {
+    setBoneClick(null);
+    setPointMode(false);
     setMeasureMode(false);
-    setEndoPathMode(false);
+    setVolumeCutOn(false);
     setCutTargetId(id);
   }, []);
-  const toggleMeasure = useCallback(() => {
+  // ROI の内側／外側でボリュームを切る（ROI の格子を表示の格子に引き直してから切る）。
+  const cutByRoi = useCallback((id: string, how: "inside" | "outside") => cutVolumeByRoi(volumeCutRef.current, id, how), []);
+  const togglePoint = useCallback(() => {
+    setBoneClick(null);
     setCutTargetId(null);
-    setEndoPathMode(false);
+    setMeasureMode(false);
+    setVolumeCutOn(false);
+    setPointMode((v) => !v);
+  }, []);
+  const toggleMeasure = useCallback(() => {
+    setBoneClick(null);
+    setPointMode(false);
+    setCutTargetId(null);
+    setVolumeCutOn(false);
     setMeasureMode((v) => !v);
   }, []);
-  const toggleEndoPath = useCallback(() => {
-    setCutTargetId(null);
-    setMeasureMode(false);
-    setEndoPathMode((v) => !v);
+  // 中心線を、Virtual endoscopy ウィンドウへ経路として渡して開く（内視鏡はそちらで行う）。
+  const openCenterlineInVirtualEndo = useCallback(async (id: string, name: string): Promise<"ok" | "no-series" | "no-path" | "failed"> => {
+    const sr = seriesRef.current;
+    const study = launchStudyRef.current;
+    if (!sr || !study) return "no-series"; // 連結したボリュームは、1 つのシリーズとして開けない
+    const points = getCenterlinePoints(id);
+    if (!points || points.length < 2) return "no-path";
+    try {
+      const series = (await fetchSeries(sr.studyUid)).find((x) => x.seriesInstanceUid === sr.seriesUid);
+      if (!series) return "failed";
+      openVirtualEndo({ study: { ...study, studyInstanceUid: sr.studyUid }, series, c: sr.c, t: sr.t, importPath: { name, points } });
+      return "ok";
+    } catch {
+      return "failed";
+    }
   }, []);
   const analyzeCenterline = useCallback((id: string, name: string) => {
+    setBoneClick(null);
+    setPointMode(false);
     setMeasureMode(false);
-    setEndoPathMode(false);
     setCutTargetId(null);
+    setVolumeCutOn(false);
     setAnalyzeTarget({ id, name });
   }, []);
+
+  const onBoneClickMode = useCallback((next: BoneClick | null) => {
+    setPointMode(false);
+    setMeasureMode(false);
+    setCutTargetId(null);
+    setVolumeCutOn(false);
+    setBoneClick(next);
+  }, []);
+
+  const labelColoringDeps = (): LabelColoringDeps => ({
+    get: getLabelColoring,
+    set: setLabelColoring,
+    status: getLabelColoringStatus,
+    roiCount: () => getSceneObjects().filter((o) => o.kind === "roi").length,
+    effective: () => pathTraceOnRef.current && modeRef.current === "VR",
+  });
+
+  // 外部（main の中継）からの切り取り。画面の操作と同じ入口（VolumeCutController）を使う。
+  useEffect(() => {
+    const d = desktop();
+    if (!d?.onViewerCmd || !d.viewerCmdResult) return;
+    return d.onViewerCmd((cmd) => {
+      if (cmd.kind === "list3dShading" || cmd.kind === "apply3dShading") {
+        void executeShadingCommand({ view: viewRef.current }, cmd)
+          .catch(() => ({ ok: false, error: "viewer-failed" }))
+          .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      if (cmd.kind === "save3dCutSeg") {
+        const ctl = volumeCutRef.current;
+        const reply = (r: { ok: boolean; error?: string; data?: unknown }) => d.viewerCmdResult?.(cmd.reqId, r);
+        if (!ctl || !segCtxRef.current) reply({ ok: false, error: "no-viewer" });
+        else if (segConfirmRef.current) reply({ ok: false, error: "busy" });
+        else if (ctl.getOpsCount() === 0) reply({ ok: false, error: "no-cuts" });
+        else {
+          const st = ctl.getState();
+          setSegConfirm({ reqId: cmd.reqId, cuts: st.cuts, ml: st.volumeMl, busy: false });
+        }
+        return;
+      }
+      if (cmd.kind === "set3dRenderMode") {
+        const m = (cmd.params as { mode?: unknown } | undefined)?.mode;
+        const next = typeof m === "string" ? RENDER_MODE_FROM_MCP[m] : undefined;
+        if (!next) d.viewerCmdResult?.(cmd.reqId, { ok: false, error: "bad-param:mode" });
+        else if (!viewRef.current) d.viewerCmdResult?.(cmd.reqId, { ok: false, error: "no-viewer" });
+        else {
+          onModeRef.current(next);
+          d.viewerCmdResult?.(cmd.reqId, { ok: true, data: { mode: m } });
+        }
+        return;
+      }
+      if (cmd.kind === "set3dPhase") {
+        const reply = (r: { ok: boolean; error?: string; data?: unknown }) => d.viewerCmdResult?.(cmd.reqId, r);
+        const dir = phaseDirRef.current;
+        const idx = clampPhase((cmd.params as { index?: unknown } | undefined)?.index, phaseSourcesRef.current.length);
+        if (!viewRef.current) reply({ ok: false, error: "no-viewer" });
+        else if (idx === null) reply({ ok: false, error: "bad-param:index" });
+        else if (!dir) reply({ ok: false, error: "phase-unavailable" });
+        else {
+          const previousIndex = dir.getState().index;
+          void dir.goTo(idx).then((r) => {
+            if (r.ok) reply({ ok: true, data: { index: r.index, count: dir.getState().count, previousIndex } });
+            else reply({ ok: false, error: r.reason === "blocked" ? "phase-blocked" : r.reason === "range" ? "bad-param:index" : r.reason });
+          });
+        }
+        return;
+      }
+      if (cmd.kind === "set3dLabelColoring") {
+        d.viewerCmdResult?.(cmd.reqId, executeLabelColoringCommand(labelColoringDeps(), cmd));
+        return;
+      }
+      if (cmd.kind === "set3dSmoothing") {
+        void executeSmoothingCommand({ view: viewRef.current }, cmd)
+          .catch(() => ({ ok: false, error: "viewer-failed" }))
+          .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      if (cmd.kind === "create3dThresholdSurface" || cmd.kind === "remove3dThresholdSurface") {
+        void executeThresholdSurfaceCommand(surfaceDepsFor(viewRef.current, legendUnitRef.current), cmd)
+          .catch(() => ({ ok: false, error: "viewer-failed" }))
+          .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      if (cmd.kind === "simplify3dSurface") {
+        void executeMeshQualityCommand(meshQualityDeps, cmd)
+          .catch(() => ({ ok: false, error: "viewer-failed" }))
+          .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      if (cmd.kind === "list3dPresets" || cmd.kind === "apply3dPreset") {
+        const preset3dDeps = {
+          ready: !!viewRef.current,
+          mode: modeRef.current,
+          modality: modalityRef.current,
+          select: (value: string, preset?: Preset3d) => onPresetRef.current(value, preset),
+        };
+        void executePreset3dCommand(preset3dDeps, cmd)
+          .catch(() => ({ ok: false, error: "viewer-failed" }))
+          .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      const image = viewRef.current?.getSceneParts().imageData;
+      const deps = {
+        labelColoring: () => labelColoringSnapshot(labelColoringDeps()),
+        controller: volumeCutRef.current,
+        geom: image ? geomFromImageData(image) : null,
+        mode: modeRef.current,
+        smoothing: () => {
+          const sm = viewRef.current?.getSmoothing();
+          return sm ? { sigmaMm: sm.sigmaMm, computing: sm.computing } : null;
+        },
+        phase: () => {
+          const dir = phaseDirRef.current;
+          if (!dir) return null;
+          const st = dir.getState();
+          return { index: st.index, count: st.count, held: st.hold, label: phaseSourcesRef.current[st.index]?.label };
+        },
+      };
+      void executeVolumeCutCommand(deps, cmd)
+        .catch(() => ({ ok: false, error: "viewer-failed" }))
+        .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+    });
+  }, []);
+
+  // 最小値投影では切った所に最大値を書く（最小値のままだと切った所が投影に残る）。
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !volumeCut) return;
+    const sync = () => volumeCut.setFill(mode === "MINIP" ? "max" : "min");
+    sync();
+    return view.onStateChanged(sync);
+  }, [mode, volumeCut]);
 
   const mode2 = status?.mode === "standalone" ? "standalone" : "web";
 
@@ -341,8 +691,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       }
       // 面内の格子が違う連結: 元のスライスを並べず、共通の格子へ再サンプルしたメモリ内ボリュームにする。
       const rs = cc?.ok && cc.kind === "resample" ? cc : null;
-      setTitle(ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid);
+      const baseTitle = ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid;
+      setTitle(ctx.phase ? `${baseTitle}${t("series.concat.phaseTitle", { n: ctx.phase.index + 1, total: ctx.phase.total, label: ctx.phase.label })}` : baseTitle);
       modalityRef.current = series.modality;
+      launchStudyRef.current = ctx.study;
       seriesRef.current = ctx.concat ? null : {
         studyUid: ctx.study.studyInstanceUid,
         seriesUid: series.seriesInstanceUid,
@@ -365,6 +717,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         const t0 = Math.min(Math.max(0, ctx.t ?? 0), Math.max(0, layout.nT - 1));
         guardLayout = layout;
         if (seriesRef.current) seriesRef.current = { ...seriesRef.current, c: c0, t: t0 };
+        const sr = seriesRef.current;
+        if (sr && layout.frameOfReferenceUID) {
+          setPointCtx({ patientKey: derivePatientKey(ctx.study), forUid: layout.frameOfReferenceUID, studyUid: sr.studyUid, seriesUid: sr.seriesUid, c: c0, t: t0 });
+        }
         if (ctx.range) {
           // 範囲つき: 全体に黙って戻さない（フォールバックもしない）。
           const ranged = rangedStackIds(layout, mode2, ctx.study.studyInstanceUid, series.seriesInstanceUid, c0, t0, ctx.range);
@@ -444,32 +800,40 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         maxBytes: memDecision.enforceMaxBytes,
       });
       setTilt(built.corrected ? (built.tiltAngleDeg ?? null) : null);
-      if (built.sortedImageIds) {
-        const ids = built.sortedImageIds;
-        // 体積のスライス順の SOP → 格子番号（2D の ROI を、描かれている画像と同じスライスに載せる。補間した面には載せない）。
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const sops = ids.map((id) => ((metaData.get("sopCommonModule", id) ?? {}) as any).sopInstanceUID as string | undefined);
-        setSopToK(sopGridIndexMap(sops, built.grid?.gridIndexOf));
-      } else {
-        setSopToK(undefined);
-      }
-      setDepthNote(volumeDepthNote(built.geometry, built.grid));
-      setVolumeDepth({
-        gridIndexOf: built.grid?.gridIndexOf ?? (built.sortedImageIds ? built.geometry.order.map((_, i) => i) : undefined),
-        widths: built.geometry.widths,
-        positions: built.geometry.positions.map((p) => p - built.geometry.positions[0]),
-        gridCount: built.grid?.count ?? built.geometry.positions.length,
-        source: built.geometry.source,
-        kind: built.geometry.kind,
-      });
+      // 体積のスライス順の SOP・深さの対応は、時相ごとに違う（4D の時相は別の画像）ので、切り替えのたびにも呼ぶ。
+      const applyBuiltMeta = (b: BuildVolumeResult) => {
+        if (b.sortedImageIds) {
+          const ids = b.sortedImageIds;
+          // 体積のスライス順の SOP → 格子番号（2D の ROI を、描かれている画像と同じスライスに載せる。補間した面には載せない）。
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const sops = ids.map((id) => ((metaData.get("sopCommonModule", id) ?? {}) as any).sopInstanceUID as string | undefined);
+          setSopToK(sopGridIndexMap(sops, b.grid?.gridIndexOf));
+        } else {
+          setSopToK(undefined);
+        }
+        setDepthNote(volumeDepthNote(b.geometry, b.grid));
+        setVolumeDepth({
+          gridIndexOf: b.grid?.gridIndexOf ?? (b.sortedImageIds ? b.geometry.order.map((_, i) => i) : undefined),
+          widths: b.geometry.widths,
+          positions: b.geometry.positions.map((p) => p - b.geometry.positions[0]),
+          gridCount: b.grid?.count ?? b.geometry.positions.length,
+          source: b.geometry.source,
+          kind: b.geometry.kind,
+        });
+      };
+      applyBuiltMeta(built);
       setVolumeId(volId);
+      volIdRef.current = volId;
       // 先頭スライスのメタデータ（RescaleType）から単位を決める。imageId が無い連結の再サンプルはモダリティ既定。
       const firstId = built.sortedImageIds?.[0];
       // 2D で校正（SUV など）を掛けていれば、その単位が 3D の値の単位（値は下で換算する）。
       const cal = rs ? undefined : ctx.cal;
       calScaleRef.current = cal?.scale ?? 1;
+      appliedCalRef.current = cal;
+      calSyncableRef.current = !rs;
+      baseLegendUnitRef.current = legendUnit(firstId ? resolveValueUnit(firstId) : undefined, series.modality);
       setCalNote(cal ? cal.unit : "");
-      setLegendUnitText(cal?.unit ?? legendUnit(firstId ? resolveValueUnit(firstId) : undefined, series.modality));
+      setLegendUnitText(cal?.unit ?? baseLegendUnitRef.current);
 
       // Cornerstone が構築したボリュームから scalar 付き vtkImageData を組み立てて pure vtk へ渡す
       // （streaming volume の imageData は scalar を pointData に持たないため作り直す）。
@@ -509,7 +873,28 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       } catch {
         /* ignore */
       }
-      const wl = defaultWl(series.modality, range);
+      // 初期窓: 2D で調整した窓 ＞ DICOM の窓タグ ＞ 自動窓（設定が「全範囲」なら常に全範囲）。リセットも同じ窓へ戻す。
+      let initialMode: InitialWindowMode = "auto";
+      try {
+        initialMode = parseInitialWindowMode((await fetchSettings())["viewer3d.initialWindow"]);
+      } catch {
+        /* 設定が読めなければ自動 */
+      }
+      const calScale = cal?.scale ?? 1;
+      const sorted = built.sortedImageIds;
+      const tagWindow = sorted?.length
+        ? seriesTagWindow(
+            [sorted[0], sorted[Math.floor(sorted.length / 2)], sorted[sorted.length - 1]].map((id) => metaData.get("voiLutModule", id)),
+            calScale,
+          )
+        : null;
+      const { win: wl } = resolveInitialWindow({
+        mode: initialMode,
+        ctxWindow: rs ? null : ctx.win,
+        tagWindow,
+        scalars: imageData.getPointData().getScalars().getData() as ArrayLike<number>,
+        range,
+      });
       wlDefaultRef.current = wl;
 
       const scheme = await resolveSchemeFor(built.sortedImageIds?.[0] ?? imageIds[0]);
@@ -521,6 +906,20 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         width: wl.width,
       });
       viewRef.current = view;
+      // 元の値の読み先は、いま表示している時相のボリューム（時相を変えると読み先も変わる）。
+      const ctl = createVolumeCut(view, () => volIdRef.current, () => calScaleRef.current);
+      volumeCutRef.current = ctl;
+      setVolumeCut(ctl);
+      const modality = series.modality;
+      setBoneClick(null);
+      const makeBone = (c: VolumeCutController) =>
+        createBoneRemoval(
+          c,
+          () => (modality !== "CT" ? "not-ct" : calScaleRef.current !== 1 ? "calibrated" : "ok"),
+          () => t("bone.highlightName"),
+          () => t("bone.sampleName"),
+        );
+      setBoneRemoval(ctl && makeBone(ctl));
       // 背景色（環境設定）。読めなければ黒のまま。設定を変えたら開き直すと反映する（2D と同じ）。
       fetchSettings()
         .then((m) => {
@@ -531,6 +930,20 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           const quality = parseRenderQuality(m["viewer3d.renderQuality"]);
           view.setRenderQuality(quality);
           setRenderQuality(quality);
+          const ps = m[PRESET_SHADING_KEY] !== "off";
+          presetShadingRef.current = ps;
+          setPresetShading(ps);
+          // 既定のプリセット（Cinematic）があれば、開いたときに 1 回だけ適用する。見つからない・適用できないときは既定の見た目のまま開く。
+          try {
+            const defId = extractDefaultPresetId(m);
+            const pr = defId ? extractCinematicPresets(m).items.find((x) => x.id === defId) : undefined;
+            if (pr) {
+              view.setCinematic(clampPresetToRange(pr.params, view.getScalarRange()).params);
+              setCinematicLook(presetLook(pr));
+            }
+          } catch {
+            /* 既定の見た目のまま */
+          }
         })
         .catch(() => undefined);
       // mesh / 3D ROI アクターを同一 vtk シーンへ重畳するため renderer を接続。
@@ -539,16 +952,185 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         attachSceneRenderer({
           renderer: parts.renderer,
           render: parts.render,
-          setVolumeOpacityScale: (f) => view.setOpacityScale(f),
         });
         const geom = geomFromImageData(parts.imageData);
         setSceneGeom(geom);
         // クリップ箱（埋め込み表示）の基準幾何を設定し、クロップ変化を購読して
         // 埋め込みオブジェクトをボリュームと一緒にカットする。
         setClipContext(geom);
+        // 表面の値の色分けの元＝表示中のボリューム。校正の切替（in-place の換算）に追随するよう、呼ぶたびに今の値と単位を返す。
+        setSurfaceValueSource(() => {
+          const g = geomFromImageData(view.getSceneParts().imageData);
+          const sc = view.getSceneParts().imageData?.getPointData?.()?.getScalars?.();
+          // 色分けは切る前の値で。
+          const data = (volumeCutRef.current?.uncutData() ?? sc?.getData?.()) as ArrayLike<number> | undefined;
+          return g && data ? { scalars: data, geom: g, unit: legendUnitRef.current } : null;
+        });
         view.subscribeClip((extent) => updateClip(extent));
       } catch {
         /* シーン重畳が使えなくてもボリューム表示は継続 */
+      }
+
+      // ── 時相の切替（3D 窓の中で、同じ画像データの画素だけを入れ替える。ページは読み直さない）──
+      phaseDirRef.current?.dispose();
+      setPhaseDir(null);
+      setPhaseSources([]);
+      setPhaseUnavailable(null);
+      setPhaseReg({ running: null, fraction: 0, results: {} });
+      const sr0 = seriesRef.current;
+      const phaseParts = ctx.phaseParts && ctx.phaseParts.length >= 2 ? ctx.phaseParts.map((p) => ({ part: p, label: p.label })) : undefined;
+      const sources = ctx.concat || !sr0 ? [] : phaseList({ studyUid: sr0.studyUid, seriesUid: sr0.seriesUid, c: sr0.c, nT: guardLayout?.nT ?? 1, parts: phaseParts });
+      if (sources.length >= 2 && sr0) {
+        setPhaseSources(sources);
+        const avail = phaseAvailability({ phaseCount: sources.length, calScale: cal?.scale ?? 1, resampled: !!rs || !!ctx.concat });
+        if (!avail.ok) {
+          setPhaseUnavailable(avail.reason);
+        } else {
+          const startIndex = phaseParts ? Math.min(Math.max(0, ctx.phase?.index ?? 0), sources.length - 1) : Math.min(sr0.t, sources.length - 1);
+          const img0 = view.getSceneParts().imageData;
+          const d0 = img0.getDimensions() as number[];
+          const bpe = (img0.getPointData().getScalars().getData() as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 4;
+          const hold = phaseHoldPlan({ volumeBytes: d0[0] * d0[1] * d0[2] * bpe, phaseCount: sources.length, budgetBytes: getAppliedVolumeMaxMb() * 1024 * 1024 }).hold;
+          const builtByIdx = new Map<number, BuildVolumeResult>([[startIndex, built]]);
+          const inflight = new Map<number, Promise<string>>();
+          const idOf = (i: number) => (i === startIndex ? volId : phaseVolumeId(volId, sources[i]));
+          const build = async (i: number): Promise<string> => {
+            const src = sources[i];
+            const vid = idOf(i);
+            if (cache.getVolume(vid)) return vid;
+            const layout = await fetchSeriesLayout(src.studyUid, src.seriesUid);
+            const c = Math.min(Math.max(0, src.c), Math.max(0, layout.nC - 1));
+            const tt = Math.min(Math.max(0, src.t), Math.max(0, layout.nT - 1));
+            let ids: string[];
+            if (ctx.range) {
+              const ranged = rangedStackIds(layout, mode2, src.studyUid, src.seriesUid, c, tt, ctx.range);
+              if (!ranged.ok) throw new Error("range");
+              ids = ranged.imageIds;
+            } else {
+              ids = imageIdsForCT(layout, mode2, c, tt, src.studyUid, src.seriesUid);
+            }
+            if (ids.length < 3) throw new Error("slices");
+            if (mode2 === "web") await prefetchSeries(src.studyUid, src.seriesUid).catch(() => undefined);
+            builtByIdx.set(i, await buildMprVolume(ids, series.modality, vid, { maxBytes: memDecision.enforceMaxBytes }));
+            // 位置の情報が先頭の時相の格子と違う時相だけ、その格子へ再サンプルして剛体位置合わせする（揃っていれば通らない）。
+            if (phaseParts && i !== startIndex) await alignToStartGrid(i, vid);
+            return vid;
+          };
+          let fixedReg: Promise<ReturnType<typeof regVolumeFromGeom> | null> | null = null;
+          const getFixedReg = () => {
+            fixedReg ??= (async () => {
+              await build(startIndex); // 保持していないとき、先頭の時相が外れていれば作り直す（キャッシュにあれば何もしない）
+              const img = vtkImageDataFromVolume(volId);
+              const g = img ? geomFromImageData(img) : null;
+              return img && g ? regVolumeFromGeom(img.getPointData().getScalars().getData() as ArrayLike<number>, g) : null;
+            })();
+            return fixedReg;
+          };
+          const alignToStartGrid = async (i: number, vid: string): Promise<void> => {
+            const img = vtkImageDataFromVolume(vid);
+            const g = img ? geomFromImageData(img) : null;
+            const startGeom = geomFromImageData(img0);
+            if (!img || !g || !startGeom || gridDiff(startGeom, g).length === 0) return;
+            const fixed = await getFixedReg();
+            const startVol = cache.getVolume(volId) as unknown as { dimensions: number[]; spacing: number[]; origin: number[]; direction: number[]; metadata: Record<string, unknown> } | undefined;
+            if (!fixed || !startVol) throw new Error("phase-register: start volume unavailable");
+            const moving = regVolumeFromGeom(img.getPointData().getScalars().getData() as ArrayLike<number>, g);
+            setPhaseReg((p) => ({ ...p, running: i, fraction: 0 }));
+            try {
+              const r = await registerPhase(fixed, moving, { onProgress: (f) => setPhaseReg((p) => ({ ...p, running: i, fraction: f })) });
+              try { cache.removeVolumeLoadObject(vid); } catch { /* すでに無い */ }
+              const md = { ...startVol.metadata, BitsAllocated: 32, BitsStored: 32, HighBit: 31 };
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              (volumeLoader.createLocalVolume as any)(vid, {
+                metadata: md,
+                dimensions: [...startVol.dimensions],
+                spacing: [...startVol.spacing],
+                origin: [...startVol.origin],
+                direction: [...startVol.direction],
+                scalarData: r.values,
+              });
+              const sb = builtByIdx.get(startIndex);
+              if (sb) builtByIdx.set(i, sb); // 格子は先頭の時相と同じ（深さの対応も同じ）
+              setPhaseReg((p) => ({ running: null, fraction: 1, results: { ...p.results, [i]: { applied: r.applied, before: r.before, after: r.after, translationMm: r.translationMm, eulerDeg: r.eulerDeg, error: r.error } } }));
+            } catch (e) {
+              setPhaseReg((p) => ({ ...p, running: null }));
+              throw e;
+            }
+          };
+          const director = new PhaseDirector({
+            sources,
+            startIndex,
+            hold,
+            ensure: (i) => {
+              let p = inflight.get(i);
+              if (!p) {
+                p = build(i).finally(() => inflight.delete(i));
+                inflight.set(i, p);
+              }
+              return p;
+            },
+            read: (vid) => {
+              const img = vtkImageDataFromVolume(vid);
+              const g = img ? geomFromImageData(img) : null;
+              return img && g ? { values: img.getPointData().getScalars().getData() as ArrayLike<number>, geom: g } : null;
+            },
+            currentGeom: () => {
+              const img = viewRef.current?.getSceneParts().imageData;
+              return img ? geomFromImageData(img) : null;
+            },
+            apply: (i, vid, values) => {
+              const v = viewRef.current;
+              if (!v) return;
+              volIdRef.current = vid;
+              setVolumeId(vid);
+              v.replaceScalars(values);
+              // 切り取りは新しい画素に掛け直す。骨の除去（元の画素から作った物）は外れるので、履歴を消して作り直す。
+              const dropped = volumeCutRef.current?.rebase() ?? 0;
+              if (dropped > 0) {
+                clearUndo();
+                setBoneClick(null);
+                const c = volumeCutRef.current;
+                setBoneRemoval(c && makeBone(c));
+              }
+              const b = builtByIdx.get(i);
+              if (b) applyBuiltMeta(b);
+              const src = sources[i];
+              const sr = seriesRef.current;
+              if (sr) seriesRef.current = { ...sr, studyUid: src.studyUid, seriesUid: src.seriesUid, seriesDesc: phaseParts ? src.label : sr.seriesDesc, c: src.c, t: src.t };
+              setPointCtx((prev) => (prev ? { ...prev, studyUid: src.studyUid, seriesUid: src.seriesUid, c: src.c, t: src.t } : prev));
+              // 2D から同じ時相で開き直されたら読み直さず、別の時相なら読み直す（コンテキストの同一性を、いまの時相に合わせる）。
+              const cur = ctxRef.current;
+              if (cur) {
+                ctxRef.current = phaseParts
+                  ? { ...cur, study: phaseParts[i].part.study, series: phaseParts[i].part.series, t: 0, phase: { index: i, total: sources.length, label: src.label } }
+                  : { ...cur, t: src.t };
+              }
+              setTitle(`${phaseParts ? src.label : baseTitle}${t("viewer3d.phase.title", { n: i + 1, total: sources.length, label: src.label })}`);
+            },
+            release: (vid) => {
+              try {
+                cache.removeVolumeLoadObject(vid);
+              } catch {
+                /* すでに無い */
+              }
+            },
+            blockers: () => {
+              const c = voxelDerivedCounts();
+              const bone = !!volumeCutRef.current?.getOps().some(isBoneOp);
+              const b: PhaseBlockers = { total: c.objects + c.measurements + (bone ? 1 : 0), objects: c.objects, measurements: c.measurements, bone };
+              return b;
+            },
+            discard: () => discardVoxelDerived(),
+          });
+          director.setStartVolume(volId);
+          setPhaseDir(director);
+          phaseDirRef.current = director;
+          try {
+            setPhaseFps(Math.max(1, Math.min(30, Number((await fetchSettings())["viewer.cineFps"]) || 10)));
+          } catch {
+            /* 既定の fps のまま */
+          }
+        }
       }
       setPhase("ready");
     } catch (e) {
@@ -582,6 +1164,78 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
+  // 開いたまま 2D の校正が変わったとき: 帯で知らせ、［読み直す］で画素だけを換算し直す（ページは読み直さない）。
+  // 校正は同一性キーに入れていない（入れると置いた計測・メッシュ・視点まで消える）。
+  const calCtxRef = useRef<(next: Viewer3DContext | null) => void>(() => undefined);
+  calCtxRef.current = (next) => {
+    if (!next || phaseRef.current !== "ready") return;
+    if (viewer3dCtxChanged(ctxRef.current, next)) return; // 別のシリーズ・範囲は、既存の再読込に任せる
+    if (!viewer3dCalChanged(appliedCalRef.current, next.cal)) {
+      setPendingCal(null);
+      return;
+    }
+    if (calSyncableRef.current && next.calOrigin === "launch") {
+      void applyCalSync(next.cal); // 利用者が明示して開き直した: 帯なしですぐ反映
+      return;
+    }
+    setPendingCal({ cal: next.cal, canApply: calSyncableRef.current });
+  };
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === VIEWER3D_CTX_KEY) calCtxRef.current(parseViewer3dCtx<Viewer3DContext>(e.newValue));
+    };
+    window.addEventListener("storage", onStorage);
+    const off = subscribeViewer3dContext(() => calCtxRef.current(parseViewer3dCtx<Viewer3DContext>(localStorage.getItem(VIEWER3D_CTX_KEY))));
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      off();
+    };
+  }, []);
+
+  /** 2D の校正に合わせて、ボリュームの画素と値の空間にある表示の状態だけを換算し直す。シーン・視点・クリップ・モードには触れない。 */
+  const applyCalSync = async (nextCal: Viewer3DCal | undefined) => {
+    const view = viewRef.current;
+    const vid = volIdRef.current;
+    if (!view || !vid || calBusy) return;
+    setCalBusy(true);
+    setCalMsg("");
+    try {
+      // キャッシュのモダリティ値から作り直す（換算の誤差を積み重ねない）。
+      const fresh = vtkImageDataFromVolume(vid);
+      if (!fresh) throw new Error("volume");
+      const newScale = nextCal?.scale ?? 1;
+      const oldScale = calScaleRef.current;
+      const converted = scaleScalars(fresh.getPointData().getScalars().getData() as ArrayLike<number>, newScale);
+      const dst = view.getSceneParts().imageData;
+      const sc = dst.getPointData().getScalars();
+      sc.setData(converted as Float32Array);
+      sc.modified();
+      dst.modified();
+      const ratio = newScale / oldScale;
+      const { droppedLut } = view.rescaleValues(ratio);
+      wlDefaultRef.current = { center: wlDefaultRef.current.center * ratio, width: wlDefaultRef.current.width * ratio };
+      calScaleRef.current = newScale;
+      appliedCalRef.current = nextCal;
+      volumeCutRef.current?.refill();
+      setCalNote(nextCal ? nextCal.unit : "");
+      setLegendUnitText(nextCal?.unit ?? baseLegendUnitRef.current);
+      if (droppedLut) {
+        setUserLutName(null);
+        setPresetName("none");
+      }
+      setCalMsg(
+        droppedLut
+          ? t("viewer3d.calApplied.lutDropped", { unit: nextCal?.unit ?? baseLegendUnitRef.current })
+          : t("viewer3d.calApplied", { unit: nextCal?.unit ?? baseLegendUnitRef.current }),
+      );
+      setPendingCal(null);
+    } catch {
+      setCalMsg(t("viewer3d.calApplyFailed"));
+    } finally {
+      setCalBusy(false);
+    }
+  };
+
   // プラグインが指定した視点・クリップ面。開いた直後（ready 後）と、開いたまま更新されたとき（通知）に適用する。
   // 同じシリーズのままなら読み直さず、視点と札だけが変わる（置いた計測・メッシュは残る）。
   useEffect(() => {
@@ -600,6 +1254,32 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       }
     });
   }, []);
+
+  // プラグインが渡した頂点ごとの値つきのメッシュ。このシリーズ向けの新しいものだけを足す（同じ key は置き換え）。
+  // 窓が後から開いた分は、購読の開始時にストアが過去の分を受け取って通知する。
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const uid = seriesRef.current?.seriesUid;
+    if (!uid) return; // 連結ボリュームは対象外
+    const applied = new Map<string, number>();
+    applyPluginSurfaces(uid, applied);
+    return subscribePluginSurfaces(() => void applyPluginSurfaces(uid, applied));
+  }, [phase]);
+
+  // プラグインが渡した線の束。初めて足した線が求める表示（3 断面／物体だけ）へ 1 度だけ切り替える。
+  // 既定の VR のままだと線がボリュームの中に隠れて、最初の画面に何も見えない。置き換えでは利用者の選んだ表示を変えない。
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const uid = seriesRef.current?.seriesUid;
+    if (!uid) return; // 連結ボリュームは対象外
+    const applied = new Map<string, number>();
+    const run = () => {
+      const r = applyPluginLines(uid, applied);
+      if (r.firstView) onModeRef.current(r.firstView === "ortho" ? "ORTHO" : "SURFACE");
+    };
+    run();
+    return subscribePluginLines(run);
+  }, [phase]);
 
   // 適用のあとに視点が動いたら（向きスナップ・Reset View・マウス操作）札に「離れた」印を付ける。
   useEffect(() => {
@@ -635,6 +1315,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         /* ignore */
       }
       viewRef.current = null;
+      phaseDirRef.current?.dispose();
     };
   }, []);
 
@@ -691,6 +1372,27 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     ro.observe(vpRef.current);
     return () => ro.disconnect();
   }, [phase]);
+
+  // 血管の指定を受け付けたら、直交断面の位置を標本の中に合わせる（直交断面に切り替えると色で見える）。
+  const sampleAt = useBoneRemovalState(boneRemoval)?.sample?.at;
+  const [ax, ay, az] = sampleAt ?? [];
+  useEffect(() => {
+    if (ax !== undefined && ay !== undefined && az !== undefined) setOrthoPos({ x: ax, y: ay, z: az });
+  }, [ax, ay, az]);
+
+  // プラグインの線の束: MIP・MinIP は投影像の上に重ね、スラブは厚みの範囲の線だけを重ねる（VR・Ortho・Surface は深度つきのまま）。
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const view = viewRef.current;
+    if (!view) return;
+    const sync = () => {
+      if (mode === "MIP" || mode === "MINIP") setLinesProjection({ kind: "overlay" });
+      else if (mode === "SLAB") setLinesProjection({ kind: "slab", thicknessMm: view.getSlab().thicknessMm });
+      else setLinesProjection({ kind: "depth" });
+    };
+    sync();
+    return view.onStateChanged(sync);
+  }, [phase, mode]);
 
   // Ortho（3直交スライス）表示中は、embedded な ROI/メッシュをクリップ箱ではなく
   // 現在のスライス位置でカットするため、モード/スライス位置/幾何の変化を scene3d へ通知する。
@@ -801,13 +1503,55 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   };
 
   // VR プリセット（色/不透明度 TF）。"none" でグレースケール/W-L へ。
-  const onPreset = (value: string) => {
+  const onPreset = (value: string, loaded?: Preset3d): boolean => {
+    const view = viewRef.current;
     setPresetName(value);
     setPresetEdited(false);
     setUserLutName(null);
     setLutName(null); // プリセットの色は LUT になる。前に選んだ組み込み LUT の名前は残さない
-    viewRef.current?.applyPreset(value === "none" ? null : value);
+    setPreset3dNote("");
+    if (!view) return false;
+    if (value.startsWith("user:")) {
+      const preset = loaded ?? presets3d.items.find((p) => `user:${p.id}` === value);
+      return preset ? applyPreset3d(view, preset) : false;
+    }
+    if (cineBeforeUserRef.current) {
+      view.setCinematic(cineBeforeUserRef.current);
+      cineBeforeUserRef.current = null;
+    }
+    view.applyPreset(value === "none" ? null : value, { shading: presetShadingRef.current });
+    return false;
   };
+  /** 「VR プリセットで陰影も切り替える」の切り替え。保存に失敗したら画面も元に戻し、理由を出す（黙って成功扱いにしない）。 */
+  const onTogglePresetShading = () => {
+    const next = !presetShadingRef.current;
+    presetShadingRef.current = next;
+    setPresetShading(next);
+    saveSettings({ [PRESET_SHADING_KEY]: next ? "on" : "off" }).catch(() => {
+      presetShadingRef.current = !next;
+      setPresetShading(!next);
+      setPreset3dNote(t("viewer3d.menu.presetShading.saveFailed"));
+    });
+  };
+  // 外部からの適用は、登録が 1 回の受け口から呼ぶので ref で最新の関数を指す。
+  onPresetRef.current = onPreset;
+  onModeRef.current = onMode;
+
+  /** 戻り値は、勾配の値を値域へ丸めたか。 */
+  const applyPreset3d = (view: VtkVolumeView, preset: Preset3d): boolean => {
+    cineBeforeUserRef.current ??= view.getCinematic();
+    view.setUserLut(preset.lut);
+    const r = clampPresetToRange(preset.cine, view.getScalarRange());
+    view.setCinematic(r.params);
+    setPreset3dNote(r.changed ? t("viewer3d.cine.preset.clamped") : "");
+    return r.changed;
+  };
+
+  /** 選択欄・凡例に出す名前。 */
+  const preset3dLabel = (value: string) =>
+    value.startsWith("user:") ? (presets3d.items.find((p) => `user:${p.id}` === value)?.name ?? t("viewer3d.preset3d.deleted")) : value;
+  // 使用中のプリセットが削除されても色は残るので、選択は変えずに「削除済み」と出す（「なし」にはしない）。
+  const presetGone = presetName.startsWith("user:") && !presets3d.items.some((p) => `user:${p.id}` === presetName);
 
   // Ortho の各軸スライス位置（0..1）。
   const onOrthoChange = (axis: "x" | "y" | "z", val: number) => {
@@ -1006,10 +1750,38 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       {phase === "ready" && (
         <Viewer3DMenuBar
           onOpenCinematic={() => setCinematicOpen(true)}
+          presetShading={presetShading}
+          onTogglePresetShading={onTogglePresetShading}
+          onOpenSmoothing={() => setSmoothingOpen(true)}
           onOpenReprState={() => setReprOpen(true)}
           rotateMode={rotateMode}
           onSetRotate={onSetRotate}
         />
+      )}
+      {phase === "ready" && phaseDir && <Viewer3DPhaseBar
+        registration={phaseReg}
+          director={phaseDir}
+          sources={phaseSources}
+          defaultFps={phaseFps}
+          movie={{
+            capture: async () => (await viewRef.current?.captureFrame({ maxLongSide: 2048 })) ?? null,
+            encode: encodeFramesMp4,
+            save: async (mp4) => {
+              const d = desktop();
+              if (d?.saveFile) {
+                const r = await d.saveFile({ defaultName: "3d-phases.mp4", bytes: mp4, filters: [{ name: "MP4", extensions: ["mp4"] }] });
+                return { ok: r.ok };
+              }
+              downloadBytes(mp4, "3d-phases.mp4", "video/mp4");
+              return { ok: true };
+            },
+            block: pathTraceOn ? t("viewer3d.phase.export.pathTrace") : null,
+          }}
+        />}
+      {phase === "ready" && !phaseDir && phaseUnavailable && phaseSources.length >= 2 && (
+        <div data-testid="viewer3d-phase-unavailable" style={{ padding: "3px 12px", background: "#101418", borderBottom: "1px solid #23292f", color: "#9aa4b2", fontSize: 12 }}>
+          {t(`viewer3d.phase.unavailable.${phaseUnavailable}`)}
+        </div>
       )}
       <div style={bodyWrap}>
         <div style={body}>
@@ -1019,17 +1791,72 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             onContextMenu={(e) => e.preventDefault()}
             onDoubleClick={(e) => {
               // Slab: ダブルクリックした構造（MIP=最大/MinIP=最小の深さ）を回転中心＝スラブ中心に。
-              if (mode !== "SLAB" || measureMode || !viewRef.current) return;
+              if (mode !== "SLAB" || measureMode || pointMode || !viewRef.current) return;
               const r = e.currentTarget.getBoundingClientRect();
               viewRef.current.pickSlabCenterAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
             }}
           />
+          {phase === "ready" && mode === "SURFACE" && <SurfaceModeHint />}
+          {segConfirm && (
+            <CutSegConfirmDialog
+              cuts={segConfirm.cuts}
+              volumeMl={segConfirm.ml}
+              busy={segConfirm.busy}
+              onDecline={() => {
+                desktop()?.viewerCmdResult?.(segConfirm.reqId, { ok: false, error: "declined" });
+                setSegConfirm(null);
+              }}
+              onSave={() => {
+                const sc = segConfirm;
+                const ctl = volumeCutRef.current;
+                const sg = segCtxRef.current;
+                setSegConfirm({ ...sc, busy: true });
+                void (async () => {
+                  let reply: { ok: boolean; error?: string; data?: unknown } = { ok: false, error: "viewer-failed" };
+                  try {
+                    if (ctl && sg) {
+                      const r = await saveCutSeg(sg, ctl);
+                      reply = r.ok ? { ok: true, data: { seriesInstanceUid: r.seriesInstanceUid, foregroundVoxels: r.foregroundVoxels, slices: r.slices, segments: 1 } } : { ok: false, error: r.reason };
+                    }
+                  } finally {
+                    desktop()?.viewerCmdResult?.(sc.reqId, reply);
+                    setSegConfirm(null);
+                  }
+                })();
+              }}
+            />
+          )}
           {phase === "ready" && mode === "SLAB" && (
             // 平行投影では回転中心（焦点）が常に画面中央に写るので、中央に十字で示す。
             <div style={centerMark} data-testid="viewer3d-slab-center-mark" aria-hidden />
           )}
           {phase === "ready" && viewRef.current && (
-            <ViewInfoOverlay view={viewRef.current} lutName={userLutName ?? (presetName !== "none" ? presetName : lutName)} />
+            <ViewInfoOverlay view={viewRef.current} lutName={userLutName ?? (presetName !== "none" ? preset3dLabel(presetName) : lutName)} />
+          )}
+          {phase === "ready" && (pendingCal || calMsg) && (
+            <div
+              data-testid="viewer3d-cal-changed"
+              style={{ position: "absolute", top: 8, left: "50%", transform: "translateX(-50%)", zIndex: 5, display: "flex", gap: 8, alignItems: "center", padding: "4px 10px", borderRadius: 4, fontSize: 12, color: "#fff", background: "rgba(255,105,0,0.9)" }}
+            >
+              {pendingCal ? (
+                <>
+                  <span>
+                    {t("viewer3d.calChanged", { to: pendingCal.cal ? pendingCal.cal.unit : t("viewer3d.calNone") })}
+                    {!pendingCal.canApply && ` ${t("viewer3d.calReopen")}`}
+                  </span>
+                  {pendingCal.canApply && (
+                    <button data-testid="viewer3d-cal-reload" disabled={calBusy} onClick={() => void applyCalSync(pendingCal.cal)}>
+                      {calBusy ? t("viewer3d.calApplying") : t("viewer3d.calReload")}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <span data-testid="viewer3d-cal-result">{calMsg}</span>
+                  <button onClick={() => setCalMsg("")}>{t("common.close")}</button>
+                </>
+              )}
+            </div>
           )}
           {phase === "ready" && calNote && (
             <div
@@ -1047,17 +1874,14 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               quality={renderQuality}
               gpuMemoryMb={gpuMemoryMb}
               onCancel={() => setPathTraceOn(false)}
+              dataVersion={volumeCutState?.version}
             />
           )}
           {phase === "ready" && viewRef.current && (
-            <Viewer3DMeasureOverlay view={viewRef.current} active={measureMode} />
+            <Viewer3DMeasureOverlay view={viewRef.current} active={measureMode} mode={mode} />
           )}
           {phase === "ready" && viewRef.current && (
-            <Viewer3DEndoPathOverlay
-              view={viewRef.current}
-              active={endoPathMode}
-              onExit={() => setEndoPathMode(false)}
-            />
+            <Viewer3DPointOverlay view={viewRef.current} active={pointMode} mode={mode} refPoints={refPoints} />
           )}
           {phase === "ready" && viewRef.current && cutTargetId && (
             <Viewer3DCutOverlay
@@ -1065,6 +1889,19 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               targetId={cutTargetId}
               onDone={() => setCutTargetId(null)}
             />
+          )}
+          {phase === "ready" && viewRef.current && volumeCut && volumeCutOn && volumeCuttable(mode) && (
+            <Viewer3DCutOverlay view={viewRef.current} volume={volumeCut} onDone={() => setVolumeCutOn(false)} />
+          )}
+          {import.meta.env.DEV && phase === "ready" && viewRef.current && boneRemoval && boneClick && volumeCuttable(mode) && (
+            <Viewer3DBoneClickOverlay view={viewRef.current} mode={mode} controller={boneRemoval} kind={boneClick} onDone={endBoneClick} />
+          )}
+          {phase === "ready" && boneRemoved && (
+            <div style={boneBadge} data-testid="viewer3d-bone-badge">
+              <strong>{t("bone.badge")}</strong>
+              <div style={boneBadgeNote}>{t("bone.note")}</div>
+              <div style={boneBadgeNote}>{t("bone.caveat")}</div>
+            </div>
           )}
           {phase === "ready" && viewRef.current && analyzeTarget && volumeId && seriesRef.current && (
             <CenterlineDialog
@@ -1090,6 +1927,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           )}
           {phase === "ready" && repairTarget && (
             <MeshRepairDialog objectId={repairTarget.id} onClose={() => setRepairTarget(null)} />
+          )}
+          {phase === "ready" && qualityTarget && (
+            <MeshQualityDialog objectId={qualityTarget} deps={meshQualityDeps} onClose={() => setQualityTarget(null)} />
           )}
           {phase !== "ready" && (
             <div style={overlay}>
@@ -1132,6 +1972,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                     key={m}
                     style={mode === m ? modeBtnActive : modeBtn}
                     onClick={() => onMode(m)}
+                    aria-pressed={mode === m}
                     data-testid={`viewer3d-mode-${m.toLowerCase()}`}
                   >
                     {t(`viewer3d.mode.${m.toLowerCase()}`)}
@@ -1145,13 +1986,59 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 <div style={panelLabel}>{t("viewer3d.preset")}</div>
                 <select data-testid="viewer3d-vr-preset" style={select} value={presetName} onChange={(e) => onPreset(e.target.value)}>
                   <option value="none">{t("viewer3d.presetNone")}</option>
+                  {presetGone && (
+                    <option value={presetName} disabled>
+                      {t("viewer3d.preset3d.deleted")}
+                    </option>
+                  )}
                   {presetsForModality(modalityRef.current).map((n) => (
                     <option key={n} value={n}>
                       {n.replace(/_/g, " ")}
                       {n === presetName && presetEdited ? t("viewer3d.presetEdited") : ""}
                     </option>
                   ))}
+                  {(() => {
+                    const arranged = arrangePresets3d(presets3d.items, modalityRef.current);
+                    const option = (p: Preset3d) => (
+                      <option key={p.id} value={`user:${p.id}`}>
+                        {p.name}
+                        {`user:${p.id}` === presetName && presetEdited ? t("viewer3d.presetEdited") : ""}
+                      </option>
+                    );
+                    return (
+                      <>
+                        {arranged.groups.map((g) => (
+                          <optgroup key={g.group} label={g.group ? t("viewer3d.preset3d.userGroup", { group: g.group }) : t("viewer3d.preset3d.user")}>
+                            {g.items.map(option)}
+                          </optgroup>
+                        ))}
+                        {arranged.other.length > 0 && <optgroup label={t("viewer3d.preset3d.other")}>{arranged.other.map(option)}</optgroup>}
+                      </>
+                    );
+                  })()}
                 </select>
+                <div style={{ display: "flex", gap: 4, marginTop: 4, flexWrap: "wrap" }}>
+                  <button
+                    style={preset3dBtn}
+                    onClick={() => {
+                      if (viewRef.current?.getUserLut()) {
+                        setPreset3dNote("");
+                        setPreset3dDialog("save");
+                      } else setPreset3dNote(t("viewer3d.preset3d.noLut"));
+                    }}
+                    data-testid="viewer3d-preset-save"
+                  >
+                    {t("viewer3d.preset3d.saveCurrent")}
+                  </button>
+                  <button style={preset3dBtn} onClick={() => setPreset3dDialog("manage")} data-testid="viewer3d-preset-manage">
+                    {t("viewer3d.preset3d.manage")}
+                  </button>
+                </div>
+                {preset3dNote && (
+                  <div style={{ fontSize: 11, color: "#9aa6b2", marginTop: 4 }} data-testid="viewer3d-preset-note">
+                    {preset3dNote}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1214,10 +2101,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               </div>
             )}
 
+            {mode !== "SURFACE" && (
             <div style={panelSection}>
               <div style={panelLabel}>{mode === "VR" ? t("viewer3d.wlPresetVr") : t("viewer2d.wl.preset")}</div>
               <select style={select} defaultValue="default" onChange={(e) => onWlPreset(e.target.value)}>
-                <option value="default">{t("viewer2d.wl.default")}</option>
+                <option value="default">{t("viewer3d.wl.default")}</option>
                 {presets.map((p) => (
                   <option key={p.key} value={p.key}>
                     {presetLabel(p, t)}
@@ -1225,17 +2113,20 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 ))}
               </select>
             </div>
+            )}
 
+            {mode !== "SURFACE" && (
             <div style={panelSection}>
               <div style={panelLabel}>{t("viewer3d.transfer")}</div>
               <button data-testid="viewer3d-lut-button" style={resetBtn} onClick={() => setLutOpen("presets")}>
                 {t("viewer3d.lut")}
-                {userLutName ? `: ${userLutName}` : presetName !== "none" ? `: ${presetName}` : lutName ? `: ${lutName.replace(/_/g, " ")}` : ""}
+                {userLutName ? `: ${userLutName}` : presetName !== "none" ? `: ${preset3dLabel(presetName)}` : lutName ? `: ${lutName.replace(/_/g, " ")}` : ""}
               </button>
               <button data-testid="viewer3d-opacity-curve-button" style={resetBtn} onClick={() => setLutOpen("advanced")}>
                 {mode === "VR" ? t("viewer3d.opacityCurveBtn") : t("viewer3d.toneCurveBtn")}
               </button>
             </div>
+            )}
 
             <div style={panelSection}>
               <div style={panelLabel}>{t("viewer3d.clip")}</div>
@@ -1243,6 +2134,25 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 {clipOn ? t("viewer3d.clipOnBtn") : t("viewer3d.clipOffBtn")}
               </button>
               {clipOn && <div style={hint}>{t("viewer3d.clipDragHint")}</div>}
+              {volumeCut && (
+                <Viewer3DVolumeCutPanel
+                  controller={volumeCut}
+                  usable={volumeCuttable(mode)}
+                  seg={segCtx}
+                  active={volumeCutOn}
+                  onToggle={() => {
+                    setBoneClick(null);
+                    setPointMode(false);
+                    setMeasureMode(false);
+                                    setCutTargetId(null);
+                    setVolumeCutOn((v) => !v);
+                  }}
+                />
+              )}
+              {/* 研究中の機能。頸部の骨が残り、血管を残せる方式が決まるまで配布版には出さない */}
+              {import.meta.env.DEV && boneRemoval && (
+                <Viewer3DBoneRemovalPanel controller={boneRemoval} modeUsable={volumeCuttable(mode)} click={boneClick} onClickMode={onBoneClickMode} />
+              )}
             </div>
 
             {pluginView?.view.clipPlanes && pluginView.view.clipPlanes.length > 0 && (
@@ -1273,7 +2183,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             )}
 
             <div style={panelSection}>
-              <button style={resetBtn} onClick={onResetView}>
+              <button data-testid="viewer3d-reset-view" style={resetBtn} onClick={onResetView}>
                 {t("viewer3d.resetView")}
               </button>
               <button style={resetBtn} onClick={() => setLegendOn((v) => !v)}>
@@ -1294,19 +2204,24 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                   {pathTraceOn ? t("cine2.stop") : t("cine2.start")}
                 </button>
               )}
+              {!narrow && mode === "VR" && <LabelColoringSection cinematicOn={pathTraceOn} />}
             </div>
 
             <div style={panelSection}>
               <SceneObjectPanel
+                pointSection={<RefPointSection refPoints={refPoints} active={pointMode} onToggle={togglePoint} />}
                 geom={sceneGeom}
                 sopToK={sopToK}
                 onStartCut={startCut}
+                onCreateSurface={() => setSurfaceOpen(true)}
+                onCutByRoi={cutByRoi}
+                cutByRoiState={{ usable: !!volumeCut && volumeCuttable(mode), busy: volumeCutState?.progress != null }}
                 onAnalyzeCenterline={analyzeCenterline}
                 onRepairMesh={(id, name) => setRepairTarget({ id, name })}
+                onMeshQuality={setQualityTarget}
                 measureMode={measureMode}
                 onToggleMeasure={toggleMeasure}
-                endoPathMode={endoPathMode}
-                onToggleEndoPath={toggleEndoPath}
+                onOpenVirtualEndo={openCenterlineInVirtualEndo}
                 studyUid={seriesRef.current?.studyUid}
                 seriesUid={seriesRef.current?.seriesUid}
                 ctxC={seriesRef.current?.c}
@@ -1339,9 +2254,45 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           }}
         />
       )}
+      {preset3dDialog && viewRef.current && (
+        <Preset3dDialog
+          view={viewRef.current}
+          modality={modalityRef.current}
+          mode={preset3dDialog}
+          onClose={() => setPreset3dDialog(null)}
+          onSaved={(p) => {
+            // いま画面にあるものを保存したので、見え方は変えず選択だけ合わせる
+            presets3d.reload();
+            setPresetName(`user:${p.id}`);
+            setPresetEdited(false);
+            setUserLutName(null);
+            setLutName(null);
+          }}
+        />
+      )}
       {cinematicOpen && viewRef.current && (
         <CinematicSettingsDialog view={viewRef.current} onClose={() => setCinematicOpen(false)} />
       )}
+      {surfaceOpen && viewRef.current && (() => {
+        const deps = surfaceDepsFor(viewRef.current, legendUnitRef.current);
+        const src = deps.getSource();
+        if (!src) return null;
+        const st = viewRef.current.getState();
+        const bpe = (src.data as unknown as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 4;
+        return (
+          <ThresholdSurfaceDialog
+            geom={src.geom}
+            initial={defaultThresholds(st.center, st.width, src.range)}
+            range={src.range}
+            unit={src.unit}
+            memory={surfaceFits(src.data.length, bpe, deps.budgetMb)}
+            onCreate={(rows, opts, onProgress) => createThresholdSurfaces(deps, rows, opts, onProgress)}
+            onAbort={abortSurfaceCreation}
+            onClose={() => setSurfaceOpen(false)}
+          />
+        );
+      })()}
+      {smoothingOpen && viewRef.current && <SmoothingDialog view={viewRef.current} onClose={() => setSmoothingOpen(false)} />}
       {reprOpen && viewRef.current && (
         <RepresentationStateDialog
           view={viewRef.current}
@@ -1558,3 +2509,24 @@ const overlayBox: React.CSSProperties = {
   maxWidth: "80%",
   textAlign: "center",
 };
+
+// 「骨を除いた表示」の札。左上の表示情報（ViewInfoOverlay）と重ならないように上の中央に置く。
+const boneBadge: React.CSSProperties = {
+  position: "absolute",
+  top: 36,
+  left: "50%",
+  transform: "translateX(-50%)",
+  zIndex: 18,
+  maxWidth: "60%",
+  padding: "4px 10px",
+  borderRadius: 4,
+  fontSize: 12,
+  textAlign: "center",
+  color: "#ffd27a",
+  border: "1px solid #5a4a2a",
+  background: "rgba(42,34,15,0.92)",
+  pointerEvents: "none",
+};
+const boneBadgeNote: React.CSSProperties = { fontSize: 10, color: "#e6dcc4", lineHeight: 1.4 };
+
+const preset3dBtn: React.CSSProperties = { padding: "3px 8px", background: "#1b2126", color: "#e6eaee", border: "1px solid #2c343b", borderRadius: 5, cursor: "pointer", fontSize: 11 };

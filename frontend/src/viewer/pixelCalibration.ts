@@ -47,9 +47,10 @@ export interface ModalityCalibration {
  *
  * @param img cache.getImage(imageId)（または loadAndCacheImage の戻り）。null 可。
  * @param imageId modalityLutModule メタデータ取得に使う imageId。
+ * @param opts `suv: false` は SUV 校正を合成しない（DICOM の窓と同じ、モダリティ値の単位で読みたいとき）。
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function getModalityCalibration(img: any, imageId: string): ModalityCalibration {
+export function getModalityCalibration(img: any, imageId: string, opts: { suv?: boolean } = {}): ModalityCalibration {
   const preScaled = Boolean(img?.preScale?.scaled);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const lut: any = metaData.get("modalityLutModule", imageId) ?? {};
@@ -68,7 +69,7 @@ export function getModalityCalibration(img: any, imageId: string): ModalityCalib
   // SUV 校正済みシリーズ（PET）は、モダリティ値(Bq/mL)へさらに SUV 乗数を合成する。
   // これにより readModalitySlice を経由する ROI 統計・ヒストグラム・MPR が自動的に SUV 値になる。
   // SUV = modalityValue × suv.scale = (px × scale + offset) × suv.scale。
-  const suv = suvForImageId(imageId);
+  const suv = opts.suv === false ? undefined : suvForImageId(imageId);
   if (suv) {
     return {
       scale: base.scale * suv.scale,

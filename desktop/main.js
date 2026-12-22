@@ -8,6 +8,7 @@
 //
 // 設定: 既定値は config.json。以下の環境変数で個別に上書きできる。
 //   GRAPHY_DEV=1               … フロントを Vite dev(config.devServerUrl) から読む
+//   GRAPHY_DEVTOOLS=0          … 開発版でも DevTools を開かない（automator 用。読み込み中の DevTools の窓が Playwright の起動を止めることがある）
 //   GRAPHY_BACKEND_EXTERNAL=1  … backend を spawn せず、既に起動済みのものに接続
 //   GRAPHY_SINGLE_INSTANCE=1   … 単一インスタンスを有効にする（パッケージ版は常に有効。開発版・automator は既定で無効）
 //   GRAPHY_BACKEND_PORT        … backend ポート（既定 config.backend.port）
@@ -50,7 +51,7 @@ if (app.isPackaged || process.env.GRAPHY_SINGLE_INSTANCE === "1") {
 }
 
 const cfg = require("./config.json");
-const { createWindowStateKeeper } = require("./windowState");
+const { createWindowStateKeeper, guardAutoMaximize } = require("./windowState");
 const windowControl = require("./windowControl");
 const { viewerMenuTemplate } = require("./viewerMenu");
 const { createQuitFlow } = require("./quitFlow");
@@ -60,11 +61,12 @@ const secretStore = require("./secretStore");
 const aiGateway = require("./aiGateway");
 const { isAssistantSender } = require("./assistantSender");
 const pdfRender = require("./pdfRender");
-const { createRelay, createJournal, readJournal } = require("./viewerRelay");
+const { createRelay, createJournal, readJournal, targetWindowName } = require("./viewerRelay");
 const { createRequestLog, createEvalStore } = require("./aiRequestLog");
 const { createStore: createMacroStore } = require("./assistantMacros");
 const { createStore: createSkillStore } = require("./assistantSkills");
 const assistantPluginTools = require("./assistantPluginTools");
+const assistantExportImage = require("./assistantExportImage");
 const { createGate: createAiEgressGate } = require("./aiEgressGate");
 const aiProviders = require("./aiProviders");
 const computeEndpoints = require("./computeEndpoints");
@@ -78,8 +80,14 @@ const tlsPasswords = require("./tlsPasswords");
 const { waitPortFree } = require("./portWait");
 const { ensureDefaultEndpoint, resolveDefault, effectiveDefaultId, LOCAL_ID } = require("./computeDefault");
 const computeBridge = require("./computeBridge");
+const pluginNet = require("./pluginNet");
 const { createDbImportFlow, reasonOf } = require("./dbImportFlow");
 const { createMcpDbTransfer } = require("./mcpDbTransfer");
+const { createMcpDicomOps } = require("./mcpDicomOps");
+const { createMcpDicomIo } = require("./mcpDicomIo");
+const { createMcpPacs } = require("./mcpPacs");
+const { createMcpDicomSend } = require("./mcpDicomSend");
+const { createMcpRecipe } = require("./mcpRecipe");
 const computeConsent = require("./computeConsent");
 const computeKeepAwake = require("./computeKeepAwake").create(powerSaveBlocker);
 const { createColabAuth, REFRESH_KEY: COLAB_REFRESH_KEY } = require("./colabAuth");
@@ -113,6 +121,7 @@ const API_BASE = `http://localhost:${PORT}`;
 const SECURITY = cfg.security || {};
 
 const DEV = process.env.GRAPHY_DEV === "1";
+const DEV_DEVTOOLS = process.env.GRAPHY_DEVTOOLS !== "0";
 const EXTERNAL_BACKEND = process.env.GRAPHY_BACKEND_EXTERNAL === "1";
 // main だけが backend の内部経路（/api/internal/**）を使うための起動ごとの乱数（fw/remote-compute-design.md §4.1）。
 // 🔴 レンダラ・preload には渡さない。backend を別に起動する開発（EXTERNAL_BACKEND）では、
@@ -170,6 +179,8 @@ const VIEWER_DEFAULTS = {
   mpr: { width: 1400, height: 900 },
   slicer: { width: 1400, height: 900 },
   curvedmpr: { width: 1400, height: 900 },
+  // 仮想内視鏡（断面 3 面＋内視鏡パネル）。
+  virtualendo: { width: 1500, height: 950 },
   // ボリュームを持たない 3D（3D QCA の中心線など）。
   geometry3d: { width: 1100, height: 800 },
   // GLAM 解析は図を横に並べるので、やや幅広を既定にする。
@@ -178,7 +189,8 @@ const VIEWER_DEFAULTS = {
   "ibsi-check": { width: 1000, height: 860 },
   computejobs: { width: 1150, height: 720 },
   // AI アシスタント（#assistant）。チャットなので縦長。
-  assistant: { width: 520, height: 780 },
+  // 見ながら使う窓なので、最大化・作業領域いっぱいの大きさは記憶せず、右端寄せで開く（compact の anchorWorkArea は開くときに足す）。
+  assistant: { width: 520, height: 780, rememberMaximize: false, compact: { minWidth: 360, minHeight: 420 } },
 };
 
 /** 同梱 / 開発時の backend jar のパスを解決する。 */
@@ -736,6 +748,60 @@ app.on("before-quit", () => {
   emrWatcher.stop();
 });
 
+// 機能の使用回数（この端末の中だけ。既定はオフ。外へは送らない）。数える受け口は書き込みだけで、読み出し・消去・書き出しはメインの窓だけ。
+const { createUsagePrefs } = require("./usagePrefs");
+const { createUsageStats, createUsageRecorder } = require("./usageStats");
+
+let usageInst = null;
+function usage() {
+  if (!usageInst) {
+    const prefs = createUsagePrefs({ file: path.join(app.getPath("userData"), "usage.json") });
+    const stats = createUsageStats({ file: path.join(app.getPath("userData"), "usage-stats.json") });
+    // プラグインの ID は、同じ PC の backend の導入済み一覧にあるものだけを受ける（任意の文字列を書かせない）。
+    const record = createUsageRecorder({ prefs, stats, listPluginIds: async () => ((await fetchPluginList()) || []).map((p) => p.id) });
+    usageInst = { prefs, stats, record };
+  }
+  return usageInst;
+}
+const usageState = () => ({ enabled: usage().prefs.get().enabled, prefsError: usage().prefs.readError(), statsError: usage().stats.readError(), file: usage().stats.file, rows: usage().stats.summary(30) });
+
+ipcMain.on("graphy:usage-count", (_e, id) => {
+  void usage().record(id).catch((err) => console.warn("[usage] count failed:", err && err.message));
+});
+ipcMain.handle("graphy:usage-get", (e) => (isMainSender(e) ? usageState() : null));
+ipcMain.handle("graphy:usage-set", (e, patch) => {
+  if (!isMainSender(e)) return { ok: false, error: "forbidden" };
+  try {
+    usage().prefs.set(patch);
+    return { ok: true, state: usageState() };
+  } catch (err) {
+    console.warn("[usage] set failed:", err && err.message);
+    return { ok: false, error: "invalid" };
+  }
+});
+ipcMain.handle("graphy:usage-clear", (e) => {
+  if (!isMainSender(e)) return { ok: false, error: "forbidden" };
+  try {
+    usage().stats.clear();
+    return { ok: true, state: usageState() };
+  } catch (err) {
+    console.warn("[usage] clear failed:", err && err.message);
+    return { ok: false, error: "failed" };
+  }
+});
+ipcMain.handle("graphy:usage-export", async (e) => {
+  if (!isMainSender(e)) return { ok: false, error: "forbidden" };
+  const r = await dialog.showSaveDialog(mainWin, { defaultPath: "graphy-usage.csv", filters: [{ name: "CSV", extensions: ["csv"] }] });
+  if (r.canceled || !r.filePath) return { ok: false, error: "cancelled" };
+  try {
+    fs.writeFileSync(r.filePath, usage().stats.csv(), "utf8");
+    return { ok: true };
+  } catch (err) {
+    console.warn("[usage] export failed:", err && err.code);
+    return { ok: false, error: "failed" };
+  }
+});
+
 // MCP サーバー（外部 AI クライアントが、起動中のこのアプリを使う）。設計: roadmap fw/mcp-server-design.md。既定はすべてオフ。
 // 🔴 受け口・同意・患者情報の射影・監査・拒否リストはすべて main 側（mcpBridge / mcpTools / mcpProjection）。中継（graphy-mcp）は転送だけ。
 // 🔴 設定の変更は設定画面（main 窓）からだけ。オンにするときは main が確認を描く（描いた確認をレンダラが飛ばせない）。
@@ -773,20 +839,32 @@ const MCP_ENABLE_TEXT = {
     detail: "画像に、患者の氏名・ID などの文字が焼き込まれていることがあります。アプリは、画像の中の患者情報を検出も除去もできません。受け取った画像は、そのクライアントを通じてクラウドの AI へ送られる可能性があります。実行のたびに、アプリが画像を示して確認します（答えなければ取り消し）。確認した上で返した画像の責任は、あなたにあります。",
   },
   allowDbTransfer: {
-    message: "AI クライアントが、検査のコピー（外付けドライブなどへの書き出し）と、荷物の取り込みを依頼できるようにします。",
-    detail: "別の PC の GRAPHY-Next へ移行するための操作です。依頼のたびに、アプリが内容を示して確認し（答えなければ取り消し）、フォルダはあなたが選びます。AI クライアントへフォルダの場所は伝えません。書き出す DICOM には患者情報が含まれ、書き出し先は暗号化されません。移し元のデータは消しません。取り込みは、今の DB のデータを上書きしません。",
+    message: "AI クライアントが、検査のコピー（外付けドライブなどへの書き出し）・荷物の取り込みと、DICOM の書き出し（匿名化しての書き出しを含む）・フォルダからの取り込みと、2D ビューアの画像（PNG・JPEG・TIFF）の書き出しを依頼できるようにします。",
+    detail: "依頼のたびに、アプリが内容を示して確認し（答えなければ取り消し）、フォルダはあなたが選びます。AI クライアントへフォルダの場所は伝えません。書き出す DICOM には患者情報が含まれ、書き出し先は暗号化されません。匿名化して書き出す場合も、画素に焼き込まれた文字は消えず、完全な匿名化は保証されません（AI が選べるのは設定の名前だけで、置き換える値は指定できません）。元のデータは消しません。荷物の取り込みは、今の DB のデータを上書きしません。フォルダからの DICOM の取り込みは、同じ UID の画像を上書きします。2D ビューアの画像の書き出しは、書き出しの窓が前に出て、あなたが内容を確かめて保存先を選び保存したときだけ書き出します（AI クライアントへ保存先・画素は返しません）。四隅の文字を含めると患者情報が画素に残り、匿名化ではありません。",
+  },
+  allowPacsQuery: {
+    message: "AI クライアントが、DICOM の宛先と自局の状態の確認・疎通確認（C-ECHO）・PACS の照会（Q/R）・この PC への取り寄せの依頼をできるようにします。",
+    detail: "登録済みの宛先の AE 名と、受信・受信時の匿名化・自動返送の状態を AI に見せます。AI が、登録済みの宛先への疎通確認と照会の通信を起こせます（実行のたびの確認はありません）。照会の結果は、仮の札・被験者の符号・モダリティ・件数だけを AI に返し、患者名・ID・検査日などは返しません（患者情報を返す設定がオンでも同じ）。取り寄せは実行のたびにアプリが内容を示して確認し（答えなければ取り消し）、行き先はこの PC だけです。取り寄せると、手元の同じ画像は上書きされます。ホスト名・IP アドレス・ポートは AI に伝えません。この許可だけでは、この PC から画像を外へ送りません（送信は別の許可です）。",
+  },
+  allowDicomSend: {
+    message: "AI クライアントが、登録済みの DICOM の宛先へ、検査を送る（C-STORE）依頼をできるようにします。",
+    detail: "⚠ 画像が、この PC の外へ出ます。送った画像は取り戻せません。依頼のたびに、アプリが患者・検査日・モダリティ・枚数と宛先（接続先を含む）を示して確認します（答えなければ取り消し）。元のまま（匿名化せず）送るので、患者情報が含まれます。宛先は登録済みのものだけで、AI クライアントはホスト名・ポートを指定できず、知ることもありません。宛先が保存する・ほかへ転送するかは、このアプリでは分かりません。「送れた」は、相手が受け付けたという意味です。",
+  },
+  allowRecipeRun: {
+    message: "AI クライアントが、あなたが画面で作った自動化のレシピ（PACS から取り寄せ → 登録済みの宛先へ送信）を起動できるようにします。",
+    detail: "⚠ 画像が、この PC の外へ出ます。送った画像は取り戻せません。AI クライアントができるのは、レシピの一覧の確認・起動・状況の確認・中止だけで、レシピの作成・変更・条件や宛先の指定はできません。起動のたびに、アプリが取り寄せる検査の一覧（患者・検査日・モダリティ・枚数）・取り寄せ元と送り先（接続先を含む）を示して確認します（答えなければ取り消し）。ただし、レシピごとに「AI クライアントからの起動で確認を省く」を選んでいる場合、そのレシピは確認なしで実行します（監査記録には、確認を省いたことが残ります）。元のまま（匿名化せず）送るので、患者情報が含まれます。取り寄せた画像は、この PC に残り、同じ画像は上書きされます。「送れた」は、相手が受け付けたという意味です。",
   },
   allowViewerEdit: {
-    message: "AI クライアントが、2D ビューアに ROI を作成し、計測をすべて削除できるようにします。",
-    detail: "データ（ROI・計測）を変える操作です。実行のたびに、アプリが内容を示して確認します（答えなければ取り消し）。ROI の作成は、AI クライアントの「元に戻す」でその ROI だけ消せます。計測の全削除は元に戻せません（ロックされた計測は残ります）。",
+    message: "AI クライアントが、2D ビューアに ROI を作成し（塗りの輪郭化を含む）、計測をすべて削除できるようにします。",
+    detail: "データ（ROI・計測）を変える操作です。実行のたびに、アプリが内容を示して確認します（答えなければ取り消し）。ROI の作成と塗りの輪郭化は、AI クライアントの「元に戻す」で追加した ROI だけ消せます。計測の全削除は元に戻せません（ロックされた計測は残ります）。",
   },
 };
 
-async function mcpBackend(method, p, { query, body } = {}) {
+async function mcpBackend(method, p, { query, body, timeoutMs = 15000 } = {}) {
   const u = new URL(p, API_BASE);
   for (const [k, v] of Object.entries(query || {})) u.searchParams.set(k, String(v));
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 15000);
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
     const res = await fetch(u, { method, headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined, signal: ctl.signal });
     const text = await res.text();
@@ -820,20 +898,21 @@ async function mcpConfirmClient(client) {
     cancelId: 1,
     title: "外部 AI クライアントの接続",
     message: `外部 AI クライアント「${client}」が、GRAPHY-Next への接続を求めています。`,
-    detail: `クライアント名は相手の自己申告で、確認できません。心当たりがなければ［拒否］を選んでください（拒否すると、アプリを再起動するまで受け付けません）。\n現在の設定: 患者情報 = ${p.includePhi ? "返す" : "伏せる"} ／ 解析の実行 = ${p.allowAnalysis ? "許可" : "許可しない"} ／ 2D ビューアの表示操作 = ${p.allowViewerControl ? "許可" : "許可しない"} ／ ROI の作成・計測の全削除 = ${p.allowViewerEdit ? "許可（実行のたびに確認）" : "許可しない"} ／ 画像（画素）を返す = ${p.allowViewerCapture ? "許可（実行のたびに確認）" : "許可しない"} ／ 検査のコピー・荷物の取り込み = ${p.allowDbTransfer ? "依頼を許可（実行のたびに確認）" : "許可しない"}`,
+    detail: `クライアント名は相手の自己申告で、確認できません。心当たりがなければ［拒否］を選んでください（拒否すると、アプリを再起動するまで受け付けません）。\n現在の設定: 患者情報 = ${p.includePhi ? "返す" : "伏せる"} ／ 解析の実行 = ${p.allowAnalysis ? "許可" : "許可しない"} ／ 2D ビューアの表示操作 = ${p.allowViewerControl ? "許可" : "許可しない"} ／ ROI の作成・計測の全削除 = ${p.allowViewerEdit ? "許可（実行のたびに確認）" : "許可しない"} ／ 画像（画素）を返す = ${p.allowViewerCapture ? "許可（実行のたびに確認）" : "許可しない"} ／ 検査のコピー・DICOM の書き出しと取り込み・2D ビューアの画像の書き出し = ${p.allowDbTransfer ? "依頼を許可（実行のたびに確認）" : "許可しない"} ／ DICOM の宛先の確認・疎通確認・照会・取り寄せ = ${p.allowPacsQuery ? "許可（取り寄せは実行のたびに確認）" : "許可しない"} ／ 宛先への検査の送信（画像が PC の外へ出ます） = ${p.allowDicomSend ? "依頼を許可（実行のたびに確認）" : "許可しない"} ／ レシピの起動（取り寄せ → 送信。画像が PC の外へ出ます） = ${p.allowRecipeRun ? "許可（確認を省く設定のレシピを除き、実行のたびに確認）" : "許可しない"}`,
   });
   return r.response === 0;
 }
 
 // ROI の計測値を外部 AI クライアントへ返す前の確認（クライアントごと・起動ごとに最初の 1 回。viewerRelay が数える）。
-async function mcpConfirmMeasurements(client, preview) {
+async function mcpConfirmMeasurements(client, preview, kind) {
+  const what = kind === "getPaintedRois" ? "塗りの ROI の一覧" : kind === "getRefPoints" ? "点の ROI の一覧" : "ROI の計測値";
   const r = await mcpDialogs.ask({
     type: "warning",
     buttons: ["返す", "取り消す"],
     defaultId: 1,
     cancelId: 1,
     title: "外部 AI クライアントの接続",
-    message: `2D ビューアの ROI の計測値を、外部 AI クライアント「${client}」へ返します。`,
+    message: `2D ビューアの${what}を、外部 AI クライアント「${client}」へ返します。`,
     detail: `結果の先頭: ${preview}\n\n返した内容は、そのクライアントを通じてクラウドの AI へ送られる可能性があります。患者情報が含まれていないか確認してください。返しますか？`,
   }, { timeoutMs: CONFIRM_TIMEOUT_MS });
   return r.response === 0;
@@ -841,12 +920,12 @@ async function mcpConfirmMeasurements(client, preview) {
 
 // ROI の作成・計測の全削除を実行する前の確認（**実行のたびに**）。2D 窓が引数と対象を検査（dryRun）して通ったものだけがここへ来る。
 // 答えないまま CONFIRM_TIMEOUT_MS が過ぎたら［取り消す］とみなす（AI クライアントが諦めた後に、ダイアログが残らないように）。
-async function mcpConfirmViewerWrite(client, id, params) {
-  const t = writeConfirmText(client, id, params);
+async function mcpConfirmViewerWrite(client, id, params, info) {
+  const t = writeConfirmText(client, id, params, info);
   if (!t) return false;
   const r = await mcpDialogs.ask({
     type: "warning",
-    buttons: [id === "clearMeasurements" ? "削除する" : "追加する", "取り消す"],
+    buttons: [id === "clearMeasurements" ? "削除する" : id === "maskToContour" ? "実行する" : "追加する", "取り消す"],
     defaultId: 1,
     cancelId: 1,
     title: "外部 AI クライアントの操作の確認",
@@ -907,7 +986,7 @@ async function mcpPluginEntries() {
 // 外部 AI クライアントが 2D ビューアの状態・ROI を読む。同じプロセス内の viewerRelay を直接呼ぶ（`graphy:assistant-viewer-cmd` の
 // 「チャット窓だけ」の関門は ipcMain の handler にあり、そのまま。2D 窓への送信 graphy:viewer-cmd は main→窓の一方向）。
 // kind は mcpTools.VIEWER_KINDS（getState・getMeasurements・action・undo）だけ。ジャーナルの sessionId は `mcp:<クライアント名>`。
-// ラベル（SeriesDescription など自由記述）は、患者情報を返す設定のときだけ。画素（captureView）・プラグインの pluginTool は中継しない。
+// ラベル（SeriesDescription など自由記述）は、患者情報を返す設定のときだけ。画素（captureView）は中継しない。プラグインの pluginTool は、利用者が mcp.json の pluginTools で公開を選んだプラグインのものだけ中継する（write は allowViewerEdit のときだけ。下の kind === "pluginTool"）。
 // 表示操作（action）は mcpTools.VIEWER_ACTIONS（元に戻せる display の 11 種）と、allowViewerEdit のときだけ VIEWER_WRITE_ACTIONS（ROI の作成・計測の全削除。
 // 実行のたびに利用者へ確認。承認の印 approved は viewerRelay が付ける）。逆操作の履歴（undo）は main だけが持つ（mcpViewerControl）。
 let mcpControlInst = null;
@@ -915,7 +994,7 @@ function mcpControl() {
   if (!mcpControlInst) mcpControlInst = createViewerControl({ relay: (sid, cmd, opts) => viewerRelay.relay(sid, cmd, opts || {}) });
   return mcpControlInst;
 }
-function mcpViewer(kind, { client, includePhi, allowViewerEdit }, desc) {
+function mcpViewer(kind, { client, includePhi, allowViewerEdit, allowDbTransfer }, desc) {
   if (kind === "captureView") {
     // 画像: 2D 窓が取り（読み取りだけ）、png/jpeg・マジック・大きさを main が確かめ（sanitizeCapturedImage）、**毎回**利用者に確認してから返す。
     // imageModelOk は会話の AI のための条件で、MCP には関係ない。
@@ -938,8 +1017,45 @@ function mcpViewer(kind, { client, includePhi, allowViewerEdit }, desc) {
       })
       .then((r) => (r && r.ok === true ? { ok: true, plugin: { untrusted: true, source: r.source, data: r.data, ...(r.truncated ? { truncated: true } : {}) } } : r));
   }
-  if (kind === "action" || kind === "undo") return mcpControl().run(client, desc, { allowEdit: allowViewerEdit === true, confirm: (id, params) => mcpConfirmViewerWrite(client, id, params) });
-  const opts = kind === "getMeasurements" ? { measurements: { external: true, confirmSend: (preview) => mcpConfirmMeasurements(client, preview) } } : {};
+  if (kind === "maskReplace") {
+    // 画素置換: 確認は 2D 窓の画素置換の窓（利用者が［作成］を押したときだけ保存する）。
+    if (allowViewerEdit !== true) return Promise.resolve({ ok: false, error: "edit-disabled" });
+    const w = viewerWins.get("2dviewer");
+    if (w && !w.isDestroyed()) w.focus(); // 利用者が答える窓を前に出す
+    return viewerRelay
+      .relay(`mcp:${client}`, { kind: "maskReplace", client, params: desc.params, includeLabels: includePhi === true })
+      .then((r) => (r && r.ok === true ? { ok: true, data: r.data } : r));
+  }
+  if (kind === "save3dCutSeg") {
+    // 切り取りの SEG 保存: 確認は 3D 窓の窓（利用者が［保存］を押したときだけ保存する）。
+    if (allowViewerEdit !== true) return Promise.resolve({ ok: false, error: "edit-disabled" });
+    const w = viewerWins.get("viewer3d");
+    if (w && !w.isDestroyed()) w.focus();
+    return viewerRelay
+      .relay(`mcp:${client}`, { kind: "save3dCutSeg", client, params: {}, includeLabels: false })
+      .then((r) => (r && r.ok === true ? { ok: true, data: r.data } : r));
+  }
+  if (kind === "saveSc") {
+    // SC 保存: 確認は 2D 窓の保存ダイアログ（利用者が［保存］を押したときだけ保存する）。
+    if (allowViewerEdit !== true) return Promise.resolve({ ok: false, error: "edit-disabled" });
+    const w = viewerWins.get("2dviewer");
+    if (w && !w.isDestroyed()) w.focus();
+    return viewerRelay
+      .relay(`mcp:${client}`, { kind: "saveSc", client, params: desc.params, includeLabels: includePhi === true })
+      .then((r) => (r && r.ok === true ? { ok: true, data: r.data } : r));
+  }
+  if (kind === "exportImage") {
+    // 画像の書き出し: 確認と保存先の選択は 2D 窓の書き出しダイアログ（利用者が［保存］を押したときだけ書く）。許可は allowDbTransfer（allowViewerEdit では足りない）。
+    if (allowDbTransfer !== true) return Promise.resolve({ ok: false, error: "transfer-disabled" });
+    const w = viewerWins.get("2dviewer");
+    if (w && !w.isDestroyed()) w.focus();
+    return viewerRelay
+      .relay(`mcp:${client}`, { kind: "exportImage", client, params: desc.params, includeLabels: false })
+      .then((r) => (r && r.ok === true ? { ok: true, data: r.data } : r));
+  }
+  if (kind === "cut3d" || kind === "undo3d" || kind === "reset3d" || kind === "apply3dShading" || kind === "apply3dPreset" || kind === "set3dSmoothing" || kind === "set3dLabelColoring" || kind === "set3dRenderMode" || kind === "set3dPhase" || kind === "setEndoView" || kind === "create3dThresholdSurface" || kind === "remove3dThresholdSurface" || kind === "simplify3dSurface") return mcpControl().run3d(client, desc);
+  if (kind === "action" || kind === "undo") return mcpControl().run(client, desc, { allowEdit: allowViewerEdit === true, confirm: (id, params, info) => mcpConfirmViewerWrite(client, id, params, info) });
+  const opts = kind === "getMeasurements" || kind === "getPaintedRois" || kind === "getRefPoints" ? { measurements: { external: true, confirmSend: (preview, k) => mcpConfirmMeasurements(client, preview, k) } } : {};
   return viewerRelay.relay(`mcp:${client}`, { kind, includeLabels: includePhi === true }, opts);
 }
 
@@ -973,21 +1089,45 @@ function mcpCopyStudies(studyUids, targetFolder) {
   });
 }
 
-// 外部 AI クライアントからの、検査のコピーと荷物の取り込み（mcpDbTransfer.js）。確認は待ち行列を通し、フォルダは利用者が選ぶ。
-function mcpDbTransfer(audit) {
-  return createMcpDbTransfer({
-    describeStudies: async (uids) => {
-      const r = await mcpBackend("GET", "/api/studies", { query: { studyInstanceUid: uids.join(",") } });
-      if (r.status !== 200 || !Array.isArray(r.json)) return null;
-      const found = uids.map((u) => r.json.find((s) => s.studyInstanceUid === u));
-      return found.every(Boolean) ? found : null;
-    },
+/** 確認の文面に出す検査の情報。1 つでも見つからなければ null。chunk は 1 回の問い合わせに並べる UID の数。 */
+async function mcpDescribeStudies(uids, chunk = uids.length) {
+  const rows = [];
+  for (let i = 0; i < uids.length; i += chunk) {
+    const r = await mcpBackend("GET", "/api/studies", { query: { studyInstanceUid: uids.slice(i, i + chunk).join(",") } });
+    if (r.status !== 200 || !Array.isArray(r.json)) return null;
+    rows.push(...r.json);
+  }
+  const found = uids.map((u) => rows.find((s) => s.studyInstanceUid === u));
+  return found.every(Boolean) ? found : null;
+}
+
+async function mcpPickDirectory(title, properties) {
+  const parent = mainWin && !mainWin.isDestroyed() ? mainWin : undefined;
+  const result = await dialog.showOpenDialog(parent, { title, properties });
+  return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+}
+
+// 外部 AI クライアントからの、DICOM の書き出しとフォルダからの取り込み（mcpDicomIo.js）。確認は待ち行列を通し、フォルダは利用者が選ぶ。
+function mcpDicomIo(audit, otherBusy) {
+  return createMcpDicomIo({
+    // UID を 1 本の URL に並べすぎると backend が受け付けないので分ける（UID は最長 64 文字）
+    describeStudies: (uids) => mcpDescribeStudies(uids, 50),
+    backend: mcpBackend,
     ask: (options, opt) => mcpDialogs.ask(options, opt),
-    pickTargetDirectory: async () => {
-      const parent = mainWin && !mainWin.isDestroyed() ? mainWin : undefined;
-      const result = await dialog.showOpenDialog(parent, { title: "書き出し先のフォルダを選ぶ（外付けドライブの空のフォルダなど）", properties: ["openDirectory", "createDirectory"] });
-      return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
-    },
+    pickExportDirectory: () => mcpPickDirectory("DICOM の書き出し先のフォルダを選ぶ", ["openDirectory", "createDirectory"]),
+    pickImportDirectory: () => mcpPickDirectory("取り込む DICOM のフォルダを選ぶ", ["openDirectory"]),
+    otherBusy,
+    audit: (record) => audit.append(record),
+  });
+}
+
+// 外部 AI クライアントからの、検査のコピーと荷物の取り込み（mcpDbTransfer.js）。確認は待ち行列を通し、フォルダは利用者が選ぶ。
+function mcpDbTransfer(audit, otherBusy) {
+  return createMcpDbTransfer({
+    otherBusy,
+    describeStudies: (uids) => mcpDescribeStudies(uids, 50),
+    ask: (options, opt) => mcpDialogs.ask(options, opt),
+    pickTargetDirectory: () => mcpPickDirectory("書き出し先のフォルダを選ぶ（外付けドライブの空のフォルダなど）", ["openDirectory", "createDirectory"]),
     validateTarget: (p) => dbFolders.validateOpen(p),
     copy: mcpCopyStudies,
     importFlow: dbImportFlow,
@@ -998,11 +1138,38 @@ function mcpDbTransfer(audit) {
 function mcpBridge() {
   if (!mcpBridgeInst) {
     const audit = createMcpAudit({ file: path.join(app.getPath("userData"), "mcp-audit.jsonl") });
-    const transfers = mcpDbTransfer(audit);
+    // DICOM の書き出し・取り込み、検査のコピー、PACS からの取り寄せは、合わせて同時に 1 件（確認とフォルダ選択の画面を重ねない）
+    // DICOM の送信（C-STORE）も同じ枠（確認の画面を重ねない）
+    const dicomIo = mcpDicomIo(audit, () => transfers.busy() || pacs.busy() || dicomSend.busy() || recipe.busy());
+    const transfers = mcpDbTransfer(audit, () => dicomIo.busy() || pacs.busy() || dicomSend.busy() || recipe.busy());
+    const dicom = createMcpDicomOps({ backend: mcpBackend });
+    const pacs = createMcpPacs({
+      backend: mcpBackend,
+      destination: dicom.destination,
+      destinationByTitle: dicom.destinationByTitle,
+      ask: (options, opt) => mcpDialogs.ask(options, opt),
+      otherBusy: () => dicomIo.busy() || transfers.busy() || dicomSend.busy() || recipe.busy(),
+      audit: (record) => audit.append(record),
+    });
+    const dicomSend = createMcpDicomSend({
+      describeStudies: (uids) => mcpDescribeStudies(uids, 50),
+      destination: dicom.destination,
+      backend: mcpBackend,
+      ask: (options, opt) => mcpDialogs.ask(options, opt),
+      otherBusy: () => dicomIo.busy() || transfers.busy() || pacs.busy() || recipe.busy(),
+      audit: (record) => audit.append(record),
+    });
+    // レシピ（取り寄せ → 送信）の起動も同じ枠
+    const recipe = createMcpRecipe({
+      backend: mcpBackend,
+      ask: (options, opt) => mcpDialogs.ask(options, opt),
+      otherBusy: () => dicomIo.busy() || transfers.busy() || pacs.busy() || dicomSend.busy(),
+      audit: (record) => audit.append(record),
+    });
     mcpBridgeInst = createMcpBridge({
       prefs: mcpPrefs(),
       audit,
-      mainOps: (kind, ctx, desc) => transfers.run(kind, ctx, desc),
+      mainOps: (kind, ctx, desc) => (kind.startsWith("io") ? dicomIo : kind.startsWith("dicom") ? dicom : kind.startsWith("pacs") ? pacs : kind.startsWith("send") ? dicomSend : kind.startsWith("recipe") ? recipe : transfers).run(kind, ctx, desc),
       backend: mcpBackend,
       confirmClient: mcpConfirmClient,
       viewer: mcpViewer,
@@ -1162,7 +1329,7 @@ function createWindow() {
   }
 
   // DevTools は dev か、明示的に許可した場合のみ（本番は既定で無効）。
-  if (DEV || SECURITY.devTools) {
+  if ((DEV && DEV_DEVTOOLS) || SECURITY.devTools) {
     win.webContents.openDevTools();
   }
 }
@@ -1174,6 +1341,7 @@ function createViewerWindow(screen, keeper) {
   const bounds = keeper ? keeper.initialBounds : { width: 1400, height: 900 };
   const win = new BrowserWindow({
     ...bounds,
+    ...(keeper ? keeper.windowOptions : {}),
     show: keeper ? false : true, // keeper 有りは最大化復元後に表示（ちらつき防止）
     icon: APP_ICON,
     webPreferences: {
@@ -1194,6 +1362,7 @@ function createViewerWindow(screen, keeper) {
       if (keeper.isMaximized) win.maximize();
       if (keeper.isFullScreen) win.setFullScreen(true);
       win.show();
+      if (keeper.guardAutoMaximize && !keeper.isMaximized) guardAutoMaximize(win);
     });
   }
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -1213,7 +1382,7 @@ function createViewerWindow(screen, keeper) {
   } else {
     win.loadFile(path.join(__dirname, "renderer", "index.html"), { hash: screen });
   }
-  if (DEV || SECURITY.devTools) {
+  if ((DEV && DEV_DEVTOOLS) || SECURITY.devTools) {
     win.webContents.openDevTools();
   }
   return win;
@@ -1241,7 +1410,12 @@ ipcMain.handle("graphy:open-viewer", (_e, screen) => {
     return;
   }
 
-  const keeper = createWindowStateKeeper(s, VIEWER_DEFAULTS[s] || { width: 1400, height: 900 });
+  const defaults = VIEWER_DEFAULTS[s] || { width: 1400, height: 900 };
+  if (defaults.compact && mainWin && !mainWin.isDestroyed()) {
+    // メイン窓のあるディスプレイの右端に寄せる（保存位置が無い初回だけ使われる）
+    defaults.compact.anchorWorkArea = require("electron").screen.getDisplayMatching(mainWin.getBounds()).workArea; // 引数名 screen が画面キーで electron の screen を隠している
+  }
+  const keeper = createWindowStateKeeper(s, defaults);
   const win = createViewerWindow(s, keeper);
   viewerWins.set(s, win);
   win.on("closed", () => {
@@ -1767,6 +1941,36 @@ ipcMain.handle("graphy:plugin-install-opt-in", async (e, payload) => {
   return r.ok ? { ok: true, installEnabled: enable } : { ok: false, reason: r.error || `backend-${r.status}` };
 });
 
+// プラグインの外部通信（host.net）: 通信先の同意と、秘密（API キー）。値はレンダラへ返さない（pluginNet.js）
+const pluginNetMain = pluginNet.create({
+  call: (...a) => computeBridge.call(...a),
+  secretStore,
+  confirm: ({ id, name, hosts }) => {
+    const ja = String(app.getLocale() || "").startsWith("ja");
+    const choice = dialog.showMessageBoxSync(BrowserWindow.getFocusedWindow(), {
+      type: "question",
+      buttons: ja ? ["許可する", "取り消す"] : ["Allow", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      title: ja ? "プラグインの外部への通信を許可" : "Allow plugin network access",
+      message: ja
+        ? `プラグイン「${name}」（${id}）が、次の通信先から公開データを検索・取得します。許可しますか？`
+        : `The plugin "${name}" (${id}) will search and download open data from the hosts below. Allow?`,
+      detail:
+        hosts.map((h) => `・${h}`).join("\n") +
+        (ja
+          ? "\n\n通信は GRAPHY-Next が代行し、この一覧に無い相手へは出ません。この端末の検査・患者の情報は送りません。"
+          : "\n\nGRAPHY-Next makes the requests on the plugin's behalf and never contacts hosts outside this list. No study or patient data on this computer is sent."),
+    });
+    return choice === 0;
+  },
+});
+ipcMain.handle("graphy:plugin-net-consent", (_e, pluginId) => pluginNetMain.consent(pluginId));
+ipcMain.handle("graphy:plugin-secret-set", (_e, p) => pluginNetMain.secretSet(p && p.pluginId, p && p.name, p && p.value));
+ipcMain.handle("graphy:plugin-secret-status", (_e, p) => pluginNetMain.secretStatus(p && p.pluginId, p && p.name));
+ipcMain.handle("graphy:plugin-secret-clear", (_e, p) => pluginNetMain.secretClear(p && p.pluginId, p && p.name));
+ipcMain.handle("graphy:plugin-net-grant", (_e, p) => pluginNetMain.grant(p && p.pluginId, p && p.name));
+
 ipcMain.handle("graphy:db-folders-list", () => dbFolders.list(activeDbFolder));
 
 async function pickDbDirectory(e, title) {
@@ -1887,16 +2091,17 @@ const MAIN_ONLY_SECRET_KEYS = new Set([COLAB_REFRESH_KEY, GDRIVE_REFRESH_KEY, ..
 ipcMain.handle("graphy:secret-set", async (_e, payload) => {
   const key = payload && payload.key;
   const value = payload && payload.value;
-  if (MAIN_ONLY_SECRET_KEYS.has(String(key))) return { ok: false, persisted: false, reason: "unknown-key" };
+  if (MAIN_ONLY_SECRET_KEYS.has(String(key)) || pluginNet.isPluginSecretKey(key)) return { ok: false, persisted: false, reason: "unknown-key" };
   const r = secretStore.setSecret(String(key || ""), String(value == null ? "" : value));
   if (r.ok && isComputeKey(key)) await pushComputeEndpoints();
   return r;
 });
 
-ipcMain.handle("graphy:secret-status", (_e, key) => secretStore.statusOf(String(key || "")));
+ipcMain.handle("graphy:secret-status", (_e, key) =>
+  pluginNet.isPluginSecretKey(key) ? { hasValue: false, persisted: false, encryptionAvailable: secretStore.encryptionAvailable() } : secretStore.statusOf(String(key || "")));
 
 ipcMain.handle("graphy:secret-clear", async (_e, key) => {
-  if (MAIN_ONLY_SECRET_KEYS.has(String(key))) return false; // ログアウトは compute-colab-signout で
+  if (MAIN_ONLY_SECRET_KEYS.has(String(key)) || pluginNet.isPluginSecretKey(key)) return false; // ログアウトは compute-colab-signout で
   const ok = secretStore.clearSecret(String(key || ""));
   if (ok && isComputeKey(key)) await pushComputeEndpoints();
   return ok;
@@ -2059,16 +2264,29 @@ const WRITE_CONFIRM_TEXT = {
     message: "2D ビューアの表示中のスライスに、ROI（多角形または自由曲線）を 1 つ追加します。",
     detail: "アシスタントの「元に戻す」で、この ROI だけを消せます。追加しますか？",
   },
+  maskToContour: {
+    message: "2D ビューアの塗りの ROI を、スライスごと・塊ごとの輪郭の ROI にします。",
+    detail: "元の塗りは消さずに隠します。アシスタントの「元に戻す」で、追加した輪郭を消して塗りを表示に戻せます。実行しますか？",
+  },
 };
 const viewerRelay = createRelay({
-  resolveTarget: () => {
-    const w = viewerWins.get("2dviewer");
+  resolveTarget: (kind) => {
+    const w = viewerWins.get(targetWindowName(kind));
     return w && !w.isDestroyed() ? w.webContents : null;
   },
   journal: (entry) => createJournal({ file: path.join(app.getPath("userData"), "assistant-journal.jsonl") })(entry),
 });
 ipcMain.handle("graphy:assistant-viewer-cmd", (e, sessionId, cmd) => {
   if (!isAssistantSender(e)) return { ok: false, error: "forbidden" };
+  if (cmd && typeof cmd === "object" && cmd.kind === "exportImage") {
+    // 画像の書き出し: 依頼元は main が固定し、確認は 2D 窓の書き出しダイアログ（利用者が［保存］を押したときだけ書く）。MCP の許可設定は効かない別系統。
+    const p = assistantExportImage.prepare(cmd);
+    if (p.error) return { ok: false, error: "bad-arguments" };
+    const w2 = viewerWins.get("2dviewer");
+    if (!w2 || w2.isDestroyed()) return { ok: false, error: "no-viewer" };
+    w2.focus();
+    return viewerRelay.relay(sessionId, p.cmd).then((r) => assistantExportImage.project(r));
+  }
   // seriesLabel（自由記述）を状態に含めてよいのは、会話の宛先がローカルと判定できるときだけ。判定は main が行う。
   const dest = aiGateway.resolveCapability("text-to-text");
   const includeLabels = !!(dest && dest.ok && dest.local === true);
@@ -3172,10 +3390,42 @@ ipcMain.handle("graphy:save-file", async (e, payload) => {
   }
 });
 
+// 画像のシリーズ書き出し: 選んだ場所の下に新しい子フォルダを作り、1 枚ずつ書く（純ロジックは exportFolder.js）。
+// 書けるのは、このトークンの子フォルダの中だけ。窓を閉じたら未終了のものは中止扱い（書いた分を消す）。
+const exportFolder = require("./exportFolder");
+const exportFolders = exportFolder.create();
+const exportFolderWatched = new Set();
+ipcMain.handle("graphy:export-folder-begin", async (e, payload) => {
+  const baseName = payload && payload.baseName;
+  if (!exportFolder.isValidBaseName(baseName)) return { ok: false, reason: "invalid-name" };
+  const win = BrowserWindow.fromWebContents(e.sender) || BrowserWindow.getFocusedWindow();
+  const result = await dialog.showOpenDialog(win, { title: "出力先フォルダを選択", properties: ["openDirectory", "createDirectory"] });
+  if (result.canceled || result.filePaths.length === 0) return { ok: false, reason: "canceled" };
+  const owner = e.sender.id;
+  const r = exportFolders.begin({ parentDir: result.filePaths[0], baseName, owner });
+  if (r.ok && !exportFolderWatched.has(owner)) {
+    exportFolderWatched.add(owner);
+    e.sender.once("destroyed", () => {
+      exportFolderWatched.delete(owner);
+      exportFolders.abortOwner(owner);
+    });
+  }
+  return r;
+});
+ipcMain.handle("graphy:export-folder-write", (_e, payload) =>
+  exportFolders.write({ token: payload && payload.token, name: payload && payload.name, bytes: payload && payload.bytes }),
+);
+ipcMain.handle("graphy:export-folder-end", (_e, payload) =>
+  exportFolders.end({ token: payload && payload.token, action: payload && payload.action }),
+);
+
 // プラグイン向け host.renderPdf。HTML → PDF（表示しない窓・JS 無し・外部通信は全部止める）。保存は別（graphy:save-file）。
 // 受け取るのは検証済みの小さな要求だけで、ここで新しい権限は生まれない（書き出しも通信もしない）。
 const renderPdfOnce = pdfRender.create({ BrowserWindow, session });
 ipcMain.handle("graphy:render-pdf", (_e, req) => renderPdfOnce(req));
+// 本体の印刷（PDF・プリンタ）。同じ守りの窓で、検証と順番待ちはプラグイン向けと別。
+const printRenderOnce = pdfRender.create({ BrowserWindow, session }, pdfRender.PRINT_PROFILE);
+ipcMain.handle("graphy:print-render", (e, req) => printRenderOnce(req, BrowserWindow.fromWebContents(e.sender)));
 
 // 起動を続けても意味が無い（backend が動かない）失敗。スプラッシュは一瞬で閉じてしまうので、
 // これらだけは OS のダイアログでも出して、原因が読める状態で残す。

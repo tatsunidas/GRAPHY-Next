@@ -22,7 +22,7 @@
 import { getEnabledElement, cache } from "@cornerstonejs/core";
 import { BaseTool, segmentation as csSeg } from "@cornerstonejs/tools";
 import { getSegEditTarget } from "./roiMaskStore";
-import { ensureStackSegmentation } from "./segmentation";
+import { ensurePaintTarget, loadMissingPlanes } from "./segmentation";
 import { emitToast } from "./toast";
 import {
   openLevelSetSession,
@@ -261,7 +261,8 @@ async function startLevelSet(viewport: AnyObj, world: [number, number, number]):
   if (seedZ < 0) return;
   // アクティブ編集対象はツール切替時のブロードキャスト（他タイルの activate）で上書きされ得るため、
   // 実際にクリックされたこの viewport のスタックに対して都度再確認する（他シリーズへの誤描画防止）。
-  const segmentationId = await ensureStackSegmentation(viewport.id, stack);
+  await loadMissingPlanes(stack);
+  const segmentationId = ensurePaintTarget(viewport.id, stack)?.id;
   if (!segmentationId) return;
   const target = { segmentationId, segmentIndex: getSegEditTarget().segmentIndex };
   const src = cache.getImage(refImageId) as AnyObj | undefined;

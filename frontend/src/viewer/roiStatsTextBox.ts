@@ -20,7 +20,7 @@ import { tOutsideReact } from "../i18n/i18n";
 import { contourToolConfig, renderAnnotations } from "./roiContourTools";
 import { getRoiMaskMeta, subscribeRoiMaskChanged } from "./roiMaskStore";
 import { isStatsOff } from "./roiRead";
-import { getRoiStatsDisplay, subscribeRoiStatsDisplay } from "./roiStatsDisplay";
+import { getRoiStatsDisplay, nameToShow, subscribeRoiStatsDisplay } from "./roiStatsDisplay";
 import { getRoiStatsByData, getRoiUidByData, scheduleRoiStatsSweep } from "./roiStatsStore";
 import { pickSampleKind, type RoiStatsResult } from "./roiStats";
 import { roiStatsTextLines } from "./roiStatsText";
@@ -52,10 +52,9 @@ export function graphyGetTextLines(data: unknown): string[] {
  * ROI 脇に足す名前。出すのは `nameOnly` か「ROI 名を表示」が ON のときだけ。
  * `getTextLines` に UID は渡らない（§4.6）ので、統計ストアの data → UID の対応で引く。
  */
-function nameFor(data: unknown, display: { detail: string; showName: boolean }): string | undefined {
-  if (display.detail !== "nameOnly" && !display.showName) return undefined;
+function nameFor(data: unknown, display: { placement: "off" | "beside" | "corner"; detail: "compact" | "full" | "nameOnly"; showName: boolean }): string | undefined {
   const uid = getRoiUidByData(data);
-  return uid ? getRoiMaskMeta(uid)?.label : undefined;
+  return uid ? nameToShow(display, getRoiMaskMeta(uid)?.label) : undefined;
 }
 
 /**

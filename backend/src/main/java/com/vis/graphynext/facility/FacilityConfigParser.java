@@ -10,6 +10,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -24,6 +26,9 @@ import java.util.regex.Pattern;
  * 失敗の理由は<b>コードと場所（JSON パス）だけ</b>で返す。内容そのものはエラーに入れない。
  * リンクは <b>https か mailto だけ</b>（{@code javascript:}・{@code file:}・{@code data:}・{@code http:}・相対は不正）。
  * 未知のキーは無視する（将来の拡張で古い本体が読めなくならない）。
+ *
+ * <p>例外: {@code notices}（時刻指定の掲示）は<b>不正な要素だけ</b>を除き、理由を {@code noticeIssues} に残す。
+ * 障害の案内が、別の掲示の書き間違いで全部消えないようにするため。時刻は<b>オフセットつきの ISO 8601</b> だけを受ける。
  */
 public final class FacilityConfigParser {
 
@@ -42,6 +47,7 @@ public final class FacilityConfigParser {
     static final int MAX_URL = 2000;
 
     private static final Pattern ID = Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
+    private static final Set<String> SEVERITIES = Set.of("outage", "maintenance", "info");
     private static final ObjectMapper MAPPER = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
 
     /** 結果。{@code config} か {@code error} のどちらか 1 つだけが入る。 */
@@ -110,7 +116,93 @@ public final class FacilityConfigParser {
             throw new Fail("schema", "groups");
         }
         Ctx ctx = new Ctx();
-        return new FacilityConfig(title, updatedAt, contact, groups(gs, "groups", 1, ctx));
+        List<FacilityConfig.Group> groups = groups(gs, "groups", 1, ctx);
+        List<FacilityConfig.Notice> notices = new ArrayList<>();
+        List<FacilityConfig.Issue> issues = new ArrayList<>();
+        JsonNode ns = root.get("notices");
+        if (ns != null && !ns.isNull()) {
+            if (!ns.isArray()) {
+                throw new Fail("schema", "notices");
+            }
+            for (int i = 0; i < ns.size(); i++) {
+                String p = "notices[" + i + "]";
+                // 件数の上限は資料の項目と合算し、超えたらファイル全体を不採用にする
+                ctx.items += 1 + Math.max(0, ns.get(i).path("links").size());
+                if (ctx.items > MAX_ITEMS) {
+                    throw new Fail("limit", p);
+                }
+                try {
+                    notices.add(notice(ns.get(i), p, ctx));
+                } catch (Fail f) {
+                    issues.add(new FacilityConfig.Issue(f.code, f.path));
+                }
+            }
+        }
+        return new FacilityConfig(title, updatedAt, contact, groups, List.copyOf(notices), List.copyOf(issues));
+    }
+
+    private static FacilityConfig.Notice notice(JsonNode n, String p, Ctx ctx) {
+        if (!n.isObject()) {
+            throw new Fail("schema", p);
+        }
+        String id = reqId(n, p);
+        if (ctx.ids.contains("n:" + id)) {
+            throw new Fail("id-duplicate", p + ".id");
+        }
+        String severity = reqText(n, "severity", p + ".severity", 16);
+        if (!SEVERITIES.contains(severity)) {
+            throw new Fail("schema", p + ".severity");
+        }
+        String title = reqText(n, "title", p + ".title", MAX_TITLE);
+        String body = optText(n, "body", p + ".body", MAX_BODY);
+        JsonNode fv = n.get("forced");
+        if (fv != null && !fv.isNull() && !fv.isBoolean()) {
+            throw new Fail("schema", p + ".forced");
+        }
+        boolean forced = fv != null && fv.asBoolean();
+        Long start = time(n, "start", p, !forced);
+        Long end = time(n, "end", p, !forced);
+        if (start != null && end != null && end <= start) {
+            throw new Fail("time-order", p + ".end");
+        }
+        List<FacilityConfig.Link> links = new ArrayList<>();
+        JsonNode ls = n.get("links");
+        if (ls != null && !ls.isNull()) {
+            if (!ls.isArray()) {
+                throw new Fail("schema", p + ".links");
+            }
+            for (int k = 0; k < ls.size(); k++) {
+                String lp = p + ".links[" + k + "]";
+                JsonNode l = ls.get(k);
+                if (!l.isObject()) {
+                    throw new Fail("schema", lp);
+                }
+                String url = reqText(l, "url", lp + ".url", MAX_URL);
+                if (!validUrl(url)) {
+                    throw new Fail("url", lp + ".url");
+                }
+                links.add(new FacilityConfig.Link(reqText(l, "title", lp + ".title", MAX_TITLE), url));
+            }
+        }
+        ctx.ids.add("n:" + id);
+        return new FacilityConfig.Notice(id, severity, title, body, start, end, forced, List.copyOf(links));
+    }
+
+    /** オフセットつきの時刻をエポックミリ秒にする。現地時刻だけの書き方は、端末によって指す瞬間が変わるので受けない。 */
+    private static Long time(JsonNode n, String key, String p, boolean required) {
+        String path = p + "." + key;
+        String s = optText(n, key, path, 40);
+        if (s == null) {
+            if (required) {
+                throw new Fail("time", path);
+            }
+            return null;
+        }
+        try {
+            return OffsetDateTime.parse(s).toInstant().toEpochMilli();
+        } catch (DateTimeParseException e) {
+            throw new Fail("time", path);
+        }
     }
 
     private static List<FacilityConfig.Group> groups(JsonNode arr, String path, int depth, Ctx ctx) {

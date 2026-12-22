@@ -131,3 +131,29 @@ describe("openViewer3dFromPlugin", () => {
     expect((window.open as unknown as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1);
   });
 });
+
+describe("source.c・source.t の検査", () => {
+  it("負・小数・数でない値は、開く前に断る（0 と範囲内は通る）", () => {
+    for (const bad of [-1, 1.5, Number.NaN]) {
+      const v = validateViewer3dSpec(spec({ source: { seriesUid: "1.2.3.4", c: bad } }), resolver());
+      expect(v.ok).toBe(false);
+    }
+    expect(validateViewer3dSpec(spec({ source: { seriesUid: "1.2.3.4", c: 0, t: 2 } }), resolver()).ok).toBe(true);
+  });
+  it("範囲外（c が nC 以上・t が nT 以上）は、数が分かるときに断る。範囲内の端は通る（正例と負例）", () => {
+    const dims = { nC: 3, nT: 2 };
+    const e1 = validateViewer3dSpec(spec({ source: { seriesUid: "1.2.3.4", c: 3 } }), resolver(), dims);
+    expect(!e1.ok && e1.error).toMatch(/source\.c が範囲外です.*0〜2/);
+    const e2 = validateViewer3dSpec(spec({ source: { seriesUid: "1.2.3.4", t: 2 } }), resolver(), dims);
+    expect(!e2.ok && e2.error).toMatch(/source\.t が範囲外です.*0〜1/);
+    expect(validateViewer3dSpec(spec({ source: { seriesUid: "1.2.3.4", c: 2, t: 1 } }), resolver(), dims).ok).toBe(true);
+    // 数が分からなければ範囲は見ない（整数の検査だけ）
+    expect(validateViewer3dSpec(spec({ source: { seriesUid: "1.2.3.4", c: 99 } }), resolver()).ok).toBe(true);
+  });
+  it("openViewer3dFromPlugin: 数を取れて範囲外なら窓を開かない。取れないとき（失敗）は検査しない", async () => {
+    const r = await openViewer3dFromPlugin(spec({ source: { seriesUid: "1.2.3.4", c: 5 } }), PROD, resolver(), async () => ({ nC: 2, nT: 1 }));
+    expect(r.ok).toBe(false);
+    const r2 = await openViewer3dFromPlugin(spec({ source: { seriesUid: "1.2.3.4", c: 5 } }), PROD, resolver(), async () => { throw new Error("layout"); });
+    expect(r2.ok).toBe(true);
+  });
+});

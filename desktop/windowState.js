@@ -115,6 +115,21 @@ function sanitizeBounds(saved, def) {
   return geometry.sanitizeBounds(saved, def, target.workArea, workAreas);
 }
 
+/**
+ * 見ながら使う窓（compact 指定）の初回 bounds。保存が作業領域の 9 割以上なら既定へ戻し、
+ * 位置の無い初回は anchorWorkArea（メイン窓のあるディスプレイ）の右端寄せにする。
+ */
+function sanitizeCompactInitial(saved, def, compact) {
+  const screen = getScreen();
+  const min = { width: compact.minWidth, height: compact.minHeight };
+  const workAreas = screen.getAllDisplays().map((d) => d.workArea);
+  const probe = isFiniteRect(saved)
+    ? { x: Math.round(saved.x), y: Math.round(saved.y), width: Math.round(saved.width), height: Math.round(saved.height) }
+    : null;
+  const target = probe ? screen.getDisplayMatching(probe).workArea : null;
+  return geometry.sanitizeCompactBounds(saved, def, target, workAreas, compact.anchorWorkArea, min);
+}
+
 // --- ディスプレイ構成変化への追従 ---------------------------------------
 
 /** @type {Set<{win: import('electron').BrowserWindow, def: any}>} */
@@ -167,6 +182,10 @@ function debounce(fn, ms) {
  * @property {number}  width
  * @property {number}  height
  * @property {boolean} [rememberMaximize=true]
+ * @property {{minWidth:number,minHeight:number,anchorWorkArea?:object}} [compact]
+ *   見ながら使う小さな窓。指定した窓だけ、作業領域 9 割以上の保存サイズを既定へ戻し、初回は anchorWorkArea の右端寄せにする。
+ *   窓の生成側は keeper.windowOptions（最小サイズ・移動/リサイズ/最小化の明示）を BrowserWindow へ渡し、
+ *   keeper.guardAutoMaximize が真なら開いた直後の最大化を元に戻す（windowGuard）。
  */
 
 /**
@@ -192,13 +211,18 @@ function createWindowStateKeeper(key, defaults) {
 
   const s = loadStore();
   const saved = s.windows[key];
-  const initialBounds = sanitizeBounds(saved, def);
+  const compact = defaults.compact || null;
+  const initialBounds = compact ? sanitizeCompactInitial(saved, def, compact) : sanitizeBounds(saved, def);
 
   let entry = null;
 
   const keeper = {
     key,
     initialBounds,
+    windowOptions: compact
+      ? { minWidth: compact.minWidth, minHeight: compact.minHeight, movable: true, resizable: true, minimizable: true }
+      : {},
+    guardAutoMaximize: !!compact,
     isMaximized: def.rememberMaximize && !!(saved && saved.isMaximized),
     isFullScreen: def.rememberMaximize && !!(saved && saved.isFullScreen),
 
@@ -254,4 +278,21 @@ function createWindowStateKeeper(key, defaults) {
   return keeper;
 }
 
-module.exports = { createWindowStateKeeper };
+/**
+ * 開いた直後の ms ミリ秒だけ、窓管理（利用者の操作ではない）による最大化を元に戻す。
+ * keeper が最大化の復元を求めていない窓だけに使う。期間後の最大化（利用者の操作）は妨げない。
+ */
+function guardAutoMaximize(win, ms = 1500) {
+  let active = true;
+  const onMax = () => {
+    if (active && !win.isDestroyed()) win.unmaximize();
+  };
+  win.on("maximize", onMax);
+  const t = setTimeout(() => {
+    active = false;
+    if (!win.isDestroyed()) win.removeListener("maximize", onMax);
+  }, ms);
+  win.once("closed", () => clearTimeout(t));
+}
+
+module.exports = { createWindowStateKeeper, guardAutoMaximize };

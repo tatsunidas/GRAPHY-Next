@@ -2,7 +2,10 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { showSurfaceValuesFromPlugin } from "../plugins/pluginSurfaceValuesApi";
+import { showLinesFromPlugin } from "../plugins/pluginLinesApi";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useI18n } from "../i18n/i18n";
 import { type ViewerActions } from "./Viewer2DToolbar";
 import { spansPatients } from "./tileScope";
@@ -86,6 +89,7 @@ function currentPatientKey(actions: ViewerActions): string {
 
 export function Viewer2DMenuBar({
   actions,
+  onCustomizeToolbar,
   refLines,
   panelVisible,
   scaleBarOn,
@@ -97,6 +101,7 @@ export function Viewer2DMenuBar({
   onClose,
 }: {
   actions: ViewerActions;
+  onCustomizeToolbar: () => void;
   refLines: boolean;
   /** 画像下ツールパネルの表示状態（View メニューのチェック表示用）。 */
   panelVisible: boolean;
@@ -108,7 +113,7 @@ export function Viewer2DMenuBar({
   /** 公開デモ（backendが該当APIを403にする）。ImageJ/プラグイン実行/システムログ・メモリモニタを隠す。 */
   isDemo: boolean;
   /** ハンギングプロトコル。タイルを置き換える操作なので、プラグインへ渡る {@link ViewerActions} には載せない。 */
-  hanging: { open: () => void; undo: () => void; canUndo: boolean; manage: () => void };
+  hanging: { open: () => void; undo: () => void; canUndo: boolean; manage: () => void; saveCurrent: () => void };
   onClose: () => void;
 }) {
   const { t, locale } = useI18n();
@@ -171,6 +176,9 @@ export function Viewer2DMenuBar({
     // H9: 出所（id/name/version）は host がマニフェストから入れる。プラグインに名乗らせない。
     saveStructuredReport: (tileId, req) =>
       liveActions.saveStructuredReport(tileId, req, { id: m.id, name: m.name, version: m.version }),
+    // PDF の文書（Encapsulated PDF）。出所は host がマニフェストから入れる。
+    saveEncapsulatedPdf: (tileId, req) =>
+      liveActions.saveEncapsulatedPdf(tileId, req, { id: m.id, name: m.name, version: m.version }),
     // H37: アンギオ解析 SR。出所（id/name/version）は host がマニフェストから入れる。
     saveAngioReport: (tileId, req) =>
       liveActions.saveAngioReport(tileId, req, { id: m.id, name: m.name, version: m.version }),
@@ -232,7 +240,7 @@ export function Viewer2DMenuBar({
           ...opts,
           originLabel: t("viewer2d.plugin.overlayLabel", { name: m.name }),
           closeLabel: t("common.close"),
-          keepOpenLabel: t("pluginWindow.keepOpen"),
+          keepOpenLabel: t("pluginWindow.keepOpen"), minimizeLabel: t("pluginWindow.minimize"), maximizeLabel: t("pluginWindow.maximize"), restoreLabel: t("pluginWindow.restore"),
         },
       ),
     mountViewport: (el, volume, referenceTileId, opts) => {
@@ -266,6 +274,15 @@ export function Viewer2DMenuBar({
     // H73: 出所（id/name/version）は host がマニフェストから入れる。
     openCurvedMpr: (spec) => liveActions.openCurvedMpr(spec, { id: m.id, name: m.name, version: m.version }),
     openViewer3d: (spec) => liveActions.openViewer3d(spec, { id: m.id, name: m.name, version: m.version }),
+    // 出自は host が入れる。3D 窓を開く（シリーズの解決・一時／連結の拒否）は openViewer3d と同じ経路。
+    showSurfaceValues: (spec) => {
+      const producer = { id: m.id, name: m.name, version: m.version };
+      return showSurfaceValuesFromPlugin(spec, producer, (s) => liveActions.openViewer3d(s, producer));
+    },
+    showLines: (spec) => {
+      const producer = { id: m.id, name: m.name, version: m.version };
+      return showLinesFromPlugin(spec, producer, (s) => liveActions.openViewer3d(s, producer));
+    },
     // 出所（id/name）は host が入れる。一時タイルの見出しにプラグイン名が必ず出る。
     openTransientSeries: (spec) => liveActions.openTransientSeries(spec, { id: m.id, name: m.name }),
     mountSeriesPanel: (el, series, opts) => liveActions.mountSeriesPanel(el, series, opts),
@@ -286,6 +303,8 @@ export function Viewer2DMenuBar({
   const pluginGroups = groupViewerPluginItems(pluginItems, analysisPluginItems);
   const windowItems = useWindowMenu(t);
   const [open, setOpen] = useState<string | null>(null);
+  /** 開いているメニューの左下（画面座標）。ドロップダウンは body へ出す（下記）。 */
+  const [anchor, setAnchor] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   useEffect(() => {
     const close = () => setOpen(null);
     window.addEventListener("click", close);
@@ -298,6 +317,8 @@ export function Viewer2DMenuBar({
       label: t("main.menu.file"),
       items: [
         { label: t("viewer2d.copyImageMenu"), onClick: () => actions.copyImage() },
+        { label: `${t("imgExport.menu")}…`, onClick: () => actions.exportImage(), testId: "viewer2d-file-export-image" },
+        { label: `${t("print.menu")}…`, onClick: () => actions.print(), testId: "viewer2d-file-print" },
         { label: t("common.close"), onClick: onClose },
         ...(isDesktop() ? [{ label: t("main.menu.exit"), onClick: () => void desktop()?.requestQuit?.(), testId: "menu-item-exit", separatorBefore: true }] : []),
       ],
@@ -321,6 +342,13 @@ export function Viewer2DMenuBar({
               onClick: () => actions.setLayoutGrid(0, 0),
               testId: "layout-preset-auto",
             },
+            ...[1, 2, 3, 4].map((c, i) => ({
+              label: t("viewer2d.layout.colsAuto", { n: c }),
+              checked: gridRows === 0 && gridCols === c,
+              onClick: () => actions.setLayoutCols(c),
+              separatorBefore: i === 0,
+              testId: `layout-cols-${c}`,
+            })),
             ...LAYOUT_PRESETS.map(([r, c], i) => ({
               label: `${r} × ${c}`,
               checked: gridRows === r && gridCols === c,
@@ -337,6 +365,7 @@ export function Viewer2DMenuBar({
             },
             { label: t("viewer2d.hanging.menu.apply"), onClick: hanging.open, separatorBefore: true, testId: "layout-hanging-apply" },
             { label: t("viewer2d.hanging.menu.undo"), onClick: hanging.undo, disabled: !hanging.canUndo, testId: "layout-hanging-undo" },
+            { label: t("viewer2d.hanging.menu.save"), onClick: hanging.saveCurrent, testId: "layout-hanging-save" },
             { label: t("viewer2d.hanging.menu.manage"), onClick: hanging.manage, testId: "layout-hanging-manage" },
           ],
         },
@@ -353,20 +382,27 @@ export function Viewer2DMenuBar({
             })),
           ],
         },
+        { label: t("toolbarCustom.menu"), onClick: onCustomizeToolbar, testId: "menu-item-toolbar-custom" },
         { label: t("viewer2d.tb.syncOn"), onClick: () => actions.setSyncTargets(true) },
         { label: t("viewer2d.tb.syncOff"), onClick: () => actions.setSyncTargets(false) },
         { label: `${t("main.toolbar.viewer3d")}…`, onClick: () => actions.launchViewer3D(), testId: "menu-viewer3d" },
         { label: `${t("main.toolbar.mpr")}…`, onClick: () => actions.launchMpr() },
         { label: `${t("main.toolbar.slicer")}…`, onClick: () => actions.launchSlicer() },
         { label: `${t("curvedMpr.title")}…`, onClick: () => actions.launchCurvedMpr() },
+        { label: `${t("virtualEndo.title")}…`, onClick: () => actions.launchVirtualEndo(), testId: "menu-virtualendo" },
       ],
     },
     {
       id: "image",
       label: t("main.menu.image"),
       items: [
+        { label: `${t("keyImage.toggle")}`, onClick: () => actions.toggleKeyImage(), testId: "viewer2d-image-keyimage-toggle" },
+        { label: `${t("keyImage.next")}`, onClick: () => actions.goKeyImage(1), testId: "viewer2d-image-keyimage-next" },
+        { label: `${t("keyImage.prev")}`, onClick: () => actions.goKeyImage(-1), testId: "viewer2d-image-keyimage-prev" },
+        { label: `${t("saveSc.menu")}…`, separatorBefore: true, onClick: () => actions.saveScreenCapture(), testId: "viewer2d-image-save-sc" },
         {
           label: t("viewer2d.wl.preset"),
+          separatorBefore: true,
           testId: "viewer2d-menu-wl-preset",
           submenu: [
             { label: t("viewer2d.wl.default"), onClick: actions.resetWindow, testId: "wl-preset-default" },
@@ -385,6 +421,13 @@ export function Viewer2DMenuBar({
         { label: t("viewer.rotate"), onClick: actions.rotate90 },
         { label: t("viewer.flipH"), onClick: actions.flipH },
         { label: t("viewer.flipV"), onClick: actions.flipV },
+        // 道具の選択。ツールバーで隠しても使えるように、メニューにも置く
+        ...([["wl", TOOL_IDS.windowLevel], ["pan", TOOL_IDS.pan], ["zoom", TOOL_IDS.zoom]] as const).map(([name, id]) => ({
+          label: t(`viewer2d.tool.${name}`),
+          onClick: () => actions.setTool(id),
+          checked: activeTool === id,
+          testId: `menu-tool-${name}`,
+        })),
         { label: t("viewer2d.tool.magnify"), onClick: () => actions.setTool(TOOL_IDS.magnify), checked: activeTool === TOOL_IDS.magnify },
         { label: t("viewer.fit"), onClick: actions.fit },
         { label: t("viewer.reset"), onClick: actions.reset },
@@ -605,17 +648,24 @@ export function Viewer2DMenuBar({
         <div key={m.id} style={{ position: "relative" }}>
           <button
             data-testid={`viewer2d-menu-${m.id}`}
-            onClick={(e) => { e.stopPropagation(); setOpen(open === m.id ? null : m.id); }}
+            onClick={(e) => {
+              e.stopPropagation();
+              const r = e.currentTarget.getBoundingClientRect();
+              setAnchor({ left: r.left, top: r.bottom });
+              setOpen(open === m.id ? null : m.id);
+            }}
             style={{ ...menuBtn, background: open === m.id ? "#e6effa" : "transparent" }}
           >
             {m.label}
           </button>
-          {open === m.id && (
-            <div style={dropdown} onClick={(e) => e.stopPropagation()}>
+          {/* body へ出す: 画面の根の要素（position: fixed）が重なり順の文脈を作るので、中に置くと、body に置いたプラグインの窓（z-index 8000）の下に隠れる。 */}
+          {open === m.id && createPortal(
+            <div data-testid="viewer2d-dropdown" style={{ ...dropdown, position: "fixed", left: anchor.left, top: anchor.top }} onClick={(e) => e.stopPropagation()}>
               {m.items.map((it) => (
                 <MenuRow key={it.label} it={it} onClose={() => setOpen(null)} />
               ))}
-            </div>
+            </div>,
+            document.body,
           )}
         </div>
       ))}
@@ -695,7 +745,7 @@ const menuBtn: React.CSSProperties = { border: "none", borderRadius: 5, padding:
 const FLYOUT_MIN_WIDTH = 200;
 const dropdown: React.CSSProperties = {
   position: "absolute", top: "100%", left: 0, minWidth: FLYOUT_MIN_WIDTH, background: "#fff",
-  border: "1px solid #dfe3e8", borderRadius: 6, boxShadow: "0 6px 20px rgba(0,0,0,0.15)", padding: 4, zIndex: 50,
+  border: "1px solid #dfe3e8", borderRadius: 6, boxShadow: "0 6px 20px rgba(0,0,0,0.15)", padding: 4, zIndex: 8100, // プラグインの窓（8000）より上。窓が重なっても項目を押せる
 };
 const item: React.CSSProperties = {
   display: "block", width: "100%", textAlign: "left", border: "none", background: "transparent",

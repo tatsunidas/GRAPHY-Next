@@ -52,6 +52,17 @@ export function cell(v: string | number | undefined | null): string {
   return `"${s.replace(/"/g, '""')}"`;
 }
 
+/** 点の位置の列（患者座標 LPS と、画像の左上隅を原点にした面内の位置。互いに別物）。 */
+export const POINT_POSITION_CSV_HEADER = ["lpsX[mm]", "lpsY[mm]", "lpsZ[mm]", "planeX[mm]", "planeY[mm]", "planeCalibration"] as const;
+
+function pointPositionCells(stats: RoiStatsResult | undefined): string[] {
+  const g = stats?.geometry;
+  if (!stats || g?.kind !== "point") return ["", "", "", "", "", ""];
+  const l = g.positionLps;
+  const p = g.planePosMm;
+  return [n(l?.[0]), n(l?.[1]), n(l?.[2]), n(p?.[0]), n(p?.[1]), p ? (stats.spatialCalibration ?? "") : ""];
+}
+
 const n = (v: number | undefined): string => (v === undefined || !Number.isFinite(v) ? "" : String(v));
 
 /**
@@ -96,7 +107,10 @@ export function roiStatsToCsv(rows: ReadonlyArray<RoiStatsCsvRow>): string {
   // 既存の列は変えない。Fusion の背景を測った行がある書き出しにだけ、末尾に足す。
   const withFusion = rows.some((r) => r.fusion);
   if (withFusion) header.push(...FUSION_CSV_HEADER);
-  const tail = (r: RoiStatsCsvRow): string => (withFusion ? "," + fusionCsvCells(r.fusion).map(cell).join(",") : "");
+  // 点の位置。既存の列（Fusion の列を含む）の位置を変えないよう、いつも最後に足す。点以外・出せない値は空セル。
+  header.push(...POINT_POSITION_CSV_HEADER);
+  const tail = (r: RoiStatsCsvRow): string =>
+    (withFusion ? "," + fusionCsvCells(r.fusion).map(cell).join(",") : "") + "," + pointPositionCells(r.stats).map(cell).join(",");
   const lines = [header.map(cell).join(",")];
   for (const r of rows) {
     if (r.mask) {

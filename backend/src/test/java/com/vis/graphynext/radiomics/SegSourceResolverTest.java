@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
@@ -166,7 +167,7 @@ class SegSourceResolverTest {
         doAnswer(inv -> {
             Files.copy((Path) inv.getArgument(0), stored);
             return null;
-        }).when(exportStorage).ingest(any(Path.class));
+        }).when(exportStorage).ingest(any(Path.class), anyBoolean());
         @SuppressWarnings("unchecked")
         ObjectProvider<WebDicomDataService> noWeb = mock(ObjectProvider.class);
         // ラベル 7 だけが前景を持つ平面と、ラベル 1・3 の平面（9 は前景なしで落ちる）

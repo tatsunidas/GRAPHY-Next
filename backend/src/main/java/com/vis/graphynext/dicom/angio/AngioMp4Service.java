@@ -167,7 +167,13 @@ public class AngioMp4Service {
 
     private void run(List<String> cmd) throws IOException {
         try {
-            Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            Process p;
+            try {
+                p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            } catch (IOException e) {
+                // 実行ファイルを起動できない（PATH に無い・同梱が欠けている）。環境の問題なので 500 でなく 422 にする。
+                throw new FfmpegUnavailableException("ffmpeg を起動できません: " + e.getMessage());
+            }
             String out;
             try (InputStream is = p.getInputStream()) {
                 out = new String(is.readAllBytes());

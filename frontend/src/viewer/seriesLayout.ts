@@ -42,6 +42,8 @@ export interface SeriesLayout {
   tDimension?: string | null;
   /** C 次元の各値の名前（一時シリーズのマップ名など）。あれば C スライダーに番号の代わりに出す。 */
   cLabels?: string[];
+  /** T 次元の各値の名前（時間方向に連結したシリーズ名など）。あれば T スライダーに併記する。 */
+  tLabels?: string[];
   /** 指定 (c, t) に対する Z スタック（imageId 配列, z 昇順）。 */
   zStack(c: number, t: number): string[];
   /**
@@ -85,6 +87,24 @@ export function buildSeriesLayout(imageIds: string[]): SeriesLayout {
 }
 
 /**
+ * レイアウトの 1 セルの imageId。**ビューア（{@link buildLayoutFromDto}）とサムネイルが同じ規則を使う**ための単一の入口。
+ * XA・US・IVUS シネ（stackAxis="t"）と Enhanced 多フレーム（loaderFrames）は、ファイル内のフレーム指定（`&frame=N+1`）。
+ * それ以外（SEG・NM・Parametric Map・モザイク）は、backend の切り出し（`/frames/N/file`）か、フレーム無しの全体。
+ */
+export function imageIdOfLayoutCell(
+  dto: { axes?: SeriesLayoutDto["axes"] },
+  mode: ViewerMode,
+  cell: { sopInstanceUid: string; frame?: number },
+  studyUid: string,
+  seriesUid: string,
+): string {
+  const xaCine = dto.axes?.stackAxis === "t" || dto.axes?.loaderFrames === true;
+  return xaCine && cell.frame !== undefined && cell.frame >= 0
+    ? imageIdForXaFrame(mode, cell.sopInstanceUid, cell.frame, studyUid, seriesUid)
+    : imageIdForCell(mode, cell.sopInstanceUid, cell.frame, studyUid, seriesUid);
+}
+
+/**
  * backend の ZCT レイアウト DTO（IPP→Z / Temporal→T / Echo・Bvalue→C で導出済み）から構築する。
  * 取得不可・空・不整合なら null（呼び出し側は単一次元フォールバック）。
  */
@@ -104,14 +124,10 @@ export function buildLayoutFromDto(
   // XA シネ（stackAxis="t"）の frame は「同一ファイル内のフレーム番号」なので、サーバ切り出しではなく
   // **ローダ内フレーム指定**の imageId を組む（Part-10 の取得を 1 回で済ませる。fw/angio-design.md §5.3）。
   // Enhanced 多フレーム（loaderFrames）も同じ: 値の変換・位置・窓は Functional Groups にあり、ローダが合成する。
-  const xaCine = dto.axes?.stackAxis === "t" || dto.axes?.loaderFrames === true;
   for (const cell of dto.cells) {
     // モザイクは frame>=0 → タイル imageId、非モザイクは whole-image imageId。
     // web は WADO-RS が study/series/sop を要するため study/series を渡す。
-    const id =
-      xaCine && cell.frame !== undefined && cell.frame >= 0
-        ? imageIdForXaFrame(mode, cell.sopInstanceUid, cell.frame, studyUid, seriesUid)
-        : imageIdForCell(mode, cell.sopInstanceUid, cell.frame, studyUid, seriesUid);
+    const id = imageIdOfLayoutCell(dto, mode, cell, studyUid, seriesUid);
     if (id && grid[cell.c]?.[cell.t] && cell.z >= 0 && cell.z < dto.nZ) {
       grid[cell.c][cell.t][cell.z] = id;
     }

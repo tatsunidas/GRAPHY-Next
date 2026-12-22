@@ -7,7 +7,9 @@ graphy:
     enabled: true
   ratelimit:
     enabled: true
-    requests-per-minute: 300
+    # 最大の検査（771 枚の PET/CT）を 2D・MPR・3D で続けて開くと約 2,300 回の取得になる。
+    # 300 では 180 枚の CT でも画像の取得が 429 で止まった。
+    requests-per-minute: 3000
   # マジックリンクによるログインゲート（AuthFilter）。
   # session-secret / internal-api-key / mailer-base-url / turnstile-site-key / public-base-url は
   # シークレット・環境固有値のためここには書かず、docker-compose の environment
@@ -16,3 +18,5 @@ graphy:
     enabled: true
     token-ttl-minutes: 15
     session-ttl-days: 30
+    # 未ログインでも閲覧だけは通す。保存などの書き込みはログインが要る。
+    guest-enabled: true

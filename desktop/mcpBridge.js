@@ -50,7 +50,7 @@ function tokenEquals(a, b) {
  * @param {{append(r: object): void}} o.audit
  * @param {(method: string, path: string, opts: {query?: object, body?: object}) => Promise<{status:number, json:any}>} o.backend
  * @param {(clientName: string) => Promise<boolean>} o.confirmClient  最初の接続の同意（main が描く）
- * @param {(kind: string, ctx: {client: string}, desc: object) => Promise<{ok: boolean, data?: object, error?: string}>} [o.mainOps]  main が行う処理（mcpDbTransfer）
+ * @param {(kind: string, ctx: {client: string}, desc: object) => Promise<{ok: boolean, data?: object, error?: string}>} [o.mainOps]  main が行う処理（mcpDbTransfer・mcpDicomIo・mcpDicomOps・mcpPacs）
  * @param {string} o.discoveryFile  userData/mcp-endpoint.json
  * @param {() => Promise<{name: string, pluginId: string, effect: string, description: string, parameters: object}[]>} [o.pluginTools]  プラグインが宣言した AI ツールの一覧（main が backend から組み直したもの。公開するかどうかはここで prefs.pluginTools と照らす）
  * @param {(kind: string, ctx: {client: string, includePhi: boolean, allowViewerEdit: boolean}, desc: {kind: string, id?: string, params?: object, name?: string}) => Promise<{ok: boolean, state?: any, measurements?: any, control?: any, plugin?: any, error?: string}>} [o.viewer]  2D ビューア窓から読む・操作する（main が viewerRelay で中継。kind は mcpTools.VIEWER_KINDS の固定リストだけ。action の id は VIEWER_ACTIONS だけ）
@@ -148,6 +148,7 @@ function createMcpBridge({ prefs, audit, backend, confirmClient, discoveryFile, 
     }
     if (req.error) return { ok: false, error: req.error };
     let data;
+    let auditDestination;
     if (req.main) {
       // main の処理（検査のコピー・荷物の取り込み）。backend の要求はここでは作らない。
       if (typeof mainOps !== "function") return { ok: false, error: "main-unavailable" };
@@ -157,14 +158,16 @@ function createMcpBridge({ prefs, audit, backend, confirmClient, discoveryFile, 
       } catch {
         return { ok: false, error: "internal" };
       }
-      if (!m || m.ok !== true) return { ok: false, error: m && /^[a-z0-9-]{1,40}$/.test(m.error) ? m.error : "internal" };
+      // `unknown-handle:items` のように、引数名を `:` で添える符号がある
+      if (!m || m.ok !== true) return { ok: false, error: m && /^[a-z0-9-]{1,40}(:[A-Za-z]{1,32})?$/.test(m.error) ? m.error : "internal", auditDestination: m?.auditDestination };
       data = m.data;
+      auditDestination = m.auditDestination; // 監査にだけ残す（クライアントへは返さない）
     } else if (req.viewer) {
       // 2D ビューア窓から読む（backend は呼ばない）。失敗は固定の符号だけ返す（窓の本文は返さない）。
       if (typeof viewer !== "function") return { ok: false, error: "viewer-unavailable" };
       let v;
       try {
-        v = await viewer(req.viewer.kind, { client, includePhi: p.includePhi, allowViewerEdit: p.allowViewerEdit === true }, req.viewer);
+        v = await viewer(req.viewer.kind, { client, includePhi: p.includePhi, allowViewerEdit: p.allowViewerEdit === true, allowDbTransfer: p.allowDbTransfer === true }, req.viewer);
       } catch {
         return { ok: false, error: "viewer-failed" };
       }
@@ -178,7 +181,7 @@ function createMcpBridge({ prefs, audit, backend, confirmClient, discoveryFile, 
         const dim = (n) => (Number.isInteger(n) && n > 0 && n <= 16384 ? n : 0);
         return { ok: true, result: { image: { mimeType: im.mimeType, data: im.base64, width: dim(im.w), height: dim(im.h) } } };
       }
-      data = req.viewer.kind === "getState" ? v.state : req.viewer.kind === "getMeasurements" ? v.measurements : req.viewer.kind === "pluginTool" ? v.plugin : v.control; // action・undo は main が作った小さな結果。plugin は {untrusted, source, data, truncated?}
+      data = req.viewer.kind === "getState" ? v.state : req.viewer.kind === "getMeasurements" ? v.measurements : req.viewer.kind === "getPaintedRois" ? v.painted : req.viewer.kind === "getRefPoints" ? v.points : req.viewer.kind === "getPhaseMatrix" ? v.matrix : (req.viewer.kind === "get3dState" || req.viewer.kind === "getEndoState" || req.viewer.kind === "list3dShading" || req.viewer.kind === "list3dPresets" || req.viewer.kind === "maskReplace" || req.viewer.kind === "saveSc" || req.viewer.kind === "exportImage" || req.viewer.kind === "save3dCutSeg") ? v.data : req.viewer.kind === "pluginTool" ? v.plugin : v.control; // action・undo は main が作った小さな結果。plugin は {untrusted, source, data, truncated?}
     } else {
       let r;
       try {
@@ -197,7 +200,7 @@ function createMcpBridge({ prefs, audit, backend, confirmClient, discoveryFile, 
       return { ok: false, error: e && e.message === "phi-leak" ? "phi-leak" : "projection-failed" };
     }
     if (JSON.stringify(result).length > MAX_RESULT) return { ok: false, error: "result-too-large" };
-    return { ok: true, result };
+    return { ok: true, result, auditDestination };
   }
 
   async function handle(req, res) {
@@ -235,9 +238,9 @@ function createMcpBridge({ prefs, audit, backend, confirmClient, discoveryFile, 
           return send(res, 400, { ok: false, error: "bad-request" });
         }
         const name = body && typeof body.tool === "string" ? body.tool : "";
-        const out = await runTool(name, body && body.args, p, client);
+        const { auditDestination, ...out } = await runTool(name, body && body.args, p, client);
         const bytes = out.ok ? JSON.stringify(out.result).length : 0;
-        log({ event: "call", tool: /^[A-Za-z0-9_-]{1,64}$/.test(name) ? name : undefined, outcome: out.ok ? "ok" : String(out.error).replace(/[^A-Za-z0-9:_-]/g, "-").slice(0, 40), bytes });
+        log({ event: "call", tool: /^[A-Za-z0-9_-]{1,64}$/.test(name) ? name : undefined, outcome: out.ok ? "ok" : String(out.error).replace(/[^A-Za-z0-9:_-]/g, "-").slice(0, 40), bytes, destination: auditDestination });
         return send(res, 200, out);
       } finally {
         active--;

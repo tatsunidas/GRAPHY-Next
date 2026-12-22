@@ -11,22 +11,31 @@
  * オーバーレイがポインタイベントを捕まえるため、カット中は vtk の回転/Pan/Zoom は無効（モーダルなカットツール）。
  * ビューを回すには一旦カットを終了する。inside=投げ縄内を除去 / outside=投げ縄内だけ残す。
  */
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { VtkVolumeView } from "../viewer/vtkVolumeView";
 import { cutRoiLasso } from "./scene3d";
 import { useSceneObjects } from "./scene3dStore";
-import { makeCameraProjector, type CutMode } from "./volumeCut";
+import { makeCameraProjector, makeVoxelScreenMap, type CutMode } from "./volumeCut";
+import type { VolumeCutController } from "./volumeCutController";
+import { geomFromImageData } from "../viewer/labelVolume";
+
+const noSubscribe = () => () => undefined;
+const noState = () => null;
 
 const MIN_STEP_PX = 2.5; // 点を間引く最小移動量
 
 export function Viewer3DCutOverlay({
   view,
   targetId,
+  volume,
   onDone,
 }: {
   view: VtkVolumeView;
-  targetId: string;
+  /** 切る対象の 3D ROI。`volume` を渡したときは使わない。 */
+  targetId?: string;
+  /** ボリューム本体を切るときの操作の入口。 */
+  volume?: VolumeCutController;
   onDone: () => void;
 }) {
   const { t } = useI18n();
@@ -40,7 +49,8 @@ export function Viewer3DCutOverlay({
 
   // 対象が消えた/ROI でなくなったら閉じる。
   const target = objects.find((o) => o.id === targetId);
-  const valid = target && target.kind === "roi";
+  const valid = volume ? true : target?.kind === "roi";
+  const progress = useSyncExternalStore(volume?.subscribe ?? noSubscribe, volume ? () => volume.getState().progress : noState);
 
   const posOf = (e: React.PointerEvent): [number, number] => {
     const rect = svgRef.current?.getBoundingClientRect();
@@ -80,6 +90,10 @@ export function Viewer3DCutOverlay({
       return;
     }
     setBusy(true);
+    if (volume) {
+      void cutVolume(volume, poly);
+      return;
+    }
     // 「処理中」を描画させてから重い同期カットを実行。
     setTimeout(() => {
       try {
@@ -90,7 +104,7 @@ export function Viewer3DCutOverlay({
           setStatus(t("cut.failed"));
           return;
         }
-        const res = cutRoiLasso(targetId, poly, project, mode);
+        const res = cutRoiLasso(targetId!, poly, project, mode);
         if (!res) setStatus(t("cut.failed"));
         else if (res.removed === 0) setStatus(t("cut.none"));
         else setStatus(t("cut.removed", { n: res.removed.toLocaleString() }));
@@ -101,6 +115,22 @@ export function Viewer3DCutOverlay({
         setPoints([]);
       }
     }, 16);
+  };
+
+  const cutVolume = async (ctl: VolumeCutController, poly: [number, number][]) => {
+    try {
+      const rect = svgRef.current?.getBoundingClientRect();
+      const parts = view.getSceneParts();
+      const geom = geomFromImageData(parts.imageData);
+      const map = geom && makeVoxelScreenMap(parts.renderer, rect?.width ?? 0, rect?.height ?? 0, parts.volumeActor, geom);
+      const n = map ? await ctl.cut(map, poly, mode) : null;
+      setStatus(n === null ? t("cut.failed") : n === 0 ? t("cut.none") : t("vcut.removed", { n: n.toLocaleString() }));
+    } catch {
+      setStatus(t("cut.failed"));
+    } finally {
+      setBusy(false);
+      setPoints([]);
+    }
   };
 
   const pathD = useMemo(() => {
@@ -116,7 +146,7 @@ export function Viewer3DCutOverlay({
   }
 
   return (
-    <div style={root}>
+    <div style={root} data-testid={volume ? "viewer3d-vcut-overlay" : undefined}>
       <svg
         ref={svgRef}
         style={svgEl}
@@ -136,12 +166,13 @@ export function Viewer3DCutOverlay({
       </svg>
 
       <div style={bar}>
-        <span style={barTitle}>{t("cut.title")}</span>
+        <span style={barTitle}>{t(volume ? "vcut.barTitle" : "cut.title")}</span>
         <div style={modeWrap}>
           {(["inside", "outside"] as CutMode[]).map((m) => (
             <button
               key={m}
               style={mode === m ? modeBtnActive : modeBtn}
+              data-testid={`viewer3d-cut-mode-${m}`}
               title={t(`cut.mode.${m}.hint`)}
               onClick={() => setMode(m)}
             >
@@ -149,13 +180,13 @@ export function Viewer3DCutOverlay({
             </button>
           ))}
         </div>
-        <button style={doneBtn} onClick={onDone}>
+        <button style={doneBtn} onClick={onDone} data-testid="viewer3d-cut-done">
           {t("cut.done")}
         </button>
       </div>
 
-      <div style={hint}>
-        {busy ? t("cut.busy") : status || t("cut.hint")}
+      <div style={hint} data-testid="viewer3d-cut-status">
+        {typeof progress === "number" ? t("vcut.progress", { pct: Math.round(progress * 100) }) : busy ? t("cut.busy") : status || t(volume ? "vcut.hint" : "cut.hint")}
       </div>
     </div>
   );

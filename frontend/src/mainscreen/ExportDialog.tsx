@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { HttpError } from "../http";
 import { useEffect, useRef, useState } from "react";
 import {
   cancelExportJob,
@@ -287,11 +288,14 @@ export function ExportDialog({
         setJob,
         () => cancelRequested.current,
       );
-      if (last.state === "DONE") announce(t("export.done", { path: last.outputPath ?? "" }));
+      if (last.state === "DONE") {
+        const skipped = last.skipped ?? 0;
+        announce(t("export.done", { path: last.outputPath ?? "" }) + (skipped > 0 ? ` — ${t("export.skipped", { count: skipped })}` : ""));
+      }
       else if (last.state === "CANCELLED") announce(t("export.cancelled"));
       else setError(t("export.failed", { error: last.error ?? "" }));
     } catch (e) {
-      setError(t("common.fetchError", { error: String(e) }));
+      setError(e instanceof HttpError && e.detail?.error === "inside-db-folder" ? t("export.insideDbFolder") : t("common.fetchError", { error: String(e) }));
     } finally {
       setBusy(false);
       setJob(null);

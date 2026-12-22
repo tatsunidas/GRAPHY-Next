@@ -8,6 +8,8 @@ import {
   formatLength,
   formatMeanSd,
   formatPixelCoord,
+  formatLps,
+  formatPlanePos,
   formatNumber,
   formatValue,
   roiStatsSummary,
@@ -229,5 +231,41 @@ describe("roiStatsTextLines: ROI 名（名前のみ・名前を表示）", () =>
       expect(roiStatsTextLines(result(), d, t, "")).toEqual(base);
       expect(roiStatsTextLines(result(), d, t, "  ")).toEqual(base);
     }
+  });
+});
+
+describe("点の位置の整形", () => {
+  const pointResult = (g: object, cal?: string) =>
+    ({
+      roiUid: "p",
+      tool: "GraphyPointROI",
+      imageId: "x",
+      spatialCalibration: cal,
+      geometry: { kind: "point", sampleCount: 1, spatiallyCalibrated: true, ...g },
+      values: { n: 1, mean: 41, sd: 0, min: 41, max: 41, median: 41, sum: 41, p5: 41, p95: 41, skewness: 0, kurtosis: 0, entropy: 0, unit: "HU" },
+      computedAt: 0,
+      warnings: [],
+    }) as unknown as Parameters<typeof formatPlanePos>[0];
+
+  it("formatLps: 3 成分の mm。無ければ null", () => {
+    expect(formatLps(pointResult({ positionLps: [-31.2, 14.8, 102.5] }).geometry)).toBe("(-31.2, 14.8, 102.5) mm");
+    expect(formatLps(pointResult({}).geometry)).toBeNull();
+    expect(formatLps(pointResult({ positionLps: [NaN, 1, 2] }).geometry)).toBeNull();
+  });
+
+  it("formatPlanePos: (x, y) mm ＋ 校正の種別（長さと同じ規則）。無ければ null", () => {
+    expect(formatPlanePos(pointResult({ planePosMm: [5.25, 1.06] }))).toBe("(5.25, 1.06) mm");
+    expect(formatPlanePos(pointResult({ planePosMm: [5.25, 1.06] }, "Proj"))).toBe("(5.25, 1.06) mm Proj");
+    expect(formatPlanePos(pointResult({}))).toBeNull();
+  });
+
+  it("詳細（full）にだけ患者座標と画像面の位置の行が出る（要約 compact は従来のまま）", () => {
+    const r = pointResult({ samplePx: [10, 4], positionLps: [1, 2, 3], planePosMm: [4, 5] });
+    const tt = (k: string) => k;
+    const compact = roiStatsTextLines(r, "compact", tt);
+    const full = roiStatsTextLines(r, "full", tt);
+    expect(compact.some((l) => l.startsWith("roiStats.lps"))).toBe(false);
+    expect(full).toContain("roiStats.lps: (1, 2, 3) mm");
+    expect(full).toContain("roiStats.planePos: (4, 5) mm");
   });
 });

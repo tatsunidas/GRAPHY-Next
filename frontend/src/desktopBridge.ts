@@ -467,6 +467,14 @@ export interface GraphyDesktop {
   getBackground?: () => Promise<BackgroundState | null>;
   setBackground?: (patch: Partial<Pick<BackgroundState, "keepInTray" | "launchAtLogin">>) => Promise<{ ok: boolean; error?: string; state?: BackgroundState }>;
   /** 外部 AI クライアント（MCP）の接続の設定。メインの窓以外では null / forbidden。オンにするときの確認は main が描く。 */
+  /** 機能の使用回数を 1 増やす（オフ・列挙に無い ID は main が捨てる）。 */
+  countUsage?: (id: string) => void;
+  /** 使用回数の設定と直近 30 日の合計。メインの窓以外では null。 */
+  getUsage?: () => Promise<UsageState | null>;
+  setUsage?: (patch: { enabled: boolean }) => Promise<{ ok: boolean; error?: string; state?: UsageState }>;
+  clearUsage?: () => Promise<{ ok: boolean; error?: string; state?: UsageState }>;
+  /** 保存先を選んで CSV を書き出す。 */
+  exportUsage?: () => Promise<{ ok: boolean; error?: string }>;
   getMcp?: () => Promise<McpState | null>;
   setMcp?: (patch: Partial<McpPrefs>) => Promise<{ ok: boolean; error?: string; state?: McpState }>;
   /** 2d/3d/mpr/slicer 等の独立ビューアを新規ウィンドウで開く。 */
@@ -529,6 +537,14 @@ export interface GraphyDesktop {
    * 汎用の設定の API ではこのキーを書けない（main だけが通れる口で保存する）。
    */
   pluginInstallOptIn?: (enabled: boolean) => Promise<{ ok: boolean; canceled?: boolean; reason?: string; installEnabled?: boolean }>;
+  /** プラグインの外部通信: 通信先の一覧を main の確認ダイアログで見せ、許されたら記録する。 */
+  pluginNetConsent?: (pluginId: string) => Promise<{ ok: boolean; canceled?: boolean; reason?: string }>;
+  /** プラグインの秘密（API キー）。値を返す口は無い。宣言（plugin.json の network.secrets）に無い名前は保存できない。 */
+  pluginSecretSet?: (pluginId: string, name: string, value: string) => Promise<{ ok: boolean; persisted?: boolean; reason?: string }>;
+  pluginSecretStatus?: (pluginId: string, name: string) => Promise<{ hasValue: boolean; persisted: boolean }>;
+  pluginSecretClear?: (pluginId: string, name: string) => Promise<boolean>;
+  /** 保存してある秘密を backend に預け、通信に付けるための札だけを返す。 */
+  pluginNetGrant?: (pluginId: string, name: string) => Promise<{ ok: boolean; grantId?: string; reason?: string }>;
   /** DB フォルダの一覧（既定・最近使ったもの）と、今使っている DB。 */
   dbFoldersList?: () => Promise<DbFolderList>;
   /** 空のフォルダを選んで新しい DB フォルダにする（切り替えはしない）。 */
@@ -605,7 +621,7 @@ export interface GraphyDesktop {
    */
   assistantViewerCmd?: (
     sessionId: string,
-    cmd: { kind: "action" | "getState" | "getMeasurements"; id?: string; params?: unknown } | { kind: "captureView"; withRoi?: boolean; crop?: boolean } | { kind: "pluginTool"; name: string; params?: unknown },
+    cmd: { kind: "action" | "getState" | "getMeasurements" | "exportImage"; id?: string; params?: unknown } | { kind: "captureView"; withRoi?: boolean; crop?: boolean } | { kind: "pluginTool"; name: string; params?: unknown },
   ) => Promise<import("./assistant/actions/registry").ActionResult | import("./assistant/pluginTools").PluginToolResult>;
   /** プラグインが宣言した AI ツールの一覧（main が組み直したもの）とオン/オフ。 */
   assistantPluginToolsList?: () => Promise<{ ok: boolean; tools?: import("./assistant/pluginTools").PluginToolEntry[]; error?: string }>;
@@ -651,7 +667,9 @@ export interface GraphyDesktop {
   onViewerCmd?: (
     cb: (cmd: {
       reqId: string;
-      kind: "action" | "getState" | "getMeasurements" | "captureView" | "pluginTool";
+      kind: "action" | "getState" | "getMeasurements" | "captureView" | "pluginTool" | "get3dState" | "cut3d" | "undo3d" | "reset3d" | "list3dShading" | "apply3dShading" | "list3dPresets" | "apply3dPreset" | "set3dSmoothing" | "set3dLabelColoring" | "set3dRenderMode" | "set3dPhase" | "save3dCutSeg" | "create3dThresholdSurface" | "remove3dThresholdSurface" | "simplify3dSurface" | "maskReplace" | "saveSc" | "exportImage";
+      /** maskReplace・saveSc・exportImage: 依頼した外部 AI クライアントの名前。 */
+      client?: string;
       id?: string;
       withRoi?: boolean;
       crop?: boolean;
@@ -764,8 +782,16 @@ export interface GraphyDesktop {
     bytes: Uint8Array;
     filters?: { name: string; extensions: string[] }[];
   }) => Promise<SaveFileResult>;
+  /** 画像のシリーズ書き出し: フォルダ選択→選んだ場所の下に baseName の新しい子フォルダを作る。 */
+  exportFolderBegin?: (payload: { baseName: string }) => Promise<ExportFolderBeginResult>;
+  /** 子フォルダへ 1 枚書く（上書きしない）。 */
+  exportFolderWrite?: (payload: { token: string; name: string; bytes: Uint8Array }) => Promise<ExportFolderWriteResult>;
+  /** commit＝閉じる。abort＝このトークンで書いたファイルだけを消す（空なら子フォルダも）。 */
+  exportFolderEnd?: (payload: { token: string; action: "commit" | "abort" }) => Promise<{ ok: boolean; written: number; removed: number }>;
   /** HTML → PDF（表示しない窓・JS 無し・外部通信なし）。保存はしない。 */
   renderPdf?: (req: { html: string; pageSize?: "A4" | "Letter"; landscape?: boolean }) => Promise<RenderPdfResult>;
+  /** 本体の印刷: 用紙を組んだ HTML を PDF にするか、プリンタへ出す（窓の守りは renderPdf と同じ）。 */
+  printRender?: (req: { html: string; paper: "A4" | "A3" | "B4" | "B5" | "Letter"; landscape: boolean; mode?: "pdf" | "print"; footer?: string }) => Promise<{ ok: boolean; bytes?: Uint8Array; error?: string; canceled?: boolean }>;
   /** 開くダイアログ（ファイルだけ）。選んだ絶対パスを返す。 */
   pickFiles?: (payload: {
     title?: string;
@@ -779,6 +805,13 @@ export interface GraphyDesktop {
   /** H56: backend のジョブの成果物を選んだフォルダへ直接落とす。 */
   pluginDownloadIntoDirectory?: (payload: { dir: string; name: string; url: string }) => Promise<SaveFileResult>;
 }
+
+export type ExportFolderBeginResult =
+  | { ok: true; token: string; displayPath: string }
+  | { ok: false; reason: "canceled" | "invalid-name" | "create-failed" };
+export type ExportFolderWriteResult =
+  | { ok: true }
+  | { ok: false; reason: "invalid-token" | "invalid-name" | "exists" | "too-large" | "too-many" | "write-failed" };
 
 /** 外部の計算機の入力（保存・検査に渡す形）。トークンは含めない（`secretSet` で別に預ける）。 */
 export interface ComputeEndpointInput {
@@ -924,6 +957,17 @@ export function desktop(): GraphyDesktop | undefined {
 
 export const isDesktop = (): boolean => !!desktop();
 
+/** `graphy:usage-get` の結果。 */
+export interface UsageState {
+  enabled: boolean;
+  /** 設定が読めなかった理由（オフに戻してある）。 */
+  prefsError: string | null;
+  /** 記録が読めない理由（上書きしない。消すと再開する）。 */
+  statsError: string | null;
+  file: string;
+  rows: { id: string; count: number }[];
+}
+
 /** MCP の設定（既定はすべてオフ）。desktop/mcpPrefs.js と同じ 3 つ。 */
 export interface McpPrefs {
   enabled: boolean;
@@ -934,6 +978,12 @@ export interface McpPrefs {
   allowViewerCapture: boolean;
   /** 検査のコピー（別の PC への書き出し）と荷物の取り込みの依頼を受けるか（実行のたびに main が確認する）。 */
   allowDbTransfer: boolean;
+  /** 登録済みの DICOM の宛先（AE 名）と自局の状態を返し、疎通確認（C-ECHO）を受けるか。 */
+  allowPacsQuery: boolean;
+  /** 登録済みの宛先へ検査を送る（C-STORE。画像が PC の外へ出る）依頼を受けるか（実行のたびに main が確認する）。 */
+  allowDicomSend: boolean;
+  /** 画面で作ったレシピの一覧の取得と起動を受けるか（作成・変更はできない。確認を省く設定のレシピは確認なしで起動する）。 */
+  allowRecipeRun: boolean;
   /** 外部 AI クライアントへツールを公開するプラグインの ID（アシスタントの toggle store とは別の一覧）。 */
   pluginTools: string[];
 }

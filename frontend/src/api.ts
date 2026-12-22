@@ -6,6 +6,7 @@ import { HttpError, extractErrorMessage, httpGet, httpSend } from "./http";
 import { chunkForQuery } from "./urlChunk";
 import { apiBase } from "./apiBase";
 import type { IbsiCheckResult, IbsiReport } from "./radiomics/ibsiCheck";
+import { planSegChunks, SegTooLargeError } from "./viewer/segChunks";
 
 // apiBase は apiBase.ts へ分離（循環インポート回避）。互換のため再エクスポート。
 export { apiBase } from "./apiBase";
@@ -17,6 +18,8 @@ export interface AppStatus {
   activeProfiles: string[];
   javaVersion: string;
   demo?: boolean;
+  /** 公開デモで、ログインせずに閲覧している（保存はできない）。 */
+  guest?: boolean;
 }
 
 export interface Study {
@@ -458,7 +461,7 @@ export interface XaPresentationState {
  *
  * @throws HttpError 422 なら ffmpeg が無い（環境の問題）。呼び出し側はその旨を案内する。
  */
-export const encodeXaMp4 = async (zip: Uint8Array, fps: number): Promise<Uint8Array> => {
+export const encodeFramesMp4 = async (zip: Uint8Array, fps: number): Promise<Uint8Array> => {
   const res = await fetch(`${apiBase()}/api/angio/mp4?fps=${encodeURIComponent(String(fps))}`, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
@@ -467,6 +470,25 @@ export const encodeXaMp4 = async (zip: Uint8Array, fps: number): Promise<Uint8Ar
   if (!res.ok) {
     throw new HttpError(await res.text().catch(() => ""), res.status);
   }
+  return new Uint8Array(await res.arrayBuffer());
+};
+
+/**
+ * 見ている 1 枚の DICOM を、表示のタグだけ書き換えて取り出す（standalone のみ。画素・UID・患者は元のまま）。
+ * `display` が null なら元のファイルをそのまま返す。失敗は HttpError（本文の error 符号: bad-display・not-found・unsupported）。
+ */
+export const fetchViewDicom = async (req: {
+  studyUid: string;
+  seriesUid: string;
+  sopUid: string;
+  display: { windowCenter: number; windowWidth: number; invert: boolean } | null;
+}): Promise<Uint8Array> => {
+  const res = await fetch(`${apiBase()}/api/export/view-dicom`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) throw new HttpError(await extractErrorMessage(res), res.status);
   return new Uint8Array(await res.arrayBuffer());
 };
 
@@ -994,6 +1016,8 @@ export interface ExportJobRequest {
 }
 
 export interface ExportJobStatus {
+  /** ファイルが無い・読めないので書き出さなかった件数（processed に含む）。 */
+  skipped?: number;
   jobId: string;
   state: "QUEUED" | "RUNNING" | "DONE" | "FAILED" | "CANCELLED";
   /** 総数。数え終わるまでは -1。 */
@@ -1194,6 +1218,33 @@ export interface RtStructExportRequest {
 export const exportDicomRtStruct = (req: RtStructExportRequest) =>
   httpSend<SegExportResult>("/api/dicom/rtstruct", "POST", req);
 
+// --- GSPS 書き出し（2D の ROI・注釈 → Grayscale Softcopy Presentation State）---
+export interface GspsGraphic {
+  sopInstanceUid: string;
+  /** 多フレーム画像のフレーム番号（1 始まり）。単フレームは省略。 */
+  frameNumber?: number | null;
+  type: "POINT" | "POLYLINE";
+  /** [x,y,x,y,...] 画素座標（DICOM PIXEL の規約。左上隅が (0,0)）。backend はそのまま書く。 */
+  points: number[];
+}
+export interface GspsText {
+  sopInstanceUid: string;
+  frameNumber?: number | null;
+  text: string;
+  anchorX: number;
+  anchorY: number;
+}
+export interface GspsExportRequest {
+  studyInstanceUid: string;
+  seriesInstanceUid: string;
+  label?: string | null;
+  graphics: GspsGraphic[];
+  texts: GspsText[];
+}
+/** 2D の ROI・注釈を DICOM GSPS（PR シリーズ）として保存し、新シリーズ UID を返す。 */
+export const exportDicomGsps = (req: GspsExportRequest) =>
+  httpSend<SegExportResult>("/api/dicom/gsps", "POST", req);
+
 // --- RTSTRUCT 読込（S3: 輪郭→ROI 復元）---
 export interface RtStructImportContour {
   referencedSopInstanceUid: string | null;
@@ -1225,17 +1276,58 @@ export interface SegImportSegment {
   color: [number, number, number] | null;
   description: string | null;
   frames: SegImportFrame[];
+  /** 非空フレーム数（見出しだけを読んだときも入る。古い backend では無い）。 */
+  frameCount?: number;
 }
 export interface SegImportResult {
   rows: number;
   columns: number;
   segments: SegImportSegment[];
 }
-/** 指定 SEG シリーズを読み、セグメント毎のマスク平面群を返す。 */
-export const readDicomSeg = (studyUid: string, seriesUid: string) =>
+/**
+ * 指定 SEG シリーズを読み、セグメント毎のマスク平面群を返す。
+ * `segmentNumbers` で番号を絞れる（全身モデルの SEG は全部だと 1 GB 近く、1 回では読めない）。
+ * 大きな SEG は {@link readDicomSegChunked} を使う。
+ */
+export const readDicomSeg = (studyUid: string, seriesUid: string, segmentNumbers?: readonly number[]) =>
   httpGet<SegImportResult>(
-    `/api/dicom/seg?study=${encodeURIComponent(studyUid)}&series=${encodeURIComponent(seriesUid)}`,
+    `/api/dicom/seg?study=${encodeURIComponent(studyUid)}&series=${encodeURIComponent(seriesUid)}` +
+      (segmentNumbers?.length ? `&segments=${segmentNumbers.join(",")}` : ""),
   );
+
+/**
+ * SEG を、1 要求が文字列の上限に収まる大きさに分けて読み、チャンクごとに `onChunk` へ渡す（全部を同時に持たない）。
+ * 1 セグメントだけで上限を超えるときは {@link SegTooLargeError}。`onBegin` は見出しを読んだ直後に呼ぶ
+ * （件数・大きさの確認や進捗の分母に使う。false を返すと中止して null を返す）。
+ */
+export async function readDicomSegChunked(
+  studyUid: string,
+  seriesUid: string,
+  onChunk: (chunk: SegImportResult, index: number, count: number) => Promise<void> | void,
+  onBegin?: (info: { segments: number; totalBytes: number; chunks: number }) => boolean,
+): Promise<{ segments: number } | null> {
+  const head = await readDicomSegSegments(studyUid, seriesUid);
+  const headers = head.segments.map((x) => ({ number: x.number, frameCount: x.frameCount ?? 1 }));
+  if (!headers.length) return { segments: 0 };
+  const plan = planSegChunks(headers, head.rows, head.columns);
+  if (plan.oversize) throw new SegTooLargeError(plan.oversize.number, plan.oversize.bytes);
+  if (onBegin && !onBegin({ segments: headers.length, totalBytes: plan.totalBytes, chunks: plan.chunks.length })) return null;
+  for (const [i, nums] of plan.chunks.entries()) {
+    await onChunk(await readDicomSeg(studyUid, seriesUid, nums), i, plan.chunks.length);
+  }
+  return { segments: headers.length };
+}
+
+/** 全チャンクを 1 つの結果にまとめる（3D 側など、1 つの結果が要る呼び出し用。全体が一度にメモリに載る）。 */
+export async function readDicomSegMerged(studyUid: string, seriesUid: string): Promise<SegImportResult | null> {
+  const merged: SegImportResult = { rows: 0, columns: 0, segments: [] };
+  await readDicomSegChunked(studyUid, seriesUid, (c) => {
+    merged.rows = c.rows;
+    merged.columns = c.columns;
+    merged.segments.push(...c.segments);
+  });
+  return merged.segments.length ? merged : null;
+}
 
 /**
  * セグメントの見出しだけを読む（`frames` は空で返る）。
@@ -2151,6 +2243,8 @@ export interface ReportDetail extends ReportSummary {
   srSopInstanceUid: string | null;
   koSopInstanceUid: string | null;
   koSeriesInstanceUid: string | null;
+  /** 作った DICOM PDF の SOP Instance UID。作っていなければ null。 */
+  pdfSopInstanceUid?: string | null;
   predecessorReportId: string | null;
   predecessorSrSopUid: string | null;
   lockedAt: string | null;
@@ -2221,6 +2315,25 @@ export const unlockReport = (id: string, lockedBy: string) =>
 
 export const finalizeReport = (id: string) =>
   httpSend<ReportDetail>(`/api/reports/${encodeURIComponent(id)}/finalize`, "POST");
+
+/** レポートの PDF の患者・検査の欄（SR と同じ代表インスタンスの値。無い項目は空文字）。 */
+export interface ReportPdfInfo {
+  patientId: string;
+  patientName: string;
+  patientBirthDate: string;
+  patientSex: string;
+  studyDate: string;
+  studyDescription: string;
+  accessionNumber: string;
+  referringPhysician: string;
+}
+
+export const getReportPdfInfo = (id: string) =>
+  httpSend<ReportPdfInfo>(`/api/reports/${encodeURIComponent(id)}/pdf-info`, "GET");
+
+/** 確定したレポートの PDF を、同じ検査の DICOM（Encapsulated PDF）として保管する。 */
+export const saveReportPdf = (id: string, pdfBase64: string) =>
+  httpSend<ReportDetail>(`/api/reports/${encodeURIComponent(id)}/pdf`, "POST", { pdfBase64 });
 
 /**
  * MainScreen 一覧の ●/○ 表示用（フェーズ R5 で StudyList に接続）。

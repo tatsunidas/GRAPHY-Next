@@ -56,6 +56,8 @@ public class PathImportJobService implements ActiveWork {
     }
 
     private final ImportService importer;
+    /** 取り込み元が DB フォルダと重ならないか。手で組み立てた場合（単体テスト）は見ない。 */
+    private com.vis.graphynext.dicom.store.DbFolderGuard guard;
     private final Map<String, Job> jobs = new ConcurrentHashMap<>();
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "path-import");
@@ -67,7 +69,26 @@ public class PathImportJobService implements ActiveWork {
         this.importer = importer;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    void setDbFolderGuard(com.vis.graphynext.dicom.store.DbFolderGuard guard) {
+        this.guard = guard;
+    }
+
+    /** @throws com.vis.graphynext.dicom.store.DbFolderGuard.Rejected 取り込み元が使用中の DB フォルダと重なるとき */
     public Status submit(List<String> paths) {
+        if (guard != null && paths != null) {
+            for (String p : paths) {
+                if (p != null && !p.isBlank()) {
+                    java.nio.file.Path source;
+                    try {
+                        source = java.nio.file.Path.of(p);
+                    } catch (java.nio.file.InvalidPathException e) {
+                        continue; // 取り込み側が失敗として数える
+                    }
+                    guard.requireNoOverlap(source);
+                }
+            }
+        }
         purgeOldJobs();
         Job job = new Job();
         jobs.put(job.id, job);

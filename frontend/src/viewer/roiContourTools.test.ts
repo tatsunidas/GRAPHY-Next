@@ -126,20 +126,20 @@ describe("スプライン Fit（選択中の ROI への操作）", () => {
   it("複数選択: 全部が曲線なら解除、そうでなければ適用する", () => {
     const a = polygonAnnotation("CATMULLROM");
     const b = polygonAnnotation("CATMULLROM");
-    expect(toggleSplineFit([a, b])).toEqual({ applied: 2, enabled: false });
+    expect(toggleSplineFit([a, b])).toEqual({ applied: 2, enabled: false, locked: 0 });
     expect(a.data.spline.type).toBe("LINEAR");
 
     const c = polygonAnnotation("LINEAR");
     const d = polygonAnnotation("CATMULLROM");
     // 混在は曲線に揃える（d は既に曲線なので変更は 1 件）
-    expect(toggleSplineFit([c, d])).toEqual({ applied: 1, enabled: true });
+    expect(toggleSplineFit([c, d])).toEqual({ applied: 1, enabled: true, locked: 0 });
     expect(c.data.spline.type).toBe("CATMULLROM");
   });
 
   it("対象が 1 つも無ければ enabled=null（呼び出し側が理由を出せる）", () => {
     const ellipse = { metadata: { toolName: "EllipticalROI" }, data: {} };
-    expect(toggleSplineFit([ellipse])).toEqual({ applied: 0, enabled: null });
-    expect(toggleSplineFit([])).toEqual({ applied: 0, enabled: null });
+    expect(toggleSplineFit([ellipse])).toEqual({ applied: 0, enabled: null, locked: 0 });
+    expect(toggleSplineFit([])).toEqual({ applied: 0, enabled: null, locked: 0 });
   });
 });
 

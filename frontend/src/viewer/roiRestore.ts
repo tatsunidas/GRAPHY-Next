@@ -15,7 +15,7 @@ import { log } from "../log";
 import { frameOfImageId, sopFromImageId } from "./imageId";
 import { parsePluginVolumeImageId } from "../plugins/pluginVolumeScheme";
 import { getRoiMaskMeta, setRoiMaskMeta } from "./roiMaskStore";
-import { ensureSplineInstance } from "./roiContourTools";
+import { drawingAnnotationUids, ensureSplineInstance } from "./roiContourTools";
 import { setRoiLocked } from "./roiLock";
 import {
   buildAnnotationData,
@@ -122,6 +122,22 @@ export function resolveWorldBasis(imageId: string, siblings: string[] = []): Wor
   return { known: false };
 }
 
+const heldSops = new Set<Set<string>>();
+
+/**
+ * ビューポートのスタックに無いが ROI を戻してある画像（時間連結の他の時相）を、開いている扱いにする。
+ * 返り値で解除する。
+ */
+export function holdOpenSops(imageIds: readonly string[]): () => void {
+  const sops = new Set<string>();
+  for (const id of imageIds) {
+    const sop = sopOfImageId(id);
+    if (sop) sops.add(sop);
+  }
+  heldSops.add(sops);
+  return () => void heldSops.delete(sops);
+}
+
 /**
  * いま**どこかのビューポートに読み込まれている**スタックの SOP 集合。
  *
@@ -130,6 +146,7 @@ export function resolveWorldBasis(imageId: string, siblings: string[] = []): Wor
  */
 export function openStackSops(): Set<string> {
   const out = new Set<string>();
+  for (const sops of heldSops) for (const sop of sops) out.add(sop);
   for (const engine of getRenderingEngines() ?? []) {
     for (const vp of engine?.getViewports() ?? []) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -213,9 +230,10 @@ export function collectRoisForPatient(patientKey: string, loaded: SavedRoi[] = [
     return [];
   }
   const out: SavedRoi[] = [];
+  const drawing = drawingAnnotationUids();
   for (const a of all) {
     const uid = a?.annotationUID as string | undefined;
-    if (!uid) continue;
+    if (!uid || drawing.has(uid)) continue;
     const meta = getRoiMaskMeta(uid);
     if (meta?.patientKey && meta.patientKey !== patientKey) continue;
     const saved = toSavedRoi(a as AnnotationLike, {

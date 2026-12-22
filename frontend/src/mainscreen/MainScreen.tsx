@@ -2,9 +2,12 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { HttpError } from "../http";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { exportSeriesNifti, exportSeriesNiftiWeb, cancelImportJob, deleteUrlImportFile, getImportJob, submitImportJob, type AppStatus, type ImportJobStatus, type ImportResult, type Study, type Series, type StudyFilters } from "../api";
 import { desktop } from "../desktopBridge";
+import { OpenConcatDialog, type ConcatPick } from "../viewer2d/OpenConcatDialog";
+import { launchViewer3dPhases } from "../viewer/openPhases";
 import { droppedPaths, hasDroppedFiles } from "./droppedPaths";
 import { ImportProgressBanner } from "./ImportProgressBanner";
 import { runImportJob } from "./importJob";
@@ -15,8 +18,10 @@ import { PreviewDock } from "./PreviewDock";
 import { LIST_LAYOUT_STORAGE_KEY, isPaneLayout, parseListLayout, type ListLayout } from "./listLayout";
 import { MenuBar } from "./MenuBar";
 import { downloadBlob, niftiExportAvailability, runNiftiExport } from "./niftiExport";
-import { Toolbar, type ToolKind } from "./Toolbar";
+import { Toolbar, type ToolKind, type ViewerKind } from "./Toolbar";
 import { ResourcePanel } from "./ResourcePanel";
+import { NoticeBanner } from "./NoticeBanner";
+import { useFacilityConfig } from "./useFacilityConfig";
 import { SearchPanel } from "./SearchPanel";
 import { StatusBar } from "./StatusBar";
 import { useImportWatchStatus } from "./useImportWatchStatus";
@@ -42,6 +47,8 @@ import { TaskLauncherDialog } from "./TaskLauncherDialog";
 import { AlbumBar } from "../albums/AlbumBar";
 import { fetchAlbumStudies } from "../albums/albumApi";
 import { albumFilters, type AlbumView } from "../albums/albumView";
+import { countMainUsage } from "../settings/usageFeatures";
+import { openVirtualEndo } from "../virtualendo/virtualEndoCtx";
 
 /**
  * アプリの土台シェル（GRAPHY の MainScreen 相当）。
@@ -74,6 +81,9 @@ export function MainScreen({
   // null = まだ検索していない。SearchPanel が初期条件(今日)で onSearch を呼ぶと埋まる。
   const [filters, setFilters] = useState<StudyFilters | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [toolbarCustomizeOpen, setToolbarCustomizeOpen] = useState(false);
+  // 施設の資料と掲示は同じ問い合わせを使う
+  const facility = useFacilityConfig();
   // 下部のプレビュー枠の DOM。閉じている間は null（StudyList はプレビューを描かない）。
   const [dockHost, setDockHost] = useState<HTMLElement | null>(null);
   // 一覧の表示形式（table=従来 / split=上下 2 ペイン / side=左右 2 ペイン / tree=選んだ検査の直下にシリーズ）。選択は保存する。
@@ -146,6 +156,9 @@ export function MainScreen({
   const [checkedStudies, setCheckedStudies] = useState<Study[]>([]);
   const checkedStudyUids = useMemo(() => checkedStudies.map((s) => s.studyInstanceUid), [checkedStudies]);
   const [selectedSeries, setSelectedSeries] = useState<Series | null>(null);
+  // シリーズ一覧の行頭でチェックしたシリーズ（選択中のスタディの中）。2 本以上なら 3D を時相として開く。
+  const [checkedSeries, setCheckedSeries] = useState<Series[]>([]);
+  const [phasesDlg, setPhasesDlg] = useState<ConcatPick[] | null>(null);
   // 受信・事前取得・削除で保管庫が変わったら、待機中は一覧を自動で読み直し、操作中は状態バーで知らせる。
   const [listBusy, setListBusy] = useState(false);
   const storeRefresh = useStoreVersion({
@@ -224,8 +237,9 @@ export function MainScreen({
         applyImportResult(job.result, job.state === "CANCELLED");
       }
     } catch (e) {
-      setImportMsg(t("common.fetchError", { error: String(e) }));
-      setTimeout(() => setImportMsg(null), 6000);
+      const overlapsDb = e instanceof HttpError && e.detail?.error === "inside-db-folder";
+      setImportMsg(overlapsDb ? t("main.import.insideDbFolder") : t("common.fetchError", { error: String(e) }));
+      setTimeout(() => setImportMsg(null), overlapsDb ? 12000 : 6000);
     } finally {
       setImportJob(null);
       setCancelling(false);
@@ -258,7 +272,8 @@ export function MainScreen({
   };
 
   // 各ビューア起動。2D Viewer は別ウィンドウ（desktop）/ ハッシュ（web）で開く。3D/MPR/Slicer は順次。
-  const handleOpenViewer = (kind: "2d" | "3d" | "mpr" | "slicer" | "qr" | "computejobs" | "assistant") => {
+  const handleOpenViewer = (kind: ViewerKind) => {
+    countMainUsage(kind);
     if (kind === "assistant") {
       // AI アシスタントは常駐の別ウィンドウ（シングルトン）。患者・検査の文脈は渡さない。
       void desktop()?.openViewer?.("assistant");
@@ -315,11 +330,24 @@ export function MainScreen({
         window.alert(t("export.noSelection"));
         return;
       }
+      // シリーズを 2 本以上チェックしていれば、時相として開く（確認ダイアログで順序と一致の検査を見せる）。
+      if (checkedSeries.length >= 2) {
+        setPhasesDlg(checkedSeries.map((series) => ({ study: selectedStudy, series })));
+        return;
+      }
       const ctx = { study: selectedStudy, series: selectedSeries ?? undefined, ts: Date.now() };
       localStorage.setItem("graphy-viewer3d-ctx", JSON.stringify(ctx));
       const d = desktop();
       if (d?.openViewer) void d.openViewer("viewer3d");
       else window.open(`${window.location.pathname}#viewer3d`, "graphy-viewer3d");
+      return;
+    }
+    if (kind === "virtualendo") {
+      if (!selectedStudy) {
+        window.alert(t("export.noSelection"));
+        return;
+      }
+      openVirtualEndo({ study: selectedStudy, series: selectedSeries ?? undefined });
       return;
     }
     if (kind === "slicer") {
@@ -342,6 +370,7 @@ export function MainScreen({
 
   // データ I/O・ユーティリティ。実装済みはダイアログを開き、未実装は告知バナー（実装は fw に記録）。
   const handleOpenTool = (kind: ToolKind) => {
+    countMainUsage(kind);
     if (kind === "tagExtractor") {
       setOpenTool("tagExtractor");
       return;
@@ -529,6 +558,8 @@ export function MainScreen({
         onOpenSettings={onOpenSettings}
         onOpenDb={onOpenDb}
         onOpenHelp={onOpenHelp}
+        onRefresh={() => setReloadKey((k) => k + 1)}
+        onCustomizeToolbar={() => setToolbarCustomizeOpen(true)}
         onOpenMobileUi={onOpenMobileUi}
         niftiExport={isDemo ? undefined : { onClick: () => void handleExportNifti(), disabledReason: niftiAvail.enabled ? null : t(niftiAvail.reasonKey) }}
         emrOpen={emrOpenProps}
@@ -545,7 +576,10 @@ export function MainScreen({
         onOpenSettings={onOpenSettings}
         onOpenHelp={onOpenHelp}
         emrOpen={emrOpenProps}
+        customizeOpen={toolbarCustomizeOpen}
+        onCustomizeOpenChange={setToolbarCustomizeOpen}
       />
+      <NoticeBanner res={facility} />
       {importJob && (
         <ImportProgressBanner
           status={importJob}
@@ -569,7 +603,7 @@ export function MainScreen({
       <div style={middle}>
         {/* status（isDemo）は非同期取得のため、確定後に isDemo が変わったら SearchPanel を
             再マウントして初期日付(1900/01/01〜当日)を再計算させる。 */}
-        <SearchPanel key={String(isDemo)} onSearch={onSearch} isDemo={isDemo} missingSupported={status?.mode !== "web"} matchSupported={status?.mode !== "web"} footer={<ResourcePanel />} />
+        <SearchPanel key={String(isDemo)} onSearch={onSearch} isDemo={isDemo} missingSupported={status?.mode !== "web"} matchSupported={status?.mode !== "web"} footer={<ResourcePanel res={facility} />} />
         <div style={centerColumn}>
         <div style={listArea(listLayout)}>
         <div style={treeArea}>
@@ -599,6 +633,7 @@ export function MainScreen({
             mode={isStandalone ? "standalone" : "web"}
             onSelectStudy={(s) => { setSelectedStudy(s); setSelectedSeries(null); }}
             onSelectSeries={setSelectedSeries}
+            onCheckedSeriesChange={setCheckedSeries}
             onCheckedChange={setCheckedStudies}
             previewHost={dockHost}
             layout={listLayout}
@@ -657,6 +692,18 @@ export function MainScreen({
         filters={filters}
         mode={isStandalone ? "standalone" : "web"}
       />
+      {phasesDlg && (
+        <OpenConcatDialog
+          mode={isStandalone ? "standalone" : "web"}
+          picks={phasesDlg}
+          phaseMode
+          onClose={() => setPhasesDlg(null)}
+          onOpen={(opened) => {
+            setPhasesDlg(null);
+            launchViewer3dPhases(opened);
+          }}
+        />
+      )}
       <ExportDialog open={openTool === "export"} onClose={() => setOpenTool(null)} studies={checkedStudies} />
       <SendDialog open={openTool === "send"} onClose={() => setOpenTool(null)} studies={checkedStudies} />
       <TagViewerDialog

@@ -12,6 +12,7 @@ import { fetchSettings, saveSettings } from "./settingsApi";
 import { emitRemoteAesChanged } from "../remoteAeEvents";
 import { DicomTlsSection } from "./DicomTlsSection";
 import { ReceiveAnonymizePanel } from "./ReceiveAnonymizePanel";
+import { AutoSendSection } from "./AutoSendSection";
 import { useI18n } from "../i18n/i18n";
 
 /** Settings(H2) にリモート DICOM ノードを JSON 配列で保存するキー。backend の REMOTE_AES_KEY と一致。 */
@@ -293,6 +294,8 @@ export function RemoteAePanel() {
       </div>
 
       <DicomTlsSection />
+
+      <AutoSendSection />
 
       <ReceiveAnonymizePanel />
 

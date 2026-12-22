@@ -66,6 +66,8 @@ public class Report {
 
     private String srSopInstanceUid;
     private String koSopInstanceUid;
+    /** 確定後に作った DICOM PDF（Encapsulated PDF）の SOP Instance UID。作り直すと新しい方に置き換わる。 */
+    private String pdfSopInstanceUid;
     private String koSeriesInstanceUid;
 
     /** 追記（addendum）チェーン。UI はフェーズ1では未対応、モデルのみ保持。 */
@@ -176,6 +178,14 @@ public class Report {
 
     public void setSrSopInstanceUid(String srSopInstanceUid) {
         this.srSopInstanceUid = srSopInstanceUid;
+    }
+
+    public String getPdfSopInstanceUid() {
+        return pdfSopInstanceUid;
+    }
+
+    public void setPdfSopInstanceUid(String pdfSopInstanceUid) {
+        this.pdfSopInstanceUid = pdfSopInstanceUid;
     }
 
     public String getKoSopInstanceUid() {
