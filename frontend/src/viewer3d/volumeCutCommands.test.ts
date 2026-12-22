@@ -37,6 +37,15 @@ describe("executeVolumeCutCommand", () => {
     expect(r).toMatchObject({ ok: true, data: { cuts: 1, removedVoxels: expected.length, removedNow: expected.length } });
   });
 
+  it("get3dState は labelColoring を載せる（deps が無いときは載せない）", async () => {
+    const t = make();
+    const lc = { enabled: true, outside: "hide", effective: true, state: "ok", labelCount: 3, textureBytes: 99 };
+    const r = await executeVolumeCutCommand({ ...t.deps, labelColoring: () => lc }, { kind: "get3dState" });
+    expect(r.data?.labelColoring).toEqual(lc);
+    const none = await executeVolumeCutCommand(t.deps, { kind: "get3dState" });
+    expect(none.data).not.toHaveProperty("labelColoring");
+  });
+
   it("get3dState は時相があれば phase・phaseCount・phaseHeld を載せ、名前は includeLabels のときだけ載せる", async () => {
     const t = make();
     const deps = { ...t.deps, phase: () => ({ index: 1, count: 4, held: true, label: "YAMADA 動脈相" }) };

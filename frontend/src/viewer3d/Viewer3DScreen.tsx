@@ -128,7 +128,8 @@ import { clampPresetToRange, presetLook } from "../viewer/cinematicPreset";
 import { setCinematicLook } from "../viewer/cinematicLook";
 import { desktop } from "../desktopBridge";
 import { addMeshObject, getCenterlinePoints, getObjectPolyData, attachSceneRenderer, setLinesProjection, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource, addCenterlineObject, voxelDerivedCounts, discardVoxelDerived } from "./scene3d";
-import { getSceneObjects } from "./scene3dStore";
+import { getLabelColoring, getLabelColoringStatus, getSceneObjects, setLabelColoring } from "./scene3dStore";
+import { executeLabelColoringCommand, labelColoringSnapshot, type LabelColoringDeps } from "./labelColoringCommand";
 import { LabelColoringSection } from "./LabelColoringSection";
 import { SurfaceModeHint } from "./SurfaceModeHint";
 import { CutSegConfirmDialog } from "./CutSegConfirmDialog";
@@ -457,6 +458,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [calMsg, setCalMsg] = useState("");
   // Cinematic v2（パストレース）オーバーレイ表示。
   const [pathTraceOn, setPathTraceOn] = useState(false);
+  const pathTraceOnRef = useRef(false);
+  pathTraceOnRef.current = pathTraceOn;
   // パストレースは VR のボリューム描画の置き換え。VR 以外のモード（MIP・MinIP・Ortho・Slab）に切り替えたら Off にして、
   // 選んだモードの表示に戻す（モード変更の経路が複数あるので、ここで一括して受ける）。VR に戻っても Off のまま（重い GPU 処理を黙って再開しない）。
   useEffect(() => {
@@ -520,6 +523,14 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     setBoneClick(next);
   }, []);
 
+  const labelColoringDeps = (): LabelColoringDeps => ({
+    get: getLabelColoring,
+    set: setLabelColoring,
+    status: getLabelColoringStatus,
+    roiCount: () => getSceneObjects().filter((o) => o.kind === "roi").length,
+    effective: () => pathTraceOnRef.current && modeRef.current === "VR",
+  });
+
   // 外部（main の中継）からの切り取り。画面の操作と同じ入口（VolumeCutController）を使う。
   useEffect(() => {
     const d = desktop();
@@ -570,6 +581,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         }
         return;
       }
+      if (cmd.kind === "set3dLabelColoring") {
+        d.viewerCmdResult?.(cmd.reqId, executeLabelColoringCommand(labelColoringDeps(), cmd));
+        return;
+      }
       if (cmd.kind === "set3dSmoothing") {
         void executeSmoothingCommand({ view: viewRef.current }, cmd)
           .catch(() => ({ ok: false, error: "viewer-failed" }))
@@ -602,6 +617,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       }
       const image = viewRef.current?.getSceneParts().imageData;
       const deps = {
+        labelColoring: () => labelColoringSnapshot(labelColoringDeps()),
         controller: volumeCutRef.current,
         geom: image ? geomFromImageData(image) : null,
         mode: modeRef.current,
