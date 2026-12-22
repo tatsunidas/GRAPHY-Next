@@ -127,7 +127,7 @@ const PRESET_SHADING_KEY = "viewer3d.presetShading";
 import { clampPresetToRange, presetLook } from "../viewer/cinematicPreset";
 import { setCinematicLook } from "../viewer/cinematicLook";
 import { desktop } from "../desktopBridge";
-import { addMeshObject, getCenterlinePoints, getObjectPolyData, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource, addCenterlineObject, voxelDerivedCounts, discardVoxelDerived } from "./scene3d";
+import { addMeshObject, getCenterlinePoints, getObjectPolyData, attachSceneRenderer, setLinesProjection, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource, addCenterlineObject, voxelDerivedCounts, discardVoxelDerived } from "./scene3d";
 import { getSceneObjects } from "./scene3dStore";
 import { LabelColoringSection } from "./LabelColoringSection";
 import { SurfaceModeHint } from "./SurfaceModeHint";
@@ -1363,6 +1363,20 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   useEffect(() => {
     if (ax !== undefined && ay !== undefined && az !== undefined) setOrthoPos({ x: ax, y: ay, z: az });
   }, [ax, ay, az]);
+
+  // プラグインの線の束: MIP・MinIP は投影像の上に重ね、スラブは厚みの範囲の線だけを重ねる（VR・Ortho・Surface は深度つきのまま）。
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const view = viewRef.current;
+    if (!view) return;
+    const sync = () => {
+      if (mode === "MIP" || mode === "MINIP") setLinesProjection({ kind: "overlay" });
+      else if (mode === "SLAB") setLinesProjection({ kind: "slab", thicknessMm: view.getSlab().thicknessMm });
+      else setLinesProjection({ kind: "depth" });
+    };
+    sync();
+    return view.onStateChanged(sync);
+  }, [phase, mode]);
 
   // Ortho（3直交スライス）表示中は、embedded な ROI/メッシュをクリップ箱ではなく
   // 現在のスライス位置でカットするため、モード/スライス位置/幾何の変化を scene3d へ通知する。
