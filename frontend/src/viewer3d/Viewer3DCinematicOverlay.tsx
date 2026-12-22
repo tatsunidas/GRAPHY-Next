@@ -57,9 +57,10 @@ import {
   publishCinematicTexture,
 } from "../viewer/debugApi";
 import { probeRenderEnv, type RenderKind, type RenderQuality } from "../viewer/renderEnv";
-import { composeLabels, downsampleLabels, type LabelSource } from "../viewer/labelComposite";
+import { composeLabelsAsync, downsampleLabels, type LabelSource } from "../viewer/labelComposite";
 import { buildLabelLut } from "../viewer/cinematicLabelLut";
 import { getRoiLabelSources } from "./scene3d";
+import { uiTurn } from "./uiTurn";
 import {
   getLabelColoring,
   getSceneObjects,
@@ -370,7 +371,6 @@ export function Viewer3DCinematicOverlay({
     let labelState = "off";
     let lastLabelLut: Uint8Array | null = null;
     let lastOutsideHide = false;
-    let labelTimer: ReturnType<typeof setTimeout> | null = null;
     const setLabelState = (s: Parameters<typeof setLabelColoringStatus>[0]) => {
       labelState = s.state;
       setLabelColoringStatus(s);
@@ -401,9 +401,24 @@ export function Viewer3DCinematicOverlay({
       labelIds = [];
       lastLabelLut = null;
     };
-    const buildLabels = (sources: LabelSource[]) => {
+    // 新しい要求が来たら、古い構築の結果を捨てる（合成は件数が多いと数秒かかり、その間に ROI が変わることがある）。
+    let labelGen = 0;
+    const nextFrame = () => uiTurn();
+    const yieldToUi = () => uiTurn();
+    const buildLabels = async (sources: LabelSource[]) => {
+      const gen = ++labelGen;
       labelSources = sources;
-      const c = composeLabels(geom, sources);
+      // 「準備中」を先に描かせてから重い処理に入る。
+      await nextFrame();
+      await nextFrame();
+      if (gen !== labelGen) return;
+      const c = await composeLabelsAsync(geom, sources, {
+        onScan: (done, total) => setLabelState({ state: "preparing", phase: "scan", done, total }),
+        onProgress: (done, total) => setLabelState({ state: "preparing", phase: "compose", done, total }),
+        yieldToUi: nextFrame, // 1 件ごとに描画へ制御を返す（進捗が描かれる）
+        isCancelled: () => gen !== labelGen,
+      });
+      if (c === null || gen !== labelGen) return;
       if (!c.ok) {
         dropLabels();
         labelSources = sources;
@@ -411,6 +426,9 @@ export function Viewer3DCinematicOverlay({
         return;
       }
       const td = info.texDims;
+      setLabelState({ state: "preparing", phase: "upload" });
+      await yieldToUi();
+      if (gen !== labelGen) return;
       const r = engine.setLabels({ data: downsampleLabels(c.data, c.dims, td, c.rank), dims: td });
       if (!r.ok) {
         // 番号のテクスチャを載せられない。シネマティックは続け、ROI の色だけ切る。
@@ -427,8 +445,7 @@ export function Viewer3DCinematicOverlay({
     };
     const syncLabels = () => {
       if (!getLabelColoring().enabled) {
-        if (labelTimer !== null) clearTimeout(labelTimer);
-        labelTimer = null;
+        labelGen++; // 構築中なら捨てる
         if (labelIds.length > 0 || labelSources.length > 0) dropLabels();
         setLabelState({ state: "off" });
         return;
@@ -440,17 +457,14 @@ export function Viewer3DCinematicOverlay({
         return;
       }
       if (sources.length === 0) {
+        labelGen++;
         dropLabels();
         setLabelState({ state: "empty" });
         return;
       }
       // 合成は大きなボリュームで時間がかかるので、「準備中」を先に出してから行う。
       setLabelState({ state: "preparing" });
-      if (labelTimer !== null) clearTimeout(labelTimer);
-      labelTimer = setTimeout(() => {
-        labelTimer = null;
-        buildLabels(getRoiLabelSources());
-      }, 0);
+      void buildLabels(getRoiLabelSources());
     };
     const offScene = subscribeSceneObjects(syncLabels);
     const offLabelColoring = subscribeLabelColoring(() => {
@@ -711,7 +725,7 @@ export function Viewer3DCinematicOverlay({
       offLook();
       offScene();
       offLabelColoring();
-      if (labelTimer !== null) clearTimeout(labelTimer);
+      labelGen++;
       setLabelColoringStatus({ state: "idle" });
       publishCinematicTexture(null);
       publishCinematicStats(null);

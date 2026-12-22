@@ -22,6 +22,8 @@ import { collectLocalRois, requestRemoteRois, requestRemoteMaskFrames } from "..
 import { withTempMask } from "../viewer/roiBooleanOps";
 import { announceKey, dedupeAnnounce, type AnnounceEntry } from "../viewer/maskBridgeCore";
 import { filterRtRois, filterSegSegments } from "../viewer/serverRoiFilter";
+import { ProgressBar } from "../viewer/ProgressBar";
+import { uiTurn } from "./uiTurn";
 import { fetchInstances, fetchSeries, readDicomSegMerged, readDicomRtStruct } from "../api";
 import {
   addMeshObject,
@@ -139,6 +141,8 @@ export function SceneObjectPanel({
   const fileRef = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<string>("");
   const [busy, setBusy] = useState(false);
+  /** サーバからの取り込みの進み。reading=SEG/RTSTRUCT を読み込み中（総数は不明）、building=ROI を 1 件ずつ作成中。 */
+  const [fetchProgress, setFetchProgress] = useState<{ phase: "reading" | "building"; done: number; total: number } | null>(null);
   const [cutMsg, setCutMsg] = useState("");
   const undoState = useUndoState();
 
@@ -272,38 +276,60 @@ export function SceneObjectPanel({
       let added = 0;
       let segFailed = 0;
       const source: SceneObjectSource = { origin: "server", seriesUid };
-      const [seriesList, instances] = await Promise.all([
-        fetchSeries(studyUid).catch(() => []),
-        fetchInstances(studyUid, seriesUid).catch(() => []),
-      ]);
-      const sops = new Set(instances.map((i) => i.sopInstanceUid));
+      setFetchProgress({ phase: "reading", done: 0, total: 0 });
+      try {
+        const [seriesList, instances] = await Promise.all([
+          fetchSeries(studyUid).catch(() => []),
+          fetchInstances(studyUid, seriesUid).catch(() => []),
+        ]);
+        const sops = new Set(instances.map((i) => i.sopInstanceUid));
 
-      const segSeries = seriesList.filter((s) => (s.modality ?? "").toUpperCase() === "SEG");
-      for (const s of segSeries) {
-        const result = await readDicomSegMerged(studyUid, s.seriesInstanceUid).catch(() => {
-          segFailed++; // 読めなかった SEG は、「SEG が無い」と区別して伝える
-          return null;
-        });
-        if (!result?.segments.length) continue;
-        for (const seg of filterSegSegments(result.segments, sops)) {
-          const lv = framesToLabelVolume(result, geom, seg.number, sopToK);
-          if (!lv) continue;
-          const id = addRoiObject(lv, { name: seg.label || seg.description || undefined, color: rgb01(seg.color), source });
-          if (id) added++;
+        // 先に全部読んで総数を決める（ROI の作成は重く、件数が多いと進みが分からなくなるため）。
+        // 1 件を「中身の作成」と「3D への追加（面の生成）」の 2 手に分け、手の間でも画面へ制御を返す（大きい ROI は 1 件で 1 秒近くかかる）。
+        type Job = () => (() => string | null) | null;
+        const jobs: Job[] = [];
+        const segSeries = seriesList.filter((s) => (s.modality ?? "").toUpperCase() === "SEG");
+        for (const s of segSeries) {
+          const result = await readDicomSegMerged(studyUid, s.seriesInstanceUid).catch(() => {
+            segFailed++; // 読めなかった SEG は、「SEG が無い」と区別して伝える
+            return null;
+          });
+          if (!result?.segments.length) continue;
+          for (const seg of filterSegSegments(result.segments, sops)) {
+            jobs.push(() => {
+              const lv = framesToLabelVolume(result, geom, seg.number, sopToK);
+              return lv ? () => addRoiObject(lv, { name: seg.label || seg.description || undefined, color: rgb01(seg.color), source }) : null;
+            });
+          }
         }
-      }
+        const rtSeries = seriesList.filter((s) => (s.modality ?? "").toUpperCase() === "RTSTRUCT");
+        for (const s of rtSeries) {
+          const rois = await readDicomRtStruct(studyUid, s.seriesInstanceUid).catch(() => []);
+          for (const roi of filterRtRois(rois, sops)) {
+            jobs.push(() => {
+              const lv = rtStructRoiToLabelVolume(roi, geom, 1, sopToK);
+              if (!lv) return null;
+              const color: [number, number, number] | null =
+                roi.color && roi.color.length >= 3 ? [roi.color[0], roi.color[1], roi.color[2]] : null;
+              return () => addRoiObject(lv, { name: roi.name, color: rgb01(color), source });
+            });
+          }
+        }
 
-      const rtSeries = seriesList.filter((s) => (s.modality ?? "").toUpperCase() === "RTSTRUCT");
-      for (const s of rtSeries) {
-        const rois = await readDicomRtStruct(studyUid, s.seriesInstanceUid).catch(() => []);
-        for (const roi of filterRtRois(rois, sops)) {
-          const lv = rtStructRoiToLabelVolume(roi, geom, 1, sopToK);
-          if (!lv) continue;
-          const color: [number, number, number] | null =
-            roi.color && roi.color.length >= 3 ? [roi.color[0], roi.color[1], roi.color[2]] : null;
-          const id = addRoiObject(lv, { name: roi.name, color: rgb01(color), source });
-          if (id) added++;
+        // 1 件作るごとに画面へ制御を返し、進みを描かせる。
+        setFetchProgress({ phase: "building", done: 0, total: jobs.length });
+        await uiTurn();
+        for (let i = 0; i < jobs.length; i++) {
+          const add = jobs[i]();
+          if (add) {
+            await uiTurn();
+            if (add()) added++;
+          }
+          setFetchProgress({ phase: "building", done: i + 1, total: jobs.length });
+          await uiTurn();
         }
+      } finally {
+        setFetchProgress(null);
       }
 
       setStatus(added > 0 ? t("scene3d.serverFetchDone", { count: String(added) }) : segFailed > 0 ? t("scene3d.serverFetchSegFailed", { count: String(segFailed) }) : t("scene3d.serverFetchEmpty"));
@@ -467,6 +493,20 @@ export function SceneObjectPanel({
             {t("scene3d.fetchServerMasks")}
           </button>
         )}
+        {/* 進捗は押したボタンの直下に出す（パネルの下端だとスクロールで見えない）。 */}
+        {busy && fetchProgress ? (
+          <div ref={(el) => el?.scrollIntoView?.({ block: "nearest" })} style={hint} data-testid="scene3d-fetch-progress" data-done={fetchProgress.phase === "building" ? fetchProgress.done : ""} data-total={fetchProgress.phase === "building" ? fetchProgress.total : ""}>
+            <div>
+              {fetchProgress.phase === "reading"
+                ? t("scene3d.fetchProgress.reading")
+                : t("scene3d.fetchProgress.building", { n: String(fetchProgress.done), total: String(fetchProgress.total) })}
+            </div>
+            <ProgressBar
+              width={160}
+              {...(fetchProgress.phase === "building" ? { done: fetchProgress.done, total: fetchProgress.total } : {})}
+            />
+          </div>
+        ) : null}
         {onCreateSurface && geom && (
           <button style={btn} disabled={busy} onClick={onCreateSurface} data-testid="scene3d-threshold-surface">
             {t("viewer3d.surface.open")}
@@ -741,7 +781,9 @@ export function SceneObjectPanel({
         </div>
       )}
 
-      {busy && <div style={hint}>{t("scene3d.busy")}</div>}
+      {busy && !fetchProgress ? (
+        <div style={hint}>{t("scene3d.busy")}</div>
+      ) : null}
       {status && <div style={errText}>{status}</div>}
 
     </div>
