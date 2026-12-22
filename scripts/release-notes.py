@@ -83,6 +83,15 @@ def previous_tag(tag, repo):
         return None
 
 
+PR_SUFFIX = re.compile(r"\(#(\d+)\)\s*$")
+
+
+def shipped_prs(prev):
+    """前回のタグまでの履歴で、題名の末尾が (#番号) のコミットの PR 番号。"""
+    log = git("log", "--format=%s", prev)
+    return {m.group(1) for m in (PR_SUFFIX.search(l) for l in log.splitlines()) if m}
+
+
 def entries(rev_range):
     log = git("log", "--first-parent", "--reverse", "--format=%P%x1f%s%x1f%b%x1e", rev_range)
     for record in log.split("\x1e"):
@@ -112,7 +121,14 @@ def main():
     other = []
     wip = wip_scopes(tag)
 
+    # 前回の版を main の一部だけ cherry-pick して切ると、同じ PR が別 SHA で main に残り、この範囲に再び現れる
+    # （v0.9.0 → v0.10.0 で 34 件）。前回の履歴に同じ PR 番号があるものは載せない。
+    already = shipped_prs(prev) if prev else set()
+
     for line in entries(f"{prev}..{tag}" if prev else tag):
+        pr = PR_SUFFIX.search(line)
+        if pr and pr.group(1) in already:
+            continue
         m = CONVENTIONAL.match(line)
         if not m:
             legacy = next((kind for pattern, kind in LEGACY if pattern.match(line)), "other")
