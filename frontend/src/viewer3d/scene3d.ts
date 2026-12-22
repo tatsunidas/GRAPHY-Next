@@ -12,6 +12,7 @@
  */
 import { validateMesh } from "../viewer/meshRepair";
 import vtkPlane from "@kitware/vtk.js/Common/DataModel/Plane";
+import vtkRenderer from "@kitware/vtk.js/Rendering/Core/Renderer";
 import {
   type LabelVolume,
   type VolumeGeom,
@@ -99,6 +100,150 @@ interface SceneData {
 
 let renderer: Any = null;
 let renderFn: (() => void) | null = null;
+
+// ── 線の束の描き方 ─────────────────────────────────────────────
+// MIP・MinIP・スラブの投影像は、画素ごとに奥行きが 1 つに決まらない（光線上の最大・最小）ので、
+// 線の前後関係は投影像とは定義できない。線は別のレイヤ（layer 1）に画像の上へ重ねて描く（線どうしの前後は保つ）。
+// スラブでは、スラブの厚み（焦点を中心に ±厚み/2）の外の線を切り、投影に入っている範囲と線の範囲を一致させる。
+// VR・Ortho・Surface は奥行きが定義できるので、従来どおり同じレンダラで深度つきに描く。
+export type LinesProjection = { kind: "depth" } | { kind: "overlay" } | { kind: "slab"; thicknessMm: number };
+let linesProjection: LinesProjection = { kind: "depth" };
+let overlayRenderer: Any = null;
+let overlayCamSub: { unsubscribe?: () => void } | null = null;
+
+function ensureOverlayRenderer(): Any {
+  if (overlayRenderer || !renderer) return overlayRenderer;
+  const rw: Any = renderer.getRenderWindow?.();
+  if (!rw) return null;
+  const layer: Any = vtkRenderer.newInstance();
+  if (rw.getNumberOfLayers() < 2) rw.setNumberOfLayers(2);
+  layer.setLayer(1);
+  layer.setInteractive(false);
+  layer.setActiveCamera(renderer.getActiveCamera());
+  rw.addRenderer(layer);
+  overlayRenderer = layer;
+  return layer;
+}
+
+function dropOverlayRenderer(): void {
+  try {
+    overlayCamSub?.unsubscribe?.();
+  } catch {
+    /* ignore */
+  }
+  overlayCamSub = null;
+  if (!overlayRenderer) return;
+  try {
+    renderer?.getRenderWindow?.()?.removeRenderer(overlayRenderer);
+    overlayRenderer.delete?.();
+  } catch {
+    /* ignore */
+  }
+  overlayRenderer = null;
+}
+
+/** 線の束のアクターを置くレンダラ（重ね描きのときだけ layer 1）。 */
+function linesTargetRenderer(): Any {
+  return linesProjection.kind === "depth" ? renderer : ensureOverlayRenderer() ?? renderer;
+}
+
+/** スラブの範囲の外を切る 2 枚の面（焦点を通る視線方向の法線）。向いている側が残る。 */
+export function slabClipPlanes(focal: readonly number[], dop: readonly number[], thicknessMm: number): { origin: V3; normal: V3 }[] {
+  const l = Math.hypot(dop[0], dop[1], dop[2]) || 1;
+  const n: V3 = [dop[0] / l, dop[1] / l, dop[2] / l];
+  const h = thicknessMm / 2;
+  return [
+    { origin: [focal[0] - n[0] * h, focal[1] - n[1] * h, focal[2] - n[2] * h], normal: n },
+    { origin: [focal[0] + n[0] * h, focal[1] + n[1] * h, focal[2] + n[2] * h], normal: [0 - n[0] + 0, 0 - n[1] + 0, 0 - n[2] + 0] },
+  ];
+}
+
+function applyLinesClip(mapper: Any): void {
+  try {
+    mapper.removeAllClippingPlanes?.();
+    if (linesProjection.kind !== "slab" || !renderer) return;
+    const cam: Any = renderer.getActiveCamera();
+    for (const pl of slabClipPlanes(cam.getFocalPoint(), cam.getDirectionOfProjection(), linesProjection.thicknessMm)) {
+      const p: Any = vtkPlane.newInstance();
+      p.setOrigin(pl.origin);
+      p.setNormal(pl.normal);
+      mapper.addClippingPlane(p);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function placeLinesActors(): void {
+  if (!renderer) return;
+  const target = linesTargetRenderer();
+  for (const [id, d] of dataById) {
+    if (getSceneObject(id)?.kind !== "lines" || !d.ma) continue;
+    try {
+      renderer.removeActor(d.ma.actor);
+      overlayRenderer?.removeActor(d.ma.actor);
+      target.addActor(d.ma.actor);
+    } catch {
+      /* ignore */
+    }
+    applyLinesClip(d.ma.mapper);
+  }
+}
+
+/** 線の束の描き方を切り替える（MIP・MinIP → overlay、スラブ → slab、それ以外 → depth）。同じ指定なら何もしない。 */
+export function setLinesProjection(next: LinesProjection): void {
+  const same = linesProjection.kind === next.kind && (next.kind !== "slab" || (linesProjection as { thicknessMm: number }).thicknessMm === next.thicknessMm);
+  if (same) return;
+  linesProjection = next;
+  if (!renderer) return;
+  placeLinesActors();
+  try {
+    overlayCamSub?.unsubscribe?.();
+  } catch {
+    /* ignore */
+  }
+  overlayCamSub = null;
+  if (next.kind === "slab") {
+    // スラブ面はカメラに固定なので、回転・移動のたびに切る面を付け直す。
+    overlayCamSub = renderer.getActiveCamera().onModified?.(() => {
+      for (const [id, d] of dataById) if (getSceneObject(id)?.kind === "lines" && d.ma) applyLinesClip(d.ma.mapper);
+    }) ?? null;
+  }
+  if (next.kind === "depth") dropOverlayRenderer();
+  render();
+}
+
+/** dev・検査用: 線の束の描き方と、線のアクターがどのレンダラにあるか。 */
+export function readLinesProjectionState(): { projection: LinesProjection; overlayLayer: boolean; actorsInOverlay: number; actorsInBase: number; clipPlanes: number[]; pointsInSlab: number | null; pointsTotal: number } {
+  let inOverlay = 0;
+  let inBase = 0;
+  const clipPlanes: number[] = [];
+  let pointsTotal = 0;
+  let pointsInSlab: number | null = null;
+  const cam: Any = renderer?.getActiveCamera?.();
+  for (const [id, d] of dataById) {
+    if (getSceneObject(id)?.kind !== "lines" || !d.ma) continue;
+    if (linesProjection.kind === "slab" && cam && d.polydata) {
+      // 検査用: スラブの範囲（焦点を中心に視線方向へ ±厚み/2）の中にある点の数を、面の式とは別に数える。
+      const pts = d.polydata.getPoints().getData() as Float32Array;
+      const f = cam.getFocalPoint() as number[];
+      const v = cam.getDirectionOfProjection() as number[];
+      const l = Math.hypot(v[0], v[1], v[2]) || 1;
+      const h = linesProjection.thicknessMm / 2;
+      let n = 0;
+      for (let i = 0; i < pts.length; i += 3) {
+        const t = ((pts[i] - f[0]) * v[0] + (pts[i + 1] - f[1]) * v[1] + (pts[i + 2] - f[2]) * v[2]) / l;
+        if (Math.abs(t) <= h) n++;
+      }
+      pointsInSlab = (pointsInSlab ?? 0) + n;
+    }
+    pointsTotal += (d.polydata?.getPoints().getNumberOfPoints() as number | undefined) ?? 0;
+    if (overlayRenderer?.getActors?.().includes(d.ma.actor)) inOverlay++;
+    else if (renderer?.getActors?.().includes(d.ma.actor)) inBase++;
+    clipPlanes.push(d.ma.mapper.getClippingPlanes?.().length ?? 0);
+  }
+  return { projection: linesProjection, overlayLayer: !!overlayRenderer, actorsInOverlay: inOverlay, actorsInBase: inBase, clipPlanes, pointsInSlab, pointsTotal };
+}
 const dataById = new Map<string, SceneData>();
 let colorSeq = 0;
 
@@ -125,10 +270,10 @@ export function attachSceneRenderer(parts: {
   renderer = parts.renderer;
   renderFn = parts.render;
   // 接続時、既存オブジェクトのアクターを（あれば）付け直す。
-  for (const [, d] of dataById) {
+  for (const [id, d] of dataById) {
     if (d.ma && renderer) {
       try {
-        renderer.addActor(d.ma.actor);
+        (getSceneObject(id)?.kind === "lines" ? linesTargetRenderer() : renderer).addActor(d.ma.actor);
       } catch {
         /* ignore */
       }
@@ -148,6 +293,8 @@ export function resetScene(): void {
   clearSceneObjects();
   clearMeasurements();
   clearUndo();
+  dropOverlayRenderer();
+  linesProjection = { kind: "depth" };
   renderer = null;
   renderFn = null;
   colorSeq = 0;
@@ -382,6 +529,7 @@ function applyObjectClip(id: string): void {
 function disposeData(d: SceneData): void {
   try {
     if (d.ma && renderer) renderer.removeActor(d.ma.actor);
+    overlayRenderer?.removeActor?.(d.ma?.actor);
   } catch {
     /* ignore */
   }
@@ -407,7 +555,8 @@ function attachObjectInternal(id: string, obj: SceneObject, data: SceneData): vo
   dataById.set(id, data);
   if (renderer && data.ma) {
     try {
-      renderer.addActor(data.ma.actor);
+      (obj.kind === "lines" ? linesTargetRenderer() : renderer).addActor(data.ma.actor);
+      if (obj.kind === "lines") applyLinesClip(data.ma.mapper);
     } catch {
       /* ignore */
     }
@@ -422,6 +571,7 @@ function detachObjectInternal(id: string): void {
   if (d?.ma && renderer) {
     try {
       renderer.removeActor(d.ma.actor);
+      overlayRenderer?.removeActor(d.ma.actor);
     } catch {
       /* ignore */
     }
