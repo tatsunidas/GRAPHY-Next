@@ -65,7 +65,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "getPhaseMatrix", "action", "undo", "pluginTool", "captureView", "get3dState", "set3dPhase", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc", "exportImage"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "getPhaseMatrix", "action", "undo", "pluginTool", "captureView", "get3dState", "set3dPhase", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dLabelColoring", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc", "exportImage"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -248,7 +248,7 @@ const TOOLS = [
     description: `左ボタンのツールを選ぶ（表示・計測表示用のツールだけ）。${CONTROL_NOTE}`,
     inputSchema: obj({ tool: oneOf("ツール名", DISPLAY_TOOLS) }, ["tool"]),
   },
-  { name: "get_3d_state", effect: "read", via: "viewer", viewerKind: "get3dState", description: "開いている 3D ビューアの状態: ボリュームの範囲 boundsMm（患者座標 LPS の [L の最小・最大, P, S]・mm）、表示モード、切り取りの回数・消えたボクセル数・体積、平滑化の σ（smoothingSigmaMm・mm）と計算中か（smoothingComputing）、時相があれば phase（0 始まり）・phaseCount・phaseHeld（全時相をメモリに保持しているか）と、時相の名前 phaseLabel（患者情報を返す設定のときだけ）。3D ビューアは利用者が開く。", inputSchema: obj({}) },
+  { name: "get_3d_state", effect: "read", via: "viewer", viewerKind: "get3dState", description: "開いている 3D ビューアの状態: ボリュームの範囲 boundsMm（患者座標 LPS の [L の最小・最大, P, S]・mm）、表示モード、切り取りの回数・消えたボクセル数・体積、「ROI の色で体積を塗る」の状態 labelColoring（enabled・outside＝keep|hide・effective＝シネマティックの VR で効いているか・state・塗っている ROI 数 labelCount とラベルのバイト数 textureBytes は state が ok のときだけ。ROI の名前は返さない）、平滑化の σ（smoothingSigmaMm・mm）と計算中か（smoothingComputing）、時相があれば phase（0 始まり）・phaseCount・phaseHeld（全時相をメモリに保持しているか）と、時相の名前 phaseLabel（患者情報を返す設定のときだけ）。3D ビューアは利用者が開く。", inputSchema: obj({}) },
   {
     name: "cut_3d_volume",
     effect: "control",
@@ -290,6 +290,14 @@ const TOOLS = [
     viewerKind: "set3dSmoothing",
     description: "開いている 3D ビューアの VR・MIP・MINIP の描画に、ガウス平滑化（σ・mm）を掛ける（表示だけ。元の画像・計測値・切り取りは変わらない。スラブ・直交断面には掛からない）。0 で元に戻す。計算の完了は待たずに返すので、get_3d_state の smoothingComputing が false になるのを確かめる。",
     inputSchema: obj({ sigmaMm: num("σ（mm）。0〜3。0 は平滑化なし", 0, 3) }, ["sigmaMm"]),
+  },
+  {
+    name: "set_3d_label_coloring",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "set3dLabelColoring",
+    description: "開いている 3D ビューアの「ROI の色で体積を塗る」（シネマティックモードで、3D に取り込んだ ROI の中の体積を ROI の色で塗る。表示だけ。元の画像・計測値・ROI は変わらない）を切り替える。enabled＝塗る・塗らない、outside＝どの ROI にも入らない所の扱い（keep＝元のまま、hide＝消す）。片方だけでもよい。3D に取り込んだ ROI が 0 件のとき enabled=true は no-rois で断る。シネマティックがオフ・VR 以外のときも設定は保存されるが、効くのはシネマティックの VR だけ（結果の effective で分かる）。結果は適用後の値と、適用前の値（previousEnabled・previousOutside。戻すときは同じツールにその値を渡す）。ROI の名前・色は返さない。",
+    inputSchema: obj({ enabled: { type: "boolean", description: "ROI の色で体積を塗る" }, outside: { type: "string", enum: ["keep", "hide"], description: "ROI の外。keep＝元のまま / hide＝消す" } }),
   },
   {
     name: "set_endoscopy_view",
@@ -780,6 +788,15 @@ function buildRequest(name, args, { projector, prefs }) {
     if (tool.viewerKind === "set3dSmoothing") {
       if (!Number.isFinite(a.sigmaMm) || a.sigmaMm < 0 || a.sigmaMm > 3) return { error: "bad-arg:sigmaMm" };
       return { viewer: { kind: "set3dSmoothing", params: { sigmaMm: a.sigmaMm } } };
+    }
+    if (tool.viewerKind === "set3dLabelColoring") {
+      if (a.enabled === undefined && a.outside === undefined) return { error: "bad-arg:enabled" };
+      if (a.enabled !== undefined && typeof a.enabled !== "boolean") return { error: "bad-arg:enabled" };
+      if (a.outside !== undefined && a.outside !== "keep" && a.outside !== "hide") return { error: "bad-arg:outside" };
+      const params = {};
+      if (a.enabled !== undefined) params.enabled = a.enabled;
+      if (a.outside !== undefined) params.outside = a.outside;
+      return { viewer: { kind: "set3dLabelColoring", params } };
     }
     if (tool.viewerKind === "save3dCutSeg") return { viewer: { kind: "save3dCutSeg", params: {} } };
     if (tool.viewerKind === "setEndoView") {

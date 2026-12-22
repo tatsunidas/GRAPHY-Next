@@ -37,6 +37,8 @@ export interface VolumeCutCommandDeps {
   smoothing?: () => { sigmaMm: number; computing: boolean } | null;
   /** 時相の切替の状態（get_3d_state に載せる）。時相が無い（1 時相・使えない）ときは null。 */
   phase?: () => { index: number; count: number; held: boolean; label?: string } | null;
+  /** 「ROI の色で体積を塗る」の状態（get_3d_state に載せる。ROI の名前は載せない）。 */
+  labelColoring?: () => object;
 }
 
 export interface VolumeCutCommand {
@@ -67,6 +69,7 @@ export async function executeVolumeCutCommand(
         boundsMm: boundsMm(geom),
         busy: controller.getState().progress !== null,
         ...(sm ? { smoothingSigmaMm: sm.sigmaMm, smoothingComputing: sm.computing } : {}),
+        ...(deps.labelColoring ? { labelColoring: deps.labelColoring() } : {}),
         ...(ph ? { phase: ph.index, phaseCount: ph.count, phaseHeld: ph.held, ...(cmd.includeLabels === true && ph.label ? { phaseLabel: ph.label } : {}) } : {}),
       }),
     };

@@ -203,6 +203,17 @@ test("control: 輪郭化は件数の数値だけを返し、確認には事前�
   for (const e of ["mask-not-found", "mask-ambiguous", "mask-empty", "roi-thick-slab"]) assert.equal(safeError(e), e);
 });
 
+test("3D の ROI の色: 真偽と keep|hide だけを返し、それ以外（名前・文字列）は写さない", async () => {
+  let answer = { ok: true, data: { enabled: true, outside: "hide", effective: false, previousEnabled: false, previousOutside: "keep", name: "SECRET", roiNames: ["x"] } };
+  const c = createViewerControl({ relay: async () => answer });
+  const d = { kind: "set3dLabelColoring", params: { enabled: true } };
+  assert.deepEqual(await c.run3d("a", d), { ok: true, control: { enabled: true, effective: false, previousEnabled: false, outside: "hide", previousOutside: "keep" } });
+  answer = { ok: true, data: { enabled: "yes", outside: "../../etc", previousOutside: "SECRET" } };
+  assert.deepEqual(await c.run3d("a", d), { ok: true, control: {} });
+  answer = { ok: false, error: "no-rois" };
+  assert.deepEqual(await c.run3d("a", d), { ok: false, error: "no-rois" });
+});
+
 test("3D のレンダリングモード: mode の語だけを返し、それ以外は写さない", async () => {
   let answer = { ok: true, data: { mode: "surface", name: "x" } };
   const c = createViewerControl({ relay: async () => answer });
