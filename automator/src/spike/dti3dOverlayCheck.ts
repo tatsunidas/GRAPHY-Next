@@ -114,7 +114,7 @@ async function main(): Promise<number> {
         const cv = document.createElement("canvas"); cv.width = img.width; cv.height = img.height;
         const cx = cv.getContext("2d")!; cx.drawImage(img, 0, 0);
         const d = cx.getImageData(0, 0, cv.width, cv.height).data;
-        let sat = 0, sum = 0;
+        let sat = 0, sum = 0, minX = 1e9, maxX = -1;
         for (let i = 0; i < d.length; i += 4) {
           if (maskUi) {
             // 画面の部品（左上の表示・中央の十字・右下の向きの立方体）は、線でなくても色が付くので除く。
@@ -122,16 +122,16 @@ async function main(): Promise<number> {
             if ((px < 230 && py < 150) || (Math.abs(px - cv.width / 2) < 25 && Math.abs(py - cv.height / 2) < 25) || (px > cv.width - 150 && py > cv.height - 150)) continue;
           }
           const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
-          if (mx - mn > 90 && mx > 120) sat++;
+          if (mx - mn > 90 && mx > 120) { sat++; if (maskUi) { const qx = (i / 4) % cv.width; if (qx < minX) minX = qx; if (qx > maxX) maxX = qx; } }
           sum += (d[i] + d[i + 1] + d[i + 2]) / 3;
         }
-        return { sat, mean: sum / (d.length / 4), w: cv.width, h: cv.height };
+        return { sat, mean: sum / (d.length / 4), w: cv.width, h: cv.height, minX, maxX };
       }, [png.toString("base64"), maskUi] as [string, boolean]);
       return stat;
     };
     const setMode = async (m: string) => { await v3d.locator(`[data-testid="viewer3d-mode-${m}"]`).click(); await v3d.waitForTimeout(3500); };
     const proj = async () => (await v3d.evaluate("window.__graphyDebug.getLinesProjection()")) as {
-      projection: { kind: string }; overlayLayer: boolean; actorsInOverlay: number; actorsInBase: number; clipPlanes: number[]; pointsInSlab: number | null; pointsTotal: number;
+      projection: { kind: string }; overlayLayer: boolean; actorsInOverlay: number; actorsInBase: number; clipPlanes: number[]; displayModes: string[]; pointsInSlab: number | null; pointsTotal: number;
     };
     /** 2 枚の画像（PNG のファイル）の、色が少しでも違う画素の数。大きさが違えば -1。 */
     const diffPx = async (fa: string, fb: string) => {
@@ -212,17 +212,52 @@ async function main(): Promise<number> {
     else unreached.push(`負例のスラブの深さ（最大 ${maxDepth.toFixed(0)} mm）でも範囲の中に線の点が ${far.pr.pointsInSlab} 個ある。範囲外の設定が取れなかった`);
     await setRange(0);
 
-    // ── VR をカットすると、断面に線が見える（VR で線が画像に隠れるのは正しい挙動、という前提の確認）──
+    // ── クリップ（ボリュームのクリップ箱）と線の束の「表示」（浮き立たせ／埋め込み）──
+    // 線だけが写る Surface・正面（y 方向を見る）で、線の色の画素の横の範囲を測る。箱を x の半分に狭めたとき、
+    // 浮き立たせ（既定）は線が全部残り、埋め込みは線が片側だけになる（箱の向こう側の線が消える）。
+    const volDims = ((await v3d.evaluate("window.__graphyDebug.getViewer3dVolume().dims")) as number[]);
+    const lineId = ((await v3d.evaluate("window.__graphyDebug.getScene3dLines(1)")) as { id: string }[])[0].id;
+    const fullBox = [0, volDims[0] - 1, 0, volDims[1] - 1, 0, volDims[2] - 1];
+    const halfBox = [Math.floor(volDims[0] / 2), volDims[0] - 1, 0, volDims[1] - 1, 0, volDims[2] - 1];
+    const setBox = async (e: number[]) => { await v3d.evaluate(`window.__graphyDebug.setViewer3dCropExtent(${JSON.stringify(e)})`); await v3d.waitForTimeout(1500); };
+    const front = async () => { await v3d.evaluate(`(() => { const st = window.__graphyDebug.getViewer3dState(); window.__graphyDebug.applyViewer3dCamera({ direction: [0, 1, 0], up: [0, 0, 1], focalPoint: st.focalPoint }); })()`); await v3d.waitForTimeout(1500); };
+    const pick = async (mode: "float" | "embedded") => { if (!(await v3d.locator(`[data-testid="scene3d-displaymode-${mode}"]`).isVisible())) await v3d.locator(`[data-testid="scene3d-row-${lineId}"]`).click(); await v3d.locator(`[data-testid="scene3d-displaymode-${mode}"]`).click(); await v3d.waitForTimeout(1500); };
+    await setMode("surface");
+    await front();
+    const c0 = await grab("6-clip-0-full", true);
+    await setBox(halfBox);
+    const cFloat = await grab("6-clip-1-float", true);
+    const prF = await proj();
+    await pick("embedded");
+    const cEmb = await grab("6-clip-2-embedded", true);
+    const prE = await proj();
+    note(`クリップ（Surface・正面）: 全域 線の色の画素 ${c0.sat}（横 ${c0.minX}〜${c0.maxX}）／箱を半分に: 浮き立たせ ${cFloat.sat}（横 ${cFloat.minX}〜${cFloat.maxX}）、埋め込み ${cEmb.sat}（横 ${cEmb.minX}〜${cEmb.maxX}）、切る面 浮き立たせ ${prF.clipPlanes} 埋め込み ${prE.clipPlanes}`);
+    check(prF.displayModes[0] === "float" && prF.clipPlanes[0] === 0, "既定の線は浮き立たせで、箱が狭まっても切る面が付かない", prF);
+    check(Math.abs(cFloat.sat - c0.sat) / c0.sat < 0.01, `浮き立たせ: 箱を狭めても線の色の画素は変わらない（${c0.sat} → ${cFloat.sat}）`, [c0.sat, cFloat.sat]);
+    check(prE.displayModes[0] === "embedded" && prE.clipPlanes[0] === 6, "🔴 埋め込みにすると、線に切る面が 6 枚付く（画面の操作で切り替えた）", prE);
+    const w = c0.maxX - c0.minX;
+    const oneSided = (cEmb.minX - c0.minX > 0.25 * w && cEmb.maxX >= c0.maxX - 0.05 * w) || (c0.maxX - cEmb.maxX > 0.25 * w && cEmb.minX <= c0.minX + 0.05 * w);
+    check(cEmb.sat < 0.8 * c0.sat && cEmb.sat > 0.2 * c0.sat && oneSided, `🔴 埋め込み: 線が片側だけになる（画素 ${c0.sat} → ${cEmb.sat}、横 ${c0.minX}〜${c0.maxX} → ${cEmb.minX}〜${cEmb.maxX}）`, [c0, cEmb]);
+    // 箱を全域に戻すと、埋め込みのままでも線は全部戻る。
+    await setBox(fullBox);
+    const cBack = await grab("6-clip-3-box-reset", true);
+    check(Math.abs(cBack.sat - c0.sat) / c0.sat < 0.01, `箱を全域に戻すと線が全部戻る（${cBack.sat} vs ${c0.sat}）`, [cBack.sat, c0.sat]);
+    // Ortho 中は、埋め込みでも切らない。スラブ中は、スラブの 2 枚＋箱の 6 枚。
+    await setBox(halfBox);
+    await setMode("ortho");
+    const prO = await proj();
+    check(prO.clipPlanes[0] === 0, "Ortho 中は埋め込みでも線を切らない（切る面 0）", prO.clipPlanes);
+    await setMode("slab");
+    const prS = await proj();
+    check(prS.clipPlanes[0] === 8, "スラブ中の埋め込みは、スラブの 2 枚＋箱の 6 枚", prS.clipPlanes);
+    // VR（利用者の使い方）: 同じ箱で、埋め込みと浮き立たせを撮って、目で確かめる。
     await setMode("vr");
-    const vrBefore = px.vr.sat;
-    const bb = st[0].bounds;
-    const cx0 = (bb[0] + bb[1]) / 2;
-    await v3d.evaluate(`window.__graphyDebug.setViewer3dClipPlanes([{ origin: [${cx0}, 0, 0], normal: [1, 0, 0] }])`);
-    await v3d.waitForTimeout(3000);
-    const vrCut = await grab("5-vr-cut");
-    note(`VR: カットなし 線の色の画素 ${vrBefore} → 脳の半分をカット ${vrCut.sat}`);
-    check(vrCut.sat > vrBefore, `🔴 VR をカットすると線の色の画素が増える（${vrBefore} → ${vrCut.sat}）`, [vrBefore, vrCut.sat]);
-    await v3d.evaluate("window.__graphyDebug.setViewer3dClipPlanes([])");
+    await grab("6-vr-embedded-cut");
+    await pick("float");
+    await v3d.waitForTimeout(1500);
+    await grab("6-vr-float-cut");
+    await setBox(fullBox);
+    await pick("float");
 
     // ── メッシュ（ROI の面と同じ「物体」）: 脳の中心に半径 25 mm の球。線と一緒に撮る（記録のみ）──
     const b = st[0].bounds;

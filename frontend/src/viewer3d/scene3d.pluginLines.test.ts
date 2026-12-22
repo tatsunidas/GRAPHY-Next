@@ -69,10 +69,10 @@ describe("プラグインの線の束", () => {
     expect(bad(points(), new Uint32Array([1, 3, 5]), colors())).toBeNull(); // 先頭が 0 でない
     expect(getSceneObjects().map((o) => o.id)).toEqual([keep]);
   });
-  it("表面だけの機能の対象外: 埋め込み・描き方の切替・値の色分け・表面の点拾い", () => {
+  it("表面だけの機能の対象外: 描き方の切替・値の色分け・表面の点拾い（表示の埋め込みは、線は GPU の面で切る形で使える）", () => {
     const id = add()!;
     setObjectDisplayMode(id, "embedded");
-    expect(getSceneObject(id)!.displayMode).toBe("float");
+    expect(getSceneObject(id)!.displayMode).toBe("embedded");
     setObjectRepresentation(id, "points");
     expect(getSceneObject(id)!.representation).toBe("surface");
     expect(canApplySurfaceValues(id)).toBe(false);
