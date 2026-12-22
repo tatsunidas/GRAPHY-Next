@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>GRAPHY-Next v0.10.0 操作ガイド — v0.9.0 からの変更</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="../guide.css">
+<style>
+  /* この版のための部品（共通の guide.css は変えない） */
+  .duo { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: start; }
+  .tri { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 40px; align-items: start; }
+  .tall { display: grid; grid-template-columns: 560px 1fr; gap: 72px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 18px; }
+  .col .explain { gap: 10px; }
+  .col .explain li p { font-size: 23px; line-height: 1.42; }
+  .col .explain li .num { margin-top: 2px; }
+  .tri .explain li p { font-size: 20px; line-height: 1.38; }
+  .duo .col .explain li p { font-size: 21px; }
+  .duo .shot { width: 92%; }
+  .note { font-size: 21px; }
+  .tri .shot, .duo .shot { width: 100%; }
+  .tall .explain li p { font-size: 25px; line-height: 1.45; }
+  .cover .steps li { padding: 14px 0; }
+  .others { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 72px; list-style: none; }
+  .others li { font-size: 25px; line-height: 1.5; padding-left: 28px; position: relative; }
+  .others li::before { content: ""; position: absolute; left: 0; top: 14px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+  .others b { color: var(--text); display: block; }
+  code { font-family: "IBM Plex Mono", monospace; font-size: 0.88em; color: var(--text); }
+  .others span { color: var(--sub); }
+  .alert { font-size: 27px; line-height: 1.65; max-width: 1700px; display: flex; flex-direction: column; gap: 24px; }
+  .duo.compact .shot { width: 84%; }
+  .duo.compact .col { gap: 12px; }
+  .duo.compact .col .explain li p { font-size: 20px; line-height: 1.34; }
+  .duo.compact + .note { font-size: 19px; }
+</style>
+</head>
+<body>
+
+<section class="page cover">
+  <div class="left">
+    <p class="eyebrow">GRAPHY-NEXT v0.10.0 / 操作ガイド</p>
+    <h1>v0.9.0 からの<br>変更</h1>
+    <p class="lead">仮想内視鏡、画像の書き出し、ツールバーの設定を中心に、3D・2D・プラグインの変更をまとめます。</p>
+    <div class="chips">
+      <span class="chip on">仮想内視鏡</span>
+      <span class="chip">画像の書き出し</span>
+      <span class="chip">ツールバー</span>
+      <span class="chip">そのほか</span>
+    </div>
+  </div>
+  <div class="panel">
+    <h3>この版の内容</h3>
+    <ol class="steps">
+      <li><span class="n">01</span><p>画像を PNG・JPEG・TIFF・DICOM で書き出す<small>2D ビューア</small></p></li>
+      <li><span class="n">02</span><p>ツールバーの項目の表示・順序を変える<small>メイン画面</small></p></li>
+      <li><span class="n">03</span><p>仮想内視鏡ウィンドウ<small>View メニュー</small></p></li>
+      <li><span class="n">04</span><p>そのほかの変更<small>3D・プラグイン・MCP</small></p></li>
+    </ol>
+  </div>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>1 / 5</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">01 / 2D ビューア ＞ ファイル ＞ 画像を書き出す</p>
+    <h2>表示中の画像を、PNG・JPEG・TIFF・DICOM で書き出す</h2>
+  </div>
+  <div class="tall" style="grid-template-columns: 740px 1fr">
+    <figure class="shot" data-shot="export"><img src="shots/export.png" alt="画像を書き出す窓"></figure>
+    <ol class="explain">
+      <li><span class="num">1</span><p><b>範囲・含める要素</b>: 表示中の 1 枚か、シリーズ全体（1 枚ずつのファイル）を選びます。ROI・計測、四隅の文字、方位文字・スケールバー、カラーバーを含めるかを選びます</p></li>
+      <li><span class="num">2</span><p><b>プレビュー</b>: 書き出す内容を確かめられます</p></li>
+      <li><span class="num">3</span><p><b>形式</b>を選んで［書き出す…］。DICOM はデスクトップ版で選べます（Web 版では選べません）</p></li>
+    </ol>
+  </div>
+  <p class="note">この画像は表示のままの画像です。診断・計測には使わないでください。表示中の画像は、DICOM（SC）として保存することもできます。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>2 / 5</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">02 / メイン画面 ＞ 表示 ＞ ツールバーのカスタマイズ</p>
+    <h2>ツールバーの項目の表示・非表示と順序を変える</h2>
+  </div>
+  <div class="tall" style="grid-template-columns: 1180px 1fr">
+    <figure class="shot" data-shot="toolbar"><img src="shots/toolbar.png" alt="ツールバーのカスタマイズ窓"></figure>
+    <ol class="explain">
+      <li><span class="num">1</span><p><b>項目</b>: チェックで表示・非表示、↑↓で順序を変えます。環境設定は常に表示されます</p></li>
+      <li><span class="num">2</span><p><b>既定に戻す</b>: 設定を元に戻します</p></li>
+    </ol>
+  </div>
+  <p class="note">2D ビューアの上のツールバーも、同じように項目の表示・非表示と順序を変えられます。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>3 / 5</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">03 / 表示 ＞ Virtual endoscopy</p>
+    <h2>仮想内視鏡ウィンドウで、経路に沿って内腔を見る</h2>
+  </div>
+  <div class="tall" style="grid-template-columns: 1120px 1fr">
+    <figure class="shot" data-shot="endo"><img src="shots/endo.png" alt="経路に 2 点を置いた仮想内視鏡ウィンドウ"></figure>
+    <ol class="explain">
+      <li><span class="num">1</span><p><b>断面（Axial・Coronal・Sagittal）</b>: ダブルクリックで経路の点を置きます。2 点以上で内視鏡が始まります</p></li>
+      <li><span class="num">2</span><p><b>内視鏡</b>: 経路に沿って内腔を見ます。内腔の見せ方（空気・造影）は経路の上の値から決まります</p></li>
+    </ol>
+  </div>
+  <p class="note">経路は複数持てます。自動保存、ファイルへの書き出し・読み込み、マスクからの作成、内視鏡の動画の保存に対応しました。この画面は大動脈に短い経路（2 点・約 5 mm）を置いた例です。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>4 / 5</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">04 / そのほか</p>
+    <h2>そのほかの変更</h2>
+  </div>
+  <ul class="others">
+    <li><b>3D の時相（4D）</b><span>3D の窓の中で時相を切り替え・再生できます。全時相を 1 周した動画（MP4）も書き出せます。</span></li>
+    <li><b>シネマティック</b><span>光と質感を調整でき、ROI ごとの色・不透明度で体積を塗れます。頭頸部の造影 CT 向けの VR プリセットを 2 種追加しました。</span></li>
+    <li><b>面（サーフェス）・切り取り</b><span>しきい値から面を作れます。ボリュームを投げ縄または ROI の内側・外側で切り取れます。</span></li>
+    <li><b>4D ナビゲータ</b><span>時相 × スライスの一覧を 2D ビューアに追加しました。</span></li>
+    <li><b>印刷</b><span>画面の割り付けを紙の大きさに組んで PDF に保存でき、プリンタへ直接も出せます。</span></li>
+    <li><b>ROI</b><span>塗り ROI の整形、ROI の内側・外側の画素置換、ROI を別シリーズへ写す機能を追加しました。</span></li>
+    <li><b>プラグイン</b><span>プラグインが別のプラグインのサービスを呼べます。3D へ線の束を出す機能を追加し、公式プラグイン Open Data Hub を同梱しました。</span></li>
+    <li><b>外部 AI クライアント（MCP）</b><span>画像の書き出し・DICOM の送信や取り寄せ・3D の操作などを依頼できます。既定はオフで、設定で許可したものだけが使えます。</span></li>
+  </ul>
+  <p class="callout">詳しい変更の一覧は、リリースノート（GitHub の Releases）を参照してください。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは合成データです（患者情報を含みません）</span><span>5 / 5</span></div>
+</section>
+
+<script src="shots/marks.js"></script>
+<script src="../guide.js"></script>
+</body>
+</html>
