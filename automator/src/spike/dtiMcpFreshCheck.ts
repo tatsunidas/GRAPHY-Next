@@ -164,6 +164,20 @@ async function main(): Promise<number> {
     await v3d.waitForTimeout(1500);
     await v3d.screenshot({ path: path.join(OUT_DIR, "3-objects.png") });
 
+    console.log("\n[2b] 全脳の種の密度（seeds_per_voxel）");
+    const dens = await call("tractography_summary", { seeds_per_voxel: 8 });
+    const dd = dens.data as (Summary & { seeding?: { mode: string; seeds_per_voxel: number } }) | undefined;
+    check(!!dd && !dens.r.isError, "🔴 seeds_per_voxel: 8 の呼び出しが通る", dens.r.text.slice(0, 300));
+    check(!!dd && !dd.reused_tracts, "密度が違うので、追跡し直した（使い回さない）", dd);
+    check(dd?.seeding?.mode === "whole" && dd.seeding.seeds_per_voxel === 8, "結果の seeding に密度 8 が出る", dd?.seeding);
+    // 種 = 実際に線を出し始めた点（補間した FA が下限以上）。候補は既定の種の 8 倍で、始まった数はそれを超えない。
+    check(!!dd && dd.seeds > s.seeds && dd.seeds <= 8 * s.seeds, `🔴 種が既定より増え、候補（既定の 8 倍）を超えない（${s.seeds} → ${dd?.seeds}）`, [s.seeds, dd?.seeds]);
+    check(!!dd && dd.lines > s.lines, `線が増える（${s.lines} → ${dd?.lines}）`);
+    note(`密度 8: 種 ${dd?.seeds}（既定 ${s.seeds}）、線 ${dd?.lines}（既定 ${s.lines}）、${(dens.ms / 1000).toFixed(1)} 秒`);
+    const bad = await mcp!.call(`${TOOL}tractography_summary`, { seeds_per_voxel: 2 });
+    texts.push(bad.text);
+    check(bad.isError === true, "負例: seeds_per_voxel: 2（1・8・27 以外）は断られる", bad.text.slice(0, 200));
+
     console.log("\n[3] 患者に関わる値が外へ出ていないこと");
     check(phi.length >= 2, "（前提）検査データに、患者名・ID・UID の値がある", phi.map((v) => v.length));
     const audit = fs.existsSync(path.join(userData, "mcp-audit.jsonl")) ? fs.readFileSync(path.join(userData, "mcp-audit.jsonl"), "utf8") : "";
