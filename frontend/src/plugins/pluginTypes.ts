@@ -28,6 +28,7 @@ import type { Vec3 } from "../viewer/reslice";
 import type { PluginCurvedMprResult, PluginCurvedMprSpec } from "./pluginCurvedMprApi";
 import type { PluginViewer3dResult, PluginViewer3dSpec } from "./pluginViewer3dApi";
 import type { PluginSurfaceValuesResult, PluginSurfaceValuesSpec } from "./pluginSurfaceValuesApi";
+import type { PluginLinesResult, PluginLinesSpec } from "./pluginLinesApi";
 import type { PluginSeriesPanelHandle, PluginSeriesPanelOptions } from "./pluginSeriesPanelApi";
 import type { PluginSegmentMask } from "../viewer/segmentMask";
 export type { PluginSegment, PluginSegmentMask, PluginSegmentSlice } from "../viewer/segmentMask";
@@ -1509,6 +1510,18 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    * （切り口の頂点に値が無いため）。メッシュは保存されない（セッションの間だけ）。
    */
   showSurfaceValues: (spec: PluginSurfaceValuesSpec) => Promise<PluginSurfaceValuesResult>;
+  /**
+   * **線の束を、3D 窓の物体として出す**（**次の本体の版以降**）。線維の追跡結果のような、点をつないだ線の集まりを、
+   * 画像の 3 断面と重ねて見せる。線は線のまま描く（管にしない）。色は `"direction"`（線の向き。左右＝赤・前後＝緑・頭足＝青）か、
+   * 点ごとの RGB。線を**初めて**足したとき、3D 窓は `view`（既定 `"ortho"`＝3 断面）へ切り替わる（置き換えでは変えない）。
+   *
+   * <p>🔴 戻りは**検証と起動要求まで**（offsets の形の誤り・2 点未満の線・非有限の座標・色の数の不一致・
+   * 上限超え（点 2,000,000・線 200,000）・開いていないシリーズは `ok:false` で何も出さない）。同じ `key` は置き換える。
+   * 出自（プラグイン名・版）と `disclaimer` は本体がそのまま物体の詳細に出す。線の束は「埋め込み（クリップ）」にできず、
+   * 表面の機能（値の色分け・STL・体積・点の指定）の対象にならない。保存されない（セッションの間だけ）。
+   * シネマティック（パストレーサ）の表示中は見えない。
+   */
+  showLines: (spec: PluginLinesSpec) => Promise<PluginLinesResult>;
   /**
    * **プラグインが計算した値の画像を、2D ビューアの普通のタイルとして開く**（**次の本体の版以降**）。
    * ADC・cDWI のような float のボリュームを、**マップを C 次元にして 1 枚のタイル**に出す。

@@ -50,7 +50,8 @@ export interface PanePath {
   others: PaneOtherPath[];
   onActivate: (id: string) => void;
   points: Vec3[];
-  selected: number | null;
+  /** 選択中の点の番号（複数）。 */
+  selected: number[];
   /** 曲線の点列（等間隔。2 点未満のときは空）。 */
   samples: Vec3[];
   onAdd: (p: Vec3, index: number | null) => void;
@@ -410,7 +411,7 @@ function PathLayer({ axis, path, layout, center, toCell, nearMm }: { axis: Ortho
       {path.points.map((p, i) => {
         const [x, y] = toCell(p);
         const near = Math.abs(depthFrom(layout, center, p)) <= nearMm;
-        const sel = path.selected === i;
+        const sel = path.selected.includes(i);
         return (
           <g key={i}>
             <circle

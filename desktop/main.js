@@ -8,6 +8,7 @@
 //
 // 設定: 既定値は config.json。以下の環境変数で個別に上書きできる。
 //   GRAPHY_DEV=1               … フロントを Vite dev(config.devServerUrl) から読む
+//   GRAPHY_DEVTOOLS=0          … 開発版でも DevTools を開かない（automator 用。読み込み中の DevTools の窓が Playwright の起動を止めることがある）
 //   GRAPHY_BACKEND_EXTERNAL=1  … backend を spawn せず、既に起動済みのものに接続
 //   GRAPHY_SINGLE_INSTANCE=1   … 単一インスタンスを有効にする（パッケージ版は常に有効。開発版・automator は既定で無効）
 //   GRAPHY_BACKEND_PORT        … backend ポート（既定 config.backend.port）
@@ -120,6 +121,7 @@ const API_BASE = `http://localhost:${PORT}`;
 const SECURITY = cfg.security || {};
 
 const DEV = process.env.GRAPHY_DEV === "1";
+const DEV_DEVTOOLS = process.env.GRAPHY_DEVTOOLS !== "0";
 const EXTERNAL_BACKEND = process.env.GRAPHY_BACKEND_EXTERNAL === "1";
 // main だけが backend の内部経路（/api/internal/**）を使うための起動ごとの乱数（fw/remote-compute-design.md §4.1）。
 // 🔴 レンダラ・preload には渡さない。backend を別に起動する開発（EXTERNAL_BACKEND）では、
@@ -984,7 +986,7 @@ async function mcpPluginEntries() {
 // 外部 AI クライアントが 2D ビューアの状態・ROI を読む。同じプロセス内の viewerRelay を直接呼ぶ（`graphy:assistant-viewer-cmd` の
 // 「チャット窓だけ」の関門は ipcMain の handler にあり、そのまま。2D 窓への送信 graphy:viewer-cmd は main→窓の一方向）。
 // kind は mcpTools.VIEWER_KINDS（getState・getMeasurements・action・undo）だけ。ジャーナルの sessionId は `mcp:<クライアント名>`。
-// ラベル（SeriesDescription など自由記述）は、患者情報を返す設定のときだけ。画素（captureView）・プラグインの pluginTool は中継しない。
+// ラベル（SeriesDescription など自由記述）は、患者情報を返す設定のときだけ。画素（captureView）は中継しない。プラグインの pluginTool は、利用者が mcp.json の pluginTools で公開を選んだプラグインのものだけ中継する（write は allowViewerEdit のときだけ。下の kind === "pluginTool"）。
 // 表示操作（action）は mcpTools.VIEWER_ACTIONS（元に戻せる display の 11 種）と、allowViewerEdit のときだけ VIEWER_WRITE_ACTIONS（ROI の作成・計測の全削除。
 // 実行のたびに利用者へ確認。承認の印 approved は viewerRelay が付ける）。逆操作の履歴（undo）は main だけが持つ（mcpViewerControl）。
 let mcpControlInst = null;
@@ -1051,7 +1053,7 @@ function mcpViewer(kind, { client, includePhi, allowViewerEdit, allowDbTransfer 
       .relay(`mcp:${client}`, { kind: "exportImage", client, params: desc.params, includeLabels: false })
       .then((r) => (r && r.ok === true ? { ok: true, data: r.data } : r));
   }
-  if (kind === "cut3d" || kind === "undo3d" || kind === "reset3d" || kind === "apply3dShading" || kind === "apply3dPreset" || kind === "set3dSmoothing" || kind === "set3dRenderMode" || kind === "set3dPhase" || kind === "setEndoView" || kind === "create3dThresholdSurface" || kind === "remove3dThresholdSurface" || kind === "simplify3dSurface") return mcpControl().run3d(client, desc);
+  if (kind === "cut3d" || kind === "undo3d" || kind === "reset3d" || kind === "apply3dShading" || kind === "apply3dPreset" || kind === "set3dSmoothing" || kind === "set3dLabelColoring" || kind === "set3dRenderMode" || kind === "set3dPhase" || kind === "setEndoView" || kind === "create3dThresholdSurface" || kind === "remove3dThresholdSurface" || kind === "simplify3dSurface") return mcpControl().run3d(client, desc);
   if (kind === "action" || kind === "undo") return mcpControl().run(client, desc, { allowEdit: allowViewerEdit === true, confirm: (id, params, info) => mcpConfirmViewerWrite(client, id, params, info) });
   const opts = kind === "getMeasurements" || kind === "getPaintedRois" || kind === "getRefPoints" ? { measurements: { external: true, confirmSend: (preview, k) => mcpConfirmMeasurements(client, preview, k) } } : {};
   return viewerRelay.relay(`mcp:${client}`, { kind, includeLabels: includePhi === true }, opts);
@@ -1327,7 +1329,7 @@ function createWindow() {
   }
 
   // DevTools は dev か、明示的に許可した場合のみ（本番は既定で無効）。
-  if (DEV || SECURITY.devTools) {
+  if ((DEV && DEV_DEVTOOLS) || SECURITY.devTools) {
     win.webContents.openDevTools();
   }
 }
@@ -1380,7 +1382,7 @@ function createViewerWindow(screen, keeper) {
   } else {
     win.loadFile(path.join(__dirname, "renderer", "index.html"), { hash: screen });
   }
-  if (DEV || SECURITY.devTools) {
+  if ((DEV && DEV_DEVTOOLS) || SECURITY.devTools) {
     win.webContents.openDevTools();
   }
   return win;

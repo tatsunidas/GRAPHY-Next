@@ -5,6 +5,7 @@
 /**
  * 仮想内視鏡ウィンドウの左パネルの「経路」。経路の一覧（表示・色・名前・複製・削除）と、選択中の経路の点の一覧。
  * 点のある経路の削除は、対象と点数を示して確かめる（既定は取り消し）。
+ * 点の一覧は複数選べる（Ctrl/⌘＋クリック・Shift＋クリック）。一覧の下の削除は、選んだ点だけ／全部選んでいれば経路ごと／選択なしなら確かめてから全部の点。
  */
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
@@ -13,16 +14,20 @@ import {
   activePath,
   addPath,
   clearPoints,
+  deleteIntent,
   duplicatePath,
   redoPath,
   removePath,
   removePoint,
   renamePath,
   reversePoints,
+  selectAllPoints,
   selectPoint,
+  selectRange,
   setActivePath,
   setPathColor,
   setPathVisible,
+  togglePoint,
   undoPath,
   updatePath,
   updatePaths,
@@ -47,21 +52,44 @@ export interface PathPanelProps {
   notice: { ok: boolean; text: string } | null;
   onDismissNotice: () => void;
   ready: boolean;
+  /** 一覧の下の削除ボタンの表示（選択で変わる）。 */
+  deleteLabel: string;
+  /** 削除ボタンが押された（選んだ点だけならすぐ消え、それ以外は deleteAsk が立つ）。 */
+  onRequestDelete: () => void;
+  /** 確かめている削除（path＝選択中の経路ごと、all＝選択中の経路の全部の点）。 */
+  deleteAsk: "path" | "all" | null;
+  onDeleteAsk: (v: "path" | "all" | null) => void;
 }
 
 const fmt = (v: number) => v.toFixed(1);
 
-export function PathPanel({ state, lengthOf, follow, onFollow, onCenter, save, onMask, onImport, onExport, notice, onDismissNotice, ready }: PathPanelProps) {
+export function PathPanel({ state, lengthOf, follow, onFollow, onCenter, save, onMask, onImport, onExport, notice, onDismissNotice, ready, deleteLabel, onRequestDelete, deleteAsk, onDeleteAsk }: PathPanelProps) {
   const { t } = useI18n();
   const active = activePath(state);
   const nameOf = (p: PathItem) => p.name || t("virtualEndo.paths.defaultName", { n: p.seq });
   const [renaming, setRenaming] = useState<{ id: string; text: string } | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const confirmItem = state.paths.find((p) => p.id === confirmId) ?? null;
+  const confirmItem = deleteAsk === "path" ? active : (state.paths.find((p) => p.id === confirmId) ?? null);
+  const clearCancelRef = useRef<HTMLButtonElement>(null);
+  const askClear = deleteAsk === "all" && active.points.length > 0;
   useEffect(() => {
     if (confirmItem) cancelRef.current?.focus();
   }, [confirmItem]);
+  useEffect(() => {
+    if (askClear) clearCancelRef.current?.focus();
+  }, [askClear]);
+  // 確かめている間に選択中の経路が替わったら、確認を取り下げる（別の経路を消さない）。
+  const activeId = active.id;
+  const askedFor = useRef(activeId);
+  useEffect(() => {
+    if (deleteAsk === null) askedFor.current = activeId;
+    else if (askedFor.current !== activeId) onDeleteAsk(null);
+  }, [deleteAsk, activeId, onDeleteAsk]);
+  const closeConfirm = () => {
+    setConfirmId(null);
+    if (deleteAsk === "path") onDeleteAsk(null);
+  };
 
   const commitRename = () => {
     if (renaming) updatePaths((s) => renamePath(s, renaming.id, renaming.text));
@@ -165,14 +193,14 @@ export function PathPanel({ state, lengthOf, follow, onFollow, onCenter, save, o
         <div style={confirmBox} role="alertdialog" aria-label={t("virtualEndo.paths.delete")} data-testid="ve-paths-confirm">
           <div>{t("virtualEndo.paths.confirmDelete", { name: nameOf(confirmItem), n: confirmItem.points.length })}</div>
           <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
-            <button ref={cancelRef} style={btn} onClick={() => setConfirmId(null)} data-testid="ve-paths-confirm-cancel">
+            <button ref={cancelRef} style={btn} onClick={closeConfirm} data-testid="ve-paths-confirm-cancel">
               {t("virtualEndo.paths.cancel")}
             </button>
             <button
               style={{ ...btn, borderColor: "#a04444", color: "#f0b4b4" }}
               onClick={() => {
                 updatePaths((s) => removePath(s, confirmItem.id));
-                setConfirmId(null);
+                closeConfirm();
               }}
               data-testid="ve-paths-confirm-ok"
             >
@@ -237,14 +265,18 @@ export function PathPanel({ state, lengthOf, follow, onFollow, onCenter, save, o
             {active.points.map((p, i) => (
               <div
                 key={i}
-                style={active.selected === i ? { ...row, background: "#26323d" } : row}
-                onClick={() => {
-                  updatePath((s) => selectPoint(s, i));
-                  onCenter([p[0], p[1], p[2]]);
+                style={active.selected.includes(i) ? { ...pointRow, background: "#26323d" } : pointRow}
+                onClick={(e) => {
+                  if (e.ctrlKey || e.metaKey) updatePath((s) => togglePoint(s, i));
+                  else if (e.shiftKey) updatePath((s) => selectRange(s, i));
+                  else {
+                    updatePath((s) => selectPoint(s, i));
+                    onCenter([p[0], p[1], p[2]]);
+                  }
                 }}
                 data-testid={`ve-path-row-${i}`}
                 data-pos={p.map((c) => c.toFixed(3)).join(",")}
-                aria-selected={active.selected === i}
+                aria-selected={active.selected.includes(i)}
               >
                 <span style={{ width: 22, color: active.color }}>{i + 1}</span>
                 <span style={{ flex: 1, fontVariantNumeric: "tabular-nums" }}>
@@ -268,10 +300,33 @@ export function PathPanel({ state, lengthOf, follow, onFollow, onCenter, save, o
         <button style={btn} onClick={() => updatePath(reversePoints)} disabled={active.points.length < 2} data-testid="ve-path-reverse">
           {t("virtualEndo.path.reverse")}
         </button>
-        <button style={btn} onClick={() => updatePath(clearPoints)} disabled={active.points.length === 0} data-testid="ve-path-clear">
-          {t("virtualEndo.path.clear")}
+        <button style={btn} onClick={() => updatePath(selectAllPoints)} disabled={active.points.length === 0} data-testid="ve-path-select-all">
+          {t("virtualEndo.path.selectAll")}
+        </button>
+        <button style={btn} onClick={onRequestDelete} disabled={active.points.length === 0} data-testid="ve-path-clear" data-intent={deleteIntent(active)}>
+          {deleteLabel}
         </button>
       </div>
+      {askClear && (
+        <div style={confirmBox} role="alertdialog" aria-label={t("virtualEndo.path.clearAll")} data-testid="ve-path-clear-confirm">
+          <div>{t("virtualEndo.path.confirmClear", { name: nameOf(active), n: active.points.length })}</div>
+          <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+            <button ref={clearCancelRef} style={btn} onClick={() => onDeleteAsk(null)} data-testid="ve-path-clear-cancel">
+              {t("virtualEndo.paths.cancel")}
+            </button>
+            <button
+              style={{ ...btn, borderColor: "#a04444", color: "#f0b4b4" }}
+              onClick={() => {
+                updatePath(clearPoints);
+                onDeleteAsk(null);
+              }}
+              data-testid="ve-path-clear-ok"
+            >
+              {t("virtualEndo.path.clearOk")}
+            </button>
+          </div>
+        </div>
+      )}
       <label style={check}>
         <input type="checkbox" checked={follow} onChange={(e) => onFollow(e.target.checked)} data-testid="ve-follow-check" />
         {t("virtualEndo.path.follow")}
@@ -304,6 +359,8 @@ const hint: React.CSSProperties = { fontSize: 11, color: "#8b96a1", lineHeight: 
 const warn: React.CSSProperties = { fontSize: 11, color: "#e3c27a", lineHeight: 1.5, border: "1px solid #5a4a1e", borderRadius: 4, padding: 6, whiteSpace: "pre-line" };
 const list: React.CSSProperties = { maxHeight: 200, overflowY: "auto", border: "1px solid #23292f", borderRadius: 4 };
 const row: React.CSSProperties = { display: "flex", alignItems: "center", gap: 4, padding: "2px 6px", cursor: "pointer", fontSize: 11 };
+/** 点の行。Shift＋クリックで文字が選択されないようにする。 */
+const pointRow: React.CSSProperties = { ...row, userSelect: "none" };
 const rowBtn: React.CSSProperties = { background: "transparent", border: "none", color: "#8b96a1", cursor: "pointer", fontSize: 11, padding: "0 2px" };
 const meta: React.CSSProperties = { color: "#8b96a1", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" };
 const swatch: React.CSSProperties = { width: 16, height: 16, padding: 0, border: "1px solid #3a444e", borderRadius: 3, background: "transparent", cursor: "pointer", flex: "none" };

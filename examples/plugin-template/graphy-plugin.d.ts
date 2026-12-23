@@ -1534,6 +1534,36 @@ export interface PluginSurfaceValuesResult {
   objectKey?: string;
 }
 
+/** {@link Viewer2DPluginHost.showLines} の引数（**次の本体の版以降**）。患者座標は LPS・mm。 */
+export interface PluginLinesSpec {
+  /** 3D 窓のボリュームになるシリーズ（開いているタイルのもの。c・t で 1 本を指す）。 */
+  source: PluginSeriesRef;
+  /** 同じ key は置き換える。 */
+  key: string;
+  /** 3D 窓の物体の名前。 */
+  label: string;
+  /** 結果の注記。本体はそのまま物体の詳細に出す。 */
+  disclaimer?: string;
+  lines: {
+    /** 全部の線の点を続けて並べた x,y,z（LPS mm）。 */
+    points: ArrayLike<number>;
+    /** 線 l の点は [offsets[l], offsets[l+1])。長さは本数 + 1、先頭は 0、末尾は点数。各線は 2 点以上。 */
+    offsets: ArrayLike<number>;
+  };
+  /** "direction" は線の向きの色（左右＝赤・前後＝緑・頭足＝青）。配列は点ごとの RGB（0〜255 の整数、長さ = 点数 × 3）。 */
+  colors: "direction" | ArrayLike<number>;
+  /** 線を初めて足したときに 3D 窓を切り替える表示。"ortho"（3 断面と重ねる。既定）か "objects"（物体だけ）。 */
+  view?: "ortho" | "objects";
+}
+
+export interface PluginLinesResult {
+  ok: boolean;
+  error?: string;
+  objectKey?: string;
+  lineCount?: number;
+  pointCount?: number;
+}
+
 export interface PluginViewer3dResult {
   ok: boolean;
   error?: string;
@@ -3018,6 +3048,15 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    * 物体は埋め込み（クリップ）にできない。メッシュは保存されない。
    */
   showSurfaceValues: (spec: PluginSurfaceValuesSpec) => Promise<PluginSurfaceValuesResult>;
+  /**
+   * 線の束（線維の追跡結果など）を 3D 窓の物体として出す（**次の本体の版以降**）。線のまま描く（管にしない）。
+   * 線を初めて足したとき、3D 窓は `view`（既定は 3 断面）へ切り替わる。同じ `key` は置き換える（表示は変えない）。
+   * 戻りは検証と起動要求まで（offsets の形の誤り・2 点未満の線・非有限の座標・色の数の不一致・上限超え
+   * （点 2,000,000・線 200,000）・開いていないシリーズは `ok:false`）。出自と `disclaimer` は本体がそのまま出す。
+   * 線の束は埋め込み（クリップ）にできず、表面の機能の対象にならない。保存されない。シネマティック表示中は見えない。
+   * 古い本体には無い（呼ぶ前に `typeof host.showLines === "function"` を確かめる）。
+   */
+  showLines: (spec: PluginLinesSpec) => Promise<PluginLinesResult>;
   /**
    * **プラグインが計算した値の画像を、2D ビューアの普通のタイルとして開く**（**次の本体の版以降**）。
    * ADC・cDWI のような float のボリュームを、**マップを C 次元にして 1 枚のタイル**に出す。

@@ -11,7 +11,8 @@
  */
 import { useSyncExternalStore } from "react";
 
-export type SceneObjKind = "mesh" | "roi" | "centerline";
+/** "lines" はプラグインが渡した線の束（面を持たない。表面だけの機能の対象外）。 */
+export type SceneObjKind = "mesh" | "roi" | "centerline" | "lines";
 
 /**
  * 表示モード（旧 GRAPHY `OrthoRoiMode` の Float/Embedded に対応）。
@@ -72,6 +73,19 @@ export interface PluginValuesInfo {
   key: string;
 }
 
+/** プラグインが渡した線の束の付帯情報（出自と注記はプラグインのものを、本体は書き換えずに出す）。 */
+export interface PluginLinesInfo {
+  label: string;
+  producer: { id: string; name: string; version: string };
+  disclaimer?: string;
+  /** 呼び出しの key（同じ key は置き換え）。 */
+  key: string;
+  lineCount: number;
+  pointCount: number;
+  /** 色の決め方（"direction" は本体が線の向きから計算した）。 */
+  colorSource: "direction" | "plugin";
+}
+
 /** シーンオブジェクトのメタデータ（描画データは持たない）。 */
 export interface SceneObject {
   id: string;
@@ -93,6 +107,8 @@ export interface SceneObject {
   surfaceValues?: SurfaceValuesState;
   /** プラグインが頂点ごとの値を渡した物体のとき。 */
   pluginValues?: PluginValuesInfo;
+  /** プラグインが渡した線の束のとき（kind: "lines"）。 */
+  pluginLines?: PluginLinesInfo;
   // ── 計測サマリ（患者 LPS mm）──
   volumeMm3?: number;
   /** 表示をなめらかにするか（ROI のみ。体積は平滑化前の形で求める）。既定 false（階段状）。 */
@@ -175,6 +191,11 @@ export function clearSceneObjects(): void {
   notify();
 }
 
+/** シーンオブジェクトの変化を購読する（React の外から使う）。戻り値で解除。 */
+export function subscribeSceneObjects(l: () => void): () => void {
+  return subscribe(l);
+}
+
 function subscribe(l: () => void): () => void {
   listeners.add(l);
   return () => {
@@ -186,3 +207,71 @@ function subscribe(l: () => void): () => void {
 export function useSceneObjects(): SceneObject[] {
   return useSyncExternalStore(subscribe, getSceneObjects, getSceneObjects);
 }
+
+// ── ROI の色で体積を塗る（シネマティックモード）────────────────────────────
+/** どの ROI でもない所の扱い。keep=元の色と不透明度のまま、hide=消す。 */
+export type LabelOutside = "keep" | "hide";
+export interface LabelColoring {
+  enabled: boolean;
+  outside: LabelOutside;
+}
+
+let labelColoring: LabelColoring = { enabled: false, outside: "keep" };
+const labelColoringListeners = new Set<() => void>();
+
+export function getLabelColoring(): LabelColoring {
+  return labelColoring;
+}
+
+/** 表示だけの切替（保存しない・undo に積まない）。 */
+export function setLabelColoring(patch: Partial<LabelColoring>): void {
+  const next = { ...labelColoring, ...patch };
+  if (next.enabled === labelColoring.enabled && next.outside === labelColoring.outside) return;
+  labelColoring = next;
+  for (const l of [...labelColoringListeners]) l();
+}
+
+export function subscribeLabelColoring(l: () => void): () => void {
+  labelColoringListeners.add(l);
+  return () => {
+    labelColoringListeners.delete(l);
+  };
+}
+
+export function useLabelColoring(): LabelColoring {
+  return useSyncExternalStore(subscribeLabelColoring, getLabelColoring, getLabelColoring);
+}
+
+/** シネマティックの側から見た、ROI の色で塗る状態（画面の案内に出す）。idle=シネマティックが動いていない。 */
+export type LabelColoringStatus =
+  | { state: "idle" | "off" | "empty" }
+  /** scan=ROI の前景を数え中、compose=ROI の番号を合成中（done / total 件）、upload=GPU へ転送中。 */
+  | { state: "preparing"; phase?: "scan" | "compose" | "upload"; done?: number; total?: number }
+  | { state: "ok"; count: number; bytes: number }
+  | { state: "oom"; bytes: number }
+  | { state: "too-many"; count: number };
+
+let labelStatus: LabelColoringStatus = { state: "idle" };
+const labelStatusListeners = new Set<() => void>();
+
+export function getLabelColoringStatus(): LabelColoringStatus {
+  return labelStatus;
+}
+
+export function setLabelColoringStatus(next: LabelColoringStatus): void {
+  if (JSON.stringify(next) === JSON.stringify(labelStatus)) return;
+  labelStatus = next;
+  for (const l of [...labelStatusListeners]) l();
+}
+
+export function subscribeLabelColoringStatus(l: () => void): () => void {
+  labelStatusListeners.add(l);
+  return () => {
+    labelStatusListeners.delete(l);
+  };
+}
+
+export function useLabelColoringStatus(): LabelColoringStatus {
+  return useSyncExternalStore(subscribeLabelColoringStatus, getLabelColoringStatus, getLabelColoringStatus);
+}
+

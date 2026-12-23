@@ -12,7 +12,7 @@ import { Centerline3D } from "../viewer/centerline";
 import type { LabelVolume } from "../viewer/labelVolume";
 import { I18nProvider } from "../i18n/i18n";
 import { SceneObjectPanel } from "./SceneObjectPanel";
-import { addCenterlineObject, addMeshObject, addRoiObject, getCenterlinePoints, readSceneActorStates } from "./scene3d";
+import { addCenterlineObject, addMeshObject, addPluginLinesObject, addRoiObject, getCenterlinePoints, readSceneActorStates } from "./scene3d";
 import { clearSceneObjects, getSceneObject } from "./scene3dStore";
 import { clearUndo, undo } from "./undoStore";
 import { cutVolumeByRoi } from "./Viewer3DVolumeCutPanel";
@@ -152,5 +152,49 @@ describe("SceneObjectPanel の描き方（煙テスト）", () => {
     answer = "ok";
     await click(btn);
     expect(host.textContent).not.toContain("開けません"); // 次に開けたら、前の理由は消える
+  });
+  it("線の束を選ぶと、本数・点数・出自・色の説明・注記が出る。描き方・STL・値の色分けは出ず（表示モード＝浮き立たせ／埋め込みは出る）、色の欄は無効", async () => {
+    const id = addPluginLinesObject({
+      points: new Float32Array([0, 0, 0, 1, 0, 0, 2, 0, 0, 5, 5, 5, 5, 5, 9]),
+      offsets: new Uint32Array([0, 3, 5]),
+      colors: new Uint8Array(15).fill(200),
+      info: { key: "k", label: "線維束（全脳）", producer: { id: "p", name: "追跡プラグイン", version: "0.1.0" }, colorSource: "direction", disclaimer: "研究用です。" },
+    })!;
+    const mesh = addMeshObject(sphere(10))!;
+    await act(async () => {
+      root.render(createElement(I18nProvider, null, createElement(SceneObjectPanel, { geom: null, onAnalyzeCenterline: () => undefined })));
+    });
+    const row = q(`scene3d-row-${id}`)!;
+    expect(row.textContent).toBe("線線維束（全脳）"); // 種類の札＋名前
+    expect(row.parentElement!.querySelector<HTMLInputElement>('input[type="color"]')!.disabled).toBe(true);
+    await click(row);
+    expect(q("scene3d-repr-wireframe")).toBeNull();
+    expect(q("scene3d-values")).toBeNull();
+    // 表示モード: 既定は浮き立たせ。埋め込みを押すと store が変わり、ヒントは線用の文。浮き立たせで戻る。
+    expect(q("scene3d-displaymode-float")!.getAttribute("title")).toContain("線の束");
+    expect(getSceneObject(id)!.displayMode).toBe("float");
+    await click(q("scene3d-displaymode-embedded")!);
+    expect(getSceneObject(id)!.displayMode).toBe("embedded");
+    expect(q("scene3d-displaymode-embedded")!.getAttribute("title")).toContain("線も一緒に切る");
+    await click(q("scene3d-displaymode-float")!);
+    expect(getSceneObject(id)!.displayMode).toBe("float");
+    expect(host.textContent).not.toContain("STL を書き出し");
+    expect(host.textContent).not.toContain("中心線解析");
+    expect(host.textContent).toContain("線の本数2");
+    expect(host.textContent).toContain("点の数5");
+    expect(q("scene3d-lines-from")!.textContent).toBe("プラグイン 追跡プラグイン 0.1.0 が渡した線");
+    expect(q("scene3d-lines-info")!.textContent).toContain("左右＝赤、前後＝緑、頭足＝青");
+    expect(q("scene3d-lines-disclaimer")!.textContent).toBe("研究用です。");
+    // 表示の切替は効く。
+    const vis = row.parentElement!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await click(vis);
+    expect(readSceneActorStates().find((x) => x.id === id)!.visible).toBe(false);
+    // 対照: メッシュを選ぶと、表示モードと描き方が出る。
+    await click(q(`scene3d-row-${mesh}`)!);
+    expect(q("scene3d-displaymode-embedded")).not.toBeNull();
+    expect(q("scene3d-repr-wireframe")).not.toBeNull();
+    expect(host.textContent).toContain("STL を書き出し");
+    expect(host.textContent).toContain("中心線解析");
+    expect(q("scene3d-lines-info")).toBeNull();
   });
 });

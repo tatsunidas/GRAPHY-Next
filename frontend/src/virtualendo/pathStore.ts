@@ -13,21 +13,24 @@ import type { Vec3 } from "../viewer/reslice";
 
 export interface PathState {
   points: Vec3[];
-  /** 選択中の点の番号（無ければ null）。 */
-  selected: number | null;
+  /** 選択中の点の番号（昇順・重複なし。無ければ空）。 */
+  selected: number[];
+  /** Shift＋クリックの範囲の起点（最後に 1 個だけ選んだ・足した点）。 */
+  anchor: number | null;
   undo: Vec3[][];
   redo: Vec3[][];
 }
 
-export const EMPTY_PATH: PathState = { points: [], selected: null, undo: [], redo: [] };
+export const EMPTY_PATH: PathState = { points: [], selected: [], anchor: null, undo: [], redo: [] };
 const MAX_HISTORY = 100;
 const copy = (pts: Vec3[]): Vec3[] => pts.map((p) => [p[0], p[1], p[2]] as Vec3);
 const same = (a: Vec3[], b: Vec3[]) => a.length === b.length && a.every((p, i) => p[0] === b[i][0] && p[1] === b[i][1] && p[2] === b[i][2]);
 
 /** 点列を置き換えて、前の点列を履歴に積む（変わらなければ何もしない）。 */
-function commit<S extends PathState>(s: S, before: Vec3[], next: Vec3[], selected: number | null): S {
-  if (same(before, next)) return { ...s, points: next, selected };
-  return { ...s, points: next, selected, undo: [...s.undo, copy(before)].slice(-MAX_HISTORY), redo: [] };
+function commit<S extends PathState>(s: S, before: Vec3[], next: Vec3[], selected: number[]): S {
+  const anchor = selected.length === 1 ? selected[0] : null;
+  if (same(before, next)) return { ...s, points: next, selected, anchor };
+  return { ...s, points: next, selected, anchor, undo: [...s.undo, copy(before)].slice(-MAX_HISTORY), redo: [] };
 }
 
 // ── 純関数（状態 → 状態）──
@@ -36,40 +39,74 @@ export function addPoint<S extends PathState>(s: S, p: Vec3, index?: number): S 
   const at = index === undefined ? s.points.length : Math.min(s.points.length, Math.max(0, index));
   const next = copy(s.points);
   next.splice(at, 0, [p[0], p[1], p[2]]);
-  return commit(s, s.points, next, at);
+  return commit(s, s.points, next, [at]);
 }
 export function removePoint<S extends PathState>(s: S, index: number): S {
   if (index < 0 || index >= s.points.length) return s;
   const next = copy(s.points);
   next.splice(index, 1);
-  return commit(s, s.points, next, null);
+  return commit(s, s.points, next, []);
+}
+/** 複数の点をまとめて消す（履歴には 1 回）。範囲外の番号は無視する。 */
+export function removePoints<S extends PathState>(s: S, indices: readonly number[]): S {
+  const drop = new Set(indices.filter((i) => Number.isInteger(i) && i >= 0 && i < s.points.length));
+  if (drop.size === 0) return s;
+  return commit(s, s.points, copy(s.points.filter((_, i) => !drop.has(i))), []);
 }
 /** ドラッグ中の移動。履歴に積まない。 */
 export function movePointLive<S extends PathState>(s: S, index: number, p: Vec3): S {
   if (index < 0 || index >= s.points.length) return s;
   const next = copy(s.points);
   next[index] = [p[0], p[1], p[2]];
-  return { ...s, points: next, selected: index };
+  return { ...s, points: next, selected: [index], anchor: index };
 }
 /** ドラッグの確定。before はドラッグ前の点列。 */
 export const commitMove = <S extends PathState>(s: S, before: Vec3[]): S => commit(s, before, s.points, s.selected);
-export const setPoints = <S extends PathState>(s: S, pts: Vec3[]): S => commit(s, s.points, copy(pts), null);
-export const clearPoints = <S extends PathState>(s: S): S => commit(s, s.points, [], null);
+export const setPoints = <S extends PathState>(s: S, pts: Vec3[]): S => commit(s, s.points, copy(pts), []);
+export const clearPoints = <S extends PathState>(s: S): S => commit(s, s.points, [], []);
 /** 向きを反転する（始点と終点を入れ替える）。選択は同じ点を指し続ける。 */
 export function reversePoints<S extends PathState>(s: S): S {
   if (s.points.length < 2) return s;
-  const sel = s.selected === null ? null : s.points.length - 1 - s.selected;
-  return commit(s, s.points, copy(s.points).reverse(), sel);
+  const last = s.points.length - 1;
+  const r = commit(s, s.points, copy(s.points).reverse(), s.selected.map((i) => last - i).sort((a, b) => a - b));
+  return { ...r, anchor: s.anchor === null ? null : last - s.anchor };
 }
+const inRange = (s: PathState, index: number) => Number.isInteger(index) && index >= 0 && index < s.points.length;
+/** 1 個だけ選ぶ（null で選択なし）。 */
 export const selectPoint = <S extends PathState>(s: S, index: number | null): S =>
-  index !== null && (index < 0 || index >= s.points.length) ? s : { ...s, selected: index };
+  index === null ? { ...s, selected: [], anchor: null } : inRange(s, index) ? { ...s, selected: [index], anchor: index } : s;
+/** 選択に足す・選択から外す（Ctrl/⌘＋クリック）。 */
+export function togglePoint<S extends PathState>(s: S, index: number): S {
+  if (!inRange(s, index)) return s;
+  const selected = s.selected.includes(index) ? s.selected.filter((i) => i !== index) : [...s.selected, index].sort((a, b) => a - b);
+  return { ...s, selected, anchor: index };
+}
+/** 起点からここまでを選ぶ（Shift＋クリック）。起点が無ければ 1 個だけ選ぶ。 */
+export function selectRange<S extends PathState>(s: S, index: number): S {
+  if (!inRange(s, index)) return s;
+  if (s.anchor === null || !inRange(s, s.anchor)) return selectPoint(s, index);
+  const lo = Math.min(s.anchor, index);
+  const hi = Math.max(s.anchor, index);
+  return { ...s, selected: Array.from({ length: hi - lo + 1 }, (_, k) => lo + k) };
+}
+export const selectAllPoints = <S extends PathState>(s: S): S => (s.points.length === 0 ? s : { ...s, selected: s.points.map((_, i) => i) });
+/**
+ * 一覧の下の削除ボタン（と経路メニュー）が何を消すか。
+ * none＝点が無い / some＝選んだ点だけ / path＝全部の点を選んでいる（経路ごと）/ all＝選択なし（確かめてから全部の点）。
+ */
+export type DeleteIntent = "none" | "some" | "path" | "all";
+export function deleteIntent(s: PathState): DeleteIntent {
+  if (s.points.length === 0) return "none";
+  if (s.selected.length === 0) return "all";
+  return s.selected.length >= s.points.length ? "path" : "some";
+}
 export function undoPath<S extends PathState>(s: S): S {
   if (s.undo.length === 0) return s;
-  return { ...s, points: s.undo[s.undo.length - 1], selected: null, undo: s.undo.slice(0, -1), redo: [...s.redo, copy(s.points)] };
+  return { ...s, points: s.undo[s.undo.length - 1], selected: [], anchor: null, undo: s.undo.slice(0, -1), redo: [...s.redo, copy(s.points)] };
 }
 export function redoPath<S extends PathState>(s: S): S {
   if (s.redo.length === 0) return s;
-  return { ...s, points: s.redo[s.redo.length - 1], selected: null, undo: [...s.undo, copy(s.points)], redo: s.redo.slice(0, -1) };
+  return { ...s, points: s.redo[s.redo.length - 1], selected: [], anchor: null, undo: [...s.undo, copy(s.points)], redo: s.redo.slice(0, -1) };
 }
 
 // ── 複数の経路 ──

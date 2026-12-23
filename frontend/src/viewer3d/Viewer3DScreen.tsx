@@ -127,13 +127,17 @@ const PRESET_SHADING_KEY = "viewer3d.presetShading";
 import { clampPresetToRange, presetLook } from "../viewer/cinematicPreset";
 import { setCinematicLook } from "../viewer/cinematicLook";
 import { desktop } from "../desktopBridge";
-import { addMeshObject, getCenterlinePoints, getObjectPolyData, attachSceneRenderer, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource, addCenterlineObject, voxelDerivedCounts, discardVoxelDerived } from "./scene3d";
-import { getSceneObjects } from "./scene3dStore";
+import { addMeshObject, getCenterlinePoints, getObjectPolyData, attachSceneRenderer, setLinesProjection, removeObject as removeSceneObject, resetScene, setClipContext, updateClip, setOrthoSlice, setVolumeDepth, setPluginClipPlanes, setSurfaceValueSource, addCenterlineObject, voxelDerivedCounts, discardVoxelDerived } from "./scene3d";
+import { getLabelColoring, getLabelColoringStatus, getSceneObjects, setLabelColoring } from "./scene3dStore";
+import { executeLabelColoringCommand, labelColoringSnapshot, type LabelColoringDeps } from "./labelColoringCommand";
+import { LabelColoringSection } from "./LabelColoringSection";
 import { SurfaceModeHint } from "./SurfaceModeHint";
 import { CutSegConfirmDialog } from "./CutSegConfirmDialog";
 import { saveCutSeg } from "./cutSegExport";
 import type { CutSegContext } from "./Viewer3DCutSegSection";
 import { applyPluginSurfaces } from "./pluginSurfaceScene";
+import { applyPluginLines } from "./pluginLinesScene";
+import { subscribePluginLines } from "./pluginLinesStore";
 import { subscribePluginSurfaces } from "./pluginSurfaceStore";
 import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
 import { useI18n } from "../i18n/i18n";
@@ -454,6 +458,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [calMsg, setCalMsg] = useState("");
   // Cinematic v2（パストレース）オーバーレイ表示。
   const [pathTraceOn, setPathTraceOn] = useState(false);
+  const pathTraceOnRef = useRef(false);
+  pathTraceOnRef.current = pathTraceOn;
   // パストレースは VR のボリューム描画の置き換え。VR 以外のモード（MIP・MinIP・Ortho・Slab）に切り替えたら Off にして、
   // 選んだモードの表示に戻す（モード変更の経路が複数あるので、ここで一括して受ける）。VR に戻っても Off のまま（重い GPU 処理を黙って再開しない）。
   useEffect(() => {
@@ -517,6 +523,14 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     setBoneClick(next);
   }, []);
 
+  const labelColoringDeps = (): LabelColoringDeps => ({
+    get: getLabelColoring,
+    set: setLabelColoring,
+    status: getLabelColoringStatus,
+    roiCount: () => getSceneObjects().filter((o) => o.kind === "roi").length,
+    effective: () => pathTraceOnRef.current && modeRef.current === "VR",
+  });
+
   // 外部（main の中継）からの切り取り。画面の操作と同じ入口（VolumeCutController）を使う。
   useEffect(() => {
     const d = desktop();
@@ -567,6 +581,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         }
         return;
       }
+      if (cmd.kind === "set3dLabelColoring") {
+        d.viewerCmdResult?.(cmd.reqId, executeLabelColoringCommand(labelColoringDeps(), cmd));
+        return;
+      }
       if (cmd.kind === "set3dSmoothing") {
         void executeSmoothingCommand({ view: viewRef.current }, cmd)
           .catch(() => ({ ok: false, error: "viewer-failed" }))
@@ -599,6 +617,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       }
       const image = viewRef.current?.getSceneParts().imageData;
       const deps = {
+        labelColoring: () => labelColoringSnapshot(labelColoringDeps()),
         controller: volumeCutRef.current,
         geom: image ? geomFromImageData(image) : null,
         mode: modeRef.current,
@@ -1247,6 +1266,21 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     return subscribePluginSurfaces(() => void applyPluginSurfaces(uid, applied));
   }, [phase]);
 
+  // プラグインが渡した線の束。初めて足した線が求める表示（3 断面／物体だけ）へ 1 度だけ切り替える。
+  // 既定の VR のままだと線がボリュームの中に隠れて、最初の画面に何も見えない。置き換えでは利用者の選んだ表示を変えない。
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const uid = seriesRef.current?.seriesUid;
+    if (!uid) return; // 連結ボリュームは対象外
+    const applied = new Map<string, number>();
+    const run = () => {
+      const r = applyPluginLines(uid, applied);
+      if (r.firstView) onModeRef.current(r.firstView === "ortho" ? "ORTHO" : "SURFACE");
+    };
+    run();
+    return subscribePluginLines(run);
+  }, [phase]);
+
   // 適用のあとに視点が動いたら（向きスナップ・Reset View・マウス操作）札に「離れた」印を付ける。
   useEffect(() => {
     if (phase !== "ready") return;
@@ -1345,6 +1379,20 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   useEffect(() => {
     if (ax !== undefined && ay !== undefined && az !== undefined) setOrthoPos({ x: ax, y: ay, z: az });
   }, [ax, ay, az]);
+
+  // プラグインの線の束: MIP・MinIP は投影像の上に重ね、スラブは厚みの範囲の線だけを重ねる（VR・Ortho・Surface は深度つきのまま）。
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const view = viewRef.current;
+    if (!view) return;
+    const sync = () => {
+      if (mode === "MIP" || mode === "MINIP") setLinesProjection({ kind: "overlay" });
+      else if (mode === "SLAB") setLinesProjection({ kind: "slab", thicknessMm: view.getSlab().thicknessMm });
+      else setLinesProjection({ kind: "depth" });
+    };
+    sync();
+    return view.onStateChanged(sync);
+  }, [phase, mode]);
 
   // Ortho（3直交スライス）表示中は、embedded な ROI/メッシュをクリップ箱ではなく
   // 現在のスライス位置でカットするため、モード/スライス位置/幾何の変化を scene3d へ通知する。
@@ -1924,6 +1972,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                     key={m}
                     style={mode === m ? modeBtnActive : modeBtn}
                     onClick={() => onMode(m)}
+                    aria-pressed={mode === m}
                     data-testid={`viewer3d-mode-${m.toLowerCase()}`}
                   >
                     {t(`viewer3d.mode.${m.toLowerCase()}`)}
@@ -2155,6 +2204,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                   {pathTraceOn ? t("cine2.stop") : t("cine2.start")}
                 </button>
               )}
+              {!narrow && mode === "VR" && <LabelColoringSection cinematicOn={pathTraceOn} />}
             </div>
 
             <div style={panelSection}>

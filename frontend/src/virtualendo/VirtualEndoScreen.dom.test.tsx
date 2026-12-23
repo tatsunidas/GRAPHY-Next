@@ -414,10 +414,126 @@ describe("VirtualEndoScreen", () => {
       expect(Math.round(pts("axial")[0].x)).toBe(200);
       act(() => q("ve-path-del-0")!.click());
       expect(count()).toBe(2);
+      // ✕ のあとは選択なし → 「すべての点を消す」。確かめてから消える。
+      expect(q("ve-path-clear")!.dataset.intent).toBe("all");
       act(() => q("ve-path-clear")!.click());
+      expect(count()).toBe(2);
+      act(() => q("ve-path-clear-ok")!.click());
       expect(count()).toBe(0);
       act(() => q("ve-path-undo")!.click());
       expect(count()).toBe(2);
+    });
+
+    describe("一覧の下の削除: 選択で消すものが変わる", () => {
+      const rowPos = () => [...mount.querySelectorAll<HTMLElement>('[data-testid^="ve-path-row-"]')].map((r) => r.dataset.pos!);
+      const rowClick = (i: number, mod: MouseEventInit = {}) => act(() => void q(`ve-path-row-${i}`)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...mod })));
+      const pathCount = () => Number(q("ve-paths-count")!.dataset.n);
+      const put3 = async () => {
+        await sizeCells();
+        dbl("axial", 100, 100);
+        dbl("axial", 300, 200);
+        dbl("axial", 200, 300);
+        await flush();
+        return rowPos();
+      };
+
+      it("既定のまま（最後に置いた点が選択中）: その 1 点だけ消える", async () => {
+        const before = await put3();
+        expect(before).toHaveLength(3);
+        expect(q("ve-path-clear")!.dataset.intent).toBe("some");
+        expect(q("ve-path-clear")!.textContent).toContain("選択した点を削除（1）");
+        act(() => q("ve-path-clear")!.click());
+        expect(rowPos()).toEqual(before.slice(0, 2));
+        expect(q("ve-path-clear-confirm")).toBeNull();
+        expect(q("ve-paths-confirm")).toBeNull();
+      });
+
+      it("Ctrl で選んだ 2 点だけ消え、Undo 1 回で戻る。Shift は範囲", async () => {
+        const before = await put3();
+        rowClick(0);
+        rowClick(2, { ctrlKey: true });
+        expect([0, 1, 2].map((i) => q(`ve-path-row-${i}`)!.getAttribute("aria-selected"))).toEqual(["true", "false", "true"]);
+        expect(q("ve-path-clear")!.textContent).toContain("（2）");
+        act(() => q("ve-path-clear")!.click());
+        expect(rowPos()).toEqual([before[1]]);
+        act(() => q("ve-path-undo")!.click());
+        expect(rowPos()).toEqual(before);
+        rowClick(1);
+        rowClick(2, { shiftKey: true });
+        expect([0, 1, 2].map((i) => q(`ve-path-row-${i}`)!.getAttribute("aria-selected"))).toEqual(["false", "true", "true"]);
+        act(() => q("ve-path-clear")!.click());
+        expect(rowPos()).toEqual([before[0]]);
+      });
+
+      it("全部選ぶと経路ごと: 確かめて、取り消しは変えず、削除で経路の行が消える", async () => {
+        const before = await put3();
+        act(() => q("ve-paths-add")!.click());
+        expect(pathCount()).toBe(2);
+        act(() => q("ve-paths-row-0")!.click());
+        act(() => q("ve-path-select-all")!.click());
+        expect(q("ve-path-clear")!.dataset.intent).toBe("path");
+        expect(q("ve-path-clear")!.textContent).toContain("経路を削除");
+        act(() => q("ve-path-clear")!.click());
+        expect(q("ve-paths-confirm")!.textContent).toContain("経路 1");
+        expect(q("ve-paths-confirm")!.textContent).toContain("3 点");
+        expect(document.activeElement).toBe(q("ve-paths-confirm-cancel"));
+        expect(pathCount()).toBe(2);
+        act(() => q("ve-paths-confirm-cancel")!.click());
+        expect(q("ve-paths-confirm")).toBeNull();
+        expect(pathCount()).toBe(2);
+        expect(rowPos()).toEqual(before);
+        act(() => q("ve-path-clear")!.click());
+        act(() => q("ve-paths-confirm-ok")!.click());
+        expect(pathCount()).toBe(1);
+        expect(count()).toBe(0);
+      });
+
+      it("選択なしは全部の点: 確かめて、取り消しは変えず、OK で点だけ消えて経路は残り、Undo で戻る", async () => {
+        const before = await put3();
+        act(() => q("ve-paths-add")!.click());
+        act(() => q("ve-paths-row-0")!.click());
+        rowClick(2, { ctrlKey: true }); // 選択中の 1 点を外す → 選択なし
+        expect(q("ve-path-clear")!.dataset.intent).toBe("all");
+        expect(q("ve-path-clear")!.textContent).toContain("すべての点を消す");
+        act(() => q("ve-path-clear")!.click());
+        expect(q("ve-path-clear-confirm")!.textContent).toContain("3 点");
+        expect(document.activeElement).toBe(q("ve-path-clear-cancel"));
+        expect(rowPos()).toEqual(before);
+        act(() => q("ve-path-clear-cancel")!.click());
+        expect(q("ve-path-clear-confirm")).toBeNull();
+        expect(rowPos()).toEqual(before);
+        act(() => q("ve-path-clear")!.click());
+        act(() => q("ve-path-clear-ok")!.click());
+        expect(count()).toBe(0);
+        expect(pathCount()).toBe(2);
+        act(() => q("ve-path-undo")!.click());
+        expect(rowPos()).toEqual(before);
+      });
+
+      it("確かめている間に別の経路を選ぶと、確認は取り下げる", async () => {
+        await put3();
+        act(() => q("ve-paths-add")!.click());
+        act(() => q("ve-paths-row-0")!.click());
+        act(() => q("ve-path-select-all")!.click());
+        act(() => q("ve-path-clear")!.click());
+        expect(q("ve-paths-confirm")).not.toBeNull();
+        act(() => q("ve-paths-row-1")!.click());
+        expect(q("ve-paths-confirm")).toBeNull();
+        expect(pathCount()).toBe(2);
+      });
+
+      it("Delete キーは、全部選んでいても点だけ消す（経路の行は残る）", async () => {
+        await put3();
+        act(() => q("ve-paths-add")!.click());
+        act(() => q("ve-paths-row-0")!.click());
+        act(() => q("ve-path-select-all")!.click());
+        act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true })));
+        expect(count()).toBe(0);
+        expect(pathCount()).toBe(2);
+        expect(q("ve-paths-confirm")).toBeNull();
+        act(() => q("ve-path-undo")!.click());
+        expect(count()).toBe(3);
+      });
     });
 
     it("キー: Delete で選択中の点を消し、Ctrl+Z で戻る", async () => {

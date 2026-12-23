@@ -145,6 +145,9 @@ export class DesktopDriver implements Driver {
       GRAPHY_BACKEND_PORT: String(this.ports.http),
       GRAPHY_DEV_SERVER_URL: `http://localhost:${this.ports.vite}`,
       GRAPHY_MAIN_SECRET: mainSecret,
+      // 開発版が開く DevTools の窓は、読み込み中に応答しないことがあり、Playwright の electron.launch が
+      // 全ての窓の初期化を待つため起動全体が 180 秒で時間切れになる（2026-12-21 の再現: 8 回中 2 回、止まったのは全て DevTools の窓）。検査には要らない。
+      GRAPHY_DEVTOOLS: "0",
     };
     // 開発者の共通データ置き場（GRAPHY_DEV_DATA_DIR）を引き継がない。自動検証は DESKTOP_RUN_DATA_DIR で隔離して動かす。
     delete launchEnv.GRAPHY_DEV_DATA_DIR;

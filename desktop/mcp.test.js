@@ -229,6 +229,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
     for (const k of t.inputSchema.required) a[k] = args[k];
     if (t.name === "apply_3d_shading_preset" || t.name === "apply_3d_preset") a.id = "abcd1234"; // id か name のどちらか 1 つが要る
     if (t.name === "set_3d_render_mode") a.mode = "surface"; // mode の enum がツールごとに違う（cut_3d_volume は inside/outside）
+    if (t.name === "set_3d_label_coloring") a.enabled = true; // enabled か outside のどちらか 1 つが要る
     if (t.name === "set_endoscopy_view") a.arcMm = 1; // 位置か向きのどちらかが要る
     if (t.name === "create_contour_roi") a.shape = "polygon"; // shape の enum がツールごとに違う
     if (t.name === "echo_dicom_destination") a.destination = `ae_${"0".repeat(16)}`;
@@ -261,7 +262,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系の読み取り— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "exportImage", "get3dState", "getEndoState", "getMeasurements", "getPaintedRois", "getPhaseMatrix", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "save3dCutSeg", "saveSc", "set3dPhase", "set3dRenderMode", "set3dSmoothing", "setEndoView", "simplify3dSurface", "undo", "undo3d"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "exportImage", "get3dState", "getEndoState", "getMeasurements", "getPaintedRois", "getPhaseMatrix", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "save3dCutSeg", "saveSc", "set3dLabelColoring", "set3dPhase", "set3dRenderMode", "set3dSmoothing", "setEndoView", "simplify3dSurface", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
   assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_endoscopy_state", "get_measurements", "get_phase_matrix", "get_viewer_state", "list_3d_presets", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
@@ -320,7 +321,7 @@ test("tools: 表示操作の引数の範囲・ツール名は registry.ts（2D �
 test("tools: 制御ツールは allowViewerControl がオンのときだけ一覧に出て、オフなら control-disabled。解析の許可とは独立", () => {
   const P = createProjector({ includePhi: false });
   const control = T.TOOLS.filter((t) => t.effect === "control");
-  assert.equal(control.length, 27); // 表示操作 14（時相移動・時相×スライスの一覧を含む） + undo + 3D の切り取り 3 + 3D の陰影プリセット 1 + 3D の VR プリセット 1 + 3D の平滑化 1 + 3D のしきい値サーフェス 2 + 3D のレンダリングモード 1 + 3D の時相 1 + 3D の面の品質 1 + 内視鏡の位置と向き 1
+  assert.equal(control.length, 28); // 表示操作 14（時相移動・時相×スライスの一覧を含む） + undo + 3D の切り取り 3 + 3D の陰影プリセット 1 + 3D の VR プリセット 1 + 3D の平滑化 1 + 3D のしきい値サーフェス 2 + 3D のレンダリングモード 1 + 3D の時相 1 + 3D の面の品質 1 + 内視鏡の位置と向き 1
   const none = T.listTools({ allowAnalysis: true, includePhi: false, allowViewerControl: false }).map((t) => t.name);
   const on = T.listTools({ allowAnalysis: false, includePhi: false, allowViewerControl: true }).map((t) => t.name);
   for (const t of control) {
@@ -765,6 +766,18 @@ test("3D のレンダリングモード: 受けるモードは 4 つだけ・許
   for (const bad of [{}, { mode: "ortho" }, { mode: "slab" }, { mode: "SURFACE" }, { mode: 1 }, { mode: "surface", extra: 1 }]) assert.ok(req(bad).error, JSON.stringify(bad));
   assert.equal(req({ mode: "surface" }, { includePhi: false }).error, "control-disabled");
   assert.equal(T.TOOLS.find((x) => x.name === "set_3d_render_mode").effect, "control");
+});
+
+test("3D の ROI の色: enabled・outside のどちらか 1 つ以上・型と値の検査・許可の区分", () => {
+  const off = createProjector({ includePhi: false });
+  const on = { includePhi: false, allowViewerControl: true };
+  const req = (a, prefs = on) => T.buildRequest("set_3d_label_coloring", a, { projector: off, prefs });
+  assert.deepEqual(req({ enabled: true }), { viewer: { kind: "set3dLabelColoring", params: { enabled: true } } });
+  assert.deepEqual(req({ outside: "hide" }), { viewer: { kind: "set3dLabelColoring", params: { outside: "hide" } } });
+  assert.deepEqual(req({ enabled: false, outside: "keep" }), { viewer: { kind: "set3dLabelColoring", params: { enabled: false, outside: "keep" } } });
+  for (const bad of [{}, { enabled: "true" }, { enabled: 1 }, { outside: "HIDE" }, { outside: "none" }, { outside: 1 }, { enabled: true, extra: 1 }]) assert.ok(req(bad).error, JSON.stringify(bad));
+  assert.equal(req({ enabled: true }, { includePhi: false }).error, "control-disabled");
+  assert.equal(T.TOOLS.find((x) => x.name === "set_3d_label_coloring").effect, "control");
 });
 
 test("3D の時相: index は整数だけ・許可の区分・範囲外は 3D 側で端に丸める（ここでは通す）", () => {
