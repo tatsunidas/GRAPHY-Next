@@ -192,6 +192,13 @@ export function nativePixelSpacing(modality: string | null | undefined, row: num
   return [row, col];
 }
 
+/**
+ * 表示の窓（`getViewState`・voiRange の空間）を、書き出す画素（`readModalitySlice`）の単位へ合わせる。
+ * SUV 校正したシリーズは画素が SUV になるので、窓にも同じ係数を掛ける（掛けないと真っ黒になる）。
+ */
+export const windowInPixelUnit = (w: { center: number; width: number }, suvScale: number | undefined): { center: number; width: number } =>
+  suvScale ? { center: w.center * suvScale, width: w.width * suvScale } : w;
+
 /** 原寸の元になる画素。グレーは校正済みの値（`readModalitySlice`）、カラーは RGB のまま。 */
 export type PixelSource =
   | {

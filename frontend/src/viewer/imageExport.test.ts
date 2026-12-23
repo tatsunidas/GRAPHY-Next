@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  DEFAULT_SELECTION, JPEG_QUALITY_DEFAULT, bakePixels, buildExportBytes, exportExtension, exportFileName, exportMime, isSyntheticImageId, isUsableWindow, nativePixelSpacing, resolveSelection, scaleNearest,
+  DEFAULT_SELECTION, JPEG_QUALITY_DEFAULT, bakePixels, buildExportBytes, exportExtension, exportFileName, exportMime, isSyntheticImageId, isUsableWindow, nativePixelSpacing, resolveSelection, scaleNearest, windowInPixelUnit,
   type ExportCaps, type PixelSource, type RasterCodec,
 } from "./imageExport";
 import { readTiff } from "./tiffTestReader";
@@ -217,5 +217,14 @@ describe("buildExportBytes", () => {
   it("数値のままにカラーは使えない", async () => {
     const rgb: PixelSource = { kind: "rgb", rgb: new Uint8Array(3), width: 1, height: 1, pixelSpacing: null };
     await expect(buildExportBytes({ selection: sel({ content: "values", format: "tiff" }), screenUrl: null, screenPixelSpacing: null, source: rgb }, codec)).rejects.toThrow();
+  });
+});
+
+describe("windowInPixelUnit（SUV 校正の窓）", () => {
+  it("係数があれば center と width の両方に掛ける", () => {
+    expect(windowInPixelUnit({ center: 2000, width: 4000 }, 0.001)).toEqual({ center: 2, width: 4 });
+  });
+  it("校正が無ければそのまま", () => {
+    expect(windowInPixelUnit({ center: 40, width: 400 }, undefined)).toEqual({ center: 40, width: 400 });
   });
 });

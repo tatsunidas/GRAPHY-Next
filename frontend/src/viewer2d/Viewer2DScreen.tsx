@@ -111,7 +111,7 @@ import { askCopyWithRoi, CopyImageAskHost } from "./CopyImageAsk";
 import { SaveScDialog } from "./SaveScDialog";
 import { ImageExportDialog, type ExportSaveResult, type ImageExportMeta, type SeriesSaveResult } from "./ImageExportDialog";
 import { createFolderSink, createZipSink, runDicomSeriesExport, runSeriesExport, seriesFolderName, uniqueSopIds, type SeriesCaps } from "../viewer/imageExportSeries";
-import { DEFAULT_SELECTION, exportExtension, exportMime, isSyntheticImageId, isUsableWindow, nativePixelSpacing, type DicomBlock, type DicomDisplay, type DicomTagsBlock, type ExportBlock, type ExportFormat, type ExportSelection, type PixelSource } from "../viewer/imageExport";
+import { DEFAULT_SELECTION, exportExtension, exportMime, isSyntheticImageId, isUsableWindow, nativePixelSpacing, windowInPixelUnit, type DicomBlock, type DicomDisplay, type DicomTagsBlock, type ExportBlock, type ExportFormat, type ExportSelection, type PixelSource } from "../viewer/imageExport";
 import { readModalitySlice } from "../viewer/pixelCalibration";
 import { downloadBytes } from "../viewer/xaFrameExport";
 import { captureTileSnapshot, type TileSnapshot } from "../viewer/screenCaptureCompose";
@@ -2020,7 +2020,7 @@ function TileGrid({
       width: slice.width,
       height: slice.height,
       unit: slice.unit,
-      window: vs && vs.windowWidth > 0 ? { center: vs.windowCenter, width: vs.windowWidth } : null,
+      window: vs && vs.windowWidth > 0 ? windowInPixelUnit({ center: vs.windowCenter, width: vs.windowWidth }, suvForImageId(imageId)?.scale) : null,
       invert: vs?.invert ?? false,
       lut: lut ?? null,
       pixelSpacing,
@@ -2059,6 +2059,8 @@ function TileGrid({
     }
     if (!ser || (sel.content !== "pixels" && sel.content !== "values")) return { ok: false, error: "series" };
     const lut = vs?.colormap ? queryViewerCommand(ie.tileId, (c) => c.getLutData()) : null;
+    // SUV の係数はシリーズ単位なので、先頭の画像で決める。
+    const win = vs && vs.windowWidth > 0 ? windowInPixelUnit({ center: vs.windowCenter, width: vs.windowWidth }, suvForImageId(ser.ids[0])?.scale) : null;
     let sink;
     let location: string | undefined;
     if (d?.exportFolderBegin) {
@@ -2078,7 +2080,7 @@ function TileGrid({
           return sop ? ser.instanceBySop.get(sop) ?? null : null;
         }),
         content: sel.content, format: sel.format, quality: sel.quality, scale: sel.scale,
-        window: vs && vs.windowWidth > 0 ? { windowCenter: vs.windowCenter, windowWidth: vs.windowWidth, invert: vs.invert ?? false } : null,
+        window: win ? { windowCenter: win.center, windowWidth: win.width, invert: vs?.invert ?? false } : null,
         lut: lut ?? null,
         meta,
         readSlice: async (id) => {
