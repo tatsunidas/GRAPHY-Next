@@ -1,15 +1,14 @@
 # HANDOFF
 
-更新: 2026-12-23 09:47 / マシン: meerkat
+更新: 2026-12-23 10:00 / マシン: meerkat
 
 ## 0. 次にやること
 1. 開発の次の一手を利用者が選ぶ。候補と状況は非公開の開発計画リポジトリ（graphy-next-roadmap）の `HANDOFF.md` 冒頭を参照。
-2. ブランチ `fix/viewer3d-ja-cinematic-wording` の扱いを決める（下の 1.）。
-3. FFR 検証（DESKTOP-6J714UB の 2026-10-28 の引き継ぎ。下の 3.）。
+2. FFR 検証（DESKTOP-6J714UB の 2026-10-28 の引き継ぎ。下の 3.）。
 
 ## 1. 現在の状態
 - 公開済みの最新は v0.10.0（2026-12-22 公開）。
-- 主作業コピー `~/graphy-workspace/GRAPHY-Next`（meerkat）はブランチ `fix/viewer3d-ja-cinematic-wording`。**未 push・PR なし**。中身は 3D ビューアの日本語文言「パストレース」→「シネマティックモード」の置換（`frontend/src/i18n/ja.ts`・`docs/viewer3d.md`）で、origin/main には未反映（main の `ja.ts` に「パストレース」を含む行が 2、このブランチは 1）。
+- 主作業コピー `~/graphy-workspace/GRAPHY-Next`（meerkat）は `main`。3D ビューアの日本語文言「パストレース」→「シネマティックモード」の残り（`ja.ts`・`docs/viewer3d.md`）は、この引き継ぎと同じ PR で main に入れた。
 - 同じ作業コピーの未追跡ファイル（`automator/src/spike/` の `craftHeadNeck.ts`・`holdLung*.ts`・`zzHistDbg.ts`・`__pycache__/`）は、この引き継ぎを書いたセッションの作ったものではない。コミット・削除しない。
 - 開いたままの PR: #380・#382（4D の時間軸と時系列の host API）、#391〜#406（3D ROI の台帳。積み重ね）、#972（下書き。Linux の印刷で固まる件）。
 
