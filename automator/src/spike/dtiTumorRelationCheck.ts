@@ -36,7 +36,11 @@ const SPHERE = process.env.DTI_SPHERE;
 const PY = process.env.DTI_PY ?? path.join(os.homedir(), "dti-data", "tractfile-venv", "bin", "python");
 const REF_SCRIPT = path.join(AUTOMATOR_ROOT, "scripts", "tumor-reference.py");
 // ixi: 正解の無い実データ（IXI の DTI と T1）。位置合わせの結果の数値を記録し、3D 窓を撮って画像で確かめる。
+// ucsf: 実症例（UCSF-PDGM。ucsf-pdgm-to-dicom.py が作る DICOM）。ixi と同じく正解は無い。腫瘍のラベル（DTI_SEG_LABEL、既定 4）の NIfTI（DTI_SEG_NII）から参照を作る。
 const MODE = process.env.DTI_MODE ?? "normal";
+const NOGT = MODE === "ixi" || MODE === "ucsf";
+const SEG_NII = process.env.DTI_SEG_NII;
+const SEG_LABEL = process.env.DTI_SEG_LABEL ?? "4";
 const P0 = Number(process.env.DTI_PORT_BASE ?? 28745);
 
 const failures: string[] = [];
@@ -49,7 +53,7 @@ function check(cond: boolean, label: string, detail?: unknown): void {
 const note = (t: string) => { measured.push(t); console.log(`  [計測] ${t}`); };
 
 async function main(): Promise<number> {
-  if (!SRC || !T1_DIR || (MODE !== "ixi" && (!TRUTH || !fs.existsSync(TRUTH))) || !fs.existsSync(T1_DIR) || !fs.existsSync(SRC) || !fs.existsSync(UI_JS) || !fs.existsSync(path.join(PLUGIN_DIR, "plugin.json"))) {
+  if (!SRC || !T1_DIR || (!NOGT && (!TRUTH || !fs.existsSync(TRUTH))) || (MODE === "ucsf" && (!SEG_NII || !fs.existsSync(SEG_NII))) || !fs.existsSync(T1_DIR) || !fs.existsSync(SRC) || !fs.existsSync(UI_JS) || !fs.existsSync(path.join(PLUGIN_DIR, "plugin.json"))) {
     console.log("【未達】DTI_SRC（DICOM のフォルダ）とプラグインの ui.js・plugin.json が要ります。合格ではありません。");
     return 2;
   }
@@ -122,6 +126,7 @@ async function main(): Promise<number> {
     await viewer.waitForFunction(() => !!document.querySelector('.graphy-plugin-window [data-testid="msg-ok"], .graphy-plugin-window [data-testid="msg-err"]'), undefined, { timeout: 300_000 });
     check((await t("msg-err").count()) === 0, "🔴 計算が通る");
     await viewer.waitForTimeout(2000);
+    if (process.env.DTI_FA_MIN) { await t("track-fa").fill(process.env.DTI_FA_MIN); note(`FA の下限を ${process.env.DTI_FA_MIN} にした（検査の条件。細かい画素の実データは既定の下限だと点の上限に当たるため）`); }
     const trackText = await (async () => {
       await t("track").scrollIntoViewIfNeeded();
       await t("track").click();
@@ -138,7 +143,9 @@ async function main(): Promise<number> {
     await tsel.focus();
     const topts = await tsel.locator("option").evaluateAll((os) => os.map((o) => ({ v: (o as HTMLOptionElement).value, t: o.textContent ?? "" })));
     note(`腫瘍の候補: ${JSON.stringify(topts.map((o) => o.t))}`);
-    check(topts.length === 2 && /Tumor/.test(topts[1].t), "🔴 ROI マネージャで読み込んだ SEG のセグメントが、腫瘍の候補に出る", topts);
+    const tIdx = MODE === "ucsf" ? topts.findIndex((o) => o.t.includes(`Label ${SEG_LABEL} `)) : 1;
+    if (MODE === "ucsf") check(topts.length === 4 && tIdx > 0, "🔴 ROI マネージャで読み込んだ SEG の 3 セグメントが、腫瘍の候補に出る（なし＋3）", topts);
+    else check(topts.length === 2 && /Tumor/.test(topts[1].t), "🔴 ROI マネージャで読み込んだ SEG のセグメントが、腫瘍の候補に出る", topts);
 
     // 独立の参照のために、絞り込みで残っている線（既定では全部）を tck で保存する。
     const tckPath = path.join(OUT_DIR, "chosen.tck");
@@ -158,7 +165,7 @@ async function main(): Promise<number> {
     // ixi: 正解の変換は無い。恒等（ヘッダーの座標どうし。プラグインの位置合わせは平行移動 2.5 mm・回転 0.5° ほど）で参照を作り、本数は計測として記録する。
     let truthPath = TRUTH!;
     if (MODE === "ixi") { truthPath = path.join(OUT_DIR, "identity.json"); fs.writeFileSync(truthPath, JSON.stringify({ matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] })); }
-    const refRun = spawnSync(PY, ["-I", REF_SCRIPT, "lines", tckPath, truthPath, SPHERE!, String(MARGIN)], { encoding: "utf8" });
+    const refRun = MODE === "ucsf" ? spawnSync(PY, ["-I", REF_SCRIPT, "mask", tckPath, SEG_NII!, SEG_LABEL, String(MARGIN)], { encoding: "utf8" }) : spawnSync(PY, ["-I", REF_SCRIPT, "lines", tckPath, truthPath, SPHERE!, String(MARGIN)], { encoding: "utf8" });
     check(refRun.status === 0, "（前提）参照の計算が通る", refRun.stderr);
     type RefSet = { throughLo: number; throughHi: number; withinLo: number; withinHi: number; nearest: number };
     const ref = JSON.parse(refRun.stdout) as { lines: number; volumeMl: number; registered: RefSet; unregistered: RefSet };
@@ -177,7 +184,7 @@ async function main(): Promise<number> {
     };
 
     // 1. 腫瘍を選んで表示（距離・色・絞り込みは既定のまま）
-    await tsel.selectOption(topts[1].v);
+    await tsel.selectOption(topts[tIdx].v);
     check((await t("tumor-margin").inputValue()) === "5", "（既定）近いとみなす距離は 5 mm");
     await t("tract-show-host").scrollIntoViewIfNeeded();
     const prev1 = [(await t("tumor-result").textContent()) ?? "", await hostStatus()];
@@ -191,11 +198,11 @@ async function main(): Promise<number> {
     check(!!r1 && /表示しました/.test(st1), "🔴 腫瘍との関係の結果が画面に出て、3D ビューアに表示できた", [res1Txt, st1]);
     if (r1) {
       check(r1.evaluated === ref.lines, "評価した線の本数が、保存した tck の本数と一致する", [r1.evaluated, ref.lines]);
-      check(Math.abs(r1.volumeMl - ref.volumeMl) < 0.01, `腫瘍の体積が sphere.json の値（${ref.volumeMl.toFixed(2)} mL）と一致する`, r1.volumeMl);
+      check(Math.abs(r1.volumeMl - ref.volumeMl) < 0.01, `腫瘍の体積が正解（${MODE === "ucsf" ? "NIfTI のラベルの画素数" : "sphere.json"}）の値（${ref.volumeMl.toFixed(2)} mL）と一致する`, r1.volumeMl);
       check(r1.through + r1.near + r1.far === r1.evaluated, "通る・近い・遠いの合計が評価した線と一致する", r1);
-      if (MODE === "ixi") {
-        note(`IXI（正解なし）: 通る ${r1.through} 本、${MARGIN} mm 以内 ${r1.through + r1.near} 本、最短 ${r1.nearest.toFixed(1)} mm。恒等で作った参照は 通る ${ref.registered.throughLo}〜${ref.registered.throughHi}、${MARGIN} mm 以内 ${ref.registered.withinLo}〜${ref.registered.withinHi}、最短 ${ref.registered.nearest.toFixed(1)} mm（位置合わせの 2.5 mm ほどのずれの分は一致しない）`);
-        check(r1.through > 0, "（IXI）腫瘍を通る線がある", r1.through);
+      if (NOGT) {
+        note(`${MODE === "ucsf" ? "UCSF-PDGM（ヘッダー座標どうしの参照は計測のみ）" : "IXI"}（正解なし）: 通る ${r1.through} 本、${MARGIN} mm 以内 ${r1.through + r1.near} 本、最短 ${r1.nearest.toFixed(1)} mm。恒等で作った参照は 通る ${ref.registered.throughLo}〜${ref.registered.throughHi}、${MARGIN} mm 以内 ${ref.registered.withinLo}〜${ref.registered.withinHi}、最短 ${ref.registered.nearest.toFixed(1)} mm（位置合わせの 2.5 mm ほどのずれの分は一致しない）`);
+        check(r1.through > 0, "（実データ）腫瘍を通る線がある", r1.through);
       } else if (MODE === "far") {
         check(r1.through === 0 && ref.registered.throughHi === 0, "🔴 束から離れた球: 通る線は 0 本（参照も 0）", [r1.through, ref.registered.throughHi]);
       } else {
@@ -204,10 +211,11 @@ async function main(): Promise<number> {
         check(!(r1.through >= ref.unregistered.throughLo && r1.through <= ref.unregistered.throughHi), `🔴 負例: 位置合わせを外した参照の範囲 ${ref.unregistered.throughLo}〜${ref.unregistered.throughHi} には入らない（検査が位置合わせの誤りを検出できる）`, r1.through);
       }
       const within = r1.through + r1.near;
-      if (MODE !== "ixi") check(within >= ref.registered.withinLo && within <= ref.registered.withinHi, `🔴 ${MARGIN} mm 以内（通る＋近い）の本数 ${within} が、参照の範囲 ${ref.registered.withinLo}〜${ref.registered.withinHi} に入る`, within);
-      if (MODE !== "ixi") check(Math.abs(r1.nearest - ref.registered.nearest) <= 1.8, `最短距離 ${r1.nearest.toFixed(1)} mm が参照 ${ref.registered.nearest.toFixed(1)} mm の ±1.8 mm（格子の量子化）に入る`, [r1.nearest, ref.registered.nearest]);
+      if (!NOGT) check(within >= ref.registered.withinLo && within <= ref.registered.withinHi, `🔴 ${MARGIN} mm 以内（通る＋近い）の本数 ${within} が、参照の範囲 ${ref.registered.withinLo}〜${ref.registered.withinHi} に入る`, within);
+      if (!NOGT) check(Math.abs(r1.nearest - ref.registered.nearest) <= 1.8, `最短距離 ${r1.nearest.toFixed(1)} mm が参照 ${ref.registered.nearest.toFixed(1)} mm の ±1.8 mm（格子の量子化）に入る`, [r1.nearest, ref.registered.nearest]);
     }
     const regText = (await t("overlay-register-result").textContent()) ?? "";
+    note(`位置合わせの文: ${regText.replace(/\s+/g, " ").slice(0, 300)}`);
     check(/位置合わせ（剛体）の結果/.test(regText), "位置合わせ（剛体）が働いている（腫瘍の座標へ線を写した）", regText);
     if (v3d) {
       await v3d.setViewportSize({ width: 1500, height: 950 });
@@ -221,7 +229,7 @@ async function main(): Promise<number> {
         const box = `${Math.round(cv.x)},${Math.round(cv.y)},${Math.round(cv.x + cv.width)},${Math.round(cv.y + cv.height)}`;
         const colors1 = JSON.parse(spawnSync(PY, ["-I", REF_SCRIPT, "colors", path.join(OUT_DIR, "1-colored-lines.png"), box], { encoding: "utf8" }).stdout || "{}") as { through: number; near: number };
         note(`3D 窓の画素: 通る線の色（赤紫）${colors1.through}、近い線の色（黄）${colors1.near}`);
-        if (MODE === "ixi") note("IXI: 既定の Ortho では 3 断面が線の多くを隠し、線も短い（中央 26 mm）ので、色の画素数は判定に使わない。色と ROI の面の共存はスラブ・Surface の画像（2-with-roi-*.png、3-only-related.png）を目で見て判定した");
+        if (NOGT) note("実データ: 既定の Ortho では 3 断面が線の多くを隠し、線も短い（中央 26 mm）ので、色の画素数は判定に使わない。色と ROI の面の共存はスラブ・Surface の画像（2-with-roi-*.png、3-only-related.png）を目で見て判定した");
         else if (MODE === "far") check(colors1.through === 0, "負例: 腫瘍を通る線が無いとき、赤紫の画素は 0", colors1);
         else check(colors1.through > 30 && colors1.near > 30, "🔴 3D 窓に、通る線（赤紫）と近い線（黄）の色が出ている（各 30 画素超。細い線のため）", colors1);
       }
@@ -229,9 +237,17 @@ async function main(): Promise<number> {
       await v3d.getByText(/2D ビューアの ROI から 3D ROI を追/).first().click();
       await v3d.waitForTimeout(800);
       const addBtn = v3d.getByRole("button", { name: "追加", exact: true });
-      check((await addBtn.count()) === 1, "3D 窓の ROI 一覧に、読み込んだ SEG の腫瘍がある（［追加］が 1 つ）", await addBtn.count());
+      const wantBtns = MODE === "ucsf" ? 3 : 1; // ucsf は 3 セグメント（ラベル 1・2・4）が並ぶ
+      check((await addBtn.count()) === wantBtns, `3D 窓の ROI 一覧に、読み込んだ SEG の腫瘍がある（［追加］が ${wantBtns} 個）`, await addBtn.count());
       if ((await addBtn.count()) > 0) {
-        await addBtn.first().click();
+        // 関係の判定に使ったセグメントと同じ行の［追加］を押す（先頭を押すと別のセグメントを重ねてしまう）
+        let pick = 0;
+        if (MODE === "ucsf") {
+          const idx = await addBtn.evaluateAll((bs, lab) => bs.findIndex((b) => { let e: HTMLElement | null = b as HTMLElement; for (let i = 0; i < 4 && e; i++, e = e.parentElement) { const tx = e.textContent ?? ""; if (tx.includes("Label")) return tx.includes(`Label ${lab} `) && (tx.match(/Label \d/g) ?? []).length === 1; } return false; }), SEG_LABEL);
+          check(idx >= 0, `（前提）ラベル ${SEG_LABEL} の行の［追加］を特定できた`, idx);
+          pick = Math.max(idx, 0);
+        }
+        await addBtn.nth(pick).click();
         await v3d.waitForFunction(() => /済|imported|取り込み済/.test(document.body.innerText) || document.querySelectorAll('[data-testid^="scene3d-row-"]').length >= 2, undefined, { timeout: 60_000 }).catch(() => undefined);
         await v3d.waitForTimeout(3000);
         const rowsN = await v3d.locator('[data-testid^="scene3d-row-"]').count();
@@ -261,10 +277,14 @@ async function main(): Promise<number> {
       await viewer.waitForTimeout(2500);
       void prev2;
       const st2 = await hostStatus();
-      check(new RegExp(`線 ${r1.through + r1.near} 本`).test(st2), `🔴 絞り込みで、通る＋近い ${r1.through + r1.near} 本だけが表示される`, st2);
+      // 表示の上限を超えると間引く（文に「N 本のうち M 本に間引いています」と出る）。選んだ総数 N が通る＋近い、3D 窓の本数が表示した M と一致することを見る。
+      const thin = /(\d+) 本のうち (\d+) 本に間引/.exec(st2);
+      const shownTotal = thin ? Number(thin[1]) : Number(/線 (\d+) 本/.exec(st2)?.[1] ?? NaN);
+      const shownLines = thin ? Number(thin[2]) : shownTotal;
+      check(shownTotal === r1.through + r1.near, `🔴 絞り込みで、通る＋近い ${r1.through + r1.near} 本だけが対象になる${thin ? `（表示は上限のため ${shownLines} 本に間引き）` : ""}`, st2);
       if (v3d) {
         const scene2 = (await v3d.evaluate("window.__graphyDebug.getScene3dLines(10)")) as { lineCount: number }[];
-        check(scene2[0].lineCount === r1.through + r1.near, "3D 窓の線の本数も同じ", [scene2[0].lineCount, r1.through + r1.near]);
+        check(scene2[0].lineCount === shownLines, "3D 窓の線の本数が、表示した本数と同じ", [scene2[0].lineCount, shownLines]);
         await v3d.screenshot({ path: path.join(OUT_DIR, "3-only-related.png") });
       }
     }
@@ -277,7 +297,8 @@ async function main(): Promise<number> {
       const st3 = await hostStatus();
       check(/ありません/.test(st3) && /表示できません/.test(st3), "🔴 負例: 関係する線が 1 本も無いときは、理由つきで断る", st3);
     }
-    unreached.push("実際の脳腫瘍（SEG は球の合成。形の複雑な腫瘍・浮腫の扱いは未確認）");
+    if (MODE !== "ucsf") unreached.push("実際の脳腫瘍（SEG は球の合成。形の複雑な腫瘍・浮腫の扱いは未確認）");
+    else unreached.push("実症例の線の正しさ（真値なし。腫瘍周辺の走行が解剖として妥当かは専門家の目視が要る）");
     unreached.push("拡散画像（EPI）の歪みを直す非剛体の位置合わせ（対象外。境界付近の判定は数 mm の不確かさがある）");
   } finally {
     await driver.stop().catch(() => undefined);
