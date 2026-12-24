@@ -21,6 +21,8 @@ import { homeImageIdOf } from "./phaseRoi";
 import type { DimScope, RoiScope } from "./roiMaskStore";
 import { isContourTool } from "./roiContourTools";
 import { ARROW_ONLY_MARK, roiKindOf } from "./roiKind";
+import { mergeSolids, sanitizeSolid, solidRadius, sphereSolid, type Roi3dBox } from "./roi3dBox";
+import { mergeMeasures, sanitizeMeasure3d, type Measure3d } from "./roiMeasure3d";
 
 /** 保存フォーマットの版。互換性を壊す変更をしたら上げ、読み込み側で分岐する。 */
 export const ROI_SCHEMA_VERSION = 1;
@@ -93,9 +95,8 @@ export interface SavedRoi {
 }
 
 /**
- * 保存する 3D 球 ROI 1 件（`sphere3dStore`）。中心＋半径のパラメータだけで、ラスタ化結果は持たない。
- * 🔴 `sphere3dStore` の `id` はセッション連番で別ウィンドウ・別セッションと衝突するので、
- * 鍵は保存用の安定 ID `uid`（墓標の `roiUid` にもこれを入れる。UUID なので ROI の UID と衝突しない）。
+ * 保存する 3D 球 ROI 1 件。中心＋半径のパラメータだけで、ラスタ化結果は持たない。
+ * 鍵は安定 ID `uid`（メモリ上の solid の id。墓標の `roiUid` にもこれを入れる。UUID なので ROI の UID と衝突しない）。
  */
 export interface SavedSphere {
   uid: string;
@@ -113,6 +114,9 @@ export interface SavedSphere {
   visible: boolean;
   groupId?: string;
   groupName?: string;
+  /** 窓をまたぐ保存の競合で新しい方を採る鍵（無い版の保存にも読める）。 */
+  updatedAt?: string;
+  locked?: boolean;
 }
 
 /**
@@ -151,8 +155,18 @@ export interface RoiSaveFile {
   /**
    * 3D 球 ROI。🔴 **これを足すために `schema` を上げていない**（`analyses` と同じ理由）。
    * 古いアプリは無視して読む（ROI は無傷）。古いアプリが上書き保存すると球だけは失われる。
+   *
+   * <p>メモリ上の球は {@link ParsedRoiFile.solids} の 1 要素（等軸の楕円体）。参照スライスを持つ球だけを
+   * ここへ書く＝この項目しか知らない版（v0.6.0〜v0.10.0）でも球が見える（{@link splitSolids}）。
    */
   spheres?: SavedSphere[];
+  /**
+   * `spheres` で表せないパラメトリック 3D ROI（直方体・非等軸の楕円体・参照スライスの無いもの）。
+   * 削除は `deleted` の墓標に id を載せて伝える（id は uuid で再利用されない）。
+   */
+  solids?: Roi3dBox[];
+  /** 3D の 2 点定規（`roiMeasure3d.ts`）。`solids` と同じ作法（`schema` は上げない、削除は墓標）。 */
+  measures3d?: Measure3d[];
 }
 
 /** 読み込み結果。 */
@@ -161,8 +175,10 @@ export interface ParsedRoiFile {
   deleted: RoiTombstone[];
   /** 旧版の解析状態（中身は読まない。無ければ空配列）。 */
   analyses: unknown[];
-  /** 3D 球 ROI（無ければ空配列）。 */
-  spheres: SavedSphere[];
+  /** パラメトリック 3D ROI（`spheres` と `solids` の両方。無ければ空配列）。 */
+  solids: Roi3dBox[];
+  /** 3D の 2 点定規（無ければ空配列）。 */
+  measures3d: Measure3d[];
 }
 
 /**
@@ -317,21 +333,25 @@ export function buildSaveFile(
   deleted: RoiTombstone[] = [],
   writer?: string,
   analyses: unknown[] = [],
-  spheres: SavedSphere[] = [],
+  solids: Roi3dBox[] = [],
+  measures3d: Measure3d[] = [],
 ): RoiSaveFile {
   const trimmed = [...deleted]
     .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
     .slice(0, MAX_TOMBSTONES);
   const buried = new Set(trimmed.map((t) => t.roiUid));
-  const liveSpheres = spheres.filter((sp) => !buried.has(sp.uid));
+  const { spheres, rest } = splitSolids(solids.filter((x) => !buried.has(x.id)));
+  const rulers = measures3d.filter((x) => !buried.has(x.id));
   return {
     schema: ROI_SCHEMA_VERSION,
     writer,
     rois,
     deleted: trimmed,
     analyses,
-    // 球が無いときはキー自体を出さない（球を使わない患者の保存内容を変えない）。
-    ...(liveSpheres.length ? { spheres: liveSpheres } : {}),
+    // 無いものはキー自体を出さない（使わない患者の保存内容を変えない）。
+    ...(spheres.length ? { spheres } : {}),
+    ...(rest.length ? { solids: rest } : {}),
+    ...(rulers.length ? { measures3d: rulers } : {}),
   };
 }
 
@@ -340,7 +360,7 @@ export function buildSaveFile(
  * （1 件の破損で患者の全 ROI を失わないため）。読めなければ空配列。
  */
 export function parseSaveFile(json: string | null | undefined): ParsedRoiFile {
-  const empty: ParsedRoiFile = { rois: [], deleted: [], analyses: [], spheres: [] };
+  const empty: ParsedRoiFile = { rois: [], deleted: [], analyses: [], solids: [], measures3d: [] };
   if (!json) return empty;
   let root: unknown;
   try {
@@ -415,7 +435,89 @@ export function parseSaveFile(json: string | null | undefined): ParsedRoiFile {
       spheres.push(parsed);
     }
   }
-  return { rois: out, deleted, analyses, spheres };
+  // 直方体・非等軸など。壊れた要素は個別に落とし、墓標に載った id は復元しない（多重防御）。
+  const solids: Roi3dBox[] = [];
+  if (Array.isArray(file.solids)) {
+    for (const x of file.solids as unknown[]) {
+      const s = sanitizeSolid(x);
+      if (s && !buried.has(s.id)) solids.push(withoutWindowFields(s));
+    }
+  }
+  const measures3d: Measure3d[] = [];
+  if (Array.isArray(file.measures3d)) {
+    for (const x of file.measures3d as unknown[]) {
+      const m = sanitizeMeasure3d(x);
+      if (m && !buried.has(m.id)) measures3d.push(m);
+    }
+  }
+  // 球と solid は 1 つの一覧にする（同じ id が両方にあれば updatedAt の新しい方）。
+  return { rois: out, deleted, analyses, solids: mergeSolids(spheres.map(sphereToSolid), solids, buried), measures3d };
+}
+
+/** 窓の中だけで持つ項目を落とす（imageId はセッション固有、患者キーは保存先が持つ）。 */
+function withoutWindowFields(s: Roi3dBox): Roi3dBox {
+  const { refImageId: _ref, patientKey: _pk, seriesLabel: _label, ...rest } = s;
+  return rest;
+}
+
+/** 保存形の球 → solid（id は球の uid）。 */
+export function sphereToSolid(sp: SavedSphere): Roi3dBox {
+  const out: Roi3dBox = {
+    ...sphereSolid(sp.uid, sp.center, sp.radiusMm),
+    studyUid: sp.studyUid,
+    seriesUid: sp.seriesUid,
+    refSopInstanceUid: sp.refSopInstanceUid,
+    c: sp.c,
+    t: sp.t,
+    color: sp.color,
+    visible: sp.visible,
+  };
+  if (sp.label !== undefined) out.label = sp.label;
+  if (sp.groupId) {
+    out.groupId = sp.groupId;
+    if (sp.groupName !== undefined) out.groupName = sp.groupName;
+  }
+  if (sp.updatedAt !== undefined) out.updatedAt = sp.updatedAt;
+  if (sp.locked) out.locked = true;
+  return out;
+}
+
+/** solid → 保存形の球。球（3 軸が等しい楕円体）で、シリーズと参照スライスが分かるものだけ。違えば null。 */
+export function solidToSphere(s: Roi3dBox): SavedSphere | null {
+  const radiusMm = solidRadius(s);
+  if (radiusMm === null || !s.seriesUid || !s.refSopInstanceUid) return null;
+  const out: SavedSphere = {
+    uid: s.id,
+    studyUid: s.studyUid ?? "",
+    seriesUid: s.seriesUid,
+    refSopInstanceUid: s.refSopInstanceUid,
+    center: [s.center[0], s.center[1], s.center[2]],
+    radiusMm,
+    c: s.c ?? "all",
+    t: s.t ?? "all",
+    color: s.color ?? "#00e5ff",
+    visible: s.visible !== false,
+  };
+  if (s.label !== undefined) out.label = s.label;
+  if (s.groupId) {
+    out.groupId = s.groupId;
+    if (s.groupName !== undefined) out.groupName = s.groupName;
+  }
+  if (s.updatedAt !== undefined) out.updatedAt = s.updatedAt;
+  if (s.locked) out.locked = true;
+  return out;
+}
+
+/** 保存先の振り分け。1 つの id はどちらか片方にだけ書く。 */
+function splitSolids(solids: Roi3dBox[]): { spheres: SavedSphere[]; rest: Roi3dBox[] } {
+  const spheres: SavedSphere[] = [];
+  const rest: Roi3dBox[] = [];
+  for (const s of solids) {
+    const sphere = solidToSphere(s);
+    if (sphere) spheres.push(sphere);
+    else rest.push(withoutWindowFields(s));
+  }
+  return { spheres, rest };
 }
 
 /** 球 1 件の検証。必須項目が欠ける・数値が壊れているものは null（復元できないので落とす）。 */
@@ -440,6 +542,8 @@ function sanitizeSphere(raw: unknown): SavedSphere | null {
     visible: s.visible !== false,
   };
   if (typeof s.label === "string") out.label = s.label;
+  if (typeof s.updatedAt === "string") out.updatedAt = s.updatedAt;
+  if (s.locked === true) out.locked = true;
   if (typeof s.groupId === "string" && s.groupId) {
     out.groupId = s.groupId;
     if (typeof s.groupName === "string") out.groupName = s.groupName;
@@ -599,16 +703,12 @@ export function mergeSaveFiles(remote: ParsedRoiFile, local: ParsedRoiFile): Par
   // 旧版の解析状態は中身を読まないので突き合わせられない。いまの保存内容（remote）を正とし、
   // 空のときだけローカルが持ち越したものを使う。
   const analyses = remote.analyses.length ? remote.analyses : local.analyses;
-  // 球も `uid` で和集合（同じ uid はローカル）。墓標に載った球は落とす。
-  const sphereByUid = new Map<string, SavedSphere>();
-  for (const sp of remote.spheres) sphereByUid.set(sp.uid, sp);
-  for (const sp of local.spheres) sphereByUid.set(sp.uid, sp);
-  for (const uid of tombs.keys()) sphereByUid.delete(uid);
   return {
     rois: [...byUid.values()].sort((a, b) => cmp(a.roiUid, b.roiUid)),
     deleted: [...tombs.values()].sort((a, b) => cmp(a.roiUid, b.roiUid)),
     analyses,
-    spheres: [...sphereByUid.values()].sort((a, b) => cmp(a.uid, b.uid)),
+    solids: mergeSolids(remote.solids, local.solids, new Set(tombs.keys())),
+    measures3d: mergeMeasures(remote.measures3d, local.measures3d, new Set(tombs.keys())),
   };
 }
 

@@ -13,6 +13,7 @@ import { type SortMode } from "../viewer/seriesSort";
 import type { SlabProjection } from "../viewer/slabPresets";
 import { type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelDataOptions, type ViewerPdfDocumentRequest, type ViewerSrRequest, type ViewerSrResult, type ViewerTarget, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerTilePixelData, type ViewerTileSpatialCalibration, type ViewerTileXaState, type ViewerTileXaCine, type ViewerTileXaGeometry, type ViewerTileRoi, type ViewerTileSegment, type ViewerTileViewState, ViewerLabelVolume, ViewerLabelVolumeResult } from "../viewer/viewerCommands";
 import type { PluginSegmentMask } from "../viewer/segmentMask";
+import type { PluginRoi3d } from "../viewer/roiRead3d";
 import type { PluginAnalysisInput } from "../report/analysisResults";
 import type {
   PluginRegistrationRequest,
@@ -94,6 +95,8 @@ export interface ViewerActions {
   listSegments(tileId?: string): ViewerTileSegment[];
   /** 1 セグメントのマスク（H81）。見つからなければ null。 */
   loadSegmentMask(tileId: string | undefined, segmentationId: string, segmentIndex: number): Promise<PluginSegmentMask | null>;
+  getRois3d(): PluginRoi3d[];
+  subscribeRois3d(listener: () => void): () => void;
   /**
    * **シリーズ 1 本をボリュームとして読む**（H10）。校正済み値＋患者 LPS の幾何。
    * 開いていないシリーズも読める（`studyUid` 省略時は開いているタイルから解決）。

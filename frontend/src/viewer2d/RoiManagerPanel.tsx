@@ -12,7 +12,7 @@
  * 設計: `fw/roi-manager-design.md` / `fw/roi-mask-model.md` §10。
  */
 import { selectRois, toggleRoiSelection } from "../viewer/roiInteriorGrab";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { eventTarget, getRenderingEngine, Enums as csEnums } from "@cornerstonejs/core";
 import {
   annotation as csAnnotation,
@@ -49,10 +49,13 @@ import { MaskReplaceDialog } from "./MaskReplaceDialog";
 import type { MaskReplaceContext, ReplaceRoi } from "../viewer/maskReplaceSource";
 import type { MorphOperand } from "../viewer/roiMorphology";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
-import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow, phaseOfSeries, uniqueSeries } from "../viewer/roiRows";
-import { sphereFromCircleRoi, createSphere3DFromCircleRoi, bakeSphere3D, splitMaskToSlices, maskVolumeStats, maskSliceSummary, type MaskVolumeStats, type MaskSliceSummary } from "../viewer/roi3d";
+import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow, phaseOfSeries, uniqueSeries, isShown } from "../viewer/roiRows";
+import { sphereFromCircleRoi, createSphere3DFromCircleRoi, bakeSolid3D, splitMaskToSlices, maskVolumeStats, maskSliceSummary, type MaskVolumeStats, type MaskSliceSummary } from "../viewer/roi3d";
 import { revealNearestPainted, stepToPainted } from "../viewer/maskReveal";
-import { listSpheres3D, updateSphere3D, deleteSphere3D, subscribeSphere3D, type Sphere3D } from "../viewer/sphere3dStore";
+import { getRoi3d, listRoi3d, updateRoi3d, removeRoi3d, subscribeRoi3d, selectRoi3d, selectedRoi3dId, listMeasure3d, removeMeasure3d, subscribeMeasure3d, updateMeasure3d } from "../viewer/roiLedger";
+import { RoiItemHeader, SolidRoiInfo } from "../viewer/solidRoiRows";
+import { measureDistanceMm, type Measure3d } from "../viewer/roiMeasure3d";
+import { solidRadius, withSize, type Roi3dBox } from "../viewer/roi3dBox";
 import { annotationsToImageJDtos } from "../viewer/imagejExport";
 import { importImageJDtos } from "../viewer/imagejImport";
 import { exportImageJRoiSet, importImageJRoiSet } from "../api";
@@ -113,6 +116,14 @@ export interface PanelSeries {
   label: string;
   /** 時間連結の時相なら、その番号。 */
   phase?: { index: number; total: number };
+}
+
+const SOLID_COLOR = "#00e5ff";
+
+/** 台帳の最新値に変更を当てる（行が持つ値は描画時点のもの。他の窓が先に直した項目を巻き戻さない）。 */
+function updateSolid(id: string, patch: Partial<Roi3dBox>): void {
+  const current = getRoi3d(id);
+  if (current) updateRoi3d({ ...current, ...patch });
 }
 
 /** 一覧の見出しの鍵。患者 `p:<患者>`、シリーズ `s:<患者>|<シリーズ>`。 */
@@ -202,7 +213,9 @@ export function RoiManagerPanel({
   // SEG⬆ インポートの進捗率（0〜1）。null は非実行中（SEG⬆ ボタンの円形プログレス表示に使う）。
   const [segImportProgress, setSegImportProgress] = useState<number | null>(null);
   const [stats, setStats] = useState<Record<string, MaskVolumeStats>>({});
-  const [spheres, setSpheres] = useState<Sphere3D[]>([]);
+  const [spheres, setSpheres] = useState<Roi3dBox[]>([]);
+  const [rulers, setRulers] = useState<Measure3d[]>([]);
+  const selectedSolidId = useSyncExternalStore(subscribeRoi3d, selectedRoi3dId);
   // Split の 3D 連結性（6=面/18=面+辺/26=全て）。既定 26＝斜め接続もつなぎ過分割を抑える。
   const [splitConn, setSplitConn] = useState<SplitConnectivity>(26);
   const [morph, setMorph] = useState<{ operands: MorphOperand[]; locked: boolean; name: string; viewportIds: string[] } | null>(null);
@@ -284,7 +297,7 @@ export function RoiManagerPanel({
       },
       isSegmentVisible: getSegmentVisible,
     };
-    const allSpheres = listSpheres3D();
+    const allSpheres = listRoi3d();
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const anns = csAnnotation.state.getAllAnnotations() as any[];
@@ -300,6 +313,7 @@ export function RoiManagerPanel({
       setModel({ rois: [], measures: [] });
     }
     setSpheres(allSpheres);
+    setRulers(listMeasure3d().filter((m) => isShown(env, m.patientKey, m.seriesUid)));
   }, [activePatientKey, shown]);
 
   useEffect(() => {
@@ -317,9 +331,11 @@ export function RoiManagerPanel({
     ].filter(Boolean) as string[];
     for (const n of names) eventTarget.addEventListener(n, refresh);
     const unsub = subscribeRoiMaskStore(refresh);
-    const unsubSphere = subscribeSphere3D(refresh);
+    const unsubSphere = subscribeRoi3d(refresh);
+    const unsubRuler = subscribeMeasure3d(refresh);
     return () => {
       unsubSphere();
+      unsubRuler();
       for (const n of names) eventTarget.removeEventListener(n, refresh);
       unsub();
     };
@@ -501,7 +517,7 @@ export function RoiManagerPanel({
     if (busy) return;
     setBusy(true);
     try {
-      const res = await bakeSphere3D(id);
+      const res = await bakeSolid3D(id, activePatientKey);
       if (!res) window.alert(t("roiMgr.opFailed"));
     } finally {
       setBusy(false);
@@ -970,6 +986,15 @@ export function RoiManagerPanel({
     </div>
   );
 
+  // 3D の定規（3D 窓で測った 2 点間の距離。台帳に載り、窓をまたいで共有される）。距離は端点から導く。
+  const renderRulerRow = (m: Measure3d) => (
+    <div key={m.id} style={row} data-testid="ruler-row" data-roi-key={m.id}>
+      <RoiItemHeader item={m} onChange={updateMeasure3d} defaultName="Ruler 3D" icon="📏" iconTitle={t("roiMgr.ruler3d")} defaultColor="#ffd24a" nameStyle={nameInRow} />
+      <span style={{ color: "#33404d", fontSize: 12 }} data-testid="ruler-distance">{measureDistanceMm(m).toFixed(1)} mm</span>
+      <button onClick={() => removeMeasure3d(m.id)} style={delBtn} title={t("common.delete")} data-testid="ruler-delete">🗑</button>
+    </div>
+  );
+
   // 塗りの ROI（labelmap の segment 1 つ）。行を押す＝この segment を塗り先（Brush/Wand の編集対象）にする。
   const renderPaintedRow = (r: PaintedRoiRow) => {
     const target = getSegEditTarget();
@@ -1095,14 +1120,32 @@ export function RoiManagerPanel({
   const renderSphereRow = (id: string) => {
     const s = spheres.find((x) => x.id === id);
     if (!s) return null;
+    const radius = solidRadius(s);
+    const upd = (patch: Partial<Roi3dBox>) => updateSolid(s.id, patch);
+    const open = s.id === selectedSolidId;
     return (
       <div key={s.id} style={row} data-testid="roi-row" data-kind="sphere" data-roi-key={s.id}>
-        <button onClick={() => updateSphere3D(s.id, { visible: !s.visible })} style={eyeBtn} title={t("roiMgr.visible")} data-testid="roi-row-visible"><EyeIcon open={s.visible} /></button>
+        <button onClick={() => upd({ visible: s.visible === false })} style={eyeBtn} title={t("roiMgr.visible")} data-testid="roi-row-visible"><EyeIcon open={s.visible !== false} /></button>
         <input type="checkbox" checked={selected.has(s.id)} onChange={() => toggleSelect(s.id)} title={t("roiMgr.select")} data-testid="roi-row-select" />
-        <span title={t("roiMgr.iconSphere")} style={{ color: s.color }}>◍</span>
-        <SyncedNameInput style={name} value={s.label ?? "Sphere"} onValueChange={(v) => updateSphere3D(s.id, { label: v })} />
-        <input type="color" defaultValue={s.color} onChange={(e) => updateSphere3D(s.id, { color: e.target.value })} title={t("roiMgr.color")} style={colorInput} />
-        <input type="number" min={0.1} step={0.5} defaultValue={Number(s.radiusMm.toFixed(1))} onChange={(e) => { const v = Number(e.target.value); if (v > 0) updateSphere3D(s.id, { radiusMm: v }); }} title={t("roiMgr.radiusMm")} style={numInput} data-testid="sphere-radius" />
+        <span title={t("roiMgr.iconSphere")} style={{ color: s.color ?? SOLID_COLOR }}>{s.shape === "box" ? "▣" : "◍"}</span>
+        <SyncedNameInput style={name} value={s.label ?? "Sphere"} onValueChange={(v) => upd({ label: v })} />
+        <input type="color" defaultValue={s.color ?? SOLID_COLOR} onChange={(e) => upd({ color: e.target.value })} title={t("roiMgr.color")} style={colorInput} />
+        <button onClick={() => selectRoi3d(open ? null : s.id)} style={eyeBtn} title={t("roiMgr.solidDetail")} data-testid="solid-expand">{open ? "▾" : "▸"}</button>
+        {radius !== null ? (
+          <input type="number" min={0.1} step={0.5} defaultValue={Number(radius.toFixed(1))} onChange={(e) => { const v = Number(e.target.value); if (v > 0) upd({ size: [2 * v, 2 * v, 2 * v] }); }} title={t("roiMgr.radiusMm")} style={numInput} data-testid="sphere-radius" />
+        ) : (
+          (["X", "Y", "Z"] as const).map((ax, i) => (
+            <NumField
+              key={ax}
+              testid={`solid-size-${ax.toLowerCase()}`}
+              value={s.size[i]}
+              format={(v) => v.toFixed(1)}
+              title={`${t("roiMgr.sizeMm")} ${ax}`}
+              style={numInput}
+              onCommit={(v) => upd(withSize(s, i as 0 | 1 | 2, v))}
+            />
+          ))
+        )}
         <span style={{ color: "#9aa6b2", fontSize: 10 }}>mm</span>
         <span style={{ color: "#9aa6b2", fontSize: 10 }}>{t("roiMgr.centerMm")}</span>
         {(["X", "Y", "Z"] as const).map((ax, i) => (
@@ -1113,11 +1156,12 @@ export function RoiManagerPanel({
             format={(v) => v.toFixed(2)}
             title={t(`roiMgr.center${ax}`)}
             style={centerInput}
-            onCommit={(v) => { const c = [...s.center] as [number, number, number]; c[i] = v; updateSphere3D(s.id, { center: c }); }}
+            onCommit={(v) => { const c = [...s.center] as [number, number, number]; c[i] = v; upd({ center: c }); }}
           />
         ))}
-        <button onClick={() => runBakeSphere(s.id)} disabled={busy} style={editBtn} title={t("roiMgr.bakeSphere")} data-testid="sphere-bake">{t("roiMgr.bakeSphereShort")}</button>
-        <button onClick={() => deleteSphere3D(s.id)} style={delBtn} title={t("common.delete")} data-testid="roi-row-delete">🗑</button>
+        <button onClick={() => runBakeSphere(s.id)} disabled={busy || !s.refImageId} style={editBtn} title={s.refImageId ? t("roiMgr.bakeSphere") : t("roiMgr.bakeNoRef")} data-testid="sphere-bake">{t("roiMgr.bakeSphereShort")}</button>
+        <button onClick={() => removeRoi3d(s.id)} style={delBtn} title={t("common.delete")} data-testid="roi-row-delete">🗑</button>
+        {open && <div style={{ flexBasis: "100%", fontSize: 11, color: "#33404d" }}><SolidRoiInfo solid={s} bounds={null} /></div>}
       </div>
     );
   };
@@ -1137,7 +1181,7 @@ export function RoiManagerPanel({
   const patientOfMember = (k: string): string | undefined =>
     k[0] === "s" ? spheres.find((x) => x.id === k.slice(2))?.patientKey : getRoiMaskMeta(k.slice(2))?.patientKey;
   const setMemberGroup = (k: string, patch: { groupId?: string; groupName?: string }) => {
-    if (k[0] === "s") updateSphere3D(k.slice(2), patch);
+    if (k[0] === "s") updateSolid(k.slice(2), patch);
     else setRoiMaskMeta(k.slice(2), patch);
   };
   const groupRowsOf = (gid: string) => ({
@@ -1196,7 +1240,7 @@ export function RoiManagerPanel({
     if (!window.confirm(confirmText(plan.total) + lockedNote)) return;
     removeRois(plan.annUids, activePatientKey);
     for (const r of plan.painted) removeMaskSegment(r.maskId, r.segIndex);
-    for (const r of plan.spheres) deleteSphere3D(r.id);
+    for (const r of plan.spheres) removeRoi3d(r.id);
     const gone = new Set([...plan.painted.map((r) => r.key), ...plan.spheres.map((r) => r.key)]);
     if (gone.size > 0) setSelected((s) => new Set([...s].filter((k) => !gone.has(k))));
     if (plan.keptLocked > 0) emitToast(t("roi.keptLocked", { n: plan.keptLocked }));
@@ -1233,7 +1277,7 @@ export function RoiManagerPanel({
       if ("rowKind" in r) {
         if (r.rowKind === "shape") renameAnnotation(r.uid, nm);
         else if (r.rowKind === "painted") renamePainted(r, nm);
-        else updateSphere3D(r.id, { label: nm });
+        else updateSolid(r.id, { label: nm });
       } else renameAnnotation(r.uid, nm);
     }
     setRenameOpen(false);
@@ -1306,7 +1350,7 @@ export function RoiManagerPanel({
     for (const r of rois) {
       if (r.rowKind === "shape") { try { csAnnotation.visibility.setAnnotationVisibility(r.uid, vis); } catch { /* ignore */ } }
       else if (r.rowKind === "painted") setSegmentVisible(r.maskId, r.segIndex, vis);
-      else updateSphere3D(r.id, { visible: vis });
+      else updateSolid(r.id, { visible: vis });
     }
     for (const m of measures) { try { csAnnotation.visibility.setAnnotationVisibility(m.uid, vis); } catch { /* ignore */ } }
     renderAll();
@@ -1488,9 +1532,10 @@ export function RoiManagerPanel({
         />
       )}
 
-      <div style={section} title={t("roiMgr.measuresNote")}>{t("roiMgr.measures")} ({measureOnly.length})</div>
-      {measureOnly.length === 0 && <div style={empty}>{t("roiMgr.empty")}</div>}
+      <div style={section} title={t("roiMgr.measuresNote")}>{t("roiMgr.measures")} ({measureOnly.length + rulers.length})</div>
+      {measureOnly.length + rulers.length === 0 && <div style={empty}>{t("roiMgr.empty")}</div>}
       {renderGrouped<MeasureRow>(measureOnly, renderMeasureRow, () => [], (ms) => ms, "meas")}
+      {rulers.map((m) => renderRulerRow(m))}
       {textOnly.length > 0 && (
         <>
           <div style={section} data-testid="roi-text-section">{t("roiMgr.texts")} ({textOnly.length})</div>

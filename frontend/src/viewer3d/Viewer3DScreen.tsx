@@ -139,6 +139,8 @@ import { applyPluginSurfaces } from "./pluginSurfaceScene";
 import { applyPluginLines } from "./pluginLinesScene";
 import { subscribePluginLines } from "./pluginLinesStore";
 import { subscribePluginSurfaces } from "./pluginSurfaceStore";
+import { setRoi3dContext } from "../viewer/roiLedger";
+import { forgetMeasureSync, hydrateMeasuresForSeries, startMeasureAutosave } from "../viewer/roiMeasureSync";
 import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
 import { useI18n } from "../i18n/i18n";
 import { fetchSettings, saveSettings } from "../settings/settingsApi";
@@ -396,6 +398,19 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const segCtx: CutSegContext | undefined = sr0 && sopToK ? { studyUid: sr0.studyUid, seriesUid: sr0.seriesUid, c: sr0.c, t: sr0.t, sopToK } : undefined;
   const segCtxRef = useRef<CutSegContext | undefined>(undefined);
   segCtxRef.current = segCtx;
+  /** 3D 定規の保存を担う同期（患者・シリーズ・解除）。シーンを破棄する前に {@link releaseMeasures} で閉じる。 */
+  const measureSyncRef = useRef<{ pk: string; seriesUid: string; stop: () => void } | null>(null);
+  /**
+   * 定規の保存を流し切って手放す。**`resetScene`（定規を台帳から外す）より前に呼ぶ**——先に外すと
+   * 保留中の保存が「全部消えた」と読んで墓標を立てる。
+   */
+  const releaseMeasures = useCallback(() => {
+    const m = measureSyncRef.current;
+    if (!m) return;
+    measureSyncRef.current = null;
+    m.stop();
+    forgetMeasureSync(m.pk, m.seriesUid);
+  }, []);
   // 起動時に読んだコンテキスト。別シリーズ/C/T で 2D から再起動されたかの判定に使う。
   const ctxRef = useRef<Viewer3DContext | null>(null);
   const [volumeId, setVolumeId] = useState<string>("");
@@ -702,6 +717,12 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         c: ctx.c ?? 0,
         t: ctx.t ?? 0,
       };
+      // 3D 定規は主ボリュームのシリーズに紐づけて、患者単位ドキュメントへ保存・他窓と共有する。
+      releaseMeasures();
+      const pk = derivePatientKey(ctx.study);
+      setRoi3dContext({ studyUid: ctx.study.studyInstanceUid, seriesUid: series.seriesInstanceUid });
+      await hydrateMeasuresForSeries(pk, series.seriesInstanceUid);
+      measureSyncRef.current = { pk, seriesUid: series.seriesInstanceUid, stop: startMeasureAutosave(pk) };
 
       // 起動元タイルで表示中だった C/T のスタックのみをボリューム化する（マルチチャンネル/
       // マルチタイムフレームのシリーズで異なる C/T の画像が混在するのを防ぐ）。
@@ -1150,7 +1171,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 : `${t("viewer3d.error")}: ${String(e)}`,
       );
     }
-  }, [mode2, t]);
+  }, [mode2, t, releaseMeasures]);
 
   // 3D ウィンドウが開いたまま 2D から別のシリーズ/C/T で再起動されたら、新しいコンテキストで読み込み直す。
   // 状態（ボリューム・シーンオブジェクト・各種オーバーレイ）が多いので、個別に初期化せず画面ごと再読込する。
@@ -1304,6 +1325,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   // アンマウント時に vtk を破棄。
   useEffect(() => {
     return () => {
+      releaseMeasures();
       try {
         resetScene();
       } catch {
@@ -1321,6 +1343,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
   // 現在のビューを破棄して 3D 表示を作り直す（コンテキスト喪失やビルド失敗からの復帰）。
   const retry = useCallback(() => {
+    releaseMeasures();
     try {
       resetScene();
     } catch {
@@ -1349,6 +1372,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     const onLost = () => {
       setPhase("error");
       setMessage(t("viewer3d.glLost"));
+      releaseMeasures();
       try {
         resetScene();
       } catch {

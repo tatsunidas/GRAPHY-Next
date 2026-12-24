@@ -69,9 +69,9 @@ import {
 } from "../viewer/roiContourTools";
 import { getRoiMaskMeta, subscribeRoiMaskChanged, subscribeRoiMaskStore } from "../viewer/roiMaskStore";
 import { markLabelVolume } from "../viewer/labelVolumeOrigin";
-import { getLoadedRois, getLoadedSpheres, registerRoiCollector, scheduleRoiSave } from "../viewer/roiSaveStore";
-import { collectSpheresForPatient } from "../viewer/sphereRestore";
-import { subscribeSphere3D } from "../viewer/sphere3dStore";
+import { getLoadedRois, registerRoiCollector, scheduleRoiSave } from "../viewer/roiSaveStore";
+import { startSolidAutosave } from "../viewer/roiSolidSync";
+import { startMeasureAutosave } from "../viewer/roiMeasureSync";
 import { isMaskId, startMaskPersistence } from "../viewer/maskSaveStore";
 import { startUnloadFlush } from "../viewer/unloadFlush";
 import { collectRoisForPatient, sopOfImageId } from "../viewer/roiRestore";
@@ -81,6 +81,7 @@ import { installPointHost } from "./pointHost";
 import { MaxSectionDialog } from "./MaxSectionDialog";
 import { frameOfImageId, sopFromImageId } from "../viewer/imageId";
 import { derivePatientKey } from "../viewer/patientKey";
+import { readRois3d, subscribeRois3d } from "../viewer/roiRead3d";
 import { getFocusedTile, noteFocusedTile } from "../viewer/focusedTile";
 import { VIEW_MODE_KEY, parseViewMode, type ViewMode } from "./viewMode";
 import { SCALE_BAR_KEY, parseScaleBarSetting, serializeScaleBarSetting } from "../viewer/valueScaleBar";
@@ -1508,7 +1509,7 @@ function TileGrid({
     const pks = visiblePatientKeys ? visiblePatientKeys.split("\u0000") : [];
     if (pks.length === 0) return;
     const unregisters = pks.map((pk) =>
-      registerRoiCollector(pk, () => collectRoisForPatient(pk, getLoadedRois(pk)), () => collectSpheresForPatient(pk, getLoadedSpheres(pk))),
+      registerRoiCollector(pk, () => collectRoisForPatient(pk, getLoadedRois(pk))),
     );
     const ev = csToolsEnums.Events;
     // ロックと表示の切り替えも保存項目（isLocked・isVisible）なので聞く。
@@ -1526,8 +1527,9 @@ function TileGrid({
     const unsubMeta = subscribeRoiMaskChanged((id) => {
       if (!isMaskId(id)) onChange();
     });
-    // 球の追加・変更・削除も保存対象。
-    const unsubSphere = subscribeSphere3D(onChange);
+    // 3D の solid（球など）と 3D の定規は、変わったシリーズだけ保存する（患者ごと）。
+    const stopSolids = pks.map((pk) => startSolidAutosave(pk));
+    const stopMeasures = pks.map((pk) => startMeasureAutosave(pk));
     // 塗り ROI（マスク）は別テーブルへ、変更があったものだけを保存する。
     const stopMasks = startMaskPersistence();
     // 閉じる・再読み込みの直前に、保存待ちを送る。
@@ -1537,7 +1539,8 @@ function TileGrid({
       stopMasks();
       for (const name of names) eventTarget.removeEventListener(name, onChange);
       unsubMeta();
-      unsubSphere();
+      stopSolids.forEach((stop) => stop());
+      stopMeasures.forEach((stop) => stop());
       // 解除時に保留中の保存を流し切る（ウィンドウを閉じて計測が消えるのを防ぐ）。
       unregisters.forEach((u) => u());
     };
@@ -2483,6 +2486,8 @@ function TileGrid({
         return queryViewerCommand(id, (c) => c.loadSegmentMask(segmentationId, segmentIndex)) ?? null;
       },
       // ROI メタはタイルに依存しない（annotation は本体でグローバル）。登録済みタイルのどれかで解決できればよい。
+      getRois3d: () => readRois3d(),
+      subscribeRois3d: (listener) => subscribeRois3d(listener),
       getRoiMeta: (roiUid, pluginId) => {
         for (const id of pluginTargets()) {
           const m = queryViewerCommand(id, (c) => c.getRoiMeta(roiUid, pluginId));

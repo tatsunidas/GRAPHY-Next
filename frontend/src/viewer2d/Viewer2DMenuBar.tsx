@@ -200,6 +200,8 @@ export function Viewer2DMenuBar({
     // H80 / H81: ラベルマップのセグメント（読み出しのみ）。
     listSegments: (tileId) => liveActions.listSegments(tileId),
     loadSegmentMask: (tileId, segmentationId, segmentIndex) => liveActions.loadSegmentMask(tileId, segmentationId, segmentIndex),
+    getRois3d: () => liveActions.getRois3d(),
+    subscribeRois3d: (listener) => liveActions.subscribeRois3d(listener),
     // H10 / H21: ボリュームの読み出しと位置合わせ。**プラグインに計算を持たせない**
     // （位置合わせの答えが 2 つになるのを避ける。fw/registration-design.md）。
     loadVolume: (ref, onProgress) => liveActions.loadVolume(ref, onProgress),

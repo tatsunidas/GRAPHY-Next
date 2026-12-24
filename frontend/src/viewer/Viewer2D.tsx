@@ -63,9 +63,11 @@ import { reconcileGlobalAnnotations } from "./globalRoiSync";
 import { loadRoisCached, scheduleRoiSave } from "./roiSaveStore";
 import { addSavedRoiToViewport, cancelDeferredRestore, holdOpenSops, restoreRoisIntoStack } from "./roiRestore";
 import { matchScope, scopeBaseOf } from "./phaseRoi";
-import { restoreSpheresIntoStack } from "./sphereRestore";
 import { restoreMasks } from "./maskSaveStore";
-import { listSpheres3D, sphereCanvasCircle, subscribeSphere3D, type SphereCanvasCircle } from "./sphere3dStore";
+import { listRoi3d, subscribeRoi3d } from "./roiLedger";
+import { hydrateSolidsForSeries } from "./roiSolidSync";
+import { hydrateMeasuresForSeries } from "./roiMeasureSync";
+import { solidCanvasOutline, type SolidCanvasOutline } from "./solidPreview";
 import { ensureCornerstoneInitialized } from "./cornerstoneSetup";
 import { applyTransform, hasDrawableSize, hasFiniteScale, isFinitePresentation, isPanned, readTransform, refitWithPresentation, type ViewTransform, FIT_TRANSFORM } from "./transform";
 import { fmtValue, scaleBarColors, scaleBarLabels, SCALE_BAR_WIDTH } from "./valueScaleBar";
@@ -450,7 +452,7 @@ function sameMarkers(a: OrientationMarkers | null, b: OrientationMarkers | null)
 
 /** 空配列は毎回作らず使い回す（新しい配列は「変化した」と誤判定される）。 */
 const EMPTY_SEGMENTS: RefSegment[] = [];
-const EMPTY_CIRCLES: SphereCanvasCircle[] = [];
+const EMPTY_CIRCLES: SolidCanvasOutline[] = [];
 const EMPTY_ROI_ROWS: RoiStatsCornerRow[] = [];
 
 function sameSegments(a: RefSegment[], b: RefSegment[]): boolean {
@@ -464,13 +466,16 @@ function sameSegments(a: RefSegment[], b: RefSegment[]): boolean {
   return true;
 }
 
-function sameCircles(a: SphereCanvasCircle[], b: SphereCanvasCircle[]): boolean {
+function sameCircles(a: SolidCanvasOutline[], b: SolidCanvasOutline[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     const p = a[i], q = b[i];
-    if (!nearly(p.cx, q.cx) || !nearly(p.cy, q.cy) || !nearly(p.r, q.r)
+    if (!nearly(p.cx, q.cx) || !nearly(p.cy, q.cy) || p.points.length !== q.points.length
       || p.color !== q.color || p.label !== q.label) return false;
+    for (let k = 0; k < p.points.length; k++) {
+      if (!nearly(p.points[k][0], q.points[k][0]) || !nearly(p.points[k][1], q.points[k][1])) return false;
+    }
   }
   return true;
 }
@@ -776,8 +781,8 @@ export function Viewer2D({
     lastRefSegmentsRef.current = next;
     setRefSegments(next);
   }, []);
-  const lastSphereCirclesRef = useRef<SphereCanvasCircle[]>(EMPTY_CIRCLES);
-  const applySphereCircles = useCallback((next: SphereCanvasCircle[]) => {
+  const lastSphereCirclesRef = useRef<SolidCanvasOutline[]>(EMPTY_CIRCLES);
+  const applySphereCircles = useCallback((next: SolidCanvasOutline[]) => {
     if (sameCircles(lastSphereCirclesRef.current, next)) return;
     lastSphereCirclesRef.current = next;
     setSphereCircles(next);
@@ -838,7 +843,7 @@ export function Viewer2D({
   recomputeCrossRef.current = recomputeCross;
 
   // パラメトリック 3D 球のライブ断面円プレビュー（現在スライス/scope で交差する円）。
-  const [sphereCircles, setSphereCircles] = useState<SphereCanvasCircle[]>([]);
+  const [sphereCircles, setSphereCircles] = useState<SolidCanvasOutline[]>([]);
   const recomputeSpheresRef = useRef<() => void>(() => {});
   const recomputeSpheres = useCallback(() => {
     const v = viewportRef.current;
@@ -847,11 +852,11 @@ export function Viewer2D({
       applySphereCircles(EMPTY_CIRCLES);
       return;
     }
-    const out: SphereCanvasCircle[] = [];
-    for (const s of listSpheres3D()) {
-      // 球の c/t は ROI の scope と同じ座標（時間連結では元シリーズの t=0）。
-      if (!matchScope(s, ctx)) continue;
-      const c = sphereCanvasCircle(v, s, ctx.c, ctx.phases ? 0 : ctx.t);
+    const out: SolidCanvasOutline[] = [];
+    for (const s of listRoi3d()) {
+      // solid の c/t は ROI の scope と同じ座標（時間連結では元シリーズの t=0）。未指定は全て。
+      if (!matchScope({ seriesUid: s.seriesUid, c: s.c ?? "all", t: s.t ?? "all" }, ctx)) continue;
+      const c = solidCanvasOutline(v, s, ctx.c, ctx.phases ? 0 : ctx.t);
       if (c) out.push(c);
     }
     applySphereCircles(out);
@@ -1923,7 +1928,7 @@ export function Viewer2D({
   // 3D 球プレビュー: ストア変化を購読し、初期化完了・スライス・スタックで再計算。
   useEffect(() => {
     if (compact || syncGroupId) return;
-    return subscribeSphere3D(() => recomputeSpheresRef.current());
+    return subscribeRoi3d(() => recomputeSpheresRef.current());
   }, [compact, syncGroupId]);
   useEffect(() => {
     recomputeSpheres();
@@ -3684,11 +3689,14 @@ export function Viewer2D({
       if (cancelled) return;
       const v = vp();
       if (!v) return;
-      // 塗り ROI（マスク）は別テーブル。形の ROI・球が 1 件も無い患者でも戻す。
+      // 塗り ROI（マスク）は別テーブル。形の ROI が 1 件も無い患者でも戻す。
       void restoreMasks(patientKey, v);
-      if (!parsed.rois.length && !parsed.spheres.length) return;
-      // 球は Cornerstone の annotation ではなく自前のストア。スタックに参照スライスがある球だけ戻す。
-      restoreSpheresIntoStack(parsed.spheres, imageIdsRef.current, patientKey, seriesLabel);
+      // 3D の solid（球を含む）と定規は台帳へ読む。時間連結は全時相のシリーズを読む（全時相の solid は別の時相に保存されている）。
+      for (const uid of roiContextRef.current?.phases?.seriesUids ?? []) {
+        void hydrateSolidsForSeries(patientKey, uid);
+        void hydrateMeasuresForSeries(patientKey, uid);
+      }
+      if (!parsed.rois.length) return;
       const afterRestore = () => {
         try {
           csToolsUtilities.triggerAnnotationRenderForViewportIds([viewportIdRef.current]);
@@ -3712,7 +3720,6 @@ export function Viewer2D({
           const ids = phases.stack(c, ti);
           all.push(...ids);
           if (ti === phases.current) return;
-          restoreSpheresIntoStack(parsed.spheres, ids, patientKey, seriesLabel);
           others += restoreRoisIntoStack(parsed.rois, ids, v, patientKey, seriesLabel);
         });
         // 戻した範囲は「開いている」扱いにする（しないと、消した ROI が保存で復活する）。
@@ -3821,9 +3828,9 @@ export function Viewer2D({
             <svg style={refLineSvg}>
               {sphereCircles.map((c, i) => (
                 <g key={i}>
-                  <circle data-testid="sphere-preview" cx={c.cx} cy={c.cy} r={c.r} fill="none" stroke={c.color} strokeWidth={1.5} strokeDasharray="4 3" opacity={0.9} />
+                  <polygon data-testid="sphere-preview" points={c.points.map((p) => `${p[0]},${p[1]}`).join(" ")} fill="none" stroke={c.color} strokeWidth={1.5} strokeDasharray="4 3" opacity={0.9} />
                   <circle cx={c.cx} cy={c.cy} r={1.5} fill={c.color} />
-                  {c.label && <text x={c.cx + c.r + 4} y={c.cy} fill={c.color} fontSize={11} style={refLineText}>{c.label}</text>}
+                  {c.label && <text x={Math.max(...c.points.map((p) => p[0])) + 4} y={c.cy} fill={c.color} fontSize={11} style={refLineText}>{c.label}</text>}
                 </g>
               ))}
             </svg>
