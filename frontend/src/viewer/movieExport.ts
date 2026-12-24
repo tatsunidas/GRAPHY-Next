@@ -6,6 +6,7 @@
 // コマは原寸の画素から作る（画面は動かさない）。向き・切り出しは画素の並べ替えだけで、補間しない。
 import { exportFileName } from "./imageExport";
 import type { SeriesSink, SeriesSlice } from "./imageExportSeries";
+import type { SeriesLayout } from "./seriesLayout";
 import { buildStoredZip, type ZipEntry } from "./zipStore";
 
 /** backend（MP4 の符号化）が受け取るコマ数の上限と同じ値。 */
@@ -146,9 +147,32 @@ export function movieFrameNames(count: number): string[] {
   return Array.from({ length: count }, (_, i) => `frame_${String(i + 1).padStart(5, "0")}.png`);
 }
 
-/** 既定のファイル名。患者名・ID・日付は入れない。 */
-export function movieFileName(meta: { modality?: string | null; seriesNumber?: number | null }, ext: "mp4" | "zip"): string {
-  return exportFileName({ ...meta, format: "png" }).replace(/\.png$/, `.${ext}`);
+/** コマを並べる方向。スライス（位置の順）か、時相（同じ位置の時間の順）。 */
+export type MovieDirection = "slice" | "phase";
+
+/** 既定のファイル名。患者名・ID・日付は入れない。時相方向は末尾に `_T` を付ける。 */
+export function movieFileName(meta: { modality?: string | null; seriesNumber?: number | null }, ext: "mp4" | "zip", direction: MovieDirection = "slice"): string {
+  return exportFileName({ ...meta, format: "png" }).replace(/\.png$/, `${direction === "phase" ? "_T" : ""}.${ext}`);
+}
+
+/**
+ * 時相方向の並び。チャンネル c・スライス位置 z（元画像の番号）の画像を、時相の順に集める。欠けた時相は除く。
+ * `index` は時相 t の、並びの中の位置（t が欠けていれば 0）。
+ */
+export function moviePhaseIds(
+  layout: Pick<SeriesLayout, "nT" | "zStack" | "hasImage" | "tLabels">, c: number, z: number, t: number,
+): { ids: string[]; labels: string[]; index: number; excluded: number } {
+  const ids: string[] = [];
+  const labels: string[] = [];
+  let index = 0;
+  for (let ti = 0; ti < layout.nT; ti++) {
+    const id = layout.zStack(c, ti)[z];
+    if (!id || (layout.hasImage && !layout.hasImage(c, ti, z))) continue;
+    if (ti === t) index = ids.length;
+    ids.push(id);
+    labels.push(layout.tLabels?.[ti] ?? String(ti + 1));
+  }
+  return { ids, labels, index, excluded: layout.nT - ids.length };
 }
 
 export type MovieSinkOutcome =
@@ -229,4 +253,37 @@ export interface MovieSource {
   synthetic: boolean;
   /** このシリーズ（表示の形）では選べない理由。 */
   blocked: "video" | "frame-stack" | null;
+  /** 時相方向の並び。XA・超音波のシネ・動画では null。 */
+  phase: MoviePhaseSource | null;
+}
+
+export interface MoviePhaseSource {
+  /** いまのチャンネル・スライス位置の、時相順の画像。欠けた時相は除く。 */
+  ids: string[];
+  /** ids と同じ並びの名前（連結したシリーズ名など。無ければ時相の番号）。 */
+  labels: string[];
+  /** 表示中の時相の、ids の中の位置（0 始まり）。 */
+  index: number;
+  /** 欠けていて並びから除いた時相の数。 */
+  excluded: number;
+  /** 時相方向を選べない理由。 */
+  blocked: "one-phase" | "synthetic" | null;
+}
+
+/**
+ * いま表示している画像。窓（W/L）の値はこの画像の単位なので、SUV の係数はこの画像のものを使う
+ * （時間方向に連結したタイルでは、シリーズごとに係数が違いうる）。
+ */
+export function movieDisplayedId(source: Pick<MovieSource, "ids" | "index">): string | undefined {
+  return source.ids[source.index];
+}
+
+/** コマの大きさが最初のコマと同じかを確かめる関数を作る。違えば、そのコマの番号（1 始まり）を入れた例外を投げる。 */
+export function movieSizeGuard(message: (n: number) => string): (slice: SeriesSlice, i: number) => SeriesSlice {
+  let first: { width: number; height: number } | null = null;
+  return (slice, i) => {
+    first ??= { width: slice.width, height: slice.height };
+    if (slice.width !== first.width || slice.height !== first.height) throw new Error(message(i + 1));
+    return slice;
+  };
 }

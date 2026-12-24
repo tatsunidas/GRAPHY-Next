@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  movieDisplayedId, moviePhaseIds, movieSizeGuard,
   MOVIE_MAX_FRAMES, createMovieSink, evenSlice, movieFileName, movieFrameGeometry, movieFrameNames, movieFrameSize, movieFrames, orientSlice,
 } from "./movieExport";
 import { runSeriesExport, type SeriesExportArgs, type SeriesSink, type SeriesSlice } from "./imageExportSeries";
@@ -210,5 +211,49 @@ describe("runSeriesExport の加工と名前（動画で使う任意引数）", 
     expect(good).toBeGreaterThan(110);
     expect(good).toBeLessThan(145);
     expect(await run(shown)).toBe(0);
+  });
+});
+
+describe("moviePhaseIds（時相方向の並び）", () => {
+  // 3 時相 × 4 スライス × 2 チャンネル。(c=0, t=1, z=2) だけ欠けている。
+  const layout = (nT = 3, labels?: string[]) => ({
+    nT,
+    tLabels: labels,
+    zStack: (c: number, t: number) => [0, 1, 2, 3].map((z) => `c${c}t${t}z${z}`),
+    hasImage: (c: number, t: number, z: number) => !(c === 0 && t === 1 && z === 2),
+  });
+  it("全部あるスライスでは、全時相が時相の順に並ぶ。名前は時相の番号", () => {
+    expect(moviePhaseIds(layout(), 0, 1, 2)).toEqual({ ids: ["c0t0z1", "c0t1z1", "c0t2z1"], labels: ["1", "2", "3"], index: 2, excluded: 0 });
+  });
+  it("欠けた時相は除き、除いた数を返す。表示中の位置は詰めたあとの位置", () => {
+    expect(moviePhaseIds(layout(), 0, 2, 2)).toEqual({ ids: ["c0t0z2", "c0t2z2"], labels: ["1", "3"], index: 1, excluded: 1 });
+  });
+  it("チャンネルごとに引く（別のチャンネルの欠けは影響しない）", () => {
+    expect(moviePhaseIds(layout(), 1, 2, 0).ids).toEqual(["c1t0z2", "c1t1z2", "c1t2z2"]);
+  });
+  it("連結したシリーズの名前があれば、それを使う", () => {
+    expect(moviePhaseIds(layout(3, ["#2 A", "#3 B", "#1 C"]), 0, 2, 0).labels).toEqual(["#2 A", "#1 C"]);
+  });
+  it("時相が 1 つなら 1 枚。hasImage が無いレイアウトは全部ある扱い", () => {
+    expect(moviePhaseIds({ nT: 1, zStack: () => ["a", "b"] }, 0, 1, 0)).toEqual({ ids: ["b"], labels: ["1"], index: 0, excluded: 0 });
+  });
+});
+
+describe("時相方向の名前・表示中の画像・大きさの検査", () => {
+  it("時相方向は末尾に _T。スライス方向は今までどおり", () => {
+    expect(movieFileName({ modality: "MR", seriesNumber: 5 }, "mp4", "phase")).toBe("GRAPHY_MR_S5_T.mp4");
+    expect(movieFileName({ modality: "MR", seriesNumber: 5 }, "zip", "phase")).toBe("GRAPHY_MR_S5_T.zip");
+    expect(movieFileName({ modality: "MR", seriesNumber: 5 }, "mp4")).toBe("GRAPHY_MR_S5.mp4");
+  });
+  it("窓の単位を決める画像は、並びの先頭ではなく表示中の画像", () => {
+    expect(movieDisplayedId({ ids: ["seriesA-1", "seriesB-1"], index: 1 })).toBe("seriesB-1");
+    expect(movieDisplayedId({ ids: [], index: 0 })).toBeUndefined();
+  });
+  it("大きさが最初のコマと違うコマは、番号つきで止める（同じなら通す）", () => {
+    const mk = (w: number, h: number): SeriesSlice => ({ values: new Float32Array(w * h), width: w, height: h, unit: "", pixelSpacing: null } as SeriesSlice);
+    const guard = movieSizeGuard((n) => `frame ${n}`);
+    expect(guard(mk(4, 2), 0).width).toBe(4);
+    expect(guard(mk(4, 2), 1).height).toBe(2);
+    expect(() => guard(mk(2, 4), 2)).toThrow("frame 3");
   });
 });

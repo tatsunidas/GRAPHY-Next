@@ -16,6 +16,8 @@
  *   GRAPHY_AUTOMATOR_HTTP_PORT=18290 GRAPHY_AUTOMATOR_SCP_PORT=18291 GRAPHY_AUTOMATOR_VITE_PORT=18293 \
  *     timeout 900 npx tsx src/spike/movieExportCheck.ts
  *   MOVIE_MODE=web で Web 版（既定のままの 1 経路。保存はダウンロード）。
+ *   MOVIE_PART=phase で、時相方向と時間方向に連結したタイルの検査（下の [P1]〜[P8]。MOVIE_MODE=web なら時相方向の 1 経路）。
+ *     時相のファントムは、背景の値から「番号 = 6 × 時相 + スライス」を逆算できる。表示中の画像は、画面の imageId の SOP UID から引く。
  *   MOVIE_REAL_DIR=<CT 1 シリーズのフォルダ> を付けると、実データを既定のまま書き出し、所要時間・ヒープ・ファイルの大きさを測り、
  *   先頭・中央・末尾のコマを PNG に取り出す（目で見る用。.results/movie-export-desktop/real-*.png）。
  * 前提: backend jar（今のビルド）、ffmpeg・ffprobe、python3（numpy・pydicom・Pillow）。
@@ -24,7 +26,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import { resetDb } from "../backend/dbReset.js";
 import { openFirstSeriesInViewer, waitForMainScreenReady } from "../checklist/items/shared/helpers.js";
@@ -36,7 +38,9 @@ import { importPaths } from "../fixtures/importFixtures.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 
 const MODE = process.env.MOVIE_MODE === "web" ? "web" : "desktop";
-const OUT = path.join(AUTOMATOR_ROOT, ".results", `movie-export-${MODE}`);
+const PART = process.env.MOVIE_PART === "phase" ? "phase" : "slice";
+const OUT = path.join(AUTOMATOR_ROOT, ".results", `movie-export-${PART === "phase" ? "phase-" : ""}${MODE}`);
+const NPZ = 6;
 const SHOTS = path.join(OUT, "shots");
 const PH = path.join(OUT, "phantom");
 const NZ = 12;
@@ -145,6 +149,14 @@ elif cmd == "subimage":
             if best is None or d < best[0]:
                 best = (d, x, y)
     print(json.dumps({"diff": best[0], "x": best[1], "y": best[2]}))
+elif cmd == "sops":
+    # SOP UID → 番号（背景の値 100 × (番号 + 1) から）
+    out = {}
+    for d in a["dirs"]:
+        for f in glob.glob(d + "/*.dcm"):
+            x = pydicom.dcmread(f)
+            out[str(x.SOPInstanceUID)] = int(round(float(np.median(x.pixel_array)) / 100.0)) - 1
+    print(json.dumps(out))
 elif cmd == "screen":
     from PIL import Image
     img = np.asarray(Image.open(a["png"]).convert("L")).astype(np.float64)
@@ -546,14 +558,356 @@ async function runDesktop(): Promise<void> {
   }
 }
 
+// ── 時相方向・時間方向に連結したタイル ─────────────────────────────────
+const T_SLIDER = '[data-testid^="dim-slider-other"]';
+const Z_SLIDER = '[data-testid="dim-slider-z"]';
+async function setRange(tile: Locator, selector: string, value: number): Promise<void> {
+  await tile.locator(selector).first().evaluate((el, val) => {
+    const i = el as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(i, String(val));
+    i.dispatchEvent(new Event("input", { bubbles: true }));
+    i.dispatchEvent(new Event("change", { bubbles: true }));
+  }, value);
+  await tile.page().waitForTimeout(900);
+}
+/** 表示中の画像の番号（6 × 時相 + スライス）。画面の imageId に含まれる SOP UID から引く（動画の中身は使わない）。 */
+async function shownCode(v: Page, sops: Record<string, number>, which: "first" | "last"): Promise<number | null> {
+  const ids = (await v.evaluate(`window.__graphyDebug.getViewportGeometry().map(function (x) { return x.imageId || ""; }).filter(Boolean)`)) as string[];
+  const id = which === "first" ? ids[0] : ids[ids.length - 1];
+  const hit = Object.keys(sops).find((sop) => !!id && id.includes(sop));
+  return hit === undefined ? null : sops[hit];
+}
+const phaseCodes = (z: number, ts: number[]) => ts.map((t) => NPZ * t + z);
+const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
+
+async function runPhaseDesktop(): Promise<void> {
+  const driver = new DesktopDriver();
+  await driver.start();
+  let restoreLocale: () => Promise<void> = async () => undefined;
+  try {
+    const http = driver.ports.http;
+    const cineFps = Number((await (await fetch(`http://localhost:${http}/api/settings`)).json())["viewer.cineFps"]) || 10;
+    const sops = pyRun<Record<string, number>>("sops", { dirs: ["fourd", "fourd-hole", "phases"].map((d) => path.join(PH, d)) });
+    const saveTo = async (file: string | null) => {
+      await driver.app.evaluate(({ dialog }, p) => {
+        const g = globalThis as Record<string, unknown>;
+        g.__movieSaves = (g.__movieSaves as unknown[] | undefined) ?? [];
+        (dialog as unknown as { showSaveDialog: unknown }).showSaveDialog = async (_w: unknown, o: { defaultPath?: string }) => {
+          (g.__movieSaves as unknown[]).push(o?.defaultPath ?? null);
+          return p ? { canceled: false, filePath: p } : { canceled: true };
+        };
+      }, file);
+    };
+    const saves = async (): Promise<(string | null)[]> => driver.app.evaluate(() => ((globalThis as Record<string, unknown>).__movieSaves as (string | null)[] | undefined) ?? []);
+    const mainPage = driver.page;
+    // 窓の文は日本語で確かめる（撮影を目で見るため）。検査用のプロファイルは他の検査と共用なので、終わったら元に戻す。
+    const localeBefore = (await mainPage.evaluate("localStorage.getItem('graphy.locale')")) as string | null;
+    restoreLocale = async () => { await mainPage.evaluate(`${localeBefore === null ? "localStorage.removeItem('graphy.locale')" : `localStorage.setItem('graphy.locale', ${JSON.stringify(localeBefore)})`}`); };
+    await mainPage.evaluate("localStorage.setItem('graphy.locale', 'ja')");
+    const openViewer = async (dirs: string[], expected: number): Promise<Page> => {
+      await resetDb(http);
+      const imp = await importPaths(http, dirs);
+      check(imp.imported === expected && imp.failed === 0, `ファントムを取り込めた（${expected} 枚）`, imp);
+      await mainPage.reload();
+      await mainPage.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 30_000 });
+      await openFirstSeriesInViewer(mainPage, createStepRecorder());
+      const v = await driver.waitForNewPage(() => mainPage.getByTestId("viewer2d-toolbar-button").click(), (u) => u.includes("2dviewer"));
+      v.on("pageerror", (e) => console.log(`  [pageerror] ${e.message.slice(0, 200)}`));
+      v.on("dialog", (dl) => void dl.accept());
+      await v.getByTestId("series-viewer-root").first().waitFor({ state: "visible", timeout: 30_000 });
+      await driver.app.evaluate(({ BrowserWindow }) => {
+        for (const w of BrowserWindow.getAllWindows()) {
+          if (!w.webContents.getURL().includes("2dviewer")) continue;
+          w.unmaximize();
+          w.setBounds({ x: 0, y: 0, width: 1500, height: 900 });
+        }
+      });
+      await v.waitForTimeout(3000);
+      return v;
+    };
+    /** 窓を開き、方向と範囲を指定して書き出す。窓は開いたまま返す。 */
+    const exportTo = async (v: Page, name: string, set: { direction?: "phase"; start?: number; end?: number; step?: number; crop?: boolean } = {}): Promise<{ result: string; file: string }> => {
+      const file = path.join(OUT, name);
+      fs.rmSync(file, { force: true });
+      await saveTo(file);
+      await openDialog(v);
+      await waitPreview(v);
+      if (set.direction === "phase") { await dlg(v, "direction-phase").check(); await waitPreview(v); }
+      if (set.start !== undefined) await dlg(v, "start").fill(String(set.start));
+      if (set.end !== undefined) await dlg(v, "end").fill(String(set.end));
+      if (set.step !== undefined) await dlg(v, "step").fill(String(set.step));
+      if (set.crop === false) await dlg(v, "crop").uncheck();
+      await waitPreview(v);
+      await dlg(v, "save").click();
+      return { result: await waitResult(v), file };
+    };
+    // 画素の予測は fourd フォルダ（InstanceNumber の順＝番号の順）から作る。穴あき・連結用のシリーズも、同じ番号の画素は同じ。
+    const compare = (file: string, codes: number[], wc: number, ww: number, invert: boolean): Compare & { info: ReturnType<typeof probe> } => {
+      const info = probe(file);
+      return { ...pyRun<Compare>("compare", { dir: path.join(PH, "fourd"), mp4: file, w: info.width, h: info.height, indices: codes, wc, ww, invert }), info };
+    };
+
+    console.log("\n[P1] 1 シリーズの 4D（3 時相 × 6 スライス）: 方向「時相」を選ぶだけで書き出す");
+    let v = await openViewer([path.join(PH, "fourd")], 18);
+    let tile = v.locator('[data-testid="series-viewer-root"]').first();
+    await setRange(tile, Z_SLIDER, 2);
+    const at = await shownCode(v, sops, "first");
+    check(at === 2, "検査の前提: 時相 1・スライス 3 を表示している（番号 2）", at);
+    await openDialog(v);
+    await waitPreview(v);
+    check((await dlg(v, "direction").getAttribute("data-direction")) === "slice" && (await dlg(v, "summary").getAttribute("data-frames")) === String(NPZ), `開いた直後はスライス方向で、コマ数 ${NPZ}`, await dlg(v, "summary").innerText());
+    await dlg(v, "direction-phase").check();
+    await waitPreview(v);
+    check((await dlg(v, "summary").getAttribute("data-frames")) === "3" && (await dlg(v, "end").inputValue()) === "3", "時相にすると、コマ数 3・終了 3 に付け替わる", await dlg(v, "summary").innerText());
+    check((await dlg(v, "filename").innerText()) === "GRAPHY_MR_S11_T.mp4", "既定のファイル名は GRAPHY_MR_S11_T.mp4（患者名・ID なし）", await dlg(v, "filename").innerText());
+    check((await dlg(v, "phase-names").count()) === 1 && (await dlg(v, "excluded").count()) === 0, "時相の名前の行が出て、欠けの知らせは出ない");
+    const text1 = await v.getByTestId("movie-export-dialog").innerText();
+    check(!text1.includes("{{") && !text1.includes("movieExport."), "文言に差し込み漏れ・訳の抜けが無い");
+    await shoot(v, "p01-dialog-phase");
+    await closeDialog(v);
+    const a = await exportTo(v, "phase-default.mp4", { direction: "phase" });
+    await closeDialog(v);
+    const ca = compare(a.file, phaseCodes(2, [0, 1, 2]), 1000, 2000, false);
+    check(a.result === "saved" && ca.info.codec === "h264" && ca.info.frames === 3 && ca.info.fps === cineFps, `MP4（H.264）で、コマ数 3・fps ${cineFps}`, ca.info);
+    check(same(ca.slices, [2, 8, 14]), "コマは（時相 1・2・3, スライス 3）の順（番号 2・8・14）", ca.slices);
+    check(ca.best === 0 && ca.diff! <= ca.tol! && ca.info.width === 64 && ca.info.height === 48, "画素が予測と一致（原寸 64 × 48）", ca);
+    check(ca.negWindow! > ca.tol! && ca.negInvert! > ca.tol!, "窓をずらした・白黒反転した予測とは一致しない（負例）", { negWindow: ca.negWindow, negInvert: ca.negInvert, tol: ca.tol });
+    check(same(await saves(), ["GRAPHY_MR_S11_T.mp4"]), "保存ダイアログは 1 回で、既定の名前は GRAPHY_MR_S11_T.mp4", await saves());
+    check((await shownCode(v, sops, "first")) === 2, "書き出しの後も、表示中の画像は変わらない");
+
+    console.log("\n[P2] 時相方向の範囲と間隔（開始 1・終了 3・間隔 2）");
+    const b = await exportTo(v, "phase-range.mp4", { direction: "phase", start: 1, end: 3, step: 2 });
+    await closeDialog(v);
+    const cb = compare(b.file, phaseCodes(2, [0, 2]), 1000, 2000, false);
+    check(cb.info.frames === 2 && same(cb.slices, [2, 14]) && cb.diff! <= cb.tol!, "コマ数 2 で、時相 1・3（番号 2・14）", cb);
+
+    console.log("\n[P3] 表示中の時相を 2 に変える: 時相方向は同じ並び、スライス方向は時相 2 の並び");
+    await setRange(tile, T_SLIDER, 1);
+    check((await shownCode(v, sops, "first")) === 8, "検査の前提: 時相 2・スライス 3 を表示している（番号 8）", await shownCode(v, sops, "first"));
+    const c1 = await exportTo(v, "phase-at-t2.mp4", { direction: "phase" });
+    await closeDialog(v);
+    const cc1 = compare(c1.file, phaseCodes(2, [0, 1, 2]), 1000, 2000, false);
+    check(same(cc1.slices, [2, 8, 14]) && cc1.diff! <= cc1.tol!, "時相方向は、表示中の時相によらず 時相 1・2・3", cc1.slices);
+    const c2 = await exportTo(v, "slice-at-t2.mp4");
+    await closeDialog(v);
+    const cc2 = compare(c2.file, [6, 7, 8, 9, 10, 11], 1000, 2000, false);
+    check(same(cc2.slices, [6, 7, 8, 9, 10, 11]) && cc2.diff! <= cc2.tol!, "スライス方向（既定のまま）は、表示中の時相 2 のスライス 1〜6（番号 6〜11）", cc2.slices);
+    check((await saves()).at(-1) === "GRAPHY_MR_S11.mp4", "スライス方向の名前は GRAPHY_MR_S11.mp4（_T なし）", await saves());
+
+    console.log("\n[P4] 向き（左右反転＋90° 回転）と窓・白黒反転を変えて、時相方向を書き出す");
+    await v.locator(titles("viewer.flipH")).first().click();
+    await v.waitForTimeout(800);
+    await v.locator(titles("viewer.rotate")).first().click();
+    await v.waitForTimeout(1500);
+    const canvasPng = path.join(OUT, "screen-oriented.png");
+    await v.locator('[data-testid="viewer2d-canvas-host"] canvas').first().screenshot({ path: canvasPng });
+    const geo = (await v.evaluate(`(function () {
+      var d = window.__graphyDebug, vp = d.getViewportGeometry().find(function (x) { return x.imageId; });
+      var c = document.querySelector('[data-testid="viewer2d-canvas-host"] canvas').getBoundingClientRect();
+      return { rect: d.getImageCanvasRect(vp.viewportId), cssW: c.width };
+    })()`)) as { rect: number[]; cssW: number };
+    const screen = pyRun<{ bright: [number, number] | null; w: number; h: number }>("screen", { png: canvasPng, ...geo });
+    await v.locator(titles("viewer.invert")).first().click();
+    await v.getByTestId("viewer2d-menu-image").click();
+    await v.getByTestId("menu-wl-adjust").click();
+    const wl = v.getByTestId("wl-adjust-dialog");
+    await wl.waitFor({ timeout: 10_000 });
+    await wl.locator('input[type="number"]').nth(0).fill("800");
+    await wl.locator('input[type="number"]').nth(1).fill("1600");
+    await wl.locator('input[type="number"]').nth(1).press("Enter");
+    await v.waitForTimeout(1000);
+    await v.keyboard.press("Escape");
+    await v.waitForTimeout(500);
+    const d4 = await exportTo(v, "phase-oriented.mp4", { direction: "phase", crop: false });
+    await shoot(v, "p04-dialog-phase-oriented");
+    await closeDialog(v);
+    const cd = compare(d4.file, phaseCodes(2, [0, 1, 2]), 800, 1600, true);
+    check(cd.info.width === 48 && cd.info.height === 64, "90° 回したので、コマは 48 × 64", cd.info);
+    check(cd.best !== undefined && cd.best !== 0 && cd.diff! <= cd.tol!, "画素が予測（窓 800/1600・白黒反転・向きを変えたどれか 1 つ）と一致", cd);
+    check(cd.negWindow! > cd.tol! && cd.negInvert! > cd.tol!, "窓をずらした・反転を外した予測とは一致しない（負例）", { negWindow: cd.negWindow, negInvert: cd.negInvert, tol: cd.tol });
+    const others = Object.entries(cd.byOrientation).filter(([o]) => Number(o) !== cd.best).map(([, x]) => x);
+    check(others.length > 0 && others.every((x) => x > cd.tol!), "ほかの向きの予測とは一致しない（負例）", cd.byOrientation);
+    const near = (p: [number, number] | null | undefined, q: [number, number] | null | undefined) => !!p && !!q && Math.abs(p[0] - q[0]) < 0.08 && Math.abs(p[1] - q[1]) < 0.08;
+    check(near(screen.bright, cd.bright), "明るい箱の位置（幅・高さに対する割合）が、画面（反転の前に撮影）と動画で同じ", { screen: screen.bright, movie: cd.bright });
+
+    console.log("\n[P5] ThickSlab の表示中は、時相方向を選べない（理由が出る）");
+    await v.locator(titles("viewer.reset")).first().click().catch(() => undefined);
+    await v.waitForTimeout(1500);
+    await v.getByTestId("viewer2d-menu-view").click();
+    await v.getByTestId("menu-slab-mip").hover();
+    await v.getByRole("button", { name: /MIP（最大値投影|^MIP \(/ }).first().click();
+    await v.waitForTimeout(2000);
+    // 既定の厚みは元の間隔と同じ（合成にならない）ので、いちばん厚い選択肢にする。
+    const thick = v.getByTestId("thickslab-thickness").first();
+    await thick.selectOption({ index: (await thick.locator("option").count()) - 1 });
+    await v.waitForTimeout(4000);
+    await openDialog(v);
+    if (await dlg(v, "preview").waitFor({ timeout: 30_000 }).then(() => true, () => false)) {
+      const slabFrames = Number(await dlg(v, "summary").getAttribute("data-frames"));
+      check(slabFrames >= 2 && slabFrames < NPZ, `検査の前提: 合成表示になっている（スライス方向のコマ数 ${slabFrames} が元の ${NPZ} より少ない）`, slabFrames);
+      check((await dlg(v, "direction-phase").isDisabled()) && /ThickSlab/.test(await dlg(v, "phase-blocked").innerText().catch(() => "")), "時相の欄が押せず、理由（ThickSlab・断面の切り替え）が出る", await dlg(v, "phase-blocked").innerText().catch(() => ""));
+      check(await dlg(v, "save").isEnabled(), "スライス方向（合成画像）は書き出せるまま");
+      await shoot(v, "p05-dialog-thickslab");
+    } else {
+      pending("ThickSlab の表示中の時相の欄", `窓にプレビューが出ない（${await dlg(v, "block").innerText().catch(() => "理由の表示なし")}）`);
+    }
+    await closeDialog(v);
+    await v.close();
+
+    console.log("\n[P6] 欠けた時相（(時相 2, スライス 3) の 1 枚が無いシリーズ）");
+    v = await openViewer([path.join(PH, "fourd-hole")], 17);
+    tile = v.locator('[data-testid="series-viewer-root"]').first();
+    await setRange(tile, Z_SLIDER, 2);
+    check((await shownCode(v, sops, "first")) === 2, "検査の前提: 時相 1・スライス 3 を表示している（番号 2）", await shownCode(v, sops, "first"));
+    await openDialog(v);
+    await waitPreview(v);
+    await dlg(v, "direction-phase").check();
+    await waitPreview(v);
+    const exText = await dlg(v, "excluded").innerText().catch(() => "");
+    check((await dlg(v, "summary").getAttribute("data-frames")) === "2" && /(^|\D)1(\D|$)/.test(exText), "コマ数 2 で、「欠けた画像 1 枚は除きます」が出る", exText);
+    await shoot(v, "p06-dialog-hole");
+    await closeDialog(v);
+    const h1 = await exportTo(v, "hole-z3.mp4", { direction: "phase" });
+    await closeDialog(v);
+    const ch1 = compare(h1.file, phaseCodes(2, [0, 2]), 1000, 2000, false);
+    check(ch1.info.frames === 2 && same(ch1.slices, [2, 14]) && ch1.diff! <= ch1.tol!, "欠けた時相 2 を除いた 2 コマ（番号 2・14）", ch1);
+    await setRange(tile, Z_SLIDER, 0);
+    const h2 = await exportTo(v, "hole-z1.mp4", { direction: "phase" });
+    await closeDialog(v);
+    const ch2 = compare(h2.file, phaseCodes(0, [0, 1, 2]), 1000, 2000, false);
+    check(ch2.info.frames === 3 && same(ch2.slices, [0, 6, 12]), "欠けの無いスライス 1 では 3 コマ（番号 0・6・12）", ch2.slices);
+    await v.close();
+
+    console.log("\n[P7] 時相が 1 つのシリーズ・時間方向に連結したタイル・上下に連結したタイル");
+    v = await openViewer([path.join(PH, "phases")], 30);
+    await openDialog(v);
+    await waitPreview(v);
+    check((await dlg(v, "direction-phase").isDisabled()) && (await dlg(v, "phase-blocked").count()) === 1, "時相が 1 つのシリーズ: 時相の欄が押せず、理由が出る", await dlg(v, "phase-blocked").innerText().catch(() => ""));
+    await shoot(v, "p07-dialog-one-phase");
+    await closeDialog(v);
+    const pick = async (numbers: number[]) => {
+      const panel = v.getByTestId("left-panel");
+      const clear = panel.getByRole("button", { name: /^(選択を解除|Clear selection)$/ });
+      if (await clear.isVisible().catch(() => false)) await clear.click();
+      const picks = panel.getByTestId("series-concat-pick");
+      for (let i = 0; i < (await picks.count()); i++) {
+        const label = (await picks.nth(i).evaluate((e) => (e.nextElementSibling as HTMLElement | null)?.textContent ?? "")).trim();
+        const m = /^#(\d+)/.exec(label);
+        if (m && numbers.includes(Number(m[1]))) { await picks.nth(i).check(); await v.waitForTimeout(150); }
+      }
+      await panel.getByTestId("series-concat-open").click();
+      const cd2 = v.getByTestId("open-concat-dialog");
+      await cd2.waitFor({ state: "visible", timeout: 20_000 });
+      await cd2.getByTestId("open-concat-status").waitFor({ state: "visible", timeout: 30_000 });
+      await v.waitForTimeout(1500);
+      return cd2;
+    };
+    const tilesBefore = await v.locator('[data-testid="series-viewer-root"]').count();
+    const od = await pick([21, 22, 23]);
+    check(await od.getByTestId("open-concat-axis-t").isChecked(), "検査の前提: 3 シリーズは時間方向の連結になる");
+    const order = (await od.getByTestId("open-concat-phase").allTextContents()).map((x) => /#(\d+)/.exec(x)?.[1]);
+    check(same(order, ["22", "23", "21"]), "検査の前提: 時相の並びは取得時刻の順（#22 → #23 → #21）", order);
+    await od.getByTestId("open-concat-confirm").click();
+    await v.getByTestId("series-concat-banner").waitFor({ state: "visible", timeout: 60_000 });
+    await v.waitForTimeout(2500);
+    check((await v.locator('[data-testid="series-viewer-root"]').count()) === tilesBefore + 1, "連結タイルが 1 つ開いた");
+    tile = v.locator('[data-testid="series-viewer-root"]').last();
+    await tile.click({ position: { x: 10, y: 10 } });
+    await setRange(tile, Z_SLIDER, 1);
+    await setRange(tile, T_SLIDER, 0);
+    check((await shownCode(v, sops, "last")) === NPZ * 1 + 1, "検査の前提: 連結タイルは 時相 1（#22）・スライス 2 を表示している（番号 7）", await shownCode(v, sops, "last"));
+    await openDialog(v).then(() => check(true, "時間方向に連結したタイルで、動画の窓が開く"), (e) => check(false, "時間方向に連結したタイルで、動画の窓が開く", String(e).slice(0, 200)));
+    await waitPreview(v);
+    await dlg(v, "direction-phase").check();
+    await waitPreview(v);
+    const namesText = await dlg(v, "phase-names").innerText().catch(() => "");
+    check((await dlg(v, "summary").getAttribute("data-frames")) === "3" && /#22/.test(namesText) && /#21/.test(namesText), "コマ数 3 で、時相の名前に最初（#22）と最後（#21）のシリーズが出る", namesText);
+    await shoot(v, "p08-dialog-concat-phase");
+    await closeDialog(v);
+    const k1 = await exportTo(v, "concat-phase.mp4", { direction: "phase" });
+    await closeDialog(v);
+    const ck1 = compare(k1.file, [7, 13, 1], 1000, 2000, false);
+    check(k1.result === "saved" && same(ck1.slices, [7, 13, 1]) && ck1.diff! <= ck1.tol!, "時相方向: #22 → #23 → #21 のスライス 2（番号 7・13・1）", ck1);
+    const k2 = await exportTo(v, "concat-slice.mp4");
+    await closeDialog(v);
+    const ck2 = compare(k2.file, [6, 7, 8, 9, 10, 11], 1000, 2000, false);
+    check(k2.result === "saved" && same(ck2.slices, [6, 7, 8, 9, 10, 11]) && ck2.diff! <= ck2.tol!, "スライス方向: 表示中の時相（#22）のスライス 1〜6（番号 6〜11）", ck2.slices);
+
+    const od2 = await pick([31, 32]);
+    const zAxis = od2.getByTestId("open-concat-axis-z");
+    if (await zAxis.count()) await zAxis.check().catch(() => undefined);
+    const spatial = !(await od2.getByTestId("open-concat-axis-t").isChecked().catch(() => false));
+    await od2.getByTestId("open-concat-confirm").click();
+    await v.waitForTimeout(4000);
+    if (spatial && (await v.locator('[data-testid="series-viewer-root"]').count()) === tilesBefore + 2) {
+      await v.locator('[data-testid="series-viewer-root"]').last().click({ position: { x: 10, y: 10 } });
+      await v.getByTestId("viewer2d-menu-file").click();
+      await v.getByTestId("viewer2d-file-export-movie").click();
+      await v.waitForTimeout(800);
+      const body = await v.locator("body").innerText();
+      check((await v.getByTestId("movie-export-dialog").count()) === 0 && /上下に連結して開いたタイルは、動画にできません|joining series end to end/.test(body), "上下に連結したタイル: 窓は開かず、理由の知らせが出る");
+      await shoot(v, "p09-spatial-concat-notice");
+    } else {
+      pending("上下に連結したタイルの知らせ", "上下の連結タイルを開けなかった");
+    }
+    pending("一時タイル（プラグインの計算結果）の知らせ", "この検査では一時タイルを作れない");
+    await v.close();
+
+    const real = process.env.MOVIE_REAL_DIR;
+    if (real && fs.existsSync(real)) {
+      console.log("\n[P8] 実データ: 時相方向");
+      await resetDb(http);
+      const ri = await importPaths(http, [real]);
+      await mainPage.reload();
+      await mainPage.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 30_000 });
+      await openFirstSeriesInViewer(mainPage, createStepRecorder());
+      const v4 = await driver.waitForNewPage(() => mainPage.getByTestId("viewer2d-toolbar-button").click(), (u) => u.includes("2dviewer"));
+      await v4.getByTestId("series-viewer-root").first().waitFor({ state: "visible", timeout: 30_000 });
+      await v4.waitForTimeout(6000);
+      const t4 = v4.locator('[data-testid="series-viewer-root"]').first();
+      const zMax = Number(await t4.locator(Z_SLIDER).first().getAttribute("max"));
+      const tMax = Number(await t4.locator(T_SLIDER).first().getAttribute("max").catch(() => "0"));
+      await setRange(t4, Z_SLIDER, Math.floor(zMax / 2));
+      await v4.waitForTimeout(1500);
+      const realFile = path.join(OUT, "real-phase.mp4");
+      fs.rmSync(realFile, { force: true });
+      await saveTo(realFile);
+      await openDialog(v4);
+      await waitPreview(v4);
+      if (await dlg(v4, "direction-phase").isEnabled().catch(() => false)) {
+        await dlg(v4, "direction-phase").check();
+        await waitPreview(v4);
+        const n = Number(await dlg(v4, "summary").getAttribute("data-frames"));
+        await shoot(v4, "p10-dialog-real-phase");
+        const t0 = Date.now();
+        await dlg(v4, "save").click();
+        const rr = await waitResult(v4);
+        const ms = Date.now() - t0;
+        const ir = rr === "saved" ? probe(realFile) : null;
+        check(rr === "saved" && ir?.frames === n && n === tMax + 1, `実データ（取り込み ${ri.imported} 枚）: 画面の時相の数（${tMax + 1}）・窓のコマ数（${n}）・MP4 のコマ数が同じで、保存できた`, { rr, ir });
+        if (ir) {
+          console.log(`  実測: ${n} コマ・${ir.width} × ${ir.height}、${ms} ms、MP4 ${Math.round(fs.statSync(realFile).size / 1024)} KB`);
+          for (let i = 0; i < Math.min(n, 4); i++) execFileSync("ffmpeg", ["-y", "-v", "error", "-i", realFile, "-vf", `select=eq(n\\,${i})`, "-vframes", "1", path.join(OUT, `real-phase-${i + 1}.png`)]);
+        }
+      } else {
+        pending("実データの時相方向", `時相の欄を選べない（${await dlg(v4, "phase-blocked").innerText().catch(() => "欄なし")}）`);
+      }
+    }
+  } finally {
+    await restoreLocale().catch(() => undefined);
+    await driver.stop();
+  }
+}
+
 async function runWeb(): Promise<void> {
   const driver = new WebDriver({ http: 18290, scp: 18291, vite: 18293 }, { viewport: { width: 1500, height: 900 }, locale: "ja-JP" });
   await driver.start();
   try {
     const http = driver.ports.http;
     await resetDb(http);
-    const imp = await importPaths(http, [path.join(PH, "stack")]);
-    check(imp.imported === NZ && imp.failed === 0, `ファントムを取り込めた（${NZ} 枚）`, imp);
+    const phasePart = PART === "phase";
+    const imp = await importPaths(http, [path.join(PH, phasePart ? "fourd" : "stack")]);
+    check(imp.imported === (phasePart ? 18 : NZ) && imp.failed === 0, `ファントムを取り込めた（${phasePart ? 18 : NZ} 枚）`, imp);
     const main = driver.page;
     await main.reload();
     await waitForMainScreenReady(main, 60_000);
@@ -566,6 +920,26 @@ async function runWeb(): Promise<void> {
     await v.locator('[data-testid="viewer2d-canvas-host"] canvas').first().waitFor({ timeout: 60_000 });
     await v.waitForTimeout(4000);
 
+    if (phasePart) {
+      console.log("\n[web] 時相方向を書き出す（保存はダウンロード）");
+      await openDialog(v);
+      await waitPreview(v);
+      await dlg(v, "direction-phase").check();
+      await waitPreview(v);
+      check((await dlg(v, "summary").getAttribute("data-frames")) === "3", "時相にすると、コマ数 3", await dlg(v, "summary").innerText());
+      const [dl] = await Promise.all([v.waitForEvent("download", { timeout: 120_000 }), dlg(v, "save").click()]);
+      const pf = path.join(OUT, "web-phase.mp4");
+      await dl.saveAs(pf);
+      check(dl.suggestedFilename() === "GRAPHY_MR_S11_T.mp4", "ダウンロードの名前は GRAPHY_MR_S11_T.mp4", dl.suggestedFilename());
+      check((await waitResult(v)) === "saved", "窓は保存済みになる");
+      await shoot(v, "web-p01-phase-saved");
+      const pi = probe(pf);
+      const pc = pyRun<Compare>("compare", { dir: path.join(PH, "fourd"), mp4: pf, w: pi.width, h: pi.height, indices: [0, 6, 12], wc: 1000, ww: 2000, invert: false });
+      check(pi.codec === "h264" && pi.frames === 3 && pi.width === 64 && pi.height === 48, "MP4（H.264）で、コマ数 3・64 × 48", pi);
+      check(pc.best === 0 && pc.diff! <= pc.tol!, "画素が予測と一致", pc);
+      check(JSON.stringify(pc.slices) === JSON.stringify([0, 6, 12]), "コマは 時相 1・2・3 のスライス 1（番号 0・6・12）", pc.slices);
+      return;
+    }
     console.log("\n[web] 既定のまま書き出す（保存はダウンロード）");
     await openDialog(v);
     await waitPreview(v);
@@ -592,11 +966,11 @@ async function main(): Promise<void> {
   if (!hasTool("ffmpeg") || !hasTool("ffprobe")) {
     pending("すべて", "ffmpeg・ffprobe が PATH に無い");
   } else {
-    const r = spawnSync(py, ["-I", path.join(AUTOMATOR_ROOT, "scripts", "make-movie-phantom.py"), PH, "--nz", String(NZ), ...(MODE === "web" ? [] : ["--long", String(NLONG)])], { encoding: "utf8" });
+    const r = spawnSync(py, ["-I", path.join(AUTOMATOR_ROOT, "scripts", "make-movie-phantom.py"), PH, "--nz", String(NZ), ...(PART === "phase" ? ["--phases"] : MODE === "web" ? [] : ["--long", String(NLONG)])], { encoding: "utf8" });
     if (r.status !== 0) throw new Error(`ファントムを作れません: ${r.stderr}`);
-    await (MODE === "web" ? runWeb() : runDesktop());
+    await (MODE === "web" ? runWeb() : PART === "phase" ? runPhaseDesktop() : runDesktop());
   }
-  console.log(`\n${MODE}: 合格 ${passed} / 失敗 ${failures.length} / 未達 ${unreached.length}`);
+  console.log(`\n${MODE}${PART === "phase" ? "・時相" : ""}: 合格 ${passed} / 失敗 ${failures.length} / 未達 ${unreached.length}`);
   for (const u of unreached) console.log(` 未達: ${u}`);
   for (const f of failures) console.log(` 失敗: ${f}`);
   if (failures.length > 0) process.exitCode = 1;

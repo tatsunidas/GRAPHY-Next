@@ -114,7 +114,7 @@ import { createFolderSink, createZipSink, runDicomSeriesExport, runSeriesExport,
 import { DEFAULT_SELECTION, buildExportBytes, bytesToDataUrl, exportExtension, exportMime, isSyntheticImageId, isUsableWindow, nativePixelSpacing, windowInPixelUnit, type DicomBlock, type DicomDisplay, type DicomTagsBlock, type ExportBlock, type ExportFormat, type ExportSelection, type PixelSource } from "../viewer/imageExport";
 import { readModalitySlice } from "../viewer/pixelCalibration";
 import { MovieExportDialog, type MovieExportOptions, type MoviePreview, type MovieRunResult } from "./MovieExportDialog";
-import { createMovieSink, movieFileName, movieFrameGeometry, evenSlice, movieFrameNames, orientSlice, type MovieBlock, type MovieSource } from "../viewer/movieExport";
+import { createMovieSink, movieDisplayedId, movieFileName, movieFrameGeometry, movieSizeGuard, evenSlice, movieFrameNames, orientSlice, type MovieBlock, type MovieDirection, type MovieSource } from "../viewer/movieExport";
 import { downloadBytes } from "../viewer/xaFrameExport";
 import { captureTileSnapshot, type TileSnapshot } from "../viewer/screenCaptureCompose";
 import { PrintDialog, type PrintJob } from "../print/PrintDialog";
@@ -2121,13 +2121,20 @@ function TileGrid({
   // 動画（MP4）の書き出し。対象のタイルの決め方は画像の書き出しと同じ。コマは原寸の画素から作り、画面は動かさない。
   const [movieExport, setMovieExport] = useState<{ tileId: string; source: MovieSource; block: MovieBlock | null; meta: { modality?: string | null; seriesNumber?: number | null } } | null>(null);
   const openMovieExport = (tileId?: string) => {
-    const r = prepareSaveSc(tileId);
-    if (!r.ok) { notify(t(r.key)); return; }
-    const tid = r.tile.id;
+    // 対象は選択中か最後に触ったタイル。時間方向に連結したタイルは通す（並びは 1 本の時相の軸として読める）。
+    const tid = tileId ?? resolveRoiEditTarget();
+    const tile = patient.tiles.find((tl) => tl.id === tid);
+    if (!tid || !tile) { notify(t("saveSc.pickTile")); return; }
+    if (tile.transient) { notify(t("series.transient.disabled")); return; }
+    if (tile.concat && tile.concat.axis !== "t") { notify(t("movieExport.unavailable.concat")); return; }
+    if (tile.instances.some(isVideoInstance)) { notify(t("saveSc.video")); return; }
+    const snapshot = snapshotTile(tid, tile.series.modality);
+    if (!snapshot) { notify(t("saveSc.captureFailed")); return; }
+    const r = { tile, snapshot };
     const source = getSeriesCommands(tid)?.getMovieSource();
     if (!source) { notify(t("saveSc.pickTile")); return; }
     const vs = queryViewerCommand(tid, (c) => c.getViewState());
-    const img = cache.getImage(source.ids[source.index] ?? "");
+    const img = cache.getImage(movieDisplayedId(source) ?? "");
     const block: MovieBlock | null = source.blocked
       ?? (source.ids.length < 2 ? "single"
         : r.snapshot.overlay ? "overlay"
@@ -2135,7 +2142,7 @@ function TileGrid({
         : !img || !vs?.visibleRegion ? "view"
         : !movieFrameGeometry(vs.visibleRegion.corners, img.columns, img.rows, false) ? "rotation"
         // 合成表示と SUV 校正の併用は、係数が二重に掛からないことを確かめるまで選ばせない。
-        : source.synthetic && suvForImageId(source.ids[0]) ? "suv-synthetic"
+        : source.synthetic && suvForImageId(movieDisplayedId(source)) ? "suv-synthetic"
         : null);
     setMovieExport({ tileId: tid, source, block, meta: { modality: r.tile.series.modality, seriesNumber: r.tile.series.seriesNumber } });
   };
@@ -2153,11 +2160,13 @@ function TileGrid({
   const movieDisplay = (me: NonNullable<typeof movieExport>) => {
     const vs = queryViewerCommand(me.tileId, (c) => c.getViewState());
     const lut = vs?.colormap ? queryViewerCommand(me.tileId, (c) => c.getLutData()) : null;
-    const win = vs && vs.windowWidth > 0 ? windowInPixelUnit({ center: vs.windowCenter, width: vs.windowWidth }, suvForImageId(me.source.ids[0])?.scale) : null;
+    const win = vs && vs.windowWidth > 0 ? windowInPixelUnit({ center: vs.windowCenter, width: vs.windowWidth }, suvForImageId(movieDisplayedId(me.source))?.scale) : null;
     return { win, invert: vs?.invert ?? false, lut: lut ?? null };
   };
-  const renderMoviePreview = async (me: NonNullable<typeof movieExport>, o: { index: number; crop: boolean; scale: number }): Promise<MoviePreview | null> => {
-    const id = me.source.ids[o.index];
+  const movieIds = (me: NonNullable<typeof movieExport>, direction: MovieDirection): string[] =>
+    direction === "phase" ? me.source.phase?.ids ?? [] : me.source.ids;
+  const renderMoviePreview = async (me: NonNullable<typeof movieExport>, o: { direction: MovieDirection; index: number; crop: boolean; scale: number }): Promise<MoviePreview | null> => {
+    const id = movieIds(me, o.direction)[o.index];
     const read = id ? await readModalitySlice(id) : null;
     if (!id || !read) return null;
     const slice = movieOrienter(me.tileId, o.crop)({ ...read, pixelSpacing: null }, id);
@@ -2179,12 +2188,14 @@ function TileGrid({
     me: NonNullable<typeof movieExport>, o: MovieExportOptions,
     ctl: { isCancelled: () => boolean; onProgress: (done: number, total: number) => void; onEncoding: () => void },
   ): Promise<MovieRunResult> => {
-    const ids = o.indices.map((i) => me.source.ids[i]);
+    const all = movieIds(me, o.direction);
+    const ids = o.indices.map((i) => all[i]);
     const d = movieDisplay(me);
     const orient = movieOrienter(me.tileId, o.crop);
+    const sameSize = movieSizeGuard((n) => t("movieExport.sizeMismatch", { n }));
     const sink = createMovieSink({
       fps: o.fps, maxBytes: WEB_SERIES_MAX_BYTES, encode: encodeFramesMp4, onEncoding: ctl.onEncoding,
-      save: (mp4) => saveMovieBytes(mp4, movieFileName(me.meta, "mp4"), "mp4"),
+      save: (mp4) => saveMovieBytes(mp4, movieFileName(me.meta, "mp4", o.direction), "mp4"),
     });
     try {
       const r = await runSeriesExport({
@@ -2195,7 +2206,7 @@ function TileGrid({
           const slice = await readModalitySlice(id);
           return slice ? { ...slice, pixelSpacing: null } : null;
         },
-        transform: (slice, i) => orient(slice, ids[i]),
+        transform: (slice, i) => sameSize(orient(slice, ids[i]), i),
         isCancelled: ctl.isCancelled, onProgress: ctl.onProgress, sink,
       });
       if (r.status !== "done") return { ok: false, canceled: true };
@@ -4066,12 +4077,13 @@ function TileGrid({
         <MovieExportDialog
           count={movieExport.source.ids.length}
           excluded={movieExport.source.excluded}
+          phase={movieExport.source.phase ? { count: movieExport.source.phase.ids.length, excluded: movieExport.source.phase.excluded, labels: movieExport.source.phase.labels, blocked: movieExport.source.phase.blocked } : null}
           defaultFps={movieExport.source.fps}
           block={movieExport.block}
-          fileName={movieFileName(movieExport.meta, "mp4")}
+          fileName={(d) => movieFileName(movieExport.meta, "mp4", d)}
           renderPreview={(o) => renderMoviePreview(movieExport, o)}
           run={(o, ctl) => runMovieExport(movieExport, o, ctl)}
-          saveZip={(zip) => saveMovieBytes(zip, movieFileName(movieExport.meta, "zip"), "zip")}
+          saveZip={(zip, d) => saveMovieBytes(zip, movieFileName(movieExport.meta, "zip", d), "zip")}
           onClose={() => setMovieExport(null)}
         />
       )}
