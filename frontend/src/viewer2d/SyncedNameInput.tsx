@@ -17,12 +17,14 @@ export function SyncedNameInput({
   style,
   title,
   onClick,
+  testId,
 }: {
   value: string;
   onValueChange: (v: string) => void;
   style?: CSSProperties;
   title?: string;
   onClick?: MouseEventHandler<HTMLInputElement>;
+  testId?: string;
 }) {
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -35,6 +37,7 @@ export function SyncedNameInput({
       type="text"
       style={style}
       title={title}
+      data-testid={testId}
       defaultValue={value}
       onClick={onClick}
       onChange={(e) => onValueChange(e.target.value)}

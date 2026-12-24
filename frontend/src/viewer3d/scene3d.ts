@@ -70,6 +70,7 @@ import {
   clearMeasurements,
   getMeasurements,
   nextMeasureId,
+  measurePhase,
   updateMeasurement,
   type Measurement3D,
 } from "./measureStore";
@@ -1466,7 +1467,7 @@ export function pickSurfacePoint(ray: Ray, ignoreIds: readonly (string | null)[]
 export function addMeasurement3D(a: V3, b: V3): string {
   const id = nextMeasureId();
   const distMm = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-  const m: Measurement3D = { id, a, b, distMm };
+  const m: Measurement3D = { id, a, b, distMm, ...measurePhase() };
   addMeasurement(m);
   render();
   record({
@@ -1529,7 +1530,8 @@ export function removeMeasurement3D(id: string): void {
 
 /** 画素から作った物の数。時相を変えると中身が合わなくなる（シーンの物体・計測）。 */
 export function voxelDerivedCounts(): { objects: number; measurements: number } {
-  return { objects: getSceneObjects().length, measurements: getMeasurements().length };
+  // 定規は患者座標で保存し、時相ごとに出し分ける。画素から作った物ではないので、時相の切り替えを止めない。
+  return { objects: getSceneObjects().length, measurements: 0 };
 }
 
 /** 画素から作った物をすべて捨てる（元に戻せない。履歴も消す）。時相を変える前に、利用者の同意を得てから呼ぶ。 */
@@ -1541,7 +1543,6 @@ export function discardVoxelDerived(): void {
     dataById.delete(o.id);
     removeSceneObject(o.id);
   }
-  for (const m of getMeasurements().slice()) removeMeasurement(m.id);
   clearUndo();
   render();
 }

@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { sopOfImageId } from "./roiRestore";
 import { getCinematicLook } from "./cinematicLook";
 import { cache, Enums as csEnums, getRenderingEngine, metaData } from "@cornerstonejs/core";
 import { ENGINE_ID } from "./Viewer2D";
@@ -22,7 +23,10 @@ import {
 } from "../plugins/pluginVesselApi";
 import { calibrationForImageId, loaderSpacingFor, setXaUserCalibration } from "./xaCalibrationProvider";
 import { getViewerContext } from "./viewerContext";
-import { addSphere3D } from "./sphere3dStore";
+import { addMeasure3d, addRoi3d, listMeasure3d, newRoi3dId, removeRoi3d } from "./roiLedger";
+import { readRois3d } from "./roiRead3d";
+import { measureDistanceMm } from "./roiMeasure3d";
+import { sphereSolid } from "./roi3dBox";
 import { worldToImageCoords } from "./imageCoords";
 import { getCrossPoint, debugCrossPointTiles } from "./crossPoint";
 import type { Geometry3DPixelStats } from "./vtkGeometryView";
@@ -1501,6 +1505,12 @@ declare global {
   interface Window {
     __graphyDebug?: {
       seedSphere3D: typeof seedSphere3D;
+      seedMeasure3D: typeof seedMeasure3D;
+      seedBox3D: typeof seedBox3D;
+      readRois3D: typeof readRois3d;
+      removeRoi3D: typeof removeRoi3d;
+      listMeasures3D: typeof listMeasures3D;
+      currentRoiContext: typeof currentRoiContext;
       getSpacingProbe: typeof getSpacingProbe;
       probeUserCalibration: typeof probeUserCalibration;
       getRoiStatsPair: typeof getRoiStatsPair;
@@ -1724,7 +1734,7 @@ let installed = false;
 
 /** 冪等: 何度呼んでも安全（SeriesViewer マウントの都度呼ばれる想定）。 */
 /**
- * 球（Sphere3D）を、いま表示中のスライスを参照スタックとして直接作る（DEV 限定）。
+ * 球（台帳の楕円体 solid）を、いま表示中のスライスを参照スタックとして直接作る（DEV 限定）。
  * 円 ROI を描く UI が無い（CircleROI ツールは未登録）ため、自動検査が球の行を作る口として使う。
  */
 function seedSphere3D(center: [number, number, number], radiusMm: number): string | null {
@@ -1733,16 +1743,56 @@ function seedSphere3D(center: [number, number, number], radiusMm: number): strin
   const vp = engine?.getViewports()[0] as any;
   const refImageId = vp?.getCurrentImageId?.() as string | undefined;
   if (!refImageId) return null;
-  return addSphere3D({
-    studyUid: "", seriesUid: "", refImageId, center, radiusMm,
-    c: "all", t: "all", patientKey: "", label: "Sphere", color: "#00e5ff", visible: true,
+  const id = newRoi3dId();
+  const ctx = getViewerContext(vp.id as string);
+  addRoi3d({
+    ...sphereSolid(id, center, radiusMm),
+    studyUid: ctx?.studyUid ?? "", seriesUid: ctx?.seriesUid ?? "", refImageId,
+    refSopInstanceUid: sopOfImageId(refImageId) ?? undefined,
+    c: "all", t: "all", patientKey: ctx?.patientKey ?? "", seriesLabel: ctx?.seriesLabel, label: "Sphere", color: "#00e5ff", visible: true,
   });
+  return id;
+}
+
+/** 3D の定規を台帳へ直接作る（DEV 限定。3D 窓の表面ピックを使わずに自動検査が定規を作る口）。 */
+function seedMeasure3D(a: [number, number, number], b: [number, number, number]): string {
+  const id = newRoi3dId();
+  addMeasure3d({ id, a, b });
+  return id;
+}
+
+/** 箱 solid を台帳へ直接作る（DEV 限定。プラグインが読む 3D ROI の自動検査用）。 */
+function seedBox3D(center: [number, number, number], size: [number, number, number]): string {
+  const id = newRoi3dId();
+  const ctx = currentRoiContext();
+  addRoi3d({ id, shape: "box", center, size, studyUid: ctx?.studyUid ?? "", seriesUid: ctx?.seriesUid ?? "", c: "all", t: "all", label: "Box" });
+  return id;
+}
+
+/** 台帳の 3D 定規（DEV 限定。距離は端点から導いた値）。 */
+function listMeasures3D(): Array<{ id: string; label?: string; visible?: boolean; distMm: number; seriesUid?: string }> {
+  return listMeasure3d().map((m) => ({ id: m.id, label: m.label, visible: m.visible, distMm: measureDistanceMm(m), seriesUid: m.seriesUid }));
+}
+
+/** 先頭ビューポートの患者・スタディ・シリーズ（DEV 限定。自動検査が保存先の患者キーを知る口）。 */
+function currentRoiContext(): { patientKey: string; studyUid: string; seriesUid: string } | null {
+  const engine = getRenderingEngine(ENGINE_ID);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const vp = engine?.getViewports()[0] as any;
+  const ctx = vp ? getViewerContext(vp.id as string) : undefined;
+  return ctx ? { patientKey: ctx.patientKey, studyUid: ctx.studyUid, seriesUid: ctx.seriesUid } : null;
 }
 
 export function installDebugApi(): void {
   if (installed || !import.meta.env.DEV) return;
   window.__graphyDebug = {
     seedSphere3D,
+    seedMeasure3D,
+    seedBox3D,
+    readRois3D: readRois3d,
+    removeRoi3D: removeRoi3d,
+    listMeasures3D,
+    currentRoiContext,
     getSpacingProbe,
     probeUserCalibration,
     getRoiStatsPair,
