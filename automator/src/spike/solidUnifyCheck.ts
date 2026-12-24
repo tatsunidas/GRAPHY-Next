@@ -7,11 +7,11 @@
  * ⚠ 球は DEV 限定の `__graphyDebug.seedSphere3D` で作る（円 ROI からの作成ボタンは検査できていない）。
  *   「MPR で作った箱」は MPR を操作せず、同じ形式の solid を保存 API へ直接書いて代用する（表示側の検査）。
  * 流れ:
- *   S1 球を作る → 保存先ドキュメント（schema 1・solids 1 件・径 20×20×20・シリーズ UID が窓のもの）
+ *   S1 球を作る → 保存先ドキュメント（schema 1・spheres 1 件・半径 10・シリーズ UID が窓のもの・solids には書かない）
  *   S2 負例: 別患者のドキュメントには出ない
  *   S3 閉じて開き直す → 球の行・半径 10・断面プレビューが復元される
  *   S4 復元した球を焼き込む → 体積が旧実装の基準値（3924 mm³、同じ球・同じ格子）と一致
- *   S5 削除 → 保存先に solids 0 件＋墓標、開き直しても復活しない
+ *   S5 削除 → 保存先に spheres・solids とも 0 件＋墓標、開き直しても復活しない
  *   S6 MPR 由来の箱（径が等しくない・refImageId なし）を保存先へ書く → 開くと行にサイズ欄、4 点の矩形プレビュー、焼き込みは無効
  */
 import fs from "node:fs";
@@ -31,7 +31,7 @@ const { check, summary } = createChecker();
 const R = 10;
 const BASELINE_VOL = 3924; // 旧実装（球ストア）で同じ球・同じ格子を焼いた体積（mm³）
 
-interface Doc { schema: number; rois: unknown[]; solids?: Array<{ id: string; shape: string; size: number[]; seriesUid?: string; refImageId?: string }>; deleted?: Array<{ roiUid: string }> }
+interface Doc { schema: number; rois: unknown[]; solids?: Array<{ id: string; shape: string; size: number[]; seriesUid?: string; refImageId?: string }>; deleted?: Array<{ roiUid: string }>; spheres?: Array<{ uid: string; radiusMm: number; seriesUid: string }> }
 interface Dto { json: string | null; version: number | null }
 
 async function dto(port: number, pk: string): Promise<Dto> {
@@ -117,10 +117,11 @@ async function main(): Promise<void> {
     check((await rows(v).count()) === 1, "球の行が 1 行できる");
     await v.waitForTimeout(2500);
     const doc1 = await docOf(port, ctx.patientKey);
-    check(doc1?.schema === 1 && doc1.solids?.length === 1, "保存: schema 1・solids 1 件", doc1);
-    check(JSON.stringify(doc1?.solids?.[0]?.size) === JSON.stringify([2 * R, 2 * R, 2 * R]) && doc1?.solids?.[0]?.shape === "ellipsoid", "径が 20×20×20 の楕円体", doc1?.solids?.[0]);
-    check(doc1?.solids?.[0]?.seriesUid === ctx.seriesUid, "シリーズ UID が窓のもの", doc1?.solids?.[0]?.seriesUid);
-    const sphereId = doc1?.solids?.[0]?.id ?? "";
+    // 参照スライスの分かる球は `spheres` に書く（以前の版でも見える形）。同じ球を `solids` には書かない。
+    check(doc1?.schema === 1 && doc1.spheres?.length === 1 && !doc1.solids?.length, "保存: schema 1・spheres 1 件・solids なし", doc1);
+    check(doc1?.spheres?.[0]?.radiusMm === R, "半径が 10", doc1?.spheres?.[0]);
+    check(doc1?.spheres?.[0]?.seriesUid === ctx.seriesUid, "シリーズ UID が窓のもの", doc1?.spheres?.[0]?.seriesUid);
+    const sphereId = doc1?.spheres?.[0]?.uid ?? "";
 
     console.log("\n[S2] 負例: 別患者");
     check((await docOf(port, "OTHER-PATIENT")) === null, "別患者のドキュメントには出ない");
@@ -143,7 +144,7 @@ async function main(): Promise<void> {
     await rows(v).getByTestId("roi-row-delete").click(); // 焼き込みで増えた塗りの行の削除ボタンと取り違えない
     await v.waitForTimeout(3000);
     const doc2 = await docOf(port, ctx.patientKey);
-    check((doc2?.solids?.length ?? -1) === 0, "保存先の solids が 0 件", doc2?.solids);
+    check(!!doc2 && !doc2.spheres?.length && !doc2.solids?.length, "保存先の spheres・solids が 0 件", doc2);
     check((doc2?.deleted ?? []).some((x) => x.roiUid === sphereId), "墓標が立つ", doc2?.deleted);
     await v.close();
     v = await openViewer(d);
