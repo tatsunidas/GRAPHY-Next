@@ -28,7 +28,7 @@ const setNumber = async (id: string, v: number) => act(async () => {
 async function open(over: Partial<Props> = {}) {
   await act(async () => {
     root.render(createElement(I18nProvider, null, createElement(MovieExportDialog, {
-      count: 5, excluded: 0, defaultFps: 10, block: null, fileName: "GRAPHY_CT_S3.mp4", renderPreview, run, saveZip, onClose, ...over,
+      count: 5, excluded: 0, defaultFps: 10, block: null, fileName: (d) => (d === "phase" ? "GRAPHY_CT_S3_T.mp4" : "GRAPHY_CT_S3.mp4"), renderPreview, run, saveZip, onClose, ...over,
     })));
   });
 }
@@ -53,10 +53,10 @@ describe("MovieExportDialog", () => {
     expect(q("movie-export-summary")!.getAttribute("data-frames")).toBe("5");
     expect(q("movie-export-summary")!.textContent).toContain("0.5");
     expect(q("movie-export-size")!.textContent).toBe("64 × 48");
-    expect(renderPreview).toHaveBeenLastCalledWith({ index: 0, crop: true, scale: 1 });
+    expect(renderPreview).toHaveBeenLastCalledWith({ direction: "slice", index: 0, crop: true, scale: 1 });
     await click("movie-export-save");
     expect(run).toHaveBeenCalledTimes(1);
-    expect(run.mock.calls[0][0]).toEqual({ indices: [0, 1, 2, 3, 4], fps: 10, crop: true, scale: 1 });
+    expect(run.mock.calls[0][0]).toEqual({ direction: "slice", indices: [0, 1, 2, 3, 4], fps: 10, crop: true, scale: 1 });
     expect(q("movie-export-done")).not.toBeNull();
     expect(q("movie-export-dialog")!.getAttribute("data-result")).toBe("saved");
   });
@@ -67,7 +67,7 @@ describe("MovieExportDialog", () => {
     await setNumber("movie-export-end", 9);
     await setNumber("movie-export-step", 3);
     expect(q("movie-export-summary")!.getAttribute("data-frames")).toBe("3");
-    expect(renderPreview).toHaveBeenLastCalledWith({ index: 1, crop: true, scale: 1 });
+    expect(renderPreview).toHaveBeenLastCalledWith({ direction: "slice", index: 1, crop: true, scale: 1 });
     await click("movie-export-save");
     expect(run.mock.calls[0][0].indices).toEqual([1, 4, 7]);
   });
@@ -97,7 +97,7 @@ describe("MovieExportDialog", () => {
     expect(q("movie-export-done")).toBeNull();
     await click("movie-export-save-zip");
     expect(saveZip).toHaveBeenCalledTimes(1);
-    expect(saveZip).toHaveBeenCalledWith(zip);
+    expect(saveZip).toHaveBeenCalledWith(zip, "slice");
     expect(q("movie-export-zip-done")).not.toBeNull();
     expect(q("movie-export-needs-ffmpeg")).toBeNull();
   });
@@ -124,6 +124,51 @@ describe("MovieExportDialog", () => {
     await open();
     expect(q("movie-export-preview-empty")).not.toBeNull();
     expect(q<HTMLButtonElement>("movie-export-save")!.disabled).toBe(true);
+  });
+
+  const phase = (blocked: "one-phase" | "synthetic" | null = null, count = 3) => ({ count, excluded: 1, labels: ["#2 A", "#3 B", "#1 C"].slice(0, count), blocked });
+
+  it("時相の軸が無い表示では、方向の欄を出さない", async () => {
+    await open();
+    expect(q("movie-export-direction")).toBeNull();
+  });
+
+  it("方向を時相にすると、範囲・プレビュー・名前が時相の並びに付け替わり、その並びで書き出す", async () => {
+    await open({ count: 10, phase: phase() });
+    expect(q("movie-export-direction")!.getAttribute("data-direction")).toBe("slice");
+    expect(q("movie-export-phase-names")).toBeNull();
+    await setNumber("movie-export-start", 4);
+    await setNumber("movie-export-fps", 5);
+    await click("movie-export-direction-phase");
+    expect(q("movie-export-direction")!.getAttribute("data-direction")).toBe("phase");
+    expect(q<HTMLInputElement>("movie-export-start")!.value).toBe("1");
+    expect(q<HTMLInputElement>("movie-export-end")!.value).toBe("3");
+    expect(q("movie-export-summary")!.getAttribute("data-frames")).toBe("3");
+    expect(q("movie-export-filename")!.textContent).toBe("GRAPHY_CT_S3_T.mp4");
+    expect(q("movie-export-excluded")!.textContent).toContain("1");
+    const names = q("movie-export-phase-names")!.textContent!;
+    expect(names).toContain("#2 A");
+    expect(names).toContain("#1 C");
+    expect(renderPreview).toHaveBeenLastCalledWith({ direction: "phase", index: 0, crop: true, scale: 1 });
+    await click("movie-export-save");
+    expect(run.mock.calls[0][0]).toEqual({ direction: "phase", indices: [0, 1, 2], fps: 5, crop: true, scale: 1 });
+    // スライスへ戻すと、範囲はスライスの並びの全体に戻る。
+    await click("movie-export-direction-slice");
+    expect(q<HTMLInputElement>("movie-export-end")!.value).toBe("10");
+    expect(q("movie-export-filename")!.textContent).toBe("GRAPHY_CT_S3.mp4");
+    expect(q("movie-export-done")).toBeNull();
+  });
+
+  it("時相が 1 つ・合成表示では、時相を選べず理由が出る。スライス方向は書き出せる", async () => {
+    await open({ phase: phase("one-phase", 1) });
+    expect(q<HTMLInputElement>("movie-export-direction-phase")!.disabled).toBe(true);
+    expect(q("movie-export-phase-blocked")!.textContent).not.toContain("movieExport.");
+    expect(q<HTMLButtonElement>("movie-export-save")!.disabled).toBe(false);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await open({ phase: phase("synthetic") });
+    expect(q<HTMLInputElement>("movie-export-direction-phase")!.disabled).toBe(true);
+    expect(q("movie-export-phase-blocked")!.textContent).toContain("ThickSlab");
   });
 
   it("2000 コマを超えると始める前に止め、間隔を広げると押せる。欠けた枚数を示す", async () => {

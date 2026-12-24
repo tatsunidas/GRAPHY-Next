@@ -11,6 +11,7 @@ import { ToolIcon } from "../icons/ToolIcon";
 import { UI_ICON_FILES } from "../icons/toolIcons";
 import { buildSeriesLayout, buildLayoutFromDto, DEFAULT_AXES, type AxisSpec, type SeriesLayout } from "./seriesLayout";
 import { nearestReal, nextRealLoop, realZs, stepReal } from "./realSlices";
+import { moviePhaseIds } from "./movieExport";
 import { concatHasGap, concatSourceAt, describeKept, restrictLayout, type ConcatOpened, type ZRange } from "./virtualLayout";
 import CineControls from "./CineControls";
 import { VideoViewer } from "./VideoViewer";
@@ -1249,7 +1250,9 @@ export function SeriesViewer({
         // 欠けた位置（ブランク）はコマにしない。ThickSlab・断面切替の表示中は、表示用の並びをそのまま使う。
         const ids = m.realList ? m.realList.map((zi) => m.displayImageIds[zi]) : [...m.displayImageIds];
         const index = m.realList ? Math.max(0, m.realList.indexOf(m.zc)) : m.zc;
-        return { ids, index, excluded: m.realList ? m.displayImageIds.length - m.realList.length : 0, fps: m.fps, synthetic: m.synthetic, blocked };
+        const ph = blocked ? null : moviePhaseIds(layoutRef.current, cRef.current, m.nativeZ, m.tc);
+        const phase = ph ? { ...ph, blocked: m.synthetic ? "synthetic" as const : layoutRef.current.nT < 2 ? "one-phase" as const : null } : null;
+        return { ids, index, excluded: m.realList ? m.displayImageIds.length - m.realList.length : 0, fps: m.fps, synthetic: m.synthetic, blocked, phase };
       },
       currentKeyRef: () => {
         const k = keyNavRef.current;
@@ -1514,8 +1517,8 @@ export function SeriesViewer({
   // キー画像の登録・移動が、最新の表示状態を引くためのリーフ。
   const keyNavRef = useRef({ zStack, nativeZ, reformatOn, effectiveThick, hasVideo, instances, studyUid, seriesUid });
   keyNavRef.current = { zStack, nativeZ, reformatOn, effectiveThick, hasVideo, instances, studyUid, seriesUid };
-  const movieRef = useRef({ displayImageIds, realList, zc, fps, hasVideo, isFrameStack, synthetic: reformatOn || !!effectiveThick });
-  movieRef.current = { displayImageIds, realList, zc, fps, hasVideo, isFrameStack, synthetic: reformatOn || !!effectiveThick };
+  const movieRef = useRef({ displayImageIds, realList, zc, nativeZ, tc, fps, hasVideo, isFrameStack, synthetic: reformatOn || !!effectiveThick });
+  movieRef.current = { displayImageIds, realList, zc, nativeZ, tc, fps, hasVideo, isFrameStack, synthetic: reformatOn || !!effectiveThick };
   // このスタディのキー画像（レポートの下書き）。登録・解除・レポート編集画面での変更を ★ に反映する。
   const [keyList, setKeyList] = useState(() => getCachedKeyImages(studyUid));
   useEffect(() => {
