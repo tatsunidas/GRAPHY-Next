@@ -318,6 +318,7 @@ export function Viewer2DMenuBar({
       items: [
         { label: t("viewer2d.copyImageMenu"), onClick: () => actions.copyImage() },
         { label: `${t("imgExport.menu")}…`, onClick: () => actions.exportImage(), testId: "viewer2d-file-export-image" },
+        { label: `${t("movieExport.menu")}…`, onClick: () => actions.exportMovie(), testId: "viewer2d-file-export-movie" },
         { label: `${t("print.menu")}…`, onClick: () => actions.print(), testId: "viewer2d-file-print" },
         { label: t("common.close"), onClick: onClose },
         ...(isDesktop() ? [{ label: t("main.menu.exit"), onClick: () => void desktop()?.requestQuit?.(), testId: "menu-item-exit", separatorBefore: true }] : []),

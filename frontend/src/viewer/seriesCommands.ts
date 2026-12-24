@@ -14,6 +14,7 @@ import type { SlabProjection } from "./slabPresets";
 import type { ReformatBlockReason, ReformatOrientation } from "./reformat";
 import type { KeyImageRef } from "./keyImageStore";
 import type { NavigatorReason } from "./navigatorMatrix";
+import type { MovieSource } from "./movieExport";
 
 /** 断面の向きの現在の状態（読み取り）。`orientation` は**実際に表示している**向き。 */
 export interface OrientationState {
@@ -71,6 +72,8 @@ export interface SeriesCommands {
   setNavigator(open: boolean, c?: number): "ok" | NavigatorReason;
   /** 4D ナビゲータの状態を読む（表示は変えない）。`missing` は固定した C での欠けた (t, z)。 */
   getNavigator(): NavigatorState;
+  /** 動画の書き出しに使う、いまの並び（表示は変えない）。 */
+  getMovieSource(): MovieSource;
 }
 
 export interface NavigatorState {
