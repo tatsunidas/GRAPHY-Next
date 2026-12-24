@@ -165,7 +165,8 @@ async function main(): Promise<void> {
 
     console.log("\n[P3] プレビューが出るスライス数");
     let expected = 0;
-    for (const o of origins) if (Math.abs(dot([0, 1, 2].map((i) => o[i] - centre[i]), n)) <= R) expected++;
+    // 球に接するスライス（距離＝半径）は断面が 1 点で、描くものが無いので数えない。
+    for (const o of origins) if (Math.abs(dot([0, 1, 2].map((i) => o[i] - centre[i]), n)) < R - 1e-6) expected++;
     let seen = 0;
     for (let k = kMin; k <= kMax; k++) {
       await gotoSlice(v, k);

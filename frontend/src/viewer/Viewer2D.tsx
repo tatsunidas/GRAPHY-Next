@@ -65,7 +65,7 @@ import { addSavedRoiToViewport, cancelDeferredRestore, holdOpenSops, restoreRois
 import { matchScope, scopeBaseOf } from "./phaseRoi";
 import { restoreMasks } from "./maskSaveStore";
 import { listRoi3d, subscribeRoi3d } from "./roiLedger";
-import { hydrateSolidsForSeries } from "./roiSolidSync";
+import { hydrateSolidsForSeries, seriesToHydrate } from "./roiSolidSync";
 import { hydrateMeasuresForSeries } from "./roiMeasureSync";
 import { solidCanvasOutline, type SolidCanvasOutline } from "./solidPreview";
 import { ensureCornerstoneInitialized } from "./cornerstoneSetup";
@@ -3692,7 +3692,7 @@ export function Viewer2D({
       // 塗り ROI（マスク）は別テーブル。形の ROI が 1 件も無い患者でも戻す。
       void restoreMasks(patientKey, v);
       // 3D の solid（球を含む）と定規は台帳へ読む。時間連結は全時相のシリーズを読む（全時相の solid は別の時相に保存されている）。
-      for (const uid of roiContextRef.current?.phases?.seriesUids ?? []) {
+      for (const uid of seriesToHydrate(roiContextRef.current?.seriesUid, roiContextRef.current?.phases?.seriesUids)) {
         void hydrateSolidsForSeries(patientKey, uid);
         void hydrateMeasuresForSeries(patientKey, uid);
       }

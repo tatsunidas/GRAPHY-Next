@@ -29,7 +29,7 @@ import { createChecker } from "./computeSpikeShared.js";
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "solid-unify-check");
 const { check, summary } = createChecker();
 const R = 10;
-const BASELINE_VOL = 3924; // 旧実装（球ストア）で同じ球・同じ格子を焼いた体積（mm³）
+const BASELINE_VOL = 3909; // main の球ストアで同じ球・同じ格子を焼いた体積（mm³。paramVoiCheck を main で実行して確認）
 
 interface Doc { schema: number; rois: unknown[]; solids?: Array<{ id: string; shape: string; size: number[]; seriesUid?: string; refImageId?: string }>; deleted?: Array<{ roiUid: string }>; spheres?: Array<{ uid: string; radiusMm: number; seriesUid: string }> }
 interface Dto { json: string | null; version: number | null }

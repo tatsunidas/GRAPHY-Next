@@ -19,14 +19,14 @@ import { annotation as csAnnotation, segmentation as csSeg, Enums as csToolsEnum
 import { createResultSeg, resolveRoiStack, setScopeZFromForeground } from "./roiBooleanOps";
 import { getRoiMaskMeta, setRoiMaskMeta } from "./roiMaskStore";
 import { addRoi3d, getRoi3d, newRoi3dId } from "./roiLedger";
-import { containsPoint, sectionOutline, sphereSolid, type Roi3dBox } from "./roi3dBox";
+import { solidSliceVoxels, sphereSolid, type Roi3dBox } from "./roi3dBox";
 import { getModalityCalibration, readModalitySlice, resolveValueUnit } from "./pixelCalibration";
 import { accumulateMaskStats, collectMaskValues, isSegmentForeground, type MaskSliceInput } from "./maskStatsCore";
 import { maskVoxelDumpCsvChunks, type MaskDumpSlice } from "./maskVoxelDump";
 import type { FusionMeasureInfo } from "./fusionMeasureContext";
 import { roiHistogram, summarizeValues, type RoiValueStats } from "./roiStats";
 import type { HistogramData } from "./histogram";
-import { imageToWorldOnPlane, worldToImageOnPlane, type PlaneGeometry } from "./imageCoords";
+import type { PlaneGeometry } from "./imageCoords";
 import { ensureStackMetadata, maskDepthContext } from "./maskVolume";
 import { maskVolumeFromLabels, type MaskDepthContext, type MaskMeshVolume } from "./depthVolume";
 
@@ -68,18 +68,6 @@ function planeOf(imageId: string): Plane | null {
 }
 
 /**
- * world → 画素 [x(列), y(行)]（slice 平面へ射影）。
- * 🚨 x は**列間隔**（colSp）、y は**行間隔**（rowSp）で割る。上流 `worldToImageCoords` は
- * ここを入れ替えており、非等方画素で球が楕円にずれる（{@link ./imageCoords} 参照）。
- */
-function worldToPx(p: Plane, w: V3): [number, number] {
-  return worldToImageOnPlane(
-    { imagePositionPatient: p.ipp, rowCosines: p.rowCos, columnCosines: p.colCos, rowPixelSpacing: p.rowSp, columnPixelSpacing: p.colSp },
-    w,
-  );
-}
-
-/**
  * 3D の solid（楕円体・直方体、患者座標 mm）をボリューム labelmap にラスタ化し新規 Mask を返す。
  * `refImageId` は solid が属するスタックを解決するための任意の 1 スライス imageId（作成スライス等）。
  * 各スライスで**画素中心の world 位置**が solid の内側（境界を含む）なら前景。解決不能/交差ゼロなら null。
@@ -102,26 +90,13 @@ export async function rasterizeSolidToMask(
   const modified: number[] = [];
   for (let z = 0; z < stack.sourceIds.length; z++) {
     const pl = planes[z] as Plane;
-    // この平面との断面の外接矩形（画素）だけを走査する。交わらないスライスは飛ばす。
-    const outline = sectionOutline(solid, pl.ipp, pl.rowCos, pl.colCos, 64);
-    if (!outline) continue;
     const vm = img(res.labelmapIds[z])?.voxelManager;
     const cols = pl.cols, rows = pl.rows;
     if (!vm || !cols || !rows) continue;
-    const px = outline.map((w) => worldToPx(pl, w));
-    const x0 = Math.max(0, Math.floor(Math.min(...px.map((q) => q[0])) - 1)), x1 = Math.min(cols - 1, Math.ceil(Math.max(...px.map((q) => q[0])) + 1));
-    const y0 = Math.max(0, Math.floor(Math.min(...px.map((q) => q[1])) - 1)), y1 = Math.min(rows - 1, Math.ceil(Math.max(...px.map((q) => q[1])) + 1));
     const geom = { imagePositionPatient: pl.ipp, rowCosines: pl.rowCos, columnCosines: pl.colCos, rowPixelSpacing: pl.rowSp, columnPixelSpacing: pl.colSp };
-    let touched = false;
-    for (let y = y0; y <= y1; y++) {
-      for (let x = x0; x <= x1; x++) {
-        if (containsPoint(solid, imageToWorldOnPlane(geom, [x + 0.5, y + 0.5]))) {
-          vm.setAtIndex(y * cols + x, 1);
-          touched = true;
-        }
-      }
-    }
-    if (touched) modified.push(z);
+    const inside = solidSliceVoxels(solid, geom, cols, rows);
+    for (const i of inside) vm.setAtIndex(i, 1);
+    if (inside.length) modified.push(z);
   }
   if (modified.length === 0) return null;
   csSeg.triggerSegmentationEvents.triggerSegmentationDataModified(res.segId, modified, 1);

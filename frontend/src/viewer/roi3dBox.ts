@@ -11,6 +11,7 @@
  * <p>容積は解析式: 直方体 `Lx·Ly·Lz`、楕円体 `π·Lx·Ly·Lz/6`（全長 L から。半軸 a=L/2 なら 4/3·π·a·b·c）。
  * 1 mL = 1000 mm³。ボクセルを数えた値ではない（境界のボクセルぶんの差は段 2 の数え上げで見る）。
  */
+import { imageToWorldOnPlane, worldToImageOnPlane, type PlaneGeometry } from "./imageCoords";
 
 export type Roi3dShape = "box" | "ellipsoid";
 export type Axis3 = 0 | 1 | 2;
@@ -243,17 +244,20 @@ export function sphereSolid(id: string, center: Vec3, radiusMm: number): Roi3dBo
   return { id, shape: "ellipsoid", center: [...center], size: [d, d, d] };
 }
 
+/** 境界ちょうどを内側に数えるための許容（座標の浮動小数の誤差ぶん）。 */
+const BOUNDARY_EPS_MM = 1e-9;
+
 /** 世界座標の点が ROI の内側（境界を含む）か。楕円体は `Σ((p−c)/半軸)²≤1`、直方体は各軸 `|p−c|≤L/2`。 */
 export function containsPoint(b: Pick<Roi3dBox, "shape" | "center" | "size">, p: Vec3): boolean {
   if (b.shape === "box") {
-    return [0, 1, 2].every((i) => Math.abs(p[i] - b.center[i]) <= b.size[i] / 2);
+    return [0, 1, 2].every((i) => Math.abs(p[i] - b.center[i]) <= b.size[i] / 2 + BOUNDARY_EPS_MM);
   }
   let sum = 0;
   for (let i = 0; i < 3; i++) {
     const q = (p[i] - b.center[i]) / (b.size[i] / 2);
     sum += q * q;
   }
-  return sum <= 1;
+  return sum <= 1 + BOUNDARY_EPS_MM;
 }
 
 const dot3 = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -359,4 +363,35 @@ export function sectionOutline(b: Pick<Roi3dBox, "shape" | "center" | "size">, o
   const cen: Vec3 = [0, 1, 2].map((i) => uniq.reduce((a, p) => a + p[i], 0) / uniq.length) as Vec3;
   const ang = (p: Vec3): number => Math.atan2(dot3([p[0] - cen[0], p[1] - cen[1], p[2] - cen[2]], v), dot3([p[0] - cen[0], p[1] - cen[1], p[2] - cen[2]], u));
   return uniq.sort((a, b2) => ang(a) - ang(b2));
+}
+
+/**
+ * 1 枚のスライスで、**画素中心**が solid の内側（境界を含む）にある画素の通し番号（`y * cols + x`）。
+ * 走査範囲は solid の外接直方体から決める。断面の輪郭（{@link sectionOutline}）で決めると、
+ * 面に接するスライス（断面が 1 点）が落ち、そこにある画素を塗り残す。
+ */
+export function solidSliceVoxels(
+  b: Pick<Roi3dBox, "shape" | "center" | "size">,
+  plane: PlaneGeometry,
+  cols: number,
+  rows: number,
+): number[] {
+  const n = cross3(plane.rowCosines as Vec3, plane.columnCosines as Vec3);
+  const w: Vec3 = [0, 1, 2].map((i) => b.center[i] - plane.imagePositionPatient[i]) as Vec3;
+  const reach = [0, 1, 2].reduce((a, i) => a + Math.abs(n[i]) * (b.size[i] / 2), 0);
+  if (Math.abs(dot3(w, n)) > reach + BOUNDARY_EPS_MM) return [];
+  const px = [0, 1, 2, 3, 4, 5, 6, 7].map((k) =>
+    worldToImageOnPlane(plane, [0, 1, 2].map((i) => b.center[i] + (k & (1 << i) ? 1 : -1) * (b.size[i] / 2)) as Vec3),
+  );
+  const x0 = Math.max(0, Math.floor(Math.min(...px.map((q) => q[0])) - 1));
+  const x1 = Math.min(cols - 1, Math.ceil(Math.max(...px.map((q) => q[0])) + 1));
+  const y0 = Math.max(0, Math.floor(Math.min(...px.map((q) => q[1])) - 1));
+  const y1 = Math.min(rows - 1, Math.ceil(Math.max(...px.map((q) => q[1])) + 1));
+  const out: number[] = [];
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      if (containsPoint(b, imageToWorldOnPlane(plane, [x + 0.5, y + 0.5]))) out.push(y * cols + x);
+    }
+  }
+  return out;
 }

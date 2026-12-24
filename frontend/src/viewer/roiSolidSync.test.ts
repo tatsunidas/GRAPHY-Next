@@ -17,7 +17,7 @@ vi.mock("./roiSaveStore", () => ({
 }));
 
 import { addRoi3d, clearRoi3d, listRoi3d, removeRoi3d } from "./roiLedger";
-import { hydrateSolidsForSeries, resetSolidSync, startSolidAutosave } from "./roiSolidSync";
+import { hydrateSolidsForSeries, resetSolidSync, startSolidAutosave, seriesToHydrate } from "./roiSolidSync";
 
 const mk = (id: string, seriesUid: string): Roi3dBox => ({ id, shape: "ellipsoid", center: [0, 0, 0], size: [2, 2, 2], seriesUid });
 
@@ -103,5 +103,18 @@ describe("roiSolidSync", () => {
     stop(); // デバウンス待ちのまま閉じる
     await vi.runAllTimersAsync();
     expect(store.calls).toEqual([{ pk: "P", seriesUid: "S1", ids: ["z"] }]);
+  });
+});
+
+describe("seriesToHydrate", () => {
+  it("時相を持たないタイルは表示中のシリーズを読む", () => {
+    expect(seriesToHydrate("1.2", undefined)).toEqual(["1.2"]);
+    expect(seriesToHydrate("1.2", [])).toEqual(["1.2"]);
+  });
+  it("時間連結は全時相を重複なく読む", () => {
+    expect(seriesToHydrate("1.2", ["1.1", "1.2", "1.1"])).toEqual(["1.1", "1.2"]);
+  });
+  it("シリーズが分からなければ読まない", () => {
+    expect(seriesToHydrate(undefined, undefined)).toEqual([]);
   });
 });

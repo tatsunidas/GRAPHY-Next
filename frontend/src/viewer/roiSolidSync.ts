@@ -29,6 +29,15 @@ const synced = new Map<string, string>();
 /** 順序に依らない比較用の文字列（ledger の並びと保存の並び＝id 順が違っても同じ内容は同じ）。 */
 const dump = (xs: Roi3dBox[]): string => JSON.stringify([...xs].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
 
+/**
+ * タイルが台帳へ読むシリーズ。時間連結は全時相（別の時相の solid は別のシリーズに保存されている）、
+ * それ以外は表示中のシリーズ。読んでいないシリーズは保存もされない。
+ */
+export function seriesToHydrate(seriesUid: string | undefined, phaseSeriesUids: readonly string[] | undefined): string[] {
+  if (phaseSeriesUids?.length) return [...new Set(phaseSeriesUids)];
+  return seriesUid ? [seriesUid] : [];
+}
+
 /** このシリーズの保存済み solid を台帳へ読む（シリーズごとに 1 回）。 */
 export async function hydrateSolidsForSeries(patientKey: string, seriesUid: string): Promise<void> {
   if (!patientKey || !seriesUid) return;

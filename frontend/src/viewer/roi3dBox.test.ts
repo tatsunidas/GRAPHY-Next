@@ -18,7 +18,7 @@ import {
   volumeMl,
   volumeMm3,
   withSize,
-  type Roi3dBox,
+  type Roi3dBox, solidSliceVoxels
 } from "./roi3dBox";
 
 const mk = (shape: Roi3dBox["shape"], size: [number, number, number], center: [number, number, number] = [0, 0, 0]): Roi3dBox => ({
@@ -263,5 +263,25 @@ describe("球・断面・包含（G0b）", () => {
     expect(bad.t).toBeUndefined();
     expect(sanitizeSolid({ ...base, c: "0" })!.c).toBeUndefined();
     expect(bad.id).toBe("a");
+  });
+});
+
+describe("solidSliceVoxels", () => {
+  // 0.5 mm 画素・軸位。画素 (x, y) の中心は (x/2, y/2, z)。
+  const plane = (z: number) => ({
+    imagePositionPatient: [0, 0, z], rowCosines: [1, 0, 0], columnCosines: [0, 1, 0], rowPixelSpacing: 0.5, columnPixelSpacing: 0.5,
+  });
+  const ball = { shape: "ellipsoid" as const, center: [10, 10, 0] as [number, number, number], size: [20, 20, 20] as [number, number, number] };
+  it("球に接するスライスは、接点にある画素を 1 個塗る（誤差があっても同じ）", () => {
+    expect(solidSliceVoxels(ball, plane(10), 64, 64)).toEqual([20 * 64 + 20]);
+    expect(solidSliceVoxels(ball, plane(-10 - 1e-12), 64, 64)).toEqual([20 * 64 + 20]);
+  });
+  it("離れたスライスは塗らない", () => {
+    expect(solidSliceVoxels(ball, plane(10.01), 64, 64)).toEqual([]);
+  });
+  it("中心を通るスライスは、円の内側の画素中心を全部数える", () => {
+    let expected = 0;
+    for (let y = -20; y <= 20; y++) for (let x = -20; x <= 20; x++) if (x * x + y * y <= 400) expected++;
+    expect(solidSliceVoxels(ball, plane(0), 64, 64)).toHaveLength(expected);
   });
 });

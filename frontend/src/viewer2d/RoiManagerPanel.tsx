@@ -1128,7 +1128,7 @@ export function RoiManagerPanel({
         <button onClick={() => upd({ visible: s.visible === false })} style={eyeBtn} title={t("roiMgr.visible")} data-testid="roi-row-visible"><EyeIcon open={s.visible !== false} /></button>
         <input type="checkbox" checked={selected.has(s.id)} onChange={() => toggleSelect(s.id)} title={t("roiMgr.select")} data-testid="roi-row-select" />
         <span title={t("roiMgr.iconSphere")} style={{ color: s.color ?? SOLID_COLOR }}>{s.shape === "box" ? "▣" : "◍"}</span>
-        <SyncedNameInput style={name} value={s.label ?? "Sphere"} onValueChange={(v) => upd({ label: v })} />
+        <SyncedNameInput style={name} testId="solid-name" value={s.label ?? "Sphere"} onValueChange={(v) => upd({ label: v })} />
         <input type="color" defaultValue={s.color ?? SOLID_COLOR} onChange={(e) => upd({ color: e.target.value })} title={t("roiMgr.color")} style={colorInput} />
         <button onClick={() => selectRoi3d(open ? null : s.id)} style={eyeBtn} title={t("roiMgr.solidDetail")} data-testid="solid-expand">{open ? "▾" : "▸"}</button>
         {radius !== null ? (
