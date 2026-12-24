@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { sopOfImageId } from "./roiRestore";
 import { getCinematicLook } from "./cinematicLook";
 import { cache, Enums as csEnums, getRenderingEngine, metaData } from "@cornerstonejs/core";
 import { ENGINE_ID } from "./Viewer2D";
@@ -1747,6 +1748,7 @@ function seedSphere3D(center: [number, number, number], radiusMm: number): strin
   addRoi3d({
     ...sphereSolid(id, center, radiusMm),
     studyUid: ctx?.studyUid ?? "", seriesUid: ctx?.seriesUid ?? "", refImageId,
+    refSopInstanceUid: sopOfImageId(refImageId) ?? undefined,
     c: "all", t: "all", patientKey: ctx?.patientKey ?? "", seriesLabel: ctx?.seriesLabel, label: "Sphere", color: "#00e5ff", visible: true,
   });
   return id;

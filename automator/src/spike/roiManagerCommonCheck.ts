@@ -6,7 +6,7 @@
  *
  *   C1 2D の球（seed, r=10）を展開 → 容積 4.1888 mL（理論値）と式が出る
  *   C2 2D で名前を変える → MPR ダイアログの展開行の名前欄に反映される
- *   C3 MPR で表示を切る → 2D の行の目が 🚫 になる
+ *   C3 MPR で表示を切る → 2D の行の目が閉じた形になる
  *   C4 「塗りにする」は 2D にあり MPR に無い
  *   C5 MPR で X の全長を 30 に → 2D は等径でなくなり X/Y/Z の全長欄（solid-size-x=30.0）に変わる
  *   C6 2D で削除 → MPR の一覧が空
@@ -86,10 +86,10 @@ async function main(): Promise<void> {
 
     console.log("\n[C3] MPR で表示を切る → 2D の目");
     const eye2d = rows2d(v).getByTestId("roi-row-visible");
-    check(((await eye2d.textContent()) ?? "").includes("👁"), "前提: 2D の目は表示中");
+    check((await eye2d.locator('[data-eye="open"]').count()) === 1, "前提: 2D の目は表示中");
     await dlg.getByTestId("roi-row-visible").click();
     await v.waitForTimeout(3500);
-    check(((await eye2d.textContent()) ?? "").includes("🚫"), "2D の目が 🚫 になる");
+    check((await eye2d.locator('[data-eye="closed"]').count()) === 1, "2D の目が閉じた形になる");
 
     console.log("\n[C4] 塗りにするは 2D のみ");
     check((await rows2d(v).getByTestId("sphere-bake").count()) === 1, "2D には「塗りにする」がある");

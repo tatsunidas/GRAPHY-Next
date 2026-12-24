@@ -11,7 +11,7 @@
  */
 import { observeResize } from "./mprResize";
 import { installDebugApi, publishMprControl } from "../viewer/debugApi";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, useMemo } from "react";
 import { MIN_SLAB_MM, finestVoxelMm, tooFineForVolumeRendering } from "../viewer/volumeScale";
 import { RenderingEngine, Enums } from "@cornerstonejs/core";
 import {
@@ -79,6 +79,8 @@ import {
 } from "../viewer/roiLedger";
 import { derivePatientKey } from "../viewer/patientKey";
 import { forgetSolidSync, hydrateSolidsForSeries, startSolidAutosave } from "../viewer/roiSolidSync";
+import { dimMatches } from "../viewer/maskBridgeCore";
+import { startUnloadFlush } from "../viewer/unloadFlush";
 import { presetLabel } from "../viewer2d/wlPresets";
 import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { useI18n } from "../i18n/i18n";
@@ -150,7 +152,9 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   const [cross3d, setCross3d] = useState<Vec3 | null>(null);
   const [voi3d, setVoi3d] = useState<{ lower: number; upper: number } | null>(null);
   // 3D ROI の保存先（患者・シリーズ）。ボリュームが出来てから確定する。
-  const roiSaveRef = useRef<{ patientKey: string; seriesUid: string } | null>(null);
+  const roiSaveRef = useRef<{ patientKey: string; seriesUids: string[] } | null>(null);
+  /** この MPR の体積の c/t。別の時相・チャンネルの 3D ROI は出さない。 */
+  const [roiDim, setRoiDim] = useState({ c: 0, t: 0 });
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [message, setMessage] = useState<string>("");
@@ -175,7 +179,11 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   // 3D ROI（メモリのみ）。ツール ON の間は主ボタンのドラッグを作図が受ける（十字線は止める）。
   const [roiTool, setRoiTool] = useState<Roi3dShape | null>(null);
   const [roiDialog, setRoiDialog] = useState(false);
-  const roiBoxes = useSyncExternalStore(subscribeRoi3d, listRoi3d);
+  const allRoiBoxes = useSyncExternalStore(subscribeRoi3d, listRoi3d);
+  const roiBoxes = useMemo(
+    () => allRoiBoxes.filter((b) => dimMatches(b.c, roiDim.c) && dimMatches(b.t, roiDim.t)),
+    [allRoiBoxes, roiDim],
+  );
   const roiSelected = useSyncExternalStore(subscribeRoi3d, selectedRoi3dId);
 
   const mode = status?.mode === "standalone" ? "standalone" : "web";
@@ -379,9 +387,12 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       };
       // 保存済みの 3D ROI を読み込む（読めなくても空で続行。保存は読めた版を土台にする）。
       const patientKey = derivePatientKey(ctx.study);
-      setRoi3dContext({ studyUid: ctx.study.studyInstanceUid, seriesUid: series.seriesInstanceUid });
-      await hydrateSolidsForSeries(patientKey, series.seriesInstanceUid);
-      roiSaveRef.current = { patientKey, seriesUid: series.seriesInstanceUid };
+      setRoi3dContext({ studyUid: ctx.study.studyInstanceUid, seriesUid: series.seriesInstanceUid, patientKey });
+      // 連結は元の全シリーズの ROI を読む。新しく作る ROI は先頭のシリーズに付ける。
+      const seriesUids = [...new Set([series.seriesInstanceUid, ...(ctx.concat?.parts.map((p) => p.series.seriesInstanceUid) ?? [])])];
+      for (const uid of seriesUids) await hydrateSolidsForSeries(patientKey, uid);
+      setRoiDim({ c: ctx.c ?? 0, t: ctx.t ?? 0 });
+      roiSaveRef.current = { patientKey, seriesUids };
       setPhase("ready");
       // 初回オーバーレイ計算（レイアウト確定後に読む）。
       requestAnimationFrame(() => refreshOverlays());
@@ -423,9 +434,12 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     const stop = startSolidAutosave(target.patientKey);
     return () => {
       stop();
-      forgetSolidSync(target.patientKey, target.seriesUid);
+      for (const uid of target.seriesUids) forgetSolidSync(target.patientKey, uid);
     };
   }, [phase]);
+
+  // 閉じる・再読み込みの直前に、保存待ちの 3D ROI を送る。
+  useEffect(() => startUnloadFlush(), []);
 
   // アンマウント時のみ後片付け（status 変化で破棄しないよう分離）。
   useEffect(() => {

@@ -8,6 +8,7 @@ const store = vi.hoisted(() => ({
 
 vi.mock("./roiSaveStore", () => ({
   loadRoisCached: async () => ({}),
+  registerUnloadStager: () => {},
   getSolidsForSeries: (_pk: string, seriesUid: string) => store.saved.filter((x) => x.seriesUid === seriesUid),
   setSolidsForSeries: async (pk: string, seriesUid: string, solids: Roi3dBox[]) => {
     store.calls.push({ pk, seriesUid, ids: solids.map((x) => x.id) });

@@ -341,7 +341,7 @@ export function buildSaveFile(
     .slice(0, MAX_TOMBSTONES);
   const buried = new Set(trimmed.map((t) => t.roiUid));
   const { spheres, rest } = splitSolids(solids.filter((x) => !buried.has(x.id)));
-  const rulers = measures3d.filter((x) => !buried.has(x.id));
+  const rulers = measures3d.filter((x) => !buried.has(x.id)).map(({ patientKey: _pk, ...rest }) => rest);
   return {
     schema: ROI_SCHEMA_VERSION,
     writer,

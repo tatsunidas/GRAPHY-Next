@@ -8,7 +8,7 @@
  * <p>この窓で扱うシリーズぶんの solid を持つ。保存は患者単位ドキュメントの `solids`
  * （`roiSaveStore.setSolidsForSeries`）で、ここは**利用者の編集が起きたことを通知する**だけ
  * （`subscribeRoi3dEdits`）。保存済みの読み込み（`hydrateRoi3d`）では通知しない（読んだだけで保存し直さない）。
- * 形の計算は `roi3dBox.ts`。購読の流儀は `sphere3dStore.ts` に合わせる。
+ * 形の計算は `roi3dBox.ts`。購読は listener の集合で配る。
  */
 import type { Roi3dBox } from "./roi3dBox";
 import type { Measure3d } from "./roiMeasure3d";
@@ -24,7 +24,7 @@ function emit(set: Set<() => void>): void {
 }
 
 /** 新しい solid を作る窓の、いまのシリーズ。作図で作る solid にこれを刻む。 */
-export function setRoi3dContext(ctx: { studyUid?: string; seriesUid?: string }): void {
+export function setRoi3dContext(ctx: { studyUid?: string; seriesUid?: string; patientKey?: string }): void {
   seriesCtx = ctx;
 }
 
@@ -85,7 +85,17 @@ export function clearRoi3d(): void {
   boxes = [];
   selectedId = null;
   seriesCtx = {};
+  // 空になった台帳を「利用者が全部消した」と読ませない（同期点を捨てて、次は読み直す）。
+  for (const l of solidClearListeners) l();
   emit(listeners);
+}
+const solidClearListeners = new Set<() => void>();
+const measureClearListeners = new Set<() => void>();
+export function onRoi3dCleared(l: () => void): void {
+  solidClearListeners.add(l);
+}
+export function onMeasure3dCleared(l: () => void): void {
+  measureClearListeners.add(l);
 }
 export function subscribeRoi3d(l: () => void): () => void {
   listeners.add(l);
@@ -142,6 +152,7 @@ export function dropMeasure3dSeries(seriesUid: string): void {
   emit(measureListeners);
 }
 export function clearMeasure3d(): void {
+  for (const l of measureClearListeners) l();
   if (!measures.length) return;
   measures = [];
   emit(measureListeners);

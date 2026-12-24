@@ -139,7 +139,9 @@ import { applyPluginSurfaces } from "./pluginSurfaceScene";
 import { applyPluginLines } from "./pluginLinesScene";
 import { subscribePluginLines } from "./pluginLinesStore";
 import { subscribePluginSurfaces } from "./pluginSurfaceStore";
-import { setRoi3dContext } from "../viewer/roiLedger";
+import { dropMeasure3dSeries, setRoi3dContext } from "../viewer/roiLedger";
+import { startUnloadFlush } from "../viewer/unloadFlush";
+import { setMeasureView } from "./measureStore";
 import { forgetMeasureSync, hydrateMeasuresForSeries, startMeasureAutosave } from "../viewer/roiMeasureSync";
 import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
 import { useI18n } from "../i18n/i18n";
@@ -404,13 +406,30 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
    * 定規の保存を流し切って手放す。**`resetScene`（定規を台帳から外す）より前に呼ぶ**——先に外すと
    * 保留中の保存が「全部消えた」と読んで墓標を立てる。
    */
+  /** 開く途中の同期を追い越したら、その同期は始めない。 */
+  const measureTokenRef = useRef(0);
   const releaseMeasures = useCallback(() => {
+    measureTokenRef.current++;
+    setMeasureView(null);
     const m = measureSyncRef.current;
     if (!m) return;
     measureSyncRef.current = null;
     m.stop();
     forgetMeasureSync(m.pk, m.seriesUid);
+    dropMeasure3dSeries(m.seriesUid);
   }, []);
+  /** そのシリーズの定規を読み、保存と他の窓との共有を始める（前のシリーズは手放す）。 */
+  const openMeasures = useCallback(async (study: Study, seriesUid: string) => {
+    releaseMeasures();
+    const pk = derivePatientKey(study);
+    setRoi3dContext({ studyUid: study.studyInstanceUid, seriesUid, patientKey: pk });
+    setMeasureView({ seriesUid, t: null });
+    const token = measureTokenRef.current;
+    await hydrateMeasuresForSeries(pk, seriesUid);
+    if (token !== measureTokenRef.current) return;
+    measureSyncRef.current = { pk, seriesUid, stop: startMeasureAutosave(pk) };
+  }, [releaseMeasures]);
+  useEffect(() => startUnloadFlush(), []);
   // 起動時に読んだコンテキスト。別シリーズ/C/T で 2D から再起動されたかの判定に使う。
   const ctxRef = useRef<Viewer3DContext | null>(null);
   const [volumeId, setVolumeId] = useState<string>("");
@@ -718,11 +737,13 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         t: ctx.t ?? 0,
       };
       // 3D 定規は主ボリュームのシリーズに紐づけて、患者単位ドキュメントへ保存・他窓と共有する。
-      releaseMeasures();
-      const pk = derivePatientKey(ctx.study);
-      setRoi3dContext({ studyUid: ctx.study.studyInstanceUid, seriesUid: series.seriesInstanceUid });
-      await hydrateMeasuresForSeries(pk, series.seriesInstanceUid);
-      measureSyncRef.current = { pk, seriesUid: series.seriesInstanceUid, stop: startMeasureAutosave(pk) };
+      // 連結した体積は 1 つのシリーズに属さないので、定規は保存しない。
+      if (ctx.concat) {
+        releaseMeasures();
+        setRoi3dContext({});
+      } else {
+        await openMeasures(ctx.study, series.seriesInstanceUid);
+      }
 
       // 起動元タイルで表示中だった C/T のスタックのみをボリューム化する（マルチチャンネル/
       // マルチタイムフレームのシリーズで異なる C/T の画像が混在するのを防ぐ）。
@@ -776,6 +797,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         setPhase("error");
         setMessage(t("viewer3d.needVolume"));
         return;
+      }
+      // 時相が複数あるシリーズでは、定規に時相を持たせ、合う時相だけに出す。
+      if (!ctx.concat && (guardLayout?.nT ?? 1) > 1 && seriesRef.current) {
+        setMeasureView({ seriesUid: series.seriesInstanceUid, t: seriesRef.current.t });
       }
       if (tooFineForVolumeRendering(guardLayout)) {
         // ボクセルが描画ライブラリの最小のスラブより細かい（顕微鏡など）。組んでも真っ黒になるので、理由を出して止める
@@ -1118,6 +1143,15 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               const src = sources[i];
               const sr = seriesRef.current;
               if (sr) seriesRef.current = { ...sr, studyUid: src.studyUid, seriesUid: src.seriesUid, seriesDesc: phaseParts ? src.label : sr.seriesDesc, c: src.c, t: src.t };
+              if (phaseParts) {
+                // 時相が別のシリーズ: 前の時相の定規を保存して手放し、この時相のシリーズのを読む。
+                if (sr && sr.seriesUid !== src.seriesUid) {
+                  clearUndo();
+                  void openMeasures(phaseParts[i].part.study, src.seriesUid);
+                }
+              } else if ((guardLayout?.nT ?? 1) > 1) {
+                setMeasureView({ seriesUid: src.seriesUid, t: src.t });
+              }
               setPointCtx((prev) => (prev ? { ...prev, studyUid: src.studyUid, seriesUid: src.seriesUid, c: src.c, t: src.t } : prev));
               // 2D から同じ時相で開き直されたら読み直さず、別の時相なら読み直す（コンテキストの同一性を、いまの時相に合わせる）。
               const cur = ctxRef.current;
@@ -1171,7 +1205,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 : `${t("viewer3d.error")}: ${String(e)}`,
       );
     }
-  }, [mode2, t, releaseMeasures]);
+  }, [mode2, t, releaseMeasures, openMeasures]);
 
   // 3D ウィンドウが開いたまま 2D から別のシリーズ/C/T で再起動されたら、新しいコンテキストで読み込み直す。
   // 状態（ボリューム・シーンオブジェクト・各種オーバーレイ）が多いので、個別に初期化せず画面ごと再読込する。

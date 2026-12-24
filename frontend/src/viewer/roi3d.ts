@@ -13,6 +13,7 @@
  *
  * 設計: `fw/roi-manager-design.md` 第5章 / `fw/roi-mask-model.md`。
  */
+import { openImageIdOfSop, sopOfImageId } from "./roiRestore";
 import { cache, imageLoader, metaData } from "@cornerstonejs/core";
 import { annotation as csAnnotation, segmentation as csSeg, Enums as csToolsEnums } from "@cornerstonejs/tools";
 import { createResultSeg, resolveRoiStack, setScopeZFromForeground } from "./roiBooleanOps";
@@ -169,6 +170,7 @@ export function createSphere3DFromCircleRoi(annotationUid: string): string | nul
     studyUid: sc?.studyUid ?? "",
     seriesUid: sc?.seriesUid ?? "",
     refImageId: p.refId,
+    refSopInstanceUid: sopOfImageId(p.refId) ?? undefined,
     c: sc?.c ?? "all",
     t: sc?.t ?? "all",
     seriesLabel: meta?.seriesLabel,
@@ -180,11 +182,17 @@ export function createSphere3DFromCircleRoi(annotationUid: string): string | nul
   return id;
 }
 
+/** solid を塗りにするときに使う 1 枚。保存から読んだ solid は、参照 SOP を開いている画像から解く。 */
+export function solidRefImageId(s: Pick<Roi3dBox, "refImageId" | "refSopInstanceUid">): string | null {
+  return s.refImageId ?? (s.refSopInstanceUid ? openImageIdOfSop(s.refSopInstanceUid) : null);
+}
+
 /** 台帳の solid（楕円体・直方体）を Mask にラスタ化（焼き込み）。patient/series/scope を継承。 */
 export async function bakeSolid3D(solidId: string, patientKey: string): Promise<string | null> {
   const s = getRoi3d(solidId);
-  if (!s?.refImageId) return null;
-  const segId = await rasterizeSolidToMask(s, s.refImageId, s.label || "Sphere");
+  const refImageId = s ? solidRefImageId(s) : null;
+  if (!s || !refImageId) return null;
+  const segId = await rasterizeSolidToMask(s, refImageId, s.label || "Sphere");
   if (!segId) return null;
   const scope = { studyUid: s.studyUid ?? "", seriesUid: s.seriesUid ?? "", z: "all" as const, c: s.c ?? "all", t: s.t ?? "all" };
   setRoiMaskMeta(segId, {

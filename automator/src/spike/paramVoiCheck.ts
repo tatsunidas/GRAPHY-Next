@@ -133,7 +133,7 @@ async function main(): Promise<void> {
 
     console.log("\n[P1] 球の行");
     // 既に開いているパネルをメニューで閉じないよう、開いていなければ開く。
-    if (!(await v.getByTestId("roi-new-painted").isVisible().catch(() => false))) {
+    if (!(await v.getByTestId("roi-mgr-save").isVisible().catch(() => false))) {
       await v.getByTestId("viewer2d-menu-roiTools").click();
       await v.getByText(/^(ROI マネージャ|ROI manager)$/i).first().click();
       await v.waitForTimeout(500);

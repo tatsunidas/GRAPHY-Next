@@ -7,6 +7,8 @@
  * 窓固有の処理（塗りにする等）は持たない。配色は継承（`currentColor`）で、置かれた窓の見た目に従う。
  */
 import { useI18n } from "../i18n/i18n";
+import { EyeIcon } from "../viewer2d/EyeIcon";
+import { SyncedNameInput } from "../viewer2d/SyncedNameInput";
 import { formatMl, formulaText, outOfBounds, volumeMl, type Bounds6, type Roi3dBox } from "./roi3dBox";
 
 export interface SolidInfo {
@@ -47,14 +49,13 @@ export function RoiItemHeader<T extends { label?: string; color?: string; visibl
         style={eyeBtn}
         title={t("roiMgr.visible")}
         data-testid="roi-row-visible"
-      >{s.visible !== false ? "👁" : "🚫"}</button>
+      ><EyeIcon open={s.visible !== false} /></button>
       <span title={iconTitle} style={{ color }}>{icon}</span>
-      <input
-        type="text"
+      <SyncedNameInput
         style={nameStyle ?? nameInput}
-        defaultValue={s.label ?? defaultName}
-        onChange={(e) => upd({ label: e.target.value } as Partial<T>)}
-        data-testid="solid-name"
+        value={s.label ?? defaultName}
+        onValueChange={(v) => upd({ label: v } as Partial<T>)}
+        testId="solid-name"
       />
       <input type="color" defaultValue={color} onChange={(e) => upd({ color: e.target.value } as Partial<T>)} title={t("roiMgr.color")} style={colorInput} />
     </>

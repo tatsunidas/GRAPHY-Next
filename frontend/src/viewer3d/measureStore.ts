@@ -23,6 +23,32 @@ const selListeners = new Set<() => void>();
 // 台帳の配列が同じ間は同じ配列を返す（useSyncExternalStore が毎回再描画しないように）。
 let cacheSrc: Measure3d[] | null = null;
 let cacheOut: Measurement3D[] = [];
+let cacheView: MeasureView | null = null;
+
+/** この窓がいま映しているシリーズと時相。`t` は時相が 1 つだけなら null。 */
+export interface MeasureView {
+  seriesUid: string;
+  t: number | null;
+}
+let view: MeasureView | null = null;
+const viewListeners = new Set<() => void>();
+
+export function setMeasureView(next: MeasureView | null): void {
+  view = next;
+  for (const l of [...viewListeners]) l();
+}
+
+/** いまの時相の定規か。時相の無い定規（以前の保存）はすべての時相に出す。 */
+function inView(m: Measure3d): boolean {
+  if (!view) return true;
+  if (m.seriesUid && m.seriesUid !== view.seriesUid) return false;
+  return view.t === null || m.t === undefined || m.t === "all" || m.t === view.t;
+}
+
+/** 新しく引く定規に刻む時相。時相が 1 つだけなら何も刻まない。 */
+export function measurePhase(): { t?: number } {
+  return view && view.t !== null ? { t: view.t } : {};
+}
 
 export function nextMeasureId(): string {
   return newRoi3dId();
@@ -30,16 +56,17 @@ export function nextMeasureId(): string {
 
 export function getMeasurements(): Measurement3D[] {
   const src = listMeasure3d();
-  if (src !== cacheSrc) {
+  if (src !== cacheSrc || view !== cacheView) {
     cacheSrc = src;
-    cacheOut = src.map((m) => ({ ...m, distMm: measureDistanceMm(m) }));
+    cacheView = view;
+    cacheOut = src.filter(inView).map((m) => ({ ...m, distMm: measureDistanceMm(m) }));
   }
   return cacheOut;
 }
 
 /** 追加（記録なし。undo 調停は scene3d 側）。 */
 export function addMeasurement(m: Measure3d): void {
-  addMeasure3d({ id: m.id, a: m.a, b: m.b, ...(m.label ? { label: m.label } : {}), ...(m.color ? { color: m.color } : {}), ...(m.visible === false ? { visible: false } : {}) });
+  addMeasure3d({ id: m.id, a: m.a, b: m.b, ...(m.label ? { label: m.label } : {}), ...(m.color ? { color: m.color } : {}), ...(m.visible === false ? { visible: false } : {}), ...(m.t !== undefined ? { t: m.t } : {}) });
 }
 
 /** 削除（記録なし）。 */
@@ -77,7 +104,14 @@ export function setMeasureSelected(id: string | null): void {
   }
 }
 
-const subscribe = subscribeMeasure3d;
+function subscribe(l: () => void): () => void {
+  const off = subscribeMeasure3d(l);
+  viewListeners.add(l);
+  return () => {
+    off();
+    viewListeners.delete(l);
+  };
+}
 
 function subscribeSel(l: () => void): () => void {
   selListeners.add(l);

@@ -80,12 +80,15 @@ interface PatientState {
    * 収集関数が無い窓が ROI の保存を起こすことは無い（従来どおり `no collector`）。
    */
   solidsDirty?: boolean;
+  /** solid・定規を載せ替えた回数。保存中の編集を、保存の結果で上書きしないための印。 */
+  revision: number;
 }
 
 /** いま保存すべき内容を集めて返す関数（呼び出し側＝Viewer2D が Cornerstone から集める）。 */
 export type RoiCollector = () => SavedRoi[];
 
 const states = new Map<string, PatientState>();
+const unloadStagers = new Set<(io: StageIo) => void>();
 const collectors = new Map<string, RoiCollector>();
 const listeners = new Set<(patientKey: string, result: RoiSaveResult) => void>();
 
@@ -95,7 +98,7 @@ export const ROI_SAVE_DEBOUNCE_MS = 1500;
 function stateOf(patientKey: string): PatientState {
   let s = states.get(patientKey);
   if (!s) {
-    s = { known: new Set(), pendingTombstones: new Map(), loaded: [], analyses: [], solids: [], measures3d: [] };
+    s = { known: new Set(), pendingTombstones: new Map(), loaded: [], analyses: [], solids: [], measures3d: [], revision: 0 };
     states.set(patientKey, s);
   }
   return s;
@@ -211,8 +214,9 @@ export function scheduleRoiSave(patientKey: string, debounceMs = ROI_SAVE_DEBOUN
  * `put` → `fetch` は同期で開始されるので、閉じる前に要求が出る。`keepalive` で送信中に閉じても切れない。
  */
 export function flushRoiSavesForUnload(): void {
+  for (const stage of unloadStagers) stage({ solids: stageSolidsForSeries, measures: stageMeasures3dForSeries });
   for (const [patientKey, s] of states) {
-    if (s.timer) void saveRoiNow(patientKey, { keepalive: true });
+    if (s.timer || s.solidsDirty) void saveRoiNow(patientKey, { keepalive: true });
   }
 }
 
@@ -267,6 +271,7 @@ async function doSave(patientKey: string, keepalive = false): Promise<RoiSaveRes
   // 生きている ROI は墓標から外す（同じ UID が復活することは無いが、取り違えを防ぐ多重防御）。
   for (const uid of present) s.pendingTombstones.delete(uid);
 
+  const sent = s.revision;
   const local: ParsedRoiFile = {
     rois,
     deleted: [...s.pendingTombstones.values()],
@@ -277,7 +282,7 @@ async function doSave(patientKey: string, keepalive = false): Promise<RoiSaveRes
 
   try {
     const saved = await put(patientKey, local, s.version, keepalive);
-    commit(s, saved.content, saved.version);
+    commit(s, saved.content, saved.version, sent);
     announceRoiSaved(patientKey);
     return { ok: true, roiCount: saved.content.rois.length };
   } catch (e) {
@@ -294,8 +299,8 @@ async function doSave(patientKey: string, keepalive = false): Promise<RoiSaveRes
       // 収集関数の無い窓の `loaded` は古いことがある（2D の窓が先に編集した ROI を巻き戻さない）。
       // ROI は相手（remote）をそのまま採り、こちらは solid だけを混ぜる。
       const merged = mergeSaveFiles(remote, soloSolids ? { ...local, rois: [] } : local);
-      const saved = await put(patientKey, merged, dto.version);
-      commit(s, saved.content, saved.version);
+      const saved = await put(patientKey, merged, dto.version, keepalive);
+      commit(s, saved.content, saved.version, sent);
       announceRoiSaved(patientKey);
       return { ok: true, roiCount: saved.content.rois.length, merged: true };
     } catch (e2) {
@@ -322,17 +327,25 @@ async function put(
   };
 }
 
-function commit(s: PatientState, content: ParsedRoiFile, version: number | null): void {
+function commit(s: PatientState, content: ParsedRoiFile, version: number | null, sent: number): void {
   // 保存した内容が最新なので、復元キャッシュは捨てる（次に開くタイルは新しい方を見る）。
   loadCache.clear();
   s.version = version;
   s.known = new Set(content.rois.map((r) => r.roiUid));
-  s.pendingTombstones = new Map(content.deleted.map((t) => [t.roiUid, t]));
   s.loaded = content.rois;
   s.analyses = content.analyses;
-  s.solids = content.solids;
-  s.measures3d = content.measures3d;
-  s.solidsDirty = false;
+  const tombstones = new Map(content.deleted.map((t) => [t.roiUid, t]));
+  if (s.revision === sent) {
+    s.pendingTombstones = tombstones;
+    s.solids = content.solids;
+    s.measures3d = content.measures3d;
+    s.solidsDirty = false;
+    return;
+  }
+  // 保存中に solid・定規が編集された。手元の方が新しいので残し、次の保存で書く。
+  for (const [uid, t] of s.pendingTombstones) tombstones.set(uid, t);
+  for (const x of [...s.solids, ...s.measures3d]) tombstones.delete(x.id);
+  s.pendingTombstones = tombstones;
 }
 
 /**
@@ -349,21 +362,50 @@ export function getSolidsForSeries(patientKey: string, seriesUid: string): Roi3d
 }
 
 /**
- * このシリーズの solid を現在の内容へ置き換えて保存する（MPR 窓が編集のたびに呼ぶ）。
- * 他のシリーズの solid は触らない。**前回あったのに無くなった id は墓標**にして削除を伝える。
+ * このシリーズの solid を現在の内容へ置き換える（保存はしない）。他のシリーズの solid は触らない。
+ * **前回あったのに無くなった id は墓標**にして削除を伝える。
+ *
+ * <p>`known` は呼び出し側の窓が前回持っていた id。渡すと、窓が一度も持っていない id（保存の競合で
+ * 混ざった他の窓の分など）は「消した」とみなさず残す。
  */
-export function setSolidsForSeries(patientKey: string, seriesUid: string, solids: Roi3dBox[]): Promise<RoiSaveResult> {
-  if (!patientKey) return Promise.resolve({ ok: false, error: "no patient key" });
+function stageSolidsForSeries(patientKey: string, seriesUid: string, solids: Roi3dBox[], known?: ReadonlySet<string>): void {
   const s = stateOf(patientKey);
-  const now = new Date().toISOString();
-  const keep = new Set(solids.map((x) => x.id));
-  for (const prev of s.solids) {
-    if (prev.seriesUid === seriesUid && !keep.has(prev.id)) s.pendingTombstones.set(prev.id, { roiUid: prev.id, at: now });
-  }
-  // 削除の取り消しで戻った solid は生きているので墓標から外す。
-  for (const x of solids) s.pendingTombstones.delete(x.id);
-  s.solids = [...s.solids.filter((x) => x.seriesUid !== seriesUid), ...solids];
+  s.solids = replaceSeries(s, s.solids, seriesUid, solids, known);
+  s.revision++;
   s.solidsDirty = true;
+}
+
+function stageMeasures3dForSeries(patientKey: string, seriesUid: string, items: Measure3d[], known?: ReadonlySet<string>): void {
+  const s = stateOf(patientKey);
+  s.measures3d = replaceSeries(s, s.measures3d, seriesUid, items, known);
+  s.revision++;
+  s.solidsDirty = true;
+}
+
+function replaceSeries<T extends { id: string; seriesUid?: string }>(
+  s: PatientState,
+  all: T[],
+  seriesUid: string,
+  next: T[],
+  known?: ReadonlySet<string>,
+): T[] {
+  const now = new Date().toISOString();
+  const keep = new Set(next.map((x) => x.id));
+  const unseen: T[] = [];
+  for (const prev of all) {
+    if (prev.seriesUid !== seriesUid || keep.has(prev.id)) continue;
+    if (known && !known.has(prev.id)) unseen.push(prev);
+    else s.pendingTombstones.set(prev.id, { roiUid: prev.id, at: now });
+  }
+  // 削除の取り消しで戻ったものは生きているので墓標から外す（墓標が残ると保存のたびに落とされる）。
+  for (const x of next) s.pendingTombstones.delete(x.id);
+  return [...all.filter((x) => x.seriesUid !== seriesUid), ...unseen, ...next];
+}
+
+/** このシリーズの solid を置き換えて保存する（編集した窓が呼ぶ）。 */
+export function setSolidsForSeries(patientKey: string, seriesUid: string, solids: Roi3dBox[], known?: ReadonlySet<string>): Promise<RoiSaveResult> {
+  if (!patientKey) return Promise.resolve({ ok: false, error: "no patient key" });
+  stageSolidsForSeries(patientKey, seriesUid, solids, known);
   return saveRoiNow(patientKey);
 }
 
@@ -383,22 +425,10 @@ export function getMeasures3dForSeries(patientKey: string, seriesUid: string): M
   return (states.get(patientKey)?.measures3d ?? []).filter((x) => x.seriesUid === seriesUid);
 }
 
-/**
- * このシリーズの定規を現在の内容へ置き換えて保存する（3D 窓が編集のたびに呼ぶ）。
- * 他のシリーズは触らない。**前回あったのに無くなった id は墓標**にして削除を伝える。
- */
-export function setMeasures3dForSeries(patientKey: string, seriesUid: string, items: Measure3d[]): Promise<RoiSaveResult> {
+/** このシリーズの定規を置き換えて保存する。{@link setSolidsForSeries} と同じ規則。 */
+export function setMeasures3dForSeries(patientKey: string, seriesUid: string, items: Measure3d[], known?: ReadonlySet<string>): Promise<RoiSaveResult> {
   if (!patientKey) return Promise.resolve({ ok: false, error: "no patient key" });
-  const s = stateOf(patientKey);
-  const now = new Date().toISOString();
-  const keep = new Set(items.map((x) => x.id));
-  for (const prev of s.measures3d) {
-    if (prev.seriesUid === seriesUid && !keep.has(prev.id)) s.pendingTombstones.set(prev.id, { roiUid: prev.id, at: now });
-  }
-  // 削除の Undo で戻った定規は生きているので墓標から外す（墓標が残ると保存のたびに落とされる）。
-  for (const x of items) s.pendingTombstones.delete(x.id);
-  s.measures3d = [...s.measures3d.filter((x) => x.seriesUid !== seriesUid), ...items];
-  s.solidsDirty = true;
+  stageMeasures3dForSeries(patientKey, seriesUid, items, known);
   return saveRoiNow(patientKey);
 }
 
@@ -407,6 +437,19 @@ export function mergeRemoteMeasures(patientKey: string, remote: Measure3d[], bur
   const s = states.get(patientKey);
   if (!s) return;
   s.measures3d = mergeMeasures(remote, s.measures3d, new Set(buried));
+}
+
+/**
+ * ページを閉じる直前に呼ぶ「保留中の編集を載せる」関数を登録する。台帳側（solid・定規）は保存を
+ * 遅らせているので、載せてから送らないと直前の編集が失われる。
+ */
+export function registerUnloadStager(stage: (io: StageIo) => void): void {
+  unloadStagers.add(stage);
+}
+
+export interface StageIo {
+  solids: typeof stageSolidsForSeries;
+  measures: typeof stageMeasures3dForSeries;
 }
 
 /** テスト・患者切替用に状態を捨てる。 */

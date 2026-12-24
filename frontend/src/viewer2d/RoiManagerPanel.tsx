@@ -50,7 +50,7 @@ import type { MaskReplaceContext, ReplaceRoi } from "../viewer/maskReplaceSource
 import type { MorphOperand } from "../viewer/roiMorphology";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
 import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow, phaseOfSeries, uniqueSeries, isShown } from "../viewer/roiRows";
-import { sphereFromCircleRoi, createSphere3DFromCircleRoi, bakeSolid3D, splitMaskToSlices, maskVolumeStats, maskSliceSummary, type MaskVolumeStats, type MaskSliceSummary } from "../viewer/roi3d";
+import { sphereFromCircleRoi, createSphere3DFromCircleRoi, bakeSolid3D, solidRefImageId, splitMaskToSlices, maskVolumeStats, maskSliceSummary, type MaskVolumeStats, type MaskSliceSummary } from "../viewer/roi3d";
 import { revealNearestPainted, stepToPainted } from "../viewer/maskReveal";
 import { getRoi3d, listRoi3d, updateRoi3d, removeRoi3d, subscribeRoi3d, selectRoi3d, selectedRoi3dId, listMeasure3d, removeMeasure3d, subscribeMeasure3d, updateMeasure3d } from "../viewer/roiLedger";
 import { RoiItemHeader, SolidRoiInfo } from "../viewer/solidRoiRows";
@@ -1159,7 +1159,7 @@ export function RoiManagerPanel({
             onCommit={(v) => { const c = [...s.center] as [number, number, number]; c[i] = v; upd({ center: c }); }}
           />
         ))}
-        <button onClick={() => runBakeSphere(s.id)} disabled={busy || !s.refImageId} style={editBtn} title={s.refImageId ? t("roiMgr.bakeSphere") : t("roiMgr.bakeNoRef")} data-testid="sphere-bake">{t("roiMgr.bakeSphereShort")}</button>
+        <button onClick={() => runBakeSphere(s.id)} disabled={busy || !solidRefImageId(s)} style={editBtn} title={solidRefImageId(s) ? t("roiMgr.bakeSphere") : t("roiMgr.bakeNoRef")} data-testid="sphere-bake">{t("roiMgr.bakeSphereShort")}</button>
         <button onClick={() => removeRoi3d(s.id)} style={delBtn} title={t("common.delete")} data-testid="roi-row-delete">🗑</button>
         {open && <div style={{ flexBasis: "100%", fontSize: 11, color: "#33404d" }}><SolidRoiInfo solid={s} bounds={null} /></div>}
       </div>

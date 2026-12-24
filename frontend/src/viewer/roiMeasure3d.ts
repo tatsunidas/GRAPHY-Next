@@ -22,7 +22,10 @@ export interface Measure3d {
   seriesUid?: string;
   /** 最後の編集時刻（ISO）。保存の競合で新しい方を採る。 */
   updatedAt?: string;
+  /** 保存しない。読み込んだ窓が付ける。 */
   patientKey?: string;
+  /** 定規を引いた時相。無い・"all" はすべての時相。 */
+  t?: number | "all";
 }
 
 const isVec3 = (v: unknown): v is Vec3 => Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === "number" && Number.isFinite(x));
@@ -45,6 +48,7 @@ export function sanitizeMeasure3d(v: unknown): Measure3d | null {
   if (typeof s.seriesUid === "string") out.seriesUid = s.seriesUid;
   if (typeof s.updatedAt === "string") out.updatedAt = s.updatedAt;
   if (typeof s.patientKey === "string") out.patientKey = s.patientKey;
+  if (s.t === "all" || (typeof s.t === "number" && Number.isInteger(s.t) && s.t >= 0)) out.t = s.t;
   return out;
 }
 

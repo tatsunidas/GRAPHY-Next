@@ -15,10 +15,10 @@
 import { log } from "../log";
 import { mergeSolids, type Roi3dBox } from "./roi3dBox";
 import { onRoiSaved } from "./roiChangeChannel";
-import { hydrateRoi3dSeries, listRoi3d, subscribeRoi3dEdits } from "./roiLedger";
+import { hydrateRoi3dSeries, listRoi3d, subscribeRoi3dEdits, onRoi3dCleared } from "./roiLedger";
 import { parseSaveFile } from "./roiPersistence";
 import { fetchRoiDocument } from "./roiPersistenceApi";
-import { getSolidsForSeries, loadRoisCached, mergeRemoteSolids, setSolidsForSeries } from "./roiSaveStore";
+import { getSolidsForSeries, loadRoisCached, mergeRemoteSolids, registerUnloadStager, setSolidsForSeries } from "./roiSaveStore";
 
 const SAVE_DELAY_MS = 800;
 const REMOTE_DELAY_MS = 200;
@@ -35,27 +35,41 @@ export async function hydrateSolidsForSeries(patientKey: string, seriesUid: stri
   await loadRoisCached(patientKey);
   const key = keyOf(patientKey, seriesUid);
   if (synced.has(key)) return;
-  const saved = getSolidsForSeries(patientKey, seriesUid);
+  // 患者キーは保存しないので、読んだ窓が付ける。
+  const saved = getSolidsForSeries(patientKey, seriesUid).map((x) => ({ ...x, patientKey }));
   const local = listRoi3d(seriesUid);
   const localIds = new Set(local.map((x) => x.id));
   hydrateRoi3dSeries(seriesUid, [...saved.filter((x) => !localIds.has(x.id)), ...local]);
-  // 読み込み前に作られた solid があれば、保存済みと違うので次の保存で書かれる。
-  synced.set(key, local.length ? "" : dump(listRoi3d(seriesUid)));
+  // 同期点は保存済みの内容。読み込み前に作られたものがあれば、差として次の保存で書かれる。
+  synced.set(key, dump(saved));
   if (local.length) void flush(patientKey);
 }
 
-async function flush(patientKey: string): Promise<void> {
-  const prefix = `${patientKey}\u0000`;
+/** 前回の同期点から変わったシリーズ。同期点を進め、この窓が前回持っていた id を添えて返す。 */
+function takeChanges(patientKey?: string): Array<{ patientKey: string; seriesUid: string; items: Roi3dBox[]; known: Set<string> }> {
+  const out: Array<{ patientKey: string; seriesUid: string; items: Roi3dBox[]; known: Set<string> }> = [];
   for (const [key, last] of [...synced]) {
-    if (!key.startsWith(prefix)) continue;
-    const seriesUid = key.slice(prefix.length);
-    const cur = listRoi3d(seriesUid);
-    const text = dump(cur);
+    const [pk, seriesUid] = key.split("\u0000");
+    if (patientKey !== undefined && pk !== patientKey) continue;
+    const items = listRoi3d(seriesUid);
+    const text = dump(items);
     if (text === last) continue;
     synced.set(key, text);
-    await setSolidsForSeries(patientKey, seriesUid, cur);
+    out.push({ patientKey: pk, seriesUid, items, known: new Set((JSON.parse(last) as Roi3dBox[]).map((x) => x.id)) });
   }
+  return out;
 }
+
+async function flush(patientKey: string): Promise<void> {
+  for (const c of takeChanges(patientKey)) await setSolidsForSeries(c.patientKey, c.seriesUid, c.items, c.known);
+}
+
+onRoi3dCleared(() => synced.clear());
+
+// ページを閉じる直前: 遅らせている分を載せる（送るのは保存の司令塔）。
+registerUnloadStager((io) => {
+  for (const c of takeChanges()) io.solids(c.patientKey, c.seriesUid, c.items, c.known);
+});
 
 /**
  * 他の窓が保存した solid を取り込む。真実はバックエンド: 取り直して、読み込み済みのシリーズごとに
@@ -79,7 +93,10 @@ export async function applyRemoteSolids(patientKey: string): Promise<void> {
     if (!synced.has(key)) continue; // 取得の間に忘れられた
     const seriesUid = key.slice(prefix.length);
     const local = listRoi3d(seriesUid);
-    const merged = mergeSolids(parsed.solids.filter((x) => x.seriesUid === seriesUid), local, buried);
+    const here = new Map(local.map((x) => [x.id, x]));
+    // 取り込んだ側は、窓の中だけの項目を持たない（保存しないため）。
+    const merged = mergeSolids(parsed.solids.filter((x) => x.seriesUid === seriesUid), local, buried)
+      .map((x) => ({ ...x, patientKey, refImageId: here.get(x.id)?.refImageId }));
     if (dump(merged) === dump(local)) continue;
     // 未保存の編集が無ければ、取り込んだ内容が新しい同期点（次の保存の差分に入れない）。
     const clean = dump(local) === synced.get(key);

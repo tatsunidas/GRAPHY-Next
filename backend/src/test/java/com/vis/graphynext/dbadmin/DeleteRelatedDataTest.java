@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dbadmin;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.vis.graphynext.dbtransfer.RelatedData;
 import com.vis.graphynext.dicom.DicomPhantomFactory;
@@ -190,5 +191,23 @@ class DeleteRelatedDataTest {
         } finally {
             settings.putAll(Map.of("data.deleteFilesOnDisk", "true"));
         }
+    }
+
+    @Test
+    void 検査を消すと_消えたシリーズの_3D_の_ROI_と定規も片付ける() throws Exception {
+        ingest("TD1", "td.a", "td.a.s", "td.a.1");
+        ingest("TD1", "td.b", "td.b.s", "td.b.1");
+        rois.save(new RoiDocument("TD1", "{\"rois\":[],\"spheres\":[{\"uid\":\"s1\",\"seriesUid\":\"td.a.s\"},"
+                + "{\"uid\":\"s2\",\"seriesUid\":\"td.b.s\"}],\"solids\":[{\"id\":\"b1\",\"seriesUid\":\"td.a.s\"}],"
+                + "\"measures3d\":[{\"id\":\"m1\",\"seriesUid\":\"td.a.s\"},{\"id\":\"m2\",\"seriesUid\":\"td.b.s\"}]}", 0));
+
+        var r = dbAdmin.deleteStudy("td.a");
+
+        JsonNode d = mapper.readTree(rois.findById("TD1").orElseThrow().getJson());
+        assertEquals(1, d.path("spheres").size());
+        assertEquals("s2", d.path("spheres").get(0).path("uid").asText());
+        assertEquals(0, d.path("solids").size());
+        assertEquals(1, d.path("measures3d").size());
+        assertEquals(3, r.related().roisRemoved());
     }
 }

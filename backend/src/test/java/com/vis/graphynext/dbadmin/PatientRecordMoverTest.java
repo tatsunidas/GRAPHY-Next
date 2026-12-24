@@ -180,4 +180,45 @@ class PatientRecordMoverTest {
         assertTrue(plugins.existsById(new PluginDocumentId("pc", "MG1")), "移せなかったものは元の鍵に残す");
         assertEquals(new PatientRecordMover.Result(1, 1, 0, 0, 1, 0, 0), r);
     }
+
+    private static String three(String id, String field, String study, String series) {
+        return "{\"" + field + "\":\"" + id + "\",\"studyUid\":\"" + study + "\",\"seriesUid\":\"" + series + "\"}";
+    }
+
+    private List<String> ids(String key, String array, String field) throws Exception {
+        List<String> out = new ArrayList<>();
+        mapper.readTree(rois.findById(key).orElseThrow().getJson()).path(array).forEach(n -> out.add(n.path(field).asText()));
+        return out;
+    }
+
+    @Test
+    void 患者_ID_の変更で_3D_の_ROI_と定規も移る() throws Exception {
+        ingest("TD1", "td.a", "td.a.1");
+        rois.save(new RoiDocument("TD1", "{\"schema\":1,\"rois\":[],\"spheres\":[" + three("s1", "uid", "td.a", "td.a.se")
+                + "],\"solids\":[" + three("b1", "id", "td.a", "td.a.se") + "],\"measures3d\":["
+                + three("m1", "id", "", "td.a.se") + "]}", 0));
+
+        dbAdmin.updatePatient("TD1", "TD9^N", "", "", "TD9");
+
+        assertFalse(rois.existsById("TD1"));
+        assertEquals(List.of("s1"), ids("TD9", "spheres", "uid"));
+        assertEquals(List.of("b1"), ids("TD9", "solids", "id"));
+        assertEquals(List.of("m1"), ids("TD9", "measures3d", "id"));
+    }
+
+    @Test
+    void 検査_1_件の移動は_その検査の_3D_の_ROI_だけを移し_移し先のものと合わせる() throws Exception {
+        ingest("TS1", "ts.a", "ts.a.1");
+        ingest("TS1", "ts.b", "ts.b.1");
+        ingest("TS8", "ts.c", "ts.c.1");
+        rois.save(new RoiDocument("TS1", "{\"schema\":1,\"rois\":[],\"spheres\":[" + three("s1", "uid", "ts.a", "ts.a.se")
+                + "," + three("s2", "uid", "ts.b", "ts.b.se") + "],\"measures3d\":[" + three("m1", "id", "", "ts.a.se") + "]}", 0));
+        rois.save(new RoiDocument("TS8", "{\"schema\":1,\"rois\":[],\"spheres\":[" + three("s8", "uid", "ts.c", "ts.c.se") + "]}", 0));
+
+        dbAdmin.updateStudyPatient("ts.a", "TS8^N", "", "", "TS8");
+
+        assertEquals(List.of("s8", "s1"), ids("TS8", "spheres", "uid"));
+        assertEquals(List.of("m1"), ids("TS8", "measures3d", "id"), "studyUid の無いものはシリーズで判定");
+        assertEquals(List.of("s2"), ids("TS1", "spheres", "uid"));
+    }
 }

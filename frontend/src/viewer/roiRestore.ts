@@ -160,6 +160,19 @@ export function openStackSops(): Set<string> {
   return out;
 }
 
+/** いま開いているビューポートの中で、その SOP の画像（複数フレームなら先頭）。開いていなければ null。 */
+export function openImageIdOfSop(sop: string): string | null {
+  for (const engine of getRenderingEngines() ?? []) {
+    for (const vp of engine?.getViewports() ?? []) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const ids = (vp as any).getImageIds?.() as string[] | undefined;
+      const hit = ids?.find((id) => sopOfImageId(id) === sop);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
 /**
  * スタックの imageId 群から **SOP → imageId 群**の対応表を作る。
  *
