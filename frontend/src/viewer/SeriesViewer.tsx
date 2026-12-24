@@ -1243,6 +1243,14 @@ export function SeriesViewer({
           labels: lay.tLabels,
         };
       },
+      getMovieSource: () => {
+        const m = movieRef.current;
+        const blocked = m.hasVideo ? "video" : m.isFrameStack ? "frame-stack" : null;
+        // 欠けた位置（ブランク）はコマにしない。ThickSlab・断面切替の表示中は、表示用の並びをそのまま使う。
+        const ids = m.realList ? m.realList.map((zi) => m.displayImageIds[zi]) : [...m.displayImageIds];
+        const index = m.realList ? Math.max(0, m.realList.indexOf(m.zc)) : m.zc;
+        return { ids, index, excluded: m.realList ? m.displayImageIds.length - m.realList.length : 0, fps: m.fps, synthetic: m.synthetic, blocked };
+      },
       currentKeyRef: () => {
         const k = keyNavRef.current;
         if (k.hasVideo || k.reformatOn || k.effectiveThick) return null;
@@ -1506,6 +1514,8 @@ export function SeriesViewer({
   // キー画像の登録・移動が、最新の表示状態を引くためのリーフ。
   const keyNavRef = useRef({ zStack, nativeZ, reformatOn, effectiveThick, hasVideo, instances, studyUid, seriesUid });
   keyNavRef.current = { zStack, nativeZ, reformatOn, effectiveThick, hasVideo, instances, studyUid, seriesUid };
+  const movieRef = useRef({ displayImageIds, realList, zc, fps, hasVideo, isFrameStack, synthetic: reformatOn || !!effectiveThick });
+  movieRef.current = { displayImageIds, realList, zc, fps, hasVideo, isFrameStack, synthetic: reformatOn || !!effectiveThick };
   // このスタディのキー画像（レポートの下書き）。登録・解除・レポート編集画面での変更を ★ に反映する。
   const [keyList, setKeyList] = useState(() => getCachedKeyImages(studyUid));
   useEffect(() => {

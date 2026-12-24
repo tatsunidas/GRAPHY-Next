@@ -33,7 +33,7 @@ import {
   type AcceptedDespiteMismatch, type RegistrationRecord, type SeriesRef,
 } from "../viewer/registrationRecord";
 import { loadRegistrations, saveRegistrations } from "../viewer/registrationPersistence";
-import { fetchSeriesLayout, fetchViewDicom } from "../api";
+import { encodeFramesMp4, fetchSeriesLayout, fetchViewDicom } from "../api";
 import { reconcileSolo, toggleSolo } from "./soloTile";
 import { RegistrationPanel } from "./RegistrationPanel";
 import type { RenderOverlay } from "../viewer/Viewer2D";
@@ -111,9 +111,11 @@ import { composeTileWithAnnotations, cropDataUrl, cropRect, downscaleDataUrl, ro
 import { askCopyWithRoi, CopyImageAskHost } from "./CopyImageAsk";
 import { SaveScDialog } from "./SaveScDialog";
 import { ImageExportDialog, type ExportSaveResult, type ImageExportMeta, type SeriesSaveResult } from "./ImageExportDialog";
-import { createFolderSink, createZipSink, runDicomSeriesExport, runSeriesExport, seriesFolderName, uniqueSopIds, type SeriesCaps } from "../viewer/imageExportSeries";
-import { DEFAULT_SELECTION, exportExtension, exportMime, isSyntheticImageId, isUsableWindow, nativePixelSpacing, windowInPixelUnit, type DicomBlock, type DicomDisplay, type DicomTagsBlock, type ExportBlock, type ExportFormat, type ExportSelection, type PixelSource } from "../viewer/imageExport";
+import { createFolderSink, createZipSink, runDicomSeriesExport, runSeriesExport, seriesFolderName, uniqueSopIds, WEB_SERIES_MAX_BYTES, type SeriesCaps, type SeriesSlice } from "../viewer/imageExportSeries";
+import { DEFAULT_SELECTION, buildExportBytes, bytesToDataUrl, exportExtension, exportMime, isSyntheticImageId, isUsableWindow, nativePixelSpacing, windowInPixelUnit, type DicomBlock, type DicomDisplay, type DicomTagsBlock, type ExportBlock, type ExportFormat, type ExportSelection, type PixelSource } from "../viewer/imageExport";
 import { readModalitySlice } from "../viewer/pixelCalibration";
+import { MovieExportDialog, type MovieExportOptions, type MoviePreview, type MovieRunResult } from "./MovieExportDialog";
+import { createMovieSink, movieFileName, movieFrameGeometry, evenSlice, movieFrameNames, orientSlice, type MovieBlock, type MovieSource } from "../viewer/movieExport";
 import { downloadBytes } from "../viewer/xaFrameExport";
 import { captureTileSnapshot, type TileSnapshot } from "../viewer/screenCaptureCompose";
 import { PrintDialog, type PrintJob } from "../print/PrintDialog";
@@ -2119,6 +2121,96 @@ function TileGrid({
     downloadBytes(bytes, name, exportMime(format));
     return { ok: true };
   };
+  // 動画（MP4）の書き出し。対象のタイルの決め方は画像の書き出しと同じ。コマは原寸の画素から作り、画面は動かさない。
+  const [movieExport, setMovieExport] = useState<{ tileId: string; source: MovieSource; block: MovieBlock | null; meta: { modality?: string | null; seriesNumber?: number | null } } | null>(null);
+  const openMovieExport = (tileId?: string) => {
+    const r = prepareSaveSc(tileId);
+    if (!r.ok) { notify(t(r.key)); return; }
+    const tid = r.tile.id;
+    const source = getSeriesCommands(tid)?.getMovieSource();
+    if (!source) { notify(t("saveSc.pickTile")); return; }
+    const vs = queryViewerCommand(tid, (c) => c.getViewState());
+    const img = cache.getImage(source.ids[source.index] ?? "");
+    const block: MovieBlock | null = source.blocked
+      ?? (source.ids.length < 2 ? "single"
+        : r.snapshot.overlay ? "overlay"
+        : img?.color === true ? "color"
+        : !img || !vs?.visibleRegion ? "view"
+        : !movieFrameGeometry(vs.visibleRegion.corners, img.columns, img.rows, false) ? "rotation"
+        // 合成表示と SUV 校正の併用は、係数が二重に掛からないことを確かめるまで選ばせない。
+        : source.synthetic && suvForImageId(source.ids[0]) ? "suv-synthetic"
+        : null);
+    setMovieExport({ tileId: tid, source, block, meta: { modality: r.tile.series.modality, seriesNumber: r.tile.series.seriesNumber } });
+  };
+  /** 1 枚分の画素を、画面と同じ向き・範囲に並べ替える関数（表示状態はこの時点の値で固定）。 */
+  const movieOrienter = (tid: string, crop: boolean) => {
+    const corners = queryViewerCommand(tid, (c) => c.getViewState())?.visibleRegion?.corners ?? null;
+    return (slice: SeriesSlice, id: string): SeriesSlice => {
+      const g = movieFrameGeometry(corners, slice.width, slice.height, crop);
+      if (!g) throw new Error("view");
+      const plane = metaData.get("imagePlaneModule", id) as { rowPixelSpacing?: number; columnPixelSpacing?: number } | undefined;
+      return evenSlice(orientSlice(slice, g, plane?.rowPixelSpacing && plane.columnPixelSpacing ? [plane.rowPixelSpacing, plane.columnPixelSpacing] : null));
+    };
+  };
+  /** 窓（W/L）・反転・LUT。開始時に 1 度だけ取り、全コマで同じ値を使う。 */
+  const movieDisplay = (me: NonNullable<typeof movieExport>) => {
+    const vs = queryViewerCommand(me.tileId, (c) => c.getViewState());
+    const lut = vs?.colormap ? queryViewerCommand(me.tileId, (c) => c.getLutData()) : null;
+    const win = vs && vs.windowWidth > 0 ? windowInPixelUnit({ center: vs.windowCenter, width: vs.windowWidth }, suvForImageId(me.source.ids[0])?.scale) : null;
+    return { win, invert: vs?.invert ?? false, lut: lut ?? null };
+  };
+  const renderMoviePreview = async (me: NonNullable<typeof movieExport>, o: { index: number; crop: boolean; scale: number }): Promise<MoviePreview | null> => {
+    const id = me.source.ids[o.index];
+    const read = id ? await readModalitySlice(id) : null;
+    if (!id || !read) return null;
+    const slice = movieOrienter(me.tileId, o.crop)({ ...read, pixelSpacing: null }, id);
+    const d = movieDisplay(me);
+    const { bytes, mime } = await buildExportBytes({
+      selection: { ...DEFAULT_SELECTION, content: "pixels", format: "png", scale: o.scale, include: { roi: false, text: false, orient: false, colorbar: false }, crop: false },
+      screenUrl: null, screenPixelSpacing: null,
+      source: { kind: "gray", values: slice.values, width: slice.width, height: slice.height, unit: slice.unit, window: d.win, invert: d.invert, lut: d.lut, pixelSpacing: null },
+    });
+    return { url: bytesToDataUrl(bytes, mime), width: slice.width * o.scale, height: slice.height * o.scale };
+  };
+  const saveMovieBytes = async (bytes: Uint8Array, name: string, ext: "mp4" | "zip"): Promise<{ ok: boolean }> => {
+    const d = desktop();
+    if (d?.saveFile) return { ok: (await d.saveFile({ defaultName: name, bytes, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] })).ok };
+    downloadBytes(bytes, name, ext === "mp4" ? "video/mp4" : "application/zip");
+    return { ok: true };
+  };
+  const runMovieExport = async (
+    me: NonNullable<typeof movieExport>, o: MovieExportOptions,
+    ctl: { isCancelled: () => boolean; onProgress: (done: number, total: number) => void; onEncoding: () => void },
+  ): Promise<MovieRunResult> => {
+    const ids = o.indices.map((i) => me.source.ids[i]);
+    const d = movieDisplay(me);
+    const orient = movieOrienter(me.tileId, o.crop);
+    const sink = createMovieSink({
+      fps: o.fps, maxBytes: WEB_SERIES_MAX_BYTES, encode: encodeFramesMp4, onEncoding: ctl.onEncoding,
+      save: (mp4) => saveMovieBytes(mp4, movieFileName(me.meta, "mp4"), "mp4"),
+    });
+    try {
+      const r = await runSeriesExport({
+        ids, content: "pixels", format: "png", quality: 100, scale: o.scale,
+        window: d.win ? { windowCenter: d.win.center, windowWidth: d.win.width, invert: d.invert } : null,
+        lut: d.lut, meta: me.meta, names: movieFrameNames(ids.length),
+        readSlice: async (id) => {
+          const slice = await readModalitySlice(id);
+          return slice ? { ...slice, pixelSpacing: null } : null;
+        },
+        transform: (slice, i) => orient(slice, ids[i]),
+        isCancelled: ctl.isCancelled, onProgress: ctl.onProgress, sink,
+      });
+      if (r.status !== "done") return { ok: false, canceled: true };
+    } catch (e) {
+      return { ok: false, error: t("imgExport.series.failedAt", { msg: e instanceof Error ? e.message : String(e) }) };
+    }
+    const out = sink.outcome();
+    if (out?.kind === "saved") return { ok: true };
+    if (out?.kind === "save-canceled") return { ok: false, canceled: true };
+    if (out?.kind === "needs-ffmpeg") return { ok: false, needsFfmpeg: true, zip: out.zip };
+    return { ok: false, error: t("movieExport.encodeFailed", { status: out?.kind === "encode-failed" && out.status ? String(out.status) : "-" }) };
+  };
   const [printJob, setPrintJob] = useState<PrintJob | null>(null);
   // 印刷の対象（画面の割り付け。単独表示中はその 1 枚）を、いまの見えのまま撮る。
   const preparePrint = (): PrintJob | null => {
@@ -3266,6 +3358,7 @@ function TileGrid({
         else notify(t(r.key));
       },
       exportImage: () => { void openImageExport(); },
+      exportMovie: () => openMovieExport(),
       toggleKeyImage: () => {
         const tid = resolveRoiEditTarget();
         const tile = patient.tiles.find((tl) => tl.id === tid);
@@ -3972,6 +4065,19 @@ function TileGrid({
             emitToast(info ? t(info.location ? "imgExport.series.doneAt" : "imgExport.series.done", { n: info.count, path: info.location ?? "" }) : t("imgExport.done"));
           }}
           onClose={() => setImageExport(null)}
+        />
+      )}
+      {movieExport && (
+        <MovieExportDialog
+          count={movieExport.source.ids.length}
+          excluded={movieExport.source.excluded}
+          defaultFps={movieExport.source.fps}
+          block={movieExport.block}
+          fileName={movieFileName(movieExport.meta, "mp4")}
+          renderPreview={(o) => renderMoviePreview(movieExport, o)}
+          run={(o, ctl) => runMovieExport(movieExport, o, ctl)}
+          saveZip={(zip) => saveMovieBytes(zip, movieFileName(movieExport.meta, "zip"), "zip")}
+          onClose={() => setMovieExport(null)}
         />
       )}
       {saveSc && (

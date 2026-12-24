@@ -331,6 +331,7 @@ export interface ViewerActions {
   saveScreenCapture(): void;
   /** 対象タイルの表示中の画像を PNG・JPEG・TIFF で書き出す窓を開く。 */
   exportImage(): void;
+  exportMovie(): void;
   /** 画面の割り付けを紙の大きさに組んで印刷する（PDF に保存する）窓を開く。 */
   print(): void;
   /** 対象タイルのシリーズ内で次（1）・前（-1）のキー画像へ移す。 */

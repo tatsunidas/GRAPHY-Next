@@ -46,6 +46,10 @@ export interface SeriesExportArgs {
   onProgress?: (done: number, total: number) => void;
   sink: SeriesSink;
   codec?: RasterCodec;
+  /** 1 枚分の画素を符号化の前に加工する（動画の向き・切り出し）。省略時は読んだまま。 */
+  transform?: (slice: SeriesSlice, index: number) => SeriesSlice;
+  /** ファイル名の上書き（ids と同じ長さ）。省略時は {@link seriesFileNames}。 */
+  names?: readonly string[];
 }
 
 /** done: 1 枚目の大きさと、全枚に画素間隔を書いたか（TIFF のときだけ書ける）。 */
@@ -83,7 +87,7 @@ export async function runSeriesExport(a: SeriesExportArgs): Promise<SeriesExport
   const codec = a.codec ?? domRasterCodec;
   // 数値のままは float32 TIFF だけ（呼び出し側の format に依らない）。名前の拡張子もこれに揃える。
   const format: ExportFormat = a.content === "values" ? "tiff" : a.format;
-  const names = seriesFileNames({ count: total, instanceNumbers: a.instanceNumbers, meta: a.meta, format });
+  const names = a.names && a.names.length === total ? a.names : seriesFileNames({ count: total, instanceNumbers: a.instanceNumbers, meta: a.meta, format });
   const selection: ExportSelection = {
     content: a.content, format, quality: a.quality,
     scale: a.content === "values" ? 1 : a.scale,
@@ -100,8 +104,9 @@ export async function runSeriesExport(a: SeriesExportArgs): Promise<SeriesExport
     for (let i = 0; i < total; i++) {
       if (a.isCancelled()) { await safeAbort(); return { status: "cancelled" }; }
       await yieldEvery(i);
-      const slice = await a.readSlice(a.ids[i], i);
-      if (!slice) throw new SeriesExportError(`unreadable image ${i + 1}/${total}`, i);
+      const read = await a.readSlice(a.ids[i], i);
+      if (!read) throw new SeriesExportError(`unreadable image ${i + 1}/${total}`, i);
+      const slice = a.transform ? a.transform(read, i) : read;
       if (win === null) {
         const w = autoWindow(slice.values);
         win = { center: w.windowCenter, width: w.windowWidth };
