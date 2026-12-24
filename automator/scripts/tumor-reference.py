@@ -1,5 +1,10 @@
 """
-腫瘍との関係の検査の独立の参照（プラグインの外）。numpy のみ。
+腫瘍との関係の検査の独立の参照（プラグインの外）。numpy のみ（mask モードは nibabel・scipy も使う）。
+
+  tumor-reference.py mask <tck> <腫瘍の nii.gz> <ラベル（カンマ区切り）> <margin_mm>
+      実症例用（正解の変換が無い）。tck（装置座標 RAS）の点を、腫瘍マスクの格子へヘッダーの座標のまま（位置合わせなし）写し、
+      異方性の距離変換（scipy）で線ごとの最短距離を出す。本数と体積は厳密、通る・近いの本数は「ヘッダー座標どうし」の計測値で、
+      DTI と T1 が同じ座標系でなければ位置合わせ後のプラグインの値とは一致しない。
 
   tumor-reference.py lines <tck> <truth.json> <sphere.json> <margin_mm>
       保存した tck（装置座標 RAS）を LPS に直し、DTI → 擬似 T1 の正解の変換 T で写して、球（中心・半径は sphere.json）との
@@ -59,6 +64,27 @@ def lines_mode(tck, truth, sphere, margin):
     return out
 
 
+def mask_mode(tck, nii, labels, margin):
+    import nibabel as nib
+    from scipy.ndimage import distance_transform_edt
+    img = nib.load(nii)
+    data = np.asarray(img.dataobj)
+    mask = np.isin(data, [int(v) for v in labels.split(",")])
+    vox = np.linalg.norm(img.affine[:3, :3], axis=0)
+    dist = distance_transform_edt(~mask, sampling=vox)
+    inv = np.linalg.inv(img.affine)
+    lines = read_tck(tck)
+    mins = []
+    for l in lines:
+        ijk = np.rint(l @ inv[:3, :3].T + inv[:3, 3]).astype(int)
+        ok = (ijk >= 0).all(1) & (ijk < np.array(mask.shape)).all(1)
+        mins.append(float(dist[tuple(ijk[ok].T)].min()) if ok.any() else float("inf"))
+    m = np.array(mins)
+    res = {"throughLo": int((m == 0).sum()), "throughHi": int((m == 0).sum()), "withinLo": int((m <= margin).sum()), "withinHi": int((m <= margin).sum()),
+           "nearest": float(m[np.isfinite(m)].min()) if np.isfinite(m).any() else float("nan")}
+    return {"lines": len(lines), "volumeMl": float(mask.sum() * np.prod(vox) / 1000), "registered": res, "unregistered": res}
+
+
 def colors_mode(png, box):
     import matplotlib.image as mi
     im = mi.imread(png)
@@ -75,7 +101,9 @@ def colors_mode(png, box):
 
 if __name__ == "__main__":
     mode = sys.argv[1]
-    if mode == "lines":
+    if mode == "mask":
+        print(json.dumps(mask_mode(sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5]))))
+    elif mode == "lines":
         print(json.dumps(lines_mode(sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5]))))
     else:
         print(json.dumps(colors_mode(sys.argv[2], sys.argv[3])))
