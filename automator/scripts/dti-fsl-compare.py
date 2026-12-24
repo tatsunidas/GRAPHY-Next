@@ -3,6 +3,7 @@
 
 サブコマンド:
   fsl      DICOM → dcm2niix → bet → dtifit（OLS・WLS と、負例用に bvec を壊した 2 通り）。前回の作業物は先に消す。
+  fsl-nifti  元の NIfTI・bval・bvec に直接 dtifit（DICOM 化を通らない。頭蓋骨除去済みで bet 不要、脳マスクは b0 > 0）。出力の層構造は fsl と同じ。
   prep     アプリが保存した FA の派生シリーズを読み、画素の対応（DICOM の LPS ↔ NIfTI）を検査し、
            主方向を読む標本（FA の層ごとに無作為。層は FSL の WLS の FA で決める）を JSON で出す。
   compare  保存した FA・MD の全画素と、読んだ標本の主方向を、dtifit（OLS・WLS）・負例と突き合わせる。指標を JSON と画像で出す。
@@ -69,6 +70,31 @@ def cmd_fsl(a):
         bv = os.path.join(d, "bvec")
         np.savetxt(bv, vec, fmt="%.9g")
         run(["dtifit", "-k", nii, "-o", os.path.join(d, "dti"), "-m", mask, "-r", bv, "-b", bval, *extra])
+        print("dtifit", name, "完了")
+
+
+def cmd_fsl_nifti(a):
+    """UCSF-PDGM など、配布が NIfTI・bval・bvec の実症例用。FSL 側は元データだけから作るので、DICOM 化と勾配方向の写しの検査になる。"""
+    import nibabel as nib
+
+    for sub in ("nii", "ols", "wls", "ols_flipx", "ols_swapxy"):
+        shutil.rmtree(os.path.join(a.work, sub), ignore_errors=True)
+    for f in glob.glob(os.path.join(a.work, "b0*")):
+        os.remove(f)
+    os.makedirs(a.work, exist_ok=True)
+    img = nib.load(a.nii)
+    b0 = np.asarray(img.dataobj[..., 0], np.float32)
+    nib.save(nib.Nifti1Image((b0 > 0).astype(np.uint8), img.affine), os.path.join(a.work, "b0_brain_mask.nii"))
+    mask = os.path.join(a.work, "b0_brain_mask.nii")
+    v = np.loadtxt(a.bvec)
+    assert v.shape[0] == 3 and v.shape[1] == np.loadtxt(a.bval).shape[0] == img.shape[3], (v.shape, img.shape)
+    variants = {"ols": (v, []), "wls": (v, ["--wls"]), "ols_flipx": (v * np.array([[-1], [1], [1]]), []), "ols_swapxy": (v[[1, 0, 2]], [])}
+    for name, (vec, extra) in variants.items():
+        d = os.path.join(a.work, name)
+        os.makedirs(d, exist_ok=True)
+        bv = os.path.join(d, "bvec")
+        np.savetxt(bv, vec, fmt="%.9g")
+        run(["dtifit", "-k", a.nii, "-o", os.path.join(d, "dti"), "-m", mask, "-r", bv, "-b", a.bval, *extra])
         print("dtifit", name, "完了")
 
 
@@ -269,6 +295,16 @@ def cmd_compare(a):
     cc = mask & (F["wls"]["fa"] > 0.7)
     cx = v1_to_lps(F["wls"]["v1"][cc], aff)
     res["anatomy"] = {"n_fa_gt_0.7": int(cc.sum()), "dominant_axis_fraction": {ax: float((np.abs(cx).argmax(-1) == n).mean()) for n, ax in enumerate("xyz")}}
+    # 脳梁の領域（幾何だけで決める。脳マスクの重心から正中 ±6 mm・前後 ±40 mm・上下 −5〜+25 mm）の FA > 0.45 の画素。全脳の FA > 0.7 は腫瘍や他の束が混ざり、脳梁に限らない。
+    ijk = np.argwhere(mask)
+    ras = ijk @ aff[:3, :3].T + aff[:3, 3]
+    lps = np.stack([-ras[:, 0], -ras[:, 1], ras[:, 2]], 1)
+    c = lps.mean(0)
+    roi = (np.abs(lps[:, 0] - c[0]) < 6) & (np.abs(lps[:, 1] - c[1]) < 40) & (lps[:, 2] > c[2] - 5) & (lps[:, 2] < c[2] + 25)
+    sel = tuple(ijk[roi].T)
+    hi = F["wls"]["fa"][sel] > 0.45
+    cr = v1_to_lps(F["wls"]["v1"][tuple(np.array(sel)[:, hi])], aff)
+    res["anatomy_cc_roi"] = {"n": int(hi.sum()), "dominant_axis_fraction": {ax: float((np.abs(cr).argmax(-1) == n).mean()) for n, ax in enumerate("xyz")}}
     json.dump(res, open(a.out, "w"), indent=1, ensure_ascii=False)
 
     # 画像
@@ -308,6 +344,11 @@ def main():
     f.add_argument("--dicom", required=True)
     f.add_argument("--work", required=True)
     f.add_argument("--ref", help="公開の参照（拡張子なしのパス。.nii .bval .bvec）")
+    n = sub.add_parser("fsl-nifti")
+    n.add_argument("--nii", required=True)
+    n.add_argument("--bval", required=True)
+    n.add_argument("--bvec", required=True)
+    n.add_argument("--work", required=True)
     p = sub.add_parser("prep")
     p.add_argument("--work", required=True)
     p.add_argument("--saved-fa", required=True)
@@ -322,7 +363,7 @@ def main():
     c.add_argument("--out", required=True)
     c.add_argument("--figdir", required=True)
     a = ap.parse_args()
-    {"fsl": cmd_fsl, "prep": cmd_prep, "compare": cmd_compare}[a.cmd](a)
+    {"fsl": cmd_fsl, "fsl-nifti": cmd_fsl_nifti, "prep": cmd_prep, "compare": cmd_compare}[a.cmd](a)
 
 
 if __name__ == "__main__":
