@@ -125,6 +125,7 @@ import { matchesCombo } from "../shortcuts/registry";
 import { useI18n } from "../i18n/i18n";
 import { LutDialog } from "./LutDialog";
 import { loadLutContext } from "./lutContext";
+import { createLutRoiSource2d, emitLutRoiSliceChange, type LutRoi2dContext } from "./lutRoiHistogram";
 import { reverseRgbPoints, rgbPoints2D, toLutData, type UserLut } from "./lutProfile";
 import {
   apiBase,
@@ -3537,6 +3538,18 @@ export function Viewer2D({
     return "error" in r ? { ok: false, error: r.error } : { ok: true, ...r };
   };
 
+  const getLutRoiContext = (): LutRoi2dContext | null => {
+    const ctx = roiContextRef.current;
+    const currentImageId = imageIdsRef.current[indexRef.current];
+    if (!ctx || compact || syncGroupId || !currentImageId) return null;
+    return {
+      imageIds: [...imageIdsRef.current],
+      currentImageId,
+      patientKey: ctx.patientKey,
+      view: { seriesUid: ctx.seriesUid, c: ctx.c, t: ctx.t, phases: ctx.phases },
+    };
+  };
+
   // 画面メニュー/ツールバーからの一括コマンド。最新の実装を ref に保持し、登録は wrapper 経由で常に最新を呼ぶ。
   const commandsRef = useRef<ViewerCommands>({
     fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow,
@@ -3544,6 +3557,7 @@ export function Viewer2D({
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
     getStackImageIds: () => [...imageIdsRef.current],
+    getLutRoiContext: () => getLutRoiContext(),
     validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveEncapsulatedPdf, saveAngioReport, savePresentationState,
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
@@ -3558,6 +3572,7 @@ export function Viewer2D({
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
     // 重畳・派生シリーズ保存・貸したビューポートが**同じ並び**を見るための入口（H31）。
     getStackImageIds: () => [...imageIdsRef.current],
+    getLutRoiContext: () => getLutRoiContext(),
     validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveEncapsulatedPdf, saveAngioReport, savePresentationState,
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
@@ -3592,6 +3607,7 @@ export function Viewer2D({
       getXaGeometry: () => commandsRef.current.getXaGeometry(),
       getPixelData: (o) => commandsRef.current.getPixelData(o),
       getStackImageIds: () => commandsRef.current.getStackImageIds(),
+      getLutRoiContext: () => commandsRef.current.getLutRoiContext(),
       showOverlay: (o) => commandsRef.current.showOverlay(o),
       clearOverlay: () => commandsRef.current.clearOverlay(),
       importLabelVolume: (r, l) => commandsRef.current.importLabelVolume(r, l),
@@ -3668,6 +3684,11 @@ export function Viewer2D({
     const viewportId = viewportIdRef.current;
     if (element) cancelContourDrawing(ToolGroupManager.getToolGroup(`${viewportId}-tg`), viewportId, element);
   }, [phaseIndex, compact, syncGroupId]);
+
+  // LUT 詳細設定のヒストグラム（ROI 内のみ）は、表示しているスライスに追従する。
+  useEffect(() => {
+    emitLutRoiSliceChange();
+  }, [imageIndex, stackKey]);
 
   // スライス送り/スタック切替（C/T）・マウント時に global ROI の追従を反映。
   useEffect(() => {
@@ -3966,6 +3987,7 @@ export function Viewer2D({
           ).then((c) => (c ? { ...c, baseLut: lutDataRef.current, window: currentWindowValues() } : c)),
         onApplyUserLut: applyUserLut,
         current: userLutRef.current?.lut ?? null,
+        roi: compact || syncGroupId || !roiContext ? undefined : createLutRoiSource2d(getLutRoiContext),
       }}
     />
   ) : null;

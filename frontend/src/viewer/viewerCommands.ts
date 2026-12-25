@@ -10,6 +10,7 @@
  * Viewer2D 内部の命令的操作（Fit/回転/Invert/LUT…）を外から起動するための薄い仲介。
  * referenceLines/sliceSync と同じモジュールレベル・レジストリ方式。
  */
+import type { LutRoi2dContext } from "./lutRoiHistogram";
 import type { MaskReplaceContext } from "./maskReplaceSource";
 import type { RoiOperand } from "./roiBooleanOps";
 import type { RoiWorldEntry, TransferFailure } from "./roiTransfer";
@@ -797,6 +798,8 @@ export interface ViewerCommands {
    * 3 者が同じ 1 本の並びを参照するための入口である。
    */
   getStackImageIds(): string[];
+  /** LUT のヒストグラムの「ROI 内のみ」が読む、いまの表示。ROI を扱わないタイルは null。 */
+  getLutRoiContext(): LutRoi2dContext | null;
   /**
    * 値マップを表示中スライスへ重ねる（H4a）。rows/cols が現在スライスと不一致なら false。
    * 表示中スライスに紐付き、他スライスでは自動的に隠れる（戻ると再表示）。

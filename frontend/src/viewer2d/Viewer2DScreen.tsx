@@ -41,6 +41,7 @@ import { OverflowRow } from "../viewer/OverflowRow";
 import { buildSeriesLayout, type SeriesLayout } from "../viewer/seriesLayout";
 import { LutDialog, ColorBar } from "../viewer/LutDialog";
 import { loadLutContext } from "../viewer/lutContext";
+import { createLutRoiSource2d } from "../viewer/lutRoiHistogram";
 import { cache, eventTarget, getEnabledElement, metaData } from "@cornerstonejs/core";
 import { Enums as csToolsEnums, annotation as csAnnotation } from "@cornerstonejs/tools";
 import {
@@ -1862,6 +1863,7 @@ function TileGrid({
     return true;
   };
   const lastAmbiguousToast = useRef(0);
+  const lutRefTileRef = useRef<string | null>(null);
   /** 他シリーズのキー画像へ進んだとき、新しいタイルが開いて狙いの画像を出すまで待つ上限（実測の根拠は無い経験値）。 */
   const KEY_OPEN_TIMEOUT_MS = 5000;
   const resolveTargets = useCallback(() => {
@@ -3629,6 +3631,8 @@ function TileGrid({
             // 適用は対象タイル全部へ同じ絶対値の LUT・同じ範囲で送る。
             loadContext: (scope, onProgress) => {
               const ref = resolveTargets()[0];
+              // ROI 内のヒストグラムも、全画素を読んだのと同じタイルから読む。
+              lutRefTileRef.current = ref ?? null;
               if (!ref) return Promise.resolve(null);
               const ids =
                 scope === "series"
@@ -3639,6 +3643,10 @@ function TileGrid({
             },
             onApplyUserLut: (lut, range) => runViewerCommand(resolveTargets(), (c) => c.applyUserLut(lut, range)),
             current: ((r) => (r ? (queryViewerCommand(r, (c) => c.getUserLut())?.lut ?? null) : null))(resolveTargets()[0]),
+            roi: createLutRoiSource2d(() => {
+              const ref = lutRefTileRef.current;
+              return ref ? (queryViewerCommand(ref, (c) => c.getLutRoiContext()) ?? null) : null;
+            }),
           }}
         />
       )}

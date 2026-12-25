@@ -41,6 +41,7 @@ import { planeHasGeometry, roiPointsPx, roiVerticesLps, type PointPx } from "./r
 import { buildRoiMesh, computeRoiStatsFrom, pickSampleKind, type RoiStatsResult } from "./roiStats";
 import { buildRoiPixelDump, type RoiPixelDumpRow } from "./roiPixelDump";
 import { worldSpacingOf, worldToImageCoords } from "./imageCoords";
+import { shapeInsideIndices } from "./lutRoiHistogramCore";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -110,9 +111,9 @@ interface Resolved {
 }
 
 /** annotation → 統計エンジンの入力（画素以外）。Cornerstone に触る層はここだけ。 */
-function resolveInputs(ann: Any): Resolved | null {
+function resolveInputs(ann: Any, onImageId?: string): Resolved | null {
   const tool = (ann?.metadata?.toolName as string) ?? "";
-  const refImageId = ann?.metadata?.referencedImageId as string | undefined;
+  const refImageId = onImageId ?? (ann?.metadata?.referencedImageId as string | undefined);
   if (!tool || !refImageId) return null;
   const world = (ann?.data?.contour?.polyline ?? ann?.data?.handles?.points ?? []) as number[][];
   if (!world.length) return null;
@@ -297,6 +298,16 @@ export async function computeRoiStatsAsync(
   }
   const slice = await readModalitySlice(r.refImageId);
   return computeWithSlice(uid, ann, r, slice, opts ?? {});
+}
+
+/**
+ * 形の ROI の内側にある画素の添字（統計と同じ画素）。`imageId` は画素を読むスライス（全スライス指定の形は
+ * 作成スライス以外も渡せる）。面の無い ROI・頂点を読めない ROI は null。
+ */
+export function roiInsidePixelIndices(uid: string, imageId: string, slice: ModalitySlice): Int32Array | null {
+  const ann = getAnnotation(uid);
+  const r = ann ? resolveInputs(ann, imageId) : null;
+  return r ? shapeInsideIndices(r, slice) : null;
 }
 
 /** 画素ダンプの結果（ダイアログが CSV 化する）。 */

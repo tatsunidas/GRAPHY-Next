@@ -31,6 +31,7 @@ vi.mock("./userLutStore", () => ({
 }));
 
 import { LutDialog } from "./LutDialog";
+import type { LutRoiResult } from "./lutRoiHistogramCore";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -294,5 +295,58 @@ describe("LutDialog の詳細設定", () => {
     expect(q("lut-edit-converted-note")).toBeNull();
     expect((q("lut-field-point-x") as HTMLInputElement).value).toBe("-200");
   });
-});
 
+  it("ヒストグラムの対象を ROI 内に切り替えても、編集中のカーブは残る。空のときは理由を出す", async () => {
+    let result: LutRoiResult = { ok: true, counts: Array(256).fill(0).map((_, i) => (i === 40 ? 10 : 0)), pixels: 10, outOfRange: 0, excluded: 1 };
+    let listener: () => void = () => undefined;
+    const roi = {
+      targets: ["selected", "group"] as const,
+      subscribe: (l: () => void) => {
+        listener = l;
+        return () => undefined;
+      },
+      groups: () => [],
+      compute: vi.fn(async () => result),
+    };
+    const settle = () =>
+      act(async () => {
+        await new Promise((r) => setTimeout(r, 250));
+      });
+    await act(async () => {
+      root.render(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(LutDialog, {
+            currentLutName: null,
+            onSelect: vi.fn(),
+            onClose: vi.fn(),
+            initialTab: "advanced",
+            advanced: { mode: "tone", applyOnOpen: false, canSeries: false, loadContext: async () => ctx, onApplyUserLut: () => undefined, roi },
+          }),
+        ),
+      );
+    });
+    await settle();
+    expect(roi.compute).not.toHaveBeenCalled(); // 「すべての画素」では計算しない
+    expect((q("lut-hist-group") as HTMLButtonElement).disabled).toBe(true);
+    const cv = q("lut-editor-canvas")!;
+    await act(async () => void cv.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 10 + 0.5 * 540, clientY: 10 + 0.5 * 204, button: 0 })));
+    await act(async () => void cv.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 10 + 0.5 * 540, clientY: 10 + 0.5 * 204, button: 0 })));
+    const points = () => JSON.parse(q("lut-editor-state")!.textContent!).points;
+    expect(points()).toBe(3);
+    await click(q("lut-hist-selected"));
+    await settle();
+    expect(q("lut-hist-status")!.dataset.pixels).toBe("10");
+    expect(q("lut-hist-status")!.textContent).toContain("対象外の ROI: 1");
+    expect(points()).toBe(3);
+    result = { ok: false, reason: "noSelection", excluded: 0 };
+    await act(async () => listener());
+    await settle();
+    expect(q("lut-hist-status")!.dataset.state).toBe("noSelection");
+    expect(q("lut-hist-status")!.textContent).toContain("ROI が選択されていません");
+    await click(q("lut-hist-all"));
+    expect(q("lut-hist-status")).toBeNull();
+    expect(points()).toBe(3);
+  });
+});
