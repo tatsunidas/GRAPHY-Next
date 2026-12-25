@@ -64,6 +64,7 @@ import { RoiMetaEditDialog } from "./RoiMetaEditDialog";
 import { SyncedNameInput } from "./SyncedNameInput";
 import { RoiStatsDialog, type RoiStatsTarget } from "./RoiStatsDialog";
 import { useI18n } from "../i18n/i18n";
+import { getRoiRowSelection, setRoiRowSelection, subscribeRoiRowSelection } from "../viewer/roiRowSelection";
 import { useDateFormat, formatClockTime } from "../i18n/dateFormat";
 import { useFusionMeasure } from "../viewer/fusionMeasureContext";
 import { NumField } from "./WandDialog";
@@ -206,7 +207,10 @@ export function RoiManagerPanel({
     },
     [model, statsOpen?.section],
   );
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  // 行のチェックは一覧の外（LUT のヒストグラム）からも読むので共有の置き場に持つ。一覧を閉じたら外す。
+  const selected = useSyncExternalStore(subscribeRoiRowSelection, getRoiRowSelection);
+  const setSelected = setRoiRowSelection;
+  useEffect(() => () => setRoiRowSelection(new Set()), []);
   /** 一覧で選んでいる ROI（ハイライト＋スライス移動の対象）。マスクの選択チェックとは別物。 */
   const [focusedRoi, setFocusedRoi] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

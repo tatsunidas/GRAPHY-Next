@@ -67,6 +67,17 @@ function planeOf(imageId: string): Plane | null {
   };
 }
 
+/** solid の内外を画素ごとに調べるためのスライスの平面。画像が未読込などで幾何が無ければ null。 */
+export function solidPlaneOf(imageId: string): { geometry: PlaneGeometry; cols: number; rows: number } | null {
+  const p = planeOf(imageId);
+  if (!p || !p.cols || !p.rows) return null;
+  return {
+    geometry: { imagePositionPatient: p.ipp, rowCosines: p.rowCos, columnCosines: p.colCos, rowPixelSpacing: p.rowSp, columnPixelSpacing: p.colSp },
+    cols: p.cols,
+    rows: p.rows,
+  };
+}
+
 /**
  * 3D の solid（楕円体・直方体、患者座標 mm）をボリューム labelmap にラスタ化し新規 Mask を返す。
  * `refImageId` は solid が属するスタックを解決するための任意の 1 スライス imageId（作成スライス等）。

@@ -65,6 +65,7 @@ import { usePresets3d } from "./preset3dStore";
 import { arrangePresets3d, type Preset3d } from "./preset3d";
 import { LutDialog } from "../viewer/LutDialog";
 import type { LutContext } from "../viewer/lutContext";
+import { createLutRoiSource3d } from "./lutRoiHistogram3d";
 import { paletteFromLut, type UserLut } from "../viewer/lutProfile";
 import { volumeHistogram } from "../viewer/volumeRender";
 import { SceneObjectPanel } from "./SceneObjectPanel";
@@ -2306,6 +2307,15 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             applyOnOpen: false,
             canSeries: false,
             loadContext: loadLutContext,
+            roi: createLutRoiSource3d(() => {
+              const image = viewRef.current?.getSceneParts().imageData;
+              if (!image) return null;
+              const scalars = image.getPointData?.()?.getScalars?.();
+              // 値は切り取り前の配列（換算済みなので、校正の係数は掛け直さない）。
+              const data = (volumeCutRef.current?.uncutData() ?? scalars?.getData?.()) as ArrayLike<number> | undefined;
+              const geom = geomFromImageData(image);
+              return data && geom ? { scalars: data, geom, unit: legendUnitRef.current } : null;
+            }),
             onApplyUserLut: onApplyUserLut,
             // いま効いている LUT（VR プリセットでも自作 LUT でも）から編集を続ける
             current: viewRef.current?.getUserLut() ?? null,
