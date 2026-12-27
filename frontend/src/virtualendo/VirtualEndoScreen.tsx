@@ -20,6 +20,8 @@ import type { EndoController, EndoPose } from "../viewer/endoscopy";
 import { useLaunchReload, type LaunchCtxLike } from "../viewer/launchReload";
 import { volumeCenterWorld, type OrthoAxis } from "../viewer/orthoMpr";
 import type { Vec3 } from "../viewer/reslice";
+import { toneAfterWindowChange } from "../viewer/seriesTone";
+import { ToneBadge } from "../viewer/ToneBadge";
 import type { VtkVolumeView } from "../viewer/vtkVolumeView";
 import { EndoPane, type EndoDisplay } from "./EndoPane";
 import { loadVirtualEndoVolume, type LoadedVolume } from "./loadVolume";
@@ -100,6 +102,13 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
   const [loaded, setLoaded] = useState<LoadedVolume | null>(null);
   const [center, setCenter] = useState<Vec3>([0, 0, 0]);
   const [wl, setWl] = useState<Wl>({ center: 40, width: 400 });
+  // 断面の窓を変えた（VOI LUT は線形になる）。
+  const [windowChanged, setWindowChanged] = useState(false);
+  const onPaneWl = useCallback((w: Wl) => {
+    setWl(w);
+    setWindowChanged(true);
+  }, []);
+  const tone = windowChanged ? toneAfterWindowChange(loaded?.tone ?? null) : (loaded?.tone ?? null);
   const [crosshair, setCrosshair] = useState(true);
   const [axes, setAxes] = useState(true);
   const [maximized, setMaximized] = useState(false);
@@ -302,6 +311,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
       setLoaded(r.value);
       setCenter(snapToSlices(r.value.vol, volumeCenterWorld(r.value.vol))); // 最初の十字線は、スライスの上に置く
       setWl(r.value.wl);
+      setWindowChanged(false);
       setPhase("ready");
     });
   }, [status, mode, t]);
@@ -334,6 +344,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
     if (!loaded) return;
     setCenter(snapToSlices(loaded.vol, volumeCenterWorld(loaded.vol)));
     setWl(loaded.wl);
+    setWindowChanged(false);
     setResetKey((k) => k + 1);
   }, [loaded]);
   const toggleMaximize = useCallback(() => setMaximized((v) => !v), []);
@@ -414,6 +425,12 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
             <div style={caption}>W/L</div>
             <div style={mono} data-testid="ve-wl">
               {phase === "ready" ? `W ${Math.round(wl.width)} / L ${Math.round(wl.center)}` : "—"}
+              {phase === "ready" && tone && (
+                <>
+                  {" "}
+                  <ToneBadge kind={tone.kind} testId="ve-voi-tone" />
+                </>
+              )}
             </div>
           </div>
           <button style={btn} onClick={resetView} disabled={phase !== "ready"} data-testid="ve-reset-view">
@@ -437,12 +454,13 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
                     vol={loaded.vol}
                     center={center}
                     wl={wl}
+                    tone={tone}
                     scheme={loaded.scheme}
                     colors={PLANE_COLORS}
                     crosshair={crosshair}
                     resetKey={resetKey}
                     onCenter={setCenter}
-                    onWl={setWl}
+                    onWl={onPaneWl}
                     path={panePath}
                     endo={paneEndo}
                   />

@@ -3,7 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { imageLoader, utilities as csUtils } from "@cornerstonejs/core";
+import { imageLoader, metaData, utilities as csUtils } from "@cornerstonejs/core";
 import { useI18n } from "../i18n/i18n";
 import { grayscaleRgba } from "../print/printKeyImages";
 import { createLimiter, type ThumbJob } from "../viewer2d/seriesThumbModel";
@@ -11,6 +11,10 @@ import { ensureCornerstoneInitialized } from "./cornerstoneSetup";
 import { NAVIGATOR_STEPS, navigatorMatrix } from "./navigatorMatrix";
 import { getModalityCalibration } from "./pixelCalibration";
 import type { SeriesLayout } from "./seriesLayout";
+import type { LookupTable } from "./lutTable";
+import { ToneBadge } from "./ToneBadge";
+import { voiLutDomain } from "./toneCurve";
+import { voiLutOf } from "./voiLut";
 
 /** 4D ナビゲータ（行＝時相、列＝スライス）。表示専用。ビューポートは作らず、見えるセルだけ小さな canvas に描く。 */
 
@@ -33,16 +37,21 @@ interface Loaded {
   offset: number;
   invert: boolean;
   sigmoid: boolean;
+  /** 窓が無く VOI LUT だけがある画像の表。利用者が窓を変えるまで当てる。 */
+  lut: LookupTable | null;
   win: NavWindow;
 }
 
-function paintGray(canvas: HTMLCanvasElement, l: Loaded, win: NavWindow) {
+type NavTone = "sigmoid" | "voilut" | null;
+
+function paintGray(canvas: HTMLCanvasElement, l: Loaded, win: NavWindow, userWindow: boolean) {
   const rgba = grayscaleRgba(l.pixels!, l.columns * l.rows, {
     scale: l.scale,
     offset: l.offset,
     center: win.center,
     width: win.width,
     sigmoid: l.sigmoid,
+    lut: userWindow ? null : l.lut,
     invert: l.invert,
   });
   const native = document.createElement("canvas");
@@ -64,6 +73,7 @@ function Cell({
   z,
   win,
   current,
+  userWindow,
   onDefaultWindow,
   onPick,
 }: {
@@ -72,7 +82,9 @@ function Cell({
   z: number;
   win: NavWindow | null;
   current: boolean;
-  onDefaultWindow: (w: NavWindow) => void;
+  /** 利用者が窓を変えた（VOI LUT は線形になる）。 */
+  userWindow: boolean;
+  onDefaultWindow: (w: NavWindow, tone: NavTone) => void;
   onPick: (z: number, t: number) => void;
 }) {
   const rootRef = useRef<HTMLButtonElement>(null);
@@ -82,6 +94,8 @@ function Cell({
   const [phase, setPhase] = useState<"wait" | "drawn" | "error">("wait");
   const winRef = useRef(win);
   winRef.current = win;
+  const userRef = useRef(userWindow);
+  userRef.current = userWindow;
 
   useEffect(() => {
     const el = rootRef.current;
@@ -117,10 +131,15 @@ function Cell({
         if (cancelled) return;
         if (image.color) {
           await csUtils.loadImageToCanvas({ canvas, imageId, imageAspect: true, useCPURendering: true });
-          loadedRef.current = { kind: "color", columns: image.columns, rows: image.rows, scale: 1, offset: 0, invert: false, sigmoid: false, win: { center: 0, width: 1 } };
+          loadedRef.current = { kind: "color", columns: image.columns, rows: image.rows, scale: 1, offset: 0, invert: false, sigmoid: false, lut: null, win: { center: 0, width: 1 } };
         } else {
           const { scale, offset } = getModalityCalibration(image, imageId, { suv: false });
-          const own: NavWindow = { center: Number([image.windowCenter].flat()[0]), width: Number([image.windowWidth].flat()[0]) };
+          const voi = metaData.get("voiLutModule", imageId) as { windowCenter?: unknown; windowWidth?: unknown } | undefined;
+          const lut = voi?.windowCenter === undefined || voi?.windowWidth === undefined ? voiLutOf(imageId) : null;
+          const domain = lut ? voiLutDomain(lut) : null;
+          const own: NavWindow = domain
+            ? { center: (domain.lower + domain.upper) / 2, width: domain.upper - domain.lower }
+            : { center: Number([image.windowCenter].flat()[0]), width: Number([image.windowWidth].flat()[0]) };
           const l: Loaded = {
             kind: "gray",
             columns: image.columns,
@@ -130,11 +149,12 @@ function Cell({
             offset,
             invert: Boolean(image.invert),
             sigmoid: String(image.voiLUTFunction ?? "").toUpperCase() === "SIGMOID",
+            lut,
             win: own,
           };
           loadedRef.current = l;
-          if (Number.isFinite(own.center) && Number.isFinite(own.width)) onDefaultWindow(own);
-          paintGray(canvas, l, winRef.current ?? own);
+          if (Number.isFinite(own.center) && Number.isFinite(own.width)) onDefaultWindow(own, l.lut ? "voilut" : l.sigmoid ? "sigmoid" : null);
+          paintGray(canvas, l, winRef.current ?? own, userRef.current);
         }
         setPhase("drawn");
       } catch {
@@ -153,8 +173,8 @@ function Cell({
     const l = loadedRef.current;
     const canvas = canvasRef.current;
     if (phase !== "drawn" || !l || l.kind !== "gray" || !canvas || !win) return;
-    paintGray(canvas, l, win);
-  }, [win, phase]);
+    paintGray(canvas, l, win, userWindow);
+  }, [win, userWindow, phase]);
 
   return (
     <button
@@ -195,7 +215,13 @@ export function FourDNavigator({
   const [step, setStep] = useState<number>(1);
   const [win, setWin] = useState<NavWindow | null>(null);
   const m = useMemo(() => navigatorMatrix(layout, c, step), [layout, c, step]);
-  const onDefaultWindow = useRef((w: NavWindow) => setWin((cur) => cur ?? w)).current;
+  const [seriesTone, setSeriesTone] = useState<NavTone>(null);
+  const [userWindow, setUserWindow] = useState(false);
+  const onDefaultWindow = useRef((w: NavWindow, tone: NavTone) => {
+    setWin((cur) => cur ?? w);
+    setSeriesTone((cur) => cur ?? tone);
+  }).current;
+  const shownTone: NavTone = userWindow && seriesTone === "voilut" ? null : seriesTone;
   const num = (v: string): number | null => (v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : null);
 
   return (
@@ -221,12 +247,13 @@ export function FourDNavigator({
         </label>
         <label style={lab}>
           W
-          <input data-testid="fourd-ww" type="number" style={numBox} value={win ? win.width : ""} onChange={(e) => { const v = num(e.target.value); if (v !== null && v > 0) setWin((w) => ({ center: w?.center ?? 0, width: v })); }} />
+          <input data-testid="fourd-ww" type="number" style={numBox} value={win ? win.width : ""} onChange={(e) => { const v = num(e.target.value); if (v !== null && v > 0) { setUserWindow(true); setWin((w) => ({ center: w?.center ?? 0, width: v })); } }} />
         </label>
         <label style={lab}>
           L
-          <input data-testid="fourd-wl" type="number" style={numBox} value={win ? win.center : ""} onChange={(e) => { const v = num(e.target.value); if (v !== null) setWin((w) => ({ width: w?.width ?? 1, center: v })); }} />
+          <input data-testid="fourd-wl" type="number" style={numBox} value={win ? win.center : ""} onChange={(e) => { const v = num(e.target.value); if (v !== null) { setUserWindow(true); setWin((w) => ({ width: w?.width ?? 1, center: v })); } }} />
         </label>
+        {shownTone && <ToneBadge kind={shownTone} testId="fourd-voi-tone" />}
         <span style={hint}>{tr("series.fourd.hint")}</span>
       </div>
       <div data-testid="fourd-scroll" style={scroll}>
@@ -243,7 +270,7 @@ export function FourDNavigator({
               </button>
               {m.cells[ri].map((cell) =>
                 cell.imageId ? (
-                  <Cell key={`${cell.z}:${cell.imageId}`} imageId={cell.imageId} t={cell.t} z={cell.z} win={win} current={cell.t === curT && cell.z === curZ} onDefaultWindow={onDefaultWindow} onPick={onPick} />
+                  <Cell key={`${cell.z}:${cell.imageId}`} imageId={cell.imageId} t={cell.t} z={cell.z} win={win} current={cell.t === curT && cell.z === curZ} userWindow={userWindow} onDefaultWindow={onDefaultWindow} onPick={onPick} />
                 ) : (
                   <div key={cell.z} data-testid="fourd-cell" data-t={cell.t} data-z={cell.z} data-missing="1" style={missing} title={tr("series.fourd.missing")}>
                     {tr("series.fourd.missing")}

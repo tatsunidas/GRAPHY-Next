@@ -18,6 +18,7 @@
  */
 import type { ResliceVolume, Vec3, Interpolation } from "./reslice";
 import { makeWorldSampler } from "./reslice";
+import { toneGray, type ToneRender } from "./toneCurve";
 
 // ── ベクトル小道具 ────────────────────────────────────────────
 const cross = (a: Vec3, b: Vec3): Vec3 => [
@@ -129,6 +130,7 @@ export function renderPanelSlice(
   center: Vec3,
   wl: { center: number; width: number },
   interpolation: Interpolation = "linear",
+  tone: ToneRender | null = null,
 ): Uint8ClampedArray {
   const sample = makeWorldSampler(vol, interpolation);
   const W = layout.widthPx;
@@ -149,9 +151,14 @@ export function renderPanelSlice(
       const wx = cv[0] + rowDir[0] * u;
       const wy = cv[1] + rowDir[1] * u;
       const wz = cv[2] + rowDir[2] * u;
-      let g = (sample([wx, wy, wz]) - lower) / range;
-      g = g < 0 ? 0 : g > 1 ? 1 : g;
-      const gi = (g * 255) | 0;
+      const value = sample([wx, wy, wz]);
+      let gi: number;
+      if (tone) gi = toneGray(tone, value, wl.center, wl.width) | 0;
+      else {
+        let g = (value - lower) / range;
+        g = g < 0 ? 0 : g > 1 ? 1 : g;
+        gi = (g * 255) | 0;
+      }
       rgba[o] = gi;
       rgba[o + 1] = gi;
       rgba[o + 2] = gi;

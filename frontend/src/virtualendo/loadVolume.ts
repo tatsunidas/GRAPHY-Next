@@ -13,6 +13,7 @@ import { SliceDuplicatesError, sopGridIndexMap } from "../viewer/depthVolume";
 import { transposeDirection, type VolumeGeom } from "../viewer/labelVolume";
 import { imageIdForInstance, imageIdsForLayoutStack } from "../viewer/imageId";
 import { buildMprVolume } from "../viewer/mpr";
+import { panelToneOf, type SeriesTone } from "../viewer/seriesTone";
 import type { OrientationScheme } from "../viewer/orientationScheme";
 import { resolveSchemeFor } from "../viewer/orientationSchemeIo";
 import type { ResliceVolume } from "../viewer/reslice";
@@ -32,6 +33,8 @@ export interface LoadedVolume {
   scheme: OrientationScheme;
   /** 既定の W/L（データに無ければ値の範囲から）。 */
   wl: { center: number; width: number };
+  /** 断面の階調（SIGMOID・VOI LUT）。線形は null。 */
+  tone?: SeriesTone | null;
   /** チルト補正した角度（度）。補正なしは null。 */
   tiltDeg: number | null;
   studyUid: string;
@@ -108,6 +111,7 @@ export async function loadVirtualEndoVolume(ctx: VirtualEndoCtx, mode: "standalo
     const scheme = await resolveSchemeFor(built.sortedImageIds?.[0] ?? imageIds[0]);
     const [lo, hi] = dataRange(vol.data);
     const sorted = built.sortedImageIds ?? null;
+    const panelTone = await panelToneOf(sorted ?? imageIds);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const meta = (type: string, id: string) => (metaData.get(type, id) ?? {}) as any;
     const forUid = meta("imagePlaneModule", sorted?.[0] ?? imageIds[0]).frameOfReferenceUID;
@@ -119,7 +123,8 @@ export async function loadVirtualEndoVolume(ctx: VirtualEndoCtx, mode: "standalo
         series,
         title: series.seriesDescription || seriesUid,
         scheme,
-        wl: volumeDefaultVoi(volumeId) ?? { center: (lo + hi) / 2, width: hi - lo },
+        wl: panelTone?.window ?? volumeDefaultVoi(volumeId) ?? { center: (lo + hi) / 2, width: hi - lo },
+        tone: panelTone?.tone ?? null,
         tiltDeg: built.corrected ? (built.tiltAngleDeg ?? null) : null,
         studyUid,
         c: c0,

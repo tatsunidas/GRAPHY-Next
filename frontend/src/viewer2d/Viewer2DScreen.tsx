@@ -159,6 +159,7 @@ import { layerProbeKey } from "../viewer/fusionProbe";
 import { WwWlAdjustDialog, type WlTarget } from "./WwWlAdjustDialog";
 import type { ToneRender } from "../viewer/toneCurve";
 import { voiLutOf } from "../viewer/voiLut";
+import { ToneBadge } from "../viewer/ToneBadge";
 import { WlPresetDialog } from "./WlPresetDialog";
 import { fetchSettings, saveSettings } from "../settings/settingsApi";
 import { applyGlobalLabelmapStyle, applyGlobalAnnotationStyle } from "../viewer/cornerstoneSetup";
@@ -4372,6 +4373,8 @@ function TileCell({
   // Fusion: オーバーレイ W/L の上書き（null で DICOM 既定/自動）と、その既定値（入力の初期表示用）。
   const [fusionWL, setFusionWL] = useState<{ center: number; width: number } | null>(null);
   const [fusionAutoWL, setFusionAutoWL] = useState<{ center: number; width: number } | null>(null);
+  // Fusion: 前景に当たっている階調（札。線形は null）。
+  const [fusionTone, setFusionTone] = useState<"sigmoid" | "voilut" | null>(null);
   // Fusion: 等値線（前景の表示単位の値 1 本）。保存しないタイルの UI 状態（前景 W/L と同じ扱い）。
   const [isolineOn, setIsolineOn] = useState(false);
   const [isolineLevel, setIsolineLevel] = useState<number | null>(null);
@@ -4631,6 +4634,8 @@ function TileCell({
         onAutoWL={handleFusionAutoWL}
         onSpatialChange={setFusionSpatial}
         onLayoutChange={setFusionLayout}
+        voiTone
+        onToneChange={setFusionTone}
       />
     );
   }, [tile.fusion, mode, fusionC, fusionT, fusionLut, fusionWL, isolineOn, isolineLevel, fusionAdjust,
@@ -4939,6 +4944,7 @@ function TileCell({
           tDimension={fusionLayout.tDimension}
           fusionLut={fusionLut}
           wl={fusionWL ?? fusionAutoWL}
+          tone={fusionTone}
           isolineOn={isolineOn}
           isolineLevel={isolineLevel}
           isolineEnabled={fusionSpatial}
@@ -5087,6 +5093,7 @@ function FusionControlBar({
   tDimension,
   fusionLut,
   wl,
+  tone,
   isolineOn,
   isolineLevel,
   isolineEnabled,
@@ -5119,6 +5126,8 @@ function FusionControlBar({
   fusionLut: LutData | null;
   /** 現在のオーバーレイ W/L（上書き値 or 既定値）。 */
   wl: { center: number; width: number } | null;
+  /** 前景に当たっている階調（線形は null）。 */
+  tone: "sigmoid" | "voilut" | null;
   /** 等値線（前景の表示単位の値で 1 本）。空間 Fusion のときだけ効く。 */
   isolineOn: boolean;
   isolineLevel: number | null;
@@ -5164,6 +5173,9 @@ function FusionControlBar({
   const applyWL = () => {
     const c = Number(wlText);
     const w = Number(wwText);
+    // 階調の表示中は、値を変えずに欄を離れただけなら窓を変えたことにしない（VOI LUT が線形になるため）。
+    const unchanged = !!wl && wlText === String(Math.round(wl.center * 100) / 100) && wwText === String(Math.round(wl.width * 100) / 100);
+    if (tone && unchanged) return;
     if (Number.isFinite(c) && Number.isFinite(w) && w > 0) onWLChange(c, w);
   };
   // 等値線の値の下書き（確定は Enter・blur）。
@@ -5319,6 +5331,7 @@ function FusionControlBar({
         <button onClick={onWLAuto} title={t("viewer2d.fusion.wlAuto")} style={fusionAutoBtn}>
           {t("viewer2d.wl.adjust.auto")}
         </button>
+        {tone && <ToneBadge kind={tone} testId="fusion-voi-tone" />}
       </div>
 
       {/* 等値線（前景が指定値をとる位置に線を重ねる。前景の表示単位で入力） */}
