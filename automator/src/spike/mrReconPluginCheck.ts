@@ -49,6 +49,10 @@ function writeCfl(base: string, dims: number[], reIm: Float32Array): void {
 function makeData(dir: string): void {
   bart(dir, "traj", "-r", "-x", "128", "-y", "65", "trj");
   bart(dir, "phantom", "-k", "-s", "4", "-t", "trj", "ksp");
+  // 有理近似の黄金角・tiny 黄金角の番号 3・29 スポーク（番号 1 では作れない本数）。プラグインに同じ軌跡を作らせる。
+  bart(dir, "seq", "--raga", "--tiny", "3", "--BR", "32", "-r", "29", "-t", "29", "ragasamp", "ragagrad", "ragamom", "raga.seq");
+  bart(dir, "extract", "0", "0", "3", "ragasamp", "ragatrj");
+  bart(dir, "phantom", "-k", "-s", "4", "-t", "ragatrj", "ragaksp");
   const echoes = 7;
   bart(dir, "traj", "-x", "192", "-y", "45", "-r", "-D", "-E", "-e", String(echoes), "metrj");
   bart(dir, "phantom", "-T", "-b", "-s", "4", "-k", "-t", "metrj", "basis");
@@ -217,6 +221,49 @@ async function main(): Promise<number> {
     const after = await countSeries();
     check(after === before + 1, `「取り込む」でシリーズが 1 つ増える（${before} → ${after}）`, (await tid(page, "import-status").innerText()).trim());
     await shot(page, "05-imported");
+
+    console.log("\n[2b] 軌跡を作る（有理近似の黄金角）: 番号が合わないと実行できず、合う番号で再構成できる");
+    await pick(path.join(work, "ragaksp.hdr"));
+    await tid(page, "ksp-choose").click();
+    await page.waitForFunction(() => {
+      const all = document.querySelectorAll('[data-testid="ksp-info"]');
+      return /× 29 ×/.test(all[all.length - 1]?.textContent ?? "");
+    }, null, { timeout: 20_000 });
+    check(await tid(page, "traj-tiny-row").isHidden(), "軌跡が「ファイル」の間は、番号の欄は出ない");
+    await tid(page, "traj-raga").check();
+    check(await tid(page, "traj-tiny-row").isVisible(), "有理近似の黄金角を選ぶと、番号の欄が出る");
+    check((await tid(page, "traj-tiny").inputValue()) === "1", "番号の既定は 1");
+    const cands = (await tid(page, "traj-tiny-candidates").innerText()).trim();
+    const candList = (cands.split(":").pop() ?? "").split(",").map((x) => Number(x.trim()));
+    check(/29/.test(cands.split(":")[0] ?? "") && candList.includes(3) && !candList.includes(1), "スポーク数 29 に合う番号（3 を含み、1 を含まない）が挙がる", cands);
+    check(await tid(page, "traj-spokes-not-allowed").isVisible() && (await tid(page, "run").isDisabled()), "番号 1 のままでは「作れません」と出て、実行できない");
+    await shot(page, "05b-tiny-mismatch");
+    await tid(page, "traj-tiny").fill("3");
+    await page.waitForFunction(() => {
+      const all = document.querySelectorAll<HTMLButtonElement>('[data-testid="run"]');
+      return all.length > 0 && !all[all.length - 1].disabled;
+    }, null, { timeout: 10_000 });
+    check(await tid(page, "traj-spokes-not-allowed").isHidden(), "番号 3 にすると注意が消え、実行できる");
+    await tid(page, "run").click();
+    await page.waitForFunction(() => {
+      const all = document.querySelectorAll('[data-testid="result-info"]');
+      const el = all[all.length - 1] as HTMLElement | undefined;
+      return !!el && el.offsetParent !== null && /32 × 32/.test(el.textContent ?? "");
+    }, null, { timeout: 180_000 });
+    const litRaga = await page.evaluate(() => {
+      const all = document.querySelectorAll('canvas[data-testid="map-magnitude"]');
+      const c = all[all.length - 1] as HTMLCanvasElement | undefined;
+      if (!c) return -1;
+      const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] > 60) n++;
+      return n / (d.length / 4);
+    });
+    check(litRaga > 0.03 && litRaga < 0.9, `作った軌跡で画像（32 × 32。2 倍オーバーサンプリングの読み出し 64 点）が再構成される（明るい画素の割合 ${litRaga.toFixed(3)}）`);
+    const cmdText = await page.evaluate(() => document.body.innerText);
+    check(/--tiny 3\b/.test(cmdText), "実行したコマンドの表示に、番号（--tiny 3）が出る");
+    await shot(page, "05c-raga-result");
+    await tid(page, "traj-file").check();
 
     console.log("\n[3] 多エコー → R2*・B0（値なしの画素を含む）→ 保管庫へ 2 シリーズ");
     await pick(path.join(work, "meksp.hdr"));
