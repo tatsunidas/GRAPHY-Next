@@ -687,6 +687,8 @@ export interface PluginSegmentationRequest {
   /** マスクが乗っている格子（= H10 が返したボリュームの幾何）。 */
   grid: PluginExportGrid;
   seriesDescription?: string;
+  /** 病変の追跡 ID（計測 SR の `trackingId` と同じ値を渡すと、同じ病変として結べる）。 */
+  trackingId?: string;
   segments?: Array<{
     label: string;
     /** RGB 0..255。 */
