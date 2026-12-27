@@ -3738,7 +3738,7 @@ export function Viewer2D({
       applyUserLut: (lut, range) => commandsRef.current.applyUserLut(lut, range),
       getUserLut: () => commandsRef.current.getUserLut(),
       getLutData: () => commandsRef.current.getLutData(),
-      setWindowLevel: (c, w) => commandsRef.current.setWindowLevel(c, w),
+      setWindowLevel: (c, w, origin) => commandsRef.current.setWindowLevel(c, w, origin),
       resetWindow: () => commandsRef.current.resetWindow(),
       getWindowState: () => commandsRef.current.getWindowState(),
       getSuvContext: () => commandsRef.current.getSuvContext(),
