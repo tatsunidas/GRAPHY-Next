@@ -14,6 +14,7 @@ const dict: Record<string, string> = {
   "send.host": "ホスト",
   "send.port": "ポート",
   "send.tls": "TLS",
+  "send.title.stow": "DICOM 送信（DICOMweb）",
   "send.proto": "送り方",
   "send.proto.dimse": "DICOM（C-STORE）",
   "send.proto.stow": "DICOMweb（STOW-RS）",

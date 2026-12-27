@@ -361,7 +361,7 @@ export function SendDialog({
     <div style={overlay} {...backdropClose(onClose)}>
       <div data-testid="send-dialog" style={dialog} onClick={(e) => e.stopPropagation()}>
         <div style={header}>
-          <span style={{ fontWeight: 700 }}>{t("send.title")}</span>
+          <span style={{ fontWeight: 700 }}>{t(stow ? "send.title.stow" : "send.title")}</span>
           <button data-testid="dialog-close-button" style={closeBtn} onClick={onClose} aria-label={t("common.close")}>
             ✕
           </button>
@@ -442,12 +442,12 @@ export function SendDialog({
           {stow && (
             <>
               <div style={destRow}>
-                <label style={destLabel}>{t("send.stow.url")}</label>
+                <label style={{ ...destLabel, flexShrink: 0, minWidth: 64 }}>{t("send.stow.url")}</label>
                 <input data-testid="send-stow-url" value={stowUrl} onChange={(e) => setStowUrl(e.target.value)} style={{ ...input, flex: 3 }}
                   placeholder="https://pacs.example.org/dicom-web" autoComplete="off" spellCheck={false} />
               </div>
               <div style={destRow}>
-                <label style={destLabel}>{t("send.stow.token")}</label>
+                <label style={{ ...destLabel, flexShrink: 0, minWidth: 64 }}>{t("send.stow.token")}</label>
                 <input data-testid="send-stow-token" type="password" value={stowToken} onChange={(e) => setStowToken(e.target.value)} style={input}
                   autoComplete="off" placeholder={t("send.stow.tokenHint")} />
               </div>
