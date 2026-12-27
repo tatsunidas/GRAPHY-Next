@@ -277,7 +277,7 @@ async function main(): Promise<void> {
         check(center === "100" && first === "50", "8 bit・切片 −100: MPR の正の値", [center, first]);
       });
 
-      for (const [name, expected] of [["lut", 422], ["plain", 200]] as const) {
+      for (const [name, expected] of [["lut", 422], ["plain", 200], ["both", 200]] as const) {
         const res = await fetch(`http://127.0.0.1:${driver.ports.http}/api/nifti/export`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ studyUid: uids[name].study, seriesUid: uids[name].series }) });
         const body = res.ok ? `${(await res.arrayBuffer()).byteLength} byte` : await res.text();
         check(res.status === expected && (expected === 200 || body.includes("npz-modality-lut")), `NIfTI の書き出し ${name}: ${expected}`, [res.status, body]);

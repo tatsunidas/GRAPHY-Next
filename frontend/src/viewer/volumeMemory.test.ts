@@ -153,6 +153,13 @@ describe("isCacheSizeExceeded", () => {
 });
 
 describe("volumeBytesPerVoxel", () => {
+  it("8 bit の入力でも、表の出力が 9 bit 以上なら 2 バイト", () => {
+    const base = { bitsAllocated: 8, pixelRepresentation: 0, samplesPerPixel: 1, rescaleSlope: 1, rescaleIntercept: 0 };
+    expect(volumeBytesPerVoxel({ ...base, modalityLutBits: 16 })).toBe(2);
+    expect(volumeBytesPerVoxel({ ...base, modalityLutBits: 8 })).toBe(1);
+    expect(volumeBytesPerVoxel({ ...base, modalityLutBits: 0 })).toBe(1);
+  });
+
   const pf = (o: Partial<PixelFormatLike>): PixelFormatLike => ({
     bitsAllocated: 16,
     pixelRepresentation: 0,

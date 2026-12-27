@@ -116,13 +116,20 @@ public record SeriesLayout(
      * @param samplesPerPixel     SamplesPerPixel(0028,0002)。RGB なら 3
      * @param rescaleSlope        RescaleSlope(0028,1053)。未設定なら 1
      * @param rescaleIntercept    RescaleIntercept(0028,1052)。未設定なら 0
+     * @param modalityLutBits     画面が Modality LUT の表を当てる画像の、表の出力のビット数。当てなければ 0
      */
     public record PixelFormat(
             int bitsAllocated,
             int pixelRepresentation,
             int samplesPerPixel,
             double rescaleSlope,
-            double rescaleIntercept) {
+            double rescaleIntercept,
+            int modalityLutBits) {
+
+        public PixelFormat(int bitsAllocated, int pixelRepresentation, int samplesPerPixel,
+                double rescaleSlope, double rescaleIntercept) {
+            this(bitsAllocated, pixelRepresentation, samplesPerPixel, rescaleSlope, rescaleIntercept, 0);
+        }
     }
 
     /**

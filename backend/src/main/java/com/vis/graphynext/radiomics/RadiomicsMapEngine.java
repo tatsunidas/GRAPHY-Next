@@ -1201,7 +1201,7 @@ public class RadiomicsMapEngine {
 
     /** 値の変換が表（Modality LUT Sequence）の画像は、表を当てずに計算すると値が画面と違うので断る。 */
     static void requireNoModalityLut(Attributes ds, String sop) {
-        if (com.vis.graphynext.dicom.ModalityLutImage.matches(ds)) {
+        if (com.vis.graphynext.dicom.ModalityLutImage.usesTable(ds)) {
             throw new IllegalArgumentException("値の変換が表（Modality LUT Sequence）で書かれた画像は、解析の対象外です。sop=" + sop);
         }
     }

@@ -171,7 +171,7 @@ public class ImageJBridgeService {
 
     /** ImageJ の DICOM の読み込みは Modality LUT Sequence を当てない（格納値がそのまま出る）ので、渡さず断る。 */
     static void requireNoModalityLut(Attributes ds) {
-        if (com.vis.graphynext.dicom.ModalityLutImage.matches(ds)) {
+        if (com.vis.graphynext.dicom.ModalityLutImage.usesTable(ds)) {
             throw new ModalityLutRefused();
         }
     }
