@@ -428,6 +428,21 @@ class DicomFindScpTest {
         return k;
     }
 
+    @Test
+    void multiValuedModalityKey_isAnsweredAsOr_notAnd() throws Exception {
+        // 標準の複数値照合は「すべてを含む」（AND）だが、本体は拡張ネゴシエーションを扱わず、
+        // 一覧画面の複数選択と同じ「どれかを含む」（OR）で答える（意図した逸脱）。AND なら 1.9.1 だけになる。
+        assertEquals(Set.of("1.9.1", "1.9.2", "1.9.3", "1.9.4"), studyUids(Tag.ModalitiesInStudy, "CT\\MR"));
+    }
+
+    @Test
+    void fuzzyMatchingRequest_isNotAccepted_andPlainFindStillWorks() throws Exception {
+        // あいまい一致は非対応。要求しても応答の拡張ネゴシエーションに FUZZY が立たない（相手は literal 照合だと分かる）。
+        assertFalse(FindScpClient.fuzzyAccepted(port, STUDY_ROOT, CALLER));
+        Found r = find(STUDY_ROOT, keys("STUDY", Tag.PatientName, "YAMADA^TARO", Tag.StudyInstanceUID, ""));
+        assertEquals(Set.of("1.9.1"), r.matches().stream().map(a -> a.getString(Tag.StudyInstanceUID)).collect(Collectors.toSet()));
+    }
+
     private Found find(String cuid, Attributes keys) throws Exception {
         return find(port, cuid, CALLER, keys);
     }
