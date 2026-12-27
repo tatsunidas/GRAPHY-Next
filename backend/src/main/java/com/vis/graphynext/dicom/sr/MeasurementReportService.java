@@ -7,6 +7,7 @@ package com.vis.graphynext.dicom.sr;
 import com.vis.graphynext.dicom.Utf8Output;
 import com.vis.graphynext.dicom.store.DicomInstance;
 import com.vis.graphynext.dicom.store.DicomStorageService;
+import com.vis.graphynext.dicom.tracking.TrackingUidService;
 import com.vis.graphynext.dicom.web.WebDicomDataService;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Sequence;
@@ -75,14 +76,23 @@ public class MeasurementReportService {
     /** web モードのときだけ有る。web では保管庫に画像が無いので、雛形の取得も保存も PACS（QIDO・STOW-RS）で行う。 */
     private final ObjectProvider<WebDicomDataService> webProvider;
 
+    /** 追跡 UID の記録。null（単体テストなど）のときは、省略された追跡 UID をそのつど採番する。 */
+    private final TrackingUidService tracking;
+
     public MeasurementReportService(DicomStorageService storage) {
-        this(storage, null);
+        this(storage, null, null);
+    }
+
+    public MeasurementReportService(DicomStorageService storage, ObjectProvider<WebDicomDataService> webProvider) {
+        this(storage, webProvider, null);
     }
 
     @Autowired
-    public MeasurementReportService(DicomStorageService storage, ObjectProvider<WebDicomDataService> webProvider) {
+    public MeasurementReportService(DicomStorageService storage, ObjectProvider<WebDicomDataService> webProvider,
+                                    TrackingUidService tracking) {
         this.storage = storage;
         this.webProvider = webProvider;
+        this.tracking = tracking;
     }
 
     /** 生成結果。 */
@@ -243,6 +253,15 @@ public class MeasurementReportService {
         return lib;
     }
 
+    /** 追跡 UID。明示があればそれ、無ければ（検査・出所・追跡 ID）で記録した値、記録の仕組みが無ければ採番。 */
+    private String trackingUid(MeasurementReportRequest req, MeasurementReportRequest.MeasurementGroup g) {
+        if (tracking == null) {
+            return g.trackingUid() != null && !g.trackingUid().isBlank() ? g.trackingUid() : UIDUtils.createUID();
+        }
+        String origin = req.producer() != null ? req.producer().id() : null;
+        return tracking.resolve(req.studyInstanceUid(), origin, g.trackingId(), g.trackingUid());
+    }
+
     /** 計測本体。病変ごとに Measurement Group を作る。 */
     private Attributes imagingMeasurements(MeasurementReportRequest req, Map<String, SopRef> refs) {
         Attributes measurements = container(code("126010", "DCM", "Imaging Measurements"));
@@ -257,9 +276,7 @@ public class MeasurementReportService {
 
             // 追跡 ID / 追跡 UID。**時系列で同じ病変を結ぶ鍵**なので必ず入れる。
             gs.add(text2("HAS OBS CONTEXT", code("112039", "DCM", "Tracking Identifier"), g.trackingId()));
-            String uid = g.trackingUid() != null && !g.trackingUid().isBlank()
-                    ? g.trackingUid()
-                    : UIDUtils.createUID();
+            String uid = trackingUid(req, g);
             Attributes tuid = item("HAS OBS CONTEXT", "UIDREF", code("112040", "DCM", "Tracking Unique Identifier"));
             tuid.setString(Tag.UID, VR.UI, uid);
             gs.add(tuid);
