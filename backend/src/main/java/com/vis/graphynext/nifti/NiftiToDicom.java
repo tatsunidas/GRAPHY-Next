@@ -232,7 +232,8 @@ public final class NiftiToDicom {
             }
         }
         return new Summary(instance - 1, nz, nt, nc, ny, nx,
-                geom.source, geom.synthesized, studyUid, seriesUid, metaApplied, spec.description,
+                geom.source, geom.synthesized, studyUid, seriesUid, metaApplied,
+                h.sclNote == null ? spec.description : spec.description + " / " + h.sclNote,
                 geom.spacingNote);
     }
 

@@ -218,6 +218,30 @@ class NiftiPixelExactnessTest {
     }
 
     @Test
+    void scl_が非有限ならスケーリング無しで取り込み_要約に残す() throws IOException {
+        double[] raw = ramp(0, 7);
+        double[][] cases = { { Double.NaN, Double.NaN }, { Double.POSITIVE_INFINITY, 0 }, { 2, Double.NaN },
+                { Double.NEGATIVE_INFINITY, 5 } };
+        for (double[] c : cases) {
+            for (int dt : new int[] { NiftiHeader.DT_FLOAT32, NiftiHeader.DT_FLOAT64 }) {
+                Converted out = convert(nifti(dt, raw, c[0], c[1]));
+                assertExact(out, raw); // 生の値のまま（掛けない）
+                for (Attributes ds : out.frames()) {
+                    assertThat(Double.isFinite(ds.getDouble(Tag.RescaleSlope, 1))).isTrue();
+                    assertThat(Double.isFinite(ds.getDouble(Tag.RescaleIntercept, 0))).isTrue();
+                }
+                assertThat(out.summary().pixelConversion()).contains("スケーリングを無視した");
+            }
+        }
+    }
+
+    @Test
+    void scl_が有限なら要約に無視の記述は出ない() throws IOException {
+        Converted out = convert(nifti(NiftiHeader.DT_FLOAT64, ramp(0, 7), 2, -1024));
+        assertThat(out.summary().pixelConversion()).doesNotContain("無視");
+    }
+
+    @Test
     void 整数でない_float32_は_Parametric_Map_で完全一致() throws IOException {
         double[] v = ramp(0.001, 0.0137); // ADC のような小さい値
         Converted c = convert(nifti(NiftiHeader.DT_FLOAT32, v, 1, 0));
