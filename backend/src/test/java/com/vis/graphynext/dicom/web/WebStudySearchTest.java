@@ -98,4 +98,37 @@ class WebStudySearchTest {
                 () -> WebStudySearch.search(new LinkedHashMap<>(Map.of("ModalitiesInStudy", nine)), s));
         assertEquals(0, s.sent.size()); // 1 回も送らない
     }
+
+    private static com.vis.graphynext.dicom.StudySearch search(String id, String name, String idMatch, String nameMatch) {
+        return new com.vis.graphynext.dicom.StudySearch(id, name, null, null, null, null, false, false, idMatch, nameMatch)
+                .normalized();
+    }
+
+    @Test
+    void patientKeysLookLikeSubstringMatchLikeTheLocalIndex() {
+        Map<String, String> q = WebStudySearch.toQido(search("12", "yama", null, null), false);
+        assertEquals("*12*", q.get("PatientID"));
+        assertEquals("*yama*", q.get("PatientName"));
+        q = WebStudySearch.toQido(search("12", "yama", "prefix", "exact"), false);
+        assertEquals("12*", q.get("PatientID"));
+        assertEquals("yama", q.get("PatientName"));
+    }
+
+    @Test
+    void fuzzyIsOffByDefaultAndOnlyForPersonNames() {
+        assertEquals(false, WebStudySearch.toQido(search("12", "yama", null, null), false).containsKey("fuzzymatching"));
+        assertEquals("true", WebStudySearch.toQido(search("12", "yama", null, null), true).get("fuzzymatching"));
+        // 人名の条件が無ければ、要求されても付けない（人名以外のキーにはあいまい一致を要求しない）
+        assertEquals(false, WebStudySearch.toQido(search("12", null, null, null), true).containsKey("fuzzymatching"));
+    }
+
+    @Test
+    void warningsFromEveryQueryAreCollectedWithoutDuplicates() {
+        Map<String, String> q = new LinkedHashMap<>();
+        q.put("ModalitiesInStudy", "CT,MR");
+        var r = WebStudySearch.searchWithWarnings(q, m -> new WebStudySearch.Result(List.of(),
+                List.of("299 pacs \"fuzzy matching not supported; literal used\"")));
+        assertEquals(1, r.warnings().size());
+        assertEquals(0, WebStudySearch.searchWithWarnings(q, m -> new WebStudySearch.Result(List.of(), List.of())).warnings().size());
+    }
 }
