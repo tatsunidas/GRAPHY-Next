@@ -49,6 +49,8 @@ const dict: Record<string, string> = {
   "qr.phase.storing": "Storing",
   "qr.phase.done": "Done",
   "qr.phase.error": "Error",
+  "qr.fuzzy": "Match names fuzzily",
+  "qr.fuzzyRefused": "This destination does not support fuzzy name matching. The results are from a plain (partial) match.",
   "qr.modalityLimit": "At most {{max}} modalities can be searched at once ({{n}} selected). Reduce the selection and search again.",
 };
 export default dict;

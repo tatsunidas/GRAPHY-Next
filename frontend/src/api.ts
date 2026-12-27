@@ -2186,6 +2186,13 @@ export interface QrDest {
 export const qrFindStudies = (dest: QrDest, matchKeys: Record<string, string>) =>
   httpSend<QrStudyRow[]>("/api/dicom/qr/find-studies", "POST", { ...dest, matchKeys });
 
+/**
+ * あいまい一致を要求できる版。相手が受け入れなかったときは warnings に "fuzzy-refused" が入る
+ * （問い合わせ自体は通常の照合で成功している）。
+ */
+export const qrFindStudiesDetailed = (dest: QrDest, matchKeys: Record<string, string>, fuzzyName: boolean) =>
+  httpSend<{ studies: QrStudyRow[]; warnings: string[] }>("/api/dicom/qr/find-studies-detailed", "POST", { ...dest, matchKeys, fuzzyName });
+
 /** QR: SERIES レベル C-FIND（指定スタディ内のシリーズ）。 */
 export const qrFindSeries = (dest: QrDest, studyUid: string, matchKeys: Record<string, string> = {}) =>
   httpSend<QrSeriesRow[]>("/api/dicom/qr/find-series", "POST", { ...dest, studyUid, matchKeys });

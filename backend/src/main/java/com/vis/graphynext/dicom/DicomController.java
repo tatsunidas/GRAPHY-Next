@@ -171,6 +171,18 @@ public class DicomController {
                 req.matchKeys() == null ? Map.of() : req.matchKeys(), req.tls());
     }
 
+    /**
+     * QR: STUDY レベル C-FIND に、あいまい一致の要求と相手の受け入れ結果（警告）を付けた版。
+     * 相手があいまい一致を受け入れなかったとき、{@code warnings} に {@code fuzzy-refused} を入れる。
+     */
+    @PostMapping("/qr/find-studies-detailed")
+    public QrFindResult qrFindStudiesDetailed(@RequestBody QrFindRequest req) throws IOException {
+        var fuzzy = new com.vis.graphynext.dicom.qr.DimseQrService.FuzzyRequest(req.fuzzyName());
+        List<QrStudyRow> rows = qr.findStudiesForQr(req.host(), req.port(), req.calledAet(),
+                req.matchKeys() == null ? Map.of() : req.matchKeys(), req.tls(), null, fuzzy);
+        return new QrFindResult(rows, fuzzy.warnings());
+    }
+
     /** 通信テスト: 試す段の一覧（実行順）。 */
     @GetMapping("/qr/probe/plan")
     public List<QrProbeService.Step> qrProbePlan() {
@@ -323,7 +335,14 @@ public class DicomController {
                                   String patientId, String studyDate, String studyUid) {
     }
 
-    public record QrFindRequest(String host, int port, String calledAet, Map<String, String> matchKeys, boolean tls) {
+    public record QrFindRequest(String host, int port, String calledAet, Map<String, String> matchKeys, boolean tls,
+                                boolean fuzzyName) {
+        public QrFindRequest(String host, int port, String calledAet, Map<String, String> matchKeys, boolean tls) {
+            this(host, port, calledAet, matchKeys, tls, false);
+        }
+    }
+
+    public record QrFindResult(List<QrStudyRow> studies, List<String> warnings) {
     }
 
     public record QrRequest(String host, int port, String calledAet, String studyUid, boolean tls) {

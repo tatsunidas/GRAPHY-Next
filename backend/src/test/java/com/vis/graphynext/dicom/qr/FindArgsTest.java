@@ -114,4 +114,17 @@ class FindArgsTest {
         assertEquals("{}", mapper.writeValueAsString(FindProfile.DEFAULT));
         assertEquals(FindProfile.DEFAULT, mapper.readValue("{\"future\":1}", FindProfile.class));
     }
+
+    @Test
+    void fuzzyFlagAppearsOnlyWhenRequested() {
+        List<String> plain = FindArgs.build("findscu", "GRAPHYNEXT", "PACS", "10.0.0.5", 4000, "STUDY",
+                FindProfile.DEFAULT, null, STUDY_KEYS, null, "/tmp/o", List.of());
+        List<String> fuzzy = FindArgs.build("findscu", "GRAPHYNEXT", "PACS", "10.0.0.5", 4000, "STUDY",
+                FindProfile.DEFAULT, null, STUDY_KEYS, null, "/tmp/o", List.of(), true);
+        assertEquals(false, plain.contains("--fuzzy"));
+        assertEquals(true, fuzzy.contains("--fuzzy"));
+        List<String> without = new java.util.ArrayList<>(fuzzy);
+        without.remove("--fuzzy");
+        assertEquals(plain, without, "--fuzzy 以外は同じ引数");
+    }
 }
