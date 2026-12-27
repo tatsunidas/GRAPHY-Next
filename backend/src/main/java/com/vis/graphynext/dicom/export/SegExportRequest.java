@@ -77,7 +77,13 @@ public record SegExportRequest(
     public record LabelPlanes(int bytesPerVoxel, List<Label> labels, List<Plane> planes) {}
 
     /** @param value ボクセルの値（1 以上） */
-    public record Label(int value, String label, int[] color, String description) {}
+    /** @param trackingId 追跡 ID（省略可能）。あれば {@link Segment} と同じく TrackingID・TrackingUID を書く */
+    public record Label(int value, String label, int[] color, String description, String trackingId, String trackingUid) {
+        /** 追跡 ID を持たない従来の形。 */
+        public Label(int value, String label, int[] color, String description) {
+            this(value, label, color, description, null, null);
+        }
+    }
 
     /** @param data rows*cols*bytesPerVoxel のバイト列（行優先）を Base64 */
     public record Plane(String sopInstanceUid, double[] imagePositionPatient, String data) {}
@@ -101,8 +107,16 @@ public record SegExportRequest(
      * @param color       RGB [r,g,b]（0..255）。null 可。
      * @param description SegmentDescription へ書き込む説明文（Volumetry 等の計測結果）。null/空なら省略。
      * @param frames      非空スライスのフレーム群
+     * @param trackingId  追跡 ID（病変の名前。SR の Tracking Identifier と同じ）。省略可能。あれば TrackingID・TrackingUID を書く
+     * @param trackingUid 追跡 UID。省略時は、検査・出所・追跡 ID で本体が記録した値（SR と同じ値）を使う
      */
-    public record Segment(int number, String label, int[] color, String description, List<Frame> frames) {
+    public record Segment(int number, String label, int[] color, String description, List<Frame> frames,
+                          String trackingId, String trackingUid) {
+
+        /** 追跡 ID を持たない従来の形。 */
+        public Segment(int number, String label, int[] color, String description, List<Frame> frames) {
+            this(number, label, color, description, frames, null, null);
+        }
     }
 
     /**

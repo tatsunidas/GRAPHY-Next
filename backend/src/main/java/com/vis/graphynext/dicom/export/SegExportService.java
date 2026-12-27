@@ -4,7 +4,9 @@
  */
 package com.vis.graphynext.dicom.export;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.store.DicomStorageService;
+import com.vis.graphynext.dicom.tracking.TrackingUidService;
 import com.vis.graphynext.dicom.web.WebDicomDataService;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Sequence;
@@ -18,6 +20,7 @@ import org.dcm4che3.util.UIDUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -47,9 +50,19 @@ public class SegExportService {
     /** web モードのときだけ存在（STOW-RS 書き戻し用）。standalone では null。 */
     private final ObjectProvider<WebDicomDataService> webProvider;
 
+    /** 追跡 UID の記録。null（単体テストなど）のときは、追跡 UID を省略したセグメントに追跡 ID・UID を書かない。 */
+    private final TrackingUidService tracking;
+
     public SegExportService(DicomStorageService storage, ObjectProvider<WebDicomDataService> webProvider) {
+        this(storage, webProvider, null);
+    }
+
+    @Autowired
+    public SegExportService(DicomStorageService storage, ObjectProvider<WebDicomDataService> webProvider,
+                            TrackingUidService tracking) {
         this.storage = storage;
         this.webProvider = webProvider;
+        this.tracking = tracking;
     }
 
     public record Result(String seriesInstanceUid, String sopInstanceUid) {
@@ -110,6 +123,7 @@ public class SegExportService {
         a.setString(Tag.SOPClassUID, VR.UI, UID.SegmentationStorage);
         a.setString(Tag.SOPInstanceUID, VR.UI, newSopUid);
         a.setString(Tag.Modality, VR.CS, "SEG");
+        EquipmentIdentity.apply(a, true);
         a.setString(Tag.SeriesInstanceUID, VR.UI, newSeriesUid);
         a.setInt(Tag.SeriesNumber, VR.IS, tmpl.getInt(Tag.SeriesNumber, 0) + 5000);
         a.setInt(Tag.InstanceNumber, VR.IS, 1);
@@ -160,7 +174,7 @@ public class SegExportService {
         // SegmentSequence。
         Sequence segSeq = a.newSequence(Tag.SegmentSequence, segs.size());
         for (SegExportRequest.Segment s : segs) {
-            segSeq.add(segmentItem(s));
+            segSeq.add(segmentItem(s, req));
         }
 
         // SharedFunctionalGroupsSequence（IOP・PixelMeasures）。
@@ -276,6 +290,25 @@ public class SegExportService {
         if (req.labelPlanes() != null && req.segments() != null && !req.segments().isEmpty()) {
             throw new IllegalArgumentException("segments と labelPlanes はどちらか一方だけ渡してください");
         }
+        if (req.segments() != null) {
+            for (SegExportRequest.Segment s : req.segments()) {
+                checkTracking(s.trackingId(), s.trackingUid(), "セグメント " + s.number());
+            }
+        }
+        if (req.labelPlanes() != null && req.labelPlanes().labels() != null) {
+            for (SegExportRequest.Label l : req.labelPlanes().labels()) {
+                checkTracking(l.trackingId(), l.trackingUid(), "ラベル " + l.value());
+            }
+        }
+    }
+
+    private static void checkTracking(String id, String uid, String where) {
+        if (id != null && id.length() > 64) {
+            throw new IllegalArgumentException("trackingId は 64 文字までです（" + where + "）");
+        }
+        if (uid != null && !uid.isBlank() && (id == null || id.isBlank())) {
+            throw new IllegalArgumentException("trackingUid には trackingId が必要です（" + where + "）");
+        }
     }
 
     /** ラベルの平面のフレーム 1 枚が、どの平面のどの値か。 */
@@ -344,7 +377,8 @@ public class SegExportService {
                 frames.add(fr);
                 sources.put(fr, new LabelSource(planes.get(z), l.value()));
             }
-            segments.add(new SegExportRequest.Segment(segments.size() + 1, l.label(), l.color(), l.description(), frames));
+            segments.add(new SegExportRequest.Segment(segments.size() + 1, l.label(), l.color(), l.description(), frames,
+                    l.trackingId(), l.trackingUid()));
         }
         if (segments.isEmpty()) {
             throw new IllegalArgumentException("どのラベルにも前景がありません（空の SEG は作りません）");
@@ -352,7 +386,7 @@ public class SegExportService {
         return new LabelExpansion(segments, sources, bpv);
     }
 
-    private Attributes segmentItem(SegExportRequest.Segment s) {
+    private Attributes segmentItem(SegExportRequest.Segment s, SegExportRequest req) {
         Attributes item = new Attributes();
         item.setInt(Tag.SegmentNumber, VR.US, s.number());
         item.setString(Tag.SegmentLabel, VR.LO, s.label() != null ? s.label() : "Segment " + s.number());
@@ -362,6 +396,17 @@ public class SegExportService {
         }
         if (s.color() != null && s.color().length >= 3) {
             item.setInt(Tag.RecommendedDisplayCIELabValue, VR.US, rgbToCieLab(s.color()[0], s.color()[1], s.color()[2]));
+        }
+        // 追跡 ID・UID（SR の Tracking Identifier・Tracking Unique Identifier と同じ値）。片方だけは書かない（規格は両方そろえる）。
+        if (s.trackingId() != null && !s.trackingId().isBlank()) {
+            String uid = tracking != null
+                    ? tracking.resolve(req.studyInstanceUid(), req.producer() != null ? req.producer().id() : null,
+                            s.trackingId(), s.trackingUid())
+                    : s.trackingUid();
+            if (uid != null && !uid.isBlank()) {
+                item.setString(Tag.TrackingID, VR.LO, s.trackingId());
+                item.setString(Tag.TrackingUID, VR.UI, uid);
+            }
         }
         // 汎用の SegmentedProperty コード（Tissue）。IOD の必須要素を満たす。
         item.newSequence(Tag.SegmentedPropertyCategoryCodeSequence, 1)

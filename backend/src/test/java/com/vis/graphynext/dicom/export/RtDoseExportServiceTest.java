@@ -92,6 +92,9 @@ class RtDoseExportServiceTest {
 
         assertEquals(UID.RTDoseStorage, a.getString(Tag.SOPClassUID));
         assertEquals("RTDOSE", a.getString(Tag.Modality));
+        assertEquals("Visionary Imaging Services, Inc.", a.getString(Tag.Manufacturer));
+        assertEquals("GRAPHY-Next", a.getString(Tag.ManufacturerModelName));
+        assertFalse(a.getString(Tag.SoftwareVersions, "").isBlank());
         assertEquals("GY", a.getString(Tag.DoseUnits));
         assertEquals("PHYSICAL", a.getString(Tag.DoseType));
         assertEquals(SCALING, a.getDouble(Tag.DoseGridScaling, 0), 1e-12);

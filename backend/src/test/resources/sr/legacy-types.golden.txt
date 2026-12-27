@@ -6,7 +6,7 @@
 (0008,0033) TM 103000
 (0008,0050) SH ACC-1
 (0008,0060) CS SR
-(0008,0070) LO GRAPHY-Next
+(0008,0070) LO Visionary Imaging Services, Inc.
 (0008,0110) SQ[1]
 - item 0
   (0008,0102) SH 99GRAPHY
@@ -15,10 +15,12 @@
   (0008,0116) ST Visionary Imaging Services, Inc.
 (0008,1030) LO golden
 (0008,103E) LO [Plugin] Golden
+(0008,1090) LO GRAPHY-Next
 (0010,0010) PN Phantom^Golden
 (0010,0020) LO PAT-1
 (0010,0030) DA 19700101
 (0010,0040) CS O
+(0018,1020) LO <version>
 (0018,A001) SQ[1]
 - item 0
   (0008,0070) LO GRAPHY-Next plugin

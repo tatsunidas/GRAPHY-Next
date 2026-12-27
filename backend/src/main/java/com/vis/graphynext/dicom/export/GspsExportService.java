@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.export;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.store.DicomStorageService;
 import com.vis.graphynext.dicom.web.WebDicomDataService;
 import org.dcm4che3.data.Attributes;
@@ -117,7 +118,7 @@ public class GspsExportService {
         a.setString(Tag.SeriesDescription, VR.LO, "GRAPHY-Next Annotations");
         a.setString(Tag.ContentDate, VR.DA, now.format(DATE));
         a.setString(Tag.ContentTime, VR.TM, now.format(TIME));
-        a.setString(Tag.Manufacturer, VR.LO, "Visionary Imaging Services");
+        EquipmentIdentity.apply(a);
 
         // Presentation State Identification
         a.setString(Tag.PresentationCreationDate, VR.DA, now.format(DATE));
