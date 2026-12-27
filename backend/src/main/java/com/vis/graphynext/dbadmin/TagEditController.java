@@ -37,6 +37,15 @@ public class TagEditController {
         return service.preview(req.scope(), req.edits());
     }
 
+    public record ScopeRequest(TagEditService.Scope scope) {
+    }
+
+    /** 範囲内の画像の文字集合を UTF-8 へ変換する（宣言と中身のテキストを一緒に書き直す）。 */
+    @PostMapping("/api/dbadmin/tags/convert-charset")
+    public TagEditService.Result convertCharset(@RequestBody ScopeRequest req) {
+        return service.convertToUtf8(req.scope());
+    }
+
     @PostMapping("/api/dbadmin/tags/apply")
     public TagEditService.Result apply(@RequestBody Request req) {
         return service.apply(req.scope(), req.edits());

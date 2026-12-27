@@ -70,7 +70,8 @@ class NiftiPixelExactnessTest {
         b.putFloat(116, (float) sclInter);
         b.put(123, (byte) 2);
         b.putShort(254, (short) 1);
-        float[][] srow = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
+        // RAS で (-1,-1,1) は LPS の単位行列。面内の反転が起きず、NIfTI と同じ並びで出る
+        float[][] srow = { { -1, 0, 0, 0 }, { 0, -1, 0, 0 }, { 0, 0, 1, 0 } };
         for (int r = 0; r < 3; r++) {
             for (int i = 0; i < 4; i++) {
                 b.putFloat(280 + r * 16 + i * 4, srow[r][i]);
@@ -104,7 +105,7 @@ class NiftiPixelExactnessTest {
                 Integer pad = ds.contains(Tag.PixelPaddingValue) ? ds.getInt(Tag.PixelPaddingValue, 0) : null;
                 short[] s = new short[NX * NY];
                 ByteBuffer.wrap(ds.getBytes(Tag.PixelData)).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(s);
-                // sform が単位行列（右手系）なので行の反転は起きない＝NIfTI と同じ並び
+                // sform が LPS の単位行列なので反転は起きない＝NIfTI と同じ並び
                 for (int y = 0; y < NY; y++) {
                     for (int x = 0; x < NX; x++) {
                         short code = s[y * NX + x];
@@ -214,6 +215,30 @@ class NiftiPixelExactnessTest {
             expected[i] = raw[i] * 2 - 1024;
         }
         assertExact(c, expected);
+    }
+
+    @Test
+    void scl_が非有限ならスケーリング無しで取り込み_要約に残す() throws IOException {
+        double[] raw = ramp(0, 7);
+        double[][] cases = { { Double.NaN, Double.NaN }, { Double.POSITIVE_INFINITY, 0 }, { 2, Double.NaN },
+                { Double.NEGATIVE_INFINITY, 5 } };
+        for (double[] c : cases) {
+            for (int dt : new int[] { NiftiHeader.DT_FLOAT32, NiftiHeader.DT_FLOAT64 }) {
+                Converted out = convert(nifti(dt, raw, c[0], c[1]));
+                assertExact(out, raw); // 生の値のまま（掛けない）
+                for (Attributes ds : out.frames()) {
+                    assertThat(Double.isFinite(ds.getDouble(Tag.RescaleSlope, 1))).isTrue();
+                    assertThat(Double.isFinite(ds.getDouble(Tag.RescaleIntercept, 0))).isTrue();
+                }
+                assertThat(out.summary().pixelConversion()).contains("スケーリングを無視した");
+            }
+        }
+    }
+
+    @Test
+    void scl_が有限なら要約に無視の記述は出ない() throws IOException {
+        Converted out = convert(nifti(NiftiHeader.DT_FLOAT64, ramp(0, 7), 2, -1024));
+        assertThat(out.summary().pixelConversion()).doesNotContain("無視");
     }
 
     @Test

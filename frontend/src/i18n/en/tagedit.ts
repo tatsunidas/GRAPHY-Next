@@ -45,6 +45,7 @@ const dict: Record<string, string> = {
   "tagedit.lock.sequence": "Items inside sequences cannot be edited",
   "tagedit.lock.binary": "Binary values cannot be edited",
   "tagedit.lock.privateCreator": "Private Creator cannot be changed",
+  "tagedit.lock.charset": "Change the character set with “Convert to UTF-8” below, which rewrites the text too",
   "tagedit.err.format": "Invalid format",
   "tagedit.err.tooLong": "Too long",
   "tagedit.err.badChars": "Contains characters not allowed",
@@ -54,6 +55,14 @@ const dict: Record<string, string> = {
   "tagedit.err.badOp": "Invalid operation",
   "tagedit.err.empty": "No changes",
   "tagedit.err.badScope": "Invalid scope",
+  "tagedit.err.charset": "The character set cannot be edited directly (use “Convert to UTF-8”)",
+  "tagedit.err.notRepresentable": "Some characters cannot be written in the character set this image declares. Convert it to UTF-8 first",
+  "tagedit.charset.button": "Convert to UTF-8",
+  "tagedit.charset.title": "Convert the character set to UTF-8",
+  "tagedit.charset.body": "Sets the character set (0008,0005) of the images in the chosen scope to UTF-8 and rewrites all text in the files. The original declaration is kept in the modification record. Images already in UTF-8 are left as they are.",
+  "tagedit.charset.unsaved": "There are unsaved changes. Save or cancel them first",
+  "tagedit.charset.ok": "Convert",
+  "tagedit.charset.done": "Converted {{count}} files to UTF-8",
   "tagedit.err.privateCreatorMissing": "Some images lack the Private Creator that reserves this private tag",
 };
 export default dict;

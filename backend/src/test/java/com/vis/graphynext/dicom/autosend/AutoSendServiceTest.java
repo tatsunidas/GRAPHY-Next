@@ -128,7 +128,7 @@ class AutoSendServiceTest {
     void 送れたら待ちから消え_状態に反映される() throws Exception {
         on("DEST");
         String sop = store(true);
-        when(scu.storeAll(eq("127.0.0.1"), eq(11112), eq("DEST"), anyString(), anyList(), any(), any())).thenReturn(sentOf(sop));
+        when(scu.storeAll(eq("127.0.0.1"), eq(11112), eq("DEST"), anyString(), anyList(), any(), any(), any(), any())).thenReturn(sentOf(sop));
         service.runOnce();
         assertEquals(0, repo.count());
         AutoSendService.Status st = service.status();
@@ -141,7 +141,7 @@ class AutoSendServiceTest {
     void 接続失敗は待ちが倍々で上限は1時間_諦めない() throws Exception {
         on("DEST");
         String sop = store(true);
-        when(scu.storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any()))
+        when(scu.storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any(), any(), any()))
                 .thenReturn(new DicomStoreScu.BatchResult(1, 0, 1, List.of("接続失敗: ConnectException: refused"),
                         List.of(), List.of(), true));
         long[] expected = {30_000, 60_000, 120_000};
@@ -165,18 +165,18 @@ class AutoSendServiceTest {
     void 期限前は送らない() throws Exception {
         on("DEST");
         store(true);
-        when(scu.storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any()))
+        when(scu.storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any(), any(), any()))
                 .thenReturn(new DicomStoreScu.BatchResult(1, 0, 1, List.of("接続失敗: x"), List.of(), List.of(), true));
         service.runOnce();
         service.runOnce(); // 時計は進めていない＝期限前
-        verify(scu, times(1)).storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any());
+        verify(scu, times(1)).storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any(), any(), any());
     }
 
     @Test
     void 拒否はREJECTEDで自動では再試行しない_今すぐ再送で再び試す() throws Exception {
         on("DEST");
         String sop = store(true);
-        when(scu.storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any()))
+        when(scu.storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any(), any(), any()))
                 .thenReturn(new DicomStoreScu.BatchResult(1, 0, 1, List.of("status 0xc000: " + sop),
                         List.of(), List.of(sop), false));
         service.runOnce();
@@ -184,10 +184,10 @@ class AutoSendServiceTest {
         assertTrue(repo.findById(sop).orElseThrow().getLastError().contains("0xc000"));
         now.addAndGet(10 * 3_600_000L);
         service.runOnce();
-        verify(scu, times(1)).storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any());
+        verify(scu, times(1)).storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any(), any(), any());
         assertEquals(1, service.status().rejected());
 
-        when(scu.storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any()))
+        when(scu.storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any(), any(), any()))
                 .thenReturn(sentOf(sop));
         assertEquals(1, service.retryNow());
         service.runOnce();
@@ -201,7 +201,7 @@ class AutoSendServiceTest {
         Files.delete(storage.resolveInstanceFile(sop));
         service.runOnce();
         assertEquals(0, repo.count());
-        verify(scu, never()).storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any());
+        verify(scu, never()).storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any(), any(), any());
     }
 
     @Test
@@ -210,7 +210,7 @@ class AutoSendServiceTest {
         String sop = store(true);
         on("OTHER");
         service.runOnce();
-        verify(scu, never()).storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any());
+        verify(scu, never()).storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any(), any(), any());
         assertEquals(AutoSendService.OTHER_DEST_MSG, repo.findById(sop).orElseThrow().getLastError());
     }
 
@@ -223,7 +223,7 @@ class AutoSendServiceTest {
         AutoSendItem it = repo.findById(sop).orElseThrow();
         assertEquals(AutoSendItem.PENDING, it.getState());
         assertTrue(it.getLastError().contains("DEST"));
-        verify(scu, never()).storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any());
+        verify(scu, never()).storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any(), any(), any());
     }
 
     @Test
@@ -232,7 +232,7 @@ class AutoSendServiceTest {
         store(true);
         on("");
         service.runOnce();
-        verify(scu, never()).storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any());
+        verify(scu, never()).storeAll(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyList(), any(), any(), any(), any());
         assertEquals(1, repo.count());
         assertFalse(service.status().enabled());
     }

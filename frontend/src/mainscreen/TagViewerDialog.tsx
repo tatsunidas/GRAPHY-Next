@@ -8,7 +8,7 @@ import { instanceLabel, instanceWindow, resolveInitialSop, shiftWindow, TREE_WIN
 import { emitDbChanged } from "../dbEvents";
 import { HttpError } from "../http";
 import { useI18n } from "../i18n/i18n";
-import { applyTagEdit, previewTagEdit, TagEditInvalid, type TagEditPreview, type TagEditScope } from "./tagEditApi";
+import { applyTagEdit, convertCharsetToUtf8, previewTagEdit, TagEditInvalid, type TagEditPreview, type TagEditScope } from "./tagEditApi";
 import { addedKey, affectsRouting, buildEdits, rowKey, rowLock, type AddedRow, type Built, type Draft } from "./tagEditModel";
 
 import { backdropClose } from "../ui/backdropClose";
@@ -64,6 +64,7 @@ export function TagViewerDialog({
   const [added, setAdded] = useState<AddedRow[]>([]);
   const [scopeLevel, setScopeLevel] = useState<TagEditScope["level"]>("series");
   const [serverProblems, setServerProblems] = useState<Record<string, string>>({});
+  const [charsetAsk, setCharsetAsk] = useState(false);
   const [confirm, setConfirm] = useState<{ built: Built; preview: TagEditPreview; scope: TagEditScope } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNoticeState] = useState<{ text: string; error: boolean } | null>(null);
@@ -183,6 +184,27 @@ export function TagViewerDialog({
       setConfirm(null);
       if (e instanceof TagEditInvalid) showServerProblems(confirm.built, e);
       else if (e instanceof HttpError && e.status === 409) setNotice(t("tagedit.error.atomic"));
+      else setNotice(t("tagedit.saveFailed", { error: String(e instanceof Error ? e.message : e) }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onConvertCharset = async () => {
+    const scope = scopeOf();
+    if (!scope || !curStudy) return;
+    setCharsetAsk(false);
+    setBusy(true);
+    setNotice(null);
+    try {
+      const r = await convertCharsetToUtf8(scope);
+      emitDbChanged({ reason: "tag-edit", studyUids: [curStudy.studyInstanceUid] }, { includeSelf: true });
+      resetEdit();
+      setEditing(false);
+      setNotice(t("tagedit.charset.done", { count: r.updatedFiles }), false);
+      setReloadKey((v) => v + 1);
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 409) setNotice(t("tagedit.error.atomic"));
       else setNotice(t("tagedit.saveFailed", { error: String(e instanceof Error ? e.message : e) }));
     } finally {
       setBusy(false);
@@ -416,6 +438,24 @@ export function TagViewerDialog({
           </div>
         )}
 
+        {charsetAsk && (
+          <div data-testid="tag-charset-ask" style={warnBox}>
+            <div style={{ fontWeight: 600, marginBottom: 6 }}>{t("tagedit.charset.title")}</div>
+            <div>{t("tagedit.charset.body")}</div>
+            <div style={{ fontSize: 12, color: "#667", margin: "6px 0" }}>
+              {t("tagedit.scope")} {t(`tagedit.scope.${scopeLevel}`)}
+            </div>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button data-testid="tag-charset-cancel" style={btn} autoFocus onClick={() => setCharsetAsk(false)}>
+                {t("tagedit.cancel")}
+              </button>
+              <button data-testid="tag-charset-ok" style={primaryBtn} onClick={onConvertCharset} disabled={busy}>
+                {t("tagedit.charset.ok")}
+              </button>
+            </div>
+          </div>
+        )}
+
         {confirm && (
           <div data-testid="tag-edit-confirm" style={confirmBox}>
             <div style={{ fontWeight: 600, marginBottom: 6 }}>
@@ -475,6 +515,15 @@ export function TagViewerDialog({
                 </label>
               ))}
               <span style={{ fontSize: 12, color: "#667" }}>{t("tagedit.changeCount", { count: built?.edits.length ?? 0 })}</span>
+              <button
+                data-testid="tag-charset-convert"
+                style={btn}
+                disabled={busy || (built?.edits.length ?? 0) > 0}
+                title={(built?.edits.length ?? 0) > 0 ? t("tagedit.charset.unsaved") : undefined}
+                onClick={() => setCharsetAsk(true)}
+              >
+                {t("tagedit.charset.button")}
+              </button>
               <button style={btn} onClick={() => { resetEdit(); setEditing(false); }} disabled={busy}>
                 {t("tagedit.cancel")}
               </button>

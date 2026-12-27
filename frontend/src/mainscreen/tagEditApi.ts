@@ -70,5 +70,16 @@ async function post<T>(path: string, scope: TagEditScope, edits: TagEdit[]): Pro
 export const previewTagEdit = (scope: TagEditScope, edits: TagEdit[]) =>
   post<TagEditPreview>("/api/dbadmin/tags/preview", scope, edits);
 
+/** 範囲内の画像の文字集合を UTF-8 へ変換する（宣言と中身のテキストを一緒に書き直す）。 */
+export async function convertCharsetToUtf8(scope: TagEditScope): Promise<TagEditResult> {
+  const res = await fetch(`${apiBase()}/api/dbadmin/tags/convert-charset`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scope }),
+  });
+  if (!res.ok) throw new HttpError(await extractErrorMessage(res), res.status);
+  return (await res.json()) as TagEditResult;
+}
+
 export const applyTagEdit = (scope: TagEditScope, edits: TagEdit[]) =>
   post<TagEditResult>("/api/dbadmin/tags/apply", scope, edits);

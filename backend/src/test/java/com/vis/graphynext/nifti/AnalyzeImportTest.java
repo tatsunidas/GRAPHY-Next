@@ -31,7 +31,7 @@ class AnalyzeImportTest {
     private static final int NZ = 2;
 
     /** NIfTI の qform=sform=0 で合成される向き（既存の扱い、fw/nifti-import.md §2）。 */
-    private static final double[] SYNTH_IOP = { -1, 0, 0, 0, -1, 0 };
+    private static final double[] SYNTH_IOP = { 1, 0, 0, 0, 1, 0 };
 
     @TempDir
     Path dir;
@@ -99,19 +99,28 @@ class AnalyzeImportTest {
     }
 
     private static int mismatches(List<Attributes> frames) throws IOException {
+        return mismatches(frames, true);
+    }
+
+    /** @param reversed 面内を標準へ反転した出力か（合成の向き）。sform が LPS の向きなら反転しない。 */
+    private static int mismatches(List<Attributes> frames, boolean reversed) throws IOException {
         int bad = 0;
-        int k = 0;
+        int z = 0;
         for (Attributes ds : frames) {
             short[] s = new short[NX * NY];
             ByteBuffer.wrap(ds.getBytes(Tag.PixelData)).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(s);
             double slope = ds.getDouble(Tag.RescaleSlope, 1);
             double icpt = ds.getDouble(Tag.RescaleIntercept, 0);
-            for (short v : s) {
-                if (v * slope + icpt != k * 10 - 50) {
+            // 合成の向きは面内を標準へ反転するので、元の並びの位置へ戻して比べる
+            for (int p = 0; p < s.length; p++) {
+                int r = p / NX;
+                int c = p % NX;
+                int k = reversed ? z * NX * NY + (NY - 1 - r) * NX + (NX - 1 - c) : z * NX * NY + p;
+                if (s[p] * slope + icpt != k * 10 - 50) {
                     bad++;
                 }
-                k++;
             }
+            z++;
         }
         return bad;
     }
@@ -153,9 +162,8 @@ class AnalyzeImportTest {
     @Test
     void NIfTI_の_2_ファイル形式は_sform_を使う() throws IOException {
         List<Attributes> f = convert(pair("n", header(16, 0, true), false));
-        assertThat(mismatches(f)).isZero();
+        assertThat(mismatches(f, false)).isZero();
         assertThat(f.get(0).getDoubles(Tag.ImageOrientationPatient)).containsExactly(1.0, 0.0, 0.0, 0.0, 1.0, 0.0);
-        assertThat(f.get(0).getDoubles(Tag.ImageOrientationPatient)).isNotEqualTo(SYNTH_IOP); // アフィンが効いている
         assertThat(f.get(0).getString(Tag.DerivationDescription)).contains("NIfTI pair").contains("sform");
         assertThat(f.get(0).contains(Tag.ImageComments)).isFalse();
     }

@@ -36,7 +36,8 @@ public record DimseOutcome(Kind kind, Integer status, String errorComment, Strin
     }
 
     private static final Pattern RSP = Pattern.compile(
-            "C-(?:FIND|GET|MOVE)-RSP\\[pcid=\\d+, status=([0-9a-fA-F]+)H(?:, errorComment=([^\\r\\n\\]]*))?");
+            "C-(?:FIND|GET|MOVE)-RSP\\[pcid=\\d+(?:, remaining=\\d+, completed=\\d+, failed=\\d+, warning=\\d+)?"
+                    + ", status=([0-9a-fA-F]+)H(?:, errorComment=([^\\r\\n\\]]*))?");
     /** A-ASSOCIATE-RQ のダンプの「PC の番号 → 抽象構文（SOP クラス UID）」。 */
     private static final Pattern PC_AS = Pattern.compile("PresentationContext\\[id: (\\d+)\\s+as: ([0-9.]+)");
     /** A-ASSOCIATE-AC のダンプの「PC の番号 → 結果（0=受理、3=抽象構文の拒否、4=転送構文の拒否…）」。 */

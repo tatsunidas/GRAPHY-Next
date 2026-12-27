@@ -1943,6 +1943,51 @@ export interface RemoteAe {
   tls: boolean;
   /** この通信先への検索（C-FIND）の方式。未指定なら標準（Study Root・標準の返却項目）。 */
   find?: FindProfile | null;
+  /** この通信先との通信条件（タイムアウト・再試行・PDU 長）。未指定の項目は既定のまま。 */
+  net?: NetProfile | null;
+}
+
+/** 通信先ごとの通信条件（backend の DicomNetProfile と同じ形）。 */
+export interface NetProfile {
+  connectTimeoutMs?: number;
+  responseTimeoutMs?: number;
+  maxPduLength?: number;
+  retries?: number;
+}
+
+export interface RemoteAeImportProblem {
+  index: number;
+  field: string;
+  reason: string;
+}
+
+/** 通信先の一覧の取り込みで、検査に通らなかった（何も反映されていない）。 */
+export class RemoteAeImportInvalid extends Error {
+  constructor(readonly problems: RemoteAeImportProblem[]) {
+    super("invalid-nodes");
+    this.name = "RemoteAeImportInvalid";
+  }
+}
+
+/** 通信先の一覧を、ファイルに保存できる形で取得する。 */
+export const exportRemoteAes = () =>
+  httpGet<{ format: string; version: number; nodes: RemoteAe[] }>("/api/dicom/remote-aes/export");
+
+/** 通信先の一覧を取り込む。1 件でも不正なら RemoteAeImportInvalid（何も反映されない）。 */
+export async function importRemoteAes(nodes: RemoteAe[]): Promise<{ added: number; updated: number }> {
+  const res = await fetch(`${apiBase()}/api/dicom/remote-aes/import`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ nodes }),
+  });
+  if (res.status === 400) {
+    const body = await res.clone().json().catch(() => null);
+    if (body && body.error === "invalid-nodes" && Array.isArray(body.problems)) {
+      throw new RemoteAeImportInvalid(body.problems as RemoteAeImportProblem[]);
+    }
+  }
+  if (!res.ok) throw new HttpError(await extractErrorMessage(res), res.status);
+  return (await res.json()) as { added: number; updated: number };
 }
 
 /**
@@ -2126,6 +2171,13 @@ export interface StorageCommitmentView {
 export const fetchStorageCommitment = (transactionUid: string) =>
   httpGet<StorageCommitmentView>(`/api/dicom/storage-commitments/${encodeURIComponent(transactionUid)}`);
 
+/**
+ * 選択スタディ/シリーズを DICOMweb の宛先（STOW-RS）へ送る。トークンは保存せず、呼ぶたびに渡す
+ * （サーバーも保存・ログ出力しない）。結果の messages に、失敗した SOP の UID と理由コードが入る。
+ */
+export const sendDicomStow = (req: { selections: SendSelection[]; url: string; token: string }) =>
+  httpSend<SendResult>("/api/dicom/send/stow", "POST", req);
+
 /** 選択スタディ/シリーズをリモート AE へ C-STORE で送信する（standalone のローカル索引が前提）。 */
 export const sendDicom = (req: SendRequest) =>
   httpSend<SendResult>("/api/dicom/send", "POST", {
@@ -2181,6 +2233,16 @@ export interface QrRetrieveJob {
   success: boolean;
   phase: string;
   message: string;
+  /** 相手が最終の応答で返した件数と失敗 UID。件数を返さない相手・未完了のときは null（0 件とは読まない）。 */
+  subOperations?: QrSubOperations | null;
+}
+
+export interface QrSubOperations {
+  remaining: number | null;
+  completed: number | null;
+  failed: number | null;
+  warning: number | null;
+  failedSopUids: string[];
 }
 
 export interface QrDest {
