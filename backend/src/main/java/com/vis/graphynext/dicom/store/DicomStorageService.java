@@ -429,6 +429,7 @@ public class DicomStorageService {
                         s.getSeriesInstanceUid(), s.getModality(), s.getSeriesNumber(),
                         s.getSeriesDescription(), s.getSopClassUid(), s.getNumberOfInstances(),
                         totalFrames(s.getFramesSum(), s.getFramesKnown(), s.getNumberOfInstances())))
+                .sorted(com.vis.graphynext.dicom.SeriesDto.DEFAULT_ORDER)
                 .toList();
     }
 

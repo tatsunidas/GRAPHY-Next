@@ -126,7 +126,8 @@ public class StudyController {
     public List<SeriesDto> series(@PathVariable String studyUid) {
         WebDicomDataService web = webProvider.getIfAvailable();
         if (web != null) {
-            return web.searchSeries(studyUid, Map.of()).stream().map(StudyController::seriesOf).toList();
+            return web.searchSeries(studyUid, Map.of()).stream().map(StudyController::seriesOf)
+                    .sorted(SeriesDto.DEFAULT_ORDER).toList();
         }
         return storage.listSeries(studyUid);
     }

@@ -52,6 +52,14 @@ const STUDY_SORT: Record<string, Accessor<Study>> = {
   numberOfInstances: (s) => imageCount(s),
 };
 
+// シリーズ表の列ソート用アクセサ（番号・枚数は数値順）。枚数は実際に数えたフレーム数があればそれ。
+const SERIES_SORT: Record<string, Accessor<Series>> = {
+  number: (s) => s.seriesNumber,
+  modality: (s) => s.modality,
+  description: (s) => s.seriesDescription,
+  instanceCount: (s) => imageCount(s),
+};
+
 export function StudyList({
   filters,
   reloadKey,
@@ -470,6 +478,8 @@ function SeriesNavigator({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checkedUids, series]);
   const seColumns = seriesColumns(useListColumns());
+  const { sort: seSort, toggleSort: toggleSeSort } = useTableSort();
+  const sortedSeries = applySort(series ?? [], seSort, SERIES_SORT);
   const { cells: seCells } = useSeriesColumnCells(study.studyInstanceUid, seColumns);
 
   const headingName = seriesHeadingName(selectedSeries);
@@ -524,17 +534,17 @@ function SeriesNavigator({
                   onChange={(e) => setCheckedUids(e.target.checked ? new Set(series.map((se) => se.seriesInstanceUid)) : new Set())}
                 />
               </Th>
-              <Th>{t("field.number")}</Th>
-              <Th>{t("field.modality")}</Th>
-              <Th>{t("field.description")}</Th>
-              <Th>{t("field.instanceCount")}</Th>
+              <Th sortKey="number" sort={seSort} onSort={toggleSeSort} testId="series-sort-number">{t("field.number")}</Th>
+              <Th sortKey="modality" sort={seSort} onSort={toggleSeSort} testId="series-sort-modality">{t("field.modality")}</Th>
+              <Th sortKey="description" sort={seSort} onSort={toggleSeSort} testId="series-sort-description">{t("field.description")}</Th>
+              <Th sortKey="instanceCount" sort={seSort} onSort={toggleSeSort} testId="series-sort-instanceCount">{t("field.instanceCount")}</Th>
               {seColumns.map((c) => (
                 <Th key={c.id} title={t("listCol.noSort")}>{c.label || c.id}</Th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {series.map((se) => {
+            {sortedSeries.map((se) => {
               const selected = se.seriesInstanceUid === selectedSeries?.seriesInstanceUid;
               return (
                 <tr
