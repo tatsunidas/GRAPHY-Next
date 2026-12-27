@@ -40,6 +40,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class MeasurementReportServiceTest {
 
     private final MeasurementReportService service = new MeasurementReportService(null);
+
+    private Attributes build(Attributes tmpl, MeasurementReportRequest req, LocalDateTime now) {
+        return service.build(tmpl, req, now, SrTestRefs.singleFrameCt(req));
+    }
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 8, 2, 10, 30, 0);
 
     private static Attributes template() {
@@ -105,7 +109,7 @@ class MeasurementReportServiceTest {
 
     @Test
     void 患者と検査は元スタディから引き継ぐ() {
-        Attributes sr = service.build(template(), request(List.of(group("1", 76.0, null)), null), NOW);
+        Attributes sr = build(template(), request(List.of(group("1", 76.0, null)), null), NOW);
         assertEquals("PAT-1", sr.getString(Tag.PatientID));
         assertEquals("Phantom^PartialResponse", sr.getString(Tag.PatientName));
         assertEquals("1.2.3.4", sr.getString(Tag.StudyInstanceUID));
@@ -118,7 +122,7 @@ class MeasurementReportServiceTest {
 
     @Test
     void SR文書としての基本属性が入る() {
-        Attributes sr = service.build(template(), request(List.of(group("1", 76.0, null)), null), NOW);
+        Attributes sr = build(template(), request(List.of(group("1", 76.0, null)), null), NOW);
         assertEquals("SR", sr.getString(Tag.Modality));
         assertEquals(UID.ComprehensiveSRStorage, sr.getString(Tag.SOPClassUID));
         assertEquals("CONTAINER", sr.getString(Tag.ValueType));
@@ -133,7 +137,7 @@ class MeasurementReportServiceTest {
 
     @Test
     void 計測値がそのまま入る() {
-        Attributes sr = service.build(template(), request(List.of(group("1", 76.05, 24.5)), null), NOW);
+        Attributes sr = build(template(), request(List.of(group("1", 76.05, 24.5)), null), NOW);
         List<Attributes> longAxis = find(sr, "G-A185");
         List<Attributes> shortAxis = find(sr, "G-A186");
         assertEquals(1, longAxis.size());
@@ -150,7 +154,7 @@ class MeasurementReportServiceTest {
 
     @Test
     void 追跡IDと追跡UIDが入る() {
-        Attributes sr = service.build(template(), request(List.of(group("3", 30.0, null)), null), NOW);
+        Attributes sr = build(template(), request(List.of(group("3", 30.0, null)), null), NOW);
         List<Attributes> ids = find(sr, "112039");
         assertEquals(1, ids.size());
         assertEquals("3", ids.get(0).getString(Tag.TextValue));
@@ -166,13 +170,13 @@ class MeasurementReportServiceTest {
     void 追跡UIDを指定すればその値を使う() {
         MeasurementGroup g = new MeasurementGroup("1", "9.9.9.9", "Target lesion", "1.2.3.4.9", "1.2.3.4.9.1",
                 List.of(new Measurement("longAxis", 10.0, "mm")));
-        Attributes sr = service.build(template(), request(List.of(g), null), NOW);
+        Attributes sr = build(template(), request(List.of(g), null), NOW);
         assertEquals("9.9.9.9", find(sr, "112040").get(0).getString(Tag.UID));
     }
 
     @Test
     void 病変ごとに計測グループができる() {
-        Attributes sr = service.build(template(),
+        Attributes sr = build(template(),
                 request(List.of(group("1", 76.0, null), group("2", 30.0, null)), null), NOW);
         assertEquals(2, find(sr, "125007").size());
         assertEquals(2, find(sr, "112039").size());
@@ -180,7 +184,7 @@ class MeasurementReportServiceTest {
 
     @Test
     void 計測した画像への参照が入る() {
-        Attributes sr = service.build(template(), request(List.of(group("1", 76.0, null)), null), NOW);
+        Attributes sr = build(template(), request(List.of(group("1", 76.0, null)), null), NOW);
         // 計測グループ内の Source of Measurement。
         List<Attributes> src = find(sr, "121112");
         assertEquals(1, src.size());
@@ -201,7 +205,7 @@ class MeasurementReportServiceTest {
 
     @Test
     void 同じ画像を参照する病変が複数あっても画像ライブラリは重複しない() {
-        Attributes sr = service.build(template(),
+        Attributes sr = build(template(),
                 request(List.of(group("1", 76.0, null), group("2", 30.0, null)), null), NOW);
         Attributes lib = find(sr, "111028").get(0);
         Attributes libGroup = lib.getSequence(Tag.ContentSequence).get(0);
@@ -210,7 +214,7 @@ class MeasurementReportServiceTest {
 
     @Test
     void 所見テキストが入る() {
-        Attributes sr = service.build(template(), request(
+        Attributes sr = build(template(), request(
                 List.of(group("1", 76.0, null)),
                 List.of(new Finding("Best overall response", "PR"), new Finding("Baseline", "SLD 100.0 mm"))), NOW);
         List<Attributes> comments = find(sr, "121106");
@@ -221,7 +225,7 @@ class MeasurementReportServiceTest {
 
     @Test
     void 空の所見は落とす() {
-        Attributes sr = service.build(template(), request(
+        Attributes sr = build(template(), request(
                 List.of(group("1", 76.0, null)),
                 List.of(new Finding("x", "  "), new Finding("y", "ok"))), NOW);
         assertEquals(1, find(sr, "121106").stream()
@@ -230,7 +234,7 @@ class MeasurementReportServiceTest {
 
     @Test
     void 出所がプラグインなら接頭辞と機器情報が入る() {
-        Attributes sr = service.build(template(), request(List.of(group("1", 76.0, null)), null), NOW);
+        Attributes sr = build(template(), request(List.of(group("1", 76.0, null)), null), NOW);
         assertTrue(sr.getString(Tag.SeriesDescription).startsWith("[Plugin] "));
         Attributes eq = sr.getNestedDataset(Tag.ContributingEquipmentSequence);
         assertNotNull(eq);
@@ -242,7 +246,7 @@ class MeasurementReportServiceTest {
     void 出所が無ければ接頭辞を付けない() {
         MeasurementReportRequest req = new MeasurementReportRequest(
                 "1.2.3.4", "Manual", null, null, List.of(group("1", 10.0, null)), null, null);
-        Attributes sr = service.build(template(), req, NOW);
+        Attributes sr = build(template(), req, NOW);
         assertEquals("Manual", sr.getString(Tag.SeriesDescription));
         assertNull(sr.getNestedDataset(Tag.ContributingEquipmentSequence));
     }
@@ -251,7 +255,7 @@ class MeasurementReportServiceTest {
     void 観測者名は任意() {
         MeasurementReportRequest req = new MeasurementReportRequest(
                 "1.2.3.4", null, null, "  ", List.of(group("1", 10.0, null)), null, null);
-        Attributes sr = service.build(template(), req, NOW);
+        Attributes sr = build(template(), req, NOW);
         assertTrue(find(sr, "121008").isEmpty());
     }
 
@@ -319,7 +323,7 @@ class MeasurementReportServiceTest {
                         new Measurement("effectiveHalfLife", 60.0, null),
                         new Measurement("volume", 6.822, null),
                         new Measurement("mass", 7.11, null)));
-        Attributes sr = service.build(template(), request(List.of(g), null), NOW);
+        Attributes sr = build(template(), request(List.of(g), null), NOW);
 
         Attributes dose = find(sr, "ABSORBED_DOSE").get(0);
         assertEquals("NUM", dose.getString(Tag.ValueType));
@@ -344,7 +348,7 @@ class MeasurementReportServiceTest {
     void 確認できない概念は私用スキームで書く() {
         MeasurementGroup g = new MeasurementGroup("liver", null, null, "1.2.3.4.9", "1.2.3.4.9.1",
                 List.of(new Measurement("absorbedDose", 1.0, null)));
-        Attributes sr = service.build(template(), request(List.of(g), null), NOW);
+        Attributes sr = build(template(), request(List.of(g), null), NOW);
 
         // 🔴 標準コードを確認できていないものに「それらしい標準コード」を書かない。
         //    私用と分かる designator で書き、スキームの素性も併記する。
@@ -360,7 +364,7 @@ class MeasurementReportServiceTest {
 
     @Test
     void 標準コードだけならスキームの素性は書かない() {
-        Attributes sr = service.build(template(), request(List.of(group("1", 76.0, 24.0)), null), NOW);
+        Attributes sr = build(template(), request(List.of(group("1", 76.0, 24.0)), null), NOW);
         assertNull(sr.getNestedDataset(Tag.CodingSchemeIdentificationSequence));
     }
 
@@ -368,7 +372,7 @@ class MeasurementReportServiceTest {
     void 単位を明示したらそれを使う() {
         MeasurementGroup g = new MeasurementGroup("liver", null, null, "1.2.3.4.9", "1.2.3.4.9.1",
                 List.of(new Measurement("volume", 6.822, "cm3")));
-        Attributes sr = service.build(template(), request(List.of(g), null), NOW);
+        Attributes sr = build(template(), request(List.of(g), null), NOW);
         assertEquals("cm3", find(sr, "VOLUME").get(0).getNestedDataset(Tag.MeasuredValueSequence)
                 .getNestedDataset(Tag.MeasurementUnitsCodeSequence).getString(Tag.CodeValue));
     }
@@ -383,7 +387,7 @@ class MeasurementReportServiceTest {
                 List.of(new Measurement("area", 12.5, null),
                         new Measurement("meanValue", -95.25, "[hnsf'U]"),
                         new Measurement("stdDev", 18.0, "[hnsf'U]")));
-        Attributes sr = service.build(template(), request(List.of(g), null), NOW);
+        Attributes sr = build(template(), request(List.of(g), null), NOW);
 
         Attributes area = find(sr, "AREA").get(0).getNestedDataset(Tag.MeasuredValueSequence);
         assertEquals("12.50", area.getString(Tag.NumericValue));
@@ -469,7 +473,7 @@ class MeasurementReportServiceTest {
 
     @Test
     void 割合は私用コードと単位と量の名前が読み戻せる() {
-        Attributes sr = service.build(template(),
+        Attributes sr = build(template(),
                 requestOf(new Measurement("percent", 55.2, null, "Ejection fraction")), NOW);
         Attributes num = numOf(sr, "PERCENT");
         assertEquals("99GRAPHY", num.getNestedDataset(Tag.ConceptNameCodeSequence).getString(Tag.CodingSchemeDesignator));
@@ -487,7 +491,7 @@ class MeasurementReportServiceTest {
 
     @Test
     void 比とスコアと長さ系と角度は既定の単位で読み戻せる() {
-        Attributes sr = service.build(template(), requestOf(
+        Attributes sr = build(template(), requestOf(
                 new Measurement("ratio", 0.92, null, "Min diameter / sheath OD"),
                 new Measurement("score", 4.0, null, "PI-RADS"),
                 new Measurement("perimeter", 76.4, null, null),
@@ -508,7 +512,7 @@ class MeasurementReportServiceTest {
 
     @Test
     void 呼び出し側が単位を明示したらそれを優先する() {
-        Attributes sr = service.build(template(),
+        Attributes sr = build(template(),
                 requestOf(new Measurement("percent", 1.0, "{fraction}", "Fraction")), NOW);
         assertEquals("{fraction}", unitOf(numOf(sr, "PERCENT")));
     }

@@ -39,6 +39,8 @@ public record MeasurementReportRequest(
      * @param seriesInstanceUid 計測した画像のシリーズ
      * @param sopInstanceUid    計測した画像のインスタンス
      * @param measurements  この病変の計測値
+     * @param frameNumber   計測したフレーム（1 始まり）。省略可能。マルチフレームの画像でだけ
+     *                      {@code ReferencedFrameNumber}（0008,1160）として書く。単一フレームの画像では書かない
      */
     public record MeasurementGroup(
             String trackingId,
@@ -46,7 +48,14 @@ public record MeasurementReportRequest(
             String findingText,
             String seriesInstanceUid,
             String sopInstanceUid,
-            List<Measurement> measurements) {
+            List<Measurement> measurements,
+            Integer frameNumber) {
+
+        /** フレーム番号を持たない従来の形。 */
+        public MeasurementGroup(String trackingId, String trackingUid, String findingText,
+                                String seriesInstanceUid, String sopInstanceUid, List<Measurement> measurements) {
+            this(trackingId, trackingUid, findingText, seriesInstanceUid, sopInstanceUid, measurements, null);
+        }
     }
 
     /**
