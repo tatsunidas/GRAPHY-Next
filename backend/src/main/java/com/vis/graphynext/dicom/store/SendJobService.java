@@ -40,12 +40,13 @@ public class SendJobService implements ActiveWork {
      * @param error 失敗の符号（{@code connect-failed}・{@code nothing-sent}・{@code internal}）。無ければ null
      */
     public record Status(String jobId, State state, int total, int sent, int failed, boolean connectFailed,
-                         String error, List<String> messages) {
+                         String error, List<String> messages, String commitmentTransactionUid) {
     }
 
     private static final class Job implements DicomStoreScu.SendListener {
         final String id = UUID.randomUUID().toString();
         volatile State state = State.QUEUED;
+        volatile String commitmentTransactionUid;
         volatile int total = -1;
         volatile int sent;
         volatile int failed;
@@ -77,7 +78,7 @@ public class SendJobService implements ActiveWork {
         }
 
         Status toStatus() {
-            return new Status(id, state, total, sent, failed, connectFailed, error, messages);
+            return new Status(id, state, total, sent, failed, connectFailed, error, messages, commitmentTransactionUid);
         }
     }
 
@@ -139,6 +140,7 @@ public class SendJobService implements ActiveWork {
             job.state = State.RUNNING;
             DicomSendService.SendSummary r = send.send(selections, host, port, calledAet, callingAet, tls, options, job);
             job.sent = r.sent();
+            job.commitmentTransactionUid = r.commitmentTransactionUid();
             job.failed = r.failed();
             job.total = r.total();
             job.messages = r.messages().size() <= MAX_MESSAGES ? r.messages() : r.messages().subList(0, MAX_MESSAGES);

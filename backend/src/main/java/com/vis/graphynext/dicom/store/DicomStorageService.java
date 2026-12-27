@@ -293,6 +293,13 @@ public class DicomStorageService {
         return repo.findMatches(patientId, studyUid, seriesUid, sopUid);
     }
 
+    /** SOP インスタンスの SOP クラス UID（索引に無ければ null）。 */
+    @Transactional(readOnly = true)
+    public String sopClassOf(String sopInstanceUid) {
+        List<DicomInstance> m = repo.findMatches(null, null, null, sopInstanceUid);
+        return m.isEmpty() ? null : m.get(0).getSopClassUid();
+    }
+
     /** スタディ（seriesUid != null ならそのシリーズ）のローカル保存インスタンス数（QR の保存済み判定用）。 */
     @Transactional(readOnly = true)
     public long storedCount(String studyUid, String seriesUid) {

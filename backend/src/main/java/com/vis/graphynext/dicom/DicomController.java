@@ -280,7 +280,8 @@ public class DicomController {
         }
         return new DicomSendService.Options(policy, req.keyImagesOnly(),
                 req.includeKeyObject() == null || req.includeKeyObject(),
-                req.includeDraftKeyImages() == null || req.includeDraftKeyImages());
+                req.includeDraftKeyImages() == null || req.includeDraftKeyImages(),
+                Boolean.TRUE.equals(req.requestCommitment()));
     }
 
     /**
@@ -315,7 +316,7 @@ public class DicomController {
 
     public record SendRequest(List<SendSelection> selections, String host, int port, String calledAet,
                               String callingAet, boolean tls, String transferSyntax, boolean keyImagesOnly,
-                              Boolean includeKeyObject, Boolean includeDraftKeyImages) {
+                              Boolean includeKeyObject, Boolean includeDraftKeyImages, Boolean requestCommitment) {
     }
 
     public record ProbeRunRequest(String stepId, String host, int port, String calledAet, boolean tls,
