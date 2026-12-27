@@ -6,6 +6,7 @@
 // 失敗は必ずログに残す。各 api モジュールはこれを使う。
 import { apiBase } from "./apiBase";
 import { log } from "./log";
+import { SEARCH_WARNING_HEADER, parseSearchWarning, setSearchWarnings } from "./searchWarning";
 
 // バックエンド側（web モードの PACS 中継等）が応答なしのままハングすると、タイムアウトが無い fetch は
 // 無期限に pending になり、呼び出し元の busy/loading フラグが finally まで永久に到達できず、
@@ -35,6 +36,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // 構造化エラーの本文（例: QR の { kind, status }）を、画面が分類で出し分けられるよう持たせる。
     const detail = await clone.json().then((b: unknown) => (b && typeof b === "object" ? (b as Record<string, unknown>) : null)).catch(() => null);
     throw new HttpError(message, res.status, detail);
+  }
+  // スタディ検索だけ、相手が条件を緩めた・断った知らせ（応答ヘッダ）を画面へ渡す。知らせが無ければ消す。
+  if (url.includes("/api/studies?") || url.endsWith("/api/studies")) {
+    setSearchWarnings(parseSearchWarning(res.headers.get(SEARCH_WARNING_HEADER)));
   }
   // 204 No Content、および Spring の void ハンドラ（200 だが本文が空）の両方に対応する。
   if (res.status === 204) return undefined as T;

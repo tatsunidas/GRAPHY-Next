@@ -89,6 +89,12 @@ export interface StudyFilters {
   patientNameMatch?: "contains" | "prefix" | "exact";
   /** 利用者が非表示にしたスタディを外す（standalone のみ）。UID の直接指定では効かない。 */
   excludeHidden?: boolean;
+  /** 患者の性別（M・F・O）。 */
+  patientSex?: "M" | "F" | "O";
+  /** 患者の生年月日（YYYYMMDD の 1 日、または from-to・from-・-to の範囲）。 */
+  patientBirthDate?: string;
+  /** 患者名をあいまい一致で探す（Web モードで相手が対応していれば。人名の条件だけに効く。既定はオフ）。 */
+  fuzzyName?: boolean;
 }
 
 export const fetchStatus = () => httpGet<AppStatus>("/api/status");

@@ -93,6 +93,18 @@ describe("filtersToMatchKeys", () => {
     expect(rows.map((r) => r.studyInstanceUid)).toEqual(["1", "3", "2", "5"]);
   });
 
+  it("性別・生年月日は matchKeys に入り、相手が無視して返した行は本体側で外す", async () => {
+    const f = { patientSex: "F", patientBirthDate: "19800101-19991231" } as const;
+    expect(filtersToMatchKeys(f)).toMatchObject({ PatientSex: "F", PatientBirthDate: "19800101-19991231" });
+    const rows = await qrFindStudiesMerged(f, undefined, async () => [
+      { studyInstanceUid: "1", patientSex: "F", patientBirthDate: "19800615" },
+      { studyInstanceUid: "2", patientSex: "M", patientBirthDate: "19800615" },
+      { studyInstanceUid: "3", patientSex: "F", patientBirthDate: "20010101" },
+      { studyInstanceUid: "4", patientSex: null, patientBirthDate: null },
+    ]);
+    expect(rows.map((r) => r.studyInstanceUid)).toEqual(["1", "4"]);
+  });
+
   it("1 値・未選択は 1 回だけ問う", async () => {
     let n = 0;
     await qrFindStudiesMerged({ modality: "CT" }, undefined, async () => (n++, []));
