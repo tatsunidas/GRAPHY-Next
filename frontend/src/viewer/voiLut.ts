@@ -34,9 +34,19 @@ export function voiLutFromDataSet(ds: any): LookupTable | null {
   const signed =
     desc.vr === "SS" ? true
     : desc.vr === "US" ? false
-    : ds.uint16("x00280103") === 1 || Number(ds.string("x00281052") ?? 0) < 0;
+    : signedVoiInput(ds);
   const parsed = parseLut([0, 1, 2].map((i) => item.uint16("x00283002", i)), data, signed);
   return parsed.ok ? parsed.lut : null;
+}
+
+/** 表の入力（Modality LUT・Rescale の後の画像の値）が負になりうるか。表の VR が無いときの先頭値の符号に使う。 */
+export function signedVoiInput(ds: any): boolean {
+  return ds?.uint16?.("x00280103") === 1 || Number(ds?.string?.("x00281052") ?? 0) < 0;
+}
+
+/** 読み込み済みの画像について {@link signedVoiInput}。読み込んでいなければ false。 */
+export function voiInputSigned(imageId: string): boolean {
+  return signedVoiInput((cache.getImage(imageId) as any)?.data);
 }
 
 const byDataSet = new WeakMap<object, LookupTable | null>();

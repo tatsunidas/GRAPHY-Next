@@ -440,7 +440,16 @@ export interface XaPresentationState {
   description: string;
   creator: string;
   referencedImages: { seriesInstanceUid: string; sopInstanceUid: string; frameNumbers: number[] }[];
-  voi: { windowCenter: number; windowWidth: number } | null;
+  /**
+   * 窓と VOI LUT の表の片方か両方。窓が無ければ windowCenter・windowWidth は null。
+   * `lut.data` は LUT Data（little endian）の base64。`lut.signed` は implicit VR では null。
+   */
+  voi: {
+    windowCenter: number | null;
+    windowWidth: number | null;
+    function: string | null;
+    lut: { descriptor: number[]; signed: boolean | null; data: string } | null;
+  } | null;
   invert: boolean;
   rotation: number;
   flipHorizontal: boolean;

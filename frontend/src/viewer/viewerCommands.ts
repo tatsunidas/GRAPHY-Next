@@ -11,6 +11,7 @@
  * referenceLines/sliceSync と同じモジュールレベル・レジストリ方式。
  */
 import type { ToneState } from "./tileTone";
+import type { PresentationDisplay } from "./xaPresentationApply";
 import type { ToneChoice, ToneRender } from "./toneCurve";
 import type { WindowOrigin } from "./windowSource";
 import type { LutRoi2dContext } from "./lutRoiHistogram";
@@ -792,6 +793,11 @@ export interface ViewerCommands {
    */
   setRangePick(onPick: ((result: RangePickResult) => void) | null): void;
   /** 階調関数の選択と、当たっている階調。取得不能なら null。 */
+  /**
+   * 表示状態ファイルの指定（窓・階調・反転・回転・左右反転）をこのタイルに当てる。反転と向きは書かれた値にする。
+   * 画像の読み込み中なら、読み込みの後に当てる。
+   */
+  applyPresentationState(display: PresentationDisplay): void;
   getToneState(): ToneState | null;
   /** 階調関数を選ぶ（保存しない）。 */
   setToneChoice(choice: ToneChoice): void;
@@ -1002,6 +1008,41 @@ export interface ViewerCommands {
 const registry = new Map<string, ViewerCommands>();
 
 /** tileId をキーにコマンドを登録。返り値で解除。 */
+/** 表示状態ファイルの当て先（1 枚表示のタイル本体と、分割表示の各コマ）。 */
+export type PresentationTarget = Pick<ViewerCommands, "applyPresentationState" | "getToneState">;
+
+/** 画面の部品（1 シリーズのビューア）ごとの当て先。コマは commandKey を持たないので、命令の登録とは別に持つ。 */
+const presentationTargets = new Map<string, Set<PresentationTarget>>();
+
+export function registerPresentationTarget(group: string, target: PresentationTarget): () => void {
+  const set = presentationTargets.get(group) ?? new Set<PresentationTarget>();
+  set.add(target);
+  presentationTargets.set(group, set);
+  return () => {
+    set.delete(target);
+    if (set.size === 0 && presentationTargets.get(group) === set) presentationTargets.delete(group);
+  };
+}
+
+/** 表示中のタイル（分割表示なら全コマ）に表示状態を当てる。 */
+export function applyPresentationToTiles(group: string, display: PresentationDisplay): void {
+  for (const target of presentationTargets.get(group) ?? []) {
+    try {
+      target.applyPresentationState(display);
+    } catch {
+      /* ビューポート破棄途中などは無視 */
+    }
+  }
+}
+
+/** 表示中のタイルの階調が、色の表示で線形に固定されているか。 */
+export function presentationToneLocked(group: string): boolean {
+  for (const target of presentationTargets.get(group) ?? []) {
+    if (target.getToneState()?.locked) return true;
+  }
+  return false;
+}
+
 export function registerViewerCommands(key: string, cmds: ViewerCommands): () => void {
   registry.set(key, cmds);
   return () => {

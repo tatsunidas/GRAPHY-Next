@@ -2,7 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
-import { queryViewerCommand } from "./viewerCommands";
+import { queryViewerCommand, applyPresentationToTiles, presentationToneLocked } from "./viewerCommands";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { getRenderingEngine, type Types } from "@cornerstonejs/core";
 import { ToolGroupManager } from "@cornerstonejs/tools";
@@ -105,7 +105,8 @@ import { SLAB_PROJECTIONS, defaultSlabThickness, type SlabProjection } from "./s
 import { frameOfImageId, imageIdForInstance, sopFromImageId, sopUidFromImageId, xaSourceUrlOf, type ViewerMode } from "./imageId";
 import { getCachedKeyImages, isKey, keyIndices, loadKeyImages, neighborIndex, subscribeKeyImages } from "./keyImageStore";
 import { XaPresentationDialog } from "./XaPresentationDialog";
-import type { PresentationPlan } from "./xaPresentationApply";
+import type { PresentationDisplay, PresentationPlan } from "./xaPresentationApply";
+import { voiInputSigned } from "./voiLut";
 import {
   ensureXaCalibrationsLoaded,
   persistXaUserCalibration,
@@ -129,8 +130,6 @@ import { useI18n } from "../i18n/i18n";
 import { FourDNavigator } from "./FourDNavigator";
 import { missingCells, navigatorAvailability } from "./navigatorMatrix";
 import { LoadingSpinner } from "./LoadingSpinner";
-import { rangeFromWindow, voiFunctionOfViewport } from "./voiFunction";
-import { setWindowSource } from "./windowSource";
 import { IndexJump } from "./IndexJump";
 // 副作用インポート: このウィンドウが保持するマスクを、他ウィンドウからのウィンドウ間同期要求
 // （BroadcastChannel）に応答できるよう即座に待ち受け開始する（`fw/mask-driven-pipelines-gap-analysis.md` 課題#1）。
@@ -690,7 +689,8 @@ export function SeriesViewer({
    * 🚨 DSA のセッションは非同期に張られるので、**token が来てから**マスクとシフトを当てる。
    * 当てる前に「適用しました」と出すと、DSA だけ効いていない状態を成功と読ませてしまう。
    */
-  const [pendingDsaPlan, setPendingDsaPlan] = useState<PresentationPlan["dsa"] | null>(null);
+  // 表示状態の指定のうち、DSA の表示ができてから当てるもの。
+  const [pendingPresentation, setPendingPresentation] = useState<{ dsa: PresentationPlan["dsa"]; display: PresentationDisplay } | null>(null);
   // 空間校正の確定/解除は imageId を変えないため、Viewer2D にメタデータを読み直させる鍵。
   const [calibVersion, setCalibVersion] = useState(0);
   // 保存済みの空間校正を戻す（§7.4）。戻ったら表示（スケールバー・計測ラベル）を作り直す。
@@ -826,6 +826,7 @@ export function SeriesViewer({
   // シリーズ/ランが変わったら DSA は解除する（別ランのマスクを引きずらない）。
   useEffect(() => {
     setDsaOn(false);
+    setPendingPresentation(null);
   }, [seriesUid, otherIdx]);
 
   useEffect(() => {
@@ -856,6 +857,7 @@ export function SeriesViewer({
         if (!token) {
           emitToast(t("dsa.failed"));
           setDsaOn(false);
+          setPendingPresentation(null);
           return;
         }
         setDsaToken(token);
@@ -1085,19 +1087,7 @@ export function SeriesViewer({
    * {@link XaPresentationDialog} が一覧に出す（ここで握りつぶさない）。
    */
   const applyPresentation = (plan: PresentationPlan) => {
-    const vp = firstLinkedViewport();
-    if (vp) {
-      if (plan.voi) {
-        setWindowSource(vp.element, { origin: "user" });
-        vp.setProperties({
-          voiRange: rangeFromWindow(plan.voi.windowCenter, plan.voi.windowWidth, voiFunctionOfViewport(vp)),
-        });
-      }
-      // 反転は「書いてある値にする」（トグルではない。二度当てて戻る事故を防ぐ）。
-      vp.setProperties({ invert: plan.invert });
-      vp.render();
-      applyTransform(vp, { rotation: plan.rotation, flipHorizontal: plan.flipHorizontal });
-    }
+    const display: PresentationDisplay = { voi: plan.voi, invert: plan.invert, rotation: plan.rotation, flipHorizontal: plan.flipHorizontal };
     if (plan.mmPerPx != null) {
       // 出自は "gsps"。人が測った校正と混ぜない（表示にもそう出る）。保存まで含めて確定する。
       void persistXaUserCalibration(seriesUid, { mmPerPx: plan.mmPerPx, method: "gsps" }).then(() =>
@@ -1105,33 +1095,39 @@ export function SeriesViewer({
       );
       setCalibVersion((v) => v + 1);
     }
-    if (plan.dsa) {
-      if (dsaToken) {
-        setDsaMaskFrames(dsaToken, plan.dsa.maskFrameIndices);
-        setDsaShift(dsaToken, plan.dsa.dx, plan.dsa.dy);
-        rebuildDsaMask(dsaToken)
-          .then(() => refreshDsa(dsaToken, zc))
-          .catch(() => emitToast(t("dsa.failed")));
-      } else {
-        // まだ DSA を張っていない。token が来てから当てる（下の effect）。
-        setPendingDsaPlan(plan.dsa);
-        setDsaOn(true);
-      }
+    if (plan.dsa && isFrameStack && zStack.length >= 2) {
+      // DSA は 1 枚表示にだけ出る。窓は差分の値で書かれているので、DSA の表示ができてから当てる（下の effect）。
+      setGridCols(0);
+      setPendingPresentation({ dsa: plan.dsa, display });
+      setDsaOn(true);
+    } else {
+      applyPresentationToTiles(syncGroupId, display);
     }
   };
 
-  // 保留していた DSA 設定を、セッションが張れた時点で当てる。
+  // 保留していた指定を当てる。子（Viewer2D）の effect が先に走るので、差し替え中のタイルは指定を預かって読み込み後に当てる。
   useEffect(() => {
-    if (!pendingDsaPlan || !dsaToken) return;
-    setDsaMaskFrames(dsaToken, pendingDsaPlan.maskFrameIndices);
-    setDsaShift(dsaToken, pendingDsaPlan.dx, pendingDsaPlan.dy);
-    setPendingDsaPlan(null);
+    if (!pendingPresentation || gridOn) return;
+    const { dsa, display } = pendingPresentation;
+    if (!dsa) {
+      setPendingPresentation(null);
+      applyPresentationToTiles(syncGroupId, display);
+      return;
+    }
+    if (!dsaToken) return;
+    setPendingPresentation(null);
+    setDsaMaskFrames(dsaToken, dsa.maskFrameIndices);
+    setDsaShift(dsaToken, dsa.dx, dsa.dy);
     rebuildDsaMask(dsaToken)
-      .then(() => refreshDsa(dsaToken, zc))
+      .then(() => {
+        refreshDsa(dsaToken, zc);
+        // 合成し直した画像への差し替えと同じ回で当てる。
+        setPendingPresentation({ dsa: null, display });
+      })
       .catch(() => emitToast(t("dsa.failed")));
     // zc（表示フレーム）は残差の測り直しにだけ使う。依存に入れると当て直しが走る。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingDsaPlan, dsaToken]);
+  }, [pendingPresentation, dsaToken, gridOn]);
 
   // スタックの差し替え回数を数える（XA でフレーム送りのたびに増えるなら stackAxis の配線ミス）。
   const stackKeyForCount = displayImageIds[0] ?? "";
@@ -1857,6 +1853,7 @@ export function SeriesViewer({
                   compact
                   height={CELL_HEIGHT}
                   syncGroupId={syncGroupId}
+                  presentationGroup={syncGroupId}
                 />
               </div>
             ))}
@@ -1868,7 +1865,7 @@ export function SeriesViewer({
             {t("series.reformat.badge", { o: t(`series.reformat.${orientation}`), k: String(zc + 1), n: String(activeCount) })}
           </div>
         )}
-        <Viewer2D orientationScheme={orientationScheme} imageIds={displayImageIds} imageIndex={zc} overlays={overlays} fill={fillHeight} chrome={chrome} viewSyncEnabled={syncOn} crossPointTileId={crossPointEligible ? sliceSyncId : undefined} scaleBar={scaleBar} referenceLinesEnabled={referenceLinesEnabled} referenceLabel={referenceLabel} commandKey={commandKey} roiContext={roiContext} renderOverlay={renderFusionOverlay} thickSlab={effectiveThick} reformat={reformatOn} presentationKey={reformat.shownKey} refreshKey={calibVersion} pendingImages={!xaReady} frameStack={!spatialStack} keyImageMarked={keyMarked} />
+        <Viewer2D presentationGroup={syncGroupId} orientationScheme={orientationScheme} imageIds={displayImageIds} imageIndex={zc} overlays={overlays} fill={fillHeight} chrome={chrome} viewSyncEnabled={syncOn} crossPointTileId={crossPointEligible ? sliceSyncId : undefined} scaleBar={scaleBar} referenceLinesEnabled={referenceLinesEnabled} referenceLabel={referenceLabel} commandKey={commandKey} roiContext={roiContext} renderOverlay={renderFusionOverlay} thickSlab={effectiveThick} reformat={reformatOn} presentationKey={reformat.shownKey} refreshKey={calibVersion} pendingImages={!xaReady} frameStack={!spatialStack} keyImageMarked={keyMarked} />
       </>)}
 
       {layoutReady && chrome && (
@@ -1919,6 +1916,11 @@ export function SeriesViewer({
             <button onClick={() => linkApply(FIT_TRANSFORM)} style={btn} title={t("viewer.reset")}>
               <ToolIcon file={UI_ICON_FILES.reset} size={16} />
             </button>
+            {isFrameStack && !usCine && (
+              <button style={btn} data-testid="xa-pr-open" title={t("xa.pr.title")} onClick={() => setPrDialogOpen(true)}>
+                {t("xa.pr.open")}
+              </button>
+            )}
             <span style={hint}>{t("series.grid.linked")}</span>
           </div>
         )}
@@ -2483,6 +2485,8 @@ export function SeriesViewer({
           studyUid={studyUid}
           sopInstanceUid={sopUidFromImageId(zStack[zc] ?? "") ?? null}
           frameCount={nZ}
+          signedInput={voiInputSigned(zStack[zc] ?? "")}
+          toneLock={dsaOn ? "dsa" : presentationToneLocked(syncGroupId) ? "color" : null}
           onApply={(plan) => applyPresentation(plan)}
           onClose={() => setPrDialogOpen(false)}
         />

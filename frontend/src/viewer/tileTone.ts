@@ -3,7 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 /**
- * 2D のタイル 1 枚の階調を、選択と画像の指定どおりに保つ。
+ * 2D のタイル 1 枚の階調を、選択と画像（当てた表示状態があればその指定）どおりに保つ。
  *
  * <ul>
  *   <li>SIGMOID は描画部品の階調関数を使う。画像を替えると描画部品が画像の値へ戻すので、当て直す。</li>
@@ -16,7 +16,7 @@ import vtkColorTransferFunction from "@kitware/vtk.js/Rendering/Core/ColorTransf
 
 import type { LookupTable } from "./lutTable";
 import { convertRange, dicomTone, resolveTone, voiLutDomain, voiLutNodes, type Tone, type ToneChoice, type ToneFacts, type ToneRender } from "./toneCurve";
-import { voiFunctionOf, type VoiRange } from "./voiFunction";
+import { voiFunctionOf, type VoiFunction, type VoiRange } from "./voiFunction";
 
 export interface ToneViewport {
   getProperties(): unknown;
@@ -27,6 +27,14 @@ export interface ToneViewport {
 }
 
 export interface ToneImage extends ToneFacts {
+  readonly lut: LookupTable | null;
+}
+
+/** 画像の指定の代わりに当てる階調（表示状態ファイル）。 */
+export interface PresentedTone {
+  /** 窓の指定があるか。あれば fn の式で出し、表は手で選べるだけ。無ければ表で出す。 */
+  readonly hasWindow: boolean;
+  readonly fn: VoiFunction;
   readonly lut: LookupTable | null;
 }
 
@@ -45,6 +53,7 @@ export interface ToneState {
 export interface ToneSnapshot {
   readonly choice: ToneChoice;
   readonly tone: Tone;
+  readonly presented: PresentedTone | null;
 }
 
 interface Props {
@@ -78,8 +87,25 @@ export class TileTone {
   private lutRange: VoiRange | null = null;
   private beforeLut: VoiRange | null = null;
   private busy = false;
+  private presented: PresentedTone | null = null;
 
   constructor(private readonly deps: TileToneDeps) {}
+
+  /** 表示中の画像の階調の事実。表示状態の指定があれば、画像の指定の代わりにする。 */
+  private image(): ToneImage | null {
+    const img = this.deps.image();
+    const p = this.presented;
+    if (!img || !p) return img;
+    const lut = p.lut ?? img.lut;
+    return { ...img, fn: p.hasWindow ? p.fn : img.fn, hasWindow: p.hasWindow, lut, hasLut: !!lut };
+  }
+
+  /** 表示状態の階調の指定を当てる（null で画像の指定に戻す）。選択は「DICOM の指定」になる。窓は呼び出し側が当てる。 */
+  present(presented: PresentedTone | null): void {
+    this.presented = presented;
+    this.choice = "dicom";
+    this.apply();
+  }
 
   private props(vp: ToneViewport): Props {
     return (vp.getProperties() ?? {}) as Props;
@@ -90,7 +116,7 @@ export class TileTone {
   }
 
   state(): ToneState {
-    const img = this.deps.image();
+    const img = this.image();
     return {
       choice: this.choice,
       tone: this.applied,
@@ -104,7 +130,7 @@ export class TileTone {
   /** 画素に焼き込むときの階調。線形なら null。 */
   render(): ToneRender | null {
     if (this.applied === "sigmoid") return { kind: "sigmoid" };
-    const lut = this.applied === "voilut" ? this.deps.image()?.lut : null;
+    const lut = this.applied === "voilut" ? this.image()?.lut : null;
     return lut ? { kind: "voilut", lut } : null;
   }
 
@@ -150,7 +176,7 @@ export class TileTone {
   apply(): void {
     this.guarded(() => {
       const vp = this.deps.viewport();
-      const img = this.deps.image();
+      const img = this.image();
       if (!vp || !img) return;
       const props = this.props(vp);
       const range = props.voiRange;
@@ -219,12 +245,13 @@ export class TileTone {
   }
 
   snapshot(): ToneSnapshot {
-    return { choice: this.choice, tone: this.applied };
+    return { choice: this.choice, tone: this.applied, presented: this.presented };
   }
 
   /** 控えた状態に戻す。`range` は控えたときの範囲。 */
   restore(s: ToneSnapshot, range: VoiRange): void {
     this.choice = s.choice;
+    this.presented = s.presented;
     this.guarded(() => {
       const vp = this.deps.viewport();
       if (!vp) return;

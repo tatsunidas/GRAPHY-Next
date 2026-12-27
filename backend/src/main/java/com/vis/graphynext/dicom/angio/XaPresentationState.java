@@ -48,7 +48,25 @@ public record XaPresentationState(
     public record ReferencedImage(String seriesInstanceUid, String sopInstanceUid, List<Integer> frameNumbers) {
     }
 
-    public record Voi(double windowCenter, double windowWidth) {
+    /**
+     * 表示状態の VOI（Softcopy VOI LUT Sequence の先頭の項目）。窓と表の片方か両方を持つ。
+     *
+     * @param windowCenter 窓の中心。窓が無ければ null（幅も null）
+     * @param function     VOI LUT Function（"SIGMOID" など）。書かれていなければ null
+     * @param lut          VOI LUT Sequence の表。無い・読めないときは null
+     */
+    public record Voi(Double windowCenter, Double windowWidth, String function, Lut lut) {
+    }
+
+    /**
+     * VOI LUT の表。出力値への変換はフロントの {@code lutTable.ts} が行う（画像の表と同じ読み方にする）。
+     *
+     * @param descriptor LUT Descriptor の 3 値（項目数・先頭に写す値・ビット数）
+     * @param signed     先頭に写す値が符号つきか（VR が SS なら true、US なら false）。
+     *                   VR が書かれていない（implicit）ときは null＝画像の値域で決める
+     * @param data       LUT Data。little endian（JSON では base64）
+     */
+    public record Lut(int[] descriptor, Boolean signed, byte[] data) {
     }
 
     /**

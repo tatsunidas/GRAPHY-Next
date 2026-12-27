@@ -6,11 +6,19 @@ package com.vis.graphynext.dicom.angio;
 
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Tag;
+import org.dcm4che3.data.UID;
 import org.dcm4che3.data.VR;
+import org.dcm4che3.io.DicomOutputStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Path;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -123,21 +131,112 @@ class XaPresentationStateReaderTest {
         assertTrue(e.getMessage().contains("1.2.840.10008.5.1.4.1.1.12.1"), e.getMessage());
     }
 
-    @Test
-    void VOIがLUTで書かれていたら近似せず警告する() {
-        // 🚨 曲線を W/L に潰すと**別の絵**になる。「だいたい合わせる」をやらない。
-        var built = XaPresentationStateWriter.build(template(), request(), 512, 512);
-        Attributes ds = built.dataset();
-        Attributes voiItem = ds.getSequence(Tag.SoftcopyVOILUTSequence).get(0);
-        voiItem.remove(Tag.WindowCenter);
-        voiItem.remove(Tag.WindowWidth);
-        Attributes lut = new Attributes();
-        lut.setInt(Tag.LUTDescriptor, VR.US, 256, 0, 8);
-        voiItem.newSequence(Tag.VOILUTSequence, 1).add(lut);
+    /** 16 bit の語の列を、指定のバイト順の LUT Data にする。 */
+    private static byte[] words(boolean bigEndian, int... values) {
+        ByteBuffer b = ByteBuffer.allocate(values.length * 2)
+                .order(bigEndian ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN);
+        for (int v : values) {
+            b.putShort((short) v);
+        }
+        return b.array();
+    }
 
-        XaPresentationState st = XaPresentationStateReader.read(ds);
+    /** 窓を外し、VOI の項目を表（と必要なら関数）に差し替えた表示状態。 */
+    private static Attributes withLut(boolean bigEndian, VR descriptorVr, int entries, int first, byte[] data) {
+        Attributes ds = new Attributes(bigEndian);
+        ds.addAll(XaPresentationStateWriter.build(template(), request(), 512, 512).dataset());
+        Attributes voiItem = new Attributes(bigEndian);
+        Attributes lut = new Attributes(bigEndian);
+        lut.setInt(Tag.LUTDescriptor, descriptorVr, entries, first, 12);
+        if (data != null) {
+            lut.setBytes(Tag.LUTData, VR.OW, data);
+        }
+        ds.newSequence(Tag.SoftcopyVOILUTSequence, 1).add(voiItem);
+        voiItem.newSequence(Tag.VOILUTSequence, 1).add(lut);
+        return ds;
+    }
+
+    /** ファイルに書いて、アプリと同じ読み方で読み直す。 */
+    private static XaPresentationState viaFile(Attributes ds, String transferSyntax, Path dir) throws IOException {
+        Path file = dir.resolve("pr.dcm");
+        try (DicomOutputStream out = new DicomOutputStream(file.toFile())) {
+            out.writeDataset(ds.createFileMetaInformation(transferSyntax), ds);
+        }
+        return AngioStoreService.readPresentationState(file);
+    }
+
+    @Test
+    void VOIの表はファイルから読める(@TempDir Path dir) throws IOException {
+        // 256 項目（512 byte）は「大きな値」として読み飛ばされやすい。ファイル経由で確かめる。
+        int[] values = new int[256];
+        for (int i = 0; i < 256; i++) {
+            values[i] = i * 16 + 1;
+        }
+        XaPresentationState st = viaFile(
+                withLut(false, VR.US, 256, 0, words(false, values)), UID.ExplicitVRLittleEndian, dir);
+        assertNotNull(st.voi());
+        assertNull(st.voi().windowCenter());
+        assertNull(st.voi().windowWidth());
+        assertArrayEquals(new int[] {256, 0, 12}, st.voi().lut().descriptor());
+        assertEquals(Boolean.FALSE, st.voi().lut().signed());
+        assertArrayEquals(words(false, values), st.voi().lut().data());
+        assertFalse(st.warnings().contains("voiLutData"), st.warnings().toString());
+    }
+
+    @Test
+    void 表の先頭値の符号はVRで決まる(@TempDir Path dir) throws IOException {
+        XaPresentationState st = viaFile(
+                withLut(false, VR.SS, 2, -1024, words(false, 0, 4095)), UID.ExplicitVRLittleEndian, dir);
+        assertEquals(Boolean.TRUE, st.voi().lut().signed());
+        assertEquals(-1024, (short) st.voi().lut().descriptor()[1]);
+    }
+
+    @Test
+    void implicit_VRでは符号を決めつけない(@TempDir Path dir) throws IOException {
+        XaPresentationState st = viaFile(
+                withLut(false, VR.SS, 2, -1024, words(false, 0, 4095)), UID.ImplicitVRLittleEndian, dir);
+        assertNull(st.voi().lut().signed());
+        assertEquals(-1024, (short) st.voi().lut().descriptor()[1]);
+        assertArrayEquals(words(false, 0, 4095), st.voi().lut().data());
+    }
+
+    @Test
+    void big_endianの表はlittle_endianにそろえる(@TempDir Path dir) throws IOException {
+        XaPresentationState st = viaFile(
+                withLut(true, VR.US, 3, 5, words(true, 1, 258, 4095)), UID.ExplicitVRBigEndian, dir);
+        assertArrayEquals(new int[] {3, 5, 12}, st.voi().lut().descriptor());
+        assertArrayEquals(words(false, 1, 258, 4095), st.voi().lut().data());
+    }
+
+    @Test
+    void 項目数0は65536としてそのまま返す(@TempDir Path dir) throws IOException {
+        byte[] data = new byte[65536 * 2];
+        data[data.length - 2] = 7;
+        XaPresentationState st = viaFile(
+                withLut(false, VR.US, 0, 0, data), UID.ExplicitVRLittleEndian, dir);
+        assertEquals(0, st.voi().lut().descriptor()[0]);
+        assertEquals(65536 * 2, st.voi().lut().data().length);
+        assertEquals(7, st.voi().lut().data()[65536 * 2 - 2]);
+    }
+
+    @Test
+    void 中身の無い表は読めないと言う() {
+        XaPresentationState st = XaPresentationStateReader.read(withLut(false, VR.US, 256, 0, null));
         assertNull(st.voi());
         assertTrue(st.warnings().contains("voiLutData"), st.warnings().toString());
+    }
+
+    @Test
+    void SIGMOIDの指定を返す() {
+        var built = XaPresentationStateWriter.build(template(), request(), 512, 512);
+        Attributes ds = built.dataset();
+        assertNull(XaPresentationStateReader.read(ds).voi().function());
+        ds.getSequence(Tag.SoftcopyVOILUTSequence).get(0).setString(Tag.VOILUTFunction, VR.CS, "SIGMOID");
+
+        XaPresentationState.Voi voi = XaPresentationStateReader.read(ds).voi();
+        assertEquals("SIGMOID", voi.function());
+        assertEquals(1200, voi.windowCenter(), 1e-6);
+        assertNull(voi.lut());
     }
 
     @Test

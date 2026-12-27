@@ -70,11 +70,23 @@ public class AngioStoreService {
      * @throws IOException              インスタンスを読めなかったとき
      */
     public XaPresentationState readPresentationState(String sopUid) throws IOException {
-        Attributes ds = readTemplate(sopUid);
-        if (ds == null) {
+        Path p = storage.resolveInstanceFile(sopUid);
+        if (p == null) {
             throw new IOException("インスタンスが見つかりません: " + sopUid);
         }
-        return XaPresentationStateReader.read(ds);
+        return readPresentationState(p);
+    }
+
+    /**
+     * ファイルから表示状態を読む。表（LUT Data）まで全部読む（表示状態は画素を持たない）。
+     */
+    static XaPresentationState readPresentationState(Path file) throws IOException {
+        try (DicomInputStream in = new DicomInputStream(file.toFile())) {
+            Attributes fmi = in.readFileMetaInformation();
+            boolean implicitVr = UID.ImplicitVRLittleEndian.equals(
+                    fmi == null ? in.getTransferSyntax() : fmi.getString(Tag.TransferSyntaxUID));
+            return XaPresentationStateReader.read(in.readDataset(), implicitVr);
+        }
     }
 
     /** QCA 結果の SR を作って保存する。 */
