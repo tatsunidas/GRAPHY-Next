@@ -1199,6 +1199,13 @@ public class RadiomicsMapEngine {
         }
     }
 
+    /** 値の変換が表（Modality LUT Sequence）の画像は、表を当てずに計算すると値が画面と違うので断る。 */
+    static void requireNoModalityLut(Attributes ds, String sop) {
+        if (com.vis.graphynext.dicom.ModalityLutImage.matches(ds)) {
+            throw new IllegalArgumentException("値の変換が表（Modality LUT Sequence）で書かれた画像は、解析の対象外です。sop=" + sop);
+        }
+    }
+
     /** dcm4che データセットと（伸長済みの）画素 → モダリティ値(Rescale 適用)の FloatProcessor。 */
     static Loaded processorFrom(Attributes ds, String sop, byte[] px, boolean lossy) {
         int rows = ds.getInt(Tag.Rows, 0);
@@ -1209,6 +1216,7 @@ public class RadiomicsMapEngine {
         }
         requireGrayscale(ds, sop);
         requireNotMisdeclaredMap(ds, sop);
+        requireNoModalityLut(ds, sop);
         if (ParametricMapFrameExpander.hasFloatPixels(ds)) {
             // Parametric Map から切り出した float のフレーム（値は実際の量）。NaN は呼び出し側で断る
             float[] v = ParametricMapFrameExpander.frameValues(ds, 0);

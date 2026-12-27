@@ -141,6 +141,9 @@ public class ImageJBridgeService {
             // マルチフレーム/モザイク: 単一フレーム DICOM を一時ファイルに書き出して開く。
             byte[] dicom = storage.frameDicom(cell.sopInstanceUid(), cell.frame());
             if (dicom == null) return null;
+            try (DicomInputStream in = new DicomInputStream(new ByteArrayInputStream(dicom))) {
+                requireNoModalityLut(in.readDatasetUntilPixelData());
+            }
             Loaded floats = floatProcessor(dicom);
             if (floats != null) return floats;
             Path tmp = Files.createTempFile("graphy-ij-", ".dcm");
@@ -153,7 +156,24 @@ public class ImageJBridgeService {
         }
         Path path = storage.resolveInstanceFile(cell.sopInstanceUid());
         if (path == null) return null;
+        try (DicomInputStream in = new DicomInputStream(path.toFile())) {
+            requireNoModalityLut(in.readDatasetUntilPixelData());
+        }
         return openProcessor(path, 0);
+    }
+
+    /** 値の変換が表の画像を断るときの例外（画面が理由を出し分けるため、HTTP 422 にする）。 */
+    static final class ModalityLutRefused extends IllegalArgumentException {
+        ModalityLutRefused() {
+            super("値の変換が表（Modality LUT Sequence）で書かれた画像は、ImageJ へは渡せません。");
+        }
+    }
+
+    /** ImageJ の DICOM の読み込みは Modality LUT Sequence を当てない（格納値がそのまま出る）ので、渡さず断る。 */
+    static void requireNoModalityLut(Attributes ds) {
+        if (com.vis.graphynext.dicom.ModalityLutImage.matches(ds)) {
+            throw new ModalityLutRefused();
+        }
     }
 
     /**

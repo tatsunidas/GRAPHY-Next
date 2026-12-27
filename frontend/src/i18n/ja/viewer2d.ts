@@ -222,6 +222,7 @@ const dict: Record<string, string> = {
   "viewer2d.menu.stitch": "つなぎ合わせ…",
   "viewer2d.menu.imagej": "ImageJ…",
   "viewer2d.imagej.bridged": "ImageJ に HyperStack を送りました（Z{{z}} C{{c}} T{{tt}}）。",
+  "viewer2d.imagej.modalityLut": "値の変換が表（Modality LUT）の画像は、ImageJ へは送れません（値が画面と違うため）。",
   "viewer2d.imagej.bridgeFailed": "ImageJ ブリッジに失敗しました（表示環境が必要 / シリーズ未取得）。",
   "viewer2d.roi.length": "長さ",
   "viewer2d.roi.bidirectional": "長径・短径（RECIST）",

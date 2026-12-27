@@ -123,6 +123,9 @@ final class VolumeAssembler implements AnonymizeService.Sink {
         if (com.vis.graphynext.dicom.LegacyMapDeclaration.matches(ds)) {
             throw new UnsupportedLayout("npz-misdeclared-map"); // BitsStored=15 で切ると 32768 以上が化ける
         }
+        if (com.vis.graphynext.dicom.ModalityLutImage.matches(ds)) {
+            throw new UnsupportedLayout("npz-modality-lut"); // ここは表を当てないので、値が画面と違ってしまう
+        }
         if (Boolean.TRUE.equals(floatValues)) {
             throw new UnsupportedLayout("npz-mixed-geometry");
         }

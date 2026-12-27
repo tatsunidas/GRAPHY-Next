@@ -54,6 +54,9 @@ public class ImageJController {
         }
         try {
             return ResponseEntity.ok(bridge.bridge(req.studyUid(), req.seriesUid(), req.title()));
+        } catch (ImageJBridgeService.ModalityLutRefused e) {
+            log.warn("[imagej] bridge refused: {}", e.getMessage());
+            return ResponseEntity.status(422).build();
         } catch (IllegalStateException e) {
             // headless など表示不可
             log.warn("[imagej] bridge unavailable: {}", e.getMessage());

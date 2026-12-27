@@ -1058,7 +1058,7 @@ public class DicomStorageService {
                 pad = ds.getInt(Tag.SmallestImagePixelValue, 0);
             } else if (ds.contains(Tag.PixelPaddingValue)) {
                 pad = ds.getInt(Tag.PixelPaddingValue, 0);
-            } else {
+            } else if (!com.vis.graphynext.dicom.ModalityLutImage.matches(ds)) { // 表の出力の窓は格納値へ戻せない（0 で埋める）
                 Double wc = readNumeric(ds, Tag.WindowCenter);
                 Double ww = readNumeric(ds, Tag.WindowWidth);
                 if (wc != null && ww != null) {
@@ -1067,6 +1067,8 @@ public class DicomStorageService {
                 } else {
                     pad = 0;
                 }
+            } else {
+                pad = 0;
             }
 
             int nSamples = rows * cols * samples;
