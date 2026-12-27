@@ -152,4 +152,18 @@ describe("SendDialog の対象", () => {
     await flush();
     expect(host.querySelector('[data-testid="send-commitment-status"]')?.textContent).toContain("could not store 1 of 1");
   });
+
+  it("閉じた状態から開いても落ちない（フックの数が変わらない）", async () => {
+    const mount = (open: boolean) =>
+      act(async () => {
+        root.render(createElement(I18nProvider, null, createElement(SendDialog, { open, onClose: () => {}, studies: [STUDY] })));
+      });
+    await mount(false);
+    expect(host.querySelector('[data-testid="send-dialog"]')).toBeNull();
+    await mount(true);
+    await flush();
+    expect(host.querySelector('[data-testid="send-dialog"]')).not.toBeNull();
+    await mount(false);
+    expect(host.querySelector('[data-testid="send-dialog"]')).toBeNull();
+  });
 });

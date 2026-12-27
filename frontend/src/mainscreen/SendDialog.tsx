@@ -175,6 +175,29 @@ export function SendDialog({
     };
   }, [open]);
 
+  // 保管の確認の結果は、相手が後から返すことがある。確約・失敗が分かるまで（または 60 秒）台帳を読み直す。
+  useEffect(() => {
+    if (!commitmentTx) return;
+    let alive = true;
+    let tries = 0;
+    const poll = async () => {
+      try {
+        const v = await fetchStorageCommitment(commitmentTx);
+        if (!alive) return;
+        setCommitment(v);
+        if (v.status !== "REQUESTED" && v.status !== "NO_RESPONSE") return; // 結果が出た
+      } catch {
+        // 次の周期で再試行
+      }
+      if (alive && ++tries < 30) timer = window.setTimeout(poll, 2000);
+    };
+    let timer = window.setTimeout(poll, 0);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [commitmentTx]);
+
   if (!open) return null;
 
   const applyAe = (ae: RemoteAe) => {
@@ -317,29 +340,6 @@ export function SendDialog({
       setBusy(false);
     }
   };
-
-  // 保管の確認の結果は、相手が後から返すことがある。確約・失敗が分かるまで（または 60 秒）台帳を読み直す。
-  useEffect(() => {
-    if (!commitmentTx) return;
-    let alive = true;
-    let tries = 0;
-    const poll = async () => {
-      try {
-        const v = await fetchStorageCommitment(commitmentTx);
-        if (!alive) return;
-        setCommitment(v);
-        if (v.status !== "REQUESTED" && v.status !== "NO_RESPONSE") return; // 結果が出た
-      } catch {
-        // 次の周期で再試行
-      }
-      if (alive && ++tries < 30) timer = window.setTimeout(poll, 2000);
-    };
-    let timer = window.setTimeout(poll, 0);
-    return () => {
-      alive = false;
-      window.clearTimeout(timer);
-    };
-  }, [commitmentTx]);
 
   const selectedSeriesCount = checkedSeries.size;
   // 「キー画像のみ」は、チェックしたシリーズのあるスタディのどれかに、確定済みレポートのキー画像がある時だけ選べる。
