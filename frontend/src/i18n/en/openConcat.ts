@@ -1,0 +1,45 @@
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+// "openConcat." で始まるキー。ja と en の同じ名前のファイルをそろえる。
+const dict: Record<string, string> = {
+  "openConcat.title": "Open series concatenated",
+  "openConcat.menu": "Open concatenated… ({{count}})",
+  "openConcat.clear": "Clear selection",
+  "openConcat.pick": "Select for concatenated open",
+  "openConcat.needTwo": "Select two or more series",
+  "openConcat.open": "Open concatenated",
+  "openConcat.ok": "Can be concatenated ({{count}} images). Shown as one stack in position order, original images unchanged.",
+  "openConcat.joint": "Seam: {{before}} → {{after}}",
+  "openConcat.fail.layoutFailed": "Could not get the series layout",
+  "openConcat.missing.iop": "No image orientation (IOP); cannot concatenate",
+  "openConcat.missing.pixelSpacing": "No PixelSpacing; cannot concatenate",
+  "openConcat.missing.size": "Image size (Rows/Columns) unknown; cannot concatenate",
+  "openConcat.fail.tooFew": "Select two or more series",
+  "openConcat.fail.patient": "PatientID differs",
+  "openConcat.fail.frameOfReference": "FrameOfReferenceUID differs (or is missing), so positions cannot be compared",
+  "openConcat.fail.orientation": "Image orientation (IOP) differs beyond the tolerance",
+  "openConcat.fail.modality": "Modality differs",
+  "openConcat.fail.petReference": "PET/NM decay reference could not be verified, so not concatenated (PET/NM is not supported in this version)",
+  "openConcat.fail.multiCT": "Series with several phases/channels (C/T above 1) cannot be concatenated",
+  "openConcat.fail.noIpp": "Series without image position (IPP) cannot be concatenated",
+  "openConcat.fail.nested": "A series lies entirely inside another one; cannot concatenate",
+  "openConcat.axis.label": "Join along",
+  "openConcat.axis.z": "Space (one stack in position order)",
+  "openConcat.axis.t": "Time (several time points of the same place on the T axis)",
+  "openConcat.order.acquisition": "Order: by acquisition date/time (AcquisitionDate/Time). Use ↑↓ to reorder.",
+  "openConcat.order.series": "Order: by series date/time (SeriesDate/Time). Use ↑↓ to reorder.",
+  "openConcat.order.seriesNumber": "Order: by series number (acquisition times are not available for every series). Use ↑↓ to reorder.",
+  "openConcat.order.picked": "Order: as picked (no usable date/time or series number). Use ↑↓ to reorder.",
+  "openConcat.order.manual": "Order: set by hand",
+  "openConcat.okTime": "Can be joined along time ({{phases}} phases × {{count}} images). The original images are shown on the T axis.",
+  "openConcat.fail.gridMismatch": "Image size or pixel spacing differs between the series",
+  "openConcat.fail.zMismatch": "The number or positions of the slices differ between the series (only series of the same place can be joined along time)",
+  "openConcat.fail.multiTime": "A series with several time points cannot be joined along time (each series must have one)",
+  "openConcat.fail.cCount": "The number of channels (C: echoes, b-values, …) differs between the series",
+  "openConcat.fail.cKind": "The kind of channel (C) differs between the series",
+  "openConcat.fail.cValue": "The channel (C) values (echo number, echo time, b-value) differ between the series",
+  "openConcat.fail.cUnknown": "Not joined because the channel (C) values cannot be verified (a value is missing, or the channel is not an echo or b-value)",
+};
+export default dict;

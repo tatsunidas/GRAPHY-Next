@@ -1,0 +1,57 @@
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+// "sc." で始まるキー。ja と en の同じ名前のファイルをそろえる。
+const dict: Record<string, string> = {
+  "sc.dsaShiftLeft": "DSA: マスクを左へ 1px",
+  "sc.dsaShiftRight": "DSA: マスクを右へ 1px",
+  "sc.dsaShiftUp": "DSA: マスクを上へ 1px",
+  "sc.dsaShiftDown": "DSA: マスクを下へ 1px",
+  "sc.dsaShiftFine": "DSA: Shift を足すと 0.1px 刻み（素の矢印はスライス送りのままです）",
+
+  // keyboard shortcuts
+  "sc.title": "キーボードショートカット",
+  "sc.planned": "（将来）",
+  "sc.group.global": "グローバル",
+  "sc.group.tools": "ツール",
+  "sc.group.navigation": "画像ナビゲーション",
+  "sc.group.display": "表示調整・リセット",
+  "sc.group.system": "汎用・システム",
+  "sc.openSettings": "環境設定を開く",
+  "sc.openAssistant": "AI アシスタントを開く（standalone）",
+  "sc.openDb": "DB テーブル管理を開く（standalone）",
+  "sc.showHelp": "ショートカット一覧を表示",
+  "sc.closeDialog": "ダイアログを閉じる",
+  "sc.toolWl": "Window/Level（階調調整）",
+  "sc.toolPan": "Pan（移動）",
+  "sc.toolZoom": "Zoom（拡大縮小）",
+  "sc.toolLength": "Length（距離計測）",
+  "sc.toolAngle": "Angle（角度計測）",
+  "sc.toolRoiRect": "ROI 矩形（Rectangle）",
+  "sc.toolRoiEllipse": "ROI 楕円（Ellipse）",
+  "sc.toolRoiRange": "ROI 範囲選択",
+  "sc.toolCrosshairs": "Crosshairs（MPR 連動十字線）",
+  "sc.navNextSlice": "次のスライスへ",
+  "sc.navPrevSlice": "前のスライスへ",
+  "sc.navNextSeries": "次のシリーズへ",
+  "sc.navPrevSeries": "前のシリーズへ",
+  "sc.navCine": "シネ再生 / 停止",
+  "sc.navFirst": "最初のスライスへ",
+  "sc.navLast": "最後のスライスへ",
+  "sc.dispReset": "表示のリセット（ダイアログが開いていれば閉じる）",
+  "sc.dispInvert": "白黒反転（Invert）",
+  "sc.dispOverlay": "オーバーレイ表示 / 非表示",
+  "sc.dispFullscreen": "フルスクリーン表示",
+  "sc.sysUndo": "元に戻す（Undo）",
+  "sc.sysRedo": "やり直し（Redo・Win: Ctrl+Y / Mac: ⌘⇧Z）",
+  "sc.sysDelete": "選択中の計測 / ROI を削除",
+  "sc.keyImageToggle": "表示中の画像をキー画像に登録／解除",
+  "sc.keyImageNext": "次のキー画像へ移動",
+  "sc.keyImagePrev": "前のキー画像へ移動",
+  "sc.roiCopy": "選択中の ROI をコピー",
+  "sc.roiPaste": "ROI を表示中のスライスへ貼り付け",
+  "sc.roiMultiSelect": "ROI の選択を足す・外す（選択中の ROI は表示中のスライスでまとめて動かせる）",
+  "sc.roiDeselect": "ROI の選択を解除（選択中の ROI は内側をドラッグで移動。解除すると内側に新しく描ける）",
+};
+export default dict;

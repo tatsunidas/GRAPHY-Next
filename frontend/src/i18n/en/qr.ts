@@ -1,0 +1,53 @@
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+// "qr." で始まるキー。ja と en の同じ名前のファイルをそろえる。
+const dict: Record<string, string> = {
+  // Query/Retrieve (QR window)
+  "qr.title": "Query/Retrieve",
+  "qr.mode.standalone": "Store locally",
+  "qr.mode.web": "Store to dcm4chee",
+  "qr.query": "Query",
+  "qr.querying": "Querying…",
+  "qr.autoRefresh": "Auto-refresh ({{sec}}s)",
+  "qr.autoRefresh.help": "Every {{sec}}s, re-echo all destinations and re-query with the current criteria.",
+  "qr.hideStored": "Hide stored",
+  "qr.search.allDates": "All dates",
+  "qr.search.anyModality": "(any)",
+  "qr.noDestinations": "No nodes configured. Add them in Settings → DICOM Nodes.",
+  "qr.noneReachable": "No reachable destinations (C-ECHO failed).",
+  "qr.noTabs": "No reachable destinations.",
+  "qr.notQueried": "Press Query to search.",
+  "qr.noResults": "No matching studies.",
+  "qr.noSeries": "No series.",
+  "qr.destinationsChanged": "Destinations changed. Rebuilding tabs…",
+  "qr.confirmLarge": "\"{{name}}\" has {{count}} instances. Retrieve?",
+  "qr.retry": "Retry",
+  "qr.openInViewer": "Open in viewer",
+  "qr.col.stored": "Stored",
+  "qr.col.retrieve": "Retrieve",
+  "qr.col.studyDate": "Study Date",
+  "qr.col.patientId": "Patient ID",
+  "qr.col.patientName": "Patient Name",
+  "qr.col.birthDate": "Birth Date",
+  "qr.col.sex": "Sex",
+  "qr.col.age": "Age",
+  "qr.col.modality": "Modality",
+  "qr.col.studyDesc": "Study Description",
+  "qr.col.series": "Series",
+  "qr.col.seriesNo": "No.",
+  "qr.col.seriesDesc": "Series Description",
+  "qr.col.protocol": "Protocol",
+  "qr.col.instances": "Images",
+  "qr.stored.none": "Not stored",
+  "qr.stored.partial": "Partial",
+  "qr.stored.full": "Stored",
+  "qr.stored.unknown": "Unknown",
+  "qr.phase.retrieving": "Retrieving",
+  "qr.phase.moving": "Moving",
+  "qr.phase.storing": "Storing",
+  "qr.phase.done": "Done",
+  "qr.phase.error": "Error",
+};
+export default dict;
