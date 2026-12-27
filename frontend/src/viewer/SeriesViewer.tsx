@@ -129,6 +129,7 @@ import { FourDNavigator } from "./FourDNavigator";
 import { missingCells, navigatorAvailability } from "./navigatorMatrix";
 import { LoadingSpinner } from "./LoadingSpinner";
 import { rangeFromWindow, voiFunctionOfViewport } from "./voiFunction";
+import { setWindowSource } from "./windowSource";
 import { IndexJump } from "./IndexJump";
 // 副作用インポート: このウィンドウが保持するマスクを、他ウィンドウからのウィンドウ間同期要求
 // （BroadcastChannel）に応答できるよう即座に待ち受け開始する（`fw/mask-driven-pipelines-gap-analysis.md` 課題#1）。
@@ -1078,6 +1079,7 @@ export function SeriesViewer({
     const vp = firstLinkedViewport();
     if (vp) {
       if (plan.voi) {
+        setWindowSource(vp.element, { origin: "user" });
         vp.setProperties({
           voiRange: rangeFromWindow(plan.voi.windowCenter, plan.voi.windowWidth, voiFunctionOfViewport(vp)),
         });

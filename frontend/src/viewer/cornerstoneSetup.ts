@@ -19,6 +19,7 @@ import { mergeAnnotationDefaults } from "./annotationFont";
 import { resolveVolumeBudgetMb } from "./volumeMemoryGuard";
 import { registerSegMetadataProvider } from "./segMetadata";
 import { setSpacingBetweenSlicesReader } from "./sliceInfoMeta";
+import { setPixelPaddingReader, storedPaddingRange } from "./pixelPadding";
 import { registerThickSlabLoader } from "./thickSlab";
 import { registerReformatLoader } from "./reformat";
 import { registerPluginVolumeLoader } from "../plugins/pluginVolumeScheme";
@@ -84,6 +85,39 @@ setSpacingBetweenSlicesReader((imageId) => {
     return typeof v === "number" && Number.isFinite(v) && v !== 0 ? v : undefined;
   } catch {
     return undefined;
+  }
+});
+
+/** 画素が濃度ではないもの（Segmentation・Parametric Map）。余白の規則は当てない。 */
+const NOT_IMAGE_SOP_CLASSES = new Set([
+  "1.2.840.10008.5.1.4.1.1.66.4",
+  "1.2.840.10008.5.1.4.1.1.66.7",
+  "1.2.840.10008.5.1.4.1.1.30",
+]);
+
+// 余白の宣言（PixelPaddingValue・PixelPaddingRangeLimit）も、読み込みの層の metaData には無いので生で読む。
+// 値の型は US か SS（PixelRepresentation で決まる。Implicit VR ではタグから分からない）。
+setPixelPaddingReader((imageId) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const loader = dicomImageLoader as any;
+    if (imageId.startsWith("wadors:")) {
+      const meta = loader.wadors.metaDataManager.get(imageId);
+      const num = (tag: string): number | undefined => {
+        const v = meta?.[tag]?.Value?.[0];
+        return v === undefined ? undefined : Number(v);
+      };
+      if (NOT_IMAGE_SOP_CLASSES.has(String(meta?.["00080016"]?.Value?.[0]))) return null;
+      return storedPaddingRange(num("00280120"), num("00280121"));
+    }
+    const { url } = loader.wadouri.parseImageId(imageId);
+    const ds = loader.wadouri.dataSetCacheManager.get(url);
+    if (!ds?.elements?.x00280120 || NOT_IMAGE_SOP_CLASSES.has(ds.string("x00080016"))) return null;
+    const signed = ds.uint16("x00280103") === 1;
+    const num = (tag: string): number | undefined => (signed ? ds.int16(tag) : ds.uint16(tag));
+    return storedPaddingRange(num("x00280120"), num("x00280121"));
+  } catch {
+    return null;
   }
 });
 

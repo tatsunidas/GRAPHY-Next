@@ -83,6 +83,13 @@ export function dataRange(min: number, max: number): VoiRange {
   return max > min ? { lower: min, upper: max } : rangeFromWindow(min, 1, "LINEAR_EXACT");
 }
 
+/**
+ * 窓の範囲が値域と交わるか。交わらない（端が接するだけを含む）と、全画素が同じ明るさになる。
+ */
+export function windowOverlaps(win: VoiRange, data: { readonly lo: number; readonly hi: number }): boolean {
+  return data.hi > win.lower && data.lo < win.upper;
+}
+
 /** ドラッグによる窓の変化（幅・中心の増分）を当てた範囲。 */
 export function dragRange(range: VoiRange, fn: VoiFunction, dWidth: number, dCenter: number): VoiRange {
   const w = windowFromRange(range, fn);

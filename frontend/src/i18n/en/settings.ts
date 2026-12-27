@@ -178,6 +178,8 @@ const dict: Record<string, string> = {
   "settings.field.roiShowName.help": "When ON, a named ROI shows its name as the first line of its label (a row in the corner list). ROIs without a name get nothing added. Default OFF.",
   "settings.field.roiStatsSelectedOnly": "Only for the selected ROI",
   "settings.field.roiStatsSelectedOnly.help": "When on, statistics appear only on the ROI you clicked. Useful for reading the image with many ROIs left in place.",
+  "settings.field.roiExcludePadding": "Exclude padding pixels from ROI statistics",
+  "settings.field.roiExcludePadding.help": "Removes pixels that the image declares as padding (PixelPaddingValue) from the mean, min, max and other statistics of ROIs and masks. Off by default: values are unchanged and the number of padding pixels is shown.",
   "settings.sec.roiMask": "ROI / Mask",
   "settings.field.maskFillOpacity": "Painted ROI fill opacity (%)",
   "settings.field.maskFillOpacity.help": "Default fill opacity for new painted ROIs, 0–100%.",

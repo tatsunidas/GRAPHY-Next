@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { suvForImageId } from "./suvStore";
 import { fusionBlendCss, type FusionBlend } from "./fusionBlend";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { imageLoader, metaData } from "@cornerstonejs/core";
@@ -25,7 +26,7 @@ import { registerFusionProbe, setFusionProbeData, unregisterFusionProbe } from "
 import { fetchSeriesLayout, type Instance, type SeriesLayoutDto } from "../api";
 import {
   toImageData,
-  autoWindowLevel,
+  fusionDefaultWindow,
   type FusionVolume,
   type FusionSlice,
   type BackgroundSliceMeta,
@@ -332,16 +333,11 @@ export function FusionImageViewer({
     const activeLut = lut;
 
     // W/L 解決: 上書き値があればそれを、無ければ DICOM 既定 or 自動を用い、既定値は親へ通知。
-    const resolveWL = (voiLut: AnyObj, values: Float32Array): { center: number; width: number } => {
+    const resolveWL = (sampleId: string, values: Float32Array): { center: number; width: number } => {
       if (typeof windowCenter === "number" && typeof windowWidth === "number" && windowWidth > 0) {
         return { center: windowCenter, width: windowWidth };
       }
-      let def: { center: number; width: number };
-      if (typeof voiLut.windowCenter === "number" && typeof voiLut.windowWidth === "number" && voiLut.windowWidth > 0) {
-        def = { center: voiLut.windowCenter, width: voiLut.windowWidth };
-      } else {
-        def = autoWindowLevel(values);
-      }
+      const def = fusionDefaultWindow(metaData.get("voiLutModule", sampleId) ?? {}, suvForImageId(sampleId), values);
       onAutoWLRef.current?.(def.center, def.width);
       return def;
     };
@@ -560,8 +556,7 @@ export function FusionImageViewer({
           recordFusionResample(performance.now() - t0, bgMeta.cols, bgMeta.rows, fgVolume.slices.length, !!xf);
         }
         const fgSampleId = fgZStack[loadedSlices[0].zIdx] ?? "";
-        const voiLut: AnyObj = metaData.get("voiLutModule", fgSampleId) ?? {};
-        const { center, width } = resolveWL(voiLut, fusionPixels);
+        const { center, width } = resolveWL(fgSampleId, fusionPixels);
         drawValues(fusionPixels, bgCols, bgRows, center, width, activeLut);
         // 背景の画素格子に載った前景値。位置合わせを掛けているなら**ワープ後・補間後**の値。
         setFusionProbeData(viewportId, { values: fusionPixels, cols: bgCols, rows: bgRows, ...probeMetaOf(fgSampleId), label: probeLabel, exactAt: resampled.exactAt });
@@ -583,8 +578,7 @@ export function FusionImageViewer({
         const { scale, offset } = getModalityCalibration(img, fgId);
         const values = new Float32Array(cols * rows);
         for (let i = 0; i < values.length; i++) values[i] = pix[i] * scale + offset;
-        const voiLut: AnyObj = metaData.get("voiLutModule", fgId) ?? {};
-        const { center, width } = resolveWL(voiLut, values);
+        const { center, width } = resolveWL(fgId, values);
         drawValues(values, cols, rows, center, width, activeLut);
         // 非空間フォールバックは前景自身の格子。読み出し側（sampleFusionValue）が base 格子との
         // 比例で対応づける（引き伸ばして重ねているのと同じ対応）。

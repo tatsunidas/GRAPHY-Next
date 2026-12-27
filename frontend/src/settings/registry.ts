@@ -515,6 +515,13 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             default: false,
             helpKey: "settings.field.roiStatsSelectedOnly.help",
           },
+          {
+            key: "roi.excludePadding",
+            labelKey: "settings.field.roiExcludePadding",
+            type: "toggle",
+            default: false,
+            helpKey: "settings.field.roiExcludePadding.help",
+          },
         ],
       },
       {

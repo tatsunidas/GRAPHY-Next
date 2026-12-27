@@ -3,10 +3,13 @@
  * `roi3d.maskVolumeStats` が各スライスの labels と校正済み値を渡す。式は従来どおり（Σv, Σv², 母分散）。
  * 設計: fw/roi-manager-design.md §5.1
  */
+import { isPaddingValue, type ValueRange } from "./pixelPadding";
 export interface MaskSliceInput {
   labels: ArrayLike<number>;
   /** 校正済みの値（HU/SUV 等）。読めないスライスは null。 */
   values: ArrayLike<number> | null;
+  /** 余白の値の区間（`values` と同じ単位）。 */
+  padding?: ValueRange | null;
 }
 
 export interface MaskStatsCore {
@@ -18,6 +21,10 @@ export interface MaskStatsCore {
   sd?: number;
   min?: number;
   max?: number;
+  /** 前景のうち余白の画素の数。無ければ付けない。 */
+  paddingVoxels?: number;
+  /** 余白の画素を値の統計から除いたか（`paddingVoxels` があるときだけ）。 */
+  paddingExcluded?: boolean;
 }
 
 /**
@@ -28,8 +35,11 @@ export function isSegmentForeground(value: number, segmentIndex?: number): boole
   return segmentIndex != null ? value === segmentIndex : value > 0;
 }
 
-export function accumulateMaskStats(slices: MaskSliceInput[], segmentIndex?: number): MaskStatsCore {
-  let voxels = 0, nSlices = 0, valued = 0, missing = 0;
+/** 余白か。画素の値は単精度で区間を作っているので、倍精度で計算した値は丸めてから比べる。 */
+const inPadding = (v: number, range: ValueRange | null | undefined): boolean => isPaddingValue(Math.fround(v), range);
+
+export function accumulateMaskStats(slices: MaskSliceInput[], segmentIndex?: number, excludePadding = false): MaskStatsCore {
+  let voxels = 0, nSlices = 0, valued = 0, missing = 0, padded = 0;
   let sum = 0, sumSq = 0, vmin = Infinity, vmax = -Infinity;
   for (const s of slices) {
     const len = s.labels.length;
@@ -40,6 +50,12 @@ export function accumulateMaskStats(slices: MaskSliceInput[], segmentIndex?: num
       count++;
       if (vals && i < vals.length) {
         const v = vals[i];
+        // 余白は設定で除く。非有限値は 2D の ROI と同じく母集団に入れない。
+        if (inPadding(v, s.padding)) {
+          padded++;
+          if (excludePadding) continue;
+        }
+        if (!Number.isFinite(v)) continue;
         sum += v;
         sumSq += v * v;
         valued++;
@@ -54,6 +70,7 @@ export function accumulateMaskStats(slices: MaskSliceInput[], segmentIndex?: num
     voxels += count;
   }
   const out: MaskStatsCore = { voxels, slices: nSlices, valuedVoxels: valued, missingValueSlices: missing };
+  if (padded) Object.assign(out, { paddingVoxels: padded, paddingExcluded: excludePadding });
   // 値を読めないスライスがあれば値の統計は出さない（体積と平均が別の母集団になるのを防ぐ）。
   if (valued > 0 && missing === 0) {
     const mean = sum / valued;
@@ -95,6 +112,8 @@ export interface MaskValueSample {
   missingValueSlices: number;
   /** 前景ボクセルの値（スライス順）。非有限値も含む（除外は要約側で行う）。 */
   values: Float64Array;
+  paddingVoxels?: number;
+  paddingExcluded?: boolean;
 }
 
 /**
@@ -102,8 +121,8 @@ export interface MaskValueSample {
  * ROI 計測結果ダイアログが `summarizeValues` へ渡す母集団。
  * 数え方（voxels / slices）は {@link accumulateMaskStats} と同じ。
  */
-export function collectMaskValues(slices: MaskSliceInput[], segmentIndex?: number): MaskValueSample {
-  let voxels = 0, nSlices = 0, missing = 0;
+export function collectMaskValues(slices: MaskSliceInput[], segmentIndex?: number, excludePadding = false): MaskValueSample {
+  let voxels = 0, nSlices = 0, missing = 0, padded = 0;
   for (const s of slices) {
     let count = 0, unread = 0;
     for (let i = 0; i < s.labels.length; i++) {
@@ -121,8 +140,16 @@ export function collectMaskValues(slices: MaskSliceInput[], segmentIndex?: numbe
     const vals = s.values;
     for (let i = 0; i < s.labels.length; i++) {
       if (!isSegmentForeground(s.labels[i], segmentIndex)) continue;
-      values[k++] = vals && i < vals.length ? vals[i] : NaN;
+      let v = vals && i < vals.length ? vals[i] : NaN;
+      if (inPadding(v, s.padding)) {
+        padded++;
+        if (excludePadding) v = NaN;
+      }
+      values[k++] = v;
     }
   }
-  return { voxels, slices: nSlices, missingValueSlices: missing, values };
+  return {
+    voxels, slices: nSlices, missingValueSlices: missing, values,
+    ...(padded ? { paddingVoxels: padded, paddingExcluded: excludePadding } : {}),
+  };
 }

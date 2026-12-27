@@ -11,6 +11,7 @@ import type { Types } from "@cornerstonejs/core";
 import { WindowLevelTool } from "@cornerstonejs/tools";
 
 import { dragRange, voiFunctionOfViewport } from "./voiFunction";
+import { setWindowSource } from "./windowSource";
 
 /** 画素の値域から決まる倍率が無いときの、1 画素あたりの変化量（上流の既定と同じ）。 */
 const DEFAULT_MULTIPLIER = 4;
@@ -24,6 +25,12 @@ interface DragArgs {
 }
 
 export class GraphyWindowLevelTool extends WindowLevelTool {
+  // ドラッグした窓は利用者の窓（タッチのドラッグも上流がここへ渡す）。
+  mouseDragCallback(evt: Parameters<WindowLevelTool["mouseDragCallback"]>[0]): void {
+    setWindowSource(evt.detail.element, { origin: "user" });
+    super.mouseDragCallback(evt);
+  }
+
   getNewRange({ viewport, deltaPointsCanvas, volumeId, lower, upper }: DragArgs): { lower: number; upper: number } {
     const multiplier =
       (this as unknown as { _getMultiplierFromDynamicRange(v: unknown, id?: string): number })

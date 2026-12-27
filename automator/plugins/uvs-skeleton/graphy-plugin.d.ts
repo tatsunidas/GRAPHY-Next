@@ -119,6 +119,8 @@ export interface ViewerViewState {
   tileId: string;
   windowCenter: number;
   windowWidth: number;
+  /** この窓を誰が決めたか（DICOM・自動・手動・同期・プラグイン）。古い本体・動画では無い。 */
+  windowSource?: "header" | "computed" | "user" | "sync" | "plugin";
   /** 校正済み画素値の単位（CT は "HU"、無ければ ""）。 */
   unit: string;
   /** 適用中の LUT 名（LUT ダイアログの名前。例 "10_Percent"）。グレースケール（未適用）なら null。 */

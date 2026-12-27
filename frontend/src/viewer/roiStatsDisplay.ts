@@ -32,6 +32,8 @@ export interface RoiStatsDisplay {
   selectedOnly: boolean;
   /** 要約・詳細でも、先頭行に ROI 名を足すか（`nameOnly` では常に出る）。 */
   showName: boolean;
+  /** 余白の画素を値の統計から除くか（画素そのものの値は変えない）。 */
+  excludePadding: boolean;
 }
 
 /** 既定＝**今までと同じ見え方**（ROI 脇・要約・全 ROI）。既存利用者の画面をいきなり変えない。 */
@@ -40,6 +42,7 @@ export const DEFAULT_ROI_STATS_DISPLAY: RoiStatsDisplay = {
   detail: "compact",
   selectedOnly: false,
   showName: false,
+  excludePadding: false,
 };
 
 export const ROI_STATS_PLACEMENTS: RoiStatsPlacement[] = ["off", "beside", "corner"];
@@ -61,6 +64,7 @@ export function parseRoiStatsDisplay(settings: Record<string, string> | undefine
   const p = settings?.["roi.statsPlacement"];
   const d = settings?.["roi.statsDetail"];
   const s = settings?.["roi.statsSelectedOnly"];
+  const x = settings?.["roi.excludePadding"];
   const n = settings?.["roi.showName"];
   return {
     placement: ROI_STATS_PLACEMENTS.includes(p as RoiStatsPlacement)
@@ -70,6 +74,7 @@ export function parseRoiStatsDisplay(settings: Record<string, string> | undefine
       ? (d as RoiStatsDetail)
       : DEFAULT_ROI_STATS_DISPLAY.detail,
     selectedOnly: s === "true" || s === "1" ? true : DEFAULT_ROI_STATS_DISPLAY.selectedOnly,
+    excludePadding: x === "true" || x === "1" ? true : DEFAULT_ROI_STATS_DISPLAY.excludePadding,
     showName: n === "true" || n === "1" ? true : DEFAULT_ROI_STATS_DISPLAY.showName,
   };
 }
@@ -88,7 +93,8 @@ export function setRoiStatsDisplay(next: Partial<RoiStatsDisplay>): void {
     merged.placement === current.placement &&
     merged.detail === current.detail &&
     merged.selectedOnly === current.selectedOnly &&
-    merged.showName === current.showName
+    merged.showName === current.showName &&
+    merged.excludePadding === current.excludePadding
   ) {
     return;
   }

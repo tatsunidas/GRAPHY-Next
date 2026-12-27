@@ -35,6 +35,10 @@ import {
   Enums as csToolsEnums,
 } from "@cornerstonejs/tools";
 import { rangeFromWindow } from "./voiFunction";
+import { headerWindowUsable, rescaleCollapses, resolveHeaderFallback, seriesSpreadRange } from "./initialWindow";
+import { dataRangeWithoutPadding, storedPaddingOf } from "./pixelPadding";
+import { readModalityValues } from "./seriesValues";
+import { setWindowSource, type WindowOrigin, type WindowSourceState } from "./windowSource";
 import {
   correctGantryTilt,
   needsTiltCorrection,
@@ -508,12 +512,12 @@ export async function setupMprViewports(
   for (const s of specs) installWheelSliceGate(s.el);
 
   const viewportIds = specs.map((s) => s.id);
+  const initial = await resolveMprDefaultWindow(volumeId);
   await Promise.all(
     viewportIds.map(async (id) => {
       const vp = engine.getViewport(id) as Types.IVolumeViewport;
       await vp.setVolumes([{ volumeId }]);
-      const exact = exactMetadataVoiRange(volumeId);
-      if (exact) vp.setProperties({ voiRange: exact });
+      applyMprDefaultWindow(vp, initial);
     }),
   );
 
@@ -568,17 +572,62 @@ export function exactMetadataVoiRange(volumeId: string): { lower: number; upper:
   return rangeFromWindow(c, w, "LINEAR");
 }
 
+/** 3 面の初期の窓（`range` が null なら cornerstone の既定のまま）。「既定」へ戻すときも同じものを使う。 */
+export interface MprDefaultWindow {
+  readonly range: { lower: number; upper: number } | null;
+  readonly source: WindowSourceState;
+}
+
+const mprDefaultWindows = new Map<string, MprDefaultWindow>();
+
+/**
+ * MPR の初期の窓を決める（2D と同じ規則）。DICOM の窓が値とまったく交わらなければ値から求め直す。
+ * DICOM の窓が無く余白を宣言するシリーズは、余白を除いた分布から決める。initialWindow.ts
+ */
+export async function resolveMprDefaultWindow(volumeId: string): Promise<MprDefaultWindow> {
+  const exact = exactMetadataVoiRange(volumeId);
+  const ids = ((cache.getVolume(volumeId) as AnyObj | undefined)?.imageIds ?? []) as string[];
+  let result: MprDefaultWindow = { range: exact, source: { origin: exact ? "header" : "computed" } };
+  if (ids.length) {
+    const midId = ids[Math.floor(ids.length / 2)];
+    if (exact) {
+      const lut: AnyObj = metaData.get("modalityLutModule", midId) ?? {};
+      const pixel: AnyObj = metaData.get("imagePixelModule", midId) ?? {};
+      const dicom = { center: (exact.lower + exact.upper) / 2, width: exact.upper - exact.lower };
+      const collapsed = rescaleCollapses(Number(lut.rescaleSlope ?? 1), Number(pixel.bitsStored), dicom.width);
+      const mid = await readModalityValues(midId);
+      const midRange = mid ? dataRangeWithoutPadding(mid.values, mid.padding) : null;
+      if (!headerWindowUsable(exact, midRange, collapsed)) {
+        const r = await resolveHeaderFallback({ header: exact, collapsed, imageIds: ids, read: readModalityValues });
+        if (r) result = { range: r.range, source: { origin: "computed", reason: r.reason, dicom, data: r.data } };
+      }
+    } else if (storedPaddingOf(midId)) {
+      result = { range: await seriesSpreadRange(ids, readModalityValues), source: { origin: "computed" } };
+    }
+  }
+  mprDefaultWindows.set(volumeId, result);
+  return result;
+}
+
+function applyMprDefaultWindow(vp: Types.IVolumeViewport, dflt: MprDefaultWindow | undefined): void {
+  if (!dflt) return;
+  setWindowSource((vp as AnyObj).element, dflt.source);
+  if (dflt.range) vp.setProperties({ voiRange: dflt.range });
+}
+
 /** W/L プリセット（HU の center/width）を 3 面へ適用する。 */
 export function applyMprWl(
   engine: RenderingEngine,
   viewportIds: string[],
   center: number,
   width: number,
+  origin: WindowOrigin = "user",
 ): void {
   const { lower, upper } = rangeFromWindow(center, width, "LINEAR");
   for (const id of viewportIds) {
     try {
       const vp = engine.getViewport(id) as Types.IVolumeViewport;
+      setWindowSource((vp as AnyObj).element, { origin });
       vp.setProperties({ voiRange: { lower, upper } });
       vp.render();
     } catch {
@@ -743,8 +792,7 @@ export function resetMprWl(engine: RenderingEngine, viewportIds: string[]): void
     try {
       const vp = engine.getViewport(id) as Types.IVolumeViewport & { resetProperties?: () => void };
       vp.resetProperties?.();
-      const exact = exactMetadataVoiRange((vp as AnyObj).getVolumeId?.() ?? "");
-      if (exact) vp.setProperties({ voiRange: exact });
+      applyMprDefaultWindow(vp, mprDefaultWindows.get((vp as AnyObj).getVolumeId?.() ?? ""));
       vp.render();
     } catch {
       /* ignore */

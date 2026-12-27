@@ -207,7 +207,7 @@ export type PixelSource =
       width: number;
       height: number;
       unit: string;
-      /** 表示中の W/L。無ければ自動（2〜98 パーセンタイル）。 */
+      /** 表示中の W/L。無ければ自動（両端 1/256 を外した範囲）。 */
       window: { center: number; width: number } | null;
       invert: boolean;
       lut: { r: ArrayLike<number>; g: ArrayLike<number>; b: ArrayLike<number> } | null;

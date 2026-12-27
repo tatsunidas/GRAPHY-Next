@@ -441,6 +441,7 @@ export interface RawTileState {
   seriesLabel?: string;
   windowCenter?: number;
   windowWidth?: number;
+  windowSource?: string;
   unit?: string;
   colormap?: string | null;
   invert?: boolean;
@@ -460,6 +461,8 @@ export interface RawViewerState {
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const str = (v: unknown, max = 40): string | undefined => (typeof v === "string" ? v.slice(0, max) : undefined);
 const bool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
+
+const WINDOW_ORIGINS: readonly string[] = ["header", "computed", "user", "sync", "plugin"];
 
 /**
  * モデルへ渡す状態を**許可リストで**作る。患者キー・Study/Series UID・imageId・apiBase・患者名などは、
@@ -485,6 +488,7 @@ export function projectState(raw: RawViewerState, opts: { includeLabels: boolean
     set("orientationScheme", t.labelScheme === "biped" || t.labelScheme === "quadruped" ? t.labelScheme : undefined);
     set("windowCenter", num(t.windowCenter));
     set("windowWidth", num(t.windowWidth));
+    set("windowSource", typeof t.windowSource === "string" && WINDOW_ORIGINS.includes(t.windowSource) ? t.windowSource : undefined);
     set("unit", str(t.unit, 16));
     set("colormap", t.colormap === null ? null : str(t.colormap));
     set("invert", bool(t.invert));

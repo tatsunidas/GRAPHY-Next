@@ -11,6 +11,7 @@
  * <p>⚠️ <b>画素に焼き込まれた患者情報（バーンドイン注釈）は消えない</b>。DICOM のタグは
  * PNG には入らないが、画像そのものに文字が写り込んでいる装置がある。UI で必ず確認を出すこと。
  */
+import { autoWindowOrFlat } from "./autoWindow";
 import { readModalitySlice } from "./pixelCalibration";
 import { buildStoredZip, type ZipEntry } from "./zipStore";
 
@@ -40,14 +41,10 @@ export function applyWindow(
   return out;
 }
 
-/** VOI が指定されていないときに使う自動値（2〜98 パーセンタイル）。 */
+/** VOI が指定されていないときに使う自動値（本体の自動の窓と同じ規則。viewer/autoWindow.ts）。 */
 export function autoWindow(values: Float32Array): { windowCenter: number; windowWidth: number } {
-  const sorted = Float32Array.from(values).sort();
-  const at = (q: number) => sorted[Math.max(0, Math.min(sorted.length - 1, Math.floor(sorted.length * q)))];
-  const lo = at(0.02);
-  const hi = at(0.98);
-  const width = Math.max(hi - lo, 1e-6);
-  return { windowCenter: (hi + lo) / 2, windowWidth: width };
+  const w = autoWindowOrFlat(values) ?? { center: 0, width: 1 };
+  return { windowCenter: w.center, windowWidth: w.width };
 }
 
 /** 1 フレームを PNG（グレースケール焼き込み）にする。読めなければ null。 */
