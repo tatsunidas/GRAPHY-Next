@@ -275,7 +275,12 @@ public final class SrContentReader {
         if (c == null) {
             return null;
         }
-        return new Code(c.getString(Tag.CodeValue), c.getString(Tag.CodingSchemeDesignator), c.getString(Tag.CodeMeaning));
+        // 16 文字を超える式は CodeValue でなく LongCodeValue（0008,0119）に入っている。
+        String value = c.getString(Tag.CodeValue);
+        if (value == null) {
+            value = c.getString(Tag.LongCodeValue);
+        }
+        return new Code(value, c.getString(Tag.CodingSchemeDesignator), c.getString(Tag.CodeMeaning));
     }
 
     private static Num numOf(Attributes a) {

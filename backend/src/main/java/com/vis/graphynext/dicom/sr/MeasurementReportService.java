@@ -312,8 +312,7 @@ public class MeasurementReportService {
         Attributes measured = new Attributes(2);
         measured.setString(Tag.NumericValue, VR.DS, trimNumber(m.value()));
         measured.setDouble(Tag.FloatingPointValue, VR.FD, m.value()); // 丸めない値
-        measured.newSequence(Tag.MeasurementUnitsCodeSequence, 1)
-                .add(code(unitOf(m), "UCUM", unitOf(m)));
+        measured.newSequence(Tag.MeasurementUnitsCodeSequence, 1).add(unitCode(SrUnits.of(unitOf(m))));
         n.newSequence(Tag.MeasuredValueSequence, 1).add(measured);
         if (m.name() != null && !m.name().isBlank()) {
             // 量の名前。NUM の修飾（HAS CONCEPT MOD → TEXT。PS3.3 Table A.35.3-2 の any type → TEXT, CODE）。
@@ -449,6 +448,19 @@ public class MeasurementReportService {
         c.setString(Tag.CodeValue, VR.SH, value);
         c.setString(Tag.CodingSchemeDesignator, VR.SH, scheme);
         c.setString(Tag.CodeMeaning, VR.LO, meaning);
+        return c;
+    }
+
+    /** 単位（UCUM の式）。16 文字を超える式は CodeValue でなく LongCodeValue（0008,0119）に入れる。 */
+    private static Attributes unitCode(SrUnits.UnitCode u) {
+        Attributes c = new Attributes(3);
+        if (u.codeValue() != null) {
+            c.setString(Tag.CodeValue, VR.SH, u.codeValue());
+        } else {
+            c.setString(Tag.LongCodeValue, VR.UC, u.longCodeValue());
+        }
+        c.setString(Tag.CodingSchemeDesignator, VR.SH, "UCUM");
+        c.setString(Tag.CodeMeaning, VR.LO, u.meaning());
         return c;
     }
 
@@ -644,6 +656,7 @@ public class MeasurementReportService {
                     if (concept.defaultUnit() == null && (m.unit() == null || m.unit().isBlank())) {
                         throw new IllegalArgumentException("計測種別 " + m.type() + " は単位が必須です");
                     }
+                    SrUnits.of(unitOf(m)); // UCUM の式として書けない単位は、ここで断る
                     if (concept.nameRequired() && (m.name() == null || m.name().isBlank())) {
                         // 割合・比・スコアは「何の値か」が名前でしか決まらない。黙って名無しで保存しない。
                         throw new IllegalArgumentException("計測種別 " + m.type() + " は量の名前（name）が必須です");
