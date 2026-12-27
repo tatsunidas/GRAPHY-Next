@@ -13,6 +13,8 @@
  * （Stack/Volume）と、`Viewer2D` が保持する `IStackViewport` の双方を同じ関数で扱うため。
  */
 
+import { voiFunctionOfViewport, windowFromRange, type VoiFunction } from "./voiFunction";
+
 /** Cornerstone の voiRange（モダリティ値空間の下限/上限）。 */
 export interface VoiRange {
   lower: number;
@@ -41,13 +43,13 @@ interface CameraSource {
  * <p>Cornerstone は VOI 未確定の間 `voiRange` を持たない・幅 0 の縮退値を持つことがあるため、
  * **有限かつ upper > lower のときだけ**値を返す（呼び出し側は DICOM 既定ウィンドウへフォールバックする）。
  */
-export function voiToWindow(range: unknown): VoiWindow | null {
+export function voiToWindow(range: unknown, fn: VoiFunction = "LINEAR"): VoiWindow | null {
   const r = range as Partial<VoiRange> | undefined | null;
   if (!r || !Number.isFinite(r.lower) || !Number.isFinite(r.upper)) return null;
   const lower = r.lower as number;
   const upper = r.upper as number;
   if (!(upper > lower)) return null;
-  return { center: (upper + lower) / 2, width: upper - lower };
+  return windowFromRange({ lower, upper }, fn);
 }
 
 function properties(vp: PropertiesSource): Record<string, unknown> {
@@ -60,7 +62,7 @@ function properties(vp: PropertiesSource): Record<string, unknown> {
 
 /** 適用中の W/L。取得不能なら null。 */
 export function readVoiWindow(vp: PropertiesSource): VoiWindow | null {
-  return voiToWindow(properties(vp).voiRange);
+  return voiToWindow(properties(vp).voiRange, voiFunctionOfViewport(vp));
 }
 
 /**

@@ -128,6 +128,7 @@ import { useI18n } from "../i18n/i18n";
 import { FourDNavigator } from "./FourDNavigator";
 import { missingCells, navigatorAvailability } from "./navigatorMatrix";
 import { LoadingSpinner } from "./LoadingSpinner";
+import { rangeFromWindow, voiFunctionOfViewport } from "./voiFunction";
 import { IndexJump } from "./IndexJump";
 // 副作用インポート: このウィンドウが保持するマスクを、他ウィンドウからのウィンドウ間同期要求
 // （BroadcastChannel）に応答できるよう即座に待ち受け開始する（`fw/mask-driven-pipelines-gap-analysis.md` 課題#1）。
@@ -1077,9 +1078,8 @@ export function SeriesViewer({
     const vp = firstLinkedViewport();
     if (vp) {
       if (plan.voi) {
-        const half = plan.voi.windowWidth / 2;
         vp.setProperties({
-          voiRange: { lower: plan.voi.windowCenter - half, upper: plan.voi.windowCenter + half },
+          voiRange: rangeFromWindow(plan.voi.windowCenter, plan.voi.windowWidth, voiFunctionOfViewport(vp)),
         });
       }
       // 反転は「書いてある値にする」（トグルではない。二度当てて戻る事故を防ぐ）。

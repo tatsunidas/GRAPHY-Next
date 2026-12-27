@@ -74,6 +74,8 @@ import { fmtValue, scaleBarColors, scaleBarLabels, SCALE_BAR_WIDTH } from "./val
 import { readImageInfo, sampleAtCanvas, computeSliceSpacing, calibratedUnit, type ImageInfo, type PixelSample } from "./imageInfo";
 import { dicomDateToIso, readColormapName, readInvert, resolveSliceIndex } from "./viewportRead";
 import { readModalitySlice, readModalitySliceSync } from "./pixelCalibration";
+import { repairColorFunction, type RepairableViewport } from "./colorFunctionRepair";
+import { rangeFromWindow, voiFunctionOfViewport, windowFromRange, type VoiRange as WindowRange } from "./voiFunction";
 import { flatSliceGuardRange, refineFlatSliceWindow, type VoiRange } from "./flatSliceWindow";
 import { defaultCalibratedWindow } from "./calibratedWindow";
 import type { SuvType } from "./suv";
@@ -924,6 +926,13 @@ export function Viewer2D({
     setPanMode(next);
   };
 
+  /** 状態バーの W/L を、表示中の階調関数の式で出す。 */
+  const showVoi = (range: WindowRange) => {
+    const vp = viewportRef.current;
+    const w = windowFromRange(range, vp ? voiFunctionOfViewport(vp) : "LINEAR");
+    setVoi({ ww: w.width, wc: w.center });
+  };
+
   // --- Undo/Redo（zoom/pan/rotate/flip/VOI のスナップショット） ---
   const snapshot = (): ViewSnapshot | null => {
     const vp = viewportRef.current;
@@ -961,7 +970,7 @@ export function Viewer2D({
     if (s.voi) {
       vp.setProperties({ voiRange: s.voi });
       vp.render();
-      setVoi({ ww: s.voi.upper - s.voi.lower, wc: (s.voi.upper + s.voi.lower) / 2 });
+      showVoi(s.voi);
     }
     applyTransformState(readTransform(vp));
     window.setTimeout(() => {
@@ -1339,13 +1348,24 @@ export function Viewer2D({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const range = (vp.getProperties() as any)?.voiRange;
       if (range && Number.isFinite(range.lower) && Number.isFinite(range.upper)) {
-        setVoi({ ww: range.upper - range.lower, wc: (range.upper + range.lower) / 2 });
+        showVoi(range);
       }
       scheduleCapture();
     };
 
+    // 窓が潰れて色関数が壊れたら作り直す。画像の切り替えや W/L の変更で、どの画像でも起こりうる。
+    const onRepairVoi = () => {
+      const vp = viewportRef.current;
+      if (!vp || disposed) return;
+      try {
+        if (repairColorFunction(vp as unknown as RepairableViewport)) vp.render();
+      } catch { /* 破棄の途中は無視 */ }
+    };
+
     // setStack の後の共通処理（作り直し・差し替えの両方で使う）。
     const applyLoadedStack = (viewport: Types.IStackViewport, isDead: () => boolean) => {
+        // 窓を当てる前に直す（潰れたまま範囲を変えると、色関数の位置が壊れる）。
+        onRepairVoi();
         // 輝度/ボクセル/FOV のキャリブレーション情報（読み込み後にメタが揃う）。
         const curId = imageIdsRef.current[indexRef.current];
         const inf = readImageInfo(curId);
@@ -1358,10 +1378,7 @@ export function Viewer2D({
         // （voiRange は Modality LUT 適用後＝CT は HU 空間。WindowCenter/Width も同空間）。
         if (inf.windowCenter !== undefined && inf.windowWidth !== undefined && inf.windowWidth > 0) {
           viewport.setProperties({
-            voiRange: {
-              lower: inf.windowCenter - inf.windowWidth / 2,
-              upper: inf.windowCenter + inf.windowWidth / 2,
-            },
+            voiRange: rangeFromWindow(inf.windowCenter, inf.windowWidth, voiFunctionOfViewport(viewport)),
           });
         } else if (!suvForImageId(curId)) {
           // WL も SUV 校正も無く、開いたスライスの値が全部同じ（先頭が全画素 0 の PET など）だと、cornerstone の既定の窓が
@@ -1392,7 +1409,7 @@ export function Viewer2D({
                 try {
                   setRangeRecreating(r);
                   viewport.render();
-                  setVoi({ ww: r.upper - r.lower, wc: (r.upper + r.lower) / 2 });
+                  showVoi(r);
                 } catch {
                   /* ignore */
                 }
@@ -1519,6 +1536,7 @@ export function Viewer2D({
         viewportRef.current = viewport;
         // 1 枚目の描画の前から付ける（1 枚目が値なしだけだと、その値域で描画の状態が壊れる。viewer/scalarRange.ts）。
         element.addEventListener(EVENTS.STACK_NEW_IMAGE, onStackNewImage);
+        element.addEventListener(EVENTS.VOI_MODIFIED, onRepairVoi);
         await viewport.setStack(imageIdsRef.current, indexRef.current);
         if (disposed) return;
         applyLoadedStack(viewport, () => disposed);
@@ -1700,6 +1718,7 @@ export function Viewer2D({
       // 描画中のまま壊すと全体の描画中フラグが残り、以後どこにも描けなくなる
       cancelContourDrawing(ToolGroupManager.getToolGroup(syncGroupId ?? toolGroupId), viewportId, element);
       element.removeEventListener(EVENTS.VOI_MODIFIED, onVoiModified);
+      element.removeEventListener(EVENTS.VOI_MODIFIED, onRepairVoi);
       element.removeEventListener("mousemove", onMove);
       element.removeEventListener("mouseleave", onLeave);
       element.removeEventListener("mousedown", onEditGate, true);
@@ -2015,7 +2034,7 @@ export function Viewer2D({
     const v = vp();
     if (!v || !(width > 0)) return;
     try {
-      v.setProperties({ voiRange: { lower: center - width / 2, upper: center + width / 2 } });
+      v.setProperties({ voiRange: rangeFromWindow(center, width, voiFunctionOfViewport(v)) });
       v.render();
       setVoi({ ww: width, wc: center });
     } catch {
@@ -2037,7 +2056,7 @@ export function Viewer2D({
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const range = (v.getProperties() as any)?.voiRange;
     if (range && Number.isFinite(range.lower) && Number.isFinite(range.upper) && range.upper > range.lower) {
-      return { imageId, center: (range.upper + range.lower) / 2, width: range.upper - range.lower };
+      return { imageId, ...windowFromRange(range, voiFunctionOfViewport(v)) };
     }
     // まだ VOI 未確定なら DICOM 既定ウィンドウで代用。
     const inf = infoRef.current;
@@ -2762,7 +2781,7 @@ export function Viewer2D({
     try {
       v.setProperties({ voiRange: { lower: w.lower, upper: w.upper } });
       v.render();
-      setVoi({ ww: w.upper - w.lower, wc: (w.upper + w.lower) / 2 });
+      showVoi(w);
     } catch {
       /* ignore */
     }

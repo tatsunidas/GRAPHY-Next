@@ -5,6 +5,7 @@
 import { synchronizers, SynchronizerManager } from "@cornerstonejs/tools";
 import { getRenderingEngine, Enums, type Types } from "@cornerstonejs/core";
 import { applyTransform, readTransform } from "./transform";
+import { rangeFromWindow, voiFunctionOfViewport, windowFromRange } from "./voiFunction";
 
 /**
  * GridView リンク用の同期。camera（pan/zoom/rotate/flip）と VOI（W/L）を、
@@ -74,7 +75,8 @@ function readVoi(vp: Types.IStackViewport): { wc: number; ww: number } | null {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const r = (vp.getProperties() as any)?.voiRange;
   if (!r || !Number.isFinite(r.lower) || !Number.isFinite(r.upper)) return null;
-  return { wc: (r.lower + r.upper) / 2, ww: r.upper - r.lower };
+  const w = windowFromRange(r, voiFunctionOfViewport(vp));
+  return { wc: w.center, ww: w.width };
 }
 
 /** Sync 参加時に現在の W/L を基準値として記録する。 */
@@ -110,9 +112,8 @@ function relativeVoiSyncCallback(_s: unknown, source: Types.IViewportId, target:
     voiBaseline.set(target.viewportId, tBase);
   }
   const wc = tBase.wc + dWC;
-  const ww = Math.max(1, tBase.ww + dWW);
   try {
-    tVp.setProperties({ voiRange: { lower: wc - ww / 2, upper: wc + ww / 2 } });
+    tVp.setProperties({ voiRange: rangeFromWindow(wc, tBase.ww + dWW, voiFunctionOfViewport(tVp)) });
     tVp.render();
   } catch {
     /* 破棄途中などは無視 */

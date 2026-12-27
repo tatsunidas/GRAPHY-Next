@@ -34,6 +34,7 @@ import {
   ZoomTool,
   Enums as csToolsEnums,
 } from "@cornerstonejs/tools";
+import { rangeFromWindow } from "./voiFunction";
 import {
   correctGantryTilt,
   needsTiltCorrection,
@@ -549,23 +550,22 @@ export async function setupMprViewports(
 }
 
 /**
- * DICOM が VOI LUT Function に LINEAR_EXACT を指定した窓の範囲（中央のスライスの VOI＝cornerstone と同じ選び方）。
- * 指定が無ければ null（cornerstone の既定のまま）。
+ * DICOM の窓の範囲（中央のスライスの VOI＝cornerstone と同じ選び方）を、2D と同じ中心 ± 幅/2 で返す。
+ * 窓が無ければ null（cornerstone の既定のまま）。
  *
  * <p>cornerstone 3.33 の `getVOIFromMetadata` は VOILUTFunction を読んだ直後に上書きして捨て、常に LINEAR
  * （幅から 1 を引く整数の画像向けの式）で範囲にする。幅 0.002 の ADC（Parametric Map）では上下が逆転して
- * 3 面とも真っ白になった（fw/nifti-import.md §3.1・F3）。
+ * 3 面とも真っ白になった（fw/nifti-import.md §3.1・F3）。VolumeViewport は線形で描くので、関数は問わない。
  */
 export function exactMetadataVoiRange(volumeId: string): { lower: number; upper: number } | null {
   const vol = cache.getVolume(volumeId) as AnyObj | undefined;
   const ids: string[] | undefined = vol?.imageIds;
   if (!ids?.length) return null;
   const m: AnyObj | undefined = metaData.get("voiLutModule", ids[Math.floor(ids.length / 2)]);
-  if (m?.voiLUTFunction !== "LINEAR_EXACT") return null;
-  const w = Number(Array.isArray(m.windowWidth) ? m.windowWidth[0] : m.windowWidth);
-  const c = Number(Array.isArray(m.windowCenter) ? m.windowCenter[0] : m.windowCenter);
+  const w = Number(Array.isArray(m?.windowWidth) ? m.windowWidth[0] : m?.windowWidth);
+  const c = Number(Array.isArray(m?.windowCenter) ? m.windowCenter[0] : m?.windowCenter);
   if (!(w > 0) || !Number.isFinite(c)) return null;
-  return { lower: c - w / 2, upper: c + w / 2 };
+  return rangeFromWindow(c, w, "LINEAR");
 }
 
 /** W/L プリセット（HU の center/width）を 3 面へ適用する。 */
@@ -575,8 +575,7 @@ export function applyMprWl(
   center: number,
   width: number,
 ): void {
-  const lower = center - width / 2;
-  const upper = center + width / 2;
+  const { lower, upper } = rangeFromWindow(center, width, "LINEAR");
   for (const id of viewportIds) {
     try {
       const vp = engine.getViewport(id) as Types.IVolumeViewport;

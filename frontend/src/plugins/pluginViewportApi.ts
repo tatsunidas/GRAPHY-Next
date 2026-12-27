@@ -46,6 +46,7 @@ import {
 import { reapplyModeRendering, removeVolumeSafe } from "../viewer/volumeRender";
 import { geomFromIndexToWorld } from "./pluginMeshApi";
 import { transposeDirection } from "../viewer/labelVolume";
+import { openRange } from "../viewer/voiFunction";
 import { createValueStack, releaseValueStack, autoWindow } from "./pluginVolumeScheme";
 import { installWheelSliceGate } from "../viewer/wheelScroll";
 
@@ -755,6 +756,7 @@ export async function mountVolumeView(
   }
 
   const volumeId = nextId(`pluginVolume:${pluginId}`);
+  const voi = openRange({ lower: min, upper: max });
   const viewportId = nextId(`plugin-3d-${pluginId}`);
   const toolGroupId = nextId(`plugin-3d-tg-${pluginId}`);
 
@@ -771,7 +773,8 @@ export async function mountVolumeView(
       PixelSpacing: [geom.spacing[1], geom.spacing[0]],
       Columns: geom.dims[0],
       Rows: geom.dims[1],
-      voiLut: [{ windowCenter: (max + min) / 2, windowWidth: Math.max(1, max - min) }],
+      // 値の幅が 1 以下でも潰さない（LINEAR_EXACT の範囲は中心 ± 幅/2）。
+      voiLut: [{ windowCenter: (voi.upper + voi.lower) / 2, windowWidth: voi.upper - voi.lower, voiLUTFunction: "LINEAR_EXACT" }],
     },
     dimensions: geom.dims,
     spacing: geom.spacing,
