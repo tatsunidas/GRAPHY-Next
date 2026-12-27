@@ -149,7 +149,14 @@ class PathImportJobTest {
     @Test
     void cancel_folder_stopsBetweenFiles_keepsImported() throws Exception {
         Path dir = folderOf("x-folder", 20, "1.2.pj.x1");
-        ImportService.Progress p = new CancelAfterChecks(9); // 1 件につき 2 回問い合わせるので 4 件ほどで止まる
+        // フォルダの取り込みは並列なので、問い合わせの回数で中止すると、1 件も始まる前に中止になることがある。
+        // 「1 件入ったら中止」なら、処理の順やスレッドの起動の速さに関係なく途中で止まる（処理中の分は入る）。
+        ImportService.Progress p = new ImportService.Progress() {
+            @Override
+            public boolean isCancelled() {
+                return imported() >= 1;
+            }
+        };
 
         // 走査（総数を数える歩き）は中止されていない状態で済ませ、取り込みの途中で中止する
         ImportService.Plan plan = importService.scan(List.of(dir.toString()), new ImportService.Progress());
