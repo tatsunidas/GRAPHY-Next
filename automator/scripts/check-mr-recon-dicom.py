@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """保管庫から取り出したマップ（Parametric Map）を、合成データの真値と突き合わせる。
 
-使い方: check-mr-recon-dicom.py <dicom> <管のマスクの .cfl の名前（拡張子なし）> <r2s|b0>
+使い方: check-mr-recon-dicom.py <dicom> <管のマスクの .cfl の名前（拡張子なし）> <r2s|b0|t1>
         check-mr-recon-dicom.py <dicom> <BART 単体で再構成した画像の .cfl の名前（拡張子なし）> exact
           … 画像（絶対値）が、BART 単体の結果の絶対値と全画素で一致する（差 0）向きがあるかを見る。
 - Float Pixel Data を生のバイトで読む（値なし＝NaN が残っていることを見る）。
-- 管ごとの中央値を真値と比べる（R2* は 5% 以内、B0 は 2 Hz 以内）。生データには向きが無いので、
+- 管ごとの中央値を真値と比べる（R2*・T1 は 5% 以内、B0 は 2 Hz 以内）。生データには向きが無いので、
   反転・転置の 8 通りのうち全部の管が合う向きがあるかを見て、その向きを表示する。
 """
 import sys
@@ -15,6 +15,7 @@ import pydicom
 
 R2S = [30, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
 B0 = [0, -20, -15, -10, -5, 0, 5, 10, 15, 20, 8]
+T1 = [1000, 400, 600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 3000]
 
 
 def read_cfl(base):
@@ -84,8 +85,7 @@ def main():
     if len(sys.argv) >= 4 and sys.argv[3] == "exact":
         return exact(sys.argv[1], sys.argv[2])
     path, mask_base, kind = sys.argv[1:4]
-    truth, tol = (R2S, None) if kind == "r2s" else (B0, 2.0)
-    unit = "1/s" if kind == "r2s" else "Hz"
+    truth, tol, unit = {"r2s": (R2S, None, "1/s"), "b0": (B0, 2.0, "Hz"), "t1": (T1, None, "ms")}[kind]
     ds = pydicom.dcmread(path)
     fails = []
 
@@ -121,12 +121,21 @@ def main():
             m = erode(masks[..., k])
             x = v[m]
             x = x[~np.isnan(x)]
-            med.append(float(np.median(x)) if x.size > 50 else float("nan"))
+            # 管の内側（縁から 3 画素を除く）の 9 割以上に値があり、30 画素以上あるときだけ中央値を出す
+            # （128 画素の画像では、管の内側は約 50 画素）。
+            total = int(m.sum())
+            med.append(float(np.median(x)) if x.size >= 30 and x.size >= 0.9 * total else float("nan"))
         ok = all(abs(med[k] - truth[k]) <= (tol if tol is not None else 0.05 * truth[k]) for k in range(11))
         if ok:
             best = (name, med)
             break
     check(best is not None, f"管 11 本の中央値が真値と合う向きがある（{kind}）")
+    if best is None:
+        for name, f in ORIENTATIONS:
+            v = f(img)
+            if v.shape == masks.shape[:2]:
+                print(f"    {name}: " + " ".join(f"{np.nanmedian(v[erode(masks[..., k])]):.1f}" for k in range(11)))
+        print("    真値:   " + " ".join(str(t) for t in truth))
     if best:
         print(f"    向き: {best[0]}（マスクは画素 [x, y]、DICOM は [行, 列]）")
         print("    中央値: " + " ".join(f"{m:.2f}" for m in best[1]))
