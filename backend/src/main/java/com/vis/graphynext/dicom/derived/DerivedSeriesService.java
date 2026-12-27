@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.derived;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.Utf8Output;
 import com.vis.graphynext.dicom.ParametricMapFrameExpander;
 import com.vis.graphynext.dicom.store.DicomInstance;
@@ -311,6 +312,7 @@ public class DerivedSeriesService {
         // 体重 / 減衰補正の基準時刻が欠けると、Modality=PT のまま SUV だけが計算できない
         // シリーズができてしまう。
         ModalityAttributeInheritance.inherit(tmpl, a, modality);
+        EquipmentIdentity.apply(a); // 元の装置の名乗りは引き継がず、派生物を作ったこのアプリを名乗る
         // ★ プラグインの出力（線量・マスク・解析マップ）は元画像とは別の量。元の窓を残すと、
         //   値域が合わず真っ黒（または真っ白）に見える（実機: 0〜14.7 Gy の線量マップに SPECT の窓 3887/7774）。
         //   窓は外して、ビューアが値域から決める（Parametric Map の経路と同じ）。
@@ -496,10 +498,7 @@ public class DerivedSeriesService {
         a.setString(Tag.ContentLabel, VR.CS, "FUSION_CALC");
         a.setString(Tag.ContentDescription, VR.LO, "Pixel-value calculation of two registered series");
         a.setString(Tag.ContentCreatorName, VR.PN, "GRAPHY-Next");
-        a.setString(Tag.Manufacturer, VR.LO, "Visionary Imaging Services, Inc.");
-        a.setString(Tag.ManufacturerModelName, VR.LO, "GRAPHY-Next");
-        a.setString(Tag.SoftwareVersions, VR.LO, "GRAPHY-Next");
-        a.setString(Tag.DeviceSerialNumber, VR.LO, "GRAPHY-NEXT");
+        EquipmentIdentity.apply(a, true);
         a.setString(Tag.PresentationLUTShape, VR.CS, "IDENTITY");
         // Parametric Map Image・Multi-frame Functional Groups・Acquisition Context の Type 1・2（値の決め方は TextureSeriesService と同じ）
         a.setString(Tag.ContentQualification, VR.CS, "RESEARCH");

@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.report;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Code;
 import org.dcm4che3.data.Sequence;
@@ -58,6 +59,7 @@ class SrWriter {
         ds.setString(Tag.SOPClassUID, VR.UI, UID.ComprehensiveSRStorage);
         ds.setString(Tag.SOPInstanceUID, VR.UI, newSopUid);
         ds.setString(Tag.Modality, VR.CS, "SR");
+        EquipmentIdentity.apply(ds);
         ds.setString(Tag.SeriesInstanceUID, VR.UI, newSeriesUid);
         ds.setInt(Tag.SeriesNumber, VR.IS, 9001);
         ds.setInt(Tag.InstanceNumber, VR.IS, 1);

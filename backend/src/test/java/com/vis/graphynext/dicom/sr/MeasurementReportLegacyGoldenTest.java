@@ -108,7 +108,10 @@ class MeasurementReportLegacyGoldenTest {
     @Test
     void 既存の12種別のSRは種別を足しても変わらない() throws IOException {
         StringBuilder sb = new StringBuilder();
-        dump(buildSr(), 0, sb);
+        Attributes sr = buildSr();
+        // アプリの版は、同じ JVM で先に動いた Spring のテストが静的に書き換えうる。形の比較には使わない。
+        sr.setString(Tag.SoftwareVersions, VR.LO, "<version>");
+        dump(sr, 0, sb);
         String actual = sb.toString();
         if (Boolean.getBoolean("golden.write")) {
             Path out = Path.of("src/test/resources" + GOLDEN);

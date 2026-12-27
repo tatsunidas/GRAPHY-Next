@@ -99,7 +99,13 @@ public final class SrContentReader {
             String verificationFlag,
             String contentDate,
             String contentTime,
-            List<Verifier> verifiers) {
+            List<Verifier> verifiers,
+            /** 前版（Predecessor Documents Sequence）。改訂版でなければ空。 */
+            List<Predecessor> predecessors) {
+    }
+
+    /** 改訂の元になった SR への参照。 */
+    public record Predecessor(String studyInstanceUid, String seriesInstanceUid, String sopClassUid, String sopInstanceUid) {
     }
 
     /** 読み取りの結果。{@code truncated} が真なら、上限に当たって木が途中で切れている。 */
@@ -196,7 +202,33 @@ public final class SrContentReader {
                 ds.getString(Tag.VerificationFlag),
                 ds.getString(Tag.ContentDate),
                 ds.getString(Tag.ContentTime),
-                verifiers);
+                verifiers,
+                predecessorsOf(ds));
+    }
+
+    private static List<Predecessor> predecessorsOf(Attributes ds) {
+        List<Predecessor> out = new ArrayList<>();
+        Sequence ps = ds.getSequence(Tag.PredecessorDocumentsSequence);
+        if (ps == null) {
+            return out;
+        }
+        for (Attributes study : ps) {
+            Sequence ss = study.getSequence(Tag.ReferencedSeriesSequence);
+            if (ss == null) {
+                continue;
+            }
+            for (Attributes series : ss) {
+                Sequence sops = series.getSequence(Tag.ReferencedSOPSequence);
+                if (sops == null) {
+                    continue;
+                }
+                for (Attributes sop : sops) {
+                    out.add(new Predecessor(study.getString(Tag.StudyInstanceUID), series.getString(Tag.SeriesInstanceUID),
+                            sop.getString(Tag.ReferencedSOPClassUID), sop.getString(Tag.ReferencedSOPInstanceUID)));
+                }
+            }
+        }
+        return out;
     }
 
     private static Node readNode(Attributes a, String relationship, int depth, State st) {
