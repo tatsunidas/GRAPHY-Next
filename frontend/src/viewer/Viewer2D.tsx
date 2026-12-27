@@ -84,6 +84,7 @@ import { convertRange, type Tone, type ToneChoice } from "./toneCurve";
 import { viewportRotation, type PresentationDisplay } from "./xaPresentationApply";
 import { notifyTone, TileTone, type ToneSnapshot, type ToneState, type ToneViewport } from "./tileTone";
 import { headerVoiFunction, voiLutOf } from "./voiLut";
+import { thickSlabSourceImageId } from "./thickSlab";
 import { flatSliceGuardRange, refineFlatSliceWindow, type VoiRange } from "./flatSliceWindow";
 import { headerWindowUsable, rescaleCollapses, resolveHeaderFallback, seriesSpreadRange } from "./initialWindow";
 import { readModalityValues, readModalityValuesCalibrated } from "./seriesValues";
@@ -773,7 +774,8 @@ export function Viewer2D({
         const imageId = vp?.getCurrentImageId?.() ?? imageIdsRef.current[indexRef.current];
         if (!vp || !imageId) return null;
         const inf = readImageInfo(imageId);
-        const lut = voiLutOf(imageId);
+        // ThickSlab の合成画像はファイルの中身を持たないので、中心のスライスの表を使う。
+        const lut = voiLutOf(thickSlabSourceImageId(imageId));
         return {
           fn: headerVoiFunction(imageId),
           lut,

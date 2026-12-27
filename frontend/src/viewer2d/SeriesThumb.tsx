@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { utilities as csUtils } from "@cornerstonejs/core";
 import { fetchInstances, fetchSeriesLayout, type Series } from "../api";
 import { ensureCornerstoneInitialized } from "../viewer/cornerstoneSetup";
+import { drawToneImage } from "../viewer/toneThumbnail";
 import { imageIdForCell, type ViewerMode } from "../viewer/imageId";
 import { imageIdOfLayoutCell } from "../viewer/seriesLayout";
 import { classifySeriesDisplay, classifySeriesRenderability, isSrSopClass } from "../viewer/seriesRenderable";
@@ -103,7 +104,7 @@ export function SeriesThumb({
         const canvas = canvasRef.current;
         if (cancelled || !canvas) return;
         const imageId = target.imageId ?? imageIdForCell(mode, target.sopUid, target.frame, studyUid, series.seriesInstanceUid);
-        await csUtils.loadImageToCanvas({ canvas, imageId, imageAspect: true });
+        if (!(await drawToneImage(canvas, imageId))) await csUtils.loadImageToCanvas({ canvas, imageId, imageAspect: true });
         if (!cancelled) setPhase("drawn");
       } catch {
         if (!cancelled) setPhase("error");

@@ -40,6 +40,9 @@ import { buildDicomResliceVolume } from "./curvedMprVolume";
 import { SliceDuplicatesError, type VolumeDepthNote } from "../viewer/depthVolume";
 import { VolumeDepthChip } from "../viewer/VolumeDepthChip";
 import { minWindowWidth } from "../viewer/voiFunction";
+import { panelToneOf, toneAfterWindowChange, type SeriesTone } from "../viewer/seriesTone";
+import { toneGray } from "../viewer/toneCurve";
+import { ToneBadge } from "../viewer/ToneBadge";
 
 const FRAME_MODES: FrameMode[] = ["FIXED_Z", "ROTATION_MINIMIZING"];
 const PROJECTION_MODES: ProjectionMode[] = ["CENTERLINE_ONLY", "AVERAGE", "MIP", "MINIP"];
@@ -144,6 +147,9 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
   const [sliceZ, setSliceZ] = useState(0);
   const [depthNote, setDepthNote] = useState<VolumeDepthNote | null>(null);
   const [wl, setWl] = useState<WL>({ center: 40, width: 400 });
+  // 参照断面と展開像の階調。窓を変えると VOI LUT は線形になる。
+  const [tone, setTone] = useState<SeriesTone | null>(null);
+  const toneRef = useRef<SeriesTone | null>(null);
   const [params, setParams] = useState<CurveParamsUi>({
     frameMode: "FIXED_Z",
     projectionMode: "CENTERLINE_ONLY",
@@ -195,10 +201,11 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
     const range = Math.max(1e-6, width);
     const img = octx.createImageData(W, H);
     const base = z * W * H;
+    const tn = toneRef.current;
     for (let p = 0; p < W * H; p++) {
       let v = (vol.data[base + p] - lower) / range;
       v = v < 0 ? 0 : v > 1 ? 1 : v;
-      const g = Math.round(v * 255);
+      const g = Math.round(tn ? toneGray(tn, vol.data[base + p], center, width) : v * 255);
       const o = p * 4;
       img.data[o] = g;
       img.data[o + 1] = g;
@@ -314,10 +321,11 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
     const lower = center - width / 2;
     const range = Math.max(1e-6, width);
     const img = new ImageData(result.width, result.height);
+    const tn = toneRef.current;
     for (let i = 0; i < result.pixels.length; i++) {
       let v = (result.pixels[i] - lower) / range;
       v = v < 0 ? 0 : v > 1 ? 1 : v;
-      const g = Math.round(v * 255);
+      const g = Math.round(tn ? toneGray(tn, result.pixels[i], center, width) : v * 255);
       const o = i * 4;
       img.data[o] = g;
       img.data[o + 1] = g;
@@ -463,7 +471,10 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
       const midZ = Math.floor(vol.dimensions[2] / 2);
       setSliceZ(midZ);
       sliceZRef.current = midZ;
-      const wl0 = defaultWL(vol, series.modality);
+      const panelTone = await panelToneOf(imageIds);
+      toneRef.current = panelTone?.tone ?? null;
+      setTone(toneRef.current);
+      const wl0 = panelTone?.window ?? defaultWL(vol, series.modality);
       setWl(wl0);
       wlRef.current = wl0;
       // 第2軸の既定範囲 = 頭尾方向（積層）全長を中央対称に（旧実装 zExtent）。
@@ -530,7 +541,7 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
   // sliceZ / W/L 変更 → スライス再構築＋再描画。
   useEffect(() => {
     if (phase === "ready") redrawAll();
-  }, [phase, sliceZ, wl, redrawAll]);
+  }, [phase, sliceZ, wl, tone, redrawAll]);
 
   // 曲線変更 → 参照再描画（軽量）。
   useEffect(() => {
@@ -547,7 +558,7 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
   useEffect(() => {
     if (phase === "ready") recomputePreview();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wl]);
+  }, [wl, tone]);
 
   // リサイズ → 再描画（scale/offset 再計算）。
   useEffect(() => {
@@ -642,6 +653,10 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
         const dx = e.clientX - wld.x;
         const dy = e.clientY - wld.y;
         const center = wld.center - dy;
+        if (dx || dy) {
+          toneRef.current = toneAfterWindowChange(toneRef.current);
+          setTone(toneRef.current);
+        }
         setWl({ width: Math.max(minWindowWidth(center), wld.width + dx), center });
         return;
       }
@@ -792,6 +807,12 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
           <span style={hint}>{t("curvedMpr.hint")}</span>
           <span style={hint} data-testid="curvedmpr-point-count">{t("curvedMpr.pointCount", { n: String(nPoints) })}</span>
           <div style={{ flex: 1 }} />
+          {tone && (
+            <>
+              <span style={fieldLabel} data-testid="curvedmpr-wl">{`W ${Math.round(wl.width)} / L ${Math.round(wl.center)}`}</span>
+              <ToneBadge kind={tone.kind} testId="curvedmpr-voi-tone" />
+            </>
+          )}
           <label style={selWrap}>
             <span style={fieldLabel}>{t("curvedMpr.secondAxis")}</span>
             <select style={select} value={params.frameMode} onChange={(e) => setP("frameMode", e.target.value as FrameMode)}>

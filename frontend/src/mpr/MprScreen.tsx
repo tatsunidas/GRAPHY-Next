@@ -969,7 +969,8 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
             scheme={scheme}
             point={cross3d}
             voi={voi3d}
-            tone={voiTone}
+            // いま 3 面に当たっている階調ではなく、シリーズの指定を渡す。VOI LUT は窓が表の区間のときだけ当たる。
+            tone={engineRef.current?.getViewport(VIEWPORT_IDS.axial) ? mprDefaultTone(engineRef.current.getViewport(VIEWPORT_IDS.axial) as Parameters<typeof mprDefaultTone>[0]) : null}
             colors={mprPlaneColors(VIEWPORT_IDS)}
             onPick={moveTo}
           />

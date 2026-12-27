@@ -36,7 +36,9 @@ import { buildMprVolume, type BuildVolumeResult } from "./mpr";
 import { getOrCreateVoiSync } from "./sync";
 import { installWheelSliceGate } from "./wheelScroll";
 import type { ReslicePlane, ResliceVolume, Vec3 } from "./reslice";
-import { dataRange } from "./voiFunction";
+import { dataRange, rangeFromWindow } from "./voiFunction";
+import type { PanelTone } from "./seriesTone";
+import { setVolumeTone } from "./volumeTone";
 
 export { buildMprVolume };
 export type { BuildVolumeResult };
@@ -404,6 +406,8 @@ export async function displayReconStack(
     spacingBetweenSlices: number;
     modality: string;
   },
+  /** 元のシリーズの階調（SIGMOID・VOI LUT）。線形は null。 */
+  panelTone: PanelTone | null = null,
 ): Promise<void> {
   const { frames, cols, rows, numSlices } = recon;
   const sliceLen = cols * rows;
@@ -425,7 +429,7 @@ export async function displayReconStack(
   // 値が一様でも潰れない窓。LINEAR_EXACT なら cornerstone の既定の範囲がそのまま [lower, upper] になる。
   // 窓は本体の自動の窓と同じ規則。値が一様なら {@link dataRange} の開いた範囲にする。
   const auto = autoWindowFromScalars(data);
-  const voi = auto ? { lower: auto.center - auto.width / 2, upper: auto.center + auto.width / 2 } : dataRange(min, max);
+  let voi = auto ? { lower: auto.center - auto.width / 2, upper: auto.center + auto.width / 2 } : dataRange(min, max);
   const metadata: AnyObj = {
     BitsAllocated: 16,
     BitsStored: 16,
@@ -455,12 +459,19 @@ export async function displayReconStack(
     scalarData: data,
   });
   const vp = engine.getViewport(viewportId) as Types.IVolumeViewport;
+  // 色関数を作り直す前に外す（前の結果の階調が残っていると、描画部品の初期の範囲で VOI LUT が外れる）。
+  setVolumeTone(vp, null);
   await vp.setVolumes([{ volumeId }]);
   // 再構成面の法線方向から見る（ACQUISITION）。AXIAL(world z) のままだと斜め束を横断してストライプ状に途切れる。
   try {
     vp.setOrientation(OrientationAxis.ACQUISITION);
   } catch {
     /* ignore */
+  }
+  // 階調を持つシリーズは、値の分布ではなく、その階調の窓で出す。
+  if (panelTone) {
+    if (panelTone.window) voi = rangeFromWindow(panelTone.window.center, panelTone.window.width, panelTone.tone.kind === "sigmoid" ? "SIGMOID" : "LINEAR");
+    setVolumeTone(vp, panelTone.tone);
   }
   try {
     vp.setProperties({ voiRange: voi });

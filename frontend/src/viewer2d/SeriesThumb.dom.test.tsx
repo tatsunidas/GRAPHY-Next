@@ -15,6 +15,8 @@ const { loadImageToCanvas, fetchInstances, fetchSeriesLayout } = vi.hoisted(() =
 vi.mock("@cornerstonejs/core", () => ({ utilities: { loadImageToCanvas } }));
 vi.mock("../viewer/cornerstoneSetup", () => ({ ensureCornerstoneInitialized: async () => undefined }));
 vi.mock("../api", () => ({ fetchInstances, fetchSeriesLayout }));
+// 階調の指定を持たない画像（従来の描き方）。指定のある画像は viewer/toneThumbnail.test.ts。
+vi.mock("../viewer/toneThumbnail", () => ({ drawToneImage: async () => false }));
 
 import { SeriesThumb } from "./SeriesThumb";
 import { resetThumbCacheForTest } from "./seriesThumbModel";

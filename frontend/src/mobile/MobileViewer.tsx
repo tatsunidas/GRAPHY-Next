@@ -102,6 +102,7 @@ export function MobileViewer({
         overlayC={0}
         overlayT={0}
         opacity={f.opacity}
+        voiTone
       />
     );
   }, [fusion, mode, study.studyInstanceUid]);

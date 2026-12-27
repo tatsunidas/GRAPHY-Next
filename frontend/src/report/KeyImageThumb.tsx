@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { utilities as csUtils } from "@cornerstonejs/core";
 import { ensureCornerstoneInitialized } from "../viewer/cornerstoneSetup";
+import { drawToneImage } from "../viewer/toneThumbnail";
 import { imageIdForCell, type ViewerMode } from "../viewer/imageId";
 
 /**
@@ -42,7 +43,7 @@ export function KeyImageThumb({
         await ensureCornerstoneInitialized();
         if (cancelled) return;
         const imageId = imageIdForCell(mode, sopUid, frameNumber ?? undefined, studyUid, seriesUid);
-        await csUtils.loadImageToCanvas({ canvas, imageId, imageAspect: true });
+        if (!(await drawToneImage(canvas, imageId))) await csUtils.loadImageToCanvas({ canvas, imageId, imageAspect: true });
       } catch {
         if (!cancelled) setError(true);
       }

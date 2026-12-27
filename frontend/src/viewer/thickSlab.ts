@@ -175,6 +175,13 @@ function centerNativeIdFor(session: ThickSlabSession, dz: number): string {
   return session.nativeIds[nativeZ];
 }
 
+/** 合成画像の元になる中心スライスの imageId。合成画像でなければそのまま。DICOM の表など、ファイルの中身を読むときに使う。 */
+export function thickSlabSourceImageId(imageId: string): string {
+  const parsed = parseThickSlabImageId(imageId);
+  const session = parsed ? sessions.get(parsed.token) : undefined;
+  return parsed && session ? centerNativeIdFor(session, parsed.dz) : imageId;
+}
+
 // ── 合成本体（カスタムローダ） ──────────────────────────────────────────────
 
 /** 中心スライスの面内ピクセル間隔の細かい方（等方サブサンプル幅の基準）。 */

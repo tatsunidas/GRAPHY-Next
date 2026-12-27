@@ -19,6 +19,7 @@
 import { autoWindowOrFlat, tagWindowFromVoiLut } from "./autoWindow";
 import { dataRangeWithoutPadding } from "./pixelPadding";
 import { windowOverlaps } from "./voiFunction";
+import { toneGray, type ToneRender } from "./toneCurve";
 import type { Vec3, WorldTransform } from "./regTransform";
 
 function dot(a: Vec3, b: Vec3): number {
@@ -394,6 +395,8 @@ export function toImageData(
   windowCenter: number,
   windowWidth: number,
   lut?: { r: number[]; g: number[]; b: number[] } | null,
+  /** 前景の SIGMOID・VOI LUT。明るさだけに使い、透明にするかは線形の値で決める。 */
+  tone?: ToneRender | null,
 ): ImageData {
   const rgba = new Uint8ClampedArray(cols * rows * 4);
   const half = windowWidth / 2;
@@ -406,7 +409,7 @@ export function toImageData(
       rgba[i * 4 + 3] = 0;
       continue;
     }
-    const g = Math.round(Math.max(0, Math.min(255, ((v - lo) / range) * 255)));
+    let g = Math.round(Math.max(0, Math.min(255, ((v - lo) / range) * 255)));
     // 8bit 化で 0（=窓下限以下＝背景）になった画素は完全透明にする。
     // GRAPHY の ImageRoi.setZeroTransparent(true) 相当。これにより背景が黒く
     // 被って base が暗転するのを防ぎ、信号部分のみがオーバーレイされる。
@@ -414,6 +417,7 @@ export function toImageData(
       rgba[i * 4 + 3] = 0;
       continue;
     }
+    if (tone) g = Math.round(Math.max(0, Math.min(255, toneGray(tone, v, windowCenter, windowWidth))));
     rgba[i * 4] = lut ? lut.r[g] : g;
     rgba[i * 4 + 1] = lut ? lut.g[g] : g;
     rgba[i * 4 + 2] = lut ? lut.b[g] : g;

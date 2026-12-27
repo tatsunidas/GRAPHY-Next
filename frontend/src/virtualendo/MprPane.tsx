@@ -12,6 +12,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { computePanelLayout, renderPanelSlice, type OrthoAxis, type PanelLayout } from "../viewer/orthoMpr";
+import type { ToneRender } from "../viewer/toneCurve";
 import { relabel, type OrientationScheme } from "../viewer/orientationScheme";
 import type { ResliceVolume, Vec3 } from "../viewer/reslice";
 import { FLAT_VIEW, GRAB_PX, PATH_NEAR_MM, orientationLetters, pickPathIndex, turnInPlane, viewArrow } from "../viewer3d/endoMprOverlay";
@@ -80,6 +81,8 @@ export interface MprPaneProps {
   vol: ResliceVolume;
   center: Vec3;
   wl: Wl;
+  /** 断面の階調（SIGMOID・VOI LUT）。線形は null。 */
+  tone?: ToneRender | null;
   scheme: OrientationScheme;
   /** 面ごとの色（枠と十字線）。 */
   colors: Record<OrthoAxis, string>;
@@ -96,7 +99,7 @@ export interface MprPaneProps {
 
 const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
-export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshair, resetKey, onCenter, onWl, overlay, path, endo }: MprPaneProps) {
+export function MprPane({ axis, label, vol, center, wl, tone = null, scheme, colors, crosshair, resetKey, onCenter, onWl, overlay, path, endo }: MprPaneProps) {
   const cellRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const sliceRef = useRef<HTMLCanvasElement | null>(null);
@@ -136,13 +139,13 @@ export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshai
     off.height = layout.heightPx;
     const ctx = off.getContext("2d");
     if (!ctx) return;
-    const rgba = renderPanelSlice(vol, layout, center, wl);
+    const rgba = renderPanelSlice(vol, layout, center, wl, "linear", tone);
     const img = ctx.createImageData(layout.widthPx, layout.heightPx);
     img.data.set(rgba);
     ctx.putImageData(img, 0, 0);
     // center は深さ（depth）だけが画像に効く。面内の移動では作り直さない。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vol, layout, depth, wl.center, wl.width]);
+  }, [vol, layout, depth, wl.center, wl.width, tone]);
 
   // 表示先へ、拡大と平行移動を掛けて描く。上の効果と同じ依存を持たせて、画像を作り直した直後（同じコミット）に描く。
   useEffect(() => {
@@ -163,7 +166,7 @@ export function MprPane({ axis, label, vol, center, wl, scheme, colors, crosshai
     ctx.setTransform(view.scale * dpr, 0, 0, view.scale * dpr, view.tx * dpr, view.ty * dpr);
     ctx.drawImage(off, 0, 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vol, layout, depth, wl.center, wl.width, view, size]);
+  }, [vol, layout, depth, wl.center, wl.width, tone, view, size]);
 
   // ホイール（スライス送り・ズーム）。既定のスクロールを止めるので、passive でないリスナにする。
   useEffect(() => {
