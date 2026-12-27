@@ -52,7 +52,7 @@ class SrContentReaderTest {
         MeasurementReportRequest req = new MeasurementReportRequest("1.2.3.4", "Dosimetry cycle 1",
                 "Dosimetry cycle 1 (Lu-177, 7400 MBq)", "Kobayashi^Tatsuaki", groups, findings,
                 new Producer("dosimetry", "Dosimetry", "0.1.4"));
-        return SrContentReader.read(service.build(template(), req, NOW));
+        return SrContentReader.read(service.build(template(), req, NOW, SrTestRefs.singleFrameCt(req)));
     }
 
     private static void find(Node n, String conceptCode, List<Node> out) {

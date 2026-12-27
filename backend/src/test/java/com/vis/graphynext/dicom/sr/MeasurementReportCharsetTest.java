@@ -31,7 +31,7 @@ class MeasurementReportCharsetTest {
                 List.of(new MeasurementReportRequest.MeasurementGroup("g1", null, NEW_TEXT, null, null,
                         List.of(new MeasurementReportRequest.Measurement("longAxis", 10.0, null)))), null, null);
         Attributes out = CharsetFixtures.roundTrip(new MeasurementReportService(null)
-                .build(CharsetFixtures.asSource(t, s), req, LocalDateTime.of(2026, 11, 27, 9, 0)));
+                .build(CharsetFixtures.asSource(t, s), req, LocalDateTime.of(2026, 11, 27, 9, 0), SrTestRefs.singleFrameCt(req)));
         assertEquals(s.patientName(), out.getString(Tag.PatientName));
         assertEquals(NEW_TEXT, out.getString(Tag.SeriesDescription));
     }
