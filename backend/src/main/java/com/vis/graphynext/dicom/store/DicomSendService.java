@@ -178,6 +178,32 @@ public class DicomSendService {
     }
 
     /**
+     * 選択を DICOMweb の宛先（STOW-RS）へ送る。既定の C-STORE の送信は変えない（宛先に URL を選んだときだけ使う）。
+     * URL とトークンは保存せず、ログにも出さない。失敗は SOP の UID と理由コードで messages に入れる。
+     */
+    public SendSummary sendStow(List<Selection> selections, String url, String token) {
+        List<Path> files = new ArrayList<>();
+        for (Selection sel : selections) {
+            if (sel != null && sel.studyUid() != null && !sel.studyUid().isBlank()) {
+                files.addAll(storage.resolveFiles(sel.studyUid(), sel.seriesUids()));
+            }
+        }
+        if (files.isEmpty()) {
+            return new SendSummary(0, 0, 0, List.of("送信対象が見つかりませんでした"));
+        }
+        StowRsSender.Result r = new StowRsSender().send(files, url, token);
+        List<String> msgs = new ArrayList<>(r.messages());
+        msgs.addAll(r.failures().stream().limit(50).toList());
+        if (r.failures().size() > 50) {
+            msgs.add("ほか " + (r.failures().size() - 50) + " 件の失敗は省略");
+        }
+        if (r.warnings() > 0) {
+            msgs.add("警告つきで保存された画像: " + r.warnings() + " 件");
+        }
+        return new SendSummary(r.total(), r.stored(), r.failed(), msgs);
+    }
+
+    /**
      * 送れた SOP について、相手へ保管の確認を要求する。要求の失敗は送信の成否を変えない（メッセージに足すだけ）。
      * 送ったインスタンスのクラス UID は索引から引く（引けないものは確認の対象にできないので数を伝える）。
      */

@@ -2162,6 +2162,13 @@ export interface StorageCommitmentView {
 export const fetchStorageCommitment = (transactionUid: string) =>
   httpGet<StorageCommitmentView>(`/api/dicom/storage-commitments/${encodeURIComponent(transactionUid)}`);
 
+/**
+ * 選択スタディ/シリーズを DICOMweb の宛先（STOW-RS）へ送る。トークンは保存せず、呼ぶたびに渡す
+ * （サーバーも保存・ログ出力しない）。結果の messages に、失敗した SOP の UID と理由コードが入る。
+ */
+export const sendDicomStow = (req: { selections: SendSelection[]; url: string; token: string }) =>
+  httpSend<SendResult>("/api/dicom/send/stow", "POST", req);
+
 /** 選択スタディ/シリーズをリモート AE へ C-STORE で送信する（standalone のローカル索引が前提）。 */
 export const sendDicom = (req: SendRequest) =>
   httpSend<SendResult>("/api/dicom/send", "POST", {

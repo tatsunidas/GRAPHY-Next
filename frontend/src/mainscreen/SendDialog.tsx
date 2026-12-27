@@ -9,6 +9,7 @@ import {
   fetchSendKeyImages,
   fetchSeries,
   sendDicom,
+  sendDicomStow,
   fetchStorageCommitment,
   type StorageCommitmentView,
   type RemoteAe,
@@ -61,6 +62,10 @@ export function SendDialog({
   const [host, setHost] = useState("");
   const [port, setPort] = useState("104");
   const [tls, setTls] = useState(false);
+  // DICOMweb（STOW-RS）で送るとき。トークンは保存せず、この画面の状態にだけ置く（閉じれば消える）。
+  const [stow, setStow] = useState(false);
+  const [stowUrl, setStowUrl] = useState("");
+  const [stowToken, setStowToken] = useState("");
   const [transferSyntax, setTransferSyntax] = useState<SendTransferSyntax>("STORED");
   const [keyImagesOnly, setKeyImagesOnly] = useState(false);
   const [includeKeyObject, setIncludeKeyObject] = useState(true);
@@ -284,7 +289,9 @@ export function SendDialog({
     return [...byStudy].map(([studyUid, seriesUids]) => ({ studyUid, seriesUids }));
   };
 
-  const destReady = host.trim() !== "" && aeTitle.trim() !== "" && /^\d+$/.test(port.trim());
+  const destReady = stow
+    ? /^https?:\/\/\S+$/i.test(stowUrl.trim())
+    : host.trim() !== "" && aeTitle.trim() !== "" && /^\d+$/.test(port.trim());
 
   const runEcho = async () => {
     if (!destReady) return;
@@ -314,7 +321,9 @@ export function SendDialog({
     setError(null);
     setInfo(null);
     try {
-      const r = await sendDicom({
+      const r = stow
+        ? await sendDicomStow({ selections, url: stowUrl.trim(), token: stowToken })
+        : await sendDicom({
         selections,
         host: host.trim(),
         port: Number(port),
@@ -420,6 +429,33 @@ export function SendDialog({
         {/* 送信先 */}
         <div style={destPane}>
           <div style={destRow}>
+            <label style={destLabel}>{t("send.proto")}</label>
+            <label style={opt}>
+              <input type="radio" name="send-proto" data-testid="send-proto-dimse" checked={!stow} onChange={() => setStow(false)} />
+              {t("send.proto.dimse")}
+            </label>
+            <label style={{ ...opt, marginLeft: 8 }}>
+              <input type="radio" name="send-proto" data-testid="send-proto-stow" checked={stow} onChange={() => setStow(true)} />
+              {t("send.proto.stow")}
+            </label>
+          </div>
+          {stow && (
+            <>
+              <div style={destRow}>
+                <label style={destLabel}>{t("send.stow.url")}</label>
+                <input data-testid="send-stow-url" value={stowUrl} onChange={(e) => setStowUrl(e.target.value)} style={{ ...input, flex: 3 }}
+                  placeholder="https://pacs.example.org/dicom-web" autoComplete="off" spellCheck={false} />
+              </div>
+              <div style={destRow}>
+                <label style={destLabel}>{t("send.stow.token")}</label>
+                <input data-testid="send-stow-token" type="password" value={stowToken} onChange={(e) => setStowToken(e.target.value)} style={input}
+                  autoComplete="off" placeholder={t("send.stow.tokenHint")} />
+              </div>
+              <div style={{ fontSize: 11, color: "#8a98a6" }}>{t("send.stow.note")}</div>
+            </>
+          )}
+          {!stow && (<>
+          <div style={destRow}>
             <label style={destLabel}>{t("send.dest")}</label>
             <select value={selectedAe} onChange={(e) => onSelectAe(e.target.value)} style={input}>
               {remoteAes.map((ae) => (
@@ -497,6 +533,7 @@ export function SendDialog({
               </span>
             )}
           </div>
+          </>)}
         </div>
 
         {/* 実行 */}

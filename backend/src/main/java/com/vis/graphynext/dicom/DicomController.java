@@ -295,6 +295,31 @@ public class DicomController {
         }
     }
 
+    /**
+     * DICOMweb の宛先（STOW-RS）へ送る。トークンは保存せず、毎回この要求で受け取る。
+     * 宛先 URL が不正（平文の外部通信・URL に秘密を含む等）なら 400。
+     */
+    @PostMapping("/send/stow")
+    public DicomSendService.SendSummary sendStow(@RequestBody StowSendRequest req) {
+        List<DicomSendService.Selection> selections = (req.selections() == null ? List.<SendSelection>of() : req.selections())
+                .stream().map(s -> new DicomSendService.Selection(s.studyUid(), s.seriesUids())).toList();
+        try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(
+                selections.stream().map(DicomSendService.Selection::studyUid).toList())) {
+            return send.sendStow(selections, req.url(), req.token());
+        } catch (com.vis.graphynext.dicom.store.StowRsSender.InvalidTargetException e) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    public record StowSendRequest(List<SendSelection> selections, String url, String token) {
+        /** トークンを誤ってログへ出さない。 */
+        @Override
+        public String toString() {
+            return "StowSendRequest[url=" + url + ", token=" + (token == null || token.isBlank() ? "なし" : "***") + "]";
+        }
+    }
+
     /** 送信の依頼から、送る対象・付加指定・自局 AE を取り出す（同期版とジョブ版で共通）。 */
     static List<DicomSendService.Selection> selectionsOf(SendRequest req) {
         return (req.selections() == null ? List.<SendSelection>of() : req.selections())
