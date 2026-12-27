@@ -19,6 +19,7 @@ import { UsagePanel } from "./UsagePanel";
 import { DbFolderPanel } from "./DbFolderPanel";
 import { GdrivePanel } from "./GdrivePanel";
 import { ImportWatchPanel } from "./ImportWatchPanel";
+import { ImportParallelismField } from "./ImportParallelismField";
 import { RetentionPanel } from "./RetentionPanel";
 import { PrefetchPanel } from "./PrefetchPanel";
 import { RecipePanel } from "./RecipePanel";
@@ -167,7 +168,10 @@ export function SettingsDialog({
             ) : category.id === "renderEnv" ? (
               <RenderEnvPanel />
             ) : category.id === "importWatch" ? (
-              <ImportWatchPanel />
+              <>
+                <ImportWatchPanel />
+                <ImportParallelismField />
+              </>
             ) : category.id === "retention" ? (
               <RetentionPanel />
             ) : category.id === "prefetch" ? (
