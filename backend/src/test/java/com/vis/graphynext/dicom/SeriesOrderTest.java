@@ -9,7 +9,7 @@ import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
 
-/** シリーズ一覧の既定の並び: 番号の昇順・番号なしは末尾・同値は SeriesInstanceUID で決める。入力の順に依らない。 */
+/** シリーズ一覧の既定の並び: 番号の昇順・番号なし（null）は 0 と同じ扱い・同値は SeriesInstanceUID で決める。入力の順に依らない。 */
 class SeriesOrderTest {
 
     private static SeriesDto s(String uid, Integer n) {
@@ -21,10 +21,20 @@ class SeriesOrderTest {
     }
 
     @Test
-    void numberAscending_missingLast_tiesByUid() {
+    void numberAscending_missingCountsAsZero_tiesByUid() {
         List<SeriesDto> in = new ArrayList<>(List.of(s("1.9", null), s("1.5", 2), s("1.3", 2), s("1.8", 10), s("1.2", null), s("1.7", 1)));
         in.sort(SeriesDto.DEFAULT_ORDER);
-        assertEquals(List.of("1.7", "1.3", "1.5", "1.8", "1.2", "1.9"), uids(in));
+        assertEquals(List.of("1.2", "1.9", "1.7", "1.3", "1.5", "1.8"), uids(in));
+    }
+
+    @Test
+    void nullAndZeroAreTheSame_soStandaloneAndWebAgree() {
+        // standalone は番号なしを 0 で保存し、web・QR は null で返す。同じ位置に並ぶこと
+        List<SeriesDto> standalone = new ArrayList<>(List.of(s("x", 5), s("m", 0), s("c", 0)));
+        List<SeriesDto> remote = new ArrayList<>(List.of(s("x", 5), s("m", null), s("c", null)));
+        standalone.sort(SeriesDto.DEFAULT_ORDER);
+        remote.sort(SeriesDto.DEFAULT_ORDER);
+        assertEquals(uids(standalone), uids(remote));
     }
 
     @Test
@@ -40,6 +50,6 @@ class SeriesOrderTest {
             }
             assertEquals(expected, uids(l), "seed=" + seed);
         }
-        assertEquals(List.of("e", "a", "c", "b", "d"), expected);
+        assertEquals(List.of("b", "d", "e", "a", "c"), expected);
     }
 }
