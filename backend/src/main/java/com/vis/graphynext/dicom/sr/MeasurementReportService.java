@@ -5,6 +5,7 @@
 package com.vis.graphynext.dicom.sr;
 
 import com.vis.graphynext.dicom.Utf8Output;
+import com.vis.graphynext.dicom.store.DicomInstance;
 import com.vis.graphynext.dicom.store.DicomStorageService;
 import com.vis.graphynext.dicom.web.WebDicomDataService;
 import org.dcm4che3.data.Attributes;
@@ -27,9 +28,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -85,13 +88,20 @@ public class MeasurementReportService {
     /** 生成結果。 */
     public record Result(String seriesInstanceUid, String sopInstanceUid) {}
 
+    /**
+     * 参照する画像 1 枚の SOP クラスとフレーム数。{@code numberOfFrames} が null は「不明」
+     * （索引にまだ NumberOfFrames が入っていない古い行）。
+     */
+    public record SopRef(String sopClassUid, Integer numberOfFrames) {}
+
     public Result create(MeasurementReportRequest req) throws IOException {
         validate(req);
 
         WebDicomDataService web = webProvider != null ? webProvider.getIfAvailable() : null;
         Attributes tmpl = web != null ? webTemplate(web, req.studyInstanceUid()) : localTemplate(req.studyInstanceUid());
 
-        Attributes sr = build(tmpl, req, LocalDateTime.now());
+        Map<String, SopRef> refs = web != null ? webReferences(web, req) : localReferences(req);
+        Attributes sr = build(tmpl, req, LocalDateTime.now(), refs);
         if (web != null) {
             web.storeDatasets(List.of(sr)); // STOW-RS で PACS へ保存（保管庫へは入れない）
         } else {
@@ -110,8 +120,14 @@ public class MeasurementReportService {
     // 構築（テストしやすいよう保管庫から切り離してある）
     // ------------------------------------------------------------------
 
-    /** SR の Attributes を組み立てる。{@code tmpl} は同じスタディの代表インスタンスのヘッダ。 */
-    Attributes build(Attributes tmpl, MeasurementReportRequest req, LocalDateTime now) {
+    /**
+     * SR の Attributes を組み立てる。{@code tmpl} は同じスタディの代表インスタンスのヘッダ。
+     *
+     * @param refs 計測が参照する画像（SOP Instance UID → 実際の SOP クラスとフレーム数）。
+     *             参照する画像が 1 枚でも欠けていれば断る（Secondary Capture を代わりに書かない）
+     */
+    Attributes build(Attributes tmpl, MeasurementReportRequest req, LocalDateTime now, Map<String, SopRef> refs) {
+        checkReferences(req, refs);
         Attributes a = new Attributes();
 
         // 患者・検査は元スタディから引き継ぐ（別患者の SR を作らないための単一の出所）。
@@ -160,7 +176,7 @@ public class MeasurementReportService {
 
         // 参照している画像（Current Requested Procedure Evidence Sequence）。
         // これが無いと、SR を受け取った側が元画像へ辿れない。
-        addEvidence(a, req);
+        addEvidence(a, req, refs);
 
         // --- 内容ツリー（root は CONTAINER） ---
         a.setString(Tag.ValueType, VR.CS, "CONTAINER");
@@ -191,10 +207,10 @@ public class MeasurementReportService {
         content.add(text(code("121106", "DCM", "Comment"), title));
 
         // 画像ライブラリ（TID 1600）。
-        content.add(imageLibrary(req));
+        content.add(imageLibrary(req, refs));
 
         // 計測（TID 1500 の Imaging Measurements）。
-        content.add(imagingMeasurements(req));
+        content.add(imagingMeasurements(req, refs));
 
         // 所見（経時判定のまとめ等）。
         if (req.findings() != null && !req.findings().isEmpty()) {
@@ -215,20 +231,20 @@ public class MeasurementReportService {
     }
 
     /** 画像ライブラリ。計測が参照する画像を 1 か所に列挙する。 */
-    private Attributes imageLibrary(MeasurementReportRequest req) {
+    private Attributes imageLibrary(MeasurementReportRequest req, Map<String, SopRef> refs) {
         Attributes lib = container(code("111028", "DCM", "Image Library"));
         Sequence libSeq = lib.newSequence(Tag.ContentSequence, 1);
         Attributes group = container(code("126200", "DCM", "Image Library Group"));
         Sequence images = group.newSequence(Tag.ContentSequence, 4);
         for (String sop : referencedSops(req)) {
-            images.add(imageItem("CONTAINS", sop));
+            images.add(imageItem("CONTAINS", sop, refs.get(sop), null));
         }
         libSeq.add(group);
         return lib;
     }
 
     /** 計測本体。病変ごとに Measurement Group を作る。 */
-    private Attributes imagingMeasurements(MeasurementReportRequest req) {
+    private Attributes imagingMeasurements(MeasurementReportRequest req, Map<String, SopRef> refs) {
         Attributes measurements = container(code("126010", "DCM", "Imaging Measurements"));
         Sequence groups = measurements.newSequence(Tag.ContentSequence,
                 req.groups() == null ? 0 : req.groups().size());
@@ -254,18 +270,40 @@ public class MeasurementReportService {
 
             // 計測した画像（この計測がどの画像に由来するか）。
             if (g.sopInstanceUid() != null && !g.sopInstanceUid().isBlank()) {
-                Attributes src = imageItem("CONTAINS", g.sopInstanceUid());
+                SopRef ref = refs.get(g.sopInstanceUid());
+                Attributes src = imageItem("CONTAINS", g.sopInstanceUid(), ref, frameToWrite(g, ref));
                 src.newSequence(Tag.ConceptNameCodeSequence, 1)
                         .add(code("121112", "DCM", "Source of Measurement"));
                 gs.add(src);
             }
 
-            for (MeasurementReportRequest.Measurement m : g.measurements()) {
-                gs.add(num(m));
+            // ROI の図形（TID 1410 の Image Region の形）。計測値が無くても落とさない。
+            if (g.shape() != null) {
+                gs.add(imageRegion(g, refs));
+            }
+
+            if (g.measurements() != null) {
+                for (MeasurementReportRequest.Measurement m : g.measurements()) {
+                    gs.add(num(m));
+                }
             }
             groups.add(group);
         }
         return measurements;
+    }
+
+    /**
+     * ROI の図形（SCOORD）と、その図形を描いた画像（SELECTED FROM → IMAGE。マルチフレームならフレーム付き）。
+     * 座標は画素 index に 0.5 を足して書く（{@link SrScoord}）。
+     */
+    private Attributes imageRegion(MeasurementReportRequest.MeasurementGroup g, Map<String, SopRef> refs) {
+        Attributes sc = item("CONTAINS", "SCOORD", code("111030", "DCM", "Image Region"));
+        sc.setString(Tag.GraphicType, VR.CS, SrScoord.graphicType(g.shape()));
+        sc.setFloat(Tag.GraphicData, VR.FL, SrScoord.graphicData(g.shape()));
+        SopRef ref = refs.get(g.sopInstanceUid());
+        sc.newSequence(Tag.ContentSequence, 1)
+                .add(imageItem("SELECTED FROM", g.sopInstanceUid(), ref, frameToWrite(g, ref)));
+        return sc;
     }
 
     /** 数値計測 1 個（NUM）。 */
@@ -274,8 +312,7 @@ public class MeasurementReportService {
         Attributes measured = new Attributes(2);
         measured.setString(Tag.NumericValue, VR.DS, trimNumber(m.value()));
         measured.setDouble(Tag.FloatingPointValue, VR.FD, m.value()); // 丸めない値
-        measured.newSequence(Tag.MeasurementUnitsCodeSequence, 1)
-                .add(code(unitOf(m), "UCUM", unitOf(m)));
+        measured.newSequence(Tag.MeasurementUnitsCodeSequence, 1).add(unitCode(SrUnits.of(unitOf(m))));
         n.newSequence(Tag.MeasuredValueSequence, 1).add(measured);
         if (m.name() != null && !m.name().isBlank()) {
             // 量の名前。NUM の修飾（HAS CONCEPT MOD → TEXT。PS3.3 Table A.35.3-2 の any type → TEXT, CODE）。
@@ -367,7 +404,7 @@ public class MeasurementReportService {
      * 参照画像の証跡（Current Requested Procedure Evidence Sequence）。
      * SR だけを受け取った側が、元のスタディ/シリーズ/インスタンスへ辿れるようにする。
      */
-    private void addEvidence(Attributes a, MeasurementReportRequest req) {
+    private void addEvidence(Attributes a, MeasurementReportRequest req, Map<String, SopRef> refs) {
         if (req.groups() == null || req.groups().isEmpty()) {
             return;
         }
@@ -392,9 +429,8 @@ public class MeasurementReportService {
             Sequence sops = series.newSequence(Tag.ReferencedSOPSequence, e.getValue().size());
             for (String sop : e.getValue()) {
                 Attributes ref = new Attributes(2);
-                // 元画像の SOP Class は分からないので、参照は Instance UID を主にする。
-                // （受け側は Study/Series/Instance で取得できる）
-                ref.setString(Tag.ReferencedSOPClassUID, VR.UI, UID.SecondaryCaptureImageStorage);
+                // 元画像の実際の SOP クラス（索引から引いたもの）。ReferencedSOPClassUID は Type 1 で空にできない。
+                ref.setString(Tag.ReferencedSOPClassUID, VR.UI, refs.get(sop).sopClassUid());
                 ref.setString(Tag.ReferencedSOPInstanceUID, VR.UI, sop);
                 sops.add(ref);
             }
@@ -412,6 +448,19 @@ public class MeasurementReportService {
         c.setString(Tag.CodeValue, VR.SH, value);
         c.setString(Tag.CodingSchemeDesignator, VR.SH, scheme);
         c.setString(Tag.CodeMeaning, VR.LO, meaning);
+        return c;
+    }
+
+    /** 単位（UCUM の式）。16 文字を超える式は CodeValue でなく LongCodeValue（0008,0119）に入れる。 */
+    private static Attributes unitCode(SrUnits.UnitCode u) {
+        Attributes c = new Attributes(3);
+        if (u.codeValue() != null) {
+            c.setString(Tag.CodeValue, VR.SH, u.codeValue());
+        } else {
+            c.setString(Tag.LongCodeValue, VR.UC, u.longCodeValue());
+        }
+        c.setString(Tag.CodingSchemeDesignator, VR.SH, "UCUM");
+        c.setString(Tag.CodeMeaning, VR.LO, u.meaning());
         return c;
     }
 
@@ -441,13 +490,93 @@ public class MeasurementReportService {
         return t;
     }
 
-    private static Attributes imageItem(String relationship, String sopInstanceUid) {
+    /** IMAGE 項目。{@code frame} が null なら ReferencedFrameNumber は書かない（単一フレーム・画像全体の参照）。 */
+    private static Attributes imageItem(String relationship, String sopInstanceUid, SopRef sop, Integer frame) {
         Attributes img = item(relationship, "IMAGE", null);
-        Attributes ref = new Attributes(2);
-        ref.setString(Tag.ReferencedSOPClassUID, VR.UI, UID.SecondaryCaptureImageStorage);
+        Attributes ref = new Attributes(3);
+        ref.setString(Tag.ReferencedSOPClassUID, VR.UI, sop.sopClassUid());
         ref.setString(Tag.ReferencedSOPInstanceUID, VR.UI, sopInstanceUid);
+        if (frame != null) {
+            ref.setInt(Tag.ReferencedFrameNumber, VR.IS, frame);
+        }
         img.newSequence(Tag.ReferencedSOPSequence, 1).add(ref);
         return img;
+    }
+
+    /**
+     * 書くフレーム番号。マルチフレームの画像で、番号が指定されたときだけ。単一フレームの画像では書かない
+     * （Type 1C。単一フレームの SR は従来と 1 バイトも変えない）。フレーム数が不明（null）のときは、
+     * 呼び出し側の指定をそのまま書く。
+     */
+    private static Integer frameToWrite(MeasurementReportRequest.MeasurementGroup g, SopRef ref) {
+        if (g.frameNumber() == null) {
+            return null;
+        }
+        if (ref.numberOfFrames() != null && ref.numberOfFrames() <= 1) {
+            return null;
+        }
+        return g.frameNumber();
+    }
+
+    /** 参照する画像がすべて解決済みで、フレーム番号が範囲内であることを確かめる。 */
+    static void checkReferences(MeasurementReportRequest req, Map<String, SopRef> refs) {
+        if (req.groups() == null) {
+            return;
+        }
+        for (MeasurementReportRequest.MeasurementGroup g : req.groups()) {
+            if (g.sopInstanceUid() == null || g.sopInstanceUid().isBlank()) {
+                continue;
+            }
+            SopRef ref = refs == null ? null : refs.get(g.sopInstanceUid());
+            if (ref == null || ref.sopClassUid() == null || ref.sopClassUid().isBlank()) {
+                throw new IllegalArgumentException("参照する画像の SOP クラスを引けません（保管庫に無い画像は参照できません）: "
+                        + g.sopInstanceUid());
+            }
+            Integer n = ref.numberOfFrames();
+            if (g.frameNumber() != null && n != null && n > 1 && g.frameNumber() > n) {
+                throw new IllegalArgumentException("frameNumber がフレーム数を超えています: " + g.frameNumber()
+                        + " > " + n + "（" + g.sopInstanceUid() + "）");
+            }
+        }
+    }
+
+    /** standalone: 保管庫の索引（DicomInstance）から、参照する画像の実クラスとフレーム数を引く。 */
+    Map<String, SopRef> localReferences(MeasurementReportRequest req) {
+        Map<String, SopRef> out = new LinkedHashMap<>();
+        for (String sop : referencedSops(req)) {
+            for (DicomInstance inst : storage.findMatches(null, req.studyInstanceUid(), null, sop)) {
+                out.put(sop, new SopRef(inst.getSopClassUid(), inst.getNumberOfFrames()));
+                break;
+            }
+        }
+        return out;
+    }
+
+    /** web: 参照するシリーズのメタデータ（WADO-RS）から引く。シリーズ UID が無い参照は引けない。 */
+    private static Map<String, SopRef> webReferences(WebDicomDataService web, MeasurementReportRequest req) {
+        Map<String, SopRef> out = new LinkedHashMap<>();
+        Map<String, List<Attributes>> bySeries = new LinkedHashMap<>();
+        if (req.groups() == null) {
+            return out;
+        }
+        for (MeasurementReportRequest.MeasurementGroup g : req.groups()) {
+            if (g.sopInstanceUid() == null || g.sopInstanceUid().isBlank()) {
+                continue;
+            }
+            if (g.seriesInstanceUid() == null || g.seriesInstanceUid().isBlank()) {
+                throw new IllegalArgumentException("web では参照する画像のシリーズ UID が必要です: " + g.sopInstanceUid());
+            }
+            List<Attributes> metas = bySeries.computeIfAbsent(g.seriesInstanceUid(),
+                    k -> web.seriesMetadata(req.studyInstanceUid(), k));
+            for (Attributes m : metas) {
+                if (g.sopInstanceUid().equals(m.getString(Tag.SOPInstanceUID))) {
+                    out.put(g.sopInstanceUid(), new SopRef(m.getString(Tag.SOPClassUID),
+                            m.contains(Tag.NumberOfFrames) ? Math.max(1, m.getInt(Tag.NumberOfFrames, 1)) : 1));
+                    break;
+                }
+            }
+        }
+        return out;
     }
 
     /**
@@ -496,10 +625,28 @@ public class MeasurementReportService {
                 if (g.trackingId() == null || g.trackingId().isBlank()) {
                     throw new IllegalArgumentException("trackingId は必須です（時系列で病変を結ぶ鍵）");
                 }
-                if (g.measurements() == null || g.measurements().isEmpty()) {
+                boolean noMeasurements = g.measurements() == null || g.measurements().isEmpty();
+                if (noMeasurements && g.shape() == null) {
+                    // 図形があれば、計測値が無くてもグループを残す（図形だけの ROI を落とさない）。
                     throw new IllegalArgumentException("計測が空のグループがあります: " + g.trackingId());
                 }
-                for (MeasurementReportRequest.Measurement m : g.measurements()) {
+                if (g.shape() != null) {
+                    SrScoord.validate(g.shape());
+                    if (g.sopInstanceUid() == null || g.sopInstanceUid().isBlank()) {
+                        throw new IllegalArgumentException("図形には sopInstanceUid が必要です（どの画像上の図形かを残す）: "
+                                + g.trackingId());
+                    }
+                }
+                if (g.frameNumber() != null) {
+                    if (g.frameNumber() < 1) {
+                        throw new IllegalArgumentException("frameNumber は 1 以上です: " + g.frameNumber());
+                    }
+                    if (g.sopInstanceUid() == null || g.sopInstanceUid().isBlank()) {
+                        throw new IllegalArgumentException("frameNumber には sopInstanceUid が必要です: " + g.trackingId());
+                    }
+                }
+                for (MeasurementReportRequest.Measurement m : noMeasurements
+                        ? List.<MeasurementReportRequest.Measurement>of() : g.measurements()) {
                     SrMeasurementConcepts.Concept concept = SrMeasurementConcepts.of(m.type());
                     if (concept == null) {
                         // **知らない種別を黙って落とさない。** 落とすと「入れたはずの計測が無い」SR ができる。
@@ -509,6 +656,7 @@ public class MeasurementReportService {
                     if (concept.defaultUnit() == null && (m.unit() == null || m.unit().isBlank())) {
                         throw new IllegalArgumentException("計測種別 " + m.type() + " は単位が必須です");
                     }
+                    SrUnits.of(unitOf(m)); // UCUM の式として書けない単位は、ここで断る
                     if (concept.nameRequired() && (m.name() == null || m.name().isBlank())) {
                         // 割合・比・スコアは「何の値か」が名前でしか決まらない。黙って名無しで保存しない。
                         throw new IllegalArgumentException("計測種別 " + m.type() + " は量の名前（name）が必須です");

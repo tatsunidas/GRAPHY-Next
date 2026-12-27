@@ -180,7 +180,7 @@
         - item 0
           (0008,0100) SH mm
           (0008,0102) SH UCUM
-          (0008,0104) LO mm
+          (0008,0104) LO millimeter
         (0040,A161) FD 76
         (0040,A30A) DS 76.00
     - item 5
@@ -197,7 +197,7 @@
         - item 0
           (0008,0100) SH mm
           (0008,0102) SH UCUM
-          (0008,0104) LO mm
+          (0008,0104) LO millimeter
         (0040,A161) FD 31.5
         (0040,A30A) DS 31.50
     - item 6
@@ -214,7 +214,7 @@
         - item 0
           (0008,0100) SH mL
           (0008,0102) SH UCUM
-          (0008,0104) LO mL
+          (0008,0104) LO milliliter
         (0040,A161) FD 6.822
         (0040,A30A) DS 6.82
     - item 7
@@ -231,7 +231,7 @@
         - item 0
           (0008,0100) SH g
           (0008,0102) SH UCUM
-          (0008,0104) LO g
+          (0008,0104) LO gram
         (0040,A161) FD 7.11
         (0040,A30A) DS 7.11
     - item 8
@@ -248,7 +248,7 @@
         - item 0
           (0008,0100) SH Gy
           (0008,0102) SH UCUM
-          (0008,0104) LO Gy
+          (0008,0104) LO gray
         (0040,A161) FD 12.5
         (0040,A30A) DS 12.50
     - item 9
@@ -265,7 +265,7 @@
         - item 0
           (0008,0100) SH Bq.s
           (0008,0102) SH UCUM
-          (0008,0104) LO Bq.s
+          (0008,0104) LO becquerel second
         (0040,A161) FD 4.393E11
         (0040,A30A) DS 4.39E11
     - item 10
@@ -282,7 +282,7 @@
         - item 0
           (0008,0100) SH h
           (0008,0102) SH UCUM
-          (0008,0104) LO h
+          (0008,0104) LO hour
         (0040,A161) FD 60
         (0040,A30A) DS 60.00
     - item 11
@@ -299,7 +299,7 @@
         - item 0
           (0008,0100) SH Gy
           (0008,0102) SH UCUM
-          (0008,0104) LO Gy
+          (0008,0104) LO gray
         (0040,A161) FD 30.2
         (0040,A30A) DS 30.20
     - item 12
@@ -316,7 +316,7 @@
         - item 0
           (0008,0100) SH Gy
           (0008,0102) SH UCUM
-          (0008,0104) LO Gy
+          (0008,0104) LO gray
         (0040,A161) FD 28.1
         (0040,A30A) DS 28.10
     - item 13
@@ -324,8 +324,8 @@
       (0040,A040) CS NUM
       (0040,A043) SQ[1]
       - item 0
-        (0008,0100) SH AREA
-        (0008,0102) SH 99GRAPHY
+        (0008,0100) SH 42798000
+        (0008,0102) SH SCT
         (0008,0104) LO Area
       (0040,A300) SQ[1]
       - item 0
@@ -333,7 +333,7 @@
         - item 0
           (0008,0100) SH cm2
           (0008,0102) SH UCUM
-          (0008,0104) LO cm2
+          (0008,0104) LO square centimeter
         (0040,A161) FD 14.25
         (0040,A30A) DS 14.25
     - item 14
@@ -341,16 +341,16 @@
       (0040,A040) CS NUM
       (0040,A043) SQ[1]
       - item 0
-        (0008,0100) SH MEAN_VALUE
-        (0008,0102) SH 99GRAPHY
-        (0008,0104) LO Mean Value
+        (0008,0100) SH 373098007
+        (0008,0102) SH SCT
+        (0008,0104) LO Mean
       (0040,A300) SQ[1]
       - item 0
         (0040,08EA) SQ[1]
         - item 0
           (0008,0100) SH [hnsf'U]
           (0008,0102) SH UCUM
-          (0008,0104) LO [hnsf'U]
+          (0008,0104) LO Hounsfield unit
         (0040,A161) FD -35.5
         (0040,A30A) DS -35.50
     - item 15
@@ -358,8 +358,8 @@
       (0040,A040) CS NUM
       (0040,A043) SQ[1]
       - item 0
-        (0008,0100) SH STD_DEV
-        (0008,0102) SH 99GRAPHY
+        (0008,0100) SH 386136009
+        (0008,0102) SH SCT
         (0008,0104) LO Standard Deviation
       (0040,A300) SQ[1]
       - item 0
@@ -367,6 +367,6 @@
         - item 0
           (0008,0100) SH [hnsf'U]
           (0008,0102) SH UCUM
-          (0008,0104) LO [hnsf'U]
+          (0008,0104) LO Hounsfield unit
         (0040,A161) FD 6.1
         (0040,A30A) DS 6.10

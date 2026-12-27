@@ -5,6 +5,7 @@
 package com.vis.graphynext.dicom.sr;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -18,10 +19,13 @@ import java.util.Map;
  *
  * <h3>🔴 確認できない標準コードを書かない</h3>
  *
- * <p>長径・短径は実務で広く使われている SRT の {@code G-A185 / G-A186}（dcmjs / OHIF と同じ）を使う。
- * 一方、<b>吸収線量・時間積分放射能・有効半減期・質量・BED / EQD2 に対応する PS3.16 の
- * 標準コードは手元で確認できていない</b>。ここで「それらしい標準コード」を書くと、
- * 受け側は標準コードとして解釈するので、<b>誤った標準コードは、標準コードが無いことより有害</b>である
+ * <p>標準コードは <b>PS3.16 の CID の表を取得して、コード値・意味を確かめたものだけ</b>を使う
+ * （2026e の CID 3488・7464・7470・7471）。長径・短径は実務で広く使われている SRT の
+ * {@code G-A185 / G-A186}（広く使われている綴り）のまま書く。同じ概念の SCT コード
+ * （{@code 103339001 / 103340004}、CID 7470）は読むときだけ受ける（受け側が SCT を受けるかは未確認）。
+ * 一方、<b>吸収線量・時間積分放射能・有効半減期・質量・BED / EQD2 などに対応する標準コードは
+ * 確認できていない</b>。ここで「それらしい標準コード」を書くと、受け側は標準コードとして解釈するので、
+ * <b>誤った標準コードは、標準コードが無いことより有害</b>である
  * （{@code MeasurementReportService} の冒頭に書いた方針と同じ）。
  *
  * <p>そこで確認できないものは <b>私用コーディングスキーム {@value #PRIVATE_SCHEME}</b> で書く。
@@ -29,9 +33,8 @@ import java.util.Map;
  * DICOM の要求どおり {@code CodingSchemeIdentificationSequence} も併せて書く
  * （{@link MeasurementReportService} が、私用コードを 1 つでも使ったときだけ付ける）。
  *
- * <p>⚠ <b>PS3.16 の該当コードが確認できたら、この表の 1 行を差し替えるだけで移行できる。</b>
- * 差し替えると既存 SR と新 SR でコードが変わるので、そのときは
- * {@code fw/plugin-architecture.md} に版を書き残すこと。
+ * <p>⚠ <b>書き方を変えると、既存の SR と新しい SR でコードが変わる。</b>過去に書いた SR は読めなくしない
+ * （{@link #typeOf} が旧コードも同じ量として受ける）。変えたときは {@code fw/} の計測 SR の設計書に書き残す。
  *
  * <h3>単位</h3>
  *
@@ -90,9 +93,20 @@ final class SrMeasurementConcepts {
     }
 
     static {
-        // --- 確認済み（実務で広く使われている SRT。受け側がこの値で長径・短径を判別している）---
+        // --- 実務で広く使われている SRT。受け側がこの値で長径・短径を判別している ---
         put("longAxis", new Concept("G-A185", "SRT", "Long Axis", "mm"));
         put("shortAxis", new Concept("G-A186", "SRT", "Short Axis", "mm"));
+
+        // --- 標準コード（PS3.16 2026e の CID の表で確かめた SCT。2026-12-27）---
+        // CID 3488 Min/Max/Mean と CID 7464 の Standard Deviation。値の単位はモダリティで変わるので単位は必須。
+        put("meanValue", new Concept("373098007", "SCT", "Mean", null, true));
+        put("stdDev", new Concept("386136009", "SCT", "Standard Deviation", null));
+        put("minValue", new Concept("255605001", "SCT", "Minimum", null, true));
+        put("maxValue", new Concept("56851009", "SCT", "Maximum", null, true));
+        // CID 7471 Area Measurement・CID 7470 Linear Measurement。
+        put("area", new Concept("42798000", "SCT", "Area", "cm2"));
+        put("perimeter", new Concept("131191004", "SCT", "Perimeter", "mm"));
+        put("diameter", new Concept("81827009", "SCT", "Diameter", "mm"));
 
         // --- 標準コードを確認できていないもの（私用スキームで明示的に私用として書く）---
         put("volume", new Concept("VOLUME", PRIVATE_SCHEME, "Volume", "mL"));
@@ -103,10 +117,6 @@ final class SrMeasurementConcepts {
         put("effectiveHalfLife", new Concept("T_EFF", PRIVATE_SCHEME, "Effective Half-Life", "h"));
         put("bed", new Concept("BED", PRIVATE_SCHEME, "Biologically Effective Dose", "Gy"));
         put("eqd2", new Concept("EQD2", PRIVATE_SCHEME, "Equivalent Dose in 2 Gy Fractions", "Gy"));
-        // H66 の定量（fw/ct-quant-design.md §6）。面積はスライス上の画素の数え上げ。
-        put("area", new Concept("AREA", PRIVATE_SCHEME, "Area", "cm2"));
-        put("meanValue", new Concept("MEAN_VALUE", PRIVATE_SCHEME, "Mean Value", null, true));
-        put("stdDev", new Concept("STD_DEV", PRIVATE_SCHEME, "Standard Deviation", null));
 
         // --- 汎用の種別（CA-CORE-008）。量ごとの種別（EF・ECV・Agatston…）は表に並べない ---
         // どの量かは Measurement.name（NUM の修飾）で書く。割合・比・スコアは名前が無いと意味が決まらないので必須。
@@ -114,8 +124,6 @@ final class SrMeasurementConcepts {
         put("percent", new Concept("PERCENT", PRIVATE_SCHEME, "Percent", "%", true, true));
         put("ratio", new Concept("RATIO", PRIVATE_SCHEME, "Ratio", "1", false, true));
         put("score", new Concept("SCORE", PRIVATE_SCHEME, "Score", "{score}", false, true));
-        put("perimeter", new Concept("PERIMETER", PRIVATE_SCHEME, "Perimeter", "mm"));
-        put("diameter", new Concept("DIAMETER", PRIVATE_SCHEME, "Diameter", "mm"));
         // 符号付き距離（基準面の下側など）があるので負も受ける。
         put("distance", new Concept("DISTANCE", PRIVATE_SCHEME, "Distance", "mm", true));
         put("angle", new Concept("ANGLE", PRIVATE_SCHEME, "Angle", "deg"));
@@ -124,6 +132,41 @@ final class SrMeasurementConcepts {
     /** 量の名前（NUM の修飾 TEXT）の概念名コード。 */
     static final String QUANTITY_NAME_CODE = "QUANTITY_NAME";
     static final String QUANTITY_NAME_MEANING = "Quantity Name";
+
+    /**
+     * 過去に書いた SR で使っていたコード → 計測種別。<b>書くことはしない</b>が、読むときは今のコードと
+     * 同じ量として受ける（既に書いた SR を読めなくしない）。
+     *
+     * <p>1 行目〜5 行目は、標準コードへ移す前の私用スキームの表。最後の 2 行は CID 7470 の SCT
+     * （長径・短径。書き出しは SRT のまま）。
+     */
+    private static final List<String[]> READ_ALIASES = List.of(
+            new String[] {PRIVATE_SCHEME, "AREA", "area"},
+            new String[] {PRIVATE_SCHEME, "MEAN_VALUE", "meanValue"},
+            new String[] {PRIVATE_SCHEME, "STD_DEV", "stdDev"},
+            new String[] {PRIVATE_SCHEME, "PERIMETER", "perimeter"},
+            new String[] {PRIVATE_SCHEME, "DIAMETER", "diameter"},
+            new String[] {"SCT", "103339001", "longAxis"},
+            new String[] {"SCT", "103340004", "shortAxis"});
+
+    /** コード（コード値・スキーム）から計測種別を引く。今のコードも旧コードも受ける。表に無ければ null。 */
+    static String typeOf(String codeValue, String scheme) {
+        if (codeValue == null || scheme == null) {
+            return null;
+        }
+        for (Map.Entry<String, Concept> e : TABLE.entrySet()) {
+            Concept c = e.getValue();
+            if (c.codeValue().equals(codeValue) && c.scheme().equals(scheme)) {
+                return e.getKey();
+            }
+        }
+        for (String[] a : READ_ALIASES) {
+            if (a[1].equals(codeValue) && a[0].equals(scheme)) {
+                return a[2];
+            }
+        }
+        return null;
+    }
 
     /** 表に無ければ null（＝呼び出し側が拒否する）。 */
     static Concept of(String type) {

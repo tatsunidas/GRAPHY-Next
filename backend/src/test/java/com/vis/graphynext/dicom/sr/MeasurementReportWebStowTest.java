@@ -6,6 +6,7 @@ package com.vis.graphynext.dicom.sr;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
@@ -50,6 +51,15 @@ class MeasurementReportWebStowTest {
         return a;
     }
 
+    /** 参照される画像（Enhanced MR・5 フレーム）のメタデータ。WADO-RS /metadata が返す形。 */
+    private static Attributes referencedInstance() {
+        Attributes a = new Attributes();
+        a.setString(Tag.SOPInstanceUID, VR.UI, "1.2.3.4.9.1");
+        a.setString(Tag.SOPClassUID, VR.UI, org.dcm4che3.data.UID.EnhancedMRImageStorage);
+        a.setInt(Tag.NumberOfFrames, VR.IS, 5);
+        return a;
+    }
+
     private static Attributes meta() {
         Attributes t = new Attributes();
         t.setString(Tag.PatientID, VR.LO, "WEB-PAT");
@@ -63,7 +73,7 @@ class MeasurementReportWebStowTest {
     void webでは_PACSの雛形でSRを作りSTOWで書く_保管庫へは入れない() throws Exception {
         WebDicomDataService web = mock(WebDicomDataService.class);
         when(web.searchSeries(any(), any())).thenReturn(List.of(seriesLevel("1.2.3.4.9")));
-        when(web.seriesMetadata("1.2.3.4", "1.2.3.4.9")).thenReturn(List.of(meta()));
+        when(web.seriesMetadata("1.2.3.4", "1.2.3.4.9")).thenReturn(List.of(meta(), referencedInstance()));
         DicomStorageService storage = mock(DicomStorageService.class);
 
         MeasurementReportService.Result r = new MeasurementReportService(storage, provider(web)).create(request());
@@ -76,8 +86,38 @@ class MeasurementReportWebStowTest {
         assertEquals("WEB-PAT", sr.getString(Tag.PatientID));
         assertEquals("1.2.3.4", sr.getString(Tag.StudyInstanceUID));
         assertEquals(r.sopInstanceUid(), sr.getString(Tag.SOPInstanceUID));
+        // 参照は PACS から引いた実際の SOP クラス（Secondary Capture 固定ではない）。
+        assertEquals(org.dcm4che3.data.UID.EnhancedMRImageStorage,
+                sr.getNestedDataset(Tag.CurrentRequestedProcedureEvidenceSequence)
+                        .getNestedDataset(Tag.ReferencedSeriesSequence)
+                        .getNestedDataset(Tag.ReferencedSOPSequence)
+                        .getString(Tag.ReferencedSOPClassUID));
         verify(storage, never()).ingest(any(java.nio.file.Path.class), org.mockito.ArgumentMatchers.anyBoolean());
         verify(storage, never()).resolveFiles(any(), any());
+    }
+
+    @Test
+    void 負例_webで参照する画像を_PACSから引けなければ_STOWせず断る() {
+        WebDicomDataService web = mock(WebDicomDataService.class);
+        when(web.searchSeries(any(), any())).thenReturn(List.of(seriesLevel("1.2.3.4.9")));
+        when(web.seriesMetadata("1.2.3.4", "1.2.3.4.9")).thenReturn(List.of(meta())); // 参照先が無い
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new MeasurementReportService(mock(DicomStorageService.class), provider(web)).create(request()));
+        assertTrue(e.getMessage().contains("1.2.3.4.9.1"));
+        verify(web, never()).storeDatasets(anyList());
+    }
+
+    @Test
+    void 負例_webで参照する画像のシリーズ_UID_が無ければ断る() {
+        WebDicomDataService web = mock(WebDicomDataService.class);
+        when(web.searchSeries(any(), any())).thenReturn(List.of(seriesLevel("1.2.3.4.9")));
+        when(web.seriesMetadata("1.2.3.4", "1.2.3.4.9")).thenReturn(List.of(meta(), referencedInstance()));
+        MeasurementReportRequest noSeries = new MeasurementReportRequest("1.2.3.4", "x", "x", null,
+                List.of(new MeasurementGroup("1", null, null, null, "1.2.3.4.9.1",
+                        List.of(new Measurement("longAxis", 12.0, "mm")))), List.<Finding>of(), null);
+        assertThrows(IllegalArgumentException.class,
+                () -> new MeasurementReportService(mock(DicomStorageService.class), provider(web)).create(noSeries));
+        verify(web, never()).storeDatasets(anyList());
     }
 
     @Test

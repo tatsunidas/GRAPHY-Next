@@ -38,6 +38,10 @@ class MeasurementReportLegacyGoldenTest {
 
     private final MeasurementReportService service = new MeasurementReportService(null);
 
+    private Attributes build(Attributes tmpl, MeasurementReportRequest req, LocalDateTime now) {
+        return service.build(tmpl, req, now, SrTestRefs.singleFrameCt(req));
+    }
+
     private static Attributes template() {
         Attributes t = new Attributes();
         t.setSpecificCharacterSet("ISO_IR 192");
@@ -76,7 +80,7 @@ class MeasurementReportLegacyGoldenTest {
                 "1.2.3.4.9", "1.2.3.4.9.1", legacyMeasurements());
         MeasurementReportRequest req = new MeasurementReportRequest("1.2.3.4", "Golden", "Golden report",
                 "Kobayashi^Tatsuaki", List.of(g), null, new Producer("golden", "Golden", "0.0.1"));
-        return service.build(template(), req, NOW);
+        return build(template(), req, NOW);
     }
 
     /** タグ・VR・値を深さ優先で並べる。VR が UI の値は採番で変わるので伏せる。 */
