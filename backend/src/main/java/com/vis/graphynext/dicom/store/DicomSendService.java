@@ -43,6 +43,13 @@ public class DicomSendService {
     }
 
     private com.vis.graphynext.dicom.commitment.StorageCommitmentService commitment;
+    private com.vis.graphynext.dicom.DicomRemoteAeService remoteAes;
+
+    /** 送信先ごとの通信パラメータを引くため（無ければ既定の通信条件）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setRemoteAes(com.vis.graphynext.dicom.DicomRemoteAeService remoteAes) {
+        this.remoteAes = remoteAes;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setCommitment(com.vis.graphynext.dicom.commitment.StorageCommitmentService commitment) {
@@ -156,7 +163,7 @@ public class DicomSendService {
                     public boolean cancelled() {
                         return listener.cancelled();
                     }
-                });
+                }, remoteAes == null ? null : remoteAes.netFor(host, port, calledAet));
         List<String> msgs = new ArrayList<>(notes);
         msgs.addAll(r.messages());
         String commitmentTx = null;

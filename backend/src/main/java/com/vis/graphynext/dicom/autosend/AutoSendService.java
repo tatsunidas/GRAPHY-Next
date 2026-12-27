@@ -224,7 +224,8 @@ public class AutoSendService {
         DicomStoreScu.BatchResult r;
         try (BusyStudies.Hold hold = busy.hold(studies)) {
             r = scu.storeAll(dest.host(), dest.port(), dest.aeTitle(), localAe.aeTitle(), files,
-                    dest.tls() ? tlsService.effective() : null, DicomStoreScu.TsPolicy.STORED);
+                    dest.tls() ? tlsService.effective() : null, DicomStoreScu.TsPolicy.STORED,
+                    DicomStoreScu.SendListener.NONE, dest.net());
         }
         Set<String> sent = new HashSet<>(r.sentSops());
         Set<String> permanent = new HashSet<>(r.permanentFailedSops());

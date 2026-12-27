@@ -49,11 +49,19 @@ public class DicomEchoScu {
 
     /** TLS 付き C-ECHO。{@code tls} が null/usable でないときは平文。 */
     public EchoResult echo(String host, int port, String calledAet, String callingAet, DicomProperties.Tls tls) {
+        return echo(host, port, calledAet, callingAet, tls, DicomNetProfile.DEFAULT);
+    }
+
+    /** 相手先ごとの通信パラメータつき C-ECHO。{@code net} の指定のない項目は従来どおり。 */
+    public EchoResult echo(String host, int port, String calledAet, String callingAet, DicomProperties.Tls tls,
+                           DicomNetProfile net) {
+        net = DicomNetProfile.orDefault(net);
         long start = System.nanoTime();
 
         Device device = new Device("graphy-echo-scu");
         Connection local = new Connection();
-        local.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        local.setConnectTimeout(net.connectTimeoutOr(CONNECT_TIMEOUT_MS));
+        net.apply(local);
         ApplicationEntity ae = new ApplicationEntity(callingAet);
         device.addConnection(local);
         device.addApplicationEntity(ae);
@@ -67,7 +75,7 @@ public class DicomEchoScu {
         Connection remote = new Connection();
         remote.setHostname(host);
         remote.setPort(port);
-        remote.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        remote.setConnectTimeout(net.connectTimeoutOr(CONNECT_TIMEOUT_MS));
 
         // TLS: 鍵材料を Device へ、cipher/protocol を両 Connection へ（SCU は needClientAuth=false）。
         if (tls != null && tls.isUsable()) {
@@ -83,7 +91,7 @@ public class DicomEchoScu {
 
         Association as = null;
         try {
-            as = ae.connect(local, remote, rq);
+            as = net.connect(ae, local, remote, rq);
             DimseRSP rsp = as.cecho();
             rsp.next(); // 応答を待つ
             int status = rsp.getCommand().getInt(Tag.Status, -1);

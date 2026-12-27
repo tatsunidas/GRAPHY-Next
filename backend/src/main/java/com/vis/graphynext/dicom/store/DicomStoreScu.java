@@ -310,6 +310,15 @@ public class DicomStoreScu {
 
     public BatchResult storeAll(String host, int port, String calledAet, String callingAet, List<Path> files,
                                 com.vis.graphynext.dicom.DicomProperties.Tls tls, TsPolicy policy, SendListener listener) {
+        return storeAll(host, port, calledAet, callingAet, files, tls, policy, listener,
+                com.vis.graphynext.dicom.DicomNetProfile.DEFAULT);
+    }
+
+    /** 相手先ごとの通信パラメータつき。{@code net} の指定のない項目は従来どおり。 */
+    public BatchResult storeAll(String host, int port, String calledAet, String callingAet, List<Path> files,
+                                com.vis.graphynext.dicom.DicomProperties.Tls tls, TsPolicy policy, SendListener listener,
+                                com.vis.graphynext.dicom.DicomNetProfile net) {
+        net = com.vis.graphynext.dicom.DicomNetProfile.orDefault(net);
         int total = files.size();
         listener.onTotal(total);
         List<String> messages = new ArrayList<>();
@@ -378,7 +387,8 @@ public class DicomStoreScu {
 
         Device device = new Device("graphy-store-scu");
         Connection local = new Connection();
-        local.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        local.setConnectTimeout(net.connectTimeoutOr(CONNECT_TIMEOUT_MS));
+        net.apply(local);
         ApplicationEntity ae = new ApplicationEntity(callingAet);
         device.addConnection(local);
         device.addApplicationEntity(ae);
@@ -392,7 +402,7 @@ public class DicomStoreScu {
         Connection remote = new Connection();
         remote.setHostname(host);
         remote.setPort(port);
-        remote.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        remote.setConnectTimeout(net.connectTimeoutOr(CONNECT_TIMEOUT_MS));
 
         if (tls != null && tls.isUsable()) {
             com.vis.graphynext.dicom.DicomTls.applyKeyMaterial(device, tls);
@@ -417,7 +427,7 @@ public class DicomStoreScu {
         int sent = 0;
         Association as = null;
         try {
-            as = ae.connect(local, remote, rq);
+            as = net.connect(ae, local, remote, rq);
             for (Item it : items) {
                 if (listener.cancelled()) {
                     break;
