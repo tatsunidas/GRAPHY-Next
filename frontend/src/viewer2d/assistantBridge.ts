@@ -293,7 +293,7 @@ export function executeCommand(deps: BridgeDeps, cmd: BridgeCommand): ActionResu
         c = p.center as number;
         w = p.width as number;
       }
-      if (view) inverse.push({ id: "setWindowLevel", params: { center: view.windowCenter, width: Math.max(1, view.windowWidth) } });
+      if (view) inverse.push({ id: "setWindowLevel", params: { center: view.windowCenter, width: view.windowWidth > 0 ? view.windowWidth : 1 } });
       if (cmd.id === "resetWindow") deps.run(targets, (x) => x.resetWindow());
       else deps.run(targets, (x) => x.setWindowLevel(c, w));
       break;

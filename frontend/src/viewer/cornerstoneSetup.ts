@@ -35,7 +35,6 @@ import {
   addTool,
   PanTool,
   ZoomTool,
-  WindowLevelTool,
   LengthTool,
   BidirectionalTool,
   AngleTool,
@@ -65,6 +64,7 @@ import {
   annotation as csAnnotation,
   Enums as csToolsEnums,
 } from "@cornerstonejs/tools";
+import { GraphyWindowLevelTool } from "./windowLevelTool";
 import {
   FreeLineRoiTool,
   FreehandRoiTool,
@@ -167,7 +167,7 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       toolsInit();
       addTool(PanTool);
       addTool(ZoomTool);
-      addTool(WindowLevelTool);
+      addTool(GraphyWindowLevelTool);
       // 計測（ROI）ツール。各 base ビューポートのツールグループへ後で追加し、setActiveTool で切替。
       addTool(LengthTool);
       // RECIST 1.1 の標準計測（長径＋それに直交する短径を 1 つの注釈で持つ）。

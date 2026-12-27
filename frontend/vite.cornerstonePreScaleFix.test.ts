@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { applyPreScaleFloatFix, applySetPixelDataTypeFix } from "./vite.cornerstonePreScaleFix";
+import { applyPreScaleFloatFix, applyScaledMinMaxFix, applySetPixelDataTypeFix, cornerstonePreScaleFix } from "./vite.cornerstonePreScaleFix";
 import getPixelDataTypeFromMinMax from "./node_modules/@cornerstonejs/dicom-image-loader/dist/esm/shared/getPixelDataTypeFromMinMax.js";
 
 const SRC = fs.readFileSync(
@@ -156,5 +156,49 @@ describe("applySetPixelDataTypeFix（デコード後にメインスレッドで�
 
   it("【負例】置換対象が無い入力では throw する", () => {
     expect(() => applySetPixelDataTypeFix("function other() {}")).toThrow(/setPixelDataType\.js の置換対象が 0 個/);
+  });
+});
+
+describe("applyScaledMinMaxFix（負の slope で最小・最大が入れ替わる）", () => {
+  const fixed = applyScaledMinMaxFix(SRC);
+  const load = (code: string) => {
+    const names = ["_calculateScaledMinMax", ...(code.includes("_graphyScaledEnds") ? ["_graphyScaledEnds"] : [])];
+    const body = [...names, "_validateScalingParameters", "_getDefaultPixelDataArray", "_handlePreScaleSetup"]
+      .map((n) => fn(code, n)).join("\n");
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    return new Function("getPixelDataTypeFromMinMax", `${body}\nreturn { minMax: _calculateScaledMinMax, setup: _handlePreScaleSetup };`)(getPixelDataTypeFromMinMax) as {
+      minMax: (min: number, max: number, p: Record<string, unknown>) => { min: number; max: number };
+      setup: (o: unknown, min: number, max: number, f: { pixelData: Uint16Array }) => ArrayLike<number> & { [i: number]: number };
+    };
+  };
+  const before = load(SRC);
+  const after = load(fixed);
+  const negative = { rescaleSlope: -1, rescaleIntercept: 1000 };
+
+  it("【再現】修正前: 最小 > 最大になり、Uint8Array が選ばれる", () => {
+    expect(before.minMax(0, 1000, negative)).toEqual({ min: 1000, max: 0 });
+    expect(before.setup({ preScale: { scalingParameters: negative } }, 0, 1000, { pixelData: Uint16Array.from([0, 100, 1000]) })).toBeInstanceOf(Uint8Array);
+  });
+
+  it("修正後: 最小 ≤ 最大で、値が収まる型になる", () => {
+    expect(after.minMax(0, 1000, negative)).toEqual({ min: 0, max: 1000 });
+    const a = after.setup({ preScale: { scalingParameters: negative } }, 0, 1000, { pixelData: Uint16Array.from([0, 100, 1000]) });
+    expect(a).toBeInstanceOf(Uint16Array);
+    expect(Array.from(a)).toEqual([0, 100, 1000]);
+  });
+
+  it("SUV（PT）と線量（RTDOSE）の係数が負でも順が保たれる。正の係数は修正前と同じ", () => {
+    expect(after.minMax(0, 10, { modality: "PT", suvbw: -2, rescaleSlope: 1, rescaleIntercept: 0 })).toEqual({ min: -20, max: -0 });
+    expect(after.minMax(0, 10, { modality: "RTDOSE", doseGridScaling: -0.5 })).toEqual({ min: -5, max: -0 });
+    const p = { rescaleSlope: 2, rescaleIntercept: -1024 };
+    expect(after.minMax(0, 100, p)).toEqual(before.minMax(0, 100, p));
+  });
+
+  it("ビルドのプラグインは、ワーカーの 2 つの修正を両方当てる", () => {
+    const transform = cornerstonePreScaleFix().transform as (code: string, id: string) => { code: string } | null;
+    const out = transform(SRC, "/x/node_modules/@cornerstonejs/dicom-image-loader/dist/esm/decodeImageFrameWorker.js")!.code;
+    expect(out).toContain("_graphyScaledEnds");
+    expect(out).toContain("hasFloatScaling");
+    expect(transform("x", "/x/other.js")).toBeNull();
   });
 });

@@ -301,14 +301,16 @@ test("tools: 操作の固定リストは registry.ts と一致する（表示 = 
 
 test("tools: 表示操作の引数の範囲・ツール名は registry.ts（2D 窓の validateAction）と同じ", () => {
   assert.match(REGISTRY, /center: \{ type: "number", min: -100000, max: 100000/);
-  assert.match(REGISTRY, /width: \{ type: "number", min: 1, max: 200000/);
+  assert.match(REGISTRY, /width: \{ type: "number", min: COLLAPSED_MIN_WIDTH, max: 200000/);
+  const voi = require("node:fs").readFileSync(path.join(__dirname, "..", "frontend", "src", "viewer", "voiFunction.ts"), "utf8");
+  assert.match(voi, /COLLAPSED_MIN_WIDTH = 1e-12;/);
   assert.match(REGISTRY, /times: \{ type: "integer", min: 1, max: 3/);
   assert.match(REGISTRY, /index: \{ type: "integer", min: 0, max: 1_000_000/);
   assert.match(REGISTRY, /cols: \{ type: "integer", min: 0, max: 8/); // 0 = 自動（undo が使う）。MCP のツールには出さない（AI には明示の列数を使わせる）
   assert.match(REGISTRY, /name: \{ type: "string", maxLength: 60/);
   const tool = (n) => T.TOOLS.find((t) => t.name === n).inputSchema.properties;
   assert.deepEqual([tool("set_window_level").center.minimum, tool("set_window_level").center.maximum], [-100000, 100000]);
-  assert.deepEqual([tool("set_window_level").width.minimum, tool("set_window_level").width.maximum], [1, 200000]);
+  assert.deepEqual([tool("set_window_level").width.minimum, tool("set_window_level").width.maximum], [1e-12, 200000]);
   assert.deepEqual([tool("rotate_view").times.minimum, tool("rotate_view").times.maximum], [1, 3]);
   assert.deepEqual([tool("go_to_slice").index.minimum, tool("go_to_slice").index.maximum], [0, 1_000_000]);
   assert.deepEqual([tool("set_layout").cols.minimum, tool("set_layout").cols.maximum], [1, 8]); // registry の範囲（0〜8）に含まれる
