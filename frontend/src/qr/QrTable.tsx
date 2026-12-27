@@ -336,17 +336,19 @@ function RetrieveCell({
   }
   const outcome = job && job.done && job.success ? retrieveOutcome(job.subOps) : "ok";
   return (
-    <div style={{ display: "flex", gap: 4, width: 140 }}>
+    <div style={{ width: 140 }}>
+    <div style={{ display: "flex", gap: 4 }}>
       <button style={retBtn} onClick={onClick}>{t("qr.col.retrieve")}</button>
       {job && job.done && job.success && (
         <button style={openBtn} title={t("qr.openInViewer")} onClick={onOpen}>{t("qr.openInViewer")}</button>
       )}
+    </div>
       {(outcome === "partial" || outcome === "warning") && job?.subOps && (
-        <span data-testid="qr-sub-outcome" style={{ fontSize: 10, color: outcome === "partial" ? "#b00020" : "#8a5a00" }}
+        <div data-testid="qr-sub-outcome" style={{ fontSize: 10, color: outcome === "partial" ? "#b00020" : "#8a5a00", marginTop: 2 }}
           title={(job.subOps.failedSopUids ?? []).join("\n") || undefined}>
           {t(outcome === "partial" ? "qr.sub.partial" : "qr.sub.warning",
             { completed: job.subOps.completed ?? 0, failed: job.subOps.failed ?? 0, warning: job.subOps.warning ?? 0 })}
-        </span>
+        </div>
       )}
     </div>
   );
