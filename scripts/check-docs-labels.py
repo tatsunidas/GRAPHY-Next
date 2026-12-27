@@ -2,7 +2,7 @@
 """マニュアルに書いた画面の文言が、アプリの日本語の文言と一致しているか照合する。
 
 マニュアルでは、画面に出る文言（メニュー名・ボタン名・項目名）を `**文言**{.ui}` と書く。
-その文言が frontend/src/i18n/ja.ts のどれかの値と**完全一致**しなければ失敗する（アプリの文言を変えたのに
+その文言が frontend/src/i18n/ja/*.ts のどれかの値と**完全一致**しなければ失敗する（アプリの文言を変えたのに
 マニュアルが古いまま、の検出）。正規化（NFKC など）はしない: 全角・半角や互換漢字の食い違いも不一致として出す。
 
 使い方: python3 scripts/check-docs-labels.py [--docs docs] [--ja frontend/src/i18n/ja.ts]
@@ -20,10 +20,12 @@ UI = re.compile(r"\*\*([^*\n]+?)\*\*\{\s*\.ui\s*\}")
 
 def load_labels(ja: pathlib.Path) -> set[str]:
     out: set[str] = set()
-    for line in ja.read_text(encoding="utf-8").splitlines():
-        m = ENTRY.match(line)
-        if m:
-            out.add(json.loads(m.group("val")))
+    # 文言は ja.ts の隣の ja/ に、キーの先頭の語ごとに分けて置いてある（ja.ts は索引）。
+    for path in [ja, *sorted(ja.with_suffix("").glob("*.ts"))]:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            m = ENTRY.match(line)
+            if m:
+                out.add(json.loads(m.group("val")))
     return out
 
 
@@ -39,7 +41,7 @@ def main() -> int:
         return 2
     if len(labels) < 100:
         # 形式が変わって 1 件も拾えないと、全件「不一致」か、逆に何も照合しないまま通ってしまう。
-        print(f"ja.ts から文言を {len(labels)} 件しか読めません（形式が変わった可能性）", file=sys.stderr)
+        print(f"ja.ts と ja/ から文言を {len(labels)} 件しか読めません（形式が変わった可能性）", file=sys.stderr)
         return 2
     checked = 0
     bad: list[str] = []

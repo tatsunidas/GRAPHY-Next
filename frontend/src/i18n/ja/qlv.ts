@@ -1,0 +1,57 @@
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+// "qlv." で始まるキー。ja と en の同じ名前のファイルをそろえる。
+const dict: Record<string, string> = {
+  // QLV（左室造影）。fw/angio-design.md §9.2 / A5b
+  "qlv.open": "LV 解析",
+  "qlv.title": "左室造影の定量解析（QLV・単一面）",
+  "qlv.frames": "ED / ES フレーム",
+  "qlv.ed": "ED（拡張末期・心室が最大）",
+  "qlv.es": "ES（収縮末期・心室が最小）",
+  "qlv.edv": "EDV（拡張末期容積）",
+  "qlv.esv": "ESV（収縮末期容積）",
+  "qlv.frames.confirm": "{{which}} のフレームを {{from}} → {{to}} に変えます。この位相に引いた輪郭（{{points}} 点）は破棄されます。",
+  "qlv.frames.confirm.ok": "変更して輪郭を破棄",
+  "qlv.frames.hint": "グラフの縦線を左右にドラッグしてフレームを選べます（離した時点で確定）。緑＝ED（拡張末期）は造影面積が最大＝カーブの山、橙＝ES（収縮末期）は最小＝谷に来るのが正しい向きです。⚠️ フレームを変えると、その位相に引いた輪郭は破棄されます（別の心位相を指すため）。",
+  "qlv.framesHint": "曲線は各フレームの造影面積です（緑＝ED / 橙＝ES）。提案は目安なので、必ず動きを見て確かめてください。造影剤注入で心室期外収縮が起きることがあり、その直後の心拍は EF を過大評価します。",
+  "qlv.resuggest": "提案し直す",
+  "qlv.resuggestRoi": "輪郭の範囲で提案し直す",
+  "qlv.resuggestRoiTitle": "ED 輪郭の外接矩形の中だけで造影面積を数え直します。画面全体で数えると横隔膜・脊椎・カテーテル・大動脈を拾ってしまい、心室の拡張・収縮を表しません。",
+  "qlv.contour": "左室輪郭",
+  "qlv.edit.ed": "ED（拡張末期）を引く",
+  "qlv.edit.es": "ES（収縮末期）を引く",
+  "qlv.clearContour": "この輪郭を消す",
+  "qlv.frameLocked": "輪郭を引いている間はフレームを固定しています（ホイール・シネ・スライダーは効きません）。別のフレームで引くには、上の ED / ES フレームを指定し直してください。",
+  "qlv.editor.hint": "大動脈弁輪の一端 → 心尖 → 他端 の順にクリックします（最初と最後の点を結ぶ弦が弁面、そこから長軸が決まります）。点はドラッグで移動、右クリック（または Alt＋クリック）で削除。線の途中をクリックすると間に挿入されます。",
+  "qlv.result": "結果",
+  "qlv.needContours": "ED と ES の両方の輪郭を引くと結果が出ます。",
+  "qlv.ef": "駆出率 (EF)",
+  "qlv.noVolume": "—（未校正）",
+  "qlv.kennedy": "Kennedy 補正",
+  "qlv.wallMotionMethod": "壁運動は「弧長で対応付けた弦の短縮」です（無次元）。Sheehan の centerline 法ではありません。正常値データベースは持たないため、正常・異常の判定は行いません。",
+  "qlv.areaLengthCaveat": "Area-Length 法（単一面）は左室を回転楕円体と仮定します。心尖部瘤・著しい変形では誤差が大きくなります。単一面 RAO 30° での撮影を前提とします。",
+  "qlv.saved": "計測値を保存しました（{{uid}}）",
+  "qlv.error.curve": "造影面積の時系列を作れませんでした。フレーム数が足りないか、画素を読めていません。",
+  "qlv.step.frames": "ED / ES の決定",
+  "qlv.step.edContour": "ED の輪郭",
+  "qlv.step.esContour": "ES の輪郭",
+  "qlv.step.result": "結果の確認",
+  "qlv.step.note.framesAuto": "自動提案のまま（未確認）",
+  "qlv.step.note.framesManual": "人が選択",
+  "qlv.step.note.points": "{{n}} 点",
+  "qlv.step.reason.uncalibrated": "未校正でも EF は正しく出ます。容積 (mL) と Kennedy 補正だけが出せません",
+  "qlv.step.reason.tooFewPoints": "点が足りません（4 点以上）",
+  "qlv.step.reason.fillingNotDetected": "1 フレーム目から造影が満量です。立ち上がりを観測できていないので、ED/ES を必ず目で確かめてください",
+  "qlv.step.reason.esBeforeEd": "ED より後に収縮末期が見つかりませんでした。心周期が 1 つ分入っていない可能性があります",
+  "qlv.step.reason.shortWindow": "探索できる区間が短すぎます。ED/ES を手で選んでください",
+  "qlv.step.reason.implausibleInterval": "ED → ES の間隔が生理的にありえません（収縮期は約 200〜500ms）。左室の範囲で提案し直すか、手で選んでください",
+  "qlv.warn.noCardiacRipple":
+    "⚠ 面積の波から心周期を読み取れず、単純な最大・最小から提案しました。指標が心室の大きさを見ていない疑いがあります（ED の輪郭を引いて「輪郭の範囲で再提案」を押すか、グラフの縦線を山と谷へ動かしてください）。",
+  "qlv.warn.uncalibrated": "⚠ 未校正のため容積 (mL) は出せません。EF はスケール不変なので正しい値です。",
+  "qlv.warn.esLargerThanEd": "⚠ ES の容積が ED を上回っています。フレームの選択か輪郭の引き方を見直してください。",
+  "qlv.warn.kennedyNegative": "⚠ Kennedy 補正後の容積が負になったため、補正値は表示していません。",
+  "qlv.warn.valveWidthMismatch": "⚠ ED と ES で弁輪の幅が大きく違います。同じ弁面を指しているか確かめてください。",
+};
+export default dict;

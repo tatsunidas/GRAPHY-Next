@@ -1,0 +1,57 @@
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+// "sc." で始まるキー。ja と en の同じ名前のファイルをそろえる。
+const dict: Record<string, string> = {
+  "sc.dsaShiftLeft": "DSA: move mask 1px left",
+  "sc.dsaShiftRight": "DSA: move mask 1px right",
+  "sc.dsaShiftUp": "DSA: move mask 1px up",
+  "sc.dsaShiftDown": "DSA: move mask 1px down",
+  "sc.dsaShiftFine": "DSA: add Shift for 0.1px steps (plain arrows still page through slices)",
+
+  // keyboard shortcuts
+  "sc.title": "Keyboard Shortcuts",
+  "sc.planned": "(planned)",
+  "sc.group.global": "Global",
+  "sc.group.tools": "Tools",
+  "sc.group.navigation": "Image Navigation",
+  "sc.group.display": "Display & Reset",
+  "sc.group.system": "General / System",
+  "sc.openSettings": "Open settings",
+  "sc.openAssistant": "Open AI Assistant (standalone)",
+  "sc.openDb": "Open database tables (standalone)",
+  "sc.showHelp": "Show keyboard shortcuts",
+  "sc.closeDialog": "Close dialog",
+  "sc.toolWl": "Window/Level",
+  "sc.toolPan": "Pan",
+  "sc.toolZoom": "Zoom",
+  "sc.toolLength": "Length / Distance",
+  "sc.toolAngle": "Angle",
+  "sc.toolRoiRect": "ROI Rectangle",
+  "sc.toolRoiEllipse": "ROI Ellipse",
+  "sc.toolRoiRange": "Select ROIs by area",
+  "sc.toolCrosshairs": "Crosshairs (MPR)",
+  "sc.navNextSlice": "Next slice",
+  "sc.navPrevSlice": "Previous slice",
+  "sc.navNextSeries": "Next series",
+  "sc.navPrevSeries": "Previous series",
+  "sc.navCine": "Cine play / stop",
+  "sc.navFirst": "First slice",
+  "sc.navLast": "Last slice",
+  "sc.dispReset": "Reset view (or close dialog if open)",
+  "sc.dispInvert": "Invert grayscale",
+  "sc.dispOverlay": "Toggle overlay info",
+  "sc.dispFullscreen": "Fullscreen",
+  "sc.sysUndo": "Undo",
+  "sc.sysRedo": "Redo (Win: Ctrl+Y / Mac: ⌘⇧Z)",
+  "sc.sysDelete": "Delete selected measurement / ROI",
+  "sc.keyImageToggle": "Mark / unmark the shown image as a key image",
+  "sc.keyImageNext": "Go to the next key image",
+  "sc.keyImagePrev": "Go to the previous key image",
+  "sc.roiCopy": "Copy the selected ROI",
+  "sc.roiPaste": "Paste the ROI onto the displayed slice",
+  "sc.roiMultiSelect": "Add or remove an ROI from the selection (selected ROIs on the displayed slice move together)",
+  "sc.roiDeselect": "Deselect ROIs (drag inside a selected ROI to move it; deselect to draw a new ROI inside it)",
+};
+export default dict;

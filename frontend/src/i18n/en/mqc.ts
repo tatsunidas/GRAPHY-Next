@@ -1,0 +1,51 @@
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+// "mqc." で始まるキー。ja と en の同じ名前のファイルをそろえる。
+const dict: Record<string, string> = {
+  // monitor QC (mqc)
+  "mqc.intro": "Simple, sensor-free monitor diagnostics: inspect connected displays and run visual test patterns for routine visual QC.",
+  "mqc.limit": "This is for visual evaluation only. Absolute luminance (cd/m²) and DICOM GSDF conformance require an external photometer and are not measured here.",
+  "mqc.sec.displays": "Connected displays",
+  "mqc.layout.note": "Order and orientation are the values set in the OS (numbered left to right). Physical pixels are estimated as the displayed size × scale factor; '≈' marks a rounded value. Diagnostic monitors are not identified automatically.",
+  "mqc.layout.unknown": "Unknown",
+  "mqc.layout.orient.portrait": "Portrait",
+  "mqc.layout.orient.landscape": "Landscape",
+  "mqc.layout.orient.square": "Square",
+  "mqc.layout.col.orderOrientation": "Order / orientation",
+  "mqc.layout.col.physicalMp": "Pixels (physical)",
+  "mqc.sec.current": "Current window's monitor",
+  "mqc.sec.howto": "How to use",
+  "mqc.refresh": "Refresh",
+  "mqc.desktopOnly": "Display enumeration is available in the desktop app only.",
+  "mqc.noDisplays": "No displays reported.",
+  "mqc.col.name": "Display",
+  "mqc.col.resolution": "Resolution",
+  "mqc.col.scale": "Scale",
+  "mqc.col.depth": "Color depth",
+  "mqc.col.colorSpace": "Color space",
+  "mqc.primary": "Primary",
+  "mqc.internal": "Internal",
+  "mqc.showPattern": "Show pattern",
+  "mqc.cur.dpr": "Device pixel ratio",
+  "mqc.cur.colorDepth": "Color depth",
+  "mqc.cur.gamut": "Color gamut",
+  "mqc.cur.dynamicRange": "Dynamic range",
+  "mqc.howto.1": "Click “Show pattern” to open fullscreen test patterns on that monitor.",
+  "mqc.howto.2": "In near-black / near-white patterns, count how many faint squares you can distinguish, and compare over time to spot output degradation.",
+  "mqc.howto.3": "Use ←/→ to switch patterns, ↑/↓ to change level (uniformity), H to toggle the toolbar, Esc to close.",
+  "mqc.level": "Level",
+  "mqc.hint.keys": "←/→ pattern · ↑/↓ level · H toolbar · Esc close",
+  "mqc.close": "Close",
+  "mqc.pat.qc": "QC (overall)",
+  "mqc.pat.rampSteps": "Grayscale steps",
+  "mqc.pat.rampSmooth": "Smooth ramp",
+  "mqc.pat.nearBlack": "Near-black",
+  "mqc.pat.nearWhite": "Near-white",
+  "mqc.pat.uniformity": "Uniformity",
+  "mqc.pat.linePairs": "Line pairs",
+  "mqc.pat.grid": "Geometry grid",
+  "mqc.pat.colorBars": "Color bars",
+};
+export default dict;

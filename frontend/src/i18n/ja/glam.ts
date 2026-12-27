@@ -1,0 +1,52 @@
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+// "glam." で始まるキー。ja と en の同じ名前のファイルをそろえる。
+const dict: Record<string, string> = {
+  // GLAM 解析（別ウィンドウ #glam）
+  "glam.menu": "GLAM 解析",
+  "glam.title": "GLAM 解析（ROI 全体）",
+  "glam.field.target": "対象シリーズ",
+  "glam.field.mask": "ROI マスク（必須）",
+  "glam.mask.none": "（選択してください）",
+  "glam.field.maxRadius": "最大半径（ボクセル）",
+  "glam.note": "ROI 全体を 1 つの領域として 1 回だけ計算します。可視化マップと違いカーネルが無いので、遠距離まで見られます。計算量は ROI ボクセル数の 2 乗で増えます。",
+  "glam.run": "解析",
+  "glam.running": "計算中…",
+  "glam.err.needMask": "ROI マスクを選択してください。全面では動径分布が組織ではなく画像の外形を測ってしまいます。",
+  "glam.err.noContext": "対象が渡されていません。2D ビューアの 解析 ▸ GLAM 解析 から開いてください。",
+  "glam.summary": "ROI {{voxels}} ボクセル ・ {{bins}} ビン ・ 最大半径 {{radius}}",
+  "glam.warn.anisotropic": "非等方ボクセル ({{x}}, {{y}}, {{z}} mm)",
+  "glam.field.calibration": "校正（PET）",
+  "glam.calibration.noneWarn": "校正しない（Bq/mL のまま）: 固定ビン幅・範囲は放射能濃度に対する値で、SUV とは比べられません。結果と CSV に「校正なし」と残します。",
+  "glam.calibration.help": "固定ビン幅・範囲・特徴量は、校正後の値で計算します。体重・投与量・時刻などが DICOM に無いと、理由つきで失敗します（0 や既定値では埋めません）。",
+  "glam.unit": "値の単位: {{unit}}",
+  "glam.unit.unknown": "不明",
+  "glam.resampled": "リサンプリング済み ({{from}} → {{to}} mm)",
+  "glam.chart.selfAffinity": "自己親和性 g(α,α,r)",
+  "glam.chart.selfAffinity.help": "濃度値が自分自身と、距離 r でどれだけ集まっているか。破線の 1.0 が「偶然と区別がつかない」水準で、そこへ戻る距離がその組織の相関の長さです。",
+  "glam.chart.crossAffinity": "相互親和性 g(α,β,r)",
+  "glam.chart.crossAffinity.alpha": "基準の濃度値 α",
+  "glam.chart.crossAffinity.bin": "ビン {{bin}}（{{voxels}} ボクセル）",
+  "glam.chart.crossAffinity.help": "選んだ濃度値 α から見た、他の濃度値 β との距離ごとの関係。太い線が α 自身（＝自己親和性）です。親和性行列の非対角成分は、この曲線を潰したものにあたります。",
+  "glam.chart.occupancy": "ビン占有数",
+  "glam.chart.occupancy.help": "ビンごとのボクセル数。稀なビンほど g(r) は大きく跳ねるので、曲線を読む前に確認してください。",
+  "glam.chart.matrix": "親和性行列",
+  "glam.chart.matrix.help": "行 α・列 β は離散化後の濃度値。赤が正、青が負。灰色は ROI にその濃度値が無く未定義であることを表します。",
+  "glam.chart.empty": "描けるデータがありません。",
+  "glam.saved.title": "保存した解析",
+  "glam.saved.note": "保存は任意です。同じ ROI なら何度でも同じ結果が出るので、後で見返したいときだけ保存してください。",
+  "glam.saved.labelPlaceholder": "名前（省略可）",
+  "glam.saved.save": "保存",
+  "glam.saved.open": "開く",
+  "glam.saved.delete": "削除",
+  "glam.saved.empty": "保存された解析はありません。",
+  "glam.saved.meta": "{{bins}} ビン / R={{radius}}",
+  "glam.features.title": "特徴量（19 行列 × 8 統計）",
+  "glam.features.help": "上の図が記述子そのもので、この表はそれを統計で 1 つの数値に潰した「答え」です。空欄は ROI にその濃度値が無い等で定義されない組み合わせ（自己ペアだけの行列は対角/非対角の統計を持ちません）。",
+  "glam.features.count": "{{defined}} / {{total}} 個",
+  "glam.features.csv": "CSV で保存",
+  "glam.features.matrix": "行列",
+};
+export default dict;
