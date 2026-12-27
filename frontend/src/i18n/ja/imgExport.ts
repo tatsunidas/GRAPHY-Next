@@ -61,6 +61,8 @@ const dict: Record<string, string> = {
   "imgExport.dicom.display.keep": "記録せず元のまま（ファイルを 1 バイトも変えない）",
   "imgExport.dicom.note.tags": "画素・UID・患者情報は元のまま、窓幅・窓位（と反転）だけをタグに書きます。元の値は OriginalAttributesSequence に残します。反転（Presentation LUT Shape）は CT・MR では多くのビューアに無視されます。疑似カラー（LUT）は DICOM に記録されません。",
   "imgExport.dicom.note.keep": "元のファイルをそのまま書き出します。表示状態は記録されません。",
+  "imgExport.dicom.warn.sigmoid": "SIGMOID で表示中です。保存するのは線形の窓です。開き直すと、今の画面とは濃淡が変わります。",
+  "imgExport.dicom.warn.voilut": "VOI LUT で表示中です。保存するのは線形の窓で、変換表は取り除きます。開き直すと、今の画面とは濃淡が変わります。",
   "imgExport.dicom.warn": "DICOM のヘッダには患者名・患者 ID などがそのまま含まれ、匿名化されません。UID も元のままなので、同じデータベースへ取り込み直すと元の画像を上書きします。",
   "imgExport.dicom.block.synthetic": "合成表示では選べません",
   "imgExport.dicom.block.video": "動画では選べません",

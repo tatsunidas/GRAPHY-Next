@@ -13,6 +13,7 @@
  */
 import { autoWindowOrFlat } from "./autoWindow";
 import { readModalitySlice } from "./pixelCalibration";
+import { toneGray, type ToneRender } from "./toneCurve";
 import { buildStoredZip, type ZipEntry } from "./zipStore";
 
 /** 焼き込みに使う表示条件。 */
@@ -20,6 +21,8 @@ export interface XaExportWindow {
   windowCenter: number;
   windowWidth: number;
   invert: boolean;
+  /** SIGMOID・VOI LUT。無ければ線形。 */
+  tone?: ToneRender | null;
 }
 
 /** 値域 [center-width/2, center+width/2] を 0..255 に線形写像する（VOI の焼き込み）。 */
@@ -33,7 +36,7 @@ export function applyWindow(
   const range = win.windowWidth;
   const scale = range > 0 ? 255 / range : 0;
   for (let i = 0; i < values.length; i++) {
-    let v = (values[i] - lo) * scale;
+    let v = win.tone ? toneGray(win.tone, values[i], win.windowCenter, win.windowWidth) : (values[i] - lo) * scale;
     if (v < 0) v = 0;
     else if (v > 255) v = 255;
     out[i] = win.invert ? 255 - v : v;

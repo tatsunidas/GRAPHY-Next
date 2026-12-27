@@ -34,7 +34,10 @@ import {
   ZoomTool,
   Enums as csToolsEnums,
 } from "@cornerstonejs/tools";
-import { rangeFromWindow } from "./voiFunction";
+import { rangeFromWindow, voiFunctionOfViewport, type VoiFunction } from "./voiFunction";
+import { seriesToneOf, type SeriesTone } from "./seriesTone";
+import { convertRange, voiLutDomain } from "./toneCurve";
+import { setVolumeTone, volumeToneOf } from "./volumeTone";
 import { headerWindowUsable, rescaleCollapses, resolveHeaderFallback, seriesSpreadRange } from "./initialWindow";
 import { dataRangeWithoutPadding, storedPaddingOf } from "./pixelPadding";
 import { readModalityValues } from "./seriesValues";
@@ -562,7 +565,7 @@ export async function setupMprViewports(
  * （幅から 1 を引く整数の画像向けの式）で範囲にする。幅 0.002 の ADC（Parametric Map）では上下が逆転して
  * 3 面とも真っ白になった（fw/nifti-import.md §3.1・F3）。VolumeViewport は線形で描くので、関数は問わない。
  */
-export function exactMetadataVoiRange(volumeId: string): { lower: number; upper: number } | null {
+export function exactMetadataVoiRange(volumeId: string, fn: VoiFunction = "LINEAR"): { lower: number; upper: number } | null {
   const vol = cache.getVolume(volumeId) as AnyObj | undefined;
   const ids: string[] | undefined = vol?.imageIds;
   if (!ids?.length) return null;
@@ -570,13 +573,15 @@ export function exactMetadataVoiRange(volumeId: string): { lower: number; upper:
   const w = Number(Array.isArray(m?.windowWidth) ? m.windowWidth[0] : m?.windowWidth);
   const c = Number(Array.isArray(m?.windowCenter) ? m.windowCenter[0] : m?.windowCenter);
   if (!(w > 0) || !Number.isFinite(c)) return null;
-  return rangeFromWindow(c, w, "LINEAR");
+  return rangeFromWindow(c, w, fn);
 }
 
 /** 3 面の初期の窓（`range` が null なら cornerstone の既定のまま）。「既定」へ戻すときも同じものを使う。 */
 export interface MprDefaultWindow {
   readonly range: { lower: number; upper: number } | null;
   readonly source: WindowSourceState;
+  /** SIGMOID・VOI LUT（画像の指定）。線形は null。 */
+  readonly tone?: SeriesTone | null;
 }
 
 const mprDefaultWindows = new Map<string, MprDefaultWindow>();
@@ -607,6 +612,13 @@ export async function resolveMprDefaultWindow(volumeId: string): Promise<MprDefa
       result = { range: await seriesSpreadRange(ids, readModalityValues), source: { origin: "computed" } };
     }
   }
+  const tone = await seriesToneOf(ids);
+  if (tone?.kind === "voilut") {
+    result = { range: voiLutDomain(tone.lut), source: { origin: "header" }, tone };
+  } else if (tone?.kind === "sigmoid" && result.range) {
+    // ここまでの範囲は線形の約束（中心 ± 幅/2）。
+    result = { ...result, range: convertRange(result.range, "linear", "sigmoid"), tone };
+  }
   mprDefaultWindows.set(volumeId, result);
   return result;
 }
@@ -614,6 +626,7 @@ export async function resolveMprDefaultWindow(volumeId: string): Promise<MprDefa
 function applyMprDefaultWindow(vp: Types.IVolumeViewport, dflt: MprDefaultWindow | undefined): void {
   if (!dflt) return;
   setWindowSource((vp as AnyObj).element, dflt.source);
+  setVolumeTone(vp, dflt.tone ?? null);
   if (dflt.range) vp.setProperties({ voiRange: dflt.range });
 }
 
@@ -625,10 +638,12 @@ export function applyMprWl(
   width: number,
   origin: WindowOrigin = "user",
 ): void {
-  const { lower, upper } = rangeFromWindow(center, width, "LINEAR");
   for (const id of viewportIds) {
     try {
       const vp = engine.getViewport(id) as Types.IVolumeViewport;
+      // 表の表示中の窓の操作は線形にする。
+      if (volumeToneOf(vp) === "voilut") setVolumeTone(vp, null);
+      const { lower, upper } = rangeFromWindow(center, width, voiFunctionOfViewport(vp));
       setWindowSource((vp as AnyObj).element, { origin });
       vp.setProperties({ voiRange: { lower, upper } });
       vp.render();
@@ -788,11 +803,17 @@ export function setMprWlEnabled(toolGroupId: string, enabled: boolean, touchTool
   applyMprTouchTool(tg, touchTool);
 }
 
+/** このビューポートのシリーズが指定する階調。 */
+export function mprDefaultTone(vp: Types.IVolumeViewport): SeriesTone | null {
+  return mprDefaultWindows.get((vp as AnyObj).getVolumeId?.() ?? "")?.tone ?? null;
+}
+
 /** VOI を各面の既定（ボリューム metadata の VOI）へ戻す。 */
 export function resetMprWl(engine: RenderingEngine, viewportIds: string[]): void {
   for (const id of viewportIds) {
     try {
       const vp = engine.getViewport(id) as Types.IVolumeViewport & { resetProperties?: () => void };
+      setVolumeTone(vp, null);
       vp.resetProperties?.();
       applyMprDefaultWindow(vp, mprDefaultWindows.get((vp as AnyObj).getVolumeId?.() ?? ""));
       vp.render();

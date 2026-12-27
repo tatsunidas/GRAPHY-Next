@@ -2,6 +2,8 @@
  * MPR 画面の 3D MIP パネル。MPR が組んだボリュームを pure-vtk で最大値投影し、3 面の交点を目印で示す。
  * 回転・ズームはこのパネルの中だけで、3 面には影響しない。
  */
+import type { ToneRender } from "../viewer/toneCurve";
+import { windowFromRange } from "../viewer/voiFunction";
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import {
@@ -24,6 +26,8 @@ export interface Mpr3dPanelProps {
   point: Vec3 | null;
   /** 3 面の窓（表示値の下限・上限）。 */
   voi: { lower: number; upper: number } | null;
+  /** 画像が指定する階調（SIGMOID・VOI LUT）。 */
+  tone?: ToneRender | null;
   /** 目印の X・Y・Z 軸の線の色。 */
   colors: readonly (readonly [number, number, number])[];
   /** ダブルクリックで指した位置（患者 LPS mm）。 */
@@ -36,18 +40,17 @@ const SNAPS: { kind: SnapKind; id: string; labelKey: string }[] = [
   { kind: "AX", id: "ax", labelKey: "mpr.view3d.snap.ax" },
 ];
 
-const toWindow = (voi: { lower: number; upper: number }) => ({
-  center: (voi.lower + voi.upper) / 2,
-  width: voi.upper - voi.lower,
-});
+// SIGMOID の範囲は窓との約束が違う。
+const toWindow = (voi: { lower: number; upper: number }, tone: ToneRender | null | undefined) =>
+  windowFromRange(voi, tone?.kind === "sigmoid" ? "SIGMOID" : "LINEAR");
 
-export function Mpr3dPanel({ volumeId, scheme, point, voi, colors, onPick }: Mpr3dPanelProps) {
+export function Mpr3dPanel({ volumeId, scheme, point, voi, tone, colors, onPick }: Mpr3dPanelProps) {
   const { t } = useI18n();
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<VtkVolumeView | null>(null);
   const markerRef = useRef<CrossMarker | null>(null);
-  const latest = useRef({ point, voi, colors });
-  latest.current = { point, voi, colors };
+  const latest = useRef({ point, voi, tone, colors });
+  latest.current = { point, voi, tone, colors };
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -60,8 +63,8 @@ export function Mpr3dPanel({ volumeId, scheme, point, voi, colors, onPick }: Mpr
       const imageData = vtkImageDataFromVolume(volumeId);
       if (!imageData) throw new Error("no image data");
       const range = imageData.getPointData().getScalars().getRange() as [number, number];
-      const win = latest.current.voi ? toWindow(latest.current.voi) : { center: (range[0] + range[1]) / 2, width: range[1] - range[0] };
-      view = createVtkVolumeView(host, imageData, { mode: "MIP", center: win.center, width: win.width, scheme });
+      const win = latest.current.voi ? toWindow(latest.current.voi, latest.current.tone) : { center: (range[0] + range[1]) / 2, width: range[1] - range[0] };
+      view = createVtkVolumeView(host, imageData, { mode: "MIP", center: win.center, width: win.width, scheme, tone: latest.current.tone });
       // 目印と画が一緒に回るように、被写体ではなくカメラを回す。
       view.setRotateMode("camera");
       view.setParallelProjection(true);
@@ -107,7 +110,7 @@ export function Mpr3dPanel({ volumeId, scheme, point, voi, colors, onPick }: Mpr
 
   useEffect(() => {
     if (!voi) return;
-    const w = toWindow(voi);
+    const w = toWindow(voi, latest.current.tone);
     viewRef.current?.setWindowLevel(w.center, w.width);
   }, [voi]);
 

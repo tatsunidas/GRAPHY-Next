@@ -10,6 +10,8 @@
  * Viewer2D 内部の命令的操作（Fit/回転/Invert/LUT…）を外から起動するための薄い仲介。
  * referenceLines/sliceSync と同じモジュールレベル・レジストリ方式。
  */
+import type { ToneState } from "./tileTone";
+import type { ToneChoice, ToneRender } from "./toneCurve";
 import type { WindowOrigin } from "./windowSource";
 import type { LutRoi2dContext } from "./lutRoiHistogram";
 import type { MaskReplaceContext } from "./maskReplaceSource";
@@ -105,6 +107,8 @@ export interface ViewerViewState {
   windowWidth: number;
   /** この窓を誰が決めたか（DICOM・自動・手動・同期・プラグイン）。動画のように持たない表示では無い。 */
   windowSource?: WindowOrigin;
+  /** 当たっている階調関数（線形・SIGMOID・DICOM の VOI LUT の表）。2D の画像タイルだけ。 */
+  voiFunction?: "LINEAR" | "SIGMOID" | "VOI_LUT";
   /** 校正済み画素値の単位（RescaleType、無ければ CT のみ "HU"、それ以外は ""）。 */
   unit: string;
   /**
@@ -229,6 +233,11 @@ export interface ViewerPdfDocumentRequest {
   seriesDescription?: string;
 }
 
+export interface ViewerSrShape {
+  graphicType: "POINT" | "POLYLINE" | "POLYGON" | "ELLIPSE" | "CIRCLE";
+  points: number[];
+}
+
 export interface ViewerSrMeasurementGroup {
   /** 病変の追跡 ID（人が読む識別子。**必須**）。 */
   trackingId: string;
@@ -239,6 +248,10 @@ export interface ViewerSrMeasurementGroup {
   /** 計測した画像（省略時は SR に画像参照が入らない）。 */
   seriesInstanceUid?: string;
   sopInstanceUid?: string;
+  /** 多フレーム画像の何番目のフレームか（1 始まり）。単一フレーム画像では省く。 */
+  frameNumber?: number;
+  /** 計測した図形。`points` は画像上の座標の x, y の並び（左上の画素の左上の角が (0,0)）。 */
+  shape?: ViewerSrShape;
   /**
    * 計測値。**表にある種別のみ**（未知の種別は backend が拒否する＝黙って落とさない）。
    *
@@ -762,6 +775,12 @@ export interface ViewerCommands {
   setWindowLevel(center: number, width: number, origin?: WindowOrigin): void;
   /** DICOM 既定ウィンドウ（WindowCenter/Width）に戻す。 */
   resetWindow(): void;
+  /** 階調関数の選択と、当たっている階調。取得不能なら null。 */
+  getToneState(): ToneState | null;
+  /** 階調関数を選ぶ（保存しない）。 */
+  setToneChoice(choice: ToneChoice): void;
+  /** 画素に焼き込むときの階調。線形なら null。 */
+  getToneRender(): ToneRender | null;
   /** 現在の表示 VOI（モダリティ値=HU 等の中心/幅）と対象 imageId を返す。取得不能なら null。 */
   getWindowState(): { imageId: string; center: number; width: number; source?: WindowOrigin } | null;
   /** SUV 校正ダイアログ用のコンテキスト（表示中 imageId・SeriesUID・モダリティ）。取得不能なら null。 */

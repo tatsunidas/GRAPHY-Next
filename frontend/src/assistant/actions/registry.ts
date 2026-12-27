@@ -442,6 +442,7 @@ export interface RawTileState {
   windowCenter?: number;
   windowWidth?: number;
   windowSource?: string;
+  voiFunction?: string;
   unit?: string;
   colormap?: string | null;
   invert?: boolean;
@@ -489,6 +490,7 @@ export function projectState(raw: RawViewerState, opts: { includeLabels: boolean
     set("windowCenter", num(t.windowCenter));
     set("windowWidth", num(t.windowWidth));
     set("windowSource", typeof t.windowSource === "string" && WINDOW_ORIGINS.includes(t.windowSource) ? t.windowSource : undefined);
+    set("voiFunction", t.voiFunction === "LINEAR" || t.voiFunction === "SIGMOID" || t.voiFunction === "VOI_LUT" ? t.voiFunction : undefined);
     set("unit", str(t.unit, 16));
     set("colormap", t.colormap === null ? null : str(t.colormap));
     set("invert", bool(t.invert));

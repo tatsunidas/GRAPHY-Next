@@ -125,6 +125,8 @@ export interface ViewerViewState {
   windowWidth: number;
   /** この窓を誰が決めたか（DICOM・自動・手動・同期・プラグイン）。古い本体・動画では無い。 */
   windowSource?: "header" | "computed" | "user" | "sync" | "plugin";
+  /** 当たっている階調関数（線形・SIGMOID・DICOM の VOI LUT の表）。古い本体・動画では無い。 */
+  voiFunction?: "LINEAR" | "SIGMOID" | "VOI_LUT";
   /** 校正済み画素値の単位（CT は "HU"、無ければ ""）。 */
   unit: string;
   /** 適用中の LUT 名（LUT ダイアログの名前。例 "10_Percent"）。グレースケール（未適用）なら null。 */
@@ -3192,6 +3194,8 @@ export interface SegmentationRequest {
   reference: PluginSeriesRef;
   grid: ExportGrid;
   seriesDescription?: string;
+  /** 病変の追跡 ID（計測 SR の `trackingId` と同じ値を渡すと、同じ病変として結べる）。 */
+  trackingId?: string;
   segments?: Array<{
     label: string;
     /** RGB 0..255。 */
@@ -3280,6 +3284,11 @@ export interface PdfDocumentRequest {
   seriesDescription?: string;
 }
 
+export interface SrShape {
+  graphicType: "POINT" | "POLYLINE" | "POLYGON" | "ELLIPSE" | "CIRCLE";
+  points: number[];
+}
+
 export interface SrMeasurementGroup {
   /** 病変の追跡 ID（時系列で同じ病変を結ぶ鍵。**必須**）。 */
   trackingId: string;
@@ -3290,6 +3299,10 @@ export interface SrMeasurementGroup {
   /** 計測した画像。省略時は表示中シリーズが使われる（SOP を省略すると画像参照なし）。 */
   seriesInstanceUid?: string;
   sopInstanceUid?: string;
+  /** 多フレーム画像の何番目のフレームか（1 始まり）。単一フレーム画像では省く。 */
+  frameNumber?: number;
+  /** 計測した図形。`points` は画像上の座標の x, y の並び（左上の画素の左上の角が (0,0)）。 */
+  shape?: SrShape;
   measurements: {
     /**
      * 計測種別。**0.2.2 以降**で線量系が増えた。未知の種別は本体が拒否する。

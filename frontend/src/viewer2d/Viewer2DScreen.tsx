@@ -156,6 +156,8 @@ import { useFilterLayers } from "../viewer/filterLayerStore";
 import { layerWindow, singleColorLut } from "../viewer/filterLayers";
 import { layerProbeKey } from "../viewer/fusionProbe";
 import { WwWlAdjustDialog, type WlTarget } from "./WwWlAdjustDialog";
+import type { ToneRender } from "../viewer/toneCurve";
+import { voiLutOf } from "../viewer/voiLut";
 import { WlPresetDialog } from "./WlPresetDialog";
 import { fetchSettings, saveSettings } from "../settings/settingsApi";
 import { applyGlobalLabelmapStyle, applyGlobalAnnotationStyle } from "../viewer/cornerstoneSetup";
@@ -2003,6 +2005,12 @@ function TileGrid({
       exportOpeningRef.current = false;
     }
   };
+  /** 焼き込む階調。VOI LUT は画像ごとの表を使い、値の単位が SUV なら表の入力の単位へ戻す。 */
+  const exportTone = (tid: string, imageId: string): ToneRender | null => {
+    const tone = queryViewerCommand(tid, (c) => c.getToneRender());
+    if (tone?.kind !== "voilut") return tone ?? null;
+    return { kind: "voilut", lut: voiLutOf(imageId) ?? tone.lut, scale: suvForImageId(imageId)?.scale };
+  };
   const readExportSource = async (tid: string, modality: string | null): Promise<PixelSource | null> => {
     const element = tileViewportElement(tid);
     const imageId = (getEnabledElement(element!)?.viewport as unknown as { getCurrentImageId?: () => string } | undefined)?.getCurrentImageId?.();
@@ -2031,6 +2039,7 @@ function TileGrid({
       window: vs && vs.windowWidth > 0 ? windowInPixelUnit({ center: vs.windowCenter, width: vs.windowWidth }, suvForImageId(imageId)?.scale) : null,
       invert: vs?.invert ?? false,
       lut: lut ?? null,
+      tone: exportTone(tid, imageId),
       pixelSpacing,
     };
   };
@@ -2090,6 +2099,7 @@ function TileGrid({
         content: sel.content, format: sel.format, quality: sel.quality, scale: sel.scale,
         window: win ? { windowCenter: win.center, windowWidth: win.width, invert: vs?.invert ?? false } : null,
         lut: lut ?? null,
+        toneOf: (id) => exportTone(ie.tileId, id),
         meta,
         readSlice: async (id) => {
           const slice = await readModalitySlice(id);
@@ -2167,7 +2177,7 @@ function TileGrid({
     const vs = queryViewerCommand(me.tileId, (c) => c.getViewState());
     const lut = vs?.colormap ? queryViewerCommand(me.tileId, (c) => c.getLutData()) : null;
     const win = vs && vs.windowWidth > 0 ? windowInPixelUnit({ center: vs.windowCenter, width: vs.windowWidth }, suvForImageId(movieDisplayedId(me.source))?.scale) : null;
-    return { win, invert: vs?.invert ?? false, lut: lut ?? null };
+    return { win, invert: vs?.invert ?? false, lut: lut ?? null, toneOf: (id: string) => exportTone(me.tileId, id) };
   };
   const movieIds = (me: NonNullable<typeof movieExport>, direction: MovieDirection): string[] =>
     direction === "phase" ? me.source.phase?.ids ?? [] : me.source.ids;
@@ -2180,7 +2190,7 @@ function TileGrid({
     const { bytes, mime } = await buildExportBytes({
       selection: { ...DEFAULT_SELECTION, content: "pixels", format: "png", scale: o.scale, include: { roi: false, text: false, orient: false, colorbar: false }, crop: false },
       screenUrl: null, screenPixelSpacing: null,
-      source: { kind: "gray", values: slice.values, width: slice.width, height: slice.height, unit: slice.unit, window: d.win, invert: d.invert, lut: d.lut, pixelSpacing: null },
+      source: { kind: "gray", values: slice.values, width: slice.width, height: slice.height, unit: slice.unit, window: d.win, invert: d.invert, lut: d.lut, tone: d.toneOf(id), pixelSpacing: null },
     });
     return { url: bytesToDataUrl(bytes, mime), width: slice.width * o.scale, height: slice.height * o.scale };
   };
@@ -4064,6 +4074,7 @@ function TileGrid({
           snapshot={imageExport.snapshot}
           meta={imageExport.meta}
           blocks={imageExport.blocks}
+          tone={queryViewerCommand(imageExport.tileId, (c) => c.getToneRender())?.kind ?? null}
           cropRect={imageExport.cropRect}
           initial={imageExport.initial}
           request={imageExport.request}
@@ -4184,6 +4195,14 @@ function TileGrid({
           }
           onReset={() => {
             runViewerCommand(wlAdjust.tileIds, (c) => c.resetWindow());
+            return queryViewerCommand(wlAdjust.tileIds[0], (c) => {
+              const s = c.getWindowState();
+              return s ? { center: s.center, width: s.width } : null;
+            });
+          }}
+          readTone={() => queryViewerCommand(wlAdjust.tileIds[0], (c) => c.getToneState())}
+          onTone={(choice) => {
+            runViewerCommand(wlAdjust.tileIds, (c) => c.setToneChoice(choice));
             return queryViewerCommand(wlAdjust.tileIds[0], (c) => {
               const s = c.getWindowState();
               return s ? { center: s.center, width: s.width } : null;

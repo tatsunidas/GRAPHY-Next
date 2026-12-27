@@ -652,4 +652,20 @@ describe("ImageExportDialog: ブロックされた形式の記憶・依頼は pn
     expect(q<HTMLInputElement>("image-export-format-tiff32")!.checked).toBe(true);
     expect(dis("image-export-opt-roi")).toBe(true);
   });
+
+  it("SIGMOID・VOI LUT の表示中の DICOM は、線形の窓で保存することを先に出す", async () => {
+    const dicomBlocks = { pixels: null, values: null, dicom: null, dicomTags: null } as const;
+    for (const [tone, words] of [["sigmoid", "SIGMOID"], ["voilut", "VOI LUT"], [null, null]] as const) {
+      await open({ blocks: dicomBlocks, readDicom: vi.fn(), initial: { format: "dicom", dicomDisplay: "tags" }, tone });
+      await clearElements();
+      await click("image-export-format-dicom");
+      await click("image-export-dicom-display-tags");
+      if (words) expect(q("image-export-dicom-tone-warn")!.textContent).toContain(words);
+      else expect(q("image-export-dicom-tone-warn")).toBeNull();
+      if (tone) {
+        await click("image-export-dicom-display-keep");
+        expect(q("image-export-dicom-tone-warn")).toBeNull();
+      }
+    }
+  });
 });
