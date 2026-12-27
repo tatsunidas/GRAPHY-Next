@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ageAt, filtersToMatchKeys, fmtDate, storedStatusOf } from "./qrUtil";
+import { ageAt, filtersToMatchKeys, fmtDate, qrFindStudiesMerged, storedStatusOf } from "./qrUtil";
 
 describe("storedStatusOf", () => {
   it("期待件数が不明（0以下）なら保存の有無だけで判定する", () => {
@@ -72,9 +72,43 @@ describe("filtersToMatchKeys", () => {
     });
   });
 
-  it("モダリティは先頭の 1 値だけ使う（C-FIND は単一値マッチ）", () => {
+  it("matchKeys のモダリティは 1 値だけ（複数は qrFindStudiesMerged が値ごとに問う）", () => {
     expect(filtersToMatchKeys({ modality: "CT,MR" }).ModalitiesInStudy).toBe("CT");
-    expect(filtersToMatchKeys({ modality: " CT , MR " }).ModalitiesInStudy).toBe("CT");
+    expect(filtersToMatchKeys({ modality: " ct , MR " }).ModalitiesInStudy).toBe("CT");
+    expect(filtersToMatchKeys({ modality: " , " }).ModalitiesInStudy).toBeUndefined();
+  });
+
+  it("複数選択は値ごとに C-FIND し、StudyInstanceUID で束ねる（OR）", async () => {
+    const data: Record<string, { studyInstanceUid: string }[]> = {
+      CT: [{ studyInstanceUid: "1" }, { studyInstanceUid: "3" }],
+      MR: [{ studyInstanceUid: "2" }, { studyInstanceUid: "3" }],
+      PT: [{ studyInstanceUid: "5" }],
+    };
+    const sent: string[] = [];
+    const rows = await qrFindStudiesMerged({ modality: "CT,MR,PT" }, undefined, async (k) => {
+      sent.push(k.ModalitiesInStudy);
+      return data[k.ModalitiesInStudy];
+    });
+    expect(sent).toEqual(["CT", "MR", "PT"]);
+    expect(rows.map((r) => r.studyInstanceUid)).toEqual(["1", "3", "2", "5"]);
+  });
+
+  it("1 値・未選択は 1 回だけ問う", async () => {
+    let n = 0;
+    await qrFindStudiesMerged({ modality: "CT" }, undefined, async () => (n++, []));
+    await qrFindStudiesMerged({ modality: "" }, undefined, async (k) => {
+      n++;
+      expect(k.ModalitiesInStudy).toBeUndefined();
+      return [];
+    });
+    expect(n).toBe(2);
+  });
+
+  it("上限を超える選択は 1 回も送らずに拒否する（黙って切らない）", async () => {
+    let n = 0;
+    const nine = "A,B,C,D,E,F,G,H,I";
+    await expect(qrFindStudiesMerged({ modality: nine }, undefined, async () => (n++, []))).rejects.toThrow(/modality-limit:9:8/);
+    expect(n).toBe(0);
   });
 
   it("アクセッション番号はワイルドカードを付けずそのまま", () => {

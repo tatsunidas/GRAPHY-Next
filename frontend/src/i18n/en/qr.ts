@@ -49,5 +49,6 @@ const dict: Record<string, string> = {
   "qr.phase.storing": "Storing",
   "qr.phase.done": "Done",
   "qr.phase.error": "Error",
+  "qr.modalityLimit": "At most {{max}} modalities can be searched at once ({{n}} selected). Reduce the selection and search again.",
 };
 export default dict;

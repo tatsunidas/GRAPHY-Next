@@ -86,7 +86,13 @@ public class StudyController {
                 accessionNumber, missingPatientInfo, excludeHidden, patientIdMatch, patientNameMatch).normalized();
         if (web != null) {
             // QIDO-RS に「空のもの」を問う書き方が無いので、Web モードでは効かない（画面側で無効にする）。
-            return web.searchStudies(toQido(search)).stream().map(StudyController::studyOf).toList();
+            try {
+                return com.vis.graphynext.dicom.web.WebStudySearch.search(toQido(search), web::searchStudies).stream()
+                        .map(StudyController::studyOf).toList();
+            } catch (IllegalArgumentException e) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST, e.getMessage());
+            }
         }
         return storage.listStudies(search);
     }
