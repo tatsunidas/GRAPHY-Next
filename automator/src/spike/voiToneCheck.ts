@@ -7,6 +7,7 @@
  *
  * 実行:  cd automator && npx tsx src/spike/voiToneCheck.ts
  *   ONLY=<区画,…>  lin・sig・lut・both・export・mpr・3d
+ *   LOCALE=en      英語の画面で動かす（既定 ja）
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -20,8 +21,10 @@ import { importPaths } from "../fixtures/importFixtures.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { createChecker } from "./computeSpikeShared.js";
 
-const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "voi-tone");
+const LOCALE = process.env.LOCALE === "en" ? "en" : "ja";
+const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", LOCALE === "en" ? "voi-tone-en" : "voi-tone");
 const DATA_DIR = path.join(OUT_DIR, "dicom");
+const WORDS = LOCALE === "en" ? { linear: "Linear", reset: "Reset" } : { linear: "線形", reset: "リセット" };
 const { check, summary } = createChecker();
 
 type Fn = (v: number) => number;
@@ -74,7 +77,7 @@ async function main(): Promise<void> {
     await resetDb(driver.ports.http);
     const imp = await importPaths(driver.ports.http, [DATA_DIR]);
     check(imp.imported === 64 && imp.failed === 0, "合成データ 64 枚を取り込めた", imp);
-    await page.evaluate("localStorage.setItem('graphy.locale', 'ja')");
+    await page.evaluate(`localStorage.setItem('graphy.locale', '${LOCALE}')`);
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });
     await dismissStartupDialogs(page);
@@ -160,7 +163,7 @@ async function main(): Promise<void> {
       check((await badge(v)) === null, "線形: 札を出さない", await badge(v));
       await openWl(v);
       const o = await options(v);
-      check(o.length === 4 && o[0].includes("線形") && o[3].startsWith("voilut|true"), "線形: 欄の既定は DICOM の指定（線形）で、VOI LUT は選べない", o);
+      check(o.length === 4 && o[0].includes(WORDS.linear) && o[3].startsWith("voilut|true"), "線形: 欄の既定は DICOM の指定（線形）で、VOI LUT は選べない", o);
       await shot(v, "lin-dialog");
       await pick(v, "sigmoid");
       await expect2d(v, sigmoid(128, 256), "線形の画像で SIGMOID を選ぶ");
@@ -226,7 +229,7 @@ async function main(): Promise<void> {
       await expect2d(v, linear(r.lower, r.upper), "W/L 操作後は線形");
       await openWl(v);
       check((await v.getByTestId("wl-adjust-tone").inputValue()) === "linear", "欄は線形になる", await v.getByTestId("wl-adjust-tone").inputValue());
-      await v.getByRole("button", { name: "リセット", exact: true }).last().click();
+      await v.getByRole("button", { name: WORDS.reset, exact: true }).last().click();
       await v.waitForTimeout(1_000);
       await expect2d(v, table, "リセットで表に戻る");
       check((await badge(v)) === "VOI LUT", "リセットで札が戻る", await badge(v));
