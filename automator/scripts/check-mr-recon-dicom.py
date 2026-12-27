@@ -81,9 +81,39 @@ def exact(path, ref_base):
     return 1 if fails else 0
 
 
+def exact_real(path, ref_base, scale):
+    """保管庫のマップ（値なしは NaN）の値のある全画素が、BART 単体の結果の実部 × scale と一致するか。"""
+    ds = pydicom.dcmread(path)
+    img = np.frombuffer(ds.FloatPixelData, dtype="<f4").reshape(int(ds.Rows), int(ds.Columns))
+    # プラグインと同じ計算（float32 の実部に float32 の係数を掛ける）。
+    ref = np.squeeze(read_cfl(ref_base)).real.astype(np.float32) * np.float32(scale)
+    fails = []
+
+    def check(ok, label):
+        print(f"  [{'ok  ' if ok else 'FAIL'}] {label}")
+        if not ok:
+            fails.append(label)
+
+    check(ref.ndim == 2 and ref.size == img.size, f"画素の数が同じ（DICOM {img.shape}、BART {ref.shape}）")
+    ok = np.isfinite(img)
+    check(int(ok.sum()) > 100 and int((~ok).sum()) > 0, f"値のある画素 {int(ok.sum())}、値なし {int((~ok).sum())}")
+    diffs = []
+    for name, f in ORIENTATIONS:
+        v = f(img)
+        if v.shape != ref.shape:
+            continue
+        m = np.isfinite(v)
+        diffs.append((name, float(np.max(np.abs(v[m].astype(np.float64) - ref[m].astype(np.float64))))))
+    zero = [n for n, d in diffs if d == 0.0]
+    check(len(zero) == 1, "値のある全画素が一致する（差 0）向きが 1 つだけある: " + "、".join(f"{n} {d:.3g}" for n, d in diffs))
+    return 1 if fails else 0
+
+
 def main():
     if len(sys.argv) >= 4 and sys.argv[3] == "exact":
         return exact(sys.argv[1], sys.argv[2])
+    if len(sys.argv) >= 5 and sys.argv[3] == "exact-real":
+        return exact_real(sys.argv[1], sys.argv[2], float(sys.argv[4]))
     path, mask_base, kind = sys.argv[1:4]
     truth, tol, unit = {"r2s": (R2S, None, "1/s"), "b0": (B0, 2.0, "Hz"), "t1": (T1, None, "ms")}[kind]
     ds = pydicom.dcmread(path)

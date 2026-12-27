@@ -391,6 +391,17 @@ async function main(): Promise<number> {
     if (!pyOk) {
       check(false, `【未達】pydicom / numpy が使えません（MR_RECON_PY=${PY}）。読み戻しは確かめていません`);
     } else {
+      // 同じ入力を、プラグインを通さずに BART だけで処理する（出所の記録に残るのと同じコマンド。エコー時間の列は別に書く）。
+      const teList = new Float32Array(14);
+      for (let e = 0; e < 7; e++) teList[2 * e] = 1.6 + 2 * e;
+      writeCfl(path.join(work, "aloneTE"), [1, 1, 1, 1, 1, 7], teList);
+      bart(work, "slice", "5", "0", "metrj", "alonetrj0");
+      bart(work, "slice", "5", "0", "meksp", "aloneksp0");
+      bart(work, "nlinv", "-t", "alonetrj0", "aloneksp0", "aloneimg0", "alonesens");
+      bart(work, "pics", "-S", "-l2", "-r", "0.001", "-i", "50", "-t", "metrj", "meksp", "alonesens", "aloneimgs");
+      bart(work, "mobafit", "-G", "-m3", "-i", "10", "aloneTE", "aloneimgs", "alonefit");
+      bart(work, "slice", "6", "1", "alonefit", "alone_r2s");
+      bart(work, "slice", "6", "2", "alonefit", "alone_b0");
       const studies = (await (await fetch(`${base}/api/studies`)).json()) as { studyInstanceUid: string }[];
       let found = 0;
       for (const st of studies) {
@@ -408,6 +419,9 @@ async function main(): Promise<number> {
           const r = spawnSync(PY, ["-I", DICOM_TOOL, file, path.join(work, "masks"), kind], { encoding: "utf8" });
           console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.split("\n").filter(Boolean).map((l) => `    ${l}`).join("\n"));
           check(r.status === 0, `${kind}: 読み戻した値が真値と合い、値なし（NaN）が残っている`);
+          const x = spawnSync(PY, ["-I", DICOM_TOOL, file, path.join(work, `alone_${kind}`), "exact-real", "1000"], { encoding: "utf8" });
+          console.log(`${x.stdout ?? ""}${x.stderr ?? ""}`.split("\n").filter(Boolean).map((l) => `    ${l}`).join("\n"));
+          check(x.status === 0, `${kind}: 値のある全画素が、BART 単体の結果（×1000）と一致する（差 0）`);
           found++;
         }
       }
