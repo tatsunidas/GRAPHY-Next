@@ -36,6 +36,9 @@ import java.util.stream.Stream;
 @Service
 public class DimseQrService {
 
+    /** 相手があいまい一致を受け入れなかったときに、画面へ出す警告（文面は画面側が判別に使う）。 */
+    public static final String FUZZY_REFUSED = "fuzzy-refused";
+
     private static final Logger log = LoggerFactory.getLogger(DimseQrService.class);
 
     private static final long TOOL_TIMEOUT_MS = 120_000;
@@ -224,6 +227,29 @@ public class DimseQrService {
      */
     public List<QrStudyRow> findStudiesForQr(String host, int port, String calledAet, Map<String, String> matchKeys,
                                              boolean tls, FindProfile profile) throws IOException {
+        return findStudiesForQr(host, port, calledAet, matchKeys, tls, profile, null);
+    }
+
+    /**
+     * あいまい一致の要求と、その結果の持ち主。{@code requested} が true なら findscu に {@code --fuzzy} を付け、
+     * 相手が受け入れなかったとき {@code warnings} にその旨を足す（問い合わせ自体は通常の照合で成功する）。
+     */
+    public static final class FuzzyRequest {
+        final boolean requested;
+        final List<String> warnings = new ArrayList<>();
+
+        public FuzzyRequest(boolean requested) {
+            this.requested = requested;
+        }
+
+        public List<String> warnings() {
+            return warnings;
+        }
+    }
+
+    /** あいまい一致を要求できる版。{@code fuzzy} が null または要求なしなら従来どおり。 */
+    public List<QrStudyRow> findStudiesForQr(String host, int port, String calledAet, Map<String, String> matchKeys,
+                                             boolean tls, FindProfile profile, FuzzyRequest fuzzy) throws IOException {
         FindProfile p = FindProfile.orDefault(profile);
         Map<String, String> mk = matchKeys == null ? Map.of() : matchKeys;
         if (p.patientRoot() && !mk.containsKey("PatientID")) {
@@ -233,25 +259,25 @@ public class DimseQrService {
                     patientMatch.put(k, v);
                 }
             });
-            List<String> ids = findPatientIds(host, port, calledAet, patientMatch, tls, p);
+            List<String> ids = findPatientIds(host, port, calledAet, patientMatch, tls, p, fuzzy);
             List<QrStudyRow> all = new ArrayList<>();
             for (String id : ids) {
                 Map<String, String> m = new java.util.LinkedHashMap<>(mk);
                 m.put("PatientID", id);
-                all.addAll(queryStudyRows(host, port, calledAet, m, tls, p));
+                all.addAll(queryStudyRows(host, port, calledAet, m, tls, p, fuzzy));
             }
             log.info("QR C-FIND(PATIENT→STUDY) 完了: 患者 {} 人・{} 件 ({}@{}:{})",
                     ids.size(), all.size(), calledAet, host, port);
             return all;
         }
-        return queryStudyRows(host, port, calledAet, mk, tls, p);
+        return queryStudyRows(host, port, calledAet, mk, tls, p, fuzzy);
     }
 
     /** PATIENT 段の C-FIND（Patient Root）。患者 ID の一覧を返す。 */
     private List<String> findPatientIds(String host, int port, String calledAet, Map<String, String> matchKeys,
-                                        boolean tls, FindProfile p) throws IOException {
+                                        boolean tls, FindProfile p, FuzzyRequest fuzzy) throws IOException {
         Path outDir = execFind("findscu(PATIENT)", "PATIENT", host, port, calledAet, p, null,
-                p.patientKeysOr(PATIENT_RETURN_KEYS), matchKeys, tls, "graphy-qr-findpt-");
+                p.patientKeysOr(PATIENT_RETURN_KEYS), matchKeys, tls, "graphy-qr-findpt-", fuzzy);
         List<String> ids = new ArrayList<>();
         try (Stream<Path> walk = Files.walk(outDir)) {
             for (Path f : walk.filter(Files::isRegularFile)
@@ -272,9 +298,9 @@ public class DimseQrService {
     }
 
     private List<QrStudyRow> queryStudyRows(String host, int port, String calledAet, Map<String, String> matchKeys,
-                                            boolean tls, FindProfile profile) throws IOException {
+                                            boolean tls, FindProfile profile, FuzzyRequest fuzzy) throws IOException {
         Path outDir = execFind("findscu(STUDY)", "STUDY", host, port, calledAet, profile, null,
-                profile.studyKeysOr(QR_STUDY_RETURN_KEYS), matchKeys, tls, "graphy-qr-find-");
+                profile.studyKeysOr(QR_STUDY_RETURN_KEYS), matchKeys, tls, "graphy-qr-find-", fuzzy);
         List<QrStudyRow> rows = new ArrayList<>();
         try (Stream<Path> walk = Files.walk(outDir)) {
             List<Path> files = walk.filter(Files::isRegularFile)
@@ -478,10 +504,18 @@ public class DimseQrService {
     private Path execFind(String what, String level, String host, int port, String calledAet, FindProfile profile,
                           Map<String, String> leadingMatch, List<String> returnKeys, Map<String, String> matchKeys,
                           boolean tls, String tmpPrefix) throws IOException {
+        return execFind(what, level, host, port, calledAet, profile, leadingMatch, returnKeys, matchKeys, tls,
+                tmpPrefix, null);
+    }
+
+    private Path execFind(String what, String level, String host, int port, String calledAet, FindProfile profile,
+                          Map<String, String> leadingMatch, List<String> returnKeys, Map<String, String> matchKeys,
+                          boolean tls, String tmpPrefix, FuzzyRequest fuzzy) throws IOException {
         Path tool = tools.require("findscu");
+        boolean wantFuzzy = fuzzy != null && fuzzy.requested;
         Path outDir = Files.createTempDirectory(tmpPrefix);
         List<String> cmd = FindArgs.build(tool.toString(), localAe.aeTitle(), calledAet, host, port, level,
-                profile, leadingMatch, returnKeys, matchKeys, outDir.toString(), tlsArgs(tls));
+                profile, leadingMatch, returnKeys, matchKeys, outDir.toString(), tlsArgs(tls), wantFuzzy);
         Dcm4cheTools.Result r;
         try {
             r = tools.run(cmd, TOOL_TIMEOUT_MS);
@@ -498,6 +532,10 @@ public class DimseQrService {
         }
         if (r.timedOut()) {
             log.warn("{}: 応答の後に相手が解放に応じなかったため、ツールを強制終了しました（応答は受け取れています）", what);
+        }
+        if (wantFuzzy && !FuzzyNegotiation.accepted(r.output())
+                && !fuzzy.warnings.contains(FUZZY_REFUSED)) {
+            fuzzy.warnings.add(FUZZY_REFUSED);
         }
         return outDir;
     }

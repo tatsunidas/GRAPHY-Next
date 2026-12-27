@@ -73,6 +73,13 @@ public final class FakeQrScp implements AutoCloseable {
     public static FakeQrScp start(String aet, Behavior find, boolean patientRoot, boolean studyRoot,
                                   int errorStatus, Set<Integer> dropKeys, boolean retrieve,
                                   Set<String> knownMoveDests, int fixedPort) {
+        return start(aet, find, patientRoot, studyRoot, errorStatus, dropKeys, retrieve, knownMoveDests, fixedPort, false);
+    }
+
+    /** @param acceptFuzzy true なら、C-FIND のあいまい一致（Fuzzy Semantic Matching）の拡張ネゴシエーションを受け入れる */
+    public static FakeQrScp start(String aet, Behavior find, boolean patientRoot, boolean studyRoot,
+                                  int errorStatus, Set<Integer> dropKeys, boolean retrieve,
+                                  Set<String> knownMoveDests, int fixedPort, boolean acceptFuzzy) {
         int port = fixedPort != 0 ? fixedPort : freePort();
         DicomScpServer server = new DicomScpServer(aet, "127.0.0.1", port);
         FakeQrScp self = new FakeQrScp(port, server);
@@ -86,6 +93,9 @@ public final class FakeQrScp implements AutoCloseable {
                 for (int i = 0; i < cuids.length; i++) {
                     caps[i] = new TransferCapability(null, cuids[i], TransferCapability.Role.SCP,
                             UID.ImplicitVRLittleEndian, UID.ExplicitVRLittleEndian);
+                    if (acceptFuzzy) {
+                        caps[i].setQueryOptions(java.util.EnumSet.of(org.dcm4che3.net.QueryOption.FUZZY));
+                    }
                 }
                 server.addService(new FindImpl(self, find, errorStatus, dropKeys, cuids), caps);
             }
