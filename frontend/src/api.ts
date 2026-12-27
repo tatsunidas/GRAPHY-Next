@@ -247,6 +247,8 @@ export interface SeriesPixelFormat {
   samplesPerPixel: number;
   rescaleSlope: number;
   rescaleIntercept: number;
+  /** Modality LUT の表を当てる画像の、表の出力のビット数。当てなければ 0。 */
+  modalityLutBits?: number;
 }
 
 /** シリーズの 5D(ZCT) レイアウト（backend がヘッダから導出）。 */

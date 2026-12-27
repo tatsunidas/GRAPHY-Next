@@ -6,6 +6,7 @@ import { calibratedSpacingOf, isAspectOnly, aspectOf } from "./pixelAspect";
 import { metaData, imageLoader, utilities as csUtils, type Types } from "@cornerstonejs/core";
 import dicomImageLoader from "@cornerstonejs/dicom-image-loader";
 import { suvForImageId } from "./suvStore";
+import { modalityLutOf, type ModalityLutState } from "./modalityLut";
 import { calibrationForImageId } from "./xaCalibrationProvider";
 import type { XaCalibration } from "./xaCalibration";
 
@@ -36,6 +37,8 @@ export interface ImageInfo {
   rescaleIntercept?: number;
   /** RescaleType(0028,1054): 校正済み画素値の単位（CT は "HU" 等）。 */
   rescaleType?: string;
+  /** Modality LUT Sequence を持つ画像の扱い（当てた・当てない理由）。持たない画像は undefined。 */
+  modalityLut?: ModalityLutState;
   windowCenter?: number;
   windowWidth?: number;
   bitsAllocated?: number;
@@ -113,6 +116,7 @@ export function readImageInfo(imageId: string): ImageInfo {
     rescaleSlope: modalityLut.rescaleSlope ?? undefined,
     rescaleIntercept: modalityLut.rescaleIntercept ?? undefined,
     rescaleType: typeof modalityLut.rescaleType === "string" ? modalityLut.rescaleType : undefined,
+    modalityLut: modalityLutOf(imageId) ?? undefined,
     windowCenter: firstNumber(voi.windowCenter),
     windowWidth: firstNumber(voi.windowWidth),
     bitsAllocated: pixel.bitsAllocated,

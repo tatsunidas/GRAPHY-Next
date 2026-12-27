@@ -220,6 +220,7 @@ const dict: Record<string, string> = {
   "viewer2d.menu.stitch": "Stitch…",
   "viewer2d.menu.imagej": "ImageJ…",
   "viewer2d.imagej.bridged": "Sent HyperStack to ImageJ (Z{{z}} C{{c}} T{{tt}}).",
+  "viewer2d.imagej.modalityLut": "Images that convert values with a Modality LUT table cannot be sent to ImageJ (the values would differ).",
   "viewer2d.imagej.bridgeFailed": "ImageJ bridge failed (needs a display / series not loaded).",
   "viewer2d.roi.length": "Length",
   "viewer2d.roi.bidirectional": "Long/short axis (RECIST)",
