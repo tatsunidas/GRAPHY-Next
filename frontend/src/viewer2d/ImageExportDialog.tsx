@@ -52,7 +52,7 @@ function resolveUiFormat(f: UiFormat, blocks: { values: ExportBlock | null; dico
   return f;
 }
 
-export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect, save, readDicom, series = null, sink = "zip", saveSeries, initial, request, onChoice, codec = domRasterCodec, onSaved, onClose: onCloseProp }: {
+export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect, save, readDicom, series = null, sink = "zip", saveSeries, initial, request, onChoice, codec = domRasterCodec, onSaved, onClose: onCloseProp, tone = null }: {
   snapshot: TileSnapshot;
   meta: ImageExportMeta;
   /** 原寸・数値のままを選べない理由（重ね合わせ中など）。 */
@@ -75,6 +75,8 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
   /** 外部 AI クライアントの依頼。初期値は前回の選択に重ね、結果は 1 度だけ返す（保存できたとき・閉じたとき・時間切れ）。 */
   request?: ExportImageDialogRequest;
   onChoice?: (s: ExportSelection) => void;
+  /** 対象のタイルが SIGMOID・VOI LUT で表示中ならその種類（DICOM に記録する窓は線形）。 */
+  tone?: "sigmoid" | "voilut" | null;
   codec?: RasterCodec;
   onSaved: (info?: { count: number; location?: string }) => void;
   onClose: () => void;
@@ -411,6 +413,7 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
             {dicomRadio("keep", t("imgExport.dicom.display.keep"))}
             {sel.dicomDisplay === "tags" && <div style={note} data-testid="image-export-dicom-tags-note">{t("imgExport.dicom.note.tags")}</div>}
             {sel.dicomDisplay === "keep" && <div style={note} data-testid="image-export-dicom-keep-note">{t("imgExport.dicom.note.keep")}</div>}
+            {sel.dicomDisplay === "tags" && tone && <div style={warn} data-testid="image-export-dicom-tone-warn">{t(tone === "sigmoid" ? "imgExport.dicom.warn.sigmoid" : "imgExport.dicom.warn.voilut")}</div>}
           </fieldset>
         )}
         {isDicom && <div style={warn} data-testid="image-export-dicom-warn">{t("imgExport.dicom.warn")}</div>}

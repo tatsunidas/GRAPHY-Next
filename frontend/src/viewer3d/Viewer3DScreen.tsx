@@ -56,7 +56,7 @@ import {
   type VtkCinematicParams,
   type VtkRenderMode,
 } from "../viewer/vtkVolumeView";
-import { presetLabel } from "../viewer2d/wlPresets";
+import { isSetPreset, presetLabel, wlPresetsForModality } from "../viewer2d/wlPresets";
 import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { presetsForModality } from "../viewer/transferFunction";
 import { Preset3dDialog } from "./Preset3dDialog";
@@ -89,6 +89,8 @@ import { parseInitialWindowMode, resolveInitialWindow, seriesTagWindow, type Ini
 import { fmtValue } from "../viewer/valueScaleBar";
 import { volumePaddingRange } from "../viewer/pixelCalibration";
 import { windowSourceLabelKey, type WindowOrigin, type WindowSourceState } from "../viewer/windowSource";
+import { seriesToneOf } from "../viewer/seriesTone";
+import { voiLutDomain, type ToneRender } from "../viewer/toneCurve";
 import { resolveValueUnit } from "../viewer/pixelCalibration";
 import { Viewer3DMenuBar } from "./Viewer3DMenuBar";
 import { CinematicSettingsDialog } from "./CinematicSettingsDialog";
@@ -245,6 +247,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   // いまの窓の出自と、「既定」へ戻したときの出自（viewer/windowSource.ts）。
   const wlDefaultSourceRef = useRef<WindowSourceState>({ origin: "computed" });
   const [wlSource, setWlSource] = useState<WindowSourceState>({ origin: "computed" });
+  // 画像が指定する階調（SIGMOID・VOI LUT）。札に出す。
+  const [toneName, setToneName] = useState<"SIGMOID" | "VOI LUT" | null>(null);
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [message, setMessage] = useState<string>("");
@@ -950,10 +954,21 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         range,
         padding: rs ? null : volumePaddingRange(paddingId, calScale),
       });
+      // 画像の指定する階調。表しか無いシリーズは、表の区間を既定の窓にする（窓を変えると線形）。
+      const seriesTone = await seriesToneOf(sorted ?? imageIds);
+      const tone: ToneRender | null = seriesTone?.kind === "voilut" ? { kind: "voilut", lut: seriesTone.lut, scale: calScale } : seriesTone;
+      if (seriesTone?.kind === "voilut") {
+        const d = voiLutDomain(seriesTone.lut);
+        wl.center = (calScale * (d.lower + d.upper)) / 2;
+        wl.width = calScale * (d.upper - d.lower);
+      }
+      setToneName(seriesTone ? (seriesTone.kind === "sigmoid" ? "SIGMOID" : "VOI LUT") : null);
       wlDefaultRef.current = wl;
-      wlDefaultSourceRef.current = reason
-        ? { origin: source, reason, dicom: tagWindow ?? undefined, data: { lo: range[0], hi: range[1] } }
-        : { origin: source };
+      wlDefaultSourceRef.current = seriesTone?.kind === "voilut"
+        ? { origin: "header" }
+        : reason
+          ? { origin: source, reason, dicom: tagWindow ?? undefined, data: { lo: range[0], hi: range[1] } }
+          : { origin: source };
       setWlSource(wlDefaultSourceRef.current);
 
       const scheme = await resolveSchemeFor(built.sortedImageIds?.[0] ?? imageIds[0]);
@@ -963,6 +978,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         mode: "VR",
         center: wl.center,
         width: wl.width,
+        tone,
         onWindowDrag: () => setWlSource({ origin: "user" }),
       });
       viewRef.current = view;
@@ -1701,7 +1717,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       view.setWindowLevel(wl.center, wl.width);
       setWlSource(wlDefaultSourceRef.current);
     } else {
-      const p = presets.find((x) => x.key === value);
+      // 3D の値は校正値（SUV 校正済みなら SUV）なので、PT のプリセットもそのまま当てる。
+      const p = presets.filter(isSetPreset).find((x) => x.key === value);
       if (p) {
         view.setWindowLevel(p.center, p.width);
         setWlSource({ origin: "user" });
@@ -2181,9 +2198,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             {mode !== "SURFACE" && (
             <div style={panelSection}>
               <div style={panelLabel}>{mode === "VR" ? t("viewer3d.wlPresetVr") : t("viewer2d.wl.preset")}</div>
-              <select style={select} defaultValue="default" onChange={(e) => onWlPreset(e.target.value)}>
+              <select data-testid="viewer3d-wl-preset" style={select} defaultValue="default" onChange={(e) => onWlPreset(e.target.value)}>
                 <option value="default">{t("viewer3d.wl.default")}</option>
-                {presets.map((p) => (
+                {wlPresetsForModality(presets, modalityRef.current ?? undefined).filter(isSetPreset).map((p) => (
                   <option key={p.key} value={p.key}>
                     {presetLabel(p, t)}
                   </option>
@@ -2206,6 +2223,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 }
               >
                 {t("wlSource.label")}: {t(windowSourceLabelKey(wlSource))}
+                {/* 色の LUT・VR プリセットの間は当たらない。VOI LUT は窓を変えると線形になる。 */}
+                {toneName && !lutName && !userLutName && presetName === "none" && (toneName === "SIGMOID" || wlSource.origin === "header") && (
+                  <span data-testid="viewer3d-voi-tone">{" · "}{toneName}</span>
+                )}
               </div>
             </div>
             )}

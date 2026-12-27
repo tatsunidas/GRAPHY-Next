@@ -12,6 +12,8 @@
  * のため、GRAPHY のような raw↔物理値の変換は不要で、全て校正値（例 HU）で扱う。モーダルレス。
  */
 import { autoWindowFromScalars } from "../viewer/autoWindow";
+import { emitToast } from "../viewer/toast";
+import type { RangePickResult } from "../viewer/viewerCommands";
 import { paddingRangeOf } from "../viewer/pixelCalibration";
 import { minWindowWidth as minVoiWidth } from "../viewer/voiFunction";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -19,6 +21,8 @@ import { useI18n } from "../i18n/i18n";
 import { loadSlice, type Slice } from "../viewer/histogram";
 import { suvForImageId } from "../viewer/suvStore";
 import { decimalsFor, minWindowWidth, roundTo } from "./wlScale";
+import { subscribeTone, type ToneState } from "../viewer/tileTone";
+import { sigmoidUnit, voiLutUnit, type Tone, type ToneChoice } from "../viewer/toneCurve";
 
 const SLIDER_MAX = 1000;
 const PLOT_W = 260;
@@ -37,6 +41,9 @@ export function WwWlAdjustDialog({
   onApply,
   onReset,
   onClose,
+  readTone,
+  onTone,
+  onRangePick,
 }: {
   target: WlTarget;
   /** WL/WW（校正値）を対象タイルへ適用。 */
@@ -44,6 +51,12 @@ export function WwWlAdjustDialog({
   /** DICOM 既定ウィンドウへ戻し、適用後の {center,width} を返す（取得不能なら null）。 */
   onReset: () => { center: number; width: number } | null;
   onClose: () => void;
+  /** 「範囲から自動」を始める（対象タイルの画像の上でドラッグ）。返り値で中止する。 */
+  onRangePick?: (done: (result: RangePickResult) => void) => () => void;
+  /** 階調の状態（先頭の対象タイル）。 */
+  readTone?: () => ToneState | null;
+  /** 階調を選び、その後の {center,width} を返す。 */
+  onTone?: (choice: ToneChoice) => { center: number; width: number } | null;
 }) {
   const { t } = useI18n();
 
@@ -57,6 +70,25 @@ export function WwWlAdjustDialog({
   //   ・未校正(raw): 1（voiRange も raw）
   // により、ヒストグラム(校正値)と W/L(校正値)の空間を一致させる。
   const displayScale = useMemo(() => suvForImageId(target.imageId)?.scale ?? 1, [target.imageId]);
+
+  // 階調はドラッグや LUT の着脱でも変わるので、知らせを受けて読み直す。
+  const [tone, setTone] = useState<ToneState | null>(() => readTone?.() ?? null);
+  const readToneRef = useRef(readTone);
+  readToneRef.current = readTone;
+  useEffect(() => {
+    setTone(readToneRef.current?.() ?? null);
+    return subscribeTone(() => setTone(readToneRef.current?.() ?? null));
+  }, [target]);
+  const toneName = (x: Tone) => (x === "linear" ? t("viewer2d.wl.adjust.tone.linear") : x === "sigmoid" ? "SIGMOID" : "VOI LUT");
+  const onToneSelect = (choice: ToneChoice) => {
+    const s = onTone?.(choice);
+    // 表示だけを合わせる（窓を当て直すと、VOI LUT が線形に戻る）。
+    if (s) {
+      setCenter(s.center * displayScale);
+      setWidth(s.width * displayScale);
+    }
+    setTone(readToneRef.current?.() ?? null);
+  };
 
   const [center, setCenter] = useState(target.center * displayScale);
   const [width, setWidth] = useState(target.width * displayScale);
@@ -143,17 +175,74 @@ export function WwWlAdjustDialog({
     const w = slice ? autoWindowFromScalars(slice.values, undefined, paddingRangeOf(target.imageId)) : null;
     applyBoth(w?.center ?? (dataMin + dataMax) / 2, Math.max(minW, w?.width ?? dataMax - dataMin));
   };
+  // 「範囲から自動」。押している間は画像の上のドラッグで範囲を選び、Esc・もう一度押す・閉じるで中止する。
+  const [picking, setPicking] = useState(false);
+  const stopPickRef = useRef<(() => void) | null>(null);
+  const cancelPick = () => {
+    stopPickRef.current?.();
+    stopPickRef.current = null;
+    setPicking(false);
+  };
+  const applyBothRef = useRef(applyBoth);
+  applyBothRef.current = applyBoth;
+  const onRangeClick = () => {
+    if (picking) {
+      cancelPick();
+      return;
+    }
+    if (!onRangePick) return;
+    setPicking(true);
+    stopPickRef.current = onRangePick((r) => {
+      stopPickRef.current = null;
+      setPicking(false);
+      if (r.ok) applyBothRef.current(r.center * displayScale, r.width * displayScale);
+      else emitToast(t(`viewer2d.wl.range.${r.reason}`));
+    });
+  };
+  useEffect(() => () => stopPickRef.current?.(), []);
+  useEffect(() => {
+    if (!picking) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // 同じ Esc で、ROI の選択解除などを起こさない。
+      e.preventDefault();
+      e.stopPropagation();
+      cancelPick();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picking]);
+
   const onResetClick = () => {
     // onReset はモダリティ値空間の {center,width} を返すため、表示空間へ換算して反映。
     const s = onReset();
-    if (s) applyBoth(s.center * displayScale, Math.max(minW, s.width * displayScale));
+    if (!s) return;
+    // 表の表示に戻ったときは、窓を当て直さない（当て直すと線形になる）。
+    if (readTone?.()?.tone === "voilut") {
+      setCenter(s.center * displayScale);
+      setWidth(s.width * displayScale);
+    } else applyBoth(s.center * displayScale, Math.max(minW, s.width * displayScale));
   };
 
   return (
     <div style={panel} data-testid="wl-adjust-dialog">
       <div style={header}>{t("viewer2d.wl.adjust.title")}</div>
 
-      <ContrastPlot hist={hist} dataMin={dataMin} dataMax={dataMax} curMin={center - width / 2} curMax={center + width / 2} />
+      <ContrastPlot
+        hist={hist}
+        dataMin={dataMin}
+        dataMax={dataMax}
+        curMin={center - width / 2}
+        curMax={center + width / 2}
+        curve={
+          tone?.tone === "sigmoid"
+            ? (v) => sigmoidUnit(v, center, width)
+            : tone?.tone === "voilut" && tone.lut
+              ? (v) => voiLutUnit(tone.lut!, v / displayScale)
+              : undefined
+        }
+      />
 
       <div style={rowLabel}>
         <span>{t("viewer2d.wl.adjust.center")}</span>
@@ -189,7 +278,40 @@ export function WwWlAdjustDialog({
         <button onClick={applyDirect} style={btn}>{t("viewer2d.wl.adjust.set")}</button>
       </div>
 
-      <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
+      {tone && (
+        <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 8 }}>
+          <label style={{ ...dim, whiteSpace: "nowrap" }} htmlFor="wl-adjust-tone">{t("viewer2d.wl.adjust.tone")}</label>
+          <select
+            id="wl-adjust-tone"
+            data-testid="wl-adjust-tone"
+            value={tone.locked ? "linear" : tone.choice === "voilut" && !tone.hasLut ? "dicom" : tone.choice}
+            disabled={tone.locked}
+            onChange={(e) => onToneSelect(e.target.value as ToneChoice)}
+            style={{ ...numInput, flex: 1, width: "auto" }}
+          >
+            {!tone.locked && <option value="dicom">{t("viewer2d.wl.adjust.tone.dicom", { name: toneName(tone.dicom) })}</option>}
+            <option value="linear">{t("viewer2d.wl.adjust.tone.linear")}</option>
+            <option value="sigmoid">SIGMOID</option>
+            <option value="voilut" disabled={!tone.hasLut}>{tone.hasLut ? "VOI LUT" : t("viewer2d.wl.adjust.tone.noLut")}</option>
+          </select>
+        </div>
+      )}
+      {tone?.locked && <div style={{ ...dim, marginTop: 4 }} data-testid="wl-adjust-tone-locked">{t("viewer2d.wl.adjust.tone.locked")}</div>}
+
+      {onRangePick && (
+        <div style={{ display: "flex", marginTop: 10 }}>
+          <button
+            onClick={onRangeClick}
+            aria-pressed={picking}
+            data-testid="wl-adjust-range"
+            style={{ ...btn, flex: 1, ...(picking ? btnPressed : null) }}
+          >
+            {t("viewer2d.wl.adjust.range")}
+          </button>
+        </div>
+      )}
+
+      <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
         <button onClick={onAuto} style={{ ...btn, flex: 1 }}>{t("viewer2d.wl.adjust.auto")}</button>
         <button onClick={onResetClick} style={{ ...btn, flex: 1 }}>{t("viewer2d.wl.adjust.reset")}</button>
         <button onClick={onClose} style={{ ...btnPrimary, flex: 1 }}>{t("common.close")}</button>
@@ -259,12 +381,15 @@ function ContrastPlot({
   dataMax,
   curMin,
   curMax,
+  curve,
 }: {
   hist: Hist | null;
   dataMin: number;
   dataMax: number;
   curMin: number;
   curMax: number;
+  /** 線形でないときの、値 → 明るさ（0..1）。 */
+  curve?: (v: number) => number;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -303,7 +428,15 @@ function ContrastPlot({
     const rawX1 = ((curMin - dataMin) / total) * w;
     const rawX2 = ((curMax - dataMin) / total) * w;
 
-    if (curMin === curMax) {
+    if (curve) {
+      ctx.beginPath();
+      for (let x = 0; x <= w; x++) {
+        const y = h - h * curve(dataMin + (total * x) / w);
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    } else if (curMin === curMax) {
       const x = Math.round(rawX1);
       if (x >= 0 && x <= w) line(ctx, x, h, x, 0);
     } else {
@@ -320,7 +453,7 @@ function ContrastPlot({
     ctx.strokeStyle = "#888";
     ctx.lineWidth = 1;
     ctx.strokeRect(0.5, 0.5, w, h);
-  }, [hist, dataMin, dataMax, curMin, curMax]);
+  }, [hist, dataMin, dataMax, curMin, curMax, curve]);
 
   return <canvas ref={ref} width={PLOT_W} height={PLOT_H} style={{ display: "block", margin: "0 auto 4px", border: "1px solid #dfe3e8" }} />;
 }
@@ -350,4 +483,5 @@ const dim: React.CSSProperties = { color: "#5a6672" };
 const mono: React.CSSProperties = { fontFamily: "monospace" };
 const numInput: React.CSSProperties = { width: 66, border: "1px solid #cdd5de", borderRadius: 4, fontSize: 12, padding: "2px 5px" };
 const btn: React.CSSProperties = { border: "1px solid #cdd5de", borderRadius: 6, background: "#fff", cursor: "pointer", fontSize: 12, padding: "4px 10px" };
+const btnPressed: React.CSSProperties = { background: "#e7f1fb", border: "1px solid #0b5cad", color: "#0b5cad", fontWeight: 700 };
 const btnPrimary: React.CSSProperties = { ...btn, background: "#0b5cad", border: "1px solid #0b5cad", color: "#fff" };

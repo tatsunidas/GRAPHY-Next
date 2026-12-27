@@ -16,8 +16,17 @@ const dict: Record<string, string> = {
   "wlPreset.editTitle": "プリセットを編集",
   "wlPreset.empty": "プリセットがありません。",
   "wlPreset.nameRequired": "名前を入力してください。",
-  "wlPreset.invalidNum": "WL は数値、WW は 1 以上の数値を入力してください。",
+  "wlPreset.invalidNum": "WL は数値、WW は 0 より大きい数値を入力してください（両方を空にすると、値が未設定の枠になります）。",
   "wlPreset.confirmDelete": "選択したプリセットを削除しますか？",
   "wlPreset.confirmReset": "すべてのプリセットを既定に戻しますか？",
+  "wlPreset.modality": "モダリティ",
+  "wlPreset.modality.all": "すべて",
+  "wlPreset.filter": "表示するモダリティ",
+  "wlPreset.filter.all": "全部を表示",
+  "wlPreset.key": "キー",
+  "wlPreset.key.none": "なし",
+  "wlPreset.unset": "未設定",
+  "wlPreset.moveKey": "{{key}} は「{{name}}」（{{modality}}）に割り当てています。こちらに移しますか？",
+  "wlPreset.ptHint": "PT を指定したプリセットの値は、画面の W/L と同じ単位です（SUV 校正済みの画像では SUV）。「すべて」のプリセットの値は、画像のモダリティ値です。",
 };
 export default dict;

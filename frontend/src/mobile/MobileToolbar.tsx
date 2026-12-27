@@ -11,10 +11,13 @@
  *
  * <p>実際の操作は既存の `viewerCommands` レジストリ経由で `Viewer2D` に送る（描画コアは再利用）。
  */
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { runViewerCommand } from "../viewer/viewerCommands";
 import { TOOL_IDS } from "../viewer/toolIds";
-import { presetLabel } from "../viewer2d/wlPresets";
+import { wlChoices } from "../viewer2d/wlChoices";
+import { isSetPreset, presetLabel, type WlPreset } from "../viewer2d/wlPresets";
+import { getTileWindows, subscribeTileWindows } from "../viewer/dicomWindows";
+import { emitToast } from "../viewer/toast";
 import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { useI18n } from "../i18n/i18n";
 
@@ -34,7 +37,10 @@ export function MobileToolbar({
   onOpenSeriesDrawer,
   onLaunchVolumeViewer,
   onAttachToReport,
+  modality,
 }: {
+  /** 表示中のシリーズのモダリティ（W/L プリセットの絞り込み）。 */
+  modality?: string;
   activeTool: string;
   onChangeTool: (toolId: string) => void;
   onOpenSeriesDrawer: () => void;
@@ -48,6 +54,19 @@ export function MobileToolbar({
   const [showPresets, setShowPresets] = useState(false);
 
   const send = (fn: Parameters<typeof runViewerCommand>[1]) => runViewerCommand([MOBILE_TILE_ID], fn);
+  const windows = useSyncExternalStore(subscribeTileWindows, () => getTileWindows(MOBILE_TILE_ID));
+  const choices = wlChoices(
+    presets,
+    { modality, windows },
+    {
+      applyDicomWindow: (i) => send((c) => c.applyDicomWindow(i)),
+      applyWlPreset: (p: WlPreset) => {
+        if (isSetPreset(p)) send((c) => c.applyWlPreset(p));
+        else emitToast(t("viewer2d.wl.unsetPreset", { name: presetLabel(p, t) }));
+      },
+    },
+    t,
+  );
 
   return (
     <div style={bar}>
@@ -138,14 +157,9 @@ export function MobileToolbar({
 
       {showPresets && (
         <div style={rowScroll}>
-          {presets.map((p) => (
-            <button
-              key={p.key}
-              style={tab}
-              onClick={() => send((c) => c.setWindowLevel(p.center, p.width))}
-              data-testid={`mobile-wl-${p.key}`}
-            >
-              {presetLabel(p, t)}
+          {choices.map((c) => (
+            <button key={c.id} style={tab} onClick={c.run} data-testid={`mobile-${c.testId}`}>
+              {c.label}
             </button>
           ))}
           <button style={tab} onClick={() => send((c) => c.resetWindow())}>

@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { queryViewerCommand } from "./viewerCommands";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { getRenderingEngine, type Types } from "@cornerstonejs/core";
 import { ToolGroupManager } from "@cornerstonejs/tools";
@@ -966,7 +967,15 @@ export function SeriesViewer({
       //      表示の極性を変えるのは利用者に見える変更なので、ここでは**書き出しを画面に合わせる**。
       //      画面と書き出しがずれたら `automator/src/spike/xaMp4Check.ts` が落とす。
       const composite = target.startsWith("graphy-dsa:");
-      return { windowCenter: w.center, windowWidth: w.width, invert: composite ? !invert : invert };
+      // SIGMOID・VOI LUT も画面と同じに焼く。SIGMOID の範囲は窓との約束が違う（幅・中心がずれる）。
+      const tone = commandKey ? queryViewerCommand(commandKey, (c) => c.getToneRender()) : null;
+      const sigmoid = tone?.kind === "sigmoid";
+      return {
+        windowCenter: w.center + (sigmoid ? 0.5 : 0),
+        windowWidth: w.width + (sigmoid ? 1 : 0),
+        invert: composite ? !invert : invert,
+        tone,
+      };
     }
     return null;
   };

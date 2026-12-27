@@ -9,6 +9,8 @@
  * desktop=`openViewer("mpr")` / web=`window.open("#mpr")` で本画面（`App` の #mpr ルート）を開く。
  * ボリューム構築・チルト補正・ビューポート配線は `viewer/mpr.ts`。
  */
+import type { ToneRender } from "../viewer/toneCurve";
+import { volumeToneOf } from "../viewer/volumeTone";
 import { fmtValue } from "../viewer/valueScaleBar";
 import { getWindowSource, WINDOW_SOURCE_EVENT, windowSourceLabelKey, type WindowSourceState } from "../viewer/windowSource";
 import { observeResize } from "./mprResize";
@@ -45,6 +47,7 @@ import {
   setMprCrosshairColors,
   teardownMpr,
   applyMprWl,
+  mprDefaultTone,
   resetMprWl,
   applyMprSlab,
   readMprVrShade,
@@ -83,7 +86,8 @@ import { derivePatientKey } from "../viewer/patientKey";
 import { forgetSolidSync, hydrateSolidsForSeries, startSolidAutosave } from "../viewer/roiSolidSync";
 import { dimMatches } from "../viewer/maskBridgeCore";
 import { startUnloadFlush } from "../viewer/unloadFlush";
-import { presetLabel } from "../viewer2d/wlPresets";
+import { isSetPreset, presetLabel, presetWindow, wlPresetsForModality } from "../viewer2d/wlPresets";
+import { suvForImageId } from "../viewer/suvStore";
 import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { useI18n } from "../i18n/i18n";
 import { fetchSettings } from "../settings/settingsApi";
@@ -136,6 +140,7 @@ const PANES: { id: PaneId; labelKey: string }[] = [
 export function MprScreen({ status }: { status: AppStatus | null }) {
   const { t } = useI18n();
   const presets = useWlPresets();
+  const firstImageIdRef = useRef<string | null>(null);
   // 狭幅・タッチ端末では 3 面横並びが成立しないので 1 面＋面切替タブにする。
   // 判定は端末クラス（`mobile/useDeviceClass`）。手動でデスクトップ UI を選んでいれば 3 面のまま。
   const { uiMode } = useDeviceClass();
@@ -153,6 +158,8 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   const [show3d, setShow3d] = useState(false);
   const [cross3d, setCross3d] = useState<Vec3 | null>(null);
   const [voi3d, setVoi3d] = useState<{ lower: number; upper: number } | null>(null);
+  // 画像が指定する階調（SIGMOID・VOI LUT）。札と 3D パネルに使う。
+  const [voiTone, setVoiTone] = useState<ToneRender | null>(null);
   // 3D ROI の保存先（患者・シリーズ）。ボリュームが出来てから確定する。
   const roiSaveRef = useRef<{ patientKey: string; seriesUids: string[] } | null>(null);
   /** この MPR の体積の c/t。別の時相・チャンネルの 3D ROI は出さない。 */
@@ -176,6 +183,8 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   const [vrShadeDefault, setVrShadeDefault] = useState<boolean | null>(null);
   const prevVrRef = useRef(false);
   const vrAllowed = mprVrAllowed(modality);
+  // 表示中のモダリティと「すべて」のうち、値があるもの。
+  const shownPresets = wlPresetsForModality(presets, modality || undefined).filter(isSetPreset);
   const vrOn = slabProj === "VR";
 
   // 3D ROI（メモリのみ）。ツール ON の間は主ボタンのドラッグを作図が受ける（十字線は止める）。
@@ -338,6 +347,8 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         return;
       }
 
+      firstImageIdRef.current = imageIds[0] ?? null;
+
       // web: 全スライスを 1 リクエストで BFF キャッシュに載せてから volume 構築（個別 WADO-RS 往復を回避）。
       if (mode === "web") {
         for (const p of ctx.concat?.parts ?? [{ study: ctx.study, series }]) {
@@ -497,6 +508,23 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     };
   }, [phase, elFor, refreshOverlays]);
 
+  // 3 面に当たっている階調。窓を変えると VOI LUT は線形になる。
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const read = () => {
+      const vp = engineRef.current?.getViewport(VIEWPORT_IDS.axial);
+      const kind = vp ? volumeToneOf(vp) : null;
+      const series = kind ? mprDefaultTone(vp as Parameters<typeof mprDefaultTone>[0]) : null;
+      setVoiTone((prev) => (prev?.kind === series?.kind ? prev : series));
+    };
+    read();
+    const elements = Object.values(VIEWPORT_IDS).map((id) => engineRef.current?.getViewport(id)?.element).filter((el): el is HTMLDivElement => !!el);
+    for (const el of elements) el.addEventListener(Enums.Events.VOI_MODIFIED, read);
+    return () => {
+      for (const el of elements) el.removeEventListener(Enums.Events.VOI_MODIFIED, read);
+    };
+  }, [phase]);
+
   // 3D パネル: 3 面の交点と窓を追う。cornerstone はカメラと窓の変化を各ビューポートの要素へ出す。
   useEffect(() => {
     if (phase !== "ready" || !show3d) return;
@@ -589,8 +617,11 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       // resetProperties はスラブ厚も既定へ戻すので、選択中のスラブを掛け直す。
       applyMprSlab(engine, viewportIds, { projection: slabProj, thicknessMm: slabMm, vrPreset, shade: vrShade ?? undefined });
     } else {
-      const p = presets.find((x) => x.key === value);
-      if (p) applyMprWl(engine, viewportIds, p.center, p.width);
+      const p = shownPresets.find((x) => x.key === value);
+      if (p) {
+        const w = presetWindow(p, firstImageIdRef.current ? suvForImageId(firstImageIdRef.current)?.scale : undefined);
+        applyMprWl(engine, viewportIds, w.center, w.width);
+      }
     }
   };
 
@@ -672,9 +703,9 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         {phase === "ready" && (
           <label style={wlWrap}>
             <span style={wlLabel}>{t("viewer2d.wl.preset")}</span>
-            <select style={wlSelect} defaultValue="default" disabled={vrOn} onChange={(e) => onPreset(e.target.value)}>
+            <select style={wlSelect} data-testid="mpr-wl-preset" defaultValue="default" disabled={vrOn} onChange={(e) => onPreset(e.target.value)}>
               <option value="default">{t("viewer2d.wl.default")}</option>
-              {presets.map((p) => (
+              {shownPresets.map((p) => (
                 <option key={p.key} value={p.key}>
                   {presetLabel(p, t)}
                 </option>
@@ -700,6 +731,11 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
             }
           >
             {t(windowSourceLabelKey(wlSource))}
+          </span>
+        )}
+        {phase === "ready" && !vrOn && voiTone && (
+          <span data-testid="mpr-voi-tone" data-tone={voiTone.kind} style={wlLabel}>
+            {voiTone.kind === "sigmoid" ? "SIGMOID" : "VOI LUT"}
           </span>
         )}
         {phase === "ready" && (
@@ -933,6 +969,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
             scheme={scheme}
             point={cross3d}
             voi={voi3d}
+            tone={voiTone}
             colors={mprPlaneColors(VIEWPORT_IDS)}
             onPick={moveTo}
           />

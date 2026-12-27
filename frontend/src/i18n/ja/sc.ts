@@ -53,5 +53,9 @@ const dict: Record<string, string> = {
   "sc.roiPaste": "ROI を表示中のスライスへ貼り付け",
   "sc.roiMultiSelect": "ROI の選択を足す・外す（選択中の ROI は表示中のスライスでまとめて動かせる）",
   "sc.roiDeselect": "ROI の選択を解除（選択中の ROI は内側をドラッグで移動。解除すると内側に新しく描ける）",
+  "sc.group.wlPreset": "W/L プリセット（マウスの下のタイル。無ければ最後に操作したタイル）",
+  "sc.wlPreset": "W/L プリセット: {{name}}（{{modality}}）",
+  "sc.wlPresetNote": "キーの割り当ては、プリセットの編集で変えた内容がここに出ます。",
+  "sc.wlPresetBrowserNote": "ブラウザによっては、F3・F5・F6・F7 がブラウザの操作になることがあります。",
 };
 export default dict;

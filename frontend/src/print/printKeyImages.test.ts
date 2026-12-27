@@ -72,3 +72,12 @@ describe("割り付けの記憶", () => {
     expect(loadPrintSetup("key")).toMatchObject({ rows: 2, cols: 2 });
   });
 });
+
+describe("grayscaleRgba: VOI LUT", () => {
+  it("表の値で描く（値は校正値に直してから引く）", () => {
+    const lut = { firstValueMapped: -1, bitsPerEntry: 8, values: Uint16Array.from([0, 100, 255]) };
+    const rgba = grayscaleRgba([1023, 1024, 1025, 2000], 4, { scale: 1, offset: -1024, center: 0, width: 1, lut });
+    expect([rgba[0], rgba[4], rgba[8], rgba[12]]).toEqual([0, 100, 255, 255]);
+  });
+});
+

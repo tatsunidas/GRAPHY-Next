@@ -6,7 +6,8 @@ import { cloneElement } from "react";
 import { useI18n } from "../i18n/i18n";
 import { ToolbarCustomizeDialog } from "../toolbar/ToolbarCustomizeDialog";
 import { useToolbarPrefs, visibleEntries } from "../toolbar/toolbarConfig";
-import { presetLabel } from "./wlPresets";
+import { wlChoices, type WlContext } from "./wlChoices";
+import type { WlPreset } from "./wlPresets";
 import { useWlPresets } from "./wlPresetStore";
 import { TOOL_IDS } from "../viewer/toolIds";
 import { type SortMode } from "../viewer/seriesSort";
@@ -223,6 +224,10 @@ export interface ViewerActions {
   ): Promise<PluginRtDoseResult>;
   /** W/L プリセット編集ダイアログを開く。 */
   editPresets(): void;
+  /** プリセットを当てる（値が未設定なら知らせる）。 */
+  applyWlPreset(preset: WlPreset): void;
+  /** 対象タイルの表示中の画像の DICOM の窓（0 始まり）を当てる。 */
+  applyDicomWindow(index: number): void;
   /** Z 並べ替え（InstanceNumber / IPP, 昇順・降順）。対象タイルのシリーズに適用。 */
   sort(mode: SortMode): void;
   /** Slab 投影（ThickSlab の MIP/MinIP/AvgIP）。null で OFF。対象タイルのシリーズに適用。 */
@@ -351,6 +356,7 @@ export function Viewer2DToolbar({
   targetLabel,
   customizeOpen,
   onCustomizeOpenChange,
+  wl = { modality: undefined, windows: null },
 }: {
   actions: ViewerActions;
   layoutCols: number;
@@ -362,9 +368,12 @@ export function Viewer2DToolbar({
   targetLabel?: string;
   customizeOpen: boolean;
   onCustomizeOpenChange: (open: boolean) => void;
+  /** W/L の一覧に使う、操作の対象のタイルの情報。 */
+  wl?: WlContext;
 }) {
   const { t } = useI18n();
   const presets = useWlPresets();
+  const choices = wlChoices(presets, wl, actions, t);
   const prefs = useToolbarPrefs("viewer2d");
   const toggled = (active: boolean): React.CSSProperties => ({ ...btn, ...(active ? on : null) });
   const toolButton = (id: string, testId: string, title: string) => (
@@ -422,10 +431,7 @@ export function Viewer2DToolbar({
           const v = e.target.value;
           if (v === "__default__") actions.resetWindow();
           else if (v === "__edit__") actions.editPresets();
-          else {
-            const p = presets.find((x) => x.key === v);
-            if (p) actions.setWindowLevel(p.center, p.width);
-          }
+          else choices.find((c) => c.id === v)?.run();
           e.target.value = "";
         }}
         style={select}
@@ -433,8 +439,8 @@ export function Viewer2DToolbar({
       >
         <option value="">{t("viewer2d.wl.preset")}</option>
         <option value="__default__">{t("viewer2d.wl.default")}</option>
-        {presets.map((p) => (
-          <option key={p.key} value={p.key}>{presetLabel(p, t)}</option>
+        {choices.map((c) => (
+          <option key={c.id} value={c.id}>{c.label}</option>
         ))}
         <option value="__edit__">{t("viewer2d.wl.edit")}</option>
       </select>

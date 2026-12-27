@@ -6,6 +6,7 @@
 // - W/L・反転・LUT は開始時に 1 度だけ決めて全枚で固定する（枚ごとの自動 W/L は砂嵐になる）。
 // - 1 枚でも失敗したら、または中止されたら、sink.abort() で書いた分を全部消す（欠けた出力を渡さない）。
 // DOM は使わない（符号化の codec と読み出しは引数で受ける。試験では偽物に差し替える）。
+import type { ToneRender } from "./toneCurve";
 import {
   buildExportBytes, domRasterCodec, exportFileName, type DicomBlock, type ExportBlock, type ExportContent, type ExportFormat, type ExportSelection,
   type PixelSource, type RasterCodec,
@@ -39,6 +40,8 @@ export interface SeriesExportArgs {
   scale: number;
   /** 表示中の W/L・反転。W/L が無ければ（null）最初の 1 枚から 1 度だけ決める。 */
   window: { windowCenter: number; windowWidth: number; invert: boolean } | null;
+  /** 画像ごとの階調（SIGMOID・VOI LUT）。VOI LUT は画像ごとに表が違いうる。無ければ線形。 */
+  toneOf?: (id: string) => ToneRender | null;
   lut: { r: ArrayLike<number>; g: ArrayLike<number>; b: ArrayLike<number> } | null;
   meta: { modality?: string | null; seriesNumber?: number | null };
   readSlice: (id: string, index: number) => Promise<SeriesSlice | null>;
@@ -115,7 +118,7 @@ export async function runSeriesExport(a: SeriesExportArgs): Promise<SeriesExport
       if (!slice.pixelSpacing || !slice.pixelSpacing.every((v) => Number.isFinite(v) && v > 0)) allSpaced = false;
       const source: PixelSource = {
         kind: "gray", values: slice.values, width: slice.width, height: slice.height, unit: slice.unit,
-        window: win, invert: a.window?.invert ?? false, lut: a.lut, pixelSpacing: slice.pixelSpacing,
+        window: win, invert: a.window?.invert ?? false, lut: a.lut, tone: a.toneOf ? a.toneOf(a.ids[i]) : null, pixelSpacing: slice.pixelSpacing,
       };
       const { bytes } = await buildExportBytes({ selection, screenUrl: null, screenPixelSpacing: null, source }, codec);
       if (a.isCancelled()) { await safeAbort(); return { status: "cancelled" }; }

@@ -10,6 +10,8 @@
  * Viewer2D 内部の命令的操作（Fit/回転/Invert/LUT…）を外から起動するための薄い仲介。
  * referenceLines/sliceSync と同じモジュールレベル・レジストリ方式。
  */
+import type { ToneState } from "./tileTone";
+import type { ToneChoice, ToneRender } from "./toneCurve";
 import type { WindowOrigin } from "./windowSource";
 import type { LutRoi2dContext } from "./lutRoiHistogram";
 import type { MaskReplaceContext } from "./maskReplaceSource";
@@ -105,6 +107,8 @@ export interface ViewerViewState {
   windowWidth: number;
   /** この窓を誰が決めたか（DICOM・自動・手動・同期・プラグイン）。動画のように持たない表示では無い。 */
   windowSource?: WindowOrigin;
+  /** 当たっている階調関数（線形・SIGMOID・DICOM の VOI LUT の表）。2D の画像タイルだけ。 */
+  voiFunction?: "LINEAR" | "SIGMOID" | "VOI_LUT";
   /** 校正済み画素値の単位（RescaleType、無ければ CT のみ "HU"、それ以外は ""）。 */
   unit: string;
   /**
@@ -742,6 +746,11 @@ export interface PaintedRoiInfo {
   blocked: "thick-slab" | "reformat" | null;
 }
 
+/** {@link ViewerCommands.setRangePick} の結果。`empty`: 範囲に値が無い／`unavailable`: この表示では決められない。 */
+export type RangePickResult =
+  | { ok: true; center: number; width: number }
+  | { ok: false; reason: "empty" | "unavailable" };
+
 /** {@link ViewerCommands.placeRoiByWorld} の結果。 */
 export type PlaceRoiByWorldResult =
   | { ok: true; uid: string; sliceIndex: number; sliceCount: number; distMm: number }
@@ -771,6 +780,23 @@ export interface ViewerCommands {
   setWindowLevel(center: number, width: number, origin?: WindowOrigin): void;
   /** DICOM 既定ウィンドウ（WindowCenter/Width）に戻す。 */
   resetWindow(): void;
+  /**
+   * W/L プリセットを当てる。PT を指定したプリセットの値は、SUV 校正済みの画像では SUV
+   * （画面の W/L と同じ単位）。それ以外は {@link setWindowLevel} と同じモダリティ値。
+   */
+  applyWlPreset(preset: { center: number; width: number; modality: string }): void;
+  /** 表示中の画像の DICOM の窓の n 番目（0 始まり）を当てる。無ければ何もしない。 */
+  applyDicomWindow(index: number): void;
+  /**
+   * 「範囲から自動」。画像の上でドラッグした範囲の窓（モダリティ値）を `onPick` に返す。null で中止。
+   */
+  setRangePick(onPick: ((result: RangePickResult) => void) | null): void;
+  /** 階調関数の選択と、当たっている階調。取得不能なら null。 */
+  getToneState(): ToneState | null;
+  /** 階調関数を選ぶ（保存しない）。 */
+  setToneChoice(choice: ToneChoice): void;
+  /** 画素に焼き込むときの階調。線形なら null。 */
+  getToneRender(): ToneRender | null;
   /** 現在の表示 VOI（モダリティ値=HU 等の中心/幅）と対象 imageId を返す。取得不能なら null。 */
   getWindowState(): { imageId: string; center: number; width: number; source?: WindowOrigin } | null;
   /** SUV 校正ダイアログ用のコンテキスト（表示中 imageId・SeriesUID・モダリティ）。取得不能なら null。 */
