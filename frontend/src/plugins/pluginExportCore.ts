@@ -229,3 +229,20 @@ export function labelPlanes(
   return { bytesPerVoxel: bpv, planes, foregroundVoxels: fg };
 }
 
+/**
+ * SEG の追跡 ID（病変の名前）の付け方。要求全体で 1 つの ID なので、付けるのは**前景のあるセグメントがちょうど 1 つ**の
+ * ときだけ（1 病変 = 1 マスク）。複数に同じ ID を付けると、同じ追跡 UID が重複してどの病変か曖昧になるので、断る
+ * （黙って付けない・黙って落とさない）。空の ID は「付けない」。
+ */
+export function resolveSegTracking(
+  trackingId: string | undefined,
+  segmentCount: number,
+): { ok: true; trackingId: string | null } | { ok: false; error: string } {
+  const id = trackingId?.trim();
+  if (!id) return { ok: true, trackingId: null };
+  if (id.length > 64) return { ok: false, error: "trackingId は 64 文字までです" };
+  if (segmentCount !== 1) {
+    return { ok: false, error: `trackingId は前景のあるセグメントが 1 つのときだけ使えます（いま ${segmentCount} つ）。病変ごとに別の要求にしてください` };
+  }
+  return { ok: true, trackingId: id };
+}

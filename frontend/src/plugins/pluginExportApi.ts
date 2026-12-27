@@ -19,7 +19,7 @@
  */
 import { exportDicomSeg, exportRtDose, fetchSeriesLayout, type RtDoseExportRequest, type SegExportRequest, type SegExportSegment } from "../api";
 import type { ViewerMode } from "../viewer/imageId";
-import { gridFrameOffsets, quantizeDoseGrid, sliceMask, u8ToBase64, type Vec3, labelPlanes } from "./pluginExportCore";
+import { gridFrameOffsets, quantizeDoseGrid, sliceMask, u8ToBase64, type Vec3, labelPlanes, resolveSegTracking } from "./pluginExportCore";
 import type {
   PluginExportGrid,
   PluginRtDoseRequest,
@@ -200,6 +200,8 @@ export async function prepareSegExport(
     }
     const segmentCount = lp.foregroundVoxels.filter((n) => n > 0).length;
     if (segmentCount === 0) return { ok: false, error: "どのラベルにも前景がありません（空の SEG は作りません）" };
+    const tracking = resolveSegTracking(req.trackingId, segmentCount);
+    if (!tracking.ok) return { ok: false, error: tracking.error };
     return {
       ok: true,
       segmentCount,
@@ -209,7 +211,11 @@ export async function prepareSegExport(
         segments: [],
         labelPlanes: {
           bytesPerVoxel: lp.bytesPerVoxel,
-          labels: req.labels.table.map((t) => ({ value: t.value, label: t.label, color: t.color ?? null, description: t.description ?? null })),
+          labels: req.labels.table.map((t, i) => ({
+            value: t.value, label: t.label, color: t.color ?? null, description: t.description ?? null,
+            // 付けるのは前景のあるラベルだけ（前景の無いラベルは SEG に入らない）
+            trackingId: lp.foregroundVoxels[i] > 0 ? tracking.trackingId : null,
+          })),
           planes: lp.planes.map((p) => ({
             sopInstanceUid: geom.slices[p.z].sopInstanceUid,
             imagePositionPatient: geom.slices[p.z].ipp,
@@ -250,6 +256,9 @@ export async function prepareSegExport(
   if (!segments.length) {
     return { ok: false, error: "どのセグメントにも前景がありません（空の SEG は作りません）" };
   }
+  const tracking = resolveSegTracking(req.trackingId, segments.length);
+  if (!tracking.ok) return { ok: false, error: tracking.error };
+  if (tracking.trackingId) segments[0].trackingId = tracking.trackingId;
 
   return {
     ok: true,

@@ -114,7 +114,7 @@ import { relabel, type OrientationScheme } from "./orientationScheme";
 import { computeScaleBar, type ScaleBar } from "./scaleBar";
 import { getOrCreateCameraSync, getOrCreateVoiOriginSync, getOrCreateVoiSync, getOrCreatePresentationSync, getOrCreateSeriesVoiSync, broadcastSeriesProperties, captureVoiBaseline, clearVoiBaseline } from "./sync";
 import { registerReferenceSource, bumpReference, subscribeReference, computeReferenceSegments, type RefSegment } from "./referenceLines";
-import { srMeasurementPayload } from "./srPayload";
+import { srGroupPayload } from "./srPayload";
 import { registerPresentationTarget, registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerPdfDocumentRequest, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult , type RangePickResult } from "./viewerCommands";
 import { bytesToBase64, studyMismatch } from "./pdfDocument";
 import { buildCreatedRoiMeta, buildPluginMeta, computeCalipers, hasShapeCalipers, pickPluginMeta, planeHasGeometry, readRoiStats, roiPointsPx, roiVerticesLps } from "./roiRead";
@@ -2787,16 +2787,7 @@ export function Viewer2D({
           seriesDescription: req.seriesDescription ?? "Measurement Report",
           documentTitle: req.documentTitle ?? null,
           observerName: req.observerName ?? null,
-          groups: (req.groups ?? []).map((g) => ({
-            trackingId: g.trackingId,
-            trackingUid: g.trackingUid ?? null,
-            findingText: g.findingText ?? null,
-            // 省略時は表示中シリーズ。**別シリーズの UID を勝手に補わない**
-            // （SOP が無いときは画像参照なしの計測グループになる）。
-            seriesInstanceUid: g.seriesInstanceUid ?? ctx.seriesUid,
-            sopInstanceUid: g.sopInstanceUid ?? null,
-            measurements: g.measurements.map(srMeasurementPayload),
-          })),
+          groups: (req.groups ?? []).map((g) => srGroupPayload(g, ctx)),
           findings: req.findings ?? [],
           producer,
         },
