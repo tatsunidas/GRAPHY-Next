@@ -9,6 +9,8 @@
  * desktop=`openViewer("mpr")` / web=`window.open("#mpr")` で本画面（`App` の #mpr ルート）を開く。
  * ボリューム構築・チルト補正・ビューポート配線は `viewer/mpr.ts`。
  */
+import { fmtValue } from "../viewer/valueScaleBar";
+import { getWindowSource, WINDOW_SOURCE_EVENT, windowSourceLabelKey, type WindowSourceState } from "../viewer/windowSource";
 import { observeResize } from "./mprResize";
 import { installDebugApi, publishMprControl } from "../viewer/debugApi";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, useMemo } from "react";
@@ -470,6 +472,19 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     });
   }, [phase, refreshOverlays]);
 
+  // 窓の出自（3 面は同じ窓なので、最後に変わったものを出す）。
+  const [wlSource, setWlSource] = useState<WindowSourceState | null>(null);
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const elements = Object.values(VIEWPORT_IDS).map(elFor).filter((el): el is HTMLDivElement => !!el);
+    const onSource = (e: Event) => setWlSource((e as CustomEvent<WindowSourceState>).detail);
+    for (const el of elements) el.addEventListener(WINDOW_SOURCE_EVENT, onSource);
+    setWlSource(getWindowSource(elements[0]));
+    return () => {
+      for (const el of elements) el.removeEventListener(WINDOW_SOURCE_EVENT, onSource);
+    };
+  }, [phase, elFor]);
+
   // カメラ変更（Crosshairs ジャンプ・スライス送り・pan/zoom）でオーバーレイを追従。
   useEffect(() => {
     if (phase !== "ready") return;
@@ -666,6 +681,26 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
               ))}
             </select>
           </label>
+        )}
+        {phase === "ready" && !vrOn && wlSource && (
+          <span
+            data-testid="mpr-wl-origin"
+            data-origin={wlSource.origin}
+            data-reason={wlSource.reason ?? ""}
+            style={wlLabel}
+            title={
+              wlSource.reason
+                ? t("wlSource.fallbackDetail", {
+                    center: fmtValue(wlSource.dicom?.center ?? 0),
+                    width: fmtValue(wlSource.dicom?.width ?? 0),
+                    min: fmtValue(wlSource.data?.lo ?? 0),
+                    max: fmtValue(wlSource.data?.hi ?? 0),
+                  })
+                : t("wlSource.label")
+            }
+          >
+            {t(windowSourceLabelKey(wlSource))}
+          </span>
         )}
         {phase === "ready" && (
           <label style={wlWrap} title={t("mpr.slab.title")}>

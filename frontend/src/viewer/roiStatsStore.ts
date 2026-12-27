@@ -23,6 +23,8 @@
  * 署名（{@link signatureOf}）に**校正エポック**を混ぜてあるので、SUV 校正や XA 空間校正を
  * 変えると全 ROI が自動的に stale になる。
  */
+import { isPaddingValue } from "./pixelPadding";
+import { getRoiStatsDisplay, subscribeRoiStatsDisplay } from "./roiStatsDisplay";
 import { calibratedSpacingOf, aspectOf } from "./pixelAspect";
 import {
   eventTarget,
@@ -32,6 +34,7 @@ import {
 import { annotation as csAnnotation, Enums as csToolsEnums } from "@cornerstonejs/tools";
 import { triggerAnnotationRenderForViewportIds } from "@cornerstonejs/tools/utilities";
 import {
+  paddingRangeOf,
   readModalitySlice,
   readModalitySliceSync,
   resolveValueUnit,
@@ -176,7 +179,7 @@ function numOrNull(v: unknown): number | null {
 function signatureOf(r: Resolved): string {
   let sum = 0;
   for (const p of r.pointsPx) sum = (sum + p[0] * 31.7 + p[1] * 71.3) % 1e12;
-  return `${r.tool}|${r.refImageId}|${r.closed}|${r.pointsPx.length}|${sum.toFixed(4)}|${r.unit}|${calibrationEpoch}`;
+  return `${r.tool}|${r.refImageId}|${r.closed}|${r.pointsPx.length}|${sum.toFixed(4)}|${r.unit}|${calibrationEpoch}|${getRoiStatsDisplay().excludePadding}`;
 }
 
 /** 入力を解決できない ROI（頂点が無い・参照画像が無い等）にも「出せない」という結果を残す。 */
@@ -231,6 +234,8 @@ function computeWithSlice(
     pointsPx: r.pointsPx,
     closed: r.closed,
     slice,
+    padding: slice ? paddingRangeOf(r.refImageId) : null,
+    excludePadding: getRoiStatsDisplay().excludePadding,
     unit: r.unit,
     spacingX: r.spacingX,
     spacingY: r.spacingY,
@@ -348,8 +353,11 @@ export async function buildRoiPixelDumpAsync(uid: string, label: string): Promis
           columnPixelSpacing: numOrNull(m.columnPixelSpacing),
         }
       : null;
-  const rows = buildRoiPixelDump({ kind, mesh, slice, plane });
-  if (!rows) return undefined;
+  const all = buildRoiPixelDump({ kind, mesh, slice, plane });
+  if (!all) return undefined;
+  // 統計から余白を除いているときは、書き出す画素も同じ母集団にする。
+  const padding = getRoiStatsDisplay().excludePadding ? paddingRangeOf(r.refImageId) : null;
+  const rows = padding ? all.filter((row) => row.value === undefined || !isPaddingValue(row.value, padding)) : all;
   return { rows, roiUid: uid, label, imageId: r.refImageId, unit: r.unit };
 }
 
@@ -492,6 +500,8 @@ export function installRoiStatsWatcher(): () => void {
   if (installed) return () => undefined;
   installed = true;
   const onChanged = () => scheduleRoiStatsSweep();
+  // 余白を除く設定が変わると署名が変わるので、掃除し直す。
+  const offDisplay = subscribeRoiStatsDisplay(onChanged);
   const onRemoved = (evt: Any) => {
     const uid = evt?.detail?.annotation?.annotationUID as string | undefined;
     if (uid) forgetRoiStats(uid);
@@ -502,6 +512,7 @@ export function installRoiStatsWatcher(): () => void {
   eventTarget.addEventListener(E.ANNOTATION_COMPLETED, onChanged);
   eventTarget.addEventListener(E.ANNOTATION_REMOVED, onRemoved);
   return () => {
+    offDisplay();
     eventTarget.removeEventListener(E.ANNOTATION_ADDED, onChanged);
     eventTarget.removeEventListener(E.ANNOTATION_MODIFIED, onChanged);
     eventTarget.removeEventListener(E.ANNOTATION_COMPLETED, onChanged);

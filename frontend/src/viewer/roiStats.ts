@@ -32,6 +32,7 @@
  * <p>ツールごとの特別扱いは {@link buildRoiMesh} の中だけに閉じ込める。そこから先は
  * 「閉多角形 or 折れ線」という 1 つの表現しか流れない。
  */
+import { countPadding, isPaddingValue, type ValueRange } from "./pixelPadding";
 import { analyzeValues, type HistogramData } from "./histogram";
 import { computeCalipers, convexHull, type PointPx } from "./roiRead";
 
@@ -139,6 +140,11 @@ export interface RoiStatsResult {
   /** 要約統計と**同じ母集団**のヒストグラム。詳細表示を求められたときだけ入る。 */
   histogram?: HistogramData;
   computedAt: number;
+  /**
+   * ROI の中の余白の画素（PixelPaddingValue・RangeLimit）。1 つも無ければ付けない。
+   * `excluded` が false なら値の統計はこの画素も含み、true なら除いてある（`values.n` は残りの数）。
+   */
+  padding?: { count: number; excluded: boolean };
   /** 出せなかった理由。`"no-spacing"` / `"no-pixels"` / `"unsupported-tool"` / `"empty-mesh"` */
   warnings: string[];
 }
@@ -602,6 +608,10 @@ export interface RoiStatsInput {
   closed?: boolean;
   /** 校正済み画素（`pixelCalibration.readModalitySlice()`）。無ければ幾何だけ出す。 */
   slice?: { values: ArrayLike<number>; width: number; height: number } | null;
+  /** 余白の値の区間（`values` と同じ単位。`pixelCalibration.paddingRangeOf()`）。 */
+  padding?: ValueRange | null;
+  /** 余白の画素を値の統計から除くか（既定は除かない）。 */
+  excludePadding?: boolean;
   /** 値の単位（`pixelCalibration.resolveValueUnit()`）。 */
   unit: string;
   spacingX: number | null | undefined;
@@ -709,11 +719,19 @@ export function computeRoiStatsFrom(input: RoiStatsInput): RoiStatsResult {
   }
   geometry.sampleCount = samples.length;
 
+  const paddingCount = countPadding(samples, input.padding);
+  const padding = paddingCount ? { count: paddingCount, excluded: !!input.excludePadding } : undefined;
+  if (padding?.excluded) {
+    const range = input.padding!;
+    samples = samples.filter((v) => !isPaddingValue(v, range));
+    if (!samples.length) warnings.push("all-padding");
+  }
+
   const values = summarizeValues(samples, unit) ?? undefined;
-  if (!values) warnings.push("no-pixels");
+  if (!values && !warnings.includes("all-padding")) warnings.push("no-pixels");
   // ヒストグラムは要約統計と同じサンプル集合から作る（別経路にすると数字が食い違う）。
   const histogram = input.withHistogram && values ? (roiHistogram(samples, unit) ?? undefined) : undefined;
-  return { ...base, geometry, values, profile, histogram };
+  return { ...base, geometry, values, profile, histogram, ...(padding ? { padding } : {}) };
 }
 
 // ───────────────────────── 小物（非公開） ─────────────────────────

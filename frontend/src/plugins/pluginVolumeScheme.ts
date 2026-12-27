@@ -22,6 +22,7 @@
  * - **ネイティブ imageId の並びは呼び出し側の責任。** ここは受け取った順に 1:1 で対応させる。
  *   並びが違えば「もっともらしいが別スライスの絵」になり、見て気付けない。
  */
+import { autoWindowOrFlat } from "../viewer/autoWindow";
 import { cache, metaData, registerImageLoader, utilities as csUtils } from "@cornerstonejs/core";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -71,21 +72,10 @@ export function parsePluginVolumeImageId(imageId: string): { token: string; z: n
 /**
  * 値ボリュームの有限値から表示窓を決める（`window` を渡さなかったとき）。
  *
- * 上下 1% を落とした範囲にする。差分画像は少数の外れ値でレンジが決まりやすく、
- * 素の min/max だと**ほぼ全面が中間色**になる。
+ * 本体の自動の窓と同じ規則（両端 1/256 を外す。viewer/autoWindow.ts）。
  */
 export function autoWindow(data: Float32Array): { center: number; width: number } {
-  const finite: number[] = [];
-  const step = Math.max(1, Math.floor(data.length / 200_000));
-  for (let i = 0; i < data.length; i += step) {
-    if (Number.isFinite(data[i])) finite.push(data[i]);
-  }
-  if (finite.length === 0) return { center: 0, width: 1 };
-  finite.sort((a, b) => a - b);
-  const lo = finite[Math.floor(finite.length * 0.01)];
-  const hi = finite[Math.floor(finite.length * 0.99)];
-  const width = hi > lo ? hi - lo : 1;
-  return { center: (hi + lo) / 2, width };
+  return autoWindowOrFlat(data) ?? { center: 0, width: 1 };
 }
 
 /**

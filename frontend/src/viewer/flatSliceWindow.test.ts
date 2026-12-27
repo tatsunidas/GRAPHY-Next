@@ -4,9 +4,9 @@ import {
   flatSliceGuardRange,
   refineFlatSliceWindow,
   sampleSliceIndices,
-  unionRange,
   type VoiRange,
 } from "./flatSliceWindow";
+import { seriesSpreadRange } from "./initialWindow";
 
 describe("flatSliceGuardRange（全画素が同じ値のスライス）", () => {
   it("★ 全部 0 のスライスでも、幅のある窓を返す（旧実装は [0,0] で幅 0 になり、色関数が壊れた）", () => {
@@ -49,27 +49,24 @@ describe("sampleSliceIndices", () => {
   });
 });
 
-describe("unionRange", () => {
-  it("和集合。幅が出なければ null", () => {
-    expect(unionRange([{ lower: 0, upper: 0 }, { lower: 0, upper: 160122.5 }])).toEqual({ lower: 0, upper: 160122.5 });
-    expect(unionRange([{ lower: 0, upper: 0 }, null])).toBeNull();
-    expect(unionRange([])).toBeNull();
-  });
-});
-
-describe("refineFlatSliceWindow（置いた最小の窓を、シリーズの値域へ置き換える）", () => {
+describe("refineFlatSliceWindow（置いた最小の窓を、シリーズの値から決めた窓へ置き換える）", () => {
   const guard: VoiRange = { lower: -0.5, upper: 0.5 };
   // GNBP-D 4h の形: 先頭と末尾が全 0、中ほどに臓器
   const slices: Record<string, number[]> = {
     s0: [0, 0, 0], s1: [0, 7465, 7465], s2: [0, 7465, 160122.5], s3: [0, 0, 0],
   };
+  const seriesRangeOf = (read: (id: string) => Promise<number[] | null>) => (ids: readonly string[]) =>
+    seriesSpreadRange(ids, async (id) => {
+      const values = await read(id);
+      return values ? { values } : null;
+    });
   const deps = (over: Partial<Parameters<typeof refineFlatSliceWindow>[1]> = {}) => {
     const apply = vi.fn();
     return {
       apply,
       d: {
         imageIds: ["s0", "s1", "s2", "s3"],
-        readValues: async (id: string) => slices[id] ?? null,
+        seriesRange: seriesRangeOf(async (id) => slices[id] ?? null),
         currentRange: () => guard,
         apply,
         isStale: () => false,
@@ -95,12 +92,12 @@ describe("refineFlatSliceWindow（置いた最小の窓を、シリーズの値�
     expect(apply).not.toHaveBeenCalled();
   });
   it("負例: シリーズ全体が全部同じなら、置き換えない（最小の窓のまま）", async () => {
-    const { apply, d } = deps({ readValues: async () => [0, 0, 0] });
+    const { apply, d } = deps({ seriesRange: seriesRangeOf(async () => [0, 0, 0]) });
     expect(await refineFlatSliceWindow(guard, d)).toBeNull();
     expect(apply).not.toHaveBeenCalled();
   });
   it("読めないスライスがあっても、読めた分で決める", async () => {
-    const { d } = deps({ readValues: async (id: string) => (id === "s2" ? slices.s2 : null) });
+    const { d } = deps({ seriesRange: seriesRangeOf(async (id) => (id === "s2" ? slices.s2 : null)) });
     expect(await refineFlatSliceWindow(guard, d)).toEqual({ lower: 0, upper: 160122.5 });
   });
 });

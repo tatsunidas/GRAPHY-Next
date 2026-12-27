@@ -516,7 +516,14 @@ function forceLoseContext(glLike: Any): void {
 export function createVtkVolumeView(
   container: HTMLDivElement,
   imageData: Any,
-  opts: { mode: VtkRenderMode; center: number; width: number; scheme?: OrientationScheme },
+  opts: {
+    mode: VtkRenderMode;
+    center: number;
+    width: number;
+    scheme?: OrientationScheme;
+    /** 利用者が右ドラッグで窓を動かしたとき（窓の出自を「手動」にする）。 */
+    onWindowDrag?: () => void;
+  },
 ): VtkVolumeView {
   let range = scalarRangeOf(imageData);
 
@@ -703,6 +710,11 @@ export function createVtkVolumeView(
     notifyState();
   };
 
+  const dragWL = (c: number, w: number) => {
+    opts.onWindowDrag?.();
+    applyWL(c, w);
+  };
+
   // マウスマニピュレータの張り替え（interactor 割当節で実体を代入。applyMode から SLAB 切替時に呼ぶ）。
   let installManipulators: (() => void) | null = null;
 
@@ -884,8 +896,8 @@ export function createVtkVolumeView(
   const zoomManip = vtkMouseCameraTrackballZoomManipulator.newInstance({ scrollEnabled: true, dragEnabled: false });
   const wlManip = vtkMouseRangeManipulator.newInstance({ button: 3 }); // 右ドラッグ=W/L
   const rspan = range[1] - range[0] || 1;
-  wlManip.setHorizontalListener(range[0], range[1], rspan / 500, () => center, (v: number) => applyWL(v, width)); // 左右=Level
-  wlManip.setVerticalListener(minWindowWidth(center), rspan * 2, rspan / 500, () => width, (v: number) => applyWL(center, v)); // 上下=Window
+  wlManip.setHorizontalListener(range[0], range[1], rspan / 500, () => center, (v: number) => dragWL(v, width)); // 左右=Level
+  wlManip.setVerticalListener(minWindowWidth(center), rspan * 2, rspan / 500, () => width, (v: number) => dragWL(center, v)); // 上下=Window
 
   // 左ドラッグ回転: Camera（カメラが被写体を周回・focal を中心に固定）/ Actor（カメラ固定・被写体が回る）。既定=Actor。
   const volCenter = (imageData.getCenter?.() ?? [0, 0, 0]) as number[];
@@ -1517,8 +1529,8 @@ export function createVtkVolumeView(
         droppedLut = true;
       }
       const rspan2 = range[1] - range[0] || 1;
-      wlManip.setHorizontalListener(range[0], range[1], rspan2 / 500, () => center, (v: number) => applyWL(v, width));
-      wlManip.setVerticalListener(minWindowWidth(center), rspan2 * 2, rspan2 / 500, () => width, (v: number) => applyWL(center, v));
+      wlManip.setHorizontalListener(range[0], range[1], rspan2 / 500, () => center, (v: number) => dragWL(v, width));
+      wlManip.setVerticalListener(minWindowWidth(center), rspan2 * 2, rspan2 / 500, () => width, (v: number) => dragWL(center, v));
       if (userLut) rebuildUser();
       else {
         rebuildColor();
@@ -1556,8 +1568,8 @@ export function createVtkVolumeView(
       imageData.modified();
       range = scalarRangeOf(imageData);
       const rspan2 = range[1] - range[0] || 1;
-      wlManip.setHorizontalListener(range[0], range[1], rspan2 / 500, () => center, (v: number) => applyWL(v, width));
-      wlManip.setVerticalListener(minWindowWidth(center), rspan2 * 2, rspan2 / 500, () => width, (v: number) => applyWL(center, v));
+      wlManip.setHorizontalListener(range[0], range[1], rspan2 / 500, () => center, (v: number) => dragWL(v, width));
+      wlManip.setVerticalListener(minWindowWidth(center), rspan2 * 2, rspan2 / 500, () => width, (v: number) => dragWL(center, v));
       if (userLut) rebuildUser();
       else {
         rebuildColor();

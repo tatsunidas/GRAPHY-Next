@@ -14,6 +14,7 @@
  * - 再構成スタックはローカルボリューム化して右下ビューポートに表示（`displayReconStack`）。
  * - 確定リスライスは `reslice.ts`（`createReslicer` でスライス単位＝進捗バー対応）。
  */
+import { autoWindowFromScalars } from "./autoWindow";
 import {
   Enums,
   utilities as csUtilities,
@@ -422,7 +423,9 @@ export async function displayReconStack(
     max = 1;
   }
   // 値が一様でも潰れない窓。LINEAR_EXACT なら cornerstone の既定の範囲がそのまま [lower, upper] になる。
-  const voi = dataRange(min, max);
+  // 窓は本体の自動の窓と同じ規則。値が一様なら {@link dataRange} の開いた範囲にする。
+  const auto = autoWindowFromScalars(data);
+  const voi = auto ? { lower: auto.center - auto.width / 2, upper: auto.center + auto.width / 2 } : dataRange(min, max);
   const metadata: AnyObj = {
     BitsAllocated: 16,
     BitsStored: 16,

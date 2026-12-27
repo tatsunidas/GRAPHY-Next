@@ -13,6 +13,8 @@
  *
  * 設計: `fw/roi-manager-design.md` 第5章 / `fw/roi-mask-model.md`。
  */
+import type { ValueRange } from "./pixelPadding";
+import { getRoiStatsDisplay } from "./roiStatsDisplay";
 import { openImageIdOfSop, sopOfImageId } from "./roiRestore";
 import { cache, imageLoader, metaData } from "@cornerstonejs/core";
 import { annotation as csAnnotation, segmentation as csSeg, Enums as csToolsEnums } from "@cornerstonejs/tools";
@@ -20,7 +22,7 @@ import { createResultSeg, resolveRoiStack, setScopeZFromForeground } from "./roi
 import { getRoiMaskMeta, setRoiMaskMeta } from "./roiMaskStore";
 import { addRoi3d, getRoi3d, newRoi3dId } from "./roiLedger";
 import { solidSliceVoxels, sphereSolid, type Roi3dBox } from "./roi3dBox";
-import { getModalityCalibration, readModalitySlice, resolveValueUnit } from "./pixelCalibration";
+import { getModalityCalibration, paddingRangeOf, readModalitySlice, resolveValueUnit } from "./pixelCalibration";
 import { accumulateMaskStats, collectMaskValues, isSegmentForeground, type MaskSliceInput } from "./maskStatsCore";
 import { maskVoxelDumpCsvChunks, type MaskDumpSlice } from "./maskVoxelDump";
 import type { FusionMeasureInfo } from "./fusionMeasureContext";
@@ -265,6 +267,9 @@ export async function splitMaskToSlices(segmentationId: string, segmentIndex?: n
 }
 
 export interface MaskVolumeStats {
+  /** 前景のうち余白の画素の数と、値の統計から除いたか。 */
+  paddingVoxels?: number;
+  paddingExcluded?: boolean;
   voxels: number;
   /** メッシュ（スライスごとの輪郭の角柱）の体積。間隔・奥行きが不明なら undefined（0 で埋めない）。 */
   volumeMm3?: number;
@@ -351,11 +356,11 @@ export function maskVolumeStats(segmentationId: string, segmentIndex?: number): 
       values = new Float64Array(px.length);
       for (let i = 0; i < px.length; i++) values[i] = px[i] * scale + offset;
     }
-    inputs.push({ labels, values });
+    inputs.push({ labels, values, padding: values ? paddingRangeOf(sourceIds[z] ?? "") : null });
     const pl = grid.planes[z];
     if (sourceIds[z] && pl) volSlices.push({ sourceId: sourceIds[z], labels, width: pl.cols, height: pl.rows });
   }
-  const core = accumulateMaskStats(inputs, segmentIndex);
+  const core = accumulateMaskStats(inputs, segmentIndex, getRoiStatsDisplay().excludePadding);
   const { voxels, slices } = core;
   const mv = meshVolumeOf(grid, volSlices, segmentIndex);
   const volumeMm3 = mv.volumeMm3;
@@ -363,6 +368,7 @@ export function maskVolumeStats(segmentationId: string, segmentIndex?: number): 
     voxels, volumeMm3, volumeMl: volumeMm3 === undefined ? undefined : volumeMm3 / 1000, slices,
     warnings: mv.warnings, depthSource: mv.depthSource,
     valuedVoxels: core.valuedVoxels, missingValueSlices: core.missingValueSlices,
+    ...(core.paddingVoxels ? { paddingVoxels: core.paddingVoxels, paddingExcluded: core.paddingExcluded } : {}),
   };
   if (core.mean !== undefined) {
     out.mean = core.mean;
@@ -415,6 +421,9 @@ export function maskSliceSummary(segmentationId: string, segmentIndex?: number):
 /** ROI 計測結果ダイアログに出すマスクの統計（`fw/roi-stats-design.md` §6.3）。 */
 export interface MaskStatsResult {
   maskId: string;
+  /** 前景のうち余白の画素の数と、値の統計から除いたか。 */
+  paddingVoxels?: number;
+  paddingExcluded?: boolean;
   /** 指定した segment の統計のとき、その番号。未指定はマスク全体。 */
   segmentIndex?: number;
   voxels: number;
@@ -446,6 +455,7 @@ interface LoadedMaskSlice {
   height: number;
   labels: Int32Array;
   values: Float32Array | null;
+  padding: ValueRange | null;
 }
 
 /** 前景のあるスライスだけ、labels と校正済み値（未ロードなら読み込む）を集める。 */
@@ -468,7 +478,7 @@ async function loadMaskSlices(grid: MaskGrid, segmentIndex?: number): Promise<Lo
     const slice = sourceId ? await readModalitySlice(sourceId) : null;
     const width = (lm.columns ?? lm.width ?? slice?.width ?? 0) as number;
     const height = (lm.rows ?? lm.height ?? slice?.height ?? 0) as number;
-    out.push({ sliceIndex: z, sourceId, width, height, labels, values: slice?.values ?? null });
+    out.push({ sliceIndex: z, sourceId, width, height, labels, values: slice?.values ?? null, padding: slice ? paddingRangeOf(sourceId) : null });
   }
   return out;
 }
@@ -483,7 +493,11 @@ export async function computeMaskStatsAsync(
   await ensureStackMetadata(pre.sourceIds); // 奥行きを決める IPP を揃えてから文脈を作り直す
   const grid = maskGrid(segmentationId) ?? pre;
   const loaded = await loadMaskSlices(grid, opts?.segmentIndex);
-  const sample = collectMaskValues(loaded.map((s) => ({ labels: s.labels, values: s.values })), opts?.segmentIndex);
+  const sample = collectMaskValues(
+    loaded.map((s) => ({ labels: s.labels, values: s.values, padding: s.padding })),
+    opts?.segmentIndex,
+    getRoiStatsDisplay().excludePadding,
+  );
   const imageId = loaded[0]?.sourceId ?? grid.sourceIds.find(Boolean) ?? "";
   const unit = imageId ? resolveValueUnit(imageId) : "";
   const mv = meshVolumeOf(
@@ -497,6 +511,7 @@ export async function computeMaskStatsAsync(
     maskId: segmentationId,
     segmentIndex: opts?.segmentIndex,
     voxels: sample.voxels,
+    ...(sample.paddingVoxels ? { paddingVoxels: sample.paddingVoxels, paddingExcluded: sample.paddingExcluded } : {}),
     slices: sample.slices,
     volumeMm3,
     volumeMl: volumeMm3 === undefined ? undefined : volumeMm3 / 1000,

@@ -11,6 +11,7 @@
  *  - 計測: 長さ・角度・プローブなど（ROI ではない）。
  * 設計: `fw/roi-manager-design.md` / `fw/roi-mask-model.md` §10。
  */
+import { formatPadding } from "../viewer/roiStatsText";
 import { selectRois, toggleRoiSelection } from "../viewer/roiInteriorGrab";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { eventTarget, getRenderingEngine, Enums as csEnums } from "@cornerstonejs/core";
@@ -1106,6 +1107,12 @@ export function RoiManagerPanel({
                 <br />
                 {t("roiMgr.statMean")}: {formatNumber(st.mean!)} ± {formatNumber(st.sd!)} ·
                 {" "}min {formatNumber(st.min!)} / max {formatNumber(st.max!)} {valueUnitLabel(st.unit ?? "", t)}
+                {st.paddingVoxels !== undefined && (
+                  <>
+                    <br />
+                    {formatPadding(st.paddingVoxels, st.paddingExcluded, t)}
+                  </>
+                )}
                 {meanTimesVolumeLabelKey(st.unit) && st.meanTimesVolumeMl !== undefined && (
                   <>
                     <br />

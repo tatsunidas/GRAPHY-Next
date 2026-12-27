@@ -9,6 +9,7 @@
  * プラグインごとにばらつき、本体の LUT 資産（`/api/luts` の 106 種）も使えない。
  * プラグインは「値」だけ渡し、見せ方は本体が決める（設計 fw/plugin-architecture.md §7 の H4a）。
  */
+import { autoWindowFromScalars } from "./autoWindow";
 import type { LutData } from "../api";
 
 /** 値 → 濃淡の窓。 */
@@ -24,15 +25,7 @@ export interface OverlayWindow {
  * 幅 0 になり濃淡を作れないので、呼び出し側で「一律最大濃度」として扱う。
  */
 export function autoWindow(data: Float32Array): OverlayWindow | null {
-  let min = Infinity;
-  let max = -Infinity;
-  for (const v of data) {
-    if (Number.isNaN(v)) continue;
-    if (v < min) min = v;
-    if (v > max) max = v;
-  }
-  if (min === Infinity || !(max > min)) return null;
-  return { center: (min + max) / 2, width: max - min };
+  return autoWindowFromScalars(data);
 }
 
 /** 値 → 0..255。窓の外は飽和。窓が無い（定数マップ）ときは 255。 */

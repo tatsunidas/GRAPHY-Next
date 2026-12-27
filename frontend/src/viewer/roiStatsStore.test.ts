@@ -48,6 +48,7 @@ vi.mock("./pixelCalibration", () => ({
   readModalitySlice: async () => (sliceLoaded ? slice() : null),
   readModalitySliceSync: () => (sliceLoaded ? slice() : null),
   resolveValueUnit: () => "HU",
+  paddingRangeOf: () => null,
 }));
 
 function slice() {
