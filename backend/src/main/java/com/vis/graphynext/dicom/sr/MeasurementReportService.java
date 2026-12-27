@@ -277,12 +277,33 @@ public class MeasurementReportService {
                 gs.add(src);
             }
 
-            for (MeasurementReportRequest.Measurement m : g.measurements()) {
-                gs.add(num(m));
+            // ROI の図形（TID 1410 の Image Region の形）。計測値が無くても落とさない。
+            if (g.shape() != null) {
+                gs.add(imageRegion(g, refs));
+            }
+
+            if (g.measurements() != null) {
+                for (MeasurementReportRequest.Measurement m : g.measurements()) {
+                    gs.add(num(m));
+                }
             }
             groups.add(group);
         }
         return measurements;
+    }
+
+    /**
+     * ROI の図形（SCOORD）と、その図形を描いた画像（SELECTED FROM → IMAGE。マルチフレームならフレーム付き）。
+     * 座標は画素 index に 0.5 を足して書く（{@link SrScoord}）。
+     */
+    private Attributes imageRegion(MeasurementReportRequest.MeasurementGroup g, Map<String, SopRef> refs) {
+        Attributes sc = item("CONTAINS", "SCOORD", code("111030", "DCM", "Image Region"));
+        sc.setString(Tag.GraphicType, VR.CS, SrScoord.graphicType(g.shape()));
+        sc.setFloat(Tag.GraphicData, VR.FL, SrScoord.graphicData(g.shape()));
+        SopRef ref = refs.get(g.sopInstanceUid());
+        sc.newSequence(Tag.ContentSequence, 1)
+                .add(imageItem("SELECTED FROM", g.sopInstanceUid(), ref, frameToWrite(g, ref)));
+        return sc;
     }
 
     /** 数値計測 1 個（NUM）。 */
@@ -592,8 +613,17 @@ public class MeasurementReportService {
                 if (g.trackingId() == null || g.trackingId().isBlank()) {
                     throw new IllegalArgumentException("trackingId は必須です（時系列で病変を結ぶ鍵）");
                 }
-                if (g.measurements() == null || g.measurements().isEmpty()) {
+                boolean noMeasurements = g.measurements() == null || g.measurements().isEmpty();
+                if (noMeasurements && g.shape() == null) {
+                    // 図形があれば、計測値が無くてもグループを残す（図形だけの ROI を落とさない）。
                     throw new IllegalArgumentException("計測が空のグループがあります: " + g.trackingId());
+                }
+                if (g.shape() != null) {
+                    SrScoord.validate(g.shape());
+                    if (g.sopInstanceUid() == null || g.sopInstanceUid().isBlank()) {
+                        throw new IllegalArgumentException("図形には sopInstanceUid が必要です（どの画像上の図形かを残す）: "
+                                + g.trackingId());
+                    }
                 }
                 if (g.frameNumber() != null) {
                     if (g.frameNumber() < 1) {
@@ -603,7 +633,8 @@ public class MeasurementReportService {
                         throw new IllegalArgumentException("frameNumber には sopInstanceUid が必要です: " + g.trackingId());
                     }
                 }
-                for (MeasurementReportRequest.Measurement m : g.measurements()) {
+                for (MeasurementReportRequest.Measurement m : noMeasurements
+                        ? List.<MeasurementReportRequest.Measurement>of() : g.measurements()) {
                     SrMeasurementConcepts.Concept concept = SrMeasurementConcepts.of(m.type());
                     if (concept == null) {
                         // **知らない種別を黙って落とさない。** 落とすと「入れたはずの計測が無い」SR ができる。

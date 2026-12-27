@@ -41,6 +41,7 @@ public record MeasurementReportRequest(
      * @param measurements  この病変の計測値
      * @param frameNumber   計測したフレーム（1 始まり）。省略可能。マルチフレームの画像でだけ
      *                      {@code ReferencedFrameNumber}（0008,1160）として書く。単一フレームの画像では書かない
+     * @param shape         計測した ROI の図形（SCOORD として書く）。省略可能。あれば計測値が無くてもグループを残す
      */
     public record MeasurementGroup(
             String trackingId,
@@ -49,13 +50,33 @@ public record MeasurementReportRequest(
             String seriesInstanceUid,
             String sopInstanceUid,
             List<Measurement> measurements,
-            Integer frameNumber) {
+            Integer frameNumber,
+            Shape shape) {
 
-        /** フレーム番号を持たない従来の形。 */
+        /** 図形を持たない形。 */
+        public MeasurementGroup(String trackingId, String trackingUid, String findingText,
+                                String seriesInstanceUid, String sopInstanceUid, List<Measurement> measurements,
+                                Integer frameNumber) {
+            this(trackingId, trackingUid, findingText, seriesInstanceUid, sopInstanceUid, measurements,
+                    frameNumber, null);
+        }
+
+        /** フレーム番号も図形も持たない従来の形。 */
         public MeasurementGroup(String trackingId, String trackingUid, String findingText,
                                 String seriesInstanceUid, String sopInstanceUid, List<Measurement> measurements) {
-            this(trackingId, trackingUid, findingText, seriesInstanceUid, sopInstanceUid, measurements, null);
+            this(trackingId, trackingUid, findingText, seriesInstanceUid, sopInstanceUid, measurements, null, null);
         }
+    }
+
+    /**
+     * 画像上の図形。座標は **0 起点の画素 index（列, 行）の並び**（(0, 0) が左上の画素の中心）。
+     * SR へは各座標に 0.5 を足して書く（{@code SrScoord}）。
+     *
+     * @param graphicType POINT・MULTIPOINT・POLYLINE・POLYGON（閉じた多角形）・CIRCLE（中心と円周上の 1 点）・
+     *                    ELLIPSE（長軸の両端と短軸の両端）
+     * @param points      列, 行, 列, 行, … の並び
+     */
+    public record Shape(String graphicType, List<Double> points) {
     }
 
     /**
