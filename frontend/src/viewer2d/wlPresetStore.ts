@@ -8,35 +8,17 @@
 
 import { useEffect, useState } from "react";
 import { fetchSettings, saveSettings } from "../settings/settingsApi";
-import { DEFAULT_PRESETS, type WlPreset } from "./wlPresets";
+import { DEFAULT_PRESETS, parseStoredPresets, type WlPreset } from "./wlPresets";
 
 const SETTINGS_KEY = "viewer.wlPresets";
 const CHANNEL = "graphy-wl-presets";
 const LS_KEY = "graphy-wl-presets-changed";
 
-/** 1 件のプリセットとして妥当か（数値・名前）。 */
-function normalize(v: unknown): WlPreset | null {
-  if (!v || typeof v !== "object") return null;
-  const o = v as Record<string, unknown>;
-  const center = Number(o.center);
-  const width = Number(o.width);
-  if (!Number.isFinite(center) || !Number.isFinite(width)) return null;
-  const key = typeof o.key === "string" && o.key ? o.key : `p-${center}-${width}`;
-  const name = typeof o.name === "string" ? o.name : undefined;
-  const labelKey = typeof o.labelKey === "string" ? o.labelKey : undefined;
-  return { key, name, labelKey, center, width };
-}
-
 /** 保存済みプリセットを取得。未設定/空/壊れは組み込み既定にフォールバック。 */
 export async function loadWlPresets(): Promise<WlPreset[]> {
   try {
     const m = await fetchSettings();
-    const raw = m[SETTINGS_KEY];
-    if (!raw || !raw.trim()) return DEFAULT_PRESETS;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return DEFAULT_PRESETS;
-    const list = parsed.map(normalize).filter((p): p is WlPreset => p !== null);
-    return list.length > 0 ? list : DEFAULT_PRESETS;
+    return parseStoredPresets(m[SETTINGS_KEY]);
   } catch {
     return DEFAULT_PRESETS;
   }

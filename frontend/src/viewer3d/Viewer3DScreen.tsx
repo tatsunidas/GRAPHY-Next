@@ -56,7 +56,7 @@ import {
   type VtkCinematicParams,
   type VtkRenderMode,
 } from "../viewer/vtkVolumeView";
-import { presetLabel } from "../viewer2d/wlPresets";
+import { isSetPreset, presetLabel, wlPresetsForModality } from "../viewer2d/wlPresets";
 import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { presetsForModality } from "../viewer/transferFunction";
 import { Preset3dDialog } from "./Preset3dDialog";
@@ -1717,7 +1717,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       view.setWindowLevel(wl.center, wl.width);
       setWlSource(wlDefaultSourceRef.current);
     } else {
-      const p = presets.find((x) => x.key === value);
+      // 3D の値は校正値（SUV 校正済みなら SUV）なので、PT のプリセットもそのまま当てる。
+      const p = presets.filter(isSetPreset).find((x) => x.key === value);
       if (p) {
         view.setWindowLevel(p.center, p.width);
         setWlSource({ origin: "user" });
@@ -2197,9 +2198,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             {mode !== "SURFACE" && (
             <div style={panelSection}>
               <div style={panelLabel}>{mode === "VR" ? t("viewer3d.wlPresetVr") : t("viewer2d.wl.preset")}</div>
-              <select style={select} defaultValue="default" onChange={(e) => onWlPreset(e.target.value)}>
+              <select data-testid="viewer3d-wl-preset" style={select} defaultValue="default" onChange={(e) => onWlPreset(e.target.value)}>
                 <option value="default">{t("viewer3d.wl.default")}</option>
-                {presets.map((p) => (
+                {wlPresetsForModality(presets, modalityRef.current ?? undefined).filter(isSetPreset).map((p) => (
                   <option key={p.key} value={p.key}>
                     {presetLabel(p, t)}
                   </option>

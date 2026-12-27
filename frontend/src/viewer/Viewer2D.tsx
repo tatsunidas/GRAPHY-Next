@@ -74,6 +74,10 @@ import { fmtValue, scaleBarColors, scaleBarLabels, SCALE_BAR_WIDTH } from "./val
 import { readImageInfo, sampleAtCanvas, computeSliceSpacing, calibratedUnit, type ImageInfo, type PixelSample } from "./imageInfo";
 import { dicomDateToIso, readColormapName, readInvert, resolveSliceIndex } from "./viewportRead";
 import { paddingRangeOf, readModalitySlice, readModalitySliceSync } from "./pixelCalibration";
+import { dicomWindowsOf, publishTileWindows } from "./dicomWindows";
+import { pixelsInBox, regionWindow, type CanvasBox } from "./rangeWindow";
+import { presetWindow } from "../viewer2d/wlPresets";
+import { fetchSettings } from "../settings/settingsApi";
 import { repairColorFunction, type RepairableViewport } from "./colorFunctionRepair";
 import { rangeFromWindow, voiFunctionOfViewport, windowFromRange, type VoiRange as WindowRange } from "./voiFunction";
 import { convertRange, type Tone, type ToneChoice } from "./toneCurve";
@@ -109,7 +113,7 @@ import { computeScaleBar, type ScaleBar } from "./scaleBar";
 import { getOrCreateCameraSync, getOrCreateVoiOriginSync, getOrCreateVoiSync, getOrCreatePresentationSync, getOrCreateSeriesVoiSync, broadcastSeriesProperties, captureVoiBaseline, clearVoiBaseline } from "./sync";
 import { registerReferenceSource, bumpReference, subscribeReference, computeReferenceSegments, type RefSegment } from "./referenceLines";
 import { srMeasurementPayload } from "./srPayload";
-import { registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerPdfDocumentRequest, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult } from "./viewerCommands";
+import { registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerPdfDocumentRequest, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult , type RangePickResult } from "./viewerCommands";
 import { bytesToBase64, studyMismatch } from "./pdfDocument";
 import { buildCreatedRoiMeta, buildPluginMeta, computeCalipers, hasShapeCalipers, pickPluginMeta, planeHasGeometry, readRoiStats, roiPointsPx, roiVerticesLps } from "./roiRead";
 import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR, cancelContourDrawing, guardSculptor, sculptorToolConfig } from "./roiContourTools";
@@ -532,6 +536,9 @@ function sameValueSpace(
   if (pc === undefined || nc === undefined) return true;
   return Math.abs(pc - nc) <= Math.max(pw, nw);
 }
+
+/** 「範囲から自動」で、ドラッグとみなす最小の辺の長さ（px）。 */
+const RANGE_PICK_MIN_PX = 3;
 
 export function Viewer2D({
   imageIds,
@@ -1086,11 +1093,14 @@ export function Viewer2D({
   const barCanvasRef = useRef<HTMLCanvasElement>(null);
 
   /** LUT データを Cornerstone3D に登録して適用する。null でグレースケールにリセット。 */
-  const applyLut = useCallback((lut: LutData | null) => {
+  // `local` は、このタイルだけに当てる（同期した相手へ伝えない）。
+  const applyLut = useCallback((lut: LutData | null, local = false) => {
     const vp = viewportRef.current;
     if (!vp) return;
     // カラー(RGB)画像には LUT(カラーマップ)を適用しない。
     if (isColorImage(infoRef.current)) return;
+    lutFromDefaultRef.current = false;
+    const share = viewSyncEnabledRef.current && !local;
     lutDataRef.current = lut; // Fusion への引き継ぎ用に保持。
     userLutRef.current = null; // 通常の LUT・グレースケールに切り替えたら、自作 LUT の引き継ぎは外す
     setBarLut(lut);
@@ -1108,7 +1118,7 @@ export function Viewer2D({
       vp.setProperties({ colormap: { name: grayName } });
       vp.render();
       setActiveLutName(null);
-      if (viewSyncEnabledRef.current) {
+      if (share) {
         broadcastSeriesProperties(viewportIdRef.current, { colormap: { name: grayName } });
       }
       return;
@@ -1131,11 +1141,35 @@ export function Viewer2D({
     vp.render();
     setActiveLutName(lut.name);
     // シリーズ Sync 中は他シリーズへ LUT を伝播（colormap は global 登録済みなので名前で適用可能）。
-    if (viewSyncEnabledRef.current) {
+    if (share) {
       broadcastSeriesProperties(viewportIdRef.current, { colormap: { name: colormapName } });
     }
   }, []);
 
+  // PET の既定の色（設定 `viewer.petDefaultLut`）。シリーズを開いたときに 1 回だけ当てる。
+  const lutFromDefaultRef = useRef(false);
+  const petLutSeriesRef = useRef<string | undefined>(undefined);
+  const applyPetDefaultLut = (modality: string | undefined, isDead: () => boolean) => {
+    const series = seriesUidOf(imageIdsRef.current[0] ?? "") ?? imageIdsRef.current[0];
+    if (!series || series === petLutSeriesRef.current) return;
+    petLutSeriesRef.current = series;
+    // 別のシリーズへ差し替わったときに、前の PET の既定の色を残さない。
+    if (lutFromDefaultRef.current) applyLut(null, true);
+    if (modality !== "PT") return;
+    void fetchSettings()
+      .then(async (settings) => {
+        const name = settings["viewer.petDefaultLut"];
+        if (!name) return;
+        const data = await fetchLutData(name);
+        // 読み込みの間に、別のシリーズになった・利用者が色を選んだときは当てない。
+        if (isDead() || petLutSeriesRef.current !== series || lutDataRef.current || userLutRef.current) return;
+        applyLut(data, true);
+        lutFromDefaultRef.current = true;
+      })
+      .catch(() => {
+        /* 読めなければグレーのまま */
+      });
+  };
   const userLutSeq = useRef(0);
   const userLutRef = useRef<{ lut: UserLut; range: { lo: number; hi: number } } | null>(null);
   /** 自作 LUT（階調カーブ＋色帯）を適用する。W/L は LUT の横軸の範囲に合わせる（SUV は voiRange の単位へ戻す）。 */
@@ -1152,6 +1186,7 @@ export function Viewer2D({
       // MONOCHROME1 は出力の白黒だけを反転する（x を反転すると、帯の位置がエディタの値と左右反対に出る）
       RGBPoints: rgbPoints2D(lut, range.lo, range.hi, { invert: mono1 }),
     });
+    lutFromDefaultRef.current = false;
     setWindowSource(vp.element, { origin: "user" });
     vp.setProperties({
       colormap: { name: colormapName },
@@ -1180,7 +1215,8 @@ export function Viewer2D({
   }, [valueScaleBar, barLut, inverted]);
 
   // 現在適用中の LUT データ（Fusion へ引き継ぐため）。
-  const getLutData = (): LutData | null => lutDataRef.current;
+  // 自動で当てた PET の既定の色は渡さない（2D の表示だけの色）。
+  const getLutData = (): LutData | null => (lutFromDefaultRef.current ? null : lutDataRef.current);
   const getUserLut = () => userLutRef.current;
 
   useEffect(() => {
@@ -1406,8 +1442,17 @@ export function Viewer2D({
 
     const onStackNewImage = () => {
       prepareScalarsForRender(scalarsOf(viewportRef.current));
+      publishDicomWindows();
       // 画像を替えると描画部品が階調関数を画像の値へ戻すので、当て直す。
       if (toneReadyRef.current && !disposed) toneOf().apply();
+    };
+
+    // 表示中の画像の DICOM の窓を、画面のメニューへ知らせる。
+    const publishDicomWindows = () => {
+      if (disposed || !commandKey || compact || syncGroupId) return;
+      const id = (viewportRef.current as Types.IStackViewport | null)?.getCurrentImageId?.() ?? imageIdsRef.current[indexRef.current];
+      if (!id) return;
+      publishTileWindows(commandKey, { windows: dicomWindowsOf(metaData.get("voiLutModule", id)), scale: suvForImageId(id)?.scale ?? 1 });
     };
 
     // 表の表示中に窓を変えたら線形にする。
@@ -1611,6 +1656,8 @@ export function Viewer2D({
         viewport.render();
         setWlSource(getWindowSource(el));
         lateFallback?.();
+        publishDicomWindows();
+        applyPetDefaultLut(inf.modality, isDead);
 
         // スライス方向ボクセル奥行きは非同期（複数枚は隣接スライスのメタを要する）。後から合流。
         void (async () => {
@@ -2263,6 +2310,43 @@ export function Viewer2D({
       /* ignore */
     }
   };
+  const applyWlPreset = (preset: { center: number; width: number; modality: string }) => {
+    const modality = (infoRef.current?.modality ?? "").toUpperCase();
+    if (preset.modality && modality && preset.modality !== modality) return;
+    const imageId = imageIdsRef.current[indexRef.current];
+    const w = presetWindow(preset, imageId ? suvForImageId(imageId)?.scale : undefined);
+    setWindowLevel(w.center, w.width);
+  };
+  const applyDicomWindow = (index: number) => {
+    const v = vp();
+    const id = v?.getCurrentImageId?.() ?? imageIdsRef.current[indexRef.current];
+    const w = id ? dicomWindowsOf(metaData.get("voiLutModule", id))[index] : undefined;
+    if (w) setWindowLevel(w.center, w.width);
+  };
+
+  // 「範囲から自動」。指定されている間は、画像の上の枠がドラッグを受け取る（ROI やツールには届かない）。
+  const [rangePick, setRangePickState] = useState<{ done: (r: RangePickResult) => void } | null>(null);
+  const [rangeDrag, setRangeDrag] = useState<CanvasBox | null>(null);
+  const setRangePick = (onPick: ((r: RangePickResult) => void) | null) => {
+    setRangeDrag(null);
+    setRangePickState(onPick ? { done: onPick } : null);
+  };
+  const windowOfRegion = (box: CanvasBox): RangePickResult => {
+    const v = vp();
+    const imageId = v?.getCurrentImageId?.() ?? imageIdsRef.current[indexRef.current];
+    const rect = v ? computeImageRect(v) : null;
+    if (!imageId || !rect || isColorImage(infoRef.current)) return { ok: false, reason: "unavailable" };
+    const slice = readModalitySliceSync(imageId, { suv: false });
+    if (!slice) return { ok: false, reason: "unavailable" };
+    const values = pixelsInBox(slice.values, slice.width, slice.height, rect, box);
+    const w = regionWindow(values, paddingRangeOf(imageId, { suv: false }));
+    return w ? { ok: true, ...w } : { ok: false, reason: "empty" };
+  };
+  const pointIn = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+
   // 現在の表示 VOI と対象 imageId（W/L 調整ダイアログの初期化用）。
   const getWindowState = (): { imageId: string; center: number; width: number; source?: WindowOrigin } | null => {
     const v = vp();
@@ -3797,7 +3881,7 @@ export function Viewer2D({
 
   // 画面メニュー/ツールバーからの一括コマンド。最新の実装を ref に保持し、登録は wrapper 経由で常に最新を呼ぶ。
   const commandsRef = useRef<ViewerCommands>({
-    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow,
+    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow, applyWlPreset, applyDicomWindow, setRangePick,
     getWindowState, getToneState, setToneChoice, getToneRender, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
@@ -3811,7 +3895,7 @@ export function Viewer2D({
     undo, redo,
   });
   commandsRef.current = {
-    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow,
+    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow, applyWlPreset, applyDicomWindow, setRangePick,
     getWindowState, getToneState, setToneChoice, getToneRender, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
@@ -3827,6 +3911,10 @@ export function Viewer2D({
   };
   useEffect(() => {
     if (!commandKey || compact || syncGroupId) return;
+    return () => publishTileWindows(commandKey, null);
+  }, [commandKey, compact, syncGroupId]);
+  useEffect(() => {
+    if (!commandKey || compact || syncGroupId) return;
     return registerViewerCommands(commandKey, {
       fit: () => commandsRef.current.fit(),
       reset: () => commandsRef.current.reset(),
@@ -3840,6 +3928,9 @@ export function Viewer2D({
       getLutData: () => commandsRef.current.getLutData(),
       setWindowLevel: (c, w, origin) => commandsRef.current.setWindowLevel(c, w, origin),
       resetWindow: () => commandsRef.current.resetWindow(),
+      applyWlPreset: (p) => commandsRef.current.applyWlPreset(p),
+      applyDicomWindow: (i) => commandsRef.current.applyDicomWindow(i),
+      setRangePick: (f) => commandsRef.current.setRangePick(f),
       getWindowState: () => commandsRef.current.getWindowState(),
       getToneState: () => commandsRef.current.getToneState(),
       setToneChoice: (c) => commandsRef.current.setToneChoice(c),
@@ -4054,6 +4145,48 @@ export function Viewer2D({
       )}
       {/* 深層: ピクセル canvas（Cornerstone3D が内部に canvas を生成） */}
           <div ref={elementRef} data-testid="viewer2d-canvas-host" style={pixelLayer} />
+          {rangePick && (
+            <div
+              data-testid="wl-range-pick"
+              style={rangePickLayer}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (e.button !== 0) return;
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                const p = pointIn(e);
+                setRangeDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y });
+              }}
+              onPointerMove={(e) => {
+                if (!rangeDrag) return;
+                const p = pointIn(e);
+                setRangeDrag({ ...rangeDrag, x1: p.x, y1: p.y });
+              }}
+              onPointerUp={(e) => {
+                if (!rangeDrag) return;
+                const p = pointIn(e);
+                const box = { ...rangeDrag, x1: p.x, y1: p.y };
+                setRangeDrag(null);
+                // クリックだけでは決めない（もう一度ドラッグできる）。
+                if (Math.abs(box.x1 - box.x0) < RANGE_PICK_MIN_PX || Math.abs(box.y1 - box.y0) < RANGE_PICK_MIN_PX) return;
+                rangePick.done(windowOfRegion(box));
+              }}
+              onContextMenu={(e) => e.preventDefault()}
+            >
+              <div style={rangePickHint}>{t("viewer2d.wl.range.hint")}</div>
+              {rangeDrag && (
+                <div
+                  data-testid="wl-range-box"
+                  style={{
+                    ...rangePickBox,
+                    left: Math.min(rangeDrag.x0, rangeDrag.x1),
+                    top: Math.min(rangeDrag.y0, rangeDrag.y1),
+                    width: Math.abs(rangeDrag.x1 - rangeDrag.x0),
+                    height: Math.abs(rangeDrag.y1 - rangeDrag.y0),
+                  }}
+                />
+              )}
+            </div>
+          )}
           {/* プラグインの値マップ（H4a）。base 画像の表示矩形に重ね、対象スライスのときだけ出す。
               出所が分かるようにラベルを添える（プラグインの出力を本体の描画と混同させない）。 */}
           {pluginOverlay && imageRect && pluginOverlay.imageId === imageIds[imageIndex] && (
@@ -4757,4 +4890,13 @@ const btn: React.CSSProperties = {
   background: "#fff",
   cursor: "pointer",
   fontSize: 13,
+};
+
+const rangePickLayer: React.CSSProperties = { position: "absolute", inset: 0, zIndex: 20, cursor: "crosshair", touchAction: "none" };
+const rangePickHint: React.CSSProperties = {
+  position: "absolute", left: 0, right: 0, top: 0, padding: "5px 8px", background: "rgba(11,92,173,0.92)",
+  color: "#fff", fontSize: 13, textAlign: "center", pointerEvents: "none",
+};
+const rangePickBox: React.CSSProperties = {
+  position: "absolute", border: "2px dashed #ffd43b", background: "rgba(255,212,59,0.15)", pointerEvents: "none",
 };

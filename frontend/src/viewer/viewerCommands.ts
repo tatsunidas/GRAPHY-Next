@@ -746,6 +746,11 @@ export interface PaintedRoiInfo {
   blocked: "thick-slab" | "reformat" | null;
 }
 
+/** {@link ViewerCommands.setRangePick} の結果。`empty`: 範囲に値が無い／`unavailable`: この表示では決められない。 */
+export type RangePickResult =
+  | { ok: true; center: number; width: number }
+  | { ok: false; reason: "empty" | "unavailable" };
+
 /** {@link ViewerCommands.placeRoiByWorld} の結果。 */
 export type PlaceRoiByWorldResult =
   | { ok: true; uid: string; sliceIndex: number; sliceCount: number; distMm: number }
@@ -775,6 +780,17 @@ export interface ViewerCommands {
   setWindowLevel(center: number, width: number, origin?: WindowOrigin): void;
   /** DICOM 既定ウィンドウ（WindowCenter/Width）に戻す。 */
   resetWindow(): void;
+  /**
+   * W/L プリセットを当てる。PT を指定したプリセットの値は、SUV 校正済みの画像では SUV
+   * （画面の W/L と同じ単位）。それ以外は {@link setWindowLevel} と同じモダリティ値。
+   */
+  applyWlPreset(preset: { center: number; width: number; modality: string }): void;
+  /** 表示中の画像の DICOM の窓の n 番目（0 始まり）を当てる。無ければ何もしない。 */
+  applyDicomWindow(index: number): void;
+  /**
+   * 「範囲から自動」。画像の上でドラッグした範囲の窓（モダリティ値）を `onPick` に返す。null で中止。
+   */
+  setRangePick(onPick: ((result: RangePickResult) => void) | null): void;
   /** 階調関数の選択と、当たっている階調。取得不能なら null。 */
   getToneState(): ToneState | null;
   /** 階調関数を選ぶ（保存しない）。 */

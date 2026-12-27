@@ -26,6 +26,7 @@ import { RecipePanel } from "./RecipePanel";
 import { EmrPanel } from "./EmrPanel";
 import { FacilityPanel } from "./FacilityPanel";
 import { isDesktop } from "../desktopBridge";
+import { fetchLutNames } from "../api";
 import { useI18n, type Locale, type TFn } from "../i18n/i18n";
 import { getDateFormat, getTimeFormat, setDateFormat, setTimeFormat, type DateFormat, type TimeFormat } from "../i18n/dateFormat";
 import { markRestartRequired } from "../restartRequiredEvents";
@@ -274,8 +275,31 @@ function SecurityPanel({ t }: { t: TFn }) {
   );
 }
 
+/** カラー LUT の選択欄。一覧が読めないときも、保存済みの値は選択肢に残す。 */
+function LutSelect({ field, t, raw, onChange }: { field: FieldDef; t: TFn; raw: string; onChange: (f: FieldDef, v: string) => void }) {
+  const [names, setNames] = useState<string[]>([]);
+  useEffect(() => {
+    let alive = true;
+    fetchLutNames()
+      .then((n) => { if (alive) setNames(n); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const options = raw && !names.includes(raw) ? [raw, ...names] : names;
+  return (
+    <select data-testid={`settings-field-${field.key}`} value={raw} onChange={(e) => onChange(field, e.target.value)} style={input}>
+      <option value="">{t("settings.opt.petLut.gray")}</option>
+      {options.map((n) => (
+        <option key={n} value={n}>{n}</option>
+      ))}
+    </select>
+  );
+}
+
 function renderControl(field: FieldDef, t: TFn, raw: string, onChange: (f: FieldDef, v: string) => void) {
   switch (field.type) {
+    case "lut":
+      return <LutSelect field={field} t={t} raw={raw} onChange={onChange} />;
     case "toggle":
       return (
         <input

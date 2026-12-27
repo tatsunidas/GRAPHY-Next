@@ -107,7 +107,8 @@ import { TOOL_IDS } from "../viewer/toolIds";
 import { countTool2dUsage } from "../settings/usageFeatures";
 import { useAssistantBridge } from "./useAssistantBridge";
 import { useWlPresets } from "./wlPresetStore";
-import { presetLabel } from "./wlPresets";
+import { isSetPreset, normalizeModality, parseFKey, presetLabel, resolveFKey, wlPresetsForModality, type WlFKey } from "./wlPresets";
+import { getTileWindows, subscribeTileWindows } from "../viewer/dicomWindows";
 import { emitToast, subscribeToast } from "../viewer/toast";
 import { composeTileWithAnnotations, cropDataUrl, cropRect, downscaleDataUrl, roiBoundsFromCanvasPoints, visibleRoiCount, type PixelRect } from "../viewer/tileCapture";
 import { askCopyWithRoi, CopyImageAskHost } from "./CopyImageAsk";
@@ -2948,6 +2949,15 @@ function TileGrid({
         }
       },
       editPresets: () => setPresetsOpen(true),
+      applyWlPreset: (preset) => {
+        if (!isSetPreset(preset)) {
+          emitToast(t("viewer2d.wl.unsetPreset", { name: presetLabel(preset, t) }));
+          return;
+        }
+        // モダリティの違うタイルには、タイル側で当てない。
+        runViewerCommand(resolveTargets(), (c) => c.applyWlPreset(preset));
+      },
+      applyDicomWindow: (index) => runViewerCommand(resolveTargets(), (c) => c.applyDicomWindow(index)),
       // Z 並べ替えはシリーズレベル（seriesCommands）。動画/IPP不在は SeriesViewer 側でブロック。
       sort: (mode) => runSeriesCommand(resolveTargets(), (c) => c.setSortMode(mode)),
       setSlab: (projection) => {
@@ -3455,6 +3465,16 @@ function TileGrid({
   })();
 
   const wlPresets = useWlPresets();
+  // W/L の一覧は、操作の対象のうち最後に触ったタイルに合わせる。
+  const lastTouchedTile = useSyncExternalStore(subscribeFocusedTile, getFocusedTile);
+  const wlRefTile = (() => {
+    const pool = selectedIds.size > 0 ? patient.tiles.filter((tl) => selectedIds.has(tl.id)) : patient.tiles;
+    const last = focusedTileId ?? lastTouchedTile;
+    return pool.find((tl) => tl.id === last) ?? pool[0];
+  })();
+  const wlModality = wlRefTile ? wlRefTile.series.modality ?? "" : undefined;
+  const wlWindows = useSyncExternalStore(subscribeTileWindows, () => getTileWindows(wlRefTile?.id));
+  const wlContext = { modality: wlModality, windows: wlWindows };
   useAssistantBridge({
     tileIds: patient.tiles.map((tl) => tl.id),
     resolveTargets,
@@ -3471,7 +3491,9 @@ function TileGrid({
     layoutSetting: patient.gridCols, // 0 = 自動。元に戻すとき自動を固定の列数にしない
     setTool: applyTool, // アシスタント・外部クライアントの操作は、使用回数に数えない
     setLayoutCols: (c) => onSetGrid(patient.patientKey, 0, c),
-    presets: wlPresets.map((p) => ({ key: p.key, label: presetLabel(p, t), center: p.center, width: p.width })),
+    presets: wlPresetsForModality(wlPresets, wlModality)
+      .filter(isSetPreset)
+      .map((p) => ({ key: p.key, label: presetLabel(p, t), center: p.center, width: p.width, modality: p.modality })),
     captureTile: async (tileId, withRoi, crop) => {
       let rect = null;
       if (crop) {
@@ -3572,6 +3594,45 @@ function TileGrid({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // W/L プリセットの F キー。マウスの下のタイル（無ければ最後に触ったタイル）だけに当てる。
+  // 戻り値: 割り当てがあった（ブラウザの既定動作を止める）か。
+  const wlKeyRef = useRef<(fkey: WlFKey, pointed: string | null, repeat: boolean) => boolean>(() => false);
+  wlKeyRef.current = (fkey, pointed, repeat) => {
+    const id = pointed ?? focusedTileId ?? getFocusedTile();
+    const tile = patient.tiles.find((tl) => tl.id === id) ?? (patient.tiles.length === 1 ? patient.tiles[0] : undefined);
+    if (!tile) return false;
+    const modality = normalizeModality(tile.series.modality);
+    const r = resolveFKey(wlPresets, fkey, modality);
+    const assigned = r.kind !== "none";
+    if (repeat) return assigned;
+    if (r.kind === "apply") runViewerCommand([tile.id], (c) => c.applyWlPreset(r.preset));
+    else if (r.kind === "unset") emitToast(t("viewer2d.wl.key.unset", { name: presetLabel(r.preset, t), key: fkey }));
+    else emitToast(t("viewer2d.wl.key.none", { key: fkey, modality: modality || "-" }));
+    return assigned;
+  };
+  useEffect(() => {
+    let pointer: { x: number; y: number } | null = null;
+    const onMove = (e: MouseEvent) => { pointer = { x: e.clientX, y: e.clientY }; };
+    const onOut = (e: MouseEvent) => { if (!e.relatedTarget) pointer = null; };
+    const onKey = (e: KeyboardEvent) => {
+      const fkey = parseFKey(e.key);
+      if (!fkey || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (isTextEntryTarget(e.target) || isInsideViewerOverlay(e.target)) return;
+      if (document.querySelector('[data-testid="wl-preset-dialog"]')) return;
+      const under = pointer ? document.elementFromPoint?.(pointer.x, pointer.y)?.closest("[data-tile-id]") : null;
+      // 割り当てがあるキーだけ、ブラウザの F5（再読み込み）などより W/L を優先する。
+      if (wlKeyRef.current(fkey, under?.getAttribute("data-tile-id") ?? null, e.repeat)) e.preventDefault();
+    };
+    window.addEventListener("mousemove", onMove, true);
+    window.addEventListener("mouseout", onOut, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousemove", onMove, true);
+      window.removeEventListener("mouseout", onOut, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
   return (
     <div style={tileArea}>
       {/*
@@ -3588,6 +3649,7 @@ function TileGrid({
         panelVisible={panelVisible}
         scaleBarOn={scaleBarOn}
         activeTool={activeTool}
+        wl={wlContext}
         gridRows={patient.gridRows}
         gridCols={patient.gridCols}
         isDemo={isDemo}
@@ -3622,6 +3684,7 @@ function TileGrid({
         selectedCount={selectedIds.size}
         targetCount={n}
         targetLabel={toolbarTargetLabel}
+        wl={wlContext}
       />
       {lutOpen && (
         <LutDialog
@@ -4209,6 +4272,12 @@ function TileGrid({
             });
           }}
           onClose={() => setWlAdjust(null)}
+          onRangePick={(done) => {
+            const ids = wlAdjust.tileIds;
+            const stop = () => runViewerCommand(ids, (c) => c.setRangePick(null));
+            runViewerCommand(ids, (c) => c.setRangePick((result) => { stop(); done(result); }));
+            return stop;
+          }}
         />
       )}
       </div>

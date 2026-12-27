@@ -12,6 +12,8 @@
  * のため、GRAPHY のような raw↔物理値の変換は不要で、全て校正値（例 HU）で扱う。モーダルレス。
  */
 import { autoWindowFromScalars } from "../viewer/autoWindow";
+import { emitToast } from "../viewer/toast";
+import type { RangePickResult } from "../viewer/viewerCommands";
 import { paddingRangeOf } from "../viewer/pixelCalibration";
 import { minWindowWidth as minVoiWidth } from "../viewer/voiFunction";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -41,6 +43,7 @@ export function WwWlAdjustDialog({
   onClose,
   readTone,
   onTone,
+  onRangePick,
 }: {
   target: WlTarget;
   /** WL/WW（校正値）を対象タイルへ適用。 */
@@ -48,6 +51,8 @@ export function WwWlAdjustDialog({
   /** DICOM 既定ウィンドウへ戻し、適用後の {center,width} を返す（取得不能なら null）。 */
   onReset: () => { center: number; width: number } | null;
   onClose: () => void;
+  /** 「範囲から自動」を始める（対象タイルの画像の上でドラッグ）。返り値で中止する。 */
+  onRangePick?: (done: (result: RangePickResult) => void) => () => void;
   /** 階調の状態（先頭の対象タイル）。 */
   readTone?: () => ToneState | null;
   /** 階調を選び、その後の {center,width} を返す。 */
@@ -170,6 +175,45 @@ export function WwWlAdjustDialog({
     const w = slice ? autoWindowFromScalars(slice.values, undefined, paddingRangeOf(target.imageId)) : null;
     applyBoth(w?.center ?? (dataMin + dataMax) / 2, Math.max(minW, w?.width ?? dataMax - dataMin));
   };
+  // 「範囲から自動」。押している間は画像の上のドラッグで範囲を選び、Esc・もう一度押す・閉じるで中止する。
+  const [picking, setPicking] = useState(false);
+  const stopPickRef = useRef<(() => void) | null>(null);
+  const cancelPick = () => {
+    stopPickRef.current?.();
+    stopPickRef.current = null;
+    setPicking(false);
+  };
+  const applyBothRef = useRef(applyBoth);
+  applyBothRef.current = applyBoth;
+  const onRangeClick = () => {
+    if (picking) {
+      cancelPick();
+      return;
+    }
+    if (!onRangePick) return;
+    setPicking(true);
+    stopPickRef.current = onRangePick((r) => {
+      stopPickRef.current = null;
+      setPicking(false);
+      if (r.ok) applyBothRef.current(r.center * displayScale, r.width * displayScale);
+      else emitToast(t(`viewer2d.wl.range.${r.reason}`));
+    });
+  };
+  useEffect(() => () => stopPickRef.current?.(), []);
+  useEffect(() => {
+    if (!picking) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // 同じ Esc で、ROI の選択解除などを起こさない。
+      e.preventDefault();
+      e.stopPropagation();
+      cancelPick();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picking]);
+
   const onResetClick = () => {
     // onReset はモダリティ値空間の {center,width} を返すため、表示空間へ換算して反映。
     const s = onReset();
@@ -254,7 +298,20 @@ export function WwWlAdjustDialog({
       )}
       {tone?.locked && <div style={{ ...dim, marginTop: 4 }} data-testid="wl-adjust-tone-locked">{t("viewer2d.wl.adjust.tone.locked")}</div>}
 
-      <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
+      {onRangePick && (
+        <div style={{ display: "flex", marginTop: 10 }}>
+          <button
+            onClick={onRangeClick}
+            aria-pressed={picking}
+            data-testid="wl-adjust-range"
+            style={{ ...btn, flex: 1, ...(picking ? btnPressed : null) }}
+          >
+            {t("viewer2d.wl.adjust.range")}
+          </button>
+        </div>
+      )}
+
+      <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
         <button onClick={onAuto} style={{ ...btn, flex: 1 }}>{t("viewer2d.wl.adjust.auto")}</button>
         <button onClick={onResetClick} style={{ ...btn, flex: 1 }}>{t("viewer2d.wl.adjust.reset")}</button>
         <button onClick={onClose} style={{ ...btnPrimary, flex: 1 }}>{t("common.close")}</button>
@@ -426,4 +483,5 @@ const dim: React.CSSProperties = { color: "#5a6672" };
 const mono: React.CSSProperties = { fontFamily: "monospace" };
 const numInput: React.CSSProperties = { width: 66, border: "1px solid #cdd5de", borderRadius: 4, fontSize: 12, padding: "2px 5px" };
 const btn: React.CSSProperties = { border: "1px solid #cdd5de", borderRadius: 6, background: "#fff", cursor: "pointer", fontSize: 12, padding: "4px 10px" };
+const btnPressed: React.CSSProperties = { background: "#e7f1fb", border: "1px solid #0b5cad", color: "#0b5cad", fontWeight: 700 };
 const btnPrimary: React.CSSProperties = { ...btn, background: "#0b5cad", border: "1px solid #0b5cad", color: "#fff" };
