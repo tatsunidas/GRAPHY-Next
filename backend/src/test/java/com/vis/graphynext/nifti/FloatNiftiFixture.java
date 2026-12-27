@@ -16,7 +16,7 @@ import java.util.Map;
 import org.dcm4che3.data.Attributes;
 
 /**
- * テスト用の float32 の 3D NIfTI（RAS の sform・原点 (10, 20, 30)・対角の間隔）と、それを Parametric Map にしたもの。
+ * テスト用の float32 の 3D NIfTI（LPS の向きを RAS で書いた sform（面内は反転しない）・原点 RAS (-10, -20, 30)・対角の間隔）と、それを Parametric Map にしたもの。
  * 値は {@code value.at(i, j, k)}（NIfTI のボクセル）。
  */
 public final class FloatNiftiFixture {
@@ -48,7 +48,7 @@ public final class FloatNiftiFixture {
         b.putFloat(112, 1f);
         b.put(123, (byte) 2); // mm
         b.putShort(254, (short) 1);
-        float[][] srow = { { (float) dx, 0, 0, 10 }, { 0, (float) dy, 0, 20 }, { 0, 0, (float) dz, 30 } };
+        float[][] srow = { { (float) -dx, 0, 0, -10 }, { 0, (float) -dy, 0, -20 }, { 0, 0, (float) dz, 30 } };
         for (int r = 0; r < 3; r++) {
             for (int i = 0; i < 4; i++) {
                 b.putFloat(280 + r * 16 + i * 4, srow[r][i]);

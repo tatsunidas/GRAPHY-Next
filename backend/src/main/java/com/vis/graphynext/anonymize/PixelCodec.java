@@ -7,6 +7,8 @@ package com.vis.graphynext.anonymize;
 import com.vis.graphynext.dicom.Dcm4cheHome;
 import com.vis.graphynext.dicom.DicomProperties;
 import org.dcm4che3.data.Attributes;
+import org.dcm4che3.data.BulkData;
+import org.dcm4che3.data.Fragments;
 import org.dcm4che3.data.Tag;
 import org.dcm4che3.data.UID;
 import org.dcm4che3.data.VR;
@@ -185,7 +187,9 @@ public class PixelCodec {
             return null;
         }
         Decompressor d = null;
+        Relocation moved = null;
         try {
+            moved = relocateLongPaths(ds);
             d = new Decompressor(ds, tsuid);
             if (!d.decompress()) {
                 return null;
@@ -200,7 +204,86 @@ public class PixelCodec {
                 // 静的な Decompressor.decompress() は ImageReader を解放しない。件数が多いと効く。
                 d.dispose();
             }
+            if (moved != null) {
+                moved.close();
+            }
         }
+    }
+
+    /** ネイティブ（OpenCV）が確実に開ける長さ。Windows の MAX_PATH（260）から余白を引いた値。 */
+    static final int NATIVE_SAFE_PATH = 240;
+
+    /**
+     * 画素の参照先ファイルのパスが長いとき、短いパスの別名（ハードリンク、できなければコピー）へ付け替えた記録。
+     * {@link #close()} で参照先を元に戻し、別名を消す。
+     */
+    static final class Relocation implements AutoCloseable {
+        private final java.util.Map<BulkData, String> originals = new java.util.IdentityHashMap<>();
+        private Path dir;
+
+        @Override
+        public void close() {
+            originals.forEach(BulkData::setURI);
+            if (dir != null) {
+                try (java.util.stream.Stream<Path> s = Files.list(dir)) {
+                    for (Path f : (Iterable<Path>) s::iterator) {
+                        Files.deleteIfExists(f);
+                    }
+                    Files.deleteIfExists(dir);
+                } catch (IOException e) {
+                    log.warn("短いパスの別名を消せませんでした: {}", dir);
+                }
+            }
+        }
+    }
+
+    /**
+     * ネイティブ（OpenCV）は Windows で 260 文字を超えるパスのファイルを開けず、画素を読めない
+     * （JVM 側は長いパスを扱えるので、ここだけ別）。長いパスの参照先は、復号の間だけ短いパスから読ませる。
+     * 短いパスなら何もしない（null）。
+     */
+    private static Relocation relocateLongPaths(Attributes ds) throws IOException {
+        if (!System.getProperty("os.name", "").toLowerCase().startsWith("windows")) {
+            return null;
+        }
+        Object v = ds.getValue(Tag.PixelData);
+        if (!(v instanceof Fragments frags)) {
+            return null;
+        }
+        Relocation r = null;
+        java.util.Map<String, Path> aliasOf = new java.util.HashMap<>();
+        try {
+            for (Object o : frags) {
+                if (!(o instanceof BulkData bd) || bd.getFile() == null
+                        || bd.getFile().getAbsolutePath().length() < NATIVE_SAFE_PATH) {
+                    continue;
+                }
+                if (r == null) {
+                    r = new Relocation();
+                    r.dir = Files.createTempDirectory("gpx");
+                }
+                String base = bd.uriWithoutOffsetAndLength();
+                Path alias = aliasOf.get(base);
+                if (alias == null) {
+                    alias = r.dir.resolve("s" + aliasOf.size() + ".dcm");
+                    Path src = bd.getFile().toPath();
+                    try {
+                        Files.createLink(alias, src);
+                    } catch (IOException | UnsupportedOperationException e) {
+                        Files.copy(src, alias);
+                    }
+                    aliasOf.put(base, alias);
+                }
+                r.originals.put(bd, bd.getURI());
+                bd.setURI(alias.toUri().toString() + bd.getURI().substring(base.length()));
+            }
+        } catch (IOException | RuntimeException e) {
+            if (r != null) {
+                r.close();
+            }
+            throw e;
+        }
+        return r;
     }
 
     /** 圧縮ファイルを非圧縮（Explicit VR Little Endian）にした FMI とデータセット。 */

@@ -3,7 +3,12 @@
  * Author: Tatsuaki Kobayashi
  */
 import { useEffect, useState } from "react";
-import { echoDicom, fetchRemoteAes, scanNetworkDevices, type FindProfile, type RemoteAe } from "../api";
+import {
+  echoDicom, exportRemoteAes, fetchRemoteAes, importRemoteAes, RemoteAeImportInvalid, scanNetworkDevices,
+  type FindProfile, type NetProfile, type RemoteAe,
+} from "../api";
+import { NetProfileEditor } from "./NetProfileEditor";
+import { isDefaultNet, netProblems, type NetInput } from "./netProfileView";
 import { QrProbePanel } from "./QrProbePanel";
 import { FindProfileEditor } from "./FindProfileEditor";
 import { isDefaultProfile } from "./probeView";
@@ -18,7 +23,8 @@ import { useI18n } from "../i18n/i18n";
 /** Settings(H2) にリモート DICOM ノードを JSON 配列で保存するキー。backend の REMOTE_AES_KEY と一致。 */
 const REMOTE_AES_KEY = "dicom.remoteAes";
 
-type Row = { aeTitle: string; host: string; port: string; tls: boolean; find?: FindProfile };
+/** net は保存する値、netInput は編集中の入力（範囲外のまま残りうる）。 */
+type Row = { aeTitle: string; host: string; port: string; tls: boolean; find?: FindProfile; net?: NetProfile; netInput?: NetInput };
 type EchoState = "idle" | "running" | "ok" | "fail";
 
 /**
@@ -45,7 +51,9 @@ export function RemoteAePanel() {
   const [scanError, setScanError] = useState<string | null>(null);
   const [pickedHost, setPickedHost] = useState<Record<number, string>>({});
   // 行ごとに開いている補助パネル（通信テスト／検索の詳細）。
-  const [panel, setPanel] = useState<Record<number, "probe" | "edit" | undefined>>({});
+  const [panel, setPanel] = useState<Record<number, "probe" | "edit" | "net" | undefined>>({});
+  const [reloadKey, setReloadKey] = useState(0);
+  const [ioMsg, setIoMsg] = useState<{ text: string; error: boolean } | null>(null);
 
   // 初期ロード: Settings 保存分（編集対象）と、マージ済み全件から YAML 由来分を抽出（参考表示）。
   useEffect(() => {
@@ -65,7 +73,7 @@ export function RemoteAePanel() {
         const storedAets = new Set(stored.map((a) => a.aeTitle));
         setRows(stored.map((a) => ({
           aeTitle: a.aeTitle ?? "", host: a.host ?? "", port: String(a.port ?? ""), tls: !!a.tls,
-          find: a.find ?? undefined,
+          find: a.find ?? undefined, net: a.net ?? undefined,
         })));
         // マージ結果のうち Settings に無い＝YAML 由来（読み取り専用で参考表示）。
         setYamlAes(merged.filter((a) => !storedAets.has(a.aeTitle)));
@@ -75,7 +83,7 @@ export function RemoteAePanel() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadKey]);
 
   const update = (i: number, key: "aeTitle" | "host" | "port", val: string) => {
     setRows((rs) => rs.map((r, idx) => (idx === i ? { ...r, [key]: val } : r)));
@@ -129,6 +137,63 @@ export function RemoteAePanel() {
     setSavedMsg(null);
   };
 
+  const setNet = (i: number, input: NetInput, valid: NetProfile | null | "invalid") => {
+    setRows((rs) => rs.map((r, idx) => (idx === i
+      ? { ...r, netInput: input, ...(valid === "invalid" ? {} : { net: valid ?? undefined }) }
+      : r)));
+    setDirty(true);
+    setSavedMsg(null);
+  };
+
+  /** 範囲外の通信条件が残っている行があるか（あれば保存しない）。 */
+  const netInvalid = rows.some((r) => r.netInput && netProblems(r.netInput).length > 0);
+
+  const doExport = async () => {
+    setIoMsg(null);
+    try {
+      const data = await exportRemoteAes();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "dicom-nodes.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setIoMsg({ text: t("common.fetchError", { error: String(e) }), error: true });
+    }
+  };
+
+  const doImport = async (file: File | undefined) => {
+    if (!file) return;
+    setIoMsg(null);
+    if (dirty) {
+      setIoMsg({ text: t("settings.remoteAe.import.unsaved"), error: true });
+      return;
+    }
+    let nodes: RemoteAe[];
+    try {
+      const parsed = JSON.parse(await file.text()) as { nodes?: RemoteAe[] } | RemoteAe[];
+      nodes = Array.isArray(parsed) ? parsed : parsed.nodes ?? [];
+    } catch {
+      setIoMsg({ text: t("settings.remoteAe.import.notJson"), error: true });
+      return;
+    }
+    try {
+      const r = await importRemoteAes(nodes);
+      setIoMsg({ text: t("settings.remoteAe.import.done", { added: r.added, updated: r.updated }), error: false });
+      setReloadKey((k) => k + 1);
+      emitRemoteAesChanged();
+    } catch (e) {
+      if (e instanceof RemoteAeImportInvalid) {
+        const detail = e.problems.slice(0, 5).map((p) => `#${p.index + 1} ${p.field}: ${p.reason}`).join(" / ");
+        setIoMsg({ text: t("settings.remoteAe.import.invalid", { detail }), error: true });
+      } else {
+        setIoMsg({ text: t("common.fetchError", { error: String(e) }), error: true });
+      }
+    }
+  };
+
   const removeRow = (i: number) => {
     setPanel({});
     setRows((rs) => rs.filter((_, idx) => idx !== i));
@@ -145,6 +210,7 @@ export function RemoteAePanel() {
       .map((r) => ({
         aeTitle: r.aeTitle.trim(), host: r.host.trim(), port: Number(r.port), tls: r.tls,
         ...(isDefaultProfile(r.find) ? {} : { find: r.find }), // 検索の方式は、標準でなければ保存する（保存しないと採用が消える）
+        ...(isDefaultNet(r.net) ? {} : { net: r.net }), // 通信条件も、指定があるときだけ保存する
       }));
     setSaving(true);
     setSavedMsg(null);
@@ -226,6 +292,11 @@ export function RemoteAePanel() {
             {t("qrProbe.find.edit")}
           </button>
           {!isDefaultProfile(r.find) && <span style={{ fontSize: 11, color: "#a15c00" }}>{t("qrProbe.find.customized")}</span>}
+          <button style={linkBtn} data-testid={`net-open-${i}`}
+            onClick={() => setPanel((p) => ({ ...p, [i]: p[i] === "net" ? undefined : "net" }))}>
+            {t("settings.remoteAe.net.open")}
+          </button>
+          {!isDefaultNet(r.net) && <span style={{ fontSize: 11, color: "#a15c00" }}>{t("settings.remoteAe.net.customized")}</span>}
         </div>
         {panel[i] === "probe" && rowValid(r) && (
           <QrProbePanel
@@ -234,6 +305,7 @@ export function RemoteAePanel() {
             onAdopt={(p) => setFind(i, p ? { ...p, wildcard: r.find?.wildcard } : null)} />
         )}
         {panel[i] === "edit" && <FindProfileEditor value={r.find} onChange={(p) => setFind(i, p)} />}
+        {panel[i] === "net" && <NetProfileEditor value={r.net} input={r.netInput} onInput={(inp, v) => setNet(i, inp, v)} />}
         </div>
       ))}
 
@@ -242,7 +314,14 @@ export function RemoteAePanel() {
         <button onClick={() => void scan()} disabled={scanning} style={addBtn}>
           {scanning ? t("settings.remoteAe.discover.scanning") : `🔎 ${t("settings.remoteAe.discover")}`}
         </button>
+        <button onClick={() => void doExport()} style={addBtn} data-testid="nodes-export">{t("settings.remoteAe.export")}</button>
+        <label style={{ ...addBtn, display: "inline-block", cursor: "pointer" }}>
+          {t("settings.remoteAe.import")}
+          <input type="file" accept="application/json,.json" data-testid="nodes-import" style={{ display: "none" }}
+            onChange={(e) => { void doImport(e.target.files?.[0]); e.target.value = ""; }} />
+        </label>
       </div>
+      {ioMsg && <div data-testid="nodes-io-msg" style={{ marginTop: 6, fontSize: 12, color: ioMsg.error ? "#b00020" : "#2e5d27" }}>{ioMsg.text}</div>}
 
       {scanError && <div style={{ marginTop: 8, fontSize: 12, color: "#b00020" }}>{scanError}</div>}
       {found !== null && !scanning && (
@@ -283,10 +362,10 @@ export function RemoteAePanel() {
       )}
 
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 16 }}>
-        <button onClick={save} disabled={saving || !dirty} style={{
+        <button onClick={save} disabled={saving || !dirty || netInvalid} title={netInvalid ? t("settings.remoteAe.net.invalid") : undefined} style={{
           ...saveBtn,
-          background: saving || !dirty ? "#9fb6cf" : "#0b5cad",
-          cursor: saving || !dirty ? "default" : "pointer",
+          background: saving || !dirty || netInvalid ? "#9fb6cf" : "#0b5cad",
+          cursor: saving || !dirty || netInvalid ? "default" : "pointer",
         }}>
           {saving ? t("common.saving") : t("common.save")}
         </button>

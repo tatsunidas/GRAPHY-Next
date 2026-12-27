@@ -424,4 +424,87 @@ class TagEditTest {
         assertEquals("New", read(g).getString(Tag.SeriesDescription), "DB はコミットされていた");
         assertEquals(List.of(), leftovers());
     }
+
+    // ── 文字集合（0008,0005） ──
+
+    private static Attributes declared(String... charset) {
+        Attributes extra = new Attributes();
+        extra.setString(Tag.SpecificCharacterSet, VR.CS, charset);
+        return extra;
+    }
+
+    private static String reason(TagEditService.InvalidEditException e) {
+        return e.problems().get(0).reason();
+    }
+
+    @Test
+    void 文字集合の宣言は通常の編集では変えられない() throws Exception {
+        ingest("1.2.9.1", "1.2.9.1.1", "1.2.9.1.1.1", "S", 1);
+        var ex = assertThrows(TagEditService.InvalidEditException.class,
+                () -> service.apply(new TagEditService.Scope("instance", "1.2.9.1", "1.2.9.1.1", "1.2.9.1.1.1"),
+                        List.of(set("00080005", "", "ISO_IR 192"))));
+        assertEquals("charset", reason(ex));
+    }
+
+    @Test
+    void 宣言の文字集合で書けない値は書く前に断り_書ける値は通す() throws Exception {
+        ingest("1.2.9.2", "1.2.9.2.1", "1.2.9.2.1.1", "S", 2, declared("ISO_IR 100"));
+        var scope = new TagEditService.Scope("instance", "1.2.9.2", "1.2.9.2.1", "1.2.9.2.1.1");
+        List<byte[]> before = bytes("1.2.9.2.1.1");
+        var ex = assertThrows(TagEditService.InvalidEditException.class,
+                () -> service.apply(scope, List.of(set("0008103E", "S", "日本語"))));
+        assertEquals("notRepresentable", reason(ex));
+        assertUnchanged(before, "1.2.9.2.1.1");
+        // 対照: Latin-1 で書ける値（é）は通る
+        service.apply(scope, List.of(set("0008103E", "S", "Café")));
+        assertEquals("Café", read(fileOf("1.2.9.2.1.1")).getString(Tag.SeriesDescription));
+    }
+
+    @Test
+    void UTF8_へ変換すると中身のテキストも書き直され_元の宣言を残し_以後は日本語を書ける() throws Exception {
+        Attributes extra = declared("ISO 2022 IR 6", "ISO 2022 IR 87");
+        extra.setString(Tag.PatientName, VR.PN, "ﾔﾏﾀﾞ=山田^太郎");
+        Attributes item = new Attributes();
+        item.setString(Tag.CodeMeaning, VR.LO, "診断名");
+        extra.newSequence(Tag.ProcedureCodeSequence, 1).add(item);
+        ingest("1.2.9.3", "1.2.9.3.1", "1.2.9.3.1.1", "胸部", 3, extra);
+        var scope = new TagEditService.Scope("series", "1.2.9.3", "1.2.9.3.1", null);
+        Attributes before = read(fileOf("1.2.9.3.1.1"));
+        String name = before.getString(Tag.PatientName);
+        assertEquals("胸部", before.getString(Tag.SeriesDescription), "変換前でも宣言どおりに読める");
+
+        assertEquals(1, service.convertToUtf8(scope).updatedFiles());
+
+        Path f = fileOf("1.2.9.3.1.1");
+        Attributes after = read(f);
+        assertArrayEquals(new String[] { "ISO_IR 192" }, after.getStrings(Tag.SpecificCharacterSet));
+        assertEquals("胸部", after.getString(Tag.SeriesDescription));
+        assertEquals(name, after.getString(Tag.PatientName));
+        assertEquals("診断名", after.getSequence(Tag.ProcedureCodeSequence).get(0).getString(Tag.CodeMeaning));
+        // 生のバイトにも UTF-8 の「胸部」がある（宣言だけ変わって中身が旧符号のままではない）
+        byte[] raw = Files.readAllBytes(f);
+        assertTrue(indexOf(raw, "胸部".getBytes(StandardCharsets.UTF_8)) >= 0, "UTF-8 のバイト列がある");
+        Attributes old = lastModified(after);
+        assertArrayEquals(new String[] { "ISO 2022 IR 6", "ISO 2022 IR 87" }, old.getStrings(Tag.SpecificCharacterSet));
+        // 変換後は日本語を書ける
+        service.apply(scope, List.of(set("0008103E", "胸部", "腹部")));
+        assertEquals("腹部", read(fileOf("1.2.9.3.1.1")).getString(Tag.SeriesDescription));
+        // すでに UTF-8 のものは、もう一度変換しても記録を足さない
+        int oas = read(fileOf("1.2.9.3.1.1")).getSequence(Tag.OriginalAttributesSequence).size();
+        service.convertToUtf8(scope);
+        assertEquals(oas, read(fileOf("1.2.9.3.1.1")).getSequence(Tag.OriginalAttributesSequence).size());
+    }
+
+    private static int indexOf(byte[] hay, byte[] needle) {
+        outer:
+        for (int i = 0; i + needle.length <= hay.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (hay[i + j] != needle[j]) {
+                    continue outer;
+                }
+            }
+            return i;
+        }
+        return -1;
+    }
 }

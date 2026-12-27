@@ -7,18 +7,19 @@ import {
   qrFindSeries,
   qrRetrieve,
   qrRetrieveStatus,
+  type QrSubOperations,
   qrStored,
   type QrSeriesRow,
   type QrStudyRow,
   type RemoteAe,
 } from "../api";
 import { useI18n } from "../i18n/i18n";
-import { ageAt, storedStatusOf, type StoredStatus } from "./qrUtil";
+import { ageAt, retrieveOutcome, storedStatusOf, type StoredStatus } from "./qrUtil";
 import { useTableSort, applySort, sortIndicator, type SortState, type Accessor } from "../tableSort";
 import { DicomDate } from "../i18n/dateFormat";
 import { emitDbChanged } from "../dbEvents";
 
-type JobView = { received: number; expected: number; stored: number; phase: string; done: boolean; success: boolean; message?: string };
+type JobView = { received: number; expected: number; stored: number; phase: string; done: boolean; success: boolean; message?: string; subOps?: QrSubOperations | null };
 
 const keyOf = (studyUid: string, seriesUid?: string | null) =>
   seriesUid ? `${studyUid}|${seriesUid}` : studyUid;
@@ -130,7 +131,7 @@ export function QrTable({
           const s = await qrRetrieveStatus(jobId);
           setJobs((m) => new Map(m).set(k, {
             received: s.received, expected: s.expected || expected, stored: s.stored,
-            phase: s.phase, done: s.done, success: s.success, message: s.message,
+            phase: s.phase, done: s.done, success: s.success, message: s.message, subOps: s.subOperations ?? null,
           }));
           if (!s.done) {
             pollRef.current.set(k, window.setTimeout(poll, 700));
@@ -313,6 +314,7 @@ function RetrieveCell({
   if (job && job.done && !job.success) {
     // 失敗理由（movescu の exit/末尾など）はツールチップで見せる。全文は System＞ログ で。
     const reason = job.message?.trim();
+    const failedUids = job.subOps?.failedSopUids ?? [];
     return (
       <div style={{ width: 140 }} title={reason || undefined}>
         <button style={retBtn} onClick={onClick}>{t("qr.retry")}</button>
@@ -322,14 +324,31 @@ function RetrieveCell({
             {reason}
           </div>
         )}
+        {job.subOps && job.subOps.failed != null && (
+          <div data-testid="qr-sub-counts" style={{ fontSize: 10, color: "#b00020" }}
+            title={failedUids.length ? failedUids.join("\n") : undefined}>
+            {t("qr.sub.counts", { completed: job.subOps.completed ?? 0, failed: job.subOps.failed, warning: job.subOps.warning ?? 0 })}
+            {failedUids.length > 0 && ` ${t("qr.sub.uids", { n: failedUids.length })}`}
+          </div>
+        )}
       </div>
     );
   }
+  const outcome = job && job.done && job.success ? retrieveOutcome(job.subOps) : "ok";
   return (
-    <div style={{ display: "flex", gap: 4, width: 140 }}>
+    <div style={{ width: 140 }}>
+    <div style={{ display: "flex", gap: 4 }}>
       <button style={retBtn} onClick={onClick}>{t("qr.col.retrieve")}</button>
       {job && job.done && job.success && (
         <button style={openBtn} title={t("qr.openInViewer")} onClick={onOpen}>{t("qr.openInViewer")}</button>
+      )}
+    </div>
+      {(outcome === "partial" || outcome === "warning") && job?.subOps && (
+        <div data-testid="qr-sub-outcome" style={{ fontSize: 10, color: outcome === "partial" ? "#b00020" : "#8a5a00", marginTop: 2 }}
+          title={(job.subOps.failedSopUids ?? []).join("\n") || undefined}>
+          {t(outcome === "partial" ? "qr.sub.partial" : "qr.sub.warning",
+            { completed: job.subOps.completed ?? 0, failed: job.subOps.failed ?? 0, warning: job.subOps.warning ?? 0 })}
+        </div>
       )}
     </div>
   );

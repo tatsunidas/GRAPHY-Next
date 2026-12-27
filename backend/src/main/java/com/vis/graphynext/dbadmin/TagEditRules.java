@@ -44,7 +44,7 @@ final class TagEditRules {
 
     /**
      * そのタグを編集できない理由。編集できるなら null。
-     * 理由: structure / meta / uid / pixel / geometry / patient / audit / sequence / binary / privateCreator
+     * 理由: structure / meta / uid / pixel / geometry / patient / audit / charset / sequence / binary / privateCreator
      */
     static String lockReason(int tag, VR vr) {
         int group = tag >>> 16;
@@ -66,6 +66,10 @@ final class TagEditRules {
         }
         if (tag == Tag.OriginalAttributesSequence) {
             return "audit";
+        }
+        if (tag == Tag.SpecificCharacterSet) {
+            // 宣言だけ変えると中身が化ける。変えるなら「UTF-8 へ変換」（中身も書き直す）を使う
+            return "charset";
         }
         if (vr == VR.UI) {
             return "uid";

@@ -33,10 +33,10 @@ class QrRetrieveActiveWorkTest {
         DimseQrService qr = mock(DimseQrService.class);
         CountDownLatch moving = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        when(qr.moveStudy(anyString(), anyInt(), any(), anyString(), any(), anyBoolean())).thenAnswer(inv -> {
+        when(qr.moveStudyReport(anyString(), anyInt(), any(), anyString(), any(), anyBoolean())).thenAnswer(inv -> {
             moving.countDown();
             release.await(10, TimeUnit.SECONDS);
-            return 0;
+            return new DimseQrService.MoveReport(0, null);
         });
         ObjectProvider<WebDicomDataService> web = mock(ObjectProvider.class);
         when(web.getIfAvailable()).thenReturn(null);

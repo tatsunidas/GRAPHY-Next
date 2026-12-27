@@ -25,6 +25,8 @@ const GEOMETRY = new Set([0x00200032, 0x00200037, 0x00280030, 0x00180050]);
 /** 患者情報の編集が受け持つ: PatientID・PatientName・PatientBirthDate・PatientSex。 */
 const PATIENT = new Set([0x00100020, 0x00100010, 0x00100030, 0x00100040]);
 const ORIGINAL_ATTRIBUTES_SEQUENCE = 0x04000561;
+/** (0008,0005) 宣言だけ変えると中身が化ける。「UTF-8 へ変換」で中身ごと変える。 */
+const SPECIFIC_CHARACTER_SET = 0x00080005;
 const BINARY = new Set(["OB", "OW", "OF", "OD", "OL", "OV", "UN"]);
 const SINGLE = new Set(["LT", "ST", "UT", "UR"]);
 
@@ -39,6 +41,7 @@ export function lockReason(tag: number, vr: string, depth = 0): string | null {
   if (PIXEL.has(tag)) return "pixel";
   if (GEOMETRY.has(tag)) return "geometry";
   if (tag === ORIGINAL_ATTRIBUTES_SEQUENCE) return "audit";
+  if (tag === SPECIFIC_CHARACTER_SET) return "charset";
   if (vr === "UI") return "uid";
   if (vr === "SQ") return "sequence";
   if (!vr || BINARY.has(vr)) return "binary";

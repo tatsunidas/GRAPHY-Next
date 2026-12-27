@@ -43,6 +43,13 @@ public class DicomSendService {
     }
 
     private com.vis.graphynext.dicom.commitment.StorageCommitmentService commitment;
+    private com.vis.graphynext.dicom.DicomRemoteAeService remoteAes;
+
+    /** 送信先ごとの通信パラメータを引くため（無ければ既定の通信条件）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setRemoteAes(com.vis.graphynext.dicom.DicomRemoteAeService remoteAes) {
+        this.remoteAes = remoteAes;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setCommitment(com.vis.graphynext.dicom.commitment.StorageCommitmentService commitment) {
@@ -156,7 +163,7 @@ public class DicomSendService {
                     public boolean cancelled() {
                         return listener.cancelled();
                     }
-                });
+                }, remoteAes == null ? null : remoteAes.netFor(host, port, calledAet));
         List<String> msgs = new ArrayList<>(notes);
         msgs.addAll(r.messages());
         String commitmentTx = null;
@@ -168,6 +175,32 @@ public class DicomSendService {
             }
         }
         return new SendSummary(r.total() + unresolved, r.sent(), r.failed() + unresolved, msgs, commitmentTx);
+    }
+
+    /**
+     * 選択を DICOMweb の宛先（STOW-RS）へ送る。既定の C-STORE の送信は変えない（宛先に URL を選んだときだけ使う）。
+     * URL とトークンは保存せず、ログにも出さない。失敗は SOP の UID と理由コードで messages に入れる。
+     */
+    public SendSummary sendStow(List<Selection> selections, String url, String token) {
+        List<Path> files = new ArrayList<>();
+        for (Selection sel : selections) {
+            if (sel != null && sel.studyUid() != null && !sel.studyUid().isBlank()) {
+                files.addAll(storage.resolveFiles(sel.studyUid(), sel.seriesUids()));
+            }
+        }
+        if (files.isEmpty()) {
+            return new SendSummary(0, 0, 0, List.of("送信対象が見つかりませんでした"));
+        }
+        StowRsSender.Result r = new StowRsSender().send(files, url, token);
+        List<String> msgs = new ArrayList<>(r.messages());
+        msgs.addAll(r.failures().stream().limit(50).toList());
+        if (r.failures().size() > 50) {
+            msgs.add("ほか " + (r.failures().size() - 50) + " 件の失敗は省略");
+        }
+        if (r.warnings() > 0) {
+            msgs.add("警告つきで保存された画像: " + r.warnings() + " 件");
+        }
+        return new SendSummary(r.total(), r.stored(), r.failed(), msgs);
     }
 
     /**

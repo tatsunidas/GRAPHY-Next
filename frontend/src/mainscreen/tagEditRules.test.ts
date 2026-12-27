@@ -20,6 +20,7 @@ describe("tagEditRules", () => {
     expect(lockReason(0x00091001, "OB")).toBe("binary");
     expect(lockReason(0x00091001, "")).toBe("binary");
     expect(lockReason(0x00090010, "LO")).toBe("privateCreator");
+    expect(lockReason(0x00080005, "CS")).toBe("charset");
     expect(lockReason(0x00080000, "UL")).toBe("structure");
     expect(lockReason(0x0008103e, "LO", 2)).toBe("sequence");
   });

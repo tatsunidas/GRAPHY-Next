@@ -49,6 +49,17 @@ export function fmtDate(d: string | null | undefined): string {
 /** 1 回の検索で分けて C-FIND するモダリティの最大数（PACS への問い合わせ回数の上限）。 */
 export const MAX_QR_MODALITIES = 8;
 
+/** 取得の結果の区分。警告だけ（失敗 0）は「一部が失敗」と言わない。件数が不明なら unknown。 */
+export type RetrieveOutcome = "ok" | "warning" | "partial" | "unknown";
+
+export function retrieveOutcome(s: import("../api").QrSubOperations | null | undefined): RetrieveOutcome {
+  if (!s || s.failed == null || s.warning == null) return "unknown";
+  if (s.failed > 0) return "partial";
+  if (s.warning > 0) return "warning";
+  return "ok";
+}
+
+
 /** 選ばれたモダリティを値の列へ（空・重複・大文字小文字の違いを除く）。 */
 export function modalityValues(f: StudyFilters | null): string[] {
   const out: string[] = [];

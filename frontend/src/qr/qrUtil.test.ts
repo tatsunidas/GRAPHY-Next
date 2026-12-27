@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ageAt, filtersToMatchKeys, fmtDate, qrFindStudiesMerged, storedStatusOf } from "./qrUtil";
+import { ageAt, filtersToMatchKeys, fmtDate, qrFindStudiesMerged, retrieveOutcome, storedStatusOf } from "./qrUtil";
 
 describe("storedStatusOf", () => {
   it("期待件数が不明（0以下）なら保存の有無だけで判定する", () => {
@@ -143,5 +143,19 @@ describe("filtersToMatchKeys", () => {
 
   it("日付未指定なら StudyDate キー自体を作らない", () => {
     expect(filtersToMatchKeys({ patientId: "abc" })).not.toHaveProperty("StudyDate");
+  });
+});
+
+describe("retrieveOutcome", () => {
+  const s = (failed: number | null, warning: number | null) => ({ remaining: 0, completed: 3, failed, warning, failedSopUids: [] });
+  it("失敗があれば partial、警告だけなら warning（一部失敗と言わない）", () => {
+    expect(retrieveOutcome(s(1, 2))).toBe("partial");
+    expect(retrieveOutcome(s(0, 2))).toBe("warning");
+    expect(retrieveOutcome(s(0, 0))).toBe("ok");
+  });
+  it("件数が不明なら unknown（0 件と読まない）", () => {
+    expect(retrieveOutcome(null)).toBe("unknown");
+    expect(retrieveOutcome(undefined)).toBe("unknown");
+    expect(retrieveOutcome(s(null, null))).toBe("unknown");
   });
 });

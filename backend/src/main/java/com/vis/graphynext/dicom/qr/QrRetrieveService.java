@@ -58,7 +58,11 @@ public class QrRetrieveService implements ActiveWork {
 
     /** ジョブ状態（フェーズ: moving → done/error）。received=移動先の保存件数。 */
     public record JobStatus(int expected, int received, int stored, boolean done, boolean success,
-                            String phase, String message) {
+                            String phase, String message, SubOperations subOperations) {
+        public JobStatus(int expected, int received, int stored, boolean done, boolean success,
+                         String phase, String message) {
+            this(expected, received, stored, done, success, phase, message, null);
+        }
     }
 
     private static final class Job {
@@ -68,6 +72,8 @@ public class QrRetrieveService implements ActiveWork {
         volatile boolean success;
         volatile String phase = "moving";
         volatile String message = "";
+        /** 相手が最終の応答で返した件数と失敗した UID（返さない相手・まだ終わっていないときは null）。 */
+        volatile SubOperations subOps;
     }
 
     /** リトリーブ要求。seriesUid が null/空ならスタディ全体。tls でソース PACS への C-MOVE を TLS 接続にする。 */
@@ -86,7 +92,7 @@ public class QrRetrieveService implements ActiveWork {
         if (j == null) {
             return null;
         }
-        return new JobStatus(j.expected, j.received, j.received, j.done, j.success, j.phase, j.message);
+        return new JobStatus(j.expected, j.received, j.received, j.done, j.success, j.phase, j.message, j.subOps);
     }
 
     private void run(String id, Job job, String host, int port, String calledAet, String studyUid, String seriesUid,
@@ -123,11 +129,13 @@ public class QrRetrieveService implements ActiveWork {
             watcher.start();
 
             // C-MOVE 実行（スタディ全体 or シリーズ）。
+            DimseQrService.MoveReport report;
             if (seriesUid != null && !seriesUid.isBlank()) {
-                qr.moveSeries(host, port, calledAet, studyUid, seriesUid, destAet, tls);
+                report = qr.moveSeriesReport(host, port, calledAet, studyUid, seriesUid, destAet, tls);
             } else {
-                qr.moveStudy(host, port, calledAet, studyUid, destAet, tls);
+                report = qr.moveStudyReport(host, port, calledAet, studyUid, destAet, tls);
             }
+            job.subOps = report.subOperations();
 
             job.received = (int) countStored(web, studyUid, seriesUid);
             job.success = true;
@@ -135,6 +143,9 @@ public class QrRetrieveService implements ActiveWork {
             log.info("QR C-MOVE 完了 job={} study={} series={} dest={} stored={}",
                     id, studyUid, seriesUid, destAet, job.received);
         } catch (Exception e) {
+            if (e instanceof DimseQrService.MoveFailedException mf) {
+                job.subOps = mf.subOperations();
+            }
             job.success = false;
             job.phase = "error";
             job.message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();

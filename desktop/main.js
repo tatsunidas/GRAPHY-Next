@@ -75,6 +75,7 @@ const localJupyter = require("./localJupyter");
 const localLlm = require("./localLlm");
 const localAiInstaller = require("./localAiInstaller");
 const dbFolders = require("./dbFolders");
+const longPaths = require("./longPaths");
 const { resolveDevDataDir } = require("./devDataDir");
 const tlsPasswords = require("./tlsPasswords");
 const { waitPortFree } = require("./portWait");
@@ -1993,6 +1994,23 @@ ipcMain.handle("graphy:db-folders-pick", async (e, payload) => {
   return dbFolders.validateOpen(p);
 });
 
+/**
+ * Windows で、この DB フォルダの下の画像のパスが 260 文字を超え得るときの警告文（無ければ空）。
+ * OS の「長いパスを有効にする」が切れていると、長いパスのファイルを開けない処理が出る。設定は書き換えない。
+ */
+function longPathWarning(folder, ja) {
+  if (!longPaths.longPathRisk(folder)) return "";
+  const max = longPaths.maxStoredPathLength(folder);
+  const enabled = longPaths.longPathsEnabled();
+  if (enabled === true) return "";
+  const state = enabled === false
+    ? (ja ? "Windows の「長いパスを有効にする」が無効です。" : "Windows “Enable Win32 long paths” is off.")
+    : (ja ? "Windows の「長いパスを有効にする」の状態を確かめられませんでした。" : "Could not read Windows “Enable Win32 long paths”.");
+  return ja
+    ? `⚠ このフォルダの下の画像のパスは、最長で ${max} 文字（Windows の上限は 260）になり得ます。${state}短いフォルダ名にするか、管理者が長いパスを有効にしてください。`
+    : `⚠ Image paths under this folder can reach ${max} characters (Windows limit: 260). ${state} Choose a shorter folder, or have an administrator enable long paths.`;
+}
+
 // 切り替え: 検査し直し、利用者に確かめてから記録して再起動する。
 ipcMain.handle("graphy:db-folders-switch", (e, payload) => {
   const folder = String((payload && payload.folder) || "");
@@ -2009,9 +2027,11 @@ ipcMain.handle("graphy:db-folders-switch", (e, payload) => {
     cancelId: 1,
     title: ja ? "DB フォルダの切り替え" : "Switch database folder",
     message: ja ? "この DB フォルダに切り替えて、アプリを再起動します。" : "GRAPHY-Next will restart with this database folder.",
-    detail: v.network
-      ? `${v.folder}\n\n${ja ? "⚠ ネットワーク上のフォルダは、ファイルのロックが不安定なことがあります。" : "⚠ File locking on network folders can be unreliable."}`
-      : v.folder,
+    detail: [
+      v.folder,
+      v.network ? (ja ? "⚠ ネットワーク上のフォルダは、ファイルのロックが不安定なことがあります。" : "⚠ File locking on network folders can be unreliable.") : "",
+      longPathWarning(v.folder, ja),
+    ].filter(Boolean).join("\n\n"),
   });
   if (choice !== 0) return { ok: false, canceled: true };
   if (v.kind === "empty") dbFolders.writeMarker(v.folder);

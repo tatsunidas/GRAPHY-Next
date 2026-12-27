@@ -194,6 +194,35 @@ public class DimseQrService {
     /** {@link #moveStudy(String, int, String, String, String, boolean)} のタイムアウト指定版。 */
     public int moveStudy(String host, int port, String calledAet, String studyUid, String destAet, boolean tls,
                          long timeoutMs) throws IOException {
+        return moveStudyReport(host, port, calledAet, studyUid, destAet, tls, timeoutMs).exitCode();
+    }
+
+    /** 移動の結果。件数を返さない相手では {@code subOperations} は null。 */
+    public record MoveReport(int exitCode, SubOperations subOperations) {
+    }
+
+    /** 移動に失敗した（相手がエラーの status を返した・接続できなかった等）。分かっていれば件数を持つ。 */
+    public static final class MoveFailedException extends IOException {
+        private final transient SubOperations subOperations;
+
+        MoveFailedException(String message, SubOperations subOperations) {
+            super(message);
+            this.subOperations = subOperations;
+        }
+
+        public SubOperations subOperations() {
+            return subOperations;
+        }
+    }
+
+    public MoveReport moveStudyReport(String host, int port, String calledAet, String studyUid, String destAet,
+                                      boolean tls) throws IOException {
+        return moveStudyReport(host, port, calledAet, studyUid, destAet, tls, TOOL_TIMEOUT_MS);
+    }
+
+    /** C-MOVE（スタディ）を実行し、最終の応答の件数も返す。失敗は {@link MoveFailedException}。 */
+    public MoveReport moveStudyReport(String host, int port, String calledAet, String studyUid, String destAet,
+                                      boolean tls, long timeoutMs) throws IOException {
         Path tool = tools.require("movescu");
         List<String> cmd = new ArrayList<>(List.of(
                 tool.toString(),
@@ -205,11 +234,12 @@ public class DimseQrService {
         cmd.addAll(FindArgs.releaseTimeoutArgs());
         cmd.addAll(tlsArgs(tls));
         Dcm4cheTools.Result r = tools.run(cmd, timeoutMs);
+        SubOperations subOps = SubOperations.parse(r.output());
         if (!succeeded(r, "C-MOVE")) {
-            throw new IOException(failure("movescu", r));
+            throw new MoveFailedException(failure("movescu", r), subOps);
         }
         log.info("C-MOVE 完了: study={} -> dest={}", studyUid, destAet);
-        return r.timedOut() ? 0 : r.exitCode();
+        return new MoveReport(r.timedOut() ? 0 : r.exitCode(), subOps);
     }
 
     /**
@@ -441,6 +471,12 @@ public class DimseQrService {
      */
     public int moveSeries(String host, int port, String calledAet, String studyUid, String seriesUid, String destAet,
                           boolean tls) throws IOException {
+        return moveSeriesReport(host, port, calledAet, studyUid, seriesUid, destAet, tls).exitCode();
+    }
+
+    /** C-MOVE（シリーズ）を実行し、最終の応答の件数も返す。失敗は {@link MoveFailedException}。 */
+    public MoveReport moveSeriesReport(String host, int port, String calledAet, String studyUid, String seriesUid,
+                                       String destAet, boolean tls) throws IOException {
         Path tool = tools.require("movescu");
         List<String> cmd = new ArrayList<>(List.of(
                 tool.toString(),
@@ -453,11 +489,12 @@ public class DimseQrService {
         cmd.addAll(FindArgs.releaseTimeoutArgs());
         cmd.addAll(tlsArgs(tls));
         Dcm4cheTools.Result r = tools.run(cmd, TOOL_TIMEOUT_MS);
+        SubOperations subOps = SubOperations.parse(r.output());
         if (!succeeded(r, "C-MOVE(SERIES)")) {
-            throw new IOException(failure("movescu(SERIES)", r));
+            throw new MoveFailedException(failure("movescu(SERIES)", r), subOps);
         }
         log.info("C-MOVE(SERIES) 完了: study={} series={} -> dest={}", studyUid, seriesUid, destAet);
-        return r.timedOut() ? 0 : r.exitCode();
+        return new MoveReport(r.timedOut() ? 0 : r.exitCode(), subOps);
     }
 
     /**
@@ -467,7 +504,10 @@ public class DimseQrService {
      */
     private boolean succeeded(Dcm4cheTools.Result r, String what) {
         if (r.ok()) {
-            return true;
+            // 🔴 終了コード 0 は成功ではない。相手が a801H（宛先 AE 不明）・a702H などを返しても 0 で終わる。
+            DimseOutcome o = DimseOutcome.parse(r);
+            return o.kind() != DimseOutcome.Kind.STATUS_ERROR && o.kind() != DimseOutcome.Kind.SERVICE_REFUSED
+                    && o.kind() != DimseOutcome.Kind.ASSOCIATION_REJECTED;
         }
         if (r.timedOut()) {
             DimseOutcome o = DimseOutcome.parse(r);

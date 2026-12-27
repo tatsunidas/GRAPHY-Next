@@ -107,7 +107,8 @@ public class DicomController {
         String callingAet = (req.callingAet() == null || req.callingAet().isBlank())
                 ? localAe.aeTitle() : req.callingAet();
         DicomProperties.Tls tls = req.tls() ? tlsService.effective() : null;
-        return echoScu.echo(req.host(), req.port(), req.calledAet(), callingAet, tls);
+        return echoScu.echo(req.host(), req.port(), req.calledAet(), callingAet, tls,
+                remoteAeService.netFor(req.host(), req.port(), req.calledAet()));
     }
 
     /** グローバル DIMSE TLS 設定（自局の鍵材料）の取得。 */
@@ -253,6 +254,33 @@ public class DicomController {
         return remoteAeService.list();
     }
 
+    /** 設定済みの接続先（通信パラメータを含む）をファイルに保存できる形で返す。 */
+    @GetMapping("/remote-aes/export")
+    public java.util.Map<String, Object> exportRemoteAes() {
+        return java.util.Map.of("format", DicomRemoteAeService.EXPORT_FORMAT, "version", 1, "nodes",
+                remoteAeService.list());
+    }
+
+    public record ImportNodesRequest(List<RemoteAeDto> nodes) {
+    }
+
+    /**
+     * 接続先の一覧を取り込む（AE タイトルが同じものは上書き、無いものは追加）。1 件でも不正なら何も反映せず、
+     * 400 で行ごとの理由を返す。
+     */
+    @PostMapping("/remote-aes/import")
+    public DicomRemoteAeService.ImportResult importRemoteAes(@RequestBody ImportNodesRequest req)
+            throws com.fasterxml.jackson.core.JsonProcessingException {
+        return remoteAeService.importNodes(req == null ? null : req.nodes());
+    }
+
+    @org.springframework.web.bind.annotation.ExceptionHandler(DicomRemoteAeService.InvalidNodesException.class)
+    public org.springframework.http.ResponseEntity<java.util.Map<String, Object>> invalidNodes(
+            DicomRemoteAeService.InvalidNodesException e) {
+        return org.springframework.http.ResponseEntity.badRequest()
+                .body(java.util.Map.of("error", "invalid-nodes", "problems", e.problems()));
+    }
+
     /**
      * DICOM Send: 選択スタディ/シリーズをリモート AE へ C-STORE する（standalone のローカル索引が前提）。
      * callingAet 省略時は自局 AE。tls=true で TLS 接続（設定が揃っている場合のみ実効）。
@@ -264,6 +292,31 @@ public class DicomController {
         try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(
                 selections.stream().map(DicomSendService.Selection::studyUid).toList())) {
             return send.send(selections, req.host(), req.port(), req.calledAet(), callingAetOf(req, localAe), req.tls(), options);
+        }
+    }
+
+    /**
+     * DICOMweb の宛先（STOW-RS）へ送る。トークンは保存せず、毎回この要求で受け取る。
+     * 宛先 URL が不正（平文の外部通信・URL に秘密を含む等）なら 400。
+     */
+    @PostMapping("/send/stow")
+    public DicomSendService.SendSummary sendStow(@RequestBody StowSendRequest req) {
+        List<DicomSendService.Selection> selections = (req.selections() == null ? List.<SendSelection>of() : req.selections())
+                .stream().map(s -> new DicomSendService.Selection(s.studyUid(), s.seriesUids())).toList();
+        try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(
+                selections.stream().map(DicomSendService.Selection::studyUid).toList())) {
+            return send.sendStow(selections, req.url(), req.token());
+        } catch (com.vis.graphynext.dicom.store.StowRsSender.InvalidTargetException e) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    public record StowSendRequest(List<SendSelection> selections, String url, String token) {
+        /** トークンを誤ってログへ出さない。 */
+        @Override
+        public String toString() {
+            return "StowSendRequest[url=" + url + ", token=" + (token == null || token.isBlank() ? "なし" : "***") + "]";
         }
     }
 
@@ -317,9 +370,14 @@ public class DicomController {
      * @param find この通信先の検索（C-FIND）の方式。null なら従来どおり（{@link FindProfile#DEFAULT}）。
      */
     public record RemoteAeDto(String aeTitle, String host, int port, boolean tls,
-                              com.vis.graphynext.dicom.qr.FindProfile find) {
+                              com.vis.graphynext.dicom.qr.FindProfile find, DicomNetProfile net) {
         public RemoteAeDto(String aeTitle, String host, int port, boolean tls) {
-            this(aeTitle, host, port, tls, null);
+            this(aeTitle, host, port, tls, null, null);
+        }
+
+        public RemoteAeDto(String aeTitle, String host, int port, boolean tls,
+                           com.vis.graphynext.dicom.qr.FindProfile find) {
+            this(aeTitle, host, port, tls, find, null);
         }
     }
 
