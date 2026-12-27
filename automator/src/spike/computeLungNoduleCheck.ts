@@ -208,7 +208,7 @@ async function main(): Promise<void> {
     }
     if (s.savedSr?.ok) {
       const bytes = Buffer.from(await (await fetch(`${base}/api/instances/${s.savedSr.sopInstanceUid}/file`)).arrayBuffer()).toString("latin1");
-      check(/VOLUME/.test(bytes) && /MEAN_VALUE/.test(bytes) && !/G-A185/.test(bytes), "SR に体積・平均 CT 値が入り、標準の長径コード（G-A185）は使わない");
+      check(/VOLUME/.test(bytes) && /373098007/.test(bytes) && !/G-A185/.test(bytes), "SR に体積・平均 CT 値（SCT 373098007）が入り、長径コード（G-A185）は使わない");
     }
 
     console.log("\n[6] 監査と解放");

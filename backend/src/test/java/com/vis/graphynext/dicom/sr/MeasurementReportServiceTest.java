@@ -389,13 +389,14 @@ class MeasurementReportServiceTest {
                         new Measurement("stdDev", 18.0, "[hnsf'U]")));
         Attributes sr = build(template(), request(List.of(g), null), NOW);
 
-        Attributes area = find(sr, "AREA").get(0).getNestedDataset(Tag.MeasuredValueSequence);
+        Attributes area = find(sr, "42798000") /* SCT Area */.get(0).getNestedDataset(Tag.MeasuredValueSequence);
         assertEquals("12.50", area.getString(Tag.NumericValue));
         assertEquals("cm2", area.getNestedDataset(Tag.MeasurementUnitsCodeSequence).getString(Tag.CodeValue));
-        Attributes mean = find(sr, "MEAN_VALUE").get(0).getNestedDataset(Tag.MeasuredValueSequence);
+        Attributes mean = find(sr, "373098007") /* SCT Mean */.get(0).getNestedDataset(Tag.MeasuredValueSequence);
         assertEquals("-95.25", mean.getString(Tag.NumericValue));
         assertEquals("[hnsf'U]", mean.getNestedDataset(Tag.MeasurementUnitsCodeSequence).getString(Tag.CodeValue));
-        assertEquals("99GRAPHY", find(sr, "STD_DEV").get(0).getNestedDataset(Tag.ConceptNameCodeSequence)
+        // 標準コード（SCT 386136009 Standard Deviation。PS3.16 CID 7464）。私用スキームではない。
+        assertEquals("SCT", find(sr, "386136009").get(0).getNestedDataset(Tag.ConceptNameCodeSequence)
                 .getString(Tag.CodingSchemeDesignator));
     }
 
@@ -500,14 +501,14 @@ class MeasurementReportServiceTest {
                 new Measurement("angle", 42.0, null, null)), NOW);
         assertEquals("1", unitOf(numOf(sr, "RATIO")));
         assertEquals("{score}", unitOf(numOf(sr, "SCORE")));
-        assertEquals("mm", unitOf(numOf(sr, "PERIMETER")));
-        assertEquals("mm", unitOf(numOf(sr, "DIAMETER")));
+        assertEquals("mm", unitOf(numOf(sr, "131191004")) /* SCT Perimeter */);
+        assertEquals("mm", unitOf(numOf(sr, "81827009")) /* SCT Diameter */);
         assertEquals("mm", unitOf(numOf(sr, "DISTANCE")));
         assertEquals("-3.50", valueOf(numOf(sr, "DISTANCE")));
         assertEquals("deg", unitOf(numOf(sr, "ANGLE")));
         assertEquals("42.00", valueOf(numOf(sr, "ANGLE")));
         // 名前を付けなかった長さ系には修飾が付かない
-        assertNull(numOf(sr, "PERIMETER").getSequence(Tag.ContentSequence));
+        assertNull(numOf(sr, "131191004").getSequence(Tag.ContentSequence));
     }
 
     @Test

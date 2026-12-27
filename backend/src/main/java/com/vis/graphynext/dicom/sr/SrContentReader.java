@@ -79,7 +79,9 @@ public final class SrContentReader {
             Ref ref,
             Graphic graphic,
             Temporal temporal,
-            List<Node> children) {
+            List<Node> children,
+            /** NUM の量の名前（計測種別。例 {@code meanValue}）。今のコードも旧コードも同じ量になる。表に無ければ null。 */
+            String quantity) {
     }
 
     public record Verifier(String organization, String dateTime, String name) {
@@ -249,7 +251,12 @@ public final class SrContentReader {
             }
         }
         return new Node(relationship, type, codeOf(first(a.getSequence(Tag.ConceptNameCodeSequence))), text, num, code,
-                uid, date, time, dateTime, pname, continuity, ref, graphic, temporal, children);
+                uid, date, time, dateTime, pname, continuity, ref, graphic, temporal, children,
+                "NUM".equals(type) ? quantityOf(codeOf(first(a.getSequence(Tag.ConceptNameCodeSequence)))) : null);
+    }
+
+    private static String quantityOf(Code concept) {
+        return concept == null ? null : SrMeasurementConcepts.typeOf(concept.value(), concept.scheme());
     }
 
     private static String clip(String s, State st) {

@@ -324,8 +324,8 @@
       (0040,A040) CS NUM
       (0040,A043) SQ[1]
       - item 0
-        (0008,0100) SH AREA
-        (0008,0102) SH 99GRAPHY
+        (0008,0100) SH 42798000
+        (0008,0102) SH SCT
         (0008,0104) LO Area
       (0040,A300) SQ[1]
       - item 0
@@ -341,9 +341,9 @@
       (0040,A040) CS NUM
       (0040,A043) SQ[1]
       - item 0
-        (0008,0100) SH MEAN_VALUE
-        (0008,0102) SH 99GRAPHY
-        (0008,0104) LO Mean Value
+        (0008,0100) SH 373098007
+        (0008,0102) SH SCT
+        (0008,0104) LO Mean
       (0040,A300) SQ[1]
       - item 0
         (0040,08EA) SQ[1]
@@ -358,8 +358,8 @@
       (0040,A040) CS NUM
       (0040,A043) SQ[1]
       - item 0
-        (0008,0100) SH STD_DEV
-        (0008,0102) SH 99GRAPHY
+        (0008,0100) SH 386136009
+        (0008,0102) SH SCT
         (0008,0104) LO Standard Deviation
       (0040,A300) SQ[1]
       - item 0

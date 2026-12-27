@@ -258,7 +258,7 @@ async function main(): Promise<void> {
     }
     if (s.savedSr?.ok) {
       const bytes = Buffer.from(await (await fetch(`${base}/api/instances/${s.savedSr.sopInstanceUid}/file`)).arrayBuffer()).toString("latin1");
-      check(/MEAN_VALUE/.test(bytes) && /\[hnsf'U\]/.test(bytes) && /VOLUME/.test(bytes) && (!s.l3?.ok || /AREA/.test(bytes)),
+      check(/373098007/.test(bytes) && /\[hnsf'U\]/.test(bytes) && /VOLUME/.test(bytes) && (!s.l3?.ok || /42798000/.test(bytes)), // 標準コード: SCT 373098007 Mean・42798000 Area
         "SR に体積・平均 CT 値（[hnsf'U]）・L3 の面積が入る", { len: bytes.length });
       check(!s.l1?.ok || /L1 vertebral body/.test(bytes), "SR に L1 椎体のグループが入る");
       check(!s.l3?.ok || /L3 skeletal muscle area/.test(bytes), "SR に SMA のグループが入る");
