@@ -105,20 +105,47 @@ public class MeasurementReportService {
      */
     public record SopRef(String sopClassUid, Integer numberOfFrames) {}
 
+    /** 改訂の元になった SR（前版）。 */
+    public record Predecessor(String studyInstanceUid, String seriesInstanceUid, String sopClassUid, String sopInstanceUid) {}
+
+    /**
+     * 改訂版を作る。前版は変えず、同じ検査に<b>新しい SOP インスタンス</b>として保存し、
+     * Predecessor Documents Sequence（0040,A360）で前版に繋ぐ。VerificationFlag は常に UNVERIFIED。
+     *
+     * @param predecessorSopInstanceUid   前版の SOP インスタンス UID
+     * @param predecessorSeriesInstanceUid 前版のシリーズ UID。standalone では省略可（保管庫の索引から引く）。web では必須
+     */
+    public Result revise(String predecessorSopInstanceUid, String predecessorSeriesInstanceUid,
+                         MeasurementReportRequest req) throws IOException {
+        validate(req);
+        if (predecessorSopInstanceUid == null || predecessorSopInstanceUid.isBlank()) {
+            throw new IllegalArgumentException("前版の SOP インスタンス UID が必要です");
+        }
+        WebDicomDataService web = webProvider != null ? webProvider.getIfAvailable() : null;
+        Predecessor pred = web != null
+                ? webPredecessor(web, req.studyInstanceUid(), predecessorSeriesInstanceUid, predecessorSopInstanceUid)
+                : localPredecessor(req.studyInstanceUid(), predecessorSopInstanceUid);
+        return save(req, web, pred);
+    }
+
     public Result create(MeasurementReportRequest req) throws IOException {
         validate(req);
+        return save(req, webProvider != null ? webProvider.getIfAvailable() : null, null);
+    }
 
-        WebDicomDataService web = webProvider != null ? webProvider.getIfAvailable() : null;
+    private Result save(MeasurementReportRequest req, WebDicomDataService web, Predecessor pred) throws IOException {
+
         Attributes tmpl = web != null ? webTemplate(web, req.studyInstanceUid()) : localTemplate(req.studyInstanceUid());
 
         Map<String, SopRef> refs = web != null ? webReferences(web, req) : localReferences(req);
-        Attributes sr = build(tmpl, req, LocalDateTime.now(), refs);
+        Attributes sr = build(tmpl, req, LocalDateTime.now(), refs, pred);
         if (web != null) {
             web.storeDatasets(List.of(sr)); // STOW-RS で PACS へ保存（保管庫へは入れない）
         } else {
             ingest(sr);
         }
-        log.info("SR created: study={} series={} sop={} groups={} findings={}",
+        log.info("SR {}: study={} series={} sop={} groups={} findings={}",
+                pred == null ? "created" : "revised from " + pred.sopInstanceUid(),
                 req.studyInstanceUid(),
                 sr.getString(Tag.SeriesInstanceUID),
                 sr.getString(Tag.SOPInstanceUID),
@@ -138,6 +165,12 @@ public class MeasurementReportService {
      *             参照する画像が 1 枚でも欠けていれば断る（Secondary Capture を代わりに書かない）
      */
     Attributes build(Attributes tmpl, MeasurementReportRequest req, LocalDateTime now, Map<String, SopRef> refs) {
+        return build(tmpl, req, now, refs, null);
+    }
+
+    /** {@code predecessor} が null でなければ、前版を Predecessor Documents Sequence で参照する改訂版にする。 */
+    Attributes build(Attributes tmpl, MeasurementReportRequest req, LocalDateTime now, Map<String, SopRef> refs,
+                     Predecessor predecessor) {
         checkReferences(req, refs);
         Attributes a = new Attributes();
 
@@ -170,6 +203,9 @@ public class MeasurementReportService {
         // アプリが勝手に「検証済み」と記録してはいけない。
         a.setString(Tag.CompletionFlag, VR.CS, "COMPLETE");
         a.setString(Tag.VerificationFlag, VR.CS, "UNVERIFIED");
+        if (predecessor != null) {
+            a.newSequence(Tag.PredecessorDocumentsSequence, 1).add(predecessorItem(predecessor));
+        }
 
         MeasurementReportRequest.Producer p = req.producer();
         if (p != null) {
@@ -556,6 +592,48 @@ public class MeasurementReportService {
                         + " > " + n + "（" + g.sopInstanceUid() + "）");
             }
         }
+    }
+
+    /** Hierarchical SOP Instance Reference（検査 → シリーズ → インスタンス）で前版を指す。 */
+    private static Attributes predecessorItem(Predecessor p) {
+        Attributes item = new Attributes(2);
+        item.setString(Tag.StudyInstanceUID, VR.UI, p.studyInstanceUid());
+        Attributes series = new Attributes(2);
+        series.setString(Tag.SeriesInstanceUID, VR.UI, p.seriesInstanceUid());
+        Attributes sop = new Attributes(2);
+        sop.setString(Tag.ReferencedSOPClassUID, VR.UI, p.sopClassUid());
+        sop.setString(Tag.ReferencedSOPInstanceUID, VR.UI, p.sopInstanceUid());
+        series.newSequence(Tag.ReferencedSOPSequence, 1).add(sop);
+        item.newSequence(Tag.ReferencedSeriesSequence, 1).add(series);
+        return item;
+    }
+
+    private static void requireSr(String sopClassUid, String sop) {
+        if (!SrContentReader.isSrClass(sopClassUid)) {
+            throw new IllegalArgumentException("前版が SR ではありません（SOP クラス: " + sopClassUid + "）: " + sop);
+        }
+    }
+
+    /** standalone: 同じ検査の中から前版を引く（別の検査の SR は前版にできない）。 */
+    Predecessor localPredecessor(String studyUid, String sop) {
+        for (DicomInstance inst : storage.findMatches(null, studyUid, null, sop)) {
+            requireSr(inst.getSopClassUid(), sop);
+            return new Predecessor(studyUid, inst.getSeriesInstanceUid(), inst.getSopClassUid(), sop);
+        }
+        throw new IllegalArgumentException("前版の SR がこの検査に見つかりません: " + sop);
+    }
+
+    private static Predecessor webPredecessor(WebDicomDataService web, String studyUid, String seriesUid, String sop) {
+        if (seriesUid == null || seriesUid.isBlank()) {
+            throw new IllegalArgumentException("web では前版のシリーズ UID が必要です");
+        }
+        for (Attributes m : web.seriesMetadata(studyUid, seriesUid)) {
+            if (sop.equals(m.getString(Tag.SOPInstanceUID))) {
+                requireSr(m.getString(Tag.SOPClassUID), sop);
+                return new Predecessor(studyUid, seriesUid, m.getString(Tag.SOPClassUID), sop);
+            }
+        }
+        throw new IllegalArgumentException("前版の SR がこの検査に見つかりません: " + sop);
     }
 
     /** standalone: 保管庫の索引（DicomInstance）から、参照する画像の実クラスとフレーム数を引く。 */
