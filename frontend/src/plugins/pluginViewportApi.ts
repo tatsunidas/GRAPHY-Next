@@ -46,7 +46,8 @@ import {
 import { reapplyModeRendering, removeVolumeSafe } from "../viewer/volumeRender";
 import { geomFromIndexToWorld } from "./pluginMeshApi";
 import { transposeDirection } from "../viewer/labelVolume";
-import { openRange } from "../viewer/voiFunction";
+import { dataRange, rangeFromWindow, voiFunctionOfViewport } from "../viewer/voiFunction";
+import { repairColorFunction } from "../viewer/colorFunctionRepair";
 import { createValueStack, releaseValueStack, autoWindow } from "./pluginVolumeScheme";
 import { installWheelSliceGate } from "../viewer/wheelScroll";
 
@@ -320,9 +321,7 @@ export async function mountValueViewport(
     },
     setWindowLevel(center: number, width: number) {
       if (destroyed) return;
-      base.viewport.setProperties({
-        voiRange: { lower: center - width / 2, upper: center + width / 2 },
-      });
+      base.viewport.setProperties({ voiRange: rangeFromWindow(center, width, voiFunctionOfViewport(base.viewport)) });
       base.viewport.render();
     },
     destroy() {
@@ -411,7 +410,17 @@ async function addLayer(
   });
   const viewport = engine.getViewport(viewportId) as Any;
   const start = Math.min(created.imageIds.length - 1, Math.max(0, o.sliceIndex ?? 0));
+  // 一様なスライスや幅 1 以下の窓では色関数が壊れ、後から範囲を変えても直らないので作り直す。
+  const repair = () => {
+    try {
+      if (repairColorFunction(viewport)) viewport.render();
+    } catch {
+      /* 破棄の途中は無視 */
+    }
+  };
+  el.addEventListener(Enums.Events.VOI_MODIFIED, repair);
   await viewport.setStack(created.imageIds, start);
+  repair();
   await applyDisplay(viewport, volume.data, o);
 
   let token = created.token;
@@ -443,6 +452,7 @@ async function addLayer(
       releaseValueStack(previous);
     },
     dispose() {
+      el.removeEventListener(Enums.Events.VOI_MODIFIED, repair);
       try {
         engine.disableElement(viewportId);
       } catch {
@@ -461,7 +471,7 @@ async function applyDisplay(
   const win = o.window ?? autoWindow(data);
   const colormap = await resolveColormap(o.colormap);
   viewport.setProperties({
-    voiRange: { lower: win.center - win.width / 2, upper: win.center + win.width / 2 },
+    voiRange: rangeFromWindow(win.center, win.width, voiFunctionOfViewport(viewport)),
     ...(colormap ? { colormap: { name: colormap } } : {}),
   });
 }
@@ -756,7 +766,7 @@ export async function mountVolumeView(
   }
 
   const volumeId = nextId(`pluginVolume:${pluginId}`);
-  const voi = openRange({ lower: min, upper: max });
+  const voi = dataRange(min, max);
   const viewportId = nextId(`plugin-3d-${pluginId}`);
   const toolGroupId = nextId(`plugin-3d-tg-${pluginId}`);
 

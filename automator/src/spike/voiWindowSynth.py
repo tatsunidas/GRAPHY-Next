@@ -10,7 +10,11 @@
   ct mr pet adc : 窓も画面も変わらないことを見る対照（普通の CT・MR・PET・整数の ADC）。
   adclin : 関数の指定がない幅 1 未満の窓（slope 0.000001 の ADC）。
   mpr    : CT・16 枚・画素 = 列・WC 100 / WW 200（関数の指定なし）。
+  uni    : CT・8 枚・全画素 100・WC 40 / WW 400（Slicer の一様な値）。
+  suv    : PT・1 枚目は全画素 0、2 枚目は画素 = 列×100。窓の指定なし。
+  dsa    : XA・8 フレーム。背景は一様で、後半の 4 フレームだけ中央に暗い帯（差分の窓の幅が 1 未満）。
 """
+import json
 import os
 import sys
 
@@ -20,6 +24,7 @@ from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 
 out = sys.argv[1]
 study = generate_uid()
+uids = {}
 frame_uid = generate_uid()
 N = 256
 col = np.arange(N, dtype=np.int64)[None, :].repeat(N, axis=0)
@@ -35,6 +40,7 @@ def write(name, number, modality, slices, slope=None, intercept=None, function=N
     directory = os.path.join(out, name)
     os.makedirs(directory, exist_ok=True)
     series = generate_uid()
+    uids[name] = series
     for z, (stored, wc, ww) in enumerate(slices):
         sop = generate_uid()
         meta = FileMetaDataset()
@@ -97,4 +103,55 @@ write("pet", 8, "PT", [(marked(col * 100, 25500), None, None)], slope="0.5", int
 write("adclin", 9, "MR", [(marked(col * 16, 4080), "0.002", "0.003")], slope="0.000001", intercept=0)
 write("adc", 11, "MR", [(marked(col * 12, 3060), "1500", "2800")], slope=1, intercept=0)
 write("mpr", 10, "CT", [(marked(col, 255), "100", "200") for _ in range(16)], slope=1, intercept=0, sop_class=CT)
+write("uni", 12, "CT", [(np.full((N, N), 100), "40", "400") for _ in range(8)], slope=1, intercept=0, sop_class=CT)
+write("suv", 13, "PT", [(np.zeros((N, N), dtype=np.int64), None, None), (marked(col * 100, 25500), None, None)], slope="0.5", intercept=0, sop_class=PT)
+
+
+def write_xa(name, number, frames):
+    directory = os.path.join(out, name)
+    os.makedirs(directory, exist_ok=True)
+    sop_class = "1.2.840.10008.5.1.4.1.1.12.1"
+    sop = generate_uid()
+    meta = FileMetaDataset()
+    meta.MediaStorageSOPClassUID = sop_class
+    meta.MediaStorageSOPInstanceUID = sop
+    meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    path = os.path.join(directory, "000.dcm")
+    ds = FileDataset(path, {}, file_meta=meta, preamble=b"\0" * 128)
+    ds.SOPClassUID = sop_class
+    ds.SOPInstanceUID = sop
+    ds.PatientName = "SYNTH^VOI"
+    ds.PatientID = "SYNTHVOI"
+    ds.StudyInstanceUID = study
+    uids[name] = ds.SeriesInstanceUID = generate_uid()
+    ds.StudyDate = "20261227"
+    ds.StudyDescription = "voi window synth"
+    ds.SeriesDescription = f"VOI-{name.upper()}-END"
+    ds.Modality = "XA"
+    ds.SeriesNumber = number
+    ds.InstanceNumber = 1
+    ds.Rows = N
+    ds.Columns = N
+    ds.NumberOfFrames = len(frames)
+    ds.FrameTime = "100"
+    ds.FrameIncrementPointer = 0x00181063
+    ds.PixelIntensityRelationship = "LIN"
+    ds.SamplesPerPixel = 1
+    ds.PhotometricInterpretation = "MONOCHROME2"
+    ds.BitsAllocated = 16
+    ds.BitsStored = 16
+    ds.HighBit = 15
+    ds.PixelRepresentation = 0
+    ds.WindowCenter = "600"
+    ds.WindowWidth = "1200"
+    ds.PixelData = np.stack(frames).astype(np.uint16).tobytes()
+    ds.save_as(path, enforce_file_format=True)
+
+
+background = np.full((N, N), 1000)
+vessel = background.copy()
+vessel[112:144, :] = 600
+write_xa("dsa", 14, [background] * 4 + [vessel] * 4)
+with open(os.path.join(os.path.dirname(os.path.abspath(out)), "uids.json"), "w") as f:
+    json.dump(uids, f)
 print("ok")

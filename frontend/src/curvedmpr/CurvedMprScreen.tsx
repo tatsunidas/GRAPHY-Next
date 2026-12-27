@@ -39,6 +39,7 @@ import { countOutOfBounds, toVoxelIndex, type OutOfBoundsSummary } from "./curve
 import { buildDicomResliceVolume } from "./curvedMprVolume";
 import { SliceDuplicatesError, type VolumeDepthNote } from "../viewer/depthVolume";
 import { VolumeDepthChip } from "../viewer/VolumeDepthChip";
+import { minWindowWidth } from "../viewer/voiFunction";
 
 const FRAME_MODES: FrameMode[] = ["FIXED_Z", "ROTATION_MINIMIZING"];
 const PROJECTION_MODES: ProjectionMode[] = ["CENTERLINE_ONLY", "AVERAGE", "MIP", "MINIP"];
@@ -640,7 +641,8 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
       if (wld) {
         const dx = e.clientX - wld.x;
         const dy = e.clientY - wld.y;
-        setWl({ width: Math.max(1, wld.width + dx), center: wld.center - dy });
+        const center = wld.center - dy;
+        setWl({ width: Math.max(minWindowWidth(center), wld.width + dx), center });
         return;
       }
       // ホバー HU（実座標＋値）。

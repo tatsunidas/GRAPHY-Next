@@ -4,11 +4,14 @@
  *   - 窓のドラッグで、往復して元の位置に戻したら窓が変わらない（SIGMOID・LINEAR_EXACT・関数の指定なし）。
  *   - 先頭の画像の窓が幅 1 以下でも、後の画像で階調が出る。反転と LUT も保たれる。
  *   - MPR の初期の窓が 2D と同じ範囲になる。
+ *   - リンクしたタイル、プラグインのビュー、Slicer の一様な値、SUV の一様なスライス。
+ *     DSA の差分も対照（幅 1 未満の窓だが、今の見え方を変えない）。
  *   - 対照（普通の CT・MR・PET・ADC）の 2D の窓と画面の明るさ。BASE に別の版の report.json を渡すと一致を確かめる。
  *
  * 実行:  cd automator && npx tsx src/spike/voiWindowCheck.ts
  *   LABEL=old|new       出力先 .results/voi-window/<LABEL>/
  *   BASE=<report.json>  対照の値を突き合わせる相手
+ *   ONLY=<名前,…>       その区画だけ動かす（neg・sig・…・dsa・slicer・mpr）
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -95,6 +98,8 @@ async function main(): Promise<void> {
   const gen = spawnSync(process.env.GRAPHY_TEST_PYTHON ?? "python3", ["-I", path.join(AUTOMATOR_ROOT, "src", "spike", "voiWindowSynth.py"), DATA_DIR], { encoding: "utf8" });
   if (gen.status !== 0) throw new Error(`合成データを作れませんでした: ${gen.stderr}`);
 
+  const seriesUids = JSON.parse(fs.readFileSync(path.join(OUT_DIR, "uids.json"), "utf8")) as Record<string, string>;
+
   const driver = new DesktopDriver();
   try {
     await driver.start();
@@ -102,7 +107,7 @@ async function main(): Promise<void> {
     page.on("dialog", (d) => void d.accept());
     await resetDb(driver.ports.http);
     const imp = await importPaths(driver.ports.http, [DATA_DIR]);
-    check(imp.imported === 28 && imp.failed === 0, "合成データ 28 枚を取り込めた", imp);
+    check(imp.imported === 39 && imp.failed === 0, "合成データ 39 枚を取り込めた", imp);
     await page.evaluate("localStorage.setItem('graphy.locale', 'ja')");
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });
@@ -123,7 +128,10 @@ async function main(): Promise<void> {
       return v;
     };
     const shot = (v: Page, name: string) => v.screenshot({ path: path.join(OUT_DIR, `${name}.png`) });
+    const only = process.env.ONLY?.split(",");
+    const wanted = (name: string) => !only || only.includes(name);
     const run = async (name: string, body: (v: Page) => Promise<void>) => {
+      if (!wanted(name)) return;
       console.log(`\n[${name}]`);
       let v: Page | null = null;
       try {
@@ -216,35 +224,155 @@ async function main(): Promise<void> {
       check(lut.sample.colored > 1000 && lut.sample.levels >= 10, "LUT を当てて 2 枚目: 色と階調が残る", [lut.sample.colored, lut.sample.levels]);
     });
 
-    for (const name of ["ct", "mr", "pet", "adc", "adclin"]) {
+    for (const name of ["ct", "mr", "pet", "adc"]) {
       await run(name, async (v) => {
         const s = await state(v);
-        // adclin の画面は旧版で白黒が逆（直す対象）なので、突き合わせるのは窓の値だけ。
-        controls[name] = name === "adclin" ? { wl: s.wl, range: s.range } : { wl: s.wl, range: s.range, points: s.sample.points, levels: s.sample.levels };
+        controls[name] = { wl: s.wl, range: s.range, points: s.sample.points, levels: s.sample.levels };
         log(`control-${name}`, { ...s });
         await shot(v, `control-${name}`);
         check(s.sample.levels > 10 && s.sample.right > s.sample.left, `${name}: 階調があり、右ほど明るい`, [s.sample.levels, s.sample.left, s.sample.right]);
       });
     }
     report.controls = controls;
+
+    // 関数の指定がない幅 1 未満の窓（旧版は白黒が逆）
+    await run("adclin", async (v) => {
+      const s = await state(v);
+      log("adclin", s);
+      await shot(v, "adclin");
+      check(s.sample.levels > 10 && s.sample.right > s.sample.left, "adclin: 幅 1 未満の窓でも右ほど明るい（白黒が正しい）", [s.sample.levels, s.sample.left, s.sample.right]);
+    });
+
+    // リンク中のドラッグ: 普通の MR を動かして戻したら、幅の狭い相手の窓も元どおり
+    await run("mr", async (v) => {
+      await v.locator('span:has-text("VOI-ADCLIN-END")').first().locator("xpath=following-sibling::button[1]").click();
+      await v.waitForTimeout(4_000);
+      const toggles = v.getByTestId("tile-sync-toggle");
+      await toggles.nth(0).click();
+      await v.waitForTimeout(400);
+      await toggles.nth(1).click();
+      await v.waitForTimeout(800);
+      const ranges = async () => ((await v.evaluate(`window.__graphyDebug.getImagePixelRange().map((r) => r.voiRange)`)) as Range[]);
+      const before = await ranges();
+      await drag(v, [[60, 0], [0, 0]]);
+      const after = await ranges();
+      log("link", { before, after });
+      await shot(v, "link");
+      check(before.length === 2 && close(before[1], after[1], 1e-6), "リンク: 往復のドラッグで相手の窓が変わらない", [before, after]);
+      await drag(v, [[0, 2]]);
+      const moved = await ranges();
+      log("link-moved", moved);
+      check(!close(after[0], moved[0], 1e-3), "リンク: ドラッグした側の窓は変わる", [after[0], moved[0]]);
+    });
+
+    // プラグインのビュー（本体の口をそのまま呼ぶ。開発サーバーの同じモジュール）
+    await run("ct", async (v) => {
+      await v.evaluate(`(async () => {
+        const api = await import("/src/plugins/pluginViewportApi.ts");
+        const id = window.__graphyDebug.getImagePixelRange()[0].imageId;
+        const el = document.createElement("div");
+        el.id = "voi-probe";
+        el.style.cssText = "position:fixed;left:0;top:0;width:600px;height:600px;z-index:99999;background:#000";
+        document.body.appendChild(el);
+        const N = 256, data = new Float32Array(N * N * 2);
+        for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { data[y * N + x] = x < 128 ? 0 : 1; data[N * N + y * N + x] = x; }
+        window.__voiProbe = await api.mountValueViewport(el, "voi-probe", { data, dims: [N, N, 2], unit: "" }, [id, id], { window: { center: 0.5, width: 1 } });
+      })()`);
+      await v.waitForTimeout(2_000);
+      const probe = SAMPLE.replace('querySelectorAll("canvas")', 'querySelectorAll("#voi-probe canvas")');
+      const first = (await v.evaluate(probe)) as Sample;
+      await shot(v, "plugin-1");
+      await v.evaluate(`window.__voiProbe.setWindowLevel(128, 256); window.__voiProbe.setSlice(1);`);
+      await v.waitForTimeout(1_500);
+      const second = (await v.evaluate(probe)) as Sample;
+      await shot(v, "plugin-2");
+      log("plugin", { first, second });
+      check(first.points[0] < 15 && first.points[5] > 240, "プラグインのビュー: 幅 1 の窓は左が黒・右が白", first.points);
+      check(second.levels >= 30 && second.right > second.left, "プラグインのビュー: 窓を広げた 2 枚目に階調が出る", [second.levels, second.left, second.right]);
+    });
+
+    // SUV 校正済みで開いた一様なスライス → 次のスライス
+    await run("ct", async (v) => {
+      await v.evaluate(`(async () => {
+        const store = await import("/src/viewer/suvStore.ts");
+        store.setSuv(${JSON.stringify(seriesUids.suv)}, { type: "bw", scale: 0.001 });
+      })()`);
+      await v.locator('span:has-text("VOI-SUV-END")').first().locator("xpath=following-sibling::button[1]").click();
+      await v.waitForTimeout(4_000);
+      const tile = v.getByTestId("series-viewer-root").nth(1).locator("canvas").first();
+      const box = (await tile.boundingBox())!;
+      await v.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await v.mouse.wheel(0, 100);
+      await v.waitForTimeout(2_000);
+      const png = await tile.screenshot();
+      const s = (await v.evaluate(`(async () => {
+        const img = new Image(); img.src = "data:image/png;base64,${png.toString("base64")}"; await img.decode();
+        const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+        const x = c.getContext("2d"); x.drawImage(img, 0, 0);
+        const side = Math.min(c.width, c.height);
+        return [0.25, 0.45, 0.55, 0.75].map((f) => x.getImageData(Math.floor(c.width / 2 - side / 2 + side * f), Math.floor(c.height / 2), 1, 1).data[0]);
+      })()`)) as number[];
+      log("suv", s);
+      await shot(v, "suv");
+      // SUV の既定の窓は値域の下側が白。2 枚目は左右で明るさが違う
+      check(new Set(s).size >= 3, "SUV: 一様なスライスの次のスライスに階調が出る", s);
+    });
+
+    // DSA: 差分の窓は幅 1 未満。反転した色関数による今の見え方を変えない（旧版との一致で見る）
+    await run("dsa", async (v) => {
+      await v.getByTestId("dsa-check").click();
+      await v.getByTestId("dsa-mask").waitFor({ state: "visible", timeout: 60_000 });
+      await v.getByTestId("cine-seek").fill("7");
+      await v.waitForTimeout(2_000);
+      const s = await state(v);
+      const sample = SAMPLE.replace("return { levels:", "const column = []; for (let y = c.height / 2 - side * 0.3; y < c.height / 2 + side * 0.3; y += side * 0.05) column.push(at(c.width / 2, y)); return { column, levels:");
+      const { column } = (await v.evaluate(sample)) as { column: number[] };
+      controls["dsa"] = { wl: s.wl, range: s.range, column };
+      log("dsa", controls["dsa"]);
+      await shot(v, "dsa");
+      check(Math.max(...column) - Math.min(...column) > 60, "DSA: 帯と背景が見分けられる", column);
+    });
+
+
+
     if (process.env.BASE) {
       const base = (JSON.parse(fs.readFileSync(process.env.BASE, "utf8")) as { controls: Record<string, unknown> }).controls;
-      for (const name of Object.keys(base)) {
+      for (const name of Object.keys(base).filter((n) => !process.env.ONLY || controls[n] !== undefined)) {
         check(JSON.stringify(base[name]) === JSON.stringify(controls[name]), `対照 ${name}: 窓と画面の明るさが比較相手と同じ`, [base[name], controls[name]]);
       }
     }
 
-    console.log("\n[mpr]");
-    await row("mpr").click();
-    await page.waitForTimeout(1500);
-    const mpr = await driver.waitForNewPage(() => page.locator('button[title="MPR Viewer"]').click(), (url) => url.includes("mpr"));
-    await mpr.getByTestId("mpr-3d-toggle").waitFor({ state: "visible", timeout: 120_000 });
-    await mpr.waitForTimeout(4_000);
-    const slabs = (await mpr.evaluate(`window.__graphyDebug.getMprSlabStateForTest()`)) as { voiLower: number; voiUpper: number }[];
-    log("mpr", slabs);
-    await shot(mpr, "mpr");
-    check(slabs.length === 3 && slabs.every((s) => s.voiLower === 0 && s.voiUpper === 200), "MPR: WC 100 / WW 200 が 0〜200（2D と同じ範囲）", slabs);
-    await mpr.close().catch(() => undefined);
+    if (wanted("slicer")) {
+      console.log("\n[slicer]");
+      await row("uni").click();
+      await page.waitForTimeout(1500);
+      const slicer = await driver.waitForNewPage(() => page.locator('button[title="Slicer"]').click(), (url) => url.includes("slicer"));
+      await slicer.waitForTimeout(8_000);
+      // 元のボリュームの内側だけを通る 3 枚にする（外側は値が違い、一様でなくなる）
+      await slicer.locator('label:has-text("枚数") input').fill("3");
+      await slicer.getByRole("button", { name: "再構成", exact: true }).click();
+      await slicer.waitForTimeout(8_000);
+      // 右下（再構成の面）だけを見る
+      const uni = (await slicer.evaluate(SAMPLE.replace("canvases.sort((a, b) => b.width * b.height - a.width * a.height);", "canvases.sort((a, b) => { const p = a.getBoundingClientRect(), q = b.getBoundingClientRect(); return q.top + q.left - (p.top + p.left); });"))) as Sample;
+      log("slicer", uni);
+      await shot(slicer, "slicer");
+      check(uni.mean > 60 && uni.mean < 200, "Slicer: 値が一様な再構成は中間の灰色", uni.mean);
+      await slicer.close().catch(() => undefined);
+    }
+
+    if (wanted("mpr")) {
+      console.log("\n[mpr]");
+      await row("mpr").click();
+      await page.waitForTimeout(1500);
+      const mpr = await driver.waitForNewPage(() => page.locator('button[title="MPR Viewer"]').click(), (url) => url.includes("mpr"));
+      await mpr.getByTestId("mpr-3d-toggle").waitFor({ state: "visible", timeout: 120_000 });
+      await mpr.waitForTimeout(4_000);
+      const slabs = (await mpr.evaluate(`window.__graphyDebug.getMprSlabStateForTest()`)) as { voiLower: number; voiUpper: number }[];
+      log("mpr", slabs);
+      await shot(mpr, "mpr");
+      check(slabs.length === 3 && slabs.every((s) => s.voiLower === 0 && s.voiUpper === 200), "MPR: WC 100 / WW 200 が 0〜200（2D と同じ範囲）", slabs);
+      await mpr.close().catch(() => undefined);
+    }
   } finally {
     fs.writeFileSync(path.join(OUT_DIR, "report.json"), JSON.stringify(report, null, 1));
     await driver.stop().catch(() => undefined);

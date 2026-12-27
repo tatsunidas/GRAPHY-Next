@@ -18,6 +18,7 @@
  * vtk.js の型宣言が無いモジュールは `viewer/vtkModules.d.ts` で ambient 宣言している（any 扱い）。
  */
 import { rescaleValueSpaceState } from "./viewValueScale";
+import { minWindowWidth } from "./voiFunction";
 import type { UserLut } from "./lutProfile";
 import { ctfPoints3D, ctfPointsTone, otfPoints3D, presetToUserLut } from "./lutProfile";
 import { cache } from "@cornerstonejs/core";
@@ -694,7 +695,7 @@ export function createVtkVolumeView(
   // W/L の内部適用（public setWindowLevel と右ドラッグ manipulator の両方から使う）。
   const applyWL = (c: number, w: number) => {
     center = c;
-    width = Math.max(1e-3, w);
+    width = Math.max(minWindowWidth(c), w);
     rebuildColor();
     rebuildOpacity();
     ortho.setWindowLevel(center, width);
@@ -884,7 +885,7 @@ export function createVtkVolumeView(
   const wlManip = vtkMouseRangeManipulator.newInstance({ button: 3 }); // 右ドラッグ=W/L
   const rspan = range[1] - range[0] || 1;
   wlManip.setHorizontalListener(range[0], range[1], rspan / 500, () => center, (v: number) => applyWL(v, width)); // 左右=Level
-  wlManip.setVerticalListener(1, rspan * 2, rspan / 500, () => width, (v: number) => applyWL(center, v)); // 上下=Window
+  wlManip.setVerticalListener(minWindowWidth(center), rspan * 2, rspan / 500, () => width, (v: number) => applyWL(center, v)); // 上下=Window
 
   // 左ドラッグ回転: Camera（カメラが被写体を周回・focal を中心に固定）/ Actor（カメラ固定・被写体が回る）。既定=Actor。
   const volCenter = (imageData.getCenter?.() ?? [0, 0, 0]) as number[];
@@ -1506,7 +1507,7 @@ export function createVtkVolumeView(
       );
       range = scalarRangeOf(imageData);
       center = next.center;
-      width = Math.max(1e-3, next.width);
+      width = Math.max(minWindowWidth(next.center), next.width);
       customOpacity = next.opacity;
       cinematic = { ...cinematic, gradientOpacityMin: next.gradientOpacityMin, gradientOpacityMax: next.gradientOpacityMax };
       let droppedLut = false;
@@ -1517,7 +1518,7 @@ export function createVtkVolumeView(
       }
       const rspan2 = range[1] - range[0] || 1;
       wlManip.setHorizontalListener(range[0], range[1], rspan2 / 500, () => center, (v: number) => applyWL(v, width));
-      wlManip.setVerticalListener(1, rspan2 * 2, rspan2 / 500, () => width, (v: number) => applyWL(center, v));
+      wlManip.setVerticalListener(minWindowWidth(center), rspan2 * 2, rspan2 / 500, () => width, (v: number) => applyWL(center, v));
       if (userLut) rebuildUser();
       else {
         rebuildColor();
@@ -1556,7 +1557,7 @@ export function createVtkVolumeView(
       range = scalarRangeOf(imageData);
       const rspan2 = range[1] - range[0] || 1;
       wlManip.setHorizontalListener(range[0], range[1], rspan2 / 500, () => center, (v: number) => applyWL(v, width));
-      wlManip.setVerticalListener(1, rspan2 * 2, rspan2 / 500, () => width, (v: number) => applyWL(center, v));
+      wlManip.setVerticalListener(minWindowWidth(center), rspan2 * 2, rspan2 / 500, () => width, (v: number) => applyWL(center, v));
       if (userLut) rebuildUser();
       else {
         rebuildColor();

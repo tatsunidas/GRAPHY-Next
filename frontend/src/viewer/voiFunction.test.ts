@@ -6,6 +6,7 @@ import { utilities } from "@cornerstonejs/core";
 import { describe, expect, it } from "vitest";
 
 import {
+  dataRange,
   dragRange,
   minWindowWidth,
   openRange,
@@ -103,5 +104,13 @@ describe("dragRange", () => {
     expect(dragRange({ lower: -160, upper: 240 }, "LINEAR", 20, 5)).toEqual({ lower: -165, upper: 255 });
     const r = dragRange({ lower: 0, upper: 1 }, "LINEAR_EXACT", -100, 0);
     expect(r.upper).toBeGreaterThan(r.lower);
+  });
+});
+
+describe("dataRange", () => {
+  it("値に幅があれば最小・最大のまま。一様なら、その値が中央（中間の灰色）になる", () => {
+    expect(dataRange(-5, 20)).toEqual({ lower: -5, upper: 20 });
+    expect(dataRange(100, 100)).toEqual({ lower: 99.5, upper: 100.5 });
+    expect(dataRange(0, 0)).toEqual({ lower: -0.5, upper: 0.5 });
   });
 });

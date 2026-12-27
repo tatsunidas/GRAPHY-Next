@@ -1357,6 +1357,10 @@ export function Viewer2D({
     const onRepairVoi = () => {
       const vp = viewportRef.current;
       if (!vp || disposed) return;
+      // DSA の差分は、幅 1 未満の窓で cornerstone が作る反転した色関数で「血管が暗い」表示になっている
+      // （書き出しもこの画面に合わせている）。作り直すと白黒が入れ替わるので触らない。
+      const shown = (vp as Types.IStackViewport).getCurrentImageId?.();
+      if (shown && dsaNativeImageId(shown)) return;
       try {
         if (repairColorFunction(vp as unknown as RepairableViewport)) vp.render();
       } catch { /* 破棄の途中は無視 */ }

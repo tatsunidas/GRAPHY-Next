@@ -76,6 +76,13 @@ export function openRange(range: VoiRange): VoiRange {
   return rangeFromWindow(center, width, "LINEAR");
 }
 
+/**
+ * 画素値の最小・最大をそのまま窓にする（Slicer・プラグインの再構成）。値が一様なら、その値を中央にした幅 1 の窓。
+ */
+export function dataRange(min: number, max: number): VoiRange {
+  return max > min ? { lower: min, upper: max } : rangeFromWindow(min, 1, "LINEAR_EXACT");
+}
+
 /** ドラッグによる窓の変化（幅・中心の増分）を当てた範囲。 */
 export function dragRange(range: VoiRange, fn: VoiFunction, dWidth: number, dCenter: number): VoiRange {
   const w = windowFromRange(range, fn);

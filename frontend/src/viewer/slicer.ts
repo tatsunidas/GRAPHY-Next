@@ -35,7 +35,7 @@ import { buildMprVolume, type BuildVolumeResult } from "./mpr";
 import { getOrCreateVoiSync } from "./sync";
 import { installWheelSliceGate } from "./wheelScroll";
 import type { ReslicePlane, ResliceVolume, Vec3 } from "./reslice";
-import { openRange } from "./voiFunction";
+import { dataRange } from "./voiFunction";
 
 export { buildMprVolume };
 export type { BuildVolumeResult };
@@ -422,7 +422,7 @@ export async function displayReconStack(
     max = 1;
   }
   // 値が一様でも潰れない窓。LINEAR_EXACT なら cornerstone の既定の範囲がそのまま [lower, upper] になる。
-  const voi = openRange({ lower: min, upper: max });
+  const voi = dataRange(min, max);
   const metadata: AnyObj = {
     BitsAllocated: 16,
     BitsStored: 16,
