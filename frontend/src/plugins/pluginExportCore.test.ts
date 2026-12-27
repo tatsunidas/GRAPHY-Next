@@ -9,7 +9,7 @@
  * 量子化の往復・NaN の扱い・法線と平行でない格子。
  */
 import { describe, expect, it } from "vitest";
-import { gridFrameOffsets, labelPlanes, quantizeDoseGrid, sliceMask } from "./pluginExportCore";
+import { gridFrameOffsets, labelPlanes, quantizeDoseGrid, resolveSegTracking, sliceMask } from "./pluginExportCore";
 
 describe("sliceMask", () => {
   it("前景のある z だけを平面として返す", () => {
@@ -131,5 +131,24 @@ describe("labelPlanes（H64: ラベルの volume → スライスごとの平面
     expect(() => labelPlanes([1, 1, 1], new Uint8Array(1), [{ value: 1 }, { value: 1 }])).toThrow(/重複/);
     expect(() => labelPlanes([1, 1, 1], new Uint8Array(1), [{ value: 300 }])).toThrow(/不正/);
     expect(() => labelPlanes([1, 1, 1], new Uint8Array(1), [])).toThrow(/空/);
+  });
+});
+
+describe("resolveSegTracking（SEG の追跡 ID）", () => {
+  it("前景のあるセグメントが 1 つなら ID を付ける（前後の空白は除く）", () => {
+    expect(resolveSegTracking(" LES-1 ", 1)).toEqual({ ok: true, trackingId: "LES-1" });
+  });
+  it("ID が無い・空なら付けない（従来どおり。セグメントが何個でも）", () => {
+    expect(resolveSegTracking(undefined, 3)).toEqual({ ok: true, trackingId: null });
+    expect(resolveSegTracking("  ", 2)).toEqual({ ok: true, trackingId: null });
+  });
+  it("負例: 複数のセグメントに同じ ID は付けず、断る", () => {
+    const r = resolveSegTracking("LES-1", 2);
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.error).toMatch(/1 つのときだけ/);
+  });
+  it("負例: 64 文字を超える ID は断る", () => {
+    expect(resolveSegTracking("x".repeat(65), 1).ok).toBe(false);
+    expect(resolveSegTracking("x".repeat(64), 1).ok).toBe(true);
   });
 });

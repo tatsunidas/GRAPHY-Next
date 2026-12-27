@@ -1128,6 +1128,8 @@ export interface SegExportSegment {
   color: [number, number, number] | null;
   description?: string | null;
   frames: SegExportFrame[];
+  /** 病変の追跡 ID（計測 SR の `trackingId` と同じ値）。省略可能。追跡 UID は本体が採番する。 */
+  trackingId?: string | null;
 }
 export interface SegExportRequest {
   studyInstanceUid: string;
@@ -1151,7 +1153,7 @@ export interface SegExportRequest {
    */
   labelPlanes?: {
     bytesPerVoxel: 1 | 2;
-    labels: { value: number; label: string; color?: [number, number, number] | null; description?: string | null }[];
+    labels: { value: number; label: string; color?: [number, number, number] | null; description?: string | null; trackingId?: string | null }[];
     planes: { sopInstanceUid: string; imagePositionPatient: [number, number, number]; data: string }[];
   } | null;
 }
