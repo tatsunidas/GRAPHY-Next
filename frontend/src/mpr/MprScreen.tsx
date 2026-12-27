@@ -86,7 +86,8 @@ import { derivePatientKey } from "../viewer/patientKey";
 import { forgetSolidSync, hydrateSolidsForSeries, startSolidAutosave } from "../viewer/roiSolidSync";
 import { dimMatches } from "../viewer/maskBridgeCore";
 import { startUnloadFlush } from "../viewer/unloadFlush";
-import { presetLabel } from "../viewer2d/wlPresets";
+import { isSetPreset, presetLabel, presetWindow, wlPresetsForModality } from "../viewer2d/wlPresets";
+import { suvForImageId } from "../viewer/suvStore";
 import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { useI18n } from "../i18n/i18n";
 import { fetchSettings } from "../settings/settingsApi";
@@ -139,6 +140,7 @@ const PANES: { id: PaneId; labelKey: string }[] = [
 export function MprScreen({ status }: { status: AppStatus | null }) {
   const { t } = useI18n();
   const presets = useWlPresets();
+  const firstImageIdRef = useRef<string | null>(null);
   // 狭幅・タッチ端末では 3 面横並びが成立しないので 1 面＋面切替タブにする。
   // 判定は端末クラス（`mobile/useDeviceClass`）。手動でデスクトップ UI を選んでいれば 3 面のまま。
   const { uiMode } = useDeviceClass();
@@ -181,6 +183,8 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   const [vrShadeDefault, setVrShadeDefault] = useState<boolean | null>(null);
   const prevVrRef = useRef(false);
   const vrAllowed = mprVrAllowed(modality);
+  // 表示中のモダリティと「すべて」のうち、値があるもの。
+  const shownPresets = wlPresetsForModality(presets, modality || undefined).filter(isSetPreset);
   const vrOn = slabProj === "VR";
 
   // 3D ROI（メモリのみ）。ツール ON の間は主ボタンのドラッグを作図が受ける（十字線は止める）。
@@ -342,6 +346,8 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         setMessage(t("common.volumeMemCanceled"));
         return;
       }
+
+      firstImageIdRef.current = imageIds[0] ?? null;
 
       // web: 全スライスを 1 リクエストで BFF キャッシュに載せてから volume 構築（個別 WADO-RS 往復を回避）。
       if (mode === "web") {
@@ -611,8 +617,11 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       // resetProperties はスラブ厚も既定へ戻すので、選択中のスラブを掛け直す。
       applyMprSlab(engine, viewportIds, { projection: slabProj, thicknessMm: slabMm, vrPreset, shade: vrShade ?? undefined });
     } else {
-      const p = presets.find((x) => x.key === value);
-      if (p) applyMprWl(engine, viewportIds, p.center, p.width);
+      const p = shownPresets.find((x) => x.key === value);
+      if (p) {
+        const w = presetWindow(p, firstImageIdRef.current ? suvForImageId(firstImageIdRef.current)?.scale : undefined);
+        applyMprWl(engine, viewportIds, w.center, w.width);
+      }
     }
   };
 
@@ -696,7 +705,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
             <span style={wlLabel}>{t("viewer2d.wl.preset")}</span>
             <select style={wlSelect} data-testid="mpr-wl-preset" defaultValue="default" disabled={vrOn} onChange={(e) => onPreset(e.target.value)}>
               <option value="default">{t("viewer2d.wl.default")}</option>
-              {presets.map((p) => (
+              {shownPresets.map((p) => (
                 <option key={p.key} value={p.key}>
                   {presetLabel(p, t)}
                 </option>

@@ -3,27 +3,42 @@
  * Author: Tatsuaki Kobayashi
  */
 // W/L プリセット編集ダイアログ（GRAPHY WwWlPresets 相当）。
-// 一覧＋[新規][編集][削除][既定に戻す][閉じる]。各操作で backend 設定へ即永続化し、
-// 変更通知で全ウィンドウのメニュー/ツールバーへ反映する。
+// 一覧（モダリティで絞れる）＋[新規][編集][削除][既定に戻す][閉じる]。各操作で backend 設定へ即永続化し、
+// 変更通知で全ウィンドウのメニュー/ツールバー/キーへ反映する。
 import { useEffect, useState } from "react";
 import { useI18n } from "../i18n/i18n";
-import { DEFAULT_PRESETS, presetLabel, type WlPreset } from "./wlPresets";
+import { COLLAPSED_MIN_WIDTH } from "../viewer/voiFunction";
+import {
+  DEFAULT_PRESETS,
+  WL_FKEYS,
+  fkeyHolder,
+  isSetPreset,
+  parseFKey,
+  presetLabel,
+  releaseFKey,
+  wlPresetsForModality,
+  type WlFKey,
+  type WlPreset,
+} from "./wlPresets";
 import { loadWlPresets, resetWlPresets, saveWlPresets } from "./wlPresetStore";
 
 import { backdropClose } from "../ui/backdropClose";
-interface EditRow {
-  key: string;
-  name: string;
-  center: number;
-  width: number;
-}
+
+/** モダリティの選択肢（保存済みの値がここに無ければ足して出す）。 */
+const MODALITIES = ["CT", "MR", "PT", "NM", "CR", "DX", "MG", "XA", "RF", "US"];
+/** 一覧の絞り込みで「全部を表示」。 */
+const SHOW_ALL = "*";
 
 interface FormState {
   mode: "new" | "edit";
-  index: number; // edit 対象（new は -1）
+  key: string; // edit 対象（new は ""）
   name: string;
+  /** 編集前の表示名（変えていなければ、組み込みの i18n ラベルを残す）。 */
+  initialName: string;
   wl: string;
   ww: string;
+  modality: string;
+  fkey: WlFKey | "";
 }
 
 let keySeq = 0;
@@ -32,52 +47,81 @@ function newKey(): string {
   return `custom-${Date.now()}-${keySeq}`;
 }
 
-/** WlPreset[] → 編集行（組み込み既定は表示名を実名化して編集可能に）。 */
-function toRows(presets: WlPreset[], t: (k: string) => string): EditRow[] {
-  return presets.map((p) => ({ key: p.key, name: presetLabel(p, t), center: p.center, width: p.width }));
-}
-
 export function WlPresetDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useI18n();
-  const [rows, setRows] = useState<EditRow[]>([]);
-  const [selected, setSelected] = useState<number>(-1);
+  const [rows, setRows] = useState<WlPreset[]>([]);
+  const [selected, setSelected] = useState<string>("");
+  const [filter, setFilter] = useState<string>(SHOW_ALL);
   const [form, setForm] = useState<FormState | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setForm(null);
-    setSelected(-1);
+    setSelected("");
+    setFilter(SHOW_ALL);
     loadWlPresets()
-      .then((p) => setRows(toRows(p, t)))
-      .catch(() => setRows(toRows(DEFAULT_PRESETS, t)));
-  }, [open, t]);
+      .then(setRows)
+      .catch(() => setRows(DEFAULT_PRESETS));
+  }, [open]);
 
   if (!open) return null;
 
-  const persist = (next: EditRow[]) => {
+  const persist = (next: WlPreset[]) => {
     setRows(next);
-    void saveWlPresets(next.map((r) => ({ key: r.key, name: r.name, center: r.center, width: r.width })));
+    void saveWlPresets(next);
   };
 
-  const onNew = () => setForm({ mode: "new", index: -1, name: "", wl: "", ww: "" });
-  const onEdit = () => {
-    if (selected < 0) return;
-    const r = rows[selected];
-    setForm({ mode: "edit", index: selected, name: r.name, wl: String(r.center), ww: String(r.width) });
+  const shown = filter === SHOW_ALL ? rows : wlPresetsForModality(rows, filter);
+  const modalities = [...MODALITIES, ...rows.map((r) => r.modality).filter((m) => m && !MODALITIES.includes(m))].filter(
+    (m, i, a) => a.indexOf(m) === i,
+  );
+  const modalityName = (m: string) => m || t("wlPreset.modality.all");
+  const current = rows.find((r) => r.key === selected);
+
+  /** 同じモダリティの別のプリセットがキーを持っていれば、移すか尋ねる。移さないなら null。 */
+  const takeFKey = (list: WlPreset[], fkey: WlFKey | "", modality: string, selfKey: string): WlPreset[] | null => {
+    const holder = fkeyHolder(list, fkey, modality, selfKey);
+    if (!holder) return list;
+    if (!window.confirm(t("wlPreset.moveKey", { key: fkey, name: presetLabel(holder, t), modality: modalityName(modality) }))) return null;
+    return releaseFKey(list, fkey, modality, selfKey);
   };
+
+  const openForm = (r: WlPreset) => {
+    setSelected(r.key);
+    const name = presetLabel(r, t);
+    setForm({
+      mode: "edit",
+      key: r.key,
+      name,
+      initialName: name,
+      wl: r.center === undefined ? "" : String(r.center),
+      ww: r.width === undefined ? "" : String(r.width),
+      modality: r.modality,
+      fkey: r.fkey,
+    });
+  };
+
+  const onNew = () =>
+    setForm({ mode: "new", key: "", name: "", initialName: "", wl: "", ww: "", modality: filter === SHOW_ALL ? "" : filter, fkey: "" });
   const onDelete = () => {
-    if (selected < 0) return;
+    if (!current) return;
     if (!window.confirm(t("wlPreset.confirmDelete"))) return;
-    const next = rows.filter((_, i) => i !== selected);
-    setSelected(-1);
-    persist(next);
+    setSelected("");
+    persist(rows.filter((r) => r.key !== current.key));
   };
   const onReset = () => {
     if (!window.confirm(t("wlPreset.confirmReset"))) return;
     void resetWlPresets();
-    setRows(toRows(DEFAULT_PRESETS, t));
-    setSelected(-1);
+    setRows(DEFAULT_PRESETS);
+    setSelected("");
     setForm(null);
+  };
+
+  const onRowModality = (r: WlPreset, modality: string) => {
+    const list = takeFKey(rows, r.fkey, modality, r.key);
+    if (!list) return;
+    persist(list.map((x) => (x.key === r.key ? { ...x, modality } : x)));
+    if (form?.key === r.key) setForm({ ...form, modality });
   };
 
   const onFormSave = () => {
@@ -87,40 +131,82 @@ export function WlPresetDialog({ open, onClose }: { open: boolean; onClose: () =
       window.alert(t("wlPreset.nameRequired"));
       return;
     }
+    const unset = form.wl.trim() === "" && form.ww.trim() === "";
     const center = Number(form.wl);
     const width = Number(form.ww);
-    if (!Number.isFinite(center) || !Number.isFinite(width) || width < 1) {
+    if (!unset && (form.wl.trim() === "" || !Number.isFinite(center) || !Number.isFinite(width) || width < COLLAPSED_MIN_WIDTH)) {
       window.alert(t("wlPreset.invalidNum"));
       return;
     }
-    if (form.mode === "new") {
-      persist([...rows, { key: newKey(), name, center, width }]);
-      setSelected(rows.length);
-    } else {
-      const next = rows.slice();
-      next[form.index] = { ...next[form.index], name, center, width };
-      persist(next);
-    }
+    const key = form.mode === "new" ? newKey() : form.key;
+    const list = takeFKey(rows, form.fkey, form.modality, key);
+    if (!list) return;
+    const before = list.find((r) => r.key === key);
+    // 名前を変えていなければ、組み込みのラベル（表示言語に追従する）を残す。
+    const label = before?.labelKey && name === form.initialName && !before.name ? { labelKey: before.labelKey } : { name };
+    const next: WlPreset = { key, ...label, ...(unset ? {} : { center, width }), modality: form.modality, fkey: form.fkey };
+    persist(form.mode === "new" ? [...list, next] : list.map((r) => (r.key === key ? next : r)));
+    setSelected(key);
     setForm(null);
   };
 
+  const modalityOptions = (
+    <>
+      <option value="">{t("wlPreset.modality.all")}</option>
+      {modalities.map((m) => (
+        <option key={m} value={m}>{m}</option>
+      ))}
+    </>
+  );
+
   return (
-    <div style={backdrop} {...backdropClose(onClose)}>
+    <div style={backdrop} {...backdropClose(onClose)} data-testid="wl-preset-dialog">
       <div style={card} onClick={(e) => e.stopPropagation()}>
         <div style={titleBar}>{t("wlPreset.title")}</div>
 
+        <label style={fieldRow}>
+          <span style={fieldLabel}>{t("wlPreset.filter")}</span>
+          <select
+            style={input}
+            data-testid="wl-preset-filter"
+            value={filter}
+            onChange={(e) => {
+              setFilter(e.target.value);
+              setSelected("");
+              setForm(null);
+            }}
+          >
+            <option value={SHOW_ALL}>{t("wlPreset.filter.all")}</option>
+            {modalities.map((m) => (
+              <option key={m} value={m}>{m}</option>
+            ))}
+          </select>
+        </label>
+
         <div style={listBox}>
-          {rows.length === 0 && <div style={emptyRow}>{t("wlPreset.empty")}</div>}
-          {rows.map((r, i) => (
-            <button
-              key={r.key}
-              onClick={() => setSelected(i)}
-              onDoubleClick={() => { setSelected(i); setForm({ mode: "edit", index: i, name: r.name, wl: String(r.center), ww: String(r.width) }); }}
-              style={{ ...listItem, ...(i === selected ? listItemSel : null) }}
-            >
-              <span>{r.name}</span>
-              <span style={valSpan}>WL {fmt(r.center)} / WW {fmt(r.width)}</span>
-            </button>
+          {shown.length === 0 && <div style={emptyRow}>{t("wlPreset.empty")}</div>}
+          {shown.map((r) => (
+            <div key={r.key} style={{ ...listRow, ...(r.key === selected ? listItemSel : null) }} data-testid={`wl-preset-row-${r.key}`}>
+              <button style={listItem} onClick={() => setSelected(r.key)} onDoubleClick={() => openForm(r)}>
+                <span style={keySlot}>{r.fkey && <kbd style={kbd}>{r.fkey}</kbd>}</span>
+                <span style={{ flex: 1 }}>{presetLabel(r, t)}</span>
+                {isSetPreset(r) ? (
+                  <span style={valSpan}>WL {fmt(r.center)} / WW {fmt(r.width)}</span>
+                ) : (
+                  <span style={{ ...valSpan, color: "#8a5a00", fontWeight: 700 }}>{t("wlPreset.unset")}</span>
+                )}
+              </button>
+              <select
+                style={rowSelect}
+                aria-label={t("wlPreset.modality")}
+                title={t("wlPreset.modality")}
+                data-testid={`wl-preset-modality-${r.key}`}
+                value={r.modality}
+                onChange={(e) => onRowModality(r, e.target.value)}
+              >
+                {modalityOptions}
+              </select>
+            </div>
           ))}
         </div>
 
@@ -129,29 +215,45 @@ export function WlPresetDialog({ open, onClose }: { open: boolean; onClose: () =
             <div style={formTitle}>{form.mode === "new" ? t("wlPreset.newTitle") : t("wlPreset.editTitle")}</div>
             <label style={fieldRow}>
               <span style={fieldLabel}>{t("wlPreset.name")}</span>
-              <input style={input} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} autoFocus />
+              <input style={input} data-testid="wl-preset-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} autoFocus />
+            </label>
+            <label style={fieldRow}>
+              <span style={fieldLabel}>{t("wlPreset.modality")}</span>
+              <select style={input} data-testid="wl-preset-form-modality" value={form.modality} onChange={(e) => setForm({ ...form, modality: e.target.value })}>
+                {modalityOptions}
+              </select>
             </label>
             <label style={fieldRow}>
               <span style={fieldLabel}>{t("wlPreset.wl")}</span>
-              <input style={input} value={form.wl} inputMode="numeric" onChange={(e) => setForm({ ...form, wl: e.target.value })} />
+              <input style={input} data-testid="wl-preset-wl" value={form.wl} inputMode="decimal" onChange={(e) => setForm({ ...form, wl: e.target.value })} />
             </label>
             <label style={fieldRow}>
               <span style={fieldLabel}>{t("wlPreset.ww")}</span>
-              <input style={input} value={form.ww} inputMode="numeric" onChange={(e) => setForm({ ...form, ww: e.target.value })} />
+              <input style={input} data-testid="wl-preset-ww" value={form.ww} inputMode="decimal" onChange={(e) => setForm({ ...form, ww: e.target.value })} />
             </label>
+            <label style={fieldRow}>
+              <span style={fieldLabel}>{t("wlPreset.key")}</span>
+              <select style={input} data-testid="wl-preset-fkey" value={form.fkey} onChange={(e) => setForm({ ...form, fkey: parseFKey(e.target.value) })}>
+                <option value="">{t("wlPreset.key.none")}</option>
+                {WL_FKEYS.map((k) => (
+                  <option key={k} value={k}>{k}</option>
+                ))}
+              </select>
+            </label>
+            {form.modality === "PT" && <div style={hint}>{t("wlPreset.ptHint")}</div>}
             <div style={formBtns}>
-              <button style={primaryBtn} onClick={onFormSave}>{t("common.save")}</button>
+              <button style={primaryBtn} data-testid="wl-preset-save" onClick={onFormSave}>{t("common.save")}</button>
               <button style={btn} onClick={() => setForm(null)}>{t("common.cancel")}</button>
             </div>
           </div>
         )}
 
         <div style={btnRow}>
-          <button style={btn} onClick={onNew}>{t("wlPreset.new")}</button>
-          <button style={btn} disabled={selected < 0} onClick={onEdit}>{t("wlPreset.edit")}</button>
-          <button style={btn} disabled={selected < 0} onClick={onDelete}>{t("wlPreset.delete")}</button>
-          <button style={btn} onClick={onReset}>{t("wlPreset.reset")}</button>
-          <button style={{ ...primaryBtn, marginLeft: "auto" }} onClick={onClose}>{t("common.close")}</button>
+          <button style={btn} data-testid="wl-preset-new" onClick={onNew}>{t("wlPreset.new")}</button>
+          <button style={btn} data-testid="wl-preset-edit" disabled={!current} onClick={() => current && openForm(current)}>{t("wlPreset.edit")}</button>
+          <button style={btn} data-testid="wl-preset-delete" disabled={!current} onClick={onDelete}>{t("wlPreset.delete")}</button>
+          <button style={btn} data-testid="wl-preset-reset" onClick={onReset}>{t("wlPreset.reset")}</button>
+          <button style={{ ...primaryBtn, marginLeft: "auto" }} data-testid="wl-preset-close" onClick={onClose}>{t("common.close")}</button>
         </div>
       </div>
     </div>
@@ -159,7 +261,7 @@ export function WlPresetDialog({ open, onClose }: { open: boolean; onClose: () =
 }
 
 function fmt(n: number): string {
-  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+  return String(Number(n.toPrecision(6)));
 }
 
 const backdrop: React.CSSProperties = {
@@ -167,21 +269,28 @@ const backdrop: React.CSSProperties = {
   display: "flex", alignItems: "center", justifyContent: "center", zIndex: 3000,
 };
 const card: React.CSSProperties = {
-  width: 460, maxWidth: "92vw", background: "#fff", borderRadius: 10,
+  width: 500, maxWidth: "92vw", maxHeight: "92vh", overflowY: "auto", background: "#fff", borderRadius: 10,
   boxShadow: "0 10px 40px rgba(0,0,0,0.3)", padding: 16, fontSize: 13, color: "#222",
 };
 const titleBar: React.CSSProperties = { fontSize: 15, fontWeight: 600, marginBottom: 12 };
 const listBox: React.CSSProperties = {
-  border: "1px solid #dfe3e8", borderRadius: 8, maxHeight: 240, overflowY: "auto", padding: 4,
+  border: "1px solid #dfe3e8", borderRadius: 8, maxHeight: 260, overflowY: "auto", padding: 4,
 };
 const emptyRow: React.CSSProperties = { padding: "12px 8px", color: "#8a97a4", textAlign: "center" };
+const listRow: React.CSSProperties = { display: "flex", alignItems: "center", gap: 6, borderRadius: 6, paddingRight: 6 };
 const listItem: React.CSSProperties = {
-  display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10,
-  width: "100%", textAlign: "left", border: "none", background: "transparent",
-  padding: "8px 10px", borderRadius: 6, cursor: "pointer", fontSize: 13,
+  display: "flex", alignItems: "center", gap: 10, flex: 1, minWidth: 0,
+  textAlign: "left", border: "none", background: "transparent",
+  padding: "7px 8px", borderRadius: 6, cursor: "pointer", fontSize: 13,
 };
 const listItemSel: React.CSSProperties = { background: "#e6effa" };
+const keySlot: React.CSSProperties = { width: 34, flex: "none" };
+const kbd: React.CSSProperties = {
+  display: "inline-block", minWidth: 24, padding: "1px 5px", border: "1px solid #cdd5de", borderRadius: 5,
+  background: "#f6f8fa", fontFamily: "ui-monospace, monospace", fontSize: 12, textAlign: "center",
+};
 const valSpan: React.CSSProperties = { color: "#6b7785", fontSize: 12, whiteSpace: "nowrap" };
+const rowSelect: React.CSSProperties = { border: "1px solid #cdd5de", borderRadius: 4, fontSize: 12, padding: "2px 4px", width: 74 };
 const formBox: React.CSSProperties = {
   marginTop: 12, padding: 12, border: "1px solid #dfe3e8", borderRadius: 8, background: "#f8fafc",
 };
@@ -191,6 +300,7 @@ const fieldLabel: React.CSSProperties = { width: 170, color: "#33404d" };
 const input: React.CSSProperties = {
   flex: 1, padding: "5px 8px", border: "1px solid #cdd5de", borderRadius: 6, fontSize: 13,
 };
+const hint: React.CSSProperties = { fontSize: 12, color: "#5a6672", marginBottom: 8 };
 const formBtns: React.CSSProperties = { display: "flex", gap: 8, marginTop: 4 };
 const btnRow: React.CSSProperties = { display: "flex", gap: 8, marginTop: 14, alignItems: "center" };
 const btn: React.CSSProperties = {

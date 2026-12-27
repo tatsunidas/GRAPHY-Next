@@ -4,10 +4,17 @@
  */
 import { SHORTCUTS, displayShortcut, type ShortcutGroup } from "./registry";
 import { useI18n } from "../i18n/i18n";
+import { useWlPresets } from "../viewer2d/wlPresetStore";
+import { WL_FKEYS, isSetPreset, presetListLabel } from "../viewer2d/wlPresets";
+import { isDesktop } from "../desktopBridge";
 
 export function KeyboardHelp({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useI18n();
+  const presets = useWlPresets();
   if (!open) return null;
+
+  // W/L プリセットのキーは利用者が変えられるので、保存内容から出す。
+  const presetKeys = WL_FKEYS.flatMap((fkey) => presets.filter((p) => p.fkey === fkey));
 
   const groups: { group: ShortcutGroup; titleKey: string }[] = [
     { group: "global", titleKey: "sc.group.global" },
@@ -50,6 +57,29 @@ export function KeyboardHelp({ open, onClose }: { open: boolean; onClose: () => 
               </section>
             );
           })}
+          {presetKeys.length > 0 && (
+            <section style={{ marginBottom: 18 }} data-testid="sc-wl-presets">
+              <h3 style={sectionTitle}>{t("sc.group.wlPreset")}</h3>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                <tbody>
+                  {presetKeys.map((p) => (
+                    <tr key={p.key} style={{ borderBottom: "1px solid #f1f3f5" }} data-testid={`sc-wl-${p.fkey}`} data-set={isSetPreset(p)}>
+                      <td style={{ padding: "6px 10px", width: 160 }}>
+                        <kbd style={kbd}>{p.fkey}</kbd>
+                      </td>
+                      <td style={{ padding: "6px 10px", color: "#222" }}>
+                        {t("sc.wlPreset", { name: presetListLabel(p, t), modality: p.modality || t("wlPreset.modality.all") })}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p style={{ fontSize: 12, color: "#5a6672", margin: "6px 10px 0" }}>
+                {t("sc.wlPresetNote")}
+                {!isDesktop() && <> {t("sc.wlPresetBrowserNote")}</>}
+              </p>
+            </section>
+          )}
         </div>
       </div>
     </div>

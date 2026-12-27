@@ -25,7 +25,11 @@ afterEach(async () => {
   host.remove();
 });
 
-async function mount(initial: ToneState, onReset: () => { center: number; width: number } | null = () => null) {
+async function mount(
+  initial: ToneState,
+  onReset: () => { center: number; width: number } | null = () => null,
+  onRangePick?: (done: (r: import("../viewer/viewerCommands").RangePickResult) => void) => () => void,
+) {
   const { I18nProvider } = await import("../i18n/i18n");
   const { WwWlAdjustDialog } = await import("./WwWlAdjustDialog");
   let state = initial;
@@ -37,7 +41,7 @@ async function mount(initial: ToneState, onReset: () => { center: number; width:
   await act(async () => {
     root.render(createElement(I18nProvider, null, createElement(WwWlAdjustDialog, {
       target: { tileIds: ["t1"], imageId: "x", center: 40, width: 400 },
-      onApply, onReset, onClose: () => {}, readTone: () => state, onTone,
+      onApply, onReset, onClose: () => {}, readTone: () => state, onTone, onRangePick,
     })));
   });
   return { onApply, onTone, select: () => document.querySelector<HTMLSelectElement>('[data-testid="wl-adjust-tone"]')! };
@@ -69,5 +73,43 @@ describe("WwWlAdjustDialog: 階調", () => {
       expect(m.onApply).toHaveBeenCalledTimes(applied);
       await act(async () => root.render(null));
     }
+  });
+});
+
+describe("WwWlAdjustDialog: 範囲から自動", () => {
+  const linear: ToneState = { choice: "dicom", tone: "linear", dicom: "linear", hasLut: false, locked: false };
+  const button = () => document.querySelector<HTMLButtonElement>('[data-testid="wl-adjust-range"]')!;
+
+  it("押すと押した状態になり、結果の窓を当てて戻る", async () => {
+    let done!: (r: import("../viewer/viewerCommands").RangePickResult) => void;
+    const stop = vi.fn();
+    const m = await mount(linear, () => null, (d) => { done = d; return stop; });
+    await act(async () => button().click());
+    expect(button().getAttribute("aria-pressed")).toBe("true");
+    await act(async () => done({ ok: true, center: 55, width: 120 }));
+    expect(m.onApply).toHaveBeenCalledWith(55, 120);
+    expect(button().getAttribute("aria-pressed")).toBe("false");
+  });
+  it("Esc と 2 度押しで中止し、窓は変えない", async () => {
+    const stop = vi.fn();
+    const m = await mount(linear, () => null, () => stop);
+    await act(async () => button().click());
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(button().getAttribute("aria-pressed")).toBe("false");
+    await act(async () => button().click());
+    await act(async () => button().click());
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(m.onApply).not.toHaveBeenCalled();
+  });
+  it("閉じる（外れる）と中止する。渡されなければボタンを出さない", async () => {
+    const stop = vi.fn();
+    await mount(linear, () => null, () => stop);
+    await act(async () => button().click());
+    await act(async () => root.unmount());
+    expect(stop).toHaveBeenCalledTimes(1);
+    root = createRoot(host);
+    await mount(linear);
+    expect(button()).toBeNull();
   });
 });

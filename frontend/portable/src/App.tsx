@@ -6,7 +6,7 @@ import { ensureCornerstoneInitialized } from "../../src/viewer/cornerstoneSetup"
 import { imageIdForInstance } from "../../src/viewer/imageId";
 import { runViewerCommand, queryViewerCommand, type ViewerViewState } from "../../src/viewer/viewerCommands";
 import { runSeriesCommand } from "../../src/viewer/seriesCommands";
-import { DEFAULT_PRESETS } from "../../src/viewer2d/wlPresets";
+import { DEFAULT_PRESETS, isSetPreset } from "../../src/viewer2d/wlPresets";
 import { computeSuvScale, extractSuvParams, isPetSeries, isSuvError } from "../../src/viewer/suv";
 import { setSuv } from "../../src/viewer/suvStore";
 import { useI18n } from "../../src/i18n/i18n";
@@ -381,7 +381,7 @@ export function App({ model }: { model: DicomDirModel }) {
         )}
         <div className="pv-sep" />
         <div className="pv-wl" role="group" aria-label="W/L">
-          {isCt && DEFAULT_PRESETS.slice(0, 4).map((p) => (
+          {isCt && DEFAULT_PRESETS.filter(isSetPreset).slice(0, 4).map((p) => (
             <button key={p.key} type="button" className="chip" aria-pressed={!!view && Math.round(view.windowCenter) === p.center && Math.round(view.windowWidth) === p.width} onClick={() => cmd((c) => c.setWindowLevel(p.center, p.width))}>
               {tx(PRESET_JA[p.key] ?? p.key, p.key)}
             </button>

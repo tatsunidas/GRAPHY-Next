@@ -32,6 +32,8 @@ import {
 import type { PaintedHandles } from "./paintedHandles";
 import type { MaskToContoursResult, PaintedRoiInfo } from "../viewer/viewerCommands";
 export interface WlPresetLite {
+  /** 指定のモダリティ（空は「すべて」）。 */
+  modality?: string;
   key: string;
   label: string;
   center: number;
@@ -285,18 +287,22 @@ export function executeCommand(deps: BridgeDeps, cmd: BridgeCommand): ActionResu
     case "applyWlPreset": {
       let c: number;
       let w: number;
+      let modality = "";
       if (cmd.id === "applyWlPreset") {
         const q = String(p.name).trim().toLowerCase();
         const hit = deps.presets().find((x) => x.key.toLowerCase() === q || x.label.trim().toLowerCase() === q);
         if (!hit) return { ok: false, error: "unknown-preset" };
         c = hit.center;
         w = hit.width;
+        modality = hit.modality ?? "";
       } else {
         c = p.center as number;
         w = p.width as number;
       }
       if (view) inverse.push({ id: "setWindowLevel", params: { center: view.windowCenter, width: view.windowWidth > 0 ? view.windowWidth : 1 } });
       if (cmd.id === "resetWindow") deps.run(targets, (x) => x.resetWindow());
+      // モダリティ指定のあるプリセットは、タイル側で対象の判定と SUV の換算をする。
+      else if (modality) deps.run(targets, (x) => x.applyWlPreset({ center: c, width: w, modality }));
       else deps.run(targets, (x) => x.setWindowLevel(c, w));
       break;
     }

@@ -53,5 +53,9 @@ const dict: Record<string, string> = {
   "sc.roiPaste": "Paste the ROI onto the displayed slice",
   "sc.roiMultiSelect": "Add or remove an ROI from the selection (selected ROIs on the displayed slice move together)",
   "sc.roiDeselect": "Deselect ROIs (drag inside a selected ROI to move it; deselect to draw a new ROI inside it)",
+  "sc.group.wlPreset": "W/L presets (tile under the mouse, otherwise the last used tile)",
+  "sc.wlPreset": "W/L preset: {{name}} ({{modality}})",
+  "sc.wlPresetNote": "Key assignments follow what you set when editing the presets.",
+  "sc.wlPresetBrowserNote": "Some browsers may use F3, F5, F6 or F7 for their own functions.",
 };
 export default dict;

@@ -140,6 +140,13 @@ describe("executeCommand", () => {
     expect(executeCommand(c.deps, { kind: "action", id: "applyWlPreset", params: { name: "nope" } })).toEqual({ ok: false, error: "unknown-preset" });
     expect(c.calls).toEqual([]);
   });
+  it("モダリティ指定のあるプリセットは、タイル側の判定を通す", () => {
+    const { deps, calls } = makeDeps();
+    const withModality = { ...deps, presets: () => [{ key: "pt", label: "pt", center: 3, width: 6, modality: "PT" }] };
+    expect(executeCommand(withModality, { kind: "action", id: "applyWlPreset", params: { name: "pt" } }).ok).toBe(true);
+    expect(calls.some((c) => c.startsWith("applyWlPreset("))).toBe(true);
+    expect(calls.some((c) => c.startsWith("setWindowLevel("))).toBe(false);
+  });
   it("rotate90 times:n inverts with 4-n", () => {
     const { deps, calls } = makeDeps();
     const r = executeCommand(deps, { kind: "action", id: "rotate90", params: { times: 3 } });
