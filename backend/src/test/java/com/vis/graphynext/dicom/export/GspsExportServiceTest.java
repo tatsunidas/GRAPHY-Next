@@ -106,6 +106,15 @@ class GspsExportServiceTest {
     }
 
     @Test
+    void writesTheCommonEquipmentIdentity() {
+        var g = new GspsExportRequest.Graphic("1.9.1", 1, "POINT", new double[] { 1, 1 });
+        Attributes a = GspsExportService.build(template(), req(List.of(g), List.of()));
+        assertEquals("Visionary Imaging Services, Inc.", a.getString(Tag.Manufacturer));
+        assertEquals("GRAPHY-Next", a.getString(Tag.ManufacturerModelName));
+        assertFalse(a.getString(Tag.SoftwareVersions, "").isBlank());
+    }
+
+    @Test
     void validateRejectsBadInput() {
         var ok = new GspsExportRequest.Graphic("1.9.1", null, "POLYLINE", new double[] { 0, 0, 1, 1 });
         assertDoesNotThrow(() -> GspsExportService.validate(req(List.of(ok), List.of())));

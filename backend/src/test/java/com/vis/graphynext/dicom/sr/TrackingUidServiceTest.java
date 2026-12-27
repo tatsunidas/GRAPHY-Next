@@ -230,6 +230,24 @@ class TrackingUidServiceTest {
     }
 
     @Test
+    void SEG_は共通の名乗りを書き_元の装置の名乗りを持たない() throws Exception {
+        Attributes seg = exportSeg(new TrackingUidService(repo), STUDY, null, "L1", false, "id");
+        assertEquals("Visionary Imaging Services, Inc.", seg.getString(Tag.Manufacturer));
+        assertEquals("GRAPHY-Next", seg.getString(Tag.ManufacturerModelName));
+        assertFalse(seg.getString(Tag.SoftwareVersions, "").isBlank());
+        assertEquals("GRAPHY-NEXT", seg.getString(Tag.DeviceSerialNumber)); // Enhanced の Type 1
+    }
+
+    @Test
+    void SR_も共通の名乗りを書く() {
+        Attributes sr = buildSr(new TrackingUidService(repo), STUDY, null, "L1");
+        assertEquals("Visionary Imaging Services, Inc.", sr.getString(Tag.Manufacturer));
+        assertEquals("GRAPHY-Next", sr.getString(Tag.ManufacturerModelName));
+        assertFalse(sr.getString(Tag.SoftwareVersions, "").isBlank());
+        assertFalse(sr.contains(Tag.DeviceSerialNumber));
+    }
+
+    @Test
     void 負例_出所や検査が違えば別の追跡_UID() throws Exception {
         TrackingUidService t = new TrackingUidService(repo);
         String core = srTrackingUid(buildSr(t, STUDY, null, "L1"), "L1");

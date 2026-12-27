@@ -54,7 +54,6 @@ final class ModalityAttributeInheritance {
             Tag.PatientID, Tag.PatientName, Tag.PatientBirthDate, Tag.PatientSex, Tag.PatientAge,
             Tag.StudyInstanceUID, Tag.StudyDate, Tag.StudyTime, Tag.StudyID,
             Tag.AccessionNumber, Tag.StudyDescription, Tag.ReferringPhysicianName,
-            Tag.Manufacturer, Tag.ManufacturerModelName,
             Tag.PatientPosition,
             Tag.WindowCenter, Tag.WindowWidth, Tag.VOILUTFunction,
     };

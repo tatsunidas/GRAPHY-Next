@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.export;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.store.DicomStorageService;
 import com.vis.graphynext.dicom.tracking.TrackingUidService;
 import com.vis.graphynext.dicom.web.WebDicomDataService;
@@ -122,6 +123,7 @@ public class SegExportService {
         a.setString(Tag.SOPClassUID, VR.UI, UID.SegmentationStorage);
         a.setString(Tag.SOPInstanceUID, VR.UI, newSopUid);
         a.setString(Tag.Modality, VR.CS, "SEG");
+        EquipmentIdentity.apply(a, true);
         a.setString(Tag.SeriesInstanceUID, VR.UI, newSeriesUid);
         a.setInt(Tag.SeriesNumber, VR.IS, tmpl.getInt(Tag.SeriesNumber, 0) + 5000);
         a.setInt(Tag.InstanceNumber, VR.IS, 1);

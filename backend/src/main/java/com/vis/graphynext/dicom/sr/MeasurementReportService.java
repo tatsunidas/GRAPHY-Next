@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.sr;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.Utf8Output;
 import com.vis.graphynext.dicom.store.DicomInstance;
 import com.vis.graphynext.dicom.store.DicomStorageService;
@@ -163,7 +164,7 @@ public class MeasurementReportService {
         a.setString(Tag.SeriesDescription, VR.LO, seriesDescription(req));
         a.setString(Tag.ContentDate, VR.DA, now.format(DA));
         a.setString(Tag.ContentTime, VR.TM, now.format(TM));
-        a.setString(Tag.Manufacturer, VR.LO, "GRAPHY-Next");
+        EquipmentIdentity.apply(a);
 
         // 文書としての状態。**未検証（UNVERIFIED）**として出す。読影医の確認行為を
         // アプリが勝手に「検証済み」と記録してはいけない。
