@@ -151,6 +151,7 @@ import k_wheelDiag from "./en/wheelDiag";
 import k_window from "./en/window";
 import k_wlPreset from "./en/wlPreset";
 import k_wlSource from "./en/wlSource";
+import k_modalityLut from "./en/modalityLut";
 import k_xa from "./en/xa";
 import k_xa3d from "./en/xa3d";
 import k_xadsa from "./en/xadsa";
@@ -305,6 +306,7 @@ export const en: Record<string, string> = {
   ...k_window,
   ...k_wlPreset,
   ...k_wlSource,
+  ...k_modalityLut,
   ...k_xa,
   ...k_xa3d,
   ...k_xadsa,

@@ -1436,7 +1436,8 @@ export function Viewer2D({
             const lut: any = metaData.get("modalityLutModule", curId) ?? {};
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const pixel: any = metaData.get("imagePixelModule", curId) ?? {};
-            const collapsed = rescaleCollapses(Number(lut.rescaleSlope ?? 1), Number(pixel.bitsStored), inf.windowWidth);
+            // 表を当てた画像は出力の値域が格納値のビット数で決まらないので、潰れの判定をしない。
+            const collapsed = !inf.modalityLut?.applied && rescaleCollapses(Number(lut.rescaleSlope ?? 1), Number(pixel.bitsStored), inf.windowWidth);
             const open = readModalitySliceSync(curId, { suv: false });
             const openRange = open ? dataRangeWithoutPadding(open.values, paddingRangeOf(curId, { suv: false })) : null;
             needsFallback = !headerWindowUsable(header, openRange, collapsed);
@@ -4198,6 +4199,11 @@ export function Viewer2D({
               }
             >
               {t(windowSourceLabelKey(wlSource))}
+            </span>
+          )}
+          {!compact && info?.modalityLut?.reason && (
+            <span data-testid="status-modality-lut" data-reason={info.modalityLut.reason} style={wlSourceFallbackBadge}>
+              {t(`modalityLut.reason.${info.modalityLut.reason}`)}
             </span>
           )}
           {fusionActive ? (

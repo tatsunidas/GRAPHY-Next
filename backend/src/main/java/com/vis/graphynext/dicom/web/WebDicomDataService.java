@@ -338,6 +338,9 @@ public class WebDicomDataService {
         if (ds.contains(Tag.PixelPaddingValue)) {
             return ds.getInt(Tag.PixelPaddingValue, 0);
         }
+        if (com.vis.graphynext.dicom.ModalityLutImage.usesTable(ds)) {
+            return 0; // 窓は表の出力の値なので、格納値へは戻せない
+        }
         Double wc = readNumeric(ds, Tag.WindowCenter);
         Double ww = readNumeric(ds, Tag.WindowWidth);
         if (wc == null || ww == null) {

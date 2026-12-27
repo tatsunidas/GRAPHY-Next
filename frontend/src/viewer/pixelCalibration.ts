@@ -27,6 +27,8 @@
 import { metaData, imageLoader, cache } from "@cornerstonejs/core";
 import { suvForImageId } from "./suvStore";
 import { paddingValueRange, storedPaddingOf, type ValueRange } from "./pixelPadding";
+import { modalityLutOf } from "./modalityLut";
+import { lutOutputRange } from "./lutTable";
 
 /** モダリティ校正係数。px → 校正値は <code>px * scale + offset</code>（preScale 済みなら {1, 0}）。 */
 export interface ModalityCalibration {
@@ -159,6 +161,12 @@ export function paddingRangeOf(imageId: string, opts: { suv?: boolean } = {}): V
   const px = img?.getPixelData?.() as ArrayLike<number> | undefined;
   if (!px || img.color || px.length > (img.columns ?? img.width) * (img.rows ?? img.height)) return null;
   const cal = getModalityCalibration(img, imageId, opts);
+  const table = modalityLutOf(imageId)?.lut;
+  if (table && modalityLutOf(imageId)?.applied) {
+    // 表を当てた画像: 余白（格納値）を表の出力値に写してから、SUV などの係数を掛ける。
+    const out = lutOutputRange(table, stored.lo, stored.hi);
+    return out ? paddingValueRange(out, { preScaled: false, slope: 1, intercept: 0, floatPixels: false, scale: cal.scale, offset: cal.offset }) : null;
+  }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const lut: any = metaData.get("modalityLutModule", imageId) ?? {};
   return paddingValueRange(stored, {
@@ -214,6 +222,11 @@ export function resolveValueUnit(imageId: string): string {
 export function volumePaddingRange(imageId: string, scale = 1): ValueRange | null {
   const stored = storedPaddingOf(imageId);
   if (!stored) return null;
+  const table = modalityLutOf(imageId);
+  if (table?.applied && table.lut) {
+    const out = lutOutputRange(table.lut, stored.lo, stored.hi);
+    return out ? paddingValueRange(out, { preScaled: false, slope: 1, intercept: 0, floatPixels: false, scale, offset: 0 }) : null;
+  }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const lut: any = metaData.get("modalityLutModule", imageId) ?? {};
   return paddingValueRange(stored, {

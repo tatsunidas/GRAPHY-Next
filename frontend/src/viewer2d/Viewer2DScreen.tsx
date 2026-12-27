@@ -22,6 +22,7 @@ import {
   type LutData,
 } from "../api";
 import { blocksTextSelection } from "./shiftSelect";
+import { HttpError } from "../http";
 import { fetchStudiesOfNameWithoutId, fetchStudiesOfPatient } from "../patientStudies";
 import { SeriesViewer } from "../viewer/SeriesViewer";
 import { useToolPanelDefault } from "../viewer/toolPanelDefault";
@@ -3088,7 +3089,7 @@ function TileGrid({
           tile.series.seriesDescription ?? undefined,
         )
           .then((r) => setToast(t("viewer2d.imagej.bridged", { z: r.nZ, c: r.nC, tt: r.nT })))
-          .catch(() => setToast(t("viewer2d.imagej.bridgeFailed")));
+          .catch((e: unknown) => setToast(t(e instanceof HttpError && e.status === 422 ? "viewer2d.imagej.modalityLut" : "viewer2d.imagej.bridgeFailed")));
         if (toastTimer.current) window.clearTimeout(toastTimer.current);
         toastTimer.current = window.setTimeout(() => setToast(null), 3500);
       },

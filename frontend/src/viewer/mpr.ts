@@ -54,6 +54,7 @@ import { regularGrid, sliceGeometry, type SliceGeometry } from "./sliceGeometry"
 import { sliceInfosOf } from "./sliceInfoMeta";
 import { interpolateToGrid, SliceDuplicatesError } from "./depthVolume";
 import { unifyPixelTypes } from "./uniformPixelType";
+import { modalityLutOf } from "./modalityLut";
 import { cornerstoneSlabThickness, type SlabProjection } from "./slabPresets";
 
 /** MPR の VOI(W/L) 同期 ID。3 面は同一ボリュームを見るため VOI は絶対値同期でよい。 */
@@ -594,7 +595,8 @@ export async function resolveMprDefaultWindow(volumeId: string): Promise<MprDefa
       const lut: AnyObj = metaData.get("modalityLutModule", midId) ?? {};
       const pixel: AnyObj = metaData.get("imagePixelModule", midId) ?? {};
       const dicom = { center: (exact.lower + exact.upper) / 2, width: exact.upper - exact.lower };
-      const collapsed = rescaleCollapses(Number(lut.rescaleSlope ?? 1), Number(pixel.bitsStored), dicom.width);
+      // 表を当てた画像は出力の値域が格納値のビット数で決まらないので、潰れの判定をしない。
+      const collapsed = !modalityLutOf(midId)?.applied && rescaleCollapses(Number(lut.rescaleSlope ?? 1), Number(pixel.bitsStored), dicom.width);
       const mid = await readModalityValues(midId);
       const midRange = mid ? dataRangeWithoutPadding(mid.values, mid.padding) : null;
       if (!headerWindowUsable(exact, midRange, collapsed)) {
