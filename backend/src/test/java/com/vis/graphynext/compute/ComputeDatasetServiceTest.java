@@ -303,7 +303,7 @@ class ComputeDatasetServiceTest {
         for (int i = 0; i < 9; i++) {
             dir3[i] = db.getDouble();
         }
-        // 答え: npz の (z, y, x) の患者座標 → RAS → NIfTI のボクセル → 元の値（npz の幾何を通して突き合わせる）
+        // 答え: npz の (z, y, x) の患者座標（LPS 向きに書いた sform なので x・y は符号反転なし）→ NIfTI のボクセル → 元の値（npz の幾何を通して突き合わせる）
         ByteBuffer v = (ByteBuffer) vol[1];
         int nan = 0;
         for (int z = 0; z < PZ; z++) {
@@ -313,8 +313,8 @@ class ComputeDatasetServiceTest {
                     for (int a = 0; a < 3; a++) {
                         lps[a] = origin[a] + x * spacing[2] * dir3[a] + y * spacing[1] * dir3[3 + a] + z * spacing[0] * dir3[6 + a];
                     }
-                    int i = (int) Math.round((-lps[0] - 10) / PDX);
-                    int j = (int) Math.round((-lps[1] - 20) / PDY);
+                    int i = (int) Math.round((lps[0] - 10) / PDX);
+                    int j = (int) Math.round((lps[1] - 20) / PDY);
                     int k = (int) Math.round((lps[2] - 30) / PDZ);
                     float want = pmValue(i, j, k);
                     float got = v.getFloat();
