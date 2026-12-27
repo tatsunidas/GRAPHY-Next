@@ -2,6 +2,8 @@
 """保管庫から取り出したマップ（Parametric Map）を、合成データの真値と突き合わせる。
 
 使い方: check-mr-recon-dicom.py <dicom> <管のマスクの .cfl の名前（拡張子なし）> <r2s|b0>
+        check-mr-recon-dicom.py <dicom> <BART 単体で再構成した画像の .cfl の名前（拡張子なし）> exact
+          … 画像（絶対値）が、BART 単体の結果の絶対値と全画素で一致する（差 0）向きがあるかを見る。
 - Float Pixel Data を生のバイトで読む（値なし＝NaN が残っていることを見る）。
 - 管ごとの中央値を真値と比べる（R2* は 5% 以内、B0 は 2 Hz 以内）。生データには向きが無いので、
   反転・転置の 8 通りのうち全部の管が合う向きがあるかを見て、その向きを表示する。
@@ -29,7 +31,58 @@ def erode(mask, r=3):
     return out
 
 
+ORIENTATIONS = [
+    ("そのまま", lambda a: a), ("転置", lambda a: a.T), ("上下反転", lambda a: a[::-1]), ("左右反転", lambda a: a[:, ::-1]),
+    ("180°回転", lambda a: a[::-1, ::-1]), ("転置＋上下反転", lambda a: a.T[::-1]), ("転置＋左右反転", lambda a: a.T[:, ::-1]),
+    ("転置＋180°回転", lambda a: a.T[::-1, ::-1]),
+]
+
+
+def exact(path, ref_base):
+    """保管庫の画像（Float Pixel Data）が、BART 単体の結果の絶対値と全画素で一致するか。"""
+    ds = pydicom.dcmread(path)
+    fails = []
+
+    def check(ok, label):
+        print(f"  [{'ok  ' if ok else 'FAIL'}] {label}")
+        if not ok:
+            fails.append(label)
+
+    check(ds.SOPClassUID == "1.2.840.10008.5.1.4.1.1.30", f"SOP クラスは Parametric Map（{ds.SOPClassUID}）")
+    check("FloatPixelData" in ds, "Float Pixel Data がある")
+    if "FloatPixelData" not in ds:
+        return 1
+    rows, cols = int(ds.Rows), int(ds.Columns)
+    img = np.frombuffer(ds.FloatPixelData, dtype="<f4").reshape(rows, cols)
+    ref_c = read_cfl(ref_base)
+    # プラグインと同じ計算（倍精度で絶対値を取り、float32 に丸める）。
+    ref = np.hypot(ref_c.real.astype(np.float64), ref_c.imag.astype(np.float64)).astype(np.float32)
+    check(ref.ndim == 2 and ref.size == img.size, f"画素の数が同じ（DICOM {rows}×{cols}、BART {ref.shape}）")
+    check(float(ref.max()) > 0 and float(np.ptp(ref)) > 0, f"BART 単体の画像に中身がある（最大 {float(ref.max()):.4g}）")
+    check(not np.isnan(img).any(), "画像に値なし（NaN）が無い")
+    check(str(ds.get("PatientID", "")) == "MRRECON-CHECK", f"患者 ID: {ds.get('PatientID', '')}")
+    best = None
+    diffs = []
+    for name, f in ORIENTATIONS:
+        v = f(img)
+        if v.shape != ref.shape:
+            continue
+        d = float(np.max(np.abs(v.astype(np.float64) - ref.astype(np.float64))))
+        diffs.append((name, d))
+        if d == 0.0 and best is None:
+            best = name
+    check(best is not None, "全画素が BART 単体の結果と一致する（差 0）向きがある: " + "、".join(f"{n} {d:.3g}" for n, d in diffs))
+    if best:
+        others = [d for n, d in diffs if n != best]
+        print(f"    向き: {best}（BART は画素 [x, y]、DICOM は [行, 列]）")
+        # 比較が効いていることの確認: ほかの向きでは差が出る（対称な画像で素通りしていない）。
+        check(len(others) > 0 and min(others) > 0, f"ほかの向きでは一致しない（最小の差 {min(others) if others else 0:.3g}）")
+    return 1 if fails else 0
+
+
 def main():
+    if len(sys.argv) >= 4 and sys.argv[3] == "exact":
+        return exact(sys.argv[1], sys.argv[2])
     path, mask_base, kind = sys.argv[1:4]
     truth, tol = (R2S, None) if kind == "r2s" else (B0, 2.0)
     unit = "1/s" if kind == "r2s" else "Hz"
@@ -59,11 +112,7 @@ def main():
 
     masks = np.abs(read_cfl(mask_base)) > 0.5
     best = None
-    for name, f in [
-        ("そのまま", lambda a: a), ("転置", lambda a: a.T), ("上下反転", lambda a: a[::-1]), ("左右反転", lambda a: a[:, ::-1]),
-        ("180°回転", lambda a: a[::-1, ::-1]), ("転置＋上下反転", lambda a: a.T[::-1]), ("転置＋左右反転", lambda a: a.T[:, ::-1]),
-        ("転置＋180°回転", lambda a: a.T[::-1, ::-1]),
-    ]:
+    for name, f in ORIENTATIONS:
         v = f(img)
         if v.shape != masks.shape[:2]:
             continue

@@ -222,6 +222,30 @@ async function main(): Promise<number> {
     check(after === before + 1, `「取り込む」でシリーズが 1 つ増える（${before} → ${after}）`, (await tid(page, "import-status").innerText()).trim());
     await shot(page, "05-imported");
 
+    console.log("\n[2a] 保管庫に入った画像を取り出し、同じ入力を BART 単体で再構成した絶対値と全画素で比べる");
+    if (spawnSync(PY, ["-I", "-c", "import pydicom, numpy"]).status !== 0) {
+      check(false, `【未達】pydicom / numpy が使えません（MR_RECON_PY=${PY}）。読み戻しは確かめていません`);
+    } else {
+      bart(work, "nlinv", "-t", "trj", "ksp", "nlinvref", "nlinvsens");
+      const studies = (await (await fetch(`${base}/api/studies`)).json()) as { studyInstanceUid: string }[];
+      const hits: { study: string; series: string }[] = [];
+      for (const st of studies) {
+        const series = (await (await fetch(`${base}/api/studies/${st.studyInstanceUid}/series`)).json()) as { seriesInstanceUid: string; seriesDescription: string | null }[];
+        for (const se of series) if (/NLINV/.test(se.seriesDescription ?? "")) hits.push({ study: st.studyInstanceUid, series: se.seriesInstanceUid });
+      }
+      check(hits.length === 1, `画像のシリーズを説明から 1 つ見つけた（${hits.length}）`);
+      if (hits.length === 1) {
+        const inst = (await (await fetch(`${base}/api/studies/${hits[0].study}/series/${hits[0].series}/instances`)).json()) as { sopInstanceUid: string }[];
+        const res = await fetch(`${base}/api/studies/${hits[0].study}/series/${hits[0].series}/instances/${inst[0].sopInstanceUid}/file`);
+        check(res.status === 200, `DICOM を取り出せた（HTTP ${res.status}）`);
+        const file = path.join(OUT_DIR, "saved-magnitude.dcm");
+        fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+        const r = spawnSync(PY, ["-I", DICOM_TOOL, file, path.join(work, "nlinvref"), "exact"], { encoding: "utf8" });
+        console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.split("\n").filter(Boolean).map((l) => `    ${l}`).join("\n"));
+        check(r.status === 0, "保管庫の画像の画素が、BART 単体の結果と全画素で一致する（差 0）");
+      }
+    }
+
     console.log("\n[2b] 軌跡を作る（有理近似の黄金角）: 番号が合わないと実行できず、合う番号で再構成できる");
     await pick(path.join(work, "ragaksp.hdr"));
     await tid(page, "ksp-choose").click();
@@ -378,6 +402,68 @@ async function main(): Promise<number> {
     check(label0 !== label1, "「次のスポーク」で表示が進む", { label0, label1 });
     await shot(page, "08-sequence");
 
+    // 波形から読み取った値（入力値とは別に JAR が bart seq の出力から測る）を、入力と突き合わせる。
+    const readMeasured = async () => {
+      const text = (await tid(page, "seq-measured").innerText()).trim();
+      const te = Number((/TE ([0-9.]+) ms/.exec(text) ?? [])[1]);
+      const tr = Number((/TR ([0-9.]+) ms/.exec(text) ?? [])[1]);
+      const step = Number((/([0-9.]+)°/.exec(text) ?? [])[1]);
+      return { text, te, tr, step };
+    };
+    const m1 = await readMeasured();
+    check(Math.abs(m1.te - 1.9) <= 0.01 && Math.abs(m1.tr - 3.11) <= 0.005, `波形から読み取った TE・TR が入力（1.9・3.11 ms）と合う（${m1.te}・${m1.tr}）`, m1.text);
+    const unit = 360 / 21;
+    check(m1.step > 0 && Math.abs(m1.step / unit - Math.round(m1.step / unit)) < 0.01, `隣り合うスポークの角度の差（${m1.step}°）が 360° ÷ 21 本の整数倍`, m1.text);
+    await tid(page, "seq-te").fill("2.1");
+    await tid(page, "seq-tr").fill("3.5");
+    await tid(page, "seq-make").click();
+    await page.waitForFunction(() => {
+      const all = document.querySelectorAll('[data-testid="seq-measured"]');
+      return /TR 3\.50? ms/.test(all[all.length - 1]?.textContent ?? "");
+    }, null, { timeout: 60_000 });
+    const m2 = await readMeasured();
+    check(Math.abs(m2.te - m1.te - 0.2) <= 0.01, `TE を 0.2 ms 延ばすと、読み取った TE も 0.2 ms 延びる（${m1.te} → ${m2.te}）`, m2.text);
+
+    // 図と入力値の保存（保存先のフォルダは検査用に差し替える）。
+    const saveDir = path.join(work, "seq-save");
+    fs.mkdirSync(saveDir, { recursive: true });
+    await pick(saveDir);
+    await tid(page, "seq-save-png").click();
+    await tid(page, "seq-save-json").click();
+    await page.waitForTimeout(2500);
+    const png = path.join(saveDir, "sequence.png");
+    const json = path.join(saveDir, "sequence.json");
+    check(fs.existsSync(png) && fs.readFileSync(png).subarray(1, 4).toString() === "PNG" && fs.statSync(png).size > 5000, "図（PNG）が保存される", fs.existsSync(png) ? fs.statSync(png).size : "無い");
+    if (fs.existsSync(png)) fs.copyFileSync(png, path.join(OUT_DIR, "08b-sequence-saved.png"));
+    const saved = fs.existsSync(json) ? (JSON.parse(fs.readFileSync(json, "utf8")) as { request?: { teMs?: number; trMs?: number }; summary?: { measuredTeMs?: number } }) : null;
+    check(saved?.request?.teMs === 2.1 && saved.request.trMs === 3.5 && Math.abs((saved.summary?.measuredTeMs ?? NaN) - m2.te) < 0.01, "入力値（JSON）が保存され、画面の値と同じ", saved?.request);
+
+    // 多エコー: エコー数 3・間隔 2.8 ms（TR を 12 ms に延ばす。間隔 2.4 ms 以下はこの条件では実現できない）。
+    await tid(page, "seq-echoes").fill("3");
+    await tid(page, "seq-dte").fill("2.8");
+    await tid(page, "seq-tr").fill("12");
+    await tid(page, "seq-make").click();
+    await page.waitForFunction(() => {
+      const all = document.querySelectorAll('[data-testid="seq-measured"]');
+      return /TR 12(\.0+)? ms/.test(all[all.length - 1]?.textContent ?? "");
+    }, null, { timeout: 60_000 });
+    const sum3 = (await tid(page, "seq-summary").innerText()).trim();
+    check(/\b3\b/.test(sum3.replace(/TE [0-9.]+ ms|TR [0-9.]+ ms/g, "")), "多エコー（3 エコー）の要約が出る", sum3.slice(0, 200));
+    await shot(page, "08c-sequence-3echoes");
+
+    // 実現できない条件（TE が短すぎる）: bart seq の失敗を理由つきで見せ、古い図を残さない。
+    await tid(page, "seq-te").fill("0.3");
+    await tid(page, "seq-make").click();
+    await tid(page, "seq-failure").waitFor({ state: "visible", timeout: 60_000 });
+    const failText = (await tid(page, "seq-failure").innerText()).trim();
+    // （ブラウザ側に渡す関数の中で名前つきの関数を作ると、tsx の変換で落ちる。1 つずつ評価する。）
+    const anyVisible = (id: string) =>
+      page.evaluate((testid) => Array.from(document.querySelectorAll<HTMLElement>(`[data-testid="${testid}"]`)).some((e) => e.offsetParent !== null), id);
+    const stale = { summary: await anyVisible("seq-summary"), timeline: await anyVisible("seq-timeline-card"), kspace: await anyVisible("seq-kspace-card") };
+    check(/bart seq/.test(failText), "実現できない TE は、失敗の理由が出る", failText.slice(0, 200));
+    check(!stale.summary && !stale.timeline && !stale.kspace, "失敗したときに、前の図と要約が残らない", stale);
+    await shot(page, "08d-sequence-failure");
+
     // シーケンスの窓は再構成の窓に重なるので、最小化してから次へ進む。
     await page.getByTestId("plugin-window-minimize").last().click();
     await tid(page, "open-sim").click();
@@ -406,6 +492,54 @@ async function main(): Promise<number> {
     );
     check(bright.every((b) => b < 0.1), `3 枚とも白飛びしていない（最大輝度の画素の割合 ${bright.map((b) => b.toFixed(3)).join("・")}）`);
     await shot(page, "09-simulation");
+
+    // 入力を変えて再計算: 小さい画像・雑音あり・基準と同じ設定を 1 つ（同じ設定・同じ乱数の種なら差は 0）。
+    const nrmseOf = () =>
+      page.evaluate(() =>
+        [1, 2].map((i) => {
+          const all = document.querySelectorAll(`canvas[data-testid="sim-diff-${i}"]`);
+          const title = all[all.length - 1]?.parentElement?.firstElementChild?.textContent ?? "";
+          const m = title.match(/(\d+(?:\.\d+)?)\s*$/);
+          return m ? Number(m[1]) : NaN;
+        }),
+      );
+    const phantoms = await tid(page, "sim-phantom").locator("option").evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value));
+    await tid(page, "sim-phantom").selectOption(phantoms[phantoms.length - 1]);
+    await tid(page, "sim-coils").fill("4");
+    await tid(page, "sim-size").fill("96");
+    await tid(page, "sim-snr").fill("20");
+    await tid(page, "sim-seed").fill("7");
+    await tid(page, "sim-spokes-0").fill("89");
+    await tid(page, "sim-spokes-1").fill("89");
+    await tid(page, "sim-spokes-2").fill("34");
+    await tid(page, "sim-add").click();
+    check(await tid(page, "sim-spokes-3").isVisible(), "設定を足すと 4 つ目の欄が出る");
+    await tid(page, "sim-remove-3").click();
+    check((await page.getByTestId("sim-spokes-3").count()) === 0 || !(await tid(page, "sim-spokes-3").isVisible()), "足した設定を外せる");
+    await tid(page, "sim-run").click();
+    await page.waitForFunction(() => {
+      const all = document.querySelectorAll('[data-testid="sim-result"]');
+      const el = all[all.length - 1] as HTMLElement | undefined;
+      const c = el?.querySelector('canvas[data-testid="sim-image-0"]') as HTMLCanvasElement | null;
+      return !!c && c.width === 96;
+    }, null, { timeout: 300_000 });
+    const n2 = await nrmseOf();
+    check(n2[0] === 0, `基準と同じ設定・同じ乱数の種は、差（NRMSE）が 0（${n2[0]}）`);
+    check(n2[1] > 0.01 && n2[1] < 1, `スポークを減らした設定は差が出る（${n2[1]}。比較が効いていることの確認）`);
+    await shot(page, "09b-simulation-noise");
+    const simDir = path.join(work, "sim-save");
+    fs.mkdirSync(simDir, { recursive: true });
+    await pick(simDir);
+    await tid(page, "sim-save-png").click();
+    await tid(page, "sim-save-json").click();
+    await page.waitForTimeout(2500);
+    const simFiles = fs.readdirSync(simDir);
+    const simPng = simFiles.find((f) => f.endsWith(".png"));
+    const simJson = simFiles.find((f) => f.endsWith(".json"));
+    check(!!simPng && fs.statSync(path.join(simDir, simPng)).size > 5000, "撮像シミュレーションの図（PNG）が保存される", simFiles);
+    if (simPng) fs.copyFileSync(path.join(simDir, simPng), path.join(OUT_DIR, "09c-simulation-saved.png"));
+    const simSaved = simJson ? JSON.parse(fs.readFileSync(path.join(simDir, simJson), "utf8")) : null;
+    check(JSON.stringify(simSaved ?? {}).includes('"seed":7') || simSaved?.request?.seed === 7, "入力値（JSON）に乱数の種 7 が残る", simJson);
 
     console.log(`\n出力: ${OUT_DIR}`);
     return summary();
