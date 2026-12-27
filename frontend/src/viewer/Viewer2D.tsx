@@ -76,6 +76,9 @@ import { dicomDateToIso, readColormapName, readInvert, resolveSliceIndex } from 
 import { paddingRangeOf, readModalitySlice, readModalitySliceSync } from "./pixelCalibration";
 import { repairColorFunction, type RepairableViewport } from "./colorFunctionRepair";
 import { rangeFromWindow, voiFunctionOfViewport, windowFromRange, type VoiRange as WindowRange } from "./voiFunction";
+import { convertRange, type Tone, type ToneChoice } from "./toneCurve";
+import { notifyTone, TileTone, type ToneSnapshot, type ToneState, type ToneViewport } from "./tileTone";
+import { headerVoiFunction, voiLutOf } from "./voiLut";
 import { flatSliceGuardRange, refineFlatSliceWindow, type VoiRange } from "./flatSliceWindow";
 import { headerWindowUsable, rescaleCollapses, resolveHeaderFallback, seriesSpreadRange } from "./initialWindow";
 import { readModalityValues, readModalityValuesCalibrated } from "./seriesValues";
@@ -180,7 +183,7 @@ import { useDateFormat } from "../i18n/dateFormat";
 import { listSegmentsForStack, readSegmentMask, type PluginSegment, type PluginSegmentMask } from "./segmentMask";
 import { cornerstoneSegmentAccess } from "./segmentAccess";
 
-type ViewSnapshot = { transform: ViewTransform; voi: { lower: number; upper: number } | null; source: WindowSourceState | null };
+type ViewSnapshot = { transform: ViewTransform; voi: { lower: number; upper: number } | null; source: WindowSourceState | null; tone?: ToneSnapshot };
 
 /** カラー（RGB/YBR/PALETTE）画像か。MONOCHROME 以外を色付きとみなす。LUT/Invert の可否判定に使う。 */
 function isColorImage(inf: ImageInfo | null): boolean {
@@ -743,6 +746,46 @@ export function Viewer2D({
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [inverted, setInverted] = useState(false);
+  // 階調関数（viewer/tileTone.ts）。選択は保存せず、同じシリーズの間だけ保つ。
+  const [toneState, setToneState] = useState<ToneState | null>(null);
+  const toneRef = useRef<TileTone | null>(null);
+  const toneReadyRef = useRef(false);
+  const toneSeriesRef = useRef<string | undefined>(undefined);
+  const toneOf = (): TileTone => {
+    toneRef.current ??= new TileTone({
+      viewport: () => (viewportRef.current as unknown as ToneViewport | null) ?? null,
+      image: () => {
+        const vp = viewportRef.current;
+        const imageId = vp?.getCurrentImageId?.() ?? imageIdsRef.current[indexRef.current];
+        if (!vp || !imageId) return null;
+        const inf = readImageInfo(imageId);
+        const lut = voiLutOf(imageId);
+        return {
+          fn: headerVoiFunction(imageId),
+          lut,
+          hasLut: !!lut,
+          hasWindow: inf.windowCenter !== undefined && inf.windowWidth !== undefined,
+          // カラー LUT の使用中・カラー画像・差分画像は線形に固定する。
+          locked: isColorImage(inf) || !!dsaNativeImageId(imageId) || readColormapName(vp, [GRAY_COLORMAP, GRAY_COLORMAP_M1]) !== null,
+        };
+      },
+      onChange: () => {
+        const tone = toneRef.current;
+        const vp = viewportRef.current;
+        if (!tone || !vp) return;
+        setToneState(tone.state());
+        // 表しか無い画像の既定は DICOM の表なので、窓の出自は DICOM。
+        if (tone.tone === "voilut" && getWindowSource(vp.element)?.origin === "computed") {
+          setWindowSource(vp.element, { origin: "header" });
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const range = (vp.getProperties() as any)?.voiRange;
+        if (range) showVoi(range);
+        notifyTone();
+      },
+    });
+    return toneRef.current;
+  };
   // スタック再構築（C/T 切替・ThickSlab の ON/OFF・厚み変更）をまたいで表示状態（zoom/pan/rotation/
   // flip＋VOI）を維持するための退避。setStack はカメラをリセットするため、同一シリーズ幾何
   // （rows/cols/modality 一致）のときだけ再適用する（別シリーズには持ち越さない）。
@@ -751,6 +794,8 @@ export function Viewer2D({
     pres: any;
     voi: { lower: number; upper: number } | null;
     source: WindowSourceState | null;
+    /** `voi` を当てたときの階調（範囲の約束）。 */
+    tone?: Tone;
     rows?: number;
     cols?: number;
     modality?: string;
@@ -956,7 +1001,7 @@ export function Viewer2D({
     if (!vp) return null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const range = (vp.getProperties() as any)?.voiRange ?? null;
-    return { transform: readTransform(vp), voi: range, source: getWindowSource(vp.element) };
+    return { transform: readTransform(vp), voi: range, source: getWindowSource(vp.element), tone: toneOf().snapshot() };
   };
   const updateUndoRedo = () => {
     setCanUndo(histIdxRef.current > 0);
@@ -986,7 +1031,8 @@ export function Viewer2D({
     applyTransform(vp, s.transform);
     if (s.voi) {
       if (s.source) setWindowSource(vp.element, s.source);
-      vp.setProperties({ voiRange: s.voi });
+      if (s.tone) toneOf().restore(s.tone, s.voi);
+      else vp.setProperties({ voiRange: s.voi });
       vp.render();
       showVoi(s.voi);
     }
@@ -1323,6 +1369,7 @@ export function Viewer2D({
           pres: presNow,
           voi: range,
           source: getWindowSource(vp.element),
+          tone: toneRef.current?.tone,
           rows: infoRef.current?.rows,
           cols: infoRef.current?.columns,
           modality: infoRef.current?.modality,
@@ -1359,6 +1406,18 @@ export function Viewer2D({
 
     const onStackNewImage = () => {
       prepareScalarsForRender(scalarsOf(viewportRef.current));
+      // 画像を替えると描画部品が階調関数を画像の値へ戻すので、当て直す。
+      if (toneReadyRef.current && !disposed) toneOf().apply();
+    };
+
+    // 表の表示中に窓を変えたら線形にする。
+    const onToneVoi = () => {
+      if (toneReadyRef.current && !disposed) toneOf().onVoiModified();
+    };
+
+    // 色の LUT を着脱すると色関数が入れ替わる。
+    const onToneColormap = () => {
+      if (toneReadyRef.current && !disposed) toneOf().apply();
     };
 
     // VOI(WW/WL) を読み戻す。voiRange は [lower, upper]（モダリティ値）。WW=upper−lower, WL=中点。
@@ -1411,8 +1470,10 @@ export function Viewer2D({
         const sameRange = (a: VoiRange | null, b: VoiRange): boolean =>
           !!a && Math.abs(a.lower - b.lower) <= 1e-9 && Math.abs(a.upper - b.upper) <= 1e-9;
         /** 読み込みの後から決まる窓を当てる（「既定に戻す」の行き先もこれになる）。 */
-        const applyLate = (range: VoiRange, source: WindowSourceState, recreate?: (r: VoiRange) => void): void => {
+        const applyLate = (linear: VoiRange, source: WindowSourceState, recreate?: (r: VoiRange) => void): void => {
           try {
+            // 値から求めた範囲は線形の約束なので、SIGMOID なら直す。
+            const range = convertRange(linear, "linear", toneOf().tone);
             defaultWindowRef.current = { range, source };
             setWindowSource(el, source);
             if (recreate) recreate(range);
@@ -1514,6 +1575,7 @@ export function Viewer2D({
         // これにより「デフォルトでない表示状態のまま ThickSlab を ON にしても、その状態で表示」される。
         // 上の resetCamera（正しいフィット）を土台に相対ズーム/パン/回転/flip を重ねる（ResizeObserver と同順序）。
         const prevView = lastViewRef.current;
+        let carriedTone: Tone | undefined;
         if (
           prevView &&
           prevView.rows === inf.rows &&
@@ -1538,9 +1600,14 @@ export function Viewer2D({
             try {
               if (prevView.source) setWindowSource(el, prevView.source);
               viewport.setProperties({ voiRange: prevView.voi });
+              carriedTone = prevView.tone;
             } catch { /* ignore */ }
           }
         }
+        toneOf().adopt(carriedTone ?? (voiFunctionOfViewport(viewport) === "SIGMOID" ? "sigmoid" : "linear"));
+        toneReadyRef.current = true;
+        toneOf().apply();
+        setToneState(toneOf().state());
         viewport.render();
         setWlSource(getWindowSource(el));
         lateFallback?.();
@@ -1559,6 +1626,17 @@ export function Viewer2D({
       if (!disposed) setWlSource(getWindowSource(viewportRef.current?.element));
     };
 
+    // 階調の選択は、別のシリーズへ持ち越さない。読み込みが終わるまでは当て直さない。
+    toneReadyRef.current = false;
+    const toneSeries = seriesUidOf(imageIdsRef.current[0] ?? "");
+    if (toneSeries && toneSeries !== toneSeriesRef.current) {
+      toneSeriesRef.current = toneSeries;
+      if (toneRef.current) {
+        toneRef.current.choice = "dicom";
+        toneRef.current.adopt("linear");
+      }
+      setToneState(null);
+    }
     const live: LiveSetup = { teardown: () => {}, ready: false, pending: false };
     const prevLive = liveSetupRef.current;
     if (prevLive?.pending) {
@@ -1632,6 +1710,8 @@ export function Viewer2D({
         viewportRef.current = viewport;
         // 1 枚目の描画の前から付ける（1 枚目が値なしだけだと、その値域で描画の状態が壊れる。viewer/scalarRange.ts）。
         element.addEventListener(EVENTS.STACK_NEW_IMAGE, onStackNewImage);
+        element.addEventListener(EVENTS.VOI_MODIFIED, onToneVoi);
+        element.addEventListener(EVENTS.COLORMAP_MODIFIED, onToneColormap);
         element.addEventListener(EVENTS.VOI_MODIFIED, onRepairVoi);
         element.addEventListener(WINDOW_SOURCE_EVENT, onWindowSource);
         await viewport.setStack(imageIdsRef.current, indexRef.current);
@@ -1811,6 +1891,8 @@ export function Viewer2D({
       resizeObserver?.disconnect();
       element.removeEventListener(EVENTS.CAMERA_MODIFIED, onCameraModified);
       element.removeEventListener(EVENTS.STACK_NEW_IMAGE, onStackNewImage);
+      element.removeEventListener(EVENTS.VOI_MODIFIED, onToneVoi);
+      element.removeEventListener(EVENTS.COLORMAP_MODIFIED, onToneColormap);
       element.removeEventListener("pointerdown", onFocusPointerDown);
       removeSelectionGestures?.();
       // 描画中のまま壊すと全体の描画中フラグが残り、以後どこにも描けなくなる
@@ -2136,6 +2218,7 @@ export function Viewer2D({
     const v = vp();
     if (!v || !(width > 0)) return;
     try {
+      toneOf().leaveLut();
       setWindowSource(v.element, { origin });
       v.setProperties({ voiRange: rangeFromWindow(center, width, voiFunctionOfViewport(v)) });
       v.render();
@@ -2145,7 +2228,14 @@ export function Viewer2D({
     }
   };
   // 既定の窓へ戻す。DICOM の窓があればそれ（値と重ならず替えた場合は、替えた窓）、無ければ校正値の既定か、開いたときの窓。
+  // 「DICOM の指定」の階調に戻してから、窓を戻す（表の表示に戻るなら窓は当てない）。
   const resetWindow = () => {
+    if (!vp()) return;
+    toneOf().choice = "dicom";
+    toneOf().apply();
+    if (toneOf().tone !== "voilut") resetWindowValues();
+  };
+  const resetWindowValues = () => {
     const v = vp();
     if (!v) return;
     const inf = infoRef.current;
@@ -2190,6 +2280,14 @@ export function Viewer2D({
     }
     return { imageId, center: 0, width: 1 };
   };
+
+  const getToneState = (): ToneState | null => (viewportRef.current ? toneOf().state() : null);
+  const setToneChoice = (choice: ToneChoice): void => {
+    if (!viewportRef.current) return;
+    toneOf().setChoice(choice);
+    scheduleCapture();
+  };
+  const getToneRender = () => (viewportRef.current ? toneOf().render() : null);
 
   /** いま表示している窓 [lo, hi]（校正値の単位。voiRange は値 / SUV 係数の空間なので、係数を掛けて戻す）。無ければ null。 */
   const currentWindowValues = (): { lo: number; hi: number } | null => {
@@ -2365,6 +2463,7 @@ export function Viewer2D({
       windowCenter: w?.center ?? 0,
       windowWidth: w?.width ?? 1,
       windowSource: getWindowSource(v.element)?.origin,
+      voiFunction: ({ linear: "LINEAR", sigmoid: "SIGMOID", voilut: "VOI_LUT" } as const)[toneOf().tone],
       unit: calibratedUnit(infoRef.current),
       // 内部のグレースケール colormap は「LUT 未適用」として畳み、LUT は
       // 内部の登録名ではなく**ユーザーが選んだ LUT 名**（"10_Percent" 等）で返す。
@@ -3699,7 +3798,7 @@ export function Viewer2D({
   // 画面メニュー/ツールバーからの一括コマンド。最新の実装を ref に保持し、登録は wrapper 経由で常に最新を呼ぶ。
   const commandsRef = useRef<ViewerCommands>({
     fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow,
-    getWindowState, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
+    getWindowState, getToneState, setToneChoice, getToneRender, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
     getStackImageIds: () => [...imageIdsRef.current],
@@ -3713,7 +3812,7 @@ export function Viewer2D({
   });
   commandsRef.current = {
     fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow,
-    getWindowState, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
+    getWindowState, getToneState, setToneChoice, getToneRender, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
     // 重畳・派生シリーズ保存・貸したビューポートが**同じ並び**を見るための入口（H31）。
@@ -3742,6 +3841,9 @@ export function Viewer2D({
       setWindowLevel: (c, w, origin) => commandsRef.current.setWindowLevel(c, w, origin),
       resetWindow: () => commandsRef.current.resetWindow(),
       getWindowState: () => commandsRef.current.getWindowState(),
+      getToneState: () => commandsRef.current.getToneState(),
+      setToneChoice: (c) => commandsRef.current.setToneChoice(c),
+      getToneRender: () => commandsRef.current.getToneRender(),
       getSuvContext: () => commandsRef.current.getSuvContext(),
       getTargetInfo: () => commandsRef.current.getTargetInfo(),
       getViewState: () => commandsRef.current.getViewState(),
@@ -3945,6 +4047,11 @@ export function Viewer2D({
       {/* 画像・オーバーレイ一式を入れる枠。スケールバー ON のときは右に固定幅の列を空け、OFF なら従来どおり全面。
           オーバーレイの座標はこの枠が基準になるので、列の分だけ縮んでも位置がずれない。 */}
       <div style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: valueScaleBar ? SCALE_BAR_WIDTH : 0 }}>
+      {compact && toneState && toneState.tone !== "linear" && (
+        <span data-testid="status-voi-tone" data-tone={toneState.tone} style={toneCellBadge}>
+          {toneState.tone === "sigmoid" ? "SIGMOID" : "VOI LUT"}
+        </span>
+      )}
       {/* 深層: ピクセル canvas（Cornerstone3D が内部に canvas を生成） */}
           <div ref={elementRef} data-testid="viewer2d-canvas-host" style={pixelLayer} />
           {/* プラグインの値マップ（H4a）。base 画像の表示矩形に重ね、対象スライスのときだけ出す。
@@ -4201,6 +4308,11 @@ export function Viewer2D({
               {t(windowSourceLabelKey(wlSource))}
             </span>
           )}
+          {toneState && toneState.tone !== "linear" && (
+            <span data-testid="status-voi-tone" data-tone={toneState.tone} style={wlSourceBadge} title={t("viewer2d.wl.adjust.tone.badge")}>
+              {toneState.tone === "sigmoid" ? "SIGMOID" : "VOI LUT"}
+            </span>
+          )}
           {!compact && info?.modalityLut?.reason && (
             <span data-testid="status-modality-lut" data-reason={info.modalityLut.reason} style={wlSourceFallbackBadge}>
               {t(`modalityLut.reason.${info.modalityLut.reason}`)}
@@ -4431,6 +4543,10 @@ const wlSourceBadge: React.CSSProperties = {
   fontSize: 10,
   color: "#4a5a68",
   whiteSpace: "nowrap",
+};
+const toneCellBadge: React.CSSProperties = {
+  position: "absolute", top: 4, left: "50%", transform: "translateX(-50%)", zIndex: 4, pointerEvents: "none",
+  fontSize: 9, lineHeight: "13px", padding: "0 4px", borderRadius: 7, background: "#fff", color: "#0b5cad", border: "1px solid #0b5cad",
 };
 const wlSourceFallbackBadge: React.CSSProperties = { ...wlSourceBadge, borderColor: "#c98a00", color: "#8a5a00", background: "#fff6e0" };
 const statusBarCompact: React.CSSProperties = { fontSize: 11, gap: 6, padding: "5px 8px" };

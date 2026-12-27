@@ -61,6 +61,8 @@ const dict: Record<string, string> = {
   "imgExport.dicom.display.keep": "Do not record; keep the file as is (not a single byte changed)",
   "imgExport.dicom.note.tags": "Pixels, UIDs and patient information stay as they are; only the window width/center (and invert) are written to the tags. The original values are kept in OriginalAttributesSequence. Invert (Presentation LUT Shape) is ignored by many viewers for CT and MR. A pseudo-color LUT is not recorded in DICOM.",
   "imgExport.dicom.note.keep": "The original file is written as is. The display state is not recorded.",
+  "imgExport.dicom.warn.sigmoid": "The view uses SIGMOID. A linear window is saved, so the reopened image will look different from the screen.",
+  "imgExport.dicom.warn.voilut": "The view uses the VOI LUT. A linear window is saved and the table is removed, so the reopened image will look different from the screen.",
   "imgExport.dicom.warn": "The DICOM header contains the patient name, patient ID and so on, and is not anonymized. UIDs are unchanged too, so importing the file back into the same database overwrites the original image.",
   "imgExport.dicom.block.synthetic": "Not available for synthesized views",
   "imgExport.dicom.block.video": "Not available for video",
