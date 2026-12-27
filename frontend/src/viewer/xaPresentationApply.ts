@@ -18,6 +18,8 @@
  */
 
 import type { XaPresentationState } from "../api";
+import { parseLut, type LookupTable } from "./lutTable";
+import { voiFunctionOf, type VoiFunction } from "./voiFunction";
 
 /** 当てられなかった理由（i18n キーの語尾に使う）。 */
 export type UnappliedReason =
@@ -30,14 +32,39 @@ export type UnappliedReason =
   | "multipleVoiItems"
   | "graphicUnits"
   | "graphics"
-  | "maskNotApplicable";
+  | "maskNotApplicable"
+  | "toneDsa"
+  | "toneColor";
+
+/** 表示状態が指定する階調。窓と表の両方があるときは、画像と同じく窓が既定。 */
+export interface PresentationVoi {
+  window: { center: number; width: number } | null;
+  fn: VoiFunction;
+  lut: LookupTable | null;
+}
+
+/** 当てる先のタイルの事情。 */
+export interface PresentationTileFacts {
+  /** 表の入力（画像の値）が負になりうるか。表示状態の VR が implicit のときだけ使う。 */
+  signedInput: boolean;
+  /** 階調が線形に固定されている理由。 */
+  toneLock: "dsa" | "color" | null;
+}
+
+/** タイルに当てる表示の指定。 */
+export interface PresentationDisplay {
+  voi: PresentationVoi | null;
+  invert: boolean;
+  rotation: number;
+  flipHorizontal: boolean;
+}
 
 export interface PresentationPlan {
   /** この GSPS が今の画像を参照しているか。false なら適用してはいけない。 */
   matchesImage: boolean;
   /** 参照フレーム（**0 origin**）。空なら全フレーム。 */
   frameIndices: number[];
-  voi: { windowCenter: number; windowWidth: number } | null;
+  voi: PresentationVoi | null;
   invert: boolean;
   rotation: number;
   flipHorizontal: boolean;
@@ -53,11 +80,13 @@ export interface PresentationPlan {
  * @param state    backend が読んだ GSPS
  * @param sopUid   いま開いているインスタンスの SOP Instance UID
  * @param frameCnt いま開いている画像のフレーム数（マスク指定が範囲外なら当てない）
+ * @param tile     当てる先のタイルの事情
  */
 export function planPresentation(
   state: XaPresentationState,
   sopUid: string,
   frameCnt: number,
+  tile: PresentationTileFacts = { signedInput: false, toneLock: null },
 ): PresentationPlan {
   const ref = state.referencedImages.find((r) => r.sopInstanceUid === sopUid);
   const unapplied: UnappliedReason[] = [];
@@ -112,10 +141,28 @@ export function planPresentation(
     mmPerPx = Math.abs(mmPerPxRow - mmPerPxCol) < 1e-6 ? mmPerPxRow : null;
   }
 
+  let voi: PresentationVoi | null = null;
+  if (state.voi) {
+    const { windowCenter: center, windowWidth: width, lut: raw } = state.voi;
+    const window = center != null && width != null && width > 0 ? { center, width } : null;
+    let lut: LookupTable | null = null;
+    if (raw) {
+      const parsed = parseLut(raw.descriptor, base64Bytes(raw.data), raw.signed ?? tile.signedInput);
+      if (parsed.ok) lut = parsed.lut;
+      else if (!unapplied.includes("voiLutData")) unapplied.push("voiLutData");
+    }
+    if (window || lut) voi = { window, fn: voiFunctionOf(state.voi.function), lut };
+  }
+  // DSA の表示（この指定で DSA になる場合を含む）とカラーの表示では、階調は線形のまま。
+  const lock = dsa ? "dsa" : tile.toneLock;
+  if (lock && voi && (voi.window ? voi.fn === "SIGMOID" : voi.lut !== null)) {
+    unapplied.push(lock === "dsa" ? "toneDsa" : "toneColor");
+  }
+
   return {
     matchesImage: true,
     frameIndices,
-    voi: state.voi,
+    voi,
     invert: state.invert,
     rotation: state.rotation,
     flipHorizontal: state.flipHorizontal,
@@ -125,13 +172,30 @@ export function planPresentation(
   };
 }
 
+/**
+ * GSPS の向き（時計回りに回してから左右反転。PS3.3 C.10.6）を、描画部品の回転角にする。
+ * 描画部品は画像を左右反転してから回すので、反転があるときは角度の向きが逆になる。
+ */
+export function viewportRotation(rotation: number, flipHorizontal: boolean): number {
+  return flipHorizontal ? (360 - rotation) % 360 : rotation;
+}
+
 /** 「何を当てたか」を人に見せる並び（i18n キーの語尾）。 */
 export function appliedItems(plan: PresentationPlan): string[] {
   const out: string[] = [];
-  if (plan.voi) out.push("voi");
+  // 表だけの指定は、階調が固定されているあいだは当たらない。
+  const toneOnly = plan.voi && !plan.voi.window;
+  if (plan.voi && !(toneOnly && plan.unapplied.some((r) => r === "toneDsa" || r === "toneColor"))) out.push("voi");
   if (plan.invert) out.push("invert");
   if (plan.rotation !== 0 || plan.flipHorizontal) out.push("orientation");
   if (plan.dsa) out.push("dsa");
   if (plan.mmPerPx != null) out.push("calibration");
+  return out;
+}
+
+function base64Bytes(text: string): Uint8Array {
+  const bin = atob(text);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }

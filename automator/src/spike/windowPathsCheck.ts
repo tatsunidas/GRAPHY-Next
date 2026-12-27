@@ -165,17 +165,18 @@ async function main(): Promise<void> {
       (mcp as McpStdio | null)?.close?.();
     });
 
-    // 表示状態（GSPS）の読み込み。当てる先がグリッドの先頭セルで、読み込みの操作は単独の表示にしか無いため、
-    // 画面の操作では窓が当たらない（この変更の前から）。当たらないことを記録して、未達として数えない。
+    // 表示状態（GSPS）の読み込み（1 枚表示）。
     await run("gsps", async () => {
       const v = await open2d("WP-XA");
       await v.getByTestId("xa-pr-open").click();
       await v.locator('[data-testid^="xa-pr-apply-"]').first().click({ timeout: 30_000 });
       await v.waitForTimeout(1500);
       await v.getByTestId("xa-pr-close").click();
-      report.gsps = await range(v);
+      const r = await range(v);
       await shot(v, "gsps");
-      console.log(`  [未達] GSPS（窓 1000/2000）を当てた後の窓: ${JSON.stringify(report.gsps)}`);
+      check(r.lower === 0 && r.upper === 2000, "GSPS（窓 1000/2000）を当てると窓が変わる", r);
+      const o = await origins(v);
+      check(o[0] === "user", "GSPS で当てた窓の出自は user", o);
     });
 
     await run("sync", async () => {

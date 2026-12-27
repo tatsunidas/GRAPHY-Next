@@ -81,6 +81,7 @@ import { fetchSettings } from "../settings/settingsApi";
 import { repairColorFunction, type RepairableViewport } from "./colorFunctionRepair";
 import { rangeFromWindow, voiFunctionOfViewport, windowFromRange, type VoiRange as WindowRange } from "./voiFunction";
 import { convertRange, type Tone, type ToneChoice } from "./toneCurve";
+import { viewportRotation, type PresentationDisplay } from "./xaPresentationApply";
 import { notifyTone, TileTone, type ToneSnapshot, type ToneState, type ToneViewport } from "./tileTone";
 import { headerVoiFunction, voiLutOf } from "./voiLut";
 import { flatSliceGuardRange, refineFlatSliceWindow, type VoiRange } from "./flatSliceWindow";
@@ -113,7 +114,7 @@ import { computeScaleBar, type ScaleBar } from "./scaleBar";
 import { getOrCreateCameraSync, getOrCreateVoiOriginSync, getOrCreateVoiSync, getOrCreatePresentationSync, getOrCreateSeriesVoiSync, broadcastSeriesProperties, captureVoiBaseline, clearVoiBaseline } from "./sync";
 import { registerReferenceSource, bumpReference, subscribeReference, computeReferenceSegments, type RefSegment } from "./referenceLines";
 import { srMeasurementPayload } from "./srPayload";
-import { registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerPdfDocumentRequest, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult , type RangePickResult } from "./viewerCommands";
+import { registerPresentationTarget, registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerPdfDocumentRequest, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult , type RangePickResult } from "./viewerCommands";
 import { bytesToBase64, studyMismatch } from "./pdfDocument";
 import { buildCreatedRoiMeta, buildPluginMeta, computeCalipers, hasShapeCalipers, pickPluginMeta, planeHasGeometry, readRoiStats, roiPointsPx, roiVerticesLps } from "./roiRead";
 import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR, cancelContourDrawing, guardSculptor, sculptorToolConfig } from "./roiContourTools";
@@ -550,6 +551,7 @@ export function Viewer2D({
   showControls = true,
   chrome = true,
   syncGroupId,
+  presentationGroup,
   viewSyncEnabled,
   referenceLinesEnabled,
   crossPointTileId,
@@ -582,6 +584,8 @@ export function Viewer2D({
   chrome?: boolean;
   /** 指定すると、共有ツールグループ＋camera/VOI 同期に参加（GridView リンク）。 */
   syncGroupId?: string;
+  /** 表示状態ファイルの当て先の組（同じ値の 1 枚表示・分割表示のコマに当てる）。 */
+  presentationGroup?: string;
   /** シリーズ Sync: true で base ビューポートをグローバル presentation+VOI synchronizer に参加させ、
    *  他タイルと W/L・Zoom・Pan・Rotation・Flip・Invert・LUT を連動させる（SliderView base 専用）。 */
   viewSyncEnabled?: boolean;
@@ -758,6 +762,9 @@ export function Viewer2D({
   const toneRef = useRef<TileTone | null>(null);
   const toneReadyRef = useRef(false);
   const toneSeriesRef = useRef<string | undefined>(undefined);
+  // 読み込みが終わる前に届いた表示状態の指定。
+  const pendingPresentationRef = useRef<PresentationDisplay | null>(null);
+  const applyDisplayRef = useRef<((display: PresentationDisplay) => void) | null>(null);
   const toneOf = (): TileTone => {
     toneRef.current ??= new TileTone({
       viewport: () => (viewportRef.current as unknown as ToneViewport | null) ?? null,
@@ -1656,6 +1663,9 @@ export function Viewer2D({
         viewport.render();
         setWlSource(getWindowSource(el));
         lateFallback?.();
+        const presented = pendingPresentationRef.current;
+        pendingPresentationRef.current = null;
+        if (presented) applyDisplayRef.current?.(presented);
         publishDicomWindows();
         applyPetDefaultLut(inf.modality, isDead);
 
@@ -1678,8 +1688,9 @@ export function Viewer2D({
     const toneSeries = seriesUidOf(imageIdsRef.current[0] ?? "");
     if (toneSeries && toneSeries !== toneSeriesRef.current) {
       toneSeriesRef.current = toneSeries;
+      pendingPresentationRef.current = null;
       if (toneRef.current) {
-        toneRef.current.choice = "dicom";
+        toneRef.current.present(null); // 読み込み前なので画面には当たらず、指定だけを捨てる
         toneRef.current.adopt("linear");
       }
       setToneState(null);
@@ -2278,8 +2289,7 @@ export function Viewer2D({
   // 「DICOM の指定」の階調に戻してから、窓を戻す（表の表示に戻るなら窓は当てない）。
   const resetWindow = () => {
     if (!vp()) return;
-    toneOf().choice = "dicom";
-    toneOf().apply();
+    toneOf().present(null);
     if (toneOf().tone !== "voilut") resetWindowValues();
   };
   const resetWindowValues = () => {
@@ -2310,6 +2320,30 @@ export function Viewer2D({
       /* ignore */
     }
   };
+  // 表示状態ファイルの指定を当てる。反転と向きは書かれた値にする（トグルにしない。当て直しても戻らない）。
+  const applyDisplay = (display: PresentationDisplay) => {
+    const v = vp();
+    if (!v) return;
+    if (!isColorImage(infoRef.current)) {
+      v.setProperties({ invert: display.invert });
+      setInverted(display.invert);
+      if (viewSyncEnabledRef.current) broadcastSeriesProperties(viewportIdRef.current, { invert: display.invert });
+    }
+    const voi = display.voi;
+    if (voi) setWindowSource(v.element, { origin: "user" });
+    toneOf().present(voi ? { hasWindow: !!voi.window, fn: voi.fn, lut: voi.lut } : null);
+    if (voi?.window) setWindowLevel(voi.window.center, voi.window.width);
+    applyTransform(v, { rotation: viewportRotation(display.rotation, display.flipHorizontal), flipHorizontal: display.flipHorizontal, flipVertical: false });
+    v.render();
+    applyTransformState(readTransform(v));
+    scheduleCapture();
+  };
+  applyDisplayRef.current = applyDisplay;
+  const applyPresentationState = (display: PresentationDisplay) => {
+    if (!vp() || !toneReadyRef.current) pendingPresentationRef.current = display;
+    else applyDisplay(display);
+  };
+
   const applyWlPreset = (preset: { center: number; width: number; modality: string }) => {
     const modality = (infoRef.current?.modality ?? "").toUpperCase();
     if (preset.modality && modality && preset.modality !== modality) return;
@@ -3882,7 +3916,7 @@ export function Viewer2D({
   // 画面メニュー/ツールバーからの一括コマンド。最新の実装を ref に保持し、登録は wrapper 経由で常に最新を呼ぶ。
   const commandsRef = useRef<ViewerCommands>({
     fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow, applyWlPreset, applyDicomWindow, setRangePick,
-    getWindowState, getToneState, setToneChoice, getToneRender, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
+    applyPresentationState, getWindowState, getToneState, setToneChoice, getToneRender, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
     getStackImageIds: () => [...imageIdsRef.current],
@@ -3896,7 +3930,7 @@ export function Viewer2D({
   });
   commandsRef.current = {
     fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow, applyWlPreset, applyDicomWindow, setRangePick,
-    getWindowState, getToneState, setToneChoice, getToneRender, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
+    applyPresentationState, getWindowState, getToneState, setToneChoice, getToneRender, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
     // 重畳・派生シリーズ保存・貸したビューポートが**同じ並び**を見るための入口（H31）。
@@ -3909,6 +3943,13 @@ export function Viewer2D({
     copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, placePointRoiAtWorld, interpolateRois, maskToContours, listPaintedRois, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   };
+  useEffect(() => {
+    if (!presentationGroup) return;
+    return registerPresentationTarget(presentationGroup, {
+      applyPresentationState: (d) => commandsRef.current.applyPresentationState(d),
+      getToneState: () => commandsRef.current.getToneState(),
+    });
+  }, [presentationGroup]);
   useEffect(() => {
     if (!commandKey || compact || syncGroupId) return;
     return () => publishTileWindows(commandKey, null);
@@ -3932,6 +3973,7 @@ export function Viewer2D({
       applyDicomWindow: (i) => commandsRef.current.applyDicomWindow(i),
       setRangePick: (f) => commandsRef.current.setRangePick(f),
       getWindowState: () => commandsRef.current.getWindowState(),
+      applyPresentationState: (d) => commandsRef.current.applyPresentationState(d),
       getToneState: () => commandsRef.current.getToneState(),
       setToneChoice: (c) => commandsRef.current.setToneChoice(c),
       getToneRender: () => commandsRef.current.getToneRender(),

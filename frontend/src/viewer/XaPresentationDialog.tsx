@@ -20,7 +20,7 @@ import {
   type XaPresentationState,
 } from "../api";
 import { useI18n } from "../i18n/i18n";
-import { appliedItems, planPresentation, type PresentationPlan } from "./xaPresentationApply";
+import { appliedItems, planPresentation, type PresentationPlan, type PresentationTileFacts } from "./xaPresentationApply";
 import { viewerOverlayProps } from "./viewerOverlay";
 
 /** 一覧に出す 1 件。 */
@@ -33,6 +33,8 @@ export function XaPresentationDialog({
   studyUid,
   sopInstanceUid,
   frameCount,
+  signedInput,
+  toneLock,
   onApply,
   onClose,
 }: {
@@ -40,6 +42,9 @@ export function XaPresentationDialog({
   /** いま表示しているネイティブフレームの元インスタンス。 */
   sopInstanceUid: string | null;
   frameCount: number;
+  /** 当てる先のタイルの事情（{@link PresentationTileFacts}）。 */
+  signedInput: boolean;
+  toneLock: PresentationTileFacts["toneLock"];
   onApply: (plan: PresentationPlan, state: XaPresentationState) => void;
   onClose: () => void;
 }) {
@@ -63,7 +68,7 @@ export function XaPresentationDialog({
         for (const inst of instances) {
           try {
             const state = await fetchXaPresentationState(inst.sopInstanceUid);
-            found.push({ state, plan: planPresentation(state, sopInstanceUid ?? "", frameCount) });
+            found.push({ state, plan: planPresentation(state, sopInstanceUid ?? "", frameCount, { signedInput, toneLock }) });
           } catch {
             // 読めないもの（11.2/11.3 など解釈しない表示状態）は一覧から落とす。
             // 🚨 ただし「0 件」と「読めなかった」を同じ顔にしないため、件数は下に出す。
@@ -83,7 +88,7 @@ export function XaPresentationDialog({
     return () => {
       cancelled = true;
     };
-  }, [studyUid, sopInstanceUid, frameCount, t]);
+  }, [studyUid, sopInstanceUid, frameCount, signedInput, toneLock, t]);
 
   const apply = (c: Candidate) => {
     onApply(c.plan, c.state);

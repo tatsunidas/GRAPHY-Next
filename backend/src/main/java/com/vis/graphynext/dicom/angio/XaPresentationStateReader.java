@@ -7,7 +7,9 @@ package com.vis.graphynext.dicom.angio;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Sequence;
 import org.dcm4che3.data.Tag;
+import org.dcm4che3.data.VR;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -21,7 +23,7 @@ import java.util.Set;
  * 他社の GSPS では次が普通に起きるので、**落とすなら落としたと言う**（{@code warnings}）:
  *
  * <ul>
- *   <li><b>VOI が LUT で書かれている</b>（Window Center/Width ではなく LUT Data）。
+ *   <li><b>VOI が LUT で書かれている</b>（VOI LUT Sequence）。表はそのまま返して画面で引く。
  *       曲線を W/L に潰すと別の絵になるので、**推測で近似しない**</li>
  *   <li><b>図形の単位が DISPLAY</b>（表示面に対する 0〜1 の割合）。画像画素へ落とすには
  *       表示のジオメトリが要り、こちらの表示と一致する保証がない</li>
@@ -49,6 +51,13 @@ final class XaPresentationStateReader {
     }
 
     static XaPresentationState read(Attributes ds) {
+        return read(ds, false);
+    }
+
+    /**
+     * @param implicitVr 読み込み元の転送構文が implicit VR か（VR を辞書で補うので、符号の手がかりにしない）
+     */
+    static XaPresentationState read(Attributes ds, boolean implicitVr) {
         List<String> warnings = new ArrayList<>();
         String sopClass = ds.getString(Tag.SOPClassUID, "");
         if (!isSupported(sopClass)) {
@@ -61,7 +70,7 @@ final class XaPresentationStateReader {
         }
 
         List<XaPresentationState.ReferencedImage> refs = readReferences(ds, warnings);
-        XaPresentationState.Voi voi = readVoi(ds, warnings);
+        XaPresentationState.Voi voi = readVoi(ds, implicitVr, warnings);
         boolean invert = "INVERSE".equalsIgnoreCase(ds.getString(Tag.PresentationLUTShape, ""));
         if (ds.contains(Tag.PresentationLUTSequence)) {
             // LUT そのもので表示を作る指定。反転かどうかに潰せない。
@@ -132,7 +141,7 @@ final class XaPresentationStateReader {
         return List.copyOf(out);
     }
 
-    private static XaPresentationState.Voi readVoi(Attributes ds, List<String> warnings) {
+    private static XaPresentationState.Voi readVoi(Attributes ds, boolean implicitVr, List<String> warnings) {
         Sequence seq = ds.getSequence(Tag.SoftcopyVOILUTSequence);
         if (seq == null || seq.isEmpty()) {
             return null;
@@ -144,17 +153,48 @@ final class XaPresentationStateReader {
         }
         double[] wc = item.getDoubles(Tag.WindowCenter);
         double[] ww = item.getDoubles(Tag.WindowWidth);
-        if (wc == null || ww == null || wc.length == 0 || ww.length == 0) {
-            if (item.contains(Tag.VOILUTSequence)) {
-                // 🚨 LUT を W/L に「だいたい直す」ことはしない（別の絵になる）。
+        boolean window = wc != null && ww != null && wc.length > 0 && ww.length > 0 && ww[0] > 0;
+        XaPresentationState.Lut lut = null;
+        if (item.contains(Tag.VOILUTSequence)) {
+            lut = readLut(item.getNestedDataset(Tag.VOILUTSequence), implicitVr);
+            if (lut == null) {
+                // 表を W/L に「だいたい直す」ことはしない（別の絵になる）。読めないと言う。
                 warnings.add("voiLutData");
             }
+        }
+        if (!window && lut == null) {
             return null;
         }
-        if (!(ww[0] > 0)) {
+        String function = item.getString(Tag.VOILUTFunction);
+        return new XaPresentationState.Voi(window ? wc[0] : null, window ? ww[0] : null, function, lut);
+    }
+
+    /** VOI LUT Sequence の項目を読む。Descriptor が 3 値でない・Data が無いときは null。 */
+    private static XaPresentationState.Lut readLut(Attributes item, boolean implicitVr) {
+        if (item == null) {
             return null;
         }
-        return new XaPresentationState.Voi(wc[0], ww[0]);
+        int[] descriptor = item.getInts(Tag.LUTDescriptor);
+        byte[] data;
+        try {
+            data = item.getBytes(Tag.LUTData);
+        } catch (IOException e) {
+            return null;
+        }
+        if (descriptor == null || descriptor.length < 3 || data == null || data.length == 0) {
+            return null;
+        }
+        if (item.bigEndian()) {
+            byte[] swapped = data.clone();
+            for (int i = 0; i + 1 < data.length; i += 2) {
+                swapped[i] = data[i + 1];
+                swapped[i + 1] = data[i];
+            }
+            data = swapped;
+        }
+        VR vr = item.getVR(Tag.LUTDescriptor);
+        Boolean signed = implicitVr ? null : vr == VR.SS ? Boolean.TRUE : vr == VR.US ? Boolean.FALSE : null;
+        return new XaPresentationState.Lut(new int[] {descriptor[0], descriptor[1], descriptor[2]}, signed, data);
     }
 
     private static XaPresentationState.Mask readMask(Attributes ds) {
