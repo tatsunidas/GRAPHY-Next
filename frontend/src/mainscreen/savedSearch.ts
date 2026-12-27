@@ -53,6 +53,10 @@ function pickFilters(src: StudyFilters, withDates: boolean): StudyFilters {
     if (typeof v === "string" && v !== "") f[k] = v;
   }
   if (src.missingPatientInfo === true) f.missingPatientInfo = true;
+  if (src.patientSex === "M" || src.patientSex === "F" || src.patientSex === "O") f.patientSex = src.patientSex;
+  if (typeof src.patientBirthDate === "string" && src.patientBirthDate !== "") f.patientBirthDate = src.patientBirthDate;
+  // あいまい一致は患者名に対する指定なので、患者名が無ければ残さない
+  if (src.fuzzyName === true && f.patientName) f.fuzzyName = true;
   // 一致の方式は、対応する入力があって部分一致でないときだけ残す（以前の保存検索は部分一致になる）
   for (const [k, field] of [["patientIdMatch", "patientId"], ["patientNameMatch", "patientName"]] as const) {
     const v = toMatchMode(src[k]);

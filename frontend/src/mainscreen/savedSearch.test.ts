@@ -144,3 +144,18 @@ describe("保存した検索: いまの入力欄と食い違っていないか�
     }
   });
 });
+
+describe("保存した検索: 性別・生年月日・あいまい一致", () => {
+  const withNew: StudyFilters = { patientName: "yama", patientSex: "F", patientBirthDate: "19800101-19891231", fuzzyName: true };
+  it("往復で残る（保存→読み込み→呼び出し）", () => {
+    const b = buildSavedSearch("n", "absolute", withNew, at(2026, 12, 27), "id1");
+    if (!b.ok) throw new Error("保存できない");
+    const { items } = extractSavedSearches({ [b.key]: b.value });
+    expect(resolveFilters(items[0], at(2026, 12, 28))).toEqual(withNew);
+  });
+  it("負例: 不正な性別・空の生年月日は残さない／患者名が無いあいまい一致は残さない", () => {
+    const b = buildSavedSearch("n", "absolute", { patientSex: "X" as never, patientBirthDate: "", fuzzyName: true, modality: "CT" }, at(2026, 12, 27), "id2");
+    if (!b.ok) throw new Error("保存できない");
+    expect(b.saved.filters).toEqual({ modality: "CT" });
+  });
+});

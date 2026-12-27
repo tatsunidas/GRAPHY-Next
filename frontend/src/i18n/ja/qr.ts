@@ -49,6 +49,8 @@ const dict: Record<string, string> = {
   "qr.phase.storing": "格納中",
   "qr.phase.done": "完了",
   "qr.phase.error": "エラー",
+  "qr.fuzzy": "名前をあいまい一致で探す",
+  "qr.fuzzyRefused": "この接続先は名前のあいまい一致に対応していません。通常の照合（部分一致）で検索した結果です。",
   "qr.modalityLimit": "モダリティは {{max}} 個までしか同時に指定できません（{{n}} 個選択されています）。数を減らして検索してください。",
 };
 export default dict;

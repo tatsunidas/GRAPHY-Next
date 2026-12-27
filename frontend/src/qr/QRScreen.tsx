@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   echoDicom,
   fetchRemoteAes,
-  qrFindStudies,
+  qrFindStudiesDetailed,
   type AppStatus,
   type QrSeriesRow,
   type QrStudyRow,
@@ -25,7 +25,7 @@ import { qrFindStudiesMerged } from "./qrUtil";
 import { qrErrorMsg } from "../settings/probeView";
 import { HttpError } from "../http";
 
-type DestResult = { studies: QrStudyRow[] | null; loading: boolean; error: string | null };
+type DestResult = { studies: QrStudyRow[] | null; loading: boolean; error: string | null; warnings?: string[] };
 
 function todayStr(): string {
   const d = new Date();
@@ -76,10 +76,13 @@ export function QRScreen({ status }: { status: AppStatus | null }) {
     setResults((m) => new Map(m).set(ae.aeTitle, { studies: null, loading: true, error: null }));
     try {
       const dest = { host: ae.host, port: ae.port, calledAet: ae.aeTitle, tls: ae.tls };
-      const rows = await qrFindStudiesMerged(filtersRef.current, ae.find?.wildcard, (keys) =>
-        qrFindStudies(dest, keys),
-      );
-      setResults((m) => new Map(m).set(ae.aeTitle, { studies: rows, loading: false, error: null }));
+      const warnings = new Set<string>();
+      const rows = await qrFindStudiesMerged(filtersRef.current, ae.find?.wildcard, async (keys) => {
+        const r = await qrFindStudiesDetailed(dest, keys, filtersRef.current?.fuzzyName === true && !!filtersRef.current?.patientName);
+        r.warnings.forEach((w) => warnings.add(w));
+        return r.studies;
+      });
+      setResults((m) => new Map(m).set(ae.aeTitle, { studies: rows, loading: false, error: null, warnings: [...warnings] }));
     } catch (e) {
       // 相手の返事（検索の拒否・エラー status・応答なしの切断）は、分類に応じた文言と次の行動で出す。
       const limit = e instanceof Error ? /^modality-limit:(\d+):(\d+)$/.exec(e.message) : null;
@@ -244,6 +247,11 @@ export function QRScreen({ status }: { status: AppStatus | null }) {
       </div>
 
       <div style={tableArea}>
+        {active && activeResult?.warnings?.includes("fuzzy-refused") && (
+          <div data-testid="qr-warning" role="status" style={{ padding: "6px 12px", fontSize: 12, color: "#8a5a00", background: "#fff8e6" }}>
+            {t("qr.fuzzyRefused")}
+          </div>
+        )}
         {active && (
           <QrTable
             key={active}
