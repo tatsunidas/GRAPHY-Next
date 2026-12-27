@@ -127,15 +127,44 @@ class NiftiToDicomTest {
         List<Attributes> frames = convert(f, opts());
 
         double[] iop = frames.get(0).getDoubles(Tag.ImageOrientationPatient);
-        // RAS→LPS で x/y が反転するので、行方向は (-1,0,0)、列方向は (0,-1,0)
-        assertThat(iop).containsExactly(-1.0, 0.0, 0.0, 0.0, -1.0, 0.0);
+        // RAS→LPS で x/y が反転し、さらに面内を標準の向き（行は左へ・列は後ろへ）へ反転する。
+        assertThat(iop).containsExactly(1.0, 0.0, 0.0, 0.0, 1.0, 0.0);
         double[] ipp0 = frames.get(0).getDoubles(Tag.ImagePositionPatient);
-        assertThat(ipp0).containsExactly(-10.0, -20.0, 30.0);
+        assertThat(ipp0).containsExactly(-16.0, -26.0, 30.0);
         // スライスが進むと z が 5mm ずつ動く
         assertThat(frames.get(1).getDoubles(Tag.ImagePositionPatient)[2]).isEqualTo(35.0);
         assertThat(frames.get(0).getDouble(Tag.SpacingBetweenSlices, 0)).isEqualTo(5.0);
         // 面内間隔は [行方向, 列方向] の順
         assertThat(frames.get(0).getDoubles(Tag.PixelSpacing)).containsExactly(2.0, 2.0);
+    }
+
+    @Test
+    void RAS_の軸位断は面内を標準の向きへ並べ替えて_IOP_を単位行列にする() throws IOException, Exception {
+        // RAS+（i は右へ・j は前へ）の素直な NIfTI。そのまま書くと IOP が (-1,0,0,0,-1,0) になり、
+        // 行 0 が患者の後ろ側＝画面で 180° 回った向きに見える。標準（行は左へ・列は後ろへ）へ補間なしで反転する。
+        int nx = 4;
+        int ny = 3;
+        byte[] bytes = nifti1(nx, ny, 2, 1, NiftiHeader.DT_INT16, 16,
+                new double[] { 1, 2, 2, 5, 0, 0, 0, 0 },
+                new double[] { 2, 0, 0, 10 }, new double[] { 0, 2, 0, 20 }, new double[] { 0, 0, 5, 30 }, 1,
+                int16Data(nx * ny * 2, 0));
+        Path f = Files.createTempFile("t", ".nii");
+        Files.write(f, bytes);
+        List<Attributes> frames = convert(f, opts());
+
+        assertThat(frames.get(0).getDoubles(Tag.ImageOrientationPatient)).containsExactly(1.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+        // 元の (i=0,j=0) は最も右・最も前。LPS では x=-10, y=-20。反転後の原点は反対の端（i=3, j=2）。
+        assertThat(frames.get(0).getDoubles(Tag.ImagePositionPatient)).containsExactly(-16.0, -24.0, 30.0);
+        // 画素: 元の値 = i + nx*j。DICOM の (列 c, 行 r) は元の (i=nx-1-c, j=ny-1-r)。
+        java.nio.ShortBuffer px = ByteBuffer.wrap(frames.get(0).getSafeBytes(Tag.PixelData))
+                .order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+        for (int r = 0; r < ny; r++) {
+            for (int c = 0; c < nx; c++) {
+                int i = nx - 1 - c;
+                int j = ny - 1 - r;
+                assertThat((int) px.get(r * nx + c)).as("c=%d r=%d", c, r).isEqualTo(i + nx * j);
+            }
+        }
     }
 
     @Test
@@ -190,8 +219,8 @@ class NiftiToDicomTest {
     }
 
     @Test
-    void 左手系は列方向を反転して右手系に直す() throws IOException, Exception {
-        // y 方向を負にすると LPS 変換後に左手系になる
+    void 左手系は面内を標準の向きへそろえて右手系に直す() throws IOException, Exception {
+        // y 方向を負にすると LPS 変換後に左手系になる（j は後ろへ進むので行は標準、i は右へ進むので左右を反転する）
         byte[] bytes = nifti1(2, 2, 1, 1, NiftiHeader.DT_INT16, 16,
                 new double[] { 1, 1, 1, 1, 0, 0, 0, 0 },
                 new double[] { 1, 0, 0, 0 }, new double[] { 0, -1, 0, 0 }, new double[] { 0, 0, 1, 0 }, 1,
@@ -200,11 +229,11 @@ class NiftiToDicomTest {
         Files.write(f, bytes);
         List<Attributes> frames = convert(f, opts());
 
-        // 反転により行が入れ替わる（[3,4] が先に来る）
+        // 左右の反転で各行の中が入れ替わる（[1,2 / 3,4] → [2,1 / 4,3]）
         byte[] px = frames.get(0).getBytes(Tag.PixelData);
         short[] shorts = new short[4];
         ByteBuffer.wrap(px).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts);
-        assertThat(shorts).containsExactly((short) 3, (short) 4, (short) 1, (short) 2);
+        assertThat(shorts).containsExactly((short) 2, (short) 1, (short) 4, (short) 3);
     }
 
     @Test
@@ -216,7 +245,7 @@ class NiftiToDicomTest {
         }
         byte[] bytes = nifti1(4, 4, 2, 1, NiftiHeader.DT_FLOAT32, 32,
                 new double[] { 1, 1, 1, 1, 0, 0, 0, 0 },
-                new double[] { 1, 0, 0, 0 }, new double[] { 0, 1, 0, 0 }, new double[] { 0, 0, 1, 0 }, 1,
+                new double[] { -1, 0, 0, 0 }, new double[] { 0, -1, 0, 0 }, new double[] { 0, 0, 1, 0 }, 1,
                 d.array());
         Path f = Files.createTempFile("t", ".nii");
         Files.write(f, bytes);

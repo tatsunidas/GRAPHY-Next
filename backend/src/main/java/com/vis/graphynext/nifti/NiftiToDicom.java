@@ -209,12 +209,18 @@ public final class NiftiToDicom {
                             if (geom.flipRows) {
                                 flipRows(values, nx, ny);
                             }
+                            if (geom.flipCols) {
+                                flipCols(values, nx, ny);
+                            }
                             toParametricMap(ds, geom, h, z, t, nt, opts.valueUnit());
                             ds.setBytes(Tag.FloatPixelData, VR.OF, toBytes(values));
                         } else {
                             short[] pixels = spec.toPixels(raw, h.byteOrder, (int) frameVoxels);
                             if (geom.flipRows) {
                                 flipRows(pixels, nx, ny, spec.samplesPerPixel);
+                            }
+                            if (geom.flipCols) {
+                                flipCols(pixels, nx, ny, spec.samplesPerPixel);
                             }
                             ds.setBytes(Tag.PixelData, spec.samplesPerPixel == 3 || spec.bitsAllocated == 8 ? VR.OB : VR.OW,
                                     toBytes(pixels, spec));
@@ -452,6 +458,31 @@ public final class NiftiToDicom {
         item.setInt(Tag.DimensionIndexPointer, VR.AT, pointer);
         item.setInt(Tag.FunctionalGroupPointer, VR.AT, functionalGroupPointer);
         return item;
+    }
+
+    private static void flipCols(float[] values, int cols, int rows) {
+        for (int y = 0; y < rows; y++) {
+            int base = y * cols;
+            for (int x = 0; x < cols / 2; x++) {
+                float tmp = values[base + x];
+                values[base + x] = values[base + cols - 1 - x];
+                values[base + cols - 1 - x] = tmp;
+            }
+        }
+    }
+
+    private static void flipCols(short[] pixels, int cols, int rows, int samples) {
+        for (int y = 0; y < rows; y++) {
+            for (int x = 0; x < cols / 2; x++) {
+                int a = (y * cols + x) * samples;
+                int b = (y * cols + cols - 1 - x) * samples;
+                for (int s = 0; s < samples; s++) {
+                    short tmp = pixels[a + s];
+                    pixels[a + s] = pixels[b + s];
+                    pixels[b + s] = tmp;
+                }
+            }
+        }
     }
 
     private static void flipRows(float[] values, int cols, int rows) {

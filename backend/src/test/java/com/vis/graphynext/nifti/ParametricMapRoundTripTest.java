@@ -80,8 +80,8 @@ class ParametricMapRoundTripTest {
         b.putFloat(116, 0f);
         b.put(123, (byte) 10); // mm・s
         b.putShort(254, (short) 1);
-        // RAS の sform（右手系）。原点 (10, 20, 30)
-        float[][] srow = { { (float) DX, 0, 0, 10 }, { 0, (float) DY, 0, 20 }, { 0, 0, (float) DZ, 30 } };
+        // LPS の向きを RAS で書いた sform（面内は反転しない）。原点 RAS (-10, -20, 30)
+        float[][] srow = { { (float) -DX, 0, 0, -10 }, { 0, (float) -DY, 0, -20 }, { 0, 0, (float) DZ, 30 } };
         for (int r = 0; r < 3; r++) {
             for (int i = 0; i < 4; i++) {
                 b.putFloat(280 + r * 16 + i * 4, srow[r][i]);
@@ -179,7 +179,7 @@ class ParametricMapRoundTripTest {
                 ByteBuffer.wrap(out.getBytes(Tag.FloatPixelData)).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(v);
                 for (int y = 0; y < NY; y++) {
                     for (int x = 0; x < NX; x++) {
-                        // sform が右手系なので行は反転しない
+                        // sform が LPS の向きなので面内は反転しない
                         float want = valueAt(x, y, z, t);
                         if (Float.isNaN(want)) {
                             assertThat(v[y * NX + x]).isNaN();
