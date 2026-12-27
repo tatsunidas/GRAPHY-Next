@@ -10,6 +10,7 @@
  * Viewer2D 内部の命令的操作（Fit/回転/Invert/LUT…）を外から起動するための薄い仲介。
  * referenceLines/sliceSync と同じモジュールレベル・レジストリ方式。
  */
+import type { WindowOrigin } from "./windowSource";
 import type { LutRoi2dContext } from "./lutRoiHistogram";
 import type { MaskReplaceContext } from "./maskReplaceSource";
 import type { RoiOperand } from "./roiBooleanOps";
@@ -102,6 +103,8 @@ export interface ViewerTargetInfo {
 export interface ViewerViewState {
   windowCenter: number;
   windowWidth: number;
+  /** この窓を誰が決めたか（DICOM・自動・手動・同期・プラグイン）。動画のように持たない表示では無い。 */
+  windowSource?: WindowOrigin;
   /** 校正済み画素値の単位（RescaleType、無ければ CT のみ "HU"、それ以外は ""）。 */
   unit: string;
   /**
@@ -755,11 +758,12 @@ export interface ViewerCommands {
   /** 現在適用中の LUT データ（未適用/グレースケールは null）。Fusion への LUT 引き継ぎ用。 */
   getLutData(): LutData | null;
   /** W/L プリセット適用（windowCenter / windowWidth、モダリティ値=HU 等）。 */
-  setWindowLevel(center: number, width: number): void;
+  /** `origin` は窓の出自（既定は利用者の操作）。 */
+  setWindowLevel(center: number, width: number, origin?: WindowOrigin): void;
   /** DICOM 既定ウィンドウ（WindowCenter/Width）に戻す。 */
   resetWindow(): void;
   /** 現在の表示 VOI（モダリティ値=HU 等の中心/幅）と対象 imageId を返す。取得不能なら null。 */
-  getWindowState(): { imageId: string; center: number; width: number } | null;
+  getWindowState(): { imageId: string; center: number; width: number; source?: WindowOrigin } | null;
   /** SUV 校正ダイアログ用のコンテキスト（表示中 imageId・SeriesUID・モダリティ）。取得不能なら null。 */
   getSuvContext(): { imageId: string; seriesUid: string; modality: string } | null;
   /** いま表示しているスタディ/シリーズ/スライス。プラグイン host API の H1。取得不能なら null。 */

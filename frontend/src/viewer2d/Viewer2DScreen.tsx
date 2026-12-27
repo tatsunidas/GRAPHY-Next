@@ -142,7 +142,7 @@ import { FourierDialog } from "./FourierDialog";
 import { SUVCalibrationDialog, type SuvSaveContext } from "../viewer/SUVCalibrationDialog";
 import { getSuv, subscribeSuvStore, suvForImageId } from "../viewer/suvStore";
 import { VIEWER3D_CTX_KEY, parseViewer3dCtx, viewer3dCalChanged, writeViewer3dContext, type Viewer3DCtxLike } from "../viewer3d/viewer3dCtx";
-import { adjustedWindowForViewer3d, tagWindowFromVoiLut } from "../viewer/autoWindow";
+import { adjustedWindowForViewer3d } from "../viewer/autoWindow";
 import { TagViewerDialog } from "../mainscreen/TagViewerDialog";
 import { ReportEditorDialog } from "../report/ReportEditorDialog";
 // H39 を動画タイルでも通すために使う（2D ビューアと同じ器・同じ規則で積む）。
@@ -3113,15 +3113,9 @@ function TileGrid({
         const series = ph?.series ?? tile.series;
         const suv = getSuv(series.seriesInstanceUid);
         const cal = suv ? { scale: suv.scale, unit: suv.unit, type: suv.type } : undefined;
-        // 2D で利用者が窓を調整していれば、3D の初期窓に使う（タグと同じなら渡さない。校正値の空間へ換算して渡す）。
+        // 2D で利用者が決めた窓は、3D の初期窓に使う（DICOM・自動の窓は渡さない。校正値の空間へ換算して渡す）。
         const ws = queryViewerCommand(tile.id, (c) => c.getWindowState());
-        const win = ws
-          ? adjustedWindowForViewer3d(
-              { center: ws.center, width: ws.width },
-              tagWindowFromVoiLut(metaData.get("voiLutModule", ws.imageId)),
-              suv?.scale ?? 1,
-            )
-          : undefined;
+        const win = ws ? adjustedWindowForViewer3d({ center: ws.center, width: ws.width }, ws.source, suv?.scale ?? 1) : undefined;
         const ctx = { study, series, c: dims?.c ?? 0, t: ph ? 0 : dims?.t ?? 0, range: tile.range, cal, calOrigin: "launch", win, phase: ph?.phase, phaseParts: ph && tile.concat ? tile.concat.parts.map((p, i) => ({ study: p.study, series: p.series, label: tile.concat!.labels[i] ?? "" })) : undefined, ts: Date.now() };
         localStorage.setItem("graphy-viewer3d-ctx", JSON.stringify(ctx));
         const d = desktop();

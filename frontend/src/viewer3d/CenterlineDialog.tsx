@@ -18,6 +18,7 @@
  * 全計算は**患者 LPS mm**、確定サンプリングは 3D ビューア自身の `ResliceVolume`
  * （`resliceVolumeFromCache(volumeId)`）で行う（チルト補正済み volume と幾何整合＝要件 11）。
  */
+import { minWindowWidth } from "../viewer/voiFunction";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import { httpSend } from "../http";
@@ -686,7 +687,7 @@ export function CenterlineDialog({
             </div>
             <div style={rowWrap}>
               <NumField label="WL C" value={wl.center} step={1} min={-10000} onCommit={(v) => setWl((w) => ({ ...w, center: v }))} />
-              <NumField label="WL W" value={wl.width} step={1} min={1} onCommit={(v) => setWl((w) => ({ ...w, width: v }))} />
+              <NumField label="WL W" value={wl.width} step={1} min={minWindowWidth(wl.center)} onCommit={(v) => setWl((w) => ({ ...w, width: v }))} />
               <button style={activeLabel ? primaryBtn : btnDisabled} disabled={!activeLabel} onClick={runCpr}>
                 {t("centerline.preview")}
               </button>

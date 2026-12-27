@@ -86,6 +86,9 @@ import { ColorLegend } from "./ColorLegend";
 import { legendUnit } from "./legendUnit";
 import { scaleHistogram, scaleScalars } from "../viewer/volumeCalibration";
 import { parseInitialWindowMode, resolveInitialWindow, seriesTagWindow, type InitialWindowMode } from "../viewer/autoWindow";
+import { fmtValue } from "../viewer/valueScaleBar";
+import { volumePaddingRange } from "../viewer/pixelCalibration";
+import { windowSourceLabelKey, type WindowOrigin, type WindowSourceState } from "../viewer/windowSource";
 import { resolveValueUnit } from "../viewer/pixelCalibration";
 import { Viewer3DMenuBar } from "./Viewer3DMenuBar";
 import { CinematicSettingsDialog } from "./CinematicSettingsDialog";
@@ -176,7 +179,7 @@ interface Viewer3DContext {
   /** 校正の出所（"launch"＝利用者が開き直した→すぐ反映、"sync"＝開いたまま変わった→帯）。 */
   calOrigin?: "launch" | "sync";
   /** 2D で利用者が調整した窓（校正値の空間）。初期窓に使う。窓だけの違いでは読み直さない。 */
-  win?: { center: number; width: number };
+  win?: { center: number; width: number; source?: WindowOrigin };
   ts: number;
 }
 
@@ -239,6 +242,9 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const viewRef = useRef<VtkVolumeView | null>(null);
   const startedRef = useRef(false);
   const wlDefaultRef = useRef<{ center: number; width: number }>({ center: 40, width: 400 });
+  // いまの窓の出自と、「既定」へ戻したときの出自（viewer/windowSource.ts）。
+  const wlDefaultSourceRef = useRef<WindowSourceState>({ origin: "computed" });
+  const [wlSource, setWlSource] = useState<WindowSourceState>({ origin: "computed" });
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [message, setMessage] = useState<string>("");
@@ -935,14 +941,20 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             calScale,
           )
         : null;
-      const { win: wl } = resolveInitialWindow({
+      const paddingId = sorted?.[Math.floor(sorted.length / 2)] ?? imageIds[0];
+      const { win: wl, source, reason } = resolveInitialWindow({
         mode: initialMode,
         ctxWindow: rs ? null : ctx.win,
         tagWindow,
         scalars: imageData.getPointData().getScalars().getData() as ArrayLike<number>,
         range,
+        padding: rs ? null : volumePaddingRange(paddingId, calScale),
       });
       wlDefaultRef.current = wl;
+      wlDefaultSourceRef.current = reason
+        ? { origin: source, reason, dicom: tagWindow ?? undefined, data: { lo: range[0], hi: range[1] } }
+        : { origin: source };
+      setWlSource(wlDefaultSourceRef.current);
 
       const scheme = await resolveSchemeFor(built.sortedImageIds?.[0] ?? imageIds[0]);
       if (!vpRef.current) return;
@@ -951,6 +963,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         mode: "VR",
         center: wl.center,
         width: wl.width,
+        onWindowDrag: () => setWlSource({ origin: "user" }),
       });
       viewRef.current = view;
       // 元の値の読み先は、いま表示している時相のボリューム（時相を変えると読み先も変わる）。
@@ -1686,9 +1699,13 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     if (value === "default") {
       const wl = wlDefaultRef.current;
       view.setWindowLevel(wl.center, wl.width);
+      setWlSource(wlDefaultSourceRef.current);
     } else {
       const p = presets.find((x) => x.key === value);
-      if (p) view.setWindowLevel(p.center, p.width);
+      if (p) {
+        view.setWindowLevel(p.center, p.width);
+        setWlSource({ origin: "user" });
+      }
     }
   };
 
@@ -1705,6 +1722,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     view.resetView();
     const wl = wlDefaultRef.current;
     view.setWindowLevel(wl.center, wl.width);
+    setWlSource(wlDefaultSourceRef.current);
     view.setColorLut(null);
     view.setOpacityPoints(null);
     view.setClipEnabled(false);
@@ -2171,6 +2189,24 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                   </option>
                 ))}
               </select>
+              <div
+                data-testid="viewer3d-wl-origin"
+                data-origin={wlSource.origin}
+                data-reason={wlSource.reason ?? ""}
+                style={{ fontSize: 11, opacity: 0.75, marginTop: 4 }}
+                title={
+                  wlSource.reason
+                    ? t("wlSource.fallbackDetail", {
+                        center: fmtValue(wlSource.dicom?.center ?? 0),
+                        width: fmtValue(wlSource.dicom?.width ?? 0),
+                        min: fmtValue(wlSource.data?.lo ?? 0),
+                        max: fmtValue(wlSource.data?.hi ?? 0),
+                      })
+                    : undefined
+                }
+              >
+                {t("wlSource.label")}: {t(windowSourceLabelKey(wlSource))}
+              </div>
             </div>
             )}
 

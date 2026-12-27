@@ -12,7 +12,7 @@
  *
  * 直し方（影響を最小にするため、**幅 0 になる場合だけ**）:
  *  1. すぐに、幅のある最小の窓を置く（色関数が潰れないように）。
- *  2. 続けて、シリーズの数枚（等間隔）の値域を読み、幅が出れば、その範囲を初期の窓にする。
+ *  2. 続けて、シリーズの数枚（等間隔）の値を読み、幅が出れば、その自動の窓（autoWindow.ts）を初期の窓にする。
  * 値域に幅があるスライスを開いた場合は何もしない（今までと同じ。cornerstone の既定のまま）。
  */
 export interface VoiRange {
@@ -58,23 +58,11 @@ export function sampleSliceIndices(n: number, count: number = SERIES_SAMPLE_COUN
   return [...out];
 }
 
-/** 各スライスの値域の和集合。幅が出なければ null。 */
-export function unionRange(ranges: readonly (VoiRange | null)[]): VoiRange | null {
-  let lower = Infinity;
-  let upper = -Infinity;
-  for (const r of ranges) {
-    if (!r) continue;
-    if (r.lower < lower) lower = r.lower;
-    if (r.upper > upper) upper = r.upper;
-  }
-  return upper > lower ? { lower, upper } : null;
-}
-
 export interface RefineDeps {
   /** シリーズの全 imageId。 */
   readonly imageIds: readonly string[];
-  /** imageId の値（モダリティ値）を読む。読めなければ null。 */
-  readonly readValues: (imageId: string) => Promise<ArrayLike<number> | null>;
+  /** シリーズの数枚の値から決めた窓。幅が出なければ null。 */
+  readonly seriesRange: (imageIds: readonly string[], isStale: () => boolean) => Promise<VoiRange | null>;
   /** いまの窓。 */
   readonly currentRange: () => VoiRange | null;
   /** 窓を置く。 */
@@ -84,18 +72,12 @@ export interface RefineDeps {
 }
 
 /**
- * 置いた最小の窓（guard）を、シリーズの数枚の値域に置き換える。
+ * 置いた最小の窓（guard）を、シリーズの数枚の値から決めた窓に置き換える。
  * 途中で窓が変わっていたら（利用者が調整した・別のスタックに替わった）、何もしない。
  * @returns 置き換えたら、その窓。置き換えなかったら null。
  */
 export async function refineFlatSliceWindow(guard: VoiRange, deps: RefineDeps): Promise<VoiRange | null> {
-  const ranges: (VoiRange | null)[] = [];
-  for (const i of sampleSliceIndices(deps.imageIds.length)) {
-    if (deps.isStale()) return null;
-    const values = await deps.readValues(deps.imageIds[i]);
-    ranges.push(values ? finiteRange(values) : null);
-  }
-  const next = unionRange(ranges);
+  const next = await deps.seriesRange(deps.imageIds, deps.isStale);
   if (!next || deps.isStale()) return null;
   const cur = deps.currentRange();
   // 利用者が窓を変えていたら、上書きしない（置いた最小の窓のままのときだけ）。

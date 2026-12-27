@@ -112,6 +112,11 @@ function mm(v: number | undefined): string | null {
   return v === undefined ? null : `${formatNumber(v)} mm`;
 }
 
+/** 「余白 n 画素を含む／除いた」。余白が無ければ null。 */
+export function formatPadding(count: number | undefined, excluded: boolean | undefined, t: TFn): string | null {
+  return count ? t(excluded ? "roiStats.padding.excluded" : "roiStats.padding.included", { n: count }) : null;
+}
+
 /**
  * ROI 脇 / 隅一覧に出す行。純関数。
  *
@@ -154,6 +159,9 @@ export function roiStatsTextLines(
       lines.push(`${t("roiStats.mean")}: ${formatMeanSd(v, t)}`);
     }
   }
+
+  const padding = formatPadding(r.padding?.count, r.padding?.excluded, t);
+  if (padding) lines.push(padding);
 
   if (detail === "compact") return lines;
 

@@ -11,6 +11,9 @@
  * ビューポートへライブ適用する。Cornerstone の VOI は Modality LUT 適用後（CT は HU 空間）
  * のため、GRAPHY のような raw↔物理値の変換は不要で、全て校正値（例 HU）で扱う。モーダルレス。
  */
+import { autoWindowFromScalars } from "../viewer/autoWindow";
+import { paddingRangeOf } from "../viewer/pixelCalibration";
+import { minWindowWidth as minVoiWidth } from "../viewer/voiFunction";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import { loadSlice, type Slice } from "../viewer/histogram";
@@ -76,7 +79,7 @@ export function WwWlAdjustDialog({
   const unit = slice && slice.unit !== "raw" ? slice.unit : "";
   // 幅の下限（0 割回避）。整数の画像はモダリティ値の 1 段を表示空間へ換算（CT/raw では 1、SUV では極小）、
   // ADC のような非整数の画像はスライダー 1 目盛り（1 だと値域 0.001 の画像を潰す）。
-  const minW = hist ? minWindowWidth(hist.integral, dataMin, dataMax, displayScale, SLIDER_MAX) : displayScale;
+  const minW = hist ? minWindowWidth(hist.integral, dataMin, dataMax, displayScale, SLIDER_MAX) : minVoiWidth(target.center * displayScale);
 
   // スライダーの固定可動域（GRAPHY calculateBaseRange と同式）。校正値空間で算出。
   const base = useMemo(() => {
@@ -136,8 +139,9 @@ export function WwWlAdjustDialog({
 
   const onAuto = () => {
     if (!hist) return;
-    // データ実効範囲へ最大ストレッチ（グレースケール: 中心=中点, 幅=範囲）。
-    applyBoth((dataMin + dataMax) / 2, Math.max(minW, dataMax - dataMin));
+    // 本体の自動の窓（両端 1/256 を外し、余白の画素は数えない）。値が一様なら、その値を中心にした最小の幅。
+    const w = slice ? autoWindowFromScalars(slice.values, undefined, paddingRangeOf(target.imageId)) : null;
+    applyBoth(w?.center ?? (dataMin + dataMax) / 2, Math.max(minW, w?.width ?? dataMax - dataMin));
   };
   const onResetClick = () => {
     // onReset はモダリティ値空間の {center,width} を返すため、表示空間へ換算して反映。

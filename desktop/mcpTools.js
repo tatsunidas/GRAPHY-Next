@@ -119,7 +119,7 @@ const TOOLS = [
     effect: "read",
     via: "viewer",
     viewerKind: "getState",
-    description: "開いている 2D ビューアの表示状態（タイルごとのモダリティ・スライス位置と枚数・窓幅/窓位・向き・倍率）。2D ビューアが開いていなければ no-viewer。画像そのものは返さない。",
+    description: "開いている 2D ビューアの表示状態（タイルごとのモダリティ・スライス位置と枚数・窓幅/窓位とその出自 windowSource＝header（DICOM の窓）・computed（自動）・user（手動）・sync（同期）・plugin（プラグイン）・向き・倍率）。2D ビューアが開いていなければ no-viewer。画像そのものは返さない。",
     inputSchema: obj({}),
   },
   {

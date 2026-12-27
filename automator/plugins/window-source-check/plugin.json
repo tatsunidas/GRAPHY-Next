@@ -1,0 +1,12 @@
+{
+  "id": "window-source-check",
+  "name": "Window Source Check",
+  "version": "0.1.0",
+  "engines": { "graphy": ">=0.2.0", "os": ["win32", "darwin", "linux"] },
+  "description": "Exposes the host to the automator so that the window source reported to plugins can be read.",
+  "author": "automator",
+  "license": "MIT",
+  "contributes": ["viewer2d.menu"],
+  "ui": "ui.js",
+  "permissions": ["read-pixels"]
+}

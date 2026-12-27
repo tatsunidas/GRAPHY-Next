@@ -69,28 +69,44 @@ describe("resolveInitialWindow（2D の窓 ＞ タグ ＞ 自動窓）", () => {
   const ctxWindow = { center: 2, width: 4 };
   const tagWindow = { center: 3.5, width: 7 };
 
-  it("2D の窓があればそれ（全範囲でも、利用者が選んだものは使う）", () => {
-    expect(resolveInitialWindow({ mode: "auto", ctxWindow, tagWindow, scalars, range })).toEqual({ win: ctxWindow, source: "2d" });
+  it("2D の窓があれば、その出自のまま使う（全範囲に近くても、利用者が選んだものは使う）", () => {
+    for (const source of ["user", "sync", "plugin"] as const) {
+      expect(resolveInitialWindow({ mode: "auto", ctxWindow: { ...ctxWindow, source }, tagWindow, scalars, range })).toEqual({ win: ctxWindow, source });
+    }
     const whole = { center: 72, width: 144 };
-    expect(resolveInitialWindow({ mode: "auto", ctxWindow: whole, tagWindow, scalars, range }).source).toBe("2d");
+    expect(resolveInitialWindow({ mode: "auto", ctxWindow: whole, tagWindow, scalars, range }).source).toBe("user");
   });
   it("2D の窓が無ければタグ", () => {
-    expect(resolveInitialWindow({ mode: "auto", tagWindow, scalars, range })).toEqual({ win: tagWindow, source: "tag" });
+    expect(resolveInitialWindow({ mode: "auto", tagWindow, scalars, range })).toEqual({ win: tagWindow, source: "header" });
   });
-  it("タグが値域の全部を覆うなら、指定なしと同じ＝自動窓", () => {
+  it("タグが値域の全部を覆うなら、指定なしと同じ＝自動窓（理由は付けない）", () => {
     const r = resolveInitialWindow({ mode: "auto", tagWindow: { center: 72, width: 144 }, scalars, range });
-    expect(r.source).toBe("auto");
+    expect(r.source).toBe("computed");
+    expect(r.reason).toBeUndefined();
     expect(r.win.center + r.win.width / 2).toBeLessThan(8);
   });
+  it("タグが値域とまったく交わらなければ自動窓にして、理由を返す", () => {
+    for (const tag of [{ center: 5000, width: 100 }, { center: -100, width: 200 }]) {
+      const r = resolveInitialWindow({ mode: "auto", tagWindow: tag, scalars, range });
+      expect(r).toMatchObject({ source: "computed", reason: "no-overlap" });
+    }
+    // 端だけが重なる（部分的に交わる）窓は、そのまま使う
+    expect(resolveInitialWindow({ mode: "auto", tagWindow: { center: 190, width: 100 }, scalars, range }).source).toBe("header");
+  });
   it("タグも無ければ自動窓", () => {
-    expect(resolveInitialWindow({ mode: "auto", scalars, range }).source).toBe("auto");
+    expect(resolveInitialWindow({ mode: "auto", scalars, range }).source).toBe("computed");
+  });
+  it("自動窓は余白の値を数えない", () => {
+    const v = Float32Array.from({ length: 2000 }, (_, i) => (i < 1000 ? -2000 : i - 1000));
+    const r = resolveInitialWindow({ mode: "auto", scalars: v, range: [-2000, 999], padding: { lo: -2000, hi: -2000 } });
+    expect(r.win.center - r.win.width / 2).toBeGreaterThanOrEqual(0);
   });
   it("設定が full なら、窓があっても値域の全部", () => {
-    expect(resolveInitialWindow({ mode: "full", ctxWindow, tagWindow, scalars, range })).toEqual({ win: fullRangeWindow(range), source: "full" });
+    expect(resolveInitialWindow({ mode: "full", ctxWindow, tagWindow, scalars, range })).toEqual({ win: fullRangeWindow(range), source: "computed" });
   });
   it("自動窓が作れない一様な画像は全範囲", () => {
     const r = resolveInitialWindow({ mode: "auto", scalars: new Float32Array(10).fill(3), range: [3, 3] });
-    expect(r.source).toBe("full");
+    expect(r).toEqual({ win: fullRangeWindow([3, 3]), source: "computed" });
     expect(r.win.width).toBe(1);
   });
 });
@@ -104,16 +120,23 @@ describe("parseInitialWindowMode", () => {
 });
 
 describe("adjustedWindowForViewer3d（2D の窓を 3D へ渡すか）", () => {
-  const tag = { center: 5000, width: 10000 };
-  it("タグと同じなら渡さない（3D が自分でタグを読む）", () => {
-    expect(adjustedWindowForViewer3d({ ...tag }, tag, 0.001)).toBeUndefined();
+  const win = { center: 2000, width: 4000 };
+  it("利用者・同期・プラグインの窓は、校正の係数を掛けて出自ごと渡す", () => {
+    for (const source of ["user", "sync", "plugin"] as const) {
+      expect(adjustedWindowForViewer3d(win, source, 0.001)).toEqual({ center: 2, width: 4, source });
+    }
+    expect(adjustedWindowForViewer3d(win, "user")).toEqual({ ...win, source: "user" });
   });
-  it("タグと違えば、校正の係数を掛けて渡す", () => {
-    expect(adjustedWindowForViewer3d({ center: 2000, width: 4000 }, tag, 0.001)).toEqual({ center: 2, width: 4 });
+  it("自動の窓（DICOM・計算）と、出自の分からない窓は渡さない", () => {
+    expect(adjustedWindowForViewer3d(win, "header")).toBeUndefined();
+    expect(adjustedWindowForViewer3d(win, "computed")).toBeUndefined();
+    expect(adjustedWindowForViewer3d(win, undefined)).toBeUndefined();
   });
-  it("タグが無いシリーズ・2D の窓が取れないときは渡さない", () => {
-    expect(adjustedWindowForViewer3d({ center: 2000, width: 4000 }, null)).toBeUndefined();
-    expect(adjustedWindowForViewer3d(null, tag)).toBeUndefined();
+  it("窓が無い・幅が正でない・係数が不正なら渡さない", () => {
+    expect(adjustedWindowForViewer3d(null, "user")).toBeUndefined();
+    expect(adjustedWindowForViewer3d({ center: 1, width: 0 }, "user")).toBeUndefined();
+    expect(adjustedWindowForViewer3d(win, "user", 0)).toBeUndefined();
+    expect(adjustedWindowForViewer3d(win, "user", NaN)).toBeUndefined();
   });
 });
 

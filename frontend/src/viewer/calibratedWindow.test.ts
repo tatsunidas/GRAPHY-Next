@@ -11,20 +11,20 @@ describe("defaultCalibratedWindow", () => {
     expect(defaultCalibratedWindow("pid", 0, [1])).toBeNull();
     expect(defaultCalibratedWindow("bw", NaN, [1])).toBeNull();
   });
-  it("%ID/cc は校正値の 99.5 百分位を上限にし、モダリティ値へ戻す", () => {
-    // 校正値 0.001..1.000（1000 点）。99.5 百分位 = index 995 → 0.996。
+  it("%ID/cc は校正値の上の 1/256 を外した値を上限にし、モダリティ値へ戻す", () => {
+    // 校正値 0.001..1.000（1000 点）。上の 1/256 を外す = index ceil(999×255/256)=996 → 0.997。
     const vals = Float32Array.from({ length: 1000 }, (_, i) => (i + 1) / 1000);
     const w = defaultCalibratedWindow("pid", 4, vals)!;
     expect(w.lower).toBe(0);
-    expect(w.upper).toBeCloseTo(0.996 / 4, 6);
+    expect(w.upper).toBeCloseTo(0.997 / 4, 6);
   });
   it("SUVR も %ID/cc と同じく分布から決める", () => {
     const vals = Float32Array.from({ length: 1000 }, (_, i) => (i + 1) / 250); // 0.004..4
     const w = defaultCalibratedWindow("suvr", 2, vals)!;
     expect(w.lower).toBe(0);
-    expect(w.upper).toBeCloseTo(3.984 / 2, 6);
+    expect(w.upper).toBeCloseTo(3.988 / 2, 6);
   });
-  it("%ID/cc: 外れ値 1 点（0.5% 未満）は上限に影響しない", () => {
+  it("%ID/cc: 外れ値 1 点（1/256 未満）は上限に影響しない", () => {
     const vals = new Float32Array(1000).fill(1);
     vals[0] = 1e6;
     expect(defaultCalibratedWindow("pid", 1, vals)!.upper).toBeCloseTo(1, 6);

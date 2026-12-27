@@ -178,6 +178,8 @@ const dict: Record<string, string> = {
   "settings.field.roiShowName.help": "ON にすると、名前を付けた ROI の脇の枠（右下一覧では行）の先頭に名前を出す。名前が空の ROI には何も足さない。既定は OFF。",
   "settings.field.roiStatsSelectedOnly": "選択中の ROI だけに出す",
   "settings.field.roiStatsSelectedOnly.help": "ON にすると、クリックで選択した ROI にだけ統計を表示する。ROI をたくさん置いたまま画像を読みたいときに使う。",
+  "settings.field.roiExcludePadding": "ROI の統計から余白の画素を除く",
+  "settings.field.roiExcludePadding.help": "画像が余白と宣言している画素（PixelPaddingValue）を、ROI・マスクの平均・最小・最大などの母集団から外します。既定はオフ（値は変えず、含んでいる画素数を表示します）。",
   "settings.sec.roiMask": "ROI・マスク",
   "settings.field.maskFillOpacity": "塗り ROI の不透明度(%)",
   "settings.field.maskFillOpacity.help": "新規の塗り ROI の塗りつぶし不透明度の既定値（0〜100%）。",
