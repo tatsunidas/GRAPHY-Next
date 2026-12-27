@@ -229,6 +229,11 @@ export interface ViewerPdfDocumentRequest {
   seriesDescription?: string;
 }
 
+export interface ViewerSrShape {
+  graphicType: "POINT" | "POLYLINE" | "POLYGON" | "ELLIPSE" | "CIRCLE";
+  points: number[];
+}
+
 export interface ViewerSrMeasurementGroup {
   /** 病変の追跡 ID（人が読む識別子。**必須**）。 */
   trackingId: string;
@@ -239,6 +244,10 @@ export interface ViewerSrMeasurementGroup {
   /** 計測した画像（省略時は SR に画像参照が入らない）。 */
   seriesInstanceUid?: string;
   sopInstanceUid?: string;
+  /** 多フレーム画像の何番目のフレームか（1 始まり）。単一フレーム画像では省く。 */
+  frameNumber?: number;
+  /** 計測した図形。`points` は画像上の座標の x, y の並び（左上の画素の左上の角が (0,0)）。 */
+  shape?: ViewerSrShape;
   /**
    * 計測値。**表にある種別のみ**（未知の種別は backend が拒否する＝黙って落とさない）。
    *
