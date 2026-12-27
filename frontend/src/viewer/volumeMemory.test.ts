@@ -166,6 +166,11 @@ describe("volumeBytesPerVoxel", () => {
     expect(volumeBytesPerVoxel(pf({ bitsAllocated: 8 }))).toBe(1);
   });
 
+  it("8bit でも非整数の slope・intercept は Float32Array で 4 バイト", () => {
+    expect(volumeBytesPerVoxel(pf({ bitsAllocated: 8, rescaleSlope: 0.5 }))).toBe(4);
+    expect(volumeBytesPerVoxel(pf({ bitsAllocated: 8, rescaleIntercept: -0.5 }))).toBe(4);
+  });
+
   it("CT（signed / intercept -1024）は Int16Array で 2 バイト", () => {
     expect(
       volumeBytesPerVoxel(pf({ pixelRepresentation: 1, rescaleSlope: 1, rescaleIntercept: -1024 })),

@@ -17,6 +17,9 @@ import type { Plugin } from "vite";
  *
  * 係数がすべて整数（CT の slope 1・intercept −1024 など）なら従来どおり（Int16 などのまま）。
  *
+ * 別に、`_calculateScaledMinMax` が格納値の最小・最大をそのままの順で変換するため、**負の slope では min > max** になり、
+ * 型の選び方が狂って画素が回り込む（slope −1 の 1000 が 232 になる）問題も直す（順を並べ直す）。
+ *
  * 置換対象がちょうど 1 か所見つからなければ**ビルドを落とす**（cornerstone の版が変わって、黙って効かなくなるのを防ぐ）。
  * 版を上げるときは、upstream で直っていないか確かめ、直っていればこのプラグインごと外す。
  */
@@ -28,6 +31,7 @@ interface Patch {
 }
 
 const WORKER_TARGET = "    return _getDefaultPixelDataArray(scaledValues.min, scaledValues.max, imageFrame);";
+const MINMAX_TARGET = "function _calculateScaledMinMax(minValue, maxValue, scalingParameters) {";
 const SET_TYPE_TARGET = "function setPixelDataType(imageFrame) {";
 
 export const PATCHES: readonly Patch[] = [
@@ -43,6 +47,18 @@ export const PATCHES: readonly Patch[] = [
         return floatArray;
     }
 ${WORKER_TARGET}`,
+  },
+  {
+    name: "decodeImageFrameWorker.js（最小・最大の順）",
+    file: /@cornerstonejs[\\/]dicom-image-loader[\\/]dist[\\/]esm[\\/]decodeImageFrameWorker\.js$/,
+    target: MINMAX_TARGET,
+    replacement: `function _calculateScaledMinMax(minValue, maxValue, scalingParameters) {
+    // GRAPHY patch (vite.cornerstonePreScaleFix.ts): 負の slope では最小と最大が入れ替わるので、並べ直す。
+    // 入れ替わったままだと、値が収まらない型（Uint8Array など）が選ばれて画素が回り込む。
+    const scaled = _graphyScaledEnds(minValue, maxValue, scalingParameters);
+    return scaled.min > scaled.max ? { min: scaled.max, max: scaled.min } : scaled;
+}
+function _graphyScaledEnds(minValue, maxValue, scalingParameters) {`,
   },
   {
     name: "setPixelDataType.js",
@@ -69,14 +85,19 @@ export function applyPatch(patch: Patch, code: string): string {
   return code.replace(patch.target, () => patch.replacement);
 }
 
-/** ワーカー（`decodeImageFrameWorker.js`）のソースへ修正を当てる。 */
+/** ワーカー（`decodeImageFrameWorker.js`）のソースへ、小数を保つ修正を当てる。 */
 export function applyPreScaleFloatFix(code: string): string {
   return applyPatch(PATCHES[0], code);
 }
 
+/** ワーカーのソースへ、スケール後の最小・最大を並べ直す修正を当てる。 */
+export function applyScaledMinMaxFix(code: string): string {
+  return applyPatch(PATCHES[1], code);
+}
+
 /** `setPixelDataType.js` のソースへ修正を当てる。 */
 export function applySetPixelDataTypeFix(code: string): string {
-  return applyPatch(PATCHES[1], code);
+  return applyPatch(PATCHES[2], code);
 }
 
 export function cornerstonePreScaleFix(): Plugin {
@@ -86,8 +107,8 @@ export function cornerstonePreScaleFix(): Plugin {
     enforce: "pre",
     transform(code, id) {
       const clean = id.split("?")[0];
-      const patch = PATCHES.find((p) => p.file.test(clean));
-      return patch ? { code: applyPatch(patch, code), map: null } : null;
+      const patches = PATCHES.filter((p) => p.file.test(clean));
+      return patches.length ? { code: patches.reduce((c, p) => applyPatch(p, c), code), map: null } : null;
     },
   };
 }

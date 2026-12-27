@@ -156,7 +156,8 @@ export function volumeBytesPerVoxel(pf: PixelFormatLike | null | undefined): num
     !Number.isInteger(pf.rescaleSlope) || !Number.isInteger(pf.rescaleIntercept);
   switch (pf.bitsAllocated) {
     case 8:
-      return 1;
+      // cornerstone は 8bit を Uint8Array にするが、読み込み済みの画像が Float32Array なら、その型で作る。
+      return floatAfterScale ? 4 : 1;
     case 16:
       if (floatAfterScale) return 4; // Float32Array（PET の非整数 slope など）
       if (signed || hasNegativeRescale) return 2; // Int16Array（CT）
