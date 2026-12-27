@@ -45,6 +45,7 @@ const dict: Record<string, string> = {
   "tagedit.lock.sequence": "シーケンスの中は編集できません",
   "tagedit.lock.binary": "バイナリの値は編集できません",
   "tagedit.lock.privateCreator": "Private Creator は変えられません",
+  "tagedit.lock.charset": "文字集合は、下の「UTF-8 へ変換」で中身のテキストごと変えます",
   "tagedit.err.format": "形式が違います",
   "tagedit.err.tooLong": "長すぎます",
   "tagedit.err.badChars": "使えない文字があります",
@@ -54,6 +55,14 @@ const dict: Record<string, string> = {
   "tagedit.err.badOp": "操作が不正です",
   "tagedit.err.empty": "変更がありません",
   "tagedit.err.badScope": "範囲が不正です",
+  "tagedit.err.charset": "文字集合は直接変えられません（「UTF-8 へ変換」を使います）",
+  "tagedit.err.notRepresentable": "この画像が宣言している文字集合では書けない文字があります。先に「UTF-8 へ変換」してください",
+  "tagedit.charset.button": "UTF-8 へ変換",
+  "tagedit.charset.title": "文字集合を UTF-8 へ変換します",
+  "tagedit.charset.body": "選んだ範囲の画像について、文字集合（0008,0005）を UTF-8 にし、ファイル内のテキストをすべて書き直します。元の宣言は変更の記録に残ります。すでに UTF-8 の画像は変わりません。",
+  "tagedit.charset.unsaved": "未保存の変更があります。先に保存するか取り消してください",
+  "tagedit.charset.ok": "変換する",
+  "tagedit.charset.done": "{{count}} 件のファイルを UTF-8 へ変換しました",
   "tagedit.err.privateCreatorMissing": "このプライベートタグを予約する Private Creator が無い画像があります",
 };
 export default dict;

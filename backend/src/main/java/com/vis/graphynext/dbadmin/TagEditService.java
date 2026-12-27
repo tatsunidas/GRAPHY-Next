@@ -199,6 +199,7 @@ public class TagEditService {
                 unreadable++;
                 continue;
             }
+            checkRepresentable(checked, ds);
             for (int i = 0; i < checked.size(); i++) {
                 String before = edits.get(i).before() == null ? "" : edits.get(i).before();
                 if (!before.equals(current(ds, checked.get(i).tag()))) {
@@ -253,6 +254,12 @@ public class TagEditService {
             }
         }
         checkPrivateCreators(checked, targets);
+        for (DicomFileEdit.Target t : targets) {
+            Attributes head = readHeader(t.file());
+            if (head != null) {
+                checkRepresentable(checked, head);
+            }
+        }
         Date now = new Date();
         DicomFileEdit edit;
         try {
@@ -290,6 +297,90 @@ public class TagEditService {
             a.setString(c.tag(), c.vr(), c.values());
         }
         return a;
+    }
+
+    /**
+     * 編集値が、そのファイルが宣言する文字集合で書けるか。書けない値は「?」などに化けるので、書く前に断る。
+     * 直すには、先に「UTF-8 へ変換」で宣言ごと切り替える。
+     */
+    private static void checkRepresentable(List<CheckedEdit> checked, Attributes ds) {
+        for (int i = 0; i < checked.size(); i++) {
+            CheckedEdit c = checked.get(i);
+            if (c.remove() || !TextEncoding.isText(c.vr())) {
+                continue;
+            }
+            for (String v : c.values()) {
+                if (!TextEncoding.representable(ds, c.vr(), v)) {
+                    throw new InvalidEditException(List.of(new Problem(i, TagEditRules.format(c.tag()), "notRepresentable")));
+                }
+            }
+        }
+    }
+
+    /**
+     * 範囲内の画像の文字集合を UTF-8（ISO_IR 192）に変換する。宣言を変えるだけでなく、ファイル内のテキストを
+     * すべて書き直す。元の宣言は Original Attributes Sequence に残す。すでに UTF-8 の画像は変えない。
+     */
+    @Transactional
+    public Result convertToUtf8(Scope scope) {
+        List<DicomInstance> rows = rows(scope);
+        layout.prefetch(rows, () -> false);
+        List<DicomFileEdit.Target> targets = new ArrayList<>();
+        for (DicomInstance r : rows) {
+            Path file = layout.resolveForWrite(r);
+            if (file != null && Files.isRegularFile(file)) {
+                targets.add(new DicomFileEdit.Target(r.getSopInstanceUid(), file));
+            } else {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "tag-edit-failed: missing sop=" + r.getSopInstanceUid());
+            }
+        }
+        Date now = new Date();
+        DicomFileEdit edit;
+        try {
+            edit = DicomFileEdit.prepare(targets, (src, dst) -> convertFile(src, dst, now),
+                    layout.root().resolve(".edit-journal"), fileRetry, ops, DicomFileEdit.Kind.tags(EnumSet.noneOf(IndexedTag.class)));
+            edit.swap();
+        } catch (DicomFileEdit.EditFailedException e) {
+            log.warn("文字集合の変換を中止（ファイル・索引は変換前のまま）: {}", e.getMessage());
+            throw new ResponseStatusException(HttpStatus.CONFLICT, e.getMessage(), e);
+        }
+        edit.files().forEach(layout::notifyChanged);
+        DbAdminService.settleWithTransaction(edit);
+        log.info("文字集合を UTF-8 へ変換: 範囲={} {} 件", scope.level(), rows.size());
+        return new Result(targets.size(), List.of());
+    }
+
+    static void convertFile(Path source, Path target, Date now) throws IOException {
+        Attributes fmi;
+        Attributes ds;
+        try (DicomInputStream in = new DicomInputStream(source.toFile())) {
+            in.setIncludeBulkData(IncludeBulkData.URI);
+            fmi = in.readFileMetaInformation();
+            ds = in.readDataset();
+        }
+        String[] before = ds.getStrings(Tag.SpecificCharacterSet);
+        if (TextEncoding.convertToUtf8(ds)) {
+            Attributes original = new Attributes();
+            if (before == null) {
+                original.setNull(Tag.SpecificCharacterSet, VR.CS);
+            } else {
+                original.setString(Tag.SpecificCharacterSet, VR.CS, before);
+            }
+            Sequence oas = ds.getSequence(Tag.OriginalAttributesSequence);
+            if (oas == null) {
+                oas = ds.newSequence(Tag.OriginalAttributesSequence, 1);
+            }
+            Attributes item = new Attributes();
+            item.setNull(Tag.SourceOfPreviousValues, VR.LO);
+            item.setDate(Tag.AttributeModificationDateTime, VR.DT, now);
+            item.setString(Tag.ModifyingSystem, VR.LO, MODIFYING_SYSTEM);
+            item.setString(Tag.ReasonForTheAttributeModification, VR.CS, "CORRECT");
+            item.newSequence(Tag.ModifiedAttributesSequence, 1).add(original);
+            oas.add(item);
+        }
+        try (DicomOutputStream out = new DicomOutputStream(target.toFile())) {
+            out.writeDataset(fmi, ds);
+        }
     }
 
     /** プライベートタグは、その番号を予約する Private Creator（gggg,00xx）が全ファイルに無いと足せない。 */
