@@ -21,7 +21,7 @@ import { desktop } from "../desktopBridge";
 import { useI18n } from "../i18n/i18n";
 import { QrSearchBar } from "./QrSearchBar";
 import { QrTable } from "./QrTable";
-import { filtersToMatchKeys } from "./qrUtil";
+import { qrFindStudiesMerged } from "./qrUtil";
 import { qrErrorMsg } from "../settings/probeView";
 import { HttpError } from "../http";
 
@@ -75,16 +75,18 @@ export function QRScreen({ status }: { status: AppStatus | null }) {
   const queryDest = useCallback(async (ae: RemoteAe) => {
     setResults((m) => new Map(m).set(ae.aeTitle, { studies: null, loading: true, error: null }));
     try {
-      const rows = await qrFindStudies(
-        { host: ae.host, port: ae.port, calledAet: ae.aeTitle, tls: ae.tls },
-        filtersToMatchKeys(filtersRef.current, ae.find?.wildcard),
+      const dest = { host: ae.host, port: ae.port, calledAet: ae.aeTitle, tls: ae.tls };
+      const rows = await qrFindStudiesMerged(filtersRef.current, ae.find?.wildcard, (keys) =>
+        qrFindStudies(dest, keys),
       );
       setResults((m) => new Map(m).set(ae.aeTitle, { studies: rows, loading: false, error: null }));
     } catch (e) {
       // 相手の返事（検索の拒否・エラー status・応答なしの切断）は、分類に応じた文言と次の行動で出す。
+      const limit = e instanceof Error ? /^modality-limit:(\d+):(\d+)$/.exec(e.message) : null;
       const friendly = e instanceof HttpError ? qrErrorMsg(e.detail) : null;
       setResults((m) => new Map(m).set(ae.aeTitle, {
-        studies: null, loading: false, error: friendly ? t(friendly.key, friendly.vars) : String(e),
+        studies: null, loading: false, error: limit ? t("qr.modalityLimit", { n: limit[1], max: limit[2] })
+          : friendly ? t(friendly.key, friendly.vars) : String(e),
       }));
     }
   }, [t]);

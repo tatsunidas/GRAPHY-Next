@@ -89,6 +89,12 @@ export interface StudyFilters {
   patientNameMatch?: "contains" | "prefix" | "exact";
   /** 利用者が非表示にしたスタディを外す（standalone のみ）。UID の直接指定では効かない。 */
   excludeHidden?: boolean;
+  /** 患者の性別（M・F・O）。 */
+  patientSex?: "M" | "F" | "O";
+  /** 患者の生年月日（YYYYMMDD の 1 日、または from-to・from-・-to の範囲）。 */
+  patientBirthDate?: string;
+  /** 患者名をあいまい一致で探す（Web モードで相手が対応していれば。人名の条件だけに効く。既定はオフ）。 */
+  fuzzyName?: boolean;
 }
 
 export const fetchStatus = () => httpGet<AppStatus>("/api/status");
@@ -2080,6 +2086,8 @@ export interface SendRequest {
   keyImagesOnly?: boolean;
   /** keyImagesOnly のとき、確定時に作られたキーオブジェクト（KO）も送るか。省略は送る。 */
   includeKeyObject?: boolean;
+  /** 送った画像を相手が保管したことの確認（Storage Commitment）も要求する。既定は要求しない。 */
+  requestCommitment?: boolean;
 }
 
 export type SendTransferSyntax = "STORED" | "EXPLICIT_LE" | "IMPLICIT_LE";
@@ -2090,7 +2098,22 @@ export interface SendResult {
   sent: number;
   failed: number;
   messages: string[];
+  /** 保管の確認を要求したときの Transaction UID（要求していない・できなかったときは null）。 */
+  commitmentTransactionUid?: string | null;
 }
+
+/** 保管の確認の台帳 1 件。status は COMMITTED・PARTIAL_FAILURE・REQUEST_FAILED・REQUESTED・NO_RESPONSE。 */
+export interface StorageCommitmentView {
+  transactionUid: string;
+  status: "COMMITTED" | "PARTIAL_FAILURE" | "REQUEST_FAILED" | "REQUESTED" | "NO_RESPONSE";
+  total: number;
+  failed: number;
+  failedSops: string[];
+  detail: string | null;
+}
+
+export const fetchStorageCommitment = (transactionUid: string) =>
+  httpGet<StorageCommitmentView>(`/api/dicom/storage-commitments/${encodeURIComponent(transactionUid)}`);
 
 /** 選択スタディ/シリーズをリモート AE へ C-STORE で送信する（standalone のローカル索引が前提）。 */
 export const sendDicom = (req: SendRequest) =>
@@ -2104,6 +2127,7 @@ export const sendDicom = (req: SendRequest) =>
     transferSyntax: req.transferSyntax ?? "STORED",
     keyImagesOnly: req.keyImagesOnly ?? false,
     includeKeyObject: req.includeKeyObject ?? true,
+    requestCommitment: req.requestCommitment ?? false,
   });
 
 /** 「キー画像のみ」で送れるキー画像・KO の数（確定済み＋下書き）と、フレーム指定のキー画像の数。 */

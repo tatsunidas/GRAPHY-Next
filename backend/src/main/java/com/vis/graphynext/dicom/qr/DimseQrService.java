@@ -401,7 +401,8 @@ public class DimseQrService {
         } finally {
             deleteQuietly(outDir);
         }
-        rows.sort(java.util.Comparator.comparing(s -> s.seriesNumber() == null ? Integer.MAX_VALUE : s.seriesNumber()));
+        rows.sort((a, b) -> com.vis.graphynext.dicom.SeriesDto.defaultOrder(
+                a.seriesNumber(), a.seriesInstanceUid(), b.seriesNumber(), b.seriesInstanceUid()));
         log.info("QR C-FIND(SERIES) 完了: study={} {} 件", studyUid, rows.size());
         return rows;
     }

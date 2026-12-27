@@ -9,6 +9,8 @@ import {
   fetchSendKeyImages,
   fetchSeries,
   sendDicom,
+  fetchStorageCommitment,
+  type StorageCommitmentView,
   type RemoteAe,
   type SendSelection,
   type SendTransferSyntax,
@@ -62,6 +64,10 @@ export function SendDialog({
   const [transferSyntax, setTransferSyntax] = useState<SendTransferSyntax>("STORED");
   const [keyImagesOnly, setKeyImagesOnly] = useState(false);
   const [includeKeyObject, setIncludeKeyObject] = useState(true);
+  // 相手が保管したことの確認（Storage Commitment）。既定は要求しない。要求したら結果を台帳から読んで出す。
+  const [requestCommitment, setRequestCommitment] = useState(false);
+  const [commitmentTx, setCommitmentTx] = useState<string | null>(null);
+  const [commitment, setCommitment] = useState<StorageCommitmentView | null>(null);
   // スタディごとの、確定済みレポートのキー画像の数（「キー画像のみ」を選べるかの判定に使う）。
   const [keyImageCounts, setKeyImageCounts] = useState<Map<string, number>>(new Map());
   const [keyFrameCounts, setKeyFrameCounts] = useState<Map<string, number>>(new Map());
@@ -168,6 +174,29 @@ export function SendDialog({
       cancelled = true;
     };
   }, [open]);
+
+  // 保管の確認の結果は、相手が後から返すことがある。確約・失敗が分かるまで（または 60 秒）台帳を読み直す。
+  useEffect(() => {
+    if (!commitmentTx) return;
+    let alive = true;
+    let tries = 0;
+    const poll = async () => {
+      try {
+        const v = await fetchStorageCommitment(commitmentTx);
+        if (!alive) return;
+        setCommitment(v);
+        if (v.status !== "REQUESTED" && v.status !== "NO_RESPONSE") return; // 結果が出た
+      } catch {
+        // 次の周期で再試行
+      }
+      if (alive && ++tries < 30) timer = window.setTimeout(poll, 2000);
+    };
+    let timer = window.setTimeout(poll, 0);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [commitmentTx]);
 
   if (!open) return null;
 
@@ -294,7 +323,10 @@ export function SendDialog({
         transferSyntax,
         keyImagesOnly: keyImagesOnly && keyImagesAvailable,
         includeKeyObject,
+        requestCommitment,
       });
+      setCommitmentTx(r.commitmentTransactionUid ?? null);
+      setCommitment(null);
       if (r.failed > 0) {
         setError(t("send.result.partial", { sent: r.sent, total: r.total, failed: r.failed }));
         if (r.messages.length > 0) setInfo(r.messages.slice(0, 5).join(" / "));
@@ -450,6 +482,15 @@ export function SendDialog({
               </label>
             )}
             {!keyImagesAvailable && <span style={{ fontSize: 11, color: "#8a98a6" }}>{t("send.keyOnly.unavailable")}</span>}
+            <label style={{ ...opt, marginLeft: 8 }} title={t("send.commitment.help")}>
+              <input
+                type="checkbox"
+                checked={requestCommitment}
+                onChange={(e) => setRequestCommitment(e.target.checked)}
+                data-testid="send-commitment"
+              />
+              {t("send.commitment")}
+            </label>
             {keyImagesOnly && keyImagesAvailable && keyFrameTotal > 0 && (
               <span data-testid="send-key-frame-note" style={{ fontSize: 11, color: "#8a98a6" }}>
                 {t("send.keyOnly.frameNote", { n: keyFrameTotal })}
@@ -463,6 +504,12 @@ export function SendDialog({
           <div style={{ flex: 1, minWidth: 0 }}>
             {info && <div style={{ color: "#2e5d27", fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{info}</div>}
             {error && <div style={{ color: "#b00020", fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{error}</div>}
+            {commitmentTx && (
+              <div data-testid="send-commitment-status" style={{ fontSize: 12, color: commitment?.status === "COMMITTED" ? "#2e5d27" : commitment?.status === "PARTIAL_FAILURE" || commitment?.status === "REQUEST_FAILED" ? "#b00020" : "#8a5a00" }}>
+                {t(`send.commitment.status.${commitment?.status ?? "REQUESTED"}`, { failed: commitment?.failed ?? 0, total: commitment?.total ?? 0 })}
+                {commitment?.status === "REQUEST_FAILED" && commitment.detail ? `: ${commitment.detail}` : ""}
+              </div>
+            )}
           </div>
           <span style={{ fontSize: 12, color: "#556" }}>{seriesLoading ? t("common.loading") : t("export.targetCount", { studies: checkedStudies.size, count: selectedSeriesCount })}</span>
           <button onClick={onClose} style={btn}>

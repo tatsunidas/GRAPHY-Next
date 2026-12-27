@@ -68,7 +68,14 @@ final class DicomMatcher {
         return tag == Tag.QueryRetrieveLevel || tag == Tag.SpecificCharacterSet || keys.getVR(tag) == VR.SQ;
     }
 
-    /** 1 つのタグ分の照合。 */
+    /**
+     * 1 つのタグ分の照合。
+     *
+     * <p>キーが複数値のとき（{@code ModalitiesInStudy=CT\\MR} など）は「どれかに一致」（OR）で返す。
+     * 標準の複数値照合は「すべてに一致」（AND）で、しかも拡張ネゴシエーションの成立が前提だが、
+     * 本体はこれを扱わず、一覧画面の複数選択（どれかを含む）と同じ意味にそろえるため、意図して標準から外している。
+     * UID リストの照合は標準でも OR 相当なので同じ実装でよい。変更するときは既存の連携先の結果が変わる。
+     */
     static boolean matchesValue(String[] key, String[] value, VR vr, boolean ignoreCase) {
         if (isEmpty(key)) {
             return true;

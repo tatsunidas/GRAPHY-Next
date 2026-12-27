@@ -148,6 +148,10 @@ class DicomMatcherTest {
         assertTrue(m(key(Tag.ModalitiesInStudy, VR.CS, "MR"), c), "候補の複数値のどれかに一致");
         assertTrue(m(key(Tag.ModalitiesInStudy, VR.CS, "PT", "CT"), c));
         assertFalse(m(key(Tag.ModalitiesInStudy, VR.CS, "PT"), c));
+        // 意図した標準からの逸脱: キー CT\MR は「両方を含む」（AND）ではなく「どちらかを含む」（OR）
+        Attributes onlyCt = new Attributes();
+        onlyCt.setString(Tag.ModalitiesInStudy, VR.CS, "CT");
+        assertTrue(m(key(Tag.ModalitiesInStudy, VR.CS, "CT", "MR"), onlyCt), "OR: CT だけの検査にも一致する");
     }
 
     @Test

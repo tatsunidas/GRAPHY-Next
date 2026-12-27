@@ -68,7 +68,10 @@ public class StudyController {
             @RequestParam(required = false, defaultValue = "false") boolean missingPatientInfo,
             @RequestParam(required = false, defaultValue = "false") boolean excludeHidden,
             @RequestParam(required = false) String patientIdMatch,
-            @RequestParam(required = false) String patientNameMatch) {
+            @RequestParam(required = false) String patientNameMatch,
+            @RequestParam(required = false, defaultValue = "false") boolean fuzzyName,
+            @RequestParam(required = false) String patientSex,
+            @RequestParam(required = false) String patientBirthDate) {
         WebDicomDataService web = webProvider.getIfAvailable();
         // StudyInstanceUID 直接指定（検索条件は無視して当該 study を返す）。IHE IID 起動と、取り込み直後の一覧。
         // カンマ区切りで複数（QIDO-RS の UID リスト照合と同じ書き方）。
@@ -83,53 +86,48 @@ public class StudyController {
                     .filter(s -> uids.contains(s.studyInstanceUid())).toList();
         }
         StudySearch search = new StudySearch(patientId, patientName, studyDateFrom, studyDateTo, modality,
-                accessionNumber, missingPatientInfo, excludeHidden, patientIdMatch, patientNameMatch).normalized();
+                accessionNumber, missingPatientInfo, excludeHidden, patientIdMatch, patientNameMatch, patientSex, patientBirthDate).normalized();
         if (web != null) {
             // QIDO-RS に「空のもの」を問う書き方が無いので、Web モードでは効かない（画面側で無効にする）。
-            return web.searchStudies(toQido(search)).stream().map(StudyController::studyOf).toList();
+            try {
+                var r = com.vis.graphynext.dicom.web.WebStudySearch.searchWithWarnings(
+                        com.vis.graphynext.dicom.web.WebStudySearch.toQido(search, fuzzyName),
+                        web::searchStudiesWithWarnings);
+                announceWarnings(r.warnings());
+                return com.vis.graphynext.dicom.web.WebStudySearch.recheckPatientKeys(r.items(), search).stream()
+                        .map(StudyController::studyOf).toList();
+            } catch (IllegalArgumentException e) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST, e.getMessage());
+            }
         }
         return storage.listStudies(search);
     }
 
-    /** 検索条件を QIDO-RS のクエリキーへ。 */
-    private static Map<String, String> toQido(StudySearch s) {
-        Map<String, String> q = new LinkedHashMap<>();
-        if (s.patientId() != null) {
-            q.put("PatientID", s.patientId());
-        }
-        if (s.patientName() != null) {
-            q.put("PatientName", s.patientName());
-        }
-        // QIDO StudyDate の範囲指定: "from-to" / "from-" / "-to" / 単一日 "yyyymmdd"。
-        String dateQuery = toQidoDateRange(s.studyDateFrom(), s.studyDateTo());
-        if (dateQuery != null) {
-            q.put("StudyDate", dateQuery);
-        }
-        if (s.modality() != null) {
-            q.put("ModalitiesInStudy", s.modality());
-        }
-        if (s.accessionNumber() != null) {
-            q.put("AccessionNumber", s.accessionNumber());
-        }
-        return q;
-    }
+    /**
+     * 相手（PACS）が検索条件を緩めた・断ったときの知らせの応答ヘッダ。値は応答の {@code Warning} の文面を
+     * 改行で区切って URL エンコードしたもの。画面はこれを検索結果の上に出す。
+     */
+    public static final String SEARCH_WARNING_HEADER = "X-Search-Warning";
 
-    /** DICOM の日付レンジ書式へ。両端 null なら null。 */
-    private static String toQidoDateRange(String from, String to) {
-        if (from == null && to == null) {
-            return null;
+    private static void announceWarnings(List<String> warnings) {
+        if (warnings.isEmpty()) {
+            return;
         }
-        if (from != null && from.equals(to)) {
-            return from;
+        var attrs = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        if (attrs instanceof org.springframework.web.context.request.ServletRequestAttributes sra
+                && sra.getResponse() != null) {
+            sra.getResponse().setHeader(SEARCH_WARNING_HEADER, java.net.URLEncoder.encode(
+                    String.join("\n", warnings), java.nio.charset.StandardCharsets.UTF_8));
         }
-        return (from == null ? "" : from) + "-" + (to == null ? "" : to);
     }
 
     @GetMapping("/studies/{studyUid}/series")
     public List<SeriesDto> series(@PathVariable String studyUid) {
         WebDicomDataService web = webProvider.getIfAvailable();
         if (web != null) {
-            return web.searchSeries(studyUid, Map.of()).stream().map(StudyController::seriesOf).toList();
+            return web.searchSeries(studyUid, Map.of()).stream().map(StudyController::seriesOf)
+                    .sorted(SeriesDto.DEFAULT_ORDER).toList();
         }
         return storage.listSeries(studyUid);
     }

@@ -46,6 +46,70 @@ export function fmtDate(d: string | null | undefined): string {
   return d ? formatDicomDate(d) : "";
 }
 
+/** 1 回の検索で分けて C-FIND するモダリティの最大数（PACS への問い合わせ回数の上限）。 */
+export const MAX_QR_MODALITIES = 8;
+
+/** 選ばれたモダリティを値の列へ（空・重複・大文字小文字の違いを除く）。 */
+export function modalityValues(f: StudyFilters | null): string[] {
+  const out: string[] = [];
+  for (const raw of (f?.modality ?? "").split(",")) {
+    const v = raw.trim().toUpperCase();
+    if (v && !out.includes(v)) out.push(v);
+  }
+  return out;
+}
+
+/**
+ * 性別・生年月日は任意の照合キーで、相手が黙って無視して全件を返すことがある。返った行のうち、
+ * 属性が載っていて条件に合わないものを外す（載っていない行は確かめようがないので残す）。
+ */
+export function recheckPatientKeys<T extends { patientSex?: string | null; patientBirthDate?: string | null }>(
+  rows: T[],
+  f: StudyFilters | null,
+): T[] {
+  const sex = f?.patientSex;
+  const birth = f?.patientBirthDate;
+  if (!sex && !birth) return rows;
+  const i = birth ? birth.indexOf("-") : -1;
+  const from = birth ? (i < 0 ? birth : birth.slice(0, i)) : "";
+  const to = birth ? (i < 0 ? birth : birth.slice(i + 1)) : "";
+  return rows.filter((r) => {
+    if (sex && r.patientSex && r.patientSex !== sex) return false;
+    const bd = r.patientBirthDate;
+    if (bd) {
+      if (from && bd < from) return false;
+      if (to && bd > to) return false;
+    }
+    return true;
+  });
+}
+
+/**
+ * モダリティの複数選択を「どれかを含む」（OR）で C-FIND する。値ごとに 1 回ずつ問い、
+ * StudyInstanceUID で重複を除いて合併する（先に見つかった行を残す）。上限を超える選択は黙って切らずに拒否する。
+ */
+export async function qrFindStudiesMerged<
+  T extends { studyInstanceUid: string; patientSex?: string | null; patientBirthDate?: string | null },
+>(
+  f: StudyFilters | null,
+  wildcard: "contains" | "prefix" | "exact" | undefined,
+  find: (matchKeys: Record<string, string>) => Promise<T[]>,
+): Promise<T[]> {
+  const base = filtersToMatchKeys(f, wildcard);
+  const mods = modalityValues(f);
+  if (mods.length > MAX_QR_MODALITIES) {
+    throw new Error(`modality-limit:${mods.length}:${MAX_QR_MODALITIES}`);
+  }
+  if (mods.length <= 1) return recheckPatientKeys(await find(base), f);
+  const merged = new Map<string, T>();
+  for (const mod of mods) {
+    for (const row of await find({ ...base, ModalitiesInStudy: mod })) {
+      if (!merged.has(row.studyInstanceUid)) merged.set(row.studyInstanceUid, row);
+    }
+  }
+  return recheckPatientKeys([...merged.values()], f);
+}
+
 /** StudyFilters を C-FIND の matchKeys（DICOM キーワード）へ変換する。 */
 export function filtersToMatchKeys(
   f: StudyFilters | null,
@@ -58,7 +122,11 @@ export function filtersToMatchKeys(
   if (f.patientId) m.PatientID = wrap(f.patientId);
   if (f.patientName) m.PatientName = wrap(f.patientName);
   if (f.accessionNumber) m.AccessionNumber = f.accessionNumber;
-  if (f.modality) m.ModalitiesInStudy = f.modality.split(",")[0].trim(); // C-FIND は単一値マッチ
+  if (f.patientSex) m.PatientSex = f.patientSex;
+  if (f.patientBirthDate) m.PatientBirthDate = f.patientBirthDate;
+  // モダリティは 1 回の C-FIND に 1 値だけ置く（複数は modalityValues で分け、qrFindStudiesMerged が値ごとに問う）。
+  const mods = modalityValues(f);
+  if (mods.length > 0) m.ModalitiesInStudy = mods[0];
   // StudyDate は範囲表記 "from-to" / "from-" / "-to" / 単日。
   const from = f.studyDateFrom;
   const to = f.studyDateTo;

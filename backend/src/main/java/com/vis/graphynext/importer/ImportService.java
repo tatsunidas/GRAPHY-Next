@@ -152,39 +152,31 @@ public class ImportService {
      * 中止までに取り込んだ分はそのまま残り、結果にも数えられる。
      */
     public ImportResult importPaths(List<String> paths, Progress progress) {
-        Counter c = new Counter(progress);
-        if (paths != null) {
-            for (String p : paths) {
-                if (c.cancelled()) {
-                    break;
-                }
-                if (p == null || p.isBlank()) {
-                    continue;
-                }
-                Path path = Path.of(p);
-                if (Files.isDirectory(path)) {
-                    walk(path, c);
-                } else if (Files.isRegularFile(path)) {
-                    handle(path, c);
-                } else {
-                    c.skip();
-                }
-            }
+        return importPlan(scan(paths, progress), progress);
+    }
+
+    /** {@link #scan} の結果。取り込む通常ファイルの一覧と、走査で分かった失敗・スキップ。 */
+    public static final class Plan {
+        final List<Path> files = new ArrayList<>();
+        /** 通常ファイルでも ZIP でもないもの（リンク・存在しない起点）の数。取り込みでスキップとして数える。 */
+        int skipped;
+        final List<Object[]> failures = new ArrayList<>(); // {Path, Exception}
+        long total;
+
+        /** 進捗バーの分母。フォルダは通常ファイルの数、ZIP はディレクトリを除いたエントリ数。 */
+        public long total() {
+            return total;
         }
-        log.info("インポート完了: 取込={} スキップ={} 失敗={} 検査日なしスタディ={}",
-                c.imported, c.skipped, c.failed, c.studiesWithoutDate.size());
-        return new ImportResult(c.imported, c.skipped, c.failed, c.studiesWithoutDate.size(), c.errors,
-                List.copyOf(c.studies));
     }
 
     /**
-     * 取り込み対象の総数（進捗バーの分母）。フォルダは通常ファイルの数、ZIP はディレクトリを除いたエントリ数。
-     * ファイルの中身は読まない。数えている途中で中止されたら、そこまでの数を返す。
+     * 取り込み対象を 1 度だけ歩いて一覧にする（総数を数える走査と、取り込みの走査を別々にしない）。
+     * ファイルの中身は読まない。数えている途中で中止されたら、そこまでの分を返す。
      */
-    public long countFiles(List<String> paths, Progress progress) {
-        long[] n = { 0 };
+    public Plan scan(List<String> paths, Progress progress) {
+        Plan plan = new Plan();
         if (paths == null) {
-            return 0;
+            return plan;
         }
         for (String p : paths) {
             if (progress.isCancelled()) {
@@ -195,42 +187,24 @@ public class ImportService {
             }
             Path path = Path.of(p);
             if (Files.isDirectory(path)) {
-                try {
-                    Files.walkFileTree(path, new SimpleFileVisitor<>() {
-                        @Override
-                        public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                            return skipDirs.contains(dir.toAbsolutePath().normalize())
-                                    ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
-                        }
-
-                        @Override
-                        public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                            n[0] += attrs.isRegularFile() ? zipOrOne(file) : 1;
-                            return progress.isCancelled() ? FileVisitResult.TERMINATE : FileVisitResult.CONTINUE;
-                        }
-
-                        @Override
-                        public FileVisitResult visitFileFailed(Path file, IOException e) {
-                            return FileVisitResult.CONTINUE;
-                        }
-                    });
-                } catch (IOException e) {
-                    log.debug("数えられませんでした: {}", path, e);
-                }
+                scanDir(path, plan, progress);
+            } else if (Files.isRegularFile(path)) {
+                plan.files.add(path);
+                plan.total += zipOrOne(path);
             } else {
-                n[0] += Files.isRegularFile(path) ? zipOrOne(path) : 1;
+                plan.skipped++;
+                plan.total++;
             }
         }
-        return n[0];
+        return plan;
     }
 
-    /** ZIP なら中のファイル数、そうでなければ 1。読めない ZIP は 1（取り込みで失敗 1 件になる）。 */
-    private static long zipOrOne(Path file) {
-        return ZipDicomImporter.looksZip(file) ? Math.max(1, ZipDicomImporter.countEntries(file)) : 1;
+    /** {@link #scan} の総数だけが要るとき。 */
+    public long countFiles(List<String> paths, Progress progress) {
+        return scan(paths, progress).total();
     }
 
-    /** フォルダを再帰走査する。読めない要素は 1 件の失敗として数え、走査は続ける。 */
-    private void walk(Path root, Counter c) {
+    private void scanDir(Path root, Plan plan, Progress progress) {
         try {
             Files.walkFileTree(root, new SimpleFileVisitor<>() {
                 @Override
@@ -241,22 +215,21 @@ public class ImportService {
 
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                    if (c.cancelled()) {
-                        return FileVisitResult.TERMINATE;
-                    }
                     if (attrs.isRegularFile()) {
-                        handle(file, c);
+                        plan.files.add(file);
+                        plan.total += zipOrOne(file);
                     } else {
                         // シンボリックリンク等（walkFileTree は既定でリンクを辿らない）。
                         // 無言の「取込 0 / スキップ 0 / 失敗 0」を避けるため、スキップとして数える。
-                        c.skip();
+                        plan.skipped++;
+                        plan.total++;
                     }
-                    return FileVisitResult.CONTINUE;
+                    return progress.isCancelled() ? FileVisitResult.TERMINATE : FileVisitResult.CONTINUE;
                 }
 
                 @Override
                 public FileVisitResult visitFileFailed(Path file, IOException e) {
-                    c.fail(file, e);
+                    plan.failures.add(new Object[] { file, e });
                     log.warn("走査できませんでした（続行）: {}", file, e);
                     return FileVisitResult.CONTINUE;
                 }
@@ -264,43 +237,155 @@ public class ImportService {
                 @Override
                 public FileVisitResult postVisitDirectory(Path dir, IOException e) {
                     if (e != null) {
-                        c.fail(dir, e);
+                        plan.failures.add(new Object[] { dir, e });
                         log.warn("走査を完了できませんでした（続行）: {}", dir, e);
                     }
                     return FileVisitResult.CONTINUE;
                 }
             });
         } catch (IOException e) {
-            // 起点そのものが読めない場合のみ（visitFileFailed で拾えなかった分）。
-            c.fail(root, e);
+            plan.failures.add(new Object[] { root, e }); // 起点そのものが読めない場合のみ
         }
     }
 
-    private void handle(Path file, Counter c) {
+    /** 取り込みの並列数を決める設定。未設定・不正・{@code auto} は論理コア数（上限 {@link #AUTO_MAX_PARALLELISM}）。 */
+    static final String KEY_PARALLELISM = "import.parallelism";
+    static final int AUTO_MAX_PARALLELISM = 8;
+    static final int MAX_PARALLELISM = 16;
+
+    private com.vis.graphynext.settings.SettingsService settings;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setSettings(com.vis.graphynext.settings.SettingsService settings) {
+        this.settings = settings;
+    }
+
+    /** 次の取り込みで使う並列数。取り込みの開始ごとに読むので、設定の変更は再起動なしで次の取り込みから効く。 */
+    int resolveParallelism() {
+        String v = null;
+        if (settings != null) {
+            try {
+                v = settings.getAll().get(KEY_PARALLELISM);
+            } catch (RuntimeException e) {
+                log.debug("並列数の設定を読めませんでした（自動にします）", e);
+            }
+        }
+        return parseParallelism(v, Runtime.getRuntime().availableProcessors());
+    }
+
+    static int parseParallelism(String value, int cores) {
+        int auto = Math.max(1, Math.min(cores, AUTO_MAX_PARALLELISM));
+        if (value == null || value.isBlank() || value.trim().equalsIgnoreCase("auto")) {
+            return auto;
+        }
+        try {
+            int n = Integer.parseInt(value.trim());
+            return n < 1 ? auto : Math.min(n, MAX_PARALLELISM);
+        } catch (NumberFormatException e) {
+            return auto;
+        }
+    }
+
+    /**
+     * {@link #scan} した一覧を取り込む。ファイルの複製（読み書きだけの前半）は並列数ぶんのスレッドで同時に行い、
+     * 索引への登録（後半）は 1 度に 1 件ずつ行う（同じ SOP の取り込みを重ねない・索引の書き込みを競合させない）。
+     * 何を取り込み何を飛ばすかは直列のときと同じ。
+     */
+    public ImportResult importPlan(Plan plan, Progress progress) {
+        Counter c = new Counter(progress);
+        for (Object[] f : plan.failures) {
+            c.fail((Path) f[0], (Exception) f[1]);
+        }
+        for (int i = 0; i < plan.skipped; i++) {
+            c.skip();
+        }
+        int n = resolveParallelism();
+        java.util.concurrent.ExecutorService pool = n > 1 ? java.util.concurrent.Executors.newFixedThreadPool(n, r -> {
+            Thread th = new Thread(r, "path-import-worker");
+            th.setDaemon(true);
+            return th;
+        }) : null;
+        java.util.concurrent.Semaphore inFlight = new java.util.concurrent.Semaphore(n * 2);
+        Object ingestLock = new Object();
+        try {
+            for (Path file : plan.files) {
+                if (c.cancelled()) {
+                    break;
+                }
+                if (pool == null || ZipDicomImporter.looksZip(file)) {
+                    handle(file, c, ingestLock);
+                    continue;
+                }
+                inFlight.acquireUninterruptibly();
+                pool.execute(() -> {
+                    try {
+                        handle(file, c, ingestLock);
+                    } catch (RuntimeException e) {
+                        c.fail(file, e);
+                    } finally {
+                        inFlight.release();
+                    }
+                });
+            }
+        } finally {
+            if (pool != null) {
+                pool.shutdown();
+                try {
+                    pool.awaitTermination(Long.MAX_VALUE, java.util.concurrent.TimeUnit.NANOSECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+        log.info("インポート完了: 取込={} スキップ={} 失敗={} 検査日なしスタディ={}（並列数 {}）",
+                c.imported, c.skipped, c.failed, c.studiesWithoutDate.size(), n);
+        return new ImportResult(c.imported, c.skipped, c.failed, c.studiesWithoutDate.size(), c.errors,
+                List.copyOf(c.studies));
+    }
+
+    private void handle(Path file, Counter c, Object ingestLock) {
         if (c.cancelled()) {
             return;
         }
         if (ZipDicomImporter.looksZip(file)) {
-            zip.importZip(file, new Sink(c));
+            synchronized (ingestLock) {
+                zip.importZip(file, new Sink(c));
+            }
             return;
         }
         if (isDicomDir(file) || !looksDicom(file)) {
             c.skip();
             return;
         }
+        Path staged = null;
         try {
-            DicomInstance saved = storage.importFromFile(file);
+            staged = storage.stageForImport(file); // ファイルの複製。並列で動く
+            DicomInstance saved;
+            synchronized (ingestLock) {
+                Path tmp = staged;
+                staged = null; // 以降の後始末は importStaged が行う
+                saved = storage.importStaged(tmp);
+            }
             c.imp();
             if (saved != null && saved.getStudyInstanceUid() != null) {
-                c.studies.add(saved.getStudyInstanceUid());
-            }
-            if (saved != null && isBlank(saved.getStudyDate()) && saved.getStudyInstanceUid() != null) {
-                c.studiesWithoutDate.add(saved.getStudyInstanceUid());
+                c.addStudy(saved.getStudyInstanceUid(), isBlank(saved.getStudyDate()));
             }
         } catch (Exception e) {
+            if (staged != null) {
+                try {
+                    Files.deleteIfExists(staged);
+                } catch (IOException ignore) {
+                    // ベストエフォート
+                }
+            }
             c.fail(file, e);
             log.debug("取り込み失敗: {}", file, e);
         }
+    }
+
+    /** ZIP なら中のファイル数、そうでなければ 1。読めない ZIP は 1（取り込みで失敗 1 件になる）。 */
+    private static long zipOrOne(Path file) {
+        return ZipDicomImporter.looksZip(file) ? Math.max(1, ZipDicomImporter.countEntries(file)) : 1;
     }
 
     private static boolean isBlank(String s) {
@@ -340,10 +425,7 @@ public class ImportService {
         public void imported(DicomInstance saved) {
             c.imp();
             if (saved != null && saved.getStudyInstanceUid() != null) {
-                c.studies.add(saved.getStudyInstanceUid());
-                if (isBlank(saved.getStudyDate())) {
-                    c.studiesWithoutDate.add(saved.getStudyInstanceUid());
-                }
+                c.addStudy(saved.getStudyInstanceUid(), isBlank(saved.getStudyDate()));
             }
         }
 
@@ -376,15 +458,22 @@ public class ImportService {
             return p.isCancelled();
         }
 
-        void imp() {
+        synchronized void imp() {
             p.imported = ++imported;
         }
 
-        void skip() {
+        synchronized void skip() {
             p.skipped = ++skipped;
         }
 
-        void failed(String what, Exception e) {
+        synchronized void addStudy(String uid, boolean noDate) {
+            studies.add(uid);
+            if (noDate) {
+                studiesWithoutDate.add(uid);
+            }
+        }
+
+        synchronized void failed(String what, Exception e) {
             p.failed = ++failed;
             if (errors.size() < MAX_ERRORS) {
                 errors.add(what + ": " + e.getMessage());

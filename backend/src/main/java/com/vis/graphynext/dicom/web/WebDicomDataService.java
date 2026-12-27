@@ -687,6 +687,15 @@ public class WebDicomDataService {
     }
 
     private List<Attributes> qido(String path, Map<String, String> query) {
+        return qidoWithWarnings(path, query).items();
+    }
+
+    /** QIDO-RS: Study 検索（応答の {@code Warning} ヘッダも返す）。 */
+    public WebStudySearch.Result searchStudiesWithWarnings(Map<String, String> query) {
+        return qidoWithWarnings("/studies", query);
+    }
+
+    private WebStudySearch.Result qidoWithWarnings(String path, Map<String, String> query) {
         if (baseUrl.isEmpty()) {
             throw new IllegalStateException(
                     "DICOMweb 接続先が未設定です。環境設定の DICOM通信 で PACS の RS ベース URL"
@@ -694,7 +703,7 @@ public class WebDicomDataService {
         }
         // 実 PACS 相手は未検証のため、リクエストと件数を DEBUG で残す（トラブル追跡用）。
         log.debug("QIDO request: {} query={}", path, query);
-        byte[] body = client.get()
+        org.springframework.http.ResponseEntity<byte[]> resp = client.get()
                 .uri(ub -> {
                     ub.path(path);
                     if (query != null) {
@@ -704,10 +713,13 @@ public class WebDicomDataService {
                 })
                 .accept(DICOM_JSON)
                 .retrieve()
-                .body(byte[].class);
+                .toEntity(byte[].class);
+        byte[] body = resp.getBody();
         List<Attributes> result = parseDatasets(body);
-        log.debug("QIDO response: {} -> {} datasets ({} bytes)", path, result.size(), body == null ? 0 : body.length);
-        return result;
+        List<String> warnings = resp.getHeaders().getOrEmpty(HttpHeaders.WARNING);
+        log.debug("QIDO response: {} -> {} datasets ({} bytes, {} warnings)", path, result.size(),
+                body == null ? 0 : body.length, warnings.size());
+        return new WebStudySearch.Result(result, List.copyOf(warnings));
     }
 
     /** DICOM JSON 配列（QIDO 応答）を Attributes のリストへ。204/空は空リスト。 */

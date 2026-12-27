@@ -50,6 +50,10 @@ const dict: Record<string, string> = {
   "importWatch.scanNow": "Scan now",
   "importWatch.bar.label": "Auto import",
   "importWatch.bar.counts": "imported {{imported}} · waiting {{waiting}} · failed {{failed}}",
+  "importWatch.parallelism.label": "File import parallelism",
+  "importWatch.parallelism.help": "Empty = automatic (logical cores, at most 8). An integer from 1 to 16. Takes effect from the next import.",
+  "importWatch.parallelism.invalid": "Leave empty (automatic) or enter an integer from 1 to 16.",
+  "importWatch.parallelism.saved": "Saved. Takes effect from the next import.",
   "importWatch.bar.error": "error",
   "importWatch.bar.newItems": "{{n}} newly imported — refresh list",
 };
