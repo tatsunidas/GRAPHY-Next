@@ -73,8 +73,8 @@ export function autoWindowFromScalars(
 export const FLAT_WINDOW_WIDTH = 1;
 
 /** {@link autoWindowFromScalars} に、値が一様なときの窓（その値を中心にする）を足したもの。有限の値が無ければ null。 */
-export function autoWindowOrFlat(scalars: ArrayLike<number>, exclude?: ValueRange | null): Win | null {
-  const w = autoWindowFromScalars(scalars, undefined, exclude);
+export function autoWindowOrFlat(scalars: ArrayLike<number>, exclude?: ValueRange | null, fraction?: number): Win | null {
+  const w = autoWindowFromScalars(scalars, fraction, exclude);
   if (w) return w;
   const r = dataRangeWithoutPadding(scalars, exclude);
   return r ? { center: r.lo, width: FLAT_WINDOW_WIDTH } : null;

@@ -41,9 +41,12 @@ export function applyWindow(
   return out;
 }
 
-/** VOI が指定されていないときに使う自動値（本体の自動の窓と同じ規則。viewer/autoWindow.ts）。 */
+/** XA の書き出しで両端から外す割合。造影剤の無い明るい部分や金属で暗くならないよう、表示の自動の窓より大きく取る。 */
+export const XA_EXPORT_CLIP_FRACTION = 0.02;
+
+/** VOI が指定されていないときに使う自動値（計算は本体の自動の窓と同じ。外す割合だけが違う）。 */
 export function autoWindow(values: Float32Array): { windowCenter: number; windowWidth: number } {
-  const w = autoWindowOrFlat(values) ?? { center: 0, width: 1 };
+  const w = autoWindowOrFlat(values, null, XA_EXPORT_CLIP_FRACTION) ?? { center: 0, width: 1 };
   return { windowCenter: w.center, windowWidth: w.width };
 }
 
