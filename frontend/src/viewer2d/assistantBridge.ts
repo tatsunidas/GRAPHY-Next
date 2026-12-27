@@ -128,6 +128,7 @@ export function collectRawState(deps: BridgeDeps): RawViewerState {
       windowCenter: view?.windowCenter,
       windowWidth: view?.windowWidth,
       windowSource: view?.windowSource,
+      voiFunction: view?.voiFunction,
       unit: view?.unit,
       colormap: view?.colormap,
       invert: view?.invert,

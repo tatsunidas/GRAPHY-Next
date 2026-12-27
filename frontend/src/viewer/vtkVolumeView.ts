@@ -21,6 +21,7 @@ import { rescaleValueSpaceState } from "./viewValueScale";
 import { minWindowWidth } from "./voiFunction";
 import type { UserLut } from "./lutProfile";
 import { ctfPoints3D, ctfPointsTone, otfPoints3D, presetToUserLut } from "./lutProfile";
+import { volumeToneNodes, type ToneRender } from "./toneCurve";
 import { cache } from "@cornerstonejs/core";
 import vtkImageData from "@kitware/vtk.js/Common/DataModel/ImageData";
 import vtkPlane from "@kitware/vtk.js/Common/DataModel/Plane";
@@ -518,6 +519,8 @@ export function createVtkVolumeView(
   imageData: Any,
   opts: {
     mode: VtkRenderMode;
+    /** 画像が指定する階調（SIGMOID・VOI LUT）。色の LUT・プリセットを当てていない間の濃淡に使う。 */
+    tone?: ToneRender | null;
     center: number;
     width: number;
     scheme?: OrientationScheme;
@@ -616,8 +619,12 @@ export function createVtkVolumeView(
     if (presetActive) return;
     const lo = center - width / 2;
     const hi = center + width / 2;
+    const toneNodes = lut ? null : volumeToneNodes(opts.tone, center, width);
     if (lut) setLutColor(ctf, lut, lo, hi);
-    else setGrayscale(ctf, lo, hi);
+    else if (toneNodes) {
+      ctf.removeAllPoints();
+      for (let i = 0; i < toneNodes.length; i += 4) ctf.addRGBPoint(toneNodes[i], toneNodes[i + 1], toneNodes[i + 2], toneNodes[i + 3]);
+    } else setGrayscale(ctf, lo, hi);
   };
   const rebuildOpacity = () => {
     if (presetActive) return;

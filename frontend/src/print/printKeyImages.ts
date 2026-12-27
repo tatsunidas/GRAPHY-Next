@@ -3,7 +3,10 @@
  * Author: Tatsuaki Kobayashi
  */
 // 印刷する「キー画像」の一覧と描画。保存されているのは画像の参照だけで、表示の条件は無いので、DICOM の既定の窓で描く。
-import { imageLoader, utilities as csUtils } from "@cornerstonejs/core";
+import type { LookupTable } from "../viewer/lutTable";
+import { voiLutUnit } from "../viewer/toneCurve";
+import { voiLutOf } from "../viewer/voiLut";
+import { imageLoader, utilities as csUtils, metaData } from "@cornerstonejs/core";
 import { fetchSeries, getReport, listReportsByStudy, type ReportDetail } from "../api";
 import { ensureCornerstoneInitialized } from "../viewer/cornerstoneSetup";
 import { imageIdForInstance, imageIdForXaFrame, type ViewerMode } from "../viewer/imageId";
@@ -74,13 +77,13 @@ export function keyCanvasSize(columns: number, rows: number, rowSpacing?: number
 export function grayscaleRgba(
   pixels: ArrayLike<number>,
   count: number,
-  a: { scale: number; offset: number; center: number; width: number; sigmoid?: boolean; invert?: boolean },
+  a: { scale: number; offset: number; center: number; width: number; sigmoid?: boolean; invert?: boolean; lut?: LookupTable | null },
 ): Uint8ClampedArray<ArrayBuffer> {
   const width = a.width > 0 ? a.width : 1;
   const out = new Uint8ClampedArray(count * 4);
   for (let i = 0; i < count; i++) {
     const x = (pixels[i] * a.scale + a.offset - a.center) / width;
-    const y = 255 * (a.sigmoid ? 1 / (1 + Math.exp(-4 * x)) : x + 0.5);
+    const y = 255 * (a.lut ? voiLutUnit(a.lut, pixels[i] * a.scale + a.offset) : a.sigmoid ? 1 / (1 + Math.exp(-4 * x)) : x + 0.5);
     const g = Math.min(255, Math.max(0, Math.round(y)));
     out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = a.invert ? 255 - g : g;
     out[i * 4 + 3] = 255;
@@ -104,7 +107,11 @@ export async function renderKeyImage(mode: ViewerMode, studyUid: string, item: P
   } else {
     // 窓は画面の初期表示と同じく画像のもの（無ければローダーが入れた画素値の範囲）。
     const { scale, offset } = getModalityCalibration(image, imageId, { suv: false });
+    // 窓が無く VOI LUT だけがある画像は、画面と同じく表で描く。
+    const voi = metaData.get("voiLutModule", imageId) as { windowCenter?: unknown; windowWidth?: unknown } | undefined;
+    const lut = voi?.windowCenter === undefined || voi?.windowWidth === undefined ? voiLutOf(imageId) : null;
     const rgba = grayscaleRgba(image.getPixelData(), image.columns * image.rows, {
+      lut,
       scale,
       offset,
       center: Number([image.windowCenter].flat()[0]),
