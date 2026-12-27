@@ -2217,6 +2217,16 @@ export interface QrRetrieveJob {
   success: boolean;
   phase: string;
   message: string;
+  /** 相手が最終の応答で返した件数と失敗 UID。件数を返さない相手・未完了のときは null（0 件とは読まない）。 */
+  subOperations?: QrSubOperations | null;
+}
+
+export interface QrSubOperations {
+  remaining: number | null;
+  completed: number | null;
+  failed: number | null;
+  warning: number | null;
+  failedSopUids: string[];
 }
 
 export interface QrDest {
