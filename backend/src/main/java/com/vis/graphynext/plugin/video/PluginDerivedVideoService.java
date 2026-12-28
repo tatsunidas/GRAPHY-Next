@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.plugin.video;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.store.DicomInstance;
 import com.vis.graphynext.dicom.store.DicomStorageService;
 import com.vis.graphynext.nondicom.VideoConverter;
@@ -148,6 +149,7 @@ public class PluginDerivedVideoService {
                             FrameValuesSr.Producer producer, int seriesNumber, LocalDateTime now) {
         Attributes a = new Attributes(src);
         for (int t : DROP) a.remove(t);
+        EquipmentIdentity.apply(a); // 元の装置の名乗りは引き継がない
         String srcClass = src.getString(Tag.SOPClassUID, UID.UltrasoundMultiFrameImageStorage);
         String sopClass = KEEP_SOP_CLASSES.contains(srcClass) ? srcClass : UID.UltrasoundMultiFrameImageStorage;
         a.setString(Tag.SOPClassUID, VR.UI, sopClass);

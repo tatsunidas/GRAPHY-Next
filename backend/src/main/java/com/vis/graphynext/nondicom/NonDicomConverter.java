@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.nondicom;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Tag;
 import org.dcm4che3.data.UID;
@@ -64,6 +65,7 @@ public final class NonDicomConverter {
         a.setString(Tag.ContentDate, VR.DA, nz(c.studyDate()));
         a.setString(Tag.ContentTime, VR.TM, nz(c.studyTime()));
         a.setString(Tag.ConversionType, VR.CS, "WSD"); // Workstation
+        EquipmentIdentity.apply(a);
         return a;
     }
 

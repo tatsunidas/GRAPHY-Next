@@ -86,6 +86,7 @@ class QcaSrWriterTest {
     @Test
     void writesComprehensiveSr() {
         var r = QcaSrWriter.build(template(), req("mm"));
+        com.vis.graphynext.dicom.EquipmentIdentityAssert.assertOwn(r.dataset());
         assertEquals(UID.ComprehensiveSRStorage, r.dataset().getString(Tag.SOPClassUID));
         assertEquals("SR", r.dataset().getString(Tag.Modality));
         assertEquals("P001", r.dataset().getString(Tag.PatientID));

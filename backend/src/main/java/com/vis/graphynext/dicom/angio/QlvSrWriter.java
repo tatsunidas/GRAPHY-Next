@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.angio;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Code;
 import org.dcm4che3.data.Sequence;
@@ -69,6 +70,7 @@ final class QlvSrWriter {
         ds.setString(Tag.SOPClassUID, VR.UI, UID.ComprehensiveSRStorage);
         ds.setString(Tag.SOPInstanceUID, VR.UI, sopUid);
         ds.setString(Tag.Modality, VR.CS, "SR");
+        EquipmentIdentity.apply(ds);
         ds.setString(Tag.SeriesInstanceUID, VR.UI, seriesUid);
         ds.setInt(Tag.SeriesNumber, VR.IS, 9101);
         ds.setInt(Tag.InstanceNumber, VR.IS, 1);

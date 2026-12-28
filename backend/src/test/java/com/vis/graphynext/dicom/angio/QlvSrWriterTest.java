@@ -72,6 +72,7 @@ class QlvSrWriterTest {
     @Test
     void writesComprehensiveSr() {
         Attributes ds = QlvSrWriter.build(template(), calibrated()).dataset();
+        com.vis.graphynext.dicom.EquipmentIdentityAssert.assertOwn(ds);
         assertEquals(UID.ComprehensiveSRStorage, ds.getString(Tag.SOPClassUID));
         assertEquals("SR", ds.getString(Tag.Modality));
         assertEquals("QLV", ds.getString(Tag.SeriesDescription));

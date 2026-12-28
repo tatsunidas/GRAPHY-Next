@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.angio;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Sequence;
 import org.dcm4che3.data.Tag;
@@ -76,6 +77,7 @@ final class XaPresentationStateWriter {
         ds.setString(Tag.SOPClassUID, VR.UI, XA_XRF_GSPS_SOP_CLASS);
         ds.setString(Tag.SOPInstanceUID, VR.UI, sopUid);
         ds.setString(Tag.Modality, VR.CS, "PR");
+        EquipmentIdentity.apply(ds);
         ds.setString(Tag.SeriesInstanceUID, VR.UI, seriesUid);
         ds.setInt(Tag.SeriesNumber, VR.IS, 9000);
         ds.setInt(Tag.InstanceNumber, VR.IS, 1);

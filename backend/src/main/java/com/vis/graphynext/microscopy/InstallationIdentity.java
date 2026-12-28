@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.microscopy;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.settings.SettingsService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -19,8 +20,8 @@ import java.util.UUID;
 public class InstallationIdentity {
 
     static final String KEY = "system.installationId";
-    public static final String MANUFACTURER = "Visionary Imaging Services, Inc.";
-    public static final String MODEL = "GRAPHY-Next";
+    public static final String MANUFACTURER = EquipmentIdentity.MANUFACTURER;
+    public static final String MODEL = EquipmentIdentity.MODEL;
 
     private final SettingsService settings;
     private final String version;

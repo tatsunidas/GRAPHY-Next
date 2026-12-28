@@ -58,6 +58,7 @@ class SpatialRegistrationCodecTest {
     @Test
     void rigidRoundTripRecoversTheSameTransform() {
         Attributes sro = SpatialRegistrationCodec.build(rigidInput());
+        com.vis.graphynext.dicom.EquipmentIdentityAssert.assertOwn(sro);
         SpatialRegistrationCodec.Parsed p = SpatialRegistrationCodec.parse(sro);
 
         assertArrayEquals(rigidTransform(), p.fixedToMoving(), 1e-9);
