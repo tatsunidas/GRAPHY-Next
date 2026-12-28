@@ -34,6 +34,7 @@ const BART = process.env.MR_RECON_BART ?? "";
 const PY = process.env.MR_RECON_PY ?? "python3";
 const PATIENT_ID = "MRRECON-MCP-7731";
 const { check, summary } = createChecker();
+const TOOL_NAMES = ["mr_recon_preflight", "mr_recon_image", "mr_recon_t1", "mr_recon_r2s_b0", "mr_recon_simulate", "mr_recon_read_sequence_file"];
 
 function bart(cwd: string, ...args: string[]): string {
   return execFileSync(BART, args, { cwd, env: { ...process.env, OMP_NUM_THREADS: "1" }, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
@@ -164,13 +165,13 @@ async function main(): Promise<number> {
     const exposed = await setMcp({ pluginTools: [PLUGIN_ID] });
     check(exposed.ok, "環境設定（IPC）で公開できる", exposed);
     const expose = (await dlg()).log.filter((x) => /ツールを公開します/.test(x.message)).at(-1);
-    check(["mr_recon_preflight", "mr_recon_image", "mr_recon_t1", "mr_recon_r2s_b0", "mr_recon_simulate"].every((n) => (expose?.detail ?? "").includes(`${n}（データを変更。実行のたびに確認）`)), "公開の確認に、5 つのツールが「データを変更。実行のたびに確認」と出る", expose?.detail);
+    check(TOOL_NAMES.every((n) => (expose?.detail ?? "").includes(`${n}（データを変更。実行のたびに確認）`)), "公開の確認に、6 つのツールが「データを変更。実行のたびに確認」と出る", expose?.detail);
     check((await names()).length === 0, "編集の許可が無ければ、公開してもツールは出ない", await names());
     const noEdit = await mcp.call(`${T}mr_recon_preflight`, {});
     check(noEdit.isError && /edit-disabled/.test(noEdit.text), "編集の許可が無ければ edit-disabled", noEdit.text);
     writePrefs({ edit: true, plugins: [PLUGIN_ID] });
     const listed = await names();
-    check(["mr_recon_preflight", "mr_recon_image", "mr_recon_t1", "mr_recon_r2s_b0", "mr_recon_simulate"].every((n) => listed.includes(`${T}${n}`)) && listed.length === 5, "編集の許可をオンにすると 5 つのツールが出る（本体の宣言の検査で 1 つも外されていない）", listed);
+    check(TOOL_NAMES.every((n) => listed.includes(`${T}${n}`)) && listed.length === TOOL_NAMES.length, "編集の許可をオンにすると 6 つのツールが出る（本体の宣言の検査で 1 つも外されていない）", listed);
 
     console.log("\n[2] 事前チェック");
     await setMode("decline");
@@ -198,6 +199,44 @@ async function main(): Promise<number> {
     const badSim = await mcp.call(`${T}mr_recon_simulate`, { phantom: "shepp-logan", coils: 4, size: 64, trajectory: "spiral", referenceSpokes: 89, spokes: 34 });
     const badSimOk = (badSim.json as { data?: { ok?: boolean } } | null)?.data?.ok;
     check(badSim.isError || badSimOk === false, "正しくない軌跡の種類は失敗を返す", badSim.text.slice(0, 200));
+
+    console.log("\n[3b] シーケンスファイルを読む（画面に出る値・別のツールの値と突き合わせ）");
+    const seqDir = path.join(SRC_DIR, "backend", "src", "test", "resources", "seqref");
+    const seqFile = path.join(work, "名前に 空白.seq");
+    fs.copyFileSync(path.join(seqDir, "v15_gre.seq"), seqFile);
+    const seqRef: Record<string, number[]> = {};
+    for (const line of fs.readFileSync(path.join(seqDir, "v15_gre.ref.txt"), "utf8").split("\n")) {
+      const tok = line.trim().split(/\s+/);
+      if (tok.length > 1 && tok[0] !== "tool") seqRef[tok[0]] = tok.slice(1).map(Number);
+    }
+    const seq = await mcp.call(`${T}mr_recon_read_sequence_file`, { path: seqFile });
+    check(!seq.isError, "シーケンスファイルの要約が返る", seq.text.slice(0, 300));
+    type SeqData = { ok?: boolean; version?: string; signature?: string; totalBlocks?: number; code?: string; line?: number; summary?: { durationS: number; excitations: number; readouts: number; samples: number; trMinMs: number; trMaxMs: number; kMaxPerM: number; firstFlipDeg: number } };
+    const seqData = (seq.json as { data?: SeqData } | null)?.data;
+    const exc = seqRef.tExcitation;
+    let kmaxRef = 0;
+    for (let i = 0; i < seqRef.kx.length; i++) kmaxRef = Math.max(kmaxRef, Math.hypot(seqRef.kx[i], seqRef.ky[i], seqRef.kz[i]));
+    check(seqData?.ok === true && seqData.version === "1.5.0" && seqData.signature === "match" && seqData.totalBlocks === 30, "版 1.5.0・署名の一致・ブロック数 30 が返る", seqData);
+    const sm = seqData?.summary;
+    check(!!sm && sm.excitations === exc.length && sm.readouts === exc.length && sm.samples === seqRef.kx.length, `励起 ${exc.length}・データ収集 ${exc.length}・標本点 ${seqRef.kx.length} が、別のツールの値と同じ`, sm);
+    const trRef = ((exc[exc.length - 1] - exc[0]) / (exc.length - 1)) * 1000;
+    check(!!sm && Math.abs(sm.durationS - seqRef.durationS[0]) < 1e-9 && Math.abs(sm.trMinMs - trRef) < 1e-6 && Math.abs(sm.trMaxMs - trRef) < 1e-6, `全体の長さ（${sm?.durationS} s）と励起の間隔（${sm?.trMinMs} ms）が、別のツールの値と同じ`);
+    check(!!sm && Math.abs(sm.kMaxPerM - kmaxRef) < 1e-3 * kmaxRef && Math.abs(sm.firstFlipDeg - 15) < 0.01, `k 空間の広がり（${sm?.kMaxPerM} 1/m、別のツール ${kmaxRef}）とフリップ角（${sm?.firstFlipDeg}°）`);
+    check(!seq.text.includes(work) && !seq.text.includes("空白") && !/"timeline"|"kx"|"gx"/.test(seq.text), "ファイルの場所・名前・波形は返らない");
+    check((await seriesUids()).length === before.length, "シーケンスファイルを読んでも保管庫は変わらない");
+    const brokenSeq = path.join(work, "broken.seq");
+    fs.writeFileSync(brokenSeq, fs.readFileSync(seqFile, "utf8").replace("minor 5", "minor 3"));
+    const bad1 = (await mcp.call(`${T}mr_recon_read_sequence_file`, { path: brokenSeq })).json as { data?: SeqData } | null;
+    check(bad1?.data?.ok === false && bad1.data.code === "seqErrVersion" && (bad1.data.line ?? 0) > 0, "対応していない版（1.3）は、決まった理由（seqErrVersion）と行の番号で失敗を返す", bad1?.data);
+    const bad2 = await mcp.call(`${T}mr_recon_read_sequence_file`, { path: path.join(work, "no-such.seq") });
+    const bad2Data = (bad2.json as { data?: SeqData } | null)?.data;
+    check(bad2Data?.ok === false && bad2Data.code === "seqErrNotFound" && !bad2.text.includes(work), "無いファイルは seqErrNotFound を返し、場所を返さない", bad2.text.slice(0, 200));
+    const bad3 = await mcp.call(`${T}mr_recon_read_sequence_file`, {});
+    check(bad3.isError || (bad3.json as { data?: SeqData } | null)?.data?.ok === false, "場所を渡さなければ失敗を返す", bad3.text.slice(0, 200));
+    await setMode("decline");
+    const seqNo = await mcp.call(`${T}mr_recon_read_sequence_file`, { path: seqFile });
+    check(seqNo.isError && /declined/.test(seqNo.text), "実行の確認で［取り消す］→ declined", seqNo.text);
+    await setMode("accept");
 
     console.log("\n[4] 再構成と取り込み");
     const reconArgs = { kspPath: path.join(work, "ksp.hdr"), trajectory: "file", trajectoryPath: path.join(work, "trj.hdr"), fovMm: 220, sliceMm: 5, patientId: PATIENT_ID };
