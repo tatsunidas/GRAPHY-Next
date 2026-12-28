@@ -31,6 +31,7 @@ import {
   deletePluginSecret, findSeries, findStudies, getPluginSettings, netDiscardDownload, netDownload, netImportDownload, netRequest,
   pluginSecretStatus, setPluginSecret, setPluginSettings,
 } from "./pluginNetApi";
+import { readTags } from "./pluginTagsApi";
 import { listVideos, notifyDbChanged, pickFiles, runBackendJob, searchPatients } from "./pluginCommonApi";
 import {
   importDicomFiles,
@@ -195,6 +196,7 @@ function withHostApis(m: PluginManifest, host: PluginHostSeed, chain: string[] =
     },
     findStudies: (req) => findStudies(m.id, req),
     findSeries: (req) => findSeries(m.id, req),
+    readTags: (query) => readTags(query),
     // 外部の公開データの検索と取得。通信先はマニフェストの宣言（backend が検査した network）に固定する
     net: {
       request: (req) => netRequest(m, req),

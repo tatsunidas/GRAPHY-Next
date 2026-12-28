@@ -511,6 +511,13 @@ interface PluginHostBase {
    */
   findSeries: (req: { seriesInstanceUIDs: string[] }) => Promise<PluginSeriesPresence[]>;
   /**
+   * **1 枚の画像から、指定した DICOM の属性だけを読む**（次の版以降）。**読み取りのみ**。属性はキーワード（`"SliceThickness"`）か
+   * 番号（`"00180050"`・`"(0018,0050)"`）で、1 回に 64 個まで。画素は読まない。返すのはトップレベルの属性だけ。
+   * **患者や施設を特定できる属性（患者の群・受診と依頼の群・検査番号・施設名・人名）、私用の属性、シーケンスは返さず**、
+   * `refused` に並べる。UID か指定の形が正しくないときは例外。
+   */
+  readTags: (query: PluginTagQuery) => Promise<PluginTagResult>;
+  /**
    * **プラグイン全体の設定を読む**（次の版以降）。患者に紐づかない JSON オブジェクト 1 つで、DB フォルダを替えても同じ。
    * プラグインを入れ直しても残る。まだ無ければ `{}`。患者ごとのデータは `loadStore` / `saveStore` を使うこと。
    */
@@ -1680,6 +1687,25 @@ export type PluginCallOutcome =
   | { ok: true; data: unknown; provider: { pluginId: string; pluginVersion: string; service: string; capability: string; contract: string } }
   | { ok: false; error: string; message: string };
 
+/** `host.readTags()` の指定。 */
+export interface PluginTagQuery {
+  studyInstanceUID: string;
+  seriesInstanceUID: string;
+  sopInstanceUID: string;
+  /** 属性のキーワードか、8 桁の番号（括弧とカンマは付けてもよい）。 */
+  tags: string[];
+}
+
+/** `host.readTags()` の結果。キーは指定したとおりの文字列。 */
+export interface PluginTagResult {
+  /** 複数の値は `\` で区切った 1 つの文字列。 */
+  values: Record<string, { vr: string; value: string }>;
+  /** 画像に無かった指定。 */
+  missing: string[];
+  /** 返さない属性だった指定。 */
+  refused: string[];
+}
+
 /**
  * 各画面の `makeHost` が組み立てる部分。**`ai` / `file` は含まない。**
  *
@@ -1689,7 +1715,7 @@ export type PluginCallOutcome =
  */
 export type PluginHostSeed = DistributiveOmit<
   PluginHost,
-  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "loadSettings" | "saveSettings" | "plugins"
+  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins"
 >;
 
 /**
