@@ -16,13 +16,24 @@ import { openFirstSeriesInViewer } from "../checklist/items/shared/helpers.js";
 import { dragOnCanvasHost } from "../common/pointerDrag.js";
 import { createStepRecorder } from "../checklist/types.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
-import { dismissUpdateNoticeWhenShown } from "./mrReconBart.js";
 
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "roi-stats-stale-check");
 const PLUGIN_ID = "hostapi-check";
 const HOST = "viewer2d-canvas-host";
 
 const AREA = /面積|Area/;
+/** 起動の後に遅れて出る更新の案内は、出たときに閉じる（操作を覆う）。 */
+async function dismissUpdateNoticeWhenShown(page: Page): Promise<void> {
+  await page.addLocatorHandler(page.getByRole("button", { name: /^(後で|Later)$/ }), async (later) => {
+    await later.click();
+  });
+}
+/** 円の長径・短径が直径（面積から逆算）と合うか。 */
+function checkCircleAxes(label: string, m: { longAxisMm?: number; shortAxisMm?: number } | undefined, area: number | null): void {
+  const d = area === null ? null : 2 * Math.sqrt(area / Math.PI);
+  const ok = (v: number | undefined) => v !== undefined && d !== null && Math.abs(v - d) < d * 0.01;
+  check(ok(m?.longAxisMm) && ok(m?.shortAxisMm), `${label}: プラグインが受け取る長径・短径が直径`, { diameter: d, long: m?.longAxisMm, short: m?.shortAxisMm });
+}
 const failures: string[] = [];
 let passed = 0;
 function check(cond: boolean, label: string, detail?: unknown): void {
@@ -229,6 +240,7 @@ async function main(): Promise<void> {
       check(fast !== null && same(slow, fast), `${t.key}: ゆっくり描いても画像上の面積が正しい`, { fast, slow });
       const m = await plugin();
       check(same(m?.area, fast), `${t.key}: プラグインが受け取る面積も正しい`, { fast, plugin: m?.area });
+      if (t.key === "circle") checkCircleAxes(`${t.key} 描いた直後`, m, fast);
       if (t.elliptic) {
         // 長径・短径は呼ぶたびに頂点から出る値なので、面積のキャッシュと独立した正解になる。
         const byAxes = m?.longAxisMm && m.shortAxisMm ? (Math.PI / 4) * m.longAxisMm * m.shortAxisMm : null;
@@ -249,6 +261,7 @@ async function main(): Promise<void> {
       check(table !== null && fast !== null && table > fast * 1.1, `${t.key}: 持ち手で大きくなっている（表の面積）`, { fast, table });
       check(same(resized, table), `${t.key}: 大きくした後の画像上の面積が正しい`, { resized, table });
       check(same(after?.area, table), `${t.key}: 大きくした後にプラグインが受け取る面積が正しい`, { plugin: after?.area, table });
+      if (t.key === "circle") checkCircleAxes(`${t.key} 大きくした後`, after, table);
       check(table !== null && corner.includes(String(Math.round(table))), `${t.key}: 右下の一覧の面積が正しい`, { corner, table });
     }
   } finally {

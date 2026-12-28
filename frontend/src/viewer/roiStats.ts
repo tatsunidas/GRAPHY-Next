@@ -270,6 +270,16 @@ export function polygonizeCircle(
 }
 
 /**
+ * 長径・短径（キャリパ）を測る頂点。円の持ち手は「中心」と「円周の 1 点」なので、そのまま測ると
+ * 長径が半径・短径が 0 になる。円だけ輪郭にする。
+ */
+export function caliperPointsPx(tool: string, pointsPx: ReadonlyArray<PointPx>, basis?: WorldBasis): PointPx[] {
+  return tool.trim().toLowerCase() === "circleroi"
+    ? polygonizeCircle(pointsPx, ELLIPSE_MESH_SEGMENTS, basis)
+    : pointsPx.slice();
+}
+
+/**
  * ROI をメッシュ（閉多角形 or 折れ線）へ落とす。純関数。**ツール差はここで吸収し切る。**
  *
  * @param tool     Cornerstone のツール名
