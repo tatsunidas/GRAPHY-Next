@@ -154,6 +154,48 @@ async function main(): Promise<void> {
     console.log("\n[6] 負例: RT Image は重ねない");
     await drop(v, "Portal image (synthetic)");
     check((await v.getByTestId("fusion-blend").count()) === 0 && (await v.getByTestId("dose-control-bar").count()) === 0, "重ね合わせが作られない");
+
+    console.log("\n[7] DVH（構造は RTSTRUCT を読み込む）");
+    await v.getByText("ROI ツール", { exact: true }).click();
+    await v.getByText(/ROI マネージャ/).first().click();
+    await v.getByRole("button", { name: "RT ⬆" }).click();
+    await v.getByTestId("roi-mgr-dvh").waitFor({ state: "visible", timeout: 30_000 });
+    await v.waitForTimeout(1500);
+    await v.getByTestId("roi-mgr-dvh").click();
+    await v.getByTestId("dvh-table").waitFor({ state: "visible", timeout: 60_000 });
+    const row = async (name: string) => {
+      const cells = await v.getByTestId("dvh-row").filter({ hasText: name }).locator("td").allTextContents();
+      return { cells, volume: Number(cells[1]), min: Number(cells[2]), mean: Number(cells[3]), max: Number(cells[4]), d95: Number(cells[5]) };
+    };
+    // PTV は線量の中心に置いた半径 28 mm の球。輪郭は CT の画素（2.5 mm）の境界になるので幅を持たせる。
+    const R = 28;
+    const dose = (r: number) => MAX * Math.exp(-(r * r) / (2 * SIGMA * SIGMA));
+    let meanTruth = 0;
+    for (let i = 0; i < 2000; i++) { const r = ((i + 0.5) * R) / 2000; meanTruth += (3 * dose(r) * r * r) / (R * R * R) * (R / 2000); }
+    const ptv = await row("PTV");
+    const volumeTruth = ((4 / 3) * Math.PI * R ** 3) / 1000;
+    check(Math.abs(ptv.volume - volumeTruth) / volumeTruth < 0.05, `PTV の体積 ${volumeTruth.toFixed(1)} mL（±5%）`, ptv.cells);
+    check(Math.abs(ptv.mean - meanTruth) < 1, `PTV の平均 ${meanTruth.toFixed(1)} Gy（±1）`, ptv.cells);
+    const d95 = dose(R * Math.cbrt(0.95));
+    check(Math.abs(ptv.d95 - d95) < 1.5, `PTV の D95 ${d95.toFixed(1)} Gy（±1.5）`, ptv.cells);
+    check(Math.abs(ptv.max - dose(Math.sqrt(2.75))) < 0.2, "PTV の最大が格子の最大", ptv.cells);
+    check((await v.getByTestId("dvh-curve").count()) === 2, "曲線が 2 本");
+    // 線量格子は z = ±51 mm で、脊髄の輪郭（±50 mm）を覆う。
+    check(!((await v.getByTestId("dvh-table").textContent()) ?? "").includes("一部が線量の外"), "格子の中の構造は「線量の外」と出さない");
+    await v.getByTestId("dvh-metric-kind").selectOption("V");
+    await v.getByTestId("dvh-metric-value").fill("45");
+    await v.getByTestId("dvh-metric-add").click();
+    // 45 Gy 以上は半径 σ√(2 ln(60/45)) の球。
+    const v45 = ((SIGMA * Math.sqrt(2 * Math.log(MAX / 45))) / R) ** 3 * 100;
+    const shown = Number((await row("PTV")).cells[6]);
+    check(Math.abs(shown - v45) < 4, `PTV の V45Gy ${v45.toFixed(1)}%（±4）`, shown);
+    await v.screenshot({ path: path.join(OUT, "7-dvh.png") });
+    await v.getByTestId("dvh-dose").selectOption({ label: "Dose other frame of reference" });
+    await v.getByTestId("dvh-message").waitFor({ state: "visible", timeout: 30_000 });
+    check((await v.getByTestId("dvh-message").getAttribute("data-reason")) === "rtdose.frameOfReferenceMismatch", "基準座標系の違う線量は計算しない");
+    check((await v.getByTestId("dvh-table").count()) === 0, "表は出ない");
+    await v.getByTestId("dvh-close").click();
+    check((await v.getByTestId("dvh-dialog").count()) === 0, "閉じる");
   } finally {
     await d.stop();
   }

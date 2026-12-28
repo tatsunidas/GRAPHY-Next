@@ -64,6 +64,7 @@ import { saveRoiNow, subscribeRoiSave } from "../viewer/roiSaveStore";
 import { RoiMetaEditDialog } from "./RoiMetaEditDialog";
 import { SyncedNameInput } from "./SyncedNameInput";
 import { RoiStatsDialog, type RoiStatsTarget } from "./RoiStatsDialog";
+import { DvhDialog } from "./DvhDialog";
 import { useI18n } from "../i18n/i18n";
 import { getRoiRowSelection, setRoiRowSelection, subscribeRoiRowSelection } from "../viewer/roiRowSelection";
 import { useDateFormat, formatClockTime } from "../i18n/dateFormat";
@@ -187,6 +188,7 @@ export function RoiManagerPanel({
   const [renameOpen, setRenameOpen] = useState(false);
   // 計測結果ダイアログ。null=閉。{focus} は開いた直後に詳細を出す ROI（ヘッダから開くと未指定）。
   // section は一覧の見出し（患者 `p:<患者>` / シリーズ `s:<患者>|<シリーズ>`）。指定があればその見出し配下の ROI だけを集計する。
+  const [dvhOpen, setDvhOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState<{ focus?: string; section?: string } | null>(null);
   // ⚠ ダイアログの `targets` は毎レンダで作り直さない。参照が変わるたびに統計の再計算
   // （非同期ループ）が最初からやり直しになり、表がちらつく。保存通知などで
@@ -1485,6 +1487,7 @@ export function RoiManagerPanel({
         )}
         {!isDemo && annotationUids.length > 0 && <button onClick={runExportRois} disabled={busy} style={opBtn} title={t("roiMgr.exportIJ")}>IJ ⬇</button>}
         {!isDemo && shapeCount + paintedRows.length > 0 && <button onClick={() => runExportRtStruct()} disabled={busy} style={opBtn} title={t("roiMgr.exportRt")} data-testid="roi-mgr-export-rt">RT ⬇</button>}
+        {shapeCount + paintedRows.length > 0 && <button onClick={() => setDvhOpen(true)} style={opBtn} title={t("rtdose.dvh.open")} data-testid="roi-mgr-dvh">DVH</button>}
         {!isDemo && annotationUids.length > 0 && <button onClick={() => runExportGsps(annotationUids)} disabled={busy} style={opBtn} title={t("roiMgr.exportGsps")} data-testid="roi-mgr-export-gsps">GSPS ⬇</button>}
       </div>
       <div style={{ ...row, justifyContent: "flex-start" }}>
@@ -1557,6 +1560,13 @@ export function RoiManagerPanel({
       <div style={note}>{t("roiMgr.m1note")}</div>
       {renameOpen && <RoiRenameDialog count={bulkCount} onApply={renameRows} onClose={() => setRenameOpen(false)} />}
       {editId && <RoiMetaEditDialog itemId={editId} phase={phaseOfSeries(shown ?? [], getRoiMaskMeta(editId)?.scope?.seriesUid)} onClose={() => { setEditId(null); refresh(); }} />}
+      {dvhOpen && (
+        <DvhDialog
+          shapeUids={shapeRows.map((r) => r.uid)}
+          masks={paintedRows.map((r) => ({ maskId: r.maskId, segIndex: segFilterOf(r) }))}
+          onClose={() => setDvhOpen(false)}
+        />
+      )}
       {statsOpen && (
         <RoiStatsDialog
           targets={statsTargets}
