@@ -2,7 +2,7 @@
 usage: make-rt-phantom.py <出力フォルダ>
 線量は中心 (20, -10, 0) mm・最大 60 Gy・σ = 28 mm のガウス分布（真値は解析式）。
 負例として、基準座標系が CT と違う線量と、フレーム間隔が不ぞろいの線量も作る。"""
-import sys, os, numpy as np
+import copy, sys, os, numpy as np
 from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
 from pydicom.uid import generate_uid, ExplicitVRLittleEndian
 out = sys.argv[1]; os.makedirs(out, exist_ok=True)
@@ -56,7 +56,7 @@ scale = 60 / 60000; d.DoseGridScaling = scale
 pixels(d, np.round(dose / scale).astype(np.uint16), False); d.save_as(f"{out}/dose.dcm")
 
 def variant(name, number, desc, **change):
-    v = d.copy(); v.file_meta = FileMetaDataset(d.file_meta)
+    v = copy.deepcopy(d)  # 浅いコピーだと、書き換えが元と次の負例に残る
     v.SOPInstanceUID = v.file_meta.MediaStorageSOPInstanceUID = generate_uid()
     v.SeriesInstanceUID, v.SeriesNumber, v.SeriesDescription = generate_uid(), number, desc
     for key, value in change.items(): setattr(v, key, value)
@@ -64,6 +64,8 @@ def variant(name, number, desc, **change):
 
 variant("dose_other_for", 6, "Dose other frame of reference", FrameOfReferenceUID=generate_uid())
 variant("dose_uneven", 7, "Dose uneven frames", GridFrameOffsetVector=[3.0 * k + (0.5 if k > 5 else 0) for k in range(nz)])
+# ガンマの負例: 全点の線量を 10% 高くした線量
+variant("dose_scaled", 9, "Dose scaled 110 percent", DoseGridScaling=float(f"{scale * 1.1:.10g}"))
 
 # RTSTRUCT
 ss = base("1.2.840.10008.5.1.4.1.1.481.3", "RTSTRUCT", generate_uid(), 2, "Structures")
@@ -109,7 +111,7 @@ r.ImagePlanePixelSpacing = [0.8, 0.8]; r.RadiationMachineSAD, r.RTImageSID, r.Ga
 pixels(r, img, False); r.save_as(f"{out}/rtimage.dcm")
 
 # 負例: SID の無い RT Image（長さは測れない）
-n = r.copy(); n.file_meta = FileMetaDataset(r.file_meta)
+n = copy.deepcopy(r)
 n.SOPInstanceUID = n.file_meta.MediaStorageSOPInstanceUID = generate_uid()
 n.SeriesInstanceUID, n.SeriesNumber, n.SeriesDescription = generate_uid(), 8, "Portal image no SID"
 del n.RTImageSID

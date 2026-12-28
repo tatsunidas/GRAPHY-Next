@@ -3,6 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 // 2D ビューア窓で main 中継のアシスタント命令を受けて実行する（実行器は assistantBridge.ts）。
+import { executeRtDvh, executeRtGamma } from "./rtMcp";
 import { useEffect, useRef } from "react";
 import { desktop } from "../desktopBridge";
 import { queryViewerCommand, runViewerCommand } from "../viewer/viewerCommands";
@@ -119,6 +120,12 @@ export function useAssistantBridge(input: AssistantBridgeInput): void {
       if (cmd.kind === "captureView") {
         void executeCaptureView(deps, { kind: "captureView", withRoi: cmd.withRoi === true, crop: cmd.crop === true })
           .catch(() => ({ ok: false as const, error: "capture-failed" }))
+          .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
+        return;
+      }
+      if (cmd.kind === "rtDvh" || cmd.kind === "rtGamma") {
+        void (cmd.kind === "rtDvh" ? executeRtDvh(deps, cmd.params, cmd.includeLabels === true) : executeRtGamma(cmd.params))
+          .catch(() => ({ ok: false as const, error: "rt-failed" }))
           .then((r) => d.viewerCmdResult?.(cmd.reqId, r));
         return;
       }

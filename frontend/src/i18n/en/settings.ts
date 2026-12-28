@@ -598,7 +598,7 @@ const dict: Record<string, string> = {
   "settings.mcp.enabled": "Accept connections from external AI clients",
   "settings.mcp.includePhi": "Return patient information (names, patient IDs, birth dates, real identifiers)",
   "settings.mcp.includePhiHelp": "When off, patient information is hidden and study/series identifiers are replaced with placeholder tokens.",
-  "settings.mcp.allowAnalysis": "Allow running analyses (Radiomics feature calculation)",
+  "settings.mcp.allowAnalysis": "Allow running analyses (Radiomics features, dose DVH and gamma)",
   "settings.mcp.allowAnalysisHelp": "Source images and masks are not modified. Results are saved to the cache.",
   "settings.mcp.allowViewerControl": "Allow display operations in the 2D viewer",
   "settings.mcp.allowViewerControlHelp": "The image you are looking at (the selected tile in the 2D viewer) will move. Only window/level, slice, orientation, layout and tool changes, all reversible. Creating or deleting ROIs needs the separate permission below.",
