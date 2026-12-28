@@ -38,6 +38,7 @@ const dict: Record<string, string> = {
   "rtdose.dvh.loading": "Calculating…",
   "rtdose.dvh.noDose": "This study has no RT Dose. Import the dose into the same study and open this again.",
   "rtdose.dvh.noStructure": "There is no area ROI. Draw one or import an RTSTRUCT, then open this again.",
+  "rtdose.dvh.otherFrame": "Structures not counted (different frame of reference): {{n}}",
   "rtdose.dvh.failed": "Could not calculate the DVH.",
   "rtdose.dvh.structure": "Structure",
   "rtdose.dvh.volume": "Volume [mL]",

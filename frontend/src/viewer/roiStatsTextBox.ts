@@ -159,7 +159,9 @@ function setTextBoxVisible(uid: string, visible: boolean): void {
     const tool = (csAnnotation.state as any).getAnnotation?.(uid)?.metadata?.toolName as string | undefined;
     if (tool && TEXT_TOOL_NAMES.includes(tool)) visible = true;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (csAnnotation.config.style as any).setAnnotationStyles(uid, { textBoxVisibility: visible });
+    const style = csAnnotation.config.style as any;
+    // setAnnotationStyles は置き換えなので、色・線幅を引き継ぐ。
+    style.setAnnotationStyles(uid, { ...style.getAnnotationToolStyles?.(uid), textBoxVisibility: visible });
   } catch {
     /* 消えた ROI は無視 */
   }

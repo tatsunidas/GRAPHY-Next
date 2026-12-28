@@ -17,7 +17,7 @@ interface Metric { kind: "D" | "V"; value: number }
 type State =
   | { status: "loading" }
   | { status: "message"; key: string }
-  | { status: "ready"; dose: DoseVolume; structures: Structure[] };
+  | { status: "ready"; otherFrame: number; dose: DoseVolume; structures: Structure[] };
 
 const PALETTE = ["#e00000", "#0096c8", "#2e8b57", "#b8860b", "#8a2be2", "#d2691e"];
 const CLOSED = ["CLOSED_PLANAR", "CLOSEDPLANAR_XOR"];
@@ -71,7 +71,8 @@ export function DvhDialog({ shapeUids, masks, onClose }: { shapeUids: string[]; 
     loadDose(input.studyUid, doseUid)
       .then(async (dose) => {
         if (!alive) return;
-        if (dose.frameOfReferenceUid !== input.forUid) {
+        const inFrame = areas.filter((r) => r.forUid === dose.frameOfReferenceUid);
+        if (!inFrame.length) {
           setState({ status: "message", key: "rtdose.frameOfReferenceMismatch" });
           return;
         }
@@ -81,12 +82,12 @@ export function DvhDialog({ shapeUids, masks, onClose }: { shapeUids: string[]; 
         const thickness = input.refImageId
           ? (metaData.get("imagePlaneModule", input.refImageId) as { sliceThickness?: number } | undefined)?.sliceThickness
           : undefined;
-        const structures = areas.map((r, i) => ({
+        const structures = inFrame.map((r, i) => ({
           name: r.name,
           color: r.color ? `rgb(${r.color.join(",")})` : PALETTE[i % PALETTE.length],
           result: computeDvh(dose.volume, r.contours, thickness),
         }));
-        setState({ status: "ready", dose, structures });
+        setState({ status: "ready", dose, structures, otherFrame: areas.length - inFrame.length });
       })
       .catch((e) => { if (alive) setState({ status: "message", key: doseUnreadableReason(e) ?? "rtdose.dvh.failed" }); });
     return () => { alive = false; };
@@ -160,6 +161,7 @@ export function DvhDialog({ shapeUids, masks, onClose }: { shapeUids: string[]; 
                 ))}
               </tbody>
             </table>
+            {state.otherFrame > 0 && <div data-testid="dvh-other-frame" style={{ marginTop: 4 }}><em style={warn}>{t("rtdose.dvh.otherFrame", { n: state.otherFrame })}</em></div>}
             <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 8 }}>
               <select data-testid="dvh-metric-kind" value={kind} onChange={(e) => setKind(e.target.value as Metric["kind"])}>
                 <option value="D">{t("rtdose.dvh.metricD")}</option>

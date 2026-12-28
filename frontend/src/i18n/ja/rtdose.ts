@@ -39,6 +39,7 @@ const dict: Record<string, string> = {
   "rtdose.dvh.loading": "計算しています…",
   "rtdose.dvh.noDose": "この検査に RT Dose がありません。線量を同じ検査に取り込んでから開き直してください。",
   "rtdose.dvh.noStructure": "面の ROI がありません。面を描くか、RTSTRUCT を読み込んでから開き直してください。",
+  "rtdose.dvh.otherFrame": "基準座標系が違うため数えていない構造: {{n}} 件",
   "rtdose.dvh.failed": "DVH を計算できませんでした。",
   "rtdose.dvh.structure": "構造",
   "rtdose.dvh.volume": "体積 [mL]",

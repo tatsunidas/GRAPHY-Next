@@ -15,6 +15,7 @@
  */
 import type { RtStructImportRoi } from "../api";
 import { fillPolygonsEvenOdd } from "./maskContour";
+import { isClosedContourType } from "./rtstructRaster";
 import { worldToVoxel, type LabelVolume, type VolumeGeom } from "./labelVolume";
 
 /**
@@ -43,7 +44,7 @@ export function rtStructRoiToLabelVolume(
   let any = false;
   const polysByK = new Map<number, [number, number][][]>();
   for (const c of roi.contours) {
-    if ((c.geometricType || "CLOSED_PLANAR") !== "CLOSED_PLANAR") continue;
+    if (!isClosedContourType(c.geometricType)) continue;
     const pts = c.points;
     if (!pts || pts.length < 9) continue;
     const voxelPts: [number, number][] = [];

@@ -33,12 +33,13 @@ export async function executeRtDvh(deps: BridgeDeps, params: unknown, includeLab
   if (!areas.length || !input.studyUid) return { ok: false, error: "rt-no-roi" };
   try {
     const dose = await loadDose(input.studyUid, p.doseSeries);
-    if (dose.frameOfReferenceUid !== input.forUid) return { ok: false, error: "rt-frame-mismatch" };
+    const inFrame = areas.filter((r) => r.forUid === dose.frameOfReferenceUid);
+    if (!inFrame.length) return { ok: false, error: "rt-frame-mismatch" };
     const thickness = input.refImageId
       ? (metaData.get("imagePlaneModule", input.refImageId) as { sliceThickness?: number } | undefined)?.sliceThickness
       : undefined;
     const percent = p.dVolumePercent ?? 95;
-    const structures = areas.map((r, index) => {
+    const structures = inFrame.map((r, index) => {
       const result = computeDvh(dose.volume, r.contours, thickness);
       return {
         index: index + 1,
@@ -53,7 +54,7 @@ export async function executeRtDvh(deps: BridgeDeps, params: unknown, includeLab
         ...(p.vDose === undefined ? {} : { v: { dose: p.vDose, volumePercent: result.voxels ? (voxelsAtLeast(result, p.vDose) * 100) / result.voxels : null } }),
       };
     });
-    return { ok: true, data: { doseUnit: dose.unit, structures } };
+    return { ok: true, data: { doseUnit: dose.unit, structures, otherFrameStructures: areas.length - inFrame.length } };
   } catch (e) {
     return failure(e);
   }
