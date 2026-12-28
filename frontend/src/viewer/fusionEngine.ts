@@ -16,6 +16,10 @@
  * world→world の変換を 1 つ挟むだけで位置合わせに対応できる。それが第 3 引数 `xf`。
  * **省略時は挟まないので、従来と完全に同一の結果になる**（Fusion にリグレッションを持ち込まない）。
  */
+import { autoWindowOrFlat, tagWindowFromVoiLut } from "./autoWindow";
+import { dataRangeWithoutPadding } from "./pixelPadding";
+import { windowOverlaps } from "./voiFunction";
+import { toneGray, type ToneRender } from "./toneCurve";
 import type { Vec3, WorldTransform } from "./regTransform";
 
 function dot(a: Vec3, b: Vec3): number {
@@ -391,6 +395,8 @@ export function toImageData(
   windowCenter: number,
   windowWidth: number,
   lut?: { r: number[]; g: number[]; b: number[] } | null,
+  /** 前景の SIGMOID・VOI LUT。明るさだけに使い、透明にするかは線形の値で決める。 */
+  tone?: ToneRender | null,
 ): ImageData {
   const rgba = new Uint8ClampedArray(cols * rows * 4);
   const half = windowWidth / 2;
@@ -403,7 +409,7 @@ export function toImageData(
       rgba[i * 4 + 3] = 0;
       continue;
     }
-    const g = Math.round(Math.max(0, Math.min(255, ((v - lo) / range) * 255)));
+    let g = Math.round(Math.max(0, Math.min(255, ((v - lo) / range) * 255)));
     // 8bit 化で 0（=窓下限以下＝背景）になった画素は完全透明にする。
     // GRAPHY の ImageRoi.setZeroTransparent(true) 相当。これにより背景が黒く
     // 被って base が暗転するのを防ぎ、信号部分のみがオーバーレイされる。
@@ -411,6 +417,7 @@ export function toImageData(
       rgba[i * 4 + 3] = 0;
       continue;
     }
+    if (tone) g = Math.round(Math.max(0, Math.min(255, toneGray(tone, v, windowCenter, windowWidth))));
     rgba[i * 4] = lut ? lut.r[g] : g;
     rgba[i * 4 + 1] = lut ? lut.g[g] : g;
     rgba[i * 4 + 2] = lut ? lut.b[g] : g;
@@ -419,20 +426,31 @@ export function toImageData(
   return new ImageData(rgba, cols, rows);
 }
 
-/**
- * Float32Array の有限値から自動 W/L を推定する（平均 ± 2σ の範囲）。
- */
+/** 値の分布から自動の窓を決める（本体の自動の窓と同じ規則。有限の値が無ければ 400 幅）。 */
 export function autoWindowLevel(values: Float32Array): { center: number; width: number } {
-  let sum = 0, count = 0;
-  for (let i = 0; i < values.length; i++) {
-    if (!isNaN(values[i])) { sum += values[i]; count++; }
+  return autoWindowOrFlat(values) ?? { center: 0, width: 400 };
+}
+
+/** SUV の表示の既定の窓（0〜7）。 */
+const SUV_DEFAULT_WINDOW = { center: 3.5, width: 7 };
+
+/**
+ * 融合の前景の初期の窓。`values` は校正を掛けた値（SUV など）。
+ * SUV（4 種）は 0〜7。それ以外は DICOM の窓（校正していれば同じ係数を掛ける）、
+ * 無いか値とまったく交わらなければ分布から決める。
+ */
+export function fusionDefaultWindow(
+  voiLut: { windowCenter?: unknown; windowWidth?: unknown } | null | undefined,
+  calibration: { type: string; scale: number } | undefined,
+  values: Float32Array,
+): { center: number; width: number } {
+  if (calibration && calibration.type !== "pid" && calibration.type !== "suvr") return { ...SUV_DEFAULT_WINDOW };
+  const tag = tagWindowFromVoiLut(voiLut, calibration?.scale ?? 1);
+  if (tag) {
+    const data = dataRangeWithoutPadding(values);
+    const range = { lower: tag.center - tag.width / 2, upper: tag.center + tag.width / 2 };
+    // 一様な値（背景だけのスライス）では DICOM の窓を捨てない。
+    if (!data || data.hi === data.lo || windowOverlaps(range, data)) return tag;
   }
-  if (count === 0) return { center: 0, width: 400 };
-  const mean = sum / count;
-  let variance = 0;
-  for (let i = 0; i < values.length; i++) {
-    if (!isNaN(values[i])) variance += (values[i] - mean) ** 2;
-  }
-  const std = Math.sqrt(variance / count);
-  return { center: mean, width: Math.max(1, std * 4) };
+  return autoWindowLevel(values);
 }

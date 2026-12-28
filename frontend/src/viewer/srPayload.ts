@@ -14,3 +14,23 @@ export function srMeasurementPayload(m: ViewerSrMeasurementGroup["measurements"]
     name: m.name ?? null,
   };
 }
+
+/**
+ * SR の計測グループ 1 つを backend へ送る形にする。
+ *
+ * `frameNumber`・`shape` は省略を **null のまま送る**（値の検査は backend。多フレームの何番目か・図形の座標を
+ * ここで補ったり落としたりしない）。`seriesInstanceUid` の省略は表示中シリーズだが、**別シリーズの UID は補わない**
+ * （SOP が無いときは画像参照なしの計測グループになる）。
+ */
+export function srGroupPayload(g: ViewerSrMeasurementGroup, ctx: { seriesUid: string }) {
+  return {
+    trackingId: g.trackingId,
+    trackingUid: g.trackingUid ?? null,
+    findingText: g.findingText ?? null,
+    seriesInstanceUid: g.seriesInstanceUid ?? ctx.seriesUid,
+    sopInstanceUid: g.sopInstanceUid ?? null,
+    frameNumber: g.frameNumber ?? null,
+    shape: g.shape ?? null,
+    measurements: g.measurements.map(srMeasurementPayload),
+  };
+}

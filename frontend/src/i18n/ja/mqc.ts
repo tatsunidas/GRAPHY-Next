@@ -1,0 +1,51 @@
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+// "mqc." で始まるキー。ja と en の同じ名前のファイルをそろえる。
+const dict: Record<string, string> = {
+  // monitor QC (mqc)
+  "mqc.intro": "外部センサーを使わない簡易モニター診断。接続モニターの表示環境を確認し、日常の目視 QC 用テストパターンを表示します。",
+  "mqc.limit": "本機能は目視評価の補助です。絶対輝度（cd/m²）や DICOM GSDF 適合の定量測定には外部フォトメータが必要で、ここでは測定しません。",
+  "mqc.sec.displays": "接続モニター",
+  "mqc.layout.note": "並びと向きは OS の設定の値です（左→右の番号）。物理画素は表示の大きさ × 拡大率の推定で、割り切れないときは「≈」を付けます。診断用モニターの判定はしません。",
+  "mqc.layout.unknown": "不明",
+  "mqc.layout.orient.portrait": "縦",
+  "mqc.layout.orient.landscape": "横",
+  "mqc.layout.orient.square": "正方形",
+  "mqc.layout.col.orderOrientation": "並び・向き",
+  "mqc.layout.col.physicalMp": "画素数（物理）",
+  "mqc.sec.current": "現在のウィンドウのモニター",
+  "mqc.sec.howto": "使い方",
+  "mqc.refresh": "再取得",
+  "mqc.desktopOnly": "モニター一覧の取得はデスクトップ版のみ対応します。",
+  "mqc.noDisplays": "モニター情報が取得できませんでした。",
+  "mqc.col.name": "モニター",
+  "mqc.col.resolution": "解像度",
+  "mqc.col.scale": "スケール",
+  "mqc.col.depth": "色深度",
+  "mqc.col.colorSpace": "色空間",
+  "mqc.primary": "プライマリ",
+  "mqc.internal": "内蔵",
+  "mqc.showPattern": "パターン表示",
+  "mqc.cur.dpr": "デバイスピクセル比",
+  "mqc.cur.colorDepth": "色深度",
+  "mqc.cur.gamut": "色域",
+  "mqc.cur.dynamicRange": "ダイナミックレンジ",
+  "mqc.howto.1": "「パターン表示」で、そのモニターにフルスクリーンのテストパターンを表示します。",
+  "mqc.howto.2": "近黒/近白パターンでは識別できる淡い四角の数を数え、経時比較することで出力低下の目安になります。",
+  "mqc.howto.3": "←/→でパターン切替、↑/↓で階調変更（一様性）、Hでツールバー、Escで閉じる。",
+  "mqc.level": "階調",
+  "mqc.hint.keys": "←/→ パターン ・ ↑/↓ 階調 ・ H ツールバー ・ Esc 閉じる",
+  "mqc.close": "閉じる",
+  "mqc.pat.qc": "総合QC",
+  "mqc.pat.rampSteps": "グレースケール階段",
+  "mqc.pat.rampSmooth": "連続グラデーション",
+  "mqc.pat.nearBlack": "近黒",
+  "mqc.pat.nearWhite": "近白",
+  "mqc.pat.uniformity": "一様性",
+  "mqc.pat.linePairs": "ラインペア",
+  "mqc.pat.grid": "幾何グリッド",
+  "mqc.pat.colorBars": "カラーバー",
+};
+export default dict;

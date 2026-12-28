@@ -34,6 +34,14 @@ import {
   ZoomTool,
   Enums as csToolsEnums,
 } from "@cornerstonejs/tools";
+import { rangeFromWindow, voiFunctionOfViewport, type VoiFunction } from "./voiFunction";
+import { seriesToneOf, type SeriesTone } from "./seriesTone";
+import { convertRange, voiLutDomain } from "./toneCurve";
+import { setVolumeTone, volumeToneOf } from "./volumeTone";
+import { headerWindowUsable, rescaleCollapses, resolveHeaderFallback, seriesSpreadRange } from "./initialWindow";
+import { dataRangeWithoutPadding, storedPaddingOf } from "./pixelPadding";
+import { readModalityValues } from "./seriesValues";
+import { setWindowSource, type WindowOrigin, type WindowSourceState } from "./windowSource";
 import {
   correctGantryTilt,
   needsTiltCorrection,
@@ -49,6 +57,7 @@ import { regularGrid, sliceGeometry, type SliceGeometry } from "./sliceGeometry"
 import { sliceInfosOf } from "./sliceInfoMeta";
 import { interpolateToGrid, SliceDuplicatesError } from "./depthVolume";
 import { unifyPixelTypes } from "./uniformPixelType";
+import { modalityLutOf } from "./modalityLut";
 import { cornerstoneSlabThickness, type SlabProjection } from "./slabPresets";
 
 /** MPR の VOI(W/L) 同期 ID。3 面は同一ボリュームを見るため VOI は絶対値同期でよい。 */
@@ -100,6 +109,29 @@ export function setMprTouchTool(toolGroupId: string, tool: MprTouchTool): void {
   if (!tg) return;
   tg.setToolPassive(CrosshairsTool.toolName);
   applyMprTouchTool(tg, tool);
+}
+
+/**
+ * 3D ROI の作図ツールの ON/OFF（デスクトップ）。ON の間は主ボタンのドラッグを作図が受けるので、
+ * Crosshairs を Passive にして取り合わないようにする（参照線は Passive でも描画される）。OFF で戻す。
+ */
+export function setMprRoiTool(toolGroupId: string, on: boolean): void {
+  const tg = ToolGroupManager.getToolGroup(toolGroupId);
+  if (!tg) return;
+  if (on) tg.setToolPassive(CrosshairsTool.toolName, { removeAllBindings: true });
+  else tg.setToolActive(CrosshairsTool.toolName, { bindings: [{ mouseButton: MouseBindings.Primary }] });
+}
+
+/** ボリュームの世界座標の境界 [xmin,xmax,ymin,ymax,zmin,zmax]（mm, LPS）。取れなければ null。 */
+export function mprVolumeBounds(engine: RenderingEngine, viewportId: string): [number, number, number, number, number, number] | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const vp = engine.getViewport(viewportId) as any;
+    const b = vp.getImageData?.()?.imageData?.getBounds?.() as number[] | undefined;
+    return b && b.length === 6 && b.every(Number.isFinite) ? (b as [number, number, number, number, number, number]) : null;
+  } catch {
+    return null;
+  }
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -484,12 +516,12 @@ export async function setupMprViewports(
   for (const s of specs) installWheelSliceGate(s.el);
 
   const viewportIds = specs.map((s) => s.id);
+  const initial = await resolveMprDefaultWindow(volumeId);
   await Promise.all(
     viewportIds.map(async (id) => {
       const vp = engine.getViewport(id) as Types.IVolumeViewport;
       await vp.setVolumes([{ volumeId }]);
-      const exact = exactMetadataVoiRange(volumeId);
-      if (exact) vp.setProperties({ voiRange: exact });
+      applyMprDefaultWindow(vp, initial);
     }),
   );
 
@@ -526,23 +558,76 @@ export async function setupMprViewports(
 }
 
 /**
- * DICOM が VOI LUT Function に LINEAR_EXACT を指定した窓の範囲（中央のスライスの VOI＝cornerstone と同じ選び方）。
- * 指定が無ければ null（cornerstone の既定のまま）。
+ * DICOM の窓の範囲（中央のスライスの VOI＝cornerstone と同じ選び方）を、2D と同じ中心 ± 幅/2 で返す。
+ * 窓が無ければ null（cornerstone の既定のまま）。
  *
  * <p>cornerstone 3.33 の `getVOIFromMetadata` は VOILUTFunction を読んだ直後に上書きして捨て、常に LINEAR
  * （幅から 1 を引く整数の画像向けの式）で範囲にする。幅 0.002 の ADC（Parametric Map）では上下が逆転して
- * 3 面とも真っ白になった（fw/nifti-import.md §3.1・F3）。
+ * 3 面とも真っ白になった（fw/nifti-import.md §3.1・F3）。VolumeViewport は線形で描くので、関数は問わない。
  */
-export function exactMetadataVoiRange(volumeId: string): { lower: number; upper: number } | null {
+export function exactMetadataVoiRange(volumeId: string, fn: VoiFunction = "LINEAR"): { lower: number; upper: number } | null {
   const vol = cache.getVolume(volumeId) as AnyObj | undefined;
   const ids: string[] | undefined = vol?.imageIds;
   if (!ids?.length) return null;
   const m: AnyObj | undefined = metaData.get("voiLutModule", ids[Math.floor(ids.length / 2)]);
-  if (m?.voiLUTFunction !== "LINEAR_EXACT") return null;
-  const w = Number(Array.isArray(m.windowWidth) ? m.windowWidth[0] : m.windowWidth);
-  const c = Number(Array.isArray(m.windowCenter) ? m.windowCenter[0] : m.windowCenter);
+  const w = Number(Array.isArray(m?.windowWidth) ? m.windowWidth[0] : m?.windowWidth);
+  const c = Number(Array.isArray(m?.windowCenter) ? m.windowCenter[0] : m?.windowCenter);
   if (!(w > 0) || !Number.isFinite(c)) return null;
-  return { lower: c - w / 2, upper: c + w / 2 };
+  return rangeFromWindow(c, w, fn);
+}
+
+/** 3 面の初期の窓（`range` が null なら cornerstone の既定のまま）。「既定」へ戻すときも同じものを使う。 */
+export interface MprDefaultWindow {
+  readonly range: { lower: number; upper: number } | null;
+  readonly source: WindowSourceState;
+  /** SIGMOID・VOI LUT（画像の指定）。線形は null。 */
+  readonly tone?: SeriesTone | null;
+}
+
+const mprDefaultWindows = new Map<string, MprDefaultWindow>();
+
+/**
+ * MPR の初期の窓を決める（2D と同じ規則）。DICOM の窓が値とまったく交わらなければ値から求め直す。
+ * DICOM の窓が無く余白を宣言するシリーズは、余白を除いた分布から決める。initialWindow.ts
+ */
+export async function resolveMprDefaultWindow(volumeId: string): Promise<MprDefaultWindow> {
+  const exact = exactMetadataVoiRange(volumeId);
+  const ids = ((cache.getVolume(volumeId) as AnyObj | undefined)?.imageIds ?? []) as string[];
+  let result: MprDefaultWindow = { range: exact, source: { origin: exact ? "header" : "computed" } };
+  if (ids.length) {
+    const midId = ids[Math.floor(ids.length / 2)];
+    if (exact) {
+      const lut: AnyObj = metaData.get("modalityLutModule", midId) ?? {};
+      const pixel: AnyObj = metaData.get("imagePixelModule", midId) ?? {};
+      const dicom = { center: (exact.lower + exact.upper) / 2, width: exact.upper - exact.lower };
+      // 表を当てた画像は出力の値域が格納値のビット数で決まらないので、潰れの判定をしない。
+      const collapsed = !modalityLutOf(midId)?.applied && rescaleCollapses(Number(lut.rescaleSlope ?? 1), Number(pixel.bitsStored), dicom.width);
+      const mid = await readModalityValues(midId);
+      const midRange = mid ? dataRangeWithoutPadding(mid.values, mid.padding) : null;
+      if (!headerWindowUsable(exact, midRange, collapsed)) {
+        const r = await resolveHeaderFallback({ header: exact, collapsed, imageIds: ids, read: readModalityValues });
+        if (r) result = { range: r.range, source: { origin: "computed", reason: r.reason, dicom, data: r.data } };
+      }
+    } else if (storedPaddingOf(midId)) {
+      result = { range: await seriesSpreadRange(ids, readModalityValues), source: { origin: "computed" } };
+    }
+  }
+  const tone = await seriesToneOf(ids);
+  if (tone?.kind === "voilut") {
+    result = { range: voiLutDomain(tone.lut), source: { origin: "header" }, tone };
+  } else if (tone?.kind === "sigmoid" && result.range) {
+    // ここまでの範囲は線形の約束（中心 ± 幅/2）。
+    result = { ...result, range: convertRange(result.range, "linear", "sigmoid"), tone };
+  }
+  mprDefaultWindows.set(volumeId, result);
+  return result;
+}
+
+function applyMprDefaultWindow(vp: Types.IVolumeViewport, dflt: MprDefaultWindow | undefined): void {
+  if (!dflt) return;
+  setWindowSource((vp as AnyObj).element, dflt.source);
+  setVolumeTone(vp, dflt.tone ?? null);
+  if (dflt.range) vp.setProperties({ voiRange: dflt.range });
 }
 
 /** W/L プリセット（HU の center/width）を 3 面へ適用する。 */
@@ -551,12 +636,15 @@ export function applyMprWl(
   viewportIds: string[],
   center: number,
   width: number,
+  origin: WindowOrigin = "user",
 ): void {
-  const lower = center - width / 2;
-  const upper = center + width / 2;
   for (const id of viewportIds) {
     try {
       const vp = engine.getViewport(id) as Types.IVolumeViewport;
+      // 表の表示中の窓の操作は線形にする。
+      if (volumeToneOf(vp) === "voilut") setVolumeTone(vp, null);
+      const { lower, upper } = rangeFromWindow(center, width, voiFunctionOfViewport(vp));
+      setWindowSource((vp as AnyObj).element, { origin });
       vp.setProperties({ voiRange: { lower, upper } });
       vp.render();
     } catch {
@@ -715,14 +803,19 @@ export function setMprWlEnabled(toolGroupId: string, enabled: boolean, touchTool
   applyMprTouchTool(tg, touchTool);
 }
 
+/** このビューポートのシリーズが指定する階調。 */
+export function mprDefaultTone(vp: Types.IVolumeViewport): SeriesTone | null {
+  return mprDefaultWindows.get((vp as AnyObj).getVolumeId?.() ?? "")?.tone ?? null;
+}
+
 /** VOI を各面の既定（ボリューム metadata の VOI）へ戻す。 */
 export function resetMprWl(engine: RenderingEngine, viewportIds: string[]): void {
   for (const id of viewportIds) {
     try {
       const vp = engine.getViewport(id) as Types.IVolumeViewport & { resetProperties?: () => void };
+      setVolumeTone(vp, null);
       vp.resetProperties?.();
-      const exact = exactMetadataVoiRange((vp as AnyObj).getVolumeId?.() ?? "");
-      if (exact) vp.setProperties({ voiRange: exact });
+      applyMprDefaultWindow(vp, mprDefaultWindows.get((vp as AnyObj).getVolumeId?.() ?? ""));
       vp.render();
     } catch {
       /* ignore */

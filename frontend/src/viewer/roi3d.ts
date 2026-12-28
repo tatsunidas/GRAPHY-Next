@@ -13,18 +13,22 @@
  *
  * 設計: `fw/roi-manager-design.md` 第5章 / `fw/roi-mask-model.md`。
  */
+import type { ValueRange } from "./pixelPadding";
+import { getRoiStatsDisplay } from "./roiStatsDisplay";
+import { openImageIdOfSop, sopOfImageId } from "./roiRestore";
 import { cache, imageLoader, metaData } from "@cornerstonejs/core";
 import { annotation as csAnnotation, segmentation as csSeg, Enums as csToolsEnums } from "@cornerstonejs/tools";
 import { createResultSeg, resolveRoiStack, setScopeZFromForeground } from "./roiBooleanOps";
 import { getRoiMaskMeta, setRoiMaskMeta } from "./roiMaskStore";
-import { addSphere3D, getSphere3D } from "./sphere3dStore";
-import { getModalityCalibration, readModalitySlice, resolveValueUnit } from "./pixelCalibration";
+import { addRoi3d, getRoi3d, newRoi3dId } from "./roiLedger";
+import { solidSliceVoxels, sphereSolid, type Roi3dBox } from "./roi3dBox";
+import { getModalityCalibration, paddingRangeOf, readModalitySlice, resolveValueUnit } from "./pixelCalibration";
 import { accumulateMaskStats, collectMaskValues, isSegmentForeground, type MaskSliceInput } from "./maskStatsCore";
 import { maskVoxelDumpCsvChunks, type MaskDumpSlice } from "./maskVoxelDump";
 import type { FusionMeasureInfo } from "./fusionMeasureContext";
 import { roiHistogram, summarizeValues, type RoiValueStats } from "./roiStats";
 import type { HistogramData } from "./histogram";
-import { worldToImageOnPlane, type PlaneGeometry } from "./imageCoords";
+import type { PlaneGeometry } from "./imageCoords";
 import { ensureStackMetadata, maskDepthContext } from "./maskVolume";
 import { maskVolumeFromLabels, type MaskDepthContext, type MaskMeshVolume } from "./depthVolume";
 
@@ -38,17 +42,6 @@ function img(id: string): any {
 }
 
 type V3 = [number, number, number];
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: V3, b: V3): V3 => [
-  a[1] * b[2] - a[2] * b[1],
-  a[2] * b[0] - a[0] * b[2],
-  a[0] * b[1] - a[1] * b[0],
-];
-const norm = (a: V3): V3 => {
-  const n = Math.hypot(a[0], a[1], a[2]) || 1;
-  return [a[0] / n, a[1] / n, a[2] / n];
-};
 
 interface Plane {
   ipp: V3;
@@ -76,37 +69,33 @@ function planeOf(imageId: string): Plane | null {
   };
 }
 
-/**
- * world → 画素 [x(列), y(行)]（slice 平面へ射影）。
- * 🚨 x は**列間隔**（colSp）、y は**行間隔**（rowSp）で割る。上流 `worldToImageCoords` は
- * ここを入れ替えており、非等方画素で球が楕円にずれる（{@link ./imageCoords} 参照）。
- */
-function worldToPx(p: Plane, w: V3): [number, number] {
-  return worldToImageOnPlane(
-    { imagePositionPatient: p.ipp, rowCosines: p.rowCos, columnCosines: p.colCos, rowPixelSpacing: p.rowSp, columnPixelSpacing: p.colSp },
-    w,
-  );
+/** solid の内外を画素ごとに調べるためのスライスの平面。画像が未読込などで幾何が無ければ null。 */
+export function solidPlaneOf(imageId: string): { geometry: PlaneGeometry; cols: number; rows: number } | null {
+  const p = planeOf(imageId);
+  if (!p || !p.cols || !p.rows) return null;
+  return {
+    geometry: { imagePositionPatient: p.ipp, rowCosines: p.rowCos, columnCosines: p.colCos, rowPixelSpacing: p.rowSp, columnPixelSpacing: p.colSp },
+    cols: p.cols,
+    rows: p.rows,
+  };
 }
 
 /**
- * 3D 球（中心 world + 半径 mm）をボリューム labelmap にラスタ化し新規 Mask を返す（GRAPHY SphereRoi3D→mask）。
- * `refImageId` は球が属するスタックを解決するための任意の 1 スライス imageId（作成スライス等）。
- * 解決不能/交差ゼロなら null。`scopeFromId` があれば meta(patient/series/scope) を継承。
+ * 3D の solid（楕円体・直方体、患者座標 mm）をボリューム labelmap にラスタ化し新規 Mask を返す。
+ * `refImageId` は solid が属するスタックを解決するための任意の 1 スライス imageId（作成スライス等）。
+ * 各スライスで**画素中心の world 位置**が solid の内側（境界を含む）なら前景。解決不能/交差ゼロなら null。
+ * `scopeFromId` があれば meta(patient/series/scope) を継承。
  */
-export async function rasterizeSphereToMask(
-  center: V3,
-  radiusMm: number,
+export async function rasterizeSolidToMask(
+  solid: Pick<Roi3dBox, "shape" | "center" | "size">,
   refImageId: string,
   label: string,
   scopeFromId?: string,
 ): Promise<string | null> {
-  if (!(radiusMm > 0)) return null;
   const stack = resolveRoiStack(refImageId);
   if (!stack) return null;
   const planes = stack.sourceIds.map(planeOf);
   if (planes.some((p) => !p)) return null;
-  const p0 = planes[0] as Plane;
-  const normal = norm(cross(p0.rowCos, p0.colCos));
 
   const res = await createResultSeg(stack.sourceIds, stack.viewportIds, label, scopeFromId ?? "");
   if (!res) return null;
@@ -114,27 +103,13 @@ export async function rasterizeSphereToMask(
   const modified: number[] = [];
   for (let z = 0; z < stack.sourceIds.length; z++) {
     const pl = planes[z] as Plane;
-    const d = dot(sub(center, pl.ipp), normal); // 球中心からスライス平面までの符号付き距離
-    if (Math.abs(d) > radiusMm) continue;
-    const crossR = Math.sqrt(Math.max(0, radiusMm * radiusMm - d * d)); // 断面円半径(mm)
     const vm = img(res.labelmapIds[z])?.voxelManager;
     const cols = pl.cols, rows = pl.rows;
     if (!vm || !cols || !rows) continue;
-    const [cx, cy] = worldToPx(pl, center);
-    const rx = crossR / pl.colSp, ry = crossR / pl.rowSp; // 画素半径（x は列間隔・y は行間隔）
-    const x0 = Math.max(0, Math.floor(cx - rx)), x1 = Math.min(cols - 1, Math.ceil(cx + rx));
-    const y0 = Math.max(0, Math.floor(cy - ry)), y1 = Math.min(rows - 1, Math.ceil(cy + ry));
-    let touched = false;
-    for (let y = y0; y <= y1; y++) {
-      for (let x = x0; x <= x1; x++) {
-        const nx = (x + 0.5 - cx) / (rx || 0.5), ny = (y + 0.5 - cy) / (ry || 0.5);
-        if (nx * nx + ny * ny <= 1) {
-          vm.setAtIndex(y * cols + x, 1);
-          touched = true;
-        }
-      }
-    }
-    if (touched) modified.push(z);
+    const geom = { imagePositionPatient: pl.ipp, rowCosines: pl.rowCos, columnCosines: pl.colCos, rowPixelSpacing: pl.rowSp, columnPixelSpacing: pl.colSp };
+    const inside = solidSliceVoxels(solid, geom, cols, rows);
+    for (const i of inside) vm.setAtIndex(i, 1);
+    if (inside.length) modified.push(z);
   }
   if (modified.length === 0) return null;
   csSeg.triggerSegmentationEvents.triggerSegmentationDataModified(res.segId, modified, 1);
@@ -164,43 +139,52 @@ function circleParams(annotationUid: string): { center: V3; radiusMm: number; re
 export async function sphereFromCircleRoi(annotationUid: string): Promise<string | null> {
   const p = circleParams(annotationUid);
   if (!p) return null;
-  return rasterizeSphereToMask(p.center, p.radiusMm, p.refId, p.label || "Sphere", annotationUid);
+  return rasterizeSolidToMask(sphereSolid("", p.center, p.radiusMm), p.refId, p.label || "Sphere", annotationUid);
 }
 
 /**
- * 円 ROI から**パラメトリック 3D 球（Sphere3D）**を作成しストアへ登録（全スライスにライブ断面円プレビュー）。
- * 患者/シリーズ/scope は円 ROI のメタ（作成時に紐付け済）から継承。作成した sphereId を返す。
+ * 円 ROI から**パラメトリック 3D 球**（3 軸が等しい楕円体の solid）を作り台帳へ登録する
+ * （全スライスにライブ断面プレビュー。保存対象）。シリーズ/scope は円 ROI のメタ（作成時に紐付け済）から継承。
+ * 作成した solid の id を返す。
  */
 export function createSphere3DFromCircleRoi(annotationUid: string): string | null {
   const p = circleParams(annotationUid);
   if (!p) return null;
   const meta = getRoiMaskMeta(annotationUid);
   const sc = meta?.scope;
-  return addSphere3D({
+  const id = newRoi3dId();
+  addRoi3d({
+    ...sphereSolid(id, p.center, p.radiusMm),
     studyUid: sc?.studyUid ?? "",
     seriesUid: sc?.seriesUid ?? "",
     refImageId: p.refId,
-    center: p.center,
-    radiusMm: p.radiusMm,
+    refSopInstanceUid: sopOfImageId(p.refId) ?? undefined,
     c: sc?.c ?? "all",
     t: sc?.t ?? "all",
-    patientKey: meta?.patientKey ?? "",
     seriesLabel: meta?.seriesLabel,
+    patientKey: meta?.patientKey ?? "",
     label: p.label || "Sphere",
     color: "#00e5ff",
     visible: true,
   });
+  return id;
 }
 
-/** パラメトリック Sphere3D を Mask にラスタ化（焼き込み）。patient/series/scope を継承。 */
-export async function bakeSphere3D(sphereId: string): Promise<string | null> {
-  const s = getSphere3D(sphereId);
-  if (!s) return null;
-  const segId = await rasterizeSphereToMask(s.center, s.radiusMm, s.refImageId, s.label || "Sphere");
+/** solid を塗りにするときに使う 1 枚。保存から読んだ solid は、参照 SOP を開いている画像から解く。 */
+export function solidRefImageId(s: Pick<Roi3dBox, "refImageId" | "refSopInstanceUid">): string | null {
+  return s.refImageId ?? (s.refSopInstanceUid ? openImageIdOfSop(s.refSopInstanceUid) : null);
+}
+
+/** 台帳の solid（楕円体・直方体）を Mask にラスタ化（焼き込み）。patient/series/scope を継承。 */
+export async function bakeSolid3D(solidId: string, patientKey: string): Promise<string | null> {
+  const s = getRoi3d(solidId);
+  const refImageId = s ? solidRefImageId(s) : null;
+  if (!s || !refImageId) return null;
+  const segId = await rasterizeSolidToMask(s, refImageId, s.label || "Sphere");
   if (!segId) return null;
-  const scope = { studyUid: s.studyUid, seriesUid: s.seriesUid, z: "all" as const, c: s.c, t: s.t };
+  const scope = { studyUid: s.studyUid ?? "", seriesUid: s.seriesUid ?? "", z: "all" as const, c: s.c ?? "all", t: s.t ?? "all" };
   setRoiMaskMeta(segId, {
-    patientKey: s.patientKey,
+    patientKey,
     seriesLabel: s.seriesLabel,
     scope,
     origin: scope,
@@ -283,6 +267,9 @@ export async function splitMaskToSlices(segmentationId: string, segmentIndex?: n
 }
 
 export interface MaskVolumeStats {
+  /** 前景のうち余白の画素の数と、値の統計から除いたか。 */
+  paddingVoxels?: number;
+  paddingExcluded?: boolean;
   voxels: number;
   /** メッシュ（スライスごとの輪郭の角柱）の体積。間隔・奥行きが不明なら undefined（0 で埋めない）。 */
   volumeMm3?: number;
@@ -369,11 +356,11 @@ export function maskVolumeStats(segmentationId: string, segmentIndex?: number): 
       values = new Float64Array(px.length);
       for (let i = 0; i < px.length; i++) values[i] = px[i] * scale + offset;
     }
-    inputs.push({ labels, values });
+    inputs.push({ labels, values, padding: values ? paddingRangeOf(sourceIds[z] ?? "") : null });
     const pl = grid.planes[z];
     if (sourceIds[z] && pl) volSlices.push({ sourceId: sourceIds[z], labels, width: pl.cols, height: pl.rows });
   }
-  const core = accumulateMaskStats(inputs, segmentIndex);
+  const core = accumulateMaskStats(inputs, segmentIndex, getRoiStatsDisplay().excludePadding);
   const { voxels, slices } = core;
   const mv = meshVolumeOf(grid, volSlices, segmentIndex);
   const volumeMm3 = mv.volumeMm3;
@@ -381,6 +368,7 @@ export function maskVolumeStats(segmentationId: string, segmentIndex?: number): 
     voxels, volumeMm3, volumeMl: volumeMm3 === undefined ? undefined : volumeMm3 / 1000, slices,
     warnings: mv.warnings, depthSource: mv.depthSource,
     valuedVoxels: core.valuedVoxels, missingValueSlices: core.missingValueSlices,
+    ...(core.paddingVoxels ? { paddingVoxels: core.paddingVoxels, paddingExcluded: core.paddingExcluded } : {}),
   };
   if (core.mean !== undefined) {
     out.mean = core.mean;
@@ -433,6 +421,9 @@ export function maskSliceSummary(segmentationId: string, segmentIndex?: number):
 /** ROI 計測結果ダイアログに出すマスクの統計（`fw/roi-stats-design.md` §6.3）。 */
 export interface MaskStatsResult {
   maskId: string;
+  /** 前景のうち余白の画素の数と、値の統計から除いたか。 */
+  paddingVoxels?: number;
+  paddingExcluded?: boolean;
   /** 指定した segment の統計のとき、その番号。未指定はマスク全体。 */
   segmentIndex?: number;
   voxels: number;
@@ -464,6 +455,7 @@ interface LoadedMaskSlice {
   height: number;
   labels: Int32Array;
   values: Float32Array | null;
+  padding: ValueRange | null;
 }
 
 /** 前景のあるスライスだけ、labels と校正済み値（未ロードなら読み込む）を集める。 */
@@ -486,7 +478,7 @@ async function loadMaskSlices(grid: MaskGrid, segmentIndex?: number): Promise<Lo
     const slice = sourceId ? await readModalitySlice(sourceId) : null;
     const width = (lm.columns ?? lm.width ?? slice?.width ?? 0) as number;
     const height = (lm.rows ?? lm.height ?? slice?.height ?? 0) as number;
-    out.push({ sliceIndex: z, sourceId, width, height, labels, values: slice?.values ?? null });
+    out.push({ sliceIndex: z, sourceId, width, height, labels, values: slice?.values ?? null, padding: slice ? paddingRangeOf(sourceId) : null });
   }
   return out;
 }
@@ -501,7 +493,11 @@ export async function computeMaskStatsAsync(
   await ensureStackMetadata(pre.sourceIds); // 奥行きを決める IPP を揃えてから文脈を作り直す
   const grid = maskGrid(segmentationId) ?? pre;
   const loaded = await loadMaskSlices(grid, opts?.segmentIndex);
-  const sample = collectMaskValues(loaded.map((s) => ({ labels: s.labels, values: s.values })), opts?.segmentIndex);
+  const sample = collectMaskValues(
+    loaded.map((s) => ({ labels: s.labels, values: s.values, padding: s.padding })),
+    opts?.segmentIndex,
+    getRoiStatsDisplay().excludePadding,
+  );
   const imageId = loaded[0]?.sourceId ?? grid.sourceIds.find(Boolean) ?? "";
   const unit = imageId ? resolveValueUnit(imageId) : "";
   const mv = meshVolumeOf(
@@ -515,6 +511,7 @@ export async function computeMaskStatsAsync(
     maskId: segmentationId,
     segmentIndex: opts?.segmentIndex,
     voxels: sample.voxels,
+    ...(sample.paddingVoxels ? { paddingVoxels: sample.paddingVoxels, paddingExcluded: sample.paddingExcluded } : {}),
     slices: sample.slices,
     volumeMm3,
     volumeMl: volumeMm3 === undefined ? undefined : volumeMm3 / 1000,

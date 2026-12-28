@@ -123,6 +123,10 @@ export interface ViewerViewState {
   tileId: string;
   windowCenter: number;
   windowWidth: number;
+  /** この窓を誰が決めたか（DICOM・自動・手動・同期・プラグイン）。古い本体・動画では無い。 */
+  windowSource?: "header" | "computed" | "user" | "sync" | "plugin";
+  /** 当たっている階調関数（線形・SIGMOID・DICOM の VOI LUT の表）。古い本体・動画では無い。 */
+  voiFunction?: "LINEAR" | "SIGMOID" | "VOI_LUT";
   /** 校正済み画素値の単位（CT は "HU"、無ければ ""）。 */
   unit: string;
   /** 適用中の LUT 名（LUT ダイアログの名前。例 "10_Percent"）。グレースケール（未適用）なら null。 */
@@ -931,6 +935,36 @@ export interface ViewerRoiMeasurements {
    * 🔴 **`"raw"` は「校正が無い」という意味**。定量に使う前に必ず見ること。
    */
   unit?: string;
+}
+
+/** `host.getRois3d()` の要素。座標はすべて患者 LPS の mm。 */
+export type PluginRoi3d = PluginSolidRoi3d | PluginRulerRoi3d;
+
+interface PluginRoi3dBase {
+  id: string;
+  label: string | null;
+  visible: boolean;
+  studyUid: string | null;
+  seriesUid: string | null;
+  patientKey: string | null;
+}
+
+export interface PluginSolidRoi3d extends PluginRoi3dBase {
+  kind: "solid";
+  shape: "box" | "ellipsoid";
+  /** 中心 [x,y,z] mm。 */
+  center: [number, number, number];
+  /** X,Y,Z の全長 mm（半径ではない）。 */
+  size: [number, number, number];
+  volumeMl: number;
+}
+
+export interface PluginRulerRoi3d extends PluginRoi3dBase {
+  kind: "ruler3d";
+  a: [number, number, number];
+  b: [number, number, number];
+  /** 端点から導いた値（保存値ではない）。 */
+  distanceMm: number;
 }
 
 /**
@@ -2744,6 +2778,16 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    */
   loadSegmentMask: (tileId: string | undefined, segmentationId: string, segmentIndex: number) => Promise<ViewerSegmentMask | null>;
   /**
+   * ユーザーが置いた **3D ROI（箱・楕円体・球と 3D の 2 点定規）を読む**。座標は**患者 LPS の mm**
+   * （画素座標ではない）。`getRois()`（2D 注釈）とは別系統で、`id` は `roiUid` と別物。
+   * 読めるのは本体がそのウィンドウで読み込んだシリーズ分。読み取り専用。
+   * 本体が持っていない `label` / `patientKey` / `studyUid` / `seriesUid` は null（推測で埋めない）。
+   * **版数は未定（次の本体リリース以降）**。呼ぶたびに現在値を読む。
+   */
+  getRois3d: () => PluginRoi3d[];
+  /** 3D ROI の追加・変更・削除を購読する。差分は渡さない（受けたら `getRois3d()` を読み直す）。返り値で解除。 */
+  subscribeRois3d: (listener: () => void) => () => void;
+  /**
    * **シリーズ 1 本をボリュームとして読む**。校正済みの値と**患者 LPS の幾何**が付く。
    * **0.2.0 以降**。
    *
@@ -3150,6 +3194,8 @@ export interface SegmentationRequest {
   reference: PluginSeriesRef;
   grid: ExportGrid;
   seriesDescription?: string;
+  /** 病変の追跡 ID（計測 SR の `trackingId` と同じ値を渡すと、同じ病変として結べる）。 */
+  trackingId?: string;
   segments?: Array<{
     label: string;
     /** RGB 0..255。 */
@@ -3238,6 +3284,11 @@ export interface PdfDocumentRequest {
   seriesDescription?: string;
 }
 
+export interface SrShape {
+  graphicType: "POINT" | "POLYLINE" | "POLYGON" | "ELLIPSE" | "CIRCLE";
+  points: number[];
+}
+
 export interface SrMeasurementGroup {
   /** 病変の追跡 ID（時系列で同じ病変を結ぶ鍵。**必須**）。 */
   trackingId: string;
@@ -3248,6 +3299,10 @@ export interface SrMeasurementGroup {
   /** 計測した画像。省略時は表示中シリーズが使われる（SOP を省略すると画像参照なし）。 */
   seriesInstanceUid?: string;
   sopInstanceUid?: string;
+  /** 多フレーム画像の何番目のフレームか（1 始まり）。単一フレーム画像では省く。 */
+  frameNumber?: number;
+  /** 計測した図形。`points` は画像上の座標の x, y の並び（左上の画素の左上の角が (0,0)）。 */
+  shape?: SrShape;
   measurements: {
     /**
      * 計測種別。**0.2.2 以降**で線量系が増えた。未知の種別は本体が拒否する。

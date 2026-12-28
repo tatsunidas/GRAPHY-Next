@@ -35,7 +35,8 @@ public class DicomScpLifecycle implements SmartLifecycle {
                              com.vis.graphynext.dicom.store.ReceiveCompressor compressor,
                              DicomQrAccess qrAccess, DicomFindQuery findQuery,
                              DicomMoveTargets moveTargets, DicomRemoteAeService remoteAes,
-                             com.vis.graphynext.anonymize.PixelCodec codec) {
+                             com.vis.graphynext.anonymize.PixelCodec codec,
+                             com.vis.graphynext.dicom.commitment.StorageCommitmentService commitment) {
         this.server = new DicomScpServer(
                 localAe.aeTitle(),
                 localAe.bindAddress(),
@@ -50,6 +51,11 @@ public class DicomScpLifecycle implements SmartLifecycle {
         server.addService(
                 new DicomStoreScp(storage, tempDir, anonymizer, compressor),
                 storageCaps.toArray(TransferCapability[]::new));
+
+        // 送った画像を相手が保管したかの結果通知（Storage Commitment の N-EVENT-REPORT）。送信側の機能なので検索の公開設定に依らず常に受ける。
+        // 通知は台帳の要求（Transaction UID と送り先の AE）と一致するものだけを受け付ける。
+        server.addService(new com.vis.graphynext.dicom.commitment.StorageCommitmentScp(commitment),
+                com.vis.graphynext.dicom.commitment.StorageCommitmentScp.capabilities());
 
         // 他端末からの検索（C-FIND）と取得（C-MOVE／C-GET）。患者情報・画像を返すので既定は OFF。登録は起動時なので、切り替えは再起動後に反映。
         this.queryRetrieveActive = qrAccess.enabled();

@@ -40,6 +40,7 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   listVesselModels: "read",
   getVesselModel: "read",
   getRois: "read",
+  getRois3d: "read",
   listSegments: "read",
   loadSegmentMask: "read",
   getRoiMeta: "read",
@@ -66,6 +67,7 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   goTo: "display",
   selectRoi: "display",
   subscribeRois: "display",
+  subscribeRois3d: "display",
   openWindow: "display",
   // HTML → PDF のバイト列を返すだけ（ディスクにも外部にも書かない。保存は file＝write）
   renderPdf: "display",

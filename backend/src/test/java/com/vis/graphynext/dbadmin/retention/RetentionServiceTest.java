@@ -430,4 +430,14 @@ class RetentionServiceTest {
         assertNotNull(s.maxDailyIntakeBytes());
         assertTrue(s.recordedDays() >= 1);
     }
+
+    @Test
+    void _3DのROIや定規のある検査は消えない() throws Exception {
+        int i = 0;
+        for (String array : new String[] {"spheres", "solids", "measures3d"}) {
+            String label = "t3d" + i++;
+            expectProtected(label, ProtectionReason.ROI, (st, sop, se) -> rois.save(new RoiDocument("PROT-" + label,
+                    "{\"rois\":[],\"" + array + "\":[{\"seriesUid\":\"" + se + "\"}]}", 0)));
+        }
+    }
 }

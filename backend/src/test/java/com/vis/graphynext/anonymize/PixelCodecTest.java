@@ -129,6 +129,52 @@ class PixelCodecTest {
         assertNull(c.decompress(ds, tsuid), "例外を投げずに null（＝塗らない）へ倒すこと");
     }
 
+    /** 260 文字（Windows の MAX_PATH）を超えるパスに、圧縮 DICOM を置く。 */
+    private static Path longDir(Path base) throws IOException {
+        Path d = base;
+        while (d.toAbsolutePath().toString().length() < 280) {
+            d = d.resolve("long-directory-name-for-path-limit-check");
+        }
+        return Files.createDirectories(d);
+    }
+
+    private Object[] decodeAt(Path file) throws Exception {
+        PixelCodec c = codec();
+        Attributes ds;
+        String tsuid;
+        try (DicomInputStream in = new DicomInputStream(file.toFile())) {
+            in.setIncludeBulkData(DicomInputStream.IncludeBulkData.URI);
+            in.readFileMetaInformation();
+            ds = in.readDataset(-1, -1);
+            tsuid = in.getTransferSyntax();
+        }
+        return new Object[] { c.decompress(ds, tsuid), file.toAbsolutePath().toString().length() };
+    }
+
+    @Test
+    void 長いパスでも伸長でき_全画素0を成功として返さない(@TempDir Path dir) throws Exception {
+        Assumptions.assumeTrue(codec().available(), "OpenCV ネイティブが無い環境: " + codec().unavailableReason());
+        Path file = writeEncapsulatedJpeg(longDir(dir).resolve("jpeg.dcm"), 2);
+        Object[] r = decodeAt(file);
+        assertTrue((Integer) r[1] > 260, "260 文字を超えるパスで試している: " + r[1]);
+        byte[] px = (byte[]) r[0];
+        if (px != null) {
+            boolean allZero = true;
+            for (byte b : px) {
+                if (b != 0) {
+                    allZero = false;
+                    break;
+                }
+            }
+            assertFalse(allZero, "🔴 全画素 0 を成功として返してはならない（長いパスで黙って黒くなる）");
+            assertEquals(W * H * 2, px.length);
+        }
+        // 短いパスなら、同じ画像は必ず伸長できる（対照）
+        byte[] shortPx = (byte[]) decodeAt(writeEncapsulatedJpeg(dir.resolve("s.dcm"), 2))[0];
+        assertNotNull(shortPx);
+        assertNotNull(px, "長いパスでも伸長できること（できないなら理由つきで null ではなく直す）");
+    }
+
     // ------------------------------------------------------------------------
 
     /** JPEG Baseline で encapsulate した multi-frame を 1 件書く。 */

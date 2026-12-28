@@ -14,6 +14,7 @@
  * - 再構成スタックはローカルボリューム化して右下ビューポートに表示（`displayReconStack`）。
  * - 確定リスライスは `reslice.ts`（`createReslicer` でスライス単位＝進捗バー対応）。
  */
+import { autoWindowFromScalars } from "./autoWindow";
 import {
   Enums,
   utilities as csUtilities,
@@ -35,6 +36,9 @@ import { buildMprVolume, type BuildVolumeResult } from "./mpr";
 import { getOrCreateVoiSync } from "./sync";
 import { installWheelSliceGate } from "./wheelScroll";
 import type { ReslicePlane, ResliceVolume, Vec3 } from "./reslice";
+import { dataRange, rangeFromWindow } from "./voiFunction";
+import type { PanelTone } from "./seriesTone";
+import { setVolumeTone } from "./volumeTone";
 
 export { buildMprVolume };
 export type { BuildVolumeResult };
@@ -402,6 +406,8 @@ export async function displayReconStack(
     spacingBetweenSlices: number;
     modality: string;
   },
+  /** 元のシリーズの階調（SIGMOID・VOI LUT）。線形は null。 */
+  panelTone: PanelTone | null = null,
 ): Promise<void> {
   const { frames, cols, rows, numSlices } = recon;
   const sliceLen = cols * rows;
@@ -420,6 +426,10 @@ export async function displayReconStack(
     min = 0;
     max = 1;
   }
+  // 値が一様でも潰れない窓。LINEAR_EXACT なら cornerstone の既定の範囲がそのまま [lower, upper] になる。
+  // 窓は本体の自動の窓と同じ規則。値が一様なら {@link dataRange} の開いた範囲にする。
+  const auto = autoWindowFromScalars(data);
+  let voi = auto ? { lower: auto.center - auto.width / 2, upper: auto.center + auto.width / 2 } : dataRange(min, max);
   const metadata: AnyObj = {
     BitsAllocated: 16,
     BitsStored: 16,
@@ -432,7 +442,7 @@ export async function displayReconStack(
     PixelSpacing: [recon.rowSpacing, recon.colSpacing],
     Columns: cols,
     Rows: rows,
-    voiLut: [{ windowWidth: Math.max(1, max - min), windowCenter: (max + min) / 2 }],
+    voiLut: [{ windowWidth: voi.upper - voi.lower, windowCenter: (voi.upper + voi.lower) / 2, voiLUTFunction: "LINEAR_EXACT" }],
   };
   try {
     if (cache.getVolume(volumeId)) cache.removeVolumeLoadObject(volumeId);
@@ -449,6 +459,8 @@ export async function displayReconStack(
     scalarData: data,
   });
   const vp = engine.getViewport(viewportId) as Types.IVolumeViewport;
+  // 色関数を作り直す前に外す（前の結果の階調が残っていると、描画部品の初期の範囲で VOI LUT が外れる）。
+  setVolumeTone(vp, null);
   await vp.setVolumes([{ volumeId }]);
   // 再構成面の法線方向から見る（ACQUISITION）。AXIAL(world z) のままだと斜め束を横断してストライプ状に途切れる。
   try {
@@ -456,8 +468,13 @@ export async function displayReconStack(
   } catch {
     /* ignore */
   }
+  // 階調を持つシリーズは、値の分布ではなく、その階調の窓で出す。
+  if (panelTone) {
+    if (panelTone.window) voi = rangeFromWindow(panelTone.window.center, panelTone.window.width, panelTone.tone.kind === "sigmoid" ? "SIGMOID" : "LINEAR");
+    setVolumeTone(vp, panelTone.tone);
+  }
   try {
-    vp.setProperties({ voiRange: { lower: min, upper: max } });
+    vp.setProperties({ voiRange: voi });
   } catch {
     /* ignore */
   }

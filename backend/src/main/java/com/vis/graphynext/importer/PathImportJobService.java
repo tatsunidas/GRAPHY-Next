@@ -113,13 +113,16 @@ public class PathImportJobService implements ActiveWork {
     }
 
     private void run(Job job, List<String> paths) {
+        ImportService.Plan plan = null;
         try {
             if (!job.progress.isCancelled()) {
                 job.state = State.SCANNING;
-                job.progress.setTotal(importer.countFiles(paths, job.progress));
+                plan = importer.scan(paths, job.progress); // 総数を数える歩きと取り込みの歩きを 1 回にまとめる
+                job.progress.setTotal(plan.total());
                 job.state = State.IMPORTING;
             }
-            job.result = importer.importPaths(paths, job.progress);
+            job.result = plan != null ? importer.importPlan(plan, job.progress)
+                    : importer.importPaths(paths, job.progress);
             job.state = job.progress.isCancelled() ? State.CANCELLED : State.DONE;
         } catch (Exception e) {
             log.warn("[path-import] job {} failed", job.id, e);

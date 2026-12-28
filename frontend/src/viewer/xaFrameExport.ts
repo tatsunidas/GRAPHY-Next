@@ -11,7 +11,9 @@
  * <p>⚠️ <b>画素に焼き込まれた患者情報（バーンドイン注釈）は消えない</b>。DICOM のタグは
  * PNG には入らないが、画像そのものに文字が写り込んでいる装置がある。UI で必ず確認を出すこと。
  */
+import { autoWindowOrFlat } from "./autoWindow";
 import { readModalitySlice } from "./pixelCalibration";
+import { toneGray, type ToneRender } from "./toneCurve";
 import { buildStoredZip, type ZipEntry } from "./zipStore";
 
 /** 焼き込みに使う表示条件。 */
@@ -19,6 +21,8 @@ export interface XaExportWindow {
   windowCenter: number;
   windowWidth: number;
   invert: boolean;
+  /** SIGMOID・VOI LUT。無ければ線形。 */
+  tone?: ToneRender | null;
 }
 
 /** 値域 [center-width/2, center+width/2] を 0..255 に線形写像する（VOI の焼き込み）。 */
@@ -32,7 +36,7 @@ export function applyWindow(
   const range = win.windowWidth;
   const scale = range > 0 ? 255 / range : 0;
   for (let i = 0; i < values.length; i++) {
-    let v = (values[i] - lo) * scale;
+    let v = win.tone ? toneGray(win.tone, values[i], win.windowCenter, win.windowWidth) : (values[i] - lo) * scale;
     if (v < 0) v = 0;
     else if (v > 255) v = 255;
     out[i] = win.invert ? 255 - v : v;
@@ -40,14 +44,13 @@ export function applyWindow(
   return out;
 }
 
-/** VOI が指定されていないときに使う自動値（2〜98 パーセンタイル）。 */
+/** XA の書き出しで両端から外す割合。造影剤の無い明るい部分や金属で暗くならないよう、表示の自動の窓より大きく取る。 */
+export const XA_EXPORT_CLIP_FRACTION = 0.02;
+
+/** VOI が指定されていないときに使う自動値（計算は本体の自動の窓と同じ。外す割合だけが違う）。 */
 export function autoWindow(values: Float32Array): { windowCenter: number; windowWidth: number } {
-  const sorted = Float32Array.from(values).sort();
-  const at = (q: number) => sorted[Math.max(0, Math.min(sorted.length - 1, Math.floor(sorted.length * q)))];
-  const lo = at(0.02);
-  const hi = at(0.98);
-  const width = Math.max(hi - lo, 1e-6);
-  return { windowCenter: (hi + lo) / 2, windowWidth: width };
+  const w = autoWindowOrFlat(values, null, XA_EXPORT_CLIP_FRACTION) ?? { center: 0, width: 1 };
+  return { windowCenter: w.center, windowWidth: w.width };
 }
 
 /** 1 フレームを PNG（グレースケール焼き込み）にする。読めなければ null。 */

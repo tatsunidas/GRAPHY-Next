@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { windowSourceLabelKey, type WindowSourceState } from "./windowSource";
 import { type ImageInfo, type PixelSample } from "./imageInfo";
 import { useI18n } from "../i18n/i18n";
 
@@ -18,10 +19,13 @@ export function ImageInfoPanel({
   info,
   sample,
   voi,
+  windowSource,
 }: {
   info: ImageInfo | null;
   sample?: PixelSample | null;
   voi?: { ww: number; wc: number } | null;
+  /** 窓の出自（viewer/windowSource.ts）。 */
+  windowSource?: WindowSourceState | null;
 }) {
   const { t } = useI18n();
   if (!info) return null;
@@ -141,7 +145,21 @@ export function ImageInfoPanel({
       )}
       <div style={divider} />
       <Row label={t("viewer.info.rescale")} value={rescale} />
+      {info.modalityLut && (
+        <>
+          <Row
+            label={t("modalityLut.label")}
+            value={info.modalityLut.applied ? t("modalityLut.applied", { unit: info.modalityLut.unit || t("modalityLut.noUnit") }) : t("modalityLut.notApplied")}
+          />
+          {info.modalityLut.reason && (
+            <div data-testid="info-modality-lut-reason" style={{ textAlign: "right", color: "#8a5a00", fontSize: 11 }}>
+              {t(`modalityLut.reason.${info.modalityLut.reason}`)}
+            </div>
+          )}
+        </>
+      )}
       <Row label={t("viewer.info.window")} value={windowCW} />
+      {windowSource && <Row label={t("wlSource.label")} value={t(windowSourceLabelKey(windowSource))} />}
       <Row label={t("viewer.info.bits")} value={bits} />
       <Row label={t("viewer.info.pixelRep")} value={signed} />
       <Row label={t("viewer.info.photometric")} value={info.photometricInterpretation || "—"} />

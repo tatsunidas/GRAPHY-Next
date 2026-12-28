@@ -47,11 +47,15 @@ import java.util.function.Predicate;
  * ので、一部だけのときは動かさない）。移し先にすでに記録があれば<b>上書きしない</b>:
  * ROI は roiUid、位置合わせは記録そのもので重ね合わせ、重なった分は移し先を残して件数を返す。
  *
- * <p>JSON は必要な項目（{@code rois} / {@code deleted} / {@code analyses} / {@code records}）だけを読み書きし、
+ * <p>JSON は必要な項目（{@code rois} / {@code spheres} / {@code solids} / {@code measures3d} / {@code deleted} /
+ * {@code analyses} / {@code records}）だけを読み書きし、
  * 知らない項目と最上位の値（schema・writer など）は移し先のものを保つ。
  */
 @Component
 public class PatientRecordMover {
+
+    /** ROI 文書の 3D の ROI（球・直方体や楕円体・定規）の配列と、その要素の識別子。どれもシリーズの UID を持つ。 */
+    static final Map<String, String> ROI_3D_ARRAYS = Map.of("spheres", "uid", "solids", "id", "measures3d", "id");
 
     public record Result(int roisMoved, int roiOverlaps, int registrationsMoved, int pluginDocsMoved,
                          int pluginDocsKept, int reportsUpdated, int masksMoved) {
@@ -146,11 +150,18 @@ public class PatientRecordMover {
                 ObjectNode d = parse(roi.getJson());
                 if (patientGone) {
                     roisRemoved += array(d, "rois").size();
+                    for (String field : ROI_3D_ARRAYS.keySet()) {
+                        roisRemoved += array(d, field).size();
+                    }
                     analysesRemoved += array(d, "analyses").size();
                     rois.delete(roi);
                 } else {
                     int r = take(d, "rois", n -> sops.contains(n.path("sopInstanceUid").asText(""))).size();
                     int a = take(d, "analyses", n -> sops.contains(n.path("sopInstanceUid").asText(""))).size();
+                    // 3D の ROI は画像 1 枚ではなくシリーズに属する（シリーズが残る限り表示できる）。
+                    for (String field : ROI_3D_ARRAYS.keySet()) {
+                        r += take(d, field, n -> goneSeries.contains(n.path("seriesUid").asText(""))).size();
+                    }
                     if (r + a > 0) {
                         roi.update(write(d), array(d, "rois").size());
                         rois.save(roi);
@@ -212,6 +223,7 @@ public class PatientRecordMover {
         // (元のキー → 新しいキー) ごとに、動いた検査と SOP をまとめる
         Map<List<String>, Set<String>> studies = new LinkedHashMap<>();
         Map<List<String>, Set<String>> sops = new LinkedHashMap<>();
+        Map<List<String>, Set<String>> series = new LinkedHashMap<>();
         Set<String> editedStudies = new LinkedHashSet<>();
         for (DicomInstance r : rows) {
             editedStudies.add(r.getStudyInstanceUid());
@@ -223,6 +235,7 @@ public class PatientRecordMover {
             List<String> k = List.of(from, to);
             studies.computeIfAbsent(k, x -> new LinkedHashSet<>()).add(r.getStudyInstanceUid());
             sops.computeIfAbsent(k, x -> new HashSet<>()).add(r.getSopInstanceUid());
+            series.computeIfAbsent(k, x -> new HashSet<>()).add(r.getSeriesInstanceUid());
         }
         repo.flush(); // 「元のキーの検査が残っているか」を新しい値で問い合わせるため
         Result total = Result.NONE;
@@ -230,7 +243,7 @@ public class PatientRecordMover {
             String from = e.getKey().get(0);
             String to = e.getKey().get(1);
             boolean whole = !remains(from);
-            total = total.plus(moveRois(from, to, whole, e.getValue(), sops.get(e.getKey())));
+            total = total.plus(moveRois(from, to, whole, e.getValue(), sops.get(e.getKey()), series.get(e.getKey())));
             total = total.plus(moveMasks(from, to, whole, e.getValue()));
             total = total.plus(moveRegistrations(from, to, whole, e.getValue()));
             total = total.plus(movePlugins(from, to, whole));
@@ -259,7 +272,8 @@ public class PatientRecordMover {
         return repo.findAll().stream().anyMatch(i -> key.equals(RelatedData.patientKey(i)));
     }
 
-    private Result moveRois(String from, String to, boolean whole, Set<String> studyUids, Set<String> sopUids) {
+    private Result moveRois(String from, String to, boolean whole, Set<String> studyUids, Set<String> sopUids,
+                            Set<String> seriesUids) {
         RoiDocument src = rois.findById(from).orElse(null);
         if (src == null) {
             return Result.NONE;
@@ -272,7 +286,13 @@ public class PatientRecordMover {
         Predicate<JsonNode> analysisMoves = whole ? n -> true : n -> studyUids.contains(n.path("studyUid").asText(""));
         ArrayNode movingRois = take(s, "rois", roiMoves);
         ArrayNode movingAnalyses = take(s, "analyses", analysisMoves);
-        if (movingRois.isEmpty() && movingAnalyses.isEmpty()) {
+        Predicate<JsonNode> moves3d = whole ? n -> true : n -> {
+            String st = n.path("studyUid").asText("");
+            return st.isEmpty() ? seriesUids.contains(n.path("seriesUid").asText("")) : studyUids.contains(st);
+        };
+        Map<String, ArrayNode> moving3d = new LinkedHashMap<>();
+        ROI_3D_ARRAYS.keySet().forEach(field -> moving3d.put(field, take(s, field, moves3d)));
+        if (movingRois.isEmpty() && movingAnalyses.isEmpty() && moving3d.values().stream().allMatch(ArrayNode::isEmpty)) {
             return Result.NONE;
         }
         RoiDocument dst = rois.findById(to).orElse(null);
@@ -282,6 +302,12 @@ public class PatientRecordMover {
         }
         int overlaps = union(d, "rois", movingRois, "roiUid");
         union(d, "analyses", movingAnalyses, "pickUid");
+        int moved3d = 0;
+        for (var e : moving3d.entrySet()) {
+            int same = union(d, e.getKey(), e.getValue(), ROI_3D_ARRAYS.get(e.getKey()));
+            overlaps += same;
+            moved3d += e.getValue().size();
+        }
         union(d, "deleted", array(s, "deleted"), "roiUid"); // 消した ROI が移し先で生き返らないように
         save(dst, to, d);
         if (whole) {
@@ -290,7 +316,7 @@ public class PatientRecordMover {
             src.update(write(s), array(s, "rois").size());
             rois.save(src);
         }
-        return new Result(movingRois.size() - overlaps, overlaps, 0, 0, 0, 0, 0);
+        return new Result(movingRois.size() + moved3d - overlaps, overlaps, 0, 0, 0, 0, 0);
     }
 
     /**

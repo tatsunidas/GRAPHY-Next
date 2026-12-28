@@ -63,16 +63,42 @@ import { reconcileGlobalAnnotations } from "./globalRoiSync";
 import { loadRoisCached, scheduleRoiSave } from "./roiSaveStore";
 import { addSavedRoiToViewport, cancelDeferredRestore, holdOpenSops, restoreRoisIntoStack } from "./roiRestore";
 import { matchScope, scopeBaseOf } from "./phaseRoi";
-import { restoreSpheresIntoStack } from "./sphereRestore";
 import { restoreMasks } from "./maskSaveStore";
-import { listSpheres3D, sphereCanvasCircle, subscribeSphere3D, type SphereCanvasCircle } from "./sphere3dStore";
+import { listRoi3d, subscribeRoi3d } from "./roiLedger";
+import { hydrateSolidsForSeries, seriesToHydrate } from "./roiSolidSync";
+import { hydrateMeasuresForSeries } from "./roiMeasureSync";
+import { solidCanvasOutline, type SolidCanvasOutline } from "./solidPreview";
 import { ensureCornerstoneInitialized } from "./cornerstoneSetup";
 import { applyTransform, hasDrawableSize, hasFiniteScale, isFinitePresentation, isPanned, readTransform, refitWithPresentation, type ViewTransform, FIT_TRANSFORM } from "./transform";
 import { fmtValue, scaleBarColors, scaleBarLabels, SCALE_BAR_WIDTH } from "./valueScaleBar";
 import { readImageInfo, sampleAtCanvas, computeSliceSpacing, calibratedUnit, type ImageInfo, type PixelSample } from "./imageInfo";
 import { dicomDateToIso, readColormapName, readInvert, resolveSliceIndex } from "./viewportRead";
-import { readModalitySlice, readModalitySliceSync } from "./pixelCalibration";
+import { paddingRangeOf, readModalitySlice, readModalitySliceSync } from "./pixelCalibration";
+import { dicomWindowsOf, publishTileWindows } from "./dicomWindows";
+import { pixelsInBox, regionWindow, type CanvasBox } from "./rangeWindow";
+import { presetWindow } from "../viewer2d/wlPresets";
+import { fetchSettings } from "../settings/settingsApi";
+import { repairColorFunction, type RepairableViewport } from "./colorFunctionRepair";
+import { rangeFromWindow, voiFunctionOfViewport, windowFromRange, type VoiRange as WindowRange } from "./voiFunction";
+import { convertRange, type Tone, type ToneChoice } from "./toneCurve";
+import { viewportRotation, type PresentationDisplay } from "./xaPresentationApply";
+import { notifyTone, TileTone, type ToneSnapshot, type ToneState, type ToneViewport } from "./tileTone";
+import { headerVoiFunction, voiLutOf } from "./voiLut";
+import { thickSlabSourceImageId } from "./thickSlab";
 import { flatSliceGuardRange, refineFlatSliceWindow, type VoiRange } from "./flatSliceWindow";
+import { headerWindowUsable, rescaleCollapses, resolveHeaderFallback, seriesSpreadRange } from "./initialWindow";
+import { readModalityValues, readModalityValuesCalibrated } from "./seriesValues";
+import { autoWindowFromScalars } from "./autoWindow";
+import { dataRangeWithoutPadding } from "./pixelPadding";
+import {
+  getWindowSource,
+  isAutomaticOrigin,
+  setWindowSource,
+  WINDOW_SOURCE_EVENT,
+  windowSourceLabelKey,
+  type WindowOrigin,
+  type WindowSourceState,
+} from "./windowSource";
 import { defaultCalibratedWindow } from "./calibratedWindow";
 import type { SuvType } from "./suv";
 import { autoWindow, rasterizeOverlay, type OverlayWindow } from "./overlayRaster";
@@ -86,10 +112,10 @@ export { overlayPlacement, type ImageRect } from "./overlayPlacement";
 import { computeOrientationMarkers, type OrientationMarkers } from "./orientation";
 import { relabel, type OrientationScheme } from "./orientationScheme";
 import { computeScaleBar, type ScaleBar } from "./scaleBar";
-import { getOrCreateCameraSync, getOrCreateVoiSync, getOrCreatePresentationSync, getOrCreateSeriesVoiSync, broadcastSeriesProperties, captureVoiBaseline, clearVoiBaseline } from "./sync";
+import { getOrCreateCameraSync, getOrCreateVoiOriginSync, getOrCreateVoiSync, getOrCreatePresentationSync, getOrCreateSeriesVoiSync, broadcastSeriesProperties, captureVoiBaseline, clearVoiBaseline } from "./sync";
 import { registerReferenceSource, bumpReference, subscribeReference, computeReferenceSegments, type RefSegment } from "./referenceLines";
-import { srMeasurementPayload } from "./srPayload";
-import { registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerPdfDocumentRequest, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult } from "./viewerCommands";
+import { srGroupPayload } from "./srPayload";
+import { registerPresentationTarget, registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerPdfDocumentRequest, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult , type RangePickResult } from "./viewerCommands";
 import { bytesToBase64, studyMismatch } from "./pdfDocument";
 import { buildCreatedRoiMeta, buildPluginMeta, computeCalipers, hasShapeCalipers, pickPluginMeta, planeHasGeometry, readRoiStats, roiPointsPx, roiVerticesLps } from "./roiRead";
 import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR, cancelContourDrawing, guardSculptor, sculptorToolConfig } from "./roiContourTools";
@@ -123,6 +149,7 @@ import { matchesCombo } from "../shortcuts/registry";
 import { useI18n } from "../i18n/i18n";
 import { LutDialog } from "./LutDialog";
 import { loadLutContext } from "./lutContext";
+import { createLutRoiSource2d, emitLutRoiSliceChange, type LutRoi2dContext } from "./lutRoiHistogram";
 import { reverseRgbPoints, rgbPoints2D, toLutData, type UserLut } from "./lutProfile";
 import {
   apiBase,
@@ -162,7 +189,7 @@ import { useDateFormat } from "../i18n/dateFormat";
 import { listSegmentsForStack, readSegmentMask, type PluginSegment, type PluginSegmentMask } from "./segmentMask";
 import { cornerstoneSegmentAccess } from "./segmentAccess";
 
-type ViewSnapshot = { transform: ViewTransform; voi: { lower: number; upper: number } | null };
+type ViewSnapshot = { transform: ViewTransform; voi: { lower: number; upper: number } | null; source: WindowSourceState | null; tone?: ToneSnapshot };
 
 /** カラー（RGB/YBR/PALETTE）画像か。MONOCHROME 以外を色付きとみなす。LUT/Invert の可否判定に使う。 */
 function isColorImage(inf: ImageInfo | null): boolean {
@@ -450,7 +477,7 @@ function sameMarkers(a: OrientationMarkers | null, b: OrientationMarkers | null)
 
 /** 空配列は毎回作らず使い回す（新しい配列は「変化した」と誤判定される）。 */
 const EMPTY_SEGMENTS: RefSegment[] = [];
-const EMPTY_CIRCLES: SphereCanvasCircle[] = [];
+const EMPTY_CIRCLES: SolidCanvasOutline[] = [];
 const EMPTY_ROI_ROWS: RoiStatsCornerRow[] = [];
 
 function sameSegments(a: RefSegment[], b: RefSegment[]): boolean {
@@ -464,13 +491,16 @@ function sameSegments(a: RefSegment[], b: RefSegment[]): boolean {
   return true;
 }
 
-function sameCircles(a: SphereCanvasCircle[], b: SphereCanvasCircle[]): boolean {
+function sameCircles(a: SolidCanvasOutline[], b: SolidCanvasOutline[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     const p = a[i], q = b[i];
-    if (!nearly(p.cx, q.cx) || !nearly(p.cy, q.cy) || !nearly(p.r, q.r)
+    if (!nearly(p.cx, q.cx) || !nearly(p.cy, q.cy) || p.points.length !== q.points.length
       || p.color !== q.color || p.label !== q.label) return false;
+    for (let k = 0; k < p.points.length; k++) {
+      if (!nearly(p.points[k][0], q.points[k][0]) || !nearly(p.points[k][1], q.points[k][1])) return false;
+    }
   }
   return true;
 }
@@ -509,6 +539,9 @@ function sameValueSpace(
   return Math.abs(pc - nc) <= Math.max(pw, nw);
 }
 
+/** 「範囲から自動」で、ドラッグとみなす最小の辺の長さ（px）。 */
+const RANGE_PICK_MIN_PX = 3;
+
 export function Viewer2D({
   imageIds,
   imageIndex,
@@ -519,6 +552,7 @@ export function Viewer2D({
   showControls = true,
   chrome = true,
   syncGroupId,
+  presentationGroup,
   viewSyncEnabled,
   referenceLinesEnabled,
   crossPointTileId,
@@ -551,6 +585,8 @@ export function Viewer2D({
   chrome?: boolean;
   /** 指定すると、共有ツールグループ＋camera/VOI 同期に参加（GridView リンク）。 */
   syncGroupId?: string;
+  /** 表示状態ファイルの当て先の組（同じ値の 1 枚表示・分割表示のコマに当てる）。 */
+  presentationGroup?: string;
   /** シリーズ Sync: true で base ビューポートをグローバル presentation+VOI synchronizer に参加させ、
    *  他タイルと W/L・Zoom・Pan・Rotation・Flip・Invert・LUT を連動させる（SliderView base 専用）。 */
   viewSyncEnabled?: boolean;
@@ -714,11 +750,58 @@ export function Viewer2D({
   // 表示状態の Undo/Redo（クライアント側履歴。DICOM 不要）。
   const historyRef = useRef<ViewSnapshot[]>([]);
   const histIdxRef = useRef(-1);
+  // 窓の出自（viewer/windowSource.ts。要素が持ち、ここは表示の写し）と、「既定に戻す」で戻る窓。
+  const [wlSource, setWlSource] = useState<WindowSourceState | null>(null);
+  const defaultWindowRef = useRef<{ range: VoiRange; source: WindowSourceState } | null>(null);
   const applyingHistRef = useRef(false);
   const captureTimerRef = useRef<number | null>(null);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [inverted, setInverted] = useState(false);
+  // 階調関数（viewer/tileTone.ts）。選択は保存せず、同じシリーズの間だけ保つ。
+  const [toneState, setToneState] = useState<ToneState | null>(null);
+  const toneRef = useRef<TileTone | null>(null);
+  const toneReadyRef = useRef(false);
+  const toneSeriesRef = useRef<string | undefined>(undefined);
+  // 読み込みが終わる前に届いた表示状態の指定。
+  const pendingPresentationRef = useRef<PresentationDisplay | null>(null);
+  const applyDisplayRef = useRef<((display: PresentationDisplay) => void) | null>(null);
+  const toneOf = (): TileTone => {
+    toneRef.current ??= new TileTone({
+      viewport: () => (viewportRef.current as unknown as ToneViewport | null) ?? null,
+      image: () => {
+        const vp = viewportRef.current;
+        const imageId = vp?.getCurrentImageId?.() ?? imageIdsRef.current[indexRef.current];
+        if (!vp || !imageId) return null;
+        const inf = readImageInfo(imageId);
+        // ThickSlab の合成画像はファイルの中身を持たないので、中心のスライスの表を使う。
+        const lut = voiLutOf(thickSlabSourceImageId(imageId));
+        return {
+          fn: headerVoiFunction(imageId),
+          lut,
+          hasLut: !!lut,
+          hasWindow: inf.windowCenter !== undefined && inf.windowWidth !== undefined,
+          // カラー LUT の使用中・カラー画像・差分画像は線形に固定する。
+          locked: isColorImage(inf) || !!dsaNativeImageId(imageId) || readColormapName(vp, [GRAY_COLORMAP, GRAY_COLORMAP_M1]) !== null,
+        };
+      },
+      onChange: () => {
+        const tone = toneRef.current;
+        const vp = viewportRef.current;
+        if (!tone || !vp) return;
+        setToneState(tone.state());
+        // 表しか無い画像の既定は DICOM の表なので、窓の出自は DICOM。
+        if (tone.tone === "voilut" && getWindowSource(vp.element)?.origin === "computed") {
+          setWindowSource(vp.element, { origin: "header" });
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const range = (vp.getProperties() as any)?.voiRange;
+        if (range) showVoi(range);
+        notifyTone();
+      },
+    });
+    return toneRef.current;
+  };
   // スタック再構築（C/T 切替・ThickSlab の ON/OFF・厚み変更）をまたいで表示状態（zoom/pan/rotation/
   // flip＋VOI）を維持するための退避。setStack はカメラをリセットするため、同一シリーズ幾何
   // （rows/cols/modality 一致）のときだけ再適用する（別シリーズには持ち越さない）。
@@ -726,6 +809,9 @@ export function Viewer2D({
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     pres: any;
     voi: { lower: number; upper: number } | null;
+    source: WindowSourceState | null;
+    /** `voi` を当てたときの階調（範囲の約束）。 */
+    tone?: Tone;
     rows?: number;
     cols?: number;
     modality?: string;
@@ -776,8 +862,8 @@ export function Viewer2D({
     lastRefSegmentsRef.current = next;
     setRefSegments(next);
   }, []);
-  const lastSphereCirclesRef = useRef<SphereCanvasCircle[]>(EMPTY_CIRCLES);
-  const applySphereCircles = useCallback((next: SphereCanvasCircle[]) => {
+  const lastSphereCirclesRef = useRef<SolidCanvasOutline[]>(EMPTY_CIRCLES);
+  const applySphereCircles = useCallback((next: SolidCanvasOutline[]) => {
     if (sameCircles(lastSphereCirclesRef.current, next)) return;
     lastSphereCirclesRef.current = next;
     setSphereCircles(next);
@@ -838,7 +924,7 @@ export function Viewer2D({
   recomputeCrossRef.current = recomputeCross;
 
   // パラメトリック 3D 球のライブ断面円プレビュー（現在スライス/scope で交差する円）。
-  const [sphereCircles, setSphereCircles] = useState<SphereCanvasCircle[]>([]);
+  const [sphereCircles, setSphereCircles] = useState<SolidCanvasOutline[]>([]);
   const recomputeSpheresRef = useRef<() => void>(() => {});
   const recomputeSpheres = useCallback(() => {
     const v = viewportRef.current;
@@ -847,11 +933,11 @@ export function Viewer2D({
       applySphereCircles(EMPTY_CIRCLES);
       return;
     }
-    const out: SphereCanvasCircle[] = [];
-    for (const s of listSpheres3D()) {
-      // 球の c/t は ROI の scope と同じ座標（時間連結では元シリーズの t=0）。
-      if (!matchScope(s, ctx)) continue;
-      const c = sphereCanvasCircle(v, s, ctx.c, ctx.phases ? 0 : ctx.t);
+    const out: SolidCanvasOutline[] = [];
+    for (const s of listRoi3d()) {
+      // solid の c/t は ROI の scope と同じ座標（時間連結では元シリーズの t=0）。未指定は全て。
+      if (!matchScope({ seriesUid: s.seriesUid, c: s.c ?? "all", t: s.t ?? "all" }, ctx)) continue;
+      const c = solidCanvasOutline(v, s, ctx.c, ctx.phases ? 0 : ctx.t);
       if (c) out.push(c);
     }
     applySphereCircles(out);
@@ -918,13 +1004,20 @@ export function Viewer2D({
     setPanMode(next);
   };
 
+  /** 状態バーの W/L を、表示中の階調関数の式で出す。 */
+  const showVoi = (range: WindowRange) => {
+    const vp = viewportRef.current;
+    const w = windowFromRange(range, vp ? voiFunctionOfViewport(vp) : "LINEAR");
+    setVoi({ ww: w.width, wc: w.center });
+  };
+
   // --- Undo/Redo（zoom/pan/rotate/flip/VOI のスナップショット） ---
   const snapshot = (): ViewSnapshot | null => {
     const vp = viewportRef.current;
     if (!vp) return null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const range = (vp.getProperties() as any)?.voiRange ?? null;
-    return { transform: readTransform(vp), voi: range };
+    return { transform: readTransform(vp), voi: range, source: getWindowSource(vp.element), tone: toneOf().snapshot() };
   };
   const updateUndoRedo = () => {
     setCanUndo(histIdxRef.current > 0);
@@ -953,9 +1046,11 @@ export function Viewer2D({
     if (captureTimerRef.current) window.clearTimeout(captureTimerRef.current);
     applyTransform(vp, s.transform);
     if (s.voi) {
-      vp.setProperties({ voiRange: s.voi });
+      if (s.source) setWindowSource(vp.element, s.source);
+      if (s.tone) toneOf().restore(s.tone, s.voi);
+      else vp.setProperties({ voiRange: s.voi });
       vp.render();
-      setVoi({ ww: s.voi.upper - s.voi.lower, wc: (s.voi.upper + s.voi.lower) / 2 });
+      showVoi(s.voi);
     }
     applyTransformState(readTransform(vp));
     window.setTimeout(() => {
@@ -1007,11 +1102,14 @@ export function Viewer2D({
   const barCanvasRef = useRef<HTMLCanvasElement>(null);
 
   /** LUT データを Cornerstone3D に登録して適用する。null でグレースケールにリセット。 */
-  const applyLut = useCallback((lut: LutData | null) => {
+  // `local` は、このタイルだけに当てる（同期した相手へ伝えない）。
+  const applyLut = useCallback((lut: LutData | null, local = false) => {
     const vp = viewportRef.current;
     if (!vp) return;
     // カラー(RGB)画像には LUT(カラーマップ)を適用しない。
     if (isColorImage(infoRef.current)) return;
+    lutFromDefaultRef.current = false;
+    const share = viewSyncEnabledRef.current && !local;
     lutDataRef.current = lut; // Fusion への引き継ぎ用に保持。
     userLutRef.current = null; // 通常の LUT・グレースケールに切り替えたら、自作 LUT の引き継ぎは外す
     setBarLut(lut);
@@ -1029,7 +1127,7 @@ export function Viewer2D({
       vp.setProperties({ colormap: { name: grayName } });
       vp.render();
       setActiveLutName(null);
-      if (viewSyncEnabledRef.current) {
+      if (share) {
         broadcastSeriesProperties(viewportIdRef.current, { colormap: { name: grayName } });
       }
       return;
@@ -1052,11 +1150,35 @@ export function Viewer2D({
     vp.render();
     setActiveLutName(lut.name);
     // シリーズ Sync 中は他シリーズへ LUT を伝播（colormap は global 登録済みなので名前で適用可能）。
-    if (viewSyncEnabledRef.current) {
+    if (share) {
       broadcastSeriesProperties(viewportIdRef.current, { colormap: { name: colormapName } });
     }
   }, []);
 
+  // PET の既定の色（設定 `viewer.petDefaultLut`）。シリーズを開いたときに 1 回だけ当てる。
+  const lutFromDefaultRef = useRef(false);
+  const petLutSeriesRef = useRef<string | undefined>(undefined);
+  const applyPetDefaultLut = (modality: string | undefined, isDead: () => boolean) => {
+    const series = seriesUidOf(imageIdsRef.current[0] ?? "") ?? imageIdsRef.current[0];
+    if (!series || series === petLutSeriesRef.current) return;
+    petLutSeriesRef.current = series;
+    // 別のシリーズへ差し替わったときに、前の PET の既定の色を残さない。
+    if (lutFromDefaultRef.current) applyLut(null, true);
+    if (modality !== "PT") return;
+    void fetchSettings()
+      .then(async (settings) => {
+        const name = settings["viewer.petDefaultLut"];
+        if (!name) return;
+        const data = await fetchLutData(name);
+        // 読み込みの間に、別のシリーズになった・利用者が色を選んだときは当てない。
+        if (isDead() || petLutSeriesRef.current !== series || lutDataRef.current || userLutRef.current) return;
+        applyLut(data, true);
+        lutFromDefaultRef.current = true;
+      })
+      .catch(() => {
+        /* 読めなければグレーのまま */
+      });
+  };
   const userLutSeq = useRef(0);
   const userLutRef = useRef<{ lut: UserLut; range: { lo: number; hi: number } } | null>(null);
   /** 自作 LUT（階調カーブ＋色帯）を適用する。W/L は LUT の横軸の範囲に合わせる（SUV は voiRange の単位へ戻す）。 */
@@ -1073,6 +1195,8 @@ export function Viewer2D({
       // MONOCHROME1 は出力の白黒だけを反転する（x を反転すると、帯の位置がエディタの値と左右反対に出る）
       RGBPoints: rgbPoints2D(lut, range.lo, range.hi, { invert: mono1 }),
     });
+    lutFromDefaultRef.current = false;
+    setWindowSource(vp.element, { origin: "user" });
     vp.setProperties({
       colormap: { name: colormapName },
       voiRange: { lower: range.lo / scale, upper: range.hi / scale },
@@ -1100,7 +1224,8 @@ export function Viewer2D({
   }, [valueScaleBar, barLut, inverted]);
 
   // 現在適用中の LUT データ（Fusion へ引き継ぐため）。
-  const getLutData = (): LutData | null => lutDataRef.current;
+  // 自動で当てた PET の既定の色は渡さない（2D の表示だけの色）。
+  const getLutData = (): LutData | null => (lutFromDefaultRef.current ? null : lutDataRef.current);
   const getUserLut = () => userLutRef.current;
 
   useEffect(() => {
@@ -1288,6 +1413,8 @@ export function Viewer2D({
         lastViewRef.current = {
           pres: presNow,
           voi: range,
+          source: getWindowSource(vp.element),
+          tone: toneRef.current?.tone,
           rows: infoRef.current?.rows,
           cols: infoRef.current?.columns,
           modality: infoRef.current?.modality,
@@ -1324,6 +1451,27 @@ export function Viewer2D({
 
     const onStackNewImage = () => {
       prepareScalarsForRender(scalarsOf(viewportRef.current));
+      publishDicomWindows();
+      // 画像を替えると描画部品が階調関数を画像の値へ戻すので、当て直す。
+      if (toneReadyRef.current && !disposed) toneOf().apply();
+    };
+
+    // 表示中の画像の DICOM の窓を、画面のメニューへ知らせる。
+    const publishDicomWindows = () => {
+      if (disposed || !commandKey || compact || syncGroupId) return;
+      const id = (viewportRef.current as Types.IStackViewport | null)?.getCurrentImageId?.() ?? imageIdsRef.current[indexRef.current];
+      if (!id) return;
+      publishTileWindows(commandKey, { windows: dicomWindowsOf(metaData.get("voiLutModule", id)), scale: suvForImageId(id)?.scale ?? 1 });
+    };
+
+    // 表の表示中に窓を変えたら線形にする。
+    const onToneVoi = () => {
+      if (toneReadyRef.current && !disposed) toneOf().onVoiModified();
+    };
+
+    // 色の LUT を着脱すると色関数が入れ替わる。
+    const onToneColormap = () => {
+      if (toneReadyRef.current && !disposed) toneOf().apply();
     };
 
     // VOI(WW/WL) を読み戻す。voiRange は [lower, upper]（モダリティ値）。WW=upper−lower, WL=中点。
@@ -1333,13 +1481,28 @@ export function Viewer2D({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const range = (vp.getProperties() as any)?.voiRange;
       if (range && Number.isFinite(range.lower) && Number.isFinite(range.upper)) {
-        setVoi({ ww: range.upper - range.lower, wc: (range.upper + range.lower) / 2 });
+        showVoi(range);
       }
       scheduleCapture();
     };
 
+    // 窓が潰れて色関数が壊れたら作り直す。画像の切り替えや W/L の変更で、どの画像でも起こりうる。
+    const onRepairVoi = () => {
+      const vp = viewportRef.current;
+      if (!vp || disposed) return;
+      // DSA の差分は、幅 1 未満の窓で cornerstone が作る反転した色関数で「血管が暗い」表示になっている
+      // （書き出しもこの画面に合わせている）。作り直すと白黒が入れ替わるので触らない。
+      const shown = (vp as Types.IStackViewport).getCurrentImageId?.();
+      if (shown && dsaNativeImageId(shown)) return;
+      try {
+        if (repairColorFunction(vp as unknown as RepairableViewport)) vp.render();
+      } catch { /* 破棄の途中は無視 */ }
+    };
+
     // setStack の後の共通処理（作り直し・差し替えの両方で使う）。
     const applyLoadedStack = (viewport: Types.IStackViewport, isDead: () => boolean) => {
+        // 窓を当てる前に直す（潰れたまま範囲を変えると、色関数の位置が壊れる）。
+        onRepairVoi();
         // 輝度/ボクセル/FOV のキャリブレーション情報（読み込み後にメタが揃う）。
         const curId = imageIdsRef.current[indexRef.current];
         const inf = readImageInfo(curId);
@@ -1350,50 +1513,107 @@ export function Viewer2D({
         // CT 等は自動 VOI が生 16bit のパディング画素（例 -2048）や広いダイナミックレンジに
         // 引っ張られて真っ黒になりやすいため、DICOM 既定ウィンドウを優先する
         // （voiRange は Modality LUT 適用後＝CT は HU 空間。WindowCenter/Width も同空間）。
+        const el = viewport.element;
+        const ids = [...imageIdsRef.current];
+        const isStale = (): boolean => isDead() || viewportRef.current !== viewport;
+        const currentRange = (): VoiRange | null => {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const r = (viewport.getProperties() as any)?.voiRange;
+          return r && Number.isFinite(r.lower) && Number.isFinite(r.upper) ? { lower: r.lower, upper: r.upper } : null;
+        };
+        const sameRange = (a: VoiRange | null, b: VoiRange): boolean =>
+          !!a && Math.abs(a.lower - b.lower) <= 1e-9 && Math.abs(a.upper - b.upper) <= 1e-9;
+        /** 読み込みの後から決まる窓を当てる（「既定に戻す」の行き先もこれになる）。 */
+        const applyLate = (linear: VoiRange, source: WindowSourceState, recreate?: (r: VoiRange) => void): void => {
+          try {
+            // 値から求めた範囲は線形の約束なので、SIGMOID なら直す。
+            const range = convertRange(linear, "linear", toneOf().tone);
+            defaultWindowRef.current = { range, source };
+            setWindowSource(el, source);
+            if (recreate) recreate(range);
+            else viewport.setProperties({ voiRange: { lower: range.lower, upper: range.upper } });
+            viewport.render();
+            showVoi(range);
+          } catch {
+            /* 破棄の途中は無視 */
+          }
+        };
+        defaultWindowRef.current = null;
+        let needsFallback = false;
+        let lateFallback: (() => void) | null = null;
         if (inf.windowCenter !== undefined && inf.windowWidth !== undefined && inf.windowWidth > 0) {
-          viewport.setProperties({
-            voiRange: {
-              lower: inf.windowCenter - inf.windowWidth / 2,
-              upper: inf.windowCenter + inf.windowWidth / 2,
-            },
-          });
-        } else if (!suvForImageId(curId)) {
-          // WL も SUV 校正も無く、開いたスライスの値が全部同じ（先頭が全画素 0 の PET など）だと、cornerstone の既定の窓が
-          // 幅 0 になり、vtk の色関数が壊れて画像が白（反転で黒・赤）になる。幅のある最小の窓を置き、
-          // シリーズの数枚の値域が取れ次第、それに置き換える（値に幅があるスライスでは何もしない）。flatSliceWindow.ts
-          const guard = flatSliceGuardRange(readModalitySliceSync(curId)?.values);
-          if (guard) {
-            // setStack の時点で、cornerstone は幅 0 の窓で色関数を作ってしまっている。範囲を変えても（setRange）NaN になるだけなので、
-            // 色関数を作り直させる（forceRecreateLUTFunction）。
-            const setRangeRecreating = (r: VoiRange): void => {
-              viewport.setProperties({ voiRange: { lower: r.lower, upper: r.upper } });
-              // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              (viewport as any).setVOI?.({ lower: r.lower, upper: r.upper }, { forceRecreateLUTFunction: true, voiUpdatedWithSetProperties: true });
-            };
-            setRangeRecreating(guard);
-            const ids = [...imageIdsRef.current];
-            const currentRange = (): VoiRange | null => {
-              // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              const r = (viewport.getProperties() as any)?.voiRange;
-              return r && Number.isFinite(r.lower) && Number.isFinite(r.upper) ? { lower: r.lower, upper: r.upper } : null;
-            };
-            void refineFlatSliceWindow(guard, {
-              imageIds: ids,
-              readValues: async (id) => (await readModalitySlice(id))?.values ?? null,
-              currentRange,
-              isStale: () => isDead() || viewportRef.current !== viewport,
-              apply: (r) => {
-                try {
-                  setRangeRecreating(r);
-                  viewport.render();
-                  setVoi({ ww: r.upper - r.lower, wc: (r.upper + r.lower) / 2 });
-                } catch {
-                  /* ignore */
-                }
-              },
-            });
+          const header = rangeFromWindow(inf.windowCenter, inf.windowWidth, voiFunctionOfViewport(viewport));
+          setWindowSource(el, { origin: "header" });
+          viewport.setProperties({ voiRange: header });
+          // DICOM の窓が値とまったく交わらない（画面が 1 色になる）ときは、値から求めた窓に替える。initialWindow.ts
+          if (!isColorImage(inf)) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const lut: any = metaData.get("modalityLutModule", curId) ?? {};
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const pixel: any = metaData.get("imagePixelModule", curId) ?? {};
+            // 表を当てた画像は出力の値域が格納値のビット数で決まらないので、潰れの判定をしない。
+            const collapsed = !inf.modalityLut?.applied && rescaleCollapses(Number(lut.rescaleSlope ?? 1), Number(pixel.bitsStored), inf.windowWidth);
+            const open = readModalitySliceSync(curId, { suv: false });
+            const openRange = open ? dataRangeWithoutPadding(open.values, paddingRangeOf(curId, { suv: false })) : null;
+            needsFallback = !headerWindowUsable(header, openRange, collapsed);
+            if (needsFallback) {
+              const dicom = { center: inf.windowCenter, width: inf.windowWidth };
+              lateFallback = () => {
+                void resolveHeaderFallback({ header, collapsed, imageIds: ids, read: readModalityValues, isStale }).then((r) => {
+                  if (!r || isStale()) return;
+                  const source: WindowSourceState = { origin: "computed", reason: r.reason, dicom, data: r.data };
+                  // 待っている間に窓が変わっていたら（利用者の操作など）上書きしない。既定の行き先だけ覚える。
+                  if (getWindowSource(el)?.origin === "header" && sameRange(currentRange(), header)) applyLate(r.range, source);
+                  else defaultWindowRef.current = { range: r.range, source };
+                });
+              };
+            }
+          }
+        } else {
+          setWindowSource(el, { origin: "computed" });
+          if (!suvForImageId(curId)) {
+            // WL も SUV 校正も無く、開いたスライスの値が全部同じ（先頭が全画素 0 の PET など）だと、cornerstone の既定の窓が
+            // 幅 0 になり、vtk の色関数が壊れて画像が白（反転で黒・赤）になる。幅のある最小の窓を置き、
+            // シリーズの数枚の値が取れ次第、そこから決めた窓に置き換える（値に幅があるスライスでは何もしない）。flatSliceWindow.ts
+            const slice = readModalitySliceSync(curId);
+            const padding = slice && !isColorImage(inf) ? paddingRangeOf(curId) : null;
+            const guard = flatSliceGuardRange(slice?.values);
+            if (guard) {
+              // setStack の時点で、cornerstone は幅 0 の窓で色関数を作ってしまっている。範囲を変えても（setRange）NaN になるだけなので、
+              // 色関数を作り直させる（forceRecreateLUTFunction）。
+              const setRangeRecreating = (r: VoiRange): void => {
+                viewport.setProperties({ voiRange: { lower: r.lower, upper: r.upper } });
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                (viewport as any).setVOI?.({ lower: r.lower, upper: r.upper }, { forceRecreateLUTFunction: true, voiUpdatedWithSetProperties: true });
+              };
+              setRangeRecreating(guard);
+              lateFallback = () => {
+                void refineFlatSliceWindow(guard, {
+                  imageIds: ids,
+                  seriesRange: (list, stale) => seriesSpreadRange(list, readModalityValuesCalibrated, stale),
+                  currentRange,
+                  isStale,
+                  apply: (r) => applyLate(r, { origin: "computed" }, setRangeRecreating),
+                });
+              };
+            } else if (slice && padding) {
+              // 余白を宣言する画像は、余白を除いた分布から決める（cornerstone の既定は余白を含む最小〜最大）。
+              const w = autoWindowFromScalars(slice.values, undefined, padding);
+              if (w) viewport.setProperties({ voiRange: { lower: w.center - w.width / 2, upper: w.center + w.width / 2 } });
+              else {
+                lateFallback = () => {
+                  const before = currentRange();
+                  void seriesSpreadRange(ids, readModalityValuesCalibrated, isStale).then((r) => {
+                    if (r && !isStale() && before && sameRange(currentRange(), before)) applyLate(r, { origin: "computed" });
+                  });
+                };
+              }
+            }
           }
         }
+        const loadedRange = currentRange();
+        const loadedSource = getWindowSource(el);
+        if (loadedRange && loadedSource) defaultWindowRef.current = { range: loadedRange, source: loadedSource };
         // 現在フレームの imageData で確実にフィットさせる（parallelScale と focalPoint を再計算）。
         // マルチフレーム/MOSAIC（例: fMRI の frames/N）では setStack 内部のカメラ設定が
         // 現フレームの実幾何（64×64・origin）と異なる幾何でフィットし、parallelScale が過大（画像が
@@ -1409,6 +1629,7 @@ export function Viewer2D({
         // これにより「デフォルトでない表示状態のまま ThickSlab を ON にしても、その状態で表示」される。
         // 上の resetCamera（正しいフィット）を土台に相対ズーム/パン/回転/flip を重ねる（ResizeObserver と同順序）。
         const prevView = lastViewRef.current;
+        let carriedTone: Tone | undefined;
         if (
           prevView &&
           prevView.rows === inf.rows &&
@@ -1424,11 +1645,31 @@ export function Viewer2D({
           // DSA（差分）は 0..255 の生画素から対数差分 ±0.7 へ**値空間そのものが変わる**。
           // 引き継ぐと元画像の W/L（例 127.5/255）が差分に当たり、**画面が真っ白に飽和する**
           // （実機で発生。「真っ黒でない」チェックは通ってしまい、目視で気づいた）。
-          if (prevView.voi && sameValueSpace(prevView.defaultWindow, inf)) {
-            try { viewport.setProperties({ voiRange: prevView.voi }); } catch { /* ignore */ }
+          // 値と重ならない DICOM の窓を持つスタックへは、自動の窓を持ち越さない（下で値から決め直す）。
+          if (
+            prevView.voi &&
+            sameValueSpace(prevView.defaultWindow, inf) &&
+            !(needsFallback && isAutomaticOrigin(prevView.source?.origin ?? "header"))
+          ) {
+            try {
+              if (prevView.source) setWindowSource(el, prevView.source);
+              viewport.setProperties({ voiRange: prevView.voi });
+              carriedTone = prevView.tone;
+            } catch { /* ignore */ }
           }
         }
+        toneOf().adopt(carriedTone ?? (voiFunctionOfViewport(viewport) === "SIGMOID" ? "sigmoid" : "linear"));
+        toneReadyRef.current = true;
+        toneOf().apply();
+        setToneState(toneOf().state());
         viewport.render();
+        setWlSource(getWindowSource(el));
+        lateFallback?.();
+        const presented = pendingPresentationRef.current;
+        pendingPresentationRef.current = null;
+        if (presented) applyDisplayRef.current?.(presented);
+        publishDicomWindows();
+        applyPetDefaultLut(inf.modality, isDead);
 
         // スライス方向ボクセル奥行きは非同期（複数枚は隣接スライスのメタを要する）。後から合流。
         void (async () => {
@@ -1440,6 +1681,22 @@ export function Viewer2D({
         })();
     };
 
+    const onWindowSource = () => {
+      if (!disposed) setWlSource(getWindowSource(viewportRef.current?.element));
+    };
+
+    // 階調の選択は、別のシリーズへ持ち越さない。読み込みが終わるまでは当て直さない。
+    toneReadyRef.current = false;
+    const toneSeries = seriesUidOf(imageIdsRef.current[0] ?? "");
+    if (toneSeries && toneSeries !== toneSeriesRef.current) {
+      toneSeriesRef.current = toneSeries;
+      pendingPresentationRef.current = null;
+      if (toneRef.current) {
+        toneRef.current.present(null); // 読み込み前なので画面には当たらず、指定だけを捨てる
+        toneRef.current.adopt("linear");
+      }
+      setToneState(null);
+    }
     const live: LiveSetup = { teardown: () => {}, ready: false, pending: false };
     const prevLive = liveSetupRef.current;
     if (prevLive?.pending) {
@@ -1513,6 +1770,10 @@ export function Viewer2D({
         viewportRef.current = viewport;
         // 1 枚目の描画の前から付ける（1 枚目が値なしだけだと、その値域で描画の状態が壊れる。viewer/scalarRange.ts）。
         element.addEventListener(EVENTS.STACK_NEW_IMAGE, onStackNewImage);
+        element.addEventListener(EVENTS.VOI_MODIFIED, onToneVoi);
+        element.addEventListener(EVENTS.COLORMAP_MODIFIED, onToneColormap);
+        element.addEventListener(EVENTS.VOI_MODIFIED, onRepairVoi);
+        element.addEventListener(WINDOW_SOURCE_EVENT, onWindowSource);
         await viewport.setStack(imageIdsRef.current, indexRef.current);
         if (disposed) return;
         applyLoadedStack(viewport, () => disposed);
@@ -1629,6 +1890,7 @@ export function Viewer2D({
           wireTools(ToolGroupManager.getToolGroup(syncGroupId) ?? ToolGroupManager.createToolGroup(syncGroupId));
           getOrCreateCameraSync(`${syncGroupId}:cam`).add({ renderingEngineId: ENGINE_ID, viewportId });
           getOrCreateVoiSync(`${syncGroupId}:voi`).add({ renderingEngineId: ENGINE_ID, viewportId });
+          getOrCreateVoiOriginSync(`${syncGroupId}:voiSource`).add({ renderingEngineId: ENGINE_ID, viewportId });
         } else if (!compact) {
           // 単独ツールグループ（SliderView）。
           wireTools(ToolGroupManager.getToolGroup(toolGroupId) ?? ToolGroupManager.createToolGroup(toolGroupId));
@@ -1689,11 +1951,15 @@ export function Viewer2D({
       resizeObserver?.disconnect();
       element.removeEventListener(EVENTS.CAMERA_MODIFIED, onCameraModified);
       element.removeEventListener(EVENTS.STACK_NEW_IMAGE, onStackNewImage);
+      element.removeEventListener(EVENTS.VOI_MODIFIED, onToneVoi);
+      element.removeEventListener(EVENTS.COLORMAP_MODIFIED, onToneColormap);
       element.removeEventListener("pointerdown", onFocusPointerDown);
       removeSelectionGestures?.();
       // 描画中のまま壊すと全体の描画中フラグが残り、以後どこにも描けなくなる
       cancelContourDrawing(ToolGroupManager.getToolGroup(syncGroupId ?? toolGroupId), viewportId, element);
       element.removeEventListener(EVENTS.VOI_MODIFIED, onVoiModified);
+      element.removeEventListener(EVENTS.VOI_MODIFIED, onRepairVoi);
+      element.removeEventListener(WINDOW_SOURCE_EVENT, onWindowSource);
       element.removeEventListener("mousemove", onMove);
       element.removeEventListener("mouseleave", onLeave);
       element.removeEventListener("mousedown", onEditGate, true);
@@ -1710,6 +1976,7 @@ export function Viewer2D({
         }
         try {
           getOrCreateVoiSync(`${syncGroupId}:voi`).remove({ renderingEngineId: ENGINE_ID, viewportId });
+          getOrCreateVoiOriginSync(`${syncGroupId}:voiSource`).remove({ renderingEngineId: ENGINE_ID, viewportId });
         } catch {
           /* 無ければ無視 */
         }
@@ -1821,9 +2088,11 @@ export function Viewer2D({
       const merged = { ...base, sliceSpacing: prev?.sliceSpacing, sliceSpacingSource: prev?.sliceSpacingSource };
       infoRef.current = merged;
       setInfo(merged);
-      // 校正状態が変化したときだけウィンドウを操作する（ユーザーの手動 W/L を尊重）。
+      // 校正状態が変化したときだけウィンドウを操作する（手で決めた窓・同期やプラグインの窓は変えない）。
       if (scale !== suvScaleRef.current) {
-        if (scale) applyCalibratedWindow(suvForImageId(curId)!.type, scale, curId);
+        if (!isAutomaticOrigin(getWindowSource(viewportRef.current?.element)?.origin ?? "header")) {
+          /* 窓はそのまま */
+        } else if (scale) applyCalibratedWindow(suvForImageId(curId)!.type, scale, curId);
         else resetWindow();
         suvScaleRef.current = scale;
       }
@@ -1923,7 +2192,7 @@ export function Viewer2D({
   // 3D 球プレビュー: ストア変化を購読し、初期化完了・スライス・スタックで再計算。
   useEffect(() => {
     if (compact || syncGroupId) return;
-    return subscribeSphere3D(() => recomputeSpheresRef.current());
+    return subscribeRoi3d(() => recomputeSpheresRef.current());
   }, [compact, syncGroupId]);
   useEffect(() => {
     recomputeSpheres();
@@ -2005,33 +2274,124 @@ export function Viewer2D({
   };
 
   // W/L プリセット適用（モダリティ値=HU 等の windowCenter/Width）。
-  const setWindowLevel = (center: number, width: number) => {
+  const setWindowLevel = (center: number, width: number, origin: WindowOrigin = "user") => {
     const v = vp();
     if (!v || !(width > 0)) return;
     try {
-      v.setProperties({ voiRange: { lower: center - width / 2, upper: center + width / 2 } });
+      toneOf().leaveLut();
+      setWindowSource(v.element, { origin });
+      v.setProperties({ voiRange: rangeFromWindow(center, width, voiFunctionOfViewport(v)) });
       v.render();
       setVoi({ ww: width, wc: center });
     } catch {
       /* ignore */
     }
   };
-  // DICOM 既定ウィンドウへ戻す（infoRef の WindowCenter/Width）。
+  // 既定の窓へ戻す。DICOM の窓があればそれ（値と重ならず替えた場合は、替えた窓）、無ければ校正値の既定か、開いたときの窓。
+  // 「DICOM の指定」の階調に戻してから、窓を戻す（表の表示に戻るなら窓は当てない）。
   const resetWindow = () => {
+    if (!vp()) return;
+    toneOf().present(null);
+    if (toneOf().tone !== "voilut") resetWindowValues();
+  };
+  const resetWindowValues = () => {
+    const v = vp();
+    if (!v) return;
     const inf = infoRef.current;
-    if (inf?.windowCenter !== undefined && inf?.windowWidth !== undefined && inf.windowWidth > 0) {
-      setWindowLevel(inf.windowCenter, inf.windowWidth);
+    const dflt = defaultWindowRef.current;
+    const hasHeader = inf?.windowCenter !== undefined && inf?.windowWidth !== undefined && inf.windowWidth > 0;
+    if (!dflt?.source.reason) {
+      if (hasHeader) {
+        setWindowLevel(inf.windowCenter!, inf.windowWidth!, "header");
+        return;
+      }
+      const imageId = imageIdsRef.current[indexRef.current];
+      const suv = imageId ? suvForImageId(imageId) : undefined;
+      if (suv) {
+        applyCalibratedWindow(suv.type, suv.scale, imageId);
+        return;
+      }
+    }
+    if (!dflt) return;
+    try {
+      setWindowSource(v.element, dflt.source);
+      v.setProperties({ voiRange: { lower: dflt.range.lower, upper: dflt.range.upper } });
+      v.render();
+      showVoi(dflt.range);
+    } catch {
+      /* ignore */
     }
   };
+  // 表示状態ファイルの指定を当てる。反転と向きは書かれた値にする（トグルにしない。当て直しても戻らない）。
+  const applyDisplay = (display: PresentationDisplay) => {
+    const v = vp();
+    if (!v) return;
+    if (!isColorImage(infoRef.current)) {
+      v.setProperties({ invert: display.invert });
+      setInverted(display.invert);
+      if (viewSyncEnabledRef.current) broadcastSeriesProperties(viewportIdRef.current, { invert: display.invert });
+    }
+    const voi = display.voi;
+    if (voi) setWindowSource(v.element, { origin: "user" });
+    toneOf().present(voi ? { hasWindow: !!voi.window, fn: voi.fn, lut: voi.lut } : null);
+    if (voi?.window) setWindowLevel(voi.window.center, voi.window.width);
+    applyTransform(v, { rotation: viewportRotation(display.rotation, display.flipHorizontal), flipHorizontal: display.flipHorizontal, flipVertical: false });
+    v.render();
+    applyTransformState(readTransform(v));
+    scheduleCapture();
+  };
+  applyDisplayRef.current = applyDisplay;
+  const applyPresentationState = (display: PresentationDisplay) => {
+    if (!vp() || !toneReadyRef.current) pendingPresentationRef.current = display;
+    else applyDisplay(display);
+  };
+
+  const applyWlPreset = (preset: { center: number; width: number; modality: string }) => {
+    const modality = (infoRef.current?.modality ?? "").toUpperCase();
+    if (preset.modality && modality && preset.modality !== modality) return;
+    const imageId = imageIdsRef.current[indexRef.current];
+    const w = presetWindow(preset, imageId ? suvForImageId(imageId)?.scale : undefined);
+    setWindowLevel(w.center, w.width);
+  };
+  const applyDicomWindow = (index: number) => {
+    const v = vp();
+    const id = v?.getCurrentImageId?.() ?? imageIdsRef.current[indexRef.current];
+    const w = id ? dicomWindowsOf(metaData.get("voiLutModule", id))[index] : undefined;
+    if (w) setWindowLevel(w.center, w.width);
+  };
+
+  // 「範囲から自動」。指定されている間は、画像の上の枠がドラッグを受け取る（ROI やツールには届かない）。
+  const [rangePick, setRangePickState] = useState<{ done: (r: RangePickResult) => void } | null>(null);
+  const [rangeDrag, setRangeDrag] = useState<CanvasBox | null>(null);
+  const setRangePick = (onPick: ((r: RangePickResult) => void) | null) => {
+    setRangeDrag(null);
+    setRangePickState(onPick ? { done: onPick } : null);
+  };
+  const windowOfRegion = (box: CanvasBox): RangePickResult => {
+    const v = vp();
+    const imageId = v?.getCurrentImageId?.() ?? imageIdsRef.current[indexRef.current];
+    const rect = v ? computeImageRect(v) : null;
+    if (!imageId || !rect || isColorImage(infoRef.current)) return { ok: false, reason: "unavailable" };
+    const slice = readModalitySliceSync(imageId, { suv: false });
+    if (!slice) return { ok: false, reason: "unavailable" };
+    const values = pixelsInBox(slice.values, slice.width, slice.height, rect, box);
+    const w = regionWindow(values, paddingRangeOf(imageId, { suv: false }));
+    return w ? { ok: true, ...w } : { ok: false, reason: "empty" };
+  };
+  const pointIn = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+
   // 現在の表示 VOI と対象 imageId（W/L 調整ダイアログの初期化用）。
-  const getWindowState = (): { imageId: string; center: number; width: number } | null => {
+  const getWindowState = (): { imageId: string; center: number; width: number; source?: WindowOrigin } | null => {
     const v = vp();
     const imageId = imageIdsRef.current[indexRef.current];
     if (!v || !imageId) return null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const range = (v.getProperties() as any)?.voiRange;
     if (range && Number.isFinite(range.lower) && Number.isFinite(range.upper) && range.upper > range.lower) {
-      return { imageId, center: (range.upper + range.lower) / 2, width: range.upper - range.lower };
+      return { imageId, ...windowFromRange(range, voiFunctionOfViewport(v)), source: getWindowSource(v.element)?.origin };
     }
     // まだ VOI 未確定なら DICOM 既定ウィンドウで代用。
     const inf = infoRef.current;
@@ -2040,6 +2400,14 @@ export function Viewer2D({
     }
     return { imageId, center: 0, width: 1 };
   };
+
+  const getToneState = (): ToneState | null => (viewportRef.current ? toneOf().state() : null);
+  const setToneChoice = (choice: ToneChoice): void => {
+    if (!viewportRef.current) return;
+    toneOf().setChoice(choice);
+    scheduleCapture();
+  };
+  const getToneRender = () => (viewportRef.current ? toneOf().render() : null);
 
   /** いま表示している窓 [lo, hi]（校正値の単位。voiRange は値 / SUV 係数の空間なので、係数を掛けて戻す）。無ければ null。 */
   const currentWindowValues = (): { lo: number; hi: number } | null => {
@@ -2214,6 +2582,8 @@ export function Viewer2D({
       visibleRegion: computeVisibleRegion(v),
       windowCenter: w?.center ?? 0,
       windowWidth: w?.width ?? 1,
+      windowSource: getWindowSource(v.element)?.origin,
+      voiFunction: ({ linear: "LINEAR", sigmoid: "SIGMOID", voilut: "VOI_LUT" } as const)[toneOf().tone],
       unit: calibratedUnit(infoRef.current),
       // 内部のグレースケール colormap は「LUT 未適用」として畳み、LUT は
       // 内部の登録名ではなく**ユーザーが選んだ LUT 名**（"10_Percent" 等）で返す。
@@ -2417,16 +2787,7 @@ export function Viewer2D({
           seriesDescription: req.seriesDescription ?? "Measurement Report",
           documentTitle: req.documentTitle ?? null,
           observerName: req.observerName ?? null,
-          groups: (req.groups ?? []).map((g) => ({
-            trackingId: g.trackingId,
-            trackingUid: g.trackingUid ?? null,
-            findingText: g.findingText ?? null,
-            // 省略時は表示中シリーズ。**別シリーズの UID を勝手に補わない**
-            // （SOP が無いときは画像参照なしの計測グループになる）。
-            seriesInstanceUid: g.seriesInstanceUid ?? ctx.seriesUid,
-            sopInstanceUid: g.sopInstanceUid ?? null,
-            measurements: g.measurements.map(srMeasurementPayload),
-          })),
+          groups: (req.groups ?? []).map((g) => srGroupPayload(g, ctx)),
           findings: req.findings ?? [],
           producer,
         },
@@ -2754,9 +3115,10 @@ export function Viewer2D({
     const w = defaultCalibratedWindow(type, scale, readModalitySliceSync(imageId)?.values);
     if (!w) return;
     try {
+      setWindowSource(v.element, { origin: "computed" });
       v.setProperties({ voiRange: { lower: w.lower, upper: w.upper } });
       v.render();
-      setVoi({ ww: w.upper - w.lower, wc: (w.upper + w.lower) / 2 });
+      showVoi(w);
     } catch {
       /* ignore */
     }
@@ -3532,13 +3894,26 @@ export function Viewer2D({
     return "error" in r ? { ok: false, error: r.error } : { ok: true, ...r };
   };
 
+  const getLutRoiContext = (): LutRoi2dContext | null => {
+    const ctx = roiContextRef.current;
+    const currentImageId = imageIdsRef.current[indexRef.current];
+    if (!ctx || compact || syncGroupId || !currentImageId) return null;
+    return {
+      imageIds: [...imageIdsRef.current],
+      currentImageId,
+      patientKey: ctx.patientKey,
+      view: { seriesUid: ctx.seriesUid, c: ctx.c, t: ctx.t, phases: ctx.phases },
+    };
+  };
+
   // 画面メニュー/ツールバーからの一括コマンド。最新の実装を ref に保持し、登録は wrapper 経由で常に最新を呼ぶ。
   const commandsRef = useRef<ViewerCommands>({
-    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow,
-    getWindowState, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
+    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow, applyWlPreset, applyDicomWindow, setRangePick,
+    applyPresentationState, getWindowState, getToneState, setToneChoice, getToneRender, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
     getStackImageIds: () => [...imageIdsRef.current],
+    getLutRoiContext: () => getLutRoiContext(),
     validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveEncapsulatedPdf, saveAngioReport, savePresentationState,
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
@@ -3547,12 +3922,13 @@ export function Viewer2D({
     undo, redo,
   });
   commandsRef.current = {
-    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow,
-    getWindowState, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
+    fit, reset, rotate90, flipH, flipV, invert: toggleInvert, applyLut, applyUserLut, getLutData, getUserLut, setWindowLevel, resetWindow, applyWlPreset, applyDicomWindow, setRangePick,
+    applyPresentationState, getWindowState, getToneState, setToneChoice, getToneRender, getSuvContext, getTargetInfo, getViewState, getPixelData, showOverlay, clearOverlay,
     importLabelVolume: importLabelVolumeCmd,
     getSpatialCalibration, getXaState, getXaCine, getXaGeometry,
     // 重畳・派生シリーズ保存・貸したビューポートが**同じ並び**を見るための入口（H31）。
     getStackImageIds: () => [...imageIdsRef.current],
+    getLutRoiContext: () => getLutRoiContext(),
     validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveEncapsulatedPdf, saveAngioReport, savePresentationState,
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, setWandTolerance,
@@ -3560,6 +3936,17 @@ export function Viewer2D({
     copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, placePointRoiAtWorld, interpolateRois, maskToContours, listPaintedRois, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   };
+  useEffect(() => {
+    if (!presentationGroup) return;
+    return registerPresentationTarget(presentationGroup, {
+      applyPresentationState: (d) => commandsRef.current.applyPresentationState(d),
+      getToneState: () => commandsRef.current.getToneState(),
+    });
+  }, [presentationGroup]);
+  useEffect(() => {
+    if (!commandKey || compact || syncGroupId) return;
+    return () => publishTileWindows(commandKey, null);
+  }, [commandKey, compact, syncGroupId]);
   useEffect(() => {
     if (!commandKey || compact || syncGroupId) return;
     return registerViewerCommands(commandKey, {
@@ -3573,9 +3960,16 @@ export function Viewer2D({
       applyUserLut: (lut, range) => commandsRef.current.applyUserLut(lut, range),
       getUserLut: () => commandsRef.current.getUserLut(),
       getLutData: () => commandsRef.current.getLutData(),
-      setWindowLevel: (c, w) => commandsRef.current.setWindowLevel(c, w),
+      setWindowLevel: (c, w, origin) => commandsRef.current.setWindowLevel(c, w, origin),
       resetWindow: () => commandsRef.current.resetWindow(),
+      applyWlPreset: (p) => commandsRef.current.applyWlPreset(p),
+      applyDicomWindow: (i) => commandsRef.current.applyDicomWindow(i),
+      setRangePick: (f) => commandsRef.current.setRangePick(f),
       getWindowState: () => commandsRef.current.getWindowState(),
+      applyPresentationState: (d) => commandsRef.current.applyPresentationState(d),
+      getToneState: () => commandsRef.current.getToneState(),
+      setToneChoice: (c) => commandsRef.current.setToneChoice(c),
+      getToneRender: () => commandsRef.current.getToneRender(),
       getSuvContext: () => commandsRef.current.getSuvContext(),
       getTargetInfo: () => commandsRef.current.getTargetInfo(),
       getViewState: () => commandsRef.current.getViewState(),
@@ -3587,6 +3981,7 @@ export function Viewer2D({
       getXaGeometry: () => commandsRef.current.getXaGeometry(),
       getPixelData: (o) => commandsRef.current.getPixelData(o),
       getStackImageIds: () => commandsRef.current.getStackImageIds(),
+      getLutRoiContext: () => commandsRef.current.getLutRoiContext(),
       showOverlay: (o) => commandsRef.current.showOverlay(o),
       clearOverlay: () => commandsRef.current.clearOverlay(),
       importLabelVolume: (r, l) => commandsRef.current.importLabelVolume(r, l),
@@ -3664,6 +4059,11 @@ export function Viewer2D({
     if (element) cancelContourDrawing(ToolGroupManager.getToolGroup(`${viewportId}-tg`), viewportId, element);
   }, [phaseIndex, compact, syncGroupId]);
 
+  // LUT 詳細設定のヒストグラム（ROI 内のみ）は、表示しているスライスに追従する。
+  useEffect(() => {
+    emitLutRoiSliceChange();
+  }, [imageIndex, stackKey]);
+
   // スライス送り/スタック切替（C/T）・マウント時に global ROI の追従を反映。
   useEffect(() => {
     reconcileGlobalRois();
@@ -3684,11 +4084,14 @@ export function Viewer2D({
       if (cancelled) return;
       const v = vp();
       if (!v) return;
-      // 塗り ROI（マスク）は別テーブル。形の ROI・球が 1 件も無い患者でも戻す。
+      // 塗り ROI（マスク）は別テーブル。形の ROI が 1 件も無い患者でも戻す。
       void restoreMasks(patientKey, v);
-      if (!parsed.rois.length && !parsed.spheres.length) return;
-      // 球は Cornerstone の annotation ではなく自前のストア。スタックに参照スライスがある球だけ戻す。
-      restoreSpheresIntoStack(parsed.spheres, imageIdsRef.current, patientKey, seriesLabel);
+      // 3D の solid（球を含む）と定規は台帳へ読む。時間連結は全時相のシリーズを読む（全時相の solid は別の時相に保存されている）。
+      for (const uid of seriesToHydrate(roiContextRef.current?.seriesUid, roiContextRef.current?.phases?.seriesUids)) {
+        void hydrateSolidsForSeries(patientKey, uid);
+        void hydrateMeasuresForSeries(patientKey, uid);
+      }
+      if (!parsed.rois.length) return;
       const afterRestore = () => {
         try {
           csToolsUtilities.triggerAnnotationRenderForViewportIds([viewportIdRef.current]);
@@ -3712,7 +4115,6 @@ export function Viewer2D({
           const ids = phases.stack(c, ti);
           all.push(...ids);
           if (ti === phases.current) return;
-          restoreSpheresIntoStack(parsed.spheres, ids, patientKey, seriesLabel);
           others += restoreRoisIntoStack(parsed.rois, ids, v, patientKey, seriesLabel);
         });
         // 戻した範囲は「開いている」扱いにする（しないと、消した ROI が保存で復活する）。
@@ -3771,8 +4173,55 @@ export function Viewer2D({
       {/* 画像・オーバーレイ一式を入れる枠。スケールバー ON のときは右に固定幅の列を空け、OFF なら従来どおり全面。
           オーバーレイの座標はこの枠が基準になるので、列の分だけ縮んでも位置がずれない。 */}
       <div style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: valueScaleBar ? SCALE_BAR_WIDTH : 0 }}>
+      {compact && toneState && toneState.tone !== "linear" && (
+        <span data-testid="status-voi-tone" data-tone={toneState.tone} style={toneCellBadge}>
+          {toneState.tone === "sigmoid" ? "SIGMOID" : "VOI LUT"}
+        </span>
+      )}
       {/* 深層: ピクセル canvas（Cornerstone3D が内部に canvas を生成） */}
           <div ref={elementRef} data-testid="viewer2d-canvas-host" style={pixelLayer} />
+          {rangePick && (
+            <div
+              data-testid="wl-range-pick"
+              style={rangePickLayer}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (e.button !== 0) return;
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                const p = pointIn(e);
+                setRangeDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y });
+              }}
+              onPointerMove={(e) => {
+                if (!rangeDrag) return;
+                const p = pointIn(e);
+                setRangeDrag({ ...rangeDrag, x1: p.x, y1: p.y });
+              }}
+              onPointerUp={(e) => {
+                if (!rangeDrag) return;
+                const p = pointIn(e);
+                const box = { ...rangeDrag, x1: p.x, y1: p.y };
+                setRangeDrag(null);
+                // クリックだけでは決めない（もう一度ドラッグできる）。
+                if (Math.abs(box.x1 - box.x0) < RANGE_PICK_MIN_PX || Math.abs(box.y1 - box.y0) < RANGE_PICK_MIN_PX) return;
+                rangePick.done(windowOfRegion(box));
+              }}
+              onContextMenu={(e) => e.preventDefault()}
+            >
+              <div style={rangePickHint}>{t("viewer2d.wl.range.hint")}</div>
+              {rangeDrag && (
+                <div
+                  data-testid="wl-range-box"
+                  style={{
+                    ...rangePickBox,
+                    left: Math.min(rangeDrag.x0, rangeDrag.x1),
+                    top: Math.min(rangeDrag.y0, rangeDrag.y1),
+                    width: Math.abs(rangeDrag.x1 - rangeDrag.x0),
+                    height: Math.abs(rangeDrag.y1 - rangeDrag.y0),
+                  }}
+                />
+              )}
+            </div>
+          )}
           {/* プラグインの値マップ（H4a）。base 画像の表示矩形に重ね、対象スライスのときだけ出す。
               出所が分かるようにラベルを添える（プラグインの出力を本体の描画と混同させない）。 */}
           {pluginOverlay && imageRect && pluginOverlay.imageId === imageIds[imageIndex] && (
@@ -3821,9 +4270,9 @@ export function Viewer2D({
             <svg style={refLineSvg}>
               {sphereCircles.map((c, i) => (
                 <g key={i}>
-                  <circle data-testid="sphere-preview" cx={c.cx} cy={c.cy} r={c.r} fill="none" stroke={c.color} strokeWidth={1.5} strokeDasharray="4 3" opacity={0.9} />
+                  <polygon data-testid="sphere-preview" points={c.points.map((p) => `${p[0]},${p[1]}`).join(" ")} fill="none" stroke={c.color} strokeWidth={1.5} strokeDasharray="4 3" opacity={0.9} />
                   <circle cx={c.cx} cy={c.cy} r={1.5} fill={c.color} />
-                  {c.label && <text x={c.cx + c.r + 4} y={c.cy} fill={c.color} fontSize={11} style={refLineText}>{c.label}</text>}
+                  {c.label && <text x={Math.max(...c.points.map((p) => p[0])) + 4} y={c.cy} fill={c.color} fontSize={11} style={refLineText}>{c.label}</text>}
                 </g>
               ))}
             </svg>
@@ -3959,6 +4408,7 @@ export function Viewer2D({
           ).then((c) => (c ? { ...c, baseLut: lutDataRef.current, window: currentWindowValues() } : c)),
         onApplyUserLut: applyUserLut,
         current: userLutRef.current?.lut ?? null,
+        roi: compact || syncGroupId || !roiContext ? undefined : createLutRoiSource2d(getLutRoiContext),
       }}
     />
   ) : null;
@@ -4006,6 +4456,36 @@ export function Viewer2D({
                 : "—"
             }
           />
+          {!compact && wlSource && voi && (
+            <span
+              data-testid="status-wl-origin"
+              data-origin={wlSource.origin}
+              data-reason={wlSource.reason ?? ""}
+              style={wlSource.reason ? wlSourceFallbackBadge : wlSourceBadge}
+              title={
+                wlSource.reason
+                  ? t("wlSource.fallbackDetail", {
+                      center: fmtValue(wlSource.dicom?.center ?? 0),
+                      width: fmtValue(wlSource.dicom?.width ?? 0),
+                      min: fmtValue(wlSource.data?.lo ?? 0),
+                      max: fmtValue(wlSource.data?.hi ?? 0),
+                    })
+                  : t("wlSource.label")
+              }
+            >
+              {t(windowSourceLabelKey(wlSource))}
+            </span>
+          )}
+          {toneState && toneState.tone !== "linear" && (
+            <span data-testid="status-voi-tone" data-tone={toneState.tone} style={wlSourceBadge} title={t("viewer2d.wl.adjust.tone.badge")}>
+              {toneState.tone === "sigmoid" ? "SIGMOID" : "VOI LUT"}
+            </span>
+          )}
+          {!compact && info?.modalityLut?.reason && (
+            <span data-testid="status-modality-lut" data-reason={info.modalityLut.reason} style={wlSourceFallbackBadge}>
+              {t(`modalityLut.reason.${info.modalityLut.reason}`)}
+            </span>
+          )}
           {fusionActive ? (
             // Fusion 中は前景と背景を同時に出す。1 行に並べると「どちらの値か」が読めないので、
             // 「値」ラベルの右に前景／背景を上下 2 段で積む。
@@ -4096,7 +4576,7 @@ export function Viewer2D({
 
       {/* 右サイド: 輝度/ボクセル/FOV のキャリブレーション情報＋マウス座標＋ライブ WW/WL。
           Off にすると非表示になり、画像パネルがこの領域まで広がる。 */}
-      {showInfo && <ImageInfoPanel info={info} sample={sample} voi={voi} />}
+      {showInfo && <ImageInfoPanel info={info} sample={sample} voi={voi} windowSource={wlSource} />}
     </div>
     {lutDialogEl}
     </>
@@ -4223,6 +4703,20 @@ const statusBar: React.CSSProperties = {
 };
 // 狭いビューア（グリッド表示など）用。文字と余白を詰める。高さは 1 行のまま。
 // 高さは通常表示と同じ固定値（statusBar）のまま、詰めても画像の大きさを変えない。
+const wlSourceBadge: React.CSSProperties = {
+  alignSelf: "center",
+  padding: "0 6px",
+  border: "1px solid #c8d3dd",
+  borderRadius: 8,
+  fontSize: 10,
+  color: "#4a5a68",
+  whiteSpace: "nowrap",
+};
+const toneCellBadge: React.CSSProperties = {
+  position: "absolute", top: 4, left: "50%", transform: "translateX(-50%)", zIndex: 4, pointerEvents: "none",
+  fontSize: 9, lineHeight: "13px", padding: "0 4px", borderRadius: 7, background: "#fff", color: "#0b5cad", border: "1px solid #0b5cad",
+};
+const wlSourceFallbackBadge: React.CSSProperties = { ...wlSourceBadge, borderColor: "#c98a00", color: "#8a5a00", background: "#fff6e0" };
 const statusBarCompact: React.CSSProperties = { fontSize: 11, gap: 6, padding: "5px 8px" };
 const infoBtnCompact: React.CSSProperties = { padding: "0 7px", fontSize: 11, fontWeight: 600 };
 // 状態項目の左グループ。狭いときは末尾が切れる（折り返してバーを高くしない）。
@@ -4431,4 +4925,13 @@ const btn: React.CSSProperties = {
   background: "#fff",
   cursor: "pointer",
   fontSize: 13,
+};
+
+const rangePickLayer: React.CSSProperties = { position: "absolute", inset: 0, zIndex: 20, cursor: "crosshair", touchAction: "none" };
+const rangePickHint: React.CSSProperties = {
+  position: "absolute", left: 0, right: 0, top: 0, padding: "5px 8px", background: "rgba(11,92,173,0.92)",
+  color: "#fff", fontSize: 13, textAlign: "center", pointerEvents: "none",
+};
+const rangePickBox: React.CSSProperties = {
+  position: "absolute", border: "2px dashed #ffd43b", background: "rgba(255,212,59,0.15)", pointerEvents: "none",
 };

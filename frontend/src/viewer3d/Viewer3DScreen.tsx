@@ -56,7 +56,7 @@ import {
   type VtkCinematicParams,
   type VtkRenderMode,
 } from "../viewer/vtkVolumeView";
-import { presetLabel } from "../viewer2d/wlPresets";
+import { isSetPreset, presetLabel, wlPresetsForModality } from "../viewer2d/wlPresets";
 import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { presetsForModality } from "../viewer/transferFunction";
 import { Preset3dDialog } from "./Preset3dDialog";
@@ -65,6 +65,7 @@ import { usePresets3d } from "./preset3dStore";
 import { arrangePresets3d, type Preset3d } from "./preset3d";
 import { LutDialog } from "../viewer/LutDialog";
 import type { LutContext } from "../viewer/lutContext";
+import { createLutRoiSource3d } from "./lutRoiHistogram3d";
 import { paletteFromLut, type UserLut } from "../viewer/lutProfile";
 import { volumeHistogram } from "../viewer/volumeRender";
 import { SceneObjectPanel } from "./SceneObjectPanel";
@@ -85,6 +86,11 @@ import { ColorLegend } from "./ColorLegend";
 import { legendUnit } from "./legendUnit";
 import { scaleHistogram, scaleScalars } from "../viewer/volumeCalibration";
 import { parseInitialWindowMode, resolveInitialWindow, seriesTagWindow, type InitialWindowMode } from "../viewer/autoWindow";
+import { fmtValue } from "../viewer/valueScaleBar";
+import { volumePaddingRange } from "../viewer/pixelCalibration";
+import { windowSourceLabelKey, type WindowOrigin, type WindowSourceState } from "../viewer/windowSource";
+import { seriesToneOf } from "../viewer/seriesTone";
+import { voiLutDomain, type ToneRender } from "../viewer/toneCurve";
 import { resolveValueUnit } from "../viewer/pixelCalibration";
 import { Viewer3DMenuBar } from "./Viewer3DMenuBar";
 import { CinematicSettingsDialog } from "./CinematicSettingsDialog";
@@ -139,6 +145,10 @@ import { applyPluginSurfaces } from "./pluginSurfaceScene";
 import { applyPluginLines } from "./pluginLinesScene";
 import { subscribePluginLines } from "./pluginLinesStore";
 import { subscribePluginSurfaces } from "./pluginSurfaceStore";
+import { dropMeasure3dSeries, setRoi3dContext } from "../viewer/roiLedger";
+import { startUnloadFlush } from "../viewer/unloadFlush";
+import { setMeasureView } from "./measureStore";
+import { forgetMeasureSync, hydrateMeasuresForSeries, startMeasureAutosave } from "../viewer/roiMeasureSync";
 import { geomFromImageData, type VolumeGeom } from "../viewer/labelVolume";
 import { useI18n } from "../i18n/i18n";
 import { fetchSettings, saveSettings } from "../settings/settingsApi";
@@ -171,7 +181,7 @@ interface Viewer3DContext {
   /** 校正の出所（"launch"＝利用者が開き直した→すぐ反映、"sync"＝開いたまま変わった→帯）。 */
   calOrigin?: "launch" | "sync";
   /** 2D で利用者が調整した窓（校正値の空間）。初期窓に使う。窓だけの違いでは読み直さない。 */
-  win?: { center: number; width: number };
+  win?: { center: number; width: number; source?: WindowOrigin };
   ts: number;
 }
 
@@ -234,6 +244,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const viewRef = useRef<VtkVolumeView | null>(null);
   const startedRef = useRef(false);
   const wlDefaultRef = useRef<{ center: number; width: number }>({ center: 40, width: 400 });
+  // いまの窓の出自と、「既定」へ戻したときの出自（viewer/windowSource.ts）。
+  const wlDefaultSourceRef = useRef<WindowSourceState>({ origin: "computed" });
+  const [wlSource, setWlSource] = useState<WindowSourceState>({ origin: "computed" });
+  // 画像が指定する階調（SIGMOID・VOI LUT）。札に出す。
+  const [toneName, setToneName] = useState<"SIGMOID" | "VOI LUT" | null>(null);
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [message, setMessage] = useState<string>("");
@@ -396,6 +411,36 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const segCtx: CutSegContext | undefined = sr0 && sopToK ? { studyUid: sr0.studyUid, seriesUid: sr0.seriesUid, c: sr0.c, t: sr0.t, sopToK } : undefined;
   const segCtxRef = useRef<CutSegContext | undefined>(undefined);
   segCtxRef.current = segCtx;
+  /** 3D 定規の保存を担う同期（患者・シリーズ・解除）。シーンを破棄する前に {@link releaseMeasures} で閉じる。 */
+  const measureSyncRef = useRef<{ pk: string; seriesUid: string; stop: () => void } | null>(null);
+  /**
+   * 定規の保存を流し切って手放す。**`resetScene`（定規を台帳から外す）より前に呼ぶ**——先に外すと
+   * 保留中の保存が「全部消えた」と読んで墓標を立てる。
+   */
+  /** 開く途中の同期を追い越したら、その同期は始めない。 */
+  const measureTokenRef = useRef(0);
+  const releaseMeasures = useCallback(() => {
+    measureTokenRef.current++;
+    setMeasureView(null);
+    const m = measureSyncRef.current;
+    if (!m) return;
+    measureSyncRef.current = null;
+    m.stop();
+    forgetMeasureSync(m.pk, m.seriesUid);
+    dropMeasure3dSeries(m.seriesUid);
+  }, []);
+  /** そのシリーズの定規を読み、保存と他の窓との共有を始める（前のシリーズは手放す）。 */
+  const openMeasures = useCallback(async (study: Study, seriesUid: string) => {
+    releaseMeasures();
+    const pk = derivePatientKey(study);
+    setRoi3dContext({ studyUid: study.studyInstanceUid, seriesUid, patientKey: pk });
+    setMeasureView({ seriesUid, t: null });
+    const token = measureTokenRef.current;
+    await hydrateMeasuresForSeries(pk, seriesUid);
+    if (token !== measureTokenRef.current) return;
+    measureSyncRef.current = { pk, seriesUid, stop: startMeasureAutosave(pk) };
+  }, [releaseMeasures]);
+  useEffect(() => startUnloadFlush(), []);
   // 起動時に読んだコンテキスト。別シリーズ/C/T で 2D から再起動されたかの判定に使う。
   const ctxRef = useRef<Viewer3DContext | null>(null);
   const [volumeId, setVolumeId] = useState<string>("");
@@ -702,6 +747,14 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         c: ctx.c ?? 0,
         t: ctx.t ?? 0,
       };
+      // 3D 定規は主ボリュームのシリーズに紐づけて、患者単位ドキュメントへ保存・他窓と共有する。
+      // 連結した体積は 1 つのシリーズに属さないので、定規は保存しない。
+      if (ctx.concat) {
+        releaseMeasures();
+        setRoi3dContext({});
+      } else {
+        await openMeasures(ctx.study, series.seriesInstanceUid);
+      }
 
       // 起動元タイルで表示中だった C/T のスタックのみをボリューム化する（マルチチャンネル/
       // マルチタイムフレームのシリーズで異なる C/T の画像が混在するのを防ぐ）。
@@ -755,6 +808,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         setPhase("error");
         setMessage(t("viewer3d.needVolume"));
         return;
+      }
+      // 時相が複数あるシリーズでは、定規に時相を持たせ、合う時相だけに出す。
+      if (!ctx.concat && (guardLayout?.nT ?? 1) > 1 && seriesRef.current) {
+        setMeasureView({ seriesUid: series.seriesInstanceUid, t: seriesRef.current.t });
       }
       if (tooFineForVolumeRendering(guardLayout)) {
         // ボクセルが描画ライブラリの最小のスラブより細かい（顕微鏡など）。組んでも真っ黒になるので、理由を出して止める
@@ -888,14 +945,31 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             calScale,
           )
         : null;
-      const { win: wl } = resolveInitialWindow({
+      const paddingId = sorted?.[Math.floor(sorted.length / 2)] ?? imageIds[0];
+      const { win: wl, source, reason } = resolveInitialWindow({
         mode: initialMode,
         ctxWindow: rs ? null : ctx.win,
         tagWindow,
         scalars: imageData.getPointData().getScalars().getData() as ArrayLike<number>,
         range,
+        padding: rs ? null : volumePaddingRange(paddingId, calScale),
       });
+      // 画像の指定する階調。表しか無いシリーズは、表の区間を既定の窓にする（窓を変えると線形）。
+      const seriesTone = await seriesToneOf(sorted ?? imageIds);
+      const tone: ToneRender | null = seriesTone?.kind === "voilut" ? { kind: "voilut", lut: seriesTone.lut, scale: calScale } : seriesTone;
+      if (seriesTone?.kind === "voilut") {
+        const d = voiLutDomain(seriesTone.lut);
+        wl.center = (calScale * (d.lower + d.upper)) / 2;
+        wl.width = calScale * (d.upper - d.lower);
+      }
+      setToneName(seriesTone ? (seriesTone.kind === "sigmoid" ? "SIGMOID" : "VOI LUT") : null);
       wlDefaultRef.current = wl;
+      wlDefaultSourceRef.current = seriesTone?.kind === "voilut"
+        ? { origin: "header" }
+        : reason
+          ? { origin: source, reason, dicom: tagWindow ?? undefined, data: { lo: range[0], hi: range[1] } }
+          : { origin: source };
+      setWlSource(wlDefaultSourceRef.current);
 
       const scheme = await resolveSchemeFor(built.sortedImageIds?.[0] ?? imageIds[0]);
       if (!vpRef.current) return;
@@ -904,6 +978,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         mode: "VR",
         center: wl.center,
         width: wl.width,
+        tone,
+        onWindowDrag: () => setWlSource({ origin: "user" }),
       });
       viewRef.current = view;
       // 元の値の読み先は、いま表示している時相のボリューム（時相を変えると読み先も変わる）。
@@ -1097,6 +1173,15 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               const src = sources[i];
               const sr = seriesRef.current;
               if (sr) seriesRef.current = { ...sr, studyUid: src.studyUid, seriesUid: src.seriesUid, seriesDesc: phaseParts ? src.label : sr.seriesDesc, c: src.c, t: src.t };
+              if (phaseParts) {
+                // 時相が別のシリーズ: 前の時相の定規を保存して手放し、この時相のシリーズのを読む。
+                if (sr && sr.seriesUid !== src.seriesUid) {
+                  clearUndo();
+                  void openMeasures(phaseParts[i].part.study, src.seriesUid);
+                }
+              } else if ((guardLayout?.nT ?? 1) > 1) {
+                setMeasureView({ seriesUid: src.seriesUid, t: src.t });
+              }
               setPointCtx((prev) => (prev ? { ...prev, studyUid: src.studyUid, seriesUid: src.seriesUid, c: src.c, t: src.t } : prev));
               // 2D から同じ時相で開き直されたら読み直さず、別の時相なら読み直す（コンテキストの同一性を、いまの時相に合わせる）。
               const cur = ctxRef.current;
@@ -1150,7 +1235,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 : `${t("viewer3d.error")}: ${String(e)}`,
       );
     }
-  }, [mode2, t]);
+  }, [mode2, t, releaseMeasures, openMeasures]);
 
   // 3D ウィンドウが開いたまま 2D から別のシリーズ/C/T で再起動されたら、新しいコンテキストで読み込み直す。
   // 状態（ボリューム・シーンオブジェクト・各種オーバーレイ）が多いので、個別に初期化せず画面ごと再読込する。
@@ -1304,6 +1389,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   // アンマウント時に vtk を破棄。
   useEffect(() => {
     return () => {
+      releaseMeasures();
       try {
         resetScene();
       } catch {
@@ -1321,6 +1407,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
   // 現在のビューを破棄して 3D 表示を作り直す（コンテキスト喪失やビルド失敗からの復帰）。
   const retry = useCallback(() => {
+    releaseMeasures();
     try {
       resetScene();
     } catch {
@@ -1349,6 +1436,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     const onLost = () => {
       setPhase("error");
       setMessage(t("viewer3d.glLost"));
+      releaseMeasures();
       try {
         resetScene();
       } catch {
@@ -1627,9 +1715,14 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     if (value === "default") {
       const wl = wlDefaultRef.current;
       view.setWindowLevel(wl.center, wl.width);
+      setWlSource(wlDefaultSourceRef.current);
     } else {
-      const p = presets.find((x) => x.key === value);
-      if (p) view.setWindowLevel(p.center, p.width);
+      // 3D の値は校正値（SUV 校正済みなら SUV）なので、PT のプリセットもそのまま当てる。
+      const p = presets.filter(isSetPreset).find((x) => x.key === value);
+      if (p) {
+        view.setWindowLevel(p.center, p.width);
+        setWlSource({ origin: "user" });
+      }
     }
   };
 
@@ -1646,6 +1739,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     view.resetView();
     const wl = wlDefaultRef.current;
     view.setWindowLevel(wl.center, wl.width);
+    setWlSource(wlDefaultSourceRef.current);
     view.setColorLut(null);
     view.setOpacityPoints(null);
     view.setClipEnabled(false);
@@ -2104,14 +2198,36 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             {mode !== "SURFACE" && (
             <div style={panelSection}>
               <div style={panelLabel}>{mode === "VR" ? t("viewer3d.wlPresetVr") : t("viewer2d.wl.preset")}</div>
-              <select style={select} defaultValue="default" onChange={(e) => onWlPreset(e.target.value)}>
+              <select data-testid="viewer3d-wl-preset" style={select} defaultValue="default" onChange={(e) => onWlPreset(e.target.value)}>
                 <option value="default">{t("viewer3d.wl.default")}</option>
-                {presets.map((p) => (
+                {wlPresetsForModality(presets, modalityRef.current ?? undefined).filter(isSetPreset).map((p) => (
                   <option key={p.key} value={p.key}>
                     {presetLabel(p, t)}
                   </option>
                 ))}
               </select>
+              <div
+                data-testid="viewer3d-wl-origin"
+                data-origin={wlSource.origin}
+                data-reason={wlSource.reason ?? ""}
+                style={{ fontSize: 11, opacity: 0.75, marginTop: 4 }}
+                title={
+                  wlSource.reason
+                    ? t("wlSource.fallbackDetail", {
+                        center: fmtValue(wlSource.dicom?.center ?? 0),
+                        width: fmtValue(wlSource.dicom?.width ?? 0),
+                        min: fmtValue(wlSource.data?.lo ?? 0),
+                        max: fmtValue(wlSource.data?.hi ?? 0),
+                      })
+                    : undefined
+                }
+              >
+                {t("wlSource.label")}: {t(windowSourceLabelKey(wlSource))}
+                {/* 色の LUT・VR プリセットの間は当たらない。VOI LUT は窓を変えると線形になる。 */}
+                {toneName && !lutName && !userLutName && presetName === "none" && (toneName === "SIGMOID" || wlSource.origin === "header") && (
+                  <span data-testid="viewer3d-voi-tone">{" · "}{toneName}</span>
+                )}
+              </div>
             </div>
             )}
 
@@ -2248,6 +2364,15 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
             applyOnOpen: false,
             canSeries: false,
             loadContext: loadLutContext,
+            roi: createLutRoiSource3d(() => {
+              const image = viewRef.current?.getSceneParts().imageData;
+              if (!image) return null;
+              const scalars = image.getPointData?.()?.getScalars?.();
+              // 値は切り取り前の配列（換算済みなので、校正の係数は掛け直さない）。
+              const data = (volumeCutRef.current?.uncutData() ?? scalars?.getData?.()) as ArrayLike<number> | undefined;
+              const geom = geomFromImageData(image);
+              return data && geom ? { scalars: data, geom, unit: legendUnitRef.current } : null;
+            }),
             onApplyUserLut: onApplyUserLut,
             // いま効いている LUT（VR プリセットでも自作 LUT でも）から編集を続ける
             current: viewRef.current?.getUserLut() ?? null,

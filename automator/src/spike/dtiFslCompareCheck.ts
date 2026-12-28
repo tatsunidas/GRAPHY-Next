@@ -30,6 +30,9 @@ const SRC = process.env.DTI_SRC;
 const REF = process.env.DTI_REF;
 const WORK = process.env.DTI_FSL_WORK ?? path.join(os.homedir(), "dti-data", "fsl-compare");
 const PY = path.join(AUTOMATOR_ROOT, "scripts", "dti-fsl-compare.py");
+// 実症例（NIfTI・bval・bvec の配布）: 3 つ揃えると FSL 側は元の NIfTI に直接 dtifit（DICOM 化を通らない）。
+const FSL_NII = process.env.DTI_FSL_NII, FSL_BVAL = process.env.DTI_FSL_BVAL, FSL_BVEC = process.env.DTI_FSL_BVEC;
+const EXPECT_SLICES = Number(process.env.DTI_EXPECT_SLICES ?? 40);
 const P0 = Number(process.env.DTI_PORT_BASE ?? 28745);
 
 const failures: string[] = [];
@@ -108,8 +111,9 @@ async function main(): Promise<number> {
     fs.writeFileSync(path.join(OUT_DIR, "input-rows.txt"), rowTexts.join("\n"));
 
     console.log("\n[1] FSL 側（dcm2niix → bet → dtifit。OLS・WLS・負例）");
-    check(py(["fsl", "--dicom", SRC, "--work", WORK, ...(REF ? ["--ref", REF] : [])]), "🔴 FSL の実行が通り、dcm2niix の出力が公開の参照と一致する");
-    if (!REF) unreached.push("公開の参照（Ref）との一致（DTI_REF が無い）");
+    if (FSL_NII && FSL_BVAL && FSL_BVEC) check(py(["fsl-nifti", "--nii", FSL_NII, "--bval", FSL_BVAL, "--bvec", FSL_BVEC, "--work", WORK]), "🔴 FSL（元の NIfTI・bval・bvec に直接 dtifit）の実行が通る");
+    else check(py(["fsl", "--dicom", SRC, "--work", WORK, ...(REF ? ["--ref", REF] : [])]), "🔴 FSL の実行が通り、dcm2niix の出力が公開の参照と一致する");
+    if (!REF && !FSL_NII) unreached.push("公開の参照（Ref）との一致（DTI_REF が無い）");
 
     console.log("\n[2] プラグインの FA・MD を保存して取り出す");
     await t("save").scrollIntoViewIfNeeded();
@@ -128,7 +132,7 @@ async function main(): Promise<number> {
     let fresh: SeriesDto[] = [];
     for (let i = 0; i < 60; i++) {
       fresh = (await listSeries()).filter((x) => !before.has(x.seriesInstanceUid));
-      if (fresh.length >= 4 && fresh.every((x) => (x.numberOfInstances ?? 0) >= 40)) break;
+      if (fresh.length >= 4 && fresh.every((x) => (x.numberOfInstances ?? 0) >= EXPECT_SLICES)) break;
       await new Promise((r) => setTimeout(r, 1000));
     }
     const dirOf = (key: string) => path.join(OUT_DIR, "saved", key);
@@ -142,7 +146,7 @@ async function main(): Promise<number> {
         const r = await fetch(`${base}/api/studies/${studyUid}/series/${a.seriesInstanceUid}/instances/${o.sopInstanceUid}/file`);
         fs.writeFileSync(path.join(dirOf(key), `${String(i + 1).padStart(2, "0")}.dcm`), Buffer.from(await r.arrayBuffer()));
       }
-      check(sops.length === 40, `${key}: 40 枚取り出した`, sops.length);
+      check(sops.length === EXPECT_SLICES, `${key}: ${EXPECT_SLICES} 枚取り出した`, sops.length);
     }
 
     console.log("\n[3] 画素の対応づけと、主方向を読む標本の選定");
@@ -165,7 +169,15 @@ async function main(): Promise<number> {
       const lines = t("dir-lines");
       const box = (await lines.boundingBox())!;
       await lines.click({ position: { x: ((i + 0.5) / nx) * box.width, y: ((j + 0.5) / ny) * box.height } });
-      return (await t("dir-probe").textContent()) ?? "";
+      let text = (await t("dir-probe").textContent()) ?? "";
+      // 拡大率が整数でないと隣の画素に丸められる。要求した画素に当たるまで、クリックの小数位置を変えて試す（最大 8 通り）。
+      const hit = () => { const g = /^\((\d+), (\d+), (\d+)\)/.exec(text); return !!g && Number(g[1]) === i && Number(g[2]) === j; };
+      for (const [ox, oy] of [[-0.3, 0], [0.3, 0], [0, -0.3], [0, 0.3], [-0.3, -0.3], [0.3, 0.3], [-0.3, 0.3], [0.3, -0.3]]) {
+        if (hit()) break;
+        await lines.click({ position: { x: ((i + 0.5 + ox) / nx) * box.width, y: ((j + 0.5 + oy) / ny) * box.height } });
+        text = (await t("dir-probe").textContent()) ?? "";
+      }
+      return text;
     };
     await t("dir-lines").scrollIntoViewIfNeeded();
     const order = [...smp.sample].sort((a, b) => a.k - b.k);
@@ -174,9 +186,10 @@ async function main(): Promise<number> {
     for (const s of order) {
       const text = await probeAt(s.i, s.j, s.k, slice);
       slice = s.k;
-      const m = /^\((\d+), (\d+), (\d+)\)\s+FA ([\d.]+)\s+MD ([\d.]+)\s+AD [\d.]+\s+RD [\d.]+ .*主方向 LPS \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\)$/.exec(text);
-      if (!m || Number(m[1]) !== s.i || Number(m[2]) !== s.j || Number(m[3]) !== s.k + 1) { mismatch++; if (mismatch <= 3) console.log(`  読めない・位置が違う: (${s.i},${s.j},${s.k}) → ${text.slice(0, 120)}`); continue; }
-      probes.push({ ...s, fa: Number(m[4]), md: Number(m[5]) * 1e-3, e1: [Number(m[6]), Number(m[7]), Number(m[8])] });
+      const m = /^\((\d+), (\d+), (\d+)\)\s+FA ([\d.]+)\s+MD (-?[\d.]+)\s+AD -?[\d.]+\s+RD -?[\d.]+ .*主方向 LPS \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\)$/.exec(text);
+      // 画像の拡大率が整数でないと、クリック位置が隣の画素に丸められることがある。読んだ値はその位置のものなので、実際に読んだ位置を使い、ずれは行・列 1 画素までにする（層は一致が必要）。
+      if (!m || Math.abs(Number(m[1]) - s.i) > 1 || Math.abs(Number(m[2]) - s.j) > 1 || Number(m[3]) !== s.k + 1) { mismatch++; if (mismatch <= 3) console.log(`  読めない・位置が違う: (${s.i},${s.j},${s.k}) → ${text.slice(0, 120)}`); continue; }
+      probes.push({ ...s, i: Number(m[1]), j: Number(m[2]), fa: Number(m[4]), md: Number(m[5]) * 1e-3, e1: [Number(m[6]), Number(m[7]), Number(m[8])] });
     }
     check(mismatch === 0 && probes.length === smp.sample.length, `🔴 標本 ${smp.sample.length} 画素すべての主方向を、要求した位置で読めた`, { mismatch, read: probes.length });
     const probesJson = path.join(OUT_DIR, "probes.json");
@@ -192,14 +205,19 @@ async function main(): Promise<number> {
         coverage: Record<string, number>; alignment: { resid: number; unique: boolean; n: number; n_inside: number };
         volume: Record<string, Record<string, Record<string, St>>>; direction: Record<string, Record<string, Dir>>;
         verdict: Record<string, { ratio: number; within: boolean }>; self: St; probe_vs_saved: { fa_max_abs: number; md_max_abs: number; n: number };
-        anatomy: { n_fa_gt_0_7?: number; dominant_axis_fraction: Record<string, number> };
+        anatomy_cc_roi?: { n: number; dominant_axis_fraction: Record<string, number> }; anatomy: { n_fa_gt_0_7?: number; dominant_axis_fraction: Record<string, number> };
       };
       note(`範囲: FSL の脳マスク ${R.coverage.fsl_mask} 画素、プラグインが計算した画素（マスク内）${R.coverage.plugin_valid_in_mask}、マスク内でプラグインが計算していない ${R.coverage.mask_not_computed_by_plugin}、マスク外で計算 ${R.coverage.plugin_computed_outside_mask}`);
       check(R.alignment.unique && R.alignment.n_inside === R.alignment.n && R.alignment.resid < 1e-3, "画素の対応: 全画素が範囲内・重なり無し・整数からのずれ 1e-3 画素未満", R.alignment);
       check(R.self.p95 === 0 && R.self.corr === 1, "正例: 同じ出力どうしの比較は差 0・相関 1", R.self);
       check(R.probe_vs_saved.fa_max_abs < 2e-4 && R.probe_vs_saved.md_max_abs < 2e-7, "標本で読んだ FA・MD が、保存した派生シリーズの値と一致（表示の丸めと 16 bit の刻みの範囲）", R.probe_vs_saved);
       note(`脳梁（FA > 0.7）の主方向の優勢軸（x 左右・y 前後・z 上下）: ${JSON.stringify(R.anatomy.dominant_axis_fraction)}`);
-      check(R.anatomy.dominant_axis_fraction.x > 0.5, "解剖: FA の高い画素の主方向は、左右（x）が最多（脳梁）。dtifit の向きの変換が妥当");
+      if (FSL_NII) note("実症例: 全脳の FA > 0.7 の優勢軸は腫瘍・他の束が混ざり脳梁に限らないので判定に使わず、下の脳梁の領域の判定を使う");
+      else check(R.anatomy.dominant_axis_fraction.x > 0.5, "解剖: FA の高い画素の主方向は、左右（x）が最多（脳梁）。dtifit の向きの変換が妥当");
+      if (R.anatomy_cc_roi) {
+        note(`脳梁の領域（幾何で決めた箱、FA > 0.45）${R.anatomy_cc_roi.n} 画素の優勢軸: ${JSON.stringify(R.anatomy_cc_roi.dominant_axis_fraction)}`);
+        check(R.anatomy_cc_roi.dominant_axis_fraction.x > 0.5, "解剖: 脳梁の領域の主方向は、左右（x）が最多。dtifit の向きの変換が妥当");
+      }
       for (const key of ["fa", "md"]) {
         const w = R.volume[key];
         for (const st of ["all", "FA<0.2", "0.2<=FA<0.5", "FA>=0.5"]) {

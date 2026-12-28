@@ -122,6 +122,20 @@ public class RetentionProtections {
             }
         });
         studiesOf(sops, instances::studiesOfSops).forEach(s -> add(out, known, s, ProtectionReason.ROI));
+        // 3D の ROI（球・直方体や楕円体・定規）: シリーズ → 検査
+        Set<String> roiSeries = new HashSet<>();
+        rois.findAll().forEach(d -> {
+            JsonNode root = parse(d.getJson());
+            for (String arr : List.of("spheres", "solids", "measures3d")) {
+                for (JsonNode n : root.path(arr)) {
+                    String se = n.path("seriesUid").asText("");
+                    if (!se.isEmpty()) {
+                        roiSeries.add(se);
+                    }
+                }
+            }
+        });
+        studiesOf(roiSeries, instances::studiesOfSeries).forEach(s -> add(out, known, s, ProtectionReason.ROI));
 
         // 位置合わせ: シリーズ → 検査
         Set<String> series = new HashSet<>();

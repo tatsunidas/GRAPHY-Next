@@ -9,6 +9,9 @@ import {
   fetchSendKeyImages,
   fetchSeries,
   sendDicom,
+  sendDicomStow,
+  fetchStorageCommitment,
+  type StorageCommitmentView,
   type RemoteAe,
   type SendSelection,
   type SendTransferSyntax,
@@ -59,9 +62,17 @@ export function SendDialog({
   const [host, setHost] = useState("");
   const [port, setPort] = useState("104");
   const [tls, setTls] = useState(false);
+  // DICOMweb（STOW-RS）で送るとき。トークンは保存せず、この画面の状態にだけ置く（閉じれば消える）。
+  const [stow, setStow] = useState(false);
+  const [stowUrl, setStowUrl] = useState("");
+  const [stowToken, setStowToken] = useState("");
   const [transferSyntax, setTransferSyntax] = useState<SendTransferSyntax>("STORED");
   const [keyImagesOnly, setKeyImagesOnly] = useState(false);
   const [includeKeyObject, setIncludeKeyObject] = useState(true);
+  // 相手が保管したことの確認（Storage Commitment）。既定は要求しない。要求したら結果を台帳から読んで出す。
+  const [requestCommitment, setRequestCommitment] = useState(false);
+  const [commitmentTx, setCommitmentTx] = useState<string | null>(null);
+  const [commitment, setCommitment] = useState<StorageCommitmentView | null>(null);
   // スタディごとの、確定済みレポートのキー画像の数（「キー画像のみ」を選べるかの判定に使う）。
   const [keyImageCounts, setKeyImageCounts] = useState<Map<string, number>>(new Map());
   const [keyFrameCounts, setKeyFrameCounts] = useState<Map<string, number>>(new Map());
@@ -169,6 +180,29 @@ export function SendDialog({
     };
   }, [open]);
 
+  // 保管の確認の結果は、相手が後から返すことがある。確約・失敗が分かるまで（または 60 秒）台帳を読み直す。
+  useEffect(() => {
+    if (!commitmentTx) return;
+    let alive = true;
+    let tries = 0;
+    const poll = async () => {
+      try {
+        const v = await fetchStorageCommitment(commitmentTx);
+        if (!alive) return;
+        setCommitment(v);
+        if (v.status !== "REQUESTED" && v.status !== "NO_RESPONSE") return; // 結果が出た
+      } catch {
+        // 次の周期で再試行
+      }
+      if (alive && ++tries < 30) timer = window.setTimeout(poll, 2000);
+    };
+    let timer = window.setTimeout(poll, 0);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [commitmentTx]);
+
   if (!open) return null;
 
   const applyAe = (ae: RemoteAe) => {
@@ -255,7 +289,9 @@ export function SendDialog({
     return [...byStudy].map(([studyUid, seriesUids]) => ({ studyUid, seriesUids }));
   };
 
-  const destReady = host.trim() !== "" && aeTitle.trim() !== "" && /^\d+$/.test(port.trim());
+  const destReady = stow
+    ? /^https?:\/\/\S+$/i.test(stowUrl.trim())
+    : host.trim() !== "" && aeTitle.trim() !== "" && /^\d+$/.test(port.trim());
 
   const runEcho = async () => {
     if (!destReady) return;
@@ -285,7 +321,9 @@ export function SendDialog({
     setError(null);
     setInfo(null);
     try {
-      const r = await sendDicom({
+      const r = stow
+        ? await sendDicomStow({ selections, url: stowUrl.trim(), token: stowToken })
+        : await sendDicom({
         selections,
         host: host.trim(),
         port: Number(port),
@@ -294,7 +332,10 @@ export function SendDialog({
         transferSyntax,
         keyImagesOnly: keyImagesOnly && keyImagesAvailable,
         includeKeyObject,
+        requestCommitment,
       });
+      setCommitmentTx(r.commitmentTransactionUid ?? null);
+      setCommitment(null);
       if (r.failed > 0) {
         setError(t("send.result.partial", { sent: r.sent, total: r.total, failed: r.failed }));
         if (r.messages.length > 0) setInfo(r.messages.slice(0, 5).join(" / "));
@@ -320,7 +361,7 @@ export function SendDialog({
     <div style={overlay} {...backdropClose(onClose)}>
       <div data-testid="send-dialog" style={dialog} onClick={(e) => e.stopPropagation()}>
         <div style={header}>
-          <span style={{ fontWeight: 700 }}>{t("send.title")}</span>
+          <span style={{ fontWeight: 700 }}>{t(stow ? "send.title.stow" : "send.title")}</span>
           <button data-testid="dialog-close-button" style={closeBtn} onClick={onClose} aria-label={t("common.close")}>
             ✕
           </button>
@@ -388,6 +429,33 @@ export function SendDialog({
         {/* 送信先 */}
         <div style={destPane}>
           <div style={destRow}>
+            <label style={destLabel}>{t("send.proto")}</label>
+            <label style={opt}>
+              <input type="radio" name="send-proto" data-testid="send-proto-dimse" checked={!stow} onChange={() => setStow(false)} />
+              {t("send.proto.dimse")}
+            </label>
+            <label style={{ ...opt, marginLeft: 8 }}>
+              <input type="radio" name="send-proto" data-testid="send-proto-stow" checked={stow} onChange={() => setStow(true)} />
+              {t("send.proto.stow")}
+            </label>
+          </div>
+          {stow && (
+            <>
+              <div style={destRow}>
+                <label style={{ ...destLabel, flexShrink: 0, minWidth: 64 }}>{t("send.stow.url")}</label>
+                <input data-testid="send-stow-url" value={stowUrl} onChange={(e) => setStowUrl(e.target.value)} style={{ ...input, flex: 3 }}
+                  placeholder="https://pacs.example.org/dicom-web" autoComplete="off" spellCheck={false} />
+              </div>
+              <div style={destRow}>
+                <label style={{ ...destLabel, flexShrink: 0, minWidth: 64 }}>{t("send.stow.token")}</label>
+                <input data-testid="send-stow-token" type="password" value={stowToken} onChange={(e) => setStowToken(e.target.value)} style={input}
+                  autoComplete="off" placeholder={t("send.stow.tokenHint")} />
+              </div>
+              <div style={{ fontSize: 11, color: "#8a98a6" }}>{t("send.stow.note")}</div>
+            </>
+          )}
+          {!stow && (<>
+          <div style={destRow}>
             <label style={destLabel}>{t("send.dest")}</label>
             <select value={selectedAe} onChange={(e) => onSelectAe(e.target.value)} style={input}>
               {remoteAes.map((ae) => (
@@ -450,12 +518,22 @@ export function SendDialog({
               </label>
             )}
             {!keyImagesAvailable && <span style={{ fontSize: 11, color: "#8a98a6" }}>{t("send.keyOnly.unavailable")}</span>}
+            <label style={{ ...opt, marginLeft: 8 }} title={t("send.commitment.help")}>
+              <input
+                type="checkbox"
+                checked={requestCommitment}
+                onChange={(e) => setRequestCommitment(e.target.checked)}
+                data-testid="send-commitment"
+              />
+              {t("send.commitment")}
+            </label>
             {keyImagesOnly && keyImagesAvailable && keyFrameTotal > 0 && (
               <span data-testid="send-key-frame-note" style={{ fontSize: 11, color: "#8a98a6" }}>
                 {t("send.keyOnly.frameNote", { n: keyFrameTotal })}
               </span>
             )}
           </div>
+          </>)}
         </div>
 
         {/* 実行 */}
@@ -463,6 +541,12 @@ export function SendDialog({
           <div style={{ flex: 1, minWidth: 0 }}>
             {info && <div style={{ color: "#2e5d27", fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{info}</div>}
             {error && <div style={{ color: "#b00020", fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{error}</div>}
+            {commitmentTx && (
+              <div data-testid="send-commitment-status" style={{ fontSize: 12, color: commitment?.status === "COMMITTED" ? "#2e5d27" : commitment?.status === "PARTIAL_FAILURE" || commitment?.status === "REQUEST_FAILED" ? "#b00020" : "#8a5a00" }}>
+                {t(`send.commitment.status.${commitment?.status ?? "REQUESTED"}`, { failed: commitment?.failed ?? 0, total: commitment?.total ?? 0 })}
+                {commitment?.status === "REQUEST_FAILED" && commitment.detail ? `: ${commitment.detail}` : ""}
+              </div>
+            )}
           </div>
           <span style={{ fontSize: 12, color: "#556" }}>{seriesLoading ? t("common.loading") : t("export.targetCount", { studies: checkedStudies.size, count: selectedSeriesCount })}</span>
           <button onClick={onClose} style={btn}>

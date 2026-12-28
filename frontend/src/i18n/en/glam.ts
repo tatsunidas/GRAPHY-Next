@@ -1,0 +1,52 @@
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+// "glam." で始まるキー。ja と en の同じ名前のファイルをそろえる。
+const dict: Record<string, string> = {
+  // GLAM analysis (separate window #glam)
+  "glam.menu": "GLAM analysis",
+  "glam.title": "GLAM analysis (whole ROI)",
+  "glam.field.target": "Target series",
+  "glam.field.mask": "ROI mask (required)",
+  "glam.mask.none": "(please select)",
+  "glam.field.maxRadius": "Max radius (voxels)",
+  "glam.note": "Computes once over the whole ROI as a single region. Unlike the visualization map there is no kernel, so distant structure stays visible. Cost grows with the square of the ROI voxel count.",
+  "glam.run": "Analyse",
+  "glam.running": "Computing…",
+  "glam.err.needMask": "Select an ROI mask. Over the whole image the radial distribution measures the shape of the image rather than the tissue.",
+  "glam.err.noContext": "No target was handed over. Open this from Analysis ▸ GLAM analysis in the 2D viewer.",
+  "glam.summary": "ROI {{voxels}} voxels · {{bins}} bins · max radius {{radius}}",
+  "glam.warn.anisotropic": "anisotropic voxels ({{x}}, {{y}}, {{z}} mm)",
+  "glam.field.calibration": "Calibration (PET)",
+  "glam.calibration.noneWarn": "No calibration (Bq/mL): fixed bin widths and ranges refer to the activity concentration and cannot be compared with SUV. The result and the CSV record that it is uncalibrated.",
+  "glam.calibration.help": "Fixed bin widths, ranges and features use the calibrated values. A series without the body weight, dose or times in its DICOM fails with the reason (no zero or default is filled in).",
+  "glam.unit": "Value unit: {{unit}}",
+  "glam.unit.unknown": "unknown",
+  "glam.resampled": "resampled ({{from}} → {{to}} mm)",
+  "glam.chart.selfAffinity": "Self affinity g(α,α,r)",
+  "glam.chart.selfAffinity.help": "How much a gray level clusters with itself at distance r. The dashed 1.0 is the level that cannot be told from chance, and the distance where a curve returns to it is that tissue's correlation length.",
+  "glam.chart.crossAffinity": "Cross affinity g(α,β,r)",
+  "glam.chart.crossAffinity.alpha": "Reference gray level α",
+  "glam.chart.crossAffinity.bin": "Bin {{bin}} ({{voxels}} voxels)",
+  "glam.chart.crossAffinity.help": "How the chosen gray level α relates to every other gray level β at each distance. The thick line is α with itself, that is the self affinity. The off-diagonal entries of the affinity matrix are these curves reduced to a number.",
+  "glam.chart.occupancy": "Bin occupancy",
+  "glam.chart.occupancy.help": "Voxels per bin. A sparsely filled bin makes g(r) swing wildly, so read this before reading the curves.",
+  "glam.chart.matrix": "Affinity matrix",
+  "glam.chart.matrix.help": "Row α and column β are discretised gray levels. Red is positive, blue negative. Grey means the ROI has no such gray level, so the entry is undefined.",
+  "glam.chart.empty": "Nothing to plot.",
+  "glam.saved.title": "Saved analyses",
+  "glam.saved.note": "Saving is optional. The same ROI always gives the same result, so save only what you want to come back to.",
+  "glam.saved.labelPlaceholder": "Name (optional)",
+  "glam.saved.save": "Save",
+  "glam.saved.open": "Open",
+  "glam.saved.delete": "Delete",
+  "glam.saved.empty": "No saved analyses.",
+  "glam.saved.meta": "{{bins}} bins / R={{radius}}",
+  "glam.features.title": "Features (19 matrices × 8 statistics)",
+  "glam.features.help": "The plots above are the descriptors themselves; this table is what is left after a statistic reduces one of them to a single number. A blank cell is a combination that is not defined, for instance because the ROI has no such gray level (matrices defined on self pairs only have no diagonal/off-diagonal statistic).",
+  "glam.features.count": "{{defined}} / {{total}} defined",
+  "glam.features.csv": "Save as CSV",
+  "glam.features.matrix": "Matrix",
+};
+export default dict;

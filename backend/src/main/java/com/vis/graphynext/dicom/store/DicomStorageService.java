@@ -247,25 +247,57 @@ public class DicomStorageService {
      * ローカルファイルを取り込む（原本はコピーして保持。ingest は temp を消費するため一時複製を使う）。
      */
     public DicomInstance importFromFile(Path source) throws IOException {
+        return importStaged(stageForImport(source));
+    }
+
+    /**
+     * 取り込みの前半: 原本を一時ファイルへ複製して返す（索引には触れない）。ファイルの読み書きだけなので、
+     * 複数のスレッドから同時に呼べる。失敗したら一時ファイルを残さない。
+     */
+    public Path stageForImport(Path source) throws IOException {
         Path tmpDir = storageDir.resolve(".import");
         Files.createDirectories(tmpDir);
         Path tmp = Files.createTempFile(tmpDir, "imp-", ".dcm");
         try {
             Files.copy(source, tmp, StandardCopyOption.REPLACE_EXISTING);
+            return tmp;
+        } catch (IOException | RuntimeException e) {
+            deleteQuietly(tmp);
+            throw e;
+        }
+    }
+
+    /**
+     * 取り込みの後半: {@link #stageForImport} が作った一時ファイルを保管庫へ入れて索引に載せる。
+     * 同じ SOP の取り込みが重ならないよう、呼び出し側は 1 度に 1 つずつ呼ぶこと。
+     */
+    public DicomInstance importStaged(Path tmp) throws IOException {
+        try {
             return ingest(tmp); // 成功時 tmp は dest へ移動、失敗時は ingest 内で後始末
         } catch (IOException | RuntimeException e) {
-            try {
-                Files.deleteIfExists(tmp);
-            } catch (IOException ignore) {
-                // ベストエフォート
-            }
+            deleteQuietly(tmp);
             throw e;
+        }
+    }
+
+    private static void deleteQuietly(Path p) {
+        try {
+            Files.deleteIfExists(p);
+        } catch (IOException ignore) {
+            // ベストエフォート
         }
     }
 
     @Transactional(readOnly = true)
     public List<DicomInstance> findMatches(String patientId, String studyUid, String seriesUid, String sopUid) {
         return repo.findMatches(patientId, studyUid, seriesUid, sopUid);
+    }
+
+    /** SOP インスタンスの SOP クラス UID（索引に無ければ null）。 */
+    @Transactional(readOnly = true)
+    public String sopClassOf(String sopInstanceUid) {
+        List<DicomInstance> m = repo.findMatches(null, null, null, sopInstanceUid);
+        return m.isEmpty() ? null : m.get(0).getSopClassUid();
     }
 
     /** スタディ（seriesUid != null ならそのシリーズ）のローカル保存インスタンス数（QR の保存済み判定用）。 */
@@ -298,7 +330,7 @@ public class DicomStorageService {
         java.util.List<String> modParam = filterModality ? modalities : java.util.List.of("\0");
         var rows = repo.findStudySummaries(s.patientIdPattern(), s.patientNamePattern(), s.studyDateFrom(), s.studyDateTo(),
                 filterModality, modParam, s.accessionNumber(), s.onlyMissingPatientInfo(),
-                s.excludeHidden());
+                s.excludeHidden(), s.patientSex(), s.birthFrom(), s.birthTo());
         // ★ 集計の max(modality) は 1 つしか返せないので、表示用の列挙は別引きする
         //   （CT/PT/NM を持つスタディが "PT" だけに見えていた）。IN 句が空だと SQL が壊れるので守る。
         java.util.List<String> uids = rows.stream()
@@ -429,6 +461,7 @@ public class DicomStorageService {
                         s.getSeriesInstanceUid(), s.getModality(), s.getSeriesNumber(),
                         s.getSeriesDescription(), s.getSopClassUid(), s.getNumberOfInstances(),
                         totalFrames(s.getFramesSum(), s.getFramesKnown(), s.getNumberOfInstances())))
+                .sorted(com.vis.graphynext.dicom.SeriesDto.DEFAULT_ORDER)
                 .toList();
     }
 
@@ -1058,7 +1091,7 @@ public class DicomStorageService {
                 pad = ds.getInt(Tag.SmallestImagePixelValue, 0);
             } else if (ds.contains(Tag.PixelPaddingValue)) {
                 pad = ds.getInt(Tag.PixelPaddingValue, 0);
-            } else {
+            } else if (!com.vis.graphynext.dicom.ModalityLutImage.usesTable(ds)) { // 表の出力の窓は格納値へ戻せない（0 で埋める）
                 Double wc = readNumeric(ds, Tag.WindowCenter);
                 Double ww = readNumeric(ds, Tag.WindowWidth);
                 if (wc != null && ww != null) {
@@ -1067,6 +1100,8 @@ public class DicomStorageService {
                 } else {
                     pad = 0;
                 }
+            } else {
+                pad = 0;
             }
 
             int nSamples = rows * cols * samples;

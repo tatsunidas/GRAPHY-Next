@@ -119,7 +119,7 @@ const TOOLS = [
     effect: "read",
     via: "viewer",
     viewerKind: "getState",
-    description: "開いている 2D ビューアの表示状態（タイルごとのモダリティ・スライス位置と枚数・窓幅/窓位・向き・倍率）。2D ビューアが開いていなければ no-viewer。画像そのものは返さない。",
+    description: "開いている 2D ビューアの表示状態（タイルごとのモダリティ・スライス位置と枚数・窓幅/窓位とその出自 windowSource＝header（DICOM の窓）・computed（自動）・user（手動）・sync（同期）・plugin（プラグイン）・階調関数 voiFunction＝LINEAR・SIGMOID・VOI_LUT・向き・倍率）。2D ビューアが開いていなければ no-viewer。画像そのものは返さない。",
     inputSchema: obj({}),
   },
   {
@@ -162,7 +162,7 @@ const TOOLS = [
     viewerKind: "action",
     viewerAction: "setWindowLevel",
     description: `2D ビューアの窓位（center）と窓幅（width）を設定する（モダリティの単位。CT は HU）。${CONTROL_NOTE}`,
-    inputSchema: obj({ center: num("窓位", -100000, 100000), width: num("窓幅（1 以上）", 1, 200000) }, ["center", "width"]),
+    inputSchema: obj({ center: num("窓位", -100000, 100000), width: num("窓幅（0 より大きい。定量マップでは 1 未満も可）", 1e-12, 200000) }, ["center", "width"]),
   },
   { name: "reset_window", effect: "control", via: "viewer", viewerKind: "action", viewerAction: "resetWindow", description: `窓位・窓幅を DICOM の既定に戻す。${CONTROL_NOTE}`, inputSchema: obj({}) },
   {

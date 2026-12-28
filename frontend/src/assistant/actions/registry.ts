@@ -8,6 +8,7 @@
 // 🔴 ここに載せるのは**表示だけ・元に戻せるもの**に限る。データを書く操作（保存・ROI 消去・書き出し）は
 //    載せない（載せていない id は validate が必ず落とす）。変更が要る作業は `propose_steps` で手順を出すだけ。
 
+import { COLLAPSED_MIN_WIDTH } from "../../viewer/voiFunction";
 import { isSelfIntersecting } from "../../viewer/roiCreate";
 import type { NavigatorState } from "../../viewer/seriesCommands";
 
@@ -80,7 +81,7 @@ export const ACTIONS: readonly ActionDef[] = [
     description: "Set the window center and width of the selected (or all) tiles, in modality units (HU for CT).",
     params: {
       center: { type: "number", min: -100000, max: 100000, description: "Window center (level)." },
-      width: { type: "number", min: 1, max: 200000, description: "Window width, must be >= 1." },
+      width: { type: "number", min: COLLAPSED_MIN_WIDTH, max: 200000, description: "Window width, must be > 0. Values below 1 are valid for quantitative maps." },
     },
     required: ["center", "width"],
   },
@@ -440,6 +441,8 @@ export interface RawTileState {
   seriesLabel?: string;
   windowCenter?: number;
   windowWidth?: number;
+  windowSource?: string;
+  voiFunction?: string;
   unit?: string;
   colormap?: string | null;
   invert?: boolean;
@@ -459,6 +462,8 @@ export interface RawViewerState {
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const str = (v: unknown, max = 40): string | undefined => (typeof v === "string" ? v.slice(0, max) : undefined);
 const bool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
+
+const WINDOW_ORIGINS: readonly string[] = ["header", "computed", "user", "sync", "plugin"];
 
 /**
  * モデルへ渡す状態を**許可リストで**作る。患者キー・Study/Series UID・imageId・apiBase・患者名などは、
@@ -484,6 +489,8 @@ export function projectState(raw: RawViewerState, opts: { includeLabels: boolean
     set("orientationScheme", t.labelScheme === "biped" || t.labelScheme === "quadruped" ? t.labelScheme : undefined);
     set("windowCenter", num(t.windowCenter));
     set("windowWidth", num(t.windowWidth));
+    set("windowSource", typeof t.windowSource === "string" && WINDOW_ORIGINS.includes(t.windowSource) ? t.windowSource : undefined);
+    set("voiFunction", t.voiFunction === "LINEAR" || t.voiFunction === "SIGMOID" || t.voiFunction === "VOI_LUT" ? t.voiFunction : undefined);
     set("unit", str(t.unit, 16));
     set("colormap", t.colormap === null ? null : str(t.colormap));
     set("invert", bool(t.invert));

@@ -9,7 +9,8 @@
 import type { TFn } from "../i18n/i18n";
 import { DATE_FORMATS, DEFAULT_DATE_FORMAT, DEFAULT_TIME_FORMAT, TIME_FORMATS, sampleDate, sampleTime } from "../i18n/dateFormat";
 
-export type FieldType = "toggle" | "text" | "number" | "select" | "color";
+/** `lut`: 同梱・追加のカラー LUT から選ぶ（空はグレー）。 */
+export type FieldType = "toggle" | "text" | "number" | "select" | "color" | "lut";
 
 export interface FieldOption {
   value: string;
@@ -376,6 +377,13 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             helpKey: "settings.field.showOverlay.help",
           },
           {
+            key: "viewer.petDefaultLut",
+            labelKey: "settings.field.petLut",
+            type: "lut",
+            default: "",
+            helpKey: "settings.field.petLut.help",
+          },
+          {
             key: "viewer.anatomicalOrientation",
             labelKey: "settings.field.anatomicalOrientation",
             type: "select",
@@ -514,6 +522,13 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             type: "toggle",
             default: false,
             helpKey: "settings.field.roiStatsSelectedOnly.help",
+          },
+          {
+            key: "roi.excludePadding",
+            labelKey: "settings.field.roiExcludePadding",
+            type: "toggle",
+            default: false,
+            helpKey: "settings.field.roiExcludePadding.help",
           },
         ],
       },

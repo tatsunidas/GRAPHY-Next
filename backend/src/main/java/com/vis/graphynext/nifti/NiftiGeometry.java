@@ -30,6 +30,8 @@ public final class NiftiGeometry {
     public final double[] sliceStep;
     /** 画素を上下反転する必要があるか（左手系の矯正）。 */
     public final boolean flipRows;
+    /** 画素を左右反転する必要があるか（面内の向きを標準へそろえる）。 */
+    public final boolean flipCols;
     /** 患者座標が無く、幾何を合成したか。 */
     public final boolean synthesized;
     /** 幾何の出所（"sform" / "qform" / "pixdim"）。 */
@@ -45,12 +47,13 @@ public final class NiftiGeometry {
     /** 食い違いの内容（警告文用。無ければ null）。 */
     public final String spacingNote;
 
-    private NiftiGeometry(double[] iop, double[] origin, double[] sliceStep, boolean flipRows,
+    private NiftiGeometry(double[] iop, double[] origin, double[] sliceStep, boolean flipRows, boolean flipCols,
             boolean synthesized, String source, boolean spacingFromPixdim, String spacingNote) {
         this.iop = iop;
         this.origin = origin;
         this.sliceStep = sliceStep;
         this.flipRows = flipRows;
+        this.flipCols = flipCols;
         this.synthesized = synthesized;
         this.source = source;
         this.spacingFromPixdim = spacingFromPixdim;
@@ -129,12 +132,42 @@ public final class NiftiGeometry {
         double m22 = m[2][2] * scale;
         double m23 = m[2][3] * scale;
 
+        // 面内の向きを標準（行は患者の左へ・列は後ろへ進む）へそろえる。NIfTI は i が右・j が前へ進む
+        // 並びが多く、そのまま書くと行 0 が後ろ側になり、IOP を見ない描画で 180° 回って見える。
+        // 補間せず、画素の並びを反転するだけで行う（軸が斜めのときは最も寄っている成分で決める）。
+        boolean flipCols = dominant(m00, m10, m20) < 0;
+        if (flipCols) {
+            double o00 = m00;
+            double o10 = m10;
+            double o20 = m20;
+            m00 = -o00;
+            m10 = -o10;
+            m20 = -o20;
+            m03 = m03 + o00 * (h.nx() - 1);
+            m13 = m13 + o10 * (h.nx() - 1);
+            m23 = m23 + o20 * (h.nx() - 1);
+        }
+        boolean flipRows = false;
+        if (dominant(m01, m11, m21) < 0) {
+            flipRows = true;
+            int rows = h.ny();
+            double o01 = m01;
+            double o11 = m11;
+            double o21 = m21;
+            m01 = -o01;
+            m11 = -o11;
+            m21 = -o21;
+            m03 = m03 + o01 * (rows - 1);
+            m13 = m13 + o11 * (rows - 1);
+            m23 = m23 + o21 * (rows - 1);
+        }
+
         // 左手系なら列方向を反転して右手系へ（Swing 版と同じ矯正）
         double det = m00 * (m11 * m22 - m12 * m21)
                 - m01 * (m10 * m22 - m12 * m20)
                 + m02 * (m10 * m21 - m11 * m20);
-        boolean flip = det < 0;
-        if (flip) {
+        if (det < 0) {
+            flipRows = !flipRows;
             int rows = h.ny();
             double o01 = m01;
             double o11 = m11;
@@ -158,7 +191,19 @@ public final class NiftiGeometry {
         return new NiftiGeometry(zeroNormalize(iop),
                 zeroNormalize(new double[] { m03, m13, m23 }),
                 zeroNormalize(new double[] { m02, m12, m22 }),
-                flip, synthesized, source, spacingFromPixdim, spacingNote);
+                flipRows, flipCols, synthesized, source, spacingFromPixdim, spacingNote);
+    }
+
+    /** 絶対値が最大の成分の符号付きの値（向きの主な軸）。 */
+    private static double dominant(double a, double b, double c) {
+        double m = a;
+        if (Math.abs(b) > Math.abs(m)) {
+            m = b;
+        }
+        if (Math.abs(c) > Math.abs(m)) {
+            m = c;
+        }
+        return m;
     }
 
     /**

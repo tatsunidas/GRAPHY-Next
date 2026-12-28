@@ -15,7 +15,7 @@ import java.util.Set;
  *
  * <pre>
  * java -cp target/test-classes:target/classes:&lt;依存&gt; com.vis.graphynext.dicom.qr.FakeQrScpMain \
- *      &lt;port&gt; &lt;AE&gt; &lt;NORMAL|NO_QR|ERROR_STATUS|DROP_ON_KEYS&gt; [errorStatusHex|dropKeywords,カンマ区切り] [retrieve:true|false] [moveDest,…]
+ *      &lt;port&gt; &lt;AE&gt; &lt;NORMAL|NO_QR|ERROR_STATUS|DROP_ON_KEYS&gt; [errorStatusHex|dropKeywords,カンマ区切り] [retrieve:true|false] [moveDest,…] [移動の台本 status,成功,失敗,警告,UID;UID]
  * 例（中継サーバーの再現）: 4000 RELAY1 DROP_ON_KEYS NumberOfStudyRelatedSeries,NumberOfStudyRelatedInstances false
  * </pre>
  */
@@ -40,6 +40,13 @@ public final class FakeQrScpMain {
         boolean retrieve = a.length > 4 && Boolean.parseBoolean(a[4]);
         Set<String> dests = a.length > 5 ? new HashSet<>(Arrays.asList(a[5].split(","))) : null;
         FakeQrScp s = FakeQrScp.start(a[1], b, false, true, err, drop, retrieve, dests, port);
+        if (a.length > 6) {
+            // 例: b000,3,1,2,1.2.3;1.2.4 （最終応答の status・成功・失敗・警告の件数・失敗した UID）
+            String[] m = a[6].split(",");
+            s.moveScript = new FakeQrScp.MoveScript(Integer.parseInt(m[0], 16), Integer.parseInt(m[1]),
+                    Integer.parseInt(m[2]), Integer.parseInt(m[3]),
+                    m.length > 4 && !m[4].isBlank() ? Arrays.asList(m[4].split(";")) : java.util.List.of());
+        }
         System.out.println("fake Q/R SCP: " + a[1] + " :" + s.port + " " + b + " (Ctrl-C で終了)");
         Thread.currentThread().join();
     }

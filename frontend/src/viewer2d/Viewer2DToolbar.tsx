@@ -6,13 +6,15 @@ import { cloneElement } from "react";
 import { useI18n } from "../i18n/i18n";
 import { ToolbarCustomizeDialog } from "../toolbar/ToolbarCustomizeDialog";
 import { useToolbarPrefs, visibleEntries } from "../toolbar/toolbarConfig";
-import { presetLabel } from "./wlPresets";
+import { wlChoices, type WlContext } from "./wlChoices";
+import type { WlPreset } from "./wlPresets";
 import { useWlPresets } from "./wlPresetStore";
 import { TOOL_IDS } from "../viewer/toolIds";
 import { type SortMode } from "../viewer/seriesSort";
 import type { SlabProjection } from "../viewer/slabPresets";
 import { type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelDataOptions, type ViewerPdfDocumentRequest, type ViewerSrRequest, type ViewerSrResult, type ViewerTarget, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerTilePixelData, type ViewerTileSpatialCalibration, type ViewerTileXaState, type ViewerTileXaCine, type ViewerTileXaGeometry, type ViewerTileRoi, type ViewerTileSegment, type ViewerTileViewState, ViewerLabelVolume, ViewerLabelVolumeResult } from "../viewer/viewerCommands";
 import type { PluginSegmentMask } from "../viewer/segmentMask";
+import type { PluginRoi3d } from "../viewer/roiRead3d";
 import type { PluginAnalysisInput } from "../report/analysisResults";
 import type {
   PluginRegistrationRequest,
@@ -94,6 +96,8 @@ export interface ViewerActions {
   listSegments(tileId?: string): ViewerTileSegment[];
   /** 1 セグメントのマスク（H81）。見つからなければ null。 */
   loadSegmentMask(tileId: string | undefined, segmentationId: string, segmentIndex: number): Promise<PluginSegmentMask | null>;
+  getRois3d(): PluginRoi3d[];
+  subscribeRois3d(listener: () => void): () => void;
   /**
    * **シリーズ 1 本をボリュームとして読む**（H10）。校正済み値＋患者 LPS の幾何。
    * 開いていないシリーズも読める（`studyUid` 省略時は開いているタイルから解決）。
@@ -220,6 +224,10 @@ export interface ViewerActions {
   ): Promise<PluginRtDoseResult>;
   /** W/L プリセット編集ダイアログを開く。 */
   editPresets(): void;
+  /** プリセットを当てる（値が未設定なら知らせる）。 */
+  applyWlPreset(preset: WlPreset): void;
+  /** 対象タイルの表示中の画像の DICOM の窓（0 始まり）を当てる。 */
+  applyDicomWindow(index: number): void;
   /** Z 並べ替え（InstanceNumber / IPP, 昇順・降順）。対象タイルのシリーズに適用。 */
   sort(mode: SortMode): void;
   /** Slab 投影（ThickSlab の MIP/MinIP/AvgIP）。null で OFF。対象タイルのシリーズに適用。 */
@@ -328,6 +336,7 @@ export interface ViewerActions {
   saveScreenCapture(): void;
   /** 対象タイルの表示中の画像を PNG・JPEG・TIFF で書き出す窓を開く。 */
   exportImage(): void;
+  exportMovie(): void;
   /** 画面の割り付けを紙の大きさに組んで印刷する（PDF に保存する）窓を開く。 */
   print(): void;
   /** 対象タイルのシリーズ内で次（1）・前（-1）のキー画像へ移す。 */
@@ -347,6 +356,7 @@ export function Viewer2DToolbar({
   targetLabel,
   customizeOpen,
   onCustomizeOpenChange,
+  wl = { modality: undefined, windows: null },
 }: {
   actions: ViewerActions;
   layoutCols: number;
@@ -358,9 +368,12 @@ export function Viewer2DToolbar({
   targetLabel?: string;
   customizeOpen: boolean;
   onCustomizeOpenChange: (open: boolean) => void;
+  /** W/L の一覧に使う、操作の対象のタイルの情報。 */
+  wl?: WlContext;
 }) {
   const { t } = useI18n();
   const presets = useWlPresets();
+  const choices = wlChoices(presets, wl, actions, t);
   const prefs = useToolbarPrefs("viewer2d");
   const toggled = (active: boolean): React.CSSProperties => ({ ...btn, ...(active ? on : null) });
   const toolButton = (id: string, testId: string, title: string) => (
@@ -418,10 +431,7 @@ export function Viewer2DToolbar({
           const v = e.target.value;
           if (v === "__default__") actions.resetWindow();
           else if (v === "__edit__") actions.editPresets();
-          else {
-            const p = presets.find((x) => x.key === v);
-            if (p) actions.setWindowLevel(p.center, p.width);
-          }
+          else choices.find((c) => c.id === v)?.run();
           e.target.value = "";
         }}
         style={select}
@@ -429,8 +439,8 @@ export function Viewer2DToolbar({
       >
         <option value="">{t("viewer2d.wl.preset")}</option>
         <option value="__default__">{t("viewer2d.wl.default")}</option>
-        {presets.map((p) => (
-          <option key={p.key} value={p.key}>{presetLabel(p, t)}</option>
+        {choices.map((c) => (
+          <option key={c.id} value={c.id}>{c.label}</option>
         ))}
         <option value="__edit__">{t("viewer2d.wl.edit")}</option>
       </select>

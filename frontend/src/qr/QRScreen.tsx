@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   echoDicom,
   fetchRemoteAes,
-  qrFindStudies,
+  qrFindStudiesDetailed,
   type AppStatus,
   type QrSeriesRow,
   type QrStudyRow,
@@ -21,11 +21,11 @@ import { desktop } from "../desktopBridge";
 import { useI18n } from "../i18n/i18n";
 import { QrSearchBar } from "./QrSearchBar";
 import { QrTable } from "./QrTable";
-import { filtersToMatchKeys } from "./qrUtil";
+import { qrFindStudiesMerged } from "./qrUtil";
 import { qrErrorMsg } from "../settings/probeView";
 import { HttpError } from "../http";
 
-type DestResult = { studies: QrStudyRow[] | null; loading: boolean; error: string | null };
+type DestResult = { studies: QrStudyRow[] | null; loading: boolean; error: string | null; warnings?: string[] };
 
 function todayStr(): string {
   const d = new Date();
@@ -75,16 +75,21 @@ export function QRScreen({ status }: { status: AppStatus | null }) {
   const queryDest = useCallback(async (ae: RemoteAe) => {
     setResults((m) => new Map(m).set(ae.aeTitle, { studies: null, loading: true, error: null }));
     try {
-      const rows = await qrFindStudies(
-        { host: ae.host, port: ae.port, calledAet: ae.aeTitle, tls: ae.tls },
-        filtersToMatchKeys(filtersRef.current, ae.find?.wildcard),
-      );
-      setResults((m) => new Map(m).set(ae.aeTitle, { studies: rows, loading: false, error: null }));
+      const dest = { host: ae.host, port: ae.port, calledAet: ae.aeTitle, tls: ae.tls };
+      const warnings = new Set<string>();
+      const rows = await qrFindStudiesMerged(filtersRef.current, ae.find?.wildcard, async (keys) => {
+        const r = await qrFindStudiesDetailed(dest, keys, filtersRef.current?.fuzzyName === true && !!filtersRef.current?.patientName);
+        r.warnings.forEach((w) => warnings.add(w));
+        return r.studies;
+      });
+      setResults((m) => new Map(m).set(ae.aeTitle, { studies: rows, loading: false, error: null, warnings: [...warnings] }));
     } catch (e) {
       // 相手の返事（検索の拒否・エラー status・応答なしの切断）は、分類に応じた文言と次の行動で出す。
+      const limit = e instanceof Error ? /^modality-limit:(\d+):(\d+)$/.exec(e.message) : null;
       const friendly = e instanceof HttpError ? qrErrorMsg(e.detail) : null;
       setResults((m) => new Map(m).set(ae.aeTitle, {
-        studies: null, loading: false, error: friendly ? t(friendly.key, friendly.vars) : String(e),
+        studies: null, loading: false, error: limit ? t("qr.modalityLimit", { n: limit[1], max: limit[2] })
+          : friendly ? t(friendly.key, friendly.vars) : String(e),
       }));
     }
   }, [t]);
@@ -242,6 +247,11 @@ export function QRScreen({ status }: { status: AppStatus | null }) {
       </div>
 
       <div style={tableArea}>
+        {active && activeResult?.warnings?.includes("fuzzy-refused") && (
+          <div data-testid="qr-warning" role="status" style={{ padding: "6px 12px", fontSize: 12, color: "#8a5a00", background: "#fff8e6" }}>
+            {t("qr.fuzzyRefused")}
+          </div>
+        )}
         {active && (
           <QrTable
             key={active}

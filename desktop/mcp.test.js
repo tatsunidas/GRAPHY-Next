@@ -301,14 +301,16 @@ test("tools: 操作の固定リストは registry.ts と一致する（表示 = 
 
 test("tools: 表示操作の引数の範囲・ツール名は registry.ts（2D 窓の validateAction）と同じ", () => {
   assert.match(REGISTRY, /center: \{ type: "number", min: -100000, max: 100000/);
-  assert.match(REGISTRY, /width: \{ type: "number", min: 1, max: 200000/);
+  assert.match(REGISTRY, /width: \{ type: "number", min: COLLAPSED_MIN_WIDTH, max: 200000/);
+  const voi = require("node:fs").readFileSync(path.join(__dirname, "..", "frontend", "src", "viewer", "voiFunction.ts"), "utf8");
+  assert.match(voi, /COLLAPSED_MIN_WIDTH = 1e-12;/);
   assert.match(REGISTRY, /times: \{ type: "integer", min: 1, max: 3/);
   assert.match(REGISTRY, /index: \{ type: "integer", min: 0, max: 1_000_000/);
   assert.match(REGISTRY, /cols: \{ type: "integer", min: 0, max: 8/); // 0 = 自動（undo が使う）。MCP のツールには出さない（AI には明示の列数を使わせる）
   assert.match(REGISTRY, /name: \{ type: "string", maxLength: 60/);
   const tool = (n) => T.TOOLS.find((t) => t.name === n).inputSchema.properties;
   assert.deepEqual([tool("set_window_level").center.minimum, tool("set_window_level").center.maximum], [-100000, 100000]);
-  assert.deepEqual([tool("set_window_level").width.minimum, tool("set_window_level").width.maximum], [1, 200000]);
+  assert.deepEqual([tool("set_window_level").width.minimum, tool("set_window_level").width.maximum], [1e-12, 200000]);
   assert.deepEqual([tool("rotate_view").times.minimum, tool("rotate_view").times.maximum], [1, 3]);
   assert.deepEqual([tool("go_to_slice").index.minimum, tool("go_to_slice").index.maximum], [0, 1_000_000]);
   assert.deepEqual([tool("set_layout").cols.minimum, tool("set_layout").cols.maximum], [1, 8]); // registry の範囲（0〜8）に含まれる
@@ -428,7 +430,7 @@ test("tools: ROI の作成の範囲・形は registry.ts（2D 窓の validateAct
 
 test("tools: projectResult — 患者情報オフで、全ツールの出力に患者の値が 0 件（オンでは出る）", () => {
   const SERIES = { seriesInstanceUid: "1.2.840.113619.2.55.3.1.7", modality: "CT", seriesNumber: 2, seriesDescription: "YAMADA head", numberOfInstances: 120, sopClassUid: "1.2.840.10008.5.1.4.1.1.2" };
-  const STATE = { tiles: [{ tile: "tile1", modality: "CT", sliceIndex: 3, sliceCount: 120, windowCenter: 40, windowWidth: 400, seriesLabel: "YAMADA head 1.2.840.113619.2.55.3.1.7" }], activeTool: "WindowLevel", layoutCols: 1 };
+  const STATE = { tiles: [{ tile: "tile1", modality: "CT", sliceIndex: 3, sliceCount: 120, windowCenter: 40, windowWidth: 400, windowSource: "user", seriesLabel: "YAMADA head 1.2.840.113619.2.55.3.1.7" }], activeTool: "WindowLevel", layoutCols: 1 };
   const ROIS = { rois: [{ roi: "roi1", tile: "tile1", tool: "Length", sliceIndex: 3, lengthMm: 12.5, label: "YAMADA 腫瘤" }], truncated: false };
   const data = { get_viewer_state: STATE, get_measurements: ROIS, search_studies: [STUDY], list_series: [SERIES], list_albums: [{ id: 3, name: "YAMADA 経過", createdAt: "2026-01-01", count: 4 }], list_instances: [{ sopInstanceUid: "1.2.840.113619.2.55.3.1.7.1", instanceNumber: 1 }] };
   const off = createProjector({ includePhi: false });
@@ -438,7 +440,7 @@ test("tools: projectResult — 患者情報オフで、全ツールの出力に�
   assert.ok(JSON.stringify(T.projectResult("get_viewer_state", STATE, on)).includes("seriesLabel") && JSON.stringify(T.projectResult("get_measurements", ROIS, on)).includes("腫瘤")); // ビューア系も、オンでは残る
   // 伏せる側では、レンダラが落とし損ねた（想定外の）ラベルも main の射影が落とす。数値は残る
   const offState = JSON.stringify(T.projectResult("get_viewer_state", STATE, off));
-  assert.ok(offState.includes('"sliceCount":120') && offState.includes('"windowWidth":400'));
+  assert.ok(offState.includes('"sliceCount":120') && offState.includes('"windowWidth":400') && offState.includes('"windowSource":"user"'));
   assert.ok(JSON.stringify(T.projectResult("get_measurements", ROIS, off)).includes('"lengthMm":12.5'));
   for (const [n, d] of Object.entries(data)) {
     const s = JSON.stringify(T.projectResult(n, d, off));

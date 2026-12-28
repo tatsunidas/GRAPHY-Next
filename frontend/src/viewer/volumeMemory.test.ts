@@ -153,6 +153,13 @@ describe("isCacheSizeExceeded", () => {
 });
 
 describe("volumeBytesPerVoxel", () => {
+  it("8 bit の入力でも、表の出力が 9 bit 以上なら 2 バイト", () => {
+    const base = { bitsAllocated: 8, pixelRepresentation: 0, samplesPerPixel: 1, rescaleSlope: 1, rescaleIntercept: 0 };
+    expect(volumeBytesPerVoxel({ ...base, modalityLutBits: 16 })).toBe(2);
+    expect(volumeBytesPerVoxel({ ...base, modalityLutBits: 8 })).toBe(1);
+    expect(volumeBytesPerVoxel({ ...base, modalityLutBits: 0 })).toBe(1);
+  });
+
   const pf = (o: Partial<PixelFormatLike>): PixelFormatLike => ({
     bitsAllocated: 16,
     pixelRepresentation: 0,
@@ -164,6 +171,20 @@ describe("volumeBytesPerVoxel", () => {
 
   it("8bit は 1 バイト", () => {
     expect(volumeBytesPerVoxel(pf({ bitsAllocated: 8 }))).toBe(1);
+  });
+
+  it("8bit で整数の係数は、スケール後の値域が収まる型のバイト数", () => {
+    expect(volumeBytesPerVoxel(pf({ bitsAllocated: 8, rescaleIntercept: -10 }))).toBe(2); // -10..245
+    expect(volumeBytesPerVoxel(pf({ bitsAllocated: 8, rescaleIntercept: -128 }))).toBe(1); // -128..127
+    expect(volumeBytesPerVoxel(pf({ bitsAllocated: 8, rescaleSlope: -1 }))).toBe(2); // -255..0
+    expect(volumeBytesPerVoxel(pf({ bitsAllocated: 8, rescaleSlope: 2 }))).toBe(2); // 0..510
+    expect(volumeBytesPerVoxel(pf({ bitsAllocated: 8, pixelRepresentation: 1 }))).toBe(1); // -128..127
+    expect(volumeBytesPerVoxel(pf({ bitsAllocated: 8, rescaleSlope: 1000 }))).toBe(4);
+  });
+
+  it("8bit でも非整数の slope・intercept は Float32Array で 4 バイト", () => {
+    expect(volumeBytesPerVoxel(pf({ bitsAllocated: 8, rescaleSlope: 0.5 }))).toBe(4);
+    expect(volumeBytesPerVoxel(pf({ bitsAllocated: 8, rescaleIntercept: -0.5 }))).toBe(4);
   });
 
   it("CT（signed / intercept -1024）は Int16Array で 2 バイト", () => {

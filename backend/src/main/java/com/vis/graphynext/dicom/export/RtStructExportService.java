@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.export;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.store.DicomStorageService;
 import com.vis.graphynext.dicom.web.WebDicomDataService;
 import org.dcm4che3.data.Attributes;
@@ -87,6 +88,7 @@ public class RtStructExportService {
         a.setString(Tag.SOPClassUID, VR.UI, UID.RTStructureSetStorage);
         a.setString(Tag.SOPInstanceUID, VR.UI, newSopUid);
         a.setString(Tag.Modality, VR.CS, "RTSTRUCT");
+        EquipmentIdentity.apply(a);
         a.setString(Tag.SeriesInstanceUID, VR.UI, newSeriesUid);
         a.setInt(Tag.SeriesNumber, VR.IS, tmpl.getInt(Tag.SeriesNumber, 0) + 5100);
         a.setInt(Tag.InstanceNumber, VR.IS, 1);

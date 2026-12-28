@@ -1,0 +1,45 @@
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+// "openConcat." で始まるキー。ja と en の同じ名前のファイルをそろえる。
+const dict: Record<string, string> = {
+  "openConcat.title": "シリーズを連結して開く",
+  "openConcat.menu": "連結して開く… ({{count}} 本)",
+  "openConcat.clear": "選択を解除",
+  "openConcat.pick": "連結して開くシリーズに選ぶ",
+  "openConcat.needTwo": "2 本以上のシリーズを選んでください",
+  "openConcat.open": "連結して開く",
+  "openConcat.ok": "連結できます（{{count}} 枚）。元の画像のまま、位置の順に 1 本で表示します。",
+  "openConcat.joint": "継ぎ目: {{before}} → {{after}}",
+  "openConcat.fail.layoutFailed": "レイアウトを取得できませんでした",
+  "openConcat.missing.iop": "画像の向き（IOP）が無いため連結できません",
+  "openConcat.missing.pixelSpacing": "画素間隔（PixelSpacing）が無いため連結できません",
+  "openConcat.missing.size": "画像の大きさ（Rows/Columns）が分からないため連結できません",
+  "openConcat.fail.tooFew": "2 本以上のシリーズを選んでください",
+  "openConcat.fail.patient": "患者 ID（PatientID）が違います",
+  "openConcat.fail.frameOfReference": "FrameOfReferenceUID が違う（または無い）ため、位置を比べられません",
+  "openConcat.fail.orientation": "画像の向き（IOP）が許容角を超えて違います",
+  "openConcat.fail.modality": "モダリティが違います",
+  "openConcat.fail.petReference": "PET/NM の減衰補正の基準を確認できないため連結しません（この版では PET/NM の連結は未対応）",
+  "openConcat.fail.multiCT": "複数の時相・チャンネルを持つシリーズ（C/T が 2 以上）は連結できません",
+  "openConcat.fail.noIpp": "撮影位置（IPP）が無いシリーズは連結できません",
+  "openConcat.fail.nested": "別のシリーズの範囲に完全に含まれるシリーズがあり、連結できません",
+  "openConcat.axis.label": "つなぐ方向",
+  "openConcat.axis.z": "空間（位置の順に 1 本に並べる）",
+  "openConcat.axis.t": "時間（同じ場所の複数の時刻を T 軸に並べる）",
+  "openConcat.order.acquisition": "並び順: 取得日時（AcquisitionDate/Time）の順。↑↓で入れ替えられます",
+  "openConcat.order.series": "並び順: シリーズの日時（SeriesDate/Time）の順。↑↓で入れ替えられます",
+  "openConcat.order.seriesNumber": "並び順: シリーズ番号の順（取得日時が全シリーズで取れないため）。↑↓で入れ替えられます",
+  "openConcat.order.picked": "並び順: 選んだ順（日時もシリーズ番号も使えないため）。↑↓で入れ替えられます",
+  "openConcat.order.manual": "並び順: 手で入れ替えた順",
+  "openConcat.okTime": "時間方向に連結できます（{{phases}} 時相 × {{count}} 枚）。元の画像のまま、T 軸に並べて表示します。",
+  "openConcat.fail.gridMismatch": "画像の大きさ・画素間隔が、シリーズ間で違います",
+  "openConcat.fail.zMismatch": "スライスの枚数または位置が、シリーズ間で違います（時間方向には、同じ位置を撮ったものだけ連結できます）",
+  "openConcat.fail.multiTime": "時相が複数のシリーズは、時間方向に連結できません（各シリーズが 1 時相のものだけ）",
+  "openConcat.fail.cCount": "チャンネル（C: エコー・b 値など）の数が、シリーズ間で違います",
+  "openConcat.fail.cKind": "チャンネル（C）の種類が、シリーズ間で違います",
+  "openConcat.fail.cValue": "チャンネル（C）の値（エコー番号・エコー時間・b 値）が、シリーズ間で違います",
+  "openConcat.fail.cUnknown": "チャンネル（C）の値を確認できないため連結しません（取得できない値がある、またはエコー・b 値以外のチャンネルです）",
+};
+export default dict;

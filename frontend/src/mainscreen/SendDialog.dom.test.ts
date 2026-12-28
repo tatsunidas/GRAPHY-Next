@@ -23,8 +23,11 @@ const STUDY_B = { ...STUDY, studyInstanceUid: "1.2.4", patientId: "P2", patientN
 
 let host: HTMLElement;
 let root: Root;
-let posted: { selections: { studyUid: string; seriesUids: string[] }[]; keyImagesOnly?: boolean } | null = null;
+let posted: { selections: { studyUid: string; seriesUids: string[] }[]; keyImagesOnly?: boolean; requestCommitment?: boolean } | null = null;
+let commitmentStatus = "COMMITTED";
 let frameRefs = 0;
+let stowPosted: { selections: unknown[]; url: string; token: string } | null = null;
+let stowReply: unknown = { total: 2, sent: 1, failed: 1, messages: ["9.9.1: 理由 a900"] };
 
 const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code, headers: { "content-type": "application/json" } });
 function fakeHost(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -37,10 +40,16 @@ function fakeHost(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     ]));
   if (url.pathname === "/api/dicom/remote-aes") return Promise.resolve(json([{ aeTitle: "DEST", host: "127.0.0.1", port: 11112, tls: false }]));
   if (url.pathname === "/api/dicom/send/key-images") return Promise.resolve(json(frameRefs > 0 ? { keyImages: 2, keyObjects: 0, frameRefs } : { keyImages: 0, keyObjects: 0, frameRefs: 0 }));
+  if (url.pathname === "/api/dicom/send/stow" && init?.method === "POST") {
+    stowPosted = JSON.parse(String(init.body));
+    return Promise.resolve(json(stowReply));
+  }
   if (url.pathname === "/api/dicom/send" && init?.method === "POST") {
     posted = JSON.parse(String(init.body));
-    return Promise.resolve(json({ total: 1, sent: 1, failed: 0, messages: [] }));
+    return Promise.resolve(json({ total: 1, sent: 1, failed: 0, messages: [], commitmentTransactionUid: posted?.requestCommitment ? "9.9.1" : null }));
   }
+  if (url.pathname === "/api/dicom/storage-commitments/9.9.1")
+    return Promise.resolve(json({ transactionUid: "9.9.1", status: commitmentStatus, total: 1, failed: commitmentStatus === "PARTIAL_FAILURE" ? 1 : 0, failedSops: [], detail: null }));
   return Promise.resolve(json({ message: "unexpected " + url.pathname }, 404));
 }
 
@@ -56,7 +65,9 @@ const run = async () => {
 
 beforeEach(() => {
   posted = null;
+  stowPosted = null;
   frameRefs = 0;
+  commitmentStatus = "COMMITTED";
   vi.stubGlobal("fetch", fakeHost);
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -123,5 +134,74 @@ describe("SendDialog の対象", () => {
     await render([STUDY]);
     await flush();
     expect(host.querySelector('[data-testid="send-key-ko"]')).toBeNull();
+  });
+
+  it("保管の確認: 既定は要求せず、状態も出さない。チェックすると要求し、相手が保管した結果を出す", async () => {
+    await render([STUDY]);
+    await flush();
+    await run();
+    expect(posted?.requestCommitment).toBe(false);
+    expect(host.querySelector('[data-testid="send-commitment-status"]')).toBeNull();
+
+    await act(async () => { host.querySelector<HTMLInputElement>('[data-testid="send-commitment"]')!.click(); });
+    await run();
+    await flush();
+    expect(posted?.requestCommitment).toBe(true);
+    expect(host.querySelector('[data-testid="send-commitment-status"]')?.textContent).toContain("stored all 1");
+  });
+
+  it("保管の確認: 一部失敗は件数つきで出る", async () => {
+    commitmentStatus = "PARTIAL_FAILURE";
+    await render([STUDY]);
+    await flush();
+    await act(async () => { host.querySelector<HTMLInputElement>('[data-testid="send-commitment"]')!.click(); });
+    await run();
+    await flush();
+    expect(host.querySelector('[data-testid="send-commitment-status"]')?.textContent).toContain("could not store 1 of 1");
+  });
+
+  it("DICOMweb（STOW-RS）: 既定は従来の送り方。切り替えるとトークン欄は伏せ字で、失敗の SOP が出る", async () => {
+    await render([STUDY]);
+    await flush();
+    // 既定は C-STORE（STOW の欄は出ない）。そのまま通すと従来の経路で送られる。
+    expect(host.querySelector('[data-testid="send-stow-url"]')).toBeNull();
+    await run();
+    expect(posted).not.toBeNull();
+    expect(stowPosted).toBeNull();
+    posted = null;
+
+    await act(async () => { host.querySelector<HTMLInputElement>('[data-testid="send-proto-stow"]')!.click(); });
+    const url = host.querySelector<HTMLInputElement>('[data-testid="send-stow-url"]')!;
+    const token = host.querySelector<HTMLInputElement>('[data-testid="send-stow-token"]')!;
+    expect(token.type).toBe("password");
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="send-run"]')!.disabled).toBe(true); // URL が無いと送れない
+    const set = (el: HTMLInputElement, v: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, v);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await set(url, "ftp://x/y");
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="send-run"]')!.disabled).toBe(true); // http(s) 以外は不可
+    await set(url, "https://pacs.example.org/dicom-web");
+    await set(token, "TOK");
+    await run();
+    expect(posted).toBeNull(); // C-STORE の経路は使わない
+    expect(stowPosted?.url).toBe("https://pacs.example.org/dicom-web");
+    expect(stowPosted?.token).toBe("TOK");
+    expect(host.textContent).toContain("9.9.1: 理由 a900"); // 失敗の SOP を出す
+    expect(JSON.stringify(Object.entries(localStorage))).not.toContain("TOK"); // トークンを保存しない
+  });
+
+  it("閉じた状態から開いても落ちない（フックの数が変わらない）", async () => {
+    const mount = (open: boolean) =>
+      act(async () => {
+        root.render(createElement(I18nProvider, null, createElement(SendDialog, { open, onClose: () => {}, studies: [STUDY] })));
+      });
+    await mount(false);
+    expect(host.querySelector('[data-testid="send-dialog"]')).toBeNull();
+    await mount(true);
+    await flush();
+    expect(host.querySelector('[data-testid="send-dialog"]')).not.toBeNull();
+    await mount(false);
+    expect(host.querySelector('[data-testid="send-dialog"]')).toBeNull();
   });
 });

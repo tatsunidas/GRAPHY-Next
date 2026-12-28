@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.export;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.Utf8Output;
 import com.vis.graphynext.dicom.store.DicomStorageService;
 import com.vis.graphynext.dicom.web.WebDicomDataService;
@@ -134,7 +135,7 @@ public class RtDoseExportService {
                 req.seriesNumber() != null ? req.seriesNumber() : tmpl.getInt(Tag.SeriesNumber, 0) + 6000);
         a.setInt(Tag.InstanceNumber, VR.IS, 1);
         a.setString(Tag.SeriesDescription, VR.LO, seriesDescription(req));
-        a.setString(Tag.Manufacturer, VR.LO, "GRAPHY-Next");
+        EquipmentIdentity.apply(a);
         copyTag(tmpl, a, Tag.ContentDate);
         copyTag(tmpl, a, Tag.ContentTime);
 

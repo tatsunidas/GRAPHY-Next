@@ -15,6 +15,7 @@ on:
       - 'scripts/check-docs-labels.py'
       # アプリの画面の文言を変えたら、マニュアルの文言との照合を走らせる
       - 'frontend/src/i18n/ja.ts'
+      - 'frontend/src/i18n/ja/**'
       - '.github/workflows/docs.yml'
   pull_request:
     paths:
@@ -24,6 +25,7 @@ on:
       - 'scripts/check-docs-labels.py'
       # アプリの画面の文言を変えたら、マニュアルの文言との照合を走らせる
       - 'frontend/src/i18n/ja.ts'
+      - 'frontend/src/i18n/ja/**'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 

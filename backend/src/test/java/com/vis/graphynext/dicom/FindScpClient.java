@@ -88,4 +88,46 @@ final class FindScpClient {
             sch.shutdown();
         }
     }
+
+    /**
+     * C-FIND の拡張ネゴシエーションで「あいまい一致（Fuzzy Semantic Matching）」を要求し、SCP が受け入れたかを返す。
+     * 応答（A-ASSOCIATE-AC）に同じ SOP クラスの拡張ネゴシエーションが無い、または FUZZY が立っていなければ受け入れられていない。
+     */
+    static boolean fuzzyAccepted(int port, String cuid, String callingAet) throws Exception {
+        Device device = new Device("test-find-scu-fuzzy");
+        Connection local = new Connection();
+        ApplicationEntity ae = new ApplicationEntity(callingAet);
+        device.addConnection(local);
+        device.addApplicationEntity(ae);
+        ae.addConnection(local);
+        ExecutorService ex = Executors.newSingleThreadExecutor();
+        ScheduledExecutorService sch = Executors.newSingleThreadScheduledExecutor();
+        device.setExecutor(ex);
+        device.setScheduledExecutor(sch);
+        Connection remote = new Connection();
+        remote.setHostname("127.0.0.1");
+        remote.setPort(port);
+        AAssociateRQ rq = new AAssociateRQ();
+        rq.setCalledAET("GRAPHYNEXT");
+        rq.addPresentationContext(new PresentationContext(1, cuid, UID.ImplicitVRLittleEndian));
+        rq.addExtendedNegotiation(new org.dcm4che3.net.pdu.ExtendedNegotiation(cuid,
+                org.dcm4che3.net.QueryOption.toExtendedNegotiationInformation(
+                        java.util.EnumSet.of(org.dcm4che3.net.QueryOption.FUZZY))));
+        Association as = null;
+        try {
+            as = ae.connect(local, remote, rq);
+            org.dcm4che3.net.pdu.ExtendedNegotiation en = as.getAAssociateAC().getExtNegotiationFor(cuid);
+            return en != null && org.dcm4che3.net.QueryOption.toOptions(en).contains(org.dcm4che3.net.QueryOption.FUZZY);
+        } finally {
+            if (as != null) {
+                try {
+                    as.release();
+                } catch (Exception ignore) {
+                    // ベストエフォート
+                }
+            }
+            ex.shutdown();
+            sch.shutdown();
+        }
+    }
 }

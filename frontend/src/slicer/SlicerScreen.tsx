@@ -16,7 +16,7 @@
  * 起動: `localStorage("graphy-slicer-ctx")` 経由。幾何/描画は `viewer/orthoMpr.ts`・`viewer/slicer.ts`、確定リスライスは `viewer/reslice.ts`。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { RenderingEngine } from "@cornerstonejs/core";
+import { Enums, RenderingEngine } from "@cornerstonejs/core";
 import { fetchSeries, fetchInstances, fetchSeriesLayout, prefetchSeries, type AppStatus, type Study, type Series, type SeriesLayoutDto } from "../api";
 import { ensureCornerstoneInitialized } from "../viewer/cornerstoneSetup";
 import { imageIdForInstance, imageIdForCell } from "../viewer/imageId";
@@ -64,6 +64,9 @@ import { fetchSettings } from "../settings/settingsApi";
 import { httpSend } from "../http";
 import { emitDbChanged } from "../dbEvents";
 import { useI18n } from "../i18n/i18n";
+import { panelToneOf, toneAfterWindowChange, type PanelTone, type SeriesTone } from "../viewer/seriesTone";
+import { volumeToneOf } from "../viewer/volumeTone";
+import { ToneBadge } from "../viewer/ToneBadge";
 
 const ENGINE_ID = "graphy-slicer-engine";
 const TOOL_GROUP_ID = "graphy-slicer-tg";
@@ -230,6 +233,11 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
   const [slab, setSlab] = useState<SlabParams>(DEFAULT_SLAB);
   const [geom, setGeom] = useState<SlicerGeometry | null>(null);
   const [wl, setWl] = useState<Wl>({ center: 40, width: 400 });
+  // 3 面の階調（窓を変えると VOI LUT は線形）と、シリーズの指定（結果表示に使う）。
+  const [tone, setTone] = useState<SeriesTone | null>(null);
+  const toneRef = useRef<SeriesTone | null>(null);
+  const seriesToneRef = useRef<PanelTone | null>(null);
+  const [reconTone, setReconTone] = useState<"sigmoid" | "voilut" | null>(null);
   const [layouts, setLayouts] = useState<Record<OrthoAxis, PanelLayout> | null>(null);
   const [bands, setBands] = useState<Record<OrthoAxis, PanelPolygon[]>>({ axial: [], coronal: [], sagittal: [] });
   const [handles, setHandles] = useState<Record<OrthoAxis, SlabHandlesPanel | null>>({ axial: null, coronal: null, sagittal: null });
@@ -244,6 +252,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
   slabRef.current = slab;
   geomRef.current = geom;
   wlRef.current = wl;
+  toneRef.current = tone;
 
   const mode = status?.mode === "standalone" ? "standalone" : "web";
 
@@ -263,7 +272,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       }
       const ctx = canvas.getContext("2d");
       if (!ctx) continue;
-      const rgba = renderPanelSlice(vol, layout, g.center, wlRef.current, "linear");
+      const rgba = renderPanelSlice(vol, layout, g.center, wlRef.current, "linear", toneRef.current);
       const img = ctx.createImageData(layout.widthPx, layout.heightPx);
       img.data.set(rgba);
       ctx.putImageData(img, 0, 0);
@@ -455,7 +464,11 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       baseRef.current = base;
       const g0: SlicerGeometry = { ...base };
       setGeom(g0);
-      const voi = volumeDefaultVoi(volumeId) ?? dataRangeVoi(vol);
+      const panelTone = await panelToneOf(imageIds);
+      seriesToneRef.current = panelTone;
+      toneRef.current = panelTone?.tone ?? null;
+      setTone(toneRef.current);
+      const voi = panelTone?.window ?? volumeDefaultVoi(volumeId) ?? dataRangeVoi(vol);
       wlRef.current = voi;
       setWl(voi);
 
@@ -502,10 +515,22 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
     if (phase === "ready") recompute(geom);
   }, [phase, geom, slab, recompute]);
 
-  // wl 変更でパネル再描画（オーバーレイは不変）。
+  // wl・階調の変更でパネル再描画（オーバーレイは不変）。
   useEffect(() => {
     if (phase === "ready") requestPanelRender();
-  }, [phase, wl, requestPanelRender]);
+  }, [phase, wl, tone, requestPanelRender]);
+
+  // 結果表示の階調の札。窓を変えると VOI LUT は線形になる。
+  useEffect(() => {
+    const el = reconRef.current;
+    if (phase !== "ready" || !el) return;
+    const read = () => {
+      const vp = engineRef.current?.getViewport(RECON_VP);
+      setReconTone(vp ? volumeToneOf(vp) : null);
+    };
+    el.addEventListener(Enums.Events.VOI_MODIFIED, read);
+    return () => el.removeEventListener(Enums.Events.VOI_MODIFIED, read);
+  }, [phase]);
 
   // セルサイズ変更（ウィンドウリサイズ等）でパネル再描画（object-fit で自動フィットするが再描画で高精細維持）。
   useEffect(() => {
@@ -622,6 +647,10 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
         const k = Math.max(1, wlRef.current.width / 256);
         const nw: Wl = { width: Math.max(1, wlRef.current.width + dx * k), center: wlRef.current.center + dy * k };
         d.lastClient = [e.clientX, e.clientY];
+        if (dx || dy) {
+          toneRef.current = toneAfterWindowChange(toneRef.current);
+          setTone(toneRef.current);
+        }
         setWl(nw);
         return;
       }
@@ -709,7 +738,8 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
           rowSpacing: r.pixelSpacing[0],
           spacingBetweenSlices: r.spacingBetweenSlices,
           modality,
-        });
+        }, seriesToneRef.current);
+        setReconTone(volumeToneOf(engine.getViewport(RECON_VP)));
       } catch {
         /* ignore */
       }
@@ -815,6 +845,13 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
         };
         layoutsRef.current = ls;
         setLayouts(ls);
+        // 階調は切り替え先の指定にする。窓を変えて VOI LUT を外していたら、外したまま。
+        const next = await panelToneOf(ids);
+        const leftLut = seriesToneRef.current?.tone.kind === "voilut" && !toneRef.current;
+        seriesToneRef.current = next;
+        toneRef.current = leftLut ? toneAfterWindowChange(next?.tone ?? null) : (next?.tone ?? null);
+        setTone(toneRef.current);
+        if (toneRef.current?.kind === "voilut" && next?.window) setWl(next.window);
         // 同一空間・同一 IPP のため geom は保持。recon 結果はクリア（内容が変わるため）。
         genResultRef.current = null;
         setHasResult(false);
@@ -904,6 +941,13 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
               <span style={ctrlSep} />
             </>
           )}
+          {tone && (
+            <>
+              <span style={fieldLabel} data-testid="slicer-wl">{`W ${Math.round(wl.width)} / L ${Math.round(wl.center)}`}</span>
+              <ToneBadge kind={tone.kind} testId="slicer-voi-tone" />
+              <span style={ctrlSep} />
+            </>
+          )}
           <span style={ctrlGroupLabel}>{t("slicer.rotation")}</span>
           <Field label="X" value={angles[0]} min={-360} step={1} onCommit={onAngleCommit(0)} unit="°" />
           <Field label="Y" value={angles[1]} min={-360} step={1} onCommit={onAngleCommit(1)} unit="°" />
@@ -949,6 +993,11 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
             onKeyDown={onReconKey}
           />
           <span style={{ ...cellLabel, color: "#ff9a5a" }}>{t("slicer.recon")}</span>
+          {reconTone && (
+            <span style={{ position: "absolute", top: 6, right: 8, pointerEvents: "none" }}>
+              <ToneBadge kind={reconTone} testId="slicer-recon-voi-tone" />
+            </span>
+          )}
         </div>
         {phase !== "ready" && (
           <div style={overlay}>

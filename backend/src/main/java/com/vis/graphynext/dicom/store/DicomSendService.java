@@ -42,6 +42,20 @@ public class DicomSendService {
         this.reports = reports;
     }
 
+    private com.vis.graphynext.dicom.commitment.StorageCommitmentService commitment;
+    private com.vis.graphynext.dicom.DicomRemoteAeService remoteAes;
+
+    /** 送信先ごとの通信パラメータを引くため（無ければ既定の通信条件）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setRemoteAes(com.vis.graphynext.dicom.DicomRemoteAeService remoteAes) {
+        this.remoteAes = remoteAes;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setCommitment(com.vis.graphynext.dicom.commitment.StorageCommitmentService commitment) {
+        this.commitment = commitment;
+    }
+
     /**
      * 送信の付加指定。
      *
@@ -49,9 +63,16 @@ public class DicomSendService {
      * @param keyImagesOnly    true なら、選択スタディのレポートのキー画像だけを送る（シリーズの選択は問わない）
      * @param includeKeyObject keyImagesOnly のとき、確定時に作られた KO も送るか
      * @param includeDraftKeyImages keyImagesOnly のとき、下書きのキー画像も送るか（確定前の登録も送れる）
+     * @param requestCommitment 送った画像を相手が保管したことの確認（Storage Commitment）も要求するか
      */
     public record Options(DicomStoreScu.TsPolicy tsPolicy, boolean keyImagesOnly, boolean includeKeyObject,
-                          boolean includeDraftKeyImages) {
+                          boolean includeDraftKeyImages, boolean requestCommitment) {
+        /** 保管の確認は要求しない（既定）。 */
+        public Options(DicomStoreScu.TsPolicy tsPolicy, boolean keyImagesOnly, boolean includeKeyObject,
+                       boolean includeDraftKeyImages) {
+            this(tsPolicy, keyImagesOnly, includeKeyObject, includeDraftKeyImages, false);
+        }
+
         /** 下書きのキー画像も含める（既定）。 */
         public Options(DicomStoreScu.TsPolicy tsPolicy, boolean keyImagesOnly, boolean includeKeyObject) {
             this(tsPolicy, keyImagesOnly, includeKeyObject, true);
@@ -73,8 +94,12 @@ public class DicomSendService {
      * @param sent     送信成功数
      * @param failed   失敗数
      * @param messages 失敗/警告メッセージ（先頭から最大数件）
+     * @param commitmentTransactionUid 保管の確認を要求したときの Transaction UID（要求していない・できなかったときは null）
      */
-    public record SendSummary(int total, int sent, int failed, List<String> messages) {
+    public record SendSummary(int total, int sent, int failed, List<String> messages, String commitmentTransactionUid) {
+        public SendSummary(int total, int sent, int failed, List<String> messages) {
+            this(total, sent, failed, messages, null);
+        }
     }
 
     /** 保存どおりの転送構文で送る。 */
@@ -138,10 +163,75 @@ public class DicomSendService {
                     public boolean cancelled() {
                         return listener.cancelled();
                     }
-                });
+                }, remoteAes == null ? null : remoteAes.netFor(host, port, calledAet));
         List<String> msgs = new ArrayList<>(notes);
         msgs.addAll(r.messages());
-        return new SendSummary(r.total() + unresolved, r.sent(), r.failed() + unresolved, msgs);
+        String commitmentTx = null;
+        if (options.requestCommitment() && !r.sentSops().isEmpty()) {
+            if (commitment == null) {
+                msgs.add("保管の確認を要求できませんでした（この構成では使えません）");
+            } else {
+                commitmentTx = requestCommitment(host, port, calledAet, callingAet, tlsCfg, r.sentSops(), msgs);
+            }
+        }
+        return new SendSummary(r.total() + unresolved, r.sent(), r.failed() + unresolved, msgs, commitmentTx);
+    }
+
+    /**
+     * 選択を DICOMweb の宛先（STOW-RS）へ送る。既定の C-STORE の送信は変えない（宛先に URL を選んだときだけ使う）。
+     * URL とトークンは保存せず、ログにも出さない。失敗は SOP の UID と理由コードで messages に入れる。
+     */
+    public SendSummary sendStow(List<Selection> selections, String url, String token) {
+        List<Path> files = new ArrayList<>();
+        for (Selection sel : selections) {
+            if (sel != null && sel.studyUid() != null && !sel.studyUid().isBlank()) {
+                files.addAll(storage.resolveFiles(sel.studyUid(), sel.seriesUids()));
+            }
+        }
+        if (files.isEmpty()) {
+            return new SendSummary(0, 0, 0, List.of("送信対象が見つかりませんでした"));
+        }
+        StowRsSender.Result r = new StowRsSender().send(files, url, token);
+        List<String> msgs = new ArrayList<>(r.messages());
+        msgs.addAll(r.failures().stream().limit(50).toList());
+        if (r.failures().size() > 50) {
+            msgs.add("ほか " + (r.failures().size() - 50) + " 件の失敗は省略");
+        }
+        if (r.warnings() > 0) {
+            msgs.add("警告つきで保存された画像: " + r.warnings() + " 件");
+        }
+        return new SendSummary(r.total(), r.stored(), r.failed(), msgs);
+    }
+
+    /**
+     * 送れた SOP について、相手へ保管の確認を要求する。要求の失敗は送信の成否を変えない（メッセージに足すだけ）。
+     * 送ったインスタンスのクラス UID は索引から引く（引けないものは確認の対象にできないので数を伝える）。
+     */
+    private String requestCommitment(String host, int port, String calledAet, String callingAet,
+                                     DicomProperties.Tls tlsCfg, List<String> sentSops, List<String> msgs) {
+        List<com.vis.graphynext.dicom.commitment.StorageCommitmentService.SopRef> refs = new ArrayList<>();
+        int unknown = 0;
+        for (String sop : sentSops) {
+            String cls = storage.sopClassOf(sop);
+            if (cls == null) {
+                unknown++;
+            } else {
+                refs.add(new com.vis.graphynext.dicom.commitment.StorageCommitmentService.SopRef(cls, sop));
+            }
+        }
+        if (unknown > 0) {
+            msgs.add("保管の確認の対象にできない画像が " + unknown + " 件あります（SOP クラスが分かりません）");
+        }
+        if (refs.isEmpty()) {
+            return null;
+        }
+        try {
+            return commitment.request(host, port, calledAet, callingAet, tlsCfg, refs);
+        } catch (RuntimeException e) {
+            log.warn("Storage Commitment の要求に失敗", e);
+            msgs.add("保管の確認を要求できませんでした: " + e.getMessage());
+            return null;
+        }
     }
 
     /** 「キー画像のみ」で送れるキー画像と KO（確定済みレポートが参照するもの。下書きは {@code includeDraft} で足す）。 */

@@ -16,16 +16,53 @@ package com.vis.graphynext.dicom;
  * @param patientIdMatch 患者 ID の一致の方式（{@code contains} / {@code prefix} / {@code exact}。null は contains）。
  *                      どれも大文字・小文字を区別しない
  * @param patientNameMatch 患者氏名の一致の方式（同上）
+ * @param patientSex    患者の性別（M・F・O。null は絞らない）
+ * @param patientBirthDate 患者の生年月日（YYYYMMDD の 1 日、または {@code from-to}・{@code from-}・{@code -to} の範囲。null は絞らない）
  */
 public record StudySearch(String patientId, String patientName, String studyDateFrom, String studyDateTo,
                           String modality, String accessionNumber, boolean onlyMissingPatientInfo,
-                          boolean excludeHidden, String patientIdMatch, String patientNameMatch) {
+                          boolean excludeHidden, String patientIdMatch, String patientNameMatch,
+                          String patientSex, String patientBirthDate) {
 
     private static final java.util.List<String> MATCHES = java.util.List.of("contains", "prefix", "exact");
 
     public StudySearch {
         requireMatch(patientIdMatch);
         requireMatch(patientNameMatch);
+        if (patientSex != null && !patientSex.isBlank() && !java.util.List.of("M", "F", "O").contains(patientSex)) {
+            throw new IllegalArgumentException("性別は M・F・O のどれかです: " + patientSex);
+        }
+        if (patientBirthDate != null && !patientBirthDate.isBlank()
+                && !patientBirthDate.matches("\\d{8}|\\d{8}-\\d{8}|\\d{8}-|-\\d{8}")) {
+            throw new IllegalArgumentException("生年月日は YYYYMMDD か、from-to・from-・-to の範囲で指定してください: " + patientBirthDate);
+        }
+    }
+
+    public StudySearch(String patientId, String patientName, String studyDateFrom, String studyDateTo,
+                       String modality, String accessionNumber, boolean onlyMissingPatientInfo,
+                       boolean excludeHidden, String patientIdMatch, String patientNameMatch) {
+        this(patientId, patientName, studyDateFrom, studyDateTo, modality, accessionNumber, onlyMissingPatientInfo,
+                excludeHidden, patientIdMatch, patientNameMatch, null, null);
+    }
+
+    /** 生年月日の条件の開始（含む）。無ければ null。 */
+    public String birthFrom() {
+        if (patientBirthDate == null) {
+            return null;
+        }
+        int i = patientBirthDate.indexOf('-');
+        String v = i < 0 ? patientBirthDate : patientBirthDate.substring(0, i);
+        return v.isEmpty() ? null : v;
+    }
+
+    /** 生年月日の条件の終了（含む）。無ければ null。 */
+    public String birthTo() {
+        if (patientBirthDate == null) {
+            return null;
+        }
+        int i = patientBirthDate.indexOf('-');
+        String v = i < 0 ? patientBirthDate : patientBirthDate.substring(i + 1);
+        return v.isEmpty() ? null : v;
     }
 
     private static void requireMatch(String match) {
@@ -80,7 +117,8 @@ public record StudySearch(String patientId, String patientName, String studyDate
     public StudySearch normalized() {
         return new StudySearch(blankToNull(patientId), blankToNull(patientName), blankToNull(studyDateFrom),
                 blankToNull(studyDateTo), blankToNull(modality), blankToNull(accessionNumber), onlyMissingPatientInfo,
-                excludeHidden, blankToNull(patientIdMatch), blankToNull(patientNameMatch));
+                excludeHidden, blankToNull(patientIdMatch), blankToNull(patientNameMatch),
+                blankToNull(patientSex), blankToNull(patientBirthDate));
     }
 
     private static String blankToNull(String s) {

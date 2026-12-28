@@ -89,6 +89,12 @@ export interface StudyFilters {
   patientNameMatch?: "contains" | "prefix" | "exact";
   /** 利用者が非表示にしたスタディを外す（standalone のみ）。UID の直接指定では効かない。 */
   excludeHidden?: boolean;
+  /** 患者の性別（M・F・O）。 */
+  patientSex?: "M" | "F" | "O";
+  /** 患者の生年月日（YYYYMMDD の 1 日、または from-to・from-・-to の範囲）。 */
+  patientBirthDate?: string;
+  /** 患者名をあいまい一致で探す（Web モードで相手が対応していれば。人名の条件だけに効く。既定はオフ）。 */
+  fuzzyName?: boolean;
 }
 
 export const fetchStatus = () => httpGet<AppStatus>("/api/status");
@@ -241,6 +247,8 @@ export interface SeriesPixelFormat {
   samplesPerPixel: number;
   rescaleSlope: number;
   rescaleIntercept: number;
+  /** Modality LUT の表を当てる画像の、表の出力のビット数。当てなければ 0。 */
+  modalityLutBits?: number;
 }
 
 /** シリーズの 5D(ZCT) レイアウト（backend がヘッダから導出）。 */
@@ -432,7 +440,16 @@ export interface XaPresentationState {
   description: string;
   creator: string;
   referencedImages: { seriesInstanceUid: string; sopInstanceUid: string; frameNumbers: number[] }[];
-  voi: { windowCenter: number; windowWidth: number } | null;
+  /**
+   * 窓と VOI LUT の表の片方か両方。窓が無ければ windowCenter・windowWidth は null。
+   * `lut.data` は LUT Data（little endian）の base64。`lut.signed` は implicit VR では null。
+   */
+  voi: {
+    windowCenter: number | null;
+    windowWidth: number | null;
+    function: string | null;
+    lut: { descriptor: number[]; signed: boolean | null; data: string } | null;
+  } | null;
   invert: boolean;
   rotation: number;
   flipHorizontal: boolean;
@@ -1111,6 +1128,8 @@ export interface SegExportSegment {
   color: [number, number, number] | null;
   description?: string | null;
   frames: SegExportFrame[];
+  /** 病変の追跡 ID（計測 SR の `trackingId` と同じ値）。省略可能。追跡 UID は本体が採番する。 */
+  trackingId?: string | null;
 }
 export interface SegExportRequest {
   studyInstanceUid: string;
@@ -1134,7 +1153,7 @@ export interface SegExportRequest {
    */
   labelPlanes?: {
     bytesPerVoxel: 1 | 2;
-    labels: { value: number; label: string; color?: [number, number, number] | null; description?: string | null }[];
+    labels: { value: number; label: string; color?: [number, number, number] | null; description?: string | null; trackingId?: string | null }[];
     planes: { sopInstanceUid: string; imagePositionPatient: [number, number, number]; data: string }[];
   } | null;
 }
@@ -1926,6 +1945,51 @@ export interface RemoteAe {
   tls: boolean;
   /** この通信先への検索（C-FIND）の方式。未指定なら標準（Study Root・標準の返却項目）。 */
   find?: FindProfile | null;
+  /** この通信先との通信条件（タイムアウト・再試行・PDU 長）。未指定の項目は既定のまま。 */
+  net?: NetProfile | null;
+}
+
+/** 通信先ごとの通信条件（backend の DicomNetProfile と同じ形）。 */
+export interface NetProfile {
+  connectTimeoutMs?: number;
+  responseTimeoutMs?: number;
+  maxPduLength?: number;
+  retries?: number;
+}
+
+export interface RemoteAeImportProblem {
+  index: number;
+  field: string;
+  reason: string;
+}
+
+/** 通信先の一覧の取り込みで、検査に通らなかった（何も反映されていない）。 */
+export class RemoteAeImportInvalid extends Error {
+  constructor(readonly problems: RemoteAeImportProblem[]) {
+    super("invalid-nodes");
+    this.name = "RemoteAeImportInvalid";
+  }
+}
+
+/** 通信先の一覧を、ファイルに保存できる形で取得する。 */
+export const exportRemoteAes = () =>
+  httpGet<{ format: string; version: number; nodes: RemoteAe[] }>("/api/dicom/remote-aes/export");
+
+/** 通信先の一覧を取り込む。1 件でも不正なら RemoteAeImportInvalid（何も反映されない）。 */
+export async function importRemoteAes(nodes: RemoteAe[]): Promise<{ added: number; updated: number }> {
+  const res = await fetch(`${apiBase()}/api/dicom/remote-aes/import`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ nodes }),
+  });
+  if (res.status === 400) {
+    const body = await res.clone().json().catch(() => null);
+    if (body && body.error === "invalid-nodes" && Array.isArray(body.problems)) {
+      throw new RemoteAeImportInvalid(body.problems as RemoteAeImportProblem[]);
+    }
+  }
+  if (!res.ok) throw new HttpError(await extractErrorMessage(res), res.status);
+  return (await res.json()) as { added: number; updated: number };
 }
 
 /**
@@ -2080,6 +2144,8 @@ export interface SendRequest {
   keyImagesOnly?: boolean;
   /** keyImagesOnly のとき、確定時に作られたキーオブジェクト（KO）も送るか。省略は送る。 */
   includeKeyObject?: boolean;
+  /** 送った画像を相手が保管したことの確認（Storage Commitment）も要求する。既定は要求しない。 */
+  requestCommitment?: boolean;
 }
 
 export type SendTransferSyntax = "STORED" | "EXPLICIT_LE" | "IMPLICIT_LE";
@@ -2090,7 +2156,29 @@ export interface SendResult {
   sent: number;
   failed: number;
   messages: string[];
+  /** 保管の確認を要求したときの Transaction UID（要求していない・できなかったときは null）。 */
+  commitmentTransactionUid?: string | null;
 }
+
+/** 保管の確認の台帳 1 件。status は COMMITTED・PARTIAL_FAILURE・REQUEST_FAILED・REQUESTED・NO_RESPONSE。 */
+export interface StorageCommitmentView {
+  transactionUid: string;
+  status: "COMMITTED" | "PARTIAL_FAILURE" | "REQUEST_FAILED" | "REQUESTED" | "NO_RESPONSE";
+  total: number;
+  failed: number;
+  failedSops: string[];
+  detail: string | null;
+}
+
+export const fetchStorageCommitment = (transactionUid: string) =>
+  httpGet<StorageCommitmentView>(`/api/dicom/storage-commitments/${encodeURIComponent(transactionUid)}`);
+
+/**
+ * 選択スタディ/シリーズを DICOMweb の宛先（STOW-RS）へ送る。トークンは保存せず、呼ぶたびに渡す
+ * （サーバーも保存・ログ出力しない）。結果の messages に、失敗した SOP の UID と理由コードが入る。
+ */
+export const sendDicomStow = (req: { selections: SendSelection[]; url: string; token: string }) =>
+  httpSend<SendResult>("/api/dicom/send/stow", "POST", req);
 
 /** 選択スタディ/シリーズをリモート AE へ C-STORE で送信する（standalone のローカル索引が前提）。 */
 export const sendDicom = (req: SendRequest) =>
@@ -2104,6 +2192,7 @@ export const sendDicom = (req: SendRequest) =>
     transferSyntax: req.transferSyntax ?? "STORED",
     keyImagesOnly: req.keyImagesOnly ?? false,
     includeKeyObject: req.includeKeyObject ?? true,
+    requestCommitment: req.requestCommitment ?? false,
   });
 
 /** 「キー画像のみ」で送れるキー画像・KO の数（確定済み＋下書き）と、フレーム指定のキー画像の数。 */
@@ -2146,6 +2235,16 @@ export interface QrRetrieveJob {
   success: boolean;
   phase: string;
   message: string;
+  /** 相手が最終の応答で返した件数と失敗 UID。件数を返さない相手・未完了のときは null（0 件とは読まない）。 */
+  subOperations?: QrSubOperations | null;
+}
+
+export interface QrSubOperations {
+  remaining: number | null;
+  completed: number | null;
+  failed: number | null;
+  warning: number | null;
+  failedSopUids: string[];
 }
 
 export interface QrDest {
@@ -2159,6 +2258,13 @@ export interface QrDest {
 /** QR: STUDY レベル C-FIND。matchKeys は C-FIND の検索キー（PatientID 等）。 */
 export const qrFindStudies = (dest: QrDest, matchKeys: Record<string, string>) =>
   httpSend<QrStudyRow[]>("/api/dicom/qr/find-studies", "POST", { ...dest, matchKeys });
+
+/**
+ * あいまい一致を要求できる版。相手が受け入れなかったときは warnings に "fuzzy-refused" が入る
+ * （問い合わせ自体は通常の照合で成功している）。
+ */
+export const qrFindStudiesDetailed = (dest: QrDest, matchKeys: Record<string, string>, fuzzyName: boolean) =>
+  httpSend<{ studies: QrStudyRow[]; warnings: string[] }>("/api/dicom/qr/find-studies-detailed", "POST", { ...dest, matchKeys, fuzzyName });
 
 /** QR: SERIES レベル C-FIND（指定スタディ内のシリーズ）。 */
 export const qrFindSeries = (dest: QrDest, studyUid: string, matchKeys: Record<string, string> = {}) =>

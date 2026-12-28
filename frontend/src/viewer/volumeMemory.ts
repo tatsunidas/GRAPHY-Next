@@ -133,6 +133,20 @@ export interface PixelFormatLike {
   samplesPerPixel: number;
   rescaleSlope: number;
   rescaleIntercept: number;
+  /** Modality LUT の表を当てる画像の、表の出力のビット数。当てなければ 0・無し。 */
+  modalityLutBits?: number;
+}
+
+/** 8bit の格納値の全域を整数の係数で変換した値が、何バイトの型に収まるか（dicom-image-loader の型の選び方）。 */
+function eightBitBytes(pf: PixelFormatLike): number {
+  const [from, to] = pf.pixelRepresentation === 1 ? [-128, 127] : [0, 255];
+  const a = pf.rescaleSlope * from + pf.rescaleIntercept;
+  const b = pf.rescaleSlope * to + pf.rescaleIntercept;
+  const lo = Math.min(a, b);
+  const hi = Math.max(a, b);
+  if ((lo >= 0 && hi <= 255) || (lo >= -128 && hi <= 127)) return 1;
+  if ((lo >= 0 && hi <= 65535) || (lo >= -32768 && hi <= 32767)) return 2;
+  return 4;
 }
 
 /**
@@ -156,7 +170,11 @@ export function volumeBytesPerVoxel(pf: PixelFormatLike | null | undefined): num
     !Number.isInteger(pf.rescaleSlope) || !Number.isInteger(pf.rescaleIntercept);
   switch (pf.bitsAllocated) {
     case 8:
-      return 1;
+      // 画像の型はスケール後の値域で決まり、読み込み済みの画像がそろって Int16・Uint16・Float32 なら、
+      // ボリュームもその型になる（それ以外は Uint8Array）。
+      // 表を当てる画像の型は表の出力で決まる（9 bit 以上の表なら 16 bit になり得る）。
+      if ((pf.modalityLutBits ?? 0) > 8) return 2;
+      return floatAfterScale ? 4 : eightBitBytes(pf);
     case 16:
       if (floatAfterScale) return 4; // Float32Array（PET の非整数 slope など）
       if (signed || hasNegativeRescale) return 2; // Int16Array（CT）

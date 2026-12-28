@@ -22,6 +22,7 @@ import { roiStatsCsvBlobText, roiStatsToCsv, type RoiStatsCsvRow } from "../view
 import {
   formatArea,
   formatLength,
+  formatPadding,
   formatPixelCoord,
   formatNumber,
   formatValue,
@@ -360,6 +361,7 @@ function Detail({ stats }: { stats: RoiStatsResult }) {
     <>
       <div style={detailLine}>{geomParts.join(" / ")}</div>
       <ValueLine v={v} />
+      <PaddingLine count={stats.padding?.count} excluded={stats.padding?.excluded} />
 
       {stats.profile ? (
         <LineChart
@@ -404,6 +406,13 @@ function ValueLine({ v }: { v: RoiValueStats | undefined }) {
   );
 }
 
+/** ROI の中の余白の画素の数（値に含むか、除いたか）。 */
+function PaddingLine({ count, excluded }: { count: number | undefined; excluded: boolean | undefined }) {
+  const { t } = useI18n();
+  const text = formatPadding(count, excluded, t);
+  return text ? <div style={{ ...detailLine, color: "#b26a00" }} data-testid="roi-stats-padding">{text}</div> : null;
+}
+
 /** マスク（3D ROI）の詳細。体積は Σ³ と同じ求め方、値の要約は 2D と同じ関数。 */
 function MaskDetail({ stats }: { stats: MaskStatsResult }) {
   const fusionInfo = useFusionOf(stats.imageId);
@@ -421,6 +430,7 @@ function MaskDetail({ stats }: { stats: MaskStatsResult }) {
     <>
       <div style={detailLine}>{parts.join(" / ")}</div>
       <ValueLine v={v} />
+      <PaddingLine count={stats.paddingVoxels} excluded={stats.paddingExcluded} />
       {tlgKey && stats.meanTimesVolumeMl !== undefined && (
         <div style={detailLine}>{`${t(tlgKey)}: ${formatNumber(stats.meanTimesVolumeMl)} ${meanTimesVolumeUnit(stats.unit)}`}</div>
       )}

@@ -52,6 +52,9 @@ export function cell(v: string | number | undefined | null): string {
   return `"${s.replace(/"/g, '""')}"`;
 }
 
+/** 余白の画素の列（画素数と、値の統計から除いたか）。 */
+export const PADDING_CSV_HEADER = ["paddingPixels", "paddingExcluded"] as const;
+
 /** 点の位置の列（患者座標 LPS と、画像の左上隅を原点にした面内の位置。互いに別物）。 */
 export const POINT_POSITION_CSV_HEADER = ["lpsX[mm]", "lpsY[mm]", "lpsZ[mm]", "planeX[mm]", "planeY[mm]", "planeCalibration"] as const;
 
@@ -109,8 +112,18 @@ export function roiStatsToCsv(rows: ReadonlyArray<RoiStatsCsvRow>): string {
   if (withFusion) header.push(...FUSION_CSV_HEADER);
   // 点の位置。既存の列（Fusion の列を含む）の位置を変えないよう、いつも最後に足す。点以外・出せない値は空セル。
   header.push(...POINT_POSITION_CSV_HEADER);
+  // 余白の画素がある書き出しにだけ、末尾に足す（無ければ列は今までと同じ）。
+  const paddingOf = (r: RoiStatsCsvRow) =>
+    r.mask ? { count: r.mask.paddingVoxels, excluded: r.mask.paddingExcluded } : { count: r.stats?.padding?.count, excluded: r.stats?.padding?.excluded };
+  const withPadding = rows.some((r) => paddingOf(r).count);
+  if (withPadding) header.push(...PADDING_CSV_HEADER);
+  const paddingCells = (r: RoiStatsCsvRow): string => {
+    if (!withPadding) return "";
+    const p = paddingOf(r);
+    return "," + [p.count ?? "", p.count ? String(!!p.excluded) : ""].map(cell).join(",");
+  };
   const tail = (r: RoiStatsCsvRow): string =>
-    (withFusion ? "," + fusionCsvCells(r.fusion).map(cell).join(",") : "") + "," + pointPositionCells(r.stats).map(cell).join(",");
+    (withFusion ? "," + fusionCsvCells(r.fusion).map(cell).join(",") : "") + "," + pointPositionCells(r.stats).map(cell).join(",") + paddingCells(r);
   const lines = [header.map(cell).join(",")];
   for (const r of rows) {
     if (r.mask) {

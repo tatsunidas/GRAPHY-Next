@@ -17,11 +17,13 @@
 import dicomImageLoader from "@cornerstonejs/dicom-image-loader";
 import { registerImageLoader } from "@cornerstonejs/core";
 import { isXaDatasetReady, prewarmXaDataset } from "./xaCine";
+import { withModalityLut } from "./modalityLut";
 import { guardWadouriLoader, type WadouriLoader } from "./xaLoaderGuardCore";
 
 /** `dicomImageLoader.init` の直後に 1 回だけ呼ぶ。 */
 export function installXaLoaderGuard(): void {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const orig = (dicomImageLoader as any).wadouri.loadImage as WadouriLoader;
-  registerImageLoader("wadouri", guardWadouriLoader(orig, isXaDatasetReady, prewarmXaDataset) as never);
+  // Modality LUT もこの入口で当てる（modalityLut.ts）。
+  registerImageLoader("wadouri", withModalityLut(guardWadouriLoader(orig, isXaDatasetReady, prewarmXaDataset)) as never);
 }

@@ -39,6 +39,15 @@ public final class FindArgs {
                                      String level, FindProfile profile, Map<String, String> leadingMatch,
                                      List<String> returnKeys, Map<String, String> matchKeys,
                                      String outDir, List<String> tlsArgs) {
+        return build(tool, localAet, calledAet, host, port, level, profile, leadingMatch, returnKeys, matchKeys,
+                outDir, tlsArgs, false);
+    }
+
+    /** @param fuzzy true なら、あいまい一致（Fuzzy Semantic Matching of Person Names）を拡張ネゴシエーションで要求する */
+    public static List<String> build(String tool, String localAet, String calledAet, String host, int port,
+                                     String level, FindProfile profile, Map<String, String> leadingMatch,
+                                     List<String> returnKeys, Map<String, String> matchKeys,
+                                     String outDir, List<String> tlsArgs, boolean fuzzy) {
         FindProfile p = FindProfile.orDefault(profile);
         List<String> cmd = new ArrayList<>(List.of(
                 tool,
@@ -46,6 +55,9 @@ public final class FindArgs {
                 "-c", calledAet + "@" + host + ":" + port,
                 "-L", level));
         cmd.addAll(releaseTimeoutArgs());
+        if (fuzzy) {
+            cmd.add("--fuzzy");
+        }
         if (p.patientRoot()) {
             cmd.add("-M");
             cmd.add("PatientRoot");

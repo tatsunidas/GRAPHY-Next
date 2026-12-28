@@ -46,6 +46,12 @@ public final class FakeQrScp implements AutoCloseable {
 
     /** C-FIND が受けた要求のキー（直近）。 */
     public volatile Attributes lastFindKeys;
+    /** 指定すると、C-MOVE の最終応答がこの内容になる（件数と失敗した UID。途中経過 1 回つき）。 */
+    public volatile MoveScript moveScript;
+
+    /** C-MOVE の応答の台本。status は最終応答の status、残りの件数は 0。 */
+    public record MoveScript(int status, int completed, int failed, int warning, java.util.List<String> failedUids) {
+    }
     public volatile String lastFindSopClass;
 
     private FakeQrScp(int port, DicomScpServer server) {
@@ -73,6 +79,13 @@ public final class FakeQrScp implements AutoCloseable {
     public static FakeQrScp start(String aet, Behavior find, boolean patientRoot, boolean studyRoot,
                                   int errorStatus, Set<Integer> dropKeys, boolean retrieve,
                                   Set<String> knownMoveDests, int fixedPort) {
+        return start(aet, find, patientRoot, studyRoot, errorStatus, dropKeys, retrieve, knownMoveDests, fixedPort, false);
+    }
+
+    /** @param acceptFuzzy true なら、C-FIND のあいまい一致（Fuzzy Semantic Matching）の拡張ネゴシエーションを受け入れる */
+    public static FakeQrScp start(String aet, Behavior find, boolean patientRoot, boolean studyRoot,
+                                  int errorStatus, Set<Integer> dropKeys, boolean retrieve,
+                                  Set<String> knownMoveDests, int fixedPort, boolean acceptFuzzy) {
         int port = fixedPort != 0 ? fixedPort : freePort();
         DicomScpServer server = new DicomScpServer(aet, "127.0.0.1", port);
         FakeQrScp self = new FakeQrScp(port, server);
@@ -86,6 +99,9 @@ public final class FakeQrScp implements AutoCloseable {
                 for (int i = 0; i < cuids.length; i++) {
                     caps[i] = new TransferCapability(null, cuids[i], TransferCapability.Role.SCP,
                             UID.ImplicitVRLittleEndian, UID.ExplicitVRLittleEndian);
+                    if (acceptFuzzy) {
+                        caps[i].setQueryOptions(java.util.EnumSet.of(org.dcm4che3.net.QueryOption.FUZZY));
+                    }
                 }
                 server.addService(new FindImpl(self, find, errorStatus, dropKeys, cuids), caps);
             }
@@ -94,7 +110,7 @@ public final class FakeQrScp implements AutoCloseable {
             server.addService(new GetImpl(),
                     new TransferCapability(null, UID.StudyRootQueryRetrieveInformationModelGet,
                             TransferCapability.Role.SCP, UID.ImplicitVRLittleEndian, UID.ExplicitVRLittleEndian));
-            server.addService(new MoveImpl(knownMoveDests),
+            server.addService(new MoveImpl(self, knownMoveDests),
                     new TransferCapability(null, UID.StudyRootQueryRetrieveInformationModelMove,
                             TransferCapability.Role.SCP, UID.ImplicitVRLittleEndian, UID.ExplicitVRLittleEndian));
         }
@@ -210,9 +226,11 @@ public final class FakeQrScp implements AutoCloseable {
     /** 存在しない UID への MOVE は、0 件で 0000H を返す。 */
     private static final class MoveImpl extends BasicCMoveSCP {
         private final Set<String> knownDests;
+        private final FakeQrScp owner;
 
-        MoveImpl(Set<String> knownDests) {
+        MoveImpl(FakeQrScp owner, Set<String> knownDests) {
             super(UID.StudyRootQueryRetrieveInformationModelMove);
+            this.owner = owner;
             this.knownDests = knownDests;
         }
 
@@ -223,7 +241,7 @@ public final class FakeQrScp implements AutoCloseable {
             if (knownDests != null && !knownDests.contains(dest)) {
                 throw new DicomServiceException(Status.MoveDestinationUnknown, "Unknown AE: " + dest);
             }
-            return new EmptyRetrieve(as, pc, rq, true);
+            return new EmptyRetrieve(as, pc, rq, true, owner);
         }
     }
 
@@ -232,17 +250,45 @@ public final class FakeQrScp implements AutoCloseable {
         private final PresentationContext pc;
         private final Attributes rq;
         private final boolean move;
+        private final FakeQrScp owner;
 
         EmptyRetrieve(Association as, PresentationContext pc, Attributes rq, boolean move) {
+            this(as, pc, rq, move, null);
+        }
+
+        EmptyRetrieve(Association as, PresentationContext pc, Attributes rq, boolean move, FakeQrScp owner) {
             this.as = as;
             this.pc = pc;
             this.rq = rq;
             this.move = move;
+            this.owner = owner;
         }
 
         @Override
         public void run() {
             try {
+                MoveScript script = move && owner != null ? owner.moveScript : null;
+                if (script != null) {
+                    int total = script.completed() + script.failed() + script.warning();
+                    Attributes pending = Commands.mkCMoveRSP(rq, Status.Pending);
+                    pending.setInt(Tag.NumberOfRemainingSuboperations, VR.US, total - 1);
+                    pending.setInt(Tag.NumberOfCompletedSuboperations, VR.US, 1);
+                    pending.setInt(Tag.NumberOfFailedSuboperations, VR.US, 0);
+                    pending.setInt(Tag.NumberOfWarningSuboperations, VR.US, 0);
+                    as.writeDimseRSP(pc, pending, null);
+                    Attributes last = Commands.mkCMoveRSP(rq, script.status());
+                    last.setInt(Tag.NumberOfRemainingSuboperations, VR.US, 0);
+                    last.setInt(Tag.NumberOfCompletedSuboperations, VR.US, script.completed());
+                    last.setInt(Tag.NumberOfFailedSuboperations, VR.US, script.failed());
+                    last.setInt(Tag.NumberOfWarningSuboperations, VR.US, script.warning());
+                    Attributes data = null;
+                    if (!script.failedUids().isEmpty()) {
+                        data = new Attributes();
+                        data.setString(Tag.FailedSOPInstanceUIDList, VR.UI, script.failedUids().toArray(new String[0]));
+                    }
+                    as.writeDimseRSP(pc, last, data);
+                    return;
+                }
                 Attributes rsp = move ? Commands.mkCMoveRSP(rq, Status.Success) : Commands.mkCGetRSP(rq, Status.Success);
                 as.writeDimseRSP(pc, rsp, null);
             } catch (IOException e) {

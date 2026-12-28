@@ -96,7 +96,7 @@ async function drawOneAndWaitSaved(driver: DesktopDriver, port: number, key: str
   await viewer.waitForTimeout(3_000);
   await viewer.getByTestId("viewer2d-menu-measure").click();
   await viewer.waitForTimeout(300);
-  await viewer.getByText("長さ", { exact: true }).first().click();
+  await viewer.getByText(/^(長さ|Length)$/).first().click();
   await viewer.waitForTimeout(400);
   await dragOnCanvasHost(viewer, HOST, 120, 0, 0, 10, { fracX: 0.3, fracY: 0.35 });
   for (let i = 0; i < 40; i++) {

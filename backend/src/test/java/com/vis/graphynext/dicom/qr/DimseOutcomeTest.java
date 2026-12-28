@@ -28,6 +28,14 @@ class DimseOutcomeTest {
         return DimseOutcome.parse(exit, txt.substring(nl + 1));
     }
 
+    /** 件数つきの応答行（remaining=, completed=, failed=, warning=）でも、最終の status を読める。 */
+    @Test
+    void 件数つきの応答でも最終の_status_を読む() throws IOException {
+        DimseOutcome o = parse("move-counts-b000");
+        assertEquals(Kind.OK, o.kind(), "b000H（一部に警告）は成功として読む");
+        assertEquals(0xB000, o.status());
+    }
+
     @Test
     void success() throws IOException {
         assertEquals(Kind.OK, parse("find-ok").kind());

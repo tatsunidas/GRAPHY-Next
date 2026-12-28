@@ -93,6 +93,14 @@ export function QrSearchBar({
           ))}
         </select>
       </Field>
+      <Field label={t("qr.fuzzy")}>
+        <input
+          data-testid="qr-fuzzy"
+          type="checkbox"
+          checked={value.fuzzyName === true}
+          onChange={(e) => set({ fuzzyName: e.target.checked || undefined })}
+        />
+      </Field>
       <Field label={t("main.search.accession")}>
         <input
           style={inp}

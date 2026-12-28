@@ -102,6 +102,7 @@ export function MobileViewer({
         overlayC={0}
         overlayT={0}
         opacity={f.opacity}
+        voiTone
       />
     );
   }, [fusion, mode, study.studyInstanceUid]);
@@ -199,6 +200,7 @@ export function MobileViewer({
         onOpenSeriesDrawer={() => setDrawerOpen(true)}
         onLaunchVolumeViewer={readOnly ? undefined : (kind) => launchMobileVolumeViewer(kind, study, series, Date.now())}
         onAttachToReport={readOnly ? undefined : attachCurrentSlice}
+        modality={series.modality ?? ""}
       />
 
       {drawerOpen && (

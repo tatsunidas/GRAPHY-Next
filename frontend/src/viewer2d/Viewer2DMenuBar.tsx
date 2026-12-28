@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { useI18n } from "../i18n/i18n";
 import { type ViewerActions } from "./Viewer2DToolbar";
 import { spansPatients } from "./tileScope";
-import { presetLabel } from "./wlPresets";
+import { wlChoices, type WlContext } from "./wlChoices";
 import { useWlPresets } from "./wlPresetStore";
 import { TOOL_IDS } from "../viewer/toolIds";
 import { clearCrossPoint } from "../viewer/crossPoint";
@@ -98,8 +98,11 @@ export function Viewer2DMenuBar({
   gridCols,
   isDemo,
   hanging,
+  wl = { modality: undefined, windows: null },
   onClose,
 }: {
+  /** W/L の一覧に使う、操作の対象のタイルの情報。 */
+  wl?: WlContext;
   actions: ViewerActions;
   onCustomizeToolbar: () => void;
   refLines: boolean;
@@ -200,6 +203,8 @@ export function Viewer2DMenuBar({
     // H80 / H81: ラベルマップのセグメント（読み出しのみ）。
     listSegments: (tileId) => liveActions.listSegments(tileId),
     loadSegmentMask: (tileId, segmentationId, segmentIndex) => liveActions.loadSegmentMask(tileId, segmentationId, segmentIndex),
+    getRois3d: () => liveActions.getRois3d(),
+    subscribeRois3d: (listener) => liveActions.subscribeRois3d(listener),
     // H10 / H21: ボリュームの読み出しと位置合わせ。**プラグインに計算を持たせない**
     // （位置合わせの答えが 2 つになるのを避ける。fw/registration-design.md）。
     loadVolume: (ref, onProgress) => liveActions.loadVolume(ref, onProgress),
@@ -318,6 +323,7 @@ export function Viewer2DMenuBar({
       items: [
         { label: t("viewer2d.copyImageMenu"), onClick: () => actions.copyImage() },
         { label: `${t("imgExport.menu")}…`, onClick: () => actions.exportImage(), testId: "viewer2d-file-export-image" },
+        { label: `${t("movieExport.menu")}…`, onClick: () => actions.exportMovie(), testId: "viewer2d-file-export-movie" },
         { label: `${t("print.menu")}…`, onClick: () => actions.print(), testId: "viewer2d-file-print" },
         { label: t("common.close"), onClick: onClose },
         ...(isDesktop() ? [{ label: t("main.menu.exit"), onClick: () => void desktop()?.requestQuit?.(), testId: "menu-item-exit", separatorBefore: true }] : []),
@@ -406,12 +412,8 @@ export function Viewer2DMenuBar({
           testId: "viewer2d-menu-wl-preset",
           submenu: [
             { label: t("viewer2d.wl.default"), onClick: actions.resetWindow, testId: "wl-preset-default" },
-            ...presets.map((p) => ({
-              label: presetLabel(p, t),
-              onClick: () => actions.setWindowLevel(p.center, p.width),
-              testId: `wl-preset-${p.key}`,
-            })),
-            { label: t("viewer2d.wl.edit"), onClick: actions.editPresets, separatorBefore: true },
+            ...wlChoices(presets, wl, actions, t).map((c) => ({ label: c.label, onClick: c.run, testId: c.testId })),
+            { label: t("viewer2d.wl.edit"), onClick: actions.editPresets, separatorBefore: true, testId: "menu-wl-preset-edit" },
           ],
         },
         { label: `${t("viewer2d.wl.adjust.title")}…`, onClick: () => actions.openWindowLevel(), testId: "menu-wl-adjust" },

@@ -1,0 +1,87 @@
+exit=0
+21:02:24.281 INFO  - Initiate connection from 0.0.0.0/0.0.0.0:0 to 127.0.0.1:57972
+21:02:24.287 INFO  - Established connection Socket[addr=/127.0.0.1,port=57972,localport=57973]
+21:02:24.297 DEBUG - /127.0.0.1:57973->/127.0.0.1:57972(1): enter state: Sta4 - Awaiting transport connection opening to complete
+21:02:24.297 INFO  - GN->PEER(1) << A-ASSOCIATE-RQ
+21:02:24.297 DEBUG - A-ASSOCIATE-RQ[
+  calledAET: PEER
+  callingAET: GN
+  applicationContext: 1.2.840.10008.3.1.1.1 - DICOM Application Context Name
+  implClassUID: 1.2.40.0.13.1.3
+  implVersionName: dcm4che-5.34.3
+  maxPDULength: 16378
+  maxOpsInvoked/maxOpsPerformed: 0/0
+  PresentationContext[id: 1
+    as: 1.2.840.10008.5.1.4.1.2.2.2 - Study Root Query/Retrieve Information Model - MOVE
+    ts: 1.2.840.10008.1.2 - Implicit VR Little Endian
+    ts: 1.2.840.10008.1.2.1 - Explicit VR Little Endian
+    ts: 1.2.840.10008.1.2.2 - Explicit VR Big Endian (Retired)
+  ]
+]
+21:02:24.299 DEBUG - GN->PEER(1): enter state: Sta5 - Awaiting A-ASSOCIATE-AC or A-ASSOCIATE-RJ PDU
+21:02:24.303 INFO  - GN->PEER(1) >> A-ASSOCIATE-AC
+21:02:24.303 DEBUG - A-ASSOCIATE-AC[
+  calledAET: PEER
+  callingAET: GN
+  applicationContext: 1.2.840.10008.3.1.1.1 - DICOM Application Context Name
+  implClassUID: 1.2.40.0.13.1.3
+  implVersionName: dcm4che-5.35.2
+  maxPDULength: 16378
+  maxOpsInvoked/maxOpsPerformed: 1/1
+  PresentationContext[id: 1
+    result: 0 - acceptance
+    ts: 1.2.840.10008.1.2 - Implicit VR Little Endian
+  ]
+]
+21:02:24.303 DEBUG - GN->PEER(1): enter state: Sta6 - Association established and ready for data transfer
+21:02:24.303 INFO  - GN->PEER(1) << 1:C-MOVE-RQ[pcid=1, prior=0, dest=GN
+  cuid=1.2.840.10008.5.1.4.1.2.2.2 - Study Root Query/Retrieve Information Model - MOVE
+  tsuid=1.2.840.10008.1.2 - Implicit VR Little Endian]
+21:02:24.303 DEBUG - GN->PEER(1) << 1:C-MOVE-RQ Command:
+(0000,0002) UI [1.2.840.10008.5.1.4.1.2.2.2] AffectedSOPClassUID
+(0000,0100) US [33] CommandField
+(0000,0110) US [1] MessageID
+(0000,0600) AE [GN] MoveDestination
+(0000,0700) US [0] Priority
+(0000,0800) US [0] CommandDataSetType
+
+21:02:24.320 DEBUG - GN->PEER(1) << 1:C-MOVE-RQ Dataset:
+(0008,0052) CS [STUDY] QueryRetrieveLevel
+(0020,000D) UI [2.25.1] StudyInstanceUID
+
+21:02:24.344 INFO  - GN->PEER(1) >> 1:C-MOVE-RSP[pcid=1, remaining=5, completed=1, failed=0, warning=0, status=ff00H
+  cuid=1.2.840.10008.5.1.4.1.2.2.2 - Study Root Query/Retrieve Information Model - MOVE
+  tsuid=1.2.840.10008.1.2 - Implicit VR Little Endian]
+21:02:24.354 DEBUG - GN->PEER(1) >> 1:C-MOVE-RSP Command:
+(0000,0002) UI [1.2.840.10008.5.1.4.1.2.2.2] AffectedSOPClassUID
+(0000,0100) US [32801] CommandField
+(0000,0120) US [1] MessageIDBeingRespondedTo
+(0000,0800) US [257] CommandDataSetType
+(0000,0900) US [65280] Status
+(0000,1020) US [5] NumberOfRemainingSuboperations
+(0000,1021) US [1] NumberOfCompletedSuboperations
+(0000,1022) US [0] NumberOfFailedSuboperations
+(0000,1023) US [0] NumberOfWarningSuboperations
+
+21:02:24.354 INFO  - GN->PEER(1) >> 1:C-MOVE-RSP[pcid=1, remaining=0, completed=3, failed=1, warning=2, status=b000H
+  cuid=1.2.840.10008.5.1.4.1.2.2.2 - Study Root Query/Retrieve Information Model - MOVE
+  tsuid=1.2.840.10008.1.2 - Implicit VR Little Endian]
+21:02:24.355 DEBUG - GN->PEER(1) >> 1:C-MOVE-RSP Command:
+(0000,0002) UI [1.2.840.10008.5.1.4.1.2.2.2] AffectedSOPClassUID
+(0000,0100) US [32801] CommandField
+(0000,0120) US [1] MessageIDBeingRespondedTo
+(0000,0800) US [0] CommandDataSetType
+(0000,0900) US [45056] Status
+(0000,1020) US [0] NumberOfRemainingSuboperations
+(0000,1021) US [3] NumberOfCompletedSuboperations
+(0000,1022) US [1] NumberOfFailedSuboperations
+(0000,1023) US [2] NumberOfWarningSuboperations
+
+21:02:24.355 DEBUG - GN->PEER(1) >> 1:C-MOVE-RSP Dataset:
+(0008,0058) UI [1.2.3.4.5\1.2.3.4.6] FailedSOPInstanceUIDList
+
+21:02:24.355 INFO  - GN->PEER(1) << A-RELEASE-RQ
+21:02:24.355 DEBUG - GN->PEER(1): enter state: Sta7 - Awaiting A-RELEASE-RP PDU
+21:02:24.356 INFO  - GN->PEER(1) >> A-RELEASE-RP
+21:02:24.356 INFO  - GN->PEER(1): close Socket[addr=/127.0.0.1,port=57972,localport=57973]
+21:02:24.356 DEBUG - GN->PEER(1): enter state: Sta1 - Idle

@@ -10,6 +10,11 @@
  * Viewer2D 内部の命令的操作（Fit/回転/Invert/LUT…）を外から起動するための薄い仲介。
  * referenceLines/sliceSync と同じモジュールレベル・レジストリ方式。
  */
+import type { ToneState } from "./tileTone";
+import type { PresentationDisplay } from "./xaPresentationApply";
+import type { ToneChoice, ToneRender } from "./toneCurve";
+import type { WindowOrigin } from "./windowSource";
+import type { LutRoi2dContext } from "./lutRoiHistogram";
 import type { MaskReplaceContext } from "./maskReplaceSource";
 import type { RoiOperand } from "./roiBooleanOps";
 import type { RoiWorldEntry, TransferFailure } from "./roiTransfer";
@@ -101,6 +106,10 @@ export interface ViewerTargetInfo {
 export interface ViewerViewState {
   windowCenter: number;
   windowWidth: number;
+  /** この窓を誰が決めたか（DICOM・自動・手動・同期・プラグイン）。動画のように持たない表示では無い。 */
+  windowSource?: WindowOrigin;
+  /** 当たっている階調関数（線形・SIGMOID・DICOM の VOI LUT の表）。2D の画像タイルだけ。 */
+  voiFunction?: "LINEAR" | "SIGMOID" | "VOI_LUT";
   /** 校正済み画素値の単位（RescaleType、無ければ CT のみ "HU"、それ以外は ""）。 */
   unit: string;
   /**
@@ -225,6 +234,11 @@ export interface ViewerPdfDocumentRequest {
   seriesDescription?: string;
 }
 
+export interface ViewerSrShape {
+  graphicType: "POINT" | "POLYLINE" | "POLYGON" | "ELLIPSE" | "CIRCLE";
+  points: number[];
+}
+
 export interface ViewerSrMeasurementGroup {
   /** 病変の追跡 ID（人が読む識別子。**必須**）。 */
   trackingId: string;
@@ -235,6 +249,10 @@ export interface ViewerSrMeasurementGroup {
   /** 計測した画像（省略時は SR に画像参照が入らない）。 */
   seriesInstanceUid?: string;
   sopInstanceUid?: string;
+  /** 多フレーム画像の何番目のフレームか（1 始まり）。単一フレーム画像では省く。 */
+  frameNumber?: number;
+  /** 計測した図形。`points` は画像上の座標の x, y の並び（左上の画素の左上の角が (0,0)）。 */
+  shape?: ViewerSrShape;
   /**
    * 計測値。**表にある種別のみ**（未知の種別は backend が拒否する＝黙って落とさない）。
    *
@@ -729,6 +747,11 @@ export interface PaintedRoiInfo {
   blocked: "thick-slab" | "reformat" | null;
 }
 
+/** {@link ViewerCommands.setRangePick} の結果。`empty`: 範囲に値が無い／`unavailable`: この表示では決められない。 */
+export type RangePickResult =
+  | { ok: true; center: number; width: number }
+  | { ok: false; reason: "empty" | "unavailable" };
+
 /** {@link ViewerCommands.placeRoiByWorld} の結果。 */
 export type PlaceRoiByWorldResult =
   | { ok: true; uid: string; sliceIndex: number; sliceCount: number; distMm: number }
@@ -754,11 +777,34 @@ export interface ViewerCommands {
   /** 現在適用中の LUT データ（未適用/グレースケールは null）。Fusion への LUT 引き継ぎ用。 */
   getLutData(): LutData | null;
   /** W/L プリセット適用（windowCenter / windowWidth、モダリティ値=HU 等）。 */
-  setWindowLevel(center: number, width: number): void;
+  /** `origin` は窓の出自（既定は利用者の操作）。 */
+  setWindowLevel(center: number, width: number, origin?: WindowOrigin): void;
   /** DICOM 既定ウィンドウ（WindowCenter/Width）に戻す。 */
   resetWindow(): void;
+  /**
+   * W/L プリセットを当てる。PT を指定したプリセットの値は、SUV 校正済みの画像では SUV
+   * （画面の W/L と同じ単位）。それ以外は {@link setWindowLevel} と同じモダリティ値。
+   */
+  applyWlPreset(preset: { center: number; width: number; modality: string }): void;
+  /** 表示中の画像の DICOM の窓の n 番目（0 始まり）を当てる。無ければ何もしない。 */
+  applyDicomWindow(index: number): void;
+  /**
+   * 「範囲から自動」。画像の上でドラッグした範囲の窓（モダリティ値）を `onPick` に返す。null で中止。
+   */
+  setRangePick(onPick: ((result: RangePickResult) => void) | null): void;
+  /** 階調関数の選択と、当たっている階調。取得不能なら null。 */
+  /**
+   * 表示状態ファイルの指定（窓・階調・反転・回転・左右反転）をこのタイルに当てる。反転と向きは書かれた値にする。
+   * 画像の読み込み中なら、読み込みの後に当てる。
+   */
+  applyPresentationState(display: PresentationDisplay): void;
+  getToneState(): ToneState | null;
+  /** 階調関数を選ぶ（保存しない）。 */
+  setToneChoice(choice: ToneChoice): void;
+  /** 画素に焼き込むときの階調。線形なら null。 */
+  getToneRender(): ToneRender | null;
   /** 現在の表示 VOI（モダリティ値=HU 等の中心/幅）と対象 imageId を返す。取得不能なら null。 */
-  getWindowState(): { imageId: string; center: number; width: number } | null;
+  getWindowState(): { imageId: string; center: number; width: number; source?: WindowOrigin } | null;
   /** SUV 校正ダイアログ用のコンテキスト（表示中 imageId・SeriesUID・モダリティ）。取得不能なら null。 */
   getSuvContext(): { imageId: string; seriesUid: string; modality: string } | null;
   /** いま表示しているスタディ/シリーズ/スライス。プラグイン host API の H1。取得不能なら null。 */
@@ -797,6 +843,8 @@ export interface ViewerCommands {
    * 3 者が同じ 1 本の並びを参照するための入口である。
    */
   getStackImageIds(): string[];
+  /** LUT のヒストグラムの「ROI 内のみ」が読む、いまの表示。ROI を扱わないタイルは null。 */
+  getLutRoiContext(): LutRoi2dContext | null;
   /**
    * 値マップを表示中スライスへ重ねる（H4a）。rows/cols が現在スライスと不一致なら false。
    * 表示中スライスに紐付き、他スライスでは自動的に隠れる（戻ると再表示）。
@@ -960,6 +1008,41 @@ export interface ViewerCommands {
 const registry = new Map<string, ViewerCommands>();
 
 /** tileId をキーにコマンドを登録。返り値で解除。 */
+/** 表示状態ファイルの当て先（1 枚表示のタイル本体と、分割表示の各コマ）。 */
+export type PresentationTarget = Pick<ViewerCommands, "applyPresentationState" | "getToneState">;
+
+/** 画面の部品（1 シリーズのビューア）ごとの当て先。コマは commandKey を持たないので、命令の登録とは別に持つ。 */
+const presentationTargets = new Map<string, Set<PresentationTarget>>();
+
+export function registerPresentationTarget(group: string, target: PresentationTarget): () => void {
+  const set = presentationTargets.get(group) ?? new Set<PresentationTarget>();
+  set.add(target);
+  presentationTargets.set(group, set);
+  return () => {
+    set.delete(target);
+    if (set.size === 0 && presentationTargets.get(group) === set) presentationTargets.delete(group);
+  };
+}
+
+/** 表示中のタイル（分割表示なら全コマ）に表示状態を当てる。 */
+export function applyPresentationToTiles(group: string, display: PresentationDisplay): void {
+  for (const target of presentationTargets.get(group) ?? []) {
+    try {
+      target.applyPresentationState(display);
+    } catch {
+      /* ビューポート破棄途中などは無視 */
+    }
+  }
+}
+
+/** 表示中のタイルの階調が、色の表示で線形に固定されているか。 */
+export function presentationToneLocked(group: string): boolean {
+  for (const target of presentationTargets.get(group) ?? []) {
+    if (target.getToneState()?.locked) return true;
+  }
+  return false;
+}
+
 export function registerViewerCommands(key: string, cmds: ViewerCommands): () => void {
   registry.set(key, cmds);
   return () => {

@@ -9,9 +9,13 @@
  * desktop=`openViewer("mpr")` / web=`window.open("#mpr")` で本画面（`App` の #mpr ルート）を開く。
  * ボリューム構築・チルト補正・ビューポート配線は `viewer/mpr.ts`。
  */
+import type { ToneRender } from "../viewer/toneCurve";
+import { volumeToneOf } from "../viewer/volumeTone";
+import { fmtValue } from "../viewer/valueScaleBar";
+import { getWindowSource, WINDOW_SOURCE_EVENT, windowSourceLabelKey, type WindowSourceState } from "../viewer/windowSource";
 import { observeResize } from "./mprResize";
 import { installDebugApi, publishMprControl } from "../viewer/debugApi";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, useMemo } from "react";
 import { MIN_SLAB_MM, finestVoxelMm, tooFineForVolumeRendering } from "../viewer/volumeScale";
 import { RenderingEngine, Enums } from "@cornerstonejs/core";
 import {
@@ -43,6 +47,7 @@ import {
   setMprCrosshairColors,
   teardownMpr,
   applyMprWl,
+  mprDefaultTone,
   resetMprWl,
   applyMprSlab,
   readMprVrShade,
@@ -54,6 +59,8 @@ import {
   probeMpr,
   setMprTouchTool,
   mprPlaneColors,
+  setMprRoiTool,
+  mprVolumeBounds,
   type MprViewportIds,
   type MprOverlay,
   type MprProbe,
@@ -61,7 +68,26 @@ import {
 } from "../viewer/mpr";
 import { SliceDuplicatesError, volumeDepthNote, type VolumeDepthNote } from "../viewer/depthVolume";
 import { VolumeDepthChip } from "../viewer/VolumeDepthChip";
-import { presetLabel } from "../viewer2d/wlPresets";
+import { Roi3dOverlay } from "./Roi3dOverlay";
+import { MprRoiDialog } from "./MprRoiDialog";
+import type { PlaneId, Roi3dShape } from "../viewer/roi3dBox";
+import {
+  addRoi3d,
+  clearRoi3d,
+  listRoi3d,
+  removeRoi3d,
+  selectRoi3d,
+  selectedRoi3dId,
+  setRoi3dContext,
+  subscribeRoi3d,
+  updateRoi3d,
+} from "../viewer/roiLedger";
+import { derivePatientKey } from "../viewer/patientKey";
+import { forgetSolidSync, hydrateSolidsForSeries, startSolidAutosave } from "../viewer/roiSolidSync";
+import { dimMatches } from "../viewer/maskBridgeCore";
+import { startUnloadFlush } from "../viewer/unloadFlush";
+import { isSetPreset, presetLabel, presetWindow, wlPresetsForModality } from "../viewer2d/wlPresets";
+import { suvForImageId } from "../viewer/suvStore";
 import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { useI18n } from "../i18n/i18n";
 import { fetchSettings } from "../settings/settingsApi";
@@ -114,6 +140,7 @@ const PANES: { id: PaneId; labelKey: string }[] = [
 export function MprScreen({ status }: { status: AppStatus | null }) {
   const { t } = useI18n();
   const presets = useWlPresets();
+  const firstImageIdRef = useRef<string | null>(null);
   // 狭幅・タッチ端末では 3 面横並びが成立しないので 1 面＋面切替タブにする。
   // 判定は端末クラス（`mobile/useDeviceClass`）。手動でデスクトップ UI を選んでいれば 3 面のまま。
   const { uiMode } = useDeviceClass();
@@ -131,6 +158,12 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   const [show3d, setShow3d] = useState(false);
   const [cross3d, setCross3d] = useState<Vec3 | null>(null);
   const [voi3d, setVoi3d] = useState<{ lower: number; upper: number } | null>(null);
+  // 画像が指定する階調（SIGMOID・VOI LUT）。札と 3D パネルに使う。
+  const [voiTone, setVoiTone] = useState<ToneRender | null>(null);
+  // 3D ROI の保存先（患者・シリーズ）。ボリュームが出来てから確定する。
+  const roiSaveRef = useRef<{ patientKey: string; seriesUids: string[] } | null>(null);
+  /** この MPR の体積の c/t。別の時相・チャンネルの 3D ROI は出さない。 */
+  const [roiDim, setRoiDim] = useState({ c: 0, t: 0 });
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [message, setMessage] = useState<string>("");
@@ -150,7 +183,19 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   const [vrShadeDefault, setVrShadeDefault] = useState<boolean | null>(null);
   const prevVrRef = useRef(false);
   const vrAllowed = mprVrAllowed(modality);
+  // 表示中のモダリティと「すべて」のうち、値があるもの。
+  const shownPresets = wlPresetsForModality(presets, modality || undefined).filter(isSetPreset);
   const vrOn = slabProj === "VR";
+
+  // 3D ROI（メモリのみ）。ツール ON の間は主ボタンのドラッグを作図が受ける（十字線は止める）。
+  const [roiTool, setRoiTool] = useState<Roi3dShape | null>(null);
+  const [roiDialog, setRoiDialog] = useState(false);
+  const allRoiBoxes = useSyncExternalStore(subscribeRoi3d, listRoi3d);
+  const roiBoxes = useMemo(
+    () => allRoiBoxes.filter((b) => dimMatches(b.c, roiDim.c) && dimMatches(b.t, roiDim.t)),
+    [allRoiBoxes, roiDim],
+  );
+  const roiSelected = useSyncExternalStore(subscribeRoi3d, selectedRoi3dId);
 
   const mode = status?.mode === "standalone" ? "standalone" : "web";
 
@@ -302,6 +347,8 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         return;
       }
 
+      firstImageIdRef.current = imageIds[0] ?? null;
+
       // web: 全スライスを 1 リクエストで BFF キャッシュに載せてから volume 構築（個別 WADO-RS 往復を回避）。
       if (mode === "web") {
         for (const p of ctx.concat?.parts ?? [{ study: ctx.study, series }]) {
@@ -351,6 +398,14 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         volumeId,
         guard: { layout: guardLayout, sliceCount: imageIds.length, modality: series.modality, target: "viewer3d", t18n: t },
       };
+      // 保存済みの 3D ROI を読み込む（読めなくても空で続行。保存は読めた版を土台にする）。
+      const patientKey = derivePatientKey(ctx.study);
+      setRoi3dContext({ studyUid: ctx.study.studyInstanceUid, seriesUid: series.seriesInstanceUid, patientKey });
+      // 連結は元の全シリーズの ROI を読む。新しく作る ROI は先頭のシリーズに付ける。
+      const seriesUids = [...new Set([series.seriesInstanceUid, ...(ctx.concat?.parts.map((p) => p.series.seriesInstanceUid) ?? [])])];
+      for (const uid of seriesUids) await hydrateSolidsForSeries(patientKey, uid);
+      setRoiDim({ c: ctx.c ?? 0, t: ctx.t ?? 0 });
+      roiSaveRef.current = { patientKey, seriesUids };
       setPhase("ready");
       // 初回オーバーレイ計算（レイアウト確定後に読む）。
       requestAnimationFrame(() => refreshOverlays());
@@ -378,9 +433,31 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     void start();
   }, [status, start]);
 
+  useEffect(() => {
+    if (phase !== "ready" || singlePane) return;
+    setMprRoiTool(TOOL_GROUP_ID, roiTool !== null);
+  }, [phase, singlePane, roiTool]);
+
+  // 3D ROI の編集を、落ち着いてから患者単位ドキュメントへ保存し、他の窓の保存も取り込む
+  // （2D 窓と同じ経路 `roiSolidSync`）。解除時は保留中の保存を流し切る（窓を閉じて消えない）。
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const target = roiSaveRef.current;
+    if (!target) return;
+    const stop = startSolidAutosave(target.patientKey);
+    return () => {
+      stop();
+      for (const uid of target.seriesUids) forgetSolidSync(target.patientKey, uid);
+    };
+  }, [phase]);
+
+  // 閉じる・再読み込みの直前に、保存待ちの 3D ROI を送る。
+  useEffect(() => startUnloadFlush(), []);
+
   // アンマウント時のみ後片付け（status 変化で破棄しないよう分離）。
   useEffect(() => {
     return () => {
+      clearRoi3d();
       teardownMpr(engineRef.current, TOOL_GROUP_ID);
       engineRef.current = null;
     };
@@ -406,6 +483,19 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     });
   }, [phase, refreshOverlays]);
 
+  // 窓の出自（3 面は同じ窓なので、最後に変わったものを出す）。
+  const [wlSource, setWlSource] = useState<WindowSourceState | null>(null);
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const elements = Object.values(VIEWPORT_IDS).map(elFor).filter((el): el is HTMLDivElement => !!el);
+    const onSource = (e: Event) => setWlSource((e as CustomEvent<WindowSourceState>).detail);
+    for (const el of elements) el.addEventListener(WINDOW_SOURCE_EVENT, onSource);
+    setWlSource(getWindowSource(elements[0]));
+    return () => {
+      for (const el of elements) el.removeEventListener(WINDOW_SOURCE_EVENT, onSource);
+    };
+  }, [phase, elFor]);
+
   // カメラ変更（Crosshairs ジャンプ・スライス送り・pan/zoom）でオーバーレイを追従。
   useEffect(() => {
     if (phase !== "ready") return;
@@ -417,6 +507,23 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       for (const el of elements) el.removeEventListener(Enums.Events.CAMERA_MODIFIED, onCam);
     };
   }, [phase, elFor, refreshOverlays]);
+
+  // 3 面に当たっている階調。窓を変えると VOI LUT は線形になる。
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const read = () => {
+      const vp = engineRef.current?.getViewport(VIEWPORT_IDS.axial);
+      const kind = vp ? volumeToneOf(vp) : null;
+      const series = kind ? mprDefaultTone(vp as Parameters<typeof mprDefaultTone>[0]) : null;
+      setVoiTone((prev) => (prev?.kind === series?.kind ? prev : series));
+    };
+    read();
+    const elements = Object.values(VIEWPORT_IDS).map((id) => engineRef.current?.getViewport(id)?.element).filter((el): el is HTMLDivElement => !!el);
+    for (const el of elements) el.addEventListener(Enums.Events.VOI_MODIFIED, read);
+    return () => {
+      for (const el of elements) el.removeEventListener(Enums.Events.VOI_MODIFIED, read);
+    };
+  }, [phase]);
 
   // 3D パネル: 3 面の交点と窓を追う。cornerstone はカメラと窓の変化を各ビューポートの要素へ出す。
   useEffect(() => {
@@ -510,8 +617,11 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       // resetProperties はスラブ厚も既定へ戻すので、選択中のスラブを掛け直す。
       applyMprSlab(engine, viewportIds, { projection: slabProj, thicknessMm: slabMm, vrPreset, shade: vrShade ?? undefined });
     } else {
-      const p = presets.find((x) => x.key === value);
-      if (p) applyMprWl(engine, viewportIds, p.center, p.width);
+      const p = shownPresets.find((x) => x.key === value);
+      if (p) {
+        const w = presetWindow(p, firstImageIdRef.current ? suvForImageId(firstImageIdRef.current)?.scale : undefined);
+        applyMprWl(engine, viewportIds, w.center, w.width);
+      }
     }
   };
 
@@ -558,6 +668,22 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
 
   const busy = phase === "loading" || phase === "idle";
 
+  const roiOverlay = (viewportId: string, plane: PlaneId, hostRef: React.RefObject<HTMLDivElement>) =>
+    phase === "ready" ? (
+      <Roi3dOverlay
+        engine={engineRef.current}
+        viewportId={viewportId}
+        plane={plane}
+        hostRef={hostRef}
+        boxes={roiBoxes}
+        selectedId={roiSelected}
+        drawShape={singlePane ? null : roiTool}
+        onCreate={addRoi3d}
+        onChange={updateRoi3d}
+        onSelect={selectRoi3d}
+      />
+    ) : null;
+
   return (
     <div style={root}>
       <div style={header}>
@@ -577,15 +703,40 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         {phase === "ready" && (
           <label style={wlWrap}>
             <span style={wlLabel}>{t("viewer2d.wl.preset")}</span>
-            <select style={wlSelect} defaultValue="default" disabled={vrOn} onChange={(e) => onPreset(e.target.value)}>
+            <select style={wlSelect} data-testid="mpr-wl-preset" defaultValue="default" disabled={vrOn} onChange={(e) => onPreset(e.target.value)}>
               <option value="default">{t("viewer2d.wl.default")}</option>
-              {presets.map((p) => (
+              {shownPresets.map((p) => (
                 <option key={p.key} value={p.key}>
                   {presetLabel(p, t)}
                 </option>
               ))}
             </select>
           </label>
+        )}
+        {phase === "ready" && !vrOn && wlSource && (
+          <span
+            data-testid="mpr-wl-origin"
+            data-origin={wlSource.origin}
+            data-reason={wlSource.reason ?? ""}
+            style={wlLabel}
+            title={
+              wlSource.reason
+                ? t("wlSource.fallbackDetail", {
+                    center: fmtValue(wlSource.dicom?.center ?? 0),
+                    width: fmtValue(wlSource.dicom?.width ?? 0),
+                    min: fmtValue(wlSource.data?.lo ?? 0),
+                    max: fmtValue(wlSource.data?.hi ?? 0),
+                  })
+                : t("wlSource.label")
+            }
+          >
+            {t(windowSourceLabelKey(wlSource))}
+          </span>
+        )}
+        {phase === "ready" && !vrOn && voiTone && (
+          <span data-testid="mpr-voi-tone" data-tone={voiTone.kind} style={wlLabel}>
+            {voiTone.kind === "sigmoid" ? "SIGMOID" : "VOI LUT"}
+          </span>
         )}
         {phase === "ready" && (
           <label style={wlWrap} title={t("mpr.slab.title")}>
@@ -646,6 +797,24 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
               data-testid="mpr-slab-thickness-input"
             />
             <span style={wlLabel}>mm</span>
+          </label>
+        )}
+        {phase === "ready" && !singlePane && (
+          <label style={wlWrap} title={t("mpr.roi3d.toolHint")}>
+            <span style={wlLabel}>{t("mpr.roi3d.tool")}</span>
+            <select
+              style={wlSelect}
+              value={roiTool ?? "OFF"}
+              onChange={(e) => setRoiTool(e.target.value === "OFF" ? null : (e.target.value as Roi3dShape))}
+              data-testid="mpr-roi3d-tool"
+            >
+              <option value="OFF">{t("mpr.roi3d.off")}</option>
+              <option value="box">{t("mpr.roi3d.box")}</option>
+              <option value="ellipsoid">{t("mpr.roi3d.ellipsoid")}</option>
+            </select>
+            <button style={wlSelect} onClick={() => setRoiDialog(true)} data-testid="mpr-roi3d-measure">
+              {t("mpr.roi3d.measure")}
+            </button>
           </label>
         )}
         {phase === "ready" && vrOn && (
@@ -768,21 +937,40 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         <Cell label={t("mpr.axial")} color="#00dc00" refEl={axialRef} overlay={overlays[VIEWPORT_IDS.axial]}
           stacked={singlePane} hidden={singlePane && activePane !== "axial"}
           onMove={(e) => onCellMove(VIEWPORT_IDS.axial, e)} onLeave={() => setProbe(null)}
-          onKey={(e) => onCellKey(VIEWPORT_IDS.axial, e)} scheme={scheme} />
+          onKey={(e) => onCellKey(VIEWPORT_IDS.axial, e)} scheme={scheme}>
+          {roiOverlay(VIEWPORT_IDS.axial, "axial", axialRef)}
+        </Cell>
         <Cell label={t("mpr.sagittal")} color="#dcdc00" refEl={sagittalRef} overlay={overlays[VIEWPORT_IDS.sagittal]}
           stacked={singlePane} hidden={singlePane && activePane !== "sagittal"}
           onMove={(e) => onCellMove(VIEWPORT_IDS.sagittal, e)} onLeave={() => setProbe(null)}
-          onKey={(e) => onCellKey(VIEWPORT_IDS.sagittal, e)} scheme={scheme} />
+          onKey={(e) => onCellKey(VIEWPORT_IDS.sagittal, e)} scheme={scheme}>
+          {roiOverlay(VIEWPORT_IDS.sagittal, "sagittal", sagittalRef)}
+        </Cell>
         <Cell label={t("mpr.coronal")} color="#00a0ff" refEl={coronalRef} overlay={overlays[VIEWPORT_IDS.coronal]}
           stacked={singlePane} hidden={singlePane && activePane !== "coronal"}
           onMove={(e) => onCellMove(VIEWPORT_IDS.coronal, e)} onLeave={() => setProbe(null)}
-          onKey={(e) => onCellKey(VIEWPORT_IDS.coronal, e)} scheme={scheme} />
+          onKey={(e) => onCellKey(VIEWPORT_IDS.coronal, e)} scheme={scheme}>
+          {roiOverlay(VIEWPORT_IDS.coronal, "coronal", coronalRef)}
+        </Cell>
+        {roiDialog && (
+          <MprRoiDialog
+            boxes={roiBoxes}
+            selectedId={roiSelected}
+            bounds={engineRef.current ? mprVolumeBounds(engineRef.current, VIEWPORT_IDS.axial) : null}
+            onSelect={selectRoi3d}
+            onChange={updateRoi3d}
+            onRemove={removeRoi3d}
+            onClose={() => setRoiDialog(false)}
+          />
+        )}
         {show3d && !singlePane && volume3dRef.current && (
           <Mpr3dPanel
             volumeId={volume3dRef.current.volumeId}
             scheme={scheme}
             point={cross3d}
             voi={voi3d}
+            // いま 3 面に当たっている階調ではなく、シリーズの指定を渡す。VOI LUT は窓が表の区間のときだけ当たる。
+            tone={engineRef.current?.getViewport(VIEWPORT_IDS.axial) ? mprDefaultTone(engineRef.current.getViewport(VIEWPORT_IDS.axial) as Parameters<typeof mprDefaultTone>[0]) : null}
             colors={mprPlaneColors(VIEWPORT_IDS)}
             onPick={moveTo}
           />
@@ -808,6 +996,7 @@ function Cell({
   onLeave,
   scheme = "biped",
   onKey,
+  children,
 }: {
   label: string;
   color: string;
@@ -823,6 +1012,8 @@ function Cell({
   onKey?: (e: React.KeyboardEvent<HTMLDivElement>) => void;
   /** 方位ラベルの表記（四足なら文字を置き換える）。 */
   scheme?: OrientationScheme;
+  /** ビューポートに重ねる描画（3D ROI など）。 */
+  children?: React.ReactNode;
 }) {
   const { t } = useI18n();
   const m = overlay?.markers ?? null;
@@ -845,6 +1036,7 @@ function Cell({
         onMouseLeave={onLeave}
         onKeyDown={onKey}
       />
+      {children}
       <span style={{ ...cellLabel, color }}>{label}</span>
       {scheme === "quadruped" && (
         <span data-testid="orientation-scheme-badge" title={t("series.orientationScheme.badgeHelp")} style={{ ...cellLabel, color: "#ffd54f", top: 22 }}>

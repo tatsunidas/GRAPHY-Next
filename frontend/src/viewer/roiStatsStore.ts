@@ -23,6 +23,8 @@
  * 署名（{@link signatureOf}）に**校正エポック**を混ぜてあるので、SUV 校正や XA 空間校正を
  * 変えると全 ROI が自動的に stale になる。
  */
+import { isPaddingValue } from "./pixelPadding";
+import { getRoiStatsDisplay, subscribeRoiStatsDisplay } from "./roiStatsDisplay";
 import { calibratedSpacingOf, aspectOf } from "./pixelAspect";
 import {
   eventTarget,
@@ -32,6 +34,7 @@ import {
 import { annotation as csAnnotation, Enums as csToolsEnums } from "@cornerstonejs/tools";
 import { triggerAnnotationRenderForViewportIds } from "@cornerstonejs/tools/utilities";
 import {
+  paddingRangeOf,
   readModalitySlice,
   readModalitySliceSync,
   resolveValueUnit,
@@ -41,6 +44,7 @@ import { planeHasGeometry, roiPointsPx, roiVerticesLps, type PointPx } from "./r
 import { buildRoiMesh, computeRoiStatsFrom, pickSampleKind, type RoiStatsResult } from "./roiStats";
 import { buildRoiPixelDump, type RoiPixelDumpRow } from "./roiPixelDump";
 import { worldSpacingOf, worldToImageCoords } from "./imageCoords";
+import { shapeInsideIndices } from "./lutRoiHistogramCore";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -110,9 +114,9 @@ interface Resolved {
 }
 
 /** annotation → 統計エンジンの入力（画素以外）。Cornerstone に触る層はここだけ。 */
-function resolveInputs(ann: Any): Resolved | null {
+function resolveInputs(ann: Any, onImageId?: string): Resolved | null {
   const tool = (ann?.metadata?.toolName as string) ?? "";
-  const refImageId = ann?.metadata?.referencedImageId as string | undefined;
+  const refImageId = onImageId ?? (ann?.metadata?.referencedImageId as string | undefined);
   if (!tool || !refImageId) return null;
   const world = (ann?.data?.contour?.polyline ?? ann?.data?.handles?.points ?? []) as number[][];
   if (!world.length) return null;
@@ -175,7 +179,7 @@ function numOrNull(v: unknown): number | null {
 function signatureOf(r: Resolved): string {
   let sum = 0;
   for (const p of r.pointsPx) sum = (sum + p[0] * 31.7 + p[1] * 71.3) % 1e12;
-  return `${r.tool}|${r.refImageId}|${r.closed}|${r.pointsPx.length}|${sum.toFixed(4)}|${r.unit}|${calibrationEpoch}`;
+  return `${r.tool}|${r.refImageId}|${r.closed}|${r.pointsPx.length}|${sum.toFixed(4)}|${r.unit}|${calibrationEpoch}|${getRoiStatsDisplay().excludePadding}`;
 }
 
 /** 入力を解決できない ROI（頂点が無い・参照画像が無い等）にも「出せない」という結果を残す。 */
@@ -230,6 +234,8 @@ function computeWithSlice(
     pointsPx: r.pointsPx,
     closed: r.closed,
     slice,
+    padding: slice ? paddingRangeOf(r.refImageId) : null,
+    excludePadding: getRoiStatsDisplay().excludePadding,
     unit: r.unit,
     spacingX: r.spacingX,
     spacingY: r.spacingY,
@@ -299,6 +305,16 @@ export async function computeRoiStatsAsync(
   return computeWithSlice(uid, ann, r, slice, opts ?? {});
 }
 
+/**
+ * 形の ROI の内側にある画素の添字（統計と同じ画素）。`imageId` は画素を読むスライス（全スライス指定の形は
+ * 作成スライス以外も渡せる）。面の無い ROI・頂点を読めない ROI は null。
+ */
+export function roiInsidePixelIndices(uid: string, imageId: string, slice: ModalitySlice): Int32Array | null {
+  const ann = getAnnotation(uid);
+  const r = ann ? resolveInputs(ann, imageId) : null;
+  return r ? shapeInsideIndices(r, slice) : null;
+}
+
 /** 画素ダンプの結果（ダイアログが CSV 化する）。 */
 export interface RoiPixelDumpResult {
   rows: RoiPixelDumpRow[];
@@ -337,8 +353,11 @@ export async function buildRoiPixelDumpAsync(uid: string, label: string): Promis
           columnPixelSpacing: numOrNull(m.columnPixelSpacing),
         }
       : null;
-  const rows = buildRoiPixelDump({ kind, mesh, slice, plane });
-  if (!rows) return undefined;
+  const all = buildRoiPixelDump({ kind, mesh, slice, plane });
+  if (!all) return undefined;
+  // 統計から余白を除いているときは、書き出す画素も同じ母集団にする。
+  const padding = getRoiStatsDisplay().excludePadding ? paddingRangeOf(r.refImageId) : null;
+  const rows = padding ? all.filter((row) => row.value === undefined || !isPaddingValue(row.value, padding)) : all;
   return { rows, roiUid: uid, label, imageId: r.refImageId, unit: r.unit };
 }
 
@@ -481,6 +500,8 @@ export function installRoiStatsWatcher(): () => void {
   if (installed) return () => undefined;
   installed = true;
   const onChanged = () => scheduleRoiStatsSweep();
+  // 余白を除く設定が変わると署名が変わるので、掃除し直す。
+  const offDisplay = subscribeRoiStatsDisplay(onChanged);
   const onRemoved = (evt: Any) => {
     const uid = evt?.detail?.annotation?.annotationUID as string | undefined;
     if (uid) forgetRoiStats(uid);
@@ -491,6 +512,7 @@ export function installRoiStatsWatcher(): () => void {
   eventTarget.addEventListener(E.ANNOTATION_COMPLETED, onChanged);
   eventTarget.addEventListener(E.ANNOTATION_REMOVED, onRemoved);
   return () => {
+    offDisplay();
     eventTarget.removeEventListener(E.ANNOTATION_ADDED, onChanged);
     eventTarget.removeEventListener(E.ANNOTATION_MODIFIED, onChanged);
     eventTarget.removeEventListener(E.ANNOTATION_COMPLETED, onChanged);

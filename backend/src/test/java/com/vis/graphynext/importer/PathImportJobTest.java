@@ -149,9 +149,18 @@ class PathImportJobTest {
     @Test
     void cancel_folder_stopsBetweenFiles_keepsImported() throws Exception {
         Path dir = folderOf("x-folder", 20, "1.2.pj.x1");
-        ImportService.Progress p = new CancelAfterChecks(9); // 1 件につき 2 回問い合わせるので 4 件ほどで止まる
+        // フォルダの取り込みは並列なので、問い合わせの回数で中止すると、1 件も始まる前に中止になることがある。
+        // 「1 件入ったら中止」なら、処理の順やスレッドの起動の速さに関係なく途中で止まる（処理中の分は入る）。
+        ImportService.Progress p = new ImportService.Progress() {
+            @Override
+            public boolean isCancelled() {
+                return imported() >= 1;
+            }
+        };
 
-        ImportService.ImportResult r = importService.importPaths(List.of(dir.toString()), p);
+        // 走査（総数を数える歩き）は中止されていない状態で済ませ、取り込みの途中で中止する
+        ImportService.Plan plan = importService.scan(List.of(dir.toString()), new ImportService.Progress());
+        ImportService.ImportResult r = importService.importPlan(plan, p);
 
         assertTrue(r.imported() >= 1 && r.imported() < 20, "途中で止まる: " + r.imported());
         assertEquals(r.imported(), storage.findMatches(null, "1.2.pj.x1", null, null).size(), "取り込んだ分は残る");
@@ -214,7 +223,7 @@ class PathImportJobTest {
         // 数え上げの途中で止まり、中止されたら抜ける（実際の走査が「次の 1 件の前」で止まるのと同じ形）
         ImportService blocking = new ImportService(null, new StorageLayout(tmp.resolve("fake-store"))) {
             @Override
-            public long countFiles(List<String> paths, Progress progress) {
+            public Plan scan(List<String> paths, Progress progress) {
                 scanning.countDown();
                 for (int i = 0; i < 500 && !progress.isCancelled(); i++) {
                     try {
@@ -224,11 +233,11 @@ class PathImportJobTest {
                         break;
                     }
                 }
-                return 0;
+                return new Plan();
             }
 
             @Override
-            public ImportResult importPaths(List<String> paths, Progress progress) {
+            public ImportResult importPlan(Plan plan, Progress progress) {
                 return new ImportResult(0, 0, 0, 0, List.of(), List.of());
             }
         };

@@ -56,7 +56,7 @@ export async function applyTransientDisplay(tr: TransientOpened, c: number): Pro
     if (shownMap.get(tr.seriesUid) !== c) return;
     queryViewerCommand(tr.tileId, (cmd) => {
       cmd.applyLut(lut);
-      cmd.setWindowLevel(m.window.center, m.window.width);
+      cmd.setWindowLevel(m.window.center, m.window.width, "plugin");
     });
   };
   apply();

@@ -20,7 +20,7 @@ beforeEach(() => {
 
 describe("parseRoiStatsDisplay", () => {
   it("既定は「ROI の脇 / 要約 / 全 ROI」＝今までと同じ見え方", () => {
-    expect(DEFAULT_ROI_STATS_DISPLAY).toEqual({ placement: "beside", detail: "compact", selectedOnly: false, showName: false });
+    expect(DEFAULT_ROI_STATS_DISPLAY).toEqual({ placement: "beside", detail: "compact", selectedOnly: false, showName: false, excludePadding: false });
     expect(parseRoiStatsDisplay(undefined)).toEqual(DEFAULT_ROI_STATS_DISPLAY);
     expect(parseRoiStatsDisplay({})).toEqual(DEFAULT_ROI_STATS_DISPLAY);
   });
@@ -32,7 +32,14 @@ describe("parseRoiStatsDisplay", () => {
         "roi.statsDetail": "full",
         "roi.statsSelectedOnly": "true",
       }),
-    ).toEqual({ placement: "corner", detail: "full", selectedOnly: true, showName: false });
+    ).toEqual({ placement: "corner", detail: "full", selectedOnly: true, showName: false, excludePadding: false });
+  });
+
+  it("余白を除く設定は既定 OFF。\"true\" / \"1\" で ON", () => {
+    expect(parseRoiStatsDisplay({}).excludePadding).toBe(false);
+    expect(parseRoiStatsDisplay({ "roi.excludePadding": "true" }).excludePadding).toBe(true);
+    expect(parseRoiStatsDisplay({ "roi.excludePadding": "1" }).excludePadding).toBe(true);
+    expect(parseRoiStatsDisplay({ "roi.excludePadding": "false" }).excludePadding).toBe(false);
   });
 
   it("未知の値は既定へ落とす（表示が壊れて何も出ない、を避ける）", () => {
@@ -69,9 +76,9 @@ describe("名前の表示（nameOnly / showName）", () => {
 describe("ランタイム状態", () => {
   it("部分更新でマージされる（3 軸は独立）", () => {
     setRoiStatsDisplay({ detail: "full" });
-    expect(getRoiStatsDisplay()).toEqual({ placement: "beside", detail: "full", selectedOnly: false, showName: false });
+    expect(getRoiStatsDisplay()).toEqual({ placement: "beside", detail: "full", selectedOnly: false, showName: false, excludePadding: false });
     setRoiStatsDisplay({ placement: "off" });
-    expect(getRoiStatsDisplay()).toEqual({ placement: "off", detail: "full", selectedOnly: false, showName: false });
+    expect(getRoiStatsDisplay()).toEqual({ placement: "off", detail: "full", selectedOnly: false, showName: false, excludePadding: false });
   });
 
   it("変化が無ければ通知しない（描き直しを無駄に走らせない）", () => {

@@ -7,6 +7,7 @@ import { type StudyFilters } from "../api";
 import { useI18n } from "../i18n/i18n";
 import { toMatchMode, usePatientMatch, withPatientMatch, type MatchMode } from "../patientMatch";
 import { MatchModeSelect } from "../ui/MatchModeSelect";
+import { useSearchWarnings } from "../searchWarning";
 import { fetchSettings, saveSettings } from "../settings/settingsApi";
 import {
   buildSavedSearch,
@@ -62,6 +63,10 @@ export function SearchPanel({
   const [modalities, setModalities] = useState<string[]>([]);
   const [accession, setAccession] = useState("");
   const [onlyMissing, setOnlyMissing] = useState(false);
+  const [sex, setSex] = useState("");
+  const [birth, setBirth] = useState("");
+  const [fuzzy, setFuzzy] = useState(false);
+  const searchWarnings = useSearchWarnings();
   const [showModalityGrid, setShowModalityGrid] = useState(false);
   // 患者 ID・氏名の一致の方式（この PC に記憶。「クリア」では変えない）
   const { match, choose, setMatch } = usePatientMatch();
@@ -84,8 +89,11 @@ export function SearchPanel({
     if (modalities.length) f.modality = modalities.join(",");
     if (accession.trim()) f.accessionNumber = accession.trim();
     if (onlyMissing) f.missingPatientInfo = true;
+    if (sex === "M" || sex === "F" || sex === "O") f.patientSex = sex;
+    if (/^(\d{8}|\d{8}-\d{8}|\d{8}-|-\d{8})$/.test(birth.trim())) f.patientBirthDate = birth.trim();
+    if (fuzzy && f.patientName) f.fuzzyName = true;
     return matchSupported ? withPatientMatch(f, match) : f;
-  }, [patientId, patientName, dateFrom, dateTo, modalities, accession, onlyMissing, match, matchSupported]);
+  }, [patientId, patientName, dateFrom, dateTo, modalities, accession, onlyMissing, sex, birth, fuzzy, match, matchSupported]);
 
   useEffect(() => {
     let alive = true;
@@ -208,6 +216,9 @@ export function SearchPanel({
     setModalities(f.modality ? f.modality.split(",") : []);
     setAccession(f.accessionNumber ?? "");
     setOnlyMissing(f.missingPatientInfo === true);
+    setSex(f.patientSex ?? "");
+    setBirth(f.patientBirthDate ?? "");
+    setFuzzy(f.fuzzyName === true);
     if (Object.keys(f).length > 0) onSearchRef.current(f);
   };
 
@@ -253,6 +264,9 @@ export function SearchPanel({
     setModalities([]);
     setAccession("");
     setOnlyMissing(false);
+    setSex("");
+    setBirth("");
+    setFuzzy(false);
   };
 
   return (
@@ -445,6 +459,40 @@ export function SearchPanel({
           style={input}
         />
       </Field>
+
+      <Field label={t("main.search.sex")}>
+        <select data-testid="search-sex" value={sex} onChange={(e) => setSex(e.target.value)} style={input}>
+          <option value="">{t("main.search.sex.any")}</option>
+          <option value="M">M</option>
+          <option value="F">F</option>
+          <option value="O">O</option>
+        </select>
+      </Field>
+
+      <Field label={t("main.search.birth")}>
+        <input
+          data-testid="search-birth"
+          value={birth}
+          placeholder={t("main.search.birth.hint")}
+          onChange={(e) => setBirth(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && runSearch()}
+          style={input}
+        />
+      </Field>
+
+      <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, marginTop: 8 }}>
+        <input data-testid="search-fuzzy" type="checkbox" checked={fuzzy} onChange={(e) => setFuzzy(e.target.checked)} />
+        {t("main.search.fuzzy")}
+      </label>
+
+      {searchWarnings.length > 0 && (
+        <div data-testid="search-warning" role="status" style={{ marginTop: 8, fontSize: 12, color: "#8a5a00" }}>
+          {t("main.search.warning")}
+          <ul style={{ margin: "4px 0 0 16px", padding: 0 }}>
+            {searchWarnings.map((w) => <li key={w}>{w}</li>)}
+          </ul>
+        </div>
+      )}
 
       <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
         <button

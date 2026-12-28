@@ -45,6 +45,8 @@ public final class NiftiHeader {
     public int datatype;
     public int bitpix;
     public double sclSlope;
+    /** scl_slope・scl_inter が有限でなく、スケーリングを無視したときの説明（無ければ null）。取り込みの要約に出す。 */
+    public String sclNote;
     public double sclInter;
     public int qformCode;
     public int sformCode;
@@ -242,6 +244,12 @@ public final class NiftiHeader {
         }
         if (h.voxOffset <= 0) {
             h.voxOffset = nifti2 ? NIFTI2_HEADER_SIZE : NIFTI1_HEADER_SIZE + 4;
+        }
+        if (!Double.isFinite(h.sclSlope) || !Double.isFinite(h.sclInter)) {
+            // NaN・無限大は DICOM の DS で表せず、掛けると画素が全部 NaN になる。スケーリング無しとして読み、要約に残す。
+            h.sclNote = "scl_slope=" + h.sclSlope + "・scl_inter=" + h.sclInter + " が有限でないためスケーリングを無視した";
+            h.sclSlope = 1;
+            h.sclInter = 0;
         }
         if (h.sclSlope == 0) {
             // slope=0 は「スケーリング無し」の意味（NIfTI 仕様）。1 として扱う。

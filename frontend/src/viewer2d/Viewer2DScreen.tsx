@@ -22,6 +22,7 @@ import {
   type LutData,
 } from "../api";
 import { blocksTextSelection } from "./shiftSelect";
+import { HttpError } from "../http";
 import { fetchStudiesOfNameWithoutId, fetchStudiesOfPatient } from "../patientStudies";
 import { SeriesViewer } from "../viewer/SeriesViewer";
 import { useToolPanelDefault } from "../viewer/toolPanelDefault";
@@ -33,7 +34,7 @@ import {
   type AcceptedDespiteMismatch, type RegistrationRecord, type SeriesRef,
 } from "../viewer/registrationRecord";
 import { loadRegistrations, saveRegistrations } from "../viewer/registrationPersistence";
-import { fetchSeriesLayout, fetchViewDicom } from "../api";
+import { encodeFramesMp4, fetchSeriesLayout, fetchViewDicom } from "../api";
 import { reconcileSolo, toggleSolo } from "./soloTile";
 import { RegistrationPanel } from "./RegistrationPanel";
 import type { RenderOverlay } from "../viewer/Viewer2D";
@@ -41,6 +42,7 @@ import { OverflowRow } from "../viewer/OverflowRow";
 import { buildSeriesLayout, type SeriesLayout } from "../viewer/seriesLayout";
 import { LutDialog, ColorBar } from "../viewer/LutDialog";
 import { loadLutContext } from "../viewer/lutContext";
+import { createLutRoiSource2d } from "../viewer/lutRoiHistogram";
 import { cache, eventTarget, getEnabledElement, metaData } from "@cornerstonejs/core";
 import { Enums as csToolsEnums, annotation as csAnnotation } from "@cornerstonejs/tools";
 import {
@@ -69,9 +71,9 @@ import {
 } from "../viewer/roiContourTools";
 import { getRoiMaskMeta, subscribeRoiMaskChanged, subscribeRoiMaskStore } from "../viewer/roiMaskStore";
 import { markLabelVolume } from "../viewer/labelVolumeOrigin";
-import { getLoadedRois, getLoadedSpheres, registerRoiCollector, scheduleRoiSave } from "../viewer/roiSaveStore";
-import { collectSpheresForPatient } from "../viewer/sphereRestore";
-import { subscribeSphere3D } from "../viewer/sphere3dStore";
+import { getLoadedRois, registerRoiCollector, scheduleRoiSave } from "../viewer/roiSaveStore";
+import { startSolidAutosave } from "../viewer/roiSolidSync";
+import { startMeasureAutosave } from "../viewer/roiMeasureSync";
 import { isMaskId, startMaskPersistence } from "../viewer/maskSaveStore";
 import { startUnloadFlush } from "../viewer/unloadFlush";
 import { collectRoisForPatient, sopOfImageId } from "../viewer/roiRestore";
@@ -81,6 +83,7 @@ import { installPointHost } from "./pointHost";
 import { MaxSectionDialog } from "./MaxSectionDialog";
 import { frameOfImageId, sopFromImageId } from "../viewer/imageId";
 import { derivePatientKey } from "../viewer/patientKey";
+import { readRois3d, subscribeRois3d } from "../viewer/roiRead3d";
 import { getFocusedTile, noteFocusedTile } from "../viewer/focusedTile";
 import { VIEW_MODE_KEY, parseViewMode, type ViewMode } from "./viewMode";
 import { SCALE_BAR_KEY, parseScaleBarSetting, serializeScaleBarSetting } from "../viewer/valueScaleBar";
@@ -104,15 +107,18 @@ import { TOOL_IDS } from "../viewer/toolIds";
 import { countTool2dUsage } from "../settings/usageFeatures";
 import { useAssistantBridge } from "./useAssistantBridge";
 import { useWlPresets } from "./wlPresetStore";
-import { presetLabel } from "./wlPresets";
+import { isSetPreset, normalizeModality, parseFKey, presetLabel, resolveFKey, wlPresetsForModality, type WlFKey } from "./wlPresets";
+import { getTileWindows, subscribeTileWindows } from "../viewer/dicomWindows";
 import { emitToast, subscribeToast } from "../viewer/toast";
 import { composeTileWithAnnotations, cropDataUrl, cropRect, downscaleDataUrl, roiBoundsFromCanvasPoints, visibleRoiCount, type PixelRect } from "../viewer/tileCapture";
 import { askCopyWithRoi, CopyImageAskHost } from "./CopyImageAsk";
 import { SaveScDialog } from "./SaveScDialog";
 import { ImageExportDialog, type ExportSaveResult, type ImageExportMeta, type SeriesSaveResult } from "./ImageExportDialog";
-import { createFolderSink, createZipSink, runDicomSeriesExport, runSeriesExport, seriesFolderName, uniqueSopIds, type SeriesCaps } from "../viewer/imageExportSeries";
-import { DEFAULT_SELECTION, exportExtension, exportMime, isSyntheticImageId, isUsableWindow, nativePixelSpacing, type DicomBlock, type DicomDisplay, type DicomTagsBlock, type ExportBlock, type ExportFormat, type ExportSelection, type PixelSource } from "../viewer/imageExport";
+import { createFolderSink, createZipSink, runDicomSeriesExport, runSeriesExport, seriesFolderName, uniqueSopIds, WEB_SERIES_MAX_BYTES, type SeriesCaps, type SeriesSlice } from "../viewer/imageExportSeries";
+import { DEFAULT_SELECTION, buildExportBytes, bytesToDataUrl, exportExtension, exportMime, isSyntheticImageId, isUsableWindow, nativePixelSpacing, windowInPixelUnit, type DicomBlock, type DicomDisplay, type DicomTagsBlock, type ExportBlock, type ExportFormat, type ExportSelection, type PixelSource } from "../viewer/imageExport";
 import { readModalitySlice } from "../viewer/pixelCalibration";
+import { MovieExportDialog, type MovieExportOptions, type MoviePreview, type MovieRunResult } from "./MovieExportDialog";
+import { createMovieSink, movieDisplayedId, movieFileName, movieFrameGeometry, movieSizeGuard, evenSlice, movieFrameNames, orientSlice, type MovieBlock, type MovieDirection, type MovieSource } from "../viewer/movieExport";
 import { downloadBytes } from "../viewer/xaFrameExport";
 import { captureTileSnapshot, type TileSnapshot } from "../viewer/screenCaptureCompose";
 import { PrintDialog, type PrintJob } from "../print/PrintDialog";
@@ -138,7 +144,7 @@ import { FourierDialog } from "./FourierDialog";
 import { SUVCalibrationDialog, type SuvSaveContext } from "../viewer/SUVCalibrationDialog";
 import { getSuv, subscribeSuvStore, suvForImageId } from "../viewer/suvStore";
 import { VIEWER3D_CTX_KEY, parseViewer3dCtx, viewer3dCalChanged, writeViewer3dContext, type Viewer3DCtxLike } from "../viewer3d/viewer3dCtx";
-import { adjustedWindowForViewer3d, tagWindowFromVoiLut } from "../viewer/autoWindow";
+import { adjustedWindowForViewer3d } from "../viewer/autoWindow";
 import { TagViewerDialog } from "../mainscreen/TagViewerDialog";
 import { ReportEditorDialog } from "../report/ReportEditorDialog";
 // H39 を動画タイルでも通すために使う（2D ビューアと同じ器・同じ規則で積む）。
@@ -151,6 +157,9 @@ import { useFilterLayers } from "../viewer/filterLayerStore";
 import { layerWindow, singleColorLut } from "../viewer/filterLayers";
 import { layerProbeKey } from "../viewer/fusionProbe";
 import { WwWlAdjustDialog, type WlTarget } from "./WwWlAdjustDialog";
+import type { ToneRender } from "../viewer/toneCurve";
+import { voiLutOf } from "../viewer/voiLut";
+import { ToneBadge } from "../viewer/ToneBadge";
 import { WlPresetDialog } from "./WlPresetDialog";
 import { fetchSettings, saveSettings } from "../settings/settingsApi";
 import { applyGlobalLabelmapStyle, applyGlobalAnnotationStyle } from "../viewer/cornerstoneSetup";
@@ -1508,7 +1517,7 @@ function TileGrid({
     const pks = visiblePatientKeys ? visiblePatientKeys.split("\u0000") : [];
     if (pks.length === 0) return;
     const unregisters = pks.map((pk) =>
-      registerRoiCollector(pk, () => collectRoisForPatient(pk, getLoadedRois(pk)), () => collectSpheresForPatient(pk, getLoadedSpheres(pk))),
+      registerRoiCollector(pk, () => collectRoisForPatient(pk, getLoadedRois(pk))),
     );
     const ev = csToolsEnums.Events;
     // ロックと表示の切り替えも保存項目（isLocked・isVisible）なので聞く。
@@ -1526,8 +1535,9 @@ function TileGrid({
     const unsubMeta = subscribeRoiMaskChanged((id) => {
       if (!isMaskId(id)) onChange();
     });
-    // 球の追加・変更・削除も保存対象。
-    const unsubSphere = subscribeSphere3D(onChange);
+    // 3D の solid（球など）と 3D の定規は、変わったシリーズだけ保存する（患者ごと）。
+    const stopSolids = pks.map((pk) => startSolidAutosave(pk));
+    const stopMeasures = pks.map((pk) => startMeasureAutosave(pk));
     // 塗り ROI（マスク）は別テーブルへ、変更があったものだけを保存する。
     const stopMasks = startMaskPersistence();
     // 閉じる・再読み込みの直前に、保存待ちを送る。
@@ -1537,7 +1547,8 @@ function TileGrid({
       stopMasks();
       for (const name of names) eventTarget.removeEventListener(name, onChange);
       unsubMeta();
-      unsubSphere();
+      stopSolids.forEach((stop) => stop());
+      stopMeasures.forEach((stop) => stop());
       // 解除時に保留中の保存を流し切る（ウィンドウを閉じて計測が消えるのを防ぐ）。
       unregisters.forEach((u) => u());
     };
@@ -1857,6 +1868,7 @@ function TileGrid({
     return true;
   };
   const lastAmbiguousToast = useRef(0);
+  const lutRefTileRef = useRef<string | null>(null);
   /** 他シリーズのキー画像へ進んだとき、新しいタイルが開いて狙いの画像を出すまで待つ上限（実測の根拠は無い経験値）。 */
   const KEY_OPEN_TIMEOUT_MS = 5000;
   const resolveTargets = useCallback(() => {
@@ -1995,6 +2007,12 @@ function TileGrid({
       exportOpeningRef.current = false;
     }
   };
+  /** 焼き込む階調。VOI LUT は画像ごとの表を使い、値の単位が SUV なら表の入力の単位へ戻す。 */
+  const exportTone = (tid: string, imageId: string): ToneRender | null => {
+    const tone = queryViewerCommand(tid, (c) => c.getToneRender());
+    if (tone?.kind !== "voilut") return tone ?? null;
+    return { kind: "voilut", lut: voiLutOf(imageId) ?? tone.lut, scale: suvForImageId(imageId)?.scale };
+  };
   const readExportSource = async (tid: string, modality: string | null): Promise<PixelSource | null> => {
     const element = tileViewportElement(tid);
     const imageId = (getEnabledElement(element!)?.viewport as unknown as { getCurrentImageId?: () => string } | undefined)?.getCurrentImageId?.();
@@ -2020,9 +2038,10 @@ function TileGrid({
       width: slice.width,
       height: slice.height,
       unit: slice.unit,
-      window: vs && vs.windowWidth > 0 ? { center: vs.windowCenter, width: vs.windowWidth } : null,
+      window: vs && vs.windowWidth > 0 ? windowInPixelUnit({ center: vs.windowCenter, width: vs.windowWidth }, suvForImageId(imageId)?.scale) : null,
       invert: vs?.invert ?? false,
       lut: lut ?? null,
+      tone: exportTone(tid, imageId),
       pixelSpacing,
     };
   };
@@ -2059,6 +2078,8 @@ function TileGrid({
     }
     if (!ser || (sel.content !== "pixels" && sel.content !== "values")) return { ok: false, error: "series" };
     const lut = vs?.colormap ? queryViewerCommand(ie.tileId, (c) => c.getLutData()) : null;
+    // SUV の係数はシリーズ単位なので、先頭の画像で決める。
+    const win = vs && vs.windowWidth > 0 ? windowInPixelUnit({ center: vs.windowCenter, width: vs.windowWidth }, suvForImageId(ser.ids[0])?.scale) : null;
     let sink;
     let location: string | undefined;
     if (d?.exportFolderBegin) {
@@ -2078,8 +2099,9 @@ function TileGrid({
           return sop ? ser.instanceBySop.get(sop) ?? null : null;
         }),
         content: sel.content, format: sel.format, quality: sel.quality, scale: sel.scale,
-        window: vs && vs.windowWidth > 0 ? { windowCenter: vs.windowCenter, windowWidth: vs.windowWidth, invert: vs.invert ?? false } : null,
+        window: win ? { windowCenter: win.center, windowWidth: win.width, invert: vs?.invert ?? false } : null,
         lut: lut ?? null,
+        toneOf: (id) => exportTone(ie.tileId, id),
         meta,
         readSlice: async (id) => {
           const slice = await readModalitySlice(id);
@@ -2113,6 +2135,107 @@ function TileGrid({
     }
     downloadBytes(bytes, name, exportMime(format));
     return { ok: true };
+  };
+  // 動画（MP4）の書き出し。対象のタイルの決め方は画像の書き出しと同じ。コマは原寸の画素から作り、画面は動かさない。
+  const [movieExport, setMovieExport] = useState<{ tileId: string; source: MovieSource; block: MovieBlock | null; meta: { modality?: string | null; seriesNumber?: number | null } } | null>(null);
+  const openMovieExport = (tileId?: string) => {
+    // 対象は選択中か最後に触ったタイル。時間方向に連結したタイルは通す（並びは 1 本の時相の軸として読める）。
+    const tid = tileId ?? resolveRoiEditTarget();
+    const tile = patient.tiles.find((tl) => tl.id === tid);
+    if (!tid || !tile) { notify(t("saveSc.pickTile")); return; }
+    if (tile.transient) { notify(t("series.transient.disabled")); return; }
+    if (tile.concat && tile.concat.axis !== "t") { notify(t("movieExport.unavailable.concat")); return; }
+    if (tile.instances.some(isVideoInstance)) { notify(t("saveSc.video")); return; }
+    const snapshot = snapshotTile(tid, tile.series.modality);
+    if (!snapshot) { notify(t("saveSc.captureFailed")); return; }
+    const r = { tile, snapshot };
+    const source = getSeriesCommands(tid)?.getMovieSource();
+    if (!source) { notify(t("saveSc.pickTile")); return; }
+    const vs = queryViewerCommand(tid, (c) => c.getViewState());
+    const img = cache.getImage(movieDisplayedId(source) ?? "");
+    const block: MovieBlock | null = source.blocked
+      ?? (source.ids.length < 2 ? "single"
+        : r.snapshot.overlay ? "overlay"
+        : img?.color === true ? "color"
+        : !img || !vs?.visibleRegion ? "view"
+        : !movieFrameGeometry(vs.visibleRegion.corners, img.columns, img.rows, false) ? "rotation"
+        // 合成表示と SUV 校正の併用は、係数が二重に掛からないことを確かめるまで選ばせない。
+        : source.synthetic && suvForImageId(movieDisplayedId(source)) ? "suv-synthetic"
+        : null);
+    setMovieExport({ tileId: tid, source, block, meta: { modality: r.tile.series.modality, seriesNumber: r.tile.series.seriesNumber } });
+  };
+  /** 1 枚分の画素を、画面と同じ向き・範囲に並べ替える関数（表示状態はこの時点の値で固定）。 */
+  const movieOrienter = (tid: string, crop: boolean) => {
+    const corners = queryViewerCommand(tid, (c) => c.getViewState())?.visibleRegion?.corners ?? null;
+    return (slice: SeriesSlice, id: string): SeriesSlice => {
+      const g = movieFrameGeometry(corners, slice.width, slice.height, crop);
+      if (!g) throw new Error("view");
+      const plane = metaData.get("imagePlaneModule", id) as { rowPixelSpacing?: number; columnPixelSpacing?: number } | undefined;
+      return evenSlice(orientSlice(slice, g, plane?.rowPixelSpacing && plane.columnPixelSpacing ? [plane.rowPixelSpacing, plane.columnPixelSpacing] : null));
+    };
+  };
+  /** 窓（W/L）・反転・LUT。開始時に 1 度だけ取り、全コマで同じ値を使う。 */
+  const movieDisplay = (me: NonNullable<typeof movieExport>) => {
+    const vs = queryViewerCommand(me.tileId, (c) => c.getViewState());
+    const lut = vs?.colormap ? queryViewerCommand(me.tileId, (c) => c.getLutData()) : null;
+    const win = vs && vs.windowWidth > 0 ? windowInPixelUnit({ center: vs.windowCenter, width: vs.windowWidth }, suvForImageId(movieDisplayedId(me.source))?.scale) : null;
+    return { win, invert: vs?.invert ?? false, lut: lut ?? null, toneOf: (id: string) => exportTone(me.tileId, id) };
+  };
+  const movieIds = (me: NonNullable<typeof movieExport>, direction: MovieDirection): string[] =>
+    direction === "phase" ? me.source.phase?.ids ?? [] : me.source.ids;
+  const renderMoviePreview = async (me: NonNullable<typeof movieExport>, o: { direction: MovieDirection; index: number; crop: boolean; scale: number }): Promise<MoviePreview | null> => {
+    const id = movieIds(me, o.direction)[o.index];
+    const read = id ? await readModalitySlice(id) : null;
+    if (!id || !read) return null;
+    const slice = movieOrienter(me.tileId, o.crop)({ ...read, pixelSpacing: null }, id);
+    const d = movieDisplay(me);
+    const { bytes, mime } = await buildExportBytes({
+      selection: { ...DEFAULT_SELECTION, content: "pixels", format: "png", scale: o.scale, include: { roi: false, text: false, orient: false, colorbar: false }, crop: false },
+      screenUrl: null, screenPixelSpacing: null,
+      source: { kind: "gray", values: slice.values, width: slice.width, height: slice.height, unit: slice.unit, window: d.win, invert: d.invert, lut: d.lut, tone: d.toneOf(id), pixelSpacing: null },
+    });
+    return { url: bytesToDataUrl(bytes, mime), width: slice.width * o.scale, height: slice.height * o.scale };
+  };
+  const saveMovieBytes = async (bytes: Uint8Array, name: string, ext: "mp4" | "zip"): Promise<{ ok: boolean }> => {
+    const d = desktop();
+    if (d?.saveFile) return { ok: (await d.saveFile({ defaultName: name, bytes, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] })).ok };
+    downloadBytes(bytes, name, ext === "mp4" ? "video/mp4" : "application/zip");
+    return { ok: true };
+  };
+  const runMovieExport = async (
+    me: NonNullable<typeof movieExport>, o: MovieExportOptions,
+    ctl: { isCancelled: () => boolean; onProgress: (done: number, total: number) => void; onEncoding: () => void },
+  ): Promise<MovieRunResult> => {
+    const all = movieIds(me, o.direction);
+    const ids = o.indices.map((i) => all[i]);
+    const d = movieDisplay(me);
+    const orient = movieOrienter(me.tileId, o.crop);
+    const sameSize = movieSizeGuard((n) => t("movieExport.sizeMismatch", { n }));
+    const sink = createMovieSink({
+      fps: o.fps, maxBytes: WEB_SERIES_MAX_BYTES, encode: encodeFramesMp4, onEncoding: ctl.onEncoding,
+      save: (mp4) => saveMovieBytes(mp4, movieFileName(me.meta, "mp4", o.direction), "mp4"),
+    });
+    try {
+      const r = await runSeriesExport({
+        ids, content: "pixels", format: "png", quality: 100, scale: o.scale,
+        window: d.win ? { windowCenter: d.win.center, windowWidth: d.win.width, invert: d.invert } : null,
+        lut: d.lut, meta: me.meta, names: movieFrameNames(ids.length),
+        readSlice: async (id) => {
+          const slice = await readModalitySlice(id);
+          return slice ? { ...slice, pixelSpacing: null } : null;
+        },
+        transform: (slice, i) => sameSize(orient(slice, ids[i]), i),
+        isCancelled: ctl.isCancelled, onProgress: ctl.onProgress, sink,
+      });
+      if (r.status !== "done") return { ok: false, canceled: true };
+    } catch (e) {
+      return { ok: false, error: t("imgExport.series.failedAt", { msg: e instanceof Error ? e.message : String(e) }) };
+    }
+    const out = sink.outcome();
+    if (out?.kind === "saved") return { ok: true };
+    if (out?.kind === "save-canceled") return { ok: false, canceled: true };
+    if (out?.kind === "needs-ffmpeg") return { ok: false, needsFfmpeg: true, zip: out.zip };
+    return { ok: false, error: t("movieExport.encodeFailed", { status: out?.kind === "encode-failed" && out.status ? String(out.status) : "-" }) };
   };
   const [printJob, setPrintJob] = useState<PrintJob | null>(null);
   // 印刷の対象（画面の割り付け。単独表示中はその 1 枚）を、いまの見えのまま撮る。
@@ -2481,6 +2604,8 @@ function TileGrid({
         return queryViewerCommand(id, (c) => c.loadSegmentMask(segmentationId, segmentIndex)) ?? null;
       },
       // ROI メタはタイルに依存しない（annotation は本体でグローバル）。登録済みタイルのどれかで解決できればよい。
+      getRois3d: () => readRois3d(),
+      subscribeRois3d: (listener) => subscribeRois3d(listener),
       getRoiMeta: (roiUid, pluginId) => {
         for (const id of pluginTargets()) {
           const m = queryViewerCommand(id, (c) => c.getRoiMeta(roiUid, pluginId));
@@ -2825,6 +2950,15 @@ function TileGrid({
         }
       },
       editPresets: () => setPresetsOpen(true),
+      applyWlPreset: (preset) => {
+        if (!isSetPreset(preset)) {
+          emitToast(t("viewer2d.wl.unsetPreset", { name: presetLabel(preset, t) }));
+          return;
+        }
+        // モダリティの違うタイルには、タイル側で当てない。
+        runViewerCommand(resolveTargets(), (c) => c.applyWlPreset(preset));
+      },
+      applyDicomWindow: (index) => runViewerCommand(resolveTargets(), (c) => c.applyDicomWindow(index)),
       // Z 並べ替えはシリーズレベル（seriesCommands）。動画/IPP不在は SeriesViewer 側でブロック。
       sort: (mode) => runSeriesCommand(resolveTargets(), (c) => c.setSortMode(mode)),
       setSlab: (projection) => {
@@ -2976,7 +3110,7 @@ function TileGrid({
           tile.series.seriesDescription ?? undefined,
         )
           .then((r) => setToast(t("viewer2d.imagej.bridged", { z: r.nZ, c: r.nC, tt: r.nT })))
-          .catch(() => setToast(t("viewer2d.imagej.bridgeFailed")));
+          .catch((e: unknown) => setToast(t(e instanceof HttpError && e.status === 422 ? "viewer2d.imagej.modalityLut" : "viewer2d.imagej.bridgeFailed")));
         if (toastTimer.current) window.clearTimeout(toastTimer.current);
         toastTimer.current = window.setTimeout(() => setToast(null), 3500);
       },
@@ -3001,15 +3135,9 @@ function TileGrid({
         const series = ph?.series ?? tile.series;
         const suv = getSuv(series.seriesInstanceUid);
         const cal = suv ? { scale: suv.scale, unit: suv.unit, type: suv.type } : undefined;
-        // 2D で利用者が窓を調整していれば、3D の初期窓に使う（タグと同じなら渡さない。校正値の空間へ換算して渡す）。
+        // 2D で利用者が決めた窓は、3D の初期窓に使う（DICOM・自動の窓は渡さない。校正値の空間へ換算して渡す）。
         const ws = queryViewerCommand(tile.id, (c) => c.getWindowState());
-        const win = ws
-          ? adjustedWindowForViewer3d(
-              { center: ws.center, width: ws.width },
-              tagWindowFromVoiLut(metaData.get("voiLutModule", ws.imageId)),
-              suv?.scale ?? 1,
-            )
-          : undefined;
+        const win = ws ? adjustedWindowForViewer3d({ center: ws.center, width: ws.width }, ws.source, suv?.scale ?? 1) : undefined;
         const ctx = { study, series, c: dims?.c ?? 0, t: ph ? 0 : dims?.t ?? 0, range: tile.range, cal, calOrigin: "launch", win, phase: ph?.phase, phaseParts: ph && tile.concat ? tile.concat.parts.map((p, i) => ({ study: p.study, series: p.series, label: tile.concat!.labels[i] ?? "" })) : undefined, ts: Date.now() };
         localStorage.setItem("graphy-viewer3d-ctx", JSON.stringify(ctx));
         const d = desktop();
@@ -3259,6 +3387,7 @@ function TileGrid({
         else notify(t(r.key));
       },
       exportImage: () => { void openImageExport(); },
+      exportMovie: () => openMovieExport(),
       toggleKeyImage: () => {
         const tid = resolveRoiEditTarget();
         const tile = patient.tiles.find((tl) => tl.id === tid);
@@ -3337,6 +3466,16 @@ function TileGrid({
   })();
 
   const wlPresets = useWlPresets();
+  // W/L の一覧は、操作の対象のうち最後に触ったタイルに合わせる。
+  const lastTouchedTile = useSyncExternalStore(subscribeFocusedTile, getFocusedTile);
+  const wlRefTile = (() => {
+    const pool = selectedIds.size > 0 ? patient.tiles.filter((tl) => selectedIds.has(tl.id)) : patient.tiles;
+    const last = focusedTileId ?? lastTouchedTile;
+    return pool.find((tl) => tl.id === last) ?? pool[0];
+  })();
+  const wlModality = wlRefTile ? wlRefTile.series.modality ?? "" : undefined;
+  const wlWindows = useSyncExternalStore(subscribeTileWindows, () => getTileWindows(wlRefTile?.id));
+  const wlContext = { modality: wlModality, windows: wlWindows };
   useAssistantBridge({
     tileIds: patient.tiles.map((tl) => tl.id),
     resolveTargets,
@@ -3353,7 +3492,9 @@ function TileGrid({
     layoutSetting: patient.gridCols, // 0 = 自動。元に戻すとき自動を固定の列数にしない
     setTool: applyTool, // アシスタント・外部クライアントの操作は、使用回数に数えない
     setLayoutCols: (c) => onSetGrid(patient.patientKey, 0, c),
-    presets: wlPresets.map((p) => ({ key: p.key, label: presetLabel(p, t), center: p.center, width: p.width })),
+    presets: wlPresetsForModality(wlPresets, wlModality)
+      .filter(isSetPreset)
+      .map((p) => ({ key: p.key, label: presetLabel(p, t), center: p.center, width: p.width, modality: p.modality })),
     captureTile: async (tileId, withRoi, crop) => {
       let rect = null;
       if (crop) {
@@ -3454,6 +3595,45 @@ function TileGrid({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // W/L プリセットの F キー。マウスの下のタイル（無ければ最後に触ったタイル）だけに当てる。
+  // 戻り値: 割り当てがあった（ブラウザの既定動作を止める）か。
+  const wlKeyRef = useRef<(fkey: WlFKey, pointed: string | null, repeat: boolean) => boolean>(() => false);
+  wlKeyRef.current = (fkey, pointed, repeat) => {
+    const id = pointed ?? focusedTileId ?? getFocusedTile();
+    const tile = patient.tiles.find((tl) => tl.id === id) ?? (patient.tiles.length === 1 ? patient.tiles[0] : undefined);
+    if (!tile) return false;
+    const modality = normalizeModality(tile.series.modality);
+    const r = resolveFKey(wlPresets, fkey, modality);
+    const assigned = r.kind !== "none";
+    if (repeat) return assigned;
+    if (r.kind === "apply") runViewerCommand([tile.id], (c) => c.applyWlPreset(r.preset));
+    else if (r.kind === "unset") emitToast(t("viewer2d.wl.key.unset", { name: presetLabel(r.preset, t), key: fkey }));
+    else emitToast(t("viewer2d.wl.key.none", { key: fkey, modality: modality || "-" }));
+    return assigned;
+  };
+  useEffect(() => {
+    let pointer: { x: number; y: number } | null = null;
+    const onMove = (e: MouseEvent) => { pointer = { x: e.clientX, y: e.clientY }; };
+    const onOut = (e: MouseEvent) => { if (!e.relatedTarget) pointer = null; };
+    const onKey = (e: KeyboardEvent) => {
+      const fkey = parseFKey(e.key);
+      if (!fkey || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (isTextEntryTarget(e.target) || isInsideViewerOverlay(e.target)) return;
+      if (document.querySelector('[data-testid="wl-preset-dialog"]')) return;
+      const under = pointer ? document.elementFromPoint?.(pointer.x, pointer.y)?.closest("[data-tile-id]") : null;
+      // 割り当てがあるキーだけ、ブラウザの F5（再読み込み）などより W/L を優先する。
+      if (wlKeyRef.current(fkey, under?.getAttribute("data-tile-id") ?? null, e.repeat)) e.preventDefault();
+    };
+    window.addEventListener("mousemove", onMove, true);
+    window.addEventListener("mouseout", onOut, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousemove", onMove, true);
+      window.removeEventListener("mouseout", onOut, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
   return (
     <div style={tileArea}>
       {/*
@@ -3470,6 +3650,7 @@ function TileGrid({
         panelVisible={panelVisible}
         scaleBarOn={scaleBarOn}
         activeTool={activeTool}
+        wl={wlContext}
         gridRows={patient.gridRows}
         gridCols={patient.gridCols}
         isDemo={isDemo}
@@ -3504,6 +3685,7 @@ function TileGrid({
         selectedCount={selectedIds.size}
         targetCount={n}
         targetLabel={toolbarTargetLabel}
+        wl={wlContext}
       />
       {lutOpen && (
         <LutDialog
@@ -3518,6 +3700,8 @@ function TileGrid({
             // 適用は対象タイル全部へ同じ絶対値の LUT・同じ範囲で送る。
             loadContext: (scope, onProgress) => {
               const ref = resolveTargets()[0];
+              // ROI 内のヒストグラムも、全画素を読んだのと同じタイルから読む。
+              lutRefTileRef.current = ref ?? null;
               if (!ref) return Promise.resolve(null);
               const ids =
                 scope === "series"
@@ -3528,6 +3712,10 @@ function TileGrid({
             },
             onApplyUserLut: (lut, range) => runViewerCommand(resolveTargets(), (c) => c.applyUserLut(lut, range)),
             current: ((r) => (r ? (queryViewerCommand(r, (c) => c.getUserLut())?.lut ?? null) : null))(resolveTargets()[0]),
+            roi: createLutRoiSource2d(() => {
+              const ref = lutRefTileRef.current;
+              return ref ? (queryViewerCommand(ref, (c) => c.getLutRoiContext()) ?? null) : null;
+            }),
           }}
         />
       )}
@@ -3950,6 +4138,7 @@ function TileGrid({
           snapshot={imageExport.snapshot}
           meta={imageExport.meta}
           blocks={imageExport.blocks}
+          tone={queryViewerCommand(imageExport.tileId, (c) => c.getToneRender())?.kind ?? null}
           cropRect={imageExport.cropRect}
           initial={imageExport.initial}
           request={imageExport.request}
@@ -3965,6 +4154,20 @@ function TileGrid({
             emitToast(info ? t(info.location ? "imgExport.series.doneAt" : "imgExport.series.done", { n: info.count, path: info.location ?? "" }) : t("imgExport.done"));
           }}
           onClose={() => setImageExport(null)}
+        />
+      )}
+      {movieExport && (
+        <MovieExportDialog
+          count={movieExport.source.ids.length}
+          excluded={movieExport.source.excluded}
+          phase={movieExport.source.phase ? { count: movieExport.source.phase.ids.length, excluded: movieExport.source.phase.excluded, labels: movieExport.source.phase.labels, blocked: movieExport.source.phase.blocked } : null}
+          defaultFps={movieExport.source.fps}
+          block={movieExport.block}
+          fileName={(d) => movieFileName(movieExport.meta, "mp4", d)}
+          renderPreview={(o) => renderMoviePreview(movieExport, o)}
+          run={(o, ctl) => runMovieExport(movieExport, o, ctl)}
+          saveZip={(zip, d) => saveMovieBytes(zip, movieFileName(movieExport.meta, "zip", d), "zip")}
+          onClose={() => setMovieExport(null)}
         />
       )}
       {saveSc && (
@@ -4061,7 +4264,21 @@ function TileGrid({
               return s ? { center: s.center, width: s.width } : null;
             });
           }}
+          readTone={() => queryViewerCommand(wlAdjust.tileIds[0], (c) => c.getToneState())}
+          onTone={(choice) => {
+            runViewerCommand(wlAdjust.tileIds, (c) => c.setToneChoice(choice));
+            return queryViewerCommand(wlAdjust.tileIds[0], (c) => {
+              const s = c.getWindowState();
+              return s ? { center: s.center, width: s.width } : null;
+            });
+          }}
           onClose={() => setWlAdjust(null)}
+          onRangePick={(done) => {
+            const ids = wlAdjust.tileIds;
+            const stop = () => runViewerCommand(ids, (c) => c.setRangePick(null));
+            runViewerCommand(ids, (c) => c.setRangePick((result) => { stop(); done(result); }));
+            return stop;
+          }}
         />
       )}
       </div>
@@ -4156,6 +4373,8 @@ function TileCell({
   // Fusion: オーバーレイ W/L の上書き（null で DICOM 既定/自動）と、その既定値（入力の初期表示用）。
   const [fusionWL, setFusionWL] = useState<{ center: number; width: number } | null>(null);
   const [fusionAutoWL, setFusionAutoWL] = useState<{ center: number; width: number } | null>(null);
+  // Fusion: 前景に当たっている階調（札。線形は null）。
+  const [fusionTone, setFusionTone] = useState<"sigmoid" | "voilut" | null>(null);
   // Fusion: 等値線（前景の表示単位の値 1 本）。保存しないタイルの UI 状態（前景 W/L と同じ扱い）。
   const [isolineOn, setIsolineOn] = useState(false);
   const [isolineLevel, setIsolineLevel] = useState<number | null>(null);
@@ -4415,6 +4634,8 @@ function TileCell({
         onAutoWL={handleFusionAutoWL}
         onSpatialChange={setFusionSpatial}
         onLayoutChange={setFusionLayout}
+        voiTone
+        onToneChange={setFusionTone}
       />
     );
   }, [tile.fusion, mode, fusionC, fusionT, fusionLut, fusionWL, isolineOn, isolineLevel, fusionAdjust,
@@ -4723,6 +4944,7 @@ function TileCell({
           tDimension={fusionLayout.tDimension}
           fusionLut={fusionLut}
           wl={fusionWL ?? fusionAutoWL}
+          tone={fusionTone}
           isolineOn={isolineOn}
           isolineLevel={isolineLevel}
           isolineEnabled={fusionSpatial}
@@ -4871,6 +5093,7 @@ function FusionControlBar({
   tDimension,
   fusionLut,
   wl,
+  tone,
   isolineOn,
   isolineLevel,
   isolineEnabled,
@@ -4903,6 +5126,8 @@ function FusionControlBar({
   fusionLut: LutData | null;
   /** 現在のオーバーレイ W/L（上書き値 or 既定値）。 */
   wl: { center: number; width: number } | null;
+  /** 前景に当たっている階調（線形は null）。 */
+  tone: "sigmoid" | "voilut" | null;
   /** 等値線（前景の表示単位の値で 1 本）。空間 Fusion のときだけ効く。 */
   isolineOn: boolean;
   isolineLevel: number | null;
@@ -4948,6 +5173,9 @@ function FusionControlBar({
   const applyWL = () => {
     const c = Number(wlText);
     const w = Number(wwText);
+    // 階調の表示中は、値を変えずに欄を離れただけなら窓を変えたことにしない（VOI LUT が線形になるため）。
+    const unchanged = !!wl && wlText === String(Math.round(wl.center * 100) / 100) && wwText === String(Math.round(wl.width * 100) / 100);
+    if (tone && unchanged) return;
     if (Number.isFinite(c) && Number.isFinite(w) && w > 0) onWLChange(c, w);
   };
   // 等値線の値の下書き（確定は Enter・blur）。
@@ -5103,6 +5331,7 @@ function FusionControlBar({
         <button onClick={onWLAuto} title={t("viewer2d.fusion.wlAuto")} style={fusionAutoBtn}>
           {t("viewer2d.wl.adjust.auto")}
         </button>
+        {tone && <ToneBadge kind={tone} testId="fusion-voi-tone" />}
       </div>
 
       {/* 等値線（前景が指定値をとる位置に線を重ねる。前景の表示単位で入力） */}

@@ -1,5 +1,9 @@
 name: CI
 
+# 🟡 macOS は CI の matrix から外した（2026-12-23）。GitHub 側で runner が割り当てられず、ステップ 0 件のまま 15 分で
+#    cancelled になり、直近 30 回中 11 回が赤かった（continue-on-error でも全体は赤のまま）。macOS の実機相当の検査は
+#    release.yml（ビルド・スモーク）と check-shell-vars.py（bash 3.2 の変数展開）が行う。
+
 on:
   push:
     branches: [master, main]
@@ -38,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]  # macOS は release.yml で見る（下の注）
     runs-on: ${{ matrix.os }}
     # 🚨 上限を切る。2026-08-27 に **macOS ランナーで Maven Central の DNS が引けず
     #    （`repo.maven.apache.org: nodename nor servname provided`）、ミラーも 503** という
@@ -85,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]  # macOS は release.yml で見る（下の注）
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

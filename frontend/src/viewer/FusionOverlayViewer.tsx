@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { suvForImageId } from "./suvStore";
 import { fusionBlendCss, type FusionBlend } from "./fusionBlend";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { imageLoader, metaData } from "@cornerstonejs/core";
@@ -15,6 +16,9 @@ import { imageIdForInstance, type ViewerMode } from "./imageId";
 import { getModalityCalibration } from "./pixelCalibration";
 import { probeMetaOf } from "./fusionProbeMeta";
 import { toFusionSlice, type RawFusionSlice } from "./fusionSlice";
+import { seriesToneOf, toneAfterWindowChange, type SeriesTone } from "./seriesTone";
+import { voiLutDomain, type ToneRender } from "./toneCurve";
+import { isGrayLut } from "./grayLut";
 import { subscribeSuvStore } from "./suvStore";
 import { extractIsolines, isolinesToPath } from "./isoline";
 import { recordFusionResample } from "./gpuResample/fusionResampleStats";
@@ -25,7 +29,7 @@ import { registerFusionProbe, setFusionProbeData, unregisterFusionProbe } from "
 import { fetchSeriesLayout, type Instance, type SeriesLayoutDto } from "../api";
 import {
   toImageData,
-  autoWindowLevel,
+  fusionDefaultWindow,
   type FusionVolume,
   type FusionSlice,
   type BackgroundSliceMeta,
@@ -157,6 +161,8 @@ export function FusionImageViewer({
   invertValues,
   mixBlendMode,
   probeLabel,
+  voiTone = false,
+  onToneChange,
 }: {
   instances: Instance[];
   mode: ViewerMode;
@@ -215,6 +221,10 @@ export function FusionImageViewer({
   mixBlendMode?: React.CSSProperties["mixBlendMode"];
   /** プローブに添える名前（フィルタ層の `r2` など）。状態バーの層ごとの値に使う。 */
   probeLabel?: string;
+  /** 前景に DICOM の階調（SIGMOID・VOI LUT）を当てる。色の LUT の間は線形。 */
+  voiTone?: boolean;
+  /** 当たっている階調を親へ知らせる（線形は null）。 */
+  onToneChange?: (kind: "sigmoid" | "voilut" | null) => void;
 }) {
   const imageIds = useMemo(
     () => instances.map((i) => imageIdForInstance(mode, i.sopInstanceUid, studyUid, seriesUid)),
@@ -273,6 +283,31 @@ export function FusionImageViewer({
     return () => unregisterFusionProbe(viewportId);
   }, [viewportId]);
 
+  // ── 前景の階調 ──────────────────────────────────────────────
+  // undefined は読み込み中。決まるまで描かない（線形で一度出してから変わるのを避ける）。
+  const [seriesTone, setSeriesTone] = useState<SeriesTone | null | undefined>(voiTone ? undefined : null);
+  useEffect(() => {
+    if (!voiTone) {
+      setSeriesTone(null);
+      return;
+    }
+    let alive = true;
+    setSeriesTone(undefined);
+    seriesToneOf(imageIds)
+      .catch(() => null)
+      .then((tn) => { if (alive) setSeriesTone(tn); });
+    return () => { alive = false; };
+  }, [voiTone, imageIds]);
+  const overridden = typeof windowCenter === "number" && typeof windowWidth === "number" && windowWidth > 0;
+  const colored = !!lut && !isGrayLut(lut);
+  const shownTone: SeriesTone | null = !seriesTone || colored ? null : overridden ? toneAfterWindowChange(seriesTone) : seriesTone;
+  const onToneChangeRef = useRef(onToneChange);
+  onToneChangeRef.current = onToneChange;
+  useEffect(() => {
+    onToneChangeRef.current?.(shownTone?.kind ?? null);
+  }, [shownTone?.kind]);
+  useEffect(() => () => onToneChangeRef.current?.(null), []);
+
   // ── Canvas（base 矩形に重ねる単一キャンバス） ──────────────────
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // 等値線の元になる、背景の画素格子に載った前景値（状態バーと同じ配列）。空間 Fusion で描けたときだけ持つ。
@@ -302,7 +337,7 @@ export function FusionImageViewer({
    * React が書き戻して canvas がクリアされ、描画済みオーバーレイが消えるため）。
    */
   const drawValues = useCallback(
-    (values: Float32Array, cols: number, rows: number, center: number, width: number, activeLut?: typeof lut) => {
+    (values: Float32Array, cols: number, rows: number, center: number, width: number, activeLut?: typeof lut, tone?: ToneRender | null) => {
       if (invertValues) values = values.map((v) => -v);
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -310,7 +345,7 @@ export function FusionImageViewer({
       if (canvas.height !== rows) canvas.height = rows;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
-      ctx.putImageData(toImageData(values, cols, rows, center, width, activeLut), 0, 0);
+      ctx.putImageData(toImageData(values, cols, rows, center, width, activeLut, tone), 0, 0);
     },
     [invertValues],
   );
@@ -328,19 +363,22 @@ export function FusionImageViewer({
       pendingRef.current = true;
       return;
     }
-    if (!fgDto) return;
+    if (!fgDto || seriesTone === undefined) return;
     const activeLut = lut;
+    // 表の入力は校正前の値なので、SUV などの係数を添える。
+    const renderTone = (sampleId: string): ToneRender | null =>
+      shownTone?.kind === "voilut" ? { kind: "voilut", lut: shownTone.lut, scale: suvForImageId(sampleId)?.scale } : shownTone;
 
     // W/L 解決: 上書き値があればそれを、無ければ DICOM 既定 or 自動を用い、既定値は親へ通知。
-    const resolveWL = (voiLut: AnyObj, values: Float32Array): { center: number; width: number } => {
+    const resolveWL = (sampleId: string, values: Float32Array): { center: number; width: number } => {
       if (typeof windowCenter === "number" && typeof windowWidth === "number" && windowWidth > 0) {
         return { center: windowCenter, width: windowWidth };
       }
-      let def: { center: number; width: number };
-      if (typeof voiLut.windowCenter === "number" && typeof voiLut.windowWidth === "number" && voiLut.windowWidth > 0) {
-        def = { center: voiLut.windowCenter, width: voiLut.windowWidth };
-      } else {
-        def = autoWindowLevel(values);
+      let def = fusionDefaultWindow(metaData.get("voiLutModule", sampleId) ?? {}, suvForImageId(sampleId), values);
+      if (shownTone?.kind === "voilut") {
+        const d = voiLutDomain(shownTone.lut);
+        const k = suvForImageId(sampleId)?.scale ?? 1;
+        def = { center: (k * (d.lower + d.upper)) / 2, width: k * (d.upper - d.lower) };
       }
       onAutoWLRef.current?.(def.center, def.width);
       return def;
@@ -560,9 +598,8 @@ export function FusionImageViewer({
           recordFusionResample(performance.now() - t0, bgMeta.cols, bgMeta.rows, fgVolume.slices.length, !!xf);
         }
         const fgSampleId = fgZStack[loadedSlices[0].zIdx] ?? "";
-        const voiLut: AnyObj = metaData.get("voiLutModule", fgSampleId) ?? {};
-        const { center, width } = resolveWL(voiLut, fusionPixels);
-        drawValues(fusionPixels, bgCols, bgRows, center, width, activeLut);
+        const { center, width } = resolveWL(fgSampleId, fusionPixels);
+        drawValues(fusionPixels, bgCols, bgRows, center, width, activeLut, renderTone(fgSampleId));
         // 背景の画素格子に載った前景値。位置合わせを掛けているなら**ワープ後・補間後**の値。
         setFusionProbeData(viewportId, { values: fusionPixels, cols: bgCols, rows: bgRows, ...probeMetaOf(fgSampleId), label: probeLabel, exactAt: resampled.exactAt });
         setIsoGrid({ values: fusionPixels, cols: bgCols, rows: bgRows });
@@ -583,9 +620,8 @@ export function FusionImageViewer({
         const { scale, offset } = getModalityCalibration(img, fgId);
         const values = new Float32Array(cols * rows);
         for (let i = 0; i < values.length; i++) values[i] = pix[i] * scale + offset;
-        const voiLut: AnyObj = metaData.get("voiLutModule", fgId) ?? {};
-        const { center, width } = resolveWL(voiLut, values);
-        drawValues(values, cols, rows, center, width, activeLut);
+        const { center, width } = resolveWL(fgId, values);
+        drawValues(values, cols, rows, center, width, activeLut, renderTone(fgId));
         // 非空間フォールバックは前景自身の格子。読み出し側（sampleFusionValue）が base 格子との
         // 比例で対応づける（引き伸ばして重ねているのと同じ対応）。
         setFusionProbeData(viewportId, { values, cols, rows, ...probeMetaOf(fgId), label: probeLabel });
@@ -601,7 +637,7 @@ export function FusionImageViewer({
     // ⚠ 親のコールバック（onAutoWL / onSpatialChange）は**依存に入れない**。ref 経由で呼んでいる。
     // 入れると、レンダプロップ内で毎レンダ生成される関数によって再計算が毎レンダ走る。
   }, [baseImageId, baseIndex, baseCount, viewportId, fgDto, overlayC, overlayT, lut, windowCenter, windowWidth,
-      adjust, registration, notifySpatial, drawValues, clearCanvas, suvTick, probeLabel]);
+      adjust, registration, notifySpatial, drawValues, clearCanvas, suvTick, probeLabel, seriesTone, shownTone]);
 
   useEffect(() => {
     runFusionRef.current = () => { void runFusion(); };
