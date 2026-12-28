@@ -118,6 +118,7 @@ import { srGroupPayload } from "./srPayload";
 import { registerPresentationTarget, registerViewerCommands, requestTool, type ViewerCommands, type ViewerDerivedSeriesRequest, type ViewerDerivedSeriesResult, type ViewerOverlay, type ViewerPixelData, type ViewerPdfDocumentRequest, type ViewerSrRequest, type ViewerSrResult, type ViewerPixelDataOptions, type ViewerAngioReportRequest, type ViewerPresentationStateRequest, type ViewerRoi, type ViewerSpatialCalibration, type ViewerTargetInfo, type ViewerViewState, type ViewerXaState, type ViewerXaCine, ViewerLabelVolume, ViewerLabelVolumeResult , type RangePickResult } from "./viewerCommands";
 import { bytesToBase64, studyMismatch } from "./pdfDocument";
 import { buildCreatedRoiMeta, buildPluginMeta, computeCalipers, hasShapeCalipers, pickPluginMeta, planeHasGeometry, readRoiStats, roiPointsPx, roiVerticesLps } from "./roiRead";
+import { caliperPointsPx } from "./roiStats";
 import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR, cancelContourDrawing, guardSculptor, sculptorToolConfig } from "./roiContourTools";
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
 import { parsePluginVolumeImageId } from "../plugins/pluginVolumeScheme";
@@ -3028,7 +3029,7 @@ export function Viewer2D({
       const tool = (a.metadata?.toolName as string) ?? "";
       // 形状ベースの長径・短径は「輪郭として意味づけられるツール」だけに出す
       // （Bidirectional の 4 ハンドルの最遠距離はユーザーが引いた長軸より長くなり得る）。
-      const cal = hasShapeCalipers(tool) ? computeCalipers(points, sx, sy) : null;
+      const cal = hasShapeCalipers(tool) ? computeCalipers(caliperPointsPx(tool, points, basis), sx, sy) : null;
       // ツール値の length / shortAxis は **mm のときだけ**出す。画素間隔が無いシリーズでは
       // Cornerstone が px で計算するため、そのまま mm として渡すと単位が壊れる。
       const toolMm = stats.lengthUnit === undefined || stats.lengthUnit === "mm";
