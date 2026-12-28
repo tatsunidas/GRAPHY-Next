@@ -3,6 +3,17 @@
  * Windows では BART は WSL2 の中にあるので、MR_RECON_BART に `\\wsl.localhost\<ディストリビューション>\…\bart` を指定し、wsl.exe 経由で起動する。
  */
 import { execFileSync } from "node:child_process";
+import type { Page } from "@playwright/test";
+
+/**
+ * 更新の案内（新しい版があるとき、起動後の不定の時刻に出てメイン画面を覆う）を、操作を妨げたときに「後で」で閉じる。
+ * 起動時に 1 回閉じるだけでは、その後に出た案内に最初の操作が覆われる。
+ */
+export async function dismissUpdateNoticeWhenShown(page: Page): Promise<void> {
+  await page.addLocatorHandler(page.getByRole("button", { name: /^(後で|Later)$/ }), async (later) => {
+    await later.click();
+  });
+}
 
 const UNC = /^\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)(\\.*)$/i;
 

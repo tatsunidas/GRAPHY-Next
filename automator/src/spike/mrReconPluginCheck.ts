@@ -26,7 +26,8 @@ import { dismissStartupDialogs } from "../common/dismissDialogs.js";
 import { DesktopDriver, DESKTOP_RUN_DATA_DIR } from "../driver/desktopDriver.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { createChecker } from "./computeSpikeShared.js";
-import { runBart } from "./mrReconBart.js";
+import { dismissUpdateNoticeWhenShown, runBart } from "./mrReconBart.js";
+import { roiInViewer } from "./mrReconViewerRoi.js";
 
 const PLUGIN_ID = "vis-mr-recon";
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "mr-recon");
@@ -186,6 +187,7 @@ async function main(): Promise<number> {
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });
     await dismissStartupDialogs(page);
+    await dismissUpdateNoticeWhenShown(page);
     await page.getByTestId("mainscreen-menu-plugins").click();
     await page.getByTestId(`plugin-item-${PLUGIN_ID}`).click();
     await tid(page, "bart-bar").waitFor({ state: "visible", timeout: 30_000 });
@@ -801,147 +803,12 @@ async function main(): Promise<number> {
       document.querySelectorAll<HTMLButtonElement>(".graphy-plugin-window__close").forEach((b) => b.click());
     });
     await page.waitForFunction(() => document.querySelectorAll(".graphy-plugin-window").length === 0, null, { timeout: 10_000 });
-    /** 保管庫のマップを 2D ビューアで開き、管 1 の上に ROI を置いて、平均と単位を読む。 */
-    const roiInViewer = async (o: { name: string; desc: RegExp; size: number; truth: number; tol: number; unit: string; shot: string }): Promise<string> => {
-    let b0Study = "";
-    let b0Series = "";
-    for (const st of (await (await fetch(`${base}/api/studies`)).json()) as { studyInstanceUid: string }[]) {
-      const series = (await (await fetch(`${base}/api/studies/${st.studyInstanceUid}/series`)).json()) as { seriesInstanceUid: string; seriesDescription: string | null }[];
-      const hit = series.find((se) => o.desc.test(se.seriesDescription ?? ""));
-      if (hit) {
-        b0Study = st.studyInstanceUid;
-        b0Series = hit.seriesInstanceUid;
-      }
-    }
-    check(b0Series !== "", `保管庫に ${o.name} マップのシリーズがある`);
-    page.once("dialog", (d) => void d.accept().catch(() => undefined));
-    const dates = page.locator('input[type="date"]');
-    await dates.nth(0).fill("");
-    await dates.nth(1).fill("");
-    await page.getByTestId("search-submit-button").click();
-    await page.getByTestId(`study-row-${b0Study}`).click({ timeout: 20_000 });
-    await page.getByTestId(`series-row-${b0Series}`).click({ timeout: 20_000 });
-    await page.waitForTimeout(1500);
-    const viewer = await driver.waitForNewPage(
-      () => page.getByTestId("viewer2d-toolbar-button").click(),
-      (url) => url.includes("2dviewer"),
-    );
-    await viewer.getByTestId("series-viewer-root").first().waitFor({ state: "visible", timeout: 30_000 });
-    await viewer.waitForTimeout(4000);
-    await viewer.screenshot({ path: path.join(OUT_DIR, `${o.shot}.png`) });
-    // 画面の位置と画素の位置の対応を、カーソル位置の表示（状態バーの XY）を 2 点で読んで求める。
-    const box = (await viewer.getByTestId("viewer2d-canvas-host").first().locator("canvas").first().boundingBox())!;
-    const readXY = async (px: number, py: number) => {
-      // 表示は、カーソルが動いたときに更新される。隣から動かして読み、数が出るまで繰り返す。
-      for (let attempt = 0; attempt < 6; attempt++) {
-        await viewer.mouse.move(px - 3, py - 3);
-        await viewer.mouse.move(px, py, { steps: 3 });
-        await viewer.waitForTimeout(500);
-        const xy = (await viewer.getByTestId("status-xy").first().innerText()).match(/-?\d+(?:\.\d+)?/g) ?? [];
-        const value = (await viewer.getByTestId("status-value").first().innerText()).match(/-?\d+(?:\.\d+)?(?:e-?\d+)?/) ?? ["NaN"];
-        if (xy.length >= 2) return { fx: Number(xy[xy.length - 2]), fy: Number(xy[xy.length - 1]), value: Number(value[0]) };
-      }
-      return { fx: NaN, fy: NaN, value: NaN };
-    };
-    // 値なし（NaN）の画素の上では座標が表示されない（管の壁・物体の外）。中央のまわりの点を順に試し、座標を読めた 2 点を使う。
-    const probes: { p: number[]; fx: number; fy: number }[] = [];
-    for (const [dx, dy] of [[-0.03, -0.12], [0.03, 0.2], [0.0, 0.0], [-0.05, 0.1], [0.05, -0.1], [0.02, -0.2], [-0.02, 0.15]]) {
-      const p = [box.x + box.width * (0.5 + dx), box.y + box.height * (0.5 + dy)];
-      const r = await readXY(p[0], p[1]);
-      if (Number.isFinite(r.fx) && Number.isFinite(r.fy)) probes.push({ p, fx: r.fx, fy: r.fy });
-    }
-    let pair: (typeof probes)[number][] | null = null;
-    for (const u of probes) {
-      for (const v of probes) {
-        if (Math.abs(u.fx - v.fx) > 10 && Math.abs(u.fy - v.fy) > 10 && (!pair || Math.abs(u.fx - v.fx) > Math.abs(pair[0].fx - pair[1].fx))) pair = [u, v];
-      }
-    }
-    const nan = { p: [NaN, NaN], fx: NaN, fy: NaN };
-    const [a, b] = pair ?? [nan, nan];
-    const pA = a.p;
-    const pB = b.p;
-    const toScreen = (fx: number, fy: number) => [pA[0] + ((fx - a.fx) * (pB[0] - pA[0])) / (b.fx - a.fx), pA[1] + ((fy - a.fy) * (pB[1] - pA[1])) / (b.fy - a.fy)];
-    const calibrated = Number.isFinite(a.fx) && Number.isFinite(a.fy) && Number.isFinite(b.fx) && Number.isFinite(b.fy) && b.fx !== a.fx && b.fy !== a.fy;
-    check(calibrated, `カーソル位置の画素の座標を 2 点で読めた（${a.fx}, ${a.fy}）（${b.fx}, ${b.fy}）`);
-    if (!calibrated) throw new Error("2D ビューアのカーソル位置を読めないので、ROI を置けません");
-    // 管 1 の中心は、BART の画像 [x, y]（192 画素のとき）で (114.3, 83.6)。プラグインが仮の向きを明示するので、DICOM でも
-    // 列が x、行が y になる（反転も転置も無い）。カーソル位置の値（状態バー）が、入れ替えた位置より真値に近いことで確かめる。
-    const cx = (114.3 * o.size) / 192;
-    const cy = (83.6 * o.size) / 192;
-    // 1 画素の値は雑音で真値から外れる（R2* は画素ごとの標準偏差が許容より大きい）ので、ここでは向きを決めるだけにし、
-    // 真値との一致は ROI の平均で見る。
-    let tube: number[] | null = null;
-    let nearest = Infinity;
-    const seen: number[] = [];
-    for (const cand of [[cx, cy], [cy, cx]]) {
-      const scr = toScreen(cand[0], cand[1]);
-      const at = await readXY(scr[0], scr[1]);
-      console.log(`    画素 (${cand[0]}, ${cand[1]}) のカーソル位置の値: ${at.value}（読んだ座標 ${at.fx}, ${at.fy}）`);
-      seen.push(at.value);
-      if (Math.abs(at.value - o.truth) < nearest) {
-        nearest = Math.abs(at.value - o.truth);
-        tube = cand;
-      }
-    }
-    check(tube !== null && seen.length === 2 && Math.abs(seen[0] - seen[1]) > o.tol, `${o.name}: 行と列の 2 通りの位置でカーソル位置の値が違い（${seen.join("、")} ${o.unit}）、真値 ${o.truth} に近い方を管 1 とした`);
-    check(tube?.[0] === cx && tube?.[1] === cy, `${o.name}: 管 1 は、列 = BART の x、行 = BART の y の位置にある`, tube);
-    const half = (4 * o.size) / 192;
-    const center = tube ?? [cx, cy];
-    const corners = [[-half, -half], [half, -half], [half, half], [-half, half]].map((d) => toScreen(center[0] + d[0], center[1] + d[1]));
-    await viewer.getByTestId("viewer2d-menu-roi").click();
-    await viewer.getByRole("button", { name: /ポリゴン ROI（閉）|Polygon ROI \(closed\)/ }).first().click();
-    await viewer.waitForTimeout(300);
-    const drawn = await viewer.evaluate(`
-      (function (pts) {
-        var host = document.querySelector('[data-testid="viewer2d-canvas-host"]');
-        var canvas = host && host.querySelector("canvas");
-        if (!canvas) return null;
-        function fire(type, x, y, btns, detail) {
-          var common = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: 0, buttons: btns, detail: detail || 0 };
-          canvas.dispatchEvent(new PointerEvent(type, Object.assign({}, common, { pointerId: 1, pointerType: "mouse", isPrimary: true })));
-          canvas.dispatchEvent(new MouseEvent(type.replace("pointer", "mouse"), common));
-        }
-        for (var i = 0; i < pts.length; i++) {
-          fire("pointermove", pts[i][0], pts[i][1], 0);
-          fire("pointerdown", pts[i][0], pts[i][1], 1);
-          fire("pointerup", pts[i][0], pts[i][1], 0);
-        }
-        var last = pts[pts.length - 1];
-        fire("pointerdown", last[0], last[1], 1, 2);
-        fire("pointerup", last[0], last[1], 0, 2);
-        canvas.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, composed: true, clientX: last[0], clientY: last[1], detail: 2 }));
-        return pts.length;
-      })(${JSON.stringify(corners)})
-    `);
-    check(drawn !== null, "2D ビューアの画像の上に ROI を描いた", drawn);
-    await viewer.waitForTimeout(2000);
-    const roiLines = (await viewer.evaluate(`
-      (function () {
-        var host = document.querySelector('[data-testid="viewer2d-canvas-host"]');
-        var out = [];
-        if (!host) return out;
-        host.querySelectorAll("svg text").forEach(function (t) {
-          var spans = t.querySelectorAll("tspan");
-          if (spans.length) spans.forEach(function (s) { out.push((s.textContent || "").trim()); });
-          else out.push((t.textContent || "").trim());
-        });
-        return out.filter(function (s) { return s.length > 0; });
-      })()
-    `)) as string[];
-    console.log(`    ROI の脇の表示: ${JSON.stringify(roiLines)}`);
-    const meanLine = roiLines.find((l) => /平均|Mean/i.test(l)) ?? "";
-    const meanValue = Number((meanLine.match(/-?\d+(?:\.\d+)?/) ?? ["NaN"])[0]);
-    check(Math.abs(meanValue - o.truth) <= o.tol, `${o.name}: ROI の平均が、管 1 の真値 ${o.truth} ${o.unit} と ${o.tol} 以内で合う: ${meanLine}`);
-    check(meanLine.includes(o.unit), `${o.name}: ROI の統計に単位（${o.unit}）が出る`);
-    await viewer.screenshot({ path: path.join(OUT_DIR, `${o.shot}-roi.png`) });
-    await viewer.close();
-    return b0Series;
-    };
-    const b0Series = await roiInViewer({ name: "B0", desc: /B0/, size: 192, truth: -20, tol: 2, unit: "Hz", shot: "10-viewer2d-b0" });
-    await roiInViewer({ name: "R2*", desc: /R2\*/, size: 192, truth: 10, tol: 0.5, unit: "1/s", shot: "11-viewer2d-r2s" });
+    const roiCtx = { driver, page, base, outDir: OUT_DIR, check };
+    const b0Series = await roiInViewer(roiCtx, { name: "B0", desc: /B0/, size: 192, truth: -20, tol: 2, unit: "Hz", shot: "10-viewer2d-b0" });
+    await roiInViewer(roiCtx, { name: "R2*", desc: /R2\*/, size: 192, truth: 10, tol: 0.5, unit: "1/s", shot: "11-viewer2d-r2s" });
     // T1 は、反転回復の合成データ（128 画素。管 1 の真値 400 ms、許容 5%）を通したときだけある。
     if (process.env.MR_RECON_SKIP_SLOW !== "1") {
-      await roiInViewer({ name: "T1", desc: /T1/, size: 128, truth: 400, tol: 20, unit: "ms", shot: "12-viewer2d-t1" });
+      await roiInViewer(roiCtx, { name: "T1", desc: /T1/, size: 128, truth: 400, tol: 20, unit: "ms", shot: "12-viewer2d-t1" });
     }
 
     console.log("\n[7] 出所の記録（保管庫に入れたシリーズごとに、BART の版・コマンド・入力の SHA-256 が残る）");
