@@ -5,7 +5,7 @@
  * 実行:  cd automator && MR_RECON_PLUGIN_DIR=<プラグインの作業コピー（ビルド済み）> MR_RECON_BART=<bart の実行ファイル> MR_RECON_PY=<pydicom の入った python> \
  *          GRAPHY_AUTOMATOR_HTTP_PORT=18830 GRAPHY_AUTOMATOR_SCP_PORT=18831 GRAPHY_AUTOMATOR_VITE_PORT=18833 timeout 1500 npx tsx src/spike/mrReconMcpCheck.ts
  *
- *   1. 既定（公開していない）: ツールが一覧に出ない。公開しても、編集の許可が無ければ出ない（5 つとも JAR のジョブを呼ぶ＝データを変更するツール）。
+ *   1. 既定（公開していない）: ツールが一覧に出ない。公開しても、編集の許可が無ければ出ない（7 つとも JAR のジョブを呼ぶ＝データを変更するツール）。
  *   2. 事前チェック: 実行の確認で［取り消す］→ declined。承認 → BART の版が返り、場所は返らない。
  *   3. 撮像シミュレーション: 返った NRMSE が、同じ手順を BART で直接実行した値と一致する。保管庫は変わらない。
  *   4. 再構成: 入力の誤り（無いファイル）は何も取り込まない。本体の取り込みの確認で「やめる」→ 増えない。「取り込む」→ 1 シリーズ増え、返った UID が保管庫にある。
@@ -24,7 +24,7 @@ import { DesktopDriver, DESKTOP_RUN_DATA_DIR } from "../driver/desktopDriver.js"
 import { importPaths } from "../fixtures/importFixtures.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { createChecker } from "./computeSpikeShared.js";
-import { runBart, wslTarget } from "./mrReconBart.js";
+import { dismissUpdateNoticeWhenShown, runBart, wslTarget } from "./mrReconBart.js";
 import { McpStdio } from "./mcpStdioClient.js";
 
 const PLUGIN_ID = "vis-mr-recon";
@@ -35,7 +35,7 @@ const BART = process.env.MR_RECON_BART ?? "";
 const PY = process.env.MR_RECON_PY ?? (process.platform === "win32" ? "python" : "python3");
 const PATIENT_ID = "MRRECON-MCP-7731";
 const { check, summary } = createChecker();
-const TOOL_NAMES = ["mr_recon_preflight", "mr_recon_image", "mr_recon_t1", "mr_recon_r2s_b0", "mr_recon_simulate", "mr_recon_read_sequence_file"];
+const TOOL_NAMES = ["mr_recon_preflight", "mr_recon_image", "mr_recon_t1", "mr_recon_t1_cardiac", "mr_recon_r2s_b0", "mr_recon_simulate", "mr_recon_read_sequence_file"];
 
 function bart(cwd: string, ...args: string[]): string {
   return runBart(BART, cwd, args);
@@ -126,13 +126,9 @@ async function main(): Promise<number> {
     check(plugins.some((p) => p.id === PLUGIN_ID), "backend がプラグインを読み込んでいる", plugins.map((p) => p.id));
 
     const mainPage = d.page;
+    await dismissUpdateNoticeWhenShown(mainPage);
     await mainPage.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });
     await mainPage.waitForTimeout(2000);
-    const later = mainPage.getByRole("button", { name: /^(後で|Later)$/ });
-    if (await later.isVisible().catch(() => false)) {
-      await later.click();
-      await mainPage.waitForTimeout(500);
-    }
     await mainPage.evaluate("localStorage.setItem('graphy.locale', 'ja')");
     await openFirstSeriesInViewer(mainPage, createStepRecorder());
     const viewer = await d.waitForNewPage(
@@ -173,13 +169,13 @@ async function main(): Promise<number> {
     const exposed = await setMcp({ pluginTools: [PLUGIN_ID] });
     check(exposed.ok, "環境設定（IPC）で公開できる", exposed);
     const expose = (await dlg()).log.filter((x) => /ツールを公開します/.test(x.message)).at(-1);
-    check(TOOL_NAMES.every((n) => (expose?.detail ?? "").includes(`${n}（データを変更。実行のたびに確認）`)), "公開の確認に、6 つのツールが「データを変更。実行のたびに確認」と出る", expose?.detail);
+    check(TOOL_NAMES.every((n) => (expose?.detail ?? "").includes(`${n}（データを変更。実行のたびに確認）`)), "公開の確認に、7 つのツールが「データを変更。実行のたびに確認」と出る", expose?.detail);
     check((await names()).length === 0, "編集の許可が無ければ、公開してもツールは出ない", await names());
     const noEdit = await mcp.call(`${T}mr_recon_preflight`, {});
     check(noEdit.isError && /edit-disabled/.test(noEdit.text), "編集の許可が無ければ edit-disabled", noEdit.text);
     writePrefs({ edit: true, plugins: [PLUGIN_ID] });
     const listed = await names();
-    check(TOOL_NAMES.every((n) => listed.includes(`${T}${n}`)) && listed.length === TOOL_NAMES.length, "編集の許可をオンにすると 6 つのツールが出る（本体の宣言の検査で 1 つも外されていない）", listed);
+    check(TOOL_NAMES.every((n) => listed.includes(`${T}${n}`)) && listed.length === TOOL_NAMES.length, "編集の許可をオンにすると 7 つのツールが出る（本体の宣言の検査で 1 つも外されていない）", listed);
 
     console.log("\n[2] 事前チェック");
     await setMode("decline");
@@ -288,6 +284,54 @@ async function main(): Promise<number> {
     check(map?.width === 128 && map?.height === 128, "画像の大きさ 128×128 が返る", map);
     check(yes.text.length < 4096 && !/dataB64/.test(yes.text), `結果は数値だけ（${yes.text.length} 文字。画素は返さない）`);
     await viewer.screenshot({ path: path.join(OUT_DIR, "02-after-import.png") });
+
+    console.log("\n[4b] 心臓の T1（心電の記録と窓で励起を選ぶ）");
+    const maker = path.join(SRC_DIR, "tools", "make_cardiac_phantom.py");
+    const cardiac = path.join(work, "cardiac");
+    const madeCardiac = fs.existsSync(maker) ? spawnSync(PY, ["-I", maker, BART, cardiac], { encoding: "utf8" }) : null;
+    if (!madeCardiac || madeCardiac.status !== 0) {
+      check(false, `【未達】拍動する合成データを作れないので、心臓の T1 のツールを通していません: ${madeCardiac?.stderr ?? "スクリプトなし"}`);
+    } else {
+      const truth = JSON.parse(fs.readFileSync(path.join(cardiac, "truth.json"), "utf8")) as { spokes: number; reps: number; trMs: number; flipDeg: number; tdMs: number };
+      // 窓に入る励起の数は、記録の値を別に数える。
+      const raw = fs.readFileSync(path.join(cardiac, "pmu.cfl"));
+      const pmu = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
+      let expectedSelected = 0;
+      for (let i = 0; i < pmu.length; i += 2) if (pmu[i] >= 350 && pmu[i] <= 790) expectedSelected++;
+      const cardiacArgs = { kspPath: path.join(cardiac, "ksp.hdr"), ecgPath: path.join(cardiac, "pmu.hdr"), windowMs: "350-790", fovSliceMm: "256x6", patientId: PATIENT_ID, trMs: truth.trMs, flipDeg: truth.flipDeg, tdMs: truth.tdMs };
+      const beforeCardiac = await seriesUids();
+      for (const [label, bad] of [["窓の書式が違う（350）", { ...cardiacArgs, windowMs: "350" }], ["開始 ≥ 終了（790-350）", { ...cardiacArgs, windowMs: "790-350" }]] as [string, Record<string, unknown>][]) {
+        const r = await mcp.call(`${T}mr_recon_t1_cardiac`, bad);
+        const data = (r.json as { data?: { ok?: boolean; code?: string } } | null)?.data;
+        check(data?.ok === false && data?.code === "invalidInput" && (await seriesUids()).length === beforeCardiac.length, `${label} → invalidInput で、何も取り込まない`, r.text.slice(0, 300));
+      }
+      // 心電の記録でないファイル（k 空間）を渡すと、再構成の入力の段で断られる。
+      const wrong = await mcp.call(`${T}mr_recon_t1_cardiac`, { ...cardiacArgs, ecgPath: path.join(cardiac, "ksp.hdr") }, 900_000);
+      const wrongData = (wrong.json as { data?: { ok?: boolean; code?: string; stage?: string } } | null)?.data;
+      check(wrongData?.ok === false && wrongData?.code === "failed" && wrongData?.stage === "input" && (await seriesUids()).length === beforeCardiac.length, "心電の記録でないファイル → failed（input の段）で、何も取り込まない", wrong.text.slice(0, 300));
+      const callCardiac = mcp.call(`${T}mr_recon_t1_cardiac`, cardiacArgs, 900_000);
+      await consent.waitFor({ state: "visible", timeout: 900_000 });
+      await viewer.screenshot({ path: path.join(OUT_DIR, "03-cardiac-consent.png") });
+      await viewer.getByTestId("plugin-nifti-consent-ok").click();
+      const done = await callCardiac;
+      check(!done.isError, "心臓の T1 のツールが成功する", done.text.slice(0, 800));
+      type Ecg = { startMs?: number; endMs?: number; excitations?: number; selected?: number; missedBeats?: number; rWaves?: number; medianRrMs?: number; firstSelectedMs?: number };
+      const doneData = (done.json as { data?: { ok?: boolean; method?: string; maps?: { key: string; unit?: string; width?: number; nanFraction?: number }[]; ecg?: Ecg } } | null)?.data;
+      const addedCardiac = (await seriesUids()).filter((u) => !beforeCardiac.includes(u));
+      check(addedCardiac.length === 1, `保管庫のシリーズが 1 つ増える（${beforeCardiac.length} → ${beforeCardiac.length + addedCardiac.length}）`);
+      let cardiacDesc = "";
+      for (const st of (await (await fetch(`${base}/api/studies`)).json()) as { studyInstanceUid: string }[]) {
+        const series = (await (await fetch(`${base}/api/studies/${st.studyInstanceUid}/series`)).json()) as { seriesInstanceUid: string; seriesDescription: string | null }[];
+        cardiacDesc = series.find((x) => x.seriesInstanceUid === addedCardiac[0])?.seriesDescription ?? cardiacDesc;
+      }
+      check(/^T1 ECG 350-790 ms, first \+\d+ ms, reference/.test(cardiacDesc), `増えたシリーズの説明に、窓と参考値（reference）が入る（「${cardiacDesc}」）`);
+      check(doneData?.ok === true && doneData?.method === "t1" && doneData?.maps?.[0]?.key === "t1" && doneData?.maps?.[0]?.unit === "ms", "T1 マップ（ms）が 1 枚返る", doneData?.maps);
+      const e = doneData?.ecg;
+      check(e?.startMs === 350 && e?.endMs === 790 && e?.excitations === truth.spokes * truth.reps && e?.selected === expectedSelected, `選んだ励起の数が、記録を別に数えた ${expectedSelected} / ${truth.spokes * truth.reps} と合う`, e);
+      check(e?.missedBeats === 1 && (e?.rWaves ?? 0) >= 3 && (e?.medianRrMs ?? 0) > 700 && (e?.medianRrMs ?? 0) < 1000, "心拍の要約（R 波の数・間隔の中央値・取りこぼし 1 回）が返る", e);
+      check(!done.text.includes("pmu") && !done.text.includes(cardiac) && !/sha|dataB64/i.test(done.text) && done.text.length < 4096, `結果は数値だけ（${done.text.length} 文字。ファイルの名前・場所・ハッシュ・画素は返さない）`);
+      check(addedCardiac.length === 1 && !done.text.includes(addedCardiac[0]), "保管庫に増えたシリーズの実際の UID は、結果に含まれない");
+    }
 
     console.log("\n[5] 患者情報");
     const audit = fs.readFileSync(path.join(userData, "mcp-audit.jsonl"), "utf8");

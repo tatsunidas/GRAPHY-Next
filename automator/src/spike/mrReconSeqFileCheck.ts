@@ -26,6 +26,7 @@ import { dismissStartupDialogs } from "../common/dismissDialogs.js";
 import { DesktopDriver, DESKTOP_RUN_DATA_DIR } from "../driver/desktopDriver.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { createChecker } from "./computeSpikeShared.js";
+import { dismissUpdateNoticeWhenShown } from "./mrReconBart.js";
 
 const PLUGIN_ID = "vis-mr-recon";
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "mr-recon-seq-file");
@@ -186,6 +187,7 @@ async function main(): Promise<number> {
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });
     await dismissStartupDialogs(page);
+    await dismissUpdateNoticeWhenShown(page);
     await page.getByTestId("mainscreen-menu-plugins").click();
     await page.getByTestId(`plugin-item-${PLUGIN_ID}`).click();
     await tid(page, "bart-bar").waitFor({ state: "visible", timeout: 30_000 });
