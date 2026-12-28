@@ -2,6 +2,7 @@
  * `host.readTags`: 1 枚の画像から、指定した DICOM の属性だけを読む。
  */
 import { fetchInstanceTags, type TagDumpRow } from "../api";
+import { cardiacPercent } from "../viewer/temporalConcat";
 import type { PluginTagQuery, PluginTagResult } from "./pluginTypes";
 
 /** 1 回に指定できる属性の数。 */
@@ -42,6 +43,13 @@ export function selectTags(rows: TagDumpRow[], tags: string[]): PluginTagResult 
     if (!hex) continue;
     top.set(hex, { hex, row });
     if (row.name) top.set(row.name, { hex, row });
+  }
+  // 心位相は Enhanced の画像では機能グループの中にあるので、値が 1 通りなら返す
+  const rr = cardiacPercent(rows);
+  if (rr !== null && !top.has("00209241")) {
+    const row = { depth: 0, tag: "(0020,9241)", name: "NominalPercentageOfCardiacPhase", vr: "FD", value: String(rr) };
+    top.set("00209241", { hex: "00209241", row });
+    top.set(row.name, { hex: "00209241", row });
   }
   const out: PluginTagResult = { values: {}, missing: [], refused: [] };
   for (const asked of tags) {

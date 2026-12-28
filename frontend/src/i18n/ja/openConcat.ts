@@ -28,6 +28,7 @@ const dict: Record<string, string> = {
   "openConcat.axis.label": "つなぐ方向",
   "openConcat.axis.z": "空間（位置の順に 1 本に並べる）",
   "openConcat.axis.t": "時間（同じ場所の複数の時刻を T 軸に並べる）",
+  "openConcat.order.cardiac": "並び順: 心位相（%RR）の順。↑↓で入れ替えられます",
   "openConcat.order.acquisition": "並び順: 取得日時（AcquisitionDate/Time）の順。↑↓で入れ替えられます",
   "openConcat.order.series": "並び順: シリーズの日時（SeriesDate/Time）の順。↑↓で入れ替えられます",
   "openConcat.order.seriesNumber": "並び順: シリーズ番号の順（取得日時が全シリーズで取れないため）。↑↓で入れ替えられます",

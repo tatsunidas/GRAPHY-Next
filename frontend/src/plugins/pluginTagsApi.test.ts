@@ -33,6 +33,14 @@ describe("selectTags", () => {
     expect(r.refused).toEqual([]);
   });
 
+  it("心位相は機能グループの中にあっても、値が 1 通りなら返す", () => {
+    const nested = (v: string) => row("(0020,9241)", "NominalPercentageOfCardiacPhase", "FD", v, 4);
+    expect(selectTags([nested("75"), nested("75")], ["NominalPercentageOfCardiacPhase"]).values).toEqual({
+      NominalPercentageOfCardiacPhase: { vr: "FD", value: "75" },
+    });
+    expect(selectTags([nested("0"), nested("10")], ["00209241"]).missing).toEqual(["00209241"]);
+  });
+
   it("患者と施設を特定できる属性・人名・私用の属性は返さない", () => {
     const asked = [
       "PatientID", "00100010", "AccessionNumber", "InstitutionName", "ReferringPhysicianName", "0019100C",

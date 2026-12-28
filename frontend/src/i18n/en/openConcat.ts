@@ -28,6 +28,7 @@ const dict: Record<string, string> = {
   "openConcat.axis.label": "Join along",
   "openConcat.axis.z": "Space (one stack in position order)",
   "openConcat.axis.t": "Time (several time points of the same place on the T axis)",
+  "openConcat.order.cardiac": "Order: by cardiac phase (%R-R). Use ↑↓ to reorder",
   "openConcat.order.acquisition": "Order: by acquisition date/time (AcquisitionDate/Time). Use ↑↓ to reorder.",
   "openConcat.order.series": "Order: by series date/time (SeriesDate/Time). Use ↑↓ to reorder.",
   "openConcat.order.seriesNumber": "Order: by series number (acquisition times are not available for every series). Use ↑↓ to reorder.",

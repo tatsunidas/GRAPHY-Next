@@ -68,6 +68,18 @@ const num = (s: string | null): number | null => {
   return Number.isFinite(v) ? v : null;
 };
 
+/**
+ * 心位相（%RR、Nominal Percentage of Cardiac Phase (0020,9241)）。Enhanced の画像では機能グループの中にあるので深さを問わない。
+ * 値が 1 通りに決まらないもの（1 ファイルに複数の位相が入る）は null。装置独自の属性や記述の文字列からは読まない。
+ */
+export function cardiacPercent(rows: readonly TagDumpRow[]): number | null {
+  const values = new Set(
+    rows.filter((x) => normTag(x.tag) === "00209241").map((x) => num(String(x.value).split("\\")[0].trim())),
+  );
+  const [only] = values;
+  return values.size === 1 ? only : null;
+}
+
 /** 先頭スライスのタグ一覧から C の値を読む。 */
 export function cAxisValueFromTags(rows: readonly TagDumpRow[]): CAxisValue {
   return {
@@ -215,6 +227,7 @@ export function concatTemporal(
 
 /** 並び順の判断に使う 1 本ぶんの値。取れなかったものは null / undefined。 */
 export interface PhaseKey {
+  cardiacPercent?: number | null;
   acquisitionDate?: string | null;
   acquisitionTime?: string | null;
   seriesDate?: string | null;
@@ -222,7 +235,7 @@ export interface PhaseKey {
   seriesNumber?: number | null;
 }
 
-export type PhaseOrderSource = "acquisition" | "series" | "seriesNumber" | "picked";
+export type PhaseOrderSource = "cardiac" | "acquisition" | "series" | "seriesNumber" | "picked";
 
 /** DICOM の DA（YYYYMMDD）と TM（HHMMSS[.ffffff]、一部省略可）を秒にする。どちらかが取れなければ null。 */
 export function dicomDateTimeSec(date: string | null | undefined, time: string | null | undefined): number | null {
@@ -237,7 +250,7 @@ export function dicomDateTimeSec(date: string | null | undefined, time: string |
 
 /**
  * 時相の並び順。次の出所のうち、**全シリーズで取れ、かつ全員が異なる値**の最初のものを使う:
- * AcquisitionDate+Time → SeriesDate+Time → SeriesNumber → 選んだ順。
+ * 心位相（%RR）→ AcquisitionDate+Time → SeriesDate+Time → SeriesNumber → 選んだ順。
  * 日付の無い時刻は採らない（0 時をまたぐと順序を決められないため、日跨ぎを推測しない）。
  * 戻りの `order` は、時相の順に並べた入力の添字。
  */
@@ -249,6 +262,8 @@ export function orderPhases(keys: readonly PhaseKey[]): { order: number[]; sourc
     if (new Set(v).size !== v.length) return null;
     return picked.slice().sort((a, b) => v[a] - v[b]);
   };
+  const rr = sorted(keys.map((k) => k.cardiacPercent ?? null));
+  if (rr) return { order: rr, source: "cardiac" };
   const acq = sorted(keys.map((k) => dicomDateTimeSec(k.acquisitionDate, k.acquisitionTime)));
   if (acq) return { order: acq, source: "acquisition" };
   const ser = sorted(keys.map((k) => dicomDateTimeSec(k.seriesDate, k.seriesTime)));
