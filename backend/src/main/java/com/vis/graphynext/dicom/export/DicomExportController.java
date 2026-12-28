@@ -31,10 +31,15 @@ public class DicomExportController {
     private final RtStructReadService rtStructReadService;
     private final SegReadService segReadService;
     private final RtDoseExportService rtDoseService;
+    private final RtDoseReadService rtDoseReadService;
+    private final RtPlanReadService rtPlanReadService;
 
     public DicomExportController(SegExportService segService, RtStructExportService rtStructService,
             RtStructReadService rtStructReadService, SegReadService segReadService,
-            RtDoseExportService rtDoseService, GspsExportService gspsService) {
+            RtDoseExportService rtDoseService, GspsExportService gspsService, RtDoseReadService rtDoseReadService,
+            RtPlanReadService rtPlanReadService) {
+        this.rtPlanReadService = rtPlanReadService;
+        this.rtDoseReadService = rtDoseReadService;
         this.gspsService = gspsService;
         this.segService = segService;
         this.rtStructService = rtStructService;
@@ -98,6 +103,44 @@ public class DicomExportController {
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                     "RTDOSE の保存に失敗しました: " + e.getMessage(), e);
+        }
+    }
+
+    /** シリーズ内の RTDOSE の見出し（画素は含まない）。 */
+    @GetMapping("/rtdose/list")
+    public List<RtDoseReadService.Summary> listRtDose(@RequestParam("study") String studyUid,
+            @RequestParam("series") String seriesUid) {
+        try {
+            return rtDoseReadService.list(studyUid, seriesUid);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "RTDOSE の読込に失敗しました: " + e.getMessage(), e);
+        }
+    }
+
+    /** RTDOSE の線量格子（Gy または相対値）。読めない理由は 400 の本文の先頭の語で返す。 */
+    @GetMapping("/rtdose")
+    public RtDoseReadService.Grid readRtDose(@RequestParam("study") String studyUid,
+            @RequestParam("series") String seriesUid, @RequestParam(value = "sop", required = false) String sopUid) {
+        try {
+            return rtDoseReadService.read(studyUid, seriesUid, sopUid);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "RTDOSE の読込に失敗しました: " + e.getMessage(), e);
+        }
+    }
+
+    /** シリーズ内の RTPLAN（ビーム・制御点・MU）。患者を特定する項目は含めない。 */
+    @GetMapping("/rtplan")
+    public List<RtPlanReadService.Plan> readRtPlan(@RequestParam("study") String studyUid,
+            @RequestParam("series") String seriesUid) {
+        try {
+            return rtPlanReadService.read(studyUid, seriesUid);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "RTPLAN の読込に失敗しました: " + e.getMessage(), e);
         }
     }
 
