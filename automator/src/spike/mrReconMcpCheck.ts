@@ -12,7 +12,7 @@
  *   5. 監査ログ・stderr に患者 ID が 0 件。
  * 前提: backend jar（今のビルド）・frontend の依存・desktop/mcp/run.cjs（frontend で npm run build:mcp）。入力は合成データ（患者情報なし）。
  */
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -24,6 +24,7 @@ import { DesktopDriver, DESKTOP_RUN_DATA_DIR } from "../driver/desktopDriver.js"
 import { importPaths } from "../fixtures/importFixtures.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { createChecker } from "./computeSpikeShared.js";
+import { runBart, wslTarget } from "./mrReconBart.js";
 import { McpStdio } from "./mcpStdioClient.js";
 
 const PLUGIN_ID = "vis-mr-recon";
@@ -31,13 +32,13 @@ const T = `plugin__${PLUGIN_ID}__`;
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "mr-recon-mcp");
 const SRC_DIR = process.env.MR_RECON_PLUGIN_DIR ?? "";
 const BART = process.env.MR_RECON_BART ?? "";
-const PY = process.env.MR_RECON_PY ?? "python3";
+const PY = process.env.MR_RECON_PY ?? (process.platform === "win32" ? "python" : "python3");
 const PATIENT_ID = "MRRECON-MCP-7731";
 const { check, summary } = createChecker();
 const TOOL_NAMES = ["mr_recon_preflight", "mr_recon_image", "mr_recon_t1", "mr_recon_r2s_b0", "mr_recon_simulate", "mr_recon_read_sequence_file"];
 
 function bart(cwd: string, ...args: string[]): string {
-  return execFileSync(BART, args, { cwd, env: { ...process.env, OMP_NUM_THREADS: "1" }, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  return runBart(BART, cwd, args);
 }
 
 function installPlugin(): void {
@@ -97,7 +98,14 @@ async function main(): Promise<number> {
   writePrefs({ edit: false, plugins: [] });
 
   // BART は PATH から見つけさせる（設定のファイルは使わない。前回の設定が残っていても影響しないよう消す）。
-  process.env.PATH = `${path.dirname(BART)}${path.delimiter}${process.env.PATH ?? ""}`;
+  // Windows の BART は WSL の中にある。WSLENV で BART_TOOLBOX_PATH を WSL の中へ渡して見つけさせる。
+  const wsl = wslTarget(BART);
+  if (wsl) {
+    process.env.BART_TOOLBOX_PATH = path.posix.dirname(wsl.path);
+    process.env.WSLENV = [process.env.WSLENV, "BART_TOOLBOX_PATH"].filter(Boolean).join(":");
+  } else {
+    process.env.PATH = `${path.dirname(BART)}${path.delimiter}${process.env.PATH ?? ""}`;
+  }
   const d = new DesktopDriver({}, { extraElectronArgs: [`--user-data-dir=${userData}`] });
   let mcp: McpStdio | null = null;
   try {
@@ -184,7 +192,8 @@ async function main(): Promise<number> {
     const preData = (pre.json as { untrusted?: boolean; source?: string; data?: { ok?: boolean; version?: string } } | null) ?? null;
     check(preData?.untrusted === true && preData?.source === `plugin:${PLUGIN_ID}`, "結果に untrusted と source が付く", preData);
     check(preData?.data?.ok === true && /^v1\./.test(preData?.data?.version ?? ""), `BART の版が返る（${preData?.data?.version}）`, preData?.data);
-    check(!pre.text.includes(path.dirname(BART)), "BART の場所（フォルダ）は返らない");
+    const where = [path.dirname(BART), ...(wsl ? [path.posix.dirname(wsl.path), "wsl.localhost"] : [])];
+    check(!where.some((w) => pre.text.includes(w) || pre.text.includes(JSON.stringify(w).slice(1, -1))), "BART の場所（フォルダ）は返らない");
     const a1 = (await asks()).slice(a0);
     check(a1.length === 2 && /mr-recon-check-client/.test(a1[1].message) && /mr_recon_preflight/.test(a1[1].message), "実行のたびに確認が出る（クライアント名・ツール名）", a1.map((x) => x.message));
 
