@@ -48,6 +48,44 @@ const inner = (): [readonly [number, number, number], Vec3, Vec3] => [[9, 4, 3],
 const wide = (): [readonly [number, number, number], Vec3, Vec3] => [[60, 40, 30], [1, 1, 1], [-20, -15, -12]];
 
 describe("computeGamma", () => {
+  it("does not step over the matching position when the dose is steep", () => {
+    // 線量が合う位置が探索の格子点の間に来る。格子点だけを調べると、許容の狭い方向で大きく外れる。
+    const G = 1; // Gy/mm。線量許容 0.06 Gy（2 Gy の 3%）に対して、刻み 0.3 mm で許容の 5 倍変わる。
+    const delta = 0.06;
+    for (const [u, s] of [[[1, 0, 0], 1.15], [[0.6, 0.8, 0], 1.45], [[2 / 3, 1 / 3, 2 / 3], -2.05]] as [Vec3, number][]) {
+      const along = (x: number, y: number, z: number) => u[0] * x + u[1] * y + u[2] * z;
+      const reference = dose((x, y, z) => 50 + G * along(x, y, z), ...inner());
+      const evaluated = dose((x, y, z) => 50 + G * (along(x, y, z) - s), ...wide());
+      const exact = Math.abs(s) / Math.sqrt(9 + (delta / G) ** 2);
+      const r = computeGamma(spec(reference, evaluated));
+      for (const g of r.gamma) {
+        expect(g).toBeGreaterThanOrEqual(exact - 1e-4);
+        expect(g - exact).toBeLessThan(0.07);
+      }
+    }
+  });
+
+  it("finds a match that sits just past a ridge of the evaluated grid", () => {
+    // 評価線量は x = 3, 19, … の画素に山があり、そこで変化の向きが折れる。参照の線量に合うのは山の手前 0.02 mm だけ。
+    const G = 1; // Gy/mm
+    const ridge = (x: number) => 10 - G * Math.abs(((((x - 3 + 8) % 16) + 16) % 16) - 8);
+    const reference = dose(() => 10 - 0.02, [2, 2, 2], [16, 1, 1], [0.95, 0, 0]);
+    const evaluated = dose(ridge, [40, 12, 12], [1, 1, 1], [-8, -5, -5]);
+    const exact = (3 - 0.02 - 0.95) / 3;
+    const r = computeGamma(spec(reference, evaluated, { doseDifferencePercent: 0.3 }));
+    expect(r.summary.passed).toBe(8);
+    for (const g of r.gamma) {
+      expect(g).toBeGreaterThanOrEqual(exact - 1e-3);
+      expect(g).toBeLessThan(exact + 0.03);
+    }
+  });
+
+  it("refuses an evaluated grid whose slices are sheared", () => {
+    const a = dose(() => 1, ...inner());
+    const volume = makeVolume(new Float32Array(27).fill(1), [3, 3, 3], AXIAL, [0, 0, 0], 1, 1, [0.6, 0, 0.8]);
+    expect(() => computeGamma(spec(a, { ...a, volume }))).toThrow(/gamma\.grid/);
+  });
+
   it("is zero for identical doses", () => {
     const f = (x: number, y: number, z: number) => 1 + 0.02 * x + 0.01 * y * y + 0.005 * z;
     const a = dose(f, ...inner());
