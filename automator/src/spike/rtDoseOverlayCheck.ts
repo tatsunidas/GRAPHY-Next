@@ -67,6 +67,18 @@ async function main(): Promise<void> {
     await d.page.getByTestId("search-allperiod-chip").click();
     await d.page.getByTestId("search-submit-button").click();
     await d.page.locator('[data-testid^="study-row-"]').first().click();
+    console.log("[0] RT Plan はプレビュー欄に一覧で出る");
+    await d.page.locator('[data-testid^="series-row-"]').filter({ hasText: /RT Plan/ }).first().click();
+    const plan = d.page.getByTestId("rtplan-panel");
+    await plan.getByTestId("rtplan-summary").waitFor({ state: "visible", timeout: 30_000 });
+    const summaryText = (await plan.getByTestId("rtplan-summary").textContent()) ?? "";
+    check(/分割回数 30/.test(summaryText) && /ビーム 2/.test(summaryText) && /211\.1/.test(summaryText), "分割 30・ビーム 2・MU の合計 211.1", summaryText);
+    check((await plan.getByTestId("rtplan-beam").count()) === 2, "ビームの行が 2 本");
+    check((await d.page.getByTestId("series-non-image-notice").count()) === 0, "「画像ではない」の案内は出さない");
+    await plan.getByTestId("rtplan-open-0").click();
+    check(((await plan.getByTestId("rtplan-control-points").textContent()) ?? "").includes("112.4"), "制御点の累積 MU が 112.4 で終わる");
+    await d.page.screenshot({ path: path.join(OUT, "0-rtplan.png") });
+
     await d.page.locator('[data-testid^="series-row-"]').filter({ hasText: /CT planning/ }).first().click();
     await d.page.waitForTimeout(2500);
     const v = await d.waitForNewPage(() => d.page.getByTestId("viewer2d-toolbar-button").click(), () => true, 30_000);

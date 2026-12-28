@@ -28,6 +28,7 @@ import k_dbnotice from "./en/dbnotice";
 import k_doc from "./en/doc";
 import k_dose from "./en/dose";
 import k_rtdose from "./en/rtdose";
+import k_rtplan from "./en/rtplan";
 import k_dsa from "./en/dsa";
 import k_emr from "./en/emr";
 import k_endo from "./en/endo";
@@ -184,6 +185,7 @@ export const en: Record<string, string> = {
   ...k_doc,
   ...k_dose,
   ...k_rtdose,
+  ...k_rtplan,
   ...k_dsa,
   ...k_emr,
   ...k_endo,

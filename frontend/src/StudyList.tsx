@@ -22,6 +22,7 @@ import { useToolPanelDefault } from "./viewer/toolPanelDefault";
 import { seriesHeadingName } from "./seriesHeading";
 import { LIST_LAYOUTS, isTreeOpen, pickFirstImageSeries, type ListLayout } from "./mainscreen/listLayout";
 import { imageCount } from "./imageCount";
+import { RtPlanPanel } from "./mainscreen/RtPlanPanel";
 import { classifySeriesRenderability, type SeriesRenderability } from "./viewer/seriesRenderable";
 import { VideoViewer } from "./viewer/VideoViewer";
 import { type ViewerMode } from "./viewer/imageId";
@@ -687,11 +688,18 @@ function InstanceList({
       {/* ピクセルを持たないシリーズ: 画像ビューアを出さず、何であるかを説明する。
           （以前は開こうとして Cornerstone が "The pixel data is missing" で reject し、
             コンソールに未処理例外が出るだけでユーザーには無反応に見えていた。） */}
-      {!nonImage.renderable && (
+      {!nonImage.renderable && series.modality !== "RTPLAN" && (
         <div data-testid="series-non-image-notice" style={nonImageNotice}>
           {t("series.nonImage", { kind: nonImage.kind ?? "" })}
         </div>
       )}
+
+      {/* RT Plan は画像ではないので、ビームの一覧を画像の代わりに出す。 */}
+      {series.modality === "RTPLAN" && hasImages &&
+        (previewHost === undefined ? (
+          <RtPlanPanel studyUid={study.studyInstanceUid} seriesUid={series.seriesInstanceUid} />
+        ) : previewHost &&
+          createPortal(<RtPlanPanel studyUid={study.studyInstanceUid} seriesUid={series.seriesInstanceUid} />, previewHost))}
 
       {/* シリーズビューア（スライス送り・シネ・5D・オーバーレイ On/Off のコントローラ）。 */}
       {previewHost === undefined && hasImages && !isPdf && !isVideo && nonImage.renderable && instances && (
