@@ -2,6 +2,7 @@
  * 窓の出自・値と重ならない窓・余白の画素の確認（実アプリ＋合成 DICOM）。
  *   - 値と重ならない DICOM の窓・潰れる RescaleSlope は、値から求めた窓になり、理由が出る。一部でも重なる窓は変えない。
  *   - 窓の出自（DICOM・自動・手動）が状態バー・画像情報・3D・MPR に出る。手で決めた窓はスライス送りで変わらず、3D へ渡る。
+ *   - コントラスト調整の［リセット］は窓と出自を開いたときに戻し、複数のタイルは各自の窓に戻る。
  *   - 余白を宣言する画像の自動の窓は余白を数えない。ROI 統計は値を変えず画素数を出し、設定で除ける。
  *
  * 実行:  cd automator && npx tsx src/spike/windowSourceCheck.ts
@@ -226,6 +227,79 @@ async function main(): Promise<void> {
       check(lines.some((l) => /余白 \d+ 画素を含む/.test(l)), "ROI: 余白の画素数が出る", lines);
       check(includedMean.includes("-"), "ROI: 既定は値を変えない（余白込みの負の平均）", includedMean);
     });
+
+    // コントラスト調整の［リセット］。出自も開いたときに戻り、複数のタイルは各自の窓に戻る
+    const dialogSet = async (v: Page, wl: string, ww: string) => {
+      await v.getByTestId("viewer2d-menu-image").click();
+      await v.getByTestId("menu-wl-adjust").click();
+      const dialog = v.getByTestId("wl-adjust-dialog");
+      const inputs = dialog.locator("input:not([type=range])");
+      await inputs.nth(0).fill(wl);
+      await inputs.nth(1).fill(ww);
+      await inputs.nth(1).press("Enter");
+      await v.waitForTimeout(800);
+      return { dialog, inputs };
+    };
+    for (const name of ["partial", "miss"]) {
+      if (only && !only.includes("dialog")) break;
+      console.log(`\n[dialog ${name}]`);
+      let v: Page | null = null;
+      try {
+        v = await open(name);
+        const first = await state(v);
+        const { dialog, inputs } = await dialogSet(v, "100", "50");
+        const set = await state(v);
+        check(set.origin === "user" && !near(set.range, first.range), `${name}: 欄で決めると手動になる`, set);
+        await dialog.getByRole("button", { name: "リセット" }).click();
+        await v.waitForTimeout(800);
+        const reset = await state(v);
+        await shot(v, `dialog-${name}-reset`);
+        check(near(reset.range, first.range), `${name}: ［リセット］で開いたときの窓に戻る`, [reset.range, first.range]);
+        check(reset.origin === first.origin && reset.reason === first.reason, `${name}: ［リセット］で出自も開いたときに戻る`, [reset.label, first.label]);
+        const shown = [await inputs.nth(0).inputValue(), await inputs.nth(1).inputValue()];
+        check(shown[0] !== "100" && shown[1] !== "50", `${name}: 欄も戻った値になる`, shown);
+      } catch (e) {
+        check(false, `dialog ${name}: 検査が最後まで動いた`, String(e));
+      } finally {
+        await v?.close().catch(() => undefined);
+      }
+    }
+    if (!only || only.includes("dialog")) {
+      console.log("\n[dialog 2 タイル]");
+      let v: Page | null = null;
+      try {
+        v = await open("partial");
+        await v.locator("*").filter({ hasText: "WS-PADWIN-END" }).filter({ has: v.getByTestId("series-toggle") }).last().getByTestId("series-toggle").first().click();
+        await v.waitForFunction(() => document.querySelectorAll("[data-tile-id]").length === 2, null, { timeout: 20_000 });
+        await v.waitForTimeout(3_000);
+        const ranges = async () => (await v!.evaluate(`window.__graphyDebug.getImagePixelRange().map((r) => r.voiRange)`)) as Range[];
+        const origins = () => v!.getByTestId("status-wl-origin").evaluateAll((els) => els.map((e) => e.getAttribute("data-origin")));
+        const first = await ranges();
+        const firstOrigins = await origins();
+        check(first.length === 2 && !near(first[0], first[1]), "2 タイルの開いたときの窓は違う", first);
+        const tiles = v.locator("[data-tile-id]");
+        for (const i of [0, 1]) {
+          const box = (await tiles.nth(i).boundingBox())!;
+          await v.keyboard.down("Shift");
+          await v.mouse.click(box.x + box.width * 0.55, box.y + 14);
+          await v.keyboard.up("Shift");
+          await v.waitForTimeout(300);
+        }
+        const { dialog } = await dialogSet(v, "100", "50");
+        const set = await ranges();
+        check(near(set[0], set[1]) && !near(set[0], first[0]), "選んだ 2 タイルに同じ窓が当たる", set);
+        await dialog.getByRole("button", { name: "リセット" }).click();
+        await v.waitForTimeout(800);
+        const reset = await ranges();
+        await shot(v, "dialog-2tiles-reset");
+        check(near(reset[0], first[0]) && near(reset[1], first[1]), "2 タイル: ［リセット］で各自の窓に戻る", [reset, first]);
+        check(String(await origins()) === String(firstOrigins), "2 タイル: 出自も戻る", [await origins(), firstOrigins]);
+      } catch (e) {
+        check(false, "dialog 2 タイル: 検査が最後まで動いた", String(e));
+      } finally {
+        await v?.close().catch(() => undefined);
+      }
+    }
 
     // 3D と MPR（余白の自動窓・出自）
     if (!only || only.includes("mpr")) {

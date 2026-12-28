@@ -65,12 +65,14 @@ describe("WwWlAdjustDialog: 階調", () => {
     expect(m.select().value).toBe("linear");
     expect(document.querySelector('[data-testid="wl-adjust-tone-locked"]')).not.toBeNull();
   });
-  it("リセットで VOI LUT に戻るときは、返った窓を当て直さない（当て直すと線形になる）", async () => {
-    for (const [tone, applied] of [["voilut", 0], ["linear", 1]] as const) {
+  it("リセットは窓を当て直さず、欄に戻った値を出す（線形・VOI LUT とも）", async () => {
+    for (const tone of ["voilut", "linear"] as const) {
       const m = await mount({ choice: "dicom", tone, dicom: tone, hasLut: true, locked: false }, () => ({ center: 128, width: 255 }));
       const reset = [...document.querySelectorAll("button")].find((b) => b.textContent === "Reset" || b.textContent === "リセット")!;
       await act(async () => reset.click());
-      expect(m.onApply).toHaveBeenCalledTimes(applied);
+      expect(m.onApply).not.toHaveBeenCalled();
+      const fields = [...document.querySelectorAll<HTMLInputElement>('[data-testid="wl-adjust-dialog"] input:not([type="range"])')];
+      expect(fields.map((i) => i.value)).toEqual(["128", "255"]);
       await act(async () => root.render(null));
     }
   });
