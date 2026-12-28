@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.plugin.video;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.Utf8Output;
 import com.vis.graphynext.dicom.store.DicomInstance;
 import com.vis.graphynext.dicom.store.DicomStorageService;
@@ -253,7 +254,7 @@ public class PluginVideoImportService {
             a.setString(Tag.ContentTime, VR.TM, now.format(TM));
             a.setString(Tag.ImageType, VR.CS, "ORIGINAL", "PRIMARY");
             a.setString(Tag.ConversionType, VR.CS, "WSD");
-            a.setString(Tag.Manufacturer, VR.LO, "GRAPHY-Next");
+            EquipmentIdentity.apply(a);
             a.setString(Tag.DerivationDescription, VR.ST,
                     "Imported from non-DICOM video " + src.getFileName() + " (SHA-256 " + sha + ")"
                             + (transcoded != null ? ", transcoded to H.264 High" : ""));

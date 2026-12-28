@@ -21,6 +21,8 @@ class PluginDerivedVideoServiceTest {
 
     private static Attributes source() {
         Attributes s = new Attributes();
+        s.setString(Tag.Manufacturer, VR.LO, "Other Vendor");
+        s.setString(Tag.DeviceSerialNumber, VR.LO, "SN-1");
         s.setString(Tag.SOPClassUID, VR.UI, UID.UltrasoundMultiFrameImageStorage);
         s.setString(Tag.SOPInstanceUID, VR.UI, "1.2.3.4");
         s.setString(Tag.SeriesInstanceUID, VR.UI, "1.2.3");
@@ -50,6 +52,8 @@ class PluginDerivedVideoServiceTest {
                 new PluginDerivedVideoService.DerivedRequest("job", "1.2.3.4", List.of(10, 20, 30),
                         "Summarized (composite, th=0.75)", "UVS summarization: 600→3 frames", "db"),
                 new FrameValuesSr.Producer("uvs", "UVS", "0.3.8"), 7, LocalDateTime.of(2026, 9, 28, 12, 0));
+        // 元の装置の名乗りは残さない
+        com.vis.graphynext.dicom.EquipmentIdentityAssert.assertOwn(a);
         assertThat(a.getString(Tag.PatientID)).isEqualTo("K12");
         assertThat(a.getString(Tag.StudyInstanceUID)).isEqualTo("1.2");
         assertThat(a.getString(Tag.SeriesInstanceUID)).isNotEqualTo("1.2.3");

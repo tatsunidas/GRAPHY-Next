@@ -89,6 +89,8 @@ class ScreenCaptureServiceTest {
     @Test
     void 画素はPNGと一致し_透明な所は黒に重ねた色になる() throws IOException {
         Attributes out = build(template(), plain(), SERVICE.decodePng(png(pattern())));
+        com.vis.graphynext.dicom.EquipmentIdentityAssert.assertOwn(out);
+        assertEquals("Visionary Imaging Services, Inc.", out.getString(Tag.SecondaryCaptureDeviceManufacturer));
         assertEquals(UID.SecondaryCaptureImageStorage, out.getString(Tag.SOPClassUID));
         assertEquals("RGB", out.getString(Tag.PhotometricInterpretation));
         assertEquals(3, out.getInt(Tag.SamplesPerPixel, 0));

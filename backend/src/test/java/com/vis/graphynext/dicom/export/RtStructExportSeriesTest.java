@@ -21,7 +21,6 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
@@ -108,7 +107,6 @@ class RtStructExportSeriesTest {
 
         assertEquals(1, referencedSeries(ds).size());
         assertEquals(2, images(referencedSeries(ds).get(0)).size());
-        assertFalse(ds.getString(Tag.Manufacturer, "").isBlank());
-        assertFalse(ds.getString(Tag.ManufacturerModelName, "").isBlank());
+        com.vis.graphynext.dicom.EquipmentIdentityAssert.assertOwn(ds);
     }
 }

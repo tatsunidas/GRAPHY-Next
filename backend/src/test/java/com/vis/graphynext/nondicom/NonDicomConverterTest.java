@@ -34,6 +34,7 @@ class NonDicomConverterTest {
     void pdf_buildsEncapsulatedPdf() throws Exception {
         byte[] pdf = "%PDF-1.4 dummy".getBytes();
         Attributes a = NonDicomConverter.encapsulatedPdf(ctx("DOC", 1), "report", pdf);
+        com.vis.graphynext.dicom.EquipmentIdentityAssert.assertOwn(a);
         assertEquals(UID.EncapsulatedPDFStorage, a.getString(Tag.SOPClassUID));
         assertEquals("application/pdf", a.getString(Tag.MIMETypeOfEncapsulatedDocument));
         assertEquals("DOC", a.getString(Tag.Modality));

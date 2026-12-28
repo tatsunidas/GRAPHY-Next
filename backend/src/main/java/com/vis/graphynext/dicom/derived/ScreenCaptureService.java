@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.derived;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.Utf8Output;
 import com.vis.graphynext.dicom.web.WebDicomDataService;
 import org.dcm4che3.data.Attributes;
@@ -176,9 +177,9 @@ public class ScreenCaptureService {
                 ? "Screen capture of the 2D view (GRAPHY-Next)" : req.derivationDescription().trim(), 1024));
 
         a.setString(Tag.ConversionType, VR.CS, "WSD");
-        a.setString(Tag.Manufacturer, VR.LO, "Visionary Imaging Services");
-        a.setString(Tag.SecondaryCaptureDeviceManufacturer, VR.LO, "Visionary Imaging Services");
-        a.setString(Tag.SecondaryCaptureDeviceManufacturerModelName, VR.LO, "GRAPHY-Next");
+        EquipmentIdentity.apply(a);
+        a.setString(Tag.SecondaryCaptureDeviceManufacturer, VR.LO, EquipmentIdentity.MANUFACTURER);
+        a.setString(Tag.SecondaryCaptureDeviceManufacturerModelName, VR.LO, EquipmentIdentity.MODEL);
         a.setString(Tag.SecondaryCaptureDeviceSoftwareVersions, VR.LO, limit(appVersion, 64));
         a.setDate(Tag.DateOfSecondaryCapture, VR.DA, now);
         a.setDate(Tag.TimeOfSecondaryCapture, VR.TM, now);

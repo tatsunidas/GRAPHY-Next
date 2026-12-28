@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.registration;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.Utf8Output;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Sequence;
@@ -135,7 +136,7 @@ public final class SpatialRegistrationCodec {
         a.setString(Tag.ContentDescription, VR.LO,
                 in.contentDescription() != null ? in.contentDescription() : "");
         a.setString(Tag.ContentCreatorName, VR.PN, "GRAPHY-Next");
-        a.setString(Tag.Manufacturer, VR.LO, "Visionary Imaging Services, Inc.");
+        EquipmentIdentity.apply(a);
 
         // 登録先の RCS は fixed 側。fixed の FoR をそのまま自分の FoR にする。
         a.setString(Tag.FrameOfReferenceUID, VR.UI, in.fixedFrameOfReferenceUid());

@@ -19,11 +19,14 @@ import jakarta.persistence.Table;
 @Table(name = "app_setting")
 public class Setting {
 
+    /** プラグイン設定の上限（64 KB）がそのまま入る長さ。 */
+    static final int VALUE_LENGTH = 64 * 1024;
+
     @Id
     @Column(name = "setting_key", length = 200)
     private String key;
 
-    @Column(name = "setting_value", length = 4000)
+    @Column(name = "setting_value", length = Setting.VALUE_LENGTH)
     private String value;
 
     protected Setting() {

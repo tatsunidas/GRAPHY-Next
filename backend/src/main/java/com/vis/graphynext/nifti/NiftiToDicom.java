@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.nifti;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -371,10 +372,7 @@ public final class NiftiToDicom {
         ds.setString(Tag.ContentCreatorName, VR.PN, "GRAPHY-Next");
         ds.setString(Tag.ContentDate, VR.DA, ds.getString(Tag.SeriesDate, ""));
         ds.setString(Tag.ContentTime, VR.TM, "000000");
-        ds.setString(Tag.Manufacturer, VR.LO, "Visionary Imaging Services, Inc.");
-        ds.setString(Tag.ManufacturerModelName, VR.LO, "GRAPHY-Next");
-        ds.setString(Tag.DeviceSerialNumber, VR.LO, "NIFTI-IMPORT");
-        ds.setString(Tag.SoftwareVersions, VR.LO, "GRAPHY-Next");
+        EquipmentIdentity.apply(ds, true);
         ds.setString(Tag.PresentationLUTShape, VR.CS, "IDENTITY");
         // Parametric Map の Type 1・2（値の決め方は TextureSeriesService と同じ。元の無い Type 2 は空で書く）
         ds.remove(Tag.ConversionType); // Conversion Type は SC 用で、Parametric Map の General Image には無い

@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.plugin.video;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.Utf8Output;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Sequence;
@@ -129,7 +130,7 @@ public final class FrameValuesSr {
         a.setString(Tag.SeriesDescription, VR.LO, clip(PLUGIN_PREFIX + name + " frame values", 64));
         a.setString(Tag.ContentDate, VR.DA, now.format(DA));
         a.setString(Tag.ContentTime, VR.TM, now.format(TM));
-        a.setString(Tag.Manufacturer, VR.LO, "GRAPHY-Next");
+        EquipmentIdentity.apply(a);
         // 読影医の確認行為をアプリが騙らない（H9 と同じ）
         a.setString(Tag.CompletionFlag, VR.CS, "COMPLETE");
         a.setString(Tag.VerificationFlag, VR.CS, "UNVERIFIED");

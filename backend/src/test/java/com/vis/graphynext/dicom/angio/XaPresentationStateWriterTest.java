@@ -52,6 +52,7 @@ class XaPresentationStateWriterTest {
     void writesXaXrfGspsSopClass() {
         // 通常の GSPS(11.1) ではなく XA/XRF GSPS(11.5)。Mask を持てるのがこれだけ。
         var r = XaPresentationStateWriter.build(xaTemplate(), req(null, null), 512, 512);
+        com.vis.graphynext.dicom.EquipmentIdentityAssert.assertOwn(r.dataset());
         assertEquals("1.2.840.10008.5.1.4.1.1.11.5", r.dataset().getString(Tag.SOPClassUID));
         assertEquals("PR", r.dataset().getString(Tag.Modality));
         assertNotNull(r.sopInstanceUid());

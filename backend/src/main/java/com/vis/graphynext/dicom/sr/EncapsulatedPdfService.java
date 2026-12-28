@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.sr;
 
+import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.web.WebDicomDataService;
 import com.vis.graphynext.nondicom.NonDicomConverter;
 import org.dcm4che3.data.Attributes;
@@ -106,7 +107,7 @@ public class EncapsulatedPdfService {
         // 文書の中に患者情報が書かれる
         a.setString(Tag.BurnedInAnnotation, VR.CS, "YES");
         a.setInt(Tag.EncapsulatedDocumentLength, VR.UL, pdf.length);
-        a.setString(Tag.Manufacturer, VR.LO, "GRAPHY-Next");
+        EquipmentIdentity.apply(a);
         MeasurementReportRequest.Producer p = req.producer();
         if (p != null && p.id() != null) {
             Attributes eq = new Attributes();
