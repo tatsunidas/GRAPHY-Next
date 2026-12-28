@@ -52,6 +52,7 @@ class FrameValuesSrTest {
                 Map.of("scoreSource", "SOURCE_VIDEO"));
         FrameValuesSr.validate(c, 4);
         Attributes sr = FrameValuesSr.build(video(), c, UVS, "9.9.1", "9.9.2", LocalDateTime.of(2026, 9, 26, 12, 0));
+        com.vis.graphynext.dicom.EquipmentIdentityAssert.assertOwn(sr);
 
         // DICOM ファイルとして往復させる（DS の文字数制限・FD の書き込みを通す）
         Path f = Files.createTempFile("fv-", ".dcm");

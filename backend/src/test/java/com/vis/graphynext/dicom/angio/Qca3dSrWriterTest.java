@@ -101,6 +101,7 @@ class Qca3dSrWriterTest {
     @Test
     void writesComprehensiveSr() {
         Attributes ds = Qca3dSrWriter.build(template(), calibrated()).dataset();
+        com.vis.graphynext.dicom.EquipmentIdentityAssert.assertOwn(ds);
         assertEquals(UID.ComprehensiveSRStorage, ds.getString(Tag.SOPClassUID));
         assertEquals("SR", ds.getString(Tag.Modality));
         assertEquals("QCA 3D", ds.getString(Tag.SeriesDescription));
