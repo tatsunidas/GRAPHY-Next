@@ -19,6 +19,7 @@
  * <p>注入は「上書き」だけでなく「**取り消し**」も行う: 未校正と判定したら spacing を落として
  * px 表示に戻す。これが無いと「未校正なのに mm が出る」という一番危ない状態が残る。
  */
+import { RT_IMAGE_SOP_CLASS, rtImageInfoOf, type RtImageInfo } from "./rtImage";
 import { ASPECT_ONLY_KEY, parsePixelAspect } from "./pixelAspect";
 import { Enums, cache, metaData } from "@cornerstonejs/core";
 import { dsaNativeImageId } from "./dsaLoader";
@@ -194,6 +195,12 @@ function readPair(ds: MinimalDataSet, tag: string): [number, number] | null {
   return [a, second];
 }
 
+/** RT Image の装置の条件。RT Image でなければ null。 */
+export function rtImageInfoFor(imageId: string): RtImageInfo | null {
+  const ds = dataSetFor(imageId);
+  return ds?.string("x00080016") === RT_IMAGE_SOP_CLASS ? rtImageInfoOf(ds) : null;
+}
+
 /** キャッシュ済み dataSet から校正タグを読む。XA/XRF でなければ null。 */
 export function readXaCalibTags(imageId: string): XaCalibTags | null {
   const ds = dataSetFor(imageId);
@@ -314,6 +321,21 @@ export function calibrationForImageId(rawImageId: string): XaCalibration | null 
   const hit = resolved.get(imageId);
   if (hit !== undefined) return hit;
   const sop = dataSetFor(imageId)?.string("x00080016") ?? "";
+  if (sop === RT_IMAGE_SOP_CLASS) {
+    const spacing = rtImageInfoOf(dataSetFor(imageId)!).isocenterSpacing;
+    const calib: XaCalibration = {
+      mmPerPxRow: spacing?.[0] ?? null,
+      mmPerPxCol: spacing?.[1] ?? null,
+      source: spacing ? "rt-isocenter" : "none",
+      confidence: spacing ? "medium" : "none",
+      plane: spacing ? "isocenter" : "unknown",
+      tier: spacing ? "calibrated" : "uncalibrated",
+      provenance: "RT Image Plane Pixel Spacing × SAD / SID",
+      warnings: [],
+    };
+    resolved.set(imageId, calib);
+    return calib;
+  }
   if (US_SOP_CLASSES.has(sop)) {
     const calib = resolveUsCalibration(readUsRegions(dataSetFor(imageId)));
     resolved.set(imageId, calib);

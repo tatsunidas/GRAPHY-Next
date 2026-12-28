@@ -29,6 +29,7 @@ import k_dbnotice from "./ja/dbnotice";
 import k_doc from "./ja/doc";
 import k_dose from "./ja/dose";
 import k_rtdose from "./ja/rtdose";
+import k_rtimage from "./ja/rtimage";
 import k_rtplan from "./ja/rtplan";
 import k_dsa from "./ja/dsa";
 import k_emr from "./ja/emr";
@@ -186,6 +187,7 @@ export const ja: Record<string, string> = {
   ...k_doc,
   ...k_dose,
   ...k_rtdose,
+  ...k_rtimage,
   ...k_rtplan,
   ...k_dsa,
   ...k_emr,

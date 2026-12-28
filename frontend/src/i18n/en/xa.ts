@@ -109,6 +109,7 @@ const dict: Record<string, string> = {
   "xa.calib.source.geometric-sid-sod": "Geometric estimate (SID/SOD)",
   "xa.calib.source.geometric-magfactor": "Geometric estimate (magnification factor)",
   "xa.calib.source.detector-plane": "Uncalibrated (detector plane only)",
+  "xa.calib.source.rt-isocenter": "RT Image pixel spacing (scaled to the isocenter plane by SAD/SID)",
   "xa.calib.source.detector-plane-measured": "Detector plane (ImagerPixelSpacing, magnification not corrected)",
   "xa.calib.source.us-region": "Ultrasound region (PhysicalDeltaX/Y)",
   "xa.calib.source.dicom-pixel-spacing": "DICOM PixelSpacing",

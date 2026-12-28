@@ -79,6 +79,54 @@ async function main(): Promise<void> {
     check(((await plan.getByTestId("rtplan-control-points").textContent()) ?? "").includes("112.4"), "制御点の累積 MU が 112.4 で終わる");
     await d.page.screenshot({ path: path.join(OUT, "0-rtplan.png") });
 
+    console.log("\n[0b] RT Image はアイソセンタ面の長さで出る");
+    const dock = d.page.getByTestId("preview-dock-body");
+    const openImage = async (name: RegExp) => {
+      await d.page.locator('[data-testid^="series-row-"]').filter({ hasText: name }).first().click();
+      await dock.getByTestId("rtimage-info").waitFor({ state: "visible", timeout: 30_000 });
+      await d.page.waitForTimeout(2000);
+      return (await dock.getByTestId("rtimage-info").textContent()) ?? "";
+    };
+    const info = await openImage(/Portal image \(synthetic\)/);
+    check(info.includes("0.533") && info.includes("SID 1500") && info.includes("SAD 1000") && info.includes("ガントリー 0°"), "画素 0.533 mm・SID・SAD・ガントリー", info);
+    check((await dock.locator('[data-testid^="orientation-marker-"]').count()) === 0, "向きの記号は出さない");
+    // 四角（画素 139 個 = 74.1 mm）の画面上の幅を、スケールバーの長さで mm にする。
+    const bar = dock.getByTestId("scale-bar");
+    const label = (await bar.textContent()) ?? "";
+    const barMm = Number(/[\d.]+/.exec(label)?.[0]) * (/cm/.test(label) ? 10 : 1);
+    const barPx = (await bar.boundingBox())!.width;
+    const squarePx = await dock.locator("canvas").first().evaluate((c) => {
+      const cv = c as HTMLCanvasElement;
+      const copy = document.createElement("canvas");
+      copy.width = cv.width;
+      copy.height = cv.height;
+      const g = copy.getContext("2d")!;
+      g.drawImage(cv, 0, 0);
+      const row = g.getImageData(0, Math.floor(cv.height / 2), cv.width, 1).data;
+      let n = 0;
+      for (let i = 0; i < row.length; i += 4) if (row[i] > 200) n++;
+      return (n * cv.getBoundingClientRect().width) / cv.width;
+    });
+    const widthMm = (squarePx / barPx) * barMm;
+    check(Math.abs(widthMm - 139 * (0.8 * 1000) / 1500) < 3, "四角の幅が 74.1 mm（±3）", { label, barPx, squarePx, widthMm });
+    await d.page.screenshot({ path: path.join(OUT, "0b-rtimage.png") });
+    // 操作パネルを閉じると画像が高くなる。装置の条件が右上の文字と重ならないことを見る。
+    await d.page.getByTestId("series-controls-toggle").first().click();
+    await d.page.waitForTimeout(1500);
+    const overlap = await dock.evaluate((el) => {
+      const info = el.querySelector('[data-testid="rtimage-info"]')!.getBoundingClientRect();
+      const top = el.querySelector('[data-testid="corner-text-tr"]')?.getBoundingClientRect();
+      return { found: !!top, gap: top ? info.top - top.bottom : 0 };
+    });
+    check(overlap.found && overlap.gap >= 0, "装置の条件が右上の文字と重ならない", overlap);
+    await d.page.screenshot({ path: path.join(OUT, "0b-rtimage-closed.png") });
+    await d.page.getByTestId("series-controls-toggle").first().click();
+    const noSid = await openImage(/Portal image no SID/);
+    check(noSid.includes("長さは測れません"), "SID が無ければ測れないと出す", noSid);
+    const noSidBar = (await dock.getByTestId("scale-bar").count()) ? ((await dock.getByTestId("scale-bar").textContent()) ?? "") : "";
+    check(!/mm|cm/.test(noSidBar), "SID が無ければ mm の目盛りを出さない", noSidBar);
+    await d.page.screenshot({ path: path.join(OUT, "0b-rtimage-nosid.png") });
+
     await d.page.locator('[data-testid^="series-row-"]').filter({ hasText: /CT planning/ }).first().click();
     await d.page.waitForTimeout(2500);
     const v = await d.waitForNewPage(() => d.page.getByTestId("viewer2d-toolbar-button").click(), () => true, 30_000);

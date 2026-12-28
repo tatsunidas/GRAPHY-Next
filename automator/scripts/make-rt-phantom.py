@@ -107,4 +107,11 @@ img = (((abs(rx - 128) < 70) & (abs(ry - 128) < 55)) * 30000 + 500).astype(np.ui
 r.ImageType = ["ORIGINAL", "PRIMARY", "PORTAL"]; r.RTImageLabel = "PORTAL"; r.RTImagePlane = "NORMAL"
 r.ImagePlanePixelSpacing = [0.8, 0.8]; r.RadiationMachineSAD, r.RTImageSID, r.GantryAngle = 1000, 1500, 0
 pixels(r, img, False); r.save_as(f"{out}/rtimage.dcm")
+
+# 負例: SID の無い RT Image（長さは測れない）
+n = r.copy(); n.file_meta = FileMetaDataset(r.file_meta)
+n.SOPInstanceUID = n.file_meta.MediaStorageSOPInstanceUID = generate_uid()
+n.SeriesInstanceUID, n.SeriesNumber, n.SeriesDescription = generate_uid(), 8, "Portal image no SID"
+del n.RTImageSID
+n.save_as(f"{out}/rtimage_nosid.dcm")
 print("ok")

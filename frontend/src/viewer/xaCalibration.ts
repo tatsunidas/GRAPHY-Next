@@ -50,6 +50,8 @@ export type XaCalibSource =
   | "us-region"
   /** 一般撮影で `PixelSpacing` だけがある（CR の普通の形）。 */
   | "dicom-pixel-spacing"
+  /** RT Image: 受像面の画素間隔を SAD/SID でアイソセンタ面に換算。 */
+  | "rt-isocenter"
   /** P7: 何も無い。 */
   | "none";
 
