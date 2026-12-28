@@ -47,6 +47,12 @@ public class PluginDataController {
     public record StudyPresence(String studyInstanceUID, boolean present, long series, long instances) {
     }
 
+    public record SeriesLookupRequest(List<String> seriesInstanceUIDs) {
+    }
+
+    public record SeriesPresence(String seriesInstanceUID, boolean present, long instances) {
+    }
+
     private final PluginRegistry registry;
     private final DicomInstanceRepository instances;
     private final SettingsService settings;
@@ -80,6 +86,29 @@ public class PluginDataController {
             out.add(new StudyPresence(u, n > 0, n > 0 ? instances.countSeriesByStudyInstanceUid(u) : 0, n));
         }
         return ResponseEntity.ok(Map.of("studies", out));
+    }
+
+    /** シリーズが保管庫にあるかを、Series Instance UID で照会する。返すのは有無と枚数だけ（患者情報は返さない）。 */
+    @PostMapping("/api/plugins/{id}/series/lookup")
+    public ResponseEntity<Object> lookupSeries(@PathVariable String id, @RequestBody SeriesLookupRequest req) {
+        if (unknown(id)) return ResponseEntity.notFound().build();
+        if (!registry.localFilesAllowed()) return ResponseEntity.status(501).body(Map.of("error", "desktop-only"));
+        if (req == null || req.seriesInstanceUIDs() == null || req.seriesInstanceUIDs().size() > MAX_UIDS) {
+            return ResponseEntity.badRequest().body(Map.of("error", "invalid-uids"));
+        }
+        Set<String> uids = new LinkedHashSet<>();
+        for (String u : req.seriesInstanceUIDs()) {
+            if (u == null || !u.matches("[0-9.]{1," + MAX_UID + "}")) {
+                return ResponseEntity.badRequest().body(Map.of("error", "invalid-uid"));
+            }
+            uids.add(u);
+        }
+        List<SeriesPresence> out = new ArrayList<>();
+        for (String u : uids) {
+            long n = instances.countBySeriesInstanceUid(u);
+            out.add(new SeriesPresence(u, n > 0, n));
+        }
+        return ResponseEntity.ok(Map.of("series", out));
     }
 
     @GetMapping("/api/plugins/{id}/settings")

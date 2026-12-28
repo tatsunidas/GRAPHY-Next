@@ -57,6 +57,7 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   orientCenterlineGraph: "read",
   loadStore: "read",
   findStudies: "read",
+  findSeries: "read",
   loadSettings: "read",
   // 表示・遷移（画面の見え方を変える。保存データは変えない）
   notify: "display",

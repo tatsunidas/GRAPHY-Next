@@ -28,7 +28,7 @@ import { createPluginCache } from "./pluginCacheApi";
 import { countPluginUsage } from "../settings/usageFeatures";
 import { ensureLocal, storageStatus } from "./pluginStorageApi";
 import {
-  deletePluginSecret, findStudies, getPluginSettings, netDiscardDownload, netDownload, netImportDownload, netRequest,
+  deletePluginSecret, findSeries, findStudies, getPluginSettings, netDiscardDownload, netDownload, netImportDownload, netRequest,
   pluginSecretStatus, setPluginSecret, setPluginSettings,
 } from "./pluginNetApi";
 import { listVideos, notifyDbChanged, pickFiles, runBackendJob, searchPatients } from "./pluginCommonApi";
@@ -194,6 +194,7 @@ function withHostApis(m: PluginManifest, host: PluginHostSeed, chain: string[] =
       pickSeries: (opts) => pickSeries(opts),
     },
     findStudies: (req) => findStudies(m.id, req),
+    findSeries: (req) => findSeries(m.id, req),
     // 外部の公開データの検索と取得。通信先はマニフェストの宣言（backend が検査した network）に固定する
     net: {
       request: (req) => netRequest(m, req),

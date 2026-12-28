@@ -268,6 +268,11 @@ class PluginNetHttpTest {
         assertThat(before.get(0).path("present").asBoolean()).isFalse();
         assertThat(before.get(0).path("instances").asInt()).isZero();
 
+        String seriesLookup = "{\"seriesInstanceUIDs\":[\"" + STUDY + ".1\",\"" + STUDY + ".2\",\"" + STUDY + ".9\"]}";
+        JsonNode seriesBefore = json(postJson("/api/plugins/pnet/series/lookup", seriesLookup).andExpect(status().isOk())).path("series");
+        assertThat(seriesBefore).hasSize(3);
+        assertThat(seriesBefore).allSatisfy(s -> assertThat(s.path("present").asBoolean()).isFalse());
+
         String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(zip));
         // チェックサムが違えば取り込みまで進めない
         JsonNode bad = json(postJson("/api/plugins/pnet/net/downloads",
@@ -294,6 +299,8 @@ class PluginNetHttpTest {
         assertThat(done.path("state").asText()).as(done.toString()).isEqualTo("DONE");
         assertThat(done.path("importResult").path("imported").asInt()).isEqualTo(3);
         assertThat(done.path("importResult").path("studyInstanceUids")).extracting(JsonNode::asText).containsExactly(STUDY);
+        assertThat(done.path("importResult").path("seriesInstanceUids")).extracting(JsonNode::asText)
+                .containsExactlyInAnyOrder(STUDY + ".1", STUDY + ".2");
         try (var files = Files.list(tmp.resolve("store").resolve(".import"))) {
             assertThat(files.filter(p -> p.getFileName().toString().startsWith("plugin-net-")).count()).isZero();
         }
@@ -306,6 +313,17 @@ class PluginNetHttpTest {
         assertThat(after.get(0).path("instances").asInt()).isEqualTo(3);
         assertThat(after.get(1).path("present").asBoolean()).isFalse();
         assertThat(after.toString()).doesNotContain("PHANTOM-NET"); // 患者情報は返さない
+
+        // シリーズごとの枚数（スタディ全体の 3 枚ではない）。無いシリーズは present=false
+        JsonNode series = json(postJson("/api/plugins/pnet/series/lookup", seriesLookup).andExpect(status().isOk())).path("series");
+        assertThat(series).hasSize(3);
+        assertThat(series.get(0).path("seriesInstanceUID").asText()).isEqualTo(STUDY + ".1");
+        assertThat(series.get(0).path("present").asBoolean()).isTrue();
+        assertThat(series.get(0).path("instances").asInt()).isEqualTo(2);
+        assertThat(series.get(1).path("instances").asInt()).isEqualTo(1);
+        assertThat(series.get(2).path("present").asBoolean()).isFalse();
+        assertThat(series.get(2).path("instances").asInt()).isZero();
+        assertThat(series.toString()).doesNotContain("PHANTOM-NET");
 
         mvc.perform(delete("/api/plugins/pnet/net/downloads/" + jobId)).andExpect(status().isOk());
         mvc.perform(get("/api/plugins/pnet/net/downloads/unknown")).andExpect(status().isNotFound());
@@ -322,6 +340,11 @@ class PluginNetHttpTest {
         }
         postJson("/api/plugins/pnet/studies/lookup", many.append("]}").toString()).andExpect(status().isBadRequest());
         postJson("/api/plugins/nope/studies/lookup", "{\"studyInstanceUIDs\":[]}").andExpect(status().isNotFound());
+        postJson("/api/plugins/pnet/series/lookup", "{\"seriesInstanceUIDs\":[\"1.2.3' or 1=1\"]}").andExpect(status().isBadRequest());
+        postJson("/api/plugins/pnet/series/lookup", "{}").andExpect(status().isBadRequest());
+        postJson("/api/plugins/pnet/series/lookup", many.toString().replace("studyInstanceUIDs", "seriesInstanceUIDs")).andExpect(status().isBadRequest());
+        postJson("/api/plugins/nope/series/lookup", "{\"seriesInstanceUIDs\":[]}").andExpect(status().isNotFound());
+        postJson("/api/plugins/pnone/series/lookup", "{\"seriesInstanceUIDs\":[\"" + STUDY + ".1\"]}").andExpect(status().isOk());
         // 通信を宣言していないプラグインも、有無の照会はできる
         postJson("/api/plugins/pnone/studies/lookup", "{\"studyInstanceUIDs\":[\"" + STUDY + "\"]}").andExpect(status().isOk());
     }

@@ -54,9 +54,15 @@ public class ImportService {
      *     利用者が「取り込みに失敗した」と誤読するため、件数を返して UI で注意を出す。
      * @param studyInstanceUids 取り込んだ画像のスタディ（重複なし・出会った順）。UI が一覧を
      *     「いま取り込んだ検査」に絞って出すのに使う（既定の検索条件「今日」では、過去の検査は出ない）。
+     * @param seriesInstanceUids 取り込んだ画像のシリーズ（重複なし・出会った順）。同じスタディに後からシリーズが
+     *     足されることがあるので、「何を取り込んだか」はスタディではなくシリーズで覚える。
      */
     public record ImportResult(int imported, int skipped, int failed, int studiesWithoutDate, List<String> errors,
-            List<String> studyInstanceUids) {
+            List<String> studyInstanceUids, List<String> seriesInstanceUids) {
+        public ImportResult(int imported, int skipped, int failed, int studiesWithoutDate, List<String> errors,
+                List<String> studyInstanceUids) {
+            this(imported, skipped, failed, studiesWithoutDate, errors, studyInstanceUids, List.of());
+        }
     }
 
     /**
@@ -340,7 +346,7 @@ public class ImportService {
         log.info("インポート完了: 取込={} スキップ={} 失敗={} 検査日なしスタディ={}（並列数 {}）",
                 c.imported, c.skipped, c.failed, c.studiesWithoutDate.size(), n);
         return new ImportResult(c.imported, c.skipped, c.failed, c.studiesWithoutDate.size(), c.errors,
-                List.copyOf(c.studies));
+                List.copyOf(c.studies), List.copyOf(c.series));
     }
 
     private void handle(Path file, Counter c, Object ingestLock) {
@@ -369,6 +375,7 @@ public class ImportService {
             c.imp();
             if (saved != null && saved.getStudyInstanceUid() != null) {
                 c.addStudy(saved.getStudyInstanceUid(), isBlank(saved.getStudyDate()));
+                c.addSeries(saved.getSeriesInstanceUid());
             }
         } catch (Exception e) {
             if (staged != null) {
@@ -426,6 +433,7 @@ public class ImportService {
             c.imp();
             if (saved != null && saved.getStudyInstanceUid() != null) {
                 c.addStudy(saved.getStudyInstanceUid(), isBlank(saved.getStudyDate()));
+                c.addSeries(saved.getSeriesInstanceUid());
             }
         }
 
@@ -448,6 +456,7 @@ public class ImportService {
         /** StudyDate が空だったスタディの UID（件数を UI に返すため）。 */
         final Set<String> studiesWithoutDate = new LinkedHashSet<>();
         final Set<String> studies = new LinkedHashSet<>();
+        final Set<String> series = new LinkedHashSet<>();
         final List<String> errors = new ArrayList<>();
 
         Counter(Progress p) {
@@ -464,6 +473,12 @@ public class ImportService {
 
         synchronized void skip() {
             p.skipped = ++skipped;
+        }
+
+        synchronized void addSeries(String uid) {
+            if (uid != null) {
+                series.add(uid);
+            }
         }
 
         synchronized void addStudy(String uid, boolean noDate) {

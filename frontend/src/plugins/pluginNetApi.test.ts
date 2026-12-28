@@ -11,7 +11,7 @@ vi.mock("../http", async (orig) => ({
 
 import { HttpError } from "../http";
 import {
-  __resetNetGrants, __setNetImportConfirm, deletePluginSecret, findStudies, getPluginSettings, netDiscardDownload,
+  __resetNetGrants, __setNetImportConfirm, deletePluginSecret, findSeries, findStudies, getPluginSettings, netDiscardDownload,
   netDownload, netImportDownload, netRequest, pluginSecretStatus, setPluginSecret, setPluginSettings,
 } from "./pluginNetApi";
 import type { PluginManifest } from "./pluginTypes";
@@ -145,10 +145,10 @@ describe("host.net.download / importDownload", () => {
     httpGet
       .mockResolvedValueOnce(job("DOWNLOADED", { receivedBytes: 2000, filename: "data.zip", kind: "zip" }))
       .mockResolvedValueOnce(job("IMPORTING"))
-      .mockResolvedValueOnce(job("DONE", { importResult: { imported: 3, skipped: 0, failed: 0, errors: [], studyInstanceUids: ["1.2.3"] } }));
+      .mockResolvedValueOnce(job("DONE", { importResult: { imported: 3, skipped: 0, failed: 0, errors: [], studyInstanceUids: ["1.2.3"], seriesInstanceUids: ["1.2.3.1", "1.2.3.2"] } }));
     httpSend.mockResolvedValueOnce(job("IMPORTING"));
     const r = await netImportDownload(HUB, "J1", { label: "CT ファントム" });
-    expect(r).toEqual({ ok: true, imported: 3, skipped: 0, failed: 0, errors: [], studyInstanceUIDs: ["1.2.3"] });
+    expect(r).toEqual({ ok: true, imported: 3, skipped: 0, failed: 0, errors: [], studyInstanceUIDs: ["1.2.3"], seriesInstanceUIDs: ["1.2.3.1", "1.2.3.2"] });
     expect(shown).toEqual([{ pluginName: "Open Data Hub", filename: "data.zip", bytes: 2000, label: "CT ファントム" }]);
     calledOnceWith(httpSend, "/api/plugins/vis-hub/net/downloads/J1/import", "POST", {});
   });
@@ -205,6 +205,22 @@ describe("host.db.findStudies / host.settings / host.secrets", () => {
     expect(await findStudies("vis-hub", { studyInstanceUIDs: [] })).toEqual([]);
     expect(await findStudies("vis-hub", { studyInstanceUIDs: Array.from({ length: 501 }, (_, i) => `1.2.${i}`) })).toEqual([]);
     expect(httpSend).not.toHaveBeenCalled();
+  });
+
+  it("シリーズの照会: UID の形と件数を確かめてから送る。失敗は空", async () => {
+    httpSend.mockResolvedValueOnce({ series: [{ seriesInstanceUID: "1.2.3.1", present: true, instances: 2 }, { seriesInstanceUID: "1.2.3.2", present: false, instances: 0 }] });
+    expect(await findSeries("vis-hub", { seriesInstanceUIDs: ["1.2.3.1", "1.2.3.2"] })).toEqual([
+      { seriesInstanceUID: "1.2.3.1", present: true, instances: 2 },
+      { seriesInstanceUID: "1.2.3.2", present: false, instances: 0 },
+    ]);
+    calledOnceWith(httpSend, "/api/plugins/vis-hub/series/lookup", "POST", { seriesInstanceUIDs: ["1.2.3.1", "1.2.3.2"] });
+    httpSend.mockClear();
+    expect(await findSeries("vis-hub", { seriesInstanceUIDs: ["1.2.3' or 1=1"] })).toEqual([]);
+    expect(await findSeries("vis-hub", { seriesInstanceUIDs: [] })).toEqual([]);
+    expect(await findSeries("vis-hub", { seriesInstanceUIDs: Array.from({ length: 501 }, (_, i) => `1.2.${i}`) })).toEqual([]);
+    expect(httpSend).not.toHaveBeenCalled();
+    httpSend.mockRejectedValueOnce(new Error("501"));
+    expect(await findSeries("vis-hub", { seriesInstanceUIDs: ["1.2.3.1"] })).toEqual([]);
   });
 
   it("設定: オブジェクトだけを書ける。読めなければ空", async () => {
