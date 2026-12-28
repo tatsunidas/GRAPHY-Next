@@ -6,6 +6,7 @@
  *        （プラグインの ui.js を先にビルドしておく。backend の jar を作り直しておく）
  * 確かめること:
  *   1. 表示中の系列（b50・400・800 が 1 系列）が既定で入り、b 値が 50・400・800、出所が Siemens の私的タグと出る
+ *      自動の追加の途中で追加ボタンを押しても、同じ系列は 2 回入らない（間に合わなければ未達）
  *   2. 既定のまま計算 → 点 ROI の各 b の値が、ファイルから独立に読んだ「その b の画像」の画素値と一致（組と b 値の対応）
  *      信号は b が大きいほど小さい（対応が入れ替わっていれば落ちる）
  *   3. ADC を 0 に切った画素数が画面に出て、ファイルから独立に数えた値と一致
@@ -29,6 +30,7 @@ import { createStepRecorder } from "../checklist/types.js";
 import { createChecker } from "./computeSpikeShared.js";
 
 const { check, summary } = createChecker();
+let pending = 0;
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "cdwi-siemens-check");
 const PLUGIN_ID = "vis-computed-dwi";
 const PLUGIN_DIR = process.env.CDWI_PLUGIN_DIR ?? path.join(os.homedir(), "graphy-next-plugin-computed-dwi");
@@ -138,7 +140,22 @@ async function main(): Promise<number> {
     await viewer.getByTestId("viewer2d-menu-analysis").click();
     await viewer.getByTestId(`plugin-analysis-item-${PLUGIN_ID}`).click();
     await viewer.locator("#cdwi-run").waitFor({ state: "visible", timeout: 15_000 });
+    // 窓を開くと表示中の系列が自動で入る。その読み取りが終わる前に追加ボタンを押しても、同じ系列は 2 回入らない。
+    const rowsAtClick = await viewer.evaluate(`(function(){
+      var n = document.querySelectorAll('[data-testid="input-row"]').length;
+      var b = document.querySelector('[data-testid="add-current"]');
+      b.click(); b.click();
+      return n;
+    })()`) as number;
     await viewer.waitForFunction(() => document.querySelectorAll('[data-testid="input-row"]').length >= 3, undefined, { timeout: 60_000 }).catch(() => undefined);
+    await viewer.waitForTimeout(3000);
+    const rowsAfter = await viewer.locator('[data-testid="input-row"]').count();
+    if (rowsAtClick > 0) {
+      pending++;
+      console.log(`  [未達] 追加ボタンを押す前に自動の追加が終わっていた（${rowsAtClick} 行）ので、押し直しの検査になっていない`);
+    } else {
+      check(rowsAfter === 3, "🔴 自動の追加の途中で［表示中のシリーズを追加］を押しても、同じ系列は 2 回入らない（3 行のまま）", rowsAfter);
+    }
     const inputRows = async () => (await viewer.evaluate(`Array.from(document.querySelectorAll('[data-testid="input-row"]')).map(function(r){return [r.querySelector('input').value, r.querySelector('.cd-src').textContent, r.querySelector('.cd-lbl').textContent]})`)) as string[][];
     let rowsIn = await inputRows();
     console.log(`  入力: ${JSON.stringify(rowsIn)}`);
@@ -297,7 +314,9 @@ async function main(): Promise<number> {
   } finally {
     await driver.stop();
   }
-  return summary() > 0 ? 1 : 0;
+  const failed = summary();
+  console.log(`未達 ${pending}`);
+  return failed > 0 ? 1 : 0;
 }
 
 main().then((c) => { process.exitCode = c; }).catch((e) => { console.error(e); process.exitCode = 1; });
