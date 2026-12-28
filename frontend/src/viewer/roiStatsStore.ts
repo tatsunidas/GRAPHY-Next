@@ -45,6 +45,7 @@ import { buildRoiMesh, computeRoiStatsFrom, pickSampleKind, type RoiStatsResult 
 import { buildRoiPixelDump, type RoiPixelDumpRow } from "./roiPixelDump";
 import { worldSpacingOf, worldToImageCoords } from "./imageCoords";
 import { shapeInsideIndices } from "./lutRoiHistogramCore";
+import { pointsSignature } from "./roiStatsSignature";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -177,9 +178,7 @@ function numOrNull(v: unknown): number | null {
  * 「どの経路で編集されたか」を数え上げなくて済む（削除・undo・プラグイン経由も同じ扱いになる）。
  */
 function signatureOf(r: Resolved): string {
-  let sum = 0;
-  for (const p of r.pointsPx) sum = (sum + p[0] * 31.7 + p[1] * 71.3) % 1e12;
-  return `${r.tool}|${r.refImageId}|${r.closed}|${r.pointsPx.length}|${sum.toFixed(4)}|${r.unit}|${calibrationEpoch}|${getRoiStatsDisplay().excludePadding}`;
+  return `${r.tool}|${r.refImageId}|${r.closed}|${pointsSignature(r.pointsPx)}|${r.unit}|${calibrationEpoch}|${getRoiStatsDisplay().excludePadding}`;
 }
 
 /** 入力を解決できない ROI（頂点が無い・参照画像が無い等）にも「出せない」という結果を残す。 */
