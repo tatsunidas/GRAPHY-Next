@@ -32,10 +32,13 @@ public class DicomExportController {
     private final SegReadService segReadService;
     private final RtDoseExportService rtDoseService;
     private final RtDoseReadService rtDoseReadService;
+    private final RtPlanReadService rtPlanReadService;
 
     public DicomExportController(SegExportService segService, RtStructExportService rtStructService,
             RtStructReadService rtStructReadService, SegReadService segReadService,
-            RtDoseExportService rtDoseService, GspsExportService gspsService, RtDoseReadService rtDoseReadService) {
+            RtDoseExportService rtDoseService, GspsExportService gspsService, RtDoseReadService rtDoseReadService,
+            RtPlanReadService rtPlanReadService) {
+        this.rtPlanReadService = rtPlanReadService;
         this.rtDoseReadService = rtDoseReadService;
         this.gspsService = gspsService;
         this.segService = segService;
@@ -126,6 +129,18 @@ public class DicomExportController {
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                     "RTDOSE の読込に失敗しました: " + e.getMessage(), e);
+        }
+    }
+
+    /** シリーズ内の RTPLAN（ビーム・制御点・MU）。患者を特定する項目は含めない。 */
+    @GetMapping("/rtplan")
+    public List<RtPlanReadService.Plan> readRtPlan(@RequestParam("study") String studyUid,
+            @RequestParam("series") String seriesUid) {
+        try {
+            return rtPlanReadService.read(studyUid, seriesUid);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "RTPLAN の読込に失敗しました: " + e.getMessage(), e);
         }
     }
 

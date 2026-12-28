@@ -9,19 +9,15 @@ import com.vis.graphynext.dicom.web.WebDicomDataService;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Sequence;
 import org.dcm4che3.data.Tag;
-import org.dcm4che3.io.DicomInputStream;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
-import java.util.Map;
 
 /**
  * DICOM RT Dose の読み込み（書き出しは {@link RtDoseExportService}）。線量は格納値 × DoseGridScaling を
@@ -106,38 +102,7 @@ public class RtDoseReadService {
     }
 
     private List<Attributes> datasets(String studyUid, String seriesUid) throws IOException {
-        List<Attributes> out = new ArrayList<>();
-        WebDicomDataService web = webProvider != null ? webProvider.getIfAvailable() : null;
-        if (web != null) {
-            for (Attributes inst : web.searchInstances(studyUid, seriesUid, Map.of())) {
-                String sop = inst.getString(Tag.SOPInstanceUID);
-                if (sop == null || sop.isBlank()) {
-                    continue;
-                }
-                byte[] dicom = web.retrieveInstance(studyUid, seriesUid, sop);
-                if (dicom == null) {
-                    continue;
-                }
-                try (DicomInputStream in = new DicomInputStream(new ByteArrayInputStream(dicom))) {
-                    in.setIncludeBulkData(DicomInputStream.IncludeBulkData.YES);
-                    add(out, in.readDataset());
-                }
-            }
-            return out;
-        }
-        for (Path f : storage.resolveFiles(studyUid, List.of(seriesUid))) {
-            try (DicomInputStream in = new DicomInputStream(f.toFile())) {
-                in.setIncludeBulkData(DicomInputStream.IncludeBulkData.YES);
-                add(out, in.readDataset());
-            }
-        }
-        return out;
-    }
-
-    private static void add(List<Attributes> out, Attributes ds) {
-        if ("RTDOSE".equals(ds.getString(Tag.Modality))) {
-            out.add(ds);
-        }
+        return SeriesDatasets.read(storage, webProvider, studyUid, seriesUid, "RTDOSE");
     }
 
     private static Summary summary(Attributes ds) {
