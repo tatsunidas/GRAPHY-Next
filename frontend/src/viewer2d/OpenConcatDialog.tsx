@@ -14,7 +14,7 @@ import { useI18n } from "../i18n/i18n";
 import { buildLayoutFromDto } from "../viewer/seriesLayout";
 import type { ViewerMode } from "../viewer/imageId";
 import {
-  cAxisValueFromTags, checkTemporal, concatTemporal, orderPhases, tagValue, type CAxisValue, type PhaseKey, type PhaseOrderSource,
+  cAxisValueFromTags, cardiacPercent, checkTemporal, concatTemporal, orderPhases, tagValue, type CAxisValue, type PhaseKey, type PhaseOrderSource,
   type TemporalPart,
 } from "../viewer/temporalConcat";
 import {
@@ -82,6 +82,7 @@ async function loadPick(mode: ViewerMode, { study, series }: ConcatPick): Promis
       seriesDate: rows0 ? tagValue(rows0, "00080021") : null,
       seriesTime: rows0 ? tagValue(rows0, "00080031") : null,
       seriesNumber: series.seriesNumber,
+      cardiacPercent: rows0 ? cardiacPercent(rows0) : null,
     };
     const cValues: Array<CAxisValue | null> = [];
     if (layout.nC > 1) {
@@ -127,7 +128,14 @@ export function OpenConcatDialog({
     return () => { cancelled = true; };
   }, [picks, mode]);
 
-  const labels = useMemo(() => picks.map((p) => seriesShortLabel(p.series)), [picks]);
+  const labels = useMemo(
+    () => picks.map((p, i) => {
+      const l = loaded?.[i];
+      const rr = l?.ok ? l.key.cardiacPercent : null;
+      return seriesShortLabel(p.series) + (rr === null || rr === undefined ? "" : ` · ${rr}% R-R`);
+    }),
+    [picks, loaded],
+  );
   const failures = loaded ? loaded.flatMap((l, i) => (l.ok ? [] : [{ i, reason: l.reason }])) : [];
   const okParts = useMemo(() => (loaded && loaded.every((l) => l.ok) ? (loaded as Array<Extract<Loaded, { ok: true }>>) : null), [loaded]);
 
