@@ -172,7 +172,9 @@ export interface RtStructMaskRef {
   segIndex?: number;
 }
 
-export async function exportRoisAsRtStruct(uids: string[], masks: RtStructMaskRef[] = []): Promise<SegExportResult | null> {
+/** ROI と塗りを構造（患者座標の輪郭）にする。RTSTRUCT の書き出しと DVH が同じ形を使う。 */
+export function collectRtStructRois(uids: string[], masks: RtStructMaskRef[] = []) {
+  let refImage: string | undefined;
   let studyUid: string | undefined;
   let seriesUid: string | undefined;
   let forUid: string | undefined;
@@ -226,6 +228,7 @@ export async function exportRoisAsRtStruct(uids: string[], masks: RtStructMaskRe
       studyUid = meta?.scope?.studyUid ?? gsm.studyInstanceUID;
       seriesUid = meta?.scope?.seriesUid ?? gsm.seriesInstanceUID;
       forUid = plane.frameOfReferenceUID ?? undefined;
+      refImage = refId;
     }
 
     n++;
@@ -248,10 +251,16 @@ export async function exportRoisAsRtStruct(uids: string[], masks: RtStructMaskRe
       studyUid = meta?.scope?.studyUid ?? gsm.studyInstanceUID;
       seriesUid = meta?.scope?.seriesUid ?? gsm.seriesInstanceUID;
       forUid = plane.frameOfReferenceUID ?? undefined;
+      refImage = m.refImageId;
     }
     for (const r of m.rois) rois.push({ number: ++n, ...r });
   }
 
+  return { rois, studyUid, seriesUid, forUid, refImageId: refImage };
+}
+
+export async function exportRoisAsRtStruct(uids: string[], masks: RtStructMaskRef[] = []): Promise<SegExportResult | null> {
+  const { rois, studyUid, seriesUid, forUid } = collectRtStructRois(uids, masks);
   if (!rois.length || !studyUid || !seriesUid || !forUid) return null;
 
   const req: RtStructExportRequest = {

@@ -37,6 +37,9 @@ import { loadRegistrations, saveRegistrations } from "../viewer/registrationPers
 import { encodeFramesMp4, fetchSeriesLayout, fetchViewDicom } from "../api";
 import { reconcileSolo, toggleSolo } from "./soloTile";
 import { RegistrationPanel } from "./RegistrationPanel";
+import { DoseControlBar } from "./DoseControlBar";
+import { DoseOverlayViewer, type DoseState } from "../viewer/DoseOverlayViewer";
+import { DEFAULT_DOSE_VIEW, type DoseViewSettings } from "../viewer/doseOverlay";
 import type { RenderOverlay } from "../viewer/Viewer2D";
 import { OverflowRow } from "../viewer/OverflowRow";
 import { buildSeriesLayout, type SeriesLayout } from "../viewer/seriesLayout";
@@ -620,7 +623,7 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
       modality: series.modality,
     });
     if (!kind.renderable) {
-      emitToast(t("series.nonImage", { kind: kind.kind ?? "" }));
+      emitToast(kind.kind === "RT Dose" ? t("rtdose.openAsOverlay") : t("series.nonImage", { kind: kind.kind ?? "" }));
       return;
     }
     const tile: Tile = { id: tileId, study, series, instances, syncEnabled: false, ...(range ? { range } : {}) };
@@ -1780,6 +1783,10 @@ function TileGrid({
             emitToast(t("viewer2d.fusion.crossPatient"));
             return;
           }
+          if (payload.series.modality === "RTIMAGE") {
+            emitToast(t("rtdose.rtimageNoOverlay"));
+            return;
+          }
           // センタードロップ → Fusion オーバーレイに設定（既ロード済みシリーズも可）
           void fetchInstances(payload.study.studyInstanceUid, payload.series.seriesInstanceUid)
             .then((instances) => {
@@ -1828,6 +1835,10 @@ function TileGrid({
             const virtualTile = [srcTile, dstTile].find((x) => x && isVirtualTile(x));
             if (virtualTile) {
               emitToast(t(virtualDisabledKey(virtualTile)));
+              return;
+            }
+            if (srcTile?.series.modality === "RTIMAGE") {
+              emitToast(t("rtdose.rtimageNoOverlay"));
               return;
             }
             if (srcTile) {
@@ -4607,9 +4618,30 @@ function TileCell({
 
   const filterLayers = useFilterLayers(tile.id);
 
+  // 重ねたシリーズが RT Dose なら、画像の Fusion ではなく線量の描画と操作欄を使う。
+  const isDoseFusion = tile.fusion?.series.modality === "RTDOSE";
+  const [doseView, setDoseView] = useState<DoseViewSettings>(DEFAULT_DOSE_VIEW);
+  const [doseState, setDoseState] = useState<DoseState>({ status: "loading" });
+  useEffect(() => { setDoseView(DEFAULT_DOSE_VIEW); }, [tile.fusion?.series.seriesInstanceUid]);
+
   const renderFusionOverlay = useMemo<RenderOverlay | undefined>(() => {
     if (!tile.fusion) return undefined;
     const fusion = tile.fusion;
+    if (isDoseFusion) {
+      return (ctx) => (
+        <DoseOverlayViewer
+          studyUid={fusion.study.studyInstanceUid}
+          seriesUid={fusion.series.seriesInstanceUid}
+          sopInstanceUid={fusion.instances[0]?.sopInstanceUid}
+          rect={ctx.rect}
+          baseImageId={ctx.imageId}
+          viewportId={ctx.viewportId}
+          opacity={fusion.opacity}
+          view={doseView}
+          onState={setDoseState}
+        />
+      );
+    }
     return (ctx) => (
       <FusionImageViewer
         rect={ctx.rect}
@@ -4639,7 +4671,7 @@ function TileCell({
       />
     );
   }, [tile.fusion, mode, fusionC, fusionT, fusionLut, fusionWL, isolineOn, isolineLevel, fusionAdjust,
-      registrationTransform, handleFusionAutoWL]);
+      registrationTransform, handleFusionAutoWL, isDoseFusion, doseView]);
 
   // フィルタ層（LoG の派生画像の色分け重ね）。前景の Fusion とは独立に、層の数だけ同じ部品を並べる。
   // しきい値＝窓の下限（それ以下は透明）。層どうしはスクリーン合成で重なる。
@@ -4929,7 +4961,18 @@ function TileCell({
       {/* Fusion コントロールバー。ツールパネルの一部として扱い、タイルの開閉（panelOpen）に追従させる
           （Fusion 直後でもパネル非表示中はツールとして出さない）。
           今後、画像に付随するツールパネルを追加する場合も同様に panelOpen で束ねること。 */}
-      {panelOpen && tile.fusion && (
+      {panelOpen && tile.fusion && isDoseFusion && (
+        <DoseControlBar
+          label={tile.fusion.series.seriesDescription || `#${tile.fusion.series.seriesNumber ?? "?"}`}
+          state={doseState}
+          opacity={tile.fusion.opacity}
+          view={doseView}
+          onOpacityChange={(v) => onFusionChange({ ...tile.fusion!, opacity: v })}
+          onViewChange={setDoseView}
+          onRemove={() => onFusionChange(undefined)}
+        />
+      )}
+      {panelOpen && tile.fusion && !isDoseFusion && (
         <FusionControlBar
           seriesLabel={
             tile.fusion.series.seriesDescription ||

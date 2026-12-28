@@ -107,6 +107,7 @@ const dict: Record<string, string> = {
   "xa.calib.source.geometric-sid-sod": "幾何近似（SID/SOD）",
   "xa.calib.source.geometric-magfactor": "幾何近似（推定拡大率）",
   "xa.calib.source.detector-plane": "未校正（検出器面のみ）",
+  "xa.calib.source.rt-isocenter": "RT Image の画素間隔（SAD/SID でアイソセンタ面に換算）",
   "xa.calib.source.detector-plane-measured": "検出器面（ImagerPixelSpacing、拡大率は未補正）",
   "xa.calib.source.us-region": "超音波の領域（PhysicalDeltaX/Y）",
   "xa.calib.source.dicom-pixel-spacing": "DICOM PixelSpacing",

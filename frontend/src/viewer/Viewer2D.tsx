@@ -168,7 +168,7 @@ import { publishAnalysisResult } from "../report/analysisResultStore";
 import { LoadingSpinner } from "./LoadingSpinner";
 // H35 / H36: 校正の出自と XA の表示状態。**どちらも既存の単一入口へ委譲するだけ**
 // （ここで PixelSpacing やタグを直に読むと、本体の表示とプラグインの数値がずれる）。
-import { calibrationForImageId } from "./xaCalibrationProvider";
+import { calibrationForImageId, rtImageInfoFor } from "./xaCalibrationProvider";
 import { toViewerSpatialCalibration } from "./xaCalibration";
 import { dsaNativeImageId, dsaStateForImageId, readXaDsaTags } from "./dsaLoader";
 import { readXaViewGeometry } from "./xaViewGeometryProvider";
@@ -4140,6 +4140,8 @@ export function Viewer2D({
   const overlayCfg = useOverlayConfigSet();
   const dicomStyle = useMemo(() => dicomStyles(overlayFontSizeOf(overlayCfg)), [overlayCfg]);
   const dateFmt = useDateFormat(); // 日付・時刻の書式が変わったら再解決する
+  // メタデータは画像の読み込み後に読めるので、表示の更新（スケールバー）のたびに読み直す。
+  const rtImage = rtImageInfoFor(imageIds[imageIndex] ?? "");
   const dicomText = useMemo(
     () => (ov.text ? resolveOverlay(overlayCfg, imageIds[imageIndex]) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4163,7 +4165,7 @@ export function Viewer2D({
   const fgCursorValue = fgSample
     ? fgSample.suv
       ? `${fgSample.value.toFixed(2)} ${fgSample.unit}`
-      : `${fmtValue(fgSample.value)}${fgSample.unit ? " " + fgSample.unit : ""}`
+      : `${fmtValue(fgSample.value)}${fgSample.unit ? " " + fgSample.unit : ""}${fgSample.percent !== undefined ? ` (${fgSample.percent.toFixed(0)}%)` : ""}`
     : "—";
 
   const imagePanel = (
@@ -4290,6 +4292,16 @@ export function Viewer2D({
                 </div>
               )}
             </>
+          )}
+          {/* RT Image の装置の条件（右下）。長さがアイソセンタ面の値であることを画像の上に出す。 */}
+          {ov.text && rtImage && (
+            <div data-testid="rtimage-info" style={{ ...markerBase, right: 8, bottom: 8, textAlign: "right", fontSize: 12 }}>
+              {rtImage.gantryDeg !== null && <div>{t("rtimage.gantry", { v: rtImage.gantryDeg })}</div>}
+              <div>{t("rtimage.distances", { sid: rtImage.sidMm === null ? t("rtimage.absent") : `${rtImage.sidMm} mm`, sad: rtImage.sadMm === null ? t("rtimage.absent") : `${rtImage.sadMm} mm` })}</div>
+              <div>{rtImage.isocenterSpacing
+                ? t("rtimage.isocenter", { v: rtImage.isocenterSpacing[1].toFixed(3) })
+                : t("rtimage.noSpacing")}</div>
+            </div>
           )}
           {/* 左下の積み上げ枠: スケールバー（Caliper）を上、DICOM 属性テキストの左下を下に積む。
               以前は別々の絶対配置で、左下に文字を設定するとバーが最下行に重なっていた。

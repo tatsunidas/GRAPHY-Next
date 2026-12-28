@@ -23,6 +23,8 @@
 
 /** 画像として開けない SOP クラス → 人向けの種別名。 */
 const NON_IMAGE_SOP_CLASSES: Readonly<Record<string, string>> = {
+  // 線量は画素を持つが、値は DoseGridScaling を掛けて初めて線量になる。単独の画像としては開かず、重ねて表示する。
+  "1.2.840.10008.5.1.4.1.1.481.2": "RT Dose",
   "1.2.840.10008.5.1.4.1.1.481.3": "RT Structure Set",
   "1.2.840.10008.5.1.4.1.1.481.5": "RT Plan",
   "1.2.840.10008.5.1.4.1.1.481.6": "RT Brachy Treatment Record",
@@ -87,6 +89,7 @@ export const isSrSopClass = (sopClassUid: string | null | undefined): boolean =>
 /** SOP クラスが取れないとき用（web の QIDO 等）。Modality は defined term なので概ね信頼できる。 */
 const NON_IMAGE_MODALITIES: Readonly<Record<string, string>> = {
   RTSTRUCT: "RT Structure Set",
+  RTDOSE: "RT Dose",
   RTPLAN: "RT Plan",
   RTRECORD: "RT Treatment Record",
   // SOP クラスが分かれば SR は SrViewer で開ける（SR_SOP_CLASSES）。SOP クラスが取れず Modality しか無いときは、
