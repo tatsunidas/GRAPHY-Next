@@ -166,10 +166,15 @@ async function download(o) {
       const out = fs.createWriteStream(part, { flags: have > 0 ? "a" : "w", mode: 0o600 });
       let tooBig = false;
       let idleTimer = null;
+      // 受け手が無いと、開けない・書けない（ディスクの空き不足など）・破棄後の書き込みが例外になる。
+      let writeError = null;
+      const closed = new Promise((resolve) => out.once("close", resolve));
       await new Promise((resolve, reject) => {
+        out.on("error", (e) => { writeError = writeError || e; res.stream.destroy(); reject(writeError); });
         const arm = () => { clearTimeout(idleTimer); idleTimer = setTimeout(() => res.stream.destroy(new Error("timeout")), IDLE_TIMEOUT_MS); };
         arm();
         res.stream.on("data", (c) => {
+          if (out.destroyed) return;
           arm();
           received += c.length;
           if (received > o.size) { tooBig = true; res.stream.destroy(); return; }
@@ -179,7 +184,9 @@ async function download(o) {
         res.stream.once("error", reject);
         res.stream.once("close", () => { clearTimeout(idleTimer); out.end(() => resolve()); });
         if (o.signal) o.signal.addEventListener("abort", () => res.stream.destroy(new Error("aborted")), { once: true });
-      }).catch((e) => { clearTimeout(idleTimer); out.destroy(); throw e; });
+      }).catch(async (e) => { clearTimeout(idleTimer); out.destroy(); await closed; throw writeError || e; });
+      await closed;
+      if (writeError) throw writeError;
       if (tooBig) { fs.rmSync(part, { force: true }); return { ok: false, error: "size-exceeded" }; }
     }
     const size = fs.statSync(part).size;

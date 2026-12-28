@@ -21,6 +21,10 @@ const NAMES = ["send_dicom_studies", "dicom_send_status", "dicom_send_cancel"];
 
 const st = (state, o = {}) => ({ jobId: BACKEND_JOB, state, total: 10, sent: 0, failed: 0, connectFailed: false, error: null, messages: [], ...o });
 
+// 乱数の ID は、漏れの検査の番号（11112 など）を偶然含むことがあるので、固定の形にする。
+let idSeq = 0;
+const testId = () => `dsj_${String(++idSeq).padStart(32, "f")}`;
+
 function setup(o = {}) {
   const log = { asked: [], calls: [], audit: [] };
   const answers = [...(o.answers ?? [0])];
@@ -40,6 +44,7 @@ function setup(o = {}) {
       if (next instanceof Error) throw next;
       return next ?? { status: 200, json: st("DONE", { sent: 10 }) };
     },
+    newId: testId,
     otherBusy: o.otherBusy,
     audit: (r) => log.audit.push(r),
     sleep: o.sleep ?? (async () => undefined),
