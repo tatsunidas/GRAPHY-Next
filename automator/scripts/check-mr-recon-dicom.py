@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """保管庫から取り出したマップ（Parametric Map）を、合成データの真値と突き合わせる。
 
-使い方: check-mr-recon-dicom.py <dicom> <管のマスクの .cfl の名前（拡張子なし）> <r2s|b0|t1>
-        check-mr-recon-dicom.py <dicom> <BART 単体で再構成した画像の .cfl の名前（拡張子なし）> exact
-          … 画像（絶対値）が、BART 単体の結果の絶対値と全画素で一致する（差 0）向きがあるかを見る。
+使い方: check-mr-recon-dicom.py <dicom> <管のマスクの .cfl の名前（拡張子なし）> <r2s|b0|t1> [撮像視野 mm]
+        check-mr-recon-dicom.py <dicom> <BART 単体で再構成した画像の .cfl の名前（拡張子なし）> exact [撮像視野 mm]
+          … 画像（絶対値）が、BART 単体の結果の絶対値と全画素で一致する（差 0）かを見る。
 - Float Pixel Data を生のバイトで読む（値なし＝NaN が残っていることを見る）。
-- 管ごとの中央値を真値と比べる（R2*・T1 は 5% 以内、B0 は 2 Hz 以内）。生データには向きが無いので、
-  反転・転置の 8 通りのうち全部の管が合う向きがあるかを見て、その向きを表示する。
+- 管ごとの中央値を真値と比べる（R2*・T1 は 5% 以内、B0 は 2 Hz 以内）。
+- 向きは 1 つに決まっている: DICOM の [行, 列] = BART の画素 [y, x]（プラグインの窓のプレビューと同じ並び）。
+  生データに向きは無いので、IOP (1,0,0,0,1,0)・原点 0 は仮の値で、そのことが ImageComments に残る。
 """
 import sys
 
 import numpy as np
 import pydicom
+
+# 呼ぶ側は UTF-8 で読む。Windows の既定（cp932）のままだと文が化け、呼ぶ側の文字列の照合（「256×256」）も外れる。
+sys.stdout.reconfigure(encoding="utf-8")
 
 R2S = [30, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
 B0 = [0, -20, -15, -10, -5, 0, 5, 10, 15, 20, 8]
@@ -39,7 +43,35 @@ ORIENTATIONS = [
 ]
 
 
-def exact(path, ref_base):
+# read_cfl は [x, y] の順に読むので、DICOM の [行, 列] = [y, x] はこの表の「転置」にあたる。
+EXPECTED = "転置"
+
+
+def geometry_value(ds, sequence, name):
+    """Parametric Map の幾何は、機能グループ（共通か、フレームごと）の中にある。"""
+    for groups in ("SharedFunctionalGroupsSequence", "PerFrameFunctionalGroupsSequence"):
+        for item in ds.get(groups, []):
+            for sub in item.get(sequence, []):
+                if name in sub:
+                    return [float(v) for v in sub[name].value]
+    return [float(v) for v in ds.get(name, [])]
+
+
+def check_geometry(ds, check, fov):
+    iop = geometry_value(ds, "PlaneOrientationSequence", "ImageOrientationPatient")
+    ipp = geometry_value(ds, "PlanePositionSequence", "ImagePositionPatient")
+    spacing = geometry_value(ds, "PixelMeasuresSequence", "PixelSpacing")
+    check(iop == [1, 0, 0, 0, 1, 0], f"IOP は 1,0,0,0,1,0（{iop}）")
+    check(ipp == [0, 0, 0], f"IPP は 0,0,0（{ipp}）")
+    ok = len(spacing) == 2 and min(spacing) > 0
+    if ok and fov:
+        ok = abs(spacing[0] * int(ds.Rows) - fov) < 1e-3 and abs(spacing[1] * int(ds.Columns) - fov) < 1e-3
+    check(ok, f"PixelSpacing は撮像視野 ÷ 画素数（{spacing}、視野 {fov or '指定なし'}）")
+    comment = str(ds.get("ImageComments", ""))
+    check("assumed" in comment and "NOT from the source" in comment, f"向きが仮の値であることが ImageComments にある: {comment}")
+
+
+def exact(path, ref_base, fov=None):
     """保管庫の画像（Float Pixel Data）が、BART 単体の結果の絶対値と全画素で一致するか。"""
     ds = pydicom.dcmread(path)
     fails = []
@@ -62,6 +94,7 @@ def exact(path, ref_base):
     check(float(ref.max()) > 0 and float(np.ptp(ref)) > 0, f"BART 単体の画像に中身がある（最大 {float(ref.max()):.4g}）")
     check(not np.isnan(img).any(), "画像に値なし（NaN）が無い")
     check(str(ds.get("PatientID", "")) == "MRRECON-CHECK", f"患者 ID: {ds.get('PatientID', '')}")
+    check_geometry(ds, check, fov)
     best = None
     diffs = []
     for name, f in ORIENTATIONS:
@@ -70,18 +103,17 @@ def exact(path, ref_base):
             continue
         d = float(np.max(np.abs(v.astype(np.float64) - ref.astype(np.float64))))
         diffs.append((name, d))
-        if d == 0.0 and best is None:
+        if d == 0.0 and name == EXPECTED:
             best = name
-    check(best is not None, "全画素が BART 単体の結果と一致する（差 0）向きがある: " + "、".join(f"{n} {d:.3g}" for n, d in diffs))
+    check(best is not None, "全画素が、決まった向き（DICOM [行, 列] = BART [y, x]）で BART 単体の結果と一致する（差 0）: " + "、".join(f"{n} {d:.3g}" for n, d in diffs))
     if best:
         others = [d for n, d in diffs if n != best]
-        print(f"    向き: {best}（BART は画素 [x, y]、DICOM は [行, 列]）")
         # 比較が効いていることの確認: ほかの向きでは差が出る（対称な画像で素通りしていない）。
         check(len(others) > 0 and min(others) > 0, f"ほかの向きでは一致しない（最小の差 {min(others) if others else 0:.3g}）")
     return 1 if fails else 0
 
 
-def exact_real(path, ref_base, scale):
+def exact_real(path, ref_base, scale, fov=None):
     """保管庫のマップ（値なしは NaN）の値のある全画素が、BART 単体の結果の実部 × scale と一致するか。"""
     ds = pydicom.dcmread(path)
     img = np.frombuffer(ds.FloatPixelData, dtype="<f4").reshape(int(ds.Rows), int(ds.Columns))
@@ -95,6 +127,7 @@ def exact_real(path, ref_base, scale):
             fails.append(label)
 
     check(ref.ndim == 2 and ref.size == img.size, f"画素の数が同じ（DICOM {img.shape}、BART {ref.shape}）")
+    check_geometry(ds, check, fov)
     ok = np.isfinite(img)
     check(int(ok.sum()) > 100 and int((~ok).sum()) > 0, f"値のある画素 {int(ok.sum())}、値なし {int((~ok).sum())}")
     diffs = []
@@ -105,16 +138,17 @@ def exact_real(path, ref_base, scale):
         m = np.isfinite(v)
         diffs.append((name, float(np.max(np.abs(v[m].astype(np.float64) - ref[m].astype(np.float64))))))
     zero = [n for n, d in diffs if d == 0.0]
-    check(len(zero) == 1, "値のある全画素が一致する（差 0）向きが 1 つだけある: " + "、".join(f"{n} {d:.3g}" for n, d in diffs))
+    check(zero == [EXPECTED], "値のある全画素が、決まった向きだけで一致する（差 0）: " + "、".join(f"{n} {d:.3g}" for n, d in diffs))
     return 1 if fails else 0
 
 
 def main():
     if len(sys.argv) >= 4 and sys.argv[3] == "exact":
-        return exact(sys.argv[1], sys.argv[2])
+        return exact(sys.argv[1], sys.argv[2], float(sys.argv[4]) if len(sys.argv) > 4 else None)
     if len(sys.argv) >= 5 and sys.argv[3] == "exact-real":
-        return exact_real(sys.argv[1], sys.argv[2], float(sys.argv[4]))
+        return exact_real(sys.argv[1], sys.argv[2], float(sys.argv[4]), float(sys.argv[5]) if len(sys.argv) > 5 else None)
     path, mask_base, kind = sys.argv[1:4]
+    fov = float(sys.argv[4]) if len(sys.argv) > 4 else None
     truth, tol, unit = {"r2s": (R2S, None, "1/s"), "b0": (B0, 2.0, "Hz"), "t1": (T1, None, "ms")}[kind]
     ds = pydicom.dcmread(path)
     fails = []
@@ -140,11 +174,12 @@ def main():
     check(unit in text, f"単位（{unit}）がデータセットに書かれている")
     check(str(ds.get("PatientID", "")) == "MRRECON-CHECK", f"患者 ID: {ds.get('PatientID', '')}")
 
+    check_geometry(ds, check, fov)
     masks = np.abs(read_cfl(mask_base)) > 0.5
     best = None
     for name, f in ORIENTATIONS:
         v = f(img)
-        if v.shape != masks.shape[:2]:
+        if name != EXPECTED or v.shape != masks.shape[:2]:
             continue
         med = []
         for k in range(11):
@@ -159,7 +194,7 @@ def main():
         if ok:
             best = (name, med)
             break
-    check(best is not None, f"管 11 本の中央値が真値と合う向きがある（{kind}）")
+    check(best is not None, f"管 11 本の中央値が、決まった向き（DICOM [行, 列] = BART [y, x]）で真値と合う（{kind}）")
     if best is None:
         for name, f in ORIENTATIONS:
             v = f(img)
@@ -167,7 +202,6 @@ def main():
                 print(f"    {name}: " + " ".join(f"{np.nanmedian(v[erode(masks[..., k])]):.1f}" for k in range(11)))
         print("    真値:   " + " ".join(str(t) for t in truth))
     if best:
-        print(f"    向き: {best[0]}（マスクは画素 [x, y]、DICOM は [行, 列]）")
         print("    中央値: " + " ".join(f"{m:.2f}" for m in best[1]))
         print("    真値:   " + " ".join(str(t) for t in truth))
     return 1 if fails else 0
