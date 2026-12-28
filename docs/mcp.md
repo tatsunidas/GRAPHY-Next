@@ -83,12 +83,16 @@ AI クライアントには、次のツールが見えます。ツールの使�
 | `get_series_layout` | シリーズの 5D（Z/C/T）の配置 |
 | `get_tags` | 画像の DICOM タグ（撮像条件など。患者情報のタグは、設定がオンのときだけ） |
 | `list_compute_jobs` | 計算ジョブの一覧と状態 |
+| `get_rt_dose_summary` | 線量（RT Dose）の単位・種類・格子の大きさ・最大線量。単位が `RELATIVE` の値は Gy ではありません |
+| `get_rt_plan_summary` | 治療計画（RT Plan）の分割回数と、ビームごとの角度・エネルギー・MU。`null` は記載が無いことを表します。計画とビームの名前は、患者情報を返す設定がオンのときだけ |
+| `compute_rt_dvh` | 2D ビューアに出ている面の ROI ごとの DVH の指標（体積・最小・平均・最大・D・V）。先に RTSTRUCT を読み込むか、ROI を描いておきます。構造の名前は、患者情報を返す設定がオンのときだけ（**解析の実行（Radiomics の特徴量・線量の DVH とガンマ解析）を許可する**{.ui} がオンのときだけ） |
+| `compute_rt_gamma` | 2 つの線量のガンマ解析（合格率・点数・ガンマの平均と最大）。線量差と距離の許容値に既定値はありません。2D ビューアを開いておきます。合否の判定はしません（同じく解析の実行を許可したときだけ） |
 | `get_facility_resources` | 施設が用意した資料（リンク集・参照カード）の一覧。親グループの並び・題名・メモ・本文・URL。リンク先は読みません。未設定のときは `state: missing` |
 | `get_viewer_state` | 開いている 2D ビューアの表示状態（モダリティ・スライス位置・窓幅/窓位・向き・倍率・方位ラベルの表記 `orientationScheme`＝`biped`/`quadruped`）。2D ビューアが開いていないときは `no-viewer` |
 | `get_measurements` | 2D ビューアに描いた ROI の計測値（最大 50 件）。AI クライアントごとに、最初の 1 回、アプリが確認を出します |
 | `list_painted_rois` | 2D ビューアの塗りの ROI の一覧（符号・タイル・スライス数・表示中か）。名前は、患者情報を返す設定がオンのときだけ。最初の 1 回、アプリが確認を出します |
 | `list_reference_points` | 2D ビューアの点の ROI（目印）の一覧（符号・タイル・患者座標 LPS mm・表示中か）。名前は、患者情報を返す設定がオンのときだけ。最初の 1 回、アプリが確認を出します |
-| `radiomics_submit` / `radiomics_status` | Radiomics の特徴量の計算を投入し、状態と結果を見る（**解析の実行（Radiomics の特徴量の計算）を許可する**{.ui} がオンのときだけ） |
+| `radiomics_submit` / `radiomics_status` | Radiomics の特徴量の計算を投入し、状態と結果を見る（**解析の実行（Radiomics の特徴量・線量の DVH とガンマ解析）を許可する**{.ui} がオンのときだけ） |
 | `set_window_level` / `reset_window` / `apply_window_preset` | 2D ビューアの窓位・窓幅の設定／既定へ戻す／名前つきの窓条件（brain・soft・lung・bone・abdomen・liver、または利用者のプリセット）（**2D ビューアの表示操作を許可する**{.ui} がオンのときだけ） |
 | `set_viewer_orientation` | 表示中の面を、原画像（`native`）と、ボリュームから補間して作る断面（`axial`＝軸位・`coronal`＝冠状・`sagittal`＝矢状）で切り替える。CT/MR のスライス群だけ。使えないときは `reformat-unavailable`（可否は `get_viewer_state` の `reformatAvailable`）。断面の作成には時間がかかります（作成中は `reformatLoading`）。断面では計測できません。メモリの上限を超える断面は作りません（同じく表示操作を許可したときだけ） |
 | `go_to_phase` | 時相へ移動（0 始まり、範囲外は端に寄せる）。複数のシリーズを時間方向に連結したものや、時相の複数あるシリーズ用。時相数・表示中の時相は `get_viewer_state` の `phaseCount`・`phase`（チャンネル数・番号は `channelCount`・`channel`。チャンネルを送るツールはありません）（同じく表示操作を許可したときだけ） |
@@ -318,7 +322,7 @@ AI クライアントには、次のツールが見えます。ツールの使�
 | `reformat-unavailable` と返る | そのシリーズは断面を切り替えられません（動画・XA・複数時相・カラー・向きの情報がない画像など）。理由は 2D ビューアの「断面」の欄に出ます。 |
 | `rate-limited` と返る | 表示操作が短時間に多すぎます（10 秒に 20 回まで）。少し待ってからやり直します。 |
 | `nothing-to-undo` と返る | この接続が行った（元に戻せる）表示操作の履歴がありません。2D ビューアを閉じたときも履歴は消えます。 |
-| `radiomics_submit` が見えない | **解析の実行（Radiomics の特徴量の計算）を許可する**{.ui} をオンにします。 |
+| `radiomics_submit` が見えない | **解析の実行（Radiomics の特徴量・線量の DVH とガンマ解析）を許可する**{.ui} をオンにします。 |
 
 ## 知っておいてください
 

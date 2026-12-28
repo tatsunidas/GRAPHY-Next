@@ -25,6 +25,8 @@ const ALLOWED = [
   ["GET", /^\/api\/studies\/[0-9.]{1,64}\/series\/[0-9.]{1,64}\/instances$/],
   ["GET", /^\/api\/instances\/[0-9.]{1,64}\/tags$/],
   ["GET", /^\/api\/facility\/config$/],
+  ["GET", /^\/api\/dicom\/rtdose$/],
+  ["GET", /^\/api\/dicom\/rtplan$/],
   ["GET", /^\/api\/compute\/jobs$/],
   ["GET", /^\/api\/compute\/jobs\/[A-Za-z0-9_-]{1,64}$/],
   ["POST", /^\/api\/radiomics\/features\/jobs$/],
@@ -40,6 +42,34 @@ const DENIED = [
   /^\/api\/(patients|stats|system)(\/|$)/,
   /\/(cancel|merge|split|apply|run)(\/|$)/,
 ];
+
+const numberOrNull = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const codeOrNull = (v) => (typeof v === "string" && /^[A-Za-z0-9_ ]{1,32}$/.test(v) ? v : null);
+
+/** 線量の要約。画素（values）・UID・自由記述（DoseComment）は返さない。 */
+function projectRtDose(d) {
+  const s = d?.summary ?? {};
+  return { doseUnits: codeOrNull(s.doseUnits), doseType: codeOrNull(s.doseType), summationType: codeOrNull(s.summationType), maxDose: numberOrNull(d?.maxDose), rows: numberOrNull(d?.rows), columns: numberOrNull(d?.columns), frames: numberOrNull(d?.frames) };
+}
+
+/** 治療計画の要約。計画とビームの名前は自由記述なので、患者情報の設定がオンのときだけ。 */
+function projectRtPlan(plans, includePhi) {
+  const text = (v) => (includePhi && typeof v === "string" ? v.slice(0, 64) : undefined);
+  return (Array.isArray(plans) ? plans : []).map((p) => {
+    const beams = (p?.beams ?? []).map((b) => {
+      const first = b?.controlPoints?.[0] ?? {};
+      return { number: numberOrNull(b?.number), name: text(b?.name), type: codeOrNull(b?.type), radiationType: codeOrNull(b?.radiationType), energy: numberOrNull(first.energy), gantryAngle: numberOrNull(first.gantryAngle), collimatorAngle: numberOrNull(first.collimatorAngle), couchAngle: numberOrNull(first.couchAngle), meterset: numberOrNull(b?.meterset), dosimeterUnit: codeOrNull(b?.dosimeterUnit), controlPoints: (b?.controlPoints ?? []).length };
+    });
+    return {
+      label: text(p?.label),
+      fractions: (p?.fractionGroups ?? []).map((g) => numberOrNull(g?.fractions)),
+      beamCount: beams.length,
+      // 1 本でも分からなければ合計は出さない。
+      totalMeterset: beams.length && beams.every((b) => b.meterset !== null) ? beams.reduce((t, b) => t + b.meterset, 0) : null,
+      beams,
+    };
+  });
+}
 
 function checkBackendCall(method, pathname) {
   if (typeof pathname !== "string" || pathname.includes("..") || pathname.includes("?") || pathname.includes("#")) return { ok: false, reason: "bad-path" };
@@ -65,7 +95,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "getPhaseMatrix", "action", "undo", "pluginTool", "captureView", "get3dState", "set3dPhase", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dLabelColoring", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc", "exportImage"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "getPhaseMatrix", "action", "undo", "pluginTool", "captureView", "get3dState", "set3dPhase", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dLabelColoring", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc", "exportImage", "rtDvh", "rtGamma"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -107,6 +137,35 @@ const TOOLS = [
   { name: "get_series_layout", effect: "read", description: `シリーズの 5D（Z/C/T）配置。${HANDLE}`, inputSchema: obj({ study: str("検査の札", 80), series: str("シリーズの札", 80) }, ["study", "series"]) },
   { name: "list_instances", effect: "read", description: `シリーズの画像（インスタンス）一覧。${HANDLE}`, inputSchema: obj({ study: str("検査の札", 80), series: str("シリーズの札", 80) }, ["study", "series"]) },
   { name: "get_tags", effect: "read", description: `画像の DICOM タグ（撮像条件など）。患者情報のタグは設定がオンのときだけ。${HANDLE}`, inputSchema: obj({ instance: str("画像の札", 80) }, ["instance"]) },
+  { name: "get_rt_dose_summary", effect: "read", description: `線量（RT Dose）の要約: 単位（GY か RELATIVE）・種類・格子の大きさ・最大線量。RELATIVE の値は Gy ではない。読めない線量は backend-error。${HANDLE}`, inputSchema: obj({ study: str("検査の札", 80), series: str("線量シリーズの札", 80) }, ["study", "series"]) },
+  { name: "get_rt_plan_summary", effect: "read", description: `治療計画（RT Plan）の要約: 分割回数、ビームごとの角度・エネルギー・MU。null は記載が無いことを表す（0 ではない）。${HANDLE}`, inputSchema: obj({ study: str("検査の札", 80), series: str("RT Plan シリーズの札", 80) }, ["study", "series"]) },
+  {
+    name: "compute_rt_dvh",
+    effect: "analysis",
+    via: "viewer",
+    viewerKind: "rtDvh",
+    description: `2D ビューアが今出している面の ROI（構造）ごとの DVH の指標（体積・最小・平均・最大・D volume%・V dose）。元データは変えない。構造の名前は患者情報の設定がオンのときだけ。先に RTSTRUCT を読み込むか ROI を描いておく（無ければ rt-no-roi）。2D ビューアが開いていなければ no-viewer。${HANDLE}`,
+    inputSchema: obj({ doseSeries: str("線量シリーズの札", 80), dVolumePercent: num("D の体積 %（既定 95）", 0, 100), vDose: num("V の線量（線量の単位。指定したときだけ返す）", 0, 100000) }, ["doseSeries"]),
+  },
+  {
+    name: "compute_rt_gamma",
+    effect: "analysis",
+    via: "viewer",
+    viewerKind: "rtGamma",
+    description: `2 つの線量のガンマ解析（合格率・点数・ガンマの平均と最大）。許容値に既定値は無いので、利用者に確かめた値を渡す。合否の判定はしない。2D ビューアが開いていなければ no-viewer。${HANDLE}`,
+    inputSchema: obj(
+      {
+        study: str("検査の札", 80),
+        referenceSeries: str("参照の線量シリーズの札", 80),
+        evaluatedSeries: str("評価する線量シリーズの札", 80),
+        doseDifferencePercent: num("線量差の許容 %", 0.1, 100),
+        distanceToAgreementMm: num("距離の許容 mm", 0.1, 50),
+        normalization: oneOf("global＝参照の最大線量の割合、local＝各点の線量の割合", ["global", "local"]),
+        cutoffPercent: num("この割合（参照の最大線量）未満の点は数えない（既定 10）", 0, 100),
+      },
+      ["study", "referenceSeries", "evaluatedSeries", "doseDifferencePercent", "distanceToAgreementMm", "normalization"],
+    ),
+  },
   { name: "list_compute_jobs", effect: "read", description: "計算ジョブの一覧と状態。", inputSchema: obj({}) },
   {
     name: "get_facility_resources",
@@ -779,6 +838,16 @@ function buildRequest(name, args, { projector, prefs }) {
     }
     if (tool.viewerKind === "captureView") return { viewer: { kind: "captureView", withRoi: a.withRoi === true, crop: a.crop === true } };
     if (tool.viewerKind === "maskReplace") return { viewer: { kind: "maskReplace", params: { ...a } } };
+    if (tool.viewerKind === "rtDvh" || tool.viewerKind === "rtGamma") {
+      // 札は main で UID に戻してから窓へ渡す。
+      const params = { ...a };
+      for (const [key, kind] of [["study", "study"], ["doseSeries", "series"], ["referenceSeries", "series"], ["evaluatedSeries", "series"]]) {
+        if (a[key] === undefined) continue;
+        params[key] = projector.resolve(kind, a[key]);
+        if (!params[key]) return { error: `unknown-handle:${key}` };
+      }
+      return { viewer: { kind: tool.viewerKind, params } };
+    }
     if (tool.viewerKind === "saveSc") {
       if (a.description !== undefined && /[\u0000-\u001f\u007f\\]/.test(a.description)) return { error: "bad-arg:description" };
       return { viewer: { kind: "saveSc", params: { ...a } } };
@@ -969,6 +1038,15 @@ function buildRequest(name, args, { projector, prefs }) {
       const so = uid("instance", a.instance);
       if (!so) return { error: "unknown-handle:instance" };
       req = { method: "GET", path: `/api/instances/${so}/tags` };
+      break;
+    }
+    case "get_rt_dose_summary":
+    case "get_rt_plan_summary": {
+      const s = uid("study", a.study);
+      const se = uid("series", a.series);
+      if (!s) return { error: "unknown-handle:study" };
+      if (!se) return { error: "unknown-handle:series" };
+      req = { method: "GET", path: `/api/dicom/${name === "get_rt_dose_summary" ? "rtdose" : "rtplan"}`, query: { study: s, series: se } };
       break;
     }
     case "list_compute_jobs":
@@ -1289,6 +1367,12 @@ function projectResult(name, data, projector) {
       break;
     case "get_tags":
       out = P.tags(data);
+      break;
+    case "get_rt_dose_summary":
+      out = projectRtDose(data);
+      break;
+    case "get_rt_plan_summary":
+      out = projectRtPlan(data, P.includePhi === true);
       break;
     case "db_copy_submit":
     case "db_import_submit":

@@ -828,7 +828,7 @@ const MCP_ENABLE_TEXT = {
     detail: "返した内容は、そのクライアントを通じてクラウドの AI へ送られる可能性があります。オフのときは患者情報を伏せ、識別子は仮の札にして返します。",
   },
   allowAnalysis: {
-    message: "AI クライアントからの解析の実行（Radiomics の特徴量の計算）を許可します。",
+    message: "AI クライアントからの解析の実行（Radiomics の特徴量の計算、線量の DVH とガンマ解析）を許可します。",
     detail: "元の画像・マスクは変更しません。計算結果はキャッシュに保存されます。",
   },
   allowViewerControl: {
@@ -1017,6 +1017,12 @@ function mcpViewer(kind, { client, includePhi, allowViewerEdit, allowDbTransfer 
         },
       })
       .then((r) => (r && r.ok === true ? { ok: true, plugin: { untrusted: true, source: r.source, data: r.data, ...(r.truncated ? { truncated: true } : {}) } } : r));
+  }
+  if (kind === "rtDvh" || kind === "rtGamma") {
+    // 線量の解析（読み取りと計算だけ）。一覧に出すのは allowAnalysis がオンのときだけ（mcpTools）。
+    return viewerRelay
+      .relay(`mcp:${client}`, { kind, params: desc.params, includeLabels: includePhi === true })
+      .then((r) => (r && r.ok === true ? { ok: true, data: r.data } : r));
   }
   if (kind === "maskReplace") {
     // 画素置換: 確認は 2D 窓の画素置換の窓（利用者が［作成］を押したときだけ保存する）。

@@ -246,6 +246,8 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
     if (t.name === "run_recipe") a.recipe = `rc_${"0".repeat(16)}`;
     if (t.name === "recipe_run_status" || t.name === "recipe_run_cancel") a.runId = `rr_${"0".repeat(32)}`;
     if (t.name === "pacs_retrieve_status" || t.name === "pacs_retrieve_cancel") a.jobId = `prj_${"0".repeat(32)}`;
+    if (t.name === "compute_rt_dvh") a.doseSeries = a.series ?? U;
+    if (t.name === "compute_rt_gamma") Object.assign(a, { referenceSeries: a.series ?? U, evaluatedSeries: a.series ?? U, doseDifferencePercent: 3, distanceToAgreementMm: 3, normalization: "global" });
     const r = T.buildRequest(t.name, a, { projector: P, prefs: ON });
     assert.equal(r.error, undefined, `${t.name}: ${r.error}`);
     // 2D ビューア窓から読むツールは backend の要求でなく、固定の kind だけを返す（それ以外の kind は作れない）
@@ -262,7 +264,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系の読み取り— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "exportImage", "get3dState", "getEndoState", "getMeasurements", "getPaintedRois", "getPhaseMatrix", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "save3dCutSeg", "saveSc", "set3dLabelColoring", "set3dPhase", "set3dRenderMode", "set3dSmoothing", "setEndoView", "simplify3dSurface", "undo", "undo3d"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "exportImage", "get3dState", "getEndoState", "getMeasurements", "getPaintedRois", "getPhaseMatrix", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "rtDvh", "rtGamma", "save3dCutSeg", "saveSc", "set3dLabelColoring", "set3dPhase", "set3dRenderMode", "set3dSmoothing", "setEndoView", "simplify3dSurface", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
   assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_endoscopy_state", "get_measurements", "get_phase_matrix", "get_viewer_state", "list_3d_presets", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
@@ -842,3 +844,16 @@ test("内視鏡の操作: 位置か向きのどちらかが要る。表示操作
   for (const bad of [{}, { arcMm: -1 }, { arcMm: "3" }, { forward: [0, 0, 0] }, { forward: [1, 2] }, { arcMm: 1, extra: 1 }]) assert.ok(req(bad).error, JSON.stringify(bad));
 });
 
+
+test("tools: 線量と治療計画の要約 — 画素・UID・自由記述を返さない。名前は患者情報の設定がオンのときだけ", () => {
+  const dose = { summary: { sopInstanceUid: "1.2.3", doseUnits: "GY", doseType: "PHYSICAL", summationType: "PLAN", doseComment: "Yamada" }, maxDose: 59.9, rows: 64, columns: 64, frames: 34, values: "AAAA", frameOfReferenceUid: "1.2.3.4" };
+  const plan = [{ sopInstanceUid: "1.2.3", label: "Yamada plan", fractionGroups: [{ fractions: 30 }], beams: [{ number: 1, name: "Yamada", type: "STATIC", meterset: 100, controlPoints: [{ gantryAngle: 0 }] }, { number: 2, meterset: null, controlPoints: [] }] }];
+  for (const includePhi of [false, true]) {
+    const P = createProjector({ includePhi });
+    const d = JSON.stringify(T.projectResult("get_rt_dose_summary", dose, P));
+    assert.ok(d.includes("59.9") && !d.includes("AAAA") && !d.includes("1.2.3") && !d.includes("Yamada"), d);
+    const p = JSON.stringify(T.projectResult("get_rt_plan_summary", plan, P));
+    assert.equal(p.includes("Yamada"), includePhi, p);
+    assert.ok(p.includes('"totalMeterset":null') && p.includes('"beamCount":2'), p);
+  }
+});

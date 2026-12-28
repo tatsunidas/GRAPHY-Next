@@ -164,7 +164,7 @@ export async function executeCaptureView(deps: BridgeDeps, cmd: BridgeCommand): 
 type PaintedAt = PaintedRoiInfo & { handle: string; tileId: string; tileIndex: number };
 
 /** 同じ塗りを複数のタイルが出していれば、最初の 1 つ。 */
-function collectPainted(deps: BridgeDeps, tileIds: string[]): PaintedAt[] {
+export function collectPainted(deps: BridgeDeps, tileIds: string[]): PaintedAt[] {
   const all = deps.allTiles();
   const seen = new Map<string, PaintedAt>();
   for (const tileId of tileIds) {
