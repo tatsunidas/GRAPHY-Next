@@ -1,8 +1,8 @@
 /*
- * RT Dose の重ね合わせの実機検証。合成データを取り込み、2D ビューアで CT に線量をドロップする。
+ * 放射線治療の画面（RT Plan の一覧・RT Image・線量の重ね合わせ・DVH）の実機検証。合成データを取り込んで操作する。
  * 真値は解析式（中心 (20,-10,0) mm・最大 60 Gy・σ = 28 mm のガウス分布）。
  *
- * 実行:  cd automator && npx tsx src/spike/rtDoseOverlayCheck.ts
+ * 実行:  cd automator && npx tsx src/spike/rtScreensCheck.ts
  *        （pydicom のある Python が要る: GRAPHY_TEST_PYTHON、既定は python）
  * 前提: backend/target/graphy-next-backend.jar があること。
  */
@@ -17,7 +17,7 @@ import { importPaths } from "../fixtures/importFixtures.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { createChecker } from "./computeSpikeShared.js";
 
-const OUT = path.join(AUTOMATOR_ROOT, ".results", "rt-dose-overlay-check");
+const OUT = path.join(AUTOMATOR_ROOT, ".results", "rt-screens-check");
 const DATA = path.join(OUT, "phantom");
 const { check, summary } = createChecker();
 
@@ -143,6 +143,12 @@ async function main(): Promise<void> {
     const k = Number(/Z (\d+)\//.exec(sliceText)?.[1]) - 1;
     const z = CT.z0 + k * CT.dz;
     check(Math.abs(z) < 5, "線量の中心に近いスライスを表示している", { sliceText, z });
+
+    console.log("\n[0c] 線量は単独では開かない");
+    const tilesBefore = await v.getByTestId("series-viewer-root").count();
+    await v.getByText(/#3 RTDOSE/).first().locator('xpath=following::button[normalize-space()="+" or normalize-space()="＋"][1]').click();
+    await v.getByText("線量（RT Dose）は単独では開きません").waitFor({ state: "visible", timeout: 5000 });
+    check((await v.getByTestId("series-viewer-root").count()) === tilesBefore, "タイルは増えず、理由を出す");
 
     console.log("\n[1] CT に線量をドロップすると、既定のまま色の重ねと等線量線 3 本が出る");
     await drop(v, "RT Dose (synthetic)");
