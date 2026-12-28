@@ -14,7 +14,7 @@
  * 5. シーケンスの窓・撮像シミュレーションの窓を開いて既定のまま実行する。
  * 結果は 合格・失敗・未達 に分けて数える。入力は BART の数値ファントム（患者情報を含まない）。
  */
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -26,19 +26,20 @@ import { dismissStartupDialogs } from "../common/dismissDialogs.js";
 import { DesktopDriver, DESKTOP_RUN_DATA_DIR } from "../driver/desktopDriver.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { createChecker } from "./computeSpikeShared.js";
+import { runBart } from "./mrReconBart.js";
 
 const PLUGIN_ID = "vis-mr-recon";
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "mr-recon");
 const SRC_DIR = process.env.MR_RECON_PLUGIN_DIR ?? "";
 const BART = process.env.MR_RECON_BART ?? "";
-const PY = process.env.MR_RECON_PY ?? "python3";
+const PY = process.env.MR_RECON_PY ?? (process.platform === "win32" ? "python" : "python3");
 /** 公開の実測データ（放射状 FLASH の k 空間）を置いたフォルダ。無ければ、その段は未達。 */
 const PUBLIC_DATA = process.env.MR_RECON_PUBLIC_DATA ?? "";
 const DICOM_TOOL = path.join(AUTOMATOR_ROOT, "scripts", "check-mr-recon-dicom.py");
 const { check, summary } = createChecker();
 
 function bart(cwd: string, ...args: string[]): void {
-  execFileSync(BART, args, { cwd, env: { ...process.env, OMP_NUM_THREADS: "1" }, stdio: ["ignore", "ignore", "inherit"] });
+  runBart(BART, cwd, args);
 }
 
 /** 複素 float32 の .hdr/.cfl を書く（次元は 16 個）。 */
@@ -863,7 +864,8 @@ async function main(): Promise<number> {
     const calibrated = Number.isFinite(a.fx) && Number.isFinite(a.fy) && Number.isFinite(b.fx) && Number.isFinite(b.fy) && b.fx !== a.fx && b.fy !== a.fy;
     check(calibrated, `カーソル位置の画素の座標を 2 点で読めた（${a.fx}, ${a.fy}）（${b.fx}, ${b.fy}）`);
     if (!calibrated) throw new Error("2D ビューアのカーソル位置を読めないので、ROI を置けません");
-    // 管 1 の中心は、BART の画像 [x, y]（192 画素のとき）で (114.3, 83.6)。DICOM の行と列のどちらに x が入るかは、
+    // 管 1 の中心は、BART の画像 [x, y]（192 画素のとき）で (114.3, 83.6)。本体の NIfTI 取り込みは、位置情報の無い画像を
+    // 左右と上下の両方向に反転して標準の向きにするので、DICOM では（画素数 − 座標）の位置になる。DICOM の行と列のどちらに x が入るかは、
     // カーソル位置の値（状態バー）が真値に近い方で決める。
     const cx = (114.3 * o.size) / 192;
     const cy = (83.6 * o.size) / 192;
@@ -872,7 +874,7 @@ async function main(): Promise<number> {
     let tube: number[] | null = null;
     let nearest = Infinity;
     const seen: number[] = [];
-    for (const cand of [[cx, cy], [cy, cx]]) {
+    for (const cand of [[o.size - cx, o.size - cy], [o.size - cy, o.size - cx]]) {
       const scr = toScreen(cand[0], cand[1]);
       const at = await readXY(scr[0], scr[1]);
       console.log(`    画素 (${cand[0]}, ${cand[1]}) のカーソル位置の値: ${at.value}（読んだ座標 ${at.fx}, ${at.fy}）`);
@@ -884,7 +886,7 @@ async function main(): Promise<number> {
     }
     check(tube !== null && seen.length === 2 && Math.abs(seen[0] - seen[1]) > o.tol, `${o.name}: 行と列の 2 通りの位置でカーソル位置の値が違い（${seen.join("、")} ${o.unit}）、真値 ${o.truth} に近い方を管 1 とした`);
     const half = (4 * o.size) / 192;
-    const center = tube ?? [cx, cy];
+    const center = tube ?? [o.size - cx, o.size - cy];
     const corners = [[-half, -half], [half, -half], [half, half], [-half, half]].map((d) => toScreen(center[0] + d[0], center[1] + d[1]));
     await viewer.getByTestId("viewer2d-menu-roi").click();
     await viewer.getByRole("button", { name: /ポリゴン ROI（閉）|Polygon ROI \(closed\)/ }).first().click();
