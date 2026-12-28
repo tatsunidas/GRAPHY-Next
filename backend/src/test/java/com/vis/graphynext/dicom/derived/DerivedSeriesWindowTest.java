@@ -108,4 +108,15 @@ class DerivedSeriesWindowTest {
         assertEquals(7774.0, a.getDouble(Tag.WindowWidth, 0), 0.0);
         assertEquals("LINEAR", a.getString(Tag.VOILUTFunction));
     }
+
+    @Test
+    void recordsTheAlgorithmAsContributingEquipment() {
+        var ai = new com.vis.graphynext.dicom.AiAlgorithm("AUTOMATIC", "denoise-net", "3", null, null);
+        Attributes a = build(new DerivedSeriesRequest.Producer("p", "P", "1", ai));
+        var eq = a.getSequence(Tag.ContributingEquipmentSequence);
+        assertEquals(2, eq.size());
+        assertEquals("denoise-net", eq.get(1).getString(Tag.ManufacturerModelName));
+        assertEquals("AI algorithm (AUTOMATIC)", eq.get(1).getString(Tag.ContributionDescription));
+        assertEquals(1, build(PLUGIN).getSequence(Tag.ContributingEquipmentSequence).size());
+    }
 }

@@ -10,6 +10,7 @@
  * Viewer2D 内部の命令的操作（Fit/回転/Invert/LUT…）を外から起動するための薄い仲介。
  * referenceLines/sliceSync と同じモジュールレベル・レジストリ方式。
  */
+import type { PluginAlgorithm } from "../plugins/pluginTypes";
 import type { ToneState } from "./tileTone";
 import type { PresentationDisplay } from "./xaPresentationApply";
 import type { ToneChoice, ToneRender } from "./toneCurve";
@@ -201,6 +202,8 @@ export interface ViewerPixelData {
  * が組み立てる。計測グループは**病変 1 つ**に対応し、時系列で同じ病変を結ぶ `trackingId` を必ず持つ。
  */
 export interface ViewerSrRequest {
+  /** 結果を AI などで計算したときの来歴（次の版以降）。 */
+  algorithm?: PluginAlgorithm;
   /** 内容がどの検査についてのものか。指定すると、保存先のタイルの検査と違えば保存しない。 */
   studyInstanceUid?: string;
   /** シリーズ説明（一覧に出る。プラグイン由来なら `[Plugin] ` が前置される）。 */
@@ -383,6 +386,8 @@ export type ViewerLabelVolumeResult = { ok: true; segmentationId: string; segmen
  * プラグインに座標を組ませると、実空間の意味が壊れた派生シリーズを保管庫に作れてしまう。
  */
 export interface ViewerDerivedSeriesRequest {
+  /** 結果を AI などで計算したときの来歴（次の版以降）。 */
+  algorithm?: PluginAlgorithm;
   /** 新シリーズの説明。保存時に本体が `[Plugin] ` 接頭辞を付ける。 */
   seriesDescription: string;
   /** フレーム（1 枚以上）。`rows`/`cols` は全フレーム共通で、元スライスと一致していること。 */

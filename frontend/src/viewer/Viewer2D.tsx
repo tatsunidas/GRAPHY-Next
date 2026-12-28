@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { withAlgorithm } from "../plugins/pluginProvenance";
 import { importLabelVolume } from "./maskFrames";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { prepareScalarsForRender, scalarsOf } from "./scalarRange";
@@ -2723,7 +2724,7 @@ export function Viewer2D({
           // 保存する値の単位での窓。無ければ backend は窓を書かない（元の窓も引き継がない）。
           windowCenter: req.window ? req.window.center / divide : null,
           windowWidth: req.window ? req.window.width / divide : null,
-          producer,
+          producer: withAlgorithm(producer, req),
           frames,
         },
       );
@@ -2790,7 +2791,7 @@ export function Viewer2D({
           observerName: req.observerName ?? null,
           groups: (req.groups ?? []).map((g) => srGroupPayload(g, ctx)),
           findings: req.findings ?? [],
-          producer,
+          producer: withAlgorithm(producer, req),
         },
       );
       emitDbChanged({ reason: "series-create", studyUids: [ctx.studyUid] });

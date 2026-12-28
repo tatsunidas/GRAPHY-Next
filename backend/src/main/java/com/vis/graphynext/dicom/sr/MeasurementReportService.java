@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.sr;
 
+import com.vis.graphynext.dicom.AiAlgorithm;
 import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.Utf8Output;
 import com.vis.graphynext.dicom.store.DicomInstance;
@@ -216,6 +217,9 @@ public class MeasurementReportService {
             eq.setString(Tag.SoftwareVersions, VR.LO, p.version() != null ? p.version() : "");
             eq.setString(Tag.ContributionDescription, VR.ST, "Measurement report produced by plugin " + p.id());
             a.newSequence(Tag.ContributingEquipmentSequence, 1).add(eq);
+            if (p.algorithm() != null) {
+                a.getSequence(Tag.ContributingEquipmentSequence).add(p.algorithm().equipmentItem());
+            }
         }
 
         // 私用コードを使ったときだけ、スキームの素性を明示する（DICOM の要求）。
@@ -338,7 +342,7 @@ public class MeasurementReportService {
 
             if (g.measurements() != null) {
                 for (MeasurementReportRequest.Measurement m : g.measurements()) {
-                    gs.add(num(m));
+                    gs.add(num(m, req.producer() == null ? null : req.producer().algorithm()));
                 }
             }
             groups.add(group);
@@ -361,7 +365,7 @@ public class MeasurementReportService {
     }
 
     /** 数値計測 1 個（NUM）。 */
-    private Attributes num(MeasurementReportRequest.Measurement m) {
+    private Attributes num(MeasurementReportRequest.Measurement m, AiAlgorithm ai) {
         Attributes n = item("CONTAINS", "NUM", measurementCode(m.type()));
         Attributes measured = new Attributes(2);
         measured.setString(Tag.NumericValue, VR.DS, trimNumber(m.value()));
@@ -375,6 +379,18 @@ public class MeasurementReportService {
                     code(SrMeasurementConcepts.QUANTITY_NAME_CODE, SrMeasurementConcepts.PRIVATE_SCHEME,
                             SrMeasurementConcepts.QUANTITY_NAME_MEANING),
                     m.name().trim()));
+        }
+        if (ai != null) {
+            // TID 4019 Algorithm Identification（TID 301 の行 19。NUM の HAS CONCEPT MOD）
+            Sequence content = n.getSequence(Tag.ContentSequence);
+            if (content == null) {
+                content = n.newSequence(Tag.ContentSequence, 3);
+            }
+            content.add(text2("HAS CONCEPT MOD", code("111001", "DCM", "Algorithm Name"), ai.name()));
+            content.add(text2("HAS CONCEPT MOD", code("111003", "DCM", "Algorithm Version"), ai.version()));
+            if (ai.parameters() != null) {
+                content.add(text2("HAS CONCEPT MOD", code("111002", "DCM", "Algorithm Parameters"), ai.parameters()));
+            }
         }
         return n;
     }

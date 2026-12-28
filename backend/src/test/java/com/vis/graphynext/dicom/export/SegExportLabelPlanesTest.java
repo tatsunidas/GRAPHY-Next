@@ -188,4 +188,28 @@ class SegExportLabelPlanesTest {
         assertThrows(IllegalArgumentException.class,
                 () -> SegExportService.expandLabelPlanes(new SegExportRequest.LabelPlanes(3, List.of(l), List.of(empty)), ROWS * COLS));
     }
+
+    @Test
+    void recordsTheAlgorithmOnEverySegment_andStaysManualWithoutIt() throws Exception {
+        SegExportRequest.LabelPlanes lp = new SegExportRequest.LabelPlanes(1,
+                List.of(new SegExportRequest.Label(1, "spleen", null, null)),
+                List.of(new SegExportRequest.Plane("1.2.3.4.1", new double[]{0, 0, 0}, plane(1, 0, 0, 0, 0, 0))));
+        var ai = new com.vis.graphynext.dicom.AiAlgorithm("AUTOMATIC", "organ-net", "2.1", null, "cpu");
+        SegExportRequest req = new SegExportRequest("1.2.3", "1.2.3.4", ROWS, COLS, new double[]{1, 0, 0, 0, 1, 0},
+                new double[]{0.5, 0.5}, 2.0, null, "labels", List.of(),
+                new SegExportRequest.Producer("p", "P", "1", ai), lp);
+        Attributes item = exportAndRead(req).getNestedDataset(Tag.SegmentSequence);
+        assertEquals("AUTOMATIC", item.getString(Tag.SegmentAlgorithmType));
+        assertEquals("organ-net", item.getString(Tag.SegmentAlgorithmName));
+        Attributes id = item.getNestedDataset(Tag.SegmentationAlgorithmIdentificationSequence);
+        assertEquals("2.1", id.getString(Tag.AlgorithmVersion));
+        assertEquals("environment=cpu", id.getString(Tag.AlgorithmParameters));
+        assertEquals("123110", id.getNestedDataset(Tag.AlgorithmFamilyCodeSequence).getString(Tag.CodeValue));
+
+        Files.delete(dir.resolve("seg.dcm"));
+        Attributes manual = exportAndRead(request(lp)).getNestedDataset(Tag.SegmentSequence);
+        assertEquals("MANUAL", manual.getString(Tag.SegmentAlgorithmType));
+        assertEquals(null, manual.getString(Tag.SegmentAlgorithmName));
+        assertEquals(null, manual.getSequence(Tag.SegmentationAlgorithmIdentificationSequence));
+    }
 }
