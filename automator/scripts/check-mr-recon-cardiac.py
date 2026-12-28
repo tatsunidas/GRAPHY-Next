@@ -2,7 +2,7 @@
 """保管庫から取り出した T1 マップ 2 枚（全部の励起／心電の窓で選んだ励起）を、拍動する合成データの真値と突き合わせる。
 
 使い方: check-mr-recon-cardiac.py <全部の励起の dicom> <選んだ励起の dicom> <管のマスクの .cfl の名前（拡張子なし）> <動く管の番号> <収縮期に写る位置の番号>
-- Float Pixel Data を生のバイトで読む。向きは、静止した管（T1 2000 ms 以下）が全部 5% 以内で合う向きを、選んだ励起のマップで決める。
+- Float Pixel Data を生のバイトで読む。向きは 1 つに決まっている（DICOM の [行, 列] = BART の画素 [y, x]）。その向きで、静止した管（T1 2000 ms 以下）が全部 5% 以内で合うことを見る。
 - 動く管の中央値が、選んだ励起では真値の 5% 以内、全部の励起では 5% より外れることを見る。
 終了コード: 0 = 全部合格、1 = 失敗あり。最後の行に JSON（管ごとの値）を出す。
 """
@@ -13,11 +13,8 @@ import numpy as np
 import pydicom
 
 T1 = [1000, 400, 600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 3000]
-ORIENTATIONS = [
-    ("そのまま", lambda a: a), ("転置", lambda a: a.T), ("上下反転", lambda a: a[::-1]), ("左右反転", lambda a: a[:, ::-1]),
-    ("180°回転", lambda a: a[::-1, ::-1]), ("転置＋上下反転", lambda a: a.T[::-1]), ("転置＋左右反転", lambda a: a.T[:, ::-1]),
-    ("転置＋180°回転", lambda a: a.T[::-1, ::-1]),
-]
+# read_cfl は [x, y] の順に読むので、DICOM の [行, 列] = [y, x] は転置にあたる。
+ORIENTATIONS = [("転置（DICOM [行, 列] = BART [y, x]）", lambda a: a.T)]
 
 
 def read_cfl(base):
@@ -70,7 +67,7 @@ def main():
         err = [abs(med[k][0] / T1[k] - 1) for k in static]
         if all(np.isfinite(e) and e <= 0.05 for e in err):
             best = best or (name, f)
-    check(best is not None, "選んだ励起のマップで、静止した管（T1 2000 ms 以下）が全部 5% 以内で合う向きがある")
+    check(best is not None, "選んだ励起のマップで、決まった向きのとき、静止した管（T1 2000 ms 以下）が全部 5% 以内で合う")
     if best is None:
         return 1
     name, f = best
@@ -90,4 +87,5 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())

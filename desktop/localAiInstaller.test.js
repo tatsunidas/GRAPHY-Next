@@ -157,6 +157,27 @@ test("download: 途中で切れたら incomplete で .part を残す（再開用
   });
 });
 
+test("download 負例: 書き込めないときは例外にせず失敗を返す", async () => {
+  await withServer({ "/f": (q, r) => r.end(DATA) }, async ({ request }) => {
+    const dest = path.join(tmp(), "no-such-dir", "f.bin");
+    const r = await I.download({ url: "https://github.com/f", dest, sha256: sha(DATA), size: DATA.length, request });
+    assert.deepEqual(r, { ok: false, error: "network:ENOENT" });
+  });
+});
+
+test("download: 失敗が返った時点で、書き込みは閉じている", async () => {
+  const original = fs.createWriteStream;
+  const streams = [];
+  fs.createWriteStream = (...a) => { const s = original.apply(fs, a); streams.push(s); return s; };
+  try {
+    await withServer({ "/f": (q, r) => { r.setHeader("Content-Length", DATA.length); r.write(DATA.subarray(0, 5000)); setTimeout(() => r.destroy(), 30); } }, async ({ request }) => {
+      const r = await I.download({ url: "https://github.com/f", dest: path.join(tmp(), "f.bin"), sha256: sha(DATA), size: DATA.length, request });
+      assert.equal(r.ok, false);
+      assert.deepEqual(streams.map((s) => s.closed), [true]);
+    });
+  } finally { fs.createWriteStream = original; }
+});
+
 test("download: 中止（AbortSignal）は canceled", async () => {
   await withServer({ "/f": (q, r) => { r.write(DATA.subarray(0, 100)); /* 終わらない */ } }, async ({ request }) => {
     const ac = new AbortController();

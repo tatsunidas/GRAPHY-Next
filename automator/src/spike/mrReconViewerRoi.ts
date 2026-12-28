@@ -110,9 +110,8 @@ export async function roiInViewer(ctx: RoiContext, o: RoiTarget): Promise<string
     const calibrated = Number.isFinite(a.fx) && Number.isFinite(a.fy) && Number.isFinite(b.fx) && Number.isFinite(b.fy) && b.fx !== a.fx && b.fy !== a.fy;
     check(calibrated, `カーソル位置の画素の座標を 2 点で読めた（${a.fx}, ${a.fy}）（${b.fx}, ${b.fy}）`);
     if (!calibrated) throw new Error("2D ビューアのカーソル位置を読めないので、ROI を置けません");
-    // 管 1 の中心は、BART の画像 [x, y]（192 画素のとき）で (114.3, 83.6)。本体の NIfTI 取り込みは、位置情報の無い画像を
-    // 左右と上下の両方向に反転して標準の向きにするので、DICOM では（画素数 − 座標）の位置になる。DICOM の行と列のどちらに x が入るかは、
-    // カーソル位置の値（状態バー）が真値に近い方で決める。
+    // 管 1 の中心は、BART の画像 [x, y]（192 画素のとき）で (114.3, 83.6)。プラグインが仮の向きを明示するので、DICOM でも
+    // 列が x、行が y になる（反転も転置も無い）。カーソル位置の値（状態バー）が、入れ替えた位置より真値に近いことで確かめる。
     const cx = o.center ? o.center[0] : (114.3 * o.size) / 192;
     const cy = o.center ? o.center[1] : (83.6 * o.size) / 192;
     // 1 画素の値は雑音で真値から外れる（R2* は画素ごとの標準偏差が許容より大きい）ので、ここでは向きを決めるだけにし、
@@ -120,7 +119,7 @@ export async function roiInViewer(ctx: RoiContext, o: RoiTarget): Promise<string
     let tube: number[] | null = null;
     let nearest = Infinity;
     const seen: number[] = [];
-    for (const cand of [[o.size - cx, o.size - cy], [o.size - cy, o.size - cx]]) {
+    for (const cand of [[cx, cy], [cy, cx]]) {
       const scr = toScreen(cand[0], cand[1]);
       const at = await readXY(scr[0], scr[1]);
       console.log(`    画素 (${cand[0]}, ${cand[1]}) のカーソル位置の値: ${at.value}（読んだ座標 ${at.fx}, ${at.fy}）`);
@@ -132,7 +131,8 @@ export async function roiInViewer(ctx: RoiContext, o: RoiTarget): Promise<string
     }
     check(tube !== null && seen.length === 2 && Math.abs(seen[0] - seen[1]) > o.tol, `${o.name}: 行と列の 2 通りの位置でカーソル位置の値が違い（${seen.join("、")} ${o.unit}）、真値 ${o.truth} に近い方を${tubeName}とした`);
     const half = (4 * o.size) / 192;
-    const center = tube ?? [o.size - cx, o.size - cy];
+    check(tube?.[0] === cx && tube?.[1] === cy, `${o.name}: ${tubeName}は、列 = BART の x、行 = BART の y の位置にある`, tube);
+    const center = tube ?? [cx, cy];
     const corners = [[-half, -half], [half, -half], [half, half], [-half, half]].map((d) => toScreen(center[0] + d[0], center[1] + d[1]));
     await viewer.getByTestId("viewer2d-menu-roi").click();
     await viewer.getByRole("button", { name: /ポリゴン ROI（閉）|Polygon ROI \(closed\)/ }).first().click();

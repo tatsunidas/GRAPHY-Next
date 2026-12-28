@@ -286,7 +286,7 @@ async function main(): Promise<number> {
         check(res.status === 200, `DICOM を取り出せた（HTTP ${res.status}）`);
         const file = path.join(OUT_DIR, "saved-magnitude.dcm");
         fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
-        const r = spawnSync(PY, ["-I", DICOM_TOOL, file, path.join(work, "nlinvref"), "exact"], { encoding: "utf8" });
+        const r = spawnSync(PY, ["-I", DICOM_TOOL, file, path.join(work, "nlinvref"), "exact", "220"], { encoding: "utf8" });
         console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.split("\n").filter(Boolean).map((l) => `    ${l}`).join("\n"));
         check(r.status === 0, "保管庫の画像の画素が、BART 単体の結果と全画素で一致する（差 0）");
       }
@@ -419,10 +419,10 @@ async function main(): Promise<number> {
           check(res.status === 200, `${kind}: DICOM を取り出せた（HTTP ${res.status}）`);
           const file = path.join(OUT_DIR, `saved-${kind}.dcm`);
           fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
-          const r = spawnSync(PY, ["-I", DICOM_TOOL, file, path.join(work, "masks"), kind], { encoding: "utf8" });
+          const r = spawnSync(PY, ["-I", DICOM_TOOL, file, path.join(work, "masks"), kind, "220"], { encoding: "utf8" });
           console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.split("\n").filter(Boolean).map((l) => `    ${l}`).join("\n"));
           check(r.status === 0, `${kind}: 読み戻した値が真値と合い、値なし（NaN）が残っている`);
-          const x = spawnSync(PY, ["-I", DICOM_TOOL, file, path.join(work, `alone_${kind}`), "exact-real", "1000"], { encoding: "utf8" });
+          const x = spawnSync(PY, ["-I", DICOM_TOOL, file, path.join(work, `alone_${kind}`), "exact-real", "1000", "220"], { encoding: "utf8" });
           console.log(`${x.stdout ?? ""}${x.stderr ?? ""}`.split("\n").filter(Boolean).map((l) => `    ${l}`).join("\n"));
           check(x.status === 0, `${kind}: 値のある全画素が、BART 単体の結果（×1000）と一致する（差 0）`);
           found++;
@@ -495,7 +495,7 @@ async function main(): Promise<number> {
           check(res.status === 200, `t1: DICOM を取り出せた（HTTP ${res.status}）— ${se.seriesDescription}`);
           const file = path.join(OUT_DIR, "saved-t1.dcm");
           fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
-          const r = spawnSync(PY, ["-I", DICOM_TOOL, file, path.join(work, "t1masks"), "t1"], { encoding: "utf8" });
+          const r = spawnSync(PY, ["-I", DICOM_TOOL, file, path.join(work, "t1masks"), "t1", "220"], { encoding: "utf8" });
           console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.split("\n").filter(Boolean).map((l) => `    ${l}`).join("\n"));
           check(r.status === 0, "t1: 読み戻した T1 が真値と 5% 以内で合い、値なし（NaN）が残っている");
           foundT1++;

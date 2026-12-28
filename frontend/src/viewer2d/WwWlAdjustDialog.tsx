@@ -218,11 +218,10 @@ export function WwWlAdjustDialog({
     // onReset はモダリティ値空間の {center,width} を返すため、表示空間へ換算して反映。
     const s = onReset();
     if (!s) return;
-    // 表の表示に戻ったときは、窓を当て直さない（当て直すと線形になる）。
-    if (readTone?.()?.tone === "voilut") {
-      setCenter(s.center * displayScale);
-      setWidth(s.width * displayScale);
-    } else applyBoth(s.center * displayScale, Math.max(minW, s.width * displayScale));
+    // 欄に写すだけにする。当て直すと手動の扱いになり、窓の出自と階調（VOI LUT の表）が変わり、
+    // 複数のタイルには 1 枚目の窓が当たる。
+    setCenter(s.center * displayScale);
+    setWidth(s.width * displayScale);
   };
 
   return (
