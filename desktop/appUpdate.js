@@ -228,8 +228,9 @@ function downloadToFile(url, destFile, expected, opts, onProgress) {
     res.on("aborted", () => fail(new UpdateError("network", "aborted")));
     out.on("error", fail);
     res.pipe(out);
-    out.on("finish", () => {
-      if (settled) return;
+    // finish ではファイルがまだ開いている。Windows では消せず、実行もできないので close を待つ。
+    out.on("close", () => {
+      if (settled || !out.writableFinished) return;
       if (bytes !== expected.size) return fail(new UpdateError("size-mismatch", `${bytes} != ${expected.size}`));
       const got = sha.digest("hex");
       if (got !== expected.sha256) return fail(new UpdateError("digest-mismatch"));

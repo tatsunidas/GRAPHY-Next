@@ -18,6 +18,15 @@ const otherPub = fs.readFileSync(path.join(FX, "other.pub"), "utf8");
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
 const mkTmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "appupdate-test-"));
 
+/** 作られた書き込みストリームを控える（完了が返った時点で閉じているかを見るため）。 */
+async function captureWriteStreams(fn) {
+  const original = fs.createWriteStream;
+  const streams = [];
+  fs.createWriteStream = (...a) => { const s = original.apply(fs, a); streams.push(s); return s; };
+  try { await fn(); } finally { fs.createWriteStream = original; }
+  return streams;
+}
+
 // ── 資産の選択 ───────────────────────────────────────────────────────────────
 const asset = (name, size = 1000, digest = `sha256:${"a".repeat(64)}`) =>
   ({ name, size, digest, browser_download_url: `https://github.com/tatsunidas/GRAPHY-Next/releases/download/v0.7.0/${name}` });
@@ -131,6 +140,17 @@ test("download 正例: サイズ・SHA-256 が合えば保存され、進捗が�
     assert.ok(fs.readFileSync(f).equals(body));
     noPart(f);
     assert.ok(prog.length > 0 && prog[prog.length - 1] === body.length);
+  } finally { await s.close(); fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test("download: 完了が返った時点で、書き込みは閉じている（Windows は開いたままのファイルを消せない・実行できない）", async () => {
+  const body = crypto.randomBytes(200_000);
+  const s = await serve((q, r) => { r.writeHead(200, { "content-length": body.length }); r.end(body); });
+  const d = mkTmp();
+  try {
+    const streams = await captureWriteStreams(() => au.downloadToFile(`${s.base}/a`, path.join(d, "a.bin"), expectOf(body), LOCAL));
+    assert.strictEqual(streams.length, 1);
+    assert.strictEqual(streams[0].closed, true);
   } finally { await s.close(); fs.rmSync(d, { recursive: true, force: true }); }
 });
 

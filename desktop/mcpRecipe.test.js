@@ -18,6 +18,10 @@ const NAMES = ["list_recipes", "run_recipe", "recipe_run_status", "recipe_run_ca
 
 const st = (state, o = {}) => ({ runId: BACKEND_RUN, state, total: 2, retrieved: 0, sent: 0, failed: 0, error: null, ...o });
 
+// 乱数の ID は、漏れの検査の番号（2762 など）を偶然含むことがあるので、固定の形にする。
+let idSeq = 0;
+const testId = () => `rr_${String(++idSeq).padStart(32, "f")}`;
+
 function setup(o = {}) {
   const log = { asked: [], calls: [], audit: [] };
   const answers = [...(o.answers ?? [0])];
@@ -41,6 +45,7 @@ function setup(o = {}) {
     audit: (r) => log.audit.push(r),
     sleep: o.sleep ?? (async () => undefined),
     key: Buffer.alloc(32, 7),
+    newId: testId,
   });
   const handleOf = async () => (handle ??= (await x.run("recipeList", { client: "c" }, {})).data.recipes[0].recipe);
   return { x, log, handleOf };
