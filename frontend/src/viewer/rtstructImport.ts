@@ -10,16 +10,20 @@
  * 輪郭ごとに ROI にして足すと穴が埋まる。同じスライスの閉輪郭をまとめて偶奇判定で塗る
  * （`rtstructRaster.ts`）。スライスは ContourImage の ReferencedSOPInstanceUID を表示中スタックに
  * 対応付けて決め、見つからない輪郭は別のスライスに置かず読み飛ばす。
+ * 点（POINT）と開いた線（OPEN_PLANAR）は塗りにせず、点 ROI・折れ線 ROI（注釈）として戻す。
  * 現在表示中スタディの RTSTRUCT シリーズ（Modality=RTSTRUCT）をまとめて取り込む。
  */
-import { cache, getRenderingEngines } from "@cornerstonejs/core";
-import { segmentation as csSeg } from "@cornerstonejs/tools";
+import { cache, getRenderingEngines, utilities as csUtils } from "@cornerstonejs/core";
+import { annotation as csAnnotation, segmentation as csSeg, utilities as csToolsUtil } from "@cornerstonejs/tools";
 import { scopeBaseOf } from "./phaseRoi";
 import { getViewerContext } from "./viewerContext";
 import { setRoiMaskMeta } from "./roiMaskStore";
 import { createResultSeg, setScopeZFromForeground } from "./roiBooleanOps";
 import { worldToImageCoords } from "./imageCoords";
-import { rasterizeStructure } from "./rtstructRaster";
+import { rasterizeStructure, type StructureShape } from "./rtstructRaster";
+import { addSavedRoiToViewport } from "./roiRestore";
+import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR } from "./roiContourTools";
+import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
 import { fetchSeries, readDicomRtStruct, type RtStructImportRoi } from "../api";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -44,15 +48,47 @@ function sopOf(imageId: string): string | null {
 }
 
 export interface RtStructImportResult {
-  /** 復元した構造（Mask）の数。 */
+  /** 復元した構造の数（塗り・点・線のどれかが 1 つでも戻ったもの）。 */
   structureCount: number;
-  /** 閉輪郭ではないため塗らなかった輪郭数（OPEN_PLANAR / POINT など）。 */
-  skippedNotClosed: number;
+  /** 戻した点・折れ線の ROI の数。 */
+  shapeCount: number;
+  /** 戻せなかった輪郭の数（種別ごと）。 */
+  skippedByType: Record<string, number>;
   /** 参照スライスが表示中シリーズに無く読み飛ばした輪郭数。 */
   skippedNoSlice: number;
 }
 
-/** 構造 1 つを表示中スタックへ Mask として復元。前景が無ければ null。 */
+/** 点・折れ線を注釈として足す。足せたら true。 */
+function addShape(shape: StructureShape, roi: RtStructImportRoi, vp: AnyObj): boolean {
+  const imageIds = vp.getImageIds() as string[];
+  const imageId = imageIds[shape.z];
+  const sop = imageId ? sopOf(imageId) : null;
+  if (!sop) return false;
+  const ctx = getViewerContext(vp.id);
+  const scope = ctx ? { ...scopeBaseOf(ctx), z: shape.z, c: ctx.c } : undefined;
+  const uid = csUtils.uuidv4();
+  const line = shape.kind === "line";
+  const ok = addSavedRoiToViewport(
+    {
+      roiUid: uid,
+      tool: line ? CONTOUR_TOOL_NAMES.polyline : POINT_ROI_TOOL_NAME,
+      sopInstanceUid: sop,
+      points: shape.points,
+      ...(line ? { polyline: shape.points, isOpenContour: true, splineType: SPLINE_TYPE_LINEAR } : {}),
+      label: roi.name,
+      scope,
+    },
+    imageId,
+    vp as Parameters<typeof addSavedRoiToViewport>[2],
+    { sliceIndex: shape.z, patientKey: ctx?.patientKey ?? "", seriesLabel: ctx?.seriesLabel },
+  );
+  if (ok && roi.color && roi.color.length >= 3) {
+    (csAnnotation.config.style as AnyObj).setAnnotationStyles(uid, { color: `rgb(${roi.color[0]}, ${roi.color[1]}, ${roi.color[2]})` });
+  }
+  return ok;
+}
+
+/** 構造 1 つを表示中スタックへ復元。何も戻らなければ false。 */
 async function restoreStructure(
   roi: RtStructImportRoi,
   vp: AnyObj,
@@ -77,12 +113,15 @@ async function restoreStructure(
     cols,
     rows,
   );
-  res.skippedNotClosed += r.skippedNotClosed;
+  for (const [type, n] of Object.entries(r.skippedByType)) res.skippedByType[type] = (res.skippedByType[type] ?? 0) + n;
   res.skippedNoSlice += r.skippedNoSlice;
-  if (!r.slices.size) return false;
+  const shapes = r.shapes.filter((s) => addShape(s, roi, vp)).length;
+  res.shapeCount += shapes;
+  if (shapes) csToolsUtil.triggerAnnotationRenderForViewportIds([vp.id]);
+  if (!r.slices.size) return shapes > 0;
 
   const made = await createResultSeg(imageIds, [vp.id], roi.name, "");
-  if (!made) return false;
+  if (!made) return shapes > 0;
   const zs: number[] = [];
   for (const [z, fg] of r.slices) {
     const vm = (cache.getImage(made.labelmapIds[z]) as AnyObj | undefined)?.voxelManager;
@@ -90,7 +129,7 @@ async function restoreStructure(
     for (let i = 0; i < fg.length; i++) if (fg[i]) vm.setAtIndex(i, 1);
     zs.push(z);
   }
-  if (!zs.length) return false;
+  if (!zs.length) return shapes > 0;
   csSeg.triggerSegmentationEvents.triggerSegmentationDataModified(made.segId, zs, 1);
   const zMin = Math.min(...zs);
   const scope = ctx
@@ -118,7 +157,7 @@ async function restoreStructure(
  * structureCount=0 なら対象 RTSTRUCT 無し or 復元不可。
  */
 export async function importRtStructForCurrentView(): Promise<RtStructImportResult> {
-  const res: RtStructImportResult = { structureCount: 0, skippedNotClosed: 0, skippedNoSlice: 0 };
+  const res: RtStructImportResult = { structureCount: 0, shapeCount: 0, skippedByType: {}, skippedNoSlice: 0 };
   const vp = firstBaseViewport();
   const ctx = vp ? getViewerContext(vp.id) : null;
   if (!vp || !ctx?.studyUid) return res;

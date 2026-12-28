@@ -11,11 +11,25 @@
 import type { RtStructImportContour } from "../api";
 import { fillPolygonsEvenOdd, type Pt } from "./maskContour";
 
+/** 塗りにできる種別。XOR も閉じた多角形で、内外の組み合わせは偶奇判定と同じになる。 */
+export const isClosedContourType = (type: string | null | undefined): boolean => {
+  const t = type || "CLOSED_PLANAR";
+  return t === "CLOSED_PLANAR" || t === "CLOSEDPLANAR_XOR";
+};
+
+/** 塗りではなく注釈（点・折れ線）として戻す輪郭。点は患者座標 mm。 */
+export interface StructureShape {
+  z: number;
+  kind: "point" | "line";
+  points: [number, number, number][];
+}
+
 export interface StructureRaster {
   /** スライス番号 → 前景（cols*rows）。 */
   slices: Map<number, Uint8Array>;
-  /** 閉輪郭ではない（OPEN_PLANAR / POINT など）ため塗らなかった輪郭数。 */
-  skippedNotClosed: number;
+  shapes: StructureShape[];
+  /** 戻せなかった輪郭の数（種別ごと。非共面の開いた線・未知の種別・点数の不足）。 */
+  skippedByType: Record<string, number>;
   /** 参照 SOP が表示中スタックに無く、置き場が決まらなかった輪郭数。 */
   skippedNoSlice: number;
 }
@@ -32,16 +46,27 @@ export function rasterizeStructure(
   rows: number,
 ): StructureRaster {
   const polysByZ = new Map<number, Pt[][]>();
-  let skippedNotClosed = 0;
+  const shapes: StructureShape[] = [];
+  const skippedByType: Record<string, number> = {};
   let skippedNoSlice = 0;
   for (const c of contours) {
-    if ((c.geometricType || "CLOSED_PLANAR") !== "CLOSED_PLANAR" || !c.points || c.points.length < 9) {
-      skippedNotClosed++;
+    const type = c.geometricType || "CLOSED_PLANAR";
+    const n = Math.floor((c.points?.length ?? 0) / 3);
+    const kind = type === "POINT" ? "point" : type === "OPEN_PLANAR" ? "line" : null;
+    const min = isClosedContourType(type) ? 3 : kind === "line" ? 2 : kind === "point" ? 1 : Infinity;
+    if (n < min) {
+      skippedByType[type] = (skippedByType[type] ?? 0) + 1;
       continue;
     }
     const z = c.referencedSopInstanceUid ? sopToZ.get(c.referencedSopInstanceUid) : undefined;
     if (z === undefined) {
       skippedNoSlice++;
+      continue;
+    }
+    if (kind) {
+      const points: [number, number, number][] = [];
+      for (let i = 0; i < (kind === "point" ? 1 : n); i++) points.push([c.points[3 * i], c.points[3 * i + 1], c.points[3 * i + 2]]);
+      shapes.push({ z, kind, points });
       continue;
     }
     const poly: Pt[] = [];
@@ -55,5 +80,5 @@ export function rasterizeStructure(
     const fg = fillPolygonsEvenOdd(polys, cols, rows);
     if (fg.some((v) => v)) slices.set(z, fg);
   }
-  return { slices, skippedNotClosed, skippedNoSlice };
+  return { slices, shapes, skippedByType, skippedNoSlice };
 }
