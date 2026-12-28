@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>GRAPHY-Next v0.11.0 操作ガイド — v0.10.0 からの変更</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="../guide.css">
+<style>
+  /* この版のための部品（共通の guide.css は変えない） */
+  .duo { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: start; }
+  .tri { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 40px; align-items: start; }
+  .tall { display: grid; grid-template-columns: 560px 1fr; gap: 72px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 18px; }
+  .col .explain { gap: 10px; }
+  .col .explain li p { font-size: 23px; line-height: 1.42; }
+  .col .explain li .num { margin-top: 2px; }
+  .tri .explain li p { font-size: 20px; line-height: 1.38; }
+  .duo .col .explain li p { font-size: 21px; }
+  .duo .shot { width: 92%; }
+  .note { font-size: 21px; }
+  .tri .shot, .duo .shot { width: 100%; }
+  .tall .explain li p { font-size: 25px; line-height: 1.45; }
+  .cover .steps li { padding: 14px 0; }
+  .others { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 72px; list-style: none; }
+  .others li { font-size: 25px; line-height: 1.5; padding-left: 28px; position: relative; }
+  .others li::before { content: ""; position: absolute; left: 0; top: 14px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+  .others b { color: var(--text); display: block; }
+  code { font-family: "IBM Plex Mono", monospace; font-size: 0.88em; color: var(--text); }
+  .others span { color: var(--sub); }
+  .alert { font-size: 27px; line-height: 1.65; max-width: 1700px; display: flex; flex-direction: column; gap: 24px; }
+  .duo.compact .shot { width: 84%; }
+  .duo.compact .col { gap: 12px; }
+  .duo.compact .col .explain li p { font-size: 20px; line-height: 1.34; }
+  .duo.compact + .note { font-size: 19px; }
+  .duo .shot { width: 96%; }
+  .others { gap: 14px 72px; }
+  .others li { font-size: 23px; line-height: 1.45; }
+</style>
+</head>
+<body>
+
+<section class="page cover">
+  <div class="left">
+    <p class="eyebrow">GRAPHY-NEXT v0.11.0 / 操作ガイド</p>
+    <h1>v0.10.0 からの<br>変更</h1>
+    <p class="lead">窓（W/L）と階調、MPR の 3D ROI、動画（MP4）の書き出しを中心に、検索・通信などの変更をまとめます。</p>
+    <div class="chips">
+      <span class="chip on">W/L と階調</span>
+      <span class="chip">3D ROI</span>
+      <span class="chip">動画（MP4）</span>
+      <span class="chip">そのほか</span>
+    </div>
+  </div>
+  <div class="panel">
+    <h3>この版の内容</h3>
+    <ol class="steps">
+      <li><span class="n">01</span><p>W/L の「範囲から自動」と「階調」欄<small>2D ビューア</small></p></li>
+      <li><span class="n">02</span><p>モダリティ別の W/L プリセットと F2〜F8 キー<small>2D ビューア</small></p></li>
+      <li><span class="n">03</span><p>3D の ROI で容積を読む<small>MPR</small></p></li>
+      <li><span class="n">04</span><p>動画（MP4）の書き出し<small>2D ビューア</small></p></li>
+      <li><span class="n">05</span><p>そのほかの変更<small>検索・通信・取り込み、値が変わる点など</small></p></li>
+    </ol>
+  </div>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは公開の匿名化データ（HCC_001）です</span><span>1 / 6</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">01 / 2D ビューア ＞ 画像 ＞ コントラスト調整</p>
+    <h2>囲んだ範囲から窓を決め、「階調」を切り替える</h2>
+  </div>
+  <div class="duo">
+    <div class="col">
+    <figure class="shot" data-shot="range"><img src="shots/range.png" alt="範囲から自動で範囲を囲んでいる画面"></figure>
+    <ol class="explain">
+      <li><span class="num">1</span><p><b>範囲から自動</b>: 押してから、画像の上で範囲をドラッグします（Esc で中止）</p></li>
+      <li><span class="num">2</span><p><b>囲んだ範囲</b>: この範囲の値から窓を決めます</p></li>
+    </ol>
+    </div>
+    <div class="col">
+    <figure class="shot" data-shot="tone"><img src="shots/tone.png" alt="範囲を決めた後の画面"></figure>
+    <ol class="explain">
+      <li><span class="num">1</span><p><b>窓の出自</b>: 画像の指定・自動・手動・同期・プラグインのどれかを表示します</p></li>
+      <li><span class="num">2</span><p><b>階調</b>: DICOM の指定・線形・SIGMOID・VOI LUT を切り替えます</p></li>
+    </ol>
+    </div>
+  </div>
+  <p class="note">SIGMOID と画像の VOI LUT は、2D・MPR・3D などの表示に当たります。実際の装置が作った画像では未確認です。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは公開の匿名化データ（HCC_001）です</span><span>2 / 6</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">02 / 2D ビューア ＞ 画像 ＞ W/L プリセット ＞ プリセットを編集…</p>
+    <h2>W/L プリセットをモダリティ別に持ち、F2〜F8 キーに割り当てる</h2>
+  </div>
+  <div class="tall" style="grid-template-columns: 1100px 1fr">
+    <figure class="shot" data-shot="preset"><img src="shots/preset.png" alt="W/L プリセットの編集の窓"></figure>
+<ol class="explain">
+      <li><span class="num">1</span><p><b>表示するモダリティ</b>: 一覧をモダリティで絞ります</p></li>
+      <li><span class="num">2</span><p><b>プリセット</b>: 名前・モダリティ・キー・値を持ちます。選んで［編集］を押すと、下に編集欄が出ます</p></li>
+      <li><span class="num">3</span><p><b>モダリティ</b>: このプリセットを使うモダリティを選びます</p></li>
+      <li><span class="num">4</span><p><b>キー</b>: F2〜F8 を割り当てます</p></li>
+    </ol>
+  </div>
+  <p class="note">CT の画像を操作しているときの F5 は、再読み込みではなく W/L プリセットになります。画像が窓を 2 組以上持つときは、一覧から選べます。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは公開の匿名化データ（HCC_001）です</span><span>3 / 6</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">03 / MPR Viewer ＞ 3D ROI</p>
+    <h2>直方体・楕円体を置いて、容積を読む</h2>
+  </div>
+  <div class="duo">
+    <div class="col">
+    <figure class="shot" data-shot="mpr"><img src="shots/mpr.png" alt="MPR に楕円体の 3D ROI を置いた画面"></figure>
+    <ol class="explain">
+      <li><span class="num">1</span><p><b>3D ROI</b>: 直方体か楕円体を選び、断面の上で対角をドラッグします</p></li>
+      <li><span class="num">2</span><p><b>断面の輪郭</b>: 他の断面で大きさを調整できます</p></li>
+      <li><span class="num">3</span><p><b>ROI 計測</b>: 結果の窓を開きます</p></li>
+    </ol>
+    </div>
+    <div class="col">
+    <figure class="shot" data-shot="mpr-volume"><img src="shots/mpr-volume.png" alt="ROI 計測結果の窓"></figure>
+    <ol class="explain">
+      <li><span class="num">1</span><p><b>容積</b>: ROI ごとに mL で表示します</p></li>
+      <li><span class="num">2</span><p><b>式</b>: 軸平行の形からの解析式の値です（ボクセルを数えた値ではありません）</p></li>
+    </ol>
+    </div>
+  </div>
+  <p class="note">球と 3D 定規も同じ一覧で管理します。患者ごとに保存し、窓のあいだで共有します。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは公開の匿名化データ（HCC_001）です</span><span>4 / 6</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">04 / 2D ビューア ＞ ファイル ＞ 動画（MP4）を書き出す</p>
+    <h2>スライス方向・時相方向の動画を書き出す</h2>
+  </div>
+  <div class="tall" style="grid-template-columns: 1100px 1fr">
+    <figure class="shot" data-shot="movie"><img src="shots/movie.png" alt="動画（MP4）を書き出す窓"></figure>
+    <ol class="explain">
+      <li><span class="num">1</span><p><b>方向</b>: スライスか時相を選びます（時相が 1 つのシリーズでは、時相は選べません）</p></li>
+      <li><span class="num">2</span><p><b>範囲と速さ</b>: 開始・終了・間隔と、毎秒のコマ数を指定します</p></li>
+      <li><span class="num">3</span><p><b>プレビュー</b>: 書き出す内容を確かめます</p></li>
+      <li><span class="num">4</span><p><b>書き出す…</b>: MP4 を保存します</p></li>
+    </ol>
+  </div>
+  <p class="note">ROI・計測・四隅の文字は動画に入りません。画像そのものに焼き込まれた文字は消えません。動画は圧縮されるので、診断や計測には使わないでください。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは公開の匿名化データ（HCC_001）です</span><span>5 / 6</span></div>
+</section>
+
+<section class="page">
+  <div>
+    <p class="eyebrow">05 / そのほか</p>
+    <h2>そのほかの変更</h2>
+  </div>
+  <ul class="others">
+    <li><b>検索</b><span>スタディ検索の規則をローカル・Web・Q/R・自局でそろえ、性別と生年月日の条件を足しました。</span></li>
+    <li><b>通信</b><span>送信後に相手の保管を確認できます（Storage Commitment。既定はオフ）。DICOMweb（STOW-RS）でも送れます。通信先ごとのタイムアウト・再試行・PDU 長の設定、一覧の書き出し・取り込み、C-MOVE の失敗の表示に対応しました。</span></li>
+    <li><b>取り込み</b><span>NIfTI の向きとスケーリングの扱いを直しました。文字集合は「UTF-8 へ変換」で安全に変えられます。</span></li>
+    <li><b>計測の書き出し・プラグイン</b><span>計測 SR に画像の種類・フレーム番号・ROI の図形を書き、平均などを標準コード、単位を UCUM で書きます。プラグインが 3D の ROI を読めます。MONAI Bundle プラグインは 0.3.0 です。</span></li>
+    <li><b>表示</b><span>LUT の詳細設定のヒストグラムを ROI の内側だけにできます。「表示状態を適用」で GSPS の VOI LUT と SIGMOID も当たります。PET の既定の色を選べます。</span></li>
+    <li><b>値が変わる点: 画素値</b><span>Modality LUT Sequence を持ち Rescale の無い画像は、画素値と ROI の値が表の出力値になります。RescaleSlope が負の画像は、回り込みを直したため値が変わります。</span></li>
+    <li><b>値が変わる点: 見え方</b><span>SIGMOID の指定がある画像は、MPR・3D・書き出しでも SIGMOID になります。自動の窓の計算をそろえたため、SUVR の既定と Slicer の自動の窓が変わることがあります。</span></li>
+    <li><b>不具合の修正</b><span>W/L のドラッグで窓が跳ねる・幅の狭い窓で白黒が反転する不具合と、SUV 校正した PET の原寸の書き出しが真っ黒になる不具合を直しました。</span></li>
+  </ul>
+  <p class="callout">詳しい変更の一覧は、リリースノート（GitHub の Releases）を参照してください。</p>
+  <div class="footer"><span>研究用です。診断には使わないでください。画面のデータは公開の匿名化データ（HCC_001）です</span><span>6 / 6</span></div>
+</section>
+
+<script src="shots/marks.js"></script>
+<script src="../guide.js"></script>
+</body>
+</html>
