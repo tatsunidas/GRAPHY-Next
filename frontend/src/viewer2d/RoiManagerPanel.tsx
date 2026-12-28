@@ -574,15 +574,15 @@ export function RoiManagerPanel({
         .map((r) => ({ maskId: r.maskId, segIndex: segFilterOf(r) }));
       const res = await exportRoisAsRtStruct(shapeUids, maskRefs);
       if (res) {
-        emitToast(t("roiMgr.exportRtDone"));
+        emitToast(
+          t("roiMgr.exportRtDone") +
+            (res.written.length > 1 ? t("roiMgr.exportRtSplit", { n: res.written.length }) : "") +
+            (res.skippedRois > 0 ? t("roiMgr.exportRtSkippedRois", { n: res.skippedRois }) : "") +
+            (res.failedFiles > 0 ? t("roiMgr.exportRtFailedFiles", { n: res.failedFiles }) : ""),
+        );
         emitSeriesRefresh();
         // 他ウィンドウ（メイン画面の検索リスト等）へ新規シリーズ発生を通知（CPR/中心線解析/Slicer と同様）。
-        const studyUids = [...new Set(
-          [...shapeUids, ...maskRefs.map((m) => m.maskId)]
-            .map((id) => getRoiMaskMeta(id)?.scope?.studyUid)
-            .filter((v): v is string => !!v),
-        )];
-        emitDbChanged({ reason: "series-create", studyUids });
+        emitDbChanged({ reason: "series-create", studyUids: res.studyUids });
       } else window.alert(t("roiMgr.exportRtFail"));
     } catch {
       window.alert(t("roiMgr.exportRtFail"));
@@ -619,13 +619,15 @@ export function RoiManagerPanel({
     if (busy) return;
     setBusy(true);
     try {
-      const { structureCount, skippedNotClosed, skippedNoSlice } = await importRtStructForCurrentView();
+      const { structureCount, shapeCount, skippedByType, skippedNoSlice } = await importRtStructForCurrentView();
       if (structureCount === 0) window.alert(t("roiMgr.importRtEmpty"));
       else {
-        const skipped = skippedNotClosed + skippedNoSlice;
+        const types = Object.entries(skippedByType).map(([type, n]) => `${type} ${n}`).join(", ");
         emitToast(
           t("roiMgr.importRtDone", { n: structureCount }) +
-            (skipped > 0 ? t("roiMgr.importRtSkipped", { open: skippedNotClosed, nosop: skippedNoSlice }) : ""),
+            (shapeCount > 0 ? t("roiMgr.importRtShapes", { n: shapeCount }) : "") +
+            (types ? t("roiMgr.importRtSkippedType", { types }) : "") +
+            (skippedNoSlice > 0 ? t("roiMgr.importRtSkippedSlice", { n: skippedNoSlice }) : ""),
         );
       }
     } catch {

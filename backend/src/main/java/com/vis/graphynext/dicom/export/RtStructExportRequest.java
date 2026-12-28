@@ -7,11 +7,12 @@ package com.vis.graphynext.dicom.export;
 import java.util.List;
 
 /**
- * 2D ベクタ ROI → DICOM RT Structure Set 書き出しリクエスト。
+ * 2D ベクタ ROI → DICOM RT Structure Set 書き出しリクエスト。1 要求は 1 スタディ・1 基準座標系で、
+ * 画像のシリーズは輪郭ごとに違ってよい（シリーズごとの参照項目に分けて書く）。
  * 各 ROI はスライスごとの閉輪郭（患者座標 mm の点列）で表す（`fw/dicom-seg-rtstruct-design.md` S2）。
  *
  * @param studyInstanceUid    参照シリーズの StudyInstanceUID
- * @param seriesInstanceUid   参照シリーズの SeriesInstanceUID（患者/検査/テンプレート継承元）
+ * @param seriesInstanceUid   患者/検査の属性を引き継ぐシリーズ。輪郭がシリーズを持たないときの参照先でもある
  * @param frameOfReferenceUID 参照シリーズの FrameOfReferenceUID（必須）
  * @param structureSetLabel   ストラクチャセットのラベル（null 可）
  * @param rois                ROI 群
@@ -37,7 +38,12 @@ public record RtStructExportRequest(
      * @param sopInstanceUid 輪郭が乗るスライスの参照 SOPInstanceUID
      * @param points         [x,y,z,x,y,z,...]（患者座標 mm、閉輪郭の頂点列）
      * @param geometricType  CLOSED_PLANAR / OPEN_PLANAR / POINT。null は CLOSED_PLANAR
+     * @param seriesInstanceUid 参照スライスのシリーズ。null は要求のシリーズ
      */
-    public record Contour(String sopInstanceUid, double[] points, String geometricType) {
+    public record Contour(String sopInstanceUid, double[] points, String geometricType, String seriesInstanceUid) {
+
+        public Contour(String sopInstanceUid, double[] points, String geometricType) {
+            this(sopInstanceUid, points, geometricType, null);
+        }
     }
 }

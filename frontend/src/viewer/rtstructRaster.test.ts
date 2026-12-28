@@ -55,15 +55,44 @@ describe("RTSTRUCT 取り込みの塗り", () => {
     expect(Array.from(r.slices.get(0)!)).toEqual(Array.from(m));
   });
 
-  it("閉輪郭でないもの（POINT / OPEN_PLANAR）は塗らずに数える", () => {
+  it("POINT と OPEN_PLANAR は塗らず、点と折れ線として返す", () => {
     const sq = ringsOf(donut(), "S1", 0);
     const extra: RtStructImportContour[] = [
       { referencedSopInstanceUid: "S1", points: [1, 1, 0], geometricType: "POINT" },
       { referencedSopInstanceUid: "S1", points: [1, 1, 0, 2, 2, 0], geometricType: "OPEN_PLANAR" },
     ];
     const r = rasterizeStructure([...sq, ...extra], new Map([["S1", 0]]), toImage, W, H);
-    expect(r.skippedNotClosed).toBe(2);
+    expect(r.shapes).toEqual([
+      { z: 0, kind: "point", points: [[1, 1, 0]] },
+      { z: 0, kind: "line", points: [[1, 1, 0], [2, 2, 0]] },
+    ]);
+    expect(r.skippedByType).toEqual({});
     expect(Array.from(r.slices.get(0)!)).toEqual(Array.from(donut()));
+  });
+
+  it("CLOSEDPLANAR_XOR は穴を残して塗る", () => {
+    const sq = ringsOf(donut(), "S1", 0).map((c) => ({ ...c, geometricType: "CLOSEDPLANAR_XOR" }));
+    const r = rasterizeStructure(sq, new Map([["S1", 0]]), toImage, W, H);
+    expect(Array.from(r.slices.get(0)!)).toEqual(Array.from(donut()));
+  });
+
+  it("非共面の線・未知の種別・点数の不足は種別ごとに数え、参照スライスの無い点は別に数える", () => {
+    const r = rasterizeStructure(
+      [
+        { referencedSopInstanceUid: "S1", points: [1, 1, 0, 2, 2, 3], geometricType: "OPEN_NONPLANAR" },
+        { referencedSopInstanceUid: "S1", points: [1, 1, 0], geometricType: "SOMETHING" },
+        { referencedSopInstanceUid: "S1", points: [1, 1, 0], geometricType: "OPEN_PLANAR" },
+        { referencedSopInstanceUid: "S9", points: [1, 1, 0], geometricType: "POINT" },
+      ],
+      new Map([["S1", 0]]),
+      toImage,
+      W,
+      H,
+    );
+    expect(r.skippedByType).toEqual({ OPEN_NONPLANAR: 1, SOMETHING: 1, OPEN_PLANAR: 1 });
+    expect(r.skippedNoSlice).toBe(1);
+    expect(r.shapes).toEqual([]);
+    expect(r.slices.size).toBe(0);
   });
 
   it("3D の +0.5 換算は 2D（角原点）と同じ画素集合になる", () => {
