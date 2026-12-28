@@ -91,6 +91,8 @@ export type PluginNetImportOutcome =
       errors: string[];
       /** 取り込んだ画像の検査（重複なし）。`host.findStudies` で後から有無を確かめられる。 */
       studyInstanceUIDs: string[];
+      /** 取り込んだ画像のシリーズ（重複なし）。`host.findSeries` で後から有無と枚数を確かめられる。 */
+      seriesInstanceUIDs: string[];
     }
   | PluginNetFailure;
 
@@ -99,6 +101,13 @@ export interface PluginStudyPresence {
   studyInstanceUID: string;
   present: boolean;
   series: number;
+  instances: number;
+}
+
+/** `host.findSeries` の 1 件。患者情報は含まない。 */
+export interface PluginSeriesPresence {
+  seriesInstanceUID: string;
+  present: boolean;
   instances: number;
 }
 
@@ -117,7 +126,7 @@ interface JobStatus {
   kind: "dicom" | "zip" | "other" | null;
   sha256: string | null;
   md5: string | null;
-  importResult: { imported: number; skipped: number; failed: number; errors: string[]; studyInstanceUids: string[] } | null;
+  importResult: { imported: number; skipped: number; failed: number; errors: string[]; studyInstanceUids: string[]; seriesInstanceUids?: string[] } | null;
   error: string | null;
 }
 
@@ -311,7 +320,7 @@ export async function netImportDownload(
   if (!r) return { ok: false, error: "failed" };
   const uids = r.studyInstanceUids ?? [];
   if (r.imported > 0) notifyDbChanged(m.id, { studyUids: uids });
-  return { ok: true, imported: r.imported, skipped: r.skipped, failed: r.failed, errors: r.errors ?? [], studyInstanceUIDs: uids };
+  return { ok: true, imported: r.imported, skipped: r.skipped, failed: r.failed, errors: r.errors ?? [], studyInstanceUIDs: uids, seriesInstanceUIDs: r.seriesInstanceUids ?? [] };
 }
 
 /** 取得したものを、取り込まずに消す。 */
@@ -334,6 +343,22 @@ export async function findStudies(pluginId: string, req: { studyInstanceUIDs: st
   try {
     const r = await httpSend<{ studies: PluginStudyPresence[] }>(`${base(pluginId)}/studies/lookup`, "POST", { studyInstanceUIDs: uids });
     return r.studies ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * シリーズが保管庫に取り込み済みかを、Series Instance UID で照会する。返すのは有無と枚数だけ（患者情報は返さない）。
+ * 形の正しくない UID・多すぎる要求・デスクトップ版以外では空配列。
+ */
+export async function findSeries(pluginId: string, req: { seriesInstanceUIDs: string[] }): Promise<PluginSeriesPresence[]> {
+  const uids = req?.seriesInstanceUIDs;
+  if (!Array.isArray(uids) || uids.length === 0 || uids.length > MAX_FIND_STUDIES) return [];
+  if (!uids.every((u) => typeof u === "string" && UID_RE.test(u))) return [];
+  try {
+    const r = await httpSend<{ series: PluginSeriesPresence[] }>(`${base(pluginId)}/series/lookup`, "POST", { seriesInstanceUIDs: uids });
+    return r.series ?? [];
   } catch {
     return [];
   }

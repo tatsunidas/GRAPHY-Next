@@ -334,6 +334,9 @@ public interface DicomInstanceRepository extends JpaRepository<DicomInstance, St
     @Query("select count(distinct i.seriesInstanceUid) from DicomInstance i where i.studyInstanceUid = :studyUid")
     long countSeriesByStudyInstanceUid(@Param("studyUid") String studyUid);
 
+    /** シリーズの UID だけで数えるローカル保存インスタンス数（プラグインの「取り込み済みか」の照会）。 */
+    long countBySeriesInstanceUid(String seriesUid);
+
     /** シリーズ単位のローカル保存インスタンス数（QR の保存済み判定）。 */
     long countByStudyInstanceUidAndSeriesInstanceUid(String studyUid, String seriesUid);
 

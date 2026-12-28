@@ -10,7 +10,8 @@
  *   2. 宣言外の通信先・宣言外へのリダイレクトは断る
  *   3. 秘密: 値は読み戻せず、宣言した相手への要求にだけ付く
  *   4. 取得 → 照合（チェックサム違いは失敗）→ 本体の確認 → 取り込み → 取り込んだ検査の UID が返る
- *   5. host.findStudies の有無・件数が、本体の一覧（/api/studies）と一致する
+ *   5. host.findStudies の有無・件数が、本体の一覧（/api/studies）と一致する。host.findSeries のシリーズごとの枚数が、
+ *      本体のシリーズの一覧と一致し、シリーズを 1 本消すと、そのシリーズだけが無になる
  *   6. 一時ファイルが残らない／設定の読み書き／権限の無いプラグインは通らない
  *
  * 相手は、この検査が立てる手元の HTTP サーバー（127.0.0.1）。backend は検査用の設定
@@ -318,6 +319,37 @@ async function main(): Promise<void> {
     check(present.length === uids.length && found[found.length - 1].present === false, "findStudies: 取り込んだ検査は有、知らない UID は無", found);
     check(total === imp.imported, `findStudies の画像数の合計（${total}）が、取り込んだ数（${imp.imported}）と一致`);
     check(!/PatientName|patientName|patientId/.test(JSON.stringify(found)), "🔴 findStudies は患者情報を返さない", found);
+    // シリーズの照会（取り込み結果のシリーズ → 本体のシリーズの一覧と突き合わせる）
+    const seriesUids: string[] = imp.seriesInstanceUIDs ?? [];
+    type SeriesRow = { seriesInstanceUid: string; numberOfInstances: number };
+    const listSeries = async (study: string) => (await (await fetch(`${api}/api/studies/${encodeURIComponent(study)}/series`)).json()) as SeriesRow[];
+    const listedSeries = new Map<string, { study: string; n: number }>();
+    for (const u of uids) for (const r of await listSeries(u)) listedSeries.set(r.seriesInstanceUid, { study: u, n: r.numberOfInstances });
+    check(seriesUids.length > 0 && JSON.stringify([...seriesUids].sort()) === JSON.stringify([...listedSeries.keys()].sort()),
+      "取り込み結果のシリーズの UID が、本体のシリーズの一覧と一致", { seriesUids, listed: [...listedSeries.keys()] });
+    const foundSeries = await host((h, a) => h.findSeries({ seriesInstanceUIDs: [...a, "1.2.826.0.1.3680043.8.498.999998"] }), seriesUids);
+    check(foundSeries.length === seriesUids.length + 1 && foundSeries[foundSeries.length - 1].present === false && foundSeries[foundSeries.length - 1].instances === 0,
+      "findSeries: 知らない UID は無（0 枚）", foundSeries);
+    check(seriesUids.every((u, i) => foundSeries[i]?.seriesInstanceUID === u && foundSeries[i].present === true && foundSeries[i].instances === listedSeries.get(u)?.n),
+      "findSeries: シリーズごとの枚数が、本体のシリーズの一覧の枚数と一致", { foundSeries, listed: [...listedSeries] });
+    check(foundSeries.reduce((n: number, f: { instances: number }) => n + f.instances, 0) === imp.imported, `findSeries の枚数の合計が、取り込んだ数（${imp.imported}）と一致`);
+    check(!/PatientName|patientName|patientId/.test(JSON.stringify(foundSeries)), "🔴 findSeries は患者情報を返さない", foundSeries);
+    const twoInOneStudy = seriesUids.find((u) => seriesUids.some((v) => v !== u && listedSeries.get(v)?.study === listedSeries.get(u)?.study));
+    if (twoInOneStudy) {
+      const st = listedSeries.get(twoInOneStudy)!.study;
+      const other = seriesUids.find((v) => v !== twoInOneStudy && listedSeries.get(v)?.study === st)!;
+      const delSeries = await fetch(`${api}/api/series/${encodeURIComponent(st)}/${encodeURIComponent(twoInOneStudy)}`, { method: "DELETE" });
+      check(delSeries.ok, `シリーズを 1 本消す（${delSeries.status}）`);
+      const afterDel = await host((h, a) => h.findSeries({ seriesInstanceUIDs: a }), [twoInOneStudy, other]);
+      check(afterDel[0]?.present === false && afterDel[0]?.instances === 0, "同じ検査のシリーズを 1 本消すと、そのシリーズは無になる", afterDel);
+      check(afterDel[1]?.present === true && afterDel[1]?.instances === listedSeries.get(other)?.n, "同じ検査の残りのシリーズは、有のまま（枚数も同じ）", afterDel);
+      const studyAfter = await host((h, a) => h.findStudies({ studyInstanceUIDs: [a] }), st);
+      check(studyAfter[0]?.present === true, "検査の照会（findStudies）は有のまま＝検査の単位では、消えたシリーズを見分けられない", studyAfter);
+    } else {
+      console.log("  [未達] 同じ検査にシリーズが 2 本以上ある ZIP ではない（シリーズを 1 本消す検査はしていない）");
+    }
+    const badSeries = await host((h) => h.findSeries({ seriesInstanceUIDs: ["1.2.3' or 1=1"] }), null);
+    check(Array.isArray(badSeries) && badSeries.length === 0, "findSeries: 形の正しくない UID は空", badSeries);
     // 一覧に出ているか（検査日が今日でないデータは、既定の検索条件では出ないことがある。出ていれば写す）
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });

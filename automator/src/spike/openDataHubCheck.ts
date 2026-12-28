@@ -9,6 +9,8 @@
  *   5. 「手元のデータ」に出る。本体で検査を消して照会し直すと「削除済み」。
  *   6. Zenodo の検索（実通信）→ 1 ファイルを取得（md5 で照合）→ 取り込み。
  *   7. TCIA の一覧をたどれる。Kaggle の検索（キーなし。断られたら未達）。
+ *   7b. 同じ検査（Study）の 2 本のシリーズ: 1 本だけ取得しても、もう 1 本は「未取得」のまま。枚数はシリーズごと。
+ *       片方を本体で消すと、そのシリーズだけ「削除済み」になる（本体にシリーズの照会が無ければ未達）。
  *   8. 本体が、プラグインの AI ツール 2 つを受け付けている。
  *
  * 使い方（プラグインを先にビルドしておく: `npm run build`）:
@@ -47,7 +49,7 @@ async function main(): Promise<void> {
   const newestSrc = Math.max(...walk(path.join(pluginDir, "src")).map((p) => fs.statSync(p).mtimeMs), fs.statSync(path.join(pluginDir, "catalog.json")).mtimeMs);
   if (uiTime < newestSrc) throw new Error("ui.js がソースより古い。プラグインで npm run build を実行してください");
   const catalog = JSON.parse(fs.readFileSync(path.join(pluginDir, "catalog.json"), "utf8")) as {
-    datasets: { id: string; title: string; expectedInstances: number; studyInstanceUIDs: string[]; license: { name: string } }[];
+    datasets: { id: string; title: string; expectedInstances: number; studyInstanceUIDs: string[]; seriesInstanceUIDs?: string[]; license: { name: string } }[];
   };
   const item = catalog.datasets[0];
 
@@ -261,6 +263,98 @@ async function main(): Promise<void> {
     check((await sCards.count()) >= 1, `シリーズが出る（${await sCards.count()} 件）`);
     check((await sCards.first().getByTestId("odh-license").innerText()).includes("Creative Commons"), "シリーズにライセンスが出る");
     await page.screenshot({ path: path.join(OUT_DIR, "09-tcia-series.png") });
+
+    // --- 7b. 同じ検査の 2 本のシリーズ ---
+    console.log("\n[7b] 同じ検査の 2 本のシリーズ（TCIA・実通信）");
+    const STUDY = item.studyInstanceUIDs[0];
+    const SERIES = item.seriesInstanceUIDs?.[0];
+    const hostHasFindSeries = (await fetch(`${api}/api/plugins/${PLUGIN_ID}/series/lookup`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seriesInstanceUIDs: ["1.2.3"] }) })).ok;
+    if (!SERIES || !hostHasFindSeries) {
+      notReached(`同じ検査の 2 本のシリーズ（カタログにシリーズの UID が無い、または本体にシリーズの照会が無い: series=${!!SERIES} host=${hostHasFindSeries}）`);
+    } else {
+      type SeriesRow = { seriesInstanceUid: string; numberOfInstances: number };
+      const seriesInCore = async (): Promise<Map<string, number>> => {
+        const r = await fetch(`${api}/api/studies/${encodeURIComponent(STUDY)}/series`);
+        return new Map(r.ok ? ((await r.json()) as SeriesRow[]).map((x) => [x.seriesInstanceUid, x.numberOfInstances]) : []);
+      };
+      const statusOf = (c: Locator) => c.getByTestId("odh-status").getAttribute("data-status");
+      check((await seriesInCore()).size === 0, "（前提）この検査のシリーズは、まだ手元に 1 本も無い", [...(await seriesInCore())]);
+      // カタログの 1 件と同じ検査を、TCIA の一覧から開く（被検者の番号で絞る）
+      await hub.getByTestId("odh-tcia-back").click();
+      const subject = /Biopsy[- ](\d{4})/.exec(item.title)?.[1] ?? "";
+      const studyFilter = hub.getByTestId("odh-tcia-study-filter");
+      await studyFilter.fill(subject);
+      await studyFilter.press("Enter");
+      const target = card(`tcia:${SERIES}`);
+      let opened = false;
+      const nStudies = await hub.getByTestId("odh-tcia-studies").locator("button").count();
+      for (let i = 0; i < Math.min(nStudies, 8) && !opened; i++) {
+        await hub.getByTestId("odh-tcia-studies").locator("button").nth(i).click();
+        await hub.locator('[data-testid="odh-card"][data-key^="tcia:"]').first().waitFor({ state: "visible", timeout: 60_000 });
+        opened = (await target.count()) === 1;
+        if (!opened) await hub.getByTestId("odh-tcia-back").click();
+      }
+      check(opened, `カタログの 1 件と同じ検査を、TCIA の一覧から開けた（被検者 ${subject}・検査 ${nStudies} 件）`);
+      if (opened) {
+        const keys = await sCards.evaluateAll((els) => els.map((e) => ({ key: (e as HTMLElement).dataset.key ?? "", text: (e as HTMLElement).innerText })));
+        const siblings = keys
+          .filter((k) => k.key !== `tcia:${SERIES}`)
+          .map((k) => ({ key: k.key, uid: k.key.slice(5), images: Number(/(\d+) images/.exec(k.text)?.[1] ?? -1) }))
+          .filter((k) => k.images > 0)
+          .sort((a, b) => a.images - b.images);
+        check(siblings.length >= 1, `同じ検査に、ほかのシリーズがある（${siblings.length} 本）`);
+        const sib = siblings[0];
+        const sibCard = card(sib.key);
+        check((await statusOf(target)) === "not-acquired" && (await statusOf(sibCard)) === "not-acquired", "初めは、どちらのシリーズも未取得");
+
+        // 1 本目（ほかのシリーズの中でいちばん枚数の少ないもの）だけ取得する
+        await startAcquire(sibCard);
+        await consent.waitFor({ state: "visible", timeout: 180_000 });
+        await page.getByTestId("plugin-net-import-consent-ok").click();
+        const r1 = await result(sibCard, 180_000);
+        check(r1.kind === "ok", `1 本目のシリーズ（配布元の枚数 ${sib.images}）を取得・取り込み`, r1);
+        let inCore = await seriesInCore();
+        check(inCore.size === 1 && inCore.get(sib.uid) === sib.images, `本体のシリーズの一覧に 1 本だけ入り、枚数が配布元の枚数（${sib.images}）と一致`, [...inCore]);
+        check(imagesIn(r1.text) === sib.images, `画面の枚数（${imagesIn(r1.text)}）が、そのシリーズの枚数と一致`, r1.text);
+        check((await statusOf(sibCard)) === "present", "取得したシリーズは「手元にあり」");
+        check((await statusOf(target)) === "not-acquired", "🔴 同じ検査の、取得していないシリーズは「未取得」のまま（検査があるだけで「手元にあり」と出さない）", await statusOf(target));
+        await target.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: path.join(OUT_DIR, "09b-one-of-two-series.png") });
+        // カタログの 1 件（同じシリーズ・前の段で取り込んで本体で消した記録）も「削除済み」のまま
+        await hub.getByTestId("odh-tab-catalog").click();
+        check((await statusOf(card(KEY))) === "removed", "🔴 カタログの 1 件（前に取り込んで消したシリーズ）は、同じ検査の別のシリーズが入っても「削除済み」のまま", await statusOf(card(KEY)));
+        await hub.getByTestId("odh-tab-search").click();
+        await target.waitFor({ state: "visible", timeout: 10_000 });
+
+        // 2 本目（カタログと同じシリーズ）も取得する
+        await startAcquire(target);
+        await consent.waitFor({ state: "visible", timeout: 180_000 });
+        await page.getByTestId("plugin-net-import-consent-ok").click();
+        const r2 = await result(target, 180_000);
+        check(r2.kind === "ok", "2 本目のシリーズを取得・取り込み", r2);
+        inCore = await seriesInCore();
+        check(inCore.size === 2 && inCore.get(SERIES) === item.expectedInstances && inCore.get(sib.uid) === sib.images, "本体に 2 本とも入り、それぞれの枚数が配布元の枚数と一致", [...inCore]);
+        check(imagesIn(r2.text) === item.expectedInstances, `🔴 2 本目の画面の枚数（${imagesIn(r2.text)}）は、そのシリーズの枚数（${item.expectedInstances}）。検査全体（${item.expectedInstances + sib.images}）ではない`, r2.text);
+        check(!/より少ない|fewer/.test(r2.text) && new RegExp(`(枚数を確かめました: |Image count checked: )${item.expectedInstances}`).test(r2.text), "2 本目も、期待した枚数どおりと出る", r2.text);
+        check((await statusOf(target)) === "present" && (await statusOf(sibCard)) === "present", "2 本とも「手元にあり」");
+        await page.screenshot({ path: path.join(OUT_DIR, "09c-two-series.png") });
+
+        // 1 本目だけを本体で消す
+        const delS = await fetch(`${api}/api/series/${encodeURIComponent(STUDY)}/${encodeURIComponent(sib.uid)}`, { method: "DELETE" });
+        inCore = await seriesInCore();
+        check(delS.ok && inCore.size === 1 && inCore.has(SERIES), "（準備）本体で 1 本目のシリーズだけを消した", { status: delS.status, left: [...inCore] });
+        await hub.getByTestId("odh-tab-local").click();
+        await hub.getByTestId("odh-refresh").click();
+        const localOf = (key: string): Locator => hub.locator(`[data-testid="odh-local-card"][data-key="${key}"]`);
+        await page.waitForFunction((k) => document.querySelector(`[data-testid="odh-local-card"][data-key="${k}"] [data-testid="odh-status"]`)?.getAttribute("data-status") === "removed", sib.key, { timeout: 10_000 }).catch(() => undefined);
+        check((await statusOf(localOf(sib.key))) === "removed", "🔴 消したシリーズの記録は「削除済み」（同じ検査が残っていても）", await statusOf(localOf(sib.key)));
+        check((await statusOf(localOf(`tcia:${SERIES}`))) === "present", "🔴 残したシリーズの記録は「手元にあり」のまま（「一部だけ」にならない）", await statusOf(localOf(`tcia:${SERIES}`)));
+        const detail = await localOf(`tcia:${SERIES}`).getByTestId("odh-local-detail").innerText();
+        check(imagesIn(detail) === item.expectedInstances && /(シリーズ|series) 1\/1/.test(detail), "残したシリーズの詳細は、シリーズ 1/1 とそのシリーズの枚数", detail);
+        await page.screenshot({ path: path.join(OUT_DIR, "09d-one-series-removed.png") });
+        await hub.getByTestId("odh-tab-search").click();
+      }
+    }
 
     await hub.getByTestId("odh-source").selectOption("kaggle");
     await hub.getByTestId("odh-query").fill("dicom");

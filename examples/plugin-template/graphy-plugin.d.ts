@@ -1915,6 +1915,13 @@ interface PluginHostBase {
    */
   findStudies: (req: { studyInstanceUIDs: string[] }) => Promise<PluginStudyPresence[]>;
   /**
+   * **シリーズが保管庫に取り込み済みかを、Series Instance UID で照会する**（次の版以降）。**読み取りのみ**。返すのは UID ごとの
+   * 有無と画像数だけで、**患者情報は返さない**。1 回に 500 件まで。形の正しくない UID・デスクトップ版以外では空配列。
+   * 同じ検査に後からシリーズが足されることがあるので、「自分が取り込んだ物が今もあるか」はシリーズで確かめること
+   * （`net.importDownload` の `seriesInstanceUIDs` を覚えておく）。
+   */
+  findSeries: (req: { seriesInstanceUIDs: string[] }) => Promise<PluginSeriesPresence[]>;
+  /**
    * **プラグイン全体の設定を読む**（次の版以降）。患者に紐づかない JSON オブジェクト 1 つで、DB フォルダを替えても同じ。
    * プラグインを入れ直しても残る。まだ無ければ `{}`。患者ごとのデータは `loadStore` / `saveStore` を使うこと。
    */
@@ -2272,8 +2279,24 @@ export type PluginNetDownloadOutcome =
   | PluginNetFailure;
 
 export type PluginNetImportOutcome =
-  | { ok: true; imported: number; skipped: number; failed: number; errors: string[]; studyInstanceUIDs: string[] }
+  | {
+      ok: true;
+      imported: number;
+      skipped: number;
+      failed: number;
+      errors: string[];
+      studyInstanceUIDs: string[];
+      /** 取り込んだ画像のシリーズ（重複なし。次の版以降）。`host.findSeries` で後から有無と枚数を確かめられる。 */
+      seriesInstanceUIDs: string[];
+    }
   | PluginNetFailure;
+
+/** `host.findSeries()` の 1 件。患者情報は含まない。 */
+export interface PluginSeriesPresence {
+  seriesInstanceUID: string;
+  present: boolean;
+  instances: number;
+}
 
 /** `host.findStudies()` の 1 件。患者情報は含まない。 */
 export interface PluginStudyPresence {
