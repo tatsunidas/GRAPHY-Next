@@ -4163,7 +4163,7 @@ export function Viewer2D({
   const fgCursorValue = fgSample
     ? fgSample.suv
       ? `${fgSample.value.toFixed(2)} ${fgSample.unit}`
-      : `${fmtValue(fgSample.value)}${fgSample.unit ? " " + fgSample.unit : ""}`
+      : `${fmtValue(fgSample.value)}${fgSample.unit ? " " + fgSample.unit : ""}${fgSample.percent !== undefined ? ` (${fgSample.percent.toFixed(0)}%)` : ""}`
     : "—";
 
   const imagePanel = (

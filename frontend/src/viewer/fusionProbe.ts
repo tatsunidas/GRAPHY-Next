@@ -32,6 +32,8 @@ export interface FusionProbeData {
   suv: boolean;
   /** 名前（フィルタ層の `r2` など）。層ごとの値を状態バーに並べるときの見出し。 */
   label?: string;
+  /** 100% にする値（線量の基準）。あれば割合も返す。 */
+  reference?: number;
   /**
    * 列 `col`・行 `row` の前景値を、CPU の実装で計算し直す。`values` が GPU で作った値のとき、状態バーの数値を
    * 導入前（CPU）と同じにするために使う。あれば `values` より優先する（範囲外は NaN）。
@@ -46,6 +48,8 @@ export interface FusionProbeSample {
   unit: string;
   suv: boolean;
   label?: string;
+  /** 基準に対する割合（%）。 */
+  percent?: number;
 }
 
 const store = new Map<string, FusionProbeData | null>();
@@ -148,7 +152,7 @@ export function sampleFusionValue(
   if (i < 0 || j < 0 || i >= data.cols || j >= data.rows) return null;
   const v = data.exactAt ? data.exactAt(i, j) : data.values[j * data.cols + i];
   if (v === undefined || !Number.isFinite(v)) return null;
-  return { value: v * data.scale, unit: data.unit, suv: data.suv, ...(data.label ? { label: data.label } : {}) };
+  return { value: v * data.scale, unit: data.unit, suv: data.suv, ...(data.label ? { label: data.label } : {}), ...(data.reference && data.reference > 0 ? { percent: (v * data.scale * 100) / data.reference } : {}) };
 }
 
 /** テスト用。モジュールレベルの状態を捨てる。 */
