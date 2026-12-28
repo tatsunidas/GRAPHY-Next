@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.derived;
 
+import com.vis.graphynext.dicom.AiAlgorithm;
 import java.util.List;
 
 /**
@@ -97,7 +98,12 @@ public record DerivedSeriesRequest(
      * @param name    表示名
      * @param version 版
      */
-    public record Producer(String id, String name, String version) {}
+    public record Producer(String id, String name, String version, AiAlgorithm algorithm) {
+        /** 来歴を持たない形。 */
+        public Producer(String id, String name, String version) {
+            this(id, name, version, null);
+        }
+    }
 
     /**
      * Parametric Map 出力の値の説明（RealWorldValueMapping に書く）。

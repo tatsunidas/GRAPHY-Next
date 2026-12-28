@@ -1146,7 +1146,7 @@ export interface SegExportRequest {
   seriesDescription?: string | null;
   segments: SegExportSegment[];
   /** プラグイン由来のときの出所（本体が接頭辞と ContributingEquipment を書く）。 */
-  producer?: { id: string; name: string; version: string } | null;
+  producer?: { id: string; name: string; version: string; algorithm?: import("./plugins/pluginTypes").PluginAlgorithm } | null;
   /**
    * ラベルの volume をスライスごとの平面で渡す形（H64。`segments` は空にする）。
    * 平面は前景のあるスライスだけ・rows*cols*bytesPerVoxel を Base64（uint16 はリトルエンディアン）。

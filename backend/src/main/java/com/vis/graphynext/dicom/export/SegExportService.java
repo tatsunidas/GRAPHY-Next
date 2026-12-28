@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.export;
 
+import com.vis.graphynext.dicom.AiAlgorithm;
 import com.vis.graphynext.dicom.EquipmentIdentity;
 import com.vis.graphynext.dicom.store.DicomStorageService;
 import com.vis.graphynext.dicom.tracking.TrackingUidService;
@@ -390,7 +391,12 @@ public class SegExportService {
         Attributes item = new Attributes();
         item.setInt(Tag.SegmentNumber, VR.US, s.number());
         item.setString(Tag.SegmentLabel, VR.LO, s.label() != null ? s.label() : "Segment " + s.number());
-        item.setString(Tag.SegmentAlgorithmType, VR.CS, "MANUAL");
+        AiAlgorithm ai = req.producer() == null ? null : req.producer().algorithm();
+        item.setString(Tag.SegmentAlgorithmType, VR.CS, ai == null ? "MANUAL" : ai.type());
+        if (ai != null) {
+            item.setString(Tag.SegmentAlgorithmName, VR.LO, ai.name());
+            item.newSequence(Tag.SegmentationAlgorithmIdentificationSequence, 1).add(ai.identificationItem());
+        }
         if (s.description() != null && !s.description().isBlank()) {
             item.setString(Tag.SegmentDescription, VR.ST, s.description());
         }

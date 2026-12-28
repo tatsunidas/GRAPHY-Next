@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.sr;
 
+import com.vis.graphynext.dicom.AiAlgorithm;
 import java.util.List;
 
 /**
@@ -103,6 +104,10 @@ public record MeasurementReportRequest(
     }
 
     /** 出所（プラグイン）。 */
-    public record Producer(String id, String name, String version) {
+    public record Producer(String id, String name, String version, AiAlgorithm algorithm) {
+        /** 来歴を持たない形。 */
+        public Producer(String id, String name, String version) {
+            this(id, name, version, null);
+        }
     }
 }

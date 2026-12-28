@@ -567,4 +567,31 @@ class MeasurementReportServiceTest {
         assertNull(legacy.name());
         assertEquals("mm", legacy.unit());
     }
+
+    @Test
+    void recordsTheAlgorithmOnEachMeasurement() {
+        var ai = new com.vis.graphynext.dicom.AiAlgorithm("AUTOMATIC", "lesion-net", "4.2", null, null);
+        MeasurementReportRequest plain = request(List.of(group("1", 76.0, null)), null);
+        MeasurementReportRequest req = new MeasurementReportRequest(plain.studyInstanceUid(), plain.seriesDescription(),
+                plain.documentTitle(), plain.observerName(), plain.groups(), plain.findings(),
+                new Producer("p", "P", "1", ai));
+        java.util.List<String> texts = new java.util.ArrayList<>();
+        collectTexts(build(template(), req, NOW), texts);
+        assertEquals(1, texts.stream().filter("lesion-net"::equals).count());
+        assertEquals(1, texts.stream().filter("4.2"::equals).count());
+        java.util.List<String> without = new java.util.ArrayList<>();
+        collectTexts(build(template(), plain, NOW), without);
+        assertEquals(0, without.stream().filter("lesion-net"::equals).count());
+    }
+
+    private static void collectTexts(Attributes node, java.util.List<String> out) {
+        String t = node.getString(Tag.TextValue);
+        if (t != null) {
+            out.add(t);
+        }
+        var children = node.getSequence(Tag.ContentSequence);
+        if (children != null) {
+            children.forEach(c -> collectTexts(c, out));
+        }
+    }
 }

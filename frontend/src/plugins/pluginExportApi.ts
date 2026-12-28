@@ -17,6 +17,7 @@
  * <b>対応が取れなければ書かない</b>——ずれた SEG は「別のスライスに塗られたマスク」になり、
  * 見ないと気付けない。
  */
+import { withAlgorithm } from "./pluginProvenance";
 import { exportDicomSeg, exportRtDose, fetchSeriesLayout, type RtDoseExportRequest, type SegExportRequest, type SegExportSegment } from "../api";
 import type { ViewerMode } from "../viewer/imageId";
 import { gridFrameOffsets, quantizeDoseGrid, sliceMask, u8ToBase64, type Vec3, labelPlanes, resolveSegTracking } from "./pluginExportCore";
@@ -187,7 +188,7 @@ export async function prepareSegExport(
     frameOfReferenceUID: geom.frameOfReferenceUid,
     seriesDescription: req.seriesDescription ?? "Segmentation",
     // 出所は**本体が付ける**（プラグインに名乗らせない）。
-    producer,
+    producer: withAlgorithm(producer, req),
   };
 
   // H64: ラベルの volume。平面はスライスごとに 1 枚（前景のあるスライスだけ）、展開は backend

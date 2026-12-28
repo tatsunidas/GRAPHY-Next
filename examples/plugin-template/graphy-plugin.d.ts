@@ -850,6 +850,8 @@ export interface Overlay {
 
 /** `saveDerivedSeries` に渡す保存要求。**0.1.9 以降**。 */
 export interface DerivedSeriesRequest {
+  /** 結果を AI などで計算したときの来歴（次の版以降）。 */
+  algorithm?: PluginAlgorithm;
   /** 新シリーズの説明。保存時に本体が `[Plugin] ` 接頭辞を付ける。 */
   seriesDescription: string;
   /**
@@ -3239,7 +3241,27 @@ export interface ExportGrid {
 }
 
 /** DICOM SEG 保存の要求。**0.2.2 以降**。 */
+/**
+ * 保存する結果を計算したアルゴリズム（AI のモデルなど）の来歴。**結果が AI などの計算で作られたときは渡してください。**
+ * DICOM には、SEG は区域ごと、計測 SR は計測値ごと、派生シリーズは ContributingEquipmentSequence に書きます。
+ * 渡さなければ今までどおりです（SEG は `MANUAL`）。
+ */
+export interface PluginAlgorithm {
+  /** 計算だけなら `AUTOMATIC`、利用者の手が入るなら `SEMIAUTOMATIC`。 */
+  type: "AUTOMATIC" | "SEMIAUTOMATIC";
+  /** モデル（アルゴリズム）の名前。64 文字まで。 */
+  name: string;
+  /** モデルの版。64 文字まで。 */
+  version: string;
+  /** 重みの SHA-256（16 進 64 文字）。 */
+  weightsSha256?: string;
+  /** 実行環境。512 文字まで。 */
+  environment?: string;
+}
+
 export interface SegmentationRequest {
+  /** 結果を AI などで計算したときの来歴（次の版以降）。 */
+  algorithm?: PluginAlgorithm;
   /** 幾何・患者の継承元。**`loadVolume` で読んだのと同じシリーズ**を指すこと。 */
   reference: PluginSeriesRef;
   grid: ExportGrid;
@@ -3311,6 +3333,8 @@ export interface RtDoseResult {
 /** 本体レポートへ差し込む解析結果。**0.2.2 以降**。 */
 /** 計測レポートの保存要求。**0.1.12 以降**。 */
 export interface SrRequest {
+  /** 結果を AI などで計算したときの来歴（次の版以降）。 */
+  algorithm?: PluginAlgorithm;
   /** 内容がどの検査についてのものか。指定すると、タイルの検査と違えば保存しない（本体の次の版以降）。 */
   studyInstanceUid?: string;
   /** シリーズ説明（一覧に出る。`[Plugin] ` が前置される）。 */

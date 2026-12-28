@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.export;
 
+import com.vis.graphynext.dicom.AiAlgorithm;
 import java.util.List;
 
 /**
@@ -99,7 +100,12 @@ public record SegExportRequest(
      * <p>⚠ ここが抜けていたことに実機検証で気付いた（2026-08-23）。SEG だけ、他の 3 経路と違って
      * 出所が残らなかった。
      */
-    public record Producer(String id, String name, String version) {}
+    public record Producer(String id, String name, String version, AiAlgorithm algorithm) {
+        /** 来歴を持たない形。 */
+        public Producer(String id, String name, String version) {
+            this(id, name, version, null);
+        }
+    }
 
     /**
      * @param number      セグメント番号（1-based）

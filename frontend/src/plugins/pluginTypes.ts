@@ -697,7 +697,27 @@ export interface PluginExportGrid {
 }
 
 /** DICOM SEG として保存する要求（H22）。 */
+/**
+ * 保存する結果を計算したアルゴリズム（AI のモデルなど）の来歴。**結果が AI などの計算で作られたときは渡してください。**
+ * DICOM には、SEG は区域ごと、計測 SR は計測値ごと、派生シリーズは ContributingEquipmentSequence に書きます。
+ * 渡さなければ今までどおりです（SEG は `MANUAL`）。
+ */
+export interface PluginAlgorithm {
+  /** 計算だけなら `AUTOMATIC`、利用者の手が入るなら `SEMIAUTOMATIC`。 */
+  type: "AUTOMATIC" | "SEMIAUTOMATIC";
+  /** モデル（アルゴリズム）の名前。64 文字まで。 */
+  name: string;
+  /** モデルの版。64 文字まで。 */
+  version: string;
+  /** 重みの SHA-256（16 進 64 文字）。 */
+  weightsSha256?: string;
+  /** 実行環境。512 文字まで。 */
+  environment?: string;
+}
+
 export interface PluginSegmentationRequest {
+  /** 結果を AI などで計算したときの来歴（次の版以降）。 */
+  algorithm?: PluginAlgorithm;
   /** 幾何・患者の継承元。**プラグインが H10 で読んだのと同じシリーズ**を指すこと。 */
   reference: PluginSeriesRef;
   /** マスクが乗っている格子（= H10 が返したボリュームの幾何）。 */

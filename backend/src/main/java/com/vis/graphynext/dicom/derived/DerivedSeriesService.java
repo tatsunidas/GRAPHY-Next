@@ -381,6 +381,9 @@ public class DerivedSeriesService {
             eq.setString(Tag.SoftwareVersions, VR.LO, producer.version() != null ? producer.version() : "");
             eq.setString(Tag.ContributionDescription, VR.ST, "Derived series produced by plugin " + producer.id());
             a.newSequence(Tag.ContributingEquipmentSequence, 1).add(eq);
+            if (producer.algorithm() != null) {
+                a.getSequence(Tag.ContributingEquipmentSequence).add(producer.algorithm().equipmentItem());
+            }
         }
         copyTag(tmpl, a, Tag.ContentDate);
         copyTag(tmpl, a, Tag.ContentTime);
