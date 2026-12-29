@@ -240,6 +240,23 @@ async function main(): Promise<void> {
     check((await shapes()) === 1, "［やり直し］で楕円が戻る", await shapes());
     await v.screenshot({ path: path.join(OUT_DIR, "3-redone.png") });
 
+    console.log("\n[自動選択（本体が画素を書く道具）]");
+    await menu(/^3D Wand/);
+    const before = await volume();
+    await v.mouse.click(...at(0.5, 0.45));
+    await v.getByTestId("wand-commit").waitFor({ state: "visible", timeout: 20_000 });
+    await v.waitForTimeout(1500);
+    const count = Number(await v.getByTestId("wand-count").innerText());
+    await v.getByTestId("wand-commit").click();
+    await v.waitForTimeout(1500);
+    const after = await volume();
+    check(count > 0 && after !== null && before !== null && after !== before, "自動選択を確定すると量が変わる", { count, before, after });
+    await key("Control+z");
+    check((await volume()) === before, "Ctrl+Z で自動選択の前の量に戻る", { before, now: await volume() });
+    await key("Control+Shift+z");
+    check((await volume()) === after, "やり直すと自動選択の後の量になる", { after, now: await volume() });
+    await key("Control+z");
+
     console.log("\n[表示の操作は混ざらない]");
     await v.mouse.move(...at(0.7, 0.3));
     await v.keyboard.down("Control");
