@@ -30,7 +30,6 @@ const ALLOWED: Allowed = {
   "viewer/derivedSeriesEncode.ts": { int16Array: [1, "保存の係数化そのもの（encodeForSave が使う）"] },
   "viewer/modalityLut.ts": { int16Array: [1, "Modality LUT の出力（表の範囲は 0..65535）"], calibrationRead: [9, "Modality LUT を当てて、以後の係数を 1・0 にする側"] },
   "viewer/lutTable.ts": { int16Array: [1, "DICOM の表（LUT Data）そのもの"] },
-  "viewer/maskEditRecord.ts": { int16Array: [2, "マスクのラベル番号（画素値ではない）"] },
   "viewer/priorSnapshots.ts": { int16Array: [1, "マスクのラベル番号の控え（画素値ではない）"] },
   "viewer/gpuResample/canary.ts": { int16Array: [1, "GPU の自己検査用の合成パターン"] },
   "viewer/slicer.ts": { int16Array: [1, "Slicer の表示専用の体積（係数化した符号値。値の読み出しはしない）"] },
@@ -51,7 +50,6 @@ const ALLOWED: Allowed = {
   // 係数化・保存
   "viewer/pixelQuantity.ts": { rawEncode: [1, "保存の入口そのもの"] },
   "slicer/SlicerScreen.tsx": { rawEncode: [1, "表示専用の体積の係数化（保存は encodeForSave）"] },
-  "plugins/pluginSaveGridApi.ts": { derivedSave: [1, "要求の本体は pluginSaveGridCore が encodeForSave で作る"] },
   "viewer/maskReplaceSource.ts": { derivedSave: [1, "要求の本体は maskReplace が encodeForSave で作る"] },
 };
 
