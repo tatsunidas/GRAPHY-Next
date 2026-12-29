@@ -236,7 +236,9 @@ public class DicomAnonymizerEngine {
 
     private static void replaceUid(Attributes ds, int tag, VR vr, Map<String, String> uidMap) {
         String orig = ds.getString(tag);
-        if (orig == null || orig.trim().isEmpty()) {
+        // DICOM が定めた UID（SOP クラス・符号体系など）は個体を指さないので付け替えない。
+        // 付け替えると参照先の SOP クラス（ReferencedSOPClassUID）が壊れる。
+        if (orig == null || orig.trim().isEmpty() || orig.startsWith("1.2.840.10008.")) {
             return;
         }
         String neu = uidMap.computeIfAbsent(orig, k -> UIDUtils.createUID());

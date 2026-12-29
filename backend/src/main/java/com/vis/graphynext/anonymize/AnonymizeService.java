@@ -324,7 +324,7 @@ public class AnonymizeService {
     }
 
     /** {@link #burnBlocker} の判定本体（ヘッダを読んだ後。web のジョブも同じ判定を通す）。 */
-    private String burnBlockerOf(Attributes ds, String tsuid, AnonymizeMaskStore.SeriesMask mask,
+    String burnBlockerOf(Attributes ds, String tsuid, AnonymizeMaskStore.SeriesMask mask,
             String sopInstanceUid) {
         boolean applies = false;
         for (AnonymizeMaskStore.MaskPolygon p : mask.allPolygons()) {
@@ -575,7 +575,7 @@ public class AnonymizeService {
      * <p>🔴 塗れない条件では <b>何もしない</b>。呼び出し元はその事実を
      * {@code InstanceDeidFacts} でエンジンへ渡すので、<b>申告もされない</b>（安全側）。
      */
-    private BurnOutcome burnInto(Attributes ds, String tsuid, AnonymizeMaskStore.SeriesMask mask,
+    BurnOutcome burnInto(Attributes ds, String tsuid, AnonymizeMaskStore.SeriesMask mask,
             String sopInstanceUid, int dilatePx) throws IOException {
         Geometry g = geometryOf(ds);
         if (g == null) {

@@ -24,7 +24,8 @@ const STUDY_B = { ...STUDY, studyInstanceUid: "1.2.4", patientId: "P2", patientN
 let host: HTMLElement;
 let root: Root;
 let failJob = false;
-let posted: { selections: { studyUid: string; seriesUids: string[] }[] } | null = null;
+let posted: { selections: { studyUid: string; seriesUids: string[] }[]; anonymize?: unknown } | null = null;
+let planIncluded = 3;
 
 const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code, headers: { "content-type": "application/json" } });
 function fakeHost(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -45,6 +46,12 @@ function fakeHost(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     posted = JSON.parse(String(init.body));
     return Promise.resolve(json({ jobId: "j1", state: failJob ? "FAILED" : "DONE", total: 1, processed: 1, outputPath: "/out/exp", error: failJob ? "boom" : null }));
   }
+  if (url.pathname === "/api/export/anonymize-plan") {
+    return Promise.resolve(json({ total: 5, included: planIncluded, patients: 1, excluded: [
+      { seriesUid: "s9", seriesNumber: 901, modality: "SC", description: "dose", burn: 1, document: 0, other: 0 },
+      { seriesUid: "s8", seriesNumber: 900, modality: "SR", description: "rep", burn: 0, document: 1, other: 0 },
+    ] }));
+  }
   return Promise.resolve(json({ message: "unexpected " + url.pathname }, 404));
 }
 
@@ -53,11 +60,13 @@ const render = (open: boolean, studies: Study[] = [STUDY]) =>
     root.render(createElement(I18nProvider, null, createElement(ExportDialog, { open, onClose: () => {}, studies })));
   });
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+const chooseReal = () => act(async () => { host.querySelector<HTMLInputElement>('[data-testid="export-identity-real"]')!.click(); });
 const done = () => host.querySelector('[data-testid="export-done"]');
 
 beforeEach(async () => {
   failJob = false;
   posted = null;
+  planIncluded = 3;
   vi.stubGlobal("fetch", fakeHost);
   (window as unknown as { graphyDesktop: unknown }).graphyDesktop = { pickDirectory: async () => "/out" };
   host = document.createElement("div");
@@ -76,6 +85,7 @@ describe("ExportDialog のログ", () => {
   it("完了メッセージが出て、閉じて開き直すと消えている", async () => {
     await render(true);
     await flush();
+    await chooseReal();
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="export-run"]')!.click(); });
     await flush();
     expect(done()?.textContent).toContain("/out/exp"); // 前提: 出ている
@@ -90,6 +100,7 @@ describe("ExportDialog のログ", () => {
     failJob = true;
     await render(true);
     await flush();
+    await chooseReal();
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="export-run"]')!.click(); });
     await flush();
     expect(host.textContent).toContain("boom"); // 前提: 出ている
@@ -105,6 +116,7 @@ describe("ExportDialog のログ", () => {
     await flush();
     expect(host.querySelector('[data-testid="export-target-header"]')?.textContent).toContain("Patients: 2 / studies: 3");
     expect(host.textContent).toContain("Target — studies: 2 / series: 4");
+    await chooseReal();
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="export-run"]')!.click(); });
     await flush();
     expect(posted?.selections.map((x) => x.studyUid).sort()).toEqual(["1.2.3", "1.2.4"]);
@@ -118,6 +130,7 @@ describe("ExportDialog のログ", () => {
     const seriesBox = boxes.find((b) => b.closest("label"))!;
     await act(async () => { seriesBox.click(); });
     expect(host.textContent).toContain("Target — studies: 1 / series: 1");
+    await chooseReal();
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="export-run"]')!.click(); });
     await flush();
     expect(posted?.selections).toEqual([{ studyUid: "1.2.3", seriesUids: ["1.2.3.2"] }]);
@@ -133,6 +146,7 @@ describe("ExportDialog のログ", () => {
     await act(async () => { old!.click(); });
     await flush();
     expect(host.textContent).toContain("Target — studies: 2 / series: 4");
+    await chooseReal();
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="export-run"]')!.click(); });
     await flush();
     expect(posted?.selections.map((x) => x.studyUid).sort()).toEqual(["1.2.0", "1.2.3"]);
@@ -148,6 +162,7 @@ describe("ExportDialog のログ", () => {
     await act(async () => { key.click(); });
     expect(host.querySelector('[data-testid="export-key-note"]')?.textContent).toContain("1 studies without key images");
     expect(host.querySelector('[data-testid="export-key-note"]')?.textContent).toContain("(1)"); // フレーム指定 1 枚
+    await chooseReal();
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="export-run"]')!.click(); });
     await flush();
     expect(posted?.selections).toEqual([{ studyUid: "1.2.3", seriesUids: ["1.2.3.1", "1.2.3.2"], sopUids: ["k1", "k2", "ko1"] }]);
@@ -158,6 +173,7 @@ describe("ExportDialog のログ", () => {
     await flush();
     await act(async () => { host.querySelector<HTMLInputElement>('[data-testid="export-key-only"]')!.click(); });
     await act(async () => { host.querySelector<HTMLInputElement>('[data-testid="export-key-ko"]')!.click(); });
+    await chooseReal();
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="export-run"]')!.click(); });
     await flush();
     expect(posted?.selections).toEqual([{ studyUid: "1.2.3", seriesUids: ["1.2.3.1", "1.2.3.2"], sopUids: ["k1", "k2"] }]);
@@ -168,8 +184,61 @@ describe("ExportDialog のログ", () => {
     await flush();
     expect(host.querySelector<HTMLInputElement>('[data-testid="export-key-only"]')!.disabled).toBe(true);
     expect(host.querySelector('[data-testid="export-key-ko"]')).toBeNull(); // キー画像が無いときは KO の選択を出さない
+    await chooseReal();
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="export-run"]')!.click(); });
     await flush();
     expect(posted?.selections).toEqual([{ studyUid: "1.2.4", seriesUids: ["1.2.4.1", "1.2.4.2"] }]);
+  });
+});
+
+describe("ExportDialog の患者情報", () => {
+  const run = () => host.querySelector<HTMLButtonElement>('[data-testid="export-run"]')!;
+  const radio = (v: string) => host.querySelector<HTMLInputElement>(`[data-testid="export-identity-${v}"]`)!;
+  const click = (el: HTMLElement) => act(async () => { el.click(); });
+
+  it("どちらも選んでいない状態で開き、選ぶまで書き出せない。書き出した後と開き直しで、また未選択", async () => {
+    await render(true);
+    await flush();
+    expect([radio("real").checked, radio("anon").checked, run().disabled]).toEqual([false, false, true]);
+    await click(run());
+    expect(posted).toBeNull();
+
+    await click(radio("real"));
+    expect(run().disabled).toBe(false);
+    await click(run());
+    await flush();
+    expect(posted).not.toBeNull();
+    expect(posted?.anonymize).toBeUndefined();
+    expect([radio("real").checked, run().disabled]).toEqual([false, true]);
+
+    await click(radio("real"));
+    await render(false);
+    await render(true);
+    await flush();
+    expect([radio("real").checked, run().disabled]).toEqual([false, true]);
+  });
+
+  it("匿名化を選ぶと、入る件数と除く件数を出し、指定の名前と ID で送る", async () => {
+    await render(true);
+    await flush();
+    await click(radio("anon"));
+    await flush();
+    const text = host.querySelector('[data-testid="export-anon-plan"]')!.textContent!;
+    expect(text).toContain("3 of 5 instance(s) will be exported; 2 will be left out.");
+    expect(text).toContain("no usable mask: 1 (#901 SC dose)");
+    expect(text).toContain("cannot be reliably cleaned: 1 (#900 SR rep)");
+    await click(run());
+    await flush();
+    expect(posted?.anonymize).toEqual({ patientName: "de-identified", patientId: "ANON-0001" });
+  });
+
+  it("負例: 全部除かれるときは書き出せない", async () => {
+    planIncluded = 0;
+    await render(true);
+    await flush();
+    await click(radio("anon"));
+    await flush();
+    expect(host.querySelector('[data-testid="export-anon-plan"]')).not.toBeNull();
+    expect(run().disabled).toBe(true);
   });
 });

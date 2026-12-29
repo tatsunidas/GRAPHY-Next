@@ -7,10 +7,12 @@ import { useEffect, useRef, useState } from "react";
 import {
   cancelExportJob,
   exportZip,
+  fetchExportAnonymizePlan,
   fetchReportKeyImages,
   fetchSeries,
   getExportJob,
   submitExportJob,
+  type ExportAnonymizePlan,
   type ExportJobStatus,
   type ExportSelection,
   type KeyImageSet,
@@ -59,6 +61,18 @@ export function ExportDialog({
   const [checkedSeries, setCheckedSeries] = useState<Set<string>>(new Set());
   const seriesStudy = useRef<Map<string, string>>(new Map());
 
+  // 患者情報: 書き出すたびに選ぶ（覚えない）。選ぶまで書き出せない。
+  const [identity, setIdentity] = useState<"real" | "anon" | null>(null);
+  const [anonName, setAnonName] = useState(ANON_NAME);
+  const [anonId, setAnonId] = useState(ANON_ID);
+  const [plan, setPlan] = useState<{ key: string; value: ExportAnonymizePlan } | null>(null);
+  const resetIdentity = () => {
+    setIdentity(null);
+    setAnonName(ANON_NAME);
+    setAnonId(ANON_ID);
+    setPlan(null);
+  };
+
   // オプション
   const [includePortable, setIncludePortable] = useState(false);
   const [zip, setZip] = useState(false);
@@ -92,6 +106,7 @@ export function ExportDialog({
     setError(null);
     setSeriesLoading(true);
     setKeySets(new Map());
+    resetIdentity();
 
     let cancelled = false;
     void Promise.all(
@@ -158,6 +173,7 @@ export function ExportDialog({
   // 選択肢（portable 同梱・ZIP）は覚えておく。
   useEffect(() => {
     if (open) return;
+    resetIdentity();
     setDoneMsg(null);
     setJob(null);
     setError(null);
@@ -165,7 +181,70 @@ export function ExportDialog({
     cancelRequested.current = false;
   }, [open]);
 
+  /** 「キー画像のみ」の選択: キー画像のあるスタディだけ。シリーズごとに、そのキー画像（＋KO）の SOP を渡す。 */
+  const buildKeySelections = (): ExportSelection[] => {
+    const out: ExportSelection[] = [];
+    for (const st of targets) {
+      const set = keySets.get(st.studyInstanceUid);
+      if (!set || set.images.length === 0) continue;
+      const refs = includeKo ? [...set.images, ...set.kos] : set.images;
+      out.push({
+        studyUid: st.studyInstanceUid,
+        seriesUids: [...new Set(refs.map((r) => r.series))],
+        sopUids: [...new Set(refs.map((r) => r.sop))],
+      });
+    }
+    return out;
+  };
+
+  const buildSelections = (): ExportSelection[] => {
+    if (keyActive) return buildKeySelections();
+    const byStudy = new Map<string, string[]>();
+    for (const seriesUid of checkedSeries) {
+      const studyUid = seriesStudy.current.get(seriesUid);
+      if (!studyUid) continue;
+      if (!byStudy.has(studyUid)) byStudy.set(studyUid, []);
+      byStudy.get(studyUid)!.push(seriesUid);
+    }
+    return [...byStudy].map(([studyUid, seriesUids]) => ({ studyUid, seriesUids }));
+  };
+
+  const keyImageTotal = targets.reduce((n, st) => n + (keySets.get(st.studyInstanceUid)?.images.length ?? 0), 0);
+  const keyAvailable = keyImageTotal > 0;
+  const keyActive = keyOnly && keyAvailable;
+
+  // 匿名化を選んでいる間、対象が変わるたびに「何件入り、何件除くか」を問い合わせる。
+  const planSelections = open && identity === "anon" && !seriesLoading ? buildSelections() : [];
+  const planKey = planSelections.length > 0 ? JSON.stringify(planSelections) : "";
+  useEffect(() => {
+    if (!planKey) return;
+    let cancelled = false;
+    fetchExportAnonymizePlan(JSON.parse(planKey) as ExportSelection[])
+      .then((value) => {
+        if (!cancelled) setPlan({ key: planKey, value });
+      })
+      .catch((e) => {
+        if (!cancelled) setError(t("common.fetchError", { error: String(e) }));
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [planKey]);
+
   if (!open) return null;
+
+  const currentPlan = plan && plan.key === planKey ? plan.value : null;
+  const anonValid = ASCII_VALUE.test(anonName.trim()) && ASCII_VALUE.test(anonId.trim());
+  const anonymize = identity === "anon" ? { patientName: anonName.trim(), patientId: anonId.trim() } : undefined;
+  const identityReady = identity === "real" || (identity === "anon" && anonValid && (currentPlan?.included ?? 0) > 0);
+  const excludedCount = currentPlan ? currentPlan.total - currentPlan.included : 0;
+  const excludedLine = (kind: "burn" | "document" | "other") => {
+    const rows = (currentPlan?.excluded ?? []).filter((x) => x[kind] > 0);
+    if (rows.length === 0) return null;
+    const series = rows.map((x) => `#${x.seriesNumber ?? "—"} ${x.modality ?? ""} ${x.description ?? ""}`.trim()).join(", ");
+    return <div key={kind}>{t(`export.anon.${kind}`, { n: rows.reduce((n, x) => n + x[kind], 0), series })}</div>;
+  };
 
   const loadSeries = async (studyUid: string): Promise<Series[]> => {
     const cached = seriesByStudy.get(studyUid);
@@ -228,34 +307,6 @@ export function ExportDialog({
     setCheckedSeries(cs);
   };
 
-  /** 「キー画像のみ」の選択: キー画像のあるスタディだけ。シリーズごとに、そのキー画像（＋KO）の SOP を渡す。 */
-  const buildKeySelections = (): ExportSelection[] => {
-    const out: ExportSelection[] = [];
-    for (const st of targets) {
-      const set = keySets.get(st.studyInstanceUid);
-      if (!set || set.images.length === 0) continue;
-      const refs = includeKo ? [...set.images, ...set.kos] : set.images;
-      out.push({
-        studyUid: st.studyInstanceUid,
-        seriesUids: [...new Set(refs.map((r) => r.series))],
-        sopUids: [...new Set(refs.map((r) => r.sop))],
-      });
-    }
-    return out;
-  };
-
-  const buildSelections = (): ExportSelection[] => {
-    if (keyActive) return buildKeySelections();
-    const byStudy = new Map<string, string[]>();
-    for (const seriesUid of checkedSeries) {
-      const studyUid = seriesStudy.current.get(seriesUid);
-      if (!studyUid) continue;
-      if (!byStudy.has(studyUid)) byStudy.set(studyUid, []);
-      byStudy.get(studyUid)!.push(seriesUid);
-    }
-    return [...byStudy].map(([studyUid, seriesUids]) => ({ studyUid, seriesUids }));
-  };
-
   /** 完了・中止・失敗の通知（ダイアログ内表示 + OS 通知。権限が無ければ前者だけ）。 */
   const announce = (msg: string) => {
     setDoneMsg(msg);
@@ -281,7 +332,7 @@ export function ExportDialog({
     try {
       const last = await runExportJob(
         {
-          submit: () => submitExportJob({ selections, includePortableViewer: includePortable, zip, destination }),
+          submit: () => submitExportJob({ selections, includePortableViewer: includePortable, zip, destination, anonymize }),
           get: getExportJob,
           cancel: cancelExportJob,
         },
@@ -290,7 +341,8 @@ export function ExportDialog({
       );
       if (last.state === "DONE") {
         const skipped = last.skipped ?? 0;
-        announce(t("export.done", { path: last.outputPath ?? "" }) + (skipped > 0 ? ` — ${t("export.skipped", { count: skipped })}` : ""));
+        announce(t("export.done", { path: last.outputPath ?? "" }) + (skipped > 0 ? ` — ${t(anonymize ? "export.skippedAnon" : "export.skipped", { count: skipped })}` : ""));
+        resetIdentity(); // 次の書き出しでも、もう一度選ぶ
       }
       else if (last.state === "CANCELLED") announce(t("export.cancelled"));
       else setError(t("export.failed", { error: last.error ?? "" }));
@@ -309,6 +361,7 @@ export function ExportDialog({
   };
 
   const run = async () => {
+    if (!identityReady) return;
     const selections = buildSelections();
     if (selections.length === 0 && keyActive) {
       setError(t("export.empty"));
@@ -332,6 +385,7 @@ export function ExportDialog({
         includeDicomDir: includePortable,
         includePortableViewer: includePortable,
         includeReadme: includePortable,
+        anonymize,
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -341,6 +395,7 @@ export function ExportDialog({
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
+      resetIdentity();
     } catch (e) {
       setError(t("common.fetchError", { error: String(e) }));
     } finally {
@@ -348,11 +403,8 @@ export function ExportDialog({
     }
   };
 
-  const keyImageTotal = targets.reduce((n, st) => n + (keySets.get(st.studyInstanceUid)?.images.length ?? 0), 0);
   const keyStudiesWithout = targets.filter((st) => (keySets.get(st.studyInstanceUid)?.images.length ?? 0) === 0).length;
   const keyFrameTotal = targets.reduce((n, st) => n + (keySets.get(st.studyInstanceUid)?.frameRefSops.length ?? 0), 0);
-  const keyAvailable = keyImageTotal > 0;
-  const keyActive = keyOnly && keyAvailable;
   const selectedSeriesCount = checkedSeries.size;
   const selectedStudyCount = new Set(Array.from(checkedSeries, (u) => seriesStudy.current.get(u))).size;
   const isDesktop = !!desktop()?.pickDirectory;
@@ -360,6 +412,7 @@ export function ExportDialog({
     if (!busy) onClose();
   };
   const pct = job ? exportPercent(job) : null;
+  const runDisabled = busy || !identityReady || (!keyActive && selectedSeriesCount === 0);
 
   return (
     <div style={overlay} onClick={safeClose}>
@@ -434,6 +487,62 @@ export function ExportDialog({
           })}
         </div>
 
+        {/* 患者情報（毎回選ぶ） */}
+        <div style={identityPane} data-testid="export-identity">
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 24px" }}>
+            <span style={{ fontWeight: 700 }}>{t("export.identity")}</span>
+            {(["real", "anon"] as const).map((v) => (
+              <label key={v} style={opt}>
+                <input
+                  type="radio"
+                  name="export-identity"
+                  checked={identity === v}
+                  disabled={busy}
+                  onChange={() => {
+                    setIdentity(v);
+                    setDoneMsg(null);
+                    setError(null);
+                  }}
+                  data-testid={`export-identity-${v}`}
+                />
+                {t(`export.identity.${v}`)}
+              </label>
+            ))}
+          </div>
+          {identity === null && <div style={{ color: "#8a4b00", fontSize: 12 }}>{t("export.identity.choose")}</div>}
+          {identity === "anon" && (
+            <>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 16px", marginTop: 6 }}>
+                <label style={opt}>
+                  {t("export.anon.name")}
+                  <input style={textInput} value={anonName} disabled={busy} maxLength={64} onChange={(e) => setAnonName(e.target.value)} data-testid="export-anon-name" />
+                </label>
+                <label style={opt}>
+                  {t("export.anon.id")}
+                  <input style={textInput} value={anonId} disabled={busy} maxLength={64} onChange={(e) => setAnonId(e.target.value)} data-testid="export-anon-id" />
+                </label>
+                <span style={{ color: "#6b7785", fontSize: 11 }}>{t("export.anon.idHint")}</span>
+              </div>
+              {!anonValid && <div style={{ color: "#b00020", fontSize: 12 }}>{t("export.anon.invalid")}</div>}
+              <div style={{ color: "#52606d", fontSize: 11, marginTop: 4 }}>{t("export.anon.what")}</div>
+              <div style={{ color: "#52606d", fontSize: 11 }}>{t("export.anon.limit")}</div>
+              {planKey && !currentPlan && <div style={{ fontSize: 12, marginTop: 4 }}>{t("export.anon.checking")}</div>}
+              {currentPlan && (
+                <div style={excludedCount > 0 ? warnBox : { fontSize: 12, marginTop: 4 }} data-testid="export-anon-plan">
+                  <div style={{ fontWeight: 700 }}>
+                    {excludedCount > 0
+                      ? t("export.anon.count", { total: currentPlan.total, included: currentPlan.included, excluded: excludedCount })
+                      : t("export.anon.countAll", { total: currentPlan.total })}
+                  </div>
+                  {excludedLine("burn")}
+                  {excludedLine("document")}
+                  {excludedLine("other")}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
         {/* オプション + 実行 */}
         <div style={footer}>
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 16px", flex: 1 }}>
@@ -494,12 +603,12 @@ export function ExportDialog({
             <button
               onClick={run}
               data-testid="export-run"
-              disabled={busy || (keyActive ? false : selectedSeriesCount === 0)}
+              disabled={runDisabled}
               style={{
                 ...btn,
-                background: busy || (!keyActive && selectedSeriesCount === 0) ? "#9fb6cf" : "#0b5cad",
+                background: runDisabled ? "#9fb6cf" : "#0b5cad",
                 color: "#fff",
-                cursor: busy || (!keyActive && selectedSeriesCount === 0) ? "default" : "pointer",
+                cursor: runDisabled ? "default" : "pointer",
               }}
             >
               {busy ? t("export.running") : t("export.run")}
@@ -532,6 +641,15 @@ export function ExportDialog({
   );
 }
 
+const ANON_NAME = "de-identified";
+const ANON_ID = "ANON-0001";
+/** 匿名化後の患者名・ID に使える文字（backend と同じ）。 */
+const ASCII_VALUE = /^[\x20-\x5b\x5d-\x7e]{1,64}$/;
+
+const identityPane: React.CSSProperties = { padding: "8px 16px", borderTop: "1px solid #eee", fontSize: 13, maxHeight: "45%", overflow: "auto", flexShrink: 0 };
+const textInput: React.CSSProperties = { padding: "3px 8px", border: "1px solid #cdd5de", borderRadius: 5, fontSize: 12, width: 190 };
+const warnBox: React.CSSProperties = { marginTop: 6, padding: "6px 10px", background: "#fff6e5", border: "1px solid #e8c88a", borderRadius: 6, fontSize: 12, color: "#5c3d00" };
+
 const overlay: React.CSSProperties = {
   position: "fixed",
   inset: 0,
@@ -544,8 +662,8 @@ const overlay: React.CSSProperties = {
 const dialog: React.CSSProperties = {
   width: 760,
   maxWidth: "96vw",
-  height: 600,
-  maxHeight: "92vh",
+  height: 720,
+  maxHeight: "94vh",
   background: "#fff",
   borderRadius: 10,
   boxShadow: "0 12px 40px rgba(0,0,0,0.3)",

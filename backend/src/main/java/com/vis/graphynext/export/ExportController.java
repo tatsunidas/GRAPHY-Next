@@ -52,7 +52,28 @@ public class ExportController {
             List<ExportService.Selection> selections,
             boolean includeDicomDir,
             boolean includePortableViewer,
-            boolean includeReadme) {}
+            boolean includeReadme,
+            ExportService.Anonymize anonymize) {
+
+        public ExportRequest(List<ExportService.Selection> selections, boolean includeDicomDir,
+                boolean includePortableViewer, boolean includeReadme) {
+            this(selections, includeDicomDir, includePortableViewer, includeReadme, null);
+        }
+    }
+
+    public record PlanRequest(List<ExportService.Selection> selections) {}
+
+    /** 匿名化して書き出すと何件入り、何件除くか（書き出す前に画面に出す）。 */
+    @PostMapping("/anonymize-plan")
+    public ResponseEntity<ExportService.AnonymizePlan> anonymizePlan(@RequestBody PlanRequest req) {
+        if (req.selections() == null || req.selections().isEmpty()) {
+            return ResponseEntity.badRequest().build();
+        }
+        try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(
+                req.selections().stream().map(ExportService.Selection::studyUid).toList())) {
+            return ResponseEntity.ok(service.anonymizePlan(req.selections()));
+        }
+    }
 
     @PostMapping("/zip")
     public ResponseEntity<StreamingResponseBody> zip(@RequestBody ExportRequest req) throws IOException {
@@ -64,8 +85,12 @@ public class ExportController {
         if (service.countInstances(req.selections()) == 0) {
             return ResponseEntity.status(org.springframework.http.HttpStatus.CONFLICT).header("X-Export-Count", "0").build();
         }
+        // 匿名化して 1 件も残らないときは、流し始める前に断る（上の 0 件と同じ理由）。
+        if (req.anonymize() != null && service.anonymizePlan(req.selections()).included() == 0) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.CONFLICT).header("X-Export-Count", "0").build();
+        }
         ExportService.Options opts = new ExportService.Options(
-                req.includeDicomDir(), req.includePortableViewer(), req.includeReadme());
+                req.includeDicomDir(), req.includePortableViewer(), req.includeReadme(), req.anonymize());
         ExportService.BuildResult result;
         try (com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(
                 req.selections().stream().map(ExportService.Selection::studyUid).toList())) {
