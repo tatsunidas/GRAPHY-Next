@@ -108,8 +108,10 @@ import k_resource from "./ja/resource";
 import k_restartNotice from "./ja/restartNotice";
 import k_retention from "./ja/retention";
 import k_roi from "./ja/roi";
+import k_roiCompare from "./ja/roiCompare";
 import k_roiFeat from "./ja/roiFeat";
 import k_roiMgr from "./ja/roiMgr";
+import k_roiSeries from "./ja/roiSeries";
 import k_roiStats from "./ja/roiStats";
 import k_saveSc from "./ja/saveSc";
 import k_sc from "./ja/sc";
@@ -266,8 +268,10 @@ export const ja: Record<string, string> = {
   ...k_restartNotice,
   ...k_retention,
   ...k_roi,
+  ...k_roiCompare,
   ...k_roiFeat,
   ...k_roiMgr,
+  ...k_roiSeries,
   ...k_roiStats,
   ...k_saveSc,
   ...k_sc,
