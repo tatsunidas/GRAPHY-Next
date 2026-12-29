@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { encodeFrames } from "./derivedSeriesEncode";
-import { displayFramesOf, finishSlice, isIntegralData } from "./reconValues";
+import { finishSlice, isIntegralData, toneInStored } from "./reconValues";
 import { createReslicer, type ResliceVolume } from "./reslice";
 
 const slice = (value: number, data: (v: number[]) => ArrayLike<number> = (v) => new Float32Array(v)) => {
@@ -17,11 +17,17 @@ const restored = (frame: Float32Array) => {
 };
 
 describe("reslice values", () => {
-  it("keeps fractions and values beyond 16 bits, on screen and in the saved pixels", () => {
+  it("maps a window into stored values", () => {
+    const tone = { window: { center: 100, width: 50 }, tone: "x" };
+    expect(toneInStored(tone, 2, 10)).toEqual({ window: { center: 45, width: 25 }, tone: "x" });
+    expect(toneInStored(tone, 1, 0)).toBe(tone);
+    expect(toneInStored(null, 2, 0)).toBeNull();
+  });
+
+  it("keeps fractions and values beyond 16 bits in the stored pixels", () => {
     for (const v of [2.4, 40000, 100000, -40000.5]) {
       const frame = slice(v);
       expect(frame[0]).toBeCloseTo(v, 2);
-      expect(displayFramesOf([frame])[0][0]).toBeCloseTo(v, 2);
       const r = restored(frame);
       expect(Math.abs(r.value - v)).toBeLessThanOrEqual(r.slope);
     }
@@ -30,7 +36,6 @@ describe("reslice values", () => {
   it("leaves integer volumes as before: rounded, stored as is", () => {
     const frame = slice(-1000, (v) => new Int16Array(v));
     expect(restored(frame)).toEqual({ value: -1000, identity: true, slope: 1 });
-    expect(displayFramesOf([frame])[0]).toBeInstanceOf(Int16Array);
     expect(finishSlice(new Float32Array([1.4, 1.6, -2.5]), true)).toEqual(new Float32Array([1, 2, -2]));
   });
 });

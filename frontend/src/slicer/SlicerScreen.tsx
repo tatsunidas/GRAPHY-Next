@@ -60,7 +60,7 @@ import {
   type SlabHandlesPanel,
 } from "../viewer/orthoMpr";
 import { encodeFrames, framePixelsBase64 } from "../viewer/derivedSeriesEncode";
-import { displayFramesOf, finishSlice, isIntegralData } from "../viewer/reconValues";
+import { finishSlice, isIntegralData, toneInStored } from "../viewer/reconValues";
 import { createReslicer, type ReconMode, type Interpolation, type Vec3, type ResliceVolume } from "../viewer/reslice";
 import { fetchSettings } from "../settings/settingsApi";
 import { httpSend } from "../http";
@@ -714,8 +714,9 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       };
       setHasResult(true);
       // reverse は「再構成後にスライス表示順を並び替えるだけ」＝表示フレーム列のみ反転。
-      const shown = displayFramesOf(frames);
-      const displayFrames = reverse ? shown.slice().reverse() : shown;
+      // 表示は保存と同じ 16bit の係数化を使う（整数の結果は恒等）。値を読み出す表示は無いので、窓だけを同じ係数で写す。
+      const shown = encodeFrames(frames);
+      const displayFrames = reverse ? shown.frames.slice().reverse() : shown.frames;
       const reconVolId = `graphy-slicer-recon:${++reconSeqRef.current}`;
       try {
         await displayReconStack(engine, RECON_VP, reconVolId, {
@@ -731,7 +732,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
           rowSpacing: r.pixelSpacing[0],
           spacingBetweenSlices: r.spacingBetweenSlices,
           modality,
-        }, seriesToneRef.current);
+        }, toneInStored(seriesToneRef.current, shown.slope, shown.intercept));
         setReconTone(volumeToneOf(engine.getViewport(RECON_VP)));
       } catch {
         /* ignore */

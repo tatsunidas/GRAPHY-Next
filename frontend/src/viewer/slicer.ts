@@ -393,7 +393,7 @@ export async function displayReconStack(
   viewportId: string,
   volumeId: string,
   recon: {
-    frames: (Int16Array | Float32Array)[];
+    frames: Int16Array[];
     cols: number;
     rows: number;
     numSlices: number;
@@ -411,9 +411,7 @@ export async function displayReconStack(
 ): Promise<void> {
   const { frames, cols, rows, numSlices } = recon;
   const sliceLen = cols * rows;
-  // 整数で 16bit に収まる結果はそのまま、そうでなければ小数のまま表示する（丸めると値が変わる）。
-  const integral = frames[0] instanceof Int16Array;
-  const data = integral ? new Int16Array(sliceLen * numSlices) : new Float32Array(sliceLen * numSlices);
+  const data = new Int16Array(sliceLen * numSlices);
   let min = Infinity;
   let max = -Infinity;
   for (let z = 0; z < numSlices; z++) {
@@ -433,10 +431,10 @@ export async function displayReconStack(
   const auto = autoWindowFromScalars(data);
   let voi = auto ? { lower: auto.center - auto.width / 2, upper: auto.center + auto.width / 2 } : dataRange(min, max);
   const metadata: AnyObj = {
-    BitsAllocated: integral ? 16 : 32,
-    BitsStored: integral ? 16 : 32,
+    BitsAllocated: 16,
+    BitsStored: 16,
     SamplesPerPixel: 1,
-    HighBit: integral ? 15 : 31,
+    HighBit: 15,
     PhotometricInterpretation: "MONOCHROME2",
     PixelRepresentation: 1,
     Modality: recon.modality || "OT",

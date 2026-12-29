@@ -16,8 +16,9 @@ export function finishSlice(frame: Float32Array, integral: boolean): Float32Arra
   return frame;
 }
 
-/** 表示用の配列。全部が 16bit の整数なら Int16、そうでなければ値を変えずに Float32 のまま。 */
-export function displayFramesOf(frames: Float32Array[]): Int16Array[] | Float32Array[] {
-  const fits = frames.every((f) => f.every((v) => Number.isInteger(v) && v >= -32768 && v <= 32767));
-  return fits ? frames.map((f) => Int16Array.from(f)) : frames;
+/** 窓（実際の量）を、格納値（`(値 − intercept) / slope`）の窓へ写す。 */
+export function toneInStored<T extends { window?: { center: number; width: number } | null }>(tone: T | null, slope: number, intercept: number): T | null {
+  if (!tone?.window || (slope === 1 && intercept === 0)) return tone;
+  const { center, width } = tone.window;
+  return { ...tone, window: { ...tone.window, center: (center - intercept) / slope, width: width / slope } };
 }
