@@ -60,7 +60,7 @@ const dict: Record<string, string> = {
   "xa.export.frames.title": "表示中のフレーム列を PNG にして ZIP で保存します（DSA 表示中は差分画像）",
   "xa.export.progress": "書き出し中 {{done}}/{{total}}",
   "xa.export.failed": "PNG を書き出せませんでした。",
-  "xa.export.burnedInWarning": "PNG には DICOM のタグは含まれませんが、**画像に焼き込まれた患者情報（バーンドイン注釈）は消えません**。書き出しますか？",
+  "xa.export.burnedInWarning": "PNG には DICOM のタグは含まれませんが、画像に焼き込まれた患者情報（バーンドイン注釈）は消えません。書き出しますか？",
   "xa.analysis.researchOnly": "研究用（Research Use Only）",
   // 解析タスクの段（ステップ・レール）。fw/angio-design.md §21.6
   "xa.step.title": "解析の段",

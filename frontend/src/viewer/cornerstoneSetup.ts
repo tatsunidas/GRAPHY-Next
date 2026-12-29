@@ -10,6 +10,7 @@ import { init as coreInit, cache } from "@cornerstonejs/core";
 import dicomImageLoader from "@cornerstonejs/dicom-image-loader";
 import { installXaLoaderGuard } from "./xaLoaderGuard";
 import { registerModalityLutProvider } from "./modalityLut";
+import { registerFunctionalGroupValuesProvider } from "./enhancedFunctionalGroups";
 import {
   DEFAULT_VOLUME_MAX_MB,
   normalizeVolumeMaxMb,
@@ -199,6 +200,7 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       dicomImageLoader.init({ maxWebWorkers });
       installXaLoaderGuard();
       registerModalityLutProvider();
+      registerFunctionalGroupValuesProvider((url) => dicomImageLoader.wadouri.dataSetCacheManager.get(url));
       // ツール基盤と、affine 変換（Pan/Zoom）を担うツールをグローバル登録（1 回だけ）。
       toolsInit();
       addTool(PanTool);

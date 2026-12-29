@@ -426,7 +426,7 @@ const dict: Record<string, string> = {
   "settings.ai.provider.kind.gemini": "Google Gemini",
   "settings.ai.provider.kind.azure": "Azure OpenAI",
   "settings.ai.provider.endpoint": "接続先",
-  "settings.ai.provider.endpoint.help": "https://ホスト名[:ポート] の形で書きます。**パスは書きません**（必要なら詳細設定で指定）。平文 http は院内アドレス（localhost・10./172.16-31./192.168.・.local など）のみ許可されます。",
+  "settings.ai.provider.endpoint.help": "https://ホスト名[:ポート] の形で書きます。パスは書きません（必要なら詳細設定で指定）。平文 http は院内アドレス（localhost・10./172.16-31./192.168.・.local など）のみ許可されます。",
   "settings.ai.provider.models.help": "空欄にした用途は「この提供元では使えない」扱いになり、送信先の選択肢に出ません。",
   "settings.ai.provider.models.unused": "（空欄＝この用途は使わない）",
   "settings.ai.provider.advanced": "詳細設定（認証ヘッダ・パス・API バージョン）",
