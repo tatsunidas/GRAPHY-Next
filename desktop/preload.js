@@ -193,6 +193,10 @@ contextBridge.exposeInMainWorld("graphyDesktop", {
   // 送る前の同意。渡せるのは要求の id だけ（見せる内容は main が backend から取り直し、main の窓で聞く）
   computeConfirm: (requestId) => ipcRenderer.invoke("graphy:compute-confirm", requestId),
   // 一括の計算の間、OS の眠りを止める（true/false）。返すのは「いま実際に止めているか」
+  // 院内の推論サーバー。追加・変更は main が確認する。トークンの値は返らない
+  inferenceServersGet: () => ipcRenderer.invoke("graphy:inference-servers-get"),
+  inferenceServersSet: (cfg) => ipcRenderer.invoke("graphy:inference-servers-set", cfg),
+  inferenceTest: (id) => ipcRenderer.invoke("graphy:inference-test", id),
   computeKeepAwake: (on) => ipcRenderer.invoke("graphy:compute-keep-awake", on),
   computeKeepAwakeStatus: () => ipcRenderer.invoke("graphy:compute-keep-awake-status"),
   // Colab（Google でログイン・ランタイムの確保と解放）。トークンは返らない

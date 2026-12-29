@@ -74,6 +74,7 @@ const { createImageGate } = require("./aiImageGate");
 const { createSendLog } = require("./aiSendLog");
 const { createApprovalStore } = require("./aiKeylessApproval");
 const computeEndpoints = require("./computeEndpoints");
+const inferenceServers = require("./inferenceServers");
 const localPython = require("./localPython");
 const localJupyter = require("./localJupyter");
 const localLlm = require("./localLlm");
@@ -2130,6 +2131,7 @@ ipcMain.handle("graphy:secret-set", async (_e, payload) => {
   if (MAIN_ONLY_SECRET_KEYS.has(String(key)) || pluginNet.isPluginSecretKey(key)) return { ok: false, persisted: false, reason: "unknown-key" };
   const r = secretStore.setSecret(String(key || ""), String(value == null ? "" : value));
   if (r.ok && isComputeKey(key)) await pushComputeEndpoints();
+  if (r.ok && isInferenceKey(key)) await pushInferenceServers();
   return r;
 });
 
@@ -2140,6 +2142,7 @@ ipcMain.handle("graphy:secret-clear", async (_e, key) => {
   if (MAIN_ONLY_SECRET_KEYS.has(String(key)) || pluginNet.isPluginSecretKey(key)) return false; // ログアウトは compute-colab-signout で
   const ok = secretStore.clearSecret(String(key || ""));
   if (ok && isComputeKey(key)) await pushComputeEndpoints();
+  if (ok && isInferenceKey(key)) await pushInferenceServers();
   return ok;
 });
 
@@ -2185,6 +2188,7 @@ ipcMain.handle("graphy:receive-anon-key-export", async (e) => {
 function afterBackendReady() {
   // 外部の計算機の接続先を backend へ（失敗してもアプリの起動は止めない）
   pushComputeEndpoints().catch((err) => console.error("[compute] push failed:", err));
+  pushInferenceServers().catch((err) => console.error("[inference] push failed:", err));
   pushGdriveConfig().catch((err) => console.error("[gdrive] push failed:", err));
   // 設定に平文で残っている TLS のパスワードをキーチェーンへ移す（失敗しても起動は止めない・平文は消さない）
   migrateTlsPasswords();
@@ -2849,6 +2853,73 @@ async function pushComputeEndpoints() {
   return computeBridge.pushEndpoints([...jupyter, ...colab, ...(local ? [local] : [])]);
 }
 
+// ── 院内の推論サーバー（fw/inference-server-design.md）────────────────────────
+// 画像を送る同意は計算機と同じ窓（graphy:compute-confirm）。ここは登録だけ。
+function isInferenceKey(key) {
+  return typeof key === "string" && /^compute\.inference\.[a-z0-9-]{1,32}\.token$/.test(key);
+}
+
+async function pushInferenceServers() {
+  if (!computeBridge.enabled()) return { ok: false, error: "main-channel-disabled" };
+  const servers = inferenceServers.get().servers.map((s) => ({ id: s.id, label: s.label, kind: s.kind, url: s.url,
+    token: secretStore.getSecret(inferenceServers.secretKeyFor(s.id)) || null }));
+  const r = await computeBridge.call("PUT", "/api/internal/inference/servers", { servers });
+  if (!r.ok) console.error(`[inference] push failed (status=${r.status} ${r.error || ""})`);
+  return r;
+}
+
+ipcMain.handle("graphy:inference-servers-get", () => {
+  const c = inferenceServers.get();
+  return {
+    servers: c.servers.map((s) => ({ ...s, secretKey: inferenceServers.secretKeyFor(s.id),
+      hasToken: secretStore.statusOf(inferenceServers.secretKeyFor(s.id)).hasValue })),
+    problems: c.problems,
+    available: computeBridge.enabled(),
+  };
+});
+
+/** 送り先が増える・変わる保存は main が利用者に聞く（プラグインも同じ口を呼べるため）。 */
+ipcMain.handle("graphy:inference-servers-set", async (e, cfg) => {
+  const checked = inferenceServers.validate(cfg || {});
+  if (!checked.ok) return { ok: false, problems: checked.problems };
+  const current = inferenceServers.get().servers;
+  const before = new Map(current.map((s) => [s.id, inferenceServers.destinationOf(s)]));
+  const added = checked.servers
+    .filter((s) => before.get(s.id) !== inferenceServers.destinationOf(s))
+    .map((s) => `${s.id}: ${s.url}${s.plaintext ? "  (http・暗号化なし)" : ""}`);
+  if (added.length > 0) {
+    const win = BrowserWindow.fromWebContents(e.sender) || BrowserWindow.getFocusedWindow();
+    const ja = String(app.getLocale() || "").startsWith("ja");
+    const choice = dialog.showMessageBoxSync(win, {
+      type: "warning",
+      buttons: ja ? ["許可する", "取り消す"] : ["Allow", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      title: ja ? "推論サーバーを追加・変更します" : "Add or change an inference server",
+      message: ja ? "以下の推論サーバーを登録しようとしています。" : "The following inference server is about to be registered.",
+      detail: `${added.join("\n")}\n\n${ja
+        ? "ここへ匿名化した画像が送られます（送るたびに確認します）。心当たりがない場合は取り消してください。"
+        : "De-identified images will be sent there (you are asked every time). Cancel if you did not expect this."}`,
+    });
+    if (choice !== 0) return { ok: false, canceled: true, problems: [] };
+  }
+  const keep = new Set(checked.servers.map((s) => s.id));
+  const result = inferenceServers.save({ servers: checked.servers });
+  if (result.ok) {
+    for (const s of current) if (!keep.has(s.id)) secretStore.clearSecret(inferenceServers.secretKeyFor(s.id));
+    if (added.length > 0) console.log(`[inference] registry change: ${added.join(" / ")}`);
+    await pushInferenceServers();
+  }
+  return result;
+});
+
+/** 接続の確認（画像は送らない）。 */
+ipcMain.handle("graphy:inference-test", async (_e, id) => {
+  await pushInferenceServers();
+  const r = await computeBridge.call("POST", `/api/internal/inference/servers/${encodeURIComponent(String(id || ""))}/test`, null, 30000);
+  return r.ok && r.body ? r.body : { ok: false, state: "unreachable", error: r.error || `backend-${r.status}` };
+});
+
 // ── Google Drive バックアップ（計画: ~/.claude/plans/graphy-next-db-googledrive-agile-cupcake.md、実測: fw/gdrive-p0.md）──
 // ログイン・Picker・保存先フォルダの作成は main。同期そのものは backend（refresh token は内部経路でメモリにだけ渡す）。
 // 設定は DB フォルダごと（db-folders.json）。有効にできるのは今開いている DB だけ。
@@ -3392,7 +3463,7 @@ ipcMain.handle("graphy:compute-test-connection", async (_e, id) => {
 ipcMain.handle("graphy:compute-confirm", async (e, requestId) => {
   if (!computeBridge.enabled()) return { ok: false, error: "main-channel-disabled" };
   const id = String(requestId || "");
-  if (!/^egr_[0-9a-f-]{36}$/.test(id)) return { ok: false, error: "bad-request-id" };
+  if (!/^(egr|inf)_[0-9a-f-]{36}$/.test(id)) return { ok: false, error: "bad-request-id" };
   if (computeConsent.busy()) return { ok: false, error: "consent-busy" };
   const d = await computeBridge.getEgress(id);
   if (!d.ok || !d.body) return { ok: false, error: "not-pending" };
@@ -3595,6 +3666,7 @@ app.whenReady().then(async () => {
   secretStore.init(resolveDataDir());
   aiProviders.init(resolveDataDir());
   computeEndpoints.init(resolveDataDir());
+  inferenceServers.init(resolveDataDir());
   localPython.init({ dataDir: resolveDataDir(), getSetting: () => computeEndpoints.get().local.python });
   localJupyter.init({ dataDir: resolveDataDir() });
   try {

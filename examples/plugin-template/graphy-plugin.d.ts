@@ -1930,6 +1930,8 @@ interface PluginHostBase {
    * `cancelled: true` は利用者の取り消しで、エラーとして表示しないこと。standalone 専用。
    */
   runBackendJob: (payload?: unknown, opts?: PluginJobOptions) => Promise<PluginJobOutcome>;
+  /** 院内の推論サーバー。画像を 1 回送り、点・箱やモデルの指定ごとに結果を受け取る。 */
+  inference: PluginInferenceApi;
   /**
    * 外部の計算機（Jupyter Server・GPU）で計算する（H59・**0.4.0 以降**）。
    *
@@ -3480,6 +3482,98 @@ export interface PluginAnnotationStateRequest {
   /** ContentLabel（大文字・数字・_ の 16 文字に整える）。 */
   label?: string;
   algorithm?: PluginAlgorithm;
+}
+
+/** 推論サーバーの口の失敗。`error` は固定の符号、`message` は利用者に出せる文。 */
+export interface PluginInferenceFailure {
+  ok: false;
+  error: string;
+  message: string;
+  /** 同意の窓で利用者が取り消した（エラーとして出さない）。 */
+  cancelled?: boolean;
+}
+
+/** 送った画像の格子に重なる体積の結果。並びは [列, 行, スライス]（列が最も速く進む）。 */
+export interface PluginInferenceResult {
+  /** mask = ラベル（uint8）、probability = 0〜1、image = 画素値（どちらも float32）。 */
+  kind: "mask" | "probability" | "image";
+  data: Uint8Array | Float32Array;
+  labels: Array<{ value: number; name: string }>;
+}
+
+export type PluginInferenceOutcome =
+  | {
+      ok: true;
+      changed: boolean;
+      /** マスクの 0 でない画素の数。 */
+      foreground: number;
+      results: PluginInferenceResult[];
+      /** サーバーが返した JSON の文字列（無ければ空）。点・箱・数値・文章はここから組み立てて `toAnnotations`・`showReport` へ。 */
+      serverJson: string;
+      model: string;
+      version: string;
+    }
+  | PluginInferenceFailure;
+
+export interface PluginInferenceShapes {
+  /** 患者座標（LPS・mm）。 */
+  points?: Array<{ lps: [number, number, number]; label?: string }>;
+  /** 同じ画像の上の 2 隅。列・行とも fromLps < toLps。 */
+  boxes?: Array<{ fromLps: [number, number, number]; toLps: [number, number, number]; label?: string }>;
+}
+
+/** 数値・分類・文章。宣言の範囲を外れたら出さない。 */
+export interface PluginInferenceReport {
+  title?: string;
+  model?: string;
+  values?: Array<{ name: string; value: number; unit: string; min?: number; max?: number }>;
+  /** `classes` の名前はこの一覧にあるものだけ。 */
+  allowedClasses?: string[];
+  classes?: Array<{ name: string; probability?: number }>;
+  texts?: string[];
+}
+
+/**
+ * 院内の推論サーバー（`remote-compute` の権限が要る）。画像は匿名化して、利用者の同意のあとに 1 回だけ送る。
+ */
+export interface PluginInferenceApi {
+  servers(): Promise<{ ok: true; servers: Array<{ id: string; label: string; kind: string }> } | PluginInferenceFailure>;
+  open(opts: { serverId: string; series: { studyUid: string; seriesUid: string } }): Promise<
+    | {
+        ok: true;
+        sessionId: string;
+        /** "point"・"box"（対話型）か "infer"（モデルを選んで実行）。 */
+        interactions: string[];
+        models: Array<{ name: string; type: string; labels: Array<{ value: number; name: string }> }>;
+        license: string;
+        version: string;
+        grid: ExportGrid;
+      }
+    | PluginInferenceFailure
+  >;
+  addPoint(sessionId: string, point: { lps: [number, number, number]; include?: boolean }): Promise<PluginInferenceOutcome>;
+  addBox(
+    sessionId: string,
+    box: { fromLps: [number, number, number]; toLps: [number, number, number]; include?: boolean },
+  ): Promise<PluginInferenceOutcome>;
+  infer(
+    sessionId: string,
+    request: {
+      model: string;
+      params?: Record<string, unknown>;
+      output?: "mask" | "probability" | "image";
+      /** モデルがラベルを宣言しないときに、受け付ける値を指定する。 */
+      labels?: Array<{ value: number; name: string }>;
+    },
+  ): Promise<PluginInferenceOutcome>;
+  /** 点・箱を `saveAnnotationState` の items にする。 */
+  toAnnotations(
+    sessionId: string,
+    shapes: PluginInferenceShapes,
+  ): { ok: true; items: PluginAnnotationItem[] } | PluginInferenceFailure;
+  close(sessionId: string): Promise<void>;
+  /** 数値・分類・文章を本体の窓で見せる（CSV に書き出せる）。 */
+  showReport(report: PluginInferenceReport): { ok: true } | PluginInferenceFailure;
 }
 
 export interface PluginAnnotationStateResult {

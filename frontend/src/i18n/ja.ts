@@ -17,6 +17,7 @@ import k_cine from "./ja/cine";
 import k_cine2 from "./ja/cine2";
 import k_common from "./ja/common";
 import k_computeJobs from "./ja/computeJobs";
+import k_inference from "./ja/inference";
 import k_concat from "./ja/concat";
 import k_consent from "./ja/consent";
 import k_curvedMpr from "./ja/curvedMpr";
@@ -182,6 +183,7 @@ export const ja: Record<string, string> = {
   ...k_cine2,
   ...k_common,
   ...k_computeJobs,
+  ...k_inference,
   ...k_concat,
   ...k_consent,
   ...k_curvedMpr,
