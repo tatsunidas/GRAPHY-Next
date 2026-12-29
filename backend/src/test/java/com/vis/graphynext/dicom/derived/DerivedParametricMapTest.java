@@ -67,6 +67,9 @@ class DerivedParametricMapTest {
         assertEquals("OT", a.getString(Tag.Modality));
         // 規格の Type 1・2（検査器 dicom-validator で欠落が出ていたもの）
         assertEquals("RESEARCH", a.getString(Tag.ContentQualification));
+        // 呼び出し側が指定しない保存は、今までの固定値のまま
+        assertEquals("FUSION_CALC", a.getString(Tag.ContentLabel));
+        assertEquals("Pixel-value calculation of two registered series", a.getString(Tag.ContentDescription));
         assertEquals("NO", a.getString(Tag.BurnedInAnnotation));
         assertEquals("YES", a.getString(Tag.RecognizableVisualFeatures));
         assertEquals("00", a.getString(Tag.LossyImageCompression));

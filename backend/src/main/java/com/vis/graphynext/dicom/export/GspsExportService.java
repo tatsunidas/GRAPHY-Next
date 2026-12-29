@@ -115,16 +115,18 @@ public class GspsExportService {
         a.setInt(Tag.InstanceNumber, VR.IS, 1);
         a.setString(Tag.SeriesDate, VR.DA, now.format(DATE));
         a.setString(Tag.SeriesTime, VR.TM, now.format(TIME));
-        a.setString(Tag.SeriesDescription, VR.LO, "GRAPHY-Next Annotations");
+        a.setString(Tag.SeriesDescription, VR.LO, seriesDescription(req));
         a.setString(Tag.ContentDate, VR.DA, now.format(DATE));
         a.setString(Tag.ContentTime, VR.TM, now.format(TIME));
         EquipmentIdentity.apply(a);
+        addProducer(a, req);
 
         // Presentation State Identification
         a.setString(Tag.PresentationCreationDate, VR.DA, now.format(DATE));
         a.setString(Tag.PresentationCreationTime, VR.TM, now.format(TIME));
         a.setString(Tag.ContentLabel, VR.CS, toContentLabel(req.label()));
-        a.setString(Tag.ContentDescription, VR.LO, "GRAPHY-Next 2D annotations");
+        a.setString(Tag.ContentDescription, VR.LO,
+                req.producer() == null ? "GRAPHY-Next 2D annotations" : "Plugin annotations");
         a.setString(Tag.ContentCreatorName, VR.PN, "");
 
         // 画像（SOP＋フレーム）ごとに図形・文字をまとめる。出現順を保つ。
@@ -195,6 +197,30 @@ public class GspsExportService {
     }
 
     // --- helpers ---
+
+    /** プラグインの出力は、派生シリーズと同じ接頭辞を付ける。 */
+    private static String seriesDescription(GspsExportRequest req) {
+        String base = req.seriesDescription() == null || req.seriesDescription().isBlank()
+                ? "GRAPHY-Next Annotations" : req.seriesDescription().trim();
+        String s = req.producer() == null || base.startsWith("[Plugin] ") ? base : "[Plugin] " + base;
+        return s.length() <= 64 ? s : s.substring(0, 64);
+    }
+
+    private static void addProducer(Attributes a, GspsExportRequest req) {
+        var p = req.producer();
+        if (p == null) {
+            return;
+        }
+        Attributes eq = new Attributes(4);
+        eq.setString(Tag.Manufacturer, VR.LO, "GRAPHY-Next plugin");
+        eq.setString(Tag.ManufacturerModelName, VR.LO, p.name() != null && !p.name().isBlank() ? p.name() : p.id());
+        eq.setString(Tag.SoftwareVersions, VR.LO, p.version() != null ? p.version() : "");
+        eq.setString(Tag.ContributionDescription, VR.ST, "Presentation state produced by plugin " + p.id());
+        a.newSequence(Tag.ContributingEquipmentSequence, 1).add(eq);
+        if (p.algorithm() != null) {
+            a.getSequence(Tag.ContributingEquipmentSequence).add(p.algorithm().equipmentItem());
+        }
+    }
 
     static void validate(GspsExportRequest req) {
         if (req.studyInstanceUid() == null || req.studyInstanceUid().isBlank()

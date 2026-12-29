@@ -95,6 +95,8 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   putVesselAnalysis: "write",
   registerVesselModel: "write",
   saveDerivedSeries: "write",
+  saveVolumeSeries: "write",
+  saveAnnotationState: "write",
   saveStructuredReport: "write",
   saveEncapsulatedPdf: "write",
   saveAngioReport: "write",

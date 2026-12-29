@@ -371,6 +371,18 @@ interface PluginHostBase {
     onProgress?: (done: number, total: number) => void,
   ) => Promise<SeriesRoiRow[]>;
   /**
+   * **元シリーズと違う格子のボリュームを派生シリーズとして保存する。** 確率マップは `parametricMap` を指定すると実数のまま残る。
+   * **本体が必ず確認ダイアログを出す**（抑止不可）。拒否されると `{ ok: false, cancelled: true }`。
+   * 直交しない向き・正でない間隔・長さの合わない `data` は断る。PT は参照シリーズに定量の属性（Units・体重・放射性医薬品）が無ければ断る。
+   * 古い本体ではこのメンバが無い（`typeof host.saveVolumeSeries === "function"` で調べること）。
+   */
+  saveVolumeSeries: (request: PluginVolumeSeriesRequest) => Promise<PluginVolumeSeriesResult>;
+  /**
+   * **枠・矢印・文字を表示状態（DICOM GSPS）として保存する。** `sopInstanceUid` は参照シリーズの画像だけ。
+   * **本体が必ず確認ダイアログを出す**（抑止不可）。古い本体ではこのメンバが無い。
+   */
+  saveAnnotationState: (request: PluginAnnotationStateRequest) => Promise<PluginAnnotationStateResult>;
+  /**
    * 外部 AI への画像送信（H40）。実装は `pluginAiApi.tsx`。
    *
    * <p>⚠ **患者の画素を第三者クラウドへ出す API である。** 呼ぶには
@@ -762,6 +774,79 @@ export interface PluginAlgorithm {
   weightsSha256?: string;
   /** 実行環境。512 文字まで。 */
   environment?: string;
+}
+
+/** `saveVolumeSeries` の要求。 */
+export interface PluginVolumeSeriesRequest {
+  /**
+   * 患者・検査を引き継ぐシリーズ。省略すると**元の無いデータ（数値ファントムなど）として新しい検査**になる
+   * （患者名・ID は `PHANTOM`）。
+   */
+  reference?: { studyUid: string; seriesUid: string };
+  /** 格子が参照と同じ座標系にあるとき true（FrameOfReferenceUID を引き継ぐ）。省略は別の座標系。 */
+  sameFrameOfReference?: boolean;
+  /** 新しい格子。`loadVolume` が返す形と同じ。 */
+  grid: PluginExportGrid;
+  /** z-major（長さ = dims の積）。 */
+  data: Float32Array;
+  /** 省略は参照シリーズと同じ。参照が無いときは必須（PT は不可）。Parametric Map では無視して OT。 */
+  modality?: "CT" | "MR" | "PT" | "NM" | "OT";
+  /** `data` の単位。PT / NM では必須。 */
+  unit?: string;
+  /** NaN / Infinity を埋める値。含むのに指定が無ければ拒否（Parametric Map では使わず NaN のまま保存）。 */
+  background?: number;
+  window?: { center: number; width: number };
+  /** 指定すると Parametric Map（実数のまま。確率マップなど）として保存する。 */
+  parametricMap?: {
+    /** 16 文字まで。ContentLabel にもなる。 */
+    label: string;
+    /** 64 文字まで。ContentDescription にもなる。 */
+    explanation: string;
+    /** UCUM。単位なしは `1`。 */
+    unitCode: string;
+    unitMeaning: string;
+  };
+  seriesDescription: string;
+  derivationDescription?: string;
+  algorithm?: PluginAlgorithm;
+}
+
+export interface PluginVolumeSeriesResult {
+  ok: boolean;
+  /** ユーザーが確認ダイアログで拒否した。 */
+  cancelled?: boolean;
+  studyInstanceUid?: string;
+  seriesInstanceUid?: string;
+  sopInstanceUids?: string[];
+  error?: string;
+}
+
+/** 画像 1 枚の上の図形・文字。座標は画素座標 `[列, 行]`（左上隅が (0,0)。`getRois()` の `points` と同じ）。 */
+export type PluginAnnotationItem = { sopInstanceUid: string; frameNumber?: number } & (
+  | { type: "box"; from: [number, number]; to: [number, number] }
+  /** `to` が矢の先。 */
+  | { type: "arrow"; from: [number, number]; to: [number, number] }
+  | { type: "polyline"; points: Array<[number, number]>; closed?: boolean }
+  | { type: "point"; at: [number, number] }
+  | { type: "text"; at: [number, number]; text: string }
+);
+
+export interface PluginAnnotationStateRequest {
+  /** 図形が乗る画像のシリーズ。患者・検査もここから引き継ぐ。 */
+  reference: { studyUid: string; seriesUid: string };
+  items: PluginAnnotationItem[];
+  seriesDescription?: string;
+  /** ContentLabel（大文字・数字・_ の 16 文字に整える）。 */
+  label?: string;
+  algorithm?: PluginAlgorithm;
+}
+
+export interface PluginAnnotationStateResult {
+  ok: boolean;
+  cancelled?: boolean;
+  seriesInstanceUid?: string;
+  sopInstanceUid?: string;
+  error?: string;
 }
 
 export interface PluginSegmentationRequest {
@@ -1785,7 +1870,7 @@ export interface PluginTagResult {
  */
 export type PluginHostSeed = DistributiveOmit<
   PluginHost,
-  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins" | "listRtDoses" | "loadRtDose" | "computeGamma" | "compareRoiValues" | "measureRoisAcrossSeries"
+  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins" | "listRtDoses" | "loadRtDose" | "computeGamma" | "compareRoiValues" | "measureRoisAcrossSeries" | "saveVolumeSeries" | "saveAnnotationState"
 >;
 
 /**
