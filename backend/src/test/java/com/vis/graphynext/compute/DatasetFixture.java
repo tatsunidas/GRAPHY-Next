@@ -45,6 +45,8 @@ final class DatasetFixture {
     final Map<String, List<DicomInstance>> bySeries = new HashMap<>();
     final AnonymizeMaskStore masks = new AnonymizeMaskStore();
     final ObjectMapper mapper = new ObjectMapper();
+    /** {@link #writeCtSeries} で、z が 1 mm 進むごとに IPP を y へずらす量（mm）。0 でなければガントリーチルトの並び。 */
+    double tiltYPerZ;
 
     DatasetFixture(Path dir) {
         this.dir = dir;
@@ -109,7 +111,7 @@ final class DatasetFixture {
             ds.setString(Tag.InstitutionName, VR.LO, "VIS GENERAL HOSPITAL");
             ds.setString(Tag.Modality, VR.CS, "CT");
             ds.setInt(Tag.InstanceNumber, VR.IS, i + 1);
-            ds.setDouble(Tag.ImagePositionPatient, VR.DS, -10.0, -20.0, zs[z]);
+            ds.setDouble(Tag.ImagePositionPatient, VR.DS, -10.0, -20.0 + tiltYPerZ * (zs[z] - zs[0]), zs[z]);
             ds.setDouble(Tag.ImageOrientationPatient, VR.DS, 1, 0, 0, 0, 1, 0);
             ds.setDouble(Tag.PixelSpacing, VR.DS, 0.8, 0.5);
             ds.setDouble(Tag.RescaleSlope, VR.DS, SLOPE);
