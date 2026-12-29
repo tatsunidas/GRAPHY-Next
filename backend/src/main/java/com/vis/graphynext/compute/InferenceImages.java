@@ -105,7 +105,7 @@ class InferenceImages {
             }
             try (DicomInputStream in = new DicomInputStream(file.toFile())) {
                 Attributes ds = in.readDatasetUntilPixelData();
-                double[] p = ds.getDoubles(Tag.ImagePositionPatient);
+                double[] p = com.vis.graphynext.dicom.FunctionalGroupValues.imagePosition(ds);
                 if (p == null || p.length != 3) {
                     continue;
                 }

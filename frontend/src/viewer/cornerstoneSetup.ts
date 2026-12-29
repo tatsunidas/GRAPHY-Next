@@ -10,7 +10,7 @@ import { init as coreInit, cache } from "@cornerstonejs/core";
 import dicomImageLoader from "@cornerstonejs/dicom-image-loader";
 import { installXaLoaderGuard } from "./xaLoaderGuard";
 import { registerModalityLutProvider } from "./modalityLut";
-import { registerFunctionalGroupValuesProvider } from "./enhancedFunctionalGroups";
+import { geometrySourceOf, registerFunctionalGroupValuesProvider } from "./enhancedFunctionalGroups";
 import {
   DEFAULT_VOLUME_MAX_MB,
   normalizeVolumeMaxMb,
@@ -85,7 +85,7 @@ setSpacingBetweenSlicesReader((imageId) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const wadouri = (dicomImageLoader as any).wadouri;
     const { url } = wadouri.parseImageId(imageId);
-    const v = wadouri.dataSetCacheManager.get(url)?.floatString?.("x00180088");
+    const v = geometrySourceOf(wadouri.dataSetCacheManager.get(url), imageId, "x00180088")?.floatString?.("x00180088");
     return typeof v === "number" && Number.isFinite(v) && v !== 0 ? v : undefined;
   } catch {
     return undefined;
@@ -202,7 +202,10 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       dicomImageLoader.init({ maxWebWorkers });
       installXaLoaderGuard();
       registerModalityLutProvider();
-      registerFunctionalGroupValuesProvider((url) => dicomImageLoader.wadouri.dataSetCacheManager.get(url));
+      registerFunctionalGroupValuesProvider(
+        (url) => dicomImageLoader.wadouri.dataSetCacheManager.get(url),
+        (type, imageId, ds) => dicomImageLoader.wadouri.metaData.metadataForDataset(type, imageId, ds),
+      );
       // ツール基盤と、affine 変換（Pan/Zoom）を担うツールをグローバル登録（1 回だけ）。
       toolsInit();
       addTool(PanTool);

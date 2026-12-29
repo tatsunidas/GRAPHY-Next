@@ -9,6 +9,11 @@
   mr       : Enhanced MR・4 フレーム。傾きと切片が小数で、値が 32767 を超える。共有だけ。
   mixed    : Enhanced MR・4 フレーム。フレームで単位（Rescale Type）が違う。
   plain    : 普通の CT・4 枚（対照）。
+  以下は画素間隔 0.5（行）× 0.8（列）mm・斜めの向きで、番号（フレーム）の順が位置の順の逆。
+  oblique1 : Enhanced CT・1 フレームのファイルが 4 枚。
+  obliquem : Enhanced CT・4 フレーム。
+  plainob  : 同じ幾何を根のタグに持つ普通の CT・4 枚（対照）。
+  mixori   : Enhanced CT・4 フレーム。フレームで向きが違う（NIfTI は断る）。
 """
 import json
 import os
@@ -207,6 +212,82 @@ for z in range(Z):
     ds.save_as(path, enforce_file_format=True)
     rows.append({"center": 40 + 10 * z, "background": -1000, "window": [40, 400], "unit": "HU"})
 truth["plain"] = {"series": series, "study": study, "frames": rows, "sops": []}
+
+# 幾何の確認: 斜め（z 軸まわり 20 度・x 軸まわり 15 度）。位置の順の k 枚目は origin + k * STEP * normal
+a, b = np.radians(20), np.radians(15)
+ROW = np.array([np.cos(a), np.sin(a), 0.0])
+COL = np.array([-np.sin(a) * np.cos(b), np.cos(a) * np.cos(b), np.sin(b)])
+NORMAL = np.cross(ROW, COL)
+ORIGIN = np.array([-30.0, -40.0, 10.0])
+ROW_MM, COL_MM = 0.5, 0.8
+
+
+def ds_values(v):
+    return [f"{x:.10f}"[:16] for x in v]
+
+
+def oblique(name, kind, mixed=False):
+    directory = os.path.join(out, name)
+    os.makedirs(directory, exist_ok=True)
+    series = generate_uid()
+    for_uid = generate_uid()
+    files = 1 if kind == "multi" else Z
+    sops = []
+    for f in range(files):
+        path = os.path.join(directory, f"{f:03d}.dcm")
+        ds = base(path, CT if kind == "classic" else ECT, "CT", series, f + 1, name, for_uid, False)
+        chunk = list(range(Z)) if kind == "multi" else [f]
+        ks = [Z - 1 - i for i in chunk]  # 番号の順は位置の逆
+        orientation = ds_values([*ROW, *COL])
+        measures = one(PixelSpacing=[ROW_MM, COL_MM], SliceThickness=STEP)
+        positions = [ds_values(ORIGIN + k * STEP * NORMAL) for k in ks]
+        if kind == "classic":
+            ds.ImagePositionPatient = positions[0]
+            ds.ImageOrientationPatient = orientation
+            ds.PixelSpacing = [ROW_MM, COL_MM]
+            ds.SliceThickness = STEP
+            ds.RescaleSlope, ds.RescaleIntercept = 1, -1024
+            ds.WindowCenter, ds.WindowWidth = 40, 400
+        else:
+            ds.NumberOfFrames = len(chunk)
+            shared = one(PixelMeasuresSequence=Sequence([measures]))
+            shared.PixelValueTransformationSequence = pvt((1, -1024, "HU"))
+            shared.FrameVOILUTSequence = voi((40, 400))
+            if not mixed:
+                shared.PlaneOrientationSequence = Sequence([one(ImageOrientationPatient=orientation)])
+            ds.SharedFunctionalGroupsSequence = Sequence([shared])
+            items = []
+            for i, k in enumerate(ks):
+                item = one(
+                    PlanePositionSequence=Sequence([one(ImagePositionPatient=positions[i])]),
+                    FrameContentSequence=Sequence([one(StackID="1", InStackPositionNumber=k + 1)]),
+                )
+                if mixed:
+                    item.PlaneOrientationSequence = Sequence(
+                        [one(ImageOrientationPatient=orientation if i < 2 else [1, 0, 0, 0, 1, 0])]
+                    )
+                items.append(item)
+            ds.PerFrameFunctionalGroupsSequence = Sequence(items)
+        ds.PixelData = np.stack([square(1064 + 10 * k, 24, np.uint16) for k in ks]).tobytes()
+        ds.save_as(path, enforce_file_format=True)
+        sops.append(ds.SOPInstanceUID)
+    truth[name] = {
+        "series": series,
+        "study": study,
+        "frames": [{"center": 40 + 10 * k, "background": -1000, "window": [40, 400], "unit": "HU"} for k in range(Z)],
+        "sops": list(reversed(sops)) if files == Z else [],
+        "frameZ": [Z - 1 - i for i in range(Z)] if kind == "multi" else None,
+        "geometry": {
+            "origin": ORIGIN.tolist(), "row": ROW.tolist(), "col": COL.tolist(), "normal": NORMAL.tolist(),
+            "rowMm": ROW_MM, "colMm": COL_MM, "step": STEP, "size": N,
+        },
+    }
+
+
+oblique("plainob", "classic")
+oblique("oblique1", "single")
+oblique("obliquem", "multi")
+oblique("mixori", "multi", mixed=True)
 
 with open(os.path.join(out, "truth.json"), "w", encoding="utf-8") as f:
     json.dump(truth, f)
