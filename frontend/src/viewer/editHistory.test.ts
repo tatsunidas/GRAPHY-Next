@@ -78,6 +78,17 @@ describe("editHistory", () => {
   });
 });
 
+describe("実行の中で履歴が作り直されても", () => {
+  afterEach(() => clearEdits());
+  it("戻した項目はやり直せる（作成を戻すと、その塗りの古い履歴を捨てる）", () => {
+    let made = true;
+    pushEdit({ kind: "paint", targetId: "m", undo: () => { made = false; dropEdits((e) => e.targetId === "other"); }, redo: () => { made = true; } });
+    expect(undoEdit()).toBe(true);
+    expect(redoEdit()).toBe(true);
+    expect(made).toBe(true);
+  });
+});
+
 describe("installUpstreamHistory（実物の HistoryMemo）", () => {
   const { HistoryMemo } = utilities.HistoryMemo;
 

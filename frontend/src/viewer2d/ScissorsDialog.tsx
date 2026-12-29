@@ -3,7 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 /**
- * Scissors ダイアログ。Scissors が有効な間だけ表示し、形（矩形・円・球）と操作（塗る／消す）を選ぶ。
+ * Scissors ダイアログ。Scissors が有効な間だけ表示し、形（矩形・円・球・自由曲線）と操作（塗る／消す）を選ぶ。
  * 対象はアクティブな segment（右パネルで選んだもの）。範囲の外は変えない。
  */
 import { useEffect, useState } from "react";
@@ -11,7 +11,7 @@ import { useI18n } from "../i18n/i18n";
 import { getScissors, subscribeScissors, updateScissors, type ScissorsOp, type ScissorsShape } from "../viewer/scissorsStore";
 import { getSegEditTarget } from "../viewer/roiMaskStore";
 
-const SHAPES: ScissorsShape[] = ["rect", "circle", "sphere"];
+const SHAPES: ScissorsShape[] = ["rect", "circle", "sphere", "free"];
 const OPS: ScissorsOp[] = ["fill", "erase"];
 
 export function ScissorsDialog() {
@@ -49,6 +49,7 @@ export function ScissorsDialog() {
         <span style={mono} data-testid="scissors-target">{seg}</span>
       </div>
       {s.shape === "sphere" && <div style={note}>{t("scissors.sphereNote")}</div>}
+      {s.shape === "free" && <div style={note}>{t("scissors.freeNote")}</div>}
     </div>
   );
 }

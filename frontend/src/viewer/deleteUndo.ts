@@ -60,9 +60,31 @@ function viewportsOf(segId: string): string[] {
  * `whole` は塗りごと消すとき。そうでなければ、同じ塗りの中の 1 つの番号だけを消す。
  */
 export function prepareMaskDelete(segId: string, segIndex: number, whole: boolean, remove: () => void): () => void {
+  const kept = snapshotMask(segId, segIndex, whole);
+  if (!kept) return () => {};
+  return () => pushEdit({ kind: "paint", targetId: segId, seriesUid: kept.seriesUid, undo: kept.restore, redo: remove });
+}
+
+/** 新しく作った塗り ROI（番号 1 つ）を、取り消し・やり直しに載せる。作って画素を書いた後に呼ぶ。 */
+export function recordMaskCreate(segId: string, remove: () => void): void {
+  let restore: (() => void) | undefined;
+  pushEdit({
+    kind: "paint",
+    targetId: segId,
+    seriesUid: getRoiMaskMeta(segId)?.scope?.seriesUid,
+    undo: () => {
+      restore = snapshotMask(segId, 1, true)?.restore;
+      remove();
+    },
+    redo: () => restore?.(),
+  });
+}
+
+/** 塗り ROI を消す前の状態を控え、戻す関数を返す。 */
+function snapshotMask(segId: string, segIndex: number, whole: boolean): { seriesUid?: string; restore: () => void } | null {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const labelmapIds = [...(((csSeg as any).getLabelmapImageIds?.(segId) as string[] | undefined) ?? [])];
-  if (!labelmapIds.length) return () => {};
+  if (!labelmapIds.length) return null;
   const meta: RoiMaskMeta | undefined = structuredClone(getRoiMaskMeta(segId));
   const viewports = viewportsOf(segId).map((viewportId) => {
     let color: number[] | undefined;
@@ -127,5 +149,5 @@ export function prepareMaskDelete(segId: string, segIndex: number, whole: boolea
     renderAll();
   };
 
-  return () => pushEdit({ kind: "paint", targetId: segId, seriesUid: meta?.scope?.seriesUid, undo: restore, redo: remove });
+  return { seriesUid: meta?.scope?.seriesUid, restore };
 }

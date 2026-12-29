@@ -84,13 +84,14 @@ export function groupEdits(run: () => void): void {
   }
 }
 
-function step(from: EditEntry[], to: EditEntry[], run: (e: EditEntry) => void): boolean {
+function step(from: EditEntry[], to: () => EditEntry[], run: (e: EditEntry) => void): boolean {
   const e = from.pop();
   if (!e) return false;
   applying = true;
   try {
     run(e);
-    to.push(e);
+    // 実行の中で履歴が作り直される（dropEdits）ことがあるので、積み先は後で取る。
+    to().push(e);
     return true;
   } catch (err) {
     // 戻し先が無くなった項目は捨てる（残すと、その先へ戻れなくなる）。
@@ -102,8 +103,8 @@ function step(from: EditEntry[], to: EditEntry[], run: (e: EditEntry) => void): 
   }
 }
 
-export const undoEdit = (): boolean => step(done, undone, (e) => e.undo());
-export const redoEdit = (): boolean => step(undone, done, (e) => e.redo());
+export const undoEdit = (): boolean => step(done, () => undone, (e) => e.undo());
+export const redoEdit = (): boolean => step(undone, () => done, (e) => e.redo());
 
 /** 閉じたシリーズなど、戻し先が無くなる対象の履歴を捨てる。 */
 export function dropEdits(match: (entry: EditEntry) => boolean): void {

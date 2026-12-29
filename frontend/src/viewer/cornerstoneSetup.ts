@@ -29,6 +29,7 @@ import { registerLoaderSpacing } from "./roiRestore";
 import { registerDsaLoader } from "./dsaLoader";
 import { WandTool } from "./wandTool";
 import { CrossPointTool } from "./crossPointTool";
+import { LassoTool } from "./lassoTool";
 import { RoiRangeTool } from "./roiRangeSelect";
 import { LevelSetTool } from "./levelSetsTool";
 import { installSegDebug } from "./segDebug";
@@ -241,6 +242,7 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       addTool(RectangleScissorsTool);
       addTool(CircleScissorsTool);
       addTool(SphereScissorsTool); // 3D 球で fill/erase
+      addTool(LassoTool); // はさみの自由曲線
       addTool(RectangleROIThresholdTool); // しきい値塗り
       addTool(CrossPointTool); // 3D ポイント（指した点を全 2D タイルに示す）
       addTool(RoiRangeTool); // ROI の範囲選択（左ドラッグを占有）
