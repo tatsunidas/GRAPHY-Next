@@ -67,6 +67,7 @@ import {
   annotation as csAnnotation,
   Enums as csToolsEnums,
 } from "@cornerstonejs/tools";
+import { installExactAngles } from "./angleExact";
 import { GraphyWindowLevelTool } from "./windowLevelTool";
 import {
   FreeLineRoiTool,
@@ -211,6 +212,7 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       // RECIST 1.1 の標準計測（長径＋それに直交する短径を 1 つの注釈で持つ）。
       // プラグイン host API の H5 は、この 2 軸を measurements.length / shortAxis として返す。
       addTool(BidirectionalTool);
+      installExactAngles(AngleTool, CobbAngleTool);
       addTool(AngleTool);
       addTool(CobbAngleTool);
       addTool(MagnifyTool);
