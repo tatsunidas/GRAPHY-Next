@@ -22,6 +22,9 @@ import type { ViewerMode } from "../viewer/imageId";
 import { imageIdForInstance } from "../viewer/imageId";
 import { imageLoader, metaData } from "@cornerstonejs/core";
 import { getModalityCalibration } from "../viewer/pixelCalibration";
+import { commonQuantity } from "../viewer/pixelQuantity";
+import { getSuv } from "../viewer/suvStore";
+import { setModalityOrigin } from "./pluginVolumeOrigin";
 import { estimateRegVolume, loadRegVolume, NonUniformSliceSpacingError, type VolumeEstimate } from "../viewer/regVolumeLoader";
 
 // 外部の import（テスト・プラグインの型）を壊さないため、ここからも出す。
@@ -93,7 +96,7 @@ export async function loadPluginVolume(
   }
 
   const v = loaded.volume;
-  return {
+  const out: PluginVolume = {
     data: v.data,
     dims: [v.dims[0], v.dims[1], v.dims[2]],
     spacing: [v.spacing[0], v.spacing[1], v.spacing[2]],
@@ -109,6 +112,12 @@ export async function loadPluginVolume(
     seriesUid: ref.seriesUid,
     studyUid,
   };
+  try {
+    setModalityOrigin(out, { unit: commonQuantity(loaded.quantities ?? []).unit, scale: getSuv(ref.seriesUid)?.scale ?? 1 });
+  } catch {
+    /* 単位が混ざる体積は記録しない（保存する側が断る） */
+  }
+  return out;
 }
 
 /** H10: 読み込み前の大きさの見積り（**先に聞けるようにする**）。 */

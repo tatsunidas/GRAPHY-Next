@@ -321,8 +321,13 @@ export interface Reslicer {
  * 任意断面平面 + Slab のリスライサを構築する（スライス単位実行が可能）。設計 §5.2。
  * `reslice()`（一括）はこれをループするだけ。進捗表示は `sliceAt` を 1 枚ずつ呼び出すこと。
  */
-export function createReslicer(vol: ResliceVolume, plane: ReslicePlane, slab: SlabSpec): Reslicer {
-  const sample = makeWorldSampler(vol, slab.interpolation ?? "linear");
+export function createReslicer(
+  vol: ResliceVolume,
+  plane: ReslicePlane,
+  slab: SlabSpec,
+  /** 値の読み出し。省略は `vol`（直交格子）の補間。NaN を返した点があれば、その画素は NaN（欠けた厚みを混ぜない）。 */
+  sample: (w: Vec3) => number = makeWorldSampler(vol, slab.interpolation ?? "linear"),
+): Reslicer {
   const { origin, rowDir, colDir, cols, rows, colSpacing, rowSpacing } = plane;
   const numSlices = Math.max(1, Math.floor(slab.numSlices));
   const thickness = slab.thickness;
@@ -359,11 +364,13 @@ export function createReslicer(vol: ResliceVolume, plane: ReslicePlane, slab: Sl
         const bx = rx + rowDir[0] * (c * colSpacing);
         const by = ry + rowDir[1] * (c * colSpacing);
         const bz = rz + rowDir[2] * (c * colSpacing);
+        let missing = false;
         for (let t = 0; t < k; t++) {
           const d = centerOff + subOffsets[t];
           vals[t] = sample([bx + normal[0] * d, by + normal[1] * d, bz + normal[2] * d]);
+          if (Number.isNaN(vals[t])) missing = true;
         }
-        frame[rowBase + c] = aggregate(vals, k, mode);
+        frame[rowBase + c] = missing ? NaN : aggregate(vals, k, mode);
       }
     }
     return frame;

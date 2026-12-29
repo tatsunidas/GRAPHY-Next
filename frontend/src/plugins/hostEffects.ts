@@ -97,6 +97,8 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   registerVesselModel: "write",
   saveDerivedSeries: "write",
   saveVolumeSeries: "write",
+  reslice: "read",
+  saveReslice: "write",
   saveAnnotationState: "write",
   saveStructuredReport: "write",
   saveEncapsulatedPdf: "write",

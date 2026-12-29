@@ -742,6 +742,27 @@ export interface PluginVolume extends PluginVolumeGrid {
   studyUid: string;
 }
 
+/** 患者座標（LPS mm）の平面。`rowDir` は出力の列が進む向き（`normal` に直交）。省略は本体が決める。 */
+export interface PluginResliceSpec {
+  source: PluginSeriesRef;
+  /** `origin` が出力の中心。 */
+  plane: { origin: [number, number, number]; normal: [number, number, number]; rowDir?: [number, number, number] };
+  /** 視野 [mm]（rowDir 方向の幅, その直交方向の高さ）。 */
+  fovMm: [number, number];
+  /** 出力の画素間隔 [mm]。省略は元の面内画素間隔の小さいほう。 */
+  pixelSpacingMm?: number;
+  /** 省略は 1 枚・SLICECUT（平面そのもの）。`MODE` は値を整数に丸めて数える。 */
+  slab?: { numSlices: number; thicknessMm: number; gapMm: number; mode: "SLICECUT" | "MEAN" | "MAX" | "MIN" | "MEDIAN" | "MODE" };
+  /** 省略は linear。 */
+  interpolation?: "linear" | "nearest";
+}
+
+export interface PluginResliceSaveRequest extends PluginResliceSpec {
+  seriesDescription?: string;
+  /** 元の画像の外（NaN）を埋める値。出力に NaN があるのに指定が無ければ拒否する。単位はモダリティ値。 */
+  background?: number;
+}
+
 /** 読み込み前の見積り（H10）。 */
 export interface PluginVolumeEstimate {
   bytes: number;
@@ -1580,6 +1601,17 @@ export interface Viewer2DPluginHost extends PluginHostBase {
   /** 読み込み前の大きさの見積り（H10）。 */
   estimateVolume: (ref: PluginSeriesRef) => Promise<PluginVolumeEstimate | null>;
   /**
+   * **指定した平面の断面を本体に計算させる。** 返る体積の形は `loadVolume` と同じで、値も同じ（丸めない）。
+   * 元の画像の外は `NaN`。厚みの中に 1 点でも外があれば、その画素は `NaN`。開いているシリーズだけ。
+   * 古い本体ではこのメンバが無い（`typeof host.reslice === "function"` で調べること）。
+   */
+  reslice: (spec: PluginResliceSpec, onProgress?: (fraction: number) => void) => Promise<PluginVolume | { error: string }>;
+  /**
+   * **同じ断面を派生シリーズとして保存する。** 値はモダリティ値（SUV などの校正は割り戻す）で、元の単位を付ける。
+   * **本体が必ず確認ダイアログを出す**（抑止不可）。web 版は `desktop-only` で断る。
+   */
+  saveReslice: (request: PluginResliceSaveRequest) => Promise<PluginVolumeSeriesResult>;
+  /**
    * **位置合わせを実行する**（H21）。剛体・非剛体・その両方。本体の検証済み実装
    * （`fw/registration-design.md`）をそのまま使う。
    *
@@ -2054,7 +2086,7 @@ export interface PluginTagResult {
  */
 export type PluginHostSeed = DistributiveOmit<
   PluginHost,
-  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "inference" | "models" | "findings" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins" | "listRtDoses" | "loadRtDose" | "computeGamma" | "compareRoiValues" | "measureRoisAcrossSeries" | "saveVolumeSeries" | "saveAnnotationState"
+  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "inference" | "models" | "findings" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins" | "listRtDoses" | "loadRtDose" | "computeGamma" | "compareRoiValues" | "measureRoisAcrossSeries" | "saveVolumeSeries" | "saveAnnotationState" | "reslice" | "saveReslice"
 >;
 
 /**
