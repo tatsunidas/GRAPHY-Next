@@ -3125,6 +3125,12 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    */
   listSegments: (tileId?: string) => ViewerSegment[];
   /**
+   * **マスク（セグメント）の追加・塗りの変更・名前の変更・削除の通知を受ける。** 何が変わったかは渡さないので、
+   * `listSegments` と `loadSegmentMask` で読み直す。続けて来る変更は 1 回にまとめる。戻り値を呼ぶと解除。
+   * **次の本体の版以降**（`typeof host.subscribeSegments === "function"` で調べること）。
+   */
+  subscribeSegments: (listener: () => void) => () => void;
+  /**
    * **1 セグメントのマスクを読む**（H81）。`getRois` と `getPixelData(tileId, { sliceIndex })` と同じスタック順の
    * `sliceIndex` で、前景のあるスライスだけを返す。`loadVolume` の格子ではない。返すのはコピー。
    * 見つからない・別スタック・前景が無い場合は `null`。256 MiB を超えるときは例外。

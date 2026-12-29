@@ -43,6 +43,7 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   getRois3d: "read",
   listSegments: "read",
   loadSegmentMask: "read",
+  subscribeSegments: "display",
   getRoiMeta: "read",
   loadVolume: "read",
   estimateVolume: "read",

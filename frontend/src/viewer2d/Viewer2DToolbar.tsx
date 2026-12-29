@@ -100,6 +100,7 @@ export interface ViewerActions {
   listSegments(tileId?: string): ViewerTileSegment[];
   /** 1 セグメントのマスク（H81）。見つからなければ null。 */
   loadSegmentMask(tileId: string | undefined, segmentationId: string, segmentIndex: number): Promise<PluginSegmentMask | null>;
+  subscribeSegments(listener: () => void): () => void;
   getRois3d(): PluginRoi3d[];
   subscribeRois3d(listener: () => void): () => void;
   /**
