@@ -1,7 +1,7 @@
 """
 画素値が患者座標の一次式になる PET の合成データ（DICOM）を作る。ガントリ傾斜（スライスごとに y がずれる）。
 
-    python make-linear-field-pet.py <出力フォルダ>
+    python make-linear-field-pet.py <出力フォルダ> [--no-tilt]   （--no-tilt は傾斜なし）
 
 64×64 画素（1 mm）、20 枚（z 3 mm、y 0.75 mm ずつ）。値 [Bq/mL] = 2500 + 20x − 30y + 5z（y は最大で 78 mm。全画素が正）。
 体重 60 kg・投与 2.0e8 Bq（1 時間前）・半減期 6586.2 s。
@@ -14,10 +14,11 @@ from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
 from pydicom.uid import ExplicitVRLittleEndian, PositronEmissionTomographyImageStorage, generate_uid
 
 out = sys.argv[1]
+SHEAR = 0.0 if "--no-tilt" in sys.argv else 0.75
 os.makedirs(out, exist_ok=True)
 study, series, frame = generate_uid(), generate_uid(), generate_uid()
 for k in range(20):
-    ipp = [0.0, 0.75 * k, 3.0 * k]
+    ipp = [0.0, SHEAR * k, 3.0 * k]
     j, i = np.mgrid[0:64, 0:64].astype(np.float64)
     value = 2500 + 20 * (ipp[0] + i) - 30 * (ipp[1] + j) + 5 * ipp[2]
     meta = FileMetaDataset()

@@ -35,7 +35,7 @@ export type OrthoAxis = "axial" | "coronal" | "sagittal";
 export const ORTHO_AXES: OrthoAxis[] = ["axial", "coronal", "sagittal"];
 
 /** 各面の患者座標フレーム（rowDir=画面右, colDir=画面下, normal=rowDir×colDir 右手系）。 */
-interface OrthoFrame {
+export interface OrthoFrame {
   rowDir: Vec3;
   colDir: Vec3;
   normal: Vec3;
@@ -48,6 +48,20 @@ const FRAMES: Record<OrthoAxis, OrthoFrame> = {
   // 矢状: 右=+Y(後方), 下=−Z(足側), 法線=−X
   sagittal: { rowDir: [0, 1, 0], colDir: [0, 0, -1], normal: [-1, 0, 0] },
 };
+
+/**
+ * 斜めの断面に追従する 3 面の向き。`axial` の枠が断面そのもの、残り 2 枠は断面に直交し、
+ * 画面の下が断面の法線の逆（断面が軸位なら冠状・矢状と一致する）。どれも normal = rowDir×colDir。
+ */
+export function followFrames(geom: { rowDir: Vec3; colDir: Vec3; normal: Vec3 }): Record<OrthoAxis, OrthoFrame> {
+  const { rowDir: r, colDir: c, normal: n } = geom;
+  const down: Vec3 = scale(n, -1);
+  return {
+    axial: { rowDir: r, colDir: c, normal: n },
+    coronal: { rowDir: r, colDir: down, normal: c },
+    sagittal: { rowDir: c, colDir: down, normal: scale(r, -1) },
+  };
+}
 
 /** パネルの固定フレーミング（ボリューム bbox に基づく。center では不変）。 */
 export interface PanelLayout {
@@ -90,8 +104,8 @@ export function volumeCorners(vol: ResliceVolume): Vec3[] {
 }
 
 /** パネルのフレーミングを計算（bbox を rowDir/colDir へ射影して被覆）。pxSpacing 既定 = 最小 voxel 間隔。 */
-export function computePanelLayout(vol: ResliceVolume, axis: OrthoAxis, pxSpacing?: number): PanelLayout {
-  const f = FRAMES[axis];
+export function computePanelLayout(vol: ResliceVolume, axis: OrthoAxis, pxSpacing?: number, frame?: OrthoFrame): PanelLayout {
+  const f = frame ?? FRAMES[axis];
   const px = pxSpacing && pxSpacing > 0 ? pxSpacing : Math.max(0.05, Math.min(vol.spacing[0], vol.spacing[1], vol.spacing[2]));
   const corners = volumeCorners(vol);
   let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
