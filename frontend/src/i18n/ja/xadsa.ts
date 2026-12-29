@@ -20,7 +20,7 @@ const dict: Record<string, string> = {
   "xadsa.origin.filled": "補間",
   "xadsa.origin.default": "既定マスク",
   "xadsa.chart.mask": "① 何を引いているか（ライブ → マスクのフレーム番号）",
-  "xadsa.chart.mask.hint": "点の色がマスクの出自。クリックするとその**ライブ**フレームへ移動します。線が切れているところは 1 枚のマスクに決まっていません（既定の平均マスク）。",
+  "xadsa.chart.mask.hint": "点の色がマスクの出自。クリックするとそのライブフレームへ移動します。線が切れているところは 1 枚のマスクに決まっていません（既定の平均マスク）。",
   "xadsa.chart.residual": "② どれだけ合っているか（背景の残差・小さいほど良い）",
   "xadsa.residual.measuring": "残差を測っています",
   "xadsa.chart.residual.hint": "血管に引きずられないようロバスト（MAD）で測っています。造影前は自分自身を引いているので 0 になるのが正常です。山になっているフレームは合っていません。",

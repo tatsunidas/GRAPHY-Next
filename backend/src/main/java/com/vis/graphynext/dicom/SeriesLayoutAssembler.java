@@ -250,12 +250,13 @@ public final class SeriesLayoutAssembler {
         if (bits <= 0) {
             return null;
         }
+        Attributes rescale = FunctionalGroupValues.rescale(ds, 0);
         return new SeriesLayout.PixelFormat(
                 bits,
                 ds.getInt(Tag.PixelRepresentation, 0),
                 Math.max(1, ds.getInt(Tag.SamplesPerPixel, 1)),
-                ds.getDouble(Tag.RescaleSlope, 1.0),
-                ds.getDouble(Tag.RescaleIntercept, 0.0),
+                rescale.getDouble(Tag.RescaleSlope, 1.0),
+                rescale.getDouble(Tag.RescaleIntercept, 0.0),
                 ModalityLutImage.tableBits(ds));
     }
 

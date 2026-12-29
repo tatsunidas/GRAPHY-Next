@@ -48,6 +48,7 @@ const ALLOWED: Allowed = {
   "viewer/reformat.ts": { calibrationRead: [2, "合成画像のメタデータを返す側"] },
   "viewer/thickSlab.ts": { calibrationRead: [2, "合成画像のメタデータを返す側"] },
   "plugins/pluginVolumeScheme.ts": { calibrationRead: [1, "合成画像のメタデータを返す側"] },
+  "viewer/enhancedFunctionalGroups.ts": { calibrationRead: [9, "機能グループの係数と窓をメタデータとして返す側（適用は読み込み側の 1 回だけ）"] },
   // 係数化・保存
   "viewer/pixelQuantity.ts": { rawEncode: [1, "保存の入口そのもの"] },
   "slicer/SlicerScreen.tsx": { rawEncode: [1, "表示専用の体積の係数化（保存は encodeForSave）"] },
