@@ -25,6 +25,7 @@ import {
   type ThresholdSession,
 } from "./thresholdStore";
 import { emitToast } from "./toast";
+import { recordMaskEdit } from "./maskEditRecord";
 import { tOutsideReact } from "../i18n/i18n";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -100,6 +101,8 @@ let madeForDialog: { segId: string; wasOff: boolean } | null = null;
 /** 現在の結果を確定してダイアログを閉じる。 */
 export function commitThreshold(): void {
   runSeq++;
+  const s = getThresholdSession();
+  if (s && tracked) recordMaskEdit(s.segId, labelmapIdsOf(s.segId), tracked.entries(), s.segIndex);
   tracked = null;
   madeForDialog = null;
   clearThresholdSession();
@@ -114,7 +117,7 @@ export function cancelThreshold(): void {
     if (labelmapIds.length) notifyModified(s, restoreTracked(labelmapIds));
   }
   if (madeForDialog) {
-    removeMaskSegment(madeForDialog.segId, 1);
+    removeMaskSegment(madeForDialog.segId, 1, { record: false });
     setEditOff(madeForDialog.wasOff);
     madeForDialog = null;
   }

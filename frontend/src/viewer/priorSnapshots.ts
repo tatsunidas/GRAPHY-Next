@@ -38,6 +38,11 @@ export class PriorSnapshots {
     return touched;
   }
 
+  /** 控えたスライスの全画素の、書く前の値。 */
+  *entries(): IterableIterator<{ z: number; i: number; before: number }> {
+    for (const [z, snap] of this.bySlice) for (let i = 0; i < snap.length; i++) yield { z, i, before: snap[i] };
+  }
+
   get size(): number {
     return this.bySlice.size;
   }

@@ -45,6 +45,8 @@ interface PatientState {
   version?: number | null;
   /** 前回の読み込み／保存時点で存在していた ROI の UID。削除の差分検出に使う。 */
   known: Set<string>;
+  /** 取り消しで戻した ROI。保存が通るまで、他の版に残る削除の記録より優先する。 */
+  revived: Set<string>;
   /** まだ保存できていない墓標（保存が成功するまで持ち越す）。 */
   pendingTombstones: Map<string, RoiTombstone>;
   /** デバウンスのタイマー。 */
@@ -98,7 +100,7 @@ export const ROI_SAVE_DEBOUNCE_MS = 1500;
 function stateOf(patientKey: string): PatientState {
   let s = states.get(patientKey);
   if (!s) {
-    s = { known: new Set(), pendingTombstones: new Map(), loaded: [], analyses: [], solids: [], measures3d: [], revision: 0 };
+    s = { known: new Set(), revived: new Set(), pendingTombstones: new Map(), loaded: [], analyses: [], solids: [], measures3d: [], revision: 0 };
     states.set(patientKey, s);
   }
   return s;
@@ -162,6 +164,15 @@ export function loadRoisCached(patientKey: string): Promise<ParsedRoiFile> {
 export function invalidateRoiCache(patientKey?: string): void {
   if (patientKey) loadCache.delete(patientKey);
   else loadCache.clear();
+}
+
+/** 削除の取り消しで ROI が戻ったことを伝える（削除の記録を外す）。 */
+export function reviveRois(patientKey: string, uids: readonly string[]): void {
+  const s = stateOf(patientKey);
+  for (const u of uids) {
+    s.pendingTombstones.delete(u);
+    s.revived.add(u);
+  }
 }
 
 /**
@@ -298,7 +309,8 @@ async function doSave(patientKey: string, keepalive = false): Promise<RoiSaveRes
       const remote = parseSaveFile(dto.json);
       // 収集関数の無い窓の `loaded` は古いことがある（2D の窓が先に編集した ROI を巻き戻さない）。
       // ROI は相手（remote）をそのまま採り、こちらは solid だけを混ぜる。
-      const merged = mergeSaveFiles(remote, soloSolids ? { ...local, rois: [] } : local);
+      const alive = { ...remote, deleted: remote.deleted.filter((t) => !s.revived.has(t.roiUid)) };
+      const merged = mergeSaveFiles(alive, soloSolids ? { ...local, rois: [] } : local);
       const saved = await put(patientKey, merged, dto.version, keepalive);
       commit(s, saved.content, saved.version, sent);
       announceRoiSaved(patientKey);
@@ -331,6 +343,7 @@ function commit(s: PatientState, content: ParsedRoiFile, version: number | null,
   // 保存した内容が最新なので、復元キャッシュは捨てる（次に開くタイルは新しい方を見る）。
   loadCache.clear();
   s.version = version;
+  for (const r of content.rois) s.revived.delete(r.roiUid);
   s.known = new Set(content.rois.map((r) => r.roiUid));
   s.loaded = content.rois;
   s.analyses = content.analyses;

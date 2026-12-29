@@ -15,6 +15,8 @@
  *
  * 設計: `fw/roi-mask-model.md` / `fw/segmentation-tools-design.md`。
  */
+import { dropEdits } from "./editHistory";
+import { prepareMaskDelete } from "./deleteUndo";
 import { cache, imageLoader } from "@cornerstonejs/core";
 import { segmentation as csSeg, Enums as csToolsEnums } from "@cornerstonejs/tools";
 import { scopeBaseOf } from "./phaseRoi";
@@ -338,15 +340,27 @@ export function setSegmentVisible(segmentationId: string, segmentIndex: number, 
  * ROI（塗り）1 件 = segment 1 つを削除する。ボクセルは 0 に戻り、ストアの segments/segmentLabels からも外す。
  * 最後の 1 つだった場合はマスク（segmentation）ごと消す。戻り値は実際に消えた単位。
  */
-export function removeMaskSegment(segmentationId: string, segmentIndex: number): "segment" | "mask" {
+export function removeMaskSegment(
+  segmentationId: string,
+  segmentIndex: number,
+  /** false: 道具が一時的に作った塗りの後片付け（取り消しの対象にしない）。 */
+  opts: { record?: boolean } = {},
+): "segment" | "mask" {
   const remaining = getMaskSegments(segmentationId).filter((i) => i !== segmentIndex);
+  const recordDelete =
+    opts.record === false
+      ? null
+      : prepareMaskDelete(segmentationId, segmentIndex, remaining.length === 0, () => void removeMaskSegment(segmentationId, segmentIndex));
   // 編集対象を消したら編集モードを切る（別の ROI が黙って塗り先にならないように）。
   const t = getSegEditTarget();
   const wasTarget = t.segmentationId === segmentationId && (remaining.length === 0 || t.segmentIndex === segmentIndex);
   if (wasTarget) setEditOff(true);
+  // 取り消しに載せない後片付けで塗りごと消えるときは、その塗りの古い履歴も戻し先が無いので捨てる。
+  if (!recordDelete && remaining.length === 0) dropEdits((e) => e.targetId === segmentationId);
   if (remaining.length === 0) {
     try { csSeg.removeSegmentation(segmentationId); } catch { /* ignore */ }
     deleteRoiMaskMeta(segmentationId);
+    recordDelete?.();
     return "mask";
   }
   try { csSeg.removeSegment(segmentationId, segmentIndex, { setNextSegmentAsActive: false }); } catch { /* ignore */ }
@@ -354,6 +368,7 @@ export function removeMaskSegment(segmentationId: string, segmentIndex: number):
   delete labels[String(segmentIndex)];
   setRoiMaskMeta(segmentationId, { segments: remaining, segmentLabels: labels });
   if (wasTarget) activateMask(segmentationId, remaining[0]);
+  recordDelete?.();
   return "segment";
 }
 

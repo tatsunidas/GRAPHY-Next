@@ -36,6 +36,7 @@ import { prepareStackSegmentation, activatePaintTarget, ensurePaintTarget, reatt
 import { paintedRowName } from "./roiRows";
 import { paintStartOf } from "./editTargetGate";
 import { installRoiDeleteKey, removeRois } from "./roiDelete";
+import { installEditUndoKeys } from "./editUndoKeys";
 import { WandTool, commitWand } from "./wandTool";
 import { CrossPointTool, CROSS_POINT_TOOL_NAME } from "./crossPointTool";
 import { crossPointForTile, bindCrossPointViewport, getCrossPoint, subscribeCrossPoint, tileStatusFor, type TileStatus } from "./crossPoint";
@@ -2224,19 +2225,15 @@ export function Viewer2D({
   // 選択した ROI の削除（Delete / Backspace）。タイルの数に関係なくリスナは 1 本。
   useEffect(() => (compact || syncGroupId ? undefined : installRoiDeleteKey()), [compact, syncGroupId]);
 
-  // 画像表示用キーボード（スライダー単独表示のみ）: I=階調反転, Mod+Z=Undo, Mod+Shift+Z=Redo。
+  useEffect(() => installEditUndoKeys(), []);
+
+  // 画像表示用キーボード（スライダー単独表示のみ）: I=階調反転。Mod+Z は ROI・塗りの取り消し（editUndoKeys）。
   useEffect(() => {
     if (compact || syncGroupId) return;
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (matchesCombo("Mod+Shift+Z", e)) {
-        e.preventDefault();
-        redo();
-      } else if (matchesCombo("Mod+Z", e)) {
-        e.preventDefault();
-        undo();
-      } else if (matchesCombo("I", e)) {
+      if (matchesCombo("I", e)) {
         e.preventDefault();
         toggleInvert();
       }

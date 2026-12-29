@@ -66,6 +66,8 @@ import { SyncedNameInput } from "./SyncedNameInput";
 import { RoiStatsDialog, type RoiStatsTarget } from "./RoiStatsDialog";
 import { DvhDialog } from "./DvhDialog";
 import { useI18n } from "../i18n/i18n";
+import { groupEdits } from "../viewer/editHistory";
+import { EditUndoBar } from "./EditUndoBar";
 import { getRoiRowSelection, setRoiRowSelection, subscribeRoiRowSelection } from "../viewer/roiRowSelection";
 import { useDateFormat, formatClockTime } from "../i18n/dateFormat";
 import { useFusionMeasure } from "../viewer/fusionMeasureContext";
@@ -753,7 +755,7 @@ export function RoiManagerPanel({
       if (!res) { window.alert(t("roiMgr.opFailed")); return; }
       // 分割は元を結果に置き換える操作なので、編集モードの入り切りは変えない。
       const wasOff = isEditOff();
-      removeMaskSegment(r.maskId, r.segIndex);
+      removeMaskSegment(r.maskId, r.segIndex, { record: false });
       setEditOff(wasOff);
       setSelected(new Set());
       activateMask(res);
@@ -1253,8 +1255,10 @@ export function RoiManagerPanel({
     }
     const lockedNote = plan.keptLocked > 0 ? ` ${t("roiMgr.bulk.lockedKept", { n: plan.keptLocked })}` : "";
     if (!window.confirm(confirmText(plan.total) + lockedNote)) return;
-    removeRois(plan.annUids, activePatientKey);
-    for (const r of plan.painted) removeMaskSegment(r.maskId, r.segIndex);
+    groupEdits(() => {
+      removeRois(plan.annUids, activePatientKey);
+      for (const r of plan.painted) removeMaskSegment(r.maskId, r.segIndex);
+    });
     for (const r of plan.spheres) removeRoi3d(r.id);
     const gone = new Set([...plan.painted.map((r) => r.key), ...plan.spheres.map((r) => r.key)]);
     if (gone.size > 0) setSelected((s) => new Set([...s].filter((k) => !gone.has(k))));
@@ -1459,6 +1463,12 @@ export function RoiManagerPanel({
           ⚠ {t("roiMgr.fusionWarn", { blend: t(`fusion.blend.name.${fusionMeasure[0].blend}`) })}
         </div>
       )}
+
+      <EditUndoBar
+        nameOf={(kind, id) =>
+          kind === "paint" ? paintedRows.find((r) => r.maskId === id)?.name : shapeRows.find((r) => r.uid === id)?.tool
+        }
+      />
 
       <div style={{ ...section, display: "flex", alignItems: "center", gap: 4 }}>
         <span>{t("roiMgr.rois")} ({model.rois.length})</span>

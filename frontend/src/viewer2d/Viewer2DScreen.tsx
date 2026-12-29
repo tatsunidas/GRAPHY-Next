@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { dropEdits } from "../viewer/editHistory";
 import { MaskReplaceDialog } from "./MaskReplaceDialog";
 import type { ExportImageDialogRequest, ExportImageReply, ExportImageRequest, MaskReplaceReply, MaskReplaceRequest, SaveScReply, SaveScRequest } from "./assistantBridge";
 import type { RoiOperand } from "../viewer/roiBooleanOps";
@@ -734,6 +735,15 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
     for (const tl of prevTilesRef.current) if (tl.transient) finishTransient(tl.transient);
     prevTilesRef.current = [];
   }, []);
+
+  // 閉じたシリーズの編集は、戻し先が画面に無いので履歴から捨てる。
+  const openSeriesRef = useRef(new Set<string>());
+  useEffect(() => {
+    const open = new Set(patients.flatMap((p) => p.tiles.map((t) => t.series.seriesInstanceUid)));
+    const closed = new Set([...openSeriesRef.current].filter((uid) => !open.has(uid)));
+    openSeriesRef.current = open;
+    if (closed.size) dropEdits((e) => !!e.seriesUid && closed.has(e.seriesUid));
+  }, [patients]);
 
   const removeTile = (patientKey: string, tileId: string) => {
     setPatients((prev) => {
