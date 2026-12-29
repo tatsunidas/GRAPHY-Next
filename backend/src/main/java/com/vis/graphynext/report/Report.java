@@ -70,6 +70,10 @@ public class Report {
     private String pdfSopInstanceUid;
     private String koSeriesInstanceUid;
 
+    /** AI の下書きの文を本文に入れた場合の、そのときの画面の言語（ja / en）。null は使っていない。 */
+    @Column(length = 2)
+    private String aiDraftLang;
+
     /** 追記（addendum）チェーン。UI はフェーズ1では未対応、モデルのみ保持。 */
     private String predecessorReportId;
     private String predecessorSrSopUid;
@@ -178,6 +182,22 @@ public class Report {
 
     public void setSrSopInstanceUid(String srSopInstanceUid) {
         this.srSopInstanceUid = srSopInstanceUid;
+    }
+
+    public String getAiDraftLang() {
+        return aiDraftLang;
+    }
+
+    public void setAiDraftLang(String aiDraftLang) {
+        this.aiDraftLang = aiDraftLang;
+    }
+
+    /** SR と PDF に入れる 1 行。下書きを使っていなければ null。入れた文を全部消しても残す。 */
+    String aiDraftNote() {
+        if (aiDraftLang == null) {
+            return null;
+        }
+        return "en".equals(aiDraftLang) ? "AI draft reviewed and edited by a person" : "AI の下書きを人が確認・編集";
     }
 
     public String getPdfSopInstanceUid() {

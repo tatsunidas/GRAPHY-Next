@@ -21,6 +21,7 @@ import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 確定したレポートの DICOM PDF（Encapsulated PDF）。PDF そのものは画面側で作り、ここは DICOM にして保管する。
@@ -43,7 +44,7 @@ public class ReportPdfService {
     /** 紙面の患者・検査の欄。値が無い項目は空文字。 */
     public record PdfInfo(String patientId, String patientName, String patientBirthDate, String patientSex,
                           String studyDate, String studyDescription, String accessionNumber,
-                          String referringPhysician) {
+                          String referringPhysician, String aiDraftNote) {
     }
 
     @Transactional(readOnly = true)
@@ -56,7 +57,8 @@ public class ReportPdfService {
         return new PdfInfo(t.getString(Tag.PatientID, ""), t.getString(Tag.PatientName, ""),
                 t.getString(Tag.PatientBirthDate, ""), t.getString(Tag.PatientSex, ""),
                 t.getString(Tag.StudyDate, ""), t.getString(Tag.StudyDescription, ""),
-                t.getString(Tag.AccessionNumber, ""), referring);
+                t.getString(Tag.AccessionNumber, ""), referring,
+                Objects.toString(r.aiDraftNote(), ""));
     }
 
     @Transactional

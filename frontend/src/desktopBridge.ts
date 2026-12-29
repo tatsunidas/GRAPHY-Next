@@ -265,6 +265,21 @@ export type AiGenerateResult =
 
 export type AiImageOrigin = "display" | "paste" | "file" | "video" | "generated";
 
+interface AiReportDraftDestination {
+  providerId: string;
+  label: string;
+  model: string;
+  endpointHost: string;
+}
+
+export type AiReportDraftCheck =
+  | ({ ok: true } & AiReportDraftDestination)
+  | ({ ok: false; error: string; modelName?: string; status?: string } & Partial<AiReportDraftDestination>);
+
+export type AiReportDraftResult =
+  | { ok: true; text: string; provenance: { providerId: string; model: string; endpointHost: string; label: string } }
+  | { ok: false; error: string };
+
 export type AiImageGenerateResult =
   | { ok: true; image?: { base64: string; mimeType: string }; text?: string; blockReason?: string; provenance?: AiProvenance }
   | { ok: false; error: string };
@@ -617,6 +632,13 @@ export interface GraphyDesktop {
    * 同意画面に出す宛先と実際の宛先がずれる余地ができる）。
    */
   aiResolve?: (capability: AiCapability) => Promise<AiResolveResult>;
+  /** レポートの下書き: 「画像→文章」の送り先と、そのモデルを使ってよいか。何も送らない。 */
+  aiReportDraftCheck?: () => Promise<AiReportDraftCheck>;
+  /** レポートの下書き: 複数の画像と指示を送る。送る前の確認は main が出す。宛先とモデルは指定できない。 */
+  aiReportDraft?: (req: {
+    prompt: string;
+    images: { base64: string; mask: "masked" | "none" | "not-applied"; burnedIn: boolean; label: string }[];
+  }) => Promise<AiReportDraftResult>;
   /** 画像 → 画像（アシスタント窓だけ）。送る前の確認は main が出す。 */
   aiImageGenerate?: (req: { prompt: string; imageBase64: string; origin?: AiImageOrigin }) => Promise<AiImageGenerateResult>;
   /** 外部へ送った記録のフォルダを開く。 */
