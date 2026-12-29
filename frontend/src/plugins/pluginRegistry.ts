@@ -18,6 +18,7 @@ import { computePluginGamma, listPluginRtDoses, loadPluginRtDose } from "./plugi
 import { measurePluginRoiTable } from "./pluginRoiTableApi";
 import { appMode, savePluginAnnotationState, savePluginVolumeSeries } from "./pluginSaveGridApi";
 import type { ResliceDeps } from "./pluginResliceApi";
+import { getPluginGeometry, measurePluginGeometry, proposePluginGeometry, subscribePluginGeometry, withdrawPluginGeometry, type GeometryDeps } from "./pluginGeometryApi";
 import { compareRoiValues } from "../viewer/roiCompare";
 import { runComputeBatch, listComputeJobs, attachComputeBatch } from "./pluginComputeBatchApi";
 import { callPluginService, listPluginServices, type PluginCallDeps } from "./pluginCallCore";
@@ -165,6 +166,52 @@ function resliceApi(m: PluginManifest, host: Pick<Viewer2DPluginHost, "loadVolum
   };
 }
 
+type GeometryMembers = "getGeometryObjects" | "proposeGeometryObjects" | "withdrawGeometryProposals" | "subscribeGeometryObjects" | "measureGeometry";
+
+function geometryApi(m: PluginManifest, host: Pick<Viewer2DPluginHost, "estimateVolume" | "getTargets">): Pick<Viewer2DPluginHost, GeometryMembers> {
+  // 保存と画像の部品は、使うときに読み込む
+  const deps = async (): Promise<GeometryDeps> => {
+    const store = await import("../viewer/roiSaveStore");
+    const { metaData } = await import("@cornerstonejs/core");
+    return {
+      openSeries: () => host.getTargets(),
+      hasPatientSpace: async (seriesUid) => {
+        try {
+          return (await host.estimateVolume({ seriesUid }))?.spatial === true;
+        } catch {
+          return false;
+        }
+      },
+      frameOfReference: (imageId) =>
+        (metaData.get("imagePlaneModule", imageId) as { frameOfReferenceUID?: string } | undefined)?.frameOfReferenceUID || null,
+      load: store.loadRoisCached,
+      read: store.getGeometryForSeries,
+      write: store.setGeometryForSeries,
+      newId: () => crypto.randomUUID(),
+      now: () => new Date().toISOString(),
+    };
+  };
+  return {
+    getGeometryObjects: async (filter) => getPluginGeometry(await deps(), filter),
+    proposeGeometryObjects: async (reference, objects) => proposePluginGeometry(m, await deps(), reference, objects),
+    withdrawGeometryProposals: async (ids) => withdrawPluginGeometry(m, await deps(), ids),
+    subscribeGeometryObjects: (listener) => {
+      let off: (() => void) | undefined;
+      let stopped = false;
+      const local = subscribePluginGeometry(listener);
+      void import("../viewer/roiSaveStore").then((s) => {
+        if (!stopped) off = s.subscribeRoiSave(() => listener());
+      });
+      return () => {
+        stopped = true;
+        local();
+        off?.();
+      };
+    },
+    measureGeometry: measurePluginGeometry,
+  };
+}
+
 /**
  * マニフェストに紐づくホスト API を注入する。
  *
@@ -195,6 +242,7 @@ function withHostApis(m: PluginManifest, host: PluginHostSeed, chain: string[] =
     saveAnnotationState: (request) => savePluginAnnotationState(m, request),
     // 断面の計算と保存は、体積を読める画面（2D ビューア）だけ
     ...("loadVolume" in host && "getTargets" in host ? resliceApi(m, host) : {}),
+    ...("estimateVolume" in host && "getTargets" in host ? geometryApi(m, host) : {}),
     // H80: 他のプラグインのサービス。呼び出し元の id と連鎖はここで固定する（プラグインに名乗らせない）
     plugins: {
       listServices: (filter) => listPluginServices(callDeps, m, filter),

@@ -763,6 +763,91 @@ export interface PluginResliceSaveRequest extends PluginResliceSpec {
   background?: number;
 }
 
+/** 患者座標 LPS（mm）の点。 */
+export type PluginLpsPoint = [number, number, number];
+/** 平面。`normal` の向きが符号つき距離の正の側。`rowDir` は面内の行方向（`normal` に直交）。 */
+export interface PluginLpsPlane {
+  origin: PluginLpsPoint;
+  normal: PluginLpsPoint;
+  rowDir?: PluginLpsPoint;
+}
+export interface PluginLpsCurve {
+  points: PluginLpsPoint[];
+  closed: boolean;
+  interpolation: "linear" | "catmullRom";
+}
+export type PluginGeometryKind = "point" | "plane" | "curve" | "contour";
+
+/** 本体が持つ患者座標の形 1 件。`measurements` は読むたびに本体が計算する。 */
+export interface PluginPatientGeometry {
+  id: string;
+  kind: PluginGeometryKind;
+  label: string | null;
+  /** どの座標系の値か。`frameOfReferenceUid` が違うものどうしは計測しないこと。 */
+  space: { frameOfReferenceUid: string | null; studyUid: string; seriesUid: string; c?: number; t?: number };
+  point?: PluginLpsPoint;
+  plane?: PluginLpsPlane;
+  curve?: PluginLpsCurve;
+  drawnOn?: { center: PluginLpsPoint; normal: PluginLpsPoint; rowDir: PluginLpsPoint; colDir: PluginLpsPoint };
+  provenance: { source: "user" } | { source: "plugin"; pluginId: string; pluginVersion: string; createdAt: string };
+  review: "user" | "proposed" | "accepted" | "edited";
+  pluginKey?: string;
+  measurements: PluginGeometryMeasurements;
+}
+
+export interface PluginGeometryMeasurements {
+  lengthMm?: number;
+  areaMm2?: number;
+  planarityRmsMm?: number;
+  contour?: {
+    areaMm2: number | null;
+    perimeterMm: number;
+    maxDiameterMm: number;
+    minWidthMm: number;
+    areaDiameterMm: number | null;
+    perimeterDiameterMm: number;
+    minWidthToMaxRatio: number;
+    selfIntersecting: boolean;
+  };
+}
+
+export interface PluginGeometryProposal {
+  kind: PluginGeometryKind;
+  label?: string;
+  point?: PluginLpsPoint;
+  plane?: PluginLpsPlane;
+  curve?: PluginLpsCurve;
+  /** プラグイン自身の鍵。`getGeometryObjects` でそのまま返る。 */
+  pluginKey?: string;
+}
+
+export interface PluginGeometryProposalResult {
+  ok: boolean;
+  ids?: string[];
+  rejected?: { index: number; reason: string }[];
+  error?: string;
+}
+
+export type PluginGeometryMeasureRequest =
+  | { kind: "pointPlaneDistance"; point: PluginLpsPoint; plane: PluginLpsPlane }
+  | { kind: "planeAngle"; a: PluginLpsPlane; b: PluginLpsPlane }
+  | { kind: "planeFromPoints"; points: [PluginLpsPoint, PluginLpsPoint, PluginLpsPoint]; minSpacingMm: number }
+  | { kind: "fitPlane"; points: PluginLpsPoint[] }
+  | { kind: "curve"; curve: PluginLpsCurve }
+  | { kind: "contour"; points: PluginLpsPoint[]; plane: PluginLpsPlane };
+
+export type PluginGeometryMeasureResult =
+  | {
+      ok: true;
+      distanceMm?: number;
+      foot?: PluginLpsPoint;
+      angleDeg?: number;
+      plane?: PluginLpsPlane;
+      rmsMm?: number;
+      measurements?: PluginGeometryMeasurements;
+    }
+  | { ok: false; error: string };
+
 /** 読み込み前の見積り（H10）。 */
 export interface PluginVolumeEstimate {
   bytes: number;
@@ -1612,6 +1697,22 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    */
   saveReslice: (request: PluginResliceSaveRequest) => Promise<PluginVolumeSeriesResult>;
   /**
+   * **患者座標の形（点・平面・曲線・輪郭）を読む。** 開いているシリーズのもの。値は本体が計算して返す。
+   * 古い本体ではこのメンバが無い（`typeof host.getGeometryObjects === "function"` で調べること）。
+   */
+  getGeometryObjects: (filter?: { seriesUid?: string; frameOfReferenceUid?: string; kinds?: PluginGeometryKind[] }) => Promise<PluginPatientGeometry[]>;
+  /**
+   * **形を提案する。** 患者の ROI の保存ファイルに「提案」として残る（利用者が採否を決める）。
+   * 出所（プラグインの id・版・時刻）は本体が入れる。開いている、保管庫のシリーズだけ。
+   */
+  proposeGeometryObjects: (reference: PluginSeriesRef, objects: PluginGeometryProposal[]) => Promise<PluginGeometryProposalResult>;
+  /** 自分が提案して、まだ採否の決まっていないものだけを取り下げる。返すのは消した数。 */
+  withdrawGeometryProposals: (ids: string[]) => Promise<number>;
+  /** このウィンドウで形や ROI が保存されたときに呼ばれる。返り値は解除の関数。 */
+  subscribeGeometryObjects: (listener: () => void) => () => void;
+  /** 保存せずに計算だけする（本体の一覧と同じ計算）。 */
+  measureGeometry: (request: PluginGeometryMeasureRequest) => PluginGeometryMeasureResult;
+  /**
    * **位置合わせを実行する**（H21）。剛体・非剛体・その両方。本体の検証済み実装
    * （`fw/registration-design.md`）をそのまま使う。
    *
@@ -2086,7 +2187,7 @@ export interface PluginTagResult {
  */
 export type PluginHostSeed = DistributiveOmit<
   PluginHost,
-  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "inference" | "models" | "findings" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins" | "listRtDoses" | "loadRtDose" | "computeGamma" | "compareRoiValues" | "measureRoisAcrossSeries" | "saveVolumeSeries" | "saveAnnotationState" | "reslice" | "saveReslice"
+  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "inference" | "models" | "findings" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins" | "listRtDoses" | "loadRtDose" | "computeGamma" | "compareRoiValues" | "measureRoisAcrossSeries" | "saveVolumeSeries" | "saveAnnotationState" | "reslice" | "saveReslice" | "getGeometryObjects" | "proposeGeometryObjects" | "withdrawGeometryProposals" | "subscribeGeometryObjects" | "measureGeometry"
 >;
 
 /**
