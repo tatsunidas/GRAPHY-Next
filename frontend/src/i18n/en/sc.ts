@@ -30,6 +30,8 @@ const dict: Record<string, string> = {
   "sc.toolAngle": "Angle",
   "sc.toolRoiRect": "ROI Rectangle",
   "sc.toolRoiEllipse": "ROI Ellipse",
+  "sc.brushSmaller": "Smaller brush (while brush or eraser is active)",
+  "sc.brushLarger": "Larger brush (while brush or eraser is active)",
   "sc.toolRoiRange": "Select ROIs by area",
   "sc.toolCrosshairs": "Crosshairs (MPR)",
   "sc.navNextSlice": "Next slice",

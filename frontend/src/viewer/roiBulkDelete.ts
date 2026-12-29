@@ -7,14 +7,14 @@ import type { MeasureRow, PaintedRoiRow, RoiRow, RowOwner, SphereRoiRow } from "
 
 /**
  * ROI マネージャの一括削除の振り分け（副作用なし）。
- * 形の ROI・計測はロック中を残し、塗り ROI・球はロックの対象外なので常に消す（グループ削除と同じ）。
+ * 形の ROI・計測・塗り ROI はロック中を残し、球はロックの対象外なので常に消す（グループ削除と同じ）。
  */
 export interface DeletePlan {
   /** 消してよい注釈（形の ROI・計測）の uid。 */
   annUids: string[];
   painted: PaintedRoiRow[];
   spheres: SphereRoiRow[];
-  /** ロック中で残す注釈の数。 */
+  /** ロック中で残す数。 */
   keptLocked: number;
   /** 実際に消す件数。 */
   total: number;
@@ -24,15 +24,17 @@ export function planDelete(
   rois: readonly RoiRow[],
   measures: readonly MeasureRow[],
   isLocked: (uid: string) => boolean,
+  isPaintedLocked: (row: PaintedRoiRow) => boolean = () => false,
 ): DeletePlan {
   const uids = [
     ...rois.flatMap((r) => (r.rowKind === "shape" ? [r.uid] : [])),
     ...measures.map((m) => m.uid),
   ];
   const { removable, kept } = partitionByLock([...new Set(uids)], isLocked);
-  const painted = rois.filter((r): r is PaintedRoiRow => r.rowKind === "painted");
+  const allPainted = rois.filter((r): r is PaintedRoiRow => r.rowKind === "painted");
+  const painted = allPainted.filter((r) => !isPaintedLocked(r));
   const spheres = rois.filter((r): r is SphereRoiRow => r.rowKind === "sphere");
-  return { annUids: removable, painted, spheres, keptLocked: kept.length, total: removable.length + painted.length + spheres.length };
+  return { annUids: removable, painted, spheres, keptLocked: kept.length + allPainted.length - painted.length, total: removable.length + painted.length + spheres.length };
 }
 
 const norm = (s: string) => s.trim();

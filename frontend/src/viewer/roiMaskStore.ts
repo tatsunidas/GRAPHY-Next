@@ -50,6 +50,8 @@ export interface RoiMaskMeta {
   segments?: number[];
   /** segment index → 名前（SEG の SegmentLabel・プラグインのラベル表）。ROI マネージャのセグメントの札に出す。 */
   segmentLabels?: Record<string, string>;
+  /** 塗り ROI のロックした番号。塗る・消す・整形で変わらない。 */
+  lockedSegments?: number[];
   /** このマスクを直近 SEG 書き出しした先（再書き出し時、standalone なら旧シリーズを自動削除して
    * 「更新」相当にするために使う。`segExport.ts` 参照）。 */
   lastSegExport?: { studyUid: string; seriesUid: string; sopInstanceUid: string };

@@ -346,6 +346,8 @@ export function removeMaskSegment(
   /** false: 道具が一時的に作った塗りの後片付け（取り消しの対象にしない）。 */
   opts: { record?: boolean } = {},
 ): "segment" | "mask" {
+  // ロックした塗り ROI は、どの経路からも消さない。
+  if (getRoiMaskMeta(segmentationId)?.lockedSegments?.includes(segmentIndex)) return "segment";
   const remaining = getMaskSegments(segmentationId).filter((i) => i !== segmentIndex);
   const recordDelete =
     opts.record === false

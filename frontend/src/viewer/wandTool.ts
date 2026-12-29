@@ -22,7 +22,7 @@ import { getModalityCalibration, resolveValueUnit } from "./pixelCalibration";
 import { roiPointsPx } from "./roiRead";
 import { floodRegion, offsets2D, offsets3D, acceptTolerance, acceptGe, acceptLe, acceptRange, makeValueReader } from "./wandFlood";
 import { seedPixelOf } from "./seedPixel";
-import { recordMaskEdit } from "./maskEditRecord";
+import { recordToolPaint, sliceGuard } from "./writeGuard";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -79,9 +79,13 @@ export function runWand(s: WandSession): void {
   const modified = restoreTracked(labelmapIds, cols, rows);
   const nextTracked = new Map<number, number>();
 
+  const guards = new Map<number, ReturnType<typeof sliceGuard>>();
   const write = (z: number, idx: number) => {
     const vm = labelmapVmAt(labelmapIds, z);
     if (!vm) return;
+    let g = guards.get(z);
+    if (!g) guards.set(z, (g = sliceGuard(s.segId, sourceImageIds[z], segIndex, segIndex)));
+    if (!g.allows(idx)) return;
     const gi = z * sliceLen + idx;
     if (!nextTracked.has(gi)) nextTracked.set(gi, vm.getAtIndex(idx));
     vm.setAtIndex(idx, segIndex);
@@ -137,7 +141,7 @@ export function commitWand(): void {
     const ids = ((csSeg as any).getLabelmapImageIds?.(s.segId) as string[] | undefined) ?? [];
     const len = s.cols * s.rows;
     const priors = [...tracked].map(([g, before]) => ({ z: Math.floor(g / len), i: g % len, before }));
-    recordMaskEdit(s.segId, ids, priors, s.segIndex);
+    recordToolPaint(s.segId, ids, priors, s.segIndex);
   }
   tracked = null;
   clearWandSession();

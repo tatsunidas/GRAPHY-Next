@@ -25,6 +25,7 @@ export interface SavedMaskMeta {
   custom?: Record<string, string>;
   segments?: number[];
   segmentLabels?: Record<string, string>;
+  lockedSegments?: number[];
 }
 
 /** マスクが載っているシリーズ。範囲を後から "all" に広げても元のシリーズが分かるよう、原本（origin）を優先する。 */
@@ -49,6 +50,7 @@ export function toSavedMaskMeta(m: RoiMaskMeta | undefined): SavedMaskMeta | nul
   }
   if (m.custom && Object.keys(m.custom).length) out.custom = m.custom;
   if (m.segments?.length) out.segments = m.segments;
+  if (m.lockedSegments?.length) out.lockedSegments = m.lockedSegments;
   if (m.segmentLabels && Object.keys(m.segmentLabels).length) out.segmentLabels = m.segmentLabels;
   return out;
 }
@@ -118,6 +120,10 @@ export function parseSavedMaskMeta(json: string | null | undefined): SavedMaskMe
   if (Array.isArray(m.segments)) {
     const segs = m.segments.filter((v): v is number => typeof v === "number" && Number.isInteger(v) && v > 0);
     if (segs.length) out.segments = segs;
+  }
+  if (Array.isArray(m.lockedSegments)) {
+    const locked = m.lockedSegments.filter((v): v is number => typeof v === "number" && Number.isInteger(v) && v > 0);
+    if (locked.length) out.lockedSegments = locked;
   }
   const labels = strMap(m.segmentLabels);
   if (labels) out.segmentLabels = labels;

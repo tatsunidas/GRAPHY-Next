@@ -25,7 +25,7 @@ import {
   type ThresholdSession,
 } from "./thresholdStore";
 import { emitToast } from "./toast";
-import { recordMaskEdit } from "./maskEditRecord";
+import { recordToolPaint, sliceGuard } from "./writeGuard";
 import { tOutsideReact } from "../i18n/i18n";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -86,7 +86,8 @@ export async function runThreshold(s: ThresholdSession): Promise<void> {
     if (!img || !vm) continue;
     const idxs = selectInRange(valueReaderOf(img, s.sourceImageIds[z]), sliceLen, s.lower, s.upper);
     if (idxs.length) next.record(z, (i) => vm.getAtIndex(i), sliceLen);
-    for (const idx of idxs) vm.setAtIndex(idx, s.segIndex);
+    const guard = sliceGuard(s.segId, s.sourceImageIds[z], s.segIndex, s.segIndex);
+    for (const idx of idxs) if (guard.allows(idx)) vm.setAtIndex(idx, s.segIndex);
     if (idxs.length) modified.add(z);
     count += idxs.length;
   }
@@ -102,7 +103,7 @@ let madeForDialog: { segId: string; wasOff: boolean } | null = null;
 export function commitThreshold(): void {
   runSeq++;
   const s = getThresholdSession();
-  if (s && tracked) recordMaskEdit(s.segId, labelmapIdsOf(s.segId), tracked.entries(), s.segIndex);
+  if (s && tracked) recordToolPaint(s.segId, labelmapIdsOf(s.segId), [...tracked.entries()], s.segIndex);
   tracked = null;
   madeForDialog = null;
   clearThresholdSession();

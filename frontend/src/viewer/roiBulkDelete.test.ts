@@ -29,6 +29,12 @@ describe("planDelete", () => {
   it("空は 0 件", () => {
     expect(planDelete([], [], () => false).total).toBe(0);
   });
+  it("ロックした塗り ROI は残し、残した数に入れる", () => {
+    const painted = (maskId: string) => ({ rowKind: "painted", maskId, segIndex: 1, key: maskId }) as never;
+    const plan = planDelete([painted("a"), painted("b")], [], () => false, (r) => r.maskId === "a");
+    expect(plan.painted.map((r) => r.maskId)).toEqual(["b"]);
+    expect([plan.total, plan.keptLocked]).toEqual([1, 1]);
+  });
 });
 
 describe("sameNameRows", () => {

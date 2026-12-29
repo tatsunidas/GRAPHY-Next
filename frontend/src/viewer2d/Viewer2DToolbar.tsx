@@ -2,6 +2,8 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import BrushSizeField from "./BrushSizeField";
+import type { BrushBounds } from "../viewer/brushSize";
 import { cloneElement } from "react";
 import { useI18n } from "../i18n/i18n";
 import { ToolbarCustomizeDialog } from "../toolbar/ToolbarCustomizeDialog";
@@ -235,7 +237,10 @@ export interface ViewerActions {
   /** 左ドラッグの操作/計測/ブラシツールを切替（全タイルに適用＝グローバルなツールモード）。 */
   setTool(toolName: string): void;
   /** ROI ブラシ径(px)。 */
-  setBrushSize(size: number): void;
+  /** ブラシの直径（mm。画素間隔の無い画像は画素）。 */
+  setBrushSize(diameter: number): void;
+  /** 対象タイルの画像で使える直径の範囲。画像が無ければ null。 */
+  getBrushBounds(): BrushBounds | null;
   /** 2D Wand のトレランス（シード輝度からの許容差）。 */
   setWandTolerance(tol: number): void;
   /** ROI（面・線・点）を全消去（対象タイル）。計測は残す。 */
@@ -417,10 +422,7 @@ export function Viewer2DToolbar({
     item("pan", "tools", t("viewer2d.tool.pan"), toolButton(TOOL_IDS.pan, "toolbar-tool-pan", t("viewer.pan"))),
     item("zoom", "tools", t("viewer2d.tool.zoom"), toolButton(TOOL_IDS.zoom, "toolbar-tool-zoom", t("viewer.zoomIn"))),
     item("brushSize", "tools", t("viewer2d.tool.brushSize"), (
-      <label style={{ fontSize: 11, color: "#33404d", display: "inline-flex", alignItems: "center", gap: 3 }} title={t("viewer2d.tool.brushSize")}>
-        <ToolIcon id={TOOL_IDS.brush} size={16} />
-        <input type="number" min={1} max={200} defaultValue={25} onChange={(e) => actions.setBrushSize(Number(e.target.value))} style={{ width: 52, ...select }} />
-      </label>
+      <BrushSizeField bounds={actions.getBrushBounds} onChange={actions.setBrushSize} />
     ), { fixed: true, available: activeTool === TOOL_IDS.brush || activeTool === TOOL_IDS.eraser }),
     // W/L プリセット（対象タイル）
     item("wlPreset", "image", t("viewer2d.wl.preset"), (

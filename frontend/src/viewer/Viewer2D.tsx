@@ -2,6 +2,8 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { brushBounds, getBrushDiameter, type BrushBounds } from "./brushSize";
+import { brushStrategies, scissorStrategies } from "./ruleStrategies";
 import { withAlgorithm } from "../plugins/pluginProvenance";
 import { importLabelVolume } from "./maskFrames";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -1882,6 +1884,11 @@ export function Viewer2D({
               tg.addTool(tn);
               tg.setToolPassive(tn);
             }
+            // ブラシ・消しゴム・はさみに、ロックと編集の規則を通す。
+            tg.setToolConfiguration(BrushTool.toolName, { strategies: brushStrategies(), brushSize: getBrushDiameter() / 2 });
+            (["rect", "circle", "sphere"] as const).forEach((shape) => {
+              tg.setToolConfiguration(scissorsToolName(shape), { strategies: scissorStrategies(shape) });
+            });
             // 左=W/L、中・右は設定のツール（既定は中=Pan・右=Zoom）。2 本指タッチでピンチ Zoom ＋ Pan（§3.3）。
             applyMouseBindings(tg, PRIMARY_TOOLS, WindowLevelTool.toolName, getMouseBindings(), { touchZoom: true });
           }
@@ -3223,10 +3230,18 @@ export function Viewer2D({
     });
   }, []);
 
-  // ブラシ径（px）。
-  const setBrushSize = (size: number) => {
+  const getBrushBounds = (): BrushBounds | null => {
+    const id = viewportRef.current?.getCurrentImageId?.();
+    const image = id ? (cache.getImage(id) as { columns?: number; rows?: number } | undefined) : undefined;
+    if (!id || !image?.columns || !image.rows) return null;
+    const plane = metaData.get("imagePlaneModule", id) as { columnPixelSpacing?: number; rowPixelSpacing?: number; usingDefaultValues?: boolean } | undefined;
+    const col = plane?.columnPixelSpacing, row = plane?.rowPixelSpacing;
+    return brushBounds({ cols: image.columns, rows: image.rows, spacing: !plane?.usingDefaultValues && col && row ? { col, row } : null });
+  };
+  // ブラシの直径。上流の「径」は半径。
+  const setBrushSize = (diameter: number) => {
     try {
-      csToolsUtilities.segmentation.setBrushSizeForToolGroup(`${viewportIdRef.current}-tg`, size);
+      csToolsUtilities.segmentation.setBrushSizeForToolGroup(`${viewportIdRef.current}-tg`, diameter / 2);
     } catch {
       /* ignore */
     }
@@ -3915,7 +3930,7 @@ export function Viewer2D({
     getLutRoiContext: () => getLutRoiContext(),
     validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveEncapsulatedPdf, saveAngioReport, savePresentationState,
     publishAnalysisResult: publishPluginAnalysis,
-    setActiveTool, setBrushSize, setWandTolerance,
+    setActiveTool, setBrushSize, getBrushBounds, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
     copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, placePointRoiAtWorld, interpolateRois, maskToContours, listPaintedRois, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
@@ -3930,7 +3945,7 @@ export function Viewer2D({
     getLutRoiContext: () => getLutRoiContext(),
     validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveEncapsulatedPdf, saveAngioReport, savePresentationState,
     publishAnalysisResult: publishPluginAnalysis,
-    setActiveTool, setBrushSize, setWandTolerance,
+    setActiveTool, setBrushSize, getBrushBounds, setWandTolerance,
     getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
     copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, placePointRoiAtWorld, interpolateRois, maskToContours, listPaintedRois, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
@@ -3993,6 +4008,7 @@ export function Viewer2D({
       publishAnalysisResult: (r, p) => commandsRef.current.publishAnalysisResult(r, p),
       setActiveTool: (n) => commandsRef.current.setActiveTool(n),
       setBrushSize: (s) => commandsRef.current.setBrushSize(s),
+      getBrushBounds: () => commandsRef.current.getBrushBounds(),
       selectRoi: (u, ex) => commandsRef.current.selectRoi(u, ex),
       setWandTolerance: (v) => commandsRef.current.setWandTolerance(v),
       getRois: () => commandsRef.current.getRois(),

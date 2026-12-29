@@ -2,6 +2,8 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { FALLBACK_BOUNDS, getBrushDiameter, setBrushDiameter, stepDiameter, type BrushBounds } from "../viewer/brushSize";
+import { resetEditRules } from "../viewer/editRules";
 import { dropEdits } from "../viewer/editHistory";
 import { MaskReplaceDialog } from "./MaskReplaceDialog";
 import type { ExportImageDialogRequest, ExportImageReply, ExportImageRequest, MaskReplaceReply, MaskReplaceRequest, SaveScReply, SaveScRequest } from "./assistantBridge";
@@ -1767,6 +1769,8 @@ function TileGrid({
   // 凡例のチップを押したとき、その患者のタイルを短く強調する。
   const [flashKey, setFlashKey] = useState<string | null>(null);
   const flashTimer = useRef<number | null>(null);
+  // 編集の規則は、2D の画面を開いている間だけ。
+  useEffect(() => resetEditRules, []);
   useEffect(() => () => { if (flashTimer.current) window.clearTimeout(flashTimer.current); }, []);
   const flashPatient = (pk: string) => {
     setFlashKey(pk);
@@ -2292,6 +2296,8 @@ function TileGrid({
   const [presetsOpen, setPresetsOpen] = useState(false);
   // 操作/計測ツール（左ドラッグ割当）。グローバル（タブ内全タイル）に適用。既定 W/L。
   const [activeTool, setActiveTool] = useState<string>(TOOL_IDS.windowLevel);
+  const brushActiveRef = useRef(false);
+  brushActiveRef.current = activeTool === TOOL_IDS.brush || activeTool === TOOL_IDS.eraser;
   const [toolbarCustomizeOpen, setToolbarCustomizeOpen] = useState(false);
   // ROI マネージャ（右サイドパネル）の表示。
   const [showRoiMgr, setShowRoiMgr] = useState(false);
@@ -2992,7 +2998,15 @@ function TileGrid({
         countTool2dUsage(toolName, TOOL_IDS);
         applyTool(toolName);
       },
-      setBrushSize: (size) => runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.setBrushSize(size)),
+      setBrushSize: (diameter) => {
+        setBrushDiameter(diameter);
+        runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.setBrushSize(diameter));
+      },
+      getBrushBounds: () => {
+        let found: BrushBounds | null = null;
+        runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => { found ??= c.getBrushBounds(); });
+        return found;
+      },
       setWandTolerance: (tol) => runViewerCommand(patient.tiles.map((tl) => tl.id), (c) => c.setWandTolerance(tol)),
       clearRois: () => {
         // 全消去は破壊的なので確認する。
@@ -3591,6 +3605,11 @@ function TileGrid({
       } else if (matchesShortcut("roi-paste", e)) {
         e.preventDefault();
         actionsRef.current.pasteRoi();
+      } else if (brushActiveRef.current && (matchesShortcut("brush-smaller", e) || matchesShortcut("brush-larger", e))) {
+        // ブラシ・消しゴムの使用中だけ、[ ] はキー画像ではなく直径。
+        e.preventDefault();
+        const bounds = actionsRef.current.getBrushBounds() ?? FALLBACK_BOUNDS;
+        actionsRef.current.setBrushSize(stepDiameter(getBrushDiameter(), matchesShortcut("brush-larger", e) ? 1 : -1, bounds));
       } else if (matchesShortcut("keyimage-toggle", e)) {
         e.preventDefault();
         actionsRef.current.toggleKeyImage();

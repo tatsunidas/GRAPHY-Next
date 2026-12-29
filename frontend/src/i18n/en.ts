@@ -109,6 +109,7 @@ import k_retention from "./en/retention";
 import k_roi from "./en/roi";
 import k_roiFeat from "./en/roiFeat";
 import k_roiMgr from "./en/roiMgr";
+import k_roiRules from "./en/roiRules";
 import k_roiStats from "./en/roiStats";
 import k_saveSc from "./en/saveSc";
 import k_sc from "./en/sc";
@@ -267,6 +268,7 @@ export const en: Record<string, string> = {
   ...k_roi,
   ...k_roiFeat,
   ...k_roiMgr,
+  ...k_roiRules,
   ...k_roiStats,
   ...k_saveSc,
   ...k_sc,

@@ -36,7 +36,7 @@ import {
 import type { LevelSetWorkerRequest, LevelSetWorkerResponse } from "./levelSetsProtocol";
 import { worldToImageCoords } from "./imageCoords";
 import { seedPixelOf } from "./seedPixel";
-import { recordMaskEdit } from "./maskEditRecord";
+import { recordToolPaint, sliceGuard } from "./writeGuard";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -209,8 +209,10 @@ export async function runLevelSet(s: LevelSetSession): Promise<void> {
   }
 
   const nextTracked = new Map<number, number>();
+  const sourceId = (cache.getImage((csSeg as any).getLabelmapImageIds(s.segId)[s.seedZ]) as any)?.referencedImageId as string; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const guard = sliceGuard(s.segId, sourceId, s.segIndex, s.segIndex);
   for (let i = 0; i < finalMask.length; i++) {
-    if (!finalMask[i]) continue;
+    if (!finalMask[i] || !guard.allows(i)) continue;
     if (!nextTracked.has(i)) nextTracked.set(i, vm.getAtIndex(i));
     vm.setAtIndex(i, s.segIndex);
   }
@@ -232,7 +234,7 @@ export function commitLevelSet(): void {
   if (s && tracked) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const ids = ((csSeg as any).getLabelmapImageIds?.(s.segId) as string[] | undefined) ?? [];
-    recordMaskEdit(s.segId, ids, [...tracked].map(([i, before]) => ({ z: s.seedZ, i, before })), s.segIndex);
+    recordToolPaint(s.segId, ids, [...tracked].map(([i, before]) => ({ z: s.seedZ, i, before })), s.segIndex);
   }
   tracked = null;
   clearLevelSetSession();
