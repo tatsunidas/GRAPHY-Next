@@ -1739,7 +1739,14 @@ export interface PluginGammaSummary {
   stepMm: number;
 }
 
-export type PluginGammaResult = { ok: true; summary: PluginGammaSummary } | { ok: false; reason: string };
+/** ボクセルごとのガンマ値。格子は参照と同じで、`data` の並びは `loadVolume` と同じ。 */
+export interface PluginGammaVolume extends PluginVolumeGrid {
+  /** 数えなかった点（カットオフ未満・評価分布の外）は NaN。`maxGamma` を超える値は `maxGamma`。 */
+  data: Float32Array;
+  frameOfReferenceUid: string;
+}
+
+export type PluginGammaResult = { ok: true; summary: PluginGammaSummary; gamma: PluginGammaVolume } | { ok: false; reason: string };
 
 export type RoiCompareReason = "no-values" | "unit-mismatch" | "reference-zero" | "sum-zero" | "negative-mean";
 export type RoiCompareMetric = { value: number; reason: null } | { value: null; reason: RoiCompareReason };
@@ -1831,10 +1838,15 @@ interface PluginHostBase {
    */
   loadRtDose: (ref: PluginRtDoseRef, sopInstanceUid?: string) => Promise<PluginRtDoseReadResult>;
   /**
-   * ガンマ解析（要約のみ。別スレッドで計算する）。許容値・正規化・探索の条件は**必ず渡す**（既定値は無い）。
-   * 座標系（FrameOfReference）や単位が違う・指定が足りないときは `{ ok: false, reason }`。
+   * ガンマ解析。要約と、参照の格子のボクセルごとのガンマ値を返す（別スレッドで計算する）。
+   * 許容値・正規化・探索の条件は**必ず渡す**（既定値は無い）。`onProgress` は参照のスライスごとに 0〜1。
+   * `signal` で中止すると `gamma.aborted`。座標系（FrameOfReference）や単位が違う・指定が足りないときは `{ ok: false, reason }`。
    */
-  computeGamma: (spec: PluginGammaSpec) => Promise<PluginGammaResult>;
+  computeGamma: (
+    spec: PluginGammaSpec,
+    onProgress?: (fraction: number) => void,
+    signal?: AbortSignal,
+  ) => Promise<PluginGammaResult>;
   /**
    * 2 つの ROI の平均値から、差・比・Weber／Michelson コントラストを出す。
    * 出せない指標は `value: null` と理由（参照の平均が 0 なら `reference-zero`）。

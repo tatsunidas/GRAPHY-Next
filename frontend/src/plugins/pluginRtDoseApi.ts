@@ -8,7 +8,8 @@
  */
 import { doseUnreadableReason, listRtDoses, loadDose, type RtDoseSummary } from "../viewer/doseLoader";
 import type { GammaSpec, GammaSummary } from "../viewer/gamma/gammaCore";
-import { runGamma } from "../viewer/gamma/runGamma";
+import { runGammaVolume } from "../viewer/gamma/runGammaVolume";
+import type { PluginVolumeGrid } from "./pluginTypes";
 
 export interface PluginRtDoseRef {
   studyUid: string;
@@ -55,8 +56,15 @@ export interface PluginGammaSpec {
 
 export type PluginGammaSummary = GammaSummary;
 
-/** `reason`: `gamma.parameter` / `gamma.grid` / `gamma.frameOfReference` / `gamma.units` / `gamma.failed`。 */
-export type PluginGammaResult = { ok: true; summary: PluginGammaSummary } | { ok: false; reason: string };
+/** ボクセルごとのガンマ値。格子は参照と同じで、`data` の並びは `loadVolume` と同じ。 */
+export interface PluginGammaVolume extends PluginVolumeGrid {
+  /** 数えなかった点（カットオフ未満・評価分布の外）は NaN。`maxGamma` を超える値は `maxGamma`。 */
+  data: Float32Array;
+  frameOfReferenceUid: string;
+}
+
+/** `reason`: `gamma.parameter` / `gamma.grid` / `gamma.frameOfReference` / `gamma.units` / `gamma.aborted` / `gamma.failed`。 */
+export type PluginGammaResult = { ok: true; summary: PluginGammaSummary; gamma: PluginGammaVolume } | { ok: false; reason: string };
 
 export function listPluginRtDoses(ref: PluginRtDoseRef): Promise<PluginRtDoseSummary[]> {
   return listRtDoses(ref.studyUid, ref.seriesUid);
@@ -105,19 +113,35 @@ function gammaInput(d: PluginDoseGrid): GammaSpec["reference"] {
   };
 }
 
-export async function computePluginGamma(spec: PluginGammaSpec): Promise<PluginGammaResult> {
+export async function computePluginGamma(
+  spec: PluginGammaSpec,
+  onProgress?: (fraction: number) => void,
+  signal?: AbortSignal,
+): Promise<PluginGammaResult> {
   const grids = [spec?.reference, spec?.evaluated];
   if (grids.some((g) => !g?.data || !g.dims || !g.spacing || !isMatrix(g.indexToWorld) || !isMatrix(g.worldToIndex))) {
     return { ok: false, reason: "gamma.grid" };
   }
   try {
     // 欠けた許容値はそのまま渡し、計算の側で断る（ここで埋めない）。
-    const summary = await runGamma({
-      ...spec,
-      reference: gammaInput(spec.reference),
-      evaluated: gammaInput(spec.evaluated),
-    });
-    return { ok: true, summary };
+    const { gamma, summary } = await runGammaVolume(
+      { ...spec, reference: gammaInput(spec.reference), evaluated: gammaInput(spec.evaluated) },
+      onProgress,
+      signal,
+    );
+    const { dims, spacing, indexToWorld, worldToIndex, frameOfReferenceUid } = spec.reference;
+    return {
+      ok: true,
+      summary,
+      gamma: {
+        data: gamma,
+        dims: [dims[0], dims[1], dims[2]],
+        spacing: [spacing[0], spacing[1], spacing[2]],
+        indexToWorld: [...indexToWorld],
+        worldToIndex: [...worldToIndex],
+        frameOfReferenceUid,
+      },
+    };
   } catch (error) {
     const reason = error instanceof Error ? error.message : "";
     if (reason.startsWith("gamma.")) return { ok: false, reason };

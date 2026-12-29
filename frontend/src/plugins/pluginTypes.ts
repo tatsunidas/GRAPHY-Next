@@ -28,7 +28,7 @@ import type {
 import type { PluginRoiTableRequest } from "./pluginRoiTableApi";
 import type { RoiCompareInput, RoiCompareResult } from "../viewer/roiCompare";
 import type { SeriesRoiRow } from "../viewer/roiSeriesTable";
-export type { PluginDoseGrid, PluginGammaSummary } from "./pluginRtDoseApi";
+export type { PluginDoseGrid, PluginGammaSummary, PluginGammaVolume } from "./pluginRtDoseApi";
 export type { PluginDoseVolume, PluginGammaResult, PluginGammaSpec, PluginRtDoseReadResult, PluginRtDoseRef, PluginRtDoseSummary };
 export type { RoiCompareMetric, RoiCompareReason } from "../viewer/roiCompare";
 export type { SeriesRoi, SeriesRoiReason, SeriesRoiSet } from "../viewer/roiSeriesTable";
@@ -347,10 +347,15 @@ interface PluginHostBase {
    */
   loadRtDose: (ref: PluginRtDoseRef, sopInstanceUid?: string) => Promise<PluginRtDoseReadResult>;
   /**
-   * ガンマ解析（要約のみ。別スレッドで計算する）。許容値・正規化・探索の条件は**必ず渡す**（既定値は無い）。
-   * 座標系（FrameOfReference）や単位が違う・指定が足りないときは `{ ok: false, reason }`。
+   * ガンマ解析。要約と、参照の格子のボクセルごとのガンマ値を返す（別スレッドで計算する）。
+   * 許容値・正規化・探索の条件は**必ず渡す**（既定値は無い）。`onProgress` は参照のスライスごとに 0〜1。
+   * `signal` で中止すると `gamma.aborted`。座標系（FrameOfReference）や単位が違う・指定が足りないときは `{ ok: false, reason }`。
    */
-  computeGamma: (spec: PluginGammaSpec) => Promise<PluginGammaResult>;
+  computeGamma: (
+    spec: PluginGammaSpec,
+    onProgress?: (fraction: number) => void,
+    signal?: AbortSignal,
+  ) => Promise<PluginGammaResult>;
   /**
    * 2 つの ROI の平均値から、差・比・Weber／Michelson コントラストを出す。
    * 出せない指標は `value: null` と理由（参照の平均が 0 なら `reference-zero`）。
