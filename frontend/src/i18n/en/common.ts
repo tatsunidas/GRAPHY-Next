@@ -19,6 +19,7 @@ const dict: Record<string, string> = {
   "common.volumeMemExceeded": "Could not build the volume: loading the images exceeded the memory limit ({{budgetMb}} MB). Choose a series with fewer slices, or raise the limit in Settings > Viewer > Volume memory.",
   "common.volumeMemWarn": "Building a volume for this series needs about {{needMb}} MB, which exceeds the current limit of {{budgetMb}} MB. The app may become slow or unstable. Continue anyway?",
   "common.volumeMemCanceled": "Canceled at the memory check, so nothing was displayed.",
+  "common.mixedUnits": "The series mixes pixel value units, so this cannot be done ({{units}}).",
 
   // TagExtractor
   "common.add": "Add",

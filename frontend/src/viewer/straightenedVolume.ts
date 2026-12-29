@@ -40,7 +40,7 @@ export interface StraightenParams {
 /** ストレート化結果（積層 2D スライス）。 */
 export interface StraightenResult {
   /** frame-major（スライス k → 行 → 列）フラット配列。長さ = width*height*depth。 */
-  data: Int16Array;
+  data: Float32Array;
   width: number; // binormal（列）
   height: number; // normal（行）
   depth: number; // 弧長（スライス数）
@@ -100,8 +100,8 @@ export function buildStraightenedVolume(
   const height = side; // normal（行）
   const frame = width * height;
 
-  const data = new Int16Array(width * height * depth);
-  const oob = clampInt16(params.outOfBoundsValue);
+  const data = new Float32Array(width * height * depth);
+  const oob = params.outOfBoundsValue;
 
   for (let k = 0; k < depth; k++) {
     const s = Math.min(k * arcStep, length);
@@ -116,7 +116,7 @@ export function buildStraightenedVolume(
         const bOff = -half + col * crossStep;
         const p = add(rowPos, mul(f.binormal, bOff));
         const v = sampleAt(p);
-        data[rowBase + col] = Number.isFinite(v) ? clampInt16(Math.round(v)) : oob;
+        data[rowBase + col] = Number.isFinite(v) ? v : oob;
       }
     }
   }
@@ -132,15 +132,9 @@ export function buildStraightenedVolume(
   };
 }
 
-/** k 番目スライスの Int16 フレームを切り出す（派生シリーズ保存用）。 */
-export function straightenedFrame(result: StraightenResult, k: number): Int16Array {
+/** k 番目スライスのフレーム（モダリティ値）を切り出す（派生シリーズ保存用）。 */
+export function straightenedFrame(result: StraightenResult, k: number): Float32Array {
   const frame = result.width * result.height;
   const base = k * frame;
   return result.data.subarray(base, base + frame);
-}
-
-function clampInt16(v: number): number {
-  if (v < -32768) return -32768;
-  if (v > 32767) return 32767;
-  return v;
 }

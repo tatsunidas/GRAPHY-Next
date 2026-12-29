@@ -188,6 +188,29 @@ final class ModalityAttributeInheritance {
     }
 
     /**
+     * 本体の機能（リスライスなど、元と同じ量を作る派生）の {@code RescaleType}。元の画像が持つ単位
+     * （Rescale Type、Modality LUT のある画像は Modality LUT Type）を先に引き継ぎ、無ければ
+     * {@link #defaultRescaleType} に従う。引き継がないと、MR の単位は消え、HU でない CT の計算画像が HU になる。
+     *
+     * <p>プラグインの出力には使わない（元と同じ量とは限らない）。
+     */
+    static String sourceRescaleType(String modality, Attributes tmpl) {
+        String type = unit(tmpl.getString(Tag.RescaleType));
+        if (type != null) return type;
+        Attributes lut = tmpl.getNestedDataset(Tag.ModalityLUTSequence);
+        if (lut != null) {
+            String lutType = unit(lut.getString(Tag.ModalityLUTType));
+            if (lutType != null) return lutType;
+        }
+        return defaultRescaleType(modality, tmpl);
+    }
+
+    /** 単位として使える値だけを返す（空と、"US"＝未指定は null）。 */
+    private static String unit(String s) {
+        return s == null || s.isBlank() || "US".equalsIgnoreCase(s.trim()) ? null : s.trim();
+    }
+
+    /**
      * {@code RescaleType} の既定値をモダリティと {@code Units} から決める。
      *
      * <p>従来は「CT なら HU」しか無く、PET には何も入らなかった。PET の画素は
