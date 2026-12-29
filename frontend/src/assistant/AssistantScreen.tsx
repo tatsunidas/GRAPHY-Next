@@ -41,7 +41,10 @@ import { AttachError, MAX_ATTACHMENTS, classify } from "./attachments/limits";
 import { composeUserText, ingest, type Attachment, type IngestDeps } from "./attachments";
 import { loadPdfjs } from "./attachments/pdfLoader";
 import { extractVideoFrames } from "./attachments/video";
-import { MAX_RECORD_SEC } from "./voice/voiceFlow";
+import { downscaleDataUrl } from "../viewer/tileCapture";
+import { AudioFileChip, type AudioPick } from "./AudioFileChip";
+import { ImageGenPanel } from "./ImageGenPanel";
+import { MAX_RECORD_SEC, appendText } from "./voice/voiceFlow";
 import { useVoiceInput } from "./voice/useVoiceInput";
 
 const INGEST_DEPS: IngestDeps = { loadPdfjs, extractVideo: extractVideoFrames };
@@ -50,6 +53,10 @@ const INGEST_DEPS: IngestDeps = { loadPdfjs, extractVideo: extractVideoFrames };
 const MAX_IMAGE_B64 = 8 * 1024 * 1024;
 /** 1 メッセージの画像枚数。main の本文上限（20 MiB）に収めるための目安。 */
 const MAX_IMAGES = 3;
+/** 貼り付け・ファイルの画像を描き直すときの長辺の上限（これより大きい画像は縮める）。 */
+const FILE_IMAGE_MAX_EDGE = 4096;
+/** main が送る前に止めた理由（それ以外はコードのまま出す）。 */
+const EGRESS_ERRORS = ["egress-canceled", "unsupported-image", "egress-gate-failed", "egress-gate-missing", "keyless-not-approved"];
 /** ストリーム表示の更新間隔。1 トークンごとに Markdown を組み直さない。 */
 const FLUSH_MS = 80;
 
@@ -82,6 +89,7 @@ export function AssistantScreen() {
   const [capturing, setCapturing] = useState(false);
   /** 表示中のタイルから取った画像の数（焼き込み文字の注意を出す）。 */
   const [viewShots, setViewShots] = useState(0);
+  const [audio, setAudio] = useState<AudioPick | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [ingesting, setIngesting] = useState(0);
   const [askConfirm, setAskConfirm] = useState(false);
@@ -188,8 +196,9 @@ export function AssistantScreen() {
         setNote(t(`assistant.viewImage.err.${known.includes(code) ? code : "failed"}`));
         return;
       }
-      const { base64, mimeType } = r.image;
-      setImages((cur) => (cur.length >= MAX_IMAGES ? cur : [...cur, { base64, mimeType, url: `data:${mimeType};base64,${base64}` }]));
+      // 取り込んだバイト列のまま持つ（main が同じものかを確かめる）
+      const { base64, mimeType, source } = r.image;
+      setImages((cur) => (cur.length >= MAX_IMAGES ? cur : [...cur, { base64, mimeType, url: `data:${mimeType};base64,${base64}`, origin: "display", source }]));
       setViewShots((n) => n + 1);
     } finally {
       setCapturing(false);
@@ -197,7 +206,7 @@ export function AssistantScreen() {
   }, [bridge, sessionId, withRoi, cropRoi, images.length, t]);
 
   const addFiles = useCallback(
-    async (files: File[]) => {
+    async (files: File[], origin: "file" | "paste") => {
       setNote(null);
       let imgCount = images.length;
       let attCount = attachments.length;
@@ -212,8 +221,19 @@ export function AssistantScreen() {
             setNote(t(`assistant.image.${r.error}`));
             continue;
           }
+          // 描き直して送る（撮影場所などの付帯情報を落とし、向きの指定は画素に反映する）
+          const drawn = await downscaleDataUrl(r.url, FILE_IMAGE_MAX_EDGE).catch(() => null);
+          if (!drawn) {
+            setNote(t("assistant.image.read"));
+            continue;
+          }
+          const base64 = drawn.dataUrl.slice(drawn.dataUrl.indexOf(",") + 1);
           imgCount++;
-          setImages((cur) => (cur.length >= MAX_IMAGES ? cur : [...cur, r]));
+          setImages((cur) => (cur.length >= MAX_IMAGES ? cur : [...cur, { base64, mimeType: drawn.mimeType, url: drawn.dataUrl, origin }]));
+          continue;
+        }
+        if (classify(f.name, f.type) === "audio") {
+          setAudio({ file: f });
           continue;
         }
         if (attCount >= MAX_ATTACHMENTS) {
@@ -251,7 +271,7 @@ export function AssistantScreen() {
         return;
       }
       // 要約: 資料の断片と質問文は宛先へ出ていく。この PC の外へ出るときは、会話ごとに最初の 1 回だけ確認する。
-      if (!resolved.local && !facilityConfirmedRef.current) {
+      if (!resolved.thisPc && !facilityConfirmedRef.current) {
         setAskFacilityConfirm(true);
         return;
       }
@@ -282,14 +302,14 @@ export function AssistantScreen() {
     }
     if ((!typed && !attachments.length) || ingesting > 0 || state.pending !== null || !bridge?.aiChat) return;
     // 添付の内容は宛先へ出ていく。この PC の外へ出るときは、会話ごとに最初の 1 回だけ確認する。
-    if (attachments.length && resolved?.ok && !resolved.local && !confirmedRef.current) {
+    if (attachments.length && resolved?.ok && !resolved.thisPc && !confirmedRef.current) {
       setAskConfirm(true);
       return;
     }
     setAskConfirm(false);
     const text = typed || t("assistant.attach.defaultAsk");
     const composed = composeUserText(text, attachments, resolved?.ok === true && resolved.local === true);
-    const frameImages = attachments.flatMap((a) => a.images);
+    const frameImages = attachments.flatMap((a) => a.images.map((i) => ({ ...i, origin: "video" as const })));
     const allImages = [...images, ...frameImages];
     const hits = searchDocs(DOC_CHUNKS, text, { k: DOCS_K, maxChars: DOCS_MAX_CHARS, minScore: DOCS_MIN_SCORE });
     // 過去の画像は履歴に載せない（会話が長くなるほど本文上限に近づくため）。今回の添付だけ送る。
@@ -305,7 +325,7 @@ export function AssistantScreen() {
     const req: AiChatMessage[] = [
       { role: "system", text: buildSystemPrompt(locale, hits, { guide, canOperate, robot, skills: canOperate && !robot ? offered : undefined, pluginTools: canOperate && !robot && enabledPluginTools.length > 0, robotPluginTools: canOperate && robot && planEligible(enabledPluginTools).length > 0 }) },
       ...history,
-      { role: "user", text: composed.text, images: allImages.length ? allImages.map((i) => ({ base64: i.base64, mimeType: i.mimeType })) : undefined },
+      { role: "user", text: composed.text, images: allImages.length ? allImages.map((i) => ({ base64: i.base64, mimeType: i.mimeType, origin: i.origin })) : undefined },
     ];
     const shown = attachments.length ? `${attachments.map((a) => `📎 ${a.name}`).join("\n")}\n${text}` : text;
     dispatch({ type: "send", text: shown, images: allImages, sources: hits.map((h) => ({ file: h.file, heading: h.heading })) });
@@ -353,6 +373,12 @@ export function AssistantScreen() {
       flush();
     }
     dispatch({ type: "done", result });
+    // 確認の窓で取り消したら、書いた文と画像を入力へ戻す（選び直さずに済むように）
+    if (!result.ok && result.error === "egress-canceled") {
+      setInput(typed);
+      setImages(images);
+      setAttachments(attachments);
+    }
   }, [facility, summarize, facilityChunkList, facilityConfig, input, images, attachments, ingesting, resolved, t, state.pending, state.messages, bridge, locale, sessionId, flush, robot, enabledPluginTools, userSkills, pluginSkills]);
 
   const stop = useCallback(() => {
@@ -462,7 +488,7 @@ export function AssistantScreen() {
           chat: (sessionId, messages, tools) => bridge.aiChat!({ sessionId, messages, tools, temperature: 0 }),
           onProgress,
         }),
-      destination: ok ? (resolved.local ? null : { host: resolved.endpointHost }) : undefined,
+      destination: ok ? (resolved.thisPc ? null : { host: resolved.endpointHost }) : undefined,
     };
   }, [bridge, resolved, locale]);
   const macroCandidates = useMemo(() => candidatesFromActions(state.messages.flatMap((m) => m.actions ?? [])), [state.messages]);
@@ -471,12 +497,12 @@ export function AssistantScreen() {
     const files = Array.from(e.clipboardData.files);
     if (files.length && !facility) {
       e.preventDefault();
-      void addFiles(files);
+      void addFiles(files, "paste");
     }
   };
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
-    if (!facility) void addFiles(Array.from(e.dataTransfer.files));
+    if (!facility) void addFiles(Array.from(e.dataTransfer.files), "file");
   };
 
   // 用途が未設定、または鍵が要るのに鍵が無い提供元のときは送れない（送っても main が断る）。
@@ -561,7 +587,7 @@ export function AssistantScreen() {
       {macroOpen && macroApi && <MacroPanel api={macroApi} candidates={macroCandidates} busy={busy} t={t} onConvert={convertMacro} />}
       {skillOpen && skillApi && <SkillPanel api={skillApi} busy={busy} t={t} locale={locale} suggestion={skillSuggest} draft={skillDraft} onChanged={() => void reloadSkills()} reloadKey={skillsVersion} />}
       {note && <div style={S.note}>{note}</div>}
-      {attachments.length > 0 && !(resolved?.ok && resolved.local) && (
+      {attachments.length > 0 && !(resolved?.ok && resolved.thisPc) && (
         <div style={S.note} data-testid="assistant-attach-dest">
           {t("assistant.attach.dest", { host: resolved?.ok ? resolved.endpointHost : "?" })}
         </div>
@@ -650,6 +676,12 @@ export function AssistantScreen() {
           ))}
         </div>
       )}
+      {audio && !facility && (
+        <AudioFileChip pick={audio} t={t} onClose={() => setAudio(null)} onText={(text) => setInput((cur) => appendText(cur, text))} />
+      )}
+      {!facility && bridge?.aiImageGenerate && (
+        <ImageGenPanel images={images} instruction={input} busy={busy} t={t} />
+      )}
       {voice.available && voice.phase === "confirm" && voice.readiness.kind === "ready" ? (
         <div style={S.confirm} data-testid="assistant-voice-confirm">
           <span style={{ flex: "1 1 100%" }}>{t("assistant.voice.confirm", { host: voice.readiness.host })}</span>
@@ -712,11 +744,11 @@ export function AssistantScreen() {
         <input
           ref={fileRef}
           type="file"
-          accept="image/*,video/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.tsv,.json,.log,.xml,.yaml,.yml,.ini"
+          accept="image/*,video/*,audio/*,.wav,.mp3,.m4a,.ogg,.flac,.pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.tsv,.json,.log,.xml,.yaml,.yml,.ini"
           multiple
           hidden
           onChange={(e) => {
-            void addFiles(Array.from(e.target.files ?? []));
+            void addFiles(Array.from(e.target.files ?? []), "file");
             e.target.value = "";
           }}
         />
@@ -826,7 +858,11 @@ function Bubble({
           </div>
         ))}
         {m.canceled && <div style={S.dim}>{t("assistant.canceled")}</div>}
-        {m.error && <div style={S.err}>{t("assistant.error", { error: m.error })}</div>}
+        {m.error && (
+          <div style={S.err} data-testid="assistant-msg-error">
+            {EGRESS_ERRORS.includes(m.error) ? t(`assistant.egress.${m.error}`) : t("assistant.error", { error: m.error })}
+          </div>
+        )}
         {m.droppedImages ? <div style={S.warn}>{t("assistant.dropped", { n: m.droppedImages })}</div> : null}
         {m.degraded && (
           <div style={S.warn} data-testid="assistant-degraded">

@@ -652,6 +652,11 @@ export interface CapturedImageResult {
   mimeType: string;
   w: number;
   h: number;
+  /** 焼き込みマスクの状態・タグの申告・画面の説明・元の画像（確認の窓と派生の保存に使う）。 */
+  mask?: "masked" | "none" | "not-applied";
+  burnedIn?: boolean;
+  label?: string;
+  source?: import("../../viewer2d/assistantBridge").CaptureSource;
 }
 
 /** 2D 窓から返る実行結果。`inverse` を順に実行すると元に戻る。 */

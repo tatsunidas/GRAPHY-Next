@@ -8,7 +8,7 @@
  *   2. 宣言しているプラグインには host.ai / host.file が渡る
  *   3. 鍵が未設定なら、同意を求める前に no-api-key で止まる（無駄な同意を取らない）
  *   4. 🔴 pluginId なし・未知・権限なしを名乗る直接呼び（renderer から window.graphyDesktop.aiGenerate）は main が拒否する
- *   5. 鍵を入れると main のネイティブ確認が出る（直接呼びでもプラグイン経由でも）。宛先・プロンプト・サムネイルが付く
+ *   5. 鍵を入れると main の確認の窓が出る（直接呼びでもプラグイン経由でも）。宛先・プロンプト・画像が出る
  *   6. 取り消すと canceled が返り、**送信は起きない**
  *   7. 設定画面でキーを保存すると「設定済み」になり、GET /api/settings には**含まれない**
  *   8. 保存した秘密ファイルが**平文でない**
@@ -129,7 +129,7 @@ async function main(): Promise<void> {
     await viewerPage.getByTestId("series-viewer-root").first().waitFor({ state: "visible", timeout: 15_000 });
     await viewerPage.waitForTimeout(2000);
 
-    // main のネイティブ確認はスタブする（実クラウド・実ダイアログを持ち込まない）。finally で必ず元に戻す。
+    // 鍵や権限で先に弾かれる場合に、ネイティブの確認も出ないことを数える。finally で必ず元に戻す。
     type Dlg = { calls: { message: string; detail: string; hasIcon: boolean; hasCheckbox: boolean }[]; answer: number };
     await driver.app.evaluate(({ dialog }) => {
       const g = globalThis as unknown as { __dlg: Dlg & { orig: unknown } };
@@ -146,7 +146,6 @@ async function main(): Promise<void> {
       };
     });
     const dlg = () => driver.app.evaluate(() => (globalThis as unknown as { __dlg: Dlg }).__dlg);
-    const setAnswer = (n: number) => driver.app.evaluate((_a, v) => { (globalThis as unknown as { __dlg: Dlg }).__dlg.answer = v; }, n);
     const denied = await runProbe(viewerPage, "ai-egress-denied", "__aiEgressDenied", true);
     check(denied.hasAi === true, "権限が無くても host.ai は渡る（拒否は呼び出し時）", denied.hasAi);
     check(
@@ -197,7 +196,7 @@ async function main(): Promise<void> {
 
     await mainPage.getByTestId("dialog-close-button").click();
 
-    // --- 3. 送信前の同意（main のネイティブ確認。ダイアログはスタブし、節の終わりで必ず戻す） ---
+    // --- 3. 送信前の同意（main の確認の窓） ---
     console.log("\n[3] 送信前の同意（main）");
     const direct = (extra: Record<string, unknown>) =>
       viewerPage!.evaluate(
@@ -221,33 +220,54 @@ async function main(): Promise<void> {
       check(noPerm.error === "unknown-caller", "🔴 直接呼び（ai-egress 未宣言のプラグインを名乗る）は拒否される", noPerm);
       check((await dlg()).calls.length === 0, "🔴 拒否された呼び出しでは確認ダイアログも出ない（送信経路に入らない）");
 
-      // 🔴 ai-egress を宣言したプラグインを名乗る直接呼び: 確認が main で出て、取り消すと送信されない。
-      await setAnswer(1);
-      const cancelDirect = await direct({ claimedPluginId: "ai-egress-check", scopeKey: "s-direct" });
-      let d = await dlg();
-      check(d.calls.length === 1, "🔴 直接呼びでも main の確認ダイアログが出る", d.calls.length);
+      // 🔴 ai-egress を宣言したプラグインを名乗る直接呼び: 確認の窓（main が描く）が出て、取り消すと送信されない。
+      const consentWindow = async () => {
+        const until = Date.now() + 15_000;
+        while (Date.now() < until) {
+          const w = driver.app.windows().find((x) => !x.isClosed() && x.url().endsWith("aiConsent.html"));
+          if (w) {
+            await w.getByTestId("ai-consent-ok").waitFor({ state: "visible", timeout: 5000 });
+            return w;
+          }
+          await viewerPage!.waitForTimeout(100);
+        }
+        throw new Error("確認の窓が開かない");
+      };
+      const readAndCancel = async () => {
+        const w = await consentWindow();
+        const seen = {
+          title: (await w.getByTestId("ai-consent-title").textContent()) ?? "",
+          rows: (await w.getByTestId("ai-consent-rows").textContent()) ?? "",
+          images: await w.getByTestId("ai-consent-images").locator("img").count(),
+        };
+        await w.screenshot({ path: path.join(OUT_DIR, "3-consent.png") });
+        await w.getByTestId("ai-consent-cancel").click().catch(() => undefined);
+        return seen;
+      };
+
+      const pendingDirect = direct({ claimedPluginId: "ai-egress-check" });
+      const seenDirect = await readAndCancel();
+      const cancelDirect = await pendingDirect;
       check(cancelDirect.ok === false && cancelDirect.error === "canceled", "🔴 取り消すと canceled が返る（送信しない）", cancelDirect);
-      check(d.calls[0]?.message.includes("generativelanguage.googleapis.com") === true, "宛先ホストが表示される（main が解決した値）", d.calls[0]?.message);
-      check(d.calls[0]?.detail.includes("DIRECT CALL PROBE") === true, "プロンプトが表示される", d.calls[0]?.detail);
-      check(d.calls[0]?.hasIcon === true, "送信する画像のサムネイルが付く", d.calls[0]);
-      check(d.calls[0]?.hasCheckbox === true, "scopeKey があれば『再確認しない』が選べる");
-      check(d.calls[0]?.message.includes("自己申告") === true, "プラグイン名は自己申告と明記される", d.calls[0]?.message);
+      check(seenDirect.rows.includes("generativelanguage.googleapis.com"), "宛先ホストが表示される（main が解決した値）", seenDirect.rows);
+      check(seenDirect.rows.includes("DIRECT CALL PROBE"), "プロンプトが表示される", seenDirect.rows);
+      check(seenDirect.images === 1, "送信する画像が表示される", seenDirect.images);
+      check(seenDirect.title.includes("自己申告"), "プラグイン名は自己申告と明記される", seenDirect.title);
 
       // プラグイン経由（host.ai.generate）でも同じ。
       await viewerPage!.evaluate(() => { delete (window as unknown as Record<string, unknown>).__aiEgressCheck; });
       await viewerPage!.getByTestId("viewer2d-menu-plugins").click();
       await viewerPage!.getByTestId("plugin-item-ai-egress-check").click();
+      const seenPlugin = await readAndCancel();
       await viewerPage!.waitForFunction(
         () => (window as unknown as Record<string, Probe>).__aiEgressCheck?.outcome !== undefined,
         undefined,
         { timeout: 20_000 },
       );
       const viaPlugin = await viewerPage!.evaluate(() => (window as unknown as Record<string, Probe>).__aiEgressCheck);
-      d = await dlg();
-      check(d.calls.length === 2, "🔴 プラグイン経由でも main の確認が出る", d.calls.length);
-      check(viaPlugin.outcome?.error === "canceled", "🔴 プラグイン経由でも取り消すと canceled（送信しない）", viaPlugin.outcome);
-      check(d.calls[1]?.detail.includes("AUTOMATOR PROBE") === true, "プロンプト(先頭)が表示される", d.calls[1]?.detail);
-      console.log("  [未達] 承認して実際に外部へ送る経路（実クラウド・課金を持ち込まないため）。main の関門は単体テスト（aiEgressGate.test.js）のみ");
+      check(viaPlugin.outcome?.error === "canceled", "🔴 プラグイン経由でも確認が出て、取り消すと canceled（送信しない）", viaPlugin.outcome);
+      check(seenPlugin.rows.includes("AUTOMATOR PROBE"), "プロンプト(先頭)が表示される", seenPlugin.rows);
+      console.log("  [未達] 承認して実際に外部へ送る経路（実クラウド・課金を持ち込まないため）。承認して送る側は aiEgressCheck.ts が偽サーバーで確かめる");
     }
   } finally {
     await driver.app

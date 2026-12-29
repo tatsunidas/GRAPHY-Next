@@ -35,7 +35,7 @@ let seq = 0;
 export async function ingest(file: File, deps: IngestDeps): Promise<Attachment> {
   const kind = classify(file.name, file.type);
   if (kind === "legacy") throw new AttachError("legacy");
-  if (kind === "unknown" || kind === "image") throw new AttachError("unsupported");
+  if (kind === "unknown" || kind === "image" || kind === "audio") throw new AttachError("unsupported");
   if (file.size > MAX_BYTES[kind]) throw new AttachError("tooLarge");
   const base: Attachment = { id: `at-${++seq}`, name: file.name, kind, size: file.size, text: "", totalChars: 0, images: [], identifiers: false };
   if (kind === "video") {

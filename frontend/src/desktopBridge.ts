@@ -141,6 +141,8 @@ export type AiResolveResult =
       toolMode?: "native" | "none";
       /** この PC・院内の宛先か（自動フォールバックの対象になり得る）。 */
       local?: boolean;
+      /** この PC の中（ループバック）の宛先か。**送る前の確認を省けるのはこれだけ**（院内の宛先は確認する）。 */
+      thisPc?: boolean;
       /**
        * 平文 http で送る宛先か（院内に自分で立てたサーバだけ起こりうる）。
        *
@@ -171,6 +173,10 @@ export interface AiProviderEntry {
   thinkingLevel?: string;
   /** 鍵が要らない提供元（ループバックのローカルモデル）。鍵の欄・未設定の警告を出さない。 */
   keyless?: boolean;
+  /** この PC の中（ループバック）の宛先。 */
+  thisPc?: boolean;
+  /** API キーを使わない院内の宛先が、本体の窓で承認済み。 */
+  keylessApproved?: boolean;
   /** パスの組み方（`kind` の既定を上書きしたいときだけ）。 */
   pathStyle?: string;
   /** API バージョン（Azure は必須・Gemini は `v1beta` 等）。 */
@@ -257,11 +263,18 @@ export type AiGenerateResult =
     }
   | { ok: false; error: string; status?: number; kind?: string };
 
+export type AiImageOrigin = "display" | "paste" | "file" | "video" | "generated";
+
+export type AiImageGenerateResult =
+  | { ok: true; image?: { base64: string; mimeType: string }; text?: string; blockReason?: string; provenance?: AiProvenance }
+  | { ok: false; error: string };
+
 /** 会話 1 件。画像は `user` だけが持てる。ツール結果は `tool`（`toolCallId` と `toolName` を付ける）。 */
 export interface AiChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   text?: string;
-  images?: { base64: string; mimeType?: string }[];
+  /** `origin` は画像の出所（確認の窓と送信の記録に出る）。`display` は main が取り込みと突き合わせて確かめる。 */
+  images?: { base64: string; mimeType?: string; origin?: AiImageOrigin }[];
   toolCalls?: AiToolCall[];
   toolCallId?: string;
   toolName?: string;
@@ -602,6 +615,10 @@ export interface GraphyDesktop {
    * 同意画面に出す宛先と実際の宛先がずれる余地ができる）。
    */
   aiResolve?: (capability: AiCapability) => Promise<AiResolveResult>;
+  /** 画像 → 画像（アシスタント窓だけ）。送る前の確認は main が出す。 */
+  aiImageGenerate?: (req: { prompt: string; imageBase64: string; origin?: AiImageOrigin }) => Promise<AiImageGenerateResult>;
+  /** 外部へ送った記録のフォルダを開く。 */
+  aiSendLogOpen?: () => Promise<{ ok: boolean; error?: string }>;
   /**
    * 会話（text-to-text・ツール・ストリーミング）。**アシスタント窓（`#assistant`）以外から呼ぶと
    * main が `forbidden` を返す**——プラグインが同じ realm からこの口を使えないようにするため。

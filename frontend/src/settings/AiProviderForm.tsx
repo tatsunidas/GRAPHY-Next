@@ -33,9 +33,7 @@ export interface ProviderDraft {
   apiVersion: string;
   authHeader: string;
   authPrefix: string;
-  /**
-   * 鍵なし（`auth: "none"`）を保つ。**画面からは変えられない**（手で書いた設定を黙って落とさないための持ち回り）。
-   */
+  /** API キーを使わない（`auth: "none"`）。この PC の中か、院内の宛先だけ（main が検査する）。 */
   authNone: boolean;
   /** 会話のツール呼び出しの扱い。画面からは変えられない（持ち回りだけ）。 */
   toolMode: string;
@@ -65,7 +63,19 @@ const DEFAULTS: Record<string, { auth: string; prefix: string; apiVersion: strin
     apiVersion: "2024-10-21",
     path: { "image-to-image": "/openai/deployments/<model>/images/edits", "image-to-text": "/openai/deployments/<model>/chat/completions" },
   },
+  anthropic: {
+    auth: "x-api-key",
+    prefix: "",
+    apiVersion: "2026-10-21",
+    path: { "image-to-text": "/v1/messages", "text-to-text": "/v1/messages" },
+  },
 };
+
+/** 系統が持たない用途（欄を使えなくする）。 */
+export const UNSUPPORTED_BY_KIND: Record<string, readonly string[]> = { anthropic: ["image-to-image", "speech-to-text"] };
+
+/** Anthropic を選んだときに入れておくモデル名（公式の現行のもの）。利用者が書き換えられる。 */
+export const ANTHROPIC_DEFAULT_MODEL = "claude-opus-5-6";
 
 /**
  * 取得した名前を、用途ごとの候補に分ける。
@@ -102,6 +112,7 @@ export function emptyDraft(capabilities: string[]): ProviderDraft {
 export const PRESETS = [
   { key: "openai", label: "OpenAI", id: "openai", kind: "openai", endpoint: "https://api.openai.com" },
   { key: "gemini", label: "Google Gemini", id: "gemini", kind: "gemini", endpoint: "https://generativelanguage.googleapis.com" },
+  { key: "anthropic", label: "Anthropic", id: "anthropic", kind: "anthropic", endpoint: "https://api.anthropic.com" },
   { key: "azure", label: "Azure OpenAI", id: "azure-openai", kind: "azure-openai", endpoint: "" },
   { key: "other", label: "", id: "", kind: "openai", endpoint: "" },
 ] as const;
@@ -115,7 +126,11 @@ export function presetDraft(key: PresetKey, existingIds: string[], capabilities:
   const p = PRESETS.find((x) => x.key === key) ?? PRESETS[PRESETS.length - 1];
   let id: string = p.id;
   for (let n = 2; id && existingIds.includes(id); n++) id = `${p.id}-${n}`;
-  return { ...emptyDraft(capabilities), id, label: p.label, kind: p.kind, endpoint: p.endpoint };
+  const draft = { ...emptyDraft(capabilities), id, label: p.label, kind: p.kind, endpoint: p.endpoint };
+  if (p.kind === "anthropic") {
+    for (const c of ["image-to-text", "text-to-text"]) if (c in draft.models) draft.models[c] = ANTHROPIC_DEFAULT_MODEL;
+  }
+  return draft;
 }
 
 export function toDraft(p: AiProviderEntry, capabilities: string[]): ProviderDraft {
@@ -142,7 +157,7 @@ export function toDraft(p: AiProviderEntry, capabilities: string[]): ProviderDra
 /** 下書きを保存する形へ。**空欄は項目ごと落とす**（「未指定＝既定」を保つ）。 */
 export function fromDraft(d: ProviderDraft): AiProviderEntry {
   const models: Record<string, string> = {};
-  for (const [k, v] of Object.entries(d.models)) if (v.trim()) models[k] = v.trim();
+  for (const [k, v] of Object.entries(d.models)) if (v.trim() && !UNSUPPORTED_BY_KIND[d.kind]?.includes(k)) models[k] = v.trim();
   const paths: Record<string, string> = {};
   for (const [k, v] of Object.entries(d.paths)) if (v.trim()) paths[k] = v.trim();
   const out: AiProviderEntry = {
@@ -223,7 +238,7 @@ export function AiProviderForm({ draft: initial, isNew, capabilities, others, de
 
   // 一覧を取れるか。Azure は一覧の API が無い／公式以外の接続先は鍵を送れない（main が決める）ので手入力。
   const listable = isNew
-    ? (preset === "openai" || preset === "gemini") && !endpointCustom
+    ? (preset === "openai" || preset === "gemini" || preset === "anthropic") && !endpointCustom
     : hasApiKey === true && draft.kind !== "azure-openai" && draft.pathStyle !== "azure-deployment";
   /** 直近に一覧を取った鍵（新規のみ）。同じ鍵で何度も取らない。 */
   const [fetchedKey, setFetchedKey] = useState<string | null>(null);
@@ -314,6 +329,7 @@ export function AiProviderForm({ draft: initial, isNew, capabilities, others, de
           <option value="openai">{t("settings.ai.provider.kind.openai")}</option>
           <option value="gemini">{t("settings.ai.provider.kind.gemini")}</option>
           <option value="azure-openai">{t("settings.ai.provider.kind.azure")}</option>
+          <option value="anthropic">{t("settings.ai.provider.kind.anthropic")}</option>
         </select>
       </Field>}
 
@@ -332,10 +348,21 @@ export function AiProviderForm({ draft: initial, isNew, capabilities, others, de
       </Field>
       <p style={helpBlock}>{t("settings.ai.provider.endpoint.help")}</p>
 
+      {fixed ? null : (
+        <>
+          <Field label={t("settings.ai.provider.keyless")}>
+            <input type="checkbox" checked={draft.authNone} onChange={(e) => { set({ authNone: e.target.checked, ...(e.target.checked ? { authHeader: "", authPrefix: "" } : {}) }); setApiKey(""); }}
+                   data-testid="ai-provider-field-keyless" />
+          </Field>
+          <p style={helpBlock}>{t("settings.ai.provider.keyless.help")}</p>
+        </>
+      )}
+
       {isNew ? (
         <>
           <Field label={t("settings.ai.key")}>
             <input type="password" style={input} value={apiKey} onChange={(e) => setApiKey(e.target.value)} onBlur={onKeyBlur}
+                   disabled={draft.authNone} placeholder={draft.authNone ? t("settings.ai.provider.keyless.unused") : ""}
                    spellCheck={false} autoComplete="off" data-testid="ai-provider-field-apikey" />
           </Field>
           <p style={helpBlock}>{t("settings.ai.provider.key.help")}</p>
@@ -347,9 +374,10 @@ export function AiProviderForm({ draft: initial, isNew, capabilities, others, de
           <input
             style={input}
             list={`ai-model-options-${cap}`}
-            value={draft.models[cap] ?? ""}
+            value={UNSUPPORTED_BY_KIND[draft.kind]?.includes(cap) ? "" : draft.models[cap] ?? ""}
+            disabled={UNSUPPORTED_BY_KIND[draft.kind]?.includes(cap)}
             onChange={(e) => set({ models: { ...draft.models, [cap]: e.target.value } })}
-            placeholder={t("settings.ai.provider.models.unused")}
+            placeholder={UNSUPPORTED_BY_KIND[draft.kind]?.includes(cap) ? t("settings.ai.provider.models.anthropicUnsupported") : t("settings.ai.provider.models.unused")}
             spellCheck={false}
             data-testid={`ai-provider-field-model-${cap}`}
           />

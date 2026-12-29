@@ -69,6 +69,10 @@ const assistantPluginTools = require("./assistantPluginTools");
 const assistantExportImage = require("./assistantExportImage");
 const { createGate: createAiEgressGate } = require("./aiEgressGate");
 const aiProviders = require("./aiProviders");
+const aiConsent = require("./aiConsent");
+const { createImageGate } = require("./aiImageGate");
+const { createSendLog } = require("./aiSendLog");
+const { createApprovalStore } = require("./aiKeylessApproval");
 const computeEndpoints = require("./computeEndpoints");
 const localPython = require("./localPython");
 const localJupyter = require("./localJupyter");
@@ -2202,43 +2206,58 @@ function migrateTlsPasswords() {
 
 // AI 中継。CSP によりレンダラからは外部 API を叩けないため main が肩代わりする。
 // 用途 → 提供元の解決と応答の正規化は aiGateway / aiAdapters が行う（fw/ai-routing-design.md）。
-// 🔴 プラグインは renderer に import() されるので、この口は直接呼べてしまう。同意と監査は renderer ではなくここ（aiEgressGate）で行う。
-//    呼び出し元プラグインは区別できないため、claimedPluginId は自己申告（インストール済みで ai-egress を宣言した id のみ受理）。
+// 🔴 画像を送る経路はすべて aiGateway の中で関門（aiImageGate）を通る。確認の窓と記録は main が持つ——
+//    プラグインは renderer に import() されるので、renderer 側の確認は迂回できるため。
+const aiLocale = () => (localeIsJa() ? "ja" : "en");
+const aiConsentParent = () => BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows().find((w) => !w.isDestroyed()) || null;
+const aiSendLog = createSendLog({ dir: path.join(app.getPath("userData"), "ai-send-log"), locale: aiLocale });
+const aiImageGate = createImageGate({
+  confirm: (info) => aiConsent.askSend(aiConsentParent, info, aiLocale()),
+  log: (entry) => aiSendLog.append(entry),
+});
+aiGateway.setImageGate(aiImageGate);
+const aiKeylessApprovals = createApprovalStore({ dir: app.getPath("userData") });
+aiGateway.setKeylessCheck((endpoint) => aiKeylessApprovals.isApproved(endpoint));
+
+// プラグインの呼び出し元の確認（インストール済みで ai-egress を宣言した id だけ）。claimedPluginId は自己申告。
 const aiEgressGate = createAiEgressGate({
   lookupPlugin: async (id) => {
     const list = await fetchPluginList();
     return (list || []).find((p) => p && p.id === id) || null;
   },
-  resolve: (capability) => aiGateway.resolveCapability(capability),
-  confirm: async (info) => {
-    const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows().find((w) => !w.isDestroyed()) || undefined;
-    let icon;
-    try {
-      const img = nativeImage.createFromBuffer(Buffer.from(info.imageBase64, "base64"));
-      if (!img.isEmpty()) icon = img.resize({ width: 160 });
-    } catch {
-      icon = undefined;
-    }
-    const r = await dialog.showMessageBox(win, {
-      type: "warning",
-      buttons: ["送る", "取り消す"],
-      defaultId: 1,
-      cancelId: 1,
-      title: "外部 AI への送信の確認",
-      message: `プラグイン「${info.pluginName}」（自己申告）が、画像を外部の AI（${info.host}）へ送ろうとしています。`,
-      detail:
-        `モデル: ${info.model}\n指示: ${info.prompt}${info.plaintext ? "\n⚠ 暗号化されない通信で送られます。" : ""}\n\n` +
-        "DICOM タグは含まれませんが、画素に焼き込まれた患者情報（バーンドイン注釈）は消えません。サムネイルで確認してください。送りますか？",
-      ...(icon ? { icon } : {}),
-      ...(info.canRemember ? { checkboxLabel: "このシリーズでは再確認しない", checkboxChecked: false } : {}),
-    });
-    return { ok: r.response === 0, remember: r.response === 0 && r.checkboxChecked === true };
-  },
-  audit: (line) => console.log(line),
 });
 ipcMain.handle("graphy:ai-generate", async (_e, req) => {
   const g = await aiEgressGate.check(req);
-  return g.ok ? aiGateway.generate(g.req) : { ok: false, error: g.error };
+  if (!g.ok) return { ok: false, error: g.error };
+  const res = await aiGateway.generate(g.req, { sender: "plugin", pluginName: g.pluginName });
+  // 確認の窓での取り消しは、プラグインには従来どおり "canceled" で返す
+  return !res.ok && res.error === "egress-canceled" ? { ...res, error: "canceled" } : res;
+});
+// アシスタントの［画像を作る］。会話と同じくアシスタント窓だけが呼べる。
+ipcMain.handle("graphy:ai-image-generate", async (e, req) => {
+  if (!isAssistantSender(e)) return { ok: false, error: "forbidden" };
+  const r = req || {};
+  const res = await aiGateway.generate(
+    {
+      capability: "image-to-image",
+      prompt: typeof r.prompt === "string" ? r.prompt.slice(0, 4000) : "",
+      imageBase64: typeof r.imageBase64 === "string" ? r.imageBase64 : "",
+      mimeType: "image/png",
+      origin: r.origin,
+    },
+    { sender: "assistant" },
+  );
+  if (!res.ok) return { ok: false, error: res.error };
+  return { ok: true, image: res.image, text: res.text, blockReason: res.blockReason, provenance: res.provenance };
+});
+// 外部への送信の記録（画像と本文は書かない）のフォルダを開く。
+ipcMain.handle("graphy:ai-sendlog-open", async () => {
+  try {
+    const error = await shell.openPath(aiSendLog.ensureDir());
+    return error ? { ok: false, error } : { ok: true };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
 });
 
 // 会話（text-to-text・ツール・ストリーミング）。**アシスタント窓（#assistant）だけが呼べる**——
@@ -2323,6 +2342,11 @@ ipcMain.handle("graphy:assistant-viewer-cmd", (e, sessionId, cmd) => {
   const dest = aiGateway.resolveCapability("text-to-text");
   const includeLabels = !!(dest && dest.ok && dest.local === true);
   const win = BrowserWindow.fromWebContents(e.sender);
+  const noteCapture = (r) => {
+    // 「表示中の画像」の出所は、ここで main が受け取った画像との一致だけで決める（画面側の申告は使わない）。
+    if (cmd && cmd.kind === "captureView" && r && r.ok && r.image) aiImageGate.noteCapture(r.image.base64, r.image);
+    return r;
+  };
   return viewerRelay.relay(sessionId, cmd && typeof cmd === "object" ? { ...cmd, includeLabels } : cmd, {
     // プラグインのツール: 名前は main の一覧（利用者がオンにしたものだけ）で引き直す。結果を外部 AI へ返す前に承認を取る。
     pluginTools: {
@@ -2330,7 +2354,7 @@ ipcMain.handle("graphy:assistant-viewer-cmd", (e, sessionId, cmd) => {
         const on = pluginToolStore.enabled();
         return pluginToolEntries.find((x) => x.name === name && on.has(x.pluginId)) || null;
       },
-      external: !(dest && dest.ok && dest.local === true),
+      external: !(dest && dest.ok && dest.thisPc === true),
       confirmSend: async (entry, preview) => {
         if (!win || win.isDestroyed()) return false;
         const r = await dialog.showMessageBox(win, {
@@ -2360,9 +2384,9 @@ ipcMain.handle("graphy:assistant-viewer-cmd", (e, sessionId, cmd) => {
         return r.response === 0;
       },
     },
-    // ROI の計測値: 外部宛てのときは、返す前に承認を取る（セッションに 1 回）。宛先がローカルと判定できたときだけ省く。
+    // ROI の計測値: この PC 以外が宛先のときは、返す前に承認を取る（セッションに 1 回）。
     measurements: {
-      external: !(dest && dest.ok && dest.local === true),
+      external: !(dest && dest.ok && dest.thisPc === true),
       confirmSend: async (preview) => {
         if (!win || win.isDestroyed()) return false;
         const r = await dialog.showMessageBox(win, {
@@ -2377,31 +2401,14 @@ ipcMain.handle("graphy:assistant-viewer-cmd", (e, sessionId, cmd) => {
         return r.response === 0;
       },
     },
-    // 表示中のタイルの画像（焼き込み文字に患者情報がありうる）: 画像を返す前に毎回承認を取る。宛先がローカルと判定できたときだけ省く。
+    // 表示中のタイルの画像（焼き込み文字に患者情報がありうる）: 確認は、指示と一緒に送る時点の関門（aiImageGate）が毎回取る。
     // 会話は text-to-text の提供元が image-to-text のモデルを持つときだけ画像を送るので、同じ提供元のときだけ「対応」とする。
     capture: {
-      external: !(dest && dest.ok && dest.local === true),
+      external: false,
       imageModelOk: (() => {
         const img = aiGateway.resolveCapability("image-to-text");
         return !!(dest && dest.ok && img && img.ok && img.providerId === dest.providerId);
       })(),
-      confirmSend: async (image) => {
-        if (!win || win.isDestroyed()) return false;
-        const thumb = nativeImage.createFromBuffer(Buffer.from(image.base64, "base64"));
-        if (thumb.isEmpty()) return false;
-        const img = aiGateway.resolveCapability("image-to-text");
-        const r = await dialog.showMessageBox(win, {
-          type: "warning",
-          icon: thumb.resize({ width: 160 }),
-          buttons: ["添付する", "取り消す"],
-          defaultId: 1,
-          cancelId: 1,
-          title: "アシスタントの操作の確認",
-          message: `2D ビューアの表示中の画像を、外部の AI（${dest && dest.label ? dest.label : "不明"}）へ送る質問に添付します。`,
-          detail: `送り先: ${dest && dest.endpointHost ? dest.endpointHost : "不明"}${img && img.model ? `（モデル: ${img.model}）` : ""}\n\n画像に患者の氏名・ID などの文字が焼き込まれていないか確認してください。添付しますか？`,
-        });
-        return r.response === 0;
-      },
     },
     // 🔴 データを変える操作は、実行のたびにここ（main の描くダイアログ）で承認を取る。文面は main が持つ（レンダラの値は使わない）。
     confirm: async (id) => {
@@ -2418,7 +2425,7 @@ ipcMain.handle("graphy:assistant-viewer-cmd", (e, sessionId, cmd) => {
       });
       return r.response === 0;
     },
-  });
+  }).then(noteCapture);
 });
 // プラグインが宣言した AI ツール（aiTools[]）の一覧とオン/オフ。一覧は backend の GET /api/plugins（検査済み）から main が組み直す。
 // 既定は全プラグインがオフ。アシスタント窓の設定パネルで利用者が切り替える。
@@ -2520,6 +2527,9 @@ ipcMain.handle("graphy:ai-providers-get", () => {
       ...(p.headers ? { headers: p.headers } : {}),
       // 平文 http の宛先。画面が印を出す（院内アドレスのみ許される）。
       ...(p.plaintext ? { plaintext: true } : {}),
+      // 鍵なしの院内サーバーは、宛先が承認済みか（未承認には送らない）。
+      ...(p.auth === "none" && !aiProviders.isThisPcProvider(p) ? { keylessApproved: aiKeylessApprovals.isApproved(p.endpoint) } : {}),
+      ...(aiProviders.isThisPcProvider(p) ? { thisPc: true } : {}),
       // 鍵が入っているかだけを返す。**値は返さない。**
       hasApiKey: !!aiProviders.secretKeyCandidates(p.id).find((k) => secretStore.statusOf(k).hasValue),
       secretKey: aiProviders.secretKeyFor(p.id),
@@ -2576,7 +2586,18 @@ ipcMain.handle("graphy:ai-providers-set", async (e, rawCfg) => {
     const prev = before.get(p.id);
     if (prev === undefined || prev !== destinationOf(p)) added.push(`${p.id}: ${p.endpoint}`);
   }
-  if (added.length > 0) {
+  // API キーを使わない院内の宛先は、本体の窓で宛先ごとに承認を取る（承認の無い宛先には何も送らない）。
+  const approvedNow = new Set();
+  for (const p of aiProviders.validate(cfg || {}).providers) {
+    if (p.auth !== "none" || aiProviders.isThisPcProvider(p) || aiKeylessApprovals.isApproved(p.endpoint)) continue;
+    const parent = () => BrowserWindow.fromWebContents(e.sender) || aiConsentParent();
+    const ok = await aiConsent.askKeyless(parent, { label: p.label, endpoint: p.endpoint, plaintext: p.plaintext === true }, aiLocale());
+    if (!ok) return { ok: false, canceled: true, problems: [] };
+    aiKeylessApprovals.approve(p.endpoint);
+    approvedNow.add(p.id);
+  }
+  const toConfirm = added.filter((line) => !approvedNow.has(line.split(": ")[0]));
+  if (toConfirm.length > 0) {
     const win = BrowserWindow.fromWebContents(e.sender) || BrowserWindow.getFocusedWindow();
     const choice = dialog.showMessageBoxSync(win, {
       type: "warning",
@@ -2585,12 +2606,14 @@ ipcMain.handle("graphy:ai-providers-set", async (e, rawCfg) => {
       cancelId: 1,
       title: "外部 AI の送信先を変更します",
       message: "以下の送信先を追加・変更しようとしています。",
-      detail: `${added.join("\n")}\n\nここへ画像と指示が送られます。心当たりがない場合は取り消してください。`,
+      detail: `${toConfirm.join("\n")}\n\nここへ画像と指示が送られます。心当たりがない場合は取り消してください。`,
     });
     if (choice !== 0) return { ok: false, canceled: true, problems: [] };
   }
   // 🔴 自動フォールバックの設定は画面から渡されない。保存で黙って消さないよう現在の値を引き継ぐ。
   const result = aiProviders.save({ ...(cfg || {}), fallbacks: (cfg && cfg.fallbacks) ?? aiProviders.get().fallbacks });
+  // 使われなくなった宛先の承認は消す（作り直したら、もう一度聞く）。
+  if (result.ok) aiKeylessApprovals.prune(aiProviders.get().providers.filter((p) => p.auth === "none").map((p) => p.endpoint));
   if (result.ok && added.length > 0) {
     console.log(`[ai] registry change: ${added.join(" / ")}`);
   }

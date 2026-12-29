@@ -44,7 +44,7 @@ const ID_RE = /^[a-z0-9-]{1,32}$/;
  * 一斉に変わるうえ、`save()` が正規化結果を書き戻すので**利用者のファイルが黙って新形式になり、
  * 版を戻せなくなる**。`pathStyle` は `kind:"openai"` の任意の上書きとしてだけ足す。
  */
-const KINDS = new Set(["gemini", "openai", "azure-openai"]);
+const KINDS = new Set(["gemini", "openai", "azure-openai", "anthropic"]);
 
 /** パスの組み方。`kind` の既定を上書きしたいときだけ書く。 */
 const PATH_STYLES = new Set(["openai", "azure-deployment"]);
@@ -104,6 +104,9 @@ const KNOWN_PROVIDER_FIELDS = new Set([
   "id", "label", "kind", "endpoint", "auth", "models",
   "pathStyle", "apiVersion", "paths", "headers", "toolMode", "thinkingLevel",
 ]);
+
+/** 画面へ返すときに足す表示用の項目。保存で戻ってきても読まない（値は毎回計算し直す）ので、知らない項目として知らせない。 */
+const VIEW_ONLY_FIELDS = new Set(["hasApiKey", "secretKey", "plaintext", "keyless", "thisPc", "keylessApproved"]);
 
 /**
  * 会話でのツール呼び出しの扱い。`native` は提供元の関数呼び出しを使う（既定）。
@@ -181,8 +184,11 @@ function allowsPlainHttp(hostname) {
 }
 
 /**
- * ループバックか。**鍵なし（`auth: "none"`）を許す範囲はここだけ**（設計 §14.4・利用者の判断 2026-10-22）。
- * 院内アドレスまで広げると、宛先の入力ミスで認証の無い別サーバーへ患者画素が出る。
+ * ループバック（この PC）か。**送信前の確認を省くのはこの宛先だけ。**
+ *
+ * <p>鍵なし（`auth: "none"`）は、この PC のほかに院内アドレス（`allowsPlainHttp` の範囲）でも設定できるが、
+ * 院内は宛先ごとに本体の窓で承認するまで何も送らない（aiKeylessApproval）。宛先の入力ミスで、
+ * 認証の無い別サーバーへ患者画素が出るのを防ぐ。
  */
 function isLoopback(hostname) {
   const h = String(hostname || "").toLowerCase().replace(/^\[(.*)\]$/, "$1");
@@ -190,6 +196,20 @@ function isLoopback(hostname) {
   if (h === "localhost" || h === "::1" || h.endsWith(".localhost")) return true;
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
   return !!m && Number(m[1]) === 127;
+}
+
+/** この PC 宛ての提供元か（endpoint から毎回計算する）。 */
+function isThisPcProvider(provider) {
+  try {
+    return isLoopback(new URL(provider.endpoint).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** 院内の鍵なしサーバー。自動の切り替え先にはしない。 */
+function isKeylessRemote(provider) {
+  return provider.auth === "none" && !isThisPcProvider(provider);
 }
 
 /**
@@ -399,8 +419,8 @@ function validateProvider(p) {
 
   const auth = validateAuth(p.auth);
   if (!auth.ok) return { ok: false, reason: auth.reason };
-  // 🔴 鍵なしはループバックだけ。鍵の入れ忘れが公開ホストで「送れてしまう」形にならないように。
-  if (auth.auth === "none" && !isLoopback(ep.hostname)) return { ok: false, reason: "auth-none-needs-loopback" };
+  // 🔴 鍵なしは、この PC と院内アドレスだけ。公開アドレスは断る（鍵の入れ忘れで「送れてしまう」形にしない）。
+  if (auth.auth === "none" && !allowsPlainHttp(ep.hostname)) return { ok: false, reason: "auth-none-needs-local" };
 
   if (p.toolMode != null && !TOOL_MODES.has(p.toolMode)) {
     return { ok: false, reason: `unknown-tool-mode:${p.toolMode}` };
@@ -424,7 +444,7 @@ function validateProvider(p) {
   // 🔑 知らない項目は**黙って消さない**。save() は正規化結果を書き戻すので、
   //    手で書いた項目が消えたことを利用者が知る必要がある。
   for (const key of Object.keys(p)) {
-    if (!KNOWN_PROVIDER_FIELDS.has(key)) problems.push(`ignored-field:${key}`);
+    if (!KNOWN_PROVIDER_FIELDS.has(key) && !VIEW_ONLY_FIELDS.has(key)) problems.push(`ignored-field:${key}`);
   }
 
   const provider = {
@@ -510,6 +530,7 @@ function normalize(raw) {
       if (!p) { problems.push(`fallback:${cap}:unknown-provider:${String(id).slice(0, 32)}`); continue; }
       if (!p.models[cap]) { problems.push(`fallback:${cap}:capability-not-supported:${id}`); continue; }
       if (!isLocalProvider(p)) { problems.push(`fallback:${cap}:not-local:${id}`); continue; }
+      if (isKeylessRemote(p)) { problems.push(`fallback:${cap}:keyless:${id}`); continue; }
       // 既定と同じ提供元も残す（既定を一時的にローカルへ変えても、利用者が並べた鎖を失わない）。
       // 実際に試す段（resolveChain）で既定自身は飛ばす。
       if (kept.includes(id)) continue;
@@ -629,7 +650,7 @@ function resolveChain(capability) {
     const c = get();
     for (const id of (c.fallbacks && c.fallbacks[capability]) || []) {
       const p = c.providers.find((x) => x.id === id);
-      if (p && p.models[capability] && isLocalProvider(p) && p.id !== first.provider.id) {
+      if (p && p.models[capability] && isLocalProvider(p) && !isKeylessRemote(p) && p.id !== first.provider.id) {
         chain.push({ provider: p, model: p.models[capability] });
       }
     }
@@ -665,6 +686,7 @@ module.exports = {
   THINKING_LEVELS,
   isLoopback,
   isLocalProvider,
+  isThisPcProvider,
   normalize,
   secretKeyFor,
   secretKeyCandidates,

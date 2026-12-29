@@ -190,3 +190,18 @@ describe("会話・鍵なしの持ち回り（画面から編集しない項目�
     expect("toolMode" in e).toBe(false);
   });
 });
+
+describe("Anthropic と鍵なし", () => {
+  const CAP4 = ["image-to-image", "image-to-text", "text-to-text", "speech-to-text"];
+  it("Anthropic のプリセットはモデル名の初期値を入れ、対応しない用途は保存しない", () => {
+    const d = presetDraft("anthropic", [], CAP4);
+    expect(d.endpoint).toBe("https://api.anthropic.com");
+    const e = fromDraft({ ...d, models: { ...d.models, "image-to-image": "x", "speech-to-text": "y" } });
+    expect(e.models).toEqual({ "image-to-text": "claude-opus-5-6", "text-to-text": "claude-opus-5-6" });
+  });
+  it("API キーを使わない指定は auth:none で保存する（負例: 指定が無ければ生えない）", () => {
+    const d = { ...emptyDraft(CAP4), id: "lan", endpoint: "http://10.0.0.5:8080", models: { "text-to-text": "m" } };
+    expect(fromDraft({ ...d, authNone: true }).auth).toBe("none");
+    expect("auth" in fromDraft(d)).toBe(false);
+  });
+});

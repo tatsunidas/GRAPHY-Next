@@ -19,7 +19,8 @@ export async function activate(host) {
   const promise = host.ai.generate({
     model: "gemini-3.1-flash-image",
     prompt: "AUTOMATOR PROBE — this must never be sent without consent.",
-    imageBytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+    // 1×1 の本物の PNG（画像として読めないものは、確認の前に断られる）
+    imageBytes: Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC"), (ch) => ch.charCodeAt(0)),
     mimeType: "image/png",
     scopeKey: target ? target.seriesUid : undefined,
   });

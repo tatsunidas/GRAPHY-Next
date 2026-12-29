@@ -18,6 +18,7 @@ const aiHttp = require("./aiHttp");
 const secretStore = require("./secretStore");
 const gemini = require("./aiAdapters/gemini");
 const openai = require("./aiAdapters/openai");
+const anthropic = require("./aiAdapters/anthropic");
 const aiProviders = require("./aiProviders");
 
 /** `kind` → アダプタ。提供元を足すときはここに 1 行足す（設計 §4.2）。 */
@@ -25,6 +26,7 @@ const ADAPTERS = {
   [gemini.KIND]: gemini,
   [openai.KIND]: openai,
   [openai.KIND_AZURE]: openai,
+  [anthropic.KIND]: anthropic,
 };
 
 /** 旧名（`statusOf` の既存呼び出し互換のために公開したまま）。 */
@@ -48,6 +50,38 @@ function setPrepareHook(fn) {
 let requestLogHook = null;
 function setRequestLogHook(fn) {
   requestLogHook = typeof fn === "function" ? fn : null;
+}
+
+/**
+ * 画像を送る前の関門（`aiImageGate.createImageGate()`）。結線は main.js が行う。
+ * 🔴 **無ければ画像は送らない。** 配線を忘れた経路が、確認なしで送れてしまわないように。
+ */
+let imageGate = null;
+function setImageGate(gate) {
+  imageGate = gate || null;
+}
+
+/** API キーなしの院内サーバーの宛先が承認済みか（`aiKeylessApproval`）。結線は main.js。無ければ未承認。 */
+let keylessCheck = () => false;
+function setKeylessCheck(fn) {
+  keylessCheck = typeof fn === "function" ? fn : () => false;
+}
+
+/** 鍵なしの提供元で、この PC でも承認済みでもない宛先。ここへは何も送らない。 */
+function keylessBlocked(provider) {
+  return provider.auth === "none" && !aiProviders.isThisPcProvider(provider) && keylessCheck(provider.endpoint) !== true;
+}
+
+/** 関門と記録に渡す宛先の説明。 */
+function destinationFor(provider) {
+  const t = targetOf(provider);
+  return {
+    label: provider.label || provider.id,
+    host: t.display,
+    endpoint: provider.endpoint,
+    plaintext: t.plaintext,
+    thisPc: aiProviders.isThisPcProvider(provider),
+  };
 }
 
 /** 同時実行は 1 本に限る。誤操作や暴走ループで課金が積み上がるのを防ぐ。 */
@@ -118,10 +152,12 @@ function scrubSecrets(text) {
  * @param {{capability?: string, model: string, apiVersion?: string, prompt: string,
  *          imageBase64: string, mimeType: string, responseModalities?: string[],
  *          temperature?: number, providerOptions?: object}} req
+ * @param {{sender: "assistant"|"plugin", pluginName?: string}} [ctx] 呼び出し元。**main が決める**（要求の中身からは取らない）。
+ *   無ければプラグイン扱い。
  * @returns {Promise<object>} **例外を投げずに結果で返す。**
  *   鍵入りのスタックトレースが IPC 境界を越えるのを避けるため。
  */
-async function generate(req) {
+async function generate(req, ctx) {
   if (!req) return { ok: false, error: "empty-request" };
 
   // 🔴 **宛先とモデルは本体が決める。** プラグインが名指ししてきても、用途が来ていれば
@@ -134,6 +170,7 @@ async function generate(req) {
 
   const apiKey = secretForProvider(provider.id);
   if (!apiKey && provider.auth !== "none") return { ok: false, error: "no-api-key" };
+  if (keylessBlocked(provider)) return { ok: false, error: "keyless-not-approved" };
   if (!validModel(model, adapter.modelInPath(provider))) return { ok: false, error: "invalid-model" };
   const apiVersion = resolveApiVersion(provider, adapter, req);
   if (!validApiVersion(apiVersion)) return { ok: false, error: "invalid-api-version" };
@@ -141,9 +178,29 @@ async function generate(req) {
   if (typeof req.imageBase64 !== "string" || req.imageBase64.length === 0) return { ok: false, error: "empty-image" };
   if (req.imageBase64.length > MAX_IMAGE_BYTES) return { ok: false, error: "image-too-large" };
   if (inFlight) return { ok: false, error: "busy" };
+  if (!imageGate) return { ok: false, error: "egress-gate-missing" };
 
   const target = targetOf(provider);
-  const built = adapter.buildRequest({ ...req, model, apiVersion, apiKey, provider });
+  inFlight = true; // 確認の窓を開いている間も、次の要求は受けない
+  let gated;
+  try {
+    gated = await imageGate.check({
+      sender: ctx && ctx.sender === "assistant" ? "assistant" : "plugin",
+      pluginName: ctx && ctx.pluginName,
+      destination: destinationFor(provider),
+      model,
+      instruction: req.prompt,
+      images: [{ base64: req.imageBase64, origin: req.origin }],
+    });
+  } catch (e) {
+    console.error("[ai] 送信の関門で失敗:", e && e.message);
+    gated = { ok: false, error: "egress-gate-failed" };
+  } finally {
+    inFlight = false;
+  }
+  if (!gated.ok) return { ok: false, error: gated.error };
+  const image = gated.images[0];
+  const built = adapter.buildRequest({ ...req, model, apiVersion, apiKey, provider, imageBase64: image.base64, mimeType: image.mimeType });
   if (built.error) return { ok: false, error: built.error, kind: "capability" };
   const provenance = {
     providerId: provider.id,
@@ -298,6 +355,8 @@ function resolveCapability(capability) {
     // 会話の呼び出し側が、ツールを送るか／テキスト中の JSON で代替するかを決めるのに要る。
     toolMode: r.provider.toolMode || "native",
     local: aiProviders.isLocalProvider(r.provider),
+    // この PC（ループバック）宛て。**確認を省くのはこれだけ**（院内 LAN の宛先は確認する）。
+    thisPc: aiProviders.isThisPcProvider(r.provider),
   };
 }
 
@@ -380,6 +439,7 @@ async function testConnection(args) {
   }
   const apiKey = secretForProvider(provider.id);
   if (!apiKey && provider.auth !== "none") return { ok: false, verdict: "no-api-key", error: "no-api-key" };
+  if (keylessBlocked(provider)) return { ok: false, verdict: "config", error: "keyless-not-approved" };
   if (!validModel(model, adapter.modelInPath(provider))) {
     return { ok: false, verdict: "config", error: "invalid-model" };
   }
@@ -605,13 +665,14 @@ async function chatOnce(req, provider, signal, onEvent) {
   }
   const apiKey = secretForProvider(provider.id);
   if (!apiKey && provider.auth !== "none") return { ok: false, error: "no-api-key", verdict: "no-api-key" };
+  if (keylessBlocked(provider)) return { ok: false, error: "keyless-not-approved", verdict: "config" };
 
   // 画像は、同じ提供元の image-to-text のモデル（画像を扱えると宣言済み）で送る。無ければ落として数える。
   const wantsImages = req.messages.some((m) => Array.isArray(m.images) && m.images.length > 0);
   const useImageModel = wantsImages && !!provider.models["image-to-text"];
   const model = useImageModel ? provider.models["image-to-text"] : provider.models["text-to-text"];
   let droppedImages = 0;
-  const messages = useImageModel
+  let messages = useImageModel
     ? req.messages
     : req.messages.map((m) => {
         if (!Array.isArray(m.images) || m.images.length === 0) return m;
@@ -625,6 +686,12 @@ async function chatOnce(req, provider, signal, onEvent) {
   if (!validApiVersion(apiVersion)) return { ok: false, error: "invalid-api-version", verdict: "config" };
 
   const target = targetOf(provider);
+  if (useImageModel) {
+    const gated = await gateChatImages(req.sessionId, messages, provider, model);
+    if (!gated.ok) return { ok: false, error: gated.error, verdict: "canceled" };
+    if (signal.aborted) return { ok: false, error: "canceled", verdict: "canceled" };
+    messages = gated.messages;
+  }
   const built = adapter.buildChatRequest({
     model, apiVersion, apiKey, provider, messages, tools: req.tools,
     stream: !!req.stream, temperature: req.temperature, providerOptions: req.providerOptions,
@@ -671,6 +738,44 @@ async function chatOnce(req, provider, signal, onEvent) {
     console.error(`[ai] ${provider.id} 会話の送信に失敗:`, message);
     return { ok: false, error: message, verdict: verdictForError(message), streamed };
   }
+}
+
+/**
+ * 会話の画像を関門へ通し、付帯情報を落とした画像に差し替える。
+ * 今回の利用者の発言（最後が user の 1 件）に付いた画像は必ず確認する。往復で送り直す分は、同じ宛先へ承認済みなら聞かない。
+ */
+async function gateChatImages(sessionId, messages, provider, model) {
+  if (!imageGate) return { ok: false, error: "egress-gate-missing" };
+  const images = [];
+  const fresh = new Set();
+  messages.forEach((m, i) => {
+    for (const im of Array.isArray(m.images) ? m.images : []) {
+      if (i === messages.length - 1 && m.role === "user") fresh.add(images.length);
+      images.push(im);
+    }
+  });
+  const lastUser = [...messages].reverse().find((m) => m.role === "user");
+  let gated;
+  try {
+    gated = await imageGate.check({
+      sender: "assistant",
+      sessionId,
+      destination: destinationFor(provider),
+      model,
+      instruction: String((lastUser && lastUser.text) || "").slice(0, 500),
+      images,
+      fresh,
+    });
+  } catch (e) {
+    console.error("[ai] 送信の関門で失敗:", e && e.message);
+    return { ok: false, error: "egress-gate-failed" };
+  }
+  if (!gated.ok) return gated;
+  let at = 0;
+  return {
+    ok: true,
+    messages: messages.map((m) => (Array.isArray(m.images) && m.images.length > 0 ? { ...m, images: m.images.map(() => gated.images[at++]) } : m)),
+  };
 }
 
 function httpFailure(res, apiKey, streamed) {
@@ -746,6 +851,7 @@ async function transcribeOnce(provider, audio, language) {
   }
   const apiKey = secretForProvider(provider.id);
   if (!apiKey && provider.auth !== "none") return { ok: false, error: "no-api-key", verdict: "no-api-key" };
+  if (keylessBlocked(provider)) return { ok: false, error: "keyless-not-approved", verdict: "config" };
   if (!validModel(model, adapter.modelInPath(provider))) return { ok: false, error: "invalid-model", verdict: "config" };
   const apiVersion = resolveApiVersion(provider, adapter, {});
   if (!validApiVersion(apiVersion)) return { ok: false, error: "invalid-api-version", verdict: "config" };
@@ -758,6 +864,7 @@ async function transcribeOnce(provider, audio, language) {
     ...(target.plaintext ? { plaintext: true } : {}),
   };
   try {
+    if (imageGate) imageGate.noteAudio(destinationFor(provider), Buffer.byteLength(audio.base64, "base64"));
     const res = await aiHttp.post(target, built.path, built.headers, built.body);
     if (res.statusCode !== 200) {
       const msg = (res.json && res.json.error && res.json.error.message) || res.text || `HTTP ${res.statusCode}`;
@@ -789,6 +896,7 @@ function cancelChat(sessionId) {
 const LIST_PRESET_HOSTS = {
   [openai.KIND]: "api.openai.com",
   [gemini.KIND]: "generativelanguage.googleapis.com",
+  [anthropic.KIND]: "api.anthropic.com",
 };
 const LIST_MIN_INTERVAL_MS = 1000;
 const LIST_MAX_PAGES = 10;
@@ -827,6 +935,7 @@ async function listModels(args) {
   const adapter = ADAPTERS[provider.kind];
   if (!adapter || !adapter.buildListRequest) return { ok: false, verdict: "manual", error: "list-unsupported" };
   if (!apiKey && provider.auth !== "none") return { ok: false, verdict: "no-api-key", error: "no-api-key" };
+  if (keylessBlocked(provider)) return { ok: false, verdict: "config", error: "keyless-not-approved" };
   const first = adapter.buildListRequest({ provider, apiKey, apiVersion: resolveApiVersion(provider, adapter, {}) });
   if (first.error) return { ok: false, verdict: "manual", error: first.error };
   if (listInFlight) return { ok: false, verdict: "busy", error: "busy" };
@@ -869,6 +978,8 @@ async function listModels(args) {
 module.exports = {
   setPrepareHook,
   setRequestLogHook,
+  setImageGate,
+  setKeylessCheck,
   generate,
   chat,
   transcribe,

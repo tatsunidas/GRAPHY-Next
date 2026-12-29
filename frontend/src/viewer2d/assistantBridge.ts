@@ -45,6 +45,23 @@ export interface CapturedImage {
   mimeType: "image/png" | "image/jpeg";
   w: number;
   h: number;
+  /** 焼き込みマスクの状態（塗った／当たるマスク無し／塗れなかった）。 */
+  mask?: "masked" | "none" | "not-applied";
+  /** タグが「画素に文字が焼き込まれている」と言っている。 */
+  burnedIn?: boolean;
+  /** 確認の窓に出す説明（モダリティとシリーズ番号）。 */
+  label?: string;
+  /** 元の画像（派生シリーズとして保存するときの出所）。AI には送らない。 */
+  source?: CaptureSource;
+}
+
+export interface CaptureSource {
+  studyUid: string;
+  seriesUid: string;
+  sopUid?: string;
+  sopClassUid?: string;
+  /** 多フレームのフレーム番号（1 始まり）。 */
+  frame?: number;
 }
 
 export type CaptureRefusal = "no-selected-roi" | "roi-not-visible";

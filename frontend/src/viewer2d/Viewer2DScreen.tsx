@@ -37,7 +37,7 @@ import {
   type AcceptedDespiteMismatch, type RegistrationRecord, type SeriesRef,
 } from "../viewer/registrationRecord";
 import { loadRegistrations, saveRegistrations } from "../viewer/registrationPersistence";
-import { encodeFramesMp4, fetchSeriesLayout, fetchViewDicom } from "../api";
+import { encodeFramesMp4, fetchAnonMasks, fetchSeriesLayout, fetchViewDicom } from "../api";
 import { reconcileSolo, toggleSolo } from "./soloTile";
 import { RegistrationPanel } from "./RegistrationPanel";
 import { DoseControlBar } from "./DoseControlBar";
@@ -129,7 +129,9 @@ import { downloadBytes } from "../viewer/xaFrameExport";
 import { captureTileSnapshot, type TileSnapshot } from "../viewer/screenCaptureCompose";
 import { PrintDialog, type PrintJob } from "../print/PrintDialog";
 import { loadPrintKeyImages, renderKeyImage } from "../print/printKeyImages";
-import { fmtPN } from "../viewer/overlayText";
+import { dataSetOf, fmtPN } from "../viewer/overlayText";
+import { imageToWorldCoords } from "../viewer/imageCoords";
+import { paintPolygons, polygonsFor, type MaskStatus } from "./burnMaskPaint";
 import { postScreenCapture, screenCaptureDestination, screenCaptureMeta } from "./screenCaptureSave";
 import { classifySeriesRenderability, isVideoInstance } from "../viewer/seriesRenderable";
 import { subscribeFocusedTile } from "../viewer/focusedTile";
@@ -462,6 +464,46 @@ async function captureTileImage(tileId: string, withRoi: boolean): Promise<strin
   const svg = element?.querySelector(".svg-layer") as SVGSVGElement | null;
   if (!canvas || !svg) return null;
   return composeTileWithAnnotations(canvas, svg).catch(() => null);
+}
+
+/**
+ * タイルの写し（`url`）に焼き込みマスクを塗る。マスクの取得や座標の変換に失敗したら `not-applied`
+ * （塗れたと扱わない。確認の窓が、そのまま送られることを知らせる）。
+ */
+async function paintBurnMask(
+  tileId: string,
+  url: string,
+  seriesUid: string | undefined,
+): Promise<{ url: string; status: MaskStatus; burnedIn: boolean; sop: string | null; sopClass: string | null; frame: number | null }> {
+  const element = tileViewportElement(tileId);
+  const vp = element
+    ? (getEnabledElement(element)?.viewport as unknown as { getCurrentImageId?: () => string; worldToCanvas?: (p: number[]) => number[] } | undefined)
+    : undefined;
+  const imageId = vp?.getCurrentImageId?.();
+  const sop = imageId ? sopOfImageId(imageId) : null;
+  const burnedIn = !!imageId && String(dataSetOf(imageId)?.string?.("x00280301") ?? "").trim().toUpperCase() === "YES";
+  const sopClass = imageId ? String(dataSetOf(imageId)?.string?.("x00080016") ?? "") || null : null;
+  const frame = imageId ? frameOfImageId(imageId) : null;
+  const result = (status: MaskStatus, painted = url) => ({ url: painted, status, burnedIn, sop, sopClass, frame });
+  if (!seriesUid) return result("not-applied");
+  try {
+    const mask = (await fetchAnonMasks([seriesUid])).find((m) => m.seriesUid === seriesUid);
+    if (!mask) return result("none");
+    const polygons = polygonsFor(mask, sop, frame ?? 0);
+    if (polygons === null) return result("not-applied");
+    if (polygons.length === 0) return result("none");
+    const canvas = element?.querySelector("canvas") as HTMLCanvasElement | null;
+    if (!imageId || !vp?.worldToCanvas || !canvas?.clientWidth) return result("not-applied");
+    const scale = canvas.width / canvas.clientWidth;
+    const painted = await paintPolygons(url, polygons, (x, y) => {
+      const [cx, cy] = vp.worldToCanvas!(Array.from(imageToWorldCoords(imageId, [x, y])));
+      return [cx * scale, cy * scale];
+    });
+    return painted ? result("masked", painted) : result("not-applied");
+  } catch (err) {
+    console.warn("[Assistant] burn-in mask not applied:", err);
+    return result("not-applied");
+  }
 }
 
 /** 保存用に、表示中のタイルをいまの見えのまま固定して撮る（シネ中でも、プレビュー・保存・参照が同じ 1 枚になる）。 */
@@ -3543,8 +3585,27 @@ function TileGrid({
         if (!rect) return "roi-not-visible";
       }
       let url = await captureTileImage(tileId, withRoi);
+      if (!url) return null;
+      // 焼き込みマスクを塗るのは、切り出し・縮小の前（座標がずれないように）
+      const tile = patient.tiles.find((tl) => tl.id === tileId);
+      const burn = await paintBurnMask(tileId, url, tile?.series.seriesInstanceUid);
+      url = burn.url;
       if (url && rect) url = await cropDataUrl(url, rect);
-      return url ? downscaleDataUrl(url, ASSISTANT_IMAGE_MAX_EDGE) : null;
+      const image = url ? await downscaleDataUrl(url, ASSISTANT_IMAGE_MAX_EDGE) : null;
+      if (!image || !tile) return image;
+      return {
+        ...image,
+        mask: burn.status,
+        burnedIn: burn.burnedIn,
+        label: `${tile.series.modality ?? ""} #${tile.series.seriesNumber ?? "?"}`.trim(),
+        source: {
+          studyUid: tile.study.studyInstanceUid,
+          seriesUid: tile.series.seriesInstanceUid,
+          ...(burn.sop ? { sopUid: burn.sop } : {}),
+          ...(burn.sopClass ? { sopClassUid: burn.sopClass } : {}),
+          ...(burn.frame != null ? { frame: burn.frame + 1 } : {}),
+        },
+      };
     },
   });
 

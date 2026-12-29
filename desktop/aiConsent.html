@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- 外部の資源は読まない。画像は data URL だけ。文字列は textContent で入れる。 -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:" />
+    <style>
+      /* display を指定した要素でも hidden を効かせる */
+      [hidden] { display: none !important; }
+      html, body { margin: 0; height: 100%; font-family: system-ui, "Segoe UI", "Yu Gothic UI", sans-serif; background: #fff; color: #1f2933; }
+      .wrap { box-sizing: border-box; height: 100%; display: flex; flex-direction: column; padding: 16px 20px; gap: 10px; }
+      h1 { font-size: 16px; margin: 0; }
+      .row { font-size: 12px; display: flex; gap: 8px; }
+      .key { width: 90px; color: #52606d; flex: none; }
+      .val { overflow-wrap: anywhere; max-height: 52px; overflow: auto; }
+      .warn { font-size: 12px; color: #8a4b00; background: #fdf0e3; border: 1px solid #e0b884; border-radius: 4px; padding: 6px 8px; }
+      .danger { font-size: 13px; color: #9b1c1c; background: #fdecec; border: 1px solid #e8a5a5; border-radius: 4px; padding: 6px 8px; }
+      .danger .how { font-size: 12px; color: #1f2933; margin-top: 4px; }
+      .images { flex: 1; min-height: 160px; overflow: auto; background: #111; border-radius: 4px; display: flex; flex-wrap: wrap; align-content: flex-start; justify-content: center; gap: 8px; padding: 8px; }
+      .images img { max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; }
+      .images.many img { max-height: 48%; max-width: 48%; }
+      .images img.full { max-width: none; max-height: none; cursor: zoom-out; }
+      .note { font-size: 12px; color: #52606d; }
+      .spacer { flex: 1; }
+      .foot { display: flex; align-items: center; gap: 10px; }
+      .foot .note { flex: 1; }
+      button { font-size: 13px; padding: 5px 16px; border-radius: 4px; border: 1px solid #9aa5b1; background: #fff; cursor: pointer; }
+      button.primary { background: #0b5cad; color: #fff; border-color: #0b5cad; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1 id="title" data-testid="ai-consent-title"></h1>
+      <div id="rows" data-testid="ai-consent-rows"></div>
+      <div class="warn" id="plaintext" data-testid="ai-consent-plaintext" hidden></div>
+      <div class="warn" id="keyless" data-testid="ai-consent-keyless" hidden></div>
+      <div class="danger" id="mask" data-testid="ai-consent-mask" hidden>
+        <div id="mask-text"></div>
+        <div class="how" id="mask-how"></div>
+      </div>
+      <div class="images" id="images" data-testid="ai-consent-images" hidden></div>
+      <div class="note" id="note" data-testid="ai-consent-note" hidden></div>
+      <div class="spacer" id="spacer" hidden></div>
+      <div class="foot">
+        <span class="note" id="footnote"></span>
+        <button id="cancel" data-testid="ai-consent-cancel"></button>
+        <button id="ok" class="primary" data-testid="ai-consent-ok"></button>
+      </div>
+    </div>
+    <script src="aiConsent-view.js"></script>
+  </body>
+</html>

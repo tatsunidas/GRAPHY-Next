@@ -199,7 +199,8 @@ function buildTranscribeRequest(req) {
   }
   const boundary = `----GraphyNext${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`;
   const parts = [textField(boundary, "model", req.model), textField(boundary, "response_format", "json")];
-  if (req.language) parts.push(textField(boundary, "language", req.language));
+  // gpt-transcribe 系は `language` ではなく `languages` を取る。言語の指定は任意なので、付けない。
+  if (req.language && !/^gpt-(live-)?transcribe/i.test(String(req.model))) parts.push(textField(boundary, "language", req.language));
   parts.push(
     Buffer.from(
       `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="audio.${audioExt(req.audio.mimeType)}"\r\n` +

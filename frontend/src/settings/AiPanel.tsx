@@ -215,6 +215,12 @@ export function AiPanel() {
     }
   };
 
+  const openSendLog = async () => {
+    setError(null);
+    const r = await d.aiSendLogOpen?.();
+    if (r && !r.ok) setError(t("settings.ai.sendLog.openFailed", { error: r.error ?? "?" }));
+  };
+
   const capabilities = config?.capabilities ?? [];
 
   return (
@@ -270,6 +276,11 @@ export function AiPanel() {
               <span style={{ fontSize: 11, color: "#6b7785" }}>
                 {`kind=${p.kind}${p.pathStyle ? `/${p.pathStyle}` : ""}`}
               </span>
+              {p.keyless ? (
+                <span style={p.thisPc || p.keylessApproved ? badgeOn : warnBadge} data-testid={`ai-keyless-${p.id}`}>
+                  {t(p.thisPc ? "settings.ai.keyless.pc" : p.keylessApproved ? "settings.ai.keyless.approved" : "settings.ai.keyless.notApproved")}
+                </span>
+              ) : null}
               {/* 🔴 平文で出る宛先は必ず印を出す（院内に自分で立てたサーバだけ起こりうる）。 */}
               {p.plaintext ? (
                 <span style={warnBadge} data-testid={`ai-plaintext-${p.id}`} title={t("settings.ai.plaintext.help")}>
@@ -423,7 +434,7 @@ export function AiPanel() {
           {`${t("settings.ai.configProblems")} ${config.problems.map((x) => describeProblem(x, t)).join(" / ")}`}
         </p>
       ) : null}
-      <LocalAiSection onChanged={() => void refresh()} />
+      <LocalAiSection onChanged={refresh} />
 
       {message ? <p style={{ color: "#2e7d32", fontSize: 12 }} data-testid="ai-message">{message}</p> : null}
       {error ? <p style={{ color: "#b00020", fontSize: 12 }} data-testid="ai-error">{error}</p> : null}
@@ -439,6 +450,14 @@ export function AiPanel() {
           <li>{t("settings.ai.privacy.burnedIn")}</li>
           <li>{t("settings.ai.privacy.researchOnly")}</li>
         </ul>
+        {d.aiSendLogOpen ? (
+          <div style={row}>
+            <button style={btn} onClick={() => void openSendLog()} data-testid="ai-sendlog-open">
+              {t("settings.ai.sendLog.open")}
+            </button>
+            <span style={{ fontSize: 11, color: "#6b7785" }}>{t("settings.ai.sendLog.help")}</span>
+          </div>
+        ) : null}
       </section>
     </div>
   );
