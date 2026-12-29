@@ -66,7 +66,8 @@ export function firstBaseViewport(): AnyObj | null {
   return fallback;
 }
 
-function sopOf(imageId: string): string | null {
+/** 画像の SOPInstanceUID（wadouri の URL か metadata から）。 */
+export function sopOfImageId(imageId: string): string | null {
   const m = /\/instances\/([^/]+)\//.exec(imageId);
   if (m) return decodeURIComponent(m[1]);
   const sc = metaData.get("sopCommonModule", imageId) as { sopInstanceUID?: string } | undefined;
@@ -80,7 +81,7 @@ function planeMeta(imageId: string): AnyObj {
 function buildSopIndex(imageIds: string[]): Map<string, number> {
   const map = new Map<string, number>();
   imageIds.forEach((id, z) => {
-    const s = sopOf(id);
+    const s = sopOfImageId(id);
     if (s) map.set(s, z);
   });
   return map;
@@ -384,7 +385,7 @@ export function extractMaskFrames(segmentationId: string, onlySegment?: number):
     }
     const ipp = pm.imagePositionPatient as V3 | undefined;
     if (ipp) ippByZ[z] = [Number(ipp[0]), Number(ipp[1]), Number(ipp[2])];
-    sopByZ[z] = sopOf(src) ?? undefined;
+    sopByZ[z] = sopOfImageId(src) ?? undefined;
   }
   if (!rows || !cols) return null;
   const frameSize = rows * cols;

@@ -13,12 +13,14 @@ import { useModalEscape } from "../ui/useModalEscape";
 import type { AiResult } from "./api";
 import { findSliceNumber, loadSegData, MultipleSegError } from "./segLoad";
 import { diffSegs, type DiffSlice, type SegDiff } from "./segDiff";
+import { diceText, type RevisionMetrics } from "./revision";
+import { onSegReviseSaved } from "../viewer/segRevise";
 import * as s from "./styles";
 
 type DiffState =
   | { state: "idle" | "loading" }
   | { state: "done"; diff: SegDiff }
-  | { state: "error"; message: string };
+  | { state: "error"; message: string; reason: "multiple" | "readError" };
 
 export function revisedCandidates(result: AiResult, series: ReadonlyArray<Series>): Series[] {
   return series.filter((x) => {
@@ -35,11 +37,14 @@ export function ReviseDialog({
   busy,
   onClose,
   onRecord,
+  onFixInViewer,
 }: {
   result: AiResult;
   busy: boolean;
   onClose: () => void;
-  onRecord: (revised: { seriesInstanceUid: string; sopInstanceUid: null }) => void;
+  onRecord: (revised: { seriesInstanceUid: string; sopInstanceUid: null }, revision: RevisionMetrics | null) => void;
+  /** 2D ビューアで直す依頼を出す（マスクだけ）。返すのは依頼の id。開けなければ理由。 */
+  onFixInViewer?: () => Promise<{ id: string } | { error: string }>;
 }) {
   const { t } = useI18n();
   const [candidates, setCandidates] = useState<Series[] | null>(null);
@@ -47,7 +52,20 @@ export function ReviseDialog({
   const [error, setError] = useState<string | null>(null);
   const [diff, setDiff] = useState<DiffState>({ state: "idle" });
   const isMask = result.kind === "SEG";
+  const [asked, setAsked] = useState<string | null>(null);
+  const [fixError, setFixError] = useState<string | null>(null);
+  /** ビューアで直して保存されるたびに増やし、候補を読み直す。 */
+  const [savedCount, setSavedCount] = useState(0);
   useModalEscape(onClose);
+
+  useEffect(() => {
+    if (!asked) return;
+    return onSegReviseSaved((m) => {
+      if (m.id !== asked) return;
+      setSavedCount((n) => n + 1);
+      setPicked(m.revisedSeriesUid);
+    });
+  }, [asked]);
 
   useEffect(() => {
     let cancelled = false;
@@ -57,7 +75,7 @@ export function ReviseDialog({
     return () => {
       cancelled = true;
     };
-  }, [result, t]);
+  }, [result, t, savedCount]);
 
   useEffect(() => {
     if (!picked || !isMask) {
@@ -71,6 +89,7 @@ export function ReviseDialog({
       .catch((e: unknown) => !cancelled && setDiff({
         state: "error",
         message: e instanceof MultipleSegError ? t("aiReview.revise.multiple") : t("aiReview.revise.readError", { error: String(e) }),
+        reason: e instanceof MultipleSegError ? "multiple" : "readError",
       }));
     return () => {
       cancelled = true;
@@ -79,7 +98,19 @@ export function ReviseDialog({
 
   const label = (x: Series) => `#${x.seriesNumber ?? "-"} ${x.modality ?? ""} ${x.seriesDescription ?? ""}`.trim();
   const ok = diff.state === "done" && diff.diff.ok ? diff.diff : null;
-  const canRecord = !!picked && diff.state !== "loading" && !busy;
+  // 差を出す前（idle）のマスクは記録させない（値の無い行を残さない）
+  const canRecord = !!picked && (!isMask || diff.state === "done" || diff.state === "error") && !busy;
+  const revision: RevisionMetrics | null = !isMask ? null
+    : diff.state === "error" ? { labels: [], reason: diff.reason }
+    : diff.state === "done" ? (diff.diff.ok ? { labels: diff.diff.labels, reason: null } : { labels: [], reason: diff.diff.reason })
+    : null;
+
+  const fix = async () => {
+    setFixError(null);
+    const r = await onFixInViewer!();
+    if ("error" in r) setFixError(r.error);
+    else setAsked(r.id);
+  };
 
   return (
     <div style={{ ...s.overlay, zIndex: 1100 }}>
@@ -90,6 +121,17 @@ export function ReviseDialog({
         </div>
         <div style={s.content}>
           <div>{t(isMask ? "aiReview.revise.step1Mask" : "aiReview.revise.step1Other")}</div>
+          {isMask && onFixInViewer && (
+            <>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0 4px" }}>
+                <button data-testid="ai-revise-fix" style={s.primaryBtn(false)} onClick={() => void fix()}>{t("aiReview.revise.fix")}</button>
+                <span>{t("aiReview.revise.fix.help")}</span>
+              </div>
+              {asked && !picked && <div data-testid="ai-revise-waiting" style={s.muted}>{t("aiReview.revise.fix.waiting")}</div>}
+              {fixError && <div role="alert" data-testid="ai-revise-fix-error" style={s.errorText}>{fixError}</div>}
+              <div style={s.muted}>{t("aiReview.revise.fix.manual")}</div>
+            </>
+          )}
           <label style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 0" }}>
             {t("aiReview.revise.step2")}
             <select data-testid="ai-revise-pick" style={{ ...s.input, flex: 1 }} value={picked} disabled={!candidates} onChange={(e) => setPicked(e.target.value)}>
@@ -117,7 +159,7 @@ export function ReviseDialog({
               )}
               <table data-testid="ai-revise-table" style={{ width: "100%", borderCollapse: "collapse", marginTop: 8 }}>
                 <thead>
-                  <tr>{["label", "before", "after", "added", "removed"].map((k) => <th key={k} style={s.th}>{t(`aiReview.revise.col.${k}`)}</th>)}</tr>
+                  <tr>{["label", "before", "after", "added", "removed", "dice"].map((k) => <th key={k} style={s.th}>{t(`aiReview.revise.col.${k}`)}</th>)}</tr>
                 </thead>
                 <tbody>
                   {ok.labels.map((l) => (
@@ -127,17 +169,18 @@ export function ReviseDialog({
                       <td style={s.td} data-testid="ai-revise-after">{l.afterMl.toFixed(1)} mL</td>
                       <td style={s.td} data-testid="ai-revise-added">{l.addedMl.toFixed(1)} mL</td>
                       <td style={s.td} data-testid="ai-revise-removed">{l.removedMl.toFixed(1)} mL</td>
+                      <td style={s.td} data-testid="ai-revise-dice">{diceText(l.dice, t("aiReview.revise.notComputable"))}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-              <div style={{ ...s.muted, paddingTop: 4 }}>{t("aiReview.revise.notStored")}</div>
+              <div style={{ ...s.muted, paddingTop: 4 }}>{t("aiReview.revise.stored")}</div>
             </>
           )}
           <div style={s.actions}>
             <button data-testid="ai-revise-cancel" style={s.btn} onClick={onClose}>{t("aiReview.cancel")}</button>
             <button data-testid="ai-revise-record" style={s.primaryBtn(!canRecord)} disabled={!canRecord}
-              onClick={() => onRecord({ seriesInstanceUid: picked, sopInstanceUid: null })}>
+              onClick={() => onRecord({ seriesInstanceUid: picked, sopInstanceUid: null }, revision)}>
               {t("aiReview.revise.record")}
             </button>
           </div>

@@ -188,7 +188,7 @@ const TOOLS = [
   {
     name: "list_ai_results",
     effect: "analysis",
-    description: `保存済みの AI の結果（マスク・確率マップ・図形・派生画像）と、採否の状態（UNREVIEWED・ACCEPTED・REJECTED・ACCEPTED_WITH_CHANGES）、モデル名と版。決めた人・コメント・シリーズの説明は患者情報の設定がオンのときだけ。採否の記録はここからはできない（利用者が画面で決める）。notChecked はファイルを読めず確かめていない件数。${HANDLE}`,
+    description: `保存済みの AI の結果（マスク・確率マップ・図形・派生画像）と、採否の状態（UNREVIEWED・ACCEPTED・REJECTED・ACCEPTED_WITH_CHANGES）、モデル名と版。修正量（Dice・追加と削除のボクセル数と mL。計算できないものは null）は、直して採用した版との差（revision）と、AI の分割で確定してから保存するまでの差（editedBeforeSave）。決めた人・コメント・シリーズの説明は患者情報の設定がオンのときだけ。採否の記録はここからはできない（利用者が画面で決める）。notChecked はファイルを読めず確かめていない件数。${HANDLE}`,
     inputSchema: obj({ unreviewedOnly: { type: "boolean", description: "未確認の結果だけ" } }),
   },
   {
@@ -1422,6 +1422,19 @@ function projectRoiSeriesTable(d, P) {
 }
 
 /** AI の結果と採否。項目は決まったものだけ。自由記述と決めた人の名前は、患者情報の設定がオンのときだけ。 */
+/** 修正量。数値と理由の名前だけ。区域の名前は自由記述なので、患者情報の設定がオンのときだけ。 */
+function projectRevision(m, P) {
+  if (!m) return null;
+  const num = ["beforeVoxels", "afterVoxels", "addedVoxels", "removedVoxels", "beforeMl", "afterMl", "addedMl", "removedMl", "dice"];
+  return {
+    notComputableReason: codeOrNull(m.reason),
+    labels: (m.labels ?? []).slice(0, 200).map((l) => ({
+      ...(P.includePhi && typeof l?.label === "string" ? { label: l.label.slice(0, 64) } : {}),
+      ...Object.fromEntries(num.map((k) => [k, numberOrNull(l?.[k])])),
+    })),
+  };
+}
+
 function projectAiResults(d, P) {
   const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : null);
   return {
@@ -1436,6 +1449,9 @@ function projectAiResults(d, P) {
       status: codeOrNull(r?.status),
       algorithms: (r?.algorithms ?? []).slice(0, 32).map((a) => ({ type: codeOrNull(a?.type), name: text(a?.name, 64), version: text(a?.version, 64) })),
       decidedAt: r?.latest && r.status !== "UNREVIEWED" ? text(r.latest.recordedAt, 40) : null,
+      // 修正量: 人が直して採用した版との差と、AI の分割で確定してから保存するまでの差
+      revision: r?.status === "UNREVIEWED" ? null : projectRevision(r?.latest?.revision, P),
+      editedBeforeSave: projectRevision(r?.savedRevision?.revision, P),
       ...(P.includePhi
         ? {
             seriesDescription: text(r?.seriesDescription, 256),

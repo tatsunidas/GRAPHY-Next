@@ -54,5 +54,8 @@ const dict: Record<string, string> = {
   "mpr.view3d.snap.ax": "Axial",
   "mpr.view3d.webglError": "WebGL is not available, so the 3D view cannot be shown.",
   "mpr.view3d.error": "The 3D view could not be shown.",
+  "mpr.aiSeg": "AI segmentation",
+  "mpr.aiSeg.hint": "Make a mask from points, boxes and scribbles with the local inference server",
+  "mpr.aiSeg.unavailable": "Not available for an MPR opened from a range, a concatenation or several phases or channels. Open the whole series.",
 };
 export default dict;

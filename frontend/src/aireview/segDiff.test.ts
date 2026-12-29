@@ -82,3 +82,14 @@ describe("diffSegs", () => {
     expect(diffSegs(a, seg([[[0, 0, 0], mask(0)], [[0, 0, 0], mask(1)]]))).toEqual({ ok: false, reason: "duplicate" });
   });
 });
+
+describe("Dice", () => {
+  const grid = { rows: 1, columns: 4, iop: [1, 0, 0, 0, 1, 0], pixelSpacing: [1, 1] as [number, number], sliceSpacing: 1 };
+  const seg = (bits: number[]) => ({ grid, segments: [{ label: "a", frames: [{ ipp: [0, 0, 0] as [number, number, number], mask: new Uint8Array(bits) }] }] });
+  it("真値と一致し、両方空なら null", () => {
+    const d = diffSegs(seg([1, 1, 1, 0]), seg([0, 1, 1, 1]));
+    expect(d.ok && [d.labels[0].dice, d.labels[0].addedVoxels, d.labels[0].removedVoxels]).toEqual([(2 * 2) / 6, 1, 1]);
+    const e = diffSegs(seg([0, 0, 0, 0]), seg([0, 0, 0, 0]));
+    expect(e.ok && e.labels[0].dice).toBeNull();
+  });
+});

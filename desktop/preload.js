@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld("graphyDesktop", {
   clearUsage: () => ipcRenderer.invoke("graphy:usage-clear"),
   exportUsage: () => ipcRenderer.invoke("graphy:usage-export"),
   openViewer: (screen) => ipcRenderer.invoke("graphy:open-viewer", screen),
+  focusMain: () => ipcRenderer.invoke("graphy:focus-main"),
   // 外部（RIS など）から「この検査を開く」を受ける。main が解釈・検証した要求だけが来る。購読を外す関数を返す。
   onExternalOpen: (cb) => {
     const h = (_e, parsed) => cb(parsed);

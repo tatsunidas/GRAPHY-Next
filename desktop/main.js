@@ -1406,6 +1406,11 @@ function createViewerWindow(screen, keeper) {
   return win;
 }
 
+// 別の窓での作業が終わって、依頼元のメイン画面へ戻る（前面に出すだけ）
+ipcMain.handle("graphy:focus-main", () => {
+  if (mainWin && !mainWin.isDestroyed()) mainWin.focus();
+});
+
 ipcMain.handle("graphy:open-viewer", (_e, screen) => {
   const s = String(screen || "2dviewer");
 

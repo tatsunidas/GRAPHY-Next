@@ -141,6 +141,8 @@ import { WandDialog } from "./WandDialog";
 import { ScissorsDialog } from "./ScissorsDialog";
 import { ThresholdDialog } from "./ThresholdDialog";
 import { AiSegPanel } from "../inference/AiSegPanel";
+import { SegRevisePanel } from "../inference/SegRevisePanel";
+import { useExternalMasks } from "./useExternalMasks";
 import { AiGeneratedBadge } from "../inference/aiOrigin";
 import { isAiStampedTile, stampDataUrl, stampedCanvasUrl } from "../viewer/aiStamp";
 import { ProbabilityPanel } from "../inference/ProbabilityPanel";
@@ -1039,6 +1041,9 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
     return () => window.removeEventListener("storage", handler);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // MPR の窓で確定したマスクを、開いているシリーズへ読み戻す
+  useExternalMasks(patients.flatMap((p) => p.tiles.map((tl) => ({ id: tl.id, seriesUid: tl.series.seriesInstanceUid }))));
+
   // ── レンダリング ──────────────────────────────────────────
 
   const activePatient = patients.find((p) => p.patientKey === activeKey) ?? null;
@@ -1335,6 +1340,7 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
         </div>
         {/* タブを替えても状態が続くよう、全患者のタイルを見る場所に置く */}
         <AiSegPanel tiles={patients.flatMap((p) => p.tiles.map((tl) => ({ id: tl.id, seriesUid: tl.series.seriesInstanceUid })))} />
+        <SegRevisePanel tiles={patients.flatMap((p) => p.tiles.map((tl) => ({ id: tl.id, seriesUid: tl.series.seriesInstanceUid })))} />
         <ProbabilityPanel tiles={patients.flatMap((p) => p.tiles.map((tl) => ({ id: tl.id, seriesUid: tl.series.seriesInstanceUid })))} />
       </div>
       <CopyImageAskHost />

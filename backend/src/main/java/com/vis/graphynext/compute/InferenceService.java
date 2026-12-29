@@ -27,6 +27,8 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -52,6 +54,8 @@ public class InferenceService {
     private static final int MAX_PARAMS = 64 * 1024;
     private static final int MAX_SERVER_JSON = 1 << 20;
     private static final int MAX_STROKE_POINTS = 4096;
+    /** なぞりが 1 つの平面に乗るとみなす、面からのずれ（画面の座標を mm に直したときの丸めを許す）。 */
+    private static final double PLANE_TOLERANCE_MM = 0.5;
     /** 本体の画面が開くセッションの持ち主。プラグインの id には使えない文字を含む。 */
     public static final String CORE_OWNER = "@core";
     static final String CORE_NAME = "GRAPHY-Next";
@@ -340,7 +344,7 @@ public class InferenceService {
     }
 
     /**
-     * 1 枚の面内のなぞり。点の列（患者座標 mm）を結んだ線を、サーバーが勧める太さで塗って送る。
+     * 1 つの平面の上のなぞり（MPR の斜めの断面も含む）。点の列（患者座標 mm）を結んだ線を、サーバーが勧める太さで塗って送る。
      */
     public Outcome scribble(String pluginId, String id, double[][] path, boolean include) {
         Session s = open(pluginId, id, InferenceServerRegistry.NNINTERACTIVE);
@@ -358,7 +362,12 @@ public class InferenceService {
     record Stroke(int[][] box, byte[] values) {
     }
 
-    /** なぞった線を画素にする。線が 2 枚以上のスライスにまたがるものは断る。 */
+    /**
+     * なぞった線を画素にする。線が 1 つの平面に乗らないものは断る。
+     *
+     * <p>線の広がりが最も小さい添字の向きを「薄い向き」とし、太さは残りの 2 方向に付ける。撮った断面の上の線は
+     * 1 枚のスライスに、直角な断面の上の線は 1 枚の面に収まる。斜めの断面の線は、通る位置の画素を追う。
+     */
     static Stroke stroke(InferenceGrid grid, double[][] path, int[] thickness) {
         if (path == null || path.length < 2 || path.length > MAX_STROKE_POINTS) {
             throw new InferenceException("bad-request", "path");
@@ -367,55 +376,118 @@ public class InferenceService {
         for (int n = 0; n < path.length; n++) {
             c[n] = grid.continuousIndexOf(path[n]);
         }
+        requireCoplanar(path);
         int[] d = grid.dims();
-        int k = (int) Math.min(d[2] - 1, Math.max(0, Math.round(c[0][2])));
-        for (double[] p : c) {
-            if (Math.abs(p[2] - k) > 0.5 + 1e-6) {
-                throw new InferenceException("scribble-not-planar");
+        int thin = 2;
+        double least = Double.MAX_VALUE;
+        for (int a : new int[]{2, 1, 0}) {
+            double lo = Double.MAX_VALUE;
+            double hi = -Double.MAX_VALUE;
+            for (double[] p : c) {
+                lo = Math.min(lo, p[a]);
+                hi = Math.max(hi, p[a]);
+            }
+            if (hi - lo < least - 1e-6) {
+                thin = a;
+                least = hi - lo;
             }
         }
-        double rx = Math.max(1, thickness[2]) / 2.0;
-        double ry = Math.max(1, thickness[1]) / 2.0;
-        byte[] plane = new byte[d[0] * d[1]];
-        int[] min = {d[0], d[1]};
-        int[] max = {-1, -1};
+        // 太さは {z, y, x} の順
+        double[] radius = new double[3];
+        for (int a = 0; a < 3; a++) {
+            radius[a] = a == thin ? 0 : Math.max(1, thickness[2 - a]) / 2.0;
+        }
+        Set<Integer> on = new HashSet<>();
+        int[] min = {d[0], d[1], d[2]};
+        int[] max = {-1, -1, -1};
         for (int n = 1; n < c.length; n++) {
-            double dx = c[n][0] - c[n - 1][0];
-            double dy = c[n][1] - c[n - 1][1];
-            int steps = Math.max(1, (int) Math.ceil(Math.hypot(dx, dy) * 2));
+            double[] step = {c[n][0] - c[n - 1][0], c[n][1] - c[n - 1][1], c[n][2] - c[n - 1][2]};
+            int steps = Math.max(1, (int) Math.ceil(Math.sqrt(step[0] * step[0] + step[1] * step[1] + step[2] * step[2]) * 2));
             for (int t = 0; t <= steps; t++) {
-                double x = c[n - 1][0] + dx * t / steps;
-                double y = c[n - 1][1] + dy * t / steps;
+                double[] p = new double[3];
+                for (int a = 0; a < 3; a++) {
+                    p[a] = c[n - 1][a] + step[a] * t / steps;
+                }
                 // 線の通る画素は必ず塗り、そのまわりは太さの楕円の中を塗る
-                stamp(plane, d, (int) Math.round(x), (int) Math.round(y), min, max);
-                for (int j = (int) Math.ceil(y - ry); j <= y + ry; j++) {
-                    for (int i = (int) Math.ceil(x - rx); i <= x + rx; i++) {
-                        double u = (i - x) / rx;
-                        double w = (j - y) / ry;
-                        if (u * u + w * w <= 1) {
-                            stamp(plane, d, i, j, min, max);
+                stamp(on, d, new int[]{(int) Math.round(p[0]), (int) Math.round(p[1]), (int) Math.round(p[2])}, min, max);
+                int u = thin == 0 ? 1 : 0;
+                int v = thin == 2 ? 1 : 2;
+                for (int j = (int) Math.ceil(p[v] - radius[v]); j <= p[v] + radius[v]; j++) {
+                    for (int i = (int) Math.ceil(p[u] - radius[u]); i <= p[u] + radius[u]; i++) {
+                        double x = (i - p[u]) / radius[u];
+                        double y = (j - p[v]) / radius[v];
+                        if (x * x + y * y <= 1) {
+                            int[] q = new int[3];
+                            q[thin] = (int) Math.round(p[thin]);
+                            q[u] = i;
+                            q[v] = j;
+                            stamp(on, d, q, min, max);
                         }
                     }
                 }
             }
         }
         int width = max[0] - min[0] + 1;
-        byte[] values = new byte[width * (max[1] - min[1] + 1)];
-        for (int j = min[1]; j <= max[1]; j++) {
-            System.arraycopy(plane, j * d[0] + min[0], values, (j - min[1]) * width, width);
+        int height = max[1] - min[1] + 1;
+        byte[] values = new byte[Math.multiplyExact(Math.multiplyExact(width, height), max[2] - min[2] + 1)];
+        for (int index : on) {
+            int i = index % d[0];
+            int j = (index / d[0]) % d[1];
+            int k = index / (d[0] * d[1]);
+            values[((k - min[2]) * height + (j - min[1])) * width + (i - min[0])] = 1;
         }
-        return new Stroke(new int[][]{{k, k + 1}, {min[1], max[1] + 1}, {min[0], max[0] + 1}}, values);
+        return new Stroke(new int[][]{{min[2], max[2] + 1}, {min[1], max[1] + 1}, {min[0], max[0] + 1}}, values);
     }
 
-    private static void stamp(byte[] plane, int[] d, int i, int j, int[] min, int[] max) {
-        if (i < 0 || j < 0 || i >= d[0] || j >= d[1]) {
-            return;
+    /** 点の列が 1 つの平面に乗ること（患者座標 mm。直線はどれかの平面に乗る）。 */
+    private static void requireCoplanar(double[][] path) {
+        double[] o = path[0];
+        double[] far = null;
+        double length = 0;
+        for (double[] p : path) {
+            double[] v = {p[0] - o[0], p[1] - o[1], p[2] - o[2]};
+            double l = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            if (l > length) {
+                length = l;
+                far = v;
+            }
         }
-        plane[j * d[0] + i] = 1;
-        min[0] = Math.min(min[0], i);
-        min[1] = Math.min(min[1], j);
-        max[0] = Math.max(max[0], i);
-        max[1] = Math.max(max[1], j);
+        double[] normal = null;
+        double area = 0;
+        for (double[] p : path) {
+            if (far == null) {
+                break;
+            }
+            double[] v = {p[0] - o[0], p[1] - o[1], p[2] - o[2]};
+            double[] x = {far[1] * v[2] - far[2] * v[1], far[2] * v[0] - far[0] * v[2], far[0] * v[1] - far[1] * v[0]};
+            double a = Math.sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+            if (a > area) {
+                area = a;
+                normal = x;
+            }
+        }
+        if (normal == null || area / length <= PLANE_TOLERANCE_MM) {
+            return; // 直線か 1 点
+        }
+        for (double[] p : path) {
+            double off = ((p[0] - o[0]) * normal[0] + (p[1] - o[1]) * normal[1] + (p[2] - o[2]) * normal[2]) / area;
+            if (Math.abs(off) > PLANE_TOLERANCE_MM) {
+                throw new InferenceException("scribble-not-planar");
+            }
+        }
+    }
+
+    private static void stamp(Set<Integer> on, int[] d, int[] q, int[] min, int[] max) {
+        for (int a = 0; a < 3; a++) {
+            if (q[a] < 0 || q[a] >= d[a]) {
+                return;
+            }
+        }
+        on.add((q[2] * d[1] + q[1]) * d[0] + q[0]);
+        for (int a = 0; a < 3; a++) {
+            min[a] = Math.min(min[a], q[a]);
+            max[a] = Math.max(max[a], q[a]);
+        }
     }
 
     // ── 取り消し・全消去・切断の確認 ─────────────────────────────

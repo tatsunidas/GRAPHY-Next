@@ -19,15 +19,29 @@ public class AiReviewService {
     public static final String SELF_DECLARED = "SELF_DECLARED";
 
     public record ReviewRequest(String seriesInstanceUid, String sopInstanceUid, AiReviewDecision decision,
-                                String comment, String revisedSeriesInstanceUid, String revisedSopInstanceUid) {
+                                String comment, String revisedSeriesInstanceUid, String revisedSopInstanceUid,
+                                RevisionMetrics revision) {
+        /** 修正量の無い指定。 */
+        public ReviewRequest(String seriesInstanceUid, String sopInstanceUid, AiReviewDecision decision,
+                             String comment, String revisedSeriesInstanceUid, String revisedSopInstanceUid) {
+            this(seriesInstanceUid, sopInstanceUid, decision, comment, revisedSeriesInstanceUid,
+                    revisedSopInstanceUid, null);
+        }
+    }
+
+    /** 確定したマスクを SEG に保存するまでに直した量。 */
+    public record SaveRevisionRequest(String seriesInstanceUid, String sopInstanceUid, RevisionMetrics revision) {
     }
 
     private final AiReviewRepository repo;
+    private final AiMaskRevisionRepository maskRevisions;
     private final AiResultService results;
     private final SettingsService settings;
 
-    public AiReviewService(AiReviewRepository repo, AiResultService results, SettingsService settings) {
+    public AiReviewService(AiReviewRepository repo, AiMaskRevisionRepository maskRevisions, AiResultService results,
+                           SettingsService settings) {
         this.repo = repo;
+        this.maskRevisions = maskRevisions;
         this.results = results;
         this.settings = settings;
     }
@@ -59,6 +73,13 @@ public class AiReviewService {
             }
             results.requireStored(revisedSeries, revisedSop);
         }
+        String revision = null;
+        if (req.revision() != null) {
+            if (revisedSeries == null) {
+                throw new IllegalArgumentException("修正量は、直した版と一緒に指定します");
+            }
+            revision = req.revision().toStoredJson();
+        }
         if (req.decision() == AiReviewDecision.REVOKED) {
             List<AiReviewEntry> history = history(target.seriesInstanceUid(), target.sopInstanceUid());
             if (history.isEmpty()
@@ -68,7 +89,18 @@ public class AiReviewService {
         }
         return repo.save(new AiReviewEntry(Instant.now(), req.decision(), op.name(), op.affiliation(), op.role(),
                 SELF_DECLARED, target.studyInstanceUid(), target.seriesInstanceUid(), target.sopInstanceUid(),
-                revisedSeries, revisedSop, comment));
+                revisedSeries, revisedSop, comment, revision));
+    }
+
+    /** AI の結果として保存された SEG に、確定した時点からの修正量を 1 行足す。 */
+    public AiMaskRevision recordSaveRevision(SaveRevisionRequest req) {
+        if (req == null || req.revision() == null || blankToNull(req.seriesInstanceUid()) == null) {
+            throw new IllegalArgumentException("seriesInstanceUid と revision は必須です");
+        }
+        AiResultService.Target target = results.resolveTarget(req.seriesInstanceUid().strip(),
+                blankToNull(req.sopInstanceUid()));
+        return maskRevisions.save(new AiMaskRevision(Instant.now(), target.seriesInstanceUid(),
+                target.sopInstanceUid(), req.revision().toStoredJson()));
     }
 
     /** 古い順。引数が null なら絞らない。 */

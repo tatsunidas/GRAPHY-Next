@@ -16,6 +16,8 @@ import {
 } from "../viewer/aiSegSession";
 import { createAiMaskRoi } from "../viewer/aiMaskRoi";
 import { attachMaskOverlay, viewportOfTile, type MaskOverlay, type OverlayState } from "../viewer/maskOverlay";
+import type { AiGrid } from "../viewer/aiSegGeometry";
+import type { AiMaskOrigin } from "../viewer/aiMaskOrigin";
 import { emitToast } from "../viewer/toast";
 
 /** つながりを確かめる間隔。 */
@@ -30,8 +32,48 @@ export function maskSliceRgba(mask: Uint8Array, k: number, cols: number, rows: n
   return out;
 }
 
+/** 指定と仮のマスクを出す先。渡さなければ 2D ビューアのタイル。 */
+export interface AiSegSurface {
+  /** 確定できたときの知らせの文のキー（既定は、同じ画面の ROI マネージャから保存する案内）。 */
+  doneKey?: string;
+  attach(grid: AiGrid, onState: (s: OverlayState) => void, onBoxBlocked: (blocked: boolean) => void): MaskOverlay;
+  confirm(grid: AiGrid, mask: Uint8Array, roi: { label: string; note: string; origin: AiMaskOrigin }):
+    Promise<{ ok: true } | { ok: false; error: string }>;
+}
+
+function tileSurface(tileId: string): AiSegSurface {
+  return {
+    attach: (grid, onState) => {
+      const [cols, rows] = grid.dims;
+      return attachMaskOverlay(
+        tileId,
+        grid,
+        {
+          slice: (k) => {
+            const m = getAiSeg().mask;
+            return m ? maskSliceRgba(m, k, cols, rows, DRAFT_RGBA) : null;
+          },
+          shapes: (k) => getAiSeg().prompts.filter((p) => p.shape.k === k).map((p) => p.shape),
+        },
+        onState,
+      );
+    },
+    confirm: async (grid, mask, roi) => {
+      const vp = viewportOfTile(tileId);
+      if (!vp) return { ok: false, error: "no-viewport" };
+      return createAiMaskRoi(vp.id, grid, mask, { ...roi, trackEdits: true });
+    },
+  };
+}
+
 /** @param tiles 表示中のタイル → そのシリーズ。指定先のタイルが閉じた・差し替わったら捨てる */
-export function AiSegPanel({ tiles }: { tiles: Array<{ id: string; seriesUid: string }> }): ReactNode {
+export function AiSegPanel({
+  tiles,
+  surface,
+}: {
+  tiles: Array<{ id: string; seriesUid: string }>;
+  surface?: AiSegSurface;
+}): ReactNode {
   const s = useSyncExternalStore(subscribeAiSeg, getAiSeg, getAiSeg);
   const { t } = useI18n();
   const overlay = useRef<MaskOverlay | null>(null);
@@ -48,26 +90,19 @@ export function AiSegPanel({ tiles }: { tiles: Array<{ id: string; seriesUid: st
 
   const grid = s.opened?.grid;
   const tileId = target?.tileId;
+  const [boxBlocked, setBoxBlocked] = useState(false);
+  const surfaceRef = useRef(surface);
+  surfaceRef.current = surface;
+  const surfaceOf = (id: string) => surfaceRef.current ?? tileSurface(id);
   useEffect(() => {
     if (!grid || !tileId) return;
-    const [cols, rows] = grid.dims;
-    const o = attachMaskOverlay(
-      tileId,
-      grid,
-      {
-        slice: (k) => {
-          const m = getAiSeg().mask;
-          return m ? maskSliceRgba(m, k, cols, rows, DRAFT_RGBA) : null;
-        },
-        shapes: (k) => getAiSeg().prompts.filter((p) => p.shape.k === k).map((p) => p.shape),
-      },
-      setView,
-    );
+    const o = surfaceOf(tileId).attach(grid, setView, setBoxBlocked);
     overlay.current = o;
     return () => {
       o.dispose();
       overlay.current = null;
       setView("ok");
+      setBoxBlocked(false);
     };
   }, [grid, tileId]);
 
@@ -111,13 +146,12 @@ export function AiSegPanel({ tiles }: { tiles: Array<{ id: string; seriesUid: st
   const count = (tool: AiSegTool) => s.prompts.filter((p) => p.tool === tool).length;
 
   const confirm = async () => {
-    const vp = viewportOfTile(target.tileId);
-    if (!s.opened || !s.mask || !vp) return emitToast(describeInferenceError("no-viewport"));
+    if (!s.opened || !s.mask) return emitToast(describeInferenceError("no-viewport"));
     if (view !== "ok") return emitToast(describeInferenceError("grid-mismatch-view"));
     const name = s.name.trim() || t("inference.seg.defaultName", { n: 1 });
     setConfirming(true);
     try {
-      const made = await createAiMaskRoi(vp.id, s.opened.grid, s.mask, {
+      const made = await surfaceOf(target.tileId).confirm(s.opened.grid, s.mask, {
         label: name,
         note: t("inference.seg.note", { server: s.opened.server.label }),
         origin: {
@@ -128,8 +162,10 @@ export function AiSegPanel({ tiles }: { tiles: Array<{ id: string; seriesUid: st
         },
       });
       if (!made.ok) return emitToast(describeInferenceError(made.error));
-      emitToast(t("inference.seg.done", { name }));
+      emitToast(t(surfaceRef.current?.doneKey ?? "inference.seg.done", { name }));
       closeAiSeg();
+    } catch (e) {
+      emitToast(`${describeInferenceError("request-failed")} (${String(e)})`);
     } finally {
       setConfirming(false);
     }
@@ -178,9 +214,9 @@ export function AiSegPanel({ tiles }: { tiles: Array<{ id: string; seriesUid: st
             {TOOLS.map((tool) => (
               <button
                 key={tool}
-                style={dim(s.tool === tool ? chipOn : chip, !interactions.includes(tool))}
+                style={dim(s.tool === tool ? chipOn : chip, !interactions.includes(tool) || (tool === "box" && boxBlocked))}
                 aria-pressed={s.tool === tool}
-                disabled={!interactions.includes(tool)}
+                disabled={!interactions.includes(tool) || (tool === "box" && boxBlocked)}
                 title={interactions.includes(tool) ? undefined : describeInferenceError("unsupported-interaction")}
                 onClick={() => toggleAiSegTool(tool)}
                 data-testid={`ai-seg-tool-${tool}`}
@@ -204,6 +240,7 @@ export function AiSegPanel({ tiles }: { tiles: Array<{ id: string; seriesUid: st
               </button>
             ))}
           </div>
+          {boxBlocked && <div style={warn} data-testid="ai-seg-oblique">{t("inference.seg.oblique")}</div>}
           {view === "grid-mismatch" && <div style={bad} data-testid="ai-seg-mismatch">{describeInferenceError("grid-mismatch-view")}</div>}
           {s.notice && <div style={warn} data-testid="ai-seg-notice">{describeInferenceError(s.notice)}</div>}
           <Row label={t("inference.seg.draft")}>

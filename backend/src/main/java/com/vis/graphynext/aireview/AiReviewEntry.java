@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.aireview;
 
+import com.fasterxml.jackson.annotation.JsonRawValue;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
@@ -52,6 +53,9 @@ public class AiReviewEntry {
     private String revisedSopInstanceUid;
     @Column(name = "review_comment", length = 2000)
     private String comment;
+    /** 修正量（{@link RevisionMetrics} の JSON）。修正して採用で差を出した行だけ。前の版が作った行は null。 */
+    @Column(name = "revision_metrics", length = 400_000)
+    private String revision;
 
     protected AiReviewEntry() {
         // JPA 用
@@ -60,7 +64,7 @@ public class AiReviewEntry {
     AiReviewEntry(Instant recordedAt, AiReviewDecision decision, String operatorName, String operatorAffiliation,
                   String operatorRole, String identification, String studyInstanceUid, String seriesInstanceUid,
                   String sopInstanceUid, String revisedSeriesInstanceUid, String revisedSopInstanceUid,
-                  String comment) {
+                  String comment, String revision) {
         this.recordedAt = recordedAt;
         this.decision = decision.name();
         this.operatorName = operatorName;
@@ -73,6 +77,7 @@ public class AiReviewEntry {
         this.revisedSeriesInstanceUid = revisedSeriesInstanceUid;
         this.revisedSopInstanceUid = revisedSopInstanceUid;
         this.comment = comment;
+        this.revision = revision;
     }
 
     public Long getId() { return id; }
@@ -88,4 +93,6 @@ public class AiReviewEntry {
     public String getRevisedSeriesInstanceUid() { return revisedSeriesInstanceUid; }
     public String getRevisedSopInstanceUid() { return revisedSopInstanceUid; }
     public String getComment() { return comment; }
+    @JsonRawValue
+    public String getRevision() { return revision; }
 }

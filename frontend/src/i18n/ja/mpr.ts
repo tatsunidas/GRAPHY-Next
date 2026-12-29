@@ -54,5 +54,8 @@ const dict: Record<string, string> = {
   "mpr.view3d.snap.ax": "横断",
   "mpr.view3d.webglError": "WebGL を利用できないため、3D を表示できません。",
   "mpr.view3d.error": "3D を表示できませんでした。",
+  "mpr.aiSeg": "AI 分割",
+  "mpr.aiSeg.hint": "院内の推論サーバーで、点・箱・なぞりからマスクを作ります",
+  "mpr.aiSeg.unavailable": "範囲・連結・複数の時相やチャンネルで開いた MPR では使えません。シリーズ全体を開いてください。",
 };
 export default dict;
