@@ -66,6 +66,7 @@ import { SyncedNameInput } from "./SyncedNameInput";
 import { RoiStatsDialog, type RoiStatsTarget } from "./RoiStatsDialog";
 import { DvhDialog } from "./DvhDialog";
 import { useI18n } from "../i18n/i18n";
+import { EditUndoBar } from "./EditUndoBar";
 import { getRoiRowSelection, setRoiRowSelection, subscribeRoiRowSelection } from "../viewer/roiRowSelection";
 import { useDateFormat, formatClockTime } from "../i18n/dateFormat";
 import { useFusionMeasure } from "../viewer/fusionMeasureContext";
@@ -1459,6 +1460,12 @@ export function RoiManagerPanel({
           ⚠ {t("roiMgr.fusionWarn", { blend: t(`fusion.blend.name.${fusionMeasure[0].blend}`) })}
         </div>
       )}
+
+      <EditUndoBar
+        nameOf={(kind, id) =>
+          kind === "paint" ? paintedRows.find((r) => r.maskId === id)?.name : shapeRows.find((r) => r.uid === id)?.tool
+        }
+      />
 
       <div style={{ ...section, display: "flex", alignItems: "center", gap: 4 }}>
         <span>{t("roiMgr.rois")} ({model.rois.length})</span>

@@ -1,0 +1,91 @@
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+/**
+ * 2D の ROI・計測・塗りの編集の取り消し・やり直し。表示の操作（拡大・窓）の履歴とは別。
+ * 「操作を済ませた後に、戻し方と、やり直し方を積む」記録型（`viewer3d/undoStore` と同じ考え方）。
+ */
+import { useSyncExternalStore } from "react";
+import { log } from "../log";
+
+export type EditKind = "shape" | "paint";
+
+export interface EditEntry {
+  kind: EditKind;
+  /** 形の ROI は annotationUID、塗りは segmentationId。 */
+  targetId: string;
+  undo: () => void;
+  redo: () => void;
+}
+
+export interface EditState {
+  undo: { kind: EditKind; targetId: string } | null;
+  redo: { kind: EditKind; targetId: string } | null;
+}
+
+export const MAX_EDITS = 100;
+let done: EditEntry[] = [];
+let undone: EditEntry[] = [];
+let state: EditState = { undo: null, redo: null };
+let applying = false;
+const listeners = new Set<() => void>();
+
+const head = (list: EditEntry[]) => {
+  const e = list[list.length - 1];
+  return e ? { kind: e.kind, targetId: e.targetId } : null;
+};
+function refresh(): void {
+  state = { undo: head(done), redo: head(undone) };
+  for (const l of [...listeners]) l();
+}
+
+/** 編集を積む。取り消し・やり直しの実行中に起きた変更は積まない。 */
+export function pushEdit(entry: EditEntry): void {
+  if (applying) return;
+  done.push(entry);
+  if (done.length > MAX_EDITS) done.shift();
+  undone = [];
+  refresh();
+}
+
+function step(from: EditEntry[], to: EditEntry[], run: (e: EditEntry) => void): boolean {
+  const e = from.pop();
+  if (!e) return false;
+  applying = true;
+  try {
+    run(e);
+    to.push(e);
+    return true;
+  } catch (err) {
+    // 戻し先が無くなった項目は捨てる（残すと、その先へ戻れなくなる）。
+    log.warn("edit history step failed", e.kind, e.targetId, err);
+    return false;
+  } finally {
+    applying = false;
+    refresh();
+  }
+}
+
+export const undoEdit = (): boolean => step(done, undone, (e) => e.undo());
+export const redoEdit = (): boolean => step(undone, done, (e) => e.redo());
+
+/** 閉じたシリーズなど、戻し先が無くなる対象の履歴を捨てる。 */
+export function dropEdits(match: (targetId: string) => boolean): void {
+  done = done.filter((e) => !match(e.targetId));
+  undone = undone.filter((e) => !match(e.targetId));
+  refresh();
+}
+
+export function clearEdits(): void {
+  done = [];
+  undone = [];
+  refresh();
+}
+
+export const getEditState = (): EditState => state;
+function subscribe(l: () => void): () => void {
+  listeners.add(l);
+  return () => listeners.delete(l);
+}
+export const useEditState = (): EditState => useSyncExternalStore(subscribe, getEditState, getEditState);
