@@ -15,8 +15,8 @@
  *
  * 起動: `localStorage("graphy-slicer-ctx")` 経由。幾何/描画は `viewer/orthoMpr.ts`・`viewer/slicer.ts`、確定リスライスは `viewer/reslice.ts`。
  */
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Enums, RenderingEngine } from "@cornerstonejs/core";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Enums, RenderingEngine, metaData } from "@cornerstonejs/core";
 import { fetchSeries, fetchInstances, fetchSeriesLayout, prefetchSeries, type AppStatus, type Study, type Series, type SeriesLayoutDto } from "../api";
 import { ensureCornerstoneInitialized } from "../viewer/cornerstoneSetup";
 import { imageIdForInstance, imageIdForCell } from "../viewer/imageId";
@@ -46,6 +46,7 @@ import {
 import {
   ORTHO_AXES,
   computePanelLayout,
+  followFrames,
   renderPanelSlice,
   computeSlabBandsPanel,
   computeSlabHandlesPanel,
@@ -53,6 +54,7 @@ import {
   rotateGeomInPlanePanel,
   worldToVoxel,
   voxelToWorld,
+  panelPixelToWorld,
   volumeCenterWorld,
   type OrthoAxis,
   type PanelLayout,
@@ -70,6 +72,15 @@ import { useI18n } from "../i18n/i18n";
 import { panelToneOf, toneAfterWindowChange, type PanelTone, type SeriesTone } from "../viewer/seriesTone";
 import { volumeToneOf } from "../viewer/volumeTone";
 import { ToneBadge } from "../viewer/ToneBadge";
+import { orientationMarkersFor, type OrientationMarkers } from "../viewer/orientation";
+import type { OrientationScheme } from "../viewer/orientationScheme";
+import { resolveSchemeFor } from "../viewer/orientationSchemeIo";
+import { directiveFromCtx, type SlicerDirective } from "./slicerDirective";
+import { centerFromCtx } from "./slicerCtx";
+import { MEASURE_TOOLS, onSection, type MeasureTool, type ShapeRow } from "./slicerMeasure";
+import { useSlicerMeasure } from "./useSlicerMeasure";
+import { SlicerGeometryList, SlicerMeasureOverlay } from "./SlicerMeasureViews";
+import { derivePatientKey } from "../viewer/patientKey";
 
 const ENGINE_ID = "graphy-slicer-engine";
 const TOOL_GROUP_ID = "graphy-slicer-tg";
@@ -91,6 +102,12 @@ interface SlicerContext {
   concat?: { parts: ConcatOpened["parts"]; labels: string[] };
   /** 時間連結タイルの時相の元シリーズとして起動したとき。 */
   phase?: PhaseInfo;
+  /** プラグインが指定した断面。 */
+  directive?: SlicerDirective;
+  /** 開くときの断面の中心（患者 LPS mm）。MPR から開いたとき。 */
+  center?: Vec3;
+  /** プラグインから開いたとき（`study` が UID だけなので、患者の鍵を一緒に渡す）。 */
+  patientKey?: string;
   ts: number;
 }
 
@@ -109,6 +126,18 @@ function imageIdsForCT(
     .sort((a, b) => a.z - b.z)
     .map((cell) => imageIdForCell(mode, cell.sopInstanceUid, cell.frame, studyUid, seriesUid));
 }
+/** 3 面の向き: 患者の軸（固定）か、斜めの断面への追従か。 */
+type FrameMode = "patient" | "follow";
+
+function panelLayouts(vol: ResliceVolume, mode: FrameMode, g: SlicerGeometry | null): Record<OrthoAxis, PanelLayout> {
+  const frames = mode === "follow" && g ? followFrames(g) : null;
+  return {
+    axial: computePanelLayout(vol, "axial", undefined, frames?.axial),
+    coronal: computePanelLayout(vol, "coronal", undefined, frames?.coronal),
+    sagittal: computePanelLayout(vol, "sagittal", undefined, frames?.sagittal),
+  };
+}
+
 type Phase = "idle" | "loading" | "ready" | "error" | "unsupported";
 
 interface SlabParams {
@@ -161,6 +190,12 @@ const normalizeVec = (a: Vec3): Vec3 => {
   const n = Math.hypot(a[0], a[1], a[2]) || 1;
   return [a[0] / n, a[1] / n, a[2] / n];
 };
+
+/** 指定の断面のスラブ。厚みの指定が無ければ、平面そのもの 1 枚（`reslice` の既定と同じ）。 */
+function slabFor(d: SlicerDirective, vol: ResliceVolume): SlabParams {
+  const s = d.slab ?? { numSlices: 1, thicknessMm: Math.min(...vol.spacing), gapMm: 0, mode: "SLICECUT" as const };
+  return { fovWidth: d.fovMm[0], fovHeight: d.fovMm[1], thickness: s.thicknessMm, gap: s.gapMm, numSlices: s.numSlices, mode: s.mode };
+}
 
 /** 患者軸整列の基準幾何（回転 0°）: rowDir=+X, colDir=+Y, normal=+Z。center はボリューム中心。 */
 function baseGeometry(vol: ResliceVolume): SlicerGeometry {
@@ -245,6 +280,15 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
   const [dims, setDims] = useState<{ nC: number; nT: number; cDim: string | null; tDim: string | null }>({ nC: 1, nT: 1, cDim: null, tDim: null });
   const [cSel, setCSel] = useState(0);
   const [tSel, setTSel] = useState(0);
+  const [frameMode, setFrameMode] = useState<FrameMode>("patient");
+  const frameModeRef = useRef<FrameMode>("patient");
+  const [directive, setDirective] = useState<SlicerDirective | null>(null);
+  const [scheme, setScheme] = useState<OrientationScheme>("biped");
+  const measure = useSlicerMeasure(useCallback((type: ShapeRow["type"]) => t(`slicer.type.${type}`), [t]));
+  const openMeasure = measure.open;
+  const [showList, setShowList] = useState(false);
+  const patientKeyRef = useRef("");
+  const frameUidRef = useRef<string | null>(null);
   slabRef.current = slab;
   geomRef.current = geom;
   wlRef.current = wl;
@@ -288,8 +332,14 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
   /** バンド・ハンドル（SVG オーバーレイ）を再計算し、パネル再描画を予約。 */
   const recompute = useCallback(
     (g: SlicerGeometry | null) => {
+      const vol = volRef.current;
+      if (!vol || !layoutsRef.current || !g) return;
+      // 回転のドラッグ中は面の向きを固定する（面が指の下で回ると、回した量を読み違える）。離したときに合わせ直す。
+      if (dragRef.current?.kind !== "rotate") {
+        layoutsRef.current = panelLayouts(vol, frameModeRef.current, g);
+        setLayouts(layoutsRef.current);
+      }
       const ls = layoutsRef.current;
-      if (!ls || !g) return;
       const s = slabRef.current;
       const slabDims = { numSlices: s.numSlices, thickness: s.thickness, gap: s.gap, fovWidth: s.fovWidth, fovHeight: s.fovHeight };
       const nb: Record<OrthoAxis, PanelPolygon[]> = { axial: [], coronal: [], sagittal: [] };
@@ -449,18 +499,28 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       }
       volRef.current = vol;
       volIdRef.current = volumeId;
-      const ls: Record<OrthoAxis, PanelLayout> = {
-        axial: computePanelLayout(vol, "axial"),
-        coronal: computePanelLayout(vol, "coronal"),
-        sagittal: computePanelLayout(vol, "sagittal"),
-      };
-      layoutsRef.current = ls;
-      setLayouts(ls);
-
       const base = baseGeometry(vol);
       baseRef.current = base;
-      const g0: SlicerGeometry = { ...base };
+      const given = ctx.directive ?? null;
+      const g0: SlicerGeometry = given ? given.geometry : { ...base, ...(ctx.center ? { center: ctx.center } : null) };
+      if (given) {
+        frameModeRef.current = "follow";
+        setFrameMode("follow");
+        setDirective(given);
+        slabRef.current = slabFor(given, vol);
+        setSlab(slabRef.current);
+      }
+      layoutsRef.current = panelLayouts(vol, frameModeRef.current, g0);
+      setLayouts(layoutsRef.current);
       setGeom(g0);
+      void resolveSchemeFor(imageIds[0]).then(setScheme).catch(() => undefined);
+      patientKeyRef.current = ctx.patientKey ?? derivePatientKey(ctx.study);
+      frameUidRef.current =
+        (metaData.get("imagePlaneModule", imageIds[0]) as { frameOfReferenceUID?: string } | undefined)?.frameOfReferenceUID || null;
+      void openMeasure({
+        patientKey: patientKeyRef.current, studyUid: ctx.study.studyInstanceUid, seriesUid: series.seriesInstanceUid,
+        frameOfReferenceUid: frameUidRef.current, c: c0, t: t0,
+      });
       const panelTone = await panelToneOf(imageIds);
       seriesToneRef.current = panelTone;
       toneRef.current = panelTone?.tone ?? null;
@@ -492,7 +552,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
             : `${t("slicer.error")}: ${String(e)}`,
       );
     }
-  }, [mode, t, recompute]);
+  }, [mode, t, recompute, openMeasure]);
 
   useEffect(() => {
     if (startedRef.current || !status) return;
@@ -511,6 +571,12 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
   useEffect(() => {
     if (phase === "ready") recompute(geom);
   }, [phase, geom, slab, recompute]);
+
+  // 描きかけの点は、その断面の上のもの。深さや向きを変えたら捨てる。
+  const { draftRef, setDraft } = measure;
+  useEffect(() => {
+    if (geom && draftRef.current.length && !onSection(draftRef.current, geom, 0.01)) setDraft([]);
+  }, [geom, draftRef, setDraft]);
 
   // wl・階調の変更でパネル再描画（オーバーレイは不変）。
   useEffect(() => {
@@ -658,7 +724,9 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       recompute(ng as SlicerGeometry);
     };
     const onUp = () => {
+      const rotated = dragRef.current?.kind === "rotate";
       dragRef.current = null;
+      if (rotated) recompute(geomRef.current);
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
@@ -667,6 +735,87 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       window.removeEventListener("pointerup", onUp);
     };
   }, [clientToPanel, recompute]);
+
+  const changeFrameMode = useCallback(
+    (next: FrameMode) => {
+      frameModeRef.current = next;
+      setFrameMode(next);
+      recompute(geomRef.current);
+    },
+    [recompute],
+  );
+
+  /** プラグインが指定した断面にする（指定を受けたときと「指定に戻す」）。 */
+  const applyDirective = useCallback(
+    (d: SlicerDirective) => {
+      const vol = volRef.current;
+      if (!vol) return;
+      slabRef.current = slabFor(d, vol);
+      setSlab(slabRef.current);
+      setDirective(d);
+      setGeom(d.geometry);
+      geomRef.current = d.geometry;
+      changeFrameMode("follow");
+    },
+    [changeFrameMode],
+  );
+
+  // 同じシリーズを開いたまま指定が来たら、読み直さずに断面を切り替える。
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== "graphy-slicer-ctx") return;
+      const next = directiveFromCtx(e.newValue, srcSeriesRef.current);
+      if (next) applyDirective(next);
+      const center = centerFromCtx(e.newValue, srcSeriesRef.current);
+      const g = geomRef.current;
+      if (!next && center && g) {
+        setGeom({ ...g, center });
+        recompute({ ...g, center });
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [phase, applyDirective, recompute]);
+
+  // ── 計測 ──
+  /** 道具を選ぶ。描く道具は、断面そのものを正面の面に出してから使う。 */
+  const pickTool = (tool: MeasureTool) => {
+    measure.setTool(tool);
+    if (tool !== "select" && frameModeRef.current !== "follow") changeFrameMode("follow");
+  };
+  /** 描く面の 1 画素の大きさ（ダブルクリックの 2 打目を足さない幅・断面の上とみなす距離に使う）。 */
+  const pixelMm = layouts?.axial.pxSpacing ?? 1;
+  const drawing = measure.tool !== "select" && frameMode === "follow";
+  const onDrawDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const layout = layoutsRef.current?.axial;
+    const g = geomRef.current;
+    if (!layout || !g || e.button !== 0) return;
+    e.currentTarget.focus();
+    const [px, py] = clientToPanel("axial", e.clientX, e.clientY, e.currentTarget.getBoundingClientRect());
+    if (px < 0 || py < 0 || px > layout.widthPx - 1 || py > layout.heightPx - 1) return;
+    measure.click(panelPixelToWorld(layout, g.center, px, py), g, layout.pxSpacing * 2);
+  };
+  const onDrawKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!drawing || !geomRef.current) return false;
+    if (e.key === "Enter") measure.finish(geomRef.current);
+    else if (e.key === "Escape") measure.setDraft([]);
+    else return false;
+    e.preventDefault();
+    return true;
+  };
+  /** 一覧の行: 描いた断面に戻る。 */
+  const onPickShape = (row: ShapeRow) => {
+    measure.setSelected(row.id);
+    const d = row.drawnOn;
+    if (!d) return;
+    const g: SlicerGeometry = { center: d.center, normal: d.normal, rowDir: d.rowDir, colDir: d.colDir };
+    frameModeRef.current = "follow";
+    setFrameMode("follow");
+    geomRef.current = g;
+    setGeom(g);
+    recompute(g);
+  };
 
   // ── 確定リスライス（進捗バー付き）＋ 右下にスタック表示 ──
   const onGenerate = useCallback(async () => {
@@ -847,13 +996,8 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
         }
         volRef.current = vol;
         volIdRef.current = volId;
-        const ls: Record<OrthoAxis, PanelLayout> = {
-          axial: computePanelLayout(vol, "axial"),
-          coronal: computePanelLayout(vol, "coronal"),
-          sagittal: computePanelLayout(vol, "sagittal"),
-        };
-        layoutsRef.current = ls;
-        setLayouts(ls);
+        layoutsRef.current = panelLayouts(vol, frameModeRef.current, geomRef.current);
+        setLayouts(layoutsRef.current);
         // 階調は切り替え先の指定にする。窓を変えて VOI LUT を外していたら、外したまま。
         const next = await panelToneOf(ids);
         const leftLut = seriesToneRef.current?.tone.kind === "voilut" && !toneRef.current;
@@ -866,6 +1010,10 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
         setHasResult(false);
         setGenInfo("");
         recompute(geomRef.current);
+        void openMeasure({
+          patientKey: patientKeyRef.current, studyUid: srcStudyRef.current, seriesUid: srcSeriesRef.current,
+          frameOfReferenceUid: frameUidRef.current, c: cIdx, t: tIdx,
+        });
       } catch (e) {
         // C/T 切替もボリュームを組み直すので、同じくキャッシュ上限超過を識別する。
         setGenInfo(
@@ -875,7 +1023,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
         );
       }
     },
-    [mode, recompute, t],
+    [mode, recompute, t, openMeasure],
   );
 
   const busy = phase === "loading" || phase === "idle";
@@ -927,8 +1075,59 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
         )}
       </div>
 
+      {phase === "ready" && directive && (
+        <div style={banner} data-testid="slicer-directive">
+          <span>{t("slicer.directive", { name: directive.pluginName })}</span>
+          <button type="button" style={bannerBtn} data-testid="slicer-directive-restore" onClick={() => applyDirective(directive)}>
+            {t("slicer.directive.restore")}
+          </button>
+        </div>
+      )}
+
+      {phase === "ready" && (
+        <div style={ctrlBar} data-testid="slicer-tools">
+          {MEASURE_TOOLS.map((tool) => (
+            <button
+              key={tool}
+              type="button"
+              style={measure.tool === tool ? modeBtnOn : modeBtn}
+              aria-pressed={measure.tool === tool}
+              data-testid={`slicer-tool-${tool}`}
+              onClick={() => pickTool(tool)}
+            >
+              {t(`slicer.tool.${tool}`)}
+            </button>
+          ))}
+          {drawing && <span style={fieldLabel} data-testid="slicer-tool-hint">{t(`slicer.tool.hint.${measure.tool}`)}</span>}
+          <div style={{ flex: 1 }} />
+          <button
+            type="button"
+            style={showList ? modeBtnOn : modeBtn}
+            aria-pressed={showList}
+            data-testid="slicer-list-toggle"
+            onClick={() => setShowList((v) => !v)}
+          >
+            {t("slicer.list.title")}
+          </button>
+        </div>
+      )}
+
       {phase === "ready" && (
         <div style={ctrlBar}>
+          <span style={ctrlGroupLabel}>{t("slicer.frames")}</span>
+          {(["patient", "follow"] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              style={frameMode === m ? modeBtnOn : modeBtn}
+              aria-pressed={frameMode === m}
+              data-testid={`slicer-frames-${m}`}
+              onClick={() => changeFrameMode(m)}
+            >
+              {t(`slicer.frames.${m}`)}
+            </button>
+          ))}
+          <span style={ctrlSep} />
           {(dims.nC > 1 || dims.nT > 1) && (
             <>
               {dims.nC > 1 && (
@@ -974,11 +1173,13 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
         </div>
       )}
 
-      <div style={grid}>
+      <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
+      <div style={{ ...grid, flex: 1, minWidth: 0 }}>
         {ORTHO_AXES.map((axis) => (
           <PanelCell
             key={axis}
-            label={t(`mpr.${axis}`)}
+            label={frameMode === "follow" ? t(`slicer.follow.${axis}`) : t(`mpr.${axis}`)}
+            markers={layouts ? orientationMarkersFor(layouts[axis].rowDir, layouts[axis].colDir, scheme) : null}
             color={AXIS_COLOR[axis]}
             axis={axis}
             cellRef={cellRefs[axis]}
@@ -990,7 +1191,23 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
             onCellPointerDown={onCellPointerDown}
             onHandleDown={startDrag}
             onWheel={onCellWheel}
-            onKey={onCellKey}
+            onKey={(a, e) => {
+              if (a !== "axial" || !onDrawKey(e)) onCellKey(a, e);
+            }}
+            draw={axis === "axial" && drawing ? { onDown: onDrawDown, onFinish: () => geomRef.current && measure.finish(geomRef.current) } : null}
+            overlay={
+              axis === "axial" && frameMode === "follow" && layouts && geom ? (
+                <SlicerMeasureOverlay
+                  layout={layouts.axial}
+                  section={geom}
+                  rows={measure.rows}
+                  draft={measure.draft}
+                  tool={measure.tool}
+                  selected={measure.selected}
+                  tolMm={pixelMm / 2}
+                />
+              ) : null
+            }
           />
         ))}
         <div style={cell}>
@@ -1013,6 +1230,21 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
             <div style={overlayBox}>{busy ? t("slicer.loading") : message}</div>
           </div>
         )}
+      </div>
+
+      {phase === "ready" && showList && (
+        <SlicerGeometryList
+          rows={measure.rows}
+          geometry={measure.geometry}
+          selected={measure.selected}
+          basePlaneId={measure.basePlaneId}
+          saveError={measure.saveError}
+          onPick={onPickShape}
+          onRemove={measure.remove}
+          onBasePlane={measure.setBasePlaneId}
+          onAddPlane={() => geomRef.current && measure.addPlane(geomRef.current)}
+        />
+      )}
       </div>
 
       {phase === "ready" && (
@@ -1066,6 +1298,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
 /** 1 面（AX/COR/SAG）: 自前描画 canvas ＋ SVG バンド/ハンドルオーバーレイ。座標系はパネル画素。 */
 function PanelCell({
   label,
+  markers,
   color,
   axis,
   cellRef,
@@ -1078,8 +1311,14 @@ function PanelCell({
   onHandleDown,
   onWheel,
   onKey,
+  draw,
+  overlay,
 }: {
+  /** 計測の道具を使っている面（背景と丸のドラッグの代わりに点を打つ）。 */
+  draw: { onDown: (e: React.PointerEvent<HTMLDivElement>) => void; onFinish: () => void } | null;
+  overlay: ReactNode;
   label: string;
+  markers: OrientationMarkers | null;
   color: string;
   axis: OrthoAxis;
   cellRef: React.RefObject<HTMLDivElement>;
@@ -1110,9 +1349,11 @@ function PanelCell({
   return (
     <div
       ref={cellRef}
-      style={cell}
+      style={draw ? { ...cell, cursor: "crosshair" } : cell}
       tabIndex={0}
-      onPointerDown={(e) => onCellPointerDown(axis, e)}
+      data-testid={`slicer-panel-${axis}`}
+      onPointerDown={(e) => (draw && e.button === 0 ? draw.onDown(e) : onCellPointerDown(axis, e))}
+      onDoubleClick={() => draw?.onFinish()}
       onWheel={(e) => onWheel(axis, e)}
       onKeyDown={(e) => onKey(axis, e)}
       onContextMenu={(e) => e.preventDefault()}
@@ -1135,7 +1376,7 @@ function PanelCell({
             </text>
           );
         })}
-        {handles?.corners.map((c, i) => (
+        {!draw && handles?.corners.map((c, i) => (
           <circle
             key={`c${i}`}
             cx={c[0]}
@@ -1147,7 +1388,7 @@ function PanelCell({
             onPointerDown={(e) => onHandleDown("rotate", axis, e)}
           />
         ))}
-        {handles?.center && (
+        {!draw && handles?.center && (
           <circle
             cx={handles.center[0]}
             cy={handles.center[1]}
@@ -1159,7 +1400,14 @@ function PanelCell({
           />
         )}
       </svg>
+      {overlay}
       <span style={{ ...cellLabel, color }}>{label}</span>
+      {markers &&
+        (["top", "right", "bottom", "left"] as const).map((side) => (
+          <span key={side} style={{ ...markerBase, ...markerAt[side] }} data-testid={`slicer-marker-${axis}-${side}`}>
+            {markers[side]}
+          </span>
+        ))}
     </div>
   );
 }
@@ -1220,6 +1468,18 @@ function Field({
 }
 
 // ── styles ────────────────────────────────────────────────────
+const banner: React.CSSProperties = { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "6px 12px", background: "#0b2233", borderBottom: "1px solid #4cc2ff", color: "#e8eaed", fontSize: 13 };
+const bannerBtn: React.CSSProperties = { padding: "4px 12px", background: "#232932", color: "#e8eaed", border: "1px solid #3a424d", borderRadius: 5, cursor: "pointer", whiteSpace: "nowrap" };
+const modeBtn: React.CSSProperties = { padding: "3px 10px", background: "#232932", color: "#e8eaed", border: "1px solid #3a424d", borderRadius: 5, cursor: "pointer", fontSize: 12 };
+const modeBtnOn: React.CSSProperties = { ...modeBtn, background: "#ff6900", borderColor: "#ff6900", color: "#111", fontWeight: 700 };
+const markerBase: React.CSSProperties = { position: "absolute", color: "#ffd166", fontWeight: 700, fontSize: 13, pointerEvents: "none", textShadow: "0 0 3px #000" };
+const markerAt: Record<keyof OrientationMarkers, React.CSSProperties> = {
+  top: { top: 22, left: "50%", transform: "translateX(-50%)" },
+  right: { right: 6, top: "50%", transform: "translateY(-50%)" },
+  bottom: { bottom: 4, left: "50%", transform: "translateX(-50%)" },
+  left: { left: 6, top: "50%", transform: "translateY(-50%)" },
+};
+
 const root: React.CSSProperties = { position: "fixed", inset: 0, display: "flex", flexDirection: "column", background: "#000", color: "#e6eaee", fontFamily: "system-ui, sans-serif" };
 const header: React.CSSProperties = { display: "flex", alignItems: "center", gap: 12, padding: "6px 12px", background: "#14181c", borderBottom: "1px solid #23292f", fontSize: 13 };
 const hTitle: React.CSSProperties = { fontWeight: 600 };

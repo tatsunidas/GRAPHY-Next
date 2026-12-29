@@ -36,6 +36,7 @@ const dict: Record<string, string> = {
   "mpr.value": "値",
   "mpr.voxel": "IJK",
   "mpr.probeHint": "画像上にマウスを乗せると座標と輝度値を表示します。",
+  "mpr.openSlicer": "この中心で Slicer を開く",
   "mpr.slab": "スラブ",
   "mpr.slab.title": "Slab MIP: 表示面を中心に厚み（全幅 mm）の範囲を MIP / MinIP / AvgIP で投影",
   "mpr.slab.off": "OFF",

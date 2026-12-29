@@ -99,6 +99,7 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   saveVolumeSeries: "write",
   reslice: "read",
   saveReslice: "write",
+  openReslice: "read",
   getGeometryObjects: "read",
   proposeGeometryObjects: "write",
   withdrawGeometryProposals: "write",

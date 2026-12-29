@@ -24,6 +24,12 @@ function dirTo(center: Types.Point3, edge: Types.Point3): Types.Point3 {
   return [d[0] / len, d[1] / len, d[2] / len];
 }
 
+/** 画面の右（rowDir）と下（colDir）の患者方向から、四辺の向きの文字を作る。 */
+export function orientationMarkersFor(rowDir: Types.Point3, colDir: Types.Point3, scheme: OrientationScheme = "biped"): OrientationMarkers {
+  const at = (d: Types.Point3, sign: 1 | -1) => relabel(getOrientationStringLPS([d[0] * sign, d[1] * sign, d[2] * sign]), scheme);
+  return { right: at(rowDir, 1), left: at(rowDir, -1), bottom: at(colDir, 1), top: at(colDir, -1) };
+}
+
 /**
  * 表示中の四辺の患者方向（A/P・R/L・H/F）を求める。
  *

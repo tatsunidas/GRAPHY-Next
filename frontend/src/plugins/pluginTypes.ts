@@ -757,6 +757,11 @@ export interface PluginResliceSpec {
   interpolation?: "linear" | "nearest";
 }
 
+export interface PluginOpenResliceResult {
+  ok: boolean;
+  error?: string;
+}
+
 export interface PluginResliceSaveRequest extends PluginResliceSpec {
   seriesDescription?: string;
   /** 元の画像の外（NaN）を埋める値。出力に NaN があるのに指定が無ければ拒否する。単位はモダリティ値。 */
@@ -776,7 +781,8 @@ export interface PluginLpsCurve {
   closed: boolean;
   interpolation: "linear" | "catmullRom";
 }
-export type PluginGeometryKind = "point" | "plane" | "curve" | "contour";
+/** `angle` は利用者が測った角（3 点の折れ線。2 点目が頂点）。提案はできない。 */
+export type PluginGeometryKind = "point" | "plane" | "curve" | "contour" | "angle";
 
 /** 本体が持つ患者座標の形 1 件。`measurements` は読むたびに本体が計算する。 */
 export interface PluginPatientGeometry {
@@ -797,6 +803,7 @@ export interface PluginPatientGeometry {
 
 export interface PluginGeometryMeasurements {
   lengthMm?: number;
+  angleDeg?: number;
   areaMm2?: number;
   planarityRmsMm?: number;
   contour?: {
@@ -1697,6 +1704,11 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    */
   saveReslice: (request: PluginResliceSaveRequest) => Promise<PluginVolumeSeriesResult>;
   /**
+   * 指定の平面で Slicer（斜断面の画面）を開く。画面には指定したプラグインの名前と「指定に戻す」が出る。
+   * 同じシリーズの Slicer が開いていれば、その画面の断面が切り替わる。`interpolation` は使わない（本体の設定に従う）。
+   */
+  openReslice: (spec: PluginResliceSpec) => Promise<PluginOpenResliceResult>;
+  /**
    * **患者座標の形（点・平面・曲線・輪郭）を読む。** 開いているシリーズのもの。値は本体が計算して返す。
    * 古い本体ではこのメンバが無い（`typeof host.getGeometryObjects === "function"` で調べること）。
    */
@@ -2187,7 +2199,7 @@ export interface PluginTagResult {
  */
 export type PluginHostSeed = DistributiveOmit<
   PluginHost,
-  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "inference" | "models" | "findings" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins" | "listRtDoses" | "loadRtDose" | "computeGamma" | "compareRoiValues" | "measureRoisAcrossSeries" | "saveVolumeSeries" | "saveAnnotationState" | "reslice" | "saveReslice" | "getGeometryObjects" | "proposeGeometryObjects" | "withdrawGeometryProposals" | "subscribeGeometryObjects" | "measureGeometry"
+  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "inference" | "models" | "findings" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins" | "listRtDoses" | "loadRtDose" | "computeGamma" | "compareRoiValues" | "measureRoisAcrossSeries" | "saveVolumeSeries" | "saveAnnotationState" | "reslice" | "saveReslice" | "openReslice" | "getGeometryObjects" | "proposeGeometryObjects" | "withdrawGeometryProposals" | "subscribeGeometryObjects" | "measureGeometry"
 >;
 
 /**
