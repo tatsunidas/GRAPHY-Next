@@ -327,6 +327,13 @@ final class VolumeAssembler implements AnonymizeService.Sink {
                         throw new UnsupportedLayout("npz-uneven-spacing");
                     }
                 }
+                // 間隔は法線への射影しか見ていないので、面内のずれ（ガントリーチルト）は別に確かめる
+                double[] last = sorted.get(sorted.size() - 1).ipp();
+                double[] step = new double[3];
+                for (int a = 0; a < 3; a++) {
+                    step[a] = (last[a] - origin[a]) / (sorted.size() - 1);
+                }
+                requireStraightStack(sorted, sorted.size(), step, normal);
             }
         }
         double dy = pixelSpacing != null && pixelSpacing.length == 2 ? pixelSpacing[0] : Double.NaN;
@@ -339,6 +346,33 @@ final class VolumeAssembler implements AnonymizeService.Sink {
             System.arraycopy(normal, 0, direction, 6, 3);
         }
         return new Assembled(sorted, order, spatial, dz, origin, dy, dx, direction, normal);
+    }
+
+    /**
+     * 段差 {@code step} が法線と平行で、各スライスが「先頭の位置 + k·step」の上にあること（面内を含む）を確かめる。
+     * npz・NIfTI は画素を直交格子として渡すので、斜めに積まれた並び（ガントリーチルト）は補間せずに断る。
+     *
+     * @param sorted z の昇順（4D は時相ごとの z の昇順を並べたもの）
+     * @param n      1 時相あたりのスライス数
+     * @throws UnsupportedLayout {@code volume-sheared}
+     */
+    static void requireStraightStack(List<Slice> sorted, int n, double[] step, double[] normal) throws UnsupportedLayout {
+        double len = Math.sqrt(dot(step, step));
+        if (Math.abs(dot(step, normal)) / len < 1 - 1e-6) {
+            throw new UnsupportedLayout("volume-sheared");
+        }
+        double tol = Math.max(0.01, 0.01 * len);
+        double[] p0 = sorted.get(0).ipp();
+        for (int idx = 0; idx < sorted.size(); idx++) {
+            int k = idx % n;
+            double[] p = sorted.get(idx).ipp();
+            double dx = p[0] - (p0[0] + k * step[0]);
+            double dy = p[1] - (p0[1] + k * step[1]);
+            double dz = p[2] - (p0[2] + k * step[2]);
+            if (Math.sqrt(dx * dx + dy * dy + dz * dz) > tol) {
+                throw new UnsupportedLayout("volume-sheared");
+            }
+        }
     }
 
     private static Integer firstInt(Attributes ds, int... tags) {

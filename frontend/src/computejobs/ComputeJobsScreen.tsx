@@ -213,7 +213,7 @@ export function ComputeJobsScreen() {
   };
 
   const rerunReason = (code: string): string => {
-    const known = ["not-rerunnable", "batch-active", "plugin-unavailable", "series-deleted", "unknown-endpoint", "no-failed-items", "disk-insufficient", "no-sendable-items", "desktop-only", "code-too-large", "code-empty", "code-embedded-data"];
+    const known = ["not-rerunnable", "batch-active", "plugin-unavailable", "series-deleted", "unknown-endpoint", "no-failed-items", "disk-insufficient", "no-sendable-items", "desktop-only", "code-too-large", "code-empty", "code-embedded-data", "volume-sheared"];
     return known.includes(code) ? t(`computeJobs.rerunError.${code}`) : t("computeJobs.rerunError.other", { code });
   };
 

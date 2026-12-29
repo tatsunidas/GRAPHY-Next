@@ -72,21 +72,7 @@ final class NiftiWriter {
             s = new double[]{normal[0] * step, normal[1] * step, normal[2] * step};
         }
         double len = Math.sqrt(dot(s, s));
-        // 🔴 段差ベクトルが法線と平行でなければチルト。各スライスが p0 + k·s の上にあることも面内を含めて確かめる。
-        if (Math.abs(dot(s, normal)) / len < 1 - 1e-6) {
-            throw new VolumeAssembler.UnsupportedLayout("volume-sheared");
-        }
-        double tol = Math.max(0.01, 0.01 * len);
-        for (int idx = 0; idx < sorted.size(); idx++) {
-            int k = idx % n;
-            double[] p = sorted.get(idx).ipp();
-            double dx = p[0] - (p0[0] + k * s[0]);
-            double dy = p[1] - (p0[1] + k * s[1]);
-            double dz = p[2] - (p0[2] + k * s[2]);
-            if (Math.sqrt(dx * dx + dy * dy + dz * dz) > tol) {
-                throw new VolumeAssembler.UnsupportedLayout("volume-sheared");
-            }
-        }
+        VolumeAssembler.requireStraightStack(sorted, n, s, normal);
 
         double[] iop = va.iop();
         double[] r = {iop[0], iop[1], iop[2]};

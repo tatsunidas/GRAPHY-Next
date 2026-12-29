@@ -18,6 +18,22 @@ import type {
 import type { PluginMaskInput, PluginMeshMeasurement, PluginMeshOptions } from "./pluginMeshApi";
 import type { PluginLabelInput, PluginLabelMeasurement, PluginLabelStatsOptions } from "./pluginLabelStatsApi";
 import type {
+  PluginDoseVolume,
+  PluginGammaResult,
+  PluginGammaSpec,
+  PluginRtDoseReadResult,
+  PluginRtDoseRef,
+  PluginRtDoseSummary,
+} from "./pluginRtDoseApi";
+import type { PluginRoiTableRequest } from "./pluginRoiTableApi";
+import type { RoiCompareInput, RoiCompareResult } from "../viewer/roiCompare";
+import type { SeriesRoiRow } from "../viewer/roiSeriesTable";
+export type { PluginDoseGrid, PluginGammaSummary, PluginGammaVolume } from "./pluginRtDoseApi";
+export type { PluginDoseVolume, PluginGammaResult, PluginGammaSpec, PluginRtDoseReadResult, PluginRtDoseRef, PluginRtDoseSummary };
+export type { RoiCompareMetric, RoiCompareReason } from "../viewer/roiCompare";
+export type { SeriesRoi, SeriesRoiReason, SeriesRoiSet } from "../viewer/roiSeriesTable";
+export type { PluginRoiTableRequest, RoiCompareInput, RoiCompareResult, SeriesRoiRow };
+import type {
   PluginCenterlineGraph,
   PluginCenterlineOptions,
   PluginCurveFrame,
@@ -321,6 +337,39 @@ interface PluginHostBase {
   notify: (message: string) => void;
   /** backend 面の実行: POST /api/plugins/{id}/run。 */
   runBackend: (payload?: unknown) => Promise<unknown>;
+  /**
+   * シリーズの中の RT Dose の一覧（古い本体には無い）。
+   */
+  listRtDoses: (ref: PluginRtDoseRef) => Promise<PluginRtDoseSummary[]>;
+  /**
+   * RT Dose を患者座標の格子として読む。`sopInstanceUid` 省略は先頭。
+   * 読めない線量は `{ ok: false, reason }`（`rtdose.scaling` など）。
+   */
+  loadRtDose: (ref: PluginRtDoseRef, sopInstanceUid?: string) => Promise<PluginRtDoseReadResult>;
+  /**
+   * ガンマ解析。要約と、参照の格子のボクセルごとのガンマ値を返す（別スレッドで計算する）。
+   * 許容値・正規化・探索の条件は**必ず渡す**（既定値は無い）。`onProgress` は参照のスライスごとに 0〜1。
+   * `signal` で中止すると `gamma.aborted`。座標系（FrameOfReference）や単位が違う・指定が足りないときは `{ ok: false, reason }`。
+   */
+  computeGamma: (
+    spec: PluginGammaSpec,
+    onProgress?: (fraction: number) => void,
+    signal?: AbortSignal,
+  ) => Promise<PluginGammaResult>;
+  /**
+   * 2 つの ROI の平均値から、差・比・Weber／Michelson コントラストを出す。
+   * 出せない指標は `value: null` と理由（参照の平均が 0 なら `reference-zero`）。
+   */
+  compareRoiValues: (target: RoiCompareInput | null, reference: RoiCompareInput | null) => RoiCompareResult;
+  /**
+   * 同じ ROI の組（患者座標 mm）を複数のシリーズに当て、シリーズ×ROI の 1 行ずつを返す。
+   * 値を作れない行は `stats: null` と理由（座標系が違えば `frame-of-reference`）。
+   * ROI の指定が誤っているときは例外。
+   */
+  measureRoisAcrossSeries: (
+    request: PluginRoiTableRequest,
+    onProgress?: (done: number, total: number) => void,
+  ) => Promise<SeriesRoiRow[]>;
   /**
    * 外部 AI への画像送信（H40）。実装は `pluginAiApi.tsx`。
    *
@@ -1736,7 +1785,7 @@ export interface PluginTagResult {
  */
 export type PluginHostSeed = DistributiveOmit<
   PluginHost,
-  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins"
+  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins" | "listRtDoses" | "loadRtDose" | "computeGamma" | "compareRoiValues" | "measureRoisAcrossSeries"
 >;
 
 /**

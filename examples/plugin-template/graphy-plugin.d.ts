@@ -1674,6 +1674,138 @@ export interface OrientedSegment {
 
 export type OrientResult = { ok: true; segments: OrientedSegment[] } | { ok: false; error: string };
 
+/** RT Dose のあるシリーズ。 */
+export interface PluginRtDoseRef {
+  studyUid: string;
+  seriesUid: string;
+}
+
+export interface PluginRtDoseSummary {
+  sopInstanceUid: string;
+  doseUnits: "GY" | "RELATIVE";
+  doseType: string | null;
+  summationType: string | null;
+  doseComment: string | null;
+  referencedRtPlanSopInstanceUid: string | null;
+}
+
+/** ガンマ解析に渡す線量の格子（並び・`indexToWorld` は `loadVolume` と同じ）。 */
+export interface PluginDoseGrid {
+  data: Float32Array;
+  dims: [number, number, number];
+  spacing: [number, number, number];
+  indexToWorld: number[];
+  worldToIndex: number[];
+  /** "relative" は Gy ではない。 */
+  unit: "Gy" | "relative";
+  frameOfReferenceUid: string;
+}
+
+export interface PluginDoseVolume extends PluginDoseGrid {
+  maxDose: number;
+  studyUid: string;
+  seriesUid: string;
+  summary: PluginRtDoseSummary;
+}
+
+export type PluginRtDoseReadResult = { ok: true; dose: PluginDoseVolume } | { ok: false; reason: string };
+
+export interface PluginGammaSpec {
+  /** 参照。ガンマはこの格子の点ごとに求める。 */
+  reference: PluginDoseGrid;
+  evaluated: PluginDoseGrid;
+  doseDifferencePercent: number;
+  distanceToAgreementMm: number;
+  /** global: 線量許容は referenceDose の割合。local: 参照の各点の線量の割合。 */
+  normalization: { kind: "global"; referenceDose: number } | { kind: "local" };
+  cutoffPercentOfReference?: number;
+  /** 探索の上限（半径 = maxGamma × 距離許容）。1 以上。 */
+  maxGamma: number;
+  /** 探索の刻み mm。 */
+  stepMm: number;
+}
+
+export interface PluginGammaSummary {
+  evaluated: number;
+  passed: number;
+  failed: number;
+  belowCutoff: number;
+  outOfCoverage: number;
+  /** evaluated が 0 なら null。 */
+  passRate: number | null;
+  gammaMean: number | null;
+  gammaMax: number | null;
+  searchRadiusMm: number;
+  stepMm: number;
+}
+
+/** ボクセルごとのガンマ値。格子は参照と同じで、`data` の並びは `loadVolume` と同じ。 */
+export interface PluginGammaVolume extends PluginVolumeGrid {
+  /** 数えなかった点（カットオフ未満・評価分布の外）は NaN。`maxGamma` を超える値は `maxGamma`。 */
+  data: Float32Array;
+  frameOfReferenceUid: string;
+}
+
+export type PluginGammaResult = { ok: true; summary: PluginGammaSummary; gamma: PluginGammaVolume } | { ok: false; reason: string };
+
+export type RoiCompareReason = "no-values" | "unit-mismatch" | "reference-zero" | "sum-zero" | "negative-mean";
+export type RoiCompareMetric = { value: number; reason: null } | { value: null; reason: RoiCompareReason };
+
+export interface RoiCompareInput {
+  mean: number;
+  unit: string;
+}
+
+export interface RoiCompareResult {
+  /** 対象 − 参照。 */
+  difference: RoiCompareMetric;
+  /** 対象 ÷ 参照。 */
+  ratio: RoiCompareMetric;
+  /** (対象 − 参照) ÷ 参照。 */
+  weber: RoiCompareMetric;
+  /** (対象 − 参照) ÷ (対象 + 参照)。 */
+  michelson: RoiCompareMetric;
+}
+
+/** 患者座標 LPS（mm）の ROI。楕円体・直方体は `getRois3d()` の center・size と同じ意味。 */
+export type SeriesRoi =
+  | { name: string; shape: "ellipsoid" | "box"; center: [number, number, number]; size: [number, number, number] }
+  | { name: string; shape: "polygon"; verticesLps: [number, number, number][] };
+
+export interface SeriesRoiSet {
+  frameOfReferenceUid: string;
+  rois: SeriesRoi[];
+}
+
+export interface PluginRoiTableRequest extends SeriesRoiSet {
+  series: PluginSeriesRef[];
+}
+
+export type SeriesRoiReason =
+  | "frame-of-reference"
+  | "no-geometry"
+  | "non-uniform-spacing"
+  | "load-failed"
+  | "outside-volume"
+  | "partly-outside"
+  | "oblique-plane"
+  | "no-voxels"
+  | "no-values";
+
+export interface SeriesRoiRow {
+  /** 要求の `series` の順番。 */
+  seriesIndex: number;
+  seriesUid: string;
+  studyUid: string | null;
+  modality: string | null;
+  unit: string | null;
+  roiName: string;
+  stats: PluginValueStats | null;
+  reason: SeriesRoiReason | null;
+  /** 多角形だけ: ROI の面と、測ったスライスの面の距離 mm。 */
+  sliceOffsetMm: number | null;
+}
+
 interface PluginHostBase {
   /** 自分の plugin.json の id。 */
   pluginId: string;
@@ -1696,6 +1828,39 @@ interface PluginHostBase {
   notify: (message: string) => void;
   /** バックエンド面（Java 実装）を呼ぶ: POST /api/plugins/{id}/run。standalone のみ実行可。 */
   runBackend: (payload?: unknown) => Promise<unknown>;
+  /**
+   * シリーズの中の RT Dose の一覧（古い本体には無い）。
+   */
+  listRtDoses: (ref: PluginRtDoseRef) => Promise<PluginRtDoseSummary[]>;
+  /**
+   * RT Dose を患者座標の格子として読む。`sopInstanceUid` 省略は先頭。
+   * 読めない線量は `{ ok: false, reason }`（`rtdose.scaling` など）。
+   */
+  loadRtDose: (ref: PluginRtDoseRef, sopInstanceUid?: string) => Promise<PluginRtDoseReadResult>;
+  /**
+   * ガンマ解析。要約と、参照の格子のボクセルごとのガンマ値を返す（別スレッドで計算する）。
+   * 許容値・正規化・探索の条件は**必ず渡す**（既定値は無い）。`onProgress` は参照のスライスごとに 0〜1。
+   * `signal` で中止すると `gamma.aborted`。座標系（FrameOfReference）や単位が違う・指定が足りないときは `{ ok: false, reason }`。
+   */
+  computeGamma: (
+    spec: PluginGammaSpec,
+    onProgress?: (fraction: number) => void,
+    signal?: AbortSignal,
+  ) => Promise<PluginGammaResult>;
+  /**
+   * 2 つの ROI の平均値から、差・比・Weber／Michelson コントラストを出す。
+   * 出せない指標は `value: null` と理由（参照の平均が 0 なら `reference-zero`）。
+   */
+  compareRoiValues: (target: RoiCompareInput | null, reference: RoiCompareInput | null) => RoiCompareResult;
+  /**
+   * 同じ ROI の組（患者座標 mm）を複数のシリーズに当て、シリーズ×ROI の 1 行ずつを返す。
+   * 値を作れない行は `stats: null` と理由（座標系が違えば `frame-of-reference`）。
+   * ROI の指定が誤っているときは例外。
+   */
+  measureRoisAcrossSeries: (
+    request: PluginRoiTableRequest,
+    onProgress?: (done: number, total: number) => void,
+  ) => Promise<SeriesRoiRow[]>;
   /**
    * 外部 AI への画像送信（H40）。
    *

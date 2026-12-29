@@ -10,6 +10,9 @@ import { importMicroscopyVolume } from "./pluginMicroscopyApi";
 import { exportNiftiSeries, importNiftiVolume, releaseNifti } from "./pluginNiftiApi";
 import { runComputeJob, computeStatus, releaseComputeRuntime } from "./pluginComputeApi";
 import { pickSeries } from "./pluginSeriesPickApi";
+import { computePluginGamma, listPluginRtDoses, loadPluginRtDose } from "./pluginRtDoseApi";
+import { measurePluginRoiTable } from "./pluginRoiTableApi";
+import { compareRoiValues } from "../viewer/roiCompare";
 import { runComputeBatch, listComputeJobs, attachComputeBatch } from "./pluginComputeBatchApi";
 import { callPluginService, listPluginServices, type PluginCallDeps } from "./pluginCallCore";
 import { confirmPluginCall } from "./pluginCallConfirm";
@@ -160,6 +163,12 @@ function withHostApis(m: PluginManifest, host: PluginHostSeed, chain: string[] =
         requestAiGeneration({ ...req, manifest: m }),
     },
     renderPdf,
+    listRtDoses: listPluginRtDoses,
+    loadRtDose: loadPluginRtDose,
+    computeGamma: computePluginGamma,
+    compareRoiValues,
+    // 読み込みは画面ごとの loadVolume をそのまま使う
+    measureRoisAcrossSeries: (request, onProgress) => measurePluginRoiTable((ref) => host.loadVolume(ref), request, onProgress),
     // H80: 他のプラグインのサービス。呼び出し元の id と連鎖はここで固定する（プラグインに名乗らせない）
     plugins: {
       listServices: (filter) => listPluginServices(callDeps, m, filter),

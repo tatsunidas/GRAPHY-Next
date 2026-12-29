@@ -21,6 +21,7 @@ const dict: Record<string, string> = {
   "computeJobs.rerunError.code-too-large": "The recorded code is too large",
   "computeJobs.rerunError.code-empty": "The recorded code is empty",
   "computeJobs.rerunError.code-embedded-data": "The recorded code embeds data",
+  "computeJobs.rerunError.volume-sheared": "Cannot be sent because of a gantry tilt (slices are stacked obliquely). Use a tilt-corrected series, or send it as DICOM (zip)",
   "computeJobs.rerunError.other": "Could not re-run ({{code}})",
   "computeJobs.detail.attempts": "Attempts",
   "computeJobs.detail.pluginVersion": "Plugin version",
