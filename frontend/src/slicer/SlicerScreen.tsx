@@ -769,7 +769,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       const n = g.framesCanon.length;
       // 出力順（reverse は InstanceNumber と IPP の並び順で表現。IOP は不変）。
       const order = reverse ? Array.from({ length: n }, (_, k) => n - 1 - k) : Array.from({ length: n }, (_, k) => k);
-      const encoded = encodeForSave(g.framesCanon, volumeQuantity(g.volumeId), g.integral);
+      const encoded = encodeForSave(g.framesCanon, volumeQuantity(g.volumeId), { integralSource: g.integral });
       const frames = order.map((idx, k) => ({
         instanceNumber: k + 1,
         imagePositionPatient: g.ippsCanon[idx],

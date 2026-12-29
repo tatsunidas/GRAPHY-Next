@@ -133,6 +133,7 @@ const dict: Record<string, string> = {
   "roiMgr.replace.refuse.empty": "The ROI contains no pixels.",
   "roiMgr.replace.refuse.geometry": "Slice positions, orientation or pixel spacing are inconsistent.",
   "roiMgr.replace.refuse.load": "Could not load the images.",
+  "roiMgr.replace.refuse.units": "The slices have different pixel value units, so this cannot be done.",
   "roiMgr.replace.refuse.not-here": "Display the series of the selected ROIs first.",
   "roiMgr.replace.refuse.thickSlab": "Not available while ThickSlab is on.",
   "roiMgr.replace.refuse.reformat": "Not available on a reformatted plane. Return to the original plane.",

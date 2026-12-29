@@ -14,7 +14,7 @@ import { finishSlice } from "./reconValues";
 import { encodeFrames } from "./derivedSeriesEncode";
 
 /** 単位を何から決めたか。 */
-export type UnitBasis = "rescaleType" | "units" | "ctDefault" | "conversion" | "unknown";
+export type UnitBasis = "rescaleType" | "units" | "ctDefault" | "conversion" | "declared" | "unknown";
 
 export interface PixelQuantity {
   modality: string;
@@ -127,11 +127,16 @@ export interface EncodedSave {
  * モダリティ値を、派生シリーズ（16bit ＋ Rescale）の画素にする。画素・係数・単位を分けずに返す。
  * 値が整数で 16bit に収まるときは係数 1・0（値をそのまま入れる）。
  *
- * @param integralSource 元の値がすべて整数（CT の HU など）。補間した結果も整数へ丸める。
+ * @param opts.integralSource 元の値がすべて整数（CT の HU など）。補間した結果も整数へ丸める。
+ * @param opts.background NaN（データ無し）を埋める値。
  */
-export function encodeForSave(frames: Float32Array[], quantity: PixelQuantity, integralSource: boolean): EncodedSave {
-  const finished = integralSource ? frames.map((f) => finishSlice(f.slice(), true)) : frames;
-  const e = encodeFrames(finished);
+export function encodeForSave(
+  frames: Float32Array[],
+  quantity: Pick<PixelQuantity, "unit">,
+  opts: { integralSource?: boolean; background?: number } = {},
+): EncodedSave {
+  const finished = opts.integralSource ? frames.map((f) => finishSlice(f.slice(), true)) : frames;
+  const e = encodeFrames(finished, opts.background);
   return {
     frames: e.frames,
     rescaleSlope: e.slope,

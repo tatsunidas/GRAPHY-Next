@@ -11,6 +11,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { metaData } from "@cornerstonejs/core";
+import { MixedUnitsError, commonQuantity } from "../viewer/pixelQuantity";
 import { useI18n } from "../i18n/i18n";
 import type { Study, Series, Instance } from "../api";
 import type { ViewerMode } from "../viewer/imageId";
@@ -181,6 +182,8 @@ export function FusionCalcDialog({
           })
         : await saveDerivedVolume({
             ...common,
+            // 16bit で保存するのは背景と前景が同じ量のときだけ（planCalcStorage）。単位は背景のもの。
+            unit: commonQuantity(bg.vol.quantities ?? []).unit,
             // SUV 校正中の値は SUV。割り戻しは buildDerivedVolumeRequest が 1 回だけ行う（ResampleDialog と同じ契約）。
             suvScale: suvForImageId(first)?.scale ?? null,
             // 前景の範囲外（NaN）の埋め値。0 は「差が無い」に見えるので、有限な結果の最小値をパディングとして明示する。
@@ -191,7 +194,7 @@ export function FusionCalcDialog({
         setMsg(t("fusioncalc.saved", { n: res.count, pct }));
       }
     } catch (e) {
-      if (alive.current) { setMsg(`${t("resample.saveFailed")}: ${String(e)}`); setFailed(true); }
+      if (alive.current) { setMsg(`${t("resample.saveFailed")}: ${e instanceof MixedUnitsError ? t("common.mixedUnits", { units: e.units.join(", ") }) : String(e)}`); setFailed(true); }
     } finally {
       if (alive.current) setBusy(false);
     }
