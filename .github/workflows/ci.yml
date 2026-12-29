@@ -162,6 +162,7 @@ jobs:
             src/mainscreen/patientMatch.dom.test.tsx \
             src/viewer2d/shiftSelect.dom.test.ts \
             src/viewer/pixelValueGuard.test.ts \
+            src/viewer/angleExact.test.ts \
             src/viewer/pixelQuantity.test.ts
       # 一括抽出の無人実行（desktop/batchCli.js）が使う束ね。壊れたら PR で気付く（リリースでも同じ手順で作る）。
       - name: Bundle batch CLI
