@@ -5,35 +5,19 @@
 /**
  * 3D ROI の**確定計算層**（`fw/3d-viewer-design.md` §8.1）。
  *
- * Cornerstone の segmentation labelmap は per-slice の 2D スタック（`getLabelmapImageIds`）で、
- * 各スライスの幾何（IPP/IOP/PixelSpacing）は参照 source から解決できる。ここでは**全スライスを走査して
- * 密な実空間 `vtkImageData`（origin=IPP0・direction=IOP 由来 3×3・spacing=[colSp,rowSp,sliceSp]）**に組み立てる。
- * これが 3D ROI のマスク本体（メッシュ化・ボクセル化・体積計測の入力）となる。
+ * 3D 画面の格子（表示の体積と同じ。不均等な並びは取り直した等間隔の格子）に載せた `LabelVolume` が
+ * メッシュ化・ボクセル化・体積計測の入力。塗り ROI を載せるのは `maskFrames.framesToLabelVolume`。
  *
  * ⚠️ 座標系（要件 11）: 頂点/世界座標は全て**患者 LPS mm**。`vtkImageData` の direction にIOPを載せるが、
  * `vtkImageMarchingCubes` は direction を無視して `origin + index*spacing` で頂点を出す（`roiMesh.ts` で後段補正）。
  * ここでは幾何を正しく保持し、voxel↔world 変換を提供する（`voxelToWorld`/`worldToVoxel`）。
  */
-import { cache, metaData } from "@cornerstonejs/core";
-import { segmentation as csSeg } from "@cornerstonejs/tools";
 import vtkImageData from "@kitware/vtk.js/Common/DataModel/ImageData";
 import vtkDataArray from "@kitware/vtk.js/Common/Core/DataArray";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
 type V3 = [number, number, number];
-
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const cross = (a: V3, b: V3): V3 => [
-  a[1] * b[2] - a[2] * b[1],
-  a[2] * b[0] - a[0] * b[2],
-  a[0] * b[1] - a[1] * b[0],
-];
-const len = (a: V3): number => Math.hypot(a[0], a[1], a[2]);
-const norm = (a: V3): V3 => {
-  const n = len(a) || 1;
-  return [a[0] / n, a[1] / n, a[2] / n];
-};
 
 /** 実空間ボリューム幾何（患者 LPS mm）。 */
 export interface VolumeGeom {
@@ -54,155 +38,6 @@ export interface LabelVolume {
   data: Uint8Array;
   /** 1 ボクセルの体積 mm³ = sx*sy*sz。 */
   voxelMm3: number;
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function img(id: string): any {
-  return cache.getImage(id);
-}
-
-interface Plane {
-  ipp: V3;
-  rows: number;
-  cols: number;
-  rowSp: number; // rowPixelSpacing（行間隔＝縦, columnCosines 方向）
-  colSp: number; // columnPixelSpacing（列間隔＝横, rowCosines 方向）
-  rowCos: V3; // 列 index 増加方向（x, 横）
-  colCos: V3; // 行 index 増加方向（y, 縦）
-}
-
-/** imagePlaneModule から平面幾何を取得。 */
-function planeOf(imageId: string): Plane | null {
-  const m = metaData.get("imagePlaneModule", imageId) as Any;
-  if (!m || !m.imagePositionPatient || !m.rowCosines || !m.columnCosines) return null;
-  return {
-    ipp: m.imagePositionPatient as V3,
-    rows: (m.rows ?? 0) as number,
-    cols: (m.columns ?? 0) as number,
-    rowSp: (m.rowPixelSpacing || 1) as number,
-    colSp: (m.columnPixelSpacing || 1) as number,
-    rowCos: m.rowCosines as V3,
-    colCos: m.columnCosines as V3,
-  };
-}
-
-/**
- * segmentation の per-slice labelmap から幾何を解決する（データは読まない）。
- * labelmapIds の順序をそのまま z 軸順とみなす（segExport/roi3d と同一規約）。
- */
-function resolveGeom(labelmapIds: string[]): {
-  geom: VolumeGeom;
-  planes: (Plane | null)[];
-  ippByZ: (V3 | null)[];
-} | null {
-  const sourceIds = labelmapIds.map((id) => img(id)?.referencedImageId as string | undefined);
-  const planes = sourceIds.map((s) => (s ? planeOf(s) : null));
-  const p0 = planes.find(Boolean) as Plane | undefined;
-  if (!p0 || !p0.rows || !p0.cols) return null;
-
-  const rowCos = norm(p0.rowCos);
-  const colCos = norm(p0.colCos);
-  const normal = norm(cross(rowCos, colCos));
-
-  // 各 z の IPP。
-  const ippByZ: (V3 | null)[] = planes.map((p) =>
-    p ? [Number(p.ipp[0]), Number(p.ipp[1]), Number(p.ipp[2])] : null,
-  );
-
-  const nz = labelmapIds.length;
-  // z 軸方向・間隔: 最初と最後の有効 IPP から（reverse order もそのまま扱える）。
-  let zDir: V3 = normal;
-  let sliceSp = 1;
-  const firstIdx = ippByZ.findIndex(Boolean);
-  let lastIdx = -1;
-  for (let z = nz - 1; z >= 0; z--) if (ippByZ[z]) { lastIdx = z; break; }
-  if (firstIdx >= 0 && lastIdx > firstIdx) {
-    const v = sub(ippByZ[lastIdx] as V3, ippByZ[firstIdx] as V3);
-    const total = len(v);
-    if (total > 1e-6) {
-      zDir = norm(v);
-      sliceSp = total / (lastIdx - firstIdx);
-    }
-  } else {
-    // 単一スライス等: sliceThickness を試し、無ければ 1。
-    const src = sourceIds.find(Boolean);
-    const m = src ? (metaData.get("imagePlaneModule", src) as Any) : null;
-    sliceSp = Number(m?.sliceThickness) || 1;
-  }
-
-  const origin: V3 = (firstIdx >= 0 ? (ippByZ[firstIdx] as V3) : [0, 0, 0]).slice() as V3;
-  const geom: VolumeGeom = {
-    dims: [p0.cols, p0.rows, nz],
-    spacing: [p0.colSp, p0.rowSp, sliceSp],
-    origin,
-    // 列: x=rowCos, y=colCos, z=zDir（vtk row-major）。
-    direction: [
-      rowCos[0], colCos[0], zDir[0],
-      rowCos[1], colCos[1], zDir[1],
-      rowCos[2], colCos[2], zDir[2],
-    ],
-  };
-  return { geom, planes, ippByZ };
-}
-
-/**
- * Cornerstone segmentation → 密な実空間 LabelVolume。
- * `segmentIndex` 指定時はその値のみ前景、未指定は全非ゼロを前景（値 1）にする。
- * 幾何/labelmap が解決できなければ null。
- */
-export function buildLabelVolumeFromSegmentation(
-  segmentationId: string,
-  segmentIndex?: number,
-): LabelVolume | null {
-  let labelmapIds: string[];
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    labelmapIds = (csSeg as any).getLabelmapImageIds(segmentationId) as string[];
-  } catch {
-    return null;
-  }
-  if (!labelmapIds?.length) return null;
-
-  const resolved = resolveGeom(labelmapIds);
-  if (!resolved) return null;
-  const { geom } = resolved;
-  const [nx, ny, nz] = geom.dims;
-  const frame = nx * ny;
-  const data = new Uint8Array(frame * nz);
-
-  let any = false;
-  for (let z = 0; z < nz; z++) {
-    const vm = img(labelmapIds[z])?.voxelManager;
-    if (!vm) continue;
-    const base = z * frame;
-    let scalar: ArrayLike<number> | undefined;
-    try {
-      scalar = vm.getScalarData?.() as ArrayLike<number> | undefined;
-    } catch {
-      scalar = undefined;
-    }
-    if (scalar && scalar.length >= frame) {
-      for (let i = 0; i < frame; i++) {
-        const v = scalar[i];
-        if (segmentIndex != null ? v === segmentIndex : v > 0) {
-          data[base + i] = 1;
-          any = true;
-        }
-      }
-    } else {
-      for (let i = 0; i < frame; i++) {
-        const v = vm.getAtIndex(i);
-        if (segmentIndex != null ? v === segmentIndex : v > 0) {
-          data[base + i] = 1;
-          any = true;
-        }
-      }
-    }
-  }
-  if (!any) return null;
-
-  const [sx, sy, sz] = geom.spacing;
-  return { geom, data, voxelMm3: sx * sy * sz };
 }
 
 /**
