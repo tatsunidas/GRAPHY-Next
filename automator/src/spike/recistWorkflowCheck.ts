@@ -30,7 +30,7 @@ import { dragOnCanvasHost } from "../common/pointerDrag.js";
 import { createStepRecorder } from "../checklist/types.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 
-const PLUGIN_REPO = path.join(os.homedir(), "graphy-workspace", "graphy-next-plugin-lesion-evanesco");
+const PLUGIN_REPO = process.env.LESION_EVANESCO_REPO ?? path.join(os.homedir(), "graphy-workspace", "graphy-next-plugin-lesion-evanesco");
 const PLUGIN_ID = "lesion-evanesco";
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "recist-workflow-check");
 const PATIENT = "RECIST-PR";
@@ -120,10 +120,10 @@ async function readPanel(viewer: Page): Promise<PanelState> {
         }
       }
       var lesions = [];
-      var ls = document.querySelectorAll('[data-testid^="le-lesion-"]');
+      var ls = document.querySelectorAll('tr[data-testid^="le-lesion-"]');
       for (var m = 0; m < ls.length; m++) {
         var c2 = cells(ls[m]);
-        lesions.push({ tp: c2[1] || "", id: c2[2] || "", type: c2[3] || "", organ: c2[4] || "", size: c2[6] || "" });
+        lesions.push({ tp: c2[1] || "", id: c2[2] || "", type: c2[4] || "", organ: c2[5] || "", size: c2[7] || "" });
       }
       var borEl = document.querySelector('[data-testid="le-bor"]');
       var store = "";
@@ -216,8 +216,7 @@ async function setLesionAttributes(viewer: Page, trackingId: string, organ: stri
   }
   const organField = viewer.getByTestId("le-organ");
   if ((await organField.count()) > 0) {
-    await organField.fill(organ);
-    await organField.blur();
+    await organField.selectOption(organ);
     await viewer.waitForTimeout(700);
   }
   return true;
@@ -294,14 +293,14 @@ async function main(): Promise<void> {
       { locale: localeNow, sample: panelText.slice(0, 60) },
     );
 
-    const edited = await setLesionAttributes(viewer, "1", "Liver");
+    const edited = await setLesionAttributes(viewer, "1", "liver");
     check(edited, "病変をクリックすると属性エディタが開く");
     await viewer.waitForTimeout(800);
     panel = await readPanel(viewer);
     console.log(JSON.stringify(panel, null, 2));
     await viewer.screenshot({ path: path.join(OUT_DIR, "2-attributes.png") });
     check(panel.lesions[0]?.id === "#1", "追跡 ID が反映される", panel.lesions[0]);
-    check(panel.lesions[0]?.organ.includes("Liver"), "部位が反映される", panel.lesions[0]);
+    check(/^(肝|Liver)$/.test(panel.lesions[0]?.organ ?? ""), "部位が反映される", panel.lesions[0]);
     const firstDate = panel.rows[0]?.date ?? "";
     const firstSld = panel.rows[0]?.sld ?? "";
 

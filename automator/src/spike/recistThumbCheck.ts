@@ -28,7 +28,7 @@ import { dragOnCanvasHost } from "../common/pointerDrag.js";
 import { createStepRecorder } from "../checklist/types.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 
-const PLUGIN_REPO = path.join(os.homedir(), "graphy-workspace", "graphy-next-plugin-lesion-evanesco");
+const PLUGIN_REPO = process.env.LESION_EVANESCO_REPO ?? path.join(os.homedir(), "graphy-workspace", "graphy-next-plugin-lesion-evanesco");
 const PLUGIN_ID = "lesion-evanesco";
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "recist-thumb-check");
 const PATIENT = "RECIST-PR";

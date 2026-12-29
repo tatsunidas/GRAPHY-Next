@@ -30,7 +30,7 @@ import { dragOnCanvasHost } from "../common/pointerDrag.js";
 import { createStepRecorder } from "../checklist/types.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 
-const PLUGIN_REPO = path.join(os.homedir(), "graphy-workspace", "graphy-next-plugin-lesion-evanesco");
+const PLUGIN_REPO = process.env.LESION_EVANESCO_REPO ?? path.join(os.homedir(), "graphy-workspace", "graphy-next-plugin-lesion-evanesco");
 const PLUGIN_ID = "lesion-evanesco";
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "recist-eligibility-check");
 const PATIENT = "RECIST-PR";
@@ -137,7 +137,7 @@ async function readPanel(viewer: Page): Promise<{
       var lesionRows = document.querySelectorAll('[data-testid^="le-lesion-"]');
       for (var m = 0; m < lesionRows.length; m++) {
         var tds2 = lesionRows[m].querySelectorAll("td");
-        if (tds2.length >= 7) sizes.push((tds2[6].textContent || "").trim());
+        if (tds2.length >= 8) sizes.push((tds2[7].textContent || "").trim());
       }
       return { rows: rows, eligibility: eligibility, lesionSizes: sizes };
     })()

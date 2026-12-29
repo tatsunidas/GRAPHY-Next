@@ -22,7 +22,7 @@ import { dragOnCanvasHost } from "../common/pointerDrag.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { createChecker } from "./computeSpikeShared.js";
 
-const PLUGIN_REPO = path.join(os.homedir(), "graphy-workspace", "graphy-next-plugin-lesion-evanesco");
+const PLUGIN_REPO = process.env.LESION_EVANESCO_REPO ?? path.join(os.homedir(), "graphy-workspace", "graphy-next-plugin-lesion-evanesco");
 const PLUGIN_ID = "lesion-evanesco";
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "lesion-density-check");
 const { check, summary } = createChecker();
