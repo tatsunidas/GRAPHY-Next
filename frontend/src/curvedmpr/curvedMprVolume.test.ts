@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 /** imageId → { z, value }。各スライスは 1 値で埋めた 2×2 画像（値でどのスライスの内容か分かる）。 */
 const slices = new Map<string, { z: number; value: number }>();
 let tilt = false;
+/** 係数を指定すると、未校正の画像（格納値）＋Rescale として読ませる。 */
+let rescale: { rescaleSlope: number; rescaleType?: string } | null = null;
+let units: string[] = [];
 vi.mock("@cornerstonejs/core", () => ({
   imageLoader: { loadAndCacheImage: vi.fn(async () => ({})) },
   metaData: {
@@ -14,13 +17,15 @@ vi.mock("@cornerstonejs/core", () => ({
           imagePositionPatient: [0, 0, s.z], columns: 2, rows: 2, pixelSpacing: [0.9, 0.6],
         };
       }
+      if (module === "modalityLutModule" && rescale) return { ...rescale, rescaleIntercept: 0, rescaleType: units[Number(id.split(":")[1])] ?? rescale.rescaleType };
       return {};
     },
   },
-  cache: { getImage: (id: string) => ({ getPixelData: () => new Int16Array(4).fill(slices.get(id)!.value), preScale: { scaled: true } }) },
+  cache: { getImage: (id: string) => ({ getPixelData: () => new Int16Array(4).fill(slices.get(id)!.value), columns: 2, rows: 2, preScale: { scaled: !rescale } }) },
 }));
 
 import { SliceDuplicatesError } from "../viewer/depthVolume";
+import { MixedUnitsError } from "../viewer/pixelQuantity";
 import { buildDicomResliceVolume } from "./curvedMprVolume";
 
 async function build(zs: number[]) {
@@ -32,7 +37,7 @@ const range = (n: number, d = 2.5) => Array.from({ length: n }, (_, k) => k * d)
 const layer = (v: { data: ArrayLike<number> }, k: number) => v.data[k * 4];
 
 describe("buildDicomResliceVolume", () => {
-  beforeEach(() => { tilt = false; });
+  beforeEach(() => { tilt = false; rescale = null; units = []; });
 
   it("等間隔は従来どおり（層数 = 枚数、spacing[2] = IPP 間隔、origin = 先頭の IPP、注記なし）", async () => {
     const r = (await build(range(20)))!;
@@ -82,6 +87,20 @@ describe("buildDicomResliceVolume", () => {
       expect(Math.abs(r.volume.origin[2] + k * sp - z)).toBeLessThanOrEqual(sp / 2 + 1e-9);
       expect(layer(r.volume, k)).toBe(100 + i * 10); // 元スライスは最寄りの層にそのまま載る
     });
+  });
+  it("値を丸めない・16bit で切らない（格納値 ×2.5 の小数と 32767 超）", async () => {
+    rescale = { rescaleSlope: 2.5, rescaleType: "BQML" };
+    slices.clear();
+    const ids = [20001, 1, 20001].map((value, i) => { const id = `img:${i}`; slices.set(id, { z: i * 2.5, value }); return id; });
+    const r = (await buildDicomResliceVolume(ids))!;
+    expect(layer(r.volume, 0)).toBe(50002.5);
+    expect(layer(r.volume, 1)).toBe(2.5);
+    expect(r.quantity.unit).toBe("BQML");
+  });
+  it("単位の違うスライスが混ざる体積は作らない", async () => {
+    rescale = { rescaleSlope: 1 };
+    units = ["ms", "s", "ms"];
+    await expect(build(range(3))).rejects.toBeInstanceOf(MixedUnitsError);
   });
   it("重複は SliceDuplicatesError（null にしない）", async () => {
     const zs = range(20); zs.splice(5, 0, zs[5]);

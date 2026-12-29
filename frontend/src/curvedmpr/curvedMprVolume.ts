@@ -4,8 +4,8 @@
  */
 /**
  * Curved MPR 用のボリューム構築。DICOM 実 IPP/IOP から患者座標系(LPS mm) の 3D ボリュームを作る
- * （≒ GRAPHY `VolumeLoader.loadVolumeData`）。値は実ピクセル（未 prescale のみ rescale→HU。
- * getPixelData が既に HU を返す設定での二重適用＝空気値化を防ぐ）。
+ * （≒ GRAPHY `VolumeLoader.loadVolumeData`）。値はモダリティ値（HU・Bq/mL など）で、丸めない。
+ * 校正は `pixelCalibration` を通す（二重適用を防ぐ）。
  *
  * <p>等間隔のシリーズは従来どおり（origin = 法線ソート先頭の IPP、dirK = IPP 進行方向、spacing_z = IPP 間隔）。
  * 欠損・不等間隔は、MPR・3D と同じ `sliceGeometry` ＋ `regularGrid`（最小間隔の等間隔格子）に載せる。
@@ -15,6 +15,9 @@
  */
 import { imageLoader, metaData, cache } from "@cornerstonejs/core";
 import type { ResliceVolume, Vec3 } from "../viewer/reslice";
+import { readModalitySliceSync } from "../viewer/pixelCalibration";
+import { MixedUnitsError, commonQuantity, type PixelQuantity } from "../viewer/pixelQuantity";
+import { quantityOfImage } from "../viewer/pixelQuantitySource";
 import { SliceDuplicatesError, interpolateToGrid, volumeDepthNote, type VolumeDepthNote } from "../viewer/depthVolume";
 import { regularGrid, sliceGeometry } from "../viewer/sliceGeometry";
 
@@ -33,11 +36,14 @@ export interface CurvedMprVolume {
   volume: ResliceVolume;
   /** 格子に取り直したとき（欠損・不等間隔）の注記。何も無ければ null。 */
   depthNote: VolumeDepthNote | null;
+  /** 画素の値の量と単位。 */
+  quantity: PixelQuantity;
 }
 
 /**
  * @returns 幾何が足りない・読めないときは null。
  * @throws {@link SliceDuplicatesError} 同じ位置に重なるスライスがあるとき（MPR と同じ扱い）
+ * @throws {@link MixedUnitsError} スライスの間で画素値の単位が違うとき
  */
 export async function buildDicomResliceVolume(imageIds: string[]): Promise<CurvedMprVolume | null> {
   try {
@@ -68,21 +74,15 @@ export async function buildDicomResliceVolume(imageIds: string[]): Promise<Curve
 
     // 画素を読めたスライスだけを使う（読めなかった枚数は飛ばす。従来どおり）。
     const sliceLen = cols * rows;
-    const slices: Array<{ ipp: Vec3; id: string; pixels: Int16Array }> = [];
+    const slices: Array<{ ipp: Vec3; id: string; pixels: Float32Array }> = [];
     for (const r of recs) {
       const plane: AnyObj = metaData.get("imagePlaneModule", r.id) ?? {};
       if (Number(plane.columns || cols) !== cols || Number(plane.rows || rows) !== rows) continue;
-      const img = cache.getImage(r.id) as AnyObj | undefined;
-      if (!img?.getPixelData) continue;
-      const px = img.getPixelData() as ArrayLike<number>;
-      if (!px || px.length < sliceLen) continue;
-      const preScaled = !!(img.preScale && img.preScale.scaled);
-      const lut: AnyObj = metaData.get("modalityLutModule", r.id) ?? {};
-      const slope = preScaled ? 1 : Number((lut.rescaleSlope ?? img.slope) ?? 1);
-      const intercept = preScaled ? 0 : Number((lut.rescaleIntercept ?? img.intercept) ?? 0);
-      const v = new Int16Array(sliceLen);
-      for (let i = 0; i < sliceLen; i++) v[i] = Math.round(px[i] * slope + intercept);
-      slices.push({ ipp: r.ipp, id: r.id, pixels: v });
+      if (!cache.getImage(r.id)) continue;
+      // SUV はここでは掛けない（体積はモダリティ値で持つ）。
+      const slice = readModalitySliceSync(r.id, { suv: false });
+      if (!slice || slice.values.length !== sliceLen) continue;
+      slices.push({ ipp: r.ipp, id: r.id, pixels: slice.values });
     }
     if (slices.length < 2) return null;
 
@@ -96,23 +96,19 @@ export async function buildDicomResliceVolume(imageIds: string[]): Promise<Curve
     const geometry = sliceGeometry(slices.map((s) => ({ id: s.id, ipp: s.ipp, iop })));
     if (geometry.kind === "duplicates") throw new SliceDuplicatesError();
 
-    let layers: Int16Array[] = slices.map((s) => s.pixels);
+    let layers: Float32Array[] = slices.map((s) => s.pixels);
     let sliceSpacing = span / (D - 1) || Number(plane0.sliceThickness) || 1;
     let depthNote: VolumeDepthNote | null = null;
     if (geometry.kind === "missing" || geometry.kind === "irregular") {
       const grid = regularGrid(geometry);
       const { data } = interpolateToGrid(geometry.order.map((i) => slices[i].pixels), geometry.order.map((_, i) => geometry.positions[i]), grid, sliceLen);
-      layers = Array.from({ length: grid.count }, (_, k) => {
-        const l = new Int16Array(sliceLen);
-        for (let i = 0; i < sliceLen; i++) l[i] = Math.round(data[k * sliceLen + i]);
-        return l;
-      });
+      layers = Array.from({ length: grid.count }, (_, k) => data.subarray(k * sliceLen, (k + 1) * sliceLen) as Float32Array);
       // 格子の間隔は法線方向の距離。層は IPP の進行方向（dirK）に並ぶので、チルトで dirK が法線と傾くぶん割り戻す。
       sliceSpacing = grid.spacing / Math.max(1e-3, Math.abs(dot(dirK, normal)));
       depthNote = volumeDepthNote(geometry, grid);
     }
 
-    const out = new Int16Array(sliceLen * layers.length);
+    const out = new Float32Array(sliceLen * layers.length);
     let min = Infinity;
     layers.forEach((l, k) => {
       out.set(l, k * sliceLen);
@@ -122,9 +118,10 @@ export async function buildDicomResliceVolume(imageIds: string[]): Promise<Curve
     return {
       volume: { data: out, dimensions: [cols, rows, layers.length], spacing: [psX, psY, sliceSpacing], origin, direction, airValue: min },
       depthNote,
+      quantity: commonQuantity(slices.map((s) => quantityOfImage(s.id))),
     };
   } catch (e) {
-    if (e instanceof SliceDuplicatesError) throw e;
+    if (e instanceof SliceDuplicatesError || e instanceof MixedUnitsError) throw e;
     return null;
   }
 }

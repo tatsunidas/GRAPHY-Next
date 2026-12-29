@@ -61,6 +61,7 @@ import {
 } from "../viewer/orthoMpr";
 import { encodeFrames, framePixelsBase64 } from "../viewer/derivedSeriesEncode";
 import { finishSlice, isIntegralData, toneInStored } from "../viewer/reconValues";
+import { MixedUnitsError, encodeForSave, volumeQuantity } from "../viewer/pixelQuantity";
 import { createReslicer, type ReconMode, type Interpolation, type Vec3, type ResliceVolume } from "../viewer/reslice";
 import { fetchSettings } from "../settings/settingsApi";
 import { httpSend } from "../http";
@@ -149,6 +150,9 @@ interface GenResult {
   pixelSpacing: [number, number]; // DICOM [row, col]
   sliceThickness: number;
   spacingBetweenSlices: number;
+  /** 元の体積（画素値の単位を引く）と、元の値がすべて整数か。 */
+  volumeId: string;
+  integral: boolean;
 }
 
 const raf = () => new Promise<void>((res) => requestAnimationFrame(() => res()));
@@ -199,6 +203,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
   const engineRef = useRef<RenderingEngine | null>(null);
   const startedRef = useRef(false);
   const volRef = useRef<ResliceVolume | null>(null);
+  const volIdRef = useRef("");
   const layoutsRef = useRef<Record<OrthoAxis, PanelLayout> | null>(null);
   const geomRef = useRef<SlicerGeometry | null>(null);
   const baseRef = useRef<SlicerGeometry | null>(null); // 回転角の基準フレーム
@@ -443,6 +448,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
         return;
       }
       volRef.current = vol;
+      volIdRef.current = volumeId;
       const ls: Record<OrthoAxis, PanelLayout> = {
         axial: computePanelLayout(vol, "axial"),
         coronal: computePanelLayout(vol, "coronal"),
@@ -711,6 +717,8 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
         pixelSpacing: [r.pixelSpacing[0], r.pixelSpacing[1]],
         sliceThickness: r.sliceThickness,
         spacingBetweenSlices: r.spacingBetweenSlices,
+        volumeId: volIdRef.current,
+        integral,
       };
       setHasResult(true);
       // reverse は「再構成後にスライス表示順を並び替えるだけ」＝表示フレーム列のみ反転。
@@ -761,7 +769,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       const n = g.framesCanon.length;
       // 出力順（reverse は InstanceNumber と IPP の並び順で表現。IOP は不変）。
       const order = reverse ? Array.from({ length: n }, (_, k) => n - 1 - k) : Array.from({ length: n }, (_, k) => k);
-      const encoded = encodeFrames(g.framesCanon);
+      const encoded = encodeForSave(g.framesCanon, volumeQuantity(g.volumeId), g.integral);
       const frames = order.map((idx, k) => ({
         instanceNumber: k + 1,
         imagePositionPatient: g.ippsCanon[idx],
@@ -783,15 +791,17 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
           spacingBetweenSlices: g.spacingBetweenSlices,
           imageOrientationPatient: [...g.rowDir, ...g.colDir],
           // 整数で 16bit に収まる結果は恒等（従来どおり）。そうでなければ係数で値を保つ。
-          rescaleSlope: encoded.slope,
-          rescaleIntercept: encoded.intercept,
+          rescaleSlope: encoded.rescaleSlope,
+          rescaleIntercept: encoded.rescaleIntercept,
+          rescaleType: encoded.rescaleType,
+          pixelPaddingValue: encoded.pixelPaddingValue,
           frames,
         },
       );
       emitDbChanged({ reason: "series-create", studyUids: [srcStudyRef.current] });
       setGenInfo(t("slicer.saved", { n: String(res.sopInstanceUids.length) }));
     } catch (e) {
-      setGenInfo(`${t("slicer.saveFailed")}: ${String(e)}`);
+      setGenInfo(`${t("slicer.saveFailed")}: ${e instanceof MixedUnitsError ? t("common.mixedUnits", { units: e.units.join(", ") }) : String(e)}`);
       // eslint-disable-next-line no-console
       console.error("[slicer] save failed:", e);
     } finally {
@@ -836,6 +846,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
           return;
         }
         volRef.current = vol;
+        volIdRef.current = volId;
         const ls: Record<OrthoAxis, PanelLayout> = {
           axial: computePanelLayout(vol, "axial"),
           coronal: computePanelLayout(vol, "coronal"),
