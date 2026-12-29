@@ -17,7 +17,7 @@ import { useI18n } from "../i18n/i18n";
 import { useDateFormat, formatDateTime } from "../i18n/dateFormat";
 import { fetchSeriesLayout, type Instance, type Series, type Study } from "../api";
 import type { ViewerMode } from "../viewer/imageId";
-import { estimateRegVolume, loadRegVolume, NonUniformSliceSpacingError, regLoadErrorText } from "../viewer/regVolumeLoader";
+import { estimateRegVolume, REG_CONFIRM_BYTES, loadRegVolume, NonUniformSliceSpacingError, regLoadErrorText } from "../viewer/regVolumeLoader";
 import { runRigidInWorker, toPayload } from "../viewer/regWorkerClient";
 import type { MetricKind } from "../viewer/regMetrics";
 import {
@@ -31,8 +31,6 @@ import {
   type ParsedSro,
 } from "../viewer/sro";
 
-/** 見積りがこれを超えたら確認を挟む（設計 §7-1「黙って進めて OOM で落とさない」）。 */
-const CONFIRM_BYTES = 1_200_000_000; // 約 1.2 GB
 
 export interface RegistrationPanelProps {
   /** ビューアのモード（standalone / web）。位置合わせの「変換」とは別物。 */
@@ -183,7 +181,7 @@ export function RegistrationPanel({
       }
       // ピラミッド（1/8 + 1/64 …）の分を上乗せして見積もる。
       const total = Math.round((ef.bytes + em.bytes) * 1.15);
-      if (total > CONFIRM_BYTES) {
+      if (total > REG_CONFIRM_BYTES) {
         const mb = Math.round(total / 1024 / 1024);
         if (!window.confirm(t("registration.confirmMemory", { mb }))) {
           setPhase("idle");

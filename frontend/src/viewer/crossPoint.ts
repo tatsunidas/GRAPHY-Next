@@ -18,6 +18,10 @@
 import type { SliceSyncState } from "./sliceSync";
 import { mapPointBetween, subscribeRegistry, type RegSource } from "./crossPointRegistry";
 import { refreshRegistryFor } from "./crossPointRegistrySource";
+import { linkBetween, subscribePriorLinks } from "./priorLink";
+
+/** 印が何に基づくか。manual は利用者が指した 2 点の平行移動。 */
+export type CrossPointVia = RegSource | "manual";
 
 export type Vec3 = readonly [number, number, number];
 
@@ -29,6 +33,9 @@ export interface CrossPoint {
   readonly patientKey: string;
   /** 点を指したタイル。 */
   readonly sourceId: string;
+  /** 点を指したシリーズ（分かるときだけ）。 */
+  readonly studyUid?: string;
+  readonly seriesUid?: string;
 }
 
 /** タイルの参加登録。Sync の ON/OFF に関係なく、空間スタックのタイルは全部参加する。 */
@@ -112,9 +119,9 @@ export function projectOntoSlice(st: SliceSyncState, p: Vec3): Vec3 | null {
 /** 座標系をまたぐ印で、何に基づくか（位置合わせの記録 or SRO）。同じ座標系なら付かない。 */
 export type TileStatus =
   | { kind: "none" } // 点が無い
-  | { kind: "on"; via?: RegSource } // 表示中のスライスが点を含む
-  | { kind: "off"; distMm: number; via?: RegSource } // 面外（表示中の面から点までの距離）
-  | { kind: "out"; via?: RegSource } // シリーズの範囲外
+  | { kind: "on"; via?: CrossPointVia } // 表示中のスライスが点を含む
+  | { kind: "off"; distMm: number; via?: CrossPointVia } // 面外（表示中の面から点までの距離）
+  | { kind: "out"; via?: CrossPointVia } // シリーズの範囲外
   // 別の患者／座標系が違い写せない。reason: none＝位置合わせが無い、stale＝記録が古い、noInverse＝非剛体の逆向き
   | { kind: "foreign"; samePatient: boolean; reason?: "none" | "stale" | "noInverse" }
   | { kind: "nogeom" }; // 幾何が無い（動画・投影像など）
@@ -141,6 +148,14 @@ function scheduleRegistryRefresh(): void {
 subscribeRegistry(() => {
   if (current) notify();
 });
+subscribePriorLinks(() => {
+  if (current) notify();
+});
+
+/** 位置合わせの記録を足した・消したあとに、表を作り直す。 */
+export function refreshCrossPointRegistry(): void {
+  scheduleRegistryRefresh();
+}
 
 function notify(): void {
   for (const l of [...listeners]) {
@@ -197,11 +212,22 @@ export function clearCrossPoint(): void {
 
 /** このタイルで使う点（そのタイルの座標系の患者座標）。同じ座標系はそのまま、違えば位置合わせで写す。 */
 type PointForTile =
-  | { kind: "ok"; p: Vec3; via?: RegSource }
+  | { kind: "ok"; p: Vec3; via?: CrossPointVia }
   | { kind: "foreign"; samePatient: boolean; reason?: "none" | "stale" | "noInverse" };
 
 function pointForTile(t: CrossPointTile, cp: CrossPoint): PointForTile {
   if (t.group !== cp.patientKey) return { kind: "foreign", samePatient: false };
+  // 今回と前回の対応は、座標系の一致や保存した記録より先に使う。
+  if (cp.seriesUid && t.seriesUid) {
+    const linked = linkBetween(
+      { studyUid: cp.studyUid ?? "", seriesUid: cp.seriesUid, forUid: cp.forUid },
+      { studyUid: t.studyUid ?? "", seriesUid: t.seriesUid, forUid: t.forUid },
+    );
+    if (linked) {
+      const q = linked.map([cp.p[0], cp.p[1], cp.p[2]]);
+      return { kind: "ok", p: q, via: linked.link.kind === "manual" ? "manual" : "record" };
+    }
+  }
   if (t.forUid === cp.forUid) return { kind: "ok", p: cp.p };
   const r = mapPointBetween(cp.p, cp.forUid, t.forUid);
   if (!r.ok) return { kind: "foreign", samePatient: true, reason: r.reason };
@@ -225,7 +251,7 @@ export function pickCrossPoint(viewportId: string, world: Vec3): boolean {
   }
   const p = projectOntoSlice(st, world);
   if (!p) return false;
-  current = { p, forUid: src.forUid, patientKey: src.group, sourceId: src.id };
+  current = { p, forUid: src.forUid, patientKey: src.group, sourceId: src.id, studyUid: src.studyUid, seriesUid: src.seriesUid };
   // スライスを動かす: 同じ患者・同じ座標系で、Sync ON のタイルだけ。範囲外は動かさない。
   for (const t of tiles.values()) {
     if (t.id === src.id || !t.syncOn()) continue;
@@ -269,7 +295,7 @@ export function jumpToWorld(p: Vec3, forUid: string, patientKey: string, seriesU
     },
   });
   if (!forUid || !patientKey) return result();
-  current = { p, forUid, patientKey, sourceId: "" };
+  current = { p, forUid, patientKey, sourceId: "", seriesUid };
   for (const t of tiles.values()) {
     if (!t.syncOn() && t.seriesUid !== seriesUid) continue;
     const pt = pointForTile(t, current);
@@ -288,6 +314,15 @@ export function jumpToWorld(p: Vec3, forUid: string, patientKey: string, seriesU
   }
   notify();
   return result();
+}
+
+/** そのシリーズのタイルが、スライス位置を読める状態か（開いた直後はまだ幾何が無い）。 */
+export function isSeriesTileReady(seriesUid: string): boolean {
+  return [...tiles.values()].some((t) => {
+    if (t.seriesUid !== seriesUid) return false;
+    const st = t.getState();
+    return !!st.normal && !!st.ipps[st.index];
+  });
 }
 
 /** このタイルの座標系での点（患者座標 mm）。写せない・点が無いなら null。印の画面位置はこれから求める。 */

@@ -12,7 +12,7 @@ import type { MaskReplaceContextResult } from "../viewer/viewerCommands";
 import { FUSION_BLENDS, fusionBlendCss, type FusionBlend } from "../viewer/fusionBlend";
 import { deselectAllRois, getFreeLineDragMode, isOpenFreehandLine, setFreeLineDragMode } from "../viewer/roiInteriorGrab";
 import { clearCrossPoint } from "../viewer/crossPoint";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   fetchStudies,
   fetchSeries,
@@ -178,6 +178,7 @@ import { voiLutOf } from "../viewer/voiLut";
 import { ToneBadge } from "../viewer/ToneBadge";
 import { WlPresetDialog } from "./WlPresetDialog";
 import { fetchSettings, saveSettings } from "../settings/settingsApi";
+import { usePriorCompare } from "./PriorCompare";
 import { applyGlobalLabelmapStyle, applyGlobalAnnotationStyle } from "../viewer/cornerstoneSetup";
 import { parseAnnotationFont } from "../viewer/annotationFont";
 import { parseRoiStatsDisplay, setRoiStatsDisplay } from "../viewer/roiStatsDisplay";
@@ -1246,6 +1247,33 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
   };
   const gridPatient = isGlobal ? (patients.length > 0 ? globalPatient : null) : activePatient;
 
+  // ── 前回検査を並べる ─────────────────────────────────────
+  const insertAfterRef = useRef(tabOps.onInsertAdjacent as (typeof globalOps)["onInsertAdjacent"] | typeof insertAdjacentTile);
+  insertAfterRef.current = isGlobal ? globalOps.onInsertAdjacent : insertAdjacentTile;
+  const insertPriorAfter = useCallback(
+    (patientKey: string, targetId: string, study: Study, series: Series) =>
+      insertAfterRef.current(patientKey, targetId, false, study, series),
+    [],
+  );
+  const priorPatients = useMemo(
+    () => patients.map((p) => ({
+      patientKey: p.patientKey,
+      tiles: p.tiles.map((tl) => ({
+        id: tl.id, study: tl.study, series: tl.series, instances: tl.instances, syncEnabled: tl.syncEnabled,
+        virtual: isVirtualTile(tl) || !!tl.range,
+      })),
+    })),
+    [patients],
+  );
+  const prior = usePriorCompare({
+    mode,
+    patientKey: activeKey,
+    patients: priorPatients,
+    insertAfter: insertPriorAfter,
+    setSync: setTileSync,
+    notify: emitToast,
+  });
+
   return (
     <div
       style={shell}
@@ -1325,6 +1353,8 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
               {gridPatient && (
                 <TileGrid
                   onOpenPhases={setPhasesDlg}
+                  priorBar={prior.bar}
+                  priorRoles={prior.roles}
                   patient={gridPatient}
                   global={isGlobal}
                   colors={colorMap}
@@ -1561,7 +1591,12 @@ function TileGrid({
   onAddTransientTile,
   hanging,
   onOpenPhases,
+  priorBar,
+  priorRoles,
 }: {
+  /** 前回検査の帯。引数は 3D ポイントのツールへ切り替える操作。 */
+  priorBar: (selectPointTool: () => void) => ReactNode;
+  priorRoles: ReadonlyMap<string, "current" | "prior">;
   /** 選んだシリーズを 3D で時相として開く（確認ダイアログを出す）。 */
   onOpenPhases: (picks: ConcatPick[]) => void;
   /** 患者タブでは表示中の患者。全患者モードでは全タイルを並べた仮の患者（GLOBAL_KEY）。 */
@@ -3842,6 +3877,7 @@ function TileGrid({
         targetLabel={toolbarTargetLabel}
         wl={wlContext}
       />
+      {priorBar(() => actions.setTool(TOOL_IDS.crossPoint))}
       {lutOpen && (
         <LutDialog
           currentLutName={null}
@@ -3958,6 +3994,7 @@ function TileGrid({
           <TileCell
             key={tile.id}
             tile={tile}
+            priorRole={priorRoles.get(tile.id)}
             solo={soloTileId === tile.id}
             hiddenBySolo={soloTileId !== null && soloTileId !== tile.id}
             onToggleSolo={() => onToggleSolo(patient.patientKey, tile.id)}
@@ -4446,6 +4483,7 @@ function TileGrid({
 
 function TileCell({
   tile,
+  priorRole,
   solo,
   hiddenBySolo,
   onToggleSolo,
@@ -4473,6 +4511,8 @@ function TileCell({
   onExportImage,
 }: {
   tile: Tile;
+  /** 前回検査との比較中の役割。見出しに「今回」「前回」を付ける。 */
+  priorRole?: "current" | "prior";
   /** ヘッダのダブルクリックで単独表示中（グリッドの外枠いっぱいに重ねる）。 */
   solo: boolean;
   /** 別のタイルが単独表示中（大きさは保ったまま見えなくする。viewport を作り直さず、戻したとき同じ状態にする）。 */
@@ -5010,6 +5050,9 @@ function TileCell({
               ) : null}
               {" · "}
             </>
+          )}
+          {priorRole && (
+            <strong data-testid={`tile-prior-role-${priorRole}`}>{t(`priorCompare.role.${priorRole}`)} </strong>
           )}
           {[dateLabel, studyDesc, seriesLabel].filter(Boolean).join(" / ")}
         </span>
