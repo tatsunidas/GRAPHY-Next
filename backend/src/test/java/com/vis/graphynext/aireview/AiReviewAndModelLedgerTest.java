@@ -261,6 +261,110 @@ class AiReviewAndModelLedgerTest {
         }
     }
 
+    private static Map<String, Object> label(long before, long after, long added, long removed, Object dice) {
+        var m = new java.util.HashMap<String, Object>();
+        m.putAll(Map.of("label", "organ", "beforeVoxels", before, "afterVoxels", after, "addedVoxels", added,
+                "removedVoxels", removed, "beforeMl", before / 1000.0, "afterMl", after / 1000.0,
+                "addedMl", added / 1000.0, "removedMl", removed / 1000.0));
+        m.put("dice", dice);
+        return m;
+    }
+
+    private static Map<String, Object> metrics(Object reason, Map<?, ?>... labels) {
+        var m = new java.util.HashMap<String, Object>();
+        m.put("labels", List.of(labels));
+        m.put("reason", reason);
+        return m;
+    }
+
+    private Map<String, Object> revised(JsonNode target, String revisedSeries, Object revision) {
+        Map<String, Object> m = review(target, "ACCEPTED_WITH_CHANGES");
+        m.put("revisedSeriesInstanceUid", revisedSeries);
+        m.put("revision", revision);
+        return m;
+    }
+
+    @Test
+    void revisionAmountsAreAddedAsNewRowsAndTheOldRowsStayAsTheyWere() throws Exception {
+        plugin("2.0", SHA_A);
+        start();
+        JsonNode target = null;
+        JsonNode oldRow;
+        try {
+            makeResults();
+            for (JsonNode r : call(200, "GET", "/api/ai-results", null).get("results")) {
+                if (r.get("kind").asText().equals("SEG")) {
+                    target = r;
+                }
+            }
+            call(200, "PUT", "/api/settings", Map.of("operator.name", "読影者A"));
+            oldRow = call(201, "POST", "/api/ai-reviews", review(target, "ACCEPTED"));
+            // 修正量の列が無い DB（以前の版が作ったもの）にする
+            app.getBean(JdbcTemplate.class).execute("ALTER TABLE ai_review_entry DROP COLUMN revision_metrics");
+        } finally {
+            app.close();
+        }
+        start();
+        try {
+            JsonNode kept = call(200, "GET", "/api/ai-reviews", null).get(0);
+            assertEquals(oldRow.get("operatorName"), kept.get("operatorName"));
+            assertTrue(kept.get("revision").isNull(), "前の行には値を入れない");
+            String series = target.get("seriesInstanceUid").asText();
+
+            // つじつまの合わない値・直した版の無い指定・知らない理由は記録しない
+            call(400, "POST", "/api/ai-reviews", revised(target, series, metrics(null, label(10, 11, 1, 1, 0.9))));
+            call(400, "POST", "/api/ai-reviews", revised(target, series, metrics(null, label(10, 10, 11, 11, 0.9))));
+            call(400, "POST", "/api/ai-reviews", revised(target, series, metrics("unknown")));
+            call(400, "POST", "/api/ai-reviews", revised(target, series, metrics("offGrid", label(1, 1, 0, 0, 1))));
+            call(400, "POST", "/api/ai-reviews", revised(target, series, metrics(null)));
+            call(400, "POST", "/api/ai-reviews", revised(target, null, metrics("offGrid")));
+            assertEquals(1, call(200, "GET", "/api/ai-reviews", null).size());
+
+            // 画面の Dice は使わず、ボクセル数から計算し直す。両方空なら null（計算できない）
+            JsonNode row = call(201, "POST", "/api/ai-reviews",
+                    revised(target, series, metrics(null, label(100, 90, 10, 20, 0.5), label(0, 0, 0, 0, 1.0))));
+            JsonNode labels = row.get("revision").get("labels");
+            assertEquals(2.0 * 80 / 190, labels.get(0).get("dice").asDouble(), 1e-12);
+            assertTrue(labels.get(1).get("dice").isNull());
+            JsonNode refused = call(201, "POST", "/api/ai-reviews", revised(target, series, metrics("offGrid")));
+            assertEquals("offGrid", refused.get("revision").get("reason").asText());
+            assertEquals(0, refused.get("revision").get("labels").size());
+
+            // 確定してから保存するまでの修正量は、採否の台帳に行を足さない
+            var save = new java.util.HashMap<String, Object>();
+            save.put("seriesInstanceUid", series);
+            save.put("sopInstanceUid", target.get("sopInstanceUid").asText());
+            save.put("revision", metrics(null, label(100, 100, 0, 0, null)));
+            call(201, "POST", "/api/ai-mask-revisions", save);
+            call(400, "POST", "/api/ai-mask-revisions", Map.of("seriesInstanceUid", "1.2.3.4",
+                    "revision", metrics(null, label(1, 1, 0, 0, 1))));
+            assertEquals(3, call(200, "GET", "/api/ai-reviews", null).size());
+            for (JsonNode r : call(200, "GET", "/api/ai-results", null).get("results")) {
+                if (r.get("seriesInstanceUid").asText().equals(series)) {
+                    assertEquals(1.0, r.get("savedRevision").get("revision").get("labels").get(0).get("dice").asDouble(), 0);
+                    assertEquals("offGrid", r.get("latest").get("revision").get("reason").asText());
+                } else {
+                    assertTrue(r.get("savedRevision").isNull());
+                }
+            }
+
+            // 確定した時点のマスクは、そのままのバイト列で返る。無い id は 404
+            String id = "0f0e0d0c-0b0a-4908-8706-050403020100";
+            var put = HttpRequest.newBuilder(URI.create(base + "/api/ai-mask-baselines/" + id))
+                    .header("Content-Type", "application/octet-stream")
+                    .PUT(HttpRequest.BodyPublishers.ofByteArray(new byte[] {3, 1, 4})).build();
+            assertEquals(200, http.send(put, HttpResponse.BodyHandlers.discarding()).statusCode());
+            var got = http.send(HttpRequest.newBuilder(URI.create(base + "/api/ai-mask-baselines/" + id)).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals("[3, 1, 4]", java.util.Arrays.toString(got.body()));
+            var none = http.send(HttpRequest.newBuilder(URI.create(base + "/api/ai-mask-baselines/" + id.replace('0', '1'))).build(),
+                    HttpResponse.BodyHandlers.discarding());
+            assertEquals(404, none.statusCode());
+        } finally {
+            app.close();
+        }
+    }
+
     private Map<String, Object> confirm(String version, String sha, String status, String terms) {
         return Map.of("pluginId", "demo", "modelId", "seg", "version", version, "weightsSha256", sha,
                 "status", status, "termsLocation", terms);

@@ -492,6 +492,8 @@ export interface GraphyDesktop {
   setMcp?: (patch: Partial<McpPrefs>) => Promise<{ ok: boolean; error?: string; state?: McpState }>;
   /** 2d/3d/mpr/slicer 等の独立ビューアを新規ウィンドウで開く。 */
   openViewer?: (screen: string) => Promise<void>;
+  /** メイン画面の窓を前面に出す。 */
+  focusMain?: () => Promise<void>;
   /** 外部（RIS など）から「この検査を開く」を受ける（main が検証した要求だけ）。購読を外す関数を返す。メインウィンドウだけが使う。 */
   onExternalOpen?: (cb: (parsed: unknown) => void) => () => void;
   /** 受け取れる状態になったと main に知らせる（それまでに溜まった要求が届く）。 */

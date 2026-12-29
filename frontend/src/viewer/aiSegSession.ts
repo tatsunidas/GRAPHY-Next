@@ -40,6 +40,8 @@ export interface AiSegOpened {
 export interface AiSegPrompt {
   tool: AiSegTool;
   shape: OverlayShape;
+  /** 患者座標 mm（MPR はこちらで描く）。 */
+  world: Array<[number, number, number]>;
 }
 
 export interface AiSegState {
@@ -202,7 +204,7 @@ export function sendAiSegPrompt(tool: AiSegTool, shape: OverlayShape, world: Arr
     tool === "point" ? { lps: world[0], include }
     : tool === "box" ? { fromLps: world[0], toLps: world[1], include }
     : { path: thinPath(world, MAX_PATH), include };
-  void act(tool, body, (r) => ({ outcome: r as Outcome, patch: { prompts: [...state.prompts, { tool, shape }] } }));
+  void act(tool, body, (r) => ({ outcome: r as Outcome, patch: { prompts: [...state.prompts, { tool, shape, world }] } }));
 }
 
 export function undoAiSeg(): void {

@@ -8,6 +8,7 @@ import { formatDateTime, useDateFormat } from "../i18n/dateFormat";
 import { useModalEscape } from "../ui/useModalEscape";
 import { fetchReviewHistory, type AiResult, type ReviewEntry } from "./api";
 import { statusTone } from "./statusTone";
+import { diceText, type RevisionMetrics } from "./revision";
 import * as s from "./styles";
 
 /** 1 件の結果の記録を古い順に全部見せる。行は消せず、「取り消し」の行を足せる。 */
@@ -60,7 +61,7 @@ export function HistoryDialog({
           {rows && rows.length > 0 && (
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
-                <tr>{["no", "at", "action", "operator", "identification", "comment"].map((k) => <th key={k} style={s.th}>{t(`aiReview.history.${k}`)}</th>)}</tr>
+                <tr>{["no", "at", "action", "operator", "identification", "revision", "comment"].map((k) => <th key={k} style={s.th}>{t(`aiReview.history.${k}`)}</th>)}</tr>
               </thead>
               <tbody>
                 {rows.map((r, i) => (
@@ -72,6 +73,11 @@ export function HistoryDialog({
                       {[r.operatorName, r.operatorRole ? t(`report.role.${r.operatorRole}`) : "", r.operatorAffiliation].filter(Boolean).join(" · ")}
                     </td>
                     <td style={s.td}>{r.identification === "SELF_DECLARED" ? t("aiReview.history.selfDeclared") : r.identification}</td>
+                    <td style={s.td} data-testid="ai-history-revision">
+                      {r.revision ? <Revision metrics={r.revision} />
+                        : r.decision === "ACCEPTED_WITH_CHANGES" && result.kind === "SEG" ? <span style={s.muted}>{t("aiReview.history.noRevision")}</span>
+                        : "—"}
+                    </td>
                     <td style={{ ...s.td, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                       {r.comment}
                       {r.revisedSeriesInstanceUid && <div style={s.muted}>{t("aiReview.history.revisedLinked")}</div>}
@@ -80,6 +86,12 @@ export function HistoryDialog({
                 ))}
               </tbody>
             </table>
+          )}
+          {result.savedRevision && (
+            <div data-testid="ai-history-saved-revision" style={{ paddingTop: 10 }}>
+              <div style={{ fontWeight: 600 }}>{t("aiReview.history.savedRevision")}</div>
+              <Revision metrics={result.savedRevision.revision} />
+            </div>
           )}
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", paddingTop: 10 }}>
             <span>{t("aiReview.history.current")}</span>
@@ -100,5 +112,28 @@ export function HistoryDialog({
         </div>
       </div>
     </div>
+  );
+}
+
+/** 1 件の修正量。計算できないものは理由を出し、0 は入れない。 */
+function Revision({ metrics }: { metrics: RevisionMetrics }) {
+  const { t } = useI18n();
+  if (metrics.reason) {
+    return <span>{t("aiReview.history.notComputable", { reason: t(`aiReview.history.reason.${metrics.reason}`) })}</span>;
+  }
+  return (
+    <>
+      {metrics.labels.map((l) => (
+        <div key={l.label}>
+          <div>{l.label}: Dice {diceText(l.dice, t("aiReview.revise.notComputable"))}</div>
+          <div>{l.beforeMl.toFixed(1)} → {l.afterMl.toFixed(1)} mL</div>
+          <div style={s.muted}>
+            {t("aiReview.history.addedRemoved", {
+              added: l.addedMl.toFixed(1), removed: l.removedMl.toFixed(1), addedVoxels: l.addedVoxels, removedVoxels: l.removedVoxels,
+            })}
+          </div>
+        </div>
+      ))}
+    </>
   );
 }

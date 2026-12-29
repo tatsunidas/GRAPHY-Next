@@ -4,6 +4,7 @@
  */
 // AI の結果の一覧・採否の記録・モデル台帳の API（backend の aireview・aimodel と対応）。
 import { httpGet, httpSend } from "../http";
+import type { RevisionMetrics } from "./revision";
 
 export type ResultKind = "SEG" | "PRESENTATION_STATE" | "PARAMETRIC_MAP" | "DERIVED";
 export type Decision = "ACCEPTED" | "REJECTED" | "ACCEPTED_WITH_CHANGES" | "REVOKED";
@@ -30,6 +31,8 @@ export interface ReviewEntry {
   revisedSeriesInstanceUid: string | null;
   revisedSopInstanceUid: string | null;
   comment: string | null;
+  /** 修正量。修正して採用で差を出した行だけ（前の版が作った行は無い）。 */
+  revision?: RevisionMetrics | null;
 }
 
 export interface AiResult {
@@ -45,6 +48,8 @@ export interface AiResult {
   algorithms: Algorithm[];
   status: ResultStatus;
   latest: ReviewEntry | null;
+  /** AI の分割で確定してから保存するまでの修正量。 */
+  savedRevision?: { recordedAt: string; revision: RevisionMetrics } | null;
 }
 
 export interface AiResultListing {
@@ -60,6 +65,7 @@ export interface ReviewRequest {
   comment: string | null;
   revisedSeriesInstanceUid?: string | null;
   revisedSopInstanceUid?: string | null;
+  revision?: RevisionMetrics | null;
 }
 
 export const fetchAiResults = (unreviewedOnly = false) =>

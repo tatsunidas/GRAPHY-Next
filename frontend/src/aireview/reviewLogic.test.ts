@@ -45,16 +45,25 @@ describe("resultsToCsv", () => {
     latest: { operatorName: "Op", recordedAt: "2026-01-01T00:00:00Z", comment: 'a,"b"' } as never,
   };
   it("取り消しで未確認に戻った行には、決めた人とコメントを出さない", () => {
-    const csv = resultsToCsv([{ ...r, status: "UNREVIEWED" }], new Map(), [], { header: ["h"], status: (s) => s, kind: (k) => k, license: (s) => s ?? "none" });
+    const csv = resultsToCsv([{ ...r, status: "UNREVIEWED" }], new Map(), [], { header: ["h"], status: (s) => s, kind: (k) => k, license: (s) => s ?? "none", notComputable: "n/a", basis: (b) => b });
     expect(csv).not.toContain("Op");
     expect(csv).not.toContain('a,""b');
   });
   it("引用符で囲み、式に読まれる文字は無効にする", () => {
-    const csv = resultsToCsv([r], new Map(), [], { header: ["h"], status: (s) => s, kind: (k) => k, license: (s) => s ?? "none" });
+    const csv = resultsToCsv([r], new Map(), [], { header: ["h"], status: (s) => s, kind: (k) => k, license: (s) => s ?? "none", notComputable: "n/a", basis: (b) => b });
     const line = csv.split("\r\n")[1];
     expect(line).toContain("'=cmd");
     expect(line).toContain('"a,""b"""');
     expect(line.startsWith("REJECTED,DERIVED,")).toBe(true);
     expect(line).toContain("none");
+  });
+  it("修正量は、直して採用した版との差を出し、無ければ保存までの差。記録が無ければ空のまま", () => {
+    const labels = { header: ["h"], status: (s: string) => s, kind: (k: string) => k, license: () => "", notComputable: "n/a", basis: (b: string) => b };
+    const m = { reason: null, labels: [{ label: "liver", beforeMl: 1, afterMl: 0.9, addedMl: 0.1, removedMl: 0.2, beforeVoxels: 0, afterVoxels: 0, addedVoxels: 0, removedVoxels: 0, dice: null }] };
+    const line = (x: AiResult) => resultsToCsv([x], new Map(), [], labels).split("\r\n")[1];
+    expect(line({ ...r, latest: { ...r.latest!, revision: m } })).toContain("1.000,0.900,0.100,0.200,n/a,review");
+    expect(line({ ...r, status: "UNREVIEWED", latest: null, savedRevision: { recordedAt: "", revision: m } })).toContain("n/a,save");
+    expect(line(r)).not.toContain("n/a");
+    expect(line({ ...r, latest: { ...r.latest!, revision: { reason: "offGrid", labels: [] } } })).toContain(",,,,n/a,review");
   });
 });

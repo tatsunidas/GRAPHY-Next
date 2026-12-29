@@ -90,6 +90,7 @@ import { isSetPreset, presetLabel, presetWindow, wlPresetsForModality } from "..
 import { suvForImageId } from "../viewer/suvStore";
 import { useWlPresets } from "../viewer2d/wlPresetStore";
 import { useI18n } from "../i18n/i18n";
+import { desktop } from "../desktopBridge";
 import { fetchSettings } from "../settings/settingsApi";
 import { relabel, type OrientationScheme } from "../viewer/orientationScheme";
 import { resolveSchemeFor } from "../viewer/orientationSchemeIo";
@@ -102,6 +103,8 @@ import {
 } from "../viewer/slabPresets";
 import { presetsForModality } from "../viewer/transferFunction";
 import { Mpr3dPanel } from "./Mpr3dPanel";
+import { useMprAiSeg } from "./useMprAiSeg";
+import { AiSegPanel } from "../inference/AiSegPanel";
 import { intersectThreePlanes, shiftToPoint, type Vec3 } from "../viewer/mprCrossPoint";
 
 const ENGINE_ID = "graphy-mpr-engine";
@@ -186,6 +189,11 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   // 表示中のモダリティと「すべて」のうち、値があるもの。
   const shownPresets = wlPresetsForModality(presets, modality || undefined).filter(isSetPreset);
   const vrOn = slabProj === "VR";
+  const aiSeg = useMprAiSeg(engineRef, [
+    { id: VIEWPORT_IDS.axial, ref: axialRef },
+    { id: VIEWPORT_IDS.sagittal, ref: sagittalRef },
+    { id: VIEWPORT_IDS.coronal, ref: coronalRef },
+  ], slabProj === "VR");
 
   // 3D ROI（メモリのみ）。ツール ON の間は主ボタンのドラッグを作図が受ける（十字線は止める）。
   const [roiTool, setRoiTool] = useState<Roi3dShape | null>(null);
@@ -407,6 +415,12 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       setRoiDim({ c: ctx.c ?? 0, t: ctx.t ?? 0 });
       roiSaveRef.current = { patientKey, seriesUids };
       setPhase("ready");
+      // AI 分割は、1 つのシリーズ全体（時相・チャンネルが 1 つ）を開いたときだけ。送る画像の格子と対応させる
+      const whole = !ctx.concat && !ctx.range && !ctx.phase && !!guardLayout && guardLayout.nC <= 1 && guardLayout.nT <= 1;
+      aiSeg.setSource(whole ? {
+        studyUid: ctx.study.studyInstanceUid, seriesUid: series.seriesInstanceUid, patientKey,
+        seriesLabel: series.seriesDescription || series.seriesInstanceUid, c: c0, t: t0, imageIds,
+      } : null);
       // 初回オーバーレイ計算（レイアウト確定後に読む）。
       requestAnimationFrame(() => refreshOverlays());
     } catch (e) {
@@ -861,6 +875,19 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
             {t("mpr.view3d.toggle")}
           </button>
         )}
+        {phase === "ready" && !singlePane && desktop()?.computeConfirm && (
+          <button
+            type="button"
+            style={aiSeg.open ? toggleOn : toggleOff}
+            aria-pressed={aiSeg.open}
+            disabled={!aiSeg.available || vrOn}
+            title={t(aiSeg.available ? "mpr.aiSeg.hint" : "mpr.aiSeg.unavailable")}
+            onClick={aiSeg.toggle}
+            data-testid="mpr-ai-seg"
+          >
+            {t("mpr.aiSeg")}
+          </button>
+        )}
         <VolumeDepthChip note={depthNote} style={tiltChip} />
         {tilt !== null && (
           <span style={tiltChip} title={t("mpr.tiltCorrectedHint")}>
@@ -928,6 +955,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
           ))}
         </div>
       )}
+      <div style={bodyRow}>
       <div style={singlePane ? bodyStacked : show3d ? bodyGrid : body}>
         {/*
          * ⚠️ 1 面表示でも 3 つのビューポートは**必ずマウントしたまま**にする。
@@ -980,6 +1008,9 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
             <div style={overlayBox}>{busy ? t("mpr.loading") : message}</div>
           </div>
         )}
+      </div>
+      <AiSegPanel tiles={aiSeg.tiles} surface={aiSeg.surface} />
+      {aiSeg.notice && <div role="status" style={noticeBox} data-testid="mpr-notice">{aiSeg.notice}</div>}
       </div>
     </div>
   );
@@ -1118,6 +1149,13 @@ const roItem: React.CSSProperties = { whiteSpace: "nowrap" };
 const roKey: React.CSSProperties = { color: "#7f8b96", fontWeight: 600, margin: "0 4px 0 0" };
 const roUnit: React.CSSProperties = { color: "#7f8b96", marginLeft: 4 };
 const roHint: React.CSSProperties = { color: "#5a6672" };
+/** 画像の並びと、右の AI 分割のパネル。 */
+const noticeBox: React.CSSProperties = {
+  position: "fixed", left: "50%", bottom: 16, transform: "translateX(-50%)", zIndex: 8000, maxWidth: "70%",
+  background: "#1b2126", border: "1px solid #2c343b", borderRadius: 8, padding: "8px 16px", fontSize: 13,
+};
+/** 画像の並びと、右の AI 分割のパネル。 */
+const bodyRow: React.CSSProperties = { flex: 1, display: "flex", minHeight: 0 };
 const body: React.CSSProperties = { position: "relative", flex: 1, display: "flex", minHeight: 0 };
 /** 3D パネルを開いたとき: 3 面と 3D の 2×2。 */
 const bodyGrid: React.CSSProperties = {

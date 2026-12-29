@@ -40,6 +40,17 @@ export interface LabelDiff {
   afterMl: number;
   addedMl: number;
   removedMl: number;
+  beforeVoxels: number;
+  afterVoxels: number;
+  addedVoxels: number;
+  removedVoxels: number;
+  /** 2 つのマスクの重なり（0〜1）。両方とも空なら計算できないので null（0 や 1 を入れない）。 */
+  dice: number | null;
+}
+
+/** Dice 係数。両方とも空なら null。 */
+export function diceOf(before: number, after: number, removed: number): number | null {
+  return before + after > 0 ? (2 * (before - removed)) / (before + after) : null;
 }
 
 /**
@@ -185,7 +196,12 @@ export function diffSegs(before: SegData, after: SegData): SegDiff {
       };
       if (better(candidate, slice)) slice = candidate;
     }
-    labels.push({ label, beforeMl: ml(nBefore), afterMl: ml(nAfter), addedMl: ml(added), removedMl: ml(removed) });
+    labels.push({
+      label,
+      beforeMl: ml(nBefore), afterMl: ml(nAfter), addedMl: ml(added), removedMl: ml(removed),
+      beforeVoxels: nBefore, afterVoxels: nAfter, addedVoxels: added, removedVoxels: removed,
+      dice: diceOf(nBefore, nAfter, removed),
+    });
   }
   return { ok: true, labels, slice, rows: a.rows, columns: a.columns, pixelSpacing: ps };
 }

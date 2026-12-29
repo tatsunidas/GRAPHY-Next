@@ -6,6 +6,8 @@
 import type { Study, TagDumpRow } from "../api";
 import { cell } from "../viewer/roiStatsCsv";
 import type { AiResult, Algorithm, LedgerModel, ModelStatus } from "./api";
+import { diceText } from "./revision";
+import type { LabelDiff } from "./segDiff";
 
 export const resultKey = (r: { seriesInstanceUid: string; sopInstanceUid: string | null }) =>
   `${r.seriesInstanceUid}/${r.sopInstanceUid ?? ""}`;
@@ -49,6 +51,25 @@ export interface CsvLabels {
   status: (s: AiResult["status"]) => string;
   kind: (k: AiResult["kind"]) => string;
   license: (s: ModelStatus | null) => string;
+  notComputable: string;
+  /** 修正量が何との差か（直して採用した版／保存までに直した量）。 */
+  basis: (b: "review" | "save") => string;
+}
+
+/** 修正量の列: AI の体積・直した版・追加・削除（mL）、Dice、何との差か。記録が無ければ空（0 を入れない）。 */
+function revisionCells(r: AiResult, labels: CsvLabels): string[] {
+  const reviewed = r.status === "UNREVIEWED" ? null : r.latest?.revision;
+  const m = reviewed ?? r.savedRevision?.revision;
+  if (!m) return ["", "", "", "", "", ""];
+  const basis = labels.basis(reviewed ? "review" : "save");
+  if (m.reason || !m.labels.length) return ["", "", "", "", labels.notComputable, basis];
+  const each = (value: (l: LabelDiff) => string) =>
+    m.labels.map((l) => (m.labels.length > 1 ? `${l.label}: ${value(l)}` : value(l))).join("; ");
+  return [
+    ...(["beforeMl", "afterMl", "addedMl", "removedMl"] as const).map((k) => text(each((l) => l[k].toFixed(3)))),
+    text(each((l) => diceText(l.dice, labels.notComputable))),
+    basis,
+  ];
 }
 
 /** 表計算ソフトが式として読まないようにする（コメントや説明は利用者・プラグインの自由記述）。 */
@@ -78,6 +99,7 @@ export function resultsToCsv(
         text(decided?.operatorName),
         decided?.recordedAt ?? "",
         text(decided?.comment),
+        ...revisionCells(r, labels),
         r.studyInstanceUid,
         r.seriesInstanceUid,
         r.sopInstanceUid ?? "",

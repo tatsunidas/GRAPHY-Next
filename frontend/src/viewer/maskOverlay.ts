@@ -71,6 +71,45 @@ export function sliceOfImage(imageId: string, grid: AiGrid): number | null {
   return plane ? sliceIndexOf(grid, plane) : null;
 }
 
+/** 指定の図形を画面の座標で描く。箱は 4 つの角を渡す。 */
+export function drawShape(
+  ctx: CanvasRenderingContext2D,
+  kind: OverlayShape["kind"],
+  include: boolean,
+  pts: Array<[number, number]>,
+): void {
+  if (!pts.length) return;
+  const color = kind === "box" ? COLORS.box : include ? COLORS.include : COLORS.exclude;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.setLineDash(kind === "box" && !include ? [5, 4] : []);
+  if (kind === "point") {
+    const [x, y] = pts[0];
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#000";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    // 色だけに頼らない（含める = ＋、除く = －）
+    ctx.beginPath();
+    ctx.moveTo(x - 3, y);
+    ctx.lineTo(x + 3, y);
+    if (include) {
+      ctx.moveTo(x, y - 3);
+      ctx.lineTo(x, y + 3);
+    }
+    ctx.stroke();
+    return;
+  }
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  if (kind === "box") ctx.closePath();
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
 export function attachMaskOverlay(
   tileId: string,
   grid: AiGrid,
@@ -144,50 +183,17 @@ export function attachMaskOverlay(
       ctx.drawImage(off, 0, 0);
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    for (const s of content.shapes(k)) drawShape(ctx, m, s);
-    if (stroke && pointer) drawShape(ctx, m, { kind: pointer.kind, k, include: pointer.include, points: stroke });
+    for (const s of content.shapes(k)) drawImageShape(ctx, m, s);
+    if (stroke && pointer) drawImageShape(ctx, m, { kind: pointer.kind, k, include: pointer.include, points: stroke });
   }
 
-  function drawShape(ctx: CanvasRenderingContext2D, m: Affine, s: OverlayShape): void {
-    const color = s.kind === "box" ? COLORS.box : s.include ? COLORS.include : COLORS.exclude;
-    const pts = s.points.map(([x, y]) => toCanvas(m, x, y));
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
-    ctx.setLineDash(s.kind === "box" && !s.include ? [5, 4] : []);
-    if (s.kind === "point") {
-      const [x, y] = pts[0];
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.arc(x, y, 5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = "#000";
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      // 色だけに頼らない（含める = ＋、除く = －）
-      ctx.beginPath();
-      ctx.moveTo(x - 3, y);
-      ctx.lineTo(x + 3, y);
-      if (s.include) {
-        ctx.moveTo(x, y - 3);
-        ctx.lineTo(x, y + 3);
-      }
-      ctx.stroke();
-      return;
+  function drawImageShape(ctx: CanvasRenderingContext2D, m: Affine, s: OverlayShape): void {
+    let pts = s.points;
+    if (s.kind === "box" && pts.length === 2) {
+      const [[x0, y0], [x1, y1]] = pts;
+      pts = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
     }
-    ctx.beginPath();
-    if (s.kind === "box" && s.points.length === 2) {
-      const [[x0, y0], [x1, y1]] = s.points;
-      [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].forEach(([x, y], i) => {
-        const [a, b] = toCanvas(m, x, y);
-        if (i) ctx.lineTo(a, b);
-        else ctx.moveTo(a, b);
-      });
-      ctx.closePath();
-    } else {
-      pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-    }
-    ctx.stroke();
-    ctx.setLineDash([]);
+    drawShape(ctx, s.kind, s.include, pts.map(([x, y]) => toCanvas(m, x, y)));
   }
 
   function imagePoint(e: MouseEvent): [number, number] | null {

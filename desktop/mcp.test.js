@@ -551,6 +551,16 @@ test("list_ai_results・list_ai_models: 解析オフでは出ず呼べない。�
   const on = JSON.stringify(T.projectResult("list_ai_results", data, createProjector({ includePhi: true })));
   for (const v of [SU, "YAMADA", "MRN12345", "Operator One"]) assert.ok(on.includes(v), v);
 
+  // 修正量は数値と理由を返し、区域の名前は患者情報オフでは落とす
+  const rev = { reason: null, labels: [{ label: "YAMADA^TARO liver", beforeVoxels: 100, afterVoxels: 90, addedVoxels: 10, removedVoxels: 20, beforeMl: 1, afterMl: 0.9, addedMl: 0.1, removedMl: 0.2, dice: null }] };
+  const withRev = { notChecked: 0, results: [{ ...data.results[0], latest: { ...data.results[0].latest, revision: rev }, savedRevision: { revision: { reason: "offGrid", labels: [] } } }] };
+  const revOff = T.projectResult("list_ai_results", withRev, createProjector({ includePhi: false })).results[0];
+  assert.deepEqual([revOff.revision.labels[0].removedVoxels, revOff.revision.labels[0].dice, revOff.revision.labels[0].label], [20, null, undefined]);
+  assert.equal(revOff.editedBeforeSave.notComputableReason, "offGrid");
+  assert.equal(JSON.stringify(revOff).includes("YAMADA"), false);
+  const revOn = T.projectResult("list_ai_results", withRev, createProjector({ includePhi: true })).results[0];
+  assert.equal(revOn.revision.labels[0].label, "YAMADA^TARO liver");
+
   const models = JSON.stringify(T.projectResult("list_ai_models", { confirmedOnly: true, models: [{ pluginId: "p1", modelId: "m1", name: "model-a", version: "1.2", status: "CONFIRMED", selectable: true, confirmedBy: "Operator One", termsLocation: "file:///C:/Users/x/terms.txt" }] }, P));
   assert.ok(models.includes('"status":"CONFIRMED"') && models.includes('"confirmedOnly":true'));
   assert.equal(models.includes("Operator One") || models.includes("terms.txt"), false);

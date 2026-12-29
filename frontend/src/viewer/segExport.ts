@@ -9,6 +9,7 @@
  * 設計 `fw/dicom-seg-rtstruct-design.md` S1。
  */
 import { aiOriginOfCustom } from "./aiMaskOrigin";
+import { BASELINE_KEY, recordEditsSinceConfirm } from "./aiMaskBaseline";
 import { segSliceMeasures } from "./segSliceMeasures";
 import { cache, metaData } from "@cornerstonejs/core";
 import { segmentation as csSeg } from "@cornerstonejs/tools";
@@ -195,6 +196,10 @@ export async function exportMaskAsSeg(
     segments,
   };
   const result = await exportDicomSeg(req);
+
+  // AI の分割で確定したマスクは、確定してから直した量を一緒に記録する
+  const baseline = meta?.custom?.[BASELINE_KEY];
+  if (baseline && segments.length === 1) await recordEditsSinceConfirm(baseline, segments[0].frames, segments[0].label, result);
 
   const prev = meta?.lastSegExport;
   setRoiMaskMeta(segmentationId, {

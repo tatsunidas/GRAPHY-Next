@@ -35,10 +35,12 @@ public class AiResultService {
      * @param sopInstanceUid null はシリーズ全体が 1 件の結果
      * @param status         {@code UNREVIEWED} か、最後の判断（取り消しの後は {@code UNREVIEWED}）
      * @param latest         最後の行（取り消しを含む。無ければ null）
+     * @param savedRevision  AI の分割で確定してから保存するまでの修正量（無ければ null）
      */
     public record AiResult(String studyInstanceUid, String seriesInstanceUid, String sopInstanceUid, String kind,
                            String modality, String seriesDescription, long instanceCount, Long savedAt,
-                           List<AiProvenance.Algorithm> algorithms, String status, AiReviewEntry latest) {
+                           List<AiProvenance.Algorithm> algorithms, String status, AiReviewEntry latest,
+                           AiMaskRevision savedRevision) {
     }
 
     /** @param notChecked ファイルが手元に無い・読めないため、来歴を確かめていない件数（「AI の結果ではない」とは違う） */
@@ -53,12 +55,15 @@ public class AiResultService {
 
     private final AiResultSourceRepository source;
     private final AiReviewRepository reviews;
+    private final AiMaskRevisionRepository maskRevisions;
     private final StorageLayout layout;
     private final Map<Path, Cached> cache = new ConcurrentHashMap<>();
 
-    public AiResultService(AiResultSourceRepository source, AiReviewRepository reviews, StorageLayout layout) {
+    public AiResultService(AiResultSourceRepository source, AiReviewRepository reviews,
+                           AiMaskRevisionRepository maskRevisions, StorageLayout layout) {
         this.source = source;
         this.reviews = reviews;
+        this.maskRevisions = maskRevisions;
         this.layout = layout;
     }
 
@@ -86,6 +91,10 @@ public class AiResultService {
         for (AiReviewEntry e : reviews.findAllByOrderByIdAsc()) {
             latest.put(key(e.getSeriesInstanceUid(), e.getSopInstanceUid()), e);
         }
+        Map<String, AiMaskRevision> edited = new HashMap<>();
+        for (AiMaskRevision r : maskRevisions.findAllByOrderByIdAsc()) {
+            edited.put(key(r.getSeriesInstanceUid(), r.getSopInstanceUid()), r);
+        }
         List<AiResult> out = new ArrayList<>();
         int notChecked = 0;
         for (DicomInstance i : source.perInstanceCandidates()) {
@@ -93,7 +102,7 @@ public class AiResultService {
             if (h == null) {
                 notChecked++;
             } else if (!h.algorithms().isEmpty()) {
-                out.add(result(i, i.getSopInstanceUid(), 1, h, latest));
+                out.add(result(i, i.getSopInstanceUid(), 1, h, latest, edited));
             }
         }
         Map<String, Long> counts = new HashMap<>();
@@ -105,7 +114,7 @@ public class AiResultService {
                 if (h == null) {
                     notChecked++;
                 } else if (!h.algorithms().isEmpty()) {
-                    out.add(result(i, null, counts.get(i.getSopInstanceUid()), h, latest));
+                    out.add(result(i, null, counts.get(i.getSopInstanceUid()), h, latest, edited));
                 }
             }
         }
@@ -161,12 +170,13 @@ public class AiResultService {
     }
 
     private static AiResult result(DicomInstance i, String sopUid, long count, Header h,
-                                   Map<String, AiReviewEntry> latest) {
+                                   Map<String, AiReviewEntry> latest, Map<String, AiMaskRevision> edited) {
         AiReviewEntry e = latest.get(key(i.getSeriesInstanceUid(), sopUid));
         String status = e == null || AiReviewDecision.REVOKED.name().equals(e.getDecision())
                 ? "UNREVIEWED" : e.getDecision();
         return new AiResult(i.getStudyInstanceUid(), i.getSeriesInstanceUid(), sopUid, h.kind(), i.getModality(),
-                i.getSeriesDescription(), count, i.getReceivedAt(), h.algorithms(), status, e);
+                i.getSeriesDescription(), count, i.getReceivedAt(), h.algorithms(), status, e,
+                edited.get(key(i.getSeriesInstanceUid(), sopUid)));
     }
 
     private Header header(DicomInstance i, Path file) {

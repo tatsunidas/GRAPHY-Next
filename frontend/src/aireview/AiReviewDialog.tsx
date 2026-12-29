@@ -6,11 +6,12 @@
  * AI の結果の一覧と、採用・却下・修正して採用の記録。記録は追記だけで、画像やマスクは変えない。
  */
 import { useCallback, useEffect, useState } from "react";
-import { fetchInstanceTags, fetchSeries, fetchStudies, type Series, type Study } from "../api";
+import { fetchInstances, fetchInstanceTags, fetchSeries, fetchStudies, type Series, type Study } from "../api";
 import { useI18n } from "../i18n/i18n";
 import { formatDateTime, formatDicomDate, useDateFormat } from "../i18n/dateFormat";
 import { fetchOperator, type Operator } from "../operator/operator";
 import { OperatorPromptDialog } from "../operator/OperatorPromptDialog";
+import { desktop } from "../desktopBridge";
 import { downloadText } from "../radiomics/downloadText";
 import { useModalEscape } from "../ui/useModalEscape";
 import {
@@ -20,6 +21,8 @@ import {
 import { filterResults, ledgerStatus, modelLabel, referencedSeriesUids, resultKey, resultsToCsv, type StatusFilter } from "./reviewLogic";
 import { HistoryDialog } from "./HistoryDialog";
 import { ReviseDialog } from "./ReviseDialog";
+import type { RevisionMetrics } from "./revision";
+import { requestSegRevise } from "../viewer/segRevise";
 import { statusTone } from "./statusTone";
 import * as s from "./styles";
 
@@ -30,6 +33,7 @@ export interface RecordInput {
   decision: Decision;
   comment: string;
   revised?: { seriesInstanceUid: string; sopInstanceUid: string | null };
+  revision?: RevisionMetrics | null;
 }
 
 export function AiReviewDialog({
@@ -92,6 +96,7 @@ function Body({ onClose, onOpenImage }: { onClose: () => void; onOpenImage: (stu
         comment: input.comment.trim() || null,
         revisedSeriesInstanceUid: input.revised?.seriesInstanceUid ?? null,
         revisedSopInstanceUid: input.revised?.sopInstanceUid ?? null,
+        revision: input.revision ?? null,
       });
       setComment("");
       await reload();
@@ -149,16 +154,46 @@ function Body({ onClose, onOpenImage }: { onClose: () => void; onOpenImage: (stu
     }
   };
 
+  /** AI の SEG と元の画像を 2D ビューアで開いて、直してもらう。 */
+  const fixInViewer = async (r: AiResult): Promise<{ id: string } | { error: string }> => {
+    try {
+      const study = studies.get(r.studyInstanceUid);
+      if (!study || !r.sopInstanceUid) return { error: t("aiReview.open.noStudy") };
+      const list = await fetchSeries(r.studyInstanceUid);
+      const refs = referencedSeriesUids(await fetchInstanceTags(r.studyInstanceUid, r.seriesInstanceUid, r.sopInstanceUid));
+      const source = list.find((x) => refs.includes(x.seriesInstanceUid));
+      if (!source) return { error: t("aiReview.open.noSource") };
+      // シリーズ単位で読むので、SEG が 2 つ以上入っていると、どれを直すか決められない
+      if ((await fetchInstances(r.studyInstanceUid, r.seriesInstanceUid)).length !== 1) return { error: t("aiReview.revise.multiple") };
+      const id = crypto.randomUUID();
+      requestSegRevise({
+        id, ts: Date.now(),
+        studyUid: r.studyInstanceUid,
+        sourceSeriesUid: source.seriesInstanceUid,
+        segSeriesUid: r.seriesInstanceUid,
+        patientId: study.patientId ?? "",
+        model: { name: r.algorithms[0]?.name ?? "unknown", version: r.algorithms[0]?.version ?? "unknown" },
+      });
+      onOpenImage(study, source);
+      return { id };
+    } catch (e) {
+      return { error: t("aiReview.open.error", { error: String(e) }) };
+    }
+  };
+
   const licenseText = (status: ModelStatus | null) => t(`aiReview.license.${status ?? "NONE"}`);
   const csv = () =>
     resultsToCsv(rows, studies, models, {
       header: [
         "status", "result", "description", "patient", "studyDate", "model", "version", "license", "operator",
         "recordedAt", "comment",
+        "beforeMl", "afterMl", "addedMl", "removedMl", "dice", "revisionBasis",
       ].map((k) => t(`aiReview.csv.${k}`)).concat("StudyInstanceUID", "SeriesInstanceUID", "SOPInstanceUID"),
       status: (x) => t(`aiReview.status.${x}`),
       kind: (x) => t(`aiReview.kind.${x}`),
       license: licenseText,
+      notComputable: t("aiReview.revise.notComputable"),
+      basis: (b) => t(`aiReview.csv.basis.${b}`),
     });
   const copy = async () => {
     try {
@@ -285,8 +320,9 @@ function Body({ onClose, onOpenImage }: { onClose: () => void; onOpenImage: (stu
       )}
       {sub === "revise" && current && (
         <ReviseDialog result={current} busy={busy} onClose={() => setSub(null)}
-          onRecord={async (revised) => {
-            if (await record({ target: current, decision: "ACCEPTED_WITH_CHANGES", comment, revised })) setSub(null);
+          onFixInViewer={desktop()?.openViewer ? () => fixInViewer(current) : undefined}
+          onRecord={async (revised, revision) => {
+            if (await record({ target: current, decision: "ACCEPTED_WITH_CHANGES", comment, revised, revision })) setSub(null);
           }} />
       )}
       {asking && (

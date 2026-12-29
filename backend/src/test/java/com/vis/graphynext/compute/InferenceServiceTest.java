@@ -282,10 +282,29 @@ class InferenceServiceTest {
     }
 
     @Test
-    void scribbleAcrossSlicesIsRefusedWithoutSending() {
+    void strokeOnAnOrthogonalOrObliqueSectionKeepsItsVoxels() {
+        InferenceGrid grid = new InferenceGrid(new int[]{4, 3, 3}, new double[]{0.5, 0.8, 2.5},
+                new double[]{-10, -20, 5}, new double[]{1, 0, 0, 0, 1, 0}, new double[]{0, 0, 2.5});
+        int[] thin = {1, 1, 1};
+        // 直角な断面（行が一定の面）の線は、1 枚の面に収まる
+        InferenceService.Stroke coronal = InferenceService.stroke(grid, new double[][]{lps(0, 1, 0), lps(2, 1, 2)}, thin);
+        assertEquals("[[0, 3], [1, 2], [0, 3]]", java.util.Arrays.deepToString(coronal.box()));
+        assertEquals("[1, 0, 0, 0, 1, 0, 0, 0, 1]", java.util.Arrays.toString(coronal.values()));
+        // 斜めの断面の線は、通る画素を追う
+        InferenceService.Stroke oblique = InferenceService.stroke(grid,
+                new double[][]{lps(0, 0, 0), lps(3, 1, 1), lps(3, 2, 2)}, thin);
+        assertEquals("[[0, 3], [0, 3], [0, 4]]", java.util.Arrays.deepToString(oblique.box()));
+        // 値の並びは z, y, x。始点 (0,0,0)・折れ点 (i3,j1,k1)・終点 (i3,j2,k2) は塗られる
+        assertEquals(1, oblique.values()[0]);
+        assertEquals(1, oblique.values()[(1 * 3 + 1) * 4 + 3]);
+        assertEquals(1, oblique.values()[(2 * 3 + 2) * 4 + 3]);
+    }
+
+    @Test
+    void scribbleOffOnePlaneIsRefusedWithoutSending() {
         InferenceService.Opened o = openCore();
         assertEquals("scribble-not-planar", reason(() -> service.scribble(InferenceService.CORE_OWNER, o.sessionId(),
-                new double[][]{lps(0, 0, 0), lps(1, 1, 1)}, true)));
+                new double[][]{lps(0, 0, 0), lps(3, 0, 0), lps(0, 2, 0), lps(0, 0, 2)}, true)));
         assertEquals("point-outside", reason(() -> service.scribble(InferenceService.CORE_OWNER, o.sessionId(),
                 new double[][]{lps(0, 0, 0), lps(9, 0, 0)}, true)));
         assertEquals(0, count("add_scribble_interaction"));

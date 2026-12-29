@@ -12,6 +12,8 @@ export interface SyntheticCtOptions {
   description?: string;
   /** DERIVED にして、この名前と版の AI の来歴（ContributingEquipmentSequence）を付ける。 */
   ai?: { name: string; version: string };
+  /** 画像の向き（ImageOrientationPatient）。既定は 1\\0\\0\\0\\1\\0。 */
+  orientation?: number[];
 }
 
 /** 書いた検査の UID の根を返す（SOP は `<根>.3.<1..8>`。`root` を渡した場合は `<根>.5.3.<1..8>`）。 */
@@ -62,7 +64,7 @@ export function writeSyntheticCt(dir: string, options: SyntheticCtOptions = {}):
       str(0x10, 0x10, "PN", "SYNTH^INFERENCE"), str(0x10, 0x20, "LO", "SYNTH-INF-01"),
       ...(options.ai ? [aiEquipment(options.ai)] : []),
       str(0x20, 0x0d, "UI", `${root}.1`), str(0x20, 0x0e, "UI", `${own}.2`), str(0x20, 0x13, "IS", String(k + 1)),
-      str(0x20, 0x32, "DS", `-25.6\\-19.2\\${k * 2.5}`), str(0x20, 0x37, "DS", "1\\0\\0\\0\\1\\0"),
+      str(0x20, 0x32, "DS", `-25.6\\-19.2\\${k * 2.5}`), str(0x20, 0x37, "DS", (options.orientation ?? [1, 0, 0, 0, 1, 0]).map((v) => String(Number(v.toFixed(8)))).join("\\")),
       str(0x20, 0x52, "UI", `${root}.4`),
       us(0x28, 2, 1), str(0x28, 4, "CS", "MONOCHROME2"), us(0x28, 0x10, rows), us(0x28, 0x11, cols),
       str(0x28, 0x30, "DS", "0.8\\0.8"), us(0x28, 0x100, 16), us(0x28, 0x101, 16), us(0x28, 0x102, 15), us(0x28, 0x103, 1),
