@@ -44,8 +44,10 @@ import java.util.zip.ZipOutputStream;
  *
  * <p>Parametric Map（NIfTI の float の取り込み・fw/nifti-import.md §3.1）は Float Pixel Data を RWVM で実際の量にして
  * そのまま入れる（NaN も NaN のまま）。幾何は Functional Groups（共有の向き・画素間隔、フレームごとの位置）から取る。
- * <ul>
- * </ul>
+ *
+ * <p>整数の画像も、根に幾何が無い Enhanced は Functional Groups から読む（{@link FunctionalGroupValues}）。そこで読んだ
+ * 値で 1 本の格子にできないとき（向き・画素間隔の混在、位置の重なり・不揃い）、npz は幾何を NaN にしてフレーム順・番号順で
+ * 出し、NIfTI は理由を付けて断る。
  */
 final class VolumeAssembler implements AnonymizeService.Sink {
 
@@ -76,6 +78,12 @@ final class VolumeAssembler implements AnonymizeService.Sink {
     private String seriesUid;
     private String studyUid;
     private int multiFrameInstances;
+    /** 1 フレームのインスタンスに位置があったか（多フレームと混ぜない）。 */
+    private boolean singleFrameWithPosition;
+    /** 幾何を機能グループから読んだか。 */
+    private boolean groupedGeometry;
+    /** 機能グループの向き・画素間隔がフレームで違う（格子にできない理由のコード）。 */
+    private String geometryProblem;
     /** Parametric Map（float の値）か。1 本のボリュームに整数の画像と混ぜない。 */
     private Boolean floatValues;
     private String valueUnit;
@@ -145,25 +153,31 @@ final class VolumeAssembler implements AnonymizeService.Sink {
         if (ba != 8 && ba != 16 && ba != 32) {
             throw new UnsupportedLayout("npz-bits-" + ba);
         }
+        boolean grouped = !ds.containsValue(Tag.ImageOrientationPatient) && FunctionalGroupValues.frameOrientation(ds, 0) != null
+                || !ds.containsValue(Tag.PixelSpacing) && FunctionalGroupValues.framePixelSpacing(ds, 0) != null;
         if (rows < 0) {
             rows = r;
             cols = c;
             bitsAllocated = ba;
             bitsStored = ds.getInt(Tag.BitsStored, ba);
             signed = ds.getInt(Tag.PixelRepresentation, 0) == 1;
-            iop = ds.getDoubles(Tag.ImageOrientationPatient);
-            pixelSpacing = ds.getDoubles(Tag.PixelSpacing);
+            iop = FunctionalGroupValues.frameOrientation(ds, 0);
+            pixelSpacing = FunctionalGroupValues.framePixelSpacing(ds, 0);
             modality = ds.getString(Tag.Modality);
             photometric = pi;
             seriesUid = ds.getString(Tag.SeriesInstanceUID);
             studyUid = ds.getString(Tag.StudyInstanceUID);
             valueUnit = FunctionalGroupValues.rescale(ds, 0).getString(Tag.RescaleType, "");
             readVoi(ds);
-            if (ds.getDouble(Tag.SpacingBetweenSlices, 0) > 0) {
-                sliceStepMm = ds.getDouble(Tag.SpacingBetweenSlices, 0);
+            double between = FunctionalGroupValues.pixelMeasures(ds, 0, Tag.SpacingBetweenSlices)
+                    .getDouble(Tag.SpacingBetweenSlices, 0);
+            double thickness = FunctionalGroupValues.pixelMeasures(ds, 0, Tag.SliceThickness)
+                    .getDouble(Tag.SliceThickness, 0);
+            if (between > 0) {
+                sliceStepMm = between;
                 sliceStepSource = "SpacingBetweenSlices";
-            } else if (ds.getDouble(Tag.SliceThickness, 0) > 0) {
-                sliceStepMm = ds.getDouble(Tag.SliceThickness, 0);
+            } else if (thickness > 0) {
+                sliceStepMm = thickness;
                 sliceStepSource = "SliceThickness";
             }
         } else if (r != rows || c != cols || ba != bitsAllocated) {
@@ -191,17 +205,39 @@ final class VolumeAssembler implements AnonymizeService.Sink {
         if (rawBytes > MAX_RAW_BYTES) {
             throw new UnsupportedLayout("npz-too-large");
         }
-        double[] ipp = ds.getDoubles(Tag.ImagePositionPatient);
         int in = ds.getInt(Tag.InstanceNumber, 0);
+        groupedGeometry |= grouped;
         for (int f = 0; f < frames; f++) {
+            if (groupedGeometry && (differs(iop, FunctionalGroupValues.frameOrientation(ds, f))
+                    || differs(pixelSpacing, FunctionalGroupValues.framePixelSpacing(ds, f)))) {
+                geometryProblem = "npz-mixed-geometry";
+            }
+            double[] ipp = FunctionalGroupValues.framePosition(ds, f);
+            groupedGeometry |= ipp != null && !ds.containsValue(Tag.ImagePositionPatient);
+            singleFrameWithPosition |= frames == 1 && ipp != null;
             byte[] one = frames == 1 && all.length == frameBytes ? all
                     : java.util.Arrays.copyOfRange(all, f * frameBytes, (f + 1) * frameBytes);
             Attributes rescale = FunctionalGroupValues.rescale(ds, f);
             addUnit(rescale.getString(Tag.RescaleType, ""));
             double slope = rescale.getDouble(Tag.RescaleSlope, 1.0);
             double intercept = rescale.getDouble(Tag.RescaleIntercept, 0.0);
-            slices.add(new Slice(one, null, f, frames == 1 ? ipp : null, in, slope, intercept, temporal, acqSeconds, frameRefMs, triggerMs));
+            slices.add(new Slice(one, null, f, ipp, in, slope, intercept, temporal, acqSeconds, frameRefMs, triggerMs));
         }
+    }
+
+    private static boolean differs(double[] a, double[] b) {
+        if (a == null || b == null) {
+            return a != b;
+        }
+        if (a.length != b.length) {
+            return true;
+        }
+        for (int i = 0; i < a.length; i++) {
+            if (Math.abs(a[i] - b[i]) > 1e-3) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -302,20 +338,39 @@ final class VolumeAssembler implements AnonymizeService.Sink {
     /**
      * 並べ替え・間隔の検査・origin/direction の計算。npz・NIfTI の両方がこの結果を使う。
      *
-     * @throws UnsupportedLayout 空・混在・重複位置・不等間隔など、1 本の格子にできない形
+     * @throws UnsupportedLayout 空・混在・重複位置・不等間隔など、1 本の格子にできない形。ただし位置を機能グループから
+     *         読んだシリーズは、断らずに幾何なし（NaN）で返す
      */
     Assembled assemble() throws IOException {
+        requireAssemblable();
+        if (geometryProblem == null) {
+            try {
+                return assembleGrid(true);
+            } catch (UnsupportedLayout e) {
+                if (!groupedGeometry) {
+                    throw e;
+                }
+            }
+        }
+        return assembleGrid(false);
+    }
+
+    private void requireAssemblable() throws UnsupportedLayout {
         if (slices.isEmpty()) {
             throw new UnsupportedLayout("npz-empty");
         }
-        if (multiFrameInstances > 0 && slices.size() != slices.stream().filter(s -> s.ipp() == null).count()) {
+        if (multiFrameInstances > 0 && singleFrameWithPosition) {
             throw new UnsupportedLayout("npz-mixed-frames");
         }
         if (multiFrameInstances > 1) {
             throw new UnsupportedLayout("npz-multiple-multiframe"); // 複数の多フレームは並べ方が決まらない
         }
-        double[] normal = normal();
-        boolean spatial = normal != null && slices.stream().allMatch(s -> s.ipp() != null && s.ipp().length == 3);
+    }
+
+    private Assembled assembleGrid(boolean usePositions) throws IOException {
+        double[] normal = geometryProblem == null ? normal() : null;
+        boolean spatial = usePositions && normal != null
+                && slices.stream().allMatch(s -> s.ipp() != null && s.ipp().length == 3);
         List<Slice> sorted = new ArrayList<>(slices);
         String order;
         if (spatial) {
@@ -361,8 +416,9 @@ final class VolumeAssembler implements AnonymizeService.Sink {
                 requireStraightStack(sorted, sorted.size(), step, normal);
             }
         }
-        double dy = pixelSpacing != null && pixelSpacing.length == 2 ? pixelSpacing[0] : Double.NaN;
-        double dx = pixelSpacing != null && pixelSpacing.length == 2 ? pixelSpacing[1] : Double.NaN;
+        boolean spacingKnown = geometryProblem == null && pixelSpacing != null && pixelSpacing.length == 2;
+        double dy = spacingKnown ? pixelSpacing[0] : Double.NaN;
+        double dx = spacingKnown ? pixelSpacing[1] : Double.NaN;
         double[] direction = new double[9];
         java.util.Arrays.fill(direction, Double.NaN);
         if (normal != null) {
@@ -450,11 +506,15 @@ final class VolumeAssembler implements AnonymizeService.Sink {
         if (mosaic) {
             throw new UnsupportedLayout("nifti-mosaic");
         }
+        if (geometryProblem != null) {
+            throw new UnsupportedLayout(geometryProblem);
+        }
         double[] normal = normal();
         boolean spatial = !slices.isEmpty() && normal != null && multiFrameInstances == 0
                 && slices.stream().allMatch(s -> s.ipp() != null && s.ipp().length == 3);
         if (!spatial) {
-            return assemble();
+            requireAssemblable();
+            return assembleGrid(true); // NIfTI は幾何なしに落とさず、理由を付けて断る
         }
         List<Slice> byPos = new ArrayList<>(slices);
         byPos.sort(Comparator.comparingDouble(s -> dot(s.ipp(), normal)));
@@ -471,7 +531,8 @@ final class VolumeAssembler implements AnonymizeService.Sink {
         }
         int t = groups.get(0).size();
         if (t == 1 && groups.size() == slices.size()) {
-            return assemble();
+            requireAssemblable();
+            return assembleGrid(true);
         }
         for (List<Slice> g : groups) {
             if (g.size() != t) {

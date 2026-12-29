@@ -4,6 +4,8 @@ import {
   datasetRefOf,
   functionalGroupModalityLut,
   functionalGroupVoiLut,
+  geometryDataSet,
+  geometrySourceOf,
   registerFunctionalGroupValuesProvider,
 } from "./enhancedFunctionalGroups";
 
@@ -69,5 +71,46 @@ describe("機能グループの値の変換と窓", () => {
     expect(metaData.get("modalityLutModule", "wadouri:u?frame=2")?.rescaleSlope).toBe(2.5);
     expect(metaData.get("voiLutModule", "wadouri:u?frame=1")?.windowCenter).toEqual([40]);
     expect(metaData.get("modalityLutModule", "wadouri:other")).toBeUndefined();
+  });
+});
+
+describe("機能グループの幾何", () => {
+  const position = ds({ x00200032: "1\\2\\3" });
+  const orientation = ds({ x00200037: "1\\0\\0\\0\\1\\0" });
+  const measures = ds({ x00280030: "0.5\\0.8", x00180050: "5", x00180088: "6" });
+  const enhanced = (extra: Record<string, string> = {}) =>
+    ds({
+      x52009229: [ds({ x00209116: [orientation], x00289110: [measures] })],
+      x52009230: [ds({ x00209113: [position] })],
+      x00280008: "1",
+      ...extra,
+    });
+
+  it("frame 指定の無い 1 フレームは、機能グループのシーケンスを根に重ねる", () => {
+    const merged = geometryDataSet(enhanced(), "wadouri:u");
+    expect(merged.elements.x00209113.items[0].dataSet).toBe(position);
+    expect(merged.elements.x00209116.items[0].dataSet).toBe(orientation);
+    expect(merged.elements.x00289110.items[0].dataSet).toBe(measures);
+    expect(geometrySourceOf(enhanced(), "wadouri:u", "x00280030")).toBe(measures);
+    expect(geometrySourceOf(enhanced(), "wadouri:u", "x00180088")).toBe(measures);
+  });
+
+  it("frame 指定のある imageId・複数フレーム・根に値がある画像は対象外", () => {
+    expect(geometryDataSet(enhanced(), "wadouri:u?frame=1")).toBeUndefined();
+    expect(geometryDataSet(enhanced({ x00280008: "4" }), "wadouri:u")).toBeUndefined();
+    const root = ds({ x00200032: "0\\0\\0", x00200037: "1\\0\\0\\0\\1\\0", x00280030: "1\\1", x52009229: [ds({ x00289110: [measures] })] });
+    expect(geometryDataSet(root, "wadouri:u")).toBeUndefined();
+    expect(geometrySourceOf(root, "wadouri:u", "x00280030")).toBe(root);
+    expect(geometryDataSet(ds({}), "wadouri:u")).toBeUndefined();
+  });
+
+  it("登録すると、重ねたデータセットを読み込み部品へ渡して imagePlaneModule を返す", () => {
+    const single = enhanced();
+    registerFunctionalGroupValuesProvider(
+      (url) => (url === "g" ? single : undefined),
+      (type, _imageId, merged: any) => ({ type, spacing: merged.elements.x00289110.items[0].dataSet.string("x00280030") }),
+    );
+    expect(metaData.get("imagePlaneModule", "wadouri:g")).toEqual({ type: "imagePlaneModule", spacing: "0.5\\0.8" });
+    expect(metaData.get("imagePlaneModule", "wadouri:g?frame=1")).toBeUndefined();
   });
 });

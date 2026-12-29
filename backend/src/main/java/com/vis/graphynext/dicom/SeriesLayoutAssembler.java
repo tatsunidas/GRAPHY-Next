@@ -112,11 +112,11 @@ public final class SeriesLayoutAssembler {
             putIfPresent(dims, "Acq", ds, Tag.AcquisitionNumber);
             frames.add(new SeriesLayoutBuilder.FrameMeta(sop, instNo, zpos, dims));
 
-            double[] ipp = ds.getDoubles(Tag.ImagePositionPatient);
+            double[] ipp = FunctionalGroupValues.imagePosition(ds);
             if (ipp != null && ipp.length >= 3) {
                 sopToIpp.put(sop, ipp);
             }
-            double[] iop = ds.getDoubles(Tag.ImageOrientationPatient);
+            double[] iop = FunctionalGroupValues.imageOrientation(ds);
             if (iop != null && iop.length >= 6) {
                 iopKeys.add(iopKey(iop));
                 if (seriesIop == null) {
@@ -124,7 +124,7 @@ public final class SeriesLayoutAssembler {
                 }
             }
             if (seriesPxRow == 0) {
-                double[] ps = ds.getDoubles(Tag.PixelSpacing);
+                double[] ps = FunctionalGroupValues.pixelSpacing(ds);
                 if (ps != null && ps.length >= 2) {
                     seriesPxRow = ps[0];
                     seriesPxCol = ps[1];
@@ -225,8 +225,8 @@ public final class SeriesLayoutAssembler {
 
     /** IPP を IOP 法線へ投影した距離（無ければ SliceLocation → InstanceNumber）。 */
     private static double zPosition(Attributes ds, int instanceNumber) {
-        double[] ipp = ds.getDoubles(Tag.ImagePositionPatient);
-        double[] iop = ds.getDoubles(Tag.ImageOrientationPatient);
+        double[] ipp = FunctionalGroupValues.imagePosition(ds);
+        double[] iop = FunctionalGroupValues.imageOrientation(ds);
         if (ipp != null && ipp.length >= 3 && iop != null && iop.length >= 6) {
             double nx = iop[1] * iop[5] - iop[2] * iop[4];
             double ny = iop[2] * iop[3] - iop[0] * iop[5];
