@@ -13,6 +13,7 @@
  *
  * 設計: `fw/roi-manager-design.md` 第5章 / `fw/roi-mask-model.md`。
  */
+import { SliceMemo } from "./sliceMemo";
 import type { ValueRange } from "./pixelPadding";
 import { getRoiStatsDisplay } from "./roiStatsDisplay";
 import { openImageIdOfSop, sopOfImageId } from "./roiRestore";
@@ -392,30 +393,44 @@ export interface MaskSliceSummary {
   warnings: string[];
 }
 
+/** 塗りの集計の、スライス 1 枚ぶん。 */
+type SlicePart = { any: false } | { any: true; volumeMm3?: number; warnings: string[] };
+const summaryMemo = new SliceMemo<SlicePart>();
+
 export function maskSliceSummary(segmentationId: string, segmentIndex?: number): MaskSliceSummary | null {
   const grid = maskGrid(segmentationId);
   if (!grid) return null;
   const fg = (v: number) => (segmentIndex === undefined ? v > 0 : v === segmentIndex);
   const paintedZ: number[] = [];
-  const volSlices: Array<{ sourceId: string; labels: ArrayLike<number>; width: number; height: number }> = [];
+  const warnings: string[] = [];
+  // 体積は、スライスごとの角柱の和。前景があるのに体積が出せないスライスが 1 枚でもあれば、全体も出さない。
+  let volume: number | undefined = 0;
   for (let z = 0; z < grid.labelmapIds.length; z++) {
-    const vm = img(grid.labelmapIds[z])?.voxelManager;
-    if (!vm) continue;
-    const len = vm.getScalarDataLength();
-    const labels = new Int32Array(len);
-    let any = false;
-    for (let i = 0; i < len; i++) {
-      const v = vm.getAtIndex(i);
-      labels[i] = v;
-      if (!any && fg(v)) any = true;
-    }
-    if (!any) continue;
-    paintedZ.push(z);
+    const image = img(grid.labelmapIds[z]);
+    const vm = image?.voxelManager;
+    if (!image || !vm) continue;
+    const data = image.getPixelData();
     const pl = grid.planes[z];
-    if (grid.sourceIds[z] && pl) volSlices.push({ sourceId: grid.sourceIds[z], labels, width: pl.cols, height: pl.rows });
+    const sourceId = grid.sourceIds[z];
+    const key = `${segmentIndex ?? "all"}|${sourceId}|${!!grid.ctx}`;
+    const part = summaryMemo.get(image, data, key, (): SlicePart => {
+      let any = false;
+      for (let i = 0; i < data.length; i++) if (fg(data[i])) { any = true; break; }
+      if (!any) return { any: false };
+      if (!sourceId || !pl) return { any: true, volumeMm3: 0, warnings: [] };
+      const mv = meshVolumeOf(grid, [{ sourceId, labels: data, width: pl.cols, height: pl.rows }], segmentIndex);
+      return { any: true, volumeMm3: mv.volumeMm3, warnings: mv.warnings };
+    });
+    if (!part.any) continue;
+    paintedZ.push(z);
+    volume = volume === undefined || part.volumeMm3 === undefined ? undefined : volume + part.volumeMm3;
+    for (const w of part.warnings) if (!warnings.includes(w)) warnings.push(w);
   }
-  const mv = meshVolumeOf(grid, volSlices, segmentIndex);
-  return { paintedZ, sourceIds: grid.sourceIds, volumeMm3: mv.volumeMm3, warnings: mv.warnings };
+  if (!paintedZ.length) {
+    const empty = meshVolumeOf(grid, [], segmentIndex);
+    return { paintedZ, sourceIds: grid.sourceIds, volumeMm3: empty.volumeMm3, warnings: empty.warnings };
+  }
+  return { paintedZ, sourceIds: grid.sourceIds, volumeMm3: volume, warnings };
 }
 
 /** ROI 計測結果ダイアログに出すマスクの統計（`fw/roi-stats-design.md` §6.3）。 */
