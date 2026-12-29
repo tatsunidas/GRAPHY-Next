@@ -38,7 +38,8 @@ export function CrossPointMarker({
   if (status.kind === "none" || status.kind === "nogeom") return null;
   const arm = 12;
   const gap = 4;
-  const viaKey = (v?: "record" | "sro") => (v === "sro" ? "viewer2d.crossPoint.viaSro" : "viewer2d.crossPoint.viaRecord");
+  const viaKey = (v?: "record" | "sro" | "manual") =>
+    v === "sro" ? "viewer2d.crossPoint.viaSro" : v === "manual" ? "viewer2d.crossPoint.viaManual" : "viewer2d.crossPoint.viaRecord";
   if (status.kind === "on") {
     // 位置合わせを通した印は破線にして、同じ座標系の印（実線）と見分けられるようにする。
     const dash = status.via ? "3 2" : undefined;

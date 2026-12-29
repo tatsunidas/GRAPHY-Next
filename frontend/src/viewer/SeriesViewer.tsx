@@ -1571,9 +1571,10 @@ export function SeriesViewer({
         syncDrivenRef.current = true;
         setZ(z);
       },
+      series: () => ({ studyUid, seriesUid, forUid: layoutRef.current.frameOfReferenceUid ?? "" }),
     });
     return unregister;
-  }, [syncOn, sliceSyncId, patientKey]);
+  }, [syncOn, sliceSyncId, patientKey, studyUid, seriesUid]);
   useEffect(() => {
     if (!crossPointEligible) return;
     return registerCrossPointTile({
