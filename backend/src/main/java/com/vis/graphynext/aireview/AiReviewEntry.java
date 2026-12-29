@@ -56,6 +56,9 @@ public class AiReviewEntry {
     /** 修正量（{@link RevisionMetrics} の JSON）。修正して採用で差を出した行だけ。前の版が作った行は null。 */
     @Column(name = "revision_metrics", length = 400_000)
     private String revision;
+    /** 所見 1 件への判断のとき、その所見の番号。保存した DICOM への判断は null。 */
+    @Column(name = "finding_id")
+    private Long findingId;
 
     protected AiReviewEntry() {
         // JPA 用
@@ -64,7 +67,7 @@ public class AiReviewEntry {
     AiReviewEntry(Instant recordedAt, AiReviewDecision decision, String operatorName, String operatorAffiliation,
                   String operatorRole, String identification, String studyInstanceUid, String seriesInstanceUid,
                   String sopInstanceUid, String revisedSeriesInstanceUid, String revisedSopInstanceUid,
-                  String comment, String revision) {
+                  String comment, String revision, Long findingId) {
         this.recordedAt = recordedAt;
         this.decision = decision.name();
         this.operatorName = operatorName;
@@ -78,6 +81,7 @@ public class AiReviewEntry {
         this.revisedSopInstanceUid = revisedSopInstanceUid;
         this.comment = comment;
         this.revision = revision;
+        this.findingId = findingId;
     }
 
     public Long getId() { return id; }
@@ -93,6 +97,7 @@ public class AiReviewEntry {
     public String getRevisedSeriesInstanceUid() { return revisedSeriesInstanceUid; }
     public String getRevisedSopInstanceUid() { return revisedSopInstanceUid; }
     public String getComment() { return comment; }
+    public Long getFindingId() { return findingId; }
     @JsonRawValue
     public String getRevision() { return revision; }
 }

@@ -31,6 +31,8 @@ export interface ReviewEntry {
   revisedSeriesInstanceUid: string | null;
   revisedSopInstanceUid: string | null;
   comment: string | null;
+  /** 所見 1 件への判断のとき、その所見の番号。 */
+  findingId?: number | null;
   /** 修正量。修正して採用で差を出した行だけ（前の版が作った行は無い）。 */
   revision?: RevisionMetrics | null;
 }
@@ -66,6 +68,8 @@ export interface ReviewRequest {
   revisedSeriesInstanceUid?: string | null;
   revisedSopInstanceUid?: string | null;
   revision?: RevisionMetrics | null;
+  /** 所見 1 件への判断。対象の UID は backend が所見から取る。 */
+  findingId?: number;
 }
 
 export const fetchAiResults = (unreviewedOnly = false) =>

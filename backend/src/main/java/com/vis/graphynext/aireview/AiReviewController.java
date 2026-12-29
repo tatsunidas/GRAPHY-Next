@@ -56,7 +56,11 @@ public class AiReviewController {
 
     @GetMapping("/api/ai-reviews")
     public List<AiReviewEntry> history(@RequestParam(required = false) String seriesInstanceUid,
-                                       @RequestParam(required = false) String sopInstanceUid) {
+                                       @RequestParam(required = false) String sopInstanceUid,
+                                       @RequestParam(required = false) Long findingId) {
+        if (findingId != null) {
+            return reviews.findingHistory(findingId);
+        }
         return reviews.history(seriesInstanceUid, sopInstanceUid);
     }
 

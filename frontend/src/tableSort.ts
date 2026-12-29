@@ -32,15 +32,15 @@ export function naturalCompare(a: unknown, b: unknown): number {
   return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
 }
 
-/** ヘッダクリックで 未ソート→昇順→降順→未ソート を巡回する sort 状態フック。 */
+/** ヘッダクリックで 未ソート→昇順→降順→未ソート を巡回する sort 状態フック（`first` が "desc" の列は降順から）。 */
 export function useTableSort(initial: SortState | null = null) {
   const [sort, setSort] = useState<SortState | null>(initial);
-  const toggleSort = (key: string) =>
+  const toggleSort = (key: string, first: SortDir = "asc") =>
     setSort((prev) =>
       !prev || prev.key !== key
-        ? { key, dir: "asc" }
-        : prev.dir === "asc"
-          ? { key, dir: "desc" }
+        ? { key, dir: first }
+        : prev.dir === first
+          ? { key, dir: first === "asc" ? "desc" : "asc" }
           : null,
     );
   return { sort, setSort, toggleSort };

@@ -2,6 +2,8 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { FindingsButton } from "../aifinding/FindingsButton";
+import { useFindingsUi } from "../aifinding/findingsUiStore";
 import BrushSizeField from "./BrushSizeField";
 import type { BrushBounds } from "../viewer/brushSize";
 import { cloneElement } from "react";
@@ -380,6 +382,8 @@ export function Viewer2DToolbar({
   const presets = useWlPresets();
   const choices = wlChoices(presets, wl, actions, t);
   const prefs = useToolbarPrefs("viewer2d");
+  const findingsUi = useFindingsUi();
+  const showFindings = findingsUi.available && findingsUi.hasRuns;
   const toggled = (active: boolean): React.CSSProperties => ({ ...btn, ...(active ? on : null) });
   const toolButton = (id: string, testId: string, title: string) => (
     <button data-testid={testId} onClick={() => actions.setTool(id)} style={toggled(activeTool === id)} title={title}>
@@ -481,6 +485,7 @@ export function Viewer2DToolbar({
       >
         <OverflowRow style={bar} moreTestId="viewer2d-toolbar-more">
           {children}
+          {showFindings && <FindingsButton key="findings" />}
           <span key="target" style={{ marginLeft: "auto", fontSize: 11, color: "#6b7785", whiteSpace: "nowrap", flexShrink: 0 }}>
             {selectedCount > 0
               ? t("viewer2d.tb.targetSelected", { n: selectedCount })

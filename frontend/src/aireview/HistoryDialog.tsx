@@ -17,8 +17,11 @@ export function HistoryDialog({
   title,
   onClose,
   onRevoke,
+  load: loadRows,
 }: {
-  result: AiResult;
+  result: Pick<AiResult, "seriesInstanceUid" | "sopInstanceUid" | "kind" | "savedRevision">;
+  /** 履歴の取り方（所見 1 件の履歴など）。省略すると結果の UID で取る。同じ関数を渡し続けること。 */
+  load?: () => Promise<ReviewEntry[]>;
   title: string;
   onClose: () => void;
   onRevoke: (comment: string) => Promise<boolean>;
@@ -33,12 +36,12 @@ export function HistoryDialog({
 
   const load = useCallback(async () => {
     try {
-      setRows(await fetchReviewHistory(result.seriesInstanceUid, result.sopInstanceUid));
+      setRows(await (loadRows ? loadRows() : fetchReviewHistory(result.seriesInstanceUid, result.sopInstanceUid)));
       setError(null);
     } catch (e) {
       setError(t("aiReview.history.loadError", { error: String(e) }));
     }
-  }, [result.seriesInstanceUid, result.sopInstanceUid, t]);
+  }, [loadRows, result.seriesInstanceUid, result.sopInstanceUid, t]);
   useEffect(() => {
     void load();
   }, [load]);

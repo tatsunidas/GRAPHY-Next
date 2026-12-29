@@ -4,6 +4,10 @@
  */
 package com.vis.graphynext.aireview;
 
+import com.vis.graphynext.aifinding.AiFinding;
+import com.vis.graphynext.aifinding.AiFindingRepository;
+import com.vis.graphynext.aifinding.AiFindingRun;
+import com.vis.graphynext.aifinding.AiFindingRunRepository;
 import com.vis.graphynext.settings.OperatorProfile;
 import com.vis.graphynext.settings.SettingsService;
 import org.springframework.stereotype.Service;
@@ -20,12 +24,12 @@ public class AiReviewService {
 
     public record ReviewRequest(String seriesInstanceUid, String sopInstanceUid, AiReviewDecision decision,
                                 String comment, String revisedSeriesInstanceUid, String revisedSopInstanceUid,
-                                RevisionMetrics revision) {
+                                RevisionMetrics revision, Long findingId) {
         /** 修正量の無い指定。 */
         public ReviewRequest(String seriesInstanceUid, String sopInstanceUid, AiReviewDecision decision,
                              String comment, String revisedSeriesInstanceUid, String revisedSopInstanceUid) {
             this(seriesInstanceUid, sopInstanceUid, decision, comment, revisedSeriesInstanceUid,
-                    revisedSopInstanceUid, null);
+                    revisedSopInstanceUid, null, null);
         }
     }
 
@@ -37,9 +41,13 @@ public class AiReviewService {
     private final AiMaskRevisionRepository maskRevisions;
     private final AiResultService results;
     private final SettingsService settings;
+    private final AiFindingRepository findings;
+    private final AiFindingRunRepository runs;
 
     public AiReviewService(AiReviewRepository repo, AiMaskRevisionRepository maskRevisions, AiResultService results,
-                           SettingsService settings) {
+                           SettingsService settings, AiFindingRepository findings, AiFindingRunRepository runs) {
+        this.findings = findings;
+        this.runs = runs;
         this.repo = repo;
         this.maskRevisions = maskRevisions;
         this.results = results;
@@ -60,11 +68,25 @@ public class AiReviewService {
         limit(op.role(), 64, "役割");
         String comment = blankToNull(req.comment());
         limit(comment, 2000, "コメント");
-        String series = blankToNull(req.seriesInstanceUid());
-        if (series == null) {
-            throw new IllegalArgumentException("seriesInstanceUid は必須です");
+        AiResultService.Target target;
+        if (req.findingId() != null) {
+            // 所見への判断の対象は、要求の UID ではなく記録された所見から取る
+            if (req.decision() == AiReviewDecision.ACCEPTED_WITH_CHANGES) {
+                throw new IllegalArgumentException("所見は採用・却下・取り消しだけです");
+            }
+            AiFinding finding = findings.findById(req.findingId())
+                    .orElseThrow(() -> new IllegalArgumentException("その所見はありません"));
+            AiFindingRun run = runs.findById(finding.getRunId())
+                    .orElseThrow(() -> new IllegalStateException("所見の実行の記録がありません"));
+            target = new AiResultService.Target(run.getStudyInstanceUid(), run.getSeriesInstanceUid(),
+                    finding.getSopInstanceUid());
+        } else {
+            String series = blankToNull(req.seriesInstanceUid());
+            if (series == null) {
+                throw new IllegalArgumentException("seriesInstanceUid は必須です");
+            }
+            target = results.resolveTarget(series, blankToNull(req.sopInstanceUid()));
         }
-        AiResultService.Target target = results.resolveTarget(series, blankToNull(req.sopInstanceUid()));
         String revisedSeries = blankToNull(req.revisedSeriesInstanceUid());
         String revisedSop = blankToNull(req.revisedSopInstanceUid());
         if (revisedSeries != null || revisedSop != null) {
@@ -81,7 +103,8 @@ public class AiReviewService {
             revision = req.revision().toStoredJson();
         }
         if (req.decision() == AiReviewDecision.REVOKED) {
-            List<AiReviewEntry> history = history(target.seriesInstanceUid(), target.sopInstanceUid());
+            List<AiReviewEntry> history = req.findingId() != null
+                    ? findingHistory(req.findingId()) : history(target.seriesInstanceUid(), target.sopInstanceUid());
             if (history.isEmpty()
                     || AiReviewDecision.REVOKED.name().equals(history.get(history.size() - 1).getDecision())) {
                 throw new IllegalArgumentException("取り消す判断がありません");
@@ -89,7 +112,7 @@ public class AiReviewService {
         }
         return repo.save(new AiReviewEntry(Instant.now(), req.decision(), op.name(), op.affiliation(), op.role(),
                 SELF_DECLARED, target.studyInstanceUid(), target.seriesInstanceUid(), target.sopInstanceUid(),
-                revisedSeries, revisedSop, comment, revision));
+                revisedSeries, revisedSop, comment, revision, req.findingId()));
     }
 
     /** AI の結果として保存された SEG に、確定した時点からの修正量を 1 行足す。 */
@@ -103,11 +126,18 @@ public class AiReviewService {
                 target.sopInstanceUid(), req.revision().toStoredJson()));
     }
 
-    /** 古い順。引数が null なら絞らない。 */
+    /** 所見 1 件の記録（古い順）。 */
+    public List<AiReviewEntry> findingHistory(Long findingId) {
+        return repo.findByFindingIdOrderByIdAsc(findingId);
+    }
+
+    /** 保存した DICOM への判断の記録（古い順。所見への判断は含めない）。引数が null なら絞らない。 */
     public List<AiReviewEntry> history(String seriesUid, String sopUid) {
         List<AiReviewEntry> rows = seriesUid == null
                 ? repo.findAllByOrderByIdAsc() : repo.findBySeriesInstanceUidOrderByIdAsc(seriesUid);
-        return sopUid == null ? rows : rows.stream().filter(e -> sopUid.equals(e.getSopInstanceUid())).toList();
+        return rows.stream()
+                .filter(e -> e.getFindingId() == null && (sopUid == null || sopUid.equals(e.getSopInstanceUid())))
+                .toList();
     }
 
     private static String blankToNull(String s) {

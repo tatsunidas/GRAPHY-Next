@@ -89,7 +89,9 @@ public class AiResultService {
     public Listing list(boolean unreviewedOnly) {
         Map<String, AiReviewEntry> latest = new HashMap<>();
         for (AiReviewEntry e : reviews.findAllByOrderByIdAsc()) {
-            latest.put(key(e.getSeriesInstanceUid(), e.getSopInstanceUid()), e);
+            if (e.getFindingId() == null) {
+                latest.put(key(e.getSeriesInstanceUid(), e.getSopInstanceUid()), e);
+            }
         }
         Map<String, AiMaskRevision> edited = new HashMap<>();
         for (AiMaskRevision r : maskRevisions.findAllByOrderByIdAsc()) {

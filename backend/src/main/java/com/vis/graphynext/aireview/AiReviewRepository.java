@@ -16,4 +16,8 @@ public interface AiReviewRepository extends Repository<AiReviewEntry, Long> {
     List<AiReviewEntry> findAllByOrderByIdAsc();
 
     List<AiReviewEntry> findBySeriesInstanceUidOrderByIdAsc(String seriesInstanceUid);
+
+    List<AiReviewEntry> findByFindingIdOrderByIdAsc(Long findingId);
+
+    List<AiReviewEntry> findByFindingIdIsNotNullOrderByIdAsc();
 }

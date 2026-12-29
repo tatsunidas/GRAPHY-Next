@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * 所見の追記と読み出し。画像の範囲の検査は本体の画面側（{@code pluginFindingsApi}）がするので、ここは形・値の範囲・
+ * 所見の追記（読み出しは採否と合わせて {@code aireview} が返す）。画像の範囲の検査は本体の画面側（{@code pluginFindingsApi}）がするので、ここは形・値の範囲・
  * シリーズとの対応を確かめる。1 件でも外れたら何も書かない。
  */
 @Service
@@ -37,11 +37,6 @@ public class AiFindingService {
 
     public record RecordRequest(String studyUid, String seriesUid, Model model, List<String> allowedClasses,
                                 List<Finding> findings) {
-    }
-
-    public record Run(Long id, Instant recordedAt, String pluginId, String pluginVersion, String modelId,
-                      String modelName, String modelVersion, String weightsSha256, String studyInstanceUid,
-                      String seriesInstanceUid, int findingCount, List<AiFinding> findings) {
     }
 
     private final AiFindingRunRepository runs;
@@ -91,19 +86,6 @@ public class AiFindingService {
                     f.sopInstanceUid(), f.frameNumber(), f.needsReview(), f.note()));
         }
         return run;
-    }
-
-    /** 古い順。{@code seriesUid} が null なら絞らない。 */
-    @Transactional(readOnly = true)
-    public List<Run> list(String seriesUid) {
-        List<AiFindingRun> rows = seriesUid == null
-                ? runs.findAllByOrderByIdAsc() : runs.findBySeriesInstanceUidOrderByIdAsc(seriesUid);
-        var byRun = rows.isEmpty() ? java.util.Map.<Long, List<AiFinding>>of()
-                : findings.findByRunIdInOrderByRunIdAscFindingIndexAsc(rows.stream().map(AiFindingRun::getId).toList())
-                        .stream().collect(Collectors.groupingBy(AiFinding::getRunId));
-        return rows.stream().map(r -> new Run(r.getId(), r.getRecordedAt(), r.getPluginId(), r.getPluginVersion(),
-                r.getModelId(), r.getModelName(), r.getModelVersion(), r.getWeightsSha256(), r.getStudyInstanceUid(),
-                r.getSeriesInstanceUid(), r.getFindingCount(), byRun.getOrDefault(r.getId(), List.of()))).toList();
     }
 
     /** 1 件の検査。位置があれば "x,y,z;..." にして返す。 */
