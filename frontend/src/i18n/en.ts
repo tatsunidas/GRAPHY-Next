@@ -16,6 +16,7 @@ import k_cine from "./en/cine";
 import k_cine2 from "./en/cine2";
 import k_common from "./en/common";
 import k_computeJobs from "./en/computeJobs";
+import k_inference from "./en/inference";
 import k_concat from "./en/concat";
 import k_consent from "./en/consent";
 import k_curvedMpr from "./en/curvedMpr";
@@ -181,6 +182,7 @@ export const en: Record<string, string> = {
   ...k_cine2,
   ...k_common,
   ...k_computeJobs,
+  ...k_inference,
   ...k_concat,
   ...k_consent,
   ...k_curvedMpr,

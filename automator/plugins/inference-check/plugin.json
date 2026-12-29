@@ -1,0 +1,12 @@
+{
+  "id": "inference-check",
+  "name": "Inference Check",
+  "version": "0.1.0",
+  "engines": { "graphy": ">=0.3.5", "os": ["win32", "darwin", "linux"] },
+  "description": "Exposes host.inference to the automator spike (inferenceServerCheck).",
+  "author": "automator",
+  "license": "MIT",
+  "contributes": ["mainscreen.menu"],
+  "ui": "ui.js",
+  "permissions": ["remote-compute"]
+}

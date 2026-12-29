@@ -48,6 +48,10 @@ const STRINGS = {
     ack: "送るデータと、実行するコードの全文を確認しました。",
     send: "送信する",
     cancel: "取り消す",
+    titleInference: "院内の推論サーバーへ画像を送ります",
+    leadInference: "プラグイン「{plugin}」が、画像を院内の推論サーバーへ送ろうとしています。",
+    inferenceNote: "画像を送るのは 1 回です。このあとの点・箱の指定や推論の依頼では、画像は送らず、確認も出ません。",
+    ackInference: "送るデータと送信先を確認しました。",
   },
   en: {
     title: "Send to an external computer",
@@ -80,6 +84,10 @@ const STRINGS = {
     ack: "I have reviewed the data to be sent and the full code to be run.",
     send: "Send",
     cancel: "Cancel",
+    titleInference: "Send images to an inference server",
+    leadInference: "The plugin \"{plugin}\" wants to send images to an in-house inference server.",
+    inferenceNote: "The images are sent once. Later points, boxes and inference requests send no images and do not ask again.",
+    ackInference: "I have reviewed the data to be sent and the destination.",
   },
 };
 

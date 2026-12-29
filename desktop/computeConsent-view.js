@@ -4,9 +4,12 @@ const fmt = (s, vars) => s.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? "")
 const size = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : n >= 1024 ? (n / 1024).toFixed(1) + " KB" : n + " B");
 window.graphyConsent.onShow(({ detail, strings: s }) => {
   const local = detail.endpointKind === "local";
-  document.title = local ? s.titleLocal : s.title;
-  $("title").textContent = local ? s.titleLocal : s.title;
-  $("lead").textContent = fmt(local ? s.leadLocal : s.lead, { plugin: detail.pluginName });
+  // 推論サーバー: コードは無い（画像を 1 回送るだけ）
+  const inference = detail.endpointKind === "inference";
+  const title = inference ? s.titleInference : local ? s.titleLocal : s.title;
+  document.title = title;
+  $("title").textContent = title;
+  $("lead").textContent = fmt(inference ? s.leadInference : local ? s.leadLocal : s.lead, { plugin: detail.pluginName });
   $("k-dest").textContent = s.destination;
   $("dest-label").textContent = local ? s.thisPc : detail.endpointLabel;
   $("dest-url").textContent = detail.endpointUrl;
@@ -26,7 +29,7 @@ window.graphyConsent.onShow(({ detail, strings: s }) => {
   $("k-data").textContent = s.datasets;
   const view = window.graphyConsentRows.buildRows(detail);
   // 一括（組あり）は先頭に「組」の列を足す。対話の 1 回は今までと同じ 6 列
-  const cols = (view.batch ? [s.colKey] : []).concat([s.colModality, s.colInstances, s.colFormat, s.colSize, s.colBurned, s.colSha]);
+  const cols = (view.batch ? [s.colKey] : []).concat([s.colModality, s.colInstances, s.colFormat, s.colSize, s.colBurned], inference ? [] : [s.colSha]);
   for (const h of cols) {
     const th = document.createElement("th"); th.textContent = h; $("data-head").appendChild(th);
   }
@@ -46,7 +49,7 @@ window.graphyConsent.onShow(({ detail, strings: s }) => {
       cells.push({ v: s.noInputItem, span: 6 });
     } else {
       const d = row.d;
-      for (const v of [d.modality ?? "?", d.instances, d.format, size(d.bytes), d.burnedInstances, d.sha256]) {
+      for (const v of [d.modality ?? "?", d.instances, d.format, size(d.bytes), d.burnedInstances].concat(inference ? [] : [d.sha256])) {
         cells.push({ v, mono: v === d.sha256 });
       }
     }
@@ -66,10 +69,16 @@ window.graphyConsent.onShow(({ detail, strings: s }) => {
       const li = document.createElement("li"); li.textContent = r.key + " — " + r.reason; $("refused-list").appendChild(li);
     }
   }
-  $("k-code").textContent = s.code;
-  $("code").textContent = detail.code;
-  $("code-meta").textContent = fmt(s.codeMeta, { lines: detail.code.split("\n").length, sha: detail.codeSha256 });
-  $("ack-text").textContent = s.ack;
+  if (inference) {
+    $("k-code").hidden = true;
+    $("code").hidden = true;
+    $("code-meta").textContent = s.inferenceNote;
+  } else {
+    $("k-code").textContent = s.code;
+    $("code").textContent = detail.code;
+    $("code-meta").textContent = fmt(s.codeMeta, { lines: detail.code.split("\n").length, sha: detail.codeSha256 });
+  }
+  $("ack-text").textContent = inference ? s.ackInference : s.ack;
   $("send").textContent = s.send;
   $("cancel").textContent = s.cancel;
   $("ack").addEventListener("change", () => { $("send").disabled = !$("ack").checked; });

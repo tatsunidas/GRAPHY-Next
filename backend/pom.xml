@@ -130,6 +130,13 @@
             <artifactId>dcm4che-json</artifactId>
             <version>${dcm4che.version}</version>
         </dependency>
+        <!-- 院内の推論サーバー（nnInteractive）が返す blosc2 チャンクの zstd を復号する（純 Java） -->
+        <dependency>
+            <groupId>io.airlift</groupId>
+            <artifactId>aircompressor</artifactId>
+            <version>2.0.3</version>
+        </dependency>
+
         <!-- jakarta.json の実装（JSONReader の Json.createParser に必要） -->
         <dependency>
             <groupId>org.eclipse.parsson</groupId>

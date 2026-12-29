@@ -111,6 +111,7 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   ai: "write",
   file: "write",
   compute: "write",
+  inference: "write",
   storage: "write",
   cache: "write",
   db: "write",
