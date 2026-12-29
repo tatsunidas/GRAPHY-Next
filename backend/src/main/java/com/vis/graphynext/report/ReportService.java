@@ -432,7 +432,7 @@ public class ReportService {
     }
 
     /** ロックが自分以外・かつ有効期限内なら 409。期限切れロックは上書き可（放置エディタ対策）。 */
-    private void requireLockHeldBy(Report r, String who) {
+    void requireLockHeldBy(Report r, String who) {
         if (r.getLockedBy() == null || r.getLockedBy().equals(who)) {
             return;
         }

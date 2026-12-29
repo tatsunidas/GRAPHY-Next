@@ -29,15 +29,18 @@ function showSend(info, s) {
   row(s.destination, `${info.destination.label} (${info.destination.host})`, "ai-consent-destination");
   row(s.model, info.model, "ai-consent-model");
   row(s.instruction, info.instruction || "-", "ai-consent-instruction");
-  const sources = info.images.map((i) => (s.origins[i.origin] || s.origins.unknown) + (i.label ? `: ${i.label}` : ""));
-  row(s.origin, [...new Set(sources)].join(" / "), "ai-consent-origin");
+  // レポートのキー画像は枚数でまとめる（1 枚ずつ名前を並べない）
+  const keys = info.images.every((i) => i.origin === "reportKeyImage");
+  const sources = info.images.map((i) => (s.origins[i.origin] || s.origins.unknown) + (i.label && !keys ? `: ${i.label}` : ""));
+  row(s.origin, [...new Set(sources)].join(" / ") + (keys ? s.count.replace("{n}", String(info.images.length)) : ""), "ai-consent-origin");
   if (info.destination.plaintext) showText("plaintext", s.plaintext);
 
-  const notApplied = info.images.some((i) => i.origin === "display" && i.mask === "not-applied");
-  const none = info.images.some((i) => i.origin === "display" && i.mask === "none");
+  const masked = (i) => i.origin === "display" || i.origin === "reportKeyImage";
+  const notApplied = info.images.some((i) => masked(i) && i.mask === "not-applied");
+  const none = info.images.some((i) => masked(i) && i.mask === "none");
   if (notApplied || none) {
     $("mask").hidden = false;
-    const tag = info.images.some((i) => i.origin === "display" && i.mask !== "masked" && i.burnedIn);
+    const tag = info.images.some((i) => masked(i) && i.mask !== "masked" && i.burnedIn);
     $("mask-text").textContent = (notApplied ? s.notApplied : s.noMask) + (tag ? " " + s.burnedInTag : "");
     $("mask-how").textContent = s.noMaskHow;
   }
@@ -52,7 +55,8 @@ function showSend(info, s) {
     el.addEventListener("click", () => el.classList.toggle("full"));
     box.appendChild(el);
   }
-  showText("note", display && !notApplied && !none ? s.notePainted : s.noteLook);
+  const painted = display || info.images.some((i) => i.origin === "reportKeyImage" && i.mask === "masked");
+  showText("note", painted && !notApplied && !none ? s.notePainted : s.noteLook);
   $("footnote").textContent = s.strip;
   $("ok").textContent = s.send;
 }

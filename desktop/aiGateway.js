@@ -152,8 +152,8 @@ function scrubSecrets(text) {
  * @param {{capability?: string, model: string, apiVersion?: string, prompt: string,
  *          imageBase64: string, mimeType: string, responseModalities?: string[],
  *          temperature?: number, providerOptions?: object}} req
- * @param {{sender: "assistant"|"plugin", pluginName?: string}} [ctx] 呼び出し元。**main が決める**（要求の中身からは取らない）。
- *   無ければプラグイン扱い。
+ * @param {{sender: "assistant"|"plugin"|"report", pluginName?: string}} [ctx] 呼び出し元。**main が決める**（要求の中身からは取らない）。
+ *   無ければプラグイン扱い。`report`（レポートの下書き）だけが `req.images`（複数枚）を使える。
  * @returns {Promise<object>} **例外を投げずに結果で返す。**
  *   鍵入りのスタックトレースが IPC 境界を越えるのを避けるため。
  */
@@ -175,8 +175,12 @@ async function generate(req, ctx) {
   const apiVersion = resolveApiVersion(provider, adapter, req);
   if (!validApiVersion(apiVersion)) return { ok: false, error: "invalid-api-version" };
   if (typeof req.prompt !== "string" || req.prompt.length === 0) return { ok: false, error: "empty-prompt" };
-  if (typeof req.imageBase64 !== "string" || req.imageBase64.length === 0) return { ok: false, error: "empty-image" };
-  if (req.imageBase64.length > MAX_IMAGE_BYTES) return { ok: false, error: "image-too-large" };
+  const sender = ctx && (ctx.sender === "assistant" || ctx.sender === "report") ? ctx.sender : "plugin";
+  // 要求に `images` があっても、レポートの下書き以外は 1 枚（`imageBase64`）だけを見る
+  const images = sender === "report" ? (Array.isArray(req.images) ? req.images : []) : [{ base64: req.imageBase64, origin: req.origin }];
+  if (images.length === 0 || images.some((im) => !im || typeof im.base64 !== "string" || im.base64.length === 0)) return { ok: false, error: "empty-image" };
+  if (images.some((im) => im.base64.length > MAX_IMAGE_BYTES)) return { ok: false, error: "image-too-large" };
+  if (images.reduce((n, im) => n + im.base64.length, 0) > MAX_CHAT_BODY_BYTES) return { ok: false, error: "request-too-large" };
   if (inFlight) return { ok: false, error: "busy" };
   if (!imageGate) return { ok: false, error: "egress-gate-missing" };
 
@@ -185,12 +189,12 @@ async function generate(req, ctx) {
   let gated;
   try {
     gated = await imageGate.check({
-      sender: ctx && ctx.sender === "assistant" ? "assistant" : "plugin",
+      sender,
       pluginName: ctx && ctx.pluginName,
       destination: destinationFor(provider),
       model,
       instruction: req.prompt,
-      images: [{ base64: req.imageBase64, origin: req.origin }],
+      images,
     });
   } catch (e) {
     console.error("[ai] 送信の関門で失敗:", e && e.message);
@@ -200,7 +204,8 @@ async function generate(req, ctx) {
   }
   if (!gated.ok) return { ok: false, error: gated.error };
   const image = gated.images[0];
-  const built = adapter.buildRequest({ ...req, model, apiVersion, apiKey, provider, imageBase64: image.base64, mimeType: image.mimeType });
+  const built = adapter.buildRequest({ ...req, model, apiVersion, apiKey, provider, imageBase64: image.base64, mimeType: image.mimeType,
+    images: sender === "report" ? gated.images : undefined });
   if (built.error) return { ok: false, error: built.error, kind: "capability" };
   const provenance = {
     providerId: provider.id,

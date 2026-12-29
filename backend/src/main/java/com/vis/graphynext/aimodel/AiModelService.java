@@ -36,6 +36,11 @@ public class AiModelService {
     /** 利用者の確認。{@code PUT /api/settings} からは書けない（{@code SettingsController}）。 */
     public static final String CONFIRM_PREFIX = "aiModel.confirm.";
 
+    /** 本体自身が使うモデル（AI の下書き）の台帳上の持ち主。プラグイン id に使えない文字で区別する。 */
+    public static final String HOST_ID = "@host";
+    private static final String HOST_SEEN_PREFIX = "aiModel.host.";
+    private static final String HOST_VERSION = "api";
+
     private static final Logger log = LoggerFactory.getLogger(AiModelService.class);
 
     record Confirmation(Status status, String termsLocation, String weightsSha256, Instant at, String by) {
@@ -88,8 +93,8 @@ public class AiModelService {
         Map<String, String> all = settings.getAll();
         boolean only = confirmedOnly(all);
         List<Model> out = new ArrayList<>();
-        for (PluginManifest p : plugins.manifests()) {
-            for (ModelSpec m : p.models() == null ? List.<ModelSpec>of() : p.models()) {
+        for (Owner p : owners(all)) {
+            for (ModelSpec m : p.models()) {
                 out.add(model(p, m, all, only));
             }
         }
@@ -103,8 +108,8 @@ public class AiModelService {
     public Check check(String pluginId, String modelId, String version, String weightsSha256) {
         Map<String, String> all = settings.getAll();
         boolean only = confirmedOnly(all);
-        for (PluginManifest p : plugins.manifests()) {
-            if (!p.id().equals(pluginId) || p.models() == null) {
+        for (Owner p : owners(all)) {
+            if (!p.id().equals(pluginId)) {
                 continue;
             }
             for (ModelSpec m : p.models()) {
@@ -145,8 +150,8 @@ public class AiModelService {
             throw new IllegalArgumentException("status は必須です");
         }
         // 画面を開いたあとでプラグインが更新されたら、読んでいない版を確認済みにしない
-        ModelSpec m = plugins.manifests().stream()
-                .filter(p -> p.id().equals(req.pluginId()) && p.models() != null)
+        ModelSpec m = owners(settings.getAll()).stream()
+                .filter(p -> p.id().equals(req.pluginId()))
                 .flatMap(p -> p.models().stream())
                 .filter(x -> x.id().equals(req.modelId()) && x.version().equals(req.version()))
                 .findFirst()
@@ -178,6 +183,47 @@ public class AiModelService {
         }
     }
 
+    /**
+     * 本体が外部の AI に使うモデル（提供元の設定で決まる）。台帳に載せて、利用者が確認できるようにしてから判定する。
+     * 「確認済みだけ使う」がオフなら常に許可。
+     */
+    public synchronized Declared checkHostModel(String providerId, String providerLabel, String model) {
+        if (providerId == null || !providerId.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,63}") || model == null
+                || !model.matches("[A-Za-z0-9._:/-]{1,120}")) {
+            throw new BadDeclaration();
+        }
+        String modelId = providerId + ":" + model.replace('/', '~');
+        String label = providerLabel == null || providerLabel.isBlank() ? providerId : providerLabel.strip();
+        String name = (label.length() > 64 ? label.substring(0, 64) : label) + " / " + model;
+        if (!name.equals(settings.getAll().get(HOST_SEEN_PREFIX + modelId))) {
+            settings.putAll(Map.of(HOST_SEEN_PREFIX + modelId, name));
+        }
+        Check c = check(HOST_ID, modelId, HOST_VERSION, null);
+        return new Declared(modelId, name, HOST_VERSION, c.status(), c.registered(), c.confirmedOnly(), c.allowed());
+    }
+
+    private record Owner(String id, String name, List<ModelSpec> models) {
+    }
+
+    private List<Owner> owners(Map<String, String> all) {
+        List<Owner> out = new ArrayList<>();
+        for (PluginManifest p : plugins.manifests()) {
+            if (p.models() != null) {
+                out.add(new Owner(p.id(), p.name(), p.models()));
+            }
+        }
+        List<ModelSpec> host = all.entrySet().stream()
+                .filter(e -> e.getKey().startsWith(HOST_SEEN_PREFIX))
+                .sorted(Map.Entry.comparingByKey())
+                .map(e -> new ModelSpec(e.getKey().substring(HOST_SEEN_PREFIX.length()), e.getValue(), HOST_VERSION,
+                        List.of(), null, null, null, null, null, null, null, null, false))
+                .toList();
+        if (!host.isEmpty()) {
+            out.add(new Owner(HOST_ID, "GRAPHY-Next", host));
+        }
+        return out;
+    }
+
     public void setConfirmedOnly(boolean value) {
         settings.putAll(Map.of(CONFIRMED_ONLY_KEY, Boolean.toString(value)));
     }
@@ -186,7 +232,7 @@ public class AiModelService {
         return Boolean.parseBoolean(all.get(CONFIRMED_ONLY_KEY));
     }
 
-    private Model model(PluginManifest p, ModelSpec m, Map<String, String> all, boolean only) {
+    private Model model(Owner p, ModelSpec m, Map<String, String> all, boolean only) {
         Confirmation c = read(all.get(key(p.id(), m.id(), m.version())));
         boolean changed = c != null
                 ? !Objects.equals(m.weightsSha256(), c.weightsSha256())
@@ -202,7 +248,7 @@ public class AiModelService {
     }
 
     /** 今は申告されていない版に確認の記録がある（＝版が替わった）。 */
-    private static boolean confirmedOtherVersion(PluginManifest p, String modelId, Map<String, String> all) {
+    private static boolean confirmedOtherVersion(Owner p, String modelId, Map<String, String> all) {
         String prefix = CONFIRM_PREFIX + p.id() + "/" + modelId + "/";
         return all.keySet().stream().filter(k -> k.startsWith(prefix))
                 .anyMatch(k -> p.models().stream().noneMatch(

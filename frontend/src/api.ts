@@ -2463,7 +2463,51 @@ export interface ReportPdfInfo {
   studyDescription: string;
   accessionNumber: string;
   referringPhysician: string;
+  /** AI の下書きを使ったレポートに入れる 1 行。使っていなければ空。 */
+  aiDraftNote?: string;
 }
+
+/** AI の下書きの 1 文。`box` は確かめられた枠（画像の左上 0,0〜右下 1000,1000 の [左,上,右,下]）。 */
+export interface ReportAiSentence {
+  index: number;
+  text: string;
+  image: number | null;
+  box: [number, number, number, number] | null;
+  problem: "NO_EVIDENCE" | "NO_SUCH_IMAGE" | "OUT_OF_RANGE" | null;
+}
+
+export interface ReportAiDraftHistoryRow {
+  at: string;
+  operator: string | null;
+  providerLabel: string | null;
+  model: string | null;
+  imageCount: number;
+  total: number;
+  sentences: string[];
+}
+
+export const fetchReportAiDrafts = (id: string) =>
+  httpGet<ReportAiDraftHistoryRow[]>(`/api/reports/${encodeURIComponent(id)}/ai-drafts`);
+
+/** 返った下書きの根拠を本体で確かめて記録する（ここから外部へは送らない）。 */
+export const receiveReportAiDraft = (
+  id: string,
+  req: {
+    replyText: string;
+    images: { sopInstanceUid: string; frameNumber: number | null }[];
+    instruction: string;
+    providerLabel: string;
+    model: string;
+    endpointHost: string;
+    editedBy?: string;
+  },
+) => httpSend<{ draftId: number; sentences: ReportAiSentence[] }>(`/api/reports/${encodeURIComponent(id)}/ai-drafts`, "POST", req);
+
+export const adoptReportAiDraft = (
+  id: string,
+  draftId: number,
+  req: { indices: number[]; bodyMarkdown: string; lang: string; editedBy?: string },
+) => httpSend<ReportDetail>(`/api/reports/${encodeURIComponent(id)}/ai-drafts/${draftId}/adopt`, "POST", req);
 
 export const getReportPdfInfo = (id: string) =>
   httpSend<ReportPdfInfo>(`/api/reports/${encodeURIComponent(id)}/pdf-info`, "GET");

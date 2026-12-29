@@ -113,7 +113,13 @@ function buildRequest(req) {
   const body = {
     model: req.model,
     max_tokens: MAX_TOKENS,
-    messages: [{ role: "user", content: [imageBlock(req.mimeType, req.imageBase64), { type: "text", text: req.prompt }] }],
+    messages: [{
+      role: "user",
+      content: [
+        ...(req.images || [{ base64: req.imageBase64, mimeType: req.mimeType }]).map((im) => imageBlock(im.mimeType, im.base64)),
+        { type: "text", text: req.prompt },
+      ],
+    }],
   };
   if (asRecord(req.providerOptions)) {
     for (const [k, v] of Object.entries(req.providerOptions)) if (!PROTECTED_KEYS.has(k)) body[k] = v;

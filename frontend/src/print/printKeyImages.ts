@@ -32,6 +32,13 @@ export interface PrintKeyImage {
   frames: number;
 }
 
+/** 描いた画像と、その画素の行列の大きさ（画素座標で指定したマスクを塗るのに使う）。 */
+export interface DrawnKeyImage extends PrintKeyImage {
+  imageId: string;
+  columns: number;
+  rows: number;
+}
+
 /**
  * 下書きと確定済みのキー画像を合わせた集合（送信・書き出しと同じ考え方）。SOP とフレームが同じものは 1 回。
  * 並びは下書き、続いて新しい順の確定済みで、それぞれの中は登録の順。
@@ -93,7 +100,7 @@ export function grayscaleRgba(
   return out;
 }
 
-export async function renderKeyImage(mode: ViewerMode, studyUid: string, item: PrintKeyItem): Promise<PrintKeyImage> {
+export async function renderKeyImage(mode: ViewerMode, studyUid: string, item: PrintKeyItem): Promise<DrawnKeyImage> {
   await ensureCornerstoneInitialized();
   const { sopInstanceUid: sop, seriesInstanceUid: series, frameNumber } = item;
   // キー画像のフレームは、ビューアがファイル内のフレーム指定（`frame=`）で表示した画像から登録したもの。
@@ -131,5 +138,5 @@ export async function renderKeyImage(mode: ViewerMode, studyUid: string, item: P
   const frames = (image as { data?: { intString?: (tag: string) => number | undefined } }).data?.intString?.("x00280008") || 1;
   // AI が生成した画像には帯を入れる。確かめられないときは、入れないまま出さずに失敗させる
   const src = (await fetchAiOrigin(series)).generated ? stampedCanvasUrl(canvas) : canvas.toDataURL("image/png");
-  return { src, width: canvas.width, height: canvas.height, frames };
+  return { src, width: canvas.width, height: canvas.height, frames, imageId, columns: image.columns, rows: image.rows };
 }

@@ -68,6 +68,7 @@ const { createStore: createSkillStore } = require("./assistantSkills");
 const assistantPluginTools = require("./assistantPluginTools");
 const assistantExportImage = require("./assistantExportImage");
 const { createGate: createAiEgressGate } = require("./aiEgressGate");
+const { createReportDraft: createAiReportDraft } = require("./aiReportDraft");
 const aiProviders = require("./aiProviders");
 const aiConsent = require("./aiConsent");
 const { createImageGate } = require("./aiImageGate");
@@ -2242,6 +2243,21 @@ ipcMain.handle("graphy:ai-generate", async (_e, req) => {
   // 確認の窓での取り消しは、プラグインには従来どおり "canceled" で返す
   return !res.ok && res.error === "egress-canceled" ? { ...res, error: "canceled" } : res;
 });
+// レポートの［AI の下書き…］。送る前の確認は aiGateway の中の関門が出す。モデルの確認の設定はここで守る。
+const aiReportDraft = createAiReportDraft({
+  gateway: aiGateway,
+  checkModel: async (body) => {
+    const res = await fetch(`${API_BASE}/api/ai-models/host-check`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(5000),
+    });
+    return res.ok ? res.json() : null;
+  },
+});
+ipcMain.handle("graphy:ai-report-draft-check", () => aiReportDraft.check());
+ipcMain.handle("graphy:ai-report-draft", (_e, req) => aiReportDraft.run(req));
 // アシスタントの［画像を作る］。会話と同じくアシスタント窓だけが呼べる。
 ipcMain.handle("graphy:ai-image-generate", async (e, req) => {
   if (!isAssistantSender(e)) return { ok: false, error: "forbidden" };
