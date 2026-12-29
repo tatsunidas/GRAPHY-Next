@@ -70,25 +70,8 @@ public final class EnhancedMultiframeExpander {
         return ds != null && SOP_CLASSES.contains(ds.getString(Tag.SOPClassUID));
     }
 
-    private static Attributes shared(Attributes ds) {
-        Sequence s = ds.getSequence(Tag.SharedFunctionalGroupsSequence);
-        return s == null || s.isEmpty() ? null : s.get(0);
-    }
-
-    private static Attributes perFrame(Attributes ds, int frame) {
-        Sequence s = ds.getSequence(Tag.PerFrameFunctionalGroupsSequence);
-        return s == null || frame >= s.size() ? null : s.get(frame);
-    }
-
-    /** フレーム → 共有の順で、機能グループの入れ子 1 件目を探す。 */
     private static Attributes group(Attributes ds, int frame, int sequenceTag) {
-        Attributes pf = perFrame(ds, frame);
-        Attributes g = pf == null ? null : pf.getNestedDataset(sequenceTag);
-        if (g == null) {
-            Attributes sh = shared(ds);
-            g = sh == null ? null : sh.getNestedDataset(sequenceTag);
-        }
-        return g;
+        return FunctionalGroupValues.group(ds, frame, sequenceTag);
     }
 
     private static double[] ipp(Attributes ds, int frame) {
@@ -251,20 +234,40 @@ public final class EnhancedMultiframeExpander {
             zSpatial.add(new SeriesLayout.ZSpatial(e.getKey(), e.getValue()));
         }
         double[] ps = SegFrameExpander.sharedPixelSpacing(first);
-        Attributes pvt = group(first, 0, Tag.PixelValueTransformationSequence);
+        Attributes rescale = representativeRescale(enhanced);
         SeriesLayout.PixelFormat pf = first.getInt(Tag.BitsAllocated, 0) <= 0 ? null
                 : new SeriesLayout.PixelFormat(
                         first.getInt(Tag.BitsAllocated, 0),
                         first.getInt(Tag.PixelRepresentation, 0),
                         Math.max(1, first.getInt(Tag.SamplesPerPixel, 1)),
-                        pvt == null ? 1.0 : pvt.getDouble(Tag.RescaleSlope, 1.0),
-                        pvt == null ? 0.0 : pvt.getDouble(Tag.RescaleIntercept, 0.0));
+                        rescale.getDouble(Tag.RescaleSlope, 1.0),
+                        rescale.getDouble(Tag.RescaleIntercept, 0.0));
         SeriesLayout.Axes axes = new SeriesLayout.Axes(null, null, null, "z", true);
         return new SeriesLayout(
                 zIndex.size(), cList.size(), tList.size(),
                 cList.size() > 1 ? "Dimension" : null, tList.size() > 1 ? "Temporal" : null, cells,
                 seriesIop, ps != null && ps.length >= 2 ? ps[0] : 0, ps != null && ps.length >= 2 ? ps[1] : 0,
                 cols, rows, zSpatial, first.getString(Tag.FrameOfReferenceUID), pf, axes);
+    }
+
+    /**
+     * レイアウトの画素形式に入れる値の変換。シリーズに 1 組しか持てないので、フレームごとに違うときは
+     * 小数の係数を持つフレームを選ぶ（画面がボリュームを小数で確保するかの予測に使うため。少なく見積もらない）。
+     * 無ければ先頭フレーム。
+     */
+    private static Attributes representativeRescale(List<Attributes> instances) {
+        for (Attributes ds : instances) {
+            int nf = Math.max(1, ds.getInt(Tag.NumberOfFrames, 1));
+            for (int i = 0; i < nf; i++) {
+                Attributes r = FunctionalGroupValues.rescale(ds, i);
+                double slope = r.getDouble(Tag.RescaleSlope, 1.0);
+                double intercept = r.getDouble(Tag.RescaleIntercept, 0.0);
+                if (slope != Math.rint(slope) || intercept != Math.rint(intercept)) {
+                    return r;
+                }
+            }
+        }
+        return FunctionalGroupValues.rescale(instances.get(0), 0);
     }
 
     private static String nullToEmpty(String s) {

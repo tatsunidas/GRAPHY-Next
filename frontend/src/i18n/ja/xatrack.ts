@@ -27,7 +27,7 @@ const dict: Record<string, string> = {
   "xatrack.result.amplitude": "運動の振れ幅: {{px}} px",
   "xatrack.chart.trajectory": "軌跡（参照フレームからの変位）",
   "xatrack.chart.signal": "運動信号（PCA 主軸への射影）",
-  "xatrack.chart.hint": "下端の赤い目盛りは**追尾できなかったフレーム**です。グラフをクリックするとそのフレームへ移動します。縦の破線はピーク（1 心拍の切れ目）。",
+  "xatrack.chart.hint": "下端の赤い目盛りは追尾できなかったフレームです。グラフをクリックするとそのフレームへ移動します。縦の破線はピーク（1 心拍の切れ目）。",
   "xatrack.reason.aperture": "⚠ この ROI は一方向の構造しかありません（アパーチャ問題）。帯に沿った動きは原理的に測れないので、向きの違う構造が重なる場所へ移してください。",
   "xatrack.reason.noTexture": "⚠ この ROI には追える構造がありません。",
   "xatrack.reason.tooFewReliableFrames": "⚠ 半数以上のフレームで相関が立ちませんでした。ROI か探索半径を見直してください。",
@@ -58,7 +58,7 @@ const dict: Record<string, string> = {
   "xatrack.match.relaxed": "⚠ {{n}} フレームは運動の向きが合う候補が無く、向きの条件を外して選んでいます。",
   "xatrack.match.phaseDisagree": "ℹ {{n}} フレームで、位相で選んだ場合と食い違っています（どちらが正しいかはここでは決めません）。",
   "xatrack.chart.assignment": "当てたマスクフレーム",
-  "xatrack.chart.assignment.hint": "赤い目盛りは**マスクを当てなかったフレーム**です（既定のマスクに落ちています）。",
+  "xatrack.chart.assignment.hint": "赤い目盛りはマスクを当てなかったフレームです（既定のマスクに落ちています）。",
   "xatrack.frameReason.lowScore": "相関が低い（造影などでテンプレートが別物になった）",
   "xatrack.frameReason.flatPeak": "ピークが平ら（構造が乏しく位置を決められない）",
   "xatrack.frameReason.atSearchEdge": "探索窓の端（動きが探索半径を超えている）",
@@ -71,7 +71,7 @@ const dict: Record<string, string> = {
   "xatrack.period.evidence.halved": "オクターブ補正で {{halved}} 回半分にしました",
   "xatrack.period.evidence.kept": "半分側が敷居に届かず、補正していません（ここが真値の半分なら、この敷居が原因です）",
   "xatrack.period.evidence.na": "半分の遅れは生理的な範囲の外なので比べていません",
-  "xatrack.period.evidence.negative": "半分の遅れでは相関が負（＝逆位相）でした。倍周期へのロックではなく、**その周期の振動がそもそも無い**という意味です",
+  "xatrack.period.evidence.negative": "半分の遅れでは相関が負（＝逆位相）でした。倍周期へのロックではなく、その周期の振動がそもそも無いという意味です",
   "xatrack.needRoi": "先に ROI を選んでください（プレビュー上をドラッグするか、候補を押します）。",
 };
 export default dict;

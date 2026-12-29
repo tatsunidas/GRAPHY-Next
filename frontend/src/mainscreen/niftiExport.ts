@@ -49,6 +49,7 @@ const REFUSAL_REASONS = new Set([
   "npz-mixed-geometry",
   "npz-not-grayscale",
   "npz-misdeclared-map",
+  "npz-mixed-units",
   "npz-modality-lut",
   "npz-pixels-unreadable",
   "npz-too-large",

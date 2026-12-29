@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.vis.graphynext.anonymize.AnonymizeService;
 import com.vis.graphynext.anonymize.PixelCodec;
+import com.vis.graphynext.dicom.FunctionalGroupValues;
 import com.vis.graphynext.dicom.ParametricMapFrameExpander;
 import com.vis.graphynext.dicom.SegFrameExpander;
 import org.dcm4che3.data.Attributes;
@@ -78,6 +79,9 @@ final class VolumeAssembler implements AnonymizeService.Sink {
     /** Parametric Map（float の値）か。1 本のボリュームに整数の画像と混ぜない。 */
     private Boolean floatValues;
     private String valueUnit;
+    /** フレームごとの値の単位（分かっているもの）と、分からないフレームがあったか。 */
+    private final java.util.Set<String> units = new java.util.LinkedHashSet<>();
+    private boolean unknownUnit;
     /** 先頭インスタンスの窓（Rescale 適用後の値の空間）。無ければ null。 */
     private double[] windowCenter;
     private double[] windowWidth;
@@ -153,7 +157,7 @@ final class VolumeAssembler implements AnonymizeService.Sink {
             photometric = pi;
             seriesUid = ds.getString(Tag.SeriesInstanceUID);
             studyUid = ds.getString(Tag.StudyInstanceUID);
-            valueUnit = ds.getString(Tag.RescaleType, "");
+            valueUnit = FunctionalGroupValues.rescale(ds, 0).getString(Tag.RescaleType, "");
             readVoi(ds);
             if (ds.getDouble(Tag.SpacingBetweenSlices, 0) > 0) {
                 sliceStepMm = ds.getDouble(Tag.SpacingBetweenSlices, 0);
@@ -187,31 +191,52 @@ final class VolumeAssembler implements AnonymizeService.Sink {
         if (rawBytes > MAX_RAW_BYTES) {
             throw new UnsupportedLayout("npz-too-large");
         }
-        double slope = ds.getDouble(Tag.RescaleSlope, 1.0);
-        double intercept = ds.getDouble(Tag.RescaleIntercept, 0.0);
         double[] ipp = ds.getDoubles(Tag.ImagePositionPatient);
         int in = ds.getInt(Tag.InstanceNumber, 0);
         for (int f = 0; f < frames; f++) {
             byte[] one = frames == 1 && all.length == frameBytes ? all
                     : java.util.Arrays.copyOfRange(all, f * frameBytes, (f + 1) * frameBytes);
+            Attributes rescale = FunctionalGroupValues.rescale(ds, f);
+            addUnit(rescale.getString(Tag.RescaleType, ""));
+            double slope = rescale.getDouble(Tag.RescaleSlope, 1.0);
+            double intercept = rescale.getDouble(Tag.RescaleIntercept, 0.0);
             slices.add(new Slice(one, null, f, frames == 1 ? ipp : null, in, slope, intercept, temporal, acqSeconds, frameRefMs, triggerMs));
         }
     }
 
     /**
-     * 窓（WindowCenter/Width、多値は全部）と VOILUTFunction。Enhanced は共有の FrameVOILUTSequence の先頭項目。
+     * 1 本のボリュームの値の単位は 1 つ。単位の決め方は画面（{@code viewer/pixelQuantity.ts}）に合わせる:
+     * Rescale Type（"US" は未指定）→ CT は HU → 不明。分かっている単位が 2 種類なら断り、
+     * 不明が混ざるときは単位を名乗らない。
+     */
+    private void addUnit(String rescaleType) throws UnsupportedLayout {
+        String unit = rescaleType.trim();
+        if (unit.equalsIgnoreCase("US")) {
+            unit = "";
+        }
+        if (unit.isEmpty() && "CT".equals(modality)) {
+            unit = "HU";
+        }
+        if (unit.isEmpty()) {
+            unknownUnit = true;
+        } else {
+            units.add(unit);
+        }
+        if (units.size() > 1) {
+            throw new UnsupportedLayout("npz-mixed-units");
+        }
+        if (unknownUnit && !units.isEmpty()) {
+            valueUnit = "";
+        }
+    }
+
+    /**
+     * 窓（WindowCenter/Width、多値は全部）と VOILUTFunction。根に無ければ先頭フレームの機能グループ。
      * 中心と幅の数が違う・片方が無いときは窓を持たない（片方だけでは窓にならない）。
      * 説明文（WindowCenterWidthExplanation）は自由文なので読まない。
      */
     private void readVoi(Attributes ds) {
-        Attributes src = ds;
-        if (!ds.containsValue(Tag.WindowCenter)) {
-            Attributes shared = ds.getNestedDataset(Tag.SharedFunctionalGroupsSequence);
-            Attributes voi = shared == null ? null : shared.getNestedDataset(Tag.FrameVOILUTSequence);
-            if (voi != null) {
-                src = voi;
-            }
-        }
+        Attributes src = FunctionalGroupValues.voi(ds, 0);
         double[] wc = src.containsValue(Tag.WindowCenter) ? src.getDoubles(Tag.WindowCenter) : null;
         double[] ww = src.containsValue(Tag.WindowWidth) ? src.getDoubles(Tag.WindowWidth) : null;
         if (wc != null && ww != null && wc.length > 0 && wc.length == ww.length) {

@@ -426,7 +426,7 @@ const dict: Record<string, string> = {
   "settings.ai.provider.kind.gemini": "Google Gemini",
   "settings.ai.provider.kind.azure": "Azure OpenAI",
   "settings.ai.provider.endpoint": "Endpoint",
-  "settings.ai.provider.endpoint.help": "Write it as https://host[:port]. **No path** (specify one under advanced settings if needed). Plaintext http is allowed only for local addresses (localhost, 10./172.16-31./192.168., .local and the like).",
+  "settings.ai.provider.endpoint.help": "Write it as https://host[:port]. No path (specify one under advanced settings if needed). Plaintext http is allowed only for local addresses (localhost, 10./172.16-31./192.168., .local and the like).",
   "settings.ai.provider.models.help": "A capability left empty counts as \"not usable with this provider\" and will not appear as a destination.",
   "settings.ai.provider.models.unused": "(empty = not used)",
   "settings.ai.provider.advanced": "Advanced (auth header, paths, API version)",

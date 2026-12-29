@@ -307,10 +307,20 @@ public final class SegFrameExpander {
             out.setDouble(Tag.WindowCenter, VR.DS, 127.0);
             out.setDouble(Tag.WindowWidth, VR.DS, 255.0);
         } else {
-            Double rs = readNumeric(ds, Tag.RescaleSlope);
-            Double ri = readNumeric(ds, Tag.RescaleIntercept);
+            // 値の変換と窓が機能グループにしか無い画像（Enhanced）は、切り出し先の根へ写す。
+            // MPR などは切り出した 1 枚だけを読むので、写さないと格納値のままになる。
+            Attributes rescale = FunctionalGroupValues.rescale(ds, frame);
+            Double rs = readNumeric(rescale, Tag.RescaleSlope);
+            Double ri = readNumeric(rescale, Tag.RescaleIntercept);
             if (rs != null) out.setDouble(Tag.RescaleSlope, VR.DS, rs);
             if (ri != null) out.setDouble(Tag.RescaleIntercept, VR.DS, ri);
+            if (rescale != ds) {
+                out.addSelected(rescale, new int[] {Tag.RescaleType});
+            }
+            Attributes voi = FunctionalGroupValues.voi(ds, frame);
+            if (voi != ds) {
+                out.addSelected(voi, new int[] {Tag.WindowCenter, Tag.WindowWidth, Tag.VOILUTFunction});
+            }
         }
         out.setBytes(Tag.PixelData, outBits > 8 ? VR.OW : VR.OB, outPx);
 

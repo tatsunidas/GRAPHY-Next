@@ -108,6 +108,10 @@ const dict: Record<string, string> = {
   "aiReview.revise.picture.before": "AI の結果",
   "aiReview.revise.picture.after": "直した版",
   "aiReview.revise.picture.diff": "違い（緑: 追加、赤: 削除）",
+  "aiReview.revise.slice.number": "元の画像のスライス {{number}} / {{count}}",
+  "aiReview.revise.slice.position": "スライスの位置 ({{position}}) mm",
+  "aiReview.revise.slice.onlyBefore": "このスライスにマスクがあるのは AI の結果だけです（違いのあるスライスの中に、両方の版にマスクがあるものはありません）。",
+  "aiReview.revise.slice.onlyAfter": "このスライスにマスクがあるのは直した版だけです（違いのあるスライスの中に、両方の版にマスクがあるものはありません）。",
   "aiReview.revise.notStored": "記録に残るのは直した版との結び付けとコメントです。体積の差は、この窓で 2 つの版から計算し直せます。",
   "aiReview.revise.record": "修正して採用を記録",
 };

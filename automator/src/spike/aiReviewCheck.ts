@@ -131,6 +131,7 @@ async function main(): Promise<void> {
     await seg("phantom mask AI", [[1, 8], [2, 8]], producer("phantom-seg", "1.0"));
     await seg("phantom mask fixed", [[1, 16], [2, 16], [3, 16]], null);
     await seg("phantom mask no spacing", [[1, 8]], null, 0);
+    await seg("phantom mask one more", [[1, 8], [2, 8], [3, 8]], null);
     const derived = (description: string, parametricMap: object | null, by: ReturnType<typeof producer>) => {
       const pixels = Buffer.alloc(64 * 64 * (parametricMap ? 4 : 2)).toString("base64");
       return ok("POST", "/api/series/derived", {
@@ -211,7 +212,29 @@ async function main(): Promise<void> {
     const volumes = [await cell("before"), await cell("after"), await cell("added"), await cell("removed")];
     // 32×32 画素 × 1×1×2 mm = 2.048 mL/枚。前 2 枚、後 3 枚、共通の 2 枚は x を 8 画素ずらした（1 枚につき 256 画素＝0.512 mL の追加と削除）。追加は 3 枚目の 2.048 mL を含め 3.072 mL
     check(volumes.join("|") === "4.1 mL|6.1 mL|3.1 mL|1.0 mL", "体積の差が既知値", volumes);
+    // 変化が最大なのは直した版にしか無い 3 枚目（1024 画素）だが、両方の版が見えるスライス（2 枚目）を描く
+    const caption = () => main.getByTestId("ai-revise-slice").textContent();
+    const total = (layout.nZ as number).toString();
+    await main.getByTestId("ai-revise-slice").waitFor({ state: "visible", timeout: 15_000 });
+    check((await caption()) === `元の画像のスライス 2 / ${total}`, "差の図にスライス番号が出る", await caption());
+    check((await main.getByTestId("ai-revise-slice-note").count()) === 0, "両方の版が見えるスライスに、片方だけの断りは出ない");
+    // 図の中の、色のある画素の数（背景 42,48,56 以外）
+    const painted = async (key: string) => main.getByTestId(`ai-revise-canvas-${key}`).evaluate((c: HTMLCanvasElement) => {
+      const px = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < px.length; i += 4) if (px[i] !== 42 || px[i + 1] !== 48 || px[i + 2] !== 56) n++;
+      return n;
+    });
+    const counts = [await painted("before"), await painted("after"), await painted("diff")];
+    check(counts.join("|") === "1024|1024|1280", "AI の結果の図も直した版の図も、マスクが写っている", counts);
     await shot(main, "7-revise-diff");
+    await pick.selectOption(await option("phantom mask one more"));
+    await main.getByTestId("ai-revise-slice-note").waitFor({ state: "visible", timeout: 30_000 });
+    check((await caption()) === `元の画像のスライス 4 / ${total}` && (await main.getByTestId("ai-revise-slice-note").getAttribute("data-side")) === "onlyAfter",
+      "違いが片方の版にしか無いときは、理由を出してそのスライスを描く", [await caption(), await main.getByTestId("ai-revise-slice-note").textContent()]);
+    await shot(main, "7b-revise-one-side");
+    await pick.selectOption(await option("phantom mask fixed"));
+    await main.getByTestId("ai-revise-slice").waitFor({ state: "visible", timeout: 30_000 });
     await main.getByTestId("ai-revise-record").click();
     check((await waitStatus("SEG", "ACCEPTED_WITH_CHANGES")) === "ACCEPTED_WITH_CHANGES", "修正して採用が記録される");
     await shot(main, "8-list");
