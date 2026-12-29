@@ -9,7 +9,10 @@
  */
 import { RectangleScissorsTool, CircleScissorsTool, SphereScissorsTool } from "@cornerstonejs/tools";
 
-export type ScissorsShape = "rect" | "circle" | "sphere";
+/** 自由曲線は本体の道具（{@link ./lassoTool}）。 */
+const FREE = "GraphyLasso";
+
+export type ScissorsShape = "rect" | "circle" | "sphere" | "free";
 export type ScissorsOp = "fill" | "erase";
 
 interface ScissorsState {
@@ -54,11 +57,12 @@ export function subscribeScissors(l: () => void): () => void {
 
 /** 形から Cornerstone のツール名を引く。 */
 export function scissorsToolName(shape: ScissorsShape): string {
+  if (shape === "free") return FREE;
   return shape === "circle" ? CircleScissorsTool.toolName : shape === "sphere" ? SphereScissorsTool.toolName : RectangleScissorsTool.toolName;
 }
 
-/** 3 種すべてのツール名（切替時に他方を passive へ戻す対象）。 */
-export const SCISSORS_TOOL_NAMES: string[] = [RectangleScissorsTool.toolName, CircleScissorsTool.toolName, SphereScissorsTool.toolName];
+/** すべての形のツール名（切替時に他方を passive へ戻す対象）。 */
+export const SCISSORS_TOOL_NAMES: string[] = [RectangleScissorsTool.toolName, CircleScissorsTool.toolName, SphereScissorsTool.toolName, FREE];
 
 /** 操作から Cornerstone のストラテジ名を引く（Scissors 3 種共通の名前）。 */
 export function scissorsStrategy(op: ScissorsOp): string {

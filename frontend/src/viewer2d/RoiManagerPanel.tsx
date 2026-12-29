@@ -48,7 +48,7 @@ import { combineRois, splitMask, roiToMask, withTempMask, isAreaRoi, resolveRoiS
 import { MorphologyDialog } from "./MorphologyDialog";
 import { MaskReplaceDialog } from "./MaskReplaceDialog";
 import type { MaskReplaceContext, ReplaceRoi } from "../viewer/maskReplaceSource";
-import type { MorphOperand } from "../viewer/roiMorphology";
+import { loadMorphSource, type MorphOperand } from "../viewer/roiMorphology";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
 import { buildRoiPanelModel, type MeasureRow, type PaintedRoiRow, type RoiPanelModel, type RoiRow, type RoiRowEnv, type RowOwner, type ShapeRoiRow, phaseOfSeries, uniqueSeries, isShown } from "../viewer/roiRows";
 import { sphereFromCircleRoi, createSphere3DFromCircleRoi, bakeSolid3D, solidRefImageId, splitMaskToSlices, maskVolumeStats, maskSliceSummary, type MaskVolumeStats, type MaskSliceSummary } from "../viewer/roi3d";
@@ -83,6 +83,8 @@ import { FillToggle } from "./FillToggle";
 import { installRoiFill, roiFillOpacity } from "../viewer/roiFill";
 import { foldKey, toggleFold, type FoldList } from "./roiFold";
 import EditRulesBox from "./EditRulesBox";
+import PaintedRowMenu from "./PaintedRowMenu";
+import SubtractDialog, { type SubtractChoice } from "./SubtractDialog";
 import { setRuleAreas } from "../viewer/editRules";
 import { isSegmentLocked, setSegmentLocked } from "../viewer/writeGuard";
 
@@ -471,6 +473,18 @@ export function RoiManagerPanel({
     setRuleAreas(selectedRows.map((r) => (r.rowKind === "painted" ? { kind: "painted", maskId: r.maskId, segIndex: r.segIndex } : { kind: "shape", uid: (r as { uid: string }).uid })));
   });
   useEffect(() => () => setRuleAreas([]), []);
+  const [subtract, setSubtract] = useState<SubtractChoice[] | null>(null);
+  const openSubtract = () =>
+    setSubtract(selectedRows.map((r) => {
+      const operand: MorphOperand = r.rowKind === "painted"
+        ? { kind: "painted", maskId: r.maskId, segIndex: segFilterOf(r), writeIndex: r.segIndex }
+        : { kind: "shape", uid: (r as { uid: string }).uid };
+      const name = r.rowKind === "painted" ? r.name : getRoiMaskMeta((r as { uid: string }).uid)?.label || (r as { tool: string }).tool;
+      return { operand, name, voxels: async () => {
+        const src = await loadMorphSource([operand]);
+        return !src || src === "series" ? 0 : src.input.fg.reduce((n, v) => n + v, 0);
+      } };
+    }));
   const canReplace = selectedRows.length > 0 && selectedRows.every((r) => r.rowKind === "painted" || (r.rowKind === "shape" && r.kind === "area"));
   const openReplace = () => {
     if (!onMaskReplaceContext) return;
@@ -1086,6 +1100,11 @@ export function RoiManagerPanel({
           >
             {isSegmentLocked(r.maskId, r.segIndex) ? "🔒" : "🔓"}
           </button>
+          <PaintedRowMenu
+            maskId={r.maskId} segIndex={segFilterOf(r)} writeIndex={r.segIndex} name={r.name} locked={isSegmentLocked(r.maskId, r.segIndex)}
+            viewportIds={() => viewportsForOperands([{ kind: "painted", maskId: r.maskId }])}
+            onDone={(id) => { if (id) activateMask(id); renderAll(); refresh(); }}
+          />
           <button onClick={() => deletePainted(r)} style={delBtn} title={t("common.delete")} data-testid="roi-row-delete">🗑</button>
         </div>
         <PaintedSummary maskId={r.maskId} segIndex={r.segIndex} />
@@ -1558,6 +1577,10 @@ export function RoiManagerPanel({
           <button onClick={() => runCombine("or")} disabled={busy || operands.length < 2} style={opBtn} title={t("roiMgr.opMerge")}>{t("roiMgr.merge")}</button>
           <button onClick={() => runCombine("and")} disabled={busy || operands.length < 2} style={opBtn} title={t("roiMgr.opAnd")}>AND</button>
           <button onClick={() => runCombine("xor")} disabled={busy || operands.length < 2} style={opBtn} title={t("roiMgr.opXor")}>XOR</button>
+          <button
+            onClick={openSubtract} disabled={busy || !canReplace || operands.length < 2}
+            style={opBtn} title={t("roiOps.subtract.hint")} data-testid="roi-mgr-subtract"
+          >{t("roiOps.subtract")}</button>
           <button onClick={runSplit} disabled={busy || operands.length !== 1 || operands[0].kind !== "painted"} style={opBtn} title={t("roiMgr.opSplit")}>{t("roiMgr.split")}</button>
           <button
             onClick={openMorph}
@@ -1575,6 +1598,14 @@ export function RoiManagerPanel({
         </div>
       )}
 
+      {subtract && (
+        <SubtractDialog
+          choices={subtract}
+          viewportIds={() => viewportsForOperands(operands)}
+          onDone={(id) => { setSelected(new Set()); setSelUids(new Set()); activateMask(id); renderAll(); refresh(); }}
+          onClose={() => setSubtract(null)}
+        />
+      )}
       {replace && <MaskReplaceDialog {...replace} onClose={() => setReplace(null)} />}
       {morph && (
         <MorphologyDialog

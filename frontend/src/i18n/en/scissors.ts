@@ -13,6 +13,8 @@ const dict: Record<string, string> = {
   "scissors.op.fill": "Fill",
   "scissors.op.erase": "Erase",
   "scissors.target": "Target segment",
+  "scissors.shape.free": "Freehand",
+  "scissors.freeNote": "Fills (erases) the inside. The ends are joined automatically. Esc cancels the line being drawn.",
   "scissors.sphereNote": "A sphere also reaches neighbouring slices (volume).",
 };
 export default dict;

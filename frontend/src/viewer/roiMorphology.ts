@@ -12,6 +12,7 @@ import { createResultSeg, rasterizeRoi, readMask, resolveRoiStack, setScopeZFrom
 import { unionOnStack } from "./morphUnion";
 import { removeRois } from "./roiDelete";
 import { removeMaskSegment } from "./segmentation";
+import { recordMaskCreate } from "./deleteUndo";
 import { alignToStack } from "./maskScope";
 import { isSegmentForeground } from "./maskStatsCore";
 import { ensureStackMetadata, maskDepthContext } from "./maskVolume";
@@ -133,7 +134,7 @@ export async function loadMorphSource(operands: MorphOperand[]): Promise<MorphSo
   };
 }
 
-function amountOf(src: MorphSource, fg: Uint8Array): MorphAmount {
+export function amountOf(src: MorphSource, fg: Uint8Array): MorphAmount {
   const { cols, rows } = src.input;
   const len = cols * rows;
   let voxels = 0;
@@ -151,6 +152,33 @@ function removeOperands(operands: MorphOperand[]): void {
   removeRois(operands.flatMap((o) => (o.kind === "shape" ? [o.uid] : [])));
 }
 
+/** 前景を新しい塗り ROI に書く（元はそのまま）。`record` を切らなければ取り消せる。 */
+export async function writeNewMask(
+  src: MorphSource,
+  fg: Uint8Array,
+  name: string,
+  viewportIds: string[],
+  opts: { record?: boolean } = {},
+): Promise<string | null> {
+  const first = src.operands[0];
+  const made = await createResultSeg(src.stack, viewportIds, name, first.kind === "painted" ? first.maskId : first.uid);
+  if (!made) return null;
+  const len = src.input.cols * src.input.rows;
+  const modified: number[] = [];
+  for (let s = 0; s < src.stack.length; s++) {
+    const vm = img(made.labelmapIds[s])?.voxelManager;
+    if (!vm || !fg.subarray(s * len, (s + 1) * len).includes(1)) continue;
+    for (let i = 0; i < len; i++) if (fg[s * len + i]) vm.setAtIndex(i, 1);
+    modified.push(s);
+  }
+  csSeg.triggerSegmentationEvents.triggerSegmentationDataModified(made.segId, modified, 1);
+  setScopeZFromForeground(made.segId, src.stack, modified);
+  // 元のロックは引き継がない。
+  setRoiMaskMeta(made.segId, { segmentLabels: { "1": name }, lockedSegments: [] });
+  if (opts.record !== false) recordMaskCreate(made.segId, () => void removeMaskSegment(made.segId, 1, { record: false }));
+  return made.segId;
+}
+
 export async function runMorph(
   src: MorphSource,
   opts: { op: MorphOp; dim: MorphDim; radius: number; perObject?: boolean; output: "new" | "overwrite" | "replace"; name: string; viewportIds: string[] },
@@ -162,22 +190,11 @@ export async function runMorph(
   const hasForeground = (a: Uint8Array, s: number) => a.subarray(s * len, (s + 1) * len).includes(1);
 
   if (opts.output !== "overwrite") {
-    const origin = src.operands[0].kind === "painted" ? src.operands[0].maskId : src.operands[0].uid;
-    const made = await createResultSeg(src.stack, opts.viewportIds, opts.name, origin);
+    const made = await writeNewMask(src, res, opts.name, opts.viewportIds, { record: false });
     if (!made) return { status: "failed" };
-    const modified: number[] = [];
-    for (let s = 0; s < src.stack.length; s++) {
-      const vm = img(made.labelmapIds[s])?.voxelManager;
-      if (!vm || !hasForeground(res, s)) continue;
-      for (let i = 0; i < len; i++) if (res[s * len + i]) vm.setAtIndex(i, 1);
-      modified.push(s);
-    }
-    csSeg.triggerSegmentationEvents.triggerSegmentationDataModified(made.segId, modified, 1);
-    setScopeZFromForeground(made.segId, src.stack, modified);
-    setRoiMaskMeta(made.segId, { segmentLabels: { "1": opts.name } });
     // 置き換え: 結果を書けた後で元を消す。
     if (opts.output === "replace") removeOperands(src.operands);
-    return { status: "ok", segId: made.segId, before, after: amountOf(src, res) };
+    return { status: "ok", segId: made, before, after: amountOf(src, res) };
   }
 
   // 上書き: 塗りが持たないスライスへは書けない。書き始める前に確かめる。
