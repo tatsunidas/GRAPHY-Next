@@ -83,8 +83,8 @@ export interface SlabSpec {
 
 /** 出力スタック（frames＋DICOM 幾何）。 */
 export interface ResliceStack {
-  /** スライス毎の出力画素（row-major, 長さ = rows*cols）。CT は Int16（HU 格納値）。 */
-  frames: Int16Array[];
+  /** スライス毎の出力画素（row-major, 長さ = rows*cols）。元と同じ量（CT は HU）。 */
+  frames: Float32Array[];
   rows: number;
   cols: number;
   numSlices: number;
@@ -310,8 +310,11 @@ export interface Reslicer {
   spacingBetweenSlices: number;
   /** スライス s の左上ピクセル中心の world 座標。 */
   imagePositionPatientAt(s: number): Vec3;
-  /** スライス s の画素（row-major, Int16, 長さ rows*cols）を計算する。 */
-  sliceAt(s: number): Int16Array;
+  /**
+   * スライス s の画素（row-major, 長さ rows*cols）を計算する。**丸めない**: 元の値は小数や 16bit を超える量
+   * （PET の放射能濃度など）を含む。格納の形は使う側が決める（`reconValues.ts`）。
+   */
+  sliceAt(s: number): Float32Array;
 }
 
 /**
@@ -344,9 +347,9 @@ export function createReslicer(vol: ResliceVolume, plane: ReslicePlane, slab: Sl
     ];
   };
 
-  const sliceAt = (s: number): Int16Array => {
+  const sliceAt = (s: number): Float32Array => {
     const centerOff = sliceCenterOffset(s, numSlices, thickness, gap);
-    const frame = new Int16Array(rows * cols);
+    const frame = new Float32Array(rows * cols);
     for (let r = 0; r < rows; r++) {
       const rx = origin[0] + colDir[0] * (r * rowSpacing);
       const ry = origin[1] + colDir[1] * (r * rowSpacing);
@@ -360,7 +363,7 @@ export function createReslicer(vol: ResliceVolume, plane: ReslicePlane, slab: Sl
           const d = centerOff + subOffsets[t];
           vals[t] = sample([bx + normal[0] * d, by + normal[1] * d, bz + normal[2] * d]);
         }
-        frame[rowBase + c] = Math.round(aggregate(vals, k, mode));
+        frame[rowBase + c] = aggregate(vals, k, mode);
       }
     }
     return frame;
@@ -385,7 +388,7 @@ export function createReslicer(vol: ResliceVolume, plane: ReslicePlane, slab: Sl
  */
 export function reslice(vol: ResliceVolume, plane: ReslicePlane, slab: SlabSpec): ResliceStack {
   const r = createReslicer(vol, plane, slab);
-  const frames: Int16Array[] = [];
+  const frames: Float32Array[] = [];
   const ipps: Vec3[] = [];
   for (let s = 0; s < r.numSlices; s++) {
     frames.push(r.sliceAt(s));

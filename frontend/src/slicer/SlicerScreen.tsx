@@ -59,6 +59,8 @@ import {
   type PanelPolygon,
   type SlabHandlesPanel,
 } from "../viewer/orthoMpr";
+import { encodeFrames, framePixelsBase64 } from "../viewer/derivedSeriesEncode";
+import { finishSlice, isIntegralData, toneInStored } from "../viewer/reconValues";
 import { createReslicer, type ReconMode, type Interpolation, type Vec3, type ResliceVolume } from "../viewer/reslice";
 import { fetchSettings } from "../settings/settingsApi";
 import { httpSend } from "../http";
@@ -138,7 +140,7 @@ interface DragState {
 
 /** 直近の再構成結果（canonical 正順）。保存時に reverse を適用して並び替える。 */
 interface GenResult {
-  framesCanon: Int16Array[];
+  framesCanon: Float32Array[];
   ippsCanon: Vec3[];
   rows: number;
   cols: number;
@@ -147,17 +149,6 @@ interface GenResult {
   pixelSpacing: [number, number]; // DICOM [row, col]
   sliceThickness: number;
   spacingBetweenSlices: number;
-}
-
-/** Int16Array を Int16LE のバイト列とみなして Base64 化（ブラウザは LE 前提）。 */
-function framePixelsBase64(frame: Int16Array): string {
-  const bytes = new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength);
-  let bin = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)));
-  }
-  return btoa(bin);
 }
 
 const raf = () => new Promise<void>((res) => requestAnimationFrame(() => res()));
@@ -694,10 +685,11 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       setGenInfo("");
       setProgress({ active: true, done: 0, total: r.numSlices });
       // 常に正順（canonical, s=0..N-1）で再構成。IOP=rowDir/colDir は不変。
-      const frames: Int16Array[] = [];
+      const frames: Float32Array[] = [];
       const ipps: Vec3[] = [];
+      const integral = isIntegralData(vol.data);
       for (let s = 0; s < r.numSlices; s++) {
-        frames.push(r.sliceAt(s));
+        frames.push(finishSlice(r.sliceAt(s), integral));
         ipps.push(r.imagePositionPatientAt(s));
         setProgress({ active: true, done: s + 1, total: r.numSlices });
         await raf();
@@ -722,7 +714,9 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       };
       setHasResult(true);
       // reverse は「再構成後にスライス表示順を並び替えるだけ」＝表示フレーム列のみ反転。
-      const displayFrames = reverse ? frames.slice().reverse() : frames;
+      // 表示は保存と同じ 16bit の係数化を使う（整数の結果は恒等）。値を読み出す表示は無いので、窓だけを同じ係数で写す。
+      const shown = encodeFrames(frames);
+      const displayFrames = reverse ? shown.frames.slice().reverse() : shown.frames;
       const reconVolId = `graphy-slicer-recon:${++reconSeqRef.current}`;
       try {
         await displayReconStack(engine, RECON_VP, reconVolId, {
@@ -738,7 +732,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
           rowSpacing: r.pixelSpacing[0],
           spacingBetweenSlices: r.spacingBetweenSlices,
           modality,
-        }, seriesToneRef.current);
+        }, toneInStored(seriesToneRef.current, shown.slope, shown.intercept));
         setReconTone(volumeToneOf(engine.getViewport(RECON_VP)));
       } catch {
         /* ignore */
@@ -767,10 +761,11 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       const n = g.framesCanon.length;
       // 出力順（reverse は InstanceNumber と IPP の並び順で表現。IOP は不変）。
       const order = reverse ? Array.from({ length: n }, (_, k) => n - 1 - k) : Array.from({ length: n }, (_, k) => k);
+      const encoded = encodeFrames(g.framesCanon);
       const frames = order.map((idx, k) => ({
         instanceNumber: k + 1,
         imagePositionPatient: g.ippsCanon[idx],
-        pixels: framePixelsBase64(g.framesCanon[idx]),
+        pixels: framePixelsBase64(encoded.frames[idx]),
       }));
       const desc = `${srcDescRef.current || "Series"} Reslice`;
       const res = await httpSend<{ seriesInstanceUid: string; sopInstanceUids: string[] }>(
@@ -787,6 +782,9 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
           sliceThickness: g.sliceThickness,
           spacingBetweenSlices: g.spacingBetweenSlices,
           imageOrientationPatient: [...g.rowDir, ...g.colDir],
+          // 整数で 16bit に収まる結果は恒等（従来どおり）。そうでなければ係数で値を保つ。
+          rescaleSlope: encoded.slope,
+          rescaleIntercept: encoded.intercept,
           frames,
         },
       );
