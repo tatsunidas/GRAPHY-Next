@@ -405,7 +405,7 @@ public class ComputeDatasetService {
      * 焼き込みを塗る {@code CleanPixelData} だけを足す。UID は置き換わり、日付・記述は消える。
      * 画像の幾何（位置・向き・画素間隔）は匿名化の対象外なので残る（npz の幾何に要る）。
      */
-    static AnonymizeConfig remoteConfig() {
+    public static AnonymizeConfig remoteConfig() {
         AnonymizeConfig cfg = new AnonymizeConfig();
         cfg.addOption(AnonymizeConfig.Option.CleanPixelData);
         cfg.setReplacePatientId(PSEUDONYM);

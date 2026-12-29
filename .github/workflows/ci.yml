@@ -62,6 +62,19 @@ jobs:
       # ⚠ 取得は**再試行させる**。上記の障害は 503 と DNS 失敗の混在で、既定では
       #   1 回失敗しただけでビルド全体が落ちる。接続/読み取りの上限も切って、
       #   1 つの依存で長時間ぶら下がらないようにする。
+      # 動画の書き出しの匿名化（付帯情報と音声の除去）は ffmpeg が無いと試験が飛ばされる。
+      # ランナーに無い OS では入れてから回す。入らなければここで落とす。
+      - name: Ensure ffmpeg
+        shell: bash
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            case "$RUNNER_OS" in
+              Linux) sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg ;;
+              Windows) choco install -y --no-progress ffmpeg ;;
+            esac
+          fi
+          ffmpeg -version | head -1
+
       - name: Build & test
         working-directory: backend
         shell: bash

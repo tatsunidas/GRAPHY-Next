@@ -93,6 +93,11 @@ public class ExportJobService implements ActiveWork {
 
     /** @throws IllegalArgumentException 出力先が既存のフォルダでないとき（呼び出し側は 400 にする） */
     public Status submit(List<ExportService.Selection> selections, boolean withViewer, boolean zip, String destination) {
+        return submit(selections, withViewer, zip, destination, null);
+    }
+
+    public Status submit(List<ExportService.Selection> selections, boolean withViewer, boolean zip, String destination,
+            ExportService.Anonymize anonymize) {
         Path dest;
         try {
             dest = destination == null || destination.isBlank() ? null : Paths.get(destination).toAbsolutePath().normalize();
@@ -112,7 +117,7 @@ public class ExportJobService implements ActiveWork {
         com.vis.graphynext.activity.BusyStudies.Hold hold = busy.hold(copy.stream().map(ExportService.Selection::studyUid).toList());
         worker.submit(() -> {
             try (hold) {
-                run(job, copy, withViewer, zip, dest);
+                run(job, copy, withViewer, zip, dest, anonymize);
             }
         });
         return job.toStatus();
@@ -133,7 +138,8 @@ public class ExportJobService implements ActiveWork {
         return job.toStatus();
     }
 
-    private void run(Job job, List<ExportService.Selection> selections, boolean withViewer, boolean zip, Path dest) {
+    private void run(Job job, List<ExportService.Selection> selections, boolean withViewer, boolean zip, Path dest,
+            ExportService.Anonymize anonymize) {
         Path out = null;
         try {
             if (job.progress.isCancelled()) {
@@ -147,9 +153,10 @@ public class ExportJobService implements ActiveWork {
             if (free < need) {
                 throw new IOException("出力先の空き容量が足りません（必要の目安 " + (need >> 20) + " MiB、空き " + (free >> 20) + " MiB）");
             }
-            String name = ExportController.outputName(export.patientIds(selections));
+            String name = ExportController.outputName(anonymize == null ? export.patientIds(selections)
+                    : anonymizedIds(anonymize, export.anonymizePlan(selections)));
             out = uniqueIn(dest, name, zip ? ".zip" : "");
-            ExportService.Options opts = ExportService.Options.forViewer(withViewer);
+            ExportService.Options opts = ExportService.Options.forViewer(withViewer, anonymize);
             if (zip) {
                 try (ZipOutputStream z = new ZipOutputStream(Files.newOutputStream(out));
                         ExportService.Sink sink = new ExportService.ZipSink(z)) {
@@ -173,6 +180,15 @@ public class ExportJobService implements ActiveWork {
         } finally {
             job.finishedAt = System.currentTimeMillis();
         }
+    }
+
+    /** 出力名に使う匿名化後の ID（元の ID を名前に出さない）。入るものが無ければ何も書かずに失敗させる。 */
+    private static List<String> anonymizedIds(ExportService.Anonymize anonymize, ExportService.AnonymizePlan plan)
+            throws IOException {
+        if (plan.included() == 0) {
+            throw new IOException("匿名化して書き出せる画像がありません（すべて除かれました）");
+        }
+        return java.util.Collections.nCopies(plan.patients(), anonymize.patientId());
     }
 
     /** 上書きしない名前（既にあれば {@code 名前 (2)}）。 */

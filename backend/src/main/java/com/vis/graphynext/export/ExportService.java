@@ -74,8 +74,35 @@ public class ExportService {
         return all.stream().filter(i -> keep.contains(i.getSopInstanceUid())).toList();
     }
 
+    /**
+     * 匿名化して書き出すときの新しい患者名と ID（null なら実名のまま）。患者が複数なら ID の番号を進める。
+     */
+    public record Anonymize(String patientName, String patientId) {
+        public Anonymize {
+            patientName = checked(patientName, "de-identified");
+            patientId = checked(patientId, "ANON-0001");
+        }
+
+        /** 文字集合の指定が元データのままになるので、印字できる ASCII だけを受ける。 */
+        private static String checked(String v, String fallback) {
+            if (v == null || v.isBlank()) {
+                return fallback;
+            }
+            String s = v.strip();
+            if (s.length() > 64 || !s.matches("[\\x20-\\x7e&&[^\\\\]]+")) {
+                throw new IllegalArgumentException("患者名・ID は半角の英数字と記号で 64 文字までにしてください");
+            }
+            return s;
+        }
+    }
+
     /** 同梱オプション。 */
-    public record Options(boolean includeDicomDir, boolean includePortableViewer, boolean includeReadme) {
+    public record Options(boolean includeDicomDir, boolean includePortableViewer, boolean includeReadme,
+            Anonymize anonymize) {
+        public Options(boolean includeDicomDir, boolean includePortableViewer, boolean includeReadme) {
+            this(includeDicomDir, includePortableViewer, includeReadme, null);
+        }
+
         /** portable viewer 同梱時は DICOMDIR を必須化。 */
         public boolean effectiveDicomDir() {
             return includeDicomDir || includePortableViewer;
@@ -83,7 +110,11 @@ public class ExportService {
 
         /** エクスポートダイアログの規則: Viewer を同梱するときだけ DICOMDIR と README も付く。 */
         public static Options forViewer(boolean withViewer) {
-            return new Options(withViewer, withViewer, withViewer);
+            return forViewer(withViewer, null);
+        }
+
+        public static Options forViewer(boolean withViewer, Anonymize anonymize) {
+            return new Options(withViewer, withViewer, withViewer, anonymize);
         }
     }
 
@@ -115,6 +146,75 @@ public class ExportService {
         this.videoRender = videoRender;
         this.layout = layout;
         this.storage = storage;
+    }
+
+    private com.vis.graphynext.anonymize.MediaAnonymizer mediaAnonymizer;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setMediaAnonymizer(com.vis.graphynext.anonymize.MediaAnonymizer mediaAnonymizer) {
+        this.mediaAnonymizer = mediaAnonymizer;
+    }
+
+    /** 匿名化した書き出しで除くインスタンスの数（シリーズごと。画面に出すので元の番号と名前を持つ）。 */
+    public record ExcludedSeries(String seriesUid, Integer seriesNumber, String modality, String description,
+            int burn, int document, int other) {
+    }
+
+    /**
+     * 匿名化して書き出すと何が入るか。
+     *
+     * @param total    対象のインスタンス数（読めないファイルを含む）
+     * @param included 入る件数
+     * @param patients 入る画像の患者の数
+     */
+    public record AnonymizePlan(long total, long included, int patients, List<ExcludedSeries> excluded) {
+    }
+
+    @Transactional(readOnly = true)
+    public AnonymizePlan anonymizePlan(List<Selection> selections) {
+        long total = 0;
+        long included = 0;
+        java.util.Set<String> patients = new java.util.HashSet<>();
+        List<ExcludedSeries> excluded = new java.util.ArrayList<>();
+        for (Selection sel : selections) {
+            if (sel == null || sel.studyUid() == null || sel.seriesUids() == null) {
+                continue;
+            }
+            for (String seriesUid : sel.seriesUids()) {
+                List<DicomInstance> insts = instancesOf(sel, seriesUid);
+                int burn = 0;
+                int document = 0;
+                int other = 0;
+                for (DicomInstance inst : insts) {
+                    total++;
+                    Path src = resolveFile(inst);
+                    com.vis.graphynext.anonymize.MediaAnonymizer.Verdict v;
+                    try {
+                        v = src == null ? null : mediaAnonymizer.classify(src);
+                    } catch (IOException e) {
+                        v = null;
+                    }
+                    if (v == null) {
+                        other++;
+                    } else if (v.included()) {
+                        included++;
+                        patients.add(inst.getPatientId() == null ? "" : inst.getPatientId());
+                    } else if (v == com.vis.graphynext.anonymize.MediaAnonymizer.Verdict.EXCLUDE_BURN) {
+                        burn++;
+                    } else if (v == com.vis.graphynext.anonymize.MediaAnonymizer.Verdict.EXCLUDE_DOCUMENT) {
+                        document++;
+                    } else {
+                        other++;
+                    }
+                }
+                if (burn + document + other > 0) {
+                    DicomInstance first = insts.get(0);
+                    excluded.add(new ExcludedSeries(seriesUid, first.getSeriesNumber(), first.getModality(),
+                            first.getSeriesDescription(), burn, document, other));
+                }
+            }
+        }
+        return new AnonymizePlan(total, included, patients.size(), excluded);
     }
 
     /** 書き出し先（ZIP のエントリ、またはフォルダ配下のファイル）。 */
@@ -328,6 +428,15 @@ public class ExportService {
             rf.loadDefaultConfiguration();
         }
 
+        com.vis.graphynext.anonymize.MediaAnonymizer.Session anon = null;
+        if (opts.anonymize() != null) {
+            if (mediaAnonymizer == null) {
+                throw new IOException("匿名化の部品がありません");
+            }
+            anon = mediaAnonymizer.session(com.vis.graphynext.compute.ComputeDatasetService.remoteConfig(),
+                    opts.anonymize().patientName(), opts.anonymize().patientId());
+        }
+
         // 可読フォルダ名の割り当て（患者=PatientID / 検査=検査日 / シリーズ=Description）。
         Layout layout = new Layout();
         java.util.Set<String> patientIds = new java.util.LinkedHashSet<>();
@@ -359,6 +468,23 @@ public class ExportService {
                             progress.skip();
                             continue;
                         }
+                        Path anonymized = null;
+                        if (anon != null) {
+                            // 以降のフォルダ名・DICOMDIR・動画は、匿名化後のファイルだけから作る。
+                            try {
+                                var out = anon.process(src, work);
+                                if (!out.verdict().included()) {
+                                    progress.advance(); // 除くと画面で示した分
+                                    continue;
+                                }
+                                anonymized = out.file();
+                                src = anonymized;
+                            } catch (IOException | RuntimeException e) {
+                                log.warn("export: 匿名化できないので入れません sop={}", inst.getSopInstanceUid(), e);
+                                progress.skip();
+                                continue;
+                            }
+                        }
                         Attributes fmi;
                         Attributes ds;
                         try (DicomInputStream in = new DicomInputStream(src.toFile())) {
@@ -372,14 +498,18 @@ public class ExportService {
                         }
 
                         if (serDir == null) {
-                            String pid = inst.getPatientId() == null ? "" : inst.getPatientId();
+                            String pid = anon != null ? ds.getString(Tag.PatientID, "")
+                                    : inst.getPatientId() == null ? "" : inst.getPatientId();
                             if (!pid.isEmpty()) {
                                 patientIds.add(pid);
                             }
                             patDir = layout.patient(pid);
-                            styDir = layout.study(sel.studyUid(), patDir, inst);
+                            styDir = anon != null ? layout.study(sel.studyUid(), patDir, null, null)
+                                    : layout.study(sel.studyUid(), patDir, inst);
                             studyUidsExported.add(sel.studyUid());
-                            serDir = layout.series(patDir, styDir, inst, ds.getString(Tag.ProtocolName));
+                            serDir = anon != null
+                                    ? layout.series(patDir, styDir, null, null, ds.getString(Tag.SeriesNumber), inst.getModality())
+                                    : layout.series(patDir, styDir, inst, ds.getString(Tag.ProtocolName));
                             seriesCount++;
                             exportedSeries.add(new String[] {sel.studyUid(), seriesUid});
                         }
@@ -396,11 +526,19 @@ public class ExportService {
                         // /rendered が使えない）ため、再生可能な MP4 を VIDEO/{sop}.mp4 として同梱する。
                         if (opts.includePortableViewer()
                                 && VIDEO_SOP_CLASSES.contains(ds.getString(Tag.SOPClassUID, ""))) {
-                            copyPlayableVideo(sink, src, inst.getSopInstanceUid());
+                            copyPlayableVideo(sink, src, anon != null ? ds.getString(Tag.SOPInstanceUID)
+                                    : inst.getSopInstanceUid());
+                        }
+                        if (anonymized != null) {
+                            Files.delete(anonymized);
                         }
                         progress.advance();
                     }
                 }
+            }
+
+            if (anon != null && instanceCount == 0) {
+                throw new IOException("匿名化して書き出せる画像がありません（すべて除かれました）");
             }
 
             if (dir != null) {
@@ -412,7 +550,7 @@ public class ExportService {
 
             if (opts.includePortableViewer()) {
                 copyPortableViewer(sink);
-                writeLayouts(sink, exportedSeries);
+                writeLayouts(sink, exportedSeries, anon);
             }
 
             Summary summary = new Summary(layout.patDir.size(), studyUidsExported.size(), seriesCount, instanceCount);
@@ -456,14 +594,18 @@ public class ExportService {
 
         /** StudyInstanceUID → 検査フォルダ名（検査日。患者フォルダ内で一意）。 */
         String study(String studyUid, String patientDir, DicomInstance inst) {
+            return study(studyUid, patientDir, inst.getStudyDate(), inst.getStudyDescription());
+        }
+
+        String study(String studyUid, String patientDir, String studyDate, String description) {
             String existing = styDir.get(studyUid);
             if (existing != null) {
                 return existing;
             }
             java.util.Set<String> used = usedStudyByPatient.computeIfAbsent(patientDir, k -> new java.util.HashSet<>());
-            String base = ExportNaming.formatStudyDate(inst.getStudyDate());
+            String base = ExportNaming.formatStudyDate(studyDate);
             if (base == null) {
-                base = ExportNaming.safeName(inst.getStudyDescription(), "NoDate");
+                base = ExportNaming.safeName(description, "NoDate");
             }
             String name = ExportNaming.unique(base, used);
             styDir.put(studyUid, name);
@@ -472,11 +614,17 @@ public class ExportService {
 
         /** シリーズフォルダ名（SeriesDescription→ProtocolName→Series番号。検査フォルダ内で一意）。 */
         String series(String patientDir, String studyDir, DicomInstance inst, String protocolName) {
+            Integer sn = inst.getSeriesNumber();
+            return series(patientDir, studyDir, inst.getSeriesDescription(), protocolName,
+                    sn == null ? null : sn.toString(), inst.getModality());
+        }
+
+        String series(String patientDir, String studyDir, String description, String protocolName,
+                String seriesNumber, String modality) {
             java.util.Set<String> used = usedSeriesByStudy.computeIfAbsent(patientDir + "/" + studyDir, k -> new java.util.HashSet<>());
-            String desc = firstNonBlank(inst.getSeriesDescription(), protocolName);
+            String desc = firstNonBlank(description, protocolName);
             if (desc == null) {
-                Integer sn = inst.getSeriesNumber();
-                desc = "Series" + (sn != null ? sn : (inst.getModality() == null ? "" : inst.getModality()));
+                desc = "Series" + (seriesNumber != null ? seriesNumber : (modality == null ? "" : modality));
             }
             return ExportNaming.unique(ExportNaming.safeName(desc, "Series"), used);
         }
@@ -599,6 +747,12 @@ public class ExportService {
      * （ブラウザ側に同じ規則を二重に持たない）。失敗したシリーズは載せない（ビューアがヘッダから組み直す）。
      */
     void writeLayouts(Sink sink, List<String[]> series) throws IOException {
+        writeLayouts(sink, series, null);
+    }
+
+    /** {@code anon} があれば、UID を匿名化後のものに置き換える。対応の付かないシリーズは載せない。 */
+    private void writeLayouts(Sink sink, List<String[]> series,
+            com.vis.graphynext.anonymize.MediaAnonymizer.Session anon) throws IOException {
         if (storage == null) {
             return;
         }
@@ -609,8 +763,16 @@ public class ExportService {
         for (String[] s : series) {
             try {
                 com.vis.graphynext.dicom.SeriesLayout lay = storage.seriesLayout(s[0], s[1]);
-                out.put(s[1], lay);
-                writeBlanks(sink, s[0], s[1], lay, blanks);
+                String key = s[1];
+                if (anon != null) {
+                    key = anon.mappedUid(s[1]);
+                    lay = remap(lay, anon);
+                    if (key == null || lay == null) {
+                        continue;
+                    }
+                }
+                out.put(key, lay);
+                writeBlanks(sink, s[0], s[1], lay, blanks, key, anon);
             } catch (RuntimeException e) {
                 log.warn("export: レイアウトの計算に失敗（ビューア側で組み直す） series={}", s[1], e);
             }
@@ -620,9 +782,30 @@ public class ExportService {
         sink.put("VIEWER/blanks.json", om.writeValueAsBytes(blanks));
     }
 
+    /** 除いた画像を指すセルがあるレイアウトは使えない（null。ビューアがヘッダから組み直す）。 */
+    private static com.vis.graphynext.dicom.SeriesLayout remap(com.vis.graphynext.dicom.SeriesLayout lay,
+            com.vis.graphynext.anonymize.MediaAnonymizer.Session anon) {
+        if (lay == null || lay.cells() == null) {
+            return null;
+        }
+        List<com.vis.graphynext.dicom.SeriesLayout.Cell> cells = new java.util.ArrayList<>();
+        for (var c : lay.cells()) {
+            String sop = anon.mappedUid(c.sopInstanceUid());
+            if (sop == null) {
+                return null;
+            }
+            cells.add(new com.vis.graphynext.dicom.SeriesLayout.Cell(c.c(), c.z(), c.t(), sop, c.frame()));
+        }
+        return new com.vis.graphynext.dicom.SeriesLayout(lay.nZ(), lay.nC(), lay.nT(), lay.cDimension(),
+                lay.tDimension(), cells, lay.imageOrientationPatient(), lay.pixelSpacingRow(), lay.pixelSpacingCol(),
+                lay.imageWidth(), lay.imageHeight(), lay.zSpatial(), anon.mappedUid(lay.frameOfReferenceUID()),
+                lay.pixelFormat(), lay.axes());
+    }
+
     /** Z 方向のスタックで欠けているスライス位置ごとに、空白の DICOM を {@code VIEWER/blank/<series>/<z>.dcm} へ書く。 */
     private void writeBlanks(Sink sink, String studyUid, String seriesUid, com.vis.graphynext.dicom.SeriesLayout lay,
-            Map<String, List<Map<String, Object>>> blanks) throws IOException {
+            Map<String, List<Map<String, Object>>> blanks, String mediaSeriesUid,
+            com.vis.graphynext.anonymize.MediaAnonymizer.Session anon) throws IOException {
         if (lay == null || lay.cells() == null || (lay.axes() != null && "t".equals(lay.axes().stackAxis()))) {
             return; // 時間軸スタック（XA など）はブランクを挟まない
         }
@@ -657,7 +840,10 @@ public class ExportService {
             if (bytes == null) {
                 continue;
             }
-            String file = "blank/" + seriesUid + "/" + z + ".dcm";
+            if (anon != null) {
+                bytes = anon.anonymizeBytes(bytes);
+            }
+            String file = "blank/" + mediaSeriesUid + "/" + z + ".dcm";
             sink.put("VIEWER/" + file, bytes);
             Map<String, Object> e = new LinkedHashMap<>();
             e.put("z", ipp == null ? null : z);
@@ -668,7 +854,7 @@ public class ExportService {
             }
         }
         if (!list.isEmpty()) {
-            blanks.put(seriesUid, list);
+            blanks.put(mediaSeriesUid, list);
         }
     }
 
@@ -709,6 +895,11 @@ public class ExportService {
 
         sb.append("GRAPHY DICOM Export（画像の書き出し）\n");
         sb.append("======================================\n\n");
+
+        if (opts.anonymize() != null) {
+            sb.append("この書き出しは匿名化されています（患者名・ID・日付・施設名などを消すか置き換えています）。\n");
+            sb.append("This export has been de-identified (names, IDs, dates and institution are removed or replaced).\n\n");
+        }
 
         // ---------------- 日本語 ----------------
         sb.append("■ このフォルダの中身\n");

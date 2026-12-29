@@ -24,7 +24,13 @@ public class ExportJobController {
 
     /** @param includePortableViewer 2D Viewer を同梱する（DICOMDIR・README も付く）。@param zip ZIP にまとめる。 */
     public record JobRequest(List<ExportService.Selection> selections, boolean includePortableViewer, boolean zip,
-                             String destination) {}
+                             String destination, ExportService.Anonymize anonymize) {
+
+        public JobRequest(List<ExportService.Selection> selections, boolean includePortableViewer, boolean zip,
+                          String destination) {
+            this(selections, includePortableViewer, zip, destination, null);
+        }
+    }
 
     private final ExportJobService service;
     private final ExportService export;
@@ -46,7 +52,8 @@ public class ExportJobController {
             return ResponseEntity.status(HttpStatus.CONFLICT).header("X-Export-Count", "0").build();
         }
         try {
-            return ResponseEntity.ok(service.submit(req.selections(), req.includePortableViewer(), req.zip(), req.destination()));
+            return ResponseEntity.ok(service.submit(req.selections(), req.includePortableViewer(), req.zip(), req.destination(),
+                    req.anonymize()));
         } catch (com.vis.graphynext.dicom.store.DbFolderGuard.Rejected e) {
             return ResponseEntity.badRequest().body(java.util.Map.of("error", e.getMessage()));
         } catch (IllegalArgumentException e) {

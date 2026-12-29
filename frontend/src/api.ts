@@ -1024,12 +1024,38 @@ export interface KeyImageSet {
 export const fetchReportKeyImages = (studyUid: string) =>
   httpGet<KeyImageSet>(`/api/reports/key-images?studyUid=${encodeURIComponent(studyUid)}`);
 
+/** 匿名化して書き出すときの新しい患者名と ID。指定しなければ実名のまま。 */
+export interface ExportAnonymize {
+  patientName: string;
+  patientId: string;
+}
+
+/** 匿名化して書き出すと何件入り、何件除くか（除く分はシリーズごと）。 */
+export interface ExportAnonymizePlan {
+  total: number;
+  included: number;
+  patients: number;
+  excluded: {
+    seriesUid: string;
+    seriesNumber: number | null;
+    modality: string | null;
+    description: string | null;
+    burn: number;
+    document: number;
+    other: number;
+  }[];
+}
+
+export const fetchExportAnonymizePlan = (selections: ExportSelection[]) =>
+  httpSend<ExportAnonymizePlan>("/api/export/anonymize-plan", "POST", { selections });
+
 /** デスクトップのフォルダ出力ジョブ（POST /api/export/jobs）。Viewer 同梱時だけ DICOMDIR・README も付く。 */
 export interface ExportJobRequest {
   selections: ExportSelection[];
   includePortableViewer: boolean;
   zip: boolean;
   destination: string;
+  anonymize?: ExportAnonymize;
 }
 
 export interface ExportJobStatus {
@@ -1060,6 +1086,7 @@ export interface ExportRequest {
   includePortableViewer: boolean;
   /** README.txt を同梱する。 */
   includeReadme: boolean;
+  anonymize?: ExportAnonymize;
 }
 
 /**
