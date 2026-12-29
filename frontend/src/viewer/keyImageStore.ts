@@ -14,13 +14,12 @@
  * ⚠ 確定時の `KeyObjectWriter` はフレームを書き出さない（SOP 単位）ので、マルチフレームの KO は SOP 1 件になる。
  */
 import {
-  createReport,
   getReport,
   listReportsByStudy,
   updateReport,
   type ReportKeyImageInput,
 } from "../api";
-import { resolveDefaultReportType } from "../report/reportDefaults";
+import { createReportWithAuthor, resolveDefaultReportType } from "../report/reportDefaults";
 import { tOutsideReact } from "../i18n/i18n";
 
 export interface KeyImageEntry {
@@ -245,7 +244,7 @@ export async function toggleKeyImage(
     if (!draft && summaries.length > 0) return { kind: "final-only" };
     const detail = draft
       ? await getReport(draft.id)
-      : await createReport({
+      : await createReportWithAuthor({
           patientId: study.patientId,
           studyInstanceUid: study.studyInstanceUid,
           bodyMarkdown: tOutsideReact("report.body.placeholder"),

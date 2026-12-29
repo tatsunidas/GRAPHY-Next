@@ -48,6 +48,9 @@ import { AlbumBar } from "../albums/AlbumBar";
 import { fetchAlbumStudies } from "../albums/albumApi";
 import { albumFilters, type AlbumView } from "../albums/albumView";
 import { countMainUsage } from "../settings/usageFeatures";
+import { AiReviewDialog } from "../aireview/AiReviewDialog";
+import { useOperator } from "../operator/operator";
+import { requestOpenSettings } from "../settings/settingsOpenEvents";
 import { openVirtualEndo } from "../virtualendo/virtualEndoCtx";
 
 /**
@@ -108,6 +111,7 @@ export function MainScreen({
   const emr = useEmrStatus(isStandalone && !isDemo);
   const receiveAnon = useReceiveAnonStatus(isStandalone);
   const computeJobsStatus = useComputeJobsStatus(isStandalone);
+  const operator = useOperator();
   // 取り込み直後は、一覧を「いま取り込んだ検査」に絞る（既定の検索条件「今日」では過去の検査が出ないため）。
   const [importedView, setImportedView] = useState<ImportedView | null>(null);
   const searchFiltersRef = useRef<StudyFilters | null>(null);
@@ -179,6 +183,7 @@ export function MainScreen({
     | "nonDicomImport"
     | "report"
     | "reportManager"
+    | "aiReview"
     | "dose"
     | "taskLauncher"
     | "urlImport"
@@ -271,6 +276,18 @@ export function MainScreen({
     }
   };
 
+  // 2D Viewer を開く。対象は localStorage に書き、Viewer2DScreen がマウント時または storage イベントで読む。
+  const openViewer2d = (target: { study: Study; series?: Series } | null) => {
+    if (target) localStorage.setItem("graphy-viewer-ctx", JSON.stringify({ ...target, ts: Date.now() }));
+    const d = desktop();
+    if (d?.openViewer) {
+      void d.openViewer("2dviewer");
+    } else {
+      // named target でタブを再利用（既に開いていれば同タブにフォーカス）。
+      window.open(`${window.location.pathname}#2dviewer`, "graphy-2dviewer");
+    }
+  };
+
   // 各ビューア起動。2D Viewer は別ウィンドウ（desktop）/ ハッシュ（web）で開く。3D/MPR/Slicer は順次。
   const handleOpenViewer = (kind: ViewerKind) => {
     countMainUsage(kind);
@@ -292,23 +309,7 @@ export function MainScreen({
       return;
     }
     if (kind === "2d") {
-      // 選択中のスタディ/シリーズをコンテキストとして localStorage に書き込む。
-      // Viewer2DScreen がマウント時または storage イベントで読み取る。
-      if (selectedStudy) {
-        const ctx = {
-          study: selectedStudy,
-          series: selectedSeries ?? undefined,
-          ts: Date.now(),
-        };
-        localStorage.setItem("graphy-viewer-ctx", JSON.stringify(ctx));
-      }
-      const d = desktop();
-      if (d?.openViewer) {
-        void d.openViewer("2dviewer");
-      } else {
-        // named target でタブを再利用（既に開いていれば同タブにフォーカス）。
-        window.open(`${window.location.pathname}#2dviewer`, "graphy-2dviewer");
-      }
+      openViewer2d(selectedStudy ? { study: selectedStudy, series: selectedSeries ?? undefined } : null);
       return;
     }
     if (kind === "mpr") {
@@ -431,6 +432,10 @@ export function MainScreen({
         return;
       }
       setOpenTool("reportManager");
+      return;
+    }
+    if (kind === "aiReview") {
+      setOpenTool("aiReview");
       return;
     }
     if (kind === "dose") {
@@ -658,6 +663,8 @@ export function MainScreen({
         </div>
       </div>
       <StatusBar
+        operator={status && !status.demo ? operator : null}
+        onOpenOperator={() => requestOpenSettings("operator")}
         status={status}
         error={error}
         importWatch={importWatch.view}
@@ -741,6 +748,11 @@ export function MainScreen({
         mode={isStandalone ? "standalone" : "web"}
         reportId={reportEditorId}
         onChanged={() => setReloadKey((k) => k + 1)}
+      />
+      <AiReviewDialog
+        open={openTool === "aiReview"}
+        onClose={() => setOpenTool(null)}
+        onOpenImage={(study, series) => openViewer2d({ study, series })}
       />
       <DoseReportDialog
         open={openTool === "dose"}

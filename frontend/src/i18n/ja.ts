@@ -103,6 +103,9 @@ import k_regvolume from "./ja/regvolume";
 import k_renderenv from "./ja/renderenv";
 import k_report from "./ja/report";
 import k_reportManager from "./ja/reportManager";
+import k_operator from "./ja/operator";
+import k_aiReview from "./ja/aiReview";
+import k_aiModels from "./ja/aiModels";
 import k_resample from "./ja/resample";
 import k_resource from "./ja/resource";
 import k_restartNotice from "./ja/restartNotice";
@@ -263,6 +266,9 @@ export const ja: Record<string, string> = {
   ...k_renderenv,
   ...k_report,
   ...k_reportManager,
+  ...k_operator,
+  ...k_aiReview,
+  ...k_aiModels,
   ...k_resample,
   ...k_resource,
   ...k_restartNotice,

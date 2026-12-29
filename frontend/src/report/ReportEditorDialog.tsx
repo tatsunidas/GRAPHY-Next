@@ -4,7 +4,6 @@
  */
 import { useEffect, useRef, useState } from "react";
 import {
-  createReport,
   deleteReport,
   finalizeReport,
   getReport,
@@ -27,7 +26,7 @@ import { useAnalysisResults } from "./analysisResultStore";
 import { KeyImageGrid } from "./KeyImageGrid";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { ParticipantsPanel } from "./ParticipantsPanel";
-import { resolveDefaultReportType } from "./reportDefaults";
+import { createReportWithAuthor, resolveDefaultReportType } from "./reportDefaults";
 import { refreshKeyImages } from "../viewer/keyImageStore";
 import type { ViewerMode } from "../viewer/imageId";
 import { desktop } from "../desktopBridge";
@@ -156,7 +155,7 @@ export function ReportEditorDialog({
           if (target) {
             detail = await getReport(target.id);
           } else {
-            detail = await createReport({
+            detail = await createReportWithAuthor({
               patientId: study.patientId,
               studyInstanceUid: study.studyInstanceUid,
               bodyMarkdown: t("report.body.placeholder"),

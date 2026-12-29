@@ -532,6 +532,30 @@ test("tools: 残りのツール（実データの形）— 患者情報オンで
   assert.ok(off.get_status.includes("0.6.3"));
 });
 
+test("list_ai_results・list_ai_models: 解析オフでは出ず呼べない。患者情報オフでは UID は札で、自由記述と名前は落ちる", () => {
+  const P = createProjector({ includePhi: false });
+  const names = (prefs) => T.listTools(prefs).map((t) => t.name);
+  assert.equal(names(OFF).includes("list_ai_results") || names(OFF).includes("list_ai_models"), false); // 負例
+  assert.ok(names(ON).includes("list_ai_results") && names(ON).includes("list_ai_models"));
+  assert.deepEqual(T.buildRequest("list_ai_results", {}, { projector: P, prefs: OFF }), { error: "analysis-disabled" });
+  const r = T.buildRequest("list_ai_results", { unreviewedOnly: true }, { projector: P, prefs: ON });
+  assert.deepEqual([r.method, r.path, r.query], ["GET", "/api/ai-results", { unreviewedOnly: true }]);
+  // 書き込みの口は通さない
+  assert.equal(T.checkBackendCall("POST", "/api/ai-reviews").ok, false);
+  assert.equal(T.checkBackendCall("PUT", "/api/ai-models/confirmation").ok, false);
+
+  const data = { notChecked: 1, results: [{ studyInstanceUid: SU, seriesInstanceUid: SE, sopInstanceUid: SOP, kind: "SEG", modality: "SEG", instanceCount: 1, status: "ACCEPTED", seriesDescription: "YAMADA^TARO liver", algorithms: [{ type: "AUTOMATIC", name: "model-a", version: "1.2", weightsSha256: null }], latest: { recordedAt: "2026-01-02T03:04:05Z", operatorName: "Operator One", comment: "MRN12345 ok" } }] };
+  const off = JSON.stringify(T.projectResult("list_ai_results", data, createProjector({ includePhi: false })));
+  for (const v of [SU, SE, SOP, "YAMADA", "MRN12345", "Operator One"]) assert.equal(off.includes(v), false, v);
+  assert.ok(off.includes('"status":"ACCEPTED"') && off.includes('"name":"model-a"') && off.includes('"notChecked":1'));
+  const on = JSON.stringify(T.projectResult("list_ai_results", data, createProjector({ includePhi: true })));
+  for (const v of [SU, "YAMADA", "MRN12345", "Operator One"]) assert.ok(on.includes(v), v);
+
+  const models = JSON.stringify(T.projectResult("list_ai_models", { confirmedOnly: true, models: [{ pluginId: "p1", modelId: "m1", name: "model-a", version: "1.2", status: "CONFIRMED", selectable: true, confirmedBy: "Operator One", termsLocation: "file:///C:/Users/x/terms.txt" }] }, P));
+  assert.ok(models.includes('"status":"CONFIRMED"') && models.includes('"confirmedOnly":true'));
+  assert.equal(models.includes("Operator One") || models.includes("terms.txt"), false);
+});
+
 test("tools: guard の誤検出 — 3 文字以上の患者の値が数値と偶然一致したら止まる（安全側に倒れる。仕様として固定）", () => {
   const P = createProjector({ includePhi: false });
   P.study({ ...STUDY, patientId: "1234", accessionNumber: "" });

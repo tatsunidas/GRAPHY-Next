@@ -241,6 +241,8 @@ export interface PluginManifest {
   id: string;
   name: string;
   version: string;
+  /** 申告されたモデル（本体の台帳の元）。 */
+  models?: { id: string; name: string; version: string; capabilities?: string[] }[];
   /** フロント面（UI バンドル）。UI を持たない純計算プラグインでは省略可。 */
   frontend?: {
     /** ES モジュールの配信 URL（例 /api/plugins/{id}/ui.js）。相対なら apiBase を前置。 */
@@ -1819,7 +1821,10 @@ export type PluginHost = Viewer2DPluginHost | MainScreenPluginHost;
 /** ユニオンの各枝に Omit を配る（`Omit<A|B, K>` は共通項しか残らないため）。 */
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
-/** `host.plugins.listServices` の 1 件。`compatible: false` のときは理由（`reason`）が入り、呼んでも `contract-mismatch` になる。 */
+/**
+ * `host.plugins.listServices` の 1 件。`compatible: false` のときは理由（`reason`）が入り、呼んでも失敗する
+ * （`contract-mismatch`。モデルの確認が理由なら `model-not-confirmed`）。
+ */
 export interface PluginServiceListing {
   pluginId: string;
   pluginName: string;
@@ -1829,8 +1834,20 @@ export interface PluginServiceListing {
   contract: string;
   effect: "read" | "display" | "write";
   description: string;
+  /** 呼べるか。契約・版の範囲に加え、「確認済みだけ使う」がオンで使えるモデルが無いときも false。 */
   compatible: boolean;
   reason?: string;
+  /** この能力で使うと申告されたモデルと確認状態。申告が無ければ付かない。 */
+  models?: PluginServiceModel[];
+}
+
+/** {@link PluginServiceListing.models} の 1 件。`selectable: false` は「確認済みだけ使う」で使えないモデル。 */
+export interface PluginServiceModel {
+  modelId: string;
+  name: string;
+  version: string;
+  status: "CONFIRMED" | "NONCOMMERCIAL" | "UNCONFIRMED";
+  selectable: boolean;
 }
 
 export interface PluginCallOptions {

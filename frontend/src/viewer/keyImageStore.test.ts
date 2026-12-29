@@ -12,7 +12,7 @@ const api = vi.hoisted(() => ({
   updateReport: vi.fn(),
 }));
 vi.mock("../api", () => api);
-vi.mock("../report/reportDefaults", () => ({ resolveDefaultReportType: async () => "GENERAL" }));
+vi.mock("../report/reportDefaults", () => ({ resolveDefaultReportType: async () => "GENERAL", createReportWithAuthor: api.createReport }));
 
 import {
   addKey,

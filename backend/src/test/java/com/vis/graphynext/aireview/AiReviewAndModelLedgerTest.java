@@ -82,9 +82,13 @@ class AiReviewAndModelLedgerTest {
         Path dir = Files.createDirectories(tmp.resolve("plugins/demo"));
         Files.writeString(dir.resolve("plugin.json"), json.writeValueAsString(Map.of("id", "demo", "name", "Demo",
                 "version", "1.0.0", "models", List.of(
-                        Map.of("name", "seg-net", "version", version, "weightsSha256", sha, "gpu", "8 GB"),
-                        Map.of("name", "nc-net", "version", "1", "nonCommercial", true),
-                        Map.of("name", "bad-hash", "version", "1", "weightsSha256", "xyz")))));
+                        Map.of("id", "seg", "name", "seg-net", "version", version, "weightsSha256", sha, "gpu", "8 GB",
+                                "capabilities", List.of("segmentation.lung-lobes", "Bad Capability")),
+                        Map.of("id", "nc", "name", "nc-net", "version", "1", "nonCommercial", true),
+                        Map.of("id", "nc", "name", "nc-net", "version", "2"),
+                        Map.of("id", "bad-hash", "name", "x", "version", "1", "weightsSha256", "xyz"),
+                        Map.of("id", "a/b", "name", "x", "version", "1"),
+                        Map.of("name", "no-id", "version", "1")))));
     }
 
     /** 元の CT（2 枚）と、AI の来歴がある結果 4 種、来歴の無い SEG と派生。 */
@@ -234,13 +238,13 @@ class AiReviewAndModelLedgerTest {
     }
 
     private Map<String, Object> confirm(String version, String sha, String status, String terms) {
-        return Map.of("pluginId", "demo", "name", "seg-net", "version", version, "weightsSha256", sha,
+        return Map.of("pluginId", "demo", "modelId", "seg", "version", version, "weightsSha256", sha,
                 "status", status, "termsLocation", terms);
     }
 
-    private boolean allowed(String name, String extra) throws Exception {
-        return call(200, "GET", "/api/ai-models/check?pluginId=demo&name=" + name + extra, null)
-                .get("allowed").asBoolean();
+    private boolean allowed(String modelId, String version, String sha) throws Exception {
+        return call(200, "GET", "/api/ai-models/check?pluginId=demo&modelId=" + modelId + "&version=" + version
+                + (sha == null ? "" : "&weightsSha256=" + sha), null).get("allowed").asBoolean();
     }
 
     @Test
@@ -250,23 +254,34 @@ class AiReviewAndModelLedgerTest {
         try {
             JsonNode ledger = call(200, "GET", "/api/ai-models", null);
             assertFalse(ledger.get("confirmedOnly").asBoolean());
-            assertEquals(2, ledger.get("models").size(), "壊れたハッシュの申告は受けない");
-            assertEquals("UNCONFIRMED", ledger.get("models").get(0).get("status").asText());
+            assertEquals(3, ledger.get("models").size(), "id 無し・不正な id・壊れたハッシュの申告は受けない");
+            JsonNode row = ledger.get("models").get(0);
+            assertEquals("demo", row.get("pluginId").asText());
+            assertEquals("seg", row.get("modelId").asText());
+            assertEquals("seg-net", row.get("name").asText());
+            assertEquals("2.0", row.get("version").asText());
+            assertEquals("[\"segmentation.lung-lobes\"]", row.get("capabilities").toString(), "形の違う能力名は落とす");
+            assertEquals("UNCONFIRMED", row.get("status").asText());
             assertEquals("NONCOMMERCIAL", ledger.get("models").get(1).get("status").asText());
-            assertTrue(allowed("seg-net", ""), "設定オフなら未確認でも使える");
+            assertEquals(0, ledger.get("models").get(2).get("capabilities").size());
+            assertEquals("segmentation.lung-lobes", call(200, "GET", "/api/plugins", null)
+                    .get(0).get("models").get(0).get("capabilities").get(0).asText());
+            assertTrue(allowed("seg", "2.0", null), "設定オフなら未確認でも使える");
 
             call(400, "PUT", "/api/ai-models/confirmation", confirm("2.0", SHA_A, "CONFIRMED", "  "));
             call(400, "PUT", "/api/ai-models/confirmation", confirm("1.9", SHA_A, "CONFIRMED", "LICENSE"));
-            call(400, "PUT", "/api/settings", Map.of("aiModel.confirm.demo/seg-net", "{}"));
+            call(400, "PUT", "/api/ai-models/confirmation", confirm("2.0", SHA_B, "CONFIRMED", "LICENSE"));
+            call(400, "PUT", "/api/settings", Map.of("aiModel.confirm.demo/seg/2.0", "{}"));
             call(200, "PUT", "/api/ai-models/policy", Map.of("confirmedOnly", true));
-            assertFalse(allowed("seg-net", ""), "設定オンで未確認は不可");
-            assertFalse(allowed("nc-net", ""));
-            assertFalse(allowed("unknown", ""), "登録の無いモデルは不可");
+            assertFalse(allowed("seg", "2.0", null), "設定オンで未確認は不可");
+            assertFalse(allowed("nc", "1", null));
+            assertFalse(allowed("unknown", "1", null), "登録の無いモデルは不可");
 
             call(200, "PUT", "/api/ai-models/confirmation", confirm("2.0", SHA_A, "CONFIRMED", "LICENSE の 3 節"));
-            assertTrue(allowed("seg-net", "&version=2.0&weightsSha256=" + SHA_A));
-            assertFalse(allowed("seg-net", "&version=2.1"), "実際に使う版が違えば不可");
-            assertFalse(allowed("seg-net", "&weightsSha256=" + SHA_B));
+            assertTrue(allowed("seg", "2.0", SHA_A));
+            assertFalse(allowed("seg", "2.1", null), "実際に使う版が違えば不可");
+            assertFalse(allowed("seg", "2.0", SHA_B));
+            assertFalse(allowed("nc", "2", null), "確認は別のモデルに及ばない");
         } finally {
             app.close();
         }
@@ -274,10 +289,11 @@ class AiReviewAndModelLedgerTest {
             plugin(change[0], change[1]);
             start();
             try {
-                JsonNode row = call(200, "GET", "/api/ai-models", null).get("models").get(0);
-                assertEquals("UNCONFIRMED", row.get("status").asText());
-                assertTrue(row.get("changedSinceConfirmation").asBoolean());
-                assertFalse(allowed("seg-net", ""));
+                JsonNode models = call(200, "GET", "/api/ai-models", null).get("models");
+                assertEquals("UNCONFIRMED", models.get(0).get("status").asText());
+                assertTrue(models.get(0).get("changedSinceConfirmation").asBoolean());
+                assertFalse(models.get(2).get("changedSinceConfirmation").asBoolean());
+                assertFalse(allowed("seg", change[0], null));
             } finally {
                 app.close();
             }
@@ -285,7 +301,7 @@ class AiReviewAndModelLedgerTest {
         plugin("2.0", SHA_A);
         start();
         try {
-            assertTrue(allowed("seg-net", ""), "確認した版と重みなら、起動し直しても確認済み");
+            assertTrue(allowed("seg", "2.0", null), "確認した版と重みなら、起動し直しても確認済み");
         } finally {
             app.close();
         }

@@ -16,7 +16,7 @@ import java.util.Map;
 /**
  * <ul>
  *   <li>{@code GET /api/ai-models} … 台帳</li>
- *   <li>{@code GET /api/ai-models/check?pluginId=&name=&version=&weightsSha256=} … 使ってよいか</li>
+ *   <li>{@code GET /api/ai-models/check?pluginId=&modelId=&version=&weightsSha256=} … 使ってよいか</li>
  *   <li>{@code PUT /api/ai-models/confirmation} … 利用者の確認（更新後の台帳を返す）</li>
  *   <li>{@code PUT /api/ai-models/policy} … 「確認済みだけ使う」の切り替え</li>
  * </ul>
@@ -37,10 +37,10 @@ public class AiModelController {
     }
 
     @GetMapping("/check")
-    public AiModelService.Check check(@RequestParam String pluginId, @RequestParam String name,
-                                      @RequestParam(required = false) String version,
+    public AiModelService.Check check(@RequestParam String pluginId, @RequestParam String modelId,
+                                      @RequestParam String version,
                                       @RequestParam(required = false) String weightsSha256) {
-        return service.check(pluginId, name, version, weightsSha256);
+        return service.check(pluginId, modelId, version, weightsSha256);
     }
 
     @PutMapping("/confirmation")

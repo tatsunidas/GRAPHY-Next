@@ -20,6 +20,7 @@ import { useUpdateState } from "../help/updateState";
 import { updateMenuLabel } from "../help/updateLabel";
 import { desktop, isDesktop } from "../desktopBridge";
 import { useWindowMenu } from "../window/windowMenuItems";
+import { fetchAiResults } from "../aireview/api";
 
 interface MenuItem {
   label: string;
@@ -97,6 +98,20 @@ export function MenuBar({
   }));
   const windowItems = useWindowMenu(t);
   const [open, setOpen] = useState<string | null>(null);
+  // AI 結果の確認は、この PC の保管庫を読むので standalone だけ
+  const aiReviewAvailable = isStandalone && !isDemo;
+  const [unreviewed, setUnreviewed] = useState(0);
+  // 件数は［機能］を開いたときに読む（起動時に保存ファイルを読みに行かない）
+  useEffect(() => {
+    if (open !== "function" || !aiReviewAvailable) return;
+    let cancelled = false;
+    fetchAiResults(true)
+      .then((l) => !cancelled && setUnreviewed(l.results.length))
+      .catch(() => !cancelled && setUnreviewed(0));
+    return () => {
+      cancelled = true;
+    };
+  }, [open, aiReviewAvailable]);
 
   useEffect(() => {
     const close = () => setOpen(null);
@@ -144,6 +159,13 @@ export function MenuBar({
         { label: t("main.toolbar.report"), onClick: () => onOpenTool("report") },
         { label: t("main.toolbar.reportManager"), onClick: () => onOpenTool("reportManager") },
         { label: t("dose.title"), onClick: () => onOpenTool("dose"), testId: "menu-item-dose" },
+        ...(aiReviewAvailable
+          ? [{
+              label: unreviewed > 0 ? t("aiReview.menuCount", { n: unreviewed }) : t("aiReview.menu"),
+              onClick: () => onOpenTool("aiReview"),
+              testId: "menu-item-ai-review",
+            }]
+          : []),
       ],
     },
     {
@@ -226,7 +248,7 @@ export function MenuBar({
             <div style={dropdown} onClick={(e) => e.stopPropagation()}>
               {m.items.map((it) => (
                 <button
-                  key={it.label}
+                  key={it.testId ?? it.label}
                   data-testid={it.testId}
                   disabled={it.disabled}
                   title={it.title}

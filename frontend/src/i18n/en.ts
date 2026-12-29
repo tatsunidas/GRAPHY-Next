@@ -102,6 +102,9 @@ import k_regvolume from "./en/regvolume";
 import k_renderenv from "./en/renderenv";
 import k_report from "./en/report";
 import k_reportManager from "./en/reportManager";
+import k_operator from "./en/operator";
+import k_aiReview from "./en/aiReview";
+import k_aiModels from "./en/aiModels";
 import k_resample from "./en/resample";
 import k_resource from "./en/resource";
 import k_restartNotice from "./en/restartNotice";
@@ -262,6 +265,9 @@ export const en: Record<string, string> = {
   ...k_renderenv,
   ...k_report,
   ...k_reportManager,
+  ...k_operator,
+  ...k_aiReview,
+  ...k_aiModels,
   ...k_resample,
   ...k_resource,
   ...k_restartNotice,

@@ -23,7 +23,7 @@ import java.util.Objects;
 
 /**
  * モデル台帳。一覧は入っているプラグインの申告から作り、利用者の確認だけを設定に保存する。
- * 確認は、確認した時の版と重みのハッシュに対するもので、どちらかが変われば未確認になる。
+ * 確認は（プラグイン id・モデル id・版）ごとで、重みのハッシュが変わっても未確認になる。
  */
 @Service
 public class AiModelService {
@@ -38,14 +38,15 @@ public class AiModelService {
 
     private static final Logger log = LoggerFactory.getLogger(AiModelService.class);
 
-    record Confirmation(Status status, String termsLocation, String version, String weightsSha256, Instant at,
-                        String by) {
+    record Confirmation(Status status, String termsLocation, String weightsSha256, Instant at, String by) {
     }
 
-    /** @param changedSinceConfirmation 確認した版・重みと違うので未確認に戻っている */
-    public record Model(String pluginId, String pluginName, ModelSpec model, Status status, String termsLocation,
-                        Instant confirmedAt, String confirmedBy, boolean changedSinceConfirmation,
-                        boolean selectable) {
+    /** @param changedSinceConfirmation 前に確認した版・重みと違うので未確認に戻っている */
+    public record Model(String pluginId, String pluginName, String modelId, String name, String version,
+                        List<String> capabilities, String weightsSha256, String weightsLicense, String codeLicense,
+                        List<String> modalities, String inputs, String gpu, List<String> outputs, String trainingData,
+                        boolean nonCommercial, Status status, String termsLocation, Instant confirmedAt,
+                        String confirmedBy, boolean changedSinceConfirmation, boolean selectable) {
     }
 
     public record Ledger(boolean confirmedOnly, List<Model> models) {
@@ -54,7 +55,7 @@ public class AiModelService {
     public record Check(boolean allowed, boolean registered, Status status, boolean confirmedOnly) {
     }
 
-    public record ConfirmRequest(String pluginId, String name, String version, String weightsSha256, Status status,
+    public record ConfirmRequest(String pluginId, String modelId, String version, String weightsSha256, Status status,
                                  String termsLocation) {
     }
 
@@ -80,10 +81,10 @@ public class AiModelService {
     }
 
     /**
-     * そのモデルを使ってよいか。版・ハッシュを渡すと、申告ではなく渡した値（実際に使うもの）で照合する。
+     * そのモデルを使ってよいか。重みのハッシュを渡すと、申告ではなく渡した値（実際に使うもの）で照合する。
      * 設定がオフなら常に許可。オンなら、登録があり確認済みのものだけ。
      */
-    public Check check(String pluginId, String name, String version, String weightsSha256) {
+    public Check check(String pluginId, String modelId, String version, String weightsSha256) {
         Map<String, String> all = settings.getAll();
         boolean only = confirmedOnly(all);
         for (PluginManifest p : plugins.manifests()) {
@@ -91,14 +92,12 @@ public class AiModelService {
                 continue;
             }
             for (ModelSpec m : p.models()) {
-                if (!m.name().equals(name)) {
+                if (!m.id().equals(modelId) || !m.version().equals(version)) {
                     continue;
                 }
-                Model row = model(p, m, all, only);
-                Status status = row.status();
-                boolean other = (version != null && !version.equals(m.version()))
-                        || (weightsSha256 != null && !weightsSha256.equalsIgnoreCase(m.weightsSha256()));
-                if (other && status == Status.CONFIRMED) {
+                Status status = model(p, m, all, only).status();
+                if (status == Status.CONFIRMED && lower(weightsSha256) != null
+                        && !lower(weightsSha256).equals(m.weightsSha256())) {
                     status = Status.UNCONFIRMED;
                 }
                 return new Check(!only || status == Status.CONFIRMED, true, status, only);
@@ -112,20 +111,20 @@ public class AiModelService {
         if (req == null || req.status() == null) {
             throw new IllegalArgumentException("status は必須です");
         }
+        // 画面を開いたあとでプラグインが更新されたら、読んでいない版を確認済みにしない
         ModelSpec m = plugins.manifests().stream()
                 .filter(p -> p.id().equals(req.pluginId()) && p.models() != null)
                 .flatMap(p -> p.models().stream())
-                .filter(x -> x.name().equals(req.name()))
+                .filter(x -> x.id().equals(req.modelId()) && x.version().equals(req.version()))
                 .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("そのモデルは登録されていません"));
-        String key = key(req.pluginId(), m.name());
+                .orElseThrow(() -> new IllegalArgumentException("そのモデルの版は登録されていません。一覧を読み直してください"));
+        String key = key(req.pluginId(), m.id(), m.version());
         if (req.status() == Status.UNCONFIRMED) {
             settings.deleteKeys(List.of(key));
             return;
         }
-        // 画面を開いたあとでプラグインが更新されたら、読んでいない版を確認済みにしない
-        if (!m.version().equals(req.version()) || !Objects.equals(m.weightsSha256(), lower(req.weightsSha256()))) {
-            throw new IllegalArgumentException("モデルの版か重みが変わっています。一覧を読み直してください");
+        if (!Objects.equals(m.weightsSha256(), lower(req.weightsSha256()))) {
+            throw new IllegalArgumentException("モデルの重みが変わっています。一覧を読み直してください");
         }
         String terms = req.termsLocation() == null ? "" : req.termsLocation().strip();
         if (req.status() == Status.CONFIRMED && terms.isEmpty()) {
@@ -135,11 +134,11 @@ public class AiModelService {
             throw new IllegalArgumentException("条文の場所は 1000 文字までです");
         }
         if (key.length() > 200) {
-            throw new IllegalArgumentException("プラグイン id とモデル名が長すぎて保存できません");
+            throw new IllegalArgumentException("プラグイン id・モデル id・版が長すぎて保存できません");
         }
         try {
             settings.putAll(Map.of(key, mapper.writeValueAsString(new Confirmation(req.status(),
-                    terms.isEmpty() ? null : terms, m.version(), m.weightsSha256(), Instant.now(),
+                    terms.isEmpty() ? null : terms, m.weightsSha256(), Instant.now(),
                     OperatorProfile.from(settings.getAll()).name()))));
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);
@@ -155,15 +154,26 @@ public class AiModelService {
     }
 
     private Model model(PluginManifest p, ModelSpec m, Map<String, String> all, boolean only) {
-        Confirmation c = read(all.get(key(p.id(), m.name())));
+        Confirmation c = read(all.get(key(p.id(), m.id(), m.version())));
         boolean changed = c != null
-                && !(m.version().equals(c.version()) && Objects.equals(m.weightsSha256(), c.weightsSha256()));
-        Status status = c != null && !changed ? c.status()
-                : m.nonCommercial() ? Status.NONCOMMERCIAL : Status.UNCONFIRMED;
+                ? !Objects.equals(m.weightsSha256(), c.weightsSha256())
+                : confirmedOtherVersion(p, m.id(), all);
         Confirmation valid = changed ? null : c;
-        return new Model(p.id(), p.name(), m, status, valid == null ? null : valid.termsLocation(),
+        Status status = valid != null ? valid.status()
+                : m.nonCommercial() ? Status.NONCOMMERCIAL : Status.UNCONFIRMED;
+        return new Model(p.id(), p.name(), m.id(), m.name(), m.version(), m.capabilities(), m.weightsSha256(),
+                m.weightsLicense(), m.codeLicense(), m.modalities(), m.inputs(), m.gpu(), m.outputs(),
+                m.trainingData(), m.nonCommercial(), status, valid == null ? null : valid.termsLocation(),
                 valid == null ? null : valid.at(), valid == null ? null : valid.by(), changed,
                 !only || status == Status.CONFIRMED);
+    }
+
+    /** 今は申告されていない版に確認の記録がある（＝版が替わった）。 */
+    private static boolean confirmedOtherVersion(PluginManifest p, String modelId, Map<String, String> all) {
+        String prefix = CONFIRM_PREFIX + p.id() + "/" + modelId + "/";
+        return all.keySet().stream().filter(k -> k.startsWith(prefix))
+                .anyMatch(k -> p.models().stream().noneMatch(
+                        x -> x.id().equals(modelId) && k.equals(prefix + x.version())));
     }
 
     private Confirmation read(String json) {
@@ -178,8 +188,8 @@ public class AiModelService {
         }
     }
 
-    private static String key(String pluginId, String name) {
-        return CONFIRM_PREFIX + pluginId + "/" + name;
+    private static String key(String pluginId, String modelId, String version) {
+        return CONFIRM_PREFIX + pluginId + "/" + modelId + "/" + version;
     }
 
     private static String lower(String s) {
