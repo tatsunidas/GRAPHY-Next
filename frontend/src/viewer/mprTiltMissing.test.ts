@@ -23,7 +23,8 @@ vi.mock("@cornerstonejs/core", async (orig) => {
     volumeLoader: { createLocalVolume: (id: string, opts: Record<string, unknown>) => { created.push({ id, opts }); } },
   };
 });
-vi.mock("./pixelCalibration", () => ({ getModalityCalibration: () => ({ scale: 1, offset: 0 }) }));
+const cal = { scale: 1, offset: 0 };
+vi.mock("./pixelCalibration", () => ({ getModalityCalibration: () => cal }));
 
 import { buildMprVolume, assembleCtSourceVolume } from "./mpr";
 import { correctGantryTilt } from "./gantryTiltCorrect";
@@ -135,5 +136,31 @@ describe("チルト補正の前に、欠損・不等間隔を格子に載せる"
     const r = await buildMprVolume(ids, "CT", "vol-2");
     expect(r.corrected).toBe(true);
     expect(r.grid).toBeUndefined();
+  });
+});
+
+describe("傾いた CT の体積は値を欠かさない", () => {
+  beforeEach(() => { Object.assign(cal, { scale: 1, offset: 0 }); });
+  const centre = async () => (await assembleCtSourceVolume(makeStack(range(N), true)))!.data;
+
+  it("整数の値は Int16 のまま", async () => {
+    cal.offset = -1024;
+    const d = await centre();
+    expect(d).toBeInstanceOf(Int16Array);
+    expect(Math.max(...d)).toBe(-24);
+  });
+
+  it("小数の値は丸めない", async () => {
+    cal.scale = 0.0025;
+    const d = await centre();
+    expect(d).toBeInstanceOf(Float32Array);
+    expect(Math.max(...d)).toBeCloseTo(2.5, 6);
+  });
+
+  it("16bit を超える値は回り込まない", async () => {
+    cal.scale = 50;
+    const d = await centre();
+    expect(Math.max(...d)).toBe(50000);
+    cal.scale = 1;
   });
 });
