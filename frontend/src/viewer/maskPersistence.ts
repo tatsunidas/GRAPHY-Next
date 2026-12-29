@@ -18,6 +18,8 @@ export interface SavedMaskMeta {
   /** 必須。患者を特定できないマスクは保存しない（#533 の方針。復元先の患者が決まらない）。 */
   patientKey: string;
   seriesLabel?: string;
+  /** 一覧に添える説明（AI で作ったマスクの出所など）。 */
+  description?: string;
   scope?: RoiScope;
   origin?: RoiScope;
   groupId?: string;
@@ -42,6 +44,7 @@ export function toSavedMaskMeta(m: RoiMaskMeta | undefined): SavedMaskMeta | nul
   const out: SavedMaskMeta = { patientKey: m.patientKey };
   if (m.label !== undefined) out.label = m.label;
   if (m.seriesLabel !== undefined) out.seriesLabel = m.seriesLabel;
+  if (m.description) out.description = m.description;
   if (m.scope) out.scope = m.scope;
   if (m.origin) out.origin = m.origin;
   if (m.groupId) {
@@ -107,6 +110,7 @@ export function parseSavedMaskMeta(json: string | null | undefined): SavedMaskMe
   const out: SavedMaskMeta = { patientKey: m.patientKey };
   if (typeof m.label === "string") out.label = m.label;
   if (typeof m.seriesLabel === "string") out.seriesLabel = m.seriesLabel;
+  if (typeof m.description === "string") out.description = m.description;
   const scope = sanitizeScope(m.scope);
   if (scope) out.scope = scope;
   const origin = sanitizeScope(m.origin);

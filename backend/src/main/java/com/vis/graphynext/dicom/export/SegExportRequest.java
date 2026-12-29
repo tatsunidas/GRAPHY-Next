@@ -115,13 +115,21 @@ public record SegExportRequest(
      * @param frames      非空スライスのフレーム群
      * @param trackingId  追跡 ID（病変の名前。SR の Tracking Identifier と同じ）。省略可能。あれば TrackingID・TrackingUID を書く
      * @param trackingUid 追跡 UID。省略時は、検査・出所・追跡 ID で本体が記録した値（SR と同じ値）を使う
+     * @param algorithm   この区域を計算したアルゴリズム。本体の機能で作った区域に使う（プラグインの出所は
+     *                    {@link Producer#algorithm}）。省略可
      */
     public record Segment(int number, String label, int[] color, String description, List<Frame> frames,
-                          String trackingId, String trackingUid) {
+                          String trackingId, String trackingUid, AiAlgorithm algorithm) {
+
+        /** 区域ごとの来歴を持たない形。 */
+        public Segment(int number, String label, int[] color, String description, List<Frame> frames,
+                       String trackingId, String trackingUid) {
+            this(number, label, color, description, frames, trackingId, trackingUid, null);
+        }
 
         /** 追跡 ID を持たない従来の形。 */
         public Segment(int number, String label, int[] color, String description, List<Frame> frames) {
-            this(number, label, color, description, frames, null, null);
+            this(number, label, color, description, frames, null, null, null);
         }
     }
 

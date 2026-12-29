@@ -51,6 +51,10 @@ public class InferenceService {
     static final int MAX_SESSIONS = 4;
     private static final int MAX_PARAMS = 64 * 1024;
     private static final int MAX_SERVER_JSON = 1 << 20;
+    private static final int MAX_STROKE_POINTS = 4096;
+    /** 本体の画面が開くセッションの持ち主。プラグインの id には使えない文字を含む。 */
+    public static final String CORE_OWNER = "@core";
+    static final String CORE_NAME = "GRAPHY-Next";
 
     enum State { PENDING, APPROVED, OPENING, OPEN, CLOSED }
 
@@ -76,6 +80,10 @@ public class InferenceService {
 
     public record Outcome(boolean changed, int foreground, List<VolumeResult> results, String serverJson,
                           String model, String version) {
+    }
+
+    /** @param undone 戻すものがあって戻した */
+    public record Undone(boolean undone, Outcome outcome) {
     }
 
     public record Status(String id, String label, String kind, String state, GpuInfo gpu, String checkedAt) {
@@ -270,6 +278,15 @@ public class InferenceService {
         if (s.capabilities.bbox2d()) {
             interactions.add("box");
         }
+        // なぞりと取り消しは本体の画面にだけある（プラグインの口には無い）
+        if (CORE_OWNER.equals(s.pluginId)) {
+            if (s.capabilities.scribble()) {
+                interactions.add("scribble");
+            }
+            if (s.capabilities.undo() && s.capabilities.undoLevels() > 0) {
+                interactions.add("undo");
+            }
+        }
         return new Opened(s.id, ref(s.server), s.image.grid(), interactions, List.of(), s.capabilities.license(),
                 s.capabilities.version(), s.image.sliceSopUids());
     }
@@ -319,6 +336,132 @@ public class InferenceService {
                 throw new InferenceException("box-not-planar");
             }
             return prompt(s, "box", (c, shape) -> c.addBox(s.lease, box, include, shape));
+        }
+    }
+
+    /**
+     * 1 枚の面内のなぞり。点の列（患者座標 mm）を結んだ線を、サーバーが勧める太さで塗って送る。
+     */
+    public Outcome scribble(String pluginId, String id, double[][] path, boolean include) {
+        Session s = open(pluginId, id, InferenceServerRegistry.NNINTERACTIVE);
+        synchronized (s) {
+            requireOpen(s);
+            if (!s.capabilities.scribble()) {
+                throw new InferenceException("unsupported-interaction");
+            }
+            Stroke k = stroke(s.image.grid(), path, s.capabilities.scribbleThickness());
+            return prompt(s, "scribble",
+                    (c, shape) -> c.addScribble(s.lease, k.values(), k.box(), include, shape));
+        }
+    }
+
+    record Stroke(int[][] box, byte[] values) {
+    }
+
+    /** なぞった線を画素にする。線が 2 枚以上のスライスにまたがるものは断る。 */
+    static Stroke stroke(InferenceGrid grid, double[][] path, int[] thickness) {
+        if (path == null || path.length < 2 || path.length > MAX_STROKE_POINTS) {
+            throw new InferenceException("bad-request", "path");
+        }
+        double[][] c = new double[path.length][];
+        for (int n = 0; n < path.length; n++) {
+            c[n] = grid.continuousIndexOf(path[n]);
+        }
+        int[] d = grid.dims();
+        int k = (int) Math.min(d[2] - 1, Math.max(0, Math.round(c[0][2])));
+        for (double[] p : c) {
+            if (Math.abs(p[2] - k) > 0.5 + 1e-6) {
+                throw new InferenceException("scribble-not-planar");
+            }
+        }
+        double rx = Math.max(1, thickness[2]) / 2.0;
+        double ry = Math.max(1, thickness[1]) / 2.0;
+        byte[] plane = new byte[d[0] * d[1]];
+        int[] min = {d[0], d[1]};
+        int[] max = {-1, -1};
+        for (int n = 1; n < c.length; n++) {
+            double dx = c[n][0] - c[n - 1][0];
+            double dy = c[n][1] - c[n - 1][1];
+            int steps = Math.max(1, (int) Math.ceil(Math.hypot(dx, dy) * 2));
+            for (int t = 0; t <= steps; t++) {
+                double x = c[n - 1][0] + dx * t / steps;
+                double y = c[n - 1][1] + dy * t / steps;
+                // 線の通る画素は必ず塗り、そのまわりは太さの楕円の中を塗る
+                stamp(plane, d, (int) Math.round(x), (int) Math.round(y), min, max);
+                for (int j = (int) Math.ceil(y - ry); j <= y + ry; j++) {
+                    for (int i = (int) Math.ceil(x - rx); i <= x + rx; i++) {
+                        double u = (i - x) / rx;
+                        double w = (j - y) / ry;
+                        if (u * u + w * w <= 1) {
+                            stamp(plane, d, i, j, min, max);
+                        }
+                    }
+                }
+            }
+        }
+        int width = max[0] - min[0] + 1;
+        byte[] values = new byte[width * (max[1] - min[1] + 1)];
+        for (int j = min[1]; j <= max[1]; j++) {
+            System.arraycopy(plane, j * d[0] + min[0], values, (j - min[1]) * width, width);
+        }
+        return new Stroke(new int[][]{{k, k + 1}, {min[1], max[1] + 1}, {min[0], max[0] + 1}}, values);
+    }
+
+    private static void stamp(byte[] plane, int[] d, int i, int j, int[] min, int[] max) {
+        if (i < 0 || j < 0 || i >= d[0] || j >= d[1]) {
+            return;
+        }
+        plane[j * d[0] + i] = 1;
+        min[0] = Math.min(min[0], i);
+        min[1] = Math.min(min[1], j);
+        max[0] = Math.max(max[0], i);
+        max[1] = Math.max(max[1], j);
+    }
+
+    // ── 取り消し・全消去・切断の確認 ─────────────────────────────
+
+    public Undone undo(String pluginId, String id) {
+        Session s = open(pluginId, id, InferenceServerRegistry.NNINTERACTIVE);
+        synchronized (s) {
+            requireOpen(s);
+            if (!s.capabilities.undo()) {
+                throw new InferenceException("unsupported-interaction");
+            }
+            boolean[] ran = new boolean[1];
+            Outcome o = prompt(s, "undo", (c, shape) -> {
+                NnInteractiveClient.Diff diff = c.undo(s.lease, shape);
+                ran[0] = diff.ran();
+                return diff;
+            });
+            return new Undone(ran[0], o);
+        }
+    }
+
+    public Outcome reset(String pluginId, String id) {
+        Session s = open(pluginId, id, InferenceServerRegistry.NNINTERACTIVE);
+        synchronized (s) {
+            requireOpen(s);
+            int[] d = s.image.grid().dims();
+            return prompt(s, "reset", (c, shape) -> {
+                c.resetInteractions(s.lease);
+                return new NnInteractiveClient.Diff(new int[][]{{0, d[2]}, {0, d[1]}, {0, d[0]}},
+                        new byte[s.image.grid().voxels()], true);
+            });
+        }
+    }
+
+    /** サーバーとのつながりをその場で確かめる。切れていればセッションごと捨てる。 */
+    public void alive(String pluginId, String id) {
+        Session s = open(pluginId, id, InferenceServerRegistry.NNINTERACTIVE);
+        synchronized (s) {
+            requireOpen(s);
+            try {
+                new NnInteractiveClient(s.server, mapper).heartbeat(s.lease);
+                s.lastBeat = System.currentTimeMillis();
+            } catch (InferenceException e) {
+                fail(s, e);
+                throw e;
+            }
         }
     }
 

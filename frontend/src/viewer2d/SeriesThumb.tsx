@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { AiGeneratedThumbMark } from "../inference/aiOrigin";
 import { useEffect, useRef, useState } from "react";
 import { utilities as csUtils } from "@cornerstonejs/core";
 import { fetchInstances, fetchSeriesLayout, type Series } from "../api";
@@ -148,6 +149,7 @@ export function SeriesThumb({
       ) : (
         <canvas ref={canvasRef} width={THUMB_INNER} height={THUMB_INNER} />
       )}
+      <AiGeneratedThumbMark seriesUid={series.seriesInstanceUid} />
       {MARKS[state] && (
         <span
           data-testid="series-thumb-mark"

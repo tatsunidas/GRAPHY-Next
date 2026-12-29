@@ -5,6 +5,7 @@
 // 2D ビューアのタイルを、画面に見えているとおりの 1 枚の画像にする（SC 保存用）。
 // 画面の要素（重ねの canvas・SVG・四隅の文字・方位文字・スケールバー）の実際の位置・書体・色を読んで
 // canvas に写す。Viewer2D 本体の描画ロジックを複製しない（複製するとずれる）。
+import { drawAiStamp, isAiStampedTile } from "./aiStamp";
 import { getEnabledElement, metaData } from "@cornerstonejs/core";
 
 /** 画面の要素の種類。ダイアログのチェックに対応する（`always` は選ばせない）。 */
@@ -306,6 +307,8 @@ export function captureTileSnapshot(host: HTMLDivElement, opts: { modality?: str
     } catch { pixelSpacing = null; }
   }
 
+  // AI が生成した画像の帯は、選んだ要素に依らず一番上に入れる（重ね合わせの有無の判定には数えない）
+  const stamp = isAiStampedTile(host);
   const has = (g: CaptureGroup) => layers.some((l) => l.group === g);
   return {
     available: { roi: opts.roiCount > 0 && has("roi"), text: has("text"), orient: has("orient"), colorbar: !!colorbar },
@@ -327,6 +330,7 @@ export function captureTileSnapshot(host: HTMLDivElement, opts: { modality?: str
         await l.paint(ctx);
       }
       if (extra && colorbar) await colorbar.paint(ctx);
+      if (stamp) drawAiStamp(ctx, origin.width);
       return out.toDataURL("image/png");
     },
   };

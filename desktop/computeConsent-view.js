@@ -9,7 +9,7 @@ window.graphyConsent.onShow(({ detail, strings: s }) => {
   const title = inference ? s.titleInference : local ? s.titleLocal : s.title;
   document.title = title;
   $("title").textContent = title;
-  $("lead").textContent = fmt(inference ? s.leadInference : local ? s.leadLocal : s.lead, { plugin: detail.pluginName });
+  $("lead").textContent = fmt(inference ? (detail.pluginId === "@core" ? s.leadInferenceCore : s.leadInference) : local ? s.leadLocal : s.lead, { plugin: detail.pluginName });
   $("k-dest").textContent = s.destination;
   $("dest-label").textContent = local ? s.thisPc : detail.endpointLabel;
   $("dest-url").textContent = detail.endpointUrl;

@@ -49,6 +49,8 @@ export interface SeriesExportArgs {
   onProgress?: (done: number, total: number) => void;
   sink: SeriesSink;
   codec?: RasterCodec;
+  /** AI が生成した画像（{@link ExportInputs.aiStamp}）。 */
+  aiStamp?: boolean;
   /** 1 枚分の画素を符号化の前に加工する（動画の向き・切り出し）。省略時は読んだまま。 */
   transform?: (slice: SeriesSlice, index: number) => SeriesSlice;
   /** ファイル名の上書き（ids と同じ長さ）。省略時は {@link seriesFileNames}。 */
@@ -120,7 +122,7 @@ export async function runSeriesExport(a: SeriesExportArgs): Promise<SeriesExport
         kind: "gray", values: slice.values, width: slice.width, height: slice.height, unit: slice.unit,
         window: win, invert: a.window?.invert ?? false, lut: a.lut, tone: a.toneOf ? a.toneOf(a.ids[i]) : null, pixelSpacing: slice.pixelSpacing,
       };
-      const { bytes } = await buildExportBytes({ selection, screenUrl: null, screenPixelSpacing: null, source }, codec);
+      const { bytes } = await buildExportBytes({ selection, screenUrl: null, screenPixelSpacing: null, source, aiStamp: a.aiStamp }, codec);
       if (a.isCancelled()) { await safeAbort(); return { status: "cancelled" }; }
       await a.sink.write(names[i], bytes);
       done++;

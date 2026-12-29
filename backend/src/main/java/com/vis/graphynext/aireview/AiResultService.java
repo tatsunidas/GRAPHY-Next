@@ -62,6 +62,25 @@ public class AiResultService {
         this.layout = layout;
     }
 
+    /** @param aiGenerated 画素そのものが AI の計算で作られた画像（派生画像・Parametric Map） */
+    public record SeriesOrigin(boolean aiGenerated, List<AiProvenance.Algorithm> algorithms) {
+    }
+
+    /** シリーズの表示に「AI が生成した画像」と出すか。SEG・GSPS は画像ではないので出さない。 */
+    public SeriesOrigin seriesOrigin(String seriesUid) {
+        List<DicomInstance> insts = source.bySeries(seriesUid);
+        if (!insts.isEmpty()) {
+            String modality = insts.get(0).getModality();
+            if (!"SEG".equals(modality) && !"PR".equals(modality)) {
+                Header h = header(insts.get(0), layout.resolveForRead(insts.get(0)));
+                if (h != null && !h.algorithms().isEmpty()) {
+                    return new SeriesOrigin(true, h.algorithms());
+                }
+            }
+        }
+        return new SeriesOrigin(false, List.of());
+    }
+
     public Listing list(boolean unreviewedOnly) {
         Map<String, AiReviewEntry> latest = new HashMap<>();
         for (AiReviewEntry e : reviews.findAllByOrderByIdAsc()) {

@@ -1130,6 +1130,8 @@ export interface SegExportSegment {
   frames: SegExportFrame[];
   /** 病変の追跡 ID（計測 SR の `trackingId` と同じ値）。省略可能。追跡 UID は本体が採番する。 */
   trackingId?: string | null;
+  /** この区域を計算したアルゴリズム（本体の AI の機能で作ったマスク）。 */
+  algorithm?: import("./plugins/pluginTypes").PluginAlgorithm | null;
 }
 export interface SegExportRequest {
   studyInstanceUid: string;

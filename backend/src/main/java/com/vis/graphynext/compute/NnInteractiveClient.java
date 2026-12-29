@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.nio.file.Path;
@@ -15,7 +16,7 @@ import java.time.Duration;
 
 /**
  * nnInteractive の推論サーバーの口（公式の server/client、版は fw/inference-server-design.md）。
- * 使うのは画像 1 回と点・箱だけ。
+ * 画像は 1 回だけ送り、その後は点・箱・なぞり・取り消し・全消去を送る。
  */
 final class NnInteractiveClient {
 
@@ -26,10 +27,12 @@ final class NnInteractiveClient {
     static final String LEASE = "X-Lease-Token";
 
     /** 変わった部分。{@code bbox} が null なら変化なし。{@code values} は bbox の中の 0/1。 */
-    record Diff(int[][] bbox, byte[] values) {
+    record Diff(int[][] bbox, byte[] values, boolean ran) {
     }
 
-    record Capabilities(boolean points, boolean bbox2d, String license, String version) {
+    /** @param scribbleThickness 画像の軸 [z, y, x] ごとの、サーバーが勧めるなぞりの太さ（画素） */
+    record Capabilities(boolean points, boolean bbox2d, boolean scribble, boolean undo, int undoLevels,
+                        int[] scribbleThickness, String license, String version) {
     }
 
     record Lease(String token, double livenessSeconds) {
@@ -49,8 +52,23 @@ final class NnInteractiveClient {
         if (!s.isObject()) {
             throw new InferenceException("bad-response", "capabilities");
         }
+        boolean undo = j.path("supports_undo").asBoolean(false);
         return new Capabilities(s.path("points").asBoolean(false), s.path("bbox2d").asBoolean(false),
-                text(j.path("license")), text(j.path("inference_session_version")));
+                s.path("scribble").asBoolean(false), undo, undo ? Math.max(0, j.path("undo_levels").asInt(1)) : 0,
+                thickness(j.path("preferred_scribble_thickness")), text(j.path("license")),
+                text(j.path("inference_session_version")));
+    }
+
+    /** 数 1 つか、軸ごとの 3 つ。宣言が無い・外れた値のときは公式の既定の 2。 */
+    private static int[] thickness(JsonNode n) {
+        int[] out = {2, 2, 2};
+        for (int i = 0; i < 3; i++) {
+            JsonNode v = n.isArray() && n.size() == 3 ? n.get(i) : n;
+            if (v.isNumber() && v.asDouble() >= 1 && v.asDouble() <= 32) {
+                out[i] = (int) Math.round(v.asDouble());
+            }
+        }
+        return out;
     }
 
     Lease claim() {
@@ -113,6 +131,43 @@ final class NnInteractiveClient {
         return diff(post(lease, "add_bbox_interaction", b, PREDICT), shape);
     }
 
+    /**
+     * @param values 箱の中の 0/1（z が最も遅い）。1 がなぞった画素
+     * @param box    半開区間 [[lo,hi] × (z, y, x)]。{@code values} の大きさはこの箱と同じ
+     */
+    Diff addScribble(String lease, byte[] values, int[][] box, boolean include, int[] shape) {
+        ObjectNode meta = mapper.createObjectNode().put("include_interaction", include).put("run_prediction", true)
+                .put("override_capability_checks", false);
+        var a = meta.putArray("interaction_bbox");
+        long[] sub = new long[3];
+        for (int i = 0; i < 3; i++) {
+            a.addArray().add(box[i][0]).add(box[i][1]);
+            sub[i] = box[i][1] - box[i][0];
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(values.length + 128);
+        try {
+            BlosArrays.Writer w = new BlosArrays.Writer(out, "uint8", sub, values.length, 1);
+            w.write(values, values.length);
+            w.finish();
+        } catch (IOException e) {
+            throw new InferenceException("bad-request", "scribble");
+        }
+        return diff(InferenceHttp.request(server, "add_scribble_interaction", PREDICT).header(LEASE, lease)
+                .header("X-Meta", meta.toString())
+                .header("Content-Type", "application/octet-stream")
+                .POST(BodyPublishers.ofByteArray(out.toByteArray())), shape);
+    }
+
+    /** 直前の指定を戻す。戻すものが無ければ {@link Diff#ran()} が false。 */
+    Diff undo(String lease, int[] shape) {
+        return diff(post(lease, "undo", mapper.createObjectNode(), PREDICT), shape);
+    }
+
+    /** サーバー側の指定と結果を全部消す。 */
+    void resetInteractions(String lease) {
+        InferenceHttp.send(post(lease, "reset_interactions", mapper.createObjectNode(), PREDICT), JSON_MAX);
+    }
+
     void heartbeat(String lease) {
         InferenceHttp.send(InferenceHttp.request(server, "heartbeat", SHORT).header(LEASE, lease)
                 .POST(BodyPublishers.noBody()), JSON_MAX);
@@ -146,7 +201,7 @@ final class NnInteractiveClient {
             throw new InferenceException("bad-response", "meta");
         }
         if (meta.get("bbox").isNull() || !meta.get("ran_prediction").asBoolean()) {
-            return new Diff(null, null);
+            return new Diff(null, null, meta.get("ran_prediction").asBoolean());
         }
         JsonNode bb = meta.get("bbox");
         if (bb.size() != 3) {
@@ -178,7 +233,7 @@ final class NnInteractiveClient {
                 throw new InferenceException("label-out-of-range");
             }
         }
-        return new Diff(box, a.data());
+        return new Diff(box, a.data(), true);
     }
 
     private JsonNode json(InferenceHttp.Response r) {

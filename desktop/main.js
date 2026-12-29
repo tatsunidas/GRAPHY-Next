@@ -3997,6 +3997,22 @@ const isAppRendererUrl = (url) => (DEV ? String(url).startsWith(DEV_URL) : Strin
 app.on("web-contents-created", (_e, wc) => {
   wc.on("did-finish-load", () => recovery.onLoaded(wc.id));
   wc.once("destroyed", () => recovery.forget(wc.id));
+  // 画面が「閉じる前に確認がいる」とき（確定していないマスクがある）。Electron は何も出さずに閉じるのを止めるので、ここで聞く
+  wc.on("will-prevent-unload", (e) => {
+    const win = BrowserWindow.fromWebContents(wc);
+    const ja = String(app.getLocale() || "").startsWith("ja");
+    const options = {
+      type: "warning",
+      buttons: ja ? ["戻る", "閉じて捨てる"] : ["Back", "Close and discard"],
+      defaultId: 0,
+      cancelId: 0,
+      title: ja ? "確定していないマスクがあります" : "There is an unconfirmed mask",
+      message: ja ? "確定していないマスクがあります" : "There is an unconfirmed mask",
+      detail: ja ? "閉じると、仮のマスクと指定は消えます。" : "Closing discards the draft mask and the prompts.",
+    };
+    const choice = win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options);
+    if (choice === 1) e.preventDefault(); // preventDefault＝閉じる
+  });
 });
 app.on("render-process-gone", (_e, wc, details) => {
   const reason = details && details.reason;

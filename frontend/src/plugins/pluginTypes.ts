@@ -910,6 +910,10 @@ export interface PluginInferenceApi {
       output?: "mask" | "probability" | "image";
       /** モデルがラベルを宣言しないときに、受け付ける値を指定する。 */
       labels?: Array<{ value: number; name: string }>;
+      /** 確率の結果のとき、本体の「確率のしきい値」の初期値（0〜1）。省略は 0.50。 */
+      threshold?: number;
+      /** 確率の結果の名前（塗り ROI の名前の頭になる）。 */
+      resultName?: string;
     },
   ): Promise<PluginInferenceOutcome>;
   /** 点・箱を `saveAnnotationState` の items にする。 */

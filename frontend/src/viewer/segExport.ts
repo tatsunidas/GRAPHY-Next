@@ -8,6 +8,7 @@
  * SOPInstanceUID・IPP・幾何を metadata から解決して backend `/api/dicom/seg` へ送る。
  * 設計 `fw/dicom-seg-rtstruct-design.md` S1。
  */
+import { aiOriginOfCustom } from "./aiMaskOrigin";
 import { segSliceMeasures } from "./segSliceMeasures";
 import { cache, metaData } from "@cornerstonejs/core";
 import { segmentation as csSeg } from "@cornerstonejs/tools";
@@ -175,7 +176,8 @@ export async function exportMaskAsSeg(
     const description = vol
       ? `Volume: ${vol.volumeMl === undefined ? "n/a" : `${vol.volumeMl.toFixed(2)} mL`} (${vol.voxels} voxels, ${vol.slices} slices)`
       : null;
-    segments.push({ number: segIndex, label, color, description, frames });
+    const algorithm = aiOriginOfCustom(meta?.custom);
+    segments.push({ number: segIndex, label, color, description, frames, ...(algorithm ? { algorithm } : {}) });
   }
   if (!segments.length) return { ok: false, reason: "empty" };
 

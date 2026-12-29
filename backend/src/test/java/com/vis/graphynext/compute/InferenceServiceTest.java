@@ -56,6 +56,8 @@ class InferenceServiceTest {
     private volatile byte[] uploaded;
     private volatile String mode = "ok";
     private volatile byte[] resultNifti;
+    private volatile int[][] lastBox;
+    private volatile boolean scribbleInclude;
     private Path audit;
 
     @BeforeEach
@@ -91,7 +93,9 @@ class InferenceServiceTest {
         switch (path) {
             case "capabilities" -> {
                 assertEquals("Bearer secret-token", x.getRequestHeaders().getFirst("Authorization"));
-                json(x, "{\"supported_interactions\":{\"points\":true,\"bbox2d\":true},\"license\":\"CC BY-NC-SA 4.0\"}");
+                json(x, "{\"supported_interactions\":{\"points\":true,\"bbox2d\":true,\"scribble\":true},"
+                        + "\"supports_undo\":true,\"undo_levels\":10,\"preferred_scribble_thickness\":[1,1,1],"
+                        + "\"license\":\"CC BY-NC-SA 4.0\"}");
             }
             case "healthz" -> json(x, "{\"ok\":true}");
             case "claim" -> json(x, "{\"lease_token\":\"abc123\",\"liveness_timeout_seconds\":60}");
@@ -129,6 +133,30 @@ class InferenceServiceTest {
                 x.getResponseHeaders().add("X-Meta", "{\"ran_prediction\":true,\"bbox\":" + mapper.writeValueAsString(box) + "}");
                 reply(x, "application/octet-stream", out.toByteArray());
             }
+            case "add_scribble_interaction" -> {
+                JsonNode meta = mapper.readTree(x.getRequestHeaders().getFirst("X-Meta"));
+                assertEquals("application/octet-stream", x.getRequestHeaders().getFirst("Content-Type"));
+                BlosArrays.Array a = BlosArrays.readBytesArray(body, 1000);
+                int[][] box = mapper.treeToValue(meta.get("interaction_bbox"), int[][].class);
+                for (int i = 0; i < 3; i++) {
+                    assertEquals(box[i][1] - box[i][0], a.shape()[i], "配列の大きさは箱と同じ");
+                }
+                scribbleInclude = meta.get("include_interaction").asBoolean();
+                lastBox = box;
+                diff(x, box, a.data());
+            }
+            case "undo" -> {
+                assertEquals("{}", new String(body, StandardCharsets.UTF_8));
+                if (lastBox == null) {
+                    x.getResponseHeaders().add("X-Meta", "{\"ran_prediction\":false,\"bbox\":null}");
+                    reply(x, "application/octet-stream", new byte[0]);
+                    return;
+                }
+                int[][] box = lastBox;
+                lastBox = null;
+                diff(x, box, new byte[(box[0][1] - box[0][0]) * (box[1][1] - box[1][0]) * (box[2][1] - box[2][0])]);
+            }
+            case "reset_interactions" -> json(x, "{}");
             case "info/" -> json(x, "{\"name\":\"app\",\"version\":\"1\",\"models\":{\"seg\":{\"type\":\"segmentation\","
                     + "\"labels\":{\"liver\":1}},\"prob\":{\"type\":\"others\",\"labels\":[]}}}");
             case "logs/gpu" -> reply(x, "text/plain", SMI.getBytes(StandardCharsets.UTF_8));
@@ -151,6 +179,16 @@ class InferenceServiceTest {
                 x.close();
             }
         }
+    }
+
+    private void diff(HttpExchange x, int[][] box, byte[] v) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        long[] shape = {box[0][1] - box[0][0], box[1][1] - box[1][0], box[2][1] - box[2][0]};
+        BlosArrays.Writer w = new BlosArrays.Writer(out, "uint8", shape, v.length, 1);
+        w.write(v, v.length);
+        w.finish();
+        x.getResponseHeaders().add("X-Meta", "{\"ran_prediction\":true,\"bbox\":" + mapper.writeValueAsString(box) + "}");
+        reply(x, "application/octet-stream", out.toByteArray());
     }
 
     static final String SMI = """
@@ -186,6 +224,87 @@ class InferenceServiceTest {
 
     private static String reason(Runnable r) {
         return assertThrows(InferenceException.class, r::run).reason();
+    }
+
+    // ── 本体の画面の対話型セッション ───────────────────────────
+
+    private InferenceService.Opened openCore() {
+        InferenceService.Prepared p = service.prepare(InferenceService.CORE_OWNER, InferenceService.CORE_NAME, "nn",
+                STUDY, CT_SERIES);
+        String hash = (String) service.consentDetail(p.requestId()).orElseThrow().get("contentHash");
+        assertEquals("not-approved", reason(() -> service.open(InferenceService.CORE_OWNER, p.requestId())));
+        assertEquals(0, count("set_image"), "同意の前は送らない");
+        assertTrue(service.decide(p.requestId(), true, hash));
+        return service.open(InferenceService.CORE_OWNER, p.requestId());
+    }
+
+    /** 画素 (i, j, k) の患者座標。格子は sendsTheImageOnce… で確かめた値。 */
+    private static double[] lps(double i, double j, double k) {
+        return new double[]{-10 + 0.5 * i, -20 + 0.8 * j, 5 + 2.5 * k};
+    }
+
+    private static List<Integer> on(byte[] mask) {
+        List<Integer> out = new ArrayList<>();
+        for (int i = 0; i < mask.length; i++) {
+            if (mask[i] != 0) {
+                out.add(i);
+            }
+        }
+        return out;
+    }
+
+    private byte[] mask(String sid) {
+        return service.data(InferenceService.CORE_OWNER, sid, "mask");
+    }
+
+    @Test
+    void scribblePaintsTheDrawnColumnAndUndoAndResetTakeItBack() {
+        InferenceService.Opened o = openCore();
+        assertTrue(o.interactions().containsAll(List.of("point", "box", "scribble", "undo")));
+        // 列 3 を行 0 から 2 まで縦になぞる（列 4・行 3 なので、行と列を入れ替えると画像の外か別の画素になる）
+        InferenceService.Outcome r = service.scribble(InferenceService.CORE_OWNER, o.sessionId(),
+                new double[][]{lps(3, 0, 1), lps(3, 2, 1)}, false);
+        assertFalse(scribbleInclude, "除くの指定がそのまま届く");
+        assertArrayEquals(new int[][]{{1, 2}, {0, 3}, {3, 4}}, lastBox);
+        assertEquals(List.of(12 + 3, 12 + 7, 12 + 11), on(mask(o.sessionId())));
+        assertEquals(3, r.foreground());
+
+        InferenceService.Undone u = service.undo(InferenceService.CORE_OWNER, o.sessionId());
+        assertTrue(u.undone());
+        assertEquals(0, u.outcome().foreground());
+        assertFalse(service.undo(InferenceService.CORE_OWNER, o.sessionId()).undone(), "戻すものが無い");
+
+        service.scribble(InferenceService.CORE_OWNER, o.sessionId(), new double[][]{lps(0, 1, 0), lps(3, 1, 0)}, true);
+        assertEquals(List.of(4, 5, 6, 7), on(mask(o.sessionId())));
+        assertEquals(0, service.reset(InferenceService.CORE_OWNER, o.sessionId()).foreground());
+        assertEquals(1, count("reset_interactions"));
+        assertEquals(1, count("set_image"), "画像の送信は 1 回だけ");
+    }
+
+    @Test
+    void scribbleAcrossSlicesIsRefusedWithoutSending() {
+        InferenceService.Opened o = openCore();
+        assertEquals("scribble-not-planar", reason(() -> service.scribble(InferenceService.CORE_OWNER, o.sessionId(),
+                new double[][]{lps(0, 0, 0), lps(1, 1, 1)}, true)));
+        assertEquals("point-outside", reason(() -> service.scribble(InferenceService.CORE_OWNER, o.sessionId(),
+                new double[][]{lps(0, 0, 0), lps(9, 0, 0)}, true)));
+        assertEquals(0, count("add_scribble_interaction"));
+    }
+
+    @Test
+    void disconnectDropsTheCoreSessionAndItsMask() {
+        InferenceService.Opened o = openCore();
+        service.alive(InferenceService.CORE_OWNER, o.sessionId());
+        service.point(InferenceService.CORE_OWNER, o.sessionId(), lps(1, 1, 1), true);
+        http.stop(0);
+        assertEquals("server-unreachable", reason(() -> service.alive(InferenceService.CORE_OWNER, o.sessionId())));
+        assertEquals("unknown-session", reason(() -> mask(o.sessionId())), "途中のマスクを残さない");
+    }
+
+    @Test
+    void pluginSessionsDoNotGetTheCoreOnlyInteractions() {
+        String sid = openSession("nn");
+        assertEquals("unknown-session", reason(() -> service.alive(InferenceService.CORE_OWNER, sid)));
     }
 
     // ── 正例 ─────────────────────────────────────────────────
