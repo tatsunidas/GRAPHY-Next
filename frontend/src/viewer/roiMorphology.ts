@@ -18,6 +18,7 @@ import { ensureStackMetadata, maskDepthContext } from "./maskVolume";
 import { maskVolumeFromLabels, type MaskDepthContext } from "./depthVolume";
 import { isEditOff, setEditOff, setRoiMaskMeta } from "./roiMaskStore";
 import { morph3dProblem, morphology, type Morph3dProblem, type MorphDim, type MorphInput, type MorphOp } from "./morphology";
+import { recordMaskEdit } from "./maskEditRecord";
 
 /** 整形の入力 1 件。塗りの `segIndex` は読む値（無ければ非 0 すべて）、`writeIndex` は行の segment。 */
 export type MorphOperand =
@@ -145,7 +146,7 @@ function amountOf(src: MorphSource, fg: Uint8Array): MorphAmount {
 function removeOperands(operands: MorphOperand[]): void {
   // 置き換えは塗り先の入り切りを変えない。
   const wasOff = isEditOff();
-  for (const o of operands) if (o.kind === "painted") removeMaskSegment(o.maskId, o.writeIndex);
+  for (const o of operands) if (o.kind === "painted") removeMaskSegment(o.maskId, o.writeIndex, { record: false });
   setEditOff(wasOff);
   removeRois(operands.flatMap((o) => (o.kind === "shape" ? [o.uid] : [])));
 }
@@ -187,6 +188,7 @@ export async function runMorph(
   const written = new Uint8Array(res.length);
   const modified: number[] = [];
   const own = (v: number) => isSegmentForeground(v, target.segIndex);
+  const priors: { z: number; i: number; before: number }[] = [];
   labelmaps.forEach((id, s) => {
     const vm = id ? img(id)?.voxelManager : null;
     if (!vm) return;
@@ -197,11 +199,13 @@ export async function runMorph(
       if (own(cur)) {
         if (want) written[s * len + i] = 1;
         else {
+          priors.push({ z: s, i, before: cur });
           vm.setAtIndex(i, 0);
           touched = true;
         }
       } else if (want && cur === 0) {
         // 同じ塗りの別の segment の画素は奪わない。
+        priors.push({ z: s, i, before: cur });
         vm.setAtIndex(i, target.writeIndex);
         written[s * len + i] = 1;
         touched = true;
@@ -213,6 +217,9 @@ export async function runMorph(
   const m = readMask(target.maskId);
   const local = modified.map((s) => m?.labelmapIds.indexOf(labelmaps[s] as string) ?? s);
   csSeg.triggerSegmentationEvents.triggerSegmentationDataModified(target.maskId, local, target.writeIndex);
+  // 控えのスライス番号は塗りの中の番号にそろえる。
+  const own2local = (s: number) => m?.labelmapIds.indexOf(labelmaps[s] as string) ?? s;
+  recordMaskEdit(target.maskId, m?.labelmapIds ?? labelmaps, priors.map((p) => ({ ...p, z: own2local(p.z) })), target.writeIndex);
   const painted = src.stack.map((_, s) => s).filter((s) => hasForeground(written, s));
   setScopeZFromForeground(target.maskId, src.stack, painted);
   return { status: "ok", segId: target.maskId, before, after: amountOf(src, written) };

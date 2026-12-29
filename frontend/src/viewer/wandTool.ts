@@ -22,6 +22,7 @@ import { getModalityCalibration, resolveValueUnit } from "./pixelCalibration";
 import { roiPointsPx } from "./roiRead";
 import { floodRegion, offsets2D, offsets3D, acceptTolerance, acceptGe, acceptLe, acceptRange, makeValueReader } from "./wandFlood";
 import { seedPixelOf } from "./seedPixel";
+import { recordMaskEdit } from "./maskEditRecord";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -130,6 +131,14 @@ export function runWand(s: WandSession): void {
 
 /** 現在の Wand 結果を確定（永続化）してセッションを閉じる。 */
 export function commitWand(): void {
+  const s = getWandSession();
+  if (s && tracked) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ids = ((csSeg as any).getLabelmapImageIds?.(s.segId) as string[] | undefined) ?? [];
+    const len = s.cols * s.rows;
+    const priors = [...tracked].map(([g, before]) => ({ z: Math.floor(g / len), i: g % len, before }));
+    recordMaskEdit(s.segId, ids, priors, s.segIndex);
+  }
   tracked = null;
   clearWandSession();
 }

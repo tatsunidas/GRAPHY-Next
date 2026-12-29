@@ -6,6 +6,7 @@
  * 形の ROI・計測の削除（1 か所にまとめる）と、選択の内訳、Delete キー。
  * 上流は削除しても選択集合から外さないので、必ず外してから消す。
  */
+import { recordShapeDelete } from "./deleteUndo";
 import { getEnabledElement, getRenderingEngines } from "@cornerstonejs/core";
 import { annotation as csAnnotation, state as csToolsState } from "@cornerstonejs/tools";
 import { tOutsideReact } from "../i18n/i18n";
@@ -69,6 +70,8 @@ export const imageIdOfRoi = (uid: string): string | undefined => {
 
 /** 注釈を消して描き直す（ロックの判定は呼び出し側）。持ち主の患者へ保存を予約する。 */
 export function removeRois(uids: readonly string[], fallbackPatientKey?: string): void {
+  const list = [...uids];
+  recordShapeDelete(list, fallbackPatientKey, () => removeRois(list, fallbackPatientKey));
   const owners = new Set<string>();
   for (const u of uids) {
     const owner = getRoiMaskMeta(u)?.patientKey || fallbackPatientKey;

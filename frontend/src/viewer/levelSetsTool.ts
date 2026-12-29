@@ -36,6 +36,7 @@ import {
 import type { LevelSetWorkerRequest, LevelSetWorkerResponse } from "./levelSetsProtocol";
 import { worldToImageCoords } from "./imageCoords";
 import { seedPixelOf } from "./seedPixel";
+import { recordMaskEdit } from "./maskEditRecord";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -227,6 +228,12 @@ export async function runLevelSet(s: LevelSetSession): Promise<void> {
 
 /** 現在の Level Sets 結果を確定（永続化）してセッションを閉じる。 */
 export function commitLevelSet(): void {
+  const s = getLevelSetSession();
+  if (s && tracked) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ids = ((csSeg as any).getLabelmapImageIds?.(s.segId) as string[] | undefined) ?? [];
+    recordMaskEdit(s.segId, ids, [...tracked].map(([i, before]) => ({ z: s.seedZ, i, before })), s.segIndex);
+  }
   tracked = null;
   clearLevelSetSession();
 }
