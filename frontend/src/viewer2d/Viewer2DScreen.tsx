@@ -1758,6 +1758,7 @@ function TileGrid({
             patientName: x.study.patientName || x.study.patientId || "",
             seriesUid: x.series.seriesInstanceUid,
             phase: x.phase,
+            study: x.study,
             label: x.label ?? `#${x.series.seriesNumber ?? "?"} ${x.series.modality ?? ""} ${x.series.seriesDescription ?? ""}`.trim(),
           }),
         ),

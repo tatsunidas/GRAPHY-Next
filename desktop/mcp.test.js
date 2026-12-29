@@ -246,6 +246,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
     if (t.name === "run_recipe") a.recipe = `rc_${"0".repeat(16)}`;
     if (t.name === "recipe_run_status" || t.name === "recipe_run_cancel") a.runId = `rr_${"0".repeat(32)}`;
     if (t.name === "pacs_retrieve_status" || t.name === "pacs_retrieve_cancel") a.jobId = `prj_${"0".repeat(32)}`;
+    if (t.name === "compute_roi_series_table") Object.assign(a, { study: U, series: [U] });
     if (t.name === "compute_rt_dvh") a.doseSeries = a.series ?? U;
     if (t.name === "compute_rt_gamma") Object.assign(a, { referenceSeries: a.series ?? U, evaluatedSeries: a.series ?? U, doseDifferencePercent: 3, distanceToAgreementMm: 3, normalization: "global" });
     const r = T.buildRequest(t.name, a, { projector: P, prefs: ON });
@@ -264,7 +265,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系の読み取り— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "exportImage", "get3dState", "getEndoState", "getMeasurements", "getPaintedRois", "getPhaseMatrix", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "rtDvh", "rtGamma", "save3dCutSeg", "saveSc", "set3dLabelColoring", "set3dPhase", "set3dRenderMode", "set3dSmoothing", "setEndoView", "simplify3dSurface", "undo", "undo3d"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "exportImage", "get3dState", "getEndoState", "getMeasurements", "getPaintedRois", "getPhaseMatrix", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "roiSeriesTable", "rtDvh", "rtGamma", "save3dCutSeg", "saveSc", "set3dLabelColoring", "set3dPhase", "set3dRenderMode", "set3dSmoothing", "setEndoView", "simplify3dSurface", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
   assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_endoscopy_state", "get_measurements", "get_phase_matrix", "get_viewer_state", "list_3d_presets", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {

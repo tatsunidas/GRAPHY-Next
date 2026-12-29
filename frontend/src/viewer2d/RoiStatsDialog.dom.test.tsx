@@ -12,6 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 type Geo = Record<string, unknown>;
 let geo: Geo = {};
 let calibration: string | undefined;
+/** uid ごとの平均（無ければ 41）。 */
+let means: Record<string, number> = {};
 
 vi.mock("../viewer/roiStatsStore", () => ({
   computeRoiStatsAsync: vi.fn(async (uid: string) => ({
@@ -20,7 +22,7 @@ vi.mock("../viewer/roiStatsStore", () => ({
     imageId: "wadouri:http://localhost:1/api/instances/sop-a/file",
     spatialCalibration: calibration,
     geometry: { kind: "point", sampleCount: 1, spatiallyCalibrated: true, samplePx: [10, 4], ...geo },
-    values: { n: 1, mean: 41, sd: 0, min: 41, max: 41, median: 41, sum: 41, p5: 41, p95: 41, skewness: 0, kurtosis: 0, entropy: 0, unit: "HU" },
+    values: { n: 1, mean: means[uid] ?? 41, sd: 0, min: 41, max: 41, median: 41, sum: 41, p5: 41, p95: 41, skewness: 0, kurtosis: 0, entropy: 0, unit: "HU" },
     computedAt: 0,
     warnings: [],
   })),
@@ -85,5 +87,38 @@ describe("RoiStatsDialog: 点の位置", () => {
     const text = host.textContent ?? "";
     expect(text).not.toContain(" mm)");
     expect(text).not.toMatch(/\(-?\d[\d.]*, -?\d[\d.]*\) mm/);
+  });
+});
+
+describe("RoiStatsDialog の 2 つの ROI の比較", () => {
+  const open = async (compareUids?: string[]) => {
+    const { I18nProvider } = await import("../i18n/i18n");
+    const { RoiStatsDialog } = await import("./RoiStatsDialog");
+    const targets = ["a", "b", "c"].map((uid) => ({ uid, tool: "RectangleROI" }));
+    await act(async () => {
+      root.render(createElement(I18nProvider, null, createElement(RoiStatsDialog, { targets, compareUids, onClose: () => {} })));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  };
+  const value = (id: string) => host.querySelector(`[data-testid="roi-compare-${id}-value"]`)!.textContent;
+
+  it("選んでいる 2 件が A・B になり、入れ替えと CSV に効く", async () => {
+    means = { a: 99, b: 48, c: 12 };
+    const copied: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (s: string) => void copied.push(s) } });
+    await open(["b", "c"]);
+    expect([value("ratio"), value("difference"), value("michelson"), value("weber")]).toEqual(["4", "36", "0.6", "3"]);
+    await act(async () => {
+      (host.querySelector('[data-testid="roi-compare-swap"]') as HTMLButtonElement).click();
+    });
+    expect(value("ratio")).toBe("0.25");
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((x) => x.textContent === "⧉ CSV")!.click();
+    });
+    expect(copied[0]).toContain("compareA,compareB");
+    expect(copied[0].split("\r\n").at(-1)).toContain(",12,48,HU,0.25,");
+    means = {};
   });
 });
