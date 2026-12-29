@@ -24,5 +24,6 @@ const dict: Record<string, string> = {
   "pluginCall.err.effect-violation": "「{{target}}」が、宣言した範囲を超えて本体の機能を使おうとしたため止めました。プラグインの更新を確認してください。",
   "pluginCall.err.plugin-error": "「{{target}}」の処理でエラーが起きました。入力を確かめ、続くようなら作者に連絡してください。",
   "pluginCall.err.bad-result": "「{{target}}」の結果が JSON でない、または大きすぎるため受け取りませんでした。プラグインの更新を確認してください。",
+  "pluginCall.err.model-not-confirmed": "「{{target}}」は使えません。使うモデルが商用利用の確認済みではなく、「確認済みのモデルだけ使う」がオンです。環境設定の「AI モデル」で条文を確かめて確認済みにするか、別の提供側を選んでください。",
 };
 export default dict;

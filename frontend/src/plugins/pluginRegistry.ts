@@ -5,6 +5,7 @@
 // プラグインの読み込み（両モード共通）。
 // 起動時に GET /api/plugins でマニフェストを取得し、クリック時に UI バンドルを
 // 動的 import して activate(host) を呼ぶ。設計: fw/plugin-architecture.md。
+import { fetchLedger } from "../aireview/api";
 import { EffectViolation, guardHost, type ToolEffect } from "./hostEffects";
 import { importMicroscopyVolume } from "./pluginMicroscopyApi";
 import { exportNiftiSeries, importNiftiVolume, releaseNifti } from "./pluginNiftiApi";
@@ -139,6 +140,7 @@ const callDeps: PluginCallDeps = {
     };
   },
   confirm: confirmPluginCall,
+  modelLedger: fetchLedger,
   audit: (e) => {
     void httpSend("/api/plugins/call-audit", "POST", e).catch((err) => log.warn("plugin call audit failed", err));
   },

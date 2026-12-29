@@ -36,6 +36,9 @@ public class SettingsController {
     /** {@code PluginNetService.CONSENT_PREFIX} と同じ（settings から plugin への依存を作らないために値で持つ）。 */
     static final String PLUGIN_NET_CONSENT_PREFIX = "plugin.netConsent.";
 
+    /** {@code AiModelService.CONFIRM_PREFIX} と同じ。モデルの確認は条文の場所を求める専用の口だけが書く。 */
+    static final String AI_MODEL_CONFIRM_PREFIX = "aiModel.confirm.";
+
     /** 🔴 {@code dicom.tls} のパスワードは返さない（画面と同じ場所で動くプラグインからも読めるため）。 */
     @GetMapping
     public Map<String, String> getAll() {
@@ -56,6 +59,9 @@ public class SettingsController {
         if (updates != null && updates.keySet().stream().anyMatch(k -> k != null && k.startsWith(PLUGIN_NET_CONSENT_PREFIX))) {
             // 同上: プラグインの通信先の同意は、Electron main の確認ダイアログのあと /api/internal/plugin-net/consent だけが書く
             throw new IllegalArgumentException("プラグインの通信先の許可は、ここからは変えられません（デスクトップ版のみ）");
+        }
+        if (updates != null && updates.keySet().stream().anyMatch(k -> k != null && k.startsWith(AI_MODEL_CONFIRM_PREFIX))) {
+            throw new IllegalArgumentException("モデルの確認は、ここからは変えられません");
         }
         if (updates != null && updates.containsKey(DicomTlsService.TLS_KEY)) {
             // ここから書けると、伏せて返した JSON をそのまま書き戻してパスワードを消してしまう

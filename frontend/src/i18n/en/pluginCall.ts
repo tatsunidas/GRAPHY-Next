@@ -24,5 +24,6 @@ const dict: Record<string, string> = {
   "pluginCall.err.effect-violation": "Stopped: \"{{target}}\" tried to use app functions beyond what it declared. Check for a plugin update.",
   "pluginCall.err.plugin-error": "\"{{target}}\" raised an error. Check the input, and contact the author if it persists.",
   "pluginCall.err.bad-result": "The result of \"{{target}}\" was not JSON or too large and was not accepted. Check for a plugin update.",
+  "pluginCall.err.model-not-confirmed": "\"{{target}}\" cannot be used: its model is not confirmed for commercial use and \"use only confirmed models\" is on. Read the terms and confirm it under Settings > AI models, or choose another provider.",
 };
 export default dict;

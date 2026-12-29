@@ -161,6 +161,8 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
   // ROI のシリーズ表。この検査の 2D ビューアは開いていないので、失敗の文面に患者の値が混じらないことを見る（値の出る側は roiSeriesTableCheck.ts）。
   await call("compute_roi_series_table", { study, series: cts.map((c) => c.series) });
   await call("get_facility_resources");
+  await call("list_ai_results");
+  await call("list_ai_models");
   // DICOM の書き出し（確認とフォルダ選択は main の差し替えが答える）→ その出力を取り込む（同じ UID の上書き）
   const finishIo = async (tool: string, args: Record<string, unknown>) => {
     const r = await call(tool, args);

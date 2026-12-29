@@ -25,6 +25,8 @@ const ALLOWED = [
   ["GET", /^\/api\/studies\/[0-9.]{1,64}\/series\/[0-9.]{1,64}\/instances$/],
   ["GET", /^\/api\/instances\/[0-9.]{1,64}\/tags$/],
   ["GET", /^\/api\/facility\/config$/],
+  ["GET", /^\/api\/ai-results$/],
+  ["GET", /^\/api\/ai-models$/],
   ["GET", /^\/api\/dicom\/rtdose$/],
   ["GET", /^\/api\/dicom\/rtplan$/],
   ["GET", /^\/api\/compute\/jobs$/],
@@ -181,6 +183,18 @@ const TOOLS = [
       },
       ["study", "series"],
     ),
+  },
+  {
+    name: "list_ai_results",
+    effect: "analysis",
+    description: `保存済みの AI の結果（マスク・確率マップ・図形・派生画像）と、採否の状態（UNREVIEWED・ACCEPTED・REJECTED・ACCEPTED_WITH_CHANGES）、モデル名と版。決めた人・コメント・シリーズの説明は患者情報の設定がオンのときだけ。採否の記録はここからはできない（利用者が画面で決める）。notChecked はファイルを読めず確かめていない件数。${HANDLE}`,
+    inputSchema: obj({ unreviewedOnly: { type: "boolean", description: "未確認の結果だけ" } }),
+  },
+  {
+    name: "list_ai_models",
+    effect: "analysis",
+    description: "入っているプラグインが申告した AI モデルの一覧と、商用利用の確認状態（CONFIRMED・NONCOMMERCIAL・UNCONFIRMED）。申告は本体が確かめていない。UNCONFIRMED は商用可という意味ではない。確認状態の変更はここからはできない。",
+    inputSchema: obj({}),
   },
   { name: "list_compute_jobs", effect: "read", description: "計算ジョブの一覧と状態。", inputSchema: obj({}) },
   {
@@ -1073,6 +1087,12 @@ function buildRequest(name, args, { projector, prefs }) {
       req = { method: "GET", path: `/api/dicom/${name === "get_rt_dose_summary" ? "rtdose" : "rtplan"}`, query: { study: s, series: se } };
       break;
     }
+    case "list_ai_results":
+      req = { method: "GET", path: "/api/ai-results", ...(a.unreviewedOnly === true ? { query: { unreviewedOnly: true } } : {}) };
+      break;
+    case "list_ai_models":
+      req = { method: "GET", path: "/api/ai-models" };
+      break;
     case "list_compute_jobs":
       req = { method: "GET", path: "/api/compute/jobs" };
       break;
@@ -1388,6 +1408,56 @@ function projectRoiSeriesTable(d, P) {
   };
 }
 
+/** AI の結果と採否。項目は決まったものだけ。自由記述と決めた人の名前は、患者情報の設定がオンのときだけ。 */
+function projectAiResults(d, P) {
+  const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : null);
+  return {
+    notChecked: numberOrNull(d?.notChecked),
+    results: (d?.results ?? []).slice(0, 500).map((r) => ({
+      study: P.ref("study", r?.studyInstanceUid),
+      series: P.ref("series", r?.seriesInstanceUid),
+      instance: r?.sopInstanceUid ? P.ref("instance", r.sopInstanceUid) : null,
+      kind: codeOrNull(r?.kind),
+      modality: codeOrNull(r?.modality),
+      instanceCount: numberOrNull(r?.instanceCount),
+      status: codeOrNull(r?.status),
+      algorithms: (r?.algorithms ?? []).slice(0, 32).map((a) => ({ type: codeOrNull(a?.type), name: text(a?.name, 64), version: text(a?.version, 64) })),
+      decidedAt: r?.latest && r.status !== "UNREVIEWED" ? text(r.latest.recordedAt, 40) : null,
+      ...(P.includePhi
+        ? {
+            seriesDescription: text(r?.seriesDescription, 256),
+            operator: r?.status === "UNREVIEWED" ? null : text(r?.latest?.operatorName, 64),
+            comment: r?.status === "UNREVIEWED" ? null : text(r?.latest?.comment, 512),
+          }
+        : {}),
+    })),
+    truncated: (d?.results?.length ?? 0) > 500,
+  };
+}
+
+/** モデルの一覧。確認した人の名前と、利用者が書いた条文の場所は返さない。 */
+function projectAiModels(d) {
+  const text = (v) => (typeof v === "string" ? v.slice(0, 512) : null);
+  const list = (v) => (Array.isArray(v) ? v.slice(0, 16).map(text) : []);
+  return {
+    confirmedOnly: d?.confirmedOnly === true,
+    models: (d?.models ?? []).slice(0, 500).map((m) => ({
+      pluginId: text(m?.pluginId),
+      modelId: text(m?.modelId),
+      name: text(m?.name),
+      version: text(m?.version),
+      capabilities: list(m?.capabilities),
+      weightsLicense: text(m?.weightsLicense),
+      codeLicense: text(m?.codeLicense),
+      modalities: list(m?.modalities),
+      gpu: text(m?.gpu),
+      nonCommercial: m?.nonCommercial === true,
+      status: codeOrNull(m?.status),
+      selectable: m?.selectable === true,
+    })),
+  };
+}
+
 function projectResult(name, data, projector) {
   const P = projector;
   let out;
@@ -1421,6 +1491,12 @@ function projectResult(name, data, projector) {
       break;
     case "get_rt_plan_summary":
       out = projectRtPlan(data, P.includePhi === true);
+      break;
+    case "list_ai_results":
+      out = projectAiResults(data, P);
+      break;
+    case "list_ai_models":
+      out = projectAiModels(data);
       break;
     case "compute_roi_series_table":
       out = projectRoiSeriesTable(data, P);

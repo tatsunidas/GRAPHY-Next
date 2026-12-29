@@ -49,7 +49,19 @@ public record PluginManifest(
         /** 呼ぶ側が必要とする能力の契約の範囲（検査済み。無ければ null）。 */
         java.util.Map<String, String> requires,
         /** 他のプラグインの版の範囲（{@code engines.plugins}。無ければ null）。実行時に呼び出し前の照合にも使う。 */
-        java.util.Map<String, String> enginesPlugins) {
+        java.util.Map<String, String> enginesPlugins,
+        /** 申告されたモデル（検査済み。無ければ null）。 */
+        List<ModelSpec> models) {
+
+    /** models を持たないマニフェスト（既存の呼び出し側・テスト用）。 */
+    public PluginManifest(String id, String name, String version, Frontend frontend, Backend backend,
+                          List<String> permissions, String category, List<AiToolSpec> aiTools,
+                          List<java.util.Map<String, Object>> skills, NetworkSpec network,
+                          List<PluginServiceSpec> services, List<String> callableBy,
+                          java.util.Map<String, String> requires, java.util.Map<String, String> enginesPlugins) {
+        this(id, name, version, frontend, backend, permissions, category, aiTools, skills, network, services,
+                callableBy, requires, enginesPlugins, null);
+    }
 
     /** network・連携（services など）を持たないマニフェスト（既存の呼び出し側・テスト用）。 */
     public PluginManifest(String id, String name, String version, Frontend frontend, Backend backend,

@@ -161,10 +161,13 @@ abstract class FileSystemPluginRegistry implements PluginRegistry {
         // 呼ぶ権限が無ければ requires は配らない（権限の無いプラグインが呼べると誤解されないように）
         if (d.permissions() == null || !d.permissions().contains(PluginServiceSpec.CALL_PERMISSION)) requires = null;
         java.util.Map<String, String> enginesPlugins = d.engines() == null ? null : d.engines().plugins();
+        List<ModelSpec> models = ModelSpec.sanitize(d.models(),
+                why -> log.warn("[plugins] {}: {}", d.id(), why));
         return new PluginManifest(d.id(), d.name(), d.version(), fe, be, d.permissions(), category,
                 tools.isEmpty() ? null : tools, skills.isEmpty() ? null : skills, network,
                 services.isEmpty() ? null : services, services.isEmpty() ? null : d.callableBy(), requires,
-                enginesPlugins == null || enginesPlugins.isEmpty() ? null : enginesPlugins);
+                enginesPlugins == null || enginesPlugins.isEmpty() ? null : enginesPlugins,
+                models.isEmpty() ? null : models);
     }
 
     /** 走査で見つかった 1 プラグイン（フォルダ + 記述）。 */

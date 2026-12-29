@@ -11,10 +11,11 @@
  *
  * <p>黙って別の提供側へ切り替えない。結果は補正せず、JSON にできない・大きすぎるものは止める。
  */
+import type { Ledger } from "../aireview/api";
 import { validatePluginArgs } from "../assistant/pluginTools";
 import { toolTimeoutMs } from "../viewer2d/pluginToolBridge";
 import { EffectViolation } from "./hostEffects";
-import type { PluginCallOptions, PluginCallOutcome, PluginManifest, PluginServiceListing, PluginServiceSpec } from "./pluginTypes";
+import type { PluginCallOptions, PluginCallOutcome, PluginManifest, PluginServiceListing, PluginServiceModel, PluginServiceSpec } from "./pluginTypes";
 
 export const PLUGIN_CALL_PERMISSION = "plugin-call";
 /** 呼び出しの連鎖（呼び出し元から数えたプラグインの数）の上限。肺 → オーケストレータ → 提供側 で 2 つ目の呼び出しまで。 */
@@ -82,6 +83,23 @@ export interface PluginCallDeps {
   audit?(e: CallAuditEntry): void;
   /** 利用者向けの 3 要素（何が起きた・原因・次の一手）の文。`code` ごとに ja/en を返す。 */
   message(code: string, vars?: Record<string, string>): string;
+  /** モデル台帳。モデルを申告している提供側にだけ引く。 */
+  modelLedger?(): Promise<Ledger>;
+}
+
+/**
+ * この能力で使うモデルの確認状態。`capabilities` を書いていないモデルは、どの能力にも使うものとして数える。
+ * 「確認済みだけ使う」で、使えるモデルが 1 つも無ければ `blocked`。モデルの申告が無い提供側は止めない
+ * （AI を使わない機能かもしれず、本体からは区別できない）。
+ */
+export function modelGate(ledger: Ledger, pluginId: string, capability: string): { models: PluginServiceModel[]; blocked: boolean } {
+  const rows = ledger.models.filter(
+    (m) => m.pluginId === pluginId && (!m.capabilities?.length || m.capabilities.includes(capability)),
+  );
+  return {
+    models: rows.map((m) => ({ modelId: m.modelId, name: m.name, version: m.version, status: m.status, selectable: m.selectable })),
+    blocked: ledger.confirmedOnly && rows.length > 0 && !rows.some((m) => m.selectable),
+  };
 }
 
 const fail = (deps: PluginCallDeps, error: string, vars?: Record<string, string>): PluginCallOutcome => ({
@@ -107,13 +125,24 @@ export async function listPluginServices(
 ): Promise<PluginServiceListing[]> {
   if (!caller.permissions?.includes(PLUGIN_CALL_PERMISSION)) return [];
   const out: PluginServiceListing[] = [];
+  let ledger: Promise<Ledger | null> | null = null;
+  // 台帳が読めなければ、確認状態は分からないので使えるとは言わない
+  const readLedger = () => (ledger ??= deps.modelLedger!().catch(() => null));
   for (const m of await deps.manifests()) {
     if (m.id === caller.id || !m.callableBy?.includes(caller.id)) continue;
     for (const s of m.services ?? []) {
       if (filter?.capability && s.capability !== filter.capability) continue;
       // 自分の requires に無い能力は見せない（呼べないものを並べない）
       if (!caller.requires || !(s.capability in caller.requires)) continue;
-      const c = compatibility(caller, m, s);
+      let c = compatibility(caller, m, s);
+      let models: PluginServiceModel[] | undefined;
+      if (m.models?.length && deps.modelLedger) {
+        const l = await readLedger();
+        const gate = l && modelGate(l, m.id, s.capability);
+        if (gate && gate.models.length) models = gate.models;
+        if (c.ok && !gate) c = { ok: false, reason: "model-ledger-unavailable" };
+        else if (c.ok && gate?.blocked) c = { ok: false, reason: "model-not-confirmed" };
+      }
       out.push({
         pluginId: m.id,
         pluginName: m.name,
@@ -125,6 +154,7 @@ export async function listPluginServices(
         description: s.description,
         compatible: c.ok,
         ...(c.ok ? {} : { reason: c.reason }),
+        ...(models ? { models } : {}),
       });
     }
   }
@@ -170,6 +200,16 @@ export async function callPluginService(
       need: caller.requires?.[spec.capability] ?? "-",
       reason: c.reason,
     });
+  }
+  // モデルの確認状態（相手のコードを読み込む前）。指定された提供側が使えなければ、別の提供側へは切り替えない
+  if (target.models?.length && deps.modelLedger) {
+    let ledger: Ledger;
+    try {
+      ledger = await deps.modelLedger();
+    } catch {
+      return fail(deps, "unavailable", { target: target.name });
+    }
+    if (modelGate(ledger, target.id, spec.capability).blocked) return fail(deps, "model-not-confirmed", { target: target.name });
   }
   // 5. 引数
   const v = validatePluginArgs(spec.parameters, args);

@@ -1,0 +1,20 @@
+{
+  "id": "ai-ledger-provider",
+  "name": "Ledger Provider",
+  "version": "0.1.0",
+  "engines": { "graphy": ">=0.9.0", "os": ["win32", "darwin", "linux"] },
+  "description": "Fixture: declares AI models.",
+  "author": "automator",
+  "license": "MIT",
+  "contributes": ["viewer2d.menu"],
+  "ui": "ui.js",
+  "permissions": ["plugin-call"],
+  "callableBy": ["ai-ledger-caller"],
+  "services": [
+    { "name": "run", "capability": "segmentation.phantom", "contract": "1.0", "description": "Returns a fixed answer.", "effect": "read", "parameters": { "type": "object", "properties": {} } }
+  ],
+  "models": [
+    { "id": "phantom-seg", "name": "phantom-seg", "version": "1.0", "capabilities": ["segmentation.phantom"], "weightsLicense": "CC-BY-4.0", "codeLicense": "Apache-2.0", "modalities": ["CT"], "inputs": "CT, 1 mm", "gpu": "not required", "outputs": ["SEG"], "trainingData": "synthetic" },
+    { "id": "phantom-nc", "name": "phantom-nc", "version": "2.0", "capabilities": ["classification.phantom"], "weightsLicense": "CC-BY-NC-4.0", "codeLicense": "MIT", "modalities": ["CT"], "nonCommercial": true }
+  ]
+}

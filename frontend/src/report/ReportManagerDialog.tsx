@@ -3,10 +3,10 @@
  * Author: Tatsuaki Kobayashi
  */
 import { useEffect, useState } from "react";
-import { createReport, deleteReport, listReportsByStudy, type ReportSummary, type Study } from "../api";
+import { deleteReport, listReportsByStudy, type ReportSummary, type Study } from "../api";
 import { useI18n } from "../i18n/i18n";
 import { useDateFormat, formatDateTime as formatAppDateTime } from "../i18n/dateFormat";
-import { resolveDefaultReportType } from "./reportDefaults";
+import { createReportWithAuthor, resolveDefaultReportType } from "./reportDefaults";
 
 /**
  * 対象スタディのレポート一覧（下書き/確定）をブラウズし、開く/削除する
@@ -56,7 +56,7 @@ export function ReportManagerDialog({
     setBusy(true);
     setError(null);
     try {
-      const created = await createReport({
+      const created = await createReportWithAuthor({
         patientId: study.patientId,
         studyInstanceUid: study.studyInstanceUid,
         bodyMarkdown: t("report.body.placeholder"),

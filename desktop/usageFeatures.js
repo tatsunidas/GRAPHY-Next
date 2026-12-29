@@ -7,7 +7,7 @@ const TOOL2D = [
 ];
 const MAIN = [
   "2d", "3d", "mpr", "slicer", "virtualendo", "qr", "computejobs", "assistant",
-  "export", "send", "nonDicomImport", "anonymizer", "tagExtractor", "seriesExtractor", "tagViewer", "report", "reportManager", "dose", "taskLauncher", "urlImport",
+  "export", "send", "nonDicomImport", "anonymizer", "tagExtractor", "seriesExtractor", "tagViewer", "report", "reportManager", "aiReview", "dose", "taskLauncher", "urlImport",
 ];
 
 const FEATURES = [...TOOL2D.map((k) => `tool2d.${k}`), ...MAIN.map((k) => `main.${k}`)];

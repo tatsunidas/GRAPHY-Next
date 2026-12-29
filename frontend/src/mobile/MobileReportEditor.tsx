@@ -13,11 +13,11 @@
  * <p>移植に有利な性質はそのまま活かす: API は `api.ts` に完全分離済みで、エディタは
  * contentEditable ではなく素の `<textarea>` ＋ `react-markdown` プレビュー（リッチテキスト非依存）。
  */
+import { createReportWithAuthor } from "../report/reportDefaults";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  createReport,
   finalizeReport,
   getReport,
   listReportsByStudy,
@@ -141,7 +141,7 @@ export function MobileReportEditor({
     try {
       let target = report;
       if (!target) {
-        target = await createReport({
+        target = await createReportWithAuthor({
           patientId: study.patientId,
           studyInstanceUid: study.studyInstanceUid,
           title: title || null,

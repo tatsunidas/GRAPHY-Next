@@ -3761,7 +3761,10 @@ export interface PluginModule {
 }
 
 
-/** `host.plugins.listServices` の 1 件（H80）。`compatible: false` のときは `reason` つきで、呼んでも `contract-mismatch` になる。 */
+/**
+ * `host.plugins.listServices` の 1 件（H80）。`compatible: false` のときは `reason` つきで、呼んでも失敗する
+ * （`contract-mismatch`。モデルの確認が理由なら `model-not-confirmed`）。
+ */
 export interface PluginServiceListing {
   pluginId: string;
   pluginName: string;
@@ -3771,8 +3774,20 @@ export interface PluginServiceListing {
   contract: string;
   effect: "read" | "display" | "write";
   description: string;
+  /** 呼べるか。契約・版の範囲に加え、「確認済みだけ使う」がオンで使えるモデルが無いときも false。 */
   compatible: boolean;
   reason?: string;
+  /** この能力で使うと申告されたモデルと確認状態。申告が無ければ付かない。 */
+  models?: PluginServiceModel[];
+}
+
+/** {@link PluginServiceListing.models} の 1 件。`selectable: false` は「確認済みだけ使う」で使えないモデル。 */
+export interface PluginServiceModel {
+  modelId: string;
+  name: string;
+  version: string;
+  status: "CONFIRMED" | "NONCOMMERCIAL" | "UNCONFIRMED";
+  selectable: boolean;
 }
 
 export interface PluginCallOptions {

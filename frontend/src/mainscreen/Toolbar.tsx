@@ -19,6 +19,7 @@ export type ToolKind =
   | "tagViewer"
   | "report"
   | "reportManager"
+  | "aiReview"
   /** 被ばく線量レポート（RDSR）。fw/angio-design.md §14.2 */
   | "dose"
   /** 解析タスク・ランチャー。fw/angio-design.md §21.2（A13-2） */

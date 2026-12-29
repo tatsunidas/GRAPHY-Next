@@ -32,6 +32,7 @@ export interface FieldDef {
   options?: FieldOption[]; // select 用
   min?: number; // number 用
   max?: number; // number 用
+  maxLength?: number; // text 用
   /**
    * number 用の刻み。**小数を受ける項目では必ず指定する** —— 既定の step は 1 なので、
    * min が整数でない項目（例 1.05）では 1.5 のような値がブラウザの検証で弾かれる。
@@ -272,6 +273,28 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             type: "toggle",
             default: false,
             helpKey: "settings.field.debugMode.help",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    // この PC の利用者（操作者）。認証はしない（自己申告）。キーは operator/operator.ts と backend の OperatorProfile。
+    id: "operator",
+    labelKey: "settings.cat.operator",
+    icon: "👤",
+    sections: [
+      {
+        titleKey: "settings.sec.operator",
+        fields: [
+          { key: "operator.name", labelKey: "operator.name", type: "text", default: "", helpKey: "operator.name.help", maxLength: 64 },
+          { key: "operator.affiliation", labelKey: "operator.affiliation", type: "text", default: "", maxLength: 128 },
+          {
+            key: "operator.role", labelKey: "operator.role", type: "select", default: "", helpKey: "operator.role.help",
+            options: [
+              { value: "", labelKey: "operator.role.unspecified" },
+              ...["PHYSICIAN", "RADIOLOGIC_TECHNOLOGIST", "MEDICAL_ASSISTANT", "CLERICAL_WORKER", "SCIENTIST"].map((r) => ({ value: r, labelKey: `report.role.${r}` })),
+            ],
           },
         ],
       },
@@ -944,6 +967,13 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
     id: "ai",
     labelKey: "settings.cat.ai",
     icon: "✨",
+    sections: [],
+  },
+  {
+    // プラグインが申告したモデルの台帳。専用パネル AiModelsPanel。
+    id: "aiModels",
+    labelKey: "settings.cat.aiModels",
+    icon: "📋",
     sections: [],
   },
   {
