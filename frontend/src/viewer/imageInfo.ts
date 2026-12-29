@@ -6,6 +6,7 @@ import { calibratedSpacingOf, isAspectOnly, aspectOf } from "./pixelAspect";
 import { metaData, imageLoader, utilities as csUtils, type Types } from "@cornerstonejs/core";
 import dicomImageLoader from "@cornerstonejs/dicom-image-loader";
 import { suvForImageId } from "./suvStore";
+import { getModalityCalibration } from "./pixelCalibration";
 import { modalityLutOf, type ModalityLutState } from "./modalityLut";
 import { calibrationForImageId } from "./xaCalibrationProvider";
 import type { XaCalibration } from "./xaCalibration";
@@ -280,10 +281,8 @@ export function sampleAtCanvas(
 
     const stored = scalarData[pixelOffset];
     if (stored === undefined || Number.isNaN(stored)) return null;
-    const alreadyScaled = Boolean(imgData.preScale?.scaled);
-    const slope = info.rescaleSlope ?? 1;
-    const intercept = info.rescaleIntercept ?? 0;
-    const modalityValue = alreadyScaled ? stored : stored * slope + intercept;
+    const cal = getModalityCalibration(imgData, viewport.getCurrentImageId(), { suv: false });
+    const modalityValue = stored * cal.scale + cal.offset;
     // SUV 校正済み(PET)なら SUV 値も算出（SUV = modalityValue × suvScale）。
     const suvValue = info.suvScale !== undefined ? modalityValue * info.suvScale : undefined;
     return { i, j, fx, fy, color: false, stored, modalityValue, suvValue };

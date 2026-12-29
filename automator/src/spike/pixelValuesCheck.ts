@@ -40,6 +40,37 @@ const json = async (url: string) => {
   return res.json() as Promise<any>;
 };
 
+/** メイン画面でシリーズを選んで 2D ビューアを開き、表示の中央の値の読み（状態欄）を返す。suv なら SUV を適用してから読む。 */
+async function readInViewer(main: any, description: string, suv: boolean, shot: string): Promise<string> {
+  await main.reload();
+  await waitForMainScreenReady(main, 60_000);
+  await dismissStartupDialogs(main);
+  await main.getByTestId("search-allperiod-chip").click();
+  await main.getByTestId("search-submit-button").click();
+  await main.locator('[data-testid^="study-row-"]').first().click({ timeout: 20_000 });
+  await main.locator('[data-testid^="series-row-"]', { hasText: description }).first().click({ timeout: 20_000 });
+  await main.waitForTimeout(2_000);
+  const v = await driver.waitForNewPage(() => main.getByTestId("viewer2d-toolbar-button").click(), () => true);
+  await v.setViewportSize({ width: 1400, height: 900 });
+  await v.getByTestId("series-viewer-root").first().waitFor({ state: "visible", timeout: 30_000 });
+  await v.waitForTimeout(3_000);
+  if (suv) {
+    await v.getByTestId("viewer2d-menu-image").click();
+    await v.getByTestId("menu-suv").click();
+    await v.getByTestId("suv-apply").click({ timeout: 10_000 });
+    await v.waitForTimeout(1_500);
+  }
+  const box = (await v.locator('[data-testid="viewer2d-canvas-host"] canvas').first().boundingBox())!;
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  await v.mouse.move(x + 7, y + 7);
+  await v.mouse.move(x, y);
+  await v.waitForTimeout(800);
+  const text = (await v.getByTestId("status-value").first().innerText()).trim();
+  await v.screenshot({ path: shot });
+  await v.close();
+  return text;
+}
+
 /** 説明が suffix で終わる派生シリーズのファイルを取り出して、値と単位を読む。 */
 async function readSaved(study: string, suffix: string, dir: string) {
   const series = (await json(api(`/studies/${study}/series`))) as Array<{ seriesInstanceUid: string; seriesDescription: string }>;
@@ -119,6 +150,16 @@ try {
     check((await m.getByText(/保存しました/).count()) === 1, `${label} Curved MPR: 保存できた`);
     checkValues(`${label} Curved MPR`, await readSaved(study, "Curved MPR", path.join(OUT, c.kind, "curvedmpr")), c.unit);
     await m.close();
+
+    // ── 保存したものを開き直して読む ──
+    const reopened = await readInViewer(main, "Reslice", false, path.join(OUT, c.kind, "03-reopened.png"));
+    check(Math.abs(parseFloat(reopened) - 50002.5) <= 1 && reopened.toLowerCase().includes(c.unit.toLowerCase()), `${label}: 開き直した値と単位が同じ`, reopened);
+    if (c.kind === "pet") {
+      const before = await readInViewer(main, "PHANTOM", true, path.join(OUT, c.kind, "04-suv-source.png"));
+      const after = await readInViewer(main, "Reslice", true, path.join(OUT, c.kind, "05-suv-derived.png"));
+      check(/SUV/i.test(before) && parseFloat(before) > 0, "PET: 元の画像で SUV が出る", before);
+      check(before === after, "PET: 保存した画像でも同じ SUV", { before, after });
+    }
   }
 } finally {
   const failed = summary();
