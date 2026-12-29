@@ -1,5 +1,5 @@
 /*
- * 実機検証: host の reslice / saveReslice（プラグインが指定した斜めの平面）。
+ * 実機検証: host の reslice / saveReslice（プラグインが指定した斜めの平面）と、患者座標の形の提案。
  * 合成の PET（`scripts/make-linear-field-pet.py`。値が患者座標の一次式・ガントリ傾斜）で、SUV を適用した状態で確かめる。
  * 真値は一次式から出す（本体の断面の計算は使わない）。保存したファイルは pydicom で読み戻す。
  *
@@ -147,6 +147,33 @@ async function main(): Promise<void> {
       check(d.imageType.join("\\") === "DERIVED\\SECONDARY\\RESLICE" && d.derivation.startsWith("Oblique reslice") && d.equipment.includes("Host Save Check"),
         "種類・作り方・出所", [d.imageType, d.derivation, d.equipment]);
     }
+
+    console.log("\n[4] 患者座標の形の提案（host の proposeGeometryObjects）");
+    const patientKey = (await v.evaluate("window.__hs.getTargets()[0].patientKey")) as string;
+    const stored = async () => {
+      const r = await fetch(`${base}/api/rois/${encodeURIComponent(patientKey)}`);
+      if (!r.ok) throw new Error(`GET /api/rois → ${r.status}`);
+      return (JSON.parse(((await r.json()) as { json: string | null }).json ?? "{}").geometry ?? []) as any[];
+    };
+    const proposed = await v.evaluate(async (se) => {
+      const w = window as any;
+      return w.__hs.proposeGeometryObjects({ seriesUid: se }, [
+        { kind: "plane", label: "plane A", plane: { origin: [0, 0, 10], normal: [0, 0, 1] } },
+        { kind: "point", point: [5, 5, 25], pluginKey: "p1" },
+        { kind: "point", point: [1, 2] },
+      ]);
+    }, source);
+    check(proposed.ok === true && proposed.ids.length === 2 && proposed.rejected.length === 1, "2 件を置き、壊れた 1 件は断る", proposed);
+    const saved2 = await stored();
+    const forUid = await v.evaluate(async (se) => (await (window as any).__hs.loadVolume({ seriesUid: se })).frameOfReferenceUid, source);
+    check(saved2.length === 2 && saved2.every((g) => g.review === "proposed" && g.provenance.pluginId === "host-save-check" && g.space.frameOfReferenceUid === forUid),
+      "保存ファイルに提案として残り、出所と座標系は本体が入れる", saved2);
+    const read = await v.evaluate(async () => (window as any).__hs.getGeometryObjects({ kinds: ["point"] }));
+    check(read.length === 1 && read[0].pluginKey === "p1" && JSON.stringify(read[0].point) === "[5,5,25]", "読み戻せる", read);
+    const none = await v.evaluate(async () => (window as any).__hs.proposeGeometryObjects({ seriesUid: "1.2.3" }, [{ kind: "point", point: [0, 0, 0] }]));
+    check(none.ok === false && (await stored()).length === 2, "開いていないシリーズには置けない", none);
+    const removed = await v.evaluate(async (ids) => (window as any).__hs.withdrawGeometryProposals(ids), proposed.ids as string[]);
+    check(removed === 2 && (await stored()).length === 0, "取り下げると保存ファイルからも消える", removed);
   } finally {
     await driver.stop();
     fs.rmSync(plugin, { recursive: true, force: true });

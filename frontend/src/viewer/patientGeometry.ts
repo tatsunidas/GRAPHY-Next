@@ -51,6 +51,8 @@ export interface PatientGeometry {
   provenance: { source: "user" } | { source: "plugin"; pluginId: string; pluginVersion: string; createdAt: string };
   review: "user" | "proposed" | "accepted" | "edited";
   updatedAt?: string;
+  /** 提案したプラグイン自身の鍵。 */
+  pluginKey?: string;
 }
 
 export type GeometryError = "not-finite" | "zero-normal" | "row-not-orthogonal" | "collinear" | "too-few-points";
