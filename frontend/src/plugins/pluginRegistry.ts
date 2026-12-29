@@ -152,7 +152,7 @@ const callDeps: PluginCallDeps = {
   message: (code, vars) => tOutsideReact(`pluginCall.err.${code}`, vars),
 };
 
-function resliceApi(m: PluginManifest, host: Pick<Viewer2DPluginHost, "loadVolume" | "getTargets">): Pick<Viewer2DPluginHost, "reslice" | "saveReslice"> {
+function resliceApi(m: PluginManifest, host: Pick<Viewer2DPluginHost, "loadVolume" | "getTargets">): Pick<Viewer2DPluginHost, "reslice" | "saveReslice" | "openReslice"> {
   const deps: ResliceDeps = {
     load: (ref, onProgress) => host.loadVolume(ref, onProgress),
     isOpen: (seriesUid) => host.getTargets().some((t) => t.seriesUid === seriesUid),
@@ -163,6 +163,7 @@ function resliceApi(m: PluginManifest, host: Pick<Viewer2DPluginHost, "loadVolum
     reslice: async (spec, onProgress) => (await import("./pluginResliceApi")).reslicePluginVolume(deps, spec, onProgress),
     saveReslice: async (request) => (await import("./pluginResliceApi")).savePluginReslice(
       deps, (body) => savePluginVolumeSeries(m, body, ["DERIVED", "SECONDARY", "RESLICE"]), request),
+    openReslice: async (spec) => (await import("./pluginOpenResliceApi")).openResliceFromPlugin(m.name, host.getTargets, spec),
   };
 }
 
