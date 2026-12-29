@@ -29,6 +29,7 @@ let done: EditEntry[] = [];
 let undone: EditEntry[] = [];
 let state: EditState = { undo: null, redo: null };
 let applying = false;
+let group: EditEntry[] | null = null;
 const listeners = new Set<() => void>();
 
 const head = (list: EditEntry[]) => {
@@ -43,10 +44,34 @@ function refresh(): void {
 /** 編集を積む。取り消し・やり直しの実行中に起きた変更は積まない。 */
 export function pushEdit(entry: EditEntry): void {
   if (applying) return;
+  if (group) {
+    group.push(entry);
+    return;
+  }
   done.push(entry);
   if (done.length > MAX_EDITS) done.shift();
   undone = [];
   refresh();
+}
+
+/** `run` の中で積んだ編集を、1 回で戻る 1 項目にまとめる。 */
+export function groupEdits(run: () => void): void {
+  if (group) return run();
+  const items: EditEntry[] = (group = []);
+  try {
+    run();
+  } finally {
+    group = null;
+    if (items.length === 1) pushEdit(items[0]);
+    else if (items.length > 1) {
+      pushEdit({
+        kind: items[0].kind,
+        targetId: items[0].targetId,
+        undo: () => [...items].reverse().forEach((e) => e.undo()),
+        redo: () => items.forEach((e) => e.redo()),
+      });
+    }
+  }
 }
 
 function step(from: EditEntry[], to: EditEntry[], run: (e: EditEntry) => void): boolean {

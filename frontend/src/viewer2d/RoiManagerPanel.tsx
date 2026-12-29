@@ -66,6 +66,7 @@ import { SyncedNameInput } from "./SyncedNameInput";
 import { RoiStatsDialog, type RoiStatsTarget } from "./RoiStatsDialog";
 import { DvhDialog } from "./DvhDialog";
 import { useI18n } from "../i18n/i18n";
+import { groupEdits } from "../viewer/editHistory";
 import { EditUndoBar } from "./EditUndoBar";
 import { getRoiRowSelection, setRoiRowSelection, subscribeRoiRowSelection } from "../viewer/roiRowSelection";
 import { useDateFormat, formatClockTime } from "../i18n/dateFormat";
@@ -1254,8 +1255,10 @@ export function RoiManagerPanel({
     }
     const lockedNote = plan.keptLocked > 0 ? ` ${t("roiMgr.bulk.lockedKept", { n: plan.keptLocked })}` : "";
     if (!window.confirm(confirmText(plan.total) + lockedNote)) return;
-    removeRois(plan.annUids, activePatientKey);
-    for (const r of plan.painted) removeMaskSegment(r.maskId, r.segIndex);
+    groupEdits(() => {
+      removeRois(plan.annUids, activePatientKey);
+      for (const r of plan.painted) removeMaskSegment(r.maskId, r.segIndex);
+    });
     for (const r of plan.spheres) removeRoi3d(r.id);
     const gone = new Set([...plan.painted.map((r) => r.key), ...plan.spheres.map((r) => r.key)]);
     if (gone.size > 0) setSelected((s) => new Set([...s].filter((k) => !gone.has(k))));

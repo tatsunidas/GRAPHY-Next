@@ -117,7 +117,7 @@ export function cancelThreshold(): void {
     if (labelmapIds.length) notifyModified(s, restoreTracked(labelmapIds));
   }
   if (madeForDialog) {
-    removeMaskSegment(madeForDialog.segId, 1);
+    removeMaskSegment(madeForDialog.segId, 1, { record: false });
     setEditOff(madeForDialog.wasOff);
     madeForDialog = null;
   }

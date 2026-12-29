@@ -196,7 +196,7 @@ async function main(): Promise<void> {
       const m = /([\d.]+)\s*mL/.exec(await rows.first().innerText());
       return m ? Number(m[1]) : 0;
     };
-    const shapes = () => v.locator('[data-testid="roi-row"][data-kind="shape"]').count();
+    const shapeRowCount = () => v.locator('[data-testid="roi-row"][data-kind="shape"]').count();
     const key = async (combo: string) => {
       await v.keyboard.press(combo);
       await v.waitForTimeout(1500);
@@ -230,14 +230,14 @@ async function main(): Promise<void> {
     console.log("\n[形の ROI]");
     await pickTool(v, /楕円 ROI|Ellipse ROI/);
     await drag(at(0.25, 0.6), at(0.32, 0.7));
-    check((await shapes()) === 1, "楕円を描くと行が 1 つできる", await shapes());
+    check((await shapeRowCount()) === 1, "楕円を描くと行が 1 つできる", await shapeRowCount());
     await undoButton.click();
     await v.waitForTimeout(1500);
-    check((await shapes()) === 0, "［戻す］で楕円が消える", await shapes());
+    check((await shapeRowCount()) === 0, "［戻す］で楕円が消える", await shapeRowCount());
     check((await volume()) === vols[2], "楕円を戻しても塗りは変わらない", await volume());
     await v.getByTestId("roi-mgr-redo").click();
     await v.waitForTimeout(1500);
-    check((await shapes()) === 1, "［やり直し］で楕円が戻る", await shapes());
+    check((await shapeRowCount()) === 1, "［やり直し］で楕円が戻る", await shapeRowCount());
     await v.screenshot({ path: path.join(OUT_DIR, "3-redone.png") });
 
     console.log("\n[自動選択（本体が画素を書く道具）]");
@@ -257,6 +257,49 @@ async function main(): Promise<void> {
     check((await volume()) === after, "やり直すと自動選択の後の量になる", { after, now: await volume() });
     await key("Control+z");
 
+    console.log("\n[削除の取り消し]");
+    v.on("dialog", (d) => void d.accept());
+    const rows = () => v.getByTestId("roi-row").count();
+    const vol0 = await volume();
+    const n0 = await rows();
+    const s0 = await shapeRowCount();
+    const paintedDelete = v.locator('[data-testid="roi-row"]:not([data-kind="shape"]) [data-testid="roi-row-delete"]').first();
+    await paintedDelete.click();
+    await v.waitForTimeout(1200);
+    check((await rows()) === n0 - 1, "塗り ROI を削除すると行が減る", { n0, now: await rows() });
+    await key("Control+z");
+    check((await rows()) === n0 && (await volume()) === vol0, "Ctrl+Z で塗り ROI が同じ量で戻る", { n0, rows: await rows(), vol0, now: await volume() });
+    await key("Control+Shift+z");
+    check((await rows()) === n0 - 1, "やり直すと塗り ROI がまた消える", { now: await rows() });
+    await key("Control+z");
+    await v.locator('[data-testid="roi-row"][data-kind="shape"] [data-testid="roi-row-delete"]').first().click();
+    await v.waitForTimeout(1200);
+    check((await shapeRowCount()) === s0 - 1, "形の ROI を削除すると行が減る", { s0, now: await shapeRowCount() });
+    await key("Control+z");
+    check((await shapeRowCount()) === s0, "Ctrl+Z で形の ROI が戻る", { s0, now: await shapeRowCount() });
+    await v.screenshot({ path: `${OUT_DIR}/4-delete-undone.png` });
+    // 保存先を直接読む。患者キーは検査用のデータの患者 ID。
+    const saved = async (): Promise<{ masks: number; rois: number; buried: number }> => {
+      await v.waitForTimeout(3000);
+      return v.evaluate(async (pid) => {
+        const origin = (window as { __GRAPHY_API_BASE__?: string }).__GRAPHY_API_BASE__ ?? "";
+        const q = `patientKey=${encodeURIComponent(pid)}`;
+        const masks = await fetch(`${origin}/api/roi-masks?${q}`);
+        const doc = await fetch(`${origin}/api/rois?${q}`);
+        if (!masks.ok || !doc.ok) throw new Error(`api ${masks.status} ${doc.status}`);
+        const file = JSON.parse((await doc.json()).json || "{}");
+        return { masks: (await masks.json()).length, rois: file.rois?.length ?? 0, buried: file.deleted?.length ?? 0 };
+      }, "HCC_001");
+    };
+    const s1 = await saved();
+    check(s1.masks === 1 && s1.rois === 1 && s1.buried === 0, "削除を戻した 2 つが保存先に残り、削除の記録は消える", s1);
+    await key("Control+Shift+z"); // 塗り ROI の削除をやり直す前の段は「形の削除」
+    const s2 = await saved();
+    check(s2.rois === 0 && s2.masks === 1, "形の削除をやり直すと、保存先からも消える", s2);
+    await key("Control+z");
+    const s3 = await saved();
+    check(s3.rois === 1 && s3.buried === 0, "もう一度戻すと、保存先に戻る", s3);
+
     console.log("\n[表示の操作は混ざらない]");
     await v.mouse.move(...at(0.7, 0.3));
     await v.keyboard.down("Control");
@@ -264,7 +307,7 @@ async function main(): Promise<void> {
     await v.keyboard.up("Control");
     await v.waitForTimeout(800);
     await key("Control+z");
-    check((await shapes()) === 0, "拡大の後の Ctrl+Z は、楕円の作成を戻す", await shapes());
+    check((await shapeRowCount()) === 0, "拡大の後の Ctrl+Z は、楕円の作成を戻す", await shapeRowCount());
   } finally {
     await d.stop();
   }

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { utilities } from "@cornerstonejs/core";
-import { MAX_EDITS, clearEdits, dropEdits, getEditState, pushEdit, redoEdit, undoEdit } from "./editHistory";
+import { MAX_EDITS, clearEdits, dropEdits, getEditState, pushEdit, redoEdit, undoEdit, groupEdits } from "./editHistory";
 import { installUpstreamHistory } from "./upstreamHistory";
 
 afterEach(clearEdits);
@@ -11,6 +11,22 @@ function edit(box: { v: number }, to: number, targetId = "a") {
   box.v = to;
   pushEdit({ kind: "paint", targetId, undo: () => (box.v = from), redo: () => (box.v = to) });
 }
+
+describe("groupEdits", () => {
+  it("まとめた編集は 1 回で、戻すときは逆順、やり直すときは同じ順", () => {
+    clearEdits();
+    const log: string[] = [];
+    const entry = (n: string) => ({ kind: "shape" as const, targetId: n, undo: () => void log.push(`u${n}`), redo: () => void log.push(`r${n}`) });
+    groupEdits(() => {
+      pushEdit(entry("1"));
+      pushEdit(entry("2"));
+    });
+    expect(undoEdit()).toBe(true);
+    expect(undoEdit()).toBe(false);
+    redoEdit();
+    expect(log).toEqual(["u2", "u1", "r1", "r2"]);
+  });
+});
 
 describe("editHistory", () => {
   it("3 回戻すと開始時に、3 回やり直すと元の結果になる", () => {
