@@ -12,6 +12,7 @@ import { runComputeJob, computeStatus, releaseComputeRuntime } from "./pluginCom
 import { pickSeries } from "./pluginSeriesPickApi";
 import { computePluginGamma, listPluginRtDoses, loadPluginRtDose } from "./pluginRtDoseApi";
 import { measurePluginRoiTable } from "./pluginRoiTableApi";
+import { savePluginAnnotationState, savePluginVolumeSeries } from "./pluginSaveGridApi";
 import { compareRoiValues } from "../viewer/roiCompare";
 import { runComputeBatch, listComputeJobs, attachComputeBatch } from "./pluginComputeBatchApi";
 import { callPluginService, listPluginServices, type PluginCallDeps } from "./pluginCallCore";
@@ -169,6 +170,9 @@ function withHostApis(m: PluginManifest, host: PluginHostSeed, chain: string[] =
     compareRoiValues,
     // 読み込みは画面ごとの loadVolume をそのまま使う
     measureRoisAcrossSeries: (request, onProgress) => measurePluginRoiTable((ref) => host.loadVolume(ref), request, onProgress),
+    // 保存の出所（id・名前・版）はマニフェストから本体が入れる
+    saveVolumeSeries: (request) => savePluginVolumeSeries(m, request),
+    saveAnnotationState: (request) => savePluginAnnotationState(m, request),
     // H80: 他のプラグインのサービス。呼び出し元の id と連鎖はここで固定する（プラグインに名乗らせない）
     plugins: {
       listServices: (filter) => listPluginServices(callDeps, m, filter),

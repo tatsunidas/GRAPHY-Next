@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.export;
 
+import com.vis.graphynext.dicom.derived.DerivedSeriesRequest;
 import java.util.List;
 
 /**
@@ -17,13 +18,22 @@ import java.util.List;
  * @param label             ContentLabel の元（null 可）
  * @param graphics          図形（点・折れ線）
  * @param texts             文字
+ * @param seriesDescription シリーズ説明（null なら本体の既定）
+ * @param producer          プラグインが作ったときの出所（null なら本体の機能による保存）
  */
 public record GspsExportRequest(
         String studyInstanceUid,
         String seriesInstanceUid,
         String label,
         List<Graphic> graphics,
-        List<Text> texts) {
+        List<Text> texts,
+        String seriesDescription,
+        DerivedSeriesRequest.Producer producer) {
+
+    public GspsExportRequest(String studyInstanceUid, String seriesInstanceUid, String label,
+                             List<Graphic> graphics, List<Text> texts) {
+        this(studyInstanceUid, seriesInstanceUid, label, graphics, texts, null, null);
+    }
 
     /**
      * @param sopInstanceUid 図形が乗る画像の SOPInstanceUID

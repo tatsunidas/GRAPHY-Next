@@ -498,8 +498,11 @@ public class DerivedSeriesService {
         a.setString(Tag.ImageType, VR.CS, "DERIVED", "PRIMARY");
         a.setInt(Tag.NumberOfFrames, VR.IS, 1);
         a.setInt(Tag.BitsAllocated, VR.US, 32);
-        a.setString(Tag.ContentLabel, VR.CS, "FUSION_CALC");
-        a.setString(Tag.ContentDescription, VR.LO, "Pixel-value calculation of two registered series");
+        DerivedSeriesRequest.ParametricMap pm = req.parametricMap();
+        boolean own = Boolean.TRUE.equals(pm.describeByCaller());
+        a.setString(Tag.ContentLabel, VR.CS, own ? contentLabel(pm.label()) : "FUSION_CALC");
+        a.setString(Tag.ContentDescription, VR.LO,
+                own ? orDefault(pm.explanation(), "Parametric map") : "Pixel-value calculation of two registered series");
         a.setString(Tag.ContentCreatorName, VR.PN, "GRAPHY-Next");
         EquipmentIdentity.apply(a, true);
         a.setString(Tag.PresentationLUTShape, VR.CS, "IDENTITY");
@@ -543,7 +546,6 @@ public class DerivedSeriesService {
         ft.setString(Tag.FrameType, VR.CS, "DERIVED", "PRIMARY");
         shared.newSequence(Tag.ParametricMapFrameTypeSequence, 1).add(ft);
 
-        DerivedSeriesRequest.ParametricMap pm = req.parametricMap();
         Attributes rw = new Attributes();
         rw.setDouble(Tag.DoubleFloatRealWorldValueFirstValueMapped, VR.FD, -Float.MAX_VALUE);
         rw.setDouble(Tag.DoubleFloatRealWorldValueLastValueMapped, VR.FD, Float.MAX_VALUE);
@@ -571,6 +573,12 @@ public class DerivedSeriesService {
 
         a.setBytes(Tag.FloatPixelData, VR.OF, px);
         return a;
+    }
+
+    /** ContentLabel は CS（大文字・数字・_ のみ、16 文字）。 */
+    static String contentLabel(String raw) {
+        String s = orDefault(raw, "PARAMETRIC_MAP").toUpperCase(java.util.Locale.ROOT).replaceAll("[^A-Z0-9_]", "_");
+        return s.length() > 16 ? s.substring(0, 16) : s;
     }
 
     private static String orDefault(String v, String fallback) {
