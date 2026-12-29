@@ -33,6 +33,7 @@ export function recordShapeDelete(uids: readonly string[], fallbackPatientKey: s
   pushEdit({
     kind: "shape",
     targetId: kept[0].uid,
+    seriesUid: kept[0].meta?.scope?.seriesUid,
     undo: () => {
       for (const k of kept) {
         const frame = k.annotation.metadata?.FrameOfReferenceUID as string;
@@ -111,5 +112,5 @@ export function prepareMaskDelete(segId: string, segIndex: number, whole: boolea
     renderAll();
   };
 
-  return () => pushEdit({ kind: "paint", targetId: segId, undo: restore, redo: remove });
+  return () => pushEdit({ kind: "paint", targetId: segId, seriesUid: meta?.scope?.seriesUid, undo: restore, redo: remove });
 }

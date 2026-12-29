@@ -15,6 +15,8 @@ export interface EditEntry {
   kind: EditKind;
   /** 形の ROI は annotationUID、塗りは segmentationId。 */
   targetId: string;
+  /** 対象のシリーズ。閉じたときに、この値で履歴を捨てる。 */
+  seriesUid?: string;
   undo: () => void;
   redo: () => void;
 }
@@ -41,9 +43,16 @@ function refresh(): void {
   for (const l of [...listeners]) l();
 }
 
+let seriesOf: (targetId: string) => string | undefined = () => undefined;
+/** 対象がどのシリーズのものかを引く方法を登録する（項目に無いときに使う）。 */
+export function setEditSeriesResolver(resolve: (targetId: string) => string | undefined): void {
+  seriesOf = resolve;
+}
+
 /** 編集を積む。取り消し・やり直しの実行中に起きた変更は積まない。 */
 export function pushEdit(entry: EditEntry): void {
   if (applying) return;
+  entry.seriesUid ??= seriesOf(entry.targetId);
   if (group) {
     group.push(entry);
     return;
@@ -67,6 +76,7 @@ export function groupEdits(run: () => void): void {
       pushEdit({
         kind: items[0].kind,
         targetId: items[0].targetId,
+        seriesUid: items[0].seriesUid,
         undo: () => [...items].reverse().forEach((e) => e.undo()),
         redo: () => items.forEach((e) => e.redo()),
       });
@@ -96,9 +106,9 @@ export const undoEdit = (): boolean => step(done, undone, (e) => e.undo());
 export const redoEdit = (): boolean => step(undone, done, (e) => e.redo());
 
 /** 閉じたシリーズなど、戻し先が無くなる対象の履歴を捨てる。 */
-export function dropEdits(match: (targetId: string) => boolean): void {
-  done = done.filter((e) => !match(e.targetId));
-  undone = undone.filter((e) => !match(e.targetId));
+export function dropEdits(match: (entry: EditEntry) => boolean): void {
+  done = done.filter((e) => !match(e));
+  undone = undone.filter((e) => !match(e));
   refresh();
 }
 

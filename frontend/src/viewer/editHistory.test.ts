@@ -73,7 +73,7 @@ describe("editHistory", () => {
     const box = { v: 0 };
     edit(box, 1, "keep");
     edit(box, 2, "closed");
-    dropEdits((id) => id === "closed");
+    dropEdits((e) => e.targetId === "closed");
     expect(getEditState().undo?.targetId).toBe("keep");
   });
 });
