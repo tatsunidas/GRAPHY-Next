@@ -8,6 +8,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { metaData } from "@cornerstonejs/core";
+import { MixedUnitsError, commonQuantity } from "../viewer/pixelQuantity";
 import { useI18n } from "../i18n/i18n";
 import type { Study, Series, Instance } from "../api";
 import type { ViewerMode } from "../viewer/imageId";
@@ -131,6 +132,7 @@ export function ResampleDialog({
       const res = await saveDerivedVolume({
         grid,
         data,
+        unit: commonQuantity(loaded.quantities ?? []).unit,
         studyUid: study.studyInstanceUid,
         seriesUid: series.seriesInstanceUid,
         seriesDescription: `${series.seriesDescription || "Series"} Resampled ${label}`,
@@ -142,7 +144,7 @@ export function ResampleDialog({
       });
       if (alive.current) setMsg(t("resample.saved", { n: res.count }));
     } catch (e) {
-      if (alive.current) setMsg(`${t("resample.saveFailed")}: ${String(e)}`);
+      if (alive.current) setMsg(`${t("resample.saveFailed")}: ${e instanceof MixedUnitsError ? t("common.mixedUnits", { units: e.units.join(", ") }) : String(e)}`);
     } finally {
       if (alive.current) setBusy(false);
     }

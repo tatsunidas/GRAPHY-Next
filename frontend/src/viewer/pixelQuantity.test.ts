@@ -49,23 +49,28 @@ describe("applyConversion（二重の校正を防ぐ）", () => {
 describe("encodeForSave", () => {
   const restore = (e: ReturnType<typeof encodeForSave>, f = 0) => Array.from(e.frames[f], (s) => s * e.rescaleSlope + e.rescaleIntercept);
   it("整数の CT は係数 1・0 で値そのまま（従来と同じ）", () => {
-    const e = encodeForSave([Float32Array.of(-1000, 0, 40, 3000)], decideUnit({ modality: "CT" }), true);
+    const e = encodeForSave([Float32Array.of(-1000, 0, 40, 3000)], decideUnit({ modality: "CT" }), { integralSource: true });
     expect([e.rescaleSlope, e.rescaleIntercept, e.rescaleType]).toEqual([1, 0, "HU"]);
     expect(Array.from(e.frames[0])).toEqual([-1000, 0, 40, 3000]);
   });
   it("整数の元を補間した小数は整数へ丸め、入力は書き換えない", () => {
     const input = Float32Array.of(0.4, 1.6);
-    expect(Array.from(encodeForSave([input], decideUnit({ modality: "CT" }), true).frames[0])).toEqual([0, 2]);
+    expect(Array.from(encodeForSave([input], decideUnit({ modality: "CT" }), { integralSource: true }).frames[0])).toEqual([0, 2]);
     expect(input[0]).toBeCloseTo(0.4);
   });
   it("32767 超と小数は、係数の半分以内で戻る。全フレームで 1 組の係数", () => {
-    const e = encodeForSave([Float32Array.of(2.5, 50002.5), Float32Array.of(100.25)], decideUnit({ modality: "PT", units: "BQML" }), false);
+    const e = encodeForSave([Float32Array.of(2.5, 50002.5), Float32Array.of(100.25)], decideUnit({ modality: "PT", units: "BQML" }));
     expect(e.rescaleType).toBe("BQML");
     const tol = e.rescaleSlope / 2 + 1e-9;
     [2.5, 50002.5].forEach((v, i) => expect(Math.abs(restore(e)[i] - v)).toBeLessThanOrEqual(tol));
     expect(Math.abs(restore(e, 1)[0] - 100.25)).toBeLessThanOrEqual(tol);
   });
+  it("NaN は指定した背景で埋め、埋めた値をパディングとして返す", () => {
+    const e = encodeForSave([Float32Array.of(NaN, 10)], decideUnit({ modality: "CT" }), { background: -1000 });
+    expect(Array.from(e.frames[0])).toEqual([-1000, 10]);
+    expect(e.pixelPaddingValue).toBe(-1000);
+  });
   it("単位が不明なら書かない（backend が元の画像から決める）", () => {
-    expect(encodeForSave([Float32Array.of(1)], decideUnit({ modality: "MR" }), false).rescaleType).toBeNull();
+    expect(encodeForSave([Float32Array.of(1)], decideUnit({ modality: "MR" })).rescaleType).toBeNull();
   });
 });

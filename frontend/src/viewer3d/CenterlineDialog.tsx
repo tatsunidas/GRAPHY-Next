@@ -412,7 +412,7 @@ export function CenterlineDialog({
   const encodeResult = useCallback(
     (frames: Float32Array[]) => {
       const vol = resliceVolumeFromCache(volumeId);
-      return encodeForSave(frames, volumeQuantity(volumeId), !!vol && isIntegralData(vol.data));
+      return encodeForSave(frames, volumeQuantity(volumeId), { integralSource: !!vol && isIntegralData(vol.data) });
     },
     [volumeId],
   );

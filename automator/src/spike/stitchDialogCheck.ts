@@ -47,7 +47,8 @@ function check(cond: boolean, label: string, detail?: unknown): void {
 
 /** サイドの未表示シリーズの追加ボタンを押し、タイルが n 枚になるまで待つ。 */
 async function addSeries(v: Page, n: number, seriesNumbers?: string[]): Promise<void> {
-  const btns = v.locator("xpath=//span[starts-with(normalize-space(),'#')]/following-sibling::button[not(@disabled)]");
+  // 追加ボタンは未表示のシリーズだけ「＋」（表示中は「✓」で、押すと閉じる）。
+  const btns = v.locator("xpath=//span[starts-with(normalize-space(),'#')]/following-sibling::button[@data-testid='series-toggle' and normalize-space()='＋']");
   for (let guard = 0; guard < 40 && (await v.getByTestId("series-viewer-root").count()) < n; guard++) {
     let target = btns.first();
     if (seriesNumbers) {

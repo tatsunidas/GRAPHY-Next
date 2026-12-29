@@ -106,7 +106,8 @@ import {
 import { defaultCalibratedWindow } from "./calibratedWindow";
 import type { SuvType } from "./suv";
 import { autoWindow, rasterizeOverlay, type OverlayWindow } from "./overlayRaster";
-import { encodeFrames, framePixelsBase64, hasNonFinite, storedUnitOf } from "./derivedSeriesEncode";
+import { framePixelsBase64, hasNonFinite, storedUnitOf } from "./derivedSeriesEncode";
+import { encodeForSave } from "./pixelQuantity";
 import { httpSend } from "../http";
 import { emitDbChanged } from "../dbEvents";
 import { overlayPlacement, type ImageRect } from "./overlayPlacement";
@@ -2696,7 +2697,7 @@ export function Viewer2D({
     if (!stored.ok) return { ok: false, error: stored.error };
     const { divide } = stored;
     const data = divide === 1 ? req.frames.map((f) => f.data) : req.frames.map((f) => f.data.map((v) => v / divide));
-    const encoded = encodeFrames(data, req.background === undefined ? undefined : req.background / divide);
+    const encoded = encodeForSave(data, { unit: stored.rescaleType ?? "" }, { background: req.background === undefined ? undefined : req.background / divide });
     const frames = req.frames.map((f, k) => ({
       instanceNumber: k + 1,
       imagePositionPatient: (plane(ids[f.sliceIndex])?.imagePositionPatient as number[] | undefined) ?? null,
@@ -2719,11 +2720,11 @@ export function Viewer2D({
           imageOrientationPatient: iop,
           derivationDescription: req.derivationDescription ?? null,
           // 量子化した場合は係数を渡す（backend 既定は恒等）。
-          rescaleSlope: encoded.slope,
-          rescaleIntercept: encoded.intercept,
-          rescaleType: stored.rescaleType,
+          rescaleSlope: encoded.rescaleSlope,
+          rescaleIntercept: encoded.rescaleIntercept,
+          rescaleType: encoded.rescaleType,
           // 背景（NaN 埋め）は DICOM のパディング値として明示する。
-          pixelPaddingValue: encoded.paddingStored,
+          pixelPaddingValue: encoded.pixelPaddingValue,
           diffusionBValue: req.diffusionBValue ?? null,
           // 保存する値の単位での窓。無ければ backend は窓を書かない（元の窓も引き継がない）。
           windowCenter: req.window ? req.window.center / divide : null,

@@ -6,7 +6,8 @@
  * 新しい格子のボリュームと、枠・矢印・文字の保存要求を検査して組み立てる純関数。
  * 通らない要求は確認の窓を出す前にここで断る。
  */
-import { encodeFrames, framePixelsBase64, hasNonFinite } from "../viewer/derivedSeriesEncode";
+import { framePixelsBase64, hasNonFinite } from "../viewer/derivedSeriesEncode";
+import { encodeForSave } from "../viewer/pixelQuantity";
 import { floatFramePixelsBase64 } from "../viewer/derivedVolumeSave";
 import type { PluginAnnotationItem, PluginAnnotationStateRequest, PluginVolumeSeriesRequest } from "./pluginTypes";
 
@@ -67,9 +68,9 @@ export function buildVolumeSeriesBody(req: PluginVolumeSeriesRequest, sourceModa
   const len = nx * ny;
   const slices = Array.from({ length: nz }, (_, k) => req.data.subarray(k * len, (k + 1) * len));
   if (!pm && !Number.isFinite(req.background) && hasNonFinite(slices)) return fail("data has NaN or Infinity; specify `background`");
-  const encoded = pm ? null : encodeFrames(slices, req.background);
   // PET の単位の綴りは DICOM の Units に揃える（違う綴りだと「別の量」として Units=NONE になる）
   const unit = req.unit?.trim() ? (/^bq\s*\/\s*ml$/i.test(req.unit.trim()) ? "BQML" : req.unit.trim()) : null;
+  const encoded = pm ? null : encodeForSave(slices, { unit: unit ?? "" }, { background: req.background });
   const frames = slices.map((s, k) => ({
     instanceNumber: k + 1,
     imagePositionPatient: [0, 1, 2].map((q) => g.ipp[q] + g.sliceStep[q] * k),
@@ -93,10 +94,10 @@ export function buildVolumeSeriesBody(req: PluginVolumeSeriesRequest, sourceModa
         spacingBetweenSlices: spacingZ,
         imageOrientationPatient: [...g.iop],
         derivationDescription: req.derivationDescription ?? null,
-        rescaleSlope: encoded ? encoded.slope : null,
-        rescaleIntercept: encoded ? encoded.intercept : null,
-        rescaleType: pm ? null : unit,
-        pixelPaddingValue: encoded ? encoded.paddingStored : null,
+        rescaleSlope: encoded ? encoded.rescaleSlope : null,
+        rescaleIntercept: encoded ? encoded.rescaleIntercept : null,
+        rescaleType: encoded ? encoded.rescaleType : null,
+        pixelPaddingValue: encoded ? encoded.pixelPaddingValue : null,
         windowCenter: pm ? null : (req.window?.center ?? null),
         windowWidth: pm ? null : (req.window?.width ?? null),
         parametricMap: pm ?? null,
