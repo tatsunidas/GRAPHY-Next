@@ -25,18 +25,8 @@
  */
 import { describe, it, expect, vi } from "vitest";
 
-const mock = vi.hoisted(() => ({
-  images: new Map<string, unknown>(),
-  meta: new Map<string, unknown>(),
-  labelmapIds: [] as string[],
-}));
-vi.mock("@cornerstonejs/core", () => ({
-  cache: { getImage: (id: string) => mock.images.get(id) },
-  metaData: { get: (_t: string, id: string) => mock.meta.get(id) },
-}));
-vi.mock("@cornerstonejs/tools", () => ({
-  segmentation: { getLabelmapImageIds: () => mock.labelmapIds },
-}));
+vi.mock("@cornerstonejs/core", () => ({ cache: { getImage: () => undefined }, metaData: { get: () => undefined } }));
+vi.mock("@cornerstonejs/tools", () => ({ segmentation: {} }));
 
 import { sliceGeometry, regularGrid, type SliceInfo } from "./sliceGeometry";
 import { roiVolumeFromSlices } from "./roiVolumeMesh";
@@ -47,7 +37,6 @@ import {
   type MaskDepthContext,
 } from "./depthVolume";
 import {
-  buildLabelVolumeFromSegmentation,
   countForeground,
   voxelToWorld,
   worldToVoxel,
@@ -309,8 +298,8 @@ describe("labelVolumeMeshVolume（3D labelmap の体積）", () => {
   });
 });
 
-// ───────────────────────── 3. voxelToWorld / worldToVoxel / resolveGeom ─────────────────────────
-/** スタックから、resolveGeom と同じ約束（z = 最初→最後の IPP の向き、間隔 = その長さ / (N-1)）の VolumeGeom を作る。 */
+// ───────────────────────── 3. voxelToWorld / worldToVoxel ─────────────────────────
+/** スタックから、等間隔の体積の約束（z = 最初→最後の IPP の向き、間隔 = その長さ / (N-1)）の VolumeGeom を作る。 */
 function geomLikeResolve(s: Stack): VolumeGeom {
   const last = s.ipps.length - 1;
   const v = add(s.ipps[last], mul(s.ipps[0], -1));
@@ -358,37 +347,6 @@ describe("voxelToWorld / worldToVoxel", () => {
     const back = worldToVoxel(geom, voxelToWorld(geom, 12.5, 8.25, 4.5));
     expect(back[0]).not.toBeCloseTo(8.25, 1);
   });
-});
-
-/** Cornerstone の cache / metaData を、スタックの幾何だけで最小に偽装して `buildLabelVolumeFromSegmentation` を通す（resolveGeom の検証用）。 */
-function volumeViaResolveGeom(s: Stack, labels: Uint8Array[]) {
-  mock.images.clear();
-  mock.meta.clear();
-  mock.labelmapIds = s.ipps.map((_, k) => `lm${k}`);
-  s.ipps.forEach((p, k) => {
-    const lab = labels[k];
-    mock.images.set(`lm${k}`, { referencedImageId: `src${k}`, voxelManager: { getScalarData: () => lab, getAtIndex: (i: number) => lab[i] } });
-    mock.meta.set(`src${k}`, {
-      imagePositionPatient: p, rowCosines: s.r, columnCosines: s.c,
-      rows: s.nRows, columns: s.nCols, rowPixelSpacing: ROW, columnPixelSpacing: COL,
-    });
-  });
-  return buildLabelVolumeFromSegmentation("seg");
-}
-
-describe("resolveGeom（buildLabelVolumeFromSegmentation 経由。cornerstone の cache・metaData だけ偽装）", () => {
-  for (const [name, ori, tilt, reversed] of [
-    ["G1 軸位", AXIAL, 0, false],
-    ["G2 二重斜位", OBLIQUE, 0, false],
-    ["G5 逆順", OBLIQUE, 0, true],
-  ] as const) {
-    it(`${name}: 全スライスで voxelToWorld(0,0,k) = IPP_k`, () => {
-      const s = makeStack({ nCols: 6, nRows: 5, ori, ds: U10, tiltDeg: tilt, reversed });
-      const lv = volumeViaResolveGeom(s, s.ipps.map(() => new Uint8Array(30).fill(1)));
-      expect(lv).not.toBeNull();
-      s.ipps.forEach((p, k) => expect(dist(voxelToWorld(lv!.geom, 0, 0, k), p)).toBeLessThan(1e-9));
-    });
-  }
 });
 
 // ───────────────────────── 4. 球のラスタ化（sphereRaster）─────────────────────────

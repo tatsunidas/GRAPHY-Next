@@ -183,7 +183,15 @@ export async function runMorph(
   src: MorphSource,
   opts: { op: MorphOp; dim: MorphDim; radius: number; perObject?: boolean; output: "new" | "overwrite" | "replace"; name: string; viewportIds: string[] },
 ): Promise<MorphResult> {
-  const res = morphology(src.input, opts.op, opts.dim, opts.radius, opts.perObject);
+  return writeResult(src, morphology(src.input, opts.op, opts.dim, opts.radius, opts.perObject), opts);
+}
+
+/** 計算した前景を、新しい塗り ROI・上書き・置き換えのどれかで書く。 */
+export async function writeResult(
+  src: MorphSource,
+  res: Uint8Array,
+  opts: { output: "new" | "overwrite" | "replace"; name: string; viewportIds: string[] },
+): Promise<MorphResult> {
   if (!res.includes(1)) return { status: "empty" };
   const before = amountOf(src, src.input.fg);
   const len = src.input.cols * src.input.rows;

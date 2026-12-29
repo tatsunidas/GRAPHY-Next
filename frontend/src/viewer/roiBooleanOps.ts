@@ -13,6 +13,7 @@
  * （⬚ 分割の出力）も、referencedImageId で元のスタックへ当てはめて演算する（{@link alignToStack}）。
  * 設計: `fw/roi-manager-design.md` 第4章。
  */
+import { neighborOffsets, type Connectivity } from "./islands";
 import { cache, imageLoader, getRenderingEngines } from "@cornerstonejs/core";
 import { annotation as csAnnotation, segmentation as csSeg, Enums as csToolsEnums } from "@cornerstonejs/tools";
 import { roiKindOf } from "./roiKind";
@@ -316,20 +317,8 @@ export async function roiToMask(annotationUid: string): Promise<string | null> {
 }
 
 /** 3D 連結性（6=面, 18=面+辺, 26=全て）。数字が大きいほど斜め接続もつなぎ、過分割が減る。 */
-export type SplitConnectivity = 6 | 18 | 26;
+export type SplitConnectivity = Connectivity;
 
-/** 連結性に応じた 3D 近傍オフセット（[dx,dy,dz]）。累積: 6⊂18⊂26。 */
-function splitOffsets(conn: SplitConnectivity): [number, number, number][] {
-  const offs: [number, number, number][] = [];
-  for (let dz = -1; dz <= 1; dz++)
-    for (let dy = -1; dy <= 1; dy++)
-      for (let dx = -1; dx <= 1; dx++) {
-        if (dx === 0 && dy === 0 && dz === 0) continue;
-        const manh = Math.abs(dx) + Math.abs(dy) + Math.abs(dz);
-        if (manh <= (conn === 6 ? 1 : conn === 18 ? 2 : 3)) offs.push([dx, dy, dz]);
-      }
-  return offs;
-}
 
 /**
  * 単一 Mask を 3D 連結成分で分割し、成分ごとに segment index(1..N) を割り当てた新規 Mask を返す。
@@ -362,7 +351,7 @@ export async function splitMask(
   }
 
   // 連結成分ラベリング（明示スタックの反復 flood fill）。近傍は connectivity で決定。
-  const offs = splitOffsets(connectivity);
+  const offs = neighborOffsets(connectivity, "3d");
   const labels = new Int32Array(sliceLen * depth);
   const stack: number[] = [];
   let next = 0;

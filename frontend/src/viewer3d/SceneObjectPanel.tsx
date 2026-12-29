@@ -13,13 +13,12 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
-import { buildLabelVolumeFromSegmentation, type LabelVolume, type VolumeGeom } from "../viewer/labelVolume";
+import type { LabelVolume, VolumeGeom } from "../viewer/labelVolume";
 import { exportStlBinary, importObj, importStl } from "../viewer/mesh3d";
-import { framesToLabelVolume } from "../viewer/maskFrames";
+import { extractMaskFrames, framesToLabelVolume } from "../viewer/maskFrames";
 import { rtStructRoiToLabelVolume } from "../viewer/rtstructToLabelVolume";
 import { rasterizeSphereToLabelVolume } from "../viewer/sphereRaster";
-import { collectLocalRois, requestRemoteRois, requestRemoteMaskFrames } from "../viewer/maskBridge";
-import { withTempMask } from "../viewer/roiBooleanOps";
+import { collectLocalRois, extractShapeFrames, requestRemoteRois, requestRemoteMaskFrames } from "../viewer/maskBridge";
 import { announceKey, dedupeAnnounce, type AnnounceEntry } from "../viewer/maskBridgeCore";
 import { filterRtRois, filterSegSegments } from "../viewer/serverRoiFilter";
 import { ProgressBar } from "../viewer/ProgressBar";
@@ -218,20 +217,15 @@ export function SceneObjectPanel({
     let vol2d: { volumeMm3?: number; depthSource?: SceneObject["volumeDepthSource"] } | null = null;
     if (e.kind === "sphere") {
       lv = rasterizeSphereToLabelVolume(geom, e.center, e.radiusMm);
-    } else if (e.kind === "shape") {
-      // 形の ROI は 2D 側で一時的に塗りへ変えて受け取る（2D のパネルに塗りの行は残らない）。
-      if (e.windowId == null) {
-        lv = await withTempMask(e.annotationUid, (tmp) => buildLabelVolumeFromSegmentation(tmp));
-      } else {
-        const frames = await requestRemoteMaskFrames(e.windowId, "", undefined, 8000, e.annotationUid);
-        lv = frames ? framesToLabelVolume(frames, geom, 1, sopToK) : null;
-        if (frames?.depthSource) vol2d = { volumeMm3: frames.volumeMm3, depthSource: frames.depthSource };
-      }
-    } else if (e.windowId == null) {
-      lv = buildLabelVolumeFromSegmentation(e.segmentationId, e.segmentIndex);
     } else {
-      const frames = await requestRemoteMaskFrames(e.windowId, e.segmentationId, e.segmentIndex);
-      lv = frames ? framesToLabelVolume(frames, geom, e.segmentIndex, sopToK) : null;
+      // 塗り（と、一時的に塗りへ変えた形の ROI）はフレームで受け取り、表示の体積の格子（不均等なら取り直した格子）の
+      // 元画像の位置に載せる。このウィンドウが持つ ROI も、ほかのウィンドウの ROI も同じ経路。
+      const shape = e.kind === "shape";
+      const segment = shape ? 1 : e.segmentIndex;
+      const frames = e.windowId != null
+        ? await requestRemoteMaskFrames(e.windowId, shape ? "" : e.segmentationId, shape ? undefined : e.segmentIndex, shape ? 8000 : undefined, shape ? e.annotationUid : undefined)
+        : shape ? await extractShapeFrames(e.annotationUid) : extractMaskFrames(e.segmentationId, e.segmentIndex);
+      lv = frames ? framesToLabelVolume(frames, geom, segment, sopToK) : null;
       if (frames?.depthSource) vol2d = { volumeMm3: frames.volumeMm3, depthSource: frames.depthSource };
     }
     if (!lv) return false;
