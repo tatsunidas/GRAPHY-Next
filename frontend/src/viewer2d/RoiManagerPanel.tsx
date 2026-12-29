@@ -1610,6 +1610,11 @@ export function RoiManagerPanel({
       {morph && (
         <MorphologyDialog
           {...morph}
+          conn={splitConn}
+          onConn={setSplitConn}
+          visiblePainted={model.rois.flatMap((r) => (r.rowKind === "painted" && r.visible
+            ? [{ operand: { kind: "painted" as const, maskId: r.maskId, segIndex: segFilterOf(r), writeIndex: r.segIndex }, name: r.name }]
+            : []))}
           onDone={(segId) => {
             const only = morph.operands.length === 1 ? morph.operands[0] : null;
             if (only?.kind !== "painted" || only.maskId !== segId) {

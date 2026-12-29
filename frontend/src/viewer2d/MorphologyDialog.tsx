@@ -2,11 +2,13 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
-/** ROI マネージャ ▸ 整形…: 選んだ塗り・面の図形の和に膨張・収縮・開・閉・穴埋め・凸包をかける。 */
+/** ROI マネージャ ▸ 整形…: 選んだ塗り・面の図形の和に膨張・収縮・開・閉・穴埋め・凸包・島の除去・平滑化をかける。 */
 import { useEffect, useState, type CSSProperties } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { MorphDim, MorphOp } from "../viewer/morphology";
 import { loadMorphSource, runMorph, type MorphAmount, type MorphOperand, type MorphSource } from "../viewer/roiMorphology";
+import type { Connectivity } from "../viewer/islands";
+import { FILTER_OPS, isFilterOp, useShapeFilter, type FilterOp } from "./useShapeFilter";
 
 const OPS: MorphOp[] = ["dilate", "erode", "open", "close", "fill", "hull"];
 const PER_OBJECT_KEY = "graphy.morph.hullPerObject";
@@ -18,14 +20,19 @@ interface Props {
   /** 最初の ROI の名前（結果の名前の元）。 */
   name: string;
   viewportIds: string[];
+  /** 島のつながり方（演算の並びの「連結」と同じ値）。 */
+  conn?: Connectivity;
+  onConn?: (c: Connectivity) => void;
+  /** 表示中の塗り ROI（「表示中の塗り全部」の対象）。 */
+  visiblePainted?: ReadonlyArray<{ operand: MorphOperand; name: string }>;
   onDone: (segId: string) => void;
   onClose: () => void;
 }
 
-export function MorphologyDialog({ operands, locked, name: first, viewportIds, onDone, onClose }: Props) {
+export function MorphologyDialog({ operands, locked, name: first, viewportIds, conn = 26, onConn = () => {}, visiblePainted = [], onDone, onClose }: Props) {
   const { t } = useI18n();
   const [source, setSource] = useState<MorphSource | null>(null);
-  const [op, setOp] = useState<MorphOp>("dilate");
+  const [op, setOp] = useState<MorphOp | FilterOp>("dilate");
   const [radiusText, setRadiusText] = useState("3");
   const [dim, setDim] = useState<MorphDim>("3d");
   const [output, setOutput] = useState<"new" | "overwrite" | "replace">("new");
@@ -54,8 +61,13 @@ export function MorphologyDialog({ operands, locked, name: first, viewportIds, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const filterOp = isFilterOp(op) ? op : null;
+  const filter = useShapeFilter({
+    op: filterOp, source, dim, conn, onConn, visiblePainted: single ? visiblePainted : [],
+    onChange: () => { setConfirming(false); setMsg(null); },
+  });
   const radius = Number(radiusText);
-  const usesRadius = op !== "fill" && op !== "hull";
+  const usesRadius = !filterOp && op !== "fill" && op !== "hull";
   const radiusOk = !usesRadius || (Number.isFinite(radius) && radius > 0);
   const unit = source?.unit ?? "mm";
 
@@ -63,18 +75,24 @@ export function MorphologyDialog({ operands, locked, name: first, viewportIds, o
     a.volumeMl === undefined ? t("roiMgr.morphVoxels", { n: a.voxels }) : `${a.volumeMl.toFixed(2)} mL`;
 
   const run = async () => {
-    if (!source || busy || !radiusOk) return;
+    if (!source || busy || !radiusOk || (filterOp && !filter.ready)) return;
     setConfirming(false);
     setBusy(true);
     setMsg(t("roiMgr.morphRunning"));
     // 「処理中」を描いてから重い計算に入る。
     await new Promise((r) => setTimeout(r, 30));
     try {
-      const opName = t(`roiMgr.morphOp.${op}`);
-      const suffix = op === "hull"
-        ? `${opName} ${dim === "3d" ? "3D" : "2D"}${perObject ? t("roiMgr.morphHullSuffixPerObject") : ""}`
-        : usesRadius ? `${opName} ${radius} ${unit}` : opName;
-      const res = await runMorph(source, { op, dim, radius, perObject, output, name: `${name} (${suffix})`, viewportIds });
+      const named = (suffix: string) => `${name} (${suffix})`;
+      let res;
+      if (isFilterOp(op)) res = await filter.apply(output, named, viewportIds);
+      else {
+        const opName = t(`roiMgr.morphOp.${op}`);
+        const suffix = op === "hull"
+          ? `${opName} ${dim === "3d" ? "3D" : "2D"}${perObject ? t("roiMgr.morphHullSuffixPerObject") : ""}`
+          : usesRadius ? `${opName} ${radius} ${unit}` : opName;
+        res = await runMorph(source, { op, dim, radius, perObject, output, name: named(suffix), viewportIds });
+      }
+      if (!res) return;
       if (res.status !== "ok") {
         setMsg(t(res.status === "empty" ? "roiMgr.morphEmpty" : res.status === "partial" ? "roiMgr.morphPartial" : "roiMgr.opFailed"));
         return;
@@ -105,8 +123,8 @@ export function MorphologyDialog({ operands, locked, name: first, viewportIds, o
         <div style={note} data-testid="morph-inputs">{t("roiMgr.morphInputs", { painted: paintedCount, shapes: operands.length - paintedCount })}</div>
         <label style={line}>
           <span style={head}>{t("roiMgr.morphKind")}</span>
-          <select value={op} onChange={(e) => change(setOp)(e.target.value as MorphOp)} data-testid="morph-op">
-            {OPS.map((o) => <option key={o} value={o}>{t(`roiMgr.morphOp.${o}`)}</option>)}
+          <select value={op} onChange={(e) => change(setOp)(e.target.value as MorphOp | FilterOp)} data-testid="morph-op">
+            {[...OPS, ...FILTER_OPS].map((o) => <option key={o} value={o}>{t(`roiMgr.morphOp.${o}`)}</option>)}
           </select>
         </label>
         {usesRadius && (
@@ -119,10 +137,11 @@ export function MorphologyDialog({ operands, locked, name: first, viewportIds, o
         )}
         <div style={line}>
           <span style={head}>{t("roiMgr.morphDim")}</span>
-          <label><input type="radio" checked={dim === "3d"} disabled={!!source?.problem3d} onChange={() => change(setDim)("3d")} data-testid="morph-dim-3d" /> 3D</label>
-          <label><input type="radio" checked={dim === "2d"} onChange={() => change(setDim)("2d")} data-testid="morph-dim-2d" /> {t("roiMgr.morph2d")}</label>
+          <label><input type="radio" checked={dim === "3d" && !(filterOp && filter.problem3d)} disabled={filterOp ? !!filter.problem3d : !!source?.problem3d} onChange={() => change(setDim)("3d")} data-testid="morph-dim-3d" /> 3D</label>
+          <label><input type="radio" checked={dim === "2d" || !!(filterOp && filter.problem3d)} onChange={() => change(setDim)("2d")} data-testid="morph-dim-2d" /> {t("roiMgr.morph2d")}</label>
         </div>
-        {source?.problem3d && <div style={note} data-testid="morph-3d-reason">{t(`roiMgr.morph3d.${source.problem3d}`)}</div>}
+        {!filterOp && source?.problem3d && <div style={note} data-testid="morph-3d-reason">{t(`roiMgr.morph3d.${source.problem3d}`)}</div>}
+        {filter.fields}
         {op === "hull" && (
           <div style={line}>
             <span style={head} />
@@ -156,7 +175,7 @@ export function MorphologyDialog({ operands, locked, name: first, viewportIds, o
         )}
         <div style={{ ...line, justifyContent: "flex-end" }}>
           <button onClick={() => (output === "new" ? void run() : setConfirming(true))}
-            disabled={!source || busy || !radiusOk || confirming} data-testid="morph-run">{t("roiMgr.morphRun")}</button>
+            disabled={!source || busy || !radiusOk || confirming || (!!filterOp && !filter.ready)} data-testid="morph-run">{t("roiMgr.morphRun")}</button>
           <button onClick={onClose} disabled={busy} data-testid="morph-close">{t("common.close")}</button>
         </div>
       </div>

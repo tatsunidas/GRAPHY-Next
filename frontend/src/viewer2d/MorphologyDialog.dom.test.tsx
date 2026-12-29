@@ -12,7 +12,12 @@ const runMorph = vi.fn();
 vi.mock("../viewer/roiMorphology", () => ({
   loadMorphSource: (...a: unknown[]) => loadMorphSource(...a),
   runMorph: (...a: unknown[]) => runMorph(...a),
+  writeResult: (...a: unknown[]) => writeResult(...a),
+  amountOf: (_: unknown, fg: Uint8Array) => ({ voxels: fg.reduce((n, v) => n + v, 0), volumeMl: fg.reduce((n, v) => n + v, 0) / 1000 }),
 }));
+const writeResult = vi.fn();
+const runShapeFilter = vi.fn();
+vi.mock("../viewer/shapeFilterClient", () => ({ runShapeFilter: (...a: unknown[]) => runShapeFilter(...a) }));
 
 import { MorphologyDialog } from "./MorphologyDialog";
 
@@ -148,5 +153,47 @@ describe("MorphologyDialog: 複数の対象", () => {
     await open(MANY);
     expect(el<HTMLButtonElement>("morph-run")!.disabled).toBe(true);
     expect(el("morph-result")!.textContent).toBeTruthy();
+  });
+});
+
+describe("整形の窓: 島", () => {
+  it("しきい値は空欄で始まり、入れると消える数が出て、実行で残る島だけを書く。数え直しは 1 回", async () => {
+    // 1 行に長さ 3 と 5 の島。画素 1×1 mm・幅 1 mm。
+    const fg = Uint8Array.from([1, 1, 1, 0, 1, 1, 1, 1, 1]);
+    loadMorphSource.mockResolvedValue({
+      unit: "mm", problem3d: "single", stack: ["a"],
+      input: { fg, cols: 9, rows: 1, depth: 1, colSpacing: 1, rowSpacing: 1 },
+      context: { colSp: 1, rowSp: 1, spacingKnown: true, geometry: { order: [0], positions: [0], widths: [1], kind: "single" } },
+    });
+    runShapeFilter.mockReset().mockReturnValue({
+      result: Promise.resolve({ labels: Int32Array.from([1, 1, 1, 0, 2, 2, 2, 2, 2]), sizes: [3, 5], voxels: [3, 5] }),
+      cancel: () => {},
+    });
+    writeResult.mockReset().mockResolvedValue({ status: "ok", segId: "new-1", before: { voxels: 8 }, after: { voxels: 5 } });
+    await open();
+    const set = async (id: string, value: string) => {
+      const input = el<HTMLInputElement>(id) as HTMLInputElement | HTMLSelectElement;
+      const proto = input.tagName === "SELECT" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      act(() => {
+        Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event(input.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+      });
+      await wait();
+    };
+    localStorage.removeItem("graphy.morph.islandMin.mm2");
+    await set("morph-op", "islandsSmall");
+    expect(el("morph-island-unit")!.textContent).toBe("mm²");
+    expect(el<HTMLInputElement>("morph-island-min")!.value).toBe("");
+    expect(el<HTMLButtonElement>("morph-run")!.disabled).toBe(true);
+    await set("morph-island-min", "4");
+    expect(el("morph-island-preview")!.dataset.removedVoxels).toBe("3");
+    await set("morph-island-min", "3");
+    expect(el("morph-island-preview")!.dataset.removed).toBe("0");
+    expect(el<HTMLButtonElement>("morph-run")!.disabled).toBe(true);
+    await set("morph-island-min", "4");
+    await click("morph-run");
+    expect(runShapeFilter).toHaveBeenCalledTimes(1);
+    expect([...writeResult.mock.calls[0][1]]).toEqual([0, 0, 0, 0, 1, 1, 1, 1, 1]);
+    expect(writeResult.mock.calls[0][2].output).toBe("new");
   });
 });
