@@ -44,7 +44,12 @@ const producerOf = (m: PluginManifest) => ({ id: m.id, name: m.name, version: m.
 const algorithmLabel = (a: { name: string; version: string } | undefined) => (a ? `${a.name} ${a.version}` : undefined);
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export async function savePluginVolumeSeries(m: PluginManifest, req: PluginVolumeSeriesRequest): Promise<PluginVolumeSeriesResult> {
+export async function savePluginVolumeSeries(
+  m: PluginManifest,
+  req: PluginVolumeSeriesRequest,
+  /** 本体が組み立てる保存（斜断面）だけが指定する。プラグインの要求には無い。 */
+  imageType?: string[],
+): Promise<PluginVolumeSeriesResult> {
   try {
     let ref: Reference | null = null;
     if (req?.reference) {
@@ -55,6 +60,7 @@ export async function savePluginVolumeSeries(m: PluginManifest, req: PluginVolum
     if (!built.ok) return { ok: false, error: built.error };
     const { body } = built;
     body.series.producer = withAlgorithm(producerOf(m), req);
+    if (imageType) body.series.imageType = imageType;
     const [nx, ny, nz] = req.grid.dims;
     const request: PluginSaveRequest = {
       kind: "volume",
@@ -124,4 +130,4 @@ export async function savePluginAnnotationState(m: PluginManifest, req: PluginAn
   }
 }
 
-const appMode = async (): Promise<"standalone" | "web"> => ((await fetchStatus()).mode === "web" ? "web" : "standalone");
+export const appMode = async (): Promise<"standalone" | "web"> => ((await fetchStatus()).mode === "web" ? "web" : "standalone");

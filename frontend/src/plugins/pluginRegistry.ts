@@ -16,7 +16,8 @@ import { checkPluginModel } from "./pluginModelCheck";
 import { pickSeries } from "./pluginSeriesPickApi";
 import { computePluginGamma, listPluginRtDoses, loadPluginRtDose } from "./pluginRtDoseApi";
 import { measurePluginRoiTable } from "./pluginRoiTableApi";
-import { savePluginAnnotationState, savePluginVolumeSeries } from "./pluginSaveGridApi";
+import { appMode, savePluginAnnotationState, savePluginVolumeSeries } from "./pluginSaveGridApi";
+import type { ResliceDeps } from "./pluginResliceApi";
 import { compareRoiValues } from "../viewer/roiCompare";
 import { runComputeBatch, listComputeJobs, attachComputeBatch } from "./pluginComputeBatchApi";
 import { callPluginService, listPluginServices, type PluginCallDeps } from "./pluginCallCore";
@@ -27,7 +28,7 @@ import { useEffect, useState } from "react";
 import { httpGet, httpSend } from "../http";
 import { apiBase } from "../apiBase";
 import { log } from "../log";
-import type { PluginHost, PluginHostSeed, PluginManifest, PluginCategory, PluginModule, PluginSurface } from "./pluginTypes";
+import type { PluginHost, PluginHostSeed, PluginManifest, PluginCategory, PluginModule, PluginSurface, Viewer2DPluginHost } from "./pluginTypes";
 import { DEMO_MODULES, MOCK_ENABLED, MOCK_MANIFESTS } from "./mockPlugins";
 import { requestAiGeneration, type AiGenerationOptions } from "./pluginAiApi";
 import { renderPdf } from "./pluginPdfApi";
@@ -150,6 +151,20 @@ const callDeps: PluginCallDeps = {
   message: (code, vars) => tOutsideReact(`pluginCall.err.${code}`, vars),
 };
 
+function resliceApi(m: PluginManifest, host: Pick<Viewer2DPluginHost, "loadVolume" | "getTargets">): Pick<Viewer2DPluginHost, "reslice" | "saveReslice"> {
+  const deps: ResliceDeps = {
+    load: (ref, onProgress) => host.loadVolume(ref, onProgress),
+    isOpen: (seriesUid) => host.getTargets().some((t) => t.seriesUid === seriesUid),
+    mode: appMode,
+  };
+  return {
+    // 計算の本体（画像の読み込みの部品を引き込む）は、使うときに読み込む
+    reslice: async (spec, onProgress) => (await import("./pluginResliceApi")).reslicePluginVolume(deps, spec, onProgress),
+    saveReslice: async (request) => (await import("./pluginResliceApi")).savePluginReslice(
+      deps, (body) => savePluginVolumeSeries(m, body, ["DERIVED", "SECONDARY", "RESLICE"]), request),
+  };
+}
+
 /**
  * マニフェストに紐づくホスト API を注入する。
  *
@@ -178,6 +193,8 @@ function withHostApis(m: PluginManifest, host: PluginHostSeed, chain: string[] =
     // 保存の出所（id・名前・版）はマニフェストから本体が入れる
     saveVolumeSeries: (request) => savePluginVolumeSeries(m, request),
     saveAnnotationState: (request) => savePluginAnnotationState(m, request),
+    // 断面の計算と保存は、体積を読める画面（2D ビューア）だけ
+    ...("loadVolume" in host && "getTargets" in host ? resliceApi(m, host) : {}),
     // H80: 他のプラグインのサービス。呼び出し元の id と連鎖はここで固定する（プラグインに名乗らせない）
     plugins: {
       listServices: (filter) => listPluginServices(callDeps, m, filter),
