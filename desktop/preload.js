@@ -120,6 +120,8 @@ contextBridge.exposeInMainWorld("graphyDesktop", {
   // 用途 → どこへ何で送るか（同意ダイアログの宛先表示に使う）。
   aiResolve: (capability) => ipcRenderer.invoke("graphy:ai-resolve", capability),
   aiImageGenerate: (req) => ipcRenderer.invoke("graphy:ai-image-generate", req),
+  aiReportDraftCheck: () => ipcRenderer.invoke("graphy:ai-report-draft-check"),
+  aiReportDraft: (req) => ipcRenderer.invoke("graphy:ai-report-draft", req),
   aiSendLogOpen: () => ipcRenderer.invoke("graphy:ai-sendlog-open"),
   // 会話。アシスタント窓（#assistant）以外から呼ぶと main が forbidden を返す。
   aiChat: (req) => ipcRenderer.invoke("graphy:ai-chat", req),

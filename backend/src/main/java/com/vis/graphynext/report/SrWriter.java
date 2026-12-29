@@ -109,6 +109,9 @@ class SrWriter {
         if (!bodyText.isBlank()) {
             children.add(textItem(SrCodes.REPORT_BODY, bodyText));
         }
+        if (report.aiDraftNote() != null) {
+            children.add(textItem(SrCodes.COMMENT, report.aiDraftNote()));
+        }
         for (KeyImageRef k : report.getKeyImages()) {
             children.add(SrSupport.imageItem(k, keyImageSopClassUids.get(k.getSopInstanceUid())));
         }

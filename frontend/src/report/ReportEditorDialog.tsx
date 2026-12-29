@@ -4,7 +4,9 @@
  */
 import { useEffect, useRef, useState } from "react";
 import {
+  adoptReportAiDraft,
   deleteReport,
+  fetchReportAiDrafts,
   finalizeReport,
   getReport,
   getReportPdfInfo,
@@ -13,6 +15,7 @@ import {
   lockReport,
   unlockReport,
   updateReport,
+  type ReportAiDraftHistoryRow,
   type ReportDetail,
   type ReportKeyImageInput,
   type ReportParticipantInput,
@@ -21,6 +24,8 @@ import {
   type Study,
 } from "../api";
 import { useI18n } from "../i18n/i18n";
+import { AiDraftDialog } from "./AiDraftDialog";
+import { AiDraftHistory } from "./AiDraftHistory";
 import { appendBlock, formatAnalysisBlock } from "./analysisResults";
 import { useAnalysisResults } from "./analysisResultStore";
 import { KeyImageGrid } from "./KeyImageGrid";
@@ -64,7 +69,7 @@ export function ReportEditorDialog({
   /** 新規作成/確定/削除で状態が変わったときに呼ばれる（StudyList の ●/○ 表示を再取得させる）。 */
   onChanged?: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   const [editorName, setEditorName] = useState<string>(() => {
     try {
@@ -102,11 +107,34 @@ export function ReportEditorDialog({
   const [keyImages, setKeyImages] = useState<ReportKeyImageInput[]>([]);
 
   const loadedIdRef = useRef<string | null>(null);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiProvider, setAiProvider] = useState(false);
+  const [aiHistory, setAiHistory] = useState<ReportAiDraftHistoryRow[]>([]);
+  // AI の下書きはデスクトップ版だけ（送る前の確認の窓が main にあるため）。
+  const canAiDraft = !!desktop()?.aiReportDraft;
+  const loadAiHistory = (id: string) =>
+    void fetchReportAiDrafts(id)
+      .then((rows) => {
+        if (loadedIdRef.current === id) setAiHistory(Array.isArray(rows) ? rows : []);
+      })
+      .catch((e) => setError(String(e)));
+  useEffect(() => {
+    if (!open || !canAiDraft) return;
+    let cancelled = false;
+    void desktop()
+      ?.aiResolve?.("image-to-text")
+      .then((r) => !cancelled && setAiProvider(r.ok && r.hasApiKey))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [open, canAiDraft]);
 
   const applyDetail = (d: ReportDetail) => {
     setReport(d);
     if (loadedIdRef.current !== d.id) {
       loadedIdRef.current = d.id;
+      loadAiHistory(d.id);
       setTitle(d.title ?? "");
       setReportType(d.reportType);
       setClinicalHistory(d.clinicalHistory ?? "");
@@ -141,6 +169,8 @@ export function ReportEditorDialog({
     setError(null);
     setPdfMessage(null);
     setIncludeKeys(true);
+    setAiOpen(false);
+    setAiHistory([]);
     setLoading(true);
     (async () => {
       try {
@@ -316,6 +346,18 @@ export function ReportEditorDialog({
     });
   };
 
+  const insertAiSentences = async (draftId: number, indices: number[]) => {
+    const updated = await adoptReportAiDraft(report!.id, draftId, {
+      indices,
+      bodyMarkdown,
+      lang: locale,
+      editedBy: editorName.trim() || undefined,
+    });
+    applyDetail(updated);
+    setBodyMarkdown(updated.bodyMarkdown);
+    loadAiHistory(updated.id);
+  };
+
   const lockedByOther = !!report?.lockedBy && report.lockedBy !== editorName.trim();
   const readOnly = !report || report.status !== "DRAFT" || lockedByOther;
 
@@ -447,6 +489,23 @@ export function ReportEditorDialog({
                     >
                       {t("report.analysis.insert")}
                     </button>
+                    {canAiDraft && (
+                      <>
+                        <button
+                          style={{ ...insertBtn, ...(keyImages.length === 0 || !aiProvider ? { color: "#8a949f", cursor: "default" } : {}) }}
+                          data-testid="report-ai-draft"
+                          disabled={keyImages.length === 0 || !aiProvider}
+                          onClick={() => setAiOpen(true)}
+                        >
+                          {t("report.aiDraft.button")}
+                        </button>
+                        {(keyImages.length === 0 || !aiProvider) && (
+                          <span style={{ fontSize: 11, color: "#667" }} data-testid="report-ai-draft-reason">
+                            {t(keyImages.length === 0 ? "report.aiDraft.noKeys" : "report.aiDraft.noProvider")}
+                          </span>
+                        )}
+                      </>
+                    )}
                     {analysisInserted && (
                       <span style={{ fontSize: 11, color: "#3f8f6f" }} data-testid="report-analysis-inserted">
                         {t("report.analysis.inserted")}
@@ -465,6 +524,8 @@ export function ReportEditorDialog({
               </div>
             </div>
 
+            <AiDraftHistory rows={aiHistory} />
+
             <div style={panelsRow}>
               <div style={panelBox}>
                 <ParticipantsPanel participants={participants} onChange={setParticipants} readOnly={readOnly} />
@@ -481,6 +542,23 @@ export function ReportEditorDialog({
               </div>
             </div>
           </div>
+        )}
+
+        {aiOpen && report && study && !readOnly && (
+          <AiDraftDialog
+            mode={mode}
+            studyUid={report.studyInstanceUid}
+            keyImages={keyImages}
+            clinicalHistory={clinicalHistory}
+            editedBy={editorName.trim()}
+            save={async () => {
+              const saved = await saveInternal();
+              applyDetail(saved);
+              return saved.id;
+            }}
+            onInsert={insertAiSentences}
+            onClose={() => setAiOpen(false)}
+          />
         )}
 
         {canPdf && (

@@ -13,14 +13,14 @@ const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 const LABELS = {
   ja: {
     columns: ["日時", "送り元", "送信先", "画像の出所", "扱い", "大きさ(KB)"],
-    sender: { assistant: "アシスタント", plugin: "プラグイン（自己申告）" },
-    origin: { display: "表示中の画像", paste: "貼り付けた画像", file: "ファイルから添付した画像", video: "添付した動画のコマ", plugin: "プラグインが作った画像", generated: "AI が生成した画像", audio: "音声", unknown: "出所が分からない画像" },
+    sender: { assistant: "アシスタント", plugin: "プラグイン（自己申告）", report: "レポートの下書き" },
+    origin: { display: "表示中の画像", paste: "貼り付けた画像", file: "ファイルから添付した画像", video: "添付した動画のコマ", plugin: "プラグインが作った画像", generated: "AI が生成した画像", audio: "音声", reportKeyImage: "レポートのキー画像", unknown: "出所が分からない画像" },
     handling: { "sent-masked": "マスクで塗って送った", "sent-unmasked": "マスク無しで送った", sent: "送った", canceled: "利用者が取り消した" },
   },
   en: {
     columns: ["Time", "Sender", "Destination", "Image source", "Handling", "Size (KB)"],
-    sender: { assistant: "Assistant", plugin: "Plugin (self-reported)" },
-    origin: { display: "Displayed image", paste: "Pasted image", file: "Image attached from a file", video: "Attached video frames", plugin: "Image made by a plugin", generated: "AI-generated image", audio: "Audio", unknown: "Image of unknown source" },
+    sender: { assistant: "Assistant", plugin: "Plugin (self-reported)", report: "Report draft" },
+    origin: { display: "Displayed image", paste: "Pasted image", file: "Image attached from a file", video: "Attached video frames", plugin: "Image made by a plugin", generated: "AI-generated image", audio: "Audio", reportKeyImage: "Report key image", unknown: "Image of unknown source" },
     handling: { "sent-masked": "Sent with mask painted", "sent-unmasked": "Sent without mask", sent: "Sent", canceled: "Canceled by user" },
   },
 };

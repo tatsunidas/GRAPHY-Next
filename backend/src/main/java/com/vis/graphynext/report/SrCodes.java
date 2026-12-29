@@ -27,4 +27,7 @@ final class SrCodes {
 
     /** レポート本文（Markdown を平文化したもの）。単一の標準コードに対応しないため private scheme。 */
     static final Code REPORT_BODY = new Code("REPORTBODY", "99GRAPHYNEXT", null, "Report Body");
+
+    /** 本文ではない注記（AI の下書きを使ったこと）。 */
+    static final Code COMMENT = new Code("121106", "DCM", null, "Comment");
 }

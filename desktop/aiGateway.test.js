@@ -1400,3 +1400,73 @@ test("鍵なし: 未承認の院内の宛先は 0 回。承認後は鍵ヘッダ
     assert.equal(pub.calls.length, 0);
   } finally { pub.restore(); }
 });
+
+// ── レポートの下書き（複数枚・実物の関門・モデルの確認） ────────────────────
+
+const keyImages = () => [
+  { base64: PNG_1PX, mask: "none", label: "画像 3" },
+  { base64: PNG_1PX, mask: "masked", burnedIn: true, label: "画像 9" },
+];
+const ALLOWED = async () => ({ allowed: true, status: "UNCONFIRMED", confirmedOnly: false, name: "lan / vl" });
+
+function reportDraft(g, checkModel = ALLOWED) {
+  const { createReportDraft } = require("./aiReportDraft");
+  return createReportDraft({ gateway: g.aiGateway, checkModel });
+}
+
+test("レポートの下書き: 確認の窓を通り、複数枚を「画像→文章」のモデルへ順に送る。取り消すと 0 回", async () => {
+  for (const answer of [false, true]) {
+    const g = chatGateway({ providers: [LAN_VL] }, { post: () => OK_JSON("下書き") });
+    g.aiGateway.setKeylessCheck(() => true);
+    const seen = realGate(g, answer);
+    try {
+      const r = await reportDraft(g).run({ prompt: "指示", images: keyImages() });
+      assert.equal(seen.length, 1);
+      assert.deepEqual(seen[0].images.map((i) => [i.origin, i.mask]), [["reportKeyImage", "none"], ["reportKeyImage", "masked"]]);
+      if (!answer) {
+        assert.deepEqual([r.ok, r.error, g.calls.length], [false, "canceled", 0]);
+      } else {
+        assert.equal(r.text, "下書き");
+        assert.equal(r.provenance.model, "vl");
+        const body = g.calls[0].body;
+        assert.equal(body.messages[0].content.filter((c) => c.type === "image_url").length, 2);
+        assert.equal(body.messages[0].content[0].text, "指示");
+      }
+    } finally { g.restore(); }
+  }
+});
+
+test("レポートの下書き: モデルが未確認・台帳に聞けない・関門が無いときは、窓も送信も 0 回", async () => {
+  const cases = [
+    [async () => ({ allowed: false, status: "UNCONFIRMED", confirmedOnly: true, name: "lan / vl" }), "model-not-confirmed"],
+    [async () => null, "model-check-failed"],
+    [async () => { throw new Error("down"); }, "model-check-failed"],
+  ];
+  for (const [checkModel, error] of cases) {
+    const g = chatGateway({ providers: [LAN_VL] }, { post: () => OK_JSON("x") });
+    g.aiGateway.setKeylessCheck(() => true);
+    const seen = realGate(g, true);
+    try {
+      const r = await reportDraft(g, checkModel).run({ prompt: "p", images: keyImages() });
+      assert.deepEqual([r.error, seen.length, g.calls.length], [error, 0, 0]);
+    } finally { g.restore(); }
+  }
+  const g = chatGateway({ providers: [LAN_VL] }, { post: () => OK_JSON("x") });
+  g.aiGateway.setKeylessCheck(() => true);
+  g.aiGateway.setImageGate(null);
+  try {
+    assert.equal((await reportDraft(g).run({ prompt: "p", images: keyImages() })).error, "egress-gate-missing");
+    assert.equal(g.calls.length, 0);
+  } finally { g.restore(); }
+});
+
+test("プラグインの要求の images は使わない（1 枚の経路のまま）", async () => {
+  const g = chatGateway({ providers: [LAN_VL] }, { post: () => OK_JSON("x") });
+  g.aiGateway.setKeylessCheck(() => true);
+  const seen = realGate(g, true);
+  try {
+    await g.aiGateway.generate({ capability: "image-to-text", prompt: "p", imageBase64: PNG_1PX, images: keyImages() }, { sender: "plugin" });
+    assert.equal(seen[0].images.length, 1);
+    assert.equal(g.calls[0].body.messages[0].content.filter((c) => c.type === "image_url").length, 1);
+  } finally { g.restore(); }
+});

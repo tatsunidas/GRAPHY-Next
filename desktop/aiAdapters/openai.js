@@ -94,7 +94,9 @@ function buildChat(req) {
         role: "user",
         content: [
           { type: "text", text: req.prompt },
-          { type: "image_url", image_url: { url: dataUrl } },
+          ...(req.images
+            ? req.images.map((im) => ({ type: "image_url", image_url: { url: `data:${im.mimeType || "image/png"};base64,${im.base64}` } }))
+            : [{ type: "image_url", image_url: { url: dataUrl } }]),
         ],
       },
     ],

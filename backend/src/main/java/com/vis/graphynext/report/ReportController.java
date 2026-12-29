@@ -32,6 +32,9 @@ import java.util.List;
  *   <li>{@code DELETE /api/reports/{id}} … 下書き削除（確定済みは 409）</li>
  *   <li>{@code POST /api/reports/{id}/lock} / {@code /unlock} … 編集ロック</li>
  *   <li>{@code POST /api/reports/{id}/finalize} … Comprehensive SR として確定</li>
+ *   <li>{@code GET /api/reports/{id}/ai-drafts} … AI の下書きを本文に入れた履歴</li>
+ *   <li>{@code POST /api/reports/{id}/ai-drafts} … 返った下書きの根拠を確かめて記録（外部へは送らない）</li>
+ *   <li>{@code POST /api/reports/{id}/ai-drafts/{draftId}/adopt} … 人が選んだ文だけを本文に入れる</li>
  * </ul>
  *
  * <p>KO（Key Object Selection）生成はフェーズ3で追加する。
@@ -44,7 +47,10 @@ public class ReportController {
 
     private final ReportPdfService pdfService;
 
-    public ReportController(ReportService service, ReportPdfService pdfService) {
+    private final ReportAiDraftService aiDrafts;
+
+    public ReportController(ReportService service, ReportPdfService pdfService, ReportAiDraftService aiDrafts) {
+        this.aiDrafts = aiDrafts;
         this.service = service;
         this.pdfService = pdfService;
     }
@@ -115,11 +121,28 @@ public class ReportController {
     @PostMapping("/{id}/finalize")
     public ReportDto finalizeReport(@PathVariable String id) {
         try {
-            return service.finalizeReport(id);
+            return aiDrafts.finalizeReport(id);
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                     "SR の保存に失敗しました: " + e.getMessage(), e);
         }
+    }
+
+    @GetMapping("/{id}/ai-drafts")
+    public List<ReportAiDraftService.HistoryRow> aiDraftHistory(@PathVariable String id) {
+        return aiDrafts.history(id);
+    }
+
+    @PostMapping("/{id}/ai-drafts")
+    public ReportAiDraftService.Received aiDraftReceive(@PathVariable String id,
+            @RequestBody ReportAiDraftService.ReceiveRequest req) {
+        return aiDrafts.receive(id, req);
+    }
+
+    @PostMapping("/{id}/ai-drafts/{draftId}/adopt")
+    public ReportDto aiDraftAdopt(@PathVariable String id, @PathVariable long draftId,
+            @RequestBody ReportAiDraftService.AdoptRequest req) {
+        return aiDrafts.adopt(id, draftId, req);
     }
 
     @GetMapping("/{id}/pdf-info")

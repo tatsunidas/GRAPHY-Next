@@ -45,6 +45,15 @@ function createImageGate({ confirm, log }) {
   }
 
   function describe(sender, image) {
+    // レポートの下書き: 画面が「レポートのキー画像」と申告する。マスクの状態も申告で、警告を出す向きにだけ使う
+    if (sender === "report") {
+      return {
+        origin: "reportKeyImage",
+        mask: ["masked", "none", "not-applied"].includes(image.mask) ? image.mask : "not-applied",
+        label: typeof image.label === "string" ? image.label.slice(0, 120) : "",
+        burnedIn: image.burnedIn === true,
+      };
+    }
     const hit = captures.get(hashOf(image.base64));
     if (hit) return { origin: "display", ...hit };
     if (sender === "plugin") return { origin: "plugin" };
@@ -52,11 +61,13 @@ function createImageGate({ confirm, log }) {
   }
 
   function handlingOf(infos) {
+    // キー画像はマスクの有無を本体が確かめられないので「送った」とだけ書く
+    if (infos.every((i) => i.origin === "reportKeyImage")) return "sent";
     return infos.every((i) => i.origin === "display" && i.mask === "masked") ? "sent-masked" : "sent-unmasked";
   }
 
   /**
-   * @param {{sender: "assistant"|"plugin", pluginName?: string, sessionId?: string,
+   * @param {{sender: "assistant"|"plugin"|"report", pluginName?: string, sessionId?: string,
    *          destination: {label: string, host: string, endpoint: string, plaintext?: boolean, thisPc: boolean},
    *          model: string, instruction: string, images: {base64: string, origin?: string}[], fresh?: Set<number>}} req
    * @returns {Promise<{ok: true, images: {base64: string, mimeType: string}[]} | {ok: false, error: string}>}

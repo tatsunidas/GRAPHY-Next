@@ -42,6 +42,7 @@ h2.sec { font-size: 11pt; border-bottom: 0.3mm solid #888; margin: 4mm 0 2mm; br
 .body p, .body li, .body tr { break-inside: avoid; orphans: 2; widows: 2; }
 .body pre { white-space: pre-wrap; }
 .history { white-space: pre-wrap; }
+.ai-note { font-size: 9pt; color: #444; }
 .keys { display: flex; flex-wrap: wrap; gap: 4mm; }
 figure { width: calc(50% - 2mm); margin: 0; break-inside: avoid; text-align: center; }
 figure img { max-width: 100%; max-height: 90mm; background: #000; }
@@ -83,6 +84,7 @@ export function buildReportHtml(
       <div className="body">
         <ReactMarkdown remarkPlugins={[remarkGfm]}>{report.bodyMarkdown}</ReactMarkdown>
       </div>
+      {info.aiDraftNote && <p className="ai-note">{info.aiDraftNote}</p>}
       {keys.length > 0 && (
         <>
           <h2 className="sec">{t("report.keyImages.title")}</h2>

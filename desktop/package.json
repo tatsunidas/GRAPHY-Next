@@ -21,7 +21,7 @@
     "productName": "GRAPHY-Next",
     "protocols": [{ "name": "GRAPHY-Next", "schemes": ["graphynext"] }],
     "afterPack": "scripts/afterPack.js",
-    "files": ["main.js", "preload.js", "appUpdate.js", "minisign.js", "blake2b.js", "blake2bWorker.js", "update-trusted-keys.json", "windowState.js", "windowGeometry.js", "windowControl.js", "viewerMenu.js", "quitFlow.js", "quitMessages.js", "splash.html", "splash-preload.js", "startupMessages.js", "secretStore.js", "aiGateway.js", "aiHttp.js", "aiProviders.js", "assistantSender.js", "assistantExportImage.js", "pdfRender.js", "mediaPermission.js", "viewerRelay.js", "assistantMacros.js", "assistantSkills.js", "assistantPluginTools.js", "aiEgressGate.js",
+    "files": ["main.js", "preload.js", "appUpdate.js", "minisign.js", "blake2b.js", "blake2bWorker.js", "update-trusted-keys.json", "windowState.js", "windowGeometry.js", "windowControl.js", "viewerMenu.js", "quitFlow.js", "quitMessages.js", "splash.html", "splash-preload.js", "startupMessages.js", "secretStore.js", "aiGateway.js", "aiHttp.js", "aiProviders.js", "assistantSender.js", "assistantExportImage.js", "pdfRender.js", "mediaPermission.js", "viewerRelay.js", "assistantMacros.js", "assistantSkills.js", "assistantPluginTools.js", "aiEgressGate.js", "aiReportDraft.js",
       "aiImageGate.js",
       "aiImageStrip.js",
       "aiSendLog.js",

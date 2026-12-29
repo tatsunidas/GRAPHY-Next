@@ -105,7 +105,10 @@ function buildRequest(req) {
         role: "user",
         parts: [
           { text: req.prompt },
-          { inline_data: { mime_type: req.mimeType || "image/png", data: req.imageBase64 } },
+          // 複数枚（`images`）は本体のレポートの下書きだけが使う。順番が画像の番号になる。
+          ...(req.images || [{ base64: req.imageBase64, mimeType: req.mimeType }]).map((im) => ({
+            inline_data: { mime_type: im.mimeType || "image/png", data: im.base64 },
+          })),
         ],
       },
     ],
