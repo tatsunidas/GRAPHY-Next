@@ -28,6 +28,7 @@ const ALLOWED = [
   ["GET", /^\/api\/ai-results$/],
   ["GET", /^\/api\/ai-models$/],
   ["GET", /^\/api\/ai-findings$/],
+  ["GET", /^\/api\/ai-findings\/summary$/],
   ["GET", /^\/api\/dicom\/rtdose$/],
   ["GET", /^\/api\/dicom\/rtplan$/],
   ["GET", /^\/api\/compute\/jobs$/],
@@ -200,8 +201,14 @@ const TOOLS = [
   {
     name: "list_ai_findings",
     effect: "analysis",
-    description: `プラグインが記録した検出・分類の実行と所見（分類名・確率・位置の患者座標 LPS mm・要確認の印）。所見が 0 件の実行も出る。所見の自由記述は患者情報の設定がオンのときだけ。記録・採否はここからはできない。位置や分類はモデルの出力で、本体は正しさを確かめていない。${HANDLE}`,
+    description: `プラグインが記録した検出・分類の実行と所見（確率・位置の患者座標 LPS mm・要確認の印）と、1 件ごとの採否（UNREVIEWED・ACCEPTED・REJECTED）。所見が 0 件の実行も出る。分類名・自由記述・決めた人・コメントは患者情報の設定がオンのときだけ。記録・採否はここからはできない（利用者が画面で決める）。位置や分類はモデルの出力で、本体は正しさを確かめていない。${HANDLE}`,
     inputSchema: obj({ series: str("シリーズの札（省略は全部）", 80) }),
+  },
+  {
+    name: "list_ai_finding_counts",
+    effect: "analysis",
+    description: `検出・分類の実行の記録がある検査ごとの件数（所見・未確認・採用・却下・未確認のうち要確認の印の数）。一覧に無い検査は「AI の結果が無い」で、0 件とは違う。0 件は異常が無いという意味ではない。needsReview が null は、印を返すモデルが無い。${HANDLE}`,
+    inputSchema: obj({}),
   },
   { name: "list_compute_jobs", effect: "read", description: "計算ジョブの一覧と状態。", inputSchema: obj({}) },
   {
@@ -1106,6 +1113,9 @@ function buildRequest(name, args, { projector, prefs }) {
       req = { method: "GET", path: "/api/ai-findings", ...(se ? { query: { seriesInstanceUid: se } } : {}) };
       break;
     }
+    case "list_ai_finding_counts":
+      req = { method: "GET", path: "/api/ai-findings/summary" };
+      break;
     case "list_compute_jobs":
       req = { method: "GET", path: "/api/compute/jobs" };
       break;
@@ -1483,18 +1493,43 @@ function projectAiFindings(d, P) {
       series: P.ref("series", r?.seriesInstanceUid),
       findingCount: numberOrNull(r?.findingCount),
       findings: rows.map((f) => ({
-        className: text(f?.className, 128),
         probability: numberOrNull(f?.probability),
         shape: codeOrNull(f?.shape),
         points: typeof f?.points === "string" ? f.points.split(";").slice(0, 500).map((q) => q.split(",").map(Number)) : [],
         instance: f?.sopInstanceUid ? P.ref("instance", f.sopInstanceUid) : null,
         frameNumber: numberOrNull(f?.frameNumber),
         needsReview: typeof f?.needsReview === "boolean" ? f.needsReview : null,
-        ...(P.includePhi ? { note: text(f?.note, 512) } : {}),
+        status: codeOrNull(f?.status),
+        decidedAt: f?.latest && f.status !== "UNREVIEWED" ? text(f.latest.recordedAt, 40) : null,
+        // 分類名もモデルの出力の文字列なので、自由記述と同じに扱う
+        ...(P.includePhi
+          ? {
+              className: text(f?.className, 128),
+              note: text(f?.note, 512),
+              operator: f?.status === "UNREVIEWED" ? null : text(f?.latest?.operatorName, 64),
+              comment: f?.status === "UNREVIEWED" ? null : text(f?.latest?.comment, 512),
+            }
+          : {}),
       })),
     };
   });
   return { runs, truncated };
+}
+
+/** 検査ごとの件数。数だけを返す。 */
+function projectAiFindingCounts(d, P) {
+  const all = Array.isArray(d) ? d : [];
+  return {
+    studies: all.slice(0, 500).map((s) => ({
+      study: P.ref("study", s?.studyInstanceUid),
+      findingCount: numberOrNull(s?.findingCount),
+      unreviewed: numberOrNull(s?.unreviewed),
+      accepted: numberOrNull(s?.accepted),
+      rejected: numberOrNull(s?.rejected),
+      needsReview: numberOrNull(s?.needsReview),
+    })),
+    truncated: all.length > 500,
+  };
 }
 
 /** モデルの一覧。確認した人の名前と、利用者が書いた条文の場所は返さない。 */
@@ -1562,6 +1597,9 @@ function projectResult(name, data, projector) {
       break;
     case "list_ai_findings":
       out = projectAiFindings(data, P);
+      break;
+    case "list_ai_finding_counts":
+      out = projectAiFindingCounts(data, P);
       break;
     case "compute_roi_series_table":
       out = projectRoiSeriesTable(data, P);

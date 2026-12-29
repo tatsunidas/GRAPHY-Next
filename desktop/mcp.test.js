@@ -905,8 +905,31 @@ test("list_ai_findings: 解析オフでは呼べない。患者情報オフで�
   const data = [{ id: 1, pluginId: "p1", modelName: "m", modelVersion: "1", studyInstanceUid: "1.2.3.4", seriesInstanceUid: "1.2.3.5", findingCount: 1,
     findings: [{ className: "nodule", probability: 0.5, shape: "point", points: "1.0,2.0,3.0", sopInstanceUid: "1.2.3.6", note: "Yamada Taro" }] }];
   const off = JSON.stringify(T.projectResult("list_ai_findings", data, createProjector({ includePhi: false })));
-  for (const hidden of ["1.2.3.4", "1.2.3.5", "1.2.3.6", "Yamada"]) assert.equal(off.includes(hidden), false, hidden);
-  assert.ok(off.includes("nodule") && off.includes("[[1,2,3]]"));
+  for (const hidden of ["1.2.3.4", "1.2.3.5", "1.2.3.6", "Yamada", "nodule"]) assert.equal(off.includes(hidden), false, hidden);
+  assert.ok(off.includes("[[1,2,3]]"));
   const on = JSON.stringify(T.projectResult("list_ai_findings", data, createProjector({ includePhi: true })));
-  assert.ok(on.includes("Yamada"));
+  assert.ok(on.includes("Yamada") && on.includes("nodule"));
+  // 採否は出す。決めた人とコメントは患者情報の設定がオンのときだけ
+  data[0].findings[0].status = "REJECTED";
+  data[0].findings[0].latest = { recordedAt: "2026-01-02T03:04:05Z", operatorName: "Operator One", comment: "vessel" };
+  const decided = T.projectResult("list_ai_findings", data, createProjector({ includePhi: false })).runs[0].findings[0];
+  assert.equal(decided.status, "REJECTED");
+  assert.equal(decided.decidedAt, "2026-01-02T03:04:05Z");
+  assert.equal(JSON.stringify(decided).includes("Operator One") || JSON.stringify(decided).includes("vessel"), false);
+  const named = JSON.stringify(T.projectResult("list_ai_findings", data, createProjector({ includePhi: true })));
+  assert.ok(named.includes("Operator One") && named.includes("vessel"));
+});
+
+test("list_ai_finding_counts: 件数だけを返し、所見の文字列は出さない。採否の書き込みは無い", () => {
+  const P = createProjector({ includePhi: false });
+  const names = (prefs) => T.listTools(prefs).map((x) => x.name);
+  assert.equal(names(OFF).includes("list_ai_finding_counts"), false); // 負例
+  assert.ok(names(ON).includes("list_ai_finding_counts"));
+  assert.equal(T.buildRequest("list_ai_finding_counts", {}, { projector: P, prefs: ON }).path, "/api/ai-findings/summary");
+  assert.equal(T.checkBackendCall("GET", "/api/ai-findings/summary").ok, true);
+  assert.equal(T.checkBackendCall("POST", "/api/ai-reviews").ok, false);
+  assert.equal(T.checkBackendCall("POST", "/api/ai-findings/sr").ok, false);
+  const out = T.projectResult("list_ai_finding_counts", [{ studyInstanceUid: "1.2.3.4", findingCount: 3, unreviewed: 2, accepted: 1, rejected: 0, needsReview: null, top: { className: "nodule" } }], P);
+  assert.deepEqual({ ...out.studies[0], study: "" }, { study: "", findingCount: 3, unreviewed: 2, accepted: 1, rejected: 0, needsReview: null });
+  assert.equal(JSON.stringify(out).includes("1.2.3.4") || JSON.stringify(out).includes("nodule"), false);
 });

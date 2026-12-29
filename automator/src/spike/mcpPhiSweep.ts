@@ -164,6 +164,7 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
   await call("list_ai_results");
   await call("list_ai_models");
   await call("list_ai_findings");
+  await call("list_ai_finding_counts");
   // DICOM の書き出し（確認とフォルダ選択は main の差し替えが答える）→ その出力を取り込む（同じ UID の上書き）
   const finishIo = async (tool: string, args: Record<string, unknown>) => {
     const r = await call(tool, args);
@@ -369,7 +370,7 @@ async function main(): Promise<void> {
     prefs(false);
     const off = await sweep(mcp, album.id, false);
     const findingsOff = off.find((c) => c.tool === "list_ai_findings")?.text ?? "";
-    check(findingsOff.includes("sweep-class") && !findingsOff.includes("note"), "オフでも分類名は残り、自由記述の欄は無い");
+    check(findingsOff.includes('"status"') && !findingsOff.includes("sweep-class") && !findingsOff.includes("note"), "オフでは採否は出て、分類名と自由記述の欄は無い");
     const leaks: string[] = [];
     for (const c of off) for (const [k, v] of truth) if (c.text.includes(v)) leaks.push(`${c.tool}: ${k}`);
     check(leaks.length === 0, "オフで全ツールの出力に真値が 0 件", leaks);

@@ -27,6 +27,8 @@ import { classifySeriesRenderability, type SeriesRenderability } from "./viewer/
 import { VideoViewer } from "./viewer/VideoViewer";
 import { type ViewerMode } from "./viewer/imageId";
 import { useTableSort, applySort, sortIndicator, type SortState, type Accessor } from "./tableSort";
+import { AiStudyCells, useFindingSummaries } from "./aifinding/AiStudyCells";
+import { isAiSortKey, sortByAi } from "./aifinding/findingsLogic";
 import { useStudyColumnCells, useSeriesColumnCells } from "./hooks/useListColumnCells";
 import { ListColumnsDialog } from "./mainscreen/ListColumnsDialog";
 import { cellView, seriesColumns, studyColumns, useListColumns, type ListColumn } from "./mainscreen/listColumns";
@@ -160,7 +162,8 @@ export function StudyList({
   const { sort, toggleSort } = useTableSort();
   // ソート変更時は先頭ページへ（並び替え後の上位が見えるように）。
   const onSort = (key: string) => {
-    toggleSort(key);
+    // 件数の列は、多い順から
+    toggleSort(key, isAiSortKey(key) ? "desc" : "asc");
     setPage(0);
   };
 
@@ -190,7 +193,12 @@ export function StudyList({
   }, [filterKey, reloadKey]);
 
   // ページ分割の前に全件ソートする（ページ内だけの並び替えにならないように）。
-  const sortedStudies = applySort(studies ?? [], sort, STUDY_SORT);
+  const ai = useFindingSummaries(mode === "standalone" && !connecting, reloadKey);
+  // AI の実行の記録が 1 件も無い環境では、列を出さない
+  const aiColumns = ai.byStudy.size > 0;
+  const sortedStudies = aiColumns && sort && isAiSortKey(sort.key)
+    ? sortByAi(studies ?? [], sort, ai.byStudy)
+    : applySort(studies ?? [], sort, STUDY_SORT);
   const total = sortedStudies.length;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const current = Math.min(page, pageCount - 1);
@@ -290,6 +298,8 @@ export function StudyList({
         />
       )}
 
+      {ai.failed && <div data-testid="ai-summary-error" style={{ color: "#8a4b00", fontSize: 12 }}>{t("findings.col.error")}</div>}
+
       {studies && studies.length > 0 && (
         <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
           <thead>
@@ -310,6 +320,13 @@ export function StudyList({
               <Th sortKey="modality" sort={sort} onSort={onSort}>{t("field.modality")}</Th>
               <Th sortKey="numberOfInstances" sort={sort} onSort={onSort}>{t("field.instanceCount")}</Th>
               <Th>{t("field.report")}</Th>
+              {aiColumns && (
+                <>
+                  <Th sortKey="aiNeedsReview" sort={sort} onSort={onSort} title={t("findings.col.hint")} testId="ai-col-needs-review">{t("findings.col.needsReview")}</Th>
+                  <Th sortKey="aiUnreviewed" sort={sort} onSort={onSort} title={t("findings.col.hint")} testId="ai-col-unreviewed">{t("findings.col.unreviewed")}</Th>
+                  <Th title={t("findings.col.hint")} testId="ai-col-top">{t("findings.col.top")}</Th>
+                </>
+              )}
               {stColumns.map((c) => (
                 <Th key={c.id} title={t("listCol.noSort")} testId={`list-col-head-${c.id}`}>{c.label || c.id}</Th>
               ))}
@@ -351,13 +368,14 @@ export function StudyList({
                   <Td>{studyModalities(s) || "—"}</Td>
                   <Td>{imageCount(s)}</Td>
                   <Td><ReportBadge count={reportCounts[s.studyInstanceUid]} /></Td>
+                  {aiColumns && <AiStudyCells summary={ai.byStudy.get(s.studyInstanceUid)} />}
                   {stColumns.map((c) => (
                     <ColumnTd key={c.id} column={c} cell={colCells?.[s.studyInstanceUid]?.[c.id]} />
                   ))}
                 </tr>
                 {selected && treeOpen && (
                   <tr data-testid="series-tree-row">
-                    <td colSpan={8 + stColumns.length} style={{ padding: 0 }}>
+                    <td colSpan={8 + (aiColumns ? 3 : 0) + stColumns.length} style={{ padding: 0 }}>
                       <SeriesNavigator
                         key={s.studyInstanceUid}
                         study={s}

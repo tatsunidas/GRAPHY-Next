@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { toggleFindingsPanel, useFindingsUi } from "../aifinding/findingsUiStore";
 import { showSurfaceValuesFromPlugin } from "../plugins/pluginSurfaceValuesApi";
 import { showLinesFromPlugin } from "../plugins/pluginLinesApi";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -313,6 +314,7 @@ export function Viewer2DMenuBar({
   /** `category: "ai"` は「解析 ＞ AI ▸」にまとめる（どちらのサーフェスに宣言しても）。 */
   const pluginGroups = groupViewerPluginItems(pluginItems, analysisPluginItems);
   const windowItems = useWindowMenu(t);
+  const findingsUi = useFindingsUi();
   const [open, setOpen] = useState<string | null>(null);
   // AI 分割に使える推論サーバーがあるか。登録は後から変わるので、メニューを開くたびに確かめる（null は未確認）
   const [hasInteractiveServer, setHasInteractiveServer] = useState<boolean | null>(null);
@@ -596,6 +598,7 @@ export function Viewer2DMenuBar({
       items: [
         { label: t("viewer2d.menu.histogram"), onClick: () => actions.openHistogram(), testId: "menu-histogram" },
         { label: t("vi.menu"), onClick: () => actions.openValueInspector(), testId: "menu-value-inspector" },
+        ...(findingsUi.available ? [{ label: t("findings.menu"), onClick: toggleFindingsPanel, checked: findingsUi.open, testId: "menu-ai-findings" }] : []),
         { label: `${t("fourier.menu")}…`, onClick: () => actions.openFourier(), testId: "menu-fourier" },
         { label: `${t("texture.menu")}…`, onClick: () => actions.openTexture() },
         { label: `${t("filterImg.menu")}…`, onClick: () => actions.openFilterImage(), testId: "menu-filter-image" },

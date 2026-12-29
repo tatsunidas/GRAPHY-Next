@@ -6,6 +6,7 @@
  * 検出・分類の結果を本体に記録する（`host.findings.record`）。外れた値が 1 つでもあれば、丸めず・捨てず、全部を断る
  * （`inference/inferenceResults.ts` と同じ）。画像は読まず、シリーズの並び（layout）の幾何で範囲を確かめる。
  */
+import { announceFindingsChanged } from "../aifinding/api";
 import { fetchSeriesLayout, type SeriesLayoutCell, type SeriesLayoutDto } from "../api";
 import { HttpError, httpSend } from "../http";
 import { tOutsideReact as t } from "../i18n/i18n";
@@ -176,6 +177,7 @@ export function pluginFindingsApi(m: PluginManifest): PluginFindingsApi {
         if (!checked.ok) return failure(checked.error, checked.index);
         const r = await httpSend<{ runId: number; count: number }>(
           `/api/plugins/${encodeURIComponent(m.id)}/findings`, "POST", checked.value);
+        announceFindingsChanged();
         return { ok: true, runId: r.runId, count: r.count };
       } catch (e) {
         return failure("request-failed", undefined, e instanceof HttpError ? e.message : String(e));

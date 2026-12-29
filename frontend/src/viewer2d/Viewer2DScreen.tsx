@@ -142,6 +142,7 @@ import { ScissorsDialog } from "./ScissorsDialog";
 import { ThresholdDialog } from "./ThresholdDialog";
 import { AiSegPanel } from "../inference/AiSegPanel";
 import { SegRevisePanel } from "../inference/SegRevisePanel";
+import { FindingsPanel } from "../aifinding/FindingsPanel";
 import { useExternalMasks } from "./useExternalMasks";
 import { AiGeneratedBadge } from "../inference/aiOrigin";
 import { isAiStampedTile, stampDataUrl, stampedCanvasUrl } from "../viewer/aiStamp";
@@ -1342,6 +1343,13 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
         <AiSegPanel tiles={patients.flatMap((p) => p.tiles.map((tl) => ({ id: tl.id, seriesUid: tl.series.seriesInstanceUid })))} />
         <SegRevisePanel tiles={patients.flatMap((p) => p.tiles.map((tl) => ({ id: tl.id, seriesUid: tl.series.seriesInstanceUid })))} />
         <ProbabilityPanel tiles={patients.flatMap((p) => p.tiles.map((tl) => ({ id: tl.id, seriesUid: tl.series.seriesInstanceUid })))} />
+        {mode === "standalone" && (
+          <FindingsPanel
+            studies={(gridPatient?.tiles ?? []).map((tl) => tl.study)}
+            tiles={(gridPatient?.tiles ?? []).map((tl) => ({ id: tl.id, seriesUid: tl.series.seriesInstanceUid }))}
+            onOpenSeries={(study, series) => addTile(study, series)}
+          />
+        )}
       </div>
       <CopyImageAskHost />
       {hangingManageOpen && (
