@@ -11,6 +11,7 @@ import { SettingsDialog } from "./settings/SettingsDialog";
 import { onOpenSettingsRequest } from "./settings/settingsOpenEvents";
 import { SeriesPickHost } from "./plugins/pluginSeriesPickApi";
 import { PluginCallConfirmHost } from "./plugins/pluginCallConfirm";
+import { PluginSaveConfirmHost } from "./plugins/pluginSaveGridConfirm";
 import { DbAdminDialog } from "./dbadmin/DbAdminDialog";
 import { KeyboardHelp } from "./shortcuts/KeyboardHelp";
 import { useGlobalShortcuts } from "./shortcuts/useGlobalShortcuts";
@@ -296,6 +297,7 @@ export function App() {
       <SeriesPickHost />
       {/* プラグイン間の呼び出しの確認（host.plugins.callService・H80）。同時に出すのは 1 つ。 */}
       <PluginCallConfirmHost />
+      <PluginSaveConfirmHost />
       {/* DB 管理。編集成功で同一ウィンドウの一覧を再読込（dbVersion）＋他ウィンドウへ通知（dbEvents）。 */}
       <DbAdminDialog
         open={dbOpen}

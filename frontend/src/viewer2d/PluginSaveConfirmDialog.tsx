@@ -25,7 +25,18 @@ export interface PluginSaveRequest {
    * 何を保存するか。**種類ごとに中身が違う**ので、「何がどこへ書かれるのか」を
    * 正しく提示するために分ける（画像シリーズ / 計測レポート / セグメンテーション / 線量分布）。
    */
-  kind?: "series" | "sr" | "angio-sr" | "angio-ps" | "seg" | "rtdose" | "pdf";
+  kind?: "series" | "sr" | "angio-sr" | "angio-ps" | "seg" | "rtdose" | "pdf" | "volume" | "gsps";
+  /** 新しい格子の保存・表示状態のとき: 保存先の患者と検査。`volume` で無ければ新しい検査（ファントム）。 */
+  patient?: string;
+  study?: string;
+  modality?: string;
+  grid?: string;
+  parametricMap?: boolean;
+  /** AI などの来歴（名前と版）。 */
+  algorithm?: string;
+  shapeCount?: number;
+  textCount?: number;
+  imageCount?: number;
   /** SR のとき: 計測グループ（病変）数と所見テキスト数。 */
   groupCount?: number;
   findingCount?: number;
@@ -74,8 +85,15 @@ export function PluginSaveConfirmDialog({
   // body へ挿し込まれ、任意の z-index を持てる。同じツリー内で z-index を競わせると
   // スタッキングコンテキスト次第で負ける（実機で SR 保存の同意ダイアログが
   // プラグインのパネルに隠れた）。同意を求める画面が読めないのは同意の意味を損なう。
+  const isGrid = kind === "volume" || kind === "gsps";
+  const row = (label: string, value: string | number, testId: string) => (
+    <tr>
+      <th style={th}>{label}</th>
+      <td style={td} data-testid={testId}>{value}</td>
+    </tr>
+  );
   // 種類ごとに文言を切り替える（"何を保存するのか" を取り違えさせない）。
-  const ns = isPs ? "ps" : isSr ? "sr" : kind === "seg" ? "seg" : kind === "rtdose" ? "rtdose" : kind === "pdf" ? "pdf" : "save";
+  const ns = isPs ? "ps" : isSr ? "sr" : kind === "seg" ? "seg" : kind === "rtdose" ? "rtdose" : kind === "pdf" ? "pdf" : isGrid ? kind : "save";
   const key = (name: string): string => `viewer2d.plugin.${ns}.${name}`;
   return createPortal(
     <div style={backdrop} data-testid="plugin-save-confirm">
@@ -92,7 +110,35 @@ export function PluginSaveConfirmDialog({
                 {/* 保存時に本体が付ける接頭辞をそのまま見せる（一覧での見え方と一致させる）。 */}
                 <td style={td} data-testid="plugin-save-description">{`[Plugin] ${request.seriesDescription}`}</td>
               </tr>
-              {isPs ? (
+              {isGrid ? (
+                <>
+                  {request.patient !== undefined ? (
+                    <>
+                      {row(t("viewer2d.plugin.volume.patient"), request.patient || "-", "plugin-save-patient")}
+                      {row(t("viewer2d.plugin.volume.study"), request.study || "-", "plugin-save-study")}
+                    </>
+                  ) : (
+                    row(t("viewer2d.plugin.volume.study"), t("viewer2d.plugin.volume.newStudy"), "plugin-save-study")
+                  )}
+                  {kind === "volume" ? (
+                    <>
+                      {row(
+                        t("viewer2d.plugin.volume.type"),
+                        request.parametricMap ? "Parametric Map" : (request.modality ?? ""),
+                        "plugin-save-type",
+                      )}
+                      {row(t("viewer2d.plugin.volume.grid"), request.grid ?? "", "plugin-save-grid")}
+                    </>
+                  ) : (
+                    <>
+                      {row(t("viewer2d.plugin.gsps.shapes"), request.shapeCount ?? 0, "plugin-save-shapes")}
+                      {row(t("viewer2d.plugin.gsps.texts"), request.textCount ?? 0, "plugin-save-texts")}
+                      {row(t("viewer2d.plugin.gsps.images"), request.imageCount ?? 0, "plugin-save-images")}
+                    </>
+                  )}
+                  {request.algorithm ? row(t("viewer2d.plugin.volume.algorithm"), request.algorithm, "plugin-save-algorithm") : null}
+                </>
+              ) : isPs ? (
                 <tr>
                   <th style={th}>{t("viewer2d.plugin.ps.contains")}</th>
                   <td style={td} data-testid="plugin-save-ps">{t("viewer2d.plugin.ps.containsValue")}</td>

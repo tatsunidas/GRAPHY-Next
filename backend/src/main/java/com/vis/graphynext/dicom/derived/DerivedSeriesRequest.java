@@ -113,7 +113,13 @@ public record DerivedSeriesRequest(
      * @param unitCode    UCUM のコード。単位なし・不明は {@code 1}
      * @param unitMeaning CodeMeaning（LO）。例 {@code HU x SUVbw}
      */
-    public record ParametricMap(String label, String explanation, String unitCode, String unitMeaning) {}
+    public record ParametricMap(String label, String explanation, String unitCode, String unitMeaning,
+            Boolean describeByCaller) {
+        /** 既存の呼び出し（演算・較正の保存）は、ContentLabel と説明を今までの固定値で書く。 */
+        public ParametricMap(String label, String explanation, String unitCode, String unitMeaning) {
+            this(label, explanation, unitCode, unitMeaning, null);
+        }
+    }
 
     /**
      * 1 スライス。
