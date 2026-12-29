@@ -882,3 +882,21 @@ test("tools: 線量と治療計画の要約 — 画素・UID・自由記述を�
     assert.ok(p.includes('"totalMeterset":null') && p.includes('"beamCount":2'), p);
   }
 });
+
+test("list_ai_findings: 解析オフでは呼べない。患者情報オフでは UID は札で、自由記述は落ちる", () => {
+  const P = createProjector({ includePhi: false });
+  const names = (prefs) => T.listTools(prefs).map((x) => x.name);
+  assert.equal(names(OFF).includes("list_ai_findings"), false); // 負例
+  assert.ok(names(ON).includes("list_ai_findings"));
+  assert.deepEqual(T.buildRequest("list_ai_findings", {}, { projector: P, prefs: OFF }), { error: "analysis-disabled" });
+  assert.equal(T.buildRequest("list_ai_findings", {}, { projector: P, prefs: ON }).path, "/api/ai-findings");
+  assert.deepEqual(T.buildRequest("list_ai_findings", { series: "nope" }, { projector: P, prefs: ON }), { error: "unknown-handle:series" });
+  assert.equal(T.checkBackendCall("POST", "/api/plugins/x/findings").ok, false);
+  const data = [{ id: 1, pluginId: "p1", modelName: "m", modelVersion: "1", studyInstanceUid: "1.2.3.4", seriesInstanceUid: "1.2.3.5", findingCount: 1,
+    findings: [{ className: "nodule", probability: 0.5, shape: "point", points: "1.0,2.0,3.0", sopInstanceUid: "1.2.3.6", note: "Yamada Taro" }] }];
+  const off = JSON.stringify(T.projectResult("list_ai_findings", data, createProjector({ includePhi: false })));
+  for (const hidden of ["1.2.3.4", "1.2.3.5", "1.2.3.6", "Yamada"]) assert.equal(off.includes(hidden), false, hidden);
+  assert.ok(off.includes("nodule") && off.includes("[[1,2,3]]"));
+  const on = JSON.stringify(T.projectResult("list_ai_findings", data, createProjector({ includePhi: true })));
+  assert.ok(on.includes("Yamada"));
+});

@@ -70,6 +70,8 @@ const m = {
   "inference.err.no-label-declaration": "モデルがラベルを宣言していません。受け付けるラベルを指定してください。",
   "inference.err.empty-result": "表示できる結果がありません。",
   "inference.err.bad-result": "結果の形が正しくありません。プラグインの作者に確認してください。",
+  "inference.err.model-not-confirmed": "このモデルは商用利用できると確認されていないため、止めました",
+  "inference.err.bad-model": "モデルの申告の形が正しくありません",
   "inference.err.other": "推論を実行できませんでした（{{code}}）。結果は保存していません。もう一度開いてください。",
 };
 export default m;

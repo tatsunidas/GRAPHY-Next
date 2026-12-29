@@ -1,0 +1,13 @@
+{
+  "id": "ai-findings-check",
+  "name": "AI Findings Check",
+  "version": "0.1.0",
+  "engines": { "graphy": ">=0.3.5", "os": ["win32", "darwin", "linux"] },
+  "description": "Exposes host to the automator spike (aiFindingsCheck).",
+  "author": "automator",
+  "license": "MIT",
+  "contributes": ["mainscreen.menu"],
+  "ui": "ui.js",
+  "permissions": ["remote-compute"],
+  "models": [{ "id": "det", "name": "det-net", "version": "1" }]
+}

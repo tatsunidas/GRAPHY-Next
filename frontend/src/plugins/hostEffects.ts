@@ -65,6 +65,7 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   findSeries: "read",
   readTags: "read",
   loadSettings: "read",
+  models: "read",
   // 表示・遷移（画面の見え方を変える。保存データは変えない）
   notify: "display",
   actions: "display",
@@ -112,6 +113,7 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   file: "write",
   compute: "write",
   inference: "write",
+  findings: "write",
   storage: "write",
   cache: "write",
   db: "write",

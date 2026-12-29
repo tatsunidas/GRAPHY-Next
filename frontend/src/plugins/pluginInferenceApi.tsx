@@ -16,6 +16,7 @@ import { tOutsideReact as t } from "../i18n/i18n";
 import { InferenceReportDialog } from "../inference/InferenceReportDialog";
 import { checkReport, shapesToAnnotations, type CheckedReport } from "../inference/inferenceResults";
 import { REMOTE_COMPUTE_PERMISSION } from "./pluginComputeApi";
+import { showIfBlocked } from "./pluginModelCheck";
 import type {
   PluginExportGrid,
   PluginInferenceApi,
@@ -110,6 +111,7 @@ export function pluginInferenceApi(m: PluginManifest): PluginInferenceApi {
           serverId: opts?.serverId,
           studyUid: opts?.series?.studyUid,
           seriesUid: opts?.series?.seriesUid,
+          ...(opts?.model ? { model: opts.model } : {}),
         });
         const consent = await d.computeConfirm(created.requestId);
         if (!consent.ok) return failure(consent.error);
@@ -119,6 +121,7 @@ export function pluginInferenceApi(m: PluginManifest): PluginInferenceApi {
         sessions.set(o.sessionId, { pluginId: m.id, grid: o.grid, sops: sliceSopUids });
         return { ok: true, ...rest };
       } catch (e) {
+        showIfBlocked(m, e);
         return failure(errorCode(e));
       }
     },

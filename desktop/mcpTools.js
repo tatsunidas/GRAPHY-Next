@@ -27,6 +27,7 @@ const ALLOWED = [
   ["GET", /^\/api\/facility\/config$/],
   ["GET", /^\/api\/ai-results$/],
   ["GET", /^\/api\/ai-models$/],
+  ["GET", /^\/api\/ai-findings$/],
   ["GET", /^\/api\/dicom\/rtdose$/],
   ["GET", /^\/api\/dicom\/rtplan$/],
   ["GET", /^\/api\/compute\/jobs$/],
@@ -195,6 +196,12 @@ const TOOLS = [
     effect: "analysis",
     description: "入っているプラグインが申告した AI モデルの一覧と、商用利用の確認状態（CONFIRMED・NONCOMMERCIAL・UNCONFIRMED）。申告は本体が確かめていない。UNCONFIRMED は商用可という意味ではない。確認状態の変更はここからはできない。",
     inputSchema: obj({}),
+  },
+  {
+    name: "list_ai_findings",
+    effect: "analysis",
+    description: `プラグインが記録した検出・分類の実行と所見（分類名・確率・位置の患者座標 LPS mm・要確認の印）。所見が 0 件の実行も出る。所見の自由記述は患者情報の設定がオンのときだけ。記録・採否はここからはできない。位置や分類はモデルの出力で、本体は正しさを確かめていない。${HANDLE}`,
+    inputSchema: obj({ series: str("シリーズの札（省略は全部）", 80) }),
   },
   { name: "list_compute_jobs", effect: "read", description: "計算ジョブの一覧と状態。", inputSchema: obj({}) },
   {
@@ -1093,6 +1100,12 @@ function buildRequest(name, args, { projector, prefs }) {
     case "list_ai_models":
       req = { method: "GET", path: "/api/ai-models" };
       break;
+    case "list_ai_findings": {
+      const se = a.series === undefined ? undefined : uid("series", a.series);
+      if (a.series !== undefined && !se) return { error: "unknown-handle:series" };
+      req = { method: "GET", path: "/api/ai-findings", ...(se ? { query: { seriesInstanceUid: se } } : {}) };
+      break;
+    }
     case "list_compute_jobs":
       req = { method: "GET", path: "/api/compute/jobs" };
       break;
@@ -1435,6 +1448,39 @@ function projectAiResults(d, P) {
   };
 }
 
+/** 所見の一覧。新しい実行から、所見は合わせて 500 件まで。自由記述は患者情報の設定がオンのときだけ。 */
+function projectAiFindings(d, P) {
+  const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : null);
+  const all = Array.isArray(d) ? [...d].reverse() : [];
+  let left = 500;
+  let truncated = all.length > 200;
+  const runs = all.slice(0, 200).map((r) => {
+    const rows = (r?.findings ?? []).slice(0, left);
+    left -= rows.length;
+    if (rows.length < (r?.findings?.length ?? 0)) truncated = true;
+    return {
+      runId: numberOrNull(r?.id),
+      recordedAt: text(r?.recordedAt, 40),
+      pluginId: text(r?.pluginId, 128),
+      model: { id: text(r?.modelId, 64), name: text(r?.modelName, 64), version: text(r?.modelVersion, 64) },
+      study: P.ref("study", r?.studyInstanceUid),
+      series: P.ref("series", r?.seriesInstanceUid),
+      findingCount: numberOrNull(r?.findingCount),
+      findings: rows.map((f) => ({
+        className: text(f?.className, 128),
+        probability: numberOrNull(f?.probability),
+        shape: codeOrNull(f?.shape),
+        points: typeof f?.points === "string" ? f.points.split(";").slice(0, 500).map((q) => q.split(",").map(Number)) : [],
+        instance: f?.sopInstanceUid ? P.ref("instance", f.sopInstanceUid) : null,
+        frameNumber: numberOrNull(f?.frameNumber),
+        needsReview: typeof f?.needsReview === "boolean" ? f.needsReview : null,
+        ...(P.includePhi ? { note: text(f?.note, 512) } : {}),
+      })),
+    };
+  });
+  return { runs, truncated };
+}
+
 /** モデルの一覧。確認した人の名前と、利用者が書いた条文の場所は返さない。 */
 function projectAiModels(d) {
   const text = (v) => (typeof v === "string" ? v.slice(0, 512) : null);
@@ -1497,6 +1543,9 @@ function projectResult(name, data, projector) {
       break;
     case "list_ai_models":
       out = projectAiModels(data);
+      break;
+    case "list_ai_findings":
+      out = projectAiFindings(data, P);
       break;
     case "compute_roi_series_table":
       out = projectRoiSeriesTable(data, P);

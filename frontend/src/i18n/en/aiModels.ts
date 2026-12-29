@@ -4,6 +4,11 @@
  */
 // "aiModels." で始まるキー。ja と en の同じ名前のファイルをそろえる。
 const dict: Record<string, string> = {
+  "aiModels.blocked.title": "Stopped before running",
+  "aiModels.blocked.body": "The model the plugin \"{{plugin}}\" declared has not been confirmed for commercial use. No images were prepared or sent.",
+  "aiModels.blocked.model": "Model: {{name}} {{version}} ({{status}})",
+  "aiModels.blocked.next": "To use it, check the terms of this model under \"AI models\" in the settings and mark it confirmed, or turn off \"Use only models confirmed for commercial use\".",
+  "aiModels.blocked.close": "Close",
   "aiModels.loading": "Loading…",
   "aiModels.loadError": "Could not load the model list. Check that the backend is running and reopen ({{error}})",
   "aiModels.saveError": "Could not save the change ({{error}})",

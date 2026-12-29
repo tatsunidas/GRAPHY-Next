@@ -70,6 +70,8 @@ const m = {
   "inference.err.no-label-declaration": "The model declares no labels. Specify the labels to accept.",
   "inference.err.empty-result": "There is no result to show.",
   "inference.err.bad-result": "The result is not in the expected form. Ask the plugin author.",
+  "inference.err.model-not-confirmed": "Stopped: this model has not been confirmed for commercial use",
+  "inference.err.bad-model": "The model declaration is malformed",
   "inference.err.other": "Inference could not be run ({{code}}). No result was saved. Open it again.",
 };
 export default m;
