@@ -16,7 +16,7 @@ export const SLICER_CTX_KEY = "graphy-slicer-ctx";
 
 export async function openResliceFromPlugin(
   pluginName: string,
-  targets: () => Pick<ViewerTarget, "studyUid" | "seriesUid">[],
+  targets: () => Pick<ViewerTarget, "studyUid" | "seriesUid" | "patientKey">[],
   spec: PluginResliceSpec,
 ): Promise<PluginOpenResliceResult> {
   const checked = validateReslice(spec);
@@ -34,7 +34,7 @@ export async function openResliceFromPlugin(
       slab: spec.slab ? { ...spec.slab } : null,
       ts: Date.now(),
     };
-    const ctx = { study: { studyInstanceUid: target.studyUid }, series, c: spec.source.c ?? 0, t: spec.source.t ?? 0, ts: directive.ts, directive };
+    const ctx = { study: { studyInstanceUid: target.studyUid }, series, c: spec.source.c ?? 0, t: spec.source.t ?? 0, ts: directive.ts, directive, patientKey: target.patientKey };
     localStorage.setItem(SLICER_CTX_KEY, JSON.stringify(ctx));
     const d = desktop();
     if (d?.openViewer) void d.openViewer("slicer");

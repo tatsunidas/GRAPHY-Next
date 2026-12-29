@@ -1146,7 +1146,8 @@ export interface PluginLpsCurve {
   closed: boolean;
   interpolation: "linear" | "catmullRom";
 }
-export type PluginGeometryKind = "point" | "plane" | "curve" | "contour";
+/** `angle` は利用者が測った角（3 点の折れ線。2 点目が頂点）。提案はできない。 */
+export type PluginGeometryKind = "point" | "plane" | "curve" | "contour" | "angle";
 
 /** 本体が持つ患者座標の形 1 件。`measurements` は読むたびに本体が計算する。 */
 export interface PluginPatientGeometry {
@@ -1167,6 +1168,7 @@ export interface PluginPatientGeometry {
 
 export interface PluginGeometryMeasurements {
   lengthMm?: number;
+  angleDeg?: number;
   areaMm2?: number;
   planarityRmsMm?: number;
   contour?: {

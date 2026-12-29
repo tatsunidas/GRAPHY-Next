@@ -21,7 +21,7 @@ vi.mock("./pluginResliceApi", async () => {
 
 import { openResliceFromPlugin, SLICER_CTX_KEY } from "./pluginOpenResliceApi";
 
-const targets = () => [{ studyUid: "s1", seriesUid: "se1" }];
+const targets = () => [{ studyUid: "s1", seriesUid: "se1", patientKey: "PT" }];
 const spec = { source: { seriesUid: "se1" }, plane: { origin: [1, 2, 3] as [number, number, number], normal: [0, 0, 2] as [number, number, number] }, fovMm: [100, 80] as [number, number] };
 
 describe("openResliceFromPlugin", () => {
@@ -35,6 +35,7 @@ describe("openResliceFromPlugin", () => {
     expect(await openResliceFromPlugin("心臓", targets, spec)).toEqual({ ok: true });
     const ctx = JSON.parse(localStorage.getItem(SLICER_CTX_KEY)!);
     expect(ctx.directive.pluginName).toBe("心臓");
+    expect(ctx.patientKey).toBe("PT");
     expect(ctx.directive.geometry.center).toEqual([1, 2, 3]);
     expect(ctx.directive.geometry.normal).toEqual([0, 0, 1]);
     expect(ctx.directive.fovMm).toEqual([100, 80]);

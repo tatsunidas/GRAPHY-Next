@@ -7,6 +7,7 @@
  *
  * 2 つの形にまたがる計測は、同じ座標系（FrameOfReferenceUID が同じ。無ければ同じシリーズ）の間だけ行う。
  */
+import { angleBetweenDeg } from "./angleExact";
 import { Centerline3D, SAMPLES_PER_SEGMENT } from "./centerline";
 import { contourMetrics2D, type ContourMetrics } from "./contourMetrics";
 import { jacobiEigenvectors } from "./jacobiEigen";
@@ -36,7 +37,8 @@ export interface GeometrySpace {
   t?: number;
 }
 
-export type PatientGeometryKind = "point" | "plane" | "curve" | "contour";
+/** `angle` は 3 点（端・頂点・端）の開いた折れ線。 */
+export type PatientGeometryKind = "point" | "plane" | "curve" | "contour" | "angle";
 
 export interface PatientGeometry {
   id: string;
@@ -186,6 +188,8 @@ export function toPlane2D(points: LpsPoint[], plane: LpsPlane): [number, number]
 /** 本体が算出する値。保存せず、読み出すたびに形から計算する。 */
 export interface GeometryMeasurements {
   lengthMm?: number;
+  /** 2 点目を頂点とする角（0〜180 度）。 */
+  angleDeg?: number;
   /** 閉じた形を平面（形が持つ面。無ければ最小二乗平面）へ射影した面積。交差していれば出さない。 */
   areaMm2?: number;
   planarityRmsMm?: number;
@@ -193,6 +197,11 @@ export interface GeometryMeasurements {
 }
 
 export function measureGeometry(g: PatientGeometry): GeometryMeasurements {
+  if (g.kind === "angle") {
+    const p = g.curve?.points;
+    const angleDeg = p?.length === 3 ? angleBetweenDeg(p[1], p[0], p[2], p[1]) : undefined;
+    return angleDeg === undefined ? {} : { angleDeg };
+  }
   if (!g.curve || (g.kind !== "curve" && g.kind !== "contour")) return {};
   const line = samplePolyline(g.curve);
   const out: GeometryMeasurements = { lengthMm: polylineLengthMm(line, g.curve.closed) };
@@ -242,6 +251,10 @@ export function sanitizeGeometry(v: unknown): PatientGeometry | null {
     if (!isPoint(g.point)) return null;
   } else if (g.kind === "plane") {
     if (!isPlane(g.plane)) return null;
+  } else if (g.kind === "angle") {
+    const c = g.curve;
+    if (!c || !Array.isArray(c.points) || c.points.length !== 3 || !c.points.every(isPoint)) return null;
+    if (c.closed !== false || c.interpolation !== "linear") return null;
   } else if (g.kind === "curve" || g.kind === "contour") {
     const c = g.curve;
     const min = g.kind === "contour" ? 3 : 2;

@@ -595,6 +595,23 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     }
   }, []);
 
+  /** 3 面の交点を中心にして Slicer を開く（斜めの断面の上で測る）。 */
+  const openSlicerHere = () => {
+    const engine = engineRef.current;
+    const loaded = loadedCtxRef.current;
+    if (!engine || !loaded) return;
+    const planes = Object.values(VIEWPORT_IDS).flatMap((id) => {
+      const camera = engine.getViewport(id)?.getCamera();
+      return camera?.focalPoint && camera.viewPlaneNormal ? [{ point: camera.focalPoint, normal: camera.viewPlaneNormal }] : [];
+    });
+    const center = intersectThreePlanes(planes);
+    if (!center) return;
+    localStorage.setItem("graphy-slicer-ctx", JSON.stringify({ ...loaded, center, ts: Date.now() }));
+    const d = desktop();
+    if (d?.openViewer) void d.openViewer("slicer");
+    else window.open(`${window.location.pathname}#slicer`, "graphy-slicer");
+  };
+
   const toggle3d = async () => {
     if (show3d) {
       setShow3d(false);
@@ -714,6 +731,11 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         )}
         <span style={hTitle}>{t("main.toolbar.mpr")}</span>
         {title && <span style={hSeries}>{title}</span>}
+        {phase === "ready" && !singlePane && (
+          <button type="button" style={wlSelect} data-testid="mpr-open-slicer" onClick={openSlicerHere}>
+            {t("mpr.openSlicer")}
+          </button>
+        )}
         {phase === "ready" && (
           <label style={wlWrap}>
             <span style={wlLabel}>{t("viewer2d.wl.preset")}</span>

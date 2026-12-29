@@ -24,6 +24,8 @@ export interface Measure3d {
   updatedAt?: string;
   /** 保存しない。読み込んだ窓が付ける。 */
   patientKey?: string;
+  /** 引いた断面（同じ断面で見直すため）。 */
+  drawnOn?: { center: Vec3; normal: Vec3; rowDir: Vec3; colDir: Vec3 };
   /** 定規を引いた時相。無い・"all" はすべての時相。 */
   t?: number | "all";
 }
@@ -48,6 +50,10 @@ export function sanitizeMeasure3d(v: unknown): Measure3d | null {
   if (typeof s.seriesUid === "string") out.seriesUid = s.seriesUid;
   if (typeof s.updatedAt === "string") out.updatedAt = s.updatedAt;
   if (typeof s.patientKey === "string") out.patientKey = s.patientKey;
+  const d = s.drawnOn;
+  if (d && isVec3(d.center) && isVec3(d.normal) && isVec3(d.rowDir) && isVec3(d.colDir)) {
+    out.drawnOn = { center: [...d.center], normal: [...d.normal], rowDir: [...d.rowDir], colDir: [...d.colDir] };
+  }
   if (s.t === "all" || (typeof s.t === "number" && Number.isInteger(s.t) && s.t >= 0)) out.t = s.t;
   return out;
 }

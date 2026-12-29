@@ -36,6 +36,7 @@ const dict: Record<string, string> = {
   "mpr.value": "Value",
   "mpr.voxel": "IJK",
   "mpr.probeHint": "Hover over an image to show coordinates and intensity.",
+  "mpr.openSlicer": "Open Slicer at this center",
   "mpr.slab": "Slab",
   "mpr.slab.title": "Slab MIP: project a slab (full thickness in mm) centered on the view plane by MIP / MinIP / AvgIP",
   "mpr.slab.off": "Off",
