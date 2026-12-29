@@ -16,6 +16,8 @@
  *   4. PDF をファイルに保存でき、氏名・生年月日・施設名・総合効果・計測値・コメント・サマリ・
  *      キャプチャ画像が入っている（画面の値と突き合わせる）
  *   5. PDF を検査に保存（DICOM の Encapsulated PDF）: 確認で断ると増えず、進めると 1 つ増える
+ *   6. 基線で標的を 2 個測り、フォローで 1 個だけ測る: フォローは評価不能（NE）で、径の和を出さない。
+ *      理由に測っていない標的の番号が出る。PDF にも同じ文が入る。もう 1 個を測ると、和が出て判定される（対照）
  *
  * <p>前提: backend jar、プラグイン側で `npm run build` 済みの ui.js、`npm run phantom` 済み、
  * poppler（pdftotext・pdfimages・pdffonts・pdftoppm）。
@@ -126,11 +128,11 @@ async function clearPluginStorage(viewer: Page): Promise<number> {
   `)) as number;
 }
 
-async function measure(viewer: Page, dx: number): Promise<void> {
+async function measure(viewer: Page, dx: number, fracY = 0.5): Promise<void> {
   await viewer.getByTestId("viewer2d-menu-measure").click();
   await viewer.getByRole("button", { name: /長径・短径|Long\/short axis/ }).first().click();
   await viewer.waitForTimeout(300);
-  await dragOnCanvasHost(viewer, "viewer2d-canvas-host", dx, 0, 0, 10, { fracX: 0.28, fracY: 0.5 });
+  await dragOnCanvasHost(viewer, "viewer2d-canvas-host", dx, 0, 0, 10, { fracX: 0.28, fracY });
   await viewer.waitForTimeout(800);
 }
 
@@ -213,6 +215,155 @@ async function setAttributes(viewer: Page, rowLabel: string, organ: string | nul
 }
 
 const kinds = (p: PanelState) => p.deviations.map((d) => d.kind);
+
+/**
+ * その時点の病変の行のうち、追跡 ID の欄が `idText` と一致する（`match` が偽なら一致しない）最初の行を開き、
+ * 追跡 ID と臓器を付ける。標的を 2 個以上測るときに、行を取り違えないために使う。
+ */
+async function setAttributesById(viewer: Page, rowLabel: string, idText: string, match: boolean, newId: string, organ: string): Promise<void> {
+  const open = async (wantId: string, wantMatch: boolean) => {
+    if ((await viewer.getByTestId("le-editor").count()) > 0) return;
+    const index = (await viewer.evaluate(
+      ({ label, id, m }) => {
+        const rows = Array.from(document.querySelectorAll('tr[data-testid^="le-lesion-"]'));
+        for (let i = 0; i < rows.length; i++) {
+          const d = rows[i].querySelectorAll("td");
+          if (d.length < 13 || !(d[1].textContent ?? "").includes(label)) continue;
+          if (((d[2].textContent ?? "").trim() === `#${id}`) === m) return i;
+        }
+        return -1;
+      },
+      { label: rowLabel, id: wantId, m: wantMatch },
+    )) as number;
+    if (index < 0) throw new Error(`病変の行が見つからない（${rowLabel}・ID ${wantMatch ? "=" : "≠"} ${wantId}）`);
+    // 追跡 ID を付ける前の行は同じ testid を持つので、番号で選ぶ。
+    await viewer.locator('tr[data-testid^="le-lesion-"]').nth(index).click();
+    await viewer.getByTestId("le-editor").waitFor({ state: "visible", timeout: 5000 });
+  };
+  await open(idText, match);
+  const id = viewer.getByTestId("le-tracking-id");
+  await id.fill(newId);
+  await id.blur();
+  await viewer.waitForTimeout(700);
+  await open(newId, true);
+  await viewer.getByTestId("le-organ").selectOption(organ);
+  await viewer.waitForTimeout(700);
+  await viewer.getByTestId("le-editor-close").click();
+  await viewer.waitForTimeout(700);
+}
+
+/** 時点の行（総合効果判定の表）の全文。理由の文を読むのに使う。 */
+async function timelineText(viewer: Page, label: string): Promise<string> {
+  return (await viewer.evaluate((l) => {
+    const trs = Array.from(document.querySelectorAll('[data-testid="le-timeline"] tbody tr'));
+    const tr = trs.find((r) => (r.querySelector("td")?.textContent ?? "").includes(l));
+    return (tr?.textContent ?? "").replace(/\s+/g, " ");
+  }, label)) as string;
+}
+
+/**
+ * 標的の計測が欠けた時点。基線で標的を 2 個測り、フォローで 1 個だけ測る。
+ * 2 個目の ROI は画像の別の位置に引いた線で、病変に合わせていない（見るのは判定の規則）。
+ */
+async function missingTarget(patient: string): Promise<void> {
+  console.log(`\n[${patient}] 標的の計測が欠けた時点: 基線で標的を 2 個測る`);
+  let baselineSum = "";
+  let driver = new DesktopDriver();
+  await driver.start();
+  try {
+    await resetDb(driver.ports.http);
+    await importOne(driver.ports.http, patient, TP0);
+    const viewer = await openViewer(driver, "20260105");
+    console.log(`  プラグインの記録を消去: ${await clearPluginStorage(viewer)} キー`);
+    await measure(viewer, 70);
+    await measure(viewer, 40, 0.8);
+    await openPanel(viewer);
+    await widenPanel(viewer);
+    await setAttributesById(viewer, "Baseline", "1", false, "1", "liver");
+    await setAttributesById(viewer, "Baseline", "1", false, "2", "liver");
+    const p = await readPanel(viewer);
+    console.log(JSON.stringify(p, null, 2));
+    const ids = p.lesions.filter((l) => l.tp.includes("Baseline")).map((l) => l.id).sort();
+    check(JSON.stringify(ids) === JSON.stringify(["#1", "#2"]), "（前提）基線に標的が 2 個（追跡 ID 1・2）", p.lesions);
+    baselineSum = p.rows[0]?.sum ?? "";
+    const sizes = p.lesions.map((l) => parseFloat(l.size));
+    check(/^\d+\.\d$/.test(baselineSum) && Math.abs(parseFloat(baselineSum) - (sizes[0] + sizes[1])) < 0.11, "（前提）基線の径の和が 2 個の和", { baselineSum, sizes });
+    await viewer.waitForTimeout(3000);
+    await viewer.close().catch(() => {});
+  } finally {
+    await driver.stop();
+  }
+  if (!baselineSum) return;
+
+  console.log(`\n[${patient}] フォローで標的を 1 個だけ測る`);
+  driver = new DesktopDriver();
+  await driver.start();
+  try {
+    await importOne(driver.ports.http, patient, TP1);
+    const viewer = await openViewer(driver, "20260302");
+    await measure(viewer, 40);
+    await openPanel(viewer);
+    await widenPanel(viewer);
+    await setAttributesById(viewer, "Follow-up 1", "1", false, "1", "liver");
+    await viewer.waitForTimeout(1500);
+    let p = await readPanel(viewer);
+    console.log(JSON.stringify(p, null, 2));
+    let fu = p.rows.find((r) => r.label === "Follow-up 1");
+    const line = await timelineText(viewer, "Follow-up 1");
+    console.log(`  行: ${line}`);
+    check(p.rows.find((r) => r.label === "Baseline")?.sum === baselineSum, "（前提）基線が記録から補われ、径の和が 1 回目と同じ", p.rows);
+    check(fu?.response === "NE", "🔴 標的 #2 を測っていないフォローは、評価不能（NE）になる", fu);
+    check(fu?.sum === "—", "🔴 一部の標的だけの和を、径の和の欄に出さない", fu?.sum);
+    check(/標的病変 #2 の計測値が無い/.test(line) && /4\.4\.2/.test(line), "理由に、測っていない標的の番号と出典の節が出る", line);
+    check(((await viewer.getByTestId("le-chart-partial").first().textContent().catch(() => "")) ?? "").includes("#2"), "経時グラフに、合計から除いた標的の注記が出る");
+    await shot(viewer, `${patient}-7-missing-target.png`, "le-header");
+    await shot(viewer, `${patient}-7b-missing-target-chart.png`, "le-chart");
+
+    const pdfPath = path.join(OUT_DIR, "saved", "missing-target.pdf");
+    fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
+    fs.rmSync(pdfPath, { force: true });
+    await driver.app.evaluate(({ dialog }, file) => {
+      (dialog as unknown as { showSaveDialog: unknown }).showSaveDialog = async () => ({ canceled: false, filePath: file });
+    }, pdfPath);
+    await viewer.getByTestId("le-export-pdf").scrollIntoViewIfNeeded();
+    await viewer.getByTestId("le-export-pdf").click();
+    let size = -1;
+    for (let i = 0; i < 120; i++) {
+      const s = fs.existsSync(pdfPath) ? fs.statSync(pdfPath).size : 0;
+      if (s > 0 && s === size) break;
+      size = s;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    const saved = fs.existsSync(pdfPath) && fs.readFileSync(pdfPath).subarray(0, 5).toString() === "%PDF-";
+    check(saved, "（前提）PDF を保存できる");
+    if (saved) {
+      const txt = spawnSync("pdftotext", ["-layout", pdfPath, "-"], { encoding: "utf8" }).stdout.replace(/\s+/g, " ");
+      fs.writeFileSync(path.join(OUT_DIR, "saved", "missing-target.txt"), txt);
+      check(/NE/.test(txt) && txt.replace(/ /g, "").includes("標的病変#2の計測値が無い"), "🔴 PDF の総合効果判定の一覧にも、NE と同じ理由が入る");
+      spawnSync("pdftoppm", ["-r", "80", "-png", "-f", "1", "-l", "1", pdfPath, path.join(OUT_DIR, "saved", "missing-target-page")]);
+    }
+
+    // 対照: もう 1 個を測ると、和が出て判定される。
+    // 広げたパネルが計測メニューを覆うので、閉じてから測り、開き直す。
+    await viewer.getByTestId("le-close").click();
+    await viewer.waitForTimeout(500);
+    await measure(viewer, 25, 0.8);
+    await openPanel(viewer);
+    await widenPanel(viewer);
+    await setAttributesById(viewer, "Follow-up 1", "1", false, "2", "liver");
+    await viewer.waitForTimeout(1500);
+    p = await readPanel(viewer);
+    console.log(JSON.stringify(p.rows, null, 2));
+    fu = p.rows.find((r) => r.label === "Follow-up 1");
+    check(!!fu && fu.response !== "NE" && /^\d+\.\d$/.test(fu.sum), "🔴 対照: 標的 #2 も測ると、径の和が出て判定される", fu);
+    check((await viewer.getByTestId("le-chart-partial").count()) === 0, "対照: グラフの注記が消える");
+    await shot(viewer, `${patient}-8-missing-target-control.png`, "le-header");
+    await viewer.waitForTimeout(2000);
+    await viewer.close().catch(() => {});
+  } finally {
+    await driver.stop();
+  }
+}
 
 /** 1 回目の起動: 基線だけを取り込み、測って、臓器・コメント・サマリを入れて確定する。 */
 async function baseline(patient: string, full: boolean): Promise<string> {
@@ -418,15 +569,22 @@ async function main(): Promise<void> {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   installPlugin();
 
+  // 足した場面だけを通すとき（作業中の確認用）。
+  const onlyMissing = process.env.LESION_REPORT_ONLY === "missing-target";
   // 正例: フォローだけ冠状断の再構成画像と宣言した被験者。
-  const devSum = await baseline("RECIST-DEVIATION", true);
-  if (devSum) await followUp("RECIST-DEVIATION", devSum, true);
+  const devSum = onlyMissing ? "skip" : await baseline("RECIST-DEVIATION", true);
+  if (onlyMissing) console.log("（LESION_REPORT_ONLY=missing-target: 1〜5 は走らせない）");
+  else if (devSum) await followUp("RECIST-DEVIATION", devSum, true);
   else failures.push("基線を計測できなかった（RECIST-DEVIATION）");
 
   // 負例: 同じ操作を、撮像条件のそろった被験者で行う。
-  const prSum = await baseline("RECIST-PR", false);
-  if (prSum) await followUp("RECIST-PR", prSum, false);
+  const prSum = onlyMissing ? "skip" : await baseline("RECIST-PR", false);
+  if (onlyMissing) void 0;
+  else if (prSum) await followUp("RECIST-PR", prSum, false);
   else failures.push("基線を計測できなかった（RECIST-PR）");
+
+  // 標的の計測が欠けた時点（基線 2 個・フォロー 1 個）。
+  await missingTarget("RECIST-PR");
 
   console.log("\n=== 結果 ===");
   if (failures.length === 0) {
