@@ -9,6 +9,7 @@ import { suvForImageId } from "./suvStore";
 import { getModalityCalibration } from "./pixelCalibration";
 import { modalityLutOf, type ModalityLutState } from "./modalityLut";
 import { calibrationForImageId } from "./xaCalibrationProvider";
+import { geometrySourceOf } from "./enhancedFunctionalGroups";
 import type { XaCalibration } from "./xaCalibration";
 
 /**
@@ -156,7 +157,7 @@ function spacingBetweenSlicesOf(imageId: string): number | undefined {
     const wadouri = (dicomImageLoader as any).wadouri;
     const { url } = wadouri.parseImageId(imageId);
     const ds = wadouri.dataSetCacheManager.get(url);
-    const v = ds?.floatString?.("x00180088");
+    const v = geometrySourceOf(ds, imageId, "x00180088")?.floatString?.("x00180088");
     return typeof v === "number" && v > 0 ? v : undefined;
   } catch {
     return undefined;

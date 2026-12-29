@@ -618,17 +618,17 @@ public class DicomStorageService {
             frames.add(new SeriesLayoutBuilder.FrameMeta(inst.getSopInstanceUid(), instNo, zpos, dims));
 
             // 空間メタ（最初の有効インスタンスから取得）
-            double[] ipp = ds.getDoubles(Tag.ImagePositionPatient);
+            double[] ipp = com.vis.graphynext.dicom.FunctionalGroupValues.imagePosition(ds);
             if (ipp != null && ipp.length >= 3) {
                 sopToIpp.put(inst.getSopInstanceUid(), ipp);
             }
-            double[] iop = ds.getDoubles(Tag.ImageOrientationPatient);
+            double[] iop = com.vis.graphynext.dicom.FunctionalGroupValues.imageOrientation(ds);
             if (iop != null && iop.length >= 6) {
                 iopKeys.add(iopKey(iop));
                 if (seriesIop == null) seriesIop = iop;
             }
             if (seriesPxRow == 0) {
-                double[] ps = ds.getDoubles(Tag.PixelSpacing);
+                double[] ps = com.vis.graphynext.dicom.FunctionalGroupValues.pixelSpacing(ds);
                 if (ps != null && ps.length >= 2) { seriesPxRow = ps[0]; seriesPxCol = ps[1]; }
             }
             if (seriesWidth == 0) {
@@ -1332,8 +1332,8 @@ public class DicomStorageService {
 
     /** IPP を IOP 法線へ投影した距離。無ければ SliceLocation、さらに無ければ InstanceNumber。 */
     private static double zPosition(Attributes ds, int instanceNumber) {
-        double[] ipp = ds.getDoubles(Tag.ImagePositionPatient);
-        double[] iop = ds.getDoubles(Tag.ImageOrientationPatient);
+        double[] ipp = com.vis.graphynext.dicom.FunctionalGroupValues.imagePosition(ds);
+        double[] iop = com.vis.graphynext.dicom.FunctionalGroupValues.imageOrientation(ds);
         if (ipp != null && ipp.length >= 3 && iop != null && iop.length >= 6) {
             double nx = iop[1] * iop[5] - iop[2] * iop[4];
             double ny = iop[2] * iop[3] - iop[0] * iop[5];

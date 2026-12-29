@@ -5,7 +5,6 @@
 package com.vis.graphynext.seriesextract;
 
 import org.dcm4che3.data.Attributes;
-import org.dcm4che3.data.Tag;
 
 /** ImageOrientationPatient から代表面（AXIAL/SAGITTAL/CORONAL）を判定する（GRAPHY PlanarSupport 相当）。 */
 public final class PlaneUtil {
@@ -22,7 +21,7 @@ public final class PlaneUtil {
         if (header == null) {
             return null;
         }
-        double[] iop = header.getDoubles(Tag.ImageOrientationPatient);
+        double[] iop = com.vis.graphynext.dicom.FunctionalGroupValues.imageOrientation(header);
         if (iop == null || iop.length < 6) {
             return null;
         }

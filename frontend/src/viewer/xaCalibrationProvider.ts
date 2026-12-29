@@ -21,6 +21,7 @@
  */
 import { RT_IMAGE_SOP_CLASS, rtImageInfoOf, type RtImageInfo } from "./rtImage";
 import { ASPECT_ONLY_KEY, parsePixelAspect } from "./pixelAspect";
+import { geometrySourceOf } from "./enhancedFunctionalGroups";
 import { Enums, cache, metaData } from "@cornerstonejs/core";
 import { dsaNativeImageId } from "./dsaLoader";
 import { readXaCineSource, xaDataSetOf } from "./xaCine";
@@ -195,6 +196,11 @@ function readPair(ds: MinimalDataSet, tag: string): [number, number] | null {
   return [a, second];
 }
 
+/** PixelSpacing。1 フレームの Enhanced は機能グループから（{@code imagePlaneModule} と同じ読み方）。 */
+function readPixelSpacing(ds: MinimalDataSet, imageId: string): [number, number] | null {
+  return readPair(geometrySourceOf(ds, imageId, "x00280030"), "x00280030");
+}
+
 /** RT Image の装置の条件。RT Image でなければ null。 */
 export function rtImageInfoFor(imageId: string): RtImageInfo | null {
   const ds = dataSetFor(imageId);
@@ -208,7 +214,7 @@ export function readXaCalibTags(imageId: string): XaCalibTags | null {
   const sopClass = ds.string("x00080016");
   if (!sopClass || !(XA_SOP_CLASSES.has(sopClass) || GENERAL_RADIOGRAPHY_SOP_CLASSES.has(sopClass))) return null;
   return {
-    pixelSpacing: readPair(ds, "x00280030"),
+    pixelSpacing: readPixelSpacing(ds, imageId),
     pixelSpacingCalibrationType: ds.string("x00280a02") ?? null,
     pixelSpacingCalibrationDescription: ds.string("x00280a04") ?? null,
     imagerPixelSpacing: readPair(ds, "x00181164"),
@@ -229,7 +235,7 @@ export function readXaInputTags(imageId: string): { tags: XaCalibTags; isXaSopCl
   const sopClass = ds.string("x00080016");
   return {
     tags: {
-      pixelSpacing: readPair(ds, "x00280030"),
+      pixelSpacing: readPixelSpacing(ds, imageId),
       imagerPixelSpacing: readPair(ds, "x00181164"),
       distanceSourceToDetector: ds.floatString("x00181110") ?? null,
       distanceSourceToPatient: ds.floatString("x00181111") ?? null,
@@ -281,7 +287,7 @@ export function aspectOnlyFor(imageId: string): number | null {
   const ds = dataSetFor(imageId);
   if (!ds) return null; // dataSet 未取得の段階では memo しない
   let out: number | null = null;
-  if (!readPair(ds, "x00280030") && !readPair(ds, "x00181164")) {
+  if (!readPixelSpacing(ds, imageId) && !readPair(ds, "x00181164")) {
     const calib = calibrationForImageId(imageId);
     if (!(calib && calib.mmPerPxRow != null && calib.mmPerPxCol != null)) out = parsePixelAspect(ds.string("x00280034"));
   }
