@@ -18,6 +18,8 @@ import { imageLoader, metaData } from "@cornerstonejs/core";
 import { buildLayoutFromDto, buildSeriesLayout } from "./seriesLayout";
 import { imageIdForInstance, type ViewerMode } from "./imageId";
 import { getModalityCalibration } from "./pixelCalibration";
+import type { PixelQuantity } from "./pixelQuantity";
+import { quantityOfImage } from "./pixelQuantitySource";
 import { fetchSeriesLayout, type Instance } from "../api";
 import { makeVolume, type RegVolume } from "./regGeometry";
 import { sliceGeometry } from "./sliceGeometry";
@@ -61,6 +63,11 @@ export interface LoadedRegVolume {
    * 単位やスライス厚はここから取る（インスタンスの imageId だと、Parametric Map は未校正の生のファイルを指す）。
    */
   readonly firstImageId: string | null;
+  /**
+   * 読んだ各スライスの値の量（モダリティ値の単位）。`volume` の値には SUV などの換算が入っていることがある。
+   * 保存する側は、換算を割り戻してからこの単位を付ける。
+   */
+  readonly quantities?: readonly PixelQuantity[];
 }
 
 /** 読み込み前の見積り。**着手前に予測して確認する**（設計 §7-1）。 */
@@ -263,5 +270,6 @@ export async function loadRegVolume(
     // 並べ替え後の順（＝ボリュームの z 順）で返す。
     slices: loaded.map((s) => ({ sopInstanceUid: sopOf(s.imageId), ipp: s.ipp })),
     firstImageId: firstId ?? null,
+    quantities: loaded.map((s) => quantityOfImage(s.imageId)),
   };
 }

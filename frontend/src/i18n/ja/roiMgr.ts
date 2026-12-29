@@ -126,6 +126,7 @@ const dict: Record<string, string> = {
   "roiMgr.replace.refuse.empty": "ROI に画素がありません。",
   "roiMgr.replace.refuse.geometry": "スライスの位置や向き・画素間隔がそろわないため作れません。",
   "roiMgr.replace.refuse.load": "画像を読み込めませんでした。",
+  "roiMgr.replace.refuse.units": "スライスの間で画素値の単位が違うため作れません。",
   "roiMgr.replace.refuse.not-here": "選んだ ROI のシリーズを表示してから実行してください。",
   "roiMgr.replace.refuse.thickSlab": "ThickSlab の表示中は作れません。解除してから実行してください。",
   "roiMgr.replace.refuse.reformat": "断面を切り替えた表示中は作れません。元の断面に戻してから実行してください。",

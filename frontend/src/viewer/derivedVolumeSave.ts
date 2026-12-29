@@ -10,7 +10,8 @@
  */
 import { httpSend } from "../http";
 import { emitDbChanged } from "../dbEvents";
-import { encodeFrames, framePixelsBase64 } from "./derivedSeriesEncode";
+import { framePixelsBase64 } from "./derivedSeriesEncode";
+import { encodeForSave } from "./pixelQuantity";
 import type { Grid } from "./gridResample";
 
 export interface DerivedVolumeInput {
@@ -41,6 +42,8 @@ export interface DerivedVolumeInput {
   } | null;
   /** NaN を埋める値（`data` と同じ単位）。**呼び出し側が必ず明示する**（Parametric Map では使わない）。 */
   readonly background: number;
+  /** 保存する値（モダリティ値）の単位。空・省略は backend が元の画像から決める。 */
+  readonly unit?: string | null;
 }
 
 export interface DerivedVolumeRequest {
@@ -57,6 +60,7 @@ export interface DerivedVolumeRequest {
   derivationDescription: string;
   rescaleSlope: number;
   rescaleIntercept: number;
+  rescaleType: string | null;
   pixelPaddingValue: number | null;
   parametricMap: { label: string; explanation: string; unitCode: string; unitMeaning: string } | null;
   frames: Array<{ instanceNumber: number; imagePositionPatient: number[]; pixels: string }>;
@@ -98,7 +102,7 @@ export function buildDerivedVolumeRequest(input: DerivedVolumeInput): DerivedVol
   const sliceLen = nx * ny;
   const slices: Float32Array[] = [];
   for (let k = 0; k < nz; k++) slices.push(data.subarray(k * sliceLen, (k + 1) * sliceLen));
-  const encoded = pm ? null : encodeFrames(slices, background);
+  const encoded = pm ? null : encodeForSave(slices, { unit: input.unit ?? "" }, { background });
 
   const frames = slices.map((slice, k) => ({
     instanceNumber: k + 1,
@@ -121,9 +125,10 @@ export function buildDerivedVolumeRequest(input: DerivedVolumeInput): DerivedVol
     imageOrientationPatient: [m[0] / sc, m[4] / sc, m[8] / sc, m[1] / sr, m[5] / sr, m[9] / sr],
     derivationDescription: input.derivationDescription,
     // Parametric Map は値がそのまま実際の量（Rescale・PixelPadding は使わない）。
-    rescaleSlope: encoded ? encoded.slope : 1,
-    rescaleIntercept: encoded ? encoded.intercept : 0,
-    pixelPaddingValue: encoded ? encoded.paddingStored : null,
+    rescaleSlope: encoded ? encoded.rescaleSlope : 1,
+    rescaleIntercept: encoded ? encoded.rescaleIntercept : 0,
+    rescaleType: encoded ? encoded.rescaleType : null,
+    pixelPaddingValue: encoded ? encoded.pixelPaddingValue : null,
     parametricMap: pm,
     frames,
   };
