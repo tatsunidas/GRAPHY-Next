@@ -37,6 +37,8 @@ import {
 } from "./curvedMprContext";
 import { countOutOfBounds, toVoxelIndex, type OutOfBoundsSummary } from "./curveBounds";
 import { buildDicomResliceVolume } from "./curvedMprVolume";
+import { MixedUnitsError, encodeForSave, type PixelQuantity } from "../viewer/pixelQuantity";
+import { isIntegralData } from "../viewer/reconValues";
 import { SliceDuplicatesError, type VolumeDepthNote } from "../viewer/depthVolume";
 import { VolumeDepthChip } from "../viewer/VolumeDepthChip";
 import { minWindowWidth } from "../viewer/voiFunction";
@@ -131,6 +133,7 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
   const sliceCanvasRef = useRef<HTMLCanvasElement | null>(null); // 現在スライスのオフスクリーン（W×H）
   const startedRef = useRef(false);
   const volRef = useRef<ResliceVolume | null>(null);
+  const sourceValuesRef = useRef<{ quantity: PixelQuantity; integral: boolean } | null>(null);
   const curveRef = useRef<Centerline3D>(new Centerline3D());
   const viewRef = useRef<{ scale: number; offsetX: number; offsetY: number }>({ scale: 1, offsetX: 0, offsetY: 0 });
   const dragRef = useRef<{ index: number } | null>(null);
@@ -466,6 +469,7 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
       const vol = built.volume;
       setDepthNote(built.depthNote);
       volRef.current = vol;
+      sourceValuesRef.current = { quantity: built.quantity, integral: isIntegralData(vol.data) };
       const inPlane = (vol.spacing[0] + vol.spacing[1]) / 2;
       outSpacingRef.current = Math.max(0.1, inPlane);
       const midZ = Math.floor(vol.dimensions[2] / 2);
@@ -505,7 +509,9 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
       setMessage(
         isCacheSizeExceeded(e)
           ? t("common.volumeMemExceeded", { budgetMb: String(getAppliedVolumeMaxMb()) })
-          : e instanceof SliceDuplicatesError
+          : e instanceof MixedUnitsError
+            ? t("common.mixedUnits", { units: e.units.join(", ") })
+            : e instanceof SliceDuplicatesError
             ? t("volumeDepth.duplicates")
             : `${t("curvedMpr.error")}: ${String(e)}`,
       );
@@ -724,14 +730,9 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
     setSaving(true);
     setSaveMsg("");
     try {
-      const n = result.width * result.height;
-      const frame = new Int16Array(n);
-      for (let i = 0; i < n; i++) {
-        let v = Math.round(result.pixels[i]);
-        if (v < -32768) v = -32768;
-        else if (v > 32767) v = 32767;
-        frame[i] = v;
-      }
+      const source = sourceValuesRef.current;
+      if (!source) return;
+      const encoded = encodeForSave([result.pixels], source.quantity, { integralSource: source.integral });
       const p = paramsRef.current;
       const desc = `${srcDescRef.current || "Series"} Curved MPR`;
       const res = await httpSend<{ seriesInstanceUid: string; sopInstanceUids: string[] }>(
@@ -749,7 +750,11 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
           spacingBetweenSlices: 0,
           imageOrientationPatient: null,
           derivationDescription: `Curved MPR (${p.frameMode}, ${p.projectionMode}, band=${p.bandHalfWidthMm}mm)`,
-          frames: [{ instanceNumber: 1, imagePositionPatient: null, pixels: framePixelsBase64(frame) }],
+          rescaleSlope: encoded.rescaleSlope,
+          rescaleIntercept: encoded.rescaleIntercept,
+          rescaleType: encoded.rescaleType,
+          pixelPaddingValue: encoded.pixelPaddingValue,
+          frames: [{ instanceNumber: 1, imagePositionPatient: null, pixels: framePixelsBase64(encoded.frames[0]) }],
         },
       );
       emitDbChanged({ reason: "series-create", studyUids: [srcStudyRef.current] });

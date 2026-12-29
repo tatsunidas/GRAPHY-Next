@@ -14,6 +14,7 @@
  * - **送信先を足す判断**: 保存すると main が確認ダイアログを出す（プラグインからは迂回できない）
  * - **トークンの値**: OS のキーチェーンに預け、読み出す経路は無い（有無だけ）
  */
+import { InferenceServerSection } from "./InferenceServerSection";
 import React, { useCallback, useEffect, useState } from "react";
 import { useI18n, type TFn } from "../i18n/i18n";
 import { useDateFormat, formatClockTime } from "../i18n/dateFormat";
@@ -493,6 +494,8 @@ export function ComputePanel() {
           </button>
         )}
       </section>
+
+      <InferenceServerSection />
 
       {message ? <p style={{ fontSize: 12, color: "#1b7a3a" }}>{message}</p> : null}
       {error ? <p style={{ fontSize: 12, color: "#b00020" }}>{error}</p> : null}

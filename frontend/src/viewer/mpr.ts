@@ -51,6 +51,8 @@ import {
 import { getOrCreateVoiSync } from "./sync";
 import { computeOrientationMarkers, type OrientationMarkers } from "./orientation";
 import { getModalityCalibration } from "./pixelCalibration";
+import { setVolumeQuantity } from "./pixelQuantity";
+import { quantityOfImage } from "./pixelQuantitySource";
 import { installWheelSliceGate } from "./wheelScroll";
 import { VolumeMemoryExceededError } from "./volumeMemory";
 import { regularGrid, sliceGeometry, type SliceGeometry } from "./sliceGeometry";
@@ -220,7 +222,8 @@ export interface AssembledCtSource extends TiltSourceVolume {
 
 /**
  * CT シリーズの全スライスをロードし、法線投影でソートして z-major の HU ボリュームを組み立てる。
- * 画素は rescale を適用して HU（Int16）で格納（チルト補正の補間も HU 上で行う）。
+ * 画素は rescale を適用したモダリティ値（チルト補正の補間もその上で行う）。全ての値が 16bit の整数なら
+ * Int16、小数や範囲外の値があれば Float32（丸めない・回り込ませない）。
  * 幾何が揃わない/スライス数不足なら null。
  */
 export async function assembleCtSourceVolume(
@@ -271,34 +274,46 @@ export async function assembleCtSourceVolume(
   // 位置が読めなかったスライスがあって並びが合わないときは、従来どおり（平均間隔）に戻す。
   const needGrid = !!geometry && (geometry.kind === "missing" || geometry.kind === "irregular") && geometry.order.length === depth;
   const grid = needGrid ? regularGrid(geometry!) : null;
-  // 二重防御（fw/volume-memory-guard.md V2）: 呼び出し側の予測が漏れた場合に備え、ロード後に
-  // 確定した cols/rows/depth でも上限を見る。チルト補正経路はここの Int16 と correctGantryTilt の
-  // 出力（createLocalVolume）で 2 本生きるので ×2 で見積もる。格子に載せるときは、元の Int16・
-  // 補間の Float32・格子の Int16 が同時に載る。
-  if (maxBytes !== undefined) {
-    const needed = grid ? sliceLen * (depth * 2 + grid.count * (4 + 2)) * 2 : sliceLen * depth * 2 * 2;
-    if (needed > maxBytes) throw new VolumeMemoryExceededError(needed, maxBytes);
-  }
-  const srcData = new Int16Array(sliceLen * depth);
+  // 校正は pixelCalibration に一元化（preScale 二重適用を防ぐ）。scale/offset は
+  // preScale 済みなら {1,0} なので、そのまま px*scale+offset でモダリティ値になる。
+  const slicePixels: Array<{ px: ArrayLike<number>; scale: number; offset: number }> = [];
+  let integral = true;
   for (let z = 0; z < depth; z++) {
     const img = cache.getImage(recs[z].id) as AnyObj | undefined;
     if (!img) return null;
     const px = img.getPixelData() as ArrayLike<number>;
-    // 校正は pixelCalibration に一元化（preScale 二重適用を防ぐ）。scale/offset は
-    // preScale 済みなら {1,0} なので、そのまま px[i]*scale+offset でモダリティ値になる。
-    const { scale, offset } = getModalityCalibration(img, recs[z].id);
+    const { scale, offset } = getModalityCalibration(img, recs[z].id, { suv: false });
+    slicePixels.push({ px, scale, offset });
+    for (let i = 0; integral && i < sliceLen; i++) {
+      const v = px[i] * scale + offset;
+      integral = Number.isInteger(v) && v >= -32768 && v <= 32767;
+    }
+  }
+  const Voxels = integral ? Int16Array : Float32Array;
+  const bytes = Voxels.BYTES_PER_ELEMENT;
+  // 二重防御（fw/volume-memory-guard.md V2）: 呼び出し側の予測が漏れた場合に備え、ロード後に
+  // 確定した cols/rows/depth でも上限を見る。チルト補正経路はここの体積と correctGantryTilt の
+  // 出力（createLocalVolume）で 2 本生きるので ×2 で見積もる。格子に載せるときは、元の体積・
+  // 補間の Float32・格子の体積が同時に載る。
+  if (maxBytes !== undefined) {
+    const needed = grid ? sliceLen * (depth * bytes + grid.count * (4 + bytes)) * 2 : sliceLen * depth * bytes * 2;
+    if (needed > maxBytes) throw new VolumeMemoryExceededError(needed, maxBytes);
+  }
+  const srcData = new Voxels(sliceLen * depth);
+  for (let z = 0; z < depth; z++) {
+    const { px, scale, offset } = slicePixels[z];
     const base = z * sliceLen;
-    for (let i = 0; i < sliceLen; i++) srcData[base + i] = Math.round(px[i] * scale + offset);
+    for (let i = 0; i < sliceLen; i++) srcData[base + i] = px[i] * scale + offset;
   }
 
-  let data = srcData;
+  let data: Int16Array | Float32Array = srcData;
   let outDepth = depth;
   let outSpacing = sliceSpacing;
   if (grid) {
     const slices = Array.from({ length: depth }, (_, k) => srcData.subarray(k * sliceLen, (k + 1) * sliceLen));
     const { data: f } = interpolateToGrid(slices, geometry!.order.map((_, i) => geometry!.positions[i]), grid, sliceLen);
-    data = new Int16Array(f.length);
-    for (let i = 0; i < f.length; i++) data[i] = Math.round(f[i]);
+    data = new Voxels(f.length);
+    for (let i = 0; i < f.length; i++) data[i] = integral ? Math.round(f[i]) : f[i];
     outDepth = grid.count;
     // 格子の間隔は法線方向の距離。補正は IPP の進行方向の間隔（sliceSpacing）で位置を出すので、傾きぶんを割り戻す。
     const dirK = span > 1e-6 ? ([0, 1, 2].map((a) => (ippLast[a] - ippFirst[a]) / span) as Vec3) : normal;
@@ -321,7 +336,7 @@ export async function assembleCtSourceVolume(
   };
 }
 
-/** 補正済みローカルボリューム用の metadata（`makeVolumeMetadata` と同形）。データは HU(Int16 signed)。 */
+/** 補正済みローカルボリューム用の metadata（`makeVolumeMetadata` と同形）。データはモダリティ値（Int16 か Float32）。 */
 export function buildCorrectedMetadata(imageId0: string, spacing: Vec3, cols: number, rows: number): AnyObj {
   const gsm: AnyObj = metaData.get("generalSeriesModule", imageId0) ?? {};
   const plane: AnyObj = metaData.get("imagePlaneModule", imageId0) ?? {};
@@ -374,7 +389,7 @@ function buildInterpolatedVolume(
     if (!img) return null;
     const px = img.getPixelData() as ArrayLike<number>;
     if (px.length !== sliceLen) return null;
-    const { scale, offset } = getModalityCalibration(img, id);
+    const { scale, offset } = getModalityCalibration(img, id, { suv: false });
     const v = new Float32Array(sliceLen);
     for (let i = 0; i < sliceLen; i++) v[i] = px[i] * scale + offset;
     slices.push(v);
@@ -434,6 +449,8 @@ export async function buildMprVolume(
   unifyPixelTypes(imageIds);
   const geometry = sliceGeometry(sliceInfosOf(imageIds));
   if (geometry.kind === "duplicates") throw new SliceDuplicatesError();
+  // この体積から作り直して保存するときの単位（元の画像が分かるのはここ）。
+  setVolumeQuantity(volumeId, imageIds.map(quantityOfImage));
   if (isCT) {
     const src = await assembleCtSourceVolume(imageIds, opts?.maxBytes, geometry);
     if (src && needsTiltCorrection(src.ippFirst, src.ippLast, src.iop)) {

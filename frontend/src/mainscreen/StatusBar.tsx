@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { InferenceStatusPills } from "../inference/InferenceStatusPills";
 import type { EmrBar } from "../settings/emrView";
 import { useEffect, useState } from "react";
 import { type AppStatus } from "../api";
@@ -73,6 +74,7 @@ export function StatusBar({
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <span style={{ width: 9, height: 9, borderRadius: "50%", background: dot, display: "inline-block" }} />
         <span>{modeLabel}</span>
+        <InferenceStatusPills />
         {status && <span style={{ color: "#8a98a6" }}>v{status.version}</span>}
         {operator && (
           <button data-testid="statusbar-operator" style={{ ...reloadBtn, marginLeft: 12 }} onClick={onOpenOperator}>

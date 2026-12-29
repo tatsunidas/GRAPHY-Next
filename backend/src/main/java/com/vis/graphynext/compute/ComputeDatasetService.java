@@ -241,6 +241,42 @@ public class ComputeDatasetService {
         }
     }
 
+    /** 推論サーバーへ送るボリューム（匿名化済み）。{@link #assembleForInference} */
+    record InferenceVolume(VolumeAssembler assembler, VolumeAssembler.Assembled assembled, int instances,
+                           int burnedInstances, String modality) {
+    }
+
+    /**
+     * 推論サーバー用に、1 シリーズを匿名化してメモリのボリュームにする。焼き込みの規則・匿名化の設定は
+     * 外部の計算機（{@link #create}）と同じ（「この PC」の緩和は使わない）。
+     */
+    InferenceVolume assembleForInference(String studyUid, String seriesUid) {
+        if (anonymizer.isWeb()) {
+            throw new DatasetRefused("web-mode", null);
+        }
+        AnonymizeService.SeriesBurnFacts facts = anonymizer.seriesBurnFacts(studyUid, seriesUid);
+        RemoteBurnPolicy.Decision decision = RemoteBurnPolicy.decide(facts, false);
+        if (!decision.allowed()) {
+            log.info("[compute] inference volume refused: series={} reason={}", seriesUid, decision.reason());
+            throw new DatasetRefused(decision.reason(), null);
+        }
+        VolumeAssembler va = new VolumeAssembler(codec);
+        try {
+            AnonymizeService.Result r = anonymizer.anonymizeSeries(studyUid, seriesUid, remoteConfig(),
+                    decision.burnIn(), va);
+            if (va.failure() != null) {
+                throw new DatasetRefused(va.failure(), null);
+            }
+            check(r, decision);
+            String modality = facts.modalities().size() == 1 ? facts.modalities().iterator().next() : null;
+            return new InferenceVolume(va, va.assemble(), r.instances(), r.burnedInstances(), modality);
+        } catch (VolumeAssembler.UnsupportedLayout e) {
+            throw new DatasetRefused(e.getMessage(), null);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     /** web の NIfTI 書き出しの結果。 */
     public record WebNifti(int instances, NiftiInfo info, String modality) {
     }

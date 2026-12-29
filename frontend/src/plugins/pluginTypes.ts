@@ -446,6 +446,12 @@ interface PluginHostBase {
    * standalone 専用（web は backend 面が無いので失敗が返る）。
    */
   runBackendJob: (payload?: unknown, opts?: PluginJobOptions) => Promise<PluginJobOutcome>;
+  /** 院内の推論サーバー。画像を 1 回送り、点・箱やモデルの指定ごとに結果を受け取る。 */
+  inference: PluginInferenceApi;
+  /** 使うモデルの確認状態を、実行の前に確かめる（環境設定「AI モデル」）。 */
+  models: { check: (model: PluginModelRef) => Promise<PluginModelCheckResult> };
+  /** 検出・分類の結果を本体に記録する。 */
+  findings: PluginFindingsApi;
   /**
    * 外部の計算機（Jupyter Server・GPU）で計算する（H59）。実装は `pluginComputeApi.ts`。
    *
@@ -757,6 +763,163 @@ export interface PluginExportGrid {
   ipp: [number, number, number];
   iop: number[];
   sliceStep: [number, number, number];
+}
+
+/** 推論サーバーの口の失敗。`error` は固定の符号、`message` は利用者に出せる文。 */
+export interface PluginInferenceFailure {
+  ok: false;
+  error: string;
+  message: string;
+  /** 同意の窓で利用者が取り消した（エラーとして出さない）。 */
+  cancelled?: boolean;
+}
+
+/** 送った画像の格子に重なる体積の結果。並びは [列, 行, スライス]（列が最も速く進む）。 */
+export interface PluginInferenceResult {
+  /** mask = ラベル（uint8）、probability = 0〜1、image = 画素値（どちらも float32）。 */
+  kind: "mask" | "probability" | "image";
+  data: Uint8Array | Float32Array;
+  labels: Array<{ value: number; name: string }>;
+}
+
+export type PluginInferenceOutcome =
+  | {
+      ok: true;
+      changed: boolean;
+      /** マスクの 0 でない画素の数。 */
+      foreground: number;
+      results: PluginInferenceResult[];
+      /** サーバーが返した JSON の文字列（無ければ空）。点・箱・数値・文章はここから組み立てて `toAnnotations`・`showReport` へ。 */
+      serverJson: string;
+      model: string;
+      version: string;
+    }
+  | PluginInferenceFailure;
+
+export interface PluginInferenceShapes {
+  /** 患者座標（LPS・mm）。 */
+  points?: Array<{ lps: [number, number, number]; label?: string }>;
+  /** 同じ画像の上の 2 隅。列・行とも fromLps < toLps。 */
+  boxes?: Array<{ fromLps: [number, number, number]; toLps: [number, number, number]; label?: string }>;
+}
+
+/** 数値・分類・文章。宣言の範囲を外れたら出さない。 */
+export interface PluginInferenceReport {
+  title?: string;
+  model?: string;
+  values?: Array<{ name: string; value: number; unit: string; min?: number; max?: number }>;
+  /** `classes` の名前はこの一覧にあるものだけ。 */
+  allowedClasses?: string[];
+  classes?: Array<{ name: string; probability?: number }>;
+  texts?: string[];
+}
+
+/** プラグインが使うモデルの申告。`modelId`・`version` は `plugin.json` の `models[]` と同じ値。 */
+export interface PluginModelRef {
+  modelId: string;
+  version: string;
+  /** 実際に読み込む重みの SHA-256（16 進 64 文字）。渡すと、確認済みの重みと違えば未確認になる。 */
+  weightsSha256?: string;
+}
+
+export type PluginModelCheckResult =
+  | {
+      ok: true;
+      /** 使ってよいか。「確認済みだけ使う」がオフなら常に true。 */
+      allowed: boolean;
+      /** `plugin.json` の `models[]` に同じ id と版がある。 */
+      registered: boolean;
+      status: "CONFIRMED" | "NONCOMMERCIAL" | "UNCONFIRMED";
+      confirmedOnly: boolean;
+    }
+  | { ok: false; error: "bad-model" | "model-ledger-unavailable" };
+
+/** 検出・分類の所見 1 件。位置は `point`・`box`・`region` のどれか 1 つか、無し（検査全体の分類など）。 */
+export interface PluginFinding {
+  /** `allowedClasses` にある名前。 */
+  className: string;
+  /** 0〜1。 */
+  probability?: number;
+  /** 患者座標（LPS・mm）。 */
+  point?: { lps: [number, number, number] };
+  /** 同じ画像の上の 2 隅。列・行とも fromLps < toLps。 */
+  box?: { fromLps: [number, number, number]; toLps: [number, number, number] };
+  /** 同じ画像の上の閉じた多角形（3〜500 点）。 */
+  region?: { points: Array<[number, number, number]> };
+  /** 省略すると、位置に最も近い画像を本体が選ぶ。 */
+  sopInstanceUid?: string;
+  /** 多フレームの画像のフレーム番号（1 始まり）。 */
+  frame?: number;
+  /** モデルが付ける「要確認」の印。印を返さないモデルは省略する。 */
+  needsReview?: boolean;
+  /** 自由記述（2000 文字まで）。患者情報を含み得る扱いになる。 */
+  note?: string;
+}
+
+export interface PluginFindingsRequest {
+  series: { studyUid: string; seriesUid: string };
+  model: { modelId?: string; name: string; version: string; weightsSha256?: string };
+  /** モデルが返し得る分類名。これ以外の名前は断る。 */
+  allowedClasses: string[];
+  /** 1000 件まで。0 件も「実行して 0 件」として記録する。 */
+  findings: PluginFinding[];
+}
+
+export type PluginFindingsResult =
+  | { ok: true; runId: number; count: number }
+  /** `index` は最初に外れた所見の番号（0 始まり）。1 件でも外れたら何も記録しない。 */
+  | { ok: false; error: string; message: string; index?: number };
+
+export interface PluginFindingsApi {
+  record(request: PluginFindingsRequest): Promise<PluginFindingsResult>;
+}
+
+/**
+ * 院内の推論サーバー（`remote-compute` の権限が要る）。画像は匿名化して、利用者の同意のあとに 1 回だけ送る。
+ */
+export interface PluginInferenceApi {
+  servers(): Promise<{ ok: true; servers: Array<{ id: string; label: string; kind: string }> } | PluginInferenceFailure>;
+  open(opts: {
+    serverId: string;
+    series: { studyUid: string; seriesUid: string };
+    /** 使うモデルの申告。「確認済みだけ使う」がオンで未確認なら、画像を用意せずに止める。 */
+    model?: PluginModelRef;
+  }): Promise<
+    | {
+        ok: true;
+        sessionId: string;
+        /** "point"・"box"（対話型）か "infer"（モデルを選んで実行）。 */
+        interactions: string[];
+        models: Array<{ name: string; type: string; labels: Array<{ value: number; name: string }> }>;
+        license: string;
+        version: string;
+        grid: PluginExportGrid;
+      }
+    | PluginInferenceFailure
+  >;
+  addPoint(sessionId: string, point: { lps: [number, number, number]; include?: boolean }): Promise<PluginInferenceOutcome>;
+  addBox(
+    sessionId: string,
+    box: { fromLps: [number, number, number]; toLps: [number, number, number]; include?: boolean },
+  ): Promise<PluginInferenceOutcome>;
+  infer(
+    sessionId: string,
+    request: {
+      model: string;
+      params?: Record<string, unknown>;
+      output?: "mask" | "probability" | "image";
+      /** モデルがラベルを宣言しないときに、受け付ける値を指定する。 */
+      labels?: Array<{ value: number; name: string }>;
+    },
+  ): Promise<PluginInferenceOutcome>;
+  /** 点・箱を `saveAnnotationState` の items にする。 */
+  toAnnotations(
+    sessionId: string,
+    shapes: PluginInferenceShapes,
+  ): { ok: true; items: PluginAnnotationItem[] } | PluginInferenceFailure;
+  close(sessionId: string): Promise<void>;
+  /** 数値・分類・文章を本体の窓で見せる（CSV に書き出せる）。 */
+  showReport(report: PluginInferenceReport): { ok: true } | PluginInferenceFailure;
 }
 
 /** DICOM SEG として保存する要求（H22）。 */
@@ -1887,7 +2050,7 @@ export interface PluginTagResult {
  */
 export type PluginHostSeed = DistributiveOmit<
   PluginHost,
-  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins" | "listRtDoses" | "loadRtDose" | "computeGamma" | "compareRoiValues" | "measureRoisAcrossSeries" | "saveVolumeSeries" | "saveAnnotationState"
+  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "inference" | "models" | "findings" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins" | "listRtDoses" | "loadRtDose" | "computeGamma" | "compareRoiValues" | "measureRoisAcrossSeries" | "saveVolumeSeries" | "saveAnnotationState"
 >;
 
 /**

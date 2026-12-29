@@ -10,6 +10,9 @@ import { EffectViolation, guardHost, type ToolEffect } from "./hostEffects";
 import { importMicroscopyVolume } from "./pluginMicroscopyApi";
 import { exportNiftiSeries, importNiftiVolume, releaseNifti } from "./pluginNiftiApi";
 import { runComputeJob, computeStatus, releaseComputeRuntime } from "./pluginComputeApi";
+import { pluginInferenceApi } from "./pluginInferenceApi";
+import { pluginFindingsApi } from "./pluginFindingsApi";
+import { checkPluginModel } from "./pluginModelCheck";
 import { pickSeries } from "./pluginSeriesPickApi";
 import { computePluginGamma, listPluginRtDoses, loadPluginRtDose } from "./pluginRtDoseApi";
 import { measurePluginRoiTable } from "./pluginRoiTableApi";
@@ -181,6 +184,9 @@ function withHostApis(m: PluginManifest, host: PluginHostSeed, chain: string[] =
       callService: (pluginId, service, args, opts) => callPluginService(callDeps, m, chain, pluginId, service, args, opts),
     },
     file: { saveAs: saveFileAs, pickFiles, saveJobArtifact, pickDirectory, saveJobArtifactTo, writeToDirectory },
+    inference: pluginInferenceApi(m),
+    models: { check: (model) => checkPluginModel(m, model) },
+    findings: pluginFindingsApi(m),
     // H59: 外部の計算機。要求・同意・ジョブはマニフェストの id に固定する（権限もそこで見る）
     compute: {
       runJob: (opts, jobOpts) => runComputeJob(m, opts, jobOpts),

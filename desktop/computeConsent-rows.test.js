@@ -70,3 +70,15 @@ test("版が取れていないときは null（『不明』と出す側に任せ
   assert.equal(n.recorded, null);
   assert.equal(n.current, null);
 });
+
+const { modelLine } = require("./computeConsent-rows.js");
+
+test("モデルの行: 申告なし・確認済み・未確認・台帳に無い", () => {
+  const s = { modelNone: "none", modelStatus: { CONFIRMED: "ok", NONCOMMERCIAL: "nc", UNCONFIRMED: "unk" }, modelUnregistered: ",x" };
+  const m = (status, registered = true) => ({ model: { name: "m", version: "1", status, registered } });
+  assert.deepEqual(modelLine({}, s), { text: "none", warn: false });
+  assert.deepEqual(modelLine({ model: null }, s), { text: "none", warn: false });
+  assert.deepEqual(modelLine(m("CONFIRMED"), s), { text: "m 1（ok）", warn: false });
+  assert.deepEqual(modelLine(m("NONCOMMERCIAL"), s), { text: "m 1（nc）", warn: true });
+  assert.deepEqual(modelLine(m("UNCONFIRMED", false), s), { text: "m 1（unk,x）", warn: true });
+});

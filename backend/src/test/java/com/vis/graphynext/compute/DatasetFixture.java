@@ -52,8 +52,8 @@ final class DatasetFixture {
         this.dir = dir;
     }
 
-    ComputeDatasetService service() {
-        DicomInstanceRepository repo = (DicomInstanceRepository) Proxy.newProxyInstance(
+    DicomInstanceRepository repository() {
+        return (DicomInstanceRepository) Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[]{DicomInstanceRepository.class}, (p, m, a) -> {
                     if (m.getName().equals("findBySeries")) {
                         return bySeries.getOrDefault((String) a[1], List.of());
@@ -65,18 +65,31 @@ final class DatasetFixture {
                     }
                     throw new UnsupportedOperationException(m.getName());
                 });
+    }
+
+    /** 保管庫のルート。null なら索引は {@code file:}（保管庫の外の旧来の形）。 */
+    com.vis.graphynext.dicom.store.StorageLayout layout() {
+        return new com.vis.graphynext.dicom.store.StorageLayout(
+                relativeUris ? dir : java.nio.file.Path.of("target", "no-storage-root"));
+    }
+
+    /** 取り込んだ実物と同じく、索引を保管庫からの相対パスにする。 */
+    boolean relativeUris;
+
+    ComputeDatasetService service() {
+        DicomInstanceRepository repo = repository();
         @SuppressWarnings("unchecked")
         ObjectProvider<com.vis.graphynext.dicom.web.WebDicomDataService> web =
                 (ObjectProvider<com.vis.graphynext.dicom.web.WebDicomDataService>) Proxy.newProxyInstance(
                         getClass().getClassLoader(), new Class<?>[]{ObjectProvider.class}, (p, m, a) -> null);
         PixelCodec codec = new PixelCodec(new DicomProperties());
         return new ComputeDatasetService(new AnonymizeService(repo, masks, web, codec,
-                new com.vis.graphynext.dicom.store.StorageLayout(java.nio.file.Path.of("target", "no-storage-root"))), codec, mapper);
+                layout()), codec, mapper);
     }
 
     void index(String series, String sop, Path file, String modality, String sopClass) {
         DicomInstance inst = new DicomInstance(sop);
-        inst.setUri(file.toUri().toString());
+        inst.setUri(relativeUris ? dir.relativize(file).toString() : file.toUri().toString());
         inst.setStudyInstanceUid(STUDY);
         inst.setSeriesInstanceUid(series);
         inst.setPatientId(PHI_ID);

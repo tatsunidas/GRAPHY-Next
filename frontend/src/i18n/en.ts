@@ -16,6 +16,7 @@ import k_cine from "./en/cine";
 import k_cine2 from "./en/cine2";
 import k_common from "./en/common";
 import k_computeJobs from "./en/computeJobs";
+import k_inference from "./en/inference";
 import k_concat from "./en/concat";
 import k_consent from "./en/consent";
 import k_curvedMpr from "./en/curvedMpr";
@@ -105,6 +106,7 @@ import k_reportManager from "./en/reportManager";
 import k_operator from "./en/operator";
 import k_aiReview from "./en/aiReview";
 import k_aiModels from "./en/aiModels";
+import k_findings from "./en/findings";
 import k_resample from "./en/resample";
 import k_resource from "./en/resource";
 import k_restartNotice from "./en/restartNotice";
@@ -181,6 +183,7 @@ export const en: Record<string, string> = {
   ...k_cine2,
   ...k_common,
   ...k_computeJobs,
+  ...k_inference,
   ...k_concat,
   ...k_consent,
   ...k_curvedMpr,
@@ -270,6 +273,7 @@ export const en: Record<string, string> = {
   ...k_operator,
   ...k_aiReview,
   ...k_aiModels,
+  ...k_findings,
   ...k_resample,
   ...k_resource,
   ...k_restartNotice,

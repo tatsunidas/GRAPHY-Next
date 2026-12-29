@@ -19,6 +19,7 @@ trees can be generated from the build manifests:
 | Bouncy Castle (`bcprov`) | — | Bouncy Castle License (MIT-style) |
 | RadiomicsJ (`radiomicsj`) | 2.4.1 | Apache-2.0 |
 | JmDNS (`org.jmdns:jmdns`) | 3.6.4 | Apache-2.0 |
+| aircompressor (`io.airlift:aircompressor`) | 2.0.3 | Apache-2.0 |
 
 ## Frontend / Desktop (JavaScript)
 

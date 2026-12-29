@@ -4,6 +4,11 @@
  */
 // "aiModels." で始まるキー。ja と en の同じ名前のファイルをそろえる。
 const dict: Record<string, string> = {
+  "aiModels.blocked.title": "実行を止めました",
+  "aiModels.blocked.body": "プラグイン「{{plugin}}」が使うと申告したモデルは、商用利用できると確認されていません。画像の用意も送信もしていません。",
+  "aiModels.blocked.model": "モデル: {{name}} {{version}}（{{status}}）",
+  "aiModels.blocked.next": "使うには、環境設定の「AI モデル」でこのモデルの利用条件を確かめて確認済みにするか、「商用利用できると確認済みのモデルだけ使う」をオフにしてください。",
+  "aiModels.blocked.close": "閉じる",
   "aiModels.loading": "読み込んでいます…",
   "aiModels.loadError": "モデルの一覧を読めませんでした。バックエンドが動いているかを確かめて、開き直してください（{{error}}）",
   "aiModels.saveError": "変更を保存できませんでした（{{error}}）",

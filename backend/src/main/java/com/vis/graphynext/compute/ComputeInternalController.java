@@ -37,13 +37,16 @@ public class ComputeInternalController {
     private final ComputeConnectionTester tester;
     private final ComputeEgressService egress;
     private final ComputeJobRecovery recovery;
+    private final InferenceService inference;
 
     public ComputeInternalController(ComputeEndpointRegistry registry, ComputeConnectionTester tester,
-                                     ComputeEgressService egress, ComputeJobRecovery recovery) {
+                                     ComputeEgressService egress, ComputeJobRecovery recovery,
+                                     InferenceService inference) {
         this.registry = registry;
         this.tester = tester;
         this.egress = egress;
         this.recovery = recovery;
+        this.inference = inference;
     }
 
     public record EndpointsBody(List<ComputeEndpointRegistry.Incoming> endpoints) {
@@ -70,8 +73,12 @@ public class ComputeInternalController {
      * 期限切れ・決定済みなら 404。
      */
     @GetMapping("/egress/{id}")
-    public ResponseEntity<ComputeEgressService.EgressRequest> egressDetail(@PathVariable String id) {
-        return egress.detail(id).map(ResponseEntity::ok).orElse(ResponseEntity.notFound().build());
+    public ResponseEntity<?> egressDetail(@PathVariable String id) {
+        if (id.startsWith(InferenceService.TICKET_PREFIX)) {
+            return inference.consentDetail(id).<ResponseEntity<?>>map(ResponseEntity::ok)
+                    .orElse(ResponseEntity.notFound().build());
+        }
+        return egress.detail(id).<ResponseEntity<?>>map(ResponseEntity::ok).orElse(ResponseEntity.notFound().build());
     }
 
     public record DecisionBody(boolean approve, String contentHash) {
@@ -80,6 +87,11 @@ public class ComputeInternalController {
     /** main の同意画面の結果。承認は見せた内容のハッシュと一致するときだけ通る。 */
     @PostMapping("/egress/{id}/decision")
     public ResponseEntity<Map<String, Object>> egressDecision(@PathVariable String id, @RequestBody DecisionBody body) {
+        if (id.startsWith(InferenceService.TICKET_PREFIX)) {
+            return inference.decide(id, body != null && body.approve(), body == null ? null : body.contentHash())
+                    ? ResponseEntity.ok(Map.of("ok", true, "status", body.approve() ? "APPROVED" : "DENIED"))
+                    : ResponseEntity.status(409).body(Map.of("ok", false, "error", "not-pending-or-changed"));
+        }
         return egress.decide(id, body != null && body.approve(), body == null ? null : body.contentHash())
                 .<ResponseEntity<Map<String, Object>>>map(s -> ResponseEntity.ok(Map.of("ok", true, "status", s.name())))
                 .orElse(ResponseEntity.status(409).body(Map.of("ok", false, "error", "not-pending-or-changed")));

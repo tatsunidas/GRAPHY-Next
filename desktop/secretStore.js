@@ -37,6 +37,9 @@ const PROVIDER_KEY_RE = /^ai\.provider\.[a-z0-9-]{1,32}\.apiKey$/;
 // fw/remote-compute-design.md §4.1
 const COMPUTE_KEY_RE = /^compute\.endpoint\.[a-z0-9-]{1,32}\.token$/;
 
+// 院内の推論サーバーのトークン（inferenceServers.js）
+const INFERENCE_KEY_RE = /^compute\.inference\.[a-z0-9-]{1,32}\.token$/;
+
 // DIMSE TLS のキーストア・トラストストアのパスワード（tlsPasswords.js が使う。一般の secret IPC からは書けない）
 const TLS_KEYS = new Set(["dicom.tls.keyStorePassword", "dicom.tls.trustStorePassword"]);
 
@@ -46,7 +49,7 @@ const PLUGIN_KEY_RE = /^plugin\.[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.secret\.[a-z][a-
 function isAllowedKey(key) {
   return (
     typeof key === "string" &&
-    (LEGACY_KEYS.has(key) || TLS_KEYS.has(key) || PROVIDER_KEY_RE.test(key) || COMPUTE_KEY_RE.test(key) || PLUGIN_KEY_RE.test(key))
+    (LEGACY_KEYS.has(key) || TLS_KEYS.has(key) || PROVIDER_KEY_RE.test(key) || COMPUTE_KEY_RE.test(key) || INFERENCE_KEY_RE.test(key) || PLUGIN_KEY_RE.test(key))
   );
 }
 

@@ -22,7 +22,8 @@ import { desktop } from "../desktopBridge";
 import { HttpError, httpSend } from "../http";
 import { tOutsideReact as t } from "../i18n/i18n";
 import { pollPluginJob, type PluginJobOptions, type PluginJobStatus } from "./pluginCommonApi";
-import type { PluginManifest } from "./pluginTypes";
+import { checkPluginModel, declaredModelName, showIfBlocked, showModelBlocked } from "./pluginModelCheck";
+import type { PluginManifest, PluginModelRef } from "./pluginTypes";
 
 /** 必要な権限（`plugin.json` の `permissions`）。backend でも確かめる。 */
 export const REMOTE_COMPUTE_PERMISSION = "remote-compute";
@@ -46,6 +47,8 @@ export interface ComputeRunJobOptions {
   endpointId?: string;
   /** 秒。既定 3600・上限 6 時間。過ぎたら中断する。 */
   timeoutSec?: number;
+  /** 使うモデルの申告。「確認済みだけ使う」がオンで未確認なら、画像を用意せずに止める。 */
+  model?: PluginModelRef;
 }
 
 export interface ComputeOutputFile {
@@ -123,6 +126,16 @@ export async function runComputeJob(
   if (!d?.computeConfirm || !d.computeEndpointsGet) return { ok: false, error: "desktop-only" };
   if (!(m.permissions ?? []).includes(REMOTE_COMPUTE_PERMISSION)) return { ok: false, error: "permission-denied" };
 
+  // 行き先を用意する前に確かめる（Colab のランタイムの確保や、この PC の Jupyter の起動を無駄にしない）
+  if (opts.model) {
+    const c = await checkPluginModel(m, opts.model);
+    if (!c.ok) return { ok: false, error: c.error };
+    if (!c.allowed) {
+      showModelBlocked(m.name, { name: await declaredModelName(m, opts.model), version: opts.model.version, status: c.status });
+      return { ok: false, error: "model-not-confirmed" };
+    }
+  }
+
   const resolved = await resolveComputeEndpoint(d, opts.endpointId);
   if (!resolved.ok) return resolved;
   const endpointId = resolved.endpointId;
@@ -135,8 +148,10 @@ export async function runComputeJob(
       endpointId,
       inputs: opts.inputs.map((i) => ({ ...i, format: i.format ?? "npz" })),
       code: opts.script,
+      ...(opts.model ? { model: opts.model } : {}),
     });
   } catch (e) {
+    showIfBlocked(m, e);
     return { ok: false, error: errorCode(e) };
   }
 

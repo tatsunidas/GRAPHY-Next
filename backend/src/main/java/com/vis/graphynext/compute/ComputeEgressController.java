@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.compute;
 
+import com.vis.graphynext.aimodel.AiModelService;
 import com.vis.graphynext.plugin.PluginManifest;
 import com.vis.graphynext.plugin.PluginRegistry;
 import org.springframework.context.annotation.Profile;
@@ -39,9 +40,11 @@ public class ComputeEgressController {
     private final ComputeDatasetService datasets;
     private final ComputeEgressService egress;
     private final ComputeJobRunner runner;
+    private final AiModelService models;
 
     public ComputeEgressController(PluginRegistry plugins, ComputeDatasetService datasets,
-                                   ComputeEgressService egress, ComputeJobRunner runner) {
+                                   ComputeEgressService egress, ComputeJobRunner runner, AiModelService models) {
+        this.models = models;
         this.plugins = plugins;
         this.datasets = datasets;
         this.egress = egress;
@@ -51,7 +54,11 @@ public class ComputeEgressController {
     public record Input(String studyUid, String seriesUid, String format) {
     }
 
-    public record EgressBody(String endpointId, List<Input> inputs, String code) {
+    /** @param model 使うモデルの申告。省略可 */
+    public record EgressBody(String endpointId, List<Input> inputs, String code, AiModelService.Declaration model) {
+        public EgressBody(String endpointId, List<Input> inputs, String code) {
+            this(endpointId, inputs, code, null);
+        }
     }
 
     @PostMapping("/api/plugins/{id}/compute/egress")
@@ -74,6 +81,21 @@ public class ComputeEgressController {
         if (problem != null) {
             return error(HttpStatus.UNPROCESSABLE_ENTITY, problem);
         }
+        // 「確認済みだけ使う」で使えないモデルは、画像を用意する前に断る
+        AiModelService.Declared model = null;
+        if (body.model() != null) {
+            try {
+                model = models.declare(m.id(), body.model());
+            } catch (AiModelService.BadDeclaration e) {
+                egress.refused(id, endpointId, "bad-model");
+                return error(HttpStatus.BAD_REQUEST, "bad-model");
+            }
+            if (!model.allowed()) {
+                egress.refused(id, endpointId, "model-not-confirmed");
+                return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+                        .body(Map.of("ok", false, "error", "model-not-confirmed", "model", model));
+            }
+        }
         List<String> handles = new ArrayList<>();
         try {
             for (Input in : body.inputs()) {
@@ -82,7 +104,7 @@ public class ComputeEgressController {
                 handles.add(datasets.create(in.studyUid(), in.seriesUid(), f, egress.isLocalEndpoint(endpointId)).handle());
             }
             ComputeEgressService.EgressRequest r = egress.create(m.id(), m.name(), body.endpointId(), handles,
-                    body.code(), CodeInspector.MAX_JOB_CHARS);
+                    body.code(), CodeInspector.MAX_JOB_CHARS, null, model);
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("requestId", r.id());
             out.put("endpoint", Map.of("id", r.endpointId(), "label", r.endpointLabel()));

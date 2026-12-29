@@ -60,7 +60,7 @@ const dict: Record<string, string> = {
   "xa.export.frames.title": "Export the displayed frames as PNG files in a ZIP (the subtracted image while DSA is on)",
   "xa.export.progress": "Exporting {{done}}/{{total}}",
   "xa.export.failed": "Could not export PNG files.",
-  "xa.export.burnedInWarning": "PNG files carry no DICOM tags, but **patient information burned into the pixels is not removed**. Export anyway?",
+  "xa.export.burnedInWarning": "PNG files carry no DICOM tags, but patient information burned into the pixels is not removed. Export anyway?",
   "xa.analysis.researchOnly": "Research Use Only",
   // Analysis task steps (step rail). fw/angio-design.md §21.6
   "xa.step.title": "Steps",

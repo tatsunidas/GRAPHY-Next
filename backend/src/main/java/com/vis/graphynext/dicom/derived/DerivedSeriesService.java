@@ -410,11 +410,13 @@ public class DerivedSeriesService {
             ModalityAttributeInheritance.setString(a, Tag.RescaleType, VR.LO,
                     ParametricMapFrameExpander.unitOfFrame(tmpl, 0));
         } else {
-            // モダリティと Units から決める。PET は画素が Units の示す量（BQML 等）なので、
-            // 「CT なら HU」だけでは PET に何も入らなかった。
+            // 本体の派生は元と同じ量なので、元の単位を引き継ぐ。プラグインの出力は量が違い得るので、
+            // モダリティと Units からだけ決める（PET は画素が Units の示す量（BQML 等））。
             ModalityAttributeInheritance.setString(
                     a, Tag.RescaleType, VR.LO,
-                    ModalityAttributeInheritance.defaultRescaleType(modality, tmpl));
+                    req.producer() == null
+                            ? ModalityAttributeInheritance.sourceRescaleType(modality, tmpl)
+                            : ModalityAttributeInheritance.defaultRescaleType(modality, tmpl));
         }
         // プラグインが元と違う量（線量など）を指定した PET は、元の Units（BQML など）を残すと
         // 画素が放射能濃度だと偽ることになる。単位は RescaleType に残る。

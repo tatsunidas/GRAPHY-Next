@@ -756,6 +756,13 @@ export interface GraphyDesktop {
    * 外部の計算機へ送る前の同意。**渡せるのは要求の id だけ**——見せる内容（宛先・データ・コード全文）は
    * main が backend から取り直し、main の窓で聞く（プラグインからは迂回できない）。
    */
+  /** 院内の推論サーバーの登録。トークンの値は返らない。 */
+  inferenceServersGet?: () => Promise<InferenceServersConfig>;
+  /** 追加・変更は main が確認する。 */
+  inferenceServersSet?: (cfg: { servers: InferenceServerInput[] }) =>
+    Promise<{ ok: boolean; problems: string[]; canceled?: boolean }>;
+  /** 接続の確認（画像は送らない）。 */
+  inferenceTest?: (id: string) => Promise<InferenceTestResult>;
   computeConfirm?: (requestId: string) => Promise<
     { ok: true; approved: boolean } | { ok: false; error: string }
   >;
@@ -931,6 +938,46 @@ export interface LocalDetectResult {
   reasons: string[];
   guidance: { missing: string[]; commands: { shell: string; text: string }[]; links: string[] };
   elapsedMs: number;
+}
+
+export interface InferenceServerInput {
+  id: string;
+  label: string;
+  kind: "nninteractive" | "monailabel";
+  url: string;
+}
+
+export interface InferenceServerEntry extends InferenceServerInput {
+  plaintext: boolean;
+  /** トークンを預けるキー名（`secretSet` に渡す）。 */
+  secretKey: string;
+  hasToken: boolean;
+}
+
+export interface InferenceServersConfig {
+  servers: InferenceServerEntry[];
+  problems: string[];
+  available: boolean;
+}
+
+export interface InferenceGpu {
+  name: string;
+  memoryUsedMiB: number;
+  memoryTotalMiB: number;
+  utilizationPercent: number | null;
+  count: number;
+}
+
+export interface InferenceTestResult {
+  ok: boolean;
+  state: string;
+  error?: string;
+  elapsedMs?: number;
+  /** null はサーバーが GPU の情報を返さない。 */
+  gpu?: InferenceGpu | null;
+  models?: string[];
+  license?: string;
+  version?: string;
 }
 
 export interface ComputeEndpointsConfig {
