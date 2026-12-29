@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { maskVolumeFromGeometry, type SliceGeometry } from "./depthVolume";
+import { maskVolumeFromGeometry } from "./depthVolume";
+import type { SliceGeometry } from "./sliceGeometry";
 
 /** 塗りの要約は、体積をスライスごとに求めて足す。まとめて求めた値と一致することを固定する。 */
 describe("体積はスライスごとの和", () => {

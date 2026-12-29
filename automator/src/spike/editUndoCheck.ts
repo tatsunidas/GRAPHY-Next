@@ -300,6 +300,27 @@ async function main(): Promise<void> {
     const s3 = await saved();
     check(s3.rois === 1 && s3.buried === 0, "もう一度戻すと、保存先に戻る", s3);
 
+    console.log("\n[分割した塗りの 1 つを消して戻す]");
+    const painted = () => v.locator('[data-testid="roi-row"]:not([data-kind="shape"])');
+    const summaries = () => v.getByTestId("mask-summary").allInnerTexts();
+    await painted().first().getByTestId("roi-row-select").check();
+    await v.getByRole("button", { name: "分割", exact: true }).click();
+    await v.waitForTimeout(2500);
+    const parts = await summaries();
+    check(parts.length >= 2, "分割すると塗り ROI が 2 つ以上になる", parts);
+    if (parts.length >= 2) {
+      await painted().first().getByTestId("roi-row-delete").click();
+      await v.waitForTimeout(1500);
+      check((await summaries()).length === parts.length - 1, "分割した 1 つを消すと行が減る", await summaries());
+      await key("Control+z");
+      await v.waitForTimeout(800);
+      check(JSON.stringify(await summaries()) === JSON.stringify(parts), "戻すと、行と量が分割の直後と同じ", { parts, now: await summaries() });
+      await v.screenshot({ path: `${OUT_DIR}/5-split-undone.png` });
+      await key("Control+Shift+z");
+      check((await summaries()).length === parts.length - 1, "やり直すと、また消える", await summaries());
+      await key("Control+z");
+    }
+
     console.log("\n[表示の操作は混ざらない]");
     await v.mouse.move(...at(0.7, 0.3));
     await v.keyboard.down("Control");

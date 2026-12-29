@@ -88,12 +88,27 @@ export function prepareMaskDelete(segId: string, segIndex: number, whole: boolea
     });
   }
 
+  // 1 つの番号だけを消すと、上流は番号の情報（塗り全体と、表示ごと）も捨てるので控える。
+  const segmentOf = (): AnyObj | undefined => (csSeg.state.getSegmentation(segId) as AnyObj | undefined)?.segments;
+  const representations = (viewportId: string): AnyObj[] =>
+    (csSeg.state.getSegmentationRepresentations(viewportId, { segmentationId: segId }) as AnyObj[] | undefined) ?? [];
+  const segment = whole ? undefined : structuredClone(segmentOf()?.[segIndex]);
+  const shown = whole ? [] : viewports.map((v) => representations(v.viewportId).map((r) => structuredClone(r.segments?.[segIndex])));
+
   const restore = () => {
     if (whole) {
       if (labelmapIds.some((id) => !cache.getImage(id))) throw new Error("labelmap images are gone");
       csSeg.addSegmentations([{ segmentationId: segId, representation: { type: labelmapType(), data: { imageIds: labelmapIds } } }]);
       for (const v of viewports) csSeg.addLabelmapRepresentationToViewport(v.viewportId, [{ segmentationId: segId, type: labelmapType() }]);
     } else {
+      const segments = segmentOf();
+      if (!segments) throw new Error("segmentation is gone");
+      if (segment) segments[segIndex] = segment;
+      viewports.forEach((v, k) =>
+        representations(v.viewportId).forEach((r, n) => {
+          if (r.segments && shown[k][n]) r.segments[segIndex] = shown[k][n];
+        }),
+      );
       for (const { z, i } of priors) (cache.getImage(labelmapIds[z]) as AnyObj).voxelManager.setAtIndex(i, segIndex);
     }
     if (meta) setRoiMaskMeta(segId, meta);

@@ -755,7 +755,7 @@ export function RoiManagerPanel({
       if (!res) { window.alert(t("roiMgr.opFailed")); return; }
       // 分割は元を結果に置き換える操作なので、編集モードの入り切りは変えない。
       const wasOff = isEditOff();
-      removeMaskSegment(r.maskId, r.segIndex);
+      removeMaskSegment(r.maskId, r.segIndex, { record: false });
       setEditOff(wasOff);
       setSelected(new Set());
       activateMask(res);

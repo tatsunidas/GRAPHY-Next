@@ -15,6 +15,7 @@
  *
  * 設計: `fw/roi-mask-model.md` / `fw/segmentation-tools-design.md`。
  */
+import { dropEdits } from "./editHistory";
 import { prepareMaskDelete } from "./deleteUndo";
 import { cache, imageLoader } from "@cornerstonejs/core";
 import { segmentation as csSeg, Enums as csToolsEnums } from "@cornerstonejs/tools";
@@ -354,6 +355,8 @@ export function removeMaskSegment(
   const t = getSegEditTarget();
   const wasTarget = t.segmentationId === segmentationId && (remaining.length === 0 || t.segmentIndex === segmentIndex);
   if (wasTarget) setEditOff(true);
+  // 取り消しに載せない後片付けで塗りごと消えるときは、その塗りの古い履歴も戻し先が無いので捨てる。
+  if (!recordDelete && remaining.length === 0) dropEdits((e) => e.targetId === segmentationId);
   if (remaining.length === 0) {
     try { csSeg.removeSegmentation(segmentationId); } catch { /* ignore */ }
     deleteRoiMaskMeta(segmentationId);

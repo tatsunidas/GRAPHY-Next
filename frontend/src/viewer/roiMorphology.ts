@@ -146,7 +146,7 @@ function amountOf(src: MorphSource, fg: Uint8Array): MorphAmount {
 function removeOperands(operands: MorphOperand[]): void {
   // 置き換えは塗り先の入り切りを変えない。
   const wasOff = isEditOff();
-  for (const o of operands) if (o.kind === "painted") removeMaskSegment(o.maskId, o.writeIndex);
+  for (const o of operands) if (o.kind === "painted") removeMaskSegment(o.maskId, o.writeIndex, { record: false });
   setEditOff(wasOff);
   removeRois(operands.flatMap((o) => (o.kind === "shape" ? [o.uid] : [])));
 }
