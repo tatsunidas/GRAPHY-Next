@@ -4,6 +4,8 @@
  */
 package com.vis.graphynext.compute;
 
+import com.vis.graphynext.aimodel.AiModelService;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -98,6 +100,7 @@ public class InferenceService {
         // MONAI Label
         String remoteSession;
         MonaiLabelClient.Info info;
+        AiModelService.Declared model;
         final Map<String, byte[]> data = new ConcurrentHashMap<>();
         final Map<String, VolumeResult> results = new ConcurrentHashMap<>();
 
@@ -138,6 +141,12 @@ public class InferenceService {
     /** サーバーに届くことを画像なしで確かめてから、匿名化した画像を作る。<b>まだ送らない。</b> */
     public Prepared prepare(String pluginId, String pluginName, String serverId, String studyUid,
                             String seriesUid) {
+        return prepare(pluginId, pluginName, serverId, studyUid, seriesUid, null);
+    }
+
+    /** @param model プラグインが申告したモデル（同意画面に出すだけ）。申告が無ければ null */
+    public Prepared prepare(String pluginId, String pluginName, String serverId, String studyUid,
+                            String seriesUid, AiModelService.Declared model) {
         sweep();
         InferenceServerRegistry.Entry server = serverId == null && servers.all().size() == 1
                 ? servers.all().get(0)
@@ -162,6 +171,7 @@ public class InferenceService {
         Session s = new Session(id, pluginId, pluginName == null ? pluginId : pluginName, server, image, hash);
         s.capabilities = capabilities;
         s.info = info;
+        s.model = model;
         sessions.put(id, s);
         audit.append(event("inference-requested", s).put("format", image.format()).put("bytes", image.bytes())
                 .put("sha256", image.sha256()).put("instances", image.instances())
@@ -187,6 +197,7 @@ public class InferenceService {
         d.put("datasets", List.of(Map.of("modality", String.valueOf(s.image.modality() == null ? "?" : s.image.modality()),
                 "instances", s.image.instances(), "format", s.image.format(), "bytes", s.image.bytes(),
                 "burnedInstances", s.image.burnedInstances(), "sha256", s.image.sha256())));
+        d.put("model", s.model);
         d.put("contentHash", s.contentHash);
         return Optional.of(d);
     }

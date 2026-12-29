@@ -24,7 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 
-import { DesktopDriver } from "../driver/desktopDriver.js";
+import { DesktopDriver, DESKTOP_RUN_DATA_DIR } from "../driver/desktopDriver.js";
 import { resetDb } from "../backend/dbReset.js";
 import { importPaths } from "../fixtures/importFixtures.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
@@ -163,6 +163,7 @@ async function sweep(mcp: McpStdio, albumId: number, includePhi: boolean): Promi
   await call("get_facility_resources");
   await call("list_ai_results");
   await call("list_ai_models");
+  await call("list_ai_findings");
   // DICOM の書き出し（確認とフォルダ選択は main の差し替えが答える）→ その出力を取り込む（同じ UID の上書き）
   const finishIo = async (tool: string, args: Record<string, unknown>) => {
     const r = await call(tool, args);
@@ -309,6 +310,10 @@ async function main(): Promise<void> {
   const prefs = (includePhi: boolean, enabled = true, allowDicomSend = true, allowRecipeRun = allowDicomSend) => fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled, includePhi, allowAnalysis: true, allowViewerControl: true, allowDbTransfer: true, allowPacsQuery: true, allowDicomSend, allowRecipeRun }));
   prefs(true);
 
+  // 所見を 1 件入れるための、申告だけのプラグイン
+  const pluginDir = path.join(DESKTOP_RUN_DATA_DIR, "plugins", "ai-findings-check");
+  fs.mkdirSync(pluginDir, { recursive: true });
+  for (const n of ["plugin.json", "ui.js"]) fs.copyFileSync(path.join(AUTOMATOR_ROOT, "plugins", "ai-findings-check", n), path.join(pluginDir, n));
   const d = new DesktopDriver({}, { extraElectronArgs: [`--user-data-dir=${userData}`] });
   await d.start();
   const base = `http://127.0.0.1:${d.ports.http}`;
@@ -325,7 +330,9 @@ async function main(): Promise<void> {
     const albumName = `SweepAlbum${Date.now() % 1_000_000}`; // 前回の実行のアルバムが残っていても 409 にならない
     const album = await api<{ id: number }>(base, "/api/albums", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: albumName }) });
     albumId = album.id;
-    const { truth, study } = await buildTruth(base, albumName);
+    const { truth, study, ct } = await buildTruth(base, albumName);
+    // 所見の自由記述に患者名を入れる（患者情報オフで落ちることを見る）
+    await api(base, "/api/plugins/ai-findings-check/findings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ studyUid: study.studyInstanceUid, seriesUid: ct.seriesInstanceUid, model: { name: "sweep-model", version: "1" }, allowedClasses: ["sweep-class"], findings: [{ className: "sweep-class", note: `note ${truth.get("patientName")}` }] }) });
     await api(base, `/api/albums/${album.id}/studies`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ studyUids: [study.studyInstanceUid] }) });
     // 疎通確認の宛先（待ち受けは無いので結果は failed。呼び出し自体は成功する）
     await api(base, "/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ "dicom.remoteAes": JSON.stringify([{ aeTitle: "SWEEPAE", host: "127.0.0.1", port: 19559, tls: false }, { aeTitle: "SWEEPQR", host: "127.0.0.1", port: QR_PORT, tls: false }, { aeTitle: "SWEEPSTORE", host: "127.0.0.1", port: STORE_PORT, tls: false }]) }) });
@@ -355,9 +362,14 @@ async function main(): Promise<void> {
     check(shownOn.some((k) => k.startsWith("seriesUid")) && shownOn.includes("sopUid"), "オンで Series・SOP の UID が出る");
     check(on.filter((c) => c.isError && c.tool !== "radiomics_submit").every((c) => c.tool === "get_viewer_state" || c.tool === "get_measurements" || c.tool === "list_painted_rois" || c.tool === "list_reference_points" || c.tool === "get_phase_matrix" || c.tool === "show_phase_matrix" || c.tool === "create_masked_series" || c.tool === "save_view_as_sc" || c.tool === "export_view_image" || c.tool === "get_endoscopy_state" || c.tool === "set_endoscopy_view" || /3d/.test(c.tool) || c.tool === "get_rt_dose_summary" || c.tool.startsWith("compute_rt_") || c.tool === "compute_roi_series_table"), "オンで（2D 窓の無いビューア系と、元シリーズの試行を除き）全ツールが成功する", on.filter((c) => c.isError).map((c) => `${c.tool}:${c.text.slice(0, 60)}`));
 
+    const findingsOn = on.find((c) => c.tool === "list_ai_findings")?.text ?? "";
+    check(findingsOn.includes("sweep-class") && findingsOn.includes(truth.get("patientName") ?? "\u0000"), "オンで所見の自由記述が出る");
+
     console.log("\n[3] 患者情報オフ: 全ツールの出力・監査ログ・stderr に真値が 0 件");
     prefs(false);
     const off = await sweep(mcp, album.id, false);
+    const findingsOff = off.find((c) => c.tool === "list_ai_findings")?.text ?? "";
+    check(findingsOff.includes("sweep-class") && !findingsOff.includes("note"), "オフでも分類名は残り、自由記述の欄は無い");
     const leaks: string[] = [];
     for (const c of off) for (const [k, v] of truth) if (c.text.includes(v)) leaks.push(`${c.tool}: ${k}`);
     check(leaks.length === 0, "オフで全ツールの出力に真値が 0 件", leaks);

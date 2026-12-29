@@ -106,6 +106,7 @@ import k_reportManager from "./en/reportManager";
 import k_operator from "./en/operator";
 import k_aiReview from "./en/aiReview";
 import k_aiModels from "./en/aiModels";
+import k_findings from "./en/findings";
 import k_resample from "./en/resample";
 import k_resource from "./en/resource";
 import k_restartNotice from "./en/restartNotice";
@@ -272,6 +273,7 @@ export const en: Record<string, string> = {
   ...k_operator,
   ...k_aiReview,
   ...k_aiModels,
+  ...k_findings,
   ...k_resample,
   ...k_resource,
   ...k_restartNotice,

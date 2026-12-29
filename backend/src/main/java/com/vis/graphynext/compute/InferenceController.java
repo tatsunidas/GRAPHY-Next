@@ -5,6 +5,7 @@
 package com.vis.graphynext.compute;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.vis.graphynext.aimodel.AiModelService;
 import com.vis.graphynext.plugin.PluginManifest;
 import com.vis.graphynext.plugin.PluginRegistry;
 import org.springframework.context.annotation.Profile;
@@ -35,9 +36,11 @@ public class InferenceController {
     private final InferenceService inference;
     private final InferenceServerRegistry servers;
     private final com.fasterxml.jackson.databind.ObjectMapper mapper;
+    private final AiModelService models;
 
     public InferenceController(PluginRegistry plugins, InferenceService inference, InferenceServerRegistry servers,
-                               com.fasterxml.jackson.databind.ObjectMapper mapper) {
+                               com.fasterxml.jackson.databind.ObjectMapper mapper, AiModelService models) {
+        this.models = models;
         this.mapper = mapper;
         this.plugins = plugins;
         this.inference = inference;
@@ -93,13 +96,27 @@ public class InferenceController {
         return servers.all().stream().map(e -> new InferenceService.ServerRef(e.id(), e.label(), e.kind())).toList();
     }
 
-    public record CreateBody(String serverId, String studyUid, String seriesUid) {
+    /** @param model 使うモデルの申告。省略可 */
+    public record CreateBody(String serverId, String studyUid, String seriesUid, AiModelService.Declaration model) {
     }
 
     @PostMapping("/api/plugins/{id}/inference/sessions")
-    public InferenceService.Prepared prepare(@PathVariable String id, @RequestBody CreateBody b) {
+    public ResponseEntity<?> prepare(@PathVariable String id, @RequestBody CreateBody b) {
         PluginManifest m = allowed(id);
-        return inference.prepare(m.id(), m.name(), b.serverId(), b.studyUid(), b.seriesUid());
+        // 「確認済みだけ使う」で使えないモデルは、サーバーに触る前・画像を用意する前に断る
+        AiModelService.Declared model = null;
+        if (b.model() != null) {
+            try {
+                model = models.declare(m.id(), b.model());
+            } catch (AiModelService.BadDeclaration e) {
+                throw new InferenceException("bad-model");
+            }
+            if (!model.allowed()) {
+                return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+                        .body(Map.of("ok", false, "error", "model-not-confirmed", "model", model));
+            }
+        }
+        return ResponseEntity.ok(inference.prepare(m.id(), m.name(), b.serverId(), b.studyUid(), b.seriesUid(), model));
     }
 
     @PostMapping("/api/plugins/{id}/inference/sessions/{sid}/open")

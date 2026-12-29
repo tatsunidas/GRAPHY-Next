@@ -26,6 +26,10 @@ window.graphyConsent.onShow(({ detail, strings: s }) => {
   }
   $("k-anon").textContent = s.anonymization;
   $("anon").textContent = detail.anonymization;
+  $("k-model").textContent = s.model;
+  const model = window.graphyConsentRows.modelLine(detail, s);
+  $("model").textContent = model.text;
+  if (model.warn) $("model").className = "warn";
   $("k-data").textContent = s.datasets;
   const view = window.graphyConsentRows.buildRows(detail);
   // 一括（組あり）は先頭に「組」の列を足す。対話の 1 回は今までと同じ 6 列

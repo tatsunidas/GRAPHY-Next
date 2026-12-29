@@ -448,6 +448,10 @@ interface PluginHostBase {
   runBackendJob: (payload?: unknown, opts?: PluginJobOptions) => Promise<PluginJobOutcome>;
   /** 院内の推論サーバー。画像を 1 回送り、点・箱やモデルの指定ごとに結果を受け取る。 */
   inference: PluginInferenceApi;
+  /** 使うモデルの確認状態を、実行の前に確かめる（環境設定「AI モデル」）。 */
+  models: { check: (model: PluginModelRef) => Promise<PluginModelCheckResult> };
+  /** 検出・分類の結果を本体に記録する。 */
+  findings: PluginFindingsApi;
   /**
    * 外部の計算機（Jupyter Server・GPU）で計算する（H59）。実装は `pluginComputeApi.ts`。
    *
@@ -810,12 +814,77 @@ export interface PluginInferenceReport {
   texts?: string[];
 }
 
+/** プラグインが使うモデルの申告。`modelId`・`version` は `plugin.json` の `models[]` と同じ値。 */
+export interface PluginModelRef {
+  modelId: string;
+  version: string;
+  /** 実際に読み込む重みの SHA-256（16 進 64 文字）。渡すと、確認済みの重みと違えば未確認になる。 */
+  weightsSha256?: string;
+}
+
+export type PluginModelCheckResult =
+  | {
+      ok: true;
+      /** 使ってよいか。「確認済みだけ使う」がオフなら常に true。 */
+      allowed: boolean;
+      /** `plugin.json` の `models[]` に同じ id と版がある。 */
+      registered: boolean;
+      status: "CONFIRMED" | "NONCOMMERCIAL" | "UNCONFIRMED";
+      confirmedOnly: boolean;
+    }
+  | { ok: false; error: "bad-model" | "model-ledger-unavailable" };
+
+/** 検出・分類の所見 1 件。位置は `point`・`box`・`region` のどれか 1 つか、無し（検査全体の分類など）。 */
+export interface PluginFinding {
+  /** `allowedClasses` にある名前。 */
+  className: string;
+  /** 0〜1。 */
+  probability?: number;
+  /** 患者座標（LPS・mm）。 */
+  point?: { lps: [number, number, number] };
+  /** 同じ画像の上の 2 隅。列・行とも fromLps < toLps。 */
+  box?: { fromLps: [number, number, number]; toLps: [number, number, number] };
+  /** 同じ画像の上の閉じた多角形（3〜500 点）。 */
+  region?: { points: Array<[number, number, number]> };
+  /** 省略すると、位置に最も近い画像を本体が選ぶ。 */
+  sopInstanceUid?: string;
+  /** 多フレームの画像のフレーム番号（1 始まり）。 */
+  frame?: number;
+  /** モデルが付ける「要確認」の印。印を返さないモデルは省略する。 */
+  needsReview?: boolean;
+  /** 自由記述（2000 文字まで）。患者情報を含み得る扱いになる。 */
+  note?: string;
+}
+
+export interface PluginFindingsRequest {
+  series: { studyUid: string; seriesUid: string };
+  model: { modelId?: string; name: string; version: string; weightsSha256?: string };
+  /** モデルが返し得る分類名。これ以外の名前は断る。 */
+  allowedClasses: string[];
+  /** 1000 件まで。0 件も「実行して 0 件」として記録する。 */
+  findings: PluginFinding[];
+}
+
+export type PluginFindingsResult =
+  | { ok: true; runId: number; count: number }
+  /** `index` は最初に外れた所見の番号（0 始まり）。1 件でも外れたら何も記録しない。 */
+  | { ok: false; error: string; message: string; index?: number };
+
+export interface PluginFindingsApi {
+  record(request: PluginFindingsRequest): Promise<PluginFindingsResult>;
+}
+
 /**
  * 院内の推論サーバー（`remote-compute` の権限が要る）。画像は匿名化して、利用者の同意のあとに 1 回だけ送る。
  */
 export interface PluginInferenceApi {
   servers(): Promise<{ ok: true; servers: Array<{ id: string; label: string; kind: string }> } | PluginInferenceFailure>;
-  open(opts: { serverId: string; series: { studyUid: string; seriesUid: string } }): Promise<
+  open(opts: {
+    serverId: string;
+    series: { studyUid: string; seriesUid: string };
+    /** 使うモデルの申告。「確認済みだけ使う」がオンで未確認なら、画像を用意せずに止める。 */
+    model?: PluginModelRef;
+  }): Promise<
     | {
         ok: true;
         sessionId: string;
@@ -1981,7 +2050,7 @@ export interface PluginTagResult {
  */
 export type PluginHostSeed = DistributiveOmit<
   PluginHost,
-  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "inference" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins" | "listRtDoses" | "loadRtDose" | "computeGamma" | "compareRoiValues" | "measureRoisAcrossSeries" | "saveVolumeSeries" | "saveAnnotationState"
+  "ai" | "file" | "runBackendJob" | "db" | "video" | "apiBase" | "compute" | "inference" | "models" | "findings" | "storage" | "microscopy" | "cache" | "nifti" | "renderPdf" | "net" | "secrets" | "findStudies" | "findSeries" | "readTags" | "loadSettings" | "saveSettings" | "plugins" | "listRtDoses" | "loadRtDose" | "computeGamma" | "compareRoiValues" | "measureRoisAcrossSeries" | "saveVolumeSeries" | "saveAnnotationState"
 >;
 
 /**

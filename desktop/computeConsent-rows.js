@@ -46,7 +46,21 @@
     };
   }
 
-  const api = { buildRows, rerunNotice };
+  /**
+   * 「モデル」の行。常に出す（申告が無ければそう書く）。申告と台帳の状態を見せるだけで、申告どおりかは分からない。
+   * 返すのは {@code {text, warn}}。
+   */
+  function modelLine(detail, s) {
+    const m = detail && detail.model;
+    if (!m) return { text: s.modelNone, warn: false };
+    const status = s.modelStatus[m.status] || s.modelStatus.UNCONFIRMED;
+    return {
+      text: `${m.name} ${m.version}（${status}${m.registered ? "" : s.modelUnregistered}）`,
+      warn: m.status !== "CONFIRMED",
+    };
+  }
+
+  const api = { buildRows, rerunNotice, modelLine };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.graphyConsentRows = api;
 })(typeof window !== "undefined" ? window : globalThis);

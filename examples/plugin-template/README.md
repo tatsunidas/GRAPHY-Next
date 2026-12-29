@@ -140,6 +140,28 @@ ROI の**書き込みはできない**（読影医の計測をプラグインが
 共通: `pluginId` / `t(key)`（i18n）/ `notify(msg)` / `runBackend(payload?)`（backend 面がある場合）。
 型は `graphy-plugin.d.ts` を参照（`ui.js` 先頭の `/// <reference ...>` + `// @ts-check` で補完が効く）。
 
+## 使うモデルの申告と、検出・分類の結果
+
+`plugin.json` の `models[]` に使うモデルを書き、実行のときに同じ `id`・版を渡します。利用者が「確認済みのモデルだけ使う」をオンにしていて未確認なら、本体は画像を用意する前に止め、理由を表示します。渡さなければ止めず、同意の窓に「モデルの申告なし」と出ます。
+
+```js
+const model = { modelId: "nodule", version: "1.0" };
+const check = await host.models.check(model); // { ok, allowed, registered, status, confirmedOnly }
+await host.compute.runJob({ script, inputs, model });
+await host.inference.open({ serverId, series, model });
+```
+
+検出・分類の結果は `host.findings.record` で記録します。位置は患者座標（LPS、mm）です。宣言していない分類名、画像の外の座標、NaN が 1 つでもあれば、何も記録しません。0 件も記録します。
+
+```js
+const r = await host.findings.record({
+  series: { studyUid, seriesUid },
+  model: { name: "nodule detector", version: "1.0" },
+  allowedClasses: ["nodule"],
+  findings: [{ className: "nodule", probability: 0.82, point: { lps: [12.5, -40.0, 88.0] }, needsReview: true }],
+});
+```
+
 ## 配布と信頼
 
 - 配布は **GitHub Release のビルド済み zip 資産**（直下に `plugin.json`）。ソース tarball ではない。

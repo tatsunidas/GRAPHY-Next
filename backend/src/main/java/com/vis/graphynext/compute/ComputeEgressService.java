@@ -4,6 +4,8 @@
  */
 package com.vis.graphynext.compute;
 
+import com.vis.graphynext.aimodel.AiModelService;
+
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.stereotype.Service;
@@ -71,14 +73,15 @@ public class ComputeEgressService {
                                 String endpointLabel, String endpointUrl, boolean plaintext,
                                 String endpointKind, List<DatasetSummary> datasets, String code, String codeSha256,
                                 String anonymization, String contentHash, Instant createdAt, Status status,
-                                List<Item> items, List<Map<String, String>> refused, Map<String, String> rerun) {
+                                List<Item> items, List<Map<String, String>> refused, Map<String, String> rerun,
+                                AiModelService.Declared model) {
         /** 一括（送らなかった組・再実行の表示なし）。 */
         public EgressRequest(String id, String pluginId, String pluginName, String endpointId,
                              String endpointLabel, String endpointUrl, boolean plaintext, String endpointKind,
                              List<DatasetSummary> datasets, String code, String codeSha256, String anonymization,
                              String contentHash, Instant createdAt, Status status, List<Item> items) {
             this(id, pluginId, pluginName, endpointId, endpointLabel, endpointUrl, plaintext, endpointKind, datasets,
-                    code, codeSha256, anonymization, contentHash, createdAt, status, items, null, null);
+                    code, codeSha256, anonymization, contentHash, createdAt, status, items, null, null, null);
         }
 
         /** 一括（送らなかった組の表示あり）。 */
@@ -88,7 +91,7 @@ public class ComputeEgressService {
                              String contentHash, Instant createdAt, Status status, List<Item> items,
                              List<Map<String, String>> refused) {
             this(id, pluginId, pluginName, endpointId, endpointLabel, endpointUrl, plaintext, endpointKind, datasets,
-                    code, codeSha256, anonymization, contentHash, createdAt, status, items, refused, null);
+                    code, codeSha256, anonymization, contentHash, createdAt, status, items, refused, null, null);
         }
 
         /** 対話の 1 回（組なし）。 */
@@ -97,12 +100,22 @@ public class ComputeEgressService {
                              List<DatasetSummary> datasets, String code, String codeSha256, String anonymization,
                              String contentHash, Instant createdAt, Status status) {
             this(id, pluginId, pluginName, endpointId, endpointLabel, endpointUrl, plaintext, endpointKind, datasets,
-                    code, codeSha256, anonymization, contentHash, createdAt, status, null, null, null);
+                    code, codeSha256, anonymization, contentHash, createdAt, status, null, null, null, null);
+        }
+
+        /** モデルの申告なし。 */
+        public EgressRequest(String id, String pluginId, String pluginName, String endpointId,
+                             String endpointLabel, String endpointUrl, boolean plaintext, String endpointKind,
+                             List<DatasetSummary> datasets, String code, String codeSha256, String anonymization,
+                             String contentHash, Instant createdAt, Status status, List<Item> items,
+                             List<Map<String, String>> refused, Map<String, String> rerun) {
+            this(id, pluginId, pluginName, endpointId, endpointLabel, endpointUrl, plaintext, endpointKind, datasets,
+                    code, codeSha256, anonymization, contentHash, createdAt, status, items, refused, rerun, null);
         }
 
         EgressRequest with(Status s) {
             return new EgressRequest(id, pluginId, pluginName, endpointId, endpointLabel, endpointUrl, plaintext,
-                    endpointKind, datasets, code, codeSha256, anonymization, contentHash, createdAt, s, items, refused, rerun);
+                    endpointKind, datasets, code, codeSha256, anonymization, contentHash, createdAt, s, items, refused, rerun, model);
         }
 
         /** 組の一覧。対話の 1 回は「組名なしの 1 組」。 */
@@ -113,7 +126,7 @@ public class ComputeEgressService {
         /** 1 組だけの見た目（同じ札の id・内容のハッシュ・宛先のまま、データセットだけをその組のものにする）。 */
         EgressRequest forItem(Item it) {
             return new EgressRequest(id, pluginId, pluginName, endpointId, endpointLabel, endpointUrl, plaintext,
-                    endpointKind, it.datasets(), code, codeSha256, anonymization, contentHash, createdAt, status, null, null, rerun);
+                    endpointKind, it.datasets(), code, codeSha256, anonymization, contentHash, createdAt, status, null, null, rerun, model);
         }
     }
 
@@ -159,6 +172,13 @@ public class ComputeEgressService {
     /** @param rerun 再実行のとき同意画面に出す注記（表示だけ・ハッシュに含めない）。通常は null */
     public EgressRequest create(String pluginId, String pluginName, String endpointId, List<String> handles,
                                 String code, int maxCodeChars, Map<String, String> rerun) {
+        return create(pluginId, pluginName, endpointId, handles, code, maxCodeChars, rerun, null);
+    }
+
+    /** @param model プラグインが申告したモデル（同意画面に出すだけ）。申告が無ければ null */
+    public EgressRequest create(String pluginId, String pluginName, String endpointId, List<String> handles,
+                                String code, int maxCodeChars, Map<String, String> rerun,
+                                AiModelService.Declared model) {
         sweep();
         ComputeEndpointRegistry.Entry ep = endpoints.get(endpointId)
                 .orElseThrow(() -> new EgressRefused("unknown-endpoint"));
@@ -182,7 +202,7 @@ public class ComputeEgressService {
         String hash = contentHash(pluginId, endpointId, url, ds, codeSha);
         EgressRequest r = new EgressRequest(id, pluginId, pluginName == null ? pluginId : pluginName, endpointId,
                 ep.label(), url, plaintext, ep.kind(), List.copyOf(ds), code, codeSha, ANONYMIZATION, hash, Instant.now(),
-                Status.PENDING, null, null, rerun);
+                Status.PENDING, null, null, rerun, model);
         requests.put(id, r);
         ObjectNode line = base("egress-requested", r);
         line.put("codeHead", ComputeAuditLog.codeHead(code)).put("codeChars", code.length());

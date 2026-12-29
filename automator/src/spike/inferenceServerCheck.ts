@@ -19,61 +19,13 @@ import { resetDb } from "../backend/dbReset.js";
 import { importPaths } from "../fixtures/importFixtures.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { createChecker } from "./computeSpikeShared.js";
+import { writeSyntheticCt } from "./syntheticCt.js";
 
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "inference-server-check");
 const AUDIT = path.join(DESKTOP_RUN_DATA_DIR, "compute-audit.jsonl");
 const PLUGIN_ID = "inference-check";
 const TOKEN = "automator-inference-token";
 const { check, summary } = createChecker();
-
-// ── 合成 CT（64×48・8 枚・2.5 mm 間隔・球 1 つ）────────────────
-
-function writeSyntheticCt(dir: string): void {
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.mkdirSync(dir, { recursive: true });
-  const root = `1.2.826.0.1.3680043.8.498.78.${Date.now()}`; // UID は実行ごとに変える
-  const el = (g: number, e: number, vr: string, v: Buffer) => {
-    if (v.length % 2) v = Buffer.concat([v, Buffer.from([vr === "UI" ? 0 : 0x20])]);
-    const long = vr === "OW" || vr === "OB";
-    const h = Buffer.alloc(long ? 12 : 8);
-    h.writeUInt16LE(g, 0);
-    h.writeUInt16LE(e, 2);
-    h.write(vr, 4);
-    if (long) h.writeUInt32LE(v.length, 8);
-    else h.writeUInt16LE(v.length, 6);
-    return Buffer.concat([h, v]);
-  };
-  const str = (g: number, e: number, vr: string, v: string) => el(g, e, vr, Buffer.from(v, "ascii"));
-  const us = (g: number, e: number, v: number) => el(g, e, "US", Buffer.from([v & 0xff, v >> 8]));
-  const CT = "1.2.840.10008.5.1.4.1.1.2";
-  const [cols, rows] = [64, 48];
-  for (let k = 0; k < 8; k++) {
-    const sop = `${root}.3.${k + 1}`;
-    const px = Buffer.alloc(cols * rows * 2);
-    for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < cols; x++) {
-        const inside = Math.hypot((x - 32) * 0.8, (y - 24) * 0.8, (k - 4) * 2.5) < 10;
-        px.writeInt16LE(inside ? 1064 : 24 + x, (y * cols + x) * 2);
-      }
-    }
-    const meta = Buffer.concat([str(2, 2, "UI", CT), str(2, 3, "UI", sop), str(2, 0x10, "UI", "1.2.840.10008.1.2.1")]);
-    const len = Buffer.alloc(4);
-    len.writeUInt32LE(meta.length);
-    const body = Buffer.concat([
-      str(8, 0x16, "UI", CT), str(8, 0x18, "UI", sop), str(8, 0x20, "DA", "20260101"), str(8, 0x60, "CS", "CT"),
-      str(0x10, 0x10, "PN", "SYNTH^INFERENCE"), str(0x10, 0x20, "LO", "SYNTH-INF-01"),
-      str(0x20, 0x0d, "UI", `${root}.1`), str(0x20, 0x0e, "UI", `${root}.2`), str(0x20, 0x13, "IS", String(k + 1)),
-      str(0x20, 0x32, "DS", `-25.6\\-19.2\\${k * 2.5}`), str(0x20, 0x37, "DS", "1\\0\\0\\0\\1\\0"),
-      str(0x20, 0x52, "UI", `${root}.4`),
-      us(0x28, 2, 1), str(0x28, 4, "CS", "MONOCHROME2"), us(0x28, 0x10, rows), us(0x28, 0x11, cols),
-      str(0x28, 0x30, "DS", "0.8\\0.8"), us(0x28, 0x100, 16), us(0x28, 0x101, 16), us(0x28, 0x102, 15), us(0x28, 0x103, 1),
-      str(0x28, 0x1052, "DS", "-1024"), str(0x28, 0x1053, "DS", "1"),
-      el(0x7fe0, 0x10, "OW", px),
-    ]);
-    fs.writeFileSync(path.join(dir, `ct${k}.dcm`),
-      Buffer.concat([Buffer.alloc(128), Buffer.from("DICM"), el(2, 0, "UL", len), meta, body]));
-  }
-}
 
 // ── 偽の推論サーバー ──────────────────────────────────────
 

@@ -59,6 +59,22 @@ public class AiModelService {
                                  String termsLocation) {
     }
 
+    /** プラグインが実行の要求に付ける、使うモデルの申告。 */
+    public record Declaration(String modelId, String version, String weightsSha256) {
+    }
+
+    /** 申告と、この PC の確認状態。同意の窓にそのまま出す。{@code registered} でないものは台帳に無い。 */
+    public record Declared(String modelId, String name, String version, Status status, boolean registered,
+                           boolean confirmedOnly, boolean allowed) {
+    }
+
+    /** 申告の形がおかしい。 */
+    public static final class BadDeclaration extends IllegalArgumentException {
+        BadDeclaration() {
+            super("モデルの申告が正しくありません（modelId と version が必須、weightsSha256 は 16 進 64 文字）");
+        }
+    }
+
     private final PluginRegistry plugins;
     private final SettingsService settings;
     private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
@@ -104,6 +120,23 @@ public class AiModelService {
             }
         }
         return new Check(!only, false, Status.UNCONFIRMED, only);
+    }
+
+    /** 実行の要求に付いた申告を確かめる。申告どおりのモデルが実際に使われるかは確かめない。 */
+    public Declared declare(String pluginId, Declaration d) {
+        if (d.modelId() == null || d.modelId().isBlank() || d.modelId().length() > 64
+                || d.version() == null || d.version().isBlank() || d.version().length() > 64
+                || (d.weightsSha256() != null && !d.weightsSha256().matches("[0-9a-fA-F]{64}"))) {
+            throw new BadDeclaration();
+        }
+        Check c = check(pluginId, d.modelId(), d.version(), d.weightsSha256());
+        String name = plugins.manifests().stream()
+                .filter(p -> p.id().equals(pluginId) && p.models() != null)
+                .flatMap(p -> p.models().stream())
+                .filter(m -> m.id().equals(d.modelId()) && m.version().equals(d.version()))
+                .map(ModelSpec::name)
+                .findFirst().orElse(d.modelId());
+        return new Declared(d.modelId(), name, d.version(), c.status(), c.registered(), c.confirmedOnly(), c.allowed());
     }
 
     /** 利用者の操作。{@code UNCONFIRMED} は確認を取り下げる。 */
