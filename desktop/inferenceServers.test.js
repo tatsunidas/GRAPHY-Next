@@ -6,7 +6,12 @@ const os = require("node:os");
 const path = require("node:path");
 
 const s = require("./inferenceServers");
+// CI の desktop のテストは electron を入れないので、secretStore の読み込みだけ横取りする。
+const Module = require("node:module");
+const load = Module._load;
+Module._load = (request, ...rest) => (request === "electron" ? { safeStorage: {} } : load(request, ...rest));
 const secretStore = require("./secretStore");
+Module._load = load;
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "graphy-inference-"));
 const one = (url, extra = {}) => ({ servers: [{ id: "gpu", label: "院内 GPU 機", kind: "nninteractive", url, ...extra }] });
 
