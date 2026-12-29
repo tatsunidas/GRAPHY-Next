@@ -732,7 +732,7 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
     try {
       const source = sourceValuesRef.current;
       if (!source) return;
-      const encoded = encodeForSave([result.pixels], source.quantity, source.integral);
+      const encoded = encodeForSave([result.pixels], source.quantity, { integralSource: source.integral });
       const p = paramsRef.current;
       const desc = `${srcDescRef.current || "Series"} Curved MPR`;
       const res = await httpSend<{ seriesInstanceUid: string; sopInstanceUids: string[] }>(

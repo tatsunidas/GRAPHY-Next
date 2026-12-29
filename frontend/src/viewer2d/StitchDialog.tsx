@@ -8,6 +8,7 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { metaData } from "@cornerstonejs/core";
+import { MixedUnitsError, commonQuantity } from "../viewer/pixelQuantity";
 import { useI18n } from "../i18n/i18n";
 import type { Study, Series, Instance } from "../api";
 import type { ViewerMode } from "../viewer/imageId";
@@ -491,6 +492,8 @@ export function StitchDialog({
       const res = await saveDerivedVolume({
         grid,
         data,
+        // 値は全入力のモダリティ値が混ざるので、単位は全入力でそろっていること。
+        unit: commonQuantity(selected.flatMap((c) => (entries[c.id] as Extract<Entry, { state: "ready" }>).loaded.quantities ?? [])).unit,
         studyUid: tpl.study.studyInstanceUid,
         seriesUid: tpl.series.seriesInstanceUid,
         seriesDescription: `${tpl.series.seriesDescription || "Series"} Stitched`,
@@ -504,7 +507,7 @@ export function StitchDialog({
       });
       if (alive.current) setMsg(t("stitch.saved", { n: res.count }));
     } catch (e) {
-      if (alive.current) setMsg(`${t("stitch.saveFailed")}: ${String(e)}`);
+      if (alive.current) setMsg(`${t("stitch.saveFailed")}: ${e instanceof MixedUnitsError ? t("common.mixedUnits", { units: e.units.join(", ") }) : String(e)}`);
     } finally {
       if (alive.current) setBusy(false);
     }

@@ -6,7 +6,8 @@
  * ROI の内外の画素値を置き換えた派生シリーズ: 画面にもビューアにも依存しない処理。
  * マスクは z-major の cols×rows×depth（z はスタックの番号）。奥行きの順と距離は `layout` で渡す。
  */
-import { chooseRescale, encodeFrames, framePixelsBase64 } from "./derivedSeriesEncode";
+import { chooseRescale, framePixelsBase64 } from "./derivedSeriesEncode";
+import { encodeForSave } from "./pixelQuantity";
 import { frameOfImageId } from "./imageId";
 import { signedDistance } from "./roiInterpolate";
 
@@ -207,6 +208,8 @@ export interface MaskedSeriesInput {
   /** 元の ImageType の値の並び。 */
   sourceImageType: ReadonlyArray<string>;
   frames: ReadonlyArray<MaskedFrame>;
+  /** 画素値（モダリティ値）の単位。空は backend が元の画像から決める。 */
+  unit?: string;
 }
 
 const CS_VALUE = /^[A-Z0-9_ ]{1,16}$/;
@@ -233,7 +236,7 @@ export function derivedImageType(source: ReadonlyArray<string>): string[] {
 
 /** `/api/series/derived` の要求。PixelPaddingValue は書かない（置換値は実在する値と区別しない）。 */
 export function buildMaskedRequest(input: MaskedSeriesInput) {
-  const encoded = encodeFrames(input.frames.map((f) => f.values));
+  const encoded = encodeForSave(input.frames.map((f) => f.values), { unit: input.unit ?? "" });
   return {
     studyInstanceUid: input.studyUid,
     seriesInstanceUid: input.seriesUid,
@@ -246,8 +249,9 @@ export function buildMaskedRequest(input: MaskedSeriesInput) {
     spacingBetweenSlices: input.spacingBetweenSlices,
     imageOrientationPatient: input.imageOrientationPatient,
     derivationDescription: input.derivationDescription.slice(0, 1024),
-    rescaleSlope: encoded.slope,
-    rescaleIntercept: encoded.intercept,
+    rescaleSlope: encoded.rescaleSlope,
+    rescaleIntercept: encoded.rescaleIntercept,
+    rescaleType: encoded.rescaleType,
     imageType: derivedImageType(input.sourceImageType),
     frames: input.frames.map((f, k) => ({
       instanceNumber: k + 1,
