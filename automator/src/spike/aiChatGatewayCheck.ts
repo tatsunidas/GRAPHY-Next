@@ -10,7 +10,7 @@
  *   2. 鍵なし(auth:none)のローカル提供元を保存できる。画面は「鍵は不要」と言い、接続テストが押せる。
  *      送った本文に画像は付かず、Authorization も付かない
  *   3. 画面から編集して保存し直しても auth:none・toolMode・fallbacks が残る（持ち回り）
- *   4. 負例: 院内アドレス(192.168.x.x)の鍵なしは保存されない。クラウドをフォールバックに入れても残らない
+ *   4. 負例: 公開アドレスの鍵なしは保存されない。クラウドをフォールバックに入れても残らない
  *   5. 🔴 アシスタント窓(#assistant)以外から aiChat を呼ぶと forbidden で、偽サーバーに何も届かない
  *   6. #assistant 窓からの会話: 非ストリーム／ストリーム(差分が順に届く)／ツール呼び出し／中断
  *
@@ -184,7 +184,7 @@ async function main(): Promise<void> {
 
     // --- 4. 負例 ---
     console.log("\n[4] 負例");
-    const lan = { ...local, id: "lan", endpoint: "http://192.168.1.50:8080" };
+    const lan = { ...local, id: "lan", endpoint: "https://keyless.example.test" };
     const set4 = await page.evaluate(
       (cfg) => (window as unknown as { graphyDesktop: Bridge }).graphyDesktop.aiProvidersSet(cfg),
       {
@@ -194,9 +194,9 @@ async function main(): Promise<void> {
       },
     );
     const cfg4 = await call((b) => b.aiProvidersGet());
-    check(!cfg4.providers.some((p) => p.id === "lan"), "🔴 院内アドレスの鍵なしは保存されない", set4);
-    check(cfg4.problems.some((p) => p.includes("auth-none-needs-loopback")) || set4.problems.some((p) => p.includes("auth-none-needs-loopback")),
-      "理由(auth-none-needs-loopback)が返る", [cfg4.problems, set4.problems]);
+    check(!cfg4.providers.some((p) => p.id === "lan"), "🔴 公開アドレスの鍵なしは保存されない", set4);
+    check(cfg4.problems.some((p) => p.includes("auth-none-needs-local")) || set4.problems.some((p) => p.includes("auth-none-needs-local")),
+      "理由(auth-none-needs-local)が返る", [cfg4.problems, set4.problems]);
     check(!(cfg4.fallbacks?.["text-to-text"] ?? []).includes("cloud2"), "🔴 クラウドはフォールバックに入らない", cfg4.fallbacks);
     check(JSON.stringify(cfg4.fallbacks?.["text-to-text"]) === '["local"]', "ローカルは鎖に残る（クラウドだけが落ちる）", cfg4.fallbacks);
     // 後始末: 検査用に足したクラウドを外す

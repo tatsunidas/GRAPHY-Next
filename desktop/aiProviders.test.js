@@ -58,7 +58,7 @@ test("末尾のスラッシュは落とす（パスを組むときに // にな�
 });
 
 test("未知の kind は捨てる（対応するアダプタが無い）", () => {
-  for (const bad of ["anthropic", "deepseek", "grok", ""]) {
+  for (const bad of ["claude", "deepseek", "grok", ""]) {
     const r = providers.normalize({ providers: [{ ...GEMINI, kind: bad }] });
     assert.equal(r.providers.length, 0, `アダプタが無い kind: ${bad}`);
     assert.ok(r.problems.some((p) => p.includes("unknown-kind")));
@@ -505,16 +505,28 @@ test("text-to-text は用途として扱える", () => {
   assert.equal(r.defaults["text-to-text"], "cloud");
 });
 
-test("🔴 auth:none はループバックだけ通る（負例: 院内アドレス・公開ホスト・https の公開ホスト）", () => {
+test("auth:none はこの PC と院内アドレスだけ通る（負例: 公開ホスト）", () => {
   const ok = (ep) => providers.normalize({ providers: [{ ...LOCAL, endpoint: ep }] }).providers.length;
   assert.equal(ok("http://127.0.0.1:8080"), 1);
   assert.equal(ok("http://localhost:11434"), 1);
   assert.equal(ok("http://[::1]:8080"), 1);
-  assert.equal(ok("http://192.168.1.10:8080"), 0, "RFC1918 は鍵なしを許さない");
-  assert.equal(ok("http://aiserver:8080"), 0, "単一ラベル名も許さない");
+  assert.equal(ok("http://192.168.1.10:8080"), 1);
+  assert.equal(ok("http://aiserver:8080"), 1);
   assert.equal(ok("https://api.example.test"), 0, "公開ホストは許さない");
-  const r = providers.normalize({ providers: [{ ...LOCAL, endpoint: "http://192.168.1.10:8080" }] });
-  assert.ok(r.problems.some((p) => p.includes("auth-none-needs-loopback")));
+  assert.equal(ok("https://8.8.8.8"), 0, "公開 IP は許さない");
+  const r = providers.normalize({ providers: [{ ...LOCAL, endpoint: "https://api.example.test" }] });
+  assert.ok(r.problems.some((p) => p.includes("auth-none-needs-local")));
+});
+
+test("鍵なしの院内の宛先は、自動の切り替え先にしない（この PC の中は切り替え先にできる）", () => {
+  const cloud = { id: "cloud", kind: "openai", endpoint: "https://api.example.test", models: { "text-to-text": "m" } };
+  const lan = { id: "lan", kind: "openai", endpoint: "http://192.168.1.10:8080", auth: "none", models: { "text-to-text": "m" } };
+  const pc = { ...lan, id: "pc", endpoint: "http://127.0.0.1:8080" };
+  const run = (second) => providers.normalize({ providers: [cloud, second], fallbacks: { "text-to-text": [second.id] } });
+  const bad = run(lan);
+  assert.deepEqual(bad.fallbacks["text-to-text"] ?? [], []);
+  assert.ok(bad.problems.includes("fallback:text-to-text:keyless:lan"));
+  assert.deepEqual(run(pc).fallbacks["text-to-text"], ["pc"]);
 });
 
 test("thinkingLevel は minimal / low / medium / high だけ（Gemini 3.x の思考の深さ）", () => {

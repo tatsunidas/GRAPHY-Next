@@ -56,6 +56,12 @@ function freshGateway(dir, config) {
   const aiGateway = require("./aiGateway");
   secretStore.init(dir);
   aiProviders.init(dir);
+  // 画像の関門は素通しにする（関門そのものの検査は aiImageGate.test.js）。
+  aiGateway.setImageGate({
+    check: async ({ images }) => ({ ok: true, images: images.map((i) => ({ base64: i.base64, mimeType: i.mimeType || "image/png" })) }),
+    noteCapture() {},
+    noteAudio() {},
+  });
   return { secretStore, aiProviders, aiGateway };
 }
 
@@ -1331,4 +1337,66 @@ test("記録: フォールバックは最終の宛先 1 件で fallbackFrom が�
     g.aiGateway.setRequestLogHook(null);
     assert.equal((await g.aiGateway.chat({ sessionId: "s", messages: MSGS })).ok, true, "フック無しでも動く");
   } finally { g.restore(); g.aiGateway.setRequestLogHook(null); }
+});
+
+// ── 関門と鍵なし（実物の関門を aiGateway に差して、外へ出た回数を数える） ──────────
+
+const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const LAN_VL = { id: "lan", kind: "openai", endpoint: "http://10.0.0.5:8080", auth: "none", models: { "text-to-text": "m", "image-to-text": "vl", "image-to-image": "gen", "speech-to-text": "stt" } };
+
+function realGate(g, answer) {
+  const { createImageGate } = require("./aiImageGate");
+  const seen = [];
+  g.aiGateway.setImageGate(createImageGate({ confirm: async (i) => (seen.push(i), answer), log: () => {} }));
+  return seen;
+}
+const imageChat = (g) => g.aiGateway.chat({ sessionId: "s", messages: [{ role: "user", text: "これは", images: [{ base64: PNG_1PX, origin: "file" }] }] });
+
+test("関門: 同意なしは送信 0 回（会話・プラグイン・画像生成）。同意ありは送る", async () => {
+  for (const answer of [false, true]) {
+    const g = chatGateway({ providers: [LAN_VL] }, { post: () => OK_JSON("見えた") });
+    g.aiGateway.setKeylessCheck(() => true);
+    const seen = realGate(g, answer);
+    try {
+      const chat = await imageChat(g);
+      const gen = await g.aiGateway.generate({ capability: "image-to-image", prompt: "p", imageBase64: PNG_1PX }, { sender: "plugin", pluginName: "Art" });
+      assert.equal(seen.length, 2);
+      if (answer) assert.equal(g.calls.length >= 1, true);
+      else {
+        assert.equal(g.calls.length, 0);
+        assert.equal(chat.error, "egress-canceled");
+        assert.equal(gen.error, "egress-canceled");
+      }
+    } finally { g.restore(); }
+  }
+});
+
+test("関門が未設定なら画像は送らない", async () => {
+  const g = chatGateway({ providers: [LAN_VL] }, { post: () => OK_JSON("x") });
+  g.aiGateway.setKeylessCheck(() => true);
+  g.aiGateway.setImageGate(null);
+  try {
+    assert.equal((await imageChat(g)).ok, false);
+    assert.equal(g.calls.length, 0);
+  } finally { g.restore(); }
+});
+
+test("鍵なし: 未承認の院内の宛先は 0 回。承認後は鍵ヘッダなしで送る。公開アドレスは設定ごと落ちて 0 回", async () => {
+  const msgs = [{ role: "user", text: "やあ" }];
+  const g = chatGateway({ providers: [LAN_VL] }, { post: () => OK_JSON("hi") });
+  try {
+    assert.equal((await g.aiGateway.chat({ sessionId: "s", messages: msgs })).error, "keyless-not-approved");
+    assert.equal((await g.aiGateway.transcribe({ audio: { base64: "QUJD", mimeType: "audio/wav" } })).ok, false);
+    assert.equal((await g.aiGateway.testConnection({ providerId: "lan", capability: "text-to-text" })).ok, false);
+    assert.equal(g.calls.length, 0);
+    g.aiGateway.setKeylessCheck((endpoint) => endpoint === "http://10.0.0.5:8080");
+    assert.equal((await g.aiGateway.chat({ sessionId: "s", messages: msgs })).ok, true);
+    assert.equal(Object.keys(g.calls[0].headers).some((k) => /authorization|api-key/i.test(k)), false);
+  } finally { g.restore(); }
+  const pub = chatGateway({ providers: [{ ...LAN_VL, endpoint: "https://api.example.test" }] }, { post: () => OK_JSON("hi") });
+  pub.aiGateway.setKeylessCheck(() => true);
+  try {
+    assert.equal((await pub.aiGateway.chat({ sessionId: "s", messages: msgs })).ok, false);
+    assert.equal(pub.calls.length, 0);
+  } finally { pub.restore(); }
 });

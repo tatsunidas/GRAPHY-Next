@@ -2,13 +2,14 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+// 音声ファイルは本文にせず、文字起こしして入力欄へ入れる（audioFile.ts）。
 // 添付の種類判定と上限。値は暫定（plan S3）。実モデルで測って見直す。
 
-export type AttachKind = "text" | "pdf" | "docx" | "xlsx" | "pptx" | "video" | "image" | "legacy" | "unknown";
+export type AttachKind = "text" | "pdf" | "docx" | "xlsx" | "pptx" | "video" | "audio" | "image" | "legacy" | "unknown";
 
 export const MAX_ATTACHMENTS = 5;
 /** 読み込む前にファイルサイズで断る上限（バイト）。 */
-export const MAX_BYTES: Record<Exclude<AttachKind, "image" | "legacy" | "unknown">, number> = {
+export const MAX_BYTES: Record<Exclude<AttachKind, "audio" | "image" | "legacy" | "unknown">, number> = {
   text: 2 * 1024 * 1024,
   pdf: 25 * 1024 * 1024,
   docx: 25 * 1024 * 1024,
@@ -34,6 +35,7 @@ const TEXT_EXT = new Set(["txt", "md", "csv", "tsv", "json", "log", "xml", "yaml
 export function classify(name: string, mime: string): AttachKind {
   const ext = name.toLowerCase().split(".").pop() ?? "";
   if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("audio/") || ["wav", "mp3", "m4a", "ogg", "flac", "mpga"].includes(ext)) return "audio";
   if (mime.startsWith("video/") || ["mp4", "webm", "mov", "m4v", "ogv"].includes(ext)) return "video";
   if (ext === "pdf") return "pdf";
   if (ext === "docx") return "docx";

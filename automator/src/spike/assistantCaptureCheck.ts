@@ -3,16 +3,16 @@
  *
  * 実行:  cd automator && npx tsx src/spike/assistantCaptureCheck.ts
  *
- * 本物の Electron ＋ backend ＋ fixture(ct-basic) の #2dviewer 窓。main の確認ダイアログ（dialog.showMessageBox）はスタブして
- * 回数・応答・icon の有無を見る。提供元は偽サーバー（ループバック）で、受け取った本文を記録する。確かめること:
+ * 本物の Electron ＋ backend ＋ fixture(ct-basic) の #2dviewer 窓。main のネイティブ確認（dialog.showMessageBox）はスタブして
+ * 呼ばれないことを数える。提供元は偽サーバー（ループバック）で、受け取った本文を記録する。確かめること:
  *   1. 前提: 楕円 ROI が実在する
  *   2. 🔴 ROI を含める／含めないで画素が**異なる**。長辺 ≤ 1024。PNG/JPEG として復号できる。ローカル宛ては確認なし
  *   3. 🔴 ボタンで添付欄にサムネイルが入り、焼き込み文字の注意が出る。送信すると偽サーバーが image-to-text のモデルで画像つきの本文を受ける
- *   4. 🔴 外部宛て(非ループバック): 画像ごとに確認が出て（icon つき）、取り消すと添付されない
+ *   4. 🔴 外部宛て(非ループバック): 取得では聞かず、送るときに確認の窓が出て、取り消すと送らない
  *   5. 🔴 image-to-text が無い提供元では image-model-not-set（黙って落とさない）
  *   6. 🔴 読み取りだけ（ROI の件数が変わらない）。メイン窓からの中継は forbidden
  *   7. 🔴 選択中の ROI の外接矩形で切り出し: 画像の大きさが ROI の画面上の寸法＋余白に一致し（期待値は ROI のハンドルから別に計算）、別の ROI でも追従。
- *      選択が無ければ no-selected-roi（添付されず確認も出ない）。切り出しは読み取りだけ（ROI の件数・選択が不変）。外部宛てでは切り出し後の画像に確認が出る
+ *      選択が無ければ no-selected-roi（添付されず確認も出ない）。切り出しは読み取りだけ（ROI の件数・選択が不変）。
  * 未達として残すもの: 実 OS のネイティブ確認ダイアログの見た目／実クラウド提供元への実送信と応答品質。
  */
 import fs from "node:fs";
@@ -93,20 +93,17 @@ async function main(): Promise<void> {
     await viewer.getByTestId("series-viewer-root").first().waitFor({ state: "visible", timeout: 20_000 });
     await viewer.waitForTimeout(2500);
 
-    // 起動処理のあとでスタブする（確認 0=添付 / 1=取り消し）
+    // 起動処理のあとでスタブする（呼ばれた回数を数える）
     await driver.app.evaluate(({ dialog }) => {
-      const g = globalThis as unknown as { __dlg: { n: number; response: number; last: unknown; icon: boolean } };
-      g.__dlg = { n: 0, response: 0, last: null, icon: false };
-      (dialog as unknown as { showMessageBox: unknown }).showMessageBox = async (_w: unknown, o: { icon?: { isEmpty?: () => boolean } }) => {
+      const g = globalThis as unknown as { __dlg: { n: number } };
+      g.__dlg = { n: 0 };
+      (dialog as unknown as { showMessageBox: unknown }).showMessageBox = async () => {
         g.__dlg.n++;
-        g.__dlg.last = o;
-        g.__dlg.icon = !!o.icon && o.icon.isEmpty?.() === false;
-        return { response: g.__dlg.response, checkboxChecked: false };
+        return { response: 0, checkboxChecked: false };
       };
     });
-    type Dlg = { n: number; icon: boolean; last: { message?: string; detail?: string } | null };
+    type Dlg = { n: number };
     const dlg = () => driver.app.evaluate(() => (globalThis as unknown as { __dlg: Dlg }).__dlg);
-    const setResponse = (r: number) => driver.app.evaluate((_a, v) => { (globalThis as unknown as { __dlg: { response: number } }).__dlg.response = v; }, r);
     const setProvider = async (endpoint: string, label: string, auth: "none" | "api-key", withImage: boolean) => {
       const models: Record<string, string> = { "text-to-text": "tiny" };
       if (withImage) models["image-to-text"] = "vlm";
@@ -308,25 +305,32 @@ async function main(): Promise<void> {
     check(/data:image\/png;base64,iVBORw0KGgo/.test(body), "本文に PNG の dataURL が載っている");
 
     // --- 4. 外部宛て ---
-    console.log("\n[4] 外部宛て（非ループバック）");
+    console.log("\n[4] 外部宛て（非ループバック）: 添付の時点では聞かず、送るときに確認の窓が出る");
     const s4 = await setProvider("https://ai.example.invalid", "外部AI", "api-key", true);
     check(s4.ok === true, "外部提供元を保存できる", s4);
-    await setResponse(1);
+    await main.evaluate(() => (window as unknown as { graphyDesktop: { secretSet: (k: string, v: string) => Promise<unknown> } }).graphyDesktop.secretSet("ai.provider.p1.apiKey", "spike-dummy"));
+    await reopen();
     const d1 = (await dlg()).n;
-    const refused = await cmd(false);
-    check((await dlg()).n === d1 + 1, "🔴 外部宛てでは確認が 1 回出る", await dlg());
-    check((await dlg()).icon === true, "🔴 確認にサムネイル(icon)が付く");
-    check(refused.ok === false && refused.error === "declined" && !refused.image, "🔴 取り消すと declined で画像が返らない", refused);
-    await setResponse(0);
-    const ok1 = await cmd(false);
-    check(ok1.ok === true && !!ok1.image?.base64, "承認すると画像が返る", ok1.error);
-    check(/外部の AI/.test((await dlg()).last?.message ?? "") && /外部AI|ai\.example\.invalid/.test((await dlg()).last?.detail ?? ""), "文面は main が持つもの(外部の AI・宛先ホスト)", (await dlg()).last);
-    const d2 = (await dlg()).n;
-    await cmd(false);
-    check((await dlg()).n === d2 + 1, "🔴 画像ごとに毎回確認する(セッション1回にしない)");
-    await setResponse(1);
-    const declinedAgain = await cmd(false);
-    check(declinedAgain.ok === false && !declinedAgain.image, "🔴 取り消した画像は返らない(添付欄に入らない)", declinedAgain);
+    const ext = await cmd(false);
+    check(ext.ok === true && !!ext.image?.base64 && (await dlg()).n === d1, "取得の時点では確認が出ない", ext.error);
+    await win.getByTestId("assistant-attach-view").click();
+    await win.locator('img[src^="data:image/png"]').first().waitFor({ state: "visible", timeout: 15_000 });
+    await win.getByTestId("assistant-input").fill("この画像は");
+    const sentBefore = fake.bodies.length;
+    await win.getByTestId("assistant-send").click();
+    let consent: Page | undefined;
+    for (let i = 0; i < 100 && !consent; i++) {
+      consent = driver.app.windows().find((x) => !x.isClosed() && x.url().endsWith("aiConsent.html")) as Page | undefined;
+      if (!consent) await sleep(100);
+    }
+    check(!!consent, "🔴 送るときに確認の窓が出る");
+    if (consent) {
+      await consent.getByTestId("ai-consent-ok").waitFor({ state: "visible", timeout: 5000 });
+      check(((await consent.getByTestId("ai-consent-destination").textContent()) ?? "").includes("ai.example.invalid"), "宛先ホストが出る（main が解決した値）");
+      await consent.getByTestId("ai-consent-cancel").click().catch(() => undefined);
+    }
+    await win.getByTestId("assistant-msg-error").waitFor({ state: "visible", timeout: 10_000 });
+    check(fake.bodies.length === sentBefore && (await win.getByTestId("assistant-input").inputValue()) === "この画像は", "🔴 取り消すと送らず、書いた文が入力欄に戻る");
 
     // --- 5. 画像モデルが無い ---
     console.log("\n[5] image-to-text が無い提供元");

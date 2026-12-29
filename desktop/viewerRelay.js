@@ -73,7 +73,19 @@ function sanitizeCapturedImage(image) {
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return null;
   if (!base64.startsWith(CAPTURE_MAGIC[m[1]])) return null;
   const dim = (n) => (Number.isInteger(n) && n > 0 && n <= 16384 ? n : 0);
-  return { base64, mimeType: m[1], w: dim(image.w), h: dim(image.h) };
+  const out = { base64, mimeType: m[1], w: dim(image.w), h: dim(image.h) };
+  // 焼き込みマスクの状態・画面の説明・元の画像の番号（AI には送らない。確認の窓と派生シリーズの保存に使う）
+  if (["masked", "none", "not-applied"].includes(image.mask)) out.mask = image.mask;
+  if (image.burnedIn === true) out.burnedIn = true;
+  if (typeof image.label === "string" && image.label) out.label = image.label.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 120);
+  const uid = (v) => (typeof v === "string" && /^[0-9.]{1,64}$/.test(v) ? v : undefined);
+  const src = image.source;
+  if (src && uid(src.studyUid) && uid(src.seriesUid)) {
+    out.source = { studyUid: src.studyUid, seriesUid: src.seriesUid, ...(uid(src.sopUid) ? { sopUid: src.sopUid } : {}) };
+    if (out.source.sopUid && uid(src.sopClassUid)) out.source.sopClassUid = src.sopClassUid;
+    if (Number.isInteger(src.frame) && src.frame >= 1) out.source.frame = src.frame;
+  }
+  return out;
 }
 
 /** ROI 計測値の結果の上限（バイト）。50 件ぶんが入る大きさ。超えたら切り詰める。暫定値。 */

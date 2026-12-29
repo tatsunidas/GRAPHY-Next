@@ -10,6 +10,10 @@ export interface UiImage {
   mimeType: string;
   /** 表示用（`data:` URL）。 */
   url: string;
+  /** 画像の出所。main が確認の窓と送信の記録に使う。 */
+  origin?: import("../desktopBridge").AiImageOrigin;
+  /** 表示中の画像を取り込んだときの元の画像（生成画像を派生シリーズとして保存できる）。 */
+  source?: import("../viewer2d/assistantBridge").CaptureSource;
 }
 
 export interface UiSource {

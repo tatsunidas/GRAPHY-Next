@@ -19,7 +19,7 @@ export type VoiceReadiness =
 export function readinessOf(r: AiResolveResult | null | undefined): VoiceReadiness {
   if (!r || !r.ok) return { kind: "noProvider" };
   if (!r.hasApiKey) return { kind: "noKey", label: r.label };
-  return { kind: "ready", local: r.local === true, host: r.endpointHost, plaintext: r.plaintext === true };
+  return { kind: "ready", local: r.thisPc === true, host: r.endpointHost, plaintext: r.plaintext === true };
 }
 
 /** 録音の前に確認を出すか。ローカルでは出さない。クラウド宛ては会話ごとの最初の 1 回。 */

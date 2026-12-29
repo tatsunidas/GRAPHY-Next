@@ -15,7 +15,7 @@ const opened: string[] = [];
 vi.mock("../help/links", () => ({ openExternal: (u: string) => opened.push(u), isSafeExternalUrl: () => true }));
 
 const aiChat = vi.fn(async () => ({ ok: true as const, text: "製品の答え", provenance: { model: "m", endpointHost: "localhost" } }));
-const resolvedNow = { ok: true, label: "local", model: "m", hasApiKey: true, local: true, endpointHost: "localhost", toolMode: "none" };
+const resolvedNow = { ok: true, label: "local", model: "m", hasApiKey: true, local: true, thisPc: true, endpointHost: "localhost", toolMode: "none" };
 const bridge = {
   aiChat,
   aiChatCancel: vi.fn(),
@@ -46,6 +46,7 @@ const ok = { status: 200, body: { state: "ok", error: null, errorPath: null, las
 
 beforeEach(async () => {
   resolvedNow.local = true;
+  resolvedNow.thisPc = true;
   resolvedNow.endpointHost = "localhost";
   aiChat.mockImplementation(async () => ({ ok: true as const, text: "製品の答え", provenance: { model: "m", endpointHost: "localhost" } }));
   HTMLElement.prototype.scrollTo = () => undefined; // jsdom には無い
@@ -164,8 +165,23 @@ describe("アシスタント: 施設の資料モード", () => {
       expect(q("facility-answer-none")).not.toBeNull();
     });
 
+    it("院内宛（この PC の外）でも確認が出る。［やめる］で送らず、カードだけ出る", async () => {
+      resolvedNow.thisPc = false;
+      resolvedNow.endpointHost = "ai.example.org";
+      await click("assistant-mode-facility");
+      await setCheck(true);
+      await ask("頭部 MRI のプロトコルは？");
+      expect(aiChat).not.toHaveBeenCalled();
+      expect(q("assistant-facility-confirm")!.textContent).toContain("ai.example.org");
+      await click("assistant-facility-confirm-no");
+      expect(aiChat).not.toHaveBeenCalled();
+      expect(q("facility-answer-card-mri-head")).not.toBeNull();
+      expect(q("assistant-facility-confirm")).toBeNull();
+    });
+
     it("外部宛: 最初の 1 回だけ確認が出る。［やめる］で送らず、カードだけ出る", async () => {
       resolvedNow.local = false;
+      resolvedNow.thisPc = false;
       resolvedNow.endpointHost = "ai.example.org";
       await click("assistant-mode-facility");
       await setCheck(true);
@@ -180,6 +196,7 @@ describe("アシスタント: 施設の資料モード", () => {
 
     it("外部宛: ［送信する］で 1 回呼ぶ。同じ会話の 2 回目は確認なし", async () => {
       resolvedNow.local = false;
+      resolvedNow.thisPc = false;
       resolvedNow.endpointHost = "ai.example.org";
       aiChat.mockImplementation(async () => ({ ok: true as const, text: "答え", provenance: { model: "m", endpointHost: "ai.example.org" } }));
       await click("assistant-mode-facility");

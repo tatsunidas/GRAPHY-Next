@@ -11,12 +11,14 @@ describe("voiceFlow", () => {
     expect(readinessOf(null).kind).toBe("noProvider");
     expect(readinessOf({ ok: false, error: "no-provider-for-capability" } as AiResolveResult).kind).toBe("noProvider");
     expect(readinessOf(ok({ hasApiKey: false, label: "Cloud" }))).toEqual({ kind: "noKey", label: "Cloud" });
-    expect(readinessOf(ok({ local: true, endpointHost: "127.0.0.1:1" }))).toEqual({ kind: "ready", local: true, host: "127.0.0.1:1", plaintext: false });
+    // 院内（local）でも、この PC の外なら確認の対象
+    expect(readinessOf(ok({ local: true, endpointHost: "10.0.0.2:1" }))).toMatchObject({ local: false });
+    expect(readinessOf(ok({ local: true, thisPc: true, endpointHost: "127.0.0.1:1" }))).toEqual({ kind: "ready", local: true, host: "127.0.0.1:1", plaintext: false });
   });
 
   it("needsConfirm: クラウドは最初の 1 回だけ／ローカルは出さない／準備できていなければ出さない", () => {
     const cloud = readinessOf(ok());
-    const local = readinessOf(ok({ local: true }));
+    const local = readinessOf(ok({ local: true, thisPc: true }));
     expect(needsConfirm(cloud, false)).toBe(true);
     expect(needsConfirm(cloud, true)).toBe(false);
     expect(needsConfirm(local, false)).toBe(false);
