@@ -55,6 +55,8 @@ import {
   straightenedFrame,
 } from "../viewer/straightenedVolume";
 import { resliceVolumeFromCache, volumeDefaultVoi } from "../viewer/slicer";
+import { MixedUnitsError, encodeForSave, volumeQuantity } from "../viewer/pixelQuantity";
+import { isIntegralData } from "../viewer/reconValues";
 import type { VtkVolumeView } from "../viewer/vtkVolumeView";
 import { createGraphOverlay, type GraphOverlay } from "./centerlineAnalysis";
 
@@ -406,20 +408,26 @@ export function CenterlineDialog({
     if (ufResultRef.current) drawUnfold();
   }, [wl, drawUnfold]);
 
+  /** 保存する画素（モダリティ値）を、体積の単位と一緒に符号化する。 */
+  const encodeResult = useCallback(
+    (frames: Float32Array[]) => {
+      const vol = resliceVolumeFromCache(volumeId);
+      return encodeForSave(frames, volumeQuantity(volumeId), !!vol && isIntegralData(vol.data));
+    },
+    [volumeId],
+  );
+  const saveErrorText = useCallback(
+    (e: unknown) => (e instanceof MixedUnitsError ? t("common.mixedUnits", { units: e.units.join(", ") }) : String(e)),
+    [t],
+  );
+
   const onSaveUnfold = useCallback(async () => {
     const result = ufResultRef.current;
     if (!result || saving) return;
     setSaving(true);
     setStatus("");
     try {
-      const n = result.width * result.height;
-      const frame = new Int16Array(n);
-      for (let i = 0; i < n; i++) {
-        let v = Math.round(result.pixels[i]);
-        if (v < -32768) v = -32768;
-        else if (v > 32767) v = 32767;
-        frame[i] = v;
-      }
+      const encoded = encodeResult([result.pixels]);
       const res = await httpSend<{ seriesInstanceUid: string; sopInstanceUids: string[] }>(
         "/api/series/derived",
         "POST",
@@ -436,19 +444,23 @@ export function CenterlineDialog({
           // 展開図は合成空間（角度×弧長）のため患者座標を付けない。
           imageOrientationPatient: null,
           derivationDescription: `Unfolded CPR from 3D centerline (${ufFrame}, r=[${ufRMin},${ufRMax}]mm, ${ufProj})`,
-          frames: [{ instanceNumber: 1, imagePositionPatient: null, pixels: framePixelsBase64(frame) }],
+          rescaleSlope: encoded.rescaleSlope,
+          rescaleIntercept: encoded.rescaleIntercept,
+          rescaleType: encoded.rescaleType,
+          pixelPaddingValue: encoded.pixelPaddingValue,
+          frames: [{ instanceNumber: 1, imagePositionPatient: null, pixels: framePixelsBase64(encoded.frames[0]) }],
         },
       );
       emitDbChanged({ reason: "series-create", studyUids: [studyUid] });
       setStatus(t("centerline.saved", { n: String(res.sopInstanceUids.length) }));
     } catch (e) {
-      setStatus(`${t("centerline.saveFailed")}: ${String(e)}`);
+      setStatus(`${t("centerline.saveFailed")}: ${saveErrorText(e)}`);
       // eslint-disable-next-line no-console
       console.error("[centerline] unfold save failed:", e);
     } finally {
       setSaving(false);
     }
-  }, [saving, studyUid, seriesUid, seriesDesc, ufRMax, ufRMin, ufFrame, ufProj, t]);
+  }, [saving, studyUid, seriesUid, seriesDesc, ufRMax, ufRMin, ufFrame, ufProj, t, encodeResult, saveErrorText]);
 
   const onSaveCpr = useCallback(async () => {
     const result = cprResultRef.current;
@@ -456,14 +468,7 @@ export function CenterlineDialog({
     setSaving(true);
     setStatus("");
     try {
-      const n = result.width * result.height;
-      const frame = new Int16Array(n);
-      for (let i = 0; i < n; i++) {
-        let v = Math.round(result.pixels[i]);
-        if (v < -32768) v = -32768;
-        else if (v > 32767) v = 32767;
-        frame[i] = v;
-      }
+      const encoded = encodeResult([result.pixels]);
       const res = await httpSend<{ seriesInstanceUid: string; sopInstanceUids: string[] }>(
         "/api/series/derived",
         "POST",
@@ -479,19 +484,23 @@ export function CenterlineDialog({
           spacingBetweenSlices: 0,
           imageOrientationPatient: null,
           derivationDescription: `Curved MPR from 3D centerline (${cprFrame}, ${cprProj}, band=${cprBand}mm)`,
-          frames: [{ instanceNumber: 1, imagePositionPatient: null, pixels: framePixelsBase64(frame) }],
+          rescaleSlope: encoded.rescaleSlope,
+          rescaleIntercept: encoded.rescaleIntercept,
+          rescaleType: encoded.rescaleType,
+          pixelPaddingValue: encoded.pixelPaddingValue,
+          frames: [{ instanceNumber: 1, imagePositionPatient: null, pixels: framePixelsBase64(encoded.frames[0]) }],
         },
       );
       emitDbChanged({ reason: "series-create", studyUids: [studyUid] });
       setStatus(t("centerline.saved", { n: String(res.sopInstanceUids.length) }));
     } catch (e) {
-      setStatus(`${t("centerline.saveFailed")}: ${String(e)}`);
+      setStatus(`${t("centerline.saveFailed")}: ${saveErrorText(e)}`);
       // eslint-disable-next-line no-console
       console.error("[centerline] CPR save failed:", e);
     } finally {
       setSaving(false);
     }
-  }, [saving, studyUid, seriesUid, seriesDesc, cprBand, cprFrame, cprProj, t]);
+  }, [saving, studyUid, seriesUid, seriesDesc, cprBand, cprFrame, cprProj, t, encodeResult, saveErrorText]);
 
   // ── ストレート化 3D ──
   const [stArc, setStArc] = useState(1);
@@ -520,14 +529,13 @@ export function CenterlineDialog({
       p.frameMode = stFrame;
       p.outOfBoundsValue = vol.airValue ?? 0;
       const result = buildStraightenedVolume(cl, vol, p);
-      const frames = [];
-      for (let k = 0; k < result.depth; k++) {
-        frames.push({
-          instanceNumber: k + 1,
-          imagePositionPatient: null,
-          pixels: framePixelsBase64(straightenedFrame(result, k)),
-        });
-      }
+      // 係数は全スライスで 1 組にする。
+      const encoded = encodeResult(Array.from({ length: result.depth }, (_, k) => straightenedFrame(result, k)));
+      const frames = encoded.frames.map((px, k) => ({
+        instanceNumber: k + 1,
+        imagePositionPatient: null,
+        pixels: framePixelsBase64(px),
+      }));
       const res = await httpSend<{ seriesInstanceUid: string; sopInstanceUids: string[] }>(
         "/api/series/derived",
         "POST",
@@ -544,19 +552,23 @@ export function CenterlineDialog({
           // 合成空間のため患者座標を付けない（設計 §10）。
           imageOrientationPatient: null,
           derivationDescription: `Straightened CPR from 3D centerline (${stFrame}, len=${result.lengthMm.toFixed(0)}mm)`,
+          rescaleSlope: encoded.rescaleSlope,
+          rescaleIntercept: encoded.rescaleIntercept,
+          rescaleType: encoded.rescaleType,
+          pixelPaddingValue: encoded.pixelPaddingValue,
           frames,
         },
       );
       emitDbChanged({ reason: "series-create", studyUids: [studyUid] });
       setStatus(t("centerline.straightenedSaved", { n: String(res.sopInstanceUids.length) }));
     } catch (e) {
-      setStatus(`${t("centerline.saveFailed")}: ${String(e)}`);
+      setStatus(`${t("centerline.saveFailed")}: ${saveErrorText(e)}`);
       // eslint-disable-next-line no-console
       console.error("[centerline] straighten save failed:", e);
     } finally {
       setSaving(false);
     }
-  }, [saving, volumeId, stArc, stCross, stHalf, stFrame, studyUid, seriesUid, seriesDesc, t]);
+  }, [saving, volumeId, stArc, stCross, stHalf, stFrame, studyUid, seriesUid, seriesDesc, t, encodeResult, saveErrorText]);
 
   // W/L 既定を volume の VOI から補正（一度だけ）。
   useEffect(() => {

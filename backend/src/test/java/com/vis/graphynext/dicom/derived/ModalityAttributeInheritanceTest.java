@@ -174,6 +174,28 @@ class ModalityAttributeInheritanceTest {
     }
 
     @Test
+    void sameQuantityDerivationKeepsTheSourceUnit() {
+        Attributes mr = new Attributes();
+        mr.setString(Tag.RescaleType, VR.LO, "ms");
+        assertEquals("ms", ModalityAttributeInheritance.sourceRescaleType("MR", mr));
+        // HU でない CT の計算画像を HU と書かない。
+        Attributes ct = new Attributes();
+        ct.setString(Tag.RescaleType, VR.LO, "mg/ml");
+        assertEquals("mg/ml", ModalityAttributeInheritance.sourceRescaleType("CT", ct));
+        // "US" は「未指定」。単位ではないので、モダリティの既定に従う。
+        ct.setString(Tag.RescaleType, VR.LO, "US");
+        assertEquals("HU", ModalityAttributeInheritance.sourceRescaleType("CT", ct));
+        assertNull(ModalityAttributeInheritance.sourceRescaleType("MR", ct));
+        assertEquals("BQML", ModalityAttributeInheritance.sourceRescaleType("PT", petTemplate()));
+
+        Attributes lut = new Attributes();
+        Attributes item = new Attributes();
+        item.setString(Tag.ModalityLUTType, VR.LO, "OD");
+        lut.newSequence(Tag.ModalityLUTSequence, 1).add(item);
+        assertEquals("OD", ModalityAttributeInheritance.sourceRescaleType("CR", lut));
+    }
+
+    @Test
     void suvAlreadyAppliedSeriesKeepsItsMarker() {
         // Units=GML / SUVType は「もう SUV 化済み」の印。これを落とすと二重に SUV 化される。
         Attributes tmpl = petTemplate();

@@ -51,6 +51,8 @@ import {
 import { getOrCreateVoiSync } from "./sync";
 import { computeOrientationMarkers, type OrientationMarkers } from "./orientation";
 import { getModalityCalibration } from "./pixelCalibration";
+import { setVolumeQuantity } from "./pixelQuantity";
+import { quantityOfImage } from "./pixelQuantitySource";
 import { installWheelSliceGate } from "./wheelScroll";
 import { VolumeMemoryExceededError } from "./volumeMemory";
 import { regularGrid, sliceGeometry, type SliceGeometry } from "./sliceGeometry";
@@ -286,7 +288,7 @@ export async function assembleCtSourceVolume(
     const px = img.getPixelData() as ArrayLike<number>;
     // 校正は pixelCalibration に一元化（preScale 二重適用を防ぐ）。scale/offset は
     // preScale 済みなら {1,0} なので、そのまま px[i]*scale+offset でモダリティ値になる。
-    const { scale, offset } = getModalityCalibration(img, recs[z].id);
+    const { scale, offset } = getModalityCalibration(img, recs[z].id, { suv: false });
     const base = z * sliceLen;
     for (let i = 0; i < sliceLen; i++) srcData[base + i] = Math.round(px[i] * scale + offset);
   }
@@ -374,7 +376,7 @@ function buildInterpolatedVolume(
     if (!img) return null;
     const px = img.getPixelData() as ArrayLike<number>;
     if (px.length !== sliceLen) return null;
-    const { scale, offset } = getModalityCalibration(img, id);
+    const { scale, offset } = getModalityCalibration(img, id, { suv: false });
     const v = new Float32Array(sliceLen);
     for (let i = 0; i < sliceLen; i++) v[i] = px[i] * scale + offset;
     slices.push(v);
@@ -434,6 +436,8 @@ export async function buildMprVolume(
   unifyPixelTypes(imageIds);
   const geometry = sliceGeometry(sliceInfosOf(imageIds));
   if (geometry.kind === "duplicates") throw new SliceDuplicatesError();
+  // この体積から作り直して保存するときの単位（元の画像が分かるのはここ）。
+  setVolumeQuantity(volumeId, imageIds.map(quantityOfImage));
   if (isCT) {
     const src = await assembleCtSourceVolume(imageIds, opts?.maxBytes, geometry);
     if (src && needsTiltCorrection(src.ippFirst, src.ippLast, src.iop)) {
