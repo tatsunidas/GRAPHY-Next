@@ -1,0 +1,12 @@
+{
+  "id": "host-save-check",
+  "name": "Host Save Check",
+  "version": "0.1.0",
+  "engines": { "graphy": ">=0.9.0", "os": ["win32", "darwin", "linux"] },
+  "description": "Fixture: exposes the host API to the save and tag checks.",
+  "author": "automator",
+  "license": "MIT",
+  "contributes": ["viewer2d.menu"],
+  "ui": "ui.js",
+  "permissions": []
+}
