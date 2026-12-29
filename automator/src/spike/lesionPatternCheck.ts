@@ -40,7 +40,12 @@ const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "lesion-pattern-check");
 const DEFAULT_IDS = [
   "CR-LN", "PR-CONFIRMED", "SD-STABLE", "PD-NADIR", "PD-NEW", "PD-NONTARGET", "NON-CR-NON-PD", "CR-NONTARGET-REMAINS",
   "CR-RECURRENCE", "TOO-SMALL", "T1-CR-CR", "T1-PR-NT-NOT-EVALUATED", "T1-NE-SUBSET", "T1-SUBSET-PD", "T2-CR",
+  "T1-CR-NT-NOT-EVALUATED", "T2-NOT-ALL-EVALUATED", "REAPPEAR-NOT-CR", "PR-SD-PR", "T2-CR-UNCONFIRMED",
 ];
+/** 入力の確認（QC）の場面を通す例。追跡の最初の病変で、描いた直後の表示と、誤った追跡 ID の拒否を見る。 */
+const QC_SCENE_ID = "PR-CONFIRMED";
+/** 標的の無い患者の例。径の和のグラフを出さないことを見る。 */
+const NO_TARGET_CHART_ID = "T2-CR";
 /** 1 本の線の長さの許容（mm）。画面の 1 画素（約 0.4 mm）の両端ぶんに余裕を足した値。 */
 const TOL_MM = 1.0;
 
@@ -327,6 +332,12 @@ const ORGAN_KEYS = ["liver", "lung", "spleen", "bone", "peritoneum", "kidney", "
 /** 編集欄で、追跡 ID・種類・状態・臓器・リンパ節を付ける。入力のたびにパネルが作り直されるので、欄は都度取り直す。 */
 async function setAttributes(viewer: Page, label: string, assigned: number[], l: LesionTruth): Promise<void> {
   await openEditor(viewer, label, assigned, null);
+  if (l.kind !== "target") {
+    // 種類を先に付ける。標的のまま基線に無い追跡 ID を入れる変更は、入力の確認で保存されない。
+    await viewer.getByTestId("le-lesion-type").selectOption(TYPE[l.kind]);
+    await viewer.waitForTimeout(600);
+    await openEditor(viewer, label, assigned, null);
+  }
   const id = viewer.getByTestId("le-tracking-id");
   await id.fill(String(l.trackingId));
   await id.blur();
@@ -351,6 +362,34 @@ async function setAttributes(viewer: Page, label: string, assigned: number[], l:
   }
   await viewer.getByTestId("le-editor-close").click();
   await viewer.waitForTimeout(600);
+}
+
+/**
+ * 入力の確認（QC）の場面。追跡の時点に ROI を 1 つ描いた直後（追跡 ID なし）に呼ぶ。
+ *  1. 箱に「追跡 ID が無い」が出て、その時点は NE・径の和なし
+ *  2. 編集欄で、基線に無い追跡 ID（9）を標的のまま入れる → 保存されず、理由が出て、欄が元の値に戻る
+ * 文は表示言語で変わるので、種別（data-kind）と番号で見る。
+ */
+async function qcScene(viewer: Page, id: string, label: string, date: string): Promise<void> {
+  const kinds = (await viewer.locator('[data-testid^="le-qc-item-"]').evaluateAll((es) => es.map((e) => e.getAttribute("data-kind")))) as string[];
+  check(kinds.length === 1 && kinds[0] === "tracking-id-missing", `${id} QC: 描いた直後は、箱に「追跡 ID が無い」が 1 件出る`, kinds);
+  const before = (await readPanel(viewer)).rows.find((r) => digits(r.date) === date);
+  check(!!before && code(before.response) === "NE" && !/\d/.test(before.sum), `${id} QC: 誤りの残る時点は NE で、径の和を出さない`, before);
+  await viewer.getByTestId("le-qc-fix-0").click();
+  await viewer.getByTestId("le-editor").waitFor({ state: "visible", timeout: 5000 });
+  const field = viewer.getByTestId("le-tracking-id");
+  await field.fill("9");
+  await field.blur();
+  await viewer.waitForTimeout(800);
+  const reason = (await viewer.getByTestId("le-editor-qc").count()) > 0 ? ((await viewer.getByTestId("le-editor-qc").textContent()) ?? "") : "";
+  check(reason.includes("#9"), `${id} QC: 基線に無い追跡 ID の標的は保存されず、編集欄に理由（#9）が出る`, reason);
+  check((await viewer.getByTestId("le-tracking-id").inputValue()) === "0", `${id} QC: 追跡 ID の欄が元の値（0）に戻る`);
+  const after = await readPanel(viewer);
+  check(!after.lesions.some((x) => x.tp === label && x.id === "#9"), `${id} QC: 病変の表に #9 の行ができていない`, after.lesions);
+  await viewer.getByTestId("le-editor-qc").scrollIntoViewIfNeeded().catch(() => {});
+  await viewer.screenshot({ path: path.join(OUT_DIR, `${id}-qc-rejected.png`) });
+  await viewer.getByTestId("le-editor-close").click();
+  await viewer.waitForTimeout(500);
 }
 
 async function runScenario(id: string): Promise<void> {
@@ -394,6 +433,7 @@ async function runScenario(id: string): Promise<void> {
         await openPanel(viewer);
         const row = (await readPanel(viewer)).rows.find((r) => digits(r.date) === tp.date);
         if (!row) throw new Error(`時点の行が見つからない（${tp.date}）`);
+        if (id === QC_SCENE_ID && tp.index === 1 && assigned.length === 0) await qcScene(viewer, id, row.label, tp.date);
         await setAttributes(viewer, row.label, assigned, l);
         assigned.push(l.trackingId);
         // 計測した病変（和に入るもの）は、表の計測値が真値と合うことを見る。
@@ -416,7 +456,16 @@ async function runScenario(id: string): Promise<void> {
         const measured = tp.lesions.filter((l) => !l.noRoi && l.status === "measured" && l.kind !== "nontarget").length;
         check(!!got && Math.abs(parseFloat(got.sum) - want.sld) <= TOL_MM * Math.max(1, measured), `${id} 時点 ${tp.index}: 径の和が ${want.sld} mm（許容 ${TOL_MM * Math.max(1, measured)} mm）`, got?.sum);
       } else if (tp.index > 0 && want.response === "NE") {
-        check(!!got && !/\d/.test(got.sum), `${id} 時点 ${tp.index}: 評価不能の時点に、径の和を出さない`, got?.sum);
+        // 基線に標的が無い例は、径の和の欄がどの時点も 0.0（計測の欠けによる空欄は、標的がある例だけ）。
+        const hasTargets = truth.timepoints[0].lesions.some((l) => l.kind === "target");
+        if (hasTargets) check(!!got && !/\d/.test(got.sum), `${id} 時点 ${tp.index}: 評価不能の時点に、径の和を出さない`, got?.sum);
+        else check(!!got && parseFloat(got.sum) === 0, `${id} 時点 ${tp.index}: 標的が無い例の径の和の欄は 0.0 のまま`, got?.sum);
+      }
+      check((await viewer.getByTestId("le-qc").count()) === 0, `${id} 時点 ${tp.index}: 属性を付け終えたら、入力の確認の箱が出ていない`);
+      if (id === NO_TARGET_CHART_ID && tp.index > 0) {
+        check((await viewer.getByTestId("le-chart-none").count()) === 1 && (await viewer.getByTestId("le-chart-svg").count()) === 0, `${id} 時点 ${tp.index}: 標的が無いので径の和のグラフを出さず、理由を出す`);
+        const text = (await viewer.getByTestId("lesion-evanesco-panel").textContent()) ?? "";
+        check(!/モダリティ（読めませんでした）|modality of .* \(not readable\)/i.test(text), `${id} 時点 ${tp.index}: 全病変が消失の時点に「モダリティを読めない」の逸脱が出ない`);
       }
       if (tp.index === truth.timepoints.length - 1) {
         check(code(p.bor) === truth.expected.bor, `🔴 ${id}: 最良総合効果が ${truth.expected.bor}`, p.bor);
