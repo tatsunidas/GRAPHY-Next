@@ -97,10 +97,6 @@ public class AiResultService {
         for (AiMaskRevision r : maskRevisions.findAllByOrderByIdAsc()) {
             edited.put(key(r.getSeriesInstanceUid(), r.getSopInstanceUid()), r);
         }
-        Map<String, AiMaskRevision> edited = new HashMap<>();
-        for (AiMaskRevision r : maskRevisions.findAllByOrderByIdAsc()) {
-            edited.put(key(r.getSeriesInstanceUid(), r.getSopInstanceUid()), r);
-        }
         List<AiResult> out = new ArrayList<>();
         int notChecked = 0;
         for (DicomInstance i : source.perInstanceCandidates()) {
