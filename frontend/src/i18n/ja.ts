@@ -111,6 +111,7 @@ import k_roi from "./ja/roi";
 import k_roiCompare from "./ja/roiCompare";
 import k_roiFeat from "./ja/roiFeat";
 import k_roiMgr from "./ja/roiMgr";
+import k_roiRules from "./ja/roiRules";
 import k_roiSeries from "./ja/roiSeries";
 import k_roiStats from "./ja/roiStats";
 import k_saveSc from "./ja/saveSc";
@@ -271,6 +272,7 @@ export const ja: Record<string, string> = {
   ...k_roiCompare,
   ...k_roiFeat,
   ...k_roiMgr,
+  ...k_roiRules,
   ...k_roiSeries,
   ...k_roiStats,
   ...k_saveSc,

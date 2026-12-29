@@ -30,6 +30,8 @@ const dict: Record<string, string> = {
   "sc.toolAngle": "Angle（角度計測）",
   "sc.toolRoiRect": "ROI 矩形（Rectangle）",
   "sc.toolRoiEllipse": "ROI 楕円（Ellipse）",
+  "sc.brushSmaller": "ブラシを小さくする（ブラシ・消しゴムの使用中）",
+  "sc.brushLarger": "ブラシを大きくする（ブラシ・消しゴムの使用中）",
   "sc.toolRoiRange": "ROI 範囲選択",
   "sc.toolCrosshairs": "Crosshairs（MPR 連動十字線）",
   "sc.navNextSlice": "次のスライスへ",

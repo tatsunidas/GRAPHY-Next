@@ -3,6 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 /** Ctrl+Z / Ctrl+Shift+Z（Mac は ⌘）で、ROI・塗りの編集を取り消す・やり直す。 */
+import { takeSideEffects } from "./writeGuard";
 import { setEditSeriesResolver } from "./editHistory";
 import { getRoiMaskMeta } from "./roiMaskStore";
 import { utilities } from "@cornerstonejs/core";
@@ -26,7 +27,7 @@ const onKey = (e: KeyboardEvent) => {
 /** 何か所から呼んでもリスナは 1 つ。戻り値で解除する。 */
 export function installEditUndoKeys(): () => void {
   setEditSeriesResolver((id) => getRoiMaskMeta(id)?.scope?.seriesUid);
-    installUpstreamHistory((utilities as unknown as { HistoryMemo: { DefaultHistoryMemo: MemoStore } }).HistoryMemo.DefaultHistoryMemo);
+    installUpstreamHistory((utilities as unknown as { HistoryMemo: { DefaultHistoryMemo: MemoStore } }).HistoryMemo.DefaultHistoryMemo, takeSideEffects);
   if (users++ === 0) window.addEventListener("keydown", onKey);
   return () => {
     if (--users === 0) window.removeEventListener("keydown", onKey);

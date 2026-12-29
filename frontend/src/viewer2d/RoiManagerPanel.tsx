@@ -82,6 +82,9 @@ import type { MaskReplaceContextResult, MaskToContoursResult } from "../viewer/v
 import { FillToggle } from "./FillToggle";
 import { installRoiFill, roiFillOpacity } from "../viewer/roiFill";
 import { foldKey, toggleFold, type FoldList } from "./roiFold";
+import EditRulesBox from "./EditRulesBox";
+import { setRuleAreas } from "../viewer/editRules";
+import { isSegmentLocked, setSegmentLocked } from "../viewer/writeGuard";
 
 const LABELMAP = csToolsEnums.SegmentationRepresentations.Labelmap;
 
@@ -412,7 +415,13 @@ export function RoiManagerPanel({
     setRoiMaskMeta(itemId, { scope: { ...cur, z: cur.z === "all" ? (base.z ?? 0) : "all" } });
   };
   // 塗りの ROI（segment 1 つ）を削除。最後の 1 つなら（removeMaskSegment が）マスクごと消す。
+  const toggleLock = (r: PaintedRoiRow) => {
+    setSegmentLocked(r.maskId, r.segIndex, !isSegmentLocked(r.maskId, r.segIndex));
+    refresh();
+  };
+
   const deletePainted = (r: PaintedRoiRow) => {
+    if (isSegmentLocked(r.maskId, r.segIndex)) return void window.alert(t("roiRules.lockedKept"));
     if (!window.confirm(t(r.single ? "roiMgr.deleteMaskConfirm" : "roiMgr.deleteSegmentConfirm"))) return;
     removeMaskSegment(r.maskId, r.segIndex);
     setSelected((s) => { const n = new Set(s); n.delete(r.key); return n; });
@@ -458,6 +467,10 @@ export function RoiManagerPanel({
     r.rowKind === "painted" ? { kind: "painted", maskId: r.maskId, segIndex: segFilterOf(r) } : { kind: "shape", uid: (r as { uid: string }).uid },
   );
   const [replace, setReplace] = useState<{ context: MaskReplaceContext; rois: ReplaceRoi[] } | null>(null);
+  useEffect(() => {
+    setRuleAreas(selectedRows.map((r) => (r.rowKind === "painted" ? { kind: "painted", maskId: r.maskId, segIndex: r.segIndex } : { kind: "shape", uid: (r as { uid: string }).uid })));
+  });
+  useEffect(() => () => setRuleAreas([]), []);
   const canReplace = selectedRows.length > 0 && selectedRows.every((r) => r.rowKind === "painted" || (r.rowKind === "shape" && r.kind === "area"));
   const openReplace = () => {
     if (!onMaskReplaceContext) return;
@@ -1063,10 +1076,16 @@ export function RoiManagerPanel({
           <input type="checkbox" checked={selected.has(r.key)} onChange={() => toggleSelect(r.key)} title={t("roiMgr.select")} data-testid="roi-row-select" />
           <span title={t("roiMgr.iconPainted")} style={{ color: col ?? "#5a6672" }}>▨</span>
           <SyncedNameInput
-            style={nameInRow} title={r.maskId}
+            style={{ ...nameInRow, minWidth: 40 }} title={r.maskId}
             value={r.name}
             onValueChange={rename}
           />
+          <button
+            onClick={() => toggleLock(r)} style={eyeBtn} data-testid="roi-row-lock" aria-pressed={isSegmentLocked(r.maskId, r.segIndex)}
+            title={t(isSegmentLocked(r.maskId, r.segIndex) ? "roiRules.unlock" : "roiRules.lock")}
+          >
+            {isSegmentLocked(r.maskId, r.segIndex) ? "🔒" : "🔓"}
+          </button>
           <button onClick={() => deletePainted(r)} style={delBtn} title={t("common.delete")} data-testid="roi-row-delete">🗑</button>
         </div>
         <PaintedSummary maskId={r.maskId} segIndex={r.segIndex} />
@@ -1253,9 +1272,9 @@ export function RoiManagerPanel({
     selectRois(groupAnnUids(gid));
     setSelected(new Set(g.rois.filter((r) => r.rowKind !== "shape").map((r) => r.key)));
   };
-  // 一括削除の共通部分（グループ・選択・見出し）。ロック中の形の ROI・計測は残し、塗り ROI・球はロックの対象外。
+  // 一括削除の共通部分（グループ・選択・見出し）。ロック中の形の ROI・計測・塗り ROI は残し、球はロックの対象外。
   const deleteRows = (rois: RoiRow[], measures: MeasureRow[], confirmText: (n: number) => string) => {
-    const plan = planDelete(rois, measures, isRoiLocked);
+    const plan = planDelete(rois, measures, isRoiLocked, (r) => isSegmentLocked(r.maskId, r.segIndex));
     if (plan.total === 0) {
       if (plan.keptLocked > 0) emitToast(t("roi.keptLocked", { n: plan.keptLocked }));
       return;
@@ -1530,6 +1549,8 @@ export function RoiManagerPanel({
         () => [],
         "roi",
       )}
+
+      {shapeCount + paintedRows.length > 0 && <EditRulesBox selectedCount={operands.length} />}
 
       {shapeCount + paintedRows.length > 0 && (
         <div style={opsBar}>

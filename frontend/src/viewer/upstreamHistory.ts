@@ -20,19 +20,35 @@ export interface MemoStore {
 
 const hooked = new WeakSet<MemoStore>();
 
-export function installUpstreamHistory(store: MemoStore): void {
+export interface SideEffect {
+  undo: () => void;
+  redo: () => void;
+}
+
+export function installUpstreamHistory(store: MemoStore, sideEffects: () => SideEffect | null = () => null): void {
   if (hooked.has(store)) return;
   hooked.add(store);
   const original = store.push.bind(store);
   store.push = (item: unknown) => {
     const memo = original(item) as Memo | undefined;
+    const source = item as Memo | undefined;
+    const side = source?.operationType === "labelmap" ? sideEffects() : null;
     if (memo?.operationType === "annotation" || memo?.operationType === "labelmap") {
       pushEdit({
         kind: memo.operationType === "annotation" ? "shape" : "paint",
         targetId: (memo.operationType === "annotation" ? memo.id : memo.segmentationId) ?? "",
-        undo: () => memo.restoreMemo(true),
-        redo: () => memo.restoreMemo(false),
+        undo: () => {
+          memo.restoreMemo(true);
+          side?.undo();
+        },
+        redo: () => {
+          memo.restoreMemo(false);
+          side?.redo();
+        },
       });
+    } else if (side) {
+      // 塗り先は変わらず、ほかの塗りだけが変わった操作（消しゴム「すべて」など）。
+      pushEdit({ kind: "paint", targetId: source?.segmentationId ?? "", undo: side.undo, redo: side.redo });
     }
     return memo;
   };

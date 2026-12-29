@@ -10,6 +10,7 @@
  * Viewer2D 内部の命令的操作（Fit/回転/Invert/LUT…）を外から起動するための薄い仲介。
  * referenceLines/sliceSync と同じモジュールレベル・レジストリ方式。
  */
+import type { BrushBounds } from "./brushSize";
 import type { PluginAlgorithm } from "../plugins/pluginTypes";
 import type { ToneState } from "./tileTone";
 import type { PresentationDisplay } from "./xaPresentationApply";
@@ -920,8 +921,10 @@ export interface ViewerCommands {
    * `exclusive` が true（既定）なら他の選択は外す。
    */
   selectRoi(roiUid: string | null, exclusive?: boolean): void;
-  /** ROI ブラシ径(px)。 */
-  setBrushSize(size: number): void;
+  /** ROI ブラシの直径（mm。画素間隔の無い画像は画素）。 */
+  setBrushSize(diameter: number): void;
+  /** 表示中の画像で使えるブラシの直径の範囲。 */
+  getBrushBounds(): BrushBounds | null;
   /** 2D Wand のトレランス（シード輝度からの許容差）。 */
   setWandTolerance(tol: number): void;
   /**

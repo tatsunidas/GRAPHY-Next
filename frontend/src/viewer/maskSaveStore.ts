@@ -54,7 +54,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let queue: Promise<void> = Promise.resolve();
 let failureToasted = false;
 
-function allMaskIds(): string[] {
+export function allMaskIds(): string[] {
   try {
     return (((csSeg.state as AnyObj).getSegmentations?.() ?? []) as { segmentationId: string }[]).map((s) => s.segmentationId);
   } catch {
@@ -283,6 +283,7 @@ export async function restoreMasks(patientKey: string, vp: AnyObj): Promise<numb
         ...(meta.groupId ? { groupId: meta.groupId, groupName: meta.groupName } : {}),
         ...(meta.custom ? { custom: meta.custom } : {}),
         ...(meta.segmentLabels ? { segmentLabels: meta.segmentLabels } : {}),
+        ...(meta.lockedSegments ? { lockedSegments: meta.lockedSegments } : {}),
       });
       known.set(uid, { maskId: id, version: summary.version });
       const now = toSavedMaskMeta(getRoiMaskMeta(id));

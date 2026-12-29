@@ -98,7 +98,8 @@ describe("matchesShortcut — キー画像", () => {
     const ids = ["keyimage-toggle", "keyimage-next", "keyimage-prev"];
     const mine = SHORTCUTS.filter((s) => ids.includes(s.id));
     for (const m of mine) {
-      const clash = SHORTCUTS.filter((s) => s.id !== m.id && s.combo.toLowerCase() === m.combo.toLowerCase());
+      // [ ] は、ブラシ・消しゴムの使用中だけ直径に使う（画面側で先に判定する）。
+      const clash = SHORTCUTS.filter((s) => s.id !== m.id && !s.id.startsWith("brush-") && s.combo.toLowerCase() === m.combo.toLowerCase());
       expect(clash.map((c) => c.id)).toEqual([]);
     }
   });

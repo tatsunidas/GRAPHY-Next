@@ -18,7 +18,7 @@ import { ensureStackMetadata, maskDepthContext } from "./maskVolume";
 import { maskVolumeFromLabels, type MaskDepthContext } from "./depthVolume";
 import { isEditOff, setEditOff, setRoiMaskMeta } from "./roiMaskStore";
 import { morph3dProblem, morphology, type Morph3dProblem, type MorphDim, type MorphInput, type MorphOp } from "./morphology";
-import { recordMaskEdit } from "./maskEditRecord";
+import { recordToolPaint, sliceGuard } from "./writeGuard";
 
 /** 整形の入力 1 件。塗りの `segIndex` は読む値（無ければ非 0 すべて）、`writeIndex` は行の segment。 */
 export type MorphOperand =
@@ -193,9 +193,14 @@ export async function runMorph(
     const vm = id ? img(id)?.voxelManager : null;
     if (!vm) return;
     let touched = false;
+    const guard = sliceGuard(target.maskId, src.stack[s], target.writeIndex, target.writeIndex);
     for (let i = 0; i < len; i++) {
       const cur = vm.getAtIndex(i) as number;
       const want = res[s * len + i] === 1;
+      if ((own(cur) || (want && cur === 0)) && want !== own(cur) && !guard.allows(i)) {
+        if (own(cur)) written[s * len + i] = 1;
+        continue;
+      }
       if (own(cur)) {
         if (want) written[s * len + i] = 1;
         else {
@@ -219,7 +224,7 @@ export async function runMorph(
   csSeg.triggerSegmentationEvents.triggerSegmentationDataModified(target.maskId, local, target.writeIndex);
   // 控えのスライス番号は塗りの中の番号にそろえる。
   const own2local = (s: number) => m?.labelmapIds.indexOf(labelmaps[s] as string) ?? s;
-  recordMaskEdit(target.maskId, m?.labelmapIds ?? labelmaps, priors.map((p) => ({ ...p, z: own2local(p.z) })), target.writeIndex);
+  recordToolPaint(target.maskId, m?.labelmapIds ?? labelmaps, priors.map((p) => ({ ...p, z: own2local(p.z) })), target.writeIndex);
   const painted = src.stack.map((_, s) => s).filter((s) => hasForeground(written, s));
   setScopeZFromForeground(target.maskId, src.stack, painted);
   return { status: "ok", segId: target.maskId, before, after: amountOf(src, written) };

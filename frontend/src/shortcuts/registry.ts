@@ -48,6 +48,9 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "tool-roi-range", combo: "S", descriptionKey: "sc.toolRoiRange", group: "tools" },
   { id: "tool-crosshairs", combo: "C", descriptionKey: "sc.toolCrosshairs", group: "tools", planned: true },
 
+  { id: "brush-smaller", combo: "[", descriptionKey: "sc.brushSmaller", group: "tools" },
+  { id: "brush-larger", combo: "]", descriptionKey: "sc.brushLarger", group: "tools" },
+
   // --- 画像ナビゲーション ---
   // テンキーの 2 / 8 も受ける（NumLock の状態に関係なく 1 打鍵 = 1 スライス）。
   { id: "nav-next-slice", combo: "ArrowDown", codes: ["Numpad2"], descriptionKey: "sc.navNextSlice", group: "navigation" },
