@@ -392,6 +392,41 @@ async function qcScene(viewer: Page, id: string, label: string, date: string): P
   await viewer.waitForTimeout(500);
 }
 
+/**
+ * 区分「対象外」の場面。最後の時点の判定を確かめた後に呼ぶ。
+ *  1. 病変でない線を 1 本足す → 入力の確認の箱に「追跡 ID が無い」が出て、その時点は NE
+ *  2. ［修正］→ 区分を対象外にする → 箱が消え、判定が元に戻り、「対象外の ROI」に 1 件、警告に件数 1
+ */
+async function excludedScene(viewer: Page, id: string, tp: TpTruth, wantResponse: string): Promise<void> {
+  const l = tp.lesions.find((x) => !x.noRoi);
+  if (!l) throw new Error("対象外の場面: ROI のある病変が無い");
+  const c = l.centerLps ?? l.centerBodyMm;
+  await closePanel(viewer);
+  check(await gotoZ(viewer, c[2], tp.grid.thicknessMm), `${id} 対象外: 病変 ${l.id} のスライスを表示できる`, await currentZ(viewer));
+  // 病変から 35 mm 離れた所に 16 mm の線（病変でない計測）。
+  await drawLine(viewer, tp.grid, [c[0] - 8, c[1] + 35, c[2]], [c[0] + 8, c[1] + 35, c[2]]);
+  await openPanel(viewer);
+  await viewer.waitForTimeout(1200);
+  const kinds = (await viewer.locator('[data-testid^="le-qc-item-"]').evaluateAll((es) => es.map((e) => e.getAttribute("data-kind")))) as string[];
+  check(kinds.length === 1 && kinds[0] === "tracking-id-missing", `${id} 対象外: 病変でない線を足すと、箱に「追跡 ID が無い」が 1 件出る`, kinds);
+  const before = (await readPanel(viewer)).rows.find((r) => digits(r.date) === tp.date);
+  check(!!before && code(before.response) === "NE", `${id} 対象外: 区分を付ける前は、その時点が NE`, before);
+  await viewer.getByTestId("le-qc-fix-0").click();
+  await viewer.getByTestId("le-editor").waitFor({ state: "visible", timeout: 5000 });
+  await viewer.getByTestId("le-lesion-type").selectOption("EXCLUDED");
+  await viewer.waitForTimeout(1000);
+  check((await viewer.getByTestId("le-qc").count()) === 0, `${id} 対象外: 区分を対象外にすると、入力の確認の箱が消える`);
+  const after = (await readPanel(viewer)).rows.find((r) => digits(r.date) === tp.date);
+  check(!!after && code(after.response) === wantResponse, `🔴 ${id} 対象外: 判定が元の ${wantResponse} に戻る`, after);
+  check(!!after && !!before && after.sum !== before.sum && /\d/.test(after.sum), `${id} 対象外: 径の和が出る`, after?.sum);
+  check((await viewer.locator('[data-testid^="le-excluded-item-"]').count()) === 1, `${id} 対象外: 「対象外の ROI」の一覧に 1 件出る`);
+  const warn = (await viewer.getByTestId("le-warnings").textContent().catch(() => "")) ?? "";
+  const n = /対象外にした ROI が (\d+) 件/.exec(warn)?.[1] ?? /(\d+) ROI\(s\) are marked Excluded/.exec(warn)?.[1];
+  check(n === "1", `${id} 対象外: 警告に、対象外にした ROI の件数 1 が出る`, warn);
+  await viewer.getByTestId("le-excluded").scrollIntoViewIfNeeded().catch(() => {});
+  await viewer.screenshot({ path: path.join(OUT_DIR, `${id}-excluded.png`) });
+}
+
 async function runScenario(id: string): Promise<void> {
   const dir = path.join(PHANTOM_DIR, id);
   if (!fs.existsSync(path.join(dir, "truth.json"))) throw new Error(`${dir} に truth.json がありません（ファントムを作ってください）`);
@@ -475,6 +510,7 @@ async function runScenario(id: string): Promise<void> {
         await viewer.locator('[data-testid="le-header"]').first().scrollIntoViewIfNeeded().catch(() => {});
         await viewer.screenshot({ path: path.join(OUT_DIR, `${id}-final.png`) });
       }
+      if (id === QC_SCENE_ID && tp.index === truth.timepoints.length - 1) await excludedScene(viewer, id, tp, want.response);
       // 記録の保存（最後の描画から 1.5 秒後）を待ってから閉じる。
       await viewer.waitForTimeout(3000);
       await viewer.close().catch(() => {});
