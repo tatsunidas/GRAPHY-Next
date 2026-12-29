@@ -434,6 +434,13 @@ export const SETTINGS_REGISTRY: CategoryDef[] = [
             default: false,
             helpKey: "viewer2d.hanging.manage.autoHelp",
           },
+          {
+            key: "viewer.priorAutoCompare",
+            labelKey: "settings.field.priorAutoCompare",
+            type: "toggle",
+            default: false,
+            helpKey: "settings.field.priorAutoCompare.help",
+          },
         ],
       },
       {

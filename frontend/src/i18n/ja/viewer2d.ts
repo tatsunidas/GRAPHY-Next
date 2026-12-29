@@ -129,6 +129,7 @@ const dict: Record<string, string> = {
   "viewer2d.crossPoint.foreignNoInverse": "非剛体の位置合わせは逆向きに写せないため、点を示せません",
   "viewer2d.crossPoint.viaRecord": "位置合わせに基づく（誤差あり）",
   "viewer2d.crossPoint.viaSro": "位置合わせ（SRO）に基づく（誤差あり）",
+  "viewer2d.crossPoint.viaManual": "指した 2 点の平行移動に基づく（回転は直りません）",
   "viewer2d.crossPoint.hint": "3D ポイント: クリックまたはドラッグで点を指すと、同じ患者・同じ座標系の他のタイルにも同じ位置が示されます（Sync ON のタイルはそのスライスへ移ります）。Esc で消します。",
   "viewer2d.refLines.toggle": "リファレンスライン ON/OFF（他シリーズの現在スライス面が交差する線を表示）",
   "viewer2d.toolPanel.label": "ツールパネルを表示",

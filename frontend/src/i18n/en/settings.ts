@@ -252,6 +252,8 @@ const dict: Record<string, string> = {
   "settings.field.showOverlay.help": "Show patient name, slice number, etc. on the image.",
   "settings.field.toolPanelDefault": "Expand series view tool panel by default",
   "settings.field.toolPanelDefault.help": "Open the slider/tool panel when a series view is opened in the 2D viewer or main window. When off, only the image is shown; use the button at the image top-right to open it.",
+  "settings.field.priorAutoCompare": "Show the prior study automatically when a study is opened",
+  "settings.field.priorAutoCompare.help": "Places the earlier study of the same modality with the same patient ID on the right and aligns it. Opening takes longer and uses more memory.",
   "settings.field.defaultZoom": "Default zoom (%)",
   "settings.field.cineFps": "Cine speed (fps)",
   "settings.sec.angio": "Angiography (XA) analysis",

@@ -17,6 +17,8 @@
  * スライスは単純同期/マージンを表現できないため自前 coordinator にする。
  */
 
+import { linkBetween, type LinkedMap, type PriorEnd } from "./priorLink";
+
 export type SliceSyncMode = "coordinate" | "simple";
 
 export interface SliceSyncState {
@@ -40,6 +42,8 @@ interface Entry {
   group?: string;
   getState: () => SliceSyncState;
   applyIndex: (z: number) => void;
+  /** どのシリーズか。別の日の検査との対応（{@link ./priorLink}）を引くのに使う。 */
+  series?: () => PriorEnd;
 }
 
 const entries = new Map<string, Entry>();
@@ -117,6 +121,25 @@ function coordinateTarget(
   return { z: best, within: bestD <= marginMm };
 }
 
+type Vec3 = [number, number, number];
+
+/**
+ * 対応づけた検査どうしの同期: source の断面の上の点を相手の座標系へ写し、相手自身の法線で最も近い Z を返す。
+ * 写した断面の向きが相手と 45°以上違う（横断と矢状など）・幾何が無い → null（動かさない。枚数送りにもしない）。
+ */
+function linkedTarget(src: SliceSyncState, st: SliceSyncState, linked: LinkedMap): number | null {
+  const n = src.normal;
+  const ipp = src.ipps[src.index];
+  if (!n || !ipp || !st.normal) return null;
+  const a = linked.anchor;
+  const off = dot3(a, n) - dot3(ipp, n);
+  const p: Vec3 = [a[0] - off * n[0], a[1] - off * n[1], a[2] - off * n[2]];
+  const q = linked.map(p);
+  const r = linked.map([p[0] + n[0], p[1] + n[1], p[2] + n[2]]);
+  if (Math.abs(dot3([r[0] - q[0], r[1] - q[1], r[2] - q[2]], st.normal)) <= Math.SQRT1_2) return null;
+  return coordinateTarget(st, dot3(q, st.normal), st.normal)?.z ?? null;
+}
+
 /**
  * source のスライス変化を全フォロワーへ伝播する。
  * source 自身の index は呼び出し前に確定している前提（getState が最新を返す）。
@@ -152,7 +175,11 @@ export function publishSlice(sourceId: string): void {
       continue;
     }
     let target: number | null = null;
-    if (mode === "coordinate" && srcPos != null && srcNormal) {
+    const linked = src.series && e.series ? linkBetween(src.series(), e.series()) : null;
+    if (linked) {
+      // 対応づけは座標の写しなので、単純同期の設定でも座標で合わせる。
+      target = linkedTarget(srcState, st, linked);
+    } else if (mode === "coordinate" && srcPos != null && srcNormal) {
       const r = coordinateTarget(st, srcPos, srcNormal);
       if (r != null) {
         // 共平面なら常に世界座標の最近傍スライスへスナップする。

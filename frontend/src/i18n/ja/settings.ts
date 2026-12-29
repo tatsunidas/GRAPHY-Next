@@ -252,6 +252,8 @@ const dict: Record<string, string> = {
   "settings.field.showOverlay.help": "患者名・スライス番号などを画像上に表示します。",
   "settings.field.toolPanelDefault": "シリーズビューのツールパネルを既定で展開",
   "settings.field.toolPanelDefault.help": "2D ビューワとメイン画面のシリーズビューを開いたとき、スライダーなどのツールパネルを最初から開きます。オフでは画像のみ表示し、画像右上のボタンで開けます。",
+  "settings.field.priorAutoCompare": "検査を開いたら、前回検査を自動で並べる",
+  "settings.field.priorAutoCompare.help": "同じ患者 ID の、日付が前の同じモダリティの検査を右に並べて、位置を合わせます。オンにすると、開く時間とメモリの使用が増えます。",
   "settings.field.defaultZoom": "初期ズーム(%)",
   "settings.field.cineFps": "シネ速度(fps)",
   "settings.sec.angio": "アンギオ（XA）解析",

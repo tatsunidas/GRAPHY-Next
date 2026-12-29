@@ -129,6 +129,7 @@ const dict: Record<string, string> = {
   "viewer2d.crossPoint.foreignNoInverse": "A deformable registration cannot be inverted — point not shown",
   "viewer2d.crossPoint.viaRecord": "Based on registration (approximate)",
   "viewer2d.crossPoint.viaSro": "Based on registration (SRO, approximate)",
+  "viewer2d.crossPoint.viaManual": "Based on a shift between two picked points (rotation not corrected)",
   "viewer2d.crossPoint.hint": "3D Point: click or drag to mark a point; other tiles of the same patient and coordinate system show the same position (tiles with Sync ON jump to that slice). Esc clears it.",
   "viewer2d.toolPanel.label": "Show tool panel",
   "viewer2d.scaleBar.label": "Scale bar",

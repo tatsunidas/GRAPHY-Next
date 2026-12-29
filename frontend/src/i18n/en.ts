@@ -154,6 +154,7 @@ import k_vi from "./en/vi";
 import k_video from "./en/video";
 import k_viewer from "./en/viewer";
 import k_viewer2d from "./en/viewer2d";
+import k_priorCompare from "./en/priorCompare";
 import k_viewer3d from "./en/viewer3d";
 import k_virtualEndo from "./en/virtualEndo";
 import k_volume from "./en/volume";
@@ -321,6 +322,7 @@ export const en: Record<string, string> = {
   ...k_video,
   ...k_viewer,
   ...k_viewer2d,
+  ...k_priorCompare,
   ...k_viewer3d,
   ...k_virtualEndo,
   ...k_volume,

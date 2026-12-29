@@ -70,6 +70,9 @@ export interface LoadedRegVolume {
   readonly quantities?: readonly PixelQuantity[];
 }
 
+/** 見積りがこれを超えたら、読み込む前に確認する（約 1.2 GB）。 */
+export const REG_CONFIRM_BYTES = 1_200_000_000;
+
 /** 読み込み前の見積り。**着手前に予測して確認する**（設計 §7-1）。 */
 export interface VolumeEstimate {
   readonly bytes: number;
