@@ -34,7 +34,7 @@ export interface CurveFrame {
 
 const CATMULL_ROM_ALPHA = 0.5; // centripetal
 export const MIN_CHORD = 1e-6;
-const SAMPLES_PER_SEGMENT = 20; // 弧長サンプル表の密度
+export const SAMPLES_PER_SEGMENT = 20; // 弧長サンプル表の密度
 
 // ── ベクトル小道具（新規配列を返す純関数） ─────────────────────────
 const v = (a = 0, b = 0, c = 0): Vec3 => [a, b, c];
