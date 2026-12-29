@@ -7,6 +7,10 @@ export async function activate(host) {
   window.__segCheck = {
     hasApi: typeof host.listSegments === "function" && typeof host.loadSegmentMask === "function",
     list: () => host.listSegments(),
+    changes: 0,
+    subscribe() {
+      window.__segCheck.off = host.subscribeSegments(() => { window.__segCheck.changes++; });
+    },
     /** マスクの要約。値は同じタイルの getPixelData の同じ画素（スタック順の sliceIndex）から読む。 */
     async summary(segmentationId, segmentIndex) {
       const m = await host.loadSegmentMask(tile(), segmentationId, segmentIndex);

@@ -107,6 +107,11 @@ async function main(): Promise<void> {
     check(Array.isArray(before) && before.length === 0, "★ Wand の前はセグメントが 0 件", before);
     check((await viewer.evaluate(`window.__segCheck.mask("no-such-seg", 1)`)) === null, "★ 未知の segmentationId は null");
 
+    await viewer.evaluate("window.__segCheck.subscribe()");
+    const changes = async () => (await viewer!.evaluate("window.__segCheck.changes")) as number;
+    await viewer.waitForTimeout(500);
+    check((await changes()) === 0, "何もしていない間は通知が来ない");
+
     console.log("\n[3] Wand 3D で肝を取る");
     const wandAt = async (fx: number, fy: number): Promise<number> => {
       await viewer!.getByTestId("viewer2d-menu-roiTools").click();
@@ -132,6 +137,9 @@ async function main(): Promise<void> {
     await viewer.screenshot({ path: path.join(OUT_DIR, "1-wand.png") });
     console.log(`  Wand の Voxels filled: ${count}`);
     check(count > 0, "Wand 3D が領域を取った", count);
+
+    const afterWand = await changes();
+    check(afterWand >= 1, "★ Wand の後に変更の通知が来る", afterWand);
 
     console.log("\n[4] listSegments・loadSegmentMask");
     const segs = (await viewer.evaluate("window.__segCheck.list()")) as { tileId: string; segmentationId: string; segmentIndex: number; label: string | null; segmentLabel: string | null }[];
@@ -170,6 +178,7 @@ async function main(): Promise<void> {
     await viewer.waitForTimeout(2500);
     const count2 = Number(await viewer.getByTestId("wand-count").innerText());
     console.log(`  しきい値 ${thBefore} → ${await th.inputValue()}: Voxels filled ${count} → ${count2}`);
+    check((await changes()) > afterWand, "★ やり直しでも通知が来る", await changes());
     const sum2 = (await viewer.evaluate(`window.__segCheck.summary(${JSON.stringify(seg.segmentationId)}, ${seg.segmentIndex})`)) as Summary | null;
     if (count2 !== count) {
       check(!!sum2 && sum2.voxelCount === count2, `★ やり直した結果が読み直しに反映され、Voxels filled と一致（${sum2?.voxelCount} / ${count2}）`);
@@ -177,6 +186,12 @@ async function main(): Promise<void> {
       check(false, "しきい値を変えても領域が変わらず、反映の検査にならない（検査条件の問題）", { count, count2 });
     }
     await viewer.screenshot({ path: path.join(OUT_DIR, "2-after-threshold.png") });
+    await viewer.evaluate("window.__segCheck.off()");
+    const atOff = await changes();
+    await th.fill(thBefore);
+    await th.press("Enter");
+    await viewer.waitForTimeout(2500);
+    check((await changes()) === atOff, "解除の後は通知が来ない", [atOff, await changes()]);
   } finally {
     await driver.stop().catch(() => undefined);
   }

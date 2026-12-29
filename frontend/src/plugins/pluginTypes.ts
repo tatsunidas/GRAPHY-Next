@@ -1601,10 +1601,16 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    * 乗っているものだけ（別シリーズ・閉じたタイルのものは出ない）。`label`＝マスクの名前、`segmentLabel`＝
    * セグメントの名前で、付いていなければ `null`（名前を作らない）。
    *
-   * <p>**呼ぶたびに現在値を読む**。変更の通知は無いので、読み直すのはプラグインの仕事。
+   * <p>**呼ぶたびに現在値を読む**。変更は {@link subscribeSegments} で知れる（古い本体には無い）。
    * 古い本体ではこのメンバが無い（`typeof host.listSegments === "function"` で調べること）。
    */
   listSegments: (tileId?: string) => ViewerTileSegment[];
+  /**
+   * **マスク（セグメント）の追加・塗りの変更・名前の変更・削除の通知を受ける。** 何が変わったかは渡さないので、
+   * `listSegments` と `loadSegmentMask` で読み直す。続けて来る変更は 1 回にまとめる。戻り値を呼ぶと解除。
+   * **次の本体の版以降**（`typeof host.subscribeSegments === "function"` で調べること）。
+   */
+  subscribeSegments: (listener: () => void) => () => void;
   /**
    * **1 セグメントのマスクを読む**（H81）。`getRois` と `getPixelData(tileId, { sliceIndex })` と**同じ
    * スタック順の `sliceIndex`** で、**前景のあるスライスだけ**（疎）を cols×rows の 0/1（行優先）で返す。

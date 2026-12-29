@@ -76,6 +76,7 @@ import {
   toggleSplineFit,
 } from "../viewer/roiContourTools";
 import { getRoiMaskMeta, subscribeRoiMaskChanged, subscribeRoiMaskStore } from "../viewer/roiMaskStore";
+import { subscribeSegmentChanges } from "../viewer/segmentSubscription";
 import { markLabelVolume } from "../viewer/labelVolumeOrigin";
 import { getLoadedRois, registerRoiCollector, scheduleRoiSave } from "../viewer/roiSaveStore";
 import { startSolidAutosave } from "../viewer/roiSolidSync";
@@ -2759,6 +2760,16 @@ function TileGrid({
         const id = tileId ?? pluginTargets()[0];
         if (!id) return null;
         return queryViewerCommand(id, (c) => c.loadSegmentMask(segmentationId, segmentIndex)) ?? null;
+      },
+      subscribeSegments: (listener) => {
+        const ev = csToolsEnums.Events;
+        return subscribeSegmentChanges(
+          eventTarget,
+          [ev.SEGMENTATION_MODIFIED, ev.SEGMENTATION_DATA_MODIFIED, ev.SEGMENTATION_ADDED, ev.SEGMENTATION_REMOVED,
+            ev.SEGMENTATION_REPRESENTATION_ADDED, ev.SEGMENTATION_REPRESENTATION_REMOVED],
+          subscribeRoiMaskStore,
+          listener,
+        );
       },
       // ROI メタはタイルに依存しない（annotation は本体でグローバル）。登録済みタイルのどれかで解決できればよい。
       getRois3d: () => readRois3d(),
