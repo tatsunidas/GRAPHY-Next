@@ -10,6 +10,7 @@ import { useDateFormat, formatDateTime } from "../i18n/dateFormat";
 import { errorKey, type WatchBarView } from "../settings/importWatchView";
 import type { ReceiveAnonBar } from "../settings/receiveAnonView";
 import type { JobCounts } from "../computejobs/computeJobsView";
+import type { Operator } from "../operator/operator";
 
 export function StatusBar({
   status,
@@ -22,6 +23,8 @@ export function StatusBar({
   keepAwake,
   onOpenComputeJobs,
   onReloadList,
+  operator,
+  onOpenOperator,
 }: {
   status: AppStatus | null;
   error: string | null;
@@ -41,6 +44,10 @@ export function StatusBar({
   onOpenComputeJobs?: () => void;
   /** 新しい取り込みがあるとき、一覧を読み込み直す。 */
   onReloadList?: () => void;
+  /** この PC の利用者（読めるまで null。出さないときは渡さない）。 */
+  operator?: Operator | null;
+  /** 利用者の設定を開く。 */
+  onOpenOperator?: () => void;
 }) {
   const { t } = useI18n();
   useDateFormat(); // 書式の設定が変わったら再描画する
@@ -67,6 +74,15 @@ export function StatusBar({
         <span style={{ width: 9, height: 9, borderRadius: "50%", background: dot, display: "inline-block" }} />
         <span>{modeLabel}</span>
         {status && <span style={{ color: "#8a98a6" }}>v{status.version}</span>}
+        {operator && (
+          <button data-testid="statusbar-operator" style={{ ...reloadBtn, marginLeft: 12 }} onClick={onOpenOperator}>
+            {!operator.name
+              ? t("operator.bar.unset")
+              : operator.role
+                ? t("operator.bar.nameRole", { name: operator.name, role: t(`report.role.${operator.role}`) })
+                : t("operator.bar.name", { name: operator.name })}
+          </button>
+        )}
         {importWatch?.visible && (
           <span data-testid="statusbar-import-watch" style={{ display: "flex", alignItems: "center", gap: 8, marginLeft: 12 }}>
             {importWatch.error ? (

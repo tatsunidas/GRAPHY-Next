@@ -598,7 +598,7 @@ const dict: Record<string, string> = {
   "settings.mcp.enabled": "外部 AI クライアントからの接続を受け付ける",
   "settings.mcp.includePhi": "患者情報（氏名・患者 ID・生年月日・識別子の実値）を返す",
   "settings.mcp.includePhiHelp": "オフのときは患者情報を伏せ、検査・シリーズの識別子は仮の札にして返します。",
-  "settings.mcp.allowAnalysis": "解析の実行（Radiomics の特徴量・線量の DVH とガンマ解析）を許可する",
+  "settings.mcp.allowAnalysis": "解析の実行（Radiomics の特徴量・線量の DVH とガンマ解析）と、AI 結果の採否・モデル一覧の読み取りを許可する",
   "settings.mcp.allowAnalysisHelp": "元の画像・マスクは変更しません。計算結果はキャッシュに保存されます。",
   "settings.mcp.allowViewerControl": "2D ビューアの表示操作を許可する",
   "settings.mcp.allowViewerControlHelp": "いま見ている画面（2D ビューアで選んでいるタイル）が動きます。窓幅・スライス・向き・レイアウト・ツールの変更だけで、元に戻せます。ROI の作成・削除は、下の別の許可が要ります。",
@@ -928,5 +928,8 @@ const dict: Record<string, string> = {
   "settings.cat.recipe": "自動化（レシピ）",
   "settings.cat.facility": "施設の資料",
   "settings.cat.emr": "電子カルテ連携",
+  "settings.cat.operator": "利用者",
+  "settings.cat.aiModels": "AI モデル",
+  "settings.sec.operator": "この PC の利用者",
 };
 export default dict;

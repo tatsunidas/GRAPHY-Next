@@ -99,7 +99,10 @@ public class DemoModeFilter extends OncePerRequestFilter {
             new BlockedRoute(HttpMethod.DELETE, "/api/albums/**"),
             // 塗り ROI の保存は任意サイズのバイナリを共有 DB へ書き込む。一覧・画素の取得（GET）は通す。
             new BlockedRoute(HttpMethod.PUT, "/api/roi-masks/**"),
-            new BlockedRoute(HttpMethod.DELETE, "/api/roi-masks/**")
+            new BlockedRoute(HttpMethod.DELETE, "/api/roi-masks/**"),
+            // AI の結果の判断とモデルの確認は、共有 DB・設定への書き込み。一覧（GET）は通す。
+            new BlockedRoute(HttpMethod.POST, "/api/ai-reviews"),
+            new BlockedRoute(HttpMethod.PUT, "/api/ai-models/**")
     );
 
     private final AntPathMatcher matcher = new AntPathMatcher();

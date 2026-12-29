@@ -12,6 +12,8 @@ import { MonitorQcPanel } from "./MonitorQcPanel";
 import { WheelDiagnosticsPanel } from "./WheelDiagnosticsPanel";
 import { RenderEnvPanel } from "./RenderEnvPanel";
 import { PluginManagerPanel } from "./PluginManagerPanel";
+import { AiModelsPanel } from "./AiModelsPanel";
+import { notifyOperatorChanged } from "../operator/operator";
 import { AiPanel } from "./AiPanel";
 import { ComputePanel } from "./ComputePanel";
 import { McpPanel } from "./McpPanel";
@@ -108,6 +110,7 @@ export function SettingsDialog({
     }
     setMap((prev) => ({ ...prev, [field.key]: value }));
     saveSettings({ [field.key]: value }).catch((e: unknown) => setError(String(e)));
+    if (field.key.startsWith("operator.")) notifyOperatorChanged({ [field.key]: value });
   };
 
   const valueOf = (field: FieldDef): string => {
@@ -188,6 +191,8 @@ export function SettingsDialog({
               //    Electron main の ai-providers.json、鍵は safeStorage（fw/ai-routing-design.md §4.1）。
               //    `GET /api/settings` が平文で全件返すため、どこへ送る設定もそちらへ置かない。
               <AiPanel />
+            ) : category.id === "aiModels" ? (
+              <AiModelsPanel />
             ) : category.id === "compute" ? (
               // 接続先は main の compute-endpoints.json、トークンは safeStorage（fw/remote-compute-design.md §4）
               <ComputePanel />
@@ -213,6 +218,11 @@ export function SettingsDialog({
                   </section>
                 ))}
                 {category.id === "viewer" && <WheelDiagnosticsPanel />}
+                {category.id === "operator" && (
+                  <p data-testid="settings-operator-note" style={{ color: "#8a5a00", fontSize: 13, whiteSpace: "pre-line" }}>
+                    {t("operator.note")}
+                  </p>
+                )}
               </>
             )}
           </div>
@@ -342,7 +352,7 @@ function renderControl(field: FieldDef, t: TFn, raw: string, onChange: (f: Field
       );
     case "text":
     default:
-      return <input type="text" value={raw} onChange={(e) => onChange(field, e.target.value)} style={input} />;
+      return <input data-testid={`settings-field-${field.key}`} type="text" maxLength={field.maxLength} value={raw} onChange={(e) => onChange(field, e.target.value)} style={input} />;
   }
 }
 

@@ -69,7 +69,11 @@ public record PluginDescriptor(
         /** サービスを呼んでよいプラグインの id。呼ばれる側が許可を決める（無ければ services は配信しない）。 */
         List<String> callableBy,
         /** 呼ぶ側が必要とする能力の契約の範囲。例 {@code {"segmentation.lung-lobes": ">=1.0 <2.0"}}。 */
-        Map<String, String> requires) {
+        Map<String, String> requires,
+        /**
+         * 使うモデルの申告（{@link ModelSpec}）。{@link ModelSpec#sanitize} を通したものだけが配信される。
+         */
+        List<Map<String, Object>> models) {
 
     /**
      * 互換宣言。
