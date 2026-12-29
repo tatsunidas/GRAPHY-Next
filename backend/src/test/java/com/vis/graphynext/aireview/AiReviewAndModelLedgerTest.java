@@ -172,6 +172,30 @@ class AiReviewAndModelLedgerTest {
 
             JsonNode listing = call(200, "GET", "/api/ai-results", null);
             assertEquals(0, listing.get("notChecked").asInt());
+            // 「AI が生成した画像」は、派生画像と Parametric Map だけ。元の CT・SEG・GSPS・来歴の無い派生は違う
+            for (JsonNode r : listing.get("results")) {
+                String uid = r.get("seriesInstanceUid").asText();
+                JsonNode origin = call(200, "GET", "/api/ai-results/series/" + uid, null);
+                assertEquals(List.of("DERIVED", "PARAMETRIC_MAP").contains(r.get("kind").asText()),
+                        origin.get("aiGenerated").asBoolean(), r.get("kind").asText());
+            }
+            assertFalse(call(200, "GET", "/api/ai-results/series/1.2.3.4", null).get("aiGenerated").asBoolean());
+            // 本体で作った区域（プラグインの出所が無い）にも、区域ごとの来歴が残る
+            var byCore = new SegExportRequest.Segment(1, "ai roi", null, null, List.of(new SegExportRequest.Frame(
+                    "1.2.3.4.1", new double[] {0, 0, 0}, Base64.getEncoder().encodeToString(new byte[] {1, 0, 0, 0}))),
+                    null, null, new AiAlgorithm("SEMIAUTOMATIC", "nnInteractive", "1.0", null, null));
+            var made = app.getBean(SegExportService.class).export(new SegExportRequest("1.2.3", "1.2.3.4", 2, 2, IOP,
+                    new double[] {1, 1}, 1, null, "seg", List.of(byCore), null));
+            JsonNode history = call(200, "GET", "/api/ai-results", null).get("results");
+            JsonNode core = null;
+            for (JsonNode r : history) {
+                if (r.get("seriesInstanceUid").asText().equals(made.seriesInstanceUid())) {
+                    core = r;
+                }
+            }
+            assertEquals("nnInteractive", core.get("algorithms").get(0).get("name").asText());
+            assertEquals("SEMIAUTOMATIC", core.get("algorithms").get(0).get("type").asText());
+            assertFalse(core.get("seriesDescription").asText().startsWith("[Plugin]"));
             assertEquals(List.of("DERIVED", "PARAMETRIC_MAP", "PRESENTATION_STATE", "SEG"),
                     listing.get("results").findValuesAsText("kind").stream().sorted().toList(),
                     "来歴のある 4 件だけ。来歴の無い SEG・派生と元の CT は出ない");
@@ -227,7 +251,7 @@ class AiReviewAndModelLedgerTest {
             assertEquals(3, after.size());
             assertEquals(before, after.get(0), "過去の行は変わらない");
             JsonNode unreviewed = call(200, "GET", "/api/ai-results?unreviewedOnly=true", null);
-            assertEquals(4, unreviewed.get("results").size(), "取り消すと未確認に戻る");
+            assertEquals(5, unreviewed.get("results").size(), "取り消すと未確認に戻る");
             // 更新・削除の口は無い（本体の例外処理は、未対応のメソッドを 500 で返す）
             assertTrue(call(500, "PUT", "/api/ai-reviews", Map.of()).get("message").asText().contains("not supported"));
             call(500, "DELETE", "/api/ai-reviews", null);

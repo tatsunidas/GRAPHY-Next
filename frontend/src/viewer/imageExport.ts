@@ -4,6 +4,7 @@
  */
 // 画像の書き出し（PNG・JPEG・TIFF）の規則と符号化。DOM を使うのは `domRasterCodec` だけ（試験では偽物に差し替える）。
 // 校正値は `pixelCalibration` 経由で読んだものだけを受け取る（ここでは slope / intercept を掛けない）。
+import { stampRaster } from "./aiStamp";
 import { encodeFloat32Tiff } from "./tiffFloat32";
 import { encode8bitTiff } from "./tiffEncode";
 import type { CaptureOptions } from "./screenCaptureCompose";
@@ -338,6 +339,8 @@ export interface ExportInputs {
   screenPixelSpacing: [number, number] | null;
   /** 原寸・数値のまま: 読んだ画素。 */
   source: PixelSource | null;
+  /** AI が生成した画像。原寸の画像に帯を入れる（画面のままは撮った時点で入っている。数値のままは画素を変えない）。 */
+  aiStamp?: boolean;
 }
 
 /** 書き出すバイト列を作る。作れない組み合わせは例外（呼び出し側が先に `resolveSelection` を通す）。 */
@@ -359,7 +362,8 @@ export async function buildExportBytes(inp: ExportInputs, codec: RasterCodec = d
     if (src.kind !== "gray") throw new Error("values need a calibrated gray image");
     return { bytes: encodeFloat32Tiff(src.values, src.width, src.height), mime };
   }
-  const r = scaleNearest(bakePixels(src), s.scale);
+  const scaled = scaleNearest(bakePixels(src), s.scale);
+  const r = inp.aiStamp ? stampRaster(scaled) : scaled;
   if (s.format === "tiff") {
     const sp = src.pixelSpacing ? ([src.pixelSpacing[0] / s.scale, src.pixelSpacing[1] / s.scale] as [number, number]) : null;
     return { bytes: encode8bitTiff({ ...r, pixelSpacing: sp }), mime };

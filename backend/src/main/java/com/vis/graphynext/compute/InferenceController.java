@@ -27,6 +27,8 @@ import java.util.Map;
 /**
  * 推論サーバーの口。画像を送ってよいかは main が自分の窓で聞く（{@link ComputeInternalController} の札の口）。
  * プラグインの権限は外部の計算機と同じ {@code remote-compute}。
+ * {@code /api/inference/interactive} は本体の画面（点・箱・なぞりでマスクを作る）が使う口で、
+ * 送る前の同意と監査はプラグインの口と同じ。
  */
 @RestController
 @Profile("standalone")
@@ -163,6 +165,73 @@ public class InferenceController {
     @DeleteMapping("/api/plugins/{id}/inference/sessions/{sid}")
     public Map<String, Object> close(@PathVariable String id, @PathVariable String sid) {
         inference.close(id, sid);
+        return Map.of("ok", true);
+    }
+
+    // ── 本体の画面の対話型セッション（nnInteractive）───────────────
+
+    public record InteractiveBody(String serverId, String studyUid, String seriesUid) {
+    }
+
+    @PostMapping("/api/inference/interactive/sessions")
+    public InferenceService.Prepared prepareInteractive(@RequestBody InteractiveBody b) {
+        if (servers.get(b.serverId()).map(e -> !InferenceServerRegistry.NNINTERACTIVE.equals(e.kind())).orElse(true)) {
+            throw new InferenceException("unknown-server");
+        }
+        return inference.prepare(InferenceService.CORE_OWNER, InferenceService.CORE_NAME, b.serverId(), b.studyUid(),
+                b.seriesUid());
+    }
+
+    @PostMapping("/api/inference/interactive/sessions/{sid}/open")
+    public InferenceService.Opened openInteractive(@PathVariable String sid) {
+        return inference.open(InferenceService.CORE_OWNER, sid);
+    }
+
+    @PostMapping("/api/inference/interactive/sessions/{sid}/point")
+    public InferenceService.Outcome interactivePoint(@PathVariable String sid, @RequestBody PointBody b) {
+        return inference.point(InferenceService.CORE_OWNER, sid, b.lps(), b.include() == null || b.include());
+    }
+
+    @PostMapping("/api/inference/interactive/sessions/{sid}/box")
+    public InferenceService.Outcome interactiveBox(@PathVariable String sid, @RequestBody BoxBody b) {
+        return inference.box(InferenceService.CORE_OWNER, sid, b.fromLps(), b.toLps(),
+                b.include() == null || b.include());
+    }
+
+    /** @param path なぞった点の列（患者座標 mm）。1 枚の面内 */
+    public record ScribbleBody(double[][] path, Boolean include) {
+    }
+
+    @PostMapping("/api/inference/interactive/sessions/{sid}/scribble")
+    public InferenceService.Outcome interactiveScribble(@PathVariable String sid, @RequestBody ScribbleBody b) {
+        return inference.scribble(InferenceService.CORE_OWNER, sid, b.path(), b.include() == null || b.include());
+    }
+
+    @PostMapping("/api/inference/interactive/sessions/{sid}/undo")
+    public InferenceService.Undone interactiveUndo(@PathVariable String sid) {
+        return inference.undo(InferenceService.CORE_OWNER, sid);
+    }
+
+    @PostMapping("/api/inference/interactive/sessions/{sid}/reset")
+    public InferenceService.Outcome interactiveReset(@PathVariable String sid) {
+        return inference.reset(InferenceService.CORE_OWNER, sid);
+    }
+
+    @GetMapping("/api/inference/interactive/sessions/{sid}/alive")
+    public Map<String, Object> interactiveAlive(@PathVariable String sid) {
+        inference.alive(InferenceService.CORE_OWNER, sid);
+        return Map.of("ok", true);
+    }
+
+    @GetMapping(value = "/api/inference/interactive/sessions/{sid}/mask",
+            produces = MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    public byte[] interactiveMask(@PathVariable String sid) {
+        return inference.data(InferenceService.CORE_OWNER, sid, "mask");
+    }
+
+    @DeleteMapping("/api/inference/interactive/sessions/{sid}")
+    public Map<String, Object> closeInteractive(@PathVariable String sid) {
+        inference.close(InferenceService.CORE_OWNER, sid);
         return Map.of("ok", true);
     }
 

@@ -43,6 +43,7 @@ import { useUpdateState } from "../help/updateState";
 import { updateMenuLabel } from "../help/updateLabel";
 import { desktop, isDesktop } from "../desktopBridge";
 import { useWindowMenu } from "../window/windowMenuItems";
+import { httpGet } from "../http";
 import { openThreshold } from "../viewer/thresholdTool";
 
 interface MenuItem {
@@ -59,6 +60,8 @@ interface MenuItem {
   /** E2E検証(automator)用の安定セレクタ。翻訳テキストに依存させたくない項目にのみ付与する。 */
   testId?: string;
   disabled?: boolean;
+  /** 押せない理由などの補足（ツールチップ）。 */
+  title?: string;
 }
 
 /** レイアウトのプリセット（行 × 列）。 */
@@ -100,6 +103,7 @@ export function Viewer2DMenuBar({
   hanging,
   wl = { modality: undefined, windows: null },
   onClose,
+  onOpenAiSeg,
 }: {
   /** W/L の一覧に使う、操作の対象のタイルの情報。 */
   wl?: WlContext;
@@ -118,6 +122,8 @@ export function Viewer2DMenuBar({
   /** ハンギングプロトコル。タイルを置き換える操作なので、プラグインへ渡る {@link ViewerActions} には載せない。 */
   hanging: { open: () => void; undo: () => void; canUndo: boolean; manage: () => void; saveCurrent: () => void };
   onClose: () => void;
+  /** 「AI 分割」を開く。画像を送るのでプラグインへ渡る {@link ViewerActions} には載せない。無ければ項目を出さない。 */
+  onOpenAiSeg?: () => void;
 }) {
   const { t, locale } = useI18n();
   const updateState = useUpdateState();
@@ -308,6 +314,19 @@ export function Viewer2DMenuBar({
   const pluginGroups = groupViewerPluginItems(pluginItems, analysisPluginItems);
   const windowItems = useWindowMenu(t);
   const [open, setOpen] = useState<string | null>(null);
+  // AI 分割に使える推論サーバーがあるか。登録は後から変わるので、メニューを開くたびに確かめる（null は未確認）
+  const [hasInteractiveServer, setHasInteractiveServer] = useState<boolean | null>(null);
+  const aiSegAvailable = !!onOpenAiSeg;
+  useEffect(() => {
+    if (open !== "roiTools" || !aiSegAvailable) return;
+    let live = true;
+    httpGet<Array<{ kind: string }>>("/api/inference/servers")
+      .then((l) => live && setHasInteractiveServer(l.some((s) => s.kind === "nninteractive")))
+      .catch(() => live && setHasInteractiveServer(null));
+    return () => {
+      live = false;
+    };
+  }, [open, aiSegAvailable]);
   /** 開いているメニューの左下（画面座標）。ドロップダウンは body へ出す（下記）。 */
   const [anchor, setAnchor] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   useEffect(() => {
@@ -554,6 +573,13 @@ export function Viewer2DMenuBar({
         { label: t("viewer2d.tool.levelset2d"), onClick: () => actions.setTool(TOOL_IDS.levelset2d), checked: activeTool === TOOL_IDS.levelset2d },
         { label: t("viewer2d.tool.threshold"), onClick: () => void openThreshold() },
         { label: t("viewer2d.tool.scissors"), onClick: () => actions.setTool(TOOL_IDS.scissors), checked: activeTool === TOOL_IDS.scissors },
+        ...(onOpenAiSeg
+          ? [{
+              label: t("inference.seg.menu"), onClick: onOpenAiSeg, separatorBefore: true, testId: "menu-ai-seg",
+              disabled: hasInteractiveServer === false,
+              title: hasInteractiveServer === false ? t("inference.seg.menu.none") : undefined,
+            }]
+          : []),
       ],
     },
     {
@@ -725,6 +751,7 @@ function MenuRow({ it, onClose }: { it: MenuItem; onClose: () => void }) {
       <button
         data-testid={it.testId}
         disabled={it.disabled}
+        title={it.title}
         onClick={() => { onClose(); if (!it.disabled) it.onClick?.(); }}
         style={it.disabled ? { ...item, color: "#aab2bb", cursor: "default" } : item}
       >

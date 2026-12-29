@@ -140,6 +140,11 @@ import { subscribeSeriesRefresh } from "../viewer/viewerRefresh";
 import { WandDialog } from "./WandDialog";
 import { ScissorsDialog } from "./ScissorsDialog";
 import { ThresholdDialog } from "./ThresholdDialog";
+import { AiSegPanel } from "../inference/AiSegPanel";
+import { AiGeneratedBadge } from "../inference/aiOrigin";
+import { isAiStampedTile, stampDataUrl, stampedCanvasUrl } from "../viewer/aiStamp";
+import { ProbabilityPanel } from "../inference/ProbabilityPanel";
+import { aiSegHasDraft, getAiSeg, openAiSeg, requestCloseAiSeg } from "../viewer/aiSegSession";
 import { LevelSetsDialog } from "./LevelSetsDialog";
 import { HistogramDialog } from "./HistogramDialog";
 import { ValueInspectorDialog } from "./ValueInspectorDialog";
@@ -414,7 +419,7 @@ function captureTileDataUrl(tileId: string): string | null {
     return null;
   }
   try {
-    return canvas.toDataURL("image/png");
+    return isAiStampedTile(el) ? stampedCanvasUrl(canvas) : canvas.toDataURL("image/png");
   } catch (err) {
     console.error("[Capture] toDataURL failed:", err);
     return null;
@@ -463,7 +468,9 @@ async function captureTileImage(tileId: string, withRoi: boolean): Promise<strin
   const canvas = element?.querySelector("canvas") as HTMLCanvasElement | null;
   const svg = element?.querySelector(".svg-layer") as SVGSVGElement | null;
   if (!canvas || !svg) return null;
-  return composeTileWithAnnotations(canvas, svg).catch(() => null);
+  return composeTileWithAnnotations(canvas, svg)
+    .then((u) => (u && isAiStampedTile(element) ? stampDataUrl(u) : u))
+    .catch(() => null);
 }
 
 /**
@@ -790,6 +797,11 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
   }, [patients]);
 
   const removeTile = (patientKey: string, tileId: string) => {
+    // AI 分割の指定先を閉じるときは、確定していないマスクがあれば先に確認する
+    if (getAiSeg().target?.tileId === tileId && aiSegHasDraft()) {
+      requestCloseAiSeg(() => removeTile(patientKey, tileId));
+      return;
+    }
     setPatients((prev) => {
       const idx = prev.findIndex((p) => p.patientKey === patientKey);
       if (idx < 0) return prev;
@@ -806,6 +818,11 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
   };
 
   const removePatient = (patientKey: string) => {
+    const aiTile = getAiSeg().target?.tileId;
+    if (aiSegHasDraft() && patients.some((p) => p.patientKey === patientKey && p.tiles.some((tl) => tl.id === aiTile))) {
+      requestCloseAiSeg(() => removePatient(patientKey));
+      return;
+    }
     setPatients((prev) => {
       const next = prev.filter((p) => p.patientKey !== patientKey);
       setActiveKey((key) => (key === patientKey ? (next[0]?.patientKey ?? "") : key));
@@ -1316,6 +1333,9 @@ export function Viewer2DScreen({ status }: { status: AppStatus | null }) {
             </>
           )}
         </div>
+        {/* タブを替えても状態が続くよう、全患者のタイルを見る場所に置く */}
+        <AiSegPanel tiles={patients.flatMap((p) => p.tiles.map((tl) => ({ id: tl.id, seriesUid: tl.series.seriesInstanceUid })))} />
+        <ProbabilityPanel tiles={patients.flatMap((p) => p.tiles.map((tl) => ({ id: tl.id, seriesUid: tl.series.seriesInstanceUid })))} />
       </div>
       <CopyImageAskHost />
       {hangingManageOpen && (
@@ -1972,6 +1992,22 @@ function TileGrid({
    * ROI をコピーするにはその ROI をクリックする＝タイルに触る必要があるので、
    * 通常の操作の流れでは必ず決まる。
    */
+  /** 「AI 分割」の指定先は、ROI を作るときと同じ決め方のタイル。 */
+  const openAiSegForTarget = () => {
+    const id = resolveRoiEditTarget();
+    const tile = patient.tiles.find((tl) => tl.id === id) ?? patient.tiles[0];
+    if (!tile) return emitToast(t("inference.seg.noTile"));
+    if (isVirtualTile(tile)) return emitToast(t("inference.seg.virtual"));
+    void openAiSeg(
+      {
+        tileId: tile.id,
+        studyUid: tile.study.studyInstanceUid,
+        seriesUid: tile.series.seriesInstanceUid,
+        seriesLabel: `#${tile.series.seriesNumber ?? "?"} ${tile.series.modality ?? ""} ${tile.series.seriesDescription ?? ""}`.trim(),
+      },
+      (n) => t("inference.seg.defaultName", { n }),
+    );
+  };
   const resolveRoiEditTarget = useCallback((): string | null => {
     if (selectedIds.size === 1) return [...selectedIds][0];
     if (patient.tiles.length === 1) return patient.tiles[0].id;
@@ -2177,6 +2213,7 @@ function TileGrid({
           const plane = metaData.get("imagePlaneModule", id) as { rowPixelSpacing?: number; columnPixelSpacing?: number } | undefined;
           return { ...slice, pixelSpacing: nativePixelSpacing(ie.modality, plane?.rowPixelSpacing, plane?.columnPixelSpacing) };
         },
+        aiStamp: isAiStampedTile(tileViewportElement(ie.tileId)),
         isCancelled: ctl.isCancelled, onProgress: ctl.onProgress, sink,
       });
       return r.status === "done" ? { ok: true, count: r.written, location, width: r.width, height: r.height, pixelSpacingWritten: r.pixelSpacingWritten } : { ok: false, canceled: true };
@@ -2259,7 +2296,7 @@ function TileGrid({
     const d = movieDisplay(me);
     const { bytes, mime } = await buildExportBytes({
       selection: { ...DEFAULT_SELECTION, content: "pixels", format: "png", scale: o.scale, include: { roi: false, text: false, orient: false, colorbar: false }, crop: false },
-      screenUrl: null, screenPixelSpacing: null,
+      screenUrl: null, screenPixelSpacing: null, aiStamp: isAiStampedTile(tileViewportElement(me.tileId)),
       source: { kind: "gray", values: slice.values, width: slice.width, height: slice.height, unit: slice.unit, window: d.win, invert: d.invert, lut: d.lut, tone: d.toneOf(id), pixelSpacing: null },
     });
     return { url: bytesToDataUrl(bytes, mime), width: slice.width * o.scale, height: slice.height * o.scale };
@@ -2293,6 +2330,7 @@ function TileGrid({
           return slice ? { ...slice, pixelSpacing: null } : null;
         },
         transform: (slice, i) => sameSize(orient(slice, ids[i]), i),
+        aiStamp: isAiStampedTile(tileViewportElement(me.tileId)),
         isCancelled: ctl.isCancelled, onProgress: ctl.onProgress, sink,
       });
       if (r.status !== "done") return { ok: false, canceled: true };
@@ -3747,6 +3785,7 @@ function TileGrid({
       {/* 外部 AI 送信の同意ダイアログ。本体のツリー内に置かないと i18n が効かない。 */}
       <Viewer2DMenuBar
         onCustomizeToolbar={() => setToolbarCustomizeOpen(true)}
+        onOpenAiSeg={desktop()?.computeConfirm ? openAiSegForTarget : undefined}
         actions={actions}
         refLines={refLines}
         panelVisible={panelVisible}
@@ -4244,6 +4283,7 @@ function TileGrid({
           cropRect={imageExport.cropRect}
           initial={imageExport.initial}
           request={imageExport.request}
+          aiStamp={isAiStampedTile(tileViewportElement(imageExport.tileId))}
           readSource={() => readExportSource(imageExport.tileId, imageExport.modality)}
           save={saveExportedImage}
           readDicom={imageExport.dicomRef ? (display) => readExportDicom(imageExport, display) : undefined}
@@ -5047,6 +5087,7 @@ function TileCell({
           onRangeEdit={onRangeEdit}
           onRangeClear={onRangeClear}
         />
+        <AiGeneratedBadge seriesUid={tile.series.seriesInstanceUid} />
       </div>
 
       {/* Fusion コントロールバー。ツールパネルの一部として扱い、タイルの開閉（panelOpen）に追従させる

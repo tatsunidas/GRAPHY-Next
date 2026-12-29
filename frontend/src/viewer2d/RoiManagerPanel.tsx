@@ -1108,6 +1108,9 @@ export function RoiManagerPanel({
           <button onClick={() => deletePainted(r)} style={delBtn} title={t("common.delete")} data-testid="roi-row-delete">🗑</button>
         </div>
         <PaintedSummary maskId={r.maskId} segIndex={r.segIndex} />
+        {getRoiMaskMeta(r.maskId)?.description && (
+          <div style={{ color: "#5a6672", fontSize: 11 }} data-testid="roi-row-note">{getRoiMaskMeta(r.maskId)?.description}</div>
+        )}
         <div style={row}>
           <input type="color" value={col ?? "#ff0000"} onChange={(e) => { setMaskColor(r.maskId, e.target.value, r.segIndex); refresh(); }} title={t("roiMgr.color")} style={colorInput} />
           <input

@@ -278,6 +278,7 @@ export async function restoreMasks(patientKey: string, vp: AnyObj): Promise<numb
         patientKey: meta.patientKey,
         ...(meta.label !== undefined ? { label: meta.label } : {}),
         ...(meta.seriesLabel !== undefined ? { seriesLabel: meta.seriesLabel } : {}),
+        ...(meta.description !== undefined ? { description: meta.description } : {}),
         ...(meta.scope ? { scope: meta.scope } : {}),
         ...(meta.origin ? { origin: meta.origin } : {}),
         ...(meta.groupId ? { groupId: meta.groupId, groupName: meta.groupName } : {}),

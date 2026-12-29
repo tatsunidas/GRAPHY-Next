@@ -15,6 +15,7 @@ import { HttpError, httpSend } from "../http";
 import { tOutsideReact as t } from "../i18n/i18n";
 import { InferenceReportDialog } from "../inference/InferenceReportDialog";
 import { checkReport, shapesToAnnotations, type CheckedReport } from "../inference/inferenceResults";
+import { openProbability } from "../inference/probabilityStore";
 import { REMOTE_COMPUTE_PERMISSION } from "./pluginComputeApi";
 import { showIfBlocked } from "./pluginModelCheck";
 import type {
@@ -45,7 +46,7 @@ interface RawOutcome {
 }
 
 /** セッションごとの格子と元画像の対応（点・箱を図形にするために使う）。閉じたら消す。 */
-const sessions = new Map<string, { pluginId: string; grid: PluginExportGrid; sops: Array<string | null> }>();
+const sessions = new Map<string, { pluginId: string; seriesUid: string; grid: PluginExportGrid; sops: Array<string | null> }>();
 
 export function describeInferenceError(code: string): string {
   const key = `inference.err.${code}`;
@@ -118,7 +119,7 @@ export function pluginInferenceApi(m: PluginManifest): PluginInferenceApi {
         if (!consent.approved) return { ...failure("canceled"), cancelled: true };
         const o = await httpSend<Opened>(`${at(m, created.requestId)}/open`, "POST", {});
         const { sliceSopUids, ...rest } = o;
-        sessions.set(o.sessionId, { pluginId: m.id, grid: o.grid, sops: sliceSopUids });
+        sessions.set(o.sessionId, { pluginId: m.id, seriesUid: opts.series.seriesUid, grid: o.grid, sops: sliceSopUids });
         return { ok: true, ...rest };
       } catch (e) {
         showIfBlocked(m, e);
@@ -128,8 +129,20 @@ export function pluginInferenceApi(m: PluginManifest): PluginInferenceApi {
 
     addPoint: (sessionId, p) => outcome(m, sessionId, "point", { lps: p?.lps, include: p?.include !== false }),
     addBox: (sessionId, b) => outcome(m, sessionId, "box", { fromLps: b?.fromLps, toLps: b?.toLps, include: b?.include !== false }),
-    infer: (sessionId, r) =>
-      outcome(m, sessionId, "infer", { model: r?.model, params: r?.params, output: r?.output, labels: r?.labels }),
+    async infer(sessionId, r) {
+      const o = await outcome(m, sessionId, "infer", { model: r?.model, params: r?.params, output: r?.output, labels: r?.labels });
+      // 確率の結果は、本体のしきい値の画面にも出す（受け取った値の写しを持つので、プラグインが書き換えても変わらない）
+      const s = sessions.get(sessionId);
+      const prob = o.ok ? o.results.find((x) => x.kind === "probability") : undefined;
+      if (o.ok && s && prob && prob.data instanceof Float32Array) {
+        openProbability({
+          seriesUid: s.seriesUid, grid: s.grid, data: prob.data.slice(), model: o.model, version: o.version,
+          name: typeof r.resultName === "string" ? r.resultName.slice(0, 40) : undefined,
+          initial: r.threshold,
+        });
+      }
+      return o;
+    },
 
     toAnnotations(sessionId, shapes) {
       const s = sessions.get(sessionId);

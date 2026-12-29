@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { stampRaster } from "../viewer/aiStamp";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ExportImageDialogRequest, ExportImageReply } from "./assistantBridge";
 import { useI18n } from "../i18n/i18n";
@@ -52,7 +53,7 @@ function resolveUiFormat(f: UiFormat, blocks: { values: ExportBlock | null; dico
   return f;
 }
 
-export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect, save, readDicom, series = null, sink = "zip", saveSeries, initial, request, onChoice, codec = domRasterCodec, onSaved, onClose: onCloseProp, tone = null }: {
+export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect, save, readDicom, series = null, sink = "zip", saveSeries, initial, request, onChoice, codec = domRasterCodec, onSaved, onClose: onCloseProp, tone = null, aiStamp = false }: {
   snapshot: TileSnapshot;
   meta: ImageExportMeta;
   /** 原寸・数値のままを選べない理由（重ね合わせ中など）。 */
@@ -77,6 +78,8 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
   onChoice?: (s: ExportSelection) => void;
   /** 対象のタイルが SIGMOID・VOI LUT で表示中ならその種類（DICOM に記録する窓は線形）。 */
   tone?: "sigmoid" | "voilut" | null;
+  /** AI が生成した画像（原寸の画素から作る画像にも帯を入れる）。 */
+  aiStamp?: boolean;
   codec?: RasterCodec;
   onSaved: (info?: { count: number; location?: string }) => void;
   onClose: () => void;
@@ -211,12 +214,12 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
     if (sel.content === "screen") { setPreview(screenUrl); return; }
     if (!source) { setPreview(null); setRendering(!sourceFailed); return; }
     let alive = true;
-    const r = bakePixels(source);
+    const r = aiStamp ? stampRaster(bakePixels(source)) : bakePixels(source);
     codec.encodeRaster(r, "image/png", 1)
       .then((b) => { if (alive) { setPreview(bytesToDataUrl(b, "image/png")); setRendering(false); } })
       .catch(() => { if (alive) { setPreview(null); setRendering(false); } });
     return () => { alive = false; };
-  }, [sel.content, screenUrl, source, sourceFailed, codec]);
+  }, [sel.content, screenUrl, source, sourceFailed, codec, aiStamp]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !savingRef.current) latest.current.onClose(); };
@@ -274,7 +277,7 @@ export function ImageExportDialog({ snapshot, meta, blocks, readSource, cropRect
     try {
       const { bytes } = isDicom && readDicom
         ? { bytes: await readDicom(sel.dicomDisplay) }
-        : await buildExportBytes({ selection: sel, screenUrl, screenPixelSpacing: snapshot.pixelSpacing, source }, codec);
+        : await buildExportBytes({ selection: sel, screenUrl, screenPixelSpacing: snapshot.pixelSpacing, source, aiStamp }, codec);
       const r = await save(bytes, fileName, sel.format);
       if (r.ok) {
         onChoice?.(sel);

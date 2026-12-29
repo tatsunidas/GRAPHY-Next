@@ -3,6 +3,8 @@
  * Author: Tatsuaki Kobayashi
  */
 // 印刷する「キー画像」の一覧と描画。保存されているのは画像の参照だけで、表示の条件は無いので、DICOM の既定の窓で描く。
+import { fetchAiOrigin } from "../inference/aiOrigin";
+import { stampedCanvasUrl } from "../viewer/aiStamp";
 import type { LookupTable } from "../viewer/lutTable";
 import { voiLutUnit } from "../viewer/toneCurve";
 import { voiLutOf } from "../viewer/voiLut";
@@ -127,5 +129,7 @@ export async function renderKeyImage(mode: ViewerMode, studyUid: string, item: P
   }
   // フレーム数は読み込んだファイルのタグ（NumberOfFrames）から。
   const frames = (image as { data?: { intString?: (tag: string) => number | undefined } }).data?.intString?.("x00280008") || 1;
-  return { src: canvas.toDataURL("image/png"), width: canvas.width, height: canvas.height, frames };
+  // AI が生成した画像には帯を入れる。確かめられないときは、入れないまま出さずに失敗させる
+  const src = (await fetchAiOrigin(series)).generated ? stampedCanvasUrl(canvas) : canvas.toDataURL("image/png");
+  return { src, width: canvas.width, height: canvas.height, frames };
 }

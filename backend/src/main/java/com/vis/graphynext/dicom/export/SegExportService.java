@@ -391,7 +391,8 @@ public class SegExportService {
         Attributes item = new Attributes();
         item.setInt(Tag.SegmentNumber, VR.US, s.number());
         item.setString(Tag.SegmentLabel, VR.LO, s.label() != null ? s.label() : "Segment " + s.number());
-        AiAlgorithm ai = req.producer() == null ? null : req.producer().algorithm();
+        AiAlgorithm ai = s.algorithm() != null ? s.algorithm()
+                : req.producer() == null ? null : req.producer().algorithm();
         item.setString(Tag.SegmentAlgorithmType, VR.CS, ai == null ? "MANUAL" : ai.type());
         if (ai != null) {
             item.setString(Tag.SegmentAlgorithmName, VR.LO, ai.name());

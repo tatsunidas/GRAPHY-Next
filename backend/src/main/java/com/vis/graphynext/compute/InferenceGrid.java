@@ -14,8 +14,8 @@ public record InferenceGrid(int[] dims, double[] spacing, double[] ipp, double[]
         return Math.multiplyExact(Math.multiplyExact(dims[0], dims[1]), dims[2]);
     }
 
-    /** 患者座標の点 → いちばん近い画素の添字 [i(列), j(行), k(スライス)]。画像の外は断る。 */
-    int[] indexOf(double[] lps) {
+    /** 患者座標の点 → 連続の添字 [i(列), j(行), k(スライス)]（整数が画素の中心）。画像の外は断る。 */
+    double[] continuousIndexOf(double[] lps) {
         if (lps == null || lps.length != 3) {
             throw new InferenceException("bad-request", "point");
         }
@@ -25,13 +25,21 @@ public record InferenceGrid(int[] dims, double[] spacing, double[] ipp, double[]
         double k = (v[0] * sliceStep[0] + v[1] * sliceStep[1] + v[2] * sliceStep[2])
                 / (sliceStep[0] * sliceStep[0] + sliceStep[1] * sliceStep[1] + sliceStep[2] * sliceStep[2]);
         double[] ijk = {i, j, k};
-        int[] out = new int[3];
         for (int a = 0; a < 3; a++) {
             // NaN もここで外れる
             if (!(ijk[a] >= -0.5 && ijk[a] <= dims[a] - 0.5)) {
                 throw new InferenceException("point-outside");
             }
-            out[a] = Math.min(dims[a] - 1, Math.max(0, (int) Math.round(ijk[a])));
+        }
+        return ijk;
+    }
+
+    /** 患者座標の点 → いちばん近い画素の添字 [i, j, k]。画像の外は断る。 */
+    int[] indexOf(double[] lps) {
+        double[] c = continuousIndexOf(lps);
+        int[] out = new int[3];
+        for (int a = 0; a < 3; a++) {
+            out[a] = Math.min(dims[a] - 1, Math.max(0, (int) Math.round(c[a])));
         }
         return out;
     }
