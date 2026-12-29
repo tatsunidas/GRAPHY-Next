@@ -11,7 +11,7 @@ import { fetchSeries, type Series } from "../api";
 import { useI18n } from "../i18n/i18n";
 import { useModalEscape } from "../ui/useModalEscape";
 import type { AiResult } from "./api";
-import { loadSegData, MultipleSegError } from "./segLoad";
+import { findSliceNumber, loadSegData, MultipleSegError } from "./segLoad";
 import { diffSegs, type DiffSlice, type SegDiff } from "./segDiff";
 import * as s from "./styles";
 
@@ -109,7 +109,12 @@ export function ReviseDialog({
           )}
           {ok && (
             <>
-              {ok.slice && <Pictures slice={ok.slice} rows={ok.rows} columns={ok.columns} pixelSpacing={ok.pixelSpacing} />}
+              {ok.slice && (
+                <>
+                  <SliceCaption studyUid={result.studyInstanceUid} slice={ok.slice} labelled={ok.labels.length > 1} />
+                  <Pictures slice={ok.slice} rows={ok.rows} columns={ok.columns} pixelSpacing={ok.pixelSpacing} />
+                </>
+              )}
               <table data-testid="ai-revise-table" style={{ width: "100%", borderCollapse: "collapse", marginTop: 8 }}>
                 <thead>
                   <tr>{["label", "before", "after", "added", "removed"].map((k) => <th key={k} style={s.th}>{t(`aiReview.revise.col.${k}`)}</th>)}</tr>
@@ -151,7 +156,42 @@ const COLORS = {
   removed: [224, 80, 80],
 } as const;
 
-/** 差の大きいスライス 1 枚の、直す前・直した後・違い。 */
+/** どのスライスの図か。片方の版にしかマスクが無いスライスを選んだときは、その理由も出す。 */
+function SliceCaption({ studyUid, slice, labelled }: { studyUid: string; slice: DiffSlice; labelled: boolean }) {
+  const { t } = useI18n();
+  const [found, setFound] = useState<{ sop: string; at: { number: number; count: number } | null } | null>(null);
+  const sop = slice.sop;
+  useEffect(() => {
+    if (!sop) return;
+    let cancelled = false;
+    findSliceNumber(studyUid, sop)
+      .catch(() => null)
+      .then((at) => !cancelled && setFound({ sop, at }));
+    return () => {
+      cancelled = true;
+    };
+  }, [studyUid, sop]);
+
+  // 番号を引いている間は何も出さない（位置の表示から番号へ入れ替わらないように）
+  if (sop && found?.sop !== sop) return null;
+  const at = sop ? found!.at : null;
+  const where = at
+    ? t("aiReview.revise.slice.number", { number: at.number, count: at.count })
+    : t("aiReview.revise.slice.position", { position: slice.ipp.map((v) => v.toFixed(1)).join(", ") });
+  const oneSide = slice.hasBefore && slice.hasAfter ? null : slice.hasBefore ? "onlyBefore" : "onlyAfter";
+  return (
+    <div style={{ textAlign: "center", paddingTop: 8 }}>
+      <div data-testid="ai-revise-slice">{labelled ? `${slice.label} — ${where}` : where}</div>
+      {oneSide && (
+        <div data-testid="ai-revise-slice-note" data-side={oneSide} style={s.muted}>
+          {t(`aiReview.revise.slice.${oneSide}`)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 選んだスライス 1 枚の、直す前・直した後・違い。 */
 function Pictures({ slice, rows, columns, pixelSpacing }: { slice: DiffSlice; rows: number; columns: number; pixelSpacing: [number, number] }) {
   const { t } = useI18n();
   const height = Math.round(220 * ((rows * pixelSpacing[0]) / (columns * pixelSpacing[1])));

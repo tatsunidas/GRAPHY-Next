@@ -33,6 +33,7 @@ const dict: Record<string, string> = {
   "niftiExport.refused.npz-big-endian": "Big-endian images cannot be exported.",
   "niftiExport.refused.npz-mixed-geometry": "Images with different orientation, size or pixel spacing are mixed, so they cannot form one volume. Split the series.",
   "niftiExport.refused.npz-not-grayscale": "Color (RGB) images cannot be exported.",
+  "niftiExport.refused.npz-mixed-units": "The series mixes pixel value units, so it cannot be exported (one volume has one unit). Split it into one series per unit, then try again.",
   "niftiExport.refused.npz-modality-lut": "Images that convert values with a Modality LUT table cannot be exported (the values would differ from the screen).",
   "niftiExport.refused.npz-misdeclared-map": "This map was made by an older version with a wrong pixel declaration, so its values would be corrupted. Please regenerate it.",
   "niftiExport.refused.npz-pixels-unreadable": "Some images have unreadable pixels (for example an unsupported compression).",

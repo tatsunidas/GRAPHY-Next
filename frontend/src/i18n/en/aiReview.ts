@@ -108,6 +108,10 @@ const dict: Record<string, string> = {
   "aiReview.revise.picture.before": "AI result",
   "aiReview.revise.picture.after": "Corrected",
   "aiReview.revise.picture.diff": "Difference (green: added, red: removed)",
+  "aiReview.revise.slice.number": "Slice {{number}} of {{count}} of the source images",
+  "aiReview.revise.slice.position": "Slice position ({{position}}) mm",
+  "aiReview.revise.slice.onlyBefore": "Only the AI result has a mask on this slice (no slice with a difference has a mask in both versions).",
+  "aiReview.revise.slice.onlyAfter": "Only the revised version has a mask on this slice (no slice with a difference has a mask in both versions).",
   "aiReview.revise.notStored": "The record keeps the link to the corrected version and the comment. The volume difference can be recomputed here from the two versions.",
   "aiReview.revise.record": "Record as accepted with changes",
 };

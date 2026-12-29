@@ -23,7 +23,8 @@ export interface SegGrid {
 
 export interface SegMask {
   label: string;
-  frames: { ipp: Vec3 | null; mask: Uint8Array }[];
+  /** `sop` はそのフレームが参照する元画像（スライス番号を引くため）。 */
+  frames: { ipp: Vec3 | null; mask: Uint8Array; sop?: string | null }[];
 }
 
 export interface SegData {
@@ -41,11 +42,36 @@ export interface LabelDiff {
   removedMl: number;
 }
 
-/** 差の大きいスライス 1 枚（図を描くため）。 */
+/**
+ * 図に描くスライス 1 枚。違いのあるスライスのうち、両方の版にマスクがあるもの（その中で違いの大きいもの）。
+ * そういうスライスが無ければ、片方にしか無いスライス（`hasBefore`・`hasAfter` で分かる）。
+ */
 export interface DiffSlice {
   before: Uint8Array;
   after: Uint8Array;
   changed: number;
+  label: string;
+  hasBefore: boolean;
+  hasAfter: boolean;
+  ipp: Vec3;
+  /** 参照する元画像。SEG に書かれていなければ null。 */
+  sop: string | null;
+}
+
+interface Plane {
+  mask: Uint8Array;
+  ipp: Vec3;
+  sop: string | null;
+}
+
+/** 大きい方を図にする。違いがある → 両方の版が見える → 違いが多い、の順。 */
+function better(a: DiffSlice, b: DiffSlice | null): boolean {
+  if (!b) return true;
+  const rank = (s: DiffSlice) => [s.changed > 0 ? 1 : 0, s.hasBefore && s.hasAfter ? 1 : 0, s.changed];
+  const x = rank(a);
+  const y = rank(b);
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return false;
 }
 
 export type SegDiff =
@@ -89,11 +115,11 @@ export function diffSegs(before: SegData, after: SegData): SegDiff {
   const depthTol = Math.max(0.01, 0.01 * dz);
   const size = a.rows * a.columns;
 
-  /** ラベル → スライス番号 → 画素。 */
-  const index = (data: SegData): Map<string, Map<number, Uint8Array>> | DiffReason => {
-    const out = new Map<string, Map<number, Uint8Array>>();
+  /** ラベル → スライス番号 → 画素と位置。 */
+  const index = (data: SegData): Map<string, Map<number, Plane>> | DiffReason => {
+    const out = new Map<string, Map<number, Plane>>();
     for (const seg of data.segments) {
-      const slices = out.get(seg.label) ?? new Map<number, Uint8Array>();
+      const slices = out.get(seg.label) ?? new Map<number, Plane>();
       out.set(seg.label, slices);
       for (const f of seg.frames) {
         if (!f.ipp) return "position";
@@ -108,7 +134,7 @@ export function diffSegs(before: SegData, after: SegData): SegDiff {
           // 同じラベルの画素が同じ位置に 2 枚あると、どちらが正しいか決められない
           return "duplicate";
         }
-        slices.set(k, f.mask);
+        slices.set(k, { mask: f.mask, ipp: f.ipp, sop: f.sop ?? null });
       }
     }
     return out;
@@ -133,21 +159,31 @@ export function diffSegs(before: SegData, after: SegData): SegDiff {
   let slice: DiffSlice | null = null;
   const labels: LabelDiff[] = [];
   for (const label of new Set([...ia.keys(), ...ib.keys()])) {
-    const sa = ia.get(label) ?? new Map<number, Uint8Array>();
-    const sb = ib.get(label) ?? new Map<number, Uint8Array>();
+    const sa = ia.get(label) ?? new Map<number, Plane>();
+    const sb = ib.get(label) ?? new Map<number, Plane>();
     let nBefore = 0, nAfter = 0, added = 0, removed = 0;
     for (const k of new Set([...sa.keys(), ...sb.keys()])) {
-      const x = sa.get(k) ?? empty;
-      const y = sb.get(k) ?? empty;
+      const pa = sa.get(k);
+      const pb = sb.get(k);
+      const x = pa?.mask ?? empty;
+      const y = pb?.mask ?? empty;
       let changed = 0;
+      let inX = 0;
+      let inY = 0;
       for (let i = 0; i < size; i++) {
         const p = x[i] ? 1 : 0;
         const q = y[i] ? 1 : 0;
-        nBefore += p;
-        nAfter += q;
+        inX += p;
+        inY += q;
         if (q > p) { added++; changed++; } else if (p > q) { removed++; changed++; }
       }
-      if (!slice || changed > slice.changed) slice = { before: x, after: y, changed };
+      nBefore += inX;
+      nAfter += inY;
+      const at = (pa ?? pb)!;
+      const candidate: DiffSlice = {
+        before: x, after: y, changed, label, hasBefore: inX > 0, hasAfter: inY > 0, ipp: at.ipp, sop: pa?.sop ?? pb?.sop ?? null,
+      };
+      if (better(candidate, slice)) slice = candidate;
     }
     labels.push({ label, beforeMl: ml(nBefore), afterMl: ml(nAfter), addedMl: ml(added), removedMl: ml(removed) });
   }

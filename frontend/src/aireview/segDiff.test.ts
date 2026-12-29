@@ -33,6 +33,21 @@ describe("diffSegs", () => {
     expect(d.slice?.changed).toBe(3);
   });
 
+  it("図のスライスは、違いが大きくても片方にしか無いものより、両方の版が見えるものを選ぶ", () => {
+    const a = seg([[[0, 0, 0], mask(0, 1)]]);
+    const b = seg([[[0, 0, 0], mask(0, 2)], [[0, 0, 10], mask(3, 4, 5, 6, 7)]]);
+    const d = diffSegs(a, b);
+    expect(d.ok && d.slice).toMatchObject({ changed: 2, hasBefore: true, hasAfter: true, ipp: [0, 0, 0] });
+  });
+
+  it("両方が見える違いが無ければ片方だけのスライスを選び、どちらかが分かる（元画像の参照も持つ）", () => {
+    const a = seg([[[0, 0, 0], mask(0)]]);
+    const b = seg([[[0, 0, 0], mask(0)], [[0, 0, 10], mask(1, 2)]]);
+    b.segments[0].frames[1].sop = "1.2.3";
+    const d = diffSegs(a, b);
+    expect(d.ok && d.slice).toMatchObject({ changed: 2, hasBefore: false, hasAfter: true, ipp: [0, 0, 10], sop: "1.2.3" });
+  });
+
   it("同じ SEG なら追加も削除も 0", () => {
     const a = seg([[[0, 0, 0], mask(5, 6)]]);
     const d = diffSegs(a, a);
