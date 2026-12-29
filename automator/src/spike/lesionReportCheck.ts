@@ -142,6 +142,23 @@ async function openPanel(viewer: Page): Promise<void> {
   await viewer.waitForTimeout(2000);
 }
 
+/** パネルを左と下へ広げる（病変の表の右端のコメント欄まで写るように）。 */
+async function widenPanel(viewer: Page): Promise<void> {
+  const box = await viewer.getByTestId("le-resize").boundingBox();
+  if (!box) return;
+  await viewer.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await viewer.mouse.down();
+  await viewer.mouse.move(box.x + box.width / 2 - 520, box.y + box.height / 2 + 90, { steps: 12 });
+  await viewer.mouse.up();
+  await viewer.waitForTimeout(400);
+}
+/** 目印の要素が見える位置までパネルを送ってから、窓を撮る。 */
+async function shot(viewer: Page, name: string, testIdPrefix?: string): Promise<void> {
+  if (testIdPrefix) await viewer.locator(`[data-testid^="${testIdPrefix}"]`).first().scrollIntoViewIfNeeded().catch(() => {});
+  await viewer.waitForTimeout(300);
+  await viewer.screenshot({ path: path.join(OUT_DIR, name) });
+}
+
 interface PanelState {
   rows: { label: string; date: string; sum: string; response: string; source: string }[];
   /** 画面上の ROI がある病変の行（時点・ID・病変名・臓器・計測値）。 */
@@ -210,6 +227,7 @@ async function baseline(patient: string, full: boolean): Promise<string> {
     console.log(`  プラグインの記録を消去: ${await clearPluginStorage(viewer)} キー`);
     await measure(viewer, 70);
     await openPanel(viewer);
+    await widenPanel(viewer);
     let p = await readPanel(viewer);
     check(p.rows.length === 1 && p.lesions.length === 1, "（前提）時点 1 つ・病変 1 つが出る", { rows: p.rows.length, lesions: p.lesions.length });
 
@@ -217,12 +235,14 @@ async function baseline(patient: string, full: boolean): Promise<string> {
     p = await readPanel(viewer);
     if (full) {
       check(kinds(p).includes("target-organ-missing"), "🔴 臓器が未入力の標的は、逸脱の一覧に出る", p.deviations);
+      await shot(viewer, `${patient}-0-organ-missing.png`, "le-eligibility");
       check((await viewer.getByTestId("le-chart-svg").count()) === 0, "時点が 1 つの間は、経時グラフを出さない");
     }
     await setAttributes(viewer, "Baseline", "liver");
     p = await readPanel(viewer);
     console.log(JSON.stringify(p, null, 2));
     if (full) {
+      await shot(viewer, `${patient}-0b-editor.png`, "le-editor");
       check(!kinds(p).includes("target-organ-missing"), "🔴 臓器を一覧から選ぶと、その逸脱が消える", p.deviations);
       check(p.lesions[0]?.organ === "肝", "臓器が病変の表に出る", p.lesions[0]);
       check(p.lesions[0]?.name === "肝 1", "病変名が「臓器＋通し番号」になる", p.lesions[0]);
@@ -249,7 +269,7 @@ async function baseline(patient: string, full: boolean): Promise<string> {
       check((await viewer.locator('[data-testid^="le-finalized-"]').count()) === 1, "🔴［確定］を押すと、確定の日付が出る");
       check(await viewer.locator('textarea[data-testid^="le-summary-"]').first().isDisabled(), "確定した時点のサマリは書き換えられない");
       check((await viewer.locator('input[data-testid^="le-comment-"]').count()) === 0 && ((await viewer.locator('[data-testid^="le-comment-text-"]').first().textContent()) ?? "") === COMMENT, "確定した時点のコメントは文字になり、書き換えられない");
-      await viewer.screenshot({ path: path.join(OUT_DIR, `${patient}-1-baseline.png`) });
+      await shot(viewer, `${patient}-1-baseline.png`, "le-lesions");
     }
     // 記録の保存（最後の描画から 1.5 秒後）を待つ。
     await viewer.waitForTimeout(3000);
@@ -272,6 +292,7 @@ async function followUp(patient: string, baselineSum: string, expectDeviation: b
     const viewer = await openViewer(driver, "20260302");
     await measure(viewer, 40);
     await openPanel(viewer);
+    await widenPanel(viewer);
     await setAttributes(viewer, "Follow-up 1", "liver");
     await viewer.getByTestId("le-editor-close").click();
     await viewer.waitForTimeout(1500);
@@ -283,6 +304,7 @@ async function followUp(patient: string, baselineSum: string, expectDeviation: b
     check(fu?.response === "PR", "（前提）フォローは PR", fu);
 
     const tag = expectDeviation ? "正例" : "負例";
+    await shot(viewer, `${patient}-2-deviation.png`, "le-header");
     const orient = p.deviations.find((d) => d.kind === "orientation-mismatch");
     const derived = p.deviations.find((d) => d.kind === "derived-image");
     if (expectDeviation) {
@@ -305,18 +327,17 @@ async function followUp(patient: string, baselineSum: string, expectDeviation: b
     check((await viewer.getByTestId("le-chart-svg").count()) === 1, "🔴 時点が 2 つになると、経時グラフが出る");
     const vValue = await svgText();
     check(/\(mm\)/.test(vValue) && /肝 1/.test(vValue), "実測値のグラフに単位（mm）と病変名が出る", vValue.slice(0, 160));
-    await viewer.getByTestId("le-chart-svg").scrollIntoViewIfNeeded();
-    await viewer.screenshot({ path: path.join(OUT_DIR, `${patient}-2-chart-value.png`) });
+    await shot(viewer, `${patient}-3-chart-value.png`, "le-chart");
     await viewer.getByTestId("le-chart-mode").selectOption("vsBase");
     await viewer.waitForTimeout(500);
     const vBase = await svgText();
     check(vBase !== vValue && /%/.test(vBase) && !/\(mm\)/.test(vBase), "🔴 基線比に切り替えると、縦軸が % になる", vBase.slice(0, 160));
-    await viewer.screenshot({ path: path.join(OUT_DIR, `${patient}-3-chart-vsbase.png`) });
+    await shot(viewer, `${patient}-4-chart-vsbase.png`, "le-chart");
     await viewer.getByTestId("le-chart-mode").selectOption("vsNadir");
     await viewer.waitForTimeout(500);
     const vNadir = await svgText();
     check(vNadir !== vBase && /%/.test(vNadir), "🔴 最小値比に切り替えると、グラフが変わる", vNadir.slice(0, 160));
-    await viewer.screenshot({ path: path.join(OUT_DIR, `${patient}-4-chart-vsnadir.png`) });
+    await shot(viewer, `${patient}-5-chart-vsnadir.png`, "le-chart");
 
     console.log("\n  レポート（PDF）をファイルに保存");
     const pdfPath = path.join(OUT_DIR, "saved", "response-report.pdf");
@@ -386,7 +407,7 @@ async function followUp(patient: string, baselineSum: string, expectDeviation: b
       check(insts.length === 1 && tv("00080016") === "1.2.840.10008.5.1.4.1.1.104.1", "増えたのは Encapsulated PDF が 1 枚", { n: insts.length, sop: tv("00080016") });
       check((tv("00100020") ?? "").trim() === patient, "患者 ID は元の検査と同じ", tv("00100020"));
     }
-    await viewer.screenshot({ path: path.join(OUT_DIR, `${patient}-5-after-pdf.png`) });
+    await shot(viewer, `${patient}-6-after-pdf.png`, "le-record");
     await viewer.close().catch(() => {});
   } finally {
     await driver.stop();
