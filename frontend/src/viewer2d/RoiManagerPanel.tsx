@@ -65,6 +65,8 @@ import { RoiMetaEditDialog } from "./RoiMetaEditDialog";
 import { SyncedNameInput } from "./SyncedNameInput";
 import { RoiStatsDialog, type RoiStatsTarget } from "./RoiStatsDialog";
 import { DvhDialog } from "./DvhDialog";
+import { RoiSeriesTableDialog } from "./RoiSeriesTableDialog";
+import type { Study } from "../api";
 import { useI18n } from "../i18n/i18n";
 import { groupEdits } from "../viewer/editHistory";
 import { EditUndoBar } from "./EditUndoBar";
@@ -124,6 +126,8 @@ export interface PanelSeries {
   label: string;
   /** 時間連結の時相なら、その番号。 */
   phase?: { index: number; total: number };
+  /** このシリーズの検査（複数シリーズの表で、患者の検査を引く）。 */
+  study?: Study;
 }
 
 const SOLID_COLOR = "#00e5ff";
@@ -194,6 +198,7 @@ export function RoiManagerPanel({
   // 計測結果ダイアログ。null=閉。{focus} は開いた直後に詳細を出す ROI（ヘッダから開くと未指定）。
   // section は一覧の見出し（患者 `p:<患者>` / シリーズ `s:<患者>|<シリーズ>`）。指定があればその見出し配下の ROI だけを集計する。
   const [dvhOpen, setDvhOpen] = useState(false);
+  const [seriesTableOpen, setSeriesTableOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState<{ focus?: string; section?: string } | null>(null);
   // ⚠ ダイアログの `targets` は毎レンダで作り直さない。参照が変わるたびに統計の再計算
   // （非同期ループ）が最初からやり直しになり、表がちらつく。保存通知などで
@@ -454,6 +459,8 @@ export function RoiManagerPanel({
     () => model.rois.filter((r) => !r.patientKey || r.patientKey === activePatientKey),
     [model, activePatientKey],
   );
+  // 複数シリーズの表に当てられる、この患者の面の ROI
+  const areaUids = focusRois.flatMap((r) => (r.rowKind === "shape" && r.kind === "area" ? [r.uid] : []));
   // 形の行は注釈の選択（画像上・Ctrl+クリック・描画直後と同じ）、塗り ROI は行のチェックで選ぶ。
   const selectedRows = model.rois.filter((r) => (r.rowKind === "shape" ? selUids.has(r.uid) : selected.has(r.key)) && r.rowKind !== "sphere");
   const operands: RoiOperand[] = selectedRows.map((r) =>
@@ -1521,6 +1528,11 @@ export function RoiManagerPanel({
         {shapeCount + paintedRows.length > 0 && <button onClick={() => setDvhOpen(true)} style={opBtn} title={t("rtdose.dvh.open")} data-testid="roi-mgr-dvh">DVH</button>}
         {!isDemo && annotationUids.length > 0 && <button onClick={() => runExportGsps(annotationUids)} disabled={busy} style={opBtn} title={t("roiMgr.exportGsps")} data-testid="roi-mgr-export-gsps">GSPS ⬇</button>}
       </div>
+      {areaUids.length > 0 && shownSeries && (
+        <div style={{ ...row, justifyContent: "flex-start" }}>
+          <button onClick={() => setSeriesTableOpen(true)} style={opBtn} title={t("roiSeries.open.hint")} data-testid="roi-mgr-series-table">{t("roiSeries.open.button")}</button>
+        </div>
+      )}
       <div style={{ ...row, justifyContent: "flex-start" }}>
         <button onClick={makeGroup} disabled={selectedMembers.length < 2} style={editBtn} title={t("roiMgr.group.make")} data-testid="roi-group-make">🗂 {t("roiMgr.groupPrefix")} ({selectedMembers.length})</button>
         <RoiBulkBar selectedCount={bulkCount} canSelectSameName={sameNameBase !== null} onSelectSameName={selectSameName} onDeleteSelected={deleteSelectedRows} onRenameSelected={() => setRenameOpen(true)} />
@@ -1600,6 +1612,16 @@ export function RoiManagerPanel({
           onClose={() => setDvhOpen(false)}
         />
       )}
+      {seriesTableOpen && shownSeries && (
+        <RoiSeriesTableDialog
+          mode={mode === "web" ? "web" : "standalone"}
+          patientKey={activePatientKey}
+          shownSeries={shownSeries}
+          roiUids={areaUids}
+          preselected={selectedRows.map((r) => r.key)}
+          onClose={() => setSeriesTableOpen(false)}
+        />
+      )}
       {statsOpen && (
         <RoiStatsDialog
           targets={statsTargets}
@@ -1609,6 +1631,7 @@ export function RoiManagerPanel({
               ? [...model.rois, ...model.measures].find((r) => r.groupId === statsOpen.section!.slice(2))?.groupName ?? ""
               : undefined
           }
+          compareUids={selectedRows.map((r) => (r.rowKind === "painted" ? r.key : (r as { uid: string }).uid))}
           skippedSpheres={model.rois.filter((r) => r.rowKind === "sphere" && (!statsOpen.section || inSection(r, statsOpen.section))).length}
           onClose={() => setStatsOpen(null)}
         />

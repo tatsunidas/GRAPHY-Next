@@ -107,9 +107,11 @@ import k_resource from "./en/resource";
 import k_restartNotice from "./en/restartNotice";
 import k_retention from "./en/retention";
 import k_roi from "./en/roi";
+import k_roiCompare from "./en/roiCompare";
 import k_roiFeat from "./en/roiFeat";
 import k_roiMgr from "./en/roiMgr";
 import k_roiRules from "./en/roiRules";
+import k_roiSeries from "./en/roiSeries";
 import k_roiStats from "./en/roiStats";
 import k_saveSc from "./en/saveSc";
 import k_sc from "./en/sc";
@@ -266,9 +268,11 @@ export const en: Record<string, string> = {
   ...k_restartNotice,
   ...k_retention,
   ...k_roi,
+  ...k_roiCompare,
   ...k_roiFeat,
   ...k_roiMgr,
   ...k_roiRules,
+  ...k_roiSeries,
   ...k_roiStats,
   ...k_saveSc,
   ...k_sc,

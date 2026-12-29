@@ -301,6 +301,8 @@ async function main(): Promise<number> {
     console.log(`    ${countText}`);
     check(!!countPair && Number(countPair[1]) === expectedSelected && Number(countPair[2]) === excitations, `窓に入る励起の数が、別に数えた ${expectedSelected} / ${excitations} と合う`, countText);
     check(await runEnabled(true), "正しい窓を入れると実行できる");
+    // 負例: この窓は反転（最初の励起）を含むので、「反転直後の励起を使わない」注記は出ない。
+    check(!(await visible("t1-ecg-skip")), `負例: 窓 ${WINDOW.start}〜${WINDOW.end} ms は反転の時点を含むので、反転直後の励起を使わない注記は出ない`);
     await shot(page, "05-ecg-window");
     await tid(page, "run").click();
     await tid(page, "result-ecg").waitFor({ state: "visible", timeout: 900_000 });
@@ -310,6 +312,7 @@ async function main(): Promise<number> {
     check(!!resultPair && Number(resultPair[1]) === expectedSelected && Number(resultPair[2]) === excitations, `結果に、使った励起の数（${expectedSelected} / ${excitations}）と窓が出る`, resultEcg);
     check(resultEcg.includes(String(WINDOW.start)) && resultEcg.includes(String(WINDOW.end)), "結果に、窓の開始と終了が出る", resultEcg);
     check(await visible("result-ecg-note"), "結果にも「参考値」の注意が出る");
+    check(!(await visible("result-ecg-skip")), "負例: 結果にも、反転直後の励起を使わない注記は出ない");
     const drawnPixels = await page.evaluate(() => {
       const all = document.querySelectorAll('canvas[data-testid="map-t1"]');
       const c = all[all.length - 1] as HTMLCanvasElement | undefined;
@@ -338,6 +341,43 @@ async function main(): Promise<number> {
       check(false, "保管庫に 2 枚そろっていないので、読み戻しを通していない");
     }
 
+    console.log("\n[4b] 反転直後の励起を使わない窓 → 入力の窓と結果に注記");
+    // 期待値は合成データの作り方から求める: 励起 k の心電の時刻は ecgOffsetMs + k × TR。直前の（記録に残る）R 波からの経過が窓に入る最初の k。
+    const SKIP_WINDOW = { start: 0, end: 340 };
+    let expectedSkip = -1;
+    for (let k = 0; k < excitations && expectedSkip < 0; k++) {
+      const tMs = truth.ecgOffsetMs + k * truth.trMs;
+      const lastR = Math.max(...truth.rTrueMs.filter((_, i) => i !== truth.missedR).filter((r) => r <= tMs));
+      if (tMs - lastR >= SKIP_WINDOW.start && tMs - lastR <= SKIP_WINDOW.end) expectedSkip = k;
+    }
+    const expectedFirstMs = truth.tdMs + expectedSkip * truth.trMs;
+    check(expectedSkip >= 1, `（前提）窓 ${SKIP_WINDOW.start}〜${SKIP_WINDOW.end} ms では、反転直後の励起 ${expectedSkip} 回を使わない（真値から計算。反転から ${expectedFirstMs.toFixed(0)} ms）`);
+    await tid(page, "t1-ecg-start").fill(String(SKIP_WINDOW.start));
+    await tid(page, "t1-ecg-end").fill(String(SKIP_WINDOW.end));
+    await tid(page, "t1-ecg-end").press("Tab");
+    await page.waitForFunction(() => {
+      const all = document.querySelectorAll<HTMLElement>('[data-testid="t1-ecg-skip"]');
+      const e = all[all.length - 1];
+      return !!e && !e.hidden;
+    }, null, { timeout: 120_000 }).catch(() => undefined);
+    const skipText = (await visible("t1-ecg-skip")) ? (await tid(page, "t1-ecg-skip").innerText()).trim() : "";
+    console.log(`    ${skipText}`);
+    // 文の中の「励起 N 回」「N ms まで」の位置の数を取り出して比べる。
+    const skipN = Number((skipText.match(/(?:励起|first)\s*(\d+)\s*(?:回|excitations)/) ?? ["", "NaN"])[1]);
+    const skipMs = Number((skipText.match(/(\d+)\s*ms\s*(?:まで|after)/) ?? ["", "NaN"])[1]);
+    check(skipN === expectedSkip, `正例: 入力の窓に注記が出て、使わない励起の数が ${expectedSkip} 回（表示 ${skipN}）`, skipText);
+    check(Math.abs(skipMs - expectedFirstMs) <= 1, `正例: 反転から最初に使う励起までの時間が ${expectedFirstMs.toFixed(0)} ms（表示 ${skipMs}）`, skipText);
+    check(/長く/.test(skipText) && /短く/.test(skipText) || /longer/.test(skipText) && /shorter/.test(skipText), "注記は、実測（長く出る）と合成データ（短く出る）の両方の向きを書いている");
+    await tid(page, "t1-ecg-skip").scrollIntoViewIfNeeded().catch(() => undefined);
+    await shot(page, "08-ecg-skip-form");
+    await tid(page, "run").click();
+    await tid(page, "result-ecg-skip").waitFor({ state: "visible", timeout: 900_000 }).catch(() => undefined);
+    const skipResult = (await visible("result-ecg-skip")) ? (await tid(page, "result-ecg-skip").innerText()).trim() : "";
+    const resN = Number((skipResult.match(/(?:励起|first)\s*(\d+)\s*(?:回|excitations)/) ?? ["", "NaN"])[1]);
+    check(resN === expectedSkip, `正例: 結果にも同じ注記が出る（使わない励起 ${expectedSkip} 回。表示 ${resN}）`, skipResult);
+    await tid(page, "result-ecg-skip").scrollIntoViewIfNeeded().catch(() => undefined);
+    await shot(page, "09-ecg-skip-result");
+
     console.log("\n[5] 選んだ励起の T1 マップを 2D ビューアで開き、動く管の上の ROI で値と単位を読む");
     await page.evaluate(() => {
       document.querySelectorAll<HTMLButtonElement>(".graphy-plugin-window__close").forEach((b) => b.click());
@@ -361,7 +401,8 @@ async function main(): Promise<number> {
       }
     };
     walk(DESKTOP_RUN_DATA_DIR, 0);
-    const withEcg = records.filter((r) => r.rec.ecg);
+    // [4b] で、別の窓（反転直後の励起を使わない窓）でも 1 回実行している。ここで見るのは、保管庫に入れた窓の実行。
+    const withEcg = records.filter((r) => r.rec.ecg && r.rec.ecg.startMs === WINDOW.start);
     const without = records.filter((r) => r.rec.method === "t1" && !r.rec.ecg);
     check(withEcg.length === 1 && without.length === 1, `出所の記録: 心電つき ${withEcg.length} 件、心電なしの T1 ${without.length} 件（全 ${records.length} 件）`);
     const e = withEcg[0]?.rec.ecg;

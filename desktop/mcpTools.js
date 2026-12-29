@@ -95,7 +95,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "getPhaseMatrix", "action", "undo", "pluginTool", "captureView", "get3dState", "set3dPhase", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dLabelColoring", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc", "exportImage", "rtDvh", "rtGamma"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "getPhaseMatrix", "action", "undo", "pluginTool", "captureView", "get3dState", "set3dPhase", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dLabelColoring", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc", "exportImage", "rtDvh", "rtGamma", "roiSeriesTable"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -164,6 +164,22 @@ const TOOLS = [
         cutoffPercent: num("この割合（参照の最大線量）未満の点は数えない（既定 10）", 0, 100),
       },
       ["study", "referenceSeries", "evaluatedSeries", "doseDifferencePercent", "distanceToAgreementMm", "normalization"],
+    ),
+  },
+  {
+    name: "compute_roi_series_table",
+    effect: "analysis",
+    via: "viewer",
+    viewerKind: "roiSeriesTable",
+    description: `2D ビューアが今出している面の ROI を、指定したシリーズの患者の同じ場所（患者座標）に当てて、シリーズ×ROI の値（平均・SD・最小・最大・中央値・画素数・当てたスライス）と、2 つの ROI の比・差・コントラストを返す。座標系が違うなど当てられない組は reason を返し、値は null。元データと ROI は変えない。ROI の名前は患者情報の設定がオンのときだけ。先に ROI を描いておく（無ければ roi-table-no-roi）。2D ビューアが開いていなければ no-viewer。${HANDLE}`,
+    inputSchema: obj(
+      {
+        study: str("検査の札", 80),
+        series: { type: "array", description: "当てるシリーズの札（study の中のもの）", minItems: 1, maxItems: 20, items: { type: "string", maxLength: 80 } },
+        target: int("比較の対象 A にする ROI の番号（1 始まり。省略は 1）", 1, 1000),
+        reference: int("比較の参照 B にする ROI の番号（1 始まり。省略は 2）", 1, 1000),
+      },
+      ["study", "series"],
     ),
   },
   { name: "list_compute_jobs", effect: "read", description: "計算ジョブの一覧と状態。", inputSchema: obj({}) },
@@ -848,6 +864,14 @@ function buildRequest(name, args, { projector, prefs }) {
       }
       return { viewer: { kind: tool.viewerKind, params } };
     }
+    if (tool.viewerKind === "roiSeriesTable") {
+      // 札は main で UID に戻してから窓へ渡す。
+      const study = projector.resolve("study", a.study);
+      if (!study) return { error: "unknown-handle:study" };
+      const series = a.series.map((x) => projector.resolve("series", x));
+      if (series.some((x) => !x)) return { error: "unknown-handle:series" };
+      return { viewer: { kind: tool.viewerKind, params: { ...a, study, series } } };
+    }
     if (tool.viewerKind === "saveSc") {
       if (a.description !== undefined && /[\u0000-\u001f\u007f\\]/.test(a.description)) return { error: "bad-arg:description" };
       return { viewer: { kind: "saveSc", params: { ...a } } };
@@ -1340,6 +1364,30 @@ function projectFacility(d) {
   return { state: "ok", title: facilityStr(cfg.title), updatedAt: facilityStr(cfg.updatedAt), contact: facilityStr(cfg.contact), items, truncated: items.length >= FACILITY_MAX_ITEMS };
 }
 
+const COMPARE_METRICS = ["ratio", "difference", "michelson", "weber"];
+const reasonOrNull = (v) => (typeof v === "string" && /^[a-z-]{1,32}$/.test(v) ? v : null);
+
+/** シリーズ×ROI の表。項目は決まったものだけ。シリーズは札にし、ROI の名前は患者情報の設定がオンのときだけ。 */
+function projectRoiSeriesTable(d, P) {
+  const metric = (m) => ({ value: numberOrNull(m?.value), reason: reasonOrNull(m?.reason) });
+  return {
+    rois: (d?.rois ?? []).map((r) => ({ index: numberOrNull(r?.index), ...(P.includePhi && typeof r?.name === "string" ? { name: r.name.slice(0, 64) } : {}), areaMm2: numberOrNull(r?.areaMm2) })),
+    otherFrameRois: numberOrNull(d?.otherFrameRois),
+    compare: d?.compare ? { target: numberOrNull(d.compare.target), reference: numberOrNull(d.compare.reference) } : null,
+    rows: (d?.rows ?? []).map((row) => ({
+      series: P.ref("series", row?.seriesUid),
+      seriesNumber: numberOrNull(row?.seriesNumber),
+      modality: codeOrNull(row?.modality),
+      unit: typeof row?.unit === "string" ? row.unit.slice(0, 32) : null,
+      values: (row?.values ?? []).map((v) => ({
+        ...Object.fromEntries(["roi", "slice", "sliceOffsetMm", "mean", "sd", "min", "max", "median", "n"].map((k) => [k, numberOrNull(v?.[k])])),
+        reason: reasonOrNull(v?.reason),
+      })),
+      compare: row?.compare ? Object.fromEntries(COMPARE_METRICS.map((k) => [k, metric(row.compare[k])])) : null,
+    })),
+  };
+}
+
 function projectResult(name, data, projector) {
   const P = projector;
   let out;
@@ -1373,6 +1421,9 @@ function projectResult(name, data, projector) {
       break;
     case "get_rt_plan_summary":
       out = projectRtPlan(data, P.includePhi === true);
+      break;
+    case "compute_roi_series_table":
+      out = projectRoiSeriesTable(data, P);
       break;
     case "db_copy_submit":
     case "db_import_submit":

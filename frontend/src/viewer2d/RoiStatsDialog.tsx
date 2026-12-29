@@ -38,6 +38,9 @@ import { LoadingSpinner } from "../viewer/LoadingSpinner";
 import { fusionMeasureForSeries, useFusionMeasure, type FusionMeasureInfo } from "../viewer/fusionMeasureContext";
 import { seriesUidOf } from "../viewer/suvStore";
 import { pooledInputsOf, pooledValueStats, sumAreaMm2 } from "../viewer/roiGroups";
+import { compareRoiValues } from "../viewer/roiCompare";
+import { RoiCompareSection } from "./RoiCompareSection";
+import { compareCsv, pickComparePair, type CompareChoice } from "./roiCompareView";
 
 const CHART_W = 520;
 const CHART_H = 150;
@@ -60,6 +63,7 @@ export function RoiStatsDialog({
   initialUid,
   groupTitle,
   skippedSpheres = 0,
+  compareUids,
   onClose,
 }: {
   /** 対象 ROI（ROI マネージャに出ている順）。 */
@@ -70,6 +74,8 @@ export function RoiStatsDialog({
   groupTitle?: string;
   /** 範囲内のパラメトリック球の数。球は画素を持たず計測できないので、外れていることを明記する。 */
   skippedSpheres?: number;
+  /** ROI マネージャで選んでいる ROI。ちょうど 2 件なら、比較の対象 A・参照 B の初期値にする。 */
+  compareUids?: readonly string[];
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -134,23 +140,33 @@ export function RoiStatsDialog({
   );
   const fusionRows = rows.filter((r) => r.fusion);
 
+  const [chosen, setChosen] = useState<{ a: string; b: string } | null>(null);
+  // 初期値は開いたときの選択で決める（開いた後の選択の変化では動かさない）
+  const [preselected] = useState<readonly string[]>(() => compareUids ?? []);
+  const choices: CompareChoice[] = rows.map((r, i) => {
+    const v = r.mask ? r.mask.values : r.stats?.values;
+    return { uid: targets[i].uid, index: r.index, label: r.label || r.tool, value: v ? { mean: v.mean, unit: v.unit } : null };
+  });
+  const pair = pickComparePair(choices, chosen, preselected);
+  const csvTail = pair ? `\r\n\r\n${compareCsv(pair.a, pair.b, compareRoiValues(pair.a.value, pair.b.value))}` : "";
+
   const copyCsv = useCallback(() => {
     navigator.clipboard
-      ?.writeText(roiStatsToCsv(rows))
+      ?.writeText(roiStatsToCsv(rows) + csvTail)
       .then(() => emitToast(t("roiStats.csvCopied")))
       .catch(() => emitToast(t("roiStats.csvFailed")));
-  }, [rows, t]);
+  }, [rows, csvTail, t]);
 
   const saveCsv = useCallback(() => {
     const url = URL.createObjectURL(
-      new Blob([roiStatsCsvBlobText(rows)], { type: "text/csv;charset=utf-8" }),
+      new Blob([roiStatsCsvBlobText(rows) + (csvTail ? `${csvTail.slice(2)}\r\n` : "")], { type: "text/csv;charset=utf-8" }),
     );
     const a = document.createElement("a");
     a.href = url;
     a.download = "roi-stats.csv";
     a.click();
     URL.revokeObjectURL(url);
-  }, [rows]);
+  }, [rows, csvTail]);
 
   const focused = focus ? stats[focus] : undefined;
   const focusedMask = focus ? maskStats[focus] : undefined;
@@ -282,6 +298,8 @@ export function RoiStatsDialog({
             </div>
 
             {groupTitle !== undefined && <GroupSummary title={groupTitle} rows={rows} />}
+
+            {pair && <RoiCompareSection choices={choices} a={pair.a} b={pair.b} onChange={setChosen} />}
 
             <div style={detailBox}>
               {focusIsMask ? (
