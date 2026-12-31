@@ -206,8 +206,8 @@ public final class SegFrameExpander {
 
     /**
      * マルチフレーム DICOM（SEG/Enhanced、ピクセルデータ込みで読み込み済みの {@code ds}）の指定フレームを
-     * 単一フレーム画像として返す。SEG BINARY(BitsAllocated=1) は連続 LSB-first ビット列を 8bit
-     * マスク(0/255)へ展開、8/16bit はフレームブロックをそのままコピー。per-frame IPP・共有 IOP/PixelSpacing
+     * 単一フレーム画像として返す。SEG BINARY(BitsAllocated=1) は {@link SegPixelLayout} で並びを判定して 8bit
+     * マスク(0/255)へ展開（どの並びにも合わなければ null）、8/16bit はフレームブロックをそのままコピー。per-frame IPP・共有 IOP/PixelSpacing
      * を付与する。呼び出し側で転送構文が非圧縮であることを確認しておくこと。
      */
     public static byte[] extractFrame(Attributes ds, int frame) {
@@ -244,17 +244,17 @@ public final class SegFrameExpander {
         boolean binary = (bits == 1);
         int outBits = binary ? 8 : bits;
         byte[] outPx;
+        // SEG は長さがどの並びにも合わなければ作らない（欠けた・ずれた面を出さない）。
+        SegPixelLayout layout = binary || (bits == 8 && isSegDataset(ds))
+                ? SegPixelLayout.detect(px, frameSize, nf, bits)
+                : null;
+        if (layout == null && (binary || (bits == 8 && isSegDataset(ds)))) {
+            return null;
+        }
         if (binary) {
-            // BINARY SEG: 連続 LSB-first ビット。bit = frame*frameSize + p。
-            outPx = new byte[frameSize];
-            long base = (long) frame * frameSize;
+            outPx = layout.plane01(px, frame, frameSize);
             for (int p = 0; p < frameSize; p++) {
-                long bit = base + p;
-                int by = (int) (bit >> 3);
-                int sh = (int) (bit & 7);
-                if (by < px.length && ((px[by] >> sh) & 1) != 0) {
-                    outPx[p] = (byte) 255;
-                }
+                if (outPx[p] != 0) outPx[p] = (byte) 255;
             }
         } else {
             int bps = Math.max(1, bits / 8);

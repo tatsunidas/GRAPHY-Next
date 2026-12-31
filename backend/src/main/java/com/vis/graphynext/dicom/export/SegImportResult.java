@@ -33,7 +33,9 @@ public record SegImportResult(int rows, int columns, List<Segment> segments) {
      *                                 から取得。無ければ null＝frontend 側で IPP 近傍マッチにフォールバック）
      * @param imagePositionPatient     そのフレームの IPP [x,y,z]（PlanePositionSequence。無ければ null）
      * @param mask                     rows*columns の 0/1 バイト列（行優先）を Base64 エンコードした文字列
+     * @param sharedReference          参照元を共有の欄から取った（フレームごとの参照が無い）
      */
-    public record Frame(String referencedSopInstanceUid, double[] imagePositionPatient, String mask) {
+    public record Frame(String referencedSopInstanceUid, double[] imagePositionPatient, String mask,
+            boolean sharedReference) {
     }
 }

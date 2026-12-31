@@ -5,6 +5,7 @@
 package com.vis.graphynext.dicom.export;
 
 import com.vis.graphynext.dicom.SegFrameExpander;
+import com.vis.graphynext.dicom.SegPixelLayout;
 import com.vis.graphynext.dicom.store.DicomStorageService;
 import com.vis.graphynext.dicom.web.WebDicomDataService;
 import org.dcm4che3.data.Attributes;
@@ -24,6 +25,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -51,7 +53,7 @@ public class SegReadService {
 
     /** 指定 SEG シリーズのセグメント/フレーム群を読む。SEG でなければ null。 */
     public SegImportResult read(String studyUid, String seriesUid) throws IOException {
-        return read(studyUid, seriesUid, false, null);
+        return read(studyUid, seriesUid, (Set<Integer>) null);
     }
 
     /**
@@ -59,8 +61,49 @@ public class SegReadService {
      * JSON にすると 1 GB に近づき、ブラウザの文字列の上限を超えるので、呼び出し側が分けて取れるようにする。
      * {@code only} が null なら全部。Base64 に組み立てる前に絞る。
      */
-    public SegImportResult read(String studyUid, String seriesUid, java.util.Set<Integer> only) throws IOException {
-        return read(studyUid, seriesUid, false, only);
+    public SegImportResult read(String studyUid, String seriesUid, Set<Integer> only) throws IOException {
+        return read(studyUid, seriesUid, only, null);
+    }
+
+    /**
+     * {@code sopUid} の SEG を読む。null はシリーズに SEG が 1 件のときだけ使える（2 件以上を黙って
+     * 1 件にしたり、混ぜたりしない）。
+     */
+    public SegImportResult read(String studyUid, String seriesUid, Set<Integer> only, String sopUid)
+            throws IOException {
+        List<Entry> entries = entries(studyUid, seriesUid, sopUid);
+        if (sopUid == null && entries.size() > 1) {
+            throw new IllegalArgumentException("シリーズに SEG が " + entries.size() + " 件あります。instance を指定してください");
+        }
+        return entries.isEmpty() ? null : parse(entries.get(0), false, only);
+    }
+
+    /** シリーズ内の SEG の一覧（作成日時の順）。画素は読まない。 */
+    public List<SegInstance> instances(String studyUid, String seriesUid) throws IOException {
+        List<SegInstance> out = new ArrayList<>();
+        for (Entry e : entries(studyUid, seriesUid)) {
+            Attributes ds = e.header();
+            Sequence segs = ds.getSequence(Tag.SegmentSequence);
+            boolean created = ds.getString(Tag.InstanceCreationDate) != null;
+            out.add(new SegInstance(
+                    ds.getString(Tag.SOPInstanceUID),
+                    firstNonBlank(ds.getString(Tag.SeriesDescription), ds.getString(Tag.ContentLabel), "SEG"),
+                    ds.getString(created ? Tag.InstanceCreationDate : Tag.ContentDate),
+                    ds.getString(created ? Tag.InstanceCreationTime : Tag.ContentTime),
+                    segs == null ? 0 : segs.size()));
+        }
+        out.sort(java.util.Comparator.comparing((SegInstance i) -> Objects.toString(i.date(), "")
+                + Objects.toString(i.time(), "")));
+        return out;
+    }
+
+    /** シリーズ内の SEG を 1 件ずつ読んだ見出し（マスク平面は空）。1 件でも読めなければ例外。 */
+    public List<SegImportResult> readEachSegments(String studyUid, String seriesUid) throws IOException {
+        List<SegImportResult> out = new ArrayList<>();
+        for (Entry e : entries(studyUid, seriesUid)) {
+            out.add(parse(e, true, null));
+        }
+        return out;
     }
 
     /**
@@ -69,68 +112,126 @@ public class SegReadService {
      * <p>「どのセグメントを使うか選ばせたい」だけの画面のためのもの。マスク本体は
      * 1 セグメント 512×512 × スライス数の Base64 になり、4 セグメントの SEG では数十 MB になる。
      * 名前を出すためだけにそれを運ぶのは重すぎるので、平面を組み立てずに返す。
+     *
+     * <p>シリーズに SEG が複数あれば、シリーズ表示のチャンネル（{@link SegFrameExpander#layout}）と同じく
+     * セグメント番号ごとにまとめる。
      */
     public SegImportResult readSegments(String studyUid, String seriesUid) throws IOException {
-        return read(studyUid, seriesUid, true, null);
+        return merge(readEachSegments(studyUid, seriesUid));
     }
 
-    private SegImportResult read(String studyUid, String seriesUid, boolean metadataOnly, java.util.Set<Integer> only)
-            throws IOException {
+    /** {@code sopUid} の SEG の見出し。null は {@link #readSegments(String, String)}。 */
+    public SegImportResult readSegments(String studyUid, String seriesUid, String sopUid) throws IOException {
+        if (sopUid == null) {
+            return readSegments(studyUid, seriesUid);
+        }
+        List<Entry> entries = entries(studyUid, seriesUid, sopUid);
+        return entries.isEmpty() ? null : parse(entries.get(0), true, null);
+    }
+
+    private static SegImportResult merge(List<SegImportResult> all) {
+        if (all.size() <= 1) {
+            return all.isEmpty() ? null : all.get(0);
+        }
+        Map<Integer, SegImportResult.Segment> byNumber = new java.util.TreeMap<>();
+        for (SegImportResult r : all) {
+            for (SegImportResult.Segment s : r.segments()) {
+                byNumber.merge(s.number(), s, (a, b) -> new SegImportResult.Segment(a.number(),
+                        a.label().equals(b.label()) ? a.label() : a.label() + " / " + b.label(),
+                        a.color(), a.description(), a.frames(), a.frameCount() + b.frameCount()));
+            }
+        }
+        return new SegImportResult(all.get(0).rows(), all.get(0).columns(), List.copyOf(byNumber.values()));
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String v : values) {
+            if (v != null && !v.isBlank()) return v.trim();
+        }
+        return "";
+    }
+
+    /** SEG 1 件。{@code header} は画素の前まで。{@code loader} は画素まで読む。 */
+    private record Entry(Attributes header, Loader loader) {
+    }
+
+    @FunctionalInterface
+    private interface Loader {
+        Attributes load() throws IOException;
+    }
+
+    private List<Entry> entries(String studyUid, String seriesUid) throws IOException {
+        return entries(studyUid, seriesUid, null);
+    }
+
+    /**
+     * シリーズ内の SEG（{@code onlySop} があればその 1 件）。web モードは WADO-RS で Part-10 本体を取得して、
+     * standalone と同じ解析に合流する。
+     */
+    private List<Entry> entries(String studyUid, String seriesUid, String onlySop) throws IOException {
         WebDicomDataService web = webProvider != null ? webProvider.getIfAvailable() : null;
+        List<Entry> out = new ArrayList<>();
         if (web != null) {
-            return readWeb(web, studyUid, seriesUid, metadataOnly, only);
+            List<Attributes> instances = web.searchInstances(studyUid, seriesUid, Map.of());
+            for (Attributes inst : instances) {
+                String sopUid = inst.getString(Tag.SOPInstanceUID);
+                if (sopUid == null || sopUid.isBlank() || onlySop != null && !onlySop.equals(sopUid)) {
+                    continue;
+                }
+                byte[] dicom = web.retrieveInstance(studyUid, seriesUid, sopUid);
+                if (dicom == null) {
+                    continue;
+                }
+                Attributes header;
+                try (DicomInputStream in = new DicomInputStream(new ByteArrayInputStream(dicom))) {
+                    header = in.readDataset(-1, Tag.PixelData);
+                }
+                if (SegFrameExpander.isSegDataset(header)) {
+                    // 読むのが 1 件なら取得した本体を使う。複数なら読むときに取り直す（件数ぶんの画素を同時に持たない）
+                    byte[] kept = onlySop != null || instances.size() == 1 ? dicom : null;
+                    out.add(new Entry(header, () -> {
+                        byte[] again = kept != null ? kept : web.retrieveInstance(studyUid, seriesUid, sopUid);
+                        if (again == null) {
+                            throw new IOException("SEG を取得できません: " + sopUid);
+                        }
+                        try (DicomInputStream in = new DicomInputStream(new ByteArrayInputStream(again))) {
+                            in.setIncludeBulkData(DicomInputStream.IncludeBulkData.YES);
+                            return readNative(in);
+                        }
+                    }));
+                }
+            }
+            return out;
         }
-        List<Path> files = storage.resolveFiles(studyUid, List.of(seriesUid));
-        for (Path f : files) {
-            Attributes ds;
-            String ts;
+        for (Path f : storage.resolveFiles(studyUid, List.of(seriesUid))) {
+            Attributes header;
             try (DicomInputStream in = new DicomInputStream(f.toFile())) {
-                ds = in.readDataset();
-                ts = in.getTransferSyntax();
+                header = in.readDataset(-1, Tag.PixelData);
             }
-            if (!SegFrameExpander.isSegDataset(ds)) {
-                continue;
+            if (SegFrameExpander.isSegDataset(header)
+                    && (onlySop == null || onlySop.equals(header.getString(Tag.SOPInstanceUID)))) {
+                out.add(new Entry(header, () -> {
+                    try (DicomInputStream in = new DicomInputStream(f.toFile())) {
+                        return readNative(in);
+                    }
+                }));
             }
-            if (ts != null && !NATIVE_TS.contains(ts)) {
-                throw new IllegalArgumentException("圧縮転送構文の SEG は未対応です (ts=" + ts + ")");
-            }
-            return parse(ds, metadataOnly, only);
         }
-        return null;
+        return out;
     }
 
-    /** web モード: QIDO でインスタンス一覧→WADO-RS で Part-10 本体を取得し、standalone と同じ解析に合流する。 */
-    private SegImportResult readWeb(WebDicomDataService web, String studyUid, String seriesUid,
-            boolean metadataOnly, java.util.Set<Integer> only) throws IOException {
-        List<Attributes> instances = web.searchInstances(studyUid, seriesUid, Map.of());
-        for (Attributes inst : instances) {
-            String sopUid = inst.getString(Tag.SOPInstanceUID);
-            if (sopUid == null || sopUid.isBlank()) {
-                continue;
-            }
-            byte[] dicom = web.retrieveInstance(studyUid, seriesUid, sopUid);
-            if (dicom == null) {
-                continue;
-            }
-            Attributes ds;
-            String ts;
-            try (DicomInputStream in = new DicomInputStream(new ByteArrayInputStream(dicom))) {
-                in.setIncludeBulkData(DicomInputStream.IncludeBulkData.YES);
-                ds = in.readDataset(-1, -1);
-                ts = in.getTransferSyntax();
-            }
-            if (!SegFrameExpander.isSegDataset(ds)) {
-                continue;
-            }
-            if (ts != null && !NATIVE_TS.contains(ts)) {
-                throw new IllegalArgumentException("圧縮転送構文の SEG は未対応です (ts=" + ts + ")");
-            }
-            return parse(ds, metadataOnly, only);
+    private static Attributes readNative(DicomInputStream in) throws IOException {
+        Attributes ds = in.readDataset(-1, -1);
+        String ts = in.getTransferSyntax();
+        if (ts != null && !NATIVE_TS.contains(ts)) {
+            throw new SegRejectedException(SegRejectedException.COMPRESSED,
+                    "圧縮転送構文の SEG は未対応です (ts=" + ts + ")");
         }
-        return null;
+        return ds;
     }
 
-    private SegImportResult parse(Attributes ds, boolean metadataOnly, java.util.Set<Integer> only) throws IOException {
+    private SegImportResult parse(Entry entry, boolean metadataOnly, Set<Integer> only) throws IOException {
+        Attributes ds = entry.loader().load();
         int rows = ds.getInt(Tag.Rows, 0);
         int cols = ds.getInt(Tag.Columns, 0);
         int nf = ds.getInt(Tag.NumberOfFrames, 1);
@@ -139,13 +240,21 @@ public class SegReadService {
             throw new IllegalArgumentException("SEG に Rows/Columns がありません");
         }
         if (bits != 1 && bits != 8) {
-            throw new IllegalArgumentException("BitsAllocated=" + bits + " の SEG は未対応です（1 or 8 のみ）");
+            throw new SegRejectedException(SegRejectedException.BITS,
+                    "BitsAllocated=" + bits + " の SEG は未対応です（1 or 8 のみ）");
         }
         byte[] px = ds.getBytes(Tag.PixelData);
         if (px == null) {
             throw new IllegalArgumentException("SEG に PixelData がありません");
         }
         int frameSize = rows * cols;
+        SegPixelLayout layout = SegPixelLayout.detect(px, frameSize, nf, bits);
+        if (layout == null) {
+            long expected = SegPixelLayout.expectedBytes(frameSize, nf, bits);
+            throw new SegRejectedException(expected, px.length);
+        }
+        String sharedSop = singleSharedSource(ds);
+        double[] sharedIpp = sharedPosition(ds);
 
         // SegmentSequence → 番号ごとのラベル/色/説明。
         Map<Integer, String> labels = new HashMap<>();
@@ -179,8 +288,11 @@ public class SegReadService {
                     if (src != null) refSop = src.getString(Tag.ReferencedSOPInstanceUID);
                 }
             }
+            boolean shared = refSop == null && sharedSop != null;
+            if (shared) refSop = sharedSop;
             double[] ipp = SegFrameExpander.perFrameIpp(ds, i);
-            byte[] plane = extractPlane01(px, i, frameSize, bits);
+            if (ipp == null) ipp = sharedIpp;
+            byte[] plane = layout.plane01(px, i, frameSize);
             boolean any = false;
             for (byte b : plane) {
                 if (b != 0) { any = true; break; }
@@ -193,7 +305,7 @@ public class SegReadService {
                 continue; // セグメントが存在することだけ分かればよい（平面は運ばない）
             }
             frames.add(new SegImportResult.Frame(refSop, ipp,
-                    Base64.getEncoder().encodeToString(plane)));
+                    Base64.getEncoder().encodeToString(plane), shared));
         }
 
         List<SegImportResult.Segment> segments = new ArrayList<>();
@@ -209,29 +321,29 @@ public class SegReadService {
         return new SegImportResult(rows, cols, segments);
     }
 
-    /** 指定フレームを 0/1 バイト平面へ展開。bits=1: LSB-first ビットパック。bits=8: 非ゼロ=1。 */
-    private static byte[] extractPlane01(byte[] px, int frame, int frameSize, int bits) {
-        byte[] out = new byte[frameSize];
-        if (bits == 1) {
-            long base = (long) frame * frameSize;
-            for (int p = 0; p < frameSize; p++) {
-                long bit = base + p;
-                int by = (int) (bit >> 3);
-                int sh = (int) (bit & 7);
-                if (by < px.length && ((px[by] >> sh) & 1) != 0) {
-                    out[p] = 1;
-                }
-            }
-        } else {
-            int off = frame * frameSize;
-            for (int p = 0; p < frameSize; p++) {
-                int idx = off + p;
-                if (idx < px.length && px[idx] != 0) {
-                    out[p] = 1;
-                }
-            }
+    /**
+     * 共有の欄の参照元。全項目を通して 1 件に決まるときだけ返す（複数あると、どのフレームがどれかは
+     * 決まっていない）。
+     */
+    private static String singleSharedSource(Attributes ds) {
+        Attributes shared = ds.getNestedDataset(Tag.SharedFunctionalGroupsSequence);
+        Sequence derivations = shared == null ? null : shared.getSequence(Tag.DerivationImageSequence);
+        if (derivations == null) return null;
+        Set<String> sops = new java.util.HashSet<>();
+        for (Attributes d : derivations) {
+            Sequence sources = d.getSequence(Tag.SourceImageSequence);
+            if (sources == null) continue;
+            for (Attributes src : sources) sops.add(src.getString(Tag.ReferencedSOPInstanceUID));
         }
-        return out;
+        return sops.size() == 1 ? sops.iterator().next() : null;
+    }
+
+    /** 共有の欄の位置（全フレームが同じ面の SEG）。無ければ null。 */
+    private static double[] sharedPosition(Attributes ds) {
+        Attributes shared = ds.getNestedDataset(Tag.SharedFunctionalGroupsSequence);
+        Attributes pp = shared == null ? null : shared.getNestedDataset(Tag.PlanePositionSequence);
+        double[] v = pp == null ? null : pp.getDoubles(Tag.ImagePositionPatient);
+        return v != null && v.length >= 3 ? v : null;
     }
 
     /** DICOM RecommendedDisplayCIELabValue（各 0..65535, [L*,a*,b*]）→ sRGB(0..255)。
