@@ -14,11 +14,13 @@ interface Props {
   view: BoxView;
   /** 選んでいる目印の位置（LPS mm）。 */
   point: Vec | null;
+  /** 箱の範囲を切り出して保存する。1 本のシリーズに紐づかない表示では null。 */
+  onSave: ((box: PatientBox) => void) | null;
 }
 
 const show = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
 
-export function ClipBoxPanel({ view, point }: Props) {
+export function ClipBoxPanel({ view, point, onSave }: Props) {
   const { t } = useI18n();
   const [box, setBox] = useState<PatientBox | null>(null);
   const [cube, setCube] = useState(false);
@@ -63,6 +65,9 @@ export function ClipBoxPanel({ view, point }: Props) {
           {t("viewer3d.clipBox.reset")}
         </button>
       </div>
+      <button data-testid="viewer3d-clipbox-save" style={button} disabled={!onSave} title={onSave ? undefined : t("viewer3d.clipBox.noSave")} onClick={() => onSave?.(box)}>
+        {t("viewer3d.clipBox.save")}
+      </button>
       {message && <div data-testid="viewer3d-clipbox-message" style={{ color: "#ffb74d" }}>{message}</div>}
     </div>
   );

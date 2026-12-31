@@ -22,6 +22,7 @@ import {
   type AppStatus,
   type Study,
   type Series,
+  type Instance,
   type LutData,
   type SeriesLayoutDto,
 } from "../api";
@@ -75,6 +76,8 @@ import { Viewer3DPointOverlay } from "./Viewer3DPointOverlay";
 import { RefPointSection } from "./RefPointSection";
 import { useRefPoints } from "./useRefPoints";
 import { ClipBoxPanel } from "./ClipBoxPanel";
+import { ResampleDialog } from "../viewer2d/ResampleDialog";
+import type { PatientBox } from "../viewer/patientBox";
 import type { PointContext } from "../viewer/pointBridge";
 import { derivePatientKey } from "../viewer/patientKey";
 import { Viewer3DCinematicOverlay } from "./Viewer3DCinematicOverlay";
@@ -409,6 +412,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   // 派生シリーズ保存（CPR/ストレート化）用の study/series 識別子。
   const seriesRef = useRef<{ studyUid: string; seriesUid: string; seriesDesc: string; c: number; t: number } | null>(null);
   const launchStudyRef = useRef<Study | null>(null);
+  const cropSourceRef = useRef<{ study: Study; series: Series; mode: "standalone" | "web"; c: number; t: number } | null>(null);
+  const [cropSave, setCropSave] = useState<(NonNullable<typeof cropSourceRef.current> & { instances: Instance[]; box: PatientBox }) | null>(null);
   /** DICOM SEG の保存・適用に使う元シリーズの参照。連結の体積・格子を作り直した体積では無い。 */
   const sr0 = seriesRef.current;
   const segCtx: CutSegContext | undefined = sr0 && sopToK ? { studyUid: sr0.studyUid, seriesUid: sr0.seriesUid, c: sr0.c, t: sr0.t, sopToK } : undefined;
@@ -743,6 +748,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       setTitle(ctx.phase ? `${baseTitle}${t("series.concat.phaseTitle", { n: ctx.phase.index + 1, total: ctx.phase.total, label: ctx.phase.label })}` : baseTitle);
       modalityRef.current = series.modality;
       launchStudyRef.current = ctx.study;
+      // 箱の切り出し保存に使う（1 本のシリーズに紐づくときだけ）。
+      cropSourceRef.current = ctx.concat ? null : { study: ctx.study, series, mode: mode2, c: ctx.c ?? 0, t: ctx.t ?? 0 };
       seriesRef.current = ctx.concat ? null : {
         studyUid: ctx.study.studyInstanceUid,
         seriesUid: series.seriesInstanceUid,
@@ -1729,6 +1736,13 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     }
   };
 
+  const openCropSave = async (box: PatientBox) => {
+    const source = cropSourceRef.current;
+    if (!source) return;
+    const instances = await fetchInstances(source.study.studyInstanceUid, source.series.seriesInstanceUid);
+    setCropSave({ ...source, instances, box });
+  };
+
   const onToggleClip = () => {
     const next = !clipOn;
     setClipOn(next);
@@ -2254,7 +2268,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               </button>
               {clipOn && <div style={hint}>{t("viewer3d.clipDragHint")}</div>}
               {clipOn && viewRef.current && (
-                <ClipBoxPanel view={viewRef.current} point={refPoints.points.find((p) => p.uid === refPoints.selected)?.lps ?? null} />
+                <ClipBoxPanel
+                  view={viewRef.current}
+                  point={refPoints.points.find((p) => p.uid === refPoints.selected)?.lps ?? null}
+                  onSave={cropSourceRef.current ? openCropSave : null}
+                />
               )}
               {volumeCut && (
                 <Viewer3DVolumeCutPanel
@@ -2430,6 +2448,18 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           lutName={lutName}
           onApplied={onApplyReprState}
           onClose={() => setReprOpen(false)}
+        />
+      )}
+      {cropSave && (
+        <ResampleDialog
+          study={cropSave.study}
+          series={cropSave.series}
+          instances={cropSave.instances}
+          mode={cropSave.mode}
+          c={cropSave.c}
+          t={cropSave.t}
+          initialBox={cropSave.box}
+          onClose={() => setCropSave(null)}
         />
       )}
     </div>

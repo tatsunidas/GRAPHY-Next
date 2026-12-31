@@ -176,6 +176,8 @@ const dict: Record<string, string> = {
   "viewer3d.pluginView.allOff": "All off",
   "viewer3d.pluginView.cinematicNote": "clip planes are not shown in Cinematic mode",
   "viewer3d.clipDragHint": "Drag the box faces/corners to crop.",
+  "viewer3d.clipBox.save": "Save this box as a new series…",
+  "viewer3d.clipBox.noSave": "Not available for a concatenated view.",
   "viewer3d.clipBox.center": "Center mm",
   "viewer3d.clipBox.size": "Size mm",
   "viewer3d.clipBox.axis": "{{axis}}",

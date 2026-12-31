@@ -154,6 +154,7 @@ import { LevelSetsDialog } from "./LevelSetsDialog";
 import { HistogramDialog } from "./HistogramDialog";
 import { ValueInspectorDialog } from "./ValueInspectorDialog";
 import { ResampleDialog } from "./ResampleDialog";
+import { selectedRoiCenter } from "./selectedRoiCenter";
 import { FusionCalcDialog } from "./FusionCalcDialog";
 import { initialCalcOp } from "../viewer/fusionCalc";
 import { isFusionCalcBlend, setFusionMeasure } from "../viewer/fusionMeasureContext";
@@ -1697,7 +1698,7 @@ function TileGrid({
   // Histogram 解析ダイアログの対象（開いている時のみ non-null）。
   const [histo, setHisto] = useState<{ tile: Tile; z: number; c: number; t: number } | null>(null);
   const [valueInsp, setValueInsp] = useState<{ tile: Tile } | null>(null);
-  const [resample, setResample] = useState<{ tile: Tile; c: number; t: number } | null>(null);
+  const [resample, setResample] = useState<{ tile: Tile; c: number; t: number; roiCenter: [number, number, number] | null } | null>(null);
   const [stitchOpen, setStitchOpen] = useState(false);
   const [fourier, setFourier] = useState<{ tileId: string; label: string } | null>(null);
   const [suvTarget, setSuvTarget] = useState<{ imageId: string; seriesUid: string; save?: SuvSaveContext } | null>(null);
@@ -3453,7 +3454,7 @@ function TileGrid({
         if (!tile) { comingSoon(t("viewer2d.menu.resample")); return; }
         if (isVirtualTile(tile)) { notify(t(virtualDisabledKey(tile))); return; }
         const dims = tileDimsRef.current.get(tile.id);
-        setResample({ tile, c: dims?.c ?? 0, t: dims?.t ?? 0 });
+        setResample({ tile, c: dims?.c ?? 0, t: dims?.t ?? 0, roiCenter: selectedRoiCenter() });
       },
       // 今の患者のタイル全部を候補に、つなぎ合わせダイアログを開く（2 未満でも開き、理由を出す）。
       openStitch: () => setStitchOpen(true),
@@ -4288,6 +4289,7 @@ function TileGrid({
           mode={mode}
           c={resample.c}
           t={resample.t}
+          roiCenter={resample.roiCenter}
           onClose={() => setResample(null)}
         />
       )}
