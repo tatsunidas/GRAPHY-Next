@@ -46,8 +46,8 @@ describe("placeSegFrame（SEG の取り込み: 位置が合わないフレーム
   it("参照 SOP なし + IPP 一致 → 最近傍の z", () => {
     expect(place(null, ipps[4])).toEqual({ z: 4 });
   });
-  it("参照 SOP なし + IPP が 2 mm ずれ → noPosition（旧式は 5 mm 以内で採用していた）", () => {
-    expect(place(null, [ipps[4][0], ipps[4][1], ipps[4][2] + 1.0])).toEqual({ reject: "noPosition" });
+  it("参照 SOP なし + IPP がずれ → positionMismatch、位置の記録も無ければ noPosition（旧式は 5 mm 以内で採用していた）", () => {
+    expect(place(null, [ipps[4][0], ipps[4][1], ipps[4][2] + 1.0])).toEqual({ reject: "positionMismatch" });
     expect(place(null, null)).toEqual({ reject: "noPosition" });
   });
   it("画像側に IPP が無い（XA など）+ SOP 一致 → SOP だけで受理", () => {

@@ -1288,6 +1288,8 @@ export interface SegImportFrame {
   referencedSopInstanceUid: string | null;
   imagePositionPatient: [number, number, number] | null;
   mask: string; // rows*columns の 0/1 バイト列を Base64
+  /** 参照元を共有の欄から取った（フレームごとの参照が無い）。 */
+  sharedReference?: boolean;
 }
 export interface SegImportSegment {
   number: number;
@@ -1303,15 +1305,31 @@ export interface SegImportResult {
   columns: number;
   segments: SegImportSegment[];
 }
+/** SEG シリーズの中の 1 件。`date` は YYYYMMDD、`time` は HHMMSS（無ければ null）。 */
+export interface SegInstance {
+  sopInstanceUid: string;
+  name: string;
+  date: string | null;
+  time: string | null;
+  segmentCount: number;
+}
+export const listDicomSegInstances = (studyUid: string, seriesUid: string) =>
+  httpGet<SegInstance[]>(
+    `/api/dicom/seg/instances?study=${encodeURIComponent(studyUid)}&series=${encodeURIComponent(seriesUid)}`,
+  );
+
+const instanceParam = (sop?: string) => (sop ? `&instance=${encodeURIComponent(sop)}` : "");
+
 /**
  * 指定 SEG シリーズを読み、セグメント毎のマスク平面群を返す。
+ * シリーズに SEG が 2 件以上あるときは `instance` が要る。
  * `segmentNumbers` で番号を絞れる（全身モデルの SEG は全部だと 1 GB 近く、1 回では読めない）。
  * 大きな SEG は {@link readDicomSegChunked} を使う。
  */
-export const readDicomSeg = (studyUid: string, seriesUid: string, segmentNumbers?: readonly number[]) =>
+export const readDicomSeg = (studyUid: string, seriesUid: string, segmentNumbers?: readonly number[], instance?: string) =>
   httpGet<SegImportResult>(
     `/api/dicom/seg?study=${encodeURIComponent(studyUid)}&series=${encodeURIComponent(seriesUid)}` +
-      (segmentNumbers?.length ? `&segments=${segmentNumbers.join(",")}` : ""),
+      (segmentNumbers?.length ? `&segments=${segmentNumbers.join(",")}` : "") + instanceParam(instance),
   );
 
 /**
@@ -1324,27 +1342,64 @@ export async function readDicomSegChunked(
   seriesUid: string,
   onChunk: (chunk: SegImportResult, index: number, count: number) => Promise<void> | void,
   onBegin?: (info: { segments: number; totalBytes: number; chunks: number }) => boolean,
+  instance?: string,
 ): Promise<{ segments: number } | null> {
-  const head = await readDicomSegSegments(studyUid, seriesUid);
+  const head = await readDicomSegSegments(studyUid, seriesUid, instance);
   const headers = head.segments.map((x) => ({ number: x.number, frameCount: x.frameCount ?? 1 }));
   if (!headers.length) return { segments: 0 };
   const plan = planSegChunks(headers, head.rows, head.columns);
   if (plan.oversize) throw new SegTooLargeError(plan.oversize.number, plan.oversize.bytes);
   if (onBegin && !onBegin({ segments: headers.length, totalBytes: plan.totalBytes, chunks: plan.chunks.length })) return null;
   for (const [i, nums] of plan.chunks.entries()) {
-    await onChunk(await readDicomSeg(studyUid, seriesUid, nums), i, plan.chunks.length);
+    await onChunk(await readDicomSeg(studyUid, seriesUid, nums, instance), i, plan.chunks.length);
   }
   return { segments: headers.length };
 }
 
-/** 全チャンクを 1 つの結果にまとめる（3D 側など、1 つの結果が要る呼び出し用。全体が一度にメモリに載る）。 */
+/** SEG シリーズの全件を 1 件ずつ読む。読めなかった件は `error` に残す（他の件は読み続ける）。 */
+export async function readDicomSegEach(
+  studyUid: string,
+  seriesUid: string,
+): Promise<{ instance: SegInstance; result: SegImportResult | null; error: unknown }[]> {
+  const out: { instance: SegInstance; result: SegImportResult | null; error: unknown }[] = [];
+  for (const instance of await listDicomSegInstances(studyUid, seriesUid)) {
+    const merged: SegImportResult = { rows: 0, columns: 0, segments: [] };
+    try {
+      await readDicomSegChunked(studyUid, seriesUid, (c) => {
+        merged.rows = c.rows;
+        merged.columns = c.columns;
+        merged.segments.push(...c.segments);
+      }, undefined, instance.sopInstanceUid);
+      out.push({ instance, result: merged.segments.length ? merged : null, error: null });
+    } catch (error) {
+      out.push({ instance, result: null, error });
+    }
+  }
+  return out;
+}
+
+/**
+ * シリーズの全 SEG を 1 つの結果にまとめる（1 つの結果が要る呼び出し用。全体が一度にメモリに載る）。
+ * 1 件でも読めないか、大きさ（行・列）が違えば失敗にする。件どうしで番号が重なるときは、後の件の番号を振り直す。
+ */
 export async function readDicomSegMerged(studyUid: string, seriesUid: string): Promise<SegImportResult | null> {
   const merged: SegImportResult = { rows: 0, columns: 0, segments: [] };
-  await readDicomSegChunked(studyUid, seriesUid, (c) => {
-    merged.rows = c.rows;
-    merged.columns = c.columns;
-    merged.segments.push(...c.segments);
-  });
+  const used = new Set<number>();
+  for (const { result, error } of await readDicomSegEach(studyUid, seriesUid)) {
+    if (error) throw error;
+    if (!result) continue;
+    if (merged.segments.length && (merged.rows !== result.rows || merged.columns !== result.columns)) {
+      throw new Error("SEG instances of the series differ in rows/columns");
+    }
+    merged.rows = result.rows;
+    merged.columns = result.columns;
+    for (const seg of result.segments) {
+      let number = seg.number;
+      while (used.has(number)) number++;
+      used.add(number);
+      merged.segments.push(number === seg.number ? seg : { ...seg, number });
+    }
+  }
   return merged.segments.length ? merged : null;
 }
 
@@ -1355,9 +1410,9 @@ export async function readDicomSegMerged(studyUid: string, seriesUid: string): P
  * `readDicomSeg` を呼ばないこと。**セグメントは番号の昇順**で、i 番目がシリーズの
  * チャンネル (C) i に対応する（backend `SegFrameExpander` が番号の rank を C にしている）。
  */
-export const readDicomSegSegments = (studyUid: string, seriesUid: string) =>
+export const readDicomSegSegments = (studyUid: string, seriesUid: string, instance?: string) =>
   httpGet<SegImportResult>(
-    `/api/dicom/seg/segments?study=${encodeURIComponent(studyUid)}&series=${encodeURIComponent(seriesUid)}`,
+    `/api/dicom/seg/segments?study=${encodeURIComponent(studyUid)}&series=${encodeURIComponent(seriesUid)}` + instanceParam(instance),
   );
 
 export interface DeleteSeriesResult {

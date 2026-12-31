@@ -19,9 +19,9 @@ const segments = Array.from({ length: N_SEG }, (_, i) => ({ number: i + 1, label
 vi.mock("../api", () => ({
   fetchSeries: async () => [{ seriesInstanceUid: "seg-series", modality: "SEG" }],
   fetchInstances: async () => [{ sopInstanceUid: SOP }],
-  readDicomSegMerged: async () => {
+  readDicomSegEach: async () => {
     await new Promise((r) => setTimeout(r, 40)); // ネットワークの待ち
-    return { rows: 1, columns: 1, segments };
+    return [{ instance: {}, result: { rows: 1, columns: 1, segments }, error: null }];
   },
   readDicomRtStruct: async () => [],
 }));

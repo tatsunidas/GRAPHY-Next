@@ -23,7 +23,7 @@ import { announceKey, dedupeAnnounce, type AnnounceEntry } from "../viewer/maskB
 import { filterRtRois, filterSegSegments } from "../viewer/serverRoiFilter";
 import { ProgressBar } from "../viewer/ProgressBar";
 import { uiTurn } from "./uiTurn";
-import { fetchInstances, fetchSeries, readDicomSegMerged, readDicomRtStruct } from "../api";
+import { fetchInstances, fetchSeries, readDicomSegEach, readDicomRtStruct } from "../api";
 import {
   addMeshObject,
   addRoiObject,
@@ -284,16 +284,20 @@ export function SceneObjectPanel({
         const jobs: Job[] = [];
         const segSeries = seriesList.filter((s) => (s.modality ?? "").toUpperCase() === "SEG");
         for (const s of segSeries) {
-          const result = await readDicomSegMerged(studyUid, s.seriesInstanceUid).catch(() => {
-            segFailed++; // 読めなかった SEG は、「SEG が無い」と区別して伝える
-            return null;
+          // シリーズ内の SEG を 1 件ずつ（読めなかった件は、「SEG が無い」と区別して伝える）
+          const each = await readDicomSegEach(studyUid, s.seriesInstanceUid).catch(() => {
+            segFailed++;
+            return [];
           });
-          if (!result?.segments.length) continue;
-          for (const seg of filterSegSegments(result.segments, sops)) {
-            jobs.push(() => {
-              const lv = framesToLabelVolume(result, geom, seg.number, sopToK);
-              return lv ? () => addRoiObject(lv, { name: seg.label || seg.description || undefined, color: rgb01(seg.color), source }) : null;
-            });
+          for (const { result, error } of each) {
+            if (error) segFailed++;
+            if (!result) continue;
+            for (const seg of filterSegSegments(result.segments, sops)) {
+              jobs.push(() => {
+                const lv = framesToLabelVolume(result, geom, seg.number, sopToK);
+                return lv ? () => addRoiObject(lv, { name: seg.label || seg.description || undefined, color: rgb01(seg.color), source }) : null;
+              });
+            }
           }
         }
         const rtSeries = seriesList.filter((s) => (s.modality ?? "").toUpperCase() === "RTSTRUCT");

@@ -28,6 +28,8 @@ let seq = 0;
 /** フレーム 1 枚（インポート/同期の共通入力形）。 */
 export interface MaskFrameSource {
   referencedSopInstanceUid: string | null;
+  /** 参照元を共有の欄から取った（DICOM SEG の取り込みだけが持つ）。 */
+  sharedReference?: boolean;
   imagePositionPatient: V3 | null;
   /** rows*columns の 0/1 バイト列（行優先）を Base64 エンコードした文字列。 */
   mask: string;
@@ -127,6 +129,9 @@ export async function importMaskFrames(
   const derived = imageLoader.createAndCacheDerivedLabelmapImages(imageIds);
   const labelmapIds = derived.map((d) => d.imageId);
   const sopToId = buildSopIndex(imageIds);
+  // 同じ SOP が複数のスライスを持つ（複数フレームの画像）と、共有の参照だけではスライスが決まらない → 位置で当てる
+  const sops = imageIds.map(sopOfImageId);
+  const repeated = new Set(sops.filter((s, i) => s !== null && sops.indexOf(s) !== i));
   const frameSize = input.rows * input.columns;
 
   const segmentationId = `graphy-maskimport-${++seq}`;
@@ -149,7 +154,8 @@ export async function importMaskFrames(
     if (seg.description) descByIdx[String(segIndex)] = seg.description;
     if (seg.label) nameByIdx[String(segIndex)] = seg.label;
     for (const fr of seg.frames) {
-      const placed = placeSegFrame(fr.referencedSopInstanceUid, fr.imagePositionPatient, sopToId, ippOfZ, imageIds.length, tolMm, strict);
+      const ref = fr.sharedReference && repeated.has(fr.referencedSopInstanceUid) ? null : fr.referencedSopInstanceUid;
+      const placed = placeSegFrame(ref, fr.imagePositionPatient, sopToId, ippOfZ, imageIds.length, tolMm, strict);
       if ("reject" in placed) {
         rejected[placed.reject]++;
         continue;

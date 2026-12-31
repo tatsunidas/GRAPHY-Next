@@ -31,7 +31,8 @@ import { exportMaskAsSeg } from "../viewer/segExport";
 import { canConvertMeasureToRoi } from "../viewer/measureToRoi";
 import { exportRoisAsRtStruct } from "../viewer/rtstructExport";
 import { importRtStructForCurrentView } from "../viewer/rtstructImport";
-import { importSegForCurrentView } from "../viewer/segImport";
+import { hasSegProblem, importSegForCurrentView, type SegCandidate, type SegImportOutcome } from "../viewer/segImport";
+import { SegPickDialog, SegResultDialog } from "./SegImportDialogs";
 import { LoadingSpinner } from "../viewer/LoadingSpinner";
 import { emitToast } from "../viewer/toast";
 import { isRoiLocked, setRoiLocked } from "../viewer/roiLock";
@@ -217,6 +218,8 @@ export function RoiManagerPanel({
   const [busy, setBusy] = useState(false);
   // SEG⬆ インポートの進捗率（0〜1）。null は非実行中（SEG⬆ ボタンの円形プログレス表示に使う）。
   const [segImportProgress, setSegImportProgress] = useState<number | null>(null);
+  const [segPick, setSegPick] = useState<{ candidates: SegCandidate[]; resolve: (picked: SegCandidate[] | null) => void } | null>(null);
+  const [segResult, setSegResult] = useState<SegImportOutcome[] | null>(null);
   const [stats, setStats] = useState<Record<string, MaskVolumeStats>>({});
   const [spheres, setSpheres] = useState<Roi3dBox[]>([]);
   const [rulers, setRulers] = useState<Measure3d[]>([]);
@@ -640,27 +643,12 @@ export function RoiManagerPanel({
     setSegImportProgress(0);
     try {
       const r = await importSegForCurrentView((frac) => setSegImportProgress(frac), (info) =>
-        window.confirm(t("roiMgr.importSegConfirmLarge", { label: info.label, n: info.segments, mb: Math.round(info.totalBytes / 1048576) })));
-      if (r.cancelled && r.segments === 0) return;
-      const rej = r.rejected;
-      const nRej = rej.otherSeries + rej.positionMismatch + rej.noPosition + rej.sizeMismatch;
-      // 位置が合わず載せなかった理由は、黙らずに伝える（別シリーズの SEG・格子のずれ・画像サイズの違い）。
-      const reason =
-        rej.positionMismatch + rej.noPosition > 0
-          ? t("roiMgr.importSegRejectedGrid", { n: rej.positionMismatch + rej.noPosition, labels: r.rejectedLabels.join(", ") })
-          : rej.otherSeries > 0
-            ? t("roiMgr.importSegRejectedSeries", { n: rej.otherSeries, labels: r.rejectedLabels.join(", ") })
-            : rej.sizeMismatch > 0
-              ? t("roiMgr.importSegRejectedSize", { labels: r.rejectedLabels.join(", ") })
-              : "";
-      // 読み込みの失敗は「SEG が無い」と区別して伝える（以前は失敗を捨てて「該当なし」になっていた）
-      const failed = r.failures.length
-        ? r.failures.map((f) => f.tooLarge
-          ? t("roiMgr.importSegTooLarge", { labels: f.label, mb: Math.round(f.bytes / 1048576) })
-          : t("roiMgr.importSegFailed", { labels: f.label })).join("\n")
-        : "";
-      if (r.segments === 0) window.alert(failed || (nRej > 0 ? reason : t("roiMgr.importSegEmpty")));
-      else emitToast([t("roiMgr.importSegDone", { n: r.segments }), nRej > 0 ? reason : "", failed].filter(Boolean).join(" "));
+        window.confirm(t("roiMgr.importSegConfirmLarge", { label: info.label, n: info.segments, mb: Math.round(info.totalBytes / 1048576) })),
+        (candidates) => new Promise((resolve) => setSegPick({ candidates, resolve: (picked) => { setSegPick(null); resolve(picked); } })));
+      // 取り込めなかった SEG があるときは、SEG ごとの結果を一覧で出す（全部取り込めたときは短い通知だけ）
+      if (hasSegProblem(r)) setSegResult(r.outcomes);
+      else if (r.segments > 0) emitToast(t("roiMgr.importSegDone", { n: r.segments }));
+      else if (!r.cancelled) window.alert(t("roiMgr.importSegEmpty"));
     } catch {
       window.alert(t("roiMgr.opFailed"));
     } finally {
@@ -1527,6 +1515,8 @@ export function RoiManagerPanel({
         </div>
       )}
 
+      {segPick && <SegPickDialog candidates={segPick.candidates} onDone={segPick.resolve} />}
+      {segResult && <SegResultDialog outcomes={segResult} onClose={() => setSegResult(null)} />}
       {replace && <MaskReplaceDialog {...replace} onClose={() => setReplace(null)} />}
       {morph && (
         <MorphologyDialog

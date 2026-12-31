@@ -5,6 +5,8 @@
 /**
  * DICOM SEG のフレームを、表示中シリーズのどのスライスに載せるか決める（純関数）。
  *
+ * <p>`noPosition` は「参照元も位置も記録が無い」。位置の記録があってどのスライスにも合わないのは `positionMismatch`。
+ *
  * <p>位置が合わないフレームは**黙って載せない**。以前は、参照 SOP が表示中シリーズにあればフレームの IPP を見ずに
  * 画素配列をそのまま書いたため、面内にずれた格子の SEG が元の位置から外れて入り、参照 SOP が表示中シリーズに無い
  * （別シリーズの）フレームは IPP が 5 mm 以内なら採用していた。
@@ -63,7 +65,8 @@ export function placeSegFrame(
     if (frameIpp && imageIpp && dist(frameIpp, imageIpp) > tolMm) return { reject: "positionMismatch" };
     return { z };
   }
-  return nearestWithin(frameIpp, ippOfZ, count, tolMm);
+  const near = nearestWithin(frameIpp, ippOfZ, count, tolMm);
+  return "reject" in near && frameIpp ? { reject: "positionMismatch" } : near;
 }
 
 /** 保存済みマスクの復元で使う、IPP 最近傍の許容 [mm]（従来値）。 */

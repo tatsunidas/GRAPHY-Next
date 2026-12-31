@@ -5,6 +5,8 @@
 package com.vis.graphynext.dicom.export;
 
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -15,6 +17,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 /**
  * ROI/マスクの DICOM 書き出しエンドポイント。マスク→DICOM SEG（S1）、ROI→RTSTRUCT（S2）。
@@ -122,10 +125,13 @@ public class DicomExportController {
      */
     @GetMapping("/seg/segments")
     public SegImportResult readSegSegments(@RequestParam("study") String studyUid,
-            @RequestParam("series") String seriesUid) {
+            @RequestParam("series") String seriesUid,
+            @RequestParam(value = "instance", required = false) String instance) {
         try {
-            SegImportResult res = segReadService.readSegments(studyUid, seriesUid);
+            SegImportResult res = segReadService.readSegments(studyUid, seriesUid, instance);
             return res != null ? res : new SegImportResult(0, 0, List.of());
+        } catch (SegRejectedException e) {
+            throw e;
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
         } catch (IOException e) {
@@ -141,16 +147,44 @@ public class DicomExportController {
     @GetMapping("/seg")
     public SegImportResult readSeg(@RequestParam("study") String studyUid,
             @RequestParam("series") String seriesUid,
-            @RequestParam(value = "segments", required = false) List<Integer> segments) {
+            @RequestParam(value = "segments", required = false) List<Integer> segments,
+            @RequestParam(value = "instance", required = false) String instance) {
         try {
             SegImportResult res = segReadService.read(studyUid, seriesUid,
-                    segments == null || segments.isEmpty() ? null : new java.util.HashSet<>(segments));
+                    segments == null || segments.isEmpty() ? null : new java.util.HashSet<>(segments), instance);
             return res != null ? res : new SegImportResult(0, 0, List.of());
+        } catch (SegRejectedException e) {
+            throw e;
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                     "SEG の読込に失敗しました: " + e.getMessage(), e);
         }
+    }
+
+    /** シリーズ内の SEG の一覧（画素は読まない）。 */
+    @GetMapping("/seg/instances")
+    public List<SegInstance> readSegInstances(@RequestParam("study") String studyUid,
+            @RequestParam("series") String seriesUid) {
+        try {
+            return segReadService.instances(studyUid, seriesUid);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "SEG の読込に失敗しました: " + e.getMessage(), e);
+        }
+    }
+
+    /** 取り込まない SEG。画面が理由ごとの文を出せるように、分類と長さを返す。 */
+    @ExceptionHandler(SegRejectedException.class)
+    public ResponseEntity<Map<String, Object>> segRejected(SegRejectedException e) {
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("status", HttpStatus.BAD_REQUEST.value());
+        body.put("error", e.getClass().getSimpleName());
+        body.put("message", e.getMessage());
+        body.put("code", e.code());
+        body.put("expectedBytes", e.expectedBytes());
+        body.put("actualBytes", e.actualBytes());
+        return ResponseEntity.badRequest().body(body);
     }
 }
