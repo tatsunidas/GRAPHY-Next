@@ -241,6 +241,8 @@ const dict: Record<string, string> = {
   "roiMgr.segReason.noRecord": "{{n}} フレーム: どの画像に重ねるかの記録が無く、位置の記録もありません。",
   "roiMgr.segReason.otherSeries": "{{n}} フレーム: 表示中のシリーズに無い画像を参照しています。",
   "roiMgr.segReason.positionMismatch": "{{n}} フレーム: 位置が表示中のシリーズの画像と合いません（格子がずれています）。",
+  "roiMgr.segReason.frameNotShown": "{{n}} フレーム: 参照している画像のそのフレームは、表示中の並びにありません（別の時相など）。",
+  "roiMgr.segReason.frameUnknown": "{{n}} フレーム: 複数フレームの画像を参照していますが、どのフレームに重ねるかが分かりません。",
   "roiMgr.defineSphere": "円 ROI からパラメトリック 3D 球を定義（全スライスにライブ断面円）",
   "roiMgr.spheres": "3D 球（パラメトリック）",
   "roiMgr.radiusMm": "半径 (mm)",

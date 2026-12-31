@@ -34,6 +34,8 @@ export type StudyResolver = (seriesUid: string) => string | undefined;
 export interface RefSlice {
   sopInstanceUid: string;
   ipp: Vec3;
+  /** 複数フレームの画像の中のスライスのフレーム番号（1 始まり）。 */
+  frameNumber?: number;
 }
 
 /** 元シリーズの幾何と、ボリューム z 順のスライス一覧。 */
@@ -47,6 +49,10 @@ export interface RefGeometry {
   frameOfReferenceUid: string | null;
   slices: RefSlice[];
 }
+
+/** 配置のセル → フレーム番号の欄（フレーム指定の無いセルは何も足さない）。 */
+const frameNumberOf = (cell: { frame?: number }): { frameNumber?: number } =>
+  cell.frame !== undefined && cell.frame >= 0 ? { frameNumber: cell.frame + 1 } : {};
 
 function sub(a: Vec3, b: Vec3): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -86,16 +92,16 @@ export async function refGeometry(ref: PluginSeriesRef, studyUid: string): Promi
 
   const c = Math.min(Math.max(0, ref.c ?? 0), Math.max(0, dto.nC - 1));
   const t = Math.min(Math.max(0, ref.t ?? 0), Math.max(0, dto.nT - 1));
-  const sopByZ = new Map<number, string>();
+  const sopByZ = new Map<number, { sop: string; frame?: number }>();
   for (const cell of dto.cells) {
-    if (cell.c === c && cell.t === t) sopByZ.set(cell.z, cell.sopInstanceUid);
+    if (cell.c === c && cell.t === t) sopByZ.set(cell.z, { sop: cell.sopInstanceUid, frame: cell.frame });
   }
   const slices: RefSlice[] = [];
   for (const zs of dto.zSpatial) {
-    const sop = sopByZ.get(zs.z);
+    const at = sopByZ.get(zs.z);
     const ipp = zs.imagePositionPatient;
-    if (!sop || !ipp) continue;
-    slices.push({ sopInstanceUid: sop, ipp: [ipp[0], ipp[1], ipp[2]] });
+    if (!at || !ipp) continue;
+    slices.push({ sopInstanceUid: at.sop, ipp: [ipp[0], ipp[1], ipp[2]], ...frameNumberOf(at) });
   }
   if (!slices.length) return "元シリーズのスライスを解決できません";
   slices.sort((a, b) => {
@@ -219,6 +225,7 @@ export async function prepareSegExport(
           planes: lp.planes.map((p) => ({
             sopInstanceUid: geom.slices[p.z].sopInstanceUid,
             imagePositionPatient: geom.slices[p.z].ipp,
+            ...(geom.slices[p.z].frameNumber ? { frameNumber: geom.slices[p.z].frameNumber } : {}),
             data: u8ToBase64(p.bytes),
           })),
         },
@@ -249,6 +256,7 @@ export async function prepareSegExport(
       frames: sliced.planes.map((p) => ({
         sopInstanceUid: geom.slices[p.z].sopInstanceUid,
         imagePositionPatient: geom.slices[p.z].ipp,
+        ...(geom.slices[p.z].frameNumber ? { frameNumber: geom.slices[p.z].frameNumber } : {}),
         mask: u8ToBase64(p.mask),
       })),
     });

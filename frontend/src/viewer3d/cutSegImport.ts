@@ -11,6 +11,7 @@
  */
 import { fetchSeries, readDicomSegMerged, type SegImportResult, type SegImportSegment, type Series } from "../api";
 import { CUT_SEG_LABEL } from "./cutSegExport";
+import { gridIndexOfRef } from "../viewer/depthVolume";
 
 export type CutSegApplyFail =
   | "multi-segment" // 切り取りのセグメントを 1 つに決められない
@@ -44,18 +45,20 @@ export function segToDisplayMask(r: SegImportResult, dims: [number, number, numb
   let fg = 0;
   let outside = 0;
   for (const f of seg.frames) {
-    const k = f.referencedSopInstanceUid ? sopToK.get(f.referencedSopInstanceUid) : undefined;
-    if (k === undefined || k < 0 || k >= nz) {
+    const ks = gridIndexOfRef(sopToK, f.referencedSopInstanceUid, f.referencedFrameNumbers);
+    if (!ks.length || ks.some((k) => k < 0 || k >= nz)) {
       outside++;
       continue;
     }
     const plane = base64ToU8(f.mask);
     if (plane.length !== nx * ny) return { ok: false, reason: "grid", detail: `${plane.length} / ${nx * ny}` };
-    const base = k * nx * ny;
-    for (let i = 0; i < plane.length; i++) {
-      if (plane[i]) {
-        mask[base + i] = 1;
-        fg++;
+    for (const k of ks) {
+      const base = k * nx * ny;
+      for (let i = 0; i < plane.length; i++) {
+        if (plane[i]) {
+          mask[base + i] = 1;
+          fg++;
+        }
       }
     }
   }

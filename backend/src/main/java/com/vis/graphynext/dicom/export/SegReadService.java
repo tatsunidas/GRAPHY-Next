@@ -281,11 +281,18 @@ public class SegReadService {
             int segNum = SegFrameExpander.referencedSegmentNumber(ds, i);
             if (only != null && !only.contains(segNum)) continue; // 指定外のセグメントは平面も作らない
             String refSop = null;
+            List<Integer> refFrames = null;
             if (fr != null) {
                 Attributes deriv = fr.getNestedDataset(Tag.DerivationImageSequence);
                 if (deriv != null) {
                     Attributes src = deriv.getNestedDataset(Tag.SourceImageSequence);
-                    if (src != null) refSop = src.getString(Tag.ReferencedSOPInstanceUID);
+                    if (src != null) {
+                        refSop = src.getString(Tag.ReferencedSOPInstanceUID);
+                        int[] numbers = src.getInts(Tag.ReferencedFrameNumber);
+                        if (numbers != null && numbers.length > 0) {
+                            refFrames = java.util.Arrays.stream(numbers).boxed().toList();
+                        }
+                    }
                 }
             }
             boolean shared = refSop == null && sharedSop != null;
@@ -305,7 +312,7 @@ public class SegReadService {
                 continue; // セグメントが存在することだけ分かればよい（平面は運ばない）
             }
             frames.add(new SegImportResult.Frame(refSop, ipp,
-                    Base64.getEncoder().encodeToString(plane), shared));
+                    Base64.getEncoder().encodeToString(plane), shared, refFrames));
         }
 
         List<SegImportResult.Segment> segments = new ArrayList<>();

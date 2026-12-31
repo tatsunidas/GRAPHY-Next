@@ -27,6 +27,8 @@ export function segReasonText(t: T, r: SegImportReason): string {
     case "noRecord":
     case "otherSeries":
     case "positionMismatch":
+    case "frameNotShown":
+    case "frameUnknown":
       return t(`roiMgr.segReason.${r.kind}`, { n: r.frames });
     default:
       return t(`roiMgr.segReason.${r.kind}`);

@@ -11,6 +11,7 @@ import {
   maskVolumeFromGeometry,
   maskVolumeFromLabels,
   sopGridIndexMap,
+  gridIndexOfRef,
   volumeDepthNote,
   type MaskDepthContext,
 } from "./depthVolume";
@@ -64,6 +65,19 @@ describe("sopGridIndexMap", () => {
   });
   it("格子が無ければ並び順", () => {
     expect(sopGridIndexMap(["a", null, "c"]).get("c")).toBe(2);
+  });
+  it("複数フレームの画像は SOP とフレーム番号で引く。番号の無い参照は決まらない", () => {
+    const m = sopGridIndexMap(["a", "a", "a"], undefined, [3, 2, 1]);
+    expect(gridIndexOfRef(m, "a", [1])).toEqual([2]);
+    expect(gridIndexOfRef(m, "a", [3, 2])).toEqual([0, 1]);
+    expect(gridIndexOfRef(m, "a", null)).toEqual([]);
+    expect(gridIndexOfRef(m, "a", [4])).toEqual([]);
+  });
+  it("単一フレームの画像は、番号が無くても 1 でも引ける", () => {
+    const m = sopGridIndexMap(["a", "b"]);
+    expect(gridIndexOfRef(m, "b")).toEqual([1]);
+    expect(gridIndexOfRef(m, "b", [1])).toEqual([1]);
+    expect(gridIndexOfRef(m, "b", [2])).toEqual([]);
   });
 });
 
