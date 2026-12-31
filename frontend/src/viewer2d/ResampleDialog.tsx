@@ -22,7 +22,8 @@ import {
 } from "../viewer/gridResample";
 import { saveDerivedVolume } from "../viewer/derivedVolumeSave";
 import { suvForImageId } from "../viewer/suvStore";
-import { getAppliedVolumeMaxMb } from "../viewer/volumeMemory";
+import { getAppliedVolumeMaxMb, getMax3dTextureSize } from "../viewer/volumeMemory";
+import { boxFromVolume, boxGrid, describeBox, validateBox, type PatientBox, type Vec } from "../viewer/patientBox";
 
 type Kind = "iso" | "axis";
 
@@ -40,6 +41,9 @@ function finiteMin(data: Float32Array): number {
   return Number.isFinite(m) ? m : 0;
 }
 
+const shown = (v: number) => String(Math.round(v * 10000) / 10000);
+const boxFields = (box: PatientBox) => [...box.center, ...box.size].map(shown);
+
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
 export function ResampleDialog({
@@ -49,6 +53,8 @@ export function ResampleDialog({
   mode,
   c,
   t: tIdx,
+  initialBox = null,
+  roiCenter = null,
   onClose,
 }: {
   study: Study;
@@ -57,6 +63,10 @@ export function ResampleDialog({
   mode: ViewerMode;
   c: number;
   t: number;
+  /** 3D の切り抜き箱から開いたときの箱。指定すると範囲は「箱」で始まる。 */
+  initialBox?: PatientBox | null;
+  /** 選択中の ROI の中心（LPS mm）。 */
+  roiCenter?: Vec | null;
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -67,6 +77,10 @@ export function ResampleDialog({
   const [sc, setSc] = useState("1.0");
   const [sr, setSr] = useState("1.0");
   const [sk, setSk] = useState("1.0");
+  const [useBox, setUseBox] = useState(initialBox !== null);
+  /** 中心 3 つ・大きさ 3 つの入力（文字のまま持つ）。空は「まだ決めていない」。 */
+  const [fields, setFields] = useState<string[]>(() => (initialBox ? boxFields(initialBox) : []));
+  const [padding, setPadding] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const alive = useRef(true);
@@ -84,6 +98,8 @@ export function ResampleDialog({
         setSc(String(Math.round(s[0] * 100) / 100));
         setSr(String(Math.round(s[1] * 100) / 100));
         setSk(String(Math.round(s[2] * 100) / 100));
+        setPadding(shown(finiteMin(v.volume.data)));
+        setFields((f) => (f.length ? f : boxFields(boxFromVolume(v.volume, null))));
         setLoaded(v);
       } catch (e) {
         if (alive.current) setLoadMsg(e instanceof NonUniformSliceSpacingError ? regLoadErrorText(e, t) : `${t("resample.loadFailed")}: ${regLoadErrorText(e, t)}`);
@@ -93,6 +109,14 @@ export function ResampleDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const box = useMemo((): PatientBox | null => {
+    if (!useBox || !loaded || fields.length !== 6) return null;
+    const v = fields.map((f) => (f.trim() === "" ? NaN : Number(f)));
+    const axes = (initialBox ?? boxFromVolume(loaded.volume, null)).axes;
+    const next: PatientBox = { center: v.slice(0, 3) as Vec, size: v.slice(3) as Vec, axes, frameOfReferenceUid: initialBox?.frameOfReferenceUid ?? null };
+    return validateBox(next) ? next : null;
+  }, [useBox, loaded, fields, initialBox]);
+
   // 入力 → 格子。不正なら理由を返す（[保存] を押せなくする）。
   const plan = useMemo((): { grid: Grid; reason: null } | { grid: null; reason: string } => {
     if (!loaded) return { grid: null, reason: loadMsg };
@@ -100,12 +124,21 @@ export function ResampleDialog({
       ? [parsePositive(iso), parsePositive(iso), parsePositive(iso)]
       : [parsePositive(sc), parsePositive(sr), parsePositive(sk)];
     if (spacing.some((v) => v === null)) return { grid: null, reason: t("resample.invalidSpacing") };
+    if (useBox) {
+      if (!box) return { grid: null, reason: t("resample.invalidBox") };
+      const grid = boxGrid(box, spacing as Vec, loaded.volume);
+      return grid ? { grid, reason: null } : { grid: null, reason: t("resample.boxTooSmall") };
+    }
     try {
       return { grid: axisGrid(loaded.volume, spacing as [number, number, number]), reason: null };
     } catch (e) {
       return { grid: null, reason: String(e) };
     }
-  }, [loaded, kind, iso, sc, sr, sk, t, loadMsg]);
+  }, [loaded, kind, iso, sc, sr, sk, t, loadMsg, useBox, box]);
+
+  const background = padding.trim() === "" ? NaN : Number(padding);
+  const maxTexture = getMax3dTextureSize();
+  const tooBig = !!plan.grid && maxTexture !== null && plan.grid.dims.some((n) => n > maxTexture);
 
   const bytes = plan.grid ? estimateGridBytes(plan.grid) : 0;
   const mb = Math.round(bytes / 1024 / 1024);
@@ -121,6 +154,10 @@ export function ResampleDialog({
       await tick(); // 「保存中」を描画してから重い計算に入る
       const src = loaded.volume;
       const data = resampleToGrid(src, null, grid, GRID_EDGE_TOLERANCE);
+      if (useBox && data.every(Number.isNaN)) {
+        setMsg(t("resample.boxOutside"));
+        return;
+      }
       const first = loaded.firstImageId ?? undefined;
       const suv = suvForImageId(first);
       // 元の SliceThickness（無ければ出力間隔）
@@ -135,12 +172,12 @@ export function ResampleDialog({
         unit: commonQuantity(loaded.quantities ?? []).unit,
         studyUid: study.studyInstanceUid,
         seriesUid: series.seriesInstanceUid,
-        seriesDescription: `${series.seriesDescription || "Series"} Resampled ${label}`,
-        derivationDescription: `Resampled (linear) to ${grid.dims[0]}x${grid.dims[1]}x${grid.dims[2]}, spacing ${a.toFixed(3)}x${b.toFixed(3)}x${k.toFixed(3)} mm (col x row x slice)`,
+        seriesDescription: `${series.seriesDescription || "Series"} ${box ? "Cropped" : "Resampled"} ${label}`,
+        derivationDescription: `${box ? "Cropped and resampled" : "Resampled"} (linear) to ${grid.dims[0]}x${grid.dims[1]}x${grid.dims[2]}, spacing ${a.toFixed(3)}x${b.toFixed(3)}x${k.toFixed(3)} mm (col x row x slice)${box ? `; ${describeBox(box)}` : ""}`,
         sourceSliceThickness: Number.isFinite(th) && th > 0 ? th : null,
         suvScale: suv ? suv.scale : null,
         // data と同じ単位（SUV 校正中は SUV）で渡す。割り戻しは buildDerivedVolumeRequest が 1 回だけ行う。
-        background: finiteMin(src.data),
+        background: useBox ? background : finiteMin(src.data),
       });
       if (alive.current) setMsg(t("resample.saved", { n: res.count }));
     } catch (e) {
@@ -167,6 +204,37 @@ export function ResampleDialog({
             {t("resample.countInfo", { loaded: src.dims[2], total: instances.length })}
           </div>
         )}
+        {src && (
+          <div style={row}>
+            {t("resample.range")}
+            <label style={row}><input type="radio" checked={!useBox} onChange={() => setUseBox(false)} data-testid="resample-range-all" />{t("resample.rangeAll")}</label>
+            <label style={row}><input type="radio" checked={useBox} onChange={() => setUseBox(true)} data-testid="resample-range-box" />{t("resample.rangeBox")}</label>
+          </div>
+        )}
+        {src && useBox && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {[["center", ["L", "P", "S"]], ["size", ["X", "Y", "Z"]]].map(([key, names], g) => (
+              <div style={row} key={key as string}>
+                <span style={{ width: 64 }}>{t(g === 0 ? "resample.boxCenter" : "resample.boxSize")}</span>
+                {(names as string[]).map((n, i) => (
+                  <label key={n} style={row}>
+                    {n}
+                    <input style={num} value={fields[g * 3 + i] ?? ""} data-testid={`resample-box-${key}-${i}`}
+                      onChange={(e) => setFields((f) => f.map((v, j) => (j === g * 3 + i ? e.target.value : v)))} />
+                  </label>
+                ))}
+              </div>
+            ))}
+            <div style={row}>
+              <button type="button" style={btn} disabled={!roiCenter} title={roiCenter ? undefined : t("resample.noRoi")} data-testid="resample-roi-center"
+                onClick={() => roiCenter && setFields((f) => [...roiCenter.map(shown), ...f.slice(3)])}>
+                {t("resample.useRoiCenter")}
+              </button>
+              {t("resample.padding")}
+              <input style={num} value={padding} onChange={(e) => setPadding(e.target.value)} data-testid="resample-padding" />
+            </div>
+          </div>
+        )}
         <label style={row}>
           <input type="radio" checked={kind === "iso"} onChange={() => setKind("iso")} data-testid="resample-kind-iso" />
           {t("resample.isotropic")}
@@ -185,10 +253,11 @@ export function ResampleDialog({
             ? t("resample.output", { cols: plan.grid.dims[0], rows: plan.grid.dims[1], n: plan.grid.dims[2], mb })
             : plan.reason}
         </div>
+        {tooBig && <div style={{ fontSize: 12, color: "#ffb74d" }} data-testid="resample-too-big">{t("resample.tooBig", { max: maxTexture! })}</div>}
         {msg && <div style={{ fontSize: 12, color: "#9fd0ff" }} data-testid="resample-message">{msg}</div>}
         <div style={footer}>
           <button type="button" onClick={onClose} style={btn} data-testid="resample-close">{t("resample.close")}</button>
-          <button type="button" onClick={onSave} disabled={!plan.grid || busy} style={btnPrimary} data-testid="resample-save">
+          <button type="button" onClick={onSave} disabled={!plan.grid || busy || (useBox && !Number.isFinite(background))} style={btnPrimary} data-testid="resample-save">
             {t("resample.save")}
           </button>
         </div>

@@ -39,7 +39,7 @@ function mount(point: [number, number, number] | null) {
   const view = fakeView();
   const host = document.createElement("div");
   document.body.appendChild(host);
-  act(() => createRoot(host).render(<I18nProvider><ClipBoxPanel view={view} point={point} /></I18nProvider>));
+  act(() => createRoot(host).render(<I18nProvider><ClipBoxPanel view={view} point={point} onSave={null} /></I18nProvider>));
   const el = <T extends Element = HTMLInputElement>(id: string) => host.querySelector(`[data-testid="viewer3d-clipbox-${id}"]`) as unknown as T;
   const type = (id: string, value: string) => {
     const input = el(id);

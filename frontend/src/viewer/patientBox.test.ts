@@ -5,7 +5,8 @@
 import { describe, expect, it } from "vitest";
 import type { VolumeGeom } from "./labelVolume";
 import { voxelToWorld } from "./labelVolume";
-import { axisToleranceRad, boxFromContinuousPlanes, boxFromGeom, boxToContinuousPlanes, boxToExtent, boxVolumeMm3, validateBox, type PatientBox, type Vec, extentToTexClip } from "./patientBox";
+import { axisToleranceRad, boxFromContinuousPlanes, boxFromGeom, boxToContinuousPlanes, boxToExtent, boxVolumeMm3, validateBox, type PatientBox, type Vec, extentToTexClip,
+  boxFromVolume, boxGrid, polygonCentroid3d } from "./patientBox";
 
 // z 軸まわりに 30° 傾いた格子
 const s = Math.sin(Math.PI / 6), c = Math.cos(Math.PI / 6);
@@ -81,5 +82,48 @@ describe("patientBox", () => {
       expect(boxToExtent({ ...full, size }, geom)).toEqual({ ok: false, reason: "invalid" });
     }
     expect(boxToExtent({ ...full, center: [500, 500, 500] }, geom)).toEqual({ ok: false, reason: "empty" });
+  });
+});
+
+describe("boxGrid", () => {
+  const src = {
+    dims: [40, 30, 20] as [number, number, number],
+    spacing: [0.5, 0.5, 2] as [number, number, number],
+    indexToWorld: Float64Array.from([0.5, 0, 0, 10, 0, 0.5, 0, -5, 0, 0, 2, 7, 0, 0, 0, 1]),
+    worldToIndex: Float64Array.from([2, 0, 0, -20, 0, 2, 0, 10, 0, 0, 0.5, -3.5, 0, 0, 0, 1]),
+  };
+  const box: PatientBox = { center: [20.13, 2.2, 27.4], size: [24, 6, 8], axes: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], frameOfReferenceUid: null };
+
+  it("大きさは出力の外形。点の重心は箱の中心", () => {
+    const g = boxGrid(box, [0.1, 0.1, 0.1])!;
+    expect(g.dims).toEqual([240, 60, 80]);
+    expect(g.indexToWorld[3] + (239 * 0.1) / 2).toBeCloseTo(20.13, 9);
+    expect(boxGrid(box, [0.7, 0.5, 2])!.dims).toEqual([34, 12, 4]);
+    expect(boxGrid({ ...box, size: [0.05, 6, 8] }, [0.1, 0.1, 0.1])).toBeNull();
+  });
+
+  it("間隔と軸が元と同じなら、先頭は元のボクセル中心に載る", () => {
+    const g = boxGrid(box, [0.5, 0.5, 2], src)!;
+    expect(g.snapped).toBe(true);
+    for (let a = 0; a < 3; a++) {
+      const i = src.worldToIndex[5 * a] * g.indexToWorld[4 * a + 3] + src.worldToIndex[4 * a + 3];
+      expect(Math.abs(i - Math.round(i))).toBeLessThan(1e-9);
+    }
+    expect(boxGrid(box, [0.4, 0.5, 2], src)!.snapped).toBe(false);
+  });
+
+  it("全体の箱は、元と同じ格子になる", () => {
+    const g = boxGrid(boxFromVolume(src, null), [0.5, 0.5, 2], src)!;
+    expect(g.dims).toEqual(src.dims);
+    expect([g.indexToWorld[3], g.indexToWorld[7], g.indexToWorld[11]]).toEqual([10, -5, 7]);
+  });
+});
+
+describe("polygonCentroid3d", () => {
+  it("頂点が偏っていても面積の重心", () => {
+    const c = polygonCentroid3d([[0, 0, 5], [1, 0, 5], [2, 0, 5], [3, 0, 5], [4, 0, 5], [4, 2, 5], [0, 2, 5]]);
+    expect(c[0]).toBeCloseTo(2, 9);
+    expect(c[1]).toBeCloseTo(1, 9);
+    expect(c[2]).toBeCloseTo(5, 9);
   });
 });

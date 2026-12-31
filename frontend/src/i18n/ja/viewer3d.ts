@@ -176,6 +176,8 @@ const dict: Record<string, string> = {
   "viewer3d.pluginView.allOff": "すべて OFF",
   "viewer3d.pluginView.cinematicNote": "シネマティック中はクリップ面を表示できません",
   "viewer3d.clipDragHint": "箱の面/角をドラッグしてクロップ。",
+  "viewer3d.clipBox.save": "この箱で切り出して保存…",
+  "viewer3d.clipBox.noSave": "連結して開いた表示では保存できません。",
   "viewer3d.clipBox.center": "中心 mm",
   "viewer3d.clipBox.size": "大きさ mm",
   "viewer3d.clipBox.axis": "{{axis}}",

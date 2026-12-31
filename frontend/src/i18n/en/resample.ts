@@ -25,5 +25,17 @@ const dict: Record<string, string> = {
   "resample.saveFailed": "Save failed",
   "resample.save": "Save",
   "resample.close": "Close",
+  "resample.range": "Range",
+  "resample.rangeAll": "Whole volume",
+  "resample.rangeBox": "Box",
+  "resample.boxCenter": "Center mm",
+  "resample.boxSize": "Size mm",
+  "resample.useRoiCenter": "Use the selected ROI center",
+  "resample.noRoi": "Select an ROI before opening this dialog.",
+  "resample.padding": "Value outside the image",
+  "resample.invalidBox": "Enter the box center and size (greater than 0)",
+  "resample.boxTooSmall": "The box is smaller than the spacing, so there is no output",
+  "resample.boxOutside": "The box is outside the image, so nothing was saved",
+  "resample.tooBig": "A side exceeds {{max}}, so the 3D viewer on this computer may not open it",
 };
 export default dict;

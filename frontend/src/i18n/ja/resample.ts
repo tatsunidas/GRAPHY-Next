@@ -25,5 +25,17 @@ const dict: Record<string, string> = {
   "resample.saveFailed": "保存に失敗しました",
   "resample.save": "保存",
   "resample.close": "閉じる",
+  "resample.range": "範囲",
+  "resample.rangeAll": "全体",
+  "resample.rangeBox": "箱",
+  "resample.boxCenter": "中心 mm",
+  "resample.boxSize": "大きさ mm",
+  "resample.useRoiCenter": "選択中の ROI の中心を使う",
+  "resample.noRoi": "ROI を選んでから開くと使えます。",
+  "resample.padding": "画像の外の値",
+  "resample.invalidBox": "箱の中心と大きさ（0 より大きい）を入力してください",
+  "resample.boxTooSmall": "箱が間隔より小さく、出力が作れません",
+  "resample.boxOutside": "箱が画像の外にあるので、保存しません",
+  "resample.tooBig": "1 辺が {{max}} を超えるため、この PC では 3D ビューアで開けないことがあります",
 };
 export default dict;
