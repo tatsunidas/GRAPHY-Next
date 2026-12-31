@@ -330,19 +330,18 @@ function meshVolumeOf(
 }
 
 /**
- * Mask の体積統計（前景=非ゼロ。`segmentIndex` を渡すとその segment のみに限定）。
- * 体積は、スライスごとの輪郭の角柱（面積 × スライスの幅）。幅は IPP の法線方向の位置から（`fw/slice-depth-policy.md`）。
- * 取得不能なら null。source 画像が cache にあれば前景の画素値統計（mean/SD/min/max, modality LUT 適用）も併せて返す。
+ * 各スライスの labels と校正済みの値を集める（校正は pixelCalibration に一元化。scale/offset は preScale 済みなら {1,0}。
+ * cache に無いスライスは values=null）。`zs` は inputs の各要素が何番目のスライスか。
  */
-export function maskVolumeStats(segmentationId: string, segmentIndex?: number): MaskVolumeStats | null {
-  const grid = maskGrid(segmentationId);
-  if (!grid) return null;
+function maskSliceInputs(grid: MaskGrid): {
+  inputs: MaskSliceInput[];
+  zs: number[];
+  volSlices: Array<{ sourceId: string; labels: ArrayLike<number>; width: number; height: number }>;
+} {
   const { labelmapIds, sourceIds } = grid;
-  const volSlices: Array<{ sourceId: string; labels: ArrayLike<number>; width: number; height: number }> = [];
-
-  // 各スライスの labels と校正済み値を集めて純関数で集計する（校正は pixelCalibration に一元化。
-  // scale/offset は preScale 済みなら {1,0}。cache に無いスライスは values=null）。
   const inputs: MaskSliceInput[] = [];
+  const zs: number[] = [];
+  const volSlices: Array<{ sourceId: string; labels: ArrayLike<number>; width: number; height: number }> = [];
   for (let z = 0; z < labelmapIds.length; z++) {
     const vm = img(labelmapIds[z])?.voxelManager;
     if (!vm) continue;
@@ -358,9 +357,93 @@ export function maskVolumeStats(segmentationId: string, segmentIndex?: number): 
       for (let i = 0; i < px.length; i++) values[i] = px[i] * scale + offset;
     }
     inputs.push({ labels, values, padding: values ? paddingRangeOf(sourceIds[z] ?? "") : null });
+    zs.push(z);
     const pl = grid.planes[z];
     if (sourceIds[z] && pl) volSlices.push({ sourceId: sourceIds[z], labels, width: pl.cols, height: pl.rows });
   }
+  return { inputs, zs, volSlices };
+}
+
+/** 値の範囲で絞るための、マスクの中身（全スライスの塗りと値）。 */
+export interface MaskRangeSource {
+  inputs: MaskSliceInput[];
+  sourceIds: string[];
+  unit: string;
+  excludePadding: boolean;
+  /** マスクの中の値（分布の図用）。 */
+  values: Float64Array;
+  /** 選んだ画素（inputs と同じ並び・1=選択）の体積 (cm³)。求められなければ undefined。 */
+  volumeMlOf: (slices: ReadonlyArray<Uint8Array>) => number | undefined;
+}
+
+/** 塗りのあるスライスの元画像を読み込んでから集める。読めないスライスが残れば null（部分的な結果を作らない）。 */
+export async function loadMaskRangeSource(segmentationId: string, segmentIndex?: number): Promise<MaskRangeSource | null> {
+  const grid = maskGrid(segmentationId);
+  if (!grid) return null;
+  await Promise.all(grid.sourceIds.map((id) => (id ? imageLoader.loadAndCacheImage(id).catch(() => null) : null)));
+  const { inputs, zs } = maskSliceInputs(grid);
+  if (zs.length !== grid.labelmapIds.length) return null;
+  for (const s of inputs) {
+    if (s.values) continue;
+    for (let i = 0; i < s.labels.length; i++) if (isSegmentForeground(s.labels[i], segmentIndex)) return null;
+  }
+  const excludePadding = getRoiStatsDisplay().excludePadding;
+  return {
+    inputs,
+    sourceIds: grid.sourceIds,
+    unit: resolveValueUnit(grid.sourceIds[0]),
+    excludePadding,
+    values: collectMaskValues(inputs.filter((s) => s.values), segmentIndex, excludePadding).values,
+    volumeMlOf: (slices) => {
+      const vol = slices.flatMap((labels, i) => {
+        const pl = grid.planes[i];
+        return grid.sourceIds[i] && pl ? [{ sourceId: grid.sourceIds[i], labels, width: pl.cols, height: pl.rows }] : [];
+      });
+      const mm3 = meshVolumeOf(grid, vol).volumeMm3;
+      return mm3 === undefined ? undefined : mm3 / 1000;
+    },
+  };
+}
+
+/** 選んだ画素を、新しいマスク（segment 1）にする。元のマスクは変えない。 */
+export async function createMaskFromSelection(
+  fromMaskId: string,
+  sourceIds: string[],
+  slices: ReadonlyArray<Uint8Array>,
+  label: string,
+): Promise<string | null> {
+  let viewportIds: string[] = [];
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    viewportIds = ((csSeg.state as any).getViewportIdsWithSegmentation(fromMaskId) as string[] | undefined) ?? [];
+  } catch {
+    /* ignore */
+  }
+  const res = await createResultSeg(sourceIds, viewportIds, label, fromMaskId);
+  if (!res) return null;
+  const painted: number[] = [];
+  for (let z = 0; z < slices.length; z++) {
+    const vm = img(res.labelmapIds[z])?.voxelManager;
+    if (!vm) continue;
+    let any = false;
+    for (let i = 0; i < slices[z].length; i++) if (slices[z][i]) { vm.setAtIndex(i, 1); any = true; }
+    if (any) painted.push(z);
+  }
+  setScopeZFromForeground(res.segId, sourceIds, painted);
+  csSeg.triggerSegmentationEvents.triggerSegmentationDataModified(res.segId, painted, undefined);
+  return res.segId;
+}
+
+/**
+ * Mask の体積統計（前景=非ゼロ。`segmentIndex` を渡すとその segment のみに限定）。
+ * 体積は、スライスごとの輪郭の角柱（面積 × スライスの幅）。幅は IPP の法線方向の位置から（`fw/slice-depth-policy.md`）。
+ * 取得不能なら null。source 画像が cache にあれば前景の画素値統計（mean/SD/min/max, modality LUT 適用）も併せて返す。
+ */
+export function maskVolumeStats(segmentationId: string, segmentIndex?: number): MaskVolumeStats | null {
+  const grid = maskGrid(segmentationId);
+  if (!grid) return null;
+  const { sourceIds } = grid;
+  const { inputs, volSlices } = maskSliceInputs(grid);
   const core = accumulateMaskStats(inputs, segmentIndex, getRoiStatsDisplay().excludePadding);
   const { voxels, slices } = core;
   const mv = meshVolumeOf(grid, volSlices, segmentIndex);

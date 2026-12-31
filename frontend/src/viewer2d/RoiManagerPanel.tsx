@@ -49,6 +49,7 @@ import { emitDbChanged } from "../dbEvents";
 import { combineRois, splitMask, roiToMask, withTempMask, isAreaRoi, resolveRoiStack, type BoolOp, type RoiOperand, type SplitConnectivity } from "../viewer/roiBooleanOps";
 import { MorphologyDialog } from "./MorphologyDialog";
 import { MaskReplaceDialog } from "./MaskReplaceDialog";
+import { MaskRangeDialog } from "./MaskRangeDialog";
 import type { MaskReplaceContext, ReplaceRoi } from "../viewer/maskReplaceSource";
 import { loadMorphSource, type MorphOperand } from "../viewer/roiMorphology";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
@@ -470,6 +471,7 @@ export function RoiManagerPanel({
   const operands: RoiOperand[] = selectedRows.map((r) =>
     r.rowKind === "painted" ? { kind: "painted", maskId: r.maskId, segIndex: segFilterOf(r) } : { kind: "shape", uid: (r as { uid: string }).uid },
   );
+  const [rangeTarget, setRangeTarget] = useState<{ maskId: string; segmentIndex?: number; name: string } | null>(null);
   const [replace, setReplace] = useState<{ context: MaskReplaceContext; rois: ReplaceRoi[] } | null>(null);
   useEffect(() => {
     setRuleAreas(selectedRows.map((r) => (r.rowKind === "painted" ? { kind: "painted", maskId: r.maskId, segIndex: r.segIndex } : { kind: "shape", uid: (r as { uid: string }).uid })));
@@ -1150,6 +1152,7 @@ export function RoiManagerPanel({
           <button onClick={() => runStats(r)} data-testid="mask-stats-run" style={editBtn} title={t("roiMgr.stats")}>Σ³</button>
           <button onClick={() => setStatsOpen({ focus: r.key })} data-testid="mask-stats-dialog" style={editBtn} title={t("roiMgr.statsMask")}>Σ</button>
           <button onClick={() => runSplitToSlices(r)} disabled={busy} style={editBtn} title={t("roiMgr.toSlices")}>⬚</button>
+          <button onClick={() => setRangeTarget({ maskId: r.maskId, segmentIndex: segFilterOf(r), name: r.name })} disabled={busy} data-testid="mask-range-open" style={editBtn} title={t("roiMgr.range.open")}>{t("roiMgr.range.short")}</button>
           {onMaskToContour && (
             <MaskToContourButton
               title={t("roiMgr.toContour")} disabled={busy} style={editBtn}
@@ -1638,6 +1641,7 @@ export function RoiManagerPanel({
           onClose={() => setSubtract(null)}
         />
       )}
+      {rangeTarget && <MaskRangeDialog {...rangeTarget} onClose={() => setRangeTarget(null)} />}
       {replace && <MaskReplaceDialog {...replace} onClose={() => setReplace(null)} />}
       {morph && (
         <MorphologyDialog
