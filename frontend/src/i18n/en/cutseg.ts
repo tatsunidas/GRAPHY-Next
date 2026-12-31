@@ -20,6 +20,7 @@ const dict: Record<string, string> = {
   "cutseg.fail.cancelled": "Cancelled (nothing was saved).",
   "cutseg.applyFail.multi": "A SEG whose cut segment cannot be decided is not applied.",
   "cutseg.applyFail.grid": "The in-plane size differs from this volume, so it was not applied.",
+  "cutseg.applyFail.placement": "It cannot be placed on this volume, so it was not applied.",
   "cutseg.applyFail.outside": "{{d}} frame(s) refer to slices that are not in this volume, so nothing was applied (to avoid a partial cut).",
   "cutseg.applyFail.empty": "The SEG has no foreground.",
   "cutseg.applyFail.failed": "Applying failed.",

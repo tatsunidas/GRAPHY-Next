@@ -20,6 +20,7 @@ const dict: Record<string, string> = {
   "cutseg.fail.cancelled": "中止しました（何も保存していません）。",
   "cutseg.applyFail.multi": "セグメントを 1 つに決められない SEG は適用できません。",
   "cutseg.applyFail.grid": "面内の大きさがこのボリュームと違うため適用できません。",
+  "cutseg.applyFail.placement": "このボリュームに当てられないため適用しません。",
   "cutseg.applyFail.outside": "このボリュームに無いスライスのフレームが {{d}} 枚あるため適用しません（一部だけ切れた状態を作らないため）。",
   "cutseg.applyFail.empty": "SEG に前景がありません。",
   "cutseg.applyFail.failed": "適用に失敗しました。",

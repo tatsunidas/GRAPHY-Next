@@ -128,6 +128,13 @@ public final class SegFrameExpander {
         }
         double[] iop = sharedIop(first);
         double[] ps = sharedPixelSpacing(first);
+        if (ps == null) {
+            // 画素間隔を共有の欄でなくフレームごとに書く SEG がある。落とすと、格子の違うマスクを画素番号で当ててしまう
+            Sequence perFrame = first.getSequence(Tag.PerFrameFunctionalGroupsSequence);
+            Attributes measures = perFrame == null || perFrame.isEmpty()
+                    ? null : perFrame.get(0).getNestedDataset(Tag.PixelMeasuresSequence);
+            ps = measures == null ? null : measures.getDoubles(Tag.PixelSpacing);
+        }
         double pxRow = (ps != null && ps.length >= 2) ? ps[0] : 0;
         double pxCol = (ps != null && ps.length >= 2) ? ps[1] : 0;
         double nx = 0, ny = 0, nz = 1;
