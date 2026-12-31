@@ -744,6 +744,9 @@ export interface Viewer3dControl {
   }): { ok: boolean; reason?: string; applied?: unknown };
   setClipPlanes(planes: { origin: [number, number, number]; normal: [number, number, number] }[]): { ok: boolean; reason?: string };
   setCropExtent(extent: number[]): void;
+  /** 描画に渡している切り抜きの範囲（添字）。 */
+  getCropExtent(): number[] | null;
+  setHandlePlanes(planes: number[]): void;
   setShading(on: boolean): void;
   /** 今の状態のまま 1 回描く（画素を読む直前に呼ぶ。視点は変えない）。 */
   render(): void;
@@ -974,6 +977,14 @@ function getSceneMeshStats(center?: [number, number, number]): {
 
 function addViewer3dCenterline(points: [number, number, number][]): string | null {
   return viewer3dControl ? viewer3dControl.addCenterline(points) : null;
+}
+
+function getViewer3dCropExtent(): number[] | null {
+  return viewer3dControl?.getCropExtent() ?? null;
+}
+
+function setViewer3dHandlePlanes(planes: number[]): void {
+  viewer3dControl?.setHandlePlanes(planes);
 }
 
 function setViewer3dCropExtent(extent: number[]): void {
@@ -1573,6 +1584,8 @@ declare global {
       setViewer3dClipPlanes: typeof setViewer3dClipPlanes;
       addViewer3dCenterline: typeof addViewer3dCenterline;
       setViewer3dCropExtent: typeof setViewer3dCropExtent;
+      setViewer3dHandlePlanes: typeof setViewer3dHandlePlanes;
+      getViewer3dCropExtent: typeof getViewer3dCropExtent;
       setViewer3dShading: typeof setViewer3dShading;
       setMprSlabForTest: typeof setMprSlabForTest;
       getMprSlabStateForTest: typeof getMprSlabStateForTest;
@@ -1854,6 +1867,8 @@ export function installDebugApi(): void {
     setViewer3dClipPlanes,
     addViewer3dCenterline,
     setViewer3dCropExtent,
+    setViewer3dHandlePlanes,
+    getViewer3dCropExtent,
     setViewer3dShading,
     setMprSlabForTest,
     getMprSlabStateForTest,

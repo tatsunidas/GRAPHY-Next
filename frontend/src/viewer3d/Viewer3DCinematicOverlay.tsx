@@ -18,6 +18,7 @@ import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { VtkVolumeView } from "../viewer/vtkVolumeView";
 import { geomFromImageData } from "../viewer/labelVolume";
+import { extentToTexClip } from "../viewer/patientBox";
 import { inverseViewProj } from "./measure3d";
 import {
   createCinematicPathTracer,
@@ -345,6 +346,12 @@ export function Viewer3DCinematicOverlay({
     setPhase("measuring");
     let lastLut = view.getLut256();
     engine.setLut(lastLut);
+    // 切り抜きの箱を、パストレースにも効かせる（テクスチャは切り抜く前の全体から作っている）。
+    const offClip = view.subscribeClip((extent) => {
+      const { min, max } = extentToTexClip(extent, geom.dims);
+      engine.setClip(min, max);
+      engine.reset();
+    });
     // 光と質感の変更は、値を渡して蓄積をやり直す（LUT の変更と同じ扱い）。
     const offLook = subscribeCinematicLook((l) => {
       engine.setParams(lookToPathTraceParams(l, defaultPathTraceParams()));
@@ -722,6 +729,7 @@ export function Viewer3DCinematicOverlay({
     return () => {
       cancelAnimationFrame(raf);
       offLost();
+      offClip();
       offLook();
       offScene();
       offLabelColoring();

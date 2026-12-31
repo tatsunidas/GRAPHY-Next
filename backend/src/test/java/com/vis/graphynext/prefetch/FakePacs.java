@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.prefetch;
 
+import com.vis.graphynext.TestProcesses;
 import com.vis.graphynext.dicom.DicomPhantomFactory;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Tag;
@@ -67,10 +68,10 @@ public final class FakePacs implements AutoCloseable {
                 "--dicomdir", dir.resolve("DICOMDIR").toString(),
                 "--filepath", "{00100020}/{0020000D}/{0020000E}/{00080018}",
                 "--ae-config", ae.toString()));
-        Process p = new ProcessBuilder(cmd).redirectErrorStream(true)
-                .redirectOutput(dir.resolve("dcmqrscp.log").toFile()).start();
+        Process p = TestProcesses.track(new ProcessBuilder(cmd).redirectErrorStream(true)
+                .redirectOutput(dir.resolve("dcmqrscp.log").toFile()).start());
         if (!waitForPort(port, 15_000)) {
-            p.destroyForcibly();
+            TestProcesses.destroyTree(p);
             throw new IllegalStateException("dcmqrscp が起動しない");
         }
         int n = 0;
@@ -83,7 +84,8 @@ public final class FakePacs implements AutoCloseable {
             Process store = new ProcessBuilder(tool("storescu").toString(), "-c", "DCMQRSCP@127.0.0.1:" + port, f.toString())
                     .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
             if (!store.waitFor(30, TimeUnit.SECONDS) || store.exitValue() != 0) {
-                p.destroyForcibly();
+                TestProcesses.destroyTree(store);
+                TestProcesses.destroyTree(p);
                 throw new IllegalStateException("storescu による投入に失敗");
             }
         }
@@ -92,14 +94,7 @@ public final class FakePacs implements AutoCloseable {
 
     @Override
     public void close() {
-        process.destroy();
-        try {
-            if (!process.waitFor(10, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        TestProcesses.destroyTree(process);
     }
 
     public static int freePort() {
