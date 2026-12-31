@@ -13,8 +13,13 @@ import java.util.List;
  * @param rows     行数（=参照画像 Rows）
  * @param columns  列数（=参照画像 Columns）
  * @param segments セグメント群
+ * @param frameOfReferenceUid SEG の Frame of Reference UID（無ければ null）
  */
-public record SegImportResult(int rows, int columns, List<Segment> segments) {
+public record SegImportResult(int rows, int columns, List<Segment> segments, String frameOfReferenceUid) {
+
+    public SegImportResult(int rows, int columns, List<Segment> segments) {
+        this(rows, columns, segments, null);
+    }
 
     /**
      * @param number      セグメント番号（1-based）
@@ -36,8 +41,11 @@ public record SegImportResult(int rows, int columns, List<Segment> segments) {
      * @param sharedReference          参照元を共有の欄から取った（フレームごとの参照が無い）
      * @param referencedFrameNumbers   参照元が複数フレームの画像のとき、その面が重なるフレーム番号（1 始まり。
      *                                 ReferencedFrameNumber）。記録が無ければ null
+     * @param imageOrientationPatient  そのフレームの向き（PlaneOrientationSequence。フレームごと→共有）。無ければ null
+     * @param pixelSpacing             そのフレームの画素間隔 [行, 列]（PixelMeasuresSequence。同上）。無ければ null
      */
     public record Frame(String referencedSopInstanceUid, double[] imagePositionPatient, String mask,
-            boolean sharedReference, List<Integer> referencedFrameNumbers) {
+            boolean sharedReference, List<Integer> referencedFrameNumbers,
+            double[] imageOrientationPatient, double[] pixelSpacing) {
     }
 }

@@ -19,6 +19,7 @@ import { maskMeshVolumeOf } from "./maskVolume";
 import { buildSopFrameIndex, emptyRejectCounts, ippToleranceMm, placeSegFrame, type SegRejectCounts } from "./segFramePlacement";
 import { frameNumberOfImageId } from "./imageId";
 import { gridIndexOfRef } from "./depthVolume";
+import { imagePlaneGrid, planeDistanceMm, regridPlane, relateGrids, sameSpaceAllows, segPlaneGrid, type GridRelation, type PlaneGrid, type RegridInfo } from "./segRegrid";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -38,6 +39,9 @@ export interface MaskFrameSource {
    * 1 フレームの画像と、番号を持たない保存・SEG では無い。
    */
   referencedFrameNumbers?: number[] | null;
+  /** 面の向きと画素間隔 [行, 列]（DICOM SEG の取り込みだけが持つ）。表示中の格子と違えばそろえ直す。 */
+  imageOrientationPatient?: number[] | null;
+  pixelSpacing?: number[] | null;
   /** rows*columns の 0/1 バイト列（行優先）を Base64 エンコードした文字列。 */
   mask: string;
 }
@@ -53,6 +57,8 @@ export interface MaskFramesInput {
   rows: number;
   columns: number;
   segments: MaskSegmentSource[];
+  /** 面の Frame of Reference UID（DICOM SEG の取り込みだけが持つ）。 */
+  frameOfReferenceUid?: string | null;
   /**
    * 2D 側で求めた体積（mm³。スライスごとの輪郭の角柱。2D の Σ³ と同じ値）。ウィンドウ間の受け渡しだけが持つ。
    * 間隔が不明なら無い。`depthSource` があるときは、体積を出せなくても 3D 側で再計算しない合図になる。
@@ -98,6 +104,7 @@ function base64ToU8(b64: string): Uint8Array {
 /**
  * フレーム配列群を、表示中ビューポートの source スタックに対応した新規 Mask（labelmap）として書き込む。
  * rows/columns が現在シリーズと不一致（別シリーズ由来など）、または前景ゼロなら null。
+ * strict（DICOM SEG の取り込み）では、向き・行列数・画素間隔が違う面を患者座標でそろえ直す（`segRegrid`）。
  */
 export async function importMaskFrames(
   vp: AnyObj,
@@ -109,16 +116,14 @@ export async function importMaskFrames(
    * false（既定）: 保存済みマスクの復元（従来どおり寛容な対応づけ）。
    */
   strict = false,
-): Promise<{ segmentationId: string; segmentCount: number; rejected: SegRejectCounts } | null> {
+): Promise<{ segmentationId: string; segmentCount: number; rejected: SegRejectCounts; regrid?: RegridInfo } | null> {
   const imageIds = vp.getImageIds() as string[];
   if (!imageIds.length || !input.segments.length) return null;
   const rejected = emptyRejectCounts();
 
   const pm0 = planeMeta(imageIds[0]);
-  if (pm0.rows && (Number(pm0.rows) !== input.rows || Number(pm0.columns) !== input.columns)) {
-    rejected.sizeMismatch = 1;
-    return strict ? { segmentationId: "", segmentCount: 0, rejected } : null; // 解像度不一致（別シリーズ由来の SEG 等）
-  }
+  const sizeDiffers = !!pm0.rows && (Number(pm0.rows) !== input.rows || Number(pm0.columns) !== input.columns);
+  if (sizeDiffers && !strict) return null; // 解像度不一致（別シリーズ由来の保存など）
   const tolMm = ippToleranceMm(pm0.rowPixelSpacing, pm0.columnPixelSpacing);
   const ippOfZ = (z: number): V3 | null => {
     const p = planeMeta(imageIds[z]).imagePositionPatient as V3 | undefined;
@@ -130,6 +135,13 @@ export async function importMaskFrames(
   const labelmapIds = derived.map((d) => d.imageId);
   const sopIndex = buildSopFrameIndex(imageIds.map((id) => ({ sop: sopOfImageId(id), frameNumber: frameNumberOfImageId(id) })));
   const frameSize = input.rows * input.columns;
+  const imageGrids = new Map<number, PlaneGrid | null>();
+  const imageGridOf = (z: number): PlaneGrid | null => {
+    let g = imageGrids.get(z);
+    if (g === undefined) imageGrids.set(z, (g = imagePlaneGrid(planeMeta(imageIds[z]))));
+    return g;
+  };
+  let regrid: RegridInfo | undefined;
 
   const segmentationId = `graphy-maskimport-${++seq}`;
   csSeg.addSegmentations([
@@ -151,11 +163,56 @@ export async function importMaskFrames(
     if (seg.description) descByIdx[String(segIndex)] = seg.description;
     if (seg.label) nameByIdx[String(segIndex)] = seg.label;
     for (const fr of seg.frames) {
+      // 格子の向き・大きさ・間隔が表示中の画像と違うか。比べる相手は、参照元（無ければ全スライス）のうち面がいちばん近い 1 枚
+      const segGrid = strict ? segPlaneGrid(fr, input.rows, input.columns) : null;
+      let shape: GridRelation | null = null;
+      const refFrames = fr.referencedSopInstanceUid ? sopIndex.get(fr.referencedSopInstanceUid) : undefined;
+      if (segGrid) {
+        let nearest: PlaneGrid | null = null;
+        let distance = Infinity;
+        for (const z of refFrames ? refFrames.values() : imageIds.keys()) {
+          const g = imageGridOf(z);
+          const d = g ? planeDistanceMm(segGrid.ipp, g) : Infinity;
+          if (g && d < distance) {
+            nearest = g;
+            distance = d;
+          }
+        }
+        if (nearest) shape = relateGrids(segGrid, nearest, tolMm);
+      }
+      const regridded = shape !== null && shape.kind !== "same";
+      if (!regridded && sizeDiffers) {
+        rejected.sizeMismatch = 1;
+        continue;
+      }
+      let fits: ((z: number) => boolean) | undefined;
+      // 参照元が表示中に無い面は、格子を比べる前に「別のシリーズ」として断る（placeSegFrame）
+      if (regridded && segGrid && shape && !(fr.referencedSopInstanceUid && !refFrames)) {
+        const space = (z: number) =>
+          sameSpaceAllows(shape.kind !== "same" && shape.needsSameSpace, input.frameOfReferenceUid, planeMeta(imageIds[z]).frameOfReferenceUID);
+        const firstZ = refFrames ? refFrames.values().next().value! : 0;
+        if (shape.kind === "reject" && shape.why === "oblique") {
+          rejected.oblique++;
+          continue;
+        }
+        if (!space(firstZ)) {
+          rejected.otherSpace++;
+          continue;
+        }
+        if (shape.kind === "reject") {
+          rejected.positionMismatch++;
+          continue;
+        }
+        fits = (z) => {
+          const g = imageGridOf(z);
+          return !!g && planeDistanceMm(segGrid.ipp, g) <= tolMm && space(z) && relateGrids(segGrid, g, tolMm).kind === "map";
+        };
+      }
       // 1 つの面が複数のフレームを参照していれば、そのすべてに載せる
       const zs = new Set<number>();
       let why: keyof SegRejectCounts | undefined;
       for (const n of fr.referencedFrameNumbers?.length ? fr.referencedFrameNumbers : [null]) {
-        const placed = placeSegFrame(fr.referencedSopInstanceUid, fr.imagePositionPatient, sopIndex, ippOfZ, imageIds.length, tolMm, strict, n);
+        const placed = placeSegFrame(fr.referencedSopInstanceUid, fr.imagePositionPatient, sopIndex, ippOfZ, imageIds.length, tolMm, strict, n, fits);
         if ("reject" in placed) why ??= placed.reject;
         else zs.add(placed.z);
       }
@@ -163,13 +220,30 @@ export async function importMaskFrames(
         if (why) rejected[why]++;
         continue;
       }
-      const plane = base64ToU8(fr.mask);
-      if (plane.length !== frameSize) continue;
+      const source = base64ToU8(fr.mask);
+      if (source.length !== frameSize) continue;
+      let dropped: "outside" | "vanished" | undefined;
+      let written = false;
       for (const z of zs) {
         const vm = (cache.getImage(labelmapIds[z]) as AnyObj | undefined)?.voxelManager;
         if (!vm) continue;
+        let plane = source;
+        if (regridded && segGrid) {
+          const g = imageGridOf(z)!;
+          const rel = relateGrids(segGrid, g, tolMm);
+          if (rel.kind !== "map") continue;
+          const out = regridPlane(source, segGrid, g, rel.map);
+          if (out.outside || out.empty) {
+            // 欠けた塗りは作らない（塗りが空の面は数えない）
+            if (source.some((v) => v !== 0)) dropped ??= out.outside ? "outside" : "vanished";
+            continue;
+          }
+          plane = out.plane;
+          written = true;
+          regrid ??= rel.info;
+        }
         let touched = false;
-        for (let i = 0; i < frameSize; i++) {
+        for (let i = 0; i < plane.length; i++) {
           if (plane[i] !== 0) {
             vm.setAtIndex(i, segIndex);
             touched = true;
@@ -180,6 +254,7 @@ export async function importMaskFrames(
           modifiedByZ.get(segIndex)!.add(z);
         }
       }
+      if (dropped && !written) rejected[dropped]++;
     }
     if (seg.color) {
       try {
@@ -216,9 +291,10 @@ export async function importMaskFrames(
   }
   if (Object.keys(descByIdx).length) meta.custom = descByIdx;
   if (Object.keys(nameByIdx).length) meta.segmentLabels = nameByIdx;
+  if (regrid) meta.regrid = regrid;
   setRoiMaskMeta(segmentationId, meta);
 
-  return { segmentationId, segmentCount: segIndices.length, rejected };
+  return { segmentationId, segmentCount: segIndices.length, rejected, ...(regrid ? { regrid } : {}) };
 }
 
 /** ラベルの volume（H65）。格子はプラグインが `loadVolume` で受け取ったもの。 */

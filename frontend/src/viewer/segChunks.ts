@@ -14,7 +14,7 @@
 export const SEG_CHUNK_BYTES = 128 * 1024 * 1024;
 
 /** 1 フレームの JSON の、マスク以外の分（UID・位置・キー名）の見積り。 */
-const FRAME_OVERHEAD_BYTES = 200;
+const FRAME_OVERHEAD_BYTES = 350;
 
 /** あるセグメントのフレームを JSON に載せたときの大きさの見積り（Base64 は 3 バイトを 4 文字にする）。 */
 export function estimateSegmentBytes(rows: number, columns: number, frameCount: number): number {

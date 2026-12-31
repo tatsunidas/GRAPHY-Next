@@ -59,6 +59,8 @@ const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b
  *                      SOP（とフレーム番号）が一致すれば IPP は見ず、無ければ IPP 最近傍 {@link LENIENT_IPP_MM} 以内。
  *                      シリーズを取り込み直して SOP が変わっても IPP で復元できるようにするため）
  * @param frameNumber   フレームの参照フレーム番号（ReferencedFrameNumber。1 始まり。記録が無ければ null）
+ * @param fits          格子の向き・大きさが違うフレーム（`segRegrid`）: そのスライスの面に載るか。原点どうしは
+ *                      一致しないので、IPP の比較の代わりにこれを使う（strict のときだけ）
  */
 export function placeSegFrame(
   referencedSop: string | null,
@@ -69,11 +71,13 @@ export function placeSegFrame(
   tolMm: number,
   strict = true,
   frameNumber: number | null = null,
+  fits?: (z: number) => boolean,
 ): SegFramePlacement {
   const frames = referencedSop ? sopIndex.get(referencedSop) : undefined;
   const only = frames?.size === 1 ? frames.values().next().value : undefined;
   const atPosition = (): number[] =>
     [...(frames?.values() ?? [])].filter((z) => {
+      if (fits) return fits(z);
       const p = ippOfZ(z);
       return !!p && !!frameIpp && dist(p, frameIpp) <= tolMm;
     });
@@ -104,8 +108,13 @@ export function placeSegFrame(
     }
     const imageIpp = ippOfZ(z);
     // どちらかの IPP が無ければ（XA など）SOP だけで受理する。
-    if (frameIpp && imageIpp && dist(frameIpp, imageIpp) > tolMm) return { reject: "positionMismatch" };
+    const off = fits ? !fits(z) : !!frameIpp && !!imageIpp && dist(frameIpp, imageIpp) > tolMm;
+    if (off) return { reject: "positionMismatch" };
     return { z };
+  }
+  if (fits) {
+    for (let z = 0; z < count; z++) if (fits(z)) return { z };
+    return { reject: "positionMismatch" };
   }
   const near = nearestWithin(frameIpp, ippOfZ, count, tolMm);
   return "reject" in near && frameIpp ? { reject: "positionMismatch" } : near;
@@ -139,11 +148,21 @@ export interface SegRejectCounts {
   frameNotShown: number;
   /** 複数フレームの画像を参照していて、番号も位置もどのフレームかを決めない。 */
   frameUnknown: number;
-  /** rows/columns が表示中シリーズと違う（フレーム数ではなく SEG 1 件につき 1）。 */
+  /** rows/columns が表示中シリーズと違い、位置・向き・画素間隔の記録が無くて当てられない（SEG 1 件につき 1）。 */
   sizeMismatch: number;
+  /** 90 度単位の回転・反転ではない向き。 */
+  oblique: number;
+  /** 行列数・画素間隔などが違い、基準座標系が同じと確かめられない。 */
+  otherSpace: number;
+  /** 塗りが表示中の画像の外にはみ出す。 */
+  outside: number;
+  /** 画像の画素に当てると塗りが残らない。 */
+  vanished: number;
 }
 
-export const emptyRejectCounts = (): SegRejectCounts => ({ otherSeries: 0, positionMismatch: 0, noPosition: 0, frameNotShown: 0, frameUnknown: 0, sizeMismatch: 0 });
+export const emptyRejectCounts = (): SegRejectCounts => ({
+  otherSeries: 0, positionMismatch: 0, noPosition: 0, frameNotShown: 0, frameUnknown: 0, sizeMismatch: 0,
+  oblique: 0, otherSpace: 0, outside: 0, vanished: 0,
+});
 
-export const totalRejected = (c: SegRejectCounts): number =>
-  c.otherSeries + c.positionMismatch + c.noPosition + c.frameNotShown + c.frameUnknown + c.sizeMismatch;
+export const totalRejected = (c: SegRejectCounts): number => Object.values(c).reduce((a: number, b: number) => a + b, 0);
