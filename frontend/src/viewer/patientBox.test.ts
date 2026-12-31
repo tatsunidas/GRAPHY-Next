@@ -20,7 +20,10 @@ function bruteExtent(box: PatientBox) {
     for (let j = 0; j < geom.dims[1]; j++)
       for (let k = 0; k < geom.dims[2]; k++) {
         const p = voxelToWorld(geom, i, j, k);
-        const inside = box.axes.every((u, a) => Math.abs(u[0] * (p[0] - box.center[0]) + u[1] * (p[1] - box.center[1]) + u[2] * (p[2] - box.center[2])) <= box.size[a] / 2 + 1e-9);
+        const inside = box.axes.every((u, a) => {
+          const d = u[0] * (p[0] - box.center[0]) + u[1] * (p[1] - box.center[1]) + u[2] * (p[2] - box.center[2]);
+          return d > -box.size[a] / 2 + 1e-9 && d <= box.size[a] / 2 + 1e-9;
+        });
         if (inside) [i, j, k].forEach((v, a) => { out[2 * a] = Math.min(out[2 * a], v); out[2 * a + 1] = Math.max(out[2 * a + 1], v); });
       }
   return out;
@@ -35,10 +38,10 @@ describe("extentToTexClip", () => {
 describe("patientBox", () => {
   it("全体の箱はすべてのボクセルを含み、端で止めた印は付かない", () => {
     expect(boxToExtent(full, geom)).toEqual({ ok: true, extent: [0, 39, 0, 29, 0, 19], clamped: Array(6).fill(false) });
-    expect(boxVolumeMm3(full)).toBeCloseTo(19.5 * 23.2 * 38, 9);
+    expect(boxVolumeMm3(full)).toBeCloseTo(20 * 24 * 40, 9);
   });
 
-  it("中心が内側のボクセルだけ（総当たりと一致。面上の中心は含む）", () => {
+  it("中心が内側のボクセルだけ（総当たりと一致。面上の中心は上の面だけ含む）", () => {
     for (const [center, size] of [[[5, 6, 4], [3, 4, 8]], [[10, 10, 8], [2.4, 3.1, 7]], [[0, 0, 0], [6, 9, 3]]] as const) {
       const at = voxelToWorld(geom, center[0], center[1], center[2]) as Vec;
       const box = { ...full, center: at, size: [...size] as Vec };
@@ -125,5 +128,23 @@ describe("polygonCentroid3d", () => {
     expect(c[0]).toBeCloseTo(2, 9);
     expect(c[1]).toBeCloseTo(1, 9);
     expect(c[2]).toBeCloseTo(5, 9);
+  });
+});
+
+describe("3D の箱と切り出しの点数", () => {
+  it("全体の箱を元の間隔で切り出すと、点数は元と同じ", () => {
+    const n = geom.dims;
+    expect(boxGrid(boxFromGeom(geom, "for"), [...geom.spacing] as Vec)!.dims).toEqual([...n]);
+  });
+  it("描画する範囲の点数は、同じ間隔で切り出す点数と同じ（中心がボクセル中心でも間でも）", () => {
+    const full = boxFromGeom(geom, "for");
+    for (const at of [voxelToWorld(geom, 10, 8, 6), voxelToWorld(geom, 10.5, 8.5, 6.5)] as Vec[]) {
+      for (const counts of [[2, 2, 2], [3, 5, 7], [4, 6, 8]]) {
+        const box = { ...full, center: at, size: counts.map((c, a) => c * geom.spacing[a]) as Vec };
+        const r = boxToExtent(box, geom);
+        if (!r.ok) throw new Error(r.reason);
+        expect([0, 1, 2].map((a) => r.extent[2 * a + 1] - r.extent[2 * a] + 1)).toEqual(counts);
+      }
+    }
   });
 });

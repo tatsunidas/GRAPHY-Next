@@ -28,6 +28,7 @@ import { fetchRoiDocument, saveRoiDocument } from "./roiPersistenceApi";
 import { mergeSolids, type Roi3dBox } from "./roi3dBox";
 import { mergeGeometry, type PatientGeometry } from "./patientGeometry";
 import { mergeMeasures, type Measure3d } from "./roiMeasure3d";
+import { mergeBoxes, type SavedBox } from "./savedBox";
 import { announceRoiSaved } from "./roiChangeChannel";
 
 /** 保存 1 回分の結果。UI が「保存済み」表示や失敗通知に使う。 */
@@ -80,6 +81,8 @@ interface PatientState {
   measures3d: Measure3d[];
   /** 患者座標の点・平面・曲線・輪郭。定規と同じ作法で持ち越す。 */
   geometry: PatientGeometry[];
+  /** 名前を付けた切り抜きの箱。`solids` と同じ作法で持ち越す。 */
+  boxes: SavedBox[];
   /**
    * solid・定規に未保存の編集があるか。2D の収集関数を持たない窓（MPR）が保存してよい条件。
    * 収集関数が無い窓が ROI の保存を起こすことは無い（従来どおり `no collector`）。
@@ -103,7 +106,7 @@ export const ROI_SAVE_DEBOUNCE_MS = 1500;
 function stateOf(patientKey: string): PatientState {
   let s = states.get(patientKey);
   if (!s) {
-    s = { known: new Set(), revived: new Set(), pendingTombstones: new Map(), loaded: [], analyses: [], solids: [], measures3d: [], geometry: [], revision: 0 };
+    s = { known: new Set(), revived: new Set(), pendingTombstones: new Map(), loaded: [], analyses: [], solids: [], measures3d: [], geometry: [], boxes: [], revision: 0 };
     states.set(patientKey, s);
   }
   return s;
@@ -199,11 +202,12 @@ export async function loadRois(patientKey: string): Promise<ParsedRoiFile> {
     s.solids = mergeSolids(parsed.solids, s.solids, buried);
     s.measures3d = mergeMeasures(parsed.measures3d, s.measures3d, buried);
     s.geometry = mergeGeometry(parsed.geometry, s.geometry, buried);
-    return { ...parsed, analyses: s.analyses, solids: s.solids, measures3d: s.measures3d, geometry: s.geometry };
+    s.boxes = mergeBoxes(parsed.boxes, s.boxes, buried);
+    return { ...parsed, analyses: s.analyses, solids: s.solids, measures3d: s.measures3d, geometry: s.geometry, boxes: s.boxes };
   } catch (e) {
     log.warn("roi load failed", patientKey, e);
     // 読めなかったときは版を未確定のままにする（未確定だと保存を試みない＝上書き事故を避ける）。
-    return { rois: [], deleted: [], analyses: [], solids: [], measures3d: [], geometry: [] };
+    return { rois: [], deleted: [], analyses: [], solids: [], measures3d: [], geometry: [], boxes: [] };
   }
 }
 
@@ -294,6 +298,7 @@ async function doSave(patientKey: string, keepalive = false): Promise<RoiSaveRes
     solids: s.solids,
     measures3d: s.measures3d,
     geometry: s.geometry,
+    boxes: s.boxes,
   };
 
   try {
@@ -333,13 +338,13 @@ async function put(
   version: number | null | undefined,
   keepalive = false,
 ): Promise<{ content: ParsedRoiFile; version: number | null }> {
-  const file = buildSaveFile(content.rois, content.deleted, "graphy-next", content.analyses, content.solids, content.measures3d, content.geometry);
+  const file = buildSaveFile(content.rois, content.deleted, "graphy-next", content.analyses, content.solids, content.measures3d, content.geometry, content.boxes);
   const dto = await saveRoiDocument(patientKey, JSON.stringify(file), file.rois.length, version ?? null, keepalive);
   // 上限で切られた墓標を状態にも反映するため、保存した内容（＝切られた後）を返す。
   // `solids` はメモリ上の形（球を含む 1 つの一覧）へ戻す。
   const solids = mergeSolids((file.spheres ?? []).map(sphereToSolid), file.solids ?? [], new Set());
   return {
-    content: { rois: file.rois, deleted: file.deleted ?? [], analyses: file.analyses ?? [], solids, measures3d: file.measures3d ?? [], geometry: file.geometry ?? [] },
+    content: { rois: file.rois, deleted: file.deleted ?? [], analyses: file.analyses ?? [], solids, measures3d: file.measures3d ?? [], geometry: file.geometry ?? [], boxes: file.boxes ?? [] },
     version: dto.version,
   };
 }
@@ -358,12 +363,13 @@ function commit(s: PatientState, content: ParsedRoiFile, version: number | null,
     s.solids = content.solids;
     s.measures3d = content.measures3d;
     s.geometry = content.geometry;
+    s.boxes = content.boxes;
     s.solidsDirty = false;
     return;
   }
   // 保存中に solid・定規が編集された。手元の方が新しいので残し、次の保存で書く。
   for (const [uid, t] of s.pendingTombstones) tombstones.set(uid, t);
-  for (const x of [...s.solids, ...s.measures3d, ...s.geometry]) tombstones.delete(x.id);
+  for (const x of [...s.solids, ...s.measures3d, ...s.geometry, ...s.boxes]) tombstones.delete(x.id);
   s.pendingTombstones = tombstones;
 }
 
@@ -420,6 +426,33 @@ function replaceSeries<T extends { id: string }>(
   // 削除の取り消しで戻ったものは生きているので墓標から外す（墓標が残ると保存のたびに落とされる）。
   for (const x of next) s.pendingTombstones.delete(x.id);
   return [...all.filter((x) => seriesOf(x) !== seriesUid), ...unseen, ...next];
+}
+
+/** この患者の、直近に読み込んだ／保存した切り抜きの箱。 */
+export function getBoxes(patientKey: string): SavedBox[] {
+  return states.get(patientKey)?.boxes ?? [];
+}
+
+/** 切り抜きの箱を足す（同じ id は置き換える）。 */
+export function saveBox(patientKey: string, box: SavedBox): Promise<RoiSaveResult> {
+  if (!patientKey) return Promise.resolve({ ok: false, error: "no patient key" });
+  const s = stateOf(patientKey);
+  s.boxes = [...s.boxes.filter((x) => x.id !== box.id), box];
+  s.pendingTombstones.delete(box.id);
+  s.revision++;
+  s.solidsDirty = true;
+  return saveRoiNow(patientKey);
+}
+
+/** 切り抜きの箱を消す（墓標で他の窓にも伝える）。 */
+export function removeBox(patientKey: string, id: string): Promise<RoiSaveResult> {
+  if (!patientKey) return Promise.resolve({ ok: false, error: "no patient key" });
+  const s = stateOf(patientKey);
+  s.boxes = s.boxes.filter((x) => x.id !== id);
+  s.pendingTombstones.set(id, { roiUid: id, at: new Date().toISOString() });
+  s.revision++;
+  s.solidsDirty = true;
+  return saveRoiNow(patientKey);
 }
 
 /** このシリーズの患者座標の形。 */

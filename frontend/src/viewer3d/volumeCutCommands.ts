@@ -39,6 +39,8 @@ export interface VolumeCutCommandDeps {
   phase?: () => { index: number; count: number; held: boolean; label?: string } | null;
   /** 「ROI の色で体積を塗る」の状態（get_3d_state に載せる。ROI の名前は載せない）。 */
   labelColoring?: () => object;
+  /** 切り抜きの箱（中心と大きさ・mm）。 */
+  clipBox?: () => object | null;
 }
 
 export interface VolumeCutCommand {
@@ -62,6 +64,7 @@ export async function executeVolumeCutCommand(
   if (cmd.kind === "get3dState") {
     const sm = deps.smoothing?.() ?? null;
     const ph = deps.phase?.() ?? null;
+    const box = deps.clipBox?.() ?? null;
     return {
       ok: true,
       data: state(controller, {
@@ -70,6 +73,7 @@ export async function executeVolumeCutCommand(
         busy: controller.getState().progress !== null,
         ...(sm ? { smoothingSigmaMm: sm.sigmaMm, smoothingComputing: sm.computing } : {}),
         ...(deps.labelColoring ? { labelColoring: deps.labelColoring() } : {}),
+        ...(box ? { clipBox: box } : {}),
         ...(ph ? { phase: ph.index, phaseCount: ph.count, phaseHeld: ph.held, ...(cmd.includeLabels === true && ph.label ? { phaseLabel: ph.label } : {}) } : {}),
       }),
     };

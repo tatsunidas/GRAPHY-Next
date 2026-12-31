@@ -24,6 +24,7 @@ import { saveDerivedVolume } from "../viewer/derivedVolumeSave";
 import { suvForImageId } from "../viewer/suvStore";
 import { getAppliedVolumeMaxMb, getMax3dTextureSize } from "../viewer/volumeMemory";
 import { boxFromVolume, boxGrid, describeBox, validateBox, type PatientBox, type Vec } from "../viewer/patientBox";
+import { extentWithoutBorder } from "../viewer/savedBox";
 
 type Kind = "iso" | "axis";
 
@@ -116,6 +117,19 @@ export function ResampleDialog({
     const next: PatientBox = { center: v.slice(0, 3) as Vec, size: v.slice(3) as Vec, axes, frameOfReferenceUid: initialBox?.frameOfReferenceUid ?? null };
     return validateBox(next) ? next : null;
   }, [useBox, loaded, fields, initialBox]);
+
+  /** 縁の一定値の帯を落とした範囲を、箱の欄に入れる。 */
+  const autoCrop = () => {
+    if (!loaded) return;
+    const src = loaded.volume;
+    const extent = extentWithoutBorder(src.data, src.dims);
+    const whole = boxFromVolume(src, null);
+    const mid = [0, 1, 2].map((a) => (extent[2 * a] + extent[2 * a + 1]) / 2 - (src.dims[a] - 1) / 2);
+    const center = whole.center.map((v, r) => v + [0, 1, 2].reduce((s, a) => s + mid[a] * src.spacing[a] * whole.axes[a][r], 0)) as Vec;
+    const size = [0, 1, 2].map((a) => (extent[2 * a + 1] - extent[2 * a] + 1) * src.spacing[a]) as Vec;
+    setFields(boxFields({ ...whole, center, size }));
+    setMsg(extent.every((v, i) => v === (i % 2 ? src.dims[i >> 1] - 1 : 0)) ? t("resample.noBorder") : "");
+  };
 
   // 入力 → 格子。不正なら理由を返す（[保存] を押せなくする）。
   const plan = useMemo((): { grid: Grid; reason: null } | { grid: null; reason: string } => {
@@ -230,6 +244,7 @@ export function ResampleDialog({
                 onClick={() => roiCenter && setFields((f) => [...roiCenter.map(shown), ...f.slice(3)])}>
                 {t("resample.useRoiCenter")}
               </button>
+              <button type="button" style={btn} data-testid="resample-auto-crop" onClick={autoCrop}>{t("resample.autoCrop")}</button>
               {t("resample.padding")}
               <input style={num} value={padding} onChange={(e) => setPadding(e.target.value)} data-testid="resample-padding" />
             </div>

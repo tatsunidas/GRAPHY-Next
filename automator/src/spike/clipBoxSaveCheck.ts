@@ -157,6 +157,15 @@ async function main(): Promise<void> {
     await v3.screenshot({ path: path.join(OUT_DIR, "2-dialog-3d.png") });
     await saveDialog(v3);
     await verify("3d", fromBox, sizes, 1);
+
+    // 全体の箱を元の間隔で切り出すと、点数は元と同じ（1 ボクセルも欠けない）。
+    await v3.getByTestId("resample-close").click();
+    await v3.getByTestId("viewer3d-clipbox-reset").click();
+    await v3.getByTestId("viewer3d-clipbox-save").click();
+    await v3.getByTestId("resample-source").filter({ hasText: "×" }).waitFor({ timeout: 60_000 });
+    await v3.locator('input[type="radio"]').last().check();
+    const whole = (await v3.getByTestId("resample-output").textContent()) ?? "";
+    check(/64×48×40/.test(whole), "★ 全体の箱を元の間隔で切り出す点数は元と同じ（64×48×40）", whole);
   } finally {
     await driver.stop().catch(() => undefined);
   }
