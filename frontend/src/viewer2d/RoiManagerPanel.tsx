@@ -11,6 +11,8 @@
  *  - 計測: 長さ・角度・プローブなど（ROI ではない）。
  * 設計: `fw/roi-manager-design.md` / `fw/roi-mask-model.md` §10。
  */
+import { proposerName, reviewOf } from "../viewer/roiProposal";
+import { acceptProposal, isUnacceptedRoi } from "../viewer/roiProposalWatch";
 import { formatPadding } from "../viewer/roiStatsText";
 import { selectRois, toggleRoiSelection } from "../viewer/roiInteriorGrab";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -47,6 +49,7 @@ import { emitDbChanged } from "../dbEvents";
 import { combineRois, splitMask, roiToMask, withTempMask, isAreaRoi, resolveRoiStack, type BoolOp, type RoiOperand, type SplitConnectivity } from "../viewer/roiBooleanOps";
 import { MorphologyDialog } from "./MorphologyDialog";
 import { MaskReplaceDialog } from "./MaskReplaceDialog";
+import { MaskRangeDialog } from "./MaskRangeDialog";
 import type { MaskReplaceContext, ReplaceRoi } from "../viewer/maskReplaceSource";
 import { loadMorphSource, type MorphOperand } from "../viewer/roiMorphology";
 import { nextGroupNumber, planGroup, unresolvedMembers } from "../viewer/roiGroups";
@@ -468,6 +471,7 @@ export function RoiManagerPanel({
   const operands: RoiOperand[] = selectedRows.map((r) =>
     r.rowKind === "painted" ? { kind: "painted", maskId: r.maskId, segIndex: segFilterOf(r) } : { kind: "shape", uid: (r as { uid: string }).uid },
   );
+  const [rangeTarget, setRangeTarget] = useState<{ maskId: string; segmentIndex?: number; name: string } | null>(null);
   const [replace, setReplace] = useState<{ context: MaskReplaceContext; rois: ReplaceRoi[] } | null>(null);
   useEffect(() => {
     setRuleAreas(selectedRows.map((r) => (r.rowKind === "painted" ? { kind: "painted", maskId: r.maskId, segIndex: r.segIndex } : { kind: "shape", uid: (r as { uid: string }).uid })));
@@ -889,6 +893,26 @@ export function RoiManagerPanel({
     </button>
   );
 
+  // プラグインの提案: 出所の札と、未採用の間だけ［採用］［破棄］。
+  const proposalBadge = (uid: string) => {
+    const custom = getRoiMaskMeta(uid)?.custom;
+    const review = reviewOf(custom);
+    if (review === "user") return null;
+    const name = proposerName(custom) ?? "";
+    return (
+      <span style={proposalRow} data-testid="roi-proposal-badge" data-review={review}>
+        <span style={proposalTag}>{t(review === "proposed" ? "roiMgr.proposal.tag" : `roiMgr.proposal.${review}`, { name })}</span>
+        {review === "proposed" && (
+          <>
+            <button onClick={(e) => { e.stopPropagation(); acceptProposal(uid); }} style={editBtn} data-testid="roi-accept">{t("roiMgr.proposal.accept")}</button>
+            <button onClick={(e) => { e.stopPropagation(); deleteRoi(uid); }} disabled={isRoiLocked(uid)} style={editBtn} data-testid="roi-discard">{t("roiMgr.proposal.discard")}</button>
+          </>
+        )}
+      </span>
+    );
+  };
+  const proposedUids = shapeRows.map((r) => r.uid).filter(isUnacceptedRoi);
+
   // 行の「コピー」。貼り付けは、貼り付け先のタイルを 1 度クリックしてから ROI メニュー／Ctrl+V。
   const copyButton = (uid: string) =>
     onCopyRoi ? (
@@ -913,6 +937,7 @@ export function RoiManagerPanel({
         data-roi-uid={r.uid}
       >
         {annotationBasics(r)}
+        {proposalBadge(r.uid)}
         <input type="checkbox" checked={selUids.has(r.uid)} onClick={(e) => e.stopPropagation()} onChange={() => toggleRoiSelection(r.uid)} title={t("roiMgr.select")} data-testid="roi-row-select" />
         <span title={t("roiMgr.iconShape")} style={{ color: "#5a6672" }}>{r.kind === "area" ? "▭" : r.kind === "line" ? "╱" : "•"}</span>
         <SyncedNameInput
@@ -928,7 +953,7 @@ export function RoiManagerPanel({
         {r.kind === "area" && <FillToggle value={roiFillOpacity(r.uid) > 0} title={t("roiMgr.fill")} onChange={(on) => { installRoiFill(); setRoiStyle(r.uid, { fillOpacity: on ? 0.3 : 0 }); }} />}
         {r.scope && <button onClick={(e) => { e.stopPropagation(); toggleScopeZ(r.uid); }} style={scopeChip} title={t("roiMgr.scopeToggle")}>{r.scope}</button>}
         {isAreaRoi(r.tool) && <button onClick={(e) => { e.stopPropagation(); runRoiToMask(r.uid); }} disabled={busy} style={editBtn} title={t("roiMgr.toMask")}>▦</button>}
-        {r.kind === "area" && (
+        {r.kind === "area" && !isUnacceptedRoi(r.uid) && (
           <button
             onClick={(e) => { e.stopPropagation(); runExportSeg(r.uid, r); }}
             disabled={busy}
@@ -962,7 +987,7 @@ export function RoiManagerPanel({
           </button>
         )}
         {copyButton(r.uid)}
-        {!isDemo && <button onClick={(e) => { e.stopPropagation(); runExportGsps([r.uid]); }} disabled={busy} style={editBtn} title={t("roiMgr.exportGspsOne")} data-testid="roi-row-export-gsps">GSPS ⬇</button>}
+        {!isDemo && !isUnacceptedRoi(r.uid) && <button onClick={(e) => { e.stopPropagation(); runExportGsps([r.uid]); }} disabled={busy} style={editBtn} title={t("roiMgr.exportGspsOne")} data-testid="roi-row-export-gsps">GSPS ⬇</button>}
         {/circle/i.test(r.tool) && <button onClick={(e) => { e.stopPropagation(); runDefineSphere(r.uid); }} disabled={busy} style={editBtn} title={t("roiMgr.defineSphere")} data-testid="roi-mgr-define-sphere">◎</button>}
         {/circle/i.test(r.tool) && <button onClick={(e) => { e.stopPropagation(); runSphere(r.uid); }} disabled={busy} style={editBtn} title={t("roiMgr.toSphere")}>⬤</button>}
         <button onClick={(e) => { e.stopPropagation(); setStatsOpen({ focus: r.uid }); }} style={editBtn} title={t("roiMgr.statsRoi")}>Σ</button>
@@ -1127,6 +1152,7 @@ export function RoiManagerPanel({
           <button onClick={() => runStats(r)} data-testid="mask-stats-run" style={editBtn} title={t("roiMgr.stats")}>Σ³</button>
           <button onClick={() => setStatsOpen({ focus: r.key })} data-testid="mask-stats-dialog" style={editBtn} title={t("roiMgr.statsMask")}>Σ</button>
           <button onClick={() => runSplitToSlices(r)} disabled={busy} style={editBtn} title={t("roiMgr.toSlices")}>⬚</button>
+          <button onClick={() => setRangeTarget({ maskId: r.maskId, segmentIndex: segFilterOf(r), name: r.name })} disabled={busy} data-testid="mask-range-open" style={editBtn} title={t("roiMgr.range.open")}>{t("roiMgr.range.short")}</button>
           {onMaskToContour && (
             <MaskToContourButton
               title={t("roiMgr.toContour")} disabled={busy} style={editBtn}
@@ -1550,6 +1576,12 @@ export function RoiManagerPanel({
         {shapeCount + paintedRows.length > 0 && <button onClick={() => setDvhOpen(true)} style={opBtn} title={t("rtdose.dvh.open")} data-testid="roi-mgr-dvh">DVH</button>}
         {!isDemo && annotationUids.length > 0 && <button onClick={() => runExportGsps(annotationUids)} disabled={busy} style={opBtn} title={t("roiMgr.exportGsps")} data-testid="roi-mgr-export-gsps">GSPS ⬇</button>}
       </div>
+      {proposedUids.length > 0 && (
+        <div style={{ ...row, justifyContent: "flex-start" }}>
+          <button onClick={() => proposedUids.forEach(acceptProposal)} style={opBtn} data-testid="roi-accept-all">{t("roiMgr.proposal.acceptAll", { n: proposedUids.length })}</button>
+          <button onClick={() => proposedUids.filter((u) => !isRoiLocked(u)).forEach(deleteRoi)} style={opBtn} data-testid="roi-discard-all">{t("roiMgr.proposal.discardAll", { n: proposedUids.length })}</button>
+        </div>
+      )}
       {areaUids.length > 0 && shownSeries && (
         <div style={{ ...row, justifyContent: "flex-start" }}>
           <button onClick={() => setSeriesTableOpen(true)} style={opBtn} title={t("roiSeries.open.hint")} data-testid="roi-mgr-series-table">{t("roiSeries.open.button")}</button>
@@ -1609,6 +1641,7 @@ export function RoiManagerPanel({
           onClose={() => setSubtract(null)}
         />
       )}
+      {rangeTarget && <MaskRangeDialog {...rangeTarget} onClose={() => setRangeTarget(null)} />}
       {replace && <MaskReplaceDialog {...replace} onClose={() => setReplace(null)} />}
       {morph && (
         <MorphologyDialog
@@ -1722,6 +1755,8 @@ const eyeBtn: React.CSSProperties = { border: "none", background: "transparent",
 const colorInput: React.CSSProperties = { width: 22, height: 20, padding: 0, border: "1px solid #cdd5de", borderRadius: 3, background: "#fff", cursor: "pointer" };
 const numInput: React.CSSProperties = { width: 36, border: "1px solid #cdd5de", borderRadius: 4, fontSize: 11 };
 const centerInput: React.CSSProperties = { ...numInput, width: 64 }; // 「-123.45」が欠けずに読める幅
+const proposalRow: React.CSSProperties = { display: "flex", flexBasis: "100%", alignItems: "center", gap: 4 };
+const proposalTag: React.CSSProperties = { fontSize: 10, color: "#0b4f71", background: "#e2f4ff", border: "1px dashed #4cc2ff", borderRadius: 4, padding: "1px 4px" };
 const scopeChip: React.CSSProperties = { fontSize: 10, color: "#5a6672", background: "#eef2f6", border: "1px solid #dde4ea", borderRadius: 4, padding: "1px 4px", whiteSpace: "nowrap", cursor: "pointer" };
 const scopeChipStatic: React.CSSProperties = { ...scopeChip, cursor: "default", background: "transparent" };
 const opsBar: React.CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4, padding: "6px 8px", borderTop: "1px solid #eef1f4" };

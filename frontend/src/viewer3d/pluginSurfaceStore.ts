@@ -20,8 +20,12 @@ export interface PluginSurfaceEntry {
   points: Float32Array;
   /** 3 つ組の頂点番号。 */
   triangles: Uint32Array;
-  /** 頂点ごとの値（NaN＝値なし）。"image" は表示中の画像の値を貼る。 */
-  values: Float32Array | "image";
+  /** 頂点ごとの値（NaN＝値なし）。"image" は表示中の画像の値を貼る。"none" は単色。 */
+  values: Float32Array | "image" | "none";
+  color?: [number, number, number];
+  opacity?: number;
+  /** プラグインが外した印（形は持たない）。窓は同じ key の自分の面を外す。 */
+  removed?: boolean;
   range?: [number, number];
   label: string;
   unit: string;

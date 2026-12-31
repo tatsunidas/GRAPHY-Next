@@ -918,6 +918,14 @@ export interface ViewerRoiMeasurements {
   shortAxisMm?: number;
   /** 長径の両端（画素座標）。 */
   longAxisEnds?: [[number, number], [number, number]];
+  /** 閉じた面の輪郭の周囲長 (mm)。 */
+  perimeterMm?: number;
+  /** 最小幅 (mm)＝輪郭を挟む平行な 2 本の直線の最小の間隔。 */
+  minWidthMm?: number;
+  /** 面積から求めた径 2√(A/π) (mm)。 */
+  areaDiameterMm?: number;
+  /** 周囲長から求めた径 P/π (mm)。 */
+  perimeterDiameterMm?: number;
   /**
    * 面 ROI の面積 (mm²)。閉多角形（メッシュ）の面積であって、ラスタ画素数 × 画素面積ではない。
    * **画素間隔が無いシリーズでは `undefined`**（px² を mm² と偽らない）。
@@ -1031,6 +1039,10 @@ export interface ViewerRoi {
    * `sopInstanceUid` は「いま見ているスライス」を指すだけで病変の位置ではない**。
    * 計測を時系列で記録する用途では弾くこと。
    */
+  /** この ROI がどこから来たか。本体に無いプラグインが作ったものは `pluginId`・`pluginVersion` を持つ。 */
+  provenance?: { source: "user" | "plugin"; pluginId?: string; pluginVersion?: string };
+  /** 提案の採否。利用者が作った ROI は `"user"`。 */
+  review?: "user" | "proposed" | "accepted" | "edited";
   zScope: number | "all" | null;
   c: number;
   t: number;
@@ -1671,8 +1683,12 @@ export interface PluginSurfaceValuesSpec {
     /** 3 つ組の頂点番号。 */
     triangles: ArrayLike<number>;
   };
-  /** 頂点ごとの値（NaN＝値なし）。"image" は表示中の画像の値を頂点で読む。 */
-  values: ArrayLike<number> | "image";
+  /** 頂点ごとの値（NaN＝値なし）。"image" は表示中の画像の値を頂点で読む。省略は単色の面。 */
+  values?: ArrayLike<number> | "image";
+  /** 単色の面の色（各 0〜1）。`values` を渡したときは使わない。 */
+  color?: [number, number, number];
+  /** 不透明度（0〜1）。 */
+  opacity?: number;
   /** 色の範囲 [下端＝赤, 上端＝青]。省略は有限値の最小〜最大。 */
   range?: [number, number];
 }
@@ -3304,6 +3320,19 @@ export interface Viewer2DPluginHost extends PluginHostBase {
   ) => { ok: true; roiUid: string; centerLps: [number, number, number] } | { ok: false; reason: "bad-request" | "off-slice" | "no-geometry" | "too-large" | "no-image" | "thick-slab" | "self-intersecting" | "degenerate" | "bad-axes" | "failed" };
   /** `createRoi` で**このプラグインが作った** ROI だけを消す（ロック中・他の ROI は消えず false）。（次の版以降） */
   removeCreatedRoi: (roiUid: string) => boolean;
+  /**
+   * **ROI を提案する。** 患者座標 LPS（mm）の輪郭を、そのタイルが表示中のスタックの、全頂点が半スライス間隔以内に
+   * 乗るスライスへ置く（乗るスライスが無いものは置かず `rejected` に理由を返す。近いスライスへ寄せない）。
+   * 画面には破線と「提案: <プラグイン名>」で出て、利用者が採用・破棄・修正する。採否は {@link getRois} の
+   * `review`、出所は `provenance` で読める。採用前のものは DICOM へ書き出さない。確認の窓は出ない。
+   * **次の本体の版以降**（`typeof host.proposeRois === "function"` で調べること）。
+   */
+  proposeRois: (
+    tileId: string | undefined,
+    rois: Array<{ kind: "closedPolygon" | "closedSpline" | "openPolyline" | "point"; pointsLps: [number, number, number][]; label?: string }>,
+  ) => Promise<{ ok: boolean; roiUids?: (string | null)[]; rejected?: { index: number; reason: string }[]; error?: string }>;
+  /** {@link proposeRois} で置いたうち、**このプラグインの、採用も修正もされていないもの**だけを消す。消した数。 */
+  withdrawRoiProposals: (roiUids: string[]) => number;
   /** `showLabelVolume` で**このプラグインが出した** Mask（返った `segmentationId`）だけを消す（本体・他プラグイン・利用者の Mask、ロック中は消えず false）。 */
   removeLabelVolume: (segmentationId: string) => boolean;
   /**
@@ -3484,6 +3513,15 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    * 物体は埋め込み（クリップ）にできない。メッシュは保存されない。
    */
   showSurfaceValues: (spec: PluginSurfaceValuesSpec) => Promise<PluginSurfaceValuesResult>;
+  /** 自分が `showSurfaceValues` で出した面を外す。外したら true（**次の本体の版以降**）。 */
+  removeSurface: (key: string) => boolean;
+  /**
+   * マスクを面（頂点 LPS mm と三角形）にする。`measureMask` と同じメッシュ化（**次の本体の版以降**）。
+   * 返したものは `showSurfaceValues`・`exportMeshStl` の `mesh` にそのまま渡せる。面が作れなければ null。
+   */
+  meshFromMask: (mask: PluginMaskInput, opts?: { segment?: number; smoothIterations?: number; passBand?: number }) => { points: Float32Array; triangles: Uint32Array } | null;
+  /** 面を OS の保存ダイアログで STL に保存する（患者座標 LPS mm・バイナリ）。取り消しは `{ok:false, canceled:true}`（**次の本体の版以降**）。 */
+  exportMeshStl: (spec: { mesh: PluginSurfaceValuesSpec["mesh"]; defaultName: string }) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean; error?: string }>;
   /**
    * 線の束（線維の追跡結果など）を 3D 窓の物体として出す（**次の本体の版以降**）。線のまま描く（管にしない）。
    * 線を初めて足したとき、3D 窓は `view`（既定は 3 断面）へ切り替わる。同じ `key` は置き換える（表示は変えない）。

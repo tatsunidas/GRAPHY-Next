@@ -24,6 +24,7 @@ const dict: Record<string, string> = {
   "scene3d.roiToMesh": "ROI → メッシュ",
   "scene3d.meshToRoi": "メッシュ → ROI",
   "scene3d.exportStl": "STL を書き出し",
+  "scene3d.pluginBadge": "プラグイン: {{name}}",
   "scene3d.centerline": "中心線",
   "scene3d.lines": "線",
   "scene3d.lines.count": "線の本数",

@@ -28,7 +28,7 @@
  * **両方返す**。片方だけ返すと、利用者はそれを唯一の真値だと読む。
  */
 import type { LabelVolume, VolumeGeom } from "../viewer/labelVolume";
-import { measureMesh } from "../viewer/mesh3d";
+import { getMeshArrays, measureMesh } from "../viewer/mesh3d";
 import { labelVolumeToMesh } from "../viewer/roiMesh";
 
 /** プラグインから渡すマスク（`PluginVolume` と同じ幾何の持ち方）。 */
@@ -155,4 +155,28 @@ export function measureMask(
     });
   }
   return out;
+}
+
+/**
+ * マスクの 1 セグメントを面にする（`showSurfaceValues`・`exportMeshStl` へ渡せる形）。`measureMask` と同じメッシュ化。
+ * セグメント番号を省くと、0 でない画素すべて。面が作れなければ null。
+ */
+export function meshFromMask(mask: PluginMaskInput, opts: Omit<PluginMeshOptions, "segments"> & { segment?: number } = {}): { points: Float32Array; triangles: Uint32Array } | null {
+  const [nx, ny, nz] = mask.dims;
+  const total = nx * ny * nz;
+  const geom = geomFromIndexToWorld(mask.dims, mask.indexToWorld);
+  if (!geom || mask.data.length !== total) return null;
+  const data = new Uint8Array(total);
+  let any = false;
+  for (let i = 0; i < total; i++) {
+    if (opts.segment === undefined ? mask.data[i] !== 0 : mask.data[i] === opts.segment) {
+      data[i] = 1;
+      any = true;
+    }
+  }
+  if (!any) return null;
+  const polydata = labelVolumeToMesh({ geom, data, voxelMm3: geom.spacing[0] * geom.spacing[1] * geom.spacing[2] }, opts);
+  if (!polydata) return null;
+  const { points, tris } = getMeshArrays(polydata);
+  return { points: Float32Array.from(points), triangles: tris };
 }

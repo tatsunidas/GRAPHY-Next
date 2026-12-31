@@ -32,6 +32,7 @@
  * <p>ツールごとの特別扱いは {@link buildRoiMesh} の中だけに閉じ込める。そこから先は
  * 「閉多角形 or 折れ線」という 1 つの表現しか流れない。
  */
+import { contourMetrics2D } from "./contourMetrics";
 import { countPadding, isPaddingValue, type ValueRange } from "./pixelPadding";
 import { analyzeValues, type HistogramData } from "./histogram";
 import { computeCalipers, convexHull, type PointPx } from "./roiRead";
@@ -69,6 +70,12 @@ export interface RoiGeometryStats {
   longAxisMm?: number;
   /** 長径に直交する方向の広がり (mm)。 */
   shortAxisMm?: number;
+  /** 最小幅 (mm)。閉じた面の輪郭を挟む平行な 2 本の直線の最小の間隔。{@link contourMetrics2D}。 */
+  minWidthMm?: number;
+  /** 面積から求めた径 2√(A/π) (mm)。輪郭が交差しているときは出さない。 */
+  areaDiameterMm?: number;
+  /** 周囲長から求めた径 P/π (mm)。 */
+  perimeterDiameterMm?: number;
   /** 重心（画素座標）。 */
   centroidPx?: [number, number];
   /** [minX, minY, maxX, maxY]（画素座標）。 */
@@ -698,6 +705,16 @@ export function computeRoiStatsFrom(input: RoiStatsInput): RoiStatsResult {
     if (cal) {
       geometry.longAxisMm = cal.longAxisMm;
       geometry.shortAxisMm = cal.shortAxisMm;
+    }
+    if (kind === "area" && calibrated) {
+      const sx = spacingX as number;
+      const sy = spacingY as number;
+      const shape = contourMetrics2D(mesh.pointsPx.map((p) => [p[0] * sx, p[1] * sy] as const));
+      if (shape.ok) {
+        geometry.minWidthMm = shape.minWidthMm;
+        geometry.perimeterDiameterMm = shape.perimeterDiameterMm;
+        if (shape.areaDiameterMm !== null) geometry.areaDiameterMm = shape.areaDiameterMm;
+      }
     }
   }
 

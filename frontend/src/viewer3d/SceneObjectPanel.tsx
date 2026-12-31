@@ -829,6 +829,11 @@ function SceneRow({
           ×
         </button>
       </div>
+      {(o.pluginValues ?? o.pluginLines) && (
+        <div style={pluginBadge} data-testid={`scene3d-plugin-badge-${o.id}`} title={(o.pluginValues ?? o.pluginLines)!.producer.name}>
+          {t("scene3d.pluginBadge", { name: (o.pluginValues ?? o.pluginLines)!.producer.name })}
+        </div>
+      )}
       <input
         type="range"
         min={0}
@@ -916,6 +921,7 @@ const row: React.CSSProperties = {
 };
 const rowSel: React.CSSProperties = { ...row, border: "1px solid #0b5cad", background: "#0e2033" };
 const rowTop: React.CSSProperties = { display: "flex", alignItems: "center", gap: 6 };
+const pluginBadge: React.CSSProperties = { fontSize: 10, alignSelf: "flex-start", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", padding: "0 4px", borderRadius: 3, border: "1px solid #4cc2ff", color: "#4cc2ff", whiteSpace: "nowrap" };
 const rowName: React.CSSProperties = {
   flex: 1,
   fontSize: 12,

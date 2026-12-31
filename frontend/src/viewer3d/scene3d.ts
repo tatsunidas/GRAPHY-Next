@@ -1115,7 +1115,9 @@ export interface PluginSurfaceInput {
   /** 基準メッシュ（LPS mm の vtkPolyData）。 */
   polydata: Any;
   /** 頂点ごとの値（頂点数と同じ長さ・NaN＝値なし）。"image" は表示中の画像の値を貼る。 */
-  values: Float32Array | "image";
+  values: Float32Array | "image" | "none";
+  color?: V3;
+  opacity?: number;
   info: PluginValuesInfo;
 }
 
@@ -1127,18 +1129,19 @@ export function addPluginSurfaceObject(input: PluginSurfaceInput): string | null
   const { polydata, values, info } = input;
   const n = polydata?.getNumberOfPoints?.() ?? 0;
   if (!n) return null;
-  if (values !== "image") {
+  if (values instanceof Float32Array) {
     if (values.length !== n) return null;
     // 範囲を指定せず有限値も無い、または指定の範囲が使えない: 置き換える前に断る（いまの物体を壊さない）。
     if (info.range ? !isUsableRange(info.range) : !autoRange(values)) return null;
-  } else if (!valueSourceFn?.()) {
+  } else if (values === "image" && !valueSourceFn?.()) {
     return null;
   }
   const old = findPluginSurfaceByKey(info.key);
   if (old) removeObject(old);
-  const id = addMeshObject(polydata, { name: info.label });
+  const id = addMeshObject(polydata, { name: info.label, color: input.color, opacity: input.opacity });
   if (!id) return null;
   updateSceneObject(id, { pluginValues: info });
+  if (values === "none") return id;
   const d = dataById.get(id);
   let ok: boolean;
   if (values === "image") {

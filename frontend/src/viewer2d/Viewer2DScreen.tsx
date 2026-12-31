@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { installRoiProposalWatcher } from "../viewer/roiProposalWatch";
 import { FALLBACK_BOUNDS, getBrushDiameter, setBrushDiameter, stepDiameter, type BrushBounds } from "../viewer/brushSize";
 import { resetEditRules } from "../viewer/editRules";
 import { dropEdits } from "../viewer/editHistory";
@@ -2566,7 +2567,9 @@ function TileGrid({
   useEffect(() => {
     const offWatch = installRoiStatsWatcher();
     const offDisplay = installRoiStatsDisplayWatcher();
+    const offProposal = installRoiProposalWatcher();
     return () => {
+      offProposal();
       offWatch();
       offDisplay();
     };
@@ -2793,6 +2796,12 @@ function TileGrid({
         const r = id ? queryViewerCommand(id, (c) => c.createRoi(req, by)) : null;
         return r ?? { ok: false, reason: "no-image" };
       },
+      proposeRois: async (tileId, by, rois) => {
+        const id = tileId ?? pluginTargets()[0];
+        return (id ? queryViewerCommand(id, (c) => c.proposeRois(rois, by)) : null) ?? { ok: false, error: "no-image" };
+      },
+      withdrawRoiProposals: (roiUids, pluginId) =>
+        pluginTargets().reduce((n, id) => n + (queryViewerCommand(id, (c) => c.withdrawRoiProposals(roiUids, pluginId)) ?? 0), 0),
       removeCreatedRoi: (roiUid, pluginId) => {
         for (const id of pluginTargets()) {
           if (queryViewerCommand(id, (c) => c.removeCreatedRoi(roiUid, pluginId))) return true;

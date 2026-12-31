@@ -66,6 +66,8 @@ function pointPositionCells(stats: RoiStatsResult | undefined): string[] {
   return [n(l?.[0]), n(l?.[1]), n(l?.[2]), n(p?.[0]), n(p?.[1]), p ? (stats.spatialCalibration ?? "") : ""];
 }
 
+export const SHAPE_CSV_HEADER = ["minWidth[mm]", "areaDiameter[mm]", "perimeterDiameter[mm]"] as const;
+
 const n = (v: number | undefined): string => (v === undefined || !Number.isFinite(v) ? "" : String(v));
 
 /**
@@ -117,13 +119,22 @@ export function roiStatsToCsv(rows: ReadonlyArray<RoiStatsCsvRow>): string {
     r.mask ? { count: r.mask.paddingVoxels, excluded: r.mask.paddingExcluded } : { count: r.stats?.padding?.count, excluded: r.stats?.padding?.excluded };
   const withPadding = rows.some((r) => paddingOf(r).count);
   if (withPadding) header.push(...PADDING_CSV_HEADER);
+  // 輪郭の径がある書き出しにだけ、いちばん後ろに足す（無ければ列は今までと同じ）。出せない行は空セル。
+  const shapeOf = (r: RoiStatsCsvRow) => (r.mask ? undefined : r.stats?.geometry);
+  const withShape = rows.some((r) => shapeOf(r)?.minWidthMm !== undefined);
+  if (withShape) header.push(...SHAPE_CSV_HEADER);
+  const shapeCells = (r: RoiStatsCsvRow): string => {
+    if (!withShape) return "";
+    const g = shapeOf(r);
+    return "," + [n(g?.minWidthMm), n(g?.areaDiameterMm), n(g?.perimeterDiameterMm)].map(cell).join(",");
+  };
   const paddingCells = (r: RoiStatsCsvRow): string => {
     if (!withPadding) return "";
     const p = paddingOf(r);
     return "," + [p.count ?? "", p.count ? String(!!p.excluded) : ""].map(cell).join(",");
   };
   const tail = (r: RoiStatsCsvRow): string =>
-    (withFusion ? "," + fusionCsvCells(r.fusion).map(cell).join(",") : "") + "," + pointPositionCells(r.stats).map(cell).join(",") + paddingCells(r);
+    (withFusion ? "," + fusionCsvCells(r.fusion).map(cell).join(",") : "") + "," + pointPositionCells(r.stats).map(cell).join(",") + paddingCells(r) + shapeCells(r);
   const lines = [header.map(cell).join(",")];
   for (const r of rows) {
     if (r.mask) {

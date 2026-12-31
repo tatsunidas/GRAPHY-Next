@@ -9,7 +9,7 @@
  * 出自（プラグイン id・名前・版）は host が入れる（spec に何が書かれていても使わない）。
  */
 import type { PluginSurfaceEntry } from "../viewer3d/pluginSurfaceStore";
-import { nextPluginSurfaceSeq, putPluginSurface } from "../viewer3d/pluginSurfaceStore";
+import { listPluginSurfaces, nextPluginSurfaceSeq, putPluginSurface } from "../viewer3d/pluginSurfaceStore";
 import { isUsableRange } from "../viewer3d/surfaceValues";
 import type { PluginSeriesRef } from "./pluginTypes";
 import type { PluginViewer3dResult, PluginViewer3dSpec } from "./pluginViewer3dApi";
@@ -32,8 +32,12 @@ export interface PluginSurfaceValuesSpec {
     /** 3 つ組の頂点番号。 */
     triangles: ArrayLike<number>;
   };
-  /** 頂点ごとの値（NaN＝値なし）。"image" は表示中の画像の値を頂点で読む。 */
-  values: ArrayLike<number> | "image";
+  /** 頂点ごとの値（NaN＝値なし）。"image" は表示中の画像の値を頂点で読む。省略は単色の面。 */
+  values?: ArrayLike<number> | "image";
+  /** 単色の面の色（各 0〜1）。`values` を渡したときは使わない。 */
+  color?: [number, number, number];
+  /** 不透明度（0〜1）。 */
+  opacity?: number;
   /** 色の範囲 [下端＝赤, 上端＝青]。省略は有限値の最小〜最大。 */
   range?: [number, number];
 }
@@ -53,7 +57,7 @@ const MAX_DISCLAIMER = 2000;
 type Numeric = ArrayLike<number>;
 
 export type ValidatedSurface =
-  | { ok: true; points: Float32Array; triangles: Uint32Array; values: Float32Array | "image"; range?: [number, number] }
+  | { ok: true; points: Float32Array; triangles: Uint32Array; values: Float32Array | "image" | "none"; range?: [number, number]; color?: [number, number, number]; opacity?: number }
   | { ok: false; error: string };
 
 function isNumeric(a: unknown): a is Numeric {
@@ -92,8 +96,17 @@ export function validateSurfaceValuesSpec(spec: PluginSurfaceValuesSpec): Valida
     triangles[i] = v;
   }
 
-  let values: Float32Array | "image";
-  if (spec.values === "image") {
+  const inUnit = (x: unknown) => typeof x === "number" && x >= 0 && x <= 1;
+  if (spec.color !== undefined && !(Array.isArray(spec.color) && spec.color.length === 3 && spec.color.every(inUnit))) {
+    return { ok: false, error: "color は 0〜1 の [r, g, b] です" };
+  }
+  if (spec.opacity !== undefined && !inUnit(spec.opacity)) return { ok: false, error: "opacity は 0〜1 の数です" };
+  const look = { ...(spec.color ? { color: [spec.color[0], spec.color[1], spec.color[2]] as [number, number, number] } : {}), ...(spec.opacity !== undefined ? { opacity: spec.opacity } : {}) };
+
+  let values: Float32Array | "image" | "none";
+  if (spec.values === undefined) {
+    values = "none";
+  } else if (spec.values === "image") {
     values = "image";
   } else if (isNumeric(spec.values)) {
     if (spec.values.length !== nv) return { ok: false, error: `values の数（${spec.values.length}）が頂点数（${nv}）と一致しません` };
@@ -119,14 +132,14 @@ export function validateSurfaceValuesSpec(spec: PluginSurfaceValuesSpec): Valida
       return { ok: false, error: "range は有限で min < max の [min, max] です" };
     }
     range = [Number(spec.range[0]), Number(spec.range[1])];
-  } else if (values !== "image") {
+  } else if (values instanceof Float32Array) {
     // 自動の範囲が退化する（有限値がすべて同じ）なら、色の帯を割り当てられない。
     let lo = Infinity;
     let hi = -Infinity;
     for (const v of values) if (!Number.isNaN(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
     if (!(lo < hi)) return { ok: false, error: "有限の値がすべて同じです。range を指定してください" };
   }
-  return { ok: true, points, triangles, values, ...(range ? { range } : {}) };
+  return { ok: true, points, triangles, values, ...(range ? { range } : {}), ...look };
 }
 
 export type PluginSurfaceProducer = { id: string; name: string; version: string };
@@ -152,6 +165,8 @@ export async function showSurfaceValuesFromPlugin(
     triangles: v.triangles,
     values: v.values,
     ...(v.range ? { range: v.range } : {}),
+    ...(v.color ? { color: v.color } : {}),
+    ...(v.opacity !== undefined ? { opacity: v.opacity } : {}),
     label: spec.label.trim(),
     unit: spec.unit ?? "",
     ...(spec.disclaimer ? { disclaimer: spec.disclaimer } : {}),
@@ -160,4 +175,13 @@ export async function showSurfaceValuesFromPlugin(
   };
   putPluginSurface(entry);
   return { ok: true, objectKey: spec.key };
+}
+
+/**
+ * 自分が出した面を外す（同じ key を出した他のプラグインの面には触れない）。外したら true。
+ */
+export function removeSurfaceFromPlugin(key: string, producerId: string): boolean {
+  const mine = listPluginSurfaces().filter((e) => e.key === key && e.producer.id === producerId && !e.removed);
+  for (const e of mine) putPluginSurface({ ...e, removed: true, points: new Float32Array(), triangles: new Uint32Array(), values: "none", seq: nextPluginSurfaceSeq() });
+  return mine.length > 0;
 }

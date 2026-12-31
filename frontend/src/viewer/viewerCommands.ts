@@ -474,6 +474,14 @@ export interface ViewerRoiMeasurements {
   shortAxisMm?: number;
   /** 長径の両端（画素座標）。プラグインが確認表示に使う。 */
   longAxisEnds?: [[number, number], [number, number]];
+  /** 閉じた面の輪郭の周囲長 (mm)。 */
+  perimeterMm?: number;
+  /** 最小幅 (mm)＝輪郭を挟む平行な 2 本の直線の最小の間隔（全方位）。 */
+  minWidthMm?: number;
+  /** 面積から求めた径 2√(A/π) (mm)。 */
+  areaDiameterMm?: number;
+  /** 周囲長から求めた径 P/π (mm)。 */
+  perimeterDiameterMm?: number;
   /**
    * 面 ROI の面積 (mm²)。**閉多角形（メッシュ）の面積**であって、ラスタ画素数 × 画素面積では
    * ない（両者は境界画素の扱いで数 % ずれる。`fw/roi-stats-design.md` §4.2）。
@@ -515,7 +523,7 @@ export interface ViewerRoiMeasurements {
  * **`sopInstanceUid` ＋ `points`（画素座標）＋プラグイン自身が付けた ID** でも記録すること。
  */
 export interface ViewerRoi {
-  /** Cornerstone annotation UID。**セッション内でのみ安定**（上記の注意を参照）。 */
+  /** Cornerstone annotation UID。保存した ROI は開き直しても同じ値。消して作り直すと別の値になる。 */
   roiUid: string;
   /** ツール種別（"Length" / "Bidirectional" / "EllipticalROI" / "PlanarFreehandROI" 等）。 */
   tool: string;
@@ -523,6 +531,10 @@ export interface ViewerRoi {
   label: string | null;
   /** 同一患者の判定キー（本体が ROI を永続化する鍵と同じ値）。 */
   patientKey: string;
+  /** 出所。利用者が描いたものは `source: "user"`。 */
+  provenance: import("./roiProposal").RoiProvenance;
+  /** 採否。利用者の ROI は `"user"`。提案は `"proposed"` → 採用で `"accepted"`、形を直すと `"edited"`。 */
+  review: import("./roiProposal").RoiReview;
   /** この ROI が乗っている DICOM インスタンスの識別（時系列で ROI を再同定する鍵）。 */
   studyUid: string;
   /** この ROI が属するスタディの検査日（ISO `YYYY-MM-DD`）。不明なら null。 */
@@ -1007,6 +1019,13 @@ export interface ViewerCommands {
    * 消せたら true。
    */
   removeCreatedRoi(roiUid: string, pluginId: string): boolean;
+  /** プラグインの提案（患者座標の輪郭）を置く。`roiUids` は入力と同じ並び（置けなかった所は null）。 */
+  proposeRois(
+    rois: import("./roiProposal").RoiProposal[],
+    by: { pluginId: string; pluginName: string; version: string },
+  ): { ok: boolean; roiUids?: (string | null)[]; rejected?: { index: number; reason: string }[]; error?: string };
+  /** そのプラグインの、未採用の提案だけを消す。消した数。 */
+  withdrawRoiProposals(roiUids: string[], pluginId: string): number;
   /** そのプラグインが `showLabelVolume` で出した Mask だけを消す（他の Mask・ロック中は消えず false）。 */
   removeLabelVolume(segmentationId: string, pluginId: string): boolean;
   undo(): void;

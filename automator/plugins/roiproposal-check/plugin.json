@@ -1,0 +1,12 @@
+{
+  "id": "roiproposal-check",
+  "name": "ROI Proposal Check",
+  "version": "0.3.0",
+  "engines": { "graphy": ">=0.1.16" },
+  "description": "ROI の提案（proposeRois）の実機検証用プローブ。画面は出さず、window.__prop に呼び出し口を置くだけ。",
+  "author": "Visionary Imaging Services, Inc.",
+  "license": "AGPL-3.0-or-later",
+  "contributes": ["viewer2d.menu"],
+  "ui": "ui.js",
+  "permissions": ["read-pixels"]
+}

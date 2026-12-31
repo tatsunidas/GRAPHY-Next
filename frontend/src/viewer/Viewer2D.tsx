@@ -2,6 +2,9 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { canWithdraw, MAX_PROPOSALS, planProposal, proposalMeta, provenanceOf, reviewOf, type ProposalSlicePlane } from "./roiProposal";
+import { proposalShapeOf } from "./roiProposalWatch";
+import type { LpsPoint } from "./patientGeometry";
 import { brushBounds, getBrushDiameter, type BrushBounds } from "./brushSize";
 import { brushStrategies, scissorStrategies } from "./ruleStrategies";
 import { withAlgorithm } from "../plugins/pluginProvenance";
@@ -3066,6 +3069,8 @@ export function Viewer2D({
         seriesUid: ctx.seriesUid,
         sopInstanceUid: sop ?? null,
         sliceIndex,
+        provenance: provenanceOf(meta?.custom),
+        review: reviewOf(meta?.custom),
         zScope: meta?.scope?.z ?? null,
         c: ctx.c,
         t: ctx.t,
@@ -3082,6 +3087,10 @@ export function Viewer2D({
           longAxisEnds: cal?.longAxisEnds as [[number, number], [number, number]] | undefined,
           // 面積はメッシュ（閉多角形）から。未校正では mm² を出さない（§4.2）。
           area: own?.geometry.areaMm2,
+          perimeterMm: own?.geometry.kind === "area" ? own.geometry.perimeterMm : undefined,
+          minWidthMm: own?.geometry.minWidthMm,
+          areaDiameterMm: own?.geometry.areaDiameterMm,
+          perimeterDiameterMm: own?.geometry.perimeterDiameterMm,
           mean: own?.values?.mean,
           stdDev: own?.values?.sd,
           min: own?.values?.min,
@@ -3816,6 +3825,105 @@ export function Viewer2D({
     return { ok: true, roiUid: uid, centerLps: handles.centerLps };
   };
 
+  /**
+   * プラグインの提案（患者座標の輪郭）を、乗っているスライスへ置く。置けないものは理由を返し、ほかは置く。
+   * 出所と採否の印を付ける（`roiProposal.ts`）。利用者が採用するまで DICOM へ書き出さない。
+   */
+  const proposeRois: ViewerCommands["proposeRois"] = (rois, by) => {
+    if (!Array.isArray(rois) || !rois.length || rois.length > MAX_PROPOSALS) return { ok: false, error: "bad-request" };
+    const blockKind = annotationBlockKind();
+    if (blockKind) return { ok: false, error: blockKind === "reformat" ? "reformat" : "thick-slab" };
+    const ids = imageIdsRef.current;
+    if (!vp() || !ids.length) return { ok: false, error: "no-image" };
+    type Plane = { imagePositionPatient?: number[]; rowCosines?: number[]; columnCosines?: number[]; sliceThickness?: number; columnPixelSpacing?: number };
+    const raw = ids.map((id) => metaData.get("imagePlaneModule", id) as Plane | undefined);
+    const planes: ProposalSlicePlane[] = [];
+    const indexOfPlane: number[] = [];
+    raw.forEach((p, i) => {
+      if (!planeHasGeometry(p as Parameters<typeof planeHasGeometry>[0]) || !p?.rowCosines || !p.columnCosines) return;
+      const r = p.rowCosines;
+      const c = p.columnCosines;
+      const n = [r[1] * c[2] - r[2] * c[1], r[2] * c[0] - r[0] * c[2], r[0] * c[1] - r[1] * c[0]];
+      const length = Math.hypot(n[0], n[1], n[2]);
+      const half = sliceToleranceFromStack(p.imagePositionPatient, raw[i + 1]?.imagePositionPatient ?? raw[i - 1]?.imagePositionPatient, p.sliceThickness ?? p.columnPixelSpacing ?? null);
+      if (!(length > 0) || half === null) return;
+      planes.push({
+        ipp: [...p.imagePositionPatient!] as LpsPoint,
+        normal: [n[0] / length, n[1] / length, n[2] / length],
+        rowCos: [r[0], r[1], r[2]],
+        colCos: [c[0], c[1], c[2]],
+        halfSpacingMm: half,
+      });
+      indexOfPlane.push(i);
+    });
+    if (!planes.length) return { ok: false, error: "no-geometry" };
+    const roiUids: (string | null)[] = [];
+    const rejected: { index: number; reason: string }[] = [];
+    let patient: string | undefined;
+    rois.forEach((proposal, index) => {
+      const reject = (reason: string) => {
+        roiUids.push(null);
+        rejected.push({ index, reason });
+      };
+      const plan = planProposal(proposal, planes);
+      if (!plan.ok) return reject(plan.reason);
+      const sliceIndex = indexOfPlane[plan.sliceIndex];
+      const ctx = pasteContext(sliceIndex);
+      const sop = ctx ? sopFromImageId(ctx.imageId) : null;
+      if (!ctx || !sop) return reject("failed");
+      const uid = (utilities as unknown as { uuidv4: () => string }).uuidv4();
+      const label = typeof proposal.label === "string" && proposal.label.trim() ? proposal.label.replace(/\s+/g, " ").trim().slice(0, 60) : by.pluginName.slice(0, 60);
+      const saved: SavedRoi = { roiUid: uid, tool: CONTOUR_TOOL_NAMES.polygon, sopInstanceUid: sop, points: plan.points, label };
+      if (proposal.kind === "point") {
+        saved.tool = POINT_ROI_TOOL_NAME;
+      } else if (proposal.kind === "closedPolygon" || proposal.kind === "closedSpline") {
+        saved.splineType = proposal.kind === "closedSpline" ? "CATMULLROM" : SPLINE_TYPE_LINEAR;
+        saved.isOpenContour = false;
+      } else {
+        saved.tool = CONTOUR_TOOL_NAMES.freehand;
+        saved.polyline = plan.points;
+        saved.points = [plan.points[0], plan.points[plan.points.length - 1]];
+        saved.isOpenContour = true;
+      }
+      saved.custom = proposalMeta(by, proposalShapeOf(saved.tool, saved.points, saved.polyline));
+      const frame = frameOfImageId(ctx.imageId);
+      if (frame !== null) saved.frame = frame;
+      if (ctx.scope) {
+        saved.scope = ctx.scope;
+        saved.origin = ctx.scope;
+        if (ctx.scope.studyUid) saved.studyUid = ctx.scope.studyUid;
+        if (ctx.scope.seriesUid) saved.seriesUid = ctx.scope.seriesUid;
+        if (typeof ctx.scope.c === "number") saved.c = ctx.scope.c;
+        if (typeof ctx.scope.t === "number") saved.t = ctx.scope.t;
+      }
+      if (!addSavedRoiToViewport(saved, ctx.imageId, ctx.viewport, { sliceIndex, patientKey: ctx.patientKey, seriesLabel: ctx.seriesLabel })) return reject("failed");
+      patient = ctx.patientKey;
+      roiUids.push(uid);
+    });
+    vp()?.render();
+    if (patient) scheduleRoiSave(patient);
+    return { ok: true, roiUids, rejected };
+  };
+
+  /** そのプラグインの提案のうち、採用も修正もされていないものを消す。消した数。 */
+  const withdrawRoiProposals: ViewerCommands["withdrawRoiProposals"] = (roiUids, pluginId) => {
+    if (!Array.isArray(roiUids)) return 0;
+    let removed = 0;
+    for (const uid of roiUids) {
+      if (typeof uid !== "string" || !csAnnotation.state.getAnnotation(uid)) continue;
+      if (!canWithdraw(getRoiMaskMeta(uid)?.custom, pluginId) || isRoiLocked(uid)) continue;
+      csAnnotation.state.removeAnnotation(uid);
+      deleteRoiMaskMeta(uid);
+      removed++;
+    }
+    if (removed) {
+      vp()?.render();
+      const pk = roiContextRef.current?.patientKey;
+      if (pk) scheduleRoiSave(pk);
+    }
+    return removed;
+  };
+
   /** そのプラグインが `createRoi` で作った ROI だけを消す。 */
   const removeCreatedRoi: ViewerCommands["removeCreatedRoi"] = (roiUid, pluginId) => {
     if (typeof roiUid !== "string" || !csAnnotation.state.getAnnotation(roiUid)) return false;
@@ -3932,7 +4040,7 @@ export function Viewer2D({
     validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveEncapsulatedPdf, saveAngioReport, savePresentationState,
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, getBrushBounds, setWandTolerance,
-    getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
+    getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi, proposeRois, withdrawRoiProposals,
     copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, placePointRoiAtWorld, interpolateRois, maskToContours, listPaintedRois, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   });
@@ -3947,7 +4055,7 @@ export function Viewer2D({
     validateDerivedSeries, saveDerivedSeries, saveStructuredReport, saveEncapsulatedPdf, saveAngioReport, savePresentationState,
     publishAnalysisResult: publishPluginAnalysis,
     setActiveTool, setBrushSize, getBrushBounds, setWandTolerance,
-    getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi,
+    getRois, listSegments, loadSegmentMask, getRoiMeta, setRoiMeta, clearAnnotations, selectRoi, proposeRois, withdrawRoiProposals,
     copyRoi, copyRois, ownsRoi, pasteRoi, duplicateRoi, getRoiWorldEntry, placeRoiByWorld, placePointRoiAtWorld, interpolateRois, maskToContours, listPaintedRois, getMaskReplaceContext, convertMeasureToRoi: convertMeasureToRoiCmd, createRoi, removeCreatedRoi, removeLabelVolume,
     undo, redo,
   };
@@ -4033,6 +4141,8 @@ export function Viewer2D({
       getMaskReplaceContext: (o) => commandsRef.current.getMaskReplaceContext(o),
       createRoi: (r, b) => commandsRef.current.createRoi(r, b),
       removeCreatedRoi: (u, p) => commandsRef.current.removeCreatedRoi(u, p),
+      proposeRois: (r, b) => commandsRef.current.proposeRois(r, b),
+      withdrawRoiProposals: (u, p) => commandsRef.current.withdrawRoiProposals(u, p),
       removeLabelVolume: (s, p) => commandsRef.current.removeLabelVolume(s, p),
       undo: () => commandsRef.current.undo(),
       redo: () => commandsRef.current.redo(),

@@ -14,6 +14,7 @@
  * Cornerstone は 2 度目の `addTool` を警告して無視する）。`Viewer2D.wireTools()` の
  * `tg.addTool(name, measureToolConfig(name))` が唯一の適用点。
  */
+import { proposerName, reviewOf } from "./roiProposal";
 import { eventTarget } from "@cornerstonejs/core";
 import { annotation as csAnnotation, ArrowAnnotateTool, Enums as csToolsEnums, LabelTool } from "@cornerstonejs/tools";
 import { tOutsideReact } from "../i18n/i18n";
@@ -45,7 +46,10 @@ export function graphyGetTextLines(data: unknown): string[] {
     return [];
   }
   if (!canPlaceTextBox(data, stats)) return [];
-  return roiStatsTextLines(stats, display.detail, tOutsideReact, nameFor(data, display));
+  const lines = roiStatsTextLines(stats, display.detail, tOutsideReact, nameFor(data, display));
+  const uid = getRoiUidByData(data);
+  const custom = uid ? getRoiMaskMeta(uid)?.custom : undefined;
+  return reviewOf(custom) === "proposed" ? [tOutsideReact("roiMgr.proposal.tag", { name: proposerName(custom) ?? "" }), ...lines] : lines;
 }
 
 /**

@@ -74,7 +74,7 @@ export function SurfaceValuesControls({ obj }: { obj: SceneObject }) {
         >
           {t("scene3d.values.image")}
         </button>
-        {pv && (
+        {canPlugin && pv && (
           <button
             data-testid="scene3d-color-plugin"
             style={{ ...sw(src === "plugin" && !!sv), opacity: canPlugin ? 1 : 0.5, cursor: canPlugin ? "pointer" : "not-allowed" }}

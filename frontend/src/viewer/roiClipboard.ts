@@ -25,6 +25,7 @@
  *   <li>OS のクリップボードは使わない（DICOM 由来の座標をアプリの外へ出さない）。</li>
  * </ul>
  */
+import { withoutProposalMeta } from "./roiProposal";
 import { annotation as csAnnotation } from "@cornerstonejs/tools";
 import { roiKindOf } from "./roiKind";
 import { metaData, utilities as csCoreUtilities } from "@cornerstonejs/core";
@@ -228,7 +229,9 @@ export function entryToSavedRoi(
   if (entry.isLocked) out.isLocked = true;
   if (label) out.label = label;
   if (entry.description) out.description = entry.description;
-  if (entry.custom && Object.keys(entry.custom).length) out.custom = { ...entry.custom };
+  // 利用者が写した ROI は利用者のもの（提案の出所・採否は引き継がない）。
+  const custom = withoutProposalMeta(entry.custom ?? {});
+  if (Object.keys(custom).length) out.custom = custom;
   if (target.scope) {
     // 🔴 貼り付け先スライスの **local** scope にする。global（z:"all"）を引き継ぐと
     //    同じものが 2 本とも全スライスに追従して、どちらがどちらか分からなくなる。
