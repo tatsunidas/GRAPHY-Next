@@ -41,6 +41,10 @@ import { isRoiLocked, setRoiLocked } from "../viewer/roiLock";
 import { planDelete, sameNameRows } from "../viewer/roiBulkDelete";
 import { RoiBulkBar } from "./RoiBulkBar";
 import { RoiRenameDialog } from "./RoiRenameDialog";
+import { PhaseScopeSelect, PhaseSplitButton } from "./MaskPhaseControls";
+import { phaseInfo } from "../viewer/maskPhases";
+import { subscribePhaseView } from "../viewer/phaseStacks";
+import { showsPhaseSeries } from "../viewer/viewerContext";
 import { planRename } from "../viewer/roiRename";
 import { ToolIcon } from "../icons/ToolIcon";
 import { TOOL_IDS } from "../viewer/toolIds";
@@ -318,7 +322,9 @@ export function RoiManagerPanel({
       isLocked: isRoiLocked,
       scopeText: (id) => {
         const scope = getRoiMaskMeta(id)?.scope;
-        return formatScope(scope, phaseOfSeries(shown ?? [], scope?.seriesUid));
+        const phased = phaseInfo(id);
+        const time = !phased ? undefined : phased.mode === "shared" ? t("maskPhase.shared") : t("maskPhase.eachNow", { n: phased.current + 1, total: phased.count });
+        return formatScope(scope, phaseOfSeries(shown ?? [], scope?.seriesUid), time);
       },
       isSegmentVisible: getSegmentVisible,
     };
@@ -339,7 +345,15 @@ export function RoiManagerPanel({
     }
     setSpheres(allSpheres);
     setRulers(listMeasure3d().filter((m) => isShown(env, m.patientKey, m.seriesUid)));
-  }, [activePatientKey, shown]);
+  }, [activePatientKey, shown, t]);
+
+  // 時相の切り替え: 行の表示を作り直し、前の時相の体積統計は消す
+  const [, setPhaseTick] = useState(0);
+  useEffect(() => subscribePhaseView(() => {
+    setStats((s) => Object.fromEntries(Object.entries(s).filter(([key]) => !phaseInfo(key.slice(0, key.lastIndexOf("#"))))));
+    setPhaseTick((n) => n + 1);
+    refresh();
+  }), [refresh]);
 
   useEffect(() => {
     refresh();
@@ -690,10 +704,17 @@ export function RoiManagerPanel({
         window.confirm(t("roiMgr.importSegConfirmLarge", { label: info.label, n: info.segments, mb: Math.round(info.totalBytes / 1048576) })),
         (candidates) => new Promise((resolve) => setSegPick({ candidates, resolve: (picked) => { setSegPick(null); resolve(picked); } })));
       // 取り込めなかった SEG があるときは、SEG ごとの結果を一覧で出す（全部取り込めたときは短い通知だけ）
-      if (hasSegProblem(r)) setSegResult(r.outcomes);
+      if (hasSegProblem(r)) {
+        setSegResult(r.outcomes);
+        if (r.byPosition) emitToast(t("maskPhase.byPosition", { n: r.byPosition }).trim());
+      }
       else if (r.segments > 0) {
         const regrids = [...new Set(r.outcomes.flatMap((o) => o.regrids ?? []).map((g) => regridText(t, g)))];
-        emitToast(t("roiMgr.importSegDone", { n: r.segments }) + (regrids.length ? t("roiMgr.regrid.toast", { detail: regrids.join(" / ") }) : ""));
+        emitToast(
+          t("roiMgr.importSegDone", { n: r.segments })
+          + (regrids.length ? t("roiMgr.regrid.toast", { detail: regrids.join(" / ") }) : "")
+          + (r.byPosition ? t("maskPhase.byPosition", { n: r.byPosition }) : ""),
+        );
       }
       else if (!r.cancelled) window.alert(t("roiMgr.importSegEmpty"));
     } catch {
@@ -1141,6 +1162,9 @@ export function RoiManagerPanel({
           <FillToggle value={maskFilled(r.maskId, r.segIndex)} title={t("roiMgr.fill")} onChange={(on) => setSegmentStyle(r.maskId, r.segIndex, { renderFill: on })} />
           {/* 範囲は中身（塗ったスライス）で決まる。メタを書き換えても中身は変わらないので押せない表示にする */}
           {r.scope && <span style={scopeChipStatic} title={t("roiMgr.scopeToggleMask")} data-testid="mask-scope">{r.scope}</span>}
+          {phaseInfo(r.maskId)?.mode === "shared" && (
+            <PhaseSplitButton maskId={r.maskId} total={phaseInfo(r.maskId)!.count} onDone={() => { renderAll(); refresh(); }} />
+          )}
         </div>
         <div style={row}>
           <button onClick={() => runStats(r)} data-testid="mask-stats-run" style={editBtn} title={t("roiMgr.stats")}>Σ³</button>
@@ -1531,6 +1555,8 @@ export function RoiManagerPanel({
           ⚠ {t("roiMgr.fusionWarn", { blend: t(`fusion.blend.name.${fusionMeasure[0].blend}`) })}
         </div>
       )}
+
+      {showsPhaseSeries(activePatientKey) && <PhaseScopeSelect />}
 
       <EditUndoBar
         nameOf={(kind, id) =>

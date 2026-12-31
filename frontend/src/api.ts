@@ -1150,6 +1150,8 @@ export interface SegExportFrame {
   mask: string; // rows*cols の 0/1 バイト列を Base64
   /** 参照元が複数フレームの画像のときのフレーム番号（1 始まり）。 */
   frameNumber?: number;
+  /** 時相の番号（1 始まり。Temporal Position Index）。時相のないシリーズでは省略。 */
+  temporalPositionIndex?: number;
 }
 export interface SegExportSegment {
   number: number;
@@ -1328,6 +1330,8 @@ export interface SegImportFrame {
   /** 面の向き（ImageOrientationPatient）と画素間隔 [行, 列]。記録が無ければ null。 */
   imageOrientationPatient?: number[] | null;
   pixelSpacing?: number[] | null;
+  /** 時相の番号（1 始まり。Temporal Position Index）。記録が無ければ null。 */
+  temporalPositionIndex?: number | null;
 }
 export interface SegImportSegment {
   number: number;

@@ -71,6 +71,7 @@ import { loadRoisCached, scheduleRoiSave } from "./roiSaveStore";
 import { addSavedRoiToViewport, cancelDeferredRestore, holdOpenSops, restoreRoisIntoStack } from "./roiRestore";
 import { matchScope, scopeBaseOf } from "./phaseRoi";
 import { restoreMasks } from "./maskSaveStore";
+import { phaseTimeOf, preparePhaseMasks } from "./maskPhases";
 import { listRoi3d, subscribeRoi3d } from "./roiLedger";
 import { hydrateSolidsForSeries, seriesToHydrate } from "./roiSolidSync";
 import { hydrateMeasuresForSeries } from "./roiMeasureSync";
@@ -1751,6 +1752,8 @@ export function Viewer2D({
             if (cancelled) return;
             applyLoadedStack(viewport, () => cancelled);
             if (!compact && !syncGroupId) {
+              await preparePhaseMasks(imageIdsRef.current);
+              if (cancelled) return;
               reattachStackSegmentations(viewportId, imageIdsRef.current);
               // 塗りツールを選んだままの差し替え（シリーズ内の C/T 切替など）は、新しいスタックへ準備し直す。
               const tool = activeToolRef.current;
@@ -3640,6 +3643,7 @@ export function Viewer2D({
         slices,
         visible: getSegmentVisible(segmentationId, segmentIndex),
         blocked,
+        time: phaseTimeOf(segmentationId, mask?.sourceIds[0]),
       };
     });
   };

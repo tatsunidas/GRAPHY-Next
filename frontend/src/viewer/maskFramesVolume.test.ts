@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { segToDisplayMask } from "../viewer3d/cutSegImport";
 import type { VolumeGeom } from "./labelVolume";
-import { framesToLabelVolume, placeMaskFrames, type MaskFrameSource, type MaskFramesInput } from "./maskFrames";
+import { framesOfOneTime, framesToLabelVolume, placeMaskFrames, type MaskFrameSource, type MaskFramesInput } from "./maskFrames";
 
 type P = [number, number];
 const ORIENTATIONS: Record<string, [P, P]> = {
@@ -119,5 +119,28 @@ describe("segToDisplayMask: 体積の格子を渡したとき", () => {
   });
   it("別の基準座標系の、向きの違う面は適用しない", () => {
     expect(segToDisplayMask(cutInput({ dirs: ORIENTATIONS.rot90, forUid: "other" }), geom, sopToK, "for")).toMatchObject({ ok: false, reason: "placement", why: "otherSpace" });
+  });
+});
+
+describe("framesOfOneTime（時相の番号を持つ SEG を体積に載せる）", () => {
+  const f = (sop: string, time?: number): MaskFrameSource => ({
+    referencedSopInstanceUid: sop,
+    imagePositionPatient: null,
+    mask: "",
+    ...(time !== undefined ? { temporalPositionIndex: time } : {}),
+  });
+  const sops = (l: ReadonlyArray<MaskFrameSource>) => l.map((x) => x.referencedSopInstanceUid);
+
+  it("番号が無い・1 種類ならそのまま", () => {
+    const plain = [f("s0"), f("s1")];
+    expect(framesOfOneTime(plain, sopToK)).toBe(plain);
+    const one = [f("s0", 2), f("s1", 2)];
+    expect(framesOfOneTime(one, sopToK)).toBe(one);
+  });
+  it("体積の元画像を参照する時相の面だけにする", () => {
+    expect(sops(framesOfOneTime([f("other", 1), f("s0", 2), f("s1", 2)], sopToK))).toEqual(["s0", "s1"]);
+  });
+  it("参照で決まらなければ最初の時相", () => {
+    expect(sops(framesOfOneTime([f("b", 3), f("a", 2)], sopToK))).toEqual(["a"]);
   });
 });

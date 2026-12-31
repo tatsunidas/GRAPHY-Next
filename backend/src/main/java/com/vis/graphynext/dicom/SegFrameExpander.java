@@ -111,10 +111,21 @@ public final class SegFrameExpander {
         return 0;
     }
 
+    /** フレームの時相の番号（FrameContentSequence の Temporal Position Index。1 始まり）。無ければ null。 */
+    public static Integer temporalPositionIndex(Attributes ds, int frame) {
+        Sequence pf = ds.getSequence(Tag.PerFrameFunctionalGroupsSequence);
+        if (pf == null || frame < 0 || frame >= pf.size()) {
+            return null;
+        }
+        Attributes fc = pf.get(frame).getNestedDataset(Tag.FrameContentSequence);
+        int t = fc == null ? 0 : fc.getInt(Tag.TemporalPositionIndex, 0);
+        return t > 0 ? t : null;
+    }
+
     /**
      * SEG ヘッダ群（{@link #isSegDataset} が true の Attributes。各々 NumberOfFrames/
      * PerFrameFunctionalGroupsSequence を保持していること）を per-frame 解析し、各セグメント=C・
-     * 各スライス=Z の {@link SeriesLayout} に展開する。SEG でなければ（空/Rows・Columns 欠落なら）null。
+     * 各スライス=Z の {@link SeriesLayout} に展開する。時相の番号が 2 種類以上あれば時相=T（番号 n が t=n-1）。SEG でなければ（空/Rows・Columns 欠落なら）null。
      */
     public static SeriesLayout layout(List<Attributes> segHeaders) {
         if (segHeaders == null || segHeaders.isEmpty()) {
@@ -146,7 +157,7 @@ public final class SegFrameExpander {
             if (len > 0) { nx = tnx / len; ny = tny / len; nz = tnz / len; }
         }
 
-        record SF(String sop, int frame, double zpos, int segNum, double[] ipp) {
+        record SF(String sop, int frame, double zpos, int segNum, double[] ipp, int time) {
         }
         List<SF> sfs = new ArrayList<>();
         for (Attributes ds : segHeaders) {
@@ -168,7 +179,8 @@ public final class SegFrameExpander {
                     }
                 }
                 double zpos = (ipp != null) ? (ipp[0] * nx + ipp[1] * ny + ipp[2] * nz) : i;
-                sfs.add(new SF(sop, i, zpos, segNum, ipp));
+                Integer time = temporalPositionIndex(ds, i);
+                sfs.add(new SF(sop, i, zpos, segNum, ipp, time == null ? 1 : time));
             }
         }
         if (sfs.isEmpty()) {
@@ -189,10 +201,12 @@ public final class SegFrameExpander {
 
         List<SeriesLayout.Cell> cells = new ArrayList<>();
         Map<Integer, double[]> zToIpp = new TreeMap<>();
+        boolean timed = sfs.stream().mapToInt(SF::time).distinct().count() > 1;
+        int nT = timed ? sfs.stream().mapToInt(SF::time).max().orElse(1) : 1;
         for (SF s : sfs) {
             int z = zIdx.get(Math.round(s.zpos() * 1000.0));
             int c = cIdx.get(s.segNum());
-            cells.add(new SeriesLayout.Cell(c, z, 0, s.sop(), s.frame()));
+            cells.add(new SeriesLayout.Cell(c, z, timed ? s.time() - 1 : 0, s.sop(), s.frame()));
             if (s.ipp() != null && !zToIpp.containsKey(z)) zToIpp.put(z, s.ipp());
         }
         List<SeriesLayout.ZSpatial> zSpatials = null;
@@ -203,7 +217,7 @@ public final class SegFrameExpander {
             }
         }
         return new SeriesLayout(
-                nZ, nC, 1, nC > 1 ? "Seg" : null, null, cells,
+                nZ, nC, nT, nC > 1 ? "Seg" : null, timed ? "Temporal" : null, cells,
                 iop, pxRow, pxCol, cols, rows, zSpatials, first.getString(Tag.FrameOfReferenceUID),
                 // SEG は展開後 8bit マスク（extractFrame が BINARY を 0/255 へ展開する）。
                 // ヘッダの BitsAllocated=1 をそのまま返すと予測が過小になるため 8bit として返す。

@@ -176,13 +176,24 @@ public class SegExportService {
         a.setString(Tag.LossyImageCompression, VR.CS, "00");
         a.setInt(Tag.NumberOfFrames, VR.IS, totalFrames);
 
+        // 時相の番号を持つ書き出しは、次元に時相を足す（segment#, 時相, IPP）。全フレームにそろっていなければ断る。
+        long timed = segs.stream().flatMap(s -> s.frames().stream())
+                .filter(f -> f.temporalPositionIndex() != null).count();
+        if (timed != 0 && (timed != totalFrames || segs.stream().flatMap(s -> s.frames().stream())
+                .anyMatch(f -> f.temporalPositionIndex() < 1))) {
+            throw new IllegalArgumentException("temporalPositionIndex は全フレームに 1 以上の値で指定してください");
+        }
+
         // DimensionOrganization / DimensionIndex（segment#, IPP）。
         Sequence dimOrg = a.newSequence(Tag.DimensionOrganizationSequence, 1);
         Attributes dimOrgItem = new Attributes();
         dimOrgItem.setString(Tag.DimensionOrganizationUID, VR.UI, dimOrgUid);
         dimOrg.add(dimOrgItem);
-        Sequence dimIdx = a.newSequence(Tag.DimensionIndexSequence, 2);
+        Sequence dimIdx = a.newSequence(Tag.DimensionIndexSequence, 3);
         dimIdx.add(dimIndexItem(dimOrgUid, Tag.ReferencedSegmentNumber, Tag.SegmentIdentificationSequence));
+        if (timed > 0) {
+            dimIdx.add(dimIndexItem(dimOrgUid, Tag.TemporalPositionIndex, Tag.FrameContentSequence));
+        }
         dimIdx.add(dimIndexItem(dimOrgUid, Tag.ImagePositionPatient, Tag.PlanePositionSequence));
 
         // SegmentSequence。
@@ -219,9 +230,11 @@ public class SegExportService {
         Set<String> refSops = new LinkedHashSet<>();
         long bitPos = 0;
         for (SegExportRequest.Segment s : segs) {
-            int spatialIdx = 0;
+            // 空間の索引は時相ごとに 1 から数える
+            Map<Integer, Integer> spatialByTime = new java.util.HashMap<>();
             for (SegExportRequest.Frame fr : s.frames()) {
-                spatialIdx++;
+                int spatialIdx = spatialByTime.merge(
+                        fr.temporalPositionIndex() == null ? 0 : fr.temporalPositionIndex(), 1, Integer::sum);
                 // mask が空文字＝前景ゼロの平面（dense のプレースホルダ）。転送量削減のため frontend は
                 // 平面バイト列を省略してくる。packed は既定でゼロ初期化されているため、bitPos を
                 // frameSize 分進めるだけでよい（`fw/dicom-seg-rtstruct-design.md` §3.1'）。
@@ -458,7 +471,12 @@ public class SegExportService {
         Attributes item = new Attributes();
         Sequence fc = item.newSequence(Tag.FrameContentSequence, 1);
         Attributes fcItem = new Attributes();
-        fcItem.setInt(Tag.DimensionIndexValues, VR.UL, segNumber, spatialIdx);
+        if (fr.temporalPositionIndex() == null) {
+            fcItem.setInt(Tag.DimensionIndexValues, VR.UL, segNumber, spatialIdx);
+        } else {
+            fcItem.setInt(Tag.DimensionIndexValues, VR.UL, segNumber, fr.temporalPositionIndex(), spatialIdx);
+            fcItem.setInt(Tag.TemporalPositionIndex, VR.UL, fr.temporalPositionIndex());
+        }
         fc.add(fcItem);
         Sequence pp = item.newSequence(Tag.PlanePositionSequence, 1);
         Attributes ppItem = new Attributes();

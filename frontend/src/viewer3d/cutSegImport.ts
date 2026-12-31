@@ -14,7 +14,7 @@ import { fetchSeries, readDicomSegMerged, type SegImportResult, type SegImportSe
 import { CUT_SEG_LABEL } from "./cutSegExport";
 import { gridIndexOfRef } from "../viewer/depthVolume";
 import type { VolumeGeom } from "../viewer/labelVolume";
-import { placeFrameOnVolume } from "../viewer/maskFrames";
+import { framesOfOneTime, placeFrameOnVolume } from "../viewer/maskFrames";
 import type { RegridInfo } from "../viewer/segRegrid";
 import type { SegRejectCounts } from "../viewer/segFramePlacement";
 
@@ -52,7 +52,7 @@ export function segToDisplayMask(
   let regrid: RegridInfo | undefined;
   let why: keyof SegRejectCounts | undefined;
   let refused = 0;
-  for (const f of seg.frames) {
+  for (const f of framesOfOneTime(seg.frames, sopToK)) {
     const ks = gridIndexOfRef(sopToK, f.referencedSopInstanceUid, f.referencedFrameNumbers);
     if (!ks.length || ks.some((k) => k < 0 || k >= nz)) {
       outside++;

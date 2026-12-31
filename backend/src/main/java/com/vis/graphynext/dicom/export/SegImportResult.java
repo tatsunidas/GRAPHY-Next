@@ -43,9 +43,10 @@ public record SegImportResult(int rows, int columns, List<Segment> segments, Str
      *                                 ReferencedFrameNumber）。記録が無ければ null
      * @param imageOrientationPatient  そのフレームの向き（PlaneOrientationSequence。フレームごと→共有）。無ければ null
      * @param pixelSpacing             そのフレームの画素間隔 [行, 列]（PixelMeasuresSequence。同上）。無ければ null
+     * @param temporalPositionIndex    そのフレームの時相の番号（1 始まり。Temporal Position Index）。記録が無ければ null
      */
     public record Frame(String referencedSopInstanceUid, double[] imagePositionPatient, String mask,
             boolean sharedReference, List<Integer> referencedFrameNumbers,
-            double[] imageOrientationPatient, double[] pixelSpacing) {
+            double[] imageOrientationPatient, double[] pixelSpacing, Integer temporalPositionIndex) {
     }
 }

@@ -315,7 +315,8 @@ public class SegReadService {
             frames.add(new SegImportResult.Frame(refSop, ipp,
                     Base64.getEncoder().encodeToString(plane), shared, refFrames,
                     frameDoubles(ds, fr, Tag.PlaneOrientationSequence, Tag.ImageOrientationPatient, 6),
-                    frameDoubles(ds, fr, Tag.PixelMeasuresSequence, Tag.PixelSpacing, 2)));
+                    frameDoubles(ds, fr, Tag.PixelMeasuresSequence, Tag.PixelSpacing, 2),
+                    SegFrameExpander.temporalPositionIndex(ds, i)));
         }
 
         List<SegImportResult.Segment> segments = new ArrayList<>();

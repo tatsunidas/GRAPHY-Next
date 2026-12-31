@@ -20,9 +20,12 @@ import { HttpError } from "../http";
 import { emitToast } from "./toast";
 import { scopeBaseOf } from "./phaseRoi";
 import { getViewerContext } from "./viewerContext";
-import { extractMaskFrames, importMaskFrames, maskSlicesHavePositions } from "./maskFrames";
+import { extractStoredMaskFrames, importMaskFrames, maskSlicesHavePositions, type MaskFramesInput } from "./maskFrames";
+import { adoptPhaseMask, phasePlanes } from "./maskPhases";
+import { splitByPhase } from "./segPhasePlan";
+import { presentPhaseMask } from "./segmentation";
 import { isPluginLabelVolume } from "./labelVolumeOrigin";
-import { getRoiMaskMeta, setRoiMaskMeta, subscribeRoiMaskDeleted, subscribeRoiMaskStore } from "./roiMaskStore";
+import { getRoiMaskMeta, setRoiMaskMeta, subscribeRoiMaskDeleted, subscribeRoiMaskStore, type MaskPhaseMode } from "./roiMaskStore";
 import {
   contentFingerprint,
   countFrames,
@@ -33,6 +36,7 @@ import {
   maskSeriesUid,
   selectMasksToRestore,
   toSavedMaskMeta,
+  type SavedMaskMeta,
 } from "./maskPersistence";
 import { deleteMask, fetchMaskFrames, listMasks, saveMask } from "./maskPersistenceApi";
 
@@ -50,6 +54,8 @@ const lastSig = new Map<string, string>();
 const lastFp = new Map<string, string>();
 const dirty = new Set<string>();
 const restoring = new Set<string>();
+/** 復元の途中で、まだ全時相を書き終えていないマスク ID。 */
+const loading = new Set<string>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let queue: Promise<void> = Promise.resolve();
 let failureToasted = false;
@@ -168,6 +174,7 @@ function hasGeometry(maskId: string): boolean {
 
 async function saveOne(maskId: string): Promise<void> {
   if (!allMaskIds().includes(maskId)) return; // 保存の前に消えた（一時マスクなど）
+  if (loading.has(maskId)) return;
   const meta = getRoiMaskMeta(maskId);
   const saved = toSavedMaskMeta(meta);
   const seriesUid = maskSeriesUid(meta);
@@ -175,7 +182,7 @@ async function saveOne(maskId: string): Promise<void> {
   const sig = maskMetaSignature(saved);
   const uid = meta.persistUid;
 
-  const frames = extractMaskFrames(maskId);
+  const frames = extractStoredMaskFrames(maskId);
   if (!frames || countFrames(frames) === 0) {
     // 全部消した（前景が無い）。保存済みなら行を消す。復元できない行を残すと、消したはずの塗りが戻る。
     if (uid && known.has(uid) && hasGeometry(maskId)) {
@@ -266,7 +273,7 @@ export async function restoreMasks(patientKey: string, vp: AnyObj): Promise<numb
         lost++;
         continue;
       }
-      const res = await importMaskFrames(vp, input, meta.label ?? "ROI");
+      const res = await restoreOne(vp, input, meta, view?.phaseStacks, view?.t ?? 0);
       if (!res) {
         lost++;
         continue;
@@ -287,17 +294,31 @@ export async function restoreMasks(patientKey: string, vp: AnyObj): Promise<numb
         ...(meta.regrid ? { regrid: meta.regrid } : {}),
       });
       known.set(uid, { maskId: id, version: summary.version });
+      if (res.phased && view?.phaseStacks) {
+        // 時相を書き足している間は保存しない（途中の形で上書きしないように）
+        loading.add(id);
+        adoptPhaseMask(id, view.phaseStacks, res.phased.t, res.phased.mode);
+        for (const [t, part] of res.phased.rest) {
+          const labelmapIds = phasePlanes(id, t);
+          if (!labelmapIds) continue;
+          await importMaskFrames(vp, part, meta.label ?? "ROI", undefined, false, { stack: view.phaseStacks[t], into: { segmentationId: id, labelmapIds } });
+        }
+        presentPhaseMask(vp.id, vp.getImageIds() as string[]);
+        loading.delete(id);
+      }
       const now = toSavedMaskMeta(getRoiMaskMeta(id));
       const sig = now ? maskMetaSignature(now) : null;
       if (sig) lastSig.set(id, sig);
       restored++;
-      const back = extractMaskFrames(id);
+      const back = extractStoredMaskFrames(id);
       if (!back || countFrames(back) < countFrames(input)) lost++;
       // 復元した内容の指紋を覚える（同じ内容を、復元直後に書き直さない）。
       if (back && sig) lastFp.set(id, contentFingerprint(sig, framesFingerprintInput(back)));
       dirty.delete(id);
     } catch (e) {
       log.warn("mask restore failed", uid, e);
+      const partial = known.get(uid)?.maskId;
+      if (partial && loading.delete(partial)) known.delete(uid);
       lost++;
     } finally {
       restoring.delete(uid);
@@ -307,6 +328,30 @@ export async function restoreMasks(patientKey: string, vp: AnyObj): Promise<numb
   return restored;
 }
 
+/**
+ * 保存した 1 件を塗りに戻す。時相のあるシリーズでは、面の参照元の画像がある時相の並びに書く
+ * （表示中の時相に寄せない）。`phased` は、書いたあとに時相の範囲を持たせる内容。
+ */
+async function restoreOne(
+  vp: AnyObj,
+  input: MaskFramesInput,
+  meta: SavedMaskMeta,
+  stacks: ReadonlyArray<ReadonlyArray<string>> | undefined,
+  currentT: number,
+): Promise<{ segmentationId: string; phased?: { mode: MaskPhaseMode; t: number; rest: Map<number, MaskFramesInput> } } | null> {
+  const label = meta.label ?? "ROI";
+  if (!stacks) return importMaskFrames(vp, input, label);
+  const fallback = typeof meta.origin?.t === "number" && meta.origin.t < stacks.length ? meta.origin.t : currentT;
+  const parts = splitByPhase(input, stacks, fallback);
+  const first = [...parts.keys()].sort((a, b) => a - b)[0] ?? fallback;
+  // 範囲の記録が無い保存は 1 時相のもの。複数の時相の画像を参照していたら、時相ごととして戻す。
+  const mode = meta.phase ?? (parts.size > 1 ? "each" : undefined);
+  const res = await importMaskFrames(vp, parts.get(first) ?? input, label, undefined, false, { stack: stacks[first] });
+  if (!res || !mode) return res;
+  const rest = new Map(mode === "each" ? [...parts].filter(([t]) => t !== first) : []);
+  return { segmentationId: res.segmentationId, phased: { mode, t: first, rest } };
+}
+
 /** テスト用: 状態を捨てる。 */
 export function resetMaskSaveState(): void {
   known.clear();
@@ -314,6 +359,7 @@ export function resetMaskSaveState(): void {
   lastFp.clear();
   dirty.clear();
   restoring.clear();
+  loading.clear();
   if (timer) clearTimeout(timer);
   timer = undefined;
   failureToasted = false;
