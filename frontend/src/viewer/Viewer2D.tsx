@@ -147,6 +147,8 @@ import {
 import { resolveOverlay } from "./overlayText";
 import { overlayFontSizeOf, useOverlayConfigSet } from "./overlayConfig";
 import { ImageInfoPanel } from "./ImageInfoPanel";
+import { useColorProblem } from "./colorPixelGate";
+import { ColorProblemOverlay, colorProblemNote } from "./ColorProblemOverlay";
 import { matchesCombo } from "../shortcuts/registry";
 import { useI18n } from "../i18n/i18n";
 import { LutDialog } from "./LutDialog";
@@ -720,6 +722,8 @@ export function Viewer2D({
     setImageRect(next);
   }, []);
   const [info, setInfo] = useState<ImageInfo | null>(null);
+  // 色に直せない画素の画像は読み込まず、理由を画像の場所と画像情報に出す（viewer/colorPixelGate.ts）。
+  const colorProblem = useColorProblem(imageIds[imageIndex]);
   const infoRef = useRef<ImageInfo | null>(null);
   const [sample, setSample] = useState<PixelSample | null>(null);
   // Fusion 中はカーソル値を二段（前景／背景）で出す。前景の値は base 画像からは読めないので、
@@ -4182,6 +4186,7 @@ export function Viewer2D({
       )}
       {/* 深層: ピクセル canvas（Cornerstone3D が内部に canvas を生成） */}
           <div ref={elementRef} data-testid="viewer2d-canvas-host" style={pixelLayer} />
+          {colorProblem && <ColorProblemOverlay found={colorProblem} />}
           {rangePick && (
             <div
               data-testid="wl-range-pick"
@@ -4376,7 +4381,7 @@ export function Viewer2D({
           <LoadingSpinner size={20} />
         </div>
       )}
-      {error && (
+      {error && !colorProblem && (
         <div style={{ ...overlayCenter, color: "#ff8a80" }} data-testid="viewer2d-error">
           {t("common.fetchError", { error })}
         </div>
@@ -4578,7 +4583,9 @@ export function Viewer2D({
 
       {/* 右サイド: 輝度/ボクセル/FOV のキャリブレーション情報＋マウス座標＋ライブ WW/WL。
           Off にすると非表示になり、画像パネルがこの領域まで広がる。 */}
-      {showInfo && <ImageInfoPanel info={info} sample={sample} voi={voi} windowSource={wlSource} />}
+      {showInfo && (colorProblem
+        ? <ImageInfoPanel info={colorProblem.info} photometricNote={colorProblemNote(t, colorProblem)} />
+        : <ImageInfoPanel info={info} sample={sample} voi={voi} windowSource={wlSource} />)}
     </div>
     {lutDialogEl}
     </>

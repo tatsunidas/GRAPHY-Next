@@ -20,12 +20,15 @@ export function ImageInfoPanel({
   sample,
   voi,
   windowSource,
+  photometricNote,
 }: {
   info: ImageInfo | null;
   sample?: PixelSample | null;
   voi?: { ww: number; wc: number } | null;
   /** 窓の出自（viewer/windowSource.ts）。 */
   windowSource?: WindowSourceState | null;
+  /** 画素の形式が理由で表示していないときの短い理由。 */
+  photometricNote?: string;
 }) {
   const { t } = useI18n();
   if (!info) return null;
@@ -163,6 +166,11 @@ export function ImageInfoPanel({
       <Row label={t("viewer.info.bits")} value={bits} />
       <Row label={t("viewer.info.pixelRep")} value={signed} />
       <Row label={t("viewer.info.photometric")} value={info.photometricInterpretation || "—"} />
+      {photometricNote && (
+        <div data-testid="info-pixel-problem" style={{ textAlign: "right", color: "#8a5a00", fontSize: 11 }}>
+          {photometricNote}
+        </div>
+      )}
       {info.suvScale !== undefined && (
         <>
           <div style={divider} />
