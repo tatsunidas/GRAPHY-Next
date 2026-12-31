@@ -11,7 +11,7 @@ import { fetchInstances, fetchSeries, fetchSeriesLayout, prefetchSeries, type Se
 import { ensureCornerstoneInitialized } from "../viewer/cornerstoneSetup";
 import { SliceDuplicatesError, sopGridIndexMap } from "../viewer/depthVolume";
 import { transposeDirection, type VolumeGeom } from "../viewer/labelVolume";
-import { imageIdForInstance, imageIdsForLayoutStack } from "../viewer/imageId";
+import { imageIdForInstance, imageIdsForLayoutStack, frameNumberOfImageId, sopFromImageId } from "../viewer/imageId";
 import { buildMprVolume } from "../viewer/mpr";
 import { panelToneOf, type SeriesTone } from "../viewer/seriesTone";
 import type { OrientationScheme } from "../viewer/orientationScheme";
@@ -131,7 +131,10 @@ export async function loadVirtualEndoVolume(ctx: VirtualEndoCtx, mode: "standalo
         t: t0,
         frameOfReferenceUid: typeof forUid === "string" && forUid ? forUid : null,
         geom: geomOf(vol),
-        sopToK: sorted ? sopGridIndexMap(sorted.map((id) => meta("sopCommonModule", id).sopInstanceUID as string | undefined), built.grid?.gridIndexOf) : undefined,
+        // 切り出したフレームは画像内の SOP が別の値になるので、URL の SOP（元のファイル）を先に使う
+        sopToK: sorted
+          ? sopGridIndexMap(sorted.map((id) => sopFromImageId(id) ?? (meta("sopCommonModule", id).sopInstanceUID as string | undefined)), built.grid?.gridIndexOf, sorted.map(frameNumberOfImageId))
+          : undefined,
       },
     };
   } catch (e) {

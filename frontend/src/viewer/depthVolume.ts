@@ -72,16 +72,45 @@ export function volumeDepthNote(
   return null;
 }
 
-/** SOP → 体積の格子番号。`gridIndexOf` が無ければ並び順の番号（均一な体積）。 */
+const frameKey = (sop: string, frameNumber: number) => `${sop}#${frameNumber}`;
+
+/**
+ * SOP → 体積の格子番号。`gridIndexOf` が無ければ並び順の番号（均一な体積）。引くのは {@link gridIndexOfRef}。
+ * 複数フレームの画像は全スライスが同じ SOP なので、SOP とフレーム番号で引く（SOP だけの鍵は作らない）。
+ */
 export function sopGridIndexMap(
   sops: ReadonlyArray<string | null | undefined>,
   gridIndexOf?: ReadonlyArray<number>,
+  frameNumbers?: ReadonlyArray<number | null>,
 ): Map<string, number> {
   const m = new Map<string, number>();
+  const repeated = new Set<string>();
   sops.forEach((s, i) => {
-    if (s && !m.has(s)) m.set(s, gridIndexOf ? gridIndexOf[i] : i);
+    if (!s) return;
+    const k = gridIndexOf ? gridIndexOf[i] : i;
+    const n = frameNumbers?.[i] ?? null;
+    if (n !== null) m.set(frameKey(s, n), k);
+    if (m.has(s)) repeated.add(s);
+    else m.set(s, k);
   });
+  repeated.forEach((s) => m.delete(s));
   return m;
+}
+
+/** 参照（SOP とフレーム番号）が指す格子番号。決まらなければ空（呼び出し側は位置で当てる）。 */
+export function gridIndexOfRef(
+  map: ReadonlyMap<string, number> | undefined,
+  sop: string | null | undefined,
+  frameNumbers?: ReadonlyArray<number> | null,
+): number[] {
+  if (!map || !sop) return [];
+  if (!frameNumbers?.length) {
+    const k = map.get(sop);
+    return k === undefined ? [] : [k];
+  }
+  return frameNumbers
+    .map((n) => map.get(frameKey(sop, n)) ?? (n === 1 ? map.get(sop) : undefined))
+    .filter((k): k is number => k !== undefined);
 }
 
 export interface DepthVolumeStatus {

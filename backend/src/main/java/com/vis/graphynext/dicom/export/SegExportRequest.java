@@ -87,7 +87,12 @@ public record SegExportRequest(
     }
 
     /** @param data rows*cols*bytesPerVoxel のバイト列（行優先）を Base64 */
-    public record Plane(String sopInstanceUid, double[] imagePositionPatient, String data) {}
+    public record Plane(String sopInstanceUid, double[] imagePositionPatient, String data, Integer frameNumber) {
+        /** フレーム番号を持たない形（単一フレームの参照元）。 */
+        public Plane(String sopInstanceUid, double[] imagePositionPatient, String data) {
+            this(sopInstanceUid, imagePositionPatient, data, null);
+        }
+    }
 
     /**
      * プラグインが作った SEG であることの出所（host API の H22）。
@@ -138,7 +143,13 @@ public record SegExportRequest(
      * @param imagePositionPatient  そのスライスの IPP [x,y,z]
      * @param mask                  rows*cols の 0/1 バイト列（行優先）を Base64 エンコードした文字列。
      *                              前景ゼロの平面は転送量削減のため空文字列（全 0 平面として扱う）。
+     * @param frameNumber           参照 source が複数フレームの画像のときのフレーム番号（1 始まり）。省略可。
+     *                              参照元が 1 フレームの画像なら書き出さない
      */
-    public record Frame(String sopInstanceUid, double[] imagePositionPatient, String mask) {
+    public record Frame(String sopInstanceUid, double[] imagePositionPatient, String mask, Integer frameNumber) {
+        /** フレーム番号を持たない形（単一フレームの参照元）。 */
+        public Frame(String sopInstanceUid, double[] imagePositionPatient, String mask) {
+            this(sopInstanceUid, imagePositionPatient, mask, null);
+        }
     }
 }

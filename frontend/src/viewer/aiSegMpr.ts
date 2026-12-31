@@ -12,6 +12,7 @@ import { BASELINE_KEY, saveBaseline } from "./aiMaskBaseline";
 import { aiCustomOf, type AiMaskOrigin } from "./aiMaskOrigin";
 import { announceMaskSaved } from "./externalMasks";
 import { sopOfImageId, type MaskFramesInput } from "./maskFrames";
+import { frameNumberOfImageId } from "./imageId";
 import { planeOfImage } from "./maskOverlay";
 import { countFrames, encodeFrames, type SavedMaskMeta } from "./maskPersistence";
 import { saveMask } from "./maskPersistenceApi";
@@ -32,6 +33,8 @@ export interface MaskSlice {
   sop: string;
   ipp: [number, number, number];
   k: number;
+  /** 複数フレームの画像のときのフレーム番号（1 始まり）。 */
+  frameNumber?: number | null;
 }
 
 function toBase64(u8: Uint8Array): string {
@@ -51,7 +54,12 @@ export function framesFromGrid(grid: AiGrid, mask: Uint8Array, slices: readonly 
     if (!plane.some((v) => v !== 0)) continue;
     const s = byK.get(k);
     if (!s) return null;
-    frames.push({ referencedSopInstanceUid: s.sop, imagePositionPatient: s.ipp, mask: toBase64(plane) });
+    frames.push({
+      referencedSopInstanceUid: s.sop,
+      imagePositionPatient: s.ipp,
+      ...(s.frameNumber != null ? { referencedFrameNumbers: [s.frameNumber] } : {}),
+      mask: toBase64(plane),
+    });
   }
   return { rows: ny, columns: nx, segments: [{ number: 1, label, color: null, frames }] };
 }
@@ -70,7 +78,7 @@ export async function saveMprMask(
     const k = plane ? sliceIndexOf(grid, plane) : null;
     if (!plane || !sop || k === null) continue;
     const p = plane.imagePositionPatient;
-    slices.push({ sop, k, ipp: [Number(p[0]), Number(p[1]), Number(p[2])] });
+    slices.push({ sop, k, ipp: [Number(p[0]), Number(p[1]), Number(p[2])], frameNumber: frameNumberOfImageId(id) });
   }
   const frames = framesFromGrid(grid, mask, slices, roi.label);
   if (!frames) return { ok: false, error: "grid-mismatch-view" };

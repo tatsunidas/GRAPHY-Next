@@ -86,7 +86,8 @@ export async function prepareCutSegExport(
     const m = cut.removedSlice(k);
     if (m) {
       foreground += count(m);
-      frames.push({ sopInstanceUid: geom.slices[k].sopInstanceUid, imagePositionPatient: geom.slices[k].ipp, mask: u8ToBase64(m) });
+      const { sopInstanceUid, ipp, frameNumber } = geom.slices[k];
+      frames.push({ sopInstanceUid, imagePositionPatient: ipp, ...(frameNumber ? { frameNumber } : {}), mask: u8ToBase64(m) });
     }
     if (k % 16 === 15) {
       onProgress?.((k + 1) / nz);

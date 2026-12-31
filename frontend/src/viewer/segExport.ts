@@ -11,6 +11,7 @@
 import { aiOriginOfCustom } from "./aiMaskOrigin";
 import { BASELINE_KEY, recordEditsSinceConfirm } from "./aiMaskBaseline";
 import { segSliceMeasures } from "./segSliceMeasures";
+import { frameNumberOfImageId } from "./imageId";
 import { cache, metaData } from "@cornerstonejs/core";
 import { segmentation as csSeg } from "@cornerstonejs/tools";
 import { getRoiMaskMeta, setRoiMaskMeta, getMaskSegments } from "./roiMaskStore";
@@ -82,6 +83,7 @@ export async function exportMaskAsSeg(
   let forUid: string | undefined;
   const ippByZ: (V3 | undefined)[] = new Array(labelmapIds.length);
   const sopByZ: (string | undefined)[] = new Array(labelmapIds.length);
+  const frameNumberByZ: (number | null)[] = new Array(labelmapIds.length).fill(null);
   for (let z = 0; z < labelmapIds.length; z++) {
     const src = srcIds[z];
     if (!src) continue;
@@ -98,6 +100,7 @@ export async function exportMaskAsSeg(
     const ipp = pm.imagePositionPatient as V3 | undefined;
     if (ipp) ippByZ[z] = [Number(ipp[0]), Number(ipp[1]), Number(ipp[2])];
     sopByZ[z] = sopOf(src) ?? undefined;
+    frameNumberByZ[z] = frameNumberOfImageId(src);
   }
   if (!rows || !cols || !iop || iop.length < 6 || !ps) return { ok: false, reason: "geometry" };
 
@@ -166,7 +169,8 @@ export async function exportMaskAsSeg(
           mask = u8ToBase64(plane);
         }
       }
-      frames.push({ sopInstanceUid: sop, imagePositionPatient: ipp, mask });
+      const n = frameNumberByZ[z];
+      frames.push({ sopInstanceUid: sop, imagePositionPatient: ipp, ...(n !== null ? { frameNumber: n } : {}), mask });
     }
     if (!frames.length || !anyOverall) continue; // 前景ゼロの segment は出さない
     const label = meta?.segmentLabels?.[String(segIndex)]
