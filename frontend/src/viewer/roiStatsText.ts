@@ -184,7 +184,18 @@ export function roiStatsTextLines(
   const lon = mm(g.longAxisMm);
   const sho = mm(g.shortAxisMm);
   if (lon && sho) lines.push(`${t("roiStats.axes")}: ${lon} × ${sho}`);
+  lines.push(...shapeDiameterParts(g, t));
   return lines;
+}
+
+/** 閉じた輪郭の径（最小幅・面積から求めた径・周囲長から求めた径）。出せないものは行を作らない。 */
+export function shapeDiameterParts(g: RoiStatsResult["geometry"], t: TFn): string[] {
+  const rows: [string, number | undefined][] = [
+    ["roiStats.minWidth", g.minWidthMm],
+    ["roiStats.areaDiameter", g.areaDiameterMm],
+    ["roiStats.perimeterDiameter", g.perimeterDiameterMm],
+  ];
+  return rows.filter((r) => r[1] !== undefined).map(([key, v]) => `${t(key)}: ${formatNumber(v as number)} mm`);
 }
 
 /** 隅一覧の 1 行（`#3 ラベル  12.4 mm²  43.2 ± 11.8 HU`）に使う短い要約。純関数。 */

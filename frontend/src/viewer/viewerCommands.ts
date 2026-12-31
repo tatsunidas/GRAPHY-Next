@@ -474,6 +474,14 @@ export interface ViewerRoiMeasurements {
   shortAxisMm?: number;
   /** 長径の両端（画素座標）。プラグインが確認表示に使う。 */
   longAxisEnds?: [[number, number], [number, number]];
+  /** 閉じた面の輪郭の周囲長 (mm)。 */
+  perimeterMm?: number;
+  /** 最小幅 (mm)＝輪郭を挟む平行な 2 本の直線の最小の間隔（全方位）。 */
+  minWidthMm?: number;
+  /** 面積から求めた径 2√(A/π) (mm)。 */
+  areaDiameterMm?: number;
+  /** 周囲長から求めた径 P/π (mm)。 */
+  perimeterDiameterMm?: number;
   /**
    * 面 ROI の面積 (mm²)。**閉多角形（メッシュ）の面積**であって、ラスタ画素数 × 画素面積では
    * ない（両者は境界画素の扱いで数 % ずれる。`fw/roi-stats-design.md` §4.2）。

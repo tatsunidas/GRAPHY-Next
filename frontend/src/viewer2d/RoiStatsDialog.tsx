@@ -20,6 +20,7 @@ import { buildRoiPixelDumpAsync, computeRoiStatsAsync } from "../viewer/roiStats
 import { roiPixelDumpBlobText } from "../viewer/roiPixelDump";
 import { roiStatsCsvBlobText, roiStatsToCsv, type RoiStatsCsvRow } from "../viewer/roiStatsCsv";
 import {
+  shapeDiameterParts,
   formatArea,
   formatLength,
   formatPadding,
@@ -373,6 +374,7 @@ function Detail({ stats }: { stats: RoiStatsResult }) {
   if (g.longAxisMm !== undefined && g.shortAxisMm !== undefined) {
     geomParts.push(`${t("roiStats.axes")}: ${formatNumber(g.longAxisMm)} × ${formatNumber(g.shortAxisMm)} mm`);
   }
+  geomParts.push(...shapeDiameterParts(g, t));
   geomParts.push(`${t("roiStats.n")}: ${g.sampleCount}`);
 
   return (
