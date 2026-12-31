@@ -284,6 +284,7 @@ export async function restoreMasks(patientKey: string, vp: AnyObj): Promise<numb
         ...(meta.custom ? { custom: meta.custom } : {}),
         ...(meta.segmentLabels ? { segmentLabels: meta.segmentLabels } : {}),
         ...(meta.lockedSegments ? { lockedSegments: meta.lockedSegments } : {}),
+        ...(meta.regrid ? { regrid: meta.regrid } : {}),
       });
       known.set(uid, { maskId: id, version: summary.version });
       const now = toSavedMaskMeta(getRoiMaskMeta(id));

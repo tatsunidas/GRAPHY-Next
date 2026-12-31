@@ -155,3 +155,15 @@ describe("framesFingerprintInput", () => {
     for (const v of [px, name, pos]) expect(framesFingerprintInput(v)).not.toEqual(framesFingerprintInput(a));
   });
 });
+
+describe("そろえ直しの内容の保存", () => {
+  const regrid = { from: [64, 64] as [number, number], to: [128, 128] as [number, number], turn: "rot180" as const, spacing: { from: [2, 2] as [number, number], to: [1, 1] as [number, number] } };
+
+  it("保存して読み直しても残り、壊れた値は捨てる", () => {
+    const meta = toSavedMaskMeta({ patientKey: "p", scope: { seriesUid: "1.2" }, regrid })!;
+    expect(parseSavedMaskMeta(JSON.stringify(meta))!.regrid).toEqual(regrid);
+    for (const bad of [{ ...regrid, turn: "x" }, { ...regrid, from: [1] }, "text"]) {
+      expect(parseSavedMaskMeta(JSON.stringify({ ...meta, regrid: bad }))!.regrid).toBeUndefined();
+    }
+  });
+});

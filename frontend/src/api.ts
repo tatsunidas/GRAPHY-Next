@@ -1325,6 +1325,9 @@ export interface SegImportFrame {
   sharedReference?: boolean;
   /** 参照元のフレーム番号（1 始まり）。記録が無ければ null。 */
   referencedFrameNumbers?: number[] | null;
+  /** 面の向き（ImageOrientationPatient）と画素間隔 [行, 列]。記録が無ければ null。 */
+  imageOrientationPatient?: number[] | null;
+  pixelSpacing?: number[] | null;
 }
 export interface SegImportSegment {
   number: number;
@@ -1339,6 +1342,8 @@ export interface SegImportResult {
   rows: number;
   columns: number;
   segments: SegImportSegment[];
+  /** SEG の Frame of Reference UID（無ければ null）。 */
+  frameOfReferenceUid?: string | null;
 }
 /** SEG シリーズの中の 1 件。`date` は YYYYMMDD、`time` は HHMMSS（無ければ null）。 */
 export interface SegInstance {
@@ -1401,6 +1406,7 @@ export async function readDicomSegEach(
     const merged: SegImportResult = { rows: 0, columns: 0, segments: [] };
     try {
       await readDicomSegChunked(studyUid, seriesUid, (c) => {
+        merged.frameOfReferenceUid = c.frameOfReferenceUid;
         merged.rows = c.rows;
         merged.columns = c.columns;
         merged.segments.push(...c.segments);
@@ -1426,6 +1432,8 @@ export async function readDicomSegMerged(studyUid: string, seriesUid: string): P
     if (merged.segments.length && (merged.rows !== result.rows || merged.columns !== result.columns)) {
       throw new Error("SEG instances of the series differ in rows/columns");
     }
+    // 1 つにまとめた結果の基準座標系は、全件が同じときだけ持つ
+    merged.frameOfReferenceUid = !merged.segments.length || merged.frameOfReferenceUid === result.frameOfReferenceUid ? result.frameOfReferenceUid : null;
     merged.rows = result.rows;
     merged.columns = result.columns;
     for (const seg of result.segments) {

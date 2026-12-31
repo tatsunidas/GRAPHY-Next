@@ -11,6 +11,7 @@
  */
 import type { DimScope, RoiMaskMeta, RoiScope } from "./roiMaskStore";
 import type { MaskFramesInput } from "./maskFrames";
+import { GRID_TURNS, type RegridInfo } from "./segRegrid";
 
 /** マスク 1 件のメタ（名前・グループ・範囲・セグメント名）。画素は含まない。 */
 export interface SavedMaskMeta {
@@ -27,6 +28,8 @@ export interface SavedMaskMeta {
   custom?: Record<string, string>;
   segments?: number[];
   segmentLabels?: Record<string, string>;
+  /** DICOM SEG の格子をそろえ直して取り込んだ内容。 */
+  regrid?: RegridInfo;
   lockedSegments?: number[];
 }
 
@@ -54,6 +57,7 @@ export function toSavedMaskMeta(m: RoiMaskMeta | undefined): SavedMaskMeta | nul
   if (m.custom && Object.keys(m.custom).length) out.custom = m.custom;
   if (m.segments?.length) out.segments = m.segments;
   if (m.lockedSegments?.length) out.lockedSegments = m.lockedSegments;
+  if (m.regrid) out.regrid = m.regrid;
   if (m.segmentLabels && Object.keys(m.segmentLabels).length) out.segmentLabels = m.segmentLabels;
   return out;
 }
@@ -95,6 +99,20 @@ const strMap = (raw: unknown): Record<string, string> | undefined => {
   return Object.keys(out).length ? out : undefined;
 };
 
+const pair = (v: unknown): [number, number] | null =>
+  Array.isArray(v) && v.length === 2 && v.every((n) => typeof n === "number" && Number.isFinite(n)) ? [v[0] as number, v[1] as number] : null;
+
+function sanitizeRegrid(raw: unknown): RegridInfo | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Partial<RegridInfo>;
+  const from = pair(r.from);
+  const to = pair(r.to);
+  if (!from || !to || !GRID_TURNS.includes(r.turn!)) return undefined;
+  const spacingFrom = pair(r.spacing?.from);
+  const spacingTo = pair(r.spacing?.to);
+  return { from, to, turn: r.turn!, ...(spacingFrom && spacingTo ? { spacing: { from: spacingFrom, to: spacingTo } } : {}) };
+}
+
 /** backend から読んだメタ（JSON 文字列）の検証。必須項目が欠ける・壊れていれば null（そのマスクだけ戻さない）。 */
 export function parseSavedMaskMeta(json: string | null | undefined): SavedMaskMeta | null {
   if (!json) return null;
@@ -131,6 +149,8 @@ export function parseSavedMaskMeta(json: string | null | undefined): SavedMaskMe
   }
   const labels = strMap(m.segmentLabels);
   if (labels) out.segmentLabels = labels;
+  const regrid = sanitizeRegrid(m.regrid);
+  if (regrid) out.regrid = regrid;
   return out;
 }
 
