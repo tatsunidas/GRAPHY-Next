@@ -121,6 +121,7 @@ import type { BoneRemovalController } from "./boneRemovalController";
 import { executeVolumeCutCommand } from "./volumeCutCommands";
 import { executeShadingCommand } from "./shadingPresetCommands";
 import { executeSmoothingCommand } from "./smoothingCommands";
+import { clipBoxState, executeClipBoxCommand } from "./clipBoxCommand";
 import { ThresholdSurfaceDialog } from "./ThresholdSurfaceDialog";
 import {
   abortSurfaceCreation,
@@ -640,6 +641,14 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         d.viewerCmdResult?.(cmd.reqId, executeLabelColoringCommand(labelColoringDeps(), cmd));
         return;
       }
+      if (cmd.kind === "set3dClipBox") {
+        const show = () => {
+          setClipOn(true);
+          viewRef.current?.setClipEnabled(true);
+        };
+        d.viewerCmdResult?.(cmd.reqId, executeClipBoxCommand({ view: viewRef.current, show }, cmd));
+        return;
+      }
       if (cmd.kind === "set3dSmoothing") {
         void executeSmoothingCommand({ view: viewRef.current }, cmd)
           .catch(() => ({ ok: false, error: "viewer-failed" }))
@@ -673,6 +682,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       const image = viewRef.current?.getSceneParts().imageData;
       const deps = {
         labelColoring: () => labelColoringSnapshot(labelColoringDeps()),
+        clipBox: () => {
+          const box = viewRef.current?.getClipBox();
+          return box ? clipBoxState(box) : null;
+        },
         controller: volumeCutRef.current,
         geom: image ? geomFromImageData(image) : null,
         mode: modeRef.current,
