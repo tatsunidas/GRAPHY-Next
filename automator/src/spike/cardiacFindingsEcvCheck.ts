@@ -211,11 +211,15 @@ async function main(): Promise<void> {
     const screenMm = PS / scale; // 画面の 1 画素の大きさ（mm）。描く位置の分解能。
     check(scale > 0.8, `画面の 1 画素は ${screenMm.toFixed(3)} mm（画像 1 画素 = 画面 ${scale.toFixed(2)} 画素）`, scale);
     const lenTol = 2 * screenMm + 0.05;
-    for (const L of [L1, L2]) {
+    // 長さの ROI の並びは描いた順とは限らないので、2 本を別のスライスに描き、選択肢の「(z N)」で見分ける。
+    const L_SLICES = [5, 4];
+    for (const [i, L] of [L1, L2].entries()) {
+      await setZ(v, pre.root, L_SLICES[i]);
       await pickTool(v, "measure", /(長さ|Length)\s*$/);
       const { at } = await pixelsToPage(v, L);
       await drag(v, at[0], at[1]);
     }
+    await setZ(v, pre.root, 5);
     await pickTool(v, "roi", /(矩形 ROI|Rectangle ROI)\s*$/);
     {
       const { at } = await pixelsToPage(v, AREA);
@@ -223,8 +227,9 @@ async function main(): Promise<void> {
     }
     fw = await openFindings(v);
     const lenTruth = (L: [Px, Px]) => Math.hypot(L[1][0] - L[0][0], L[1][1] - L[0][1]) * PS;
-    const lengthIds = await tid(v, "ff-mpaDiameter-pick").evaluate((s) => Array.from((s as HTMLSelectElement).options).map((o) => o.value).filter(Boolean));
-    check(lengthIds.length === 2, "長さの ROI が 2 本あり、どれを使うか選ぶ欄が出る", lengthIds.length);
+    const lengthOptions = await tid(v, "ff-mpaDiameter-pick").evaluate((s) => Array.from((s as HTMLSelectElement).options).filter((o) => o.value).map((o) => ({ value: o.value, text: o.textContent ?? "" })));
+    const lengthIds = L_SLICES.map((z) => lengthOptions.find((o) => o.text.includes(`(z ${z + 1})`))?.value ?? "");
+    check(lengthOptions.length === 2 && lengthIds.every(Boolean) && lengthIds[0] !== lengthIds[1], "長さの ROI が 2 本あり、どれを使うか選ぶ欄にスライス番号つきで出る", lengthOptions.map((o) => o.text));
     await tid(v, "ff-mpaDiameter-capture").click();
     await v.waitForTimeout(500);
     check(/ROI を選んでください/.test(await textOf(v, "ff-mpaDiameter-error")) && (await tid(v, "ff-mpaDiameter-value").count()) === 0, "2 本あるのに選ばずに押すと、勝手に 1 本を選ばない（負例）", await textOf(v, "ff-mpaDiameter-error"));
@@ -361,6 +366,164 @@ async function main(): Promise<void> {
     check(near(numAt(zr, /(\d+(?:\.\d+)?) mm/), truth.zRangeMm, 0.051), `最初と最後のスライスの距離は真値 ${truth.zRangeMm} mm`, zr);
     check(/保存した記録はありません/.test(await textOf(v, "findings-last-saved")), "様式ごとに記録は別（この様式はまだ 0 件）", await textOf(v, "findings-last-saved"));
     await shot("4-findings-extracardiac.png");
+
+    console.log("\n[6b] 残りの様式: 計算値と、画像の属性から読む値");
+    const useTemplate = async (id: string) => {
+      await tid(v, "findings-template").selectOption(id);
+      await v.waitForTimeout(1500);
+    };
+    const typeIn = async (id: string, value: string) => {
+      await tid(v, `ff-${id}`).fill(value);
+      await tid(v, `ff-${id}`).press("Tab");
+      await v.waitForTimeout(250);
+    };
+    const captureLength = async (id: string, roiUid: string) => {
+      await tid(v, `ff-${id}-pick`).selectOption(roiUid);
+      await tid(v, `ff-${id}-capture`).click();
+      await v.waitForTimeout(600);
+      return numAt(await textOf(v, `ff-${id}-value`), /^(\d+\.\d) mm/);
+    };
+    /** 保存して通知を確かめ、窓を閉じて開き直し、同じ様式を選び直す。 */
+    const saveAndReopen = async (templateId: string, label: string, expectedCount: number) => {
+      const before = (await noticesOf()).length;
+      await tid(v, "findings-save").click();
+      await v.waitForTimeout(1500);
+      const after = await noticesOf();
+      check(after.length === before + 1 && after[after.length - 1] === "保存しました。", `${label}: 保存の通知が出る`, after.slice(before));
+      await closeFindings(v);
+      fw = await openFindings(v);
+      await useTemplate(templateId);
+      check(numAt(await textOf(v, "findings-last-saved"), /（(\d+) 回目の記録）/) === expectedCount, `${label}: 開き直すと「${expectedCount} 回目の記録」と出る`, await textOf(v, "findings-last-saved"));
+    };
+    /** 窓の中の選択欄のうち、指定した値の選択肢を持つものの目印（上から順）。 */
+    const selectsWith = (value: string): Promise<string[]> =>
+      v.evaluate((val) => Array.from(document.querySelectorAll('#graphy-cardiac-findings select[data-testid^="ff-"]'))
+        .filter((s) => !/^ff-role-|-pick$/.test(s.getAttribute("data-testid")!) && Array.from((s as HTMLSelectElement).options).some((o) => o.value === val))
+        .map((s) => s.getAttribute("data-testid")!), value);
+    const derivedOf = async (id: string) => ({ value: (await textOf(v, `ff-${id}-value`)).trim(), detail: await textOf(v, `ff-${id}-detail`) });
+
+    // ファロー四徴症（術前）: McGoon 比 = (右 + 左肺動脈径) ÷ 下行大動脈径
+    await useTemplate("tof-pre");
+    check((await derivedOf("mcgoon")).value === "—", "ファロー四徴症（術前）: 径が無い間は McGoon 比を出さない（負例）", await derivedOf("mcgoon"));
+    const rpa = await captureLength("rpaDiameter", lengthIds[0]);
+    const lpa = await captureLength("lpaDiameter", lengthIds[1]);
+    const dao = await captureLength("descAoDiameter", lengthIds[0]);
+    const mcTruth = (lenTruth(L1) + lenTruth(L2)) / lenTruth(L1);
+    const mc = numAt((await derivedOf("mcgoon")).value, /^(\d+\.\d\d)/);
+    check(near(mc, mcTruth, 0.05) && near(mc, (rpa + lpa) / dao, 0.011), `McGoon 比は真値 ${mcTruth.toFixed(2)}（(40 + 30) ÷ 40 mm）`, { mc, rpa, lpa, dao });
+    check((await derivedOf("nakata")).value === "—", "断面積と身長・体重が無い間は Nakata 指数を出さない（負例）", await derivedOf("nakata"));
+    await tid(v, "ff-mcgoon-value").scrollIntoViewIfNeeded();
+    await shot("4b-findings-tof.png");
+    await saveAndReopen("tof-pre", "ファロー四徴症（術前）", 1);
+    check(numAt(await textOf(v, "ff-rpaDiameter-value"), /^(\d+\.\d) mm/) === rpa && numAt((await derivedOf("mcgoon")).value, /^(\d+\.\d\d)/) === mc, "ファロー四徴症（術前）: 径と McGoon 比が保存した値で戻る", { rpa: await textOf(v, "ff-rpaDiameter-value"), mcgoon: (await derivedOf("mcgoon")).value });
+    for (const [tplId, label] of [["tof-post", "ファロー四徴症（術後）"], ["dorv", "両大血管右室起始"]] as const) {
+      await useTemplate(tplId);
+      const f = await selectsWith("present");
+      check(f.length >= 2 && (await tid(v, f[0]).inputValue()) === "unassessed", `${label}: 所見の欄があり、初期値は「未評価」`, f.length);
+      await tid(v, f[0]).selectOption("present");
+      await tid(v, f[1]).selectOption("indeterminate");
+      await v.waitForTimeout(300);
+      if (tplId === "dorv") await shot("4f-findings-dorv.png");
+      await saveAndReopen(tplId, label, 1);
+      check((await tid(v, f[0]).inputValue()) === "present" && (await tid(v, f[1]).inputValue()) === "indeterminate" && (f.length < 3 || (await tid(v, f[2]).inputValue()) === "unassessed"), `${label}: 選んだ所見（あり・判定不能）が戻り、触っていない所見は「未評価」のまま`, { a: await tid(v, f[0]).inputValue(), b: await tid(v, f[1]).inputValue() });
+    }
+
+    // Fontan 術後: 流量からの計算値（CT なので CMR の値の転記）
+    await useTemplate("fontan");
+    const FLOW = { flowSvc: 1.0, flowIvc: 2.0, flowRpa: 1.2, flowLpa: 1.8, flowPvTotal: 3.6 };
+    for (const [id, x] of Object.entries(FLOW)) await typeIn(id, String(x));
+    const qsV = numAt((await derivedOf("qs")).value, /^(\d+\.\d+)/);
+    const colV = numAt((await derivedOf("collateralFlow")).value, /^(\d+\.\d+)/);
+    const shareV = numAt((await derivedOf("rpaShare")).value, /^(\d+(?:\.\d+)?) %/);
+    const fqV = numAt((await derivedOf("qpqs")).value, /^(\d+\.\d\d)/);
+    check(near(qsV, FLOW.flowSvc + FLOW.flowIvc, 0.051), "Fontan: 体循環の流量 Qs は真値 3.0 L/min（上大静脈 1.0 + 下大静脈 2.0）", qsV);
+    check(near(colV, FLOW.flowPvTotal - FLOW.flowRpa - FLOW.flowLpa, 0.051), "側副の流量は真値 0.6 L/min（肺静脈 3.6 −（右 1.2 + 左 1.8））", colV);
+    check(near(shareV, (FLOW.flowRpa / (FLOW.flowRpa + FLOW.flowLpa)) * 100, 0.051), "右肺動脈の分配率は真値 40%", { shareV, shown: (await derivedOf("rpaShare")).value });
+    check(near(fqV, FLOW.flowPvTotal / (FLOW.flowSvc + FLOW.flowIvc), 0.0051), "Qp/Qs は真値 1.20（肺静脈 3.6 ÷ 3.0）", fqV);
+    await tid(v, "ff-collateralFlow-value").scrollIntoViewIfNeeded();
+    await shot("4c-findings-fontan.png");
+    await typeIn("flowPvTotal", "2.5");
+    const colNeg = await derivedOf("collateralFlow");
+    check(colNeg.value === "—" && /出しません/.test(colNeg.detail), "肺静脈の合計が左右の肺動脈の和より小さいと、側副の流量を出さない（負の値を作らない・負例）", colNeg);
+    await typeIn("flowSvc", "99");
+    check(/0.*30/.test(await textOf(v, "ff-flowSvc-error")) && near(numAt((await derivedOf("qs")).value, /^(\d+\.\d+)/), 3.0, 0.051), "範囲の外の値（99 L/min）は入らず、範囲を示す（前の値のまま・負例）", await textOf(v, "ff-flowSvc-error"));
+
+    await typeIn("flowPvTotal", String(FLOW.flowPvTotal));
+    await saveAndReopen("fontan", "Fontan 術後", 1);
+    check((await tid(v, "ff-flowPvTotal").inputValue()) === String(FLOW.flowPvTotal) && (await tid(v, "ff-flowRpa").inputValue()) === String(FLOW.flowRpa) && near(numAt((await derivedOf("qpqs")).value, /^(\d+\.\d\d)/), fqV, 0.0001), "Fontan 術後: 流量と Qp/Qs が保存した値で戻る", { pv: await tid(v, "ff-flowPvTotal").inputValue(), qpqs: (await derivedOf("qpqs")).value });
+    await useTemplate("glenn");
+    check((await tid(v, "ff-flowSvc").count()) === 1 && (await v.locator("#graphy-cardiac-findings").innerText()).includes("開窓") === false, "Glenn 術後の様式が開き、Fontan だけの項目（開窓）が無い");
+    check((await tid(v, "ff-flowSvc").inputValue()) === "", "Glenn 術後: Fontan 術後で入れた値は持ち越されない（様式ごとに別の記録）");
+    await typeIn("flowSvc", "1.5");
+    {
+      const f = await selectsWith("present");
+      await tid(v, f[0]).selectOption("absent");
+      await saveAndReopen("glenn", "Glenn 術後", 1);
+      check((await tid(v, "ff-flowSvc").inputValue()) === "1.5" && (await tid(v, f[0]).inputValue()) === "absent", "Glenn 術後: 流量と所見が保存した値で戻る", { svc: await tid(v, "ff-flowSvc").inputValue(), finding: await tid(v, f[0]).inputValue() });
+    }
+
+    // 左心耳閉鎖術後のデバイス評価: 術後日数と圧縮率
+    await useTemplate("laa-device");
+    check((await tid(v, "findings-previous").count()) === 0, "左心耳: 記録が無い間は「前回の記録」を出さない");
+    await tid(v, "ff-deviceType").selectOption("plug");
+    await v.waitForTimeout(300);
+    await tid(v, "ff-procedureDate").fill("2026-10-01");
+    await tid(v, "ff-procedureDate").press("Tab");
+    await tid(v, "ff-scanDate").fill("2026-11-15");
+    await tid(v, "ff-scanDate").press("Tab");
+    await v.waitForTimeout(300);
+    check(numAt((await derivedOf("daysAfter")).value, /^(\d+)/) === 45, "術後日数は真値 45 日（2026-10-01 → 2026-11-15）", await derivedOf("daysAfter"));
+    await typeIn("nominalDiameter", "50");
+    const dev = await captureLength("maxDiameter", lengthIds[0]);
+    const comp = numAt((await derivedOf("compression")).value, /^(-?\d+\.\d)/);
+    check(near(comp, ((50 - lenTruth(L1)) / 50) * 100, 2 * lenTol) && near(comp, ((50 - dev) / 50) * 100, 0.151), "圧縮率は真値 20.0%（(公称 50 − 実測 40 mm) ÷ 50。画面の径は 0.1 mm に丸めた表示なので、突き合わせの許容は 0.15 ポイント）", { comp, dev });
+    check(/しきい値|基準/.test(await textOf(v, "ff-noThresholdNote")), "しきい値を出さない旨の注記が出る", await textOf(v, "ff-noThresholdNote"));
+    await tid(v, "ff-compression-value").scrollIntoViewIfNeeded();
+    await shot("4d-findings-laa.png");
+    await tid(v, "ff-scanDate").fill("2026-09-01");
+    await tid(v, "ff-scanDate").press("Tab");
+    await v.waitForTimeout(300);
+    const dNeg = await derivedOf("daysAfter");
+    check(dNeg.value === "—" && /術式日より前/.test(dNeg.detail), "撮影日が術式日より前だと、術後日数を出さない（負例）", dNeg);
+    await tid(v, "ff-scanDate").fill("2026-11-15");
+    await tid(v, "ff-scanDate").press("Tab");
+    await v.waitForTimeout(300);
+    await saveAndReopen("laa-device", "左心耳", 1);
+    check((await tid(v, "findings-previous").count()) === 1, "保存して開き直すと「前回の記録」の箱が出る", await textOf(v, "findings-previous"));
+    check((await tid(v, "ff-procedureDate").inputValue()) === "2026-10-01" && (await tid(v, "ff-deviceType").inputValue()) === "plug" && numAt(await textOf(v, "ff-maxDiameter-value"), /^(\d+\.\d) mm/) === dev && numAt((await derivedOf("compression")).value, /^(-?\d+\.\d)/) === comp, "左心耳: 日付・型・実測の最大径・圧縮率が保存した値で戻る", { max: await textOf(v, "ff-maxDiameter-value"), comp: (await derivedOf("compression")).value });
+
+    // FFR-CT の解析の前の確認: 画像の属性から読む値
+    await useTemplate("ffrct-precheck");
+    check(/^120(\.0)? kV/.test(await textOf(v, "ff-kvp-value")) && /KERNEL-A/.test(await textOf(v, "ff-kernel-value")) && /^3(\.0)? mm/.test(await textOf(v, "ff-sliceThickness-value")), "FFR-CT: 管電圧 120 kV・再構成関数・スライス厚 3 mm を属性から読む", { kvp: await textOf(v, "ff-kvp-value"), kernel: await textOf(v, "ff-kernel-value"), thickness: await textOf(v, "ff-sliceThickness-value") });
+    check(/不明/.test(await textOf(v, "ff-heartRate-value")) && /不明/.test(await textOf(v, "ff-manufacturer-value")), "属性に無い値（心拍数・装置メーカー）は「不明」と出す（値を作らない）", { hr: await textOf(v, "ff-heartRate-value"), maker: await textOf(v, "ff-manufacturer-value") });
+    {
+      const items = await selectsWith("yes");
+      const initial = await Promise.all(items.map((id) => tid(v, id).inputValue()));
+      check(items.length >= 6 && initial.every((x) => x === "unknown"), `FFR-CT: 確認項目が ${items.length} 個あり、初期値はすべて「不明」`, initial);
+      await tid(v, items[0]).selectOption("yes");
+      await tid(v, items[1]).selectOption("no");
+      await v.waitForTimeout(300);
+      await shot("4e-findings-ffrct.png");
+      await saveAndReopen("ffrct-precheck", "FFR-CT", 1);
+      const back = await Promise.all(items.map((id) => tid(v, id).inputValue()));
+      check(back[0] === "yes" && back[1] === "no" && back.slice(2).every((x) => x === "unknown"), "FFR-CT: 選んだ 2 項目（はい・いいえ）が戻り、残りは「不明」のまま", back);
+      check(/^120(\.0)? kV/.test(await textOf(v, "ff-kvp-value")), "FFR-CT: 開き直しても、属性の値は画像から読み直して出る", await textOf(v, "ff-kvp-value"));
+    }
+
+    // 心外の所見の確認: 13 領域を入力 → 保存 → 開き直し
+    await useTemplate("extracardiac");
+    {
+      const regions = await selectsWith("outOfFov");
+      const initial = await Promise.all(regions.map((id) => tid(v, id).inputValue()));
+      check(regions.length === 13 && initial.every((x) => x === "unchecked"), "心外の所見: 領域は 13 個で、初期値はすべて「未確認」", { n: regions.length, initial });
+      const want = regions.map((_, i) => (i === 0 ? "finding" : i === 1 ? "outOfFov" : i === 12 ? "unchecked" : "noFinding"));
+      for (let i = 0; i < regions.length; i++) if (want[i] !== "unchecked") await tid(v, regions[i]).selectOption(want[i]);
+      await v.waitForTimeout(300);
+      await shot("4g-findings-extracardiac-filled.png");
+      await saveAndReopen("extracardiac", "心外の所見", 1);
+      const back = await Promise.all(regions.map((id) => tid(v, id).inputValue()));
+      check(JSON.stringify(back) === JSON.stringify(want), "心外の所見: 13 領域の値（所見あり 1・視野の外 1・所見なし 10・未確認 1）が保存した値で戻る", back);
+    }
     await closeFindings(v);
 
     // ---------------------------------------------------------------- CT の ECV
@@ -453,10 +616,11 @@ async function main(): Promise<void> {
     await shot("6-ecv-result.png");
 
     console.log("\n[10] 保存して、外部 AI 向けのツールで読む");
+    const noticesBeforeEcv = (await noticesOf()).length;
     await tid(v, "ct-ecv-save").click();
     await v.waitForTimeout(1500);
     notices = await noticesOf();
-    check(notices.length === 3 && /保存/.test(notices[2]), "保存の通知が出る", notices);
+    check(notices.length === noticesBeforeEcv + 1 && /保存/.test(notices[notices.length - 1]), "保存の通知が出る", notices.slice(noticesBeforeEcv));
     const saved = await textOf(v, "ct-ecv-last-saved");
     check(near(numAt(saved, /ECV (\d+\.\d) %/), truth.ecvPct, 0.051) && numAt(saved, /（(\d+) 件目）/) === 1, "「最後の保存」に ECV と 1 件目が出る", saved);
     const gotTool = await mcp.call(TOOL, {});
@@ -513,7 +677,7 @@ async function main(): Promise<void> {
     void ew;
 
     console.log("\n[12] 画像の大きさ");
-    check(size.dpr === 1 && shots.length === 8 && shots.every((s) => s.w === size.width && s.h === size.height), `撮影した画像は ${shots.length} 枚とも窓と同じ大きさ（${size.width}×${size.height}、拡大率 ${size.dpr}）`, shots);
+    check(size.dpr === 1 && shots.length === 14 && shots.every((s) => s.w === size.width && s.h === size.height), `撮影した画像は ${shots.length} 枚とも窓と同じ大きさ（${size.width}×${size.height}、拡大率 ${size.dpr}）`, shots);
     await v.close();
   } finally {
     mcp?.close();
