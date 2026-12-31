@@ -9,9 +9,11 @@
 import { useEffect, useState } from "react";
 import { fetchSeries, listDicomSegInstances, readDicomSeg, readDicomSegSegments } from "../api";
 import { useI18n } from "../i18n/i18n";
-import type { LabelVolume } from "../viewer/labelVolume";
 import { requestRemoteMaskFrames, requestRemoteRois } from "../viewer/maskBridge";
-import { framesToLabelVolume } from "../viewer/maskFrames";
+import { placeMaskFrames, type VolumePlacement } from "../viewer/maskFrames";
+import { emptyRejectCounts, totalRejected } from "../viewer/segFramePlacement";
+import { rejectReasons } from "../viewer/segImport";
+import { regridText, segReasonText } from "../viewer2d/SegImportDialogs";
 import type { LoadedVolume } from "./loadVolume";
 import { labelVolumeToPath } from "./maskPath";
 import { addPath, updatePaths } from "./pathStore";
@@ -22,9 +24,11 @@ interface Source {
   label: string;
   color: [number, number, number] | null;
   /** マスクを、この窓の体積の格子へ載せる。載らなければ null。 */
-  load: () => Promise<LabelVolume | null>;
+  load: () => Promise<VolumePlacement | null>;
 }
-type Outcome = { kind: "added"; name: string; n: number; mm: number } | { kind: "error"; key: "mismatch" | "noCenterline" | "failed"; name: string };
+type Outcome =
+  | { kind: "added"; name: string; n: number; mm: number; note?: string }
+  | { kind: "error"; key: "mismatch" | "noCenterline" | "failed"; name: string; reasons?: string };
 
 async function listSources(v: LoadedVolume): Promise<Source[]> {
   const seriesUid = v.series.seriesInstanceUid;
@@ -43,7 +47,7 @@ async function listSources(v: LoadedVolume): Promise<Source[]> {
           color: seg.color,
           load: async () => {
             const r = await readDicomSeg(v.studyUid, s.seriesInstanceUid, [seg.number], sop);
-            return framesToLabelVolume(r, v.geom, seg.number, v.sopToK);
+            return placeMaskFrames(r, v.geom, { segmentIndex: seg.number, sopToK: v.sopToK, imageFrameOfReferenceUid: v.frameOfReferenceUid });
           },
         });
       }
@@ -58,7 +62,7 @@ async function listSources(v: LoadedVolume): Promise<Source[]> {
       color: e.color,
       load: async () => {
         const frames = e.kind === "shape" ? await requestRemoteMaskFrames(e.windowId, "", undefined, 8000, e.annotationUid) : await requestRemoteMaskFrames(e.windowId, e.segmentationId, e.segmentIndex);
-        return frames ? framesToLabelVolume(frames, v.geom, e.kind === "shape" ? 1 : e.segmentIndex, v.sopToK) : null;
+        return frames ? placeMaskFrames(frames, v.geom, { segmentIndex: e.kind === "shape" ? 1 : e.segmentIndex, sopToK: v.sopToK, imageFrameOfReferenceUid: v.frameOfReferenceUid }) : null;
       },
     });
   }
@@ -85,14 +89,21 @@ export function MaskPathDialog({ loaded, onClose }: { loaded: LoadedVolume; onCl
     await new Promise((r) => setTimeout(r, 16)); // 「処理中」を先に描いてから、重い計算に入る
     let result: Outcome;
     try {
-      const lv = await src.load();
-      if (!lv) result = { kind: "error", key: "mismatch", name: src.label };
-      else {
+      const placed = await src.load();
+      const rejected = placed?.rejected ?? emptyRejectCounts();
+      // 一部の面が載らないマスクから中心線を作ると、欠けた経路になる。使わずに理由を出す
+      const lv = totalRejected(rejected) > 0 ? null : (placed?.lv ?? null);
+      if (!lv) {
+        const onlySize = totalRejected(rejected) === rejected.sizeMismatch;
+        const reasons = onlySize ? undefined : rejectReasons(rejected).map((r) => segReasonText(t, r)).join(" ");
+        result = { kind: "error", key: "mismatch", name: src.label, ...(reasons ? { reasons } : {}) };
+      } else {
         const p = labelVolumeToPath(lv);
         if (!p.ok) result = { kind: "error", key: "noCenterline", name: src.label };
         else {
           updatePaths((s) => addPath(s, p.points, src.label.slice(0, 40)));
-          result = { kind: "added", name: src.label, n: p.points.length, mm: p.lengthMm };
+          const note = placed?.regrid ? t("roiMgr.regrid.toast", { detail: regridText(t, placed.regrid) }) : undefined;
+          result = { kind: "added", name: src.label, n: p.points.length, mm: p.lengthMm, ...(note ? { note } : {}) };
         }
       }
     } catch {
@@ -129,7 +140,11 @@ export function MaskPathDialog({ loaded, onClose }: { loaded: LoadedVolume; onCl
         )}
         {outcome && (
           <div style={outcome.kind === "added" ? okNote : note} role={outcome.kind === "added" ? "status" : "alert"} data-testid="ve-mask-message" data-kind={outcome.kind === "added" ? "added" : outcome.key}>
-            {outcome.kind === "added" ? t("virtualEndo.mask.added", { name: outcome.name, n: outcome.n, mm: outcome.mm.toFixed(1) }) : t(`virtualEndo.mask.${outcome.key}`, { name: outcome.name })}
+            {outcome.kind === "added"
+              ? [t("virtualEndo.mask.added", { name: outcome.name, n: outcome.n, mm: outcome.mm.toFixed(1) }), outcome.note].filter(Boolean).join("\n")
+              : outcome.reasons
+                ? `${t("virtualEndo.mask.refused", { name: outcome.name })}\n${outcome.reasons}`
+                : t(`virtualEndo.mask.${outcome.key}`, { name: outcome.name })}
           </div>
         )}
         <div style={{ display: "flex", justifyContent: "flex-end" }}>

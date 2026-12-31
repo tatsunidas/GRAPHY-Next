@@ -142,6 +142,7 @@ const dict: Record<string, string> = {
   "virtualEndo.mask.busy": "中心線を計算中…",
   "virtualEndo.mask.added": "「{{name}}」から、経路を足しました（{{n}} 点・{{mm}} mm）。向きが逆なら「向きを反転」を使ってください。",
   "virtualEndo.mask.mismatch": "「{{name}}」を使えませんでした: このシリーズの画像に重なるマスクではありません（別のシリーズのマスクか、画素数が違います）。このシリーズで作ったマスクを選んでください。",
+  "virtualEndo.mask.refused": "「{{name}}」を使えませんでした。",
   "virtualEndo.mask.noCenterline": "「{{name}}」から中心線を作れませんでした: マスクが小さすぎるか、管の形ではありません。管に沿って塗ったマスクを選ぶか、断面のダブルクリックで経路を引いてください。",
   "virtualEndo.mask.failed": "「{{name}}」を読めませんでした: マスクの取得に失敗しました。2D ビューアのウィンドウが開いているか確かめて、もう一度選んでください。",
   "virtualEndo.mask.close": "閉じる",

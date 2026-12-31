@@ -273,6 +273,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [phaseFps, setPhaseFps] = useState(10);
   // 体積のスライス順の SOP → k（2D の ROI を描かれている画像に合わせて載せる）と、間隔が不均一なときの各間隔。
   const [sopToK, setSopToK] = useState<Map<string, number> | undefined>(undefined);
+  /** 体積の元画像の Frame of Reference UID（格子の違う SEG を当てる条件）。 */
+  const [imageForUid, setImageForUid] = useState<string | null>(null);
   const [depthNote, setDepthNote] = useState<VolumeDepthNote | null>(null);
   // 描画の種別（ソフトウェア描画のときだけヘッダに印を出す。fw/render-environment-design.md）。
   const [renderKind, setRenderKind] = useState<RenderKind | null>(null);
@@ -418,7 +420,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [cropSave, setCropSave] = useState<(NonNullable<typeof cropSourceRef.current> & { instances: Instance[]; box: PatientBox }) | null>(null);
   /** DICOM SEG の保存・適用に使う元シリーズの参照。連結の体積・格子を作り直した体積では無い。 */
   const sr0 = seriesRef.current;
-  const segCtx: CutSegContext | undefined = sr0 && sopToK ? { studyUid: sr0.studyUid, seriesUid: sr0.seriesUid, c: sr0.c, t: sr0.t, sopToK } : undefined;
+  const segCtx: CutSegContext | undefined = sr0 && sopToK ? { studyUid: sr0.studyUid, seriesUid: sr0.seriesUid, c: sr0.c, t: sr0.t, sopToK, frameOfReferenceUid: imageForUid } : undefined;
   const segCtxRef = useRef<CutSegContext | undefined>(undefined);
   segCtxRef.current = segCtx;
   /** 3D 定規の保存を担う同期（患者・シリーズ・解除）。シーンを破棄する前に {@link releaseMeasures} で閉じる。 */
@@ -891,8 +893,11 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const sops = ids.map((id) => sopFromImageId(id) ?? (((metaData.get("sopCommonModule", id) ?? {}) as any).sopInstanceUID as string | undefined));
           setSopToK(sopGridIndexMap(sops, b.grid?.gridIndexOf, ids.map(frameNumberOfImageId)));
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          setImageForUid(((metaData.get("imagePlaneModule", ids[0]!) ?? {}) as any).frameOfReferenceUID ?? null);
         } else {
           setSopToK(undefined);
+          setImageForUid(null);
         }
         setDepthNote(volumeDepthNote(b.geometry, b.grid));
         setVolumeDepth({
@@ -2370,6 +2375,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 pointSection={<RefPointSection refPoints={refPoints} active={pointMode} onToggle={togglePoint} />}
                 geom={sceneGeom}
                 sopToK={sopToK}
+                imageFrameOfReferenceUid={imageForUid}
                 onStartCut={startCut}
                 onCreateSurface={() => setSurfaceOpen(true)}
                 onCutByRoi={cutByRoi}
