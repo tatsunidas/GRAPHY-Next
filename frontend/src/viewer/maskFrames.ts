@@ -16,7 +16,9 @@ import { setRoiMaskMeta, getRoiMaskMeta, getMaskSegments } from "./roiMaskStore"
 import { worldToVoxel, type LabelVolume, type VolumeGeom } from "./labelVolume";
 import { segmentRoiLabel, selectSegmentIndices } from "./maskBridgeCore";
 import { maskMeshVolumeOf } from "./maskVolume";
-import { emptyRejectCounts, ippToleranceMm, placeSegFrame, type SegRejectCounts } from "./segFramePlacement";
+import { buildSopFrameIndex, emptyRejectCounts, ippToleranceMm, placeSegFrame, type SegRejectCounts } from "./segFramePlacement";
+import { frameNumberOfImageId } from "./imageId";
+import { gridIndexOfRef } from "./depthVolume";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -31,6 +33,11 @@ export interface MaskFrameSource {
   /** 参照元を共有の欄から取った（DICOM SEG の取り込みだけが持つ）。 */
   sharedReference?: boolean;
   imagePositionPatient: V3 | null;
+  /**
+   * 参照元が複数フレームの画像のときのフレーム番号（1 始まり。DICOM SEG の ReferencedFrameNumber）。
+   * 1 フレームの画像と、番号を持たない保存・SEG では無い。
+   */
+  referencedFrameNumbers?: number[] | null;
   /** rows*columns の 0/1 バイト列（行優先）を Base64 エンコードした文字列。 */
   mask: string;
 }
@@ -80,14 +87,6 @@ function planeMeta(imageId: string): AnyObj {
   return (metaData.get("imagePlaneModule", imageId) as AnyObj) ?? {};
 }
 
-function buildSopIndex(imageIds: string[]): Map<string, number> {
-  const map = new Map<string, number>();
-  imageIds.forEach((id, z) => {
-    const s = sopOfImageId(id);
-    if (s) map.set(s, z);
-  });
-  return map;
-}
 
 function base64ToU8(b64: string): Uint8Array {
   const bin = atob(b64);
@@ -129,10 +128,7 @@ export async function importMaskFrames(
   await Promise.all(imageIds.map((id) => imageLoader.loadAndCacheImage(id).catch(() => null)));
   const derived = imageLoader.createAndCacheDerivedLabelmapImages(imageIds);
   const labelmapIds = derived.map((d) => d.imageId);
-  const sopToId = buildSopIndex(imageIds);
-  // 同じ SOP が複数のスライスを持つ（複数フレームの画像）と、共有の参照だけではスライスが決まらない → 位置で当てる
-  const sops = imageIds.map(sopOfImageId);
-  const repeated = new Set(sops.filter((s, i) => s !== null && sops.indexOf(s) !== i));
+  const sopIndex = buildSopFrameIndex(imageIds.map((id) => ({ sop: sopOfImageId(id), frameNumber: frameNumberOfImageId(id) })));
   const frameSize = input.rows * input.columns;
 
   const segmentationId = `graphy-maskimport-${++seq}`;
@@ -155,27 +151,34 @@ export async function importMaskFrames(
     if (seg.description) descByIdx[String(segIndex)] = seg.description;
     if (seg.label) nameByIdx[String(segIndex)] = seg.label;
     for (const fr of seg.frames) {
-      const ref = fr.sharedReference && repeated.has(fr.referencedSopInstanceUid) ? null : fr.referencedSopInstanceUid;
-      const placed = placeSegFrame(ref, fr.imagePositionPatient, sopToId, ippOfZ, imageIds.length, tolMm, strict);
-      if ("reject" in placed) {
-        rejected[placed.reject]++;
+      // 1 つの面が複数のフレームを参照していれば、そのすべてに載せる
+      const zs = new Set<number>();
+      let why: keyof SegRejectCounts | undefined;
+      for (const n of fr.referencedFrameNumbers?.length ? fr.referencedFrameNumbers : [null]) {
+        const placed = placeSegFrame(fr.referencedSopInstanceUid, fr.imagePositionPatient, sopIndex, ippOfZ, imageIds.length, tolMm, strict, n);
+        if ("reject" in placed) why ??= placed.reject;
+        else zs.add(placed.z);
+      }
+      if (!zs.size) {
+        if (why) rejected[why]++;
         continue;
       }
-      const z = placed.z;
       const plane = base64ToU8(fr.mask);
       if (plane.length !== frameSize) continue;
-      const vm = (cache.getImage(labelmapIds[z]) as AnyObj | undefined)?.voxelManager;
-      if (!vm) continue;
-      let touched = false;
-      for (let i = 0; i < frameSize; i++) {
-        if (plane[i] !== 0) {
-          vm.setAtIndex(i, segIndex);
-          touched = true;
+      for (const z of zs) {
+        const vm = (cache.getImage(labelmapIds[z]) as AnyObj | undefined)?.voxelManager;
+        if (!vm) continue;
+        let touched = false;
+        for (let i = 0; i < frameSize; i++) {
+          if (plane[i] !== 0) {
+            vm.setAtIndex(i, segIndex);
+            touched = true;
+          }
         }
-      }
-      if (touched) {
-        if (!modifiedByZ.has(segIndex)) modifiedByZ.set(segIndex, new Set());
-        modifiedByZ.get(segIndex)!.add(z);
+        if (touched) {
+          if (!modifiedByZ.has(segIndex)) modifiedByZ.set(segIndex, new Set());
+          modifiedByZ.get(segIndex)!.add(z);
+        }
       }
     }
     if (seg.color) {
@@ -365,6 +368,19 @@ function u8ToBase64(u8: Uint8Array): string {
 }
 
 /**
+ * マスクの元画像が全スライスとも患者位置を持つか。持たないスライスの塗りは {@link extractMaskFrames} に出ないので、
+ * 抽出が空でも「前景が無い」とは言えない。
+ */
+export function maskSlicesHavePositions(segmentationId: string): boolean {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const labelmapIds = (csSeg as any).getLabelmapImageIds?.(segmentationId) as string[] | undefined;
+  return !!labelmapIds?.length && labelmapIds.every((lm) => {
+    const src = (cache.getImage(lm) as AnyObj | undefined)?.referencedImageId;
+    return !!src && !!planeMeta(src).imagePositionPatient;
+  });
+}
+
+/**
  * 既存の Mask（segmentationId）を `MaskFramesInput` 形へ抽出する（`importMaskFrames` の逆）。
  * ウィンドウ間マスク同期（`maskBridge.ts`）が、他ウィンドウへ渡すフレームデータを組み立てるのに使う。
  * 幾何が引けない（source imageId が cache に無い）スライスはスキップ。
@@ -381,6 +397,7 @@ export function extractMaskFrames(segmentationId: string, onlySegment?: number):
   let cols = 0;
   const ippByZ: (V3 | undefined)[] = new Array(labelmapIds.length);
   const sopByZ: (string | undefined)[] = new Array(labelmapIds.length);
+  const frameNumberByZ: (number | null)[] = new Array(labelmapIds.length).fill(null);
   for (let z = 0; z < labelmapIds.length; z++) {
     const src = srcIds[z];
     if (!src) continue;
@@ -392,6 +409,7 @@ export function extractMaskFrames(segmentationId: string, onlySegment?: number):
     const ipp = pm.imagePositionPatient as V3 | undefined;
     if (ipp) ippByZ[z] = [Number(ipp[0]), Number(ipp[1]), Number(ipp[2])];
     sopByZ[z] = sopOfImageId(src) ?? undefined;
+    frameNumberByZ[z] = frameNumberOfImageId(src);
   }
   if (!rows || !cols) return null;
   const frameSize = rows * cols;
@@ -424,6 +442,8 @@ export function extractMaskFrames(segmentationId: string, onlySegment?: number):
     for (let z = 0; z < labelmapIds.length; z++) {
       const ipp = ippByZ[z];
       const sop = sopByZ[z];
+      const n = frameNumberByZ[z];
+      // 患者位置の無いスライスは出さない。動画などは塗りがフレームごとに分かれないので、保存すると誤ったフレームに残る
       if (!ipp || !sop) continue;
       const vm = (cache.getImage(labelmapIds[z]) as AnyObj | undefined)?.voxelManager;
       if (!vm) continue;
@@ -442,7 +462,12 @@ export function extractMaskFrames(segmentationId: string, onlySegment?: number):
       }
       if (!anyOnSlice) continue;
       any = true;
-      frames.push({ referencedSopInstanceUid: sop, imagePositionPatient: ipp, mask: u8ToBase64(plane) });
+      frames.push({
+        referencedSopInstanceUid: sop,
+        imagePositionPatient: ipp,
+        ...(n !== null ? { referencedFrameNumbers: [n] } : {}),
+        mask: u8ToBase64(plane),
+      });
     }
     if (!frames.length || !any) continue;
     const label = segmentRoiLabel(meta, segIndex, single);
@@ -481,17 +506,19 @@ export function framesToLabelVolume(
       const idx = worldToVoxel(geom, fr.imagePositionPatient);
       // フレーム IPP は当該スライスの voxel(0,0) 実座標のはず。面内残差が大きければ幾何不一致とみなす。
       if (Math.abs(idx[0]) > 0.5 || Math.abs(idx[1]) > 0.5) continue;
-      const bySop = fr.referencedSopInstanceUid ? sopToK?.get(fr.referencedSopInstanceUid) : undefined;
-      const k = bySop ?? Math.round(idx[2]);
-      if (k < 0 || k >= nz) continue;
+      const bySop = gridIndexOfRef(sopToK, fr.referencedSopInstanceUid, fr.referencedFrameNumbers);
+      const ks = bySop.length ? bySop : [Math.round(idx[2])];
       const plane = base64ToU8(fr.mask);
       if (plane.length !== frameSize) continue;
-      const base = k * nx * ny;
-      const writeValue = segmentIndex != null ? 1 : segIndex;
-      for (let i = 0; i < frameSize; i++) {
-        if (plane[i] !== 0) {
-          data[base + i] = writeValue;
-          any = true;
+      for (const k of ks) {
+        if (k < 0 || k >= nz) continue;
+        const base = k * nx * ny;
+        const writeValue = segmentIndex != null ? 1 : segIndex;
+        for (let i = 0; i < frameSize; i++) {
+          if (plane[i] !== 0) {
+            data[base + i] = writeValue;
+            any = true;
+          }
         }
       }
     }

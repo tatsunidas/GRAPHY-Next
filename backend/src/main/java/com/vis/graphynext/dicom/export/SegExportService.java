@@ -74,6 +74,9 @@ public class SegExportService {
         WebDicomDataService web = webProvider != null ? webProvider.getIfAvailable() : null;
         // 参照シリーズ属性テンプレート: standalone はローカル、web は WADO-RS /metadata の先頭インスタンス。
         Attributes tmpl;
+        // 参照フレーム番号を書くのは、参照元が複数フレームの画像のときだけ（番号を受け取ったときだけ調べる）。
+        boolean numbered = hasFrameNumbers(req);
+        Set<String> multiFrameSops = new java.util.HashSet<>();
         if (web != null) {
             List<Attributes> metas = web.seriesMetadata(req.studyInstanceUid(), req.seriesInstanceUid());
             if (metas.isEmpty()) {
@@ -81,6 +84,9 @@ public class SegExportService {
                         + req.studyInstanceUid() + ", series=" + req.seriesInstanceUid() + ")");
             }
             tmpl = metas.get(0);
+            if (numbered) {
+                metas.forEach(m -> addIfMultiFrame(multiFrameSops, m));
+            }
         } else {
             List<Path> srcFiles = storage.resolveFiles(req.studyInstanceUid(), List.of(req.seriesInstanceUid()));
             if (srcFiles.isEmpty()) {
@@ -88,6 +94,11 @@ public class SegExportService {
                         + ", series=" + req.seriesInstanceUid() + ")");
             }
             tmpl = readHeader(srcFiles.get(0));
+            if (numbered) {
+                for (Path f : srcFiles) {
+                    addIfMultiFrame(multiFrameSops, readHeader(f));
+                }
+            }
         }
 
         final int rows = req.rows();
@@ -238,7 +249,8 @@ public class SegExportService {
                         }
                     }
                 }
-                perFrame.add(perFrameItem(s.number(), spatialIdx, fr, srcClassUid));
+                perFrame.add(perFrameItem(s.number(), spatialIdx, fr, srcClassUid,
+                        multiFrameSops.contains(fr.sopInstanceUid())));
                 if (fr.sopInstanceUid() != null && !fr.sopInstanceUid().isBlank()) {
                     refSops.add(fr.sopInstanceUid());
                 }
@@ -272,6 +284,21 @@ public class SegExportService {
     }
 
     // --- helpers ---
+
+    private static boolean hasFrameNumbers(SegExportRequest req) {
+        if (req.labelPlanes() != null) {
+            return req.labelPlanes().planes() != null
+                    && req.labelPlanes().planes().stream().anyMatch(p -> p.frameNumber() != null);
+        }
+        return req.segments().stream()
+                .anyMatch(s -> s.frames() != null && s.frames().stream().anyMatch(f -> f.frameNumber() != null));
+    }
+
+    private static void addIfMultiFrame(Set<String> sops, Attributes header) {
+        if (header.getInt(Tag.NumberOfFrames, 1) > 1) {
+            sops.add(header.getString(Tag.SOPInstanceUID));
+        }
+    }
 
     private void validate(SegExportRequest req) {
         if (req.studyInstanceUid() == null || req.studyInstanceUid().isBlank()
@@ -376,7 +403,8 @@ public class SegExportService {
             List<SegExportRequest.Frame> frames = new ArrayList<>();
             for (int z : present.get(i)) {
                 SegExportRequest.Plane pl = lp.planes().get(z);
-                SegExportRequest.Frame fr = new SegExportRequest.Frame(pl.sopInstanceUid(), pl.imagePositionPatient(), null);
+                SegExportRequest.Frame fr = new SegExportRequest.Frame(pl.sopInstanceUid(), pl.imagePositionPatient(), null,
+                        pl.frameNumber());
                 frames.add(fr);
                 sources.put(fr, new LabelSource(planes.get(z), l.value()));
             }
@@ -425,7 +453,8 @@ public class SegExportService {
         return item;
     }
 
-    private Attributes perFrameItem(int segNumber, int spatialIdx, SegExportRequest.Frame fr, String srcClassUid) {
+    private Attributes perFrameItem(int segNumber, int spatialIdx, SegExportRequest.Frame fr, String srcClassUid,
+                                    boolean multiFrameSource) {
         Attributes item = new Attributes();
         Sequence fc = item.newSequence(Tag.FrameContentSequence, 1);
         Attributes fcItem = new Attributes();
@@ -450,6 +479,9 @@ public class SegExportService {
             Attributes siItem = new Attributes();
             siItem.setString(Tag.ReferencedSOPClassUID, VR.UI, srcClassUid);
             siItem.setString(Tag.ReferencedSOPInstanceUID, VR.UI, fr.sopInstanceUid());
+            if (multiFrameSource && fr.frameNumber() != null && fr.frameNumber() > 0) {
+                siItem.setInt(Tag.ReferencedFrameNumber, VR.IS, fr.frameNumber());
+            }
             si.add(siItem);
             di.add(diItem);
         }

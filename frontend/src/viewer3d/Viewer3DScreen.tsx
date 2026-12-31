@@ -40,7 +40,7 @@ import type { PhaseInfo } from "../viewer/temporalConcat";
 import { MIN_SLAB_MM, finestVoxelMm, tooFineForVolumeRendering } from "../viewer/volumeScale";
 import { useDeviceClass } from "../mobile/useDeviceClass";
 import { Centerline3D } from "../viewer/centerline";
-import { imageIdForInstance, imageIdForCell } from "../viewer/imageId";
+import { imageIdForInstance, imageIdForCell, frameNumberOfImageId, sopFromImageId } from "../viewer/imageId";
 import { cache, metaData, volumeLoader } from "@cornerstonejs/core";
 import { buildMprVolume } from "../viewer/mpr";
 import { SliceDuplicatesError, sopGridIndexMap, volumeDepthNote, type VolumeDepthNote } from "../viewer/depthVolume";
@@ -887,9 +887,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         if (b.sortedImageIds) {
           const ids = b.sortedImageIds;
           // 体積のスライス順の SOP → 格子番号（2D の ROI を、描かれている画像と同じスライスに載せる。補間した面には載せない）。
+          // 切り出したフレームは画像内の SOP が別の値になるので、URL の SOP（元のファイル）を先に使う。
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const sops = ids.map((id) => ((metaData.get("sopCommonModule", id) ?? {}) as any).sopInstanceUID as string | undefined);
-          setSopToK(sopGridIndexMap(sops, b.grid?.gridIndexOf));
+          const sops = ids.map((id) => sopFromImageId(id) ?? (((metaData.get("sopCommonModule", id) ?? {}) as any).sopInstanceUID as string | undefined));
+          setSopToK(sopGridIndexMap(sops, b.grid?.gridIndexOf, ids.map(frameNumberOfImageId)));
         } else {
           setSopToK(undefined);
         }

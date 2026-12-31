@@ -29,7 +29,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   http.fetchSeries.mockResolvedValue([{ seriesInstanceUid: "SEG1", modality: "SEG", seriesDescription: "[Plugin] whole body" }]);
   http.instances.mockResolvedValue([inst("1.1", "[Plugin] whole body")]);
-  mf.importMaskFrames.mockImplementation(async (_vp, chunk) => ({ segmentationId: "x", segmentCount: chunk.segments.length, rejected: { otherSeries: 0, positionMismatch: 0, noPosition: 0, sizeMismatch: 0 } }));
+  mf.importMaskFrames.mockImplementation(async (_vp, chunk) => ({ segmentationId: "x", segmentCount: chunk.segments.length, rejected: { otherSeries: 0, positionMismatch: 0, noPosition: 0, frameNotShown: 0, frameUnknown: 0, sizeMismatch: 0 } }));
 });
 
 describe("importSegForCurrentView（大きな SEG と、失敗の区別）", () => {

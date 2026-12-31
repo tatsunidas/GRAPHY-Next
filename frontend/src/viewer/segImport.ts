@@ -33,7 +33,7 @@ export type SegImportReason =
   | { kind: "pixelLength"; expected: number; actual: number }
   | { kind: "compressed" | "unsupportedBits" | "readFailed" | "noForeground" | "sizeMismatch" }
   | { kind: "tooLarge"; bytes: number }
-  | { kind: "noRecord" | "otherSeries" | "positionMismatch"; frames: number };
+  | { kind: "noRecord" | "otherSeries" | "positionMismatch" | "frameNotShown" | "frameUnknown"; frames: number };
 
 /** SEG 1 件の結果。`segments` は塗りにできたセグメント数。 */
 export interface SegImportOutcome {
@@ -78,6 +78,8 @@ function rejectReasons(c: SegRejectCounts): SegImportReason[] {
   if (c.otherSeries > 0) out.push({ kind: "otherSeries", frames: c.otherSeries });
   if (c.positionMismatch > 0) out.push({ kind: "positionMismatch", frames: c.positionMismatch });
   if (c.noPosition > 0) out.push({ kind: "noRecord", frames: c.noPosition });
+  if (c.frameNotShown > 0) out.push({ kind: "frameNotShown", frames: c.frameNotShown });
+  if (c.frameUnknown > 0) out.push({ kind: "frameUnknown", frames: c.frameUnknown });
   return out;
 }
 

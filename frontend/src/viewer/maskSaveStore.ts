@@ -20,7 +20,7 @@ import { HttpError } from "../http";
 import { emitToast } from "./toast";
 import { scopeBaseOf } from "./phaseRoi";
 import { getViewerContext } from "./viewerContext";
-import { extractMaskFrames, importMaskFrames } from "./maskFrames";
+import { extractMaskFrames, importMaskFrames, maskSlicesHavePositions } from "./maskFrames";
 import { isPluginLabelVolume } from "./labelVolumeOrigin";
 import { getRoiMaskMeta, setRoiMaskMeta, subscribeRoiMaskDeleted, subscribeRoiMaskStore } from "./roiMaskStore";
 import {
@@ -160,8 +160,7 @@ export function flush(): Promise<void> {
 /** 幾何（行・列・元画像の位置）が引ける＝「前景が無い」を「引けなかった」と取り違えない。 */
 function hasGeometry(maskId: string): boolean {
   try {
-    const ids = (csSeg as AnyObj).getLabelmapImageIds?.(maskId) as string[] | undefined;
-    return !!ids?.length;
+    return maskSlicesHavePositions(maskId);
   } catch {
     return false;
   }

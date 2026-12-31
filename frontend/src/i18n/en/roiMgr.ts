@@ -274,6 +274,8 @@ const dict: Record<string, string> = {
   "roiMgr.segReason.noRecord": "{{n}} frame(s): no record of which image to overlay, and no position either.",
   "roiMgr.segReason.otherSeries": "{{n}} frame(s): they refer to images that are not in the displayed series.",
   "roiMgr.segReason.positionMismatch": "{{n}} frame(s): the position does not match the images of the displayed series (the grid is shifted).",
+  "roiMgr.segReason.frameNotShown": "{{n}} frame(s): the referenced frame of the image is not in the displayed stack (for example, another phase).",
+  "roiMgr.segReason.frameUnknown": "{{n}} frame(s): they refer to a multi-frame image, but which frame to overlay them on is not known.",
   "roiMgr.defineSphere": "Define parametric 3D sphere from circle ROI (live cross-section on all slices)",
   "roiMgr.spheres": "3D spheres (parametric)",
   "roiMgr.radiusMm": "Radius (mm)",

@@ -1148,6 +1148,8 @@ export interface SegExportFrame {
   sopInstanceUid: string;
   imagePositionPatient: [number, number, number];
   mask: string; // rows*cols の 0/1 バイト列を Base64
+  /** 参照元が複数フレームの画像のときのフレーム番号（1 始まり）。 */
+  frameNumber?: number;
 }
 export interface SegExportSegment {
   number: number;
@@ -1183,7 +1185,7 @@ export interface SegExportRequest {
   labelPlanes?: {
     bytesPerVoxel: 1 | 2;
     labels: { value: number; label: string; color?: [number, number, number] | null; description?: string | null; trackingId?: string | null }[];
-    planes: { sopInstanceUid: string; imagePositionPatient: [number, number, number]; data: string }[];
+    planes: { sopInstanceUid: string; imagePositionPatient: [number, number, number]; data: string; frameNumber?: number }[];
   } | null;
 }
 export interface SegExportResult {
@@ -1321,6 +1323,8 @@ export interface SegImportFrame {
   mask: string; // rows*columns の 0/1 バイト列を Base64
   /** 参照元を共有の欄から取った（フレームごとの参照が無い）。 */
   sharedReference?: boolean;
+  /** 参照元のフレーム番号（1 始まり）。記録が無ければ null。 */
+  referencedFrameNumbers?: number[] | null;
 }
 export interface SegImportSegment {
   number: number;
