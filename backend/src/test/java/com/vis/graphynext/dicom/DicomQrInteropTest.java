@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom;
 
+import com.vis.graphynext.TestProcesses;
 import com.vis.graphynext.dicom.qr.Dcm4cheTools;
 import com.vis.graphynext.dicom.qr.DimseQrService;
 import com.vis.graphynext.dicom.store.DicomStorageService;
@@ -191,10 +192,10 @@ class DicomQrInteropTest {
                 cmd.add("--ae-config");
                 cmd.add(aeConfig.toString());
             }
-            Process p = new ProcessBuilder(cmd).redirectErrorStream(true)
-                    .redirectOutput(peerDir.resolve("dcmqrscp.log").toFile()).start();
+            Process p = TestProcesses.track(new ProcessBuilder(cmd).redirectErrorStream(true)
+                    .redirectOutput(peerDir.resolve("dcmqrscp.log").toFile()).start());
             if (!waitForPort(port, 10_000)) {
-                p.destroyForcibly();
+                TestProcesses.destroyTree(p);
                 throw new IllegalStateException("dcmqrscp が起動しない");
             }
             // ファントムを storescu で投入
@@ -206,7 +207,8 @@ class DicomQrInteropTest {
                     "-c", "DCMQRSCP@127.0.0.1:" + port,
                     file.toString()).redirectErrorStream(true).inheritIO().start();
             if (!store.waitFor(30, TimeUnit.SECONDS) || store.exitValue() != 0) {
-                p.destroyForcibly();
+                TestProcesses.destroyTree(store);
+                TestProcesses.destroyTree(p);
                 throw new IllegalStateException("storescu によるファントム投入に失敗");
             }
             return new Peer(p, port);
@@ -214,14 +216,7 @@ class DicomQrInteropTest {
 
         @Override
         public void close() {
-            process.destroy();
-            try {
-                if (!process.waitFor(10, TimeUnit.SECONDS)) {
-                    process.destroyForcibly();
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            TestProcesses.destroyTree(process);
         }
     }
 
