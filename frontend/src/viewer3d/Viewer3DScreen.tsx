@@ -74,6 +74,7 @@ import { Viewer3DMeasureOverlay } from "./Viewer3DMeasureOverlay";
 import { Viewer3DPointOverlay } from "./Viewer3DPointOverlay";
 import { RefPointSection } from "./RefPointSection";
 import { useRefPoints } from "./useRefPoints";
+import { ClipBoxPanel } from "./ClipBoxPanel";
 import type { PointContext } from "../viewer/pointBridge";
 import { derivePatientKey } from "../viewer/patientKey";
 import { Viewer3DCinematicOverlay } from "./Viewer3DCinematicOverlay";
@@ -310,6 +311,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         if (v) v.setCinematic({ ...v.getCinematic(), enabled: on });
       },
       setCropExtent: (extent) => viewRef.current?.setCropExtentForTest(extent),
+      setHandlePlanes: (planes) => viewRef.current?.setHandlePlanesForTest(planes),
+      getCropExtent: () => viewRef.current?.getPickState().clipExtent ?? null,
       getState: () => {
         const v = viewRef.current;
         if (!v) throw new Error("3D is not ready");
@@ -2246,10 +2249,13 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
 
             <div style={panelSection}>
               <div style={panelLabel}>{t("viewer3d.clip")}</div>
-              <button style={clipOn ? modeBtnActive : resetBtn} onClick={onToggleClip}>
+              <button style={clipOn ? modeBtnActive : resetBtn} onClick={onToggleClip} data-testid="viewer3d-clip-toggle">
                 {clipOn ? t("viewer3d.clipOnBtn") : t("viewer3d.clipOffBtn")}
               </button>
               {clipOn && <div style={hint}>{t("viewer3d.clipDragHint")}</div>}
+              {clipOn && viewRef.current && (
+                <ClipBoxPanel view={viewRef.current} point={refPoints.points.find((p) => p.uid === refPoints.selected)?.lps ?? null} />
+              )}
               {volumeCut && (
                 <Viewer3DVolumeCutPanel
                   controller={volumeCut}
