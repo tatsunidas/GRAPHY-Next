@@ -1284,7 +1284,10 @@ public class DicomStorageService {
             String ts = in.getTransferSyntax();
             if (ts == null || !(ts.equals(org.dcm4che3.data.UID.ImplicitVRLittleEndian)
                     || ts.equals(org.dcm4che3.data.UID.ExplicitVRLittleEndian)
-                    || ts.equals(org.dcm4che3.data.UID.ExplicitVRBigEndian))) {
+                    || ts.equals(org.dcm4che3.data.UID.ExplicitVRBigEndian)
+                    // SEG はフレーム単位の Deflate も読む（そのフレームだけを伸長する）
+                    || com.vis.graphynext.dicom.SegFrameDeflate.is(ts)
+                            && com.vis.graphynext.dicom.SegFrameExpander.isSegDataset(ds))) {
                 log.warn("multiframe: 圧縮 TS は未対応 {}", ts);
                 return null;
             }

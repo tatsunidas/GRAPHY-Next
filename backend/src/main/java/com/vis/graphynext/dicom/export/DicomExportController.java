@@ -56,6 +56,8 @@ public class DicomExportController {
     public SegExportService.Result exportSeg(@RequestBody SegExportRequest req) {
         try {
             return segService.export(req);
+        } catch (SegOverlapException e) {
+            throw e;
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
         } catch (IOException e) {
@@ -216,6 +218,20 @@ public class DicomExportController {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                     "SEG の読込に失敗しました: " + e.getMessage(), e);
         }
+    }
+
+    /** 重なる塗りは Label Map で書けない。画面が文を組めるように、名前と画素数を返す。 */
+    @ExceptionHandler(SegOverlapException.class)
+    public ResponseEntity<Map<String, Object>> segOverlap(SegOverlapException e) {
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("status", HttpStatus.BAD_REQUEST.value());
+        body.put("error", e.getClass().getSimpleName());
+        body.put("message", e.getMessage());
+        body.put("code", "OVERLAP");
+        body.put("first", e.first());
+        body.put("second", e.second());
+        body.put("pixels", e.pixels());
+        return ResponseEntity.badRequest().body(body);
     }
 
     /** 取り込まない SEG。画面が理由ごとの文を出せるように、分類と長さを返す。 */

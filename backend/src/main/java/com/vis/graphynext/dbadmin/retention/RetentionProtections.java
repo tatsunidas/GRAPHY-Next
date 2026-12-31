@@ -48,6 +48,7 @@ public class RetentionProtections {
      */
     static final List<String> NON_IMAGE_SOP_CLASSES = List.of(
             UID.SegmentationStorage,
+            UID.LabelMapSegmentationStorage,
             UID.RTStructureSetStorage,
             UID.RTPlanStorage,
             UID.RTDoseStorage,

@@ -8,6 +8,7 @@
  * SOPInstanceUID・IPP・幾何を metadata から解決して backend `/api/dicom/seg` へ送る。
  * 設計 `fw/dicom-seg-rtstruct-design.md` S1。
  */
+import { HttpError } from "../http";
 import { aiOriginOfCustom } from "./aiMaskOrigin";
 import { BASELINE_KEY, recordEditsSinceConfirm } from "./aiMaskBaseline";
 import { segSliceMeasures } from "./segSliceMeasures";
@@ -53,6 +54,19 @@ export type SegExportFailReason =
   | "scope" // study/series スコープが不明
   | "empty"; // 全 segment が前景ゼロ（マスクに何も描画されていない）
 
+/** Label Map に書けない重なり（重なりがいちばん多い組の名前と画素数）。 */
+export interface SegOverlap {
+  first: string;
+  second: string;
+  pixels: number;
+}
+
+/** 書き出しの失敗が重なりなら、その内容。ほかの失敗は null。 */
+export function segOverlapOf(e: unknown): SegOverlap | null {
+  const d = e instanceof HttpError ? e.detail : null;
+  return d?.code === "OVERLAP" ? { first: String(d.first), second: String(d.second), pixels: Number(d.pixels) } : null;
+}
+
 export type SegExportOutcome =
   | { ok: true; result: SegExportResult; replacedPrevious: boolean }
   | { ok: false; reason: SegExportFailReason };
@@ -69,7 +83,7 @@ export type SegExportOutcome =
  */
 export async function exportMaskAsSeg(
   segmentationId: string,
-  opts: { mode?: string } = {},
+  opts: { mode?: string; format?: "BINARY" | "LABELMAP"; deflate?: boolean } = {},
 ): Promise<SegExportOutcome> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const labelmapIds = (csSeg as any).getLabelmapImageIds?.(segmentationId) as string[] | undefined;
@@ -222,6 +236,8 @@ export async function exportMaskAsSeg(
     frameOfReferenceUID: forUid ?? null,
     seriesDescription: meta?.label ? `SEG: ${meta.label}` : "Segmentation",
     segments,
+    ...(opts.format === "LABELMAP" ? { format: opts.format } : {}),
+    ...(opts.deflate ? { deflate: true } : {}),
   };
   const result = await exportDicomSeg(req);
 

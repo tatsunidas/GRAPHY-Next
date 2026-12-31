@@ -763,6 +763,11 @@ public class ExportService {
         for (String[] s : series) {
             try {
                 com.vis.graphynext.dicom.SeriesLayout lay = storage.seriesLayout(s[0], s[1]);
+                // Label Map の SEG は、本体が区域ごとの面に分けて見せる（backend が要る）。媒体には無いので載せず、
+                // ポータブル版はファイルのヘッダから組み直す（画素が区域の番号の面として出る）
+                if (isLabelMapSeg(lay)) {
+                    continue;
+                }
                 String key = s[1];
                 if (anon != null) {
                     key = anon.mappedUid(s[1]);
@@ -780,6 +785,22 @@ public class ExportService {
         com.fasterxml.jackson.databind.ObjectMapper om = new com.fasterxml.jackson.databind.ObjectMapper();
         sink.put("VIEWER/layouts.json", om.writeValueAsBytes(out));
         sink.put("VIEWER/blanks.json", om.writeValueAsBytes(blanks));
+    }
+
+    private boolean isLabelMapSeg(com.vis.graphynext.dicom.SeriesLayout lay) {
+        if (lay == null || lay.cells() == null || lay.cells().isEmpty()) {
+            return false;
+        }
+        Path file = storage.resolveInstanceFile(lay.cells().get(0).sopInstanceUid());
+        if (file == null || !Files.isRegularFile(file)) {
+            return false;
+        }
+        try (DicomInputStream in = new DicomInputStream(file.toFile())) {
+            in.setIncludeBulkData(IncludeBulkData.NO);
+            return com.vis.graphynext.dicom.SegLabelMap.is(in.readDatasetUntilPixelData());
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     /** 除いた画像を指すセルがあるレイアウトは使えない（null。ビューアがヘッダから組み直す）。 */
