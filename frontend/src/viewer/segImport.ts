@@ -12,6 +12,7 @@
  * 現在表示中スタディの SEG（Modality=SEG のシリーズ内の全件）を対象にする。2 件以上なら呼び出し側が選ぶ。
  */
 import { fetchSeries, listDicomSegInstances, readDicomSegChunked } from "../api";
+import { fitMaskNumbers } from "./segChunks";
 import { HttpError } from "../http";
 import { SegTooLargeError } from "./segChunks";
 import { getViewerContext } from "./viewerContext";
@@ -33,7 +34,7 @@ export interface SegCandidate {
 /** 取り込めなかった（一部を含む）理由。 */
 export type SegImportReason =
   | { kind: "pixelLength"; expected: number; actual: number }
-  | { kind: "compressed" | "unsupportedBits" | "readFailed" | "noForeground" | "sizeMismatch" }
+  | { kind: "compressed" | "unsupportedBits" | "brokenCompression" | "labelValue" | "readFailed" | "noForeground" | "sizeMismatch" }
   | { kind: "tooLarge"; bytes: number }
   | {
     kind: "noRecord" | "otherSeries" | "positionMismatch" | "frameNotShown" | "frameUnknown" | "oblique" | "otherSpace" | "outside" | "vanished";
@@ -78,6 +79,8 @@ function readReason(e: unknown): SegImportReason {
   if (d?.code === "PIXEL_LENGTH") return { kind: "pixelLength", expected: Number(d.expectedBytes), actual: Number(d.actualBytes) };
   if (d?.code === "COMPRESSED") return { kind: "compressed" };
   if (d?.code === "BITS") return { kind: "unsupportedBits" };
+  if (d?.code === "DEFLATE") return { kind: "brokenCompression" };
+  if (d?.code === "LABEL_VALUE") return { kind: "labelValue" };
   return { kind: "readFailed" };
 }
 
@@ -152,8 +155,9 @@ export async function importSegForCurrentView(
       const r = await readDicomSegChunked(
         ctx.studyUid,
         c.seriesUid,
-        async (chunk, k, n) => {
-          if (!chunk.segments.length) return;
+        async (read, k, n) => {
+          if (!read.segments.length) return;
+          const chunk = { ...read, segments: fitMaskNumbers(read.segments) };
           const progress = (segFrac: number) => onProgress?.((i + (k + segFrac) / n) / count);
           const stacks = getViewerContext(vp.id)?.phaseStacks;
           let res: Awaited<ReturnType<typeof importMaskFrames>>;

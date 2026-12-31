@@ -29,7 +29,8 @@ import { spansPatients } from "../viewer/roiInteriorGrab";
 import { removeRois } from "../viewer/roiDelete";
 import { activateMask, getSegmentVisible, setSegmentVisible, removeMaskSegment } from "../viewer/segmentation";
 import { fetchSettings } from "../settings/settingsApi";
-import { exportMaskAsSeg } from "../viewer/segExport";
+import { exportMaskAsSeg, segOverlapOf, type SegOverlap } from "../viewer/segExport";
+import { SegExportDialog, type SegExportChoice } from "./SegExportDialog";
 import { canConvertMeasureToRoi } from "../viewer/measureToRoi";
 import { exportRoisAsRtStruct } from "../viewer/rtstructExport";
 import { importRtStructForCurrentView } from "../viewer/rtstructImport";
@@ -489,6 +490,7 @@ export function RoiManagerPanel({
     r.rowKind === "painted" ? { kind: "painted", maskId: r.maskId, segIndex: segFilterOf(r) } : { kind: "shape", uid: (r as { uid: string }).uid },
   );
   const [rangeTarget, setRangeTarget] = useState<{ maskId: string; segmentIndex?: number; name: string } | null>(null);
+  const [segExportTarget, setSegExportTarget] = useState<{ id: string; shape?: { uid: string; tool: string } } | null>(null);
   const [replace, setReplace] = useState<{ context: MaskReplaceContext; rois: ReplaceRoi[] } | null>(null);
   useEffect(() => {
     setRuleAreas(selectedRows.map((r) => (r.rowKind === "painted" ? { kind: "painted", maskId: r.maskId, segIndex: r.segIndex } : { kind: "shape", uid: (r as { uid: string }).uid })));
@@ -759,21 +761,23 @@ export function RoiManagerPanel({
   // standalone なら直前のエクスポート先シリーズを自動削除し「更新」相当にする（exportMaskAsSeg 参照）。
   // `shape` があれば、その形の ROI を一時的に塗りへ変えて書き出す。SEG の名前は行と同じ。
   // 2 回目以降の置き換えに使う記録は形の ROI に残す（一時の塗りは毎回作り直すため）。
-  const runExportSeg = async (id: string, shape?: { uid: string; tool: string }) => {
+  // `choice` は「▾」の窓で選んだ形式。省くと今の形式・圧縮なし。重なりで保存できなかったときは内容を返す。
+  const runExportSeg = async (id: string, shape?: { uid: string; tool: string }, choice?: SegExportChoice): Promise<SegOverlap | null> => {
     const shapeUid = shape?.uid;
-    if (busy) return;
+    if (busy) return null;
     setBusy(true);
     try {
       const res = shapeUid
         ? await withTempMask(shape.uid, async (tmp) => {
             const m = getRoiMaskMeta(shapeUid);
             setRoiMaskMeta(tmp, { label: m?.label || shape.tool, lastSegExport: m?.lastSegExport });
-            const r = await exportMaskAsSeg(tmp, { mode });
+            const r = await exportMaskAsSeg(tmp, { mode, ...choice });
             if (r.ok) setRoiMaskMeta(shapeUid, { lastSegExport: getRoiMaskMeta(tmp)?.lastSegExport });
             return r;
           }) ?? { ok: false as const, reason: "noMask" as const }
-        : await exportMaskAsSeg(id, { mode });
+        : await exportMaskAsSeg(id, { mode, ...choice });
       if (res.ok) {
+        setSegExportTarget(null);
         emitToast(res.replacedPrevious ? t("roiMgr.exportSegUpdated") : t("roiMgr.exportSegDone"));
         emitSeriesRefresh(); // 2D Viewer の検索ツリーを再取得（新 SEG シリーズを出す）。
         // 他ウィンドウ（メイン画面の検索リスト等）へ新規シリーズ発生を通知（CPR/中心線解析/Slicer と同様）。
@@ -786,11 +790,14 @@ export function RoiManagerPanel({
       } else {
         window.alert(t("roiMgr.exportSegFail"));
       }
-    } catch {
+    } catch (e) {
+      const overlap = segOverlapOf(e);
+      if (overlap) return overlap;
       window.alert(t("roiMgr.exportSegFail"));
     } finally {
       setBusy(false);
     }
+    return null;
   };
   // SPLIT（連結成分分割）。選んだ塗りの ROI 1 件で実行。
   // 元の ROI（その segment）を構成成分（segment 1..N）の新規 ROI で**置換**する（元を残すと同一位置で重なり、
@@ -974,6 +981,14 @@ export function RoiManagerPanel({
             data-testid="roi-row-export-seg"
           >
             SEG ⬇
+          </button>
+        )}
+        {r.kind === "area" && !isUnacceptedRoi(r.uid) && (
+          <button
+            onClick={(e) => { e.stopPropagation(); setSegExportTarget({ id: r.uid, shape: r }); }}
+            disabled={busy} style={editBtn} title={t("roiMgr.segExport.options")} aria-label={t("roiMgr.segExport.options")} data-testid="roi-row-export-seg-options"
+          >
+            ▾
           </button>
         )}
         {onDuplicateRoi && (
@@ -1181,6 +1196,7 @@ export function RoiManagerPanel({
           {/* SEG書き出しは毎晩の自動リストアで確実に消えるため、他の持ち出し系と異なりデモでも許可
              （backend DemoModeFilter・fw/web-demo-hosting.md 参照）。マスク全体（同じマスクの ROI すべて）を書く。 */}
           <button onClick={() => runExportSeg(r.maskId)} disabled={busy} style={editBtn} title={mode === "standalone" ? t("roiMgr.exportSegStandalone") : t("roiMgr.exportSeg")}>SEG ⬇</button>
+          <button onClick={() => setSegExportTarget({ id: r.maskId })} disabled={busy} style={editBtn} title={t("roiMgr.segExport.options")} aria-label={t("roiMgr.segExport.options")} data-testid="mask-row-export-seg-options">▾</button>
           {!isDemo && <button onClick={() => runExportRtStruct(r)} disabled={busy} style={editBtn} title={t("roiMgr.exportRtOne")} data-testid="roi-row-export-rt">RT ⬇</button>}
           <button onClick={() => setEditId(r.maskId)} style={editBtn} title={t("roiMgr.editTitle")}>✎</button>
         </div>
@@ -1664,6 +1680,9 @@ export function RoiManagerPanel({
       {segPick && <SegPickDialog candidates={segPick.candidates} onDone={segPick.resolve} />}
       {segResult && <SegResultDialog outcomes={segResult} onClose={() => setSegResult(null)} />}
       {rangeTarget && <MaskRangeDialog {...rangeTarget} onClose={() => setRangeTarget(null)} />}
+      {segExportTarget && (
+        <SegExportDialog busy={busy} onSave={(choice) => runExportSeg(segExportTarget.id, segExportTarget.shape, choice)} onClose={() => setSegExportTarget(null)} />
+      )}
       {replace && <MaskReplaceDialog {...replace} onClose={() => setReplace(null)} />}
       {morph && (
         <MorphologyDialog

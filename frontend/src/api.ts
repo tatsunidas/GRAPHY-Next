@@ -1178,6 +1178,10 @@ export interface SegExportRequest {
   frameOfReferenceUID?: string | null;
   seriesDescription?: string | null;
   segments: SegExportSegment[];
+  /** 省略か BINARY は今の形式。LABELMAP は Label Map Segmentation（重なる塗りは 400・code=OVERLAP）。 */
+  format?: "BINARY" | "LABELMAP";
+  /** 画素をフレームごとに Deflate で縮める（値は変わらない）。 */
+  deflate?: boolean;
   /** プラグイン由来のときの出所（本体が接頭辞と ContributingEquipment を書く）。 */
   producer?: { id: string; name: string; version: string; algorithm?: import("./plugins/pluginTypes").PluginAlgorithm } | null;
   /**

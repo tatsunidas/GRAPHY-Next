@@ -21,6 +21,25 @@ export function estimateSegmentBytes(rows: number, columns: number, frameCount: 
   return frameCount * (Math.ceil((rows * columns) / 3) * 4 + FRAME_OVERHEAD_BYTES);
 }
 
+/** 画面の塗り（1 画素 1 バイト）が持てる区域番号の上限。 */
+export const MASK_MAX_SEGMENT = 255;
+
+/**
+ * 区域番号を画面の塗りに入る値（1〜255）にする。Label Map の番号は 255 を超え、連番でもないので、そのまま書くと
+ * 別の番号に化ける。超える番号だけを、空いているいちばん小さい番号に付け替える（名前は変えない）。
+ * 1 回に渡すのは 255 区域まで（{@link planSegChunks}）。
+ */
+export function fitMaskNumbers<T extends { number: number }>(segments: readonly T[]): T[] {
+  const used = new Set(segments.map((s) => s.number).filter((n) => n <= MASK_MAX_SEGMENT));
+  let next = 1;
+  return segments.map((s) => {
+    if (s.number <= MASK_MAX_SEGMENT) return s;
+    while (used.has(next)) next++;
+    used.add(next);
+    return { ...s, number: next };
+  });
+}
+
 export interface SegHeader {
   number: number;
   frameCount: number;
@@ -49,7 +68,7 @@ export function planSegChunks(headers: readonly SegHeader[], rows: number, colum
       oversize ??= { number: h.number, bytes };
       continue;
     }
-    if (cur.length && curBytes + bytes > limit) {
+    if (cur.length && (curBytes + bytes > limit || cur.length >= MASK_MAX_SEGMENT)) {
       chunks.push(cur);
       cur = [];
       curBytes = 0;

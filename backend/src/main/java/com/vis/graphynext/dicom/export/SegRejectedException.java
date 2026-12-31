@@ -10,6 +10,10 @@ public class SegRejectedException extends IllegalArgumentException {
     public static final String PIXEL_LENGTH = "PIXEL_LENGTH";
     public static final String COMPRESSED = "COMPRESSED";
     public static final String BITS = "BITS";
+    /** フレーム単位の Deflate で縮めた画素が壊れているか、フレーム数・長さと合わない。 */
+    public static final String DEFLATE = "DEFLATE";
+    /** Label Map の画素値が Segment Sequence に無い。 */
+    public static final String LABEL_VALUE = "LABEL_VALUE";
 
     private final String code;
     private final long expectedBytes;

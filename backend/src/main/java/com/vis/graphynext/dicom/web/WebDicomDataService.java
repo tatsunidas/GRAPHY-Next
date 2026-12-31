@@ -256,7 +256,8 @@ public class WebDicomDataService {
             if (ipp != null && ipp.length == 3) {
                 a.setDouble(Tag.ImagePositionPatient, VR.DS, ipp);
             }
-            boolean seg = UID.SegmentationStorage.equals(src.getString(Tag.SOPClassUID));
+            boolean seg = UID.SegmentationStorage.equals(src.getString(Tag.SOPClassUID))
+                    || UID.LabelMapSegmentationStorage.equals(src.getString(Tag.SOPClassUID));
             byte[] px;
             if (seg) {
                 // SEG は表示時 8bit MONOCHROME2(0/255) に展開されるため、gap ブランクも同形式（全0）で返す。
@@ -495,12 +496,17 @@ public class WebDicomDataService {
      * 派生シリーズ・SEG・RTSTRUCT の書き戻し共通入口。
      */
     public void storeDatasets(List<Attributes> datasets) {
+        storeDatasets(datasets, UID.ExplicitVRLittleEndian);
+    }
+
+    /** {@code transferSyntax} は、データセットの画素の形（カプセル化したものはその構文）に合わせる。 */
+    public void storeDatasets(List<Attributes> datasets, String transferSyntax) {
         if (datasets == null || datasets.isEmpty()) {
             return;
         }
         List<byte[]> parts = new ArrayList<>(datasets.size());
         for (Attributes a : datasets) {
-            Attributes fmi = a.createFileMetaInformation(UID.ExplicitVRLittleEndian);
+            Attributes fmi = a.createFileMetaInformation(transferSyntax);
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             try (DicomOutputStream dos = new DicomOutputStream(bos, UID.ExplicitVRLittleEndian)) {
                 dos.writeDataset(fmi, a);

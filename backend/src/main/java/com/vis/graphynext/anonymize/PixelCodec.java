@@ -6,6 +6,7 @@ package com.vis.graphynext.anonymize;
 
 import com.vis.graphynext.dicom.Dcm4cheHome;
 import com.vis.graphynext.dicom.DicomProperties;
+import com.vis.graphynext.dicom.SegFrameDeflate;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.BulkData;
 import org.dcm4che3.data.Fragments;
@@ -308,12 +309,21 @@ public class PixelCodec {
         if (isUncompressed(ts)) {
             return null;
         }
-        byte[] px = decompress(ds, ts);
-        if (px == null) {
-            return null;
+        if (SegFrameDeflate.is(ts)) {
+            try (DicomInputStream in = new DicomInputStream(src.toFile())) {
+                in.setIncludeBulkData(DicomInputStream.IncludeBulkData.YES);
+                in.readFileMetaInformation();
+                ds = in.readDataset(-1, -1);
+            }
+            SegFrameDeflate.inflate(ds);
+        } else {
+            byte[] px = decompress(ds, ts);
+            if (px == null) {
+                return null;
+            }
+            // 復号後は元ファイルへの参照ではなく、実体の画素を持たせる
+            ds.setBytes(Tag.PixelData, ds.getInt(Tag.BitsAllocated, 16) <= 8 ? VR.OB : VR.OW, px);
         }
-        // 復号後は元ファイルへの参照ではなく、実体の画素を持たせる
-        ds.setBytes(Tag.PixelData, ds.getInt(Tag.BitsAllocated, 16) <= 8 ? VR.OB : VR.OW, px);
         if (fmi == null) {
             fmi = ds.createFileMetaInformation(UID.ExplicitVRLittleEndian);
         }

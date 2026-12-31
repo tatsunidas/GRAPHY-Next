@@ -27,6 +27,8 @@ import java.util.List;
  * @param producer                プラグイン由来の場合の出所（null なら本体の機能による生成）
  * @param spacingBetweenSlices    隣接スライスの中心間距離 mm。間隔が一様なときだけ渡す（0 なら SpacingBetweenSlices を書かない）
  * @param labelPlanes             ラベルの volume をスライスごとの平面で渡す形（host API の H64）。null なら {@code segments} だけ
+ * @param format                  {@code "LABELMAP"}（Label Map Segmentation）。null か {@code "BINARY"} は今の形式
+ * @param deflate                 true なら画素をフレームごとに Deflate で縮める（値は変わらない）。null は縮めない
  */
 public record SegExportRequest(
         String studyInstanceUid,
@@ -41,7 +43,22 @@ public record SegExportRequest(
         List<Segment> segments,
         Producer producer,
         LabelPlanes labelPlanes,
-        double spacingBetweenSlices) {
+        double spacingBetweenSlices,
+        String format,
+        Boolean deflate) {
+
+    public static final String FORMAT_BINARY = "BINARY";
+    public static final String FORMAT_LABELMAP = "LABELMAP";
+
+    /** 形式と圧縮を指定しない呼び出し（今の形式・非圧縮）。 */
+    public SegExportRequest(String studyInstanceUid, String seriesInstanceUid, int rows, int columns,
+                            double[] imageOrientationPatient, double[] pixelSpacing, double sliceThickness,
+                            String frameOfReferenceUID, String seriesDescription, List<Segment> segments,
+                            Producer producer, LabelPlanes labelPlanes, double spacingBetweenSlices) {
+        this(studyInstanceUid, seriesInstanceUid, rows, columns, imageOrientationPatient, pixelSpacing,
+                sliceThickness, frameOfReferenceUID, seriesDescription, segments, producer, labelPlanes,
+                spacingBetweenSlices, null, null);
+    }
 
     /**
      * 間隔を明示しない呼び出し（ラベルの平面を渡す H64 など、格子が一様な呼び出し側）。従来どおり {@code sliceThickness} を
