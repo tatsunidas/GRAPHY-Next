@@ -3,7 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 import { toggleFindingsPanel, useFindingsUi } from "../aifinding/findingsUiStore";
-import { showSurfaceValuesFromPlugin } from "../plugins/pluginSurfaceValuesApi";
+import { removeSurfaceFromPlugin, showSurfaceValuesFromPlugin } from "../plugins/pluginSurfaceValuesApi";
 import { showLinesFromPlugin } from "../plugins/pluginLinesApi";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -28,7 +28,8 @@ import {
 import { openAfterAnalysisPut, openVesselModel3dFromPlugin } from "../viewer3d/openVesselModel3d";
 import { openPluginWindow } from "../plugins/pluginWindowApi";
 import { mountValueViewport, mountVolumeView } from "../plugins/pluginViewportApi";
-import { measureMask } from "../plugins/pluginMeshApi";
+import { measureMask, meshFromMask } from "../plugins/pluginMeshApi";
+import { exportMeshStlFromPlugin } from "../plugins/pluginMeshExportApi";
 import { measureLabels } from "../plugins/pluginLabelStatsApi";
 import { extractCenterline, sampleCenterlineFrames } from "../plugins/pluginCenterlineApi";
 import { measureMaskCrossSections, orientCenterlineGraph } from "../plugins/pluginVesselMeasureApi";
@@ -281,6 +282,8 @@ export function Viewer2DMenuBar({
     },
     mountVolumeView: (el, volume, opts) => mountVolumeView(el, m.id, volume, opts),
     measureMask: (mask, opts) => measureMask(mask, opts),
+    meshFromMask: (mask, opts) => meshFromMask(mask, opts),
+    exportMeshStl: (spec) => exportMeshStlFromPlugin(spec),
     measureLabels: (labels, values, opts) => measureLabels(labels, values, opts),
     extractCenterline: (mask, opts) => extractCenterline(mask, opts),
     sampleCenterlineFrames: (polyline, opts) => sampleCenterlineFrames(polyline, opts),
@@ -294,6 +297,7 @@ export function Viewer2DMenuBar({
       const producer = { id: m.id, name: m.name, version: m.version };
       return showSurfaceValuesFromPlugin(spec, producer, (s) => liveActions.openViewer3d(s, producer));
     },
+    removeSurface: (key) => removeSurfaceFromPlugin(key, m.id),
     showLines: (spec) => {
       const producer = { id: m.id, name: m.name, version: m.version };
       return showLinesFromPlugin(spec, producer, (s) => liveActions.openViewer3d(s, producer));
