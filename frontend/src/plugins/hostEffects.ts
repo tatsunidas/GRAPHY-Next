@@ -93,6 +93,8 @@ export const HOST_EFFECTS: Record<HostKey, ToolEffect> = {
   setRoiMeta: "write",
   createRoi: "write",
   removeCreatedRoi: "write",
+  proposeRois: "write",
+  withdrawRoiProposals: "write",
   removeLabelVolume: "write",
   putVesselAnalysis: "write",
   registerVesselModel: "write",

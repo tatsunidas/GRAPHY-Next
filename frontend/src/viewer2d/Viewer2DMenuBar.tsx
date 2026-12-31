@@ -229,6 +229,8 @@ export function Viewer2DMenuBar({
     // 作る ROI には「どのプラグインが作ったか」の印を**本体が**付ける（pluginId はここで入れる。名乗らせない）。
     createRoi: (tileId, req) => liveActions.createRoi(tileId, { pluginId: m.id, pluginName: m.name }, req),
     removeCreatedRoi: (roiUid) => liveActions.removeCreatedRoi(roiUid, m.id),
+    proposeRois: (tileId, rois) => liveActions.proposeRois(tileId, { pluginId: m.id, pluginName: m.name, version: m.version }, rois),
+    withdrawRoiProposals: (roiUids) => liveActions.withdrawRoiProposals(roiUids, m.id),
     removeLabelVolume: (segmentationId) => liveActions.removeLabelVolume(segmentationId, m.id),
     subscribeRois: (listener) => liveActions.subscribeRois(listener),
     // H8: プラグイン専用の保存領域（患者単位・backend 保管）。**pluginId と patientKey は

@@ -148,6 +148,12 @@ export interface ViewerActions {
   createRoi(tileId: string | undefined, by: { pluginId: string; pluginName: string }, req: import("../viewer/roiCreate").CreateRoiRequest): { ok: true; roiUid: string; centerLps: [number, number, number] } | { ok: false; reason: import("../viewer/roiCreate").CreateRoiFailure };
   /** そのプラグインが作った ROI だけを消す（出自の印が一致するときだけ）。 */
   removeCreatedRoi(roiUid: string, pluginId: string): boolean;
+  proposeRois(
+    tileId: string | undefined,
+    by: { pluginId: string; pluginName: string; version: string },
+    rois: import("../viewer/roiProposal").RoiProposal[],
+  ): Promise<{ ok: boolean; roiUids?: (string | null)[]; rejected?: { index: number; reason: string }[]; error?: string }>;
+  withdrawRoiProposals(roiUids: string[], pluginId: string): number;
   removeLabelVolume(segmentationId: string, pluginId: string): boolean;
   /**
    * ROI の追加・変更・削除を購読する（H5）。返り値で解除。
