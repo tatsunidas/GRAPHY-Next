@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { cornerstonePreScaleFix } from "./vite.cornerstonePreScaleFix";
+import { cornerstoneColorFix } from "./vite.cornerstoneColorFix";
 
 // 本番ビルド時のみ index.html に厳格な Content-Security-Policy を注入する。
 // dev(Vite/HMR は unsafe-eval を使う) には適用しない＝HMR を壊さない。
@@ -78,7 +79,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     base: "./",
-    plugins: [react(), cspPlugin(), cornerstoneCodecEsm(), cornerstonePreScaleFix()],
+    plugins: [react(), cspPlugin(), cornerstoneCodecEsm(), cornerstonePreScaleFix(), cornerstoneColorFix()],
     // Cornerstone3D の dicom-image-loader はデコード用 Web Worker を ES module + 動的 import
     // （コーデックの遅延ロード）で構成するため、worker を ES 形式でバンドルする必要がある
     // （既定の iife はコード分割と非互換でビルドが失敗する）。
