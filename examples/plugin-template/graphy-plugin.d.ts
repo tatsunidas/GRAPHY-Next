@@ -918,6 +918,14 @@ export interface ViewerRoiMeasurements {
   shortAxisMm?: number;
   /** 長径の両端（画素座標）。 */
   longAxisEnds?: [[number, number], [number, number]];
+  /** 閉じた面の輪郭の周囲長 (mm)。 */
+  perimeterMm?: number;
+  /** 最小幅 (mm)＝輪郭を挟む平行な 2 本の直線の最小の間隔。 */
+  minWidthMm?: number;
+  /** 面積から求めた径 2√(A/π) (mm)。 */
+  areaDiameterMm?: number;
+  /** 周囲長から求めた径 P/π (mm)。 */
+  perimeterDiameterMm?: number;
   /**
    * 面 ROI の面積 (mm²)。閉多角形（メッシュ）の面積であって、ラスタ画素数 × 画素面積ではない。
    * **画素間隔が無いシリーズでは `undefined`**（px² を mm² と偽らない）。
@@ -1031,6 +1039,10 @@ export interface ViewerRoi {
    * `sopInstanceUid` は「いま見ているスライス」を指すだけで病変の位置ではない**。
    * 計測を時系列で記録する用途では弾くこと。
    */
+  /** この ROI がどこから来たか。本体に無いプラグインが作ったものは `pluginId`・`pluginVersion` を持つ。 */
+  provenance?: { source: "user" | "plugin"; pluginId?: string; pluginVersion?: string };
+  /** 提案の採否。利用者が作った ROI は `"user"`。 */
+  review?: "user" | "proposed" | "accepted" | "edited";
   zScope: number | "all" | null;
   c: number;
   t: number;

@@ -344,6 +344,20 @@ async function main(): Promise<void> {
     check(/中央値|Median/.test(detailText), "詳細に中央値が出る", detailText.slice(0, 200));
     check(/エントロピー|Entropy/.test(detailText), "詳細にエントロピーが出る");
     check(/計算元|Computed from/.test(detailText), "どの画像で計算したかが出る");
+    // 矩形の径は、面積・周囲長・辺の長さの関係で照合する（描画の位置は問わない）。
+    const num = (re: RegExp) => Number(re.exec(detailText)?.[1] ?? NaN);
+    const area = num(/(?:面積|Area): ([\d.]+) mm²/);
+    const per = num(/(?:周囲長|Perimeter): ([\d.]+) mm/);
+    const short = num(/[\d.]+ × ([\d.]+) mm/);
+    const width = num(/(?:最小幅|Minimum width): ([\d.]+) mm/);
+    const dArea = num(/(?:面積から求めた径|Diameter from area): ([\d.]+) mm/);
+    const dPer = num(/(?:周囲長から求めた径|Diameter from perimeter): ([\d.]+) mm/);
+    check(Math.abs(dArea - 2 * Math.sqrt(area / Math.PI)) < 0.02, "面積から求めた径が面積と合う", { area, dArea });
+    check(Math.abs(dPer - per / Math.PI) < 0.02, "周囲長から求めた径が周囲長と合う", { per, dPer });
+    // 矩形の最小幅は短い方の辺。辺は面積と周囲長から解ける。
+    const half = per / 2;
+    const side = (half - Math.sqrt(Math.max(0, half * half - 4 * area))) / 2;
+    check(Math.abs(width - side) < 0.05, "最小幅が矩形の短い辺と合う", { width, side, short });
     await viewer.screenshot({ path: path.join(OUT_DIR, "dialog.png") });
 
     // CSV コピー（クリップボードが読めない環境ではスキップ）。
@@ -421,6 +435,14 @@ async function main(): Promise<void> {
       console.log(`  キャッシュの内訳: ${JSON.stringify(pair)}`);
       check(m.unit === "HU", "H5 の単位が HU（cachedStats 素通しでは空になっていた）", m.unit);
       check(typeof m.area === "number" && m.area > 0, "H5 の面積が mm² で入る", m.area);
+      const mm = m as unknown as Record<string, number>;
+      check(
+        Math.abs(mm.areaDiameterMm - 2 * Math.sqrt((m.area as number) / Math.PI)) < 1e-6 &&
+          Math.abs(mm.perimeterDiameterMm - mm.perimeterMm / Math.PI) < 1e-6 &&
+          mm.minWidthMm > 0 && mm.minWidthMm <= mm.areaDiameterMm,
+        "H5 に周囲長と 3 つの径が入る",
+        mm,
+      );
 
     }
 

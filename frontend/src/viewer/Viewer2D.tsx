@@ -3087,6 +3087,10 @@ export function Viewer2D({
           longAxisEnds: cal?.longAxisEnds as [[number, number], [number, number]] | undefined,
           // 面積はメッシュ（閉多角形）から。未校正では mm² を出さない（§4.2）。
           area: own?.geometry.areaMm2,
+          perimeterMm: own?.geometry.kind === "area" ? own.geometry.perimeterMm : undefined,
+          minWidthMm: own?.geometry.minWidthMm,
+          areaDiameterMm: own?.geometry.areaDiameterMm,
+          perimeterDiameterMm: own?.geometry.perimeterDiameterMm,
           mean: own?.values?.mean,
           stdDev: own?.values?.sd,
           min: own?.values?.min,

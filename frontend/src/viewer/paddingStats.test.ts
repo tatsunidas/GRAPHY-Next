@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { computeRoiStatsFrom } from "./roiStats";
 import { accumulateMaskStats, collectMaskValues } from "./maskStatsCore";
 import { formatPadding, roiStatsTextLines } from "./roiStatsText";
-import { PADDING_CSV_HEADER, roiStatsToCsv } from "./roiStatsCsv";
+import { PADDING_CSV_HEADER, SHAPE_CSV_HEADER, roiStatsToCsv } from "./roiStatsCsv";
 
 const t = ((key: string, p?: Record<string, unknown>) => (p ? `${key}:${p.n}` : key)) as never;
 // 4×1 の画像。左の 2 画素が余白（-2000）。
@@ -49,9 +49,13 @@ describe("ROI の統計と余白", () => {
       { index: 1, label: "a", tool: "RectangleROI", stats: roi({ padding }) },
       { index: 2, label: "b", tool: "RectangleROI", stats: roi() },
     ]).split("\r\n");
-    expect(withPadding[0]).toBe(`${plain[0]},${PADDING_CSV_HEADER.join(",")}`);
-    expect(withPadding[1].endsWith(",2,false")).toBe(true);
-    expect(withPadding[2].endsWith(",,")).toBe(true);
+    // 面の径の 3 列は、余白の列よりも後ろ（既存の列の位置を変えない）。
+    const shape = `,${SHAPE_CSV_HEADER.join(",")}`;
+    expect(plain[0].endsWith(shape)).toBe(true);
+    expect(withPadding[0]).toBe(`${plain[0].slice(0, -shape.length)},${PADDING_CSV_HEADER.join(",")}${shape}`);
+    const withoutShape = (row: string) => row.split(",").slice(0, -SHAPE_CSV_HEADER.length).join(",");
+    expect(withoutShape(withPadding[1]).endsWith(",2,false")).toBe(true);
+    expect(withoutShape(withPadding[2]).endsWith(",,")).toBe(true);
   });
   it("余白が無ければ文は無い", () => {
     expect(formatPadding(undefined, undefined, t)).toBeNull();
