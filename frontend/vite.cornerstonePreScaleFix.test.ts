@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { applyPreScaleFloatFix, applyScaledMinMaxFix, applySetPixelDataTypeFix, cornerstonePreScaleFix } from "./vite.cornerstonePreScaleFix";
+import { applyPixelRepresentationFix, applyPreScaleFloatFix, applyScaledMinMaxFix, applySetPixelDataTypeFix, cornerstonePreScaleFix } from "./vite.cornerstonePreScaleFix";
 import getPixelDataTypeFromMinMax from "./node_modules/@cornerstonejs/dicom-image-loader/dist/esm/shared/getPixelDataTypeFromMinMax.js";
 
 const SRC = fs.readFileSync(
@@ -200,5 +200,101 @@ describe("applyScaledMinMaxFix（負の slope で最小・最大が入れ替わ�
     expect(out).toContain("_graphyScaledEnds");
     expect(out).toContain("hasFloatScaling");
     expect(transform("x", "/x/other.js")).toBeNull();
+  });
+});
+
+describe("applyPixelRepresentationFix（符号はデータセットの Pixel Representation で決める）", () => {
+  const fixed = applyPixelRepresentationFix(SRC);
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval
+  const apply = new Function(`${fn(fixed, "_graphyPixelRepresentation")}\nreturn _graphyPixelRepresentation;`)() as
+    (frame: Record<string, unknown>, transferSyntax: string, dcShift?: number) => void;
+  const run = (pixelData: ArrayBufferView, pixelRepresentation: number, transferSyntax: string, samplesPerPixel = 1) => {
+    const frame = { pixelData, pixelRepresentation, samplesPerPixel };
+    apply(frame, transferSyntax);
+    return frame.pixelData as Int8Array;
+  };
+  const bytes = () => Uint8Array.from([0, 127, 128, 255]);
+
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval
+  const unsigned = new Function(`${fn(fixed, "_graphyUnsignedCodestream")}\nreturn _graphyUnsignedCodestream;`)() as
+    (frame: { samplesPerPixel: number }, transferSyntax: string, data: Uint8Array) => { data: Uint8Array; dcShift: number } | null;
+
+  it("置換は 3 か所に 1 回ずつ当たる。置換対象が無い・2 個なら throw する", () => {
+    expect(fixed.split("GRAPHY patch").length - 1).toBe(3);
+    expect(() => applyPixelRepresentationFix("function other() {}")).toThrow(/置換対象が 0 個/);
+    expect(() => applyPixelRepresentationFix(SRC + "\n" + SRC)).toThrow(/置換対象が 2 個/);
+  });
+
+  it("符号付き 8 bit（非圧縮・Deflate・Big Endian・RLE・JPEG 2000・HTJ2K）は Int8Array になる", () => {
+    for (const ts of ["", ".1", ".2", ".1.99", ".5", ".4.90", ".4.91", ".4.201", ".4.202", ".4.203"].map((s) => `1.2.840.10008.1.2${s}`)) {
+      const out = run(bytes(), 1, ts);
+      expect(out, ts).toBeInstanceOf(Int8Array);
+      expect(Array.from(out), ts).toEqual([0, 127, -128, -1]);
+    }
+  });
+
+  it("バッファの途中から始まる配列も、同じ範囲を読み替える", () => {
+    const all = Uint8Array.from([9, 255, 128, 9]);
+    expect(Array.from(run(all.subarray(1, 3), 1, "1.2.840.10008.1.2.1"))).toEqual([-1, -128]);
+  });
+
+  it("符号なしの印の 16 bit の JPEG 2000 は、符号付きのデータセットなら Int16Array になる", () => {
+    const out = run(Uint16Array.from([63536, 65535, 1000]), 1, "1.2.840.10008.1.2.4.90");
+    expect(out).toBeInstanceOf(Int16Array);
+    expect(Array.from(out)).toEqual([-2000, -1, 1000]);
+  });
+
+  it("符号付きの印の圧縮データは、符号なしのデータセットなら符号なしになる", () => {
+    const out = run(Int16Array.from([0, 1000, -25536, -1]), 0, "1.2.840.10008.1.2.4.90");
+    expect(out).toBeInstanceOf(Uint16Array);
+    expect(Array.from(out)).toEqual([0, 1000, 40000, 65535]);
+  });
+
+  /** SOC と SIZ の先頭だけの、長さ 50 の圧縮データもどき。 */
+  const codestream = (ssiz: number) => {
+    const b = new Uint8Array(50);
+    b.set([0xff, 0x4f, 0xff, 0x51], 2);
+    b[44] = ssiz;
+    return b;
+  };
+
+  it("8 bit 以下で符号付きの印の JPEG 2000 / HTJ2K は、印を外した写しと引く値を返す（元の配列は変えない）", () => {
+    for (const [ssiz, dcShift] of [[0x87, 128], [0x86, 64]]) {
+      for (const ts of ["4.90", "4.91", "4.201", "4.202", "4.203"]) {
+        const data = codestream(ssiz);
+        const out = unsigned({ samplesPerPixel: 1 }, `1.2.840.10008.1.2.${ts}`, data)!;
+        expect(out.dcShift).toBe(dcShift);
+        expect(out.data[44]).toBe(ssiz & 0x7f);
+        expect(data[44]).toBe(ssiz);
+      }
+    }
+  });
+
+  it("【負例】符号なしの印・9 bit 以上・カラー・他の転送構文・SIZ が無いデータは null", () => {
+    const j2k = "1.2.840.10008.1.2.4.90";
+    expect(unsigned({ samplesPerPixel: 1 }, j2k, codestream(0x07))).toBeNull();
+    expect(unsigned({ samplesPerPixel: 1 }, j2k, codestream(0x8f))).toBeNull();
+    expect(unsigned({ samplesPerPixel: 3 }, j2k, codestream(0x87))).toBeNull();
+    expect(unsigned({ samplesPerPixel: 1 }, "1.2.840.10008.1.2.4.80", codestream(0x87))).toBeNull();
+    expect(unsigned({ samplesPerPixel: 1 }, j2k, new Uint8Array(50))).toBeNull();
+  });
+
+  it("印を外して復号した値は、引く値を戻すと符号付きになる", () => {
+    const frame = { pixelData: Uint8Array.from([0, 127, 128, 255]), pixelRepresentation: 1, samplesPerPixel: 1 };
+    apply(frame, "1.2.840.10008.1.2.4.90", 128);
+    expect(frame.pixelData).toBeInstanceOf(Int8Array);
+    expect(Array.from(frame.pixelData)).toEqual([-128, -1, 0, 127]);
+  });
+
+  it("【負例】符号なし・符号付き 16 bit・カラー・対象外の転送構文は、配列をそのまま返す", () => {
+    const cases: [ArrayBufferView, number, string, number?][] = [
+      [bytes(), 0, "1.2.840.10008.1.2.1"],
+      [Int16Array.from([-1]), 1, "1.2.840.10008.1.2.1"],
+      [Uint16Array.from([1]), 0, "1.2.840.10008.1.2.4.90"],
+      [bytes(), 1, "1.2.840.10008.1.2.1", 3],
+      [bytes(), 1, "1.2.840.10008.1.2.4.50"],
+      [bytes(), 1, "1.2.840.10008.1.2.4.70"],
+    ];
+    for (const [data, pr, ts, spp] of cases) expect(run(data, pr, ts, spp)).toBe(data);
   });
 });
