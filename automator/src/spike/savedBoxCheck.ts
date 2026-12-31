@@ -84,7 +84,7 @@ async function main(): Promise<void> {
       await v3.locator('[data-testid="viewer3d-mode-slab"]').waitFor({ timeout: 180_000 });
       await v3.waitForTimeout(6_000);
       await v3.getByTestId("viewer3d-clip-toggle").click();
-      await v3.getByTestId("viewer3d-clipbox-size-0").waitFor();
+      await v3.getByTestId(`viewer3d-clipbox-size-${0}`).waitFor();
       return v3;
     };
     const values = (v3: Page, key: "center" | "size") => Promise.all([0, 1, 2].map((i) => v3.getByTestId(`viewer3d-clipbox-${key}-${i}`).inputValue()));
