@@ -77,6 +77,70 @@ final class MaskGeometry {
         return Math.abs(a.dx() - b.dx()) < 1e-6 && Math.abs(a.dy() - b.dy()) < 1e-6;
     }
 
+    /** 面の向き・大きさ・画素間隔の関係（原点は見ない）。 */
+    enum Shape {
+        /** 向き・大きさ・画素間隔が同じ。 */
+        SAME,
+        /** 90 度単位の回転・反転だけ（大きさと間隔は同じ）。 */
+        TURNED,
+        /** 大きさか画素間隔が違う（同じ基準座標系のときだけ当てる）。 */
+        RESIZED,
+        /** 90 度単位の回転・反転にならない向き。 */
+        OBLIQUE
+    }
+
+    /** 画面の取り込み（{@code segRegrid}）と同じ判定。向き・間隔の違いは、対象の端まで進んでも半画素未満なら同じとみなす。 */
+    static Shape shape(Plane mask, int mw, int mh, Plane target, int w, int h) {
+        double[] tx = axis(target.iop(), 0), ty = axis(target.iop(), 3);
+        double[] mx = axis(mask.iop(), 0), my = axis(mask.iop(), 3);
+        boolean turned = Math.abs(dot(tx, my)) > Math.abs(dot(tx, mx));
+        double[] ax = turned ? my : mx, ay = turned ? mx : my;
+        int sx = dot(tx, ax) < 0 ? -1 : 1, sy = dot(ty, ay) < 0 ? -1 : 1;
+        double[] dx = new double[3], dy = new double[3];
+        for (int k = 0; k < 3; k++) {
+            dx[k] = tx[k] - sx * ax[k];
+            dy[k] = ty[k] - sy * ay[k];
+        }
+        double drift = Math.sqrt(dot(dx, dx)) * (w - 1) * target.dx() + Math.sqrt(dot(dy, dy)) * (h - 1) * target.dy();
+        if (drift >= 0.5 * Math.min(target.dx(), target.dy())) {
+            return Shape.OBLIQUE;
+        }
+        boolean sameSpacing = Math.abs(target.dx() / (turned ? mask.dy() : mask.dx()) - 1) * (w - 1) < 0.5
+                && Math.abs(target.dy() / (turned ? mask.dx() : mask.dy()) - 1) * (h - 1) < 0.5;
+        boolean sameSize = (turned ? mh : mw) == w && (turned ? mw : mh) == h;
+        if (!sameSpacing || !sameSize) {
+            return Shape.RESIZED;
+        }
+        return !turned && sx > 0 && sy > 0 ? Shape.SAME : Shape.TURNED;
+    }
+
+    /** 塗られた画素の中心が、対象の画像の範囲の外にある（当てると欠ける）。面内の位置だけを見る。 */
+    static boolean paintsOutside(byte[] src, int mw, int mh, Plane mask, Plane target, int w, int h) {
+        double[] tx = axis(target.iop(), 0), ty = axis(target.iop(), 3);
+        double[] mx = axis(mask.iop(), 0), my = axis(mask.iop(), 3);
+        double[] d = {mask.ipp()[0] - target.ipp()[0], mask.ipp()[1] - target.ipp()[1], mask.ipp()[2] - target.ipp()[2]};
+        for (int v = 0; v < mh; v++) {
+            for (int u = 0; u < mw; u++) {
+                if (src[v * mw + u] == 0) {
+                    continue;
+                }
+                double[] p = new double[3];
+                for (int k = 0; k < 3; k++) {
+                    p[k] = d[k] + u * mask.dx() * mx[k] + v * mask.dy() * my[k];
+                }
+                double i = dot(p, tx) / target.dx(), j = dot(p, ty) / target.dy();
+                if (i < -0.5 - SNAP || i > w - 0.5 + SNAP || j < -0.5 - SNAP || j > h - 0.5 + SNAP) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static double[] axis(double[] iop, int from) {
+        return new double[] {iop[from], iop[from + 1], iop[from + 2]};
+    }
+
     private static int nearest(double x) {
         double r = Math.rint(x);
         if (Math.abs(x - r) < SNAP) {

@@ -6,6 +6,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Series } from "../api";
 import { useI18n } from "../i18n/i18n";
+import { regridText, segReasonText } from "../viewer2d/SegImportDialogs";
+import type { SegImportReason } from "../viewer/segImport";
 import { saveCutSeg, type CutSegFail, type CutSegSource } from "./cutSegExport";
 import { listCutSegCandidates, loadCutSegMask, type CutSegApplyFail } from "./cutSegImport";
 import type { VolumeCutController } from "./volumeCutController";
@@ -13,6 +15,8 @@ import type { VolumeCutController } from "./volumeCutController";
 export interface CutSegContext extends CutSegSource {
   /** SOP → 体積の格子番号。 */
   sopToK: ReadonlyMap<string, number>;
+  /** 体積の元画像の Frame of Reference UID。 */
+  frameOfReferenceUid?: string | null;
 }
 
 export function failKey(reason: CutSegFail | "save-failed"): string {
@@ -24,7 +28,7 @@ export function failKey(reason: CutSegFail | "save-failed"): string {
     : "cutseg.fail.failed";
 }
 
-const applyKey = (r: CutSegApplyFail): string =>
+const applyKey = (r: Exclude<CutSegApplyFail, "placement">): string =>
   r === "multi-segment" ? "cutseg.applyFail.multi" : r === "grid" ? "cutseg.applyFail.grid" : r === "frames-outside" ? "cutseg.applyFail.outside" : "cutseg.applyFail.empty";
 
 export function Viewer3DCutSegSection({ controller, seg, busy }: { controller: VolumeCutController; seg: CutSegContext | undefined; busy: boolean }) {
@@ -68,10 +72,17 @@ export function Viewer3DCutSegSection({ controller, seg, busy }: { controller: V
   const apply = async (s: Series) => {
     setMessage("");
     try {
-      const m = await loadCutSegMask(seg.studyUid, s.seriesInstanceUid, controller.geom.dims, seg.sopToK);
-      if (!m.ok) return setMessage(t(applyKey(m.reason), { d: m.detail ?? "" }));
+      const m = await loadCutSegMask(seg.studyUid, s.seriesInstanceUid, controller.geom, seg.sopToK, seg.frameOfReferenceUid);
+      if (!m.ok) {
+        return setMessage(
+          m.reason === "placement"
+            ? `${t("cutseg.applyFail.placement")} ${segReasonText(t, { kind: m.why!, frames: m.frames! } as SegImportReason)}`
+            : t(applyKey(m.reason), { d: m.detail ?? "" }),
+        );
+      }
+      const regrid = m.regrid ? ` ${t("roiMgr.regrid.toast", { detail: regridText(t, m.regrid) })}` : "";
       const n = await controller.cutMask(m.mask, "inside", "seg");
-      setMessage(n === null ? t("cutseg.applyFail.failed") : n === 0 ? t("cut.none") : t("vcut.removed", { n: n.toLocaleString() }));
+      setMessage(n === null ? t("cutseg.applyFail.failed") : n === 0 ? t("cut.none") : t("vcut.removed", { n: n.toLocaleString() }) + regrid);
     } catch {
       setMessage(t("cutseg.applyFail.failed"));
     }

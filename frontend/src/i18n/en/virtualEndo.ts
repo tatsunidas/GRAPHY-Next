@@ -142,6 +142,7 @@ const dict: Record<string, string> = {
   "virtualEndo.mask.busy": "Computing the centerline…",
   "virtualEndo.mask.added": "Added a path from \"{{name}}\" ({{n}} points, {{mm}} mm). Use \"Reverse\" if the direction is opposite.",
   "virtualEndo.mask.mismatch": "Could not use \"{{name}}\": the mask does not overlap the images of this series (it belongs to another series or has a different matrix). Choose a mask made on this series.",
+  "virtualEndo.mask.refused": "Could not use \"{{name}}\".",
   "virtualEndo.mask.noCenterline": "Could not make a centerline from \"{{name}}\": the mask is too small or not tube-shaped. Choose a mask painted along the tube, or draw the path by double-clicking on the sections.",
   "virtualEndo.mask.failed": "Could not read \"{{name}}\": getting the mask failed. Check that the 2D viewer window is open, then choose it again.",
   "virtualEndo.mask.close": "Close",
