@@ -120,6 +120,16 @@ export function functionalGroupVoiLut(ds: any, frame: number) {
   return { windowCenter, windowWidth, voiLUTFunction: g.string("x00281056") as string | undefined };
 }
 
+let loadedDataSetOf: ((url: string) => unknown) | undefined;
+
+/** 機能グループにある、そのフレームの先頭の窓。根に窓がある画像・読み込み前は null。 */
+export function frameWindowOf(imageId: string): { center: number; width: number } | null {
+  const ref = datasetRefOf(imageId);
+  const ds = ref && loadedDataSetOf?.(ref.url);
+  const voi = ref && ds ? functionalGroupVoiLut(ds, ref.frame) : undefined;
+  return voi ? { center: voi.windowCenter[0], width: voi.windowWidth[0] } : null;
+}
+
 /**
  * @param dataSetOf 読み込み済みのデータセットを URL で引く（未読み込みは undefined）。
  * @param metadataOf 読み込み部品がデータセットからモジュールを組む関数（幾何に使う）。
@@ -128,6 +138,7 @@ export function registerFunctionalGroupValuesProvider(
   dataSetOf: (url: string) => unknown,
   metadataOf?: (type: string, imageId: string, ds: any) => unknown,
 ): void {
+  loadedDataSetOf = dataSetOf;
   metaData.addProvider((type: string, imageId: unknown) => {
     if (typeof imageId !== "string") return undefined;
     if (type !== "modalityLutModule" && type !== "voiLutModule" && type !== "imagePlaneModule") return undefined;

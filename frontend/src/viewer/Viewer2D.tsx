@@ -86,6 +86,7 @@ import { pixelsInBox, regionWindow, type CanvasBox } from "./rangeWindow";
 import { presetWindow } from "../viewer2d/wlPresets";
 import { fetchSettings } from "../settings/settingsApi";
 import { repairColorFunction, type RepairableViewport } from "./colorFunctionRepair";
+import { followedWindowOf, followFrameWindow } from "./frameWindowFollow";
 import { rangeFromWindow, voiFunctionOfViewport, windowFromRange, type VoiRange as WindowRange } from "./voiFunction";
 import { convertRange, type Tone, type ToneChoice } from "./toneCurve";
 import { viewportRotation, type PresentationDisplay } from "./xaPresentationApply";
@@ -1024,6 +1025,16 @@ export function Viewer2D({
     setVoi({ ww: w.width, wc: w.center });
   };
 
+  /** 窓が機能グループにある画像は、表示中のフレームの窓にする。frameWindowFollow.ts */
+  const followWindow = (imageId: string | undefined) => {
+    const vp = viewportRef.current;
+    const range = vp && followFrameWindow(vp, viewportIdRef.current, imageId);
+    if (!vp || !range) return;
+    repairColorFunction(vp as unknown as RepairableViewport);
+    vp.render();
+    showVoi(range);
+  };
+
   // --- Undo/Redo（zoom/pan/rotate/flip/VOI のスナップショット） ---
   const snapshot = (): ViewSnapshot | null => {
     const vp = viewportRef.current;
@@ -1064,6 +1075,7 @@ export function Viewer2D({
       else vp.setProperties({ voiRange: s.voi });
       vp.render();
       showVoi(s.voi);
+      followWindow(vp.getCurrentImageId?.());
     }
     applyTransformState(readTransform(vp));
     window.setTimeout(() => {
@@ -1462,17 +1474,20 @@ export function Viewer2D({
       if (!compact) scheduleCapture(); // Undo/Redo 履歴（操作確定後にデバウンス）
     };
 
-    const onStackNewImage = () => {
+    const onStackNewImage = (e: Event) => {
+      // この時点の getCurrentImageId() はまだ前の画像。
+      const shownId = (e as CustomEvent<{ imageId?: string }>).detail?.imageId;
+      if (!disposed) followWindow(shownId);
       prepareScalarsForRender(scalarsOf(viewportRef.current));
-      publishDicomWindows();
+      publishDicomWindows(followedWindowOf(shownId) ? shownId : undefined);
       // 画像を替えると描画部品が階調関数を画像の値へ戻すので、当て直す。
       if (toneReadyRef.current && !disposed) toneOf().apply();
     };
 
     // 表示中の画像の DICOM の窓を、画面のメニューへ知らせる。
-    const publishDicomWindows = () => {
+    const publishDicomWindows = (shownId?: string) => {
       if (disposed || !commandKey || compact || syncGroupId) return;
-      const id = (viewportRef.current as Types.IStackViewport | null)?.getCurrentImageId?.() ?? imageIdsRef.current[indexRef.current];
+      const id = shownId ?? (viewportRef.current as Types.IStackViewport | null)?.getCurrentImageId?.() ?? imageIdsRef.current[indexRef.current];
       if (!id) return;
       publishTileWindows(commandKey, { windows: dicomWindowsOf(metaData.get("voiLutModule", id)), scale: suvForImageId(id)?.scale ?? 1 });
     };
@@ -1676,6 +1691,8 @@ export function Viewer2D({
         toneOf().apply();
         setToneState(toneOf().state());
         viewport.render();
+        // 引き継いだ窓が前のフレームの DICOM の窓なら、表示中のフレームの窓にする。
+        followWindow(viewport.getCurrentImageId?.());
         setWlSource(getWindowSource(el));
         lateFallback?.();
         const presented = pendingPresentationRef.current;
