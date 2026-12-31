@@ -141,7 +141,8 @@ public class SegReadService {
                         a.color(), a.description(), a.frames(), a.frameCount() + b.frameCount()));
             }
         }
-        return new SegImportResult(all.get(0).rows(), all.get(0).columns(), List.copyOf(byNumber.values()));
+        return new SegImportResult(all.get(0).rows(), all.get(0).columns(), List.copyOf(byNumber.values()),
+                all.get(0).frameOfReferenceUid());
     }
 
     private static String firstNonBlank(String... values) {
@@ -312,7 +313,9 @@ public class SegReadService {
                 continue; // セグメントが存在することだけ分かればよい（平面は運ばない）
             }
             frames.add(new SegImportResult.Frame(refSop, ipp,
-                    Base64.getEncoder().encodeToString(plane), shared, refFrames));
+                    Base64.getEncoder().encodeToString(plane), shared, refFrames,
+                    frameDoubles(ds, fr, Tag.PlaneOrientationSequence, Tag.ImageOrientationPatient, 6),
+                    frameDoubles(ds, fr, Tag.PixelMeasuresSequence, Tag.PixelSpacing, 2)));
         }
 
         List<SegImportResult.Segment> segments = new ArrayList<>();
@@ -325,7 +328,17 @@ public class SegReadService {
         // セグメント番号の昇順。SeriesLayout の C はこの順の rank なので（SegFrameExpander）、
         // 「i 番目のセグメント = チャンネル i」で読み替えられる状態にして返す。
         segments.sort(java.util.Comparator.comparingInt(SegImportResult.Segment::number));
-        return new SegImportResult(rows, cols, segments);
+        return new SegImportResult(rows, cols, segments, ds.getString(Tag.FrameOfReferenceUID));
+    }
+
+    /** 機能グループの数値。フレームごと → 共有の順に見て、どちらにも無ければ null。 */
+    private static double[] frameDoubles(Attributes ds, Attributes frame, int sequence, int tag, int size) {
+        for (Attributes group : new Attributes[] {frame, ds.getNestedDataset(Tag.SharedFunctionalGroupsSequence)}) {
+            Attributes item = group == null ? null : group.getNestedDataset(sequence);
+            double[] v = item == null ? null : item.getDoubles(tag);
+            if (v != null && v.length >= size) return v;
+        }
+        return null;
     }
 
     /**

@@ -56,6 +56,20 @@ describe("SEG の取り込みの一覧", () => {
     expect(all("seg-result-row")[2]!.textContent).toContain("327,680");
   });
 
+  it("そろえ直して取り込んだ SEG は、結果の欄にその内容を出す", () => {
+    act(() => root.render(
+      <I18nProvider>
+        <SegResultDialog
+          outcomes={[{ name: "a", segments: 1, reasons: [{ kind: "oblique", frames: 1 }], regrids: [{ from: [256, 256], to: [512, 512], turn: "right90" }] }]}
+          onClose={() => {}}
+        />
+      </I18nProvider>,
+    ));
+    const text = all("seg-result-row")[0]!.textContent!;
+    expect(text).toContain("256×256 → 512×512");
+    expect(text).toMatch(/右に 90 度回転|rotated 90° right/);
+  });
+
   it("日付が無いときは何も出さない", () => {
     expect(segDateTime(null, "101010")).toBe("");
     expect(segDateTime("20261231", null)).toBe("2026-12-31");

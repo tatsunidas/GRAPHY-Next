@@ -32,7 +32,7 @@ import { canConvertMeasureToRoi } from "../viewer/measureToRoi";
 import { exportRoisAsRtStruct } from "../viewer/rtstructExport";
 import { importRtStructForCurrentView } from "../viewer/rtstructImport";
 import { hasSegProblem, importSegForCurrentView, type SegCandidate, type SegImportOutcome } from "../viewer/segImport";
-import { SegPickDialog, SegResultDialog } from "./SegImportDialogs";
+import { regridText, SegPickDialog, SegResultDialog } from "./SegImportDialogs";
 import { LoadingSpinner } from "../viewer/LoadingSpinner";
 import { emitToast } from "../viewer/toast";
 import { isRoiLocked, setRoiLocked } from "../viewer/roiLock";
@@ -647,7 +647,10 @@ export function RoiManagerPanel({
         (candidates) => new Promise((resolve) => setSegPick({ candidates, resolve: (picked) => { setSegPick(null); resolve(picked); } })));
       // 取り込めなかった SEG があるときは、SEG ごとの結果を一覧で出す（全部取り込めたときは短い通知だけ）
       if (hasSegProblem(r)) setSegResult(r.outcomes);
-      else if (r.segments > 0) emitToast(t("roiMgr.importSegDone", { n: r.segments }));
+      else if (r.segments > 0) {
+        const regrids = [...new Set(r.outcomes.flatMap((o) => o.regrids ?? []).map((g) => regridText(t, g)))];
+        emitToast(t("roiMgr.importSegDone", { n: r.segments }) + (regrids.length ? t("roiMgr.regrid.toast", { detail: regrids.join(" / ") }) : ""));
+      }
       else if (!r.cancelled) window.alert(t("roiMgr.importSegEmpty"));
     } catch {
       window.alert(t("roiMgr.opFailed"));
@@ -1045,6 +1048,9 @@ export function RoiManagerPanel({
           <button onClick={() => deletePainted(r)} style={delBtn} title={t("common.delete")} data-testid="roi-row-delete">🗑</button>
         </div>
         <PaintedSummary maskId={r.maskId} segIndex={r.segIndex} />
+        {getRoiMaskMeta(r.maskId)?.regrid && (
+          <div style={{ color: "#8a5a00", fontSize: 11 }} data-testid="roi-row-regrid">{t("roiMgr.regrid.row", { detail: regridText(t, getRoiMaskMeta(r.maskId)!.regrid!) })}</div>
+        )}
         <div style={row}>
           <input type="color" value={col ?? "#ff0000"} onChange={(e) => { setMaskColor(r.maskId, e.target.value, r.segIndex); refresh(); }} title={t("roiMgr.color")} style={colorInput} />
           <input

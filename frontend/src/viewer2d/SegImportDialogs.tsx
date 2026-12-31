@@ -6,6 +6,7 @@
 import { useState, type CSSProperties } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { SegCandidate, SegImportOutcome, SegImportReason } from "../viewer/segImport";
+import type { RegridInfo } from "../viewer/segRegrid";
 
 type T = ReturnType<typeof useI18n>["t"];
 
@@ -15,6 +16,16 @@ export function segDateTime(date: string | null, time: string | null): string {
   if (!d) return "";
   const t = /^(\d{2})(\d{2})/.exec(time ?? "");
   return `${d[1]}-${d[2]}-${d[3]}${t ? ` ${t[1]}:${t[2]}` : ""}`;
+}
+
+/** そろえ直した内容の 1 行（大きさ→大きさ、画素間隔、回転・反転）。大きさは 列×行。 */
+export function regridText(t: T, r: RegridInfo): string {
+  const parts: string[] = [];
+  const mm = (v: [number, number]) => `${Number(v[0].toFixed(3))}×${Number(v[1].toFixed(3))}`;
+  if (r.from[0] !== r.to[0] || r.from[1] !== r.to[1]) parts.push(`${r.from[0]}×${r.from[1]} → ${r.to[0]}×${r.to[1]}`);
+  else if (r.spacing) parts.push(t("roiMgr.regrid.spacing", { from: mm(r.spacing.from), to: mm(r.spacing.to) }));
+  if (r.turn !== "none") parts.push(t(`roiMgr.regrid.${r.turn}`));
+  return parts.join(t("roiMgr.regrid.separator"));
 }
 
 export function segReasonText(t: T, r: SegImportReason): string {
@@ -29,6 +40,10 @@ export function segReasonText(t: T, r: SegImportReason): string {
     case "positionMismatch":
     case "frameNotShown":
     case "frameUnknown":
+    case "oblique":
+    case "otherSpace":
+    case "outside":
+    case "vanished":
       return t(`roiMgr.segReason.${r.kind}`, { n: r.frames });
     default:
       return t(`roiMgr.segReason.${r.kind}`);
@@ -93,6 +108,7 @@ export function SegResultDialog({ outcomes, onClose }: { outcomes: SegImportOutc
                     <td style={{ ...cell, fontWeight: 600, color: STATE_COLOR[state] }}>{t(`roiMgr.segResult.${state}`)}</td>
                     <td style={cell}>
                       {o.segments > 0 && <div>{t("roiMgr.segResult.count", { n: o.segments })}</div>}
+                      {o.regrids?.map((r, k) => <div key={`g${k}`}>{t("roiMgr.regrid.row", { detail: regridText(t, r) })}</div>)}
                       {o.reasons.map((r, k) => <div key={k}>{segReasonText(t, r)}</div>)}
                     </td>
                   </tr>

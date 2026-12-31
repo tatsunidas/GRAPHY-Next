@@ -17,6 +17,7 @@ import { SegTooLargeError } from "./segChunks";
 import { getViewerContext } from "./viewerContext";
 import { firstBaseViewport, importMaskFrames } from "./maskFrames";
 import { emptyRejectCounts, totalRejected, type SegRejectCounts } from "./segFramePlacement";
+import type { RegridInfo } from "./segRegrid";
 
 /** 取り込みの候補（SEG 1 件）。`name` は一覧の中で重ならない。 */
 export interface SegCandidate {
@@ -33,13 +34,18 @@ export type SegImportReason =
   | { kind: "pixelLength"; expected: number; actual: number }
   | { kind: "compressed" | "unsupportedBits" | "readFailed" | "noForeground" | "sizeMismatch" }
   | { kind: "tooLarge"; bytes: number }
-  | { kind: "noRecord" | "otherSeries" | "positionMismatch" | "frameNotShown" | "frameUnknown"; frames: number };
+  | {
+    kind: "noRecord" | "otherSeries" | "positionMismatch" | "frameNotShown" | "frameUnknown" | "oblique" | "otherSpace" | "outside" | "vanished";
+    frames: number;
+  };
 
 /** SEG 1 件の結果。`segments` は塗りにできたセグメント数。 */
 export interface SegImportOutcome {
   name: string;
   segments: number;
   reasons: SegImportReason[];
+  /** そろえ直して取り込んだ内容（同じ内容は 1 つ）。そろえ直していなければ無い。 */
+  regrids?: RegridInfo[];
 }
 
 export interface SegImportSummary {
@@ -80,6 +86,9 @@ function rejectReasons(c: SegRejectCounts): SegImportReason[] {
   if (c.noPosition > 0) out.push({ kind: "noRecord", frames: c.noPosition });
   if (c.frameNotShown > 0) out.push({ kind: "frameNotShown", frames: c.frameNotShown });
   if (c.frameUnknown > 0) out.push({ kind: "frameUnknown", frames: c.frameUnknown });
+  for (const kind of ["oblique", "otherSpace", "outside", "vanished"] as const) {
+    if (c[kind] > 0) out.push({ kind, frames: c[kind] });
+  }
   return out;
 }
 
@@ -134,6 +143,7 @@ export async function importSegForCurrentView(
     const rejected = emptyRejectCounts();
     let segments = 0;
     let reasons: SegImportReason[] = [];
+    const regrids = new Map<string, RegridInfo>();
     try {
       const r = await readDicomSegChunked(
         ctx.studyUid,
@@ -143,6 +153,7 @@ export async function importSegForCurrentView(
           const res = await importMaskFrames(vp, chunk, c.name, (segFrac) => onProgress?.((i + (k + segFrac) / n) / count), true);
           if (!res) return;
           segments += res.segmentCount;
+          if (res.regrid) regrids.set(JSON.stringify(res.regrid), res.regrid);
           for (const key of Object.keys(rejected) as Array<keyof SegRejectCounts>) rejected[key] += res.rejected[key];
         },
         (info) => {
@@ -161,7 +172,7 @@ export async function importSegForCurrentView(
       reasons = [readReason(e)];
     }
     summary.segments += segments;
-    summary.outcomes.push({ name: c.name, segments, reasons });
+    summary.outcomes.push({ name: c.name, segments, reasons, ...(regrids.size ? { regrids: [...regrids.values()] } : {}) });
     onProgress?.((i + 1) / count);
   }
   return summary;
