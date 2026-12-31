@@ -9,6 +9,7 @@
   mr       : Enhanced MR・4 フレーム。傾きと切片が小数で、値が 32767 を超える。共有だけ。
   mixed    : Enhanced MR・4 フレーム。フレームで単位（Rescale Type）が違う。
   plain    : 普通の CT・4 枚（対照）。
+  plainwin : 普通の CT・4 枚。スライスごとに根の窓が違う（送っても窓が変わらないことの対照）。
   以下は画素間隔 0.5（行）× 0.8（列）mm・斜めの向きで、番号（フレーム）の順が位置の順の逆。
   oblique1 : Enhanced CT・1 フレームのファイルが 4 枚。
   obliquem : Enhanced CT・4 フレーム。
@@ -212,6 +213,27 @@ for z in range(Z):
     ds.save_as(path, enforce_file_format=True)
     rows.append({"center": 40 + 10 * z, "background": -1000, "window": [40, 400], "unit": "HU"})
 truth["plain"] = {"series": series, "study": study, "frames": rows, "sops": []}
+
+directory = os.path.join(out, "plainwin")
+os.makedirs(directory, exist_ok=True)
+series = generate_uid()
+for_uid = generate_uid()
+rows = []
+for z in range(Z):
+    path = os.path.join(directory, f"{z:03d}.dcm")
+    ds = base(path, CT, "CT", series, z + 1, "plainwin", for_uid, True)
+    ds.ImagePositionPatient = [0, 0, z * STEP]
+    ds.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
+    ds.PixelSpacing = [1, 1]
+    ds.SliceThickness = STEP
+    ds.RescaleSlope = 1
+    ds.RescaleIntercept = -1024
+    ds.WindowCenter = 40 + 20 * z
+    ds.WindowWidth = 400 + 100 * z
+    ds.PixelData = square(1064 + 10 * z, 24, np.int16).tobytes()
+    ds.save_as(path, enforce_file_format=True)
+    rows.append({"center": 40 + 10 * z, "background": -1000, "window": [40 + 20 * z, 400 + 100 * z], "unit": "HU"})
+truth["plainwin"] = {"series": series, "study": study, "frames": rows, "sops": []}
 
 # 幾何の確認: 斜め（z 軸まわり 20 度・x 軸まわり 15 度）。位置の順の k 枚目は origin + k * STEP * normal
 a, b = np.radians(20), np.radians(15)
