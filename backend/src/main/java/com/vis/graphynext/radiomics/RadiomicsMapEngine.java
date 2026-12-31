@@ -488,7 +488,7 @@ public class RadiomicsMapEngine {
 
         // マスク（任意）。無ければ全面マスク（LABEL で塗り）。ある場合は IOP/IPP で Z 整列。
         boolean hasMask = maskSeriesUid != null && !maskSeriesUid.isBlank();
-        ImagePlus mask = buildMask(studyInstanceUid, maskSeriesUid, maskChannel, w, h, nZ, label,
+        ImagePlus mask = buildMask(studyInstanceUid, maskSeriesUid, maskChannel, tp, w, h, nZ, label,
                 layout.imageOrientationPatient(), ippByZ, targetLayout,
                 layout.pixelSpacingCol(), layout.pixelSpacingRow(), layout.frameOfReferenceUID());
 
@@ -883,7 +883,7 @@ public class RadiomicsMapEngine {
      * マスク画素は <b>値 ≥ 0.5 を LABEL</b> として二値化する。IOP/IPP 不明・OutOfRange の場合は
      * <b>スライスオーダー（index）</b>にフォールバックする。分岐は必ずログ出力する。マスク未指定は全面。
      */
-    private ImagePlus buildMask(String studyInstanceUid, String maskSeriesUid, int maskChannel,
+    private ImagePlus buildMask(String studyInstanceUid, String maskSeriesUid, int maskChannel, int timePoint,
                                int w, int h, int nZ, int label,
                                double[] targetIop, Map<Integer, double[]> targetIppByZ,
                                SliceLayout targetLayout, double targetPixelCol, double targetPixelRow,
@@ -907,9 +907,14 @@ public class RadiomicsMapEngine {
                 if (zs.imagePositionPatient() != null) maskIppGlobal.put(zs.z(), zs.imagePositionPatient());
             }
         }
+        // 時相を持つマスクは、画像と同じ時相の面を使う（別の時相の形で代用しない）。
+        int mT = ml.nT() > 1 ? timePoint : 0;
         List<SeriesLayout.Cell> mSel = new ArrayList<>();
         for (SeriesLayout.Cell cell : ml.cells()) {
-            if (cell.c() == mCh && cell.t() == 0) mSel.add(cell);
+            if (cell.c() == mCh && cell.t() == mT) mSel.add(cell);
+        }
+        if (mSel.isEmpty() && ml.nT() > 1) {
+            throw new IllegalArgumentException("マスクに、この時相（" + (timePoint + 1) + "）の塗りがありません");
         }
         mSel.sort(java.util.Comparator.comparingInt(SeriesLayout.Cell::z));
         if (mSel.isEmpty()) {

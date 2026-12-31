@@ -16,6 +16,7 @@ import { HttpError } from "../http";
 import { SegTooLargeError } from "./segChunks";
 import { getViewerContext } from "./viewerContext";
 import { firstBaseViewport, importMaskFrames } from "./maskFrames";
+import { importPhasedSeg } from "./segImportPhases";
 import { emptyRejectCounts, totalRejected, type SegRejectCounts } from "./segFramePlacement";
 import type { RegridInfo } from "./segRegrid";
 
@@ -55,6 +56,8 @@ export interface SegImportSummary {
   hadSeg: boolean;
   /** 利用者が取り込みをやめた（一覧を閉じた・大きな SEG の確認を断った）。 */
   cancelled: boolean;
+  /** 位置の情報しか無い面を載せた時相（1 始まり）。時相のあるシリーズだけ。 */
+  byPosition?: number;
 }
 
 /** 取り込めなかった SEG（一部を含む）があるか。 */
@@ -144,13 +147,23 @@ export async function importSegForCurrentView(
     let segments = 0;
     let reasons: SegImportReason[] = [];
     const regrids = new Map<string, RegridInfo>();
+    let byPosition: number | undefined;
     try {
       const r = await readDicomSegChunked(
         ctx.studyUid,
         c.seriesUid,
         async (chunk, k, n) => {
           if (!chunk.segments.length) return;
-          const res = await importMaskFrames(vp, chunk, c.name, (segFrac) => onProgress?.((i + (k + segFrac) / n) / count), true);
+          const progress = (segFrac: number) => onProgress?.((i + (k + segFrac) / n) / count);
+          const stacks = getViewerContext(vp.id)?.phaseStacks;
+          let res: Awaited<ReturnType<typeof importMaskFrames>>;
+          if (stacks) {
+            const phased = await importPhasedSeg(vp, chunk, c.name, stacks, getViewerContext(vp.id)?.t ?? 0, progress);
+            byPosition ??= phased.byPosition;
+            res = phased;
+          } else {
+            res = await importMaskFrames(vp, chunk, c.name, progress, true);
+          }
           if (!res) return;
           segments += res.segmentCount;
           if (res.regrid) regrids.set(JSON.stringify(res.regrid), res.regrid);
@@ -172,6 +185,7 @@ export async function importSegForCurrentView(
       reasons = [readReason(e)];
     }
     summary.segments += segments;
+    if (byPosition !== undefined && segments > 0) summary.byPosition = byPosition;
     summary.outcomes.push({ name: c.name, segments, reasons, ...(regrids.size ? { regrids: [...regrids.values()] } : {}) });
     onProgress?.((i + 1) / count);
   }

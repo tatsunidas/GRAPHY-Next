@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.UnaryOperator;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Sequence;
 import org.dcm4che3.data.Tag;
@@ -104,6 +105,10 @@ class SegMaskPlacementTest {
     }
 
     private static RadiomicsMapEngine.LoadedVolume load(Path dir, Seg s) throws Exception {
+        return load(dir, s, l -> l);
+    }
+
+    private static RadiomicsMapEngine.LoadedVolume load(Path dir, Seg s, UnaryOperator<SeriesLayout> mask) throws Exception {
         DicomStorageService storage = mock(DicomStorageService.class);
         String forUid = UIDUtils.createUID();
         List<SeriesLayout.Cell> cells = new ArrayList<>();
@@ -134,7 +139,7 @@ class SegMaskPlacementTest {
                 new double[] {1, 0, 0, 0, 1, 0}, 2, 1, COLS, ROWS, spatial, forUid,
                 new SeriesLayout.PixelFormat(16, 0, 1, 1.0, 0.0), null));
         Attributes seg = segDataset(s, forUid);
-        when(storage.seriesLayout("st", "seg")).thenReturn(SegFrameExpander.layout(List.of(seg)));
+        when(storage.seriesLayout("st", "seg")).thenReturn(mask.apply(SegFrameExpander.layout(List.of(seg))));
         when(storage.frameDicom(anyString(), anyInt()))
                 .thenAnswer(i -> SegFrameExpander.extractFrame(seg, i.<Integer>getArgument(1)));
         RadiomicsMapEngine engine = new RadiomicsMapEngine(storage, null, null);
@@ -203,5 +208,27 @@ class SegMaskPlacementTest {
         Seg seg = new Seg(new double[] {1, 0}, new double[] {0, 1}, COLS / 2, ROWS / 2, new double[] {4, 2},
                 new double[] {0, 0}, false, false, false, true);
         assertTrue(refusal(dir, seg).contains("大きさ"));
+    }
+
+    /** 時相を持つマスク（nT=2）に差し替える。{@code times} の順に同じ面を並べ、2 番目以降は存在しないフレーム。 */
+    private static SeriesLayout timed(SeriesLayout l, int... times) {
+        List<SeriesLayout.Cell> cells = new ArrayList<>();
+        for (int k = 0; k < times.length; k++) {
+            for (SeriesLayout.Cell c : l.cells()) {
+                cells.add(new SeriesLayout.Cell(c.c(), c.z(), times[k], c.sopInstanceUid(), k == 0 ? c.frame() : 9999));
+            }
+        }
+        return new SeriesLayout(l.nZ(), l.nC(), 2, l.cDimension(), l.tDimension(), cells, l.imageOrientationPatient(),
+                l.pixelSpacingRow(), l.pixelSpacingCol(), l.imageWidth(), l.imageHeight(), l.zSpatial(), l.frameOfReferenceUID(),
+                l.pixelFormat(), l.axes());
+    }
+
+    @Test
+    void aTimedMaskUsesOnlyTheImageTimePoint(@TempDir Path dir) throws Exception {
+        Seg s = Seg.of(1, 0, 0, 1);
+        RadiomicsMapEngine.LoadedVolume vol = load(dir, s, l -> timed(l, 0, 1));
+        for (int z = 0; z < NZ; z++) assertEquals(TRUTH, painted(vol, z));
+        String why = assertThrows(IllegalArgumentException.class, () -> load(dir, s, l -> timed(l, 1))).getMessage();
+        assertTrue(why.contains("時相"));
     }
 }

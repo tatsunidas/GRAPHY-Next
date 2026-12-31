@@ -9,7 +9,7 @@
  * `frames`（{@link MaskFramesInput} を JSON にして deflate した不透明なバイト列）。
  * 形の ROI の `roiPersistence.ts` と違い、画素を持つので**別テーブル・別 API**にしてある。
  */
-import type { DimScope, RoiMaskMeta, RoiScope } from "./roiMaskStore";
+import type { DimScope, MaskPhaseMode, RoiMaskMeta, RoiScope } from "./roiMaskStore";
 import type { MaskFramesInput } from "./maskFrames";
 import { GRID_TURNS, type RegridInfo } from "./segRegrid";
 
@@ -31,6 +31,8 @@ export interface SavedMaskMeta {
   /** DICOM SEG の格子をそろえ直して取り込んだ内容。 */
   regrid?: RegridInfo;
   lockedSegments?: number[];
+  /** 時相のあるシリーズの塗りの範囲。無い保存は、参照元の画像の時相だけに出る。 */
+  phase?: MaskPhaseMode;
 }
 
 /** マスクが載っているシリーズ。範囲を後から "all" に広げても元のシリーズが分かるよう、原本（origin）を優先する。 */
@@ -58,6 +60,7 @@ export function toSavedMaskMeta(m: RoiMaskMeta | undefined): SavedMaskMeta | nul
   if (m.segments?.length) out.segments = m.segments;
   if (m.lockedSegments?.length) out.lockedSegments = m.lockedSegments;
   if (m.regrid) out.regrid = m.regrid;
+  if (m.phase) out.phase = m.phase;
   if (m.segmentLabels && Object.keys(m.segmentLabels).length) out.segmentLabels = m.segmentLabels;
   return out;
 }
@@ -151,6 +154,7 @@ export function parseSavedMaskMeta(json: string | null | undefined): SavedMaskMe
   if (labels) out.segmentLabels = labels;
   const regrid = sanitizeRegrid(m.regrid);
   if (regrid) out.regrid = regrid;
+  if (m.phase === "shared" || m.phase === "each") out.phase = m.phase;
   return out;
 }
 

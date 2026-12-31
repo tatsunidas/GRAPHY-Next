@@ -19,6 +19,7 @@ import k_common from "./ja/common";
 import k_computeJobs from "./ja/computeJobs";
 import k_inference from "./ja/inference";
 import k_concat from "./ja/concat";
+import k_maskPhase from "./ja/maskPhase";
 import k_consent from "./ja/consent";
 import k_curvedMpr from "./ja/curvedMpr";
 import k_cut from "./ja/cut";
@@ -187,6 +188,7 @@ export const ja: Record<string, string> = {
   ...k_computeJobs,
   ...k_inference,
   ...k_concat,
+  ...k_maskPhase,
   ...k_consent,
   ...k_curvedMpr,
   ...k_cut,

@@ -12,6 +12,8 @@ import { aiOriginOfCustom } from "./aiMaskOrigin";
 import { BASELINE_KEY, recordEditsSinceConfirm } from "./aiMaskBaseline";
 import { segSliceMeasures } from "./segSliceMeasures";
 import { frameNumberOfImageId } from "./imageId";
+import { phaseInfo, phasePlaneSets, phaseStacksOfMask, preparePlaneMetadata } from "./maskPhases";
+import { phaseOfImage } from "./phaseStacks";
 import { cache, metaData } from "@cornerstonejs/core";
 import { segmentation as csSeg } from "@cornerstonejs/tools";
 import { getRoiMaskMeta, setRoiMaskMeta, getMaskSegments } from "./roiMaskStore";
@@ -73,18 +75,35 @@ export async function exportMaskAsSeg(
   const labelmapIds = (csSeg as any).getLabelmapImageIds?.(segmentationId) as string[] | undefined;
   if (!labelmapIds?.length) return { ok: false, reason: "noMask" };
 
-  // 各 z の source imageId（派生 labelmap の referencedImageId）。
-  const srcIds: (string | undefined)[] = labelmapIds.map((lm) => (cache.getImage(lm) as AnyObj | undefined)?.referencedImageId);
+  // 書き出す面（ラベルマップと参照元の画像）。時相の範囲を持つ塗りは全時相の分を並べる（共有は全時相に同じ形）。
+  const phase = phaseInfo(segmentationId);
+  const stacks = phaseStacksOfMask(segmentationId);
+  const planes: { lm?: string; src?: string; time?: number }[] = [];
+  if (phase && stacks) {
+    await preparePlaneMetadata(stacks.flat());
+    const sets = phasePlaneSets(segmentationId)!;
+    stacks.forEach((ids, t) => {
+      const own = phase.mode === "shared" ? sets[0] : sets.find((s) => s.t === t);
+      ids.forEach((src, z) => planes.push({ lm: own?.labelmapIds[z], src, time: t + 1 }));
+    });
+  } else {
+    for (const lm of labelmapIds) {
+      const src = (cache.getImage(lm) as AnyObj | undefined)?.referencedImageId as string | undefined;
+      const at = phaseOfImage(src);
+      planes.push({ lm, src, ...(at ? { time: at.t + 1 } : {}) });
+    }
+  }
+  const srcIds = planes.map((p) => p.src);
 
   // 幾何（最初の解決可能な source から）。
   let rows = 0, cols = 0;
   let iop: number[] | undefined;
   let ps: [number, number] | undefined; // [row, col]
   let forUid: string | undefined;
-  const ippByZ: (V3 | undefined)[] = new Array(labelmapIds.length);
-  const sopByZ: (string | undefined)[] = new Array(labelmapIds.length);
-  const frameNumberByZ: (number | null)[] = new Array(labelmapIds.length).fill(null);
-  for (let z = 0; z < labelmapIds.length; z++) {
+  const ippByZ: (V3 | undefined)[] = new Array(planes.length);
+  const sopByZ: (string | undefined)[] = new Array(planes.length);
+  const frameNumberByZ: (number | null)[] = new Array(planes.length).fill(null);
+  for (let z = 0; z < planes.length; z++) {
     const src = srcIds[z];
     if (!src) continue;
     const pm = planeMeta(src);
@@ -107,7 +126,7 @@ export async function exportMaskAsSeg(
   // 厚み = source の公称スライス厚。間隔 = 一様なときだけ中心間距離（不等間隔・欠損では書かない）。
   const anySrcForThickness = srcIds.find(Boolean);
   const { sliceThickness: thickness, spacingBetweenSlices } = segSliceMeasures(
-    ippByZ,
+    stacks && phase ? ippByZ.slice(0, stacks[0].length) : ippByZ,
     iop,
     anySrcForThickness ? Number(planeMeta(anySrcForThickness).sliceThickness) : null,
   );
@@ -147,8 +166,8 @@ export async function exportMaskAsSeg(
     // 転送量を実質的な前景スライス数に比例させる。
     const frames: SegExportFrame[] = [];
     let anyOverall = false;
-    for (let z = 0; z < labelmapIds.length; z++) {
-      const lm = cache.getImage(labelmapIds[z]) as AnyObj | undefined;
+    for (let z = 0; z < planes.length; z++) {
+      const lm = planes[z].lm ? (cache.getImage(planes[z].lm!) as AnyObj | undefined) : undefined;
       const vm = lm?.voxelManager;
       const ipp = ippByZ[z];
       const sop = sopByZ[z];
@@ -170,14 +189,19 @@ export async function exportMaskAsSeg(
         }
       }
       const n = frameNumberByZ[z];
-      frames.push({ sopInstanceUid: sop, imagePositionPatient: ipp, ...(n !== null ? { frameNumber: n } : {}), mask });
+      const time = planes[z].time;
+      frames.push({
+        sopInstanceUid: sop, imagePositionPatient: ipp, ...(n !== null ? { frameNumber: n } : {}),
+        ...(time !== undefined ? { temporalPositionIndex: time } : {}), mask,
+      });
     }
     if (!frames.length || !anyOverall) continue; // 前景ゼロの segment は出さない
     const label = meta?.segmentLabels?.[String(segIndex)]
       ?? (segIndices.length > 1 ? `${meta?.label ?? "Mask"} #${segIndex}` : (meta?.label ?? `Segment ${segIndex}`));
     // Volumetry（体積計測）結果を SegmentDescription として書き込み、SEG 単体で持ち運べるようにする
     // （`fw/mask-driven-pipelines-gap-analysis.md` 課題#4。SEG インポート側で meta.custom へ復元）。
-    const vol = maskVolumeStats(segmentationId, segIndex);
+    // 時相ごとの塗りは時相で体積が違うので、表示中の時相の値を SEG の説明に書かない
+    const vol = phase?.mode === "each" ? null : maskVolumeStats(segmentationId, segIndex);
     const description = vol
       ? `Volume: ${vol.volumeMl === undefined ? "n/a" : `${vol.volumeMl.toFixed(2)} mL`} (${vol.voxels} voxels, ${vol.slices} slices)`
       : null;

@@ -6,6 +6,7 @@
 import { cache, getRenderingEngines } from "@cornerstonejs/core";
 import { annotation as csAnnotation, segmentation as csSeg, Enums as csToolsEnums } from "@cornerstonejs/tools";
 import { pushEdit } from "./editHistory";
+import { phasePlaneSets, showPhaseMasks } from "./maskPhases";
 import { getRoiMaskMeta, setRoiMaskMeta, type RoiMaskMeta } from "./roiMaskStore";
 import { reviveRois, scheduleRoiSave } from "./roiSaveStore";
 
@@ -100,14 +101,15 @@ function snapshotMask(segId: string, segIndex: number, whole: boolean): { series
     return { viewportId, color, visible };
   });
   // 1 つの番号だけを消すと、上流はその画素を 0 にする。位置を控える。
-  const priors: { z: number; i: number; before: number }[] = [];
+  // 時相ごとの塗りは、表示していない時相の分も控える
+  const priors: { id: string; i: number }[] = [];
   if (!whole) {
-    labelmapIds.forEach((id, z) => {
+    for (const id of new Set([...labelmapIds, ...(phasePlaneSets(segId) ?? []).flatMap((p) => p.labelmapIds)])) {
       const vm = (cache.getImage(id) as AnyObj | undefined)?.voxelManager;
-      if (!vm) return;
+      if (!vm) continue;
       const n = vm.getScalarDataLength?.() ?? (cache.getImage(id) as AnyObj).getPixelData().length;
-      for (let i = 0; i < n; i++) if (vm.getAtIndex(i) === segIndex) priors.push({ z, i, before: segIndex });
-    });
+      for (let i = 0; i < n; i++) if (vm.getAtIndex(i) === segIndex) priors.push({ id, i });
+    }
   }
 
   // 1 つの番号だけを消すと、上流は番号の情報（塗り全体と、表示ごと）も捨てるので控える。
@@ -131,9 +133,15 @@ function snapshotMask(segId: string, segIndex: number, whole: boolean): { series
           if (r.segments && shown[k][n]) r.segments[segIndex] = shown[k][n];
         }),
       );
-      for (const { z, i } of priors) (cache.getImage(labelmapIds[z]) as AnyObj).voxelManager.setAtIndex(i, segIndex);
+      for (const { id, i } of priors) (cache.getImage(id) as AnyObj).voxelManager.setAtIndex(i, segIndex);
     }
     if (meta) setRoiMaskMeta(segId, meta);
+    // 消してから時相を切り替えていても、表示中の時相にそろえる
+    for (const engine of getRenderingEngines() ?? []) {
+      for (const vp of (engine as AnyObj).getViewports?.() ?? []) {
+        if (viewports.some((v) => v.viewportId === vp.id)) showPhaseMasks(vp.getImageIds?.() ?? []);
+      }
+    }
     for (const v of viewports) {
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any

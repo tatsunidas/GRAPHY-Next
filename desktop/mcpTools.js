@@ -238,7 +238,7 @@ const TOOLS = [
     effect: "read",
     via: "viewer",
     viewerKind: "getPaintedRois",
-    description: "2D ビューアの塗りの ROI（マスク）の一覧。mask（roi_mask_to_contour に渡す符号）・タイル・segment・塗りのあるスライス数・表示中か。名前は患者情報を返す設定のときだけ。内部の ID・画素は返さない。クライアントごとに最初の 1 回、利用者の確認が出る。",
+    description: "2D ビューアの塗りの ROI（マスク）の一覧。mask（roi_mask_to_contour に渡す符号）・タイル・segment・塗りのあるスライス数・表示中か・時相のあるシリーズでは time（scope: shared＝全時相で同じ形／each＝時相ごと／single＝1 つの時相だけ、count: 時相の数、at: スライス数を数えた時相の番号）。名前は患者情報を返す設定のときだけ。内部の ID・画素は返さない。クライアントごとに最初の 1 回、利用者の確認が出る。",
     inputSchema: obj({}),
   },
   {
