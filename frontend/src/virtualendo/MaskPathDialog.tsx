@@ -7,7 +7,7 @@
  * 選ぶと、マスクの中心線を新しい経路として足す（今の経路は変えない）。
  */
 import { useEffect, useState } from "react";
-import { fetchSeries, readDicomSeg, readDicomSegSegments } from "../api";
+import { fetchSeries, listDicomSegInstances, readDicomSeg, readDicomSegSegments } from "../api";
 import { useI18n } from "../i18n/i18n";
 import type { LabelVolume } from "../viewer/labelVolume";
 import { requestRemoteMaskFrames, requestRemoteRois } from "../viewer/maskBridge";
@@ -31,18 +31,22 @@ async function listSources(v: LoadedVolume): Promise<Source[]> {
   const out: Source[] = [];
   const segSeries = (await fetchSeries(v.studyUid).catch(() => [])).filter((s) => (s.modality ?? "").toUpperCase() === "SEG");
   for (const s of segSeries) {
-    const head = await readDicomSegSegments(v.studyUid, s.seriesInstanceUid).catch(() => null);
-    for (const seg of head?.segments ?? []) {
-      out.push({
-        key: `seg:${s.seriesInstanceUid}:${seg.number}`,
-        origin: "seg",
-        label: seg.label || seg.description || `Segment ${seg.number}`,
-        color: seg.color,
-        load: async () => {
-          const r = await readDicomSeg(v.studyUid, s.seriesInstanceUid, [seg.number]);
-          return framesToLabelVolume(r, v.geom, seg.number, v.sopToK);
-        },
-      });
+    const instances = await listDicomSegInstances(v.studyUid, s.seriesInstanceUid).catch(() => []);
+    for (const { sopInstanceUid: sop, name } of instances) {
+      const head = await readDicomSegSegments(v.studyUid, s.seriesInstanceUid, sop).catch(() => null);
+      for (const seg of head?.segments ?? []) {
+        const label = seg.label || seg.description || `Segment ${seg.number}`;
+        out.push({
+          key: `seg:${sop}:${seg.number}`,
+          origin: "seg",
+          label: instances.length > 1 ? `${label} (${name})` : label,
+          color: seg.color,
+          load: async () => {
+            const r = await readDicomSeg(v.studyUid, s.seriesInstanceUid, [seg.number], sop);
+            return framesToLabelVolume(r, v.geom, seg.number, v.sopToK);
+          },
+        });
+      }
     }
   }
   for (const e of await requestRemoteRois({ studyUid: v.studyUid, seriesUid, c: v.c, t: v.t })) {

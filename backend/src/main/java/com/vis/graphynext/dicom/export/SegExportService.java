@@ -136,6 +136,8 @@ public class SegExportService {
         a.setString(Tag.ContentCreatorName, VR.PN, "GRAPHY-Next");
         copyTag(tmpl, a, Tag.ContentDate);
         copyTag(tmpl, a, Tag.ContentTime);
+        // 同じシリーズから作った版を、取り込みの一覧で見分けられるようにする（上の 2 つは元画像の値）。
+        a.setDate(Tag.InstanceCreationDateAndTime, new java.util.Date());
         // プラグイン出力は機械可読な出所も残す（一覧の接頭辞と二重に明示する）。
         SegExportRequest.Producer producer = req.producer();
         if (producer != null) {

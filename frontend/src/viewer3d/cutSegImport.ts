@@ -23,7 +23,8 @@ export type CutSegMask = { ok: true; mask: Uint8Array; foregroundVoxels: number 
 /** 適用するセグメントを決める。 */
 export function pickCutSegment(r: SegImportResult): SegImportSegment | null {
   if (r.segments.length === 1) return r.segments[0];
-  return r.segments.find((s) => s.label === CUT_SEG_LABEL) ?? null;
+  const cuts = r.segments.filter((s) => s.label === CUT_SEG_LABEL);
+  return cuts.length === 1 ? cuts[0] : null;
 }
 
 function base64ToU8(b64: string): Uint8Array {
