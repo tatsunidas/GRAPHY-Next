@@ -75,6 +75,8 @@ const settle = async () => {
     if (getLabelColoringStatus().state !== "preparing") return;
   }
 };
+let clipListener: ((extent: number[]) => void) | null = null;
+const clips: Array<{ min: number[]; max: number[] }> = [];
 function fakeView(): VtkVolumeView {
   const scalars = { getData: () => new Int16Array(DIMS[0] * DIMS[1] * DIMS[2]) };
   const imageData = {
@@ -88,6 +90,12 @@ function fakeView(): VtkVolumeView {
   return {
     getSceneParts: () => ({ renderer: { getActiveCamera: () => cam }, render: () => undefined, imageData }),
     getLut256: () => new Uint8Array(1024).fill(lutByte),
+    subscribeClip: (cb: (extent: number[]) => void) => {
+      clipListener = cb;
+      const [nx, ny, nz] = imageData.getDimensions();
+      cb([0, nx - 1, 0, ny - 1, 0, nz - 1]);
+      return () => void (clipListener = null);
+    },
     getOpacityUnitDistance: () => opacityUnit,
   } as unknown as VtkVolumeView;
 }
@@ -123,7 +131,7 @@ function fakeEngine(texDims: [number, number, number], over: { lost?: () => bool
     getLabelInfo: () => ({ on: false, dims: null, bytes: 0, layers: 0, uploads: 0, lutUploads: 0 }),
     readLabelLayer: () => null,
     setLabelFilterForTest: () => undefined,
-    setClip: () => undefined,
+    setClip: (min: number[], max: number[]) => void clips.push({ min, max }),
     setParams: setParamsSpy,
     reset: resetSpy,
     renderFrame: () => undefined,
@@ -219,6 +227,17 @@ describe("Viewer3DCinematicOverlay（煙テスト）", () => {
     expect(row.getAttribute("data-gpu-bytes")).toBe(String(DIMS[0] * DIMS[1] * DIMS[2] * 2 + 2 * 1 * 1 * 16));
     expect(q("cine2-lost")).toBeNull();
     expect(row.textContent).toContain("元の解像度");
+  });
+
+  it("切り抜きの箱: 作るときに今の範囲を渡し、変わるたびに渡し直す", async () => {
+    clips.length = 0;
+    create.mockImplementation((_c, _i, _g, _p, dims) => ({ ok: true, engine: fakeEngine(dims) }));
+    await mount({ gpuMemoryMb: null });
+    expect(clips.at(-1)).toEqual({ min: [0, 0, 0], max: [1, 1, 1] });
+    act(() => clipListener!([2, DIMS[0] - 3, 0, DIMS[1] - 1, 0, DIMS[2] - 1]));
+    expect(clips.at(-1)!.min[0]).toBeCloseTo(2.5 / DIMS[0]);
+    expect(clips.at(-1)!.max[0]).toBeCloseTo((DIMS[0] - 2.5) / DIMS[0]);
+    expect(clips.at(-1)!.max[1]).toBe(1);
   });
 
   it("オフにしたら前回の解像度の行・失敗の案内を消す。次にオンにしたとき、空きメモリの問い合わせが返る前に古い値を出さない", async () => {

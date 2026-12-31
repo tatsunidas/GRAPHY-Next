@@ -60,6 +60,7 @@ import {
 import { snapCamera, type SnapKind } from "./cameraSnap";
 import { cameraFromView, validateClipPlanes, type ClipPlaneInput, type ViewRequest } from "./viewer3dCamera";
 import { geomFromImageData, worldToVoxel } from "./labelVolume";
+import { boxFromContinuousPlanes, boxFromGeom, boxToContinuousPlanes, boxToExtent, type BoxExtent, type ContinuousPlanes, type PatientBox } from "./patientBox";
 import { bytesPerVoxelOf, isValidSigmaMm, runSmoothing, smoothingFits } from "./volumeSmoothing";
 import { getAppliedVolumeMaxMb } from "./volumeMemory";
 import { makeUnprojector } from "../viewer3d/measure3d";
@@ -274,6 +275,8 @@ export interface VtkVolumeView {
   /** 点を拾うための、いまの描画の設定（`viewer3d/volumePick.ts`）とクロップ箱。 */
   /** クロップ箱を index extent で直接置く（実機検査用）。 */
   setCropExtentForTest(extent: number[]): void;
+  /** ハンドルのドラッグと同じ所（ウィジェットの面の値）へ書く（実機検査用。マウスでは掴めるかが安定しないため）。 */
+  setHandlePlanesForTest(planes: number[]): void;
   getPickState(): { model: import("../viewer3d/volumePick").PickModel; clipExtent: number[] };
   resetView(): void;
   resize(): void;
@@ -322,6 +325,13 @@ export interface VtkVolumeView {
    * 登録直後に現在値で 1 回コールバックする。戻り値で購読解除。
    */
   subscribeClip(cb: (extent: number[]) => void): () => void;
+  /** 切り抜きの箱（患者座標 LPS mm）。入れていなければボリューム全体。幾何が読めなければ null。 */
+  getClipBox(): PatientBox | null;
+  /** 箱を入れる。表せない箱（ボリュームの外・軸が揃わない・大きさが 0 以下）は変えずに理由を返す。 */
+  setClipBox(box: PatientBox): BoxExtent;
+  resetClipBox(): void;
+  /** 箱の変化（数値・ハンドルのドラッグ・全体に戻す）を購読する。登録直後に 1 回呼ぶ。 */
+  subscribeClipBox(cb: (box: PatientBox) => void): () => void;
   /** 現在の表示状態を取得（Info オーバーレイ・Representation State 用）。 */
   getState(): VtkViewState;
   /** 表示状態を適用（指定フィールドのみ反映）。camera/W-L/モードを再現。 */
@@ -602,6 +612,46 @@ export function createVtkVolumeView(
   let clipViewWidget: Any = null;
   let clipSub: { unsubscribe?: () => void } | null = null;
   let clipEnabled = false;
+
+  // ── 切り抜きの箱（患者座標）。数値でもドラッグでも、この 1 つを直す。null はボリューム全体 ──
+  let clipBox: PatientBox | null = null;
+  const boxListeners = new Set<(box: PatientBox) => void>();
+  const currentBox = (): PatientBox | null => {
+    if (clipBox) return clipBox;
+    const geom = geomFromImageData(imageData);
+    return geom ? boxFromGeom(geom, null) : null;
+  };
+  const emitBox = () => {
+    const box = currentBox();
+    if (box) boxListeners.forEach((l) => l(box));
+  };
+  /** 箱を入れた書き込みで返る通知では、箱を作り直さない（ボリュームの外の分が縮むため）。 */
+  let writingWidget = false;
+  let widgetPlanes = "";
+  const writeWidget = (write: () => void) => {
+    writingWidget = true;
+    try {
+      write();
+      widgetPlanes = String(cropWidget.getWidgetState().getCroppingPlanes().getPlanes());
+    } finally {
+      writingWidget = false;
+    }
+  };
+  const insideVolume = (planes: ReadonlyArray<number>, dims: ReadonlyArray<number>) =>
+    planes.map((v, i) => Math.min(Math.max(v, 0), dims[i >> 1] - 1)) as ContinuousPlanes;
+  const placeHandles = (box: PatientBox) => {
+    const geom = geomFromImageData(imageData);
+    const planes = geom ? boxToContinuousPlanes(box, geom) : null;
+    if (!geom || !planes) return;
+    const inside = insideVolume(planes, geom.dims);
+    writeWidget(() => cropWidget.getWidgetState().getCroppingPlanes().setPlanes(inside));
+  };
+  const resetBox = () => {
+    clipBox = null;
+    setCropExtent(imageData.getExtent());
+    writeWidget(() => cropWidget.copyImageDataDescription(imageData));
+    emitBox();
+  };
 
   // ── 状態 ──
   let mode: VtkRenderMode = opts.mode;
@@ -1447,20 +1497,44 @@ export function createVtkVolumeView(
         clipViewWidget = widgetManager.addWidget(cropWidget);
         widgetManager.enablePicking();
         styleClipHandles(cropWidget, clipViewWidget); // 面=黄/辺=シアン/角=青
-        // ドラッグでハンドルが動く → crop 面（index extent）を crop フィルタへ渡してライブ切り出し。
+        // ドラッグでハンドルが動く → 箱を作り直して、その範囲を crop フィルタへ渡す。
         const planeState = cropWidget.getWidgetState().getCroppingPlanes();
         const syncCropFromWidget = () => {
           const planes = planeState.getPlanes();
-          if (Array.isArray(planes) && planes.length === 6) setCropExtent(planes as number[]);
+          if (!Array.isArray(planes) || planes.length !== 6 || String(planes) === widgetPlanes) return;
+          widgetPlanes = String(planes);
+          const geom = geomFromImageData(imageData);
+          if (!geom) return setCropExtent(planes as number[]);
+          // ウィジェットの上端の面は「ボクセル数」の位置（最後のボクセル中心の 1 つ外）にあるので、端で止める。
+          // 面が反対側を越えることがあるので、軸ごとに小さい方を下端にする。
+          const ordered = planes.map((v: number, i: number) => (i % 2 ? Math.max(v, planes[i - 1]) : Math.min(v, planes[i + 1])));
+          const inside = insideVolume(ordered, geom.dims);
+          // 視線と平行な面に沿って辺を引くと、値が大きく飛んで辺がつぶれる。その位置は採らず、直前の箱に戻す。
+          if ([0, 2, 4].some((i) => inside[i + 1] - inside[i] < 1)) {
+            const back = currentBox();
+            const kept = back ? boxToExtent(back, geom) : null;
+            if (back && kept?.ok) {
+              placeHandles(back);
+              setCropExtent(kept.extent);
+            }
+            return;
+          }
+          clipBox = boxFromContinuousPlanes(inside, geom, null);
+          const range = boxToExtent(clipBox, geom);
+          if (range.ok) setCropExtent(range.extent);
+          emitBox();
         };
         clipSub = cropWidget.getWidgetState().onModified(() => {
+          if (writingWidget) return;
           syncCropFromWidget();
           render();
         });
-        // ウィジェットは Off 中もハンドル位置（前回ドラッグした extent）を内部に保持し続けるため、
-        // 再度 On にした直後にノードへ触れるまで crop フィルタ側が全域のまま更新されない不具合があった。
-        // 再有効化時に現在のボックス位置へ即同期し、最初からカットされた状態で表示されるようにする。
-        syncCropFromWidget();
+        // ウィジェットは Off 中も前のハンドル位置を持つので、有効にした直後に箱と合わせる。
+        if (clipBox) placeHandles(clipBox);
+        else {
+          widgetPlanes = "";
+          syncCropFromWidget();
+        }
       } else {
         try {
           clipSub?.unsubscribe?.();
@@ -1499,8 +1573,7 @@ export function createVtkVolumeView(
       // クリップ箱は Off にしても維持されるため、表示リセット時に全域へ戻す
       // （crop フィルタ本体＋ウィジェットが記憶しているハンドル位置の両方）。
       try {
-        setCropExtent(imageData.getExtent());
-        cropWidget.copyImageDataDescription(imageData);
+        resetBox();
       } catch {
         /* ignore */
       }
@@ -1654,6 +1727,28 @@ export function createVtkVolumeView(
         clipListeners.delete(cb);
       };
     },
+    getClipBox: currentBox,
+    setClipBox(box) {
+      const geom = geomFromImageData(imageData);
+      const range: BoxExtent = geom ? boxToExtent(box, geom) : { ok: false, reason: "invalid" };
+      if (!range.ok) return range;
+      clipBox = box;
+      setCropExtent(range.extent);
+      placeHandles(box);
+      emitBox();
+      render();
+      return range;
+    },
+    resetClipBox() {
+      resetBox();
+      render();
+    },
+    subscribeClipBox(cb) {
+      boxListeners.add(cb);
+      const box = currentBox();
+      if (box) cb(box);
+      return () => void boxListeners.delete(cb);
+    },
     getState() {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const cam: Any = renderer.getActiveCamera();
@@ -1767,6 +1862,10 @@ export function createVtkVolumeView(
       } catch {
         return 1.0;
       }
+    },
+    setHandlePlanesForTest(planes) {
+      cropWidget.getWidgetState().getCroppingPlanes().setPlanes(planes);
+      render();
     },
     setCropExtentForTest(extent) {
       setCropExtent(extent);

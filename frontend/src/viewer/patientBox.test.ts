@@ -1,0 +1,85 @@
+/*
+ * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
+ * Author: Tatsuaki Kobayashi
+ */
+import { describe, expect, it } from "vitest";
+import type { VolumeGeom } from "./labelVolume";
+import { voxelToWorld } from "./labelVolume";
+import { axisToleranceRad, boxFromContinuousPlanes, boxFromGeom, boxToContinuousPlanes, boxToExtent, boxVolumeMm3, validateBox, type PatientBox, type Vec, extentToTexClip } from "./patientBox";
+
+// z 軸まわりに 30° 傾いた格子
+const s = Math.sin(Math.PI / 6), c = Math.cos(Math.PI / 6);
+const geom: VolumeGeom = { dims: [40, 30, 20], spacing: [0.5, 0.8, 2], origin: [10, -5, 7], direction: [c, -s, 0, s, c, 0, 0, 0, 1] };
+const full = boxFromGeom(geom, "for");
+
+/** 箱の中にボクセル中心がある番号を総当たりで数えた範囲。 */
+function bruteExtent(box: PatientBox) {
+  const out = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity];
+  for (let i = 0; i < geom.dims[0]; i++)
+    for (let j = 0; j < geom.dims[1]; j++)
+      for (let k = 0; k < geom.dims[2]; k++) {
+        const p = voxelToWorld(geom, i, j, k);
+        const inside = box.axes.every((u, a) => Math.abs(u[0] * (p[0] - box.center[0]) + u[1] * (p[1] - box.center[1]) + u[2] * (p[2] - box.center[2])) <= box.size[a] / 2 + 1e-9);
+        if (inside) [i, j, k].forEach((v, a) => { out[2 * a] = Math.min(out[2 * a], v); out[2 * a + 1] = Math.max(out[2 * a + 1], v); });
+      }
+  return out;
+}
+
+describe("extentToTexClip", () => {
+  it("端の面は 0・1、内側の面はボクセル中心", () => {
+    expect(extentToTexClip([0, 9, 2, 5, 0, 3], [10, 10, 4])).toEqual({ min: [0, 0.25, 0], max: [1, 0.55, 1] });
+  });
+});
+
+describe("patientBox", () => {
+  it("全体の箱はすべてのボクセルを含み、端で止めた印は付かない", () => {
+    expect(boxToExtent(full, geom)).toEqual({ ok: true, extent: [0, 39, 0, 29, 0, 19], clamped: Array(6).fill(false) });
+    expect(boxVolumeMm3(full)).toBeCloseTo(19.5 * 23.2 * 38, 9);
+  });
+
+  it("中心が内側のボクセルだけ（総当たりと一致。面上の中心は含む）", () => {
+    for (const [center, size] of [[[5, 6, 4], [3, 4, 8]], [[10, 10, 8], [2.4, 3.1, 7]], [[0, 0, 0], [6, 9, 3]]] as const) {
+      const at = voxelToWorld(geom, center[0], center[1], center[2]) as Vec;
+      const box = { ...full, center: at, size: [...size] as Vec };
+      const r = boxToExtent(box, geom);
+      expect(r.ok && r.extent).toEqual(bruteExtent(box));
+    }
+  });
+
+  it("軸の順と符号を変えた同じ箱は同じ範囲、大きさを入れ替えないと変わる", () => {
+    const box = { ...full, size: [3, 8, 6] as Vec };
+    const [u, v, w] = box.axes;
+    const neg = v.map((x) => -x) as Vec;
+    expect(boxToExtent({ ...box, size: [8, 3, 6], axes: [neg, u, w] }, geom)).toEqual(boxToExtent(box, geom));
+    expect(boxToExtent({ ...box, axes: [v, u, w] }, geom)).not.toEqual(boxToExtent(box, geom));
+  });
+
+  it("外まで出た箱は端で止めて印を付け、箱そのものは変えない", () => {
+    const box = { ...full, size: [100, 8, 6] as Vec };
+    const r = boxToExtent(box, geom);
+    expect(r.ok && [r.extent[0], r.extent[1], ...r.clamped.slice(0, 4)]).toEqual([0, 39, true, true, false, false]);
+    expect(box.size[0]).toBe(100);
+  });
+
+  it("連続の添字との往復は丸めない", () => {
+    const box = { ...full, center: [12.3, 1.7, 20.05] as Vec, size: [4.44, 5.55, 6.66] as Vec };
+    const back = boxFromContinuousPlanes(boxToContinuousPlanes(box, geom)!, geom, "for");
+    back.center.forEach((v, a) => expect(v).toBeCloseTo(box.center[a], 9));
+    back.size.forEach((v, a) => expect(v).toBeCloseTo(box.size[a], 9));
+  });
+
+  it("向きの違う箱・不正な箱・空の箱は範囲を出さない", () => {
+    const rotated = (rad: number): PatientBox["axes"] => {
+      const t = Math.PI / 6 + rad;
+      return [[Math.cos(t), Math.sin(t), 0], [-Math.sin(t), Math.cos(t), 0], [0, 0, 1]];
+    };
+    const tol = axisToleranceRad(geom);
+    expect(boxToExtent({ ...full, axes: rotated(tol * 0.9) }, geom).ok).toBe(true);
+    expect(boxToExtent({ ...full, axes: rotated(tol * 1.1) }, geom)).toEqual({ ok: false, reason: "axes" });
+    for (const size of [[0, 1, 1], [-1, 1, 1], [NaN, 1, 1]] as Vec[]) {
+      expect(validateBox({ ...full, size })).toBe(false);
+      expect(boxToExtent({ ...full, size }, geom)).toEqual({ ok: false, reason: "invalid" });
+    }
+    expect(boxToExtent({ ...full, center: [500, 500, 500] }, geom)).toEqual({ ok: false, reason: "empty" });
+  });
+});
