@@ -15,7 +15,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { LabelVolume, VolumeGeom } from "../viewer/labelVolume";
 import { exportStlBinary, importObj, importStl } from "../viewer/mesh3d";
-import { extractMaskFrames, framesToLabelVolume } from "../viewer/maskFrames";
+import { extractMaskFrames, framesToLabelVolume, placeMaskFrames } from "../viewer/maskFrames";
+import { emptyRejectCounts, totalRejected, type SegRejectCounts } from "../viewer/segFramePlacement";
+import { rejectReasons } from "../viewer/segImport";
+import type { RegridInfo } from "../viewer/segRegrid";
+import { regridText, segReasonText } from "../viewer2d/SegImportDialogs";
 import { rtStructRoiToLabelVolume } from "../viewer/rtstructToLabelVolume";
 import { rasterizeSphereToLabelVolume } from "../viewer/sphereRaster";
 import { collectLocalRois, extractShapeFrames, requestRemoteRois, requestRemoteMaskFrames } from "../viewer/maskBridge";
@@ -86,6 +90,7 @@ function download(name: string, buf: ArrayBuffer): void {
 export function SceneObjectPanel({
   geom,
   sopToK,
+  imageFrameOfReferenceUid,
   onStartCut,
   onCreateSurface,
   onCutByRoi,
@@ -108,6 +113,8 @@ export function SceneObjectPanel({
   geom: VolumeGeom | null;
   /** 体積のスライス順の SOP → k。2D の ROI を、描かれている画像と同じスライスに載せる。 */
   sopToK?: ReadonlyMap<string, number>;
+  /** 体積の元画像の Frame of Reference UID（格子の違う SEG を当てる条件）。 */
+  imageFrameOfReferenceUid?: string | null;
   onStartCut?: (id: string) => void;
   /** しきい値で面を作るダイアログを開く。 */
   onCreateSurface?: () => void;
@@ -225,7 +232,7 @@ export function SceneObjectPanel({
       const frames = e.windowId != null
         ? await requestRemoteMaskFrames(e.windowId, shape ? "" : e.segmentationId, shape ? undefined : e.segmentIndex, shape ? 8000 : undefined, shape ? e.annotationUid : undefined)
         : shape ? await extractShapeFrames(e.annotationUid) : extractMaskFrames(e.segmentationId, e.segmentIndex);
-      lv = frames ? framesToLabelVolume(frames, geom, segment, sopToK) : null;
+      lv = frames ? framesToLabelVolume(frames, geom, segment, sopToK, imageFrameOfReferenceUid) : null;
       if (frames?.depthSource) vol2d = { volumeMm3: frames.volumeMm3, depthSource: frames.depthSource };
     }
     if (!lv) return false;
@@ -269,6 +276,9 @@ export function SceneObjectPanel({
     void withBusy(async () => {
       let added = 0;
       let segFailed = 0;
+      // 格子が違って載せられなかった面と、そろえ直した内容（SEG だけ）
+      const rejected = emptyRejectCounts();
+      const regrids = new Map<string, RegridInfo>();
       const source: SceneObjectSource = { origin: "server", seriesUid };
       setFetchProgress({ phase: "reading", done: 0, total: 0 });
       try {
@@ -294,7 +304,10 @@ export function SceneObjectPanel({
             if (!result) continue;
             for (const seg of filterSegSegments(result.segments, sops)) {
               jobs.push(() => {
-                const lv = framesToLabelVolume(result, geom, seg.number, sopToK);
+                const placed = placeMaskFrames(result, geom, { segmentIndex: seg.number, sopToK, imageFrameOfReferenceUid });
+                for (const key of Object.keys(rejected) as Array<keyof SegRejectCounts>) rejected[key] += placed.rejected[key];
+                if (placed.regrid) regrids.set(JSON.stringify(placed.regrid), placed.regrid);
+                const lv = placed.lv;
                 return lv ? () => addRoiObject(lv, { name: seg.label || seg.description || undefined, color: rgb01(seg.color), source }) : null;
               });
             }
@@ -330,7 +343,12 @@ export function SceneObjectPanel({
         setFetchProgress(null);
       }
 
-      setStatus(added > 0 ? t("scene3d.serverFetchDone", { count: String(added) }) : segFailed > 0 ? t("scene3d.serverFetchSegFailed", { count: String(segFailed) }) : t("scene3d.serverFetchEmpty"));
+      const notes = [
+        ...[...regrids.values()].map((r) => t("roiMgr.regrid.toast", { detail: regridText(t, r) })),
+        ...rejectReasons(rejected).map((r) => segReasonText(t, r)),
+      ];
+      const head = added > 0 ? t("scene3d.serverFetchDone", { count: String(added) }) : segFailed > 0 ? t("scene3d.serverFetchSegFailed", { count: String(segFailed) }) : totalRejected(rejected) > 0 ? null : t("scene3d.serverFetchEmpty");
+      setStatus([head, ...notes].filter(Boolean).join("\n"));
     });
   };
 
@@ -782,7 +800,7 @@ export function SceneObjectPanel({
       {busy && !fetchProgress ? (
         <div style={hint}>{t("scene3d.busy")}</div>
       ) : null}
-      {status && <div style={errText}>{status}</div>}
+      {status && <div style={errText} data-testid="scene3d-status">{status}</div>}
 
     </div>
   );
@@ -996,7 +1014,7 @@ const statRow: React.CSSProperties = { display: "flex", justifyContent: "space-b
 const statK: React.CSSProperties = { margin: 0, fontSize: 11, color: "#8b97a3" };
 const statV: React.CSSProperties = { margin: 0, fontSize: 11, color: "#dbe2e8", fontVariantNumeric: "tabular-nums" };
 const hint: React.CSSProperties = { fontSize: 11, color: "#7a8794" };
-const errText: React.CSSProperties = { fontSize: 11, color: "#ff9b9b" };
+const errText: React.CSSProperties = { fontSize: 11, color: "#ff9b9b", whiteSpace: "pre-line" };
 const measureBox: React.CSSProperties = {
   borderTop: "1px solid #23292f",
   paddingTop: 8,

@@ -4,8 +4,11 @@ CT 3 枚と、向き・行列数・画素間隔の違う SEG を 1 件ずつ、�
 どれでも元と重ならない非対称の形で、スライスごとに位置が違う。正解（表示中の格子の画素番号）を JSON で出す。
 UID は実行のたびに変わる。
 
+`--volume` は 3D の検査（seg3dRegridCheck.ts）用で、CT を 24 枚にし、塗りを斜めに進む円い断面の管にする。画素値は
+塗り 500・他 100 で、左下の 1 画素だけ -1000（体積の切り取りで消える値）にして、切り取った画素が値の変化で分かるようにする。
+
 使い方:
-  python3 -I segRegridSynth.py <出力先>
+  python3 -I segRegridSynth.py <出力先> [--volume]
 
 必要: numpy・pydicom。
 """
@@ -22,6 +25,7 @@ EXPLICIT = "1.2.840.10008.1.2.1"
 CT_CLASS = "1.2.840.10008.5.1.4.1.1.2"
 SEG_CLASS = "1.2.840.10008.5.1.4.1.1.66.4"
 SLICES = 3
+VOLUME = False
 
 
 def save(ds, path):
@@ -54,6 +58,10 @@ def base(study, series, sop_class, modality, description, rows, cols):
 def shape(rows, cols, z, scale=1):
     """非対称の形（縦の棒・上の長い腕・中の短い腕・1 画素の点）。scale 画素の升目にそろう。"""
     a = np.zeros((rows // scale, cols // scale), dtype=np.uint8)
+    if VOLUME:
+        r, c = np.mgrid[0 : rows // scale, 0 : cols // scale] * scale + (scale - 1) / 2
+        a[(c - (25 + z)) ** 2 + (r - 35) ** 2 <= 36] = 1
+        return np.repeat(np.repeat(a, scale, 0), scale, 1)
     x, y = (16 + 8 * z) // scale, (12 + 4 * z) // scale
     a[y : y + 40 // scale, x : x + 6 // scale] = 1
     a[y : y + 6 // scale, x : x + 30 // scale] = 1
@@ -79,7 +87,11 @@ def ct(folder, study, series, for_uid, rows, cols, spacing, truth):
         ds.RescaleSlope = 1
         ds.WindowCenter = 250
         ds.WindowWidth = 600
-        ds.PixelData = (truth[z].astype(np.int16) * 500).tobytes()
+        pixels = truth[z].astype(np.int16) * 500
+        if VOLUME:
+            pixels = truth[z].astype(np.int16) * 400 + 100
+            pixels[rows - 1, 0] = -1000
+        ds.PixelData = pixels.tobytes()
         save(ds, os.path.join(folder, f"{z}.dcm"))
         sops.append(ds.SOPInstanceUID)
     return sops
@@ -166,7 +178,7 @@ def seg(path, study, series, for_uid, label, planes, ipps, iop, spacing, refs):
 
 
 def case(out, name, *, rows=128, cols=128, spacing=(1, 1), orientation="identity", seg_size=None, seg_spacing=None,
-         origin=None, x_y=None, scale=1, corner=False, order=(0, 1, 2), other_for=False, refs=True, expect="import", notice=True):
+         origin=None, x_y=None, scale=1, corner=False, order=None, other_for=False, refs=True, expect="import", notice=True):
     root = os.path.join(out, name)
     os.makedirs(os.path.join(root, "ct"))
     os.makedirs(os.path.join(root, "seg"))
@@ -174,6 +186,7 @@ def case(out, name, *, rows=128, cols=128, spacing=(1, 1), orientation="identity
     truth = [shape(rows, cols, z, scale) for z in range(SLICES)]
     sops = ct(os.path.join(root, "ct"), study, ct_series, for_uid, rows, cols, spacing, truth)
     x_dir, y_dir = x_y or ORIENTATIONS[orientation]
+    order = range(SLICES) if order is None else order
     turned = x_dir[0] == 0
     seg_spacing = seg_spacing or ((spacing[1], spacing[0]) if turned else spacing)
     sr, sc = seg_size or ((cols, rows) if turned else (rows, cols))
@@ -194,7 +207,11 @@ def case(out, name, *, rows=128, cols=128, spacing=(1, 1), orientation="identity
 
 
 def main():
+    global SLICES, VOLUME
     out = sys.argv[1]
+    VOLUME = "--volume" in sys.argv[2:]
+    if VOLUME:
+        SLICES = 24
     s = np.sin(np.pi / 6)
     c = np.cos(np.pi / 6)
     cases = [case(out, "identity", notice=False)]
@@ -202,7 +219,7 @@ def main():
     cases += [
         case(out, "rect-rot90", rows=96, cols=128, orientation="rot90"),
         case(out, "aniso-rot90", rows=96, cols=128, spacing=(2, 1), orientation="rot90"),
-        case(out, "reverse-order", order=(2, 1, 0), notice=False),
+        case(out, "reverse-order", order=range(SLICES - 1, -1, -1), notice=False),
         case(out, "rot180-position-only", orientation="rot180", refs=False),
         case(out, "half-size", seg_size=(64, 64), seg_spacing=(2, 2), origin=[0.5, 0.5], scale=2),
         case(out, "double-size", seg_size=(256, 256), seg_spacing=(0.5, 0.5), origin=[0.0, 0.0]),

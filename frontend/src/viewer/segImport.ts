@@ -78,7 +78,7 @@ function readReason(e: unknown): SegImportReason {
   return { kind: "readFailed" };
 }
 
-function rejectReasons(c: SegRejectCounts): SegImportReason[] {
+export function rejectReasons(c: SegRejectCounts): SegImportReason[] {
   const out: SegImportReason[] = [];
   if (c.sizeMismatch > 0) out.push({ kind: "sizeMismatch" });
   if (c.otherSeries > 0) out.push({ kind: "otherSeries", frames: c.otherSeries });

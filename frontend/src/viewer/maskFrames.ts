@@ -554,42 +554,136 @@ export function extractMaskFrames(segmentationId: string, onlySegment?: number):
   return { rows, columns: cols, segments, ...(mv ? { volumeMm3: mv.volumeMm3, depthSource: mv.depthSource } : {}) };
 }
 
+/** 体積の k 枚目の画素格子。`direction` は行順の 3×3 で、列が各軸の向き。 */
+export function volumeSliceGrid(geom: VolumeGeom, k: number): PlaneGrid {
+  const { origin: o, spacing: s, direction: d, dims } = geom;
+  const dz = k * s[2];
+  return {
+    ipp: [o[0] + d[2]! * dz, o[1] + d[5]! * dz, o[2] + d[8]! * dz],
+    xDir: [d[0]!, d[3]!, d[6]!],
+    yDir: [d[1]!, d[4]!, d[7]!],
+    rowSpacing: s[1],
+    colSpacing: s[0],
+    rows: dims[1],
+    cols: dims[0],
+  };
+}
+
+export interface VolumePlaceOptions {
+  /** SOP → 体積の格子の番号（`depthVolume.sopGridIndexMap`。補間した面には SOP が当たらない）。あれば IPP より優先して、描かれている画像と同じ k に載せる。 */
+  sopToK?: ReadonlyMap<string, number>;
+  /** 体積の元画像の Frame of Reference UID（面の行列数・画素間隔が違うときの条件）。 */
+  imageFrameOfReferenceUid?: string | null;
+}
+
+export interface FrameOnVolume {
+  /** 体積の格子にそろえた 0/1 の平面と、その k。 */
+  planes: { k: number; plane: Uint8Array }[];
+  /** 載せられない理由（{@link importMaskFrames} と同じ）。 */
+  reject?: keyof SegRejectCounts;
+  regrid?: RegridInfo;
+}
+
+/**
+ * 面 1 枚を体積の格子へ当てる。向き・行列数・画素間隔が体積と同じ面は、位置の一致を見てそのまま載せる。
+ * 違う面は患者座標でそろえ直し、当てられなければ理由を返す（2D の取り込みと同じ規則。`segRegrid`）。
+ */
+export function placeFrameOnVolume(
+  fr: MaskFrameSource,
+  input: Pick<MaskFramesInput, "rows" | "columns" | "frameOfReferenceUid">,
+  geom: VolumeGeom,
+  { sopToK, imageFrameOfReferenceUid }: VolumePlaceOptions = {},
+): FrameOnVolume {
+  const [nx, ny, nz] = geom.dims;
+  const none = (reject?: keyof SegRejectCounts): FrameOnVolume => ({ planes: [], reject });
+  const bySop = gridIndexOfRef(sopToK, fr.referencedSopInstanceUid, fr.referencedFrameNumbers);
+  const tolMm = ippToleranceMm(geom.spacing[1], geom.spacing[0]);
+  const segGrid = segPlaneGrid(fr, input.rows, input.columns);
+  const distance = (k: number) => planeDistanceMm(segGrid!.ipp, volumeSliceGrid(geom, k));
+  let shape: GridRelation | null = null;
+  if (segGrid) {
+    let near = bySop[0] ?? 0;
+    if (!bySop.length) for (let k = 1; k < nz; k++) if (distance(k) < distance(near)) near = k;
+    shape = relateGrids(segGrid, volumeSliceGrid(geom, near), tolMm);
+  }
+  const source = () => base64ToU8(fr.mask);
+
+  if (!segGrid || !shape || shape.kind === "same") {
+    if (nx !== input.columns || ny !== input.rows) return none("sizeMismatch");
+    const idx = fr.imagePositionPatient ? worldToVoxel(geom, fr.imagePositionPatient) : null;
+    // フレーム IPP は当該スライスの voxel(0,0) 実座標のはず。面内残差が大きければ幾何不一致とみなす。
+    if (idx && (Math.abs(idx[0]) > 0.5 || Math.abs(idx[1]) > 0.5)) return none("positionMismatch");
+    const ks = bySop.length ? bySop : idx ? [Math.round(idx[2])] : null;
+    if (!ks) return none("noPosition");
+    const plane = source();
+    if (plane.length !== nx * ny) return none("sizeMismatch");
+    return { planes: ks.filter((k) => k >= 0 && k < nz).map((k) => ({ k, plane })) };
+  }
+
+  const sop = fr.referencedSopInstanceUid;
+  if (sop && sopToK?.size && !bySop.length && !sopToK.has(sop) && !gridIndexOfRef(sopToK, sop, [1]).length) return none("otherSeries");
+  if (shape.kind === "reject" && shape.why === "oblique") return none("oblique");
+  if (!sameSpaceAllows(shape.needsSameSpace, input.frameOfReferenceUid, imageFrameOfReferenceUid)) return none("otherSpace");
+  if (shape.kind === "reject") return none("positionMismatch");
+  const fits = (k: number) => k >= 0 && k < nz && distance(k) <= tolMm && relateGrids(segGrid, volumeSliceGrid(geom, k), tolMm).kind === "map";
+  const ks = bySop.length ? bySop.filter(fits) : [...Array(nz).keys()].filter(fits).slice(0, 1);
+  if (!ks.length) return none("positionMismatch");
+  const plane = source();
+  if (plane.length !== input.rows * input.columns) return none("sizeMismatch");
+
+  const out: FrameOnVolume = { planes: [] };
+  for (const k of ks) {
+    const slice = volumeSliceGrid(geom, k);
+    const rel = relateGrids(segGrid, slice, tolMm);
+    if (rel.kind !== "map") continue;
+    const placed = regridPlane(plane, segGrid, slice, rel.map);
+    if (placed.outside || placed.empty) {
+      // 欠けた塗りは作らない（塗りが空の面は数えない）
+      if (plane.some((v) => v !== 0)) out.reject ??= placed.outside ? "outside" : "vanished";
+      continue;
+    }
+    out.planes.push({ k, plane: placed.plane });
+    out.regrid = rel.info;
+  }
+  return out;
+}
+
+export interface VolumePlacement {
+  /** 載せた前景が無ければ null。 */
+  lv: LabelVolume | null;
+  rejected: SegRejectCounts;
+  regrid?: RegridInfo;
+}
+
 /**
  * フレーム配列群を、3D Viewer が表示中のボリューム幾何（`geom`）に対応した `LabelVolume` へ直接
  * 変換する（`importMaskFrames` の 2D スタック版に対する 3D 版）。3D Viewer は Cornerstone
  * の 2D stack viewport を持たないため、`scene3d.addRoiObject` が受け取れる実空間 labelmap を
- * 直接組み立てる。frame の IPP を `geom` のボクセル格子上へ投影し最近傍スライスへ書き込む
- * （面内解像度・向きが一致している前提。ウィンドウ間マスク同期 `maskBridge.ts` から使う）。
+ * 直接組み立てる（DICOM SEG の取り込みと、ウィンドウ間マスク同期 `maskBridge.ts` が使う）。
  */
-export function framesToLabelVolume(
+export function placeMaskFrames(
   input: MaskFramesInput,
   geom: VolumeGeom,
-  segmentIndex?: number,
-  /** SOP → 体積の格子の番号（`depthVolume.sopGridIndexMap`。補間した面には SOP が当たらない）。あれば IPP より優先して、描かれている画像と同じ k に載せる。 */
-  sopToK?: ReadonlyMap<string, number>,
-): LabelVolume | null {
+  options: VolumePlaceOptions & { segmentIndex?: number } = {},
+): VolumePlacement {
   const [nx, ny, nz] = geom.dims;
-  if (nx !== input.columns || ny !== input.rows) return null; // 面内解像度不一致
-  const frameSize = input.rows * input.columns;
   const data = new Uint8Array(nx * ny * nz);
+  const rejected = emptyRejectCounts();
+  const { segmentIndex } = options;
+  let regrid: RegridInfo | undefined;
   let any = false;
   for (const seg of input.segments) {
     const segIndex = seg.number > 0 ? seg.number : 1;
     if (segmentIndex != null && segIndex !== segmentIndex) continue;
+    const writeValue = segmentIndex != null ? 1 : segIndex;
     for (const fr of seg.frames) {
-      if (!fr.imagePositionPatient) continue;
-      const idx = worldToVoxel(geom, fr.imagePositionPatient);
-      // フレーム IPP は当該スライスの voxel(0,0) 実座標のはず。面内残差が大きければ幾何不一致とみなす。
-      if (Math.abs(idx[0]) > 0.5 || Math.abs(idx[1]) > 0.5) continue;
-      const bySop = gridIndexOfRef(sopToK, fr.referencedSopInstanceUid, fr.referencedFrameNumbers);
-      const ks = bySop.length ? bySop : [Math.round(idx[2])];
-      const plane = base64ToU8(fr.mask);
-      if (plane.length !== frameSize) continue;
-      for (const k of ks) {
-        if (k < 0 || k >= nz) continue;
+      const placed = placeFrameOnVolume(fr, input, geom, options);
+      if (placed.reject === "sizeMismatch") rejected.sizeMismatch = 1;
+      else if (placed.reject) rejected[placed.reject]++;
+      regrid ??= placed.regrid;
+      for (const { k, plane } of placed.planes) {
         const base = k * nx * ny;
-        const writeValue = segmentIndex != null ? 1 : segIndex;
-        for (let i = 0; i < frameSize; i++) {
+        for (let i = 0; i < plane.length; i++) {
           if (plane[i] !== 0) {
             data[base + i] = writeValue;
             any = true;
@@ -598,7 +692,17 @@ export function framesToLabelVolume(
       }
     }
   }
-  if (!any) return null;
   const voxelMm3 = geom.spacing[0] * geom.spacing[1] * geom.spacing[2];
-  return { geom, data, voxelMm3 };
+  return { lv: any ? { geom, data, voxelMm3 } : null, rejected, ...(regrid ? { regrid } : {}) };
+}
+
+/** {@link placeMaskFrames} の体積だけを返す。 */
+export function framesToLabelVolume(
+  input: MaskFramesInput,
+  geom: VolumeGeom,
+  segmentIndex?: number,
+  sopToK?: ReadonlyMap<string, number>,
+  imageFrameOfReferenceUid?: string | null,
+): LabelVolume | null {
+  return placeMaskFrames(input, geom, { segmentIndex, sopToK, imageFrameOfReferenceUid }).lv;
 }
