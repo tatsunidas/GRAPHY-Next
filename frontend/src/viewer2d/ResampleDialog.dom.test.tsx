@@ -95,4 +95,13 @@ describe("ResampleDialog", () => {
     type("box-size-0", "0");
     expect(el("save").disabled).toBe(true);
   });
+
+  it("自動クロップ: 帯の無いデータは全体の値に戻し、理由を出す", async () => {
+    const { el, type } = await mount({ center: [0, 0, 0], size: [1, 1, 1], axes: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], frameOfReferenceUid: null });
+    type(`box-size-${0}`, "2");
+    act(() => el("auto-crop").click());
+    expect([0, 1, 2].map((a) => el(`box-size-${a}`).value)).toEqual(["4", "4", "4"]);
+    expect([0, 1, 2].map((a) => el(`box-center-${a}`).value)).toEqual(["1.5", "1.5", "1.5"]);
+    expect(el("message").textContent).toContain("No constant border");
+  });
 });

@@ -191,7 +191,7 @@ describe("parseSaveFile — 壊れた入力で全部を失わない", () => {
   });
 
   it("JSON として壊れていれば空配列（例外にしない）", () => {
-    const empty: ParsedRoiFile = { rois: [], deleted: [], analyses: [], solids: [], measures3d: [], geometry: [] };
+    const empty: ParsedRoiFile = { rois: [], deleted: [], analyses: [], solids: [], measures3d: [], geometry: [], boxes: [] };
     expect(parseSaveFile("{not json")).toEqual(empty);
     expect(parseSaveFile("")).toEqual(empty);
     expect(parseSaveFile(null)).toEqual(empty);
@@ -205,7 +205,7 @@ describe("parseSaveFile — 壊れた入力で全部を失わない", () => {
       schema: ROI_SCHEMA_VERSION + 1,
       rois: [{ roiUid: "x", tool: "Length", sopInstanceUid: SOP, points: [[0, 0, 0], [1, 1, 1]] }],
     });
-    expect(parseSaveFile(json)).toEqual({ rois: [], deleted: [], analyses: [], solids: [], measures3d: [], geometry: [] });
+    expect(parseSaveFile(json)).toEqual({ rois: [], deleted: [], analyses: [], solids: [], measures3d: [], geometry: [], boxes: [] });
   });
 
   it("scope の z/c/t は数値か \"all\" だけ通す", () => {
@@ -337,7 +337,7 @@ describe("mergeSaveFiles — 別ウィンドウの計測を失わず、削除は
     analyses: [],
     solids: [],
     measures3d: [],
-    geometry: [],
+    geometry: [], boxes: [],
   });
 
   it("双方の ROI が残る（和を取る）", () => {
@@ -388,7 +388,7 @@ describe("mergeSaveFiles — 別ウィンドウの計測を失わず、削除は
   it("片方が空でも成立する", () => {
     expect(mergeSaveFiles(file([]), file([roi("a")])).rois.map((r) => r.roiUid)).toEqual(["a"]);
     expect(mergeSaveFiles(file([roi("a")]), file([])).rois.map((r) => r.roiUid)).toEqual(["a"]);
-    expect(mergeSaveFiles(file([]), file([]))).toEqual({ rois: [], deleted: [], analyses: [], solids: [], measures3d: [], geometry: [] });
+    expect(mergeSaveFiles(file([]), file([]))).toEqual({ rois: [], deleted: [], analyses: [], solids: [], measures3d: [], geometry: [], boxes: [] });
   });
 });
 
@@ -532,7 +532,7 @@ describe("球 ROI の保存（spheres）", () => {
     center: [1, 2, 3], radiusMm: 5.5, c: "all", t: 0, label: "Sphere", color: "#00e5ff", visible: true, ...over,
   });
   const parsedOf = (spheres: SavedSphere[], deleted: string[] = []): ParsedRoiFile => ({
-    rois: [], deleted: deleted.map((roiUid) => ({ roiUid, at: "2026-10-26T00:00:00Z" })), analyses: [], solids: spheres.map(sphereToSolid), measures3d: [], geometry: [],
+    rois: [], deleted: deleted.map((roiUid) => ({ roiUid, at: "2026-10-26T00:00:00Z" })), analyses: [], solids: spheres.map(sphereToSolid), measures3d: [], geometry: [], boxes: [],
   });
   const build = (spheres: SavedSphere[], deleted: string[] = []) =>
     buildSaveFile([], deleted.map((roiUid) => ({ roiUid, at: "x" })), "t", [], spheres.map(sphereToSolid));
@@ -641,7 +641,7 @@ describe("旧版の解析状態（analyses）— 中身を読まずに素通し�
   });
 
   it("mergeSaveFiles: 保存済み（remote）を正とし、空のときだけローカルの持ち越しを使う", () => {
-    const base = { rois: [], deleted: [], solids: [], measures3d: [], geometry: [] };
+    const base = { rois: [], deleted: [], solids: [], measures3d: [], geometry: [], boxes: [] };
     expect(mergeSaveFiles({ ...base, analyses: [{ id: "remote" }] }, { ...base, analyses: [{ id: "local" }] }).analyses).toEqual([{ id: "remote" }]);
     expect(mergeSaveFiles({ ...base, analyses: [] }, { ...base, analyses: [{ id: "local" }] }).analyses).toEqual([{ id: "local" }]);
   });
@@ -760,7 +760,7 @@ describe("solids（パラメトリック 3D ROI）の保存形式", () => {
     expect(parseSaveFile(raw).solids).toEqual([]);
   });
   it("競合のマージ: 双方の solid が残り、新しい編集が勝ち、相手の削除が伝わる", () => {
-    const mk = (solids: typeof solid[], deleted: string[] = []): ParsedRoiFile => ({ rois: [], deleted: deleted.map((roiUid) => ({ roiUid, at: "t" })), analyses: [], solids, measures3d: [], geometry: [] });
+    const mk = (solids: typeof solid[], deleted: string[] = []): ParsedRoiFile => ({ rois: [], deleted: deleted.map((roiUid) => ({ roiUid, at: "t" })), analyses: [], solids, measures3d: [], geometry: [], boxes: [] });
     const newer = { ...solid, size: [40, 10, 10] as [number, number, number], updatedAt: "2026-10-21T01:00:00.000Z" };
     expect(mergeSaveFiles(mk([newer]), mk([solid])).solids[0].size[0]).toBe(40);
     expect(mergeSaveFiles(mk([solid]), mk([{ ...solid, id: "u2" }])).solids.map((x) => x.id)).toEqual(["u1", "u2"]);
@@ -783,7 +783,7 @@ describe("3D 定規（measures3d）の保存形式", () => {
   });
   it("競合マージで両窓の定規が残り、墓標で消える", () => {
     const f = (ms: ReturnType<typeof m>[], deleted: string[] = []): ParsedRoiFile => ({
-      rois: [], deleted: deleted.map((roiUid) => ({ roiUid, at: "t" })), analyses: [], solids: [], measures3d: ms, geometry: [],
+      rois: [], deleted: deleted.map((roiUid) => ({ roiUid, at: "t" })), analyses: [], solids: [], measures3d: ms, geometry: [], boxes: [],
     });
     expect(mergeSaveFiles(f([m("a"), m("b")]), f([m("c")])).measures3d.map((x) => x.id)).toEqual(["a", "b", "c"]);
     expect(mergeSaveFiles(f([m("a")]), f([m("c")], ["a"])).measures3d.map((x) => x.id)).toEqual(["c"]);

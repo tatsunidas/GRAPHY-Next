@@ -32,6 +32,8 @@ const dict: Record<string, string> = {
   "resample.boxSize": "大きさ mm",
   "resample.useRoiCenter": "選択中の ROI の中心を使う",
   "resample.noRoi": "ROI を選んでから開くと使えます。",
+  "resample.autoCrop": "自動クロップ",
+  "resample.noBorder": "縁に一定値の帯は見つからないので、全体のままです",
   "resample.padding": "画像の外の値",
   "resample.invalidBox": "箱の中心と大きさ（0 より大きい）を入力してください",
   "resample.boxTooSmall": "箱が間隔より小さく、出力が作れません",

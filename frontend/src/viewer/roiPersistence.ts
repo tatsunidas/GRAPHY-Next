@@ -17,6 +17,7 @@
  * 画素座標へ落として保存すると往復で丸め誤差が入り、計測値が変わってしまう
  * （`fw/cornerstone-3d-geometry-caveat.md` と同じ「確定値は 1 つの幾何で完結させる」方針）。
  */
+import { mergeBoxes, sanitizeSavedBox, type SavedBox } from "./savedBox";
 import { homeImageIdOf } from "./phaseRoi";
 import type { DimScope, RoiScope } from "./roiMaskStore";
 import { isContourTool } from "./roiContourTools";
@@ -170,6 +171,8 @@ export interface RoiSaveFile {
   measures3d?: Measure3d[];
   /** 患者座標の点・平面・曲線・輪郭。`schema` は上げない（知らない旧アプリで上書きするとこの欄だけ失われる）。 */
   geometry?: PatientGeometry[];
+  /** 名前を付けた切り抜きの箱（`savedBox.ts`）。`schema` は上げない、削除は墓標。 */
+  boxes?: SavedBox[];
 }
 
 /** 読み込み結果。 */
@@ -184,6 +187,8 @@ export interface ParsedRoiFile {
   measures3d: Measure3d[];
   /** 患者座標の形（無ければ空配列）。 */
   geometry: PatientGeometry[];
+  /** 名前を付けた切り抜きの箱（無ければ空配列）。 */
+  boxes: SavedBox[];
 }
 
 /**
@@ -341,6 +346,7 @@ export function buildSaveFile(
   solids: Roi3dBox[] = [],
   measures3d: Measure3d[] = [],
   geometry: PatientGeometry[] = [],
+  boxes: SavedBox[] = [],
 ): RoiSaveFile {
   const trimmed = [...deleted]
     .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
@@ -349,6 +355,7 @@ export function buildSaveFile(
   const { spheres, rest } = splitSolids(solids.filter((x) => !buried.has(x.id)));
   const rulers = measures3d.filter((x) => !buried.has(x.id)).map(({ patientKey: _pk, ...rest }) => rest);
   const shapes = geometry.filter((x) => !buried.has(x.id));
+  const keptBoxes = boxes.filter((x) => !buried.has(x.id));
   return {
     schema: ROI_SCHEMA_VERSION,
     writer,
@@ -360,6 +367,7 @@ export function buildSaveFile(
     ...(rest.length ? { solids: rest } : {}),
     ...(rulers.length ? { measures3d: rulers } : {}),
     ...(shapes.length ? { geometry: shapes } : {}),
+    ...(keptBoxes.length ? { boxes: keptBoxes } : {}),
   };
 }
 
@@ -368,7 +376,7 @@ export function buildSaveFile(
  * （1 件の破損で患者の全 ROI を失わないため）。読めなければ空配列。
  */
 export function parseSaveFile(json: string | null | undefined): ParsedRoiFile {
-  const empty: ParsedRoiFile = { rois: [], deleted: [], analyses: [], solids: [], measures3d: [], geometry: [] };
+  const empty: ParsedRoiFile = { rois: [], deleted: [], analyses: [], solids: [], measures3d: [], geometry: [], boxes: [] };
   if (!json) return empty;
   let root: unknown;
   try {
@@ -466,7 +474,14 @@ export function parseSaveFile(json: string | null | undefined): ParsedRoiFile {
       if (g && !buried.has(g.id)) geometry.push(g);
     }
   }
-  return { rois: out, deleted, analyses, solids: mergeSolids(spheres.map(sphereToSolid), solids, buried), measures3d, geometry };
+  const boxes: SavedBox[] = [];
+  if (Array.isArray(file.boxes)) {
+    for (const x of file.boxes as unknown[]) {
+      const b = sanitizeSavedBox(x);
+      if (b && !buried.has(b.id)) boxes.push(b);
+    }
+  }
+  return { rois: out, deleted, analyses, solids: mergeSolids(spheres.map(sphereToSolid), solids, buried), measures3d, geometry, boxes };
 }
 
 /** 窓の中だけで持つ項目を落とす（imageId はセッション固有、患者キーは保存先が持つ）。 */
@@ -725,6 +740,7 @@ export function mergeSaveFiles(remote: ParsedRoiFile, local: ParsedRoiFile): Par
     solids: mergeSolids(remote.solids, local.solids, new Set(tombs.keys())),
     measures3d: mergeMeasures(remote.measures3d, local.measures3d, new Set(tombs.keys())),
     geometry: mergeGeometry(remote.geometry, local.geometry, new Set(tombs.keys())),
+    boxes: mergeBoxes(remote.boxes, local.boxes, new Set(tombs.keys())),
   };
 }
 
