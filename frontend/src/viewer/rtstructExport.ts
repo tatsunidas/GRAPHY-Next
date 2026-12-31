@@ -8,6 +8,7 @@
  * 楕円/円はポリゴン近似、矩形は 4 隅、フリーハンドは polyline をそのまま使う。
  * 線 ROI は OPEN_PLANAR、点 ROI は POINT（MARKER）で書く。計測（Length/Angle/Probe 等）は書き出さない。設計 `fw/dicom-seg-rtstruct-design.md` S2。
  */
+import { isUnacceptedRoi } from "./roiProposalWatch";
 import { homeImageIdOf } from "./phaseRoi";
 import { cache, metaData } from "@cornerstonejs/core";
 import { annotation as csAnnotation, segmentation as csSeg } from "@cornerstonejs/tools";
@@ -300,7 +301,7 @@ export interface RtStructExportOutcome {
 
 /** 面積・線・点の ROI と塗りを RTSTRUCT として書き出す。書けるものが無ければ null、1 つも保存できなければ例外。 */
 export async function exportRoisAsRtStruct(uids: string[], masks: RtStructMaskRef[] = []): Promise<RtStructExportOutcome | null> {
-  const { requests, skipped } = groupRtStructRois(collectRtStructRois(uids, masks).rois);
+  const { requests, skipped } = groupRtStructRois(collectRtStructRois(uids.filter((u) => !isUnacceptedRoi(u)), masks).rois);
   if (!requests.length) return null;
   const outcome: RtStructExportOutcome = { written: [], failedFiles: 0, skippedRois: skipped, studyUids: [] };
   let error: unknown;

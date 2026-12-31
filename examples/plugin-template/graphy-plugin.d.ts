@@ -3304,6 +3304,19 @@ export interface Viewer2DPluginHost extends PluginHostBase {
   ) => { ok: true; roiUid: string; centerLps: [number, number, number] } | { ok: false; reason: "bad-request" | "off-slice" | "no-geometry" | "too-large" | "no-image" | "thick-slab" | "self-intersecting" | "degenerate" | "bad-axes" | "failed" };
   /** `createRoi` で**このプラグインが作った** ROI だけを消す（ロック中・他の ROI は消えず false）。（次の版以降） */
   removeCreatedRoi: (roiUid: string) => boolean;
+  /**
+   * **ROI を提案する。** 患者座標 LPS（mm）の輪郭を、そのタイルが表示中のスタックの、全頂点が半スライス間隔以内に
+   * 乗るスライスへ置く（乗るスライスが無いものは置かず `rejected` に理由を返す。近いスライスへ寄せない）。
+   * 画面には破線と「提案: <プラグイン名>」で出て、利用者が採用・破棄・修正する。採否は {@link getRois} の
+   * `review`、出所は `provenance` で読める。採用前のものは DICOM へ書き出さない。確認の窓は出ない。
+   * **次の本体の版以降**（`typeof host.proposeRois === "function"` で調べること）。
+   */
+  proposeRois: (
+    tileId: string | undefined,
+    rois: Array<{ kind: "closedPolygon" | "closedSpline" | "openPolyline" | "point"; pointsLps: [number, number, number][]; label?: string }>,
+  ) => Promise<{ ok: boolean; roiUids?: (string | null)[]; rejected?: { index: number; reason: string }[]; error?: string }>;
+  /** {@link proposeRois} で置いたうち、**このプラグインの、採用も修正もされていないもの**だけを消す。消した数。 */
+  withdrawRoiProposals: (roiUids: string[]) => number;
   /** `showLabelVolume` で**このプラグインが出した** Mask（返った `segmentationId`）だけを消す（本体・他プラグイン・利用者の Mask、ロック中は消えず false）。 */
   removeLabelVolume: (segmentationId: string) => boolean;
   /**
