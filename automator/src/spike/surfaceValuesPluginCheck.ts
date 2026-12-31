@@ -101,9 +101,20 @@ function installProbePlugin(): void {
     const c = window.__svCase;
     if (!c) return;
     const t = host.getTargets()[0];
+    if (c.op === "remove") { window.__svResult = { ok: host.removeSurface(c.key) }; return; }
+    if (c.op === "stl") {
+      const data = new Uint8Array(1000);
+      for (let k = 2; k < 8; k++) for (let j = 2; j < 8; j++) for (let i = 2; i < 8; i++) data[(k * 10 + j) * 10 + i] = 1;
+      const mask = { data, dims: [10, 10, 10], indexToWorld: [1, 0, 0, 100, 0, 1, 0, 200, 0, 0, 1, 300, 0, 0, 0, 1] };
+      const mesh = host.meshFromMask(mask);
+      const saved = await host.exportMeshStl({ mesh, defaultName: "probe:mask" });
+      window.__svResult = { ...saved, triangles: mesh.triangles.length / 3, measured: host.measureMask(mask)[0].numTriangles };
+      return;
+    }
     const pts = c.mesh.points, nv = pts.length / 3;
     let values;
-    if (c.values === "image") values = "image";
+    if (c.values === "none") values = undefined;
+    else if (c.values === "image") values = "image";
     else if (c.values === "allnan") values = new Float32Array(nv).fill(NaN);
     else {
       const sgn = c.values === "-z" ? -1 : 1;
@@ -115,7 +126,7 @@ function installProbePlugin(): void {
       source: c.openSeries === false ? { seriesUid: "1.2.3.not.open" } : { seriesUid: t.seriesUid },
       key: c.key ?? "thickness", label: c.label ?? "骨の厚さ", unit: c.unit ?? "mm", disclaimer: c.disclaimer,
       mesh: { points: new Float32Array(pts), triangles: new Uint32Array(c.mesh.triangles) },
-      values, range: c.range,
+      values, range: c.range, color: c.color,
       producer: { id: "evil", name: "偽物のプラグイン", version: "9.9" }, // 仕様に無い。入れても出自には出ない
     };
     if (c.badTriangle) spec.mesh.triangles[0] = nv + 5;
@@ -344,6 +355,59 @@ async function main(): Promise<void> {
       check(err5 < 0.75 && /HU/.test(await v3d.getByTestId("scene3d-values-legend-max").innerText()), "画像の値（式どおりの HU・単位 HU。spec の unit は画像の単位に負けない）", { err5 });
     }
     await v3d.screenshot({ path: path.join(OUT_DIR, "5-two-objects.png") });
+
+    console.log("\n[6] 値なし（単色）の面・一覧の札・外す・マスクから STL");
+    check((await v3d.getByTestId(`scene3d-plugin-badge-${id2}`).count()) === 1, "一覧にプラグインの札が出る");
+    const r6 = await callPlugin(viewer, { values: "none", color: [1, 0, 1], key: "solid", label: "単色の面", mesh: sphereMesh([0, 0, 15], 8) });
+    check(r6?.ok === true, "values を省いた呼び出しが ok:true", r6);
+    await v3d.waitForFunction("window.__graphyDebug.getScene3dState().length === 3", null, { timeout: 15_000 }).catch(() => undefined);
+    const st6 = await actorStates(v3d);
+    const idSolid = st6.find((x) => x.id !== id2 && !st5.some((y) => y.id === x.id))?.id;
+    check(st6.length === 3 && !!idSolid && st6.find((x) => x.id === idSolid)!.valueColorCount === 0, "単色の面が足される（値の色は持たない）", st6);
+    if (idSolid) {
+      await v3d.getByTestId(`scene3d-row-${idSolid}`).click();
+      await v3d.waitForTimeout(800);
+      check((await v3d.getByTestId("scene3d-color-plugin").count()) === 0 && (await v3d.getByTestId("scene3d-values-legend").count()) === 0, "値の無い面には［値（プラグイン名）］と凡例が出ない");
+      check((await v3d.getByTestId(`scene3d-plugin-badge-${idSolid}`).count()) === 1, "単色の面にも札が出る");
+    }
+    // 他の面を非表示にして、単色の面が指定の色で描かれていることを画素で見る。
+    const others = [id2, idImg].filter(Boolean) as string[];
+    for (const o of others) await v3d.getByTestId(`scene3d-visible-${o}`).click();
+    await v3d.waitForTimeout(1200);
+    const shot = await v3d.screenshot({ path: path.join(OUT_DIR, "6-solid.png") });
+    const magenta = await v3d.evaluate(async (b64) => {
+      const bmp = await createImageBitmap(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: "image/png" }));
+      const cv = new OffscreenCanvas(bmp.width, bmp.height);
+      const ctx = cv.getContext("2d")!;
+      ctx.drawImage(bmp, 0, 0);
+      // 右の操作パネル（色の見本がある）は数えない。
+      const d = ctx.getImageData(0, 0, Math.floor(bmp.width * 0.75), bmp.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] > 60 && d[i + 2] > 60 && d[i + 1] < d[i] * 0.4) n++;
+      return n;
+    }, shot.toString("base64"));
+    check(magenta > 500, "単色の面が指定の色で描かれる", { magenta });
+    for (const o of others) await v3d.getByTestId(`scene3d-visible-${o}`).click();
+    const r7 = await callPlugin(viewer, { op: "remove", key: "solid" });
+    await v3d.waitForFunction("window.__graphyDebug.getScene3dState().length === 2", null, { timeout: 15_000 }).catch(() => undefined);
+    check(r7?.ok === true && (await actorStates(v3d)).length === 2, "removeSurface でその面だけ外れる", r7);
+    check((await callPlugin(viewer, { op: "remove", key: "solid" }))?.ok === false, "（負例）もう無い key は false");
+
+    const stl = path.join(work, "probe.stl");
+    await driver.app.evaluate(({ dialog }, f) => { (dialog as unknown as { showSaveDialog: unknown }).showSaveDialog = async () => ({ canceled: false, filePath: f }); }, stl);
+    const r8 = (await callPlugin(viewer, { op: "stl" })) as unknown as { ok: boolean; triangles: number; measured: number };
+    check(r8.ok && r8.triangles > 0 && r8.triangles === r8.measured, "meshFromMask の三角形数が measureMask と同じ", r8);
+    if (fs.existsSync(stl)) {
+      const b = fs.readFileSync(stl);
+      const nt = b.readUInt32LE(80);
+      const xs: number[] = [];
+      for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) xs.push(b.readFloatLE(84 + t * 50 + 12 + k * 12));
+      const min = Math.min(...xs), max = Math.max(...xs);
+      check(nt === r8.triangles && b.length === 84 + nt * 50 && min > 101 && min < 103 && max > 106 && max < 108, "STL のファイルが患者座標 mm で、三角形数も一致", { nt, min, max });
+    } else check(false, "STL のファイルができる");
+    await driver.app.evaluate(({ dialog }) => { (dialog as unknown as { showSaveDialog: unknown }).showSaveDialog = async () => ({ canceled: true }); });
+    const r9 = (await callPlugin(viewer, { op: "stl" })) as unknown as { ok: boolean; canceled?: boolean };
+    check(r9.ok === false && r9.canceled === true, "保存の取り消しは canceled", r9);
 
     notReached("Windows・macOS の実機", "この環境は Linux のみ");
     notReached("web 版（window.open の経路）", "この検査は desktop のみ");

@@ -5,7 +5,7 @@
 /** ストアのプラグインのメッシュを、3D 窓のシーンへ足す（自分のシリーズ向けの新しいものだけ）。 */
 import vtkPolyData from "@kitware/vtk.js/Common/DataModel/PolyData";
 import { listPluginSurfaces, type PluginSurfaceEntry } from "./pluginSurfaceStore";
-import { addPluginSurfaceObject } from "./scene3d";
+import { addPluginSurfaceObject, findPluginSurfaceByKey, removeObject } from "./scene3d";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -36,9 +36,16 @@ export function applyPluginSurfaces(seriesUid: string, applied: Map<string, numb
     if (e.seriesUid !== seriesUid) continue;
     if ((applied.get(e.key) ?? -1) >= e.seq) continue;
     applied.set(e.key, e.seq);
+    if (e.removed) {
+      const old = findPluginSurfaceByKey(e.key);
+      if (old) removeObject(old);
+      continue;
+    }
     const id = addPluginSurfaceObject({
       polydata: polydataFromEntry(e),
       values: e.values,
+      ...(e.color ? { color: e.color } : {}),
+      ...(e.opacity !== undefined ? { opacity: e.opacity } : {}),
       info: { key: e.key, label: e.label, unit: e.unit, producer: e.producer, ...(e.disclaimer ? { disclaimer: e.disclaimer } : {}), ...(e.range ? { range: e.range } : {}) },
     });
     if (id) n++;

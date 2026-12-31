@@ -1683,8 +1683,12 @@ export interface PluginSurfaceValuesSpec {
     /** 3 つ組の頂点番号。 */
     triangles: ArrayLike<number>;
   };
-  /** 頂点ごとの値（NaN＝値なし）。"image" は表示中の画像の値を頂点で読む。 */
-  values: ArrayLike<number> | "image";
+  /** 頂点ごとの値（NaN＝値なし）。"image" は表示中の画像の値を頂点で読む。省略は単色の面。 */
+  values?: ArrayLike<number> | "image";
+  /** 単色の面の色（各 0〜1）。`values` を渡したときは使わない。 */
+  color?: [number, number, number];
+  /** 不透明度（0〜1）。 */
+  opacity?: number;
   /** 色の範囲 [下端＝赤, 上端＝青]。省略は有限値の最小〜最大。 */
   range?: [number, number];
 }
@@ -3509,6 +3513,15 @@ export interface Viewer2DPluginHost extends PluginHostBase {
    * 物体は埋め込み（クリップ）にできない。メッシュは保存されない。
    */
   showSurfaceValues: (spec: PluginSurfaceValuesSpec) => Promise<PluginSurfaceValuesResult>;
+  /** 自分が `showSurfaceValues` で出した面を外す。外したら true（**次の本体の版以降**）。 */
+  removeSurface: (key: string) => boolean;
+  /**
+   * マスクを面（頂点 LPS mm と三角形）にする。`measureMask` と同じメッシュ化（**次の本体の版以降**）。
+   * 返したものは `showSurfaceValues`・`exportMeshStl` の `mesh` にそのまま渡せる。面が作れなければ null。
+   */
+  meshFromMask: (mask: PluginMaskInput, opts?: { segment?: number; smoothIterations?: number; passBand?: number }) => { points: Float32Array; triangles: Uint32Array } | null;
+  /** 面を OS の保存ダイアログで STL に保存する（患者座標 LPS mm・バイナリ）。取り消しは `{ok:false, canceled:true}`（**次の本体の版以降**）。 */
+  exportMeshStl: (spec: { mesh: PluginSurfaceValuesSpec["mesh"]; defaultName: string }) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean; error?: string }>;
   /**
    * 線の束（線維の追跡結果など）を 3D 窓の物体として出す（**次の本体の版以降**）。線のまま描く（管にしない）。
    * 線を初めて足したとき、3D 窓は `view`（既定は 3 断面）へ切り替わる。同じ `key` は置き換える（表示は変えない）。
