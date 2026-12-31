@@ -121,6 +121,97 @@ async function main(): Promise<void> {
     await same([0, 95, 0, 95, 0, 79], "全体に戻す");
     await v.getByTestId("viewer3d-clip-toggle").click();
 
+    // ── 実際のマウスでハンドルを掴んで引く ──
+    // 当たり判定が終わると、描画ライブラリはカーソルをハンドル上では手の形、それ以外では矢印にする。
+    // 初めの値は手の形なので、先に「ハンドルの無い所で矢印になる」ことを確かめてから使う。
+    const cursor = () => v.locator("canvas").first().evaluate((c) => {
+      for (let e: HTMLElement | null = c as HTMLElement; e; e = e.parentElement) if (e.style.cursor) return e.style.cursor;
+      return "";
+    });
+    const rotation = async () => ((await v.locator("body").innerText()).match(/Az [^\n]*/) ?? ["?"])[0];
+    const sizes3 = async () => [await box("size-0").inputValue(), await box("size-1").inputValue(), await box("size-2").inputValue()];
+    await v.getByTestId("viewer3d-clip-toggle").click();
+    await box("size-0").waitFor({ timeout: 20_000 });
+    await v.waitForTimeout(3000);
+    const area = (await v.locator("canvas").first().boundingBox())!;
+    const cx0 = area.x + area.width / 2, cy0 = area.y + area.height / 2;
+    // 斜めから見る（真上からだと、面の向きと視線が重なる）。
+    await v.mouse.move(cx0 + 420, cy0 + 300);
+    await v.mouse.down();
+    await v.mouse.move(cx0 + 330, cy0 + 220, { steps: 6 });
+    await v.mouse.up();
+    await v.waitForTimeout(4000);
+    /** 黄色い球（面のハンドル）の中心を、右にあるものから順に。 */
+    const faceHandles = async () => {
+      const png = await v.screenshot({ clip: area });
+      return v.evaluate(async (b64) => {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+        const copy = document.createElement("canvas"); copy.width = image.width; copy.height = image.height;
+        const g = copy.getContext("2d")!; g.drawImage(image, 0, 0);
+        const d = g.getImageData(0, 0, image.width, image.height).data;
+        const blobs: Array<{ x: number; y: number; n: number }> = [];
+        for (let y = 100; y < image.height - 120; y++) for (let x = 200; x < image.width - 150; x++) {
+          const i = 4 * (y * image.width + x);
+          if (!(d[i] > 180 && d[i + 1] > 180 && d[i + 2] < 60)) continue;
+          const b = blobs.find((q) => Math.hypot(q.x / q.n - x, q.y / q.n - y) < 30);
+          if (b) { b.x += x; b.y += y; b.n++; } else blobs.push({ x, y, n: 1 });
+        }
+        return blobs.filter((b) => b.n > 40).map((b) => [b.x / b.n, b.y / b.n]).sort((a, b) => b[0] - a[0]);
+      }, png.toString("base64"));
+    };
+    /** その位置でハンドルに当たるまで、少し動かしては待つ。 */
+    const hover = async (x: number, y: number, want = "pointer") => {
+      for (let i = 0; i < 8; i++) {
+        // 間の空いた後の最初の移動は「移動の開始」扱いで当たり判定をしないので、続けて何度か動かす。
+        await v.mouse.move(x - 12, y);
+        await v.mouse.move(x, y, { steps: 12 });
+        await v.waitForTimeout(2500);
+        if ((await cursor()) === want) return true;
+      }
+      return false;
+    };
+    const faces = await faceHandles();
+    check(faces.length >= 2, "面のハンドルが画面に見える", faces);
+
+    // 負例: ハンドルの無い所を引く → 視点は回るが、箱は変わらない
+    const emptyAt = { x: cx0 - 450, y: cy0 + 320 };
+    check(await hover(emptyAt.x, emptyAt.y, "default"), "【負例】ハンドルの無い所では当たらない（カーソルが矢印）", await cursor());
+    const r0 = await rotation();
+    await v.mouse.down(); await v.mouse.move(emptyAt.x + 60, emptyAt.y - 40, { steps: 6 }); await v.mouse.up();
+    await v.waitForTimeout(4000);
+    check((await rotation()) !== r0 && (await sizes3()).join(",") === "47.5,47.5,79.0", "【負例】ハンドル外のドラッグは視点が回るだけで、箱の値は変わらない", { rotation: [r0, await rotation()], sizes: await sizes3() });
+    await same([0, 95, 0, 95, 0, 79], "【負例】描画の範囲も変わらない");
+
+    // 正例: 面のハンドルを掴んで中心へ引く
+    let grabbed: number[] | null = null;
+    for (const [fx, fy] of await faceHandles()) {
+      // 前の当たりが残っていないように、空いた所で矢印に戻してから近づく。
+      await hover(emptyAt.x, emptyAt.y, "default");
+      if (await hover(area.x + fx, area.y + fy)) { grabbed = [area.x + fx, area.y + fy]; break; }
+    }
+    check(grabbed !== null, "★ 面のハンドルに当たる（カーソルが手の形になる）");
+    if (grabbed) {
+      const [x, y] = grabbed;
+      const before = await rotation();
+      const volumeBefore = await box("volume").innerText();
+      await v.mouse.down(); await v.waitForTimeout(800);
+      await v.mouse.move(x + (cx0 - x) * 0.4, y + (cy0 - y) * 0.4, { steps: 10 }); await v.waitForTimeout(1500);
+      await v.mouse.up(); await v.waitForTimeout(3000);
+      const after = (await sizes3()).map(Number);
+      const got = (await extent())!;
+      const full = [47.5, 47.5, 79];
+      const changed = [0, 1, 2].filter((a) => Math.abs(after[a] - full[a]) > 1);
+      check((await rotation()) === before, "★ 掴んで引いている間、視点は回らない", [before, await rotation()]);
+      check(changed.length === 1 && after[changed[0]] < full[changed[0]], "★ 面を引くと、その軸の大きさの欄だけが小さくなる", after);
+      check([0, 1, 2].every((a) => Math.abs((got[2 * a + 1] - got[2 * a]) * SPACING[a] - after[a]) <= SPACING[a] + 0.05), "★ 描画の範囲も欄の値と合う", { got, after });
+      check((await box("volume").innerText()) !== volumeBefore, "★ 体積の表示も変わる", await box("volume").innerText());
+      await v.screenshot({ path: path.join(OUT_DIR, "6-mouse-drag.png") });
+    }
+    await box("reset").click();
+    await same([0, 95, 0, 95, 0, 79], "全体に戻す");
+    await v.getByTestId("viewer3d-clip-toggle").click();
+
     await camera();
     await v.waitForTimeout(1500);
     const fullWidth = await litWidth();
