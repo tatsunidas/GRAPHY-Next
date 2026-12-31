@@ -61,6 +61,7 @@ import { snapCamera, type SnapKind } from "./cameraSnap";
 import { cameraFromView, validateClipPlanes, type ClipPlaneInput, type ViewRequest } from "./viewer3dCamera";
 import { geomFromImageData, worldToVoxel } from "./labelVolume";
 import { boxFromContinuousPlanes, boxFromGeom, boxToContinuousPlanes, boxToExtent, type BoxExtent, type ContinuousPlanes, type PatientBox } from "./patientBox";
+import { extentWithoutBorder } from "./savedBox";
 import { bytesPerVoxelOf, isValidSigmaMm, runSmoothing, smoothingFits } from "./volumeSmoothing";
 import { getAppliedVolumeMaxMb } from "./volumeMemory";
 import { makeUnprojector } from "../viewer3d/measure3d";
@@ -329,6 +330,10 @@ export interface VtkVolumeView {
   getClipBox(): PatientBox | null;
   /** 箱を入れる。表せない箱（ボリュームの外・軸が揃わない・大きさが 0 以下）は変えずに理由を返す。 */
   setClipBox(box: PatientBox): BoxExtent;
+  /** 縁の一定値の帯を落とした箱。帯が無ければ全体の箱で、`trimmed` は偽。 */
+  autoCropBox(): { box: PatientBox; trimmed: boolean } | null;
+  /** ボクセル間隔（画像の 3 軸・mm）。 */
+  getVoxelSpacing(): [number, number, number] | null;
   resetClipBox(): void;
   /** 箱の変化（数値・ハンドルのドラッグ・全体に戻す）を購読する。登録直後に 1 回呼ぶ。 */
   subscribeClipBox(cb: (box: PatientBox) => void): () => void;
@@ -1728,6 +1733,18 @@ export function createVtkVolumeView(
       };
     },
     getClipBox: currentBox,
+    autoCropBox() {
+      const geom = geomFromImageData(imageData);
+      const data = imageData.getPointData().getScalars()?.getData() as ArrayLike<number> | undefined;
+      if (!geom || !data) return null;
+      const extent = extentWithoutBorder(data, geom.dims);
+      const trimmed = extent.some((v, i) => v !== (i % 2 ? geom.dims[i >> 1] - 1 : 0));
+      return { box: boxFromContinuousPlanes(extent, geom, null), trimmed };
+    },
+    getVoxelSpacing() {
+      const geom = geomFromImageData(imageData);
+      return geom ? [...geom.spacing] : null;
+    },
     setClipBox(box) {
       const geom = geomFromImageData(imageData);
       const range: BoxExtent = geom ? boxToExtent(box, geom) : { ok: false, reason: "invalid" };

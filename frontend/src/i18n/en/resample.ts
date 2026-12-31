@@ -32,6 +32,8 @@ const dict: Record<string, string> = {
   "resample.boxSize": "Size mm",
   "resample.useRoiCenter": "Use the selected ROI center",
   "resample.noRoi": "Select an ROI before opening this dialog.",
+  "resample.autoCrop": "Auto crop",
+  "resample.noBorder": "No constant border was found, so the whole volume is kept",
   "resample.padding": "Value outside the image",
   "resample.invalidBox": "Enter the box center and size (greater than 0)",
   "resample.boxTooSmall": "The box is smaller than the spacing, so there is no output",
