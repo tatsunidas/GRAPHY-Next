@@ -230,6 +230,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
     if (t.name === "apply_3d_shading_preset" || t.name === "apply_3d_preset") a.id = "abcd1234"; // id か name のどちらか 1 つが要る
     if (t.name === "set_3d_render_mode") a.mode = "surface"; // mode の enum がツールごとに違う（cut_3d_volume は inside/outside）
     if (t.name === "set_3d_label_coloring") a.enabled = true; // enabled か outside のどちらか 1 つが要る
+    if (t.name === "set_3d_clip_box") a.sizeMm = [1, 1, 1]; // 中心か大きさのどちらかが要る
     if (t.name === "set_endoscopy_view") a.arcMm = 1; // 位置か向きのどちらかが要る
     if (t.name === "create_contour_roi") a.shape = "polygon"; // shape の enum がツールごとに違う
     if (t.name === "echo_dicom_destination") a.destination = `ae_${"0".repeat(16)}`;
@@ -265,7 +266,7 @@ test("tools: すべてのツールが、組み立てた要求を checkBackendCal
 });
 
 test("tools: ビューア系の読み取り— 引数なし", () => {
-  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "exportImage", "get3dState", "getEndoState", "getMeasurements", "getPaintedRois", "getPhaseMatrix", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "roiSeriesTable", "rtDvh", "rtGamma", "save3dCutSeg", "saveSc", "set3dLabelColoring", "set3dPhase", "set3dRenderMode", "set3dSmoothing", "setEndoView", "simplify3dSurface", "undo", "undo3d"]);
+  assert.deepEqual([...T.VIEWER_KINDS].sort(), ["action", "apply3dPreset", "apply3dShading", "captureView", "create3dThresholdSurface", "cut3d", "exportImage", "get3dState", "getEndoState", "getMeasurements", "getPaintedRois", "getPhaseMatrix", "getRefPoints", "getState", "list3dPresets", "list3dShading", "maskReplace", "pluginTool", "remove3dThresholdSurface", "reset3d", "roiSeriesTable", "rtDvh", "rtGamma", "save3dCutSeg", "saveSc", "set3dClipBox", "set3dLabelColoring", "set3dPhase", "set3dRenderMode", "set3dSmoothing", "setEndoView", "simplify3dSurface", "undo", "undo3d"]);
   const read = T.TOOLS.filter((t) => t.via === "viewer" && t.effect === "read");
   assert.deepEqual(read.map((t) => t.name).sort(), ["get_3d_state", "get_endoscopy_state", "get_measurements", "get_phase_matrix", "get_viewer_state", "list_3d_presets", "list_3d_shading_presets", "list_painted_rois", "list_reference_points"]);
   for (const t of read) {
@@ -326,7 +327,7 @@ test("tools: 表示操作の引数の範囲・ツール名は registry.ts（2D �
 test("tools: 制御ツールは allowViewerControl がオンのときだけ一覧に出て、オフなら control-disabled。解析の許可とは独立", () => {
   const P = createProjector({ includePhi: false });
   const control = T.TOOLS.filter((t) => t.effect === "control");
-  assert.equal(control.length, 28); // 表示操作 14（時相移動・時相×スライスの一覧を含む） + undo + 3D の切り取り 3 + 3D の陰影プリセット 1 + 3D の VR プリセット 1 + 3D の平滑化 1 + 3D のしきい値サーフェス 2 + 3D のレンダリングモード 1 + 3D の時相 1 + 3D の面の品質 1 + 内視鏡の位置と向き 1
+  assert.equal(control.length, 29); // 表示操作 14（時相移動・時相×スライスの一覧を含む） + undo + 3D の切り取り 3 + 3D の陰影プリセット 1 + 3D の VR プリセット 1 + 3D の平滑化 1 + 3D のしきい値サーフェス 2 + 3D のレンダリングモード 1 + 3D の時相 1 + 3D の面の品質 1 + 内視鏡の位置と向き 1 + 3D の切り抜きの箱 1
   const none = T.listTools({ allowAnalysis: true, includePhi: false, allowViewerControl: false }).map((t) => t.name);
   const on = T.listTools({ allowAnalysis: false, includePhi: false, allowViewerControl: true }).map((t) => t.name);
   for (const t of control) {
@@ -932,4 +933,16 @@ test("list_ai_finding_counts: 件数だけを返し、所見の文字列は出�
   const out = T.projectResult("list_ai_finding_counts", [{ studyInstanceUid: "1.2.3.4", findingCount: 3, unreviewed: 2, accepted: 1, rejected: 0, needsReview: null, top: { className: "nodule" } }], P);
   assert.deepEqual({ ...out.studies[0], study: "" }, { study: "", findingCount: 3, unreviewed: 2, accepted: 1, rejected: 0, needsReview: null });
   assert.equal(JSON.stringify(out).includes("1.2.3.4") || JSON.stringify(out).includes("nodule"), false);
+});
+
+test("set_3d_clip_box: 表示操作の許可が要り、mm の 3 値だけを通す", () => {
+  const off = createProjector({ includePhi: false });
+  const on = { allowViewerControl: true };
+  const req = (a, prefs = on) => T.buildRequest("set_3d_clip_box", a, { projector: off, prefs });
+  assert.ok(!T.listTools({ allowViewerControl: false }).some((t) => t.name === "set_3d_clip_box"));
+  assert.ok(T.listTools(on).some((t) => t.name === "set_3d_clip_box"));
+  assert.ok(req({ sizeMm: [1, 1, 1] }, {}).error);
+  assert.deepEqual(req({ centerMm: [1, -2, 3], sizeMm: [24, 6, 8] }), { viewer: { kind: "set3dClipBox", params: { centerMm: [1, -2, 3], sizeMm: [24, 6, 8] } } });
+  assert.deepEqual(req({ sizeMm: [24, 6, 8] }), { viewer: { kind: "set3dClipBox", params: { sizeMm: [24, 6, 8] } } });
+  for (const bad of [{}, { sizeMm: [0, 1, 1] }, { sizeMm: [-1, 1, 1] }, { sizeMm: [1, 1] }, { centerMm: [0, 0, 100001] }, { centerMm: "0,0,0" }]) assert.ok(req(bad).error, JSON.stringify(bad));
 });
