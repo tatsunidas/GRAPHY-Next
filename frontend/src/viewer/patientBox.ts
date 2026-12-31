@@ -47,12 +47,17 @@ export function validateBox(box: PatientBox): boolean {
 
 export const boxVolumeMm3 = (box: PatientBox): number => box.size[0] * box.size[1] * box.size[2];
 
-/** ボリューム全体の箱。大きさは各軸の両端のボクセル中心の間の長さ。 */
+/*
+ * 箱の大きさは外形（覆うボクセル数 × 間隔）で、切り出して保存する格子と同じ数え方。
+ * 連続の添字の 6 値（切り抜きのハンドルの位置）は、両端のボクセル中心の位置＝外形の面の半ボクセル内側。
+ */
+
+/** ボリューム全体の箱。 */
 export function boxFromGeom(geom: VolumeGeom, frameOfReferenceUid: string | null): PatientBox {
   const n = geom.dims;
   return {
     center: voxelToWorld(geom, (n[0] - 1) / 2, (n[1] - 1) / 2, (n[2] - 1) / 2) as Vec,
-    size: [0, 1, 2].map((a) => (n[a] - 1) * geom.spacing[a]) as Vec,
+    size: [0, 1, 2].map((a) => n[a] * geom.spacing[a]) as Vec,
     axes: [column(geom, 0), column(geom, 1), column(geom, 2)],
     frameOfReferenceUid,
   };
@@ -86,11 +91,14 @@ export function boxToContinuousPlanes(box: PatientBox, geom: VolumeGeom): Contin
   const c = worldToVoxel(geom, box.center);
   return [0, 1, 2].flatMap((a) => {
     const half = size[a] / 2 / geom.spacing[a];
-    return [c[a] - half, c[a] + half];
+    return [c[a] - half + 0.5, c[a] + half - 0.5];
   }) as ContinuousPlanes;
 }
 
-/** 箱 → 中心が箱の内側にあるボクセルの範囲。 */
+/**
+ * 箱 → 中心が箱の内側にあるボクセルの範囲。面の上に中心があるときは上の面だけ含める
+ * （大きさが間隔の n 倍なら、どこに置いても n 個）。
+ */
 export function boxToExtent(box: PatientBox, geom: VolumeGeom): BoxExtent {
   if (!validateBox(box)) return { ok: false, reason: "invalid" };
   const planes = boxToContinuousPlanes(box, geom);
@@ -98,8 +106,8 @@ export function boxToExtent(box: PatientBox, geom: VolumeGeom): BoxExtent {
   const extent: number[] = [];
   const clamped: boolean[] = [];
   for (let a = 0; a < 3; a++) {
-    const lo = Math.ceil(planes[2 * a] - EDGE);
-    const hi = Math.floor(planes[2 * a + 1] + EDGE);
+    const lo = Math.floor(planes[2 * a] + 0.5 + EDGE);
+    const hi = Math.floor(planes[2 * a + 1] + 0.5 + EDGE);
     const max = geom.dims[a] - 1;
     if (lo > hi || lo > max || hi < 0) return { ok: false, reason: "empty" };
     extent.push(Math.max(lo, 0), Math.min(hi, max));
@@ -113,7 +121,7 @@ export function boxFromContinuousPlanes(planes: ContinuousPlanes, geom: VolumeGe
   const mid = [0, 1, 2].map((a) => (planes[2 * a] + planes[2 * a + 1]) / 2);
   return {
     center: voxelToWorld(geom, mid[0], mid[1], mid[2]) as Vec,
-    size: [0, 1, 2].map((a) => Math.abs(planes[2 * a + 1] - planes[2 * a]) * geom.spacing[a]) as Vec,
+    size: [0, 1, 2].map((a) => (Math.abs(planes[2 * a + 1] - planes[2 * a]) + 1) * geom.spacing[a]) as Vec,
     axes: [column(geom, 0), column(geom, 1), column(geom, 2)],
     frameOfReferenceUid,
   };

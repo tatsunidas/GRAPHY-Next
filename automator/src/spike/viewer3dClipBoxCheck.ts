@@ -39,7 +39,8 @@ function check(cond: boolean, label: string, detail?: unknown): void {
 function expectExtent(centerIndex: number[], sizeMm: number[]): number[] {
   return [0, 1, 2].flatMap((a) => {
     const half = sizeMm[a] / 2 / SPACING[a];
-    return [Math.max(0, Math.ceil(centerIndex[a] - half - 1e-6)), Math.min(DIMS[a] - 1, Math.floor(centerIndex[a] + half + 1e-6))];
+    // 面の上に中心があるボクセルは、上の面だけ含める。
+    return [Math.max(0, Math.floor(centerIndex[a] - half + 1e-6) + 1), Math.min(DIMS[a] - 1, Math.floor(centerIndex[a] + half + 1e-6))];
   });
 }
 const MID = DIMS.map((n) => (n - 1) / 2);
@@ -110,12 +111,12 @@ async function main(): Promise<void> {
     await v.getByTestId("viewer3d-clip-toggle").click();
     await box("size-0").waitFor({ timeout: 20_000 });
     await handles([20, 60, 0, 96, 0, 80]);
-    check((await sizes()) === "20.0,47.5,79.0" && (await box("center-0").inputValue()) === "-3.7" /* -3.75 */, "★ 面を動かすと欄が追う", [await sizes(), await box("center-0").inputValue()]);
+    check((await sizes()) === "20.5,48.0,80.0" && (await box("center-0").inputValue()) === "-3.7" /* -3.75 */, "★ 面を動かすと欄が追う", [await sizes(), await box("center-0").inputValue()]);
     await same([20, 60, 0, 95, 0, 79], "★ 描画の範囲も同じ");
     await handles([60, 20, 0, 96, 0, 80]);
-    check((await sizes()) === "20.0,47.5,79.0", "面が反対側を越えても大きさは正のまま", await sizes());
+    check((await sizes()) === "20.5,48.0,80.0", "面が反対側を越えても大きさは正のまま", await sizes());
     await handles([0, 242, 0, 96, 0, -605]); // 実機のドラッグで出た値（奥行きがつぶれる）
-    check((await sizes()) === "20.0,47.5,79.0", "★ 辺がつぶれる値は採らない", await sizes());
+    check((await sizes()) === "20.5,48.0,80.0", "★ 辺がつぶれる値は採らない", await sizes());
     await same([20, 60, 0, 95, 0, 79], "★ そのとき描画の範囲も変わらない");
     await box("reset").click();
     await same([0, 95, 0, 95, 0, 79], "全体に戻す");
@@ -180,7 +181,7 @@ async function main(): Promise<void> {
     const r0 = await rotation();
     await v.mouse.down(); await v.mouse.move(emptyAt.x + 60, emptyAt.y - 40, { steps: 6 }); await v.mouse.up();
     await v.waitForTimeout(4000);
-    check((await rotation()) !== r0 && (await sizes3()).join(",") === "47.5,47.5,79.0", "【負例】ハンドル外のドラッグは視点が回るだけで、箱の値は変わらない", { rotation: [r0, await rotation()], sizes: await sizes3() });
+    check((await rotation()) !== r0 && (await sizes3()).join(",") === "48.0,48.0,80.0", "【負例】ハンドル外のドラッグは視点が回るだけで、箱の値は変わらない", { rotation: [r0, await rotation()], sizes: await sizes3() });
     await same([0, 95, 0, 95, 0, 79], "【負例】描画の範囲も変わらない");
 
     // 正例: 面のハンドルを掴んで中心へ引く
@@ -200,11 +201,11 @@ async function main(): Promise<void> {
       await v.mouse.up(); await v.waitForTimeout(3000);
       const after = (await sizes3()).map(Number);
       const got = (await extent())!;
-      const full = [47.5, 47.5, 79];
+      const full = [48, 48, 80];
       const changed = [0, 1, 2].filter((a) => Math.abs(after[a] - full[a]) > 1);
       check((await rotation()) === before, "★ 掴んで引いている間、視点は回らない", [before, await rotation()]);
       check(changed.length === 1 && after[changed[0]] < full[changed[0]], "★ 面を引くと、その軸の大きさの欄だけが小さくなる", after);
-      check([0, 1, 2].every((a) => Math.abs((got[2 * a + 1] - got[2 * a]) * SPACING[a] - after[a]) <= SPACING[a] + 0.05), "★ 描画の範囲も欄の値と合う", { got, after });
+      check([0, 1, 2].every((a) => Math.abs((got[2 * a + 1] - got[2 * a] + 1) * SPACING[a] - after[a]) <= SPACING[a] + 0.05), "★ 描画の範囲も欄の値と合う", { got, after });
       check((await box("volume").innerText()) !== volumeBefore, "★ 体積の表示も変わる", await box("volume").innerText());
       await v.screenshot({ path: path.join(OUT_DIR, "6-mouse-drag.png") });
     }
@@ -218,7 +219,7 @@ async function main(): Promise<void> {
     check(fullWidth > 100, "全体を描いている", fullWidth);
     await v.getByTestId("viewer3d-clip-toggle").click();
     await box("size-0").waitFor({ timeout: 20_000 });
-    check((await box("size-0").inputValue()) === "47.5" && (await box("size-2").inputValue()) === "79.0", "★ 欄の初めの値は全体の大きさ（mm）", [await box("size-0").inputValue(), await box("size-2").inputValue()]);
+    check((await box("size-0").inputValue()) === "48.0" && (await box("size-2").inputValue()) === "80.0", "★ 欄の初めの値は全体の大きさ（mm）", [await box("size-0").inputValue(), await box("size-2").inputValue()]);
     await same([0, 95, 0, 95, 0, 79], "箱を有効にしただけでは全体のまま");
 
     await type("size-0", "24"); await type("size-1", "24"); await type("size-2", "20");
