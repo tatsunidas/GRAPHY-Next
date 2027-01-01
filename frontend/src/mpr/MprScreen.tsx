@@ -107,7 +107,10 @@ import { Mpr3dPanel } from "./Mpr3dPanel";
 import { useMprAiSeg } from "./useMprAiSeg";
 import { useMprMasks } from "./useMprMasks";
 import { MaskBar } from "./MaskBar";
-import { attachMprLabelOverlay, type LabelPane } from "../viewer/mprMaskOverlay";
+import { useMprFusion } from "./useMprFusion";
+import { FusionBar } from "./FusionBar";
+import { attachMprFusionOverlay, type SectionFusion } from "../viewer/mprFusionLayer";
+import { attachMprLabelOverlay, focalSection, type LabelPane } from "../viewer/mprMaskOverlay";
 import type { MaskStack } from "../viewer/mprMaskGeometry";
 import { AiSegPanel } from "../inference/AiSegPanel";
 import { MprPhaseBar } from "./MprPhaseBar";
@@ -213,11 +216,20 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     { id: VIEWPORT_IDS.coronal, ref: coronalRef },
   ], slabProj === "VR");
 
+  const mode = status?.mode === "standalone" ? "standalone" : "web";
+
   // 2D で表示中の塗り。ボリュームレンダリングは断面ではないので出さない。
   const masks = useMprMasks(maskVolumeId);
   const maskStacks = useRef<readonly MaskStack[]>([]);
   maskStacks.current = vrOn ? [] : masks.stacks;
   const maskLayer = useRef<ReturnType<typeof attachMprLabelOverlay> | null>(null);
+  // 2D で重ねているシリーズ。塗りと同じく、断面ではない表示には出さない。
+  const fusion = useMprFusion(maskVolumeId, mode);
+  const fusionContent = useRef<SectionFusion | null>(null);
+  fusionContent.current = vrOn ? null : fusion.content;
+  const fusionLayer = useRef<ReturnType<typeof attachMprFusionOverlay> | null>(null);
+  // カーソルの位置（表示中の面の上の患者座標）
+  const [hover, setHover] = useState<Vec3 | null>(null);
   useEffect(() => {
     if (phase !== "ready") return;
     const panes = [
@@ -228,10 +240,15 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       element: ref.current,
       viewport: () => (engineRef.current?.getViewport(id) as ReturnType<LabelPane["viewport"]>) ?? null,
     }] : []));
+    fusionLayer.current = attachMprFusionOverlay(panes, () => fusionContent.current);
     maskLayer.current = attachMprLabelOverlay(panes, () => maskStacks.current);
-    return () => maskLayer.current?.dispose();
+    return () => {
+      fusionLayer.current?.dispose();
+      maskLayer.current?.dispose();
+    };
   }, [phase]);
   useEffect(() => maskLayer.current?.redraw(), [masks.stacks, vrOn]);
+  useEffect(() => fusionLayer.current?.redraw(), [fusion.content, vrOn]);
 
   // 3D ROI（メモリのみ）。ツール ON の間は主ボタンのドラッグを作図が受ける（十字線は止める）。
   const [roiTool, setRoiTool] = useState<Roi3dShape | null>(null);
@@ -243,7 +260,6 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   );
   const roiSelected = useSyncExternalStore(subscribeRoi3d, selectedRoi3dId);
 
-  const mode = status?.mode === "standalone" ? "standalone" : "web";
 
   const elFor = useCallback(
     (id: string): HTMLDivElement | null => {
@@ -711,6 +727,12 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     const rect = e.currentTarget.getBoundingClientRect();
     const r = probeMpr(engine, viewportId, e.clientX - rect.left, e.clientY - rect.top);
     if (r) setProbe(r);
+    const vp = engine.getViewport(viewportId) as ReturnType<LabelPane["viewport"]>;
+    if (vp) {
+      const s = focalSection(vp);
+      const x = e.clientX - rect.left, y = e.clientY - rect.top;
+      setHover([0, 1, 2].map((q) => s.origin[q] + x * s.du[q] + y * s.dv[q]) as Vec3);
+    }
   }, []);
 
   const viewportIds = [VIEWPORT_IDS.axial, VIEWPORT_IDS.sagittal, VIEWPORT_IDS.coronal];
@@ -1017,6 +1039,14 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
             <span style={roHint}>{t("mpr.probeHint")}</span>
           )}
           <span style={{ marginLeft: "auto" }}>
+            <FusionBar
+              fusion={fusion}
+              prefix="mpr"
+              value={hover && !vrOn ? fusion.valueAt(hover) : null}
+              note={vrOn ? t("mpr.fusion.vrNote") : slabProj ? t("mpr.fusion.slabNote") : null}
+            />
+          </span>
+          <span>
             <MaskBar
               masks={masks}
               prefix="mpr"
@@ -1068,19 +1098,19 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
          */}
         <Cell label={t("mpr.axial")} color="#00dc00" refEl={axialRef} overlay={overlays[VIEWPORT_IDS.axial]}
           stacked={singlePane} hidden={singlePane && activePane !== "axial"}
-          onMove={(e) => onCellMove(VIEWPORT_IDS.axial, e)} onLeave={() => setProbe(null)}
+          onMove={(e) => onCellMove(VIEWPORT_IDS.axial, e)} onLeave={() => { setProbe(null); setHover(null); }}
           onKey={(e) => onCellKey(VIEWPORT_IDS.axial, e)} scheme={scheme}>
           {roiOverlay(VIEWPORT_IDS.axial, "axial", axialRef)}
         </Cell>
         <Cell label={t("mpr.sagittal")} color="#dcdc00" refEl={sagittalRef} overlay={overlays[VIEWPORT_IDS.sagittal]}
           stacked={singlePane} hidden={singlePane && activePane !== "sagittal"}
-          onMove={(e) => onCellMove(VIEWPORT_IDS.sagittal, e)} onLeave={() => setProbe(null)}
+          onMove={(e) => onCellMove(VIEWPORT_IDS.sagittal, e)} onLeave={() => { setProbe(null); setHover(null); }}
           onKey={(e) => onCellKey(VIEWPORT_IDS.sagittal, e)} scheme={scheme}>
           {roiOverlay(VIEWPORT_IDS.sagittal, "sagittal", sagittalRef)}
         </Cell>
         <Cell label={t("mpr.coronal")} color="#00a0ff" refEl={coronalRef} overlay={overlays[VIEWPORT_IDS.coronal]}
           stacked={singlePane} hidden={singlePane && activePane !== "coronal"}
-          onMove={(e) => onCellMove(VIEWPORT_IDS.coronal, e)} onLeave={() => setProbe(null)}
+          onMove={(e) => onCellMove(VIEWPORT_IDS.coronal, e)} onLeave={() => { setProbe(null); setHover(null); }}
           onKey={(e) => onCellKey(VIEWPORT_IDS.coronal, e)} scheme={scheme}>
           {roiOverlay(VIEWPORT_IDS.coronal, "coronal", coronalRef)}
         </Cell>
