@@ -33,7 +33,7 @@ const dict: Record<string, string> = {
   "sc.brushSmaller": "Smaller brush (while brush or eraser is active)",
   "sc.brushLarger": "Larger brush (while brush or eraser is active)",
   "sc.toolRoiRange": "Select ROIs by area",
-  "sc.toolCrosshairs": "Crosshairs (MPR)",
+  "sc.toolCrosshairs": "Show or hide MPR crosshair lines",
   "sc.navNextSlice": "Next slice",
   "sc.navPrevSlice": "Previous slice",
   "sc.navNextSeries": "Next series",

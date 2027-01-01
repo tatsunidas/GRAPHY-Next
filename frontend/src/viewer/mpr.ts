@@ -33,6 +33,7 @@ import {
   PanTool,
   ZoomTool,
   Enums as csToolsEnums,
+  utilities as csToolsUtilities,
 } from "@cornerstonejs/tools";
 import { rangeFromWindow, voiFunctionOfViewport, type VoiFunction } from "./voiFunction";
 import { seriesToneOf, type SeriesTone } from "./seriesTone";
@@ -164,7 +165,7 @@ export function rgbCss(rgb: readonly [number, number, number]): string {
   return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
 }
 
-// CrosshairsTool は色の関数をツールを作るときに 1 度だけ読むので、設定はここを経由させる。
+// CrosshairsTool は色の関数をツールを作るときに 1 度だけ受け取る（呼ぶのは描くたび）ので、設定はここを経由させる。
 let crosshairColorMode: MprCrosshairColorMode = "perPlane";
 let crosshairSingleColor: [number, number, number] = [255, 255, 255];
 
@@ -172,6 +173,42 @@ let crosshairSingleColor: [number, number, number] = [255, 255, 255];
 export function setMprCrosshairColors(mode: string | undefined, single: [number, number, number] | null): void {
   crosshairColorMode = mode === "single" ? "single" : "perPlane";
   crosshairSingleColor = single ?? [255, 255, 255];
+}
+
+let crosshairLinesHidden = false;
+
+/**
+ * 十字線の「線だけ」を消す・出す。道具は Active のままなので、クリックでほかの面が移る操作は残る。
+ * 消している間は、見えない線や回転・厚みの丸を掴まないように、当たり判定も止める（{@link hideableCrosshairs}）。
+ */
+export function setMprCrosshairLinesHidden(toolGroupId: string, viewportIds: string[], hidden: boolean): void {
+  crosshairLinesHidden = hidden;
+  if (ToolGroupManager.getToolGroup(toolGroupId)) csToolsUtilities.triggerAnnotationRenderForViewportIds(viewportIds);
+}
+
+/**
+ * 上流の CrosshairsTool は、線の近くを押すとその線のドラッグになり、クリックした点へは移らない。
+ * 線を消している間はこの 2 つの判定を常に「近くない」にして、画面のどこを押しても点へ移るようにする。
+ * ⚠️ `_pointNearTool` は上流の内部の名前。`@cornerstonejs/tools` を上げたら確かめる（mprPointsCheck）。
+ */
+export function hideableCrosshairs(tool: unknown): void {
+  type Annotation = { data?: { handles?: { activeOperation?: unknown }; activeViewportIds?: string[] } };
+  const t = tool as {
+    _pointNearTool?: (element: unknown, annotation: Annotation, ...rest: unknown[]) => boolean;
+    getHandleNearImagePoint?: (...args: unknown[]) => unknown;
+  };
+  const near = t._pointNearTool, handle = t.getHandleNearImagePoint;
+  if (typeof near !== "function" || typeof handle !== "function") throw new Error("CrosshairsTool hit test is missing");
+  t._pointNearTool = (element, annotation, ...rest) => {
+    // 上流はこの判定の中で操作の対象（editData）も控える。呼ばないと、クリックで移った後の後始末が例外になり、
+    // 次からのクリックが効かなくなる。呼んだうえで、掴んだ印だけを外す。
+    const hit = near.call(tool, element, annotation, ...rest);
+    if (!crosshairLinesHidden) return hit;
+    if (annotation.data?.handles) annotation.data.handles.activeOperation = null;
+    if (annotation.data) annotation.data.activeViewportIds = [];
+    return false;
+  };
+  t.getHandleNearImagePoint = (...args) => (crosshairLinesHidden ? undefined : handle.apply(tool, args));
 }
 
 /** 3D の目印などに使う、今の設定での面ごとの十字線の色。 */
@@ -594,8 +631,10 @@ export async function setupMprViewports(
     // 🔴 色は "rgb(r, g, b)" の文字列で返す。CrosshairsTool はそのまま SVG の stroke に書くので、
     //    配列を返すと stroke="0,220,0"（無効な色）になり、十字線が描かれない（2026-10-12 まで見えていなかった）。
     getReferenceLineColor: (viewportId: string) =>
-      rgbCss(crosshairColorFor(viewportId, ids, crosshairColorMode, crosshairSingleColor)),
+      crosshairLinesHidden ? "rgba(0, 0, 0, 0)" : rgbCss(crosshairColorFor(viewportId, ids, crosshairColorMode, crosshairSingleColor)),
   });
+  crosshairLinesHidden = false;
+  hideableCrosshairs(tg.getToolInstance(CrosshairsTool.toolName));
   tg.addTool(WindowLevelTool.toolName);
   tg.addTool(PanTool.toolName);
   tg.addTool(ZoomTool.toolName);

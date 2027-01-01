@@ -90,5 +90,17 @@ const dict: Record<string, string> = {
   "mpr.aiSeg": "AI segmentation",
   "mpr.aiSeg.hint": "Make a mask from points, boxes and scribbles with the local inference server",
   "mpr.aiSeg.unavailable": "Not available for an MPR opened from a range, a concatenation or several phases or channels. Open the whole series.",
+  "mpr.crosshair.shown": "Crosshairs: shown (C)",
+  "mpr.crosshair.hidden": "Crosshairs: hidden (C)",
+  "mpr.crosshair.hint": "Hides only the crosshair lines (C key). Clicking still moves the other planes.",
+  "mpr.points.label": "Markers",
+  "mpr.points.place": "Place",
+  "mpr.points.stop": "Stop placing",
+  "mpr.points.none": "No markers",
+  "mpr.points.select": "Select a marker",
+  "mpr.points.go": "Move there",
+  "mpr.points.slabNote": "Markers cannot be placed on a thick slab (the depth is not defined).",
+  "mpr.points.vrNote": "Volume rendering is not a section, so markers are not shown or placed.",
+  "mpr.points.aiNote": "Markers cannot be placed while the AI segmentation panel is open.",
 };
 export default dict;
