@@ -14,13 +14,14 @@ vi.mock("./pixelCalibration", () => ({ getModalityCalibration: () => ({ scale: 1
 
 /** imageId → IPP（法線 (0,0,1) 方向の z）。 */
 const zOf = new Map<string, number>();
+const yOf = new Map<string, number>();
 vi.mock("@cornerstonejs/core", () => ({
   imageLoader: {
     loadAndCacheImage: vi.fn(async (id: string) => ({ columns: 2, rows: 2, getPixelData: () => new Int16Array([1, 2, 3, 4]), id })),
   },
   metaData: {
     get: (module: string, id: string) =>
-      module === "imagePlaneModule" ? { imagePositionPatient: [0, 0, zOf.get(id) ?? 0], frameOfReferenceUID: "1.9" } : { modality: "CT" },
+      module === "imagePlaneModule" ? { imagePositionPatient: [0, yOf.get(id) ?? 0, zOf.get(id) ?? 0], frameOfReferenceUID: "1.9" } : { modality: "CT" },
   },
 }));
 
@@ -81,5 +82,25 @@ describe("regLoadErrorText", () => {
   });
   it("それ以外は String(e)", () => {
     expect(regLoadErrorText(new Error("boom"), t)).toBe("Error: boom");
+  });
+});
+
+describe("loadRegVolume: 面内のずれ", () => {
+  beforeEach(() => fetchSeriesLayout.mockReset());
+  const load = async (ys: number[]) => {
+    yOf.clear();
+    ys.forEach((y, i) => yOf.set(`img:${i}`, y));
+    try {
+      return await run(range(ys.length));
+    } finally {
+      yOf.clear();
+    }
+  };
+  it("一定の傾き（位置に比例するずれ）は返し、移動ベクトルに含める", async () => {
+    const v = await load(range(10, 0.9));
+    expect(v?.sliceStep[1]).toBeCloseTo(0.9, 12);
+  });
+  it("途中で傾きが変わるものは断る（間隔は一定でも体積に置けない）", async () => {
+    await expect(load(Array.from({ length: 10 }, (_, k) => (k < 5 ? k : 4) * 0.9))).rejects.toMatchObject({ kind: "shifted" });
   });
 });
