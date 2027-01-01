@@ -19,8 +19,10 @@ import { tOutsideReact } from "../i18n/i18n";
 import { HttpError } from "../http";
 import { emitToast } from "./toast";
 import { scopeBaseOf } from "./phaseRoi";
-import { getViewerContext } from "./viewerContext";
-import { extractMaskFrames, importMaskFrames, maskSlicesHavePositions } from "./maskFrames";
+import { getViewerContext, type ViewerContext } from "./viewerContext";
+import { extractMaskFrames, importMaskFrames, maskSlicesHavePositions, sopOfImageId } from "./maskFrames";
+import { frameNumberOfImageId } from "./imageId";
+import { placeOfMask, type PlacedStack, type StackPlace } from "./maskRestoreTarget";
 import { isPluginLabelVolume } from "./labelVolumeOrigin";
 import { getRoiMaskMeta, setRoiMaskMeta, subscribeRoiMaskDeleted, subscribeRoiMaskStore } from "./roiMaskStore";
 import {
@@ -50,6 +52,8 @@ const lastSig = new Map<string, string>();
 const lastFp = new Map<string, string>();
 const dirty = new Set<string>();
 const restoring = new Set<string>();
+/** まだ戻していない、別の時相・チャンネルの塗り: `persistUid` → その並び。表示を切り替えるたびに画素を読み直さない。 */
+const elsewhere = new Map<string, StackPlace>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let queue: Promise<void> = Promise.resolve();
 let failureToasted = false;
@@ -256,9 +260,20 @@ export async function restoreMasks(patientKey: string, vp: AnyObj): Promise<numb
   }
   let restored = 0;
   let lost = 0;
+  let waiting = 0;
+  const stacks = stacksOf(view);
+  const realIds = (p: StackPlace) => (view?.stackAt?.(p.c, p.t) ?? []).filter((id) => sopOfImageId(id));
+  const isShown = (place: StackPlace): boolean => {
+    const shown = new Set(vp.getImageIds() as string[]);
+    if (realIds(place).some((id) => shown.has(id))) return true;
+    // 合成した表示（Thick Slab など）は元の画像の ID を持たないので、表示中の C・T で見る
+    return !stacks.some((s) => realIds(s).some((id) => shown.has(id))) && view?.c === place.c && view.t === place.t;
+  };
   for (const { summary, meta } of selectMasksToRestore(saved, seriesUid, present)) {
     const uid = summary.maskUid;
     if (restoring.has(uid)) continue;
+    const waits = elsewhere.get(uid);
+    if (waits && !isShown(waits)) continue;
     restoring.add(uid);
     try {
       const input = await decodeFrames(await fetchMaskFrames(uid));
@@ -266,6 +281,14 @@ export async function restoreMasks(patientKey: string, vp: AnyObj): Promise<numb
         lost++;
         continue;
       }
+      // 別の時相・チャンネルの画像に塗ったものは、ここには載せない。その並びを表示したときに戻す
+      const place = placeOfMask(input, stacks, meta.origin);
+      if (place && !isShown(place)) {
+        if (!elsewhere.has(uid)) waiting++;
+        elsewhere.set(uid, place);
+        continue;
+      }
+      elsewhere.delete(uid);
       const res = await importMaskFrames(vp, input, meta.label ?? "ROI");
       if (!res) {
         lost++;
@@ -302,7 +325,20 @@ export async function restoreMasks(patientKey: string, vp: AnyObj): Promise<numb
     }
   }
   if (lost > 0) emitToast(tOutsideReact("maskPersist.restorePartial", { n: lost }));
+  if (waiting > 0) emitToast(tOutsideReact("maskPersist.otherPhase", { n: waiting }));
   return restored;
+}
+
+/** 表示中のシリーズの、全チャンネル・全時相の並び。1 つしか無いシリーズと連結表示では空。 */
+function stacksOf(view: ViewerContext | undefined): PlacedStack[] {
+  if (!view?.stackAt) return [];
+  const out: PlacedStack[] = [];
+  for (let c = 0; c < (view.cCount ?? 1); c++) {
+    for (let t = 0; t < (view.tCount ?? 1); t++) {
+      out.push({ c, t, slices: view.stackAt(c, t).map((id) => ({ sop: sopOfImageId(id), frameNumber: frameNumberOfImageId(id) })) });
+    }
+  }
+  return out;
 }
 
 /** テスト用: 状態を捨てる。 */
@@ -312,6 +348,7 @@ export function resetMaskSaveState(): void {
   lastFp.clear();
   dirty.clear();
   restoring.clear();
+  elsewhere.clear();
   if (timer) clearTimeout(timer);
   timer = undefined;
   failureToasted = false;

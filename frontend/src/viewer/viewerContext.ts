@@ -26,6 +26,8 @@ export interface ViewerContext {
   sourceAt?: (z: number, t: number) => { studyUid: string; seriesUid: string } | undefined;
   /** 時間連結のときだけ。ROI の scope と表示の規則は `phaseRoi.ts`。 */
   phases?: ConcatPhases;
+  /** チャンネルか時相が 2 つ以上のシリーズ（連結でない）の、(C, T) の画像の並び（z 順）。 */
+  stackAt?: (c: number, t: number) => string[];
 }
 
 const byViewport = new Map<string, ViewerContext>();
