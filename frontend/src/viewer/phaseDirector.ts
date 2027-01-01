@@ -3,13 +3,13 @@
  * Author: Tatsuaki Kobayashi
  */
 /**
- * 3D ビューアの時相の切替と再生の進行役（描画・キャッシュは `deps` を通して触る）。
+ * 時相の切替と再生の進行役（3D ビューア・MPR・Slicer で共通）（描画・キャッシュは `deps` を通して触る）。
  *
  * <p>切り替えは、次の時相のボリュームを用意し、格子が今の時相と厳密に一致するのを確かめてから、画素だけを入れ替える。
  * 一致しなければ入れ替えない（補間しない）。画素から作った物（シーンの物体・計測・内視鏡の経路・骨除去）があるときは、
  * 利用者が破棄に同意した（`discard`）ときだけ変える。全時相を保持できるときだけ再生できる。
  */
-import type { VolumeGeom } from "../viewer/labelVolume";
+import type { VolumeGeom } from "./labelVolume";
 import { nextDelayMs, PlaybackMeter } from "./playbackMeter";
 import { gridDiff, nextPhase, type GridDiff, type PhaseSource } from "./phaseVolumes";
 
@@ -33,7 +33,8 @@ export interface PhaseDirectorDeps {
   /** いま表示している格子。 */
   currentGeom(): VolumeGeom | null;
   /** 画素を入れ替え、切り取りを掛け直し、表示の参照（ボリューム ID・見出し・深さの対応）を更新する。 */
-  apply(index: number, volumeId: string, values: ArrayLike<number>): void;
+  /** 非同期でもよい（切替の完了として待つ）。 */
+  apply(index: number, volumeId: string, values: ArrayLike<number>): unknown;
   /** 保持しないとき、使い終わったボリュームをキャッシュから外す。 */
   release(volumeId: string): void;
   blockers(): PhaseBlockers;
@@ -122,7 +123,11 @@ export class PhaseDirector {
       if (blockers.total > 0) this.deps.discard();
       const previous = this.state.index;
       this.ids.set(index, volumeId);
-      this.deps.apply(index, volumeId, next.values);
+      try {
+        await this.deps.apply(index, volumeId, next.values);
+      } catch {
+        return this.fail({ ok: false, reason: "failed" });
+      }
       if (!this.state.hold && previous !== this.deps.startIndex) {
         const old = this.ids.get(previous);
         if (old) this.deps.release(old);

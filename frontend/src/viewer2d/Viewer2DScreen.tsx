@@ -3344,7 +3344,7 @@ function TileGrid({
         const ph = tile.concat ? phaseLaunchContext(tile.concat, dims?.t ?? 0) : null;
         if (tile.concat && !ph) { notify(t("series.concat.phaseUnavailable")); return; }
         const ctx = ph
-          ? { study: ph.study, series: ph.series, c: dims?.c ?? 0, phase: ph.phase, ts: Date.now() }
+          ? { study: ph.study, series: ph.series, c: dims?.c ?? 0, phase: ph.phase, phaseParts: tile.concat?.parts.map((p, i) => ({ study: p.study, series: p.series, label: tile.concat!.labels[i] ?? "" })), ts: Date.now() }
           : { study: tile.study, series: tile.series, range: tile.range, c: dims?.c ?? 0, t: dims?.t ?? 0, ts: Date.now() };
         localStorage.setItem("graphy-mpr-ctx", JSON.stringify(ctx));
         const d = desktop();

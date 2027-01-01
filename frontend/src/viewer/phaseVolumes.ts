@@ -8,7 +8,7 @@
  * <p>時相の並びを決める・格子が起動時の時相と厳密に一致するか調べる・全時相を保持できるか見積もる・
  * 使えない理由を返す。描画・キャッシュには触れない。
  */
-import type { VolumeGeom } from "../viewer/labelVolume";
+import type { VolumeGeom } from "./labelVolume";
 
 /** 時相 1 つぶんの元。時間連結は別シリーズ、4D の 1 シリーズは同じシリーズの別の T。 */
 export interface PhaseSource {

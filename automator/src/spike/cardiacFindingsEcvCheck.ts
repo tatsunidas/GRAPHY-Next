@@ -107,9 +107,33 @@ async function closePluginPanel(v: Page): Promise<void> {
   if ((await panel.count()) > 0) await panel.getByRole("button", { name: /^(閉じる|Close)$/ }).first().click();
   await v.waitForTimeout(300);
 }
-async function closeFindings(v: Page): Promise<void> {
-  if ((await v.locator("#graphy-cardiac-findings").count()) > 0) await tid(v, "findings-close").click();
+/** 窓を閉じる。未保存の入力の確認が出たら［保存せずに閉じる］を押す。戻り値は確認が出たか。 */
+async function closeWindow(v: Page, windowId: string, prefix: string): Promise<boolean> {
+  let asked = false;
+  if ((await v.locator(`#${windowId}`).count()) > 0) {
+    await tid(v, `${prefix}-close`).click();
+    await v.waitForTimeout(200);
+    if ((await tid(v, `${prefix}-confirm-discard`).count()) > 0) {
+      asked = true;
+      await tid(v, `${prefix}-confirm-discard`).click();
+    }
+    await v.locator(`#${windowId}`).waitFor({ state: "detached", timeout: 5_000 });
+  }
   await closePluginPanel(v);
+  return asked;
+}
+const closeFindings = (v: Page): Promise<boolean> => closeWindow(v, "graphy-cardiac-findings", "findings");
+/** 様式を切り替える。未保存の入力の確認が出たら［保存せずに切り替える］を押す。 */
+async function switchTemplate(v: Page, id: string): Promise<void> {
+  await tid(v, "findings-template").selectOption(id);
+  await v.waitForTimeout(200);
+  if ((await tid(v, "findings-confirm-discard").count()) > 0) await tid(v, "findings-confirm-discard").click();
+}
+/** 窓の中の「状態の行」の文と種類（ok・error・info）。出ていなければ空。 */
+async function statusOf(v: Page, id: string): Promise<{ text: string; kind: string | null }> {
+  const e = tid(v, id);
+  if ((await e.count()) === 0) return { text: "", kind: null };
+  return { text: (await e.first().innerText()).trim(), kind: await e.first().getAttribute("data-kind") };
 }
 async function openEcv(v: Page): Promise<Locator> {
   await openPluginPanel(v);
@@ -119,10 +143,7 @@ async function openEcv(v: Page): Promise<Locator> {
   await v.waitForTimeout(1200);
   return w;
 }
-async function closeEcv(v: Page): Promise<void> {
-  if ((await v.locator("#graphy-cardiac-ct-ecv").count()) > 0) await tid(v, "ct-ecv-close").click();
-  await closePluginPanel(v);
-}
+const closeEcv = (v: Page): Promise<boolean> => closeWindow(v, "graphy-cardiac-ct-ecv", "ct-ecv");
 /** CT の ECV の窓で、造影前・遅延相のタイルを選択欄の文（シリーズの説明）で選ぶ。 */
 async function selectTile(v: Page, phase: "pre" | "post", desc: string): Promise<void> {
   const sel = tid(v, `ct-ecv-tile-${phase}`);
@@ -170,7 +191,8 @@ async function main(): Promise<void> {
     await mainPage.evaluate("localStorage.setItem('graphy.locale', 'ja')");
     await selectFirstStudy(mainPage, createStepRecorder());
     const v = await openViewerWith(d, "FX-PRE");
-    // プラグインの通知（host.notify）は本体が alert で出す。alert は操作を止めるので、先に差し替えて文を控える。
+    // プラグインの通知（host.notify）は本体が alert で出す。alert は操作を止めるので、先に差し替えて回数を控える。
+    // 窓の中の操作の結果は「状態の行」に出るので、最後まで 1 回も呼ばれないことを確かめる。
     await v.evaluate("window.__notices = []; window.alert = function (m) { window.__notices.push(String(m)); };");
     const noticesOf = async (): Promise<string[]> => (await v.evaluate("window.__notices")) as string[];
     const size = (await v.evaluate("({ width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio })")) as { width: number; height: number; dpr: number };
@@ -197,8 +219,8 @@ async function main(): Promise<void> {
     await shot("1-findings-default.png");
     await tid(v, "findings-save").click();
     await v.waitForTimeout(1500);
-    let notices = await noticesOf();
-    check(notices.length === 1 && /何も入力していない状態で保存/.test(notices[0]), "既定のまま保存すると「何も入力していない状態で保存」と出る", notices);
+    let st = await statusOf(v, "findings-message");
+    check(st.kind === "ok" && /何も入力していない状態で保存/.test(st.text), "既定のまま保存すると、窓の中の状態の行に「何も入力していない状態で保存」と出る", st);
     check(numAt(await textOf(v, "findings-last-saved"), /（(\d+) 回目の記録）/) === 1, "保存の回数が 1 になる", await textOf(v, "findings-last-saved"));
     await closeFindings(v);
 
@@ -213,10 +235,49 @@ async function main(): Promise<void> {
     const lenTol = 2 * screenMm + 0.05;
     // 長さの ROI の並びは描いた順とは限らないので、2 本を別のスライスに描き、選択肢の「(z N)」で見分ける。
     const L_SLICES = [5, 4];
-    for (const [i, L] of [L1, L2].entries()) {
-      await setZ(v, pre.root, L_SLICES[i]);
+
+    console.log("\n[2a] 窓を動かして、窓があった場所に ROI を描く（1 本目の長さ）");
+    {
+      await setZ(v, pre.root, L_SLICES[0]);
+      const { at } = await pixelsToPage(v, L1);
+      fw = await openFindings(v);
+      const box0 = (await fw.boundingBox())!;
+      const covered = (p: Px): Promise<boolean> => v.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest("#graphy-cardiac-findings"), p);
+      check((await covered(at[0])) && (await covered(at[1])), "動かす前は、長さを描く場所が窓の下に隠れている", { at, box0 });
+      // 描く場所が窓の外になる側（右端か左端）へ、画面の外まで引っぱる
+      const toRight = Math.max(at[0][0], at[1][0]) < size.width - box0.width - 10;
+      const bar = (await tid(v, "findings-drag").boundingBox())!;
+      await v.mouse.move(bar.x + bar.width / 2, bar.y + bar.height / 2);
+      await v.mouse.down();
+      await v.mouse.move(toRight ? size.width + 400 : -400, bar.y + 200, { steps: 15 });
+      await v.mouse.up();
+      await v.waitForTimeout(400);
+      const box1 = (await fw.boundingBox())!;
+      const atEdge = toRight ? Math.abs(box1.x + box1.width - size.width) < 1 : Math.abs(box1.x) < 1;
+      check(atEdge && box1.y >= 0 && box1.y + box1.height <= size.height + 0.5 && Math.abs(box1.width - box0.width) < 1 && Math.abs(box1.x - box0.x) > 50, `窓は動き、画面の外へは出ない（${toRight ? "右" : "左"}端で止まる）`, { box0, box1 });
+      check(!(await covered(at[0])) && !(await covered(at[1])), "動かした後は、その場所に画像が見えている", { at, box1 });
       await pickTool(v, "measure", /(長さ|Length)\s*$/);
-      const { at } = await pixelsToPage(v, L);
+      await drag(v, at[0], at[1]);
+      await v.waitForTimeout(600);
+      check((await fw.count()) === 1, "ROI を描く間、窓は開いたまま");
+      // 長さの ROI が 1 本だけなので、選ばずに取り込める
+      await tid(v, "ff-mpaDiameter-capture").click();
+      await v.waitForTimeout(800);
+      const got = numAt(await textOf(v, "ff-mpaDiameter-value"), /^(\d+\.\d) mm/);
+      const want = Math.hypot(L1[1][0] - L1[0][0], L1[1][1] - L1[0][1]) * PS;
+      check(near(got, want, lenTol), `窓を開いたまま、窓があった場所に描いた長さを取り込める（真値 ${want.toFixed(1)} mm）`, { got, want, lenTol });
+      await shot("9-window-moved.png");
+      check(await closeFindings(v), "取り込んだまま（未保存で）閉じると確認が出る →［保存せずに閉じる］");
+      fw = await openFindings(v);
+      const box2 = (await fw.boundingBox())!;
+      check(Math.abs(box2.x - box1.x) < 1 && Math.abs(box2.y - box1.y) < 1, "開き直すと、動かした位置に出る", { box1, box2 });
+      check((await tid(v, "ff-mpaDiameter-value").count()) === 0, "保存せずに閉じた取り込みは残っていない");
+      check(!(await closeFindings(v)), "何も入力していなければ、確認なしで閉じる");
+    }
+    {
+      await setZ(v, pre.root, L_SLICES[1]);
+      await pickTool(v, "measure", /(長さ|Length)\s*$/);
+      const { at } = await pixelsToPage(v, L2);
       await drag(v, at[0], at[1]);
     }
     await setZ(v, pre.root, 5);
@@ -348,8 +409,8 @@ async function main(): Promise<void> {
     console.log("\n[5] 保存して、開き直すと値が戻る");
     await tid(v, "findings-save").click();
     await v.waitForTimeout(1500);
-    notices = await noticesOf();
-    check(notices.length === 2 && notices[1] === "保存しました。", "保存の通知が出る（入力ありの文）", notices);
+    st = await statusOf(v, "findings-message");
+    check(st.kind === "ok" && st.text === "保存しました。", "保存の結果が状態の行に出る（入力ありの文）", st);
     check(numAt(await textOf(v, "findings-last-saved"), /（(\d+) 回目の記録）/) === 2, "保存の回数が 2 になる", await textOf(v, "findings-last-saved"));
     await closeFindings(v);
     fw = await openFindings(v);
@@ -358,7 +419,7 @@ async function main(): Promise<void> {
     check((await tid(v, "ff-mpaDiameter-state").count()) === 0, "元の ROI がそのままなら「変わっています」は出ない");
 
     console.log("\n[6] 様式を切り替える: 心外の所見（画像の属性から読む値）");
-    await tid(v, "findings-template").selectOption("extracardiac");
+    await switchTemplate(v, "extracardiac");
     await v.waitForTimeout(1500);
     const fov = await textOf(v, "ff-fov-value");
     const zr = await textOf(v, "ff-zRange-value");
@@ -393,7 +454,7 @@ async function main(): Promise<void> {
       return numAt(await textOf(v, `ff-${id}-value`), valueRe);
     };
     const useTemplate = async (id: string) => {
-      await tid(v, "findings-template").selectOption(id);
+      await switchTemplate(v, id);
       await v.waitForTimeout(1500);
     };
     const typeIn = async (id: string, value: string) => {
@@ -409,12 +470,11 @@ async function main(): Promise<void> {
     };
     /** 保存して通知を確かめ、窓を閉じて開き直し、同じ様式を選び直す。 */
     const saveAndReopen = async (templateId: string, label: string, expectedCount: number) => {
-      const before = (await noticesOf()).length;
       await tid(v, "findings-save").click();
       await v.waitForTimeout(1500);
-      const after = await noticesOf();
-      check(after.length === before + 1 && after[after.length - 1] === "保存しました。", `${label}: 保存の通知が出る`, after.slice(before));
-      await closeFindings(v);
+      const saved = await statusOf(v, "findings-message");
+      check(saved.kind === "ok" && saved.text === "保存しました。", `${label}: 保存の結果が状態の行に出る`, saved);
+      check(!(await closeFindings(v)), `${label}: 保存の直後は、確認なしで閉じる`);
       fw = await openFindings(v);
       await useTemplate(templateId);
       check(numAt(await textOf(v, "findings-last-saved"), /（(\d+) 回目の記録）/) === expectedCount, `${label}: 開き直すと「${expectedCount} 回目の記録」と出る`, await textOf(v, "findings-last-saved"));
@@ -691,11 +751,10 @@ async function main(): Promise<void> {
     await shot("6-ecv-result.png");
 
     console.log("\n[10] 保存して、外部 AI 向けのツールで読む");
-    const noticesBeforeEcv = (await noticesOf()).length;
     await tid(v, "ct-ecv-save").click();
     await v.waitForTimeout(1500);
-    notices = await noticesOf();
-    check(notices.length === noticesBeforeEcv + 1 && /保存/.test(notices[notices.length - 1]), "保存の通知が出る", notices.slice(noticesBeforeEcv));
+    st = await statusOf(v, "ct-ecv-message");
+    check(st.kind === "ok" && /保存/.test(st.text), "保存の結果が状態の行に出る", st);
     const saved = await textOf(v, "ct-ecv-last-saved");
     check(near(numAt(saved, /ECV (\d+\.\d) %/), truth.ecvPct, 0.051) && numAt(saved, /（(\d+) 件目）/) === 1, "「最後の保存」に ECV と 1 件目が出る", saved);
     const gotTool = await mcp.call(TOOL, {});
@@ -751,8 +810,39 @@ async function main(): Promise<void> {
     void fw;
     void ew;
 
+    await closeEcv(v);
+    fw = await openFindings(v);
+
+    console.log("\n[11c] 未保存の入力があるとき、閉じる前に確認が出る");
+    const sexBefore = await tid(v, "ff-sex").inputValue();
+    const sexNew = sexBefore === "male" ? "female" : "male";
+    const countBefore = numAt(await textOf(v, "findings-last-saved"), /（(\d+) 回目の記録）/);
+    await tid(v, "ff-sex").selectOption(sexNew);
+    await tid(v, "findings-close").click();
+    await v.waitForTimeout(300);
+    check((await fw.count()) === 1 && /保存していない入力があります/.test(await textOf(v, "findings-confirm")), "入力を変えて［閉じる］を押すと、窓は閉じずに確認の行が出る", await textOf(v, "findings-confirm"));
+    check(await tid(v, "findings-confirm-back").evaluate((b) => document.activeElement === b), "確認の行の既定（フォーカス）は［戻る］");
+    await shot("9b-unsaved-confirm.png");
+    await tid(v, "findings-confirm-back").click();
+    check((await fw.count()) === 1 && (await tid(v, "findings-confirm-back").count()) === 0 && (await tid(v, "ff-sex").inputValue()) === sexNew, "［戻る］で確認の行が消え、入力は残る");
+    await tid(v, "findings-close").click();
+    await tid(v, "findings-confirm-save").click();
+    await fw.waitFor({ state: "detached", timeout: 10_000 });
+    await closePluginPanel(v);
+    fw = await openFindings(v);
+    check((await tid(v, "ff-sex").inputValue()) === sexNew && numAt(await textOf(v, "findings-last-saved"), /（(\d+) 回目の記録）/) === countBefore + 1, "［保存して閉じる］で保存されてから閉じる（開き直すと値と回数が残っている）", await textOf(v, "findings-last-saved"));
+    await tid(v, "ff-sex").selectOption(sexBefore);
+    check(await closeFindings(v), "入力を変えて［閉じる］→［保存せずに閉じる］で閉じる");
+    fw = await openFindings(v);
+    check((await tid(v, "ff-sex").inputValue()) === sexNew && numAt(await textOf(v, "findings-last-saved"), /（(\d+) 回目の記録）/) === countBefore + 1, "保存せずに閉じた入力は残らない（記録の回数も増えない）", await textOf(v, "findings-last-saved"));
+    await closeFindings(v);
+
+    console.log("\n[11d] 操作を止めるダイアログ");
+    const dialogs = await noticesOf();
+    check(dialogs.length === 0, "最後まで、操作を止めるダイアログは 1 回も出ていない", dialogs);
+
     console.log("\n[12] 画像の大きさ");
-    check(size.dpr === 1 && shots.length === 16 && shots.every((s) => s.w === size.width && s.h === size.height), `撮影した画像は ${shots.length} 枚とも窓と同じ大きさ（${size.width}×${size.height}、拡大率 ${size.dpr}）`, shots);
+    check(size.dpr === 1 && shots.length === 18 && shots.every((s) => s.w === size.width && s.h === size.height), `撮影した画像は ${shots.length} 枚とも窓と同じ大きさ（${size.width}×${size.height}、拡大率 ${size.dpr}）`, shots);
     await v.close();
   } finally {
     mcp?.close();
