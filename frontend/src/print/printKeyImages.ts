@@ -11,7 +11,7 @@ import { voiLutOf } from "../viewer/voiLut";
 import { imageLoader, utilities as csUtils, metaData } from "@cornerstonejs/core";
 import { fetchSeries, getReport, listReportsByStudy, type ReportDetail } from "../api";
 import { ensureCornerstoneInitialized } from "../viewer/cornerstoneSetup";
-import { imageIdForInstance, imageIdForXaFrame, type ViewerMode } from "../viewer/imageId";
+import { imageIdForKeyImage, type ViewerMode } from "../viewer/imageId";
 import { getModalityCalibration } from "../viewer/pixelCalibration";
 
 export interface PrintKeyItem {
@@ -103,10 +103,7 @@ export function grayscaleRgba(
 export async function renderKeyImage(mode: ViewerMode, studyUid: string, item: PrintKeyItem): Promise<DrawnKeyImage> {
   await ensureCornerstoneInitialized();
   const { sopInstanceUid: sop, seriesInstanceUid: series, frameNumber } = item;
-  // キー画像のフレームは、ビューアがファイル内のフレーム指定（`frame=`）で表示した画像から登録したもの。
-  const imageId = frameNumber == null
-    ? imageIdForInstance(mode, sop, studyUid, series)
-    : imageIdForXaFrame(mode, sop, frameNumber - 1, studyUid, series);
+  const imageId = imageIdForKeyImage(mode, sop, frameNumber, studyUid, series);
   const image = await imageLoader.loadAndCacheImage(imageId);
   const canvas = document.createElement("canvas");
   [canvas.width, canvas.height] = keyCanvasSize(image.columns, image.rows, image.rowPixelSpacing, image.columnPixelSpacing);

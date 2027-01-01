@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { utilities as csUtils } from "@cornerstonejs/core";
 import { ensureCornerstoneInitialized } from "../viewer/cornerstoneSetup";
 import { drawToneImage } from "../viewer/toneThumbnail";
-import { imageIdForCell, type ViewerMode } from "../viewer/imageId";
+import { imageIdForKeyImage, type ViewerMode } from "../viewer/imageId";
 
 /**
  * レポートのキー画像カード/ピッカー用サムネイル。Cornerstone3D の {@code loadImageToCanvas} で
@@ -42,8 +42,8 @@ export function KeyImageThumb({
       try {
         await ensureCornerstoneInitialized();
         if (cancelled) return;
-        const imageId = imageIdForCell(mode, sopUid, frameNumber ?? undefined, studyUid, seriesUid);
-        if (!(await drawToneImage(canvas, imageId))) await csUtils.loadImageToCanvas({ canvas, imageId, imageAspect: true });
+        const imageId = imageIdForKeyImage(mode, sopUid, frameNumber, studyUid, seriesUid);
+        if (!(await drawToneImage(canvas, imageId, { float: true }))) await csUtils.loadImageToCanvas({ canvas, imageId, imageAspect: true });
       } catch {
         if (!cancelled) setError(true);
       }

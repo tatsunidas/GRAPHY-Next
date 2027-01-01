@@ -2,8 +2,8 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
-import { describe, expect, it, vi } from "vitest";
-import { sopFromImageId, frameOfImageId, imageIdForXaFrame, imageIdsForLayoutStack } from "./imageId";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sopFromImageId, frameOfImageId, imageIdForXaFrame, imageIdsForLayoutStack, imageIdForInstance, imageIdForKeyImage } from "./imageId";
 
 // apiBase() は window を要するため、`imageId.ts` が組み立てるのと同じ形を直接書く。
 const SOP = "1.2.826.0.1.3680043.8.498.5416630003827624298512855";
@@ -67,6 +67,23 @@ describe("frameOfImageId — マルチフレームの復元先（2026-08-28）",
       }
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("imageIdForKeyImage — 保存された 1 始まりのフレーム番号を、そのフレームの imageId にする", () => {
+  beforeEach(() => vi.stubGlobal("window", { __GRAPHY_API_BASE__: "http://localhost:8080" }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("番号 n は n 枚目（0 始まりの n-1）を指す", () => {
+    for (const n of [1, 3, 8]) {
+      expect(frameOfImageId(imageIdForKeyImage("standalone", "1.2.3", n))).toBe(n - 1);
+    }
+  });
+
+  it("番号なし（単一フレーム・以前の版の保存）はファイル全体", () => {
+    for (const n of [null, undefined]) {
+      expect(imageIdForKeyImage("standalone", "1.2.3", n)).toBe(imageIdForInstance("standalone", "1.2.3"));
     }
   });
 });

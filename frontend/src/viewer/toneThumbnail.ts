@@ -5,6 +5,7 @@
 /**
  * 一覧やレポートの小さい画像のうち、SIGMOID・VOI LUT の指定を持つものを描く。印刷のキー画像と同じ描き方。
  * それ以外の画像（線形・カラー・PT）は描かずに false を返し、呼び出し側が従来の描き方をする。
+ * `float` を指定すると、画素が小数の画像も描く（描画ライブラリの CPU 経路は整数の表を引くので、小数の画素が抜ける）。
  */
 import { imageLoader, metaData } from "@cornerstonejs/core";
 
@@ -12,17 +13,20 @@ import { grayscaleRgba } from "../print/printKeyImages";
 import { getModalityCalibration } from "./pixelCalibration";
 import { headerVoiFunction, voiLutOf } from "./voiLut";
 
-export async function drawToneImage(canvas: HTMLCanvasElement, imageId: string): Promise<boolean> {
+export async function drawToneImage(canvas: HTMLCanvasElement, imageId: string, opts: { float?: boolean } = {}): Promise<boolean> {
   const image = await imageLoader.loadAndCacheImage(imageId);
   const series = metaData.get("generalSeriesModule", imageId) as { modality?: string } | undefined;
   if (image.color || series?.modality === "PT") return false;
   const voi = metaData.get("voiLutModule", imageId) as { windowCenter?: unknown; windowWidth?: unknown } | undefined;
-  const center = Number([voi?.windowCenter].flat()[0]);
-  const width = Number([voi?.windowWidth].flat()[0]);
+  const float = !!opts.float && image.getPixelData() instanceof Float32Array;
+  // 小数の画像の窓は、印刷と同じく読み込んだ画像のもの（ヘッダに無ければローダーが入れた画素値の範囲）。
+  const windowOf = float ? image : voi;
+  const center = Number([windowOf?.windowCenter].flat()[0]);
+  const width = Number([windowOf?.windowWidth].flat()[0]);
   const hasWindow = Number.isFinite(center) && width > 0;
   const lut = hasWindow ? null : voiLutOf(imageId);
   const sigmoid = !lut && hasWindow && headerVoiFunction(imageId) === "SIGMOID";
-  if (!lut && !sigmoid) return false;
+  if (!lut && !sigmoid && !float) return false;
 
   const { scale, offset } = getModalityCalibration(image, imageId, { suv: false });
   const rgba = grayscaleRgba(image.getPixelData(), image.columns * image.rows, { scale, offset, center, width, sigmoid, lut, invert: image.invert });
