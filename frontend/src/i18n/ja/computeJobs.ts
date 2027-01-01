@@ -21,6 +21,7 @@ const dict: Record<string, string> = {
   "computeJobs.rerunError.code-too-large": "記録のコードが大きすぎます",
   "computeJobs.rerunError.code-empty": "記録のコードが空です",
   "computeJobs.rerunError.code-embedded-data": "記録のコードにデータの埋め込みがあります",
+  "computeJobs.rerunError.volume-sheared": "ガントリーチルト（スライスが斜めに並ぶ）のため送れません。チルト補正した画像を使うか、DICOM（zip）で送ってください",
   "computeJobs.rerunError.other": "再実行できませんでした（{{code}}）",
   "computeJobs.detail.attempts": "試行",
   "computeJobs.detail.pluginVersion": "プラグインの版",

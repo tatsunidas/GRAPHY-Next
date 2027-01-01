@@ -403,6 +403,17 @@ class ComputeDatasetServiceTest {
     }
 
     @Test
+    void npzRefusesATiltedStack_butDicomZipStillPassesIt() throws Exception {
+        // 間隔（法線への射影）は 2.5 mm で均等だが、位置が面内（y）にもずれる
+        fx.tiltYPerZ = 0.35;
+        writeCtSeries();
+        ComputeDatasetService.DatasetRefused e = assertThrows(ComputeDatasetService.DatasetRefused.class,
+                () -> service().create(STUDY, CT_SERIES, ComputeDatasetService.Format.NPZ));
+        assertEquals("volume-sheared", e.reason());
+        assertEquals(3, service().create(STUDY, CT_SERIES, ComputeDatasetService.Format.DICOM_ZIP).instances());
+    }
+
+    @Test
     void npzRefusesAMissingSlice() throws Exception {
         fx.writeCtSeriesAt(5.0, 7.5, 12.5); // 10.0 が欠けている
         ComputeDatasetService.DatasetRefused gap = assertThrows(ComputeDatasetService.DatasetRefused.class,

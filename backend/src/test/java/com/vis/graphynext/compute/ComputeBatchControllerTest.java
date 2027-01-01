@@ -124,6 +124,18 @@ class ComputeBatchControllerTest {
     }
 
     @Test
+    void aTiltedSeriesIsRefusedWithItsReason() throws Exception {
+        fx.tiltYPerZ = 0.35;
+        fx.bySeries.clear(); // setUp の傾き無しのシリーズを入れ替える
+        fx.writeCtSeries();
+        ResponseEntity<Map<String, Object>> r = create("seg", item("tilt", DatasetFixture.CT_SERIES));
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, r.getStatusCode());
+        Map<?, ?> refused = (Map<?, ?>) ((List<?>) r.getBody().get("refused")).get(0);
+        assertEquals("tilt", refused.get("key"));
+        assertEquals("volume-sheared", refused.get("reason"));
+    }
+
+    @Test
     void ifNothingCanBeSentTheBatchIsRefused() {
         ResponseEntity<Map<String, Object>> r = create("seg", item("x", "9.9.9.9"), item("y", "8.8.8.8"));
         assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, r.getStatusCode());
