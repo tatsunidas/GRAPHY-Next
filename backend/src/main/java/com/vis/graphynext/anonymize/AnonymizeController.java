@@ -76,6 +76,8 @@ public class AnonymizeController {
      */
     private static final String H_BURN = "X-Anonymize-Burn";
     private static final String H_UNMASKED = "X-Anonymize-Unmasked";
+    /** 一部のフレーム（モザイクはタイル）しか塗れなかった件数。 */
+    private static final String H_PARTIAL = "X-Anonymize-Partial";
     /** 文書（PDF など）なので含めなかった件数。 */
     private static final String H_DOCUMENTS = "X-Anonymize-Documents";
 
@@ -135,12 +137,13 @@ public class AnonymizeController {
                 .header(H_INSTANCES, String.valueOf(built.instances()))
                 .header(H_DOCUMENTS, String.valueOf(built.skippedDocuments()))
                 .header(H_PROBLEMS, String.valueOf(pre.problems().size()))
-                .header(H_BURN, String.valueOf(burn == null ? 0 : burn.burnable()))
+                .header(H_BURN, String.valueOf(burn == null ? 0 : built.burnedInstances()))
+                .header(H_PARTIAL, String.valueOf(burn == null ? 0 : built.partiallyBurnedInstances()))
                 // 事前検査の件数は文書も「マスク無し」に数えるので、実際に出した画像の件数を使う
                 .header(H_UNMASKED, String.valueOf(burn == null ? 0 : built.notBurnedInstances()))
                 // fetch() から読めるようにする（既定では safelisted な応答ヘッダしか見えない）。
                 .header(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS,
-                        String.join(",", H_INSTANCES, H_DOCUMENTS, H_PROBLEMS, H_BURN, H_UNMASKED))
+                        String.join(",", H_INSTANCES, H_DOCUMENTS, H_PROBLEMS, H_BURN, H_UNMASKED, H_PARTIAL))
                 .body(body);
     }
 

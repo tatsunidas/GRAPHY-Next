@@ -481,6 +481,34 @@ class ComputeDatasetServiceTest {
         assertEquals("NO", ds.getString(Tag.BurnedInAnnotation), "全フレーム塗ったので申告する");
     }
 
+    /** モザイクは npz（推論サーバーへ送るボリュームも同じ組み立て）でも、全タイルを塗れたものだけを出す。 */
+    @Test
+    void mosaicWithTileMaskIsPaintedOnEveryTileBeforeLeaving() throws Exception {
+        String series = "1.2.3.100.7";
+        String sop = series + ".1";
+        index(series, sop, TestDicomFiles.writeMosaic(dir.resolve("mosaic.dcm"), STUDY, series, sop), "MR", UID.MRImageStorage);
+        double[] xs = {0, 8, 8, 0};
+        double[] ys = {0, 0, 8, 8};
+        fx.masks.put(new AnonymizeMaskStore.SeriesMask(series, List.of(), List.of(), List.of(
+                new AnonymizeMaskStore.MaskPolygon(xs, ys, List.of(), List.of(), true))));
+        ComputeDatasetService.Dataset d = service().create(STUDY, series, ComputeDatasetService.Format.NPZ);
+        assertEquals(1, d.burnedInstances());
+        ByteBuffer data = (ByteBuffer) readNpy(unzip(d.file()).get("volume.npy"))[1];
+        int width = TestDicomFiles.COLS * 2;
+        for (int k = 0; k < 4; k++) {
+            int corner = (k / 2 * TestDicomFiles.ROWS) * width + k % 2 * TestDicomFiles.COLS;
+            assertEquals(0f, data.getFloat(corner * 4), "タイル " + k + " のマスクの中");
+            int outside = corner + 12 * width + 12;
+            assertEquals(100f * (k + 1), data.getFloat(outside * 4), "タイル " + k + " のマスクの外");
+        }
+
+        fx.masks.put(new AnonymizeMaskStore.SeriesMask(series, List.of(), List.of(), List.of(
+                new AnonymizeMaskStore.MaskPolygon(xs, ys, List.of(), List.of(1), true))));
+        ComputeDatasetService.DatasetRefused e = assertThrows(ComputeDatasetService.DatasetRefused.class,
+                () -> service().create(STUDY, series, ComputeDatasetService.Format.NPZ));
+        assertEquals("burnin-incomplete", e.reason());
+    }
+
     @Test
     void handlesExpireAndDiscardDeletesTheFile() throws Exception {
         writeCtSeries();
