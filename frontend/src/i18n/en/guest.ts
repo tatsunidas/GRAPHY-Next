@@ -6,5 +6,6 @@
 const dict: Record<string, string> = {
   "guest.message": "You are viewing as a guest. Saving is disabled.",
   "guest.login": "Log in",
+  "guest.desktop": "Desktop app (free)",
 };
 export default dict;
