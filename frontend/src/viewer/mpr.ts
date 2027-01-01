@@ -64,7 +64,7 @@ import { modalityLutOf } from "./modalityLut";
 import { cornerstoneSlabThickness, type SlabProjection } from "./slabPresets";
 import { planeSpacing } from "./volumeEligibility";
 import { ensureVolumeSpacing } from "./volumeSpacingGate";
-import { registerVolumeSources } from "./volumeSources";
+import { registerVolumeSources, volumeSourcesOf } from "./volumeSources";
 
 /** MPR の VOI(W/L) 同期 ID。3 面は同一ボリュームを見るため VOI は絶対値同期でよい。 */
 export const MPR_VOI_SYNC_ID = "graphy-mpr-voi";
@@ -625,14 +625,24 @@ export async function setupMprViewports(
  * 3 面とも真っ白になった（fw/nifti-import.md §3.1・F3）。VolumeViewport は線形で描くので、関数は問わない。
  */
 export function exactMetadataVoiRange(volumeId: string, fn: VoiFunction = "LINEAR"): { lower: number; upper: number } | null {
-  const vol = cache.getVolume(volumeId) as AnyObj | undefined;
-  const ids: string[] | undefined = vol?.imageIds;
-  if (!ids?.length) return null;
+  const ids = windowSourceIds(volumeId);
+  if (!ids.length) return null;
   const m: AnyObj | undefined = metaData.get("voiLutModule", ids[Math.floor(ids.length / 2)]);
   const w = Number(Array.isArray(m?.windowWidth) ? m.windowWidth[0] : m?.windowWidth);
   const c = Number(Array.isArray(m?.windowCenter) ? m.windowCenter[0] : m?.windowCenter);
   if (!(w > 0) || !Number.isFinite(c)) return null;
   return rangeFromWindow(c, w, fn);
+}
+
+/**
+ * 窓を決めるときに読む画像。傾きの補正・補間で組み直した体積の画像 ID は、元の画像ではない仮のもので、
+ * DICOM の窓を持たない（そのまま読むと、固定の窓が「Auto」になる）。その場合は組んだ元の画像を使う。
+ */
+function windowSourceIds(volumeId: string): string[] {
+  const own = (cache.getVolume(volumeId) as AnyObj | undefined)?.imageIds as string[] | undefined;
+  const sources = volumeSourcesOf(volumeId);
+  if (!sources?.length) return [...(own ?? [])];
+  return own?.length && sources.includes(own[0]) ? own : [...sources];
 }
 
 /** 3 面の初期の窓（`range` が null なら cornerstone の既定のまま）。「既定」へ戻すときも同じものを使う。 */
@@ -651,7 +661,7 @@ const mprDefaultWindows = new Map<string, MprDefaultWindow>();
  */
 export async function resolveMprDefaultWindow(volumeId: string): Promise<MprDefaultWindow> {
   const exact = exactMetadataVoiRange(volumeId);
-  const ids = ((cache.getVolume(volumeId) as AnyObj | undefined)?.imageIds ?? []) as string[];
+  const ids = windowSourceIds(volumeId);
   let result: MprDefaultWindow = { range: exact, source: { origin: exact ? "header" : "computed" } };
   if (ids.length) {
     const midId = ids[Math.floor(ids.length / 2)];
