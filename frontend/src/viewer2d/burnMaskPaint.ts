@@ -17,8 +17,12 @@ export type MaskStatus = "masked" | "none" | "not-applied";
 /** backend の PolygonRasterizer の推奨と同じ太らせ量（画像の画素）。 */
 export const MASK_DILATE_PX = 2;
 
-/** シリーズのマスクのうち、この SOP・フレームに当たる多角形。`sop` が分からなければ null（判定できない）。 */
-export function polygonsFor(mask: AnonSeriesMask, sop: string | null, frame: number): AnonMaskPolygon[] | null {
+/**
+ * シリーズのマスクのうち、この SOP・フレームに当たる多角形。`sop` が分からなければ null（判定できない）。
+ * モザイクのタイルを見せているときは `tileIndex` を渡す。座標の基準（タイル内か、ファイル全体か）が
+ * 画像と合わない多角形が当たるときも null。
+ */
+export function polygonsFor(mask: AnonSeriesMask, sop: string | null, frame: number, tileIndex?: number): AnonMaskPolygon[] | null {
   const rects: AnonMaskPolygon[] = (mask.rects ?? []).map((r) => ({
     xs: [r.x, r.x + r.w, r.x + r.w, r.x],
     ys: [r.y, r.y, r.y + r.h, r.y + r.h],
@@ -28,10 +32,11 @@ export function polygonsFor(mask: AnonSeriesMask, sop: string | null, frame: num
   const all = [...rects, ...(mask.polygons ?? [])];
   if (all.length === 0) return [];
   if (!sop) return null;
-  return all.filter((p) => {
-    if (p.sopInstanceUids?.length && !p.sopInstanceUids.includes(sop)) return false;
+  const ofSop = all.filter((p) => !p.sopInstanceUids?.length || p.sopInstanceUids.includes(sop));
+  if (ofSop.some((p) => !!p.mosaicTile !== (tileIndex !== undefined))) return null;
+  return ofSop.filter((p) => {
     const frames = p.frames?.length ? p.frames : mask.frames ?? [];
-    return frames.length === 0 || frames.includes(frame);
+    return frames.length === 0 || frames.includes(tileIndex ?? frame);
   });
 }
 
@@ -42,14 +47,17 @@ export interface ShownImage {
   /** URL から分からない画像（合成した表示など）の、メタデータの SOP。当たれば塗るが、「マスクが無い」の根拠にはしない。 */
   metadataSop?: string | null;
   frame: number;
-  /** ファイルの一部だけを切り出して見せている（モザイクのタイル）。マスクの座標はこの画像に当てられない。 */
+  /** ファイルの一部だけを切り出して見せている（モザイクのタイル）。当てられるのはタイル内の座標のマスクだけ。 */
   tile: boolean;
+  /** 見せているタイルの番号（0 始まり）。 */
+  tileIndex?: number;
 }
 
 /** 表示中の画像に塗る多角形。判定できなければ null（`not-applied`）。空は「この画像に当たるマスクは無い」。 */
 export function polygonsToPaint(mask: AnonSeriesMask, shown: ShownImage): AnonMaskPolygon[] | null {
-  const polygons = polygonsFor(mask, shown.sop ?? shown.metadataSop ?? null, shown.frame);
-  if (polygons === null || (shown.tile && polygons.length > 0)) return null;
+  if (shown.tile && shown.tileIndex === undefined) return null;
+  const polygons = polygonsFor(mask, shown.sop ?? shown.metadataSop ?? null, shown.frame, shown.tileIndex);
+  if (polygons === null) return null;
   const registered = (mask.rects?.length ?? 0) + (mask.polygons?.length ?? 0);
   if (!shown.sop && polygons.length === 0 && registered > 0) return null;
   return polygons;

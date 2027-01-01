@@ -820,7 +820,7 @@ public class ExportService {
         return new com.vis.graphynext.dicom.SeriesLayout(lay.nZ(), lay.nC(), lay.nT(), lay.cDimension(),
                 lay.tDimension(), cells, lay.imageOrientationPatient(), lay.pixelSpacingRow(), lay.pixelSpacingCol(),
                 lay.imageWidth(), lay.imageHeight(), lay.zSpatial(), anon.mappedUid(lay.frameOfReferenceUID()),
-                lay.pixelFormat(), lay.axes());
+                lay.pixelFormat(), lay.axes(), lay.mosaic());
     }
 
     /** Z 方向のスタックで欠けているスライス位置ごとに、空白の DICOM を {@code VIEWER/blank/<series>/<z>.dcm} へ書く。 */

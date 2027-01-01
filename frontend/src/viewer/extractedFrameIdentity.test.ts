@@ -59,7 +59,7 @@ describe("切り出したフレームは、元のファイルの SOP とフレ�
 
   it("モザイクのタイル番号はファイルのフレーム番号にしない", () => {
     expect(frameOfImageId(TILES[2])).toBeNull();
-    expect(sourceOfImageId(TILES[2])).toEqual({ sop: MOSAIC, frame: 0, tile: true });
+    expect(sourceOfImageId(TILES[2])).toEqual({ sop: MOSAIC, frame: 0, tile: true, tileIndex: 2 });
     expect(frameNumberOfImageId(TILES[2])).toBe(3);
   });
 
@@ -74,6 +74,18 @@ describe("切り出したフレームは、元のファイルの SOP とフレ�
     mosaicMask.polygons![0].sopInstanceUids = [MOSAIC];
     expect(polygonsToPaint(mosaicMask, sourceOfImageId(TILES[1]))).toBeNull();
     expect(polygonsToPaint(polygon([]), sourceOfImageId(TILES[1]))).toEqual([]);
+  });
+
+  it("タイル内の座標のマスクは、表示中のタイルに塗る。タイルの指定があればそのタイルだけ。タイルでない画像には塗れない", () => {
+    const tiled = (frames: number[]): AnonSeriesMask => ({
+      ...polygon(frames),
+      polygons: [{ ...polygon(frames).polygons![0], sopInstanceUids: [MOSAIC], mosaicTile: true }],
+    });
+    expect(TILES.map((id) => polygonsToPaint(tiled([]), sourceOfImageId(id))?.length)).toEqual([1, 1, 1]);
+    expect(TILES.map((id) => polygonsToPaint(tiled([2]), sourceOfImageId(id))?.length)).toEqual([0, 0, 1]);
+    const whole = { sop: MOSAIC, frame: 0, tile: false };
+    expect(polygonsToPaint(tiled([]), whole)).toBeNull();
+    expect(polygonsToPaint(tiled([2]), whole)).toBeNull();
   });
 
   it("URL から元のファイルが分からない画像は、メタデータの SOP で当たれば塗り、当たらなくても「マスクが無い」とは言わない", () => {

@@ -47,6 +47,37 @@ public final class TestDicomFiles {
         return write(file, ds, UID.ExplicitVRLittleEndian);
     }
 
+    /**
+     * 16x16 のタイル 4 枚を 32x32 に並べたモザイク（MR・非圧縮 16bit）。タイル k の画素はすべて {@code 100*(k+1)}。
+     */
+    public static Path writeMosaic(Path file, String studyUid, String seriesUid, String sopUid) throws IOException {
+        Attributes ds = header(studyUid, seriesUid, sopUid, 1);
+        ds.setString(Tag.SOPClassUID, VR.UI, UID.MRImageStorage);
+        ds.setString(Tag.Modality, VR.CS, "MR");
+        ds.setString(Tag.ImageType, VR.CS, "ORIGINAL", "PRIMARY", "M", "MOSAIC");
+        ds.setString(0x00190010, VR.LO, "SIEMENS MR HEADER");
+        ds.setInt(0x0019100A, VR.US, 4);
+        ds.setDouble(Tag.ImagePositionPatient, VR.DS, 0, 0, 0);
+        ds.setDouble(Tag.ImageOrientationPatient, VR.DS, 1, 0, 0, 0, 1, 0);
+        ds.setDouble(Tag.PixelSpacing, VR.DS, 1, 1);
+        ds.setDouble(Tag.SliceThickness, VR.DS, 5);
+        ds.setInt(Tag.Rows, VR.US, ROWS * 2);
+        ds.setInt(Tag.Columns, VR.US, COLS * 2);
+        ds.setInt(Tag.BitsAllocated, VR.US, 16);
+        ds.setInt(Tag.BitsStored, VR.US, 16);
+        ds.setInt(Tag.HighBit, VR.US, 15);
+        byte[] px = new byte[ROWS * COLS * 4 * 2];
+        for (int y = 0; y < ROWS * 2; y++) {
+            for (int x = 0; x < COLS * 2; x++) {
+                int v = 100 * (y / ROWS * 2 + x / COLS + 1);
+                px[(y * COLS * 2 + x) * 2] = (byte) v;
+                px[(y * COLS * 2 + x) * 2 + 1] = (byte) (v >> 8);
+            }
+        }
+        ds.setBytes(Tag.PixelData, VR.OW, px);
+        return write(file, ds, UID.ExplicitVRLittleEndian);
+    }
+
     /** JPEG Baseline で encapsulate（1 フレーム 1 フラグメント）。 */
     public static Path writeJpegBaseline(Path file, String studyUid, String seriesUid, String sopUid,
             int frames, int value) throws IOException {

@@ -123,9 +123,15 @@ const mosaicSops = new Set<string>();
  * 画像の元になったファイルと、その中のフレーム。SOP は URL から取る（切り出したフレームや合成した画像の
  * メタデータは、元のファイルを指さないことがある）。URL から分からなければ sop は null。
  */
-export function sourceOfImageId(imageId: string): { sop: string | null; frame: number; tile: boolean } {
-  const tile = extractedFrameOfImageId(imageId) !== null && isMosaicTile(imageId);
-  return { sop: sopFromImageId(imageId), frame: frameOfImageId(imageId) ?? 0, tile };
+export function sourceOfImageId(imageId: string): { sop: string | null; frame: number; tile: boolean; tileIndex?: number } {
+  const extracted = extractedFrameOfImageId(imageId);
+  const tile = extracted !== null && isMosaicTile(imageId);
+  return {
+    sop: sopFromImageId(imageId),
+    frame: frameOfImageId(imageId) ?? 0,
+    tile,
+    ...(tile ? { tileIndex: extracted } : {}),
+  };
 }
 
 /**

@@ -42,8 +42,16 @@ public class AnonymizeMaskStore {
      *                        🔴 index ではなく UID で指定する —— index は並び順が変われば
      *                        別スライスを塗る。
      * @param frames          multi-frame 内のフレーム index（0 origin）。空なら全フレーム。
+     *                        {@code mosaicTile} のときはタイル番号（空なら全タイル）。
+     * @param mosaicTile      座標がモザイクのタイル内の座標か。省略は false（ファイル全体の座標）。
      */
-    public record MaskPolygon(double[] xs, double[] ys, List<String> sopInstanceUids, List<Integer> frames) {
+    public record MaskPolygon(double[] xs, double[] ys, List<String> sopInstanceUids, List<Integer> frames,
+            boolean mosaicTile) {
+
+        /** ファイル全体の座標の多角形。 */
+        public MaskPolygon(double[] xs, double[] ys, List<String> sopInstanceUids, List<Integer> frames) {
+            this(xs, ys, sopInstanceUids, frames, false);
+        }
 
         /** この多角形がそのインスタンスに適用されるか。 */
         public boolean appliesTo(String sopInstanceUid) {

@@ -54,7 +54,8 @@ function isRegistered(c: AnonRoiCandidate, registered: readonly AnonSeriesMask[]
       p.xs.every((v, i) => v === c.polygon.xs[i]) &&
       p.ys.every((v, i) => v === c.polygon.ys[i]) &&
       String(p.sopInstanceUids) === String(c.polygon.sopInstanceUids) &&
-      String(p.frames) === String(c.polygon.frames),
+      String(p.frames) === String(c.polygon.frames) &&
+      !!p.mosaicTile === !!c.polygon.mosaicTile,
   );
 }
 
@@ -348,7 +349,7 @@ export function AnonymizerDialog({
     try {
       const ids = await resolveStudyUids();
       if (!ids) return;
-      const { blob, filename, instances, problems, burned, unmasked, documents } = await anonymizeZip(buildReq(ids));
+      const { blob, filename, instances, problems, burned, unmasked, partial, documents } = await anonymizeZip(buildReq(ids));
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
@@ -362,6 +363,7 @@ export function AnonymizerDialog({
       // ⚠ 警告とエラーは両方出うるので片方で上書きしない（警告のほうが重要度が高い）。
       const notes: string[] = [];
       if (unmasked > 0) notes.push(t("anon.burnIn.warn.unmasked", { count: unmasked }));
+      if (partial > 0) notes.push(t("anon.burnIn.warn.partial", { count: partial }));
       if (documents > 0) notes.push(t("anon.documents.skipped", { count: documents }));
       if (problems > 0) notes.push(t("anon.err.problems", { problems }));
       if (notes.length) setError(notes.join(" / "));

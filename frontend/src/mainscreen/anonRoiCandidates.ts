@@ -49,7 +49,7 @@ export interface AnonRoiCandidate {
   /** 行に出すシリーズの説明（`#3 AXIAL` など）。 */
   seriesLabel: string;
   sopInstanceUid: string;
-  /** multi-frame のフレーム番号（0 origin）。単一フレームは null。 */
+  /** multi-frame のフレーム番号、モザイクはタイル番号（0 origin）。単一フレーム・タイルを決められないときは null。 */
   frame: number | null;
   polygon: AnonMaskPolygon;
 }
@@ -113,7 +113,9 @@ export async function loadAnonRoiCandidates(
       layouts.set(seriesUid, await loadLayout(study.studyInstanceUid, seriesUid));
     }
     const layout = layouts.get(seriesUid) ?? null;
-    const source = sourceOfRoi(roi, layout);
+    const resolved = sourceOfRoi(roi, layout);
+    // モザイクは、ROI の座標がタイル内の座標になる。どのタイルに描いたかは ROI の面の位置で決める
+    const source = layout?.mosaic ? { ...resolved, frame: mosaicTileOf(resolved, layout) ?? undefined } : resolved;
     const pointsPx = toPixels(source, layout);
     if (!pointsPx?.length) {
       skipped.push({ label, reason: "noGeometry" });
@@ -134,6 +136,7 @@ export async function loadAnonRoiCandidates(
       skipped.push({ label, reason: r.reason });
       continue;
     }
+    if (layout?.mosaic) r.polygon.mosaicTile = true;
     candidates.push({
       roiUid: roi.roiUid,
       label,
@@ -161,6 +164,8 @@ function sourceOfRoi(roi: SavedRoi, layout: SeriesLayoutDto | null): SavedRoi {
 /**
  * 保存形の world 座標（患者 LPS mm）→ 画像画素座標。**落とせなければ null。**
  *
+ * <p>向きがあるのに位置が無いシリーズ（向きの混ざったシリーズ）は落とさない。
+ *
  * <p>幾何が引けないシリーズ（XA）では `worldToPixelOnPlane` が null を返し、`roiPointsPx` の
  * 「world = 画素 × 画素間隔・原点 0」フォールバックへ落ちる。**規則を対にしておく**
  * ——ビューア上のマスクと焼き込まれた場所が違う、という気付けない食い違いを避けるため。
@@ -180,8 +185,34 @@ function toPixels(roi: SavedRoi, layout: SeriesLayoutDto | null) {
   const row = layout.pixelSpacingRow;
   const col = layout.pixelSpacingCol;
   const ipp = layout.zSpatial?.find((z) => z.z === cell.z)?.imagePositionPatient ?? null;
+  if (iop && !ipp) return null;
   return roiPointsPx(roi.polyline?.length ? roi.polyline : roi.points,
     (w) => worldToPixelOnPlane(w, ipp, iop, row, col), col, row);
+}
+
+/**
+ * ROI の面が乗るモザイクのタイル。決められなければ null（全タイルが対象になる）。
+ * 一番近いタイルの面が、隣の面との中間より近いときだけ決める。
+ */
+function mosaicTileOf(roi: SavedRoi, layout: SeriesLayoutDto): number | null {
+  const iop = layout.imageOrientationPatient;
+  const points = roi.polyline?.length ? roi.polyline : roi.points;
+  if (!iop || !points.length) return null;
+  const [rx, ry, rz, cx, cy, cz] = iop;
+  const normal = [ry * cz - rz * cy, rz * cx - rx * cz, rx * cy - ry * cx];
+  const along = (p: readonly number[]) => p[0] * normal[0] + p[1] * normal[1] + p[2] * normal[2];
+  const plane = points.reduce((sum, p) => sum + along(p), 0) / points.length;
+  const tiles = layout.cells
+    .filter((c) => c.sopInstanceUid === roi.sopInstanceUid && c.frame !== undefined)
+    .flatMap((c) => {
+      const ipp = layout.zSpatial?.find((z) => z.z === c.z)?.imagePositionPatient;
+      return ipp ? [{ tile: c.frame!, at: along(ipp) }] : [];
+    })
+    .sort((a, b) => Math.abs(a.at - plane) - Math.abs(b.at - plane));
+  if (!tiles.length) return null;
+  if (tiles.length === 1) return tiles[0].tile;
+  const [nearest, next] = tiles;
+  return Math.abs(nearest.at - plane) < Math.abs(next.at - nearest.at) / 2 ? nearest.tile : null;
 }
 
 async function loadLayout(studyUid: string, seriesUid: string): Promise<SeriesLayoutDto | null> {

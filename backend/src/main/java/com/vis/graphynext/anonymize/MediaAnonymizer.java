@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.anonymize;
 
+import com.vis.graphynext.dicom.Mosaic;
 import com.vis.graphynext.dicom.video.VideoFragmentExtractor;
 import com.vis.graphynext.nondicom.FfmpegLocator;
 import org.dcm4che3.data.Attributes;
@@ -123,6 +124,20 @@ public class MediaAnonymizer {
         int frames = Math.max(1, ds.getInt(Tag.NumberOfFrames, 1));
         int rows = ds.getInt(Tag.Rows, 0);
         int cols = ds.getInt(Tag.Columns, 0);
+        // タイル内の座標の多角形があるモザイクは、全タイルに当たるかを見る
+        Mosaic.Tiles tiles = mask.allPolygons().stream().anyMatch(p -> p.mosaicTile() && p.appliesTo(sopUid))
+                ? Mosaic.tiles(ds) : null;
+        if (tiles != null) {
+            for (int k = 0; k < tiles.count(); k++) {
+                int tile = k;
+                if (mask.allPolygons().stream().noneMatch(p -> p.mosaicTile() && p.appliesTo(sopUid)
+                        && p.appliesToFrame(tile, mask.frames())
+                        && !PolygonRasterizer.runsFor(p, tiles.width(), tiles.height(), 0).isEmpty())) {
+                    return false;
+                }
+            }
+            return true;
+        }
         for (int f = 0; f < frames; f++) {
             int frame = f;
             if (mask.allPolygons().stream().noneMatch(p -> p.appliesTo(sopUid)
