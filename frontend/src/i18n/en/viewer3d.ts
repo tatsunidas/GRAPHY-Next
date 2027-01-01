@@ -44,6 +44,8 @@ const dict: Record<string, string> = {
   "viewer3d.slab.spinRange.full": "360° continuous",
   "viewer3d.info.rotCenter": "Rot. center",
   "viewer3d.info.slab": "Slab",
+  "viewer3d.fusion.orthoOnly": "Drawn on the orthogonal sections (Ortho) only.",
+  "viewer3d.fusion.window": "Window {{lower}} to {{upper}} {{unit}}",
   "viewer3d.orthoPos": "Slice position",
   "viewer3d.calNote": "Calibrated values ({{unit}}, from 2D)",
   "viewer3d.calChanged": "The 2D calibration changed ({{to}}).",

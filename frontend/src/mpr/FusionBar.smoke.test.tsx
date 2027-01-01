@@ -4,7 +4,10 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 
 const replies = vi.fn();
-vi.mock("../viewer/fusionShare", () => ({ requestSharedFusion: (...a: unknown[]) => replies(...a) }));
+vi.mock("../viewer/fusionShare", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../viewer/fusionShare")>()),
+  requestSharedFusion: (...a: unknown[]) => replies(...a),
+}));
 vi.mock("../api", () => ({
   fetchSeriesLayout: () => Promise.resolve({
     imageOrientationPatient: [1, 0, 0, 0, 1, 0], pixelSpacingCol: 2, pixelSpacingRow: 2, imageWidth: 2, imageHeight: 2,
@@ -79,15 +82,24 @@ describe("FusionBar", () => {
 
     await act(async () => { (q("mpr-fusion-toggle") as HTMLButtonElement).click(); });
     expect(state.content).toBeNull();
+    // 隠しても、前景だけの表示が使う内容は残る
+    expect(state.loaded).not.toBeNull();
     expect(q("mpr-fusion-value")).toBeNull();
     await act(async () => { (q("mpr-fusion-toggle") as HTMLButtonElement).click(); });
     expect(state.content).not.toBeNull();
+
+    const key = state.geometryKey;
+    replies.mockResolvedValue(reply({ ...shared, opacity: 0.9, window: { center: 10, width: 20 } }, "a2"));
+    await tick(1300);
+    expect(state.content?.window).toEqual({ center: 10, width: 20 });
+    expect(state.geometryKey).toBe(key);
 
     // 2D で SUV に切り替え、手で合わせた（注意は消える）
     replies.mockResolvedValue(reply({ ...shared, suv: { scale: 0.01, unit: "SUVbw", type: "bw" }, adjust: { ...shared.adjust, tx: 0.5 } }, "b"));
     await tick(1300);
     expect(q("mpr-fusion-value")?.textContent).toBe("20 SUVbw");
     expect(q("mpr-fusion-unconfirmed")).toBeNull();
+    expect(state.geometryKey).not.toBe(key);
 
     // 2D で外した
     replies.mockResolvedValue([{ windowId: "w", signature: "", changedAt: 0, fusion: null }]);

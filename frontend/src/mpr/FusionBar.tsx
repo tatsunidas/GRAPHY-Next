@@ -2,7 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
-/** 断面に重ねているシリーズの名前・隠すボタン・値・注意（MPR・Slicer 共通）。重ねていなければ何も出さない。 */
+/** 断面に重ねているシリーズの名前・隠すボタン・値・注意（MPR・Slicer・3D 共通）。重ねていなければ何も出さない。 */
 import type { CSSProperties } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { FusionSections } from "./useMprFusion";
@@ -11,7 +11,7 @@ export function FusionBar({
   fusion, prefix, value, note,
 }: {
   fusion: FusionSections;
-  prefix: "mpr" | "slicer";
+  prefix: "mpr" | "slicer" | "viewer3d";
   /** カーソルの位置の前景の値（無ければ null）。 */
   value?: number | null;
   note?: string | null;

@@ -44,6 +44,8 @@ const dict: Record<string, string> = {
   "viewer3d.slab.spinRange.full": "360° 連続",
   "viewer3d.info.rotCenter": "回転中心",
   "viewer3d.info.slab": "スラブ",
+  "viewer3d.fusion.orthoOnly": "直交断面（Ortho）にだけ重ねます。",
+  "viewer3d.fusion.window": "窓 {{lower}}〜{{upper}} {{unit}}",
   "viewer3d.orthoPos": "スライス位置",
   "viewer3d.calNote": "校正値で表示（{{unit}}・2D の校正）",
   "viewer3d.calChanged": "2D の校正が変わりました（{{to}}）。",

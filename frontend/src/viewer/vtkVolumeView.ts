@@ -47,6 +47,7 @@ import vtkAnnotatedCubeActor from "@kitware/vtk.js/Rendering/Core/AnnotatedCubeA
 import { Corners as OrientationCorners } from "@kitware/vtk.js/Interaction/Widgets/OrientationMarkerWidget/Constants";
 import { parseViewportPreset } from "./vrPreset";
 import { createOrthoSlices, type OrthoSlices } from "./vtkOrthoSlices";
+import type { SectionFusion } from "./mprFusionLayer";
 import { createSlabView } from "./vtkSlab";
 import {
   depthAlongView,
@@ -177,6 +178,8 @@ export interface VtkVolumeView {
   setWindowLevel(center: number, width: number): void;
   /** Ortho モードの各軸スライス位置（0..1 の割合）。 */
   setOrthoPositions(fx: number, fy: number, fz: number): void;
+  /** Ortho の 3 面に重ねるシリーズ（null で外す）。 */
+  setOrthoFusion(fusion: SectionFusion | null): void;
   /** SLAB モードのパラメータ（指定フィールドのみ）。 */
   setSlab(params: Partial<VtkSlabParams>): void;
   /** 現在の SLAB 状態（回転中心・深さ・可動域を含む）。 */
@@ -721,8 +724,11 @@ export function createVtkVolumeView(
     else mapper.setBlendModeToComposite();
   };
 
+  let orthoRef: OrthoSlices | null = null;
   const render = () => {
     try {
+      // 重ねた断面は、色・窓・画素が変わっていたら描く前に作り直す
+      orthoRef?.sync();
       renderWindow.render();
     } catch {
       /* ignore */
@@ -731,6 +737,7 @@ export function createVtkVolumeView(
 
   // Ortho（3 直交スライス）。初期は非表示。VR/MIP/MinIP と排他で表示切替。
   const ortho: OrthoSlices = createOrthoSlices(renderer, imageData, render, { center, width }, ctf);
+  orthoRef = ortho;
 
   // SLAB（Slab MIP・カメラ固定スラブ）。初期は非表示。色 TF は volume と共有（W/L・LUT 追従）。
   const slabParams: VtkSlabParams = { thicknessMm: defaultSlabThickness("MIP"), projection: "MIP" };
@@ -1258,6 +1265,9 @@ export function createVtkVolumeView(
     },
     setOrthoPositions(fx, fy, fz) {
       ortho.setPositions(fx, fy, fz);
+    },
+    setOrthoFusion(fusion) {
+      ortho.setFusion(fusion);
     },
     setSlab(p) {
       if (typeof p.thicknessMm === "number" && p.thicknessMm > 0) {

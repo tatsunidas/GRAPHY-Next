@@ -53,7 +53,11 @@ def base(name, study, series, frame, sop_class, modality, desc, number, k):
     return ds
 
 
-def case(out, name, zs, tilt_deg=0.0, same_frame=True):
+# x, y, z の範囲（mm・両端を含む）と値
+HOT = [((15, 27), (-62, -48), (18, 30), 100000), ((-18, -9), (20, 34), (-34, -22), 60000)]
+
+
+def case(out, name, zs, tilt_deg=0.0, same_frame=True, hot=False):
     t = math.radians(tilt_deg)
     iop = [1, 0, 0, 0, round(math.cos(t), 8), round(math.sin(t), 8)]
     study, frame = generate_uid(), generate_uid()
@@ -85,6 +89,12 @@ def case(out, name, zs, tilt_deg=0.0, same_frame=True):
     pzs = [-50.0 + 4 * k for k in range(26)]
     for k, z in enumerate(pzs):
         value = 40000 + 100 * (x0 + ii * sx) + 150 * (y0 + jj * sy) + 200 * z
+        if hot:
+            # 一様な 1000 の中に、非対称な位置の明るい箱を 2 つ（最大値投影の位置と向きを見る）
+            x, y = x0 + ii * sx, y0 + jj * sy
+            value = np.full(ii.shape, 1000.0)
+            for (ax, ay, az, peak) in HOT:
+                value[(x >= ax[0]) & (x <= ax[1]) & (y >= ay[0]) & (y <= ay[1]) & (az[0] <= z <= az[1])] = peak
         ds = base(name, study, pt_series, pt_frame, PT, "PT", "PT foreground", 2, k)
         ds.ImagePositionPatient = [x0, y0, z]
         ds.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
@@ -94,7 +104,7 @@ def case(out, name, zs, tilt_deg=0.0, same_frame=True):
         ds.PixelRepresentation = 0
         ds.Units = "BQML"
         ds.RescaleSlope, ds.RescaleIntercept = 2, 0
-        ds.WindowCenter, ds.WindowWidth = 40000, 50000
+        ds.WindowCenter, ds.WindowWidth = (50000, 100000) if hot else (40000, 50000)
         ds.PixelData = np.round(value / 2).astype(np.uint16).tobytes()
         write(ds, os.path.join(folder, f"pt{k:03d}.dcm"))
     return {"dir": folder, "count": len(zs) + len(pzs), "ptSeries": pt_series}
@@ -108,4 +118,5 @@ if __name__ == "__main__":
         "tilt": case(out, "tilt", plain, tilt_deg=20.0),
         "uneven": case(out, "uneven", [z for i, z in enumerate(plain) if i not in (9, 10, 23)]),
         "frame": case(out, "frame", plain, same_frame=False),
+        "hot": case(out, "hot", plain, hot=True),
     }))

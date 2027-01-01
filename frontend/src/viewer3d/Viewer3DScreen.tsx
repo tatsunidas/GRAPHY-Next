@@ -74,6 +74,8 @@ import { Viewer3DCutOverlay } from "./Viewer3DCutOverlay";
 import { Viewer3DMeasureOverlay } from "./Viewer3DMeasureOverlay";
 import { Viewer3DPointOverlay } from "./Viewer3DPointOverlay";
 import { RefPointSection } from "./RefPointSection";
+import { FusionBar } from "../mpr/FusionBar";
+import { useMprFusion } from "../mpr/useMprFusion";
 import { useRefPoints } from "./useRefPoints";
 import { ClipBoxPanel } from "./ClipBoxPanel";
 import { useSavedBoxes } from "./useSavedBoxes";
@@ -458,6 +460,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   // 起動時に読んだコンテキスト。別シリーズ/C/T で 2D から再起動されたかの判定に使う。
   const ctxRef = useRef<Viewer3DContext | null>(null);
   const [volumeId, setVolumeId] = useState<string>("");
+  // 2D で重ねているシリーズ。直交断面（Ortho）の 3 面にだけ重ねる。
+  const fusion = useMprFusion(volumeId || null, status?.mode === "standalone" ? "standalone" : "web");
   // 表示ボリュームの実空間幾何（mesh→ROI ボクセル化の対象）。
   const [sceneGeom, setSceneGeom] = useState<VolumeGeom | null>(null);
   // 3D Cut（lasso）対象 ROI の id（null=カット非アクティブ）。
@@ -1533,6 +1537,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
     setOrthoSlice(true, idx);
   }, [mode, orthoPos, sceneGeom]);
 
+  useEffect(() => {
+    if (phase === "ready") viewRef.current?.setOrthoFusion(fusion.content);
+  }, [phase, fusion.content]);
+
   modeRef.current = mode;
   phaseRef.current = phase;
   pluginViewRef.current = pluginView;
@@ -1924,6 +1932,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         <div style={body}>
           <div
             ref={vpRef}
+            data-testid="viewer3d-view"
             style={vpEl}
             onContextMenu={(e) => e.preventDefault()}
             onDoubleClick={(e) => {
@@ -2219,6 +2228,24 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
               />
             )}
 
+            {fusion.shared && (
+              <div style={panelSection}>
+                <FusionBar
+                  fusion={fusion}
+                  prefix="viewer3d"
+                  note={mode !== "ORTHO"
+                    ? t("viewer3d.fusion.orthoOnly")
+                    : fusion.content
+                      ? t("viewer3d.fusion.window", {
+                        lower: Number((fusion.content.window.center - fusion.content.window.width / 2).toPrecision(5)),
+                        upper: Number((fusion.content.window.center + fusion.content.window.width / 2).toPrecision(5)),
+                        unit: fusion.unit || t("mpr.fusion.unitUnknown"),
+                      })
+                      : null}
+                />
+              </div>
+            )}
+
             {mode === "ORTHO" && (
               <div style={panelSection}>
                 <div style={panelLabel}>{t("viewer3d.orthoPos")}</div>
@@ -2227,6 +2254,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                     <span style={orthoAxis}>{ax.toUpperCase()}</span>
                     <input
                       type="range"
+                      data-testid={`viewer3d-ortho-${ax}`}
                       min={0}
                       max={100}
                       value={Math.round(orthoPos[ax] * 100)}

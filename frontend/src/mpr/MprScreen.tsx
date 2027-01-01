@@ -1135,6 +1135,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
             tone={engineRef.current?.getViewport(VIEWPORT_IDS.axial) ? mprDefaultTone(engineRef.current.getViewport(VIEWPORT_IDS.axial) as Parameters<typeof mprDefaultTone>[0]) : null}
             colors={mprPlaneColors(VIEWPORT_IDS)}
             onPick={moveTo}
+            fusion={fusion}
           />
         )}
         {phase !== "ready" && (
