@@ -40,19 +40,29 @@ function check(cond: boolean, label: string, detail?: unknown): void {
 const files = (dir: string) => fs.readdirSync(dir).map((f) => path.join(dir, f));
 
 /** 塗りの行ごとの [全画素数, 400 以上の画素数]。全画素数の順。 */
-async function paintCounts(v: Page): Promise<number[][]> {
+/** ROI ごとの [画素数, そのうち CT の 400 以上の所に載る数]。CT は塗りの置き場所だけを 500 にしてある。 */
+async function paintCounts(v: Page, ctDir: string): Promise<number[][]> {
+  // この系列の版には値の範囲の窓が無いので、3D の検査用の読み口でマスクを読み、CT の画素と突き合わせる
+  const bright = fs.readdirSync(ctDir).sort().map((f) => {
+    const b = fs.readFileSync(path.join(ctDir, f));
+    const px = b.subarray(b.length - 206 * 206 * 2); // PixelData は末尾の要素
+    return (i: number) => px.readInt16LE(i * 2) >= 400;
+  });
+  const buttons = v.getByTestId("roi-active-brush");
   const out: number[][] = [];
-  const n = await v.getByTestId("mask-range-open").count();
-  for (let i = 0; i < n; i++) {
-    await v.getByTestId("mask-range-open").nth(i).click();
-    await v.getByTestId("mask-range-histogram").waitFor({ timeout: 60_000 });
-    const count = async (lo: string) => {
-      await v.getByTestId("mask-range-lo").fill(lo);
-      const text = await v.getByTestId("mask-range-preview").innerText();
-      return Number(/(\d+) (?:ボクセル|voxels)/.exec(text)?.[1] ?? NaN);
-    };
-    out.push([await count("-5000"), await count("400")]);
-    await v.getByTestId("mask-range-cancel").click();
+  for (let i = 0; i < (await buttons.count()); i++) {
+    // 読み口はアクティブな塗りだけを数えるので、行ごとにアクティブにする
+    if ((await buttons.nth(i).getAttribute("data-active")) !== "1") await buttons.nth(i).click();
+    await v.waitForTimeout(1_000);
+    const counts = (await v.evaluate("window.__graphyDebug.getSegCounts()")) as { slices: { index: number }[] } | null;
+    let total = 0;
+    let onBright = 0;
+    for (const { index } of counts?.slices ?? []) {
+      const pixels = (await v.evaluate(`window.__graphyDebug.getSegSlicePixels(${index}, 1)`)) as number[];
+      total += pixels.length;
+      onBright += pixels.filter((p) => bright[index]?.(p)).length;
+    }
+    out.push([total, onBright]);
   }
   return out.sort((a, b) => a[0] - b[0]);
 }
@@ -121,7 +131,7 @@ async function main(): Promise<void> {
       await shot(v, "1-pick");
       await v.getByTestId("seg-pick-cancel").click();
       await v.waitForTimeout(1_500);
-      check((await v.getByTestId("mask-range-open").count()) === 0 && dialogs.length === 0, "一覧を閉じたら何も入らない（通知の窓も出ない）", dialogs);
+      check((await paintCounts(v, two.ct)).length === 0 && dialogs.length === 0, "一覧を閉じたら何も入らない（通知の窓も出ない）", dialogs);
 
       await press(v);
       await v.getByTestId("seg-pick-ok").click();
@@ -129,7 +139,7 @@ async function main(): Promise<void> {
       check((await v.getByTestId("seg-result-dialog").count()) === 0, "全部取り込めたら結果の一覧は出ない");
       await v.waitForTimeout(2_000);
       await shot(v, "2-painted");
-      const got = await paintCounts(v);
+      const got = await paintCounts(v, two.ct);
       check(JSON.stringify(got) === JSON.stringify(wanted(two.expected)), "★ 塗りがずれずに入る（画素数と置き場所）", { got, want: wanted(two.expected) });
     });
 
@@ -153,7 +163,7 @@ async function main(): Promise<void> {
       check(dialogs.length === 0, "一覧のほかに通知の窓は出ない", dialogs);
       await shot(v, "3-result");
       await v.getByTestId("seg-result-close").click();
-      const got = await paintCounts(v);
+      const got = await paintCounts(v, mixed.ct);
       check(JSON.stringify(got) === JSON.stringify(wanted(mixed.expected)), "★ 取り込めた 1 件だけが、ずれずに入る", { got, want: wanted(mixed.expected) });
     });
 
@@ -164,7 +174,7 @@ async function main(): Promise<void> {
       await press(v);
       await doneToast(v, 1).waitFor({ timeout: 60_000 });
       check((await v.getByTestId("seg-pick-dialog").count()) === 0 && dialogs.length === 0, "1 件なら一覧を出さず、短い通知だけ", dialogs);
-      const got = await paintCounts(v);
+      const got = await paintCounts(v, pad.ct);
       check(JSON.stringify(got) === JSON.stringify(wanted(pad.expected)), "塗りがずれずに入る", { got, want: wanted(pad.expected) });
     });
 
@@ -205,7 +215,7 @@ async function main(): Promise<void> {
       await press(v);
       await doneToast(v, 1).waitFor({ timeout: 60_000 });
       check((await v.getByTestId("seg-pick-dialog").count()) === 0 && dialogs.length === 0, "一覧も窓も出ず、今までと同じ通知", dialogs);
-      const got = await paintCounts(v);
+      const got = await paintCounts(v, cases.export.ct);
       check(got.length === 1 && got[0][0] === want.own, "画素数が書き出しと同じ", { got, want: want.own });
     });
   } finally {
