@@ -85,6 +85,8 @@ import { MEASURE_TOOLS, onSection, type MeasureTool, type ShapeRow } from "./sli
 import { useSlicerMeasure } from "./useSlicerMeasure";
 import { SlicerGeometryList, SlicerMeasureOverlay } from "./SlicerMeasureViews";
 import { derivePatientKey } from "../viewer/patientKey";
+import { ManualSpacingBanner } from "../viewer/ManualSpacingBanner";
+import { refuseVideoSeries, VolumeRefusedError } from "../viewer/volumeSpacingGate";
 
 const ENGINE_ID = "graphy-slicer-engine";
 const TOOL_GROUP_ID = "graphy-slicer-tg";
@@ -461,6 +463,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       const rs = cc?.ok && cc.kind === "resample" ? cc : null;
       srcConcatRef.current = !!ctx.concat;
       const baseTitle = ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid;
+      for (const p of ctx.concat?.parts ?? [{ study: ctx.study, series }]) await refuseVideoSeries(p.study.studyInstanceUid, p.series.seriesInstanceUid, "volumeSpacing.screen.slicer");
       setTitle(ctx.phase ? `${baseTitle}${t("series.concat.phaseTitle", { n: ctx.phase.index + 1, total: ctx.phase.total, label: ctx.phase.label })}` : baseTitle);
       srcStudyRef.current = ctx.study.studyInstanceUid;
       srcSeriesRef.current = series.seriesInstanceUid;
@@ -616,6 +619,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       setPhase("error");
       // キャッシュ上限超過は対処を書いた案内に差し替える（fw/volume-memory-guard.md V1）。
       setMessage(
+        e instanceof VolumeRefusedError ? e.message :
         isCacheSizeExceeded(e)
           ? t("common.volumeMemExceeded", { budgetMb: String(getAppliedVolumeMaxMb()) })
           : e instanceof ConcatResampleError
@@ -1155,6 +1159,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
           </span>
         )}
       </div>
+      <ManualSpacingBanner />
 
       {phase === "ready" && directive && (
         <div style={banner} data-testid="slicer-directive">

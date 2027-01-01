@@ -45,6 +45,8 @@ import { minWindowWidth } from "../viewer/voiFunction";
 import { panelToneOf, toneAfterWindowChange, type SeriesTone } from "../viewer/seriesTone";
 import { toneGray } from "../viewer/toneCurve";
 import { ToneBadge } from "../viewer/ToneBadge";
+import { ManualSpacingBanner } from "../viewer/ManualSpacingBanner";
+import { refuseVideoSeries, VolumeRefusedError } from "../viewer/volumeSpacingGate";
 
 const FRAME_MODES: FrameMode[] = ["FIXED_Z", "ROTATION_MINIMIZING"];
 const PROJECTION_MODES: ProjectionMode[] = ["CENTERLINE_ONLY", "AVERAGE", "MIP", "MINIP"];
@@ -397,6 +399,7 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
         setMessage(t("curvedMpr.noSeries"));
         return;
       }
+      await refuseVideoSeries(ctx.study.studyInstanceUid, series.seriesInstanceUid, "volumeSpacing.screen.curvedMpr");
       setTitle(series.seriesDescription || series.seriesInstanceUid);
       srcStudyRef.current = ctx.study.studyInstanceUid;
       srcSeriesRef.current = series.seriesInstanceUid;
@@ -507,6 +510,7 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
       // 全スライスを cornerstone のキャッシュに載せてから自前ボリュームを組むため、
       // ここでもキャッシュ上限超過が出うる（fw/volume-memory-guard.md V1）。
       setMessage(
+        e instanceof VolumeRefusedError ? e.message :
         isCacheSizeExceeded(e)
           ? t("common.volumeMemExceeded", { budgetMb: String(getAppliedVolumeMaxMb()) })
           : e instanceof MixedUnitsError
@@ -787,6 +791,7 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
           <span style={dimChip}>{t("curvedMpr.dimUsed", { c: String(dimInfo.c), tt: String(dimInfo.t) })}</span>
         )}
       </div>
+      <ManualSpacingBanner />
 
       {phase === "ready" && provenance && (
         <div style={pluginBanner} data-testid="curvedmpr-plugin-banner">

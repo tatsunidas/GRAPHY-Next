@@ -26,6 +26,7 @@ import { createDefaultResampler, parseFusionResampleMode, type FusionResampleCon
 import { getAppliedVolumeMaxMb } from "./volumeMemory";
 import { fetchSettings } from "../settings/settingsApi";
 import { registerFusionProbe, setFusionProbeData, unregisterFusionProbe } from "./fusionProbe";
+import { knownSpacing, seriesUidOfImageId } from "./manualSpacing";
 import { fetchSeriesLayout, type Instance, type SeriesLayoutDto } from "../api";
 import {
   toImageData,
@@ -47,12 +48,14 @@ import {
 type AnyObj = Record<string, any>;
 
 /** Cornerstone3D imagePlaneModule から BackgroundSliceMeta を構築する。 */
-function planeToMeta(plane: AnyObj, cols: number, rows: number): BackgroundSliceMeta | null {
+function planeToMeta(plane: AnyObj, cols: number, rows: number, seriesUid: string): BackgroundSliceMeta | null {
   const iop = plane.imageOrientationPatient;
   const ipp = plane.imagePositionPatient;
   if (!Array.isArray(iop) || iop.length < 6 || !Array.isArray(ipp) || ipp.length < 3) return null;
-  const colSp = plane.columnPixelSpacing as number ?? 1;
-  const rowSp = plane.rowPixelSpacing as number ?? 1;
+  // 間隔の無いシリーズを位置合わせしたときは、同じ手入力の値で重ねる（位置合わせと重ね表示で長さをそろえる）。
+  const manual = knownSpacing(seriesUid);
+  const colSp = (plane.columnPixelSpacing as number | undefined) ?? manual?.col ?? 1;
+  const rowSp = (plane.rowPixelSpacing as number | undefined) ?? manual?.row ?? 1;
   return {
     iop: iop as [number, number, number, number, number, number],
     ipp: [Number(ipp[0]), Number(ipp[1]), Number(ipp[2])],
@@ -64,7 +67,7 @@ function planeToMeta(plane: AnyObj, cols: number, rows: number): BackgroundSlice
 }
 
 /** SeriesLayoutDto の zSpatial と IOP から FusionVolume のスケルトンを構築（ピクセルなし）。 */
-function buildFgSkeleton(dto: SeriesLayoutDto): {
+function buildFgSkeleton(dto: SeriesLayoutDto, seriesUid: string): {
   iop: [number, number, number, number, number, number];
   pixelSpacingCol: number;
   pixelSpacingRow: number;
@@ -79,8 +82,8 @@ function buildFgSkeleton(dto: SeriesLayoutDto): {
   }
   return {
     iop: dto.imageOrientationPatient,
-    pixelSpacingCol: dto.pixelSpacingCol || 1,
-    pixelSpacingRow: dto.pixelSpacingRow || 1,
+    pixelSpacingCol: dto.pixelSpacingCol || knownSpacing(seriesUid)?.col || 1,
+    pixelSpacingRow: dto.pixelSpacingRow || knownSpacing(seriesUid)?.row || 1,
     cols: dto.imageWidth || 512,
     rows: dto.imageHeight || 512,
     zSpatialByZ,
@@ -389,7 +392,7 @@ export function FusionImageViewer({
     const fgZStack = currentLayout.zStack(cc, tc);
     if (fgZStack.length === 0) return;
 
-    const fgSkeleton = buildFgSkeleton(fgDto);
+    const fgSkeleton = buildFgSkeleton(fgDto, seriesUid);
 
     // base スライスの空間メタ（取得できれば空間 Fusion）。
     let bgMeta: BackgroundSliceMeta | null = null;
@@ -405,7 +408,7 @@ export function FusionImageViewer({
       const bgPixel: AnyObj = metaData.get("imagePixelModule", baseImageId) ?? {};
       bgCols = (bgPlane.columns as number | undefined) ?? (bgPixel.columns as number | undefined) ?? 512;
       bgRows = (bgPlane.rows as number | undefined) ?? (bgPixel.rows as number | undefined) ?? 512;
-      bgMeta = fgSkeleton ? planeToMeta(bgPlane, bgCols, bgRows) : null;
+      bgMeta = fgSkeleton ? planeToMeta(bgPlane, bgCols, bgRows, seriesUidOfImageId(baseImageId)) : null;
     }
 
     computingRef.current = true;

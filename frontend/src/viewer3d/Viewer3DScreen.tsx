@@ -164,6 +164,8 @@ import { cameraFromView, validateClipPlanes } from "../viewer/viewer3dCamera";
 import { concatFailureMessage, resolveConcatStack } from "../viewer/concatVolume";
 import { buildConcatResampledVolume, ConcatResampleError, concatResampleErrorMessage, confirmConcatResampleMemory } from "../viewer/concatResample";
 import { concatTileId, type ConcatOpened } from "../viewer/virtualLayout";
+import { ManualSpacingBanner } from "../viewer/ManualSpacingBanner";
+import { refuseVideoSeries, VolumeRefusedError } from "../viewer/volumeSpacingGate";
 
 interface Viewer3DContext {
   /** 時間連結タイルの時相の元シリーズとして起動したとき。 */
@@ -762,6 +764,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       // 面内の格子が違う連結: 元のスライスを並べず、共通の格子へ再サンプルしたメモリ内ボリュームにする。
       const rs = cc?.ok && cc.kind === "resample" ? cc : null;
       const baseTitle = ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid;
+      for (const p of ctx.concat?.parts ?? [{ study: ctx.study, series }]) await refuseVideoSeries(p.study.studyInstanceUid, p.series.seriesInstanceUid, "volumeSpacing.screen.viewer3d");
       setTitle(ctx.phase ? `${baseTitle}${t("series.concat.phaseTitle", { n: ctx.phase.index + 1, total: ctx.phase.total, label: ctx.phase.label })}` : baseTitle);
       modalityRef.current = series.modality;
       launchStudyRef.current = ctx.study;
@@ -1255,6 +1258,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       // "Cannot create proxy with a non-object..." では利用者が対処できない）。
       // 同様に、キャッシュ上限超過も対処を書いた案内に差し替える（fw/volume-memory-guard.md V1）。
       setMessage(
+        e instanceof VolumeRefusedError ? e.message :
         isWebGLContextUnavailable(e)
           ? t("viewer3d.glLost")
           : isCacheSizeExceeded(e)
@@ -1879,6 +1883,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
           </button>
         )}
       </div>
+      <ManualSpacingBanner />
       {phase === "ready" && (
         <Viewer3DMenuBar
           onOpenCinematic={() => setCinematicOpen(true)}

@@ -106,6 +106,7 @@ const dict: Record<string, string> = {
   "series.reformat.fail.declined": "Building the plane was cancelled.",
   "series.reformat.fail.duplicates": "The plane could not be built: slices overlap at the same position.",
   "series.reformat.fail.failed": "The plane could not be built.",
+  "series.reformat.fail.spacing": "The plane could not be built because the series has no pixel spacing (mm). Open it in MPR to enter the size and view sections.",
   "series.thickSlab.roiBlocked": "ROI/measurement create/edit is disabled while ThickSlab is on. Switch back to Original first.",
   "series.thickSlab.proj.title": "Projection (average / maximum = MIP / minimum = MinIP)",
   "series.thickSlab.proj.avg": "AvgIP",

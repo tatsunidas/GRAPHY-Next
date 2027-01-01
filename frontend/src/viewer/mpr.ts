@@ -62,6 +62,8 @@ import { interpolateToGrid, SliceDuplicatesError } from "./depthVolume";
 import { unifyPixelTypes } from "./uniformPixelType";
 import { modalityLutOf } from "./modalityLut";
 import { cornerstoneSlabThickness, type SlabProjection } from "./slabPresets";
+import { planeSpacing } from "./volumeEligibility";
+import { ensureVolumeSpacing } from "./volumeSpacingGate";
 
 /** MPR の VOI(W/L) 同期 ID。3 面は同一ボリュームを見るため VOI は絶対値同期でよい。 */
 export const MPR_VOI_SYNC_ID = "graphy-mpr-voi";
@@ -260,9 +262,10 @@ export async function assembleCtSourceVolume(
   const cols = Number(plane0.columns);
   const rows = Number(plane0.rows);
   if (!cols || !rows) return null;
-  const ps = plane0.pixelSpacing ?? [1, 1]; // [row, col]
-  const psY = Number(ps[0]) || 1;
-  const psX = Number(ps[1]) || 1;
+  const inPlane = planeSpacing(plane0);
+  if (!inPlane) return null;
+  const psY = inPlane.row;
+  const psX = inPlane.col;
 
   const depth = recs.length;
   const ippFirst = recs[0].ipp;
@@ -395,8 +398,9 @@ function buildInterpolatedVolume(
     for (let i = 0; i < sliceLen; i++) v[i] = px[i] * scale + offset;
     slices.push(v);
   }
-  const ps = plane0.pixelSpacing ?? [1, 1]; // [row, col]
-  const spacing: Vec3 = [Number(ps[1]) || 1, Number(ps[0]) || 1, grid.spacing];
+  const inPlane = planeSpacing(plane0);
+  if (!inPlane) return null;
+  const spacing: Vec3 = [inPlane.col, inPlane.row, grid.spacing];
   // 傾いた撮像は、面内を平行移動して直交した軸にそろえてから、法線方向の格子に載せる。
   const ipps = sortedIds.map((id) => (metaData.get("imagePlaneModule", id) as AnyObj | undefined)?.imagePositionPatient as ArrayLike<number> | undefined);
   const sheared = ipps.every((p) => p && p.length >= 3)
@@ -465,11 +469,14 @@ export async function buildMprVolume(
   imageIds: string[],
   modality: string | null,
   volumeId: string,
-  opts?: { maxBytes?: number },
+  /** askSpacing: false は、画素の間隔が無いときに聞かずに断る（2D の窓の中で組むとき）。 */
+  opts?: { maxBytes?: number; askSpacing?: boolean },
 ): Promise<BuildVolumeResult> {
   const isCT = (modality ?? "").toUpperCase() === "CT";
   // 奥行きの決定と CrosshairsTool（getClosestImageId）の IPP 参照のため、メタデータを先に揃える。
   await Promise.all(imageIds.map((id) => imageLoader.loadAndCacheImage(id).catch(() => null)));
+  // 画素の間隔・位置の情報が無いシリーズは、ここで聞くか断る（1 mm を当てて組まない）。
+  await ensureVolumeSpacing(imageIds, { prompt: opts?.askSpacing });
   // 画像ごとに型が違うと、ボリュームの値が切られる。組む前にそろえる。
   unifyPixelTypes(imageIds);
   const geometry = sliceGeometry(sliceInfosOf(imageIds));
