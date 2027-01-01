@@ -30,6 +30,10 @@ import { concatFailureMessage, resolveConcatStack } from "../viewer/concatVolume
 import { buildConcatResampledVolume, ConcatResampleError, concatResampleErrorMessage, confirmConcatResampleMemory } from "../viewer/concatResample";
 import { concatTileId, type ConcatOpened, type ZRange } from "../viewer/virtualLayout";
 import type { PhaseInfo } from "../viewer/temporalConcat";
+import { MprPhaseBar } from "../mpr/MprPhaseBar";
+import { createMprPhaseDirector } from "../mpr/mprPhases";
+import type { PhaseDirector } from "../viewer/phaseDirector";
+import { phaseList, type PhaseSource } from "../viewer/phaseVolumes";
 import { useLaunchReload, type LaunchCtxLike } from "../viewer/launchReload";
 import {
   teardownSlicer,
@@ -102,6 +106,8 @@ interface SlicerContext {
   concat?: { parts: ConcatOpened["parts"]; labels: string[] };
   /** 時間連結タイルの時相の元シリーズとして起動したとき。 */
   phase?: PhaseInfo;
+  /** 時間でつないだタイルから開いたときの、時相ごとのシリーズ。 */
+  phaseParts?: { study: Study; series: Series; label: string }[];
   /** プラグインが指定した断面。 */
   directive?: SlicerDirective;
   /** 開くときの断面の中心（患者 LPS mm）。MPR から開いたとき。 */
@@ -278,6 +284,9 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
   const [hasResult, setHasResult] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dims, setDims] = useState<{ nC: number; nT: number; cDim: string | null; tDim: string | null }>({ nC: 1, nT: 1, cDim: null, tDim: null });
+  const phaseDirRef = useRef<PhaseDirector | null>(null);
+  // 時相の切替（時相が 2 つ以上のときだけ）。
+  const [phases, setPhases] = useState<{ director: PhaseDirector; sources: PhaseSource[]; fps: number } | null>(null);
   const [cSel, setCSel] = useState(0);
   const [tSel, setTSel] = useState(0);
   const [frameMode, setFrameMode] = useState<FrameMode>("patient");
@@ -354,6 +363,61 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
     },
     [requestPanelRender],
   );
+
+  /** 時相の切替で、断面の元にするボリュームを差し替える。面の位置・窓は保つ。 */
+  const showPhase = useCallback(
+    async (src: PhaseSource, volumeId: string) => {
+      const vol = resliceVolumeFromCache(volumeId);
+      if (!vol) throw new Error("volume");
+      // 時間でつないだシリーズは、保存と計測の参照元もその時相のシリーズにする。
+      if (src.seriesUid !== srcSeriesRef.current) {
+        layoutRef.current = await fetchSeriesLayout(src.studyUid, src.seriesUid);
+        srcStudyRef.current = src.studyUid;
+        srcSeriesRef.current = src.seriesUid;
+        srcDescRef.current = src.label;
+        setTitle(src.label);
+      }
+      setTSel(src.t);
+      volRef.current = vol;
+      volIdRef.current = volumeId;
+      // 再構成の結果は前の時相のものなので消す。
+      genResultRef.current = null;
+      setHasResult(false);
+      setGenInfo("");
+      recompute(geomRef.current);
+      void openMeasure({
+        patientKey: patientKeyRef.current, studyUid: src.studyUid, seriesUid: src.seriesUid,
+        frameOfReferenceUid: frameUidRef.current, c: src.c, t: src.t,
+      });
+    },
+    [recompute, openMeasure],
+  );
+
+  /** 時相が 2 つ以上あれば、帯の進行役を作る（前のものは捨てる）。 */
+  const setupPhases = useCallback(
+    async (a: { sources: PhaseSource[]; startIndex: number; volumeId: string; modality: string | null; maxBytes?: number }) => {
+      phaseDirRef.current?.dispose();
+      phaseDirRef.current = null;
+      setPhases(null);
+      if (a.sources.length < 2) return;
+      const director = createMprPhaseDirector({
+        sources: a.sources, startIndex: a.startIndex, startVolumeId: a.volumeId, mode, modality: a.modality,
+        maxBytes: a.maxBytes, budgetBytes: getAppliedVolumeMaxMb() * 1024 * 1024,
+        currentVolumeId: () => volIdRef.current,
+        show: (i, vid) => showPhase(a.sources[i], vid),
+      });
+      let fps = 10;
+      try {
+        fps = Number((await fetchSettings())["viewer3d.phase.fps"] ?? 10);
+      } catch {
+        /* 既定 */
+      }
+      phaseDirRef.current = director;
+      setPhases({ director, sources: a.sources, fps: Math.max(1, Math.min(30, fps || 10)) });
+    },
+    [mode, showPhase],
+  );
+  useEffect(() => () => phaseDirRef.current?.dispose(), []);
 
   const loadedCtxRef = useRef<LaunchCtxLike | null>(null);
   useLaunchReload("graphy-slicer-ctx", loadedCtxRef);
@@ -541,6 +605,13 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
 
       setPhase("ready");
       requestAnimationFrame(() => recompute(g0));
+      const parts = ctx.phaseParts && ctx.phaseParts.length >= 2 ? ctx.phaseParts : undefined;
+      const sources = ctx.concat || ctx.range ? [] : phaseList({
+        studyUid: ctx.study.studyInstanceUid, seriesUid: series.seriesInstanceUid, c: c0, nT: layoutRef.current?.nT ?? 1,
+        parts: parts?.map((p) => ({ part: p, label: p.label })),
+      });
+      const startIndex = Math.min(Math.max(0, parts ? ctx.phase?.index ?? 0 : t0), Math.max(0, sources.length - 1));
+      void setupPhases({ sources, startIndex, volumeId, modality: series.modality, maxBytes: memDecision.enforceMaxBytes });
     } catch (e) {
       setPhase("error");
       // キャッシュ上限超過は対処を書いた案内に差し替える（fw/volume-memory-guard.md V1）。
@@ -552,7 +623,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
             : `${t("slicer.error")}: ${String(e)}`,
       );
     }
-  }, [mode, t, recompute, openMeasure]);
+  }, [mode, t, recompute, openMeasure, setupPhases]);
 
   useEffect(() => {
     if (startedRef.current || !status) return;
@@ -823,6 +894,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
     const vol = volRef.current;
     const g = geomRef.current;
     if (!engine || !vol || !g || progress.active) return;
+    phaseDirRef.current?.stop();
     try {
       const outSpacing = Math.max(0.05, Math.min(vol.spacing[0], vol.spacing[1], vol.spacing[2]));
       const modality = modalityRef.current || "OT";
@@ -848,6 +920,11 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
         ipps.push(r.imagePositionPatientAt(s));
         setProgress({ active: true, done: s + 1, total: r.numSlices });
         await raf();
+      }
+      // 作っている間に時相を替えたら、前の時相の結果は出さない。
+      if (volRef.current !== vol) {
+        setProgress({ active: false, done: 0, total: 0 });
+        return;
       }
       // recon の幾何（IOP・視点・積層方向）は reverse に関係なく canonical で固定（§10.5）。
       const rowDir: Vec3 = [plane.rowDir[0], plane.rowDir[1], plane.rowDir[2]];
@@ -996,6 +1073,10 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
         }
         volRef.current = vol;
         volIdRef.current = volId;
+        if (!rangeNow && phaseDirRef.current) {
+          const sources = phaseList({ studyUid: srcStudyRef.current, seriesUid: srcSeriesRef.current, c: cIdx, nT: layout.nT });
+          void setupPhases({ sources, startIndex: tIdx, volumeId: volId, modality: modalityRef.current, maxBytes: memDecision.enforceMaxBytes });
+        }
         layoutsRef.current = panelLayouts(vol, frameModeRef.current, geomRef.current);
         setLayouts(layoutsRef.current);
         // 階調は切り替え先の指定にする。窓を変えて VOI LUT を外していたら、外したまま。
@@ -1023,7 +1104,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
         );
       }
     },
-    [mode, recompute, t, openMeasure],
+    [mode, recompute, t, openMeasure, setupPhases],
   );
 
   const busy = phase === "loading" || phase === "idle";
@@ -1138,7 +1219,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
                   </select>
                 </label>
               )}
-              {dims.nT > 1 && (
+              {dims.nT > 1 && !phases && (
                 <label style={selWrap}>
                   <span style={ctrlGroupLabel}>{dims.tDim || "T"}</span>
                   <select style={select} value={tSel} onChange={(e) => { const tt = Number(e.target.value); setTSel(tt); void applyCT(cSel, tt); }}>
@@ -1291,6 +1372,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
           </button>
         </div>
       )}
+      {phase === "ready" && phases && <MprPhaseBar idPrefix="slicer" director={phases.director} sources={phases.sources} defaultFps={phases.fps} />}
     </div>
   );
 }
