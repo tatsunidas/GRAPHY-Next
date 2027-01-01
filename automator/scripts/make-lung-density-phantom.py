@@ -10,6 +10,11 @@
 - chest: 160×128 画素 2 mm、2.5 mm 間隔 120 枚。厚さ 2.5 mm・B31f（スライス厚の注意が出る条件）
 - nolung: 同じ体で肺と気道が無いもの（「肺野なし」の検査）
 - --large: 512×512×600（0.7 mm・0.5 mm 間隔）。中止と大きさの検査用
+- --norm: 再構成関数の正規化の検査用の 3 系列（別の検査）。肺の中を −900 HU にして雑音を足す
+  - soft: 標準偏差 20 HU の雑音（軟らかい再構成関数に相当。STANDARD・1.25 mm）
+  - sharp: soft に標準偏差 45 HU の雑音を足したもの（鋭い再構成関数に相当。LUNG・1.25 mm）
+  - other: sharp と同じ画素で、スライス厚の属性だけ 2.5 mm（条件外の検査用）
+  真値（−950 HU 未満の割合）は、作った肺のボクセルを数えて出す（測る側の計算は使わない）。
 """
 import json
 import os
@@ -21,6 +26,7 @@ from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, generate_uid
 
 out = sys.argv[1]
 large = "--large" in sys.argv
+norm = "--norm" in sys.argv
 SLOPE, INTERCEPT = 1.0, -1024.0
 
 # 直方体 (名前, 側, HU, k0, k1, j0, j1, i0, i1)。chest の添字・半開区間
@@ -56,7 +62,7 @@ def volume(nx, ny, nz, sx, sy, sz, lungs=True):
     return hu, (ox, oy, oz), sides
 
 
-def write(folder, hu, origin, spacing, study, number, description):
+def write(folder, hu, origin, spacing, study, number, description, maker="SIEMENS", kernel="B31f", thickness=None):
     os.makedirs(folder, exist_ok=True)
     series, frame = generate_uid(), generate_uid()
     nz, ny, nx = hu.shape
@@ -77,12 +83,14 @@ def write(folder, hu, origin, spacing, study, number, description):
         ds.StudyDate = ds.SeriesDate = "20261101"
         ds.StudyTime = ds.SeriesTime = "101500"
         ds.Modality = "CT"
-        ds.Manufacturer, ds.ConvolutionKernel, ds.KVP = "SIEMENS", "B31f", 120
+        ds.Manufacturer, ds.ConvolutionKernel, ds.KVP = maker, kernel, 120
+        if maker != "SIEMENS":
+            ds.ManufacturerModelName = "PhantomScanner16"
         ds.SeriesDescription = description
         ds.SeriesNumber, ds.InstanceNumber = number, k + 1
         ds.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
         ds.ImagePositionPatient = [origin[0], origin[1], origin[2] + k * sz]
-        ds.SliceThickness, ds.PixelSpacing = sz, [sy, sx]
+        ds.SliceThickness, ds.PixelSpacing = (thickness or sz), [sy, sx]
         ds.Rows, ds.Columns = ny, nx
         ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
         ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 16, 16, 15, 0
@@ -96,7 +104,27 @@ def write(folder, hu, origin, spacing, study, number, description):
 os.makedirs(out, exist_ok=True)
 study = generate_uid()
 truth = {"studyUid": study}
-if large:
+if norm:
+    base, origin, sides = volume(160, 128, 120, 2.0, 2.0, 2.5)
+    lung = base == -850
+    rng = np.random.default_rng(20270101)
+    soft_f = -900 + 20 * rng.standard_normal(base.shape)
+    sharp_f = soft_f + 45 * rng.standard_normal(base.shape)
+    maker = "GE MEDICAL SYSTEMS"
+
+    def series(values, name, number, kernel, thickness):
+        hu = base.copy()
+        # 格納できる下限（−1024 HU）で止める
+        hu[lung] = np.clip(np.rint(values[lung]), -1024, 3000).astype(np.int16)
+        uid = write(os.path.join(out, name), hu, origin, (2.0, 2.0, 2.5), study, number, "KERNEL PHANTOM " + name.upper(), maker, kernel, thickness)
+        return uid, 100 * float((hu[lung] < -950).sum()) / int(lung.sum()), float(hu[lung].mean())
+
+    soft_uid, soft_laa, soft_mean = series(soft_f, "soft", 1, "STANDARD", 1.25)
+    sharp_uid, sharp_laa, sharp_mean = series(sharp_f, "sharp", 2, "LUNG", 1.25)
+    other_uid, _, _ = series(sharp_f, "other", 3, "LUNG", 2.5)
+    truth.update(softSeriesUid=soft_uid, sharpSeriesUid=sharp_uid, otherSeriesUid=other_uid,
+                 softLaaPercent=soft_laa, sharpLaaPercent=sharp_laa, softMeanHu=soft_mean, sharpMeanHu=sharp_mean)
+elif large:
     hu, origin, _ = volume(512, 512, 600, 0.7, 0.7, 0.5)
     truth["largeSeriesUid"] = write(os.path.join(out, "large"), hu, origin, (0.7, 0.7, 0.5), study, 3, "LUNG PHANTOM LARGE")
 else:
