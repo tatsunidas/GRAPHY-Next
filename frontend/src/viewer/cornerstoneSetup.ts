@@ -27,6 +27,7 @@ import { registerThickSlabLoader } from "./thickSlab";
 import { registerReformatLoader } from "./reformat";
 import { registerPluginVolumeLoader } from "../plugins/pluginVolumeScheme";
 import { loaderSpacingFor, registerXaCalibrationProvider } from "./xaCalibrationProvider";
+import { registerManualSpacingProvider } from "./manualSpacing";
 import { registerLoaderSpacing } from "./roiRestore";
 import { registerDsaLoader } from "./dsaLoader";
 import { WandTool } from "./wandTool";
@@ -274,6 +275,7 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       // imagePlaneModule へ注入する。未校正なら spacing を落として px 表示に戻す
       // （fw/angio-design.md §7）。
       registerXaCalibrationProvider();
+      registerManualSpacingProvider();
       registerLoaderSpacing(loaderSpacingFor);
       // DSA（サブトラクション）: graphy-dsa: スキームの合成ローダ＋メタデータ委譲
       // （modalityLUT 恒等・差分用 VOI）。fw/angio-design.md §6。

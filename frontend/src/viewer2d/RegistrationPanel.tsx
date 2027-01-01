@@ -17,6 +17,7 @@ import { useI18n } from "../i18n/i18n";
 import { useDateFormat, formatDateTime } from "../i18n/dateFormat";
 import { fetchSeriesLayout, type Instance, type Series, type Study } from "../api";
 import type { ViewerMode } from "../viewer/imageId";
+import { ManualSpacingBanner } from "../viewer/ManualSpacingBanner";
 import { estimateRegVolume, REG_CONFIRM_BYTES, loadRegVolume, NonUniformSliceSpacingError, regLoadErrorText } from "../viewer/regVolumeLoader";
 import { runRigidInWorker, toPayload } from "../viewer/regWorkerClient";
 import type { MetricKind } from "../viewer/regMetrics";
@@ -403,6 +404,7 @@ export function RegistrationPanel({
       )}
 
       {error && <div style={errorBox}>{error}</div>}
+      <ManualSpacingBanner reload={false} />
 
       {result && (
         <div style={resultBox}>

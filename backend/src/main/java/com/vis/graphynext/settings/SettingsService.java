@@ -64,6 +64,12 @@ public class SettingsService {
     public static final String XA_CALIBRATION_PREFIX = "xa.calibration.";
 
     /**
+     * 画素の間隔の無いシリーズに、利用者が手入力した値（シリーズ単位。キーは {@code spacing.manual.<SeriesInstanceUID>}）。
+     * 症例に紐づくデータなので、DB に置き、{@code AutomatorService.reset()} で消す。
+     */
+    public static final String MANUAL_SPACING_PREFIX = "spacing.manual.";
+
+    /**
      * 監視フォルダからの自動取り込みの設定（{@code import.watch.*}）。取り込み済みの台帳が DB フォルダごとなので、
      * 設定も DB に置く（共通ファイルに置くと、DB フォルダを切り替えたとき、別の DB に監視フォルダの中身が全部入る）。
      */
@@ -102,7 +108,7 @@ public class SettingsService {
     }
 
     private static boolean isDbScoped(String key) {
-        return key.startsWith(XA_CALIBRATION_PREFIX) || key.startsWith(IMPORT_WATCH_PREFIX)
+        return key.startsWith(XA_CALIBRATION_PREFIX) || key.startsWith(MANUAL_SPACING_PREFIX) || key.startsWith(IMPORT_WATCH_PREFIX)
                 || key.startsWith(RETENTION_PREFIX) || key.startsWith(PREFETCH_PREFIX);
     }
 

@@ -25,6 +25,7 @@ import { makeVolume, type RegVolume } from "./regGeometry";
 import { sliceGeometry } from "./sliceGeometry";
 import type { TFn } from "../i18n/i18n";
 import type { Vec3 } from "./regTransform";
+import { refuseVideo, resolveSeriesSpacing, VolumeRefusedError } from "./volumeSpacingGate";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -133,6 +134,7 @@ export function regLoadErrorText(e: unknown, t: TFn): string {
   if (e instanceof NonUniformSliceSpacingError) {
     return t("regvolume.nonUniform", { kind: e.kind, min: e.minStepMm.toFixed(2), max: e.maxStepMm.toFixed(2) });
   }
+  if (e instanceof VolumeRefusedError) return e.message;
   return String(e);
 }
 
@@ -158,6 +160,7 @@ export async function loadRegVolume(
   t = 0,
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<LoadedRegVolume | null> {
+  refuseVideo(instances, "volumeSpacing.screen.registration");
   const dto = await fetchSeriesLayout(studyUid, seriesUid);
   if (!dto.imageOrientationPatient || !dto.zSpatial?.length) return null;
 
@@ -256,14 +259,19 @@ export async function loadRegVolume(
       "",
   );
 
+  // 画素の間隔がレイアウトに無いシリーズは、装置の校正か手入力の値を使う（1 mm を当てない）。
+  const inPlane = dto.pixelSpacingCol > 0 && dto.pixelSpacingRow > 0
+    ? { col: dto.pixelSpacingCol, row: dto.pixelSpacingRow }
+    : await resolveSeriesSpacing(seriesUid, loaded.map((s) => s.imageId));
+
   return {
     volume: makeVolume(
       data,
       [cols, rows, loaded.length],
       iop,
       loaded[0].ipp,
-      dto.pixelSpacingCol || 1,
-      dto.pixelSpacingRow || 1,
+      inPlane.col,
+      inPlane.row,
       sliceStep,
     ),
     iop: Array.from(iop),

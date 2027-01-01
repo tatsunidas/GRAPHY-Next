@@ -86,7 +86,7 @@ public class AutomatorService {
 
     /**
      * 症例データ（DICOMインスタンス索引＋実ファイル、レポート、ROI 保存、プラグイン保存領域、
-     * <b>XA の空間校正</b>、監視取り込みの台帳）を全削除する。環境設定(Setting)は原則対象外だが、
+     * <b>XA の空間校正</b>、手入力の画素の間隔、監視取り込みの台帳）を全削除する。環境設定(Setting)は原則対象外だが、
      * <b>{@code xa.calibration.*} だけは症例に紐づくデータなので消す</b>。
      *
      * <p>🚨 消し残すと<b>前の実行で確定した校正が次の実行に効く</b>——
@@ -139,6 +139,9 @@ public class AutomatorService {
         if (!keepPluginStore) pluginRepo.deleteAll();
 
         int calibCount = settings.deleteByPrefix(SettingsService.XA_CALIBRATION_PREFIX);
+
+        // 手入力の画素の間隔も症例に紐づく。残すと、次の実行で入力の窓が出ずに通る。
+        settings.deleteByPrefix(SettingsService.MANUAL_SPACING_PREFIX);
 
         // プラグインの通信先の同意も消す。残すと、次の実行で確認が出ないまま通信が通り、「同意が要る」検査が空振りする。
         // プラグイン全体の設定は、患者ごとの保存領域と同じ扱い（keepPluginStore で残す）。

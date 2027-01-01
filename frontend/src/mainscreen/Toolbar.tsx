@@ -98,8 +98,8 @@ export function Toolbar({
     item("emr", "viewer", "🏥", undefined, t("emr.open.button"), () => emrOpen?.onClick(), { testId: "emr-open-button", available: !!emrOpen }),
     item("viewer3d", "viewer", "🧊", UI_ICON_FILES.viewer3d, t("main.toolbar.viewer3d"), () => onOpenViewer("3d"), { testId: "viewer3d-toolbar-button" }),
     // MPR とショートカット一覧は、適切なアイコンが無いためグリフを使う
-    item("mpr", "viewer", "➕", undefined, t("main.toolbar.mpr"), () => onOpenViewer("mpr")),
-    item("slicer", "viewer", "🔪", UI_ICON_FILES.slicer, t("main.toolbar.slicer"), () => onOpenViewer("slicer")),
+    item("mpr", "viewer", "➕", undefined, t("main.toolbar.mpr"), () => onOpenViewer("mpr"), { testId: "mpr-toolbar-button" }),
+    item("slicer", "viewer", "🔪", UI_ICON_FILES.slicer, t("main.toolbar.slicer"), () => onOpenViewer("slicer"), { testId: "slicer-toolbar-button" }),
     item("help", "end", "⌨", undefined, t("sc.title"), onOpenHelp),
     item("settings", "end", "⚙", UI_ICON_FILES.settings, t("app.btn.settingsTitle"), onOpenSettings, { fixed: true }),
   ];

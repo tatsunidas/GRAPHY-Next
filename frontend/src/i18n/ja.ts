@@ -102,6 +102,7 @@ import k_recvAnon from "./ja/recvAnon";
 import k_refPoint from "./ja/refPoint";
 import k_registration from "./ja/registration";
 import k_regvolume from "./ja/regvolume";
+import k_volumeSpacing from "./ja/volumeSpacing";
 import k_renderenv from "./ja/renderenv";
 import k_report from "./ja/report";
 import k_reportManager from "./ja/reportManager";
@@ -271,6 +272,7 @@ export const ja: Record<string, string> = {
   ...k_refPoint,
   ...k_registration,
   ...k_regvolume,
+  ...k_volumeSpacing,
   ...k_renderenv,
   ...k_report,
   ...k_reportManager,

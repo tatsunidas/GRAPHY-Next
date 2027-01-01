@@ -22,6 +22,7 @@ import { getAppliedVolumeMaxMb, isCacheSizeExceeded } from "../viewer/volumeMemo
 import { confirmVolumeMemory } from "../viewer/volumeMemoryGuard";
 import { MIN_SLAB_MM, finestVoxelMm, tooFineForVolumeRendering } from "../viewer/volumeScale";
 import type { VirtualEndoCtx } from "./virtualEndoCtx";
+import { refuseVideoSeries, VolumeRefusedError } from "../viewer/volumeSpacingGate";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
 
@@ -83,6 +84,7 @@ export async function loadVirtualEndoVolume(ctx: VirtualEndoCtx, mode: "standalo
     if (!series) return fail(t("mpr.noSeries"));
     const studyUid = ctx.study.studyInstanceUid;
     const seriesUid = series.seriesInstanceUid;
+    await refuseVideoSeries(studyUid, seriesUid, "volumeSpacing.screen.virtualEndo");
     const layout = await fetchSeriesLayout(studyUid, seriesUid).catch(() => null);
     if (tooFineForVolumeRendering(layout)) {
       return fail(t("volume.tooFine", { voxel: String(finestVoxelMm(layout)?.toPrecision(3)), min: String(MIN_SLAB_MM) }));
@@ -139,7 +141,9 @@ export async function loadVirtualEndoVolume(ctx: VirtualEndoCtx, mode: "standalo
     };
   } catch (e) {
     return fail(
-      isCacheSizeExceeded(e)
+      e instanceof VolumeRefusedError
+        ? e.message
+        : isCacheSizeExceeded(e)
         ? t("common.volumeMemExceeded", { budgetMb: String(getAppliedVolumeMaxMb()) })
         : e instanceof SliceDuplicatesError
           ? t("volumeDepth.duplicates")

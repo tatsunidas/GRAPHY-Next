@@ -111,6 +111,8 @@ import { createMprPhaseDirector } from "./mprPhases";
 import type { PhaseDirector } from "../viewer/phaseDirector";
 import { phaseList, type PhaseSource } from "../viewer/phaseVolumes";
 import { intersectThreePlanes, shiftToPoint, type Vec3 } from "../viewer/mprCrossPoint";
+import { ManualSpacingBanner } from "../viewer/ManualSpacingBanner";
+import { refuseVideoSeries, VolumeRefusedError } from "../viewer/volumeSpacingGate";
 
 const ENGINE_ID = "graphy-mpr-engine";
 const TOOL_GROUP_ID = "graphy-mpr-tg";
@@ -306,6 +308,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       }
       // 面内の格子が違う連結: 元のスライスを並べず、共通の格子へ再サンプルしたメモリ内ボリュームにする。
       const rs = cc?.ok && cc.kind === "resample" ? cc : null;
+      for (const p of ctx.concat?.parts ?? [{ study: ctx.study, series }]) await refuseVideoSeries(p.study.studyInstanceUid, p.series.seriesInstanceUid, "volumeSpacing.screen.mpr");
       setModality(series.modality ?? "");
       const baseTitle = ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid;
       setTitle(ctx.phase ? `${baseTitle}${t("series.concat.phaseTitle", { n: ctx.phase.index + 1, total: ctx.phase.total, label: ctx.phase.label })}` : baseTitle);
@@ -469,6 +472,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       // キャッシュ上限超過は cornerstone の生メッセージ（CACHE_SIZE_EXCEEDED / is not cacheable）では
       // 利用者が対処できないため、対処を書いた案内に差し替える（fw/volume-memory-guard.md V1）。
       setMessage(
+        e instanceof VolumeRefusedError ? e.message :
         isCacheSizeExceeded(e)
           ? t("common.volumeMemExceeded", { budgetMb: String(getAppliedVolumeMaxMb()) })
           : e instanceof ConcatResampleError
@@ -959,8 +963,9 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
           </span>
         )}
       </div>
+      <ManualSpacingBanner />
       {phase === "ready" && (
-        <div style={readout}>
+        <div style={readout} data-testid="mpr-readout">
           {probe ? (
             <>
               <span style={roItem}>
