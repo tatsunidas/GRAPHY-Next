@@ -84,7 +84,7 @@ async function main(): Promise<void> {
     await mainPage.evaluate("localStorage.setItem('graphy.locale', 'ja')");
     await selectFirstStudy(mainPage, createStepRecorder());
     const v = await openViewerWith(d, "AV-CALC");
-    // プラグインの通知（host.notify）は本体が alert で出す。alert は操作を止めるので、先に差し替えて文を控える。
+    // プラグインの通知（host.notify）は本体が alert で出す。alert は操作を止めるので、先に差し替えて回数を控える。
     await v.evaluate("window.__notices = []; window.alert = function (m) { window.__notices.push(String(m)); };");
     const noticesOf = async (): Promise<string[]> => (await v.evaluate("window.__notices")) as string[];
     // Electron の窓では viewportSize() が空なので、窓の内側の大きさと拡大率を画面から読む。
@@ -179,8 +179,12 @@ async function main(): Promise<void> {
     console.log("\n[5] 保存して、外部 AI 向けのツールで読む");
     await ca.getByRole("button", { name: "記録を保存" }).click();
     await v.waitForTimeout(1500);
+    const status = v.locator('[data-testid="calcium-status"]');
+    const statusText = (await status.count()) ? (await status.innerText()).trim() : "";
+    check(/保存/.test(statusText) && (await status.getAttribute("data-kind")) === "ok", "保存の結果が、窓の中の状態の行に出る", statusText);
+    const s4 = await shot("4-saved-status.png");
     const notices = await noticesOf();
-    check(notices.length === 1 && /保存/.test(notices[0]), "保存の通知が 1 回出る", notices);
+    check(notices.length === 0, "操作を止めるダイアログは 1 回も出ていない", notices);
     const got = await mcp.call(TOOL, {});
     check(!got.isError, "ツールが通る", got.text);
     const wrap = got.json as { untrusted?: boolean; source?: string; data?: Record<string, any> } | null;
@@ -195,7 +199,7 @@ async function main(): Promise<void> {
     check(audit.includes("cardiac_calcium_result") && secrets.every((s) => !audit.includes(s) && !mcp!.stderr.includes(s)), "監査ログにツール名が残り、患者の値は 0 件");
 
     console.log("\n[6] 画像の大きさ");
-    check(size.dpr === 1 && [s1, s2, s3].every((s) => s.w === size.width && s.h === size.height), `撮影した画像は 3 枚とも窓と同じ大きさ（${size.width}×${size.height}、拡大率 ${size.dpr}）`, [s1, s2, s3]);
+    check(size.dpr === 1 && [s1, s2, s3, s4].every((s) => s.w === size.width && s.h === size.height), `撮影した画像は 4 枚とも窓と同じ大きさ（${size.width}×${size.height}、拡大率 ${size.dpr}）`, [s1, s2, s3]);
     await v.close();
   } finally {
     mcp?.close();
