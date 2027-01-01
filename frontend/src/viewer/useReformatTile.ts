@@ -231,6 +231,7 @@ export function useReformatTile(a: UseReformatTileArgs): UseReformatTile {
             vol: built.vol,
             geom,
             metaSourceId: built.metaSourceId,
+            sourceImageIds: realIds,
           })
         : null,
     // eslint-disable-next-line react-hooks/exhaustive-deps

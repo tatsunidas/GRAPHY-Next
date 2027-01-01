@@ -6,7 +6,7 @@
 import { fetchAnonMasks, type ReportKeyImageInput } from "../api";
 import { renderKeyImage } from "../print/printKeyImages";
 import { frameOfImageId, type ViewerMode } from "../viewer/imageId";
-import { dataSetOf } from "../viewer/overlayText";
+import { burnedInOf } from "../viewer/shownSources";
 import { paintPolygons, polygonsFor, type MaskStatus } from "../viewer2d/burnMaskPaint";
 
 /** 送信の 1 枚の上限（base64 の文字数）。desktop/aiGateway.js の MAX_IMAGE_BYTES と合計の上限に合わせる。 */
@@ -19,11 +19,13 @@ export interface DraftImage {
   src: string;
   mask: MaskStatus;
   burnedIn: boolean;
+  /** 焼き込みの有無を確かめられなかった。 */
+  burnedInUnknown?: boolean;
 }
 
 export async function renderDraftImage(mode: ViewerMode, studyUid: string, key: ReportKeyImageInput): Promise<DraftImage> {
   const drawn = await renderKeyImage(mode, studyUid, { ...key, frameNumber: key.frameNumber ?? null, label: key.label ?? null, annotation: key.annotation ?? null, seriesDescription: null });
-  const burnedIn = String(dataSetOf(drawn.imageId)?.string?.("x00280301") ?? "").trim().toUpperCase() === "YES";
+  const burned = await burnedInOf(drawn.imageId);
   let mask: MaskStatus = "not-applied";
   let src = drawn.src;
   try {
@@ -40,7 +42,7 @@ export async function renderDraftImage(mode: ViewerMode, studyUid: string, key: 
   } catch (err) {
     console.warn("[report] burn-in mask not applied:", err);
   }
-  return { key, src, mask, burnedIn };
+  return { key, src, mask, burnedIn: burned === true, burnedInUnknown: burned === "unknown" };
 }
 
 export const base64Of = (dataUrl: string) => dataUrl.slice(dataUrl.indexOf(",") + 1);

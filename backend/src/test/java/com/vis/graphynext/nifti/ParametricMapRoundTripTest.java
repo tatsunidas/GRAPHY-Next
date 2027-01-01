@@ -254,4 +254,18 @@ class ParametricMapRoundTripTest {
         assertThat(NiftiToDicom.validUnit("ABCDEFGHIJKLMNOPQ")).isFalse(); // 17 文字
         assertThat(NiftiToDicom.validUnit("mm2/s")).isTrue();
     }
+
+    /** 焼き込みの有無の属性は元のまま写す。無いものを足さない。 */
+    @Test
+    void 切り出したフレームは焼き込みの有無を元のまま持つ() throws IOException {
+        Attributes src = convert().get(0);
+        for (String value : new String[] { "YES", "NO", null }) {
+            Attributes ds = new Attributes(src);
+            ds.remove(Tag.BurnedInAnnotation);
+            if (value != null) ds.setString(Tag.BurnedInAnnotation, org.dcm4che3.data.VR.CS, value);
+            Attributes out = parse(ParametricMapFrameExpander.extractFrame(ds, 0));
+            assertThat(out.contains(Tag.BurnedInAnnotation)).isEqualTo(value != null);
+            assertThat(out.getString(Tag.BurnedInAnnotation)).isEqualTo(value);
+        }
+    }
 }

@@ -91,6 +91,7 @@ import { installPointHost } from "./pointHost";
 import { MaxSectionDialog } from "./MaxSectionDialog";
 import { frameOfImageId, sopFromImageId, sourceOfImageId } from "../viewer/imageId";
 import { dsaNativeImageId } from "../viewer/dsaLoader";
+import { burnedInOf, shownSourcesOf } from "../viewer/shownSources";
 import { derivePatientKey } from "../viewer/patientKey";
 import { readRois3d, subscribeRois3d } from "../viewer/roiRead3d";
 import { getFocusedTile, noteFocusedTile } from "../viewer/focusedTile";
@@ -134,7 +135,7 @@ import { PrintDialog, type PrintJob } from "../print/PrintDialog";
 import { loadPrintKeyImages, renderKeyImage } from "../print/printKeyImages";
 import { dataSetOf, fmtPN } from "../viewer/overlayText";
 import { imageToWorldCoords } from "../viewer/imageCoords";
-import { paintPolygons, polygonsToPaint, type MaskStatus } from "./burnMaskPaint";
+import { paintPolygons, polygonsForSources, type MaskStatus } from "./burnMaskPaint";
 import { postScreenCapture, screenCaptureDestination, screenCaptureMeta } from "./screenCaptureSave";
 import { classifySeriesRenderability, isVideoInstance } from "../viewer/seriesRenderable";
 import { subscribeFocusedTile } from "../viewer/focusedTile";
@@ -489,7 +490,7 @@ async function paintBurnMask(
   tileId: string,
   url: string,
   seriesUid: string | undefined,
-): Promise<{ url: string; status: MaskStatus; burnedIn: boolean; sop: string | null; sopClass: string | null; frame: number | null }> {
+): Promise<{ url: string; status: MaskStatus; burnedIn: boolean; burnedInUnknown: boolean; sop: string | null; sopClass: string | null; frame: number | null }> {
   const element = tileViewportElement(tileId);
   const vp = element
     ? (getEnabledElement(element)?.viewport as unknown as { getCurrentImageId?: () => string; worldToCanvas?: (p: number[]) => number[] } | undefined)
@@ -498,15 +499,21 @@ async function paintBurnMask(
   // マスクは元のファイルの SOP とフレームで指す。差分（DSA）の表示は、元の画像で判定する
   const shown = imageId ? sourceOfImageId(dsaNativeImageId(imageId) ?? imageId) : null;
   const sop = shown?.sop ?? (imageId ? sopOfImageId(imageId) : null);
-  const burnedIn = !!imageId && String(dataSetOf(imageId)?.string?.("x00280301") ?? "").trim().toUpperCase() === "YES";
+  // 合成した表示（厚みスライス・差分・断面の切り替え）は、元の画像で判定する
+  const burned = imageId ? await burnedInOf(imageId) : "unknown";
   const sopClass = imageId ? String(dataSetOf(imageId)?.string?.("x00080016") ?? "") || null : null;
   const frame = imageId ? frameOfImageId(dsaNativeImageId(imageId) ?? imageId) : null;
-  const result = (status: MaskStatus, painted = url) => ({ url: painted, status, burnedIn, sop, sopClass, frame });
+  const result = (status: MaskStatus, painted = url) => ({ url: painted, status, burnedIn: burned === true, burnedInUnknown: burned === "unknown", sop, sopClass, frame });
   if (!seriesUid) return result("not-applied");
   try {
     const mask = (await fetchAnonMasks([seriesUid])).find((m) => m.seriesUid === seriesUid);
     if (!mask) return result("none");
-    const polygons = polygonsToPaint(mask, shown ? { ...shown, metadataSop: sop } : { sop: null, frame: 0, tile: false });
+    const sources = imageId ? shownSourcesOf(imageId) : { kind: "file" as const, ids: [] };
+    const polygons = polygonsForSources(
+      mask,
+      sources.kind,
+      sources.ids.map((id) => ({ ...sourceOfImageId(id), metadataSop: sopOfImageId(id) })),
+    );
     if (polygons === null) return result("not-applied");
     if (polygons.length === 0) return result("none");
     const canvas = element?.querySelector("canvas") as HTMLCanvasElement | null;
@@ -3708,6 +3715,7 @@ function TileGrid({
         ...image,
         mask: burn.status,
         burnedIn: burn.burnedIn,
+        burnedInUnknown: burn.burnedInUnknown,
         label: `${tile.series.modality ?? ""} #${tile.series.seriesNumber ?? "?"}`.trim(),
         source: {
           studyUid: tile.study.studyInstanceUid,

@@ -657,6 +657,8 @@ export interface CapturedImageResult {
   /** 焼き込みマスクの状態・タグの申告・画面の説明・元の画像（確認の窓と派生の保存に使う）。 */
   mask?: "masked" | "none" | "not-applied";
   burnedIn?: boolean;
+  /** 焼き込みの有無を確かめられなかった（「なし」ではない）。 */
+  burnedInUnknown?: boolean;
   label?: string;
   source?: import("../../viewer2d/assistantBridge").CaptureSource;
 }

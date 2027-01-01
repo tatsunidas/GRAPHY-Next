@@ -27,6 +27,8 @@ export interface Captured {
   dataUrl: string;
   /** 塗りの状態（取れる経路だけ）。 */
   mask?: string;
+  burnedIn?: boolean;
+  burnedInUnknown?: boolean;
   /** 添付に付く出どころ（取れる経路だけ）。 */
   source?: { sopUid?: string; frame?: number };
 }
@@ -47,20 +49,30 @@ interface Analysis {
   mx: number;
 }
 
-export function makeBurnFrameData(outDir: string, short = false): { dir: string; sop: string; series: string } {
-  const dir = path.join(outDir, "burn-frames");
+function synth(dir: string, args: string[]): string {
   fs.rmSync(dir, { recursive: true, force: true });
-  const out = execFileSync(process.env.GRAPHY_TEST_PYTHON ?? "python", ["-I", path.join(AUTOMATOR_ROOT, "src", "spike", "burnFrameSynth.py"), dir, ...(short ? ["short"] : [])], { encoding: "utf8" });
+  return execFileSync(process.env.GRAPHY_TEST_PYTHON ?? "python", ["-I", path.join(AUTOMATOR_ROOT, "src", "spike", "burnFrameSynth.py"), dir, ...args], { encoding: "utf8" });
+}
+
+export function makeBurnFrameData(outDir: string, short = false, burned?: "YES" | "NO"): { dir: string; sop: string; series: string } {
+  const dir = path.join(outDir, "burn-frames");
+  const out = synth(dir, [...(short ? ["short"] : []), ...(burned ? [`burned=${burned}`] : [])]);
   const info = JSON.parse(out) as { sop: string; series: string };
   return { dir, ...info };
 }
 
-/** DB を空にして合成の画像だけを取り込み、2D ビューアで開く。 */
-export async function openBurnFrameViewer(d: DesktopDriver, outDir: string): Promise<BurnFrameViewer> {
-  const data = makeBurnFrameData(outDir);
+/** 実データが無いときの代わりの CT（12 枚。焼き込みの記録は全枚 NO）。 */
+export function makeSyntheticCt(outDir: string): string {
+  const dir = path.join(outDir, "synthetic-ct");
+  synth(dir, ["stack", "-1"]);
+  return dir;
+}
+
+/** DB を空にして、指定のフォルダだけを取り込み、2D ビューアで開く。 */
+async function openData(d: DesktopDriver, dir: string): Promise<Page> {
   for (const w of d.app.windows()) if (w.url().includes("2dviewer")) await w.close().catch(() => undefined);
   await resetDb(d.ports.http);
-  await importPaths(d.ports.http, [data.dir]);
+  await importPaths(d.ports.http, [dir]);
   const main = d.page;
   await main.reload({ waitUntil: "domcontentloaded" });
   await main.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 30_000 });
@@ -71,6 +83,13 @@ export async function openBurnFrameViewer(d: DesktopDriver, outDir: string): Pro
   const viewer = await d.waitForNewPage(() => main.getByTestId("viewer2d-toolbar-button").click(), (u) => u.includes("2dviewer"));
   await viewer.getByTestId("series-viewer-root").first().waitFor({ state: "visible", timeout: 20_000 });
   await viewer.waitForTimeout(3000);
+  return viewer;
+}
+
+/** DB を空にして合成の画像だけを取り込み、2D ビューアで開く。 */
+export async function openBurnFrameViewer(d: DesktopDriver, outDir: string, burned?: "YES" | "NO"): Promise<BurnFrameViewer> {
+  const data = makeBurnFrameData(outDir, false, burned);
+  const viewer = await openData(d, data.dir);
   return { viewer, sop: data.sop, seriesUid: data.series, api: `http://127.0.0.1:${d.ports.http}` };
 }
 
@@ -193,4 +212,85 @@ export async function burnFrameMaskSection(
   check(f.white > 200 && (foreign.mask === undefined || foreign.mask === "none"), "別のファイルを指すマスクは塗られない", { ...f, mask: foreign.mask });
   await clearMask();
   await goto(2);
+}
+
+/**
+ * 厚みスライスと断面の切り替えの表示。CT 12 枚（間隔 1mm、全枚の同じ位置に白い矩形）を使う。
+ * 厚み 5mm の先頭は 0〜5 枚目の合成で、中心は 3 枚目。マスクや「焼き込みあり」を 1 枚目だけに置いて、中心以外の枚も見ることを確かめる。
+ */
+export async function burnStackSection(d: DesktopDriver, capture: () => Promise<Captured>, check: Check, outDir: string, observesMask = true): Promise<void> {
+  // MCP の経路は確認の文だけを見るので、「塗れていない」以外の状態は取れない
+  const state = (got: string | undefined, want: string) => (observesMask ? got === want : got === undefined);
+  const api = `http://127.0.0.1:${d.ports.http}`;
+  const save = (name: string, c: Captured) => fs.writeFileSync(path.join(outDir, `stack-${name}.png`), Buffer.from(c.dataUrl.slice(c.dataUrl.indexOf(",") + 1), "base64"));
+  for (const yes of [1, -1]) {
+    const tag = yes >= 0 ? "1 枚目だけ焼き込みあり" : "全枚が焼き込みなし";
+    const dir = path.join(outDir, "burn-stack");
+    const data = JSON.parse(synth(dir, ["stack", String(yes)])) as { series: string; sops: string[] };
+    const viewer = await openData(d, dir);
+    const masks = `${api}/api/anonymizer/masks`;
+    const clearMask = () => fetch(`${masks}?seriesUid=${encodeURIComponent(data.series)}`, { method: "DELETE" });
+    const setMask = async (index: number) => {
+      await clearMask();
+      const polygons = [{ xs: [8, 56, 56, 8], ys: [8, 8, 24, 24], sopInstanceUids: [data.sops[index]], frames: [] }];
+      const r = await fetch(masks, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seriesUid: data.series, frames: [], rects: [], polygons }) });
+      if (!r.ok) throw new Error(`mask ${r.status}`);
+    };
+    const look = async (name: string) => {
+      const c = await capture();
+      save(`${yes >= 0 ? "yes" : "no"}-${name}`, c);
+      return { white: (await analyze(viewer, c.dataUrl)).white, mask: c.mask, burnedIn: c.burnedIn === true, unknown: c.burnedInUnknown === true };
+    };
+    const want = yes >= 0;
+    const flags = (r: { burnedIn: boolean; unknown: boolean }) => r.burnedIn === want && !r.unknown;
+    const controls = async () => {
+      if (!(await viewer.getByTestId("reformat-row").isVisible().catch(() => false))) {
+        await viewer.getByTestId("series-controls-toggle").click();
+        await viewer.waitForTimeout(500);
+      }
+    };
+    const slider = async (z: number) => {
+      await viewer.getByTestId("dim-slider-z").fill(String(z));
+      await viewer.waitForTimeout(900);
+    };
+    await clearMask();
+    await controls();
+
+    // 厚みスライス 5mm の先頭
+    await viewer.getByText("ThickSlab", { exact: true }).locator("xpath=..").locator("input").check();
+    await viewer.getByTestId("thickslab-thickness").selectOption("5");
+    await viewer.waitForTimeout(1500);
+    await slider(0);
+    const plain = await look("slab-plain");
+    check(plain.white > 200 && state(plain.mask, "none"), `厚みスライス（${tag}）: マスクが無ければ矩形が写り、「無い」`, plain);
+    check(flags(plain), `厚みスライス（${tag}）: 焼き込みの有無が元の画像のとおり`, plain);
+    await setMask(1);
+    const other = await look("slab-mask-noncenter");
+    check(other.white === 0 && state(other.mask, "masked"), `厚みスライス（${tag}）: 中心でない枚のマスクも塗る`, other);
+    await setMask(9);
+    const outside = await look("slab-mask-outside");
+    check(outside.white > 200 && state(outside.mask, "none"), `厚みスライス（${tag}）: 厚みの外の枚のマスクは塗らない`, outside);
+    await clearMask();
+    await viewer.getByText("ThickSlab", { exact: true }).locator("xpath=..").locator("input").uncheck();
+    await viewer.waitForTimeout(1500);
+
+    // 断面の切り替え（冠状。矩形のある y の面）
+    await controls();
+    await viewer.getByTestId("reformat-coronal").click();
+    await viewer.getByTestId("reformat-badge").waitFor({ state: "visible", timeout: 60_000 });
+    await viewer.waitForTimeout(1500);
+    let cut = await look("reformat-plain");
+    const count = Number(await viewer.getByTestId("dim-slider-z").getAttribute("max")) + 1;
+    for (const f of [0.125, 0.875]) {
+      if (cut.white > 100) break;
+      await slider(Math.round((count - 1) * f));
+      cut = await look("reformat-plain");
+    }
+    check(cut.white > 100 && state(cut.mask, "none"), `断面（${tag}）: マスクが無ければ矩形が写り、「無い」`, cut);
+    check(flags(cut), `断面（${tag}）: 焼き込みの有無が元の画像のとおり`, cut);
+    await setMask(0);
+    const masked = await look("reformat-mask");
+    check(masked.white === cut.white && masked.mask === "not-applied", `断面（${tag}）: マスクがあれば塗らず、「塗れていない」`, masked);
+    await clearMask();
+  }
 }

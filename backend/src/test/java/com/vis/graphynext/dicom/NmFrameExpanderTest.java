@@ -284,4 +284,18 @@ class NmFrameExpanderTest {
         ds.setInt(Tag.Columns, VR.US, COLS);
         assertFalse(NmFrameExpander.isNmTomo(ds));
     }
+
+    /** 焼き込みの有無の属性は元のまま写す。無いものを足さない。 */
+    @Test
+    void 切り出したフレームは焼き込みの有無を元のまま持つ() throws Exception {
+        for (String value : new String[] { "YES", "NO", null }) {
+            Attributes ds = nmTomo("1.2.3", 4, 4.42);
+            if (value != null) ds.setString(Tag.BurnedInAnnotation, VR.CS, value);
+            try (DicomInputStream in = new DicomInputStream(new ByteArrayInputStream(NmFrameExpander.extractFrame(ds, 1)))) {
+                Attributes out = in.readDataset(-1, -1);
+                assertEquals(value != null, out.contains(Tag.BurnedInAnnotation), "属性の有無 " + value);
+                assertEquals(value, out.getString(Tag.BurnedInAnnotation));
+            }
+        }
+    }
 }

@@ -115,6 +115,7 @@ export function AiDraftDialog({
           base64: base64Of(im.src),
           mask: im.mask,
           burnedIn: im.burnedIn,
+          burnedInUnknown: im.burnedInUnknown,
           label: t("report.aiDraft.imageName", { n: i + 1 }),
         })),
       });

@@ -23,12 +23,12 @@ import type { Page } from "playwright";
 
 import { DesktopDriver } from "../driver/desktopDriver.js";
 import { resetDb } from "../backend/dbReset.js";
-import { importFixtureCategory } from "../fixtures/importFixtures.js";
+import { importFixtureCategory, importPaths } from "../fixtures/importFixtures.js";
 import { openFirstSeriesInViewer } from "../checklist/items/shared/helpers.js";
 import { createStepRecorder } from "../checklist/types.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { createChecker } from "./computeSpikeShared.js";
-import { analyze, burnFrameMaskSection, openBurnFrameViewer } from "./burnFrameShared.js";
+import { analyze, burnFrameMaskSection, burnStackSection, makeSyntheticCt, openBurnFrameViewer } from "./burnFrameShared.js";
 
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "assistant-capture-check");
 const PORTS = { http: 19390, scp: 19391, vite: 19393 };
@@ -84,7 +84,9 @@ async function main(): Promise<void> {
     clean();
     const main: Page = driver.page;
     await resetDb(driver.ports.http);
-    await importFixtureCategory(driver.ports.http, "ct-basic");
+    // ct-basic の実データが無ければ、合成の CT で代える
+    if (fs.readdirSync(path.join(AUTOMATOR_ROOT, "fixtures", "ct-basic")).some((f) => f !== "README.md")) await importFixtureCategory(driver.ports.http, "ct-basic");
+    else await importPaths(driver.ports.http, [makeSyntheticCt(OUT_DIR)]);
     await main.reload({ waitUntil: "domcontentloaded" });
     await main.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 30_000 });
     await dismissUpdate(main);
@@ -356,12 +358,12 @@ async function main(): Promise<void> {
     check((await setProvider(`http://127.0.0.1:${fake.port}`, "ローカル", "none", true)).ok === true, "ローカル提供元に戻せる");
     const burn = await openBurnFrameViewer(driver, OUT_DIR);
     await reopen();
-    type BurnImg = Img & { mask?: string; source?: { sopUid?: string; frame?: number } };
+    type BurnImg = Img & { burnedIn?: boolean; burnedInUnknown?: boolean; mask?: string; source?: { sopUid?: string; frame?: number } };
     const burnCapture = async () => {
       const r = await cmd(false);
       if (!r.ok || !r.image) throw new Error(`captureView: ${r.error}`);
       const im = r.image as BurnImg;
-      return { dataUrl: `data:${im.mimeType};base64,${im.base64}`, mask: im.mask, source: im.source };
+      return { dataUrl: `data:${im.mimeType};base64,${im.base64}`, mask: im.mask, source: im.source, burnedIn: im.burnedIn, burnedInUnknown: im.burnedInUnknown };
     };
     await burnFrameMaskSection(burn, burnCapture, check, OUT_DIR);
     // 3 枚目を表示した状態で、全フレーム対象のマスクを置いて画面から添付して送る
@@ -379,6 +381,9 @@ async function main(): Promise<void> {
     fs.writeFileSync(path.join(OUT_DIR, "burn-sent.png"), Buffer.from(sentUrl.slice(sentUrl.indexOf(",") + 1), "base64"));
     const white = sentUrl ? (await analyze(burn.viewer, sentUrl)).white : -1;
     check(white === 0, "実際に送った画像の白い矩形が塗りつぶされている", { white });
+
+    console.log("\n[8] 厚みスライス・断面の表示の焼き込みマスクと有無（取り込まれる画像の画素）");
+    await burnStackSection(driver, burnCapture, check, OUT_DIR);
   } finally {
     fake.close();
     await driver.stop();

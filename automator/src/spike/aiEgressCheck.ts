@@ -507,6 +507,24 @@ async function main(): Promise<void> {
       check(white === 0, "実際に送った画像の白い矩形が塗りつぶされている", { white });
     }
 
+    console.log("\n[9c] 焼き込みありと記録された画像は、確認の窓に出る（マスクなし）");
+    for (const burned of ["YES", "NO"] as const) {
+      await openBurnFrameViewer(d, OUT, burned);
+      await reopen();
+      const n = lan.hits.length;
+      await sendView(`焼き込みの記録 ${burned}`);
+      const cw = await consent();
+      check(!!cw, `確認の窓が出る（${burned}）`);
+      if (cw) {
+        const note = (await cw.getByTestId("ai-consent-mask").textContent()) ?? "";
+        check(note.includes("マスクが無い") || note.includes("マスクは"), `前提（${burned}）: マスクの無い画像の注意が出ている`, note);
+        check(note.includes("焼き込まれている」と記録") === (burned === "YES") && !note.includes("確かめられません"), `焼き込みの記録の文は YES のときだけ（${burned}）`, note);
+        await shot(cw, `09c-consent-burned-${burned}`);
+        await answer(cw, false);
+      }
+      check(lan.hits.length === n, `取り消したので送らない（${burned}）`);
+    }
+
     console.log("\n[10] 送信の記録");
     const csv = fs.readFileSync(path.join(userData, "ai-send-log", "ai-sends.csv"), "utf8");
     fs.writeFileSync(path.join(OUT, "ai-sends.csv"), csv);

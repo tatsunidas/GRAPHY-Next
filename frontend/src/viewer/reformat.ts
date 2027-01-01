@@ -308,6 +308,8 @@ interface ReformatSession {
   geom: ReformatGeom;
   /** メタデータの委譲元（原画像の先頭）。 */
   metaSourceId: string;
+  /** 断面の画素の元になった画像（ボリュームを作った全スライス）。 */
+  sourceImageIds: string[];
 }
 
 const sessions = new Map<string, ReformatSession>();
@@ -325,11 +327,12 @@ export function registerReformatSession(params: {
   vol: ResliceVolume;
   geom: ReformatGeom;
   metaSourceId: string;
+  sourceImageIds: string[];
 }): string {
   const token = encodeURIComponent(
     `${params.seriesUid}|${params.c}|${params.t}|${params.geom.orientation}|v${params.volumeSerial}|${params.geom.count}|${params.geom.layout.widthPx}x${params.geom.layout.heightPx}`,
   );
-  sessions.set(token, { vol: params.vol, geom: params.geom, metaSourceId: params.metaSourceId });
+  sessions.set(token, { vol: params.vol, geom: params.geom, metaSourceId: params.metaSourceId, sourceImageIds: params.sourceImageIds });
   return token;
 }
 
@@ -381,6 +384,13 @@ export function parseReformatImageId(imageId: string): { token: string; k: numbe
 
 /** 合成 imageId か。 */
 export const isReformatImageId = (imageId: string): boolean => typeof imageId === "string" && imageId.startsWith(`${SCHEME}:`);
+
+/** 断面の画素の元になった画像。断面でなければ null、セッションが無ければ空。 */
+export function reformatSourceImageIds(imageId: string): string[] | null {
+  if (!isReformatImageId(imageId)) return null;
+  const parsed = parseReformatImageId(imageId);
+  return (parsed && sessions.get(parsed.token)?.sourceImageIds) || [];
+}
 
 // ── ローダ・メタデータ ────────────────────────────────────────────────
 

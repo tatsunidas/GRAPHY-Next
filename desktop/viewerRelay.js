@@ -77,6 +77,7 @@ function sanitizeCapturedImage(image) {
   // 焼き込みマスクの状態・画面の説明・元の画像の番号（AI には送らない。確認の窓と派生シリーズの保存に使う）
   if (["masked", "none", "not-applied"].includes(image.mask)) out.mask = image.mask;
   if (image.burnedIn === true) out.burnedIn = true;
+  if (image.burnedInUnknown === true) out.burnedInUnknown = true;
   if (typeof image.label === "string" && image.label) out.label = image.label.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 120);
   const uid = (v) => (typeof v === "string" && /^[0-9.]{1,64}$/.test(v) ? v : undefined);
   const src = image.source;

@@ -63,6 +63,22 @@ export function polygonsToPaint(mask: AnonSeriesMask, shown: ShownImage): AnonMa
   return polygons;
 }
 
+/**
+ * 表示の作り方ごとの、塗る多角形。厚みスライス（`slab`）は使う全スライスのぶんを合わせ、1 枚でも判定できなければ null。
+ * 断面の切り替え（`reformat`）は元の画像と座標が違うので、範囲が登録されていれば null。元の画像が引けないときも null。
+ */
+export function polygonsForSources(mask: AnonSeriesMask, kind: "file" | "slab" | "reformat", sources: ShownImage[]): AnonMaskPolygon[] | null {
+  if ((mask.rects?.length ?? 0) + (mask.polygons?.length ?? 0) === 0) return [];
+  if (kind === "reformat" || sources.length === 0) return null;
+  const all = new Map<string, AnonMaskPolygon>();
+  for (const source of sources) {
+    const polygons = polygonsToPaint(mask, source);
+    if (polygons === null) return null;
+    for (const p of polygons) all.set(JSON.stringify([p.xs, p.ys]), p);
+  }
+  return [...all.values()];
+}
+
 /** `url`（画面の写し）の上に、画像の画素座標で表した多角形を黒く塗る。`toPx` は画像の画素 → 写しの画素。 */
 export async function paintPolygons(
   url: string,

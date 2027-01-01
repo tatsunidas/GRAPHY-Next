@@ -41,6 +41,7 @@ import {
   pointWithDepth,
   reformatAvailability,
   reformatImageId,
+  reformatSourceImageIds,
   reformatPlaneAt,
   registerReformatLoader,
   registerReformatSession,
@@ -333,10 +334,13 @@ describe("imageId・セッション", () => {
     expect(parseReformatImageId("graphy-reformat:x#-1")).toBeNull();
     expect(parseReformatImageId("graphy-reformat:x#1.5")).toBeNull();
     expect(isReformatImageId("wadouri:http://x")).toBe(false);
+    // 断面でない画像は null、セッションの無い断面は空（元の画像を引けない）
+    expect(reformatSourceImageIds("wadouri:http://x")).toBeNull();
+    expect(reformatSourceImageIds("graphy-reformat:gone#0")).toEqual([]);
   });
 
   it("同じボリューム・向きは同じトークン（imageId 配列が安定）、作り直すと別トークン", () => {
-    const base = { seriesUid: "S", c: 0, t: 0, vol, geom: g, metaSourceId: "native:0" };
+    const base = { seriesUid: "S", c: 0, t: 0, vol, geom: g, metaSourceId: "native:0", sourceImageIds: ["native:0"] };
     const s = nextVolumeSerial();
     const a = registerReformatSession({ ...base, volumeSerial: s });
     const b = registerReformatSession({ ...base, volumeSerial: s });
@@ -354,7 +358,7 @@ describe("ローダとメタデータプロバイダ", () => {
   beforeAll(() => {
     registerReformatLoader();
     registerReformatLoader(); // 冪等
-    token = registerReformatSession({ seriesUid: "S2", c: 0, t: 0, volumeSerial: nextVolumeSerial(), vol, geom: g, metaSourceId: "native:0" });
+    token = registerReformatSession({ seriesUid: "S2", c: 0, t: 0, volumeSerial: nextVolumeSerial(), vol, geom: g, metaSourceId: "native:0", sourceImageIds: ["native:0"] });
   });
 
   it("登録されたローダが断面の IImage を返す（Float32・恒等 slope/intercept・断面の大きさ）", async () => {
