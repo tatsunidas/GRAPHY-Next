@@ -9,6 +9,7 @@
  *          [ICH_NO_CORRECTION=1] npx tsx src/spike/computeIchColabCheck.ts
  *
  * 各症例で: 同意の画面の送り先が Colab → 実行 → 表と ROI → SEG を保存して取り出す。最初の症例は SR・CSV も。
+ * ICH_LANG=en は本体の表示言語を英語にして通し、プラグインの窓に日本語が出ないことも見る。
  * ICH_NO_CORRECTION=1 は負例: 傾きの補正を外した写しを入れる（正解との一致が落ちるはず）。
  */
 import fs from "node:fs";
@@ -22,13 +23,14 @@ import { DesktopDriver, DESKTOP_RUN_DATA_DIR } from "../driver/desktopDriver.js"
 import { importPaths } from "../fixtures/importFixtures.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { consentWindow, createChecker, openAnalysisPlugin } from "./computeSpikeShared.js";
+import { checkScreen, ichChecker, LANG, setLocale, trackProgress } from "./ichScreenShared.js";
 
 const PLUGIN_ID = "vis-ich-ct";
 const CASES_DIR = process.env.ICH_CASES_DIR ?? "";
 const CASES = (process.env.ICH_CASES ?? "").split(",").filter(Boolean);
 const NO_CORRECTION = process.env.ICH_NO_CORRECTION === "1";
 const OUT_ROOT = path.join(AUTOMATOR_ROOT, ".results", "compute-ich-colab", process.env.ICH_RUN ?? "colab");
-const { check, summary } = createChecker();
+const { check, summary } = ichChecker(createChecker());
 
 type Gd = { graphyDesktop: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -114,10 +116,7 @@ async function runCase(driver: DesktopDriver, name: string, first: boolean): Pro
     await win.getByTestId("consent-ack").check();
     await win.getByTestId("consent-send").click();
 
-    await viewer.waitForFunction(() => {
-      const s = (window as unknown as { __ichState?: { phase?: string; summary?: unknown; error?: unknown } }).__ichState;
-      return s?.phase === "idle" && (!!s.summary || !!s.error);
-    }, undefined, { timeout: 50 * 60_000, polling: 3000 });
+    await trackProgress(viewer, out, started, 50);
     const seconds = Math.round((Date.now() - started) / 1000);
     await viewer.waitForTimeout(3000);
     const s = await state(viewer);
@@ -130,6 +129,8 @@ async function runCase(driver: DesktopDriver, name: string, first: boolean): Pro
     console.log("  volumes:", rows.map((r) => `${r.key}=${r.volumeMl.toFixed(2)}`).join(" "));
     check(!!s.shown?.ok, "ROI マネージャに読み込む", s.shown);
     check(s.run.device === "cuda", "GPU で実行した", s.run.device);
+
+    await checkScreen(viewer, out, await state(viewer));
 
     await viewer.getByTestId("ich-save-seg").click();
     await confirmSave(viewer);
@@ -158,10 +159,6 @@ async function runCase(driver: DesktopDriver, name: string, first: boolean): Pro
       check(csv.ok && fs.existsSync(path.join(out, "ich-volumes.csv")), "CSV を保存", csv);
     }
     await viewer.screenshot({ path: path.join(out, "saved.png") });
-    // 分割した領域が画像の上に出ているかを目で見るために、プラグインの窓を小さくして撮る
-    await viewer.locator('[title="Minimize"], [title="最小化"], [aria-label="Minimize"], [aria-label="最小化"]').first().click({ timeout: 5000 }).catch((e) => console.log("  窓を小さくできません:", String(e).slice(0, 200)));
-    await viewer.waitForTimeout(2000);
-    await viewer.screenshot({ path: path.join(out, "overlay.png") });
   } finally {
     await viewer.close().catch(() => undefined);
   }
@@ -174,6 +171,7 @@ async function main(): Promise<void> {
   const driver = new DesktopDriver();
   let endpointId: string | null = null;
   let endpointsFile: string | null = null;
+  let previousLocale: string | null | undefined;
   try {
     await driver.start();
     const page = driver.page;
@@ -184,6 +182,11 @@ async function main(): Promise<void> {
     });
     endpointsFile = path.join(cwd, "compute-endpoints.json");
     fs.rmSync(endpointsFile, { force: true });
+    await page.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });
+    await dismissStartupDialogs(page);
+    previousLocale = await page.evaluate(() => localStorage.getItem("graphy.locale"));
+    await setLocale(page, LANG);
+    await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });
     await dismissStartupDialogs(page);
 
@@ -230,6 +233,7 @@ async function main(): Promise<void> {
         .catch((e) => ({ ok: false, error: String(e) }));
       check(r.ok === true, "ランタイムを解放する", r);
     }
+    if (previousLocale !== undefined) await setLocale(driver.page, previousLocale).catch((e) => console.log("  言語を戻せません:", String(e).slice(0, 200)));
     await driver.stop();
     if (endpointsFile) fs.rmSync(endpointsFile, { force: true });
   }
