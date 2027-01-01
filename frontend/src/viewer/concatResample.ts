@@ -13,7 +13,8 @@
 import { volumeLoader } from "@cornerstonejs/core";
 import { fetchInstances, type Series, type Study } from "../api";
 import type { TFn } from "../i18n/i18n";
-import type { ViewerMode } from "./imageId";
+import { imageIdForInstance, type ViewerMode } from "./imageId";
+import { registerVolumeSources } from "./volumeSources";
 import { buildCorrectedMetadata, type BuildVolumeResult } from "./mpr";
 import { loadRegVolume, NonUniformSliceSpacingError } from "./regVolumeLoader";
 import { sliceGeometry } from "./sliceGeometry";
@@ -50,6 +51,7 @@ export async function buildConcatResampledVolume(a: BuildConcatResampledArgs): P
   const n = a.parts.length;
   const inputs: StitchInput[] = [];
   let firstImageId: string | null = null;
+  const sourceIds: string[] = [];
   for (let p = 0; p < n; p++) {
     const { study, series } = a.sources[p];
     const instances = await fetchInstances(study.studyInstanceUid, series.seriesInstanceUid);
@@ -69,6 +71,7 @@ export async function buildConcatResampledVolume(a: BuildConcatResampledArgs): P
       throw new ConcatResampleError("missingSlices", `part ${p}: ${loaded.slices.length}/${a.parts[p].layout.nZ}`);
     }
     if (p === 0) firstImageId = loaded.firstImageId;
+    sourceIds.push(...instances.map((i) => imageIdForInstance(a.mode, i.sopInstanceUid, study.studyInstanceUid, series.seriesInstanceUid)));
     inputs.push({ volume: loaded.volume, iop: a.parts[p].iop, modality: a.parts[p].modality, patientId: a.parts[p].patientId });
   }
 
@@ -125,6 +128,7 @@ export async function buildConcatResampledVolume(a: BuildConcatResampledArgs): P
       iop: [...rc, ...rr],
     })),
   );
+  registerVolumeSources(a.volumeId, sourceIds);
   return { volumeId: a.volumeId, corrected: false, geometry };
 }
 

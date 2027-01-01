@@ -105,6 +105,10 @@ import {
 import { presetsForModality } from "../viewer/transferFunction";
 import { Mpr3dPanel } from "./Mpr3dPanel";
 import { useMprAiSeg } from "./useMprAiSeg";
+import { useMprMasks } from "./useMprMasks";
+import { MaskBar } from "./MaskBar";
+import { attachMprLabelOverlay, type LabelPane } from "../viewer/mprMaskOverlay";
+import type { MaskStack } from "../viewer/mprMaskGeometry";
 import { AiSegPanel } from "../inference/AiSegPanel";
 import { MprPhaseBar } from "./MprPhaseBar";
 import { createMprPhaseDirector } from "./mprPhases";
@@ -171,6 +175,8 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   // 3D パネルが使うボリュームと、開くときのメモリ予測の材料。
   const volume3dRef = useRef<{ volumeId: string; guard: Parameters<typeof confirmVolumeMemory>[0] } | null>(null);
   const [show3d, setShow3d] = useState(false);
+  // 塗りを引くボリューム（時相を切り替えると変わる）。
+  const [maskVolumeId, setMaskVolumeId] = useState<string | null>(null);
   const [cross3d, setCross3d] = useState<Vec3 | null>(null);
   const [voi3d, setVoi3d] = useState<{ lower: number; upper: number } | null>(null);
   // 画像が指定する階調（SIGMOID・VOI LUT）。札と 3D パネルに使う。
@@ -206,6 +212,26 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     { id: VIEWPORT_IDS.sagittal, ref: sagittalRef },
     { id: VIEWPORT_IDS.coronal, ref: coronalRef },
   ], slabProj === "VR");
+
+  // 2D で表示中の塗り。ボリュームレンダリングは断面ではないので出さない。
+  const masks = useMprMasks(maskVolumeId);
+  const maskStacks = useRef<readonly MaskStack[]>([]);
+  maskStacks.current = vrOn ? [] : masks.stacks;
+  const maskLayer = useRef<ReturnType<typeof attachMprLabelOverlay> | null>(null);
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const panes = [
+      { id: VIEWPORT_IDS.axial, ref: axialRef },
+      { id: VIEWPORT_IDS.sagittal, ref: sagittalRef },
+      { id: VIEWPORT_IDS.coronal, ref: coronalRef },
+    ].flatMap(({ id, ref }): LabelPane[] => (ref.current ? [{
+      element: ref.current,
+      viewport: () => (engineRef.current?.getViewport(id) as ReturnType<LabelPane["viewport"]>) ?? null,
+    }] : []));
+    maskLayer.current = attachMprLabelOverlay(panes, () => maskStacks.current);
+    return () => maskLayer.current?.dispose();
+  }, [phase]);
+  useEffect(() => maskLayer.current?.redraw(), [masks.stacks, vrOn]);
 
   // 3D ROI（メモリのみ）。ツール ON の間は主ボタンのドラッグを作図が受ける（十字線は止める）。
   const [roiTool, setRoiTool] = useState<Roi3dShape | null>(null);
@@ -431,6 +457,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       setRoiDim({ c: ctx.c ?? 0, t: ctx.t ?? 0 });
       roiSaveRef.current = { patientKey, seriesUids };
       setPhase("ready");
+      setMaskVolumeId(volumeId);
       // AI 分割は、1 つのシリーズ全体（時相・チャンネルが 1 つ）を開いたときだけ。送る画像の格子と対応させる
       const whole = !ctx.concat && !ctx.range && !ctx.phase && !!guardLayout && guardLayout.nC <= 1 && guardLayout.nT <= 1;
       aiSeg.setSource(whole ? {
@@ -453,6 +480,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
           show: async (i, vid) => {
             await swapMprVolume(engine, Object.values(VIEWPORT_IDS), vid, slabRef.current);
             shown = vid;
+            setMaskVolumeId(vid);
             if (volume3dRef.current) volume3dRef.current = { ...volume3dRef.current, volumeId: vid };
             const src = sources[i];
             setRoiDim({ c: src.c, t: src.t });
@@ -988,6 +1016,13 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
           ) : (
             <span style={roHint}>{t("mpr.probeHint")}</span>
           )}
+          <span style={{ marginLeft: "auto" }}>
+            <MaskBar
+              masks={masks}
+              prefix="mpr"
+              note={vrOn ? t("mpr.mask.vrNote") : slabProj ? t("mpr.mask.slabNote") : null}
+            />
+          </span>
         </div>
       )}
       {/* 狭幅では 3 面横並びが成立しないので、面切替タブ＋1 面表示にする（fw/mobile-ui-design.md §4.2）。 */}

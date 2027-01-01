@@ -65,6 +65,9 @@ import {
   type PanelPolygon,
   type SlabHandlesPanel,
 } from "../viewer/orthoMpr";
+import { paintMaskStacks, type MaskStack } from "../viewer/mprMaskGeometry";
+import { useMprMasks } from "../mpr/useMprMasks";
+import { MaskBar } from "../mpr/MaskBar";
 import { encodeFrames, framePixelsBase64 } from "../viewer/derivedSeriesEncode";
 import { finishSlice, isIntegralData, toneInStored } from "../viewer/reconValues";
 import { MixedUnitsError, encodeForSave, volumeQuantity } from "../viewer/pixelQuantity";
@@ -274,6 +277,11 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
   const [wl, setWl] = useState<Wl>({ center: 40, width: 400 });
   // 3 面の階調（窓を変えると VOI LUT は線形）と、シリーズの指定（結果表示に使う）。
   const [tone, setTone] = useState<SeriesTone | null>(null);
+  // 2D で表示中の塗り（表示だけ）。時相を切り替えると元のボリュームが変わる。
+  const [maskVolumeId, setMaskVolumeId] = useState<string | null>(null);
+  const masks = useMprMasks(maskVolumeId);
+  const maskStacksRef = useRef<readonly MaskStack[]>([]);
+  maskStacksRef.current = masks.stacks;
   const toneRef = useRef<SeriesTone | null>(null);
   const seriesToneRef = useRef<PanelTone | null>(null);
   const [reconTone, setReconTone] = useState<"sigmoid" | "voilut" | null>(null);
@@ -324,6 +332,12 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       const ctx = canvas.getContext("2d");
       if (!ctx) continue;
       const rgba = renderPanelSlice(vol, layout, g.center, wlRef.current, "linear", toneRef.current);
+      const painted = paintMaskStacks(rgba, layout.widthPx, layout.heightPx, {
+        origin: panelPixelToWorld(layout, g.center, -0.5, -0.5),
+        du: [layout.rowDir[0] * layout.pxSpacing, layout.rowDir[1] * layout.pxSpacing, layout.rowDir[2] * layout.pxSpacing],
+        dv: [layout.colDir[0] * layout.pxSpacing, layout.colDir[1] * layout.pxSpacing, layout.colDir[2] * layout.pxSpacing],
+      }, maskStacksRef.current);
+      canvas.dataset.maskPainted = String(painted);
       const img = ctx.createImageData(layout.widthPx, layout.heightPx);
       img.data.set(rgba);
       ctx.putImageData(img, 0, 0);
@@ -382,6 +396,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       setTSel(src.t);
       volRef.current = vol;
       volIdRef.current = volumeId;
+      setMaskVolumeId(volumeId);
       // 再構成の結果は前の時相のものなので消す。
       genResultRef.current = null;
       setHasResult(false);
@@ -566,6 +581,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       }
       volRef.current = vol;
       volIdRef.current = volumeId;
+      setMaskVolumeId(volumeId);
       const base = baseGeometry(vol);
       baseRef.current = base;
       const given = ctx.directive ?? null;
@@ -641,6 +657,11 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       engineRef.current = null;
     };
   }, []);
+
+  // 塗りが変わったら描き直す。
+  useEffect(() => {
+    if (phase === "ready") requestPanelRender();
+  }, [phase, masks.stacks, requestPanelRender]);
 
   // geom / slab 変更でバンド・ハンドル・パネル再描画。
   useEffect(() => {
@@ -1077,6 +1098,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
         }
         volRef.current = vol;
         volIdRef.current = volId;
+        setMaskVolumeId(volId);
         if (!rangeNow && phaseDirRef.current) {
           const sources = phaseList({ studyUid: srcStudyRef.current, seriesUid: srcSeriesRef.current, c: cIdx, nT: layout.nT });
           void setupPhases({ sources, startIndex: tIdx, volumeId: volId, modality: modalityRef.current, maxBytes: memDecision.enforceMaxBytes });
@@ -1186,6 +1208,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
           ))}
           {drawing && <span style={fieldLabel} data-testid="slicer-tool-hint">{t(`slicer.tool.hint.${measure.tool}`)}</span>}
           <div style={{ flex: 1 }} />
+          <MaskBar masks={masks} prefix="slicer" />
           <button
             type="button"
             style={showList ? modeBtnOn : modeBtn}
