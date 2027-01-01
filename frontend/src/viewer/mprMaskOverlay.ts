@@ -10,7 +10,7 @@ import { Enums } from "@cornerstonejs/core";
 import type { AiGrid } from "./aiSegGeometry";
 import { drawShape, type MaskOverlay, type OverlayPointer } from "./maskOverlay";
 import {
-  distanceToSection, isAlignedSection, paintSection, voxelFromWorld, type Section, type Vec3,
+  distanceToSection, isAlignedSection, paintMaskStacks, paintSection, voxelFromWorld, type MaskStack, type Section, type Vec3,
 } from "./mprMaskGeometry";
 
 export interface MprViewportLike {
@@ -224,6 +224,76 @@ export function attachMprMaskOverlay(
       window.clearInterval(timer);
       cancelAnimationFrame(frame);
       offs.forEach((f) => f());
+    },
+  };
+}
+
+export interface LabelPane extends MprPane {
+  viewport(): (MprViewportLike & { getCamera(): { focalPoint?: ArrayLike<number>; viewPlaneNormal?: ArrayLike<number> } }) | null;
+}
+
+/**
+ * 表示中の面の断面（焦点面）。{@code canvasToWorld} は面の手前の点を返すことがあるので、焦点の深さへ落とす。
+ */
+export function focalSection(vp: NonNullable<ReturnType<LabelPane["viewport"]>>): Section {
+  const s = sectionOf(vp);
+  const { focalPoint: f, viewPlaneNormal: n } = vp.getCamera();
+  if (!f || !n) return s;
+  const d = (s.origin[0] - f[0]) * n[0] + (s.origin[1] - f[1]) * n[1] + (s.origin[2] - f[2]) * n[2];
+  return { ...s, origin: [s.origin[0] - d * n[0], s.origin[1] - d * n[1], s.origin[2] - d * n[2]] };
+}
+
+/** 2D の塗りを 3 面に重ねる層（操作は受けない）。面の向き・位置・大きさが変わるたびに描き直す。 */
+export function attachMprLabelOverlay(panes: LabelPane[], stacks: () => readonly MaskStack[]): { redraw(): void; dispose(): void } {
+  let frame = 0;
+  const EVENTS = [Enums.Events.IMAGE_RENDERED, Enums.Events.CAMERA_MODIFIED] as string[];
+  const canvases = panes.map(() => {
+    const c = document.createElement("canvas");
+    c.dataset.testid = "mpr-mask-overlay";
+    Object.assign(c.style, { position: "absolute", left: "0", top: "0", width: "100%", height: "100%", pointerEvents: "none", zIndex: "3" });
+    return c;
+  });
+  const schedule = () => {
+    if (!frame) frame = requestAnimationFrame(draw);
+  };
+  const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+  function draw(): void {
+    frame = 0;
+    panes.forEach((pane, i) => {
+      const canvas = canvases[i];
+      const host = pane.element.querySelector(".viewport-element");
+      if (host && canvas.parentElement !== host) host.appendChild(canvas);
+      const ctx = canvas.getContext("2d");
+      const vp = pane.viewport();
+      const w = canvas.clientWidth, h = canvas.clientHeight;
+      if (!ctx || !vp || !w || !h) return;
+      if (canvas.width !== w) canvas.width = w;
+      if (canvas.height !== h) canvas.height = h;
+      ctx.clearRect(0, 0, w, h);
+      const list = stacks();
+      let painted = 0;
+      if (list.length) {
+        const image = ctx.createImageData(w, h);
+        painted = paintMaskStacks(image.data, w, h, focalSection(vp), list);
+        if (painted) ctx.putImageData(image, 0, 0);
+      }
+      canvas.dataset.painted = String(painted);
+    });
+  }
+  panes.forEach((pane) => {
+    EVENTS.forEach((e) => pane.element.addEventListener(e, schedule));
+    observer?.observe(pane.element);
+  });
+  schedule();
+  return {
+    redraw: schedule,
+    dispose() {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      panes.forEach((pane, i) => {
+        EVENTS.forEach((e) => pane.element.removeEventListener(e, schedule));
+        canvases[i].remove();
+      });
     },
   };
 }

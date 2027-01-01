@@ -64,6 +64,7 @@ import { modalityLutOf } from "./modalityLut";
 import { cornerstoneSlabThickness, type SlabProjection } from "./slabPresets";
 import { planeSpacing } from "./volumeEligibility";
 import { ensureVolumeSpacing } from "./volumeSpacingGate";
+import { registerVolumeSources } from "./volumeSources";
 
 /** MPR の VOI(W/L) 同期 ID。3 面は同一ボリュームを見るため VOI は絶対値同期でよい。 */
 export const MPR_VOI_SYNC_ID = "graphy-mpr-voi";
@@ -477,6 +478,7 @@ export async function buildMprVolume(
   await Promise.all(imageIds.map((id) => imageLoader.loadAndCacheImage(id).catch(() => null)));
   // 画素の間隔・位置の情報が無いシリーズは、ここで聞くか断る（1 mm を当てて組まない）。
   await ensureVolumeSpacing(imageIds, { prompt: opts?.askSpacing });
+  registerVolumeSources(volumeId, imageIds);
   // 画像ごとに型が違うと、ボリュームの値が切られる。組む前にそろえる。
   unifyPixelTypes(imageIds);
   const geometry = sliceGeometry(sliceInfosOf(imageIds));

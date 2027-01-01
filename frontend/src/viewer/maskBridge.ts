@@ -21,6 +21,8 @@ import { listRoi3d } from "./roiLedger";
 import { solidRadius } from "./roi3dBox";
 import { buildAnnounceEntries, type AnnounceEntry, type AnnounceQuery, type AnnounceShapeInput } from "./maskBridgeCore";
 import { withTempMask } from "./roiBooleanOps";
+import type { SharedMask } from "./mprMaskGeometry";
+import { visibleMasks, watchMaskRevisions } from "./visibleMasks";
 
 export type { AnnounceEntry, AnnounceQuery } from "./maskBridgeCore";
 
@@ -41,9 +43,19 @@ type FramesRequest = {
   target: string;
 };
 type FramesResponse = { type: "frames-response"; requestId: string; from: string; result: MaskFramesInput | null };
-type BridgeMessage = AnnounceRequest | AnnounceResponse | FramesRequest | FramesResponse;
+/** 断面の窓（MPR・Slicer）が、表示中の塗りを聞く。`have` は前に受け取った印（窓ごと）。 */
+type VisibleRequest = { type: "visible-request"; requestId: string; from: string; keys: string[]; have: Record<string, string> };
+export interface VisibleReply {
+  windowId: string;
+  signature: string;
+  /** 印が `have` と同じなら null（画素は送り直さない）。 */
+  masks: SharedMask[] | null;
+  tooLarge: boolean;
+}
+type VisibleResponse = { type: "visible-response"; requestId: string; from: string; reply: VisibleReply };
+type BridgeMessage = AnnounceRequest | AnnounceResponse | FramesRequest | FramesResponse | VisibleRequest | VisibleResponse;
 
-const pending = new Map<string, (msg: AnnounceResponse | FramesResponse) => void>();
+const pending = new Map<string, (msg: AnnounceResponse | FramesResponse | VisibleResponse) => void>();
 
 function localSegmentations(): { segmentationId: string; label?: string }[] {
   try {
@@ -150,7 +162,17 @@ function onMessage(msg: BridgeMessage): void {
     if (!localSegmentations().some((s) => s.segmentationId === msg.segmentationId)) return;
     const result = extractMaskFrames(msg.segmentationId, msg.segmentIndex);
     post({ type: "frames-response", requestId: msg.requestId, from: selfId, result });
-  } else if (msg.type === "announce-response" || msg.type === "frames-response") {
+  } else if (msg.type === "visible-request") {
+    const found = visibleMasks(new Set(msg.keys));
+    const unchanged = msg.have[selfId] === found.signature;
+    const built = unchanged ? null : found.build();
+    post({
+      type: "visible-response",
+      requestId: msg.requestId,
+      from: selfId,
+      reply: { windowId: selfId, signature: found.signature, masks: built?.masks ?? null, tooLarge: built?.tooLarge ?? false },
+    });
+  } else if (msg.type === "announce-response" || msg.type === "frames-response" || msg.type === "visible-response") {
     pending.get(msg.requestId)?.(msg);
   }
 }
@@ -168,6 +190,7 @@ function post(msg: BridgeMessage): void {
 }
 // import 時点で受信側として即座に待ち受ける（他ウィンドウからの announce/frames 要求に応答するため）。
 ensureChannel();
+watchMaskRevisions();
 
 function newRequestId(): string {
   return `${selfId}-${Math.random().toString(36).slice(2)}`;
@@ -220,6 +243,23 @@ export function requestRemoteMaskFrames(
       done = true;
       pending.delete(requestId);
       resolve(null);
+    }, timeoutMs);
+  });
+}
+
+/** ほかの窓が表示中の塗りを集める（`keys` は自分の断面の元画像の鍵）。 */
+export function requestVisibleMasks(keys: string[], have: Record<string, string>, timeoutMs = 500): Promise<VisibleReply[]> {
+  if (!ensureChannel() || !keys.length) return Promise.resolve([]);
+  const requestId = newRequestId();
+  const replies: VisibleReply[] = [];
+  return new Promise((resolve) => {
+    pending.set(requestId, (msg) => {
+      if (msg.type === "visible-response" && msg.requestId === requestId) replies.push(msg.reply);
+    });
+    post({ type: "visible-request", requestId, from: selfId, keys, have });
+    setTimeout(() => {
+      pending.delete(requestId);
+      resolve(replies);
     }, timeoutMs);
   });
 }
