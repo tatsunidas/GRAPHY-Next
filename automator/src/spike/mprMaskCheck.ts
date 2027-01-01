@@ -294,6 +294,9 @@ async function main(): Promise<void> {
       check(JSON.stringify(items.sort()) === JSON.stringify(["Block", "Lshape"]), `${name}: 名前の一覧が 2 件`, items);
       await mpr.waitForTimeout(1_000);
       await mpr.screenshot({ path: path.join(OUT, `${name}-1-mpr.png`) });
+      // 元の画像の DICOM の窓（450/900）が使われる。傾きの補正・補間で組み直した体積でも同じ。
+      const source = await mpr.locator("[data-origin]").first().getAttribute("data-origin");
+      check(source === "header", `${name}: 窓の出どころは DICOM`, source);
       if (name === "tilt") check(/20\.0/.test(await mpr.locator("body").innerText()), "tilt: ボリュームは傾き補正されている");
       for (const [i, plane] of ["axial", "sagittal", "coronal"].entries()) {
         const m = await compareMpr(mpr, i);
