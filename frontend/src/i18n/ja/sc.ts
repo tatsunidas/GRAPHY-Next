@@ -33,7 +33,7 @@ const dict: Record<string, string> = {
   "sc.brushSmaller": "ブラシを小さくする（ブラシ・消しゴムの使用中）",
   "sc.brushLarger": "ブラシを大きくする（ブラシ・消しゴムの使用中）",
   "sc.toolRoiRange": "ROI 範囲選択",
-  "sc.toolCrosshairs": "Crosshairs（MPR 連動十字線）",
+  "sc.toolCrosshairs": "MPR の十字線の表示・非表示",
   "sc.navNextSlice": "次のスライスへ",
   "sc.navPrevSlice": "前のスライスへ",
   "sc.navNextSeries": "次のシリーズへ",

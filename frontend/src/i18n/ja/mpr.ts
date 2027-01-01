@@ -90,5 +90,17 @@ const dict: Record<string, string> = {
   "mpr.aiSeg": "AI 分割",
   "mpr.aiSeg.hint": "院内の推論サーバーで、点・箱・なぞりからマスクを作ります",
   "mpr.aiSeg.unavailable": "範囲・連結・複数の時相やチャンネルで開いた MPR では使えません。シリーズ全体を開いてください。",
+  "mpr.crosshair.shown": "十字線: 表示（C）",
+  "mpr.crosshair.hidden": "十字線: 非表示（C）",
+  "mpr.crosshair.hint": "十字線の線だけを消します（C キー）。消していても、クリックでほかの面が移ります。",
+  "mpr.points.label": "目印",
+  "mpr.points.place": "打つ",
+  "mpr.points.stop": "打つのを終える",
+  "mpr.points.none": "目印なし",
+  "mpr.points.select": "目印を選ぶ",
+  "mpr.points.go": "そこへ移る",
+  "mpr.points.slabNote": "厚みのある表示では目印を打てません（奥行きが決まらないため）。",
+  "mpr.points.vrNote": "ボリュームレンダリングは断面ではないため、目印は出さず、打てません。",
+  "mpr.points.aiNote": "AI 分割のパネルを開いている間は目印を打てません。",
 };
 export default dict;
