@@ -94,6 +94,22 @@ export function imageIdForXaFrame(
   return `${base}&frame=${Math.max(0, Math.floor(frame)) + 1}`;
 }
 
+/**
+ * レポートのキー画像（保存されたフレーム番号は **1 始まり**、単一フレーム・番号なしは null）の imageId。
+ * フレームはファイル内のフレーム指定で読む。backend の切り出し（`/frames/{0 始まり}/file`）は圧縮した XA・US を返せない。
+ */
+export function imageIdForKeyImage(
+  mode: ViewerMode,
+  sopUid: string,
+  frameNumber: number | null | undefined,
+  studyUid?: string,
+  seriesUid?: string,
+): string {
+  return frameNumber == null
+    ? imageIdForInstance(mode, sopUid, studyUid, seriesUid)
+    : imageIdForXaFrame(mode, sopUid, frameNumber - 1, studyUid, seriesUid);
+}
+
 /** backend が切り出して配る形（`/instances/{sop}/frames/{n}/file`）の n。その形でなければ null。 */
 export function extractedFrameOfImageId(imageId: string): number | null {
   const m = /\/instances\/[^/]+\/frames\/(\d+)\/file/.exec(imageId);
