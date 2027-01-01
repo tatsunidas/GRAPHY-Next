@@ -240,17 +240,13 @@ export function projectSamples(samples: SlabSample[], size: number, projection: 
   return out;
 }
 
-/** 合成スライスの IImage を組み立てて返す（cache への put は cornerstone 側が行うため呼ばない）。 */
-async function computeThickSlabImage(imageId: string): Promise<Record<string, unknown>> {
-  const parsed = parseThickSlabImageId(imageId);
-  if (!parsed) throw new Error(`thickslab: bad imageId ${imageId}`);
-  const session = sessions.get(parsed.token);
-  if (!session) throw new Error(`thickslab: session not found (${parsed.token})`);
+interface SlabBin { z0: number; z1: number; f: number }
 
+/** 合成に使うサンプル面（各ビン中心の zSample と、その floor/ceil スライス＝Z 方向 1D 線形補間の 2 枚）。 */
+function slabBins(session: ThickSlabSession, dz: number): SlabBin[] {
   const { nativeIds, spacingZmm, thicknessMm, slicesPerStep } = session;
   const nZ = nativeIds.length;
-  const center = digitalToFractionalOriginalZ(parsed.dz, slicesPerStep, nZ);
-  const centerNativeId = centerNativeIdFor(session, parsed.dz);
+  const center = digitalToFractionalOriginalZ(dz, slicesPerStep, nZ);
 
   // 厚み範囲を [0, nZ-1] にクランプ（端はパディング/ミラーせず実効厚が縮む＝本家準拠）。
   const halfSlices = (thicknessMm / 2) / spacingZmm;
@@ -259,22 +255,42 @@ async function computeThickSlabImage(imageId: string): Promise<Record<string, un
 
   // サブサンプル点数 = 範囲(mm)/等方ステップ（1..64）。範囲ゼロ（薄すぎ）なら 1 点。
   const rangeMm = (zEnd - zStart) * spacingZmm;
-  const step = isotropicStepMm(centerNativeId);
+  const step = isotropicStepMm(centerNativeIdFor(session, dz));
   const n = clamp(Math.round(rangeMm / step) || 1, 1, MAX_SUBSAMPLES);
   const binWidth = n > 0 ? (zEnd - zStart) / n : 0;
 
-  // 各ビン中心の zSample と、その floor/ceil スライス（Z 方向 1D 線形補間の 2 枚）。
-  interface Bin { z0: number; z1: number; f: number }
-  const bins: Bin[] = new Array(n);
-  const need = new Set<number>();
+  const bins: SlabBin[] = new Array(n);
   for (let k = 0; k < n; k++) {
     const zSample = clamp(zStart + binWidth * (k + 0.5), 0, nZ - 1);
     const z0 = Math.floor(zSample);
     const z1 = Math.min(z0 + 1, nZ - 1);
     bins[k] = { z0, z1, f: zSample - z0 };
-    need.add(z0);
-    need.add(z1);
   }
+  return bins;
+}
+
+/** 合成画像の画素に使う全スライスの imageId。合成画像でなければ null、セッションが無ければ空。 */
+export function thickSlabSliceImageIds(imageId: string): string[] | null {
+  const parsed = parseThickSlabImageId(imageId);
+  if (!parsed) return null;
+  const session = sessions.get(parsed.token);
+  if (!session) return [];
+  const used = new Set(slabBins(session, parsed.dz).flatMap((b) => [b.z0, b.z1]));
+  return Array.from(used, (z) => session.nativeIds[z]);
+}
+
+/** 合成スライスの IImage を組み立てて返す（cache への put は cornerstone 側が行うため呼ばない）。 */
+async function computeThickSlabImage(imageId: string): Promise<Record<string, unknown>> {
+  const parsed = parseThickSlabImageId(imageId);
+  if (!parsed) throw new Error(`thickslab: bad imageId ${imageId}`);
+  const session = sessions.get(parsed.token);
+  if (!session) throw new Error(`thickslab: session not found (${parsed.token})`);
+
+  const { nativeIds, thicknessMm } = session;
+  const centerNativeId = centerNativeIdFor(session, parsed.dz);
+
+  const bins = slabBins(session, parsed.dz);
+  const need = new Set(bins.flatMap((b) => [b.z0, b.z1]));
 
   // 必要なネイティブスライスだけ校正済み float で取得（近傍のみ＝軽量。既存プリフェッチには非依存）。
   const slices = new Map<number, Float32Array | null>();

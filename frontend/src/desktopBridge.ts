@@ -637,7 +637,7 @@ export interface GraphyDesktop {
   /** レポートの下書き: 複数の画像と指示を送る。送る前の確認は main が出す。宛先とモデルは指定できない。 */
   aiReportDraft?: (req: {
     prompt: string;
-    images: { base64: string; mask: "masked" | "none" | "not-applied"; burnedIn: boolean; label: string }[];
+    images: { base64: string; mask: "masked" | "none" | "not-applied"; burnedIn: boolean; burnedInUnknown?: boolean; label: string }[];
   }) => Promise<AiReportDraftResult>;
   /** 画像 → 画像（アシスタント窓だけ）。送る前の確認は main が出す。 */
   aiImageGenerate?: (req: { prompt: string; imageBase64: string; origin?: AiImageOrigin }) => Promise<AiImageGenerateResult>;

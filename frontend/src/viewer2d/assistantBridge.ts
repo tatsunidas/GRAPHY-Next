@@ -49,6 +49,7 @@ export interface CapturedImage {
   mask?: "masked" | "none" | "not-applied";
   /** タグが「画素に文字が焼き込まれている」と言っている。 */
   burnedIn?: boolean;
+  burnedInUnknown?: boolean;
   /** 確認の窓に出す説明（モダリティとシリーズ番号）。 */
   label?: string;
   /** 元の画像（派生シリーズとして保存するときの出所）。AI には送らない。 */

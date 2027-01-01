@@ -41,7 +41,8 @@ function showSend(info, s) {
   if (notApplied || none) {
     $("mask").hidden = false;
     const tag = info.images.some((i) => masked(i) && i.mask !== "masked" && i.burnedIn);
-    $("mask-text").textContent = (notApplied ? s.notApplied : s.noMask) + (tag ? " " + s.burnedInTag : "");
+    const unknown = info.images.some((i) => masked(i) && i.mask !== "masked" && i.burnedInUnknown);
+    $("mask-text").textContent = (notApplied ? s.notApplied : s.noMask) + (tag ? " " + s.burnedInTag : "") + (unknown ? " " + s.burnedInUnknown : "");
     $("mask-how").textContent = s.noMaskHow;
   }
 

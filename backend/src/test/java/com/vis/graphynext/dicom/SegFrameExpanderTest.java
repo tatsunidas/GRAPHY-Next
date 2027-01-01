@@ -107,4 +107,21 @@ class SegFrameExpanderTest {
         assertEquals(4, layout.nZ());
         assertEquals(4, layout.cells().size());
     }
+
+    /** 焼き込みの有無の属性は元のまま写す。無いものを足さない（「なし」にしない）。 */
+    @Test
+    void extractFrame_keepsBurnedInAnnotation() throws Exception {
+        for (String value : new String[] { "YES", "NO", null }) {
+            Attributes ds = segInstance("1.2.3", 2);
+            ds.setInt(Tag.BitsAllocated, org.dcm4che3.data.VR.US, 8);
+            ds.setBytes(Tag.PixelData, org.dcm4che3.data.VR.OB, new byte[32]);
+            if (value != null) ds.setString(Tag.BurnedInAnnotation, org.dcm4che3.data.VR.CS, value);
+            byte[] part10 = SegFrameExpander.extractFrame(ds, 1);
+            try (org.dcm4che3.io.DicomInputStream in = new org.dcm4che3.io.DicomInputStream(new java.io.ByteArrayInputStream(part10))) {
+                Attributes out = in.readDataset(-1, -1);
+                assertEquals(value != null, out.contains(Tag.BurnedInAnnotation), "属性の有無 " + value);
+                assertEquals(value, out.getString(Tag.BurnedInAnnotation));
+            }
+        }
+    }
 }

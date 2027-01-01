@@ -26,7 +26,7 @@ import { openFirstSeriesInViewer } from "../checklist/items/shared/helpers.js";
 import { createStepRecorder } from "../checklist/types.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { McpStdio } from "./mcpStdioClient.js";
-import { burnFrameMaskSection, openBurnFrameViewer } from "./burnFrameShared.js";
+import { burnFrameMaskSection, burnStackSection, openBurnFrameViewer } from "./burnFrameShared.js";
 
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "mcp-capture");
 const SAMPLE = process.argv[2] ?? path.join(os.homedir(), "graphy-demo-samples", "HASSAKU_DCM");
@@ -196,6 +196,31 @@ async function main(): Promise<void> {
       if (r.isError || c?.type !== "image") throw new Error(`capture: ${JSON.stringify(r.content)}`);
       return { dataUrl: `data:${c.mimeType};base64,${c.data}` };
     }, check, OUT_DIR);
+
+    console.log("\n[5c] 確認の文: 焼き込みありの記録・塗れていない");
+    const askDetail = async () => (await captureAsks()).at(-1)?.detail ?? "";
+    for (const burned of ["YES", "NO", undefined] as const) {
+      await openBurnFrameViewer(d, OUT_DIR, burned);
+      const r = await mcp.callRaw("capture_viewer_image", {});
+      const detail = await askDetail();
+      check(!r.isError && /焼き込まれていないか/.test(detail), `前提（${burned ?? "属性なし"}）: 確認が出て画像が返る`);
+      check(/焼き込みあり/.test(detail) === (burned === "YES") && !/確かめられません/.test(detail), `確認の文の「焼き込みあり」は記録が YES のときだけ（${burned ?? "属性なし"}）`, detail);
+      check(!/塗れていません/.test(detail), `マスクが無ければ「塗れていない」を出さない（${burned ?? "属性なし"}）`, detail);
+    }
+
+    console.log("\n[5d] 厚みスライス・断面の表示（返す画像の画素と確認の文）");
+    await burnStackSection(d, async () => {
+      const r = await mcp!.callRaw("capture_viewer_image", {});
+      const c = r.content[0];
+      if (r.isError || c?.type !== "image") throw new Error(`capture: ${c?.text}`);
+      const detail = await askDetail();
+      return {
+        dataUrl: `data:${c.mimeType};base64,${c.data}`,
+        mask: /塗れていません/.test(detail) ? "not-applied" : undefined,
+        burnedIn: /焼き込みあり/.test(detail),
+        burnedInUnknown: /確かめられません/.test(detail),
+      };
+    }, check, OUT_DIR, false);
 
     console.log("\n[6] 本物のダイアログに答えないまま 120 秒");
     await d.app.evaluate(({ dialog }) => {

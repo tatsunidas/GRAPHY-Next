@@ -346,6 +346,8 @@ public final class SegFrameExpander {
         out.setString(Tag.StudyInstanceUID, VR.UI, ds.getString(Tag.StudyInstanceUID));
         out.setString(Tag.SeriesInstanceUID, VR.UI, ds.getString(Tag.SeriesInstanceUID));
         out.setString(Tag.Modality, VR.CS, ds.getString(Tag.Modality, "OT"));
+        // 焼き込みの有無は元のまま写す（送る前の確認が読む。無いものは足さない）
+        out.addSelected(ds, new int[] { Tag.BurnedInAnnotation });
         out.setInt(Tag.Rows, VR.US, rows);
         out.setInt(Tag.Columns, VR.US, cols);
         out.setInt(Tag.SamplesPerPixel, VR.US, 1);

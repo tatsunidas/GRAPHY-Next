@@ -23,7 +23,7 @@ const hashOf = (base64) => crypto.createHash("sha256").update(base64).digest("he
  * @param {{confirm: (info: object) => Promise<boolean>, log: (entry: object) => void}} deps
  */
 function createImageGate({ confirm, log }) {
-  /** hash → {mask, label, burnedIn} */
+  /** hash → {mask, label, burnedIn, burnedInUnknown} */
   const captures = new Map();
   /** sessionId → Set(`${endpoint}|${hash}`)。同じ会話で同じ宛先へ承認済みの画像（往復で再び送る分）を聞き直さない。 */
   const approved = new Map();
@@ -40,6 +40,7 @@ function createImageGate({ confirm, log }) {
       mask: info && ["masked", "none", "not-applied"].includes(info.mask) ? info.mask : "not-applied",
       label: info && typeof info.label === "string" ? info.label.slice(0, 120) : "",
       burnedIn: !!(info && info.burnedIn),
+      burnedInUnknown: !!(info && info.burnedInUnknown),
     });
     trim(captures, MAX_CAPTURES);
   }
@@ -52,6 +53,7 @@ function createImageGate({ confirm, log }) {
         mask: ["masked", "none", "not-applied"].includes(image.mask) ? image.mask : "not-applied",
         label: typeof image.label === "string" ? image.label.slice(0, 120) : "",
         burnedIn: image.burnedIn === true,
+        burnedInUnknown: image.burnedInUnknown === true,
       };
     }
     const hit = captures.get(hashOf(image.base64));

@@ -140,3 +140,17 @@ test("文面: 輪郭化は塗りの名前（1 行にして）と枚数・隠す�
   assert.match(t.detail, /undo_viewer_action/);
   assert.match(writeConfirmText("c", "maskToContour", { mask: "m1" }).detail, /（名前なし）\n塗りのあるスライス: 不明/);
 });
+
+test("captureConfirmText: 焼き込みありの記録・不明・塗れていないは、そのときだけ行を足す", () => {
+  const { captureConfirmText } = require("./mcpConfirm");
+  const detail = (image) => captureConfirmText("c", { w: 10, h: 10, ...image }).detail;
+  for (const image of [{}, { mask: "none" }, { mask: "masked", burnedIn: false }]) {
+    assert.doesNotMatch(detail(image), /焼き込みあり|確かめられません|塗れていません/);
+  }
+  assert.match(detail({ burnedIn: true, mask: "none" }), /焼き込みあり/);
+  assert.doesNotMatch(detail({ burnedIn: true, mask: "none" }), /塗れていません|確かめられません/);
+  assert.match(detail({ mask: "not-applied" }), /塗れていません/);
+  assert.doesNotMatch(detail({ mask: "not-applied" }), /焼き込みあり/);
+  assert.match(detail({ burnedInUnknown: true }), /確かめられません/);
+  assert.match(detail({ burnedIn: true }), /焼き込まれていないか確認/); // 元の文は残る
+});

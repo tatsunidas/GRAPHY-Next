@@ -391,6 +391,8 @@ public final class ParametricMapFrameExpander {
             }
         }
         out.setString(Tag.Modality, VR.CS, ds.getString(Tag.Modality, "OT"));
+        // 焼き込みの有無は元のまま写す（送る前の確認が読む。無いものは足さない）
+        out.addSelected(ds, new int[] { Tag.BurnedInAnnotation });
         out.setInt(Tag.InstanceNumber, VR.IS, ds.getInt(Tag.InstanceNumber, frame + 1));
         out.setInt(Tag.Rows, VR.US, rows);
         out.setInt(Tag.Columns, VR.US, cols);
