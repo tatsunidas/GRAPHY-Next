@@ -1,4 +1,5 @@
 import { cornerstonePreScaleFix } from "./vite.cornerstonePreScaleFix";
+import { cornerstoneColorFix } from "./vite.cornerstoneColorFix";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { cpSync } from "node:fs";
@@ -45,7 +46,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   root: "portable",
   base: "./",
-  plugins: [portableStubs(path.join(here, "src"), path.join(here, "portable/src/shims")), react(), copyIcons(), cspPlugin(), cornerstonePreScaleFix()],
+  plugins: [portableStubs(path.join(here, "src"), path.join(here, "portable/src/shims")), react(), copyIcons(), cspPlugin(), cornerstonePreScaleFix(), cornerstoneColorFix()],
   // 本番ビルドは worker を別の Rollup で束ねるため、plugins とは別に渡す。
   worker: { format: "es", plugins: () => [cornerstonePreScaleFix()] },
   optimizeDeps: { exclude: ["@cornerstonejs/dicom-image-loader"], include: ["dicom-parser"] },

@@ -20,6 +20,8 @@ import { prepareMaskDelete } from "./deleteUndo";
 import { cache, imageLoader } from "@cornerstonejs/core";
 import { segmentation as csSeg, Enums as csToolsEnums } from "@cornerstonejs/tools";
 import { scopeBaseOf } from "./phaseRoi";
+import { notifyPhaseView, sameStack } from "./phaseStacks";
+import { adoptPhaseMask, getNewPaintPhaseMode, phaseInfo, phasePlaneSets, showPhaseMasks } from "./maskPhases";
 import { getViewerContext } from "./viewerContext";
 import {
   setRoiMaskMeta,
@@ -158,6 +160,11 @@ function createStackSeg(viewportId: string, sourceImageIds: string[], stackKey: 
     Object.assign(meta, { patientKey: ctx.patientKey, seriesLabel: ctx.seriesLabel, scope: sc, origin: sc });
   }
   setRoiMaskMeta(segmentationId, meta);
+  const stacks = ctx?.phaseStacks;
+  if (stacks && sameStack(stacks[ctx.t] ?? [], sourceImageIds)) {
+    adoptPhaseMask(segmentationId, stacks, ctx.t, getNewPaintPhaseMode());
+    notifyPhaseView();
+  }
   const entry = byViewport.get(viewportId);
   if (entry && entry.stackKey === stackKey) entry.segIds.push(segmentationId);
   else byViewport.set(viewportId, { stackKey, segIds: [segmentationId] });
@@ -269,6 +276,7 @@ export async function prepareStackSegmentation(
 export function reattachStackSegmentations(viewportId: string, sourceImageIds: string[]): void {
   if (!sourceImageIds.length) return;
   const stackKey = syncStack(viewportId, sourceImageIds);
+  showPhaseMasks(sourceImageIds);
   const stack = new Set(sourceImageIds);
   const all = ((segState.getSegmentations?.() ?? []) as { segmentationId: string }[]).map((s) => s.segmentationId);
   for (const segmentationId of all) {
@@ -286,6 +294,7 @@ export function reattachStackSegmentations(viewportId: string, sourceImageIds: s
     } catch {
       continue;
     }
+    restoreHidden(viewportId, segmentationId);
     // ブラシで作ったものは、このタイルの塗り先の候補に戻す。
     if (!segmentationId.startsWith("graphy-seg-")) continue;
     const entry = byViewport.get(viewportId);
@@ -293,6 +302,20 @@ export function reattachStackSegmentations(viewportId: string, sourceImageIds: s
     else byViewport.set(viewportId, { stackKey, segIds: [segmentationId] });
   }
   activatePaintTarget(viewportId, sourceImageIds);
+}
+
+/** 時相を切り替える前に消していた番号（表示を付け直すと全部が表示に戻るため、控えて戻す）。 */
+const hidden = new Map<string, number[]>();
+
+function restoreHidden(viewportId: string, segmentationId: string): void {
+  const key = `${viewportId}|${segmentationId}`;
+  for (const index of hidden.get(key) ?? []) setSegmentVisible(segmentationId, index, false);
+  hidden.delete(key);
+}
+
+/** 塗り 1 件を、表示中の並びに出せるなら出す（取り込み・復元で、別の時相の並びに書いた直後に使う）。 */
+export function presentPhaseMask(viewportId: string, sourceImageIds: string[]): void {
+  if (sourceImageIds.length) reattachStackSegmentations(viewportId, sourceImageIds);
 }
 
 const csVisibility = csSeg.config.visibility as any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -366,6 +389,16 @@ export function removeMaskSegment(
     return "mask";
   }
   try { csSeg.removeSegment(segmentationId, segmentIndex, { setNextSegmentAsActive: false }); } catch { /* ignore */ }
+  // 時相ごとの塗りは、表示していない時相の画素も 0 にする
+  for (const set of phasePlaneSets(segmentationId) ?? []) {
+    for (const id of set.labelmapIds) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const vm = (cache.getImage(id) as any)?.voxelManager;
+      if (!vm) continue;
+      const n = vm.getScalarDataLength() as number;
+      for (let i = 0; i < n; i++) if (vm.getAtIndex(i) === segmentIndex) vm.setAtIndex(i, 0);
+    }
+  }
   const labels = { ...(getRoiMaskMeta(segmentationId)?.segmentLabels ?? {}) };
   delete labels[String(segmentIndex)];
   setRoiMaskMeta(segmentationId, { segments: remaining, segmentLabels: labels });
@@ -376,6 +409,10 @@ export function removeMaskSegment(
 
 /** ビューポート破棄時のクリーンアップ。 */
 export function disposeViewportSegmentation(viewportId: string): void {
+  for (const { segmentationId } of (segState.getSegmentations?.() ?? []) as { segmentationId: string }[]) {
+    if (!phaseInfo(segmentationId) || !viewportIdsOf(segmentationId).includes(viewportId)) continue;
+    hidden.set(`${viewportId}|${segmentationId}`, getMaskSegments(segmentationId).filter((i) => !getSegmentVisible(segmentationId, i)));
+  }
   byViewport.delete(viewportId);
   if (lastSegViewport?.viewportId === viewportId) lastSegViewport = null;
   try {

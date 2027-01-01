@@ -149,7 +149,8 @@ public class MediaAnonymizer {
     /** 画素の中の付帯情報を扱える転送構文（非圧縮・RLE は付帯情報の入る場所が無い）。 */
     private static boolean supportedSyntax(String ts) {
         return ts == null || PixelCodec.isUncompressed(ts) || UID.RLELossless.equals(ts)
-                || UID.DeflatedExplicitVRLittleEndian.equals(ts) || isJpeg(ts) || isJpeg2000(ts);
+                || UID.DeflatedExplicitVRLittleEndian.equals(ts) || UID.DeflatedImageFrameCompression.equals(ts)
+                || isJpeg(ts) || isJpeg2000(ts);
     }
 
     public Session session(AnonymizeConfig cfg, String patientName, String patientId) {

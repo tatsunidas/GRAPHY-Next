@@ -112,6 +112,17 @@ export function frameOfImageId(imageId: string): number | null {
 }
 
 /**
+ * imageId が指す DICOM のフレーム番号（**1 始まり**）。フレーム指定の 2 つの形（`&frame=N` と
+ * `/frames/{0 始まり}/file`）の両方を読む。指定が無ければ null。モザイクの `/frames/` はタイルの番号。
+ */
+export function frameNumberOfImageId(imageId: string): number | null {
+  const inLoader = frameOfImageId(imageId);
+  if (inLoader !== null) return inLoader + 1;
+  const m = /\/instances\/[^/]+\/frames\/(\d+)\/file/.exec(imageId);
+  return m ? Number(m[1]) + 1 : null;
+}
+
+/**
  * imageId から SOPInstanceUID を取り出す（`/instances/{sop}/file` 形式の URL 前提）。
  * 取れなければ null。GSPS/SR の参照を組むときに使う。
  */

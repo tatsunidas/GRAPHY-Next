@@ -578,6 +578,7 @@ export interface RawPainted {
   name: string;
   slices: number;
   visible: boolean;
+  time?: { scope: "shared" | "each" | "single"; count: number; at: number };
 }
 
 /** 内部の ID は出さない。名前は利用者の自由記述（氏名が入る事故がある）なので、`includeLabels` のときだけ。 */
@@ -588,6 +589,7 @@ export function projectPainted(raw: readonly RawPainted[], opts: { includeLabels
     segment: r.segIndex,
     slices: r.slices,
     visible: r.visible,
+    ...(r.time ? { time: { scope: r.time.scope, count: r.time.count, at: r.time.at } } : {}),
     ...(opts.includeLabels && r.name ? { label: r.name.slice(0, 80) } : {}),
   }));
   return { painted, ...(raw.length > MAX_LISTED_PAINTED ? { truncated: true } : {}) };

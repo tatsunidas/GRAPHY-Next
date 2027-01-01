@@ -28,9 +28,10 @@ import java.util.Set;
  * FrameOfReferenceUID の画像シリーズを候補に挙げて {@code NEEDS_CONFIRMATION} とし、<b>候補が 1 つでも
  * 自動では確定しない</b>（取り違えると別の画像の特徴量が黙って出るため）。
  *
- * <p>セグメントは {@link SegReadService#readSegments} が返す「前景のあるもの」だけで、
+ * <p>セグメントは {@link SegReadService#readEachSegments} が返す「前景のあるもの」だけで、
  * {@code maskChannel} はその番号の昇順の添字（{@code RadiomicsMapEngine} が SEG のチャンネルを
- * そう並べるため）。前景のあるセグメントが無い SEG は {@code EXCLUDED} にする。空のマスクを
+ * そう並べるため）。シリーズ内の複数の SEG が同じ番号を使うと、同じチャンネルに混ざるので {@code EXCLUDED} にする。
+ * 前景のあるセグメントが無い SEG は {@code EXCLUDED} にする。空のマスクを
  * {@code RadiomicsMapEngine} に渡すと全面マスクで計算されるので、ここで必ず止める。
  */
 @Component
@@ -58,7 +59,7 @@ public class SegSourceResolver {
 
     @FunctionalInterface
     interface SegmentReader {
-        /** 前景のあるセグメント（番号の昇順）。SEG でなければ空。 */
+        /** シリーズ内の全 SEG の、前景のあるセグメント（番号の昇順。件どうしで番号が重なれば重なったまま）。SEG でなければ空。 */
         List<SegmentInfo> read(String studyUid, String seriesUid) throws IOException;
     }
 
@@ -77,15 +78,10 @@ public class SegSourceResolver {
         this(studyUid -> repo.findSeriesSummaries(studyUid).stream()
                         .map(s -> new SeriesInfo(s.getSeriesInstanceUid(), s.getModality())).toList(),
                 (studyUid, seriesUid) -> readHeader(storage, studyUid, seriesUid),
-                (studyUid, seriesUid) -> {
-                    SegImportResult r = segReader.readSegments(studyUid, seriesUid);
-                    if (r == null) {
-                        return List.of();
-                    }
-                    return r.segments().stream()
-                            .sorted(java.util.Comparator.comparingInt(SegImportResult.Segment::number))
-                            .map(s -> new SegmentInfo(s.number(), s.label())).toList();
-                },
+                (studyUid, seriesUid) -> segReader.readEachSegments(studyUid, seriesUid).stream()
+                        .flatMap(r -> r.segments().stream())
+                        .sorted(java.util.Comparator.comparingInt(SegImportResult.Segment::number))
+                        .map(s -> new SegmentInfo(s.number(), s.label())).toList(),
                 (studyUid, seriesUid) -> storage.seriesLayout(studyUid, seriesUid).frameOfReferenceUID());
     }
 
@@ -101,14 +97,22 @@ public class SegSourceResolver {
     private static SegHeader readHeader(DicomStorageService storage, String studyUid, String seriesUid)
             throws IOException {
         List<Path> files = storage.resolveFiles(studyUid, List.of(seriesUid));
+        SegHeader all = null;
         for (Path f : files) {
             Attributes ds;
             try (DicomInputStream in = new DicomInputStream(f.toFile())) {
                 ds = in.readDataset(-1, Tag.PixelData);
             }
-            return headerOf(ds);
+            SegHeader one = headerOf(ds);
+            if (all == null) {
+                all = one;
+            } else {
+                List<String> refs = new ArrayList<>(all.referencedSeriesUids());
+                one.referencedSeriesUids().stream().filter(u -> !refs.contains(u)).forEach(refs::add);
+                all = new SegHeader(refs, all.frameOfReferenceUid());
+            }
         }
-        return null;
+        return all;
     }
 
     static SegHeader headerOf(Attributes ds) {
@@ -165,6 +169,12 @@ public class SegSourceResolver {
         if (segs.isEmpty() || header == null) {
             out.add(BatchPair.excluded(studyUid, segUid, null, null,
                     "前景のあるセグメントがありません（マスクが空）"));
+            return;
+        }
+
+        if (segs.stream().map(SegmentInfo::number).distinct().count() < segs.size()) {
+            out.add(BatchPair.excluded(studyUid, segUid, null, null,
+                    "シリーズ内の複数の SEG が同じセグメント番号を使っているため、どの塗りかを決められません"));
             return;
         }
 

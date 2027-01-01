@@ -139,6 +139,17 @@ class SegSourceResolverTest {
     }
 
     @Test
+    void sameSegmentNumberInSeveralSegsOfOneSeriesIsExcluded() {
+        SegSourceResolver r = resolver(
+                List.of(info("CT", "CT"), info("SEG1", "SEG")),
+                Map.of("SEG1", new SegSourceResolver.SegHeader(List.of("CT"), "F")),
+                Map.of("SEG1", segs(1, 1, 2)), Map.of());
+        List<BatchPair> pairs = r.resolve(List.of("ST"));
+        assertEquals(1, pairs.size());
+        assertEquals(BatchPair.Status.EXCLUDED, pairs.get(0).status());
+    }
+
+    @Test
     void nonImageSeriesAreNeverSourceCandidates() {
         SegSourceResolver r = resolver(
                 List.of(info("RT", "RTSTRUCT"), info("SR1", "SR"), info("SEG1", "SEG")),

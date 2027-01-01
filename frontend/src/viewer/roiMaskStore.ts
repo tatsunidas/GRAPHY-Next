@@ -10,7 +10,12 @@
  * 将来は patientKey・ZCT scope を作成時に捕捉して紐付ける（`fw/roi-manager-design.md` 参照）。
  */
 
+import type { RegridInfo } from "./segRegrid";
+
 export type DimScope = number | "all";
+
+/** 時相のあるシリーズの塗りの範囲。全時相で 1 つの形を共有／時相ごとに別の形。 */
+export type MaskPhaseMode = "shared" | "each";
 
 export interface RoiScope {
   studyUid?: string;
@@ -21,12 +26,12 @@ export interface RoiScope {
 }
 
 /** scope → 表示文字列。保存は 0 始まりだが、ビューアのスライス番号に合わせて表示は 1 始まり。 */
-export function formatScope(s: RoiScope | undefined, phase?: { index: number; total: number }): string {
+export function formatScope(s: RoiScope | undefined, phase?: { index: number; total: number }, time?: string): string {
   if (!s) return "";
   const z = s.z === "all" ? "Z:all" : `z${(s.z ?? 0) + 1}`;
   const c = s.c === "all" ? "C:all" : `c${(s.c ?? 0) + 1}`;
   // 時間連結の時相は、元のシリーズの中の t ではなく、連結の中の番号で出す（タイルの T と同じ）。
-  const tt = s.t === "all" ? "T:all" : phase ? `T${phase.index + 1}/${phase.total}` : `t${(s.t ?? 0) + 1}`;
+  const tt = time ?? (s.t === "all" ? "T:all" : phase ? `T${phase.index + 1}/${phase.total}` : `t${(s.t ?? 0) + 1}`);
   return `${z} ${c} ${tt}`;
 }
 
@@ -50,6 +55,10 @@ export interface RoiMaskMeta {
   segments?: number[];
   /** segment index → 名前（SEG の SegmentLabel・プラグインのラベル表）。ROI マネージャのセグメントの札に出す。 */
   segmentLabels?: Record<string, string>;
+  /** DICOM SEG の格子をそろえ直して取り込んだ内容（ROI の行に出す）。 */
+  regrid?: RegridInfo;
+  /** 時相のあるシリーズの塗りの範囲。無ければ、作ったときの時相の画像だけに出る。 */
+  phase?: MaskPhaseMode;
   /** 塗り ROI のロックした番号。塗る・消す・整形で変わらない。 */
   lockedSegments?: number[];
   /** このマスクを直近 SEG 書き出しした先（再書き出し時、standalone なら旧シリーズを自動削除して

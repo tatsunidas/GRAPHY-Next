@@ -15,7 +15,7 @@ vi.mock("./roiPersistenceApi", () => ({
 }));
 vi.mock("../log", () => ({ log: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() } }));
 
-const { flushRoiSavesForUnload, loadRois, registerRoiCollector, resetRoiSaveState, saveRoiNow, scheduleRoiSave, setSolidsForSeries, subscribeRoiSave } =
+const { flushRoiSavesForUnload, getBoxes, loadRois, registerRoiCollector, removeBox, saveBox, resetRoiSaveState, saveRoiNow, scheduleRoiSave, setSolidsForSeries, subscribeRoiSave } =
   await import("./roiSaveStore");
 
 const PK = "PAT-1";
@@ -67,7 +67,7 @@ describe("loadRois", () => {
 
   it("読めなくても例外にせず空を返す", async () => {
     fetchRoiDocument.mockRejectedValue(new Error("network error"));
-    expect(await loadRois(PK)).toEqual({ rois: [], deleted: [], analyses: [], solids: [], measures3d: [], geometry: [] });
+    expect(await loadRois(PK)).toEqual({ rois: [], deleted: [], analyses: [], solids: [], measures3d: [], geometry: [], boxes: [] });
   });
 });
 
@@ -371,5 +371,40 @@ describe("solid（MPR 窓＝収集関数なし）", () => {
     registerRoiCollector(PK, () => [roi("a")]);
     await saveRoiNow(PK);
     expect(saved().solids.map((x) => x.id)).toEqual(["u1"]);
+  });
+});
+
+describe("切り抜きの箱", () => {
+  const box = (id: string, updatedAt = "2026-12-31T00:00:00Z") => ({
+    id, label: id, studyUid: "st", seriesUid: "se", updatedAt,
+    center: [1, 2, 3] as [number, number, number], size: [4, 5, 6] as [number, number, number],
+    axes: [[1, 0, 0], [0, 1, 0], [0, 0, 1]] as [[number, number, number], [number, number, number], [number, number, number]],
+    frameOfReferenceUid: "for-1",
+  });
+  const savedJson = () => JSON.parse(saveRoiDocument.mock.calls[saveRoiDocument.mock.calls.length - 1][1] as string);
+
+  it("収集関数の無い窓（3D）でも保存でき、読み直すと同じ箱。消すと墓標になる", async () => {
+    await loadRois(PK);
+    expect((await saveBox(PK, box("b1"))).ok).toBe(true);
+    expect(savedJson().boxes).toEqual([box("b1")]);
+    expect(getBoxes(PK)).toEqual([box("b1")]);
+    fetchRoiDocument.mockResolvedValue({ patientKey: PK, json: JSON.stringify(savedJson()), roiCount: 0, updatedAt: "now", version: 1 });
+    resetRoiSaveState();
+    await loadRois(PK);
+    expect(getBoxes(PK)).toEqual([box("b1")]);
+    await removeBox(PK, "b1");
+    expect(savedJson().boxes).toBeUndefined();
+    expect(savedJson().deleted.map((t: { roiUid: string }) => t.roiUid)).toContain("b1");
+    expect(getBoxes(PK)).toEqual([]);
+  });
+
+  it("別の窓が保存した後の競合でも、箱は消えない", async () => {
+    await loadRois(PK);
+    registerRoiCollector(PK, () => [roi("r1")]);
+    const remote = JSON.stringify({ schema: 1, rois: [], deleted: [], boxes: [box("other")] });
+    saveRoiDocument.mockRejectedValueOnce(new Error("HTTP 409"));
+    fetchRoiDocument.mockResolvedValue({ patientKey: PK, json: remote, roiCount: 0, updatedAt: "now", version: 2 });
+    expect((await saveRoiNow(PK)).ok).toBe(true);
+    expect(savedJson().boxes).toEqual([box("other")]);
   });
 });

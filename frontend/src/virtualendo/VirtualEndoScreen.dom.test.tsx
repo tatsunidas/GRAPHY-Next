@@ -27,6 +27,7 @@ vi.mock("../api", async (orig) => ({
   ...(await orig<object>()),
   encodeFramesMp4: (...a: unknown[]) => encodeSpy(...a),
   fetchSeries: async () => segApi.series,
+  listDicomSegInstances: async () => [{ sopInstanceUid: "seg-sop", name: "SEG" }],
   readDicomSegSegments: async () => segApi.head,
   readDicomSeg: async () => segApi.frames,
 }));

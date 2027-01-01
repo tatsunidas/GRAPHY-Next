@@ -2,6 +2,8 @@
  * 値の変換（Rescale）と窓が機能グループにある Enhanced 画像の確認（実アプリ＋合成 DICOM）。
  *   - 2D: 各フレームの画素値・カーソルの値・単位・DICOM の窓が真値と一致する。根にもある画像は根を使う。
  *   - 一覧情報（series layout の pixelFormat）と MPR の値。
+ *   - 窓が機能グループにある画像は、送ったフレームの W/L になる。手で変えた窓は保ち、リセットで追従に戻る。
+ *     スライスごとに根の窓が違う普通の CT は、開いたときの窓のまま。
  *   - 対照の普通の CT は、NIfTI（npz と同じ組み立て）の画素と画面が変更前の版と同じ。
  *   - 幾何が機能グループにある画像（斜め・0.5×0.8 mm・番号と位置の順が逆）: 一覧情報の幾何、ROI の mm²、向きの文字、
  *     目盛り、MPR、NIfTI の間隔と向きが真値と一致し、同じ幾何を根に持つ普通の CT と画面が同じ。
@@ -148,6 +150,57 @@ function niftiDigest(gz: Buffer): { sha: string; min: number; max: number; voxel
   return { sha: crypto.createHash("sha256").update(data).digest("hex"), min, max, voxels: data.length / 4 };
 }
 
+/** 手で変えた窓は送っても残り、リセットで DICOM の窓に戻すと追従が戻る。 */
+async function checkManualWindow(v: Page, t: Truth, name: string): Promise<void> {
+  await v.getByTestId("series-viewer-root").first().waitFor({ state: "visible", timeout: 60_000 });
+  await v.waitForTimeout(3_500);
+  const b = await canvasBox(v);
+  const [cx, cy] = [b.x + b.width / 2, b.y + b.height / 2];
+  const wl = async () => ((await v.getByTestId("status-wl").first().textContent()) ?? "").replace(/^W\/L\s*/, "").trim();
+  const origin = async () => ((await v.getByTestId("status-wl-origin").first().textContent()) ?? "").trim();
+  const scroll = async (dy: number) => {
+    await v.mouse.move(cx, cy);
+    await v.mouse.wheel(0, dy);
+    await v.waitForTimeout(900);
+  };
+  const windowNow = async () => {
+    const s = await frameState(v, t);
+    return { wl: s.wl, want: t.frames[s.z].window.join("/") };
+  };
+  for (let i = 0; i < 6; i++) await scroll(-120);
+  const before = await wl();
+  await v.mouse.move(cx, cy);
+  await v.mouse.down();
+  await v.mouse.move(cx + 40, cy + 25, { steps: 5 });
+  await v.mouse.up();
+  await v.waitForTimeout(700);
+  const dragged = await wl();
+  check(dragged !== before, `${name}: ドラッグで窓が変わる`, [before, dragged]);
+  const kept: string[] = [];
+  for (const dy of [120, 120, 120, -120]) {
+    await scroll(dy);
+    kept.push(await wl());
+  }
+  check(kept.every((x) => x === dragged), `${name}: 手で変えた窓は送っても残る`, [dragged, kept, await origin()]);
+  await v.screenshot({ path: path.join(OUT_DIR, `${name}-manual.png`) });
+  await v.getByTestId("viewer2d-menu-image").click();
+  await v.getByTestId("menu-wl-adjust").click();
+  const dialog = v.getByTestId("wl-adjust-dialog");
+  await dialog.getByRole("button", { name: "リセット" }).click();
+  await dialog.getByRole("button", { name: "閉じる" }).click();
+  await v.waitForTimeout(500);
+  const resumed = [await windowNow()];
+  for (const dy of [120, -120, -120]) {
+    await scroll(dy);
+    resumed.push(await windowNow());
+  }
+  check(
+    resumed.every((x) => x.wl === x.want) && new Set(resumed.map((x) => x.wl)).size === (name === "perframe" ? resumed.length - 1 : 1),
+    `${name}: リセットの後は、送ったフレームの窓に戻って追従する`,
+    resumed,
+  );
+}
+
 async function main(): Promise<void> {
   fs.rmSync(OUT_DIR, { recursive: true, force: true });
   fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -164,7 +217,7 @@ async function main(): Promise<void> {
     page.on("dialog", (d) => void d.accept());
     await resetDb(driver.ports.http);
     const imp = await importPaths(driver.ports.http, [DATA_DIR]);
-    check(imp.imported === 5 + 4 + 4 + 4 + 4 + 1 + 1 && imp.failed === 0, "合成データ 23 ファイルを取り込めた", imp);
+    check(imp.imported === 5 + 4 + 4 + 4 + 4 + 4 + 1 + 1 && imp.failed === 0, "合成データ 27 ファイルを取り込めた", imp);
     await page.evaluate("localStorage.setItem('graphy.locale', 'ja')");
     const openList = async () => {
       await page.reload({ waitUntil: "domcontentloaded" });
@@ -183,7 +236,7 @@ async function main(): Promise<void> {
     };
     const only = process.env.ONLY?.split(",");
 
-    for (const name of ["shared", "perframe", "both", "single", "mr", "mixed", "plain", "plainob", "oblique1", "obliquem"]) {
+    for (const name of ["shared", "perframe", "both", "single", "mr", "mixed", "plain", "plainwin", "plainob", "oblique1", "obliquem"]) {
       if (only && !only.includes(name)) continue;
       console.log(`\n[${name}]`);
       const t = truth[name];
@@ -274,12 +327,28 @@ async function main(): Promise<void> {
           check(Math.abs(s.min - f.background) < 1e-6 && Math.abs(s.max - f.center) < 1e-6, `${tag}: 画素の最小・最大 = ${f.background} / ${f.center}`, [s.min, s.max]);
           check(s.voiWindow?.[0] === f.window[0] && s.voiWindow?.[1] === f.window[1], `${tag}: DICOM の窓 = ${f.window.join(" / ")}`, s.voiWindow);
         });
+        // 普通の CT は URL から番号が引けないので、送った順で読む
+        const truthAt = (s: FrameState, i: number) => t.frames[name.startsWith("plain") && s.z < 0 ? i : Math.max(s.z, 0)];
+        const opened = truthAt(states[0], 0).window;
+        states.forEach((s, i) => {
+          const w = name === "plainwin" ? opened : truthAt(s, i).window;
+          const label = name === "plainwin" ? "開いたときのまま" : "そのフレームの DICOM の窓";
+          check(s.wl === `${w[0]}/${w[1]}`, `${name} ${i + 1} 枚目: W/L 表示が${label} ${w.join("/")}`, s.wl);
+        });
         const m0 = t.frames[0];
         check(Math.abs(Number(mean) - m0.center) < 0.51 && (!m0.unit || roiText.includes(m0.unit)), `${name}: ROI の平均 = ${m0.center} ${m0.unit}`, roiText);
         const first = t.frames[name === "plain" || states[0].z < 0 ? 0 : states[0].z];
         check(states[0].wl === `${first.window[0]}/${first.window[1]}`, `${name}: 開いたときの W/L 表示が DICOM の窓`, states[0].wl);
         await v.close();
         v = null;
+
+        if (name === "perframe" || name === "obliquem") {
+          await select(name);
+          v = await driver.waitForNewPage(() => page.getByTestId("viewer2d-toolbar-button").click(), (url) => url.includes("2dviewer"));
+          await checkManualWindow(v, t, name);
+          await v.close();
+          v = null;
+        }
 
         if (name === "shared" || name === "perframe" || name === "mr" || name === "plain" || name === "single" || g) {
           await select(name);

@@ -294,7 +294,8 @@ public class StudyController {
             String ts = in.getTransferSyntax();
             if (ts == null || !(ts.equals(UID.ImplicitVRLittleEndian)
                     || ts.equals(UID.ExplicitVRLittleEndian)
-                    || ts.equals(UID.ExplicitVRBigEndian))) {
+                    || ts.equals(UID.ExplicitVRBigEndian)
+                    || SegFrameDeflate.is(ts) && SegFrameExpander.isSegDataset(ds))) {
                 return null;
             }
             // Parametric Map は float の単一フレームにする（fw/nifti-import.md §3.1）

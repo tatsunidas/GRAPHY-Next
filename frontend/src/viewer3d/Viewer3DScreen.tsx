@@ -40,7 +40,7 @@ import type { PhaseInfo } from "../viewer/temporalConcat";
 import { MIN_SLAB_MM, finestVoxelMm, tooFineForVolumeRendering } from "../viewer/volumeScale";
 import { useDeviceClass } from "../mobile/useDeviceClass";
 import { Centerline3D } from "../viewer/centerline";
-import { imageIdForInstance, imageIdForCell } from "../viewer/imageId";
+import { imageIdForInstance, imageIdForCell, frameNumberOfImageId, sopFromImageId } from "../viewer/imageId";
 import { cache, metaData, volumeLoader } from "@cornerstonejs/core";
 import { buildMprVolume } from "../viewer/mpr";
 import { SliceDuplicatesError, sopGridIndexMap, volumeDepthNote, type VolumeDepthNote } from "../viewer/depthVolume";
@@ -76,6 +76,7 @@ import { Viewer3DPointOverlay } from "./Viewer3DPointOverlay";
 import { RefPointSection } from "./RefPointSection";
 import { useRefPoints } from "./useRefPoints";
 import { ClipBoxPanel } from "./ClipBoxPanel";
+import { useSavedBoxes } from "./useSavedBoxes";
 import { ResampleDialog } from "../viewer2d/ResampleDialog";
 import type { PatientBox } from "../viewer/patientBox";
 import type { PointContext } from "../viewer/pointBridge";
@@ -120,6 +121,7 @@ import type { BoneRemovalController } from "./boneRemovalController";
 import { executeVolumeCutCommand } from "./volumeCutCommands";
 import { executeShadingCommand } from "./shadingPresetCommands";
 import { executeSmoothingCommand } from "./smoothingCommands";
+import { clipBoxState, executeClipBoxCommand } from "./clipBoxCommand";
 import { ThresholdSurfaceDialog } from "./ThresholdSurfaceDialog";
 import {
   abortSurfaceCreation,
@@ -271,6 +273,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [phaseFps, setPhaseFps] = useState(10);
   // 体積のスライス順の SOP → k（2D の ROI を描かれている画像に合わせて載せる）と、間隔が不均一なときの各間隔。
   const [sopToK, setSopToK] = useState<Map<string, number> | undefined>(undefined);
+  /** 体積の元画像の Frame of Reference UID（格子の違う SEG を当てる条件）。 */
+  const [imageForUid, setImageForUid] = useState<string | null>(null);
   const [depthNote, setDepthNote] = useState<VolumeDepthNote | null>(null);
   // 描画の種別（ソフトウェア描画のときだけヘッダに印を出す。fw/render-environment-design.md）。
   const [renderKind, setRenderKind] = useState<RenderKind | null>(null);
@@ -416,7 +420,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [cropSave, setCropSave] = useState<(NonNullable<typeof cropSourceRef.current> & { instances: Instance[]; box: PatientBox }) | null>(null);
   /** DICOM SEG の保存・適用に使う元シリーズの参照。連結の体積・格子を作り直した体積では無い。 */
   const sr0 = seriesRef.current;
-  const segCtx: CutSegContext | undefined = sr0 && sopToK ? { studyUid: sr0.studyUid, seriesUid: sr0.seriesUid, c: sr0.c, t: sr0.t, sopToK } : undefined;
+  const segCtx: CutSegContext | undefined = sr0 && sopToK ? { studyUid: sr0.studyUid, seriesUid: sr0.seriesUid, c: sr0.c, t: sr0.t, sopToK, frameOfReferenceUid: imageForUid } : undefined;
   const segCtxRef = useRef<CutSegContext | undefined>(undefined);
   segCtxRef.current = segCtx;
   /** 3D 定規の保存を担う同期（患者・シリーズ・解除）。シーンを破棄する前に {@link releaseMeasures} で閉じる。 */
@@ -485,6 +489,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
   const [pointMode, setPointMode] = useState(false);
   const [pointCtx, setPointCtx] = useState<PointContext | null>(null);
   const refPoints = useRefPoints(pointCtx);
+  const savedBoxes = useSavedBoxes(pointCtx);
   // 向きスナップの「反対側から」トグル（全モード共通）。
   const [snapFlip, setSnapFlip] = useState(false);
   // 中心線解析ダイアログ対象（ROI/メッシュ）。
@@ -638,6 +643,14 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         d.viewerCmdResult?.(cmd.reqId, executeLabelColoringCommand(labelColoringDeps(), cmd));
         return;
       }
+      if (cmd.kind === "set3dClipBox") {
+        const show = () => {
+          setClipOn(true);
+          viewRef.current?.setClipEnabled(true);
+        };
+        d.viewerCmdResult?.(cmd.reqId, executeClipBoxCommand({ view: viewRef.current, show }, cmd));
+        return;
+      }
       if (cmd.kind === "set3dSmoothing") {
         void executeSmoothingCommand({ view: viewRef.current }, cmd)
           .catch(() => ({ ok: false, error: "viewer-failed" }))
@@ -671,6 +684,10 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
       const image = viewRef.current?.getSceneParts().imageData;
       const deps = {
         labelColoring: () => labelColoringSnapshot(labelColoringDeps()),
+        clipBox: () => {
+          const box = viewRef.current?.getClipBox();
+          return box ? clipBoxState(box) : null;
+        },
         controller: volumeCutRef.current,
         geom: image ? geomFromImageData(image) : null,
         mode: modeRef.current,
@@ -872,11 +889,15 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
         if (b.sortedImageIds) {
           const ids = b.sortedImageIds;
           // 体積のスライス順の SOP → 格子番号（2D の ROI を、描かれている画像と同じスライスに載せる。補間した面には載せない）。
+          // 切り出したフレームは画像内の SOP が別の値になるので、URL の SOP（元のファイル）を先に使う。
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const sops = ids.map((id) => ((metaData.get("sopCommonModule", id) ?? {}) as any).sopInstanceUID as string | undefined);
-          setSopToK(sopGridIndexMap(sops, b.grid?.gridIndexOf));
+          const sops = ids.map((id) => sopFromImageId(id) ?? (((metaData.get("sopCommonModule", id) ?? {}) as any).sopInstanceUID as string | undefined));
+          setSopToK(sopGridIndexMap(sops, b.grid?.gridIndexOf, ids.map(frameNumberOfImageId)));
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          setImageForUid(((metaData.get("imagePlaneModule", ids[0]!) ?? {}) as any).frameOfReferenceUID ?? null);
         } else {
           setSopToK(undefined);
+          setImageForUid(null);
         }
         setDepthNote(volumeDepthNote(b.geometry, b.grid));
         setVolumeDepth({
@@ -2271,6 +2292,8 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 <ClipBoxPanel
                   view={viewRef.current}
                   point={refPoints.points.find((p) => p.uid === refPoints.selected)?.lps ?? null}
+                  points={refPoints.points.filter((p) => p.visible).map((p) => p.lps)}
+                  saved={savedBoxes}
                   onSave={cropSourceRef.current ? openCropSave : null}
                 />
               )}
@@ -2352,6 +2375,7 @@ export function Viewer3DScreen({ status }: { status: AppStatus | null }) {
                 pointSection={<RefPointSection refPoints={refPoints} active={pointMode} onToggle={togglePoint} />}
                 geom={sceneGeom}
                 sopToK={sopToK}
+                imageFrameOfReferenceUid={imageForUid}
                 onStartCut={startCut}
                 onCreateSurface={() => setSurfaceOpen(true)}
                 onCutByRoi={cutByRoi}

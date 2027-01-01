@@ -29,17 +29,23 @@ import { spansPatients } from "../viewer/roiInteriorGrab";
 import { removeRois } from "../viewer/roiDelete";
 import { activateMask, getSegmentVisible, setSegmentVisible, removeMaskSegment } from "../viewer/segmentation";
 import { fetchSettings } from "../settings/settingsApi";
-import { exportMaskAsSeg } from "../viewer/segExport";
+import { exportMaskAsSeg, segOverlapOf, type SegOverlap } from "../viewer/segExport";
+import { SegExportDialog, type SegExportChoice } from "./SegExportDialog";
 import { canConvertMeasureToRoi } from "../viewer/measureToRoi";
 import { exportRoisAsRtStruct } from "../viewer/rtstructExport";
 import { importRtStructForCurrentView } from "../viewer/rtstructImport";
-import { importSegForCurrentView } from "../viewer/segImport";
+import { hasSegProblem, importSegForCurrentView, type SegCandidate, type SegImportOutcome } from "../viewer/segImport";
+import { regridText, SegPickDialog, SegResultDialog } from "./SegImportDialogs";
 import { LoadingSpinner } from "../viewer/LoadingSpinner";
 import { emitToast } from "../viewer/toast";
 import { isRoiLocked, setRoiLocked } from "../viewer/roiLock";
 import { planDelete, sameNameRows } from "../viewer/roiBulkDelete";
 import { RoiBulkBar } from "./RoiBulkBar";
 import { RoiRenameDialog } from "./RoiRenameDialog";
+import { PhaseScopeSelect, PhaseSplitButton } from "./MaskPhaseControls";
+import { phaseInfo } from "../viewer/maskPhases";
+import { subscribePhaseView } from "../viewer/phaseStacks";
+import { showsPhaseSeries } from "../viewer/viewerContext";
 import { planRename } from "../viewer/roiRename";
 import { ToolIcon } from "../icons/ToolIcon";
 import { TOOL_IDS } from "../viewer/toolIds";
@@ -234,6 +240,8 @@ export function RoiManagerPanel({
   const [busy, setBusy] = useState(false);
   // SEG⬆ インポートの進捗率（0〜1）。null は非実行中（SEG⬆ ボタンの円形プログレス表示に使う）。
   const [segImportProgress, setSegImportProgress] = useState<number | null>(null);
+  const [segPick, setSegPick] = useState<{ candidates: SegCandidate[]; resolve: (picked: SegCandidate[] | null) => void } | null>(null);
+  const [segResult, setSegResult] = useState<SegImportOutcome[] | null>(null);
   const [stats, setStats] = useState<Record<string, MaskVolumeStats>>({});
   const [spheres, setSpheres] = useState<Roi3dBox[]>([]);
   const [rulers, setRulers] = useState<Measure3d[]>([]);
@@ -315,7 +323,9 @@ export function RoiManagerPanel({
       isLocked: isRoiLocked,
       scopeText: (id) => {
         const scope = getRoiMaskMeta(id)?.scope;
-        return formatScope(scope, phaseOfSeries(shown ?? [], scope?.seriesUid));
+        const phased = phaseInfo(id);
+        const time = !phased ? undefined : phased.mode === "shared" ? t("maskPhase.shared") : t("maskPhase.eachNow", { n: phased.current + 1, total: phased.count });
+        return formatScope(scope, phaseOfSeries(shown ?? [], scope?.seriesUid), time);
       },
       isSegmentVisible: getSegmentVisible,
     };
@@ -336,7 +346,15 @@ export function RoiManagerPanel({
     }
     setSpheres(allSpheres);
     setRulers(listMeasure3d().filter((m) => isShown(env, m.patientKey, m.seriesUid)));
-  }, [activePatientKey, shown]);
+  }, [activePatientKey, shown, t]);
+
+  // 時相の切り替え: 行の表示を作り直し、前の時相の体積統計は消す
+  const [, setPhaseTick] = useState(0);
+  useEffect(() => subscribePhaseView(() => {
+    setStats((s) => Object.fromEntries(Object.entries(s).filter(([key]) => !phaseInfo(key.slice(0, key.lastIndexOf("#"))))));
+    setPhaseTick((n) => n + 1);
+    refresh();
+  }), [refresh]);
 
   useEffect(() => {
     refresh();
@@ -472,6 +490,7 @@ export function RoiManagerPanel({
     r.rowKind === "painted" ? { kind: "painted", maskId: r.maskId, segIndex: segFilterOf(r) } : { kind: "shape", uid: (r as { uid: string }).uid },
   );
   const [rangeTarget, setRangeTarget] = useState<{ maskId: string; segmentIndex?: number; name: string } | null>(null);
+  const [segExportTarget, setSegExportTarget] = useState<{ id: string; shape?: { uid: string; tool: string } } | null>(null);
   const [replace, setReplace] = useState<{ context: MaskReplaceContext; rois: ReplaceRoi[] } | null>(null);
   useEffect(() => {
     setRuleAreas(selectedRows.map((r) => (r.rowKind === "painted" ? { kind: "painted", maskId: r.maskId, segIndex: r.segIndex } : { kind: "shape", uid: (r as { uid: string }).uid })));
@@ -684,27 +703,22 @@ export function RoiManagerPanel({
     setSegImportProgress(0);
     try {
       const r = await importSegForCurrentView((frac) => setSegImportProgress(frac), (info) =>
-        window.confirm(t("roiMgr.importSegConfirmLarge", { label: info.label, n: info.segments, mb: Math.round(info.totalBytes / 1048576) })));
-      if (r.cancelled && r.segments === 0) return;
-      const rej = r.rejected;
-      const nRej = rej.otherSeries + rej.positionMismatch + rej.noPosition + rej.sizeMismatch;
-      // 位置が合わず載せなかった理由は、黙らずに伝える（別シリーズの SEG・格子のずれ・画像サイズの違い）。
-      const reason =
-        rej.positionMismatch + rej.noPosition > 0
-          ? t("roiMgr.importSegRejectedGrid", { n: rej.positionMismatch + rej.noPosition, labels: r.rejectedLabels.join(", ") })
-          : rej.otherSeries > 0
-            ? t("roiMgr.importSegRejectedSeries", { n: rej.otherSeries, labels: r.rejectedLabels.join(", ") })
-            : rej.sizeMismatch > 0
-              ? t("roiMgr.importSegRejectedSize", { labels: r.rejectedLabels.join(", ") })
-              : "";
-      // 読み込みの失敗は「SEG が無い」と区別して伝える（以前は失敗を捨てて「該当なし」になっていた）
-      const failed = r.failures.length
-        ? r.failures.map((f) => f.tooLarge
-          ? t("roiMgr.importSegTooLarge", { labels: f.label, mb: Math.round(f.bytes / 1048576) })
-          : t("roiMgr.importSegFailed", { labels: f.label })).join("\n")
-        : "";
-      if (r.segments === 0) window.alert(failed || (nRej > 0 ? reason : t("roiMgr.importSegEmpty")));
-      else emitToast([t("roiMgr.importSegDone", { n: r.segments }), nRej > 0 ? reason : "", failed].filter(Boolean).join(" "));
+        window.confirm(t("roiMgr.importSegConfirmLarge", { label: info.label, n: info.segments, mb: Math.round(info.totalBytes / 1048576) })),
+        (candidates) => new Promise((resolve) => setSegPick({ candidates, resolve: (picked) => { setSegPick(null); resolve(picked); } })));
+      // 取り込めなかった SEG があるときは、SEG ごとの結果を一覧で出す（全部取り込めたときは短い通知だけ）
+      if (hasSegProblem(r)) {
+        setSegResult(r.outcomes);
+        if (r.byPosition) emitToast(t("maskPhase.byPosition", { n: r.byPosition }).trim());
+      }
+      else if (r.segments > 0) {
+        const regrids = [...new Set(r.outcomes.flatMap((o) => o.regrids ?? []).map((g) => regridText(t, g)))];
+        emitToast(
+          t("roiMgr.importSegDone", { n: r.segments })
+          + (regrids.length ? t("roiMgr.regrid.toast", { detail: regrids.join(" / ") }) : "")
+          + (r.byPosition ? t("maskPhase.byPosition", { n: r.byPosition }) : ""),
+        );
+      }
+      else if (!r.cancelled) window.alert(t("roiMgr.importSegEmpty"));
     } catch {
       window.alert(t("roiMgr.opFailed"));
     } finally {
@@ -747,21 +761,23 @@ export function RoiManagerPanel({
   // standalone なら直前のエクスポート先シリーズを自動削除し「更新」相当にする（exportMaskAsSeg 参照）。
   // `shape` があれば、その形の ROI を一時的に塗りへ変えて書き出す。SEG の名前は行と同じ。
   // 2 回目以降の置き換えに使う記録は形の ROI に残す（一時の塗りは毎回作り直すため）。
-  const runExportSeg = async (id: string, shape?: { uid: string; tool: string }) => {
+  // `choice` は「▾」の窓で選んだ形式。省くと今の形式・圧縮なし。重なりで保存できなかったときは内容を返す。
+  const runExportSeg = async (id: string, shape?: { uid: string; tool: string }, choice?: SegExportChoice): Promise<SegOverlap | null> => {
     const shapeUid = shape?.uid;
-    if (busy) return;
+    if (busy) return null;
     setBusy(true);
     try {
       const res = shapeUid
         ? await withTempMask(shape.uid, async (tmp) => {
             const m = getRoiMaskMeta(shapeUid);
             setRoiMaskMeta(tmp, { label: m?.label || shape.tool, lastSegExport: m?.lastSegExport });
-            const r = await exportMaskAsSeg(tmp, { mode });
+            const r = await exportMaskAsSeg(tmp, { mode, ...choice });
             if (r.ok) setRoiMaskMeta(shapeUid, { lastSegExport: getRoiMaskMeta(tmp)?.lastSegExport });
             return r;
           }) ?? { ok: false as const, reason: "noMask" as const }
-        : await exportMaskAsSeg(id, { mode });
+        : await exportMaskAsSeg(id, { mode, ...choice });
       if (res.ok) {
+        setSegExportTarget(null);
         emitToast(res.replacedPrevious ? t("roiMgr.exportSegUpdated") : t("roiMgr.exportSegDone"));
         emitSeriesRefresh(); // 2D Viewer の検索ツリーを再取得（新 SEG シリーズを出す）。
         // 他ウィンドウ（メイン画面の検索リスト等）へ新規シリーズ発生を通知（CPR/中心線解析/Slicer と同様）。
@@ -774,11 +790,14 @@ export function RoiManagerPanel({
       } else {
         window.alert(t("roiMgr.exportSegFail"));
       }
-    } catch {
+    } catch (e) {
+      const overlap = segOverlapOf(e);
+      if (overlap) return overlap;
       window.alert(t("roiMgr.exportSegFail"));
     } finally {
       setBusy(false);
     }
+    return null;
   };
   // SPLIT（連結成分分割）。選んだ塗りの ROI 1 件で実行。
   // 元の ROI（その segment）を構成成分（segment 1..N）の新規 ROI で**置換**する（元を残すと同一位置で重なり、
@@ -964,6 +983,14 @@ export function RoiManagerPanel({
             SEG ⬇
           </button>
         )}
+        {r.kind === "area" && !isUnacceptedRoi(r.uid) && (
+          <button
+            onClick={(e) => { e.stopPropagation(); setSegExportTarget({ id: r.uid, shape: r }); }}
+            disabled={busy} style={editBtn} title={t("roiMgr.segExport.options")} aria-label={t("roiMgr.segExport.options")} data-testid="roi-row-export-seg-options"
+          >
+            ▾
+          </button>
+        )}
         {onDuplicateRoi && (
           <button
             onClick={(e) => { e.stopPropagation(); setFocusedRoi(r.uid); onDuplicateRoi(r.uid); }}
@@ -1133,6 +1160,9 @@ export function RoiManagerPanel({
           <button onClick={() => deletePainted(r)} style={delBtn} title={t("common.delete")} data-testid="roi-row-delete">🗑</button>
         </div>
         <PaintedSummary maskId={r.maskId} segIndex={r.segIndex} />
+        {getRoiMaskMeta(r.maskId)?.regrid && (
+          <div style={{ color: "#8a5a00", fontSize: 11 }} data-testid="roi-row-regrid">{t("roiMgr.regrid.row", { detail: regridText(t, getRoiMaskMeta(r.maskId)!.regrid!) })}</div>
+        )}
         {getRoiMaskMeta(r.maskId)?.description && (
           <div style={{ color: "#5a6672", fontSize: 11 }} data-testid="roi-row-note">{getRoiMaskMeta(r.maskId)?.description}</div>
         )}
@@ -1147,6 +1177,9 @@ export function RoiManagerPanel({
           <FillToggle value={maskFilled(r.maskId, r.segIndex)} title={t("roiMgr.fill")} onChange={(on) => setSegmentStyle(r.maskId, r.segIndex, { renderFill: on })} />
           {/* 範囲は中身（塗ったスライス）で決まる。メタを書き換えても中身は変わらないので押せない表示にする */}
           {r.scope && <span style={scopeChipStatic} title={t("roiMgr.scopeToggleMask")} data-testid="mask-scope">{r.scope}</span>}
+          {phaseInfo(r.maskId)?.mode === "shared" && (
+            <PhaseSplitButton maskId={r.maskId} total={phaseInfo(r.maskId)!.count} onDone={() => { renderAll(); refresh(); }} />
+          )}
         </div>
         <div style={row}>
           <button onClick={() => runStats(r)} data-testid="mask-stats-run" style={editBtn} title={t("roiMgr.stats")}>Σ³</button>
@@ -1163,6 +1196,7 @@ export function RoiManagerPanel({
           {/* SEG書き出しは毎晩の自動リストアで確実に消えるため、他の持ち出し系と異なりデモでも許可
              （backend DemoModeFilter・fw/web-demo-hosting.md 参照）。マスク全体（同じマスクの ROI すべて）を書く。 */}
           <button onClick={() => runExportSeg(r.maskId)} disabled={busy} style={editBtn} title={mode === "standalone" ? t("roiMgr.exportSegStandalone") : t("roiMgr.exportSeg")}>SEG ⬇</button>
+          <button onClick={() => setSegExportTarget({ id: r.maskId })} disabled={busy} style={editBtn} title={t("roiMgr.segExport.options")} aria-label={t("roiMgr.segExport.options")} data-testid="mask-row-export-seg-options">▾</button>
           {!isDemo && <button onClick={() => runExportRtStruct(r)} disabled={busy} style={editBtn} title={t("roiMgr.exportRtOne")} data-testid="roi-row-export-rt">RT ⬇</button>}
           <button onClick={() => setEditId(r.maskId)} style={editBtn} title={t("roiMgr.editTitle")}>✎</button>
         </div>
@@ -1538,6 +1572,8 @@ export function RoiManagerPanel({
         </div>
       )}
 
+      {showsPhaseSeries(activePatientKey) && <PhaseScopeSelect />}
+
       <EditUndoBar
         nameOf={(kind, id) =>
           kind === "paint" ? paintedRows.find((r) => r.maskId === id)?.name : shapeRows.find((r) => r.uid === id)?.tool
@@ -1641,7 +1677,12 @@ export function RoiManagerPanel({
           onClose={() => setSubtract(null)}
         />
       )}
+      {segPick && <SegPickDialog candidates={segPick.candidates} onDone={segPick.resolve} />}
+      {segResult && <SegResultDialog outcomes={segResult} onClose={() => setSegResult(null)} />}
       {rangeTarget && <MaskRangeDialog {...rangeTarget} onClose={() => setRangeTarget(null)} />}
+      {segExportTarget && (
+        <SegExportDialog busy={busy} onSave={(choice) => runExportSeg(segExportTarget.id, segExportTarget.shape, choice)} onClose={() => setSegExportTarget(null)} />
+      )}
       {replace && <MaskReplaceDialog {...replace} onClose={() => setReplace(null)} />}
       {morph && (
         <MorphologyDialog

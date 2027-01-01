@@ -99,7 +99,7 @@ const EDIT_NOTE = "対象は、利用者が今 2D ビューアで選んでいる
  *    `action` は下の `VIEWER_ACTIONS`（表示操作）と `VIEWER_WRITE_ACTIONS`（allowViewerEdit のときだけ。実行のたびに確認）だけ、
  *    `undo` は main が持つ履歴を戻す操作（窓への kind ではない）。
  */
-const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "getPhaseMatrix", "action", "undo", "pluginTool", "captureView", "get3dState", "set3dPhase", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dLabelColoring", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc", "exportImage", "rtDvh", "rtGamma", "roiSeriesTable"];
+const VIEWER_KINDS = ["getState", "getMeasurements", "getPaintedRois", "getRefPoints", "getPhaseMatrix", "action", "undo", "pluginTool", "captureView", "get3dState", "set3dPhase", "getEndoState", "setEndoView", "cut3d", "undo3d", "reset3d", "list3dShading", "apply3dShading", "list3dPresets", "apply3dPreset", "set3dSmoothing", "set3dClipBox", "set3dLabelColoring", "set3dRenderMode", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface", "maskReplace", "saveSc", "exportImage", "rtDvh", "rtGamma", "roiSeriesTable"];
 
 /**
  * 外部 AI クライアントが行える 2D ビューアの表示操作（固定リスト）。**すべて元に戻せる display の操作**（allowViewerControl）。
@@ -238,7 +238,7 @@ const TOOLS = [
     effect: "read",
     via: "viewer",
     viewerKind: "getPaintedRois",
-    description: "2D ビューアの塗りの ROI（マスク）の一覧。mask（roi_mask_to_contour に渡す符号）・タイル・segment・塗りのあるスライス数・表示中か。名前は患者情報を返す設定のときだけ。内部の ID・画素は返さない。クライアントごとに最初の 1 回、利用者の確認が出る。",
+    description: "2D ビューアの塗りの ROI（マスク）の一覧。mask（roi_mask_to_contour に渡す符号）・タイル・segment・塗りのあるスライス数・表示中か・時相のあるシリーズでは time（scope: shared＝全時相で同じ形／each＝時相ごと／single＝1 つの時相だけ、count: 時相の数、at: スライス数を数えた時相の番号）。名前は患者情報を返す設定のときだけ。内部の ID・画素は返さない。クライアントごとに最初の 1 回、利用者の確認が出る。",
     inputSchema: obj({}),
   },
   {
@@ -351,7 +351,7 @@ const TOOLS = [
     description: `左ボタンのツールを選ぶ（表示・計測表示用のツールだけ）。${CONTROL_NOTE}`,
     inputSchema: obj({ tool: oneOf("ツール名", DISPLAY_TOOLS) }, ["tool"]),
   },
-  { name: "get_3d_state", effect: "read", via: "viewer", viewerKind: "get3dState", description: "開いている 3D ビューアの状態: ボリュームの範囲 boundsMm（患者座標 LPS の [L の最小・最大, P, S]・mm）、表示モード、切り取りの回数・消えたボクセル数・体積、「ROI の色で体積を塗る」の状態 labelColoring（enabled・outside＝keep|hide・effective＝シネマティックの VR で効いているか・state・塗っている ROI 数 labelCount とラベルのバイト数 textureBytes は state が ok のときだけ。ROI の名前は返さない）、平滑化の σ（smoothingSigmaMm・mm）と計算中か（smoothingComputing）、時相があれば phase（0 始まり）・phaseCount・phaseHeld（全時相をメモリに保持しているか）と、時相の名前 phaseLabel（患者情報を返す設定のときだけ）。3D ビューアは利用者が開く。", inputSchema: obj({}) },
+  { name: "get_3d_state", effect: "read", via: "viewer", viewerKind: "get3dState", description: "開いている 3D ビューアの状態: ボリュームの範囲 boundsMm（患者座標 LPS の [L の最小・最大, P, S]・mm）、表示モード、切り取りの回数・消えたボクセル数・体積、「ROI の色で体積を塗る」の状態 labelColoring（enabled・outside＝keep|hide・effective＝シネマティックの VR で効いているか・state・塗っている ROI 数 labelCount とラベルのバイト数 textureBytes は state が ok のときだけ。ROI の名前は返さない）、平滑化の σ（smoothingSigmaMm・mm）と計算中か（smoothingComputing）、時相があれば phase（0 始まり）・phaseCount・phaseHeld（全時相をメモリに保持しているか）と、時相の名前 phaseLabel（患者情報を返す設定のときだけ）、切り抜きの箱 clipBox（中心 centerMm・患者座標 LPS と、大きさ sizeMm・画像の 3 軸の外形。mm）。3D ビューアは利用者が開く。", inputSchema: obj({}) },
   {
     name: "cut_3d_volume",
     effect: "control",
@@ -393,6 +393,17 @@ const TOOLS = [
     viewerKind: "set3dSmoothing",
     description: "開いている 3D ビューアの VR・MIP・MINIP の描画に、ガウス平滑化（σ・mm）を掛ける（表示だけ。元の画像・計測値・切り取りは変わらない。スラブ・直交断面には掛からない）。0 で元に戻す。計算の完了は待たずに返すので、get_3d_state の smoothingComputing が false になるのを確かめる。",
     inputSchema: obj({ sigmaMm: num("σ（mm）。0〜3。0 は平滑化なし", 0, 3) }, ["sigmaMm"]),
+  },
+  {
+    name: "set_3d_clip_box",
+    effect: "control",
+    via: "viewer",
+    viewerKind: "set3dClipBox",
+    description: "開いている 3D ビューアの切り抜きの箱を mm で指定する（箱の外を描かない。表示だけで、元の画像・計測値は変わらない）。centerMm は患者座標 LPS の中心、sizeMm は画像の 3 軸の長さ（外形）。片方だけでもよい。今の値と範囲は get_3d_state の clipBox・boundsMm で分かる。ボリュームの外だけになる値は outside-volume で断り、一部がはみ出る場合は内側だけを描く（clamped）。結果は適用後の clipBox と適用前の previousClipBox（戻すときは、適用前の値で同じツールを呼ぶ）。",
+    inputSchema: obj({
+      centerMm: { type: "array", description: "箱の中心（患者座標 LPS・mm）", minItems: 3, maxItems: 3, items: { type: "number", minimum: -100000, maximum: 100000 } },
+      sizeMm: { type: "array", description: "箱の大きさ（画像の 3 軸・mm。0 より大きい）", minItems: 3, maxItems: 3, items: { type: "number", minimum: 0, maximum: 100000 } },
+    }),
   },
   {
     name: "set_3d_label_coloring",
@@ -909,6 +920,16 @@ function buildRequest(name, args, { projector, prefs }) {
     if (tool.viewerKind === "set3dSmoothing") {
       if (!Number.isFinite(a.sigmaMm) || a.sigmaMm < 0 || a.sigmaMm > 3) return { error: "bad-arg:sigmaMm" };
       return { viewer: { kind: "set3dSmoothing", params: { sigmaMm: a.sigmaMm } } };
+    }
+    if (tool.viewerKind === "set3dClipBox") {
+      const params = {};
+      for (const [k, ok] of [["centerMm", (v) => Math.abs(v) <= 100000], ["sizeMm", (v) => v > 0 && v <= 100000]]) {
+        if (a[k] === undefined) continue;
+        if (!Array.isArray(a[k]) || a[k].length !== 3 || !a[k].every((v) => Number.isFinite(v) && ok(v))) return { error: `bad-arg:${k}` };
+        params[k] = a[k].slice();
+      }
+      if (!Object.keys(params).length) return { error: "bad-arg:sizeMm" };
+      return { viewer: { kind: "set3dClipBox", params } };
     }
     if (tool.viewerKind === "set3dLabelColoring") {
       if (a.enabled === undefined && a.outside === undefined) return { error: "bad-arg:enabled" };

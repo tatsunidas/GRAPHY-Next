@@ -38,7 +38,7 @@ public final class SegFrameExpander {
         if (ds == null) {
             return false;
         }
-        if (SOP_CLASS_SEG.equals(ds.getString(Tag.SOPClassUID))) {
+        if (SOP_CLASS_SEG.equals(ds.getString(Tag.SOPClassUID)) || SegLabelMap.is(ds)) {
             return true;
         }
         Sequence pf = ds.getSequence(Tag.PerFrameFunctionalGroupsSequence);
@@ -111,10 +111,30 @@ public final class SegFrameExpander {
         return 0;
     }
 
+    /** フレームの時相の番号（FrameContentSequence の Temporal Position Index。1 始まり）。無ければ null。 */
+    public static Integer temporalPositionIndex(Attributes ds, int frame) {
+        Sequence pf = ds.getSequence(Tag.PerFrameFunctionalGroupsSequence);
+        if (pf == null || frame < 0 || frame >= pf.size()) {
+            return null;
+        }
+        Attributes fc = pf.get(frame).getNestedDataset(Tag.FrameContentSequence);
+        int t = fc == null ? 0 : fc.getInt(Tag.TemporalPositionIndex, 0);
+        return t > 0 ? t : null;
+    }
+
+    /** 読めない Label Map（区域の表が無いなど）は、面を持たないものとして扱う。理由は取り込みで出す。 */
+    private static int[] labelsOf(Attributes ds) {
+        try {
+            return SegLabelMap.segmentNumbers(ds);
+        } catch (IllegalArgumentException e) {
+            return new int[0];
+        }
+    }
+
     /**
      * SEG ヘッダ群（{@link #isSegDataset} が true の Attributes。各々 NumberOfFrames/
      * PerFrameFunctionalGroupsSequence を保持していること）を per-frame 解析し、各セグメント=C・
-     * 各スライス=Z の {@link SeriesLayout} に展開する。SEG でなければ（空/Rows・Columns 欠落なら）null。
+     * 各スライス=Z の {@link SeriesLayout} に展開する。時相の番号が 2 種類以上あれば時相=T（番号 n が t=n-1）。SEG でなければ（空/Rows・Columns 欠落なら）null。
      */
     public static SeriesLayout layout(List<Attributes> segHeaders) {
         if (segHeaders == null || segHeaders.isEmpty()) {
@@ -128,6 +148,13 @@ public final class SegFrameExpander {
         }
         double[] iop = sharedIop(first);
         double[] ps = sharedPixelSpacing(first);
+        if (ps == null) {
+            // 画素間隔を共有の欄でなくフレームごとに書く SEG がある。落とすと、格子の違うマスクを画素番号で当ててしまう
+            Sequence perFrame = first.getSequence(Tag.PerFrameFunctionalGroupsSequence);
+            Attributes measures = perFrame == null || perFrame.isEmpty()
+                    ? null : perFrame.get(0).getNestedDataset(Tag.PixelMeasuresSequence);
+            ps = measures == null ? null : measures.getDoubles(Tag.PixelSpacing);
+        }
         double pxRow = (ps != null && ps.length >= 2) ? ps[0] : 0;
         double pxCol = (ps != null && ps.length >= 2) ? ps[1] : 0;
         double nx = 0, ny = 0, nz = 1;
@@ -139,7 +166,7 @@ public final class SegFrameExpander {
             if (len > 0) { nx = tnx / len; ny = tny / len; nz = tnz / len; }
         }
 
-        record SF(String sop, int frame, double zpos, int segNum, double[] ipp) {
+        record SF(String sop, int frame, double zpos, int segNum, double[] ipp, int time) {
         }
         List<SF> sfs = new ArrayList<>();
         for (Attributes ds : segHeaders) {
@@ -149,8 +176,12 @@ public final class SegFrameExpander {
             }
             int nf = ds.getInt(Tag.NumberOfFrames, 1);
             Sequence pf = ds.getSequence(Tag.PerFrameFunctionalGroupsSequence);
-            for (int i = 0; i < nf; i++) {
-                int segNum = referencedSegmentNumber(ds, i);
+            // Label Map は 1 フレームに全区域が入るので、区域ごとの仮想フレーム（区域の順位 × フレーム数 + フレーム）に分ける
+            int[] labels = SegLabelMap.is(ds) ? labelsOf(ds) : null;
+            int planes = labels == null ? nf : labels.length * nf;
+            for (int virtual = 0; virtual < planes; virtual++) {
+                int i = virtual % nf;
+                int segNum = labels == null ? referencedSegmentNumber(ds, i) : labels[virtual / nf];
                 double[] ipp = null;
                 if (pf != null && i < pf.size()) {
                     Attributes fr = pf.get(i);
@@ -161,7 +192,8 @@ public final class SegFrameExpander {
                     }
                 }
                 double zpos = (ipp != null) ? (ipp[0] * nx + ipp[1] * ny + ipp[2] * nz) : i;
-                sfs.add(new SF(sop, i, zpos, segNum, ipp));
+                Integer time = temporalPositionIndex(ds, i);
+                sfs.add(new SF(sop, virtual, zpos, segNum, ipp, time == null ? 1 : time));
             }
         }
         if (sfs.isEmpty()) {
@@ -182,10 +214,12 @@ public final class SegFrameExpander {
 
         List<SeriesLayout.Cell> cells = new ArrayList<>();
         Map<Integer, double[]> zToIpp = new TreeMap<>();
+        boolean timed = sfs.stream().mapToInt(SF::time).distinct().count() > 1;
+        int nT = timed ? sfs.stream().mapToInt(SF::time).max().orElse(1) : 1;
         for (SF s : sfs) {
             int z = zIdx.get(Math.round(s.zpos() * 1000.0));
             int c = cIdx.get(s.segNum());
-            cells.add(new SeriesLayout.Cell(c, z, 0, s.sop(), s.frame()));
+            cells.add(new SeriesLayout.Cell(c, z, timed ? s.time() - 1 : 0, s.sop(), s.frame()));
             if (s.ipp() != null && !zToIpp.containsKey(z)) zToIpp.put(z, s.ipp());
         }
         List<SeriesLayout.ZSpatial> zSpatials = null;
@@ -196,7 +230,7 @@ public final class SegFrameExpander {
             }
         }
         return new SeriesLayout(
-                nZ, nC, 1, nC > 1 ? "Seg" : null, null, cells,
+                nZ, nC, nT, nC > 1 ? "Seg" : null, timed ? "Temporal" : null, cells,
                 iop, pxRow, pxCol, cols, rows, zSpatials, first.getString(Tag.FrameOfReferenceUID),
                 // SEG は展開後 8bit マスク（extractFrame が BINARY を 0/255 へ展開する）。
                 // ヘッダの BitsAllocated=1 をそのまま返すと予測が過小になるため 8bit として返す。
@@ -206,8 +240,9 @@ public final class SegFrameExpander {
 
     /**
      * マルチフレーム DICOM（SEG/Enhanced、ピクセルデータ込みで読み込み済みの {@code ds}）の指定フレームを
-     * 単一フレーム画像として返す。SEG BINARY(BitsAllocated=1) は連続 LSB-first ビット列を 8bit
-     * マスク(0/255)へ展開、8/16bit はフレームブロックをそのままコピー。per-frame IPP・共有 IOP/PixelSpacing
+     * 単一フレーム画像として返す。Label Map の {@code frame} は {@link #layout} の仮想フレーム番号で、
+     * その区域だけの 0/255 の面を返す。フレーム単位の Deflate で縮めた画素は、そのフレームだけを伸長する。SEG BINARY(BitsAllocated=1) は {@link SegPixelLayout} で並びを判定して 8bit
+     * マスク(0/255)へ展開（どの並びにも合わなければ null）、8/16bit はフレームブロックをそのままコピー。per-frame IPP・共有 IOP/PixelSpacing
      * を付与する。呼び出し側で転送構文が非圧縮であることを確認しておくこと。
      */
     public static byte[] extractFrame(Attributes ds, int frame) {
@@ -227,47 +262,75 @@ public final class SegFrameExpander {
         int rows = ds.getInt(Tag.Rows, 0);
         int cols = ds.getInt(Tag.Columns, 0);
         int nf = ds.getInt(Tag.NumberOfFrames, 1);
-        if (rows <= 0 || cols <= 0 || frame < 0 || frame >= nf) {
+        if (rows <= 0 || cols <= 0 || nf <= 0 || frame < 0) {
             return null;
         }
+        boolean labelMap = SegLabelMap.is(ds);
+        int[] labels = labelMap ? labelsOf(ds) : null;
+        if (frame >= (labelMap ? (long) labels.length * nf : nf)) {
+            return null;
+        }
+        // PixelData の中の何枚目か（Label Map は仮想フレーム）
+        int stored = frame % nf;
         int bits = ds.getInt(Tag.BitsAllocated, 8);
+        boolean encapsulated = SegFrameDeflate.isEncapsulated(ds);
         byte[] px;
         try {
-            px = ds.getBytes(Tag.PixelData);
-        } catch (java.io.IOException e) {
+            // 縮めてあるものは、そのフレームだけを伸長する（px はフレーム 1 枚）
+            px = encapsulated ? SegFrameDeflate.frame(ds, stored) : ds.getBytes(Tag.PixelData);
+        } catch (java.io.IOException | IllegalArgumentException e) {
             return null;
         }
         if (px == null) {
             return null;
         }
         int frameSize = rows * cols;
-        boolean binary = (bits == 1);
+        boolean binary = (bits == 1) || labelMap;
         int outBits = binary ? 8 : bits;
+        int inFrames = encapsulated ? 1 : nf;
+        int inFrame = encapsulated ? 0 : stored;
         byte[] outPx;
-        if (binary) {
-            // BINARY SEG: 連続 LSB-first ビット。bit = frame*frameSize + p。
+        if (labelMap) {
+            long bytes = (long) frameSize * (bits / 8);
+            if (!SegLabelMap.supportedBits(ds) || px.length < bytes * inFrames) {
+                return null;
+            }
+            int[] values;
+            try {
+                values = SegLabelMap.values(ds, px, (int) (bytes * inFrame), labels);
+            } catch (SegLabelMap.UndeclaredValue e) {
+                return null;
+            }
+            int segment = labels[frame / nf];
             outPx = new byte[frameSize];
-            long base = (long) frame * frameSize;
             for (int p = 0; p < frameSize; p++) {
-                long bit = base + p;
-                int by = (int) (bit >> 3);
-                int sh = (int) (bit & 7);
-                if (by < px.length && ((px[by] >> sh) & 1) != 0) {
-                    outPx[p] = (byte) 255;
-                }
+                if (values[p] == segment) outPx[p] = (byte) 255;
             }
         } else {
-            int bps = Math.max(1, bits / 8);
-            int off = frame * frameSize * bps;
-            int len = frameSize * bps;
-            outPx = new byte[len];
-            int copy = Math.max(0, Math.min(len, px.length - off));
-            if (off >= 0 && copy > 0) {
-                System.arraycopy(px, off, outPx, 0, copy);
+            // SEG は長さがどの並びにも合わなければ作らない（欠けた・ずれた面を出さない）。
+            boolean packed = bits == 1 || (bits == 8 && isSegDataset(ds));
+            SegPixelLayout layout = packed ? SegPixelLayout.detect(px, frameSize, inFrames, bits) : null;
+            if (packed && layout == null) {
+                return null;
+            }
+            if (bits == 1) {
+                outPx = layout.plane01(px, inFrame, frameSize);
+                for (int p = 0; p < frameSize; p++) {
+                    if (outPx[p] != 0) outPx[p] = (byte) 255;
+                }
+            } else {
+                int bps = Math.max(1, bits / 8);
+                int off = inFrame * frameSize * bps;
+                int len = frameSize * bps;
+                outPx = new byte[len];
+                int copy = Math.max(0, Math.min(len, px.length - off));
+                if (off >= 0 && copy > 0) {
+                    System.arraycopy(px, off, outPx, 0, copy);
+                }
             }
         }
 
-        double[] ipp = ippOverride != null ? ippOverride : perFrameIpp(ds, frame);
+        double[] ipp = ippOverride != null ? ippOverride : perFrameIpp(ds, stored);
         double[] iop = iopOverride != null ? iopOverride : sharedIop(ds);
         double[] psp = sharedPixelSpacing(ds);
 
@@ -291,7 +354,7 @@ public final class SegFrameExpander {
         out.setInt(Tag.BitsStored, VR.US, outBits);
         out.setInt(Tag.HighBit, VR.US, outBits - 1);
         out.setInt(Tag.PixelRepresentation, VR.US, binary ? 0 : ds.getInt(Tag.PixelRepresentation, 0));
-        out.setInt(Tag.InstanceNumber, VR.IS, frame + 1);
+        out.setInt(Tag.InstanceNumber, VR.IS, stored + 1);
         if (ipp != null) out.setDouble(Tag.ImagePositionPatient, VR.DS, ipp);
         if (iop != null && iop.length == 6) out.setDouble(Tag.ImageOrientationPatient, VR.DS, iop);
         if (psp != null && psp.length >= 2) out.setDouble(Tag.PixelSpacing, VR.DS, psp);

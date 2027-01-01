@@ -71,6 +71,7 @@ import { loadRoisCached, scheduleRoiSave } from "./roiSaveStore";
 import { addSavedRoiToViewport, cancelDeferredRestore, holdOpenSops, restoreRoisIntoStack } from "./roiRestore";
 import { matchScope, scopeBaseOf } from "./phaseRoi";
 import { restoreMasks } from "./maskSaveStore";
+import { phaseTimeOf, preparePhaseMasks } from "./maskPhases";
 import { listRoi3d, subscribeRoi3d } from "./roiLedger";
 import { hydrateSolidsForSeries, seriesToHydrate } from "./roiSolidSync";
 import { hydrateMeasuresForSeries } from "./roiMeasureSync";
@@ -86,6 +87,7 @@ import { pixelsInBox, regionWindow, type CanvasBox } from "./rangeWindow";
 import { presetWindow } from "../viewer2d/wlPresets";
 import { fetchSettings } from "../settings/settingsApi";
 import { repairColorFunction, type RepairableViewport } from "./colorFunctionRepair";
+import { followedWindowOf, followFrameWindow } from "./frameWindowFollow";
 import { rangeFromWindow, voiFunctionOfViewport, windowFromRange, type VoiRange as WindowRange } from "./voiFunction";
 import { convertRange, type Tone, type ToneChoice } from "./toneCurve";
 import { viewportRotation, type PresentationDisplay } from "./xaPresentationApply";
@@ -154,6 +156,8 @@ import {
 import { resolveOverlay } from "./overlayText";
 import { overlayFontSizeOf, useOverlayConfigSet } from "./overlayConfig";
 import { ImageInfoPanel } from "./ImageInfoPanel";
+import { useColorProblem } from "./colorPixelGate";
+import { ColorProblemOverlay, colorProblemNote } from "./ColorProblemOverlay";
 import { matchesCombo } from "../shortcuts/registry";
 import { useI18n } from "../i18n/i18n";
 import { LutDialog } from "./LutDialog";
@@ -727,6 +731,8 @@ export function Viewer2D({
     setImageRect(next);
   }, []);
   const [info, setInfo] = useState<ImageInfo | null>(null);
+  // 色に直せない画素の画像は読み込まず、理由を画像の場所と画像情報に出す（viewer/colorPixelGate.ts）。
+  const colorProblem = useColorProblem(imageIds[imageIndex]);
   const infoRef = useRef<ImageInfo | null>(null);
   const [sample, setSample] = useState<PixelSample | null>(null);
   // Fusion 中はカーソル値を二段（前景／背景）で出す。前景の値は base 画像からは読めないので、
@@ -1020,6 +1026,16 @@ export function Viewer2D({
     setVoi({ ww: w.width, wc: w.center });
   };
 
+  /** 窓が機能グループにある画像は、表示中のフレームの窓にする。frameWindowFollow.ts */
+  const followWindow = (imageId: string | undefined) => {
+    const vp = viewportRef.current;
+    const range = vp && followFrameWindow(vp, viewportIdRef.current, imageId);
+    if (!vp || !range) return;
+    repairColorFunction(vp as unknown as RepairableViewport);
+    vp.render();
+    showVoi(range);
+  };
+
   // --- Undo/Redo（zoom/pan/rotate/flip/VOI のスナップショット） ---
   const snapshot = (): ViewSnapshot | null => {
     const vp = viewportRef.current;
@@ -1060,6 +1076,7 @@ export function Viewer2D({
       else vp.setProperties({ voiRange: s.voi });
       vp.render();
       showVoi(s.voi);
+      followWindow(vp.getCurrentImageId?.());
     }
     applyTransformState(readTransform(vp));
     window.setTimeout(() => {
@@ -1458,17 +1475,20 @@ export function Viewer2D({
       if (!compact) scheduleCapture(); // Undo/Redo 履歴（操作確定後にデバウンス）
     };
 
-    const onStackNewImage = () => {
+    const onStackNewImage = (e: Event) => {
+      // この時点の getCurrentImageId() はまだ前の画像。
+      const shownId = (e as CustomEvent<{ imageId?: string }>).detail?.imageId;
+      if (!disposed) followWindow(shownId);
       prepareScalarsForRender(scalarsOf(viewportRef.current));
-      publishDicomWindows();
+      publishDicomWindows(followedWindowOf(shownId) ? shownId : undefined);
       // 画像を替えると描画部品が階調関数を画像の値へ戻すので、当て直す。
       if (toneReadyRef.current && !disposed) toneOf().apply();
     };
 
     // 表示中の画像の DICOM の窓を、画面のメニューへ知らせる。
-    const publishDicomWindows = () => {
+    const publishDicomWindows = (shownId?: string) => {
       if (disposed || !commandKey || compact || syncGroupId) return;
-      const id = (viewportRef.current as Types.IStackViewport | null)?.getCurrentImageId?.() ?? imageIdsRef.current[indexRef.current];
+      const id = shownId ?? (viewportRef.current as Types.IStackViewport | null)?.getCurrentImageId?.() ?? imageIdsRef.current[indexRef.current];
       if (!id) return;
       publishTileWindows(commandKey, { windows: dicomWindowsOf(metaData.get("voiLutModule", id)), scale: suvForImageId(id)?.scale ?? 1 });
     };
@@ -1672,6 +1692,8 @@ export function Viewer2D({
         toneOf().apply();
         setToneState(toneOf().state());
         viewport.render();
+        // 引き継いだ窓が前のフレームの DICOM の窓なら、表示中のフレームの窓にする。
+        followWindow(viewport.getCurrentImageId?.());
         setWlSource(getWindowSource(el));
         lateFallback?.();
         const presented = pendingPresentationRef.current;
@@ -1730,6 +1752,8 @@ export function Viewer2D({
             if (cancelled) return;
             applyLoadedStack(viewport, () => cancelled);
             if (!compact && !syncGroupId) {
+              await preparePhaseMasks(imageIdsRef.current);
+              if (cancelled) return;
               reattachStackSegmentations(viewportId, imageIdsRef.current);
               // 塗りツールを選んだままの差し替え（シリーズ内の C/T 切替など）は、新しいスタックへ準備し直す。
               const tool = activeToolRef.current;
@@ -3619,6 +3643,7 @@ export function Viewer2D({
         slices,
         visible: getSegmentVisible(segmentationId, segmentIndex),
         blocked,
+        time: phaseTimeOf(segmentationId, mask?.sourceIds[0]),
       };
     });
   };
@@ -4308,6 +4333,7 @@ export function Viewer2D({
       )}
       {/* 深層: ピクセル canvas（Cornerstone3D が内部に canvas を生成） */}
           <div ref={elementRef} data-testid="viewer2d-canvas-host" style={pixelLayer} />
+          {colorProblem && <ColorProblemOverlay found={colorProblem} />}
           {rangePick && (
             <div
               data-testid="wl-range-pick"
@@ -4512,7 +4538,7 @@ export function Viewer2D({
           <LoadingSpinner size={20} />
         </div>
       )}
-      {error && (
+      {error && !colorProblem && (
         <div style={{ ...overlayCenter, color: "#ff8a80" }} data-testid="viewer2d-error">
           {t("common.fetchError", { error })}
         </div>
@@ -4714,7 +4740,9 @@ export function Viewer2D({
 
       {/* 右サイド: 輝度/ボクセル/FOV のキャリブレーション情報＋マウス座標＋ライブ WW/WL。
           Off にすると非表示になり、画像パネルがこの領域まで広がる。 */}
-      {showInfo && <ImageInfoPanel info={info} sample={sample} voi={voi} windowSource={wlSource} />}
+      {showInfo && (colorProblem
+        ? <ImageInfoPanel info={colorProblem.info} photometricNote={colorProblemNote(t, colorProblem)} />
+        : <ImageInfoPanel info={info} sample={sample} voi={voi} windowSource={wlSource} />)}
     </div>
     {lutDialogEl}
     </>

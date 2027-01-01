@@ -488,9 +488,9 @@ public class RadiomicsMapEngine {
 
         // マスク（任意）。無ければ全面マスク（LABEL で塗り）。ある場合は IOP/IPP で Z 整列。
         boolean hasMask = maskSeriesUid != null && !maskSeriesUid.isBlank();
-        ImagePlus mask = buildMask(studyInstanceUid, maskSeriesUid, maskChannel, w, h, nZ, label,
+        ImagePlus mask = buildMask(studyInstanceUid, maskSeriesUid, maskChannel, tp, w, h, nZ, label,
                 layout.imageOrientationPatient(), ippByZ, targetLayout,
-                layout.pixelSpacingCol(), layout.pixelSpacingRow());
+                layout.pixelSpacingCol(), layout.pixelSpacingRow(), layout.frameOfReferenceUID());
 
         double[] rectifiedOrigin = null;
         if (rectify) {
@@ -883,10 +883,11 @@ public class RadiomicsMapEngine {
      * マスク画素は <b>値 ≥ 0.5 を LABEL</b> として二値化する。IOP/IPP 不明・OutOfRange の場合は
      * <b>スライスオーダー（index）</b>にフォールバックする。分岐は必ずログ出力する。マスク未指定は全面。
      */
-    private ImagePlus buildMask(String studyInstanceUid, String maskSeriesUid, int maskChannel,
+    private ImagePlus buildMask(String studyInstanceUid, String maskSeriesUid, int maskChannel, int timePoint,
                                int w, int h, int nZ, int label,
                                double[] targetIop, Map<Integer, double[]> targetIppByZ,
-                               SliceLayout targetLayout, double targetPixelCol, double targetPixelRow)
+                               SliceLayout targetLayout, double targetPixelCol, double targetPixelRow,
+                               String targetFrameOfReference)
             throws IOException {
         if (maskSeriesUid == null || maskSeriesUid.isBlank()) {
             log.info("[texture] mask: none specified -> full-face mask (label={})", label);
@@ -906,9 +907,14 @@ public class RadiomicsMapEngine {
                 if (zs.imagePositionPatient() != null) maskIppGlobal.put(zs.z(), zs.imagePositionPatient());
             }
         }
+        // 時相を持つマスクは、画像と同じ時相の面を使う（別の時相の形で代用しない）。
+        int mT = ml.nT() > 1 ? timePoint : 0;
         List<SeriesLayout.Cell> mSel = new ArrayList<>();
         for (SeriesLayout.Cell cell : ml.cells()) {
-            if (cell.c() == mCh && cell.t() == 0) mSel.add(cell);
+            if (cell.c() == mCh && cell.t() == mT) mSel.add(cell);
+        }
+        if (mSel.isEmpty() && ml.nT() > 1) {
+            throw new IllegalArgumentException("マスクに、この時相（" + (timePoint + 1) + "）の塗りがありません");
         }
         mSel.sort(java.util.Comparator.comparingInt(SeriesLayout.Cell::z));
         if (mSel.isEmpty()) {
@@ -979,9 +985,27 @@ public class RadiomicsMapEngine {
         }
 
         // 面内: 対象とマスクの向き・間隔・位置がそろえば患者座標で写す（SEG は元画像と IPP の面内の位置・間隔が違うことがある）。
-        // そろわなければ、従来どおり画素格子が同じとみなす（大きさが違うときだけ最近傍で拡縮）。
+        // そろわないとき、大きさが同じなら画素格子が同じとみなし、違うときは断る。
         boolean inPlane = geomOk && ml.pixelSpacingCol() > 0 && ml.pixelSpacingRow() > 0 && targetPixelCol > 0
                 && targetPixelRow > 0 && ml.imageOrientationPatient() != null && targetIop != null;
+        // 90 度単位の回転・反転にならない面と、基準座標系が同じと確かめられない格子違いは、当てない（画面の取り込みと同じ規則）
+        ByteProcessor first = java.util.Arrays.stream(maskRaw).filter(java.util.Objects::nonNull).findFirst().orElse(null);
+        double[] targetIpp = targetIppByZ.get(0);
+        if (inPlane && first != null && targetIpp != null) {
+            MaskGeometry.Shape shape = MaskGeometry.shape(
+                    new MaskGeometry.Plane(ml.imageOrientationPatient(), ml.pixelSpacingCol(), ml.pixelSpacingRow(), targetIpp),
+                    first.getWidth(), first.getHeight(),
+                    new MaskGeometry.Plane(targetIop, targetPixelCol, targetPixelRow, targetIpp), w, h);
+            if (shape == MaskGeometry.Shape.OBLIQUE) {
+                throw new IllegalArgumentException("マスクの面が画像に対して斜めです。90 度単位の回転・反転ではない向きは当てられません。");
+            }
+            String maskFrame = ml.frameOfReferenceUID();
+            boolean known = maskFrame != null && targetFrameOfReference != null;
+            if (shape != MaskGeometry.Shape.SAME && (known ? !maskFrame.equals(targetFrameOfReference)
+                    : shape == MaskGeometry.Shape.RESIZED)) {
+                throw new IllegalArgumentException("マスクの格子が画像と違い、基準座標系（Frame of Reference UID）が同じと確かめられません。");
+            }
+        }
         int shifted = 0;
         ImageStack ms = new ImageStack(w, h);
         for (int z = 0; z < nZ; z++) {
@@ -996,7 +1020,12 @@ public class RadiomicsMapEngine {
             MaskGeometry.Plane tp = new MaskGeometry.Plane(targetIop, targetPixelCol, targetPixelRow,
                     targetIppByZ.get(z));
             if (inPlane && mp.usable() && tp.usable()) {
-                if (!MaskGeometry.sameGrid(mp, raw.getWidth(), raw.getHeight(), tp, w, h)) shifted++;
+                if (!MaskGeometry.sameGrid(mp, raw.getWidth(), raw.getHeight(), tp, w, h)) {
+                    shifted++;
+                    if (MaskGeometry.paintsOutside((byte[]) raw.getPixels(), raw.getWidth(), raw.getHeight(), mp, tp, w, h)) {
+                        throw new IllegalArgumentException("マスクの塗りが画像の外にはみ出します。欠けた塗りでは計算しません。");
+                    }
+                }
                 ByteProcessor bp = new ByteProcessor(w, h,
                         MaskGeometry.resample((byte[]) raw.getPixels(), raw.getWidth(), raw.getHeight(), mp, tp, w, h,
                                 (byte) Math.max(1, Math.min(255, label))));
@@ -1004,9 +1033,7 @@ public class RadiomicsMapEngine {
             } else if (raw.getWidth() == w && raw.getHeight() == h) {
                 ms.addSlice(raw);
             } else {
-                ImageProcessor c = raw.duplicate();
-                c.setInterpolationMethod(ImageProcessor.NONE);
-                ms.addSlice(c.resize(w, h));
+                throw new IllegalArgumentException("マスクの大きさが画像と違い、そろえ直すための位置・向き・画素間隔がありません。");
             }
         }
         if (inPlane) {

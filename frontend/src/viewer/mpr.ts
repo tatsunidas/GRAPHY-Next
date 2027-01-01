@@ -48,6 +48,7 @@ import {
   type TiltSourceVolume,
   type Vec3,
 } from "./gantryTiltCorrect";
+import { deshearStack } from "./shearStack";
 import { getOrCreateVoiSync } from "./sync";
 import { computeOrientationMarkers, type OrientationMarkers } from "./orientation";
 import { getModalityCalibration } from "./pixelCalibration";
@@ -370,7 +371,7 @@ function buildInterpolatedVolume(
   volumeId: string,
   modality: string | null,
   maxBytes?: number,
-): { grid: { count: number; spacing: number; gridIndexOf: number[] } } | null {
+): { grid: { count: number; spacing: number; gridIndexOf: number[] }; shearDeg: number | null } | null {
   const grid = regularGrid(g);
   const plane0: AnyObj = metaData.get("imagePlaneModule", sortedIds[0]) ?? {};
   const cols = Number(plane0.columns);
@@ -383,7 +384,7 @@ function buildInterpolatedVolume(
     const needed = sliceLen * (sortedIds.length + grid.count) * 4;
     if (needed > maxBytes) throw new VolumeMemoryExceededError(needed, maxBytes);
   }
-  const slices: Float32Array[] = [];
+  let slices: Float32Array[] = [];
   for (const id of sortedIds) {
     const img = cache.getImage(id) as AnyObj | undefined;
     if (!img) return null;
@@ -394,18 +395,31 @@ function buildInterpolatedVolume(
     for (let i = 0; i < sliceLen; i++) v[i] = px[i] * scale + offset;
     slices.push(v);
   }
-  const positions = g.order.map((_, i) => g.positions[i]);
-  const { data } = interpolateToGrid(slices, positions, grid, sliceLen);
   const ps = plane0.pixelSpacing ?? [1, 1]; // [row, col]
   const spacing: Vec3 = [Number(ps[1]) || 1, Number(ps[0]) || 1, grid.spacing];
-  const md = buildCorrectedMetadata(sortedIds[0], spacing, cols, rows);
+  // 傾いた撮像は、面内を平行移動して直交した軸にそろえてから、法線方向の格子に載せる。
+  const ipps = sortedIds.map((id) => (metaData.get("imagePlaneModule", id) as AnyObj | undefined)?.imagePositionPatient as ArrayLike<number> | undefined);
+  const sheared = ipps.every((p) => p && p.length >= 3)
+    ? deshearStack(slices, ipps as ArrayLike<number>[], iop, cols, rows, [spacing[0], spacing[1]], 0)
+    : null;
+  const outCols = sheared?.cols ?? cols;
+  const outRows = sheared?.rows ?? rows;
+  if (sheared) {
+    slices = sheared.slices;
+    const needed = outCols * outRows * (slices.length + grid.count) * 4;
+    if (maxBytes !== undefined && needed > maxBytes) throw new VolumeMemoryExceededError(needed, maxBytes);
+  }
+  const outLen = outCols * outRows;
+  const positions = g.order.map((_, i) => g.positions[i]);
+  const { data } = interpolateToGrid(slices, positions, grid, outLen);
+  const md = buildCorrectedMetadata(sortedIds[0], spacing, outCols, outRows);
   md.BitsAllocated = 32;
   md.BitsStored = 32;
   md.HighBit = 31;
   md.ImageOrientationPatient = Array.from(iop).slice(0, 6).map(Number);
   if ((modality ?? "").toUpperCase() !== "CT") {
     let lo = Infinity, hi = -Infinity;
-    for (const s of slices) for (let i = 0; i < sliceLen; i++) { const x = s[i]; if (x < lo) lo = x; if (x > hi) hi = x; }
+    for (const s of slices) for (let i = 0; i < outLen; i++) { const x = s[i]; if (x < lo) lo = x; if (x > hi) hi = x; }
     if (hi > lo) md.voiLut = [{ windowWidth: hi - lo, windowCenter: (hi + lo) / 2 }];
   }
   const dir: number[] = [
@@ -416,17 +430,28 @@ function buildInterpolatedVolume(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   (volumeLoader.createLocalVolume as any)(volumeId, {
     metadata: md,
-    dimensions: [cols, rows, grid.count],
+    dimensions: [outCols, outRows, grid.count],
     spacing,
-    origin: [Number(ipp[0]), Number(ipp[1]), Number(ipp[2])],
+    origin: sheared?.origin ?? [Number(ipp[0]), Number(ipp[1]), Number(ipp[2])],
     direction: dir,
     scalarData: data,
   });
-  return { grid: { count: grid.count, spacing: grid.spacing, gridIndexOf: grid.gridIndexOf } };
+  return { grid: { count: grid.count, spacing: grid.spacing, gridIndexOf: grid.gridIndexOf }, shearDeg: sheared?.angleDeg ?? null };
+}
+
+/** 面の法線と違う向きに積まれたシリーズか（先頭と末尾の位置から）。 */
+function isSheared(sortedIds: string[]): boolean {
+  if (sortedIds.length < 2) return false;
+  const first = metaData.get("imagePlaneModule", sortedIds[0]) as AnyObj | undefined;
+  const last = metaData.get("imagePlaneModule", sortedIds[sortedIds.length - 1]) as AnyObj | undefined;
+  const iop = first?.imageOrientationPatient;
+  const a = first?.imagePositionPatient, b = last?.imagePositionPatient;
+  if (!iop || iop.length < 6 || !a || !b) return false;
+  return needsTiltCorrection(Array.from(a as ArrayLike<number>) as Vec3, Array.from(b as ArrayLike<number>) as Vec3, Array.from(iop as ArrayLike<number>));
 }
 
 /**
- * MPR 用ボリュームを構築してキャッシュする。CT でチルトがあれば前処理補正を適用。
+ * MPR 用ボリュームを構築してキャッシュする。傾いた撮像は直交した軸に直す（CT は軸位に、ほかは面内の平行移動で）。
  * 間隔が不均一なシリーズ（欠け・不規則）は均一な格子に補間して組む。同じ位置に重なるスライスがあれば
  * {@link SliceDuplicatesError}。
  *
@@ -475,8 +500,16 @@ export async function buildMprVolume(
   // wadouri は入力順を信頼するため、空間順（IPP 法線投影）に並べ替えてから volume 化する（Z 折り返り防止）。
   // 位置が分からないシリーズは入力の順のまま（sliceGeometry の order も恒等）。
   const sortedImageIds = geometry.order.map((i) => imageIds[i]);
-  if (geometry.kind === "missing" || geometry.kind === "irregular") {
+  const uneven = geometry.kind === "missing" || geometry.kind === "irregular";
+  if (uneven || (!isCT && isSheared(sortedImageIds))) {
     const built = buildInterpolatedVolume(sortedImageIds, geometry, volumeId, modality, opts?.maxBytes);
+    if (built?.shearDeg != null) {
+      // 画素の番号が元の画像と合わないので、CT の傾き補正と同じく、元の画像との対応は渡さない。
+      return {
+        volumeId, corrected: true, tiltAngleDeg: built.shearDeg, geometry,
+        ...(uneven ? { grid: { ...built.grid, interpolated: true } } : {}),
+      };
+    }
     if (built) {
       return {
         volumeId,

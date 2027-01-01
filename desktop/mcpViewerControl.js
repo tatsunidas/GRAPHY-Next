@@ -18,7 +18,7 @@ const RATE = { max: 20, windowMs: 10_000 };
 
 /** 2D 窓の ROI の作成の失敗の理由（frontend/src/viewer/roiCreate.ts の CreateRoiFailure。固定）。 */
 const ROI_REASONS = "bad-request|off-slice|no-geometry|too-large|no-image|thick-slab|reformat|self-intersecting|degenerate|bad-axes|failed";
-const SAFE_ERROR = new RegExp(`^(no-viewer|timeout|declined|no-tile|unknown-preset|not-removable|capture-failed|no-selected-roi|roi-not-visible|mask-not-found|mask-ambiguous|mask-empty|point-not-found|point-ambiguous|no-volume|empty|no-cuts|no-rois|no-reference|grid-mismatch|save-failed|cancelled|no-endoscopy|preset-not-found|preset-ambiguous|not-vr-mode|busy|smoothing-unavailable|surface-unavailable|rt-(no-roi|frame-mismatch|failed)|rt-unreadable:[A-Za-z]{1,32}|too-many-triangles|empty-surface|not-threshold-surface|not-mesh|not-found|limit|aborted|failed|slice-locked|reformat-unavailable|navigator-unavailable|phase-(blocked|unavailable)|sc-(video|virtual|capture)|replace-(modality|color|other-stack|not-area|empty|geometry|load|not-here|thick-slab|reformat|save-failed)|plugin-error|effect-violation|unknown-tool|bad-command|bad-result|roi-(${ROI_REASONS})|(bad-param|out-of-range|missing-param|unknown-param|degenerate|self-intersecting):[A-Za-z]{1,24})$`);
+const SAFE_ERROR = new RegExp(`^(no-viewer|timeout|declined|no-tile|unknown-preset|not-removable|capture-failed|no-selected-roi|roi-not-visible|mask-not-found|mask-ambiguous|mask-empty|point-not-found|point-ambiguous|no-volume|empty|no-cuts|no-rois|no-reference|grid-mismatch|save-failed|cancelled|no-endoscopy|preset-not-found|preset-ambiguous|not-vr-mode|busy|smoothing-unavailable|outside-volume|surface-unavailable|rt-(no-roi|frame-mismatch|failed)|rt-unreadable:[A-Za-z]{1,32}|too-many-triangles|empty-surface|not-threshold-surface|not-mesh|not-found|limit|aborted|failed|slice-locked|reformat-unavailable|navigator-unavailable|phase-(blocked|unavailable)|sc-(video|virtual|capture)|replace-(modality|color|other-stack|not-area|empty|geometry|load|not-here|thick-slab|reformat|save-failed)|plugin-error|effect-violation|unknown-tool|bad-command|bad-result|roi-(${ROI_REASONS})|(bad-param|out-of-range|missing-param|unknown-param|degenerate|self-intersecting):[A-Za-z]{1,24})$`);
 /** main 自身が返す符号（履歴の空・連打）。窓の本文ではない。 */
 const OWN_ERRORS = new Set(["rate-limited", "nothing-to-undo", "edit-disabled", "transfer-disabled"]);
 /** クライアントへ返してよい失敗の符号（許可リスト）。それ以外は viewer-failed。mcpBridge も使う。 */
@@ -112,7 +112,7 @@ function createViewerControl({ relay, now = Date.now, maxHistory = MAX_HISTORY, 
 
   /** 3D のボリュームの切り取り（表示だけ）。履歴は 3D 窓が持つ。連打の上限は表示操作と共通。結果は数値だけを写す。 */
   async function run3d(client, desc) {
-    if (!desc || !["cut3d", "undo3d", "reset3d", "apply3dShading", "apply3dPreset", "set3dSmoothing", "set3dLabelColoring", "set3dRenderMode", "set3dPhase", "setEndoView", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface"].includes(desc.kind)) return { ok: false, error: "viewer-failed" };
+    if (!desc || !["cut3d", "undo3d", "reset3d", "apply3dShading", "apply3dPreset", "set3dSmoothing", "set3dClipBox", "set3dLabelColoring", "set3dRenderMode", "set3dPhase", "setEndoView", "save3dCutSeg", "create3dThresholdSurface", "remove3dThresholdSurface", "simplify3dSurface"].includes(desc.kind)) return { ok: false, error: "viewer-failed" };
     if (limited(client)) return { ok: false, error: "rate-limited" };
     let r;
     try {
@@ -130,6 +130,15 @@ function createViewerControl({ relay, now = Date.now, maxHistory = MAX_HISTORY, 
     if (desc.kind === "set3dSmoothing" && r.data) {
       if (Number.isFinite(r.data.sigmaMm)) control.sigmaMm = r.data.sigmaMm;
       if (typeof r.data.computing === "boolean") control.computing = r.data.computing;
+    }
+    if (desc.kind === "set3dClipBox" && r.data) {
+      const three = (v) => (Array.isArray(v) && v.length === 3 && v.every((x) => Number.isFinite(x)) ? v.slice() : null);
+      for (const k of ["clipBox", "previousClipBox"]) {
+        const centerMm = three(r.data[k] && r.data[k].centerMm);
+        const sizeMm = three(r.data[k] && r.data[k].sizeMm);
+        if (centerMm && sizeMm) control[k] = { centerMm, sizeMm };
+      }
+      if (typeof r.data.clamped === "boolean") control.clamped = r.data.clamped;
     }
     if (desc.kind === "set3dLabelColoring" && r.data) {
       for (const k of ["enabled", "effective", "previousEnabled"]) if (typeof r.data[k] === "boolean") control[k] = r.data[k];

@@ -88,7 +88,7 @@ describe("prepareCutSegExport", () => {
     const sopToK = new Map([["1.2.3.0", 0], ["1.2.3.1", 1], ["1.2.3.2", 2]]);
     const back = segToDisplayMask(
       { rows: DIMS[1], columns: DIMS[0], segments: [{ number: 1, label: CUT_SEG_LABEL, color: null, description: null, frames: r.request.segments[0].frames.map((f) => ({ referencedSopInstanceUid: f.sopInstanceUid, imagePositionPatient: f.imagePositionPatient, mask: f.mask })) }] },
-      DIMS,
+      GEOM,
       sopToK,
     );
     expect(back.ok).toBe(true);

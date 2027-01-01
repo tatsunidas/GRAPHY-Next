@@ -6,6 +6,8 @@ package com.vis.graphynext.dicom.export;
 
 import com.vis.graphynext.dicom.AiAlgorithm;
 import com.vis.graphynext.dicom.EquipmentIdentity;
+import com.vis.graphynext.dicom.SegFrameDeflate;
+import com.vis.graphynext.dicom.SegLabelMap;
 import com.vis.graphynext.dicom.store.DicomStorageService;
 import com.vis.graphynext.dicom.tracking.TrackingUidService;
 import com.vis.graphynext.dicom.web.WebDicomDataService;
@@ -35,7 +37,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * マスク（labelmap）→ DICOM SEG（BINARY）書き出し。GRAPHY の SegWriter を移植（dcm4che 直 Attributes）。
+ * マスク（labelmap）→ DICOM SEG（BINARY か Label Map。画素はフレーム単位の Deflate で縮められる）書き出し。GRAPHY の SegWriter を移植（dcm4che 直 Attributes）。
  * 参照シリーズのヘッダから患者/検査を継承し、Shared/PerFrame FunctionalGroups と LSB-first ビットパック
  * PixelData を組み、保管庫へ ingest する。読込（`DicomStorageService.segLayoutIfApplicable`）と対称。
  */
@@ -74,6 +76,9 @@ public class SegExportService {
         WebDicomDataService web = webProvider != null ? webProvider.getIfAvailable() : null;
         // 参照シリーズ属性テンプレート: standalone はローカル、web は WADO-RS /metadata の先頭インスタンス。
         Attributes tmpl;
+        // 参照フレーム番号を書くのは、参照元が複数フレームの画像のときだけ（番号を受け取ったときだけ調べる）。
+        boolean numbered = hasFrameNumbers(req);
+        Set<String> multiFrameSops = new java.util.HashSet<>();
         if (web != null) {
             List<Attributes> metas = web.seriesMetadata(req.studyInstanceUid(), req.seriesInstanceUid());
             if (metas.isEmpty()) {
@@ -81,6 +86,9 @@ public class SegExportService {
                         + req.studyInstanceUid() + ", series=" + req.seriesInstanceUid() + ")");
             }
             tmpl = metas.get(0);
+            if (numbered) {
+                metas.forEach(m -> addIfMultiFrame(multiFrameSops, m));
+            }
         } else {
             List<Path> srcFiles = storage.resolveFiles(req.studyInstanceUid(), List.of(req.seriesInstanceUid()));
             if (srcFiles.isEmpty()) {
@@ -88,6 +96,11 @@ public class SegExportService {
                         + ", series=" + req.seriesInstanceUid() + ")");
             }
             tmpl = readHeader(srcFiles.get(0));
+            if (numbered) {
+                for (Path f : srcFiles) {
+                    addIfMultiFrame(multiFrameSops, readHeader(f));
+                }
+            }
         }
 
         final int rows = req.rows();
@@ -121,7 +134,9 @@ public class SegExportService {
         // （未指定だと日本語のセグメント名・患者名が "?" になる）。
         a.setString(Tag.SpecificCharacterSet, VR.CS, "ISO_IR 192");
         // SEG 本体属性。
-        a.setString(Tag.SOPClassUID, VR.UI, UID.SegmentationStorage);
+        final boolean labelMap = SegExportRequest.FORMAT_LABELMAP.equals(req.format());
+        final boolean deflate = Boolean.TRUE.equals(req.deflate());
+        a.setString(Tag.SOPClassUID, VR.UI, labelMap ? UID.LabelMapSegmentationStorage : UID.SegmentationStorage);
         a.setString(Tag.SOPInstanceUID, VR.UI, newSopUid);
         a.setString(Tag.Modality, VR.CS, "SEG");
         EquipmentIdentity.apply(a, true);
@@ -130,12 +145,14 @@ public class SegExportService {
         a.setInt(Tag.InstanceNumber, VR.IS, 1);
         a.setString(Tag.SeriesDescription, VR.LO, seriesDescription(req));
         a.setString(Tag.ImageType, VR.CS, "DERIVED", "PRIMARY");
-        a.setString(Tag.SegmentationType, VR.CS, "BINARY");
+        a.setString(Tag.SegmentationType, VR.CS, labelMap ? "LABELMAP" : "BINARY");
         a.setString(Tag.ContentLabel, VR.CS, "SEG");
         a.setString(Tag.ContentDescription, VR.LO, "GRAPHY-Next Segmentation");
         a.setString(Tag.ContentCreatorName, VR.PN, "GRAPHY-Next");
         copyTag(tmpl, a, Tag.ContentDate);
         copyTag(tmpl, a, Tag.ContentTime);
+        // 同じシリーズから作った版を、取り込みの一覧で見分けられるようにする（上の 2 つは元画像の値）。
+        a.setDate(Tag.InstanceCreationDateAndTime, new java.util.Date());
         // プラグイン出力は機械可読な出所も残す（一覧の接頭辞と二重に明示する）。
         SegExportRequest.Producer producer = req.producer();
         if (producer != null) {
@@ -151,29 +168,49 @@ public class SegExportService {
         if (req.frameOfReferenceUID() != null && !req.frameOfReferenceUID().isBlank()) {
             a.setString(Tag.FrameOfReferenceUID, VR.UI, req.frameOfReferenceUID());
         }
-        // 画素属性（BINARY = 1bit）。
+        // 画素属性（BINARY = 1bit。Label Map は区域の番号が入る 8 か 16bit）。
+        final int bits = !labelMap ? 1 : segs.stream().mapToInt(SegExportRequest.Segment::number).max().orElse(0) > 255 ? 16 : 8;
         a.setInt(Tag.SamplesPerPixel, VR.US, 1);
         a.setString(Tag.PhotometricInterpretation, VR.CS, "MONOCHROME2");
         a.setInt(Tag.Rows, VR.US, rows);
         a.setInt(Tag.Columns, VR.US, cols);
-        a.setInt(Tag.BitsAllocated, VR.US, 1);
-        a.setInt(Tag.BitsStored, VR.US, 1);
-        a.setInt(Tag.HighBit, VR.US, 0);
+        a.setInt(Tag.BitsAllocated, VR.US, bits);
+        a.setInt(Tag.BitsStored, VR.US, bits);
+        a.setInt(Tag.HighBit, VR.US, bits - 1);
+        if (labelMap) {
+            a.setInt(Tag.PixelPaddingValue, VR.US, 0); // 番号 0 を背景とする
+            a.setString(Tag.SegmentsOverlap, VR.CS, "NO");
+        }
         a.setInt(Tag.PixelRepresentation, VR.US, 0);
         a.setString(Tag.LossyImageCompression, VR.CS, "00");
-        a.setInt(Tag.NumberOfFrames, VR.IS, totalFrames);
+
+        // 時相の番号を持つ書き出しは、次元に時相を足す（segment#, 時相, IPP）。全フレームにそろっていなければ断る。
+        long timed = segs.stream().flatMap(s -> s.frames().stream())
+                .filter(f -> f.temporalPositionIndex() != null).count();
+        if (timed != 0 && (timed != totalFrames || segs.stream().flatMap(s -> s.frames().stream())
+                .anyMatch(f -> f.temporalPositionIndex() < 1))) {
+            throw new IllegalArgumentException("temporalPositionIndex は全フレームに 1 以上の値で指定してください");
+        }
 
         // DimensionOrganization / DimensionIndex（segment#, IPP）。
         Sequence dimOrg = a.newSequence(Tag.DimensionOrganizationSequence, 1);
         Attributes dimOrgItem = new Attributes();
         dimOrgItem.setString(Tag.DimensionOrganizationUID, VR.UI, dimOrgUid);
         dimOrg.add(dimOrgItem);
-        Sequence dimIdx = a.newSequence(Tag.DimensionIndexSequence, 2);
-        dimIdx.add(dimIndexItem(dimOrgUid, Tag.ReferencedSegmentNumber, Tag.SegmentIdentificationSequence));
+        Sequence dimIdx = a.newSequence(Tag.DimensionIndexSequence, 3);
+        if (!labelMap) {
+            dimIdx.add(dimIndexItem(dimOrgUid, Tag.ReferencedSegmentNumber, Tag.SegmentIdentificationSequence));
+        }
+        if (timed > 0) {
+            dimIdx.add(dimIndexItem(dimOrgUid, Tag.TemporalPositionIndex, Tag.FrameContentSequence));
+        }
         dimIdx.add(dimIndexItem(dimOrgUid, Tag.ImagePositionPatient, Tag.PlanePositionSequence));
 
         // SegmentSequence。
-        Sequence segSeq = a.newSequence(Tag.SegmentSequence, segs.size());
+        Sequence segSeq = a.newSequence(Tag.SegmentSequence, segs.size() + 1);
+        if (labelMap) {
+            segSeq.add(backgroundItem());
+        }
         for (SegExportRequest.Segment s : segs) {
             segSeq.add(segmentItem(s, req));
         }
@@ -198,51 +235,20 @@ public class SegExportService {
         pm.add(pmItem);
         shared.add(sharedItem);
 
-        // PerFrameFunctionalGroupsSequence ＋ PixelData（LSB-first bit-pack）。
-        Sequence perFrame = a.newSequence(Tag.PerFrameFunctionalGroupsSequence, totalFrames);
-        long totalBits = (long) totalFrames * frameSize;
-        byte[] packed = new byte[(int) ((totalBits + 7) / 8)];
+        // PerFrameFunctionalGroupsSequence ＋ PixelData。
         String srcClassUid = tmpl.getString(Tag.SOPClassUID);
         Set<String> refSops = new LinkedHashSet<>();
-        long bitPos = 0;
-        for (SegExportRequest.Segment s : segs) {
-            int spatialIdx = 0;
-            for (SegExportRequest.Frame fr : s.frames()) {
-                spatialIdx++;
-                // mask が空文字＝前景ゼロの平面（dense のプレースホルダ）。転送量削減のため frontend は
-                // 平面バイト列を省略してくる。packed は既定でゼロ初期化されているため、bitPos を
-                // frameSize 分進めるだけでよい（`fw/dicom-seg-rtstruct-design.md` §3.1'）。
-                LabelSource src = labels != null ? labels.sources().get(fr) : null;
-                if (src != null) {
-                    byte[] plane = src.plane();
-                    int bpv = labels.bytesPerVoxel();
-                    for (int idx = 0; idx < frameSize; idx++, bitPos++) {
-                        int v = bpv == 1 ? plane[idx] & 0xff : (plane[2 * idx] & 0xff) | ((plane[2 * idx + 1] & 0xff) << 8);
-                        if (v == src.value()) {
-                            packed[(int) (bitPos >> 3)] |= (byte) (1 << (int) (bitPos & 7));
-                        }
-                    }
-                } else if (fr.mask() == null || fr.mask().isEmpty()) {
-                    bitPos += frameSize;
-                } else {
-                    byte[] plane = Base64.getDecoder().decode(fr.mask());
-                    if (plane.length != frameSize) {
-                        throw new IllegalArgumentException("mask バイト長が rows*cols と不一致 (got=" + plane.length
-                                + ", expected=" + frameSize + ")");
-                    }
-                    for (int idx = 0; idx < frameSize; idx++, bitPos++) {
-                        if (plane[idx] != 0) {
-                            packed[(int) (bitPos >> 3)] |= (byte) (1 << (int) (bitPos & 7));
-                        }
-                    }
-                }
-                perFrame.add(perFrameItem(s.number(), spatialIdx, fr, srcClassUid));
-                if (fr.sopInstanceUid() != null && !fr.sopInstanceUid().isBlank()) {
-                    refSops.add(fr.sopInstanceUid());
-                }
-            }
+        final int frameCount;
+        if (labelMap) {
+            frameCount = writeLabelMap(a, req, segs, labels, frameSize, bits, srcClassUid, multiFrameSops, refSops);
+        } else {
+            writeBinary(a, segs, labels, totalFrames, frameSize, srcClassUid, multiFrameSops, refSops);
+            frameCount = totalFrames;
         }
-        a.setBytes(Tag.PixelData, VR.OB, packed);
+        a.setInt(Tag.NumberOfFrames, VR.IS, frameCount);
+        if (deflate) {
+            SegFrameDeflate.deflate(a);
+        }
 
         // ReferencedSeriesSequence（参照元シリーズと全参照インスタンス）。
         if (!refSops.isEmpty()) {
@@ -259,19 +265,43 @@ public class SegExportService {
             refSeries.add(rsItem);
         }
 
+        String transferSyntax = deflate ? UID.DeflatedImageFrameCompression : UID.ExplicitVRLittleEndian;
         if (web != null) {
-            web.storeDatasets(List.of(a)); // STOW-RS で PACS へ保存
+            if (deflate) {
+                web.storeDatasets(List.of(a), transferSyntax);
+            } else {
+                web.storeDatasets(List.of(a)); // STOW-RS で PACS へ保存
+            }
         } else {
-            ingest(a);
+            ingest(a, transferSyntax);
         }
         log.info("DICOM SEG exported: series={} sop={} frames={} segments={} from {}",
-                newSeriesUid, newSopUid, totalFrames, segs.size(), req.seriesInstanceUid());
+                newSeriesUid, newSopUid, frameCount, segs.size(), req.seriesInstanceUid());
         return new Result(newSeriesUid, newSopUid);
     }
 
     // --- helpers ---
 
+    private static boolean hasFrameNumbers(SegExportRequest req) {
+        if (req.labelPlanes() != null) {
+            return req.labelPlanes().planes() != null
+                    && req.labelPlanes().planes().stream().anyMatch(p -> p.frameNumber() != null);
+        }
+        return req.segments().stream()
+                .anyMatch(s -> s.frames() != null && s.frames().stream().anyMatch(f -> f.frameNumber() != null));
+    }
+
+    private static void addIfMultiFrame(Set<String> sops, Attributes header) {
+        if (header.getInt(Tag.NumberOfFrames, 1) > 1) {
+            sops.add(header.getString(Tag.SOPInstanceUID));
+        }
+    }
+
     private void validate(SegExportRequest req) {
+        if (req.format() != null && !SegExportRequest.FORMAT_BINARY.equals(req.format())
+                && !SegExportRequest.FORMAT_LABELMAP.equals(req.format())) {
+            throw new IllegalArgumentException("format は BINARY か LABELMAP です (got=" + req.format() + ")");
+        }
         if (req.studyInstanceUid() == null || req.studyInstanceUid().isBlank()
                 || req.seriesInstanceUid() == null || req.seriesInstanceUid().isBlank()) {
             throw new IllegalArgumentException("studyInstanceUid / seriesInstanceUid は必須です");
@@ -374,7 +404,8 @@ public class SegExportService {
             List<SegExportRequest.Frame> frames = new ArrayList<>();
             for (int z : present.get(i)) {
                 SegExportRequest.Plane pl = lp.planes().get(z);
-                SegExportRequest.Frame fr = new SegExportRequest.Frame(pl.sopInstanceUid(), pl.imagePositionPatient(), null);
+                SegExportRequest.Frame fr = new SegExportRequest.Frame(pl.sopInstanceUid(), pl.imagePositionPatient(), null,
+                        pl.frameNumber());
                 frames.add(fr);
                 sources.put(fr, new LabelSource(planes.get(z), l.value()));
             }
@@ -385,6 +416,182 @@ public class SegExportService {
             throw new IllegalArgumentException("どのラベルにも前景がありません（空の SEG は作りません）");
         }
         return new LabelExpansion(segments, sources, bpv);
+    }
+
+    /** 今の形式。区域 × スライスの順に、1 画素 1 ビット（LSB から・フレームを区切らない）で詰める。 */
+    private void writeBinary(Attributes a, List<SegExportRequest.Segment> segs, LabelExpansion labels, int totalFrames,
+                             int frameSize, String srcClassUid, Set<String> multiFrameSops, Set<String> refSops) {
+        Sequence perFrame = a.newSequence(Tag.PerFrameFunctionalGroupsSequence, totalFrames);
+        long totalBits = (long) totalFrames * frameSize;
+        byte[] packed = new byte[(int) ((totalBits + 7) / 8)];
+        long bitPos = 0;
+        for (SegExportRequest.Segment s : segs) {
+            // 空間の索引は時相ごとに 1 から数える
+            Map<Integer, Integer> spatialByTime = new java.util.HashMap<>();
+            for (SegExportRequest.Frame fr : s.frames()) {
+                int spatialIdx = spatialByTime.merge(
+                        fr.temporalPositionIndex() == null ? 0 : fr.temporalPositionIndex(), 1, Integer::sum);
+                // mask が空文字＝前景ゼロの平面（dense のプレースホルダ）。転送量削減のため frontend は
+                // 平面バイト列を省略してくる。packed は既定でゼロ初期化されているため、bitPos を
+                // frameSize 分進めるだけでよい（`fw/dicom-seg-rtstruct-design.md` §3.1'）。
+                boolean[] plane = foreground(fr, labels, frameSize);
+                if (plane != null) {
+                    for (int idx = 0; idx < frameSize; idx++) {
+                        if (plane[idx]) {
+                            long bit = bitPos + idx;
+                            packed[(int) (bit >> 3)] |= (byte) (1 << (int) (bit & 7));
+                        }
+                    }
+                }
+                bitPos += frameSize;
+                Attributes item = perFrameItem(fr, srcClassUid, multiFrameSops.contains(fr.sopInstanceUid()));
+                setDimensionIndex(item, s.number(), fr.temporalPositionIndex(), spatialIdx);
+                Attributes sid = new Attributes();
+                sid.setInt(Tag.ReferencedSegmentNumber, VR.US, s.number());
+                item.newSequence(Tag.SegmentIdentificationSequence, 1).add(sid);
+                perFrame.add(item);
+                if (fr.sopInstanceUid() != null && !fr.sopInstanceUid().isBlank()) {
+                    refSops.add(fr.sopInstanceUid());
+                }
+            }
+        }
+        a.setBytes(Tag.PixelData, VR.OB, packed);
+    }
+
+    /** Label Map の 1 枚の面（参照元の画像 1 枚・時相 1 つ）。 */
+    private record Slice(SegExportRequest.Frame frame, int[] values) {}
+
+    /**
+     * Label Map。面（参照元の画像・時相）ごとに 1 フレームにし、画素へ区域の番号を書く。重なる画素があれば、
+     * 組ごとに数えてから例外にする（後から書いた区域で上書きしない）。
+     *
+     * @return フレーム数
+     */
+    private int writeLabelMap(Attributes a, SegExportRequest req, List<SegExportRequest.Segment> segs,
+                              LabelExpansion labels, int frameSize, int bits, String srcClassUid,
+                              Set<String> multiFrameSops, Set<String> refSops) {
+        Map<String, Slice> slices = new java.util.LinkedHashMap<>();
+        Map<List<Integer>, Long> overlaps = new java.util.LinkedHashMap<>();
+        Set<Integer> numbers = new java.util.HashSet<>();
+        for (SegExportRequest.Segment s : segs) {
+            if (s.number() < 1 || s.number() > 65535 || !numbers.add(s.number())) {
+                throw new IllegalArgumentException("Label Map のセグメント番号は 1〜65535 で重複できません (number="
+                        + s.number() + ")");
+            }
+            for (SegExportRequest.Frame fr : s.frames()) {
+                String key = fr.sopInstanceUid() + "/" + fr.frameNumber() + "/" + fr.temporalPositionIndex() + "/"
+                        + java.util.Arrays.toString(fr.imagePositionPatient());
+                Slice slice = slices.computeIfAbsent(key, k -> new Slice(fr, new int[frameSize]));
+                boolean[] plane = foreground(fr, labels, frameSize);
+                if (plane == null) {
+                    continue;
+                }
+                for (int idx = 0; idx < frameSize; idx++) {
+                    if (!plane[idx]) {
+                        continue;
+                    }
+                    int other = slice.values()[idx];
+                    if (other != 0 && other != s.number()) {
+                        overlaps.merge(List.of(other, s.number()), 1L, Long::sum);
+                    } else {
+                        slice.values()[idx] = s.number();
+                    }
+                }
+            }
+        }
+        if (!overlaps.isEmpty()) {
+            var worst = overlaps.entrySet().stream().max(Map.Entry.comparingByValue()).orElseThrow();
+            throw new SegOverlapException(labelOf(segs, worst.getKey().get(0)), labelOf(segs, worst.getKey().get(1)),
+                    worst.getValue());
+        }
+        // 時相 → 法線方向の位置の順に並べる（次元の索引の順）
+        double[] o = req.imageOrientationPatient();
+        double[] n = {o[1] * o[5] - o[2] * o[4], o[2] * o[3] - o[0] * o[5], o[0] * o[4] - o[1] * o[3]};
+        java.util.function.ToIntFunction<Slice> time =
+                s -> s.frame().temporalPositionIndex() == null ? 0 : s.frame().temporalPositionIndex();
+        java.util.function.ToDoubleFunction<Slice> position = s -> {
+            double[] p = s.frame().imagePositionPatient();
+            return p == null || p.length < 3 ? 0 : p[0] * n[0] + p[1] * n[1] + p[2] * n[2];
+        };
+        List<Slice> ordered = new ArrayList<>(slices.values());
+        ordered.sort(java.util.Comparator.comparingInt(time).thenComparingDouble(position));
+
+        int bytes = bits / 8;
+        long total = (long) ordered.size() * frameSize * bytes;
+        if (total > Integer.MAX_VALUE - 8) {
+            throw new IllegalArgumentException("Label Map の画素が大きすぎます");
+        }
+        byte[] px = new byte[(int) total];
+        Sequence perFrame = a.newSequence(Tag.PerFrameFunctionalGroupsSequence, ordered.size());
+        Map<Integer, Integer> spatialByTime = new java.util.HashMap<>();
+        int off = 0;
+        for (Slice slice : ordered) {
+            for (int v : slice.values()) {
+                px[off++] = (byte) v;
+                if (bytes == 2) {
+                    px[off++] = (byte) (v >> 8);
+                }
+            }
+            SegExportRequest.Frame fr = slice.frame();
+            Attributes item = perFrameItem(fr, srcClassUid, multiFrameSops.contains(fr.sopInstanceUid()));
+            setDimensionIndex(item, null, fr.temporalPositionIndex(),
+                    spatialByTime.merge(time.applyAsInt(slice), 1, Integer::sum));
+            perFrame.add(item);
+            if (fr.sopInstanceUid() != null && !fr.sopInstanceUid().isBlank()) {
+                refSops.add(fr.sopInstanceUid());
+            }
+        }
+        a.setBytes(Tag.PixelData, bits == 16 ? VR.OW : VR.OB, px);
+        return ordered.size();
+    }
+
+    private static String labelOf(List<SegExportRequest.Segment> segs, int number) {
+        for (SegExportRequest.Segment s : segs) {
+            if (s.number() == number && s.label() != null) {
+                return s.label();
+            }
+        }
+        return "Segment " + number;
+    }
+
+    /** フレーム 1 枚の前景。前景の無い平面（空文字）は null。 */
+    private static boolean[] foreground(SegExportRequest.Frame fr, LabelExpansion labels, int frameSize) {
+        LabelSource src = labels != null ? labels.sources().get(fr) : null;
+        boolean[] out = new boolean[frameSize];
+        if (src != null) {
+            byte[] plane = src.plane();
+            int bpv = labels.bytesPerVoxel();
+            for (int idx = 0; idx < frameSize; idx++) {
+                int v = bpv == 1 ? plane[idx] & 0xff : (plane[2 * idx] & 0xff) | ((plane[2 * idx + 1] & 0xff) << 8);
+                out[idx] = v == src.value();
+            }
+            return out;
+        }
+        if (fr.mask() == null || fr.mask().isEmpty()) {
+            return null;
+        }
+        byte[] plane = Base64.getDecoder().decode(fr.mask());
+        if (plane.length != frameSize) {
+            throw new IllegalArgumentException("mask バイト長が rows*cols と不一致 (got=" + plane.length
+                    + ", expected=" + frameSize + ")");
+        }
+        for (int idx = 0; idx < frameSize; idx++) {
+            out[idx] = plane[idx] != 0;
+        }
+        return out;
+    }
+
+    /** Label Map の背景（番号 0）の区域。画素に現れる値は、背景も区域の表に書く。 */
+    private Attributes backgroundItem() {
+        Attributes item = new Attributes();
+        item.setInt(Tag.SegmentNumber, VR.US, 0);
+        item.setString(Tag.SegmentLabel, VR.LO, "Background");
+        item.setString(Tag.SegmentAlgorithmType, VR.CS, "MANUAL");
+        item.newSequence(Tag.SegmentedPropertyCategoryCodeSequence, 1)
+                .add(codeItem(SegLabelMap.BACKGROUND_CODE, "DCM", "Background"));
+        item.newSequence(Tag.SegmentedPropertyTypeCodeSequence, 1)
+                .add(codeItem(SegLabelMap.BACKGROUND_CODE, "DCM", "Background"));
+        return item;
     }
 
     private Attributes segmentItem(SegExportRequest.Segment s, SegExportRequest req) {
@@ -423,12 +630,8 @@ public class SegExportService {
         return item;
     }
 
-    private Attributes perFrameItem(int segNumber, int spatialIdx, SegExportRequest.Frame fr, String srcClassUid) {
+    private Attributes perFrameItem(SegExportRequest.Frame fr, String srcClassUid, boolean multiFrameSource) {
         Attributes item = new Attributes();
-        Sequence fc = item.newSequence(Tag.FrameContentSequence, 1);
-        Attributes fcItem = new Attributes();
-        fcItem.setInt(Tag.DimensionIndexValues, VR.UL, segNumber, spatialIdx);
-        fc.add(fcItem);
         Sequence pp = item.newSequence(Tag.PlanePositionSequence, 1);
         Attributes ppItem = new Attributes();
         if (fr.imagePositionPatient() != null && fr.imagePositionPatient().length >= 3) {
@@ -436,10 +639,6 @@ public class SegExportService {
                     fr.imagePositionPatient()[0], fr.imagePositionPatient()[1], fr.imagePositionPatient()[2]);
         }
         pp.add(ppItem);
-        Sequence sid = item.newSequence(Tag.SegmentIdentificationSequence, 1);
-        Attributes sidItem = new Attributes();
-        sidItem.setInt(Tag.ReferencedSegmentNumber, VR.US, segNumber);
-        sid.add(sidItem);
         // DerivationImage → SourceImage（参照 source スライス）。任意だが読込との対称性のため付与。
         if (fr.sopInstanceUid() != null && !fr.sopInstanceUid().isBlank() && srcClassUid != null) {
             Sequence di = item.newSequence(Tag.DerivationImageSequence, 1);
@@ -448,10 +647,25 @@ public class SegExportService {
             Attributes siItem = new Attributes();
             siItem.setString(Tag.ReferencedSOPClassUID, VR.UI, srcClassUid);
             siItem.setString(Tag.ReferencedSOPInstanceUID, VR.UI, fr.sopInstanceUid());
+            if (multiFrameSource && fr.frameNumber() != null && fr.frameNumber() > 0) {
+                siItem.setInt(Tag.ReferencedFrameNumber, VR.IS, fr.frameNumber());
+            }
             si.add(siItem);
             di.add(diItem);
         }
         return item;
+    }
+
+    /** 次元の索引は（区域の番号,）（時相,）空間の順。Label Map は区域の次元を持たない。 */
+    private static void setDimensionIndex(Attributes perFrameItem, Integer segNumber, Integer time, int spatialIdx) {
+        Attributes fc = new Attributes();
+        int[] values = java.util.stream.Stream.of(segNumber, time, spatialIdx)
+                .filter(java.util.Objects::nonNull).mapToInt(Integer::intValue).toArray();
+        fc.setInt(Tag.DimensionIndexValues, VR.UL, values);
+        if (time != null) {
+            fc.setInt(Tag.TemporalPositionIndex, VR.UL, time);
+        }
+        perFrameItem.newSequence(Tag.FrameContentSequence, 1).add(fc);
     }
 
     private Attributes dimIndexItem(String dimOrgUid, int pointer, int functionalGroupPointer) {
@@ -529,11 +743,11 @@ public class SegExportService {
         }
     }
 
-    private void ingest(Attributes attrs) throws IOException {
+    private void ingest(Attributes attrs, String transferSyntax) throws IOException {
         Path tmp = Files.createTempFile("seg-", ".dcm");
         boolean consumed = false;
         try {
-            Attributes fmi = attrs.createFileMetaInformation(UID.ExplicitVRLittleEndian);
+            Attributes fmi = attrs.createFileMetaInformation(transferSyntax);
             try (DicomOutputStream dos = new DicomOutputStream(tmp.toFile())) {
                 dos.writeDataset(fmi, attrs);
             }

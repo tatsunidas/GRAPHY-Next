@@ -55,7 +55,8 @@ public class DicomStoreScu {
      * 保管庫が圧縮して持つ（受信時の可逆圧縮）転送構文。相手が受けないときは、復号して Explicit VR LE で送る。
      * 有損 JPEG など、ほかの圧縮は従来どおり（変換しない）。
      */
-    private static final Set<String> LOSSLESS_STORED = Set.of(UID.JPEGLSLossless, UID.JPEG2000Lossless);
+    private static final Set<String> LOSSLESS_STORED =
+            Set.of(UID.JPEGLSLossless, UID.JPEG2000Lossless, UID.DeflatedImageFrameCompression);
 
     /** 復号して送るための部品。null なら復号フォールバックなし（従来どおり、ファイルの転送構文だけ提示）。 */
     private final PixelCodec codec;
@@ -135,7 +136,8 @@ public class DicomStoreScu {
         if (!isLosslessStored(tsuid)) {
             return "圧縮形式 " + tsuid + " は非圧縮へ変換しません";
         }
-        if (codec == null || !codec.available()) {
+        // フレーム単位の Deflate は、ネイティブの部品が無くても伸長できる
+        if (codec == null || !codec.available() && !UID.DeflatedImageFrameCompression.equals(tsuid)) {
             return "圧縮画像（" + tsuid + "）を復号できません" + (codec == null ? "" : "（" + codec.unavailableReason() + "）");
         }
         return null;

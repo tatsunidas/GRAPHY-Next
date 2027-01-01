@@ -19,9 +19,9 @@ const segments = Array.from({ length: N_SEG }, (_, i) => ({ number: i + 1, label
 vi.mock("../api", () => ({
   fetchSeries: async () => [{ seriesInstanceUid: "seg-series", modality: "SEG" }],
   fetchInstances: async () => [{ sopInstanceUid: SOP }],
-  readDicomSegMerged: async () => {
+  readDicomSegEach: async () => {
     await new Promise((r) => setTimeout(r, 40)); // ネットワークの待ち
-    return { rows: 1, columns: 1, segments };
+    return [{ instance: {}, result: { rows: 1, columns: 1, segments }, error: null }];
   },
   readDicomRtStruct: async () => [],
 }));
@@ -29,7 +29,10 @@ vi.mock("../viewer/serverRoiFilter", () => ({
   filterSegSegments: (s: unknown[]) => s,
   filterRtRois: (r: unknown[]) => r,
 }));
-vi.mock("../viewer/maskFrames", () => ({ framesToLabelVolume: () => ({ geom: {}, data: new Uint8Array(1), voxelMm3: 1 }) }));
+vi.mock("../viewer/maskFrames", async () => {
+  const { emptyRejectCounts } = await import("../viewer/segFramePlacement");
+  return { placeMaskFrames: () => ({ lv: { geom: {}, data: new Uint8Array(1), voxelMm3: 1 }, rejected: emptyRejectCounts() }) };
+});
 let created = 0;
 vi.mock("./scene3d", async (orig) => {
   const m = (await orig()) as Record<string, unknown>;

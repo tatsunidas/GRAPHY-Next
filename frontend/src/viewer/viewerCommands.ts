@@ -763,6 +763,11 @@ export interface PaintedRoiInfo {
   visible: boolean;
   /** 形の ROI を置けない表示（ThickSlab・断面の組み直し）なら、その理由。 */
   blocked: "thick-slab" | "reformat" | null;
+  /**
+   * 時相のあるシリーズの塗りの範囲。shared: 全時相で同じ形／each: 時相ごと／single: 1 つの時相だけ。
+   * `at` は `slices` と `name` を数えた時相（1 始まり）。
+   */
+  time?: { scope: "shared" | "each" | "single"; count: number; at: number };
 }
 
 /** {@link ViewerCommands.setRangePick} の結果。`empty`: 範囲に値が無い／`unavailable`: この表示では決められない。 */

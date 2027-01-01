@@ -16,7 +16,13 @@ import { setRoiMaskMeta, getRoiMaskMeta, getMaskSegments } from "./roiMaskStore"
 import { worldToVoxel, type LabelVolume, type VolumeGeom } from "./labelVolume";
 import { segmentRoiLabel, selectSegmentIndices } from "./maskBridgeCore";
 import { maskMeshVolumeOf } from "./maskVolume";
-import { emptyRejectCounts, ippToleranceMm, placeSegFrame, type SegRejectCounts } from "./segFramePlacement";
+import { buildSopFrameIndex, emptyRejectCounts, ippToleranceMm, placeSegFrame, type SegRejectCounts } from "./segFramePlacement";
+import { frameNumberOfImageId } from "./imageId";
+import { sopOfImageId } from "./sopOfImageId";
+import { phasePlaneSets } from "./maskPhases";
+import { phaseOfImage, sameStack } from "./phaseStacks";
+import { gridIndexOfRef } from "./depthVolume";
+import { imagePlaneGrid, planeDistanceMm, regridPlane, relateGrids, sameSpaceAllows, segPlaneGrid, type GridRelation, type PlaneGrid, type RegridInfo } from "./segRegrid";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -28,7 +34,19 @@ let seq = 0;
 /** フレーム 1 枚（インポート/同期の共通入力形）。 */
 export interface MaskFrameSource {
   referencedSopInstanceUid: string | null;
+  /** 参照元を共有の欄から取った（DICOM SEG の取り込みだけが持つ）。 */
+  sharedReference?: boolean;
   imagePositionPatient: V3 | null;
+  /**
+   * 参照元が複数フレームの画像のときのフレーム番号（1 始まり。DICOM SEG の ReferencedFrameNumber）。
+   * 1 フレームの画像と、番号を持たない保存・SEG では無い。
+   */
+  referencedFrameNumbers?: number[] | null;
+  /** 面の向きと画素間隔 [行, 列]（DICOM SEG の取り込みだけが持つ）。表示中の格子と違えばそろえ直す。 */
+  imageOrientationPatient?: number[] | null;
+  pixelSpacing?: number[] | null;
+  /** 時相の番号（1 始まり。DICOM SEG の Temporal Position Index。取り込みだけが持つ）。 */
+  temporalPositionIndex?: number | null;
   /** rows*columns の 0/1 バイト列（行優先）を Base64 エンコードした文字列。 */
   mask: string;
 }
@@ -44,6 +62,8 @@ export interface MaskFramesInput {
   rows: number;
   columns: number;
   segments: MaskSegmentSource[];
+  /** 面の Frame of Reference UID（DICOM SEG の取り込みだけが持つ）。 */
+  frameOfReferenceUid?: string | null;
   /**
    * 2D 側で求めた体積（mm³。スライスごとの輪郭の角柱。2D の Σ³ と同じ値）。ウィンドウ間の受け渡しだけが持つ。
    * 間隔が不明なら無い。`depthSource` があるときは、体積を出せなくても 3D 側で再計算しない合図になる。
@@ -66,26 +86,12 @@ export function firstBaseViewport(): AnyObj | null {
   return fallback;
 }
 
-/** 画像の SOPInstanceUID（wadouri の URL か metadata から）。 */
-export function sopOfImageId(imageId: string): string | null {
-  const m = /\/instances\/([^/]+)\//.exec(imageId);
-  if (m) return decodeURIComponent(m[1]);
-  const sc = metaData.get("sopCommonModule", imageId) as { sopInstanceUID?: string } | undefined;
-  return sc?.sopInstanceUID ?? null;
-}
+export { sopOfImageId };
 
 function planeMeta(imageId: string): AnyObj {
   return (metaData.get("imagePlaneModule", imageId) as AnyObj) ?? {};
 }
 
-function buildSopIndex(imageIds: string[]): Map<string, number> {
-  const map = new Map<string, number>();
-  imageIds.forEach((id, z) => {
-    const s = sopOfImageId(id);
-    if (s) map.set(s, z);
-  });
-  return map;
-}
 
 function base64ToU8(b64: string): Uint8Array {
   const bin = atob(b64);
@@ -97,6 +103,7 @@ function base64ToU8(b64: string): Uint8Array {
 /**
  * フレーム配列群を、表示中ビューポートの source スタックに対応した新規 Mask（labelmap）として書き込む。
  * rows/columns が現在シリーズと不一致（別シリーズ由来など）、または前景ゼロなら null。
+ * strict（DICOM SEG の取り込み）では、向き・行列数・画素間隔が違う面を患者座標でそろえ直す（`segRegrid`）。
  */
 export async function importMaskFrames(
   vp: AnyObj,
@@ -108,16 +115,19 @@ export async function importMaskFrames(
    * false（既定）: 保存済みマスクの復元（従来どおり寛容な対応づけ）。
    */
   strict = false,
-): Promise<{ segmentationId: string; segmentCount: number; rejected: SegRejectCounts } | null> {
-  const imageIds = vp.getImageIds() as string[];
+  /**
+   * 時相のあるシリーズ: `stack` は書く先の時相の並び（省略時は表示中の並び）、`into` は別の時相を書き足すマスク。
+   */
+  { stack, into }: { stack?: ReadonlyArray<string>; into?: { segmentationId: string; labelmapIds: string[] } } = {},
+): Promise<{ segmentationId: string; segmentCount: number; rejected: SegRejectCounts; regrid?: RegridInfo } | null> {
+  const shown = vp.getImageIds() as string[];
+  const imageIds = stack ? [...stack] : shown;
   if (!imageIds.length || !input.segments.length) return null;
   const rejected = emptyRejectCounts();
 
   const pm0 = planeMeta(imageIds[0]);
-  if (pm0.rows && (Number(pm0.rows) !== input.rows || Number(pm0.columns) !== input.columns)) {
-    rejected.sizeMismatch = 1;
-    return strict ? { segmentationId: "", segmentCount: 0, rejected } : null; // 解像度不一致（別シリーズ由来の SEG 等）
-  }
+  const sizeDiffers = !!pm0.rows && (Number(pm0.rows) !== input.rows || Number(pm0.columns) !== input.columns);
+  if (sizeDiffers && !strict) return null; // 解像度不一致（別シリーズ由来の保存など）
   const tolMm = ippToleranceMm(pm0.rowPixelSpacing, pm0.columnPixelSpacing);
   const ippOfZ = (z: number): V3 | null => {
     const p = planeMeta(imageIds[z]).imagePositionPatient as V3 | undefined;
@@ -125,20 +135,38 @@ export async function importMaskFrames(
   };
 
   await Promise.all(imageIds.map((id) => imageLoader.loadAndCacheImage(id).catch(() => null)));
-  const derived = imageLoader.createAndCacheDerivedLabelmapImages(imageIds);
-  const labelmapIds = derived.map((d) => d.imageId);
-  const sopToId = buildSopIndex(imageIds);
+  const labelmapIds = into?.labelmapIds ?? imageLoader.createAndCacheDerivedLabelmapImages(imageIds).map((d) => d.imageId);
+  const sopIndex = buildSopFrameIndex(imageIds.map((id) => ({ sop: sopOfImageId(id), frameNumber: frameNumberOfImageId(id) })));
   const frameSize = input.rows * input.columns;
+  const imageGrids = new Map<number, PlaneGrid | null>();
+  const imageGridOf = (z: number): PlaneGrid | null => {
+    let g = imageGrids.get(z);
+    if (g === undefined) imageGrids.set(z, (g = imagePlaneGrid(planeMeta(imageIds[z]))));
+    return g;
+  };
+  let regrid: RegridInfo | undefined;
 
-  const segmentationId = `graphy-maskimport-${++seq}`;
-  csSeg.addSegmentations([
-    { segmentationId, representation: { type: LABELMAP, data: { imageIds: labelmapIds } } },
-  ]);
-  try {
-    csSeg.addLabelmapRepresentationToViewport(vp.id, [{ segmentationId, type: LABELMAP }]);
-  } catch {
-    /* ignore */
+  const segmentationId = into?.segmentationId ?? `graphy-maskimport-${++seq}`;
+  if (!into) {
+    csSeg.addSegmentations([
+      { segmentationId, representation: { type: LABELMAP, data: { imageIds: labelmapIds } } },
+    ]);
+    try {
+      csSeg.addLabelmapRepresentationToViewport(vp.id, [{ segmentationId, type: LABELMAP }]);
+    } catch {
+      /* ignore */
+    }
   }
+  // 表示していない時相の並びに書いたマスクは、書き終えたらこのタイルから外す（塗り先にしない）
+  const detach = () => {
+    if (!into && !sameStack(imageIds, shown)) {
+      try {
+        csSeg.removeSegmentationRepresentations(vp.id, { segmentationId });
+      } catch {
+        /* ignore */
+      }
+    }
+  };
 
   const segIndices: number[] = [];
   const modifiedByZ = new Map<number, Set<number>>();
@@ -150,27 +178,98 @@ export async function importMaskFrames(
     if (seg.description) descByIdx[String(segIndex)] = seg.description;
     if (seg.label) nameByIdx[String(segIndex)] = seg.label;
     for (const fr of seg.frames) {
-      const placed = placeSegFrame(fr.referencedSopInstanceUid, fr.imagePositionPatient, sopToId, ippOfZ, imageIds.length, tolMm, strict);
-      if ("reject" in placed) {
-        rejected[placed.reject]++;
+      // 格子の向き・大きさ・間隔が表示中の画像と違うか。比べる相手は、参照元（無ければ全スライス）のうち面がいちばん近い 1 枚
+      const segGrid = strict ? segPlaneGrid(fr, input.rows, input.columns) : null;
+      let shape: GridRelation | null = null;
+      const refFrames = fr.referencedSopInstanceUid ? sopIndex.get(fr.referencedSopInstanceUid) : undefined;
+      if (segGrid) {
+        let nearest: PlaneGrid | null = null;
+        let distance = Infinity;
+        for (const z of refFrames ? refFrames.values() : imageIds.keys()) {
+          const g = imageGridOf(z);
+          const d = g ? planeDistanceMm(segGrid.ipp, g) : Infinity;
+          if (g && d < distance) {
+            nearest = g;
+            distance = d;
+          }
+        }
+        if (nearest) shape = relateGrids(segGrid, nearest, tolMm);
+      }
+      const regridded = shape !== null && shape.kind !== "same";
+      if (!regridded && sizeDiffers) {
+        rejected.sizeMismatch = 1;
         continue;
       }
-      const z = placed.z;
-      const plane = base64ToU8(fr.mask);
-      if (plane.length !== frameSize) continue;
-      const vm = (cache.getImage(labelmapIds[z]) as AnyObj | undefined)?.voxelManager;
-      if (!vm) continue;
-      let touched = false;
-      for (let i = 0; i < frameSize; i++) {
-        if (plane[i] !== 0) {
-          vm.setAtIndex(i, segIndex);
-          touched = true;
+      let fits: ((z: number) => boolean) | undefined;
+      // 参照元が表示中に無い面は、格子を比べる前に「別のシリーズ」として断る（placeSegFrame）
+      if (regridded && segGrid && shape && !(fr.referencedSopInstanceUid && !refFrames)) {
+        const space = (z: number) =>
+          sameSpaceAllows(shape.kind !== "same" && shape.needsSameSpace, input.frameOfReferenceUid, planeMeta(imageIds[z]).frameOfReferenceUID);
+        const firstZ = refFrames ? refFrames.values().next().value! : 0;
+        if (shape.kind === "reject" && shape.why === "oblique") {
+          rejected.oblique++;
+          continue;
+        }
+        if (!space(firstZ)) {
+          rejected.otherSpace++;
+          continue;
+        }
+        if (shape.kind === "reject") {
+          rejected.positionMismatch++;
+          continue;
+        }
+        fits = (z) => {
+          const g = imageGridOf(z);
+          return !!g && planeDistanceMm(segGrid.ipp, g) <= tolMm && space(z) && relateGrids(segGrid, g, tolMm).kind === "map";
+        };
+      }
+      // 1 つの面が複数のフレームを参照していれば、そのすべてに載せる
+      const zs = new Set<number>();
+      let why: keyof SegRejectCounts | undefined;
+      for (const n of fr.referencedFrameNumbers?.length ? fr.referencedFrameNumbers : [null]) {
+        const placed = placeSegFrame(fr.referencedSopInstanceUid, fr.imagePositionPatient, sopIndex, ippOfZ, imageIds.length, tolMm, strict, n, fits);
+        if ("reject" in placed) why ??= placed.reject;
+        else zs.add(placed.z);
+      }
+      if (!zs.size) {
+        if (why) rejected[why]++;
+        continue;
+      }
+      const source = base64ToU8(fr.mask);
+      if (source.length !== frameSize) continue;
+      let dropped: "outside" | "vanished" | undefined;
+      let written = false;
+      for (const z of zs) {
+        const vm = (cache.getImage(labelmapIds[z]) as AnyObj | undefined)?.voxelManager;
+        if (!vm) continue;
+        let plane = source;
+        if (regridded && segGrid) {
+          const g = imageGridOf(z)!;
+          const rel = relateGrids(segGrid, g, tolMm);
+          if (rel.kind !== "map") continue;
+          const out = regridPlane(source, segGrid, g, rel.map);
+          if (out.outside || out.empty) {
+            // 欠けた塗りは作らない（塗りが空の面は数えない）
+            if (source.some((v) => v !== 0)) dropped ??= out.outside ? "outside" : "vanished";
+            continue;
+          }
+          plane = out.plane;
+          written = true;
+          regrid ??= rel.info;
+        }
+        let touched = false;
+        for (let i = 0; i < plane.length; i++) {
+          if (plane[i] !== 0) {
+            vm.setAtIndex(i, segIndex);
+            touched = true;
+          }
+        }
+        if (touched) {
+          if (!modifiedByZ.has(segIndex)) modifiedByZ.set(segIndex, new Set());
+          modifiedByZ.get(segIndex)!.add(z);
         }
       }
-      if (touched) {
-        if (!modifiedByZ.has(segIndex)) modifiedByZ.set(segIndex, new Set());
-        modifiedByZ.get(segIndex)!.add(z);
-      }
+      if (dropped && !written) rejected[dropped]++;
     }
     if (seg.color) {
       try {
@@ -183,10 +282,12 @@ export async function importMaskFrames(
   }
 
   if (modifiedByZ.size === 0) {
-    try {
-      (csSeg.state as AnyObj).removeSegmentation?.(segmentationId);
-    } catch {
-      /* ignore */
+    if (!into) {
+      try {
+        (csSeg.state as AnyObj).removeSegmentation?.(segmentationId);
+      } catch {
+        /* ignore */
+      }
     }
     return strict ? { segmentationId: "", segmentCount: 0, rejected } : null;
   }
@@ -198,18 +299,32 @@ export async function importMaskFrames(
       /* ignore */
     }
   }
+  detach();
+
+  if (into) {
+    const cur = getRoiMaskMeta(segmentationId);
+    const segments = [...new Set([...getMaskSegments(segmentationId), ...segIndices])].sort((a, b) => a - b);
+    setRoiMaskMeta(segmentationId, {
+      segments,
+      ...(Object.keys(nameByIdx).length ? { segmentLabels: { ...nameByIdx, ...cur?.segmentLabels } } : {}),
+      ...(Object.keys(descByIdx).length ? { custom: { ...descByIdx, ...cur?.custom } } : {}),
+      ...(regrid && !cur?.regrid ? { regrid } : {}),
+    });
+    return { segmentationId, segmentCount: segIndices.length, rejected, ...(regrid ? { regrid } : {}) };
+  }
 
   const ctx = getViewerContext(vp.id);
   const meta: AnyObj = { segments: segIndices, label };
   if (ctx) {
-    const sc = { ...scopeBaseOf(ctx), z: "all" as const, c: ctx.c };
+    const sc = { ...scopeBaseOf(ctx), t: phaseOfImage(imageIds[0])?.t ?? scopeBaseOf(ctx).t, z: "all" as const, c: ctx.c };
     Object.assign(meta, { patientKey: ctx.patientKey, seriesLabel: ctx.seriesLabel, scope: sc, origin: sc });
   }
   if (Object.keys(descByIdx).length) meta.custom = descByIdx;
   if (Object.keys(nameByIdx).length) meta.segmentLabels = nameByIdx;
+  if (regrid) meta.regrid = regrid;
   setRoiMaskMeta(segmentationId, meta);
 
-  return { segmentationId, segmentCount: segIndices.length, rejected };
+  return { segmentationId, segmentCount: segIndices.length, rejected, ...(regrid ? { regrid } : {}) };
 }
 
 /** ラベルの volume（H65）。格子はプラグインが `loadVolume` で受け取ったもの。 */
@@ -359,22 +474,41 @@ function u8ToBase64(u8: Uint8Array): string {
 }
 
 /**
+ * マスクの元画像が全スライスとも患者位置を持つか。持たないスライスの塗りは {@link extractMaskFrames} に出ないので、
+ * 抽出が空でも「前景が無い」とは言えない。
+ */
+export function maskSlicesHavePositions(segmentationId: string): boolean {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const labelmapIds = (csSeg as any).getLabelmapImageIds?.(segmentationId) as string[] | undefined;
+  return !!labelmapIds?.length && labelmapIds.every((lm) => {
+    const src = (cache.getImage(lm) as AnyObj | undefined)?.referencedImageId;
+    return !!src && !!planeMeta(src).imagePositionPatient;
+  });
+}
+
+/**
  * 既存の Mask（segmentationId）を `MaskFramesInput` 形へ抽出する（`importMaskFrames` の逆）。
  * ウィンドウ間マスク同期（`maskBridge.ts`）が、他ウィンドウへ渡すフレームデータを組み立てるのに使う。
  * 幾何が引けない（source imageId が cache に無い）スライスはスキップ。
  */
-export function extractMaskFrames(segmentationId: string, onlySegment?: number): MaskFramesInput | null {
+export function extractMaskFrames(
+  segmentationId: string,
+  onlySegment?: number,
+  /** 時相ごとの塗りの、表示していない時相の分。省略時は表示中の並び。 */
+  planes?: { labelmapIds: ReadonlyArray<string>; sourceIds: ReadonlyArray<string> },
+): MaskFramesInput | null {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const labelmapIds = (csSeg as any).getLabelmapImageIds?.(segmentationId) as string[] | undefined;
+  const labelmapIds = planes?.labelmapIds ?? ((csSeg as any).getLabelmapImageIds?.(segmentationId) as string[] | undefined);
   if (!labelmapIds?.length) return null;
   const srcIds: (string | undefined)[] = labelmapIds.map(
-    (lm) => (cache.getImage(lm) as AnyObj | undefined)?.referencedImageId,
+    (lm, z) => planes?.sourceIds[z] ?? (cache.getImage(lm) as AnyObj | undefined)?.referencedImageId,
   );
 
   let rows = 0;
   let cols = 0;
   const ippByZ: (V3 | undefined)[] = new Array(labelmapIds.length);
   const sopByZ: (string | undefined)[] = new Array(labelmapIds.length);
+  const frameNumberByZ: (number | null)[] = new Array(labelmapIds.length).fill(null);
   for (let z = 0; z < labelmapIds.length; z++) {
     const src = srcIds[z];
     if (!src) continue;
@@ -386,6 +520,7 @@ export function extractMaskFrames(segmentationId: string, onlySegment?: number):
     const ipp = pm.imagePositionPatient as V3 | undefined;
     if (ipp) ippByZ[z] = [Number(ipp[0]), Number(ipp[1]), Number(ipp[2])];
     sopByZ[z] = sopOfImageId(src) ?? undefined;
+    frameNumberByZ[z] = frameNumberOfImageId(src);
   }
   if (!rows || !cols) return null;
   const frameSize = rows * cols;
@@ -418,6 +553,8 @@ export function extractMaskFrames(segmentationId: string, onlySegment?: number):
     for (let z = 0; z < labelmapIds.length; z++) {
       const ipp = ippByZ[z];
       const sop = sopByZ[z];
+      const n = frameNumberByZ[z];
+      // 患者位置の無いスライスは出さない。動画などは塗りがフレームごとに分かれないので、保存すると誤ったフレームに残る
       if (!ipp || !sop) continue;
       const vm = (cache.getImage(labelmapIds[z]) as AnyObj | undefined)?.voxelManager;
       if (!vm) continue;
@@ -436,7 +573,12 @@ export function extractMaskFrames(segmentationId: string, onlySegment?: number):
       }
       if (!anyOnSlice) continue;
       any = true;
-      frames.push({ referencedSopInstanceUid: sop, imagePositionPatient: ipp, mask: u8ToBase64(plane) });
+      frames.push({
+        referencedSopInstanceUid: sop,
+        imagePositionPatient: ipp,
+        ...(n !== null ? { referencedFrameNumbers: [n] } : {}),
+        mask: u8ToBase64(plane),
+      });
     }
     if (!frames.length || !any) continue;
     const label = segmentRoiLabel(meta, segIndex, single);
@@ -449,48 +591,190 @@ export function extractMaskFrames(segmentationId: string, onlySegment?: number):
 }
 
 /**
+ * 保存する面。時相の範囲を持つ塗りは、持っている全時相の分（共有は 1 時相分）。ほかは {@link extractMaskFrames} と同じ。
+ */
+export function extractStoredMaskFrames(segmentationId: string): MaskFramesInput | null {
+  const sets = phasePlaneSets(segmentationId);
+  if (!sets) return extractMaskFrames(segmentationId);
+  let out: MaskFramesInput | null = null;
+  for (const set of sets) {
+    const part = extractMaskFrames(segmentationId, undefined, set);
+    if (!part) continue;
+    if (!out) {
+      out = part;
+      continue;
+    }
+    for (const seg of part.segments) {
+      const same = out.segments.find((s) => s.number === seg.number);
+      if (same) same.frames.push(...seg.frames);
+      else out.segments.push(seg);
+    }
+  }
+  out?.segments.sort((a, b) => a.number - b.number);
+  return out;
+}
+
+/** 体積の k 枚目の画素格子。`direction` は行順の 3×3 で、列が各軸の向き。 */
+export function volumeSliceGrid(geom: VolumeGeom, k: number): PlaneGrid {
+  const { origin: o, spacing: s, direction: d, dims } = geom;
+  const dz = k * s[2];
+  return {
+    ipp: [o[0] + d[2]! * dz, o[1] + d[5]! * dz, o[2] + d[8]! * dz],
+    xDir: [d[0]!, d[3]!, d[6]!],
+    yDir: [d[1]!, d[4]!, d[7]!],
+    rowSpacing: s[1],
+    colSpacing: s[0],
+    rows: dims[1],
+    cols: dims[0],
+  };
+}
+
+export interface VolumePlaceOptions {
+  /** SOP → 体積の格子の番号（`depthVolume.sopGridIndexMap`。補間した面には SOP が当たらない）。あれば IPP より優先して、描かれている画像と同じ k に載せる。 */
+  sopToK?: ReadonlyMap<string, number>;
+  /** 体積の元画像の Frame of Reference UID（面の行列数・画素間隔が違うときの条件）。 */
+  imageFrameOfReferenceUid?: string | null;
+}
+
+export interface FrameOnVolume {
+  /** 体積の格子にそろえた 0/1 の平面と、その k。 */
+  planes: { k: number; plane: Uint8Array }[];
+  /** 載せられない理由（{@link importMaskFrames} と同じ）。 */
+  reject?: keyof SegRejectCounts;
+  regrid?: RegridInfo;
+}
+
+/**
+ * 面 1 枚を体積の格子へ当てる。向き・行列数・画素間隔が体積と同じ面は、位置の一致を見てそのまま載せる。
+ * 違う面は患者座標でそろえ直し、当てられなければ理由を返す（2D の取り込みと同じ規則。`segRegrid`）。
+ */
+export function placeFrameOnVolume(
+  fr: MaskFrameSource,
+  input: Pick<MaskFramesInput, "rows" | "columns" | "frameOfReferenceUid">,
+  geom: VolumeGeom,
+  { sopToK, imageFrameOfReferenceUid }: VolumePlaceOptions = {},
+): FrameOnVolume {
+  const [nx, ny, nz] = geom.dims;
+  const none = (reject?: keyof SegRejectCounts): FrameOnVolume => ({ planes: [], reject });
+  const bySop = gridIndexOfRef(sopToK, fr.referencedSopInstanceUid, fr.referencedFrameNumbers);
+  const tolMm = ippToleranceMm(geom.spacing[1], geom.spacing[0]);
+  const segGrid = segPlaneGrid(fr, input.rows, input.columns);
+  const distance = (k: number) => planeDistanceMm(segGrid!.ipp, volumeSliceGrid(geom, k));
+  let shape: GridRelation | null = null;
+  if (segGrid) {
+    let near = bySop[0] ?? 0;
+    if (!bySop.length) for (let k = 1; k < nz; k++) if (distance(k) < distance(near)) near = k;
+    shape = relateGrids(segGrid, volumeSliceGrid(geom, near), tolMm);
+  }
+  const source = () => base64ToU8(fr.mask);
+
+  if (!segGrid || !shape || shape.kind === "same") {
+    if (nx !== input.columns || ny !== input.rows) return none("sizeMismatch");
+    const idx = fr.imagePositionPatient ? worldToVoxel(geom, fr.imagePositionPatient) : null;
+    // フレーム IPP は当該スライスの voxel(0,0) 実座標のはず。面内残差が大きければ幾何不一致とみなす。
+    if (idx && (Math.abs(idx[0]) > 0.5 || Math.abs(idx[1]) > 0.5)) return none("positionMismatch");
+    const ks = bySop.length ? bySop : idx ? [Math.round(idx[2])] : null;
+    if (!ks) return none("noPosition");
+    const plane = source();
+    if (plane.length !== nx * ny) return none("sizeMismatch");
+    return { planes: ks.filter((k) => k >= 0 && k < nz).map((k) => ({ k, plane })) };
+  }
+
+  const sop = fr.referencedSopInstanceUid;
+  if (sop && sopToK?.size && !bySop.length && !sopToK.has(sop) && !gridIndexOfRef(sopToK, sop, [1]).length) return none("otherSeries");
+  if (shape.kind === "reject" && shape.why === "oblique") return none("oblique");
+  if (!sameSpaceAllows(shape.needsSameSpace, input.frameOfReferenceUid, imageFrameOfReferenceUid)) return none("otherSpace");
+  if (shape.kind === "reject") return none("positionMismatch");
+  const fits = (k: number) => k >= 0 && k < nz && distance(k) <= tolMm && relateGrids(segGrid, volumeSliceGrid(geom, k), tolMm).kind === "map";
+  const ks = bySop.length ? bySop.filter(fits) : [...Array(nz).keys()].filter(fits).slice(0, 1);
+  if (!ks.length) return none("positionMismatch");
+  const plane = source();
+  if (plane.length !== input.rows * input.columns) return none("sizeMismatch");
+
+  const out: FrameOnVolume = { planes: [] };
+  for (const k of ks) {
+    const slice = volumeSliceGrid(geom, k);
+    const rel = relateGrids(segGrid, slice, tolMm);
+    if (rel.kind !== "map") continue;
+    const placed = regridPlane(plane, segGrid, slice, rel.map);
+    if (placed.outside || placed.empty) {
+      // 欠けた塗りは作らない（塗りが空の面は数えない）
+      if (plane.some((v) => v !== 0)) out.reject ??= placed.outside ? "outside" : "vanished";
+      continue;
+    }
+    out.planes.push({ k, plane: placed.plane });
+    out.regrid = rel.info;
+  }
+  return out;
+}
+
+export interface VolumePlacement {
+  /** 載せた前景が無ければ null。 */
+  lv: LabelVolume | null;
+  rejected: SegRejectCounts;
+  regrid?: RegridInfo;
+}
+
+/**
+ * 時相の番号を持つ SEG は、同じ位置の面が時相の数だけ並ぶ。体積は 1 時相なので、体積の元画像を参照する面の時相
+ * （参照で決まらなければ最初の時相）の面だけにする。番号が無い・1 種類なら、そのまま。
+ */
+export function framesOfOneTime<F extends MaskFrameSource>(frames: ReadonlyArray<F>, sopToK?: ReadonlyMap<string, number>): ReadonlyArray<F> {
+  const times = new Set(frames.map((f) => f.temporalPositionIndex).filter((t): t is number => t != null));
+  if (times.size < 2) return frames;
+  const shown = frames.find((f) => gridIndexOfRef(sopToK, f.referencedSopInstanceUid, f.referencedFrameNumbers).length > 0);
+  const time = shown?.temporalPositionIndex ?? Math.min(...times);
+  return frames.filter((f) => f.temporalPositionIndex === time);
+}
+
+/**
  * フレーム配列群を、3D Viewer が表示中のボリューム幾何（`geom`）に対応した `LabelVolume` へ直接
  * 変換する（`importMaskFrames` の 2D スタック版に対する 3D 版）。3D Viewer は Cornerstone
  * の 2D stack viewport を持たないため、`scene3d.addRoiObject` が受け取れる実空間 labelmap を
- * 直接組み立てる。frame の IPP を `geom` のボクセル格子上へ投影し最近傍スライスへ書き込む
- * （面内解像度・向きが一致している前提。ウィンドウ間マスク同期 `maskBridge.ts` から使う）。
+ * 直接組み立てる（DICOM SEG の取り込みと、ウィンドウ間マスク同期 `maskBridge.ts` が使う）。
  */
-export function framesToLabelVolume(
+export function placeMaskFrames(
   input: MaskFramesInput,
   geom: VolumeGeom,
-  segmentIndex?: number,
-  /** SOP → 体積の格子の番号（`depthVolume.sopGridIndexMap`。補間した面には SOP が当たらない）。あれば IPP より優先して、描かれている画像と同じ k に載せる。 */
-  sopToK?: ReadonlyMap<string, number>,
-): LabelVolume | null {
+  options: VolumePlaceOptions & { segmentIndex?: number } = {},
+): VolumePlacement {
   const [nx, ny, nz] = geom.dims;
-  if (nx !== input.columns || ny !== input.rows) return null; // 面内解像度不一致
-  const frameSize = input.rows * input.columns;
   const data = new Uint8Array(nx * ny * nz);
+  const rejected = emptyRejectCounts();
+  const { segmentIndex } = options;
+  let regrid: RegridInfo | undefined;
   let any = false;
   for (const seg of input.segments) {
     const segIndex = seg.number > 0 ? seg.number : 1;
     if (segmentIndex != null && segIndex !== segmentIndex) continue;
-    for (const fr of seg.frames) {
-      if (!fr.imagePositionPatient) continue;
-      const idx = worldToVoxel(geom, fr.imagePositionPatient);
-      // フレーム IPP は当該スライスの voxel(0,0) 実座標のはず。面内残差が大きければ幾何不一致とみなす。
-      if (Math.abs(idx[0]) > 0.5 || Math.abs(idx[1]) > 0.5) continue;
-      const bySop = fr.referencedSopInstanceUid ? sopToK?.get(fr.referencedSopInstanceUid) : undefined;
-      const k = bySop ?? Math.round(idx[2]);
-      if (k < 0 || k >= nz) continue;
-      const plane = base64ToU8(fr.mask);
-      if (plane.length !== frameSize) continue;
-      const base = k * nx * ny;
-      const writeValue = segmentIndex != null ? 1 : segIndex;
-      for (let i = 0; i < frameSize; i++) {
-        if (plane[i] !== 0) {
-          data[base + i] = writeValue;
-          any = true;
+    const writeValue = segmentIndex != null ? 1 : segIndex;
+    for (const fr of framesOfOneTime(seg.frames, options.sopToK)) {
+      const placed = placeFrameOnVolume(fr, input, geom, options);
+      if (placed.reject === "sizeMismatch") rejected.sizeMismatch = 1;
+      else if (placed.reject) rejected[placed.reject]++;
+      regrid ??= placed.regrid;
+      for (const { k, plane } of placed.planes) {
+        const base = k * nx * ny;
+        for (let i = 0; i < plane.length; i++) {
+          if (plane[i] !== 0) {
+            data[base + i] = writeValue;
+            any = true;
+          }
         }
       }
     }
   }
-  if (!any) return null;
   const voxelMm3 = geom.spacing[0] * geom.spacing[1] * geom.spacing[2];
-  return { geom, data, voxelMm3 };
+  return { lv: any ? { geom, data, voxelMm3 } : null, rejected, ...(regrid ? { regrid } : {}) };
+}
+
+/** {@link placeMaskFrames} の体積だけを返す。 */
+export function framesToLabelVolume(
+  input: MaskFramesInput,
+  geom: VolumeGeom,
+  segmentIndex?: number,
+  sopToK?: ReadonlyMap<string, number>,
+  imageFrameOfReferenceUid?: string | null,
+): LabelVolume | null {
+  return placeMaskFrames(input, geom, { segmentIndex, sopToK, imageFrameOfReferenceUid }).lv;
 }

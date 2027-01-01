@@ -9,6 +9,7 @@
  * {@link ../viewer/roiMaskStore} のメタ（scope/patient）に紐付けるために、viewportId 単位で保持する。
  */
 import type { ConcatPhases } from "./phaseRoi";
+import { notifyPhaseView, registerPhaseStacks } from "./phaseStacks";
 
 export interface ViewerContext {
   patientKey: string;
@@ -26,18 +27,29 @@ export interface ViewerContext {
   sourceAt?: (z: number, t: number) => { studyUid: string; seriesUid: string } | undefined;
   /** 時間連結のときだけ。ROI の scope と表示の規則は `phaseRoi.ts`。 */
   phases?: ConcatPhases;
+  /** 時相が 2 つ以上のシリーズ（時間連結でない）の、時相ごとの画像の並び。 */
+  phaseStacks?: ReadonlyArray<ReadonlyArray<string>>;
 }
 
 const byViewport = new Map<string, ViewerContext>();
 
 export function setViewerContext(viewportId: string, ctx: ViewerContext): void {
+  const had = !!byViewport.get(viewportId)?.phaseStacks;
   byViewport.set(viewportId, ctx);
+  if (ctx.phaseStacks) registerPhaseStacks(ctx.phaseStacks);
+  if (had !== !!ctx.phaseStacks) notifyPhaseView();
 }
 
 export function getViewerContext(viewportId: string): ViewerContext | undefined {
   return byViewport.get(viewportId);
 }
 
+/** この患者の時相のあるシリーズを、いまどこかのタイルに出しているか。 */
+export const showsPhaseSeries = (patientKey: string): boolean =>
+  [...byViewport.values()].some((c) => c.patientKey === patientKey && !!c.phaseStacks);
+
 export function clearViewerContext(viewportId: string): void {
+  const had = !!byViewport.get(viewportId)?.phaseStacks;
   byViewport.delete(viewportId);
+  if (had) notifyPhaseView();
 }

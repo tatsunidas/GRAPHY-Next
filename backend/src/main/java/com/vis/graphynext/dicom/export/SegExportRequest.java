@@ -27,6 +27,8 @@ import java.util.List;
  * @param producer                プラグイン由来の場合の出所（null なら本体の機能による生成）
  * @param spacingBetweenSlices    隣接スライスの中心間距離 mm。間隔が一様なときだけ渡す（0 なら SpacingBetweenSlices を書かない）
  * @param labelPlanes             ラベルの volume をスライスごとの平面で渡す形（host API の H64）。null なら {@code segments} だけ
+ * @param format                  {@code "LABELMAP"}（Label Map Segmentation）。null か {@code "BINARY"} は今の形式
+ * @param deflate                 true なら画素をフレームごとに Deflate で縮める（値は変わらない）。null は縮めない
  */
 public record SegExportRequest(
         String studyInstanceUid,
@@ -41,7 +43,22 @@ public record SegExportRequest(
         List<Segment> segments,
         Producer producer,
         LabelPlanes labelPlanes,
-        double spacingBetweenSlices) {
+        double spacingBetweenSlices,
+        String format,
+        Boolean deflate) {
+
+    public static final String FORMAT_BINARY = "BINARY";
+    public static final String FORMAT_LABELMAP = "LABELMAP";
+
+    /** 形式と圧縮を指定しない呼び出し（今の形式・非圧縮）。 */
+    public SegExportRequest(String studyInstanceUid, String seriesInstanceUid, int rows, int columns,
+                            double[] imageOrientationPatient, double[] pixelSpacing, double sliceThickness,
+                            String frameOfReferenceUID, String seriesDescription, List<Segment> segments,
+                            Producer producer, LabelPlanes labelPlanes, double spacingBetweenSlices) {
+        this(studyInstanceUid, seriesInstanceUid, rows, columns, imageOrientationPatient, pixelSpacing,
+                sliceThickness, frameOfReferenceUID, seriesDescription, segments, producer, labelPlanes,
+                spacingBetweenSlices, null, null);
+    }
 
     /**
      * 間隔を明示しない呼び出し（ラベルの平面を渡す H64 など、格子が一様な呼び出し側）。従来どおり {@code sliceThickness} を
@@ -87,7 +104,12 @@ public record SegExportRequest(
     }
 
     /** @param data rows*cols*bytesPerVoxel のバイト列（行優先）を Base64 */
-    public record Plane(String sopInstanceUid, double[] imagePositionPatient, String data) {}
+    public record Plane(String sopInstanceUid, double[] imagePositionPatient, String data, Integer frameNumber) {
+        /** フレーム番号を持たない形（単一フレームの参照元）。 */
+        public Plane(String sopInstanceUid, double[] imagePositionPatient, String data) {
+            this(sopInstanceUid, imagePositionPatient, data, null);
+        }
+    }
 
     /**
      * プラグインが作った SEG であることの出所（host API の H22）。
@@ -138,7 +160,20 @@ public record SegExportRequest(
      * @param imagePositionPatient  そのスライスの IPP [x,y,z]
      * @param mask                  rows*cols の 0/1 バイト列（行優先）を Base64 エンコードした文字列。
      *                              前景ゼロの平面は転送量削減のため空文字列（全 0 平面として扱う）。
+     * @param frameNumber           参照 source が複数フレームの画像のときのフレーム番号（1 始まり）。省略可。
+     *                              参照元が 1 フレームの画像なら書き出さない
+     * @param temporalPositionIndex 時相の番号（1 始まり。Temporal Position Index）。時相のないシリーズでは省略
      */
-    public record Frame(String sopInstanceUid, double[] imagePositionPatient, String mask) {
+    public record Frame(String sopInstanceUid, double[] imagePositionPatient, String mask, Integer frameNumber,
+                        Integer temporalPositionIndex) {
+
+        public Frame(String sopInstanceUid, double[] imagePositionPatient, String mask, Integer frameNumber) {
+            this(sopInstanceUid, imagePositionPatient, mask, frameNumber, null);
+        }
+
+        /** フレーム番号を持たない形（単一フレームの参照元）。 */
+        public Frame(String sopInstanceUid, double[] imagePositionPatient, String mask) {
+            this(sopInstanceUid, imagePositionPatient, mask, null);
+        }
     }
 }

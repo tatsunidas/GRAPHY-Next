@@ -19,6 +19,7 @@ import { readModalitySliceSync } from "../viewer/pixelCalibration";
 import { MixedUnitsError, commonQuantity, type PixelQuantity } from "../viewer/pixelQuantity";
 import { quantityOfImage } from "../viewer/pixelQuantitySource";
 import { SliceDuplicatesError, interpolateToGrid, volumeDepthNote, type VolumeDepthNote } from "../viewer/depthVolume";
+import { deshearStack } from "../viewer/shearStack";
 import { regularGrid, sliceGeometry } from "../viewer/sliceGeometry";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -86,37 +87,45 @@ export async function buildDicomResliceVolume(imageIds: string[]): Promise<Curve
     }
     if (slices.length < 2) return null;
 
+    // 傾いた撮像は面内を平行移動して直交した軸にそろえる（この体積は直交した軸を前提に読む）。
+    let airFill = Infinity;
+    for (const sl of slices) for (let i = 0; i < sliceLen; i++) if (sl.pixels[i] < airFill) airFill = sl.pixels[i];
+    const sheared = deshearStack(slices.map((sl) => sl.pixels), slices.map((sl) => sl.ipp), iop, cols, rows, [psX, psY], Number.isFinite(airFill) ? airFill : 0);
+    const outCols = sheared?.cols ?? cols;
+    const outRows = sheared?.rows ?? rows;
+    const outLen = outCols * outRows;
+
     const D = slices.length;
-    const origin = slices[0].ipp;
+    const origin = sheared?.origin ?? slices[0].ipp;
     const spanVec = sub(slices[D - 1].ipp, origin);
     const span = Math.hypot(spanVec[0], spanVec[1], spanVec[2]);
-    const dirK: Vec3 = span > 1e-6 ? normalize(spanVec) : normal;
+    const dirK: Vec3 = !sheared && span > 1e-6 ? normalize(spanVec) : normal;
     const direction = [rowCos[0], rowCos[1], rowCos[2], colCos[0], colCos[1], colCos[2], dirK[0], dirK[1], dirK[2]];
 
     const geometry = sliceGeometry(slices.map((s) => ({ id: s.id, ipp: s.ipp, iop })));
     if (geometry.kind === "duplicates") throw new SliceDuplicatesError();
 
-    let layers: Float32Array[] = slices.map((s) => s.pixels);
-    let sliceSpacing = span / (D - 1) || Number(plane0.sliceThickness) || 1;
+    let layers: Float32Array[] = sheared?.slices ?? slices.map((s) => s.pixels);
+    let sliceSpacing = (sheared ? Math.abs(dot(spanVec, normal)) : span) / (D - 1) || Number(plane0.sliceThickness) || 1;
     let depthNote: VolumeDepthNote | null = null;
     if (geometry.kind === "missing" || geometry.kind === "irregular") {
       const grid = regularGrid(geometry);
-      const { data } = interpolateToGrid(geometry.order.map((i) => slices[i].pixels), geometry.order.map((_, i) => geometry.positions[i]), grid, sliceLen);
-      layers = Array.from({ length: grid.count }, (_, k) => data.subarray(k * sliceLen, (k + 1) * sliceLen) as Float32Array);
+      const { data } = interpolateToGrid(geometry.order.map((i) => layers[i]), geometry.order.map((_, i) => geometry.positions[i]), grid, outLen);
+      layers = Array.from({ length: grid.count }, (_, k) => data.subarray(k * outLen, (k + 1) * outLen) as Float32Array);
       // 格子の間隔は法線方向の距離。層は IPP の進行方向（dirK）に並ぶので、チルトで dirK が法線と傾くぶん割り戻す。
       sliceSpacing = grid.spacing / Math.max(1e-3, Math.abs(dot(dirK, normal)));
       depthNote = volumeDepthNote(geometry, grid);
     }
 
-    const out = new Float32Array(sliceLen * layers.length);
+    const out = new Float32Array(outLen * layers.length);
     let min = Infinity;
     layers.forEach((l, k) => {
-      out.set(l, k * sliceLen);
-      for (let i = 0; i < sliceLen; i++) if (l[i] < min) min = l[i];
+      out.set(l, k * outLen);
+      for (let i = 0; i < outLen; i++) if (l[i] < min) min = l[i];
     });
     if (!Number.isFinite(min)) min = 0;
     return {
-      volume: { data: out, dimensions: [cols, rows, layers.length], spacing: [psX, psY, sliceSpacing], origin, direction, airValue: min },
+      volume: { data: out, dimensions: [outCols, outRows, layers.length], spacing: [psX, psY, sliceSpacing], origin, direction, airValue: min },
       depthNote,
       quantity: commonQuantity(slices.map((s) => quantityOfImage(s.id))),
     };

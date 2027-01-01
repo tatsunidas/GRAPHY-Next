@@ -18,6 +18,7 @@ import k_common from "./en/common";
 import k_computeJobs from "./en/computeJobs";
 import k_inference from "./en/inference";
 import k_concat from "./en/concat";
+import k_maskPhase from "./en/maskPhase";
 import k_consent from "./en/consent";
 import k_curvedMpr from "./en/curvedMpr";
 import k_cut from "./en/cut";
@@ -186,6 +187,7 @@ export const en: Record<string, string> = {
   ...k_computeJobs,
   ...k_inference,
   ...k_concat,
+  ...k_maskPhase,
   ...k_consent,
   ...k_curvedMpr,
   ...k_cut,

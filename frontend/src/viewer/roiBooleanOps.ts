@@ -16,6 +16,7 @@
 import { neighborOffsets, type Connectivity } from "./islands";
 import { cache, imageLoader, getRenderingEngines } from "@cornerstonejs/core";
 import { annotation as csAnnotation, segmentation as csSeg, Enums as csToolsEnums } from "@cornerstonejs/tools";
+import { phaseOfImage } from "./phaseStacks";
 import { roiKindOf } from "./roiKind";
 import { deleteRoiMaskMeta, getRoiMaskMeta, setRoiMaskMeta } from "./roiMaskStore";
 import { worldToImageCoords, worldSpacingOf } from "./imageCoords";
@@ -101,8 +102,9 @@ export async function createResultSeg(
   setRoiMaskMeta(segId, {
     patientKey: base?.patientKey,
     seriesLabel: base?.seriesLabel,
-    scope: base?.scope,
-    origin: base?.origin,
+    // 計算で作った塗りは、作った時相の画像だけに出る
+    scope: base?.scope && { ...base.scope, t: phaseOfImage(sourceIds[0])?.t ?? base.scope.t },
+    origin: base?.origin && { ...base.origin, t: phaseOfImage(sourceIds[0])?.t ?? base.origin.t },
     label,
   });
   return { segId, labelmapIds };
