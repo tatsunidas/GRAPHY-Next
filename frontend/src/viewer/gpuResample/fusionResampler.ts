@@ -17,7 +17,7 @@
  * 4. **カナリア**（その GPU で最初の 1 回）: 合成ボリュームで GPU と CPU を計算し、一致検査器（`resampleParity`）に通らなければ CPU。
  * 5. **時間と一致の比較**（実データの直近の背景スライス）: 一致検査に通り、GPU が速いときだけ GPU。
  */
-import { computeFusionPixel, computeFusionSlice, prepareFusionSlice, type BackgroundSliceMeta, type FusionVolume } from "../fusionEngine";
+import { computeFusionPixel, computeFusionSlice, prepareFusionSlice, sliceShifts, type BackgroundSliceMeta, type FusionVolume } from "../fusionEngine";
 import type { RenderKind } from "../renderEnv";
 import type { WorldTransform } from "../regTransform";
 import { canaryCases, canaryForeground } from "./canary";
@@ -50,7 +50,9 @@ export type CpuReason =
   | "parity-failed"
   | "slower"
   | "dvf"
-  | "gpu-failed";
+  | "gpu-failed"
+  /** 傾いた前景（スライスごとに面内がずれる）は GPU の計画が扱わない。 */
+  | "sheared";
 
 export function parseFusionResampleMode(v: unknown): FusionResampleMode {
   return v === "cpu" ? "cpu" : "auto";
@@ -186,6 +188,10 @@ export class FusionResampleController {
       return { values: this.cpuSlice(req.fgPartial, req.bg, req.xf), engine: "cpu", reason };
     };
     if (this.mode === "cpu") return cpu("setting-cpu");
+    if (sliceShifts(req.fgPartial)) {
+      this.dropSession();
+      return cpu("sheared");
+    }
 
     let s = this.session;
     if (!s || s.key !== req.key) {
@@ -267,6 +273,7 @@ export class FusionResampleController {
       const full = await req0.prefetchAll();
       if (this.session !== s) return;
       if (!full || full.slices.length === 0) return this.settle(s, "cpu", "prefetch-failed", {});
+      if (sliceShifts(full)) return this.settle(s, "cpu", "sheared", {});
       if (env.max3dTextureSize !== null && (full.cols > env.max3dTextureSize || full.rows > env.max3dTextureSize || full.slices.length > env.max3dTextureSize)) {
         return this.settle(s, "cpu", "too-large", {});
       }

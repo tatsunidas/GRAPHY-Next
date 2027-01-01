@@ -68,6 +68,44 @@ export interface BackgroundSliceMeta {
 }
 
 /**
+ * 面内のずれを無いとみなす上限（前景の画素の単位）。1/100 画素の位置の違いは補間の値にほとんど効かず、
+ * IPP・IOP の書き出しの丸め（斜めの断面で数 µm 未満）はこれより小さい。ずれの無いシリーズは計算が変わらない。
+ */
+const SHEAR_TOL_PX = 0.01;
+
+/** 各スライスの IPP の、先頭スライスからの面内のずれ（前景の画素の単位。u は列方向、v は行方向）。 */
+export interface SliceShifts {
+  u: number[];
+  v: number[];
+}
+
+/**
+ * 傾いて撮られた前景（ガントリ傾斜など。スライスごとに面内の位置がずれる）のずれ。ずれが無ければ null。
+ */
+export function sliceShifts(fg: FusionVolume): SliceShifts | null {
+  if (fg.slices.length < 2) return null;
+  const p0 = fg.slices[0].ipp;
+  const r: Vec3 = [fg.iop[0], fg.iop[1], fg.iop[2]];
+  const c: Vec3 = [fg.iop[3], fg.iop[4], fg.iop[5]];
+  const u = fg.slices.map((s) => dot(sub(s.ipp, p0), r) / fg.pixelSpacingCol);
+  const v = fg.slices.map((s) => dot(sub(s.ipp, p0), c) / fg.pixelSpacingRow);
+  const flat = (a: number[]) => a.every((x) => Math.abs(x) <= SHEAR_TOL_PX);
+  return flat(u) && flat(v) ? null : { u, v };
+}
+
+/** 法線の位置 w_mm の高さでの面内のずれを out.u・out.v から引く（挟む 2 枚の IPP の間を直線で結ぶ。端の外は端のスライス）。 */
+function unshear(shifts: SliceShifts, wPos: number[], w_mm: number, out: { u: number; v: number }): void {
+  const d = wPos.length;
+  const iw = lowerBound(wPos, w_mm);
+  const lo = iw < 0 ? 0 : iw >= d - 1 ? d - 1 : iw;
+  const hi = iw < 0 || iw >= d - 1 ? lo : lo + 1;
+  const dw = wPos[hi] - wPos[lo];
+  const f = dw > 0 ? (w_mm - wPos[lo]) / dw : 0;
+  out.u -= shifts.u[lo] + f * (shifts.u[hi] - shifts.u[lo]);
+  out.v -= shifts.v[lo] + f * (shifts.v[hi] - shifts.v[lo]);
+}
+
+/**
  * 前景ボリュームを背景スライスの画素グリッドにリサンプリングする。
  *
  * 返り値: Float32Array (size = bg.rows × bg.cols)。
@@ -102,6 +140,8 @@ export function computeFusionSlice(
   const fgIpp0 = fg.slices[0].ipp;
   // 各前景スライスの法線方向距離（fgIpp0 基点）
   const wPos = fg.slices.map((s) => dot(sub(s.ipp, fgIpp0), fRs));
+  const shifts = sliceShifts(fg);
+  const uv = { u: 0, v: 0 };
 
   const fgW = fg.cols;
   const fgH = fg.rows;
@@ -136,9 +176,14 @@ export function computeFusionSlice(
       const dy = Py - fgIpp0[1];
       const dz = Pz - fgIpp0[2];
 
-      const u = (dx * fRr[0] + dy * fRr[1] + dz * fRr[2]) / fg.pixelSpacingCol;
-      const v = (dx * fRc[0] + dy * fRc[1] + dz * fRc[2]) / fg.pixelSpacingRow;
+      let u = (dx * fRr[0] + dy * fRr[1] + dz * fRr[2]) / fg.pixelSpacingCol;
+      let v = (dx * fRc[0] + dy * fRc[1] + dz * fRc[2]) / fg.pixelSpacingRow;
       const w_mm = dx * fRs[0] + dy * fRs[1] + dz * fRs[2];
+      if (shifts) {
+        uv.u = u; uv.v = v;
+        unshear(shifts, wPos, w_mm, uv);
+        u = uv.u; v = uv.v;
+      }
 
       // 面内境界チェック
       if (u < -0.5 || u > fgW - 0.5 || v < -0.5 || v > fgH - 0.5) continue;
@@ -190,6 +235,8 @@ export interface FusionSliceContext {
   fgIpp0: Vec3;
   /** 各前景スライスの法線方向距離（fgIpp0 基点）。 */
   wPos: number[];
+  /** 傾いた前景の面内のずれ。無ければ null。 */
+  shifts: SliceShifts | null;
   /** 変換の出力先。画素ごとに割り付けないよう使い回す（単一スレッド前提）。 */
   xp: Vec3;
   /** 背景の行 by ごとの前計算（`Py0..2 = bgIpp + by·bPy·bRc`）。行が変わったときだけ更新する。 */
@@ -222,6 +269,7 @@ export function prepareFusionSlice(
     bRc: [bg.iop[3], bg.iop[4], bg.iop[5]],
     fgIpp0,
     wPos: fg.slices.map((s) => dot(sub(s.ipp, fgIpp0), fRs)),
+    shifts: sliceShifts(fg),
     xp: [0, 0, 0],
     rowBy: -1,
     rowP0: 0,
@@ -273,6 +321,7 @@ function fusionSamplePoint(ctx: FusionSliceContext, bx: number, by: number, out:
   out.u = (dx * fRr[0] + dy * fRr[1] + dz * fRr[2]) / ctx.fg.pixelSpacingCol;
   out.v = (dx * fRc[0] + dy * fRc[1] + dz * fRc[2]) / ctx.fg.pixelSpacingRow;
   out.w_mm = dx * fRs[0] + dy * fRs[1] + dz * fRs[2];
+  if (ctx.shifts) unshear(ctx.shifts, ctx.wPos, out.w_mm, out);
 }
 
 const _pt: FusionSamplePoint = { u: 0, v: 0, w_mm: 0 };
