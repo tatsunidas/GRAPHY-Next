@@ -23,6 +23,7 @@ import { openFirstSeriesInViewer } from "../checklist/items/shared/helpers.js";
 import { createStepRecorder } from "../checklist/types.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { createChecker } from "./computeSpikeShared.js";
+import { analyze, burnFrameMaskSection, openBurnFrameViewer } from "./burnFrameShared.js";
 
 const OUT = path.join(AUTOMATOR_ROOT, ".results", "ai-egress-check");
 const DATA = path.join(OUT, "data");
@@ -471,6 +472,41 @@ async function main(): Promise<void> {
     await shot(win, "13-keyless-not-approved");
 
     // ── 10. 送信の記録 ───────────────────────────────────────────
+    console.log("\n[9b] 複数フレームの画像の焼き込みマスク（実際に送る画像）");
+    {
+      check((await (async () => { const p = save([lanP], "lan"); const x = await consent(4000); if (x) await answer(x, true); return (await p).ok; })()) === true, "院内の送信先に戻せる");
+      const burn = await openBurnFrameViewer(d, OUT);
+      await reopen();
+      type BurnCap = { ok: boolean; error?: string; image?: { base64: string; mimeType: string; mask?: string; source?: { sopUid?: string; frame?: number } } };
+      const burnCapture = async () => {
+        const c = await call<BurnCap>(win, "assistantViewerCmd", "probe", { kind: "captureView" });
+        if (!c.ok || !c.image) throw new Error(`captureView: ${c.error}`);
+        return { dataUrl: `data:${c.image.mimeType};base64,${c.image.base64}`, mask: c.image.mask, source: c.image.source };
+      };
+      await burnFrameMaskSection(burn, burnCapture, check, OUT);
+      // 3 枚目を表示した状態で、全フレーム対象のマスクを置いて実際に送る
+      const t = { xs: [8, 56, 56, 8], ys: [8, 8, 24, 24], sopInstanceUids: [burn.sop], frames: [] as number[] };
+      const r = await fetch(`${api}/api/anonymizer/masks`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seriesUid: burn.seriesUid, frames: [], rects: [], polygons: [t] }) });
+      check(r.ok, "マスクを登録できる", r.status);
+      await reopen();
+      const sent0 = lan.hits.length;
+      await sendView("複数フレームの画像を説明してください");
+      const cw = await consent();
+      check(!!cw, "複数フレームの画像でも確認の窓が出る");
+      if (cw) {
+        const note = (await cw.getByTestId("ai-consent-mask").textContent()) ?? "";
+        check(!note.includes("マスクが無い"), "確認の窓は「マスクが無い」と出さない", note);
+        await shot(cw, "09-consent-frames");
+        await answer(cw, true);
+      }
+      await win.getByTestId("assistant-msg-bot").filter({ hasText: "了解" }).waitFor({ state: "visible", timeout: 15_000 });
+      check(lan.hits.length === sent0 + 1, "1 回送る", lan.hits.length - sent0);
+      const url = /"url":"(data:image\/[a-z]+;base64,[^"]+)"/.exec(lan.hits.at(-1)!.body.toString("utf8"))?.[1] ?? "";
+      fs.writeFileSync(path.join(OUT, "burn-sent.png"), Buffer.from(url.slice(url.indexOf(",") + 1), "base64"));
+      const white = url ? (await analyze(burn.viewer, url)).white : -1;
+      check(white === 0, "実際に送った画像の白い矩形が塗りつぶされている", { white });
+    }
+
     console.log("\n[10] 送信の記録");
     const csv = fs.readFileSync(path.join(userData, "ai-send-log", "ai-sends.csv"), "utf8");
     fs.writeFileSync(path.join(OUT, "ai-sends.csv"), csv);

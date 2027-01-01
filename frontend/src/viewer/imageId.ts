@@ -2,6 +2,7 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
+import { metaData } from "@cornerstonejs/core";
 import { apiBase } from "../apiBase";
 
 export type ViewerMode = "standalone" | "web";
@@ -93,6 +94,44 @@ export function imageIdForXaFrame(
   return `${base}&frame=${Math.max(0, Math.floor(frame)) + 1}`;
 }
 
+/** backend が切り出して配る形（`/instances/{sop}/frames/{n}/file`）の n。その形でなければ null。 */
+export function extractedFrameOfImageId(imageId: string): number | null {
+  const m = /\/instances\/[^/]+\/frames\/(\d+)\/file/.exec(imageId);
+  return m ? Number(m[1]) : null;
+}
+
+/** タイル切り出し（モザイク）と分かったファイルの SOP。画像がキャッシュから外れても判定を保つ。 */
+const mosaicSops = new Set<string>();
+
+/**
+ * 画像の元になったファイルと、その中のフレーム。SOP は URL から取る（切り出したフレームや合成した画像の
+ * メタデータは、元のファイルを指さないことがある）。URL から分からなければ sop は null。
+ */
+export function sourceOfImageId(imageId: string): { sop: string | null; frame: number; tile: boolean } {
+  const tile = extractedFrameOfImageId(imageId) !== null && isMosaicTile(imageId);
+  return { sop: sopFromImageId(imageId), frame: frameOfImageId(imageId) ?? 0, tile };
+}
+
+/**
+ * `/frames/{n}/file` の n がモザイクのタイル番号（ファイルのフレーム番号ではない）か。
+ * backend は、モザイクのタイルには元の SOP をそのまま付け、フレームの切り出しには別の SOP を付ける。
+ * 画像を読み込む前は分からないので false。
+ */
+function isMosaicTile(imageId: string): boolean {
+  const sop = sopFromImageId(imageId);
+  if (!sop) return false;
+  if (mosaicSops.has(sop)) return true;
+  let loaded: string | undefined;
+  try {
+    loaded = (metaData.get("sopCommonModule", imageId) as { sopInstanceUID?: string } | undefined)?.sopInstanceUID;
+  } catch {
+    loaded = undefined;
+  }
+  if (loaded !== sop) return false;
+  mosaicSops.add(sop);
+  return true;
+}
+
 /**
  * imageId から**フレーム番号（0 origin）**を取り出す。フレーム指定が無ければ null。
  *
@@ -101,25 +140,29 @@ export function imageIdForXaFrame(
  * ここで必ず取り違える（実際 ROI の永続化が**必ず 1 フレーム目に復元する**不具合になっていた）。
  *
  * <p>URL 中の番号は **1 origin**（DICOM のフレーム番号）なので −1 して返す。
- * `?frame=` / `&frame=` のどちらの区切りでも読む。
+ * `?frame=` / `&frame=` のどちらの区切りでも読む。backend が切り出す形（`/frames/{0 始まり}/file`）も読む。
+ * モザイクのタイルは 1 フレームのファイルの一部なので null。
  */
 export function frameOfImageId(imageId: string): number | null {
   const m = /[?&]frame=(\d+)/.exec(imageId);
-  if (!m) return null;
+  if (!m) {
+    const extracted = extractedFrameOfImageId(imageId);
+    return extracted === null || isMosaicTile(imageId) ? null : extracted;
+  }
   const n = Number(m[1]);
   if (!Number.isFinite(n) || n < 1) return null;
   return n - 1;
 }
 
 /**
- * imageId が指す DICOM のフレーム番号（**1 始まり**）。フレーム指定の 2 つの形（`&frame=N` と
+ * imageId が積みの中で指す番号（**1 始まり**）。フレーム指定の 2 つの形（`&frame=N` と
  * `/frames/{0 始まり}/file`）の両方を読む。指定が無ければ null。モザイクの `/frames/` はタイルの番号。
  */
 export function frameNumberOfImageId(imageId: string): number | null {
   const inLoader = frameOfImageId(imageId);
   if (inLoader !== null) return inLoader + 1;
-  const m = /\/instances\/[^/]+\/frames\/(\d+)\/file/.exec(imageId);
-  return m ? Number(m[1]) + 1 : null;
+  const tile = extractedFrameOfImageId(imageId);
+  return tile === null ? null : tile + 1;
 }
 
 /**
