@@ -238,6 +238,28 @@ async function main_(): Promise<void> {
     await v.waitForTimeout(4_000);
     await shot(v, "10-curvedmpr");
     check((await dialogCount(v)) === 0, "Curved MPR: 聞かずに帯", await banner(v));
+    const REF = '[data-testid="curvedmpr-reference"]';
+    const ref = await brightBox(v, REF);
+    check(!!ref && Math.abs(ref.ratio - 1) < 0.03, "Curved MPR: 参照断面の 40×40 mm が正方形", JSON.stringify(ref));
+    // 物体の中で、幅・高さの 10% と 90% の位置にマウスを置くと、読みの差は 32 mm になる。
+    const rect = (await v.locator(REF).boundingBox())!;
+    const edges = await v.evaluate((sel) => {
+      const c = document.querySelector(sel) as HTMLCanvasElement;
+      const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+      let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
+      for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+        if (d[(y * c.width + x) * 4] > 180) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      }
+      return { x0, y0, x1, y1 };
+    }, REF);
+    const readAt = async (fx: number, fy: number): Promise<number[]> => {
+      await v.mouse.move(rect.x + edges.x0 + (edges.x1 - edges.x0) * fx, rect.y + edges.y0 + (edges.y1 - edges.y0) * fy);
+      await v.waitForTimeout(300);
+      const m = (await v.locator("body").innerText()).match(/@ \(([-\d.]+), ([-\d.]+), ([-\d.]+)\) mm/);
+      return m ? m.slice(1, 4).map(Number) : [NaN, NaN, NaN];
+    };
+    const lo = await readAt(0.1, 0.1), hi = await readAt(0.9, 0.9);
+    check(Math.abs(hi[0] - lo[0] - 32) < 1.5 && Math.abs(hi[1] - lo[1] - 32) < 2.5, "Curved MPR: マウス位置の mm が形と一致", `${lo} → ${hi}`);
     await v.close();
 
     console.log("E: 保存の無いシリーズ。2D は今までどおり、各画面は聞き、やめると理由");
