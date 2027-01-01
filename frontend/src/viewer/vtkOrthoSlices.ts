@@ -11,6 +11,13 @@
  */
 import vtkImageSlice from "@kitware/vtk.js/Rendering/Core/ImageSlice";
 import vtkImageMapper from "@kitware/vtk.js/Rendering/Core/ImageMapper";
+import vtkActor from "@kitware/vtk.js/Rendering/Core/Actor";
+import vtkMapper from "@kitware/vtk.js/Rendering/Core/Mapper";
+import vtkTexture from "@kitware/vtk.js/Rendering/Core/Texture";
+import vtkPlaneSource from "@kitware/vtk.js/Filters/Sources/PlaneSource";
+import { baseSliceRgba, composeOrthoSlice, orthoSliceGrid } from "./fusionOrtho";
+import { geomFromImageData } from "./labelVolume";
+import { fusionSectionImage, type SectionFusion } from "./mprFusionLayer";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -22,6 +29,10 @@ export interface OrthoSlices {
   setPositions(fx: number, fy: number, fz: number): void;
   /** グレースケール W/L（colorWindow/colorLevel）。 */
   setWindowLevel(center: number, width: number): void;
+  /** 3 面に重ねるシリーズ（null で外す）。色関数が要る（`ctf` を渡して作った場合だけ）。 */
+  setFusion(fusion: SectionFusion | null): void;
+  /** 画素・色・位置が変わっていれば、重ねた画像を作り直す（描画の直前に呼ぶ）。 */
+  sync(): void;
   destroy(): void;
 }
 
@@ -61,16 +72,89 @@ export function createOrthoSlices(
     actors.push(a);
   });
 
+  // ── 重ね合わせ: 下の画像と合成した 1 枚を、同じ位置の板に貼って下の断面と入れ替える ──
+  let visible = false;
+  let fusion: SectionFusion | null = null;
+  const indices = [0, 1, 2].map((i) => Math.max(0, Math.floor((dims[i] - 1) / 2)));
+  const boards: Array<{ source: Any; texture: Any; actor: Any; key: string; fg: { key: string; image: ImageData } | null } | null> = [null, null, null];
+  let generation = 0;
+
+  const board = (i: number) => {
+    let b = boards[i];
+    if (!b) {
+      const source = vtkPlaneSource.newInstance();
+      const mapper = vtkMapper.newInstance();
+      mapper.setInputConnection(source.getOutputPort());
+      const texture = vtkTexture.newInstance();
+      // 下の断面と同じく双一次で引く（最近傍だと、値の急な縁で 1 画素ぶんの段が出る）
+      texture.setInterpolate(true);
+      const actor = vtkActor.newInstance();
+      actor.setMapper(mapper);
+      actor.addTexture(texture);
+      const property = actor.getProperty();
+      property.setLighting(false);
+      property.setAmbient(1);
+      property.setDiffuse(0);
+      property.setColor(1, 1, 1);
+      actor.setVisibility(false);
+      renderer.addActor(actor);
+      b = boards[i] = { source, texture, actor, key: "", fg: null };
+    }
+    return b;
+  };
+
+  const compose = (i: number) => {
+    const geom = geomFromImageData(imageData);
+    const grid = geom && orthoSliceGrid(geom, i as 0 | 1 | 2, indices[i]);
+    if (!geom || !grid || !fusion) return;
+    const b = board(i);
+    const scalars = imageData.getPointData().getScalars();
+    const key = [indices[i], generation, ctf.getMTime(), imageData.getMTime(), scalars.getMTime()].join(":");
+    if (b.key === key) return;
+    const fgKey = `${indices[i]}:${generation}`;
+    if (b.fg?.key !== fgKey) b.fg = { key: fgKey, image: fusionSectionImage(fusion, grid.section, grid.width, grid.height).image };
+    const base = baseSliceRgba(grid, geom.dims, scalars.getData(), (v, rgb) => ctf.getColor(v, rgb));
+    const { rgba } = composeOrthoSlice(grid, base, fusion, b.fg.image);
+    b.texture.setJsImageData(new ImageData(rgba as Uint8ClampedArray<ArrayBuffer>, grid.width, grid.height));
+    const { origin: o, du, dv } = grid.section;
+    // テクスチャは画像の先頭行が上（t=1）になるので、板の原点は下の辺に置く
+    const corner = o.map((v, k) => v + grid.height * dv[k]);
+    b.source.setOrigin(corner[0], corner[1], corner[2]);
+    const right = corner.map((v, k) => v + grid.width * du[k]);
+    b.source.setPoint1(right[0], right[1], right[2]);
+    b.source.setPoint2(o[0], o[1], o[2]);
+    b.key = key;
+  };
+
+  const sync = () => {
+    const over = visible && !!fusion;
+    actors.forEach((a, i) => {
+      if (over) compose(i);
+      a.setVisibility(visible && !(over && boards[i]?.key));
+      boards[i]?.actor.setVisibility(over && !!boards[i]?.key);
+    });
+  };
+
   return {
     setVisible(on) {
-      actors.forEach((a) => a.setVisibility(on));
+      visible = on;
+      sync();
       render();
     },
+    setFusion(next) {
+      if (next === fusion) return;
+      fusion = ctf ? next : null;
+      generation++;
+      sync();
+      render();
+    },
+    sync,
     setPositions(fx, fy, fz) {
       const d = imageData.getDimensions() as number[];
       mappers[0].setISlice(clampIdx(fx * (d[0] - 1), d[0]));
       mappers[1].setJSlice(clampIdx(fy * (d[1] - 1), d[1]));
       mappers[2].setKSlice(clampIdx(fz * (d[2] - 1), d[2]));
+      [fx, fy, fz].forEach((f, i) => (indices[i] = clampIdx(f * (d[i] - 1), d[i])));
       render();
     },
     setWindowLevel(center, width) {
@@ -81,7 +165,8 @@ export function createOrthoSlices(
       render();
     },
     destroy() {
-      actors.forEach((a) => {
+      fusion = null;
+      [...actors, ...boards.flatMap((b) => (b ? [b.actor] : []))].forEach((a) => {
         try {
           renderer.removeActor(a);
         } catch {

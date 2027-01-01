@@ -786,6 +786,8 @@ let mprDebugEngineId: string | null = null;
 /** MPR 画面の 3D パネルの目印の読み出し（dev のみ・automator 用）。パネルが閉じていれば null。 */
 export interface Mpr3dControl {
   getState(): {
+    /** 3D パネルの視点（検査で、患者座標の点の画面の位置を求める）。 */
+    camera: { position: number[]; focalPoint: number[]; viewUp: number[]; parallelScale: number } | null;
     center: number[] | null;
     /** 目印のパネル内の CSS 座標（左上原点）。 */
     screen: number[] | null;

@@ -13,7 +13,7 @@ import { buildLayoutFromDto } from "../viewer/seriesLayout";
 import type { ViewerMode } from "../viewer/imageId";
 import { buildFgSkeleton, fusionTransform } from "../viewer/fusionGeometry";
 import { fusionDefaultWindow, type FusionSlice } from "../viewer/fusionEngine";
-import { requestSharedFusion, type FusionReply, type SharedFusion } from "../viewer/fusionShare";
+import { fusionSignature, requestSharedFusion, type FusionReply, type SharedFusion } from "../viewer/fusionShare";
 import { prepareSectionVolume, sampleForegroundSection, type SectionFusion, type SectionVolume } from "../viewer/mprFusionLayer";
 import { getModalityCalibration } from "../viewer/pixelCalibration";
 import { quantityOfImage } from "../viewer/pixelQuantitySource";
@@ -154,6 +154,10 @@ export function mergeFusionReplies(held: Map<string, Held>, replies: readonly Fu
 export interface FusionSections {
   /** いま描くもの（隠している・読めないときは null）。 */
   content: SectionFusion | null;
+  /** ［表示］と関係なく、読めている前景（前景だけを見る表示用）。 */
+  loaded: SectionFusion | null;
+  /** 値と位置が変わると変わる印（色・濃さ・窓では変わらない）。 */
+  geometryKey: string;
   /** 2D で重ねている内容（無ければ null）。 */
   shared: SharedFusion | null;
   unit: string;
@@ -184,7 +188,7 @@ export function useMprFusion(volumeId: string | null, mode: ViewerMode): FusionS
   const [shared, setShared] = useState<SharedFusion | null>(null);
   const [fg, setFg] = useState<{ key: string; value: Foreground | null; problem: FusionProblem | null } | null>(null);
   const [bgFrames, setBgFrames] = useState<string[]>([]);
-  const [content, setContent] = useState<SectionFusion | null>(null);
+  const [content, setContent] = useState<{ fusion: SectionFusion; geometryKey: string } | null>(null);
   const held = useRef(new Map<string, Held>());
 
   useEffect(() => {
@@ -239,12 +243,15 @@ export function useMprFusion(volumeId: string | null, mode: ViewerMode): FusionS
 
   const loaded = fg && fg.key === key ? fg : null;
   useEffect(() => {
-    setContent(shared && loaded?.value ? sectionFusionOf(shared, loaded.value) : null);
-  }, [shared, loaded]);
+    setContent(shared && loaded?.value ? {
+      fusion: sectionFusionOf(shared, loaded.value),
+      geometryKey: key + fusionSignature({ ...shared, label: "", lut: null, opacity: 0, blend: "normal", window: null, tone: null }),
+    } : null);
+  }, [shared, loaded, key]);
 
   const toggle = useCallback(() => setShown((v) => !v), []);
-  const contentRef = useRef(content);
-  contentRef.current = content;
+  const contentRef = useRef(content?.fusion ?? null);
+  contentRef.current = content?.fusion ?? null;
   const valueAt = useCallback((world: ArrayLike<number>) => {
     const f = contentRef.current;
     if (!f) return NaN;
@@ -253,7 +260,9 @@ export function useMprFusion(volumeId: string | null, mode: ViewerMode): FusionS
   }, []);
 
   return {
-    content: shown ? content : null,
+    content: shown ? content?.fusion ?? null : null,
+    loaded: content?.fusion ?? null,
+    geometryKey: content?.geometryKey ?? "",
     shared,
     unit: shared?.suv?.unit ?? loaded?.value?.unit ?? "",
     loading: !!shared && !loaded,
