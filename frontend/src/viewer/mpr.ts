@@ -967,3 +967,37 @@ export function teardownMpr(engine: RenderingEngine | null, toolGroupId: string)
     /* ignore */
   }
 }
+
+/** ボリュームを入れ替えた面は、スラブと VR の控えを捨てる（次の {@link applyMprSlab} で掛け直す）。 */
+export function forgetMprSlabState(viewportIds: string[]): void {
+  for (const id of viewportIds) {
+    lastProjection.delete(id);
+    vrSaved.delete(id);
+    vrPresetApplied.delete(id);
+  }
+}
+
+/**
+ * 3 面のボリュームを差し替える（時相の切替）。断面の位置・向き・拡大率、窓、スラブは変えない。
+ * 格子が同じことは呼び出し側が確かめる。
+ */
+export async function swapMprVolume(engine: RenderingEngine, viewportIds: string[], volumeId: string, slab: MprSlab): Promise<void> {
+  const viewports = viewportIds.map((id) => engine.getViewport(id) as Types.IVolumeViewport);
+  const cameras = viewports.map((vp) => vp.getCamera());
+  const props = viewports.map((vp) => {
+    const p = vp.getProperties() as { voiRange?: { lower: number; upper: number }; invert?: boolean; VOILUTFunction?: Enums.VOILUTFunctionType };
+    return { voiRange: p.voiRange, invert: p.invert, VOILUTFunction: p.VOILUTFunction, tone: volumeToneOf(vp) };
+  });
+  const dflt = await resolveMprDefaultWindow(volumeId);
+  await Promise.all(viewports.map((vp) => vp.setVolumes([{ volumeId }])));
+  forgetMprSlabState(viewportIds);
+  viewports.forEach((vp, i) => {
+    const { voiRange, invert, VOILUTFunction, tone } = props[i];
+    setVolumeTone(vp, tone ? (dflt.tone ?? null) : null);
+    vp.setProperties({ voiRange, invert, VOILUTFunction });
+  });
+  applyMprSlab(engine, viewportIds, slab);
+  // 十字線は、1 面のカメラが動くとほかの面を追従させる。2 回戻して、全部の面を元の位置にする。
+  for (let pass = 0; pass < 2; pass++) viewports.forEach((vp, i) => vp.setCamera(cameras[i]));
+  engine.renderViewports(viewportIds);
+}

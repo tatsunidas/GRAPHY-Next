@@ -822,6 +822,19 @@ function getMprCamerasForTest(): { id: string; focalPoint: number[]; viewPlaneNo
   });
 }
 
+/** MPR の 3 面の今の窓・合成方式・スラブ厚。 */
+function getMprLookForTest(): { id: string; voi?: { lower: number; upper: number }; blend?: number; slab?: number }[] | null {
+  if (!import.meta.env.DEV) return null;
+  const engine = mprDebugEngineId ? getRenderingEngine(mprDebugEngineId) : undefined;
+  if (!engine) return null;
+  return (engine.getViewports() as unknown as Array<Record<string, any>>).map((vp) => ({
+    id: vp.id,
+    voi: vp.getProperties?.().voiRange,
+    blend: vp.getBlendMode?.(),
+    slab: vp.getSlabThickness?.(),
+  }));
+}
+
 export function publishMprControl(engineId: string | null): void {
   if (!import.meta.env.DEV) return;
   mprDebugEngineId = engineId;
@@ -1590,6 +1603,7 @@ declare global {
       setMprSlabForTest: typeof setMprSlabForTest;
       getMprSlabStateForTest: typeof getMprSlabStateForTest;
       getMprCamerasForTest: typeof getMprCamerasForTest;
+      getMprLookForTest: typeof getMprLookForTest;
       mprWorldToCanvasForTest: typeof mprWorldToCanvasForTest;
       mpr3d(): Mpr3dControl | null;
       getFusionResampleStats: typeof getFusionResampleStats;
@@ -1873,6 +1887,7 @@ export function installDebugApi(): void {
     setMprSlabForTest,
     getMprSlabStateForTest,
     getMprCamerasForTest,
+    getMprLookForTest,
     mprWorldToCanvasForTest,
     mpr3d: () => mpr3dControl,
     getFusionResampleStats,

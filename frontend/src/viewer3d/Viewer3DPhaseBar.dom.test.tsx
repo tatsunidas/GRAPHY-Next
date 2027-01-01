@@ -3,8 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n/i18n";
-import { PhaseDirector, type PhaseBlockers } from "./phaseDirector";
-import type { PhaseSource } from "./phaseVolumes";
+import { PhaseDirector, type PhaseBlockers } from "../viewer/phaseDirector";
+import type { PhaseSource } from "../viewer/phaseVolumes";
 import { Viewer3DPhaseBar, type PhaseMovieHost } from "./Viewer3DPhaseBar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

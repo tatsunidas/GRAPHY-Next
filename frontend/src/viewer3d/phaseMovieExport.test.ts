@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { PhaseDirector } from "./phaseDirector";
+import { PhaseDirector } from "../viewer/phaseDirector";
 import { exportPhaseMovie } from "./phaseMovieExport";
-import type { PhaseSource } from "./phaseVolumes";
+import type { PhaseSource } from "../viewer/phaseVolumes";
 
 const G = { dims: [2, 2, 2] as [number, number, number], spacing: [1, 1, 1] as [number, number, number], origin: [0, 0, 0] as [number, number, number], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
 const sources: PhaseSource[] = [0, 1, 2].map((t) => ({ key: `t${t}`, label: `T${t + 1}`, studyUid: "S", seriesUid: "R", c: 0, t }));

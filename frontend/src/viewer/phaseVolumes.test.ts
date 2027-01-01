@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { clampPhase, gridDiff, nextPhase, phaseAvailability, phaseHoldPlan, phaseList, phaseVolumeId } from "./phaseVolumes";
-import type { VolumeGeom } from "../viewer/labelVolume";
+import type { VolumeGeom } from "./labelVolume";
 
 const geom = (): VolumeGeom => ({ dims: [64, 64, 24], spacing: [1, 1, 2], origin: [0, 0, 0], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] });
 
