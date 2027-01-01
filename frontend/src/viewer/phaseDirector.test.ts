@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PhaseDirector, type PhaseBlockers, type PhaseDirectorDeps } from "./phaseDirector";
 import type { PhaseSource } from "./phaseVolumes";
-import type { VolumeGeom } from "../viewer/labelVolume";
+import type { VolumeGeom } from "./labelVolume";
 
 const G = (): VolumeGeom => ({ dims: [2, 2, 2], spacing: [1, 1, 1], origin: [0, 0, 0], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1] });
 const NONE: PhaseBlockers = { total: 0, objects: 0, measurements: 0, bone: false };

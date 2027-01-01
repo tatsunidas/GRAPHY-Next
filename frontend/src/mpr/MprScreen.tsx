@@ -50,6 +50,7 @@ import {
   mprDefaultTone,
   resetMprWl,
   applyMprSlab,
+  swapMprVolume,
   readMprVrShade,
   setMprWlEnabled,
   mprVrAllowed,
@@ -105,6 +106,10 @@ import { presetsForModality } from "../viewer/transferFunction";
 import { Mpr3dPanel } from "./Mpr3dPanel";
 import { useMprAiSeg } from "./useMprAiSeg";
 import { AiSegPanel } from "../inference/AiSegPanel";
+import { MprPhaseBar } from "./MprPhaseBar";
+import { createMprPhaseDirector } from "./mprPhases";
+import type { PhaseDirector } from "../viewer/phaseDirector";
+import { phaseList, type PhaseSource } from "../viewer/phaseVolumes";
 import { intersectThreePlanes, shiftToPoint, type Vec3 } from "../viewer/mprCrossPoint";
 
 const ENGINE_ID = "graphy-mpr-engine";
@@ -127,6 +132,8 @@ interface MprContext {
   t?: number;
   /** 時間連結タイルの時相の元シリーズとして起動したとき。 */
   phase?: PhaseInfo;
+  /** 時間連結の全時相の元（時相の帯で切り替える）。 */
+  phaseParts?: { study: Study; series: Series; label: string }[];
   ts: number;
 }
 
@@ -144,6 +151,9 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   const { t } = useI18n();
   const presets = useWlPresets();
   const firstImageIdRef = useRef<string | null>(null);
+  const phaseDirRef = useRef<PhaseDirector | null>(null);
+  // 時相の切替（時相が 2 つ以上のときだけ）。
+  const [phases, setPhases] = useState<{ director: PhaseDirector; sources: PhaseSource[]; fps: number } | null>(null);
   // 狭幅・タッチ端末では 3 面横並びが成立しないので 1 面＋面切替タブにする。
   // 判定は端末クラス（`mobile/useDeviceClass`）。手動でデスクトップ UI を選んでいれば 3 面のまま。
   const { uiMode } = useDeviceClass();
@@ -248,6 +258,9 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     [refreshOverlays],
   );
 
+  // 時相を切り替えるときに掛け直すスラブ（切替は起動時に作った関数から呼ぶので ref で渡す）。
+  const slabRef = useRef<Parameters<typeof swapMprVolume>[3]>({ projection: null, thicknessMm: 5 });
+  slabRef.current = { projection: slabProj, thicknessMm: slabMm, vrPreset, shade: vrShade ?? undefined };
   const loadedCtxRef = useRef<LaunchCtxLike | null>(null);
   useLaunchReload("graphy-mpr-ctx", loadedCtxRef);
   const start = useCallback(async () => {
@@ -421,6 +434,34 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
         studyUid: ctx.study.studyInstanceUid, seriesUid: series.seriesInstanceUid, patientKey,
         seriesLabel: series.seriesDescription || series.seriesInstanceUid, c: c0, t: t0, imageIds,
       } : null);
+      // 時相の帯。4D の 1 シリーズは T、時間連結は元のシリーズが時相。連結・範囲つきのボリュームには出さない。
+      const parts = ctx.phaseParts && ctx.phaseParts.length >= 2 ? ctx.phaseParts : undefined;
+      const sources = ctx.concat || ctx.range ? [] : phaseList({
+        studyUid: ctx.study.studyInstanceUid, seriesUid: series.seriesInstanceUid, c: c0, nT: guardLayout?.nT ?? 1,
+        parts: parts?.map((p) => ({ part: p, label: p.label })),
+      });
+      if (sources.length >= 2) {
+        const startIndex = Math.min(Math.max(0, parts ? ctx.phase?.index ?? 0 : t0), sources.length - 1);
+        let shown = volumeId;
+        const director = createMprPhaseDirector({
+          sources, startIndex, startVolumeId: volumeId, mode, modality: series.modality,
+          maxBytes: memDecision.enforceMaxBytes, budgetBytes: getAppliedVolumeMaxMb() * 1024 * 1024,
+          currentVolumeId: () => shown,
+          show: async (i, vid) => {
+            await swapMprVolume(engine, Object.values(VIEWPORT_IDS), vid, slabRef.current);
+            shown = vid;
+            if (volume3dRef.current) volume3dRef.current = { ...volume3dRef.current, volumeId: vid };
+            const src = sources[i];
+            setRoiDim({ c: src.c, t: src.t });
+            setProbe(null);
+            if (parts) setTitle(`${src.label}${t("series.concat.phaseTitle", { n: i + 1, total: sources.length, label: src.label })}`);
+            refreshOverlays();
+          },
+        });
+        const fps = await fetchSettings().then((m) => Number(m["viewer.cineFps"])).catch(() => NaN);
+        phaseDirRef.current = director;
+        setPhases({ director, sources, fps: Math.max(1, Math.min(30, fps || 10)) });
+      }
       // 初回オーバーレイ計算（レイアウト確定後に読む）。
       requestAnimationFrame(() => refreshOverlays());
     } catch (e) {
@@ -472,6 +513,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   useEffect(() => {
     return () => {
       clearRoi3d();
+      phaseDirRef.current?.dispose();
       teardownMpr(engineRef.current, TOOL_GROUP_ID);
       engineRef.current = null;
     };
@@ -1034,6 +1076,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       <AiSegPanel tiles={aiSeg.tiles} surface={aiSeg.surface} />
       {aiSeg.notice && <div role="status" style={noticeBox} data-testid="mpr-notice">{aiSeg.notice}</div>}
       </div>
+      {phase === "ready" && phases && <MprPhaseBar director={phases.director} sources={phases.sources} defaultFps={phases.fps} />}
     </div>
   );
 }

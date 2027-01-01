@@ -4,10 +4,10 @@
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { exportPhaseMovie } from "./phaseMovieExport";
-import { isLate } from "./playbackMeter";
+import { isLate } from "../viewer/playbackMeter";
 import { useI18n } from "../i18n/i18n";
-import type { PhaseBlockers, PhaseDirector, PhaseFailure } from "./phaseDirector";
-import type { PhaseSource } from "./phaseVolumes";
+import type { PhaseBlockers, PhaseDirector, PhaseFailure } from "../viewer/phaseDirector";
+import type { PhaseSource } from "../viewer/phaseVolumes";
 
 /** 3D 窓の時相の操作（前後・スライダー・再生）。画素から作った物があるときは、破棄の同意を取ってから変える。 */
 /** 動画書き出しの口。`block` があるときは書き出せない（理由の文言）。 */

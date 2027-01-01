@@ -3,7 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 import { buildStoredZip } from "../viewer/zipStore";
-import type { PhaseDirector } from "./phaseDirector";
+import type { PhaseDirector } from "../viewer/phaseDirector";
 import { recordFrames } from "./recordFrames";
 
 export type PhaseMovieResult =
