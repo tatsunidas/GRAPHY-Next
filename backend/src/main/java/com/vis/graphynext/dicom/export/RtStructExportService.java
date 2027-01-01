@@ -24,8 +24,11 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -56,24 +59,27 @@ public class RtStructExportService {
     public Result export(RtStructExportRequest req) throws IOException {
         validate(req);
         WebDicomDataService web = webProvider != null ? webProvider.getIfAvailable() : null;
-        // 参照シリーズ属性テンプレート: standalone はローカル、web は WADO-RS /metadata の先頭インスタンス。
-        Attributes tmpl;
-        if (web != null) {
-            List<Attributes> metas = web.seriesMetadata(req.studyInstanceUid(), req.seriesInstanceUid());
-            if (metas.isEmpty()) {
-                throw new IllegalArgumentException("参照シリーズが見つかりません (web, study="
-                        + req.studyInstanceUid() + ", series=" + req.seriesInstanceUid() + ")");
+        // 患者・検査の属性は要求のシリーズから引き継ぐ。SOP Class はシリーズごと（CT と MR が混ざりうる）。
+        Attributes tmpl = template(web, req.studyInstanceUid(), req.seriesInstanceUid());
+
+        // 参照するシリーズ → そのシリーズのスライス SOP（ContourImage 用）。要求のシリーズを先頭にする。
+        Map<String, Set<String>> refSops = new LinkedHashMap<>();
+        refSops.put(req.seriesInstanceUid(), new LinkedHashSet<>());
+        for (RtStructExportRequest.Roi roi : req.rois()) {
+            for (RtStructExportRequest.Contour c : roi.contours()) {
+                if (c.sopInstanceUid() != null && !c.sopInstanceUid().isBlank()) {
+                    refSops.computeIfAbsent(seriesOf(req, c), k -> new LinkedHashSet<>()).add(c.sopInstanceUid());
+                }
             }
-            tmpl = metas.get(0);
-        } else {
-            List<Path> srcFiles = storage.resolveFiles(req.studyInstanceUid(), List.of(req.seriesInstanceUid()));
-            if (srcFiles.isEmpty()) {
-                throw new IllegalArgumentException("参照シリーズが見つかりません (study=" + req.studyInstanceUid()
-                        + ", series=" + req.seriesInstanceUid() + ")");
-            }
-            tmpl = readHeader(srcFiles.get(0));
         }
-        String srcClassUid = tmpl.getString(Tag.SOPClassUID);
+        if (refSops.size() > 1 && refSops.get(req.seriesInstanceUid()).isEmpty()) {
+            refSops.remove(req.seriesInstanceUid());
+        }
+        Map<String, String> classOf = new HashMap<>();
+        for (String series : refSops.keySet()) {
+            classOf.put(series, series.equals(req.seriesInstanceUid()) ? tmpl.getString(Tag.SOPClassUID)
+                    : template(web, req.studyInstanceUid(), series).getString(Tag.SOPClassUID));
+        }
         String forUid = req.frameOfReferenceUID();
 
         String newSeriesUid = UIDUtils.createUID();
@@ -100,14 +106,6 @@ public class RtStructExportService {
         copyTag(tmpl, a, Tag.StudyDate);
         copyTag(tmpl, a, Tag.StudyTime);
 
-        // 全 ROI が参照するスライス SOP（ContourImage 用）。
-        Set<String> refSops = new LinkedHashSet<>();
-        for (RtStructExportRequest.Roi roi : req.rois()) {
-            for (RtStructExportRequest.Contour c : roi.contours()) {
-                if (c.sopInstanceUid() != null && !c.sopInstanceUid().isBlank()) refSops.add(c.sopInstanceUid());
-            }
-        }
-
         // ReferencedFrameOfReferenceSequence → RTReferencedStudy → RTReferencedSeries → ContourImageSequence。
         Sequence rfor = a.newSequence(Tag.ReferencedFrameOfReferenceSequence, 1);
         Attributes rforItem = new Attributes();
@@ -115,13 +113,16 @@ public class RtStructExportService {
         Attributes rtRefStudyItem = new Attributes();
         rtRefStudyItem.setString(Tag.ReferencedSOPClassUID, VR.UI, STUDY_COMPONENT_MGMT);
         rtRefStudyItem.setString(Tag.ReferencedSOPInstanceUID, VR.UI, req.studyInstanceUid());
-        Attributes rtRefSeriesItem = new Attributes();
-        rtRefSeriesItem.setString(Tag.SeriesInstanceUID, VR.UI, req.seriesInstanceUid());
-        Sequence ciSeq = rtRefSeriesItem.newSequence(Tag.ContourImageSequence, refSops.size());
-        for (String sop : refSops) {
-            ciSeq.add(imageRef(srcClassUid, sop));
-        }
-        rtRefStudyItem.newSequence(Tag.RTReferencedSeriesSequence, 1).add(rtRefSeriesItem);
+        Sequence rtRefSeries = rtRefStudyItem.newSequence(Tag.RTReferencedSeriesSequence, refSops.size());
+        refSops.forEach((series, sops) -> {
+            Attributes item = new Attributes();
+            item.setString(Tag.SeriesInstanceUID, VR.UI, series);
+            Sequence ciSeq = item.newSequence(Tag.ContourImageSequence, sops.size());
+            for (String sop : sops) {
+                ciSeq.add(imageRef(classOf.get(series), sop));
+            }
+            rtRefSeries.add(item);
+        });
         rforItem.newSequence(Tag.RTReferencedStudySequence, 1).add(rtRefStudyItem);
         rfor.add(rforItem);
 
@@ -148,7 +149,7 @@ public class RtStructExportService {
             for (RtStructExportRequest.Contour c : roi.contours()) {
                 Attributes ci = new Attributes();
                 if (c.sopInstanceUid() != null && !c.sopInstanceUid().isBlank()) {
-                    ci.newSequence(Tag.ContourImageSequence, 1).add(imageRef(srcClassUid, c.sopInstanceUid()));
+                    ci.newSequence(Tag.ContourImageSequence, 1).add(imageRef(classOf.get(seriesOf(req, c)), c.sopInstanceUid()));
                 }
                 ci.setString(Tag.ContourGeometricType, VR.CS, geometricTypeOf(c));
                 ci.setInt(Tag.NumberOfContourPoints, VR.IS, c.points().length / 3);
@@ -182,6 +183,29 @@ public class RtStructExportService {
     }
 
     // --- helpers ---
+
+    private static String seriesOf(RtStructExportRequest req, RtStructExportRequest.Contour c) {
+        return c.seriesInstanceUid() == null || c.seriesInstanceUid().isBlank()
+                ? req.seriesInstanceUid() : c.seriesInstanceUid();
+    }
+
+    /** 参照シリーズの属性: standalone はローカル、web は WADO-RS /metadata の先頭インスタンス。 */
+    private Attributes template(WebDicomDataService web, String studyUid, String seriesUid) throws IOException {
+        if (web != null) {
+            List<Attributes> metas = web.seriesMetadata(studyUid, seriesUid);
+            if (metas.isEmpty()) {
+                throw new IllegalArgumentException("参照シリーズが見つかりません (web, study="
+                        + studyUid + ", series=" + seriesUid + ")");
+            }
+            return metas.get(0);
+        }
+        List<Path> files = storage.resolveFiles(studyUid, List.of(seriesUid));
+        if (files.isEmpty()) {
+            throw new IllegalArgumentException("参照シリーズが見つかりません (study=" + studyUid
+                    + ", series=" + seriesUid + ")");
+        }
+        return readHeader(files.get(0));
+    }
 
     void validate(RtStructExportRequest req) {
         if (req.studyInstanceUid() == null || req.studyInstanceUid().isBlank()

@@ -1220,6 +1220,8 @@ export interface RtStructContour {
   points: number[]; // [x,y,z,x,y,z,...] 患者座標 mm（閉輪郭）
   /** 省略は CLOSED_PLANAR。 */
   geometricType?: "CLOSED_PLANAR" | "OPEN_PLANAR" | "POINT";
+  /** 参照スライスのシリーズ。省略は要求のシリーズ。 */
+  seriesInstanceUid?: string;
 }
 export interface RtStructRoi {
   number: number;

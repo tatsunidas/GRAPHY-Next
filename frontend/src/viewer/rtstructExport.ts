@@ -93,14 +93,28 @@ function annColorRgb(uid: string): [number, number, number] | null {
   return null;
 }
 
-/** 面積型 ROI 群を RTSTRUCT として書き出す。成功時 { seriesInstanceUid }、対象が無ければ null。 */
+/** 構造 1 つ。1 つの構造は 1 スタディ・1 基準座標系の画像に載る（シリーズは輪郭ごと）。 */
+export type CollectedRtStructRoi = RtStructRoi & { studyUid?: string; forUid?: string };
+
+/** 画像（と ROI のメタ）から、参照するスタディ・シリーズ・基準座標系を引く。 */
+function identityOf(imageId: string, metaKey: string) {
+  const meta = getRoiMaskMeta(metaKey);
+  const gsm = (metaData.get("generalSeriesModule", imageId) as AnyObj) ?? {};
+  const plane = (metaData.get("imagePlaneModule", imageId) as AnyObj) ?? {};
+  return {
+    studyUid: (gsm.studyInstanceUID ?? meta?.scope?.studyUid) as string | undefined,
+    seriesUid: (gsm.seriesInstanceUID ?? meta?.scope?.seriesUid) as string | undefined,
+    forUid: (plane.frameOfReferenceUID ?? undefined) as string | undefined,
+  };
+}
+
 /**
  * マスク（ラベルマップ）→ RTSTRUCT の構造。segment ごとに 1 構造。
  * スライスごとに外周と穴を、それぞれ閉じた輪郭（CLOSED_PLANAR）として入れる（穴を別の輪郭で書くのは
  * RTSTRUCT の一般的な書き方）。輪郭は画素の境界をなぞる（`maskContour.ts`。`fw/roi-mask-model.md` §10）。
  * 幾何（IPP/IOP/画素間隔）の無いスライスは書かない。
  */
-export function maskToRtStructRois(segId: string, segIndex?: number): { rois: Omit<RtStructRoi, "number">[]; refImageId?: string } {
+export function maskToRtStructRois(segId: string, segIndex?: number): { rois: Omit<CollectedRtStructRoi, "number">[]; refImageId?: string } {
   let labelmapIds: string[];
   try {
     labelmapIds = ((csSeg as AnyObj).getLabelmapImageIds(segId) as string[]) ?? [];
@@ -133,13 +147,14 @@ export function maskToRtStructRois(segId: string, segIndex?: number): { rois: Om
     if (!plane?.imagePositionPatient || !plane.rowCosines || !plane.columnCosines || !sop) continue;
     if (!(plane.rowPixelSpacing > 0) || !(plane.columnPixelSpacing > 0)) continue;
     refImageId ??= srcId;
+    const { seriesUid } = identityOf(srcId, segId);
     const toWorld = (p: Pt) => imageToWorldOnPlane(plane as PlaneGeometry, p);
     for (const seg of [...present].sort((a, b) => a - b)) {
       if (segIndex != null && seg !== segIndex) continue;
       const list = bySeg.get(seg) ?? [];
       for (const c of traceMaskContours(labels, w, h, seg)) {
         for (const ring of [c.outer, ...c.holes]) {
-          list.push({ sopInstanceUid: sop, points: flatten(ring.map(toWorld)), geometricType: "CLOSED_PLANAR" });
+          list.push({ sopInstanceUid: sop, points: flatten(ring.map(toWorld)), geometricType: "CLOSED_PLANAR", seriesInstanceUid: seriesUid });
         }
       }
       bySeg.set(seg, list);
@@ -157,7 +172,10 @@ export function maskToRtStructRois(segId: string, segIndex?: number): { rois: Om
     } catch { /* ignore */ }
     return null;
   };
+  const identity = refImageId ? identityOf(refImageId, segId) : undefined;
   const rois = [...bySeg.entries()].map(([seg, contours]) => ({
+    studyUid: identity?.studyUid,
+    forUid: identity?.forUid,
     name: names[seg] || (bySeg.size > 1 || (meta?.segments?.length ?? 1) > 1 ? `${base} #${seg}` : base),
     color: segColor(seg),
     type: "ORGAN",
@@ -172,11 +190,9 @@ export interface RtStructMaskRef {
   segIndex?: number;
 }
 
-export async function exportRoisAsRtStruct(uids: string[], masks: RtStructMaskRef[] = []): Promise<SegExportResult | null> {
-  let studyUid: string | undefined;
-  let seriesUid: string | undefined;
-  let forUid: string | undefined;
-  const rois: RtStructRoi[] = [];
+/** ROI と塗りを構造（患者座標の輪郭）にする。参照先は構造ごとに、その ROI が載っている画像から引く。 */
+function collectRtStructRois(uids: string[], masks: RtStructMaskRef[]): CollectedRtStructRoi[] {
+  const rois: CollectedRtStructRoi[] = [];
   let n = 0;
 
   for (const uid of uids) {
@@ -219,47 +235,74 @@ export async function exportRoisAsRtStruct(uids: string[], masks: RtStructMaskRe
       if (ring.length < 3) continue;
     }
 
-    // 参照 study/series/FoR は最初の ROI から採用（同一シリーズ前提）。
-    if (!studyUid || !seriesUid) {
-      const meta = getRoiMaskMeta(uid);
-      const gsm = (metaData.get("generalSeriesModule", refId) as AnyObj) ?? {};
-      studyUid = meta?.scope?.studyUid ?? gsm.studyInstanceUID;
-      seriesUid = meta?.scope?.seriesUid ?? gsm.seriesInstanceUID;
-      forUid = plane.frameOfReferenceUID ?? undefined;
-    }
-
+    const identity = identityOf(refId, uid);
     n++;
     rois.push({
       number: n,
       name: getRoiMaskMeta(uid)?.label || tool || `ROI ${n}`,
       color: annColorRgb(uid),
       type: kind === "point" ? "MARKER" : "ORGAN",
-      contours: [{ sopInstanceUid: sop, points: flatten(ring), geometricType }],
+      studyUid: identity.studyUid,
+      forUid: identity.forUid,
+      contours: [{ sopInstanceUid: sop, points: flatten(ring), geometricType, seriesInstanceUid: identity.seriesUid }],
     });
   }
 
   for (const { maskId: id, segIndex } of masks) {
-    const m = maskToRtStructRois(id, segIndex);
-    if (!m.rois.length || !m.refImageId) continue;
-    if (!studyUid || !seriesUid) {
-      const meta = getRoiMaskMeta(id);
-      const gsm = (metaData.get("generalSeriesModule", m.refImageId) as AnyObj) ?? {};
-      const plane = (metaData.get("imagePlaneModule", m.refImageId) as AnyObj) ?? {};
-      studyUid = meta?.scope?.studyUid ?? gsm.studyInstanceUID;
-      seriesUid = meta?.scope?.seriesUid ?? gsm.seriesInstanceUID;
-      forUid = plane.frameOfReferenceUID ?? undefined;
-    }
-    for (const r of m.rois) rois.push({ number: ++n, ...r });
+    for (const r of maskToRtStructRois(id, segIndex).rois) rois.push({ number: ++n, ...r });
   }
 
-  if (!rois.length || !studyUid || !seriesUid || !forUid) return null;
+  return rois;
+}
 
-  const req: RtStructExportRequest = {
-    studyInstanceUid: studyUid,
-    seriesInstanceUid: seriesUid,
-    frameOfReferenceUID: forUid,
-    structureSetLabel: "ROI",
-    rois,
-  };
-  return exportDicomRtStruct(req);
+/**
+ * 書き出しの要求に分ける。スタディか基準座標系が違う構造は別のファイルにする（混在を読めない装置があり得る）。
+ * 参照先が分からない構造（基準座標系の無い画像など）は書かず、数える。
+ */
+export function groupRtStructRois(rois: ReadonlyArray<CollectedRtStructRoi>): { requests: RtStructExportRequest[]; skipped: number } {
+  const groups = new Map<string, RtStructExportRequest>();
+  let skipped = 0;
+  for (const { studyUid, forUid, ...roi } of rois) {
+    const seriesUid = roi.contours.find((c) => c.seriesInstanceUid)?.seriesInstanceUid;
+    if (!studyUid || !forUid || !seriesUid) {
+      skipped++;
+      continue;
+    }
+    const key = `${studyUid}|${forUid}`;
+    let req = groups.get(key);
+    if (!req) {
+      req = { studyInstanceUid: studyUid, seriesInstanceUid: seriesUid, frameOfReferenceUID: forUid, structureSetLabel: "ROI", rois: [] };
+      groups.set(key, req);
+    }
+    req.rois.push({ ...roi, number: req.rois.length + 1 });
+  }
+  return { requests: [...groups.values()], skipped };
+}
+
+export interface RtStructExportOutcome {
+  /** 書けたファイル（シリーズ）。 */
+  written: SegExportResult[];
+  failedFiles: number;
+  /** 参照先が分からず書かなかった構造の数。 */
+  skippedRois: number;
+  studyUids: string[];
+}
+
+/** 面積・線・点の ROI と塗りを RTSTRUCT として書き出す。書けるものが無ければ null、1 つも保存できなければ例外。 */
+export async function exportRoisAsRtStruct(uids: string[], masks: RtStructMaskRef[] = []): Promise<RtStructExportOutcome | null> {
+  const { requests, skipped } = groupRtStructRois(collectRtStructRois(uids, masks));
+  if (!requests.length) return null;
+  const outcome: RtStructExportOutcome = { written: [], failedFiles: 0, skippedRois: skipped, studyUids: [] };
+  let error: unknown;
+  for (const req of requests) {
+    try {
+      outcome.written.push(await exportDicomRtStruct(req));
+      if (!outcome.studyUids.includes(req.studyInstanceUid)) outcome.studyUids.push(req.studyInstanceUid);
+    } catch (e) {
+      error = e;
+      outcome.failedFiles++;
+    }
+  }
+  if (!outcome.written.length) throw error;
+  return outcome;
 }

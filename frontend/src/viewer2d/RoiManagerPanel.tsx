@@ -575,15 +575,15 @@ export function RoiManagerPanel({
         .map((r) => ({ maskId: r.maskId, segIndex: segFilterOf(r) }));
       const res = await exportRoisAsRtStruct(shapeUids, maskRefs);
       if (res) {
-        emitToast(t("roiMgr.exportRtDone"));
+        emitToast(
+          t("roiMgr.exportRtDone") +
+            (res.written.length > 1 ? t("roiMgr.exportRtSplit", { n: res.written.length }) : "") +
+            (res.skippedRois > 0 ? t("roiMgr.exportRtSkippedRois", { n: res.skippedRois }) : "") +
+            (res.failedFiles > 0 ? t("roiMgr.exportRtFailedFiles", { n: res.failedFiles }) : ""),
+        );
         emitSeriesRefresh();
         // 他ウィンドウ（メイン画面の検索リスト等）へ新規シリーズ発生を通知（CPR/中心線解析/Slicer と同様）。
-        const studyUids = [...new Set(
-          [...shapeUids, ...maskRefs.map((m) => m.maskId)]
-            .map((id) => getRoiMaskMeta(id)?.scope?.studyUid)
-            .filter((v): v is string => !!v),
-        )];
-        emitDbChanged({ reason: "series-create", studyUids });
+        emitDbChanged({ reason: "series-create", studyUids: res.studyUids });
       } else window.alert(t("roiMgr.exportRtFail"));
     } catch {
       window.alert(t("roiMgr.exportRtFail"));
