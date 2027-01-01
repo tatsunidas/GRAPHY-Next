@@ -12,7 +12,7 @@
 import { cache, getRenderingEngines, imageLoader, metaData } from "@cornerstonejs/core";
 import { annotation as csAnnotation } from "@cornerstonejs/tools";
 import { log } from "../log";
-import { frameOfImageId, sopFromImageId } from "./imageId";
+import { extractedFrameOfImageId, frameOfImageId, sopFromImageId } from "./imageId";
 import { parsePluginVolumeImageId } from "../plugins/pluginVolumeScheme";
 import { getRoiMaskMeta, setRoiMaskMeta } from "./roiMaskStore";
 import { drawingAnnotationUids, ensureSplineInstance } from "./roiContourTools";
@@ -40,18 +40,18 @@ export function sopOfImageId(imageId: string): string | null {
   if (parsePluginVolumeImageId(imageId)) return null;
   const hit = sopCache.get(imageId);
   if (hit !== undefined) return hit;
-  let sop: string | null = null;
-  try {
-    const sc = metaData.get("sopCommonModule", imageId) as { sopInstanceUID?: string } | undefined;
-    sop = sc?.sopInstanceUID ?? null;
-  } catch {
-    sop = null;
+  // URL が元のファイルの SOP を持つので、URL を先に読む。切り出したフレーム（`/frames/N/file`）のメタデータは
+  // 切り出しごとの別の SOP で、これを使うと保存した ROI が元のファイルに戻らない。
+  // 読み込み前はメタデータが無いので、URL から引けることは他スライスの復元にも要る。
+  let sop: string | null = sopFromImageId(imageId);
+  if (!sop) {
+    try {
+      const sc = metaData.get("sopCommonModule", imageId) as { sopInstanceUID?: string } | undefined;
+      sop = sc?.sopInstanceUID ?? null;
+    } catch {
+      sop = null;
+    }
   }
-  // メタデータは**その画像を読み込んだ後**にしか無い。復元はスタック確定時に 1 度だけ走るので、
-  // これだけだと表示中の 1 枚しか対応表に載らず、他スライスの ROI が永久に戻らない
-  // （実データで発覚。9 スライスに描いた ROI のうち 0 件しか復元されなかった）。
-  // imageId は自前で組み立てているため、URL から SOP を取り出せる。
-  if (!sop) sop = sopFromImageId(imageId);
   // 解決できた時だけ覚える（メタ未読の段階の null を固定化しないため）。
   if (sop) sopCache.set(imageId, sop);
   return sop;
@@ -122,39 +122,32 @@ export function resolveWorldBasis(imageId: string, siblings: string[] = []): Wor
   return { known: false };
 }
 
-const heldSops = new Set<Set<string>>();
+const heldImages = new Set<readonly string[]>();
 
 /**
  * ビューポートのスタックに無いが ROI を戻してある画像（時間連結の他の時相）を、開いている扱いにする。
  * 返り値で解除する。
  */
 export function holdOpenSops(imageIds: readonly string[]): () => void {
-  const sops = new Set<string>();
-  for (const id of imageIds) {
-    const sop = sopOfImageId(id);
-    if (sop) sops.add(sop);
-  }
-  heldSops.add(sops);
-  return () => void heldSops.delete(sops);
+  const held = [...imageIds];
+  heldImages.add(held);
+  return () => void heldImages.delete(held);
 }
 
 /**
- * いま**どこかのビューポートに読み込まれている**スタックの SOP 集合。
+ * いま**どこかのビューポートに読み込まれている**スタックの画像。
  *
- * <p>「ユーザーがその ROI を削除し得たか」の判定に使う。表示されていないシリーズの ROI は
+ * <p>「ユーザーがその ROI を削除し得たか」の判定に使う。表示されていない画像の ROI は
  * annotation state に無いのが正常なので、削除と区別しなければならない。
  */
-export function openStackSops(): Set<string> {
-  const out = new Set<string>();
-  for (const sops of heldSops) for (const sop of sops) out.add(sop);
+function openImageIds(): string[] {
+  const out: string[] = [];
+  for (const ids of heldImages) out.push(...ids);
   for (const engine of getRenderingEngines() ?? []) {
     for (const vp of engine?.getViewports() ?? []) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const ids = (vp as any).getImageIds?.() as string[] | undefined;
-      for (const id of ids ?? []) {
-        const sop = sopOfImageId(id);
-        if (sop) out.add(sop);
-      }
+      if (ids) out.push(...ids);
     }
   }
   return out;
@@ -162,15 +155,7 @@ export function openStackSops(): Set<string> {
 
 /** いま開いているビューポートの中で、その SOP の画像（複数フレームなら先頭）。開いていなければ null。 */
 export function openImageIdOfSop(sop: string): string | null {
-  for (const engine of getRenderingEngines() ?? []) {
-    for (const vp of engine?.getViewports() ?? []) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const ids = (vp as any).getImageIds?.() as string[] | undefined;
-      const hit = ids?.find((id) => sopOfImageId(id) === sop);
-      if (hit) return hit;
-    }
-  }
-  return null;
+  return sopIndex(openImageIds()).get(sop)?.[0] ?? null;
 }
 
 /**
@@ -192,6 +177,14 @@ export function sopIndex(imageIds: string[]): Map<string, string[]> {
     const list = map.get(sop);
     if (list) list.push(id);
     else map.set(sop, [id]);
+  }
+  // 以前の保存は、切り出したフレームの SOP（親 SOP.フレーム番号）で ROI を持つ。そのフレームの画像へ読み替える。
+  for (const id of imageIds) {
+    const frame = extractedFrameOfImageId(id);
+    const sop = frame === null ? null : sopOfImageId(id);
+    if (frame === null || !sop) continue;
+    const alias = `${sop}.${frame + 1}`;
+    if (!map.has(alias)) map.set(alias, [id]);
   }
   return map;
 }
@@ -218,6 +211,11 @@ export function resolveImageId(
 ): string | null {
   const list = index.get(sop);
   if (!list || list.length === 0) return null;
+  // 切り出したフレームの積みは、ファイルの一部のフレームだけを持つことがある（別の窓・時相）。
+  // 無いフレームの ROI を別のフレームへ載せない。旧形式の読み替え（1 件だけ）は番号を持たないので対象外。
+  if (typeof frame === "number" && frame >= 0 && list.some((id) => extractedFrameOfImageId(id) !== null && frameOfImageId(id) !== null)) {
+    return list.find((id) => frameOfImageId(id) === frame) ?? null;
+  }
   if (list.length === 1) return list[0];
   if (typeof frame === "number" && frame >= 0) {
     const hit = list.find((id) => frameOfImageId(id) === frame);
@@ -277,10 +275,10 @@ export function collectRoisForPatient(patientKey: string, loaded: SavedRoi[] = [
     live.add(r.roiUid);
     out.push(r);
   }
-  const openSops = openStackSops();
+  const open = sopIndex(openImageIds());
   for (const r of loaded) {
     if (live.has(r.roiUid)) continue;
-    if (openSops.has(r.sopInstanceUid)) continue; // 見えていたのに無い＝削除された
+    if (resolveImageId(open, r.sopInstanceUid, r.frame)) continue; // 見えていたのに無い＝削除された
     out.push(r);
   }
   return out;

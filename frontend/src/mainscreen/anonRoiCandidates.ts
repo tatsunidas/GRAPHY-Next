@@ -113,7 +113,8 @@ export async function loadAnonRoiCandidates(
       layouts.set(seriesUid, await loadLayout(study.studyInstanceUid, seriesUid));
     }
     const layout = layouts.get(seriesUid) ?? null;
-    const pointsPx = toPixels(roi, layout);
+    const source = sourceOfRoi(roi, layout);
+    const pointsPx = toPixels(source, layout);
     if (!pointsPx?.length) {
       skipped.push({ label, reason: "noGeometry" });
       continue;
@@ -122,8 +123,8 @@ export async function loadAnonRoiCandidates(
       roi.tool,
       pointsPx,
       !roi.isOpenContour,
-      roi.sopInstanceUid,
-      roi.frame ?? null,
+      source.sopInstanceUid,
+      source.frame ?? null,
       undefined,
       layout && layout.pixelSpacingRow > 0 && layout.pixelSpacingCol > 0
         ? { col: layout.pixelSpacingCol, row: layout.pixelSpacingRow }
@@ -139,12 +140,22 @@ export async function loadAnonRoiCandidates(
       tool: roi.tool,
       seriesUid,
       seriesLabel: seriesLabelOf(seriesByUid.get(seriesUid)),
-      sopInstanceUid: roi.sopInstanceUid,
-      frame: roi.frame ?? null,
+      sopInstanceUid: source.sopInstanceUid,
+      frame: source.frame ?? null,
       polygon: r.polygon,
     });
   }
   return { candidates, skipped };
+}
+
+/**
+ * ROI が指すファイルとフレーム。以前の保存は、切り出したフレームの SOP（親 SOP.フレーム番号）で持つので、
+ * シリーズの中のそのフレームへ読み替える。
+ */
+function sourceOfRoi(roi: SavedRoi, layout: SeriesLayoutDto | null): SavedRoi {
+  if (!layout || layout.cells.some((c) => c.sopInstanceUid === roi.sopInstanceUid)) return roi;
+  const cell = layout.cells.find((c) => c.frame !== undefined && c.frame >= 0 && `${c.sopInstanceUid}.${c.frame + 1}` === roi.sopInstanceUid);
+  return cell ? { ...roi, sopInstanceUid: cell.sopInstanceUid, frame: cell.frame } : roi;
 }
 
 /**
@@ -161,7 +172,9 @@ export async function loadAnonRoiCandidates(
 function toPixels(roi: SavedRoi, layout: SeriesLayoutDto | null) {
   if (!layout) return null;
   // その SOP がこのシリーズに存在することを確かめる（取り違えの検出）。
-  const cell = layout.cells.find((c) => c.sopInstanceUid === roi.sopInstanceUid);
+  // 複数フレームのファイルは、ROI を描いたフレームの位置を使う
+  const cells = layout.cells.filter((c) => c.sopInstanceUid === roi.sopInstanceUid);
+  const cell = cells.find((c) => c.frame === roi.frame) ?? cells[0];
   if (!cell) return null;
   const iop = layout.imageOrientationPatient ?? null;
   const row = layout.pixelSpacingRow;
