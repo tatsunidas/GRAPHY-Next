@@ -13,7 +13,7 @@ import { annotation as csAnnotation } from "@cornerstonejs/tools";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SavedRoi } from "./roiPersistence";
 
-// 開いているスタックの SOP 判定（openStackSops）を差し替える。ほかは実物。
+// 開いているビューポートの画像（削除の判定が読む）を差し替える。ほかは実物。
 const engines: Array<{ getViewports: () => Array<{ getImageIds: () => string[] }> }> = [];
 vi.mock("@cornerstonejs/core", async (importOriginal) => {
   const orig = await importOriginal<typeof import("@cornerstonejs/core")>();

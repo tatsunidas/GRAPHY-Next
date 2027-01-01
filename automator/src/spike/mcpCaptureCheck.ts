@@ -26,6 +26,7 @@ import { openFirstSeriesInViewer } from "../checklist/items/shared/helpers.js";
 import { createStepRecorder } from "../checklist/types.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { McpStdio } from "./mcpStdioClient.js";
+import { burnFrameMaskSection, openBurnFrameViewer } from "./burnFrameShared.js";
 
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "mcp-capture");
 const SAMPLE = process.argv[2] ?? path.join(os.homedir(), "graphy-demo-samples", "HASSAKU_DCM");
@@ -186,6 +187,15 @@ async function main(): Promise<void> {
     check(needle.length > 0 && !audit.includes(needle) && !journal.includes(needle) && !mcp!.stderr.includes(needle), "監査ログ・journal・stderr に画像のバイト列が残らない");
     check(truth.length > 0 && truth.every((v) => !audit.includes(v) && !journal.includes(v) && !mcp!.stderr.includes(v)), "監査ログ・journal・stderr に患者の値が 0 件", { truthKinds: truth.length });
     check(/"tool":"capture_viewer_image"/.test(audit) && /"bytes":\d{4,}/.test(audit), "監査ログに呼び出し（ツール名・バイト数）が残る");
+
+    console.log("\n[5b] 複数フレームの画像の焼き込みマスク");
+    const burn = await openBurnFrameViewer(d, OUT_DIR);
+    await burnFrameMaskSection(burn, async () => {
+      const r = await mcp!.callRaw("capture_viewer_image", {});
+      const c = r.content[0];
+      if (r.isError || c?.type !== "image") throw new Error(`capture: ${JSON.stringify(r.content)}`);
+      return { dataUrl: `data:${c.mimeType};base64,${c.data}` };
+    }, check, OUT_DIR);
 
     console.log("\n[6] 本物のダイアログに答えないまま 120 秒");
     await d.app.evaluate(({ dialog }) => {
