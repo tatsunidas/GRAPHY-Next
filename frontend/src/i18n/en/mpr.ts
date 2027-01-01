@@ -32,7 +32,7 @@ const dict: Record<string, string> = {
   "mpr.needVolume": "MPR requires a 3D volume (multiple slices).",
   "mpr.error": "Failed to build MPR",
   "mpr.tiltCorrected": "Gantry tilt corrected ({{deg}}°)",
-  "mpr.tiltCorrectedHint": "Corrected CT gantry tilt in preprocessing and reconstructed as an orthogonal axial volume.",
+  "mpr.tiltCorrectedHint": "Images acquired with a tilt are resampled onto orthogonal axes before display, so values may be interpolated.",
   "mpr.value": "Value",
   "mpr.voxel": "IJK",
   "mpr.probeHint": "Hover over an image to show coordinates and intensity.",

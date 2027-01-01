@@ -106,10 +106,20 @@ describe("buildDicomResliceVolume", () => {
     const zs = range(20); zs.splice(5, 0, zs[5]);
     await expect(build(zs)).rejects.toBeInstanceOf(SliceDuplicatesError);
   });
-  it("チルト＋等間隔は従来どおり（spacing[2] = IPP 間隔）", async () => {
+  it("傾いた撮像は直交した軸の体積になり、各スライスの内容が患者座標の元の位置で読める", async () => {
     tilt = true;
     const r = (await build(range(10)))!;
-    expect(r.volume.dimensions[2]).toBe(10);
-    expect(r.volume.spacing[2]).toBeCloseTo(2.5, 9);
+    const { direction: d, dimensions, spacing, origin, data } = r.volume;
+    for (const [a, b] of [[0, 3], [0, 6], [3, 6]]) expect(d[a] * d[b] + d[a + 1] * d[b + 1] + d[a + 2] * d[b + 2]).toBeCloseTo(0, 9);
+    expect(dimensions[2]).toBe(10);
+    expect(spacing[2]).toBeCloseTo(2.5 * Math.cos(0.26), 9); // 法線方向の間隔
+    for (let k = 0; k < 10; k++) {
+      // 元の k 枚目の、4 画素の中央の患者座標（行の向きは (0, cos, sin)）。
+      const w = [0.3, 0.45 * Math.cos(0.26), k * 2.5 + 0.45 * Math.sin(0.26)];
+      const idx = [0, 1, 2].map((ax) => ((w[0] - origin[0]) * d[3 * ax] + (w[1] - origin[1]) * d[3 * ax + 1] + (w[2] - origin[2]) * d[3 * ax + 2]) / spacing[ax]);
+      expect(idx[2]).toBeCloseTo(k, 6);
+      const [i, j] = [Math.round(idx[0]), Math.round(idx[1])];
+      expect(data[(k * dimensions[1] + j) * dimensions[0] + i]).toBeCloseTo(100 + k * 10, 4);
+    }
   });
 });

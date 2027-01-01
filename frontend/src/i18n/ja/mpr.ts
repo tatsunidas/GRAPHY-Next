@@ -32,7 +32,7 @@ const dict: Record<string, string> = {
   "mpr.needVolume": "MPR には 3D ボリューム（複数スライス）が必要です。",
   "mpr.error": "MPR の構築に失敗しました",
   "mpr.tiltCorrected": "ガントリチルト補正済み（{{deg}}°）",
-  "mpr.tiltCorrectedHint": "CT のガントリチルトを前処理で補正し、直交 Axial ボリュームとして再構成しました。",
+  "mpr.tiltCorrectedHint": "傾いて撮られた画像は、直交した軸のボリュームに直してから表示します。値は補間されることがあります。",
   "mpr.value": "値",
   "mpr.voxel": "IJK",
   "mpr.probeHint": "画像上にマウスを乗せると座標と輝度値を表示します。",

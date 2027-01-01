@@ -164,3 +164,36 @@ describe("傾いた CT の体積は値を欠かさない", () => {
     cal.scale = 1;
   });
 });
+
+describe("傾いた撮像の CT 以外のシリーズ", () => {
+  beforeEach(() => { created.length = 0; BALL.c[2] = 44; });
+
+  /** 出来た体積の明るいボクセルの重心を、体積の幾何だけから患者座標にする。 */
+  function centroid(): number[] {
+    const o = created.at(-1)!.opts as { dimensions: number[]; spacing: number[]; origin: number[]; direction: number[]; scalarData: ArrayLike<number> };
+    const [w, h, d] = o.dimensions;
+    const sum = [0, 0, 0];
+    let total = 0;
+    for (let k = 0; k < d; k++) for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const v = o.scalarData[(k * h + j) * w + i];
+      if (!(v > 0)) continue;
+      total += v;
+      for (let a = 0; a < 3; a++) sum[a] += v * (o.origin[a] + o.direction[a] * i * o.spacing[0] + o.direction[3 + a] * j * o.spacing[1] + o.direction[6 + a] * k * o.spacing[2]);
+    }
+    return sum.map((s) => s / total);
+  }
+
+  for (const modality of ["PT", "MR"]) {
+    it(`${modality}: 直交した軸の体積になり、球が患者座標の正しい位置に出る`, async () => {
+      const built = await buildMprVolume(makeStack(range(N), true), modality, "v");
+      const o = created.at(-1)!.opts as { direction: number[] };
+      const d = o.direction;
+      for (const [a, b] of [[0, 3], [0, 6], [3, 6]]) expect(d[a] * d[b] + d[a + 1] * d[b + 1] + d[a + 2] * d[b + 2]).toBeCloseTo(0, 9);
+      const c = centroid();
+      for (let a = 0; a < 3; a++) expect(Math.abs(c[a] - BALL.c[a])).toBeLessThanOrEqual(0.5);
+      expect(built.corrected).toBe(true);
+      expect(built.tiltAngleDeg).toBeCloseTo(15, 6);
+      expect(built.sortedImageIds).toBeUndefined(); // 元の画像と画素の番号が合わないので渡さない
+    });
+  }
+});
