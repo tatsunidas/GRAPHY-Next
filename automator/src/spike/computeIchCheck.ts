@@ -23,12 +23,15 @@ import { importPaths } from "../fixtures/importFixtures.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { consentWindow, createChecker, openAnalysisPlugin } from "./computeSpikeShared.js";
 
+import { checkScreen, ichChecker, LANG, setLocale, trackProgress } from "./ichScreenShared.js";
+
 const PLUGIN_ID = "vis-ich-ct";
 const CASE = process.env.ICH_CASE ?? "t0";
 const DATA = process.env.ICH_PHANTOM_DIR ?? "";
 const VENV = process.env.ICH_VENV ?? "";
-const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "compute-ich-check", CASE);
-const { check, summary } = createChecker();
+const STUB = process.env.ICH_STUB === "1";
+const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "compute-ich-check", `${CASE}-${STUB ? "stub" : "model"}-${process.env.ICH_LANG ?? "ja"}`);
+const { check, summary } = ichChecker(createChecker());
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const state = (viewer: Page): Promise<any> => viewer.evaluate(() => {
@@ -44,7 +47,39 @@ function installPlugin(): void {
   const manifest = JSON.parse(fs.readFileSync(path.join(src, "plugin.json"), "utf8"));
   manifest.engines = { ...manifest.engines, graphy: ">=0.0.0" };
   fs.writeFileSync(path.join(dst, "plugin.json"), JSON.stringify(manifest, null, 2));
-  fs.copyFileSync(path.join(src, "ui.js"), path.join(dst, "ui.js"));
+  let ui = fs.readFileSync(path.join(src, "ui.js"), "utf8");
+  if (STUB) ui = stubInference(ui);
+  fs.writeFileSync(path.join(dst, "ui.js"), ui);
+}
+
+/**
+ * ICH_STUB=1: 画面の確認用。推論（と重みの取得）だけを、しきい値で塗る数秒の代用に差し替える。
+ * 同意・実行・結果の読み込み・表示は本物を通る。精度の確認には使わない。
+ */
+function stubInference(ui: string): string {
+  const replace = (from: string, to: string): void => {
+    if (ui.split(from).length !== 2) throw new Error(`代用に差し替える場所が見つかりません: ${from}`);
+    ui = ui.replace(from, () => to);
+  };
+  replace("    results = fetch_weights(cache, progress=lambda p: print('__progress__', 0.15 + 0.35 * p, 'weights', flush=True))\n", "    results = None\n");
+  replace("def main(cfg):\n", [
+    "def run_nnunet(in_dir, out_dir, results, device, work):",
+    "    import time",
+    "    import nibabel as nib",
+    "    img = nib.load(os.path.join(in_dir, 'case_0000.nii.gz'))",
+    "    d = np.asarray(img.dataobj)",
+    "    lab = np.zeros(d.shape, np.uint8)",
+    "    lab[(d >= 50) & (d <= 80)] = 1",
+    "    lab[(d >= 15) & (d < 30)] = 3",
+    "    time.sleep(8)",
+    "    os.makedirs(out_dir, exist_ok=True)",
+    "    nib.save(nib.Nifti1Image(lab, img.affine), os.path.join(out_dir, 'case.nii.gz'))",
+    "",
+    "",
+    "def main(cfg):",
+    "",
+  ].join("\n"));
+  return ui;
 }
 
 async function confirmSave(viewer: Page): Promise<void> {
@@ -61,6 +96,7 @@ async function main(): Promise<void> {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   installPlugin();
   const driver = new DesktopDriver();
+  let previousLocale: string | null | undefined;
   try {
     await driver.start();
     const page = driver.page;
@@ -68,6 +104,10 @@ async function main(): Promise<void> {
     await resetDb(driver.ports.http);
     const imp = await importPaths(driver.ports.http, [dicom]);
     check(imp.failed === 0 && imp.imported === 20, `合成データを取り込む（${imp.imported} 件）`, imp);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });
+    previousLocale = await page.evaluate(() => localStorage.getItem("graphy.locale"));
+    await setLocale(page, LANG);
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });
     await driver.app.evaluate(({ dialog }, a) => {
@@ -128,11 +168,8 @@ async function main(): Promise<void> {
     if (!local) throw new Error("送り先がこの PC ではないので、承認せずに止める");
     await win.getByTestId("consent-ack").check();
     await win.getByTestId("consent-send").click();
+    await trackProgress(viewer, OUT_DIR, Date.now(), 40);
 
-    await viewer.waitForFunction(() => {
-      const s = (window as unknown as { __ichState?: { phase?: string; summary?: unknown; error?: unknown } }).__ichState;
-      return s?.phase === "idle" && (!!s.summary || !!s.error);
-    }, undefined, { timeout: 40 * 60_000, polling: 2000 });
     await viewer.waitForTimeout(3000);
     const s = await state(viewer);
     fs.writeFileSync(path.join(OUT_DIR, "state.json"), JSON.stringify(s, null, 1));
@@ -145,9 +182,11 @@ async function main(): Promise<void> {
     check(ich.voxelCount > 0, "ICH が出る（合成の血腫）", rows);
     check((ich.centroidLps?.[0] ?? 1) < -15, "ICH の重心が患者の右（LPS x < 0）", ich.centroidLps);
     check(!!s.shown?.ok, "ROI マネージャに読み込む", s.shown);
-    check((await viewer.getByTestId("ich-table").textContent())?.includes("PHE ÷ ICH") === true, "表が出る");
+    check((await viewer.getByTestId("ich-table").textContent())?.includes("PHE") === true, "表が出る");
     check(s.run.tilt.corrected === (CASE !== "t0"), "傾きの補正の有無", s.run.tilt);
 
+    await viewer.screenshot({ path: path.join(OUT_DIR, "result.png") });
+    await checkScreen(viewer, OUT_DIR, await state(viewer));
     await viewer.getByTestId("ich-save-seg").click();
     await confirmSave(viewer);
     await viewer.waitForFunction(() => !!(window as unknown as { __ichState?: { savedSeg?: unknown } }).__ichState?.savedSeg, undefined, { timeout: 60_000 });
@@ -164,6 +203,7 @@ async function main(): Promise<void> {
     await viewer.screenshot({ path: path.join(OUT_DIR, "4-saved.png") });
     await viewer.evaluate(() => localStorage.removeItem("vis-ich-ct.license-acknowledged.v1"));
   } finally {
+    if (previousLocale !== undefined) await setLocale(driver.page, previousLocale).catch((e) => console.log("  言語を戻せません:", String(e).slice(0, 200)));
     await driver.stop();
   }
 }
