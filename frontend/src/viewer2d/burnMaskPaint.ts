@@ -35,6 +35,26 @@ export function polygonsFor(mask: AnonSeriesMask, sop: string | null, frame: num
   });
 }
 
+/** 表示中の画像が、元のどのファイルの何番目のフレームか。`frame` は 0 始まり。 */
+export interface ShownImage {
+  /** URL が指す元のファイルの SOP。URL から分からなければ null。 */
+  sop: string | null;
+  /** URL から分からない画像（合成した表示など）の、メタデータの SOP。当たれば塗るが、「マスクが無い」の根拠にはしない。 */
+  metadataSop?: string | null;
+  frame: number;
+  /** ファイルの一部だけを切り出して見せている（モザイクのタイル）。マスクの座標はこの画像に当てられない。 */
+  tile: boolean;
+}
+
+/** 表示中の画像に塗る多角形。判定できなければ null（`not-applied`）。空は「この画像に当たるマスクは無い」。 */
+export function polygonsToPaint(mask: AnonSeriesMask, shown: ShownImage): AnonMaskPolygon[] | null {
+  const polygons = polygonsFor(mask, shown.sop ?? shown.metadataSop ?? null, shown.frame);
+  if (polygons === null || (shown.tile && polygons.length > 0)) return null;
+  const registered = (mask.rects?.length ?? 0) + (mask.polygons?.length ?? 0);
+  if (!shown.sop && polygons.length === 0 && registered > 0) return null;
+  return polygons;
+}
+
 /** `url`（画面の写し）の上に、画像の画素座標で表した多角形を黒く塗る。`toPx` は画像の画素 → 写しの画素。 */
 export async function paintPolygons(
   url: string,

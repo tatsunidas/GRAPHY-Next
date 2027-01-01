@@ -89,7 +89,8 @@ import { emitRoiReveal, hasRevealSeries } from "../viewer/roiReveal";
 import { installRoiRevealReceiver } from "../viewer/roiRevealBridge";
 import { installPointHost } from "./pointHost";
 import { MaxSectionDialog } from "./MaxSectionDialog";
-import { frameOfImageId, sopFromImageId } from "../viewer/imageId";
+import { frameOfImageId, sopFromImageId, sourceOfImageId } from "../viewer/imageId";
+import { dsaNativeImageId } from "../viewer/dsaLoader";
 import { derivePatientKey } from "../viewer/patientKey";
 import { readRois3d, subscribeRois3d } from "../viewer/roiRead3d";
 import { getFocusedTile, noteFocusedTile } from "../viewer/focusedTile";
@@ -133,7 +134,7 @@ import { PrintDialog, type PrintJob } from "../print/PrintDialog";
 import { loadPrintKeyImages, renderKeyImage } from "../print/printKeyImages";
 import { dataSetOf, fmtPN } from "../viewer/overlayText";
 import { imageToWorldCoords } from "../viewer/imageCoords";
-import { paintPolygons, polygonsFor, type MaskStatus } from "./burnMaskPaint";
+import { paintPolygons, polygonsToPaint, type MaskStatus } from "./burnMaskPaint";
 import { postScreenCapture, screenCaptureDestination, screenCaptureMeta } from "./screenCaptureSave";
 import { classifySeriesRenderability, isVideoInstance } from "../viewer/seriesRenderable";
 import { subscribeFocusedTile } from "../viewer/focusedTile";
@@ -494,16 +495,18 @@ async function paintBurnMask(
     ? (getEnabledElement(element)?.viewport as unknown as { getCurrentImageId?: () => string; worldToCanvas?: (p: number[]) => number[] } | undefined)
     : undefined;
   const imageId = vp?.getCurrentImageId?.();
-  const sop = imageId ? sopOfImageId(imageId) : null;
+  // マスクは元のファイルの SOP とフレームで指す。差分（DSA）の表示は、元の画像で判定する
+  const shown = imageId ? sourceOfImageId(dsaNativeImageId(imageId) ?? imageId) : null;
+  const sop = shown?.sop ?? (imageId ? sopOfImageId(imageId) : null);
   const burnedIn = !!imageId && String(dataSetOf(imageId)?.string?.("x00280301") ?? "").trim().toUpperCase() === "YES";
   const sopClass = imageId ? String(dataSetOf(imageId)?.string?.("x00080016") ?? "") || null : null;
-  const frame = imageId ? frameOfImageId(imageId) : null;
+  const frame = imageId ? frameOfImageId(dsaNativeImageId(imageId) ?? imageId) : null;
   const result = (status: MaskStatus, painted = url) => ({ url: painted, status, burnedIn, sop, sopClass, frame });
   if (!seriesUid) return result("not-applied");
   try {
     const mask = (await fetchAnonMasks([seriesUid])).find((m) => m.seriesUid === seriesUid);
     if (!mask) return result("none");
-    const polygons = polygonsFor(mask, sop, frame ?? 0);
+    const polygons = polygonsToPaint(mask, shown ? { ...shown, metadataSop: sop } : { sop: null, frame: 0, tile: false });
     if (polygons === null) return result("not-applied");
     if (polygons.length === 0) return result("none");
     const canvas = element?.querySelector("canvas") as HTMLCanvasElement | null;

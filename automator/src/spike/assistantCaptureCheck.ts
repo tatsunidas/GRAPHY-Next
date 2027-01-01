@@ -28,6 +28,7 @@ import { openFirstSeriesInViewer } from "../checklist/items/shared/helpers.js";
 import { createStepRecorder } from "../checklist/types.js";
 import { AUTOMATOR_ROOT } from "../fixtures/manifest.js";
 import { createChecker } from "./computeSpikeShared.js";
+import { analyze, burnFrameMaskSection, openBurnFrameViewer } from "./burnFrameShared.js";
 
 const OUT_DIR = path.join(AUTOMATOR_ROOT, ".results", "assistant-capture-check");
 const PORTS = { http: 19390, scp: 19391, vite: 19393 };
@@ -350,6 +351,34 @@ async function main(): Promise<void> {
     check((await annCount()) === n1 + 1, "🔴 ROI の件数が変わらない(対象は実在する。[2b] で描いた 1 件を足した数)", { before: n1 + 1, after: await annCount() });
     const r6 = await main.evaluate(() => (window as unknown as { graphyDesktop: { assistantViewerCmd: (s: string, c: unknown) => Promise<Res> } }).graphyDesktop.assistantViewerCmd("x", { kind: "captureView", withRoi: false }));
     check(r6.ok === false && r6.error === "forbidden", "🔴 メイン窓からの中継は forbidden", r6);
+
+    console.log("\n[7] 複数フレームの画像の焼き込みマスク");
+    check((await setProvider(`http://127.0.0.1:${fake.port}`, "ローカル", "none", true)).ok === true, "ローカル提供元に戻せる");
+    const burn = await openBurnFrameViewer(driver, OUT_DIR);
+    await reopen();
+    type BurnImg = Img & { mask?: string; source?: { sopUid?: string; frame?: number } };
+    const burnCapture = async () => {
+      const r = await cmd(false);
+      if (!r.ok || !r.image) throw new Error(`captureView: ${r.error}`);
+      const im = r.image as BurnImg;
+      return { dataUrl: `data:${im.mimeType};base64,${im.base64}`, mask: im.mask, source: im.source };
+    };
+    await burnFrameMaskSection(burn, burnCapture, check, OUT_DIR);
+    // 3 枚目を表示した状態で、全フレーム対象のマスクを置いて画面から添付して送る
+    const poly = { xs: [8, 56, 56, 8], ys: [8, 8, 24, 24], sopInstanceUids: [burn.sop], frames: [] as number[] };
+    const reg = await fetch(`${burn.api}/api/anonymizer/masks`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seriesUid: burn.seriesUid, frames: [], rects: [], polygons: [poly] }) });
+    check(reg.ok, "マスクを登録できる", reg.status);
+    await reopen();
+    const sentN = fake.bodies.length;
+    await win.getByTestId("assistant-attach-view").click();
+    await win.locator('img[src^="data:image/png"]').first().waitFor({ state: "visible", timeout: 15_000 });
+    await win.getByTestId("assistant-input").fill("複数フレームの画像");
+    await win.getByTestId("assistant-send").click();
+    await win.getByTestId("assistant-msg-bot").first().waitFor({ state: "visible", timeout: 30_000 });
+    const sentUrl = /"url":"(data:image\/[a-z]+;base64,[^"]+)"/.exec(fake.bodies.slice(sentN).find((b) => b.includes("image_url")) ?? "")?.[1] ?? "";
+    fs.writeFileSync(path.join(OUT_DIR, "burn-sent.png"), Buffer.from(sentUrl.slice(sentUrl.indexOf(",") + 1), "base64"));
+    const white = sentUrl ? (await analyze(burn.viewer, sentUrl)).white : -1;
+    check(white === 0, "実際に送った画像の白い矩形が塗りつぶされている", { white });
   } finally {
     fake.close();
     await driver.stop();
