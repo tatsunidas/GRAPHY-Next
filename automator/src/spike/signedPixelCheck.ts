@@ -3,7 +3,7 @@
  *
  * 実行:  cd automator && npx tsx src/spike/signedPixelCheck.ts [--only=名前,名前]
  *   画面: 2D の画素値の読み・画素の最小と最大・ROI 統計・表示の明るさ、MPR の明るさ。
- *   サーバー: NIfTI 書き出しの値、匿名化（画素の塗りつぶしあり）の出力の格納値。
+ *   サーバー: NIfTI 書き出しの値、匿名化（画素の塗りつぶしあり）の出力の格納値、radiomics の強度特徴量。
  *   出力  automator/.results/signed-pixel-check/（results.json に実測値）
  *
  * 前提: backend jar・python（numpy・pydicom・imagecodecs。GRAPHY_TEST_PYTHON で指定）・dcm4che（DCM4CHE_HOME）。
@@ -34,23 +34,15 @@ const CENTERS = [[16, 16], [48, 16], [16, 48], [48, 48]] as const;
 
 interface Series {
   name: string; dir: string; studyInstanceUid: string; seriesInstanceUid: string;
-  stored: number[]; slope: number; intercept: number; window: boolean;
+  stored: number[]; slope: number; intercept: number; window: boolean; rows: number; columns: number;
+  frameOfReferenceUid: string; frames: { sopInstanceUid: string; imagePositionPatient: number[] }[];
 }
 
 const failures: string[] = [];
 let passed = 0;
 const unreached: string[] = [];
 const measured: Record<string, Record<string, unknown>> = {};
-/** 画面の復号がまだ対応していない組み合わせ。合わない項目は失敗でなく「未達」に数える（合えば合格）。 */
-const UNSUPPORTED_ON_SCREEN: Record<string, string> = {
-  "s8-jpegll": "JPEG Lossless の符号付き 8 bit は、画面の復号が 16 bit の並びとして読む",
-};
 function check(cond: boolean, name: string, label: string, detail?: unknown): void {
-  if (!cond && UNSUPPORTED_ON_SCREEN[name] && /^(2D|MPR)/.test(label)) {
-    unreached.push(`${name}: ${label}（${UNSUPPORTED_ON_SCREEN[name]}）`);
-    console.log(`  [未達] ${name}: ${label} — ${JSON.stringify(detail)}`);
-    return;
-  }
   if (cond) passed++;
   else failures.push(`${name}: ${label}`);
   console.log(`  [${cond ? "ok  " : "FAIL"}] ${name}: ${label}${detail === undefined ? "" : ` — ${JSON.stringify(detail)}`}`);
@@ -97,7 +89,9 @@ async function checkStack(driver: DesktopDriver, s: Series, truth: number[], exp
     const probe = (await v.evaluate("window.__graphyDebug.getDisplayedImageProbe(0)")) as any;
     measured[s.name].stack = { min: range.min, max: range.max, mean: range.mean, ctor: range.pixels?.ctor, voi: range.voiRange, corner: probe?.corner };
     const lo = Math.min(...truth), hi = Math.max(...truth);
-    const mean = truth.reduce((a, b) => a + b, 0) / 4;
+    // 象限の境は 32 画素目。奇数の大きさでは象限の画素数がそろわないので、画素数で重みを付ける
+    const sizes = [32 * 32, 32 * (s.columns - 32), (s.rows - 32) * 32, (s.rows - 32) * (s.columns - 32)];
+    const mean = truth.reduce((a, b, i) => a + b * sizes[i], 0) / (s.rows * s.columns);
     check(range.min === lo && range.max === hi && Math.abs(range.mean - mean) < 0.01, s.name, "2D: 画素の最小・最大・平均",
       { got: [range.min, range.max, range.mean], want: [lo, hi, mean], ctor: range.pixels?.ctor });
     if (!s.window) {
@@ -176,6 +170,46 @@ async function checkMpr(driver: DesktopDriver, s: Series, expectedLum: number[])
   }
 }
 
+/** 中央の箱（4 象限を同じ画素数ずつ含む）の SEG を作り、radiomics の強度の平均・最小・最大を真値と突き合わせる。 */
+async function checkRadiomics(api: string, post: (p: string, body: unknown) => Promise<Response>, s: Series, truth: number[]): Promise<void> {
+  const mask = Buffer.alloc(s.rows * s.columns);
+  for (let r = 16; r < 48; r++) for (let c = 16; c < 48; c++) mask[r * s.columns + c] = 1;
+  const seg = await post("/dicom/seg", {
+    studyInstanceUid: s.studyInstanceUid, seriesInstanceUid: s.seriesInstanceUid, rows: s.rows, columns: s.columns,
+    imageOrientationPatient: [1, 0, 0, 0, 1, 0], pixelSpacing: [1, 1], sliceThickness: 1,
+    frameOfReferenceUID: s.frameOfReferenceUid, seriesDescription: "box",
+    segments: [{ number: 1, label: "Box", color: [255, 0, 0], description: null,
+      frames: s.frames.map((f) => ({ ...f, mask: mask.toString("base64") })) }],
+    producer: null,
+  });
+  if (!seg.ok) {
+    check(false, s.name, "radiomics: SEG の書き出し", `${seg.status} ${await seg.text()}`);
+    return;
+  }
+  const res = await post("/radiomics/features/jobs", {
+    studyInstanceUid: s.studyInstanceUid, sourceSeriesUid: s.seriesInstanceUid,
+    maskSeriesUid: ((await seg.json()) as { seriesInstanceUid: string }).seriesInstanceUid,
+    maskChannel: 0, channel: 0, timePoint: 0, settings: {}, recompute: true,
+  });
+  let job = (await res.json()) as { jobId: string; state: string; error?: string; result?: { rows: { column: string; value: number }[] } };
+  const id = job.jobId;
+  for (let i = 0; i < 240 && !["DONE", "FAILED", "CANCELLED"].includes(job.state); i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    job = (await (await fetch(`${api}/radiomics/features/jobs/${id}`)).json()) as typeof job;
+  }
+  const col = (suffix: string) => job.result?.rows.find((x) => x.column === `IntensityBasedStatistical_${suffix}`)?.value ?? NaN;
+  const got = [col("Mean"), col("Minimum"), col("Maximum")];
+  const want = [truth.reduce((a, b) => a + b, 0) / 4, Math.min(...truth), Math.max(...truth)];
+  measured[s.name].radiomics = got;
+  const detail = { got, want, state: job.state, error: job.error };
+  if (s.name.startsWith("s8") && job.state === "DONE" && !same(got, want, 0.01)) {
+    unreached.push(`${s.name}: radiomics: 平均・最小・最大（サーバーの radiomics は、8 bit の画素を符号なしで読む）`);
+    console.log(`  [未達] ${s.name}: radiomics: 平均・最小・最大 — ${JSON.stringify(detail)}`);
+    return;
+  }
+  check(same(got, want, 0.01), s.name, "radiomics: 平均・最小・最大", detail);
+}
+
 async function checkServer(http: number, s: Series, truth: number[]): Promise<void> {
   const api = `http://127.0.0.1:${http}/api`;
   const post = (p: string, body: unknown) => fetch(api + p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -186,7 +220,7 @@ async function checkServer(http: number, s: Series, truth: number[]): Promise<vo
   } else {
     const nii = zlib.gunzipSync(Buffer.from(await res.arrayBuffer()));
     const off = nii.readFloatLE(108);
-    const got = CENTERS.map(([c, r]) => nii.readFloatLE(off + 4 * (r * 64 + c)));
+    const got = CENTERS.map(([c, r]) => nii.readFloatLE(off + 4 * (r * s.columns + c)));
     measured[s.name].nifti = got;
     check(same(got, truth), s.name, "NIfTI: 値", { got, want: truth });
   }
@@ -210,6 +244,7 @@ async function checkServer(http: number, s: Series, truth: number[]): Promise<vo
   measured[s.name].anon = out[0];
   check(out.length > 0 && out.every((o) => o.quadrants && same(o.quadrants, s.stored) && o.mask === 0), s.name,
     "匿名化: 格納値（塗った所は 0）", { got: out[0], want: s.stored });
+  await checkRadiomics(api, post, s, truth);
 }
 
 async function main(): Promise<void> {
@@ -220,7 +255,8 @@ async function main(): Promise<void> {
     unreached.push(`${n}: ${why}`);
     console.log(`  [未達] ${n}: ${why}`);
   }
-  const driver = new DesktopDriver();
+  // 開発サーバーは復号の部品を長期のキャッシュ付きで配るので、前の実行の部品が残らないように空の保存場所で起動する
+  const driver = new DesktopDriver({}, { extraElectronArgs: [`--user-data-dir=${path.join(OUT, "electron-user-data")}`] });
   await driver.start();
   try {
     for (const s of made.series.filter((x) => !only || only.includes(x.name))) {

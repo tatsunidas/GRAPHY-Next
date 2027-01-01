@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { applyPixelRepresentationFix, applyPreScaleFloatFix, applyScaledMinMaxFix, applySetPixelDataTypeFix, cornerstonePreScaleFix } from "./vite.cornerstonePreScaleFix";
+import { applyJpegLosslessSignedFix, applyPixelRepresentationFix, applyPreScaleFloatFix, applyScaledMinMaxFix, applySetPixelDataTypeFix, cornerstonePreScaleFix } from "./vite.cornerstonePreScaleFix";
 import getPixelDataTypeFromMinMax from "./node_modules/@cornerstonejs/dicom-image-loader/dist/esm/shared/getPixelDataTypeFromMinMax.js";
 
 const SRC = fs.readFileSync(
@@ -296,5 +296,49 @@ describe("applyPixelRepresentationFix（符号はデータセットの Pixel Rep
       [bytes(), 1, "1.2.840.10008.1.2.4.70"],
     ];
     for (const [data, pr, ts, spp] of cases) expect(run(data, pr, ts, spp)).toBe(data);
+  });
+});
+
+const JPEGLL_PATH = "node_modules/@cornerstonejs/dicom-image-loader/dist/esm/shared/decoders/decodeJPEGLossless.js";
+const JPEGLL_SRC = fs.readFileSync(path.resolve(__dirname, JPEGLL_PATH), "utf8");
+
+describe("applyJpegLosslessSignedFix（JPEG Lossless の 8 bit は 1 標本 1 バイトで返る）", () => {
+  const fixed = applyJpegLosslessSignedFix(JPEGLL_SRC);
+  /** 本物の `decodeJPEGLossless` を、指定のバイト列を返す偽の復号器と組んで実行する。 */
+  const decode = async (code: string, bytes: number[], bitsAllocated: number, pixelRepresentation: number) => {
+    const body = code.slice(code.indexOf("async function decodeJPEGLossless("), code.indexOf("export default"));
+    const local = { DecoderClass: class { decode() { return Uint8Array.from(bytes); } } };
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const run = new Function("initialize", "local", `${body}\nreturn decodeJPEGLossless;`)(async () => {}, local) as
+      (frame: Record<string, unknown>, data: Uint8Array) => Promise<{ pixelData: ArrayLike<number> }>;
+    return (await run({ bitsAllocated, pixelRepresentation }, new Uint8Array(1))).pixelData;
+  };
+
+  it("【再現】修正前: 符号付き 8 bit は 2 画素が 1 値になり、画素数が奇数なら例外", async () => {
+    const a = await decode(JPEGLL_SRC, [128, 255, 0, 127], 8, 1);
+    expect(a).toBeInstanceOf(Int16Array);
+    expect(a.length).toBe(2);
+    await expect(decode(JPEGLL_SRC, [128, 255, 0], 8, 1)).rejects.toThrow(RangeError);
+  });
+
+  it("修正後: 符号付き 8 bit は Int8Array で、画素数が奇数でも 1 画素 1 値", async () => {
+    const a = await decode(fixed, [128, 255, 0, 127, 192], 8, 1);
+    expect(a).toBeInstanceOf(Int8Array);
+    expect(Array.from(a)).toEqual([-128, -1, 0, 127, -64]);
+  });
+
+  it("【負例】符号なし 8 bit・16 bit と、符号付き 16 bit は修正前と同じ型と値", async () => {
+    for (const [ba, pr] of [[8, 0], [16, 0], [16, 1]]) {
+      const a = await decode(JPEGLL_SRC, [128, 255, 0, 127], ba, pr);
+      const b = await decode(fixed, [128, 255, 0, 127], ba, pr);
+      expect(b.constructor).toBe(a.constructor);
+      expect(Array.from(b)).toEqual(Array.from(a));
+    }
+  });
+
+  it("ビルドのプラグインがこの部品に当て、置換対象が無ければ throw する", () => {
+    const transform = cornerstonePreScaleFix().transform as (code: string, id: string) => { code: string } | null;
+    expect(transform(JPEGLL_SRC, `/x/${JPEGLL_PATH}`)!.code).toBe(fixed);
+    expect(() => applyJpegLosslessSignedFix("function other() {}")).toThrow(/decodeJPEGLossless\.js の置換対象が 0 個/);
   });
 });
