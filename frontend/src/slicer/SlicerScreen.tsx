@@ -65,9 +65,12 @@ import {
   type PanelPolygon,
   type SlabHandlesPanel,
 } from "../viewer/orthoMpr";
-import { paintMaskStacks, type MaskStack } from "../viewer/mprMaskGeometry";
+import { paintMaskStacks, type MaskStack, type Section } from "../viewer/mprMaskGeometry";
 import { useMprMasks } from "../mpr/useMprMasks";
 import { MaskBar } from "../mpr/MaskBar";
+import { useMprFusion } from "../mpr/useMprFusion";
+import { FusionBar } from "../mpr/FusionBar";
+import { compositeFusion, fusionSectionImage, type SectionFusion } from "../viewer/mprFusionLayer";
 import { encodeFrames, framePixelsBase64 } from "../viewer/derivedSeriesEncode";
 import { finishSlice, isIntegralData, toneInStored } from "../viewer/reconValues";
 import { MixedUnitsError, encodeForSave, volumeQuantity } from "../viewer/pixelQuantity";
@@ -279,7 +282,12 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
   const [tone, setTone] = useState<SeriesTone | null>(null);
   // 2D で表示中の塗り（表示だけ）。時相を切り替えると元のボリュームが変わる。
   const [maskVolumeId, setMaskVolumeId] = useState<string | null>(null);
+  const mode = status?.mode === "standalone" ? "standalone" : "web";
   const masks = useMprMasks(maskVolumeId);
+  // 2D で重ねているシリーズ（3 面だけ。右下の再構成像と書き出しには含めない）。
+  const fusion = useMprFusion(maskVolumeId, mode);
+  const fusionRef = useRef<SectionFusion | null>(null);
+  fusionRef.current = fusion.content;
   const maskStacksRef = useRef<readonly MaskStack[]>([]);
   maskStacksRef.current = masks.stacks;
   const toneRef = useRef<SeriesTone | null>(null);
@@ -313,8 +321,6 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
   wlRef.current = wl;
   toneRef.current = tone;
 
-  const mode = status?.mode === "standalone" ? "standalone" : "web";
-
   // ── パネル描画（rAF コアレス。geom/wl の最新は ref から読む） ──
   const renderAllPanels = useCallback(() => {
     const vol = volRef.current;
@@ -332,11 +338,17 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
       const ctx = canvas.getContext("2d");
       if (!ctx) continue;
       const rgba = renderPanelSlice(vol, layout, g.center, wlRef.current, "linear", toneRef.current);
-      const painted = paintMaskStacks(rgba, layout.widthPx, layout.heightPx, {
+      const section: Section = {
         origin: panelPixelToWorld(layout, g.center, -0.5, -0.5),
         du: [layout.rowDir[0] * layout.pxSpacing, layout.rowDir[1] * layout.pxSpacing, layout.rowDir[2] * layout.pxSpacing],
         dv: [layout.colDir[0] * layout.pxSpacing, layout.colDir[1] * layout.pxSpacing, layout.colDir[2] * layout.pxSpacing],
-      }, maskStacksRef.current);
+      };
+      const over = fusionRef.current;
+      canvas.dataset.fusionPainted = String(
+        over ? compositeFusion(rgba, fusionSectionImage(over, section, layout.widthPx, layout.heightPx).image.data, over.opacity, over.blend) : 0,
+      );
+      canvas.dataset.section = JSON.stringify(section);
+      const painted = paintMaskStacks(rgba, layout.widthPx, layout.heightPx, section, maskStacksRef.current);
       canvas.dataset.maskPainted = String(painted);
       const img = ctx.createImageData(layout.widthPx, layout.heightPx);
       img.data.set(rgba);
@@ -661,7 +673,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
   // 塗りが変わったら描き直す。
   useEffect(() => {
     if (phase === "ready") requestPanelRender();
-  }, [phase, masks.stacks, requestPanelRender]);
+  }, [phase, masks.stacks, fusion.content, requestPanelRender]);
 
   // geom / slab 変更でバンド・ハンドル・パネル再描画。
   useEffect(() => {
@@ -1208,6 +1220,7 @@ export function SlicerScreen({ status }: { status: AppStatus | null }) {
           ))}
           {drawing && <span style={fieldLabel} data-testid="slicer-tool-hint">{t(`slicer.tool.hint.${measure.tool}`)}</span>}
           <div style={{ flex: 1 }} />
+          <FusionBar fusion={fusion} prefix="slicer" />
           <MaskBar masks={masks} prefix="slicer" />
           <button
             type="button"
