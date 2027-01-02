@@ -18,6 +18,8 @@ import ij.process.FloatProcessor;
 import ij.process.ImageProcessor;
 import ij.process.ShortProcessor;
 import org.dcm4che3.data.Attributes;
+import org.dcm4che3.data.Tag;
+import org.dcm4che3.data.VR;
 import org.dcm4che3.io.DicomInputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -68,6 +70,7 @@ public class ImageJBridgeService {
         int total = nZ * nC * nT;
 
         ImageProcessor[] procs = new ImageProcessor[total];
+        Calibration[] cals = new Calibration[total];
         int width = layout.imageWidth();
         int height = layout.imageHeight();
         // 値(輝度)キャリブレーション: ImageJ の DICOM Opener が RescaleSlope/Intercept を読み、
@@ -85,12 +88,20 @@ public class ImageJBridgeService {
                 valueCal = loaded.cal();
             }
             int idx = cell.c() + nC * (cell.z() + nZ * cell.t());
-            if (idx >= 0 && idx < total) procs[idx] = ip;
+            if (idx >= 0 && idx < total) {
+                procs[idx] = ip;
+                cals[idx] = loaded.cal();
+            }
         }
         if (width <= 0 || height <= 0) {
             throw new IllegalStateException("Could not determine image dimensions for series " + seriesUid);
         }
 
+        if (hasFloat(procs)) {
+            // 画素型を float にそろえる。値の校正は各スライスに当てるので、全体には付けない。
+            toFloat(procs, cals, width, height);
+            valueCal = null;
+        }
         // ImageJ の HyperStack 順（c 最速 → z → t）でスライスを積む。欠損は空スライスで埋める。
         ImageStack stack = new ImageStack(width, height);
         for (int i = 0; i < total; i++) {
@@ -130,6 +141,33 @@ public class ImageJBridgeService {
         imp.show();
         log.info("[imagej] bridged series {} as HyperStack {}x{} Z{} C{} T{}", seriesUid, width, height, nZ, nC, nT);
         return new BridgeResult(nZ, nC, nT, width, height);
+    }
+
+    private static boolean hasFloat(ImageProcessor[] procs) {
+        for (ImageProcessor ip : procs) {
+            if (ip instanceof FloatProcessor) return true;
+        }
+        return false;
+    }
+
+    /**
+     * float のスライスが 1 枚でもあるときに、残りを校正後の値の FloatProcessor に直し、欠損も float の空の面にする。
+     * ImageStack は後から足す面を先頭の面の画素型へ変換するので、先頭が整数だと float の負の値や小数が失われる。
+     */
+    static void toFloat(ImageProcessor[] procs, Calibration[] cals, int width, int height) {
+        for (int i = 0; i < procs.length; i++) {
+            ImageProcessor ip = procs[i];
+            if (ip instanceof FloatProcessor) continue;
+            float[] v = new float[width * height];
+            if (ip != null) {
+                Calibration cal = cals[i];
+                boolean calibrated = cal != null && cal.calibrated();
+                for (int p = 0; p < v.length; p++) {
+                    v[p] = calibrated ? (float) cal.getCValue(ip.get(p)) : ip.getf(p);
+                }
+            }
+            procs[i] = new FloatProcessor(width, height, v, null);
+        }
     }
 
     /** 読み込んだ 1 枚: ImageProcessor（画素）＋ source ImagePlus の Calibration（HU 等の値校正）。 */
@@ -190,8 +228,8 @@ public class ImageJBridgeService {
         if (!ParametricMapFrameExpander.hasFloatPixels(ds)) return null;
         float[] v = ParametricMapFrameExpander.frameValues(ds, 0);
         if (v == null) return null;
-        return new Loaded(new FloatProcessor(ds.getInt(org.dcm4che3.data.Tag.Columns, 0),
-                ds.getInt(org.dcm4che3.data.Tag.Rows, 0), v, null), null);
+        return new Loaded(new FloatProcessor(ds.getInt(Tag.Columns, 0),
+                ds.getInt(Tag.Rows, 0), v, null), null);
     }
 
     /** ImageJ Opener で DICOM を開き、指定フレームの ImageProcessor と Calibration を返す。 */
@@ -206,7 +244,9 @@ public class ImageJBridgeService {
                     return null;
                 }
             }
-            return openProcessorFile(decoded != null ? decoded : path, frameIndex);
+            Path readable = decoded != null ? decoded : path;
+            Loaded signed = signedByteProcessor(readable, frameIndex);
+            return signed != null ? signed : openProcessorFile(readable, frameIndex);
         } catch (IOException e) {
             log.warn("[imagej] 画像を開けません: {} ({})", path.getFileName(), e.toString());
             return null;
@@ -221,10 +261,59 @@ public class ImageJBridgeService {
         }
     }
 
+    /**
+     * 符号付き 8 bit の白黒画像（非圧縮のファイル）なら、BitsStored・符号・Rescale を当てた FloatProcessor を返す。
+     * それ以外は null。ImageJ の DICOM の読み込みは、これを 1 画素 2 バイトとして読む。
+     */
+    private static Loaded signedByteProcessor(Path path, int frameIndex) throws IOException {
+        Attributes ds;
+        try (DicomInputStream in = new DicomInputStream(path.toFile())) {
+            if (!isSignedByteGray(in.readDatasetUntilPixelData())) return null;
+        }
+        try (DicomInputStream in = new DicomInputStream(path.toFile())) {
+            in.setIncludeBulkData(DicomInputStream.IncludeBulkData.YES);
+            ds = in.readDataset();
+        }
+        int width = ds.getInt(Tag.Columns, 0);
+        int height = ds.getInt(Tag.Rows, 0);
+        int n = width * height;
+        int frame = Math.max(0, Math.min(frameIndex, ds.getInt(Tag.NumberOfFrames, 1) - 1));
+        byte[] px = ds.getBytes(Tag.PixelData);
+        if (n <= 0 || px == null || px.length < (long) n * (frame + 1)) {
+            throw new IOException("PixelData が足りません");
+        }
+        if (ds.bigEndian() && ds.getVR(Tag.PixelData) == VR.OW) {
+            px = VR.OW.toggleEndian(px, true); // 2 バイト単位で入れ替わっている並びを画素の順に戻す
+        }
+        int bits = ds.getInt(Tag.BitsStored, 8);
+        int mask = (1 << bits) - 1;
+        int signBit = 1 << (bits - 1);
+        double slope = ds.getDouble(Tag.RescaleSlope, 1.0);
+        double intercept = ds.getDouble(Tag.RescaleIntercept, 0.0);
+        float[] f = new float[n];
+        for (int i = 0; i < n; i++) {
+            int v = px[frame * n + i] & mask;
+            if ((v & signBit) != 0) v -= mask + 1;
+            f[i] = (float) (v * slope + intercept);
+        }
+        FloatProcessor fp = new FloatProcessor(width, height, f, null);
+        if ("MONOCHROME1".equals(ds.getString(Tag.PhotometricInterpretation))) {
+            fp.invertLut();
+        }
+        return new Loaded(fp, null);
+    }
+
+    private static boolean isSignedByteGray(Attributes ds) {
+        return ds.getInt(Tag.BitsAllocated, 0) == 8
+                && ds.getInt(Tag.PixelRepresentation, 0) == 1
+                && ds.getInt(Tag.SamplesPerPixel, 1) == 1
+                && ds.getString(Tag.PhotometricInterpretation, "").startsWith("MONOCHROME");
+    }
+
     private static boolean isUncompressedFile(Path path) throws IOException {
         try (DicomInputStream in = new DicomInputStream(path.toFile())) {
             Attributes fmi = in.readFileMetaInformation();
-            String ts = fmi == null ? null : fmi.getString(org.dcm4che3.data.Tag.TransferSyntaxUID);
+            String ts = fmi == null ? null : fmi.getString(Tag.TransferSyntaxUID);
             return ts == null || PixelCodec.isUncompressed(ts);
         }
     }
