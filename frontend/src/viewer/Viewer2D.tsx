@@ -148,6 +148,7 @@ import { subscribeSuvStore, suvForImageId, seriesUidOf } from "./suvStore";
 import {
   getFusionProbeData,
   getLayerProbes,
+  subscribeFusionProbeData,
   hasFusionProbe,
   sampleFusionValue,
   subscribeFusionProbe,
@@ -735,6 +736,8 @@ export function Viewer2D({
   const colorProblem = useColorProblem(imageIds[imageIndex]);
   const infoRef = useRef<ImageInfo | null>(null);
   const [sample, setSample] = useState<PixelSample | null>(null);
+  // 画像を送って、次の画像がまだ読めない間。値は「—」にする（位置は出したままにする）。
+  const [valueUnread, setValueUnread] = useState(false);
   // Fusion 中はカーソル値を二段（前景／背景）で出す。前景の値は base 画像からは読めないので、
   // オーバーレイ側が `fusionProbe` に預けたものを読む。`fusionActive` はオーバーレイの有無、
   // `fgSample` はカーソル位置の前景値（前景が無い画素なら null）。
@@ -1264,26 +1267,53 @@ export function Viewer2D({
     let removeSelectionGestures: (() => void) | undefined;
 
     // カーソル位置の輝度値（モダリティ値=HU 等）を読む。tools の入力は妨げない（受動的）。
-    const onMove = (e: MouseEvent) => {
-      const v = viewportRef.current;
-      if (!v || !infoRef.current) return;
+    let pointer: { x: number; y: number } | null = null;
+    // 読み込みが済んで表示されている画像（STACK_NEW_IMAGE）と、値を読んだ画像。
+    let loadedId: string | undefined;
+    let sampledId: string | undefined;
+    const sampleAt = (info: ImageInfo) => {
+      const v = viewportRef.current as Types.IStackViewport | null;
+      if (!v || !pointer) return;
+      const shownId = v.getCurrentImageId?.();
+      const readable = shownId === loadedId;
+      sampledId = readable ? shownId : undefined;
+      setValueUnread(!readable);
       const rect = element.getBoundingClientRect();
-      const s = sampleAtCanvas(v, [e.clientX - rect.left, e.clientY - rect.top], infoRef.current);
+      const s = sampleAtCanvas(v, [pointer.x - rect.left, pointer.y - rect.top], info);
       setSample(s);
+      // 前の画像で作った前景の値は読まない。
+      const ofShown = (data: ReturnType<typeof getFusionProbeData>) =>
+        data && (!data.baseImageId || data.baseImageId === shownId) ? data : null;
       // 前景（Fusion オーバーレイ）の値。base の連続 index 座標で引く。
-      const probe = getFusionProbeData(viewportId);
-      setFgSample(
-        s && probe
-          ? sampleFusionValue(probe, s.fx, s.fy, infoRef.current.columns ?? 0, infoRef.current.rows ?? 0)
-          : null,
-      );
+      const probe = ofShown(getFusionProbeData(viewportId));
+      setFgSample(s && probe ? sampleFusionValue(probe, s.fx, s.fy, info.columns ?? 0, info.rows ?? 0) : null);
       const layers = getLayerProbes(viewportId);
       setLayerSamples(layers.length === 0 ? [] : layers.map(({ data }) => {
-        const v = s && data ? sampleFusionValue(data, s.fx, s.fy, infoRef.current?.columns ?? 0, infoRef.current?.rows ?? 0) : null;
+        const v = s ? sampleFusionValue(ofShown(data), s.fx, s.fy, info.columns ?? 0, info.rows ?? 0) : null;
         return { label: data?.label ?? "", value: v ? v.value : null };
       }));
     };
+    const onMove = (e: MouseEvent) => {
+      pointer = { x: e.clientX, y: e.clientY };
+      if (infoRef.current) sampleAt(infoRef.current);
+    };
+    // 画像を送り始めた。読めるようになるまで値は出さない。
+    const onPreStackNewImage = () => {
+      sampledId = undefined;
+      if (pointer) setValueUnread(true);
+    };
+    // 新しい画像を描いた後と、前景の値が差し替わった後に、カーソルを動かさなくても読み直す。
+    const resample = () => {
+      const id = (viewportRef.current as Types.IStackViewport | null)?.getCurrentImageId?.();
+      if (id && pointer) sampleAt(readImageInfo(id));
+    };
+    const onImageRendered = () => {
+      const id = (viewportRef.current as Types.IStackViewport | null)?.getCurrentImageId?.();
+      if (id && id === loadedId && id !== sampledId) resample();
+    };
+    let unsubscribeProbe: (() => void) | undefined;
     const onLeave = () => {
+      pointer = null;
       setSample(null);
       setFgSample(null);
       setLayerSamples([]);
@@ -1478,6 +1508,7 @@ export function Viewer2D({
     const onStackNewImage = (e: Event) => {
       // この時点の getCurrentImageId() はまだ前の画像。
       const shownId = (e as CustomEvent<{ imageId?: string }>).detail?.imageId;
+      loadedId = shownId;
       if (!disposed) followWindow(shownId);
       prepareScalarsForRender(scalarsOf(viewportRef.current));
       publishDicomWindows(followedWindowOf(shownId) ? shownId : undefined);
@@ -1939,6 +1970,11 @@ export function Viewer2D({
           }
           element.addEventListener(EVENTS.VOI_MODIFIED, onVoiModified);
           element.addEventListener("mousemove", onMove);
+          element.addEventListener(EVENTS.PRE_STACK_NEW_IMAGE, onPreStackNewImage);
+          element.addEventListener(EVENTS.IMAGE_RENDERED, onImageRendered);
+          unsubscribeProbe = subscribeFusionProbeData((key) => {
+            if (key === viewportId || key.startsWith(`${viewportId}::`)) resample();
+          });
           element.addEventListener("mouseleave", onLeave);
           element.addEventListener("mousedown", onEditGate, true);
           onVoiModified();
@@ -1999,6 +2035,9 @@ export function Viewer2D({
       element.removeEventListener(EVENTS.VOI_MODIFIED, onRepairVoi);
       element.removeEventListener(WINDOW_SOURCE_EVENT, onWindowSource);
       element.removeEventListener("mousemove", onMove);
+      element.removeEventListener(EVENTS.PRE_STACK_NEW_IMAGE, onPreStackNewImage);
+      element.removeEventListener(EVENTS.IMAGE_RENDERED, onImageRendered);
+      unsubscribeProbe?.();
       element.removeEventListener("mouseleave", onLeave);
       element.removeEventListener("mousedown", onEditGate, true);
       eventTarget.removeEventListener(csToolsEnums.Events.ANNOTATION_COMPLETED, onAnnotationDone as EventListener);
@@ -4303,7 +4342,7 @@ export function Viewer2D({
   const suvScale = info?.suvScale;
   const suvUnit = info?.suvUnit ?? "SUV";
   // ビューア状態（必須情報）は画像外の上部ラベルエリアに常時表示する。
-  const cursorValue = sample
+  const cursorValue = sample && !valueUnread
     ? sample.color
       ? `RGB(${sample.rgb?.[0]},${sample.rgb?.[1]},${sample.rgb?.[2]})`
       : sample.suvValue !== undefined
@@ -4313,7 +4352,7 @@ export function Viewer2D({
   const cursorXY = sample ? `${sample.fx.toFixed(1)}, ${sample.fy.toFixed(1)}` : "—";
   // Fusion 中の前景値。ワープ後・補間後の値がそのまま入っている（`fusionProbe` の注記）。
   // カーソルが前景ボリュームの外にあるときは「—」＝そこに前景が無いことを示す。
-  const fgCursorValue = fgSample
+  const fgCursorValue = fgSample && !valueUnread
     ? fgSample.suv
       ? `${fgSample.value.toFixed(2)} ${fgSample.unit}`
       : `${fmtValue(fgSample.value)}${fgSample.unit ? " " + fgSample.unit : ""}${fgSample.percent !== undefined ? ` (${fgSample.percent.toFixed(0)}%)` : ""}`
@@ -4673,7 +4712,7 @@ export function Viewer2D({
             <StatusItem
               testId="status-value-layers"
               label={t("viewer.status.valueLayers")}
-              value={layerSamples.map((l) => `${l.label} ${l.value == null ? "—" : fmtValue(l.value)}`).join(" / ")}
+              value={layerSamples.map((l) => `${l.label} ${l.value == null || valueUnread ? "—" : fmtValue(l.value)}`).join(" / ")}
             />
           )}
           <StatusItem testId="status-xy" label={t("viewer.status.xy")} value={cursorXY} minWidth="12ch" />
@@ -4742,7 +4781,7 @@ export function Viewer2D({
           Off にすると非表示になり、画像パネルがこの領域まで広がる。 */}
       {showInfo && (colorProblem
         ? <ImageInfoPanel info={colorProblem.info} photometricNote={colorProblemNote(t, colorProblem)} />
-        : <ImageInfoPanel info={info} sample={sample} voi={voi} windowSource={wlSource} />)}
+        : <ImageInfoPanel info={info} sample={valueUnread ? null : sample} voi={voi} windowSource={wlSource} />)}
     </div>
     {lutDialogEl}
     </>

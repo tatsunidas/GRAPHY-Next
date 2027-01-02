@@ -17,7 +17,7 @@ import { fetchSeriesLayout, type Instance, type Series, type Study } from "../ap
 import { imageIdForInstance, type ViewerMode } from "../viewer/imageId";
 import { buildLayoutFromDto, buildSeriesLayout, type SeriesLayout } from "../viewer/seriesLayout";
 import { readModalitySlice } from "../viewer/pixelCalibration";
-import { pixelToWorld, timeCurveAt, type PlaneMeta, type PlaneSlice, type TimePoint } from "../viewer/pixelTimeCurve";
+import { pixelToWorld, timeCurveAt, valueCurveCsv, type PlaneMeta, type PlaneSlice, type TimePoint } from "../viewer/pixelTimeCurve";
 import type { Vec3 } from "../viewer/regTransform";
 import type { ViewerRoi } from "../viewer/viewerCommands";
 import { formatNumber } from "../viewer/roiStatsText";
@@ -190,9 +190,7 @@ export function ValueInspectorDialog({
   const ys = useMemo(() => Float32Array.from(finite.map((c) => c.value)), [curve]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const copyCsv = () => {
-    const lines = ["t,value,unit,outOfPlaneMm,imageId"];
-    curve.forEach((c, i) => lines.push([c.t, Number.isFinite(c.value) ? c.value : "", unit, Number.isFinite(c.outOfPlaneMm) ? c.outOfPlaneMm : "", ids[i] ?? ""].join(",")));
-    void navigator.clipboard?.writeText(lines.join("\n"));
+    void navigator.clipboard?.writeText(valueCurveCsv(curve, unit, ids));
   };
 
   return (

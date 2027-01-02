@@ -36,10 +36,11 @@ public final class TagExtractFormat {
         sb.append("\r\n");
     }
 
-    private static String csvEscape(String s) {
-        if (s == null) {
+    private static String csvEscape(String value) {
+        if (value == null) {
             return "";
         }
+        String s = CsvFormula.neutralize(value);
         if (s.indexOf(',') >= 0 || s.indexOf('"') >= 0 || s.indexOf('\n') >= 0 || s.indexOf('\r') >= 0) {
             return '"' + s.replace("\"", "\"\"") + '"';
         }

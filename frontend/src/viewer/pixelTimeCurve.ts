@@ -10,6 +10,7 @@
  * 画素・スライス番号の計算は、この入出力の薄い層だけに置く。
  */
 import type { Vec3 } from "./regTransform";
+import { cell } from "./roiStatsCsv";
 
 /** 1 枚の画像の幾何。画素 (x=列, y=行) の world = ipp + x·pixelSpacingCol·iop[0..2] + y·pixelSpacingRow·iop[3..5]。 */
 export interface PlaneMeta {
@@ -99,4 +100,14 @@ export function timeCurveAt(
     }
     return { t, value: sampleBilinear(s.values, s.plane.cols, s.plane.rows, px.x, px.y), outOfPlaneMm: px.outOfPlaneMm };
   });
+}
+
+/** 値の時系列の CSV（値の検査窓の「コピー」）。 */
+export function valueCurveCsv(curve: readonly TimePoint[], unit: string, ids: readonly (string | undefined)[]): string {
+  const lines = ["t,value,unit,outOfPlaneMm,imageId"];
+  curve.forEach((c, i) => lines.push([
+    c.t, Number.isFinite(c.value) ? c.value : undefined, unit,
+    Number.isFinite(c.outOfPlaneMm) ? c.outOfPlaneMm : undefined, ids[i],
+  ].map(cell).join(",")));
+  return lines.join("\n");
 }

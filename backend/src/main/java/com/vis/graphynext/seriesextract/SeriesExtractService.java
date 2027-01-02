@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.seriesextract;
 
+import com.vis.graphynext.extract.CsvFormula;
 import com.vis.graphynext.dicom.store.DicomInstance;
 import com.vis.graphynext.dicom.StudySearch;
 import com.vis.graphynext.dicom.store.DicomInstanceRepository;
@@ -684,10 +685,11 @@ public class SeriesExtractService {
         return f;
     }
 
-    private static String csvCell(String s) {
-        if (s == null) {
+    private static String csvCell(String value) {
+        if (value == null) {
             return "";
         }
+        String s = CsvFormula.neutralize(value);
         if (s.indexOf(',') >= 0 || s.indexOf('"') >= 0 || s.indexOf('\n') >= 0 || s.indexOf('\r') >= 0) {
             return '"' + s.replace("\"", "\"\"") + '"';
         }

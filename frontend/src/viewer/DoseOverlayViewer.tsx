@@ -88,7 +88,7 @@ export function DoseOverlayViewer({
   const { t } = useI18n();
   const [dose, setDose] = useState<DoseVolume | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [grid, setGrid] = useState<{ values: Float32Array; cols: number; rows: number } | null>(null);
+  const [grid, setGrid] = useState<{ values: Float32Array; cols: number; rows: number; baseImageId: string } | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const onStateRef = useRef(onState);
   onStateRef.current = onState;
@@ -139,7 +139,7 @@ export function DoseOverlayViewer({
           return;
         }
         setMismatch(null);
-        setGrid({ values: sampleDoseOnSlice(dose.volume, bg.meta), cols: bg.meta.cols, rows: bg.meta.rows });
+        setGrid({ values: sampleDoseOnSlice(dose.volume, bg.meta), cols: bg.meta.cols, rows: bg.meta.rows, baseImageId });
       })
       .catch(() => { if (alive) clear(); });
     return () => { alive = false; };
@@ -157,6 +157,7 @@ export function DoseOverlayViewer({
       scale: 1,
       suv: false,
       reference,
+      baseImageId: grid.baseImageId,
     });
   }, [grid, dose, reference, viewportId, t]);
 

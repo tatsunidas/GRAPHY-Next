@@ -44,10 +44,18 @@ export function csvValueUnit(rows: ReadonlyArray<RoiStatsCsvRow>): string {
   return units.size === 0 ? "" : "mixed";
 }
 
-/** 1 セル分のエスケープ（RFC 4180）。 */
+/**
+ * 表計算ソフトが数式として読む文字で始まる文字列は、先頭に `'` を付ける。数値に読める文字列（`-80`・`1.5e-3`）と
+ * 数値は変えない。
+ */
+export function neutralizeFormula(s: string): string {
+  return /^[=+\-@\t\r]/.test(s) && !/^[+-]?((\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?|Infinity)$/.test(s) ? `'${s}` : s;
+}
+
+/** CSV の 1 セル。数式対策をして、`,` `"` 改行を含むときだけ引用する。 */
 export function cell(v: string | number | undefined | null): string {
   if (v === undefined || v === null) return "";
-  const s = String(v);
+  const s = typeof v === "number" ? String(v) : neutralizeFormula(v);
   if (!/[",\n\r]/.test(s)) return s;
   return `"${s.replace(/"/g, '""')}"`;
 }
