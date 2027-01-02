@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.anonymize;
 
+import com.vis.graphynext.dicom.Mosaic;
 import com.vis.graphynext.dicom.ParametricMapFrameExpander;
 import com.vis.graphynext.dicom.store.DicomInstance;
 import com.vis.graphynext.dicom.store.DicomInstanceRepository;
@@ -324,7 +325,7 @@ public class AnonymizeService {
     }
 
     /** {@link #burnBlocker} の判定本体（ヘッダを読んだ後。web のジョブも同じ判定を通す）。 */
-    private String burnBlockerOf(Attributes ds, String tsuid, AnonymizeMaskStore.SeriesMask mask,
+    String burnBlockerOf(Attributes ds, String tsuid, AnonymizeMaskStore.SeriesMask mask,
             String sopInstanceUid) {
         boolean applies = false;
         for (AnonymizeMaskStore.MaskPolygon p : mask.allPolygons()) {
@@ -338,6 +339,10 @@ public class AnonymizeService {
         }
         if (ParametricMapFrameExpander.handles(ds)) {
             return "float の画素（Parametric Map）は焼き込みで塗れません";
+        }
+        if (Mosaic.tiles(ds) == null
+                && mask.allPolygons().stream().anyMatch(p -> p.mosaicTile() && p.appliesTo(sopInstanceUid))) {
+            return "モザイクの画像ではないため、タイル内の座標のマスクは塗れません";
         }
         if (geometryOf(ds) == null) {
             return "画素の並びが焼き込みに対応していません"
@@ -541,8 +546,8 @@ public class AnonymizeService {
      * そのインスタンスの焼き込み文字は消えていない。113101 / {@code BurnedInAnnotation=NO} を
      * 申告してよいのは {@link #fullyCleaned()} のときだけ（2026-09-24 に見つかった偽申告の再発防止）。
      *
-     * @param framesPainted 実際に塗ったフレーム数
-     * @param framesTotal   そのインスタンスのフレーム数
+     * @param framesPainted 実際に塗ったフレーム数（タイル内の座標のマスクがあるモザイクは、塗ったタイル数）
+     * @param framesTotal   そのインスタンスのフレーム数（同上、タイル数）
      * @param decompressed  圧縮画素を伸長したか（出力を非圧縮 TS にする必要がある）
      */
     record BurnOutcome(int framesPainted, int framesTotal, boolean decompressed) {
@@ -551,7 +556,7 @@ public class AnonymizeService {
             return new BurnOutcome(0, 0, false);
         }
 
-        /** そのインスタンスの全フレームを塗れたか。 */
+        /** そのインスタンスの全フレーム（モザイクは全タイル）を塗れたか。 */
         boolean fullyCleaned() {
             return framesTotal > 0 && framesPainted == framesTotal;
         }
@@ -606,32 +611,59 @@ public class AnonymizeService {
             return BurnOutcome.notAttempted();
         }
 
+        // モザイクのタイル内の座標の多角形は、タイルを仮想のフレームとして塗る。
+        boolean tiled = polys.stream().anyMatch(AnonymizeMaskStore.MaskPolygon::mosaicTile);
+        Mosaic.Tiles tiles = tiled ? Mosaic.tiles(ds) : null;
+
+        boolean changed = false;
         int painted = 0;
         for (int f = 0; f < g.frames(); f++) {
             int base = f * frameSize;
             boolean paintedThisFrame = false;
             for (AnonymizeMaskStore.MaskPolygon p : polys) {
-                if (!p.appliesToFrame(f, mask.frames())) {
-                    continue;
+                if (!p.mosaicTile() && p.appliesToFrame(f, mask.frames())) {
+                    paintedThisFrame |= fill(px, base, g, p, 0, 0, g.cols(), g.rows(), dilatePx);
                 }
-                for (PolygonRasterizer.Run run : PolygonRasterizer.runsFor(p, g.cols(), g.rows(), dilatePx)) {
-                    int off = base + (run.y() * g.cols() + run.xStart()) * g.bps();
-                    int len = (run.xEnd() - run.xStart()) * g.bps();
-                    if (off >= 0 && len > 0 && off + len <= px.length) {
-                        java.util.Arrays.fill(px, off, off + len, (byte) 0);
-                        paintedThisFrame = true;
+            }
+            changed |= paintedThisFrame;
+            if (tiles == null) {
+                painted += paintedThisFrame ? 1 : 0;
+                continue;
+            }
+            for (int k = 0; k < tiles.count(); k++) {
+                boolean paintedThisTile = false;
+                for (AnonymizeMaskStore.MaskPolygon p : polys) {
+                    if (p.mosaicTile() && p.appliesToFrame(k, mask.frames())) {
+                        paintedThisTile |= fill(px, base, g, p, k % tiles.grid() * tiles.width(),
+                                k / tiles.grid() * tiles.height(), tiles.width(), tiles.height(), dilatePx);
                     }
                 }
-            }
-            if (paintedThisFrame) {
-                painted++;
+                changed |= paintedThisTile;
+                painted += paintedThisTile ? 1 : 0;
             }
         }
-        if (painted > 0 || decompressed) {
+        if (changed || decompressed) {
             // 伸長した時点で画素の表現が変わっているので、塗れなくても書き戻す必要がある。
             ds.setBytes(Tag.PixelData, g.bits() > 8 ? VR.OW : VR.OB, px);
         }
-        return new BurnOutcome(painted, g.frames(), decompressed);
+        // タイル内の座標の多角形を塗れない画像は、その分を残して数える（除去済みと申告しない）。
+        int total = tiles != null ? g.frames() * tiles.count() : g.frames() + (tiled ? 1 : 0);
+        return new BurnOutcome(painted, total, decompressed);
+    }
+
+    /** 1 フレームの中の矩形の範囲（左上が {@code x0,y0}）に多角形を塗る。範囲の外へははみ出さない。 */
+    private static boolean fill(byte[] px, int base, Geometry g, AnonymizeMaskStore.MaskPolygon p,
+            int x0, int y0, int width, int height, int dilatePx) {
+        boolean painted = false;
+        for (PolygonRasterizer.Run run : PolygonRasterizer.runsFor(p, width, height, dilatePx)) {
+            int off = base + ((y0 + run.y()) * g.cols() + x0 + run.xStart()) * g.bps();
+            int len = (run.xEnd() - run.xStart()) * g.bps();
+            if (off >= 0 && len > 0 && off + len <= px.length) {
+                java.util.Arrays.fill(px, off, off + len, (byte) 0);
+                painted = true;
+            }
+        }
+        return painted;
     }
 
     /**

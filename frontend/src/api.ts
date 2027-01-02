@@ -275,6 +275,8 @@ export interface SeriesLayoutDto {
   pixelFormat?: SeriesPixelFormat | null;
   /** 軸の提示とスタック軸。null なら既定（Z/C/T・stackAxis="z"）＝ CT/MR の従来動作。`fw/angio-design.md` §5.7。 */
   axes?: SeriesAxesDto | null;
+  /** セルの `frame` がモザイクのタイル番号か（ファイルのフレーム番号ではない）。 */
+  mosaic?: boolean;
 }
 
 /** 1 つの軸の提示（UI ラベルと種別）。 */
@@ -1721,8 +1723,10 @@ export interface AnonMaskPolygon {
   ys: number[];
   /** 適用先の SOP Instance UID。空ならシリーズの全インスタンス。 */
   sopInstanceUids: string[];
-  /** multi-frame 内のフレーム index（0 origin）。空なら全フレーム。 */
+  /** multi-frame 内のフレーム index（0 origin）。空なら全フレーム。`mosaicTile` のときはタイル番号（空なら全タイル）。 */
   frames: number[];
+  /** 座標がモザイクのタイル内の座標か。省略は false（ファイル全体の座標）。 */
+  mosaicTile?: boolean;
 }
 
 /** 焼き込みマスク。frames 空=全フレーム/全インスタンス。 */
@@ -1747,7 +1751,7 @@ const EMPTY_ZIP_BYTES = 22;
  */
 export const anonymizeZip = async (
   req: AnonRequest,
-): Promise<{ blob: Blob; filename: string; instances: number; problems: number; burned: number; unmasked: number; documents: number }> => {
+): Promise<{ blob: Blob; filename: string; instances: number; problems: number; burned: number; unmasked: number; partial: number; documents: number }> => {
   const res = await fetch(`${apiBase()}/api/anonymizer/zip`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1770,10 +1774,10 @@ export const anonymizeZip = async (
     filename: m ? m[1] : "anonymized.zip",
     instances: Number(res.headers.get("X-Anonymize-Instances") ?? 0),
     problems: Number(res.headers.get("X-Anonymize-Problems") ?? 0),
-    // ZIP は Result を返せないので、焼き込みの見込みをヘッダで受ける。backend は
-    // 「塗れないものがあれば流す前に 409」まで済ませているので、見込み＝実績になる。
+    // ZIP は Result を返せないので、焼き込みの件数をヘッダで受ける。
     burned: Number(res.headers.get("X-Anonymize-Burn") ?? 0),
     unmasked: Number(res.headers.get("X-Anonymize-Unmasked") ?? 0),
+    partial: Number(res.headers.get("X-Anonymize-Partial") ?? 0),
     documents: Number(res.headers.get("X-Anonymize-Documents") ?? 0),
   };
 };

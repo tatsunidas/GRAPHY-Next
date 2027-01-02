@@ -4,6 +4,7 @@
  */
 package com.vis.graphynext.dicom.store;
 
+import com.vis.graphynext.dicom.Mosaic;
 import com.vis.graphynext.dicom.SeriesLayoutBuilder;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Tag;
@@ -786,50 +787,6 @@ public class DicomStorageService {
         return ivus;
     }
 
-    /** Siemens 私的タグ NumberOfImagesInMosaic (0019,100a)。 */
-    private static final int TAG_NUMBER_OF_IMAGES_IN_MOSAIC = 0x0019100A;
-
-    /** ImageType に "MOSAIC" を含むか（Siemens モザイク判定。Praparat 準拠）。 */
-    private static boolean isMosaic(Attributes ds) {
-        if (ds == null) {
-            return false;
-        }
-        String[] types = ds.getStrings(Tag.ImageType);
-        if (types != null) {
-            for (String t : types) {
-                if (t != null && t.trim().equalsIgnoreCase("MOSAIC")) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        String it = ds.getString(Tag.ImageType, "");
-        return it != null && it.toUpperCase().contains("MOSAIC");
-    }
-
-    /**
-     * NumberOfImagesInMosaic を堅牢に読む。直接 (0019,100a) を試し、ダメなら group 0019 の
-     * 私的クリエータ（SIEMENS …）ブロックを走査して該当要素 (0019,bb0a) を読む。無ければ -1。
-     */
-    private static int numberOfImagesInMosaic(Attributes ds) {
-        int n = ds.getInt(TAG_NUMBER_OF_IMAGES_IN_MOSAIC, -1);
-        if (n > 0) {
-            return n;
-        }
-        for (int block = 0x10; block <= 0xff; block++) {
-            int creatorTag = (0x0019 << 16) | block; // (0019,00bb) 私的クリエータ
-            String creator = ds.getString(creatorTag);
-            if (creator != null && creator.toUpperCase().contains("SIEMENS")) {
-                int elemTag = (0x0019 << 16) | (block << 8) | 0x0a; // (0019,bb0a)
-                int v = ds.getInt(elemTag, -1);
-                if (v > 0) {
-                    return v;
-                }
-            }
-        }
-        return -1;
-    }
-
     /**
      * モザイクシリーズなら、デモザイクした Z(タイル)×T(時相) レイアウトを返す。非モザイクなら null。
      *
@@ -857,10 +814,10 @@ public class DicomStorageService {
         }
         // ImageType に MOSAIC が無ければ非モザイク（NumberOfImagesInMosaic 私的タグの有無に依存しない）。
         // localizer 等が当該私的タグを持つ／creator ブロック走査が誤検出するケースでの誤デモザイクを防ぐ。
-        if (!isMosaic(head)) {
+        if (!Mosaic.isMosaic(head)) {
             return null;
         }
-        int numImages = numberOfImagesInMosaic(head);
+        int numImages = Mosaic.numberOfImages(head);
         int mosaicCols = head.getInt(Tag.Columns, 0);
         int mosaicRows = head.getInt(Tag.Rows, 0);
         if (numImages <= 0 || mosaicCols <= 0 || mosaicRows <= 0) {
@@ -949,7 +906,7 @@ public class DicomStorageService {
         return new com.vis.graphynext.dicom.SeriesLayout(
                 nZ, nC, nT, null, tDim, cells,
                 iop, pxRow, pxCol, tileW, tileH, zSpatials, head.getString(Tag.FrameOfReferenceUID),
-                com.vis.graphynext.dicom.SeriesLayoutAssembler.readPixelFormat(head), null);
+                com.vis.graphynext.dicom.SeriesLayoutAssembler.readPixelFormat(head), null, true);
     }
 
     /**
@@ -976,7 +933,7 @@ public class DicomStorageService {
                 log.warn("mosaic tile: 圧縮 TS は未対応 {}", tsuid);
                 return null;
             }
-            int numImages = numberOfImagesInMosaic(ds);
+            int numImages = Mosaic.numberOfImages(ds);
             int cols = ds.getInt(Tag.Columns, 0);
             int rows = ds.getInt(Tag.Rows, 0);
             if (numImages <= 0 || cols <= 0 || rows <= 0) {
@@ -1208,7 +1165,7 @@ public class DicomStorageService {
             return null;
         }
         // ImageType に MOSAIC があるものだけタイル切り出し。それ以外は SEG/Enhanced のフレーム抽出。
-        if (isMosaic(head)) {
+        if (Mosaic.isMosaic(head)) {
             return mosaicTileDicom(sopUid, frame);
         }
         // Parametric Map は Float Pixel Data を float の単一フレームにして返す（fw/nifti-import.md §3.1）。

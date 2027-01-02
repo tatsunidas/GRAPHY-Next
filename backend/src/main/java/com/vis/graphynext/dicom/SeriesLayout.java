@@ -67,6 +67,7 @@ import java.util.List;
  * @param axes                   軸の提示（UI ラベル・種別）とスタック軸。null なら既定
  *                               （Z=slice / C / T、stackAxis="z"）＝ CT/MR の従来動作。
  *                               fw/angio-design.md §5.7。
+ * @param mosaic                 セルの {@code frame} がモザイクのタイル番号か（ファイルのフレーム番号ではない）。
  */
 public record SeriesLayout(
         int nZ, int nC, int nT,
@@ -80,7 +81,16 @@ public record SeriesLayout(
         List<ZSpatial> zSpatial,
         String frameOfReferenceUID,
         PixelFormat pixelFormat,
-        Axes axes) {
+        Axes axes,
+        boolean mosaic) {
+
+    /** モザイクでないレイアウト。 */
+    public SeriesLayout(int nZ, int nC, int nT, String cDimension, String tDimension, List<Cell> cells,
+            double[] imageOrientationPatient, double pixelSpacingRow, double pixelSpacingCol, int imageWidth,
+            int imageHeight, List<ZSpatial> zSpatial, String frameOfReferenceUID, PixelFormat pixelFormat, Axes axes) {
+        this(nZ, nC, nT, cDimension, tDimension, cells, imageOrientationPatient, pixelSpacingRow, pixelSpacingCol,
+                imageWidth, imageHeight, zSpatial, frameOfReferenceUID, pixelFormat, axes, false);
+    }
 
     /**
      * 各 (c,z,t) に対応するフレーム。

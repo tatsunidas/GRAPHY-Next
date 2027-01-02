@@ -1,5 +1,6 @@
 /*
- * 全スライス指定の ROI のマスク化・小さい校正値の W/L 表示・モザイクの ROI の復元を実アプリで確かめる。
+ * 全スライス指定の ROI のマスク化・小さい校正値の W/L 表示・モザイクの ROI の復元と匿名化の焼き込みを実アプリで確かめる。
+ * python3 は numpy・pydicom が使えるもの。
  *
  * 実行:  cd automator && timeout 900 npx tsx src/spike/roiGlobalCheck.ts
  */
@@ -41,12 +42,37 @@ d.Rows=d.Columns=128; d.SamplesPerPixel,d.PhotometricInterpretation=1,"MONOCHROM
 d.BitsAllocated=d.BitsStored=16; d.HighBit,d.PixelRepresentation=15,0
 d.WindowCenter,d.WindowWidth=500,1000
 v=np.zeros((128,128),np.uint16)
-for k in range(4): v[(k//2)*64:(k//2)*64+64,(k%2)*64:(k%2)*64+64]=150+200*k
+for k in range(4):
+    x,y=(k%2)*64,(k//2)*64
+    v[y:y+64,x:x+64]=150+200*k
+    v[y+24:y+36,x+24:x+36]=4000
+d.BurnedInAnnotation="YES"
 d.PixelData=v.tobytes(); d.save_as(os.path.join(sys.argv[1],"m.dcm"),enforce_file_format=True)
 `, path.join(PH, "mosaic")]);
+// 向きの混ざったシリーズ: 体軸断と矢状断の 2 枚
+execFileSync("python3", ["-c", `
+import os,sys,numpy as np
+from pydicom.dataset import FileDataset,FileMetaDataset
+from pydicom.uid import ExplicitVRLittleEndian,generate_uid
+os.makedirs(sys.argv[1])
+study,series,forr=generate_uid(),generate_uid(),generate_uid()
+for i,iop in enumerate(([1,0,0,0,1,0],[0,1,0,0,0,-1])):
+    m=FileMetaDataset(); m.MediaStorageSOPClassUID="1.2.840.10008.5.1.4.1.1.4"; m.MediaStorageSOPInstanceUID=generate_uid(); m.TransferSyntaxUID=ExplicitVRLittleEndian
+    d=FileDataset(None,{},file_meta=m,preamble=bytes(128))
+    d.SOPClassUID,d.SOPInstanceUID=m.MediaStorageSOPClassUID,m.MediaStorageSOPInstanceUID
+    d.StudyInstanceUID,d.SeriesInstanceUID,d.FrameOfReferenceUID=study,series,forr
+    d.PatientID,d.PatientName,d.Modality,d.SeriesDescription="MIXED","Mixed","MR","mixed"
+    d.StudyDate,d.SeriesNumber,d.InstanceNumber="20260101",1,i+1
+    d.ImagePositionPatient,d.ImageOrientationPatient,d.PixelSpacing,d.SliceThickness=[-64,-64,64],iop,[1,1],5
+    d.Rows=d.Columns=128; d.SamplesPerPixel,d.PhotometricInterpretation=1,"MONOCHROME2"
+    d.BitsAllocated=d.BitsStored=16; d.HighBit,d.PixelRepresentation=15,0
+    d.WindowCenter,d.WindowWidth,d.BurnedInAnnotation=500,1000,"YES"
+    d.PixelData=np.full((128,128),300,np.uint16).tobytes(); d.save_as(os.path.join(sys.argv[1],f"{i}.dcm"),enforce_file_format=True)
+`, path.join(PH, "mixed")]);
 
 const { check, summary } = createChecker();
-const driver = new WebDriver({ http: 18590, scp: 18591, vite: 18593 }, { viewport: { width: 1600, height: 900 }, locale: "ja-JP" });
+const port = (name: string, fallback: number) => Number(process.env[name] ?? fallback);
+const driver = new WebDriver({ http: port("GRAPHY_AUTOMATOR_HTTP_PORT", 18590), scp: port("GRAPHY_AUTOMATOR_SCP_PORT", 18591), vite: port("GRAPHY_AUTOMATOR_VITE_PORT", 18593) }, { viewport: { width: 1600, height: 900 }, locale: "ja-JP" });
 const api = async <T>(p: string): Promise<T> => {
   const res = await fetch(`http://127.0.0.1:${driver.ports.http}${p}`);
   if (!res.ok) throw new Error(`${res.status} ${p}`);
@@ -127,6 +153,59 @@ const go = async (v: Page, max: number, k: number) => {
   await v.waitForTimeout(1_500);
 };
 
+/** 書き出した ZIP のモザイクを生の画素で読む。タイルごとの白い矩形の値と、矩形の外の値、焼き込みの申告。 */
+function mosaicStats(zipPath: string): { marks: number[][]; rest: number[][]; burnedIn: string | null; codes: string[] } {
+  const code = [
+    "import sys,zipfile,io,json,pydicom,numpy as np",
+    "z=zipfile.ZipFile(sys.argv[1]);ds=pydicom.dcmread(io.BytesIO(z.read([n for n in z.namelist() if n.endswith('.dcm')][0])))",
+    "a=np.frombuffer(ds.PixelData,dtype='<u2').reshape(ds.Rows,ds.Columns)",
+    "marks=[];rest=[]",
+    "for k in range(4):",
+    "  t=a[(k//2)*64:(k//2)*64+64,(k%2)*64:(k%2)*64+64]",
+    "  marks.append(sorted(set(int(v) for v in t[24:36,24:36].ravel())))",
+    "  rest.append(sorted(set(int(v) for v in t[:8,:].ravel())|set(int(v) for v in t[:,:8].ravel())|set(int(v) for v in t[56:,:].ravel())|set(int(v) for v in t[:,56:].ravel())))",
+    "codes=[str(c.CodeValue) for c in ds.get('DeidentificationMethodCodeSequence',[])]",
+    "print(json.dumps({'marks':marks,'rest':rest,'burnedIn':ds.get('BurnedInAnnotation'),'codes':codes}))",
+  ].join("\n");
+  return JSON.parse(execFileSync("python3", ["-c", code, zipPath]).toString());
+}
+
+/** 匿名化ダイアログで ROI を焼き込みマスクに登録し、ZIP を書き出す。 */
+async function burnMosaic(label: string, drawnFrameOnly: boolean): Promise<string> {
+  const main = driver.page;
+  await main.bringToFront();
+  await main.reload();
+  await waitForMainScreenReady(main, 60_000);
+  await dismissStartupDialogs(main);
+  await main.getByTestId("search-allperiod-chip").click();
+  await main.getByTestId("search-submit-button").click();
+  await main.locator('[data-testid^="study-row-"]').first().click({ timeout: 20_000 });
+  await main.getByTestId("study-check-all").check();
+  await main.getByTestId("toolbar-anonymizer-btn").click();
+  await main.getByText("ピクセル焼き込み除去").first().click();
+  await main.getByLabel("ピクセル焼き込みを実行（登録済みマスクを使用）").check();
+  if (drawnFrameOnly) await main.getByTestId("anon-drawn-frame-only").check();
+  await main.getByTestId("anon-mask-roi-row").first().waitFor({ timeout: 20_000 }).catch(async (e) => {
+    await main.screenshot({ path: path.join(OUT, `${label}-no-row.png`) });
+    throw e;
+  });
+  check((await main.getByTestId("anon-mask-roi-row").count()) === 1, `${label}: モザイクの ROI が候補に 1 件出る`);
+  await main.getByTestId("anon-mask-roi-row").first().locator("input").check();
+  await main.getByTestId("anon-mask-apply").click();
+  await main.waitForTimeout(2_000);
+  const download = main.waitForEvent("download", { timeout: 90_000 });
+  await main.getByTestId("anon-zip-btn").click();
+  const zip = path.join(OUT, `${label}.zip`);
+  await (await download).saveAs(zip);
+  await main.getByTestId("anon-info-message").waitFor({ timeout: 60_000 });
+  console.log(`  ${label}: ${await main.getByTestId("anon-info-message").innerText()}`);
+  const warned = await main.getByTestId("anon-error-message").filter({ hasText: "一部のタイル" }).count();
+  check(warned === (drawnFrameOnly ? 1 : 0), `${label}: 一部塗りの警告は、一部のタイルだけのときに出る`, warned);
+  await main.screenshot({ path: path.join(OUT, `${label}.png`) });
+  await main.getByTestId("dialog-close-button").click();
+  return zip;
+}
+
 try {
   await driver.start();
   await waitForMainScreenReady(driver.page, 60_000);
@@ -192,6 +271,40 @@ try {
   const on1 = await roiShown(v);
   await v.screenshot({ path: path.join(OUT, "mosaic-slice1.png") });
   check(on3 && !on1, "開き直しても 3 枚目に出る", { on3, on1 });
+  await v.close();
+
+  // ── モザイク: 3 枚目に描いた範囲の匿名化は、全タイルの同じ位置（タイル内の座標）を塗る ──
+  const all4 = mosaicStats(await burnMosaic("mosaic-burn-all", false));
+  check(all4.marks.every((m) => m.length === 1 && m[0] === 0), "全タイルの同じ位置の白い矩形が消える", all4.marks);
+  check(all4.rest.every((r, k) => r.length === 1 && r[0] === 150 + 200 * k), "タイルの縁側の画素は変わらない", all4.rest);
+  check(all4.burnedIn === "NO" && all4.codes.includes("113101"), "全タイルを塗れたので除去済みと申告する", all4);
+  const one3 = mosaicStats(await burnMosaic("mosaic-burn-one", true));
+  check(one3.marks.every((m, k) => m.length === 1 && m[0] === (k === 2 ? 0 : 4000)), "「描いたフレームだけ」は 3 枚目のタイルだけを塗る", one3.marks);
+  check(one3.burnedIn !== "NO" && !one3.codes.includes("113101"), "一部のタイルだけなら除去済みと申告しない", one3);
+
+  // ── 向きの混ざったシリーズの ROI は、ずれた座標の焼き込み候補にしない ──
+  v = await openCase(path.join(PH, "mixed"));
+  await drawRect(v);
+  check(await roiShown(v), "向きの混ざったシリーズに ROI を描けた");
+  await v.waitForTimeout(5_000);
+  await v.close();
+  const main = driver.page;
+  await main.bringToFront();
+  await main.reload();
+  await waitForMainScreenReady(main, 60_000);
+  await dismissStartupDialogs(main);
+  await main.getByTestId("search-allperiod-chip").click();
+  await main.getByTestId("search-submit-button").click();
+  await main.locator('[data-testid^="study-row-"]').first().click({ timeout: 20_000 });
+  await main.getByTestId("study-check-all").check();
+  await main.getByTestId("toolbar-anonymizer-btn").click();
+  await main.getByText("ピクセル焼き込み除去").first().click();
+  await main.getByLabel("ピクセル焼き込みを実行（登録済みマスクを使用）").check();
+  await main.getByText("件は焼き込みに使えません").waitFor({ timeout: 20_000 }).catch(() => undefined);
+  await main.screenshot({ path: path.join(OUT, "mixed-candidates.png") });
+  const rows = await main.getByTestId("anon-mask-roi-row").count();
+  const skippedShown = await main.getByText("件は焼き込みに使えません").count();
+  check(rows === 0 && skippedShown === 1, "向きの混ざったシリーズの ROI は候補に出さず、使えない件数を示す", { rows, skippedShown });
 } finally {
   const failed = summary();
   await driver.stop();

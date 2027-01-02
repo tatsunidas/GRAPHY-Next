@@ -177,3 +177,57 @@ describe("loadAnonRoiCandidates", () => {
     expect(await loadAnonRoiCandidates(STUDY, SERIES)).toEqual({ candidates: [], skipped: [] });
   });
 });
+
+describe("モザイク（1 枚にタイルを並べた画像）", () => {
+  /** 2×2 のタイル。タイル k の面は z = 5k。 */
+  const MOSAIC = {
+    ...LAYOUT,
+    nZ: 4,
+    mosaic: true,
+    imageWidth: 64,
+    imageHeight: 64,
+    cells: [0, 1, 2, 3].map((k) => ({ c: 0, z: k, t: 0, sopInstanceUid: "1.2.sop", frame: k })),
+    zSpatial: [0, 1, 2, 3].map((k) => ({ z: k, imagePositionPatient: [0, 0, 5 * k] })),
+  };
+  const at = (z: number) => savedRoi({ points: [[10, 10, z], [20, 10, z], [20, 20, z], [10, 20, z]] });
+
+  beforeEach(() => fetchSeriesLayout.mockResolvedValue(MOSAIC));
+
+  it("座標はタイル内で、そのことの印と、描いたタイルの番号を持つ。既定は全タイル", async () => {
+    fetchRoiDocument.mockResolvedValue(docWith([at(10)]));
+    const { candidates } = await loadAnonRoiCandidates(STUDY, SERIES);
+    expect(candidates[0].polygon).toMatchObject({ mosaicTile: true, frames: [], sopInstanceUids: ["1.2.sop"] });
+    expect(candidates[0].polygon.xs).toEqual([10.5, 20.5, 20.5, 10.5]);
+    expect(candidates[0].frame).toBe(2);
+  });
+
+  it("どのタイルの面にも乗らない ROI は、タイルを決めない（全タイル）", async () => {
+    fetchRoiDocument.mockResolvedValue(docWith([at(40)]));
+    const { candidates } = await loadAnonRoiCandidates(STUDY, SERIES);
+    expect(candidates[0].frame).toBeNull();
+  });
+
+  it("タイルの面が重なる（間隔 0）ときも、タイルを決めない", async () => {
+    fetchSeriesLayout.mockResolvedValue({ ...MOSAIC, zSpatial: [0, 1, 2, 3].map((k) => ({ z: k, imagePositionPatient: [0, 0, 0] })) });
+    fetchRoiDocument.mockResolvedValue(docWith([at(0)]));
+    const { candidates } = await loadAnonRoiCandidates(STUDY, SERIES);
+    expect(candidates[0].frame).toBeNull();
+  });
+
+  it("モザイクでない複数フレームには印を付けない", async () => {
+    fetchSeriesLayout.mockResolvedValue({ ...MOSAIC, mosaic: false });
+    fetchRoiDocument.mockResolvedValue(docWith([at(0)]));
+    const { candidates } = await loadAnonRoiCandidates(STUDY, SERIES);
+    expect(candidates[0].polygon.mosaicTile).toBeUndefined();
+  });
+});
+
+describe("向きがあるのに位置が無いシリーズ（向きの混ざったシリーズ）", () => {
+  it("「患者座標÷画素間隔」で当てずに、候補にしない", async () => {
+    fetchSeriesLayout.mockResolvedValue({ ...LAYOUT, zSpatial: null });
+    fetchRoiDocument.mockResolvedValue(docWith([savedRoi()]));
+    const { candidates, skipped } = await loadAnonRoiCandidates(STUDY, SERIES);
+    expect(candidates).toEqual([]);
+    expect(skipped).toEqual([{ label: "右上ラベル", reason: "noGeometry" }]);
+  });
+});
