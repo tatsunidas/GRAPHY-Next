@@ -50,6 +50,8 @@ final class ComputeJobStateMachine {
         OUTPUTS_TOO_LARGE("outputs-too-large"),
         /** 再起動で中断。 */
         INTERRUPTED("interrupted"),
+        /** 実行中に利用者が GPU（Colab のランタイム）を解放した。 */
+        RUNTIME_RELEASED("runtime-released"),
         INTERNAL("internal");
 
         final String code;

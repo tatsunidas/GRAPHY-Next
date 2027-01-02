@@ -101,6 +101,48 @@ class ComputeEgressServiceTest {
     }
 
     @Test
+    void auditKeepsHowTheConsentWasDecidedAndHowLongTheWindowWasShown() throws Exception {
+        ComputeEgressService.EgressRequest a = create();
+        svc.decide(a.id(), true, a.contentHash(), new ConsentRoute("button", 1234L));
+        ComputeEgressService.EgressRequest b = svc.create("seg-plugin", "Segmentation", "lab", List.of(), CODE,
+                CodeInspector.MAX_JOB_CHARS);
+        svc.decide(b.id(), false, null, new ConsentRoute("timeout", 270000L));
+        ComputeEgressService.EgressRequest c = svc.create("seg-plugin", "Segmentation", "lab", List.of(), CODE,
+                CodeInspector.MAX_JOB_CHARS);
+        svc.decide(c.id(), false, null, new ConsentRoute("remembered", -1L));
+        List<JsonNode> decided = auditLines().stream()
+                .filter(l -> l.path("event").asText().matches("egress-(approved|denied)")).toList();
+        assertEquals("button", decided.get(0).path("via").asText());
+        assertEquals(1234L, decided.get(0).path("shownMs").asLong());
+        assertEquals("timeout", decided.get(1).path("via").asText());
+        assertEquals("unknown", decided.get(2).path("via").asText(), "知らない経路はそのまま残さない");
+        assertFalse(decided.get(2).has("shownMs"), "分からない時間は 0 で埋めない");
+    }
+
+    @Test
+    void releasingMarksOnlyTheRunningJobsOnThatEndpoint() throws Exception {
+        ComputeJobLedger ledger = new ComputeJobLedger(new InMemoryComputeJobStore(), mapper, dir.resolve("jobs"),
+                java.time.Clock.systemUTC(), id -> new ComputeJobLedger.PluginFacts("p", "1", null));
+        ComputeJobRunner runner = new ComputeJobRunner(svc, endpoints, datasets, audit,
+                new com.vis.graphynext.plugin.PluginJobService(
+                        org.mockito.Mockito.mock(com.vis.graphynext.plugin.PluginRegistry.class)), mapper, ledger);
+        ComputeEgressService.EgressRequest r = create();
+        String running = ledger.create(r, List.of(), 60);
+        String queued = ledger.create(r, List.of(), 60);
+        String batch = ledger.createBatch(r, 60, false);
+        String item = ledger.createJob(batch, r, "k1", List.of());
+        ledger.start(running, null);
+        ledger.start(item, null);
+
+        assertEquals(0, runner.releasing("another"), "別の計算機のジョブは対象にしない");
+        assertFalse(ledger.isPaused(batch));
+        assertEquals(2, runner.releasing("lab"), "待ち（" + queued + "）は数えない");
+        assertTrue(ledger.isPaused(batch), "一括の待ちの組を、消える計算機へ走らせない");
+        assertEquals(2, auditLines().stream()
+                .filter(l -> l.path("event").asText().equals("compute-runtime-released")).count());
+    }
+
+    @Test
     void approvedTicketIsConsumedExactlyOnce() throws Exception {
         ComputeEgressService.EgressRequest r = create();
         assertTrue(svc.detail(r.id()).isPresent());

@@ -215,6 +215,10 @@ public class InferenceService {
     }
 
     public boolean decide(String id, boolean approve, String contentHash) {
+        return decide(id, approve, contentHash, ConsentRoute.UNKNOWN);
+    }
+
+    public boolean decide(String id, boolean approve, String contentHash, ConsentRoute route) {
         Session s = sessions.get(id);
         if (s == null) {
             return false;
@@ -223,7 +227,7 @@ public class InferenceService {
             if (s.state != State.PENDING || expired(s) || (approve && !s.contentHash.equals(contentHash))) {
                 return false;
             }
-            audit.append(event(approve ? "inference-approved" : "inference-denied", s));
+            audit.append(route.addTo(event(approve ? "inference-approved" : "inference-denied", s)));
             if (approve) {
                 s.state = State.APPROVED;
             } else {

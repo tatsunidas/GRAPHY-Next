@@ -341,6 +341,10 @@ public class ComputeEgressService {
      * @return 決定後の状態。対象が無い・期限切れ・決定済み・ハッシュ違いなら空
      */
     public Optional<Status> decide(String id, boolean approve, String contentHash) {
+        return decide(id, approve, contentHash, ConsentRoute.UNKNOWN);
+    }
+
+    public Optional<Status> decide(String id, boolean approve, String contentHash, ConsentRoute route) {
         EgressRequest r = current(id);
         if (r == null || r.status() != Status.PENDING) {
             return Optional.empty();
@@ -353,7 +357,7 @@ public class ComputeEgressService {
         if (!requests.replace(id, r, r.with(s))) {
             return Optional.empty(); // 同時に決定された
         }
-        audit.append(base(approve ? "egress-approved" : "egress-denied", r));
+        audit.append(route.addTo(base(approve ? "egress-approved" : "egress-denied", r)));
         if (!approve) {
             r.datasets().forEach(d -> datasets.discard(d.handle()));
         }
