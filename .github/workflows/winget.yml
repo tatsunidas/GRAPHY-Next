@@ -2,18 +2,24 @@ name: WinGet update
 
 # Release を公開したとき、winget（microsoft/winget-pkgs）へ版の更新の PR を出す。winget は新しい版に自動で追従しない。
 #   - Release の公開（下書きを `gh release edit vX.Y.Z --draft=false` で公開。プレリリースは除く）: 定義を作って PR を送る。
+#   - 定期（6 時間ごと）: 公開中の最新の Release が winget に無ければ PR を送る。Release のイベントはタグの時点の workflow で
+#     動くので、この workflow を含まないコミットから切ったタグでは起動しない。定期実行は常に main の workflow で動く。
 #   - 手動: `gh workflow run winget.yml -f tag=vX.Y.Z`。既定は送らない予行（定義を作って成果物に置くだけ）。
-#     送るときは `-f submit=true`。
+#     送るときは `-f submit=true`。タグを省くと公開中の最新の Release（定期実行と同じ経路）。
+# 同じ版の PR が 1 つでもあれば（開いている・マージ済み・閉じられた）送らない。閉じられた PR を送り直すなら手動で行う。
 # PR を出す道具は Microsoft の wingetcreate。従来型（classic）の個人アクセストークン（権限 public_repo）が要る
 # （secret `WINGET_CREATE_GITHUB_TOKEN`。fine-grained のトークンは wingetcreate が対応していない）。
 on:
   release:
     types: [released]
+  schedule:
+    - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
       tag:
-        description: "対象の公開済みタグ（例 v0.11.1）"
-        required: true
+        description: "対象の公開済みタグ（例 v0.11.1）。空なら公開中の最新"
+        required: false
+        default: ""
       submit:
         description: "winget-pkgs へ PR を送る（既定は送らない予行）"
         type: boolean
@@ -24,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: winget-${{ github.event.release.tag_name || inputs.tag }}
+  group: winget-${{ github.event.release.tag_name || inputs.tag || 'latest' }}
   cancel-in-progress: false
 
 env:
@@ -43,24 +49,28 @@ jobs:
         shell: pwsh
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      SUBMIT: ${{ github.event_name == 'release' || inputs.submit == true }}
+      SUBMIT: ${{ github.event_name == 'release' || github.event_name == 'schedule' || inputs.submit == true }}
     steps:
       - name: 版とインストーラの URL を決める
         id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:TAG -notmatch '^v(\d+\.\d+\.\d+)$') { throw "タグの形式が vX.Y.Z でない: $env:TAG" }
+          $tag = $env:TAG
+          if (-not $tag) {
+            # 公開中の最新（下書き・プレリリースは含まれない）
+            $tag = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name
+            if ($LASTEXITCODE -ne 0 -or -not $tag) { throw "公開中の最新の Release を取得できなかった" }
+          }
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+)$') { throw "タグの形式が vX.Y.Z でない: $tag" }
           $version = $Matches[1]
           $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$version/GRAPHY-Next.Setup.$version.exe"
-          # 下書きのリリース・無いタグはここで落ちる（インストーラは公開後でないと取得できない）。
-          Invoke-WebRequest -Uri $url -OutFile installer.exe
-          $sha = (Get-FileHash installer.exe -Algorithm SHA256).Hash.ToUpperInvariant()
           "version=$version" >> $env:GITHUB_OUTPUT
           "url=$url" >> $env:GITHUB_OUTPUT
-          "sha256=$sha" >> $env:GITHUB_OUTPUT
-          "版 $version / $url / SHA-256 $sha" >> $env:GITHUB_STEP_SUMMARY
+          "版 $version / $url" >> $env:GITHUB_STEP_SUMMARY
 
-      - name: winget にすでにあるか・PR が開いているかを見る
+      - name: winget にすでにあるか・同じ版の PR があるかを見る
         id: existing
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,10 +84,11 @@ jobs:
           } elseif ("$status" -notmatch '404') {
             throw "winget-pkgs を読めなかった: $status"
           } else {
-            $open = gh pr list --repo microsoft/winget-pkgs --state open --search "$env:PACKAGE_ID $env:VERSION in:title" --json number,title | ConvertFrom-Json
+            # 閉じられた PR も数える（却下されたものを定期実行が送り直さないように）。
+            $found = gh pr list --repo microsoft/winget-pkgs --state all --search "$env:PACKAGE_ID $env:VERSION in:title" --json number,title,state | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0) { throw "winget-pkgs の PR を検索できなかった" }
-            $hit = @($open | Where-Object { $_.title -match [regex]::Escape($env:PACKAGE_ID) -and $_.title -match "\b$([regex]::Escape($env:VERSION))\b" })
-            if ($hit.Count -gt 0) { $reason = "同じ版の PR が開いている: #$($hit[0].number)" }
+            $hit = @($found | Where-Object { $_.title -match [regex]::Escape($env:PACKAGE_ID) -and $_.title -match "(^|[^0-9.])$([regex]::Escape($env:VERSION))([^0-9.]|$)" })
+            if ($hit.Count -gt 0) { $reason = "同じ版の PR がある: #$($hit[0].number)（$($hit[0].state)）。送り直すなら手動で行う" }
           }
           if ($reason) {
             "skip=true" >> $env:GITHUB_OUTPUT
@@ -100,11 +111,13 @@ jobs:
         env:
           VERSION: ${{ steps.target.outputs.version }}
           URL: ${{ steps.target.outputs.url }}
-          SHA256: ${{ steps.target.outputs.sha256 }}
           WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_CREATE_GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
           # NSIS のインストーラは 32 bit の起動部を持ち、x86 と判定される。既存の定義（x64）に合わせて明示する。
+          # 下書きのリリース・無いタグはここで落ちる（インストーラは公開後でないと取得できない）。
+          Invoke-WebRequest -Uri $env:URL -OutFile installer.exe
+          $sha256 = (Get-FileHash installer.exe -Algorithm SHA256).Hash.ToUpperInvariant()
           ./wingetcreate.exe update $env:PACKAGE_ID --urls "$env:URL|x64" --version $env:VERSION --out manifests
           if ($LASTEXITCODE -ne 0) { throw "wingetcreate update が失敗した（終了コード $LASTEXITCODE）" }
           $installer = Get-ChildItem manifests -Recurse -Filter "$env:PACKAGE_ID.installer.yaml" | Select-Object -First 1
@@ -113,7 +126,7 @@ jobs:
           $want = @(
             "PackageVersion: $env:VERSION",
             "InstallerUrl: $env:URL",
-            "InstallerSha256: $env:SHA256",
+            "InstallerSha256: $sha256",
             "InstallerType: nullsoft",
             "Scope: user"
           )
