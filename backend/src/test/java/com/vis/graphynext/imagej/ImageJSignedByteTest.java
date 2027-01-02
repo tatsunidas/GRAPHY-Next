@@ -212,6 +212,58 @@ class ImageJSignedByteTest {
         }
     }
 
+    /** 12 bit の符号付きを 16 bit のセルに入れる。上位 4 bit は 0（符号拡張していない）。 */
+    private static final int[] S12 = { -2048, -1, 0, 2047 };
+
+    private static Attributes signed12() {
+        Attributes a = image(16, 1, 1);
+        a.setInt(Tag.BitsStored, VR.US, 12);
+        a.setInt(Tag.HighBit, VR.US, 11);
+        byte[] px = new byte[W * H * 2];
+        for (int i = 0; i < W * H; i++) {
+            int cell = S12[i % 4] & 0x0FFF;
+            px[2 * i] = (byte) cell;
+            px[2 * i + 1] = (byte) (cell >> 8);
+        }
+        a.setBytes(Tag.PixelData, VR.OW, px);
+        return a;
+    }
+
+    private static void assertSigned12(ImageJBridgeService.Loaded l) {
+        assertNotNull(l);
+        for (int i = 0; i < W * H; i++) {
+            float raw = l.cal() != null && l.cal().calibrated()
+                    ? (float) l.cal().getCValue(l.ip().get(i % W, i / W))
+                    : l.ip().getPixelValue(i % W, i / W);
+            assertEquals(S12[i % 4], raw, 0f, "画素 " + i);
+        }
+    }
+
+    @Test
+    void signed12BitInWordsKeepsItsSign(@TempDir Path dir) throws Exception {
+        assertSigned12(svc.openProcessor(file(dir, signed12(), UID.ExplicitVRLittleEndian), 0));
+    }
+
+    @Test
+    void compressedSigned12Bit(@TempDir Path dir) throws Exception {
+        PixelCodec codec = new PixelCodec(new DicomProperties());
+        Assumptions.assumeTrue(codec.available(), "OpenCV ネイティブが無い環境: " + codec.unavailableReason());
+        for (String ts : new String[] { UID.JPEGLSLossless, UID.JPEGLosslessSV1 }) {
+            Path f = dir.resolve(ts + ".dcm");
+            Attributes unsigned = signed12();
+            unsigned.setInt(Tag.PixelRepresentation, VR.US, 0);
+            CompressedFixtures.compressed(f, unsigned, ts);
+            Attributes ds;
+            try (org.dcm4che3.io.DicomInputStream in = new org.dcm4che3.io.DicomInputStream(f.toFile())) {
+                in.setIncludeBulkData(org.dcm4che3.io.DicomInputStream.IncludeBulkData.YES);
+                ds = in.readDataset();
+            }
+            ds.setInt(Tag.PixelRepresentation, VR.US, 1);
+            CompressedFixtures.write(f, ds, ts);
+            assertSigned12(svc.openProcessor(f, 0));
+        }
+    }
+
     @Test
     void unsigned8BitAnd16BitAreUnchanged(@TempDir Path dir) throws Exception {
         assertValues(svc.openProcessor(file(dir, image(8, 0, 1), UID.ExplicitVRLittleEndian), 0), 0, 1, 0, 0);

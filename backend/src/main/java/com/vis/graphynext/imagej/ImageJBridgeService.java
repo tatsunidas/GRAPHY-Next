@@ -7,6 +7,7 @@ package com.vis.graphynext.imagej;
 import com.vis.graphynext.anonymize.PixelCodec;
 import com.vis.graphynext.dicom.ParametricMapFrameExpander;
 import com.vis.graphynext.dicom.SeriesLayout;
+import com.vis.graphynext.dicom.StoredPixels;
 import com.vis.graphynext.dicom.store.DicomStorageService;
 import ij.IJ;
 import ij.ImageJ;
@@ -245,7 +246,7 @@ public class ImageJBridgeService {
                 }
             }
             Path readable = decoded != null ? decoded : path;
-            Loaded signed = signedByteProcessor(readable, frameIndex);
+            Loaded signed = signedProcessor(readable, frameIndex);
             return signed != null ? signed : openProcessorFile(readable, frameIndex);
         } catch (IOException e) {
             log.warn("[imagej] 画像を開けません: {} ({})", path.getFileName(), e.toString());
@@ -262,13 +263,14 @@ public class ImageJBridgeService {
     }
 
     /**
-     * 符号付き 8 bit の白黒画像（非圧縮のファイル）なら、BitsStored・符号・Rescale を当てた FloatProcessor を返す。
-     * それ以外は null。ImageJ の DICOM の読み込みは、これを 1 画素 2 バイトとして読む。
+     * 符号付きの白黒画像（非圧縮のファイル）のうち、8 bit か、16 bit で BitsStored が 16 未満のものは、
+     * BitsStored・符号・Rescale を当てた FloatProcessor を返す。それ以外は null。ImageJ の DICOM の読み込みは、
+     * 符号付き 8 bit を 1 画素 2 バイトとして読み、BitsStored の符号ビットを見ない（負の値が正になる）。
      */
-    private static Loaded signedByteProcessor(Path path, int frameIndex) throws IOException {
+    private static Loaded signedProcessor(Path path, int frameIndex) throws IOException {
         Attributes ds;
         try (DicomInputStream in = new DicomInputStream(path.toFile())) {
-            if (!isSignedByteGray(in.readDatasetUntilPixelData())) return null;
+            if (!needsSignedRead(in.readDatasetUntilPixelData())) return null;
         }
         try (DicomInputStream in = new DicomInputStream(path.toFile())) {
             in.setIncludeBulkData(DicomInputStream.IncludeBulkData.YES);
@@ -279,21 +281,23 @@ public class ImageJBridgeService {
         int n = width * height;
         int frame = Math.max(0, Math.min(frameIndex, ds.getInt(Tag.NumberOfFrames, 1) - 1));
         byte[] px = ds.getBytes(Tag.PixelData);
-        if (n <= 0 || px == null || px.length < (long) n * (frame + 1)) {
+        int bytes = ds.getInt(Tag.BitsAllocated, 8) / 8;
+        if (n <= 0 || px == null || px.length < (long) n * bytes * (frame + 1)) {
             throw new IOException("PixelData が足りません");
         }
-        if (ds.bigEndian() && ds.getVR(Tag.PixelData) == VR.OW) {
+        boolean bigEndian = ds.bigEndian();
+        if (bytes == 1 && bigEndian && ds.getVR(Tag.PixelData) == VR.OW) {
             px = VR.OW.toggleEndian(px, true); // 2 バイト単位で入れ替わっている並びを画素の順に戻す
         }
-        int bits = ds.getInt(Tag.BitsStored, 8);
-        int mask = (1 << bits) - 1;
-        int signBit = 1 << (bits - 1);
+        int bits = ds.getInt(Tag.BitsStored, bytes * 8);
         double slope = ds.getDouble(Tag.RescaleSlope, 1.0);
         double intercept = ds.getDouble(Tag.RescaleIntercept, 0.0);
         float[] f = new float[n];
         for (int i = 0; i < n; i++) {
-            int v = px[frame * n + i] & mask;
-            if ((v & signBit) != 0) v -= mask + 1;
+            int at = (frame * n + i) * bytes;
+            int cell = bytes == 1 ? px[at] & 0xFF
+                    : (px[at + (bigEndian ? 1 : 0)] & 0xFF) | ((px[at + (bigEndian ? 0 : 1)] & 0xFF) << 8);
+            long v = StoredPixels.value(cell, bits, true);
             f[i] = (float) (v * slope + intercept);
         }
         FloatProcessor fp = new FloatProcessor(width, height, f, null);
@@ -303,8 +307,9 @@ public class ImageJBridgeService {
         return new Loaded(fp, null);
     }
 
-    private static boolean isSignedByteGray(Attributes ds) {
-        return ds.getInt(Tag.BitsAllocated, 0) == 8
+    private static boolean needsSignedRead(Attributes ds) {
+        int allocated = ds.getInt(Tag.BitsAllocated, 0);
+        return (allocated == 8 || allocated == 16 && ds.getInt(Tag.BitsStored, 16) < 16)
                 && ds.getInt(Tag.PixelRepresentation, 0) == 1
                 && ds.getInt(Tag.SamplesPerPixel, 1) == 1
                 && ds.getString(Tag.PhotometricInterpretation, "").startsWith("MONOCHROME");
