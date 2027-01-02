@@ -75,7 +75,7 @@ describe("CSV の数式対策", () => {
     expect(glam).toHaveLength(1);
     const name = "GLCM_mean";
     const withRow = parseCsv(glamFeaturesCsv(new Proxy({}, { has: () => true, get: () => -2 }) as Record<string, number>, "=u", "@c"));
-    expect(withRow[1].slice(1), name).toEqual(["-2", "'=u", "'@c"]);
+    expect(withRow[1].slice(1), name).toEqual(["-2", "'=u", "'@c", ""]);
 
     const subjects = dataRow(subjectsCsv(new Map([["1.2", { code: "S001", patientId: "=1+1" }]]) as never, new Set(["1.2"])));
     expect(subjects).toEqual(["S001", "'=1+1", "1.2"]);

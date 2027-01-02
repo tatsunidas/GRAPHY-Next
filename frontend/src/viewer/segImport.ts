@@ -36,8 +36,9 @@ export type SegImportReason =
   | { kind: "pixelLength"; expected: number; actual: number }
   | { kind: "compressed" | "unsupportedBits" | "brokenCompression" | "labelValue" | "readFailed" | "noForeground" | "sizeMismatch" }
   | { kind: "tooLarge"; bytes: number }
+  | { kind: "notInteger"; frames: number; offset: [number, number] }
   | {
-    kind: "noRecord" | "otherSeries" | "positionMismatch" | "frameNotShown" | "frameUnknown" | "oblique" | "otherSpace" | "outside" | "vanished";
+    kind: "noRecord" | "otherSeries" | "positionMismatch" | "frameNotShown" | "frameUnknown" | "oblique" | "otherSpace" | "outside" | "vanished" | "shiftOtherSpace";
     frames: number;
   };
 
@@ -84,7 +85,7 @@ function readReason(e: unknown): SegImportReason {
   return { kind: "readFailed" };
 }
 
-export function rejectReasons(c: SegRejectCounts): SegImportReason[] {
+export function rejectReasons(c: SegRejectCounts, offset?: [number, number]): SegImportReason[] {
   const out: SegImportReason[] = [];
   if (c.sizeMismatch > 0) out.push({ kind: "sizeMismatch" });
   if (c.otherSeries > 0) out.push({ kind: "otherSeries", frames: c.otherSeries });
@@ -92,7 +93,8 @@ export function rejectReasons(c: SegRejectCounts): SegImportReason[] {
   if (c.noPosition > 0) out.push({ kind: "noRecord", frames: c.noPosition });
   if (c.frameNotShown > 0) out.push({ kind: "frameNotShown", frames: c.frameNotShown });
   if (c.frameUnknown > 0) out.push({ kind: "frameUnknown", frames: c.frameUnknown });
-  for (const kind of ["oblique", "otherSpace", "outside", "vanished"] as const) {
+  if (c.notInteger > 0) out.push({ kind: "notInteger", frames: c.notInteger, offset: offset ?? [0, 0] });
+  for (const kind of ["oblique", "otherSpace", "shiftOtherSpace", "outside", "vanished"] as const) {
     if (c[kind] > 0) out.push({ kind, frames: c[kind] });
   }
   return out;
@@ -151,6 +153,7 @@ export async function importSegForCurrentView(
     let reasons: SegImportReason[] = [];
     const regrids = new Map<string, RegridInfo>();
     let byPosition: number | undefined;
+    let offset: [number, number] | undefined;
     try {
       const r = await readDicomSegChunked(
         ctx.studyUid,
@@ -171,6 +174,7 @@ export async function importSegForCurrentView(
           if (!res) return;
           segments += res.segmentCount;
           if (res.regrid) regrids.set(JSON.stringify(res.regrid), res.regrid);
+          offset ??= res.offset;
           for (const key of Object.keys(rejected) as Array<keyof SegRejectCounts>) rejected[key] += res.rejected[key];
         },
         (info) => {
@@ -183,7 +187,7 @@ export async function importSegForCurrentView(
         summary.cancelled = true; // この SEG は利用者が断った
         continue;
       }
-      reasons = rejectReasons(rejected);
+      reasons = rejectReasons(rejected, offset);
       if (segments === 0 && totalRejected(rejected) === 0) reasons = [{ kind: "noForeground" }];
     } catch (e) {
       reasons = [readReason(e)];

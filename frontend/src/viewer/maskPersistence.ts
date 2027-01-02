@@ -113,7 +113,15 @@ function sanitizeRegrid(raw: unknown): RegridInfo | undefined {
   if (!from || !to || !GRID_TURNS.includes(r.turn!)) return undefined;
   const spacingFrom = pair(r.spacing?.from);
   const spacingTo = pair(r.spacing?.to);
-  return { from, to, turn: r.turn!, ...(spacingFrom && spacingTo ? { spacing: { from: spacingFrom, to: spacingTo } } : {}) };
+  const s = r.shift;
+  const shift = s && [s.right, s.down, s.rightMm, s.downMm].every((v) => Number.isFinite(v))
+    ? { right: s.right, down: s.down, rightMm: s.rightMm, downMm: s.downMm }
+    : undefined;
+  return {
+    from, to, turn: r.turn!,
+    ...(spacingFrom && spacingTo ? { spacing: { from: spacingFrom, to: spacingTo } } : {}),
+    ...(shift ? { shift } : {}),
+  };
 }
 
 /** backend から読んだメタ（JSON 文字列）の検証。必須項目が欠ける・壊れていれば null（そのマスクだけ戻さない）。 */

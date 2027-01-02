@@ -23,13 +23,14 @@ export async function importPhasedSeg(
   stacks: ReadonlyArray<ReadonlyArray<string>>,
   current: number,
   onProgress?: (frac: number) => void,
-): Promise<{ segmentationId: string; segmentCount: number; rejected: SegRejectCounts; regrid?: RegridInfo; byPosition?: number }> {
+): Promise<{ segmentationId: string; segmentCount: number; rejected: SegRejectCounts; regrid?: RegridInfo; offset?: [number, number]; byPosition?: number }> {
   const plan = planSegPhases(input, stacks, current);
   const parts = plan.mode === "shared" ? [[current, plan.groups.get(current)!] as const] : [...plan.groups];
   const rejected = emptyRejectCounts();
   const segments = new Set<number>();
   let segmentationId = "";
   let regrid: RegridInfo | undefined;
+  let offset: [number, number] | undefined;
   for (const [k, [t, part]] of parts.entries()) {
     const progress = (frac: number) => onProgress?.((k + frac) / parts.length);
     const labelmapIds = segmentationId && plan.mode === "each" ? phasePlanes(segmentationId, t) : undefined;
@@ -40,6 +41,7 @@ export async function importPhasedSeg(
     if (!res) continue;
     for (const key of Object.keys(rejected) as Array<keyof SegRejectCounts>) rejected[key] += res.rejected[key];
     regrid ??= res.regrid;
+    offset ??= res.offset;
     if (!res.segmentCount) continue;
     part.segments.forEach((s) => segments.add(s.number));
     if (!segmentationId) {
@@ -56,6 +58,7 @@ export async function importPhasedSeg(
     segmentCount: segments.size,
     rejected,
     ...(regrid ? { regrid } : {}),
+    ...(offset ? { offset } : {}),
     ...(plan.byPosition ? { byPosition: current + 1 } : {}),
   };
 }

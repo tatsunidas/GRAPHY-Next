@@ -279,6 +279,7 @@ export function SceneObjectPanel({
       // 格子が違って載せられなかった面と、そろえ直した内容（SEG だけ）
       const rejected = emptyRejectCounts();
       const regrids = new Map<string, RegridInfo>();
+      let offset: [number, number] | undefined;
       const source: SceneObjectSource = { origin: "server", seriesUid };
       setFetchProgress({ phase: "reading", done: 0, total: 0 });
       try {
@@ -307,6 +308,7 @@ export function SceneObjectPanel({
                 const placed = placeMaskFrames(result, geom, { segmentIndex: seg.number, sopToK, imageFrameOfReferenceUid });
                 for (const key of Object.keys(rejected) as Array<keyof SegRejectCounts>) rejected[key] += placed.rejected[key];
                 if (placed.regrid) regrids.set(JSON.stringify(placed.regrid), placed.regrid);
+                offset ??= placed.offset;
                 const lv = placed.lv;
                 return lv ? () => addRoiObject(lv, { name: seg.label || seg.description || undefined, color: rgb01(seg.color), source }) : null;
               });
@@ -345,7 +347,7 @@ export function SceneObjectPanel({
 
       const notes = [
         ...[...regrids.values()].map((r) => t("roiMgr.regrid.toast", { detail: regridText(t, r) })),
-        ...rejectReasons(rejected).map((r) => segReasonText(t, r)),
+        ...rejectReasons(rejected, offset).map((r) => segReasonText(t, r)),
       ];
       const head = added > 0 ? t("scene3d.serverFetchDone", { count: String(added) }) : segFailed > 0 ? t("scene3d.serverFetchSegFailed", { count: String(segFailed) }) : totalRejected(rejected) > 0 ? null : t("scene3d.serverFetchEmpty");
       setStatus([head, ...notes].filter(Boolean).join("\n"));

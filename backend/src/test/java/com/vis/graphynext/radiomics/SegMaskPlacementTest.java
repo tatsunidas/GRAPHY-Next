@@ -231,4 +231,101 @@ class SegMaskPlacementTest {
         String why = assertThrows(IllegalArgumentException.class, () -> load(dir, s, l -> timed(l, 1))).getMessage();
         assertTrue(why.contains("時相"));
     }
+
+    // ───────────── 位置だけがずれた SEG（面内の単位は画素。列 1 画素 = 1 mm、行 1 画素 = 2 mm） ─────────────
+
+    /** 向き・大きさ・間隔はそのままで、格子の原点を右へ {@code right}・下へ {@code down} 画素ずらした SEG。 */
+    private static Seg shifted(Seg t, double right, double down, boolean otherSpace) {
+        double[] origin = {t.origin()[0] + right, t.origin()[1] + down * 2};
+        return new Seg(t.x(), t.y(), t.cols(), t.rows(), t.spacing(), origin, false, otherSpace, true, false);
+    }
+
+    @Test
+    void wholePixelShiftIsRealignedAndRecorded(@TempDir Path dir) throws Exception {
+        // {右, 下}。塗りは患者座標で同じ所に作るので、そろえれば元の画素に戻る
+        int[][] shifts = {{1, 1}, {-1, -1}, {2, 0}, {0, -1}};
+        for (int[] d : shifts) {
+            RadiomicsMapEngine.LoadedVolume vol = load(dir, shifted(Seg.of(1, 0, 0, 1), d[0], d[1], false));
+            for (int z = 0; z < NZ; z++) assertEquals(TRUTH, painted(vol, z));
+            assertEquals(List.of(new MaskShift(d[0], d[1], d[0], d[1] * 2)), vol.maskShifts());
+        }
+    }
+
+    @Test
+    void shiftOfATurnedPlaneIsMeasuredInImageAxes(@TempDir Path dir) throws Exception {
+        for (double[] t : new double[][] {{-1, 0, 0, -1}, {0, -1, 1, 0}, {0, 1, 1, 0}}) {
+            RadiomicsMapEngine.LoadedVolume vol = load(dir, shifted(Seg.of(t[0], t[1], t[2], t[3]), 1, -1, false));
+            for (int z = 0; z < NZ; z++) assertEquals(TRUTH, painted(vol, z));
+            assertEquals(List.of(new MaskShift(1, -1, 1, -2)), vol.maskShifts());
+        }
+    }
+
+    @Test
+    void anUnshiftedMaskRecordsNothing(@TempDir Path dir) throws Exception {
+        assertEquals(List.of(), load(dir, Seg.of(1, 0, 0, 1)).maskShifts());
+        assertEquals(List.of(), load(dir, Seg.of(0, -1, 1, 0)).maskShifts());
+    }
+
+    @Test
+    void fractionalShiftIsRefused(@TempDir Path dir) {
+        String right = refusal(dir, shifted(Seg.of(1, 0, 0, 1), 0.5, 0, false));
+        assertTrue(right.contains("右へ 0.50 画素のずれ") && right.contains("整数個"), right);
+        String up = refusal(dir, shifted(Seg.of(1, 0, 0, 1), 0, -0.25, false));
+        assertTrue(up.contains("上へ 0.25 画素"), up);
+        String turned = refusal(dir, shifted(Seg.of(0, -1, 1, 0), -1.5, 0, false));
+        assertTrue(turned.contains("左へ 1.50 画素"), turned);
+    }
+
+    @Test
+    void shiftInAnotherFrameOfReferenceIsRefused(@TempDir Path dir) {
+        for (double right : new double[] {1, 0.5}) {
+            String why = refusal(dir, shifted(Seg.of(1, 0, 0, 1), right, 0, true));
+            assertTrue(why.contains("位置がずれていて") && why.contains("基準座標系"), why);
+        }
+    }
+
+    @Test
+    void shiftThatPushesPaintOutsideIsRefused(@TempDir Path dir) {
+        // 全面を塗った SEG を 1 画素ずらすと、端の列が画像の外に出る
+        Seg t = Seg.of(1, 0, 0, 1);
+        Seg seg = new Seg(t.x(), t.y(), t.cols(), t.rows(), t.spacing(), new double[] {1, 0}, false, false, true, true);
+        assertTrue(refusal(dir, seg).contains("外"));
+    }
+
+    /** マスクの面の位置を、法線方向（z）へ {@code dz} mm 動かす。 */
+    private static SeriesLayout lifted(SeriesLayout l, double dz) {
+        List<SeriesLayout.ZSpatial> spatial = l.zSpatial().stream().map(z -> new SeriesLayout.ZSpatial(z.z(), new double[] {
+                z.imagePositionPatient()[0], z.imagePositionPatient()[1], z.imagePositionPatient()[2] + dz})).toList();
+        return new SeriesLayout(l.nZ(), l.nC(), l.nT(), l.cDimension(), l.tDimension(), l.cells(), l.imageOrientationPatient(),
+                l.pixelSpacingRow(), l.pixelSpacingCol(), l.imageWidth(), l.imageHeight(), spatial, l.frameOfReferenceUID(),
+                l.pixelFormat(), l.axes());
+    }
+
+    @Test
+    void aPlaneBetweenTheSlicesIsRefused(@TempDir Path dir) throws Exception {
+        Seg s = Seg.of(1, 0, 0, 1);
+        for (double dz : new double[] {1.5, -1.5, 0.6}) {
+            String why = assertThrows(IllegalArgumentException.class, () -> load(dir, s, l -> lifted(l, dz))).getMessage();
+            assertTrue(why.contains("面に垂直な向き"), why);
+        }
+        // 丸めの誤差の範囲と、1 枚ぶんのずれ（面には重なる。範囲の外の面は使わない）は従来どおり
+        assertEquals(TRUTH, painted(load(dir, s, l -> lifted(l, 0.01)), 0));
+        RadiomicsMapEngine.LoadedVolume one = load(dir, s, l -> lifted(l, 3.0));
+        assertEquals(Set.of(), painted(one, 0));
+        assertEquals(TRUTH, painted(one, 1));
+    }
+
+    @Test
+    void aMaskOnAnotherSlicePitchStillTakesTheNearestPlane(@TempDir Path dir) throws Exception {
+        // 画像は 3 mm 間隔、マスクは 3.6 mm 間隔（別のスライス格子。位置だけのずれではないので、最も近い面を使う）
+        UnaryOperator<SeriesLayout> coarse = l -> {
+            List<SeriesLayout.ZSpatial> spatial = l.zSpatial().stream().map(z -> new SeriesLayout.ZSpatial(z.z(), new double[] {
+                    z.imagePositionPatient()[0], z.imagePositionPatient()[1], z.z() * 3.6 + 0.3})).toList();
+            return new SeriesLayout(l.nZ(), l.nC(), l.nT(), l.cDimension(), l.tDimension(), l.cells(), l.imageOrientationPatient(),
+                    l.pixelSpacingRow(), l.pixelSpacingCol(), l.imageWidth(), l.imageHeight(), spatial, l.frameOfReferenceUID(),
+                    l.pixelFormat(), l.axes());
+        };
+        RadiomicsMapEngine.LoadedVolume vol = load(dir, Seg.of(1, 0, 0, 1), coarse);
+        for (int z = 0; z < NZ; z++) assertEquals(TRUTH, painted(vol, z));
+    }
 }

@@ -84,7 +84,8 @@ describe("framesToLabelVolume: 向き・行列数・画素間隔の違う面", (
 
   it.each([
     ["oblique", { dirs: [[Math.cos(0.5), Math.sin(0.5)], [-Math.sin(0.5), Math.cos(0.5)]] as [P, P], origin: [0, 0] as P }, "oblique"],
-    ["格子がずれている", { dirs: ORIENTATIONS.rot180, origin: [17, 22] as P }, "positionMismatch"],
+    ["升目がずれている", { dirs: ORIENTATIONS.rot180, origin: [15.5, 22] as P }, "notInteger"],
+    ["ずれて基準座標系が違う", { dirs: ORIENTATIONS.rot180, origin: [17, 22] as P, forUid: "other" }, "shiftOtherSpace"],
     ["別の基準座標系", { dirs: ORIENTATIONS.rot90, forUid: "other" }, "otherSpace"],
     ["画像の外へはみ出す", { size: [COLS, ROWS] as [number, number], spacing: [4, 2] as [number, number], origin: [0, 0] as P, cells: undefined }, "outside"],
   ])("%s: 塗らずに理由を返す", (_name, spec, reason) => {
@@ -114,8 +115,14 @@ describe("segToDisplayMask: 体積の格子を渡したとき", () => {
     expect(r.ok).toBe(true);
     if (r.ok) expect(painted(r.mask, 1)).toEqual(sorted(truth));
   });
-  it("原点がずれた同じ大きさの面は適用しない", () => {
-    expect(segToDisplayMask(cutInput({ origin: [3, 0] }), geom, sopToK, "for")).toMatchObject({ ok: false, reason: "placement", why: "positionMismatch" });
+  it("整数画素だけずれた面はそろえて適用し、端数のずれは適用しない", () => {
+    const r = segToDisplayMask(cutInput({ origin: [2, -2] }), geom, sopToK, "for");
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(painted(r.mask, 0)).toEqual(sorted(truth));
+      expect(r.regrid?.shift).toEqual({ right: 2, down: -1, rightMm: 2, downMm: -2 });
+    }
+    expect(segToDisplayMask(cutInput({ origin: [3.5, 0] }), geom, sopToK, "for")).toMatchObject({ ok: false, reason: "placement", why: "notInteger", offset: [3.5, 0] });
   });
   it("別の基準座標系の、向きの違う面は適用しない", () => {
     expect(segToDisplayMask(cutInput({ dirs: ORIENTATIONS.rot90, forUid: "other" }), geom, sopToK, "for")).toMatchObject({ ok: false, reason: "placement", why: "otherSpace" });

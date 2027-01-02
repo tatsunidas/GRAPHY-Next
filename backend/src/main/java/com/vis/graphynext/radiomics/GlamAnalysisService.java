@@ -204,7 +204,7 @@ public class GlamAnalysisService {
         return new GlamAnalysis(GLAMFeatureType.values().length, bins, radius, roiVoxels, occupancy, radii,
                 self, selfRandom, cross, crossOmitted, matrices, diagonalOnly, features,
                 spacing, isotropic, resampledFrom, used, vol.lossyCompressed(),
-                vol.valueCalibration().valueUnit(), vol.valueCalibration().text());
+                vol.valueCalibration().valueUnit(), vol.valueCalibration().text(), vol.maskShifts());
     }
 
     /**

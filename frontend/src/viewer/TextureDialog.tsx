@@ -27,8 +27,10 @@ import {
   type TextureEstimate,
   type TextureJobStatus,
   type TextureMapRequest,
+  type MaskShift,
 } from "../api";
 import { HttpError } from "../http";
+import { MaskShiftNote } from "../radiomics/maskShiftNote";
 import { fetchSettings } from "../settings/settingsApi";
 import { CalibratedSeriesNote, PetCalibrationField, calibrationToSend, isCalibratedParametricMap, isPetModality, showsPetCalibration } from "../radiomics/PetCalibrationField";
 import type { CalibrationChoice } from "../radiomics/roiFeatureSettings";
@@ -94,6 +96,7 @@ export function TextureDialog({
   const [error, setError] = useState<string | null>(null);
   /** 非可逆圧縮の画像から作り終えた（警告を見せるため、閉じずに残す）。 */
   const [lossyDone, setLossyDone] = useState(false);
+  const [shiftDone, setShiftDone] = useState<MaskShift[] | null>(null);
   const jobIdRef = useRef<string | null>(null);
 
   const isGlam = familyKey === GLAM_FAMILY_KEY;
@@ -241,9 +244,12 @@ export function TextureDialog({
           setJob(next);
           if (next.state === "DONE" && next.result) {
             onCreated(next.result.seriesInstanceUid);
-            if (next.result.lossyCompressed) {
+            const shifts = next.result.maskShifts?.length ? next.result.maskShifts : null;
+            if (next.result.lossyCompressed || shifts) {
+              // 注記があるときは閉じずに残す
               setBusy(false);
-              setLossyDone(true);
+              setLossyDone(next.result.lossyCompressed);
+              setShiftDone(shifts);
             } else {
               onClose();
             }
@@ -295,6 +301,7 @@ export function TextureDialog({
     if (!(stride >= 1 && stride <= 32)) return setError(t("texture.err.stride"));
     // GLAM を全面マスクで回すと窓数が桁違いになる（backend も拒否する）。先に UI で止める。
     if (isGlam && !maskSeriesUid) return setError(t("texture.err.glamNeedsMask"));
+    setShiftDone(null);
     const req: TextureMapRequest = {
       studyInstanceUid: study.studyInstanceUid,
       sourceSeriesUid: targetSeriesUid,
@@ -488,6 +495,7 @@ export function TextureDialog({
 
         <div style={{ color: "#6b7785", fontSize: 11, marginTop: 6 }}>{t("texture.paramsNote")}</div>
         {error && <div style={errText}>{error}</div>}
+        <MaskShiftNote shifts={shiftDone} style={warnText} testId="texture-mask-shift" />
         {lossyDone && (
           <div style={warnText} data-testid="texture-lossy-warning">⚠ {t("radiomics.lossyWarning")}</div>
         )}

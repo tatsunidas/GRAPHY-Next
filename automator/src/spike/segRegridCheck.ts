@@ -3,7 +3,8 @@
  *
  * 実行:  cd automator && GRAPHY_TEST_PYTHON=<python> npx tsx src/spike/segRegridCheck.ts [例の名前...]
  *   塗りは、取り込んだ labelmap の画素番号を正解と 1 画素ずつ突き合わせる。行列数の違う例では、保存 →
- *   ビューアを開き直して、塗りと「そろえ直し」の表示が残ることも見る。
+ *   ビューアを開き直して、塗りと「そろえ直し」の表示が残ることも見る。同じ SEG で radiomics（ROI 特徴量）も
+ *   計算し、画素数と平均（塗りの画素は 500、他は 0）・そろえた量の記録・断る理由が画面の取り込みと同じことを見る。
  *   出力  automator/.results/seg-regrid-check/（撮影画像）
  *
  * 前提: backend jar・python（numpy・pydicom）。
@@ -25,16 +26,17 @@ const OUT = path.join(AUTOMATOR_ROOT, ".results", "seg-regrid-check");
 const PY = process.env.GRAPHY_TEST_PYTHON ?? "python3";
 const SYNTH = path.join(AUTOMATOR_ROOT, "src", "spike", "segRegridSynth.py");
 
-type Expect = "import" | "oblique" | "positionMismatch" | "otherSpace" | "outside";
+type Expect = "import" | "oblique" | "notInteger" | "shiftOtherSpace" | "otherSpace" | "outside";
 interface Case {
   name: string; ct: string; seg: string; expect: Expect; notice: boolean;
-  size: [number, number]; segSize: [number, number]; truth: number[][];
+  size: [number, number]; segSize: [number, number]; truth: number[][]; shift: [number, number] | null;
 }
 
 const REASON: Record<Exclude<Expect, "import">, RegExp> = {
   oblique: /斜め|oblique/i,
-  positionMismatch: /格子がずれて|grid is shifted/i,
-  otherSpace: /基準座標系|frame of reference/i,
+  notInteger: /画素の整数個ではありません（[右左上下]へ [0-9]+\.50 画素|not a whole number of pixels \([0-9]+\.50 px/,
+  shiftOtherSpace: /位置がずれていて、基準座標系|position is offset, and the frame of reference/,
+  otherSpace: /格子が表示中の画像と違い、基準座標系|grid differs from the displayed images/,
   outside: /はみ出|outside the image/i,
 };
 
@@ -62,7 +64,92 @@ async function diff(v: Page, truth: number[][]): Promise<{ missing: number; extr
 }
 
 /** 開き直しても「そろえ直し」が残ることを見る例。 */
-const REOPEN = ["rect-rot90", "half-size"];
+const REOPEN = ["rect-rot90", "half-size", "shift-whole"];
+/** radiomics の画面も撮る例（そろえて計算した注記と、断る理由）。 */
+const ANALYSIS_SCREEN = ["shift-whole", "shift-half"];
+
+/** 解析が返す理由（backend の文）。 */
+const REFUSAL: Record<Exclude<Expect, "import">, RegExp> = {
+  oblique: /斜め/,
+  notInteger: /ずれが画素の整数個のときだけ/,
+  shiftOtherSpace: /位置がずれていて、基準座標系/,
+  otherSpace: /格子が画像と違い、基準座標系/,
+  outside: /はみ出/,
+};
+
+/** 取り込みの通知と行に出る、そろえた量（1 画素の大きさは縦横の並びから）。 */
+function shiftWords(shift: [number, number]): RegExp {
+  const [r, d] = shift;
+  return new RegExp(`位置のずれ ${r > 0 ? "右" : "左"}へ ${Math.abs(r)} 画素（[0-9.]+ mm）・${d > 0 ? "下" : "上"}へ ${Math.abs(d)} 画素（[0-9.]+ mm）`);
+}
+
+interface FeatureResult {
+  rows: { column: string; value: number | null }[];
+  provenance: { maskShifts?: { right: number; down: number; rightMm: number; downMm: number }[] };
+  roiSize: { initialVoxels: number };
+}
+
+/** ROI 特徴量を backend で計算する（一次統計だけ）。 */
+async function analyze(port: number): Promise<{ result?: FeatureResult; error?: string }> {
+  const base = `http://127.0.0.1:${port}`;
+  const get = async <T>(url: string) => (await (await fetch(base + url)).json()) as T;
+  const study = (await get<{ studyInstanceUid: string }[]>("/api/studies"))[0].studyInstanceUid;
+  const series = await get<{ seriesInstanceUid: string; modality: string }[]>(`/api/studies/${study}/series`);
+  const uid = (m: string) => series.find((s) => s.modality === m)!.seriesInstanceUid;
+  const settings: Record<string, string> = {};
+  for (const k of ["IntensityVolumeHistogram", "LocalIntensityFeatures", "Shape2D", "GLCM", "GLRLM", "GLSZM", "GLDZM", "GLAM",
+    "NGTDM", "NGLDM", "Homological", "Fractal", "IntensityHistogram", "Morphological"]) settings[`BOOL_enable${k}`] = "0";
+  settings.BOOL_enableIntensityBasedStatistics = "1";
+  const r = await fetch(`${base}/api/radiomics/features/jobs`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ studyInstanceUid: study, sourceSeriesUid: uid("CT"), maskSeriesUid: uid("SEG"), maskChannel: 0, channel: 0, timePoint: 0, settings, recompute: true }),
+  });
+  if (!r.ok) return { error: `HTTP ${r.status} ${await r.text()}` };
+  const { jobId } = (await r.json()) as { jobId: string };
+  for (let i = 0; i < 600; i++) {
+    const st = await get<{ state: string; result?: FeatureResult; error?: string }>(`/api/radiomics/features/jobs/${jobId}`);
+    if (st.state === "DONE") return { result: st.result };
+    if (st.state === "FAILED" || st.state === "CANCELLED") return { error: st.error ?? st.state };
+    await new Promise((res) => setTimeout(res, 500));
+  }
+  return { error: "timeout" };
+}
+
+async function checkAnalysis(port: number, c: Case): Promise<void> {
+  const a = await analyze(port);
+  if (c.expect !== "import") {
+    check(!a.result && REFUSAL[c.expect].test(a.error ?? ""), `★ ${c.name}: 解析も同じ理由で計算しない`, a.error?.slice(0, 200) ?? "計算した");
+    return;
+  }
+  const voxels = c.truth.reduce((n, t) => n + t.length, 0);
+  const mean = a.result?.rows.find((x) => x.column.endsWith("_Mean"))?.value;
+  check(a.result?.roiSize.initialVoxels === voxels && mean === 500, `★ ${c.name}: 解析の画素数と平均が正解どおり`, { voxels: a.result?.roiSize.initialVoxels, want: voxels, mean, error: a.error?.slice(0, 200) });
+  const got = (a.result?.provenance.maskShifts ?? []).map((s) => [s.right, s.down]);
+  check(JSON.stringify(got) === JSON.stringify(c.shift ? [c.shift] : []), `★ ${c.name}: 解析のそろえ直しの記録が ${c.shift ? "残る" : "残らない"}`, a.result?.provenance.maskShifts);
+}
+
+/** ROI 特徴量の画面で計算して撮る。 */
+async function analysisScreen(driver: DesktopDriver, v: Page, c: Case): Promise<void> {
+  await v.getByTestId("viewer2d-menu-analysis").click();
+  const feat = await driver.waitForNewPage(() => v.getByTestId("menu-roi-features").click(), (u: string) => u.includes("#radiomics-features"));
+  try {
+    await feat.getByTestId("roifeat-mask").waitFor({ state: "visible", timeout: 30_000 });
+    await feat.waitForTimeout(2_000);
+    const seg = await feat.getByTestId("roifeat-mask").locator("option").nth(1).getAttribute("value");
+    await feat.getByTestId("roifeat-mask").selectOption(seg!);
+    await feat.waitForTimeout(1_000);
+    await feat.getByTestId("roifeat-run").click();
+    const target = feat.getByTestId(c.expect === "import" ? "roifeat-mask-shift" : "roifeat-error");
+    await target.waitFor({ state: "visible", timeout: 300_000 });
+    const text = await target.innerText();
+    await target.scrollIntoViewIfNeeded();
+    await feat.screenshot({ path: path.join(OUT, `${c.name}-analysis.png`) });
+    const ok = c.expect === "import" ? shiftWords(c.shift!).test(text.replace("位置をそろえ直して計算しました（", "位置のずれ ")) : REFUSAL[c.expect].test(text);
+    check(ok, `★ ${c.name}: 解析の画面に${c.expect === "import" ? "そろえた量" : "理由"}が出る`, text.replace(/\s+/g, " "));
+  } finally {
+    await feat.close().catch(() => undefined);
+  }
+}
 
 async function openViewer(driver: DesktopDriver, dialogs: string[]): Promise<Page> {
   const main = driver.page;
@@ -129,6 +216,7 @@ async function run(driver: DesktopDriver, c: Case): Promise<void> {
       const noteText = (await note.count()) ? await note.first().innerText() : "";
       const inToast = /そろえ直し|realigned/i.test(toastText);
       check(inToast === c.notice && !!noteText === c.notice, `${c.name}: そろえ直しの通知と行の表示が ${c.notice ? "出る" : "出ない"}`, { toastText, noteText });
+      if (c.shift) check(shiftWords(c.shift).test(toastText) && shiftWords(c.shift).test(noteText), `★ ${c.name}: 通知と行に向きと量が出る`, { toastText, noteText });
       if (REOPEN.includes(c.name)) {
         await v.waitForTimeout(8_000);
         await v.close();
@@ -144,6 +232,8 @@ async function run(driver: DesktopDriver, c: Case): Promise<void> {
       check(rows === 0, `★ ${c.name}: 塗りが入らない`, { rows, toastText });
       check(REASON[c.expect].test(resultText), `★ ${c.name}: 理由を出して断る`, resultText.replace(/\s+/g, " ").slice(0, 300) || { toastText, dialogs });
     }
+    await checkAnalysis(driver.ports.http, c);
+    if (ANALYSIS_SCREEN.includes(c.name)) await analysisScreen(driver, v, c);
   } finally {
     await v.close().catch(() => undefined);
   }

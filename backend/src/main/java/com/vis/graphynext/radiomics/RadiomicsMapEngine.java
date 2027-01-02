@@ -27,6 +27,7 @@ import org.springframework.stereotype.Service;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.LinkedHashSet;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -73,7 +74,8 @@ public class RadiomicsMapEngine {
      * 計算結果と、その途中結果のキー。派生シリーズの取り込みが済んだら
      * {@link #discardCheckpoints} で途中結果を消す（失敗・キャンセルでは残して、再投入で続きから）。
      */
-    public record Computed(MapResult map, String checkpointKey, int checkpointSlices, int restoredSlices) {
+    public record Computed(MapResult map, String checkpointKey, int checkpointSlices, int restoredSlices,
+                           List<MaskShift> maskShifts) {
     }
 
     /** マップ計算結果（source 次元の float ボリューム＋幾何）。 */
@@ -141,7 +143,20 @@ public class RadiomicsMapEngine {
             ValueCalibration valueCalibration,
             double[] normalPositionsMm,
             boolean rectified,
-            double[] originLps) {
+            double[] originLps,
+            List<MaskShift> maskShifts) {
+
+        /** そろえ直しの記録なし（従来の呼び出し元・試験用）。 */
+        public LoadedVolume(ImagePlus image, ImagePlus mask, int width, int height, int slices, int label,
+                            boolean hasMask, Calibration calibration, double[] imageOrientationPatient,
+                            double pixelSpacingRow, double pixelSpacingCol, Map<Integer, double[]> ippByZ,
+                            String[] sopPerZ, String frameOfReferenceUid, TextureResampling.Grid resampling,
+                            boolean lossyCompressed, ValueCalibration valueCalibration, double[] normalPositionsMm,
+                            boolean rectified, double[] originLps) {
+            this(image, mask, width, height, slices, label, hasMask, calibration, imageOrientationPatient,
+                    pixelSpacingRow, pixelSpacingCol, ippByZ, sopPerZ, frameOfReferenceUid, resampling,
+                    lossyCompressed, valueCalibration, normalPositionsMm, rectified, originLps, List.of());
+        }
 
         /** 格子の原点の記録なし（従来の呼び出し元・試験用）。再スライスはできない。 */
         public LoadedVolume(ImagePlus image, ImagePlus mask, int width, int height, int slices, int label,
@@ -152,7 +167,7 @@ public class RadiomicsMapEngine {
                             boolean rectified) {
             this(image, mask, width, height, slices, label, hasMask, calibration, imageOrientationPatient,
                     pixelSpacingRow, pixelSpacingCol, ippByZ, sopPerZ, frameOfReferenceUid, resampling,
-                    lossyCompressed, valueCalibration, normalPositionsMm, rectified, null);
+                    lossyCompressed, valueCalibration, normalPositionsMm, rectified, null, List.of());
         }
 
         /**
@@ -166,7 +181,7 @@ public class RadiomicsMapEngine {
                             boolean lossyCompressed, ValueCalibration valueCalibration) {
             this(image, mask, width, height, slices, label, hasMask, calibration, imageOrientationPatient,
                     pixelSpacingRow, pixelSpacingCol, ippByZ, sopPerZ, frameOfReferenceUid, resampling,
-                    lossyCompressed, valueCalibration, null, false, null);
+                    lossyCompressed, valueCalibration, null, false, null, List.of());
         }
 
         /** 校正の記録なし（従来の呼び出し元・試験用）。 */
@@ -177,7 +192,7 @@ public class RadiomicsMapEngine {
                             boolean lossyCompressed) {
             this(image, mask, width, height, slices, label, hasMask, calibration, imageOrientationPatient,
                     pixelSpacingRow, pixelSpacingCol, ippByZ, sopPerZ, frameOfReferenceUid, resampling,
-                    lossyCompressed, ValueCalibration.UNSET, null, false, null);
+                    lossyCompressed, ValueCalibration.UNSET, null, false, null, List.of());
         }
     }
 
@@ -489,9 +504,10 @@ public class RadiomicsMapEngine {
 
         // マスク（任意）。無ければ全面マスク（LABEL で塗り）。ある場合は IOP/IPP で Z 整列。
         boolean hasMask = maskSeriesUid != null && !maskSeriesUid.isBlank();
+        Set<MaskShift> maskShifts = new LinkedHashSet<>(); // 位置をそろえ直したマスクの記録（結果に注記する）
         ImagePlus mask = buildMask(studyInstanceUid, maskSeriesUid, maskChannel, tp, w, h, nZ, label,
                 layout.imageOrientationPatient(), ippByZ, targetLayout,
-                layout.pixelSpacingCol(), layout.pixelSpacingRow(), layout.frameOfReferenceUID());
+                layout.pixelSpacingCol(), layout.pixelSpacingRow(), layout.frameOfReferenceUID(), maskShifts);
 
         double[] rectifiedOrigin = null;
         if (rectify) {
@@ -595,7 +611,8 @@ public class RadiomicsMapEngine {
         }
         return new LoadedVolume(img, mask, w, h, nZ, label, hasMask, finalCal,
                 layout.imageOrientationPatient(), layout.pixelSpacingRow(), layout.pixelSpacingCol(),
-                ippByZ, sopPerZ, layout.frameOfReferenceUID(), grid, lossy, valueCal, normalPositions, rectify, originLps);
+                ippByZ, sopPerZ, layout.frameOfReferenceUID(), grid, lossy, valueCal, normalPositions, rectify, originLps,
+                List.copyOf(maskShifts));
     }
 
     /** 画素値に係数を掛ける（float のまま。NaN は NaN のまま）。PET の SUV 校正だけが使う。 */
@@ -722,7 +739,7 @@ public class RadiomicsMapEngine {
                 built.displayName(),
                 vol.imageOrientationPatient(),
                 vol.pixelSpacingRow(), vol.pixelSpacingCol(),
-                ippList, sopList, vol.frameOfReferenceUid(), vol.lossyCompressed(), vol.valueCalibration()), ckptKey, nZ, restoredCount[0]);
+                ippList, sopList, vol.frameOfReferenceUid(), vol.lossyCompressed(), vol.valueCalibration()), ckptKey, nZ, restoredCount[0], vol.maskShifts());
     }
 
     /**
@@ -888,7 +905,7 @@ public class RadiomicsMapEngine {
                                int w, int h, int nZ, int label,
                                double[] targetIop, Map<Integer, double[]> targetIppByZ,
                                SliceLayout targetLayout, double targetPixelCol, double targetPixelRow,
-                               String targetFrameOfReference)
+                               String targetFrameOfReference, Set<MaskShift> shifts)
             throws IOException {
         if (maskSeriesUid == null || maskSeriesUid.isBlank()) {
             log.info("[texture] mask: none specified -> full-face mask (label={})", label);
@@ -1007,6 +1024,10 @@ public class RadiomicsMapEngine {
                 throw new IllegalArgumentException("マスクの格子が画像と違い、基準座標系（Frame of Reference UID）が同じと確かめられません。");
             }
         }
+        if (inPlane) {
+            requireAligned(maskRaw, maskIpp, mapZ, geomOk ? normal : null, ml, targetIop, targetIppByZ, targetLayout,
+                    targetPixelCol, targetPixelRow, w, h, targetFrameOfReference, shifts);
+        }
         int shifted = 0;
         ImageStack ms = new ImageStack(w, h);
         for (int z = 0; z < nZ; z++) {
@@ -1044,6 +1065,106 @@ public class RadiomicsMapEngine {
         ImagePlus out = new ImagePlus("texture-mask", ms);
         out.setProp(PROP_GEOMETRY_ALIGNED, geomOk ? "1" : "0");
         return out;
+    }
+
+    /**
+     * 塗りのあるマスクの面が、位置をそろえて当てられるか（画面の取り込みと同じ規則）。当てられなければ理由を添えて断り、
+     * 位置だけがずれていてそろえた量は {@code shifts} に足す。
+     *
+     * <p>面内: 画素間隔が同じなら、ずれが画素のちょうど整数個のときだけ当てる。大きさも同じ面が整数個ずれているときは、
+     * 基準座標系が同じと確かめられることが条件。面に垂直な向き: スライスの間隔が画像と同じ並びなのに、対象の範囲で
+     * どのスライスの面にも重ならないマスクは当てない（位置だけがずれている）。スライスの間隔が違うマスク（最も近い面を
+     * 使う）と、範囲の外の面は、従来どおり。
+     */
+    private static void requireAligned(ByteProcessor[] maskRaw, double[][] maskIpp, int[] mapZ, double[] normal,
+                                       SeriesLayout ml, double[] targetIop, Map<Integer, double[]> targetIppByZ,
+                                       SliceLayout targetLayout, double targetPixelCol, double targetPixelRow,
+                                       int w, int h, String targetFrameOfReference, Set<MaskShift> shifts) {
+        boolean sameSpace = ml.frameOfReferenceUID() != null && ml.frameOfReferenceUID().equals(targetFrameOfReference);
+        boolean sameSlicePitch = normal != null && samePitch(maskIpp, normal, targetLayout.nominalSpacing(),
+                Math.max(0.01, 0.05 * Math.min(targetPixelCol, targetPixelRow)));
+        for (int mz = 0; mz < maskRaw.length; mz++) {
+            ByteProcessor raw = maskRaw[mz];
+            if (raw == null || maskIpp[mz] == null || !painted(raw)) {
+                continue;
+            }
+            // 面内のずれは、その面がいちばん近い対象のスライスと比べる（チルトでは面内の原点がスライスごとに違う）
+            int nearest = -1;
+            double distance = Double.MAX_VALUE;
+            for (int z = 0; z < mapZ.length; z++) {
+                double[] p = targetIppByZ.get(z);
+                if (p == null) continue;
+                double d = normal == null ? (mapZ[z] == mz ? 0 : Double.MAX_VALUE)
+                        : Math.abs(dot(p, normal) - dot(maskIpp[mz], normal));
+                if (d < distance) {
+                    distance = d;
+                    nearest = z;
+                }
+            }
+            if (nearest < 0) {
+                continue;
+            }
+            MaskGeometry.Plane mp = new MaskGeometry.Plane(ml.imageOrientationPatient(), ml.pixelSpacingCol(),
+                    ml.pixelSpacingRow(), maskIpp[mz]);
+            MaskGeometry.Plane tp = new MaskGeometry.Plane(targetIop, targetPixelCol, targetPixelRow,
+                    targetIppByZ.get(nearest));
+            if (!mp.usable() || !tp.usable()) {
+                continue;
+            }
+            double gap = Math.max(targetLayout.localGap(nearest), targetLayout.nominalSpacing());
+            boolean beyond = normal != null && distance >= (gap > 0 ? gap : 1.0) - MaskGeometry.toleranceMm(tp);
+            if (beyond) {
+                continue; // 対象の範囲の外の面
+            }
+            MaskGeometry.Alignment a = MaskGeometry.align(mp, raw.getWidth(), raw.getHeight(), tp, w, h);
+            if (a != null && a.shifted() && !sameSpace) {
+                throw new IllegalArgumentException(
+                        "マスクの位置がずれていて、基準座標系（Frame of Reference UID）が同じと確かめられません。");
+            }
+            if (a != null && !a.whole()) {
+                throw new IllegalArgumentException("マスクの位置が画像と合いません（" + offsetText(a.right(), a.down())
+                        + "のずれ）。ずれが画素の整数個のときだけ、そろえて計算します。");
+            }
+            if (sameSlicePitch && distance > MaskGeometry.toleranceMm(tp)) {
+                throw new IllegalArgumentException(String.format(
+                        "マスクの位置が画像と合いません（面に垂直な向きに %.2f mm のずれ）。どのスライスの面にも重ならないマスクは計算に使いません。",
+                        distance));
+            }
+            if (a != null && a.shifted()) {
+                int right = (int) Math.rint(a.right()), down = (int) Math.rint(a.down());
+                shifts.add(new MaskShift(right, down, right * targetPixelCol, down * targetPixelRow));
+            }
+        }
+    }
+
+    /** マスクの面どうしの距離が、どれも対象のスライス間隔の整数倍か（1 枚だけのマスクは同じとみなす）。 */
+    private static boolean samePitch(double[][] maskIpp, double[] normal, double pitch, double tol) {
+        double first = Double.NaN;
+        for (double[] p : maskIpp) {
+            if (p == null) continue;
+            double at = dot(p, normal);
+            if (Double.isNaN(first)) {
+                first = at;
+            } else if (pitch > 0 && Math.abs(at - first - Math.rint((at - first) / pitch) * pitch) > tol) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 整数個でないずれの向きと量（画素）。 */
+    private static String offsetText(double right, double down) {
+        List<String> parts = new ArrayList<>();
+        if (Math.abs(right) >= 0.005) parts.add(String.format("%sへ %.2f 画素", right > 0 ? "右" : "左", Math.abs(right)));
+        if (Math.abs(down) >= 0.005) parts.add(String.format("%sへ %.2f 画素", down > 0 ? "下" : "上", Math.abs(down)));
+        return String.join("・", parts);
+    }
+
+    private static boolean painted(ByteProcessor bp) {
+        for (byte v : (byte[]) bp.getPixels()) {
+            if (v != 0) return true;
+        }
+        return false;
     }
 
     /** ImageProcessor を w×h に（必要なら nearest 補間）合わせ、値 ≥ 0.5 を label に二値化した ByteProcessor。 */

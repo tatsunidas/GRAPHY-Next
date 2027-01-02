@@ -7,6 +7,7 @@ import { useState, type CSSProperties } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { SegCandidate, SegImportOutcome, SegImportReason } from "../viewer/segImport";
 import type { RegridInfo } from "../viewer/segRegrid";
+import { shiftText } from "../viewer/shiftText";
 import { hasRtProblem, type RtStructOutcome } from "../viewer/rtstructImport";
 
 type T = ReturnType<typeof useI18n>["t"];
@@ -25,6 +26,7 @@ export function regridText(t: T, r: RegridInfo): string {
   const mm = (v: [number, number]) => `${Number(v[0].toFixed(3))}×${Number(v[1].toFixed(3))}`;
   if (r.from[0] !== r.to[0] || r.from[1] !== r.to[1]) parts.push(`${r.from[0]}×${r.from[1]} → ${r.to[0]}×${r.to[1]}`);
   else if (r.spacing) parts.push(t("roiMgr.regrid.spacing", { from: mm(r.spacing.from), to: mm(r.spacing.to) }));
+  if (r.shift) parts.push(t("roiMgr.regrid.shift", { amount: shiftText(t, r.shift) }));
   if (r.turn !== "none") parts.push(t(`roiMgr.regrid.${r.turn}`));
   return parts.join(t("roiMgr.regrid.separator"));
 }
@@ -36,6 +38,8 @@ export function segReasonText(t: T, r: SegImportReason): string {
         { expected: r.expected.toLocaleString("en-US"), actual: r.actual.toLocaleString("en-US") });
     case "tooLarge":
       return t("roiMgr.segReason.tooLarge", { mb: Math.round(r.bytes / 1048576) });
+    case "notInteger":
+      return t("roiMgr.segReason.notInteger", { n: r.frames, amount: shiftText(t, { right: r.offset[0], down: r.offset[1] }, 2) });
     case "noRecord":
     case "otherSeries":
     case "positionMismatch":
@@ -43,6 +47,7 @@ export function segReasonText(t: T, r: SegImportReason): string {
     case "frameUnknown":
     case "oblique":
     case "otherSpace":
+    case "shiftOtherSpace":
     case "outside":
     case "vanished":
       return t(`roiMgr.segReason.${r.kind}`, { n: r.frames });

@@ -27,7 +27,7 @@ export type CutSegApplyFail =
 
 export type CutSegMask =
   | { ok: true; mask: Uint8Array; foregroundVoxels: number; regrid?: RegridInfo }
-  | { ok: false; reason: CutSegApplyFail; detail?: string; why?: keyof SegRejectCounts; frames?: number };
+  | { ok: false; reason: CutSegApplyFail; detail?: string; why?: keyof SegRejectCounts; frames?: number; offset?: [number, number] };
 
 /** 適用するセグメントを決める。 */
 export function pickCutSegment(r: SegImportResult): SegImportSegment | null {
@@ -52,6 +52,7 @@ export function segToDisplayMask(
   let regrid: RegridInfo | undefined;
   let why: keyof SegRejectCounts | undefined;
   let refused = 0;
+  let offset: [number, number] | undefined;
   for (const f of framesOfOneTime(seg.frames, sopToK)) {
     const ks = gridIndexOfRef(sopToK, f.referencedSopInstanceUid, f.referencedFrameNumbers);
     if (!ks.length || ks.some((k) => k < 0 || k >= nz)) {
@@ -63,6 +64,7 @@ export function segToDisplayMask(
     if (placed.reject) {
       why ??= placed.reject;
       refused++;
+      offset ??= placed.offset;
       continue;
     }
     regrid ??= placed.regrid;
@@ -76,7 +78,7 @@ export function segToDisplayMask(
       }
     }
   }
-  if (why) return { ok: false, reason: "placement", why, frames: refused };
+  if (why) return { ok: false, reason: "placement", why, frames: refused, ...(offset ? { offset } : {}) };
   if (outside > 0) return { ok: false, reason: "frames-outside", detail: String(outside) };
   if (fg === 0) return { ok: false, reason: "empty" };
   return { ok: true, mask, foregroundVoxels: fg, ...(regrid ? { regrid } : {}) };

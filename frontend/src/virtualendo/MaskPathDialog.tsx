@@ -95,7 +95,7 @@ export function MaskPathDialog({ loaded, onClose }: { loaded: LoadedVolume; onCl
       const lv = totalRejected(rejected) > 0 ? null : (placed?.lv ?? null);
       if (!lv) {
         const onlySize = totalRejected(rejected) === rejected.sizeMismatch;
-        const reasons = onlySize ? undefined : rejectReasons(rejected).map((r) => segReasonText(t, r)).join(" ");
+        const reasons = onlySize ? undefined : rejectReasons(rejected, placed?.offset).map((r) => segReasonText(t, r)).join(" ");
         result = { kind: "error", key: "mismatch", name: src.label, ...(reasons ? { reasons } : {}) };
       } else {
         const p = labelVolumeToPath(lv);

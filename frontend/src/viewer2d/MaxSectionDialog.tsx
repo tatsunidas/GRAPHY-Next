@@ -19,6 +19,7 @@ import { formatAreaMm2, formatPositionMm } from "../radiomics/maxSection";
 import { emitRoiReveal } from "../viewer/roiReveal";
 import { isSliceNavigationLocked } from "../viewer/sliceNavigationLock";
 import { emitToast } from "../viewer/toast";
+import { maskShiftMessage } from "../radiomics/maskShiftNote";
 
 interface Props {
   studyUid: string;
@@ -86,9 +87,9 @@ export function MaxSectionDialog({ studyUid, seriesUid, onClose }: Props) {
         frame: r.best.frame >= 0 ? r.best.frame : null,
         seriesUid,
       });
-      emitToast(t("roiFeat.maxSection.toast", {
+      emitToast([t("roiFeat.maxSection.toast", {
         pos: formatPositionMm(r.best.positionMm), area: formatAreaMm2(r.best.areaMm2),
-      }));
+      }), maskShiftMessage(t, r.maskShifts)].filter(Boolean).join(" "));
       onClose();
     } catch (e) {
       setMsg(e instanceof Error ? e.message : String(e));

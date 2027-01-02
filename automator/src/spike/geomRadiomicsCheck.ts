@@ -250,13 +250,13 @@ function framesOf(g: Grid, planes: Uint8Array[], rows: number, cols: number, ipp
 }
 
 async function makeSeg(t: Truth, g: Grid, desc: string, S: Uint8Array[], E: Uint8Array[], rows: number, cols: number,
-                       ippOrder?: number[]): Promise<string> {
+                       ippOrder?: number[], frameOfReferenceUID: string | null = null): Promise<string> {
   const gaps = [...g.nPos].sort((a, b) => a - b).map((v, i, a) => (i ? v - a[i - 1] : 0)).slice(1);
   const strip = (fr: ReturnType<typeof framesOf>) => fr.map(({ _r, _c, ...rest }) => rest);
   const r = await post("/api/dicom/seg", {
     studyInstanceUid: t.studyUid, seriesInstanceUid: g.s.seriesUid, rows, columns: cols,
     imageOrientationPatient: g.s.iop, pixelSpacing: g.s.pixelSpacing,
-    sliceThickness: gaps.length ? Math.min(...gaps) : 1, frameOfReferenceUID: null,
+    sliceThickness: gaps.length ? Math.min(...gaps) : 1, frameOfReferenceUID,
     seriesDescription: desc,
     segments: [
       { number: 1, label: "S", color: [255, 0, 0], description: null, frames: strip(framesOf(g, S, rows, cols, ippOrder)) },
@@ -484,18 +484,78 @@ async function runShapes(truth: Truth, g: Grid, srcUid: string, label: string, S
                          opts: { segMasks?: { S: Sampled; E: Sampled; R: number; C: number }; ippOrder?: number[]; id?: string } = {}) {
   const sS = opts.segMasks?.S ?? sample(g, S), sE = opts.segMasks?.E ?? sample(g, E);
   const R = opts.segMasks?.R ?? g.s.rows, C = opts.segMasks?.C ?? g.s.cols;
-  const seg = await makeSegFor(truth, g, srcUid, `GEOMR ${label}`, sS.planes, sE.planes, R, C, opts.ippOrder);
+  // 格子が画像と違うマスクは、基準座標系が同じと分かるときだけ使える
+  const forUid = opts.segMasks
+    ? (await api<{ frameOfReferenceUID: string }>(`/api/studies/${truth.studyUid}/series/${srcUid}/layout`)).frameOfReferenceUID : null;
+  const seg = await makeSegFor(truth, g, srcUid, `GEOMR ${label}`, sS.planes, sE.planes, R, C, opts.ippOrder, forUid);
   const resS = await features(truth.studyUid, srcUid, seg, 0);
   const resE = await features(truth.studyUid, srcUid, seg, 1);
   return { sS, sE, resS, resE };
 }
 
 async function makeSegFor(t: Truth, g: Grid, srcUid: string, desc: string, S: Uint8Array[], E: Uint8Array[], rows: number, cols: number,
-                          ippOrder?: number[]): Promise<string> {
-  return makeSeg(t, { ...g, s: { ...g.s, seriesUid: srcUid } }, desc, S, E, rows, cols, ippOrder);
+                          ippOrder?: number[], frameOfReferenceUID: string | null = null): Promise<string> {
+  return makeSeg(t, { ...g, s: { ...g.s, seriesUid: srcUid } }, desc, S, E, rows, cols, ippOrder, frameOfReferenceUID);
 }
 
 const asRec = (rs: Rec[]) => { for (const r of rs) rec(r); return rs; };
+
+/**
+ * F. 位置だけがずれた SEG。塗る場所（患者座標）は同じで、SEG の格子の原点を画像の右へ dc・下へ dr 画素ずらす
+ * （画素の配列は逆向きに詰め直す）。整数画素なら、ずれの無い SEG と同じ特徴量になり、量が記録される。
+ * 半画素・面に垂直な向きの半分のずれ・基準座標系の記録なしは、理由を添えて計算しない。
+ */
+async function shiftChecks(t: Truth, g: Grid, srcUid: string, id: string, samp: { S: Sampled; E: Sampled },
+                           base: { S: Result; E: Result }): Promise<Rec[]> {
+  const out: Rec[] = [];
+  const { rows, cols } = g.s;
+  const layout = await api<{ frameOfReferenceUID: string }>(`/api/studies/${t.studyUid}/series/${srcUid}/layout`);
+  const xDir = g.s.iop.slice(0, 3), yDir = g.s.iop.slice(3, 6);
+  const moved = (dc: number, dr: number, dn: number): Grid => ({ ...g, s: { ...g.s, seriesUid: srcUid, ipps: g.s.ipps.map((p) =>
+    p.map((v, k) => v + dc * g.colMm * xDir[k] + dr * g.rowMm * yDir[k] + dn * g.s.normal[k])) } });
+  const repack = (planes: Uint8Array[], dc: number, dr: number) => planes.map((pl) => {
+    const q = new Uint8Array(rows * cols);
+    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+      if (!pl[y * cols + x]) continue;
+      if (x - dc < 0 || x - dc >= cols || y - dr < 0 || y - dr >= rows) throw new Error("形状がずらした格子に収まらない");
+      q[(y - dr) * cols + (x - dc)] = 1;
+    }
+    return q;
+  });
+  const seg = (dc: number, dr: number, dn: number, forUid: string | null, k: number) =>
+    makeSeg(t, moved(dc, dr, dn), `GEOMR ${id} shift ${k}`, repack(samp.S.planes, Math.round(dc), Math.round(dr)),
+      repack(samp.E.planes, Math.round(dc), Math.round(dr)), rows, cols, undefined, forUid);
+  const [dc, dr] = [3, -2];
+  const whole = await seg(dc, dr, 0, layout.frameOfReferenceUID, 1);
+  for (const [ch, nm, ref] of [[0, "球", base.S], [1, "楕円体", base.E]] as const) {
+    const r = await features(t.studyUid, srcUid, whole, ch);
+    for (const name of ["VolumeVoxelCounting", "Mean", "Maximum3DDiameter"]) {
+      const a = col(r, name), b = col(ref, name);
+      out.push({ geom: id, group: "F", label: `${nm} 整数画素ずらした SEG の ${name} がずれの無い SEG と同じ`,
+        verdict: a === b ? "合格" : "失敗", expected: f(b, 4), measured: f(a, 4), ratio: f(a / b, 4) });
+    }
+    const got = JSON.stringify((r as unknown as { provenance: { maskShifts?: { right: number; down: number }[] } }).provenance.maskShifts?.map((x) => [x.right, x.down]));
+    out.push({ geom: id, group: "F", label: `${nm} そろえた量の記録`, verdict: got === JSON.stringify([[dc, dr]]) ? "合格" : "失敗",
+      expected: JSON.stringify([[dc, dr]]), measured: got ?? "なし" });
+  }
+  const gap = gapRange(g).min;
+  for (const [k, label, uid, why] of [
+    [2, "半画素", await seg(0.5, 0, 0, layout.frameOfReferenceUID, 2), /整数個/],
+    [3, "基準座標系の記録なし（整数画素）", await seg(dc, dr, 0, null, 3), /基準座標系/],
+    [4, "面に垂直な向きに間隔の半分", await seg(0, 0, gap / 2, layout.frameOfReferenceUID, 4), /面に垂直/],
+  ] as const) {
+    let msg = "";
+    try {
+      await features(t.studyUid, srcUid, uid, 0);
+      msg = "計算した";
+    } catch (e) {
+      msg = String((e as Error).message);
+    }
+    out.push({ geom: id, group: "F", label: `${label}ずれは理由を添えて計算しない（${k}）`, verdict: why.test(msg) ? "合格" : "失敗",
+      expected: String(why), measured: msg.slice(0, 160) });
+  }
+  return out;
+}
 
 async function main(): Promise<void> {
   fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -572,6 +632,10 @@ async function main(): Promise<void> {
             verdict: Math.abs(m - exp) <= 2 * delta ? "合格" : "失敗", expected: `${f(exp)} mm（tanθ=${f(t, 4)} のせん断で 2σmax）`,
             measured: `${f(m)} mm`, ratio: f(m / exp, 4), note: `許容 ±2δ=${f(2 * delta)}。解析値 ${f(c.shape.dmax)} とは合わない原因の確認` });
         }
+      }
+
+      if (id === "g0_iso" || id === "g1_aniso" || id === "g2_oblique") {
+        asRec(await shiftChecks(truth, g, s.seriesUid, id, { S: sS, E: sE }, { S: resS, E: resE }));
       }
 
       if (id === "g1_aniso") {
@@ -696,7 +760,7 @@ function writeReport(negatives: { name: string; recs: Rec[] }[]): void {
   const L: string[] = ["# geomRadiomicsCheck 結果", "", `実行: ${new Date().toISOString()}`, ""];
   const count = (v: Verdict) => recs.filter((r) => r.verdict === v).length;
   L.push(`合格 ${count("合格")} / 失敗 ${count("失敗")} / 未達 ${count("未達")}`, "");
-  L.push("群: A 形状 / B 一次統計(平均) / C マスク・スライス対応 / D 面内間隔・軸 / E 面内サイズ違いのマスク / P 独立 MC との一致", "");
+  L.push("群: A 形状 / B 一次統計(平均) / C マスク・スライス対応 / D 面内間隔・軸 / E 面内サイズ違いのマスク / F 位置だけがずれたマスク / P 独立 MC との一致", "");
   for (const id of [...new Set(recs.map((r) => r.geom.replace(/\[.*$/, "")))]) {
     const rs = recs.filter((r) => r.geom.replace(/\[.*$/, "") === id);
     L.push(`## ${id}  合格 ${rs.filter((r) => r.verdict === "合格").length} / 失敗 ${rs.filter((r) => r.verdict === "失敗").length} / 未達 ${rs.filter((r) => r.verdict === "未達").length}`, "");

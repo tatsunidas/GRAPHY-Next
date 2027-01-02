@@ -70,6 +70,7 @@ import {
 import { parseAdvanced } from "./advancedSettings";
 import { useSettingsSchema } from "./useSettingsSchema";
 import { InfoMark } from "./InfoMark";
+import { MaskShiftNote } from "./maskShiftNote";
 
 interface RoiFeatureContext {
   studyInstanceUid: string;
@@ -774,6 +775,7 @@ export function RoiFeatureScreen() {
             </button>
           </div>
           <div style={note} data-testid="roifeat-settings-summary">{settingsSummary}</div>
+          <MaskShiftNote shifts={result.provenance.maskShifts} style={warnBand} testId="roifeat-mask-shift" />
           {result.lossyCompressed && (
             <div style={warnBand} data-testid="roifeat-lossy-warning">⚠ {t("radiomics.lossyWarning")}</div>
           )}

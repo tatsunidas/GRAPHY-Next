@@ -1554,6 +1554,7 @@ export interface TextureMapResult {
   sopInstanceUids: string[];
   /** 元画像が非可逆圧縮（マップの値は圧縮の影響を受ける）。 */
   lossyCompressed: boolean;
+  maskShifts?: MaskShift[] | null;
 }
 /**
  * Texture 可視化マップを計算し派生シリーズとして保存する（**終わるまで待つ**）。
@@ -2682,6 +2683,8 @@ export interface GlamAnalysis {
   valueUnit?: string | null;
   /** 掛けた校正の記録（種類;scale=係数;警告）。校正しなかったときは空。保存済みの古い解析には無い。 */
   calibration?: string | null;
+  /** マスクの位置をそろえ直して計算した量。保存済みの古い解析には無い。 */
+  maskShifts?: MaskShift[] | null;
 }
 
 /** 保存された解析の一覧行（JSON 本体は含まない）。 */
@@ -2800,6 +2803,14 @@ export interface RoiFeatureDiscretisation {
   ivhMode: number;
   ivhBinCount: number;
   ivhBinWidth: number;
+}
+
+/** 位置だけがずれたマスクをそろえ直して計算した量（backend: MaskShift）。右・下が正。 */
+export interface MaskShift {
+  right: number;
+  down: number;
+  rightMm: number;
+  downMm: number;
 }
 
 export interface RoiFeatureResult {
@@ -2932,6 +2943,7 @@ export interface RoiFeatureProvenance {
   valueKindBasis?: string | null;
   /** 値の種類・画素間隔の記録の旗（VALUEKIND_OVERRIDDEN・IVH_BINWIDTH_UNSET・ROUNDING_IGNORED・IVH_SETTING_EXPLICIT・UNCALIBRATED_SPACING）。 */
   recordFlags?: string[];
+  maskShifts?: MaskShift[] | null;
 }
 
 export type RoiFeatureJobState = "QUEUED" | "LOADING" | "EXTRACTING" | "DONE" | "FAILED" | "CANCELLED";
@@ -2977,6 +2989,7 @@ export interface MaxSectionResult {
   ties: MaxSectionSlice[];
   totalSlices: number;
   pixelAreaMm2: number;
+  maskShifts?: MaskShift[] | null;
 }
 export interface MaxSectionRequest {
   studyInstanceUid: string;
