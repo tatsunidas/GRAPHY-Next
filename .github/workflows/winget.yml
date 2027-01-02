@@ -104,7 +104,8 @@ jobs:
           WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_CREATE_GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
-          ./wingetcreate.exe update $env:PACKAGE_ID --urls $env:URL --version $env:VERSION --out manifests
+          # NSIS のインストーラは 32 bit の起動部を持ち、x86 と判定される。既存の定義（x64）に合わせて明示する。
+          ./wingetcreate.exe update $env:PACKAGE_ID --urls "$env:URL|x64" --version $env:VERSION --out manifests
           if ($LASTEXITCODE -ne 0) { throw "wingetcreate update が失敗した（終了コード $LASTEXITCODE）" }
           $installer = Get-ChildItem manifests -Recurse -Filter "$env:PACKAGE_ID.installer.yaml" | Select-Object -First 1
           if (-not $installer) { throw "installer の定義ができていない" }
@@ -142,7 +143,7 @@ jobs:
           if (-not $env:WINGET_CREATE_GITHUB_TOKEN) {
             throw "secret WINGET_CREATE_GITHUB_TOKEN が無い。classic のトークン（public_repo）を登録してから、手動で submit=true を実行する"
           }
-          $out = ./wingetcreate.exe update $env:PACKAGE_ID --urls $env:URL --version $env:VERSION --out submitted --submit 2>&1 | Out-String
+          $out = ./wingetcreate.exe update $env:PACKAGE_ID --urls "$env:URL|x64" --version $env:VERSION --out submitted --submit 2>&1 | Out-String
           $code = $LASTEXITCODE
           Write-Host $out
           if ($code -ne 0) { throw "wingetcreate の送信が失敗した（終了コード $code）。トークンの期限切れなら作り直して secret を更新する" }
