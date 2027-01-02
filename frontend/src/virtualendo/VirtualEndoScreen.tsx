@@ -39,6 +39,7 @@ import { RecordDialog } from "./RecordDialog";
 import { SidePanel, usePanelOpen } from "./SidePanel";
 import { VIRTUAL_ENDO_CTX_KEY, readVirtualEndoCtx, takeImportPath } from "./virtualEndoCtx";
 import { VirtualEndoMenuBar, type MenuEntry } from "./VirtualEndoMenuBar";
+import { ManualSpacingBanner } from "../viewer/ManualSpacingBanner";
 
 /** 面ごとの色（枠と、ほかの面に出る十字線）。 */
 export const PLANE_COLORS: Record<OrthoAxis, string> = { axial: "#e0b23a", coronal: "#4fb3e8", sagittal: "#6bd48a" };
@@ -394,6 +395,7 @@ export function VirtualEndoScreen({ status }: { status: AppStatus | null }) {
         </span>
         {loaded?.tiltDeg != null && <span style={chip}>{t("virtualEndo.tilt", { deg: loaded.tiltDeg.toFixed(1) })}</span>}
       </div>
+      <ManualSpacingBanner />
       <VirtualEndoMenuBar view={viewMenu} path={pathMenu} />
       <div style={bodyWrap}>
         <SidePanel side="left" open={leftOpen} onToggle={toggleLeft} title={t("virtualEndo.panel.sections")} openLabel={t("virtualEndo.panel.open")} closeLabel={t("virtualEndo.panel.close")}>

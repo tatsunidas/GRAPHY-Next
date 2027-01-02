@@ -107,6 +107,7 @@ const dict: Record<string, string> = {
   "series.reformat.fail.declined": "断面の作成を取りやめました。",
   "series.reformat.fail.duplicates": "同じ位置のスライスが重なっているため、断面を作れませんでした。",
   "series.reformat.fail.failed": "断面を作れませんでした。",
+  "series.reformat.fail.spacing": "画素の間隔（mm）が書かれていないため、この向き切替では断面を作れません。MPR で開くと、寸法を入力して断面を見られます。",
   "series.thickSlab.roiBlocked": "ThickSlab（デジタルスライス厚）有効中は ROI・計測の作成/編集はできません。Original に戻してください。",
   "series.thickSlab.proj.title": "投影方式（平均 / 最大値=MIP / 最小値=MinIP）",
   "series.thickSlab.proj.avg": "AvgIP",

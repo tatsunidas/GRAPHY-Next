@@ -37,6 +37,7 @@ import {
 } from "./curvedMprContext";
 import { countOutOfBounds, toVoxelIndex, type OutOfBoundsSummary } from "./curveBounds";
 import { buildDicomResliceVolume } from "./curvedMprVolume";
+import { fitReference, type ReferenceFit } from "./referenceFit";
 import { MixedUnitsError, encodeForSave, type PixelQuantity } from "../viewer/pixelQuantity";
 import { isIntegralData } from "../viewer/reconValues";
 import { SliceDuplicatesError, type VolumeDepthNote } from "../viewer/depthVolume";
@@ -45,6 +46,8 @@ import { minWindowWidth } from "../viewer/voiFunction";
 import { panelToneOf, toneAfterWindowChange, type SeriesTone } from "../viewer/seriesTone";
 import { toneGray } from "../viewer/toneCurve";
 import { ToneBadge } from "../viewer/ToneBadge";
+import { ManualSpacingBanner } from "../viewer/ManualSpacingBanner";
+import { refuseVideoSeries, VolumeRefusedError } from "../viewer/volumeSpacingGate";
 
 const FRAME_MODES: FrameMode[] = ["FIXED_Z", "ROTATION_MINIMIZING"];
 const PROJECTION_MODES: ProjectionMode[] = ["CENTERLINE_ONLY", "AVERAGE", "MIP", "MINIP"];
@@ -135,7 +138,7 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
   const volRef = useRef<ResliceVolume | null>(null);
   const sourceValuesRef = useRef<{ quantity: PixelQuantity; integral: boolean } | null>(null);
   const curveRef = useRef<Centerline3D>(new Centerline3D());
-  const viewRef = useRef<{ scale: number; offsetX: number; offsetY: number }>({ scale: 1, offsetX: 0, offsetY: 0 });
+  const viewRef = useRef<ReferenceFit>({ scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 });
   const dragRef = useRef<{ index: number } | null>(null);
   const wlDragRef = useRef<{ x: number; y: number; center: number; width: number } | null>(null);
   const resultRef = useRef<CurvedResult | null>(null);
@@ -234,12 +237,11 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, cw, ch);
     const [W, H] = vol.dimensions;
-    const scale = Math.min(cw / W, ch / H);
-    const dw = W * scale;
-    const dh = H * scale;
-    const offsetX = (cw - dw) / 2;
-    const offsetY = (ch - dh) / 2;
-    viewRef.current = { scale, offsetX, offsetY };
+    const fit = fitReference(cw, ch, W, H, vol.spacing[0], vol.spacing[1]);
+    const { scaleX, scaleY, offsetX, offsetY } = fit;
+    const dw = W * scaleX;
+    const dh = H * scaleY;
+    viewRef.current = fit;
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(off, offsetX, offsetY, dw, dh);
 
@@ -248,7 +250,7 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
     const n = curve.size();
     const scr = (i: number): [number, number] => {
       const idx = toVoxelIndex(vol, curve.getControlPoint(i));
-      return [idx[0] * scale + offsetX, idx[1] * scale + offsetY];
+      return [idx[0] * scaleX + offsetX, idx[1] * scaleY + offsetY];
     };
     if (n >= 2) {
       ctx.strokeStyle = "#ffd200";
@@ -280,8 +282,8 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
 
   // 画面px → 画像px(i,j)（scale/offset の逆）。
   const screenToImage = useCallback((sx: number, sy: number): [number, number] => {
-    const { scale, offsetX, offsetY } = viewRef.current;
-    return [(sx - offsetX) / scale, (sy - offsetY) / scale];
+    const { scaleX, scaleY, offsetX, offsetY } = viewRef.current;
+    return [(sx - offsetX) / scaleX, (sy - offsetY) / scaleY];
   }, []);
 
   // ── プレビュー再構成＋描画 ──
@@ -397,6 +399,7 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
         setMessage(t("curvedMpr.noSeries"));
         return;
       }
+      await refuseVideoSeries(ctx.study.studyInstanceUid, series.seriesInstanceUid, "volumeSpacing.screen.curvedMpr");
       setTitle(series.seriesDescription || series.seriesInstanceUid);
       srcStudyRef.current = ctx.study.studyInstanceUid;
       srcSeriesRef.current = series.seriesInstanceUid;
@@ -507,6 +510,7 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
       // 全スライスを cornerstone のキャッシュに載せてから自前ボリュームを組むため、
       // ここでもキャッシュ上限超過が出うる（fw/volume-memory-guard.md V1）。
       setMessage(
+        e instanceof VolumeRefusedError ? e.message :
         isCacheSizeExceeded(e)
           ? t("common.volumeMemExceeded", { budgetMb: String(getAppliedVolumeMaxMb()) })
           : e instanceof MixedUnitsError
@@ -579,12 +583,12 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
   const findPointAt = useCallback((sx: number, sy: number): number => {
     const vol = volRef.current;
     if (!vol) return -1;
-    const { scale, offsetX, offsetY } = viewRef.current;
+    const { scaleX, scaleY, offsetX, offsetY } = viewRef.current;
     const curve = curveRef.current;
     for (let i = 0; i < curve.size(); i++) {
       const idx = toVoxelIndex(vol, curve.getControlPoint(i));
-      const px = idx[0] * scale + offsetX;
-      const py = idx[1] * scale + offsetY;
+      const px = idx[0] * scaleX + offsetX;
+      const py = idx[1] * scaleY + offsetY;
       if ((px - sx) * (px - sx) + (py - sy) * (py - sy) <= 100) return i; // 10px
     }
     return -1;
@@ -787,6 +791,7 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
           <span style={dimChip}>{t("curvedMpr.dimUsed", { c: String(dimInfo.c), tt: String(dimInfo.t) })}</span>
         )}
       </div>
+      <ManualSpacingBanner />
 
       {phase === "ready" && provenance && (
         <div style={pluginBanner} data-testid="curvedmpr-plugin-banner">
@@ -845,6 +850,7 @@ export function CurvedMprScreen({ status }: { status: AppStatus | null }) {
           <div ref={containerRef} style={vpEl}>
             <canvas
               ref={refCanvasRef}
+              data-testid="curvedmpr-reference"
               style={canvasStyle}
               onDoubleClick={onCanvasDoubleClick}
               onPointerDown={onCanvasPointerDown}

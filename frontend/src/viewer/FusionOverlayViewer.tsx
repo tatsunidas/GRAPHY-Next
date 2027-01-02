@@ -26,6 +26,7 @@ import { createDefaultResampler, parseFusionResampleMode, type FusionResampleCon
 import { getAppliedVolumeMaxMb } from "./volumeMemory";
 import { fetchSettings } from "../settings/settingsApi";
 import { registerFusionProbe, setFusionProbeData, unregisterFusionProbe } from "./fusionProbe";
+import { knownSpacing, seriesUidOfImageId } from "./manualSpacing";
 import { fetchSeriesLayout, type Instance, type SeriesLayoutDto } from "../api";
 import {
   toImageData,
@@ -34,25 +35,21 @@ import {
   type FusionSlice,
   type BackgroundSliceMeta,
 } from "./fusionEngine";
-import {
-  composeTransforms,
-  isZeroAdjust,
-  manualAdjustToTransform,
-  type ManualAdjust,
-  type Vec3,
-  type WorldTransform,
-} from "./regTransform";
+import type { ManualAdjust, Vec3, WorldTransform } from "./regTransform";
+import { buildFgSkeleton, fusionSliceIndices, fusionTransform } from "./fusionGeometry";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
 
 /** Cornerstone3D imagePlaneModule から BackgroundSliceMeta を構築する。 */
-function planeToMeta(plane: AnyObj, cols: number, rows: number): BackgroundSliceMeta | null {
+function planeToMeta(plane: AnyObj, cols: number, rows: number, seriesUid: string): BackgroundSliceMeta | null {
   const iop = plane.imageOrientationPatient;
   const ipp = plane.imagePositionPatient;
   if (!Array.isArray(iop) || iop.length < 6 || !Array.isArray(ipp) || ipp.length < 3) return null;
-  const colSp = plane.columnPixelSpacing as number ?? 1;
-  const rowSp = plane.rowPixelSpacing as number ?? 1;
+  // 間隔の無いシリーズを位置合わせしたときは、同じ手入力の値で重ねる（位置合わせと重ね表示で長さをそろえる）。
+  const manual = knownSpacing(seriesUid);
+  const colSp = (plane.columnPixelSpacing as number | undefined) ?? manual?.col ?? 1;
+  const rowSp = (plane.rowPixelSpacing as number | undefined) ?? manual?.row ?? 1;
   return {
     iop: iop as [number, number, number, number, number, number],
     ipp: [Number(ipp[0]), Number(ipp[1]), Number(ipp[2])],
@@ -60,30 +57,6 @@ function planeToMeta(plane: AnyObj, cols: number, rows: number): BackgroundSlice
     pixelSpacingRow: rowSp,
     cols,
     rows,
-  };
-}
-
-/** SeriesLayoutDto の zSpatial と IOP から FusionVolume のスケルトンを構築（ピクセルなし）。 */
-function buildFgSkeleton(dto: SeriesLayoutDto): {
-  iop: [number, number, number, number, number, number];
-  pixelSpacingCol: number;
-  pixelSpacingRow: number;
-  cols: number;
-  rows: number;
-  zSpatialByZ: Map<number, [number, number, number]>;
-} | null {
-  if (!dto.imageOrientationPatient || !dto.zSpatial?.length) return null;
-  const zSpatialByZ = new Map<number, [number, number, number]>();
-  for (const s of dto.zSpatial) {
-    zSpatialByZ.set(s.z, s.imagePositionPatient);
-  }
-  return {
-    iop: dto.imageOrientationPatient,
-    pixelSpacingCol: dto.pixelSpacingCol || 1,
-    pixelSpacingRow: dto.pixelSpacingRow || 1,
-    cols: dto.imageWidth || 512,
-    rows: dto.imageHeight || 512,
-    zSpatialByZ,
   };
 }
 
@@ -163,6 +136,7 @@ export function FusionImageViewer({
   probeLabel,
   voiTone = false,
   onToneChange,
+  onDrawWindow,
 }: {
   instances: Instance[];
   mode: ViewerMode;
@@ -225,6 +199,8 @@ export function FusionImageViewer({
   voiTone?: boolean;
   /** 当たっている階調を親へ知らせる（線形は null）。 */
   onToneChange?: (kind: "sigmoid" | "voilut" | null) => void;
+  /** いま描くのに使った窓と階調（MPR・Slicer が同じ見た目にする）。再描画のたびに呼ぶので、親は状態にしないこと。 */
+  onDrawWindow?: (w: { center: number; width: number; tone: ToneRender | null }) => void;
 }) {
   const imageIds = useMemo(
     () => instances.map((i) => imageIdForInstance(mode, i.sopInstanceUid, studyUid, seriesUid)),
@@ -261,6 +237,8 @@ export function FusionImageViewer({
   onSpatialChangeRef.current = onSpatialChange;
   const onLayoutChangeRef = useRef(onLayoutChange);
   onLayoutChangeRef.current = onLayoutChange;
+  const onDrawWindowRef = useRef(onDrawWindow);
+  onDrawWindowRef.current = onDrawWindow;
 
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
@@ -389,7 +367,7 @@ export function FusionImageViewer({
     const fgZStack = currentLayout.zStack(cc, tc);
     if (fgZStack.length === 0) return;
 
-    const fgSkeleton = buildFgSkeleton(fgDto);
+    const fgSkeleton = buildFgSkeleton(fgDto, knownSpacing(seriesUid));
 
     // base スライスの空間メタ（取得できれば空間 Fusion）。
     let bgMeta: BackgroundSliceMeta | null = null;
@@ -405,7 +383,7 @@ export function FusionImageViewer({
       const bgPixel: AnyObj = metaData.get("imagePixelModule", baseImageId) ?? {};
       bgCols = (bgPlane.columns as number | undefined) ?? (bgPixel.columns as number | undefined) ?? 512;
       bgRows = (bgPlane.rows as number | undefined) ?? (bgPixel.rows as number | undefined) ?? 512;
-      bgMeta = fgSkeleton ? planeToMeta(bgPlane, bgCols, bgRows) : null;
+      bgMeta = fgSkeleton ? planeToMeta(bgPlane, bgCols, bgRows, seriesUidOfImageId(baseImageId)) : null;
     }
 
     computingRef.current = true;
@@ -430,28 +408,8 @@ export function FusionImageViewer({
         let minW = wPositions[0], maxW = wPositions[0];
         for (const wp of wPositions) { if (wp < minW) minW = wp; if (wp > maxW) maxW = wp; }
 
-        // ── 手動位置合わせ（R1）: 回転中心＝前景ボリュームの中心を幾何から算出する ──
-        // UI は 6 つの数値しか持たない。座標を UI 側に組ませると実空間の意味が壊れるため
-        // （`fw/plugin-architecture.md` H4b の「幾何はプラグインに書かせない」と同じ方針）。
-        let xf: WorldTransform | null = null;
-        let manual: WorldTransform | null = null;
-        if (!isZeroAdjust(adjust)) {
-          const halfU = ((fgSkeleton.cols - 1) / 2) * fgSkeleton.pixelSpacingCol;
-          const halfV = ((fgSkeleton.rows - 1) / 2) * fgSkeleton.pixelSpacingRow;
-          const midW = (minW + maxW) / 2;
-          const fgCenter: Vec3 = [
-            fgIpp0[0] + halfU * fRr[0] + halfV * fRc[0] + midW * fRs[0],
-            fgIpp0[1] + halfU * fRr[1] + halfV * fRc[1] + midW * fRs[1],
-            fgIpp0[2] + halfU * fRr[2] + halfV * fRc[2] + midW * fRs[2],
-          ];
-          manual = manualAdjustToTransform(adjust, fgCenter);
-        }
-        // 自動（R3）→ 手動（R1）の順に適用する。手動は「自動結果の上に乗せる
-        // 微調整」であり、逆順にすると自動をやり直すたびに手の分が別の場所に効く。
-        if (registration || manual) {
-          const composed = composeTransforms(registration, manual);
-          xf = composed.kind === "identity" ? null : composed;
-        }
+        // 自動（R3）→ 手動（R1）の順に適用する（fusionGeometry.ts。MPR・Slicer と同じ式）。
+        const xf = fusionTransform(fgSkeleton, adjust, registration);
 
         // 背景スライス上の点を前景法線方向の位置 w に落とす（変換があれば通してから）。
         const xp: Vec3 = [0, 0, 0];
@@ -467,50 +425,37 @@ export function FusionImageViewer({
         // 回転が入ると背景スライス内で w が一定でなくなるので、四隅の振れ幅 dev を許容幅に足す。
         // **変換が無いときは dev=0** とし、従来の「IPP 1 点で判定」と完全に同じ挙動を保つ
         // （非平行な背景スライスでの既存挙動を変えないため。厳密化は R3 以降で扱う）。
-        let dev = 0;
-        if (xf) {
-          const bRow = [bgMeta.iop[0], bgMeta.iop[1], bgMeta.iop[2]];
-          const bCol = [bgMeta.iop[3], bgMeta.iop[4], bgMeta.iop[5]];
-          const extU = (bgMeta.cols - 1) * bgMeta.pixelSpacingCol;
-          const extV = (bgMeta.rows - 1) * bgMeta.pixelSpacingRow;
-          for (const [u, v] of [[extU, 0], [0, extV], [extU, extV]]) {
-            const w = wOf(
-              bgIpp[0] + u * bRow[0] + v * bCol[0],
-              bgIpp[1] + u * bRow[1] + v * bCol[1],
-              bgIpp[2] + u * bRow[2] + v * bCol[2],
-            );
-            const d = Math.abs(w - w_center);
-            if (d > dev) dev = d;
-          }
+        // 読むスライスは、変換の有無によらず四隅の範囲 wLo〜wHi を挟むものを含める。
+        let wLo = w_center, wHi = w_center;
+        const bRow = [bgMeta.iop[0], bgMeta.iop[1], bgMeta.iop[2]];
+        const bCol = [bgMeta.iop[3], bgMeta.iop[4], bgMeta.iop[5]];
+        const extU = (bgMeta.cols - 1) * bgMeta.pixelSpacingCol;
+        const extV = (bgMeta.rows - 1) * bgMeta.pixelSpacingRow;
+        for (const [u, v] of [[extU, 0], [0, extV], [extU, extV]]) {
+          const w = wOf(
+            bgIpp[0] + u * bRow[0] + v * bCol[0],
+            bgIpp[1] + u * bRow[1] + v * bCol[1],
+            bgIpp[2] + u * bRow[2] + v * bCol[2],
+          );
+          if (w < wLo) wLo = w;
+          if (w > wHi) wHi = w;
         }
-
-        const sliceSpacing = sortedZ.length > 1 ? Math.abs(wPositions[1] - wPositions[0]) : 5;
+        const dev = xf ? Math.max(wHi - w_center, w_center - wLo) : 0;
 
         // 背景スライスが前景ボリュームの z 範囲外なら、その断面に前景は存在しない → 消去して終了。
         // （末端スライスへのクランプ描画で「実際にはない場所」にオーバーレイが残るのを防ぐ。）
-        const margin = sliceSpacing / 2 + dev; // 末端スライスの厚み分 ＋ 回転による振れ幅
-        if (w_center < minW - margin || w_center > maxW + margin) {
+        // 端の外側の幅は、その端のスライスの間隔の半分（MPR・Slicer の断面と同じ）＋ 回転による振れ幅。
+        const n = wPositions.length;
+        const first = n > 1 ? wPositions[1] - wPositions[0] : 5;
+        const last = n > 1 ? wPositions[n - 1] - wPositions[n - 2] : 5;
+        if (w_center < minW - first / 2 - dev || w_center > maxW + last / 2 + dev) {
           clearCanvas();
           setIsoGrid(null);
           setFusionProbeData(viewportId, null); // この断面に前景は無い＝カーソル値も「—」
           return;
         }
 
-        const threshold = Math.max(sliceSpacing * 2, 10) + dev; // mm
-        const neededZIndices: number[] = [];
-        for (let i = 0; i < sortedZ.length; i++) {
-          if (Math.abs(wPositions[i] - w_center) <= threshold) neededZIndices.push(i);
-        }
-        if (neededZIndices.length === 0) {
-          let best = 0, bestDist = Infinity;
-          for (let i = 0; i < wPositions.length; i++) {
-            const d = Math.abs(wPositions[i] - w_center);
-            if (d < bestDist) { bestDist = d; best = i; }
-          }
-          if (best > 0) neededZIndices.push(best - 1);
-          neededZIndices.push(best);
-          if (best < sortedZ.length - 1) neededZIndices.push(best + 1);
-        }
+        const neededZIndices = fusionSliceIndices(wPositions, w_center, dev, wLo, wHi);
 
         const sliceResults = await Promise.all(
           neededZIndices.map(async (i) => {
@@ -599,7 +544,9 @@ export function FusionImageViewer({
         }
         const fgSampleId = fgZStack[loadedSlices[0].zIdx] ?? "";
         const { center, width } = resolveWL(fgSampleId, fusionPixels);
-        drawValues(fusionPixels, bgCols, bgRows, center, width, activeLut, renderTone(fgSampleId));
+        const drawTone = renderTone(fgSampleId);
+        onDrawWindowRef.current?.({ center, width, tone: drawTone });
+        drawValues(fusionPixels, bgCols, bgRows, center, width, activeLut, drawTone);
         // 背景の画素格子に載った前景値。位置合わせを掛けているなら**ワープ後・補間後**の値。
         setFusionProbeData(viewportId, { values: fusionPixels, cols: bgCols, rows: bgRows, ...probeMetaOf(fgSampleId), label: probeLabel, exactAt: resampled.exactAt });
         setIsoGrid({ values: fusionPixels, cols: bgCols, rows: bgRows });

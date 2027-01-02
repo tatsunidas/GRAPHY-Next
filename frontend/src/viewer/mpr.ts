@@ -33,6 +33,7 @@ import {
   PanTool,
   ZoomTool,
   Enums as csToolsEnums,
+  utilities as csToolsUtilities,
 } from "@cornerstonejs/tools";
 import { rangeFromWindow, voiFunctionOfViewport, type VoiFunction } from "./voiFunction";
 import { seriesToneOf, type SeriesTone } from "./seriesTone";
@@ -62,6 +63,9 @@ import { interpolateToGrid, SliceDuplicatesError } from "./depthVolume";
 import { unifyPixelTypes } from "./uniformPixelType";
 import { modalityLutOf } from "./modalityLut";
 import { cornerstoneSlabThickness, type SlabProjection } from "./slabPresets";
+import { planeSpacing } from "./volumeEligibility";
+import { ensureVolumeSpacing } from "./volumeSpacingGate";
+import { registerVolumeSources, volumeSourcesOf } from "./volumeSources";
 
 /** MPR の VOI(W/L) 同期 ID。3 面は同一ボリュームを見るため VOI は絶対値同期でよい。 */
 export const MPR_VOI_SYNC_ID = "graphy-mpr-voi";
@@ -161,7 +165,7 @@ export function rgbCss(rgb: readonly [number, number, number]): string {
   return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
 }
 
-// CrosshairsTool は色の関数をツールを作るときに 1 度だけ読むので、設定はここを経由させる。
+// CrosshairsTool は色の関数をツールを作るときに 1 度だけ受け取る（呼ぶのは描くたび）ので、設定はここを経由させる。
 let crosshairColorMode: MprCrosshairColorMode = "perPlane";
 let crosshairSingleColor: [number, number, number] = [255, 255, 255];
 
@@ -169,6 +173,42 @@ let crosshairSingleColor: [number, number, number] = [255, 255, 255];
 export function setMprCrosshairColors(mode: string | undefined, single: [number, number, number] | null): void {
   crosshairColorMode = mode === "single" ? "single" : "perPlane";
   crosshairSingleColor = single ?? [255, 255, 255];
+}
+
+let crosshairLinesHidden = false;
+
+/**
+ * 十字線の「線だけ」を消す・出す。道具は Active のままなので、クリックでほかの面が移る操作は残る。
+ * 消している間は、見えない線や回転・厚みの丸を掴まないように、当たり判定も止める（{@link hideableCrosshairs}）。
+ */
+export function setMprCrosshairLinesHidden(toolGroupId: string, viewportIds: string[], hidden: boolean): void {
+  crosshairLinesHidden = hidden;
+  if (ToolGroupManager.getToolGroup(toolGroupId)) csToolsUtilities.triggerAnnotationRenderForViewportIds(viewportIds);
+}
+
+/**
+ * 上流の CrosshairsTool は、線の近くを押すとその線のドラッグになり、クリックした点へは移らない。
+ * 線を消している間はこの 2 つの判定を常に「近くない」にして、画面のどこを押しても点へ移るようにする。
+ * ⚠️ `_pointNearTool` は上流の内部の名前。`@cornerstonejs/tools` を上げたら確かめる（mprPointsCheck）。
+ */
+export function hideableCrosshairs(tool: unknown): void {
+  type Annotation = { data?: { handles?: { activeOperation?: unknown }; activeViewportIds?: string[] } };
+  const t = tool as {
+    _pointNearTool?: (element: unknown, annotation: Annotation, ...rest: unknown[]) => boolean;
+    getHandleNearImagePoint?: (...args: unknown[]) => unknown;
+  };
+  const near = t._pointNearTool, handle = t.getHandleNearImagePoint;
+  if (typeof near !== "function" || typeof handle !== "function") throw new Error("CrosshairsTool hit test is missing");
+  t._pointNearTool = (element, annotation, ...rest) => {
+    // 上流はこの判定の中で操作の対象（editData）も控える。呼ばないと、クリックで移った後の後始末が例外になり、
+    // 次からのクリックが効かなくなる。呼んだうえで、掴んだ印だけを外す。
+    const hit = near.call(tool, element, annotation, ...rest);
+    if (!crosshairLinesHidden) return hit;
+    if (annotation.data?.handles) annotation.data.handles.activeOperation = null;
+    if (annotation.data) annotation.data.activeViewportIds = [];
+    return false;
+  };
+  t.getHandleNearImagePoint = (...args) => (crosshairLinesHidden ? undefined : handle.apply(tool, args));
 }
 
 /** 3D の目印などに使う、今の設定での面ごとの十字線の色。 */
@@ -260,9 +300,10 @@ export async function assembleCtSourceVolume(
   const cols = Number(plane0.columns);
   const rows = Number(plane0.rows);
   if (!cols || !rows) return null;
-  const ps = plane0.pixelSpacing ?? [1, 1]; // [row, col]
-  const psY = Number(ps[0]) || 1;
-  const psX = Number(ps[1]) || 1;
+  const inPlane = planeSpacing(plane0);
+  if (!inPlane) return null;
+  const psY = inPlane.row;
+  const psX = inPlane.col;
 
   const depth = recs.length;
   const ippFirst = recs[0].ipp;
@@ -395,8 +436,9 @@ function buildInterpolatedVolume(
     for (let i = 0; i < sliceLen; i++) v[i] = px[i] * scale + offset;
     slices.push(v);
   }
-  const ps = plane0.pixelSpacing ?? [1, 1]; // [row, col]
-  const spacing: Vec3 = [Number(ps[1]) || 1, Number(ps[0]) || 1, grid.spacing];
+  const inPlane = planeSpacing(plane0);
+  if (!inPlane) return null;
+  const spacing: Vec3 = [inPlane.col, inPlane.row, grid.spacing];
   // 傾いた撮像は、面内を平行移動して直交した軸にそろえてから、法線方向の格子に載せる。
   const ipps = sortedIds.map((id) => (metaData.get("imagePlaneModule", id) as AnyObj | undefined)?.imagePositionPatient as ArrayLike<number> | undefined);
   const sheared = ipps.every((p) => p && p.length >= 3)
@@ -465,11 +507,15 @@ export async function buildMprVolume(
   imageIds: string[],
   modality: string | null,
   volumeId: string,
-  opts?: { maxBytes?: number },
+  /** askSpacing: false は、画素の間隔が無いときに聞かずに断る（2D の窓の中で組むとき）。 */
+  opts?: { maxBytes?: number; askSpacing?: boolean },
 ): Promise<BuildVolumeResult> {
   const isCT = (modality ?? "").toUpperCase() === "CT";
   // 奥行きの決定と CrosshairsTool（getClosestImageId）の IPP 参照のため、メタデータを先に揃える。
   await Promise.all(imageIds.map((id) => imageLoader.loadAndCacheImage(id).catch(() => null)));
+  // 画素の間隔・位置の情報が無いシリーズは、ここで聞くか断る（1 mm を当てて組まない）。
+  await ensureVolumeSpacing(imageIds, { prompt: opts?.askSpacing });
+  registerVolumeSources(volumeId, imageIds);
   // 画像ごとに型が違うと、ボリュームの値が切られる。組む前にそろえる。
   unifyPixelTypes(imageIds);
   const geometry = sliceGeometry(sliceInfosOf(imageIds));
@@ -585,8 +631,10 @@ export async function setupMprViewports(
     // 🔴 色は "rgb(r, g, b)" の文字列で返す。CrosshairsTool はそのまま SVG の stroke に書くので、
     //    配列を返すと stroke="0,220,0"（無効な色）になり、十字線が描かれない（2026-10-12 まで見えていなかった）。
     getReferenceLineColor: (viewportId: string) =>
-      rgbCss(crosshairColorFor(viewportId, ids, crosshairColorMode, crosshairSingleColor)),
+      crosshairLinesHidden ? "rgba(0, 0, 0, 0)" : rgbCss(crosshairColorFor(viewportId, ids, crosshairColorMode, crosshairSingleColor)),
   });
+  crosshairLinesHidden = false;
+  hideableCrosshairs(tg.getToolInstance(CrosshairsTool.toolName));
   tg.addTool(WindowLevelTool.toolName);
   tg.addTool(PanTool.toolName);
   tg.addTool(ZoomTool.toolName);
@@ -616,14 +664,24 @@ export async function setupMprViewports(
  * 3 面とも真っ白になった（fw/nifti-import.md §3.1・F3）。VolumeViewport は線形で描くので、関数は問わない。
  */
 export function exactMetadataVoiRange(volumeId: string, fn: VoiFunction = "LINEAR"): { lower: number; upper: number } | null {
-  const vol = cache.getVolume(volumeId) as AnyObj | undefined;
-  const ids: string[] | undefined = vol?.imageIds;
-  if (!ids?.length) return null;
+  const ids = windowSourceIds(volumeId);
+  if (!ids.length) return null;
   const m: AnyObj | undefined = metaData.get("voiLutModule", ids[Math.floor(ids.length / 2)]);
   const w = Number(Array.isArray(m?.windowWidth) ? m.windowWidth[0] : m?.windowWidth);
   const c = Number(Array.isArray(m?.windowCenter) ? m.windowCenter[0] : m?.windowCenter);
   if (!(w > 0) || !Number.isFinite(c)) return null;
   return rangeFromWindow(c, w, fn);
+}
+
+/**
+ * 窓を決めるときに読む画像。傾きの補正・補間で組み直した体積の画像 ID は、元の画像ではない仮のもので、
+ * DICOM の窓を持たない（そのまま読むと、固定の窓が「Auto」になる）。その場合は組んだ元の画像を使う。
+ */
+function windowSourceIds(volumeId: string): string[] {
+  const own = (cache.getVolume(volumeId) as AnyObj | undefined)?.imageIds as string[] | undefined;
+  const sources = volumeSourcesOf(volumeId);
+  if (!sources?.length) return [...(own ?? [])];
+  return own?.length && sources.includes(own[0]) ? own : [...sources];
 }
 
 /** 3 面の初期の窓（`range` が null なら cornerstone の既定のまま）。「既定」へ戻すときも同じものを使う。 */
@@ -642,7 +700,7 @@ const mprDefaultWindows = new Map<string, MprDefaultWindow>();
  */
 export async function resolveMprDefaultWindow(volumeId: string): Promise<MprDefaultWindow> {
   const exact = exactMetadataVoiRange(volumeId);
-  const ids = ((cache.getVolume(volumeId) as AnyObj | undefined)?.imageIds ?? []) as string[];
+  const ids = windowSourceIds(volumeId);
   let result: MprDefaultWindow = { range: exact, source: { origin: exact ? "header" : "computed" } };
   if (ids.length) {
     const midId = ids[Math.floor(ids.length / 2)];

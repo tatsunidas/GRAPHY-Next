@@ -15,7 +15,7 @@
  *
  * <p>幾何は患者 LPS mm のまま。画素・テクスチャの添字は bx, by と、格子座標 g の中だけ。
  */
-import type { BackgroundSliceMeta, FusionVolume } from "../fusionEngine";
+import { sliceShifts, type BackgroundSliceMeta, type FusionVolume } from "../fusionEngine";
 import type { CompositeTransform, DvfTransform, LinearTransform, Vec3, WorldTransform } from "../regTransform";
 
 /** float32 の丸めの単位 u = 2⁻²⁴（GLSL ES 3.00 の highp の相対精度の要求は仕様の表で段 2 の前に確かめる）。 */
@@ -115,6 +115,8 @@ export function planResample(
   bg: BackgroundSliceMeta,
   xf?: WorldTransform | null,
 ): ResamplePlan {
+  // (u, v) が w に依存する前景は、この形の計画では表せない（呼び出し側が CPU にする）
+  if (sliceShifts(fg)) throw new Error("planResample: 傾いた前景は未対応");
   const c0 = bgCenter(bg);
   const bPx = bg.pixelSpacingCol, bPy = bg.pixelSpacingRow;
   // q = first · [bx, by, 1]（局所座標）

@@ -37,7 +37,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "show-help", combo: "?", descriptionKey: "sc.showHelp", group: "global" },
   { id: "close-dialog", combo: "Escape", descriptionKey: "sc.closeDialog", group: "global" },
 
-  // --- ツール（2D ビューア。C は 2D に十字線ツールが無いので予約のまま） ---
+  // --- ツール（2D ビューア。C は MPR の十字線の表示切替。2D には十字線が無いので何もしない） ---
   { id: "tool-wl", combo: "W", descriptionKey: "sc.toolWl", group: "tools" },
   { id: "tool-pan", combo: "P", descriptionKey: "sc.toolPan", group: "tools" },
   { id: "tool-zoom", combo: "Z", descriptionKey: "sc.toolZoom", group: "tools" },
@@ -46,7 +46,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "tool-roi-rect", combo: "R", descriptionKey: "sc.toolRoiRect", group: "tools" },
   { id: "tool-roi-ellipse", combo: "E", descriptionKey: "sc.toolRoiEllipse", group: "tools" },
   { id: "tool-roi-range", combo: "S", descriptionKey: "sc.toolRoiRange", group: "tools" },
-  { id: "tool-crosshairs", combo: "C", descriptionKey: "sc.toolCrosshairs", group: "tools", planned: true },
+  { id: "tool-crosshairs", combo: "C", descriptionKey: "sc.toolCrosshairs", group: "tools" },
 
   { id: "brush-smaller", combo: "[", descriptionKey: "sc.brushSmaller", group: "tools" },
   { id: "brush-larger", combo: "]", descriptionKey: "sc.brushLarger", group: "tools" },

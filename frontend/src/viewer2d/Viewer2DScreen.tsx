@@ -159,6 +159,8 @@ import { ResampleDialog } from "./ResampleDialog";
 import { selectedRoiCenter } from "./selectedRoiCenter";
 import { FusionCalcDialog } from "./FusionCalcDialog";
 import { initialCalcOp } from "../viewer/fusionCalc";
+import { registerFusionShare, type SharedFusion } from "../viewer/fusionShare";
+import { knownSpacing } from "../viewer/manualSpacing";
 import { isFusionCalcBlend, setFusionMeasure } from "../viewer/fusionMeasureContext";
 import { StitchDialog } from "./StitchDialog";
 import { FourierDialog } from "./FourierDialog";
@@ -3379,7 +3381,7 @@ function TileGrid({
         const ph = tile.concat ? phaseLaunchContext(tile.concat, dims?.t ?? 0) : null;
         if (tile.concat && !ph) { notify(t("series.concat.phaseUnavailable")); return; }
         const ctx = ph
-          ? { study: ph.study, series: ph.series, c: dims?.c ?? 0, t: 0, phase: ph.phase, ts: Date.now() }
+          ? { study: ph.study, series: ph.series, c: dims?.c ?? 0, t: 0, phase: ph.phase, phaseParts: tile.concat?.parts.map((p, i) => ({ study: p.study, series: p.series, label: tile.concat!.labels[i] ?? "" })), ts: Date.now() }
           : { study: tile.study, series: tile.series, range: tile.range, c: dims?.c ?? 0, t: dims?.t ?? 0, ts: Date.now() };
         localStorage.setItem("graphy-slicer-ctx", JSON.stringify(ctx));
         const d = desktop();
@@ -4842,6 +4844,40 @@ function TileCell({
   const [doseState, setDoseState] = useState<DoseState>({ status: "loading" });
   useEffect(() => { setDoseView(DEFAULT_DOSE_VIEW); }, [tile.fusion?.series.seriesInstanceUid]);
 
+  // MPR・Slicer へ渡す重ね合わせの内容（fusionShare.ts）。窓は描くたびに変わるので状態にしない。
+  const fusionWindowRef = useRef<{ center: number; width: number; tone: ToneRender | null } | null>(null);
+  useEffect(() => { fusionWindowRef.current = null; }, [tile.fusion?.series.seriesInstanceUid]);
+  const handleFusionDrawWindow = useCallback((w: { center: number; width: number; tone: ToneRender | null }) => {
+    fusionWindowRef.current = w;
+  }, []);
+  const fusionShareRef = useRef<() => SharedFusion | null>(() => null);
+  fusionShareRef.current = () => {
+    const fusion = tile.fusion;
+    if (!fusion || isDoseFusion || !fusionSpatial) return null;
+    const uid = fusion.series.seriesInstanceUid;
+    const drawn = fusionWindowRef.current;
+    return {
+      fgStudyUid: fusion.study.studyInstanceUid,
+      fgSeriesUid: uid,
+      label: fusionFgLabel,
+      c: fusionC,
+      t: fusionT,
+      lut: fusionLut,
+      opacity: fusion.opacity,
+      blend: fusionBlendCss(fusion.blend),
+      window: fusionWL ?? (drawn ? { center: drawn.center, width: drawn.width } : null),
+      tone: drawn?.tone ?? null,
+      adjust: fusionAdjust,
+      registration: fusionRegistration,
+      suv: getSuv(uid) ?? null,
+      spacing: knownSpacing(uid) ?? null,
+    };
+  };
+  useEffect(
+    () => registerFusionShare(tile.id, tile.series.seriesInstanceUid, () => fusionShareRef.current()),
+    [tile.id, tile.series.seriesInstanceUid],
+  );
+
   const renderFusionOverlay = useMemo<RenderOverlay | undefined>(() => {
     if (!tile.fusion) return undefined;
     const fusion = tile.fusion;
@@ -4886,6 +4922,7 @@ function TileCell({
         onLayoutChange={setFusionLayout}
         voiTone
         onToneChange={setFusionTone}
+        onDrawWindow={handleFusionDrawWindow}
       />
     );
   }, [tile.fusion, mode, fusionC, fusionT, fusionLut, fusionWL, isolineOn, isolineLevel, fusionAdjust,

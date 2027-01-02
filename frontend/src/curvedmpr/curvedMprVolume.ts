@@ -21,6 +21,8 @@ import { quantityOfImage } from "../viewer/pixelQuantitySource";
 import { SliceDuplicatesError, interpolateToGrid, volumeDepthNote, type VolumeDepthNote } from "../viewer/depthVolume";
 import { deshearStack } from "../viewer/shearStack";
 import { regularGrid, sliceGeometry } from "../viewer/sliceGeometry";
+import { planeSpacing } from "../viewer/volumeEligibility";
+import { ensureVolumeSpacing, VolumeRefusedError } from "../viewer/volumeSpacingGate";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -49,6 +51,7 @@ export interface CurvedMprVolume {
 export async function buildDicomResliceVolume(imageIds: string[]): Promise<CurvedMprVolume | null> {
   try {
     await Promise.all(imageIds.map((id) => imageLoader.loadAndCacheImage(id).catch(() => null)));
+    await ensureVolumeSpacing(imageIds);
     const plane0: AnyObj = metaData.get("imagePlaneModule", imageIds[0]) ?? {};
     const iopRaw = plane0.imageOrientationPatient;
     if (!Array.isArray(iopRaw) || iopRaw.length < 6) return null;
@@ -59,9 +62,10 @@ export async function buildDicomResliceVolume(imageIds: string[]): Promise<Curve
     const cols = Number(plane0.columns);
     const rows = Number(plane0.rows);
     if (!cols || !rows) return null;
-    const ps = plane0.pixelSpacing ?? [1, 1];
-    const psY = Number(ps[0]) || 1;
-    const psX = Number(ps[1]) || 1;
+    const inPlaneSpacing = planeSpacing(plane0);
+    if (!inPlaneSpacing) return null;
+    const psY = inPlaneSpacing.row;
+    const psX = inPlaneSpacing.col;
 
     const recs: Array<{ id: string; ipp: Vec3 }> = [];
     for (const id of imageIds) {
@@ -130,7 +134,7 @@ export async function buildDicomResliceVolume(imageIds: string[]): Promise<Curve
       quantity: commonQuantity(slices.map((s) => quantityOfImage(s.id))),
     };
   } catch (e) {
-    if (e instanceof SliceDuplicatesError || e instanceof MixedUnitsError) throw e;
+    if (e instanceof SliceDuplicatesError || e instanceof MixedUnitsError || e instanceof VolumeRefusedError) throw e;
     return null;
   }
 }

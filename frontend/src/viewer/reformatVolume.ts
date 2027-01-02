@@ -26,11 +26,12 @@ import {
   projectVolumeBytes,
 } from "./volumeMemory";
 import { nextVolumeSerial } from "./reformat";
+import { VolumeRefusedError } from "./volumeSpacingGate";
 
 /** 参照が無くなったボリュームを手放すまでの待ち。設計上の選択（向きを戻してすぐ戻す操作で作り直さない余裕）。 */
 export const IDLE_EVICT_MS = 60_000;
 
-export type ReformatBuildFailure = "memory" | "declined" | "duplicates" | "failed" | "cancelled";
+export type ReformatBuildFailure = "memory" | "declined" | "duplicates" | "failed" | "cancelled" | "spacing";
 
 export type ReformatVolumeResult =
   | { ok: true; vol: ResliceVolume; serial: number; metaSourceId: string }
@@ -153,7 +154,7 @@ async function build(req: ReformatVolumeRequest): Promise<ReformatVolumeResult> 
 
   const volumeId = volumeIdOf(req.key);
   try {
-    const built = await deps.build(req.imageIds, req.modality, volumeId, { maxBytes: enforceMaxBytes });
+    const built = await deps.build(req.imageIds, req.modality, volumeId, { maxBytes: enforceMaxBytes, askSpacing: false });
     if (myEpoch !== epoch) {
       deps.removeVolume(volumeId);
       return { ok: false, reason: "cancelled" };
@@ -170,6 +171,7 @@ async function build(req: ReformatVolumeRequest): Promise<ReformatVolumeResult> 
     return { ok: true, vol, serial: e.serial, metaSourceId };
   } catch (err) {
     deps.removeVolume(volumeId);
+    if (err instanceof VolumeRefusedError && err.reason === "noSpacing") return { ok: false, reason: "spacing" };
     if (err instanceof SliceDuplicatesError) return { ok: false, reason: "duplicates" };
     if (err instanceof VolumeMemoryExceededError || isCacheSizeExceeded(err)) return { ok: false, reason: "memory" };
     // 原因の分からない失敗は、利用者には「作れませんでした」としか出ないので、診断のためコンソールに残す。

@@ -3,7 +3,7 @@
  * Author: Tatsuaki Kobayashi
  */
 /** 3D 窓の目印の状態。持ち主は 2D 窓なので、ここは問い合わせた写しだけを持つ。 */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPointClient, type Lps, type PointClient, type PointContext, type RefPoint } from "../viewer/pointBridge";
 
 export interface RefPoints {
@@ -18,7 +18,10 @@ export interface RefPoints {
   rename(uid: string, label: string): Promise<boolean>;
 }
 
-export function useRefPoints(ctx: PointContext | null, injected?: PointClient): RefPoints {
+/** @param onGoto 別の窓で「その点へ」が押されたとき（同じ患者・同じ座標系の点だけ）。 */
+export function useRefPoints(ctx: PointContext | null, injected?: PointClient, onGoto?: (lps: Lps) => void): RefPoints {
+  const onGotoRef = useRef(onGoto);
+  onGotoRef.current = onGoto;
   const client = useMemo(() => injected ?? createPointClient(), [injected]);
   const [state, setState] = useState<{ windowId: string | null; points: RefPoint[]; connected: boolean | null }>({ windowId: null, points: [], connected: null });
   const [selected, setSelected] = useState<string | null>(null);
@@ -33,7 +36,10 @@ export function useRefPoints(ctx: PointContext | null, injected?: PointClient): 
     void refresh();
     const off = client.subscribe((e) => {
       if (e.type === "changed") void refresh();
-      else if (ctx && e.ctx.patientKey === ctx.patientKey && e.ctx.forUid === ctx.forUid) setSelected(e.uid);
+      else if (ctx && e.ctx.patientKey === ctx.patientKey && e.ctx.forUid === ctx.forUid) {
+        setSelected(e.uid);
+        onGotoRef.current?.(e.lps);
+      }
     });
     // 2D 窓が閉じたことは通知されないことがあるので、3D に戻ってきたときに確かめ直す。
     const onFocus = () => void refresh();

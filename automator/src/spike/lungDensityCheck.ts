@@ -37,8 +37,10 @@ function generate(dir: string, extra: string[] = []): Record<string, any> {
 
 async function openViewer(driver: DesktopDriver, studyUid: string, seriesUid: string): Promise<Page> {
   const page = driver.page;
-  await page.locator(`[data-testid="study-row-${studyUid}"]`).click();
-  await page.locator(`[data-testid="series-row-${seriesUid}"]`).click();
+  const series = page.locator(`[data-testid="series-row-${seriesUid}"]`);
+  // 同じ検査の 2 本目以降は、系列の一覧がもう出ている（検査の行を押し直すと一覧が変わることがある）
+  if (!(await series.isVisible())) await page.locator(`[data-testid="study-row-${studyUid}"]`).click();
+  await series.click();
   const viewer = await driver.waitForNewPage(
     () => page.getByTestId("viewer2d-toolbar-button").click(),
     (url) => url.includes("2dviewer"),
@@ -146,12 +148,175 @@ async function mcpSection(driver: DesktopDriver, viewer: Page, userData: string,
   }
 }
 
+/**
+ * 再構成関数の違いの正規化。軟らかい関数に相当する系列を基準に登録し、同じ形に細かい雑音を足した系列（鋭い関数に相当）を
+ * 正規化する。真値（−950 HU 未満の割合）は、ファントムを作る側がボクセルを数えて出したもの。
+ */
+async function normSection(driver: DesktopDriver, norm: Record<string, any>, userData: string, restart: () => Promise<DesktopDriver>): Promise<DesktopDriver> {
+  console.log("\n[8] 再構成関数の違いの正規化");
+  const header = async (v: Page) => (await tableRows(v, "ld-results"))[0]!;
+  const whole = async (v: Page) => (await tableRows(v, "ld-results")).find((r) => r[0] === "全肺")!;
+  const analyze = async (seriesUid: string) => {
+    const v = await openViewer(driver, norm.studyUid, seriesUid);
+    await openPlugin(v);
+    await v.getByTestId("ld-mode-classic").check();
+    await v.getByTestId("ld-run").click();
+    const status = await settled(v);
+    check(status.includes("完了"), "解析が完了する", status);
+    await v.getByTestId("ld-norm-here").waitFor({ state: "visible", timeout: 30_000 });
+    return v;
+  };
+  const shot = async (v: Page, name: string) => {
+    await v.getByTestId("ld-norm").scrollIntoViewIfNeeded();
+    await v.waitForTimeout(300);
+    await v.screenshot({ path: path.join(OUT_DIR, name) });
+  };
+
+  // 軟らかい関数に相当する系列: 既定のまま（基準なし）→ 登録
+  const soft = await analyze(norm.softSeriesUid);
+  check((await soft.getByTestId("ld-norm-empty").count()) === 1 && (await soft.getByTestId("ld-norm-run").count()) === 0, "基準が無いときは、登録の案内だけが出る");
+  check((await header(soft)).length === 8, "既定のままでは表の列は今までと同じ（8 列）");
+  const softLaa = Number((await whole(soft))[3]);
+  check(Math.abs(softLaa - norm.softLaaPercent) <= 0.15, `軟らかい側の LAA% ${softLaa} = 真値 ${norm.softLaaPercent.toFixed(2)}`);
+  await shot(soft, "8-empty.png");
+  check((await soft.getByTestId("ld-norm-name").inputValue()) === "PhantomScanner16 / STANDARD / 1.25 mm", "登録名の既定は機種・再構成関数・スライス厚");
+  await soft.getByTestId("ld-norm-register").click();
+  const registered = await settled(soft);
+  check(registered.includes("基準として登録しました"), "基準として登録できる", registered);
+  check((await soft.getByTestId("ld-norm-ref").locator("option").count()) === 2, "選ぶ欄に基準が 1 件出る");
+  await soft.close();
+
+  // 条件外（スライス厚の属性だけ違う系列）
+  const other = await analyze(norm.otherSeriesUid);
+  const refId = await other.getByTestId("ld-norm-ref").locator("option").nth(1).getAttribute("value");
+  check((await other.getByTestId("ld-norm-ref").inputValue()) === "", "既定では基準を選んでいない");
+  await other.getByTestId("ld-norm-ref").selectOption(refId!);
+  const why = (await other.getByTestId("ld-norm-mismatch").textContent()) ?? "";
+  check(why.includes("スライス厚") && !why.includes("メーカー") && !why.includes("画素"), "条件外の理由（スライス厚だけ）が出る", why);
+  check(await other.getByTestId("ld-norm-run").isDisabled(), "条件外では［計算］を押せない");
+  check(Number(await other.getByTestId("ld-norm-run").evaluate((b) => getComputedStyle(b).opacity)) < 0.6, "押せないボタンは薄く見える");
+  check((await header(other)).length === 8, "条件外では列が増えない");
+  await shot(other, "8-mismatch.png");
+  await other.close();
+
+  // アプリを起動し直しても基準が残る
+  driver = await restart();
+  const sharp = await analyze(norm.sharpSeriesUid);
+  const options = await sharp.getByTestId("ld-norm-ref").locator("option").allTextContents();
+  check(options.length === 2 && options[1] === "PhantomScanner16 / STANDARD / 1.25 mm", "アプリを起動し直しても基準の記録が残る", options);
+  const before = await whole(sharp);
+  const sharpLaa = Number(before[3]);
+  check(Math.abs(sharpLaa - norm.sharpLaaPercent) <= 0.15, `鋭い側の LAA% ${sharpLaa} = 真値 ${norm.sharpLaaPercent.toFixed(2)}`);
+  await sharp.getByTestId("ld-norm-ref").selectOption({ index: 1 });
+  check((await sharp.getByTestId("ld-norm-mismatch").count()) === 0 && !(await sharp.getByTestId("ld-norm-run").isDisabled()), "同じ装置・スライス厚では［計算］を押せる");
+  await sharp.getByTestId("ld-norm-run").click();
+  await sharp.waitForFunction(() => /帯の強さを基準に合わせる反復/.test(document.querySelector('[data-testid="ld-status"]')?.textContent ?? ""), undefined, { timeout: 120_000, polling: 50 }).catch(() => {});
+  check((await sharp.getByTestId("ld-norm-busy").isVisible()) && (await sharp.getByTestId("ld-norm-cancel").isVisible()), "計算中は、区画の中に進み具合と中止のボタンが見える");
+  await sharp.screenshot({ path: path.join(OUT_DIR, "8-running.png") });
+  const done = await settled(sharp, 600_000);
+  check(done.includes("原値はそのまま"), "正規化の計算が完了する", done);
+  const head = await header(sharp);
+  const after = await whole(sharp);
+  check(head.length === 10 && head[8] === "LAA% 正規化後" && head[9] === "Perc15 正規化後 (HU)", "表に正規化後の 2 列が増える", head);
+  check(JSON.stringify(after.slice(0, 8)) === JSON.stringify(before), "原値の列は変わらない", { before, after });
+  const normLaa = Number(after[8]);
+  const gap = norm.sharpLaaPercent - norm.softLaaPercent;
+  check(Math.abs(normLaa - norm.softLaaPercent) < gap / 5, `正規化後の LAA% ${normLaa} が、軟らかい側の真値 ${norm.softLaaPercent.toFixed(2)} に近づく（正規化の前の差 ${gap.toFixed(2)} の 1/5 未満）`);
+  const result = (await sharp.getByTestId("ld-norm-result").textContent()) ?? "";
+  check(/反復 [1-9]\d* 回/.test(result) && result.includes(`原値 ${before[3]}`), "結果の文に反復の回数と原値", result);
+  // 前後の断面: 肺の中だけが変わる
+  // ブラウザの中では関数を定義しない（tsx が足す補助の関数がブラウザ側に無い）
+  const diff = await sharp.evaluate(() => {
+    const ca = document.querySelector('[data-testid="ld-norm-before"]') as HTMLCanvasElement;
+    const cb = document.querySelector('[data-testid="ld-norm-after"]') as HTMLCanvasElement;
+    const a = ca.getContext("2d")!.getImageData(0, 0, ca.width, ca.height).data;
+    const b = cb.getContext("2d")!.getImageData(0, 0, cb.width, cb.height).data;
+    let changed = 0;
+    let lit = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      if (a[i] !== b[i]) changed++;
+      if (a[i]! > 200) lit++;
+    }
+    // 体の中心（縦隔。肺の外）の画素
+    const mid = 4 * (Math.floor(ca.height / 2) * ca.width + Math.floor(ca.width / 2));
+    return { changed, lit, same: a[mid] === b[mid], w: ca.width, h: ca.height };
+  });
+  check(diff.changed > 500 && diff.lit > 500 && diff.same, "前後の断面が描かれ、肺の中は変わり、肺の外は同じ", diff);
+  await shot(sharp, "8-result.png");
+  await sharp.getByTestId("ld-results").scrollIntoViewIfNeeded();
+  await sharp.screenshot({ path: path.join(OUT_DIR, "8-table.png") });
+
+  // CSV を書き出して読み戻す
+  await sharp.getByTestId("ld-out-csv").click();
+  await settled(sharp);
+  const csv = fs.readFileSync(path.join(OUT_DIR, "saved", "lung-density.csv"), "utf8").replace(/^\uFEFF/, "").split("\r\n");
+  const cols = csv[0]!.split(",");
+  const row = csv[1]!.split(",");
+  check(Number(row[cols.indexOf("laa_percent_kernel_normalized")]).toFixed(1) === after[8] && Number(row[cols.indexOf("laa_percent")]).toFixed(1) === after[3], "CSV の原値と正規化後の値が画面と一致", { cols: cols.slice(4), row: row.slice(4) });
+  check(csv.some((l) => l.startsWith("# kernel_normalization: band-energy-lung3d-v1") && l.includes("PhantomScanner16 / STANDARD / 1.25 mm")), "CSV に方法と基準の名前");
+  // 機種名（PhantomScanner16）は撮影条件として載るので、患者の値そのもので見る
+  check(["LUNGPHANTOM01", "Phantom^LungDensity", "LungDensity", "肺", "19610203", "20261101"].every((v) => !csv.join("\n").includes(v)), "CSV に患者の値が無い");
+
+  // 記録して前回比較に出る
+  await sharp.getByTestId("ld-tab-compare").click();
+  await sharp.getByTestId("ld-save-record").click();
+  await settled(sharp);
+  await sharp.getByTestId("ld-history-norm-note").waitFor({ state: "visible", timeout: 10_000 });
+  const history = await tableRows(sharp, "ld-history");
+  check(history[0]!.at(-1) === "全肺 LAA% 正規化後" && history.some((r) => r.at(-1) === after[8]), "前回比較の表に正規化後の列と値", history);
+  await sharp.screenshot({ path: path.join(OUT_DIR, "8-compare.png") });
+
+  // 外部 AI クライアント（MCP）: 読み取りツールの値が画面と一致
+  await driver.app.evaluate(({ dialog }) => {
+    (dialog as unknown as { showMessageBox: unknown }).showMessageBox = async () => ({ response: 0, checkboxChecked: false });
+  });
+  const endpoint = path.join(userData, "mcp-endpoint.json");
+  for (let i = 0; i < 50 && !fs.existsSync(endpoint); i++) await sleep(200);
+  const mcp = McpStdio.fromRepo(endpoint, "lung-density-norm-check");
+  try {
+    await mcp.init();
+    const r = await mcp.call(`plugin__${PLUGIN_ID}__get_results`, {});
+    const j = r.json as { data?: unknown; truncated?: boolean } | null;
+    const got = (typeof j?.data === "string" ? JSON.parse(j.data) : j?.data) as any;
+    const k = got?.kernelNormalized;
+    const all = got?.kernelNormalizedRows?.find((x: unknown[] | null) => x?.[0] === "all");
+    check(!r.isError && !j?.truncated && !!all && all[1].toFixed(1) === after[8] && String(all[2]) === after[9] && k.referenceValuesOnly === true, "get_results の正規化後の値（LAA%・Perc15）が画面と一致", { all, screen: after.slice(8) });
+    check(got?.rows?.find((x: unknown[]) => x[0] === "all")?.[1].toFixed(1) === after[3], "get_results の原値は原値のまま");
+    check(k?.referenceName === "PhantomScanner16 / STANDARD / 1.25 mm" && k?.referenceBandEnergiesHU?.length === 5 && k?.method === "band-energy-lung3d-v1", "get_results に方法と基準の名前・帯の強さ", k);
+    const forbidden = ["Phantom^LungDensity", "肺^模型", "肺 模型", "LUNGPHANTOM01", "19610203", "20261101", norm.studyUid, norm.sharpSeriesUid];
+    check(forbidden.every((v) => !r.text.includes(v)), "結果に患者の値と UID が 0 件");
+  } finally {
+    mcp.close();
+  }
+
+  // しきい値を変えて計算し直すと、古い正規化後の値は消える
+  await sharp.getByTestId("ld-tab-results").click();
+  await sharp.getByTestId("ld-threshold").fill("-910");
+  await sharp.getByTestId("ld-threshold").dispatchEvent("change");
+  await sharp.getByTestId("ld-recompute").click();
+  await settled(sharp);
+  check((await header(sharp)).length === 8 && (await sharp.getByTestId("ld-norm-result").count()) === 0, "計算し直すと、古い正規化後の値を残さない");
+
+  // 削除は確認してから
+  await sharp.getByTestId("ld-norm-ref").selectOption({ index: 1 });
+  await sharp.getByTestId("ld-norm-delete").click();
+  check((await sharp.getByTestId("ld-norm-ref").locator("option").count()) === 2, "削除は 1 回目では消えない（確認を出す）");
+  await shot(sharp, "8-delete-confirm.png");
+  await sharp.getByTestId("ld-norm-delete-confirm").click();
+  await settled(sharp);
+  await sharp.getByTestId("ld-norm-empty").waitFor({ state: "visible", timeout: 10_000 });
+  check(true, "確認の後に削除され、空の案内に戻る");
+  await sharp.close();
+  return driver;
+}
+
 async function main(): Promise<void> {
   fs.rmSync(OUT_DIR, { recursive: true, force: true });
   fs.mkdirSync(path.join(OUT_DIR, "saved"), { recursive: true });
   for (const f of ["plugin.json", "ui.js"]) if (!fs.existsSync(path.join(PLUGIN_DIR, f))) throw new Error(`プラグインがありません: ${f}（GRAPHY_LUNG_PLUGIN_DIR）`);
   const truth = generate(path.join(OUT_DIR, "phantom"));
   const large = generate(path.join(OUT_DIR, "large"), ["--large"]);
+  const norm = generate(path.join(OUT_DIR, "norm"), ["--norm"]);
 
   const pluginDest = path.join(DESKTOP_RUN_DATA_DIR, "plugins", PLUGIN_ID);
   fs.rmSync(pluginDest, { recursive: true, force: true });
@@ -161,19 +326,22 @@ async function main(): Promise<void> {
   const userData = path.join(OUT_DIR, "userdata");
   fs.mkdirSync(userData, { recursive: true });
   fs.writeFileSync(path.join(userData, "mcp.json"), JSON.stringify({ enabled: true, includePhi: false, allowAnalysis: false, allowViewerControl: true, allowViewerEdit: false, pluginTools: [] }));
-  const driver = new DesktopDriver({ http: 28791, scp: 28792, vite: 28793 }, { production: true, extraElectronArgs: [`--user-data-dir=${userData}`] });
-  try {
-    await driver.start();
-    const page = driver.page;
-    page.on("dialog", (d) => void d.accept());
-    await driver.app.evaluate(({ dialog }, dir) => {
+  /** アプリを起動して、保存のダイアログを差し替え、検査の一覧を出す。 */
+  const launch = async (first: boolean): Promise<DesktopDriver> => {
+    const d = new DesktopDriver({ http: 28791, scp: 28792, vite: 28793 }, { production: true, extraElectronArgs: [`--user-data-dir=${userData}`] });
+    await d.start();
+    const page = d.page;
+    page.on("dialog", (x) => void x.accept());
+    await d.app.evaluate(({ dialog }, dir) => {
       (dialog as unknown as { showSaveDialog: unknown }).showSaveDialog = async (_w: unknown, o: { defaultPath?: string }) => ({
         canceled: false,
         filePath: `${dir}/${(o?.defaultPath ?? "out.bin").split(/[\\/]/).pop()}`,
       });
     }, path.join(OUT_DIR, "saved"));
-    await resetDb(driver.ports.http);
-    await importPaths(driver.ports.http, [path.join(OUT_DIR, "phantom"), path.join(OUT_DIR, "large")]);
+    if (first) {
+      await resetDb(d.ports.http);
+      await importPaths(d.ports.http, [path.join(OUT_DIR, "phantom"), path.join(OUT_DIR, "large"), path.join(OUT_DIR, "norm")]);
+    }
     await page.evaluate("localStorage.setItem('graphy.locale', 'ja')");
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 60_000 });
@@ -182,6 +350,14 @@ async function main(): Promise<void> {
     await dates.nth(0).fill("");
     await dates.nth(1).fill("");
     await page.getByTestId("search-submit-button").click();
+    return d;
+  };
+  let driver = await launch(true).catch((e) => {
+    fs.rmSync(pluginDest, { recursive: true, force: true });
+    throw e;
+  });
+  try {
+    const page = driver.page;
 
     console.log("\n[0] 製品版のビルドで動いていること");
     const csp = await page.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? "");
@@ -527,6 +703,13 @@ async function main(): Promise<void> {
     const seconds = (Date.now() - t0) / 1000;
     check(done.includes("完了"), `中止の後にもう一度完走する（読み込みから ${seconds.toFixed(1)} 秒）`, done);
     await big.screenshot({ path: path.join(OUT_DIR, "6-large.png") });
+    await big.close();
+
+    driver = await normSection(driver, norm, userData, async () => {
+      await driver.stop();
+      await sleep(3000);
+      return (driver = await launch(false));
+    });
     await sleep(500);
   } finally {
     await driver.stop();

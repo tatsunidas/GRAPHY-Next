@@ -40,7 +40,10 @@ import { useDeviceClass } from "../mobile/useDeviceClass";
 import { imageIdForInstance, imageIdsForLayoutStack } from "../viewer/imageId";
 import { formatNumber } from "../viewer/roiStatsText";
 import { stepViewportSlice } from "../viewer/sliceStep";
-import { matchesShortcut } from "../shortcuts/registry";
+import { isTextEntryTarget, matchesShortcut } from "../shortcuts/registry";
+import { useRefPoints } from "../viewer3d/useRefPoints";
+import type { PointContext } from "../viewer/pointBridge";
+import { MprPointBar, MprPointOverlay, type PointViewport } from "./MprPointOverlay";
 import {
   buildMprVolume,
   setupMprViewports,
@@ -60,6 +63,7 @@ import {
   probeMpr,
   setMprTouchTool,
   mprPlaneColors,
+  setMprCrosshairLinesHidden,
   setMprRoiTool,
   mprVolumeBounds,
   type MprViewportIds,
@@ -105,12 +109,21 @@ import {
 import { presetsForModality } from "../viewer/transferFunction";
 import { Mpr3dPanel } from "./Mpr3dPanel";
 import { useMprAiSeg } from "./useMprAiSeg";
+import { useMprMasks } from "./useMprMasks";
+import { MaskBar } from "./MaskBar";
+import { useMprFusion } from "./useMprFusion";
+import { FusionBar } from "./FusionBar";
+import { attachMprFusionOverlay, type SectionFusion } from "../viewer/mprFusionLayer";
+import { attachMprLabelOverlay, focalSection, type LabelPane } from "../viewer/mprMaskOverlay";
+import type { MaskStack } from "../viewer/mprMaskGeometry";
 import { AiSegPanel } from "../inference/AiSegPanel";
 import { MprPhaseBar } from "./MprPhaseBar";
 import { createMprPhaseDirector } from "./mprPhases";
 import type { PhaseDirector } from "../viewer/phaseDirector";
 import { phaseList, type PhaseSource } from "../viewer/phaseVolumes";
 import { intersectThreePlanes, shiftToPoint, type Vec3 } from "../viewer/mprCrossPoint";
+import { ManualSpacingBanner } from "../viewer/ManualSpacingBanner";
+import { refuseVideoSeries, VolumeRefusedError } from "../viewer/volumeSpacingGate";
 
 const ENGINE_ID = "graphy-mpr-engine";
 const TOOL_GROUP_ID = "graphy-mpr-tg";
@@ -169,6 +182,8 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   // 3D パネルが使うボリュームと、開くときのメモリ予測の材料。
   const volume3dRef = useRef<{ volumeId: string; guard: Parameters<typeof confirmVolumeMemory>[0] } | null>(null);
   const [show3d, setShow3d] = useState(false);
+  // 塗りを引くボリューム（時相を切り替えると変わる）。
+  const [maskVolumeId, setMaskVolumeId] = useState<string | null>(null);
   const [cross3d, setCross3d] = useState<Vec3 | null>(null);
   const [voi3d, setVoi3d] = useState<{ lower: number; upper: number } | null>(null);
   // 画像が指定する階調（SIGMOID・VOI LUT）。札と 3D パネルに使う。
@@ -205,6 +220,40 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     { id: VIEWPORT_IDS.coronal, ref: coronalRef },
   ], slabProj === "VR");
 
+  const mode = status?.mode === "standalone" ? "standalone" : "web";
+
+  // 2D で表示中の塗り。ボリュームレンダリングは断面ではないので出さない。
+  const masks = useMprMasks(maskVolumeId);
+  const maskStacks = useRef<readonly MaskStack[]>([]);
+  maskStacks.current = vrOn ? [] : masks.stacks;
+  const maskLayer = useRef<ReturnType<typeof attachMprLabelOverlay> | null>(null);
+  // 2D で重ねているシリーズ。塗りと同じく、断面ではない表示には出さない。
+  const fusion = useMprFusion(maskVolumeId, mode);
+  const fusionContent = useRef<SectionFusion | null>(null);
+  fusionContent.current = vrOn ? null : fusion.content;
+  const fusionLayer = useRef<ReturnType<typeof attachMprFusionOverlay> | null>(null);
+  // カーソルの位置（表示中の面の上の患者座標）
+  const [hover, setHover] = useState<Vec3 | null>(null);
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const panes = [
+      { id: VIEWPORT_IDS.axial, ref: axialRef },
+      { id: VIEWPORT_IDS.sagittal, ref: sagittalRef },
+      { id: VIEWPORT_IDS.coronal, ref: coronalRef },
+    ].flatMap(({ id, ref }): LabelPane[] => (ref.current ? [{
+      element: ref.current,
+      viewport: () => (engineRef.current?.getViewport(id) as ReturnType<LabelPane["viewport"]>) ?? null,
+    }] : []));
+    fusionLayer.current = attachMprFusionOverlay(panes, () => fusionContent.current);
+    maskLayer.current = attachMprLabelOverlay(panes, () => maskStacks.current);
+    return () => {
+      fusionLayer.current?.dispose();
+      maskLayer.current?.dispose();
+    };
+  }, [phase]);
+  useEffect(() => maskLayer.current?.redraw(), [masks.stacks, vrOn]);
+  useEffect(() => fusionLayer.current?.redraw(), [fusion.content, vrOn]);
+
   // 3D ROI（メモリのみ）。ツール ON の間は主ボタンのドラッグを作図が受ける（十字線は止める）。
   const [roiTool, setRoiTool] = useState<Roi3dShape | null>(null);
   const [roiDialog, setRoiDialog] = useState(false);
@@ -215,7 +264,28 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
   );
   const roiSelected = useSyncExternalStore(subscribeRoi3d, selectedRoi3dId);
 
-  const mode = status?.mode === "standalone" ? "standalone" : "web";
+
+  // 目印（2D の点の ROI）。座標系が分からない・連結ボリュームでは文脈を持たない。
+  const [pointCtx, setPointCtx] = useState<PointContext | null>(null);
+  const [placing, setPlacing] = useState(false);
+  const [pointFailure, setPointFailure] = useState<string | null>(null);
+  const moveToRef = useRef<(p: Vec3) => void>(() => {});
+  const refPoints = useRefPoints(pointCtx, undefined, (p) => moveToRef.current(p));
+  // 十字線の線の表示（この窓を開いている間だけ。保存しない）。
+  const [linesHidden, setLinesHidden] = useState(false);
+  useEffect(() => {
+    if (phase === "ready") setMprCrosshairLinesHidden(TOOL_GROUP_ID, Object.values(VIEWPORT_IDS), linesHidden);
+  }, [phase, linesHidden]);
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.isComposing || isTextEntryTarget(e.target) || !matchesShortcut("tool-crosshairs", e)) return;
+      e.preventDefault();
+      setLinesHidden((v) => !v);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [phase]);
 
   const elFor = useCallback(
     (id: string): HTMLDivElement | null => {
@@ -306,6 +376,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       }
       // 面内の格子が違う連結: 元のスライスを並べず、共通の格子へ再サンプルしたメモリ内ボリュームにする。
       const rs = cc?.ok && cc.kind === "resample" ? cc : null;
+      for (const p of ctx.concat?.parts ?? [{ study: ctx.study, series }]) await refuseVideoSeries(p.study.studyInstanceUid, p.series.seriesInstanceUid, "volumeSpacing.screen.mpr");
       setModality(series.modality ?? "");
       const baseTitle = ctx.concat ? ctx.concat.labels.join(" + ") : series.seriesDescription || series.seriesInstanceUid;
       setTitle(ctx.phase ? `${baseTitle}${t("series.concat.phaseTitle", { n: ctx.phase.index + 1, total: ctx.phase.total, label: ctx.phase.label })}` : baseTitle);
@@ -428,6 +499,12 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       setRoiDim({ c: ctx.c ?? 0, t: ctx.t ?? 0 });
       roiSaveRef.current = { patientKey, seriesUids };
       setPhase("ready");
+      setMaskVolumeId(volumeId);
+      // 目印: 1 つのシリーズの体積で、座標系が分かるときだけ
+      const forUid = guardLayout?.frameOfReferenceUID;
+      if (!ctx.concat && forUid) {
+        setPointCtx({ patientKey, forUid, studyUid: ctx.study.studyInstanceUid, seriesUid: series.seriesInstanceUid, c: c0, t: t0 });
+      }
       // AI 分割は、1 つのシリーズ全体（時相・チャンネルが 1 つ）を開いたときだけ。送る画像の格子と対応させる
       const whole = !ctx.concat && !ctx.range && !ctx.phase && !!guardLayout && guardLayout.nC <= 1 && guardLayout.nT <= 1;
       aiSeg.setSource(whole ? {
@@ -450,10 +527,22 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
           show: async (i, vid) => {
             await swapMprVolume(engine, Object.values(VIEWPORT_IDS), vid, slabRef.current);
             shown = vid;
+            setMaskVolumeId(vid);
             if (volume3dRef.current) volume3dRef.current = { ...volume3dRef.current, volumeId: vid };
             const src = sources[i];
             setRoiDim({ c: src.c, t: src.t });
             setProbe(null);
+            // 時相が別のシリーズなら、その座標系を読み直すまで目印を出さない
+            if (parts) {
+              setPointCtx(null);
+              void fetchSeriesLayout(src.studyUid, src.seriesUid).then((l) => {
+                if (l.frameOfReferenceUID && phaseDirRef.current?.getState().index === i) {
+                  setPointCtx({ patientKey, forUid: l.frameOfReferenceUID, studyUid: src.studyUid, seriesUid: src.seriesUid, c: src.c, t: src.t });
+                }
+              }).catch(() => {});
+            } else {
+              setPointCtx((prev) => (prev ? { ...prev, t: src.t } : prev));
+            }
             if (parts) setTitle(`${src.label}${t("series.concat.phaseTitle", { n: i + 1, total: sources.length, label: src.label })}`);
             refreshOverlays();
           },
@@ -469,6 +558,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
       // キャッシュ上限超過は cornerstone の生メッセージ（CACHE_SIZE_EXCEEDED / is not cacheable）では
       // 利用者が対処できないため、対処を書いた案内に差し替える（fw/volume-memory-guard.md V1）。
       setMessage(
+        e instanceof VolumeRefusedError ? e.message :
         isCacheSizeExceeded(e)
           ? t("common.volumeMemExceeded", { budgetMb: String(getAppliedVolumeMaxMb()) })
           : e instanceof ConcatResampleError
@@ -637,6 +727,35 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     }
   }, []);
 
+  moveToRef.current = moveTo;
+
+  const goToPoint = (uid: string) => {
+    const p = refPoints.points.find((x) => x.uid === uid);
+    if (!p) return;
+    moveTo(p.lps);
+    refPoints.select(uid); // 2D・3D も同じ点へ
+  };
+  const placeBlocked = vrOn ? "mpr.points.vrNote" : slabProj ? "mpr.points.slabNote" : aiSeg.open ? "mpr.points.aiNote" : null;
+  const placeOn = placing && !placeBlocked && !roiTool && refPoints.connected === true;
+  const placePoint = (lps: Vec3) => {
+    setPointFailure(null);
+    void refPoints.add(lps).then((r) => {
+      if (!r.ok) setPointFailure(`refPoint.fail.${r.reason}`);
+    });
+  };
+  const pointOverlay = (viewportId: string, hostRef: React.RefObject<HTMLDivElement>) =>
+    phase === "ready" ? (
+      <MprPointOverlay
+        hostRef={hostRef}
+        viewport={() => (engineRef.current?.getViewport(viewportId) as unknown as PointViewport) ?? null}
+        refPoints={refPoints}
+        placing={placeOn}
+        hidden={vrOn}
+        onPlace={placePoint}
+        onOutside={() => setPointFailure("refPoint.fail.outOfRange")}
+      />
+    ) : null;
+
   /** 3 面の交点を中心にして Slicer を開く（斜めの断面の上で測る）。 */
   const openSlicerHere = () => {
     const engine = engineRef.current;
@@ -679,6 +798,12 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
     const rect = e.currentTarget.getBoundingClientRect();
     const r = probeMpr(engine, viewportId, e.clientX - rect.left, e.clientY - rect.top);
     if (r) setProbe(r);
+    const vp = engine.getViewport(viewportId) as ReturnType<LabelPane["viewport"]>;
+    if (vp) {
+      const s = focalSection(vp);
+      const x = e.clientX - rect.left, y = e.clientY - rect.top;
+      setHover([0, 1, 2].map((q) => s.origin[q] + x * s.du[q] + y * s.dv[q]) as Vec3);
+    }
   }, []);
 
   const viewportIds = [VIEWPORT_IDS.axial, VIEWPORT_IDS.sagittal, VIEWPORT_IDS.coronal];
@@ -883,7 +1008,10 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
             <select
               style={wlSelect}
               value={roiTool ?? "OFF"}
-              onChange={(e) => setRoiTool(e.target.value === "OFF" ? null : (e.target.value as Roi3dShape))}
+              onChange={(e) => {
+                setRoiTool(e.target.value === "OFF" ? null : (e.target.value as Roi3dShape));
+                setPlacing(false);
+              }}
               data-testid="mpr-roi3d-tool"
             >
               <option value="OFF">{t("mpr.roi3d.off")}</option>
@@ -952,6 +1080,18 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
             {t("mpr.aiSeg")}
           </button>
         )}
+        {phase === "ready" && (
+          <button
+            type="button"
+            style={{ ...(linesHidden ? toggleOff : toggleOn), whiteSpace: "nowrap" }}
+            aria-pressed={!linesHidden}
+            title={t("mpr.crosshair.hint")}
+            onClick={() => setLinesHidden((v) => !v)}
+            data-testid="mpr-crosshair-toggle"
+          >
+            {t(linesHidden ? "mpr.crosshair.hidden" : "mpr.crosshair.shown")}
+          </button>
+        )}
         <VolumeDepthChip note={depthNote} style={tiltChip} />
         {tilt !== null && (
           <span style={tiltChip} title={t("mpr.tiltCorrectedHint")}>
@@ -959,8 +1099,9 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
           </span>
         )}
       </div>
+      <ManualSpacingBanner />
       {phase === "ready" && (
-        <div style={readout}>
+        <div style={readout} data-testid="mpr-readout">
           {probe ? (
             <>
               <span style={roItem}>
@@ -983,6 +1124,35 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
           ) : (
             <span style={roHint}>{t("mpr.probeHint")}</span>
           )}
+          {!singlePane && (
+            <MprPointBar
+              refPoints={refPoints}
+              placing={placeOn}
+              onTogglePlace={() => {
+                setPointFailure(null);
+                setRoiTool(null);
+                setPlacing(!placeOn);
+              }}
+              onGo={goToPoint}
+              placeBlocked={placeBlocked}
+              failure={pointFailure}
+            />
+          )}
+          <span style={{ marginLeft: "auto" }}>
+            <FusionBar
+              fusion={fusion}
+              prefix="mpr"
+              value={hover && !vrOn ? fusion.valueAt(hover) : null}
+              note={vrOn ? t("mpr.fusion.vrNote") : slabProj ? t("mpr.fusion.slabNote") : null}
+            />
+          </span>
+          <span>
+            <MaskBar
+              masks={masks}
+              prefix="mpr"
+              note={vrOn ? t("mpr.mask.vrNote") : slabProj ? t("mpr.mask.slabNote") : null}
+            />
+          </span>
         </div>
       )}
       {/* 狭幅では 3 面横並びが成立しないので、面切替タブ＋1 面表示にする（fw/mobile-ui-design.md §4.2）。 */}
@@ -1028,21 +1198,24 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
          */}
         <Cell label={t("mpr.axial")} color="#00dc00" refEl={axialRef} overlay={overlays[VIEWPORT_IDS.axial]}
           stacked={singlePane} hidden={singlePane && activePane !== "axial"}
-          onMove={(e) => onCellMove(VIEWPORT_IDS.axial, e)} onLeave={() => setProbe(null)}
+          onMove={(e) => onCellMove(VIEWPORT_IDS.axial, e)} onLeave={() => { setProbe(null); setHover(null); }}
           onKey={(e) => onCellKey(VIEWPORT_IDS.axial, e)} scheme={scheme}>
           {roiOverlay(VIEWPORT_IDS.axial, "axial", axialRef)}
+          {pointOverlay(VIEWPORT_IDS.axial, axialRef)}
         </Cell>
         <Cell label={t("mpr.sagittal")} color="#dcdc00" refEl={sagittalRef} overlay={overlays[VIEWPORT_IDS.sagittal]}
           stacked={singlePane} hidden={singlePane && activePane !== "sagittal"}
-          onMove={(e) => onCellMove(VIEWPORT_IDS.sagittal, e)} onLeave={() => setProbe(null)}
+          onMove={(e) => onCellMove(VIEWPORT_IDS.sagittal, e)} onLeave={() => { setProbe(null); setHover(null); }}
           onKey={(e) => onCellKey(VIEWPORT_IDS.sagittal, e)} scheme={scheme}>
           {roiOverlay(VIEWPORT_IDS.sagittal, "sagittal", sagittalRef)}
+          {pointOverlay(VIEWPORT_IDS.sagittal, sagittalRef)}
         </Cell>
         <Cell label={t("mpr.coronal")} color="#00a0ff" refEl={coronalRef} overlay={overlays[VIEWPORT_IDS.coronal]}
           stacked={singlePane} hidden={singlePane && activePane !== "coronal"}
-          onMove={(e) => onCellMove(VIEWPORT_IDS.coronal, e)} onLeave={() => setProbe(null)}
+          onMove={(e) => onCellMove(VIEWPORT_IDS.coronal, e)} onLeave={() => { setProbe(null); setHover(null); }}
           onKey={(e) => onCellKey(VIEWPORT_IDS.coronal, e)} scheme={scheme}>
           {roiOverlay(VIEWPORT_IDS.coronal, "coronal", coronalRef)}
+          {pointOverlay(VIEWPORT_IDS.coronal, coronalRef)}
         </Cell>
         {roiDialog && (
           <MprRoiDialog
@@ -1065,6 +1238,7 @@ export function MprScreen({ status }: { status: AppStatus | null }) {
             tone={engineRef.current?.getViewport(VIEWPORT_IDS.axial) ? mprDefaultTone(engineRef.current.getViewport(VIEWPORT_IDS.axial) as Parameters<typeof mprDefaultTone>[0]) : null}
             colors={mprPlaneColors(VIEWPORT_IDS)}
             onPick={moveTo}
+            fusion={fusion}
           />
         )}
         {phase !== "ready" && (

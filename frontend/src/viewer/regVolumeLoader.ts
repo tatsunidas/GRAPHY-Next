@@ -25,6 +25,7 @@ import { makeVolume, type RegVolume } from "./regGeometry";
 import { sliceGeometry } from "./sliceGeometry";
 import type { TFn } from "../i18n/i18n";
 import type { Vec3 } from "./regTransform";
+import { refuseVideo, resolveSeriesSpacing, VolumeRefusedError } from "./volumeSpacingGate";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
@@ -118,7 +119,7 @@ export async function estimateRegVolume(
  */
 export class NonUniformSliceSpacingError extends Error {
   constructor(
-    readonly kind: "missing" | "irregular" | "duplicates",
+    readonly kind: "missing" | "irregular" | "duplicates" | "shifted",
     readonly minStepMm: number,
     readonly maxStepMm: number,
     message: string,
@@ -131,8 +132,10 @@ export class NonUniformSliceSpacingError extends Error {
 /** 読み込み失敗を利用者向けの文言にする。等間隔でないシリーズの断りは翻訳した文言、それ以外は従来どおり。 */
 export function regLoadErrorText(e: unknown, t: TFn): string {
   if (e instanceof NonUniformSliceSpacingError) {
+    if (e.kind === "shifted") return t("regvolume.shifted");
     return t("regvolume.nonUniform", { kind: e.kind, min: e.minStepMm.toFixed(2), max: e.maxStepMm.toFixed(2) });
   }
+  if (e instanceof VolumeRefusedError) return e.message;
   return String(e);
 }
 
@@ -158,6 +161,7 @@ export async function loadRegVolume(
   t = 0,
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<LoadedRegVolume | null> {
+  refuseVideo(instances, "volumeSpacing.screen.registration");
   const dto = await fetchSeriesLayout(studyUid, seriesUid);
   if (!dto.imageOrientationPatient || !dto.zSpatial?.length) return null;
 
@@ -256,14 +260,31 @@ export async function loadRegVolume(
       "",
   );
 
+  // 画素の間隔がレイアウトに無いシリーズは、装置の校正か手入力の値を使う（1 mm を当てない）。
+  const inPlane = dto.pixelSpacingCol > 0 && dto.pixelSpacingRow > 0
+    ? { col: dto.pixelSpacingCol, row: dto.pixelSpacingRow }
+    : await resolveSeriesSpacing(seriesUid, loaded.map((s) => s.imageId));
+
+  // 体積は 1 つの移動ベクトルで組むので、面内のずれが位置に比例しないシリーズ（傾きが途中で変わるなど）は置けない。
+  // 間隔の検査は法線方向だけなので、ここで 3 次元で見る。半画素を超えると別の画素を指す。
+  const head = loaded[0].ipp, tail = loaded[loaded.length - 1].ipp;
+  const off = Math.max(...loaded.map((s, k) => {
+    const f = loaded.length > 1 ? k / (loaded.length - 1) : 0;
+    return Math.hypot(...[0, 1, 2].map((a) => s.ipp[a] - head[a] - f * (tail[a] - head[a])));
+  }));
+  if (off > Math.min(inPlane.col, inPlane.row) / 2 && geo.kind === "uniform") {
+    const steps = geo.steps.map(Math.abs);
+    throw new NonUniformSliceSpacingError("shifted", Math.min(...steps), Math.max(...steps), `Slices are shifted in plane by an uneven amount (up to ${off.toFixed(3)} mm).`);
+  }
+
   return {
     volume: makeVolume(
       data,
       [cols, rows, loaded.length],
       iop,
       loaded[0].ipp,
-      dto.pixelSpacingCol || 1,
-      dto.pixelSpacingRow || 1,
+      inPlane.col,
+      inPlane.row,
       sliceStep,
     ),
     iop: Array.from(iop),

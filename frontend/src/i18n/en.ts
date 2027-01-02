@@ -101,6 +101,7 @@ import k_recvAnon from "./en/recvAnon";
 import k_refPoint from "./en/refPoint";
 import k_registration from "./en/registration";
 import k_regvolume from "./en/regvolume";
+import k_volumeSpacing from "./en/volumeSpacing";
 import k_renderenv from "./en/renderenv";
 import k_report from "./en/report";
 import k_reportManager from "./en/reportManager";
@@ -270,6 +271,7 @@ export const en: Record<string, string> = {
   ...k_refPoint,
   ...k_registration,
   ...k_regvolume,
+  ...k_volumeSpacing,
   ...k_renderenv,
   ...k_report,
   ...k_reportManager,
