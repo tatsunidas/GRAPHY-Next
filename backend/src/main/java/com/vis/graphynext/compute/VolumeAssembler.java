@@ -10,6 +10,7 @@ import com.vis.graphynext.anonymize.AnonymizeService;
 import com.vis.graphynext.anonymize.PixelCodec;
 import com.vis.graphynext.dicom.FunctionalGroupValues;
 import com.vis.graphynext.dicom.ParametricMapFrameExpander;
+import com.vis.graphynext.dicom.StoredPixels;
 import com.vis.graphynext.dicom.SegFrameExpander;
 import org.dcm4che3.data.Attributes;
 import org.dcm4che3.data.Tag;
@@ -726,20 +727,13 @@ final class VolumeAssembler implements AnonymizeService.Sink {
         }
         ByteBuffer in = ByteBuffer.wrap(s.raw()).order(ByteOrder.LITTLE_ENDIAN);
         int n = rows * cols;
-        int shift = 32 - bitsStored;
-        long mask = bitsStored >= 32 ? 0xffffffffL : (1L << bitsStored) - 1;
         for (int i = 0; i < n; i++) {
             long raw = switch (bitsAllocated) {
                 case 8 -> in.get() & 0xff;
                 case 16 -> in.getShort() & 0xffff;
                 default -> in.getInt() & 0xffffffffL;
             };
-            double v;
-            if (signed) {
-                v = ((int) (raw << shift)) >> shift; // BitsStored の符号ビットから符号拡張
-            } else {
-                v = raw & mask;
-            }
+            double v = StoredPixels.value(raw, bitsStored, signed);
             out.putFloat((float) (v * s.slope() + s.intercept()));
         }
     }
