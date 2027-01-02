@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { traceMaskContours, fillPolygonsEvenOdd, type Pt } from "./maskContour";
-import { rasterizeStructure } from "./rtstructRaster";
+import { placeContour, rasterizeStructure, type ContourSlice } from "./rtstructRaster";
 import { fillSliceEvenOdd } from "./rtstructToLabelVolume";
 import { formatScope } from "./roiMaskStore";
 import type { RtStructImportContour } from "../api";
@@ -19,6 +19,11 @@ function donut(): Uint8Array {
 const SP = 0.7;
 const toWorld = (p: Pt, z: number): number[] => [p[0] * SP, p[1] * SP, z];
 const toImage = (_z: number, w: [number, number, number]): Pt => [w[0] / SP, w[1] / SP];
+
+const AXIAL = (z: number) => ({ ipp: [0, 0, z], rowCosines: [1, 0, 0], columnCosines: [0, 1, 0], tolMm: 0.035 });
+/** 1 フレームの画像 1 枚を、並びの z 番目に置いた並び（手前は別の画像で埋める）。 */
+const single = (sop: string, z: number, depth: number): ContourSlice[] =>
+  Array.from({ length: z + 1 }, (_, i) => ({ sop: i === z ? sop : `other${i}`, frameNumber: null, plane: AXIAL(depth) }));
 
 function ringsOf(m: Uint8Array, sop: string, z: number): RtStructImportContour[] {
   const out: RtStructImportContour[] = [];
@@ -39,19 +44,19 @@ describe("RTSTRUCT 取り込みの塗り", () => {
     const m = donut();
     const contours = ringsOf(m, "S1", 3);
     expect(contours.length).toBe(2); // 外周 + 穴
-    const r = rasterizeStructure(contours, new Map([["S1", 3]]), toImage, W, H);
+    const r = rasterizeStructure(contours, single("S1", 3, 3), toImage, W, H);
     const got = r.slices.get(3)!;
     expect(Array.from(got)).toEqual(Array.from(m));
     expect(got[5 * W + 5]).toBe(0);
-    expect(r.skippedNoSlice).toBe(0);
+    expect(r.rejected.noSlice).toBe(0);
   });
 
   it("参照 SOP が表示中スタックに無い輪郭は読み飛ばして数える（別スライスに置かない）", () => {
     const m = donut();
     const contours = [...ringsOf(m, "S1", 0), ...ringsOf(m, "UNKNOWN", 0)];
-    const r = rasterizeStructure(contours, new Map([["S1", 0]]), toImage, W, H);
+    const r = rasterizeStructure(contours, single("S1", 0, 0), toImage, W, H);
     expect(r.slices.size).toBe(1);
-    expect(r.skippedNoSlice).toBe(2);
+    expect(r.rejected.noSlice).toBe(2);
     expect(Array.from(r.slices.get(0)!)).toEqual(Array.from(m));
   });
 
@@ -61,7 +66,7 @@ describe("RTSTRUCT 取り込みの塗り", () => {
       { referencedSopInstanceUid: "S1", points: [1, 1, 0], geometricType: "POINT" },
       { referencedSopInstanceUid: "S1", points: [1, 1, 0, 2, 2, 0], geometricType: "OPEN_PLANAR" },
     ];
-    const r = rasterizeStructure([...sq, ...extra], new Map([["S1", 0]]), toImage, W, H);
+    const r = rasterizeStructure([...sq, ...extra], single("S1", 0, 0), toImage, W, H);
     expect(r.shapes).toEqual([
       { z: 0, kind: "point", points: [[1, 1, 0]] },
       { z: 0, kind: "line", points: [[1, 1, 0], [2, 2, 0]] },
@@ -72,7 +77,7 @@ describe("RTSTRUCT 取り込みの塗り", () => {
 
   it("CLOSEDPLANAR_XOR は穴を残して塗る", () => {
     const sq = ringsOf(donut(), "S1", 0).map((c) => ({ ...c, geometricType: "CLOSEDPLANAR_XOR" }));
-    const r = rasterizeStructure(sq, new Map([["S1", 0]]), toImage, W, H);
+    const r = rasterizeStructure(sq, single("S1", 0, 0), toImage, W, H);
     expect(Array.from(r.slices.get(0)!)).toEqual(Array.from(donut()));
   });
 
@@ -84,13 +89,13 @@ describe("RTSTRUCT 取り込みの塗り", () => {
         { referencedSopInstanceUid: "S1", points: [1, 1, 0], geometricType: "OPEN_PLANAR" },
         { referencedSopInstanceUid: "S9", points: [1, 1, 0], geometricType: "POINT" },
       ],
-      new Map([["S1", 0]]),
+      single("S1", 0, 0),
       toImage,
       W,
       H,
     );
     expect(r.skippedByType).toEqual({ OPEN_NONPLANAR: 1, SOMETHING: 1, OPEN_PLANAR: 1 });
-    expect(r.skippedNoSlice).toBe(1);
+    expect(r.rejected.noSlice).toBe(1);
     expect(r.shapes).toEqual([]);
     expect(r.slices.size).toBe(0);
   });
@@ -105,6 +110,57 @@ describe("RTSTRUCT 取り込みの塗り", () => {
     const b = fillPolygonsEvenOdd(cornerPolys, W, H);
     expect(Array.from(a)).toEqual(Array.from(b));
     expect(Array.from(a)).toEqual(Array.from(m));
+  });
+});
+
+describe("placeContour（複数フレームの画像）", () => {
+  // 全フレームが同じ SOP。並びの順とフレーム番号は逆（並びの 0 番目がフレーム 3）。面は z = 0, 2, 4 mm。
+  const stack: ContourSlice[] = [3, 2, 1].map((frameNumber, i) => ({ sop: "M", frameNumber, plane: AXIAL(2 * i) }));
+  const at = (z: number, numbers?: number[]): RtStructImportContour => ({
+    referencedSopInstanceUid: "M",
+    points: [0, 0, z, 1, 0, z, 1, 1, z],
+    geometricType: "CLOSED_PLANAR",
+    referencedFrameNumbers: numbers,
+  });
+
+  it("フレーム番号で当てる（最後のフレームに集めない）", () => {
+    expect([1, 2, 3].map((n) => placeContour(at(2 * (3 - n), [n]), stack))).toEqual([{ z: [2] }, { z: [1] }, { z: [0] }]);
+  });
+
+  it("番号が無ければ、輪郭の点が載る面の 1 枚", () => {
+    expect([0, 2, 4].map((z) => placeContour(at(z), stack))).toEqual([{ z: [0] }, { z: [1] }, { z: [2] }]);
+  });
+
+  it("番号が無く、どの面にも載らない・2 枚以上に載る輪郭は決めない", () => {
+    expect(placeContour(at(1), stack)).toEqual({ reject: "frameUnknown" });
+    const same = stack.map((s) => ({ ...s, plane: AXIAL(0) }));
+    expect(placeContour(at(0), same)).toEqual({ reject: "frameUnknown" });
+  });
+
+  it("番号のフレームが並びに無ければ置かない", () => {
+    expect(placeContour(at(0, [9]), stack)).toEqual({ reject: "frameNotShown" });
+    // 並びに 1 フレームだけ出ている（別の時相など）ときも、番号の無い輪郭は位置が合わなければ置かない
+    expect(placeContour(at(4), [stack[0]])).toEqual({ reject: "frameUnknown" });
+  });
+
+  it("位置の記録が無い画像は、番号があっても置かない", () => {
+    const flat = stack.map((s) => ({ ...s, plane: null }));
+    expect(placeContour(at(0, [1]), flat)).toEqual({ reject: "noGeometry" });
+    expect(placeContour(at(0), flat)).toEqual({ reject: "frameUnknown" });
+  });
+
+  it("モザイクのタイル番号はフレーム番号として使わず、位置で当てる", () => {
+    const tiles = stack.map((s, i) => ({ ...s, frameNumber: i + 1, tile: true }));
+    expect(placeContour(at(4, [1]), tiles)).toEqual({ z: [2] });
+  });
+
+  it("塗りは、それぞれのフレームに分かれる", () => {
+    const square = (z: number, n: number): RtStructImportContour => ({
+      ...at(z, [n]),
+      points: [1, 1, z, 4, 1, z, 4, 4, z, 1, 4, z],
+    });
+    const r = rasterizeStructure([square(4, 1), square(0, 3)], stack, toImage, W, H);
+    expect([...r.slices.keys()].sort()).toEqual([0, 2]);
   });
 });
 

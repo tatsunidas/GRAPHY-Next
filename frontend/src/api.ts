@@ -1259,6 +1259,8 @@ export interface RtStructContour {
   geometricType?: "CLOSED_PLANAR" | "OPEN_PLANAR" | "POINT";
   /** 参照スライスのシリーズ。省略は要求のシリーズ。 */
   seriesInstanceUid?: string;
+  /** 参照先が複数フレームの画像のときのフレーム番号（1 始まり）。1 フレームの画像は省略。 */
+  referencedFrameNumber?: number;
 }
 export interface RtStructRoi {
   number: number;
@@ -1311,6 +1313,8 @@ export interface RtStructImportContour {
   points: number[]; // [x,y,z,...] 患者座標 mm
   /** ContourGeometricType（未記載は backend が CLOSED_PLANAR にして返す）。 */
   geometricType: string;
+  /** 参照先が複数フレームの画像のときの ReferencedFrameNumber（1 始まり）。記録が無ければ無い。 */
+  referencedFrameNumbers?: number[] | null;
 }
 export interface RtStructImportRoi {
   name: string;

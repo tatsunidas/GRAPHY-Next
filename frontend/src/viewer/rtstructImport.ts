@@ -8,19 +8,21 @@
  * backend `/api/dicom/rtstruct` が返す構造（患者座標 mm の輪郭群）を、**表示中の source シリーズ**へ
  * 構造ごとに 1 つの Mask（labelmap の segment 1）として復元する。穴は別の閉輪郭で入っているので、
  * 輪郭ごとに ROI にして足すと穴が埋まる。同じスライスの閉輪郭をまとめて偶奇判定で塗る
- * （`rtstructRaster.ts`）。スライスは ContourImage の ReferencedSOPInstanceUID を表示中スタックに
- * 対応付けて決め、見つからない輪郭は別のスライスに置かず読み飛ばす。
+ * （`rtstructRaster.ts`）。スライスは ContourImage の ReferencedSOPInstanceUID（複数フレームの画像は
+ * フレーム番号か輪郭の位置も使う）を表示中スタックに対応付けて決め、決まらない輪郭は別のスライスに置かず読み飛ばす。
  * 点（POINT）と開いた線（OPEN_PLANAR）は塗りにせず、点 ROI・折れ線 ROI（注釈）として戻す。
  * 現在表示中スタディの RTSTRUCT シリーズ（Modality=RTSTRUCT）をまとめて取り込む。
  */
-import { cache, getRenderingEngines, utilities as csUtils } from "@cornerstonejs/core";
+import { cache, getRenderingEngines, imageLoader, metaData, utilities as csUtils } from "@cornerstonejs/core";
 import { annotation as csAnnotation, segmentation as csSeg, utilities as csToolsUtil } from "@cornerstonejs/tools";
 import { scopeBaseOf } from "./phaseRoi";
 import { getViewerContext } from "./viewerContext";
 import { setRoiMaskMeta } from "./roiMaskStore";
 import { createResultSeg, setScopeZFromForeground } from "./roiBooleanOps";
 import { worldToImageCoords } from "./imageCoords";
-import { rasterizeStructure, type StructureShape } from "./rtstructRaster";
+import { rasterizeStructure, type ContourReject, type ContourSlice, type StructureShape } from "./rtstructRaster";
+import { frameNumberOfImageId, sourceOfImageId } from "./imageId";
+import { ippToleranceMm } from "./segFramePlacement";
 import { addSavedRoiToViewport } from "./roiRestore";
 import { CONTOUR_TOOL_NAMES, SPLINE_TYPE_LINEAR } from "./roiContourTools";
 import { POINT_ROI_TOOL_NAME } from "./pointRoiTool";
@@ -47,15 +49,27 @@ function sopOf(imageId: string): string | null {
   return m ? decodeURIComponent(m[1]) : null;
 }
 
+/** 構造 1 つの取り込み結果（結果の窓の 1 行）。 */
+export interface RtStructOutcome {
+  name: string;
+  /** 作った塗りの ROI の数。 */
+  masks: number;
+  /** 戻した点・折れ線の ROI の数。 */
+  shapes: number;
+  skippedByType: Record<string, number>;
+  rejected: Record<ContourReject, number>;
+}
+
+/** 読み込めなかった輪郭があるか。 */
+export const hasRtProblem = (o: RtStructOutcome): boolean =>
+  Object.values(o.rejected).some((n) => n > 0) || Object.keys(o.skippedByType).length > 0;
+
 export interface RtStructImportResult {
   /** 復元した構造の数（塗り・点・線のどれかが 1 つでも戻ったもの）。 */
   structureCount: number;
   /** 戻した点・折れ線の ROI の数。 */
   shapeCount: number;
-  /** 戻せなかった輪郭の数（種別ごと）。 */
-  skippedByType: Record<string, number>;
-  /** 参照スライスが表示中シリーズに無く読み飛ばした輪郭数。 */
-  skippedNoSlice: number;
+  outcomes: RtStructOutcome[];
 }
 
 /** 点・折れ線を注釈として足す。足せたら true。 */
@@ -88,6 +102,23 @@ function addShape(shape: StructureShape, roi: RtStructImportRoi, vp: AnyObj): bo
   return ok;
 }
 
+/** 表示中の並びを、輪郭の置き場所を決める形にする。参照される画像は、面の情報が要るので先に読む。 */
+async function contourSlices(imageIds: string[], roi: RtStructImportRoi): Promise<ContourSlice[]> {
+  const referenced = new Set(roi.contours.map((c) => c.referencedSopInstanceUid));
+  await Promise.all(
+    imageIds.filter((id) => referenced.has(sopOf(id))).map((id) => imageLoader.loadAndCacheImage(id).catch(() => null)),
+  );
+  return imageIds.map((id) => {
+    const sop = sopOf(id);
+    if (!sop || !referenced.has(sop)) return { sop, frameNumber: null, plane: null };
+    const m = metaData.get("imagePlaneModule", id) as AnyObj | undefined;
+    const plane = m?.imagePositionPatient && m.rowCosines && m.columnCosines
+      ? { ipp: m.imagePositionPatient, rowCosines: m.rowCosines, columnCosines: m.columnCosines, tolMm: ippToleranceMm(m.rowPixelSpacing, m.columnPixelSpacing) }
+      : null;
+    return { sop, frameNumber: frameNumberOfImageId(id), tile: sourceOfImageId(id).tile, plane };
+  });
+}
+
 /** 構造 1 つを表示中スタックへ復元。何も戻らなければ false。 */
 async function restoreStructure(
   roi: RtStructImportRoi,
@@ -96,11 +127,7 @@ async function restoreStructure(
 ): Promise<boolean> {
   const imageIds = vp.getImageIds() as string[];
   const ctx = getViewerContext(vp.id);
-  const sopToZ = new Map<string, number>();
-  imageIds.forEach((id, z) => {
-    const s = sopOf(id);
-    if (s) sopToZ.set(s, z);
-  });
+  const stack = await contourSlices(imageIds, roi);
   const first = cache.getImage(imageIds[0]) as AnyObj | undefined;
   const cols = (first?.columns ?? first?.width) as number;
   const rows = (first?.rows ?? first?.height) as number;
@@ -108,15 +135,16 @@ async function restoreStructure(
 
   const r = rasterizeStructure(
     roi.contours,
-    sopToZ,
+    stack,
     (z, w) => worldToImageCoords(imageIds[z], w),
     cols,
     rows,
   );
-  for (const [type, n] of Object.entries(r.skippedByType)) res.skippedByType[type] = (res.skippedByType[type] ?? 0) + n;
-  res.skippedNoSlice += r.skippedNoSlice;
+  const outcome: RtStructOutcome = { name: roi.name, masks: 0, shapes: 0, skippedByType: r.skippedByType, rejected: r.rejected };
+  res.outcomes.push(outcome);
   const shapes = r.shapes.filter((s) => addShape(s, roi, vp)).length;
   res.shapeCount += shapes;
+  outcome.shapes = shapes;
   if (shapes) csToolsUtil.triggerAnnotationRenderForViewportIds([vp.id]);
   if (!r.slices.size) return shapes > 0;
 
@@ -130,6 +158,7 @@ async function restoreStructure(
     zs.push(z);
   }
   if (!zs.length) return shapes > 0;
+  outcome.masks = 1;
   csSeg.triggerSegmentationEvents.triggerSegmentationDataModified(made.segId, zs, 1);
   const zMin = Math.min(...zs);
   const scope = ctx
@@ -157,7 +186,7 @@ async function restoreStructure(
  * structureCount=0 なら対象 RTSTRUCT 無し or 復元不可。
  */
 export async function importRtStructForCurrentView(): Promise<RtStructImportResult> {
-  const res: RtStructImportResult = { structureCount: 0, shapeCount: 0, skippedByType: {}, skippedNoSlice: 0 };
+  const res: RtStructImportResult = { structureCount: 0, shapeCount: 0, outcomes: [] };
   const vp = firstBaseViewport();
   const ctx = vp ? getViewerContext(vp.id) : null;
   if (!vp || !ctx?.studyUid) return res;
