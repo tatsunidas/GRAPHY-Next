@@ -179,6 +179,9 @@ export async function prepareSegExport(
   if (typeof geom === "string") return { ok: false, error: geom };
   const mismatch = matchGrid(geom, req.grid);
   if (mismatch) return { ok: false, error: mismatch };
+  if (!(geom.pixelSpacing[0] > 0 && geom.pixelSpacing[1] > 0)) {
+    return { ok: false, error: "元シリーズに画素間隔の記録が無いため、DICOM SEG は保存できません" };
+  }
 
   const step = norm(req.grid.sliceStep);
   const base = {

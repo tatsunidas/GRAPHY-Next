@@ -16,11 +16,11 @@ import java.util.List;
  *
  * @param studyInstanceUid        参照シリーズの StudyInstanceUID
  * @param seriesInstanceUid       参照シリーズの SeriesInstanceUID（患者/検査/テンプレート継承元）
- * @param rows                    行数（=参照画像 Rows）
+ * @param rows                    行数（=参照画像 Rows）。全フレームで同じ
  * @param columns                 列数（=参照画像 Columns）
- * @param imageOrientationPatient IOP 6 要素
- * @param pixelSpacing            [row, col] mm
- * @param sliceThickness          公称のスライス厚 mm（0 なら 1.0）
+ * @param imageOrientationPatient IOP 6 要素（{@link Frame#geometry} の無いフレームの値）
+ * @param pixelSpacing            [row, col] mm（同上）。0 以下は受け付けない
+ * @param sliceThickness          公称のスライス厚 mm（0 なら 1.0。{@link Frame#geometry} の無いフレームの値）
  * @param frameOfReferenceUID     参照シリーズの FoR（null/空なら省略）
  * @param seriesDescription       生成シリーズの説明（null 可）
  * @param segments                セグメント群（{@code labelPlanes} を渡すときは空でよい）
@@ -163,9 +163,15 @@ public record SegExportRequest(
      * @param frameNumber           参照 source が複数フレームの画像のときのフレーム番号（1 始まり）。省略可。
      *                              参照元が 1 フレームの画像なら書き出さない
      * @param temporalPositionIndex 時相の番号（1 始まり。Temporal Position Index）。時相のないシリーズでは省略
+     * @param geometry              参照元スライスの向き・画素間隔・厚みがリクエストの値と違うときだけ渡す。省略可
      */
     public record Frame(String sopInstanceUid, double[] imagePositionPatient, String mask, Integer frameNumber,
-                        Integer temporalPositionIndex) {
+                        Integer temporalPositionIndex, Geometry geometry) {
+
+        public Frame(String sopInstanceUid, double[] imagePositionPatient, String mask, Integer frameNumber,
+                     Integer temporalPositionIndex) {
+            this(sopInstanceUid, imagePositionPatient, mask, frameNumber, temporalPositionIndex, null);
+        }
 
         public Frame(String sopInstanceUid, double[] imagePositionPatient, String mask, Integer frameNumber) {
             this(sopInstanceUid, imagePositionPatient, mask, frameNumber, null);
@@ -175,5 +181,9 @@ public record SegExportRequest(
         public Frame(String sopInstanceUid, double[] imagePositionPatient, String mask) {
             this(sopInstanceUid, imagePositionPatient, mask, null);
         }
+    }
+
+    /** 1 枚の参照元スライスの幾何。意味はリクエストの同名の値と同じ。 */
+    public record Geometry(double[] imageOrientationPatient, double[] pixelSpacing, double sliceThickness) {
     }
 }

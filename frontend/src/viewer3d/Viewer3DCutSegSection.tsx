@@ -24,6 +24,7 @@ export function failKey(reason: CutSegFail | "save-failed"): string {
     : reason === "empty" ? "cutseg.fail.empty"
     : reason === "no-reference" ? "cutseg.fail.noReference"
     : reason === "grid-mismatch" ? "cutseg.fail.mismatch"
+    : reason === "no-spacing" ? "cutseg.fail.noSpacing"
     : reason === "cancelled" ? "cutseg.fail.cancelled"
     : "cutseg.fail.failed";
 }
