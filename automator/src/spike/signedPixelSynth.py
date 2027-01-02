@@ -33,6 +33,8 @@ RLE = "1.2.840.10008.1.2.5"
 J2K = "1.2.840.10008.1.2.4.90"
 HTJ2K = "1.2.840.10008.1.2.4.201"
 JPEGLS = "1.2.840.10008.1.2.4.80"
+JPLL57 = "1.2.840.10008.1.2.4.57"
+JPLL = "1.2.840.10008.1.2.4.70"
 
 S8 = [-128, -1, 0, 127]
 S7 = [-64, -1, 0, 63]
@@ -66,13 +68,23 @@ V = [
     ("s16ct-rle", S16, 16, 16, 1, RLE, None, 1, -1024, True),
     ("s16ct-j2k", S16, 16, 16, 1, J2K, True, 1, -1024, True),
     ("s8-jpegls", S8, 8, 8, 1, JPEGLS, None, 2, -10, True),
-    ("s8-jpegll", S8, 8, 8, 1, "1.2.840.10008.1.2.4.70", None, 2, -10, True),
+    ("s8-jpegll", S8, 8, 8, 1, JPLL, None, 2, -10, True),
+    ("s8-jpegll57", S8, 8, 8, 1, JPLL57, None, 2, -10, True),
+    ("s8-jpegll-odd", S8, 8, 8, 1, JPLL, None, 2, -10, True),
+    ("s8bs7-jpegll", S7, 8, 7, 1, JPLL, None, 2, -10, True),
+    # JPEG Lossless の対照
+    ("u8-jpegll", U8, 8, 8, 0, JPLL, None, 2, -10, True),
+    ("s16ct-jpegll", S16, 16, 16, 1, JPLL, None, 1, -1024, True),
+    ("u16-jpegll", U16, 16, 16, 0, JPLL, None, 1, 0, True),
 ]
-DCM2DCM = {"s8-jpegll": "--jpll"}
+# .57 は imagecodecs で作る（dcm4che 5.35.2 は、符号付き 8 bit を .57 にすると 16 bit 精度の読めないデータを書く）
+DCM2DCM = {JPLL: ["--jpll"]}
+# 画素数が奇数になる大きさ（象限の中心の位置は 64x64 と同じ）
+SIZES = {"s8-jpegll-odd": (63, 65)}
 
 
-def quadrants(values):
-    a = np.zeros((H, W), dtype=np.int32)
+def quadrants(values, h=H, w=W):
+    a = np.zeros((h, w), dtype=np.int32)
     a[:32, :32], a[:32, 32:], a[32:, :32], a[32:, 32:] = values
     return a
 
@@ -125,24 +137,35 @@ def jpegls_frame(c):
     return b + (b"\x00" if len(b) % 2 else b"")
 
 
+def jpeg_lossless57_frame(c):
+    # 第 1 予測でない選択値（6）にして、.70 と違う経路を通す
+    b = bytes(imagecodecs.jpeg8_encode(c, lossless=True, predictor=6))
+    i = b.find(b"\xff\xc3")
+    if i < 0 or b[i + 4] != 8:
+        sys.exit("8 bit の Lossless JPEG にならない")
+    return b + (b"\x00" if len(b) % 2 else b"")
+
+
 def synth(out, dcm2dcm):
     result, unmade = [], {}
     for number, (name, values, ba, bs, pr, ts, cs, slope, icpt, window) in enumerate(V, start=1):
-        if (cs is not None or ts == JPEGLS) and imagecodecs is None:
+        if (cs is not None or ts in (JPEGLS, JPLL57)) and imagecodecs is None:
             unmade[name] = "imagecodecs が無い"
             continue
         dst = os.path.join(out, name)
         os.makedirs(dst, exist_ok=True)
         study, series, forr = generate_uid(), generate_uid(), generate_uid()
-        c = cells(quadrants(values), ba, bs)
+        rows, columns = SIZES.get(name, (H, W))
+        c = cells(quadrants(values, rows, columns), ba, bs)
         lo, hi = min(values) * slope + icpt, max(values) * slope + icpt
         failed = None
+        frames = []
         for z in range(D):
             sop = generate_uid()
             fm = FileMetaDataset()
             fm.MediaStorageSOPClassUID = CTImageStorage
             fm.MediaStorageSOPInstanceUID = sop
-            fm.TransferSyntaxUID = EXPLICIT if name in DCM2DCM else ts
+            fm.TransferSyntaxUID = EXPLICIT if ts in DCM2DCM else ts
             d = Dataset()
             d.file_meta = fm
             d.SOPClassUID = CTImageStorage
@@ -159,9 +182,10 @@ def synth(out, dcm2dcm):
             d.SeriesDescription = name
             d.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
             d.ImagePositionPatient = [0, 0, z]
+            frames.append({"sopInstanceUid": sop, "imagePositionPatient": [0, 0, z]})
             d.PixelSpacing = [1, 1]
             d.SliceThickness = 1
-            d.Rows, d.Columns = H, W
+            d.Rows, d.Columns = rows, columns
             d.BitsAllocated, d.BitsStored, d.HighBit = ba, bs, bs - 1
             d.SamplesPerPixel = 1
             d.PhotometricInterpretation = "MONOCHROME2"
@@ -175,19 +199,20 @@ def synth(out, dcm2dcm):
                 d.PixelData = encapsulate([rle_frame(c)])
                 d["PixelData"].is_undefined_length = True
                 d["PixelData"].VR = "OB"
-            elif cs is not None or ts == JPEGLS:
+            elif cs is not None or ts in (JPEGLS, JPLL57):
                 # JPEG-LS の圧縮データには符号の印が無いので、格納値のビットをそのまま符号化する
-                frame = j2k_frame(c, ts, cs, bs) if cs is not None else jpegls_frame(c)
+                frame = j2k_frame(c, ts, cs, bs) if cs is not None else jpeg_lossless57_frame(c) if ts == JPLL57 else jpegls_frame(c)
                 d.PixelData = encapsulate([frame])
                 d["PixelData"].is_undefined_length = True
                 d["PixelData"].VR = "OB"
             else:
-                d.PixelData = c.tobytes()
+                raw = c.tobytes()
+                d.PixelData = raw + b"\x00" * (len(raw) % 2)
                 d["PixelData"].VR = "OB" if ba == 8 else "OW"
-            if name in DCM2DCM:
+            if ts in DCM2DCM:
                 src = os.path.join(out, f"{name}-src-{z:03d}.dcm")
                 d.save_as(src, enforce_file_format=True)
-                r = subprocess.run([dcm2dcm, DCM2DCM[name], src, path], capture_output=True, text=True)
+                r = subprocess.run([dcm2dcm, *DCM2DCM[ts], src, path], capture_output=True, text=True)
                 os.remove(src)
                 if r.returncode != 0 or not os.path.exists(path) or str(dcmread(path).file_meta.TransferSyntaxUID) != ts:
                     failed = f"dcm2dcm で作れない: {(r.stderr or r.stdout).strip()[:200]}"
@@ -199,7 +224,8 @@ def synth(out, dcm2dcm):
             continue
         result.append({"name": name, "dir": dst, "studyInstanceUid": study, "seriesInstanceUid": series,
                        "transferSyntax": ts, "stored": values, "slope": slope, "intercept": icpt,
-                       "window": window})
+                       "window": window, "rows": rows, "columns": columns,
+                       "frameOfReferenceUid": forr, "frames": frames})
     print(json.dumps({"rows": H, "columns": W, "slices": D, "series": result, "unmade": unmade}))
 
 

@@ -30,7 +30,11 @@ import type { Plugin } from "vite";
  *   符号なしの標本には復号の最後に 2^(精度−1) が足される（符号付きには足されない）ことを使い、印を外した写しを
  *   復号してから、足された分を引く。
  *
- * JPEG（非可逆・Lossless）と JPEG-LS は、ここでは何もしない。
+ * - JPEG Lossless の 8 bit 以下は、復号部品が 1 標本を 1 バイトで返すのに、符号付きだと Int16Array で読まれ、
+ *   2 画素が 1 つの値になる（画素数が奇数なら例外になる）。→ `decodeJPEGLossless.js` で Int8Array で読む。
+ *   BitsStored が 8 未満の符号拡張は、後段の `postProcessDecodedPixels` がこの配列の中で行う。
+ *
+ * JPEG（非可逆）と JPEG-LS は、ここでは何もしない。
  *
  * 置換対象がちょうど 1 か所見つからなければ**ビルドを落とす**（cornerstone の版が変わって、黙って効かなくなるのを防ぐ）。
  * 版を上げるときは、upstream で直っていないか確かめ、直っていればこのプラグインごと外す。
@@ -48,6 +52,7 @@ const SET_TYPE_TARGET = "function setPixelDataType(imageFrame) {";
 const HELPERS_TARGET = "function _isRequiredScaling(scalingParameters) {";
 const BEFORE_DECODE_TARGET = "    let decodePromise = null;";
 const AFTER_DECODE_TARGET = "    const decodedFrame = await decodePromise;";
+const JPEG_LOSSLESS_TARGET = "    imageFrame.pixelData = new Int16Array(decompressedData.buffer);";
 const WORKER_FILE = /@cornerstonejs[\\/]dicom-image-loader[\\/]dist[\\/]esm[\\/]decodeImageFrameWorker\.js$/;
 
 export const PATCHES: readonly Patch[] = [
@@ -151,6 +156,15 @@ ${BEFORE_DECODE_TARGET}`,
     // GRAPHY patch (vite.cornerstonePreScaleFix.ts): 画素の符号。
     _graphyPixelRepresentation(decodedFrame, transferSyntax, graphySigned?.dcShift);`,
   },
+  {
+    name: "decodeJPEGLossless.js",
+    file: /@cornerstonejs[\\/]dicom-image-loader[\\/]dist[\\/]esm[\\/]shared[\\/]decoders[\\/]decodeJPEGLossless\.js$/,
+    target: JPEG_LOSSLESS_TARGET,
+    replacement: `    // GRAPHY patch (vite.cornerstonePreScaleFix.ts): 8 bit 以下は 1 標本 1 バイトで返るので、Int8Array で読む。
+    imageFrame.pixelData = imageFrame.bitsAllocated <= 8
+        ? new Int8Array(decompressedData.buffer)
+        : new Int16Array(decompressedData.buffer);`,
+  },
 ];
 
 /** 1 つのファイルのソースへ修正を当てる。対象がちょうど 1 か所でなければ throw。 */
@@ -183,7 +197,12 @@ export function applySetPixelDataTypeFix(code: string): string {
 
 /** ワーカーのソースへ、画素の符号の読み方の修正（関数・復号の前・復号の後）を当てる。 */
 export function applyPixelRepresentationFix(code: string): string {
-  return PATCHES.slice(3).reduce((c, p) => applyPatch(p, c), code);
+  return PATCHES.slice(3, 6).reduce((c, p) => applyPatch(p, c), code);
+}
+
+/** `decodeJPEGLossless.js` のソースへ、符号付き 8 bit を 1 バイトずつ読む修正を当てる。 */
+export function applyJpegLosslessSignedFix(code: string): string {
+  return applyPatch(PATCHES[6], code);
 }
 
 export function cornerstonePreScaleFix(): Plugin {
