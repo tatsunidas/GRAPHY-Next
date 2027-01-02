@@ -29,6 +29,7 @@ const REASONS = new Set([
   "dataset-expired",
   "outputs-too-large",
   "interrupted",
+  "runtime-released",
   "internal",
 ]);
 /** 未知の理由は "internal" と同じ文言に落とさず、そのまま出せるよう null を返す。 */

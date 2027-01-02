@@ -52,6 +52,7 @@ const dict: Record<string, string> = {
   "computeJobs.reason.dataset-expired": "データの期限切れ",
   "computeJobs.reason.outputs-too-large": "結果が大きすぎる",
   "computeJobs.reason.interrupted": "再起動で中断",
+  "computeJobs.reason.runtime-released": "実行中に GPU を解放したため、中断されました。",
   "computeJobs.reason.internal": "内部エラー",
   "computeJobs.cleanup.ok": "計算機の作業フォルダを消した",
   "computeJobs.cleanup.pending": "計算機の作業フォルダの後始末待ち",

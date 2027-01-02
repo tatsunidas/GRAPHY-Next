@@ -58,6 +58,11 @@ describe("gridOf", () => {
 describe("prepareCutSegExport", () => {
   beforeEach(() => refGeometry.mockReset());
 
+  it("元シリーズに画素間隔が無ければ断る（0 を書かない）", async () => {
+    refGeometry.mockResolvedValue({ ...ref(), pixelSpacing: [0, 0] });
+    expect(await prepareCutSegExport(SRC, slices())).toEqual({ ok: false, reason: "no-spacing" });
+  });
+
   it("前景のあるスライスだけを、元スライスの SOP・IPP つきで、総当たりと一致する面にする（正例）", async () => {
     refGeometry.mockResolvedValue(ref());
     const r = await prepareCutSegExport(SRC, slices());

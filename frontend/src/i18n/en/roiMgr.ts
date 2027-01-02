@@ -227,6 +227,8 @@ const dict: Record<string, string> = {
   "roiMgr.exportSegUpdated": "Updated DICOM SEG (the old series was deleted and replaced with the new one).",
   "roiMgr.exportSegEmpty": "Nothing is painted in this ROI, so there is no SEG to export (paint it with the brush/wand first).",
   "roiMgr.exportSegFail": "Failed to save DICOM SEG (check the series is shown in 2D and geometry is available).",
+  "roiMgr.exportSegNoSpacing": "These images have no record of the pixel size (pixel spacing), so the DICOM SEG was not saved.\nSaving it as 1 mm could give wrong areas and volumes.\nYour painting is still there.",
+  "roiMgr.exportSegSizeMismatch": "The images do not all have the same rows and columns, so they cannot be saved in one DICOM SEG ({{a}} and {{b}}).\nYour painting is still there.",
   "roiMgr.exportRt": "Save shape ROIs (area/line/point) and painted ROIs (one structure each, holes as separate contours) as DICOM RTSTRUCT (new series to DB)",
   "roiMgr.exportRtDone": "Saved RTSTRUCT (a new series appears in the main screen).",
   "roiMgr.exportRtSplit": " (split into {{n}} files by frame of reference and study)",

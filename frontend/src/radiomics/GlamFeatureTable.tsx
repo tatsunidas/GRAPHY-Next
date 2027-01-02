@@ -20,6 +20,7 @@ import { useMemo } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { MaskShift } from "../api";
 import { maskAlignmentText } from "./roiFeatureCsv";
+import { neutralizeFormula } from "../viewer/roiStatsCsv";
 import { GLAM_MATRICES, GLAM_STATISTICS, glamFeatureString } from "../viewer/textureFeatures";
 
 /** 有効数字 4 桁。桁が飛ぶ（第二ビリアル係数は数千、占有率は 0.001 台）ので指数も許す。 */
@@ -31,7 +32,8 @@ export function formatFeatureValue(v: number | null | undefined): string {
 }
 
 /** CSV の 1 セル。`,` `"` 改行を含むときだけ引用する。 */
-function csvCell(v: string): string {
+function csvCell(raw: string): string {
+  const v = neutralizeFormula(raw);
   return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
 }
 

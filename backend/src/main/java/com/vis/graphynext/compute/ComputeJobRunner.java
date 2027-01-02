@@ -75,6 +75,9 @@ public class ComputeJobRunner implements ActiveWork {
     private final ObjectMapper mapper;
     private final ComputeJobLedger ledger;
 
+    /** 実行中に利用者が GPU の解放を選んだジョブ（終わるまで持つ）。 */
+    private final java.util.Set<String> released = ConcurrentHashMap.newKeySet();
+
     public ComputeJobRunner(ComputeEgressService egress, ComputeEndpointRegistry endpoints,
                             ComputeDatasetService datasets, ComputeAuditLog audit, PluginJobService jobs,
                             ObjectMapper mapper, ComputeJobLedger ledger) {
@@ -130,6 +133,31 @@ public class ComputeJobRunner implements ActiveWork {
             return false;
         }
         return jobs.cancel(j.pluginJobId).isPresent();
+    }
+
+    /**
+     * 利用者が確認のうえで GPU を解放する。その計算機で実行中のジョブは、理由つきの失敗にする。
+     * 一括は一時停止にする（待ちの組を、消える計算機へ向けて走らせない）。
+     *
+     * @return 対象のジョブの数
+     */
+    public int releasing(String endpointId) {
+        int n = 0;
+        for (ComputeJobRecord j : ledger.list()) {
+            ComputeBatchRecord b = ledger.batchOf(j).orElse(null);
+            String ep = j.endpointId != null ? j.endpointId : b == null ? null : b.endpointId;
+            if (!State.RUNNING.name().equals(j.state) || !java.util.Objects.equals(ep, endpointId)) {
+                continue;
+            }
+            released.add(j.id);
+            if (b != null && !b.interactive) {
+                ledger.pauseBatch(b.id, Reason.RUNTIME_RELEASED.code);
+            }
+            audit.append(audit.event("compute-runtime-released").put("jobId", j.id).put("requestId", j.requestId)
+                    .put("endpointId", endpointId));
+            n++;
+        }
+        return n;
     }
 
     // ── 一括（同じコードを組ごとの入力で走らせる。同意は 1 回） ──
@@ -348,11 +376,12 @@ public class ComputeJobRunner implements ActiveWork {
             audit.append(event("compute-job-cancelled", r).put("stage", "running"));
             throw e;
         } catch (Exception e) {
-            Reason reason = ComputeJobStateMachine.classify(e);
+            Reason reason = released.contains(cj) ? Reason.RUNTIME_RELEASED : ComputeJobStateMachine.classify(e);
             ledger.finish(cj, State.FAILED, reason, e.getClass().getSimpleName(), e.getMessage(), 0);
             pauseIfUnreachable(cj, reason, r);
             throw e;
         } finally {
+            released.remove(cj);
             ledger.find(cj).ifPresent(j -> releaseIfDone(j.batchId));
         }
     }
@@ -385,7 +414,8 @@ public class ComputeJobRunner implements ActiveWork {
         if ("ok".equals(result.get("status"))) {
             ledger.finish(cj, State.DONE, null, null, null, bytes);
         } else {
-            ledger.finish(cj, State.FAILED, Reason.CODE_ERROR, str(result.get("errorName")),
+            ledger.finish(cj, State.FAILED, released.contains(cj) ? Reason.RUNTIME_RELEASED : Reason.CODE_ERROR,
+                    str(result.get("errorName")),
                     str(result.get("errorValue")), bytes);
         }
     }
@@ -459,7 +489,7 @@ public class ComputeJobRunner implements ActiveWork {
                 }
                 recordEnvironment(ch, cj);
                 CompletableFuture<ExecutionResult> f = ch.execute(r.code(), (name, text) -> progressFrom(text, ctx));
-                er = await(f, c, kernelId, timeout, ctx);
+                er = await(f, cj, c, kernelId, timeout, ctx);
             }
             result.put("status", er.status());
             result.put("stdout", er.stdout());
@@ -500,7 +530,8 @@ public class ComputeJobRunner implements ActiveWork {
             } catch (RuntimeException e) {
                 log.warn("[compute] cannot delete remote folder {}: {}", runDir, e.getMessage());
                 outcome = outcome + "+remote-cleanup-failed";
-                ledger.remoteCleanup(cj, "failed");
+                // 解放したランタイムには届かない（中身はランタイムごと消える）
+                ledger.remoteCleanup(cj, released.contains(cj) ? "runtime-gone" : "failed");
             }
             r.datasets().forEach(d -> datasets.discard(d.handle()));
             @SuppressWarnings("unchecked")
@@ -512,7 +543,7 @@ public class ComputeJobRunner implements ActiveWork {
     }
 
     /** 実行の終わりを待つ。取り消し・時間切れなら中断し、止まらなければカーネルを止める。 */
-    private ExecutionResult await(CompletableFuture<ExecutionResult> f, JupyterServerClient c, String kernelId,
+    private ExecutionResult await(CompletableFuture<ExecutionResult> f, String cj, JupyterServerClient c, String kernelId,
                                   Duration timeout, PluginJobService.TaskContext ctx) throws Exception {
         long deadline = System.nanoTime() + timeout.toNanos();
         while (true) {
@@ -520,6 +551,10 @@ public class ComputeJobRunner implements ActiveWork {
                 return f.get(500, TimeUnit.MILLISECONDS);
             } catch (TimeoutException ignored) {
                 // 続けて待つ
+            }
+            if (released.contains(cj)) {
+                // 応答を待たない（ランタイムは消える）。カーネルと作業フォルダは呼び出し元の finally で片付ける
+                throw new IllegalStateException("runtime released by the user");
             }
             boolean cancelled = ctx.cancelled().getAsBoolean();
             if (cancelled || System.nanoTime() > deadline) {

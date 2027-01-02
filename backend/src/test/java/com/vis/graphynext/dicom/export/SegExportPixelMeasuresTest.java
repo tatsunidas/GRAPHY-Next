@@ -21,8 +21,10 @@ import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -42,6 +44,11 @@ class SegExportPixelMeasuresTest {
     Path dir;
 
     private Attributes pixelMeasuresOf(SegExportRequest req) throws Exception {
+        return segOf(req).getSequence(Tag.SharedFunctionalGroupsSequence).get(0)
+                .getSequence(Tag.PixelMeasuresSequence).get(0);
+    }
+
+    private Attributes segOf(SegExportRequest req) throws Exception {
         Attributes src = new Attributes();
         src.setString(Tag.SOPClassUID, VR.UI, UID.CTImageStorage);
         src.setString(Tag.SOPInstanceUID, VR.UI, "1.2.3.9");
@@ -54,6 +61,7 @@ class SegExportPixelMeasuresTest {
         DicomStorageService storage = mock(DicomStorageService.class);
         when(storage.resolveFiles(anyString(), anyList())).thenReturn(List.of(header));
         Path stored = dir.resolve("seg.dcm");
+        Files.deleteIfExists(stored);
         doAnswer(inv -> {
             Files.copy((Path) inv.getArgument(0), stored);
             return null;
@@ -62,10 +70,79 @@ class SegExportPixelMeasuresTest {
         ObjectProvider<WebDicomDataService> web = mock(ObjectProvider.class);
         new SegExportService(storage, web).export(req);
         try (DicomInputStream in = new DicomInputStream(stored.toFile())) {
-            Attributes seg = in.readDataset();
-            return seg.getSequence(Tag.SharedFunctionalGroupsSequence).get(0)
-                    .getSequence(Tag.PixelMeasuresSequence).get(0);
+            return in.readDataset();
         }
+    }
+
+    private static final double[] AXIAL = {1, 0, 0, 0, 1, 0};
+    private static final double[] TILTED = {1, 0, 0, 0, 0.98, 0.199};
+
+    /** 2 面の SEG。2 面目の幾何だけを指定する（null なら 1 面目と同じ）。 */
+    private static SegExportRequest twoFrames(SegExportRequest.Geometry second, String format) {
+        String mask = Base64.getEncoder().encodeToString(new byte[]{1, 0, 0, 0, 0, 0});
+        List<SegExportRequest.Frame> frames = List.of(
+                new SegExportRequest.Frame("1.2.3.4.1", new double[]{0, 0, 0}, mask),
+                new SegExportRequest.Frame("1.2.3.4.2", new double[]{0, 0, 2}, mask, null, null, second));
+        return new SegExportRequest("1.2.3", "1.2.3.4", 2, 3, AXIAL, new double[]{0.4, 0.7}, 2.0, null, "m",
+                List.of(new SegExportRequest.Segment(1, "a", null, null, frames)), null, null, 2.0, format, null);
+    }
+
+    private static Attributes sharedGroup(Attributes seg) {
+        return seg.getSequence(Tag.SharedFunctionalGroupsSequence).get(0);
+    }
+
+    private static Attributes frameGroup(Attributes seg, int i) {
+        return seg.getSequence(Tag.PerFrameFunctionalGroupsSequence).get(i);
+    }
+
+    private static double[] spacingOf(Attributes group) {
+        return group.getSequence(Tag.PixelMeasuresSequence).get(0).getDoubles(Tag.PixelSpacing);
+    }
+
+    private static double[] orientationOf(Attributes group) {
+        return group.getSequence(Tag.PlaneOrientationSequence).get(0).getDoubles(Tag.ImageOrientationPatient);
+    }
+
+    @Test
+    void sameGeometryIsSharedOnce() throws Exception {
+        for (String format : new String[]{null, SegExportRequest.FORMAT_LABELMAP}) {
+            Attributes seg = segOf(twoFrames(new SegExportRequest.Geometry(AXIAL, new double[]{0.4, 0.7}, 2.0), format));
+            assertArrayEquals(new double[]{0.4, 0.7}, spacingOf(sharedGroup(seg)), 1e-9);
+            assertArrayEquals(AXIAL, orientationOf(sharedGroup(seg)), 1e-9);
+            assertFalse(frameGroup(seg, 1).contains(Tag.PixelMeasuresSequence));
+            assertFalse(frameGroup(seg, 1).contains(Tag.PlaneOrientationSequence));
+        }
+    }
+
+    @Test
+    void differingSpacingIsWrittenPerFrame() throws Exception {
+        for (String format : new String[]{null, SegExportRequest.FORMAT_LABELMAP}) {
+            Attributes seg = segOf(twoFrames(new SegExportRequest.Geometry(AXIAL, new double[]{0.8, 0.6}, 2.0), format));
+            assertFalse(sharedGroup(seg).contains(Tag.PixelMeasuresSequence), "違う値は共有の欄に書かない");
+            assertArrayEquals(new double[]{0.4, 0.7}, spacingOf(frameGroup(seg, 0)), 1e-9);
+            assertArrayEquals(new double[]{0.8, 0.6}, spacingOf(frameGroup(seg, 1)), 1e-9);
+            assertTrue(sharedGroup(seg).contains(Tag.PlaneOrientationSequence), "向きは同じなので共有のまま");
+        }
+    }
+
+    @Test
+    void differingThicknessAndOrientationAreWrittenPerFrame() throws Exception {
+        Attributes seg = segOf(twoFrames(new SegExportRequest.Geometry(TILTED, new double[]{0.4, 0.7}, 5.0), null));
+        assertFalse(sharedGroup(seg).contains(Tag.PlaneOrientationSequence));
+        assertFalse(sharedGroup(seg).contains(Tag.PixelMeasuresSequence));
+        assertArrayEquals(AXIAL, orientationOf(frameGroup(seg, 0)), 1e-9);
+        assertArrayEquals(TILTED, orientationOf(frameGroup(seg, 1)), 1e-9);
+        assertEquals(5.0, frameGroup(seg, 1).getSequence(Tag.PixelMeasuresSequence).get(0)
+                .getDouble(Tag.SliceThickness, 0), 1e-9);
+    }
+
+    @Test
+    void refusesMissingPixelSpacing() {
+        SegExportRequest zero = new SegExportRequest("1.2.3", "1.2.3.4", 2, 3, AXIAL, new double[]{0, 0}, 2.0, null,
+                "m", twoFrames(null, null).segments(), null);
+        assertThrows(IllegalArgumentException.class, () -> segOf(zero));
+        assertThrows(IllegalArgumentException.class,
+                () -> segOf(twoFrames(new SegExportRequest.Geometry(AXIAL, new double[]{0.4, 0}, 2.0), null)));
     }
 
     private static SegExportRequest request(double thickness, double spacingBetweenSlices) {

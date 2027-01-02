@@ -227,6 +227,8 @@ const dict: Record<string, string> = {
   "roiMgr.exportSegUpdated": "DICOM SEG を更新しました（旧シリーズを削除し、新シリーズに置き換えました）。",
   "roiMgr.exportSegEmpty": "この ROI（塗り）に何も描画されていないため SEG を書き出せません（先にブラシ/ワンド等で塗ってください）。",
   "roiMgr.exportSegFail": "DICOM SEG の保存に失敗しました（対象シリーズを 2D 表示中か・幾何が揃っているか確認）。",
+  "roiMgr.exportSegNoSpacing": "この画像には画素の大きさ（画素間隔）の記録が無いため、DICOM SEG を保存しませんでした。\n1 mm と仮定して保存すると、面積や体積が誤って計算されるおそれがあります。\n塗りはそのまま残っています。",
+  "roiMgr.exportSegSizeMismatch": "画像の行数・列数がそろっていないため、1 つの DICOM SEG にまとめて保存できません（{{a}} と {{b}}）。\n塗りはそのまま残っています。",
   "roiMgr.exportRt": "形の ROI（面積・線・点）と塗りの ROI（1 つにつき 1 構造・穴は別の輪郭）を DICOM RTSTRUCT で保存（新シリーズとして DB へ）",
   "roiMgr.exportRtDone": "RTSTRUCT を保存しました（メイン画面に新シリーズが出現）。",
   "roiMgr.exportRtSplit": "（基準座標系・検査ごとに {{n}} ファイルに分けました）",

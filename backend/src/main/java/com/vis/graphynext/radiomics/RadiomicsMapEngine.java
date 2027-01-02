@@ -7,6 +7,7 @@ package com.vis.graphynext.radiomics;
 import com.vis.graphynext.anonymize.PixelCodec;
 import com.vis.graphynext.dicom.ParametricMapFrameExpander;
 import com.vis.graphynext.dicom.SeriesLayout;
+import com.vis.graphynext.dicom.StoredPixels;
 import com.vis.graphynext.dicom.store.DicomStorageService;
 import ij.ImagePlus;
 import ij.ImageStack;
@@ -1400,13 +1401,9 @@ public class RadiomicsMapEngine {
             return null;
         }
         int bits = Math.min(bs, ba);
-        int mask = (1 << bits) - 1;
-        int signBit = 1 << (bits - 1);
-        int span = 1 << bits;
         for (int i = 0; i < n; i++) {
             int cell = bytes == 1 ? px[i] & 0xFF : (px[2 * i] & 0xFF) | ((px[2 * i + 1] & 0xFF) << 8);
-            int v = cell & mask;
-            if (pr == 1 && (v & signBit) != 0) v -= span; // 符号付き 2 の補数（BitsStored 準拠）
+            long v = StoredPixels.value(cell, bits, pr == 1);
             f[i] = (float) (v * slope + intercept);
         }
         // 値は既にモダリティ値（HU/SUV 等）。Calibration は identity 扱い（radiomicsj は画素値で離散化）。

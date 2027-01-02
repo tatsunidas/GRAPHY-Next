@@ -3,7 +3,9 @@
  *
  * 実行（専用ポート・前景）:
  *   cd automator && GRAPHY_AUTOMATOR_HTTP_PORT=18741 GRAPHY_AUTOMATOR_SCP_PORT=18742 GRAPHY_AUTOMATOR_VITE_PORT=18743 \
- *     timeout 900 npx tsx src/spike/crossPointCheck.ts
+ *     timeout 900 xvfb-run -a -s "-screen 0 2560x1600x24" npx tsx src/spike/crossPointCheck.ts
+ *
+ * 画面の高さは 1600 以上が要る（3 タイルを並べるので、低いと印と球の画面位置の検査が成り立たない）。足りなければ最初に止める。
  *
  * 検査用データは `crossPointGen.py` が**毎回 UID を新しく**作る（軸位・冠状・矢状を別シリーズに、同じ座標系で）。
  * 正解は 3D 形状（患者座標 LPS mm の球 2 個。manifest）。**画面から測る側は、アプリの座標計算を使わない**:
@@ -71,6 +73,10 @@ async function main(): Promise<void> {
   const d = new DesktopDriver();
   await d.start();
   try {
+    const screenHeight = (await d.page.evaluate("window.screen.height")) as number;
+    if (screenHeight < 1600) {
+      throw new Error(`画面の高さが足りません（${screenHeight}、1600 以上が要ります）。xvfb-run -a -s "-screen 0 2560x1600x24" を付けて実行してください。`);
+    }
     await resetDb(d.ports.http);
     await importPaths(d.ports.http, [genDir]);
     const mainPage = d.page;

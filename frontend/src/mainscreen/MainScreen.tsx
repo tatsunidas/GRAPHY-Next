@@ -22,7 +22,7 @@ import { Toolbar, type ToolKind, type ViewerKind } from "./Toolbar";
 import { ResourcePanel } from "./ResourcePanel";
 import { NoticeBanner } from "./NoticeBanner";
 import { useFacilityConfig } from "./useFacilityConfig";
-import { SearchPanel } from "./SearchPanel";
+import { SearchPanel, type SearchPanelApi } from "./SearchPanel";
 import { StatusBar } from "./StatusBar";
 import { useImportWatchStatus } from "./useImportWatchStatus";
 import { useEmrStatus } from "./useEmrStatus";
@@ -115,6 +115,7 @@ export function MainScreen({
   // 取り込み直後は、一覧を「いま取り込んだ検査」に絞る（既定の検索条件「今日」では過去の検査が出ないため）。
   const [importedView, setImportedView] = useState<ImportedView | null>(null);
   const searchFiltersRef = useRef<StudyFilters | null>(null);
+  const searchApiRef = useRef<SearchPanelApi | null>(null);
   // アルバムを表示中は、一覧をそのアルバムのスタディだけに絞る（検索・取り込み直後の絞り込みと排他）。
   const [albumView, setAlbumView] = useState<AlbumView | null>(null);
   const [albumVersion, setAlbumVersion] = useState(0);
@@ -608,7 +609,7 @@ export function MainScreen({
       <div style={middle}>
         {/* status（isDemo）は非同期取得のため、確定後に isDemo が変わったら SearchPanel を
             再マウントして初期日付(1900/01/01〜当日)を再計算させる。 */}
-        <SearchPanel key={String(isDemo)} onSearch={onSearch} isDemo={isDemo} missingSupported={status?.mode !== "web"} matchSupported={status?.mode !== "web"} footer={<ResourcePanel res={facility} />} />
+        <SearchPanel key={String(isDemo)} apiRef={searchApiRef} onSearch={onSearch} isDemo={isDemo} missingSupported={status?.mode !== "web"} matchSupported={status?.mode !== "web"} footer={<ResourcePanel res={facility} />} />
         <div style={centerColumn}>
         <div style={listArea(listLayout)}>
         <div style={treeArea}>
@@ -640,6 +641,7 @@ export function MainScreen({
             onSelectSeries={setSelectedSeries}
             onCheckedSeriesChange={setCheckedSeries}
             onCheckedChange={setCheckedStudies}
+            onClearPeriod={() => searchApiRef.current?.clearPeriod()}
             previewHost={dockHost}
             layout={listLayout}
             onLayoutChange={changeListLayout}

@@ -49,4 +49,16 @@ class TagExtractFormatTest {
         assertEquals("﻿A,B\r\n", TagExtractFormat.toCsv(r));
         assertEquals("[\n]\n", TagExtractFormat.toJson(r));
     }
+
+    @Test
+    void csv_neutralizesFormulasButKeepsNumbers() {
+        var r = new TagExtractService.ExtractResult(
+                List.of("=col", "B", "C", "D", "E", "F", "G"),
+                List.of(List.of("=1+1", "@SUM(A1)", "-80", "+1.5e-3", "-125\\-130", "=a,\"b\"", "-1+1")));
+        String[] lines = TagExtractFormat.toCsv(r).split("\r\n");
+        assertEquals("\uFEFF'=col,B,C,D,E,F,G", lines[0]);
+        assertEquals("'=1+1,'@SUM(A1),-80,+1.5e-3,'-125\\-130,\"'=a,\"\"b\"\"\",'-1+1", lines[1]);
+        // JSON は表計算ソフトで開く形式ではないので変えない
+        assertTrue(TagExtractFormat.toJson(r).contains("\"=1+1\""));
+    }
 }

@@ -30,6 +30,8 @@ export interface FusionProbeData {
   scale: number;
   /** SUV 空間の値か。臨床慣習に合わせて 2 桁固定で出すかの判定に使う。 */
   suv: boolean;
+  /** この値を作った背景画像。送った直後に前の画像の値を読まないために照合する。 */
+  baseImageId?: string;
   /** 名前（フィルタ層の `r2` など）。層ごとの値を状態バーに並べるときの見出し。 */
   label?: string;
   /** 100% にする値（線量の基準）。あれば割合も返す。 */
@@ -68,12 +70,19 @@ function notify(): void {
 /**
  * 前景プローブの登録・解除を購読する。返り値で解除。
  *
- * <p>値の差し替え（スライス送り・W/L 変更など）では通知しない。base 側はカーソルが動いた
- * ときに読みに来るので、毎回の再構成で再レンダを撃つ必要が無いため。
+ * <p>値の差し替え（スライス送り・W/L 変更など）はここでは通知しない（{@link subscribeFusionProbeData}）。
  */
 export function subscribeFusionProbe(fn: () => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
+}
+
+const dataListeners = new Set<(key: string) => void>();
+
+/** 値の差し替えを購読する（引数は差し替わったキー）。カーソルを止めたまま画像を送ったときの読み直し用。 */
+export function subscribeFusionProbeData(fn: (key: string) => void): () => void {
+  dataListeners.add(fn);
+  return () => dataListeners.delete(fn);
 }
 
 /** そのビューポートに Fusion オーバーレイが載っているか（値の有無は問わない）。 */
@@ -103,6 +112,13 @@ export function setFusionProbeData(viewportId: string, data: FusionProbeData | n
   const known = store.has(viewportId);
   store.set(viewportId, data);
   if (!known) notify();
+  for (const fn of dataListeners) {
+    try {
+      fn(viewportId);
+    } catch {
+      /* 購読側の例外は無視 */
+    }
+  }
 }
 
 /** フィルタ層のプローブのキー（ビューポート ID ごと・層ごと）。base の前景のキーとは別。 */
@@ -159,4 +175,5 @@ export function sampleFusionValue(
 export function _resetFusionProbeStore(): void {
   store.clear();
   listeners.clear();
+  dataListeners.clear();
 }

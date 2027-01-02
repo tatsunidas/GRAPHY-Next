@@ -91,11 +91,16 @@ async function getEgress(id) {
   return call("GET", `/api/internal/compute/egress/${encodeURIComponent(id)}`);
 }
 
-/** 同意画面の結果を返す。承認は見せた内容のハッシュを添える（backend が今の内容と突き合わせる）。 */
-async function decideEgress(id, approve, contentHash) {
+/**
+ * 同意画面の結果を返す。承認は見せた内容のハッシュを添える（backend が今の内容と突き合わせる）。
+ * @param route { via, shownMs }（どう決まったか。監査に残す）
+ */
+async function decideEgress(id, approve, contentHash, route = {}) {
   return call("POST", `/api/internal/compute/egress/${encodeURIComponent(id)}/decision`, {
     approve: approve === true,
     contentHash: approve ? contentHash : null,
+    via: route.via,
+    shownMs: route.shownMs,
   });
 }
 

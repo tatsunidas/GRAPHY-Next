@@ -27,6 +27,12 @@ export const MODALITY_OPTIONS = [
   "MG", "NM", "PT", "OT", "SC", "ES", "SM", "PR",
 ];
 
+/** 検索欄の外から呼ぶ操作。 */
+export interface SearchPanelApi {
+  /** 「全期間」と同じ（日付の欄を空にして検索し直す）。 */
+  clearPeriod: () => void;
+}
+
 /** "YYYYMMDD" ⇄ <input type=date> の "YYYY-MM-DD"。 */
 const toInputDate = (v: string) => (v.length === 8 ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}` : "");
 const fromInputDate = (v: string) => v.replace(/-/g, "");
@@ -37,8 +43,10 @@ export function SearchPanel({
   missingSupported = true,
   matchSupported = true,
   footer,
+  apiRef,
 }: {
   onSearch: (f: StudyFilters) => void;
+  apiRef?: React.MutableRefObject<SearchPanelApi | null>;
   /** 検索欄の下に出す節（施設の資料）。 */
   footer?: React.ReactNode;
   /** 「患者ID・氏名が未設定のみ」を出すか。DICOMweb（Web モード）には空を問う手段が無いので false。 */
@@ -162,6 +170,7 @@ export function SearchPanel({
     // 他条件も空なら {} ＝無条件検索。明示操作なので runSearch の確認ダイアログは挟まない。
     onSearchRef.current(f);
   };
+  if (apiRef) apiRef.current = { clearPeriod: pickAll };
   const pickRel = (fromOffset: number, toOffset: number) => {
     const r = makeRel(fromOffset, toOffset, new Date());
     setRange(r.from, r.to, r);
