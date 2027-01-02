@@ -17,6 +17,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -118,13 +119,18 @@ public class RtStructReadService {
                             continue;
                         }
                         String refSop = null;
+                        List<Integer> refFrames = null;
                         Sequence ciImg = ci.getSequence(Tag.ContourImageSequence);
                         if (ciImg != null && !ciImg.isEmpty()) {
                             refSop = ciImg.get(0).getString(Tag.ReferencedSOPInstanceUID);
+                            int[] numbers = ciImg.get(0).getInts(Tag.ReferencedFrameNumber);
+                            if (numbers != null && numbers.length > 0) {
+                                refFrames = Arrays.stream(numbers).boxed().toList();
+                            }
                         }
                         String gt = ci.getString(Tag.ContourGeometricType);
                         contours.add(new RtStructRoiDto.Contour(refSop, pts,
-                                gt == null || gt.isBlank() ? "CLOSED_PLANAR" : gt.trim()));
+                                gt == null || gt.isBlank() ? "CLOSED_PLANAR" : gt.trim(), refFrames));
                     }
                 }
                 if (!contours.isEmpty()) {
