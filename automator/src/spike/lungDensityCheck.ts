@@ -113,9 +113,11 @@ async function mcpSection(driver: DesktopDriver, viewer: Page, userData: string,
     await mcp.init();
     const off = await mcp.call(tool("get_results"), {});
     check(off.isError && /unknown-tool/.test(off.text), "公開していなければ unknown-tool", off.text);
+    const offHistory = await mcp.call(tool("get_history"), {});
+    check(offHistory.isError && /unknown-tool/.test(offHistory.text), "公開していなければ get_history も unknown-tool", offHistory.text);
     prefs([PLUGIN_ID]);
     const listed = ((await mcp.request("tools/list")).result as { tools: { name: string }[] }).tools.map((t) => t.name).filter((n) => n.startsWith("plugin__"));
-    check(listed.length === 4, "4 つの読み取りツールが出る", listed);
+    check(listed.length === 5, "5 つの読み取りツールが出る", listed);
 
     const texts: string[] = [];
     const data = async (name: string, args: Record<string, unknown> = {}) => {
@@ -310,6 +312,121 @@ async function normSection(driver: DesktopDriver, norm: Record<string, any>, use
   return driver;
 }
 
+/** 経時比較: 質量を保って膨らませた 2 検査と、再構成関数の違う 1 検査。値は模型の真値（ボクセル数と入れた CT 値）と比べる。 */
+async function followupSection(driver: DesktopDriver, follow: Record<string, any>, userData: string): Promise<void> {
+  console.log("\n[9] 経時比較（容量補正と測定誤差の目安）");
+  const analyze = async (name: "first" | "second" | "sharp") => {
+    const v = await openViewer(driver, follow.studies[name], follow.series[name]);
+    await openPlugin(v);
+    await v.getByTestId("ld-mode-classic").check();
+    await v.getByTestId("ld-run").click();
+    const status = await settled(v);
+    check(status.includes("完了"), `解析が完了する（${name}）`, status);
+    await v.getByTestId("ld-tab-compare").click();
+    await v.waitForFunction(() => (document.querySelector('[data-testid="ld-compare"]')?.childElementCount ?? 0) > 0, undefined, { timeout: 10_000 });
+    return v;
+  };
+  const save = async (v: Page) => {
+    await v.getByTestId("ld-save-record").click();
+    const status = await settled(v);
+    check(status.includes("記録しました"), "記録できる", status);
+  };
+  const shot = async (v: Page, name: string) => {
+    await v.getByTestId("ld-compare").scrollIntoViewIfNeeded();
+    await v.waitForTimeout(300);
+    await v.screenshot({ path: path.join(OUT_DIR, name) });
+  };
+  const texts = (v: Page, id: string) => v.getByTestId(id).allTextContents();
+
+  // 1 件目（2025-06-01）: 記録なし → 記録 1 件
+  const first = await analyze("first");
+  check(((await first.getByTestId("ld-history-empty").textContent()) ?? "").includes("今回の数値を記録する") && (await first.getByTestId("ld-baseline").count()) === 0, "記録が無いとき: 次の一手の文が出て、基準の欄は無い");
+  check(!(await tableRows(first, "ld-history"))[0]!.includes("Perc15 容量補正後"), "記録が無いとき: 容量補正後の列は無い");
+  await shot(first, "9-empty.png");
+  await save(first);
+  await first.getByTestId("ld-history-no-baseline").waitFor({ state: "visible", timeout: 10_000 });
+  check(((await first.getByTestId("ld-history-no-baseline").textContent()) ?? "").includes("比べる相手の記録がありません"), "記録が自分の系列の 1 件だけ: 比べる相手が無いと出る");
+  await shot(first, "9-one.png");
+  await first.close();
+
+  // 再構成関数の違う検査（2026-03-01）: 基準を自動で選ばない
+  const sharp = await analyze("sharp");
+  await sharp.getByTestId("ld-history-no-baseline").waitFor({ state: "visible", timeout: 10_000 });
+  check((await sharp.getByTestId("ld-baseline").inputValue()) === "" && ((await sharp.getByTestId("ld-history-no-baseline").textContent()) ?? "").includes("条件が同じ記録が無い"), "条件が同じ記録が無いとき: 基準を自動で選ばず、理由を出す");
+  check((await texts(sharp, "ld-change")).length === 0 && !(await tableRows(sharp, "ld-history"))[0]!.includes("Perc15 容量補正後"), "条件の違う記録だけのとき: 容量補正後の値も目安も出ない");
+  await shot(sharp, "9-not-comparable.png");
+  await save(sharp);
+  await sharp.close();
+
+  // 2 件目（2026-11-01、既定のまま）: 基準は 2025-06-01。値は模型の真値から
+  const second = await analyze("second");
+  await second.getByTestId("ld-history-method").waitFor({ state: "visible", timeout: 10_000 });
+  check((await second.getByTestId("ld-baseline").inputValue()) === follow.series.first, "既定の基準は、条件が同じ最も古い記録（2025-06-01）");
+  const rows = await tableRows(second, "ld-history");
+  const head = rows[0]!;
+  const col = (name: string) => head.indexOf(name);
+  const line = (label: string) => rows.find((r) => r[0]!.startsWith(label))!;
+  check(line("2025-06-01")[0]!.includes("［基準］"), "基準の行に印が付く", rows.map((r) => r[0]));
+  const ratio = follow.volumeMl.second / follow.volumeMl.first;
+  const truthAdjusted = (follow.hu.second + 1000) * ratio - 1000; // 質量を保ったので、ほぼ first の CT 値に戻る
+  const volume = { first: Number(line("2025-06-01")[col("肺容積 mL")]), second: Number(line("今回")[col("肺容積 mL")]) };
+  check(Math.abs(volume.first / follow.volumeMl.first - 1) < 0.01 && Math.abs(volume.second / follow.volumeMl.second - 1) < 0.01, `肺容積が真値と合う（${volume.first}・${volume.second} mL、真値 ${follow.volumeMl.first.toFixed(0)}・${follow.volumeMl.second.toFixed(0)}）`);
+  check(line("2025-06-01")[col("Perc15")] === String(follow.hu.first) && line("今回")[col("Perc15")] === String(follow.hu.second), "Perc15 の原値は入れた CT 値のまま", [line("2025-06-01"), line("今回")]);
+  const adjusted = Number(line("今回")[col("Perc15 容量補正後")]);
+  // 許容: 抽出した肺容積の誤差 1% ぶん（密度 約 180 g/L × 2%）＝ 約 4 HU より小さく、整数 HU の丸めより大きい 2 HU
+  check(Math.abs(adjusted - truthAdjusted) <= 2 && Math.abs(adjusted - follow.hu.first) <= 2, `今回の容量補正後の Perc15 ${adjusted} HU が、真値 ${truthAdjusted.toFixed(1)} HU（基準の ${follow.hu.first} HU）に合う。補正なしの差は ${follow.hu.second - follow.hu.first} HU`);
+  check(line("2026-03-01")[col("Perc15 容量補正後")] === "—", "再構成関数の違う記録には容量補正後の値を出さない", line("2026-03-01"));
+  const change = (await texts(second, "ld-change")).find((x) => x.startsWith("今回")) ?? "";
+  check(change.includes(`Perc15 ${follow.hu.second - follow.hu.first} HU（補正なし。目安 18 HU）`) && change.includes("容量補正後。目安 11 HU") && change.includes("（目安 3.7）") && change.includes(`肺容積は基準の ${ratio.toFixed(2)} 倍`), "差（補正なし・容量補正後）と目安・肺容積の比が出る", change);
+  check(!/進行|有意|悪化|改善/.test(change), "判定の語を出さない");
+  const unavailable = (await texts(second, "ld-change-unavailable")).find((x) => x.startsWith("2026-03-01")) ?? "";
+  check(unavailable.includes("kernel") && unavailable.includes("出しません"), "条件の違う記録には、違う条件を出す", unavailable);
+  const method = (await second.getByTestId("ld-history-method").textContent()) ?? "";
+  check(method.includes("質量が変わらないと仮定") && method.includes("まだ実証されていない"), "方法・仮定・目安の出典の注意が出る");
+  await shot(second, "9-result.png");
+
+  // CSV を書き出して読み戻す
+  await second.getByTestId("ld-out-csv").click();
+  await settled(second);
+  const csv = fs.readFileSync(path.join(OUT_DIR, "saved", "lung-density.csv"), "utf8").replace(/^\uFEFF/, "").split("\r\n");
+  const cols = csv[0]!.split(",");
+  check(cols.at(-1) === "perc15_HU_volume_adjusted" && Number(csv[1]!.split(",").at(-1)).toFixed(1) === adjusted.toFixed(1), "CSV の容量補正後の値が画面と一致", csv[1]);
+  check(csv.some((l) => l.startsWith("# volume_adjustment: volume-adjust-baseline-v1") && l.includes("518 days before this study")), "CSV に方法と、基準までの日数（2025-06-01 → 2026-11-01 = 518 日）", csv.find((l) => l.startsWith("# volume_adjustment")));
+  check([follow.patientId, "Phantom^LungDensity", "LungDensity", "肺", "19610203", "20261101", "20250601", "2026-11-01", "2025-06-01"].every((v) => !csv.join("\n").includes(v)), "CSV に患者の値と検査日が無い");
+
+  // 外部 AI クライアント（MCP）: get_history が画面と一致
+  const endpoint = path.join(userData, "mcp-endpoint.json");
+  const mcp = McpStdio.fromRepo(endpoint, "lung-density-followup-check");
+  try {
+    await mcp.init();
+    const r = await mcp.call(`plugin__${PLUGIN_ID}__get_history`, {});
+    const j = r.json as { data?: unknown; truncated?: boolean } | null;
+    const got = (typeof j?.data === "string" ? JSON.parse(j.data) : j?.data) as any;
+    const c = (name: string) => got?.columns?.indexOf(name);
+    const mine = got?.rows?.find((x: unknown[] | null) => x?.[c("isCurrent")] === true);
+    const base = got?.rows?.find((x: unknown[] | null) => x?.[c("isBaseline")] === true);
+    check(!r.isError && !j?.truncated && got?.ok === true && got?.records === 3 && got?.hasBaseline === true, "get_history が通り、切り捨てられない", r.text.slice(0, 300));
+    check(!!mine && mine[c("perc15VolumeAdjustedHU")].toFixed(1) === adjusted.toFixed(1) && mine[c("perc15HU")] === follow.hu.second && mine[c("daysFromBaseline")] === 518, "get_history の今回の値（容量補正後・原値・基準からの日数）が画面と一致", mine);
+    check(!!base && base[c("perc15HU")] === follow.hu.first && base[c("daysFromBaseline")] === 0, "get_history の基準の行", base);
+    const other = got?.rows?.find((x: unknown[] | null) => String(x?.[c("differsFromBaseline")]).includes("kernel"));
+    check(!!other && other[c("perc15VolumeAdjustedHU")] === null, "get_history でも、条件の違う記録には容量補正後の値が無い", other);
+    check(got?.currentMinusBaseline?.perc15RawHU === follow.hu.second - follow.hu.first && got?.guide?.perc15VolumeAdjustedHU === 11 && /not yet demonstrated/.test(got?.guide?.source ?? ""), "get_history に差と目安、実証されていない旨", { d: got?.currentMinusBaseline, g: got?.guide });
+    const forbidden = ["Phantom^LungDensity", "肺^模型", "肺 模型", follow.patientId, "19610203", "20261101", "20250601", "20260301", "2026-11-01", "2025-06-01", "2026-03-01", ...Object.values(follow.studies as Record<string, string>), ...Object.values(follow.series as Record<string, string>)];
+    check(forbidden.every((v) => !r.text.includes(v)), "結果に患者の値・検査日・UID が 0 件");
+  } finally {
+    mcp.close();
+  }
+
+  // 基準を選び直す: 条件の違う記録を基準にすると、今回には容量補正後の値も目安も出ない
+  await second.getByTestId("ld-baseline").selectOption(follow.series.sharp);
+  await second.waitForFunction(() => Array.from(document.querySelectorAll('[data-testid="ld-history"] tr')).some((tr) => /2026-03-01.*基準/.test(tr.firstElementChild?.textContent ?? "")), undefined, { timeout: 10_000 });
+  const rows2 = await tableRows(second, "ld-history");
+  check(rows2.find((r) => r[0]!.startsWith("今回"))![rows2[0]!.indexOf("Perc15 容量補正後")] === "—" && (await texts(second, "ld-change")).length === 0, "条件の違う記録を基準に選ぶと、今回には容量補正後の値も目安も出ない", rows2);
+  check(((await texts(second, "ld-change-unavailable")).find((x) => x.startsWith("今回")) ?? "").includes("kernel"), "今回と基準で違う条件が出る");
+  await shot(second, "9-baseline-changed.png");
+  await second.close();
+}
+
 async function main(): Promise<void> {
   fs.rmSync(OUT_DIR, { recursive: true, force: true });
   fs.mkdirSync(path.join(OUT_DIR, "saved"), { recursive: true });
@@ -317,6 +434,7 @@ async function main(): Promise<void> {
   const truth = generate(path.join(OUT_DIR, "phantom"));
   const large = generate(path.join(OUT_DIR, "large"), ["--large"]);
   const norm = generate(path.join(OUT_DIR, "norm"), ["--norm"]);
+  const follow = generate(path.join(OUT_DIR, "followup"), ["--followup"]);
 
   const pluginDest = path.join(DESKTOP_RUN_DATA_DIR, "plugins", PLUGIN_ID);
   fs.rmSync(pluginDest, { recursive: true, force: true });
@@ -340,7 +458,7 @@ async function main(): Promise<void> {
     }, path.join(OUT_DIR, "saved"));
     if (first) {
       await resetDb(d.ports.http);
-      await importPaths(d.ports.http, [path.join(OUT_DIR, "phantom"), path.join(OUT_DIR, "large"), path.join(OUT_DIR, "norm")]);
+      await importPaths(d.ports.http, [path.join(OUT_DIR, "phantom"), path.join(OUT_DIR, "large"), path.join(OUT_DIR, "norm"), path.join(OUT_DIR, "followup")]);
     }
     await page.evaluate("localStorage.setItem('graphy.locale', 'ja')");
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -710,6 +828,7 @@ async function main(): Promise<void> {
       await sleep(3000);
       return (driver = await launch(false));
     });
+    await followupSection(driver, follow, userData);
     await sleep(500);
   } finally {
     await driver.stop();
