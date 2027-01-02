@@ -20,6 +20,11 @@
   - second（2026-11-01）: 元の大きさの肺。first の肺の質量（密度 × ボクセル数）を保って薄めた CT 値
   - sharp（2026-03-01）: second と同じ画素で、再構成関数の属性だけ LUNG（条件が違う記録の検査用）
   真値は、作った肺のボクセル数と入れた CT 値（測る側の計算は使わない）。
+- --respiratory: 吸気・呼気の組の検査用（別の患者 ID。同じ検査の 3 シリーズ。GE・1.25 mm）
+  - insp: 元の大きさの肺、−880 HU。右肺に −930 HU の直方体
+  - exp: 肺を 0.85 倍に縮めた形、−800 HU。右肺に −900 HU とちょうど −856 HU の直方体、左肺に −870 HU の直方体
+  - expsharp: exp と同じ画素で、再構成関数の属性だけ LUNG（条件が違う組の検査用）
+  真値（肺容積・平均 CT 値・−856 HU 未満／以下の割合）は、作った肺のボクセルから数える（測る側の計算は使わない）。
 """
 import json
 import os
@@ -33,6 +38,7 @@ out = sys.argv[1]
 large = "--large" in sys.argv
 norm = "--norm" in sys.argv
 followup = "--followup" in sys.argv
+respiratory = "--respiratory" in sys.argv
 SLOPE, INTERCEPT = 1.0, -1024.0
 
 # 直方体 (名前, 側, HU, k0, k1, j0, j1, i0, i1)。chest の添字・半開区間
@@ -150,6 +156,37 @@ elif followup:
     truth = {"studies": studies, "series": uids, "patientId": pid, "hu": {"first": hu1, "second": hu2},
              "volumeMl": {"first": count1 * voxel_ml, "second": count2 * voxel_ml},
              "massG": {"first": (hu1 + 1000) * count1 * voxel_ml / 1000, "second": (hu2 + 1000) * count2 * voxel_ml / 1000}}
+elif respiratory:
+    maker, pid = "GE MEDICAL SYSTEMS", "LUNGPHANTOM03"
+    voxel_ml = 2.0 * 2.0 * 2.5 / 1000
+
+    def fill(hu, base, boxes):
+        """肺（-850 の所）を base にし、直方体と肺の重なりに値を入れる。真値を返す。"""
+        lung = hu == -850
+        right = np.zeros(hu.shape, bool)
+        right[:, :, : hu.shape[2] // 2] = True  # 列の小さい側が患者の右（x < 0）
+        hu[lung] = base
+        for k0, k1, j0, j1, i0, i1, value in boxes:
+            box = np.zeros(hu.shape, bool)
+            box[k0:k1, j0:j1, i0:i1] = True
+            hu[box & lung] = value
+        t = {}
+        for side, m in (("all", lung), ("right", lung & right), ("left", lung & ~right)):
+            v = hu[m].astype(np.float64)
+            t[side] = {"volumeMl": float(m.sum() * voxel_ml), "meanHu": float(v.mean()),
+                       "below856": float(100 * (v < -856).mean()), "atOrBelow856": float(100 * (v <= -856).mean())}
+        return t
+
+    insp, origin, _ = volume(160, 128, 120, 2.0, 2.0, 2.5)
+    exp, _, _ = volume(160, 128, 120, 2.0, 2.0, 2.5, scale=0.85)
+    truth_insp = fill(insp, -880, [(40, 60, 54, 74, 30, 44, -930)])
+    truth_exp = fill(exp, -800, [(40, 60, 54, 74, 30, 44, -900), (60, 65, 54, 74, 30, 44, -856), (50, 60, 54, 64, 115, 125, -870)])
+    uids = {
+        "insp": write(os.path.join(out, "insp"), insp, origin, (2.0, 2.0, 2.5), study, 1, "PAIR PHANTOM A", maker, "STANDARD", 1.25, "20261101", pid),
+        "exp": write(os.path.join(out, "exp"), exp, origin, (2.0, 2.0, 2.5), study, 2, "PAIR PHANTOM B", maker, "STANDARD", 1.25, "20261101", pid),
+        "expsharp": write(os.path.join(out, "expsharp"), exp, origin, (2.0, 2.0, 2.5), study, 3, "PAIR PHANTOM C", maker, "LUNG", 1.25, "20261101", pid),
+    }
+    truth = {"studyUid": study, "series": uids, "patientId": pid, "insp": truth_insp, "exp": truth_exp}
 elif large:
     hu, origin, _ = volume(512, 512, 600, 0.7, 0.7, 0.5)
     truth["largeSeriesUid"] = write(os.path.join(out, "large"), hu, origin, (0.7, 0.7, 0.5), study, 3, "LUNG PHANTOM LARGE")

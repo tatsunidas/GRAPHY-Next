@@ -49,6 +49,26 @@ for k in range(4):
 d.BurnedInAnnotation="YES"
 d.PixelData=v.tobytes(); d.save_as(os.path.join(sys.argv[1],"m.dcm"),enforce_file_format=True)
 `, path.join(PH, "mosaic")]);
+// 向きの混ざったシリーズ: 体軸断と矢状断の 2 枚
+execFileSync("python3", ["-c", `
+import os,sys,numpy as np
+from pydicom.dataset import FileDataset,FileMetaDataset
+from pydicom.uid import ExplicitVRLittleEndian,generate_uid
+os.makedirs(sys.argv[1])
+study,series,forr=generate_uid(),generate_uid(),generate_uid()
+for i,iop in enumerate(([1,0,0,0,1,0],[0,1,0,0,0,-1])):
+    m=FileMetaDataset(); m.MediaStorageSOPClassUID="1.2.840.10008.5.1.4.1.1.4"; m.MediaStorageSOPInstanceUID=generate_uid(); m.TransferSyntaxUID=ExplicitVRLittleEndian
+    d=FileDataset(None,{},file_meta=m,preamble=bytes(128))
+    d.SOPClassUID,d.SOPInstanceUID=m.MediaStorageSOPClassUID,m.MediaStorageSOPInstanceUID
+    d.StudyInstanceUID,d.SeriesInstanceUID,d.FrameOfReferenceUID=study,series,forr
+    d.PatientID,d.PatientName,d.Modality,d.SeriesDescription="MIXED","Mixed","MR","mixed"
+    d.StudyDate,d.SeriesNumber,d.InstanceNumber="20260101",1,i+1
+    d.ImagePositionPatient,d.ImageOrientationPatient,d.PixelSpacing,d.SliceThickness=[-64,-64,64],iop,[1,1],5
+    d.Rows=d.Columns=128; d.SamplesPerPixel,d.PhotometricInterpretation=1,"MONOCHROME2"
+    d.BitsAllocated=d.BitsStored=16; d.HighBit,d.PixelRepresentation=15,0
+    d.WindowCenter,d.WindowWidth,d.BurnedInAnnotation=500,1000,"YES"
+    d.PixelData=np.full((128,128),300,np.uint16).tobytes(); d.save_as(os.path.join(sys.argv[1],f"{i}.dcm"),enforce_file_format=True)
+`, path.join(PH, "mixed")]);
 
 const { check, summary } = createChecker();
 const port = (name: string, fallback: number) => Number(process.env[name] ?? fallback);
@@ -261,6 +281,30 @@ try {
   const one3 = mosaicStats(await burnMosaic("mosaic-burn-one", true));
   check(one3.marks.every((m, k) => m.length === 1 && m[0] === (k === 2 ? 0 : 4000)), "「描いたフレームだけ」は 3 枚目のタイルだけを塗る", one3.marks);
   check(one3.burnedIn !== "NO" && !one3.codes.includes("113101"), "一部のタイルだけなら除去済みと申告しない", one3);
+
+  // ── 向きの混ざったシリーズの ROI は、ずれた座標の焼き込み候補にしない ──
+  v = await openCase(path.join(PH, "mixed"));
+  await drawRect(v);
+  check(await roiShown(v), "向きの混ざったシリーズに ROI を描けた");
+  await v.waitForTimeout(5_000);
+  await v.close();
+  const main = driver.page;
+  await main.bringToFront();
+  await main.reload();
+  await waitForMainScreenReady(main, 60_000);
+  await dismissStartupDialogs(main);
+  await main.getByTestId("search-allperiod-chip").click();
+  await main.getByTestId("search-submit-button").click();
+  await main.locator('[data-testid^="study-row-"]').first().click({ timeout: 20_000 });
+  await main.getByTestId("study-check-all").check();
+  await main.getByTestId("toolbar-anonymizer-btn").click();
+  await main.getByText("ピクセル焼き込み除去").first().click();
+  await main.getByLabel("ピクセル焼き込みを実行（登録済みマスクを使用）").check();
+  await main.getByText("件は焼き込みに使えません").waitFor({ timeout: 20_000 }).catch(() => undefined);
+  await main.screenshot({ path: path.join(OUT, "mixed-candidates.png") });
+  const rows = await main.getByTestId("anon-mask-roi-row").count();
+  const skippedShown = await main.getByText("件は焼き込みに使えません").count();
+  check(rows === 0 && skippedShown === 1, "向きの混ざったシリーズの ROI は候補に出さず、使えない件数を示す", { rows, skippedShown });
 } finally {
   const failed = summary();
   await driver.stop();
