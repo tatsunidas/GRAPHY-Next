@@ -1,0 +1,155 @@
+name: WinGet update
+
+# Release を公開したとき、winget（microsoft/winget-pkgs）へ版の更新の PR を出す。winget は新しい版に自動で追従しない。
+#   - Release の公開（下書きを `gh release edit vX.Y.Z --draft=false` で公開。プレリリースは除く）: 定義を作って PR を送る。
+#   - 手動: `gh workflow run winget.yml -f tag=vX.Y.Z`。既定は送らない予行（定義を作って成果物に置くだけ）。
+#     送るときは `-f submit=true`。
+# PR を出す道具は Microsoft の wingetcreate。従来型（classic）の個人アクセストークン（権限 public_repo）が要る
+# （secret `WINGET_CREATE_GITHUB_TOKEN`。fine-grained のトークンは wingetcreate が対応していない）。
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "対象の公開済みタグ（例 v0.11.1）"
+        required: true
+      submit:
+        description: "winget-pkgs へ PR を送る（既定は送らない予行）"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: winget-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  PACKAGE_ID: VisionaryImagingServices.GRAPHYNext
+  # wingetcreate は版を固定し、SHA-256 を照合してから使う（上げるときは 2 つを一緒に変える）。
+  WINGETCREATE_VERSION: v1.28.1.0
+  WINGETCREATE_SHA256: 63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413
+
+jobs:
+  update:
+    name: Update winget manifest
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      SUBMIT: ${{ github.event_name == 'release' || inputs.submit == true }}
+    steps:
+      - name: 版とインストーラの URL を決める
+        id: target
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:TAG -notmatch '^v(\d+\.\d+\.\d+)$') { throw "タグの形式が vX.Y.Z でない: $env:TAG" }
+          $version = $Matches[1]
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$version/GRAPHY-Next.Setup.$version.exe"
+          # 下書きのリリース・無いタグはここで落ちる（インストーラは公開後でないと取得できない）。
+          Invoke-WebRequest -Uri $url -OutFile installer.exe
+          $sha = (Get-FileHash installer.exe -Algorithm SHA256).Hash.ToUpperInvariant()
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "url=$url" >> $env:GITHUB_OUTPUT
+          "sha256=$sha" >> $env:GITHUB_OUTPUT
+          "版 $version / $url / SHA-256 $sha" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: winget にすでにあるか・PR が開いているかを見る
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "manifests/v/VisionaryImagingServices/GRAPHYNext/$env:VERSION"
+          $status = gh api "repos/microsoft/winget-pkgs/contents/$dir" --silent 2>&1; $code = $LASTEXITCODE
+          if ($code -eq 0) {
+            $reason = "winget-pkgs に $env:VERSION がすでにある"
+          } elseif ("$status" -notmatch '404') {
+            throw "winget-pkgs を読めなかった: $status"
+          } else {
+            $open = gh pr list --repo microsoft/winget-pkgs --state open --search "$env:PACKAGE_ID $env:VERSION in:title" --json number,title | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw "winget-pkgs の PR を検索できなかった" }
+            $hit = @($open | Where-Object { $_.title -match [regex]::Escape($env:PACKAGE_ID) -and $_.title -match "\b$([regex]::Escape($env:VERSION))\b" })
+            if ($hit.Count -gt 0) { $reason = "同じ版の PR が開いている: #$($hit[0].number)" }
+          }
+          if ($reason) {
+            "skip=true" >> $env:GITHUB_OUTPUT
+            "送らずに終了: $reason" >> $env:GITHUB_STEP_SUMMARY
+            Write-Host "送らずに終了: $reason"
+          } else {
+            "skip=false" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: wingetcreate を取得して照合する
+        if: steps.existing.outputs.skip != 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest -Uri "https://github.com/microsoft/winget-create/releases/download/$env:WINGETCREATE_VERSION/wingetcreate.exe" -OutFile wingetcreate.exe
+          $sha = (Get-FileHash wingetcreate.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha -ne $env:WINGETCREATE_SHA256) { throw "wingetcreate.exe の SHA-256 が合わない: $sha" }
+
+      - name: 定義を作って検査する
+        if: steps.existing.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.target.outputs.version }}
+          URL: ${{ steps.target.outputs.url }}
+          SHA256: ${{ steps.target.outputs.sha256 }}
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_CREATE_GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./wingetcreate.exe update $env:PACKAGE_ID --urls $env:URL --version $env:VERSION --out manifests
+          if ($LASTEXITCODE -ne 0) { throw "wingetcreate update が失敗した（終了コード $LASTEXITCODE）" }
+          $installer = Get-ChildItem manifests -Recurse -Filter "$env:PACKAGE_ID.installer.yaml" | Select-Object -First 1
+          if (-not $installer) { throw "installer の定義ができていない" }
+          $text = Get-Content $installer.FullName -Raw
+          $want = @(
+            "PackageVersion: $env:VERSION",
+            "InstallerUrl: $env:URL",
+            "InstallerSha256: $env:SHA256",
+            "InstallerType: nullsoft",
+            "Scope: user"
+          )
+          foreach ($line in $want) {
+            if ($text -notmatch "(?m)^\s*(- )?$([regex]::Escape($line))\s*$") { Write-Host $text; throw "定義に無い: $line" }
+          }
+          if (([regex]::Matches($text, 'InstallerUrl:')).Count -ne 1) { throw "インストーラが 1 つでない" }
+          Write-Host $text
+
+      - name: 定義を成果物に置く
+        if: steps.existing.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: winget-manifest-${{ steps.target.outputs.version }}
+          path: manifests
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: winget-pkgs へ PR を送る
+        if: steps.existing.outputs.skip != 'true' && env.SUBMIT == 'true'
+        env:
+          VERSION: ${{ steps.target.outputs.version }}
+          URL: ${{ steps.target.outputs.url }}
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_CREATE_GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) {
+            throw "secret WINGET_CREATE_GITHUB_TOKEN が無い。classic のトークン（public_repo）を登録してから、手動で submit=true を実行する"
+          }
+          $out = ./wingetcreate.exe update $env:PACKAGE_ID --urls $env:URL --version $env:VERSION --out submitted --submit 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -ne 0) { throw "wingetcreate の送信が失敗した（終了コード $code）。トークンの期限切れなら作り直して secret を更新する" }
+          if ($out -notmatch 'https://github\.com/microsoft/winget-pkgs/pull/\d+') { throw "PR の URL が出力に無い" }
+          "PR: $($Matches[0])" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: 予行（送っていない）
+        if: steps.existing.outputs.skip != 'true' && env.SUBMIT != 'true'
+        run: |
+          "予行: 定義を作って検査した。PR は送っていない。" >> $env:GITHUB_STEP_SUMMARY
