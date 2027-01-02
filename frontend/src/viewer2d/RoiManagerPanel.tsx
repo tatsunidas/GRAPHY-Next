@@ -29,7 +29,7 @@ import { spansPatients } from "../viewer/roiInteriorGrab";
 import { removeRois } from "../viewer/roiDelete";
 import { activateMask, getSegmentVisible, setSegmentVisible, removeMaskSegment } from "../viewer/segmentation";
 import { fetchSettings } from "../settings/settingsApi";
-import { exportMaskAsSeg, segOverlapOf, type SegOverlap } from "../viewer/segExport";
+import { exportMaskAsSeg, segExportRefusal, segOverlapOf, type SegOverlap } from "../viewer/segExport";
 import { SegExportDialog, type SegExportChoice } from "./SegExportDialog";
 import { canConvertMeasureToRoi } from "../viewer/measureToRoi";
 import { exportRoisAsRtStruct } from "../viewer/rtstructExport";
@@ -783,7 +783,7 @@ export function RoiManagerPanel({
       } else if (res.reason === "empty") {
         window.alert(t("roiMgr.exportSegEmpty"));
       } else {
-        window.alert(t("roiMgr.exportSegFail"));
+        window.alert(t(...(segExportRefusal(res) ?? ["roiMgr.exportSegFail"] as const)));
       }
     } catch (e) {
       const overlap = segOverlapOf(e);

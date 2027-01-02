@@ -16,6 +16,7 @@ const dict: Record<string, string> = {
   "cutseg.fail.empty": "The cut region is empty (an empty SEG is not created).",
   "cutseg.fail.noReference": "The source series' position data could not be read, so it was not saved.",
   "cutseg.fail.mismatch": "The volume grid does not match the source series, so nothing was saved (to avoid saving at the wrong place): {{d}}",
+  "cutseg.fail.noSpacing": "The source series has no record of the pixel size (pixel spacing), so it was not saved.",
   "cutseg.fail.failed": "Saving failed.",
   "cutseg.fail.cancelled": "Cancelled (nothing was saved).",
   "cutseg.applyFail.multi": "A SEG whose cut segment cannot be decided is not applied.",

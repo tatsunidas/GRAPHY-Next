@@ -1154,6 +1154,8 @@ export interface SegExportFrame {
   frameNumber?: number;
   /** 時相の番号（1 始まり。Temporal Position Index）。時相のないシリーズでは省略。 */
   temporalPositionIndex?: number;
+  /** 参照元スライスの向き・画素間隔・厚みがリクエストの値と違うときだけ付ける。 */
+  geometry?: { imageOrientationPatient: number[]; pixelSpacing: [number, number]; sliceThickness: number };
 }
 export interface SegExportSegment {
   number: number;
