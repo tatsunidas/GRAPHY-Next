@@ -115,9 +115,11 @@ async function mcpSection(driver: DesktopDriver, viewer: Page, userData: string,
     check(off.isError && /unknown-tool/.test(off.text), "公開していなければ unknown-tool", off.text);
     const offHistory = await mcp.call(tool("get_history"), {});
     check(offHistory.isError && /unknown-tool/.test(offHistory.text), "公開していなければ get_history も unknown-tool", offHistory.text);
+    const offPair = await mcp.call(tool("get_respiratory_pair"), {});
+    check(offPair.isError && /unknown-tool/.test(offPair.text), "公開していなければ get_respiratory_pair も unknown-tool", offPair.text);
     prefs([PLUGIN_ID]);
     const listed = ((await mcp.request("tools/list")).result as { tools: { name: string }[] }).tools.map((t) => t.name).filter((n) => n.startsWith("plugin__"));
-    check(listed.length === 5, "5 つの読み取りツールが出る", listed);
+    check(listed.length === 6, "6 つの読み取りツールが出る", listed);
 
     const texts: string[] = [];
     const data = async (name: string, args: Record<string, unknown> = {}) => {
@@ -427,6 +429,126 @@ async function followupSection(driver: DesktopDriver, follow: Record<string, any
   await second.close();
 }
 
+/**
+ * 吸気・呼気の組。同じ検査の 2 シリーズを、相を指定して解析・記録し、組の指標を模型の真値と突き合わせる。
+ * 相手の記録は既定のまま（自動で選ばれたもの）で通す。
+ */
+async function respiratorySection(driver: DesktopDriver, resp: Record<string, any>, userData: string): Promise<void> {
+  console.log("\n[10] 吸気・呼気の組");
+  const analyze = async (name: "insp" | "exp" | "expsharp") => {
+    const v = await openViewer(driver, resp.studyUid, resp.series[name]);
+    await openPlugin(v);
+    await v.getByTestId("ld-mode-classic").check();
+    await v.getByTestId("ld-run").click();
+    const status = await settled(v);
+    check(status.includes("完了"), `解析が完了する（${name}）`, status);
+    await v.getByTestId("ld-tab-pair").click();
+    await v.waitForFunction(() => (document.querySelector('[data-testid="ld-pair"]')?.childElementCount ?? 0) > 0, undefined, { timeout: 10_000 });
+    return v;
+  };
+  const shot = async (v: Page, name: string) => {
+    await v.getByTestId("ld-pair").scrollIntoViewIfNeeded();
+    await v.waitForTimeout(300);
+    await v.screenshot({ path: path.join(OUT_DIR, name) });
+  };
+  const text = async (v: Page, id: string) => (await v.getByTestId(id).textContent()) ?? "";
+
+  // 吸気: 指定なし → 吸気を選ぶ → 相手なし → 記録
+  const insp = await analyze("insp");
+  check((await text(insp, "ld-pair-no-phase")).includes("呼吸の相") && (await insp.getByTestId("ld-pair-table").count()) === 0, "相が指定なしのとき: 次の一手の文が出て、値は出ない");
+  check((await insp.getByTestId("ld-phase").inputValue()) === "" && (await insp.getByTestId("ld-phase").isVisible()), "呼吸の相の欄がタブの中に見えていて、既定は「指定なし」（画像の属性から決めない）");
+  await shot(insp, "10-no-phase.png");
+  await insp.getByTestId("ld-phase").selectOption("inspiration");
+  await insp.getByTestId("ld-pair-no-partner").waitFor({ state: "visible", timeout: 10_000 });
+  check((await insp.getByTestId("ld-exp-operator").count()) === 0, "「未満・以下」の欄は、吸気のシリーズには出ない");
+  check((await text(insp, "ld-pair-no-partner")).includes("片方だけでは値を出しません") && (await insp.getByTestId("ld-pair-table").count()) === 0, "吸気だけのとき: 相手が無いと出て、値は出ない");
+  await shot(insp, "10-no-partner.png");
+  await insp.getByTestId("ld-save-record").click();
+  check((await settled(insp)).includes("記録しました"), "吸気を記録できる");
+  await insp.close();
+
+  // 再構成関数の違う呼気: 自動では選ばず、選ぶと違う条件を出す
+  const sharp = await analyze("expsharp");
+  await sharp.getByTestId("ld-phase").selectOption("expiration");
+  await sharp.getByTestId("ld-pair-not-chosen").waitFor({ state: "visible", timeout: 10_000 });
+  check((await sharp.getByTestId("ld-partner").inputValue()) === "" && (await sharp.getByTestId("ld-pair-table").count()) === 0, "条件の違う相手しか無いとき: 自動では選ばず、値は出ない");
+  await sharp.getByTestId("ld-partner").selectOption(resp.series.insp);
+  await sharp.getByTestId("ld-pair-unavailable").waitFor({ state: "visible", timeout: 10_000 });
+  check(/条件が違う.*kernel/.test(await text(sharp, "ld-pair-unavailable")) && (await sharp.getByTestId("ld-pair-table").count()) === 0, "条件の違う相手を選ぶと、違う条件（kernel）を出し、値は出ない", await text(sharp, "ld-pair-unavailable"));
+  await shot(sharp, "10-not-pairable.png");
+  await sharp.close();
+
+  // 呼気（相手は既定のまま）: 値は模型の真値から
+  const exp = await analyze("exp");
+  await exp.getByTestId("ld-phase").selectOption("expiration");
+  await exp.getByTestId("ld-pair-table").waitFor({ state: "visible", timeout: 10_000 });
+  check((await exp.getByTestId("ld-partner").inputValue()) === resp.series.insp, "相手は、検査日が同じで組にできる吸気の記録が自動で選ばれる");
+  const rows = await tableRows(exp, "ld-pair-table");
+  check(rows[0]!.join("|") === "領域|吸気 肺容積 mL|吸気 平均 CT 値 HU|呼気 肺容積 mL|呼気 平均 CT 値 HU|呼気の -856 HU 未満 %|呼気/吸気 平均肺密度比", "表の見出し", rows[0]);
+  const names: Record<string, string> = { all: "全肺", right: "右肺", left: "左肺" };
+  for (const side of ["all", "right", "left"]) {
+    const r = rows.find((x) => x[0] === names[side])!.map(Number);
+    const ti = resp.insp[side];
+    const te = resp.exp[side];
+    const ratio = te.meanHu / ti.meanHu;
+    // 許容: 肺容積は抽出の誤差 1%、平均 CT 値は 1 HU、割合は 0.2 ポイント、比は 0.002（平均 1 HU のずれ ÷ 約 −880 HU より大きい）
+    check(Math.abs(r[1]! / ti.volumeMl - 1) < 0.01 && Math.abs(r[3]! / te.volumeMl - 1) < 0.01, `${names[side]}: 肺容積が真値と合う（吸気 ${r[1]}・呼気 ${r[3]} mL、真値 ${ti.volumeMl.toFixed(0)}・${te.volumeMl.toFixed(0)}）`);
+    check(Math.abs(r[2]! - ti.meanHu) < 1 && Math.abs(r[4]! - te.meanHu) < 1, `${names[side]}: 平均 CT 値が真値と合う（吸気 ${r[2]}・呼気 ${r[4]} HU、真値 ${ti.meanHu.toFixed(1)}・${te.meanHu.toFixed(1)}）`);
+    check(Math.abs(r[5]! - te.below856) < 0.2, `${names[side]}: 呼気の −856 HU 未満の割合 ${r[5]} % が真値 ${te.below856.toFixed(2)} % に合う`);
+    check(Math.abs(r[6]! - ratio) < 0.002, `${names[side]}: 呼気/吸気の平均肺密度比 ${r[6]} が真値 ${ratio.toFixed(4)} に合う`);
+  }
+  check(resp.exp.right.atOrBelow856 - resp.exp.right.below856 > 0.5 && resp.exp.left.below856 > 0, "模型の前提: 右肺にちょうど −856 HU の所があり、左肺にも −856 HU 未満の所がある", resp.exp);
+  check((await exp.getByTestId("ld-pair-volume-warning").count()) === 0 && (await exp.getByTestId("ld-pair-date-warning").count()) === 0, "呼気の肺容積が小さく検査日が同じなので、注意は出ない");
+  const method = await text(exp, "ld-pair-method");
+  check(method.includes("位置合わせはせず") && method.includes("判定はしません") && method.includes("標準の撮影条件ではありません"), "定義・限界・公開データの注意が出る");
+  check(!/正常です|異常です|エアトラッピングあり|air trapping/.test(await text(exp, "ld-pair")), "判定の語を出さない");
+  await shot(exp, "10-result.png");
+
+  // CSV を書き出して読み戻す
+  await exp.getByTestId("ld-out-csv").click();
+  await settled(exp);
+  const csv = fs.readFileSync(path.join(OUT_DIR, "saved", "lung-density.csv"), "utf8").replace(/^\uFEFF/, "").split("\r\n");
+  const at = csv.findIndex((l) => l.startsWith("pair_region,"));
+  const whole = rows.find((x) => x[0] === "全肺")!;
+  const line = at >= 0 ? csv[at + 1]!.split(",") : [];
+  check(at > 0 && csv[at]!.endsWith("exp_percent_below_minus856HU,exp_insp_mean_HU_ratio") && line[0] === "both lungs" && Math.abs(Number(line[5]) - Number(whole[5])) <= 0.05 + 1e-9 && Math.abs(Number(line[6]) - Number(whole[6])) <= 0.0005 + 1e-9, "CSV の組の表が画面と一致（画面の表示の刻みの半分以内）", csv.slice(at, at + 2));
+  check(csv.some((l) => l.startsWith("# respiratory_pair: exp-insp-pair-v1") && l.includes("this series: expiration") && l.includes("same study date")) && csv.includes("# respiratory_phase: expiration (assigned by the reader)"), "CSV に方法・相・検査日が同じ旨", csv.find((l) => l.startsWith("# respiratory_pair")));
+  check([resp.patientId, "Phantom^LungDensity", "LungDensity", "肺", "19610203", "20261101", "2026-11-01"].every((v) => !csv.join("\n").includes(v)), "CSV に患者の値と検査日が無い");
+
+  // 外部 AI クライアント（MCP）: get_respiratory_pair が画面と一致
+  const mcp = McpStdio.fromRepo(path.join(userData, "mcp-endpoint.json"), "lung-density-respiratory-check");
+  try {
+    await mcp.init();
+    const r = await mcp.call(`plugin__${PLUGIN_ID}__get_respiratory_pair`, {});
+    const j = r.json as { data?: unknown; truncated?: boolean } | null;
+    const got = (typeof j?.data === "string" ? JSON.parse(j.data) : j?.data) as any;
+    const all = got?.rows?.find((x: unknown[] | null) => x?.[0] === "all");
+    check(!r.isError && !j?.truncated && got?.ok === true && got?.phase === "expiration" && got?.threshold === "< -856 HU" && got?.sameStudyDate === true && got?.expVolumeNotSmaller === false, "get_respiratory_pair が通り、切り捨てられない", r.text.slice(0, 300));
+    check(!!all && Math.abs(all[5] - Number(whole[5])) <= 0.05 + 1e-9 && Math.abs(all[6] - Number(whole[6])) <= 0.0005 + 1e-9 && String(all[1]) === whole[1] && String(all[3]) === whole[3], "get_respiratory_pair の全肺の値が画面と一致（画面の表示の刻みの半分以内）", { all, whole });
+    const forbidden = ["Phantom^LungDensity", "肺^模型", "肺 模型", resp.patientId, "19610203", "20261101", "2026-11-01", resp.studyUid, ...Object.values(resp.series as Record<string, string>)];
+    check(forbidden.every((v) => !r.text.includes(v)), "結果に患者の値・検査日・UID が 0 件");
+  } finally {
+    mcp.close();
+  }
+
+  // 「以下」に切り替える: ちょうど −856 HU の所が数えられる
+  await exp.getByTestId("ld-exp-operator").selectOption("<=");
+  await exp.waitForFunction(() => /以下/.test(document.querySelector('[data-testid="ld-pair-table"] tr')?.textContent ?? ""), undefined, { timeout: 10_000 });
+  const rows2 = await tableRows(exp, "ld-pair-table");
+  const right2 = Number(rows2.find((x) => x[0] === "右肺")![5]);
+  const left2 = Number(rows2.find((x) => x[0] === "左肺")![5]);
+  check(Math.abs(right2 - resp.exp.right.atOrBelow856) < 0.2 && Math.abs(left2 - resp.exp.left.atOrBelow856) < 0.2 && right2 - Number(rows.find((x) => x[0] === "右肺")![5]) > 0.5, `「以下」にすると右肺の割合が ${right2} %（真値 ${resp.exp.right.atOrBelow856.toFixed(2)} %）に増え、左肺は ${left2} % のまま`);
+  await shot(exp, "10-at-or-below.png");
+  await exp.getByTestId("ld-save-record").click();
+  check((await settled(exp)).includes("記録しました"), "呼気を記録できる");
+
+  // 「③ 前回比較」では、吸気と呼気を経時変化として比べない
+  await exp.getByTestId("ld-tab-compare").click();
+  await exp.getByTestId("ld-history-no-baseline").waitFor({ state: "visible", timeout: 10_000 });
+  check((await exp.getByTestId("ld-baseline").inputValue()) === "", "前回比較では、吸気の記録を基準に自動で選ばない");
+  await exp.close();
+}
+
 async function main(): Promise<void> {
   fs.rmSync(OUT_DIR, { recursive: true, force: true });
   fs.mkdirSync(path.join(OUT_DIR, "saved"), { recursive: true });
@@ -435,6 +557,7 @@ async function main(): Promise<void> {
   const large = generate(path.join(OUT_DIR, "large"), ["--large"]);
   const norm = generate(path.join(OUT_DIR, "norm"), ["--norm"]);
   const follow = generate(path.join(OUT_DIR, "followup"), ["--followup"]);
+  const resp = generate(path.join(OUT_DIR, "respiratory"), ["--respiratory"]);
 
   const pluginDest = path.join(DESKTOP_RUN_DATA_DIR, "plugins", PLUGIN_ID);
   fs.rmSync(pluginDest, { recursive: true, force: true });
@@ -458,7 +581,7 @@ async function main(): Promise<void> {
     }, path.join(OUT_DIR, "saved"));
     if (first) {
       await resetDb(d.ports.http);
-      await importPaths(d.ports.http, [path.join(OUT_DIR, "phantom"), path.join(OUT_DIR, "large"), path.join(OUT_DIR, "norm"), path.join(OUT_DIR, "followup")]);
+      await importPaths(d.ports.http, [path.join(OUT_DIR, "phantom"), path.join(OUT_DIR, "large"), path.join(OUT_DIR, "norm"), path.join(OUT_DIR, "followup"), path.join(OUT_DIR, "respiratory")]);
     }
     await page.evaluate("localStorage.setItem('graphy.locale', 'ja')");
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -829,6 +952,7 @@ async function main(): Promise<void> {
       return (driver = await launch(false));
     });
     await followupSection(driver, follow, userData);
+    await respiratorySection(driver, resp, userData);
     await sleep(500);
   } finally {
     await driver.stop();
