@@ -16,6 +16,7 @@ const dict: Record<string, string> = {
   "cutseg.fail.empty": "切り取った領域がありません（空の SEG は作りません）。",
   "cutseg.fail.noReference": "元のシリーズの位置情報を読めないため保存できません。",
   "cutseg.fail.mismatch": "元のシリーズの格子と合わないため保存できません（別の場所に保存しないための停止です）: {{d}}",
+  "cutseg.fail.noSpacing": "元のシリーズに画素の大きさ（画素間隔）の記録が無いため保存できません。",
   "cutseg.fail.failed": "保存に失敗しました。",
   "cutseg.fail.cancelled": "中止しました（何も保存していません）。",
   "cutseg.applyFail.multi": "セグメントを 1 つに決められない SEG は適用できません。",

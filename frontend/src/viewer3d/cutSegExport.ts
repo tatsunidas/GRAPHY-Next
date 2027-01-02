@@ -25,6 +25,7 @@ export type CutSegFail =
   | "empty" // 前景が 0
   | "no-reference" // 元シリーズが解決できない
   | "grid-mismatch" // 元シリーズの格子と合わない
+  | "no-spacing" // 元シリーズに画素間隔の記録が無い
   | "cancelled";
 
 export type CutSegPrepared =
@@ -78,6 +79,7 @@ export async function prepareCutSegExport(
   if (typeof geom === "string") return { ok: false, reason: "no-reference", detail: geom };
   const mismatch = matchGrid(geom, gridOf(cut.geom));
   if (mismatch) return { ok: false, reason: "grid-mismatch", detail: mismatch };
+  if (!(geom.pixelSpacing[0] > 0 && geom.pixelSpacing[1] > 0)) return { ok: false, reason: "no-spacing" };
 
   const nz = cut.geom.dims[2];
   const frames: SegExportFrame[] = [];

@@ -22,7 +22,7 @@ import { maskSliceSummary } from "../viewer/roi3d";
 import { deleteRoiMaskMeta, getRoiMaskMeta, setEditOff, setRoiMaskMeta } from "../viewer/roiMaskStore";
 import { totalRejected } from "../viewer/segFramePlacement";
 import { activateMask } from "../viewer/segmentation";
-import { exportMaskAsSeg } from "../viewer/segExport";
+import { exportMaskAsSeg, segExportRefusal } from "../viewer/segExport";
 import { announceSegReviseSaved, SEG_REVISE_KEY, takeSegRevise, type SegReviseRequest } from "../viewer/segRevise";
 import { emitToast } from "../viewer/toast";
 import { hasOverlap } from "./segOverlap";
@@ -145,7 +145,9 @@ export function SegRevisePanel({ tiles }: { tiles: Array<{ id: string; seriesUid
     try {
       const res = await exportMaskAsSeg(maskId);
       if (!res.ok) {
-        emitToast(t(res.reason === "empty" ? "roiMgr.exportSegEmpty" : "roiMgr.exportSegFail"));
+        const refusal = segExportRefusal(res);
+        if (refusal) window.alert(t(...refusal));
+        else emitToast(t(res.reason === "empty" ? "roiMgr.exportSegEmpty" : "roiMgr.exportSegFail"));
         return setSession({ ...session, phase: "editing" });
       }
       emitSeriesRefresh();

@@ -215,24 +215,16 @@ public class SegExportService {
             segSeq.add(segmentItem(s, req));
         }
 
-        // SharedFunctionalGroupsSequence（IOP・PixelMeasures）。
+        // 向きと PixelMeasures は、全フレームで同じものだけを共有の欄に書く（共有の欄は「全フレームの値」を意味する）。
+        FrameGeometries geometries = FrameGeometries.of(req, segs);
         Sequence shared = a.newSequence(Tag.SharedFunctionalGroupsSequence, 1);
         Attributes sharedItem = new Attributes();
-        Sequence po = sharedItem.newSequence(Tag.PlaneOrientationSequence, 1);
-        Attributes poItem = new Attributes();
-        poItem.setDouble(Tag.ImageOrientationPatient, VR.DS, req.imageOrientationPatient());
-        po.add(poItem);
-        Sequence pm = sharedItem.newSequence(Tag.PixelMeasuresSequence, 1);
-        Attributes pmItem = new Attributes();
-        // PixelSpacing は [row, col]。req.pixelSpacing() を [row,col] で受ける。
-        pmItem.setDouble(Tag.PixelSpacing, VR.DS, req.pixelSpacing()[0], req.pixelSpacing()[1]);
-        double thick = req.sliceThickness() > 0 ? req.sliceThickness() : 1.0;
-        pmItem.setDouble(Tag.SliceThickness, VR.DS, thick);
-        // SpacingBetweenSlices は隣接スライスの中心間距離（任意）。間隔が一様でなければ呼び出し側が 0 を渡し、書かない。
-        if (req.spacingBetweenSlices() > 0) {
-            pmItem.setDouble(Tag.SpacingBetweenSlices, VR.DS, req.spacingBetweenSlices());
+        if (geometries.sameOrientation()) {
+            putOrientation(sharedItem, geometries.first());
         }
-        pm.add(pmItem);
+        if (geometries.sameMeasures()) {
+            putMeasures(sharedItem, geometries.first(), req.spacingBetweenSlices());
+        }
         shared.add(sharedItem);
 
         // PerFrameFunctionalGroupsSequence ＋ PixelData。
@@ -240,9 +232,10 @@ public class SegExportService {
         Set<String> refSops = new LinkedHashSet<>();
         final int frameCount;
         if (labelMap) {
-            frameCount = writeLabelMap(a, req, segs, labels, frameSize, bits, srcClassUid, multiFrameSops, refSops);
+            frameCount = writeLabelMap(a, req, segs, labels, geometries, frameSize, bits, srcClassUid, multiFrameSops,
+                    refSops);
         } else {
-            writeBinary(a, segs, labels, totalFrames, frameSize, srcClassUid, multiFrameSops, refSops);
+            writeBinary(a, req, segs, labels, geometries, totalFrames, frameSize, srcClassUid, multiFrameSops, refSops);
             frameCount = totalFrames;
         }
         a.setInt(Tag.NumberOfFrames, VR.IS, frameCount);
@@ -312,9 +305,7 @@ public class SegExportService {
         if (req.imageOrientationPatient() == null || req.imageOrientationPatient().length != 6) {
             throw new IllegalArgumentException("imageOrientationPatient は 6 要素が必要です");
         }
-        if (req.pixelSpacing() == null || req.pixelSpacing().length != 2) {
-            throw new IllegalArgumentException("pixelSpacing は 2 要素 [row,col] が必要です");
-        }
+        checkPixelSpacing(req.pixelSpacing());
         if (req.labelPlanes() == null && (req.segments() == null || req.segments().isEmpty())) {
             throw new IllegalArgumentException("segments が空です");
         }
@@ -324,6 +315,16 @@ public class SegExportService {
         if (req.segments() != null) {
             for (SegExportRequest.Segment s : req.segments()) {
                 checkTracking(s.trackingId(), s.trackingUid(), "セグメント " + s.number());
+                for (SegExportRequest.Frame fr : s.frames() != null ? s.frames() : List.<SegExportRequest.Frame>of()) {
+                    SegExportRequest.Geometry g = fr.geometry();
+                    if (g == null) {
+                        continue;
+                    }
+                    if (g.imageOrientationPatient() == null || g.imageOrientationPatient().length != 6) {
+                        throw new IllegalArgumentException("imageOrientationPatient は 6 要素が必要です");
+                    }
+                    checkPixelSpacing(g.pixelSpacing());
+                }
             }
         }
         if (req.labelPlanes() != null && req.labelPlanes().labels() != null) {
@@ -331,6 +332,83 @@ public class SegExportService {
                 checkTracking(l.trackingId(), l.trackingUid(), "ラベル " + l.value());
             }
         }
+    }
+
+    /** 画素間隔が分からないまま 0 や仮の値を書くと、面積や体積が誤る。 */
+    private static void checkPixelSpacing(double[] ps) {
+        if (ps == null || ps.length != 2) {
+            throw new IllegalArgumentException("pixelSpacing は 2 要素 [row,col] が必要です");
+        }
+        if (!(ps[0] > 0 && ps[1] > 0 && Double.isFinite(ps[0]) && Double.isFinite(ps[1]))) {
+            throw new IllegalArgumentException("画素間隔（PixelSpacing）の無い画像からは SEG を作れません");
+        }
+    }
+
+    /**
+     * フレームごとの幾何と、それが全フレームで同じかどうか。
+     * 許す差は DS 文字列の丸めの分（向き 1e-4 は 512 画素 × 1 mm の端で約 0.05 mm）。
+     */
+    private record FrameGeometries(SegExportRequest.Geometry first, SegExportRequest.Geometry fallback,
+                                   boolean sameOrientation, boolean sameMeasures) {
+
+        static FrameGeometries of(SegExportRequest req, List<SegExportRequest.Segment> segs) {
+            SegExportRequest.Geometry fallback = new SegExportRequest.Geometry(req.imageOrientationPatient(),
+                    req.pixelSpacing(), req.sliceThickness());
+            SegExportRequest.Geometry first = null;
+            boolean orientation = true;
+            boolean measures = true;
+            for (SegExportRequest.Segment s : segs) {
+                for (SegExportRequest.Frame fr : s.frames()) {
+                    SegExportRequest.Geometry g = fr.geometry() != null ? fr.geometry() : fallback;
+                    if (first == null) {
+                        first = g;
+                        continue;
+                    }
+                    orientation &= same(g.imageOrientationPatient(), first.imageOrientationPatient(), 1e-4);
+                    measures &= same(g.pixelSpacing(), first.pixelSpacing(), 1e-6)
+                            && Math.abs(g.sliceThickness() - first.sliceThickness()) <= 1e-6;
+                }
+            }
+            return new FrameGeometries(first != null ? first : fallback, fallback, orientation, measures);
+        }
+
+        private static boolean same(double[] a, double[] b, double tol) {
+            for (int i = 0; i < a.length; i++) {
+                if (Math.abs(a[i] - b[i]) > tol) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /** フレームごとの欄に書く分を足す。 */
+        void addTo(Attributes item, SegExportRequest.Frame fr, double spacingBetweenSlices) {
+            SegExportRequest.Geometry g = fr.geometry() != null ? fr.geometry() : fallback;
+            if (!sameOrientation) {
+                putOrientation(item, g);
+            }
+            if (!sameMeasures) {
+                putMeasures(item, g, spacingBetweenSlices);
+            }
+        }
+    }
+
+    private static void putOrientation(Attributes group, SegExportRequest.Geometry g) {
+        Attributes item = new Attributes();
+        item.setDouble(Tag.ImageOrientationPatient, VR.DS, g.imageOrientationPatient());
+        group.newSequence(Tag.PlaneOrientationSequence, 1).add(item);
+    }
+
+    private static void putMeasures(Attributes group, SegExportRequest.Geometry g, double spacingBetweenSlices) {
+        Attributes item = new Attributes();
+        // PixelSpacing は [row, col]。
+        item.setDouble(Tag.PixelSpacing, VR.DS, g.pixelSpacing()[0], g.pixelSpacing()[1]);
+        item.setDouble(Tag.SliceThickness, VR.DS, g.sliceThickness() > 0 ? g.sliceThickness() : 1.0);
+        // SpacingBetweenSlices は隣接スライスの中心間距離（任意）。間隔が一様でなければ呼び出し側が 0 を渡し、書かない。
+        if (spacingBetweenSlices > 0) {
+            item.setDouble(Tag.SpacingBetweenSlices, VR.DS, spacingBetweenSlices);
+        }
+        group.newSequence(Tag.PixelMeasuresSequence, 1).add(item);
     }
 
     private static void checkTracking(String id, String uid, String where) {
@@ -419,8 +497,9 @@ public class SegExportService {
     }
 
     /** 今の形式。区域 × スライスの順に、1 画素 1 ビット（LSB から・フレームを区切らない）で詰める。 */
-    private void writeBinary(Attributes a, List<SegExportRequest.Segment> segs, LabelExpansion labels, int totalFrames,
-                             int frameSize, String srcClassUid, Set<String> multiFrameSops, Set<String> refSops) {
+    private void writeBinary(Attributes a, SegExportRequest req, List<SegExportRequest.Segment> segs,
+                             LabelExpansion labels, FrameGeometries geometries, int totalFrames, int frameSize,
+                             String srcClassUid, Set<String> multiFrameSops, Set<String> refSops) {
         Sequence perFrame = a.newSequence(Tag.PerFrameFunctionalGroupsSequence, totalFrames);
         long totalBits = (long) totalFrames * frameSize;
         byte[] packed = new byte[(int) ((totalBits + 7) / 8)];
@@ -445,6 +524,7 @@ public class SegExportService {
                 }
                 bitPos += frameSize;
                 Attributes item = perFrameItem(fr, srcClassUid, multiFrameSops.contains(fr.sopInstanceUid()));
+                geometries.addTo(item, fr, req.spacingBetweenSlices());
                 setDimensionIndex(item, s.number(), fr.temporalPositionIndex(), spatialIdx);
                 Attributes sid = new Attributes();
                 sid.setInt(Tag.ReferencedSegmentNumber, VR.US, s.number());
@@ -468,7 +548,8 @@ public class SegExportService {
      * @return フレーム数
      */
     private int writeLabelMap(Attributes a, SegExportRequest req, List<SegExportRequest.Segment> segs,
-                              LabelExpansion labels, int frameSize, int bits, String srcClassUid,
+                              LabelExpansion labels, FrameGeometries geometries, int frameSize, int bits,
+                              String srcClassUid,
                               Set<String> multiFrameSops, Set<String> refSops) {
         Map<String, Slice> slices = new java.util.LinkedHashMap<>();
         Map<List<Integer>, Long> overlaps = new java.util.LinkedHashMap<>();
@@ -534,6 +615,7 @@ public class SegExportService {
             }
             SegExportRequest.Frame fr = slice.frame();
             Attributes item = perFrameItem(fr, srcClassUid, multiFrameSops.contains(fr.sopInstanceUid()));
+            geometries.addTo(item, fr, req.spacingBetweenSlices());
             setDimensionIndex(item, null, fr.temporalPositionIndex(),
                     spatialByTime.merge(time.applyAsInt(slice), 1, Integer::sum));
             perFrame.add(item);

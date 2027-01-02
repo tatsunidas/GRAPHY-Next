@@ -12,6 +12,7 @@ vi.mock("../api", () => ({
   })),
 }));
 
+import { fetchSeriesLayout } from "../api";
 import { prepareSegExport } from "./pluginExportApi";
 
 const producer = { id: "p", name: "P", version: "1" };
@@ -21,6 +22,15 @@ const mask = (...on: number[]) => { const m = new Uint8Array(6); on.forEach((i) 
 
 describe("prepareSegExport の追跡 ID", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it("負例: 元シリーズに画素間隔が無ければ断る", async () => {
+    const real = vi.mocked(fetchSeriesLayout);
+    const base = await real("1.0", "1.1");
+    real.mockResolvedValueOnce({ ...base, pixelSpacingRow: 0, pixelSpacingCol: 0 });
+    const r = await prepareSegExport("standalone", () => "1.0", { reference: ref, grid, segments: [{ label: "a", data: mask(0) }] }, producer);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/画素間隔/);
+  });
 
   it("前景のあるセグメントが 1 つなら、そのセグメントに trackingId が付く", async () => {
     const r = await prepareSegExport("standalone", () => "1.0", { reference: ref, grid, trackingId: "LES-1", segments: [{ label: "a", data: mask(0) }] }, producer);

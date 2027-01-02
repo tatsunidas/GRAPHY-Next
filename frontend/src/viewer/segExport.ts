@@ -6,6 +6,7 @@
  * マスク（labelmap）→ DICOM SEG 書き出しリクエストの組み立て（frontend 側）。
  * 各 segment index の**非空スライス**を 0/1 平面にして Base64 化し、参照 source スライスの
  * SOPInstanceUID・IPP・幾何を metadata から解決して backend `/api/dicom/seg` へ送る。
+ * 画素間隔・厚み・向き・行数と列数はスライスごとに読み、先頭と違うスライスのフレームにはその値を付ける。
  * 設計 `fw/dicom-seg-rtstruct-design.md` S1。
  */
 import { HttpError } from "../http";
@@ -14,8 +15,10 @@ import { BASELINE_KEY, recordEditsSinceConfirm } from "./aiMaskBaseline";
 import { segSliceMeasures } from "./segSliceMeasures";
 import { frameNumberOfImageId } from "./imageId";
 import { phaseInfo, phasePlaneSets, phaseStacksOfMask, preparePlaneMetadata } from "./maskPhases";
+import { ASPECT_ONLY_KEY } from "./pixelAspect";
+import { planeSpacing } from "./volumeEligibility";
 import { phaseOfImage } from "./phaseStacks";
-import { cache, metaData } from "@cornerstonejs/core";
+import { cache, imageLoader, metaData } from "@cornerstonejs/core";
 import { segmentation as csSeg } from "@cornerstonejs/tools";
 import { getRoiMaskMeta, setRoiMaskMeta, getMaskSegments } from "./roiMaskStore";
 import { maskVolumeStats } from "./roi3d";
@@ -24,6 +27,62 @@ import { exportDicomSeg, deleteSeries, type SegExportRequest, type SegExportSegm
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>;
 type V3 = [number, number, number];
+
+/** 参照元スライス 1 枚の、SEG に書く幾何。 */
+interface SliceGeometry {
+  rows: number;
+  cols: number;
+  iop?: number[];
+  ps: [number, number] | null; // [row, col]。記録が無ければ null（1 mm で埋めない）
+  thickness: number | null;
+  ipp?: V3;
+  forUid?: string;
+}
+
+function sliceGeometry(imageId: string): SliceGeometry {
+  const pm = planeMeta(imageId);
+  const spacing = planeSpacing(pm, ASPECT_ONLY_KEY);
+  const iop = pm.imageOrientationPatient as ArrayLike<unknown> | undefined;
+  const ipp = pm.imagePositionPatient as V3 | undefined;
+  const thickness = Number(pm.sliceThickness);
+  return {
+    rows: Number(pm.rows) || 0,
+    cols: Number(pm.columns) || 0,
+    iop: iop && iop.length >= 6 ? Array.from(iop, Number) : undefined,
+    ps: spacing ? [spacing.row, spacing.col] : null,
+    thickness: Number.isFinite(thickness) && thickness > 0 ? thickness : null,
+    ipp: ipp ? [Number(ipp[0]), Number(ipp[1]), Number(ipp[2])] : undefined,
+    forUid: pm.frameOfReferenceUID ?? undefined,
+  };
+}
+
+/**
+ * 全スライスの幾何を、画像を読んでから取る。読んでいないスライスの `imagePlaneModule` は、シリーズの先頭の値
+ * （画素間隔が無ければ 1）で代用されるため。後の読み込みで前の画像が追い出されうるので、読んだ直後に取る。
+ * 読めないスライスがあれば null。
+ */
+async function loadSliceGeometries(ids: ReadonlyArray<string | undefined>): Promise<(SliceGeometry | undefined)[] | null> {
+  const out: (SliceGeometry | undefined)[] = new Array(ids.length).fill(undefined);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (next < ids.length && !failed) {
+      const z = next++;
+      const id = ids[z];
+      if (!id) continue;
+      try {
+        await imageLoader.loadAndCacheImage(id);
+        out[z] = sliceGeometry(id);
+      } catch {
+        failed = true;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 8 }, worker));
+  return failed ? null : out;
+}
+
+const sameValues = (a: ReadonlyArray<number>, b: ReadonlyArray<number>, tol: number) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
 
 /** Uint8Array → Base64。 */
 function u8ToBase64(u8: Uint8Array): string {
@@ -50,7 +109,9 @@ function planeMeta(imageId: string): AnyObj {
 /** {@link exportMaskAsSeg} の失敗理由。UI 側で分かりやすいメッセージを出し分けるのに使う。 */
 export type SegExportFailReason =
   | "noMask" // labelmap が存在しない（マスク未作成/破棄済み）
-  | "geometry" // source 画像の幾何（rows/cols/IOP/PixelSpacing）が解決できない
+  | "geometry" // source 画像の幾何（rows/cols/IOP）が解決できない
+  | "noSpacing" // source 画像に画素間隔の記録が無い
+  | "sizeMismatch" // source 画像の行数・列数がそろっていない（1 つの SEG にできない）
   | "scope" // study/series スコープが不明
   | "empty"; // 全 segment が前景ゼロ（マスクに何も描画されていない）
 
@@ -69,7 +130,14 @@ export function segOverlapOf(e: unknown): SegOverlap | null {
 
 export type SegExportOutcome =
   | { ok: true; result: SegExportResult; replacedPrevious: boolean }
-  | { ok: false; reason: SegExportFailReason };
+  | { ok: false; reason: SegExportFailReason; sizes?: [string, string] };
+
+/** 閉じるまで残る窓で理由を出す失敗なら、その文の鍵と差し込む値。ほかは null。 */
+export function segExportRefusal(res: Extract<SegExportOutcome, { ok: false }>): [string, Record<string, string>?] | null {
+  if (res.reason === "noSpacing") return ["roiMgr.exportSegNoSpacing"];
+  if (res.reason === "sizeMismatch" && res.sizes) return ["roiMgr.exportSegSizeMismatch", { a: res.sizes[0], b: res.sizes[1] }];
+  return null;
+}
 
 /**
  * マスクを DICOM SEG として書き出す。
@@ -109,41 +177,40 @@ export async function exportMaskAsSeg(
   }
   const srcIds = planes.map((p) => p.src);
 
-  // 幾何（最初の解決可能な source から）。
-  let rows = 0, cols = 0;
-  let iop: number[] | undefined;
-  let ps: [number, number] | undefined; // [row, col]
-  let forUid: string | undefined;
-  const ippByZ: (V3 | undefined)[] = new Array(planes.length);
-  const sopByZ: (string | undefined)[] = new Array(planes.length);
-  const frameNumberByZ: (number | null)[] = new Array(planes.length).fill(null);
-  for (let z = 0; z < planes.length; z++) {
-    const src = srcIds[z];
-    if (!src) continue;
-    const pm = planeMeta(src);
-    if (!rows && pm.rows) {
-      rows = Number(pm.rows);
-      cols = Number(pm.columns);
-      iop = (pm.imageOrientationPatient as number[]) ?? undefined;
-      const psRow = Number(pm.rowPixelSpacing ?? (pm.pixelSpacing?.[0]) ?? 1);
-      const psCol = Number(pm.columnPixelSpacing ?? (pm.pixelSpacing?.[1]) ?? 1);
-      ps = [psRow, psCol];
-      forUid = pm.frameOfReferenceUID ?? undefined;
-    }
-    const ipp = pm.imagePositionPatient as V3 | undefined;
-    if (ipp) ippByZ[z] = [Number(ipp[0]), Number(ipp[1]), Number(ipp[2])];
-    sopByZ[z] = sopOf(src) ?? undefined;
-    frameNumberByZ[z] = frameNumberOfImageId(src);
-  }
-  if (!rows || !cols || !iop || iop.length < 6 || !ps) return { ok: false, reason: "geometry" };
+  // 幾何はスライスごとに取る。共通の値（先頭のスライス）と違うスライスのフレームには、そのスライスの値を付ける。
+  const geoms = await loadSliceGeometries(srcIds);
+  if (!geoms) return { ok: false, reason: "geometry" };
+  const present = geoms.filter((g): g is SliceGeometry => !!g);
+  const first = present[0];
+  if (!first || present.some((g) => !g.rows || !g.cols)) return { ok: false, reason: "geometry" };
+  const sizes = [...new Set(present.map((g) => `${g.rows}×${g.cols}`))];
+  if (sizes.length > 1) return { ok: false, reason: "sizeMismatch", sizes: [sizes[0], sizes[1]] };
+  if (present.some((g) => !g.ps)) return { ok: false, reason: "noSpacing" };
+  if (present.some((g) => !g.iop)) return { ok: false, reason: "geometry" };
+  const { rows, cols, forUid } = first;
+  const iop = first.iop!;
+  const ps = first.ps!;
+
+  const ippByZ: (V3 | undefined)[] = geoms.map((g) => g?.ipp);
+  const sopByZ: (string | undefined)[] = srcIds.map((src) => (src ? sopOf(src) ?? undefined : undefined));
+  const frameNumberByZ: (number | null)[] = srcIds.map((src) => (src ? frameNumberOfImageId(src) : null));
 
   // 厚み = source の公称スライス厚。間隔 = 一様なときだけ中心間距離（不等間隔・欠損では書かない）。
-  const anySrcForThickness = srcIds.find(Boolean);
-  const { sliceThickness: thickness, spacingBetweenSlices } = segSliceMeasures(
-    stacks && phase ? ippByZ.slice(0, stacks[0].length) : ippByZ,
-    iop,
-    anySrcForThickness ? Number(planeMeta(anySrcForThickness).sliceThickness) : null,
-  );
+  const ippsOfOneStack = stacks && phase ? ippByZ.slice(0, stacks[0].length) : ippByZ;
+  const measures = segSliceMeasures(ippsOfOneStack, iop, first.thickness);
+  const thickness = measures.sliceThickness;
+  // 向きの違うスライスが混ざると、法線に沿った 1 つの間隔が無い
+  const oneOrientation = present.every((g) => sameValues(g.iop!, iop, 1e-4));
+  const spacingBetweenSlices = oneOrientation ? measures.spacingBetweenSlices : 0;
+  // 公称の厚みが無いスライスは、中心間距離の中央値（他のスライスの公称値を当てない）
+  const derivedThickness = segSliceMeasures(ippsOfOneStack, iop, null).sliceThickness;
+  const geometryByZ = geoms.map((g) => {
+    if (!g) return undefined;
+    const own = g.thickness ?? derivedThickness;
+    return sameValues(g.iop!, iop, 0) && sameValues(g.ps!, ps, 0) && own === thickness
+      ? undefined
+      : { imageOrientationPatient: g.iop!, pixelSpacing: g.ps!, sliceThickness: own };
+  });
 
   // study/series は作成時 scope から（fallback: metadata）。
   const meta = getRoiMaskMeta(segmentationId);
@@ -207,6 +274,7 @@ export async function exportMaskAsSeg(
       frames.push({
         sopInstanceUid: sop, imagePositionPatient: ipp, ...(n !== null ? { frameNumber: n } : {}),
         ...(time !== undefined ? { temporalPositionIndex: time } : {}), mask,
+        ...(geometryByZ[z] ? { geometry: geometryByZ[z] } : {}),
       });
     }
     if (!frames.length || !anyOverall) continue; // 前景ゼロの segment は出さない
