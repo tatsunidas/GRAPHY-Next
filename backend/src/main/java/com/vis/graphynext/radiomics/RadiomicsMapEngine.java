@@ -1269,30 +1269,24 @@ public class RadiomicsMapEngine {
         }
         int n = rows * cols;
         float[] f = new float[n];
-        if (ba == 16) {
-            if (px.length < n * 2) {
-                log.warn("[texture] PixelData too short ({}<{}) for {}", px.length, n * 2, sop);
-                return null;
-            }
-            int mask = (bs >= 16) ? 0xFFFF : ((1 << bs) - 1);
-            int signBit = 1 << (bs - 1);
-            int span = 1 << bs;
-            for (int i = 0; i < n; i++) {
-                int v = ((px[2 * i] & 0xFF) | ((px[2 * i + 1] & 0xFF) << 8)) & mask;
-                if (pr == 1 && (v & signBit) != 0) v -= span; // 符号付き 2 の補数（BitsStored 準拠）
-                f[i] = (float) (v * slope + intercept);
-            }
-        } else if (ba == 8) {
-            if (px.length < n) {
-                log.warn("[texture] PixelData too short ({}<{}) for {}", px.length, n, sop);
-                return null;
-            }
-            for (int i = 0; i < n; i++) {
-                f[i] = (float) ((px[i] & 0xFF) * slope + intercept);
-            }
-        } else {
+        if (ba != 8 && ba != 16) {
             log.warn("[texture] unsupported BitsAllocated={} for {}", ba, sop);
             return null;
+        }
+        int bytes = ba / 8;
+        if (px.length < n * bytes) {
+            log.warn("[texture] PixelData too short ({}<{}) for {}", px.length, n * bytes, sop);
+            return null;
+        }
+        int bits = Math.min(bs, ba);
+        int mask = (1 << bits) - 1;
+        int signBit = 1 << (bits - 1);
+        int span = 1 << bits;
+        for (int i = 0; i < n; i++) {
+            int cell = bytes == 1 ? px[i] & 0xFF : (px[2 * i] & 0xFF) | ((px[2 * i + 1] & 0xFF) << 8);
+            int v = cell & mask;
+            if (pr == 1 && (v & signBit) != 0) v -= span; // 符号付き 2 の補数（BitsStored 準拠）
+            f[i] = (float) (v * slope + intercept);
         }
         // 値は既にモダリティ値（HU/SUV 等）。Calibration は identity 扱い（radiomicsj は画素値で離散化）。
         FloatProcessor fp = new FloatProcessor(cols, rows, f, null);

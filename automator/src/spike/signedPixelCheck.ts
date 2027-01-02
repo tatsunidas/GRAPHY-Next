@@ -16,6 +16,7 @@ import { spawnSync } from "node:child_process";
 import type { Page } from "@playwright/test";
 
 import { DesktopDriver } from "../driver/desktopDriver.js";
+import { killProcessTree } from "../common/processUtils.js";
 import { resetDb } from "../backend/dbReset.js";
 import { importPaths } from "../fixtures/importFixtures.js";
 import { waitForMainScreenReady } from "../checklist/items/shared/helpers.js";
@@ -28,6 +29,9 @@ const SYNTH = path.join(AUTOMATOR_ROOT, "src", "spike", "signedPixelSynth.py");
 const DCM4CHE = process.env.DCM4CHE_HOME ?? path.join(os.homedir(), "dcm4che-5.35.2");
 const DCM2DCM = path.join(DCM4CHE, "bin", process.platform === "win32" ? "dcm2dcm.bat" : "dcm2dcm");
 const only = process.argv.find((a) => a.startsWith("--only="))?.slice(7).split(",");
+
+/** 1 系列にかけてよい時間。画面の evaluate には時間切れが無いので、固まったら系列ごと打ち切る。 */
+const SERIES_LIMIT_MS = 5 * 60_000;
 
 /** 象限の中心（列, 行）。順は格納値の並びと同じ（左上・右上・左下・右下）。 */
 const CENTERS = [[16, 16], [48, 16], [16, 48], [48, 48]] as const;
@@ -202,11 +206,6 @@ async function checkRadiomics(api: string, post: (p: string, body: unknown) => P
   const want = [truth.reduce((a, b) => a + b, 0) / 4, Math.min(...truth), Math.max(...truth)];
   measured[s.name].radiomics = got;
   const detail = { got, want, state: job.state, error: job.error };
-  if (s.name.startsWith("s8") && job.state === "DONE" && !same(got, want, 0.01)) {
-    unreached.push(`${s.name}: radiomics: 平均・最小・最大（サーバーの radiomics は、8 bit の画素を符号なしで読む）`);
-    console.log(`  [未達] ${s.name}: radiomics: 平均・最小・最大 — ${JSON.stringify(detail)}`);
-    return;
-  }
   check(same(got, want, 0.01), s.name, "radiomics: 平均・最小・最大", detail);
 }
 
@@ -265,19 +264,29 @@ async function main(): Promise<void> {
       const truth = s.stored.map((v) => v * s.slope + s.intercept);
       const lo = Math.min(...truth), hi = Math.max(...truth);
       const expectedLum = truth.map((v) => Math.round(((v - lo) / (hi - lo)) * 255));
+      let stage = "取り込み";
+      const watchdog = setTimeout(() => {
+        console.log(`  [FAIL] ${s.name}: ${SERIES_LIMIT_MS / 60_000} 分で終わらないので打ち切る（段階: ${stage}）`);
+        killProcessTree(driver.app.process());
+        driver.stop().finally(() => process.exit(1));
+      }, SERIES_LIMIT_MS);
       try {
         await resetDb(driver.ports.http);
         const files = fs.readdirSync(s.dir).map((f) => path.join(s.dir, f));
         const imp = await importPaths(driver.ports.http, files);
         if (imp.imported !== files.length) throw new Error(`取り込めない: ${JSON.stringify(imp)}`);
+        stage = "サーバー";
         await checkServer(driver.ports.http, s, truth);
+        stage = "2D";
         await openStudy(driver.page);
         await checkStack(driver, s, truth, expectedLum);
+        stage = "MPR";
         await openStudy(driver.page);
         await checkMpr(driver, s, expectedLum);
       } catch (e) {
         check(false, s.name, "検査が最後まで進む", String(e).slice(0, 400));
       }
+      clearTimeout(watchdog);
       fs.writeFileSync(path.join(OUT, "results.json"), JSON.stringify(measured, null, 1));
     }
   } finally {
