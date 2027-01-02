@@ -8,6 +8,8 @@
  *
  * <p>面内の 90 度単位の回転・反転で、画素間隔が同じなら、対応は整数で画素の値は変わらない。画素間隔が違うときは
  * 画像の画素の中心に最も近い画素の値を使う（ラベル値は混ぜない）。斜めの面と、画素の升目がずれた格子は当てない。
+ *
+ * <p>位置だけがずれた面は、ずれが画素のちょうど整数個で、基準座標系が同じときだけ当てる（解析の `MaskGeometry` と同じ規則）。
  */
 
 export type Vec3 = readonly [number, number, number];
@@ -39,19 +41,30 @@ export interface GridMap {
   rr: number;
 }
 
+/** 位置のずれ。画素番号どうしで重ねた場合から、画像の右・下へ何画素動かして当てたか（左・上は負）。 */
+export interface GridShift {
+  right: number;
+  down: number;
+  rightMm: number;
+  downMm: number;
+}
+
 /** そろえ直した内容（通知と ROI の行に出す）。大きさは [列数, 行数]、間隔は [行, 列] mm。 */
 export interface RegridInfo {
   from: [number, number];
   to: [number, number];
   turn: GridTurn;
   spacing?: { from: [number, number]; to: [number, number] };
+  shift?: GridShift;
 }
 
 export type GridRelation =
-  /** 向き・行列数・画素間隔が同じ（原点の一致は呼び出し側の従来の判定に任せる）。 */
+  /** 向き・行列数・画素間隔・面内の位置が同じ（面の法線方向の一致は呼び出し側の判定に任せる）。 */
   | { kind: "same" }
   | { kind: "map"; map: GridMap; info: RegridInfo; needsSameSpace: boolean }
-  | { kind: "reject"; why: "oblique" | "position"; needsSameSpace: boolean };
+  | { kind: "reject"; why: "oblique"; needsSameSpace: boolean }
+  /** 画素の升目がずれている。`offset` は右・下へのずれ [画素]、`shifted` は位置だけがずれた面（大きさ・間隔は同じ）。 */
+  | { kind: "reject"; why: "position"; needsSameSpace: boolean; shifted: boolean; offset: [number, number] };
 
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -133,7 +146,7 @@ export function relateGrids(seg: PlaneGrid, image: PlaneGrid, tolMm: number): Gr
   const ky = image.rowSpacing / stepY;
   const sameSpacing = Math.abs(kx - 1) * lastCol < 0.5 && Math.abs(ky - 1) * lastRow < 0.5;
   const sameSize = (turned ? seg.rows : seg.cols) === image.cols && (turned ? seg.cols : seg.rows) === image.rows;
-  const needsSameSpace = !(sameSpacing && sameSize);
+  let needsSameSpace = !(sameSpacing && sameSize);
 
   const drift =
     length(sub(image.xDir, scale(axisX, sx))) * lastCol * image.colSpacing +
@@ -141,8 +154,6 @@ export function relateGrids(seg: PlaneGrid, image: PlaneGrid, tolMm: number): Gr
   if (drift >= 0.5 * Math.min(image.rowSpacing, image.colSpacing)) return { kind: "reject", why: "oblique", needsSameSpace };
 
   const turn = TURNS[turned ? "turned" : "straight"][`${sx},${sy}`]!;
-  if (turn === "none" && !needsSameSpace) return { kind: "same" };
-
   const offset = sub(image.ipp, seg.ipp);
   let c0 = dot(offset, seg.xDir) / seg.colSpacing;
   let r0 = dot(offset, seg.yDir) / seg.rowSpacing;
@@ -150,27 +161,44 @@ export function relateGrids(seg: PlaneGrid, image: PlaneGrid, tolMm: number): Gr
   const ay = sameSpacing ? 1 : ky;
   const linear = turned ? { cc: 0, cr: sy * ay, rc: sx * ax, rr: 0 } : { cc: sx * ax, cr: 0, rc: 0, rr: sy * ay };
 
+  let shift: GridShift | undefined;
   if (sameSpacing) {
-    // 間隔が同じ格子は、升目が合っていなければならない。大きさも同じなら、同じ範囲を覆っていなければならない
+    // 間隔が同じ格子は、升目が合っていなければならない。大きさが同じなら、範囲の違いは「位置のずれ」
     const wantC = sameSize ? (linear.cc + linear.cr < 0 ? seg.cols - 1 : 0) : Math.round(c0);
     const wantR = sameSize ? (linear.rc + linear.rr < 0 ? seg.rows - 1 : 0) : Math.round(r0);
-    if (Math.abs(c0 - wantC) * seg.colSpacing > tolMm || Math.abs(r0 - wantR) * seg.rowSpacing > tolMm) {
-      return { kind: "reject", why: "position", needsSameSpace };
+    const dc = c0 - wantC;
+    const dr = r0 - wantR;
+    // 面の画素のずれ → 画像の右・下へのずれ（+ 0 は -0 を 0 にする）
+    const toImage = (c: number, r: number): [number, number] =>
+      turned ? [-r * sx + 0, -c * sy + 0] : [-c * sx + 0, -r * sy + 0];
+    const shifted = sameSize && (Math.abs(dc) * seg.colSpacing > tolMm || Math.abs(dr) * seg.rowSpacing > tolMm);
+    if (shifted) needsSameSpace = true;
+    const kc = Math.round(dc);
+    const kr = Math.round(dr);
+    if (Math.abs(dc - kc) * seg.colSpacing > tolMm || Math.abs(dr - kr) * seg.rowSpacing > tolMm) {
+      return { kind: "reject", why: "position", needsSameSpace, shifted, offset: toImage(dc, dr) };
     }
-    c0 = wantC;
-    r0 = wantR;
+    c0 = wantC + kc;
+    r0 = wantR + kr;
+    if (shifted) {
+      const [right, down] = toImage(kc, kr);
+      shift = { right, down, rightMm: right * image.colSpacing, downMm: down * image.rowSpacing };
+    } else if (turn === "none" && sameSize) {
+      return { kind: "same" };
+    }
   }
   const info: RegridInfo = {
     from: [seg.cols, seg.rows],
     to: [image.cols, image.rows],
     turn,
     ...(sameSpacing ? {} : { spacing: { from: [seg.rowSpacing, seg.colSpacing], to: [image.rowSpacing, image.colSpacing] } }),
+    ...(shift ? { shift } : {}),
   };
   return { kind: "map", map: { c0, r0, ...linear }, info, needsSameSpace };
 }
 
 /**
- * 基準座標系（Frame of Reference UID）の条件。行列数・画素間隔が違うときは、同じと確かめられる場合だけ当てる。
+ * 基準座標系（Frame of Reference UID）の条件。行列数・画素間隔・位置が違うときは、同じと確かめられる場合だけ当てる。
  * 回転・反転だけのときは、違うと分かる場合に断る。
  */
 export function sameSpaceAllows(needsSameSpace: boolean, segUid: string | null | undefined, imageUid: string | null | undefined): boolean {

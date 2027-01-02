@@ -576,6 +576,15 @@ public class RoiFeatureService {
                                           Map<String, String> s3, Map<String, String> s2,
                                           java.util.function.Consumer<Phase> phase, Progress progress,
                                           BooleanSupplier cancelled, NanReach.RoiNan nan) throws IOException {
+        // そろえ直しの記録は、計算でもキャッシュでもなく今の読み込みのもの
+        return extractUnits(req, vol, label, s3, s2, phase, progress, cancelled, nan)
+                .withMaskShifts(vol.maskShifts());
+    }
+
+    private RoiFeatureResult extractUnits(RoiFeatureRequest req, RadiomicsMapEngine.LoadedVolume vol, int label,
+                                          Map<String, String> s3, Map<String, String> s2,
+                                          java.util.function.Consumer<Phase> phase, Progress progress,
+                                          BooleanSupplier cancelled, NanReach.RoiNan nan) throws IOException {
         boolean with2d = req.has(RoiFeatureRequest.RoiMode.MAX_SECTION_2D)
                 || req.has(RoiFeatureRequest.RoiMode.SLICES_2D);
         checkLogGrid(s3, vol, with2d);

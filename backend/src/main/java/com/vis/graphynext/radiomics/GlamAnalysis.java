@@ -39,6 +39,7 @@ import java.util.Map;
  *                        分からなければ空。保存済みの解析で欠けていれば null
  * @param calibration     掛けた校正の記録（{@link ValueCalibration#text()}）。校正しなかったときは空。
  *                        保存済みの解析で欠けていれば null
+ * @param maskShifts      マスクの位置をそろえ直して計算した量。そろえていなければ空。保存済みの解析で欠けていれば null
  */
 public record GlamAnalysis(
         int featureCount,
@@ -60,5 +61,6 @@ public record GlamAnalysis(
         Map<String, String> settings,
         boolean lossyCompressed,
         String valueUnit,
-        String calibration) {
+        String calibration,
+        List<MaskShift> maskShifts) {
 }

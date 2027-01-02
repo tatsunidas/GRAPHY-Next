@@ -190,7 +190,10 @@ describe("relateGrids: 当てないもの", () => {
 
   it("画素の升目がずれた格子（回転・切り抜き）", () => {
     const seg = turnedGrid(IMG, "rot180");
-    expect(relateGrids({ ...seg, ipp: [seg.ipp[0] + 3, seg.ipp[1], seg.ipp[2]] }, IMG, TOL)).toMatchObject({ kind: "reject", why: "position" });
+    const moved = (dx: number) => ({ ...seg, ipp: [seg.ipp[0] + dx, seg.ipp[1], seg.ipp[2]] as Vec3 });
+    expect(relateGrids(moved(IMG.colSpacing / 2), IMG, TOL)).toMatchObject({ kind: "reject", why: "position", shifted: true, offset: [0.5, 0] });
+    // 整数画素のずれは当てる（基準座標系が同じと確かめることが条件）
+    expect(relateGrids(moved(3 * IMG.colSpacing), IMG, TOL)).toMatchObject({ kind: "map", needsSameSpace: true, info: { shift: { right: 3, down: 0 } } });
     const half = { ...IMG, ipp: [13.5, 22, 30] as Vec3, cols: 8, rows: 6 };
     expect(relateGrids(half, IMG, TOL)).toMatchObject({ kind: "reject", why: "position" });
   });

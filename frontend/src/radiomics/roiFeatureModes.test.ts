@@ -89,35 +89,35 @@ describe("2D の CSV", () => {
     expect(roiFeatureDataCsv(a, "c1")).toBe(roiFeatureDataCsv(b, "c1"));
   });
 
-  it("最大断面の CSV: 記録 9 列（校正の単位・記録と値の種類を含む）・大きさ 6 列・最大断面 3 列・特徴。Morphology の列は無い", () => {
+  it("最大断面の CSV: 記録 10 列（校正の単位・記録と値の種類を含む）・大きさ 6 列・最大断面 3 列・特徴。Morphology の列は無い", () => {
     const [h, v] = roiFeatureSectionCsv(full().section!, "c1").trimEnd().split("\r\n");
     const cols = h.split(",");
-    expect(cols.slice(0, 9)).toEqual([
+    expect(cols.slice(0, 10)).toEqual([
       "CaseLabel", "Provenance_GraphyNextVersion", "Provenance_RadiomicsJVersion", "Provenance_ExtractedAt",
       "Provenance_SettingsSha256", "Provenance_ValueUnit", "Provenance_Calibration",
-      "Provenance_ValueKind", "Provenance_ValueKindBasis",
+      "Provenance_ValueKind", "Provenance_ValueKindBasis", "Provenance_MaskAlignment",
     ]);
-    expect(cols.slice(15, 18)).toEqual(["Section_PositionMm", "Section_AreaMm2", "Section_Pixels"]);
-    expect(cols.slice(18, 20)).toEqual(["Plane", "Plane_TiltDeg"]);
-    expect(cols.slice(20)).toEqual(["Shape2D_PixelSurface", MEAN]);
+    expect(cols.slice(16, 19)).toEqual(["Section_PositionMm", "Section_AreaMm2", "Section_Pixels"]);
+    expect(cols.slice(19, 21)).toEqual(["Plane", "Plane_TiltDeg"]);
+    expect(cols.slice(21)).toEqual(["Shape2D_PixelSurface", MEAN]);
     const vals = v.split(",");
     expect(vals.length).toBe(cols.length);
     expect(vals[0]).toBe("c1");
-    expect(Number(vals[16])).toBe(147);
+    expect(Number(vals[17])).toBe(147);
     expect(Number(vals[vals.length - 1])).toBe(200);
-    expect(vals.slice(18, 20)).toEqual(["SAGITTAL", "12.5"]); // 断面の名前と傾き角
+    expect(vals.slice(19, 21)).toEqual(["SAGITTAL", "12.5"]); // 断面の名前と傾き角
     // 形態の体積は 2D では無いので大きさの列は NaN、しきい値は 150
-    expect(vals[11]).toBe("NaN");
-    expect(vals[13]).toBe("150");
+    expect(vals[12]).toBe("NaN");
+    expect(vals[14]).toBe("150");
   });
 
   it("スライス別の CSV: 前景のあるスライスごとに 1 行（失敗は行にならない）", () => {
     const lines = roiFeatureSlicesCsv(full().slices!, "c1").trimEnd().split("\r\n");
     expect(lines.length).toBe(1 + 2);
     const h = lines[0].split(",");
-    expect(h.slice(9, 14)).toEqual(["Slice_PositionMm", "Slice_AreaMm2", "Slice_Pixels", "Plane", "Plane_TiltDeg"]);
-    expect(lines[1].split(",").slice(12, 14)).toEqual(["SAGITTAL", "12.5"]);
-    expect(lines.slice(1).map((l) => Number(l.split(",")[9]))).toEqual([0, 2]);
+    expect(h.slice(10, 15)).toEqual(["Slice_PositionMm", "Slice_AreaMm2", "Slice_Pixels", "Plane", "Plane_TiltDeg"]);
+    expect(lines[1].split(",").slice(13, 15)).toEqual(["SAGITTAL", "12.5"]);
+    expect(lines.slice(1).map((l) => Number(l.split(",")[10]))).toEqual([0, 2]);
     expect(lines.slice(1).map((l) => Number(l.split(",")[h.indexOf(MEAN)]))).toEqual([100, 200]);
   });
 
@@ -125,8 +125,8 @@ describe("2D の CSV", () => {
     const old = full();
     old.section = { ...old.section!, record: { ...old.section!.record, plane: undefined, tiltDeg: undefined } };
     const [h, v] = roiFeatureSectionCsv(old.section, "c1").trimEnd().split("\r\n");
-    expect(h.split(",").slice(18, 20)).toEqual(["Plane", "Plane_TiltDeg"]);
-    expect(v.split(",").slice(18, 20)).toEqual(["", ""]);
+    expect(h.split(",").slice(19, 21)).toEqual(["Plane", "Plane_TiltDeg"]);
+    expect(v.split(",").slice(19, 21)).toEqual(["", ""]);
   });
 
   it("集約の CSV: mean・pixelWeightedMean・slicesUsed と、前景数・失敗数", () => {

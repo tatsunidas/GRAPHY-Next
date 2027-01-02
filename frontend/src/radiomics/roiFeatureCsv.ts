@@ -16,7 +16,7 @@
  * <p>BOM は付けない。BOM があると R の `read.csv` が 1 列目の名前を `X.U.FEFF.…` に変えてしまう。
  * 症例ラベル以外は ASCII だけ（症例ラベルに日本語を入れたときは UTF-8 として読む）。
  */
-import type { RoiFeatureDiscretisation, RoiFeatureProvenance, RoiFeatureResult, RoiFeatureRoiSize } from "../api";
+import type { MaskShift, RoiFeatureDiscretisation, RoiFeatureProvenance, RoiFeatureResult, RoiFeatureRoiSize } from "../api";
 import { cell } from "../viewer/roiStatsCsv";
 import { DISCRETISED_FAMILIES, IVH_FAMILY, splitFilteredFamily } from "./roiFeatureSettings";
 
@@ -37,6 +37,7 @@ export const ROI_FEATURE_RECORD_COLUMNS = [
   "Provenance_Calibration",
   "Provenance_ValueKind",
   "Provenance_ValueKindBasis",
+  "Provenance_MaskAlignment",
 ] as const;
 
 /** 記録の列の後に置く、ROI の大きさの列。 */
@@ -49,10 +50,23 @@ export const ROI_FEATURE_SIZE_COLUMNS = [
   "Warning_SmallRoi",
 ] as const;
 
-/** 記録の 9 列の値（2D の CSV も同じ並びで使う）。値の種類の 2 列は、分類しなかった（従来）ときは空。 */
+/**
+ * そろえ直したマスクの記録（ASCII）。例 `right 12 px (8.4 mm); down 3 px (2.1 mm)`。そろえていなければ空。
+ * 列は常に置く（症例ごとの CSV を縦に積めるように）。
+ */
+export function maskAlignmentText(shifts: ReadonlyArray<MaskShift> | null | undefined): string {
+  const part = (v: number, mm: number, plus: string, minus: string) =>
+    v === 0 ? null : `${v > 0 ? plus : minus} ${Math.abs(v)} px (${Number(Math.abs(mm).toFixed(3))} mm)`;
+  return (shifts ?? [])
+    .map((s) => [part(s.right, s.rightMm, "right", "left"), part(s.down, s.downMm, "down", "up")].filter(Boolean).join("; "))
+    .join(" | ");
+}
+
+/** 記録の 10 列の値（2D の CSV も同じ並びで使う）。値の種類の 2 列は、分類しなかった（従来）ときは空。 */
 export function recordValuesOf(p: RoiFeatureProvenance, caseLabel: string): string[] {
   return [caseLabel, p.graphyNextVersion, p.radiomicsjVersion ?? "", p.extractedAt, p.settingsSha256,
-    p.valueUnit ?? "", p.calibration ?? "", p.valueKind ?? "", p.valueKindBasis ?? ""].map(cell);
+    p.valueUnit ?? "", p.calibration ?? "", p.valueKind ?? "", p.valueKindBasis ?? "",
+    maskAlignmentText(p.maskShifts)].map(cell);
 }
 
 /** ROI の大きさの 6 列の値（2D の CSV も同じ並びで使う）。 */

@@ -158,11 +158,15 @@ export interface SegRejectCounts {
   outside: number;
   /** 画像の画素に当てると塗りが残らない。 */
   vanished: number;
+  /** 位置のずれが画素の整数個ではない。 */
+  notInteger: number;
+  /** 位置だけがずれていて、基準座標系が同じと確かめられない。 */
+  shiftOtherSpace: number;
 }
 
 export const emptyRejectCounts = (): SegRejectCounts => ({
   otherSeries: 0, positionMismatch: 0, noPosition: 0, frameNotShown: 0, frameUnknown: 0, sizeMismatch: 0,
-  oblique: 0, otherSpace: 0, outside: 0, vanished: 0,
+  oblique: 0, otherSpace: 0, outside: 0, vanished: 0, notInteger: 0, shiftOtherSpace: 0,
 });
 
 export const totalRejected = (c: SegRejectCounts): number => Object.values(c).reduce((a: number, b: number) => a + b, 0);

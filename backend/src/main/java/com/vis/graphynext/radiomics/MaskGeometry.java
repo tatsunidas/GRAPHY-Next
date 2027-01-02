@@ -13,6 +13,9 @@ package com.vis.graphynext.radiomics;
  *
  * <p>同じ格子（向き・間隔・位置が一致）では u・v が整数に落ちる。浮動小数の誤差で 1 画素ずれないよう、
  * 整数に近い値は丸めてから採る（{@link #SNAP}）。
+ *
+ * <p>画素間隔が同じマスクは、画素の升目が合っている（ずれが画素のちょうど整数個）ときだけ当てる（{@link #align}）。
+ * 画面の取り込み（{@code segRegrid}）と同じ規則。
  */
 final class MaskGeometry {
 
@@ -89,8 +92,10 @@ final class MaskGeometry {
         OBLIQUE
     }
 
-    /** 画面の取り込み（{@code segRegrid}）と同じ判定。向き・間隔の違いは、対象の端まで進んでも半画素未満なら同じとみなす。 */
-    static Shape shape(Plane mask, int mw, int mh, Plane target, int w, int h) {
+    /** 面内の軸の対応。{@code sx}・{@code sy} は、対象の行方向・列方向がマスクの軸と同じ向きなら +1。 */
+    private record Axes(boolean turned, int sx, int sy, double drift, boolean sameSpacing, boolean sameSize) {}
+
+    private static Axes axes(Plane mask, int mw, int mh, Plane target, int w, int h) {
         double[] tx = axis(target.iop(), 0), ty = axis(target.iop(), 3);
         double[] mx = axis(mask.iop(), 0), my = axis(mask.iop(), 3);
         boolean turned = Math.abs(dot(tx, my)) > Math.abs(dot(tx, mx));
@@ -102,16 +107,58 @@ final class MaskGeometry {
             dy[k] = ty[k] - sy * ay[k];
         }
         double drift = Math.sqrt(dot(dx, dx)) * (w - 1) * target.dx() + Math.sqrt(dot(dy, dy)) * (h - 1) * target.dy();
-        if (drift >= 0.5 * Math.min(target.dx(), target.dy())) {
-            return Shape.OBLIQUE;
-        }
         boolean sameSpacing = Math.abs(target.dx() / (turned ? mask.dy() : mask.dx()) - 1) * (w - 1) < 0.5
                 && Math.abs(target.dy() / (turned ? mask.dx() : mask.dy()) - 1) * (h - 1) < 0.5;
         boolean sameSize = (turned ? mh : mw) == w && (turned ? mw : mh) == h;
-        if (!sameSpacing || !sameSize) {
+        return new Axes(turned, sx, sy, drift, sameSpacing, sameSize);
+    }
+
+    /** 画面の取り込み（{@code segRegrid}）と同じ判定。向き・間隔の違いは、対象の端まで進んでも半画素未満なら同じとみなす。 */
+    static Shape shape(Plane mask, int mw, int mh, Plane target, int w, int h) {
+        Axes a = axes(mask, mw, mh, target, w, h);
+        if (a.drift() >= 0.5 * Math.min(target.dx(), target.dy())) {
+            return Shape.OBLIQUE;
+        }
+        if (!a.sameSpacing() || !a.sameSize()) {
             return Shape.RESIZED;
         }
-        return !turned && sx > 0 && sy > 0 ? Shape.SAME : Shape.TURNED;
+        return !a.turned() && a.sx() > 0 && a.sy() > 0 ? Shape.SAME : Shape.TURNED;
+    }
+
+    /** 位置の一致の許容 [mm]。画面の取り込み（{@code ippToleranceMm}）と同じ。 */
+    static double toleranceMm(Plane target) {
+        return Math.max(0.01, 0.05 * Math.min(target.dx(), target.dy()));
+    }
+
+    /**
+     * 画素間隔が同じマスクの、面内の位置の関係。
+     *
+     * @param right   画素番号どうしで重ねた場合からの、画像の右へのずれ [画素]
+     * @param down    同じく下へのずれ
+     * @param shifted 大きさ・間隔は同じで、位置だけがずれている
+     * @param whole   画素の升目が合っている（ずれが画素のちょうど整数個）
+     */
+    record Alignment(double right, double down, boolean shifted, boolean whole) {}
+
+    /** 画素間隔が違うときは null（画素の中心に最も近い画素の値を採るので、升目の一致は問わない）。 */
+    static Alignment align(Plane mask, int mw, int mh, Plane target, int w, int h) {
+        Axes a = axes(mask, mw, mh, target, w, h);
+        if (!a.sameSpacing()) {
+            return null;
+        }
+        double[] mx = axis(mask.iop(), 0), my = axis(mask.iop(), 3);
+        double[] d = {target.ipp()[0] - mask.ipp()[0], target.ipp()[1] - mask.ipp()[1], target.ipp()[2] - mask.ipp()[2]};
+        double c0 = dot(d, mx) / mask.dx(), r0 = dot(d, my) / mask.dy();
+        // 大きさが同じなら、本来は同じ範囲を覆う（反転する軸は反対の端から数える）。違うなら升目だけを見る
+        double wantC = a.sameSize() ? ((a.turned() ? a.sy() : a.sx()) < 0 ? mw - 1 : 0) : Math.rint(c0);
+        double wantR = a.sameSize() ? ((a.turned() ? a.sx() : a.sy()) < 0 ? mh - 1 : 0) : Math.rint(r0);
+        double dc = c0 - wantC, dr = r0 - wantR;
+        double tol = toleranceMm(target);
+        boolean whole = Math.abs(dc - Math.rint(dc)) * mask.dx() <= tol && Math.abs(dr - Math.rint(dr)) * mask.dy() <= tol;
+        boolean shifted = a.sameSize() && (Math.abs(dc) * mask.dx() > tol || Math.abs(dr) * mask.dy() > tol);
+        double right = a.turned() ? -dr * a.sx() : -dc * a.sx();
+        double down = a.turned() ? -dc * a.sy() : -dr * a.sy();
+        return new Alignment(right + 0.0, down + 0.0, shifted, whole);
     }
 
     /** 塗られた画素の中心が、対象の画像の範囲の外にある（当てると欠ける）。面内の位置だけを見る。 */

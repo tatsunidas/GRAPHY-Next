@@ -76,7 +76,7 @@ export function Viewer3DCutSegSection({ controller, seg, busy }: { controller: V
       if (!m.ok) {
         return setMessage(
           m.reason === "placement"
-            ? `${t("cutseg.applyFail.placement")} ${segReasonText(t, { kind: m.why!, frames: m.frames! } as SegImportReason)}`
+            ? `${t("cutseg.applyFail.placement")} ${segReasonText(t, { kind: m.why!, frames: m.frames!, offset: m.offset ?? [0, 0] } as SegImportReason)}`
             : t(applyKey(m.reason), { d: m.detail ?? "" }),
         );
       }

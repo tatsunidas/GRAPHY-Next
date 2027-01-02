@@ -120,7 +120,9 @@ describe("SEG の格子をそろえ直して取り込む", () => {
 
   it.each([
     ["斜めの面", { imageOrientationPatient: [0.8, 0.6, 0, -0.6, 0.8, 0] }, {}, "oblique"],
-    ["ずれた格子", { imagePositionPatient: [6, 3, 0] as [number, number, number] }, {}, "positionMismatch"],
+    ["半画素ずれた面", { imagePositionPatient: [5.5, 3, 0] as [number, number, number] }, {}, "notInteger"],
+    ["1 画素ずれて基準座標系が違う面", { imagePositionPatient: [6, 3, 0] as [number, number, number] }, { frameOfReferenceUid: "other" }, "shiftOtherSpace"],
+    ["1 画素ずれて基準座標系の記録が無い面", { imagePositionPatient: [6, 3, 0] as [number, number, number] }, { frameOfReferenceUid: null }, "shiftOtherSpace"],
     ["別のスライスの位置", { imagePositionPatient: [5, 3, 2] as [number, number, number] }, {}, "positionMismatch"],
     ["別の基準座標系", {}, { frameOfReferenceUid: "other" }, "otherSpace"],
     ["表示中に無い参照元", { referencedSopInstanceUid: "9.9" }, {}, "otherSeries"],
@@ -131,6 +133,20 @@ describe("SEG の格子をそろえ直して取り込む", () => {
     expect(res.segmentCount).toBe(0);
     expect(res.rejected).toMatchObject({ [why]: 1 });
     expect(Object.values(res.rejected).reduce((a, b) => a + b, 0)).toBe(1);
+  });
+
+  it("整数画素だけずれた面はそろえて載せ、向きと量を ROI に残す", async () => {
+    // 向きも大きさも同じで、原点が右へ 2・下へ 1 画素
+    const plain = turned(1, { imagePositionPatient: [2, 1, 2], imageOrientationPatient: [1, 0, 0, 0, 1, 0], mask: b64(Array.from({ length: 24 }, (_, i) => (i === 7 ? 1 : 0))) });
+    const res = await run(stack(), input([plain]));
+    expect(painted(res.segmentationId)).toEqual([[], [7 + 2 + 6], []]);
+    expect(res.regrid).toEqual({ from: [6, 4], to: [6, 4], turn: "none", shift: { right: 2, down: 1, rightMm: 2, downMm: 1 } });
+    expect(saved.get(res.segmentationId)!.regrid).toEqual(res.regrid);
+  });
+
+  it("半画素のずれは、右・下への量を返す", async () => {
+    const res = await run(stack(), input([turned(0, { imagePositionPatient: [5.5, 3, 0] })]));
+    expect(res.offset).toEqual([0.5, 0]);
   });
 
   it("行列数が違い、面に向き・間隔の記録が無ければ、今までどおり大きさの違いで断る", async () => {

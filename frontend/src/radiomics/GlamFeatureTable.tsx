@@ -18,6 +18,8 @@
  */
 import { useMemo } from "react";
 import { useI18n } from "../i18n/i18n";
+import type { MaskShift } from "../api";
+import { maskAlignmentText } from "./roiFeatureCsv";
 import { GLAM_MATRICES, GLAM_STATISTICS, glamFeatureString } from "../viewer/textureFeatures";
 
 /** 有効数字 4 桁。桁が飛ぶ（第二ビリアル係数は数千、占有率は 0.001 台）ので指数も許す。 */
@@ -34,17 +36,19 @@ function csvCell(v: string): string {
 }
 
 /**
- * 特徴量の CSV。既存の列（name,value）と順は変えず、末尾に値の単位と校正の記録を足す
+ * 特徴量の CSV。既存の列（name,value）と順は変えず、末尾に値の単位と校正、そろえ直したマスクの記録を足す
  * （保存済みの古い解析で無いときは空）。
  */
 export function glamFeaturesCsv(
   features: Record<string, number | null>,
   valueUnit?: string | null,
   calibration?: string | null,
+  maskShifts?: ReadonlyArray<MaskShift> | null,
 ): string {
   const unit = csvCell(valueUnit ?? "");
   const cal = csvCell(calibration ?? "");
-  const rows = [["name", "value", "value_unit", "calibration"]];
+  const alignment = csvCell(maskAlignmentText(maskShifts));
+  const rows = [["name", "value", "value_unit", "calibration", "mask_alignment"]];
   for (const m of GLAM_MATRICES) {
     for (const s of GLAM_STATISTICS) {
       const name = `${m.name}_${s}`;
@@ -52,7 +56,7 @@ export function glamFeaturesCsv(
       // 表では空欄でよいが、CSV に無い特徴の名前が並ぶと受け取った側が困る。
       if (!(name in features)) continue;
       const v = features[name];
-      rows.push([name, v == null || !Number.isFinite(v) ? "" : String(v), unit, cal]);
+      rows.push([name, v == null || !Number.isFinite(v) ? "" : String(v), unit, cal, alignment]);
     }
   }
   return rows.map((r) => r.join(",")).join("\r\n");
@@ -63,6 +67,7 @@ export function GlamFeatureTable({
   fileLabel,
   valueUnit,
   calibration,
+  maskShifts,
 }: {
   features: Record<string, number | null>;
   /** CSV のファイル名に使う識別子（シリーズ番号など）。 */
@@ -71,6 +76,8 @@ export function GlamFeatureTable({
   valueUnit?: string | null;
   /** 校正の記録（CSV の末尾の列）。 */
   calibration?: string | null;
+  /** そろえ直したマスクの記録（CSV の末尾の列）。 */
+  maskShifts?: ReadonlyArray<MaskShift> | null;
 }) {
   const { t } = useI18n();
 
@@ -80,7 +87,7 @@ export function GlamFeatureTable({
   );
 
   const onCsv = () => {
-    const csv = glamFeaturesCsv(features, valueUnit, calibration);
+    const csv = glamFeaturesCsv(features, valueUnit, calibration, maskShifts);
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a");
     a.href = url;

@@ -95,7 +95,21 @@ public record RoiFeatureResult(
      */
     public record Provenance(String graphyNextVersion, String radiomicsjVersion, Instant extractedAt,
                              String settingsSha256, String valueUnit, String calibration, boolean uncalibratedPet,
-                             String valueKind, String valueKindBasis, List<String> recordFlags) {
+                             String valueKind, String valueKindBasis, List<String> recordFlags,
+                             List<MaskShift> maskShifts) {
+
+        /** そろえ直しの記録なし（従来の記録。キャッシュに残っている古い結果もこの形で読める）。 */
+        public Provenance(String graphyNextVersion, String radiomicsjVersion, Instant extractedAt,
+                          String settingsSha256, String valueUnit, String calibration, boolean uncalibratedPet,
+                          String valueKind, String valueKindBasis, List<String> recordFlags) {
+            this(graphyNextVersion, radiomicsjVersion, extractedAt, settingsSha256, valueUnit, calibration,
+                    uncalibratedPet, valueKind, valueKindBasis, recordFlags, List.of());
+        }
+
+        Provenance withMaskShifts(List<MaskShift> shifts) {
+            return new Provenance(graphyNextVersion, radiomicsjVersion, extractedAt, settingsSha256, valueUnit,
+                    calibration, uncalibratedPet, valueKind, valueKindBasis, recordFlags, shifts);
+        }
 
         /** 校正の記録なし（従来の記録。キャッシュに残っている古い結果もこの形で読める）。 */
         public Provenance(String graphyNextVersion, String radiomicsjVersion, Instant extractedAt,
@@ -126,7 +140,7 @@ public record RoiFeatureResult(
             flags.addAll(extraFlags);
             return new Provenance(graphyNextVersion, radiomicsjVersion, extractedAt, settingsSha256,
                     vc.valueUnit(), vc.text(), vc.uncalibratedPet(),
-                    classified ? kind.kind() : null, classified ? kind.basis() : null, List.copyOf(flags));
+                    classified ? kind.kind() : null, classified ? kind.basis() : null, List.copyOf(flags), maskShifts);
         }
     }
 
@@ -250,6 +264,30 @@ public record RoiFeatureResult(
         return new RoiFeatureResult(radiomicsjVersion, computedAt, fromCache, label, rows, discretisation,
                 provenance == null ? null : provenance.withCalibration(vc, kind, extraFlags), settingsProperties,
                 size, lossy, section, slices, scales, planeResults);
+    }
+
+    /** 位置をそろえ直したマスクの記録を、3D・2D・患者の軸の断面のすべての記録に付ける（返すたびに付け直す）。 */
+    RoiFeatureResult withMaskShifts(List<MaskShift> shifts) {
+        List<PlaneResult> planes = planeResults == null ? null : planeResults.stream()
+                .map(p -> new PlaneResult(p.plane(), p.spacingMm(), shifted(p.section(), shifts),
+                        shifted(p.slices(), shifts), p.error()))
+                .toList();
+        return new RoiFeatureResult(radiomicsjVersion, computedAt, fromCache, label, rows, discretisation,
+                provenance == null ? null : provenance.withMaskShifts(shifts), settingsProperties, roiSize,
+                lossyCompressed, shifted(section, shifts), shifted(slices, shifts), scales, planes);
+    }
+
+    private static Section shifted(Section s, List<MaskShift> shifts) {
+        return s == null || s.record() == null ? s : s.withRecord(shifted(s.record(), shifts));
+    }
+
+    private static Slices shifted(Slices s, List<MaskShift> shifts) {
+        return s == null || s.record() == null ? s : s.withRecord(shifted(s.record(), shifts));
+    }
+
+    private static Record2d shifted(Record2d r, List<MaskShift> shifts) {
+        return r.provenance() == null ? r : new Record2d(r.computedAt(), r.discretisation(),
+                r.provenance().withMaskShifts(shifts), r.settingsProperties(), r.plane(), r.tiltDeg());
     }
 
     /** 患者の軸に揃えた断面（Axial・Sagittal・Coronal）の 2D の結果を付ける。 */

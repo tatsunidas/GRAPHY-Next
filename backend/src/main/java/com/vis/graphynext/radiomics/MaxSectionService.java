@@ -47,7 +47,12 @@ public class MaxSectionService {
      * @param ties        最大と同面積のスライスすべて（best を含む。1 件なら単独）
      * @param totalSlices ターゲットのスライス数
      */
-    public record Result(Slice best, List<Slice> ties, int totalSlices, double pixelAreaMm2) {}
+    public record Result(Slice best, List<Slice> ties, int totalSlices, double pixelAreaMm2,
+                         List<MaskShift> maskShifts) {
+        Result withMaskShifts(List<MaskShift> shifts) {
+            return new Result(best, ties, totalSlices, pixelAreaMm2, shifts);
+        }
+    }
 
     public Result find(Request req) throws IOException {
         mode.require("最大断面");
@@ -84,7 +89,7 @@ public class MaxSectionService {
         for (int z = 0; z < nZ; z++) {
             frames[z] = z < sel.size() ? sel.get(z).frame() : -1;
         }
-        return analyze(vol.sopPerZ(), frames, pos, pixels, pixelArea);
+        return analyze(vol.sopPerZ(), frames, pos, pixels, pixelArea).withMaskShifts(vol.maskShifts());
     }
 
     /**
@@ -155,7 +160,7 @@ public class MaxSectionService {
                 .min(Comparator.comparingDouble((Slice s) -> Math.abs(s.positionMm() - centroid))
                         .thenComparingDouble(Slice::positionMm))
                 .orElseThrow();
-        return new Result(best, ties, n, pixelArea);
+        return new Result(best, ties, n, pixelArea, List.of());
     }
 
     static long countSlice(ImageProcessor mp, int label) {

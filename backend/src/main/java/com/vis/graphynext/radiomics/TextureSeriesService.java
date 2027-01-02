@@ -56,7 +56,8 @@ public class TextureSeriesService {
 
     /** 生成結果。 */
     /** @param lossyCompressed 元画像が非可逆圧縮（マップの値は圧縮の影響を受ける） */
-    public record Result(String seriesInstanceUid, List<String> sopInstanceUids, boolean lossyCompressed) {}
+    public record Result(String seriesInstanceUid, List<String> sopInstanceUids, boolean lossyCompressed,
+                         List<MaskShift> maskShifts) {}
 
     /** マップを計算し派生シリーズとして保存する（進み具合は見ない）。 */
     public Result create(TextureSeriesRequest req) throws IOException {
@@ -117,7 +118,7 @@ public class TextureSeriesService {
         engine.discardCheckpoints(computed);
         log.info("texture series created: {} ({} instances) feature={} from {}",
                 newSeriesUid, sops.size(), featureName, req.sourceSeriesUid());
-        return new Result(newSeriesUid, sops, map.lossyCompressed());
+        return new Result(newSeriesUid, sops, map.lossyCompressed(), computed.maskShifts());
     }
 
     /**

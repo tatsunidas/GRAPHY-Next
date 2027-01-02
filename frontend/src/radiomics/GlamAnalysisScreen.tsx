@@ -39,6 +39,7 @@ import {
   binColor,
 } from "./GlamCharts";
 import { GlamFeatureTable } from "./GlamFeatureTable";
+import { MaskShiftNote } from "./maskShiftNote";
 import { CalibratedSeriesNote, PetCalibrationField, calibrationToSend, isCalibratedParametricMap, isPetModality, showsPetCalibration } from "./PetCalibrationField";
 import type { CalibrationChoice } from "./roiFeatureSettings";
 
@@ -369,6 +370,7 @@ export function GlamAnalysisScreen() {
                 {t("glam.unit", { unit: analysis.valueUnit || t("glam.unit.unknown") })}
               </span>
             )}
+            <MaskShiftNote shifts={analysis.maskShifts} style={warnPill} testId="glam-mask-shift" />
             {analysis.lossyCompressed && (
               <span style={warnPill} data-testid="glam-lossy-warning">⚠ {t("radiomics.lossyWarning")}</span>
             )}
@@ -459,7 +461,7 @@ export function GlamAnalysisScreen() {
             <div style={note}>{t("glam.features.help")}</div>
             <div style={{ marginTop: 8 }}>
               <GlamFeatureTable features={analysis.features ?? {}} fileLabel={fileLabel}
-                valueUnit={analysis.valueUnit} calibration={analysis.calibration} />
+                valueUnit={analysis.valueUnit} calibration={analysis.calibration} maskShifts={analysis.maskShifts} />
             </div>
           </div>
         </div>

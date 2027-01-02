@@ -28,17 +28,18 @@ const OUT = path.join(AUTOMATOR_ROOT, ".results", "seg3d-regrid-check");
 const PY = process.env.GRAPHY_TEST_PYTHON ?? "python3";
 const SYNTH = path.join(AUTOMATOR_ROOT, "src", "spike", "segRegridSynth.py");
 
-type Expect = "import" | "oblique" | "positionMismatch" | "otherSpace" | "outside";
-interface Case { name: string; ct: string; seg: string; expect: Expect; notice: boolean; truth: number[][] }
+type Expect = "import" | "oblique" | "notInteger" | "shiftOtherSpace" | "otherSpace" | "outside";
+interface Case { name: string; ct: string; seg: string; expect: Expect; notice: boolean; truth: number[][]; shift: [number, number] | null }
 
 const REASON: Record<Exclude<Expect, "import">, RegExp> = {
   oblique: /斜め/,
-  positionMismatch: /格子がずれて/,
-  otherSpace: /基準座標系/,
+  notInteger: /整数個/,
+  shiftOtherSpace: /位置がずれていて、基準座標系/,
+  otherSpace: /格子が(表示中の)?画像と違い、基準座標系/,
   outside: /はみ出/,
 };
 /** 経路の作成も見る例。 */
-const PATH_CASES = ["identity", "rot90", "transpose", "half-size", "oblique", "other-space-rot90"];
+const PATH_CASES = ["identity", "rot90", "transpose", "half-size", "oblique", "other-space-rot90", "shift-whole", "shift-half"];
 
 let passed = 0;
 const failures: string[] = [];
@@ -178,13 +179,12 @@ async function checkBackend(driver: DesktopDriver, c: Case): Promise<void> {
     body: JSON.stringify({ studyInstanceUid: study, sourceSeriesUid: uid("CT"), maskSeriesUid: uid("SEG"), maskChannel: 0, channel: 0, timePoint: 0, label: 1 }),
   });
   const body = await r.text();
-  const j = r.ok ? (JSON.parse(body) as { best: { pixels: number }; ties: unknown[] }) : null;
+  const j = r.ok ? (JSON.parse(body) as { best: { pixels: number }; ties: unknown[]; maskShifts: { right: number; down: number }[] }) : null;
   if (c.expect === "import") {
     const max = Math.max(...c.truth.map((t) => t.length));
     check(j?.best.pixels === max, `★ ${c.name}: 最大断面の画素数が正解と一致`, { got: j?.best.pixels, max, status: r.status, body: r.ok ? undefined : body.slice(0, 200) });
-  } else if (c.expect === "positionMismatch") {
-    // backend は、向きと間隔がそろう原点ずれを患者座標で写す（以前から。画像の外へ出る塗りは断る）
-    console.log(`  [info] ${c.name}: backend は HTTP ${r.status} ${r.ok ? `画素数 ${j?.best.pixels}` : body.slice(0, 200)}`);
+    const got = (j?.maskShifts ?? []).map((s) => [s.right, s.down]);
+    check(JSON.stringify(got) === JSON.stringify(c.shift ? [c.shift] : []), `★ ${c.name}: backend のそろえ直しの記録が ${c.shift ? "残る" : "残らない"}`, j?.maskShifts);
   } else {
     check(r.status === 400 && REASON[c.expect].test(body), `★ ${c.name}: backend は理由を返して計算しない`, { status: r.status, body: body.slice(0, 200) });
   }

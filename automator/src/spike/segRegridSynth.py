@@ -2,7 +2,8 @@
 
 CT 3 枚と、向き・行列数・画素間隔の違う SEG を 1 件ずつ、例ごとのフォルダに作る。塗りの形は、面内の 8 方位の
 どれでも元と重ならない非対称の形で、スライスごとに位置が違う。正解（表示中の格子の画素番号）を JSON で出す。
-UID は実行のたびに変わる。
+UID は実行のたびに変わる。位置だけがずれた例（shift-*）は、正解の塗りはそのままで、SEG の格子の原点を表示中の
+画素の整数個（または半画素）だけ右・下へずらす。そろえたときの量（右・下の画素数）も JSON に出す。
 
 `--volume` は 3D の検査（seg3dRegridCheck.ts）用で、CT を 24 枚にし、塗りを斜めに進む円い断面の管にする。画素値は
 塗り 500・他 100 で、左下の 1 画素だけ -1000（体積の切り取りで消える値）にして、切り取った画素が値の変化で分かるようにする。
@@ -178,7 +179,8 @@ def seg(path, study, series, for_uid, label, planes, ipps, iop, spacing, refs):
 
 
 def case(out, name, *, rows=128, cols=128, spacing=(1, 1), orientation="identity", seg_size=None, seg_spacing=None,
-         origin=None, x_y=None, scale=1, corner=False, order=None, other_for=False, refs=True, expect="import", notice=True):
+         origin=None, x_y=None, scale=1, corner=False, order=None, other_for=False, refs=True, expect="import", notice=True,
+         shift=None):
     root = os.path.join(out, name)
     os.makedirs(os.path.join(root, "ct"))
     os.makedirs(os.path.join(root, "seg"))
@@ -191,6 +193,8 @@ def case(out, name, *, rows=128, cols=128, spacing=(1, 1), orientation="identity
     seg_spacing = seg_spacing or ((spacing[1], spacing[0]) if turned else spacing)
     sr, sc = seg_size or ((cols, rows) if turned else (rows, cols))
     org = origin if origin is not None else footprint_origin(x_dir, y_dir, rows, cols, spacing)
+    if shift:
+        org = [org[0] + shift[0] * spacing[1], org[1] + shift[1] * spacing[0]]
     planes = [sample(truth[z], org, x_dir, y_dir, sr, sc, seg_spacing, spacing) for z in order]
     if expect != "import":
         # 断る例は、塗りが空だと「塗りが無い」になって理由を確かめられない
@@ -202,7 +206,7 @@ def case(out, name, *, rows=128, cols=128, spacing=(1, 1), orientation="identity
     seg(os.path.join(root, "seg", "seg.dcm"), study, seg_series, generate_uid() if other_for else for_uid, name, planes,
         [[org[0], org[1], z * 2] for z in order], iop, seg_spacing, [sops[z] for z in order] if refs else None)
     return {"name": name, "ct": os.path.join(root, "ct"), "seg": os.path.join(root, "seg"), "expect": expect,
-            "notice": notice, "size": [cols, rows], "segSize": [sc, sr],
+            "notice": notice, "size": [cols, rows], "segSize": [sc, sr], "shift": shift,
             "truth": [np.flatnonzero(t).tolist() for t in truth]}
 
 
@@ -225,8 +229,15 @@ def main():
         case(out, "double-size", seg_size=(256, 256), seg_spacing=(0.5, 0.5), origin=[0.0, 0.0]),
         case(out, "cropped", seg_size=(80, 80), origin=[8.0, 8.0]),
         case(out, "oblique", x_y=((c, s), (-s, c)), origin=[0.0, 0.0], expect="oblique"),
-        case(out, "shifted-rot180", orientation="rot180", origin=[130.0, 127.0], expect="positionMismatch"),
-        case(out, "shifted-half-pixel", seg_size=(80, 80), origin=[8.5, 8.0], expect="positionMismatch"),
+        case(out, "shifted-rot180", orientation="rot180", origin=[130.5, 127.0], expect="notInteger"),
+        case(out, "shifted-half-pixel", seg_size=(80, 80), origin=[8.5, 8.0], expect="notInteger"),
+        case(out, "shift-whole", shift=(12, 3)),
+        case(out, "shift-negative", shift=(-4, -2)),
+        case(out, "shift-aniso", rows=96, cols=128, spacing=(2, 1), shift=(5, 3)),
+        case(out, "shift-rot180", orientation="rot180", shift=(12, 3)),
+        case(out, "shift-half", shift=(0.5, 0), expect="notInteger"),
+        case(out, "shift-other-space", shift=(12, 3), other_for=True, expect="shiftOtherSpace"),
+        case(out, "shift-outside", shift=(12, 3), corner=True, expect="outside"),
         case(out, "other-space-rot90", orientation="rot90", other_for=True, expect="otherSpace"),
         case(out, "other-space-half", seg_size=(64, 64), seg_spacing=(2, 2), origin=[0.5, 0.5], scale=2, other_for=True, expect="otherSpace"),
         case(out, "outside", seg_size=(128, 128), seg_spacing=(2, 2), origin=[0.5, 0.5], corner=True, expect="outside"),

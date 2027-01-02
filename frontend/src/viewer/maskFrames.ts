@@ -119,7 +119,7 @@ export async function importMaskFrames(
    * 時相のあるシリーズ: `stack` は書く先の時相の並び（省略時は表示中の並び）、`into` は別の時相を書き足すマスク。
    */
   { stack, into }: { stack?: ReadonlyArray<string>; into?: { segmentationId: string; labelmapIds: string[] } } = {},
-): Promise<{ segmentationId: string; segmentCount: number; rejected: SegRejectCounts; regrid?: RegridInfo } | null> {
+): Promise<{ segmentationId: string; segmentCount: number; rejected: SegRejectCounts; regrid?: RegridInfo; offset?: [number, number] } | null> {
   const shown = vp.getImageIds() as string[];
   const imageIds = stack ? [...stack] : shown;
   if (!imageIds.length || !input.segments.length) return null;
@@ -145,6 +145,7 @@ export async function importMaskFrames(
     return g;
   };
   let regrid: RegridInfo | undefined;
+  let offset: [number, number] | undefined;
 
   const segmentationId = into?.segmentationId ?? `graphy-maskimport-${++seq}`;
   if (!into) {
@@ -211,11 +212,13 @@ export async function importMaskFrames(
           continue;
         }
         if (!space(firstZ)) {
-          rejected.otherSpace++;
+          rejected[isShifted(shape) ? "shiftOtherSpace" : "otherSpace"]++;
           continue;
         }
         if (shape.kind === "reject") {
-          rejected.positionMismatch++;
+          // ここに来るのは画素の升目のずれだけ（斜めは上で断った）
+          rejected.notInteger++;
+          if (shape.why === "position") offset ??= shape.offset;
           continue;
         }
         fits = (z) => {
@@ -289,7 +292,7 @@ export async function importMaskFrames(
         /* ignore */
       }
     }
-    return strict ? { segmentationId: "", segmentCount: 0, rejected } : null;
+    return strict ? { segmentationId: "", segmentCount: 0, rejected, ...(offset ? { offset } : {}) } : null;
   }
 
   for (const [segIndex, zs] of modifiedByZ) {
@@ -310,7 +313,7 @@ export async function importMaskFrames(
       ...(Object.keys(descByIdx).length ? { custom: { ...descByIdx, ...cur?.custom } } : {}),
       ...(regrid && !cur?.regrid ? { regrid } : {}),
     });
-    return { segmentationId, segmentCount: segIndices.length, rejected, ...(regrid ? { regrid } : {}) };
+    return { segmentationId, segmentCount: segIndices.length, rejected, ...(regrid ? { regrid } : {}), ...(offset ? { offset } : {}) };
   }
 
   const ctx = getViewerContext(vp.id);
@@ -324,7 +327,12 @@ export async function importMaskFrames(
   if (regrid) meta.regrid = regrid;
   setRoiMaskMeta(segmentationId, meta);
 
-  return { segmentationId, segmentCount: segIndices.length, rejected, ...(regrid ? { regrid } : {}) };
+  return { segmentationId, segmentCount: segIndices.length, rejected, ...(regrid ? { regrid } : {}), ...(offset ? { offset } : {}) };
+}
+
+/** 位置だけがずれた面（大きさ・向き・画素間隔の違いではなく、原点のずれ）。 */
+function isShifted(shape: GridRelation): boolean {
+  return shape.kind === "map" ? !!shape.info.shift : shape.kind === "reject" && shape.why === "position" && shape.shifted;
 }
 
 /** ラベルの volume（H65）。格子はプラグインが `loadVolume` で受け取ったもの。 */
@@ -642,6 +650,8 @@ export interface FrameOnVolume {
   /** 載せられない理由（{@link importMaskFrames} と同じ）。 */
   reject?: keyof SegRejectCounts;
   regrid?: RegridInfo;
+  /** `reject` が `notInteger` のときの、右・下へのずれ [画素]。 */
+  offset?: [number, number];
 }
 
 /**
@@ -683,8 +693,10 @@ export function placeFrameOnVolume(
   const sop = fr.referencedSopInstanceUid;
   if (sop && sopToK?.size && !bySop.length && !sopToK.has(sop) && !gridIndexOfRef(sopToK, sop, [1]).length) return none("otherSeries");
   if (shape.kind === "reject" && shape.why === "oblique") return none("oblique");
-  if (!sameSpaceAllows(shape.needsSameSpace, input.frameOfReferenceUid, imageFrameOfReferenceUid)) return none("otherSpace");
-  if (shape.kind === "reject") return none("positionMismatch");
+  if (!sameSpaceAllows(shape.needsSameSpace, input.frameOfReferenceUid, imageFrameOfReferenceUid)) {
+    return none(isShifted(shape) ? "shiftOtherSpace" : "otherSpace");
+  }
+  if (shape.kind === "reject") return { ...none("notInteger"), ...(shape.why === "position" ? { offset: shape.offset } : {}) };
   const fits = (k: number) => k >= 0 && k < nz && distance(k) <= tolMm && relateGrids(segGrid, volumeSliceGrid(geom, k), tolMm).kind === "map";
   const ks = bySop.length ? bySop.filter(fits) : [...Array(nz).keys()].filter(fits).slice(0, 1);
   if (!ks.length) return none("positionMismatch");
@@ -713,6 +725,7 @@ export interface VolumePlacement {
   lv: LabelVolume | null;
   rejected: SegRejectCounts;
   regrid?: RegridInfo;
+  offset?: [number, number];
 }
 
 /**
@@ -743,6 +756,7 @@ export function placeMaskFrames(
   const rejected = emptyRejectCounts();
   const { segmentIndex } = options;
   let regrid: RegridInfo | undefined;
+  let offset: [number, number] | undefined;
   let any = false;
   for (const seg of input.segments) {
     const segIndex = seg.number > 0 ? seg.number : 1;
@@ -753,6 +767,7 @@ export function placeMaskFrames(
       if (placed.reject === "sizeMismatch") rejected.sizeMismatch = 1;
       else if (placed.reject) rejected[placed.reject]++;
       regrid ??= placed.regrid;
+      offset ??= placed.offset;
       for (const { k, plane } of placed.planes) {
         const base = k * nx * ny;
         for (let i = 0; i < plane.length; i++) {
@@ -765,7 +780,7 @@ export function placeMaskFrames(
     }
   }
   const voxelMm3 = geom.spacing[0] * geom.spacing[1] * geom.spacing[2];
-  return { lv: any ? { geom, data, voxelMm3 } : null, rejected, ...(regrid ? { regrid } : {}) };
+  return { lv: any ? { geom, data, voxelMm3 } : null, rejected, ...(regrid ? { regrid } : {}), ...(offset ? { offset } : {}) };
 }
 
 /** {@link placeMaskFrames} の体積だけを返す。 */

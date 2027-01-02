@@ -82,6 +82,8 @@ public class RadiomicsBatchService {
      */
     public static final String FLAG_SMALL_ROI_2D = "SMALL_ROI_2D";
     public static final String FLAG_LOSSY = "LOSSY_COMPRESSION";
+    /** マスクの位置をそろえ直して計算した。 */
+    static final String FLAG_MASK_REALIGNED = "MASK_REALIGNED";
     /** PET を、利用者の明示で SUV に校正せずに（Bq/mL のまま）計算した。 */
     public static final String FLAG_UNCALIBRATED_PT = "UNCALIBRATED_PT";
 
@@ -409,6 +411,9 @@ public class RadiomicsBatchService {
         }
         if (r.provenance() != null && r.provenance().recordFlags() != null) {
             flags.addAll(r.provenance().recordFlags());
+        }
+        if (r.provenance() != null && r.provenance().maskShifts() != null && !r.provenance().maskShifts().isEmpty()) {
+            flags.add(FLAG_MASK_REALIGNED);
         }
         return flags;
     }
