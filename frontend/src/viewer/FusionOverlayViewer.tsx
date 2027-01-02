@@ -33,6 +33,8 @@ import {
   type FusionVolume,
   type FusionSlice,
   type BackgroundSliceMeta,
+  fusionSliceIndices,
+  fusionVolumeCenter,
 } from "./fusionEngine";
 import {
   composeTransforms,
@@ -436,14 +438,7 @@ export function FusionImageViewer({
         let xf: WorldTransform | null = null;
         let manual: WorldTransform | null = null;
         if (!isZeroAdjust(adjust)) {
-          const halfU = ((fgSkeleton.cols - 1) / 2) * fgSkeleton.pixelSpacingCol;
-          const halfV = ((fgSkeleton.rows - 1) / 2) * fgSkeleton.pixelSpacingRow;
-          const midW = (minW + maxW) / 2;
-          const fgCenter: Vec3 = [
-            fgIpp0[0] + halfU * fRr[0] + halfV * fRc[0] + midW * fRs[0],
-            fgIpp0[1] + halfU * fRr[1] + halfV * fRc[1] + midW * fRs[1],
-            fgIpp0[2] + halfU * fRr[2] + halfV * fRc[2] + midW * fRs[2],
-          ];
+          const fgCenter = fusionVolumeCenter(fgSkeleton, sortedZ.map(([, ipp]) => ipp));
           manual = manualAdjustToTransform(adjust, fgCenter);
         }
         // 自動（R3）→ 手動（R1）の順に適用する。手動は「自動結果の上に乗せる
@@ -467,50 +462,37 @@ export function FusionImageViewer({
         // 回転が入ると背景スライス内で w が一定でなくなるので、四隅の振れ幅 dev を許容幅に足す。
         // **変換が無いときは dev=0** とし、従来の「IPP 1 点で判定」と完全に同じ挙動を保つ
         // （非平行な背景スライスでの既存挙動を変えないため。厳密化は R3 以降で扱う）。
-        let dev = 0;
-        if (xf) {
-          const bRow = [bgMeta.iop[0], bgMeta.iop[1], bgMeta.iop[2]];
-          const bCol = [bgMeta.iop[3], bgMeta.iop[4], bgMeta.iop[5]];
-          const extU = (bgMeta.cols - 1) * bgMeta.pixelSpacingCol;
-          const extV = (bgMeta.rows - 1) * bgMeta.pixelSpacingRow;
-          for (const [u, v] of [[extU, 0], [0, extV], [extU, extV]]) {
-            const w = wOf(
-              bgIpp[0] + u * bRow[0] + v * bCol[0],
-              bgIpp[1] + u * bRow[1] + v * bCol[1],
-              bgIpp[2] + u * bRow[2] + v * bCol[2],
-            );
-            const d = Math.abs(w - w_center);
-            if (d > dev) dev = d;
-          }
+        // 読むスライスは、変換の有無によらず四隅の範囲 wLo〜wHi を挟むものを含める。
+        let wLo = w_center, wHi = w_center;
+        const bRow = [bgMeta.iop[0], bgMeta.iop[1], bgMeta.iop[2]];
+        const bCol = [bgMeta.iop[3], bgMeta.iop[4], bgMeta.iop[5]];
+        const extU = (bgMeta.cols - 1) * bgMeta.pixelSpacingCol;
+        const extV = (bgMeta.rows - 1) * bgMeta.pixelSpacingRow;
+        for (const [u, v] of [[extU, 0], [0, extV], [extU, extV]]) {
+          const w = wOf(
+            bgIpp[0] + u * bRow[0] + v * bCol[0],
+            bgIpp[1] + u * bRow[1] + v * bCol[1],
+            bgIpp[2] + u * bRow[2] + v * bCol[2],
+          );
+          if (w < wLo) wLo = w;
+          if (w > wHi) wHi = w;
         }
-
-        const sliceSpacing = sortedZ.length > 1 ? Math.abs(wPositions[1] - wPositions[0]) : 5;
+        const dev = xf ? Math.max(wHi - w_center, w_center - wLo) : 0;
 
         // 背景スライスが前景ボリュームの z 範囲外なら、その断面に前景は存在しない → 消去して終了。
         // （末端スライスへのクランプ描画で「実際にはない場所」にオーバーレイが残るのを防ぐ。）
-        const margin = sliceSpacing / 2 + dev; // 末端スライスの厚み分 ＋ 回転による振れ幅
-        if (w_center < minW - margin || w_center > maxW + margin) {
+        // 端の外側の幅は、その端のスライスの間隔の半分（MPR・Slicer の断面と同じ）＋ 回転による振れ幅。
+        const n = wPositions.length;
+        const first = n > 1 ? wPositions[1] - wPositions[0] : 5;
+        const last = n > 1 ? wPositions[n - 1] - wPositions[n - 2] : 5;
+        if (w_center < minW - first / 2 - dev || w_center > maxW + last / 2 + dev) {
           clearCanvas();
           setIsoGrid(null);
           setFusionProbeData(viewportId, null); // この断面に前景は無い＝カーソル値も「—」
           return;
         }
 
-        const threshold = Math.max(sliceSpacing * 2, 10) + dev; // mm
-        const neededZIndices: number[] = [];
-        for (let i = 0; i < sortedZ.length; i++) {
-          if (Math.abs(wPositions[i] - w_center) <= threshold) neededZIndices.push(i);
-        }
-        if (neededZIndices.length === 0) {
-          let best = 0, bestDist = Infinity;
-          for (let i = 0; i < wPositions.length; i++) {
-            const d = Math.abs(wPositions[i] - w_center);
-            if (d < bestDist) { bestDist = d; best = i; }
-          }
-          if (best > 0) neededZIndices.push(best - 1);
-          neededZIndices.push(best);
-          if (best < sortedZ.length - 1) neededZIndices.push(best + 1);
-        }
+        const neededZIndices = fusionSliceIndices(wPositions, w_center, dev, wLo, wHi);
 
         const sliceResults = await Promise.all(
           neededZIndices.map(async (i) => {

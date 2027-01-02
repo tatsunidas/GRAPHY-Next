@@ -115,7 +115,7 @@ export async function estimateRegVolume(
  */
 export class NonUniformSliceSpacingError extends Error {
   constructor(
-    readonly kind: "missing" | "irregular" | "duplicates",
+    readonly kind: "missing" | "irregular" | "duplicates" | "shifted",
     readonly minStepMm: number,
     readonly maxStepMm: number,
     message: string,
@@ -128,6 +128,7 @@ export class NonUniformSliceSpacingError extends Error {
 /** 読み込み失敗を利用者向けの文言にする。等間隔でないシリーズの断りは翻訳した文言、それ以外は従来どおり。 */
 export function regLoadErrorText(e: unknown, t: TFn): string {
   if (e instanceof NonUniformSliceSpacingError) {
+    if (e.kind === "shifted") return t("regvolume.shifted");
     return t("regvolume.nonUniform", { kind: e.kind, min: e.minStepMm.toFixed(2), max: e.maxStepMm.toFixed(2) });
   }
   return String(e);
@@ -253,14 +254,28 @@ export async function loadRegVolume(
       "",
   );
 
+  const inPlane = { col: dto.pixelSpacingCol || 1, row: dto.pixelSpacingRow || 1 };
+
+  // 体積は 1 つの移動ベクトルで組むので、面内のずれが位置に比例しないシリーズ（傾きが途中で変わるなど）は置けない。
+  // 間隔の検査は法線方向だけなので、ここで 3 次元で見る。半画素を超えると別の画素を指す。
+  const head = loaded[0].ipp, tail = loaded[loaded.length - 1].ipp;
+  const off = Math.max(...loaded.map((s, k) => {
+    const f = loaded.length > 1 ? k / (loaded.length - 1) : 0;
+    return Math.hypot(...[0, 1, 2].map((a) => s.ipp[a] - head[a] - f * (tail[a] - head[a])));
+  }));
+  if (off > Math.min(inPlane.col, inPlane.row) / 2 && geo.kind === "uniform") {
+    const steps = geo.steps.map(Math.abs);
+    throw new NonUniformSliceSpacingError("shifted", Math.min(...steps), Math.max(...steps), `Slices are shifted in plane by an uneven amount (up to ${off.toFixed(3)} mm).`);
+  }
+
   return {
     volume: makeVolume(
       data,
       [cols, rows, loaded.length],
       iop,
       loaded[0].ipp,
-      dto.pixelSpacingCol || 1,
-      dto.pixelSpacingRow || 1,
+      inPlane.col,
+      inPlane.row,
       sliceStep,
     ),
     iop: Array.from(iop),

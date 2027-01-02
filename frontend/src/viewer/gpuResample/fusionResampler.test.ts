@@ -259,3 +259,18 @@ describe("負例: どの段階の失敗も CPU に戻り、理由が記録され
     expect(r.ctl.compute(r.req()).engine).toBe("cpu");
   });
 });
+
+describe("傾いた前景は GPU に渡さない", () => {
+  it("理由 sheared で CPU。値は CPU のまま", async () => {
+    const r = rig();
+    const flat = makeFusionFixtureFg();
+    const fg = { ...flat, slices: flat.slices.map((s, k) => ({ ...s, ipp: [s.ipp[0] + 0.7 * k, s.ipp[1], s.ipp[2]] as [number, number, number] })) };
+    const req = r.req({ fgPartial: fg, prefetchAll: async () => fg, fgFull: () => fg });
+    r.ctl.compute(req);
+    for (let i = 0; i < 5; i++) await tick();
+    const got = r.ctl.compute(req);
+    expect([got.engine, got.reason]).toEqual(["cpu", "sheared"]);
+    expect(r.gpu.uploads).toBe(0);
+    expect(Buffer.from(got.values.buffer).equals(Buffer.from(computeFusionSlice(fg, req.bg, null).buffer))).toBe(true);
+  });
+});
