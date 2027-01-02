@@ -15,6 +15,11 @@
   - sharp: soft に標準偏差 45 HU の雑音を足したもの（鋭い再構成関数に相当。LUNG・1.25 mm）
   - other: sharp と同じ画素で、スライス厚の属性だけ 2.5 mm（条件外の検査用）
   真値（−950 HU 未満の割合）は、作った肺のボクセルを数えて出す（測る側の計算は使わない）。
+- --followup: 経時比較の検査用の 3 検査（別の患者 ID。GE・STANDARD・1.25 mm）。肺の中は一様
+  - first（2025-06-01）: 肺を 0.93 倍に縮めた形、−820 HU（密度 180 g/L）
+  - second（2026-11-01）: 元の大きさの肺。first の肺の質量（密度 × ボクセル数）を保って薄めた CT 値
+  - sharp（2026-03-01）: second と同じ画素で、再構成関数の属性だけ LUNG（条件が違う記録の検査用）
+  真値は、作った肺のボクセル数と入れた CT 値（測る側の計算は使わない）。
 """
 import json
 import os
@@ -27,6 +32,7 @@ from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, generate_uid
 out = sys.argv[1]
 large = "--large" in sys.argv
 norm = "--norm" in sys.argv
+followup = "--followup" in sys.argv
 SLOPE, INTERCEPT = 1.0, -1024.0
 
 # 直方体 (名前, 側, HU, k0, k1, j0, j1, i0, i1)。chest の添字・半開区間
@@ -39,7 +45,7 @@ BOXES = [
 ]
 
 
-def volume(nx, ny, nz, sx, sy, sz, lungs=True):
+def volume(nx, ny, nz, sx, sy, sz, lungs=True, scale=1.0):
     ox, oy, oz = -(nx - 1) * sx / 2, -(ny - 1) * sy / 2, -(nz - 1) * sz / 2
     x = (ox + np.arange(nx) * sx)[None, :]
     y = (oy + np.arange(ny) * sy)[:, None]
@@ -50,7 +56,7 @@ def volume(nx, ny, nz, sx, sy, sz, lungs=True):
         v = np.where((x / 150) ** 2 + (y / 112) ** 2 <= 1, 40, -1000).astype(np.int16)
         if lungs:
             for side, c, r in (("right", (-85, 0, -5), (55, 70, 110)), ("left", (82, 0, -5), (47, 65, 105))):
-                m = ((x - c[0]) / r[0]) ** 2 + ((y - c[1]) / r[1]) ** 2 + ((z - c[2]) / r[2]) ** 2 <= 1
+                m = ((x - c[0]) / (r[0] * scale)) ** 2 + ((y - c[1]) / (r[1] * scale)) ** 2 + ((z - c[2]) / (r[2] * scale)) ** 2 <= 1
                 v[m] = -850
                 sides[side] += int(m.sum())
             if z >= 40:
@@ -62,7 +68,7 @@ def volume(nx, ny, nz, sx, sy, sz, lungs=True):
     return hu, (ox, oy, oz), sides
 
 
-def write(folder, hu, origin, spacing, study, number, description, maker="SIEMENS", kernel="B31f", thickness=None):
+def write(folder, hu, origin, spacing, study, number, description, maker="SIEMENS", kernel="B31f", thickness=None, date="20261101", patient_id="LUNGPHANTOM01"):
     os.makedirs(folder, exist_ok=True)
     series, frame = generate_uid(), generate_uid()
     nz, ny, nx = hu.shape
@@ -78,9 +84,9 @@ def write(folder, hu, origin, spacing, study, number, description, maker="SIEMEN
         ds.StudyInstanceUID, ds.SeriesInstanceUID, ds.FrameOfReferenceUID = study, series, frame
         # 日本語の氏名（JIS の文字集合）。書き出した文書で化けないことを見る
         ds.SpecificCharacterSet = ["", "ISO 2022 IR 87"]
-        ds.PatientName, ds.PatientID = "Phantom^LungDensity=肺^模型", "LUNGPHANTOM01"
+        ds.PatientName, ds.PatientID = "Phantom^LungDensity=肺^模型", patient_id
         ds.PatientBirthDate, ds.PatientSex = "19610203", "O"
-        ds.StudyDate = ds.SeriesDate = "20261101"
+        ds.StudyDate = ds.SeriesDate = date
         ds.StudyTime = ds.SeriesTime = "101500"
         ds.Modality = "CT"
         ds.Manufacturer, ds.ConvolutionKernel, ds.KVP = maker, kernel, 120
@@ -124,6 +130,26 @@ if norm:
     other_uid, _, _ = series(sharp_f, "other", 3, "LUNG", 2.5)
     truth.update(softSeriesUid=soft_uid, sharpSeriesUid=sharp_uid, otherSeriesUid=other_uid,
                  softLaaPercent=soft_laa, sharpLaaPercent=sharp_laa, softMeanHu=soft_mean, sharpMeanHu=sharp_mean)
+elif followup:
+    maker, pid = "GE MEDICAL SYSTEMS", "LUNGPHANTOM02"
+    small, origin, n1 = volume(160, 128, 120, 2.0, 2.0, 2.5, scale=0.93)
+    full, _, n2 = volume(160, 128, 120, 2.0, 2.0, 2.5)
+    count1, count2 = n1["right"] + n1["left"], n2["right"] + n2["left"]
+    hu1 = -820
+    # first の肺の質量（密度 [g/L] × ボクセル数）を保って、大きい肺に薄める。CT 値は整数にしか入らない
+    hu2 = int(round((hu1 + 1000) * count1 / count2 - 1000))
+    small[small == -850] = hu1
+    full[full == -850] = hu2
+    studies = {name: generate_uid() for name in ("first", "second", "sharp")}
+    uids = {
+        "first": write(os.path.join(out, "first"), small, origin, (2.0, 2.0, 2.5), studies["first"], 1, "FOLLOWUP PHANTOM FIRST", maker, "STANDARD", 1.25, "20250601", pid),
+        "second": write(os.path.join(out, "second"), full, origin, (2.0, 2.0, 2.5), studies["second"], 1, "FOLLOWUP PHANTOM SECOND", maker, "STANDARD", 1.25, "20261101", pid),
+        "sharp": write(os.path.join(out, "sharp"), full, origin, (2.0, 2.0, 2.5), studies["sharp"], 1, "FOLLOWUP PHANTOM SHARP", maker, "LUNG", 1.25, "20260301", pid),
+    }
+    voxel_ml = 2.0 * 2.0 * 2.5 / 1000
+    truth = {"studies": studies, "series": uids, "patientId": pid, "hu": {"first": hu1, "second": hu2},
+             "volumeMl": {"first": count1 * voxel_ml, "second": count2 * voxel_ml},
+             "massG": {"first": (hu1 + 1000) * count1 * voxel_ml / 1000, "second": (hu2 + 1000) * count2 * voxel_ml / 1000}}
 elif large:
     hu, origin, _ = volume(512, 512, 600, 0.7, 0.7, 0.5)
     truth["largeSeriesUid"] = write(os.path.join(out, "large"), hu, origin, (0.7, 0.7, 0.5), study, 3, "LUNG PHANTOM LARGE")
