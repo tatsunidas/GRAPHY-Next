@@ -799,7 +799,7 @@ export interface GraphyDesktop {
   /** Colab: Google でログイン（利用者のブラウザが開く）。 */
   computeColabSignIn?: () => Promise<{ ok: boolean; email?: string | null; error?: string }>;
   /** Colab: ログアウト（確保したランタイムを解放し、Google 側の許可も取り消す）。 */
-  computeColabSignOut?: () => Promise<{ ok: boolean; error?: string }>;
+  computeColabSignOut?: () => Promise<{ ok: boolean; error?: string; canceled?: boolean }>;
   /** Colab: プランと、選べるランタイムの種類。 */
   computeColabSpecs?: () => Promise<ColabSpecsResult>;
   /** Colab: その接続先のランタイムを確保する（済んでいれば何もしない）。データは送らない。 */
@@ -809,8 +809,8 @@ export interface GraphyDesktop {
    * error: local-unavailable（`reasons` に理由）/ server-exited / canceled / push-failed ほか
    */
   computeLocalEnsure?: () => Promise<{ ok: boolean; endpointId?: string; error?: string; reasons?: string[] }>;
-  /** Colab: ランタイムを解放する。 */
-  computeColabRelease?: (id: string) => Promise<{ ok: boolean; released?: boolean; error?: string }>;
+  /** Colab: ランタイムを解放する。実行中のジョブがあれば main が確認し、やめたら canceled。 */
+  computeColabRelease?: (id: string) => Promise<{ ok: boolean; released?: boolean; error?: string; canceled?: boolean }>;
   /**
    * 既定の計算機を用意する（計算機が 1 つも無く、Google にログイン済みなら Colab の GPU T4 を足す。足すのは main）。
    * error: colab-not-configured / colab-signin-required / t4-not-available / config-unreadable

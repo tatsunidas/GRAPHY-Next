@@ -113,7 +113,7 @@ ipcMain.on("compute-consent:decide", (e, approve) => {
   // 🔴 この窓以外からの決定は受け付けない（レンダラ＝プラグインは送れない）
   const entry = open.get(e.sender.id);
   if (!entry) return;
-  entry.finish(approve === true);
+  entry.finish(approve === true, "button");
 });
 
 function busy() {
@@ -125,7 +125,8 @@ function busy() {
  * @param parent  親ウィンドウ（無ければ null）
  * @param detail  backend の EgressRequest（main が取り直したもの）
  * @param locale  "ja" | "en"
- * @returns Promise<boolean> 送信してよいなら true
+ * @returns Promise<{ approve: boolean, via: "button"|"timeout"|"closed", shownMs: number|null }>
+ *   approve＝送信してよい。via と shownMs（窓を表示していた時間。表示していなければ null）は監査に残す
  */
 function ask(parent, detail, locale) {
   return new Promise((resolve) => {
@@ -149,21 +150,25 @@ function ask(parent, detail, locale) {
     });
     const id = win.webContents.id;
     let done = false;
-    const timer = setTimeout(() => finish(false), TIMEOUT_MS);
-    function finish(approve) {
+    let shownAt = null;
+    const timer = setTimeout(() => finish(false, "timeout"), TIMEOUT_MS);
+    function finish(approve, via) {
       if (done) return;
       done = true;
       clearTimeout(timer);
       open.delete(id);
       if (!win.isDestroyed()) win.destroy();
-      resolve(approve);
+      resolve({ approve, via, shownMs: shownAt === null ? null : Date.now() - shownAt });
     }
     open.set(id, { finish, payload: { detail, strings: STRINGS[locale] || STRINGS.ja } });
     // 窓の外へは出さない（リンクも新しい窓も開かない）
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", (ev) => ev.preventDefault());
-    win.on("closed", () => finish(false));
-    win.once("ready-to-show", () => win.show());
+    win.on("closed", () => finish(false, "closed"));
+    win.once("ready-to-show", () => {
+      shownAt = Date.now();
+      win.show();
+    });
     win.loadFile(path.join(__dirname, "computeConsent.html"));
   });
 }

@@ -186,7 +186,8 @@ export function ComputePanel() {
   const colabSignOut = () =>
     run(async () => {
       if (!window.confirm(t("settings.compute.colab.signOutConfirm"))) return;
-      await d.computeColabSignOut!();
+      // 実行中のジョブがあって利用者がやめたときは、ログインしたまま
+      if ((await d.computeColabSignOut!()).canceled) return;
       setColabSpecs(null);
       setMessage(t("settings.compute.colab.signedOut"));
       await refresh();
@@ -216,8 +217,7 @@ export function ComputePanel() {
 
   const colabRelease = (e: ComputeEndpointEntry) =>
     run(async () => {
-      await d.computeColabRelease!(e.id);
-      setMessage(t("settings.compute.colab.released"));
+      if (!(await d.computeColabRelease!(e.id)).canceled) setMessage(t("settings.compute.colab.released"));
       await refresh();
     });
 
