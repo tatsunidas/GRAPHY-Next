@@ -548,7 +548,7 @@ export function FusionImageViewer({
         onDrawWindowRef.current?.({ center, width, tone: drawTone });
         drawValues(fusionPixels, bgCols, bgRows, center, width, activeLut, drawTone);
         // 背景の画素格子に載った前景値。位置合わせを掛けているなら**ワープ後・補間後**の値。
-        setFusionProbeData(viewportId, { values: fusionPixels, cols: bgCols, rows: bgRows, ...probeMetaOf(fgSampleId), label: probeLabel, exactAt: resampled.exactAt });
+        setFusionProbeData(viewportId, { values: fusionPixels, cols: bgCols, rows: bgRows, ...probeMetaOf(fgSampleId), label: probeLabel, baseImageId, exactAt: resampled.exactAt });
         setIsoGrid({ values: fusionPixels, cols: bgCols, rows: bgRows });
       } else {
         // ── 非空間フォールバック: 比例 Z で前景スライスを base 矩形にストレッチ ──
@@ -571,7 +571,7 @@ export function FusionImageViewer({
         drawValues(values, cols, rows, center, width, activeLut, renderTone(fgId));
         // 非空間フォールバックは前景自身の格子。読み出し側（sampleFusionValue）が base 格子との
         // 比例で対応づける（引き伸ばして重ねているのと同じ対応）。
-        setFusionProbeData(viewportId, { values, cols, rows, ...probeMetaOf(fgId), label: probeLabel });
+        setFusionProbeData(viewportId, { values, cols, rows, ...probeMetaOf(fgId), label: probeLabel, baseImageId });
         setIsoGrid(null); // 幾何なし: 背景の格子に載らないので等値線は出さない
       }
     } finally {

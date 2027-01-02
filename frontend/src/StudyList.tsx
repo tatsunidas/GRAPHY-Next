@@ -37,6 +37,8 @@ import { DicomDate } from "./i18n/dateFormat";
 import { AlbumMissing, AlbumSelectionBar } from "./albums/AlbumSelectionBar";
 import { missingUids, type AlbumView } from "./albums/albumView";
 import { StudyActionsBar } from "./mainscreen/StudyActionsBar";
+import { emptyConditions } from "./mainscreen/emptyConditions";
+import { ymd } from "./mainscreen/savedSearch";
 import { fetchHiddenStudies } from "./dbadmin/hiddenApi";
 
 const PAGE_SIZE = 50;
@@ -83,6 +85,7 @@ export function StudyList({
   onShowHiddenChange,
   onStudiesChanged,
   onCheckedChange,
+  onClearPeriod,
 }: {
   filters?: StudyFilters | null;
   reloadKey?: number;
@@ -127,6 +130,8 @@ export function StudyList({
    * 「チェックしたスタディ」を対象にする操作へ渡すために使う。行の選択（クリック）とは別。
    */
   onCheckedChange?: (checkedStudies: Study[]) => void;
+  /** 0 件の案内の「期間の条件を外す」。無ければボタンを出さない。 */
+  onClearPeriod?: () => void;
 }) {
   const { t } = useI18n();
   // 取得は hooks/useStudies に集約（モバイルシェルと共有。fw/mobile-ui-design.md §3.5）。
@@ -224,6 +229,7 @@ export function StudyList({
     });
   // アルバムにあるのに一覧に出てこなかった（削除された）UID。取得が済んだ一覧に対してだけ数える。
   const missing = albumView && studies && !error ? missingUids(albumView.uids, studies) : [];
+  const empty = studies && studies.length === 0 && filters ? emptyConditions(filters, ymd(new Date()), t) : null;
 
   return (
     <section style={{ marginTop: 28 }}>
@@ -274,7 +280,22 @@ export function StudyList({
       {!connecting && filters == null && <div style={{ color: "#888" }}>{t("study.prompt")}</div>}
       {error && <div style={{ color: "#b00020" }}>{t("common.fetchError", { error })}</div>}
       {!connecting && filters != null && !error && !studies && <div>{t("common.loading")}</div>}
-      {studies && studies.length === 0 && <div style={{ color: "#666" }}>{t("study.empty")}</div>}
+      {studies && studies.length === 0 && !empty && <div style={{ color: "#666" }}>{t("study.empty")}</div>}
+      {empty && (
+        <div data-testid="study-empty-conditions" style={emptyBox}>
+          <div style={{ fontWeight: 600 }}>{t("study.empty.filtered")}</div>
+          <div>{t("study.empty.conditions")}</div>
+          {empty.lines.map((line) => (
+            <div key={line}>・{line}</div>
+          ))}
+          {manageable && !showHidden && !!hiddenUids?.size && <div>・{t("study.empty.hidden")}</div>}
+          {empty.hasPeriod && onClearPeriod && (
+            <button type="button" data-testid="study-empty-clear-period" style={emptyButton} onClick={onClearPeriod}>
+              {t("study.empty.clearPeriod")}
+            </button>
+          )}
+        </div>
+      )}
 
       <AlbumSelectionBar
         selected={Array.from(checked)}
@@ -839,3 +860,22 @@ function ColumnTd({ column, cell }: { column: ListColumn; cell: ColumnCell | und
     </td>
   );
 }
+
+const emptyBox: React.CSSProperties = {
+  border: "1px solid #cfd8e3",
+  borderRadius: 8,
+  padding: "14px 16px",
+  background: "#fff",
+  fontSize: 14,
+  lineHeight: 1.7,
+};
+const emptyButton: React.CSSProperties = {
+  marginTop: 10,
+  padding: "7px 16px",
+  border: "none",
+  borderRadius: 6,
+  background: "#0b5cad",
+  color: "#fff",
+  cursor: "pointer",
+  fontSize: 14,
+};

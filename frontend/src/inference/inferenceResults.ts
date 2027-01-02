@@ -4,6 +4,7 @@
  */
 // 推論サーバーの結果のうち、プラグインがサーバーの応答から組み立てるもの（点・箱・数値・分類・文章）の検査。
 // 外れたら丸めず・切り詰めず、まるごと断る（fw/inference-server-design.md）。
+import { neutralizeFormula } from "../viewer/roiStatsCsv";
 import type {
   PluginAnnotationItem,
   PluginExportGrid,
@@ -128,7 +129,7 @@ export function checkReport(r: PluginInferenceReport): Checked<CheckedReport> {
 /** CSV。表計算ソフトが式として読む先頭の文字には ' を付ける。 */
 export function reportCsv(r: CheckedReport, model: string): string {
   const cell = (s: string) => {
-    const safe = /^[=+\-@\t\r]/.test(s) && !/^-?\d/.test(s) ? `'${s}` : s;
+    const safe = neutralizeFormula(s);
     return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
   };
   const rows = [["kind", "name", "value", "unit", "model"]];

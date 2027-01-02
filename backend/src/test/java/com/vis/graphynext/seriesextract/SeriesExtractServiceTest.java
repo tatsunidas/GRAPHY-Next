@@ -246,4 +246,26 @@ class SeriesExtractServiceTest {
         assertTrue(Files.exists(dest.resolve("extracted_series_list.csv")), "連番オフは一覧 CSV");
         assertTrue(Files.readString(dest.resolve("series_datasheet.csv")).contains("SE2"));
     }
+
+    @Test
+    void csvs_neutralize_formula_like_text() throws Exception {
+        Attributes a = DicomPhantomFactory.scImage("=1+1", "ST.FX", "FX1", "FX1.sop0");
+        a.setString(Tag.Modality, VR.CS, "MR");
+        a.setString(Tag.SeriesDescription, VR.LO, "@SUM(A1)");
+        a.setString(Tag.SOPClassUID, VR.UI, UID.MRImageStorage);
+        storage.ingest(DicomPhantomFactory.writeFile(
+                Files.createTempFile("phantom", ".dcm"), a, UID.ExplicitVRLittleEndian));
+
+        Path dest = Files.createTempDirectory("sx-dest-formula-");
+        service.copyToFolder(List.of("ST.FX"), List.of(), null, dest.toString(), false);
+        String sheet = Files.readString(dest.resolve("series_datasheet.csv"));
+        String[] row = sheet.split("\r\n")[1].split(",");
+        assertEquals("'=1+1", row[0]);
+        assertTrue(List.of(row).contains("'@SUM(A1)"), sheet);
+        assertTrue(Files.readString(dest.resolve("extracted_series_list.csv")).split("\n")[1].startsWith("'=1+1_"));
+
+        Path renamed = Files.createTempDirectory("sx-dest-formula-seq-");
+        service.copyToFolder(List.of("ST.FX"), List.of(), null, renamed.toString(), true);
+        assertTrue(Files.readString(renamed.resolve("mapping_table.csv")).split("\n")[1].startsWith("'=1+1_"));
+    }
 }
