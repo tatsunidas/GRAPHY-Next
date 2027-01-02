@@ -38,15 +38,17 @@ public class ComputeInternalController {
     private final ComputeEgressService egress;
     private final ComputeJobRecovery recovery;
     private final InferenceService inference;
+    private final ComputeJobRunner runner;
 
     public ComputeInternalController(ComputeEndpointRegistry registry, ComputeConnectionTester tester,
                                      ComputeEgressService egress, ComputeJobRecovery recovery,
-                                     InferenceService inference) {
+                                     InferenceService inference, ComputeJobRunner runner) {
         this.registry = registry;
         this.tester = tester;
         this.egress = egress;
         this.recovery = recovery;
         this.inference = inference;
+        this.runner = runner;
     }
 
     public record EndpointsBody(List<ComputeEndpointRegistry.Incoming> endpoints) {
@@ -81,20 +83,27 @@ public class ComputeInternalController {
         return egress.detail(id).<ResponseEntity<?>>map(ResponseEntity::ok).orElse(ResponseEntity.notFound().build());
     }
 
-    public record DecisionBody(boolean approve, String contentHash) {
+    public record DecisionBody(boolean approve, String contentHash, String via, Long shownMs) {
     }
 
     /** main の同意画面の結果。承認は見せた内容のハッシュと一致するときだけ通る。 */
     @PostMapping("/egress/{id}/decision")
     public ResponseEntity<Map<String, Object>> egressDecision(@PathVariable String id, @RequestBody DecisionBody body) {
+        ConsentRoute route = body == null ? ConsentRoute.UNKNOWN : new ConsentRoute(body.via(), body.shownMs());
         if (id.startsWith(InferenceService.TICKET_PREFIX)) {
-            return inference.decide(id, body != null && body.approve(), body == null ? null : body.contentHash())
+            return inference.decide(id, body != null && body.approve(), body == null ? null : body.contentHash(), route)
                     ? ResponseEntity.ok(Map.of("ok", true, "status", body.approve() ? "APPROVED" : "DENIED"))
                     : ResponseEntity.status(409).body(Map.of("ok", false, "error", "not-pending-or-changed"));
         }
-        return egress.decide(id, body != null && body.approve(), body == null ? null : body.contentHash())
+        return egress.decide(id, body != null && body.approve(), body == null ? null : body.contentHash(), route)
                 .<ResponseEntity<Map<String, Object>>>map(s -> ResponseEntity.ok(Map.of("ok", true, "status", s.name())))
                 .orElse(ResponseEntity.status(409).body(Map.of("ok", false, "error", "not-pending-or-changed")));
+    }
+
+    /** 利用者が GPU の解放を選んだ（main が解放する直前に呼ぶ）。その計算機の実行中のジョブを失敗にする。 */
+    @PostMapping("/endpoints/{id}/releasing")
+    public Map<String, Object> releasing(@PathVariable String id) {
+        return Map.of("ok", true, "jobs", runner.releasing(id));
     }
 
     /** 接続テスト。実行するコードは {@link ComputeConnectionTester#PROBE} の定数だけ。 */

@@ -383,13 +383,23 @@ class InferenceServiceTest {
 
     // ── 負例 ─────────────────────────────────────────────────
 
+    private String auditText() {
+        try {
+            return Files.readString(audit);
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
     @Test
     void nothingIsSentWithoutConsent() {
         InferenceService.Prepared p = service.prepare("plg", "作例", "nn", STUDY, CT_SERIES);
         assertEquals("not-approved", reason(() -> service.open("plg", p.requestId())));
         assertFalse(service.decide(p.requestId(), true, "another-hash"));
         assertEquals("not-approved", reason(() -> service.open("plg", p.requestId())));
-        assertTrue(service.decide(p.requestId(), false, null));
+        assertTrue(service.decide(p.requestId(), false, null, new ConsentRoute("closed", 2500L)));
+        assertTrue(auditText().lines().anyMatch(l -> l.contains("inference-denied") && l.contains("\"via\":\"closed\"")
+                && l.contains("\"shownMs\":2500")));
         assertEquals("unknown-session", reason(() -> service.open("plg", p.requestId())));
         assertEquals(0, count("claim"));
         assertEquals(0, count("set_image"));

@@ -52,6 +52,7 @@ const dict: Record<string, string> = {
   "computeJobs.reason.dataset-expired": "Data expired",
   "computeJobs.reason.outputs-too-large": "Results too large",
   "computeJobs.reason.interrupted": "Interrupted by restart",
+  "computeJobs.reason.runtime-released": "Interrupted because the GPU was released while the job was running.",
   "computeJobs.reason.internal": "Internal error",
   "computeJobs.cleanup.ok": "Remote work folder removed",
   "computeJobs.cleanup.pending": "Remote work folder cleanup pending",

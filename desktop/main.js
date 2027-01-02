@@ -96,6 +96,8 @@ const { createMcpPacs } = require("./mcpPacs");
 const { createMcpDicomSend } = require("./mcpDicomSend");
 const { createMcpRecipe } = require("./mcpRecipe");
 const computeConsent = require("./computeConsent");
+const computeRelease = require("./computeRelease");
+const computeReleaseConfirm = require("./computeReleaseConfirm");
 const computeKeepAwake = require("./computeKeepAwake").create(powerSaveBlocker);
 const { createColabAuth, REFRESH_KEY: COLAB_REFRESH_KEY } = require("./colabAuth");
 const { createColabApi } = require("./colabApi");
@@ -3215,9 +3217,27 @@ ipcMain.handle("graphy:compute-colab-status", async () => ({
 // Google でログイン（利用者のブラウザで）
 ipcMain.handle("graphy:compute-colab-signin", async () => (colabAuth ? colabAuth.signIn() : { ok: false, error: "not-ready" }));
 
+/**
+ * 解放してよいか。実行中のジョブがあれば、main の窓で利用者に聞く（computeRelease.js）。
+ * @param ids  解放しようとしている計算機（ランタイムを確保していないものは除いて見る）
+ */
+function confirmColabRelease(ids, parent) {
+  const held = colabRuntimes.endpoints().filter((e) => ids.includes(e.id));
+  const locale = String(app.getLocale() || "").startsWith("ja") ? "ja" : "en";
+  return computeRelease.guard({
+    ids: held.map((e) => e.id),
+    call: computeBridge.call,
+    confirm: ({ jobs }) => computeReleaseConfirm.ask(parent, { jobs, labels: held.map((e) => e.label || e.id) }, locale),
+  });
+}
+const heldColabIds = () => colabRuntimes.endpoints().map((e) => e.id);
+
 // ログアウト（確保したランタイムを解放してから、Google 側の許可も取り消す）
-ipcMain.handle("graphy:compute-colab-signout", async () => {
+ipcMain.handle("graphy:compute-colab-signout", async (e) => {
   if (!colabAuth) return { ok: false, error: "not-ready" };
+  if (!(await confirmColabRelease(heldColabIds(), BrowserWindow.fromWebContents(e.sender)))) {
+    return { ok: false, canceled: true };
+  }
   await colabRuntimes.releaseAll();
   return colabAuth.signOut();
 });
@@ -3247,7 +3267,14 @@ ipcMain.handle("graphy:compute-colab-ensure", async (_e, id) => {
   }
 });
 
-ipcMain.handle("graphy:compute-colab-release", async (_e, id) => colabRuntimes.release(String(id || "")));
+// 設定の［解放する］と、プラグインからの解放（H61）
+ipcMain.handle("graphy:compute-colab-release", async (e, id) => {
+  const target = String(id || "");
+  if (!(await confirmColabRelease([target], BrowserWindow.fromWebContents(e.sender)))) {
+    return { ok: true, released: false, canceled: true };
+  }
+  return colabRuntimes.release(target);
+});
 
 /**
  * 既定の計算機を用意する（計算機が 1 つも無く、Google にログイン済みなら Colab の T4 を 1 本だけ足す）。
@@ -3369,6 +3396,10 @@ ipcMain.handle("graphy:compute-endpoints-set", async (e, cfg) => {
   // 消した接続先のトークンは残さない
   const keep = new Set(checked.endpoints.map((x) => x.id));
   const removed = computeEndpoints.get().endpoints.filter((x) => !keep.has(x.id));
+  const removedColab = removed.filter((x) => x.kind === "colab").map((x) => x.id);
+  if (!(await confirmColabRelease(removedColab, BrowserWindow.fromWebContents(e.sender)))) {
+    return { ok: false, canceled: true, problems: [] };
+  }
   // 未移行のファイルは、この保存で初めて既定（旧い規則で今効いているもの）を書く。読むだけでは書き換えない。
   const cur = computeEndpoints.get();
   const migrate = cur.defaultId === undefined ? { defaultId: effectiveDefaultId(undefined, cur.endpoints.map(withHasToken)) } : {};
@@ -3490,9 +3521,9 @@ ipcMain.handle("graphy:compute-confirm", async (e, requestId) => {
   if (!d.ok || !d.body) return { ok: false, error: "not-pending" };
   const parent = BrowserWindow.fromWebContents(e.sender);
   const locale = String(app.getLocale() || "").startsWith("ja") ? "ja" : "en";
-  const approve = await computeConsent.ask(parent, d.body, locale);
-  const r = await computeBridge.decideEgress(id, approve, d.body.contentHash);
-  console.log(`[compute] consent ${id} plugin=${d.body.pluginId} endpoint=${d.body.endpointId} approve=${approve} ok=${r.ok}`);
+  const { approve, via, shownMs } = await computeConsent.ask(parent, d.body, locale);
+  const r = await computeBridge.decideEgress(id, approve, d.body.contentHash, { via, shownMs });
+  console.log(`[compute] consent ${id} plugin=${d.body.pluginId} endpoint=${d.body.endpointId} approve=${approve} via=${via} ok=${r.ok}`);
   if (!approve) return { ok: true, approved: false };
   return r.ok ? { ok: true, approved: true } : { ok: false, error: "decision-rejected" };
 });
@@ -4062,7 +4093,9 @@ app.on("render-process-gone", (_e, wc, details) => {
   dialog
     .showMessageBox(win, { type: "warning", buttons: d.buttons, defaultId: 0, cancelId: 0, title: "表示が異常終了しました", message: d.message, detail: d.detail })
     .then(async (r) => {
-      if (r.response === d.releaseIndex && colabRuntimes) await colabRuntimes.releaseAll();
+      if (r.response === d.releaseIndex && colabRuntimes && (await confirmColabRelease(heldColabIds(), win))) {
+        await colabRuntimes.releaseAll();
+      }
     })
     .catch((err) => console.warn("[renderer-recovery] 案内の表示に失敗:", err && err.message));
 });

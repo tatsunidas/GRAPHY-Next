@@ -35,6 +35,8 @@ export interface DesktopLaunchOptions {
    * 先に `frontend` を `npm run build` して `desktop/renderer` へ写しておくこと。
    */
   production?: boolean;
+  /** main.js より先に読み込むモジュール（Electron の `-r`）。main の `fetch` を偽物へ差し替える検査用。 */
+  mainPreload?: string;
 }
 
 export class DesktopDriver implements Driver {
@@ -154,7 +156,7 @@ export class DesktopDriver implements Driver {
 
     this.electronApp = await electron.launch({
       executablePath: electronPath,
-      args: [DESKTOP_DIR, ...(this.launchOptions.extraElectronArgs ?? [])],
+      args: [...(this.launchOptions.mainPreload ? ["-r", this.launchOptions.mainPreload] : []), DESKTOP_DIR, ...(this.launchOptions.extraElectronArgs ?? [])],
       cwd: DESKTOP_DIR,
       env: launchEnv as Record<string, string>,
     });
