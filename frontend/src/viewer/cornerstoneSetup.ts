@@ -9,6 +9,7 @@
 import { init as coreInit, cache } from "@cornerstonejs/core";
 import dicomImageLoader from "@cornerstonejs/dicom-image-loader";
 import { installXaLoaderGuard } from "./xaLoaderGuard";
+import { installOverlayMatch } from "./overlayMatch";
 import { registerModalityLutProvider } from "./modalityLut";
 import { geometrySourceOf, registerFunctionalGroupValuesProvider } from "./enhancedFunctionalGroups";
 import {
@@ -200,6 +201,7 @@ export function ensureCornerstoneInitialized(): Promise<void> {
       const maxWebWorkers = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1));
       dicomImageLoader.init({ maxWebWorkers });
       installXaLoaderGuard();
+      installOverlayMatch();
       registerModalityLutProvider();
       registerFunctionalGroupValuesProvider(
         (url) => dicomImageLoader.wadouri.dataSetCacheManager.get(url),

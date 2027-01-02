@@ -3,6 +3,7 @@
  *
  * 実行:  cd automator && GRAPHY_TEST_PYTHON=<python> npx tsx src/spike/segFrameCheck.ts
  *   塗りはフレームごとに形が違う。表示中の並びの何番目に何画素あるかと、書き出した SEG の画素で確かめる。
+ *   内部の画素数が正しくても表示がずれる不具合があるので、超音波（向きの情報なし）は画面の画素でも確かめる。
  *   出力  automator/.results/seg-frame-check/（撮影画像）
  *
  * 前提: backend jar・python（numpy・pydicom）。
@@ -139,6 +140,42 @@ async function main(): Promise<void> {
     return text;
   }
   let lastResult = "";
+  /**
+   * 画面に塗りの色が出ている画素を、画像の画素の面積に換算して数える。
+   * inRect はフレーム番号（1 始まり）の形の中にある分、total は画面全体。
+   */
+  async function screenPaint(v: Page): Promise<{ total: number; inRect: Record<number, number> }> {
+    const rects = JSON.stringify(synth.rects);
+    return (await v.evaluate(`(() => {
+      const g = window.__graphyDebug.getViewportGeometry()[0];
+      const c = document.querySelector('[data-testid="viewer2d-canvas-host"] canvas');
+      const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      const dpr = c.width / c.clientWidth;
+      const s = (c.clientHeight / (2 * g.camera.parallelScale)) * dpr;
+      const [fx, fy] = g.camera.focalPoint;
+      const rects = ${rects};
+      const inRect = Object.fromEntries(Object.keys(rects).map((k) => [k, 0]));
+      let total = 0;
+      for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+        const i = (y * c.width + x) * 4;
+        if (d[i] - d[i + 1] <= 30) continue;
+        total++;
+        const px = fx + (x + 0.5 - c.width / 2) / s, py = fy + (y + 0.5 - c.height / 2) / s;
+        for (const [k, q] of Object.entries(rects)) {
+          if (px >= q.x - 1.5 && px <= q.x + q.w + 0.5 && py >= q.y - 1.5 && py <= q.y + q.h + 0.5) inRect[k]++;
+        }
+      }
+      return { total: Math.round(total / (s * s)), inRect: Object.fromEntries(Object.entries(inRect).map(([k, n]) => [k, Math.round(n / (s * s))])) };
+    })()`)) as { total: number; inRect: Record<number, number> };
+  }
+  const near = (got: number, want: number) => want === 0 ? got <= 10 : Math.abs(got - want) <= want * 0.2;
+  /** 並びの番号 k を表示し、画面にフレーム f の形だけが塗られていることを確かめる。 */
+  async function checkScreenFrame(v: Page, k: number, f: number, name: string, label: string): Promise<void> {
+    await shotSlice(v, k, name);
+    const p = await screenPaint(v);
+    const ok = near(p.total, area(f)) && Object.entries(p.inRect).every(([n, a]) => near(a, Number(n) === f ? area(f) : 0));
+    check(ok, `★ 画面: ${label}（フレーム ${f} の形だけが出る）`, { ...p, want: area(f) });
+  }
   /** 表示中の 1 枚を、並びの番号を指定して撮る。 */
   async function shotSlice(v: Page, k: number, name: string): Promise<void> {
     const slider = v.locator('[data-testid="dim-slider-z"], [data-testid="dim-slider-t"]').first();
@@ -166,6 +203,7 @@ async function main(): Promise<void> {
     let got = await waitCounts(v, enhWant);
     check(JSON.stringify(got) === JSON.stringify(enhWant), "★ 取り込み: 各フレームに自分の形が入る", { got, want: enhWant, result: lastResult });
     await shot(v, "1-imported");
+    for (const k of [1, 4, 1]) await checkScreenFrame(v, k, nf - k, `1-enh-slice${k}`, `向きのある画像（対照）のスライス ${k}`);
 
     console.log("\n[2] 位置だけの SEG（参照元なし）→ 保存 → 開き直し");
     await load(synth.enh);
@@ -260,7 +298,10 @@ async function main(): Promise<void> {
     got = await waitCounts(v, usWant);
     check(JSON.stringify(got) === JSON.stringify(usWant), "★ 取り込み: 各フレームに自分の形", { got, want: usWant, result: lastResult });
     await shot(v, "6-us-imported");
-    for (const k of [0, synth.us.frames - 1]) await shotSlice(v, k, `6-us-slice${k}`);
+    // 取り込んだ直後（送る前）→ 順に送る → 1 枚目へ戻る
+    const first = await screenPaint(v);
+    check(near(first.total, area(1)) && near(first.inRect[1], area(1)), "★ 画面: 取り込んだ直後の 1 枚目に、1 枚目の形だけが出る", { ...first, want: area(1) });
+    for (const [n, k] of [1, 2, 3, 0, 2, 0].entries()) await checkScreenFrame(v, k, k + 1, `6-us-${n}-frame${k + 1}`, `送り ${n + 1} 回目`);
     await v.waitForTimeout(2_000);
     await v.close();
     check((await savedMasks()).length === 0, "★ 患者座標の無い画像の塗りは保存しない", (await savedMasks()).length);
@@ -319,6 +360,34 @@ async function main(): Promise<void> {
     const brushed = (await savedMasks())[0]?.input.segments[0]?.frames.map((f) => f.referencedFrameNumbers?.[0]);
     check(JSON.stringify(brushed) === JSON.stringify([nf - 1, nf - 3]), "★ 保存のフレーム番号が塗ったスライスのもの", brushed);
     await shotSlice(v, 3, "8-brush-restored-slice3");
+    await v.close();
+
+    console.log("\n[9] 超音波の動画: 筆で 1 枚目と 3 枚目に塗る");
+    patientKey = "FRAMEUS";
+    await load(synth.us);
+    v = await openViewer();
+    await openRoiManager(v);
+    await v.getByTestId("viewer2d-menu-roiTools").click();
+    await v.getByRole("button", { name: /ROI ブラシ|ROI Brush/ }).first().click();
+    await v.waitForTimeout(1_500);
+    for (const [k, length, dy] of [[0, 0.05, 0.5], [2, 0.12, 0.65]] as const) {
+      await v.getByTestId("cine-seek").fill(String(k));
+      await v.waitForTimeout(800);
+      const box = (await v.locator('[data-testid="viewer2d-canvas-host"] canvas').first().boundingBox())!;
+      await v.mouse.move(box.x + box.width * 0.45, box.y + box.height * dy);
+      await v.mouse.down();
+      await v.mouse.move(box.x + box.width * (0.45 + length), box.y + box.height * dy, { steps: 8 });
+      await v.mouse.up();
+      await v.waitForTimeout(800);
+    }
+    const usPainted = await sliceCounts(v);
+    check(Object.keys(usPainted).join() === "0,2" && usPainted[2] > usPainted[0], "★ 筆の塗りは、塗ったフレームに入る", usPainted);
+    for (const [n, k] of [0, 1, 2, 3, 0].entries()) {
+      await shotSlice(v, k, `9-us-brush-${n}-frame${k + 1}`);
+      const p = await screenPaint(v);
+      const want = k === 0 || k === 2 ? (usPainted[k] ?? 0) : 0;
+      check(want === 0 ? p.total <= 10 : near(p.total, want), `★ 画面: フレーム ${k + 1} の塗り（送り ${n + 1} 回目）`, { shown: p.total, want });
+    }
   } finally {
     await driver.stop().catch(() => undefined);
   }
