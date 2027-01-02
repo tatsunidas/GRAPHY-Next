@@ -39,11 +39,17 @@ public record RtStructExportRequest(
      * @param points         [x,y,z,x,y,z,...]（患者座標 mm、閉輪郭の頂点列）
      * @param geometricType  CLOSED_PLANAR / OPEN_PLANAR / POINT。null は CLOSED_PLANAR
      * @param seriesInstanceUid 参照スライスのシリーズ。null は要求のシリーズ
+     * @param referencedFrameNumber 参照先が複数フレームの画像のときのフレーム番号（1 始まり）。1 フレームの画像は null
      */
-    public record Contour(String sopInstanceUid, double[] points, String geometricType, String seriesInstanceUid) {
+    public record Contour(String sopInstanceUid, double[] points, String geometricType, String seriesInstanceUid,
+            Integer referencedFrameNumber) {
 
         public Contour(String sopInstanceUid, double[] points, String geometricType) {
-            this(sopInstanceUid, points, geometricType, null);
+            this(sopInstanceUid, points, geometricType, null, null);
+        }
+
+        public Contour(String sopInstanceUid, double[] points, String geometricType, String seriesInstanceUid) {
+            this(sopInstanceUid, points, geometricType, seriesInstanceUid, null);
         }
     }
 }

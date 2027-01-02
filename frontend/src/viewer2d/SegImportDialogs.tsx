@@ -2,12 +2,13 @@
  * Copyright (c) Visionary Imaging Services, Inc. All rights reserved.
  * Author: Tatsuaki Kobayashi
  */
-/** DICOM SEG の取り込み: 2 件以上あるときに選ぶ一覧と、取り込めなかった SEG があるときの結果の一覧。 */
+/** DICOM SEG の取り込み: 2 件以上あるときに選ぶ一覧と、取り込めなかった SEG があるときの結果の一覧。RTSTRUCT の結果の一覧も同じ形。 */
 import { useState, type CSSProperties } from "react";
 import { useI18n } from "../i18n/i18n";
 import type { SegCandidate, SegImportOutcome, SegImportReason } from "../viewer/segImport";
 import type { RegridInfo } from "../viewer/segRegrid";
 import { shiftText } from "../viewer/shiftText";
+import { hasRtProblem, type RtStructOutcome } from "../viewer/rtstructImport";
 
 type T = ReturnType<typeof useI18n>["t"];
 
@@ -124,6 +125,52 @@ export function SegResultDialog({ outcomes, onClose }: { outcomes: SegImportOutc
         </div>
         <div style={buttons}>
           <button type="button" style={primary} data-testid="seg-result-close" onClick={onClose}>{t("roiMgr.segResult.close")}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function RtStructResultDialog({ outcomes, onClose }: { outcomes: RtStructOutcome[]; onClose: () => void }) {
+  const { t } = useI18n();
+  return (
+    <div style={backdrop} role="dialog" aria-label={t("roiMgr.rtResult.title")} data-testid="rt-result-dialog">
+      <div style={{ ...panel, width: 620 }}>
+        <strong>{t("roiMgr.rtResult.title")}</strong>
+        <div style={list}>
+          <table style={table}>
+            <thead>
+              <tr>
+                <th style={{ ...cell, width: "26%" }}>{t("roiMgr.rtResult.name")}</th>
+                <th style={{ ...cell, width: "18%" }}>{t("roiMgr.segResult.result")}</th>
+                <th style={cell}>{t("roiMgr.segResult.reason")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {outcomes.map((o, i) => {
+                const made = o.masks + o.shapes > 0;
+                const state = !made ? "notImported" : hasRtProblem(o) ? "partial" : "imported";
+                const types = Object.entries(o.skippedByType);
+                return (
+                  <tr key={i} data-testid="rt-result-row" data-state={state}>
+                    <td style={cell}>{o.name}</td>
+                    <td style={{ ...cell, fontWeight: 600, color: STATE_COLOR[state] }}>{t(`roiMgr.segResult.${state}`)}</td>
+                    <td style={cell}>
+                      {o.masks > 0 && <div>{t("roiMgr.segResult.count", { n: o.masks })}</div>}
+                      {o.shapes > 0 && <div>{t("roiMgr.rtResult.shapes", { n: o.shapes })}</div>}
+                      {Object.entries(o.rejected).map(([why, n]) => n > 0 && <div key={why}>{t(`roiMgr.rtReason.${why}`, { n })}</div>)}
+                      {types.length > 0 && (
+                        <div>{t("roiMgr.rtReason.type", { n: types.reduce((a, [, n]) => a + n, 0), types: types.map(([type, n]) => `${type} ${n}`).join(", ") })}</div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <div style={buttons}>
+          <button type="button" style={primary} data-testid="rt-result-close" onClick={onClose}>{t("roiMgr.segResult.close")}</button>
         </div>
       </div>
     </div>

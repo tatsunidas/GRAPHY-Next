@@ -33,9 +33,9 @@ import { exportMaskAsSeg, segOverlapOf, type SegOverlap } from "../viewer/segExp
 import { SegExportDialog, type SegExportChoice } from "./SegExportDialog";
 import { canConvertMeasureToRoi } from "../viewer/measureToRoi";
 import { exportRoisAsRtStruct } from "../viewer/rtstructExport";
-import { importRtStructForCurrentView } from "../viewer/rtstructImport";
+import { hasRtProblem, importRtStructForCurrentView, type RtStructOutcome } from "../viewer/rtstructImport";
 import { hasSegProblem, importSegForCurrentView, type SegCandidate, type SegImportOutcome } from "../viewer/segImport";
-import { regridText, SegPickDialog, SegResultDialog } from "./SegImportDialogs";
+import { regridText, RtStructResultDialog, SegPickDialog, SegResultDialog } from "./SegImportDialogs";
 import { LoadingSpinner } from "../viewer/LoadingSpinner";
 import { emitToast } from "../viewer/toast";
 import { isRoiLocked, setRoiLocked } from "../viewer/roiLock";
@@ -242,6 +242,7 @@ export function RoiManagerPanel({
   const [segImportProgress, setSegImportProgress] = useState<number | null>(null);
   const [segPick, setSegPick] = useState<{ candidates: SegCandidate[]; resolve: (picked: SegCandidate[] | null) => void } | null>(null);
   const [segResult, setSegResult] = useState<SegImportOutcome[] | null>(null);
+  const [rtResult, setRtResult] = useState<RtStructOutcome[] | null>(null);
   const [stats, setStats] = useState<Record<string, MaskVolumeStats>>({});
   const [spheres, setSpheres] = useState<Roi3dBox[]>([]);
   const [rulers, setRulers] = useState<Measure3d[]>([]);
@@ -678,17 +679,11 @@ export function RoiManagerPanel({
     if (busy) return;
     setBusy(true);
     try {
-      const { structureCount, shapeCount, skippedByType, skippedNoSlice } = await importRtStructForCurrentView();
-      if (structureCount === 0) window.alert(t("roiMgr.importRtEmpty"));
-      else {
-        const types = Object.entries(skippedByType).map(([type, n]) => `${type} ${n}`).join(", ");
-        emitToast(
-          t("roiMgr.importRtDone", { n: structureCount }) +
-            (shapeCount > 0 ? t("roiMgr.importRtShapes", { n: shapeCount }) : "") +
-            (types ? t("roiMgr.importRtSkippedType", { types }) : "") +
-            (skippedNoSlice > 0 ? t("roiMgr.importRtSkippedSlice", { n: skippedNoSlice }) : ""),
-        );
-      }
+      const { structureCount, shapeCount, outcomes } = await importRtStructForCurrentView();
+      // 読み込めなかった輪郭があれば、構造ごとの結果を閉じるまで残る窓で出す
+      if (outcomes.some(hasRtProblem)) setRtResult(outcomes);
+      else if (structureCount === 0) window.alert(t("roiMgr.importRtEmpty"));
+      else emitToast(t("roiMgr.importRtDone", { n: structureCount }) + (shapeCount > 0 ? t("roiMgr.importRtShapes", { n: shapeCount }) : ""));
     } catch {
       window.alert(t("roiMgr.opFailed"));
     } finally {
@@ -1679,6 +1674,7 @@ export function RoiManagerPanel({
       )}
       {segPick && <SegPickDialog candidates={segPick.candidates} onDone={segPick.resolve} />}
       {segResult && <SegResultDialog outcomes={segResult} onClose={() => setSegResult(null)} />}
+      {rtResult && <RtStructResultDialog outcomes={rtResult} onClose={() => setRtResult(null)} />}
       {rangeTarget && <MaskRangeDialog {...rangeTarget} onClose={() => setRangeTarget(null)} />}
       {segExportTarget && (
         <SegExportDialog busy={busy} onSave={(choice) => runExportSeg(segExportTarget.id, segExportTarget.shape, choice)} onClose={() => setSegExportTarget(null)} />

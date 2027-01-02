@@ -25,11 +25,13 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * 2D ベクタ ROI → DICOM RT Structure Set 書き出し。閉輪郭（CLOSED_PLANAR, 患者座標 mm）を
@@ -75,6 +77,19 @@ public class RtStructExportService {
         if (refSops.size() > 1 && refSops.get(req.seriesInstanceUid()).isEmpty()) {
             refSops.remove(req.seriesInstanceUid());
         }
+        // 参照シリーズの項目に書くフレーム番号（SOP ごと）。番号の無い輪郭が 1 つでもある画像には書かない。
+        Map<String, Set<Integer>> framesOf = new HashMap<>();
+        Set<String> wholeImages = new HashSet<>();
+        for (RtStructExportRequest.Roi roi : req.rois()) {
+            for (RtStructExportRequest.Contour c : roi.contours()) {
+                if (c.referencedFrameNumber() == null) {
+                    wholeImages.add(c.sopInstanceUid());
+                } else {
+                    framesOf.computeIfAbsent(c.sopInstanceUid(), k -> new TreeSet<>()).add(c.referencedFrameNumber());
+                }
+            }
+        }
+        framesOf.keySet().removeAll(wholeImages);
         Map<String, String> classOf = new HashMap<>();
         for (String series : refSops.keySet()) {
             classOf.put(series, series.equals(req.seriesInstanceUid()) ? tmpl.getString(Tag.SOPClassUID)
@@ -119,7 +134,12 @@ public class RtStructExportService {
             item.setString(Tag.SeriesInstanceUID, VR.UI, series);
             Sequence ciSeq = item.newSequence(Tag.ContourImageSequence, sops.size());
             for (String sop : sops) {
-                ciSeq.add(imageRef(classOf.get(series), sop));
+                Attributes ref = imageRef(classOf.get(series), sop);
+                Set<Integer> frames = framesOf.get(sop);
+                if (frames != null) {
+                    ref.setInt(Tag.ReferencedFrameNumber, VR.IS, frames.stream().mapToInt(Integer::intValue).toArray());
+                }
+                ciSeq.add(ref);
             }
             rtRefSeries.add(item);
         });
@@ -149,7 +169,11 @@ public class RtStructExportService {
             for (RtStructExportRequest.Contour c : roi.contours()) {
                 Attributes ci = new Attributes();
                 if (c.sopInstanceUid() != null && !c.sopInstanceUid().isBlank()) {
-                    ci.newSequence(Tag.ContourImageSequence, 1).add(imageRef(classOf.get(seriesOf(req, c)), c.sopInstanceUid()));
+                    Attributes ref = imageRef(classOf.get(seriesOf(req, c)), c.sopInstanceUid());
+                    if (c.referencedFrameNumber() != null) {
+                        ref.setInt(Tag.ReferencedFrameNumber, VR.IS, c.referencedFrameNumber());
+                    }
+                    ci.newSequence(Tag.ContourImageSequence, 1).add(ref);
                 }
                 ci.setString(Tag.ContourGeometricType, VR.CS, geometricTypeOf(c));
                 ci.setInt(Tag.NumberOfContourPoints, VR.IS, c.points().length / 3);
@@ -231,6 +255,9 @@ public class RtStructExportService {
                     default -> throw new IllegalArgumentException(
                             "未対応の ContourGeometricType です: " + gt + " (roi=" + roi.number() + ")");
                 };
+                if (c.referencedFrameNumber() != null && c.referencedFrameNumber() < 1) {
+                    throw new IllegalArgumentException("フレーム番号は 1 以上です (roi=" + roi.number() + ")");
+                }
                 int n = c.points() == null ? 0 : c.points().length;
                 if (n % 3 != 0 || n / 3 < min || ("POINT".equals(gt) && n / 3 != 1)) {
                     throw new IllegalArgumentException("輪郭点列は 3 の倍数で、" + gt + " は "

@@ -10,6 +10,7 @@
  */
 import { isUnacceptedRoi } from "./roiProposalWatch";
 import { homeImageIdOf } from "./phaseRoi";
+import { frameNumberOfImageId, sourceOfImageId } from "./imageId";
 import { cache, metaData } from "@cornerstonejs/core";
 import { annotation as csAnnotation, segmentation as csSeg } from "@cornerstonejs/tools";
 import { traceMaskContours, type Pt } from "./maskContour";
@@ -29,6 +30,12 @@ export function sopOf(imageId: string): string | null {
   if (m) return decodeURIComponent(m[1]);
   const sc = metaData.get("sopCommonModule", imageId) as { sopInstanceUID?: string } | undefined;
   return sc?.sopInstanceUID ?? null;
+}
+
+/** 複数フレームの画像なら、輪郭に書くフレーム番号。1 フレームの画像とモザイクのタイルは空。 */
+function frameRefOf(imageId: string): { referencedFrameNumber?: number } {
+  const n = sourceOfImageId(imageId).tile ? null : frameNumberOfImageId(imageId);
+  return n === null ? {} : { referencedFrameNumber: n };
 }
 
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -155,7 +162,7 @@ export function maskToRtStructRois(segId: string, segIndex?: number): { rois: Om
       const list = bySeg.get(seg) ?? [];
       for (const c of traceMaskContours(labels, w, h, seg)) {
         for (const ring of [c.outer, ...c.holes]) {
-          list.push({ sopInstanceUid: sop, points: flatten(ring.map(toWorld)), geometricType: "CLOSED_PLANAR", seriesInstanceUid: seriesUid });
+          list.push({ sopInstanceUid: sop, points: flatten(ring.map(toWorld)), geometricType: "CLOSED_PLANAR", seriesInstanceUid: seriesUid, ...frameRefOf(srcId) });
         }
       }
       bySeg.set(seg, list);
@@ -251,7 +258,7 @@ export function collectRtStructRois(uids: string[], masks: RtStructMaskRef[] = [
       type: kind === "point" ? "MARKER" : "ORGAN",
       studyUid: identity.studyUid,
       forUid: identity.forUid,
-      contours: [{ sopInstanceUid: sop, points: flatten(ring), geometricType, seriesInstanceUid: identity.seriesUid }],
+      contours: [{ sopInstanceUid: sop, points: flatten(ring), geometricType, seriesInstanceUid: identity.seriesUid, ...frameRefOf(refId) }],
     });
   }
 

@@ -7,6 +7,9 @@
  *   1. XOR は穴のある塗り、点と開いた線は注釈、非共面の線は種別と件数を出して読まない。
  *   2. 書き出して読み戻すと、同じ種別・同じ座標になる（往復）。
  *   3. 2 シリーズの ROI を 1 回で書き出すと、参照シリーズの項目が 2 つになり、画像が混ざらない。
+ *   4. 複数フレームの画像: 輪郭はフレーム番号（無ければ位置）で決まるフレームに入り、書き出しは番号を書く。
+ *      決められない輪郭は置かず、構造ごとの結果の窓に件数と理由を出す。
+ *   5. 患者座標の無い複数フレームの画像: 輪郭はどれも置かず、理由を出す。
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -38,6 +41,50 @@ print(json.dumps({
   "series": [{"uid": s.SeriesInstanceUID, "sops": [i.ReferencedSOPInstanceUID for i in s.ContourImageSequence]} for s in st.RTReferencedSeriesSequence],
   "contourSops": [c.ContourImageSequence[0].ReferencedSOPInstanceUID for r in d.ROIContourSequence for c in r.ContourSequence],
 }))
+`;
+
+/** RTSTRUCT を読み込み、通知と結果の窓の文を返す（出なかった方は ""）。窓は撮ってから閉じる。 */
+async function importRt(v: Page, shot: string): Promise<{ toast: string; result: string; states: string[] }> {
+  await v.getByRole("button", { name: "RT ⬆" }).click();
+  const dialog = v.getByTestId("rt-result-dialog");
+  const toast = v.getByText(/RTSTRUCT から/).first();
+  await dialog.or(toast).first().waitFor({ state: "visible", timeout: 30_000 }).catch(() => {});
+  await v.waitForTimeout(1500);
+  const out = { toast: "", result: "", states: [] as string[] };
+  if (await toast.isVisible()) out.toast = (await toast.textContent()) ?? "";
+  if (await dialog.count()) {
+    out.result = await dialog.innerText();
+    out.states = await v.getByTestId("rt-result-row").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-state") ?? ""));
+    await v.screenshot({ path: path.join(OUT, `${shot}.png`) });
+    await v.getByTestId("rt-result-close").click();
+  }
+  return out;
+}
+
+/** 表示中の並びの番号 → 塗りの画素数（選ばれている塗りの ROI）。 */
+async function sliceCounts(v: Page): Promise<Record<number, number>> {
+  const c = (await v.evaluate("window.__graphyDebug.getSegCounts()")) as { slices: { index: number; counts: Record<string, number> }[] } | null;
+  return Object.fromEntries((c?.slices ?? []).map((s) => [s.index, Object.values(s.counts).reduce((a, b) => a + b, 0)]));
+}
+
+interface FrameSource { dir: string; study: string; series: string; sop: string; rtSeries: string }
+interface FrameSynth { pos: FrameSource & { frames: number }; nopos: FrameSource; areas: Record<string, number> }
+
+const FRAME_DUMP = `
+import sys, json, pydicom
+d = pydicom.dcmread(sys.argv[1])
+names = {r.ROINumber: r.ROIName for r in d.StructureSetROISequence}
+out = []
+for r in d.ROIContourSequence:
+    for c in r.ContourSequence:
+        im = c.ContourImageSequence[0]
+        n = im.get("ReferencedFrameNumber")
+        out.append({"name": str(names[r.ReferencedROINumber]), "type": c.ContourGeometricType, "z": float(c.ContourData[2]),
+                    "frame": None if n is None else int(n), "sop": im.ReferencedSOPInstanceUID})
+st = d.ReferencedFrameOfReferenceSequence[0].RTReferencedStudySequence[0]
+listed = [i.get("ReferencedFrameNumber") for s in st.RTReferencedSeriesSequence for i in s.ContourImageSequence]
+listed = [None if n is None else ([int(n)] if isinstance(n, int) else [int(x) for x in n]) for n in listed]
+print(json.dumps({"contours": out, "listed": listed}))
 `;
 
 async function toastText(v: Page, pattern: RegExp): Promise<string> {
@@ -88,9 +135,8 @@ async function main(): Promise<void> {
     console.log("[1] 読み込み");
     await v.getByText("ROI ツール", { exact: true }).click();
     await v.getByText(/ROI マネージャ/).first().click();
-    await v.getByRole("button", { name: "RT ⬆" }).click();
-    const loaded = await toastText(v, /RTSTRUCT から/);
-    check(loaded.includes("2 個の構造") && loaded.includes("点・線の ROI 2 件") && loaded.includes("OPEN_NONPLANAR 1") && !loaded.includes("参照スライス"), "構造 2・点と線 2・非共面 1", loaded);
+    const first = await importRt(v, "1-result");
+    check(first.states.join(",") === "imported,imported,notImported" && first.result.includes("点・線の ROI 2 件") && first.result.includes("OPEN_NONPLANAR 1") && !first.result.includes("表示中のシリーズにありません"), "構造 2・点と線 2・非共面 1", first);
     await v.waitForTimeout(2500);
     await v.screenshot({ path: path.join(OUT, "1-imported.png") });
     // 輪郭のあるスライス（21 番目）へ移して、画像の上に点・線が指定の色で出ることを見る。
@@ -174,9 +220,107 @@ async function main(): Promise<void> {
     const listed = new Set(tags.series.flatMap((s) => s.sops));
     check(tags.contourSops.length > 0 && tags.contourSops.every((u) => listed.has(u)), "輪郭の参照画像が項目に載っている");
     check(!!tags.manufacturer, "機器の製造者がある", tags.manufacturer);
+
+    await multiframe(d, api);
   } finally {
     await d.stop();
   }
+}
+
+/** 4・5: 複数フレームの画像。 */
+async function multiframe(d: WebDriver, api: <T>(p: string) => Promise<T>): Promise<void> {
+  const dataDir = path.join(OUT, "frames");
+  const gen = spawnSync(py, ["-I", path.join(AUTOMATOR_ROOT, "src", "spike", "rtFrameSynth.py"), dataDir], { encoding: "utf8" });
+  if (gen.status !== 0) throw new Error(`合成データを作れませんでした: ${gen.stderr}`);
+  const synth = JSON.parse(gen.stdout) as FrameSynth;
+
+  /** DB を空にして files を取り込み、画像のシリーズを 2D で開いて ROI マネージャを出す。 */
+  async function open(files: string[], seriesText: RegExp): Promise<Page> {
+    // ビューアの窓は同じ名前で再利用されるので、前の段の窓を閉じてから開く
+    for (const p of d.page.context().pages()) if (p !== d.page) await p.close();
+    await resetDb(d.ports.http);
+    const imported = await importPaths(d.ports.http, files);
+    check((imported as { failed?: number }).failed === 0, "取り込みに失敗が無い", imported);
+    await d.page.reload();
+    await d.page.getByTestId("search-patientid-input").waitFor({ state: "visible", timeout: 30_000 });
+    await d.page.getByTestId("search-allperiod-chip").click();
+    await d.page.getByTestId("search-submit-button").click();
+    await d.page.locator('[data-testid^="study-row-"]').first().click();
+    await d.page.locator('[data-testid^="series-row-"]').filter({ hasText: seriesText }).first().click();
+    await d.page.waitForTimeout(2500);
+    const v = await d.waitForNewPage(() => d.page.getByTestId("viewer2d-toolbar-button").click(), () => true, 30_000);
+    await v.setViewportSize({ width: 1400, height: 900 });
+    v.on("dialog", (dlg) => { console.log(`  dialog: ${dlg.message()}`); void dlg.accept().catch(() => {}); });
+    await v.getByTestId("series-viewer-root").first().waitFor({ state: "visible", timeout: 30_000 });
+    await v.waitForTimeout(4000);
+    if (!(await v.getByRole("button", { name: "RT ⬆" }).isVisible())) {
+      await v.getByText("ROI ツール", { exact: true }).click();
+      await v.getByText(/ROI マネージャ/).first().click();
+    }
+    return v;
+  }
+  const { pos, nopos, areas } = synth;
+  // フレーム 1 が並びの最後（上の面）
+  const want = { 1: areas["4"], 2: areas["3"], 3: areas["2"], 4: areas["1"] };
+  const rtSeriesOf = async (study: string) =>
+    (await api<Series[]>(`/api/studies/${study}/series`)).filter((s) => s.modality === "RTSTRUCT").map((s) => s.seriesInstanceUid);
+  const files = (dir: string) => fs.readdirSync(dir).map((f) => path.join(dir, f));
+
+  console.log("\n[4] 複数フレームの CT（位置あり）");
+  let v = await open(files(pos.dir), /enhanced CT/);
+  const res = await importRt(v, "4-result");
+  check(res.states.join(",") === "partial,notImported,imported", "結果の窓: 一部・取り込まない・取り込み", res);
+  check(/1 個の輪郭: どのフレームのものか決められません/.test(res.result) && /2 個の輪郭: どのフレームのものか決められません/.test(res.result), "決められない輪郭の件数と理由", res.result);
+  const got = await sliceCounts(v);
+  check(JSON.stringify(got) === JSON.stringify(want), "塗りがそれぞれのフレームに入る（番号 2 枚・位置 2 枚）", { got, want });
+  // 画面でも、それぞれのフレームに塗りが出ることを撮る
+  const tile = (await v.getByTestId("series-viewer-root").first().boundingBox())!;
+  await v.mouse.move(tile.x + tile.width / 2, tile.y + tile.height / 2);
+  for (let z = 1; z <= pos.frames; z++) {
+    for (let i = 0; i < 20 && (await v.getByText(new RegExp(`^Z ${z}/${pos.frames}$`)).count()) === 0; i++) {
+      await v.mouse.wheel(0, 100);
+      await v.waitForTimeout(300);
+    }
+    await v.waitForTimeout(1500);
+    await v.screenshot({ path: path.join(OUT, `4-z${z}.png`), clip: { x: tile.x, y: tile.y, width: tile.width, height: 500 } });
+  }
+
+  await v.getByTestId("roi-mgr-export-rt").click();
+  await toastText(v, /RTSTRUCT を保存しました/);
+  const added = (await rtSeriesOf(pos.study)).filter((u) => u !== pos.rtSeries);
+  check(added.length === 1, "RTSTRUCT が 1 件増える", added);
+  const inst = await api<{ sopInstanceUid: string }[]>(`/api/studies/${pos.study}/series/${added[0]}/instances`);
+  const exported = path.join(OUT, "frames-exported.dcm");
+  const file = await fetch(`http://127.0.0.1:${d.ports.http}/api/instances/${inst[0].sopInstanceUid}/file`);
+  fs.writeFileSync(exported, Buffer.from(await file.arrayBuffer()));
+  const dump = spawnSync(py, ["-c", FRAME_DUMP, exported], { encoding: "utf8" });
+  if (dump.status !== 0) throw new Error(dump.stderr);
+  const tags = JSON.parse(dump.stdout) as { contours: { name: string; type: string; z: number; frame: number | null; sop: string }[]; listed: (number[] | null)[] };
+  const pairs = tags.contours.map((c) => `${c.name}:${c.type}:${c.frame}:${Number(c.z.toFixed(3))}`).sort();
+  const wantPairs = [
+    ...[1, 2, 3, 4].map((f) => `Mixed:CLOSED_PLANAR:${f}:${(5 - f) * 2}`),
+    "Marks:POINT:2:6",
+    "Marks:OPEN_PLANAR:4:2",
+  ].sort();
+  check(JSON.stringify(pairs) === JSON.stringify(wantPairs), "書き出した輪郭のフレーム番号と面の位置（pydicom）", pairs);
+  check(tags.contours.every((c) => c.sop === pos.sop), "参照する SOP は元のファイル");
+  check(JSON.stringify(tags.listed) === "[[1,2,3,4]]", "参照シリーズの項目にも番号の一覧", tags.listed);
+
+  console.log("  書き出したものを読み戻す");
+  v = await open([...files(pos.dir).filter((f) => !f.endsWith("struct.dcm")), exported], /enhanced CT/);
+  const again = await importRt(v, "4-again-result");
+  check(!again.result && again.toast.includes("構造を ROI として復元しました") && again.toast.includes("点・線の ROI 2 件"), "全部読めたときは通知だけ", again);
+  const back = await sliceCounts(v);
+  check(JSON.stringify(back) === JSON.stringify(want), "往復で同じフレームの同じ画素数", { back, want });
+
+  console.log("\n[5] 患者座標の無い複数フレームの画像");
+  v = await open(files(nopos.dir), /US cine/);
+  const none = await importRt(v, "5-result");
+  check(none.states.join(",") === "notImported,notImported", "2 構造とも取り込まない", none);
+  check(/2 個の輪郭: 画像に位置の記録が無い/.test(none.result) && /1 個の輪郭: どのフレームのものか決められません/.test(none.result), "理由が出る", none.result);
+  const empty = await sliceCounts(v);
+  check(Object.keys(empty).length === 0, "塗りは作られない", empty);
+  await v.screenshot({ path: path.join(OUT, "5-nopos.png") });
 }
 
 main().then(() => process.exit(summary() > 0 ? 1 : 0)).catch((e) => { console.error(e); process.exit(2); });
